@@ -122,7 +122,9 @@
       "ti:\"Thai\" AND (abs:\"OCR\" OR abs:\"handwritten\" OR abs:\"scene text\" OR abs:\"receipt\" OR abs:\"document\")",
       "all:((\"scene text\" OR \"text recognition\" OR \"document OCR\" OR \"table extraction\") AND (\"Thai\" OR \"Southeast Asian\")) AND (cat:cs.CV OR cat:cs.CL)",
       "all:((\"vision-language\" OR \"VLM\") AND (\"OCR\" OR \"document parsing\" OR \"PDF extraction\") AND (\"multilingual\" OR \"benchmark\" OR \"markdown\")) AND (cat:cs.CV OR cat:cs.CL)",
-      "ti:\"Thai\" AND (abs:\"vision-language\" OR abs:\"VLM\" OR abs:\"chart\" OR abs:\"table\" OR abs:\"PDF\" OR abs:\"layout\")"
+      "ti:\"Thai\" AND (abs:\"vision-language\" OR abs:\"VLM\" OR abs:\"chart\" OR abs:\"table\" OR abs:\"PDF\" OR abs:\"layout\")",
+      "all:((\"document parsing\" OR \"OCR\" OR \"layout analysis\" OR \"table recognition\") AND (\"OCRBench\" OR \"OmniDocBench\" OR \"olmOCR\" OR \"GOT-OCR\" OR \"MinerU\" OR \"Docling\" OR \"multilingual\")) AND (cat:cs.CV OR cat:cs.CL)",
+      "all:((\"handwritten text recognition\" OR \"historical document\" OR \"receipt\" OR \"invoice\" OR \"form understanding\") AND (\"Thai\" OR \"Southeast Asian\" OR \"low-resource\" OR \"multilingual\")) AND (cat:cs.CV OR cat:cs.CL)"
     ],
     "hf_datasets": [
       {
@@ -210,6 +212,37 @@
         "search": "MDPBench",
         "sort": "downloads",
         "limit": 5
+      },
+      {
+        "search": "ocrbench",
+        "sort": "downloads",
+        "limit": 10
+      },
+      {
+        "search": "docvqa multilingual",
+        "sort": "downloads",
+        "limit": 10
+      },
+      {
+        "search": "thai layout",
+        "sort": "downloads",
+        "limit": 10
+      },
+      {
+        "search": "thai table ocr",
+        "sort": "downloads",
+        "limit": 10
+      },
+      {
+        "search": "pdf markdown ocr",
+        "sort": "downloads",
+        "limit": 10
+      },
+      {
+        "author": "typhoon-ai",
+        "search": "ocr",
+        "sort": "downloads",
+        "limit": 10
       }
     ],
     "github": [
@@ -220,7 +253,9 @@
       "\"thai\" (\"ocr\" OR \"text recognition\" OR \"license plate\" OR \"document parsing\") stars:>5",
       "mineru OR olmocr OR surya OR deepseek-ocr OR dots-ocr document ocr stars:>100 pushed:>2025-01-01",
       "org:scb-10x ocr",
-      "\"thai receipt\" OR \"thai pdf\" OR \"thai-pdf\" ocr pushed:>2025-01-01"
+      "\"thai receipt\" OR \"thai pdf\" OR \"thai-pdf\" ocr pushed:>2025-01-01",
+      "(\"got-ocr\" OR \"lightonocr\" OR \"chandra-ocr\" OR \"olmocr\" OR \"rolmocr\" OR \"nanonets-ocr\") (\"ocr\" OR \"document parsing\") stars:>30 pushed:>2025-01-01",
+      "(\"thai\" OR \"thailand\") (\"license-plate\" OR \"id-card\" OR \"receipt\" OR \"handwritten\" OR \"document\") \"ocr\" stars:>5"
     ]
   },
   "thai_speech": {
@@ -229,7 +264,10 @@
       "all:(\"Thai\" AND (\"automatic speech recognition\" OR \"text-to-speech\" OR \"voice cloning\" OR \"speech synthesis\" OR \"speaker diarization\" OR \"spoken language\")) AND (cat:cs.SD OR cat:cs.CL OR cat:eess.AS)",
       "all:((\"Thai\" OR \"Southeast Asian\") AND (\"Whisper\" OR \"Wav2Vec\" OR \"Conformer\" OR \"speech foundation model\" OR \"multilingual ASR\")) AND (cat:cs.SD OR cat:cs.CL OR cat:eess.AS)",
       "(ti:\"Typhoon ASR\" OR ti:\"FastThaiG2P\" OR ti:\"Thai TTS\" OR ti:\"MERaLiON\") AND (cat:cs.SD OR cat:cs.CL OR cat:eess.AS OR cat:cs.AI)",
-      "ti:\"Thai\" AND (ti:\"ASR\" OR ti:\"TTS\" OR ti:\"Speech\" OR ti:\"Voice\" OR ti:\"G2P\" OR ti:\"Audio\")"
+      "ti:\"Thai\" AND (ti:\"ASR\" OR ti:\"TTS\" OR ti:\"Speech\" OR ti:\"Voice\" OR ti:\"G2P\" OR ti:\"Audio\")",
+      "all:((\"Thai\" OR \"Isan\" OR \"Southeast Asian\") AND (\"speech-to-speech\" OR \"audio language model\" OR \"speech LLM\" OR \"spoken QA\" OR \"speech emotion\" OR \"prosody\" OR \"code-switching\")) AND (cat:cs.SD OR cat:cs.CL OR cat:eess.AS)",
+      "all:((\"Thai\" OR \"Southeast Asian\") AND (\"G2P\" OR \"grapheme-to-phoneme\" OR \"text normalization\" OR \"forced alignment\" OR \"speaker verification\" OR \"speaker diarization\" OR \"tone recognition\")) AND (cat:cs.SD OR cat:cs.CL OR cat:eess.AS)",
+      "all:((\"Thai\" AND (\"Common Voice\" OR \"FLEURS\" OR \"GigaSpeech\" OR \"Gowajee\" OR \"LOTUS\" OR \"OpenSpeech\" OR \"Pathumma\" OR \"Typhoon\")) AND (\"speech\" OR \"ASR\" OR \"TTS\" OR \"audio\")) AND (cat:cs.SD OR cat:cs.CL OR cat:eess.AS)"
     ],
     "hf_datasets": [
       {
@@ -347,6 +385,70 @@
         "author": "SeaLLMs",
         "sort": "downloads",
         "limit": 10
+      },
+      {
+        "search": "thai speech",
+        "sort": "likes",
+        "limit": 12
+      },
+      {
+        "search": "thai tts",
+        "sort": "likes",
+        "limit": 12
+      },
+      {
+        "search": "isan speech",
+        "sort": "downloads",
+        "limit": 10
+      },
+      {
+        "search": "thai phoneme",
+        "sort": "downloads",
+        "limit": 10
+      },
+      {
+        "search": "thai voice cloning",
+        "sort": "downloads",
+        "limit": 10
+      },
+      {
+        "author": "VISAI-AI",
+        "search": "speech",
+        "sort": "downloads",
+        "limit": 10
+      },
+      {
+        "author": "biodatlab",
+        "search": "speech",
+        "sort": "downloads",
+        "limit": 10
+      },
+      {
+        "author": "iapp",
+        "search": "speech",
+        "sort": "downloads",
+        "limit": 10
+      },
+      {
+        "author": "SEACrowd",
+        "search": "speech",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "fleurs thai",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "gigaspeech2",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "thai spoken",
+        "sort": "downloads",
+        "limit": 10
       }
     ],
     "github": [
@@ -355,7 +457,12 @@
       "(\"thai\" OR \"thailand\") (\"whisper\" OR \"speech-to-text\" OR \"voice-cloning\" OR \"f5-tts\" OR \"xtts\") stars:>5",
       "typhoon-asr OR pathumma-asr OR gowajee OR biodatlab thai speech stars:>3",
       "thai tts OR thai voice cloning OR f5-tts thai stars:>3",
-      "org:scb-10x audio OR asr OR isan"
+      "org:scb-10x audio OR asr OR isan",
+      "(\"thai\" OR \"thailand\") (\"asr\" OR \"tts\" OR \"speech-to-text\" OR \"text-to-speech\") stars:>3 pushed:>2024-01-01",
+      "(\"thai\" OR \"thailand\") (\"cosyvoice\" OR \"kokoro\" OR \"chatterbox\" OR \"vits\" OR \"piper\" OR \"mms\" OR \"seamless\") (tts OR speech OR voice) stars:>2",
+      "org:biodatlab speech OR asr OR tts OR whisper",
+      "org:PyThaiNLP speech OR tts OR g2p OR audio",
+      "(\"thai\" OR \"isan\") (\"g2p\" OR \"phoneme\" OR \"diarization\" OR \"transcription\" OR \"audio\") stars:>3 pushed:>2024-01-01"
     ]
   },
   "thai_nlp_code": {
@@ -365,7 +472,9 @@
       "(ti:\"SEA-LION\" OR ti:\"OpenThaiGPT\" OR ti:\"Wangchan\" OR ti:\"SEACrowd\" OR ti:\"Pathumma\") AND (cat:cs.CL OR cat:cs.AI)",
       "all:(\"Thai\" AND (\"large language model\" OR \"tokenizer\" OR \"named entity recognition\" OR \"machine translation\" OR \"RAG\" OR \"reasoning\")) AND (cat:cs.CL OR cat:cs.AI)",
       "(ti:\"NitiBench\" OR ti:\"khammoon\" OR ti:\"ThaiTrees\" OR ti:\"Typhoon-S\" OR ti:\"TSWAP\") AND (cat:cs.CL OR cat:cs.AI OR cat:cs.IR)",
-      "ti:\"Thai\" AND (ti:\"Legal\" OR ti:\"Clinical\" OR ti:\"Translation\" OR ti:\"Benchmark\" OR ti:\"Corpus\" OR ti:\"Reasoning\")"
+      "ti:\"Thai\" AND (ti:\"Legal\" OR ti:\"Clinical\" OR ti:\"Translation\" OR ti:\"Benchmark\" OR ti:\"Corpus\" OR ti:\"Reasoning\")",
+      "all:(\"Thai\" AND (\"code generation\" OR \"reasoning\" OR \"retrieval-augmented\" OR \"finance\" OR \"financial\" OR \"medical\" OR \"biomedical\" OR \"legal\") AND (\"LLM\" OR \"benchmark\" OR \"dataset\")) AND (cat:cs.CL OR cat:cs.AI)",
+      "all:((\"Typhoon\" OR \"OpenThaiGPT\" OR \"Wangchan\" OR \"Pathumma\" OR \"SEA-LION\" OR \"SeaLLMs\") AND (\"Thai\" OR \"Southeast Asian\") AND (\"alignment\" OR \"fine-tuning\" OR \"instruction\" OR \"evaluation\" OR \"tokenizer\")) AND (cat:cs.CL OR cat:cs.AI)"
     ],
     "hf_datasets": [
       {
@@ -493,7 +602,9 @@
       "thai llm OR nitibench OR openthaigpt stars:>5 pushed:>2025-01-01",
       "org:vistec-AI pushed:>2025-01-01",
       "org:scb-10x typhoon-s",
-      "org:PyThaiNLP pushed:>2025-01-01"
+      "org:PyThaiNLP pushed:>2025-01-01",
+      "(\"thai\" OR \"thailand\") (\"rag\" OR \"benchmark\" OR \"eval\" OR \"llm\" OR \"dataset\" OR \"tokenizer\") stars:>5 pushed:>2025-01-01",
+      "org:OpenThaiGPT OR org:airesearch-in-th stars:>5"
     ]
   },
   "cyber_blue": {
@@ -594,7 +705,9 @@
       "org:d3fend",
       "org:wazuh wazuh",
       "org:falcosecurity rules",
-      "chainsaw evtx OR hayabusa evtx OR volatility3 dfir stars:>50 pushed:>2024-01-01"
+      "chainsaw evtx OR hayabusa evtx OR volatility3 dfir stars:>50 pushed:>2024-01-01",
+      "(\"sigma-rules\" OR \"yara-rules\" OR \"suricata-rules\" OR \"zeek\" OR \"osquery\") (\"detection\" OR \"threat-hunting\" OR \"siem\" OR \"soc\") stars:>50 pushed:>2025-01-01",
+      "org:mandiant OR org:Neo23x0 OR org:NextronSystems (\"yara\" OR \"sigma\" OR \"dfir\" OR \"forensics\" OR \"capa\") stars:>100"
     ]
   },
   "cyber_red": {
@@ -687,7 +800,10 @@
       "all:((\"MITRE ATT&CK\" OR \"Sigma\" OR \"detection rule\") AND (\"LLM\" OR \"automated\" OR \"mapping\" OR \"threat hunting\")) AND (cat:cs.CR OR cat:cs.AI)",
       "all:((\"CybORG\" OR \"cyber defense\" OR \"attack graph\" OR \"purple team\" OR \"adversary emulation\") AND (\"reinforcement learning\" OR \"agent\" OR \"simulation\")) AND (cat:cs.CR OR cat:cs.AI)",
       "all:((\"CySecBench\" OR \"CSEBenchmark\" OR \"Purple Llama\" OR \"adversarial co-evolution\" OR \"detection-as-code\") AND (\"cybersecurity\" OR \"defense\" OR \"benchmark\" OR \"LLM\")) AND (cat:cs.CR OR cat:cs.AI)",
-      "all:((\"MITRE D3FEND\" OR \"ATT&CK\" OR \"cyber deception\" OR \"honeypot\" OR \"purple team\") AND (\"detection\" OR \"response\" OR \"autonomous\" OR \"playbook\")) AND (cat:cs.CR OR cat:cs.AI)"
+      "all:((\"MITRE D3FEND\" OR \"ATT&CK\" OR \"cyber deception\" OR \"honeypot\" OR \"purple team\") AND (\"detection\" OR \"response\" OR \"autonomous\" OR \"playbook\")) AND (cat:cs.CR OR cat:cs.AI)",
+      "all:((\"attack graph\" OR \"mitre att&ck\" OR \"detection rule\" OR \"sigma rule\") AND (\"purple team\" OR \"detection engineering\" OR \"attack simulation\" OR \"cyber defense\" OR \"security operations\")) AND (cat:cs.CR OR cat:cs.AI)",
+      "all:((\"autonomous cyber defense\" OR \"cyber defense gym\" OR \"CAGE challenge\" OR \"CyberBattleSim\" OR \"CybORG\" OR \"NASim\") AND (\"reinforcement learning\" OR \"LLM\" OR \"multi-agent\" OR \"adversary\")) AND (cat:cs.CR OR cat:cs.AI OR cat:cs.LG)",
+      "all:((\"breach and attack simulation\" OR \"adversary emulation\" OR \"threat-informed defense\" OR \"defense coverage\") AND (\"MITRE\" OR \"detection\" OR \"telemetry\" OR \"SOC\")) AND (cat:cs.CR OR cat:cs.AI)"
     ],
     "hf_datasets": [
       {
@@ -744,6 +860,46 @@
         "search": "threat intelligence",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "mitre att&ck",
+        "sort": "downloads",
+        "limit": 10
+      },
+      {
+        "search": "sigma",
+        "sort": "downloads",
+        "limit": 10
+      },
+      {
+        "search": "cyber attack",
+        "sort": "downloads",
+        "limit": 10
+      },
+      {
+        "search": "attack simulation",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "detection rule",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "cybersecurity mitre",
+        "sort": "downloads",
+        "limit": 10
+      },
+      {
+        "search": "network intrusion",
+        "sort": "downloads",
+        "limit": 10
+      },
+      {
+        "search": "security alert",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -753,7 +909,11 @@
       "topic:detection-engineering OR topic:purple-team OR topic:adversary-emulation stars:>50 pushed:>2025-01-01",
       "\"mitre\" (\"d3fend\" OR \"attack-stix\" OR \"caldera\" OR \"car\") stars:>50 pushed:>2024-06-01",
       "\"detection-as-code\" OR \"purple-team\" OR \"adversary-emulation\" OR \"threat-emulation\" stars:>30 pushed:>2025-01-01",
-      "\"sigma\" OR \"yara\" (\"llm\" OR \"agent\" OR \"converter\" OR \"benchmark\") cybersecurity OR detection stars:>30 pushed:>2025-01-01"
+      "\"sigma\" OR \"yara\" (\"llm\" OR \"agent\" OR \"converter\" OR \"benchmark\") cybersecurity OR detection stars:>30 pushed:>2025-01-01",
+      "(\"atomic-red-team\" OR \"caldera\" OR \"prelude\" OR \"infection-monkey\" OR \"stratus-red-team\") (\"detection\" OR \"mitre\" OR \"adversary\") stars:>50 pushed:>2024-01-01",
+      "org:mitre-attack OR org:center-for-threat-informed-defense stars:>50",
+      "(\"cyber-range\" OR \"attack-range\" OR \"detection-engineering\" OR \"purple-team\") (\"sigma\" OR \"mitre\" OR \"telemetry\" OR \"simulat\") stars:>30 pushed:>2024-06-01",
+      "(\"cyborg\" OR \"cyberbattlesim\" OR \"cage-challenge\" OR \"autonomous-cyber-defense\") (\"cyber defense\" OR \"reinforcement\") stars:>20"
     ]
   },
   "cyber_yellow": {
