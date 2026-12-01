@@ -176,7 +176,7 @@
         "limit": 10
       },
       {
-        "search": "ocr benchmark",
+        "search": "multilingual ocr benchmark",
         "sort": "downloads",
         "limit": 10
       },
@@ -225,7 +225,7 @@
   },
   "thai_speech": {
     "arxiv": [
-      "ti:\"Thai\" AND (abs:\"ASR\" OR abs:\"speech\" OR abs:\"TTS\" OR abs:\"voice\" OR abs:\"phoneme\" OR abs:\"dialect\")",
+      "ti:\"Thai\" AND ((abs:\"automatic speech recognition\" OR abs:\"speech recognition\") OR abs:\"speech\" OR abs:\"TTS\" OR abs:\"voice\" OR abs:\"phoneme\" OR abs:\"dialect\")",
       "all:(\"Thai\" AND (\"automatic speech recognition\" OR \"text-to-speech\" OR \"voice cloning\" OR \"speech synthesis\" OR \"speaker diarization\" OR \"spoken language\")) AND (cat:cs.SD OR cat:cs.CL OR cat:eess.AS)",
       "all:((\"Thai\" OR \"Southeast Asian\") AND (\"Whisper\" OR \"Wav2Vec\" OR \"Conformer\" OR \"speech foundation model\" OR \"multilingual ASR\")) AND (cat:cs.SD OR cat:cs.CL OR cat:eess.AS)",
       "(ti:\"Typhoon ASR\" OR ti:\"FastThaiG2P\" OR ti:\"Thai TTS\" OR ti:\"MERaLiON\") AND (cat:cs.SD OR cat:cs.CL OR cat:eess.AS OR cat:cs.AI)",
@@ -300,6 +300,7 @@
       },
       {
         "author": "Porameht",
+        "filter": "task_categories:automatic-speech-recognition",
         "sort": "downloads",
         "limit": 15
       },
@@ -339,6 +340,11 @@
       },
       {
         "author": "MERaLiON",
+        "sort": "downloads",
+        "limit": 10
+      },
+      {
+        "author": "SeaLLMs",
         "sort": "downloads",
         "limit": 10
       }
@@ -474,6 +480,11 @@
         "search": "instruct",
         "sort": "downloads",
         "limit": 5
+      },
+      {
+        "author": "Porameht",
+        "sort": "downloads",
+        "limit": 15
       }
     ],
     "github": [
@@ -520,7 +531,7 @@
         "limit": 8
       },
       {
-        "search": "yara",
+        "search": "yara rules",
         "sort": "downloads",
         "limit": 8
       },
@@ -570,12 +581,20 @@
       "topic:dfir OR topic:incident-response OR topic:threat-hunting stars:>150 pushed:>2025-01-01",
       "topic:sigma-rules OR topic:yara-rules OR topic:wazuh OR topic:suricata stars:>100 pushed:>2025-01-01",
       "velociraptor OR misp OR thehive OR \"mitre d3fend\" detection stars:>150 pushed:>2025-01-01",
-      "org:SigmaHQ OR org:Yara-Rules OR org:elastic detection-rules OR org:splunk security_content",
       "\"mitre d3fend\" OR (velociraptor dfir) OR (chainsaw evtx) OR (hayabusa evtx) stars:>100",
       "wazuh-rules OR falco-rules OR osquery OR \"ocsf\" schema OR \"kql\" \"threat hunting\" stars:>100",
       "\"yara-x\" OR \"volatility3\" OR \"suricata\" OR \"zeek\" detection OR forensics stars:>150 pushed:>2025-01-01",
       "\"DFIR\" OR \"memory forensics\" OR \"evtx\" OR \"sysmon\" OR \"incident response\" stars:>100 pushed:>2025-01-01",
-      "\"threat-hunting\" OR \"siem\" OR \"soc\" OR \"cti\" \"mitre\" OR \"sigma\" OR \"yara\" stars:>50 pushed:>2025-01-01"
+      "\"threat-hunting\" OR \"siem\" OR \"soc\" OR \"cti\" \"mitre\" OR \"sigma\" OR \"yara\" stars:>50 pushed:>2025-01-01",
+      "org:SigmaHQ sigma",
+      "org:elastic detection-rules",
+      "org:splunk security_content",
+      "org:Yara-Rules rules",
+      "org:Velocidex velociraptor",
+      "org:d3fend",
+      "org:wazuh wazuh",
+      "org:falcosecurity rules",
+      "chainsaw evtx OR hayabusa evtx OR volatility3 dfir stars:>50 pushed:>2024-01-01"
     ]
   },
   "cyber_red": {
@@ -692,7 +711,7 @@
         "limit": 8
       },
       {
-        "search": "adversary",
+        "search": "adversary emulation",
         "sort": "downloads",
         "limit": 8
       },
@@ -849,7 +868,7 @@
         "limit": 10
       },
       {
-        "search": "kubernetes",
+        "search": "kubernetes security",
         "sort": "downloads",
         "limit": 10
       },
@@ -872,6 +891,11 @@
         "search": "code review",
         "sort": "downloads",
         "limit": 10
+      },
+      {
+        "search": "terraform security",
+        "sort": "downloads",
+        "limit": 10
       }
     ],
     "github": [
@@ -882,7 +906,9 @@
       "\"iac security\" OR \"terraform security\" OR terrascan OR kics OR tfsec stars:>50 pushed:>2025-01-01",
       "\"swe-bench\" OR \"coding agent\" OR \"software engineering agent\" stars:>200 pushed:>2025-01-01",
       "\"opa\" OR \"conftest\" OR \"kyverno\" OR \"sigstore\" OR \"cosign\" OR \"in-toto\" stars:>200 pushed:>2025-06-01",
-      "scancode-toolkit OR xeol OR agent-scan security stars:>100"
+      "scancode-toolkit OR xeol OR agent-scan security stars:>100",
+      "\"kyverno\" OR \"open-policy-agent\" OR \"conftest\" OR \"checkov\" OR \"cosign\" OR \"osv-scanner\" OR \"zizmor\" OR \"gitleaks\" OR \"trufflehog\" stars:>500",
+      "scancode-toolkit OR in-toto OR cilium OR calico kubernetes security stars:>500"
     ]
   }
 }
