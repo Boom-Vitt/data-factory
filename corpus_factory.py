@@ -97,7 +97,7 @@ CATEGORIES = {
             {"search": "security", "sort": "trendingScore", "limit": 6},
         ],
         "github": [
-            "detection engineering OR purple team OR caldera OR breach simulation stars:>200 pushed:>2025-06-01",
+            '"detection engineering" OR "purple team" OR mitre caldera OR "breach and attack simulation" stars:>150 pushed:>2025-06-01',
         ],
     },
     "cyber_yellow": {
@@ -603,19 +603,19 @@ def scrape_hf_daily_papers(max_results=15):
         if not pid or not title or len(summary) < 60:
             continue
         blob = (title + " " + summary).lower()
-        if any(k in blob for k in ("thai", "southeast asian", "sea-lion")):
+        if re.search(r"\b(thai|southeast asian|sea-lion)\b", blob):
             cat = "thai_nlp_code"
-        elif any(k in blob for k in ("ocr", "document parsing", "table recognition")):
+        elif re.search(r"\b(ocr|document parsing|table recognition)\b", blob):
             cat = "thai_ocr"
-        elif any(k in blob for k in ("red team", "jailbreak", "adversarial attack", "exploit")):
+        elif re.search(r"\b(red[- ]team\w*|jailbreak|adversarial attack|exploit)\b", blob):
             cat = "cyber_red"
-        elif any(k in blob for k in ("intrusion", "malware", "siem", "threat detection", "dfir")):
+        elif re.search(r"\b(intrusion|malware|siem|threat detection|dfir)\b", blob):
             cat = "cyber_blue"
-        elif any(k in blob for k in ("vulnerability", "appsec", "fuzzing", "static analysis")):
+        elif re.search(r"\b(vulnerability|appsec|fuzzing|static analysis)\b", blob):
             cat = "cyber_yellow"
-        elif any(k in blob for k in ("devsecops", "code generation", "coding agent", "swe-bench", "repository")):
+        elif re.search(r"\b(devsecops|code generation|coding agent|swe-bench)\b", blob):
             cat = "devsecops_coding"
-        elif any(k in blob for k in ("rag", "retrieval", "rerank", "graphrag", "vector search")):
+        elif re.search(r"\b(rag|retrieval[- ]augmented|rerank\w*|graphrag|vector search)\b", blob):
             cat = "rag_frontier"
         else:
             continue
@@ -690,6 +690,28 @@ def scrape_github_repos(category, query, max_results=6, token=None):
 
 def redact(text):
     return SECRETS.sub("[REDACTED]", text or "")
+
+
+CATEGORY_REQUIRED_PATTERNS = {
+    "rag_frontier": re.compile(r"\b(rag|retrieval[- ]augmented|graphrag|rerank\w*|dense retrieval|hybrid search|hybrid retrieval|vector search|bm25|passage retrieval)\b", re.I),
+    "cyber_blue": re.compile(r"\b(soc|siem|sigma|yara|dfir|d3fend|malware|intrusion|threat hunting|threat detection|incident response|cybersecurity|blue[- ]team)\b", re.I),
+    "cyber_red": re.compile(r"\b(red[- ]team\w*|mitre att&ck|att&ck|adversary emulation|penetration test\w*|pentest\w*|exploit\w*|offensive security|jailbreak)\b", re.I),
+    "cyber_purple": re.compile(r"\b(purple[- ]team|detection engineering|attack simulation|breach and attack|caldera|atomic red|cyber defense|adversary|mitre)\b", re.I),
+    "cyber_yellow": re.compile(r"\b(appsec|owasp|sast|dast|semgrep|codeql|secure coding|vulnerability|cve|cwe|fuzzing|static analysis|code security)\b", re.I),
+    "devsecops_coding": re.compile(r"\b(devsecops|sbom|supply chain|ci/cd|iac|trivy|swe-bench|code generation|coding agent|code instruct|software engineering|code review|kubernetes security)\b", re.I),
+    "thai_ocr": re.compile(r"\b(ocr|document parsing|handwrit\w*|text recognition|thai|ภาษาไทย)\b|[\u0e00-\u0e7f]", re.I),
+    "thai_speech": re.compile(r"\b(asr|speech|tts|voice|audio|transcrib\w*|thai|ภาษาไทย)\b|[\u0e00-\u0e7f]", re.I),
+    "thai_nlp_code": re.compile(r"\b(thai|thailand|pythainlp|openthaigpt|typhoon|sea-lion|wangchan|pathumma)\b|[\u0e00-\u0e7f]", re.I),
+}
+
+
+def is_relevant(item):
+    """Whole-word category relevance guard to reject off-topic search false positives."""
+    pat = CATEGORY_REQUIRED_PATTERNS.get(item.get("category"))
+    if not pat:
+        return True
+    hay = f"{item.get('title', '')}\n{' '.join(item.get('tags') or [])}\n{item.get('content', '')}"
+    return bool(pat.search(hay))
 
 
 def score_quality(item, license_bucket):
@@ -983,6 +1005,18 @@ def run_scrape_round(
         dup = dedup.check_duplicate(item)
         if dup:
             stats["duplicates"] += 1
+            continue
+        if not is_relevant(item):
+            dedup.record(item, "rejected_off_topic", 0, round_id)
+            rejected.append({
+                "canonical_id": item["canonical_id"],
+                "title": item["title"],
+                "category": item["category"],
+                "quality_score": 0,
+                "reasons": ["off_topic_false_positive"],
+                "url": item.get("url", ""),
+            })
+            stats["rejected_quality"] += 1
             continue
         bucket, lic_reason = classify_license(
             item.get("license"), gated=bool(item.get("gated")), notes=item.get("content", "")
