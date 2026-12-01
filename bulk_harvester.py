@@ -25,6 +25,33 @@ import corpus_factory as cf
 
 DEFAULT_STAGING = Path.home() / "OpenBot" / "Shared" / "data-factory-nas"
 
+SLOP_PLACEHOLDER_ANSWERS = {
+    "", "none", "null", "n/a", "na", "nan", "unknown", "[]", "{}", "todo", "tbd", "undefined", "error",
+}
+REFUSAL_SLOP_RE = re.compile(
+    r"^(?:i(?:'m| am)\s+sorry[,.!]?\s+(?:but\s+)?i\s+(?:can(?:'t|not)|am\s+unable)"
+    r"|as\s+an\s+ai(?:\s+language\s+model)?"
+    r"|i\s+cannot\s+(?:assist|help|fulfill|comply)\s+with)",
+    re.I,
+)
+THAI_SCRIPT_RE = re.compile(r"[\u0e00-\u0e7f]{2,}")
+THAI_PII_ID_RE = re.compile(r"\b[1-8]\d{12}\b")
+THAI_PHONE_RE = re.compile(r"\b0[689]\d[- ]?\d{3}[- ]?\d{4}\b")
+ROW_HEADER_RE = re.compile(r"^(?:Source\s+)?Dataset:\s*[^\n]+\n", re.I)
+QUARANTINED_REUPLOAD_IDS = {k.lower() for k in cf.QUARANTINED_REUPLOADS}
+
+
+def _redact_all(text):
+    out = cf.redact(text or "")
+    out = THAI_PII_ID_RE.sub("[TH_ID_REDACTED]", out)
+    out = THAI_PHONE_RE.sub("[PHONE_REDACTED]", out)
+    return out
+
+
+def _dedup_payload(text_blob):
+    """Strip per-row Dataset/row_idx header so identical rows at different offsets deduplicate."""
+    return ROW_HEADER_RE.sub("", text_blob or "", count=1)
+
 VERIFIED_HF_ROW_SOURCES = [
     ("thai_nlp_code", "VISAI-AI/nitibench", "mit"),
     ("thai_nlp_code", "iapp/iapp_wiki_qa_squad", "mit"),
@@ -65,7 +92,7 @@ class RowDedupDB:
         self.conn.commit()
 
     def seen_or_add(self, row_id, text_blob, category, source):
-        sha = hashlib.sha256(cf.norm_text(text_blob).encode("utf-8")).hexdigest()
+        sha = hashlib.sha256(cf.norm_text(_dedup_payload(text_blob)).encode("utf-8")).hexdigest()
         if self.conn.execute("SELECT 1 FROM rows WHERE row_id = ? OR text_sha256 = ?", (row_id, sha)).fetchone():
             return True
         self.conn.execute(
@@ -90,15 +117,16 @@ class RowDedupDB:
 
 def _hf_token():
     tok = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
-    if tok:
+    if tok and tok.strip().startswith("hf_"):
         return tok.strip()
-    if shutil.which("hf"):
-        try:
-            r = subprocess.run(["hf", "auth", "token"], capture_output=True, text=True, timeout=5)
-            if r.returncode == 0 and r.stdout.strip().startswith("hf_"):
-                return r.stdout.strip()
-        except Exception:
-            pass
+    for hf_bin in (shutil.which("hf"), "/opt/homebrew/bin/hf", "/usr/local/bin/hf"):
+        if hf_bin and os.path.exists(hf_bin):
+            try:
+                r = subprocess.run([hf_bin, "auth", "token"], capture_output=True, text=True, timeout=5)
+                if r.returncode == 0 and r.stdout.strip().startswith("hf_"):
+                    return r.stdout.strip()
+            except Exception:
+                pass
     return ""
 
 
@@ -319,6 +347,52 @@ def _harvest_github_advisories(staging, row_db, state, max_pages=3):
     return added
 
 
+def _is_slop_text(s):
+    lo = (s or "").strip().lower()
+    if lo in SLOP_PLACEHOLDER_ANSWERS:
+        return True
+    if cf.SYNTHETIC_STUB_SLOP_RE.search(s or ""):
+        return True
+    if REFUSAL_SLOP_RE.search(lo):
+        return True
+    return False
+
+
+def _passes_category_lang_gate(cat, row_obj, combined_text):
+    if cat not in ("thai_nlp_code", "thai_speech", "thai_ocr"):
+        return True
+    lang_val = str(row_obj.get("language") or row_obj.get("lang") or row_obj.get("locale") or "").strip().lower()
+    if lang_val and lang_val not in ("th", "tha", "thai", "th-th", "th_th"):
+        return False
+    if THAI_SCRIPT_RE.search(combined_text or ""):
+        return True
+    return lang_val in ("th", "tha", "thai", "th-th", "th_th")
+
+
+def _extract_chat_messages(clean_dict):
+    raw_msgs = clean_dict.get("messages") or clean_dict.get("conversations")
+    if not isinstance(raw_msgs, list) or len(raw_msgs) < 2:
+        return None
+    norm = []
+    for m in raw_msgs:
+        if not isinstance(m, dict):
+            continue
+        role_raw = str(m.get("role") or m.get("from") or "").strip().lower()
+        role = {"human": "user", "user": "user", "gpt": "assistant", "assistant": "assistant", "bot": "assistant", "system": "system"}.get(role_raw)
+        content = m.get("content") if m.get("content") is not None else m.get("value")
+        if not role or content is None:
+            continue
+        c_str = _redact_all(str(content).strip())[:3200]
+        if not c_str:
+            continue
+        norm.append({"role": role, "content": c_str})
+    has_user = any(m["role"] == "user" and len(m["content"]) >= 6 for m in norm)
+    asst_msgs = [m["content"] for m in norm if m["role"] == "assistant"]
+    if not has_user or not asst_msgs or all(_is_slop_text(a) or len(a) < 4 for a in asst_msgs):
+        return None
+    return norm
+
+
 def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
     if not isinstance(row_obj, dict):
         return None, None
@@ -331,7 +405,18 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
             continue
         clean_dict[k] = v
 
-    # Detect standard chat / instruction / QA / reranker schemas
+    # 1. Native chat / multi-turn messages or conversations schema
+    chat_msgs = _extract_chat_messages(clean_dict)
+    if chat_msgs:
+        joined = "\n".join(f"{m['role'].capitalize()}: {m['content']}" for m in chat_msgs)
+        if not _passes_category_lang_gate(cat, clean_dict, joined):
+            return None, None
+        if cf.SYNTHETIC_STUB_SLOP_RE.search(joined):
+            return None, None
+        rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{joined[:3600]}"
+        return rag_text, chat_msgs
+
+    # 2. Detect standard instruction / QA / reranker schemas
     q = (
         clean_dict.get("question")
         or clean_dict.get("instruction")
@@ -349,6 +434,8 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         or clean_dict.get("response")
         or clean_dict.get("positive_answer")
         or clean_dict.get("patch")
+        or clean_dict.get("pos")
+        or clean_dict.get("document")
         or clean_dict.get("description")
     )
     ctx = (
@@ -362,17 +449,19 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
 
     # Thai speech transcript rows
     if cat == "thai_speech" and not q and clean_dict.get("text"):
-        tr = cf.redact(str(clean_dict["text"]).strip())
-        if len(tr) < 4:
+        tr = _redact_all(str(clean_dict["text"]).strip())
+        if len(tr) < 4 or _is_slop_text(tr) or not _passes_category_lang_gate(cat, clean_dict, tr):
             return None, None
         rag_text = f"Dataset: {ds_name} (row #{row_idx})\nThai Speech Transcript: {tr}"
         return rag_text, None
 
     if q and a:
-        q_str = cf.redact(str(q).strip())[:2400]
-        a_str = cf.redact(json.dumps(a, ensure_ascii=False) if isinstance(a, (list, dict)) else str(a).strip())[:3200]
-        ctx_str = cf.redact(json.dumps(ctx, ensure_ascii=False) if isinstance(ctx, (list, dict)) else str(ctx).strip())[:2000]
-        if len(q_str) < 6 or len(a_str) < 4:
+        q_str = _redact_all(str(q).strip())[:2400]
+        a_str = _redact_all(json.dumps(a, ensure_ascii=False) if isinstance(a, (list, dict)) else str(a).strip())[:3200]
+        ctx_str = _redact_all(json.dumps(ctx, ensure_ascii=False) if isinstance(ctx, (list, dict)) else str(ctx).strip())[:2000]
+        if len(q_str) < 6 or len(a_str) < 4 or _is_slop_text(q_str) or _is_slop_text(a_str):
+            return None, None
+        if not _passes_category_lang_gate(cat, clean_dict, f"{q_str}\n{ctx_str}\n{a_str}"):
             return None, None
         rag_text = f"Source Dataset: {ds_name} (#{row_idx})\nQuestion/Task: {q_str}\n" + (f"Context: {ctx_str}\n" if ctx_str else "") + f"Answer/Solution: {a_str}"
         user_msg = (f"{ctx_str}\n\n{q_str}" if ctx_str and len(ctx_str) < 1200 else q_str)
@@ -383,10 +472,67 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         return rag_text, sft_msgs
 
     # Generic structured fallback
-    serialized = cf.redact(json.dumps(clean_dict, ensure_ascii=False))
-    if len(serialized) < 45:
+    serialized = _redact_all(json.dumps(clean_dict, ensure_ascii=False))
+    if len(serialized) < 45 or cf.SYNTHETIC_STUB_SLOP_RE.search(serialized):
+        return None, None
+    if not _passes_category_lang_gate(cat, clean_dict, serialized):
         return None, None
     return f"Source Dataset: {ds_name} (#{row_idx})\nRecord: {serialized[:3200]}", None
+
+
+def _verify_hf_dataset_license(ds, declared_lic="", hdrs=None, cache=None, meta=None, readme_text=None):
+    """Enforce DF-06 free_commercial license & distillation-taint gate before streaming HF rows.
+
+    Returns (allowed: bool, resolved_license: str, reason: str).
+    """
+    cid = f"hf-dataset:{ds}"
+    cid_lo = cid.lower()
+    if cid_lo in cf.SFT_WEIGHT_TRAP_EXCLUSIONS:
+        return False, "", "excluded via SFT_WEIGHT_TRAP_EXCLUSIONS"
+    for qk, qreason in cf.QUARANTINED_REUPLOADS.items():
+        if cid_lo == qk.lower():
+            return False, "", f"quarantined: {qreason}"
+
+    if cache is not None and ds in cache and meta is None and readme_text is None:
+        entry = cache[ds]
+        return bool(entry.get("allowed")), str(entry.get("license") or ""), str(entry.get("reason") or "")
+
+    try:
+        if meta is None:
+            meta, _ = _http_json_with_headers(
+                f"https://huggingface.co/api/datasets/{urllib.parse.quote(ds, safe='/')}",
+                headers=hdrs,
+                timeout=12,
+            )
+        tags = meta.get("tags") or []
+        lic_tags = [t.split("license:", 1)[1] for t in tags if isinstance(t, str) and t.startswith("license:")]
+        gated = bool(meta.get("gated"))
+        if readme_text is None:
+            readme_text = ""
+            try:
+                req = urllib.request.Request(
+                    f"https://huggingface.co/datasets/{urllib.parse.quote(ds, safe='/')}/raw/main/README.md",
+                    headers={"User-Agent": cf.USER_AGENT, **(hdrs or {})},
+                )
+                with urllib.request.urlopen(req, timeout=10) as r:
+                    readme_text = r.read().decode("utf-8", errors="replace")[:12000]
+            except Exception:
+                pass
+        if cf.SFT_UNSAFE_CARD_RE.search(readme_text or ""):
+            res = {"allowed": False, "license": "", "reason": "SFT-unsafe / proprietary teacher card detected", "bucket": "to_buy_or_restricted"}
+            if cache is not None:
+                cache[ds] = res
+            return False, "", res["reason"]
+        lic_input = lic_tags if lic_tags else ("" if declared_lic == "permissive-verified" else declared_lic)
+        bucket, reason = cf.classify_license(lic_input, gated=gated, notes=readme_text, canonical_id=cid)
+        resolved = ",".join(lic_tags) if lic_tags else (declared_lic if declared_lic and declared_lic != "permissive-verified" else "")
+        allowed = (bucket == "free_commercial") and bool(resolved)
+        res = {"allowed": allowed, "license": resolved, "reason": reason, "bucket": bucket}
+        if cache is not None:
+            cache[ds] = res
+        return allowed, resolved, reason
+    except Exception as e:
+        return False, "", f"live HF license verification failed: {str(e)[:100]}"
 
 
 def _discover_dynamic_hf_sources(staging):
@@ -410,7 +556,7 @@ def _discover_dynamic_hf_sources(staging):
             if title.lower() in known:
                 continue
             known.add(title.lower())
-            discovered.append((cat, title, "permissive-verified"))
+            discovered.append((cat, title, ""))
     except Exception:
         pass
     return discovered
@@ -428,13 +574,16 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=200, max_d
 
     hf_cursors = state.setdefault("hf_row_offsets", {})
     splits_cache = state.setdefault("hf_splits_cache", {})
+    lic_cache = state.setdefault("hf_license_gate_cache", {})
     total_added = 0
     per_source = []
 
     for cat, ds, lic in selected:
-        cid_lo = f"hf-dataset:{ds.lower()}"
-        if cid_lo in cf.SFT_WEIGHT_TRAP_EXCLUSIONS:
+        allowed, verified_lic, gate_reason = _verify_hf_dataset_license(ds, declared_lic=lic, hdrs=hdrs, cache=lic_cache)
+        if not allowed:
+            per_source.append({"dataset": ds, "category": cat, "added": 0, "skipped_license_gate": gate_reason[:120]})
             continue
+        lic = verified_lic
         sp_info = splits_cache.get(ds)
         if not sp_info:
             try:
@@ -485,7 +634,7 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=200, max_d
                 rag_txt, sft_msgs = _row_to_rag_and_sft(cat, ds, lic, ridx, robj)
                 if not rag_txt:
                     continue
-                if cf.DISTILLATION_TAINT_RE.search(rag_txt) or cf.SFT_UNSAFE_CARD_RE.search(rag_txt):
+                if cf.DISTILLATION_TAINT_RE.search(rag_txt) or cf.SFT_UNSAFE_CARD_RE.search(rag_txt) or cf.CARD_CONTRADICTION_RE.search(rag_txt):
                     continue
                 rid = f"hf-row:{ds}:{cfg}:{split}:{ridx}"
                 if row_db.seen_or_add(rid, rag_txt, cat, ds):
