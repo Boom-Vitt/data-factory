@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261201-203304
+# 10-Bot Data Factory Council — round-20261201-203118
 
-- **Timestamp**: 2026-12-01T20:38:50.914979+00:00
+- **Timestamp**: 2026-12-01T21:00:20.031571+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 509 | **Duplicates Dropped**: 318
-- **Approved Free Commercial (RAG + Fine-tune)**: 81
-- **Approved ShareAlike (RAG only, flagged)**: 6
-- **Routed to To-Buy / License Wishlist**: 40
-- **Rejected (Low Quality)**: 64
+- **Candidates Scraped**: 2526 | **Duplicates Dropped**: 1924
+- **Approved Free Commercial (RAG + Fine-tune)**: 198
+- **Approved ShareAlike (RAG only, flagged)**: 83
+- **Routed to To-Buy / License Wishlist**: 121
+- **Rejected (Low Quality)**: 200
 
 ## 10-Bot Debate Summary
 
@@ -25,12 +25,12 @@
 
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
-| `rag_frontier` | 0 | 0 | — |
-| `cyber_blue` | 0 | 0 | — |
-| `cyber_red` | 0 | 0 | — |
-| `cyber_purple` | 0 | 0 | — |
-| `cyber_yellow` | 0 | 0 | — |
-| `devsecops_coding` | 81 | 6 | LiberCoders/FeatureBench |
-| `thai_ocr` | 0 | 0 | — |
-| `thai_speech` | 0 | 0 | — |
-| `thai_nlp_code` | 0 | 0 | — |
+| `rag_frontier` | 68 | 32 | run-llama/llama_index |
+| `cyber_blue` | 6 | 6 | google/magika |
+| `cyber_red` | 9 | 2 | ihebski/DefaultCreds-cheat-sheet |
+| `cyber_purple` | 7 | 0 | mitre-attack/mitreattack-python |
+| `cyber_yellow` | 29 | 13 | cloudflare/flan |
+| `devsecops_coding` | 61 | 25 | ekristen/aws-nuke |
+| `thai_ocr` | 7 | 4 | Do VLMs Read or Rewrite? On Transcription Faithfulness in Vision-Language Models |
+| `thai_speech` | 4 | 0 | XEmoRAG: Cross-Lingual Emotion Transfer with Controllable Intensity Using Retrieval-Augmented Generation |
+| `thai_nlp_code` | 7 | 1 | SEA-LION-v4.8: A Technical Report |
