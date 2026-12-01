@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-01 20:31 UTC | Total items: 1373
+Updated: 2026-12-01 20:36 UTC | Total items: 1369
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -1106,11 +1106,7 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `rag_frontier` | KShivendu/nanobeir-colbert-token-vectors | `other` | Missing or custom/unclear license (other) — audit or purchase rights before training | https://huggingface.co/datasets/KShivendu/nanobeir-colbert-token-vectors |
 | high | `rag_frontier` | Feargal/colbert-retrieval-mined-examples | `other` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/Feargal/colbert-retrieval-mined-examples |
 | high | `rag_frontier` | tuskanny/fiqa_colbertv2 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/tuskanny/fiqa_colbertv2 |
-| high | `rag_frontier` | NirDiamant/agents-towards-production | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/NirDiamant/agents-towards-production |
 | high | `rag_frontier` | memgraph/memgraph | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/memgraph/memgraph |
-| high | `rag_frontier` | NirDiamant/GenAI_Agents | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/NirDiamant/GenAI_Agents |
-| high | `rag_frontier` | sinaptik-ai/pandas-ai | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/sinaptik-ai/pandas-ai |
-| high | `rag_frontier` | weaviate/recipes | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/weaviate/recipes |
 | high | `rag_frontier` | morphik-org/morphik-core | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/morphik-org/morphik-core |
 | high | `cyber_blue` | LOCALINTEL: Generating Organizational Threat Intelligence from Global and Local Cyber Knowledge | `cc-by-nc-4.0` | Restricted / Non-Commercial / Custom license (cc-by-nc-4.0) — separate commercial license required | http://arxiv.org/abs/2401.10036v2 |
 | high | `cyber_blue` | Enhancing Reasoning Capacity of SLM using Cognitive Enhancement | `cc-by-nc-4.0` | Restricted / Non-Commercial / Custom license (cc-by-nc-4.0) — separate commercial license required | http://arxiv.org/abs/2404.01135v1 |
