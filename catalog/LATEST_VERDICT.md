@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261201-200103
+# 10-Bot Data Factory Council — round-20261201-201924
 
-- **Timestamp**: 2026-12-01T20:18:40.417155+00:00
+- **Timestamp**: 2026-12-01T20:25:27.050707+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 1568 | **Duplicates Dropped**: 1032
-- **Approved Free Commercial (RAG + Fine-tune)**: 145
-- **Approved ShareAlike (RAG only, flagged)**: 69
-- **Routed to To-Buy / License Wishlist**: 88
-- **Rejected (Low Quality)**: 234
+- **Candidates Scraped**: 638 | **Duplicates Dropped**: 356
+- **Approved Free Commercial (RAG + Fine-tune)**: 68
+- **Approved ShareAlike (RAG only, flagged)**: 37
+- **Routed to To-Buy / License Wishlist**: 65
+- **Rejected (Low Quality)**: 112
 
 ## 10-Bot Debate Summary
 
@@ -25,12 +25,12 @@
 
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
-| `rag_frontier` | 49 | 28 | OSU-NLP-Group/HippoRAG |
-| `cyber_blue` | 19 | 11 | ThreatDefence/agentic-attack-detections |
-| `cyber_red` | 23 | 16 | superagent-ai/superagent |
-| `cyber_purple` | 10 | 8 | RuleForge: Automated Generation and Validation for Web Vulnerability Detection at Scale |
-| `cyber_yellow` | 14 | 3 | corazawaf/coraza |
-| `devsecops_coding` | 13 | 1 | ChiefGyk3D/Clouds-Against-Humanity |
-| `thai_ocr` | 7 | 1 | freelawproject/doctor |
-| `thai_speech` | 2 | 0 | SynDataLab-EN/omnivoice-test-th |
-| `thai_nlp_code` | 8 | 1 | chakrit/kien-thai |
+| `rag_frontier` | 0 | 0 | — |
+| `cyber_blue` | 43 | 19 | The-Art-of-Hacking/h4cker |
+| `cyber_red` | 0 | 0 | — |
+| `cyber_purple` | 25 | 18 | cisagov/decider |
+| `cyber_yellow` | 0 | 0 | — |
+| `devsecops_coding` | 0 | 0 | — |
+| `thai_ocr` | 0 | 0 | — |
+| `thai_speech` | 0 | 0 | — |
+| `thai_nlp_code` | 0 | 0 | — |
