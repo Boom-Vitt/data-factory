@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261201-191444
+# 10-Bot Data Factory Council — round-20261201-191835
 
-- **Timestamp**: 2026-12-01T19:18:35.641828+00:00
+- **Timestamp**: 2026-12-01T19:22:10.008826+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 537 | **Duplicates Dropped**: 271
-- **Approved Free Commercial (RAG + Fine-tune)**: 98
-- **Approved ShareAlike (RAG only, flagged)**: 20
-- **Routed to To-Buy / License Wishlist**: 60
-- **Rejected (Low Quality)**: 88
+- **Candidates Scraped**: 381 | **Duplicates Dropped**: 96
+- **Approved Free Commercial (RAG + Fine-tune)**: 119
+- **Approved ShareAlike (RAG only, flagged)**: 2
+- **Routed to To-Buy / License Wishlist**: 52
+- **Rejected (Low Quality)**: 112
 
 ## 10-Bot Debate Summary
 
@@ -25,12 +25,12 @@
 
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
-| `rag_frontier` | 0 | 0 | — |
+| `rag_frontier` | 119 | 2 | DemonDamon/AgenticX |
 | `cyber_blue` | 0 | 0 | — |
 | `cyber_red` | 0 | 0 | — |
 | `cyber_purple` | 0 | 0 | — |
 | `cyber_yellow` | 0 | 0 | — |
 | `devsecops_coding` | 0 | 0 | — |
-| `thai_ocr` | 42 | 5 | Delores-Lin/MDPBench |
-| `thai_speech` | 15 | 4 | Empowering Global Voices: A Data-Efficient, Phoneme-Tone Adaptive Approach to High-Fidelity Speech Synthesis |
-| `thai_nlp_code` | 41 | 11 | open-law-data-thailand/soc-ratchakitcha |
+| `thai_ocr` | 0 | 0 | — |
+| `thai_speech` | 0 | 0 | — |
+| `thai_nlp_code` | 0 | 0 | — |
