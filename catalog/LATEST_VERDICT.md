@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261201-192210
+# 10-Bot Data Factory Council — round-20261201-192441
 
-- **Timestamp**: 2026-12-01T19:24:41.437408+00:00
+- **Timestamp**: 2026-12-01T19:28:03.787949+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 386 | **Duplicates Dropped**: 142
-- **Approved Free Commercial (RAG + Fine-tune)**: 92
-- **Approved ShareAlike (RAG only, flagged)**: 8
-- **Routed to To-Buy / License Wishlist**: 35
-- **Rejected (Low Quality)**: 109
+- **Candidates Scraped**: 479 | **Duplicates Dropped**: 129
+- **Approved Free Commercial (RAG + Fine-tune)**: 155
+- **Approved ShareAlike (RAG only, flagged)**: 12
+- **Routed to To-Buy / License Wishlist**: 91
+- **Rejected (Low Quality)**: 92
 
 ## 10-Bot Debate Summary
 
@@ -26,10 +26,10 @@
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
 | `rag_frontier` | 0 | 0 | — |
-| `cyber_blue` | 57 | 5 | google/timesketch |
-| `cyber_red` | 0 | 0 | — |
-| `cyber_purple` | 35 | 3 | Smart Medical IoT Security Vulnerabilities: Real-Time MITM Attack Analysis, Lightweight Encryption Implementation, and Practitioner Perceptions in Underdeveloped Nigerian Healthcare Systems |
-| `cyber_yellow` | 0 | 0 | — |
+| `cyber_blue` | 0 | 0 | — |
+| `cyber_red` | 74 | 5 | Jieyab89/OSINT-Cheat-sheet |
+| `cyber_purple` | 0 | 0 | — |
+| `cyber_yellow` | 81 | 7 | google/osv-scanner |
 | `devsecops_coding` | 0 | 0 | — |
 | `thai_ocr` | 0 | 0 | — |
 | `thai_speech` | 0 | 0 | — |
