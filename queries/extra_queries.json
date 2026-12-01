@@ -488,7 +488,10 @@
   "cyber_blue": {
     "arxiv": [
       "all:(\"security operations center\" OR \"alert triage\" OR \"threat hunting\" OR \"log anomaly detection\") AND cat:cs.CR",
-      "all:((\"MITRE D3FEND\" OR \"Sigma rule\" OR \"YARA\" OR \"digital forensics\" OR \"DFIR\" OR \"SOC analyst\") AND (\"LLM\" OR \"detection\" OR \"triage\")) AND cat:cs.CR"
+      "all:((\"MITRE D3FEND\" OR \"Sigma rule\" OR \"YARA\" OR \"digital forensics\" OR \"DFIR\" OR \"SOC analyst\") AND (\"LLM\" OR \"detection\" OR \"triage\")) AND cat:cs.CR",
+      "all:((\"DFIR-Metric\" OR \"digital forensics\" OR \"memory forensics\" OR \"incident response\" OR \"root cause analysis\") AND (\"benchmark\" OR \"LLM\" OR \"agent\" OR \"dataset\")) AND cat:cs.CR",
+      "all:((\"provenance graph\" OR \"EDR\" OR \"endpoint detection\" OR \"SIEM\" OR \"threat intelligence\") AND (\"APT\" OR \"attack detection\" OR \"alert correlation\" OR \"Sigma\" OR \"YARA\")) AND cat:cs.CR",
+      "all:((\"cyber threat intelligence\" OR \"CTI\" OR \"malware analysis\" OR \"SOC\") AND (\"knowledge graph\" OR \"MITRE ATT&CK\" OR \"MITRE D3FEND\" OR \"RAG\" OR \"benchmark\")) AND (cat:cs.CR OR cat:cs.CL)"
     ],
     "hf_datasets": [
       {
@@ -535,6 +538,31 @@
         "search": "mitre d3fend",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "cyber threat intelligence",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "incident response",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "malware analysis",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "security logs",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "phishing detection",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -544,7 +572,10 @@
       "velociraptor OR misp OR thehive OR \"mitre d3fend\" detection stars:>150 pushed:>2025-01-01",
       "org:SigmaHQ OR org:Yara-Rules OR org:elastic detection-rules OR org:splunk security_content",
       "\"mitre d3fend\" OR (velociraptor dfir) OR (chainsaw evtx) OR (hayabusa evtx) stars:>100",
-      "wazuh-rules OR falco-rules OR osquery OR \"ocsf\" schema OR \"kql\" \"threat hunting\" stars:>100"
+      "wazuh-rules OR falco-rules OR osquery OR \"ocsf\" schema OR \"kql\" \"threat hunting\" stars:>100",
+      "\"yara-x\" OR \"volatility3\" OR \"suricata\" OR \"zeek\" detection OR forensics stars:>150 pushed:>2025-01-01",
+      "\"DFIR\" OR \"memory forensics\" OR \"evtx\" OR \"sysmon\" OR \"incident response\" stars:>100 pushed:>2025-01-01",
+      "\"threat-hunting\" OR \"siem\" OR \"soc\" OR \"cti\" \"mitre\" OR \"sigma\" OR \"yara\" stars:>50 pushed:>2025-01-01"
     ]
   },
   "cyber_red": {
@@ -598,7 +629,9 @@
       "all:(\"detection engineering\" OR \"attack-defense\" OR \"cyber range\" OR \"MITRE ATT&CK mapping\") AND cat:cs.CR",
       "all:(\"breach and attack simulation\" OR \"autonomous cyber defense\" OR \"adversary emulation\") AND (cat:cs.CR OR cat:cs.AI)",
       "all:((\"MITRE ATT&CK\" OR \"Sigma\" OR \"detection rule\") AND (\"LLM\" OR \"automated\" OR \"mapping\" OR \"threat hunting\")) AND (cat:cs.CR OR cat:cs.AI)",
-      "all:((\"CybORG\" OR \"cyber defense\" OR \"attack graph\" OR \"purple team\" OR \"adversary emulation\") AND (\"reinforcement learning\" OR \"agent\" OR \"simulation\")) AND (cat:cs.CR OR cat:cs.AI)"
+      "all:((\"CybORG\" OR \"cyber defense\" OR \"attack graph\" OR \"purple team\" OR \"adversary emulation\") AND (\"reinforcement learning\" OR \"agent\" OR \"simulation\")) AND (cat:cs.CR OR cat:cs.AI)",
+      "all:((\"CySecBench\" OR \"CSEBenchmark\" OR \"Purple Llama\" OR \"adversarial co-evolution\" OR \"detection-as-code\") AND (\"cybersecurity\" OR \"defense\" OR \"benchmark\" OR \"LLM\")) AND (cat:cs.CR OR cat:cs.AI)",
+      "all:((\"MITRE D3FEND\" OR \"ATT&CK\" OR \"cyber deception\" OR \"honeypot\" OR \"purple team\") AND (\"detection\" OR \"response\" OR \"autonomous\" OR \"playbook\")) AND (cat:cs.CR OR cat:cs.AI)"
     ],
     "hf_datasets": [
       {
@@ -635,13 +668,36 @@
         "search": "security operations",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "cybersecurity benchmark",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "mitre attack",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "cti",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "threat intelligence",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
       "\"detection-engineering\" OR \"atomic-red-team\" OR \"attack-range\" stars:>100 pushed:>2025-01-01",
       "\"purple-team\" OR \"caldera\" OR \"sigma\" \"mitre\" stars:>100 pushed:>2025-01-01",
       "stratus-red-team OR \"security-datasets\" OR \"detectionlab\" OR \"vectr\" mitre OR detection stars:>100 pushed:>2024-06-01",
-      "topic:detection-engineering OR topic:purple-team OR topic:adversary-emulation stars:>50 pushed:>2025-01-01"
+      "topic:detection-engineering OR topic:purple-team OR topic:adversary-emulation stars:>50 pushed:>2025-01-01",
+      "\"mitre\" (\"d3fend\" OR \"attack-stix\" OR \"caldera\" OR \"car\") stars:>50 pushed:>2024-06-01",
+      "\"detection-as-code\" OR \"purple-team\" OR \"adversary-emulation\" OR \"threat-emulation\" stars:>30 pushed:>2025-01-01",
+      "\"sigma\" OR \"yara\" (\"llm\" OR \"agent\" OR \"converter\" OR \"benchmark\") cybersecurity OR detection stars:>30 pushed:>2025-01-01"
     ]
   },
   "cyber_yellow": {
