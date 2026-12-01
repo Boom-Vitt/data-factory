@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261201-190627
+# 10-Bot Data Factory Council — round-20261201-191444
 
-- **Timestamp**: 2026-12-01T19:14:44.277629+00:00
+- **Timestamp**: 2026-12-01T19:18:35.641828+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 1246 | **Duplicates Dropped**: 598
-- **Approved Free Commercial (RAG + Fine-tune)**: 338
-- **Approved ShareAlike (RAG only, flagged)**: 16
-- **Routed to To-Buy / License Wishlist**: 93
-- **Rejected (Low Quality)**: 201
+- **Candidates Scraped**: 537 | **Duplicates Dropped**: 271
+- **Approved Free Commercial (RAG + Fine-tune)**: 98
+- **Approved ShareAlike (RAG only, flagged)**: 20
+- **Routed to To-Buy / License Wishlist**: 60
+- **Rejected (Low Quality)**: 88
 
 ## 10-Bot Debate Summary
 
@@ -25,12 +25,12 @@
 
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
-| `rag_frontier` | 72 | 2 | nageoffer/ragent |
-| `cyber_blue` | 24 | 1 | Decision-Focused Learning for Cyber-Physical Risk-Aware Power Grid Operations |
-| `cyber_red` | 42 | 4 | MDX-Tom/gpt-instruct |
-| `cyber_purple` | 19 | 0 | STRIKE: A Structured Taxonomy of Cybercrime for Risk, Impact, Knowledge, and Evolution |
-| `cyber_yellow` | 45 | 3 | openziti/ziti |
-| `devsecops_coding` | 49 | 2 | LodyAI/Lody |
-| `thai_ocr` | 39 | 1 | datalab-to/marker |
-| `thai_speech` | 25 | 3 | Culturally-Adapted Red-Teaming Across East and Southeast Asian Contexts: A Methodological and Comparative Analysis |
-| `thai_nlp_code` | 23 | 0 | ASCRIBE: Atomic and Significance-Based Reasoning for Thai Clinical SOAP Note Generation |
+| `rag_frontier` | 0 | 0 | — |
+| `cyber_blue` | 0 | 0 | — |
+| `cyber_red` | 0 | 0 | — |
+| `cyber_purple` | 0 | 0 | — |
+| `cyber_yellow` | 0 | 0 | — |
+| `devsecops_coding` | 0 | 0 | — |
+| `thai_ocr` | 42 | 5 | Delores-Lin/MDPBench |
+| `thai_speech` | 15 | 4 | Empowering Global Voices: A Data-Efficient, Phoneme-Tone Adaptive Approach to High-Fidelity Speech Synthesis |
+| `thai_nlp_code` | 41 | 11 | open-law-data-thailand/soc-ratchakitcha |
