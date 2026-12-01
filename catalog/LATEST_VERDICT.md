@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261201-202521
+# 10-Bot Data Factory Council — round-20261201-203304
 
-- **Timestamp**: 2026-12-01T20:31:28.047206+00:00
+- **Timestamp**: 2026-12-01T20:38:50.914979+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 772 | **Duplicates Dropped**: 429
-- **Approved Free Commercial (RAG + Fine-tune)**: 103
-- **Approved ShareAlike (RAG only, flagged)**: 67
-- **Routed to To-Buy / License Wishlist**: 32
-- **Rejected (Low Quality)**: 141
+- **Candidates Scraped**: 509 | **Duplicates Dropped**: 318
+- **Approved Free Commercial (RAG + Fine-tune)**: 81
+- **Approved ShareAlike (RAG only, flagged)**: 6
+- **Routed to To-Buy / License Wishlist**: 40
+- **Rejected (Low Quality)**: 64
 
 ## 10-Bot Debate Summary
 
@@ -27,10 +27,10 @@
 |---|---:|---:|---|
 | `rag_frontier` | 0 | 0 | — |
 | `cyber_blue` | 0 | 0 | — |
-| `cyber_red` | 45 | 24 | BitterSecurity/Decepticon |
+| `cyber_red` | 0 | 0 | — |
 | `cyber_purple` | 0 | 0 | — |
-| `cyber_yellow` | 58 | 43 | trickest/cve |
-| `devsecops_coding` | 0 | 0 | — |
+| `cyber_yellow` | 0 | 0 | — |
+| `devsecops_coding` | 81 | 6 | LiberCoders/FeatureBench |
 | `thai_ocr` | 0 | 0 | — |
 | `thai_speech` | 0 | 0 | — |
 | `thai_nlp_code` | 0 | 0 | — |

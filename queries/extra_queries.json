@@ -1341,7 +1341,13 @@
       "all:((\"Dockerfile\" OR \"Helm\" OR \"Kubernetes RBAC\" OR \"Kyverno\" OR \"eBPF\") AND (\"security\" OR \"misconfiguration\" OR \"policy\" OR \"vulnerability\")) AND (cat:cs.CR OR cat:cs.SE)",
       "all:((\"Model Context Protocol\" OR \"MCP server\" OR \"coding agent\") AND (\"security\" OR \"tool poisoning\" OR \"sandbox\" OR \"vulnerability\")) AND (cat:cs.CR OR cat:cs.SE)",
       "all:((\"SWE-bench\" OR \"SWE-rebench\" OR \"Multi-SWE-bench\" OR \"Terminal-Bench\" OR \"R2E-Gym\") AND (\"agent\" OR \"repository\" OR \"benchmark\" OR \"trajectory\")) AND (cat:cs.SE OR cat:cs.CL)",
-      "all:((\"dependency confusion\" OR \"typosquatting\" OR \"malicious package\" OR \"npm\" OR \"PyPI\") AND (\"software supply chain\" OR \"detection\" OR \"SBOM\")) AND (cat:cs.CR OR cat:cs.SE)"
+      "all:((\"dependency confusion\" OR \"typosquatting\" OR \"malicious package\" OR \"npm\" OR \"PyPI\") AND (\"software supply chain\" OR \"detection\" OR \"SBOM\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"OpenVEX\" OR \"VEX\" OR \"CycloneDX\" OR \"SPDX\" OR \"OSV\") AND (\"SBOM\" OR \"vulnerability\" OR \"supply chain\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"secret detection\" OR \"secret scanning\" OR \"credential leak\" OR \"hardcoded secret\") AND (\"CI/CD\" OR \"GitHub\" OR \"repository\" OR \"DevSecOps\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"IaC-Eval\" OR \"Terraform\" OR \"Ansible\" OR \"CloudFormation\" OR \"Infrastructure as Code\") AND (\"misconfiguration\" OR \"security\" OR \"LLM\" OR \"benchmark\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"FeatureBench\" OR \"SWE-EVO\" OR \"SWE-Fixer\" OR \"SWE-Lancer\" OR \"BigCodeBench\" OR \"SWE-bench Pro\") AND (\"coding agent\" OR \"software engineering\" OR \"repository\" OR \"benchmark\")) AND (cat:cs.SE OR cat:cs.CL)",
+      "all:((\"agent sandbox\" OR \"code execution sandbox\" OR \"gVisor\" OR \"Firecracker\" OR \"container isolation\") AND (\"coding agent\" OR \"LLM\" OR \"security\" OR \"DevSecOps\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"pipeline poisoning\" OR \"GitHub Actions\" OR \"workflow security\" OR \"actionlint\" OR \"zizmor\" OR \"poutine\") AND (\"CI/CD\" OR \"supply chain\" OR \"vulnerability\" OR \"security\")) AND (cat:cs.CR OR cat:cs.SE)"
     ],
     "hf_datasets": [
       {
@@ -1478,6 +1484,67 @@
         "search": "kubernetes",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "cyclonedx",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "iac-eval",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "bigcodebench",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "FeatureBench",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "SWE-EVO",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "SWE-Fixer",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "swe-rl",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "agentic coding",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "MCP-Atlas",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "program repair",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "bfcl",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "SWE-bench",
+        "sort": "lastModified",
+        "direction": "-1",
+        "limit": 10
       }
     ],
     "github": [
@@ -1498,7 +1565,25 @@
       "org:SWE-bench org:SWE-agent org:OpenHands stars:>500",
       "org:chainguard-dev org:guacsec org:chainloop-dev stars:>200",
       "\"zizmor\" OR \"gitleaks\" OR \"osv-scanner\" OR \"kube-linter\" stars:>500",
-      "\"terminal-bench\" OR \"multi-swe-bench\" OR \"swe-rebench\" OR \"r2e-gym\" stars:>100"
+      "\"terminal-bench\" OR \"multi-swe-bench\" OR \"swe-rebench\" OR \"r2e-gym\" stars:>100",
+      "org:sigstore cosign OR rekor OR fulcio",
+      "org:ossf scorecard OR allstar OR malicious-packages",
+      "org:slsa-framework slsa OR slsa-github-generator OR slsa-verifier",
+      "org:open-policy-agent opa OR conftest OR gatekeeper-library",
+      "org:kyverno kyverno OR policies",
+      "org:aquasecurity kube-bench OR tfsec OR trivy-operator OR chain-bench OR kube-hunter",
+      "org:bridgecrewio checkov",
+      "org:zizmorcore zizmor",
+      "org:gitleaks gitleaks",
+      "org:stackrox kube-linter",
+      "org:step-security harden-runner",
+      "org:chainguard-dev apko OR melange",
+      "org:boostsecurityio poutine",
+      "org:chainloop-dev chainloop",
+      "org:SWE-bench SWE-bench OR SWE-smith",
+      "org:SWE-agent SWE-agent OR SWE-ReX",
+      "org:OpenHands OpenHands OR software-agent-sdk",
+      "\"kubeshark\" OR \"terrascan\" OR \"bigcodebench\" OR \"livecodebench\" OR \"actionlint\" stars:>300"
     ]
   }
 }
