@@ -1,6 +1,6 @@
 # Open-Weight Model Distillation & Synthetic Data Rights Audit
 
-Updated: 2026-12-01 19:45 UTC
+Updated: 2026-12-01 19:48 UTC
 
 | Model | Category | License | Distillation Status | Commercial Synthetic Data | Notes |
 |---|---|---|---|:---:|---|
@@ -31,7 +31,9 @@ Updated: 2026-12-01 19:45 UTC
 | [aisingapore/Qwen-SEA-LION-OCR-4B](https://huggingface.co/aisingapore/Qwen-SEA-LION-OCR-4B) | Thai OCR | `Research-Use RAIL-M` | **FORBIDDEN_COMMERCIAL** | — | Strictly non-commercial research only; forbids production use of model, derivatives, or outputs. |
 | [k2-fsa/OmniVoice](https://huggingface.co/k2-fsa/OmniVoice) | TTS / Voice Clone | `CC-BY-NC + Higgs Audio 2` | **FORBIDDEN_COMMERCIAL** | — | Weights are Non-Commercial (CC-BY-NC); do NOT use for commercial distillation. |
 | [fishaudio/drama-3](https://huggingface.co/fishaudio/drama-3) | TTS / Voice Clone | `Fish Audio Research-NC` | **FORBIDDEN_COMMERCIAL** | — | Research & non-commercial use only. |
-| [datalab-to/marker (weights)](https://huggingface.co/datalab-to/marker (weights)) | OCR / PDF Parsing | `Modified AI Pubs OpenRAIL-M` | **FORBIDDEN_COMMERCIAL** | — | Repo code is Apache-2.0, but model weights cap commercial revenue (<$5M) & forbid competing models. |
+| [datalab-to/marker (weights)](https://github.com/datalab-to/marker) | OCR / PDF Parsing | `Modified AI Pubs OpenRAIL-M` | **FORBIDDEN_COMMERCIAL** | — | Repo code is Apache-2.0, but model weights cap commercial revenue (<$5M) & forbid competing models. |
+| [datalab-to/surya (weights)](https://github.com/datalab-to/surya) | OCR / Document Layout | `Modified AI Pubs OpenRAIL-M` | **FORBIDDEN_COMMERCIAL** | — | Repo code is Apache-2.0, but Surya OCR model weights use Modified AI Pubs OpenRAIL-M (revenue cap <$5M & commercial restrictions). |
+| [datalab-to/chandra (weights)](https://github.com/datalab-to/chandra) | OCR / Document Parsing | `Modified OpenRAIL-M` | **FORBIDDEN_COMMERCIAL** | — | Repo code is Apache-2.0, but Chandra OCR weights use Modified OpenRAIL-M (free only under $2M funding/revenue; forbids competing models). |
 | [datalab-to/indra-ocr](https://huggingface.co/datalab-to/indra-ocr) | OCR | `Modified AI Pubs OpenRAIL-M` | **FORBIDDEN_COMMERCIAL** | — | Weights use Modified OpenRAIL-M; do NOT use as commercial OCR distillation teacher. |
 | [JTS-AI/JaiTTS-F5TTS](https://huggingface.co/JTS-AI/JaiTTS-F5TTS) | Thai TTS | `CC-BY-NC-4.0` | **FORBIDDEN_COMMERCIAL** | — | Wrapper repos are Apache-2.0, but underlying JaiTTS weights are strictly Non-Commercial. |
 | [scb10x/llama3.1-typhoon2-audio-8b-instruct](https://huggingface.co/scb10x/llama3.1-typhoon2-audio-8b-instruct) | Thai Audio / Speech LLM | `Llama 3.1 Community License` | **FORBIDDEN_OTHER_MODELS** | — | Repo code is Apache-2.0, but weights inherit Llama 3.1 restriction against training non-Llama models. |

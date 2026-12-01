@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261201-193046
+# 10-Bot Data Factory Council — round-20261201-194509
 
-- **Timestamp**: 2026-12-01T19:45:09.834209+00:00
+- **Timestamp**: 2026-12-01T19:48:09.918359+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 1646 | **Duplicates Dropped**: 930
-- **Approved Free Commercial (RAG + Fine-tune)**: 226
-- **Approved ShareAlike (RAG only, flagged)**: 106
-- **Routed to To-Buy / License Wishlist**: 188
-- **Rejected (Low Quality)**: 196
+- **Candidates Scraped**: 382 | **Duplicates Dropped**: 137
+- **Approved Free Commercial (RAG + Fine-tune)**: 60
+- **Approved ShareAlike (RAG only, flagged)**: 19
+- **Routed to To-Buy / License Wishlist**: 52
+- **Rejected (Low Quality)**: 114
 
 ## 10-Bot Debate Summary
 
@@ -25,12 +25,12 @@
 
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
-| `rag_frontier` | 33 | 5 | ScrapeGraphAI/Scrapegraph-ai |
-| `cyber_blue` | 31 | 11 | Bert-JanP/Hunting-Queries-Detection-Rules |
-| `cyber_red` | 33 | 22 | GH05TCREW/pentestagent |
-| `cyber_purple` | 21 | 10 | Passive Reconnaissance of Routing-Layer Defenses in OLSR-Based MANETs using ML |
-| `cyber_yellow` | 35 | 23 | microcosm-cc/bluemonday |
-| `devsecops_coding` | 49 | 19 | baidu/openrasp |
-| `thai_ocr` | 12 | 4 | sml2h3/ddddocr |
-| `thai_speech` | 1 | 2 | SeaLLMs/SeaBench-Audio |
-| `thai_nlp_code` | 11 | 10 | aisingapore/Small-SEA-Instruct-2602 |
+| `rag_frontier` | 0 | 0 | — |
+| `cyber_blue` | 0 | 0 | — |
+| `cyber_red` | 0 | 0 | — |
+| `cyber_purple` | 0 | 0 | — |
+| `cyber_yellow` | 0 | 0 | — |
+| `devsecops_coding` | 60 | 19 | SWE-bench-Live/MultiLang |
+| `thai_ocr` | 0 | 0 | — |
+| `thai_speech` | 0 | 0 | — |
+| `thai_nlp_code` | 0 | 0 | — |

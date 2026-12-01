@@ -336,6 +336,7 @@ assert cf.classify_license(
 )[0] == "free_commercial"
 dist_md = (root / "distillation/DISTILLATION_AUDIT.md").read_text(encoding="utf-8")
 assert "datalab-to/surya (weights)" in dist_md
+assert "datalab-to/chandra (weights)" in dist_md
 assert "](https://huggingface.co/datalab-to/marker (weights))" not in dist_md
 
 # 9. Round-190627 council verdict regressions: slug/version dedup, awesome-* RAG block, weight-trap SFT guard, genomics OCR
@@ -408,5 +409,110 @@ cf.run_scrape_round(root=wt_root, offline_candidates=[{
 }])
 assert (wt_root / "rag/thai_ocr/chunks.jsonl").exists()
 assert not (wt_root / "finetune/thai_ocr/sft.jsonl").exists(), "Weight-trap repo must stay RAG-only"
+
+# 10. DF-07 hourly quality, dedup & anti-slop critic regressions
+# 10a. Long (>2000-char) cross-owner mirror dedup symmetry ([:1500] on both record and check)
+dedup4 = cf.DedupStore(tmp / "long_mirror_dedup.sqlite")
+long_body = " ".join(f"telemetry_token_{i} detection_rule_{i} incident_graph_{i}" for i in range(90))
+assert len(long_body) > 2200
+dedup4.record({
+    "canonical_id": "hf-dataset:ownerA/soc-corpus-main",
+    "category": "cyber_blue",
+    "title": "ownerA/soc-corpus-main",
+    "content": f"Dataset: ownerA/soc-corpus-main\nDescription: {long_body}",
+}, "free_commercial", 90, "r1")
+assert dedup4.check_duplicate({
+    "canonical_id": "hf-dataset:ownerB/completely-different-name",
+    "category": "cyber_blue",
+    "title": "ownerB/completely-different-name",
+    "content": f"Dataset: ownerB/completely-different-name\nDescription: {long_body}",
+}) == "near_duplicate_content"
+dedup4.close()
+
+# 10b. Expanded secret patterns (Groq, xAI, Stripe webhook, SendGrid, Slack/Discord webhooks)
+extra_secrets = (
+    "groq=gsk_" + "B" * 24
+    + " xai=xai-" + "C" * 24
+    + " stripe=whsec_" + "D" * 24
+    + " sg=SG." + "E" * 22 + "." + "F" * 22
+    + " slack=https://hooks." + "slack.com/services/" + "T" + "0" * 8 + "/" + "B" + "0" * 8 + "/" + "X" * 24
+    + " discord=https://discord" + ".com/api/webhooks/" + "1" * 18 + "/" + "a" * 32
+)
+redacted_extra = cf.redact(extra_secrets)
+for marker in ("gsk_", "xai-", "whsec_", "SG.", "hooks.slack.com/services", "discord.com/api/webhooks"):
+    assert marker not in redacted_extra, redacted_extra
+
+# 10c. Off-topic false-positive exclusions across categories
+assert not cf.is_relevant({
+    "source": "arxiv",
+    "category": "cyber_blue",
+    "title": "LASA: Enhancing SoC Security Verification with LLM-Aided Property Generation",
+    "tags": ["cs.CR"],
+    "content": "Abstract:\nEnsuring the security of modern System-on-Chip (SoC) designs via hardware security verification.",
+})
+assert not cf.is_relevant({
+    "source": "github",
+    "category": "cyber_red",
+    "title": "elripalda/RecompStore",
+    "tags": ["ps5-jailbreak", "playstation-5"],
+    "content": "Description: RecompStore: the free homebrew app store for jailbroken PS5.",
+})
+assert not cf.is_relevant({
+    "source": "github",
+    "category": "cyber_red",
+    "title": "rileytestut/Clip",
+    "tags": ["ios"],
+    "content": "Description: Clip is a clipboard manager for iOS — no jailbreak required.",
+})
+assert not cf.is_relevant({
+    "source": "huggingface-datasets",
+    "category": "cyber_yellow",
+    "title": "LALM-emotional-vulnerability/cosyvoice-clone",
+    "tags": [],
+    "content": "Description: LALM Emotional Vulnerability Dataset with synthesized emotional speech instructions.",
+})
+assert not cf.is_relevant({
+    "source": "arxiv",
+    "category": "thai_speech",
+    "title": "Part of Speech Tagging in Thai Language Using Support Vector Machine",
+    "tags": ["cs.CL"],
+    "content": "Abstract:\nConstructing a practical Thai part-of-speech tagger with SVM.",
+})
+assert not cf.is_relevant({
+    "source": "arxiv",
+    "category": "thai_speech",
+    "title": "khammoon: From a Linguistic Guideline to a Thai Morpheme Segmenter",
+    "tags": ["cs.CL"],
+    "content": "Abstract:\nThai morpheme segmentation for spoken and written corpora.",
+})
+assert not cf.is_relevant({
+    "source": "arxiv",
+    "category": "thai_nlp_code",
+    "title": "Deep Learning-Based Breast Cancer Detection in Mammography in Thai Population",
+    "tags": ["eess.IV"],
+    "content": "Abstract:\nMulti-center validation of mammography breast cancer detection in Thailand.",
+})
+assert not cf.is_relevant({
+    "source": "huggingface-datasets",
+    "category": "thai_ocr",
+    "title": "Sigurdur/icelandic-ocr-benchmark",
+    "tags": ["image-to-text"],
+    "content": "Description: Icelandic OCR Benchmark for evaluating OCR accuracy on Icelandic-language scans.",
+})
+assert cf.is_relevant({
+    "source": "github",
+    "category": "thai_ocr",
+    "title": "JaidedAI/EasyOCR",
+    "tags": ["ocr"],
+    "content": "Description: Ready-to-use OCR with 80+ supported languages including Thai, Latin, and Devanagari scripts.",
+}), "Multilingual OCR library supporting Thai must stay relevant"
+
+# 10d. Low-lexical-diversity repeated-title stub penalized in score_quality
+dup_title_score, dup_title_notes = cf.score_quality({
+    "source": "huggingface-datasets",
+    "signals": {"downloads": 200},
+    "content": "Dataset: x/y\nDescription: Thai wiki more instruction dataset # Thai wiki more instruction dataset",
+}, "free_commercial")
+assert dup_title_score < 60 and "thin_description_stub" in dup_title_notes, (dup_title_score, dup_title_notes)
 
 print("corpus_factory ok")
