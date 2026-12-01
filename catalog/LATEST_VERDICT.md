@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261201-191835
+# 10-Bot Data Factory Council — round-20261201-192210
 
-- **Timestamp**: 2026-12-01T19:22:10.008826+00:00
+- **Timestamp**: 2026-12-01T19:24:41.437408+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 381 | **Duplicates Dropped**: 96
-- **Approved Free Commercial (RAG + Fine-tune)**: 119
-- **Approved ShareAlike (RAG only, flagged)**: 2
-- **Routed to To-Buy / License Wishlist**: 52
-- **Rejected (Low Quality)**: 112
+- **Candidates Scraped**: 386 | **Duplicates Dropped**: 142
+- **Approved Free Commercial (RAG + Fine-tune)**: 92
+- **Approved ShareAlike (RAG only, flagged)**: 8
+- **Routed to To-Buy / License Wishlist**: 35
+- **Rejected (Low Quality)**: 109
 
 ## 10-Bot Debate Summary
 
@@ -25,10 +25,10 @@
 
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
-| `rag_frontier` | 119 | 2 | DemonDamon/AgenticX |
-| `cyber_blue` | 0 | 0 | — |
+| `rag_frontier` | 0 | 0 | — |
+| `cyber_blue` | 57 | 5 | google/timesketch |
 | `cyber_red` | 0 | 0 | — |
-| `cyber_purple` | 0 | 0 | — |
+| `cyber_purple` | 35 | 3 | Smart Medical IoT Security Vulnerabilities: Real-Time MITM Attack Analysis, Lightweight Encryption Implementation, and Practitioner Perceptions in Underdeveloped Nigerian Healthcare Systems |
 | `cyber_yellow` | 0 | 0 | — |
 | `devsecops_coding` | 0 | 0 | — |
 | `thai_ocr` | 0 | 0 | — |
