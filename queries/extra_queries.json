@@ -151,12 +151,28 @@
     ]
   },
   "devsecops_coding": {
+    "arxiv": [
+      "all:(\"CI/CD\" OR \"GitHub Actions\" OR \"IaC\" OR \"Terraform\" OR \"Kubernetes security\") AND (cat:cs.CR OR cat:cs.SE)",
+      "all:(\"SLSA\" OR \"Sigstore\" OR \"SBOM\" OR \"software supply chain\") AND (cat:cs.CR OR cat:cs.SE)",
+      "all:(\"SWE-bench\" OR \"coding agent\" OR \"automated code review\") AND (cat:cs.SE OR cat:cs.CL)"
+    ],
     "hf_datasets": [
       {"search": "tool calling", "sort": "downloads", "limit": 10},
-      {"search": "coding sft", "sort": "downloads", "limit": 10}
+      {"search": "coding sft", "sort": "downloads", "limit": 10},
+      {"search": "devsecops", "sort": "downloads", "limit": 10},
+      {"search": "sbom", "sort": "downloads", "limit": 10},
+      {"search": "kubernetes", "sort": "downloads", "limit": 10},
+      {"search": "terraform", "sort": "downloads", "limit": 10},
+      {"search": "software engineering", "sort": "downloads", "limit": 10},
+      {"search": "coding agent", "sort": "downloads", "limit": 10}
     ],
     "github": [
-      "slsa OR cyclonedx OR spdx sbom stars:>200 pushed:>2025-01-01"
+      "slsa OR cyclonedx OR spdx sbom stars:>200 pushed:>2025-01-01",
+      "\"kubernetes security\" OR \"k8s security\" OR kubescape OR kyverno OR checkov stars:>50 pushed:>2025-01-01",
+      "\"supply chain security\" OR sbom OR sigstore OR cosign OR osv-scanner stars:>100 pushed:>2025-01-01",
+      "devsecops OR \"ci/cd security\" OR zizmor OR gitleaks OR trufflehog stars:>100 pushed:>2025-01-01",
+      "\"iac security\" OR \"terraform security\" OR terrascan OR kics OR tfsec stars:>50 pushed:>2025-01-01",
+      "\"swe-bench\" OR \"coding agent\" OR \"software engineering agent\" stars:>200 pushed:>2025-01-01"
     ]
   }
 }
