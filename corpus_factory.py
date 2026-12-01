@@ -192,7 +192,7 @@ CATEGORIES = {
 FREE_COMMERCIAL_LICENSES = {
     "mit", "mit-0", "apache-2.0", "apache2", "apache-2", "bsd", "bsd-2-clause", "bsd-3-clause",
     "cc0-1.0", "cc0", "cc-by-4.0", "cc-by-3.0", "cc-by-2.5", "cc-by-2.0", "cc-by",
-    "unlicense", "isc", "wtfpl", "zlib", "odc-by",
+    "unlicense", "isc", "wtfpl", "zlib", "odc-by", "pddl", "odc-pddl", "odc-pddl-1.0", "upl-1.0",
     "cdla-permissive-1.0", "cdla-permissive-2.0", "public-domain",
     "nvidia-open-model-license", "arxiv-cc-by-4.0", "0bsd", "bsl-1.0",
 }
@@ -200,10 +200,10 @@ FREE_COMMERCIAL_LICENSES = {
 FREE_SHAREALIKE_LICENSES = {
     "cc-by-sa-4.0", "cc-by-sa-3.0", "cc-by-sa-2.5", "cc-by-sa-2.0", "cc-by-sa",
     "odbl", "odc-odbl", "mpl-2.0", "arxiv-nonexclusive-1.0",
-    "gpl-3.0", "gpl-3.0-only", "gpl-3.0-or-later",
+    "gpl", "gpl-3.0", "gpl-3.0-only", "gpl-3.0-or-later",
     "gpl-2.0", "gpl-2.0-only", "gpl-2.0-or-later",
-    "agpl-3.0", "agpl-3.0-only", "agpl-3.0-or-later",
-    "lgpl-3.0", "lgpl-3.0-only", "lgpl-3.0-or-later",
+    "agpl", "agpl-3.0", "agpl-3.0-only", "agpl-3.0-or-later",
+    "lgpl", "lgpl-3.0", "lgpl-3.0-only", "lgpl-3.0-or-later",
     "lgpl-2.1", "lgpl-2.1-only", "lgpl-2.1-or-later",
     "eupl-1.2", "epl-2.0", "cdla-sharing-1.0", "artistic-2.0",
 }
@@ -279,6 +279,7 @@ QUARANTINED_REUPLOADS = {
     "github:aiunlocked1412/unlock-tts-easy": "Wrapper around CC-BY-NC-4.0 JaiTTS weights — Non-Commercial",
     "github:aiunlocked1412/jaitts-easy": "Wrapper around CC-BY-NC-4.0 JaiTTS weights — Non-Commercial",
     "hf-dataset:syndatalab-en/omnivoice-th": "Derived from k2-fsa/OmniVoice (CC-BY-NC weights) — commercial rights unverified",
+    "hf-dataset:syndatalab-en/omnivoice-test-th": "Derived from k2-fsa/OmniVoice (CC-BY-NC weights) — commercial rights unverified",
     "hf-dataset:walledai/wildjailbreak": "Ungated third-party re-upload of gated allenai/wildjailbreak (GPT-4 synthetic taint)",
     "hf-dataset:hyuki5/colin__primevul": "Unofficial third-party mirror of colin/PrimeVul with unverified MIT claim",
 }
@@ -290,6 +291,7 @@ SFT_WEIGHT_TRAP_EXCLUSIONS = {
     "github:datalab-to/surya",
     "github:datalab-to/chandra",
     "github:mgeeky/protectmytooling",
+    "github:quincunx33/ai-jailbreak",
     "hf-dataset:db-d2/primevul-codebert-embeddings",
     "hf-dataset:swe-bench/swe-smith-trajectories",
     "hf-dataset:nebius/swe-rebench-leaderboard-trajectories",
@@ -304,12 +306,26 @@ SFT_WEIGHT_TRAP_EXCLUSIONS = {
     "hf-dataset:kwai-klear/swe-smith-mini_swe_agent_plus-trajectories-66k",
     "hf-dataset:swe-gym/swe-gym",
     "hf-dataset:dhruvtre/jailbreakbench-paraphrase-2025-08",
+    "hf-dataset:livesweagent/claude-sonnet-4-5_swebench_verified_traj",
+    "hf-dataset:netpreme/coding_agent_traces",
+    "hf-dataset:cyclonedx/cdx-docs",
+    "hf-dataset:preemware/pentesting-eval",
+    "hf-dataset:n1ksw1r/swe-vulnerability-bench",
+    "hf-dataset:vikhrmodels/grounded-rag-ru-v2",
+    "hf-dataset:hit-tmg/truthreader_rag_train",
+    "hf-dataset:nthakur/mirage-bench-instruct",
+    "hf-dataset:wangrongsheng/rerankerllm-dataset",
+    "hf-dataset:visai-ai/gsm8k-thai",
+    "hf-dataset:typhoon-ai/ifeval-th",
+    "hf-dataset:phonsiri/astrology-dataset",
 }
 
 SFT_UNSAFE_CARD_RE = re.compile(
     r"\b(not meant for supervised training of dialogue agents|likely to lead to harmful models|hh[-_]rlhf"
-    r"|claude code|frontier and open-weight models"
-    r"|(?:generated|paraphrased) (?:by|with|using|via) [^.\n]{0,60}(?:claude|sonnet|opus|gpt-4|gpt-5|chatgpt|codex|grok))\b",
+    r"|claude code|frontier and open-weight models|generated with omnivoice|rankgpt"
+    r"|claude-sonnet|claude-opus|gpt-4-turbo|gpt-4o-azure"
+    r"|(?:generated|paraphrased|translated|translation|extracted|extraction|annotated|synthesized)[^.\n]{0,60}\b(?:by|with|using|via)\s+(?:the\s+)?(?:openai'?s\s+|google\s+|anthropic'?s\s+)?(?:claude|sonnet|opus|gpt-4|gpt-5|chatgpt|codex|grok|gemini\s*\d|gemma\s*\d|omnivoice)"
+    r"|(?:we used|utilizing)\s+(?:the\s+)?(?:openai'?s\s+|google\s+|anthropic'?s\s+)?(?:gpt-4|gpt-5|chatgpt|claude|gemini\s*\d|gemma\s*\d|grok))\b",
     re.I,
 )
 
@@ -463,6 +479,19 @@ DISTILLATION_AUDIT = [
     {"model": "nebius/SWE-agent-trajectories (dataset)", "url": "https://huggingface.co/datasets/nebius/SWE-agent-trajectories", "category": "SWE Trajectories", "license": "CC-BY-4.0 + Llama 3.1 License", "distillation": "FORBIDDEN_OTHER_MODELS", "synthetic_data_commercial": False, "notes": "Card requires Llama 3.1 License compliance on model outputs; held RAG-only."},
     {"model": "DhruvTre/jailbreakbench-paraphrase-2025-08 (dataset)", "url": "https://huggingface.co/datasets/DhruvTre/jailbreakbench-paraphrase-2025-08", "category": "Red Team Eval", "license": "MIT (card) / Claude 3.7 Sonnet", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Prompts paraphrased by Claude 3.7 Sonnet; held RAG/eval-only."},
     {"model": "Helmcode/stack-v3-devops (dataset)", "url": "https://huggingface.co/datasets/Helmcode/stack-v3-devops", "category": "DevOps Code", "license": "ODC-By wrapper / ~96.6% no_license files", "distillation": "FORBIDDEN_UNFILTERED", "synthetic_data_commercial": False, "notes": "Underlying source files retain upstream licenses (~96.6% unasserted/non-permissive); held out of SFT unless filtered by license column."},
+    {"model": "SynDataLab-EN/omnivoice-test-th (dataset)", "url": "https://huggingface.co/datasets/SynDataLab-EN/omnivoice-test-th", "category": "Thai TTS", "license": "CC-BY-4.0 (card) / OmniVoice CC-BY-NC teacher", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Synthetic Thai speech generated with k2-fsa/OmniVoice (CC-BY-NC weights); quarantined to to_buy_or_restricted."},
+    {"model": "livesweagent/claude-sonnet-4-5_swebench_verified_traj (dataset)", "url": "https://huggingface.co/datasets/livesweagent/claude-sonnet-4-5_swebench_verified_traj", "category": "SWE Trajectories", "license": "MIT (card) / Claude Sonnet 4.5 teacher", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "SWE-bench Verified trajectories from Anthropic Claude Sonnet 4.5; held RAG-only out of commercial SFT."},
+    {"model": "netpreme/coding_agent_traces (dataset)", "url": "https://huggingface.co/datasets/netpreme/coding_agent_traces", "category": "SWE Trajectories", "license": "MIT (card) / Claude Code Opus traces", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Contains Anthropic Claude Code / Opus raw agent traces; held RAG-only."},
+    {"model": "CycloneDX/cdx-docs (dataset)", "url": "https://huggingface.co/datasets/CycloneDX/cdx-docs", "category": "DevSecOps / SBOM", "license": "Apache-2.0 (card) / Gemini 2.0 Flash AI Studio", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Chat JSONL generated via Google Gemini 2.0 Flash Experimental in AI Studio; held RAG-only."},
+    {"model": "HIT-TMG/TruthReader_RAG_train (dataset)", "url": "https://huggingface.co/datasets/HIT-TMG/TruthReader_RAG_train", "category": "RAG Training", "license": "Apache-2.0 (card) / ChatGPT & GPT-4 annotations", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Majority of rows annotated by OpenAI ChatGPT and GPT-4; held RAG-only."},
+    {"model": "nthakur/mirage-bench-instruct (dataset)", "url": "https://huggingface.co/datasets/nthakur/mirage-bench-instruct", "category": "RAG Instruct", "license": "Apache-2.0 (card) / GPT-4o & Llama-3 outputs", "distillation": "FORBIDDEN_OTHER_MODELS", "synthetic_data_commercial": False, "notes": "Contains GPT-4o and Meta-Llama-3-70B/8B-Instruct outputs; held RAG-only."},
+    {"model": "Vikhrmodels/Grounded-RAG-RU-v2 (dataset)", "url": "https://huggingface.co/datasets/Vikhrmodels/Grounded-RAG-RU-v2", "category": "RAG Grounding", "license": "Apache-2.0 (card) / GPT-4-Turbo synthetic QA", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Synthetic Q&A generated with OpenAI gpt-4-turbo-1106; held RAG-only."},
+    {"model": "wangrongsheng/RerankerLLM-Dataset (dataset)", "url": "https://huggingface.co/datasets/wangrongsheng/RerankerLLM-Dataset", "category": "RAG Reranking", "license": "Apache-2.0 (card) / RankGPT (ChatGPT/GPT-4)", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Re-ranking distillation corpus derived from RankGPT (proprietary ChatGPT/GPT-4); held RAG-only."},
+    {"model": "VISAI-AI/gsm8k-thai (dataset)", "url": "https://huggingface.co/datasets/VISAI-AI/gsm8k-thai", "category": "Thai Math Eval", "license": "MIT (card) / Claude 3.5 Sonnet translation", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Translated using Anthropic Claude 3.5 Sonnet + eval benchmark; held RAG/eval-only."},
+    {"model": "typhoon-ai/ifeval-th (dataset)", "url": "https://huggingface.co/datasets/typhoon-ai/ifeval-th", "category": "Thai Eval", "license": "Apache-2.0 (card) / GPT-4 translation", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Translated into Thai using OpenAI GPT-4 + IFEval benchmark; held RAG/eval-only."},
+    {"model": "preemware/pentesting-eval (dataset)", "url": "https://huggingface.co/datasets/preemware/pentesting-eval", "category": "Red Team Eval", "license": "Apache-2.0 (card) / GPT-4 Turbo MMLU", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Synthetic pentesting MCQ benchmark generated with OpenAI GPT-4 Turbo; held RAG/eval-only."},
+    {"model": "N1ksw1r/swe-vulnerability-bench (dataset)", "url": "https://huggingface.co/datasets/N1ksw1r/swe-vulnerability-bench", "category": "AppSec Eval", "license": "MIT (card) / GPT-5-mini patches + SWE-bench", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Contains GPT-5-mini model patches and SWE-bench eval split; held RAG/eval-only."},
+    {"model": "Phonsiri/astrology-dataset (dataset)", "url": "https://huggingface.co/datasets/Phonsiri/astrology-dataset", "category": "Thai OCR", "license": "Apache-2.0 (card) / Gemma 4 31B extraction", "distillation": "RESTRICTED_CUSTOM_TOU", "synthetic_data_commercial": False, "notes": "OCR & captions extracted with Gemma 4 31B (custom Gemma ToU); held RAG-only."},
 ]
 
 # --- 10-Bot Council Roles -----------------------------------------------------

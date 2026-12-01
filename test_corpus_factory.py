@@ -570,4 +570,53 @@ assert cf.is_relevant({
     "content": "Description: CTI-Bench evaluating LLMs in Cyber Threat Intelligence.",
 })
 
+# 13. DF-06 hourly license & distillation regressions: PDDL/UPL-1.0/unversioned GPL, OmniVoice test quarantine, frontier teacher SFT holds
+assert cf.classify_license("pddl")[0] == "free_commercial"
+assert cf.classify_license("upl-1.0")[0] == "free_commercial"
+assert cf.classify_license("gpl")[0] == "free_sharealike"
+assert cf.classify_license("agpl")[0] == "free_sharealike"
+assert cf.classify_license("cc-by-4.0", canonical_id="hf-dataset:SynDataLab-EN/omnivoice-test-th")[0] == "to_buy_or_restricted"
+
+dist_hold_root = tmp / "dist-hold-test"
+cf.run_scrape_round(root=dist_hold_root, offline_candidates=[
+    {
+        "canonical_id": "hf-dataset:org/gemini-synth-docs",
+        "source": "huggingface-datasets",
+        "category": "devsecops_coding",
+        "title": "org/gemini-synth-docs",
+        "url": "https://huggingface.co/datasets/org/gemini-synth-docs",
+        "published": "2026-02-01",
+        "authors": ["org"],
+        "tags": ["sbom"],
+        "license": "apache-2.0",
+        "gated": False,
+        "signals": {"downloads": 500, "recency": "2026-02-01"},
+        "content": (
+            "Dataset: org/gemini-synth-docs\nDescription: Official SBOM documentation converted to chat format. "
+            "We used Google Gemini 2.0 Flash Experimental via aistudio to generate synthetic Q&A training pairs for DevSecOps agents."
+        ),
+    },
+    {
+        "canonical_id": "hf-dataset:org/thai-translated-claude",
+        "source": "huggingface-datasets",
+        "category": "thai_nlp_code",
+        "title": "org/thai-translated-claude",
+        "url": "https://huggingface.co/datasets/org/thai-translated-claude",
+        "published": "2026-02-01",
+        "authors": ["org"],
+        "tags": ["th"],
+        "license": "mit",
+        "gated": False,
+        "signals": {"downloads": 500, "recency": "2026-02-01"},
+        "content": (
+            "Dataset: org/thai-translated-claude\nDescription: Thai math reasoning benchmark dataset for Thai language models. "
+            "The translation was performed using Claude 3.5 Sonnet with manual verification for evaluation."
+        ),
+    },
+])
+assert (dist_hold_root / "rag/devsecops_coding/chunks.jsonl").exists()
+assert not (dist_hold_root / "finetune/devsecops_coding/sft.jsonl").exists(), "Gemini synthetic dataset must stay RAG-only"
+assert (dist_hold_root / "rag/thai_nlp_code/chunks.jsonl").exists()
+assert not (dist_hold_root / "finetune/thai_nlp_code/sft.jsonl").exists(), "Claude-translated dataset must stay RAG-only"
+
 print("corpus_factory ok")
