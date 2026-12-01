@@ -1034,6 +1034,16 @@ def main():
     cs.add_argument("--nas-dir")
     cs.add_argument("--staging-dir")
     cs.add_argument("--repo-dir")
+    hv = sub.add_parser("harvest")
+    hv.add_argument("--staging-dir")
+    hv.add_argument("--rows-per-dataset", type=int, default=250)
+    hv.add_argument("--max-hf-datasets", type=int, default=12)
+    to = sub.add_parser("thai-ocr")
+    to.add_argument("--staging-dir")
+    to.add_argument("--synth-count", type=int, default=300)
+    ev = sub.add_parser("evolve")
+    ev.add_argument("--staging-dir")
+    ev.add_argument("--repo-dir")
     a = ap.parse_args()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")  # a legacy console must not crash on Thai text
@@ -1078,6 +1088,17 @@ def main():
         import corpus_factory as cf
         active_root, _, _ = cf.resolve_root(nas_dir=a.nas_dir, staging_dir=a.staging_dir)
         print(f"exported catalog -> {cf.export_repo_catalog(active_root, repo_dir=a.repo_dir)}")
+    elif a.cmd == "harvest":
+        import bulk_harvester
+        print(json.dumps(bulk_harvester.run_bulk_harvest(a.staging_dir, rows_per_dataset=a.rows_per_dataset, max_hf_datasets=a.max_hf_datasets), indent=2, ensure_ascii=False))
+    elif a.cmd == "thai-ocr":
+        import thai_ocr_forge
+        r_real = thai_ocr_forge.harvest_real_thai_ocr(a.staging_dir)
+        r_syn = thai_ocr_forge.generate_synthetic_thai_ocr(a.staging_dir, count=a.synth_count)
+        print(json.dumps({"real_ocr": r_real, "synthetic_ocr": r_syn}, indent=2, ensure_ascii=False))
+    elif a.cmd == "evolve":
+        import self_improver
+        print(json.dumps(self_improver.run_self_evolution(a.staging_dir, a.repo_dir), indent=2, ensure_ascii=False))
 
 
 if __name__ == "__main__":

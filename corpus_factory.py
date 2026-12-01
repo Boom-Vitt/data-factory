@@ -546,6 +546,13 @@ def resolve_root(nas_dir=None, staging_dir=None):
 
 def _sync_via_userspace_smb(staging, nas_host="169.254.12.20", share="models", subdir="data-factory"):
     """Fallback userspace SMB3 uploader when macOS kernel smbfs is held by container file leases."""
+    try:
+        import nas_smb_turbo
+        turbo_res = nas_smb_turbo.sync_to_nas_smb3(staging_dir=staging, nas_host=nas_host, share=share, subdir=subdir)
+        if turbo_res.get("ok"):
+            return True, int(turbo_res.get("copied", 0)), str(turbo_res.get("message", "Synced via nas_smb_turbo"))
+    except Exception:
+        pass
     venv_py = Path.home() / "OpenBot" / "Shared" / ".df-venv" / "bin" / "python"
     mount_sh = Path.home() / "opt" / "nas" / "mount-models.sh"
     if not venv_py.exists() or not mount_sh.exists():
@@ -1641,23 +1648,43 @@ def run_scrape_round(
                 except Exception:
                     pass
 
+        evolved_queries = {}
+        for ev_path in (Path(__file__).resolve().parent / "queries" / "auto_evolved_queries.json", active_root / "state" / "auto_evolved_queries.json"):
+            if ev_path.exists():
+                try:
+                    evolved_queries = json.loads(ev_path.read_text(encoding="utf-8"))
+                    break
+                except Exception:
+                    pass
+
+        def _rot_slice(seq, cap, seed):
+            if len(seq) <= cap:
+                return seq
+            st_i = (seed * cap) % len(seq)
+            doubled = seq + seq
+            return doubled[st_i : st_i + cap]
+
         selected = categories or list(CATEGORIES.keys())
-        candidates.extend(scrape_hf_daily_papers(max_results=25))
+        candidates.extend(scrape_hf_daily_papers(max_results=30))
         for cat in selected:
             spec = CATEGORIES.get(cat)
             if not spec:
                 continue
             eq = extra_queries.get(cat) or {}
+            ev = evolved_queries.get(cat) or {}
             is_niche = cat.startswith("thai_")
-            cat_arxiv_start = ((cursor_idx % 4) if is_niche else (cursor_idx % 20)) * max_per_query
-            cat_hf_offset = ((cursor_idx % 3) if is_niche else (cursor_idx % 8)) * max_per_query
-            cat_gh_page = ((cursor_idx % 3) + 1) if is_niche else gh_page
-            for q in list(spec.get("arxiv", [])) + list(eq.get("arxiv", [])):
+            cat_arxiv_start = ((cursor_idx % 12) if is_niche else (cursor_idx % 30)) * max_per_query
+            cat_hf_offset = ((cursor_idx % 10) if is_niche else (cursor_idx % 20)) * max_per_query
+            cat_gh_page = ((cursor_idx % 8) + 1) if is_niche else ((cursor_idx % 15) + 1)
+            arxiv_qs = _rot_slice(list(spec.get("arxiv", [])) + list(eq.get("arxiv", [])) + list(ev.get("arxiv", [])), 6, cursor_idx)
+            hf_ps = _rot_slice(list(spec.get("hf_datasets", [])) + list(eq.get("hf_datasets", [])) + list(ev.get("hf_datasets", [])), 14, cursor_idx)
+            gh_qs = _rot_slice(list(spec.get("github", [])) + list(eq.get("github", [])) + list(ev.get("github", [])), 10, cursor_idx)
+            for q in arxiv_qs:
                 candidates.extend(scrape_arxiv(cat, q, max_results=max_per_query, start=cat_arxiv_start, sort_by=arxiv_sort))
-                time.sleep(3.0)
-            for p in list(spec.get("hf_datasets", [])) + list(eq.get("hf_datasets", [])):
+                time.sleep(2.2)
+            for p in hf_ps:
                 candidates.extend(scrape_hf_datasets(cat, p, max_results=max_per_query, offset=cat_hf_offset, sort_override=hf_sort))
-            for q in list(spec.get("github", [])) + list(eq.get("github", [])):
+            for q in gh_qs:
                 candidates.extend(scrape_github_repos(cat, q, max_results=max_per_query, token=tok, page=cat_gh_page, sort=gh_sort))
 
         # Lazily resolve arXiv licenses ONLY for non-duplicate, relevant candidates outside the DB write lock
@@ -1951,6 +1978,19 @@ def main():
     cs.add_argument("--nas-dir")
     cs.add_argument("--repo-dir")
 
+    hv = sub.add_parser("harvest", help="Stream bulk verified dataset rows, CISA KEV, MITRE ATT&CK & GitHub Advisories")
+    hv.add_argument("--staging-dir")
+    hv.add_argument("--rows-per-dataset", type=int, default=250)
+    hv.add_argument("--max-hf-datasets", type=int, default=12)
+
+    to = sub.add_parser("thai-ocr", help="Download real Thai OCR/handwriting shards and generate CC0 synthetic Thai handwriting/documents")
+    to.add_argument("--staging-dir")
+    to.add_argument("--synth-count", type=int, default=300)
+
+    ev = sub.add_parser("evolve", help="Run autonomous query self-evolution and mega telemetry")
+    ev.add_argument("--staging-dir")
+    ev.add_argument("--repo-dir")
+
     a = ap.parse_args()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
@@ -1978,6 +2018,17 @@ def main():
         active_root, _, _ = resolve_root(nas_dir=a.nas_dir, staging_dir=a.staging_dir)
         out_dir = export_repo_catalog(active_root, repo_dir=a.repo_dir)
         print(f"exported catalog -> {out_dir}")
+    elif a.cmd == "harvest":
+        import bulk_harvester
+        print(json.dumps(bulk_harvester.run_bulk_harvest(a.staging_dir, rows_per_dataset=a.rows_per_dataset, max_hf_datasets=a.max_hf_datasets), indent=2, ensure_ascii=False))
+    elif a.cmd == "thai-ocr":
+        import thai_ocr_forge
+        r_real = thai_ocr_forge.harvest_real_thai_ocr(a.staging_dir)
+        r_syn = thai_ocr_forge.generate_synthetic_thai_ocr(a.staging_dir, count=a.synth_count)
+        print(json.dumps({"real_ocr": r_real, "synthetic_ocr": r_syn}, indent=2, ensure_ascii=False))
+    elif a.cmd == "evolve":
+        import self_improver
+        print(json.dumps(self_improver.run_self_evolution(a.staging_dir, a.repo_dir), indent=2, ensure_ascii=False))
 
 
 if __name__ == "__main__":
