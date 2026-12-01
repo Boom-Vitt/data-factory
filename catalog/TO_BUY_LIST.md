@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-01 19:22 UTC | Total items: 616
+Updated: 2026-12-01 19:24 UTC | Total items: 651
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -622,3 +622,38 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `rag_frontier` | treygrainger/ai-powered-search | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/treygrainger/ai-powered-search |
 | high | `rag_frontier` | jhaddix/devops-attack-surface | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/jhaddix/devops-attack-surface |
 | high | `rag_frontier` | qdrant/ann-filtering-benchmark-datasets | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/qdrant/ann-filtering-benchmark-datasets |
+| high | `cyber_blue` | LANA-CyberSecurity/decompile-bench | `other` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/LANA-CyberSecurity/decompile-bench |
+| medium | `cyber_blue` | Dummy9898/mesosfer-cybersecurity-dataset | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Dummy9898/mesosfer-cybersecurity-dataset |
+| high | `cyber_blue` | LANA-CyberSecurity/cve-threat-hub | `other` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/LANA-CyberSecurity/cve-threat-hub |
+| medium | `cyber_blue` | Harmanan/XAI_Malware_Prediction | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Harmanan/XAI_Malware_Prediction |
+| high | `cyber_blue` | Skibidibois2000/spam-malware-detection-dataset | `other` | Missing or custom/unclear license (other) — audit or purchase rights before training | https://huggingface.co/datasets/Skibidibois2000/spam-malware-detection-dataset |
+| high | `cyber_blue` | nzeyzz/community-malware-samples | `cc-by-nc-sa-4.0` | Restricted / Non-Commercial / Custom license (cc-by-nc-sa-4.0) — separate commercial license required | https://huggingface.co/datasets/nzeyzz/community-malware-samples |
+| medium | `cyber_blue` | PurCL/malware-top-100-labels | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/PurCL/malware-top-100-labels |
+| high | `cyber_blue` | HaseebDev/soc_alert_incident_tickets | `cc-by-nc-4.0` | Restricted / Non-Commercial / Custom license (cc-by-nc-4.0) — separate commercial license required | https://huggingface.co/datasets/HaseebDev/soc_alert_incident_tickets |
+| high | `cyber_blue` | HaseebDev/soc_alert_incident_tickets2 | `cc-by-nc-4.0` | Restricted / Non-Commercial / Custom license (cc-by-nc-4.0) — separate commercial license required | https://huggingface.co/datasets/HaseebDev/soc_alert_incident_tickets2 |
+| high | `cyber_blue` | HaseebDev/soc_alert_incident_tickets4 | `cc-by-nc-4.0` | Restricted / Non-Commercial / Custom license (cc-by-nc-4.0) — separate commercial license required | https://huggingface.co/datasets/HaseebDev/soc_alert_incident_tickets4 |
+| high | `cyber_blue` | HaseebDev/soc_alert_incident_tickets3 | `cc-by-nc-4.0` | Restricted / Non-Commercial / Custom license (cc-by-nc-4.0) — separate commercial license required | https://huggingface.co/datasets/HaseebDev/soc_alert_incident_tickets3 |
+| high | `cyber_blue` | HaseebDev/soc_alert_incident_tickets1 | `cc-by-nc-4.0` | Restricted / Non-Commercial / Custom license (cc-by-nc-4.0) — separate commercial license required | https://huggingface.co/datasets/HaseebDev/soc_alert_incident_tickets1 |
+| high | `cyber_blue` | yaraalaa0/TopAir | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/yaraalaa0/TopAir |
+| high | `cyber_blue` | LANA-CyberSecurity/yara-signature-base | `other` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/LANA-CyberSecurity/yara-signature-base |
+| high | `cyber_blue` | LANA-CyberSecurity/yara-rules-community | `other` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/LANA-CyberSecurity/yara-rules-community |
+| high | `cyber_blue` | Snaseem2026/devops-incident-response | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Snaseem2026/devops-incident-response |
+| high | `cyber_blue` | Beifengdo/Malware-Analysis-and-Labs | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Beifengdo/Malware-Analysis-and-Labs |
+| high | `cyber_blue` | Vedaang/malware_analysis | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Vedaang/malware_analysis |
+| high | `cyber_blue` | 1N3/Sn1per | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/1N3/Sn1per |
+| high | `cyber_blue` | tomwechsler/Active_Directory_Advanced_Threat_Hunting | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/tomwechsler/Active_Directory_Advanced_Threat_Hunting |
+| high | `cyber_blue` | Masriyan/Claude-Code-CyberSecurity-Skill | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/Masriyan/Claude-Code-CyberSecurity-Skill |
+| high | `cyber_blue` | threat-hunting/awesome_Threat-Hunting | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/threat-hunting/awesome_Threat-Hunting |
+| high | `cyber_blue` | LearningKijo/KQL | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/LearningKijo/KQL |
+| high | `cyber_blue` | sbousseaden/Slides | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/sbousseaden/Slides |
+| high | `cyber_blue` | JPCERTCC/LogonTracer | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/JPCERTCC/LogonTracer |
+| high | `cyber_blue` | Neo23x0/signature-base | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/Neo23x0/signature-base |
+| high | `cyber_blue` | aleksey-hoffman/sigma-file-manager | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/aleksey-hoffman/sigma-file-manager |
+| high | `cyber_purple` | tumeteor/Security-TTP-Mapping | `cc` | Unverified license (cc) — held out of free training pool | https://huggingface.co/datasets/tumeteor/Security-TTP-Mapping |
+| medium | `cyber_purple` | VincentPai/encoded-MITRE | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/VincentPai/encoded-MITRE |
+| medium | `cyber_purple` | VincentPai/encoded-MITRE-small | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/VincentPai/encoded-MITRE-small |
+| high | `cyber_purple` | LANA-CyberSecurity/mitre-car | `other` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/LANA-CyberSecurity/mitre-car |
+| high | `cyber_purple` | LANA-CyberSecurity/mitre-atlas | `other` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/LANA-CyberSecurity/mitre-atlas |
+| high | `cyber_purple` | CyberCX-STA/PurpleOps | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/CyberCX-STA/PurpleOps |
+| high | `cyber_purple` | benscha/KQLAdvancedHunting | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/benscha/KQLAdvancedHunting |
+| high | `cyber_purple` | KeyValueSoftwareSystems/agent-opfor | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/KeyValueSoftwareSystems/agent-opfor |

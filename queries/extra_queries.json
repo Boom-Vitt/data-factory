@@ -582,7 +582,10 @@
     "arxiv": [
       "all:(\"LLM red teaming\" OR \"automated penetration testing\" OR \"exploit generation\" OR \"offensive security\") AND cat:cs.CR",
       "all:(\"prompt injection\" OR \"jailbreak attack\" OR \"adversary emulation\" OR \"MITRE ATT&CK\") AND (cat:cs.CR OR cat:cs.CL OR cat:cs.AI)",
-      "all:((\"agentic red teaming\" OR \"indirect prompt injection\" OR \"tool-use prompt injection\" OR \"Cybench\" OR \"CyberSecEval\" OR \"automated CTF\")) AND (cat:cs.CR OR cat:cs.CL OR cat:cs.AI)"
+      "all:((\"agentic red teaming\" OR \"indirect prompt injection\" OR \"tool-use prompt injection\" OR \"Cybench\" OR \"CyberSecEval\" OR \"automated CTF\")) AND (cat:cs.CR OR cat:cs.CL OR cat:cs.AI)",
+      "all:((\"AgentDojo\" OR \"InjecAgent\" OR \"BIPIA\" OR \"WAInjectBench\" OR \"task-tampering\" OR \"MCP\") AND (\"prompt injection\" OR \"jailbreak\" OR \"red teaming\" OR \"adversarial attack\")) AND (cat:cs.CR OR cat:cs.CL OR cat:cs.AI)",
+      "all:((\"MITRE ATT&CK\" OR \"adversary emulation\" OR \"Caldera\" OR \"Atomic Red Team\") AND (\"LLM\" OR \"autonomous\" OR \"playbook\" OR \"benchmark\" OR \"extraction\")) AND (cat:cs.CR OR cat:cs.AI)",
+      "all:((\"RedBench\" OR \"StrongREJECT\" OR \"WildJailbreak\" OR \"JailbreakBench\" OR \"multi-turn jailbreak\") AND (\"red teaming\" OR \"jailbreak\" OR \"LLM\" OR \"safety benchmark\")) AND (cat:cs.CR OR cat:cs.CL OR cat:cs.AI)"
     ],
     "hf_datasets": [
       {
@@ -614,6 +617,36 @@
         "search": "offensive security",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "redbench",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "wildjailbreak",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "jailbreakbench",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "adversary emulation",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "exploit",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "mitre att&ck",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -621,7 +654,11 @@
       "jailbreak OR harmbench OR cybench OR cyberseceval stars:>100 pushed:>2025-01-01",
       "\"red team\" OR \"adversary emulation\" OR \"mitre attack\" OR atomic-red-team stars:>150 pushed:>2025-01-01",
       "topic:pentesting OR topic:offensive-security OR topic:red-teaming stars:>200 pushed:>2025-01-01",
-      "\"deepeval\" red-teaming OR \"garak\" OR \"pyrit\" OR \"cyberseceval\" stars:>150 pushed:>2025-01-01"
+      "\"deepeval\" red-teaming OR \"garak\" OR \"pyrit\" OR \"cyberseceval\" stars:>150 pushed:>2025-01-01",
+      "\"prompt injection\" OR \"indirect prompt injection\" OR \"agentdojo\" OR \"injecagent\" stars:>50 pushed:>2025-01-01",
+      "\"jailbreakbench\" OR \"wildjailbreak\" OR \"strongreject\" OR \"redeval\" OR \"wainjectbench\" stars:>30 pushed:>2025-01-01",
+      "\"mitre-attack\" OR \"caldera\" OR \"atomic-red-team\" OR \"adversary-emulation\" stars:>100 pushed:>2025-01-01",
+      "\"pentestgpt\" OR \"automated penetration testing\" OR \"exploit generation\" llm stars:>50 pushed:>2025-01-01"
     ]
   },
   "cyber_purple": {
@@ -704,7 +741,10 @@
     "arxiv": [
       "all:(\"SAST\" OR \"DAST\" OR \"OWASP\" OR \"secure code generation\" OR \"AppSec\") AND (cat:cs.CR OR cat:cs.SE)",
       "all:((\"automated vulnerability repair\" OR \"vulnerability patching\" OR \"fuzzing\") AND (\"CWE\" OR \"CVE\" OR \"LLM\" OR \"benchmark\")) AND (cat:cs.CR OR cat:cs.SE)",
-      "all:((\"PrimeVul\" OR \"BigVul\" OR \"SecCodePLT\" OR \"SVEN\" OR \"SAST\" OR \"false positive triage\" OR \"CWE patching\")) AND (cat:cs.CR OR cat:cs.SE)"
+      "all:((\"PrimeVul\" OR \"BigVul\" OR \"SecCodePLT\" OR \"SVEN\" OR \"SAST\" OR \"false positive triage\" OR \"CWE patching\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"AutoPatchBench\" OR \"CyberGym\" OR \"Vul4C\" OR \"Vul4J\" OR \"ReposVul\" OR \"CVEfixes\" OR \"SecBench\") AND (\"vulnerability\" OR \"patching\" OR \"repair\" OR \"CWE\" OR \"CVE\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"fuzzing\" OR \"OSS-Fuzz\" OR \"fuzz driver\" OR \"taint analysis\" OR \"symbolic execution\") AND (\"vulnerability\" OR \"CVE\" OR \"CWE\") AND (\"LLM\" OR \"automated\" OR \"benchmark\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"OWASP\" OR \"DAST\" OR \"BaxBench\" OR \"SecCodeBench\" OR \"secure code generation\") AND (\"vulnerability\" OR \"CWE\" OR \"AppSec\" OR \"static analysis\")) AND (cat:cs.CR OR cat:cs.SE)"
     ],
     "hf_datasets": [
       {
@@ -736,13 +776,47 @@
         "search": "sast",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "primevul",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "cvefixes",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "securecode",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "fuzzing",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "appsec",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "vulnerability detection",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
       "sarif OR vulnerability-scanner OR sast stars:>300 pushed:>2025-01-01",
       "owasp OR dast OR appsec OR \"secure coding\" stars:>200 pushed:>2025-01-01",
       "codeql OR semgrep OR \"static analysis\" security vulnerability stars:>200 pushed:>2025-01-01",
-      "\"vulnerability repair\" OR cve OR cwe OR fuzzing security stars:>150 pushed:>2025-01-01"
+      "\"vulnerability repair\" OR cve OR cwe OR fuzzing security stars:>150 pushed:>2025-01-01",
+      "\"owasp-benchmark\" OR \"benchmarkjava\" OR \"juice-shop\" OR \"asvs\" owasp stars:>100 pushed:>2025-01-01",
+      "\"oss-fuzz\" OR \"clusterfuzz\" OR \"libafl\" OR \"aflplusplus\" OR \"fuzzing\" vulnerability stars:>200 pushed:>2025-01-01",
+      "\"nuclei\" OR \"zaproxy\" OR \"dast\" OR \"semgrep-rules\" OR \"codeql\" vulnerability stars:>200 pushed:>2025-01-01",
+      "\"primevul\" OR \"cybergym\" OR \"vul4j\" OR \"secbench\" OR \"baxbench\" OR \"cvefixes\" vulnerability stars:>20 pushed:>2024-06-01"
     ]
   },
   "devsecops_coding": {
