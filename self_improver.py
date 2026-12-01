@@ -29,6 +29,11 @@ STOPWORDS = {
     "open", "source", "github", "huggingface", "repository", "description", "abstract", "title",
     "training", "evaluation", "analysis", "study", "method", "methods", "approach", "novel",
     "multi", "agent", "agents", "code", "thai", "security", "cyber", "cybersecurity",
+    "with", "from", "that", "this", "into", "over", "under", "toward", "towards", "through",
+    "across", "between", "beyond", "about", "after", "before", "without", "within", "during",
+    "against", "among", "their", "your", "more", "most", "some", "such", "only", "very",
+    "just", "also", "then", "than", "when", "where", "what", "which", "while", "does",
+    "have", "been", "being", "were", "will", "would", "could", "should",
 }
 
 
@@ -105,6 +110,8 @@ def run_self_evolution(staging_dir=None, repo_dir=None, harvest_org_siblings=Tru
         existing_gh = set(slot["github"])
 
         for phrase, freq in cat_phrases[cat].most_common(6):
+            if freq < 2:
+                continue
             q_obj = {"search": phrase, "sort": "downloads", "limit": 12}
             ser = json.dumps(q_obj, sort_keys=True)
             if ser not in existing_hf and len(slot["hf_datasets"]) < 40:
@@ -136,17 +143,19 @@ def run_self_evolution(staging_dir=None, repo_dir=None, harvest_org_siblings=Tru
         json.dumps(evolved, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
 
+    # Load previous self-evolution state so --no-siblings preserves scouted_hf_orgs
+    state_file = staging / "state" / "self_evolution.json"
+    prev_state = {}
+    if state_file.exists():
+        try:
+            prev_state = json.loads(state_file.read_text(encoding="utf-8"))
+        except Exception:
+            prev_state = {}
+    scouted_orgs = set(prev_state.get("scouted_hf_orgs") or [])
+
     # Optionally scout unseen sibling datasets directly from top permissive HF orgs
     sibling_ingested = 0
     if harvest_org_siblings:
-        state_file = staging / "state" / "self_evolution.json"
-        prev_state = {}
-        if state_file.exists():
-            try:
-                prev_state = json.loads(state_file.read_text(encoding="utf-8"))
-            except Exception:
-                prev_state = {}
-        scouted_orgs = set(prev_state.get("scouted_hf_orgs") or [])
         seed_orgs = [
             ("thai_ocr", "iapp"),
             ("thai_ocr", "DuckerMaster"),
@@ -177,8 +186,6 @@ def run_self_evolution(staging_dir=None, repo_dir=None, harvest_org_siblings=Tru
         if candidates:
             res = cf.run_scrape_round(staging_dir=staging, offline_candidates=candidates)
             sibling_ingested = res.get("last_round_stats", {}).get("approved_free_commercial", 0)
-    else:
-        scouted_orgs = set()
 
     # Compute Mega Factory Telemetry across Catalog + Bulk Rows + OCR Images
     harvest_rows = 0

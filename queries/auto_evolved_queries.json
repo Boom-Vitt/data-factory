@@ -1,0 +1,393 @@
+{
+  "rag_frontier": {
+    "arxiv": [],
+    "hf_datasets": [
+      {
+        "search": "retrieval-augmented generation",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "question answering",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "retrieval augmented",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "augmented generation",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "knowledge graphs",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "document retrieval",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "author": "mteb",
+        "sort": "downloads",
+        "limit": 20
+      },
+      {
+        "author": "ibm-research",
+        "sort": "downloads",
+        "limit": 20
+      }
+    ],
+    "github": [
+      "\"retrieval-augmented generation\" stars:>25 pushed:>2024-06-01",
+      "\"question answering\" stars:>25 pushed:>2024-06-01",
+      "\"retrieval augmented\" stars:>25 pushed:>2024-06-01",
+      "\"augmented generation\" stars:>25 pushed:>2024-06-01",
+      "\"knowledge graphs\" stars:>25 pushed:>2024-06-01",
+      "\"document retrieval\" stars:>25 pushed:>2024-06-01"
+    ]
+  },
+  "cyber_blue": {
+    "arxiv": [],
+    "hf_datasets": [
+      {
+        "search": "network intrusion",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "intrusion detection",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "incident response",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "threat hunting",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "detecting threats",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "generation hardware",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "author": "AYI-NEDJIMI",
+        "sort": "downloads",
+        "limit": 20
+      },
+      {
+        "author": "alirezaaminzadeh",
+        "sort": "downloads",
+        "limit": 20
+      },
+      {
+        "author": "darkknight25",
+        "sort": "downloads",
+        "limit": 20
+      }
+    ],
+    "github": [
+      "\"network intrusion\" stars:>25 pushed:>2024-06-01",
+      "\"intrusion detection\" stars:>25 pushed:>2024-06-01",
+      "\"incident response\" stars:>25 pushed:>2024-06-01",
+      "\"threat hunting\" stars:>25 pushed:>2024-06-01",
+      "\"detecting threats\" stars:>25 pushed:>2024-06-01",
+      "\"generation hardware\" stars:>25 pushed:>2024-06-01"
+    ]
+  },
+  "cyber_red": {
+    "arxiv": [],
+    "hf_datasets": [
+      {
+        "search": "prompt injection",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "penetration testing",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "indirect prompt",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "jailbreak attacks",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "injection red-teaming",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "jailbreak detection",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "author": "darkknight25",
+        "sort": "downloads",
+        "limit": 20
+      }
+    ],
+    "github": [
+      "\"prompt injection\" stars:>25 pushed:>2024-06-01",
+      "\"penetration testing\" stars:>25 pushed:>2024-06-01",
+      "\"indirect prompt\" stars:>25 pushed:>2024-06-01",
+      "\"jailbreak attacks\" stars:>25 pushed:>2024-06-01",
+      "\"injection red-teaming\" stars:>25 pushed:>2024-06-01",
+      "\"jailbreak detection\" stars:>25 pushed:>2024-06-01"
+    ]
+  },
+  "cyber_purple": {
+    "arxiv": [],
+    "hf_datasets": [
+      {
+        "search": "threat intelligence",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "autonomous defense",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "industrial control",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "multi-agent reinforcement",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "adversary emulation",
+        "sort": "downloads",
+        "limit": 12
+      }
+    ],
+    "github": [
+      "\"threat intelligence\" stars:>25 pushed:>2024-06-01",
+      "\"autonomous defense\" stars:>25 pushed:>2024-06-01",
+      "\"industrial control\" stars:>25 pushed:>2024-06-01",
+      "\"multi-agent reinforcement\" stars:>25 pushed:>2024-06-01",
+      "\"adversary emulation\" stars:>25 pushed:>2024-06-01"
+    ]
+  },
+  "cyber_yellow": {
+    "arxiv": [],
+    "hf_datasets": [
+      {
+        "search": "vulnerability detection",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "secure generation",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "smart contract",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "static application",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "application testing",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "testing tools",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "author": "CIRCL",
+        "sort": "downloads",
+        "limit": 20
+      }
+    ],
+    "github": [
+      "\"vulnerability detection\" stars:>25 pushed:>2024-06-01",
+      "\"secure generation\" stars:>25 pushed:>2024-06-01",
+      "\"smart contract\" stars:>25 pushed:>2024-06-01",
+      "\"static application\" stars:>25 pushed:>2024-06-01",
+      "\"application testing\" stars:>25 pushed:>2024-06-01",
+      "\"testing tools\" stars:>25 pushed:>2024-06-01"
+    ]
+  },
+  "devsecops_coding": {
+    "arxiv": [],
+    "hf_datasets": [
+      {
+        "search": "software engineering",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "supply chain",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "software supply",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "author": "AYI-NEDJIMI",
+        "sort": "downloads",
+        "limit": 20
+      },
+      {
+        "author": "SWE-bench",
+        "sort": "downloads",
+        "limit": 20
+      },
+      {
+        "author": "SWE-bench-Live",
+        "sort": "downloads",
+        "limit": 20
+      },
+      {
+        "author": "nebius",
+        "sort": "downloads",
+        "limit": 20
+      },
+      {
+        "author": "nvidia",
+        "sort": "downloads",
+        "limit": 20
+      }
+    ],
+    "github": [
+      "\"software engineering\" stars:>25 pushed:>2024-06-01",
+      "\"supply chain\" stars:>25 pushed:>2024-06-01",
+      "\"software supply\" stars:>25 pushed:>2024-06-01"
+    ]
+  },
+  "thai_ocr": {
+    "arxiv": [],
+    "hf_datasets": [
+      {
+        "search": "document parsing",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "multilingual scene",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "scene text",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "boosting multilingual",
+        "sort": "downloads",
+        "limit": 12
+      }
+    ],
+    "github": [
+      "\"document parsing\" stars:>25 pushed:>2024-06-01",
+      "\"multilingual scene\" stars:>25 pushed:>2024-06-01",
+      "\"scene text\" stars:>25 pushed:>2024-06-01",
+      "\"boosting multilingual\" stars:>25 pushed:>2024-06-01"
+    ]
+  },
+  "thai_speech": {
+    "arxiv": [],
+    "hf_datasets": [
+      {
+        "search": "low-resource languages",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "author": "wayu-ai",
+        "sort": "downloads",
+        "limit": 20
+      }
+    ],
+    "github": [
+      "\"low-resource languages\" stars:>25 pushed:>2024-06-01"
+    ]
+  },
+  "thai_nlp_code": {
+    "arxiv": [],
+    "hf_datasets": [
+      {
+        "search": "southeast asian",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "author": "iapp",
+        "sort": "downloads",
+        "limit": 20
+      },
+      {
+        "author": "typhoon-ai",
+        "sort": "downloads",
+        "limit": 20
+      },
+      {
+        "author": "wannaphong",
+        "sort": "downloads",
+        "limit": 20
+      },
+      {
+        "author": "pythainlp",
+        "sort": "downloads",
+        "limit": 20
+      },
+      {
+        "author": "aisingapore",
+        "sort": "downloads",
+        "limit": 20
+      },
+      {
+        "author": "electricsheepasia",
+        "sort": "downloads",
+        "limit": 20
+      },
+      {
+        "author": "VISAI-AI",
+        "sort": "downloads",
+        "limit": 20
+      }
+    ],
+    "github": [
+      "\"southeast asian\" stars:>25 pushed:>2024-06-01"
+    ]
+  }
+}

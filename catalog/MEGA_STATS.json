@@ -1,0 +1,30 @@
+{
+  "updated_at": "2026-12-01T20:59:29.883883+00:00",
+  "catalog_unique_indexed": 6928,
+  "catalog_free_commercial": 2050,
+  "catalog_free_sharealike": 871,
+  "catalog_to_buy": 1423,
+  "bulk_harvested_dataset_rows": 3016,
+  "bulk_rows_by_category": {
+    "cyber_blue": 1810,
+    "cyber_red": 706,
+    "cyber_yellow": 500
+  },
+  "thai_ocr_real_labeled_images": 0,
+  "thai_ocr_synthetic_cc0_images": 1500,
+  "total_thai_ocr_samples": 1500,
+  "priority_gap_categories": [
+    "thai_speech",
+    "cyber_purple",
+    "thai_ocr",
+    "thai_nlp_code"
+  ],
+  "auto_evolved_queries_added": 0,
+  "org_sibling_approved_added": 0,
+  "scouted_hf_orgs": [
+    "thai_nlp_code:VISAI-AI",
+    "thai_nlp_code:pythainlp",
+    "thai_ocr:DuckerMaster",
+    "thai_ocr:iapp"
+  ]
+}
