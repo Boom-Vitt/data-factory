@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-01 20:31 UTC | Total items: 1341
+Updated: 2026-12-01 20:31 UTC | Total items: 1373
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -1347,3 +1347,35 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `cyber_purple` | mitre/human | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/mitre/human |
 | high | `cyber_purple` | mitre/training | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/mitre/training |
 | medium | `cyber_purple` | mitre/access | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/mitre/access |
+| high | `cyber_red` | Detecting Word-Substitution Poisoning of a RAG Knowledge Base with Relative Entropy and Runtime Verification | `cc-by-nc-4.0` | Restricted / Non-Commercial / Custom license (cc-by-nc-4.0) — separate commercial license required | http://arxiv.org/abs/2611.27410v1 |
+| high | `cyber_red` | ReSAT: Training LLMs Resistant against Refusal Ablation Attacks | `cc-by-nc-4.0` | Restricted / Non-Commercial / Custom license (cc-by-nc-4.0) — separate commercial license required | http://arxiv.org/abs/2611.35313v1 |
+| high | `cyber_red` | Catastrophic Cyber Capabilities Benchmark (3CB): Robustly Evaluating LLM Agent Cyber Offense Capabilities | `cc-by-nc-4.0` | Restricted / Non-Commercial / Custom license (cc-by-nc-4.0) — separate commercial license required | http://arxiv.org/abs/2410.09114v2 |
+| high | `cyber_red` | Systematic Capability Benchmarking of Frontier Large Language Models for Offensive Cyber Tasks | `cc-by-nc-4.0` | Restricted / Non-Commercial / Custom license (cc-by-nc-4.0) — separate commercial license required | http://arxiv.org/abs/2604.17159v1 |
+| medium | `cyber_red` | AmanPriyanshu/FRACTURED-SORRY-Bench-Automated-Multishot-Jailbreak | `cc-by-nc-4.0` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/AmanPriyanshu/FRACTURED-SORRY-Bench-Automated-Multishot-Jailbreak |
+| high | `cyber_red` | Norrrrrrr/WAInjectBench | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Norrrrrrr/WAInjectBench |
+| high | `cyber_red` | braindeadpaster/abliterated.cli | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/braindeadpaster/abliterated.cli |
+| high | `cyber_red` | Coff0xc/AutoRedTeam-Orchestrator | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/Coff0xc/AutoRedTeam-Orchestrator |
+| high | `cyber_red` | DFKHelper/token-goat | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/DFKHelper/token-goat |
+| high | `cyber_red` | anmolksachan/AI-ML-Free-Resources-for-Security-and-Prompt-Injection | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/anmolksachan/AI-ML-Free-Resources-for-Security-and-Prompt-Injection |
+| high | `cyber_red` | meta-llama/PurpleLlama | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/meta-llama/PurpleLlama |
+| high | `cyber_yellow` | PoC-Adapt: Semantic-Aware Automated Vulnerability Reproduction with LLM Multi-Agents and Reinforcement Learning-Driven Adaptive Policy | `cc-by-nc-4.0` | Restricted / Non-Commercial / Custom license (cc-by-nc-4.0) — separate commercial license required | http://arxiv.org/abs/2604.06618v2 |
+| high | `cyber_yellow` | QRS: A Rule-Synthesizing Neuro-Symbolic Triad for Autonomous Vulnerability Discovery | `cc-by-nc-4.0` | Restricted / Non-Commercial / Custom license (cc-by-nc-4.0) — separate commercial license required | http://arxiv.org/abs/2602.09774v2 |
+| medium | `cyber_yellow` | claudios/DiverseVul | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/claudios/DiverseVul |
+| high | `cyber_yellow` | yikun-li/CleanVul | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/yikun-li/CleanVul |
+| high | `cyber_yellow` | SecObserve/SecObserve | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/SecObserve/SecObserve |
+| high | `cyber_yellow` | DataDog/dd-trace-go | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/DataDog/dd-trace-go |
+| high | `cyber_yellow` | DataDog/dd-trace-php | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/DataDog/dd-trace-php |
+| high | `cyber_yellow` | rubysec/ruby-advisory-db | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/rubysec/ruby-advisory-db |
+| high | `cyber_yellow` | Eshe0922/ReposVul | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/Eshe0922/ReposVul |
+| high | `cyber_yellow` | OWASP/www-project-web-security-testing-guide | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/OWASP/www-project-web-security-testing-guide |
+| medium | `cyber_yellow` | OWASP/www-project-asvs-graph | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/OWASP/www-project-asvs-graph |
+| medium | `cyber_yellow` | OWASP/Benchmark | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/OWASP/Benchmark |
+| medium | `cyber_yellow` | OWASP/Maturity-Models-OWASP-ASVS | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/OWASP/Maturity-Models-OWASP-ASVS |
+| high | `cyber_yellow` | semgrep/semgrep-grok-bot | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/semgrep/semgrep-grok-bot |
+| medium | `cyber_yellow` | semgrep/semgrep-fsharp | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/semgrep/semgrep-fsharp |
+| high | `cyber_yellow` | semgrep/ai-best-practices | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/semgrep/ai-best-practices |
+| high | `cyber_yellow` | semgrep/skills | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/semgrep/skills |
+| medium | `cyber_yellow` | semgrep/semgrep-sml | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/semgrep/semgrep-sml |
+| medium | `cyber_yellow` | semgrep/semgrep-sqlite | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/semgrep/semgrep-sqlite |
+| medium | `cyber_yellow` | semgrep/semgrep-vue | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/semgrep/semgrep-vue |
+| high | `cyber_yellow` | semgrep/semgrep-javascript | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/semgrep/semgrep-javascript |
