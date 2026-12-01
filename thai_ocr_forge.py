@@ -24,6 +24,17 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
+_REPO_DIR = Path(__file__).resolve().parent
+if str(_REPO_DIR) not in sys.path:
+    sys.path.insert(0, str(_REPO_DIR))
+try:
+    import corpus_factory as cf
+except Exception:
+    cf = None
+
+CC0_SAFE_MINING_LICENSES = {"cc0-1.0", "unlicense", "wtfpl", "mit-0"}
+_CODE_NOISE_RE = re.compile(r"([`{};=<>/\\]|Console\.|\bdef\s+|\bimport\s+|github\.com|http|word_tokenize\()", re.I)
+
 DEFAULT_STAGING = Path.home() / "OpenBot" / "Shared" / "data-factory-nas"
 VENV_PY = Path.home() / "OpenBot" / "Shared" / ".df-venv" / "bin" / "python"
 CORETEXT_BIN = Path.home() / "OpenBot" / "Shared" / ".df-venv" / "bin" / "thai_coretext_batch"
@@ -297,10 +308,11 @@ def ensure_ofl_fonts(staging_dir):
                 continue
         if fpath.exists() and fpath.stat().st_size >= 10000:
             available.append({"file": str(fpath), "family": family, "style": style})
-    # Include macOS supplemental Thai fonts as fallback
-    for sys_font in ("/System/Library/Fonts/Supplemental/Thonburi.ttc", "/System/Library/Fonts/Supplemental/Ayuthaya.ttf", "/System/Library/Fonts/Supplemental/Sathu.ttf"):
-        if Path(sys_font).exists():
-            available.append({"file": sys_font, "family": Path(sys_font).stem, "style": "document"})
+    # Only fall back to macOS system fonts if zero SIL OFL fonts could be obtained
+    if not available:
+        for sys_font in ("/System/Library/Fonts/Supplemental/Thonburi.ttc", "/System/Library/Fonts/Supplemental/Ayuthaya.ttf", "/System/Library/Fonts/Supplemental/Sathu.ttf"):
+            if Path(sys_font).exists():
+                available.append({"file": sys_font, "family": Path(sys_font).stem, "style": "document"})
     return available
 
 
@@ -331,10 +343,14 @@ def _mine_clean_thai_sentences(staging_dir, max_Pool=250):
                 obj = json.loads(line)
                 if obj.get("license_bucket") != "free_commercial":
                     continue
+                # Strict CC0 provenance: only mine attribution-free public-domain texts for CC0 synthetic OCR
+                lic = str(obj.get("license") or "").strip().lower()
+                if lic not in CC0_SAFE_MINING_LICENSES:
+                    continue
                 txt = obj.get("text", "")
                 for sent in re.split(r"[\r\n]+", txt):
                     sent = sent.strip()
-                    if 24 <= len(sent) <= 130 and re.search(r"[\u0e01-\u0e2e]{5,}", sent) and "http" not in sent:
+                    if 24 <= len(sent) <= 130 and re.search(r"[\u0e01-\u0e2e]{5,}", sent) and not _CODE_NOISE_RE.search(sent):
                         pool.append(sent)
                         if len(pool) >= max_Pool:
                             return pool
@@ -383,14 +399,16 @@ def _build_synthetic_sample(idx, rng, thai_pool):
             f"จำนวนเงินรวม: {amt} บาท",
             f"หมายเหตุ: {note[:85]}",
         ]
-        raw = "\n".join(lines)
         if use_thai_digits:
-            raw = raw.translate(THAI_DIGITS_MAP)
+            lines = [ln.translate(THAI_DIGITS_MAP) for ln in lines]
+            doc_no = doc_no.translate(THAI_DIGITS_MAP)
+            amt = amt.translate(THAI_DIGITS_MAP)
+        raw = "\n".join(lines)
         return {
             "doc_type": "handwriting_form",
             "preferred_style": "handwriting",
             "text": raw,
-            "markdown": "### แบบฟอร์มบันทึกข้อมูล\n" + "\n".join(f"- {ln}" for ln in lines[1:]),
+            "markdown": f"### {lines[0]}\n" + "\n".join(f"- {ln}" for ln in lines[1:]),
             "structured": {"doc_no": doc_no, "applicant": person, "amount_thb": amt},
             "paper": rng.choice(["ruled", "cream", "white"]),
         }
@@ -398,7 +416,8 @@ def _build_synthetic_sample(idx, rng, thai_pool):
     if mode == "thai_receipt_invoice":
         store = rng.choice(THAI_STORES)
         inv_id = f"INV-{rng.randint(2025, 2027)}-{rng.randint(100000, 999999)}"
-        tax_id = "".join(str(rng.randint(0, 9)) for _ in range(13))
+        # Synthetic juristic-entity prefix (0105599...) so it never collides with citizen IDs [1-8]\d{12}
+        tax_id = "0105599" + "".join(str(rng.randint(0, 9)) for _ in range(6))
         items = rng.sample(THAI_ITEMS, k=rng.randint(2, 4))
         subtotal = 0.0
         item_lines = []
@@ -531,14 +550,38 @@ def generate_synthetic_thai_ocr(staging_dir=None, count=300, seed=None):
     thai_pool = _mine_clean_thai_sentences(staging)
     ct_bin = _ensure_coretext_binary()
 
+    # Load existing (text_sha, font_family) pairs to avoid repeating identical synthetic slop across cycles
+    seen_synth_keys = set()
+    labels_path_existing = synth_root / "labels.jsonl"
+    if labels_path_existing.exists():
+        try:
+            for ln in labels_path_existing.read_text(encoding="utf-8", errors="replace").splitlines()[-8000:]:
+                if not ln.strip():
+                    continue
+                o = json.loads(ln)
+                t_sha = hashlib.sha256(str(o.get("text") or "").encode("utf-8")).hexdigest()[:16]
+                seen_synth_keys.add((t_sha, str(o.get("font_family") or "")))
+        except Exception:
+            pass
+
     specs = []
     render_jobs = []
     tmp_pngs = []
 
     for i in range(int(count)):
-        sample = _build_synthetic_sample(i, rng, thai_pool)
-        preferred = [f for f in fonts if f["style"] == sample["preferred_style"]] or fonts
-        font_choice = rng.choice(preferred)
+        sample = None
+        font_choice = None
+        for _attempt in range(8):
+            cand = _build_synthetic_sample(i, rng, thai_pool)
+            preferred = [f for f in fonts if f["style"] == cand["preferred_style"]] or fonts
+            fchoice = rng.choice(preferred)
+            t_key = (hashlib.sha256(cand["text"].encode("utf-8")).hexdigest()[:16], fchoice["family"])
+            if t_key not in seen_synth_keys:
+                seen_synth_keys.add(t_key)
+                sample, font_choice = cand, fchoice
+                break
+        if sample is None:
+            continue
         fsize = rng.uniform(25.0, 38.0) if sample["doc_type"] == "handwriting_line" else rng.uniform(21.0, 29.0)
         ink_choices = [
             [0.07, 0.11, 0.30],  # blue ballpoint ink
@@ -690,6 +733,74 @@ def _extract_parquet_image_bytes(val):
     return None
 
 
+def _verify_ocr_dataset_meta(ds, spec_bucket, spec_license, meta):
+    """Verify live Hugging Face metadata against declared OCR license bucket (DF-06 gate)."""
+    gated = bool((meta or {}).get("gated"))
+    tags = (meta or {}).get("tags") or []
+    lic_tags = [t.split("license:", 1)[1] for t in tags if isinstance(t, str) and t.startswith("license:")]
+    if gated:
+        return False, "to_buy_or_restricted", "Gated Hugging Face dataset"
+    if cf is not None:
+        live_bucket, reason = cf.classify_license(
+            lic_tags if lic_tags else spec_license,
+            gated=gated,
+            canonical_id=f"hf-dataset:{ds}",
+        )
+        if live_bucket == "to_buy_or_restricted":
+            return False, live_bucket, reason
+        if spec_bucket == "free_commercial" and live_bucket != "free_commercial":
+            return False, live_bucket, f"bucket downgrade blocked: expected free_commercial, got {live_bucket} ({reason})"
+        return True, live_bucket, reason
+    return True, spec_bucket, "ok"
+
+
+_THAI_ID_RE = re.compile(r"\b[1-8]\d{12}\b")
+_THAI_PHONE_RE = re.compile(r"\b0[689]\d[- ]?\d{3}[- ]?\d{4}\b")
+
+
+def _sanitize_ocr_text(txt_str):
+    txt_str = txt_str or ""
+    if cf is not None:
+        txt_str = cf.redact(txt_str)
+        if (
+            cf.DISTILLATION_TAINT_RE.search(txt_str)
+            or cf.CARD_CONTRADICTION_RE.search(txt_str)
+            or cf.SFT_UNSAFE_CARD_RE.search(txt_str)
+            or cf.SYNTHETIC_STUB_SLOP_RE.search(txt_str)
+        ):
+            return ""
+    txt_str = _THAI_ID_RE.sub("[TH_ID_REDACTED]", txt_str)
+    txt_str = _THAI_PHONE_RE.sub("[PHONE_REDACTED]", txt_str)
+    return txt_str
+
+
+def _sanitize_meta_row(meta_row):
+    if not isinstance(meta_row, dict):
+        return {}
+    out = {}
+    for k, v in meta_row.items():
+        if isinstance(v, str):
+            out[k] = _sanitize_ocr_text(v)
+        else:
+            out[k] = v
+    return out
+
+
+def _load_seen_image_shas(labels_file):
+    seen = set()
+    if labels_file.exists():
+        try:
+            for ln in labels_file.read_text(encoding="utf-8", errors="replace").splitlines():
+                if not ln.strip():
+                    continue
+                s = json.loads(ln).get("image_sha256")
+                if s:
+                    seen.add(s)
+        except Exception:
+            pass
+    return seen
+
+
 def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=7):
     """Download progressive shards/images of verified real Thai OCR & Handwriting datasets."""
     try:
@@ -738,6 +849,13 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=7):
             per_ds_report.append({"dataset": ds, "error": str(e)[:160]})
             continue
 
+        lic_ok, live_bucket, lic_reason = _verify_ocr_dataset_meta(ds, bucket, lic, meta)
+        if not lic_ok:
+            per_ds_report.append({"dataset": ds, "skipped_license_gate": f"{live_bucket}: {lic_reason[:140]}"})
+            continue
+
+        seen_shas = _load_seen_image_shas(out_root / "labels.jsonl")
+
         if spec["kind"] == "parquet_images":
             pq_files = [f for f in siblings if f.endswith(".parquet") and f not in done_set]
             batch_files = pq_files[: int(spec.get("max_shards_per_cycle", 2))]
@@ -774,8 +892,13 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=7):
                                 or row.get("title")
                                 or ""
                             )
-                            txt_str = str(txt_val).strip()
+                            txt_str = _sanitize_ocr_text(str(txt_val).strip())
                             sha = hashlib.sha256(img_b).hexdigest() if img_b else ""
+                            if sha and sha in seen_shas:
+                                row_idx += 1
+                                continue
+                            if sha:
+                                seen_shas.add(sha)
                             saved_img_rel = None
                             if img_b and ds_imgs_extracted < sample_limit:
                                 ext = ".png" if img_b[:4] == b"\x89PNG" else ".jpg"
@@ -881,16 +1004,20 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=7):
                 local_im.parent.mkdir(parents=True, exist_ok=True)
                 try:
                     img_b = _http_bytes(dl_url, headers=hdrs, timeout=30)
-                    local_im.write_bytes(img_b)
+                    img_sha = hashlib.sha256(img_b).hexdigest()
                     done_set.add(imf)
+                    if img_sha in seen_shas:
+                        continue
+                    seen_shas.add(img_sha)
+                    local_im.write_bytes(img_b)
                     dl_ok += 1
                     total_new_images += 1
-                    meta_row = label_lookup.get(Path(imf).name, {})
+                    meta_row = _sanitize_meta_row(label_lookup.get(Path(imf).name, {}))
                     new_labels.append({
                         "id": f"{ds}:{imf}",
                         "dataset": ds,
                         "image_path": local_im.relative_to(staging).as_posix(),
-                        "image_sha256": hashlib.sha256(img_b).hexdigest(),
+                        "image_sha256": img_sha,
                         "license": lic,
                         "license_bucket": bucket,
                         "ground_truth": meta_row,

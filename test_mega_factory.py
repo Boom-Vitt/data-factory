@@ -85,4 +85,45 @@ for i in range(60):
     assert len(s["text"]) >= 20 and len(s["markdown"]) >= 20
 assert seen_types == {"handwriting_line", "handwriting_form", "thai_receipt_invoice", "thai_technical_table"}, seen_types
 
+# 4. DF-06 License Gate & CC0 Provenance regressions
+# 4a. bulk_harvester must block quarantined proprietary-teacher tainted datasets, gated, NC, and ShareAlike
+ok, _, _ = bulk_harvester._verify_hf_dataset_license("stockmark/OmniDocBench-JASyn")
+assert not ok, "Claude-Sonnet tainted dataset must be blocked"
+ok, _, _ = bulk_harvester._verify_hf_dataset_license("marin-community/mcp-atlas-easy")
+assert not ok, "Claude-Sonnet synthetic dataset must be blocked"
+ok, _, _ = bulk_harvester._verify_hf_dataset_license("Chalermdej/yodas2_sidon_th_tts")
+assert not ok, "Gemini-merged TTS dataset must be blocked"
+ok, _, _ = bulk_harvester._verify_hf_dataset_license("example/nc-ds", meta={"tags": ["license:cc-by-nc-4.0"], "gated": False}, readme_text="")
+assert not ok, "NC dataset must be blocked"
+ok, _, _ = bulk_harvester._verify_hf_dataset_license("example/sa-ds", meta={"tags": ["license:cc-by-sa-4.0"], "gated": False}, readme_text="")
+assert not ok, "ShareAlike dataset must be blocked from bulk free_commercial harvester"
+ok, _, _ = bulk_harvester._verify_hf_dataset_license("example/gated-ds", meta={"tags": ["license:apache-2.0"], "gated": True}, readme_text="")
+assert not ok, "Gated dataset must be blocked"
+ok, lic, _ = bulk_harvester._verify_hf_dataset_license("example/clean-ds", meta={"tags": ["license:apache-2.0"], "gated": False}, readme_text="Clean open corpus.")
+assert ok and lic == "apache-2.0", (ok, lic)
+
+# 4b. thai_ocr_forge must block ShareAlike/NC/gated from entering free_commercial
+ok, _, _ = thai_ocr_forge._verify_ocr_dataset_meta("example/sa-ocr", "free_commercial", "apache-2.0", {"tags": ["license:cc-by-sa-4.0"], "gated": False})
+assert not ok, "ShareAlike OCR dataset must not enter free_commercial"
+ok, _, _ = thai_ocr_forge._verify_ocr_dataset_meta("example/nc-ocr", "free_commercial", "apache-2.0", {"tags": ["license:cc-by-nc-4.0"], "gated": False})
+assert not ok, "NC OCR dataset must be blocked"
+ok, _, _ = thai_ocr_forge._verify_ocr_dataset_meta("typhoon-ai/ThaiOCRBench", "free_sharealike", "cc-by-sa-4.0", {"tags": ["license:cc-by-sa-4.0"], "gated": False})
+assert ok, "ShareAlike eval benchmark allowed in free_sharealike tier"
+
+# 4c. CC0 synthetic OCR sentence miner must NOT strip CC-BY/Apache-2.0 attribution or pull code noise
+rag_dir = staging / "rag" / "thai_nlp_code"
+rag_dir.mkdir(parents=True, exist_ok=True)
+(rag_dir / "chunks.jsonl").write_text(
+    "\n".join([
+        json.dumps({"license": "cc-by-4.0", "license_bucket": "free_commercial", "text": "ประโยคทดสอบจากสัญญาอนุญาตซีซีบายห้ามนำไปตีตราเป็นซีซีศูนย์"}, ensure_ascii=False),
+        json.dumps({"license": "cc0-1.0", "license_bucket": "free_commercial", "text": "Console.WriteLine(x); // โค้ดทดสอบห้ามนำไปใช้เป็นลายมือไทย"}, ensure_ascii=False),
+        json.dumps({"license": "cc0-1.0", "license_bucket": "free_commercial", "text": "ประโยคภาษาไทยสาธารณสมบัติที่ถูกต้องสมบูรณ์สำหรับการฝึกลายมือ"}, ensure_ascii=False),
+    ]) + "\n",
+    encoding="utf-8",
+)
+mined = thai_ocr_forge._mine_clean_thai_sentences(staging)
+assert not any("ซีซีบาย" in s for s in mined), "CC-BY sentence must not enter CC0 synthetic OCR pool"
+assert not any("Console.WriteLine" in s for s in mined), "Code snippet must not enter Thai handwriting OCR pool"
+assert any("สาธารณสมบัติ" in s for s in mined), "Clean CC0 Thai sentence should be mined"
+
 print("mega_factory ok")
