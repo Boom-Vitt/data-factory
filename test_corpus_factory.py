@@ -619,4 +619,166 @@ assert not (dist_hold_root / "finetune/devsecops_coding/sft.jsonl").exists(), "G
 assert (dist_hold_root / "rag/thai_nlp_code/chunks.jsonl").exists()
 assert not (dist_hold_root / "finetune/thai_nlp_code/sft.jsonl").exists(), "Claude-translated dataset must stay RAG-only"
 
+# 14. DF-07 hourly quality, dedup & anti-slop regressions (round-20261201-203304 audit)
+# 14a. Embedded date stamps, format/archive suffixes, and 3-segment cross-owner slug mirrors
+dedup5 = cf.DedupStore(tmp / "df07_slug_dedup.sqlite")
+dedup5.record({
+    "canonical_id": "hf-dataset:RKB109/agentic-incident-response-20261104-dataset",
+    "category": "cyber_blue",
+    "title": "RKB109/agentic-incident-response-20261104-dataset",
+    "content": "Dataset: RKB109/agentic-incident-response-20261104-dataset\nDescription: SOC incident response benchmark.",
+}, "free_commercial", 85, "r1")
+assert dedup5.check_duplicate({
+    "canonical_id": "hf-dataset:RKB109/agentic-incident-response-20261114-dataset",
+    "category": "cyber_blue",
+    "title": "RKB109/agentic-incident-response-20261114-dataset",
+    "content": "Dataset: RKB109/agentic-incident-response-20261114-dataset\nDescription: Newer snapshot.",
+}) == "same_owner_version_duplicate"
+
+dedup5.record({
+    "canonical_id": "hf-dataset:7h3-R3v3n4n7/pentest-agent-dataset-chatml",
+    "category": "cyber_red",
+    "title": "7h3-R3v3n4n7/pentest-agent-dataset-chatml",
+    "content": "Dataset: 7h3-R3v3n4n7/pentest-agent-dataset-chatml\nDescription: Pentest agent chatml dataset.",
+}, "free_commercial", 85, "r1")
+assert dedup5.check_duplicate({
+    "canonical_id": "hf-dataset:7h3-R3v3n4n7/pentest-agent-dataset-alpaca",
+    "category": "cyber_red",
+    "title": "7h3-R3v3n4n7/pentest-agent-dataset-alpaca",
+    "content": "Dataset: 7h3-R3v3n4n7/pentest-agent-dataset-alpaca\nDescription: Pentest agent alpaca format.",
+}) == "same_owner_version_duplicate"
+
+dedup5.record({
+    "canonical_id": "hf-dataset:iapp/rag_thai_laws",
+    "category": "thai_nlp_code",
+    "title": "iapp/rag_thai_laws",
+    "content": "Dataset: iapp/rag_thai_laws\nDescription: Thai law RAG dataset.",
+}, "free_commercial", 85, "r1")
+assert dedup5.check_duplicate({
+    "canonical_id": "hf-dataset:atyko/rag_thai_laws",
+    "category": "thai_nlp_code",
+    "title": "atyko/rag_thai_laws",
+    "content": "Dataset: atyko/rag_thai_laws\nDescription: Third-party mirror of rag_thai_laws.",
+}) == "cross_owner_slug_mirror"
+
+dedup5.record({
+    "canonical_id": "hf-dataset:tonygarg/threat-intelligence-dataset",
+    "category": "cyber_blue",
+    "title": "tonygarg/threat-intelligence-dataset",
+    "content": "Dataset: tonygarg/threat-intelligence-dataset\nDescription: Threat intelligence dataset.",
+}, "free_commercial", 85, "r1")
+assert dedup5.check_duplicate({
+    "canonical_id": "hf-dataset:ChipHolmes/threat-intelligence-dataset-archive",
+    "category": "cyber_blue",
+    "title": "ChipHolmes/threat-intelligence-dataset-archive",
+    "content": "Dataset: ChipHolmes/threat-intelligence-dataset-archive\nDescription: Archived reupload.",
+}) == "cross_owner_slug_mirror"
+dedup5.close()
+
+# 14b. Expanded SECRETS redaction (Telegram bot, Databricks, DigitalOcean, Postman)
+more_secrets = (
+    "tg=123456789:AA" + "a" * 33
+    + " dbx=dapi" + "0123456789abcdef" * 2
+    + " do=dop_v1_" + "0123456789abcdef" * 4
+    + " pm=PMAK-" + "0123456789abcdef" + "01234567" + "-" + "0123456789abcdef" * 2 + "01"
+)
+redacted_more = cf.redact(more_secrets)
+for marker in ("123456789:AA", "dapi0123", "dop_v1_", "PMAK-"):
+    assert marker not in redacted_more, redacted_more
+
+# 14c. Off-topic exclusions + precision rescues (avoid false-rejecting Fast-GraphRAG and AI security proxies)
+assert not cf.is_relevant({
+    "source": "huggingface-datasets",
+    "category": "cyber_blue",
+    "title": "AroticMerch/humanoid-incident-response-dataset",
+    "tags": [],
+    "content": "Description: Humanoid Incident Response Dataset describing humanoid robot anomaly detection and recovery.",
+})
+assert not cf.is_relevant({
+    "source": "github",
+    "category": "cyber_red",
+    "title": "black-ops-drivers/Control4.Jailbreak",
+    "tags": ["jailbreak"],
+    "content": "Description: Jailbreak tool for Control4 smart home devices in Composer Pro.",
+})
+assert not cf.is_relevant({
+    "source": "arxiv",
+    "category": "cyber_red",
+    "title": "Do Rule-Based Tools Help LLMs Translate Endangered Uralic Languages?",
+    "tags": ["cs.CL"],
+    "content": "Abstract:\nKomi-Zyrian and Udmurt translation using prompt injection comparison.",
+})
+assert not cf.is_relevant({
+    "source": "github",
+    "category": "cyber_yellow",
+    "title": "WFP-VAM/prism-app",
+    "tags": [],
+    "content": "Description: Interactive map dashboard integrating geospatial data on hazards and socioeconomic vulnerability.",
+})
+assert not cf.is_relevant({
+    "source": "github",
+    "category": "devsecops_coding",
+    "title": "ArduPilot/MethodicConfigurator",
+    "tags": ["devsecops"],
+    "content": "Description: A clear ArduPilot configuration sequence for drone vehicles.",
+})
+assert not cf.is_relevant({
+    "source": "huggingface-datasets",
+    "category": "thai_ocr",
+    "title": "issai/OCRBench-Kazakh",
+    "tags": ["ocr"],
+    "content": "Description: OCRBench-Kazakh evaluation benchmark for Kazakh OCR.",
+})
+assert not cf.is_relevant({
+    "source": "github",
+    "category": "thai_speech",
+    "title": "peichh/motion-muse",
+    "tags": ["thai"],
+    "content": "Description: Agent skill: Thai motion videos with Video Shotcraft and Remotion speech overlays.",
+})
+assert not cf.is_relevant({
+    "source": "github",
+    "category": "rag_frontier",
+    "title": "Decade-qiu/CookHero",
+    "tags": ["rag"],
+    "content": "Description: CookHero是一个基于 LLM + RAG + Agent 的智能饮食与烹饪管理平台。",
+})
+assert cf.is_relevant({
+    "source": "github",
+    "category": "rag_frontier",
+    "title": "circlemind-ai/fast-graphrag",
+    "tags": ["graphrag"],
+    "content": "Description: Streamlined Fast GraphRAG framework for agent-driven retrieval. Report issues via Bug report.",
+}), "Legitimate GraphRAG repo with README bug report link must stay relevant"
+assert cf.is_relevant({
+    "source": "github",
+    "category": "cyber_red",
+    "title": "ReversecLabs/spikee",
+    "tags": ["prompt-injection"],
+    "content": "Description: Simple Prompt Injection Kit for Evaluation and Exploitation supporting OpenAI-compatible APIs.",
+}), "Legitimate prompt-injection toolkit supporting OpenAI-compatible APIs must stay relevant"
+
+# 14d. Synthetic stub-card slop & deprecated redirect repos penalized below min_quality
+slop_score, slop_notes = cf.score_quality({
+    "source": "huggingface-datasets",
+    "signals": {"downloads": 500, "recency": "2026-11-26"},
+    "content": (
+        "Dataset: SZLHOLDINGS/rag-corpus-v2\n"
+        "Description: rag-corpus-v2 SZL Holo-Stats 3D Live hub metrics, isometric holo render. "
+        "PROPOSED stub card (Wave-2) auto-generated for registry tracking." * 3
+    ),
+}, "free_commercial")
+assert slop_score < 60 and "synthetic_stub_slop" in slop_notes, (slop_score, slop_notes)
+
+depr_score, depr_notes = cf.score_quality({
+    "source": "github",
+    "signals": {"stars": 1500, "recency": "2025-11-01"},
+    "content": (
+        "Repository: aquasecurity/starboard\n"
+        "Description: Superseded by https://github.com/aquasecurity/trivy-operator. "
+        "We have announced our plans to discontinue Starboard and merge it into Trivy." * 3
+    ),
+}, "free_commercial")
+assert depr_score < 60 and "deprecated_or_redirect_stub" in depr_notes, (depr_score, depr_notes)
+
 print("corpus_factory ok")

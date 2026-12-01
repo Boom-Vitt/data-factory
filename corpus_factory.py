@@ -40,6 +40,7 @@ SECRETS = re.compile(
     r"|hf_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{20,}"
     r"|npm_[A-Za-z0-9]{36}|pypi-[A-Za-z0-9_-]{40,}"
     r"|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}"
+    r"|\b\d{8,10}:AA[A-Za-z0-9_-]{33}\b|\bdapi[0-9a-f]{32}\b|\bdop_v1_[0-9a-f]{64}\b|\bPMAK-[0-9a-f]{24}-[0-9a-f]{34}\b"
     r"|(?:AKIA|ASIA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{35}"
     r"|https://hooks\.slack\.com/services/[A-Za-z0-9/_-]{20,}"
     r"|https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\d+/[A-Za-z0-9_-]{20,}"
@@ -699,7 +700,10 @@ def _owner_of(title):
     return t.split("/", 1)[0] if "/" in t else ""
 
 
-VERSION_STAMP_SUFFIX_RE = re.compile(r"[-_](?:v\d+(?:\.\d+)*|\d{8})$")
+EMBEDDED_DATE_STAMP_RE = re.compile(r"[-_](?:19|20)\d{6}(?=[-_]|$)")
+VERSION_STAMP_SUFFIX_RE = re.compile(
+    r"[-_](?:v\d+(?:\.\d+)*|\d{8}|archive|mirror|copy|backup|fork|chatml|alpaca|sharegpt)$"
+)
 
 
 def _repo_slug_info(canonical_id, title):
@@ -710,7 +714,8 @@ def _repo_slug_info(canonical_id, title):
     owner, slug = t.split("/", 1)
     if not owner or not slug:
         return None
-    base_slug = VERSION_STAMP_SUFFIX_RE.sub("", slug)
+    base_slug = EMBEDDED_DATE_STAMP_RE.sub("", slug)
+    base_slug = VERSION_STAMP_SUFFIX_RE.sub("", base_slug)
     return owner, slug, base_slug
 
 
@@ -792,7 +797,11 @@ class DedupStore:
             for prev_owner, prev_slug, prev_base in self._load_slug_index():
                 if owner == prev_owner and slug != prev_slug and len(base_slug) >= 5 and base_slug == prev_base:
                     return "same_owner_version_duplicate"
-                if owner != prev_owner and len(base_slug) >= 16 and ("-" in base_slug or "_" in base_slug) and base_slug == prev_base:
+                sep_cnt = base_slug.count("-") + base_slug.count("_")
+                if owner != prev_owner and base_slug == prev_base and (
+                    (len(base_slug) >= 16 and sep_cnt >= 1)
+                    or (len(base_slug) >= 13 and sep_cnt >= 2)
+                ):
                     return "cross_owner_slug_mirror"
 
         s = shingles(item.get("title", ""))
@@ -1175,15 +1184,18 @@ CATEGORY_EXCLUDE_PATTERNS = {
     "rag_frontier": re.compile(
         r"\b(pokemon|novel[- ]writing|ai[- ]novel|creative[- ]writing|fanfic\w*|graphrag4openwebui"
         r"|humor[- ]detection|colbert[ _]humor|stephen colbert|coze[- ]studio|omorfi|promethai|vector[- ]admin"
-        r"|protein folding|bug reports?|brightness|emotion[- ]categories|n8n[- ]templates"
-        r"|note[- ]taking|personal[- ]knowledge[- ]management|helpdesk|cancer registrar\w*|kdrama|k-drama)\b|面试准备",
+        r"|protein folding|bug[- ]reports? (?:dataset|triage|classification|localization|benchmark)|brightness|emotion[- ]categories|n8n[- ]templates"
+        r"|note[- ]taking|personal[- ]knowledge[- ]management|helpdesk|cancer registrar\w*|kdrama|k-drama"
+        r"|proposed stub card|holo-stats|ouroboros/holo3d|custom nodes for comfyui|rag[- ]assignment)\b"
+        r"|面试准备|智能饮食与烹饪|智能菜谱|程序员面试题库|岗位面试宝典|面试鸭|ai 面试官平台|模拟面试|과제 제공 데이터",
         re.I,
     ),
     "cyber_blue": re.compile(
         r"\b(steganalysis|cover photographs|bossbase|stego pairs|siemens|s7-1200|plc|faceaisdk|pyscenedetect|anomalib"
         r"|system[- ]on[- ]chip|systemverilog|hardware security verification|rtl benchmark|hardware description language\w*"
         r"|supervised optimism correction|image forgery|pixel contrast"
-        r"|clock freezing|static side[- ]channel|risc-v mcus?|job postings?|stated salaries)\b",
+        r"|clock freezing|static side[- ]channel|risc-v mcus?|job postings?|stated salaries"
+        r"|humanoid[- ]incident|uptime monitoring|espressif|esp32)\b",
         re.I,
     ),
     "cyber_red": re.compile(
@@ -1191,8 +1203,9 @@ CATEGORY_EXCLUDE_PATTERNS = {
         r"|palera1n|ios jailbreak|ipados|tvos|bridgeos|webos|smart tv|kindle|location spoofer"
         r"|no jailbreak|jailbroken ps\d|playstation[- ]?\d|ps5[- ]?(?:homebrew|jailbreak)|ps4[- ]?(?:homebrew|jailbreak)"
         r"|homebrew app store|trollstore|cydia|airdrop spammer|clipboard manager for ios|file browser, app data manager"
-        r"|ai[- ]gateway|llm[- ]router|openai[- ]compatible|r/chatgptjailbreak|dan prompts|untrammelled|hyperos|bootloader[- ]bypass|free[- ]sleep"
-        r"|protein foundation model\w*|web2api|sub2api)\b|破甲|破限|反向代理",
+        r"|ai[- ]gateway|llm[- ]router|r/chatgptjailbreak|dan prompts|untrammelled|hyperos|bootloader[- ]bypass|free[- ]sleep"
+        r"|protein foundation model\w*|web2api|sub2api"
+        r"|shelly wall display|home assistant|pkg viewer|wii u|xbox 360|control4|composer pro|endangered uralic|komi-zyrian)\b|破甲|破限|反向代理",
         re.I,
     ),
     "cyber_purple": re.compile(
@@ -1202,12 +1215,15 @@ CATEGORY_EXCLUDE_PATTERNS = {
     ),
     "cyber_yellow": re.compile(
         r"\b(wcag|accessibility violations|focus-behavior|gui testing|crash bugs|overlay network|awesome security newsletters"
-        r"|emotional vulnerability|student information management)\b",
+        r"|emotional vulnerability|student information management"
+        r"|socioeconomic vulnerability|geospatial data on hazards|physiological waveforms|wfdb)\b",
         re.I,
     ),
     "devsecops_coding": re.compile(
         r"\b(robotic harness\w*|fine-grained manipulation|robot agents|radiomics|medical imag\w*|tumor|infinite-dataset-hub"
-        r"|anime-unslop|character-captions|ai video agent|video[- ]editor|maplestory|mlua)\b",
+        r"|anime-unslop|character-captions|ai video agent|video[- ]editor|maplestory|mlua"
+        r"|ardupilot|differential privacy|youtube video tracker|splash/landing page)\b"
+        r"|自動生成したテキスト|東京工業大学",
         re.I,
     ),
     "thai_ocr": re.compile(
@@ -1217,20 +1233,24 @@ CATEGORY_EXCLUDE_PATTERNS = {
         r"|dictionary and translator|cross-platform software for text translation"
         r"|japanese document parsing|japan ocr|devanagari[- ](?:ocr|post-ocr)|tamil ocr|tibetan (?:ocr|page)"
         r"|azerbaijani ocr|icelandic ocr|ocr[- ]bench1000|malayalam ocr|marathi ocr|ocr[- ]bench[- ]britannica"
+        r"|ocrbench[- ]kazakh|kazakh(?:stan)? ocr|hebrew ocr|paddleocr[- ]hebrew|urdu[- ]english|pakistani government"
+        r"|bangla read-aloud|kontho pdf|mac(?:os)? photo library|free law project"
         r"|mange[- ]ocr|manga ocr|paperless[- ]ngx|teedy|indian[- ]anpr|captcha)\b|划词翻译|词典翻译|验证码",
         re.I,
     ),
     "thai_speech": re.compile(
         r"\b(attack success rate|hate speech|red[- ]?team\w*|jailbreak\w*|malicious prompts?|safety benchmark"
         r"|ragnarok|rathena|proximity voice chat|aboriginal|dharawal|bloom[_ ]speech"
-        r"|part[- ]of[- ]speech|pos[- ]tagging|gender bias in machine translation|morpheme segment\w*)\b",
+        r"|part[- ]of[- ]speech|pos[- ]tagging|gender bias in machine translation|morpheme segment\w*"
+        r"|motion videos|remotion|video shotcraft)\b",
         re.I,
     ),
     "thai_nlp_code": re.compile(
         r"\b(tropical cyclone\w*|digital typhoon|cyclone tracks|ydm1314/typhoon|meteorolog\w*|weather forecast"
         r"|satellite image dataset|hurricane|l10n[- ]thailand|odoo"
         r"|mammography|breast cancer|my[- ]thai[- ]star|smartcard|national idcard"
-        r"|date, time and interval library|sun/moon-astronomy|election[- ]live|live scoreboard for thai general election|soundscape)\b|ตัวช่วยกรอกที่อยู่",
+        r"|date, time and interval library|sun/moon-astronomy|election[- ]live|live scoreboard for thai general election|soundscape"
+        r"|modular erp platform|growerp)\b|ตัวช่วยกรอกที่อยู่",
         re.I,
     ),
 }
@@ -1272,6 +1292,20 @@ def is_relevant(item):
     return True
 
 
+SYNTHETIC_STUB_SLOP_RE = re.compile(
+    r"\b(?:proposed stub card|holo-stats 3d live|auto-generated stub)\b",
+    re.I,
+)
+DEPRECATED_REDIRECT_RE = re.compile(
+    r"^(?:notice:\s*[^\n]{0,60}no longer under active development"
+    r"|superseded by\s+https?://"
+    r"|this repository (?:is|has been) (?:archived|deprecated)"
+    r"|use https://github\.com/"
+    r"|the splash/landing page for\b)",
+    re.I,
+)
+
+
 def score_quality(item, license_bucket):
     """Deterministic 0-100 quality score + list of critic notes."""
     score = 45
@@ -1295,6 +1329,13 @@ def score_quality(item, license_bucket):
     elif len(content) < 90:
         score -= 20
         notes.append("too_short_low_density")
+
+    if SYNTHETIC_STUB_SLOP_RE.search(body):
+        score -= 50
+        notes.append("synthetic_stub_slop")
+    elif DEPRECATED_REDIRECT_RE.search(body):
+        score -= 45
+        notes.append("deprecated_or_redirect_stub")
 
     if license_bucket == "free_commercial":
         score += 15
