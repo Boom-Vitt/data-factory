@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-01 20:36 UTC | Total items: 1369
+Updated: 2026-12-01 20:38 UTC | Total items: 1409
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -1375,3 +1375,43 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | medium | `cyber_yellow` | semgrep/semgrep-sqlite | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/semgrep/semgrep-sqlite |
 | medium | `cyber_yellow` | semgrep/semgrep-vue | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/semgrep/semgrep-vue |
 | high | `cyber_yellow` | semgrep/semgrep-javascript | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/semgrep/semgrep-javascript |
+| high | `devsecops_coding` | alucent/mirror-iac-eval | `cc-by-4.0` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/alucent/mirror-iac-eval |
+| medium | `devsecops_coding` | ineedhelpbrian/iac-eval-cloudformation | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/ineedhelpbrian/iac-eval-cloudformation |
+| high | `devsecops_coding` | AmazonScience/Multi-IaC-Eval | `cc-by-nc-4.0` | Card text contains private/non-commercial/unasserted license contradiction | https://huggingface.co/datasets/AmazonScience/Multi-IaC-Eval |
+| high | `devsecops_coding` | Aiden0526/SWE-Chain-Evo | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Aiden0526/SWE-Chain-Evo |
+| high | `devsecops_coding` | zhiyuanhucs/SWE-EVO-LongChain-50 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/zhiyuanhucs/SWE-EVO-LongChain-50 |
+| medium | `devsecops_coding` | DCAgent2/DCAgent2_evoeval_SWE-bench_SWE-agent-LM-32B_20251203_123009 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/DCAgent2/DCAgent2_evoeval_SWE-bench_SWE-agent-LM-32B_20251203_123009 |
+| high | `devsecops_coding` | ByteDance-Seed/Multi-SWE-RL | `other` | Missing or custom/unclear license (other) — audit or purchase rights before training | https://huggingface.co/datasets/ByteDance-Seed/Multi-SWE-RL |
+| high | `devsecops_coding` | alucent/mirror-Agentic-Chain-of-Thought-Coding-SFT-Dataset-v1.1 | `apache-2.0` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/alucent/mirror-Agentic-Chain-of-Thought-Coding-SFT-Dataset-v1.1 |
+| medium | `devsecops_coding` | llamastack/mcp_atlas | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/llamastack/mcp_atlas |
+| medium | `devsecops_coding` | hu4320an-s/SWE-smith-java-program-repair | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/hu4320an-s/SWE-smith-java-program-repair |
+| high | `devsecops_coding` | thiago4go/kubernetes-security-kcsa-mock | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/thiago4go/kubernetes-security-kcsa-mock |
+| high | `devsecops_coding` | leandrocostam/cks-preparation-guide | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/leandrocostam/cks-preparation-guide |
+| high | `devsecops_coding` | kodekloudhub/certified-kubernetes-security-specialist-cks-course | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/kodekloudhub/certified-kubernetes-security-specialist-cks-course |
+| high | `devsecops_coding` | helmforgedev/charts | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/helmforgedev/charts |
+| high | `devsecops_coding` | sigstore/sigstore-python | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/sigstore/sigstore-python |
+| high | `devsecops_coding` | gravitl/netmaker | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/gravitl/netmaker |
+| high | `devsecops_coding` | inno-devops-labs/DevSecOps-Intro | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/inno-devops-labs/DevSecOps-Intro |
+| high | `devsecops_coding` | open-policy-agent/community | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/open-policy-agent/community |
+| high | `devsecops_coding` | kyverno/vpol-rs | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/kyverno/vpol-rs |
+| medium | `devsecops_coding` | bridgecrewio/checkov-theme-2 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/bridgecrewio/checkov-theme-2 |
+| medium | `devsecops_coding` | bridgecrewio/checkov-pre-receive-hooks | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/bridgecrewio/checkov-pre-receive-hooks |
+| medium | `devsecops_coding` | bridgecrewio/sample-custom-checks | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/bridgecrewio/sample-custom-checks |
+| high | `devsecops_coding` | zizmorcore/zizmor-pre-commit | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/zizmorcore/zizmor-pre-commit |
+| medium | `devsecops_coding` | zizmorcore/workflow | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/zizmorcore/workflow |
+| high | `devsecops_coding` | gitleaks/gitleaks-action | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/gitleaks/gitleaks-action |
+| high | `devsecops_coding` | step-security/xz-clone | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/step-security/xz-clone |
+| medium | `devsecops_coding` | chainguard-dev/apko-npm-base | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/chainguard-dev/apko-npm-base |
+| medium | `devsecops_coding` | chainguard-dev/zlib-patch-demo | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/chainguard-dev/zlib-patch-demo |
+| high | `devsecops_coding` | SWE-bench/experiments | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/SWE-bench/experiments |
+| high | `devsecops_coding` | SWE-bench/swe-bench.github.io | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/SWE-bench/swe-bench.github.io |
+| high | `devsecops_coding` | SWE-bench/swe-bench-multimodal-tasks | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/SWE-bench/swe-bench-multimodal-tasks |
+| high | `devsecops_coding` | SWE-bench/swe-bench-multilingual-tasks | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/SWE-bench/swe-bench-multilingual-tasks |
+| high | `devsecops_coding` | SWE-bench/swe-bench-tasks | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/SWE-bench/swe-bench-tasks |
+| high | `devsecops_coding` | SWE-bench/SWE-smith-envs | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/SWE-bench/SWE-smith-envs |
+| high | `devsecops_coding` | SWE-bench/reading-list | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/SWE-bench/reading-list |
+| high | `devsecops_coding` | SWE-agent/minimal-agent-tutorial | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/SWE-agent/minimal-agent-tutorial |
+| high | `devsecops_coding` | OpenHands/OpenHands-Cloud | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/OpenHands/OpenHands-Cloud |
+| high | `devsecops_coding` | OpenHands/enterprise | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/OpenHands/enterprise |
+| high | `devsecops_coding` | OpenHands/docs | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/OpenHands/docs |
+| high | `devsecops_coding` | OpenHands/third-party-images | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/OpenHands/third-party-images |
