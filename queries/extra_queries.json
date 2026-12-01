@@ -14,14 +14,20 @@
   },
   "thai_ocr": {
     "arxiv": [
-      "all:(\"Thai\" AND (\"document understanding\" OR \"layout analysis\" OR \"vision language\" OR \"table extraction\"))"
+      "all:(\"Thai\" AND (\"document understanding\" OR \"layout analysis\" OR \"vision language\" OR \"table extraction\"))",
+      "all:((\"OCR\" OR \"document parsing\" OR \"handwritten text recognition\") AND (\"multilingual\" OR \"Southeast Asian\" OR \"Thai\")) AND (cat:cs.CV OR cat:cs.CL)"
     ],
     "hf_datasets": [
       {"search": "thai document", "sort": "downloads", "limit": 10},
-      {"search": "thaiocr", "sort": "downloads", "limit": 10}
+      {"search": "thaiocr", "sort": "downloads", "limit": 10},
+      {"search": "thai handwritten", "sort": "downloads", "limit": 10},
+      {"search": "document ocr", "filter": "language:th", "sort": "downloads", "limit": 10},
+      {"search": "receipt ocr", "sort": "downloads", "limit": 10}
     ],
     "github": [
-      "thai document ocr OR typhoon-ocr OR easyocr thai stars:>10"
+      "thai document ocr OR typhoon-ocr OR easyocr thai stars:>10",
+      "\"thai ocr\" OR \"thai-ocr\" OR \"thai handwriting\" stars:>5",
+      "paddleocr OR docling OR marker document-parsing ocr stars:>200 pushed:>2025-01-01"
     ]
   },
   "thai_speech": {
@@ -34,31 +40,64 @@
     ]
   },
   "thai_nlp_code": {
+    "arxiv": [
+      "all:(\"Thai\" AND (\"NLP\" OR \"question answering\" OR \"code generation\" OR \"multilingual LLM\")) AND cat:cs.CL"
+    ],
     "hf_datasets": [
       {"search": "typhoon", "sort": "downloads", "limit": 12},
       {"search": "openthaigpt", "sort": "downloads", "limit": 12},
       {"search": "wangchan", "sort": "downloads", "limit": 12}
     ],
     "github": [
-      "wangchanberta OR scb-10x typhoon ORairesearch thai stars:>25"
+      "wangchanberta OR scb-10x typhoon OR airesearch thai stars:>25"
     ]
   },
   "cyber_blue": {
+    "arxiv": [
+      "all:(\"security operations center\" OR \"alert triage\" OR \"threat hunting\" OR \"log anomaly detection\") AND cat:cs.CR"
+    ],
     "hf_datasets": [
       {"search": "siem", "sort": "downloads", "limit": 8},
-      {"search": "intrusion detection", "sort": "downloads", "limit": 8}
+      {"search": "intrusion detection", "sort": "downloads", "limit": 8},
+      {"search": "threat hunting", "sort": "downloads", "limit": 8},
+      {"search": "dfir", "sort": "downloads", "limit": 8}
     ],
     "github": [
-      "wazuh rules OR falco rules OR sigma detection stars:>250 pushed:>2025-01-01"
+      "wazuh rules OR falco rules OR sigma detection stars:>250 pushed:>2025-01-01",
+      "topic:dfir OR topic:incident-response OR topic:threat-hunting stars:>150 pushed:>2025-01-01",
+      "sigma OR yara OR osquery OR zeek detection stars:>200 pushed:>2025-01-01"
     ]
   },
   "cyber_red": {
+    "arxiv": [
+      "all:(\"LLM red teaming\" OR \"automated penetration testing\" OR \"exploit generation\" OR \"offensive security\") AND cat:cs.CR",
+      "all:(\"prompt injection\" OR \"jailbreak attack\" OR \"adversary emulation\") AND (cat:cs.CR OR cat:cs.CL)"
+    ],
     "hf_datasets": [
       {"search": "jailbreak", "sort": "downloads", "limit": 8},
-      {"search": "prompt injection", "sort": "downloads", "limit": 8}
+      {"search": "prompt injection", "sort": "downloads", "limit": 8},
+      {"search": "pentest", "sort": "downloads", "limit": 8},
+      {"search": "offensive security", "sort": "downloads", "limit": 8}
     ],
     "github": [
-      "llm-security OR garak OR pyrit red-teaming stars:>200 pushed:>2025-01-01"
+      "llm-security OR garak OR pyrit red-teaming stars:>200 pushed:>2025-01-01",
+      "\"red team\" OR \"adversary emulation\" OR \"mitre attack\" stars:>150 pushed:>2025-01-01",
+      "topic:pentesting OR topic:offensive-security OR topic:red-teaming stars:>200 pushed:>2025-01-01"
+    ]
+  },
+  "cyber_purple": {
+    "arxiv": [
+      "all:(\"detection engineering\" OR \"attack-defense\" OR \"cyber range\" OR \"MITRE ATT&CK mapping\") AND cat:cs.CR",
+      "all:(\"breach and attack simulation\" OR \"autonomous cyber defense\" OR \"adversary emulation\") AND (cat:cs.CR OR cat:cs.AI)"
+    ],
+    "hf_datasets": [
+      {"search": "mitre", "sort": "downloads", "limit": 8},
+      {"search": "detection engineering", "sort": "downloads", "limit": 8},
+      {"search": "cyber defense", "sort": "downloads", "limit": 8}
+    ],
+    "github": [
+      "\"detection-engineering\" OR \"atomic-red-team\" OR \"attack-range\" stars:>100 pushed:>2025-01-01",
+      "\"purple-team\" OR \"caldera\" OR \"sigma\" \"mitre\" stars:>100 pushed:>2025-01-01"
     ]
   },
   "cyber_yellow": {

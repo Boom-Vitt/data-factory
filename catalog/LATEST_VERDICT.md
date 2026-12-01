@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261201-183621
+# 10-Bot Data Factory Council — round-20261201-184345
 
-- **Timestamp**: 2026-12-01T18:37:47.609733+00:00
+- **Timestamp**: 2026-12-01T18:44:30.745939+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 360 | **Duplicates Dropped**: 222
-- **Approved Free Commercial (RAG + Fine-tune)**: 53
-- **Approved ShareAlike (RAG only, flagged)**: 7
-- **Routed to To-Buy / License Wishlist**: 27
-- **Rejected (Low Quality)**: 51
+- **Candidates Scraped**: 177 | **Duplicates Dropped**: 5
+- **Approved Free Commercial (RAG + Fine-tune)**: 93
+- **Approved ShareAlike (RAG only, flagged)**: 1
+- **Routed to To-Buy / License Wishlist**: 20
+- **Rejected (Low Quality)**: 58
 
 ## 10-Bot Debate Summary
 
@@ -25,12 +25,12 @@
 
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
-| `rag_frontier` | 14 | 0 | ConTra: A Training Framework for Effective Contextual Retrieval via Prefix Generation |
-| `cyber_blue` | 5 | 0 | 0xMR007/Lab4PurpleSec |
-| `cyber_red` | 3 | 2 | usestrix/strix |
-| `cyber_purple` | 4 | 1 | mukul975/Anthropic-Cybersecurity-Skills |
-| `cyber_yellow` | 7 | 1 | projectdiscovery/nuclei |
-| `devsecops_coding` | 6 | 1 | aquasecurity/trivy |
-| `thai_ocr` | 1 | 1 | kidpeterpan/gemini-document-processor |
-| `thai_speech` | 4 | 0 | chayapats/oliv |
-| `thai_nlp_code` | 9 | 1 | typhoon-ai/thai_exam |
+| `rag_frontier` | 93 | 1 | milvus-io/milvus |
+| `cyber_blue` | 0 | 0 | — |
+| `cyber_red` | 0 | 0 | — |
+| `cyber_purple` | 0 | 0 | — |
+| `cyber_yellow` | 0 | 0 | — |
+| `devsecops_coding` | 0 | 0 | — |
+| `thai_ocr` | 0 | 0 | — |
+| `thai_speech` | 0 | 0 | — |
+| `thai_nlp_code` | 0 | 0 | — |
