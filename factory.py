@@ -1030,6 +1030,10 @@ def main():
     di = sub.add_parser("distillation")
     di.add_argument("--nas-dir")
     di.add_argument("--staging-dir")
+    cs = sub.add_parser("catalog-sync")
+    cs.add_argument("--nas-dir")
+    cs.add_argument("--staging-dir")
+    cs.add_argument("--repo-dir")
     a = ap.parse_args()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")  # a legacy console must not crash on Thai text
@@ -1070,6 +1074,10 @@ def main():
         import corpus_factory as cf
         active_root, _, _ = cf.resolve_root(nas_dir=a.nas_dir, staging_dir=a.staging_dir)
         print(f"wrote {cf.export_distillation_audit(active_root)}")
+    elif a.cmd == "catalog-sync":
+        import corpus_factory as cf
+        active_root, _, _ = cf.resolve_root(nas_dir=a.nas_dir, staging_dir=a.staging_dir)
+        print(f"exported catalog -> {cf.export_repo_catalog(active_root, repo_dir=a.repo_dir)}")
 
 
 if __name__ == "__main__":
