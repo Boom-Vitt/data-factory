@@ -54,19 +54,73 @@ def _dedup_payload(text_blob):
 
 VERIFIED_HF_ROW_SOURCES = [
     ("thai_nlp_code", "VISAI-AI/nitibench", "mit"),
+    ("thai_nlp_code", "VISAI-AI/nitibench-statute", "mit"),
+    ("thai_nlp_code", "VISAI-AI/thai-gazette-evidence-retrieval", "cc-by-4.0"),
     ("thai_nlp_code", "iapp/iapp_wiki_qa_squad", "mit"),
+    ("thai_nlp_code", "iapp/openai_humaneval-th", "mit"),
+    ("thai_nlp_code", "iapp/code_generation_lite-th", "mit"),
+    ("thai_nlp_code", "iapp/math-500-th", "mit"),
+    ("thai_nlp_code", "iapp/rag_thai_laws", "mit"),
     ("thai_nlp_code", "aisingapore/Small-SEA-Instruct-2602", "odc-by"),
     ("thai_nlp_code", "typhoon-ai/thai_exam", "apache-2.0"),
-    ("thai_speech", "hotdogs/thai-speech-20k", "cc-by-4.0"),
+    ("thai_nlp_code", "pythainlp/thailaw-v1.0", "cc0-1.0"),
+    ("thai_nlp_code", "pythainlp/thaisum", "mit"),
+    ("thai_nlp_code", "pythainlp/thai-financial-dataset", "cc-by-4.0"),
+    ("thai_nlp_code", "openthaigpt/thai-onet-m6-exam", "apache-2.0"),
+    ("thai_nlp_code", "openthaigpt/thai-investment-consultant-licensing-exams", "apache-2.0"),
+    ("thai_nlp_code", "DuckerMaster/Thai-PII-Synthetic", "cc-by-4.0"),
+    ("thai_nlp_code", "DuckerMaster/Thai-Unstructured-Address-Parsing", "mit"),
+    ("thai_nlp_code", "DuckerMaster/Thai-Natural-DateTime-Dataset", "cc-by-4.0"),
+    ("thai_nlp_code", "open-law-data-thailand/soc-ratchakitcha", "cc-by-4.0"),
     ("thai_speech", "typhoon-ai/thai-dialect-isan-dataset", "apache-2.0"),
+    ("thai_speech", "pythainlp/MakHamTTS-dataset", "cc-by-4.0"),
+    ("thai_speech", "pythainlp/som_tts_dataset", "cc-by-4.0"),
+    ("thai_speech", "wayu-ai/thai-aligner-bench", "apache-2.0"),
+    ("thai_speech", "wayu-ai/thai-tts-keyword-bench", "cc-by-4.0"),
+    ("thai_speech", "wayu-ai/thai-tts-pause-bench", "cc-by-4.0"),
+    ("thai_speech", "KittipatPaisanpudinun/Thai-Food-Ordering-Dataset", "cc-by-4.0"),
+    ("thai_speech", "typhoon-ai/isan-phonetic-dictionary", "apache-2.0"),
+    ("thai_speech", "pythainlp/thai-g2p-v4-dataset", "cc0-1.0"),
     ("rag_frontier", "G4KMU/t2-ragbench", "cc-by-4.0"),
     ("rag_frontier", "KaLM-Embedding/KaLM-reranker-training-data", "mit"),
     ("rag_frontier", "cross-encoder/ettin-reranker-v1-data", "apache-2.0"),
+    ("rag_frontier", "PrimeQA/clapnq", "apache-2.0"),
+    ("rag_frontier", "G4KMU/vectara_open_ragbench", "apache-2.0"),
+    ("rag_frontier", "vidore/vidore_v3_industrial", "cc-by-4.0"),
+    ("rag_frontier", "vidore/vidore_v3_physics", "cc-by-4.0"),
+    ("rag_frontier", "vidore/vidore_v3_energy", "cc-by-4.0"),
+    ("rag_frontier", "vidore/vidore_v3_computer_science", "cc-by-4.0"),
+    ("rag_frontier", "colbertv2/lotte", "apache-2.0"),
+    ("rag_frontier", "DevLCodes/permission-aware-enterprise-rag-benchmark", "mit"),
+    ("rag_frontier", "Publicus/cvefixes-security-ir-graphrag", "apache-2.0"),
+    ("rag_frontier", "hq-bench/coreb-code-reranker-train-test-dataset", "apache-2.0"),
+    ("rag_frontier", "ibm-research/REAL-MM-RAG_FinReport", "cdla-permissive-2.0"),
+    ("rag_frontier", "ibm-research/REAL-MM-RAG_TechReport", "cdla-permissive-2.0"),
+    ("rag_frontier", "ibm-research/REAL-MM-RAG_FinSlides", "cdla-permissive-2.0"),
+    ("rag_frontier", "ibm-research/REAL-MM-RAG_TechSlides", "cdla-permissive-2.0"),
     ("cyber_blue", "Trendyol/Trendyol-Cybersecurity-Instruction-Tuning-Dataset", "apache-2.0"),
     ("cyber_blue", "witfoo/precinct6-cybersecurity", "apache-2.0"),
+    ("cyber_blue", "alirezaaminzadeh/sigmaforge-detection-rules", "mit"),
+    ("cyber_blue", "alirezaaminzadeh/soc-alert-attack-dataset", "apache-2.0"),
+    ("cyber_blue", "darkknight25/YARA_Rules_Dataset", "mit"),
+    ("cyber_blue", "darkknight25/Incident_Response_Playbook_Dataset", "mit"),
+    ("cyber_blue", "RomilCyber/phantom-dfir-evidence-grounding", "mit"),
+    ("cyber_blue", "AYI-NEDJIMI/threat-hunting-soc-en", "apache-2.0"),
+    ("cyber_blue", "AYI-NEDJIMI/incident-response-en", "apache-2.0"),
+    ("cyber_blue", "mrmoor/cyber-threat-intelligence", "cc-by-4.0"),
+    ("cyber_blue", "bnsapa/cybersecurity-ner", "apache-2.0"),
+    ("cyber_blue", "AlicanKiraz0/Cybersecurity-Dataset-Fenrir-v2.1", "apache-2.0"),
     ("cyber_red", "CohereLabs/aya_redteaming", "apache-2.0"),
     ("cyber_red", "knoveleng/redbench", "mit"),
     ("cyber_purple", "Canstralian/Purple-Team-Cybersecurity-Dataset", "mit"),
+    ("cyber_purple", "s0u9ata/security-kg", "apache-2.0"),
+    ("cyber_purple", "jason-oneal/mitre-stix-cve-exploitdb-dataset-alpaca-chatml-harmony", "apache-2.0"),
+    ("cyber_purple", "dattaraj/security-attacks-MITRE", "apache-2.0"),
+    ("cyber_purple", "ismailtasdelen/mitre-attack-techniques-qa", "mit"),
+    ("cyber_purple", "AYI-NEDJIMI/mitre-attack-en", "apache-2.0"),
+    ("cyber_purple", "darkknight25/Mitre_Attacks_Framework_Dataset", "mit"),
+    ("cyber_purple", "SpongeBOB9684/CVE-TO-MITRE", "mit"),
+    ("cyber_purple", "fevziegeyurtsevenler/prompt-injection-detection-rules", "apache-2.0"),
     ("cyber_yellow", "CIRCL/vulnerability-scores", "cc-by-4.0"),
     ("cyber_yellow", "iris-sast/CWE-Bench-Java", "mit"),
     ("devsecops_coding", "SWE-bench/SWE-bench_Multilingual", "mit"),
@@ -258,6 +312,114 @@ def _harvest_mitre_attack_stix(staging, row_db, state):
     return added
 
 
+def _harvest_mitre_d3fend(staging, row_db, state):
+    """Harvest official MIT-licensed MITRE D3FEND defensive techniques & countermeasures."""
+    if state.get("mitre_d3fend_done"):
+        return 0
+    url = "https://d3fend.mitre.org/ontologies/d3fend.json"
+    try:
+        data, _ = _http_json_with_headers(url, timeout=45)
+    except Exception:
+        return 0
+    graph = data.get("@graph") or []
+    ds_rows, rag_blue, rag_purple, sft_blue, sft_purple = [], [], [], [], []
+    added = 0
+    for node in graph:
+        if not isinstance(node, dict):
+            continue
+        d3f_id = str(node.get("d3f:d3fend-id") or "").strip()
+        if not d3f_id:
+            continue
+        label_raw = node.get("rdfs:label") or ""
+        label = label_raw.get("@value", "") if isinstance(label_raw, dict) else str(label_raw)
+        label = label.strip()
+        defn_raw = node.get("d3f:definition") or ""
+        defn = defn_raw.get("@value", "") if isinstance(defn_raw, dict) else str(defn_raw)
+        defn = defn.strip()
+        kb_raw = node.get("d3f:kb-article") or ""
+        kb = kb_raw.get("@value", "") if isinstance(kb_raw, dict) else str(kb_raw)
+        kb = kb.strip()
+        if not label or len(defn) < 30:
+            continue
+        syn = node.get("d3f:synonym") or []
+        if isinstance(syn, str):
+            syn = [syn]
+        elif isinstance(syn, dict):
+            syn = [str(syn.get("@value") or "")]
+        syn_str = ", ".join(str(s).strip() for s in syn if str(s).strip())
+        d3f_url = f"https://d3fend.mitre.org/technique/{urllib.parse.quote(str(node.get('@id') or d3f_id))}"
+        text = (
+            f"MITRE D3FEND Technique {d3f_id}: {label}\n"
+            + (f"Synonyms: {syn_str}\n" if syn_str else "")
+            + f"\nDefinition:\n{defn[:2200]}\n"
+            + (f"\nKnowledge Base Guidance:\n{kb[:2200]}" if kb else "")
+        )
+        rid = f"mitre-d3fend:{d3f_id}"
+        if row_db.seen_or_add(rid, text, "cyber_blue", "mitre-d3fend"):
+            continue
+        clean_text = _redact_all(text)
+        ds_rows.append({
+            "id": rid,
+            "d3fend_id": d3f_id,
+            "label": label,
+            "synonyms": syn_str,
+            "url": d3f_url,
+            "license": "mit",
+            "text": clean_text,
+        })
+        rag_blue.append({
+            "id": rid,
+            "category": "cyber_blue",
+            "source": "mitre-d3fend",
+            "title": f"{d3f_id} - {label}",
+            "url": d3f_url,
+            "license": "mit",
+            "license_bucket": "free_commercial",
+            "text": clean_text,
+        })
+        rag_purple.append({
+            "id": f"{rid}:purple",
+            "category": "cyber_purple",
+            "source": "mitre-d3fend",
+            "title": f"D3FEND Countermeasure {d3f_id} ({label})",
+            "url": d3f_url,
+            "license": "mit",
+            "license_bucket": "free_commercial",
+            "text": clean_text,
+        })
+        sft_blue.append({
+            "id": rid,
+            "category": "cyber_blue",
+            "source": "mitre-d3fend",
+            "license": "mit",
+            "messages": [
+                {"role": "user", "content": f"Explain MITRE D3FEND defensive technique {d3f_id} ({label}) and how Blue Team detection engineers apply it."},
+                {"role": "assistant", "content": clean_text},
+            ],
+        })
+        sft_purple.append({
+            "id": f"{rid}:purple",
+            "category": "cyber_purple",
+            "source": "mitre-d3fend",
+            "license": "mit",
+            "messages": [
+                {"role": "user", "content": f"Describe how MITRE D3FEND countermeasure {d3f_id} ({label}) strengthens Purple Team detection and defense coverage."},
+                {"role": "assistant", "content": clean_text},
+            ],
+        })
+        added += 1
+
+    cf.append_jsonl(staging / "datasets" / "cyber_blue" / "mitre_d3fend.jsonl", ds_rows)
+    cf.append_jsonl(staging / "rag" / "cyber_blue" / "corpus_chunks.jsonl", rag_blue)
+    cf.append_jsonl(staging / "rag" / "cyber_purple" / "corpus_chunks.jsonl", rag_purple)
+    cf.append_jsonl(staging / "finetune" / "cyber_blue" / "corpus_sft.jsonl", sft_blue)
+    cf.append_jsonl(staging / "finetune" / "cyber_purple" / "corpus_sft.jsonl", sft_purple)
+    row_db.commit()
+    if added > 0:
+        state["mitre_d3fend_done"] = True
+    return added
+
+
 def _harvest_github_advisories(staging, row_db, state, max_pages=3):
     tok = cf.github_token()
     hdrs = {"Accept": "application/vnd.github+json"}
@@ -416,23 +578,34 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{joined[:3600]}"
         return rag_text, chat_msgs
 
-    # 2. Detect standard instruction / QA / reranker schemas
+    # 2. Detect standard instruction / QA / coding / math / summarization / reranker schemas
     q = (
         clean_dict.get("question")
+        or clean_dict.get("question_content")
         or clean_dict.get("instruction")
         or clean_dict.get("user")
         or clean_dict.get("prompt")
+        or clean_dict.get("problem")
         or clean_dict.get("query")
+        or clean_dict.get("input")
         or clean_dict.get("problem_statement")
+        or clean_dict.get("body")
         or clean_dict.get("title")
+        or clean_dict.get("rule_name")
     )
     a = (
         clean_dict.get("answer")
+        or clean_dict.get("canonical_solution")
+        or clean_dict.get("solution")
         or clean_dict.get("reference_answer")
+        or clean_dict.get("summary")
         or clean_dict.get("output")
         or clean_dict.get("assistant")
         or clean_dict.get("response")
+        or clean_dict.get("completion")
         or clean_dict.get("positive_answer")
+        or clean_dict.get("sigma_rule")
+        or clean_dict.get("rule_text")
         or clean_dict.get("patch")
         or clean_dict.get("pos")
         or clean_dict.get("document")
@@ -441,18 +614,21 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
     ctx = (
         clean_dict.get("context")
         or clean_dict.get("positive_contexts")
+        or clean_dict.get("passages")
         or clean_dict.get("relevant_laws")
         or clean_dict.get("positive")
         or clean_dict.get("system")
         or ""
     )
 
-    # Thai speech transcript rows
-    if cat == "thai_speech" and not q and clean_dict.get("text"):
-        tr = _redact_all(str(clean_dict["text"]).strip())
-        if len(tr) < 4 or _is_slop_text(tr) or not _passes_category_lang_gate(cat, clean_dict, tr):
+    # Thai speech transcript & G2P rows
+    if cat == "thai_speech" and not q and (clean_dict.get("text") or clean_dict.get("asr_text") or clean_dict.get("word")):
+        tr = _redact_all(str(clean_dict.get("text") or clean_dict.get("asr_text") or clean_dict.get("word") or "").strip())
+        phon = _redact_all(str(clean_dict.get("phoneme") or clean_dict.get("pronunciation") or clean_dict.get("ipa") or "").strip())
+        if len(tr) < 2 or _is_slop_text(tr) or not _passes_category_lang_gate(cat, clean_dict, tr):
             return None, None
-        rag_text = f"Dataset: {ds_name} (row #{row_idx})\nThai Speech Transcript: {tr}"
+        extra = f" | Phoneme/IPA: {phon}" if phon else ""
+        rag_text = f"Dataset: {ds_name} (row #{row_idx})\nThai Speech Transcript: {tr}{extra}"
         return rag_text, None
 
     if q and a:
@@ -562,21 +738,35 @@ def _discover_dynamic_hf_sources(staging):
     return discovered
 
 
-def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=200, max_datasets_this_cycle=12):
+def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_datasets_this_cycle=12, category=None):
     tok = _hf_token()
     hdrs = {"Authorization": f"Bearer {tok}"} if tok else {}
 
     all_sources = list(VERIFIED_HF_ROW_SOURCES) + _discover_dynamic_hf_sources(staging)
-    rot = int(state.get("hf_source_rotation", 0))
+    if category:
+        all_sources = [s for s in all_sources if s[0] == category]
+    if not all_sources:
+        return 0, []
+    rot_key = f"hf_source_rotation_{category}" if category else "hf_source_rotation"
+    rot = int(state.get(rot_key, 0))
     ordered = all_sources[rot % len(all_sources):] + all_sources[:rot % len(all_sources)]
     selected = ordered[:max_datasets_this_cycle]
-    state["hf_source_rotation"] = rot + max_datasets_this_cycle
+    state[rot_key] = rot + max_datasets_this_cycle
 
-    hf_cursors = state.setdefault("hf_row_offsets", {})
-    splits_cache = state.setdefault("hf_splits_cache", {})
+    hf_cursors = state.setdefault("hf_parquet_cursors", {})
     lic_cache = state.setdefault("hf_license_gate_cache", {})
     total_added = 0
     per_source = []
+
+    try:
+        from huggingface_hub import hf_hub_download
+        import pyarrow.parquet as pq
+        has_arrow = True
+    except ImportError:
+        has_arrow = False
+
+    tmp_cache = Path(staging) / "state" / ".hf_row_cache"
+    tmp_cache.mkdir(parents=True, exist_ok=True)
 
     for cat, ds, lic in selected:
         allowed, verified_lic, gate_reason = _verify_hf_dataset_license(ds, declared_lic=lic, hdrs=hdrs, cache=lic_cache)
@@ -584,73 +774,113 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=200, max_d
             per_source.append({"dataset": ds, "category": cat, "added": 0, "skipped_license_gate": gate_reason[:120]})
             continue
         lic = verified_lic
-        sp_info = splits_cache.get(ds)
-        if not sp_info:
-            try:
-                sp_data, _ = _http_json_with_headers(
-                    "https://datasets-server.huggingface.co/splits?dataset=" + urllib.parse.quote(ds),
-                    headers=hdrs,
-                    timeout=12,
-                )
-                splits = sp_data.get("splits") or []
-                if not splits:
-                    splits_cache[ds] = {"unsupported": True}
-                    continue
-                # Prefer train split when available
-                chosen = next((s for s in splits if s.get("split") == "train"), splits[0])
-                sp_info = {"config": chosen["config"], "split": chosen["split"]}
-                splits_cache[ds] = sp_info
-            except Exception:
-                splits_cache[ds] = {"unsupported": True}
-                continue
 
-        if sp_info.get("unsupported"):
+        cur_info = hf_cursors.setdefault(ds, {"file_idx": 0, "row_offset": 0, "files": None})
+        if cur_info.get("files") is None:
+            try:
+                meta, _ = _http_json_with_headers(f"https://huggingface.co/api/datasets/{urllib.parse.quote(ds, safe='/')}", headers=hdrs, timeout=15)
+                sibs = [s.get("rfilename", "") for s in (meta.get("siblings") or []) if s.get("rfilename")]
+                data_files = [f for f in sibs if f.endswith((".parquet", ".jsonl"))]
+                train_first = sorted(data_files, key=lambda x: (0 if "train" in x.lower() else 1, x))
+                cur_info["files"] = train_first[:30]
+            except Exception:
+                cur_info["files"] = []
+
+        files = cur_info.get("files") or []
+        if not files or not has_arrow:
             continue
 
-        cfg, split = sp_info["config"], sp_info["split"]
-        offset = int(hf_cursors.get(ds, 0))
+        f_idx = int(cur_info.get("file_idx", 0))
+        r_off = int(cur_info.get("row_offset", 0))
+        if f_idx >= len(files):
+            per_source.append({"dataset": ds, "category": cat, "added": 0, "status": "completed_all_shards"})
+            continue
+
+        target_file = files[f_idx]
         ds_added = 0
         ds_records, rag_records, sft_records = [], [], []
-
-        remaining = int(rows_per_dataset)
-        while remaining > 0:
-            batch_len = min(100, remaining)
-            u = (
-                "https://datasets-server.huggingface.co/rows?dataset=" + urllib.parse.quote(ds)
-                + "&config=" + urllib.parse.quote(cfg)
-                + "&split=" + urllib.parse.quote(split)
-                + f"&offset={offset}&length={batch_len}"
+        try:
+            local_f = Path(
+                hf_hub_download(
+                    repo_id=ds,
+                    filename=target_file,
+                    repo_type="dataset",
+                    token=tok or None,
+                    cache_dir=str(tmp_cache),
+                )
             )
-            try:
-                page, _ = _http_json_with_headers(u, headers=hdrs, timeout=20)
-            except Exception:
-                break
-            rows = page.get("rows") or []
-            if not rows:
-                break
-            for r_entry in rows:
-                ridx = int(r_entry.get("row_idx", offset))
-                robj = r_entry.get("row") or {}
-                rag_txt, sft_msgs = _row_to_rag_and_sft(cat, ds, lic, ridx, robj)
-                if not rag_txt:
-                    continue
-                if cf.DISTILLATION_TAINT_RE.search(rag_txt) or cf.SFT_UNSAFE_CARD_RE.search(rag_txt) or cf.CARD_CONTRADICTION_RE.search(rag_txt):
-                    continue
-                rid = f"hf-row:{ds}:{cfg}:{split}:{ridx}"
-                if row_db.seen_or_add(rid, rag_txt, cat, ds):
-                    continue
-                ds_records.append({"id": rid, "dataset": ds, "config": cfg, "split": split, "row_idx": ridx, "license": lic, "text": rag_txt})
-                rag_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "title": f"{ds} [{split} #{ridx}]", "url": f"https://huggingface.co/datasets/{ds}", "license": lic, "license_bucket": "free_commercial", "text": rag_txt})
-                if sft_msgs:
-                    sft_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "license": lic, "messages": sft_msgs})
-                ds_added += 1
+            scanned = 0
+            if target_file.endswith(".parquet"):
+                pf = pq.ParquetFile(local_f)
+                total_in_file = pf.metadata.num_rows
+                cur_row = 0
+                for rg in range(pf.num_row_groups):
+                    rg_rows = pf.metadata.row_group(rg).num_rows
+                    if cur_row + rg_rows <= r_off:
+                        cur_row += rg_rows
+                        continue
+                    schema_names = pf.schema.names
+                    keep_cols = [c for c in schema_names if c.lower() not in ("image", "audio", "bytes", "image_bytes")]
+                    tbl = pf.read_row_group(rg, columns=keep_cols or None)
+                    for robj in tbl.to_pylist():
+                        if cur_row < r_off:
+                            cur_row += 1
+                            continue
+                        rag_txt, sft_msgs = _row_to_rag_and_sft(cat, ds, lic, cur_row, robj)
+                        cur_row += 1
+                        scanned += 1
+                        if rag_txt and not cf.DISTILLATION_TAINT_RE.search(rag_txt) and not cf.SFT_UNSAFE_CARD_RE.search(rag_txt) and not cf.CARD_CONTRADICTION_RE.search(rag_txt):
+                            rid = f"hf-row:{ds}:{f_idx}:{cur_row}"
+                            if not row_db.seen_or_add(rid, rag_txt, cat, ds):
+                                ds_records.append({"id": rid, "dataset": ds, "shard": target_file, "row_idx": cur_row, "license": lic, "text": rag_txt})
+                                rag_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "title": f"{ds} [{target_file} #{cur_row}]", "url": f"https://huggingface.co/datasets/{ds}", "license": lic, "license_bucket": "free_commercial", "text": rag_txt})
+                                if sft_msgs:
+                                    sft_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "license": lic, "messages": sft_msgs})
+                                ds_added += 1
+                        if scanned >= int(rows_per_dataset):
+                            break
+                    if scanned >= int(rows_per_dataset):
+                        break
+                if cur_row >= total_in_file:
+                    cur_info["file_idx"] = f_idx + 1
+                    cur_info["row_offset"] = 0
+                else:
+                    cur_info["row_offset"] = cur_row
+            else:
+                with open(local_f, "r", encoding="utf-8", errors="replace") as jf:
+                    cur_row = 0
+                    eof = True
+                    for line in jf:
+                        if cur_row < r_off:
+                            cur_row += 1
+                            continue
+                        cur_row += 1
+                        scanned += 1
+                        try:
+                            robj = json.loads(line)
+                        except ValueError:
+                            continue
+                        rag_txt, sft_msgs = _row_to_rag_and_sft(cat, ds, lic, cur_row, robj)
+                        if rag_txt and not cf.DISTILLATION_TAINT_RE.search(rag_txt) and not cf.SFT_UNSAFE_CARD_RE.search(rag_txt) and not cf.CARD_CONTRADICTION_RE.search(rag_txt):
+                            rid = f"hf-row:{ds}:{f_idx}:{cur_row}"
+                            if not row_db.seen_or_add(rid, rag_txt, cat, ds):
+                                ds_records.append({"id": rid, "dataset": ds, "shard": target_file, "row_idx": cur_row, "license": lic, "text": rag_txt})
+                                rag_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "title": f"{ds} [{target_file} #{cur_row}]", "url": f"https://huggingface.co/datasets/{ds}", "license": lic, "license_bucket": "free_commercial", "text": rag_txt})
+                                if sft_msgs:
+                                    sft_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "license": lic, "messages": sft_msgs})
+                                ds_added += 1
+                        if scanned >= int(rows_per_dataset):
+                            eof = False
+                            break
+                    if eof:
+                        cur_info["file_idx"] = f_idx + 1
+                        cur_info["row_offset"] = 0
+                    else:
+                        cur_info["row_offset"] = cur_row
+        except Exception as e:
+            per_source.append({"dataset": ds, "category": cat, "added": 0, "error": str(e)[:140]})
+            continue
 
-            offset += len(rows)
-            remaining -= len(rows)
-            if len(rows) < batch_len:
-                break
-
-        hf_cursors[ds] = offset
         if ds_records:
             slug = ds.replace("/", "__")
             cf.append_jsonl(staging / "datasets" / cat / f"{slug}.jsonl", ds_records)
@@ -659,12 +889,19 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=200, max_d
                 cf.append_jsonl(staging / "finetune" / cat / "corpus_sft.jsonl", sft_records)
             row_db.commit()
             total_added += ds_added
-        per_source.append({"dataset": ds, "category": cat, "added": ds_added, "next_offset": offset})
+        per_source.append({"dataset": ds, "category": cat, "added": ds_added, "shard": target_file, "next_offset": cur_info["row_offset"]})
+
+    try:
+        cache_sz = sum(p.stat().st_size for p in tmp_cache.rglob("*") if p.is_file())
+        if cache_sz > 1500 * 1024 * 1024:
+            shutil.rmtree(tmp_cache, ignore_errors=True)
+    except Exception:
+        pass
 
     return total_added, per_source
 
 
-def run_bulk_harvest(staging_dir=None, rows_per_dataset=250, max_hf_datasets=12, ghsa_pages=3):
+def run_bulk_harvest(staging_dir=None, rows_per_dataset=250, max_hf_datasets=12, ghsa_pages=3, category=None):
     staging = Path(staging_dir or os.environ.get("DATA_FACTORY_STAGING") or DEFAULT_STAGING).expanduser()
     staging.mkdir(parents=True, exist_ok=True)
     state_path = staging / "state" / "harvest_state.json"
@@ -676,11 +913,11 @@ def run_bulk_harvest(staging_dir=None, rows_per_dataset=250, max_hf_datasets=12,
             state = {}
 
     row_db = RowDedupDB(staging / "state" / "harvest_dedup.sqlite")
-    kev_added = _harvest_cisa_kev(staging, row_db, state)
-    mitre_added = _harvest_mitre_attack_stix(staging, row_db, state)
-    ghsa_added = _harvest_github_advisories(staging, row_db, state, max_pages=ghsa_pages)
+    kev_added = _harvest_cisa_kev(staging, row_db, state) if (not category or category == "cyber_blue") else 0
+    mitre_added = _harvest_mitre_attack_stix(staging, row_db, state) if (not category or category in ("cyber_red", "cyber_blue")) else 0
+    ghsa_added = _harvest_github_advisories(staging, row_db, state, max_pages=ghsa_pages) if (not category or category in ("cyber_yellow", "devsecops_coding")) else 0
     hf_added, hf_details = _harvest_hf_dataset_rows(
-        staging, row_db, state, rows_per_dataset=rows_per_dataset, max_datasets_this_cycle=max_hf_datasets
+        staging, row_db, state, rows_per_dataset=rows_per_dataset, max_datasets_this_cycle=max_hf_datasets, category=category
     )
 
     total_rows = row_db.total_rows()
@@ -711,6 +948,7 @@ def main():
 
     ap = argparse.ArgumentParser(description="High-volume verified dataset row & threat-intel corpus harvester.")
     ap.add_argument("--staging-dir")
+    ap.add_argument("--category")
     ap.add_argument("--rows-per-dataset", type=int, default=250)
     ap.add_argument("--max-hf-datasets", type=int, default=12)
     ap.add_argument("--ghsa-pages", type=int, default=3)
@@ -720,6 +958,7 @@ def main():
         rows_per_dataset=args.rows_per_dataset,
         max_hf_datasets=args.max_hf_datasets,
         ghsa_pages=args.ghsa_pages,
+        category=args.category,
     )
     print(json.dumps(res, indent=2, ensure_ascii=False))
 
