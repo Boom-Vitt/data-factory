@@ -108,17 +108,20 @@
   "cyber_red": {
     "arxiv": [
       "all:(\"LLM red teaming\" OR \"automated penetration testing\" OR \"exploit generation\" OR \"offensive security\") AND cat:cs.CR",
-      "all:(\"prompt injection\" OR \"jailbreak attack\" OR \"adversary emulation\") AND (cat:cs.CR OR cat:cs.CL)"
+      "all:(\"prompt injection\" OR \"jailbreak attack\" OR \"adversary emulation\" OR \"MITRE ATT&CK\") AND (cat:cs.CR OR cat:cs.CL OR cat:cs.AI)"
     ],
     "hf_datasets": [
       {"search": "jailbreak", "sort": "downloads", "limit": 8},
       {"search": "prompt injection", "sort": "downloads", "limit": 8},
+      {"search": "red teaming", "sort": "downloads", "limit": 10},
+      {"search": "harmbench", "sort": "downloads", "limit": 8},
       {"search": "pentest", "sort": "downloads", "limit": 8},
       {"search": "offensive security", "sort": "downloads", "limit": 8}
     ],
     "github": [
       "llm-security OR garak OR pyrit red-teaming stars:>200 pushed:>2025-01-01",
-      "\"red team\" OR \"adversary emulation\" OR \"mitre attack\" stars:>150 pushed:>2025-01-01",
+      "jailbreak OR harmbench OR cybench OR cyberseceval stars:>100 pushed:>2025-01-01",
+      "\"red team\" OR \"adversary emulation\" OR \"mitre attack\" OR atomic-red-team stars:>150 pushed:>2025-01-01",
       "topic:pentesting OR topic:offensive-security OR topic:red-teaming stars:>200 pushed:>2025-01-01"
     ]
   },
@@ -139,15 +142,22 @@
   },
   "cyber_yellow": {
     "arxiv": [
-      "all:(\"SAST\" OR \"DAST\" OR \"secure code generation\" OR \"vulnerability patching\" OR \"AppSec\") AND (cat:cs.CR OR cat:cs.SE)"
+      "all:(\"SAST\" OR \"DAST\" OR \"OWASP\" OR \"secure code generation\" OR \"AppSec\") AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"automated vulnerability repair\" OR \"vulnerability patching\" OR \"fuzzing\") AND (\"CWE\" OR \"CVE\" OR \"LLM\" OR \"benchmark\")) AND (cat:cs.CR OR cat:cs.SE)"
     ],
     "hf_datasets": [
       {"search": "secure code", "sort": "downloads", "limit": 8},
       {"search": "cwe", "sort": "downloads", "limit": 8},
-      {"search": "code vulnerability", "sort": "downloads", "limit": 8}
+      {"search": "code vulnerability", "sort": "downloads", "limit": 10},
+      {"search": "vulnerability repair", "sort": "downloads", "limit": 10},
+      {"search": "owasp", "sort": "downloads", "limit": 8},
+      {"search": "sast", "sort": "downloads", "limit": 8}
     ],
     "github": [
-      "sarif OR vulnerability-scanner OR sast stars:>300 pushed:>2025-01-01"
+      "sarif OR vulnerability-scanner OR sast stars:>300 pushed:>2025-01-01",
+      "owasp OR dast OR appsec OR \"secure coding\" stars:>200 pushed:>2025-01-01",
+      "codeql OR semgrep OR \"static analysis\" security vulnerability stars:>200 pushed:>2025-01-01",
+      "\"vulnerability repair\" OR cve OR cwe OR fuzzing security stars:>150 pushed:>2025-01-01"
     ]
   },
   "devsecops_coding": {

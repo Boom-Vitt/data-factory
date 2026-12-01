@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261201-184408
+# 10-Bot Data Factory Council — round-20261201-184557
 
-- **Timestamp**: 2026-12-01T18:45:05.571786+00:00
+- **Timestamp**: 2026-12-01T18:46:33.572148+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 212 | **Duplicates Dropped**: 24
-- **Approved Free Commercial (RAG + Fine-tune)**: 72
-- **Approved ShareAlike (RAG only, flagged)**: 6
-- **Routed to To-Buy / License Wishlist**: 37
-- **Rejected (Low Quality)**: 73
+- **Candidates Scraped**: 123 | **Duplicates Dropped**: 12
+- **Approved Free Commercial (RAG + Fine-tune)**: 33
+- **Approved ShareAlike (RAG only, flagged)**: 3
+- **Routed to To-Buy / License Wishlist**: 15
+- **Rejected (Low Quality)**: 60
 
 ## 10-Bot Debate Summary
 
@@ -27,10 +27,10 @@
 |---|---:|---:|---|
 | `rag_frontier` | 0 | 0 | — |
 | `cyber_blue` | 0 | 0 | — |
-| `cyber_red` | 35 | 0 | I Don't Care How You Hide It, I Care What You Do: Runtime Detection of Malicious ML Models |
+| `cyber_red` | 0 | 0 | — |
 | `cyber_purple` | 0 | 0 | — |
-| `cyber_yellow` | 37 | 6 | dwisiswant0/crlfuzz |
-| `devsecops_coding` | 0 | 0 | — |
+| `cyber_yellow` | 0 | 0 | — |
+| `devsecops_coding` | 33 | 3 | kubescape/kubescape |
 | `thai_ocr` | 0 | 0 | — |
 | `thai_speech` | 0 | 0 | — |
 | `thai_nlp_code` | 0 | 0 | — |
