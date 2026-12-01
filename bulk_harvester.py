@@ -92,7 +92,6 @@ VERIFIED_HF_ROW_SOURCES = [
     ("rag_frontier", "vidore/vidore_v3_computer_science", "cc-by-4.0"),
     ("rag_frontier", "colbertv2/lotte", "apache-2.0"),
     ("rag_frontier", "DevLCodes/permission-aware-enterprise-rag-benchmark", "mit"),
-    ("rag_frontier", "Publicus/cvefixes-security-ir-graphrag", "apache-2.0"),
     ("rag_frontier", "hq-bench/coreb-code-reranker-train-test-dataset", "apache-2.0"),
     ("rag_frontier", "ibm-research/REAL-MM-RAG_FinReport", "cdla-permissive-2.0"),
     ("rag_frontier", "ibm-research/REAL-MM-RAG_TechReport", "cdla-permissive-2.0"),
