@@ -101,6 +101,23 @@ REAL_THAI_OCR_DATASETS = [
         "description": "Thai PDF cropped text images + ground truth",
     },
     {
+        "dataset": "mekpro/ocr_th",
+        "license": "apache-2.0",
+        "bucket": "free_commercial",
+        "kind": "parquet_images",
+        "max_shards_per_cycle": 2,
+        "extract_png_samples_per_shard": 35,
+        "description": "4,000 Thai OCR samples across general text, tables/invoices, and official government docs",
+    },
+    {
+        "dataset": "Float16-cloud/ThaiIDCardSynt",
+        "license": "apache-2.0",
+        "bucket": "free_commercial",
+        "kind": "raw_images_repo",
+        "max_images_per_cycle": 120,
+        "description": "Synthetic Thai ID Card OCR images with structured Thai/English CSV labels (zero real PII)",
+    },
+    {
         "dataset": "typhoon-ai/ThaiOCRBench",
         "license": "cc-by-sa-4.0",
         "bucket": "free_sharealike",
@@ -225,6 +242,12 @@ THAI_STORES = [
     "บริษัท บูรพา ซีเคียวริตี้ โซลูชันส์ จำกัด",
     "มินิมาร์ท รุ่งเรือง ๒๔ ชั่วโมง",
     "ร้านหนังสือปัญญาชน สยามสแควร์",
+    "บริษัท อันดามัน โลจิสติกส์ เอ็กซ์เพรส จำกัด (สาขา ๐๐๐๐๒)",
+    "ร้านขายยาเภสัชกรล้านนา เวชภัณฑ์",
+    "ห้างหุ้นส่วนจำกัด อีสานเกษตรวิศวกรรม",
+    "ศูนย์บริการซ่อมบำรุงอุปกรณ์สำนักงาน กรุงธนบุรี",
+    "โรงพยาบาลเฉพาะทางเวชศาสตร์ฟื้นฟู ปทุมวัน",
+    "บริษัท นครหลวง พลังงานสะอาด จำกัด (มหาชน)",
 ]
 
 THAI_ITEMS = [
@@ -238,12 +261,22 @@ THAI_ITEMS = [
     ("ใบอนุญาตใช้งานซอฟต์แวร์วิเคราะห์ข้อมูล", 8500.00),
     ("น้ำดื่มบริสุทธิ์ แพ็ค 12 ขวด", 69.00),
     ("กระดาษถ่ายเอกสาร 80 แกรม (5 รีม)", 625.00),
+    ("ค่าขนส่งพัสดุด่วนพิเศษ กรุงเทพฯ-เชียงใหม่", 185.00),
+    ("เครื่องสำรองไฟ UPS 1500VA/900W", 3490.00),
+    ("ค่าตรวจสุขภาพประจำปี ชุดมาตรฐาน", 2450.00),
+    ("หมึกพิมพ์เลเซอร์สีดำ ตลับแท้", 1890.00),
+    ("ค่าบริการบำรุงรักษาฐานข้อมูลรายไตรมาส", 12500.00),
+    ("ชาเขียวมัทฉะลาเต้ หวานน้อย", 85.00),
+    ("อุปกรณ์แปลงสัญญาณ USB-C เป็น HDMI 4K", 490.00),
+    ("แฟ้มเอกสารสันกว้าง ๓ นิ้ว (แพ็ค ๖ ชิ้น)", 340.00),
 ]
 
 THAI_NAMES = [
     "นายกิตติพงศ์ วัฒนากุล", "นางสาวพิมพ์ชนก ศรีสุวรรณ", "นายธนภัทร เจริญสุข",
     "ดร.ชญานิศ รัตนโชติ", "นางสาวณัฐธิดา วงศ์สวัสดิ์", "นายศุภณัฐ พงษ์ไพบูลย์",
     "นางกมลวรรณ ทองดี", "นายพีรพัฒน์ อัครเดช", "นางสาววรัญญา จันทร์เพ็ญ",
+    "นายณัฐพล อภิวัฒนากูล", "นางสาวกัญญารัตน์ ภูริปัญญา", "ผศ.ดร.ธีรยุทธ วงศ์สุวรรณ",
+    "นายปุญญพัฒน์ เศรษฐภักดี", "นางสาวฐิติมา กฤษณามระ", "นายฤทธิรงค์ บุญญฤทธิ์",
 ]
 
 THAI_STREETS = [
@@ -251,6 +284,10 @@ THAI_STREETS = [
     "99 หมู่ 4 ต.สุเทพ อ.เมืองเชียงใหม่ จ.เชียงใหม่ 50200",
     "452/9 ถ.มิตรภาพ ต.ในเมือง อ.เมืองขอนแก่น จ.ขอนแก่น 40000",
     "88 อาคารดิจิทัลพาร์ค ชั้น 14 ถ.สุขุมวิท เขตคลองเตย กทม. 10110",
+    "215/18 ถ.กาญจนวนิช ต.หาดใหญ่ อ.หาดใหญ่ จ.สงขลา 90110",
+    "๗๗ หมู่ ๓ ต.เสม็ด อ.เมืองชลบุรี จ.ชลบุรี ๒๐๐๐๐",
+    "310/2 ถ.ราชดำเนิน ต.พระปฐมเจดีย์ อ.เมืองนครปฐม จ.นครปฐม 73000",
+    "54 ซ.ลาดพร้าว 71 แขวงสะพานสอง เขตวังทองหลาง กรุงเทพมหานคร 10310",
 ]
 
 THAI_HANDWRITING_SENTENCES = [
@@ -266,6 +303,22 @@ THAI_HANDWRITING_SENTENCES = [
     "แจ้งซ่อมอุปกรณ์เครือข่ายสวิตช์ชั้น ๓ ห้องเซิร์ฟเวอร์ อาคารปฏิบัติการกลาง",
     "โครงการพัฒนาคลังข้อมูลเปิดเพื่อการวิจัยและพัฒนาปัญญาประดิษฐ์เชิงพาณิชย์",
     "ได้รับพัสดุเรียบร้อยแล้ว สภาพกล่องสมบูรณ์ ผู้รับปลายทางลงชื่อกำกับไว้เป็นหลักฐาน",
+    "ตามระเบียบสำนักนายกรัฐมนตรีว่าด้วยงานสารบรรณ พ.ศ. ๒๕๒๖ และที่แก้ไขเพิ่มเติม",
+    "ขออนุมัติเบิกจ่ายค่าจัดซื้อครุภัณฑ์คอมพิวเตอร์ตามใบเสนอราคาเลขที่ QT-2569-0412",
+    "ผู้ป่วยนัดตรวจติดตามอาการแผนกอายุรกรรม เวลา ๐๙.๓๐ น. กรุณางดน้ำและอาหาร ๘ ชั่วโมง",
+    "สัญญาอนุญาตแบบเปิด เช่น Apache-2.0, MIT และ CC0-1.0 อนุญาตให้ใช้เชิงพาณิชย์ได้",
+    "คำเตือน: ห้ามบันทึกกุญแจลับหรือข้อมูลส่วนบุคคลตามกฎหมาย PDPA ลงในคลังข้อมูลสาธารณะ",
+    "ระบบคัดแยกเอกสารราชกิจจานุเบกษาสามารถดึงเลขมาตราและวันที่มีผลบังคับใช้ได้อัตโนมัติ",
+    "ตรวจสอบความถูกต้องของพยัญชนะและเครื่องหมายพิเศษ เช่น ญ ฐ ฎ ฏ ฤ ฯลฯ และไม้ไต่คู้ (็)",
+    "ใบส่งสินค้าชั่วคราว เลขที่ DO-69-1084 คลังสินค้าบางนา ตรวจนับครบถ้วนจำนวน ๑๒ ลัง",
+    "สรุปรายงานงบประมาณประจำปีงบประมาณ ๒๕๖๙ หมวดค่าตอบแทน ใช้สอย และวัสดุสำนักงาน",
+    "คำร้องขอเปลี่ยนแปลงที่อยู่จัดส่งเอกสารทางไปรษณีย์ลงทะเบียนตอบรับภายใน ๕ วันทำการ",
+    "บันทึกคำให้การและหลักฐานประกอบการพิจารณาอนุญาตประกอบกิจการคลังข้อมูลดิจิทัล",
+    "การประเมินอัตราความผิดพลาดระดับอักขระ (CER) บนชุดข้อมูลลายมือเขียนภาษาไทยแบบอิสระ",
+    "รายการโอนเงินผ่านพร้อมเพย์สำเร็จ ยอดชำระ ๒,๔๕๐.๗๕ บาท เวลา ๑๔:๒๘ น. (ไม่หักภาษี)",
+    "คำสั่งแต่งตั้งคณะทำงานพัฒนามาตรฐานข้อมูลเปิดภาครัฐและการเชื่อมโยงระบบ API กลาง",
+    "ตรวจวัดอุณหภูมิห้องควบคุมเซิร์ฟเวอร์ ๒๑.๕ องศาเซลเซียส ความชื้นสัมพัทธ์ ๔๘%",
+    "รับรองสำเนาถูกต้อง ใช้สำหรับยื่นประกอบการขอจดทะเบียนนิติบุคคลเท่านั้น",
 ]
 
 
@@ -385,20 +438,44 @@ def _build_synthetic_sample(idx, rng, thai_pool):
     if mode == "handwriting_form":
         person = rng.choice(THAI_NAMES)
         addr = rng.choice(THAI_STREETS)
-        doc_no = f"TH-FRM-{rng.randint(2567, 2570)}-{rng.randint(10000, 99999)}"
         day = rng.randint(1, 28)
         month = rng.choice(["มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม", "มิถุนายน", "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม", "พฤศจิกายน", "ธันวาคม"])
         year = rng.randint(2567, 2570)
         note = rng.choice(thai_pool)
         amt = f"{rng.randint(250, 98500):,}.{rng.choice(['00', '25', '50', '75'])}"
-        lines = [
-            f"แบบฟอร์มบันทึกข้อมูล เลขที่: {doc_no}",
-            f"วันที่: {day} {month} พ.ศ. {year}",
-            f"ชื่อผู้ยื่นคำขอ: {person}",
-            f"ที่อยู่ติดต่อ: {addr}",
-            f"จำนวนเงินรวม: {amt} บาท",
-            f"หมายเหตุ: {note[:85]}",
-        ]
+        variant = rng.choice(["application", "saraban_memo", "shipping_slip"])
+        if variant == "saraban_memo":
+            doc_no = f"ศธ 0512.{rng.randint(10, 99)}/{rng.randint(100, 9999)}"
+            dept = rng.choice(["สำนักเทคโนโลยีดิจิทัล", "กองคลังและพัสดุ", "ฝ่ายวิจัยและพัฒนาข้อมูลเปิด", "ศูนย์ปฏิบัติการความมั่นคงไซเบอร์"])
+            lines = [
+                f"บันทึกข้อความ ส่วนราชการ: {dept}",
+                f"ที่: {doc_no}  วันที่: {day} {month} พ.ศ. {year}",
+                f"เรื่อง: ขออนุมัติเบิกจ่ายและรับรองเอกสารโครงการ",
+                f"เรียน: ผู้อำนวยการ{dept}",
+                f"ผู้เสนอเรื่อง: {person} | วงเงิน: {amt} บาท",
+                f"รายละเอียด: {note[:85]}",
+            ]
+        elif variant == "shipping_slip":
+            doc_no = f"TH-SHIP-{rng.randint(2567, 2570)}-{rng.randint(10000, 99999)}"
+            weight = f"{rng.uniform(0.3, 18.5):.2f}"
+            lines = [
+                f"ใบนำส่งพัสดุ (Delivery Note) เลขที่: {doc_no}",
+                f"วันที่จัดส่ง: {day} {month} พ.ศ. {year}",
+                f"ผู้รับปลายทาง: {person}",
+                f"ที่อยู่จัดส่ง: {addr}",
+                f"น้ำหนักสุทธิ: {weight} กก. | เก็บเงินปลายทาง: {amt} บาท",
+                f"หมายเหตุผู้ส่ง: {note[:85]}",
+            ]
+        else:
+            doc_no = f"TH-FRM-{rng.randint(2567, 2570)}-{rng.randint(10000, 99999)}"
+            lines = [
+                f"แบบฟอร์มบันทึกข้อมูล เลขที่: {doc_no}",
+                f"วันที่: {day} {month} พ.ศ. {year}",
+                f"ชื่อผู้ยื่นคำขอ: {person}",
+                f"ที่อยู่ติดต่อ: {addr}",
+                f"จำนวนเงินรวม: {amt} บาท",
+                f"หมายเหตุ: {note[:85]}",
+            ]
         if use_thai_digits:
             lines = [ln.translate(THAI_DIGITS_MAP) for ln in lines]
             doc_no = doc_no.translate(THAI_DIGITS_MAP)
@@ -409,7 +486,7 @@ def _build_synthetic_sample(idx, rng, thai_pool):
             "preferred_style": "handwriting",
             "text": raw,
             "markdown": f"### {lines[0]}\n" + "\n".join(f"- {ln}" for ln in lines[1:]),
-            "structured": {"doc_no": doc_no, "applicant": person, "amount_thb": amt},
+            "structured": {"doc_no": doc_no, "applicant": person, "amount_thb": amt, "variant": variant},
             "paper": rng.choice(["ruled", "cream", "white"]),
         }
 
@@ -453,22 +530,37 @@ def _build_synthetic_sample(idx, rng, thai_pool):
         }
 
     # thai_technical_table
-    cve_rows = [
-        (f"CVE-2026-{rng.randint(10000, 49999)}", rng.choice(["วิกฤต (Critical)", "สูง (High)", "ปานกลาง (Medium)"]), rng.choice(["อัปเดตแพตช์ทันที", "จำกัดสิทธิ์เครือข่าย", "ตรวจสอบบันทึก SIEM"])),
-        (f"CVE-2025-{rng.randint(20000, 59999)}", rng.choice(["สูง (High)", "วิกฤต (Critical)"]), rng.choice(["เปลี่ยนคีย์การเข้าถึง", "บล็อกพอร์ตขาเข้า", "เปิดใช้งาน MFA"])),
-        (f"CVE-2026-{rng.randint(50000, 79999)}", rng.choice(["ปานกลาง (Medium)", "สูง (High)"]), rng.choice(["ตรวจสอบ SBOM", "อัปเกรดไลบรารี", "เพิ่มกฎตรวจจับ Sigma"])),
-    ]
-    lines = ["ตารางสรุปช่องโหว่และการแก้ไข (Security Advisory Summary)", "รหัสช่องโหว่ | ระดับความรุนแรง | แนวทางแก้ไข"]
-    md_lines = ["| รหัสช่องโหว่ | ระดับความรุนแรง | แนวทางแก้ไข |", "|---|---|---|"]
-    for cid, sev, act in cve_rows:
-        lines.append(f"{cid} | {sev} | {act}")
-        md_lines.append(f"| {cid} | {sev} | {act} |")
+    if rng.random() < 0.5:
+        cve_rows = [
+            (f"CVE-2026-{rng.randint(10000, 49999)}", rng.choice(["วิกฤต (Critical)", "สูง (High)", "ปานกลาง (Medium)"]), rng.choice(["อัปเดตแพตช์ทันที", "จำกัดสิทธิ์เครือข่าย", "ตรวจสอบบันทึก SIEM"])),
+            (f"CVE-2025-{rng.randint(20000, 59999)}", rng.choice(["สูง (High)", "วิกฤต (Critical)"]), rng.choice(["เปลี่ยนคีย์การเข้าถึง", "บล็อกพอร์ตขาเข้า", "เปิดใช้งาน MFA"])),
+            (f"CVE-2026-{rng.randint(50000, 79999)}", rng.choice(["ปานกลาง (Medium)", "สูง (High)"]), rng.choice(["ตรวจสอบ SBOM", "อัปเกรดไลบรารี", "เพิ่มกฎตรวจจับ Sigma"])),
+        ]
+        lines = ["ตารางสรุปช่องโหว่และการแก้ไข (Security Advisory Summary)", "รหัสช่องโหว่ | ระดับความรุนแรง | แนวทางแก้ไข"]
+        md_lines = ["| รหัสช่องโหว่ | ระดับความรุนแรง | แนวทางแก้ไข |", "|---|---|---|"]
+        for cid, sev, act in cve_rows:
+            lines.append(f"{cid} | {sev} | {act}")
+            md_lines.append(f"| {cid} | {sev} | {act} |")
+        structured_tbl = {"rows": [{"cve": c, "severity": s, "action": a} for c, s, a in cve_rows]}
+    else:
+        proc_items = rng.sample(THAI_ITEMS, k=3)
+        lines = ["ตารางสรุปการจัดซื้อจัดจ้างและงบประมาณ (Procurement Summary)", "รายการพัสดุ | จำนวน | งบประมาณ (บาท) | สถานะ"]
+        md_lines = ["| รายการพัสดุ | จำนวน | งบประมาณ (บาท) | สถานะ |", "|---|---:|---:|---|"]
+        proc_rows = []
+        for pname, uprice in proc_items:
+            qty = rng.randint(2, 12)
+            budget = qty * uprice
+            status = rng.choice(["อนุมัติแล้ว", "รอตรวจรับ", "เบิกจ่ายครบถ้วน"])
+            lines.append(f"{pname} | {qty} | {budget:,.2f} | {status}")
+            md_lines.append(f"| {pname} | {qty} | {budget:,.2f} | {status} |")
+            proc_rows.append({"item": pname, "qty": qty, "budget_thb": budget, "status": status})
+        structured_tbl = {"rows": proc_rows}
     return {
         "doc_type": "thai_technical_table",
         "preferred_style": "document",
         "text": "\n".join(lines),
         "markdown": "\n".join(md_lines),
-        "structured": {"rows": [{"cve": c, "severity": s, "action": a} for c, s, a in cve_rows]},
+        "structured": structured_tbl,
         "paper": rng.choice(["white", "cream"]),
     }
 
@@ -801,7 +893,7 @@ def _load_seen_image_shas(labels_file):
     return seen
 
 
-def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=7):
+def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=12):
     """Download progressive shards/images of verified real Thai OCR & Handwriting datasets."""
     try:
         import pyarrow.parquet as pq  # noqa: F401
@@ -866,9 +958,17 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=7):
                 local_pq = out_root / "parquet" / rf.replace("/", "_")
                 local_pq.parent.mkdir(parents=True, exist_ok=True)
                 try:
+                    if local_pq.exists() and local_pq.stat().st_size > 1024 and (out_root / "labels.jsonl").exists():
+                        done_set.add(rf)
+                        continue
                     if not local_pq.exists() or local_pq.stat().st_size == 0:
-                        raw_bytes = _http_bytes(dl_url, headers=hdrs, timeout=120)
-                        local_pq.write_bytes(raw_bytes)
+                        try:
+                            from huggingface_hub import hf_hub_download
+                            dl_cached = hf_hub_download(repo_id=ds, filename=rf, repo_type="dataset", token=tok or None)
+                            shutil.copyfile(dl_cached, local_pq)
+                        except Exception:
+                            raw_bytes = _http_bytes(dl_url, headers=hdrs, timeout=120)
+                            local_pq.write_bytes(raw_bytes)
                     pf = pq.ParquetFile(local_pq)
                     sample_limit = int(spec.get("extract_png_samples_per_shard", 30))
                     sample_dir = out_root / "sample_images" / local_pq.stem
@@ -965,65 +1065,84 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=7):
             })
 
         elif spec["kind"] == "raw_images_repo":
-            # Download metadata files first
+            # Download any new metadata files first, then index all cached metadata files
             meta_files = [f for f in siblings if f.endswith(("metadata.jsonl", "metadata.csv", ".jsonl", ".csv")) and f not in done_set]
-            label_lookup = {}
+            meta_dir = out_root / "metadata"
+            meta_dir.mkdir(parents=True, exist_ok=True)
             for mf in meta_files[:6]:
                 dl_url = f"https://huggingface.co/datasets/{ds}/resolve/main/" + urllib.parse.quote(mf)
-                local_mf = out_root / "metadata" / mf.replace("/", "__")
-                local_mf.parent.mkdir(parents=True, exist_ok=True)
+                local_mf = meta_dir / mf.replace("/", "__")
                 try:
                     raw_b = _http_bytes(dl_url, headers=hdrs, timeout=45)
                     local_mf.write_bytes(raw_b)
                     done_set.add(mf)
-                    txt_m = raw_b.decode("utf-8", "replace")
-                    if mf.endswith(".jsonl"):
-                        for ln in txt_m.splitlines():
-                            try:
-                                o = json.loads(ln)
-                                fn = str(o.get("file_name") or o.get("image") or "").lstrip("./")
-                                if fn:
-                                    label_lookup[Path(fn).name] = o
-                            except Exception:
-                                continue
-                    elif mf.endswith(".csv"):
-                        for row in csv.DictReader(io.StringIO(txt_m)):
-                            fn = str(row.get("file_name") or row.get("image") or "").lstrip("./")
-                            if fn:
-                                label_lookup[Path(fn).name] = row
                 except Exception:
                     continue
+
+            label_lookup = {}
+            for local_mf in sorted(meta_dir.iterdir()):
+                if not local_mf.is_file():
+                    continue
+                try:
+                    txt_m = local_mf.read_text(encoding="utf-8", errors="replace")
+                except Exception:
+                    continue
+                if local_mf.name.endswith(".jsonl"):
+                    for ln in txt_m.splitlines():
+                        try:
+                            o = json.loads(ln)
+                            fn = str(o.get("file_name") or o.get("image") or "").lstrip("./")
+                            if fn:
+                                label_lookup[Path(fn).name] = o
+                        except Exception:
+                            continue
+                elif local_mf.name.endswith(".csv"):
+                    for row in csv.DictReader(io.StringIO(txt_m)):
+                        fn = str(row.get("file_name") or row.get("image") or "").lstrip("./")
+                        if fn:
+                            label_lookup[Path(fn).name] = row
+                        fidx = str(row.get("File_Index") or row.get("file_index") or "").strip()
+                        if fidx:
+                            label_lookup[f"file_{fidx}.png"] = row
+                            label_lookup[f"file_{fidx}.jpg"] = row
 
             img_files = [f for f in siblings if f.lower().endswith((".png", ".jpg", ".jpeg", ".webp")) and f not in done_set]
             batch_imgs = img_files[: int(spec.get("max_images_per_cycle", 150))]
             dl_ok = 0
             new_labels = []
-            for imf in batch_imgs:
+            from concurrent.futures import ThreadPoolExecutor
+
+            def _fetch_img_bytes(imf):
                 dl_url = f"https://huggingface.co/datasets/{ds}/resolve/main/" + urllib.parse.quote(imf)
-                local_im = out_root / "images" / imf.replace("/", "__")
-                local_im.parent.mkdir(parents=True, exist_ok=True)
-                try:
-                    img_b = _http_bytes(dl_url, headers=hdrs, timeout=30)
-                    img_sha = hashlib.sha256(img_b).hexdigest()
-                    done_set.add(imf)
-                    if img_sha in seen_shas:
+                return imf, _http_bytes(dl_url, headers=hdrs, timeout=25)
+
+            with ThreadPoolExecutor(max_workers=12) as pool:
+                futs = [pool.submit(_fetch_img_bytes, imf) for imf in batch_imgs]
+                for fut in futs:
+                    try:
+                        imf, img_b = fut.result()
+                        img_sha = hashlib.sha256(img_b).hexdigest()
+                        done_set.add(imf)
+                        if img_sha in seen_shas:
+                            continue
+                        seen_shas.add(img_sha)
+                        local_im = out_root / "images" / imf.replace("/", "__")
+                        local_im.parent.mkdir(parents=True, exist_ok=True)
+                        local_im.write_bytes(img_b)
+                        dl_ok += 1
+                        total_new_images += 1
+                        meta_row = _sanitize_meta_row(label_lookup.get(Path(imf).name, {}))
+                        new_labels.append({
+                            "id": f"{ds}:{imf}",
+                            "dataset": ds,
+                            "image_path": local_im.relative_to(staging).as_posix(),
+                            "image_sha256": img_sha,
+                            "license": lic,
+                            "license_bucket": bucket,
+                            "ground_truth": meta_row,
+                        })
+                    except Exception:
                         continue
-                    seen_shas.add(img_sha)
-                    local_im.write_bytes(img_b)
-                    dl_ok += 1
-                    total_new_images += 1
-                    meta_row = _sanitize_meta_row(label_lookup.get(Path(imf).name, {}))
-                    new_labels.append({
-                        "id": f"{ds}:{imf}",
-                        "dataset": ds,
-                        "image_path": local_im.relative_to(staging).as_posix(),
-                        "image_sha256": img_sha,
-                        "license": lic,
-                        "license_bucket": bucket,
-                        "ground_truth": meta_row,
-                    })
-                except Exception:
-                    continue
             if new_labels:
                 with open(out_root / "labels.jsonl", "a", encoding="utf-8") as lf:
                     for r in new_labels:
