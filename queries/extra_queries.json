@@ -1,0 +1,82 @@
+{
+  "rag_frontier": {
+    "arxiv": [
+      "all:(\"late interaction\" OR \"ColBERT\" OR \"ColPali\" OR \"contextual retrieval\" OR \"RAG evaluation\") AND (cat:cs.CL OR cat:cs.IR)",
+      "all:(\"knowledge graph\" AND \"retrieval\" AND \"LLM\") AND (cat:cs.CL OR cat:cs.AI)"
+    ],
+    "hf_datasets": [
+      {"search": "rag benchmark", "sort": "downloads", "limit": 10},
+      {"search": "reranker", "sort": "downloads", "limit": 10}
+    ],
+    "github": [
+      "colpali OR reranker OR hybrid-search rag stars:>200 pushed:>2025-01-01"
+    ]
+  },
+  "thai_ocr": {
+    "arxiv": [
+      "all:(\"Thai\" AND (\"document understanding\" OR \"layout analysis\" OR \"vision language\" OR \"table extraction\"))"
+    ],
+    "hf_datasets": [
+      {"search": "thai document", "sort": "downloads", "limit": 10},
+      {"search": "thaiocr", "sort": "downloads", "limit": 10}
+    ],
+    "github": [
+      "thai document ocr OR typhoon-ocr OR easyocr thai stars:>10"
+    ]
+  },
+  "thai_speech": {
+    "hf_datasets": [
+      {"search": "gowajee", "sort": "downloads", "limit": 10},
+      {"search": "common voice thai", "sort": "downloads", "limit": 10}
+    ],
+    "github": [
+      "thai speech recognition OR pythaitts OR whisper thai stars:>10"
+    ]
+  },
+  "thai_nlp_code": {
+    "hf_datasets": [
+      {"search": "typhoon", "sort": "downloads", "limit": 12},
+      {"search": "openthaigpt", "sort": "downloads", "limit": 12},
+      {"search": "wangchan", "sort": "downloads", "limit": 12}
+    ],
+    "github": [
+      "wangchanberta OR scb-10x typhoon ORairesearch thai stars:>25"
+    ]
+  },
+  "cyber_blue": {
+    "hf_datasets": [
+      {"search": "siem", "sort": "downloads", "limit": 8},
+      {"search": "intrusion detection", "sort": "downloads", "limit": 8}
+    ],
+    "github": [
+      "wazuh rules OR falco rules OR sigma detection stars:>250 pushed:>2025-01-01"
+    ]
+  },
+  "cyber_red": {
+    "hf_datasets": [
+      {"search": "jailbreak", "sort": "downloads", "limit": 8},
+      {"search": "prompt injection", "sort": "downloads", "limit": 8}
+    ],
+    "github": [
+      "llm-security OR garak OR pyrit red-teaming stars:>200 pushed:>2025-01-01"
+    ]
+  },
+  "cyber_yellow": {
+    "hf_datasets": [
+      {"search": "secure code", "sort": "downloads", "limit": 8},
+      {"search": "cwe", "sort": "downloads", "limit": 8}
+    ],
+    "github": [
+      "sarif OR vulnerability-scanner OR sast stars:>300 pushed:>2025-01-01"
+    ]
+  },
+  "devsecops_coding": {
+    "hf_datasets": [
+      {"search": "tool calling", "sort": "downloads", "limit": 10},
+      {"search": "coding sft", "sort": "downloads", "limit": 10}
+    ],
+    "github": [
+      "slsa OR cyclonedx OR spdx sbom stars:>200 pushed:>2025-01-01"
+    ]
+  }
+}

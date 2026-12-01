@@ -361,6 +361,59 @@ def resolve_root(nas_dir=None, staging_dir=None):
     return staging, nas_target, False
 
 
+def _sync_via_userspace_smb(staging, nas_host="169.254.12.20", share="models", subdir="data-factory"):
+    """Fallback userspace SMB3 uploader when macOS kernel smbfs is held by container file leases."""
+    venv_py = Path.home() / "OpenBot" / "Shared" / ".df-venv" / "bin" / "python"
+    mount_sh = Path.home() / "opt" / "nas" / "mount-models.sh"
+    if not venv_py.exists() or not mount_sh.exists():
+        return False, 0, "Userspace SMB helper not configured"
+    helper = (
+        "import os, pathlib, re, sys, urllib.parse, smbclient\n"
+        "staging = pathlib.Path(sys.argv[1])\n"
+        "host, share, subdir = sys.argv[2], sys.argv[3], sys.argv[4]\n"
+        "txt = pathlib.Path(sys.argv[5]).read_text()\n"
+        "m = re.search(r'//([^:]+):([^@]+)@', txt)\n"
+        "if not m: sys.exit(2)\n"
+        "u, pw = urllib.parse.unquote(m.group(1)), urllib.parse.unquote(m.group(2))\n"
+        "smbclient.register_session(host, username=u, password=pw, connection_timeout=8)\n"
+        "base = f'\\\\\\\\{host}\\\\{share}\\\\{subdir}'\n"
+        "smbclient.makedirs(base, exist_ok=True)\n"
+        "copied = 0\n"
+        "for src in staging.rglob('*'):\n"
+        "    if src.is_dir(): continue\n"
+        "    rel = str(src.relative_to(staging)).replace('/', '\\\\')\n"
+        "    dst = f'{base}\\\\{rel}'\n"
+        "    parent = dst.rsplit('\\\\', 1)[0]\n"
+        "    smbclient.makedirs(parent, exist_ok=True)\n"
+        "    need = True\n"
+        "    try:\n"
+        "        st = smbclient.stat(dst)\n"
+        "        if st.st_size == src.stat().st_size and src.name not in ('index.json', 'TO_BUY_LIST.md', 'DISTILLATION_AUDIT.md', 'dedup.sqlite', 'cursor.json'):\n"
+        "            need = False\n"
+        "    except OSError:\n"
+        "        need = True\n"
+        "    if need:\n"
+        "        with open(src, 'rb') as rf, smbclient.open_file(dst, mode='wb') as wf:\n"
+        "            while True:\n"
+        "                buf = rf.read(262144)\n"
+        "                if not buf: break\n"
+        "                wf.write(buf)\n"
+        "        copied += 1\n"
+        "print(copied)\n"
+    )
+    try:
+        r = subprocess.run(
+            [str(venv_py), "-c", helper, str(staging), nas_host, share, subdir, str(mount_sh)],
+            capture_output=True, text=True, timeout=120,
+        )
+        if r.returncode == 0:
+            n = int((r.stdout.strip().splitlines() or ["0"])[-1])
+            return True, n, f"Synced {n} file(s) from {staging} -> \\\\{nas_host}\\{share}\\{subdir} (userspace SMB3)"
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        pass
+    return False, 0, "Userspace SMB sync did not complete"
+
+
 def sync_staging_to_nas(staging_dir=None, nas_dir=None):
     """Copy staged files to NAS once the NAS mount is responsive. Returns (ok, copied_count, message)."""
     nas_target = Path(nas_dir or os.environ.get("DATA_FACTORY_NAS") or DEFAULT_NAS_DIR).expanduser()
@@ -368,6 +421,9 @@ def sync_staging_to_nas(staging_dir=None, nas_dir=None):
     if not staging.exists():
         return True, 0, f"No local staging directory at {staging}"
     if not probe_dir_writable(nas_target):
+        ok_smb, n_smb, msg_smb = _sync_via_userspace_smb(staging)
+        if ok_smb:
+            return True, n_smb, msg_smb
         return False, 0, f"NAS not writable right now ({nas_target}); data remains safely staged at {staging}"
     copied = 0
     for src in staging.rglob("*"):
@@ -501,11 +557,11 @@ def github_token():
     return None
 
 
-def scrape_arxiv(category, query, max_results=6):
+def scrape_arxiv(category, query, max_results=6, start=0, sort_by="submittedDate"):
     url = (
         "https://export.arxiv.org/api/query?search_query="
         + urllib.parse.quote(query)
-        + f"&start=0&max_results={int(max_results)}&sortBy=submittedDate&sortOrder=descending"
+        + f"&start={int(max(0, start))}&max_results={int(max_results)}&sortBy={sort_by}&sortOrder=descending"
     )
     items = []
     try:
@@ -541,16 +597,33 @@ def scrape_arxiv(category, query, max_results=6):
     return items
 
 
-def scrape_hf_datasets(category, params, max_results=8):
+def _fetch_hf_readme_snippet(did, repo_type="datasets", max_chars=2800):
+    prefix = "datasets/" if repo_type == "datasets" else ""
+    url = f"https://huggingface.co/{prefix}{did}/raw/main/README.md"
+    try:
+        raw = http_get(url, timeout=8)
+        raw = re.sub(r"^---\n.*?\n---\n", "", raw, flags=re.S).strip()
+        return raw[:max_chars]
+    except Exception:
+        return ""
+
+
+def scrape_hf_datasets(category, params, max_results=8, offset=0, sort_override=None):
     q = dict(params)
-    q["limit"] = int(min(max_results, q.get("limit", max_results)))
+    if sort_override:
+        q["sort"] = sort_override
+    lim = int(min(100, max(max_results, offset + max_results)))
+    q["limit"] = lim
+    q["full"] = "true"
     url = "https://huggingface.co/api/datasets?" + urllib.parse.urlencode(q)
     items = []
     try:
         data = json.loads(http_get(url, timeout=20))
     except Exception:
         return items
-    for d in data if isinstance(data, list) else []:
+    rows = data if isinstance(data, list) else []
+    sliced = rows[offset : offset + max_results] if offset < len(rows) else rows[:max_results]
+    for d in sliced:
         did = d.get("id")
         if not did:
             continue
@@ -559,6 +632,10 @@ def scrape_hf_datasets(category, params, max_results=8):
         lic = lics[0] if lics else ""
         gated = bool(d.get("gated"))
         desc = " ".join(str(d.get("description") or "").split())
+        if len(desc) < 160 and not gated:
+            card_md = _fetch_hf_readme_snippet(did, "datasets", max_chars=2200)
+            if card_md:
+                desc = (desc + "\n\n" + card_md).strip()
         dl = int(d.get("downloads") or 0)
         likes = int(d.get("likes") or 0)
         created = str(d.get("createdAt") or "")[:10]
@@ -638,11 +715,11 @@ def scrape_hf_daily_papers(max_results=15):
     return items
 
 
-def scrape_github_repos(category, query, max_results=6, token=None):
+def scrape_github_repos(category, query, max_results=6, token=None, page=1, sort="stars"):
     url = (
         "https://api.github.com/search/repositories?q="
         + urllib.parse.quote(query)
-        + f"&sort=stars&order=desc&per_page={int(max_results)}"
+        + f"&sort={sort}&order=desc&per_page={int(max_results)}&page={int(max(1, page))}"
     )
     headers = {"Accept": "application/vnd.github+json"}
     if token:
@@ -659,6 +736,13 @@ def scrape_github_repos(category, query, max_results=6, token=None):
         lic_obj = repo.get("license") or {}
         spdx = (lic_obj.get("spdx_id") or "").lower()
         desc = " ".join(str(repo.get("description") or "").split())
+        default_branch = repo.get("default_branch") or "main"
+        try:
+            rm = http_get(f"https://raw.githubusercontent.com/{full}/{default_branch}/README.md", timeout=6)
+            if rm and len(rm) > 100:
+                desc = (desc + "\n\n" + rm[:2400]).strip()
+        except Exception:
+            pass
         stars = int(repo.get("stargazers_count") or 0)
         pushed = str(repo.get("pushed_at") or "")[:10]
         topics = repo.get("topics") or []
@@ -967,24 +1051,54 @@ def run_scrape_round(
             seeded_to_buy.append({**item, "round_id": round_id})
     append_jsonl(to_buy_path, seeded_to_buy)
 
-    # Collect candidates
+    # Collect candidates with stateful round cursor so continuous runs discover fresh pages
+    cursor_path = active_root / "state" / "cursor.json"
+    cursor_idx = 0
+    if offline_candidates is None and cursor_path.exists():
+        try:
+            cursor_idx = int(json.loads(cursor_path.read_text(encoding="utf-8")).get("round_cursor", 0))
+        except Exception:
+            cursor_idx = 0
+
     candidates = []
     if offline_candidates is not None:
         candidates = list(offline_candidates)
     else:
+        cursor_path.parent.mkdir(parents=True, exist_ok=True)
+        cursor_path.write_text(json.dumps({"round_cursor": cursor_idx + 1, "updated_at": datetime.now(timezone.utc).isoformat()}, indent=2) + "\n", encoding="utf-8")
+        arxiv_sorts = ["submittedDate", "lastUpdatedDate", "relevance"]
+        hf_sorts = ["downloads", "trendingScore", "likes", "lastModified"]
+        gh_sorts = ["stars", "updated"]
+        arxiv_start = (cursor_idx % 20) * max_per_query
+        arxiv_sort = arxiv_sorts[cursor_idx % len(arxiv_sorts)]
+        hf_offset = (cursor_idx % 8) * max_per_query
+        hf_sort = hf_sorts[cursor_idx % len(hf_sorts)]
+        gh_page = (cursor_idx % 10) + 1
+        gh_sort = gh_sorts[cursor_idx % len(gh_sorts)]
+
+        extra_queries = {}
+        for eq_path in (Path(__file__).resolve().parent / "queries" / "extra_queries.json", active_root / "state" / "extra_queries.json"):
+            if eq_path.exists():
+                try:
+                    extra_queries = json.loads(eq_path.read_text(encoding="utf-8"))
+                    break
+                except Exception:
+                    pass
+
         selected = categories or list(CATEGORIES.keys())
-        candidates.extend(scrape_hf_daily_papers(max_results=20))
+        candidates.extend(scrape_hf_daily_papers(max_results=25))
         for cat in selected:
             spec = CATEGORIES.get(cat)
             if not spec:
                 continue
-            for q in spec.get("arxiv", []):
-                candidates.extend(scrape_arxiv(cat, q, max_results=max_per_query))
-                time.sleep(0.3)
-            for p in spec.get("hf_datasets", []):
-                candidates.extend(scrape_hf_datasets(cat, p, max_results=max_per_query))
-            for q in spec.get("github", []):
-                candidates.extend(scrape_github_repos(cat, q, max_results=max_per_query, token=tok))
+            eq = extra_queries.get(cat) or {}
+            for q in list(spec.get("arxiv", [])) + list(eq.get("arxiv", [])):
+                candidates.extend(scrape_arxiv(cat, q, max_results=max_per_query, start=arxiv_start, sort_by=arxiv_sort))
+                time.sleep(0.25)
+            for p in list(spec.get("hf_datasets", [])) + list(eq.get("hf_datasets", [])):
+                candidates.extend(scrape_hf_datasets(cat, p, max_results=max_per_query, offset=hf_offset, sort_override=hf_sort))
+            for q in list(spec.get("github", [])) + list(eq.get("github", [])):
+                candidates.extend(scrape_github_repos(cat, q, max_results=max_per_query, token=tok, page=gh_page, sort=gh_sort))
 
     stats = {
         "scraped": len(candidates),
@@ -1123,6 +1237,64 @@ def run_scrape_round(
     return index_data
 
 
+def export_repo_catalog(staging_or_nas_root, repo_dir=None):
+    """Export lightweight, secret-redacted catalog & telemetry manifests into the GitHub repo."""
+    root = Path(staging_or_nas_root).expanduser()
+    rdir = Path(repo_dir or Path(__file__).resolve().parent).expanduser()
+    cat_dir = rdir / "catalog"
+    cat_dir.mkdir(parents=True, exist_ok=True)
+
+    idx_file = root / "index.json"
+    idx = json.loads(idx_file.read_text(encoding="utf-8")) if idx_file.exists() else {}
+
+    # Summarize per-category counts from SQLite dedup store
+    db_file = root / "state" / "dedup.sqlite"
+    by_cat_bucket = {}
+    recent_approved = []
+    if db_file.exists():
+        conn = sqlite3.connect(str(db_file))
+        for cat, bucket, cnt in conn.execute("SELECT category, bucket, COUNT(*) FROM items GROUP BY category, bucket"):
+            by_cat_bucket.setdefault(cat, {})[bucket] = cnt
+        for cid, cat, bucket, title, url, qscore, rid, cat_ts in conn.execute(
+            "SELECT canonical_id, category, bucket, title, url, quality_score, round_id, created_at "
+            "FROM items WHERE bucket IN ('free_commercial', 'free_sharealike') "
+            "ORDER BY created_at DESC LIMIT 250"
+        ):
+            recent_approved.append({
+                "id": cid, "category": cat, "bucket": bucket, "title": redact(title),
+                "url": url, "quality_score": qscore, "round_id": rid, "indexed_at": cat_ts,
+            })
+        conn.close()
+
+    stats_payload = {
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "last_round": idx.get("last_round"),
+        "total_unique_indexed": idx.get("total_unique_indexed", 0),
+        "using_nas": idx.get("using_nas", False),
+        "last_round_stats": idx.get("last_round_stats", {}),
+        "category_breakdown": by_cat_bucket,
+    }
+    (cat_dir / "STATS.json").write_text(json.dumps(stats_payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    with open(cat_dir / "RECENT_APPROVED.jsonl", "w", encoding="utf-8") as f:
+        for row in recent_approved:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    for src_rel, dst_name in (
+        ("to_buy/TO_BUY_LIST.md", "TO_BUY_LIST.md"),
+        ("distillation/DISTILLATION_AUDIT.md", "DISTILLATION_AUDIT.md"),
+    ):
+        src = root / src_rel
+        if src.exists():
+            shutil.copy2(src, cat_dir / dst_name)
+
+    last_round = idx.get("last_round")
+    if last_round and (root / "rounds" / last_round / "VERDICT.md").exists():
+        shutil.copy2(root / "rounds" / last_round / "VERDICT.md", cat_dir / "LATEST_VERDICT.md")
+
+    return cat_dir
+
+
 def main():
     ap = argparse.ArgumentParser(description="Automated RAG & Fine-tuning Data Factory scraper and license auditor.")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1142,6 +1314,11 @@ def main():
     di = sub.add_parser("distillation", help="Export Open-Weight Model Distillation & Synthetic Data Rights Audit")
     di.add_argument("--nas-dir")
     di.add_argument("--staging-dir")
+
+    cs = sub.add_parser("catalog-sync", help="Export clean catalog manifests into the repo for GitHub commits")
+    cs.add_argument("--staging-dir")
+    cs.add_argument("--nas-dir")
+    cs.add_argument("--repo-dir")
 
     a = ap.parse_args()
     if hasattr(sys.stdout, "reconfigure"):
@@ -1166,6 +1343,10 @@ def main():
         active_root, _, _ = resolve_root(nas_dir=a.nas_dir, staging_dir=a.staging_dir)
         p = export_distillation_audit(active_root)
         print(f"wrote {p}")
+    elif a.cmd == "catalog-sync":
+        active_root, _, _ = resolve_root(nas_dir=a.nas_dir, staging_dir=a.staging_dir)
+        out_dir = export_repo_catalog(active_root, repo_dir=a.repo_dir)
+        print(f"exported catalog -> {out_dir}")
 
 
 if __name__ == "__main__":
