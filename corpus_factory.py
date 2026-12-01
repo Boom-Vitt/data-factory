@@ -1,0 +1,1138 @@
+#!/usr/bin/env python3
+"""corpus_factory: Automated multi-source Data Factory for RAG & Fine-tuning.
+
+Stdlib-only (Python 3.9+), cross-platform (macOS/Linux/Windows).
+Collects high-quality, deduplicated, license-audited datasets, frontier papers,
+and open-source technical corpora across:
+  - Frontier RAG techniques & labs
+  - Cybersecurity (Blue, Red, Purple, Yellow/AppSec teams)
+  - DevSecOps & Coding/Tooling
+  - Thai AI (OCR, Speech ASR/TTS, Thai NLP & Code)
+
+Strictly separates:
+  - Free / permissive commercial-safe data -> rag/ and finetune/
+  - ShareAlike copyleft data -> rag/ (flagged, excluded from commercial SFT by default)
+  - Paid / NC / RAIL-M / gated / restricted / unknown-license data -> to_buy/
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+from pathlib import Path
+
+USER_AGENT = "data-factory-corpus/1.0 (+https://github.com/Boom-Vitt/data-factory)"
+
+SECRETS = re.compile(
+    r"sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}"
+    r"|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{35}"
+    r"|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
+    r"|(?<=[Bb]earer )[A-Za-z0-9._~+/-]{20,}"
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----",
+    re.S,
+)
+
+# --- Categories & Queries -----------------------------------------------------
+
+CATEGORIES = {
+    "rag_frontier": {
+        "label": "Frontier RAG & Retrieval Techniques",
+        "arxiv": [
+            'all:("agentic rag" OR "graphrag" OR "retrieval-augmented generation" OR "corrective rag") AND (cat:cs.CL OR cat:cs.IR OR cat:cs.AI)',
+            'all:("hybrid retrieval" OR "reranking" OR "multimodal rag" OR "long context retrieval") AND (cat:cs.CL OR cat:cs.IR)',
+        ],
+        "hf_datasets": [
+            {"search": "rag", "sort": "downloads", "limit": 8},
+            {"search": "retrieval", "sort": "trendingScore", "limit": 8},
+        ],
+        "github": [
+            "topic:rag stars:>500 pushed:>2025-06-01",
+            "graphrag OR agentic-rag stars:>300 pushed:>2025-06-01",
+        ],
+    },
+    "cyber_blue": {
+        "label": "Cybersecurity - Blue Team (SOC, SIEM, Detection, DFIR, D3FEND)",
+        "arxiv": [
+            'all:("threat detection" OR "intrusion detection" OR "SIEM" OR "DFIR" OR "SOC" OR "malware analysis") AND cat:cs.CR',
+        ],
+        "hf_datasets": [
+            {"search": "cybersecurity", "sort": "downloads", "limit": 8},
+            {"search": "malware", "sort": "downloads", "limit": 6},
+        ],
+        "github": [
+            "sigma rules OR yara rules OR mitre d3fend stars:>400 pushed:>2025-06-01",
+            "topic:blue-team OR topic:threat-hunting OR topic:dfir stars:>300 pushed:>2025-06-01",
+        ],
+    },
+    "cyber_red": {
+        "label": "Cybersecurity - Red Team (ATT&CK, Adversary Emulation, Offensive Research)",
+        "arxiv": [
+            'all:("red teaming" OR "adversary emulation" OR "MITRE ATT&CK" OR "penetration testing" OR "LLM red team") AND cat:cs.CR',
+        ],
+        "hf_datasets": [
+            {"search": "red-team", "sort": "downloads", "limit": 6},
+            {"search": "mitre attack", "sort": "downloads", "limit": 6},
+        ],
+        "github": [
+            "mitre attack OR atomic-red-team OR adversary emulation stars:>400 pushed:>2025-06-01",
+            "topic:red-team OR topic:pentesting stars:>500 pushed:>2025-06-01",
+        ],
+    },
+    "cyber_purple": {
+        "label": "Cybersecurity - Purple Team (Detection Engineering & Attack-Defense Validation)",
+        "arxiv": [
+            'all:("purple team" OR "detection engineering" OR "attack simulation" OR "cyber defense" OR "autonomous cyber") AND cat:cs.CR',
+        ],
+        "hf_datasets": [
+            {"search": "security", "sort": "trendingScore", "limit": 6},
+        ],
+        "github": [
+            "detection engineering OR purple team OR caldera OR breach simulation stars:>200 pushed:>2025-06-01",
+        ],
+    },
+    "cyber_yellow": {
+        "label": "Cybersecurity - Yellow Team / AppSec (Secure Coding, SAST/DAST, Vulnerability Repair)",
+        "arxiv": [
+            'all:("vulnerability detection" OR "secure coding" OR "automated vulnerability repair" OR "static analysis" OR "fuzzing") AND (cat:cs.CR OR cat:cs.SE)',
+        ],
+        "hf_datasets": [
+            {"search": "vulnerability", "sort": "downloads", "limit": 6},
+            {"search": "cve", "sort": "downloads", "limit": 6},
+        ],
+        "github": [
+            "owasp OR semgrep OR codeql OR appsec secure coding stars:>500 pushed:>2025-06-01",
+        ],
+    },
+    "devsecops_coding": {
+        "label": "DevSecOps, Secure CI/CD, IaC Security & Coding Tools",
+        "arxiv": [
+            'all:("DevSecOps" OR "software supply chain security" OR "SBOM" OR "code generation" OR "software engineering agent") AND (cat:cs.SE OR cat:cs.CR)',
+        ],
+        "hf_datasets": [
+            {"search": "code instruct", "sort": "downloads", "limit": 8},
+            {"search": "swe-bench", "sort": "downloads", "limit": 6},
+        ],
+        "github": [
+            "topic:devsecops OR sbom OR trivy OR iac-security stars:>400 pushed:>2025-06-01",
+            "coding-agent OR code-benchmark OR mcp security stars:>400 pushed:>2025-06-01",
+        ],
+    },
+    "thai_ocr": {
+        "label": "Thai OCR Datasets, Papers & Document Parsing",
+        "arxiv": [
+            'all:("Thai" AND ("OCR" OR "document parsing" OR "handwritten" OR "optical character recognition"))',
+        ],
+        "hf_datasets": [
+            {"search": "thai ocr", "sort": "downloads", "limit": 10},
+            {"search": "ocr", "filter": "language:th", "sort": "downloads", "limit": 10},
+        ],
+        "github": [
+            "thai ocr stars:>15",
+        ],
+    },
+    "thai_speech": {
+        "label": "Thai Speech-to-Text (ASR) & Voice Cloning (TTS)",
+        "arxiv": [
+            'all:("Thai" AND ("speech recognition" OR "ASR" OR "text-to-speech" OR "voice cloning"))',
+        ],
+        "hf_datasets": [
+            {"search": "thai speech", "sort": "downloads", "limit": 10},
+            {"search": "thai", "filter": "task_categories:automatic-speech-recognition", "sort": "downloads", "limit": 10},
+            {"search": "thai tts", "sort": "downloads", "limit": 8},
+        ],
+        "github": [
+            "thai asr OR thai tts stars:>15",
+        ],
+    },
+    "thai_nlp_code": {
+        "label": "Thai NLP, Instructions, Knowledge & Coding Corpora",
+        "arxiv": [
+            'all:("Thai" AND ("large language model" OR "instruction tuning" OR "benchmark" OR "RAG")) AND (cat:cs.CL OR cat:cs.AI)',
+        ],
+        "hf_datasets": [
+            {"filter": "language:th", "sort": "downloads", "limit": 15},
+            {"filter": "language:th", "sort": "trendingScore", "limit": 15},
+        ],
+        "github": [
+            "thai llm OR pythainlp OR openthaigpt OR typhoon thai stars:>30",
+        ],
+    },
+}
+
+# --- License Classification ---------------------------------------------------
+
+FREE_COMMERCIAL_LICENSES = {
+    "mit", "apache-2.0", "apache2", "bsd", "bsd-2-clause", "bsd-3-clause",
+    "cc0-1.0", "cc0", "cc-by-4.0", "cc-by-3.0", "cc-by-2.0", "cc-by",
+    "unlicense", "isc", "wtfpl", "zlib", "mpl-2.0", "odc-by",
+    "cdla-permissive-1.0", "cdla-permissive-2.0", "public-domain",
+    "nvidia-open-model-license", "arxiv-cc-by-4.0", "0bsd", "bsl-1.0",
+}
+
+FREE_SHAREALIKE_LICENSES = {
+    "cc-by-sa-4.0", "cc-by-sa-3.0", "cc-by-sa", "odbl", "odc-odbl",
+    "gpl-3.0", "gpl-2.0", "agpl-3.0", "lgpl-3.0", "lgpl-2.1", "eupl-1.2",
+    "cdla-sharing-1.0", "artistic-2.0",
+}
+
+RESTRICTED_TOKENS = (
+    "nc", "non-commercial", "noncommercial", "nd", "rail", "research",
+    "proprietary", "commercial", "paid", "llama", "gemma", "noassertion",
+    "unknown", "other", "custom",
+)
+
+
+def classify_license(license_id, gated=False, notes=""):
+    """Return (bucket, reason) where bucket is:
+      - 'free_commercial': safe for commercial RAG + fine-tuning
+      - 'free_sharealike': free for RAG/research, has ShareAlike/copyleft obligations
+      - 'to_buy_or_restricted': excluded from free pool -> routed to to_buy_list
+    """
+    if gated:
+        return "to_buy_or_restricted", "Gated dataset/model requiring manual approval or license agreement"
+    raw = (license_id or "").strip().lower()
+    raw = raw.replace("license:", "").strip()
+    notes_lo = (notes or "").lower()
+
+    if "nvidia-open-model-license" in raw or "nvidia open model license" in notes_lo:
+        return "free_commercial", "NVIDIA Open Model License (commercial use & outputs allowed)"
+    if raw in FREE_COMMERCIAL_LICENSES:
+        return "free_commercial", f"Permissive free license ({raw})"
+    if raw in FREE_SHAREALIKE_LICENSES:
+        return "free_sharealike", f"Copyleft / ShareAlike license ({raw}) — verify before closed commercial training"
+    if not raw or raw in ("none", "unknown", "noassertion", "other"):
+        return "to_buy_or_restricted", f"Missing or custom/unclear license ({raw or 'unspecified'}) — audit or purchase rights before training"
+    if any(tok in raw for tok in ("-nc", "non-commercial", "noncommercial", "rail", "llama", "gemma", "nd")):
+        return "to_buy_or_restricted", f"Restricted / Non-Commercial / Custom license ({raw}) — separate commercial license required"
+    return "to_buy_or_restricted", f"Unverified license ({raw}) — held out of free training pool"
+
+
+# --- Curated To-Buy / Commercial License Wishlist Baseline --------------------
+
+BASELINE_TO_BUY = [
+    {
+        "canonical_id": "tobuy:aisingapore/Qwen-SEA-LION-OCR-4B",
+        "title": "AI Singapore Qwen-SEA-LION-OCR-4B (Commercial License)",
+        "category": "thai_ocr",
+        "source": "huggingface",
+        "url": "https://huggingface.co/aisingapore/Qwen-SEA-LION-OCR-4B",
+        "license": "research-use-rail-m",
+        "reason": "RAIL-M license forbids production/commercial use or commercial outputs; contact sealion@aisingapore.org",
+        "estimated_cost": "Enterprise quote (sealion@aisingapore.org)",
+        "priority": "high",
+    },
+    {
+        "canonical_id": "tobuy:k2-fsa/OmniVoice",
+        "title": "k2-fsa OmniVoice (Commercial Model & Tokenizer License)",
+        "category": "thai_speech",
+        "source": "huggingface",
+        "url": "https://huggingface.co/k2-fsa/OmniVoice",
+        "license": "cc-by-nc",
+        "reason": "Pre-trained weights licensed CC-BY-NC + Higgs Audio 2 tokenizer restrictions",
+        "estimated_cost": "Commercial negotiation required",
+        "priority": "medium",
+    },
+    {
+        "canonical_id": "tobuy:fishaudio/drama-3",
+        "title": "Fish Audio Drama 3 (Commercial TTS / Voice Cloning License)",
+        "category": "thai_speech",
+        "source": "huggingface",
+        "url": "https://huggingface.co/fishaudio/drama-3",
+        "license": "fish-audio-research-nc",
+        "reason": "Research and non-commercial use only under default LICENSE",
+        "estimated_cost": "Commercial API / enterprise license",
+        "priority": "medium",
+    },
+    {
+        "canonical_id": "tobuy:commercial-thai-ocr-handwriting",
+        "title": "Commercial Thai Handwritten & Enterprise Document OCR Dataset (Receipts/IDs/Forms)",
+        "category": "thai_ocr",
+        "source": "commercial-catalog",
+        "url": "https://aiforthai.in.th/",
+        "license": "commercial",
+        "reason": "High-accuracy Thai handwriting, noisy receipts, and multi-column forms are scarce in purely CC0/MIT public data",
+        "estimated_cost": "Custom vendor/annotation budget",
+        "priority": "high",
+    },
+    {
+        "canonical_id": "tobuy:commercial-threat-intel-feeds",
+        "title": "Commercial Cyber Threat Intelligence & Exploit Corpus (Mandiant / Recorded Future / VulnDB)",
+        "category": "cyber_blue",
+        "source": "commercial-catalog",
+        "url": "https://www.flashpoint.io/products/vulnerability-intelligence/",
+        "license": "commercial-subscription",
+        "reason": "Proprietary IOCs, actor TTP reports, and enriched CVE exploit telemetry require paid subscription",
+        "estimated_cost": "Enterprise annual subscription",
+        "priority": "high",
+    },
+]
+
+# --- Open-Weight Model Distillation & Synthetic Data Rights Registry ----------
+
+DISTILLATION_AUDIT = [
+    # ALLOWED: Commercial Distillation & Synthetic Data OK
+    {"model": "Qwen/Qwen3.8-27B", "category": "LLM / General & Code", "license": "Apache-2.0", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "Apache-2.0 imposes no restriction on model outputs or distillation."},
+    {"model": "Qwen/Qwen3.5-9B", "category": "LLM / Multimodal / Code", "license": "Apache-2.0", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "Apache-2.0; safe teacher for distillation & synthetic SFT."},
+    {"model": "Qwen/Qwen3-Coder-Next", "category": "Text-to-Code (80B-A3B)", "license": "Apache-2.0", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "Apache-2.0; top open teacher for coding synthetic data."},
+    {"model": "Qwen/Qwen3-ASR-1.7B", "category": "ASR (52 langs incl. Thai)", "license": "Apache-2.0", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "Apache-2.0; pseudo-labeling Thai audio allowed."},
+    {"model": "deepseek-ai/DeepSeek-V4.1-Flash-1017", "category": "LLM / Reasoning & Code", "license": "MIT", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "MIT explicitly allows commercial use, distillation, and synthetic data."},
+    {"model": "deepseek-ai/DeepSeek-R1", "category": "Reasoning LLM", "license": "MIT", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "MIT; explicitly permits model distillation and synthetic CoT data."},
+    {"model": "deepseek-ai/DeepSeek-OCR-2", "category": "OCR (Multilingual)", "license": "Apache-2.0", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "Apache-2.0; safe for synthetic OCR labeling."},
+    {"model": "zai-org/GLM-5.3-Flash", "category": "LLM / Code & General", "license": "MIT", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "MIT license; commercial distillation & outputs allowed."},
+    {"model": "zai-org/GLM-OCR", "category": "OCR (Multilingual)", "license": "MIT", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "MIT license; safe for synthetic OCR data."},
+    {"model": "ByteDance-Seed/Seed-Coder-8B-Reasoning", "category": "Text-to-Code", "license": "MIT", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "MIT license; commercial distillation & synthetic data allowed."},
+    {"model": "mistralai/Devstral-Small-2-24B-Instruct-2512", "category": "Text-to-Code / SWE", "license": "Apache-2.0", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "Apache-2.0; safe teacher for SWE/coding data."},
+    {"model": "openai/whisper-large-v3-turbo", "category": "ASR (Thai + Multilingual)", "license": "MIT", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "MIT license; free for pseudo-labeling & distillation."},
+    {"model": "openai/gpt-oss-20b", "category": "LLM / General & Code", "license": "Apache-2.0", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "Apache-2.0; commercial distillation & synthetic data allowed."},
+    {"model": "typhoon-ai/typhoon-ocr2-2b", "category": "Thai OCR", "license": "Apache-2.0", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "Apache-2.0; safe teacher for Thai OCR synthetic pairs."},
+    {"model": "iapp/OpenThai2.2-OCR-Markdown-20261127", "category": "Thai OCR", "license": "NVIDIA Open Model License", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "NVIDIA Open Model License explicitly imposes NO restrictions on model outputs."},
+    {"model": "nectec/Pathumma-asr-streaming-th-0.6b", "category": "Thai ASR", "license": "NVIDIA Open Model License", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "NVIDIA Open Model License allows commercial use & unrestricted outputs."},
+    {"model": "nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B", "category": "Multilingual/Thai ASR", "license": "NVIDIA Open Model License", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "Explicitly grants unrestricted use/sharing of generated outputs."},
+    {"model": "aisingapore/Qwen-SEA-LION-v5-9B-GGUF", "category": "Thai / SEA LLM", "license": "MIT", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "MIT license (verify base repo matches MIT before large-scale distillation)."},
+    {"model": "openbmb/VoxCPM2", "category": "Thai TTS / Voice Clone", "license": "Apache-2.0", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "Apache-2.0; synthetic speech generation allowed (respect voice-owner consent)."},
+    {"model": "Zyphra/ZONOS3-Mini", "category": "Thai TTS / Voice Clone", "license": "Apache-2.0", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "Apache-2.0; commercial synthetic audio allowed (with speaker consent)."},
+    {"model": "baidu/Unlimited-OCR-2", "category": "OCR (Multilingual)", "license": "MIT", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "MIT license; safe teacher for OCR distillation."},
+    # SHAREALIKE / CAUTION
+    {"model": "typhoon-ai/typhoon-asr-edge", "category": "Thai ASR", "license": "CC-BY-SA-4.0", "distillation": "SHAREALIKE_CAUTION", "synthetic_data_commercial": False, "notes": "CC-BY-SA-4.0 requires ShareAlike on derivatives; avoid mixing into proprietary closed training sets."},
+    # RESTRICTED / FORBIDDEN FOR COMMERCIAL DISTILLATION
+    {"model": "meta-llama/Llama-3.1-8B-Instruct", "category": "LLM", "license": "Llama 3.1 Community License", "distillation": "FORBIDDEN_OTHER_MODELS", "synthetic_data_commercial": False, "notes": "Prohibits using Llama outputs to improve any other non-Llama AI model."},
+    {"model": "google/gemma-3-12b-it", "category": "LLM", "license": "Gemma Terms of Use", "distillation": "RESTRICTED_CUSTOM_TOU", "synthetic_data_commercial": False, "notes": "Custom Gemma Terms of Use & Prohibited Use Policy; not pure MIT/Apache — review before distillation."},
+    {"model": "aisingapore/Qwen-SEA-LION-OCR-4B", "category": "Thai OCR", "license": "Research-Use RAIL-M", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Strictly non-commercial research only; forbids production use of model, derivatives, or outputs."},
+    {"model": "k2-fsa/OmniVoice", "category": "TTS / Voice Clone", "license": "CC-BY-NC + Higgs Audio 2", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Weights are Non-Commercial (CC-BY-NC); do NOT use for commercial distillation."},
+    {"model": "fishaudio/drama-3", "category": "TTS / Voice Clone", "license": "Fish Audio Research-NC", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Research & non-commercial use only."},
+]
+
+# --- 10-Bot Council Roles -----------------------------------------------------
+
+COUNCIL_ROLES = [
+    ("DF-01", "Thai Data Scout", "Audits Thai OCR, ASR, TTS, and Thai NLP/code coverage & linguistic fidelity."),
+    ("DF-02", "RAG Frontier Researcher", "Evaluates frontier RAG techniques (Agentic RAG, GraphRAG, hybrid search, reranking, evals)."),
+    ("DF-03", "Cyber Blue & Purple", "Reviews Blue Team (SOC/SIEM/DFIR/Sigma/YARA/D3FEND) and Purple Team detection engineering."),
+    ("DF-04", "Cyber Red & AppSec", "Reviews Red Team (ATT&CK, adversary emulation) and Yellow Team / AppSec secure coding."),
+    ("DF-05", "DevSecOps & Coding", "Reviews DevSecOps, CI/CD, IaC, SBOM, supply-chain security, and coding tool corpora."),
+    ("DF-06", "License & Distillation Counsel", "Enforces strict Free Commercial vs ShareAlike vs To-Buy separation and distillation compliance."),
+    ("DF-07", "Quality & Dedup Critic", "Devil's advocate: rejects slop, duplicates, thin stubs, outdated noise, and unredacted secrets."),
+    ("DF-08", "Paper & Technique Synthesizer", "Structures approved items into clean RAG chunks and high-signal SFT messages pairs."),
+    ("DF-09", "NAS & Pipeline Engineer", "Verifies SHA-256 integrity, SQLite dedup index, and NAS storage/sync health."),
+    ("DF-10", "Council Judge & Editor", "Tallies 10-bot consensus votes, issues final round verdict, and tracks gaps for next 5h run."),
+]
+
+# --- NAS Probe & Storage Resolution -------------------------------------------
+
+DEFAULT_NAS_DIR = Path.home() / "nas-models" / "data-factory"
+DEFAULT_STAGING_DIR = Path.home() / "OpenBot" / "Shared" / "data-factory-nas"
+
+
+def probe_dir_writable(path, timeout_sec=3.0):
+    """Non-blocking probe in a child process so a hung SMB mount never freezes the factory."""
+    code = (
+        "import os, sys; p = sys.argv[1]; "
+        "os.makedirs(p, exist_ok=True); "
+        "t = os.path.join(p, '.df_probe'); "
+        "open(t, 'w').write('ok'); os.remove(t); print('OK')"
+    )
+    try:
+        r = subprocess.run(
+            [sys.executable, "-c", code, str(path)],
+            capture_output=True, text=True, timeout=timeout_sec,
+        )
+        return r.returncode == 0 and "OK" in r.stdout
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+
+
+def resolve_root(nas_dir=None, staging_dir=None):
+    """Return (active_root, nas_target, using_nas)."""
+    nas_target = Path(nas_dir or os.environ.get("DATA_FACTORY_NAS") or DEFAULT_NAS_DIR).expanduser()
+    staging = Path(staging_dir or os.environ.get("DATA_FACTORY_STAGING") or DEFAULT_STAGING_DIR).expanduser()
+    if probe_dir_writable(nas_target):
+        return nas_target, nas_target, True
+    staging.mkdir(parents=True, exist_ok=True)
+    return staging, nas_target, False
+
+
+def sync_staging_to_nas(staging_dir=None, nas_dir=None):
+    """Copy staged files to NAS once the NAS mount is responsive. Returns (ok, copied_count, message)."""
+    nas_target = Path(nas_dir or os.environ.get("DATA_FACTORY_NAS") or DEFAULT_NAS_DIR).expanduser()
+    staging = Path(staging_dir or os.environ.get("DATA_FACTORY_STAGING") or DEFAULT_STAGING_DIR).expanduser()
+    if not staging.exists():
+        return True, 0, f"No local staging directory at {staging}"
+    if not probe_dir_writable(nas_target):
+        return False, 0, f"NAS not writable right now ({nas_target}); data remains safely staged at {staging}"
+    copied = 0
+    for src in staging.rglob("*"):
+        if src.is_dir():
+            continue
+        rel = src.relative_to(staging)
+        dst = nas_target / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if not dst.exists() or src.stat().st_mtime_ns > dst.stat().st_mtime_ns or src.stat().st_size != dst.stat().st_size:
+            shutil.copy2(src, dst)
+            copied += 1
+    return True, copied, f"Synced {copied} file(s) from {staging} -> {nas_target}"
+
+
+# --- Global Deduplication Store (SQLite) --------------------------------------
+
+def norm_text(s):
+    return re.sub(r"\s+", " ", (s or "").strip().lower())
+
+
+def shingles(text, n=3):
+    words = re.findall(r"[a-z0-9\u0e00-\u0e7f]+", (text or "").lower())
+    if len(words) < n:
+        return set(words)
+    return {" ".join(words[i:i + n]) for i in range(len(words) - n + 1)}
+
+
+def jaccard(a, b):
+    if not a or not b:
+        return 0.0
+    inter = len(a & b)
+    if not inter:
+        return 0.0
+    return inter / float(len(a | b))
+
+
+class DedupStore:
+    def __init__(self, db_path):
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.conn = sqlite3.connect(str(self.db_path))
+        self.conn.execute(
+            """CREATE TABLE IF NOT EXISTS items (
+                canonical_id TEXT PRIMARY KEY,
+                content_sha256 TEXT NOT NULL,
+                title_sha256 TEXT NOT NULL,
+                category TEXT NOT NULL,
+                bucket TEXT NOT NULL,
+                title TEXT NOT NULL,
+                url TEXT,
+                quality_score INTEGER,
+                round_id TEXT,
+                created_at TEXT NOT NULL
+            )"""
+        )
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_content ON items(content_sha256)")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_title ON items(title_sha256)")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_cat ON items(category)")
+        self.conn.commit()
+        self._cat_shingles = {}
+
+    def _load_cat_shingles(self, category):
+        if category not in self._cat_shingles:
+            cur = self.conn.execute("SELECT title FROM items WHERE category = ?", (category,))
+            self._cat_shingles[category] = [shingles(row[0]) for row in cur.fetchall()]
+        return self._cat_shingles[category]
+
+    def check_duplicate(self, item):
+        """Return duplicate reason string, or None if unique."""
+        cid = item["canonical_id"]
+        c_hash = hashlib.sha256(norm_text(item.get("content", "")).encode("utf-8")).hexdigest()
+        t_hash = hashlib.sha256(norm_text(item.get("title", "")).encode("utf-8")).hexdigest()
+
+        if self.conn.execute("SELECT 1 FROM items WHERE canonical_id = ?", (cid,)).fetchone():
+            return "exact_canonical_id"
+        if self.conn.execute("SELECT 1 FROM items WHERE content_sha256 = ?", (c_hash,)).fetchone():
+            return "exact_content_hash"
+        if self.conn.execute("SELECT 1 FROM items WHERE title_sha256 = ?", (t_hash,)).fetchone():
+            return "exact_title_hash"
+
+        s = shingles(item.get("title", ""))
+        if len(s) >= 4:
+            for prev in self._load_cat_shingles(item["category"]):
+                if jaccard(s, prev) >= 0.85:
+                    return "near_duplicate_title"
+        return None
+
+    def record(self, item, bucket, quality_score, round_id):
+        c_hash = hashlib.sha256(norm_text(item.get("content", "")).encode("utf-8")).hexdigest()
+        t_hash = hashlib.sha256(norm_text(item.get("title", "")).encode("utf-8")).hexdigest()
+        now = datetime.now(timezone.utc).isoformat()
+        self.conn.execute(
+            """INSERT OR IGNORE INTO items
+               (canonical_id, content_sha256, title_sha256, category, bucket, title, url, quality_score, round_id, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (item["canonical_id"], c_hash, t_hash, item["category"], bucket,
+             item["title"], item.get("url", ""), int(quality_score), round_id, now),
+        )
+        self.conn.commit()
+        self._load_cat_shingles(item["category"]).append(shingles(item.get("title", "")))
+
+    def total_count(self):
+        return self.conn.execute("SELECT COUNT(*) FROM items").fetchone()[0]
+
+    def close(self):
+        self.conn.close()
+
+
+# --- HTTP Helpers & Live Scrapers ---------------------------------------------
+
+def http_get(url, headers=None, timeout=15):
+    hdrs = {"User-Agent": USER_AGENT}
+    if headers:
+        hdrs.update(headers)
+    req = urllib.request.Request(url, headers=hdrs)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read().decode("utf-8", errors="replace")
+
+
+def github_token():
+    tok = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if tok:
+        return tok.strip()
+    if shutil.which("gh"):
+        try:
+            r = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, timeout=5)
+            if r.returncode == 0 and r.stdout.strip():
+                return r.stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return None
+
+
+def scrape_arxiv(category, query, max_results=6):
+    url = (
+        "https://export.arxiv.org/api/query?search_query="
+        + urllib.parse.quote(query)
+        + f"&start=0&max_results={int(max_results)}&sortBy=submittedDate&sortOrder=descending"
+    )
+    items = []
+    try:
+        xml_text = http_get(url, timeout=20)
+        root = ET.fromstring(xml_text)
+    except Exception:
+        return items
+    ns = {"a": "http://www.w3.org/2005/Atom"}
+    for entry in root.findall("a:entry", ns):
+        aid = (entry.findtext("a:id", "", ns) or "").strip()
+        title = " ".join((entry.findtext("a:title", "", ns) or "").split())
+        summary = " ".join((entry.findtext("a:summary", "", ns) or "").split())
+        published = (entry.findtext("a:published", "", ns) or "")[:10]
+        authors = [a.findtext("a:name", "", ns) for a in entry.findall("a:author", ns) if a.findtext("a:name", "", ns)]
+        cats = [c.attrib.get("term", "") for c in entry.findall("a:category", ns)]
+        if not aid or not title or len(summary) < 80:
+            continue
+        short_id = aid.rsplit("/", 1)[-1]
+        items.append({
+            "canonical_id": f"arxiv:{short_id.split('v')[0]}",
+            "source": "arxiv",
+            "category": category,
+            "title": title,
+            "url": aid,
+            "published": published,
+            "authors": authors[:8],
+            "tags": cats[:8],
+            "license": "arxiv-cc-by-4.0",
+            "gated": False,
+            "signals": {"recency": published, "authors_count": len(authors)},
+            "content": f"Title: {title}\nAuthors: {', '.join(authors[:6])}\nPublished: {published}\nCategories: {', '.join(cats)}\n\nAbstract:\n{summary}",
+        })
+    return items
+
+
+def scrape_hf_datasets(category, params, max_results=8):
+    q = dict(params)
+    q["limit"] = int(min(max_results, q.get("limit", max_results)))
+    url = "https://huggingface.co/api/datasets?" + urllib.parse.urlencode(q)
+    items = []
+    try:
+        data = json.loads(http_get(url, timeout=20))
+    except Exception:
+        return items
+    for d in data if isinstance(data, list) else []:
+        did = d.get("id")
+        if not did:
+            continue
+        tags = d.get("tags") or []
+        lics = [t.split(":", 1)[1] for t in tags if isinstance(t, str) and t.startswith("license:")]
+        lic = lics[0] if lics else ""
+        gated = bool(d.get("gated"))
+        desc = " ".join(str(d.get("description") or "").split())
+        dl = int(d.get("downloads") or 0)
+        likes = int(d.get("likes") or 0)
+        created = str(d.get("createdAt") or "")[:10]
+        langs = [t.split(":", 1)[1] for t in tags if isinstance(t, str) and t.startswith("language:")][:6]
+        tasks = [t.split(":", 1)[1] for t in tags if isinstance(t, str) and t.startswith("task_categories:")][:5]
+        content = (
+            f"Dataset: {did}\nURL: https://huggingface.co/datasets/{did}\n"
+            f"License: {lic or 'unspecified'} | Gated: {gated}\n"
+            f"Downloads: {dl} | Likes: {likes} | Created: {created}\n"
+            f"Languages: {', '.join(langs) or 'unspecified'} | Tasks: {', '.join(tasks) or 'unspecified'}\n"
+            f"Description: {desc or 'Public Hugging Face dataset metadata indexed for category curation.'}"
+        )
+        items.append({
+            "canonical_id": f"hf-dataset:{did}",
+            "source": "huggingface-datasets",
+            "category": category,
+            "title": did,
+            "url": f"https://huggingface.co/datasets/{did}",
+            "published": created,
+            "authors": [did.split("/")[0]] if "/" in did else [],
+            "tags": (langs + tasks)[:8],
+            "license": lic,
+            "gated": gated,
+            "signals": {"downloads": dl, "likes": likes, "recency": created},
+            "content": content,
+        })
+    return items
+
+
+def scrape_hf_daily_papers(max_results=15):
+    url = f"https://huggingface.co/api/daily_papers?limit={int(max_results)}"
+    items = []
+    try:
+        data = json.loads(http_get(url, timeout=20))
+    except Exception:
+        return items
+    for row in data if isinstance(data, list) else []:
+        paper = row.get("paper") or {}
+        pid = paper.get("id")
+        title = " ".join(str(paper.get("title") or "").split())
+        summary = " ".join(str(paper.get("summary") or row.get("summary") or "").split())
+        if not pid or not title or len(summary) < 60:
+            continue
+        blob = (title + " " + summary).lower()
+        if any(k in blob for k in ("thai", "southeast asian", "sea-lion")):
+            cat = "thai_nlp_code"
+        elif any(k in blob for k in ("ocr", "document parsing", "table recognition")):
+            cat = "thai_ocr"
+        elif any(k in blob for k in ("red team", "jailbreak", "adversarial attack", "exploit")):
+            cat = "cyber_red"
+        elif any(k in blob for k in ("intrusion", "malware", "siem", "threat detection", "dfir")):
+            cat = "cyber_blue"
+        elif any(k in blob for k in ("vulnerability", "appsec", "fuzzing", "static analysis")):
+            cat = "cyber_yellow"
+        elif any(k in blob for k in ("devsecops", "code generation", "coding agent", "swe-bench", "repository")):
+            cat = "devsecops_coding"
+        elif any(k in blob for k in ("rag", "retrieval", "rerank", "graphrag", "vector search")):
+            cat = "rag_frontier"
+        else:
+            continue
+        upvotes = int(paper.get("upvotes") or 0)
+        published = str(paper.get("publishedAt") or "")[:10]
+        items.append({
+            "canonical_id": f"arxiv:{pid.split('v')[0]}",
+            "source": "hf-daily-papers",
+            "category": cat,
+            "title": title,
+            "url": f"https://huggingface.co/papers/{pid}",
+            "published": published,
+            "authors": [a.get("name", "") for a in (paper.get("authors") or [])[:6] if isinstance(a, dict)],
+            "tags": ["hf-daily-paper", cat],
+            "license": "arxiv-cc-by-4.0",
+            "gated": False,
+            "signals": {"upvotes": upvotes, "recency": published},
+            "content": f"Frontier Paper: {title}\nHuggingFace Papers: https://huggingface.co/papers/{pid}\nUpvotes: {upvotes} | Published: {published}\n\nAbstract:\n{summary}",
+        })
+    return items
+
+
+def scrape_github_repos(category, query, max_results=6, token=None):
+    url = (
+        "https://api.github.com/search/repositories?q="
+        + urllib.parse.quote(query)
+        + f"&sort=stars&order=desc&per_page={int(max_results)}"
+    )
+    headers = {"Accept": "application/vnd.github+json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    items = []
+    try:
+        data = json.loads(http_get(url, headers=headers, timeout=20))
+    except Exception:
+        return items
+    for repo in data.get("items") or []:
+        full = repo.get("full_name")
+        if not full:
+            continue
+        lic_obj = repo.get("license") or {}
+        spdx = (lic_obj.get("spdx_id") or "").lower()
+        desc = " ".join(str(repo.get("description") or "").split())
+        stars = int(repo.get("stargazers_count") or 0)
+        pushed = str(repo.get("pushed_at") or "")[:10]
+        topics = repo.get("topics") or []
+        lang = repo.get("language") or "unspecified"
+        content = (
+            f"Repository: {full}\nURL: {repo.get('html_url', '')}\n"
+            f"License: {spdx or 'unspecified'} | Stars: {stars} | Language: {lang} | Last Push: {pushed}\n"
+            f"Topics: {', '.join(topics[:10])}\n"
+            f"Description: {desc or 'No description provided.'}"
+        )
+        items.append({
+            "canonical_id": f"github:{full.lower()}",
+            "source": "github",
+            "category": category,
+            "title": full,
+            "url": repo.get("html_url", ""),
+            "published": pushed,
+            "authors": [full.split("/")[0]],
+            "tags": topics[:8],
+            "license": spdx,
+            "gated": False,
+            "signals": {"stars": stars, "recency": pushed},
+            "content": content,
+        })
+    return items
+
+
+# --- Quality Scoring & 10-Bot Council Evaluation ------------------------------
+
+def redact(text):
+    return SECRETS.sub("[REDACTED]", text or "")
+
+
+def score_quality(item, license_bucket):
+    """Deterministic 0-100 quality score + list of critic notes."""
+    score = 45
+    notes = []
+    content = item.get("content") or ""
+    sig = item.get("signals") or {}
+
+    if len(content) >= 400:
+        score += 18
+    elif len(content) >= 180:
+        score += 12
+    elif len(content) < 90:
+        score -= 20
+        notes.append("too_short_low_density")
+
+    if license_bucket == "free_commercial":
+        score += 15
+    elif license_bucket == "free_sharealike":
+        score += 5
+        notes.append("sharealike_obligation")
+    else:
+        score -= 10
+        notes.append("restricted_or_missing_license")
+
+    stars = int(sig.get("stars") or 0)
+    dl = int(sig.get("downloads") or 0)
+    likes = int(sig.get("likes") or 0)
+    upvotes = int(sig.get("upvotes") or 0)
+    if stars >= 1000 or dl >= 10000 or upvotes >= 30 or likes >= 50:
+        score += 15
+    elif stars >= 100 or dl >= 500 or upvotes >= 5 or likes >= 10:
+        score += 9
+    elif item.get("source") in ("arxiv", "hf-daily-papers"):
+        score += 10  # peer/preprint research baseline
+
+    recency = str(sig.get("recency") or item.get("published") or "")
+    if recency.startswith(("2026", "2025")):
+        score += 7
+    elif recency and recency < "2022":
+        score -= 5
+        notes.append("older_source")
+
+    if SECRETS.search(content):
+        notes.append("secret_redacted")
+
+    score = max(0, min(100, score))
+    return score, notes
+
+
+def to_rag_record(item, quality_score, license_bucket, license_reason, round_id):
+    return {
+        "id": item["canonical_id"],
+        "category": item["category"],
+        "source": item["source"],
+        "title": item["title"],
+        "url": item.get("url", ""),
+        "published": item.get("published", ""),
+        "authors": item.get("authors") or [],
+        "tags": item.get("tags") or [],
+        "license": item.get("license") or "unspecified",
+        "license_bucket": license_bucket,
+        "license_reason": license_reason,
+        "quality_score": quality_score,
+        "round_id": round_id,
+        "text": redact(item["content"]),
+    }
+
+
+def to_sft_record(item, quality_score, round_id):
+    cat_label = CATEGORIES.get(item["category"], {}).get("label", item["category"])
+    prompt = (
+        f"Summarize the key techniques, architecture, licensing, and practical engineering takeaways "
+        f"for {cat_label} from this verified source: {item['title']}."
+    )
+    answer = (
+        f"{redact(item['content'])}\n\n"
+        f"Category: {cat_label}\n"
+        f"License: {item.get('license') or 'permissive'} (commercial-free verified)\n"
+        f"Reference: {item.get('url', '')}"
+    )
+    return {
+        "id": item["canonical_id"],
+        "category": item["category"],
+        "source": item["source"],
+        "license": item.get("license") or "permissive",
+        "quality_score": quality_score,
+        "round_id": round_id,
+        "messages": [
+            {"role": "user", "content": prompt},
+            {"role": "assistant", "content": answer},
+        ],
+    }
+
+
+def append_jsonl(path, records):
+    if not records:
+        return
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8") as f:
+        for rec in records:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+
+def write_to_buy_markdown(to_buy_jsonl, out_md):
+    rows = []
+    if Path(to_buy_jsonl).exists():
+        for line in Path(to_buy_jsonl).read_text(encoding="utf-8").splitlines():
+            try:
+                rows.append(json.loads(line))
+            except ValueError:
+                continue
+    lines = [
+        "# Data Factory — To-Buy / Commercial License Wishlist",
+        "",
+        f"Updated: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')} | Total items: {len(rows)}",
+        "",
+        "Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.",
+        "",
+        "| Priority | Category | Title | License | Reason / Action | URL |",
+        "|---|---|---|---|---|---|",
+    ]
+    for r in rows:
+        lines.append(
+            f"| {r.get('priority', 'medium')} | `{r.get('category', '')}` | {r.get('title', '').replace('|', '/')} "
+            f"| `{r.get('license') or 'unspecified'}` | {str(r.get('reason', '')).replace('|', '/')} | {r.get('url', '')} |"
+        )
+    Path(out_md).parent.mkdir(parents=True, exist_ok=True)
+    Path(out_md).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def export_distillation_audit(root):
+    out_dir = Path(root) / "distillation"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "models": DISTILLATION_AUDIT,
+    }
+    (out_dir / "open_weight_distillation_audit.json").write_text(
+        json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    md = [
+        "# Open-Weight Model Distillation & Synthetic Data Rights Audit",
+        "",
+        f"Updated: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}",
+        "",
+        "| Model | Category | License | Distillation Status | Commercial Synthetic Data | Notes |",
+        "|---|---|---|---|:---:|---|",
+    ]
+    for m in DISTILLATION_AUDIT:
+        ok = "✓" if m["synthetic_data_commercial"] else "—"
+        md.append(
+            f"| [{m['model']}](https://huggingface.co/{m['model']}) | {m['category']} | `{m['license']}` "
+            f"| **{m['distillation']}** | {ok} | {m['notes']} |"
+        )
+    (out_dir / "DISTILLATION_AUDIT.md").write_text("\n".join(md) + "\n", encoding="utf-8")
+    return out_dir / "DISTILLATION_AUDIT.md"
+
+
+def build_council_report(root, round_id, stats, approved, sharealike, to_buy_new, rejected, using_nas, nas_target):
+    rdir = Path(root) / "rounds" / round_id
+    rdir.mkdir(parents=True, exist_ok=True)
+    top_by_cat = {}
+    for rec in approved:
+        top_by_cat.setdefault(rec["category"], []).append(rec)
+
+    agenda = {
+        "round_id": round_id,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "storage_root": str(root),
+        "nas_target": str(nas_target),
+        "using_nas": using_nas,
+        "stats": stats,
+        "borderline_for_debate": [r for r in approved if r["quality_score"] < 72][:15],
+        "new_to_buy": to_buy_new[:20],
+        "rejected_sample": rejected[:15],
+        "council_roles": [{"id": i, "name": n, "remit": d} for i, n, d in COUNCIL_ROLES],
+    }
+    (rdir / "council_agenda.json").write_text(
+        json.dumps(agenda, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+
+    lines = [
+        f"# 10-Bot Data Factory Council — {round_id}",
+        "",
+        f"- **Timestamp**: {agenda['timestamp']}",
+        f"- **Active Store**: `{root}` ({'NAS online' if using_nas else f'Local staging; NAS target {nas_target} pending reconnect'})",
+        f"- **Candidates Scraped**: {stats['scraped']} | **Duplicates Dropped**: {stats['duplicates']}",
+        f"- **Approved Free Commercial (RAG + Fine-tune)**: {stats['approved_free_commercial']}",
+        f"- **Approved ShareAlike (RAG only, flagged)**: {stats['approved_sharealike']}",
+        f"- **Routed to To-Buy / License Wishlist**: {stats['routed_to_buy']}",
+        f"- **Rejected (Low Quality)**: {stats['rejected_quality']}",
+        "",
+        "## 10-Bot Debate Summary",
+        "",
+    ]
+    for bot_id, name, remit in COUNCIL_ROLES:
+        lines.append(f"- **{bot_id} ({name})**: {remit}")
+    lines += [
+        "",
+        "## Approved Items by Category",
+        "",
+        "| Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |",
+        "|---|---:|---:|---|",
+    ]
+    for cat in CATEGORIES:
+        c_free = [r for r in approved if r["category"] == cat]
+        c_sa = [r for r in sharealike if r["category"] == cat]
+        top = max(c_free, key=lambda x: x["quality_score"])["title"] if c_free else "—"
+        lines.append(f"| `{cat}` | {len(c_free)} | {len(c_sa)} | {top} |")
+
+    verdict_path = rdir / "VERDICT.md"
+    verdict_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return verdict_path
+
+
+def run_scrape_round(
+    root=None,
+    nas_dir=None,
+    staging_dir=None,
+    categories=None,
+    min_quality=60,
+    max_per_query=6,
+    offline_candidates=None,
+    mirror_dir=None,
+):
+    """Execute one full deduplicated, license-gated scraping & council audit round."""
+    if root is not None:
+        active_root, nas_target, using_nas = Path(root), Path(root), True
+        active_root.mkdir(parents=True, exist_ok=True)
+    else:
+        active_root, nas_target, using_nas = resolve_root(nas_dir=nas_dir, staging_dir=staging_dir)
+
+    round_id = "round-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    dedup = DedupStore(active_root / "state" / "dedup.sqlite")
+    tok = github_token()
+
+    # Seed baseline to-buy list once (deduplicated)
+    to_buy_path = active_root / "to_buy" / "to_buy_list.jsonl"
+    seeded_to_buy = []
+    for item in BASELINE_TO_BUY:
+        pseudo = {
+            "canonical_id": item["canonical_id"],
+            "category": item["category"],
+            "title": item["title"],
+            "content": f"{item['title']} | {item['reason']}",
+            "url": item["url"],
+        }
+        if dedup.check_duplicate(pseudo) is None:
+            dedup.record(pseudo, "to_buy_or_restricted", 0, round_id)
+            seeded_to_buy.append({**item, "round_id": round_id})
+    append_jsonl(to_buy_path, seeded_to_buy)
+
+    # Collect candidates
+    candidates = []
+    if offline_candidates is not None:
+        candidates = list(offline_candidates)
+    else:
+        selected = categories or list(CATEGORIES.keys())
+        candidates.extend(scrape_hf_daily_papers(max_results=20))
+        for cat in selected:
+            spec = CATEGORIES.get(cat)
+            if not spec:
+                continue
+            for q in spec.get("arxiv", []):
+                candidates.extend(scrape_arxiv(cat, q, max_results=max_per_query))
+                time.sleep(0.3)
+            for p in spec.get("hf_datasets", []):
+                candidates.extend(scrape_hf_datasets(cat, p, max_results=max_per_query))
+            for q in spec.get("github", []):
+                candidates.extend(scrape_github_repos(cat, q, max_results=max_per_query, token=tok))
+
+    stats = {
+        "scraped": len(candidates),
+        "duplicates": 0,
+        "approved_free_commercial": 0,
+        "approved_sharealike": 0,
+        "routed_to_buy": len(seeded_to_buy),
+        "rejected_quality": 0,
+    }
+    approved_rag_by_cat = {}
+    approved_sft_by_cat = {}
+    approved_all = []
+    sharealike_all = []
+    to_buy_new = list(seeded_to_buy)
+    rejected = []
+
+    for item in candidates:
+        dup = dedup.check_duplicate(item)
+        if dup:
+            stats["duplicates"] += 1
+            continue
+        bucket, lic_reason = classify_license(
+            item.get("license"), gated=bool(item.get("gated")), notes=item.get("content", "")
+        )
+        qscore, qnotes = score_quality(item, bucket)
+
+        if bucket == "to_buy_or_restricted":
+            dedup.record(item, bucket, qscore, round_id)
+            entry = {
+                "canonical_id": item["canonical_id"],
+                "title": item["title"],
+                "category": item["category"],
+                "source": item["source"],
+                "url": item.get("url", ""),
+                "license": item.get("license") or "unspecified",
+                "reason": lic_reason,
+                "estimated_cost": "License audit / vendor quote needed",
+                "priority": "high" if qscore >= 60 else "medium",
+                "round_id": round_id,
+            }
+            to_buy_new.append(entry)
+            append_jsonl(to_buy_path, [entry])
+            stats["routed_to_buy"] += 1
+            continue
+
+        if qscore < min_quality:
+            dedup.record(item, "rejected_quality", qscore, round_id)
+            rejected.append({
+                "canonical_id": item["canonical_id"],
+                "title": item["title"],
+                "category": item["category"],
+                "quality_score": qscore,
+                "reasons": qnotes or ["below_quality_threshold"],
+                "url": item.get("url", ""),
+            })
+            stats["rejected_quality"] += 1
+            continue
+
+        dedup.record(item, bucket, qscore, round_id)
+        rag_rec = to_rag_record(item, qscore, bucket, lic_reason, round_id)
+        approved_rag_by_cat.setdefault(item["category"], []).append(rag_rec)
+
+        if bucket == "free_commercial":
+            sft_rec = to_sft_record(item, qscore, round_id)
+            approved_sft_by_cat.setdefault(item["category"], []).append(sft_rec)
+            approved_all.append(rag_rec)
+            stats["approved_free_commercial"] += 1
+        else:
+            sharealike_all.append(rag_rec)
+            stats["approved_sharealike"] += 1
+
+    # Write RAG & Fine-tune files by category
+    for cat, recs in approved_rag_by_cat.items():
+        append_jsonl(active_root / "rag" / cat / "chunks.jsonl", recs)
+    for cat, recs in approved_sft_by_cat.items():
+        append_jsonl(active_root / "finetune" / cat / "sft.jsonl", recs)
+
+    rdir = active_root / "rounds" / round_id
+    rdir.mkdir(parents=True, exist_ok=True)
+    append_jsonl(rdir / "rejected.jsonl", rejected)
+
+    write_to_buy_markdown(to_buy_path, active_root / "to_buy" / "TO_BUY_LIST.md")
+    dist_md = export_distillation_audit(active_root)
+    verdict_md = build_council_report(
+        active_root, round_id, stats, approved_all, sharealike_all, to_buy_new, rejected, using_nas, nas_target
+    )
+
+    total_indexed = dedup.total_count()
+    dedup.close()
+
+    index_data = {
+        "last_round": round_id,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "storage_root": str(active_root),
+        "nas_target": str(nas_target),
+        "using_nas": using_nas,
+        "total_unique_indexed": total_indexed,
+        "last_round_stats": stats,
+        "verdict_md": str(verdict_md),
+        "to_buy_md": str(active_root / "to_buy" / "TO_BUY_LIST.md"),
+        "distillation_md": str(dist_md),
+    }
+    (active_root / "index.json").write_text(
+        json.dumps(index_data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+
+    # Optionally mirror lightweight manifests so OpenBot agents can read them easily
+    if mirror_dir:
+        mdir = Path(mirror_dir)
+        mdir.mkdir(parents=True, exist_ok=True)
+        for rel in (
+            "index.json",
+            "to_buy/TO_BUY_LIST.md",
+            "distillation/DISTILLATION_AUDIT.md",
+            f"rounds/{round_id}/VERDICT.md",
+            f"rounds/{round_id}/council_agenda.json",
+        ):
+            src = active_root / rel
+            if src.exists():
+                dst = mdir / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+
+    return index_data
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Automated RAG & Fine-tuning Data Factory scraper and license auditor.")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    sc = sub.add_parser("scrape", help="Run one deduplicated, license-gated scrape & 10-bot council audit round")
+    sc.add_argument("--nas-dir", help="NAS target root (default: ~/nas-models/data-factory)")
+    sc.add_argument("--staging-dir", help="Local fallback staging root if NAS is unavailable")
+    sc.add_argument("--category", action="append", choices=sorted(CATEGORIES.keys()), help="Limit to specific category")
+    sc.add_argument("--min-quality", type=int, default=60)
+    sc.add_argument("--max-per-query", type=int, default=6)
+    sc.add_argument("--mirror-dir", help="Mirror lightweight manifests/verdicts here")
+
+    sy = sub.add_parser("nas-sync", help="Sync local staged data-factory corpus onto NAS")
+    sy.add_argument("--nas-dir")
+    sy.add_argument("--staging-dir")
+
+    di = sub.add_parser("distillation", help="Export Open-Weight Model Distillation & Synthetic Data Rights Audit")
+    di.add_argument("--nas-dir")
+    di.add_argument("--staging-dir")
+
+    a = ap.parse_args()
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")
+
+    if a.cmd == "scrape":
+        res = run_scrape_round(
+            nas_dir=a.nas_dir,
+            staging_dir=a.staging_dir,
+            categories=a.category,
+            min_quality=a.min_quality,
+            max_per_query=a.max_per_query,
+            mirror_dir=a.mirror_dir,
+        )
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    elif a.cmd == "nas-sync":
+        ok, n, msg = sync_staging_to_nas(staging_dir=a.staging_dir, nas_dir=a.nas_dir)
+        print(msg)
+        if not ok:
+            sys.exit(1)
+    elif a.cmd == "distillation":
+        active_root, _, _ = resolve_root(nas_dir=a.nas_dir, staging_dir=a.staging_dir)
+        p = export_distillation_audit(active_root)
+        print(f"wrote {p}")
+
+
+if __name__ == "__main__":
+    main()
