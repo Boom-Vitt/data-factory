@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261201-184504
+# 10-Bot Data Factory Council — round-20261201-190028
 
-- **Timestamp**: 2026-12-01T18:47:39.536992+00:00
+- **Timestamp**: 2026-12-01T19:04:40.002620+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 401 | **Duplicates Dropped**: 146
-- **Approved Free Commercial (RAG + Fine-tune)**: 70
-- **Approved ShareAlike (RAG only, flagged)**: 11
-- **Routed to To-Buy / License Wishlist**: 55
-- **Rejected (Low Quality)**: 119
+- **Candidates Scraped**: 979 | **Duplicates Dropped**: 486
+- **Approved Free Commercial (RAG + Fine-tune)**: 285
+- **Approved ShareAlike (RAG only, flagged)**: 14
+- **Routed to To-Buy / License Wishlist**: 58
+- **Rejected (Low Quality)**: 136
 
 ## 10-Bot Debate Summary
 
@@ -25,12 +25,12 @@
 
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
-| `rag_frontier` | 18 | 3 | pipeshub-ai/pipeshub-ai |
-| `cyber_blue` | 3 | 1 | Jordan123234/malware-families-catalog |
-| `cyber_red` | 15 | 2 | nettitude/PoshC2 |
-| `cyber_purple` | 8 | 3 | scythe-io/purple-team-exercise-framework |
-| `cyber_yellow` | 8 | 2 | awarexone/Agentic-Bug-Hunter |
-| `devsecops_coding` | 7 | 0 | openqodex/openqodex |
-| `thai_ocr` | 0 | 0 | — |
+| `rag_frontier` | 79 | 1 | ConardLi/garden-skills |
+| `cyber_blue` | 17 | 0 | charles2gan/GDA-android-reversing-Tool |
+| `cyber_red` | 42 | 3 | PentesterFlow/OffsecCyber |
+| `cyber_purple` | 16 | 0 | Machine Learning-Based Cyber Defense for Cloud Infrastructure: An Adaptive Deep Q-Network Architecture for Intelligent Intrusion Detection and Automated Threat Mitigation |
+| `cyber_yellow` | 34 | 6 | erev0s/VAmPI |
+| `devsecops_coding` | 52 | 1 | safedep/vet |
+| `thai_ocr` | 23 | 0 | getomni-ai/ocr-benchmark |
 | `thai_speech` | 0 | 0 | — |
-| `thai_nlp_code` | 11 | 0 | wasintoh/line-oa-mcp-ultimate |
+| `thai_nlp_code` | 22 | 3 | Following the Flow the Law Requires: Training Voice Agents to Transfer to Unseen Regulated Procedures in Debt Collection |
