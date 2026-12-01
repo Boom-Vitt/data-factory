@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261201-200901
+# 10-Bot Data Factory Council — round-20261201-201231
 
-- **Timestamp**: 2026-12-01T20:15:57.473348+00:00
+- **Timestamp**: 2026-12-01T20:16:23.905532+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 805 | **Duplicates Dropped**: 669
-- **Approved Free Commercial (RAG + Fine-tune)**: 38
-- **Approved ShareAlike (RAG only, flagged)**: 4
-- **Routed to To-Buy / License Wishlist**: 20
-- **Rejected (Low Quality)**: 74
+- **Candidates Scraped**: 278 | **Duplicates Dropped**: 210
+- **Approved Free Commercial (RAG + Fine-tune)**: 26
+- **Approved ShareAlike (RAG only, flagged)**: 1
+- **Routed to To-Buy / License Wishlist**: 12
+- **Rejected (Low Quality)**: 29
 
 ## 10-Bot Debate Summary
 
@@ -25,12 +25,12 @@
 
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
-| `rag_frontier` | 0 | 0 | — |
+| `rag_frontier` | 26 | 1 | modelscope/evalscope |
 | `cyber_blue` | 0 | 0 | — |
 | `cyber_red` | 0 | 0 | — |
 | `cyber_purple` | 0 | 0 | — |
 | `cyber_yellow` | 0 | 0 | — |
 | `devsecops_coding` | 0 | 0 | — |
-| `thai_ocr` | 14 | 1 | PaddlePaddle/PaddleOCR |
-| `thai_speech` | 3 | 1 | kadirnar/codecbench-multilingual-v1 |
-| `thai_nlp_code` | 21 | 2 | Porameht/synthetic_text_to_sql_th |
+| `thai_ocr` | 0 | 0 | — |
+| `thai_speech` | 0 | 0 | — |
+| `thai_nlp_code` | 0 | 0 | — |

@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-01 20:15 UTC | Total items: 1190
+Updated: 2026-12-01 20:16 UTC | Total items: 1202
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -1196,3 +1196,15 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | medium | `thai_nlp_code` | hynky/thai_exam_zip | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/hynky/thai_exam_zip |
 | high | `thai_nlp_code` | vistec-AI/nitibench | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/vistec-AI/nitibench |
 | high | `thai_nlp_code` | vistec-AI/Bilingual-Financial-NER-Model | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/vistec-AI/Bilingual-Financial-NER-Model |
+| medium | `rag_frontier` | MrPepperland/RAG_libros | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/MrPepperland/RAG_libros |
+| high | `rag_frontier` | wuchuanjie/GraphRAG-Bench | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/wuchuanjie/GraphRAG-Bench |
+| medium | `rag_frontier` | UlrickBL/REAL-MM-RAG_FinSlides_BEIR_reranker_adapted | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/UlrickBL/REAL-MM-RAG_FinSlides_BEIR_reranker_adapted |
+| medium | `rag_frontier` | Ahren09/REAL-MM-RAG_FinSlides | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Ahren09/REAL-MM-RAG_FinSlides |
+| medium | `rag_frontier` | Ahren09/REAL-MM-RAG_TechSlides | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Ahren09/REAL-MM-RAG_TechSlides |
+| medium | `rag_frontier` | Ahren09/REAL-MM-RAG_TechReport | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Ahren09/REAL-MM-RAG_TechReport |
+| medium | `rag_frontier` | Ahren09/REAL-MM-RAG_FinReport | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Ahren09/REAL-MM-RAG_FinReport |
+| high | `rag_frontier` | parasail-ai/frames-benchmark-wikipedia | `cc-by-sa-3.0,gfdl` | Unverified license (gfdl) — held out of free training pool | https://huggingface.co/datasets/parasail-ai/frames-benchmark-wikipedia |
+| high | `rag_frontier` | codedogQBY/ReadAny | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/codedogQBY/ReadAny |
+| high | `rag_frontier` | liyupi/yu-ai-agent | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/liyupi/yu-ai-agent |
+| high | `rag_frontier` | tomasonjo/kg-rag | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/tomasonjo/kg-rag |
+| high | `rag_frontier` | JayLZhou/GraphRAG | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/JayLZhou/GraphRAG |
