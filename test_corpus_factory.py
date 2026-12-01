@@ -109,11 +109,26 @@ candidates = [
         "url": "https://github.com/spam/empty",
         "published": "2020-01-01",
         "authors": ["spam"],
-        "tags": [],
+        "tags": ["devsecops"],
         "license": "mit",
         "gated": False,
         "signals": {"stars": 0, "recency": "2020-01-01"},
-        "content": "tiny stub",
+        "content": "tiny devsecops stub",
+    },
+    # Off-topic false positive (physics engine in cyber_purple) -> rejected
+    {
+        "canonical_id": "github:jrouwe/joltphysics",
+        "source": "github",
+        "category": "cyber_purple",
+        "title": "jrouwe/JoltPhysics",
+        "url": "https://github.com/jrouwe/JoltPhysics",
+        "published": "2026-11-20",
+        "authors": ["jrouwe"],
+        "tags": ["physics", "simulation"],
+        "license": "mit",
+        "gated": False,
+        "signals": {"stars": 9000, "recency": "2026-11-20"},
+        "content": "A multi core friendly rigid body physics and collision detection library for games and VR simulations." * 4,
     },
 ]
 
@@ -122,7 +137,7 @@ st1 = res1["last_round_stats"]
 assert st1["approved_free_commercial"] == 1, st1
 assert st1["approved_sharealike"] == 1, st1
 assert st1["duplicates"] == 2, st1
-assert st1["rejected_quality"] == 1, st1
+assert st1["rejected_quality"] == 2, st1
 assert st1["routed_to_buy"] == len(cf.BASELINE_TO_BUY) + 1, st1
 
 # Verify RAG vs SFT separation and secret redaction
