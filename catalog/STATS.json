@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-01T20:31:58.741918+00:00",
+  "updated_at": "2026-12-01T20:34:14.368800+00:00",
   "last_round": "round-20261201-202521",
   "total_unique_indexed": 6748,
   "using_nas": false,
@@ -45,7 +45,7 @@
       "to_buy_or_restricted": 164
     },
     "devsecops_coding": {
-      "free_commercial": 258,
+      "free_commercial": 259,
       "free_sharealike": 93,
       "pruned_post_review": 22,
       "rejected_off_topic": 442,
@@ -53,9 +53,9 @@
       "to_buy_or_restricted": 167
     },
     "rag_frontier": {
-      "free_commercial": 449,
+      "free_commercial": 446,
       "free_sharealike": 185,
-      "pruned_post_review": 28,
+      "pruned_post_review": 30,
       "rejected_off_topic": 456,
       "rejected_quality": 7,
       "to_buy_or_restricted": 277
