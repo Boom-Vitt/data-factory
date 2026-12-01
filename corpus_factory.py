@@ -394,6 +394,10 @@ DISTILLATION_AUDIT = [
     {"model": "aisingapore/Qwen-SEA-LION-OCR-4B", "category": "Thai OCR", "license": "Research-Use RAIL-M", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Strictly non-commercial research only; forbids production use of model, derivatives, or outputs."},
     {"model": "k2-fsa/OmniVoice", "category": "TTS / Voice Clone", "license": "CC-BY-NC + Higgs Audio 2", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Weights are Non-Commercial (CC-BY-NC); do NOT use for commercial distillation."},
     {"model": "fishaudio/drama-3", "category": "TTS / Voice Clone", "license": "Fish Audio Research-NC", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Research & non-commercial use only."},
+    {"model": "datalab-to/marker (weights)", "category": "OCR / PDF Parsing", "license": "Modified AI Pubs OpenRAIL-M", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Repo code is Apache-2.0, but model weights cap commercial revenue (<$5M) & forbid competing models."},
+    {"model": "datalab-to/indra-ocr", "category": "OCR", "license": "Modified AI Pubs OpenRAIL-M", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Weights use Modified OpenRAIL-M; do NOT use as commercial OCR distillation teacher."},
+    {"model": "JTS-AI/JaiTTS-F5TTS", "category": "Thai TTS", "license": "CC-BY-NC-4.0", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Wrapper repos are Apache-2.0, but underlying JaiTTS weights are strictly Non-Commercial."},
+    {"model": "scb10x/llama3.1-typhoon2-audio-8b-instruct", "category": "Thai Audio / Speech LLM", "license": "Llama 3.1 Community License", "distillation": "FORBIDDEN_OTHER_MODELS", "synthetic_data_commercial": False, "notes": "Repo code is Apache-2.0, but weights inherit Llama 3.1 restriction against training non-Llama models."},
 ]
 
 # --- 10-Bot Council Roles -----------------------------------------------------
