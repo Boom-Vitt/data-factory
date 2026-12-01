@@ -324,4 +324,89 @@ assert cf.is_relevant({
     "content": "Dataset: vidore/infovqa_test_subsampled\nDescription: Visual document retrieval benchmark slice.",
 })
 
+# 8. Hourly license-gate audit regressions (frontier-model research-only contradictions, ShareAlike override, distillation URLs)
+assert cf.classify_license(
+    "apache-2.0",
+    notes="Hosted frontier-model outputs are research-only inputs under project policy: intended_use: research_only, project_training_policy: blocked. Not training data for any model-weight update.",
+)[0] == "to_buy_or_restricted"
+assert cf.classify_license("cc-by-4.0", canonical_id="github:pythainlp/pythainlp-corpus")[0] == "free_sharealike"
+assert cf.classify_license(
+    "mit",
+    notes="A collection of jailbreak prompts for red-teaming Qwen3.5, GPT-5.x, and Grok 4.x.",
+)[0] == "free_commercial"
+dist_md = (root / "distillation/DISTILLATION_AUDIT.md").read_text(encoding="utf-8")
+assert "datalab-to/surya (weights)" in dist_md
+assert "](https://huggingface.co/datalab-to/marker (weights))" not in dist_md
+
+# 9. Round-190627 council verdict regressions: slug/version dedup, awesome-* RAG block, weight-trap SFT guard, genomics OCR
+dedup3 = cf.DedupStore(tmp / "slug_dedup.sqlite")
+dedup3.record({
+    "canonical_id": "hf-dataset:kuladeepmantri/4-Security-Tools-Pentesting",
+    "category": "cyber_red",
+    "title": "kuladeepmantri/4-Security-Tools-Pentesting",
+    "content": "Dataset: kuladeepmantri/4-Security-Tools-Pentesting\nDescription: Short card A.",
+}, "free_commercial", 80, "r1")
+assert dedup3.check_duplicate({
+    "canonical_id": "hf-dataset:Whoisjutanlee/4-Security-Tools-Pentesting",
+    "category": "cyber_red",
+    "title": "Whoisjutanlee/4-Security-Tools-Pentesting",
+    "content": "Dataset: Whoisjutanlee/4-Security-Tools-Pentesting\nDescription: Short card B.",
+}) == "cross_owner_slug_mirror"
+dedup3.record({
+    "canonical_id": "hf-dataset:pythainlp/thailaw-v1.0",
+    "category": "thai_nlp_code",
+    "title": "pythainlp/thailaw-v1.0",
+    "content": "Dataset: pythainlp/thailaw-v1.0\nDescription: Thai law corpus v1.0.",
+}, "free_commercial", 85, "r1")
+assert dedup3.check_duplicate({
+    "canonical_id": "hf-dataset:pythainlp/thailaw",
+    "category": "thai_nlp_code",
+    "title": "pythainlp/thailaw",
+    "content": "Dataset: pythainlp/thailaw\nDescription: Unversioned Thai law corpus.",
+}) == "same_owner_version_duplicate"
+dedup3.close()
+
+assert not cf.is_relevant({
+    "source": "github",
+    "category": "cyber_yellow",
+    "title": "taleliyahu/awesome-security-newsletters",
+    "tags": ["appsec"],
+    "content": "Curated list of security newsletters and AppSec resources.",
+})
+assert not cf.is_relevant({
+    "source": "arxiv",
+    "category": "thai_ocr",
+    "title": "Single-Cell Open Chromatin Regions via OCR-Net",
+    "tags": ["q-bio.GN"],
+    "content": "Abstract:\nPredicting open chromatin regions from ATAC-seq profiles.",
+})
+assert not cf.is_relevant({
+    "source": "arxiv",
+    "category": "thai_nlp_code",
+    "title": "Compiler Register Allocation Revisited",
+    "tags": ["cs.PL"],
+    "content": "Abstract:\nFollowing Thai et al. (2025), we optimize register spilling.",
+})
+assert cf.classify_license("mit", canonical_id="github:aiunlocked1412/unlock-tts-easy")[0] == "to_buy_or_restricted"
+assert cf.classify_license("noassertion", canonical_id="github:CervantesSec/cervantes")[0] == "free_sharealike"
+assert cf.classify_license("noassertion", canonical_id="github:ninetea1688/openthaiocr-text-api-app")[0] == "free_commercial"
+
+wt_root = tmp / "weight-trap-test"
+cf.run_scrape_round(root=wt_root, offline_candidates=[{
+    "canonical_id": "github:datalab-to/marker",
+    "source": "github",
+    "category": "thai_ocr",
+    "title": "datalab-to/marker",
+    "url": "https://github.com/datalab-to/marker",
+    "published": "2026-10-01",
+    "authors": ["datalab-to"],
+    "tags": ["ocr"],
+    "license": "apache-2.0",
+    "gated": False,
+    "signals": {"stars": 20000, "recency": "2026-10-01"},
+    "content": "Repository: datalab-to/marker\nDescription: Fast PDF to markdown document parsing and OCR layout analysis pipeline." * 3,
+}])
+assert (wt_root / "rag/thai_ocr/chunks.jsonl").exists()
+assert not (wt_root / "finetune/thai_ocr/sft.jsonl").exists(), "Weight-trap repo must stay RAG-only"
+
 print("corpus_factory ok")

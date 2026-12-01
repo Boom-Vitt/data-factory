@@ -844,7 +844,12 @@
       "all:(\"SLSA\" OR \"Sigstore\" OR \"SBOM\" OR \"software supply chain\") AND (cat:cs.CR OR cat:cs.SE)",
       "all:(\"SWE-bench\" OR \"coding agent\" OR \"automated code review\") AND (cat:cs.SE OR cat:cs.CL)",
       "all:((\"container security\" OR \"Kubernetes security\" OR \"IaC\" OR \"infrastructure as code\" OR \"secret scanning\") AND (\"vulnerability\" OR \"misconfiguration\" OR \"security\")) AND (cat:cs.CR OR cat:cs.SE)",
-      "all:((\"GitHub Actions\" OR \"CI/CD pipeline\" OR \"Terraform\" OR \"Open Policy Agent\" OR \"Kubernetes admission\") AND (\"security\" OR \"misconfiguration\" OR \"supply chain\")) AND (cat:cs.CR OR cat:cs.SE)"
+      "all:((\"GitHub Actions\" OR \"CI/CD pipeline\" OR \"Terraform\" OR \"Open Policy Agent\" OR \"Kubernetes admission\") AND (\"security\" OR \"misconfiguration\" OR \"supply chain\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"SLSA\" OR \"Sigstore\" OR \"in-toto\" OR \"OpenSSF\" OR \"provenance attestation\") AND (\"supply chain\" OR \"build\" OR \"artifact\" OR \"CI/CD\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"Dockerfile\" OR \"Helm\" OR \"Kubernetes RBAC\" OR \"Kyverno\" OR \"eBPF\") AND (\"security\" OR \"misconfiguration\" OR \"policy\" OR \"vulnerability\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"Model Context Protocol\" OR \"MCP server\" OR \"coding agent\") AND (\"security\" OR \"tool poisoning\" OR \"sandbox\" OR \"vulnerability\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"SWE-bench\" OR \"SWE-rebench\" OR \"Multi-SWE-bench\" OR \"Terminal-Bench\" OR \"R2E-Gym\") AND (\"agent\" OR \"repository\" OR \"benchmark\" OR \"trajectory\")) AND (cat:cs.SE OR cat:cs.CL)",
+      "all:((\"dependency confusion\" OR \"typosquatting\" OR \"malicious package\" OR \"npm\" OR \"PyPI\") AND (\"software supply chain\" OR \"detection\" OR \"SBOM\")) AND (cat:cs.CR OR cat:cs.SE)"
     ],
     "hf_datasets": [
       {
@@ -896,6 +901,91 @@
         "search": "terraform security",
         "sort": "downloads",
         "limit": 10
+      },
+      {
+        "search": "SWE-rebench",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "SWE-Gym",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "SWE-bench-Live",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "SWE-bench-Pro",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "Multi-SWE-bench",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "SWE-smith",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "SWE-agent",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "OpenHands",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "R2E-Gym",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "terminal-bench",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "commitpack",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "function calling",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "devops",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "supply chain security",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "infrastructure as code",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "github actions",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "kubernetes",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -908,7 +998,15 @@
       "\"opa\" OR \"conftest\" OR \"kyverno\" OR \"sigstore\" OR \"cosign\" OR \"in-toto\" stars:>200 pushed:>2025-06-01",
       "scancode-toolkit OR xeol OR agent-scan security stars:>100",
       "\"kyverno\" OR \"open-policy-agent\" OR \"conftest\" OR \"checkov\" OR \"cosign\" OR \"osv-scanner\" OR \"zizmor\" OR \"gitleaks\" OR \"trufflehog\" stars:>500",
-      "scancode-toolkit OR in-toto OR cilium OR calico kubernetes security stars:>500"
+      "scancode-toolkit OR in-toto OR cilium OR calico kubernetes security stars:>500",
+      "org:sigstore stars:>150",
+      "org:slsa-framework org:in-toto org:ossf stars:>150",
+      "org:open-policy-agent org:kyverno org:bridgecrewio stars:>500",
+      "org:anchore org:aquasecurity stars:>1500",
+      "org:SWE-bench org:SWE-agent org:OpenHands stars:>500",
+      "org:chainguard-dev org:guacsec org:chainloop-dev stars:>200",
+      "\"zizmor\" OR \"gitleaks\" OR \"osv-scanner\" OR \"kube-linter\" stars:>500",
+      "\"terminal-bench\" OR \"multi-swe-bench\" OR \"swe-rebench\" OR \"r2e-gym\" stars:>100"
     ]
   }
 }
