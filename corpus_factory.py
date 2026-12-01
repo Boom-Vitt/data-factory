@@ -1305,7 +1305,22 @@ def score_quality(item, license_bucket):
     return score, notes
 
 
+def _effective_license(item):
+    cid = str(item.get("canonical_id") or "").strip().lower()
+    for k, (ver_lic, _) in VERIFIED_ITEM_LICENSES.items():
+        if cid == k.lower():
+            return ver_lic
+    for k, (sa_lic, _) in VERIFIED_SHAREALIKE_ITEMS.items():
+        if cid == k.lower():
+            return sa_lic
+    raw = str(item.get("license") or "").strip()
+    if raw == "arxiv-cc-by-4.0":
+        return "cc-by-4.0"
+    return raw
+
+
 def to_rag_record(item, quality_score, license_bucket, license_reason, round_id):
+    eff_lic = _effective_license(item) or "unspecified"
     return {
         "id": item["canonical_id"],
         "category": item["category"],
@@ -1315,7 +1330,7 @@ def to_rag_record(item, quality_score, license_bucket, license_reason, round_id)
         "published": item.get("published", ""),
         "authors": item.get("authors") or [],
         "tags": item.get("tags") or [],
-        "license": item.get("license") or "unspecified",
+        "license": eff_lic,
         "license_bucket": license_bucket,
         "license_reason": license_reason,
         "quality_score": quality_score,
@@ -1326,6 +1341,7 @@ def to_rag_record(item, quality_score, license_bucket, license_reason, round_id)
 
 def to_sft_record(item, quality_score, round_id):
     cat_label = CATEGORIES.get(item["category"], {}).get("label", item["category"])
+    eff_lic = _effective_license(item) or "permissive"
     prompt = (
         f"Summarize the key techniques, architecture, licensing, and practical engineering takeaways "
         f"for {cat_label} from this verified source: {item['title']}."
@@ -1333,14 +1349,14 @@ def to_sft_record(item, quality_score, round_id):
     answer = (
         f"{redact(item['content'])}\n\n"
         f"Category: {cat_label}\n"
-        f"License: {item.get('license') or 'permissive'} (commercial-free verified)\n"
+        f"License: {eff_lic} (commercial-free verified)\n"
         f"Reference: {item.get('url', '')}"
     )
     return {
         "id": item["canonical_id"],
         "category": item["category"],
         "source": item["source"],
-        "license": item.get("license") or "permissive",
+        "license": eff_lic,
         "quality_score": quality_score,
         "round_id": round_id,
         "messages": [
