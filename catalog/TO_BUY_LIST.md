@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-01 20:18 UTC | Total items: 1290
+Updated: 2026-12-01 20:25 UTC | Total items: 1355
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -1296,3 +1296,68 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | medium | `thai_speech` | ThinkingMachinesDataScience/Ratchada-STT | `mit` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/ThinkingMachinesDataScience/Ratchada-STT |
 | high | `thai_nlp_code` | typhoon-ai/typhoon-r1-sft-data | `unspecified` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/typhoon-ai/typhoon-r1-sft-data |
 | medium | `thai_nlp_code` | PyThaiNLP/image | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/PyThaiNLP/image |
+| high | `cyber_blue` | tuandunghcmut/cti_bench_mcq | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/tuandunghcmut/cti_bench_mcq |
+| high | `cyber_blue` | tuandunghcmut/cti_bench_ate | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/tuandunghcmut/cti_bench_ate |
+| high | `cyber_blue` | trendmicro-ailab/Primus-Seed | `odc-by` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/trendmicro-ailab/Primus-Seed |
+| high | `cyber_blue` | trendmicro-ailab/Primus-FineWeb | `odc-by` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/trendmicro-ailab/Primus-FineWeb |
+| high | `cyber_blue` | trendmicro-ailab/Primus-Instruct | `odc-by` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/trendmicro-ailab/Primus-Instruct |
+| high | `cyber_blue` | trendmicro-ailab/Primus-Reasoning | `odc-by` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/trendmicro-ailab/Primus-Reasoning |
+| high | `cyber_blue` | shaswatamitra/falcon-yara-cti-rule | `cc-by-nc-nd-4.0` | Card text contains private/non-commercial/unasserted license contradiction | https://huggingface.co/datasets/shaswatamitra/falcon-yara-cti-rule |
+| high | `cyber_blue` | OpenSportsLab/KQL | `gpl-3.0` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/OpenSportsLab/KQL |
+| medium | `cyber_blue` | kubra-a/cybersec-siem-splunk | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/kubra-a/cybersec-siem-splunk |
+| high | `cyber_blue` | fliarbi/ransomware-news-2019-2026 | `cc-by-nc-4.0` | Card text contains private/non-commercial/unasserted license contradiction | https://huggingface.co/datasets/fliarbi/ransomware-news-2019-2026 |
+| high | `cyber_blue` | LANA-CyberSecurity/ransomware-news | `other` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/LANA-CyberSecurity/ransomware-news |
+| high | `cyber_blue` | electricsheepafrica/africa-ransomware-dataset | `other` | Missing or custom/unclear license (other) — audit or purchase rights before training | https://huggingface.co/datasets/electricsheepafrica/africa-ransomware-dataset |
+| high | `cyber_blue` | electricsheepafrica/africa-ransomware-as-a-service | `other` | Missing or custom/unclear license (other) — audit or purchase rights before training | https://huggingface.co/datasets/electricsheepafrica/africa-ransomware-as-a-service |
+| medium | `cyber_blue` | llmfoundationvcs/digital-forensics-cpt-corpus | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/llmfoundationvcs/digital-forensics-cpt-corpus |
+| high | `cyber_blue` | LANA-CyberSecurity/digital-forensics-cpt | `other` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/LANA-CyberSecurity/digital-forensics-cpt |
+| high | `cyber_blue` | r3nzsec/irflow-timeline | `apache-2.0` | Contains restricted/proprietary teacher model outputs (GPT/Grok/Llama/Claude distillation risk) | https://github.com/r3nzsec/irflow-timeline |
+| medium | `cyber_blue` | Security-Onion-Solutions/security-onion | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/Security-Onion-Solutions/security-onion |
+| high | `cyber_blue` | SigmaHQ/sigma | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/SigmaHQ/sigma |
+| high | `cyber_blue` | SigmaHQ/sigma-specification | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/SigmaHQ/sigma-specification |
+| high | `cyber_blue` | SigmaHQ/sigmahq.github.io | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/SigmaHQ/sigmahq.github.io |
+| high | `cyber_blue` | elastic/detection-rules | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/elastic/detection-rules |
+| high | `cyber_blue` | elastic/cortado | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/elastic/cortado |
+| medium | `cyber_blue` | Yara-Rules/blog | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/Yara-Rules/blog |
+| high | `cyber_blue` | Velocidex/velociraptor | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/Velocidex/velociraptor |
+| high | `cyber_blue` | Velocidex/velociraptor-docs | `noassertion` | Card text contains private/non-commercial/unasserted license contradiction | https://github.com/Velocidex/velociraptor-docs |
+| high | `cyber_blue` | Velocidex/cloudvelo | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/Velocidex/cloudvelo |
+| high | `cyber_blue` | Velocidex/velociraptor-sigma-rules | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/Velocidex/velociraptor-sigma-rules |
+| medium | `cyber_blue` | Velocidex/Tools | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/Velocidex/Tools |
+| medium | `cyber_blue` | Velocidex/velociraptor-web | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/Velocidex/velociraptor-web |
+| high | `cyber_blue` | wazuh/wazuh-docker | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/wazuh/wazuh-docker |
+| high | `cyber_blue` | wazuh/wazuh-ruleset | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/wazuh/wazuh-ruleset |
+| high | `cyber_blue` | wazuh/wazuh-ansible | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/wazuh/wazuh-ansible |
+| medium | `cyber_blue` | VirusTotal/vt-public-crowdsourced-yara | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/VirusTotal/vt-public-crowdsourced-yara |
+| medium | `cyber_blue` | VirusTotal/yara-ci-issues | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/VirusTotal/yara-ci-issues |
+| high | `cyber_blue` | ocsf/examples | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/ocsf/examples |
+| high | `cyber_blue` | zeek/spicy | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/zeek/spicy |
+| high | `cyber_blue` | zeek/packages | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/zeek/packages |
+| medium | `cyber_blue` | zeek/zeek-agent | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/zeek/zeek-agent |
+| medium | `cyber_blue` | zeek/zeek-osquery | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/zeek/zeek-osquery |
+| medium | `cyber_blue` | zeek/zeek-docker | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/zeek/zeek-docker |
+| medium | `cyber_blue` | zeek/broker | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/zeek/broker |
+| medium | `cyber_blue` | zeek/zeekctl | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/zeek/zeekctl |
+| medium | `cyber_blue` | zeek/cheat-sheet | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/zeek/cheat-sheet |
+| high | `cyber_blue` | osquery/osquery-python | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/osquery/osquery-python |
+| high | `cyber_blue` | osquery/osquery-toolchain | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/osquery/osquery-toolchain |
+| medium | `cyber_blue` | osquery/foundation | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/osquery/foundation |
+| medium | `cyber_blue` | osquery/third-party | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/osquery/third-party |
+| high | `cyber_blue` | osquery/osquery-packaging | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/osquery/osquery-packaging |
+| medium | `cyber_blue` | osquery/tools | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/osquery/tools |
+| medium | `cyber_blue` | osquery/infrastructure | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/osquery/infrastructure |
+| high | `cyber_blue` | volatilityfoundation/volatility3 | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/volatilityfoundation/volatility3 |
+| medium | `cyber_blue` | volatilityfoundation/community3 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/volatilityfoundation/community3 |
+| high | `cyber_blue` | volatilityfoundation/volatility3-test-data | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/volatilityfoundation/volatility3-test-data |
+| high | `cyber_purple` | Labeling NIDS Rules with MITRE ATT&CK Techniques: Machine Learning vs. Large Language Models | `cc-by-nc-4.0` | Restricted / Non-Commercial / Custom license (cc-by-nc-4.0) — separate commercial license required | http://arxiv.org/abs/2412.10978v1 |
+| medium | `cyber_purple` | Learning the Associations of MITRE ATT&CK Adversarial Techniques | `cc-by-nc-4.0` | Restricted / Non-Commercial / Custom license (cc-by-nc-4.0) — separate commercial license required | http://arxiv.org/abs/2005.01654v2 |
+| high | `cyber_purple` | From Security Events to Conflict States: A Three-layer Cyber Defense Scenario Model for Enhanced Cyber Situational Awareness | `cc-by-nc-4.0` | Restricted / Non-Commercial / Custom license (cc-by-nc-4.0) — separate commercial license required | http://arxiv.org/abs/2608.27215v1 |
+| high | `cyber_purple` | Graph-Based Structural Evaluation of LLM-Translated Adversary Emulation Procedures | `cc-by-nc-4.0` | Restricted / Non-Commercial / Custom license (cc-by-nc-4.0) — separate commercial license required | http://arxiv.org/abs/2607.11517v1 |
+| high | `cyber_purple` | Red Team Redemption: A Structured Comparison of Open-Source Tools for Adversary Emulation | `cc-by-nc-4.0` | Restricted / Non-Commercial / Custom license (cc-by-nc-4.0) — separate commercial license required | http://arxiv.org/abs/2408.15645v1 |
+| high | `cyber_purple` | LANA-CyberSecurity/mitre-capec | `other` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/LANA-CyberSecurity/mitre-capec |
+| high | `cyber_purple` | rabbitstack/fibratus | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/rabbitstack/fibratus |
+| high | `cyber_purple` | OpenAEV-Platform/openaev | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/OpenAEV-Platform/openaev |
+| medium | `cyber_purple` | mitre/caret | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/mitre/caret |
+| high | `cyber_purple` | mitre/human | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/mitre/human |
+| high | `cyber_purple` | mitre/training | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/mitre/training |
+| medium | `cyber_purple` | mitre/access | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/mitre/access |

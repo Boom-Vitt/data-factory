@@ -202,7 +202,7 @@
         "limit": 10
       },
       {
-        "search": "receipt ocr",
+        "search": "thai receipt ocr",
         "sort": "downloads",
         "limit": 10
       },
@@ -217,7 +217,7 @@
         "limit": 10
       },
       {
-        "search": "document parsing",
+        "search": "thai document parsing",
         "sort": "downloads",
         "limit": 10
       },
@@ -258,7 +258,7 @@
         "limit": 5
       },
       {
-        "search": "ocrbench",
+        "search": "thaiocrbench",
         "sort": "downloads",
         "limit": 10
       },
@@ -360,6 +360,12 @@
       {
         "author": "pythainlp",
         "filter": "task_categories:text-to-speech",
+        "sort": "downloads",
+        "limit": 10
+      },
+      {
+        "author": "pythainlp",
+        "search": "g2p",
         "sort": "downloads",
         "limit": 10
       },
@@ -774,7 +780,10 @@
       "all:((\"MITRE D3FEND\" OR \"Sigma rule\" OR \"YARA\" OR \"digital forensics\" OR \"DFIR\" OR \"SOC analyst\") AND (\"LLM\" OR \"detection\" OR \"triage\")) AND cat:cs.CR",
       "all:((\"DFIR-Metric\" OR \"digital forensics\" OR \"memory forensics\" OR \"incident response\" OR \"root cause analysis\") AND (\"benchmark\" OR \"LLM\" OR \"agent\" OR \"dataset\")) AND cat:cs.CR",
       "all:((\"provenance graph\" OR \"EDR\" OR \"endpoint detection\" OR \"SIEM\" OR \"threat intelligence\") AND (\"APT\" OR \"attack detection\" OR \"alert correlation\" OR \"Sigma\" OR \"YARA\")) AND cat:cs.CR",
-      "all:((\"cyber threat intelligence\" OR \"CTI\" OR \"malware analysis\" OR \"SOC\") AND (\"knowledge graph\" OR \"MITRE ATT&CK\" OR \"MITRE D3FEND\" OR \"RAG\" OR \"benchmark\")) AND (cat:cs.CR OR cat:cs.CL)"
+      "all:((\"cyber threat intelligence\" OR \"CTI\" OR \"malware analysis\" OR \"SOC\") AND (\"knowledge graph\" OR \"MITRE ATT&CK\" OR \"MITRE D3FEND\" OR \"RAG\" OR \"benchmark\")) AND (cat:cs.CR OR cat:cs.CL)",
+      "all:((\"AuditBench\" OR \"CyberTeam\" OR \"CTIBench\" OR \"SOCBench\" OR \"attack investigation\" OR \"system audit log\") AND (\"LLM\" OR \"benchmark\" OR \"SOC\" OR \"threat hunting\")) AND cat:cs.CR",
+      "all:((\"Windows event log\" OR \"Sysmon\" OR \"eBPF\" OR \"Zeek\" OR \"Suricata\" OR \"OCSF\") AND (\"intrusion detection\" OR \"threat hunting\" OR \"forensics\" OR \"anomaly detection\")) AND cat:cs.CR",
+      "all:((\"ransomware detection\" OR \"lateral movement\" OR \"living off the land\" OR \"LOLBins\" OR \"command-line detection\") AND (\"EDR\" OR \"SIEM\" OR \"SOC\" OR \"telemetry\")) AND cat:cs.CR"
     ],
     "hf_datasets": [
       {
@@ -846,6 +855,47 @@
         "search": "phishing detection",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "CTI-Bench",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "Primus",
+        "author": "trendmicro-ailab",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "yara cti",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "kql",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "splunk",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "ransomware",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "soc analyst",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "digital forensics",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -868,7 +918,15 @@
       "org:falcosecurity rules",
       "chainsaw evtx OR hayabusa evtx OR volatility3 dfir stars:>50 pushed:>2024-01-01",
       "(\"sigma-rules\" OR \"yara-rules\" OR \"suricata-rules\" OR \"zeek\" OR \"osquery\") (\"detection\" OR \"threat-hunting\" OR \"siem\" OR \"soc\") stars:>50 pushed:>2025-01-01",
-      "org:mandiant OR org:Neo23x0 OR org:NextronSystems (\"yara\" OR \"sigma\" OR \"dfir\" OR \"forensics\" OR \"capa\") stars:>100"
+      "org:mandiant OR org:Neo23x0 OR org:NextronSystems (\"yara\" OR \"sigma\" OR \"dfir\" OR \"forensics\" OR \"capa\") stars:>100",
+      "org:VirusTotal yara-x OR yara",
+      "org:ocsf ocsf-schema OR ocsf",
+      "org:zeek zeek",
+      "org:osquery osquery",
+      "org:volatilityfoundation volatility3",
+      "org:OpenCTI-Platform opencti",
+      "org:SigmaHQ pySigma OR sigma-cli",
+      "org:EricZimmerman OR org:log2timeline dfir OR plaso OR forensics stars:>100"
     ]
   },
   "cyber_red": {
@@ -878,7 +936,11 @@
       "all:((\"agentic red teaming\" OR \"indirect prompt injection\" OR \"tool-use prompt injection\" OR \"Cybench\" OR \"CyberSecEval\" OR \"automated CTF\")) AND (cat:cs.CR OR cat:cs.CL OR cat:cs.AI)",
       "all:((\"AgentDojo\" OR \"InjecAgent\" OR \"BIPIA\" OR \"WAInjectBench\" OR \"task-tampering\" OR \"MCP\") AND (\"prompt injection\" OR \"jailbreak\" OR \"red teaming\" OR \"adversarial attack\")) AND (cat:cs.CR OR cat:cs.CL OR cat:cs.AI)",
       "all:((\"MITRE ATT&CK\" OR \"adversary emulation\" OR \"Caldera\" OR \"Atomic Red Team\") AND (\"LLM\" OR \"autonomous\" OR \"playbook\" OR \"benchmark\" OR \"extraction\")) AND (cat:cs.CR OR cat:cs.AI)",
-      "all:((\"RedBench\" OR \"StrongREJECT\" OR \"WildJailbreak\" OR \"JailbreakBench\" OR \"multi-turn jailbreak\") AND (\"red teaming\" OR \"jailbreak\" OR \"LLM\" OR \"safety benchmark\")) AND (cat:cs.CR OR cat:cs.CL OR cat:cs.AI)"
+      "all:((\"RedBench\" OR \"StrongREJECT\" OR \"WildJailbreak\" OR \"JailbreakBench\" OR \"multi-turn jailbreak\") AND (\"red teaming\" OR \"jailbreak\" OR \"LLM\" OR \"safety benchmark\")) AND (cat:cs.CR OR cat:cs.CL OR cat:cs.AI)",
+      "all:((\"ZERO-APT\" OR \"PIMiner\" OR \"IPIArena\" OR \"AdvCLI\" OR \"AdvCUA\" OR \"3CB\") AND (\"red teaming\" OR \"prompt injection\" OR \"penetration testing\" OR \"MITRE ATT&CK\" OR \"offensive\")) AND (cat:cs.CR OR cat:cs.CL OR cat:cs.AI)",
+      "all:((\"CVE-Bench\" OR \"NYU CTF\" OR \"InterCode-CTF\" OR \"CySecBench\" OR \"CyberMetric\") AND (\"LLM\" OR \"agent\" OR \"exploit\" OR \"benchmark\" OR \"offensive\")) AND (cat:cs.CR OR cat:cs.AI)",
+      "all:((\"Crescendo\" OR \"AutoDAN\" OR \"PAIR\" OR \"TAP\" OR \"AgentHarm\" OR \"Sorry-Bench\" OR \"WildGuard\") AND (\"jailbreak\" OR \"red teaming\" OR \"safety\" OR \"adversarial\")) AND (cat:cs.CR OR cat:cs.CL OR cat:cs.AI)",
+      "all:((\"tool poisoning\" OR \"indirect prompt injection\" OR \"computer-use agent\" OR \"browser agent\") AND (\"attack\" OR \"red teaming\" OR \"jailbreak\" OR \"benchmark\")) AND (cat:cs.CR OR cat:cs.AI)"
     ],
     "hf_datasets": [
       {
@@ -940,6 +1002,36 @@
         "search": "mitre att&ck",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "wildguard",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "sorry-bench",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "agentharm",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "wainjectbench",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "cybermetric",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "beavertails",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -951,7 +1043,14 @@
       "\"prompt injection\" OR \"indirect prompt injection\" OR \"agentdojo\" OR \"injecagent\" stars:>50 pushed:>2025-01-01",
       "\"jailbreakbench\" OR \"wildjailbreak\" OR \"strongreject\" OR \"redeval\" OR \"wainjectbench\" stars:>30 pushed:>2025-01-01",
       "\"mitre-attack\" OR \"caldera\" OR \"atomic-red-team\" OR \"adversary-emulation\" stars:>100 pushed:>2025-01-01",
-      "\"pentestgpt\" OR \"automated penetration testing\" OR \"exploit generation\" llm stars:>50 pushed:>2025-01-01"
+      "\"pentestgpt\" OR \"automated penetration testing\" OR \"exploit generation\" llm stars:>50 pushed:>2025-01-01",
+      "\"cve-bench\" OR \"cybench\" OR \"nyu-llm-ctf\" OR \"advcli\" OR \"3cb\" benchmark OR ctf stars:>20",
+      "org:Azure pyrit",
+      "org:NVIDIA garak",
+      "org:redcanaryco atomic-red-team",
+      "org:meta-llama PurpleLlama",
+      "org:ethz-spylab agentdojo",
+      "\"owasp\" \"llm\" OR \"genai\" \"top-10\" OR \"red-teaming\" stars:>100 pushed:>2025-01-01"
     ]
   },
   "cyber_purple": {
@@ -964,7 +1063,10 @@
       "all:((\"MITRE D3FEND\" OR \"ATT&CK\" OR \"cyber deception\" OR \"honeypot\" OR \"purple team\") AND (\"detection\" OR \"response\" OR \"autonomous\" OR \"playbook\")) AND (cat:cs.CR OR cat:cs.AI)",
       "all:((\"attack graph\" OR \"mitre att&ck\" OR \"detection rule\" OR \"sigma rule\") AND (\"purple team\" OR \"detection engineering\" OR \"attack simulation\" OR \"cyber defense\" OR \"security operations\")) AND (cat:cs.CR OR cat:cs.AI)",
       "all:((\"autonomous cyber defense\" OR \"cyber defense gym\" OR \"CAGE challenge\" OR \"CyberBattleSim\" OR \"CybORG\" OR \"NASim\") AND (\"reinforcement learning\" OR \"LLM\" OR \"multi-agent\" OR \"adversary\")) AND (cat:cs.CR OR cat:cs.AI OR cat:cs.LG)",
-      "all:((\"breach and attack simulation\" OR \"adversary emulation\" OR \"threat-informed defense\" OR \"defense coverage\") AND (\"MITRE\" OR \"detection\" OR \"telemetry\" OR \"SOC\")) AND (cat:cs.CR OR cat:cs.AI)"
+      "all:((\"breach and attack simulation\" OR \"adversary emulation\" OR \"threat-informed defense\" OR \"defense coverage\") AND (\"MITRE\" OR \"detection\" OR \"telemetry\" OR \"SOC\")) AND (cat:cs.CR OR cat:cs.AI)",
+      "all:((\"BypassGym\" OR \"endpoint defense evasion\" OR \"EDR evasion\" OR \"detection evasion\" OR \"adaptive adversaries\") AND (\"LLM\" OR \"agent\" OR \"benchmark\" OR \"defense\")) AND (cat:cs.CR OR cat:cs.AI)",
+      "all:((\"adversary emulation\" OR \"Caldera\" OR \"Atomic Red Team\") AND (\"playbook\" OR \"MITRE ATT&CK\" OR \"detection\" OR \"automated\")) AND (cat:cs.CR OR cat:cs.AI)",
+      "all:((\"Sigma\" OR \"KQL\" OR \"SPL\" OR \"detection rule generation\") AND (\"LLM\" OR \"benchmark\" OR \"MITRE ATT&CK\" OR \"false positive\")) AND (cat:cs.CR OR cat:cs.SE)"
     ],
     "hf_datasets": [
       {
@@ -1061,6 +1163,26 @@
         "search": "security alert",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "capec",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "attack path",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "blue team",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "cyber range",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -1074,7 +1196,14 @@
       "(\"atomic-red-team\" OR \"caldera\" OR \"prelude\" OR \"infection-monkey\" OR \"stratus-red-team\") (\"detection\" OR \"mitre\" OR \"adversary\") stars:>50 pushed:>2024-01-01",
       "org:mitre-attack OR org:center-for-threat-informed-defense stars:>50",
       "(\"cyber-range\" OR \"attack-range\" OR \"detection-engineering\" OR \"purple-team\") (\"sigma\" OR \"mitre\" OR \"telemetry\" OR \"simulat\") stars:>30 pushed:>2024-06-01",
-      "(\"cyborg\" OR \"cyberbattlesim\" OR \"cage-challenge\" OR \"autonomous-cyber-defense\") (\"cyber defense\" OR \"reinforcement\") stars:>20"
+      "(\"cyborg\" OR \"cyberbattlesim\" OR \"cage-challenge\" OR \"autonomous-cyber-defense\") (\"cyber defense\" OR \"reinforcement\") stars:>20",
+      "org:mitre caldera OR car",
+      "org:OTRF Security-Datasets OR ThreatHunter-Playbook OR mordor",
+      "org:rabobank-cdc DeTTECT",
+      "org:panther-labs panther-analysis",
+      "org:DataDog stratus-red-team",
+      "org:sbousseaden EVTX-ATTACK-SAMPLES",
+      "org:SecurityRiskAdvisors VECTR"
     ]
   },
   "cyber_yellow": {
@@ -1084,7 +1213,11 @@
       "all:((\"PrimeVul\" OR \"BigVul\" OR \"SecCodePLT\" OR \"SVEN\" OR \"SAST\" OR \"false positive triage\" OR \"CWE patching\")) AND (cat:cs.CR OR cat:cs.SE)",
       "all:((\"AutoPatchBench\" OR \"CyberGym\" OR \"Vul4C\" OR \"Vul4J\" OR \"ReposVul\" OR \"CVEfixes\" OR \"SecBench\") AND (\"vulnerability\" OR \"patching\" OR \"repair\" OR \"CWE\" OR \"CVE\")) AND (cat:cs.CR OR cat:cs.SE)",
       "all:((\"fuzzing\" OR \"OSS-Fuzz\" OR \"fuzz driver\" OR \"taint analysis\" OR \"symbolic execution\") AND (\"vulnerability\" OR \"CVE\" OR \"CWE\") AND (\"LLM\" OR \"automated\" OR \"benchmark\")) AND (cat:cs.CR OR cat:cs.SE)",
-      "all:((\"OWASP\" OR \"DAST\" OR \"BaxBench\" OR \"SecCodeBench\" OR \"secure code generation\") AND (\"vulnerability\" OR \"CWE\" OR \"AppSec\" OR \"static analysis\")) AND (cat:cs.CR OR cat:cs.SE)"
+      "all:((\"OWASP\" OR \"DAST\" OR \"BaxBench\" OR \"SecCodeBench\" OR \"secure code generation\") AND (\"vulnerability\" OR \"CWE\" OR \"AppSec\" OR \"static analysis\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"CWE-Bench-Java\" OR \"CASTLE\" OR \"SafeGenBench\" OR \"CWEval\" OR \"SecRepoBench\" OR \"PatchEval\") AND (\"vulnerability\" OR \"CWE\" OR \"CVE\" OR \"SAST\" OR \"repair\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"CleanVul\" OR \"DiverseVul\" OR \"MegaVul\" OR \"FormAI\" OR \"VulBench\" OR \"SWE-Sec\") AND (\"vulnerability\" OR \"CWE\" OR \"detection\" OR \"repair\" OR \"dataset\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"CodeQL\" OR \"Semgrep\" OR \"SARIF\" OR \"neuro-symbolic\") AND (\"SAST\" OR \"taint analysis\" OR \"vulnerability detection\" OR \"false positive\") AND (\"LLM\" OR \"automated\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"smart contract vulnerability\" OR \"WebAssembly security\" OR \"memory safety\" OR \"Rust migration\") AND (\"automated repair\" OR \"fuzzing\" OR \"static analysis\" OR \"CWE\")) AND (cat:cs.CR OR cat:cs.SE)"
     ],
     "hf_datasets": [
       {
@@ -1146,6 +1279,36 @@
         "search": "vulnerability detection",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "cwe-bench",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "diversevul",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "cleanvul",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "megavul",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "reposvul",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "seccodeplt",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -1156,7 +1319,15 @@
       "\"owasp-benchmark\" OR \"benchmarkjava\" OR \"juice-shop\" OR \"asvs\" owasp stars:>100 pushed:>2025-01-01",
       "\"oss-fuzz\" OR \"clusterfuzz\" OR \"libafl\" OR \"aflplusplus\" OR \"fuzzing\" vulnerability stars:>200 pushed:>2025-01-01",
       "\"nuclei\" OR \"zaproxy\" OR \"dast\" OR \"semgrep-rules\" OR \"codeql\" vulnerability stars:>200 pushed:>2025-01-01",
-      "\"primevul\" OR \"cybergym\" OR \"vul4j\" OR \"secbench\" OR \"baxbench\" OR \"cvefixes\" vulnerability stars:>20 pushed:>2024-06-01"
+      "\"primevul\" OR \"cybergym\" OR \"vul4j\" OR \"secbench\" OR \"baxbench\" OR \"cvefixes\" vulnerability stars:>20 pushed:>2024-06-01",
+      "\"cwe-bench-java\" OR \"castle-benchmark\" OR \"cweval\" OR \"baxbench\" OR \"cleanvul\" OR \"reposvul\" stars:>15",
+      "org:OWASP ASVS OR wstg OR CheatSheetSeries OR BenchmarkJava",
+      "org:semgrep semgrep-rules OR semgrep",
+      "org:github codeql",
+      "org:joernio joern",
+      "org:google oss-fuzz OR oss-fuzz-gen OR osv-scanner",
+      "\"sarif\" OR \"sast\" OR \"codeql\" OR \"semgrep\" \"llm\" OR \"agent\" vulnerability OR triage stars:>30 pushed:>2025-01-01",
+      "\"automated vulnerability repair\" OR \"vulnerability patching\" OR \"secure-coding\" benchmark OR llm stars:>20 pushed:>2024-06-01"
     ]
   },
   "devsecops_coding": {
