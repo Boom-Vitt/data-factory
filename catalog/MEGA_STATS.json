@@ -1,28 +1,30 @@
 {
-  "updated_at": "2026-12-01T21:06:47.461992+00:00",
-  "catalog_unique_indexed": 7545,
-  "catalog_free_commercial": 2250,
-  "catalog_free_sharealike": 954,
-  "catalog_to_buy": 1554,
-  "bulk_harvested_dataset_rows": 9160,
+  "updated_at": "2026-12-01T21:13:31.966777+00:00",
+  "catalog_unique_indexed": 7696,
+  "catalog_free_commercial": 2300,
+  "catalog_free_sharealike": 980,
+  "catalog_to_buy": 1598,
+  "bulk_harvested_dataset_rows": 27373,
   "bulk_rows_by_category": {
-    "cyber_blue": 2270,
+    "cyber_blue": 7202,
+    "cyber_purple": 1908,
     "cyber_red": 706,
     "cyber_yellow": 793,
-    "rag_frontier": 1200,
+    "devsecops_coding": 299,
+    "rag_frontier": 11474,
     "thai_nlp_code": 1616,
-    "thai_speech": 2575
+    "thai_speech": 3375
   },
-  "thai_ocr_real_labeled_images": 5082,
-  "thai_ocr_synthetic_cc0_images": 1403,
-  "total_thai_ocr_samples": 6485,
+  "thai_ocr_real_labeled_images": 9888,
+  "thai_ocr_synthetic_cc0_images": 2403,
+  "total_thai_ocr_samples": 12291,
   "priority_gap_categories": [
     "thai_speech",
     "cyber_purple",
     "thai_ocr",
     "thai_nlp_code"
   ],
-  "auto_evolved_queries_added": 1,
+  "auto_evolved_queries_added": 0,
   "org_sibling_approved_added": 0,
   "scouted_hf_orgs": [
     "rag_frontier:KaLM-Embedding",

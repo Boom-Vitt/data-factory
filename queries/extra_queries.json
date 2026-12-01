@@ -206,7 +206,8 @@
       "all:((\"handwritten text recognition\" OR \"historical document\" OR \"receipt\" OR \"invoice\" OR \"form understanding\") AND (\"Thai\" OR \"Southeast Asian\" OR \"low-resource\" OR \"multilingual\")) AND (cat:cs.CV OR cat:cs.CL)",
       "all:((\"PalmLeaf\" OR \"SEA-Vision\" OR \"ThaiOCRBench\" OR \"Typhoon OCR\" OR \"NayanaOCR\") AND (\"OCR\" OR \"document\" OR \"visual\" OR \"benchmark\" OR \"scene text\")) AND (cat:cs.CV OR cat:cs.CL)",
       "all:((\"OCR post-correction\" OR \"table structure recognition\" OR \"key information extraction\" OR \"receipt understanding\") AND (\"multilingual\" OR \"Thai\" OR \"Southeast Asian\" OR \"VLM\")) AND (cat:cs.CV OR cat:cs.CL)",
-      "all:((\"PaddleOCR-VL\" OR \"LightOnOCR\" OR \"DeepSeek-OCR\" OR \"Dots.OCR\" OR \"olmOCR\" OR \"Chandra\") AND (\"OCR\" OR \"document parsing\" OR \"multilingual\")) AND (cat:cs.CV OR cat:cs.CL)"
+      "all:((\"PaddleOCR-VL\" OR \"LightOnOCR\" OR \"DeepSeek-OCR\" OR \"Dots.OCR\" OR \"olmOCR\" OR \"Chandra\") AND (\"OCR\" OR \"document parsing\" OR \"multilingual\")) AND (cat:cs.CV OR cat:cs.CL)",
+      "all:((\"Typhoon OCR 2\" OR \"synthetic data\" OR \"donor-content\" OR \"OCR-VQA\") AND (\"Thai\" OR \"multilingual\" OR \"script\")) AND (cat:cs.CV OR cat:cs.CL)"
     ],
     "hf_datasets": [
       {
@@ -394,6 +395,27 @@
         "sort": "lastModified",
         "direction": "-1",
         "limit": 10
+      },
+      {
+        "search": "thai accounting",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "thai bank slip",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "author": "botnick",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "author": "SEACrowd",
+        "search": "ocr",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -411,7 +433,8 @@
       "org:typhoon-ai ocr OR document",
       "org:nectec ocr OR handwriting OR document",
       "(\"thai\" OR \"thailand\") (\"receipt\" OR \"invoice\" OR \"tax\" OR \"bank-slip\" OR \"idcard\") (\"ocr\" OR \"extract\") stars:>3",
-      "(\"paddleocr-vl\" OR \"deepseek-ocr\" OR \"dots-ocr\" OR \"qwen-vl\" OR \"florence\") (\"ocr\" OR \"document-parsing\") (\"multilingual\" OR \"thai\") stars:>20 pushed:>2025-01-01"
+      "(\"paddleocr-vl\" OR \"deepseek-ocr\" OR \"dots-ocr\" OR \"qwen-vl\" OR \"florence\") (\"ocr\" OR \"document-parsing\") (\"multilingual\" OR \"thai\") stars:>20 pushed:>2025-01-01",
+      "(\"thai\" OR \"thailand\") (\"accounting\" OR \"invoice\" OR \"tax-invoice\" OR \"50-tawi\" OR \"slip\") (\"ocr\" OR \"kie\" OR \"extract\") stars:>2"
     ]
   },
   "thai_speech": {
@@ -427,7 +450,8 @@
       "all:((\"VISAI\" OR \"OpenSpeech\" OR \"GigaSpeech2\" OR \"WorldSpeech\" OR \"ThaiScamCall\" OR \"SeamlessAlign\") AND (\"Thai\" OR \"Southeast Asian\") AND (\"speech\" OR \"ASR\" OR \"TTS\" OR \"audio\")) AND (cat:cs.SD OR cat:cs.CL OR cat:eess.AS)",
       "all:((\"Thai\" OR \"Southeast Asian\") AND (\"voice activity detection\" OR \"end-of-turn\" OR \"speech translation\" OR \"speech enhancement\" OR \"spoof\" OR \"anti-spoofing\")) AND (cat:cs.SD OR cat:cs.CL OR cat:eess.AS)",
       "all:((\"Thai\" OR \"Southeast Asian\") AND (\"multilingual TTS\" OR \"zero-shot TTS\" OR \"speech tokenizer\" OR \"neural audio codec\" OR \"voice conversion\")) AND (cat:cs.SD OR cat:cs.CL OR cat:eess.AS)",
-      "all:((\"Porjai\" OR \"Thonburian\" OR \"Pathumma\" OR \"Gowajee\" OR \"THAI-SER\" OR \"SeaBench-Audio\") AND (\"speech\" OR \"ASR\" OR \"TTS\" OR \"audio\" OR \"voice\")) AND (cat:cs.SD OR cat:cs.CL OR cat:eess.AS)"
+      "all:((\"Porjai\" OR \"Thonburian\" OR \"Pathumma\" OR \"Gowajee\" OR \"THAI-SER\" OR \"SeaBench-Audio\") AND (\"speech\" OR \"ASR\" OR \"TTS\" OR \"audio\" OR \"voice\")) AND (cat:cs.SD OR cat:cs.CL OR cat:eess.AS)",
+      "all:((\"Typhoon ASR Edge\" OR \"VISAI OpenSpeech\" OR \"Lomasub\" OR \"keyword boosting\" OR \"inverse text normalization\") AND (\"Thai\" OR \"ASR\" OR \"speech\")) AND (cat:cs.SD OR cat:cs.CL OR cat:eess.AS)"
     ],
     "hf_datasets": [
       {
@@ -729,6 +753,26 @@
         "sort": "lastModified",
         "direction": "-1",
         "limit": 10
+      },
+      {
+        "author": "lomasub",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "author": "FILM6912",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "author": "lunarlist",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "thai speech corrected",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -748,7 +792,8 @@
       "org:airesearch-in-th speech OR asr OR tts OR whisper",
       "org:vistec-AI speech OR asr OR ser OR wav2vec",
       "(\"thai\" OR \"thailand\") (\"wav2vec\" OR \"conformer\" OR \"fastconformer\" OR \"sensevoice\" OR \"parakeet\" OR \"qwen-audio\") (asr OR speech OR audio) stars:>2",
-      "(\"thai\" OR \"thailand\") (\"voice-cloning\" OR \"zero-shot\" OR \"openvoice\" OR \"spark-tts\" OR \"orpheus\" OR \"fish-speech\") (tts OR voice OR speech) stars:>2"
+      "(\"thai\" OR \"thailand\") (\"voice-cloning\" OR \"zero-shot\" OR \"openvoice\" OR \"spark-tts\" OR \"orpheus\" OR \"fish-speech\") (tts OR voice OR speech) stars:>2",
+      "(\"typhoon-asr\" OR \"lomasub\" OR \"openspeech\" OR \"common-voice-thai\") (asr OR speech OR tts) stars:>1"
     ]
   },
   "thai_nlp_code": {
@@ -763,7 +808,8 @@
       "all:((\"Typhoon\" OR \"OpenThaiGPT\" OR \"Wangchan\" OR \"Pathumma\" OR \"SEA-LION\" OR \"SeaLLMs\") AND (\"Thai\" OR \"Southeast Asian\") AND (\"alignment\" OR \"fine-tuning\" OR \"instruction\" OR \"evaluation\" OR \"tokenizer\")) AND (cat:cs.CL OR cat:cs.AI)",
       "all:((\"ThaiExam\" OR \"ThaiEval\" OR \"SEA-HELM\" OR \"SEAEval\" OR \"WangchanX\" OR \"NitiBench+\" OR \"LATTE-WordSeg\") AND (\"Thai\" OR \"Southeast Asian\")) AND (cat:cs.CL OR cat:cs.AI)",
       "all:(\"Thai\" AND (\"instruction tuning\" OR \"preference optimization\" OR \"DPO\" OR \"RLHF\" OR \"synthetic data\" OR \"multilingual reasoning\")) AND (cat:cs.CL OR cat:cs.AI)",
-      "all:((\"Thai\" OR \"Southeast Asian\") AND (\"code LLM\" OR \"text-to-SQL\" OR \"function calling\" OR \"tool use\" OR \"agentic\" OR \"multilingual RAG\")) AND (cat:cs.CL OR cat:cs.AI OR cat:cs.SE)"
+      "all:((\"Thai\" OR \"Southeast Asian\") AND (\"code LLM\" OR \"text-to-SQL\" OR \"function calling\" OR \"tool use\" OR \"agentic\" OR \"multilingual RAG\")) AND (cat:cs.CL OR cat:cs.AI OR cat:cs.SE)",
+      "all:((\"LATTE-WordSeg-Lite\" OR \"Mangosteen\" OR \"Thai statutory\" OR \"Thai NER\") AND (\"Thai\" OR \"segmentation\" OR \"corpus\" OR \"benchmark\")) AND (cat:cs.CL OR cat:cs.AI)"
     ],
     "hf_datasets": [
       {
@@ -959,6 +1005,26 @@
         "author": "scb10x",
         "sort": "downloads",
         "limit": 12
+      },
+      {
+        "author": "aice-triadic",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "thainer",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "thai-tourist-attraction",
+        "sort": "downloads",
+        "limit": 5
+      },
+      {
+        "search": "matra thai legal",
+        "sort": "downloads",
+        "limit": 5
       }
     ],
     "github": [
@@ -973,7 +1039,8 @@
       "org:iapp-technology ChindaMT OR wiki-qa OR thai",
       "org:typhoon-ai llm OR eval OR bench OR instruct",
       "org:nectec nlp OR pathumma OR wangchan OR thai",
-      "(\"thai\" OR \"thailand\") (\"text-to-sql\" OR \"function-calling\" OR \"instruction\" OR \"sft\" OR \"fine-tune\") (\"llm\" OR \"dataset\") stars:>3 pushed:>2024-06-01"
+      "(\"thai\" OR \"thailand\") (\"text-to-sql\" OR \"function-calling\" OR \"instruction\" OR \"sft\" OR \"fine-tune\") (\"llm\" OR \"dataset\") stars:>3 pushed:>2024-06-01",
+      "(\"matra\" OR \"thainer\" OR \"thai-geo-db\" OR \"thai-legal-corpus\") (\"thai\" OR \"thailand\") stars:>2"
     ]
   },
   "cyber_blue": {
