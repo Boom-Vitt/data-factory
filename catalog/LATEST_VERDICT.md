@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261201-201924
+# 10-Bot Data Factory Council — round-20261201-202521
 
-- **Timestamp**: 2026-12-01T20:25:27.050707+00:00
+- **Timestamp**: 2026-12-01T20:31:28.047206+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 638 | **Duplicates Dropped**: 356
-- **Approved Free Commercial (RAG + Fine-tune)**: 68
-- **Approved ShareAlike (RAG only, flagged)**: 37
-- **Routed to To-Buy / License Wishlist**: 65
-- **Rejected (Low Quality)**: 112
+- **Candidates Scraped**: 772 | **Duplicates Dropped**: 429
+- **Approved Free Commercial (RAG + Fine-tune)**: 103
+- **Approved ShareAlike (RAG only, flagged)**: 67
+- **Routed to To-Buy / License Wishlist**: 32
+- **Rejected (Low Quality)**: 141
 
 ## 10-Bot Debate Summary
 
@@ -26,10 +26,10 @@
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
 | `rag_frontier` | 0 | 0 | — |
-| `cyber_blue` | 43 | 19 | The-Art-of-Hacking/h4cker |
-| `cyber_red` | 0 | 0 | — |
-| `cyber_purple` | 25 | 18 | cisagov/decider |
-| `cyber_yellow` | 0 | 0 | — |
+| `cyber_blue` | 0 | 0 | — |
+| `cyber_red` | 45 | 24 | BitterSecurity/Decepticon |
+| `cyber_purple` | 0 | 0 | — |
+| `cyber_yellow` | 58 | 43 | trickest/cve |
 | `devsecops_coding` | 0 | 0 | — |
 | `thai_ocr` | 0 | 0 | — |
 | `thai_speech` | 0 | 0 | — |
