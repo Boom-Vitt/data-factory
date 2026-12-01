@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261201-184345
+# 10-Bot Data Factory Council — round-20261201-184408
 
-- **Timestamp**: 2026-12-01T18:44:30.745939+00:00
+- **Timestamp**: 2026-12-01T18:45:05.571786+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 177 | **Duplicates Dropped**: 5
-- **Approved Free Commercial (RAG + Fine-tune)**: 93
-- **Approved ShareAlike (RAG only, flagged)**: 1
-- **Routed to To-Buy / License Wishlist**: 20
-- **Rejected (Low Quality)**: 58
+- **Candidates Scraped**: 212 | **Duplicates Dropped**: 24
+- **Approved Free Commercial (RAG + Fine-tune)**: 72
+- **Approved ShareAlike (RAG only, flagged)**: 6
+- **Routed to To-Buy / License Wishlist**: 37
+- **Rejected (Low Quality)**: 73
 
 ## 10-Bot Debate Summary
 
@@ -25,11 +25,11 @@
 
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
-| `rag_frontier` | 93 | 1 | milvus-io/milvus |
+| `rag_frontier` | 0 | 0 | — |
 | `cyber_blue` | 0 | 0 | — |
-| `cyber_red` | 0 | 0 | — |
+| `cyber_red` | 35 | 0 | I Don't Care How You Hide It, I Care What You Do: Runtime Detection of Malicious ML Models |
 | `cyber_purple` | 0 | 0 | — |
-| `cyber_yellow` | 0 | 0 | — |
+| `cyber_yellow` | 37 | 6 | dwisiswant0/crlfuzz |
 | `devsecops_coding` | 0 | 0 | — |
 | `thai_ocr` | 0 | 0 | — |
 | `thai_speech` | 0 | 0 | — |

@@ -2,54 +2,91 @@
   "rag_frontier": {
     "arxiv": [
       "all:(\"late interaction\" OR \"ColBERT\" OR \"ColPali\" OR \"contextual retrieval\" OR \"RAG evaluation\") AND (cat:cs.CL OR cat:cs.IR)",
-      "all:(\"knowledge graph\" AND \"retrieval\" AND \"LLM\") AND (cat:cs.CL OR cat:cs.AI)"
+      "all:(\"knowledge graph\" AND \"retrieval\" AND \"LLM\") AND (cat:cs.CL OR cat:cs.AI)",
+      "all:((\"agentic RAG\" OR \"Search-R1\" OR \"deep search\" OR \"adaptive retrieval\" OR \"Graph-R1\") AND (\"reinforcement learning\" OR \"multi-hop\" OR \"retrieval-augmented\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.AI)",
+      "all:((\"long-context\" OR \"cache-augmented\" OR \"context compression\") AND (\"retrieval-augmented generation\" OR \"RAG\" OR \"passage retrieval\")) AND (cat:cs.CL OR cat:cs.IR)",
+      "all:((\"listwise reranking\" OR \"reasoning reranker\" OR \"SPLADE\" OR \"sparse-dense\" OR \"BM25\") AND (\"retrieval\" OR \"RAG\")) AND (cat:cs.IR OR cat:cs.CL)",
+      "all:((\"RAG\" OR \"retrieval-augmented\") AND (\"faithfulness\" OR \"citation\" OR \"ViDoRe\" OR \"conflict-aware\" OR \"benchmark\")) AND (cat:cs.CL OR cat:cs.IR)"
     ],
     "hf_datasets": [
       {"search": "rag benchmark", "sort": "downloads", "limit": 10},
-      {"search": "reranker", "sort": "downloads", "limit": 10}
+      {"search": "reranker", "sort": "downloads", "limit": 10},
+      {"search": "vidore", "sort": "downloads", "limit": 10},
+      {"search": "rag evaluation", "sort": "downloads", "limit": 10},
+      {"search": "graphrag", "sort": "downloads", "limit": 10},
+      {"search": "dense retrieval", "sort": "downloads", "limit": 10}
     ],
     "github": [
-      "colpali OR reranker OR hybrid-search rag stars:>200 pushed:>2025-01-01"
+      "colpali OR reranker OR hybrid-search rag stars:>200 pushed:>2025-01-01",
+      "lightrag OR hipporag OR search-r1 OR graphrag stars:>150 pushed:>2025-06-01",
+      "colbert OR colpali OR ragatouille OR rankllm OR bge-reranker stars:>150 pushed:>2025-06-01",
+      "ragas OR \"rag evaluation\" OR \"rag benchmark\" OR \"hybrid retrieval\" rag stars:>150 pushed:>2025-06-01"
     ]
   },
   "thai_ocr": {
     "arxiv": [
       "all:(\"Thai\" AND (\"document understanding\" OR \"layout analysis\" OR \"vision language\" OR \"table extraction\"))",
-      "all:((\"OCR\" OR \"document parsing\" OR \"handwritten text recognition\") AND (\"multilingual\" OR \"Southeast Asian\" OR \"Thai\")) AND (cat:cs.CV OR cat:cs.CL)"
+      "all:((\"OCR\" OR \"document parsing\" OR \"handwritten text recognition\") AND (\"multilingual\" OR \"Southeast Asian\" OR \"Thai\")) AND (cat:cs.CV OR cat:cs.CL)",
+      "ti:\"Thai\" AND (abs:\"OCR\" OR abs:\"handwritten\" OR abs:\"scene text\" OR abs:\"receipt\" OR abs:\"document\")"
     ],
     "hf_datasets": [
       {"search": "thai document", "sort": "downloads", "limit": 10},
       {"search": "thaiocr", "sort": "downloads", "limit": 10},
       {"search": "thai handwritten", "sort": "downloads", "limit": 10},
+      {"search": "thai handwriting", "sort": "downloads", "limit": 10},
+      {"search": "thai receipt", "sort": "downloads", "limit": 10},
+      {"search": "thai-ocr", "sort": "downloads", "limit": 10},
       {"search": "document ocr", "filter": "language:th", "sort": "downloads", "limit": 10},
       {"search": "receipt ocr", "sort": "downloads", "limit": 10}
     ],
     "github": [
       "thai document ocr OR typhoon-ocr OR easyocr thai stars:>10",
       "\"thai ocr\" OR \"thai-ocr\" OR \"thai handwriting\" stars:>5",
+      "thai ocr stars:>3 pushed:>2025-01-01",
       "paddleocr OR docling OR marker document-parsing ocr stars:>200 pushed:>2025-01-01"
     ]
   },
   "thai_speech": {
+    "arxiv": [
+      "ti:\"Thai\" AND (abs:\"ASR\" OR abs:\"speech\" OR abs:\"TTS\" OR abs:\"voice\" OR abs:\"phoneme\" OR abs:\"dialect\")"
+    ],
     "hf_datasets": [
       {"search": "gowajee", "sort": "downloads", "limit": 10},
-      {"search": "common voice thai", "sort": "downloads", "limit": 10}
+      {"search": "common voice thai", "sort": "downloads", "limit": 10},
+      {"search": "thai voice", "sort": "downloads", "limit": 10},
+      {"search": "thai asr", "sort": "downloads", "limit": 10},
+      {"search": "thai dialect", "sort": "downloads", "limit": 10},
+      {"author": "pythainlp", "filter": "task_categories:text-to-speech", "sort": "downloads", "limit": 10},
+      {"author": "wayu-ai", "sort": "downloads", "limit": 10}
     ],
     "github": [
-      "thai speech recognition OR pythaitts OR whisper thai stars:>10"
+      "thai speech recognition OR pythaitts OR whisper thai stars:>10",
+      "thai tts OR thai asr OR thaig2p stars:>5 pushed:>2024-01-01"
     ]
   },
   "thai_nlp_code": {
     "arxiv": [
-      "all:(\"Thai\" AND (\"NLP\" OR \"question answering\" OR \"code generation\" OR \"multilingual LLM\")) AND cat:cs.CL"
+      "all:(\"Thai\" AND (\"NLP\" OR \"question answering\" OR \"code generation\" OR \"multilingual LLM\")) AND cat:cs.CL",
+      "ti:\"Thai\" AND (abs:\"LLM\" OR abs:\"benchmark\" OR abs:\"instruction\" OR abs:\"legal\" OR abs:\"clinical\" OR abs:\"morpheme\" OR abs:\"translation\") AND (cat:cs.CL OR cat:cs.AI)",
+      "(ti:\"SEA-LION\" OR ti:\"OpenThaiGPT\" OR ti:\"Wangchan\" OR ti:\"SEACrowd\" OR ti:\"Pathumma\") AND (cat:cs.CL OR cat:cs.AI)"
     ],
     "hf_datasets": [
       {"search": "typhoon", "sort": "downloads", "limit": 12},
       {"search": "openthaigpt", "sort": "downloads", "limit": 12},
-      {"search": "wangchan", "sort": "downloads", "limit": 12}
+      {"search": "wangchan", "sort": "downloads", "limit": 12},
+      {"author": "pythainlp", "sort": "downloads", "limit": 12},
+      {"author": "iapp", "sort": "downloads", "limit": 10},
+      {"author": "VISAI-AI", "sort": "downloads", "limit": 10},
+      {"author": "CMKL", "sort": "downloads", "limit": 10},
+      {"author": "nectec", "sort": "downloads", "limit": 10},
+      {"search": "thai instruction", "sort": "downloads", "limit": 10},
+      {"search": "thai legal", "sort": "downloads", "limit": 10},
+      {"search": "thai math", "sort": "downloads", "limit": 10}
     ],
     "github": [
-      "wangchanberta OR scb-10x typhoon OR airesearch thai stars:>25"
+      "wangchanberta OR scb-10x typhoon OR airesearch thai stars:>25",
+      "pythainlp stars:>10",
+      "thai llm OR nitibench OR openthaigpt stars:>5 pushed:>2025-01-01"
     ]
   },
   "cyber_blue": {
@@ -101,9 +138,13 @@
     ]
   },
   "cyber_yellow": {
+    "arxiv": [
+      "all:(\"SAST\" OR \"DAST\" OR \"secure code generation\" OR \"vulnerability patching\" OR \"AppSec\") AND (cat:cs.CR OR cat:cs.SE)"
+    ],
     "hf_datasets": [
       {"search": "secure code", "sort": "downloads", "limit": 8},
-      {"search": "cwe", "sort": "downloads", "limit": 8}
+      {"search": "cwe", "sort": "downloads", "limit": 8},
+      {"search": "code vulnerability", "sort": "downloads", "limit": 8}
     ],
     "github": [
       "sarif OR vulnerability-scanner OR sast stars:>300 pushed:>2025-01-01"
