@@ -816,7 +816,10 @@ def _fetch_hf_readme_snippet(did, repo_type="datasets", max_chars=2800):
     url = f"https://huggingface.co/{prefix}{did}/raw/main/README.md"
     try:
         raw = http_get(url, timeout=8)
-        raw = YAML_FRONTMATTER_RE.sub("", raw).strip()
+        raw = YAML_FRONTMATTER_RE.sub("", raw)
+        raw = HTML_COMMENT_RE.sub(" ", raw)
+        raw = BADGE_RE.sub(" ", raw)
+        raw = HTML_TAG_RE.sub(" ", raw).strip()
         return raw[:max_chars]
     except Exception:
         return ""
@@ -955,7 +958,8 @@ def scrape_github_repos(category, query, max_results=6, token=None, page=1, sort
         try:
             rm = http_get(f"https://raw.githubusercontent.com/{full}/{default_branch}/README.md", timeout=6)
             if rm and len(rm) > 100:
-                desc = (desc + "\n\n" + rm[:2400]).strip()
+                rm_clean = HTML_TAG_RE.sub(" ", BADGE_RE.sub(" ", HTML_COMMENT_RE.sub(" ", rm))).strip()
+                desc = (desc + "\n\n" + rm_clean[:2400]).strip()
         except Exception:
             pass
         stars = int(repo.get("stargazers_count") or 0)
@@ -1485,7 +1489,10 @@ def run_scrape_round(
 
         if bucket == "free_commercial":
             body_len = len(extract_body_text(item.get("content") or ""))
-            if body_len >= 80:
+            rec_yr = str(item.get("published") or "")
+            gh_fresh = (item.get("source") != "github") or (not rec_yr) or (rec_yr >= "2024")
+            is_awesome = item.get("source") == "github" and "/awesome-" in str(item.get("title", "")).lower()
+            if body_len >= 80 and gh_fresh and not is_awesome:
                 sft_rec = to_sft_record(item, qscore, round_id)
                 approved_sft_by_cat.setdefault(item["category"], []).append(sft_rec)
             approved_all.append(rag_rec)
