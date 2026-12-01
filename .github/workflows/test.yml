@@ -28,3 +28,4 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python test_factory.py
+      - run: python test_corpus_factory.py

@@ -220,10 +220,35 @@ Your conversations contain your code, your clients and your keys. So:
 
 **Is the format stable?** The seven fields above are, plus the optional `media` list. Agent transcript formats are not, and they change without notice: if a source suddenly collects nothing, open an issue.
 
+## Automated Corpus Scraping, License Gate & NAS Data Factory
+
+In addition to collecting local agent transcripts, `data-factory` includes a zero-dependency **Corpus Factory** (`corpus_factory.py`) that scrapes, deduplicates, license-audits, and organizes datasets, frontier papers, and open-source repos for **RAG** and **Fine-tuning** by category:
+
+- **Categories**: `rag_frontier`, `cyber_blue`, `cyber_red`, `cyber_purple`, `cyber_yellow`, `devsecops_coding`, `thai_ocr`, `thai_speech`, `thai_nlp_code`
+- **Strict License Gate**:
+  - **Free / Permissive Commercial** (`MIT`, `Apache-2.0`, `CC0`, `CC-BY`, `BSD`, `NVIDIA Open Model License`) -> exported to both `rag/<category>/chunks.jsonl` and `finetune/<category>/sft.jsonl`
+  - **ShareAlike / Copyleft** (`CC-BY-SA`, `GPL`) -> stored in `rag/` (flagged) and excluded from `finetune/` by default
+  - **Paid / Non-Commercial / RAIL-M / Gated / Unknown** -> excluded from the free pool and logged into `to_buy/to_buy_list.jsonl` & `to_buy/TO_BUY_LIST.md`
+- **Global Deduplication**: SQLite canonical-ID, SHA-256 content/title hashing, and 3-gram Jaccard near-duplicate filtering prevent repeats across scheduled 5-hour rounds.
+- **Open-Weight Distillation Audit**: exports verified commercial distillation & synthetic data rights (`distillation/DISTILLATION_AUDIT.md`).
+- **NAS Storage with Safe Fallback**: writes directly to `DATA_FACTORY_NAS` (default `~/nas-models/data-factory`) when mounted and responsive, or stages locally and syncs later via `nas-sync`.
+
+```bash
+# Run one deduplicated, license-gated scrape & 10-bot council audit round
+python3 factory.py scrape --nas-dir ~/nas-models/data-factory
+
+# Export the Open-Weight Model Distillation & Synthetic Data Rights audit
+python3 factory.py distillation
+
+# Sync locally staged data onto NAS once mounted
+python3 factory.py nas-sync
+```
+
 ## Contributing
 
 ```bash
 python3 test_factory.py
+python3 test_corpus_factory.py
 ```
 
 It runs against a temporary fake home and touches none of your data. The same check runs on Linux, macOS and Windows for every pull request.

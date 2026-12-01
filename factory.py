@@ -11,6 +11,9 @@
   factory.py show               open the factory page (a local HTML view of the store)
   factory.py mcp                run as an MCP server (factory_log, factory_search, factory_show)
   factory.py install [NAME]     connect that MCP server to Claude Code, Codex, Gemini CLI, Claude desktop
+  factory.py scrape             run one deduplicated, license-gated RAG/SFT scraping & 10-bot council round
+  factory.py nas-sync           sync locally staged corpus files onto the NAS data-factory share
+  factory.py distillation       export the Open-Weight Model Distillation & Synthetic Data Rights audit
 
 Store: ~/.data-factory (override with DATA_FACTORY_HOME). Stdlib only, Python 3.9+.
 """
@@ -1014,6 +1017,19 @@ def main():
     sub.add_parser("show")
     sub.add_parser("install").add_argument("only", nargs="*", metavar="NAME", help="e.g. claude, codex, gemini")
     sub.add_parser("mcp")
+    sc = sub.add_parser("scrape")
+    sc.add_argument("--nas-dir")
+    sc.add_argument("--staging-dir")
+    sc.add_argument("--category", action="append")
+    sc.add_argument("--min-quality", type=int, default=60)
+    sc.add_argument("--max-per-query", type=int, default=6)
+    sc.add_argument("--mirror-dir")
+    sy = sub.add_parser("nas-sync")
+    sy.add_argument("--nas-dir")
+    sy.add_argument("--staging-dir")
+    di = sub.add_parser("distillation")
+    di.add_argument("--nas-dir")
+    di.add_argument("--staging-dir")
     a = ap.parse_args()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")  # a legacy console must not crash on Thai text
@@ -1037,6 +1053,23 @@ def main():
         print(show())
     elif a.cmd == "mcp":
         mcp()
+    elif a.cmd == "scrape":
+        import corpus_factory as cf
+        res = cf.run_scrape_round(
+            nas_dir=a.nas_dir, staging_dir=a.staging_dir, categories=a.category,
+            min_quality=a.min_quality, max_per_query=a.max_per_query, mirror_dir=a.mirror_dir,
+        )
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    elif a.cmd == "nas-sync":
+        import corpus_factory as cf
+        ok, _, msg = cf.sync_staging_to_nas(staging_dir=a.staging_dir, nas_dir=a.nas_dir)
+        print(msg)
+        if not ok:
+            sys.exit(1)
+    elif a.cmd == "distillation":
+        import corpus_factory as cf
+        active_root, _, _ = cf.resolve_root(nas_dir=a.nas_dir, staging_dir=a.staging_dir)
+        print(f"wrote {cf.export_distillation_audit(active_root)}")
 
 
 if __name__ == "__main__":
