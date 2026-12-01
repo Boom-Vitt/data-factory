@@ -297,4 +297,31 @@ stego_score, stego_notes = cf.score_quality({
 }, "free_sharealike")
 assert stego_score < 60 and "unicode_steganography_payload_blocked" in stego_notes, (stego_score, stego_notes)
 
+# 7. P0 license & YAML/PII/ASR-ambiguity checks (DF-01, DF-02, DF-06, DF-07)
+assert cf.classify_license("mpl-2.0")[0] == "free_sharealike"
+assert cf.classify_license("arxiv-nonexclusive-1.0")[0] == "free_sharealike"
+assert cf.classify_license("mit", notes="57 prompt-response rows co-authored with ChatGPT-4o")[0] == "to_buy_or_restricted"
+assert cf.classify_license("apache-2.0", notes="This private dataset repository contains benchmark data")[0] == "to_buy_or_restricted"
+trunc_yaml_score, trunc_yaml_notes = cf.score_quality({
+    "source": "huggingface-datasets",
+    "signals": {"downloads": 5000},
+    "content": "Dataset: x/rerank\nDescription: ---\ndataset_info:\n  features:\n  - name: query\n    dtype: string\n  - name: positive\n    dtype: string\n  splits:\n  - name: train\n    num_bytes: 12345",
+}, "free_commercial")
+assert trunc_yaml_score < 60 and "boilerplate_or_empty_description" in trunc_yaml_notes, (trunc_yaml_score, trunc_yaml_notes)
+assert "[EMAIL_REDACTED]" in cf.redact("Contact maintainer at kobkrit@iapp.co.th or wannaphong@yahoo.com")
+assert not cf.is_relevant({
+    "source": "arxiv",
+    "category": "thai_speech",
+    "title": "Culturally-Adapted Red-Teaming on Thai LLMs",
+    "tags": ["cs.CR"],
+    "content": "Abstract:\nWe evaluate jailbreak Attack Success Rate (ASR) across Thai language models.",
+})
+assert cf.is_relevant({
+    "source": "huggingface-datasets",
+    "category": "rag_frontier",
+    "title": "vidore/infovqa_test_subsampled",
+    "tags": [],
+    "content": "Dataset: vidore/infovqa_test_subsampled\nDescription: Visual document retrieval benchmark slice.",
+})
+
 print("corpus_factory ok")
