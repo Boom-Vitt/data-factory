@@ -8,12 +8,24 @@ import corpus_factory as cf
 # 1. License gate checks
 assert cf.classify_license("apache-2.0")[0] == "free_commercial"
 assert cf.classify_license("MIT")[0] == "free_commercial"
+assert cf.classify_license("cc-by-2.5")[0] == "free_commercial"
 assert cf.classify_license("other", notes="NVIDIA Open Model License")[0] == "free_commercial"
 assert cf.classify_license("cc-by-sa-4.0")[0] == "free_sharealike"
+assert cf.classify_license("gpl-3.0-or-later")[0] == "free_sharealike"
+assert cf.classify_license("agpl-3.0-only")[0] == "free_sharealike"
 assert cf.classify_license("cc-by-nc-4.0")[0] == "to_buy_or_restricted"
 assert cf.classify_license("apache-2.0", gated=True)[0] == "to_buy_or_restricted"
 assert cf.classify_license("")[0] == "to_buy_or_restricted"
 assert cf.classify_license("research-use-rail-m")[0] == "to_buy_or_restricted"
+assert cf.classify_license("busl-1.1")[0] == "to_buy_or_restricted"
+assert cf.classify_license("cc-by-nd-4.0")[0] == "to_buy_or_restricted"
+# Notes mentioning NVIDIA Open Model License must never override an explicit NC or ShareAlike tag
+assert cf.classify_license("cc-by-nc-4.0", notes="Benchmarked against NVIDIA Open Model License")[0] == "to_buy_or_restricted"
+assert cf.classify_license("cc-by-sa-4.0", notes="Benchmarked against NVIDIA Open Model License")[0] == "free_sharealike"
+# Multi-license tags enforce strictest-wins precedence
+assert cf.classify_license("apache-2.0,cc-by-nc-4.0")[0] == "to_buy_or_restricted"
+assert cf.classify_license("mit,cc-by-sa-4.0")[0] == "free_sharealike"
+assert cf.classify_license("odc-by,cc-by-4.0")[0] == "free_commercial"
 
 # 2. End-to-end offline scraping round with license separation, secret redaction, quality & dedup
 tmp = Path(tempfile.mkdtemp())
@@ -162,5 +174,102 @@ assert st2["duplicates"] == len(candidates), st2
 nas_sim = tmp / "simulated-nas"
 ok, copied, msg = cf.sync_staging_to_nas(staging_dir=root, nas_dir=nas_sim)
 assert ok and copied >= 5 and (nas_sim / "index.json").exists(), (ok, copied, msg)
+
+# 5. Tightened anti-slop, off-topic, cross-owner mirror dedup, and secret/Unicode redaction checks
+assert not cf.is_relevant({
+    "canonical_id": "hf-dataset:torchgeo/digital_typhoon",
+    "source": "huggingface-datasets",
+    "category": "thai_nlp_code",
+    "title": "torchgeo/digital_typhoon",
+    "tags": [],
+    "content": "Dataset: torchgeo/digital_typhoon\nDescription: Digital Typhoon: Long-term Satellite Image Dataset for Tropical Cyclones.",
+}), "Weather typhoon dataset must be rejected from thai_nlp_code"
+
+assert not cf.is_relevant({
+    "canonical_id": "arxiv:2611.35066",
+    "source": "arxiv",
+    "category": "thai_speech",
+    "title": "Vietnamese Speech Recognition on Edge",
+    "tags": ["cs.AR"],
+    "content": "Title: Vietnamese Speech Recognition on Edge\nAuthors: Thai Bao Huynh\n\nAbstract:\nReal-time Vietnamese Automatic Speech Recognition.",
+}), "Author named Thai must not pass thai_speech"
+
+assert not cf.is_relevant({
+    "canonical_id": "arxiv:2611.41283",
+    "source": "arxiv",
+    "category": "cyber_yellow",
+    "title": "NavA11y: WCAG 2.4 Focus-Behavior Evaluation",
+    "tags": ["cs.SE"],
+    "content": "Title: NavA11y\n\nAbstract:\nPrior work relies on static analysis to detect accessibility violations under WCAG 2.4.",
+}), "WCAG accessibility paper must be rejected from cyber_yellow"
+
+assert not cf.is_relevant({
+    "canonical_id": "hf-dataset:the-malware-files/pentimento-core",
+    "source": "huggingface-datasets",
+    "category": "cyber_blue",
+    "title": "the-malware-files/pentimento-core",
+    "tags": ["image-classification"],
+    "content": "Dataset: the-malware-files/pentimento-core\nDescription: A steganalysis corpus of 10,000 cover photographs and stego pairs.",
+}), "Owner org name + steganalysis must not pass cyber_blue"
+
+yaml_stub_score, yaml_notes = cf.score_quality({
+    "source": "huggingface-datasets",
+    "signals": {"downloads": 75},
+    "content": "Dataset: x/y\nURL: https://huggingface.co/datasets/x/y\nLicense: cc-by-4.0\nDescription: ---\r\nlicense: cc-by-4.0\r\n---",
+}, "free_commercial")
+assert yaml_stub_score < 60 and "boilerplate_or_empty_description" in yaml_notes, (yaml_stub_score, yaml_notes)
+
+placeholder_score, ph_notes = cf.score_quality({
+    "source": "huggingface-datasets",
+    "signals": {"downloads": 1200},
+    "content": "Dataset: x/z\nURL: https://huggingface.co/datasets/x/z\nLicense: mit\nDescription: Public Hugging Face dataset metadata indexed for category curation.",
+}, "free_commercial")
+assert placeholder_score < 60 and "boilerplate_or_empty_description" in ph_notes, (placeholder_score, ph_notes)
+
+# Expanded secret & Unicode smuggling redaction (preserving Thai script)
+leaked = (
+    "HF=hf_" + "A" * 24
+    + " AWS=ASIA" + "1" * 16
+    + " DB=postgres://admin:supersecret@db.local/prod"
+    + " ภาษาไทย "
+    + "\U000e0100\U000e0101J\u0301\u0302\u0303\u0304AIL"
+)
+cleaned = cf.redact(leaked)
+assert "hf_" + "A" * 24 not in cleaned
+assert "ASIA" + "1" * 16 not in cleaned
+assert "supersecret" not in cleaned
+assert "ภาษาไทย" in cleaned
+assert "\U000e0100" not in cleaned and "\u0301\u0302\u0303" not in cleaned
+
+# Cross-owner mirror body dedup vs same-owner sibling preservation
+dedup2 = cf.DedupStore(tmp / "mirror_dedup.sqlite")
+mirror_body = (
+    "A large-scale labeled cybersecurity dataset derived from production Security Operations Center "
+    "data with 114 million sanitized security events across five organizations and twelve thousand "
+    "incident provenance graphs for threat hunting and SIEM evaluation."
+)
+orig_item = {
+    "canonical_id": "hf-dataset:orgA/siem-corpus",
+    "category": "cyber_blue",
+    "title": "orgA/siem-corpus",
+    "content": f"Dataset: orgA/siem-corpus\nDescription: {mirror_body}",
+}
+sibling_item = {
+    "canonical_id": "hf-dataset:orgA/siem-corpus-100m",
+    "category": "cyber_blue",
+    "title": "orgA/siem-corpus-100m",
+    "content": f"Dataset: orgA/siem-corpus-100m\nDescription: {mirror_body}",
+}
+cross_mirror = {
+    "canonical_id": "hf-dataset:orgB/siem-corpus-reupload",
+    "category": "cyber_purple",
+    "title": "orgB/siem-corpus-reupload",
+    "content": f"Dataset: orgB/siem-corpus-reupload\nDescription: {mirror_body}",
+}
+assert dedup2.check_duplicate(orig_item) is None
+dedup2.record(orig_item, "free_commercial", 90, "r1")
+assert dedup2.check_duplicate(sibling_item) is None, "Same-owner sibling variant should be preserved"
+assert dedup2.check_duplicate(cross_mirror) == "near_duplicate_content", "Cross-owner mirror must be deduplicated"
+dedup2.close()
 
 print("corpus_factory ok")

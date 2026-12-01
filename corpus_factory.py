@@ -34,13 +34,20 @@ from pathlib import Path
 USER_AGENT = "data-factory-corpus/1.0 (+https://github.com/Boom-Vitt/data-factory)"
 
 SECRETS = re.compile(
-    r"sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}"
-    r"|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{35}"
+    r"sk-[A-Za-z0-9_-]{20,}|(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,}"
+    r"|hf_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{20,}"
+    r"|npm_[A-Za-z0-9]{36}|pypi-[A-Za-z0-9_-]{40,}"
+    r"|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}"
+    r"|(?:AKIA|ASIA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{35}"
     r"|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
     r"|(?<=[Bb]earer )[A-Za-z0-9._~+/-]{20,}"
+    r"|\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp|smb)://[^/\s:@]+:[^/\s@]+@[^\s]+"
     r"|-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----",
     re.S,
 )
+
+UNICODE_SMUGGLE = re.compile(r"[\U000E0000-\U000E01EF]+")
+ZALGO_SPAM = re.compile(r"[\u0300-\u036f]{3,}")
 
 # --- Categories & Queries -----------------------------------------------------
 
@@ -130,7 +137,7 @@ CATEGORIES = {
     "thai_ocr": {
         "label": "Thai OCR Datasets, Papers & Document Parsing",
         "arxiv": [
-            'all:("Thai" AND ("OCR" OR "document parsing" OR "handwritten" OR "optical character recognition"))',
+            '(ti:"Thai" OR abs:"Thai") AND (ti:"OCR" OR abs:"OCR" OR abs:"document parsing" OR abs:"handwritten" OR abs:"optical character recognition")',
         ],
         "hf_datasets": [
             {"search": "thai ocr", "sort": "downloads", "limit": 10},
@@ -143,7 +150,7 @@ CATEGORIES = {
     "thai_speech": {
         "label": "Thai Speech-to-Text (ASR) & Voice Cloning (TTS)",
         "arxiv": [
-            'all:("Thai" AND ("speech recognition" OR "ASR" OR "text-to-speech" OR "voice cloning"))',
+            '(ti:"Thai" OR abs:"Thai") AND (ti:"speech" OR abs:"speech recognition" OR abs:"ASR" OR abs:"text-to-speech" OR abs:"voice cloning")',
         ],
         "hf_datasets": [
             {"search": "thai speech", "sort": "downloads", "limit": 10},
@@ -157,7 +164,7 @@ CATEGORIES = {
     "thai_nlp_code": {
         "label": "Thai NLP, Instructions, Knowledge & Coding Corpora",
         "arxiv": [
-            'all:("Thai" AND ("large language model" OR "instruction tuning" OR "benchmark" OR "RAG")) AND (cat:cs.CL OR cat:cs.AI)',
+            '(ti:"Thai" OR abs:"Thai") AND (abs:"large language model" OR abs:"instruction tuning" OR abs:"benchmark" OR abs:"RAG") AND (cat:cs.CL OR cat:cs.AI)',
         ],
         "hf_datasets": [
             {"filter": "language:th", "sort": "downloads", "limit": 15},
@@ -172,24 +179,48 @@ CATEGORIES = {
 # --- License Classification ---------------------------------------------------
 
 FREE_COMMERCIAL_LICENSES = {
-    "mit", "apache-2.0", "apache2", "bsd", "bsd-2-clause", "bsd-3-clause",
-    "cc0-1.0", "cc0", "cc-by-4.0", "cc-by-3.0", "cc-by-2.0", "cc-by",
+    "mit", "mit-0", "apache-2.0", "apache2", "apache-2", "bsd", "bsd-2-clause", "bsd-3-clause",
+    "cc0-1.0", "cc0", "cc-by-4.0", "cc-by-3.0", "cc-by-2.5", "cc-by-2.0", "cc-by",
     "unlicense", "isc", "wtfpl", "zlib", "mpl-2.0", "odc-by",
     "cdla-permissive-1.0", "cdla-permissive-2.0", "public-domain",
     "nvidia-open-model-license", "arxiv-cc-by-4.0", "0bsd", "bsl-1.0",
 }
 
 FREE_SHAREALIKE_LICENSES = {
-    "cc-by-sa-4.0", "cc-by-sa-3.0", "cc-by-sa", "odbl", "odc-odbl",
-    "gpl-3.0", "gpl-2.0", "agpl-3.0", "lgpl-3.0", "lgpl-2.1", "eupl-1.2",
-    "cdla-sharing-1.0", "artistic-2.0",
+    "cc-by-sa-4.0", "cc-by-sa-3.0", "cc-by-sa-2.5", "cc-by-sa-2.0", "cc-by-sa",
+    "odbl", "odc-odbl",
+    "gpl-3.0", "gpl-3.0-only", "gpl-3.0-or-later",
+    "gpl-2.0", "gpl-2.0-only", "gpl-2.0-or-later",
+    "agpl-3.0", "agpl-3.0-only", "agpl-3.0-or-later",
+    "lgpl-3.0", "lgpl-3.0-only", "lgpl-3.0-or-later",
+    "lgpl-2.1", "lgpl-2.1-only", "lgpl-2.1-or-later",
+    "eupl-1.2", "epl-2.0", "cdla-sharing-1.0", "artistic-2.0",
 }
 
 RESTRICTED_TOKENS = (
-    "nc", "non-commercial", "noncommercial", "nd", "rail", "research",
-    "proprietary", "commercial", "paid", "llama", "gemma", "noassertion",
-    "unknown", "other", "custom",
+    "-nc", "non-commercial", "noncommercial", "-nd", "rail", "openrail", "research",
+    "proprietary", "commercial", "paid", "llama", "gemma", "busl", "sspl",
+    "commons-clause", "noassertion", "unknown", "other", "custom",
 )
+
+
+def _classify_single_license(raw, notes_lo=""):
+    raw = (raw or "").strip().lower().replace("license:", "").strip()
+    if raw == "nvidia-open-model-license" or "nvidia-open-model-license" in raw:
+        return "free_commercial", "NVIDIA Open Model License (commercial use & outputs allowed)"
+    if raw in FREE_COMMERCIAL_LICENSES:
+        return "free_commercial", f"Permissive free license ({raw})"
+    if raw in FREE_SHAREALIKE_LICENSES:
+        return "free_sharealike", f"Copyleft / ShareAlike license ({raw}) — verify before closed commercial training"
+    if not raw or raw in ("none", "unknown", "noassertion", "other", "custom"):
+        if "nvidia open model license" in notes_lo and not any(
+            tok in notes_lo for tok in ("cc-by-nc", "non-commercial", "noncommercial", "rail-m", "research-use-rail")
+        ):
+            return "free_commercial", "NVIDIA Open Model License (commercial use & outputs allowed)"
+        return "to_buy_or_restricted", f"Missing or custom/unclear license ({raw or 'unspecified'}) — audit or purchase rights before training"
+    if any(tok in raw for tok in ("-nc", "non-commercial", "noncommercial", "rail", "openrail", "llama", "gemma", "-nd", "busl", "sspl", "commons-clause")):
+        return "to_buy_or_restricted", f"Restricted / Non-Commercial / Custom license ({raw}) — separate commercial license required"
+    return "to_buy_or_restricted", f"Unverified license ({raw}) — held out of free training pool"
 
 
 def classify_license(license_id, gated=False, notes=""):
@@ -197,24 +228,28 @@ def classify_license(license_id, gated=False, notes=""):
       - 'free_commercial': safe for commercial RAG + fine-tuning
       - 'free_sharealike': free for RAG/research, has ShareAlike/copyleft obligations
       - 'to_buy_or_restricted': excluded from free pool -> routed to to_buy_list
+
+    Supports single SPDX/HF tags as well as multi-license lists or comma/semicolon-separated
+    strings, applying strictest-wins precedence (to_buy_or_restricted > free_sharealike > free_commercial).
     """
     if gated:
         return "to_buy_or_restricted", "Gated dataset/model requiring manual approval or license agreement"
-    raw = (license_id or "").strip().lower()
-    raw = raw.replace("license:", "").strip()
     notes_lo = (notes or "").lower()
+    if isinstance(license_id, (list, tuple, set)):
+        parts = [str(x).strip() for x in license_id if str(x).strip()]
+    else:
+        raw_str = (license_id or "").strip()
+        parts = [p.strip() for p in re.split(r"[,;]+", raw_str) if p.strip()] if raw_str else []
+    if not parts:
+        return _classify_single_license("", notes_lo=notes_lo)
 
-    if "nvidia-open-model-license" in raw or "nvidia open model license" in notes_lo:
-        return "free_commercial", "NVIDIA Open Model License (commercial use & outputs allowed)"
-    if raw in FREE_COMMERCIAL_LICENSES:
-        return "free_commercial", f"Permissive free license ({raw})"
-    if raw in FREE_SHAREALIKE_LICENSES:
-        return "free_sharealike", f"Copyleft / ShareAlike license ({raw}) — verify before closed commercial training"
-    if not raw or raw in ("none", "unknown", "noassertion", "other"):
-        return "to_buy_or_restricted", f"Missing or custom/unclear license ({raw or 'unspecified'}) — audit or purchase rights before training"
-    if any(tok in raw for tok in ("-nc", "non-commercial", "noncommercial", "rail", "llama", "gemma", "nd")):
-        return "to_buy_or_restricted", f"Restricted / Non-Commercial / Custom license ({raw}) — separate commercial license required"
-    return "to_buy_or_restricted", f"Unverified license ({raw}) — held out of free training pool"
+    severity = {"free_commercial": 0, "free_sharealike": 1, "to_buy_or_restricted": 2}
+    worst = None
+    for part in parts:
+        res = _classify_single_license(part, notes_lo=notes_lo)
+        if worst is None or severity[res[0]] > severity[worst[0]]:
+            worst = res
+    return worst
 
 
 # --- Curated To-Buy / Commercial License Wishlist Baseline --------------------
@@ -298,7 +333,7 @@ DISTILLATION_AUDIT = [
     {"model": "iapp/OpenThai2.2-OCR-Markdown-20261127", "category": "Thai OCR", "license": "NVIDIA Open Model License", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "NVIDIA Open Model License explicitly imposes NO restrictions on model outputs."},
     {"model": "nectec/Pathumma-asr-streaming-th-0.6b", "category": "Thai ASR", "license": "NVIDIA Open Model License", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "NVIDIA Open Model License allows commercial use & unrestricted outputs."},
     {"model": "nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B", "category": "Multilingual/Thai ASR", "license": "NVIDIA Open Model License", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "Explicitly grants unrestricted use/sharing of generated outputs."},
-    {"model": "aisingapore/Qwen-SEA-LION-v5-9B-GGUF", "category": "Thai / SEA LLM", "license": "MIT", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "MIT license (verify base repo matches MIT before large-scale distillation)."},
+    {"model": "aisingapore/Qwen-SEA-LION-v5-9B-GGUF", "category": "Thai / SEA LLM", "license": "MIT", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "MIT license; verified base repo aisingapore/Qwen-SEA-LION-v5-9B is also MIT (fine-tuned on Apache-2.0 Qwen/Qwen3.5-9B, ungated)."},
     {"model": "openbmb/VoxCPM2", "category": "Thai TTS / Voice Clone", "license": "Apache-2.0", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "Apache-2.0; synthetic speech generation allowed (respect voice-owner consent)."},
     {"model": "Zyphra/ZONOS3-Mini", "category": "Thai TTS / Voice Clone", "license": "Apache-2.0", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "Apache-2.0; commercial synthetic audio allowed (with speaker consent)."},
     {"model": "baidu/Unlimited-OCR-2", "category": "OCR (Multilingual)", "license": "MIT", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "MIT license; safe teacher for OCR distillation."},
@@ -460,6 +495,44 @@ def jaccard(a, b):
     return inter / float(len(a | b))
 
 
+HEADER_LINE_RE = re.compile(
+    r"^(?:Dataset|Repository|URL|License|Downloads|Likes|Languages|Topics|Authors|Published|Categories|HuggingFace Papers|Upvotes|Frontier Paper|Title)\s*:.*$",
+    re.M,
+)
+YAML_FRONTMATTER_RE = re.compile(r"^---\r?\n.*?\r?\n---(?:\r?\n|$)", re.S)
+YAML_ONLY_RE = re.compile(r"^\s*---\r?\n.*?\r?\n---\s*$", re.S)
+PLACEHOLDER_DESC_RE = re.compile(
+    r"^(?:public hugging face dataset metadata indexed for category curation\.?|no description provided\.?)$",
+    re.I,
+)
+BADGE_RE = re.compile(r"\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)|!\[[^\]]*\]\([^)]*\)")
+HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
+HTML_TAG_RE = re.compile(r"<[^>]+>")
+SEE_FULL_RE = re.compile(r"See the full description on the dataset page:\s*\S+", re.I)
+
+
+def extract_body_text(content):
+    """Extract semantic prose from structured item content, excluding synthetic metadata headers & badges."""
+    text = content or ""
+    if "\nDescription:" in text:
+        body = text.split("\nDescription:", 1)[1].strip()
+    elif "\nAbstract:\n" in text:
+        body = text.split("\nAbstract:\n", 1)[1].strip()
+    else:
+        body = HEADER_LINE_RE.sub("", text).strip()
+    body = YAML_FRONTMATTER_RE.sub("", body).strip()
+    body = HTML_COMMENT_RE.sub(" ", body)
+    body = BADGE_RE.sub(" ", body)
+    body = HTML_TAG_RE.sub(" ", body)
+    body = SEE_FULL_RE.sub(" ", body)
+    return " ".join(body.split())
+
+
+def _owner_of(title):
+    t = (title or "").strip().lower()
+    return t.split("/", 1)[0] if "/" in t else ""
+
+
 class DedupStore:
     def __init__(self, db_path):
         self.db_path = Path(db_path)
@@ -476,20 +549,36 @@ class DedupStore:
                 url TEXT,
                 quality_score INTEGER,
                 round_id TEXT,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                body_text TEXT DEFAULT ''
             )"""
         )
+        cols = {row[1] for row in self.conn.execute("PRAGMA table_info(items)").fetchall()}
+        if "body_text" not in cols:
+            self.conn.execute("ALTER TABLE items ADD COLUMN body_text TEXT DEFAULT ''")
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_content ON items(content_sha256)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_title ON items(title_sha256)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_cat ON items(category)")
         self.conn.commit()
         self._cat_shingles = {}
+        self._all_body_shingles = None
 
     def _load_cat_shingles(self, category):
         if category not in self._cat_shingles:
             cur = self.conn.execute("SELECT title FROM items WHERE category = ?", (category,))
             self._cat_shingles[category] = [shingles(row[0]) for row in cur.fetchall()]
         return self._cat_shingles[category]
+
+    def _load_body_shingles(self):
+        if self._all_body_shingles is None:
+            cur = self.conn.execute("SELECT title, body_text FROM items WHERE body_text IS NOT NULL AND body_text != ''")
+            loaded = []
+            for title, body_text in cur.fetchall():
+                bs = shingles(body_text)
+                if len(bs) >= 15:
+                    loaded.append((_owner_of(title), bs))
+            self._all_body_shingles = loaded
+        return self._all_body_shingles
 
     def check_duplicate(self, item):
         """Return duplicate reason string, or None if unique."""
@@ -509,21 +598,35 @@ class DedupStore:
             for prev in self._load_cat_shingles(item["category"]):
                 if jaccard(s, prev) >= 0.85:
                     return "near_duplicate_title"
+
+        body = extract_body_text(item.get("content", ""))
+        bs = shingles(body)
+        if len(bs) >= 15:
+            owner = _owner_of(item.get("title", ""))
+            for prev_owner, prev_bs in self._load_body_shingles():
+                if owner and prev_owner and owner == prev_owner:
+                    continue
+                if jaccard(bs, prev_bs) >= 0.78:
+                    return "near_duplicate_content"
         return None
 
     def record(self, item, bucket, quality_score, round_id):
         c_hash = hashlib.sha256(norm_text(item.get("content", "")).encode("utf-8")).hexdigest()
         t_hash = hashlib.sha256(norm_text(item.get("title", "")).encode("utf-8")).hexdigest()
+        body = extract_body_text(item.get("content", ""))[:1500]
         now = datetime.now(timezone.utc).isoformat()
         self.conn.execute(
             """INSERT OR IGNORE INTO items
-               (canonical_id, content_sha256, title_sha256, category, bucket, title, url, quality_score, round_id, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               (canonical_id, content_sha256, title_sha256, category, bucket, title, url, quality_score, round_id, created_at, body_text)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (item["canonical_id"], c_hash, t_hash, item["category"], bucket,
-             item["title"], item.get("url", ""), int(quality_score), round_id, now),
+             item["title"], item.get("url", ""), int(quality_score), round_id, now, body),
         )
         self.conn.commit()
         self._load_cat_shingles(item["category"]).append(shingles(item.get("title", "")))
+        bs = shingles(body)
+        if len(bs) >= 15:
+            self._load_body_shingles().append((_owner_of(item.get("title", "")), bs))
 
     def total_count(self):
         return self.conn.execute("SELECT COUNT(*) FROM items").fetchone()[0]
@@ -602,7 +705,7 @@ def _fetch_hf_readme_snippet(did, repo_type="datasets", max_chars=2800):
     url = f"https://huggingface.co/{prefix}{did}/raw/main/README.md"
     try:
         raw = http_get(url, timeout=8)
-        raw = re.sub(r"^---\n.*?\n---\n", "", raw, flags=re.S).strip()
+        raw = YAML_FRONTMATTER_RE.sub("", raw).strip()
         return raw[:max_chars]
     except Exception:
         return ""
@@ -629,7 +732,7 @@ def scrape_hf_datasets(category, params, max_results=8, offset=0, sort_override=
             continue
         tags = d.get("tags") or []
         lics = [t.split(":", 1)[1] for t in tags if isinstance(t, str) and t.startswith("license:")]
-        lic = lics[0] if lics else ""
+        lic = ",".join(dict.fromkeys(lics)) if lics else ""
         gated = bool(d.get("gated"))
         desc = " ".join(str(d.get("description") or "").split())
         if len(desc) < 160 and not gated:
@@ -773,29 +876,65 @@ def scrape_github_repos(category, query, max_results=6, token=None, page=1, sort
 # --- Quality Scoring & 10-Bot Council Evaluation ------------------------------
 
 def redact(text):
-    return SECRETS.sub("[REDACTED]", text or "")
+    out = SECRETS.sub("[REDACTED]", text or "")
+    out = UNICODE_SMUGGLE.sub("", out)
+    out = ZALGO_SPAM.sub("", out)
+    return out
 
 
 CATEGORY_REQUIRED_PATTERNS = {
-    "rag_frontier": re.compile(r"\b(rag|retrieval[- ]augmented|graphrag|rerank\w*|dense retrieval|hybrid search|hybrid retrieval|vector search|bm25|passage retrieval)\b", re.I),
-    "cyber_blue": re.compile(r"\b(soc|siem|sigma|yara|dfir|d3fend|malware|intrusion|threat hunting|threat detection|incident response|cybersecurity|blue[- ]team)\b", re.I),
-    "cyber_red": re.compile(r"\b(red[- ]team\w*|mitre att&ck|att&ck|adversary emulation|penetration test\w*|pentest\w*|exploit\w*|offensive security|jailbreak)\b", re.I),
-    "cyber_purple": re.compile(r"\b(purple[- ]team|detection engineering|attack simulation|breach and attack|caldera|atomic red|cyber defense|adversary|mitre)\b", re.I),
-    "cyber_yellow": re.compile(r"\b(appsec|owasp|sast|dast|semgrep|codeql|secure coding|vulnerability|cve|cwe|fuzzing|static analysis|code security)\b", re.I),
-    "devsecops_coding": re.compile(r"\b(devsecops|sbom|supply chain|ci/cd|iac|trivy|swe-bench|code generation|coding agent|code instruct|software engineering|code review|kubernetes security)\b", re.I),
-    "thai_ocr": re.compile(r"\b(ocr|document parsing|handwrit\w*|text recognition|thai|ภาษาไทย)\b|[\u0e00-\u0e7f]", re.I),
-    "thai_speech": re.compile(r"\b(asr|speech|tts|voice|audio|transcrib\w*|thai|ภาษาไทย)\b|[\u0e00-\u0e7f]", re.I),
-    "thai_nlp_code": re.compile(r"\b(thai|thailand|pythainlp|openthaigpt|typhoon|sea-lion|wangchan|pathumma)\b|[\u0e00-\u0e7f]", re.I),
+    "rag_frontier": re.compile(r"\b(rag|retrieval[- ]augmented|graphrag|rerank\w*|dense retrieval|hybrid search|hybrid retrieval|vector search|bm25|passage retrieval|late interaction|colbert|colpali|semantic cach\w*|contextual retrieval)\b", re.I),
+    "cyber_blue": re.compile(r"\b(soc|siem|sigma|yara|dfir|d3fend|malware|intrusion|threat hunting|threat detection|incident response|cybersecurity|blue[- ]team|wazuh|suricata|falco)\b", re.I),
+    "cyber_red": re.compile(r"\b(red[- ]team\w*|mitre att&ck|att&ck|adversary emulation|penetration test\w*|pentest\w*|exploit\w*|offensive security|jailbreak|prompt injection|adversarial attack)\b", re.I),
+    "cyber_purple": re.compile(r"\b(purple[- ]team|detection engineering|attack simulation|breach and attack|caldera|atomic red|cyber defense|adversary|mitre|threat hunting|security operations)\b", re.I),
+    "cyber_yellow": re.compile(r"\b(appsec|owasp|sast|dast|semgrep|codeql|secure coding|vulnerability|vulnerabilities|cve|cwe|fuzzing|static analysis|code security|binary deobfuscation|sarif)\b", re.I),
+    "devsecops_coding": re.compile(r"\b(devsecops|sbom|supply chain|ci/cd|iac|trivy|syft|cyclonedx|spdx|slsa|swe-bench|code generation|coding agent|code agent|coding harness\w*|code instruct|software engineering|code review|kubernetes security|firmware security|coding sft)\b", re.I),
+    "thai_ocr": re.compile(r"\b(ocr|optical character|document parsing|document extraction|document understanding|handwrit\w*|text recognition|table recognition|layout analysis)\b", re.I),
+    "thai_speech": re.compile(r"\b(asr|speech|tts|voice|audio|transcrib\w*|phoneme|g2p|dictation|spoken)\b", re.I),
+    "thai_nlp_code": re.compile(r"\b(thai|thailand|pythainlp|openthaigpt|typhoon[- ]?(?:ai|ocr|asr|llm|v?\d|thai|gemma|qwen|llama)|scb-?10x|sea-lion|wangchan\w*|pathumma|ภาษาไทย)\b|[\u0e00-\u0e7f]", re.I),
 }
+
+THAI_SIGNAL_RE = re.compile(
+    r"\b(thai|thailand|isan|gowajee|typhoon[- ]?(?:ai|ocr|asr|llm|v?\d|thai)|scb-?10x|pythainlp|pythaiasr|pythaitts|openthaigpt|sea-lion|seacrowd|sea-g2p|wangchan\w*|pathumma|south ?east asian|ภาษาไทย)\b|[\u0e00-\u0e7f]",
+    re.I,
+)
+
+CATEGORY_EXCLUDE_PATTERNS = {
+    "cyber_blue": re.compile(r"\b(steganalysis|cover photographs|bossbase|stego pairs)\b", re.I),
+    "cyber_red": re.compile(r"\b(triton kernel|gpu kernel|cuda graph|kernel optimization)\b", re.I),
+    "cyber_purple": re.compile(r"\b(rigid body physics|collision detection library|physics engine)\b", re.I),
+    "cyber_yellow": re.compile(r"\b(wcag|accessibility violations|focus-behavior|gui testing|crash bugs)\b", re.I),
+    "devsecops_coding": re.compile(r"\b(robotic harness\w*|fine-grained manipulation|robot agents)\b", re.I),
+    "thai_nlp_code": re.compile(r"\b(tropical cyclone\w*|meteorolog\w*|weather forecast|satellite image dataset|hurricane|l10n[- ]thailand|odoo)\b", re.I),
+}
+
+
+def _relevance_haystack(item):
+    """Build relevance search text while stripping author/owner metadata that causes false positives."""
+    content = item.get("content") or ""
+    cleaned = re.sub(r"^(?:Authors|Dataset|Repository|URL)\s*:.*$", "", content, flags=re.M)
+    title = item.get("title") or ""
+    if "/" in title and item.get("source") in ("huggingface-datasets", "github"):
+        title = title.split("/", 1)[1]
+    tags = " ".join(item.get("tags") or [])
+    return f"{title}\n{tags}\n{cleaned}"
 
 
 def is_relevant(item):
     """Whole-word category relevance guard to reject off-topic search false positives."""
-    pat = CATEGORY_REQUIRED_PATTERNS.get(item.get("category"))
+    cat = item.get("category")
+    pat = CATEGORY_REQUIRED_PATTERNS.get(cat)
     if not pat:
         return True
-    hay = f"{item.get('title', '')}\n{' '.join(item.get('tags') or [])}\n{item.get('content', '')}"
-    return bool(pat.search(hay))
+    hay = _relevance_haystack(item)
+    if not pat.search(hay):
+        return False
+    excl = CATEGORY_EXCLUDE_PATTERNS.get(cat)
+    if excl and excl.search(hay):
+        return False
+    if cat == "thai_speech" and not THAI_SIGNAL_RE.search(hay):
+        return False
+    return True
 
 
 def score_quality(item, license_bucket):
@@ -804,10 +943,18 @@ def score_quality(item, license_bucket):
     notes = []
     content = item.get("content") or ""
     sig = item.get("signals") or {}
+    raw_desc = content.split("\nDescription:", 1)[1].strip() if "\nDescription:" in content else ""
+    body = extract_body_text(content)
 
-    if len(content) >= 400:
+    if (raw_desc and (PLACEHOLDER_DESC_RE.match(raw_desc) or YAML_ONLY_RE.match(raw_desc))) or not body:
+        score -= 35
+        notes.append("boilerplate_or_empty_description")
+    elif len(body) < 40:
+        score -= 25
+        notes.append("thin_description_stub")
+    elif len(content) >= 400 and len(body) >= 120:
         score += 18
-    elif len(content) >= 180:
+    elif len(content) >= 180 and len(body) >= 60:
         score += 12
     elif len(content) < 90:
         score -= 20
@@ -842,6 +989,10 @@ def score_quality(item, license_bucket):
 
     if SECRETS.search(content):
         notes.append("secret_redacted")
+
+    if UNICODE_SMUGGLE.search(content) or ZALGO_SPAM.search(content):
+        score -= 10
+        notes.append("unicode_obfuscation_sanitized")
 
     score = max(0, min(100, score))
     return score, notes

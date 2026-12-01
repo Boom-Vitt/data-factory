@@ -1,6 +1,6 @@
 # Open-Weight Model Distillation & Synthetic Data Rights Audit
 
-Updated: 2026-12-01 18:46 UTC
+Updated: 2026-12-01 18:47 UTC
 
 | Model | Category | License | Distillation Status | Commercial Synthetic Data | Notes |
 |---|---|---|---|:---:|---|
@@ -21,7 +21,7 @@ Updated: 2026-12-01 18:46 UTC
 | [iapp/OpenThai2.2-OCR-Markdown-20261127](https://huggingface.co/iapp/OpenThai2.2-OCR-Markdown-20261127) | Thai OCR | `NVIDIA Open Model License` | **ALLOWED** | ✓ | NVIDIA Open Model License explicitly imposes NO restrictions on model outputs. |
 | [nectec/Pathumma-asr-streaming-th-0.6b](https://huggingface.co/nectec/Pathumma-asr-streaming-th-0.6b) | Thai ASR | `NVIDIA Open Model License` | **ALLOWED** | ✓ | NVIDIA Open Model License allows commercial use & unrestricted outputs. |
 | [nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B) | Multilingual/Thai ASR | `NVIDIA Open Model License` | **ALLOWED** | ✓ | Explicitly grants unrestricted use/sharing of generated outputs. |
-| [aisingapore/Qwen-SEA-LION-v5-9B-GGUF](https://huggingface.co/aisingapore/Qwen-SEA-LION-v5-9B-GGUF) | Thai / SEA LLM | `MIT` | **ALLOWED** | ✓ | MIT license (verify base repo matches MIT before large-scale distillation). |
+| [aisingapore/Qwen-SEA-LION-v5-9B-GGUF](https://huggingface.co/aisingapore/Qwen-SEA-LION-v5-9B-GGUF) | Thai / SEA LLM | `MIT` | **ALLOWED** | ✓ | MIT license; verified base repo aisingapore/Qwen-SEA-LION-v5-9B is also MIT (fine-tuned on Apache-2.0 Qwen/Qwen3.5-9B, ungated). |
 | [openbmb/VoxCPM2](https://huggingface.co/openbmb/VoxCPM2) | Thai TTS / Voice Clone | `Apache-2.0` | **ALLOWED** | ✓ | Apache-2.0; synthetic speech generation allowed (respect voice-owner consent). |
 | [Zyphra/ZONOS3-Mini](https://huggingface.co/Zyphra/ZONOS3-Mini) | Thai TTS / Voice Clone | `Apache-2.0` | **ALLOWED** | ✓ | Apache-2.0; commercial synthetic audio allowed (with speaker consent). |
 | [baidu/Unlimited-OCR-2](https://huggingface.co/baidu/Unlimited-OCR-2) | OCR (Multilingual) | `MIT` | **ALLOWED** | ✓ | MIT license; safe teacher for OCR distillation. |
