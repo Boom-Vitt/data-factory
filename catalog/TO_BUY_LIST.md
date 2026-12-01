@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-01 19:48 UTC | Total items: 1082
+Updated: 2026-12-01 19:49 UTC | Total items: 1082
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
