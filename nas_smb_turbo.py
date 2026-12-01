@@ -121,7 +121,9 @@ def _sync_to_nas_smb3_locked(staging, nas_host, share, subdir, offload_over_gb, 
 
     all_files = [p for p in staging.rglob("*") if p.is_file()]
     for src in all_files:
-        if src.name in ("scrape.lock", "harvest.lock", "ocr.lock", "nas_sync.lock", "nas_synced_manifest.json"):
+        if ".hf_row_cache" in src.parts or ".hf_ocr_cache" in src.parts:
+            continue
+        if src.name in ("scrape.lock", "harvest.lock", "ocr.lock", "nas_sync.lock", "continuous_runner.lock", "nas_synced_manifest.json"):
             continue
         if src.suffix in (".tmp", ".part", ".lock") or "-journal" in src.name or "-wal" in src.name or "-shm" in src.name:
             continue

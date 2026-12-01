@@ -72,6 +72,10 @@ VERIFIED_HF_ROW_SOURCES = [
     ("thai_nlp_code", "DuckerMaster/Thai-Unstructured-Address-Parsing", "mit"),
     ("thai_nlp_code", "DuckerMaster/Thai-Natural-DateTime-Dataset", "cc-by-4.0"),
     ("thai_nlp_code", "open-law-data-thailand/soc-ratchakitcha", "cc-by-4.0"),
+    ("thai_nlp_code", "aice-triadic/matra-thai-legal", "cc-by-4.0"),
+    ("thai_nlp_code", "pythainlp/thainer-corpus-v2.2", "cc-by-3.0"),
+    ("thai_nlp_code", "wannaphong/thai-tourist-attraction-text", "odc-by"),
+    ("thai_nlp_code", "pythainlp/oasst2_thai_top1_chat_format", "apache-2.0"),
     ("thai_speech", "typhoon-ai/thai-dialect-isan-dataset", "apache-2.0"),
     ("thai_speech", "pythainlp/MakHamTTS-dataset", "cc-by-4.0"),
     ("thai_speech", "pythainlp/som_tts_dataset", "cc-by-4.0"),
@@ -81,6 +85,9 @@ VERIFIED_HF_ROW_SOURCES = [
     ("thai_speech", "KittipatPaisanpudinun/Thai-Food-Ordering-Dataset", "cc-by-4.0"),
     ("thai_speech", "typhoon-ai/isan-phonetic-dictionary", "apache-2.0"),
     ("thai_speech", "pythainlp/thai-g2p-v4-dataset", "cc0-1.0"),
+    ("thai_speech", "Porameht/processed-cv-17-th-130k", "cc0-1.0"),
+    ("thai_speech", "lomasub/thai_asr_corrected", "cc-by-4.0"),
+    ("thai_speech", "lunarlist/edited_common_voice", "mit"),
     ("rag_frontier", "G4KMU/t2-ragbench", "cc-by-4.0"),
     ("rag_frontier", "KaLM-Embedding/KaLM-reranker-training-data", "mit"),
     ("rag_frontier", "cross-encoder/ettin-reranker-v1-data", "apache-2.0"),
@@ -621,8 +628,21 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
     )
 
     # Thai speech transcript & G2P rows
-    if cat == "thai_speech" and not q and (clean_dict.get("text") or clean_dict.get("asr_text") or clean_dict.get("word")):
-        tr = _redact_all(str(clean_dict.get("text") or clean_dict.get("asr_text") or clean_dict.get("word") or "").strip())
+    if cat == "thai_speech" and not q and (
+        clean_dict.get("text")
+        or clean_dict.get("asr_text")
+        or clean_dict.get("sentence")
+        or clean_dict.get("corrected_label")
+        or clean_dict.get("word")
+    ):
+        tr = _redact_all(str(
+            clean_dict.get("text")
+            or clean_dict.get("asr_text")
+            or clean_dict.get("sentence")
+            or clean_dict.get("corrected_label")
+            or clean_dict.get("word")
+            or ""
+        ).strip())
         phon = _redact_all(str(clean_dict.get("phoneme") or clean_dict.get("pronunciation") or clean_dict.get("ipa") or "").strip())
         if len(tr) < 2 or _is_slop_text(tr) or not _passes_category_lang_gate(cat, clean_dict, tr):
             return None, None
@@ -764,8 +784,8 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
     except ImportError:
         has_arrow = False
 
-    tmp_cache = Path(staging) / "state" / ".hf_row_cache"
-    tmp_cache.mkdir(parents=True, exist_ok=True)
+    import tempfile as _tempfile
+    tmp_cache = Path(_tempfile.mkdtemp(prefix="hf_row_cache_"))
 
     for cat, ds, lic in selected:
         allowed, verified_lic, gate_reason = _verify_hf_dataset_license(ds, declared_lic=lic, hdrs=hdrs, cache=lic_cache)
@@ -819,7 +839,7 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                         cur_row += rg_rows
                         continue
                     schema_names = pf.schema.names
-                    keep_cols = [c for c in schema_names if c.lower() not in ("image", "audio", "bytes", "image_bytes")]
+                    keep_cols = [c for c in schema_names if c.lower() not in ("image", "audio", "audio_filepath", "bytes", "image_bytes")]
                     tbl = pf.read_row_group(rg, columns=keep_cols or None)
                     for robj in tbl.to_pylist():
                         if cur_row < r_off:
@@ -890,13 +910,7 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
             total_added += ds_added
         per_source.append({"dataset": ds, "category": cat, "added": ds_added, "shard": target_file, "next_offset": cur_info["row_offset"]})
 
-    try:
-        cache_sz = sum(p.stat().st_size for p in tmp_cache.rglob("*") if p.is_file())
-        if cache_sz > 1500 * 1024 * 1024:
-            shutil.rmtree(tmp_cache, ignore_errors=True)
-    except Exception:
-        pass
-
+    shutil.rmtree(tmp_cache, ignore_errors=True)
     return total_added, per_source
 
 

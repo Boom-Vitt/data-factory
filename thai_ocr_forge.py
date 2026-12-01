@@ -134,6 +134,15 @@ REAL_THAI_OCR_DATASETS = [
         "max_images_per_cycle": 120,
         "description": "OpenThaiGPT Handwritten & Document OCR Eval (ShareAlike — eval only)",
     },
+    {
+        "dataset": "botnick/Netra-Thai-Accounting-Synth",
+        "license": "cc-by-sa-4.0",
+        "bucket": "free_sharealike",
+        "kind": "parquet_images",
+        "max_shards_per_cycle": 2,
+        "extract_png_samples_per_shard": 25,
+        "description": "Netra Thai Accounting Synth: invoices, tax invoices, 50-Tawi, POS & bank slips with Markdown OCR + KIE (ShareAlike — eval only)",
+    },
 ]
 
 SWIFT_BATCH_RENDERER_SRC = r"""
@@ -248,6 +257,10 @@ THAI_STORES = [
     "ศูนย์บริการซ่อมบำรุงอุปกรณ์สำนักงาน กรุงธนบุรี",
     "โรงพยาบาลเฉพาะทางเวชศาสตร์ฟื้นฟู ปทุมวัน",
     "บริษัท นครหลวง พลังงานสะอาด จำกัด (มหาชน)",
+    "บริษัท ธนบุรี ออโตเมชัน แอนด์ โรโบติกส์ จำกัด",
+    "สำนักงานบัญชีและตรวจสอบภายใน ศรีอยุธยา",
+    "ร้านเครื่องเขียนและอุปกรณ์ศิลปะ วังบูรพา",
+    "บริษัท เชียงราย คอฟฟี่ โรสเตอร์ส จำกัด (สาขา ๐๐๐๐๔)",
 ]
 
 THAI_ITEMS = [
@@ -269,6 +282,12 @@ THAI_ITEMS = [
     ("ชาเขียวมัทฉะลาเต้ หวานน้อย", 85.00),
     ("อุปกรณ์แปลงสัญญาณ USB-C เป็น HDMI 4K", 490.00),
     ("แฟ้มเอกสารสันกว้าง ๓ นิ้ว (แพ็ค ๖ ชิ้น)", 340.00),
+    ("ค่าบริการสอบบัญชีและปิดงบการเงินประจำปี", 28000.00),
+    ("ฮาร์ดดิสก์ NAS Enterprise SATA 16TB", 11900.00),
+    ("ค่าเช่าพื้นที่ตู้แร็คศูนย์ข้อมูล (รายเดือน)", 6800.00),
+    ("อุปกรณ์อ่านบัตรสมาร์ทการ์ด USB-A", 420.00),
+    ("ใบเสร็จค่าธรรมเนียมจดทะเบียนเครื่องหมายการค้า", 1000.00),
+    ("ชุดตรวจคัดกรองไข้หวัดใหญ่และโควิด-19", 145.00),
 ]
 
 THAI_NAMES = [
@@ -277,6 +296,8 @@ THAI_NAMES = [
     "นางกมลวรรณ ทองดี", "นายพีรพัฒน์ อัครเดช", "นางสาววรัญญา จันทร์เพ็ญ",
     "นายณัฐพล อภิวัฒนากูล", "นางสาวกัญญารัตน์ ภูริปัญญา", "ผศ.ดร.ธีรยุทธ วงศ์สุวรรณ",
     "นายปุญญพัฒน์ เศรษฐภักดี", "นางสาวฐิติมา กฤษณามระ", "นายฤทธิรงค์ บุญญฤทธิ์",
+    "นางสาวณัฏฐนิช ฌานวรางกูร", "นายภัทรดนัย เตชะไพบูลย์", "พญ.สิริกร พิพัฒน์พงศ์",
+    "นายวิชญ์พล อรุณรุ่งเรือง", "นางสาวชนัญชิดา ศิริวัฒนา", "รศ.ดร.ปิยวัฒน์ ธรรมรงค์",
 ]
 
 THAI_STREETS = [
@@ -288,6 +309,9 @@ THAI_STREETS = [
     "๗๗ หมู่ ๓ ต.เสม็ด อ.เมืองชลบุรี จ.ชลบุรี ๒๐๐๐๐",
     "310/2 ถ.ราชดำเนิน ต.พระปฐมเจดีย์ อ.เมืองนครปฐม จ.นครปฐม 73000",
     "54 ซ.ลาดพร้าว 71 แขวงสะพานสอง เขตวังทองหลาง กรุงเทพมหานคร 10310",
+    "๑๘/๙ ถ.นิมมานเหมินท์ ต.สุเทพ อ.เมืองเชียงใหม่ จ.เชียงใหม่ ๕๐๒๐๐",
+    "888/12 ถ.พระราม 9 แขวงห้วยขวาง เขตห้วยขวาง กรุงเทพฯ 10310",
+    "109 หมู่ 2 ต.คลองหนึ่ง อ.คลองหลวง จ.ปทุมธานี 12120",
 ]
 
 THAI_HANDWRITING_SENTENCES = [
@@ -319,6 +343,16 @@ THAI_HANDWRITING_SENTENCES = [
     "คำสั่งแต่งตั้งคณะทำงานพัฒนามาตรฐานข้อมูลเปิดภาครัฐและการเชื่อมโยงระบบ API กลาง",
     "ตรวจวัดอุณหภูมิห้องควบคุมเซิร์ฟเวอร์ ๒๑.๕ องศาเซลเซียส ความชื้นสัมพัทธ์ ๔๘%",
     "รับรองสำเนาถูกต้อง ใช้สำหรับยื่นประกอบการขอจดทะเบียนนิติบุคคลเท่านั้น",
+    "หนังสือรับรองการหักภาษี ณ ที่จ่าย ตามมาตรา ๕๐ ทวิ แห่งประมวลรัษฎากร อัตราร้อยละ ๓",
+    "โปรดตรวจสอบพยัญชนะหายาก ฆ ฌ ฎ ฏ ฐ ฑ ฒ ณ ษ ฬ และตัว ฤ ฤๅ ให้ตรงตามต้นฉบับทุกอักขระ",
+    "ใบสั่งยาผู้ป่วยนอก: พาราเซตามอล ๕๐๐ มก. รับประทานครั้งละ ๑ เม็ด ทุก ๖ ชั่วโมงเมื่อมีไข้",
+    "แจ้งเปลี่ยนรหัสผ่านระบบเครือข่ายภายในทุก ๙๐ วัน และเปิดยืนยันตัวตนสองชั้นผ่าน FIDO2",
+    "รายงานการตรวจรับงานจ้างงวดที่ ๒ ครบถ้วนตามขอบเขตงาน (TOR) ลงวันที่ ๑๘ พฤศจิกายน ๒๕๖๙",
+    "สรุปยอดคงเหลือสินค้าในคลังพัสดุกลาง สาขาแหลมฉบัง ณ สิ้นไตรมาสที่ ๔ ประจำปี ๒๕๖๙",
+    "ขอหนังสือรับรองเงินเดือนและอายุงาน เพื่อประกอบการพิจารณาสินเชื่อที่อยู่อาศัยกับธนาคาร",
+    "บันทึกรายการปรับปรุงบัญชีค่าเสื่อมราคาอุปกรณ์คอมพิวเตอร์ประจำเดือนพฤศจิกายน ๒๕๖๙",
+    "ใบตรวจสภาพรถยนต์ประจำปี ตรอ. ผ่านเกณฑ์ค่าควันดำ เสียงท่อไอเสีย และระบบเบรกครบทุกจุด",
+    "สัญญาจ้างพัฒนาระบบถอดความเอกสารอัตโนมัติ กำหนดส่งมอบต้นแบบภายใน ๔๕ วันนับจากวันลงนาม",
 ]
 
 
@@ -443,7 +477,7 @@ def _build_synthetic_sample(idx, rng, thai_pool):
         year = rng.randint(2567, 2570)
         note = rng.choice(thai_pool)
         amt = f"{rng.randint(250, 98500):,}.{rng.choice(['00', '25', '50', '75'])}"
-        variant = rng.choice(["application", "saraban_memo", "shipping_slip"])
+        variant = rng.choice(["application", "saraban_memo", "shipping_slip", "withholding_tax"])
         if variant == "saraban_memo":
             doc_no = f"ศธ 0512.{rng.randint(10, 99)}/{rng.randint(100, 9999)}"
             dept = rng.choice(["สำนักเทคโนโลยีดิจิทัล", "กองคลังและพัสดุ", "ฝ่ายวิจัยและพัฒนาข้อมูลเปิด", "ศูนย์ปฏิบัติการความมั่นคงไซเบอร์"])
@@ -454,6 +488,22 @@ def _build_synthetic_sample(idx, rng, thai_pool):
                 f"เรียน: ผู้อำนวยการ{dept}",
                 f"ผู้เสนอเรื่อง: {person} | วงเงิน: {amt} บาท",
                 f"รายละเอียด: {note[:85]}",
+            ]
+        elif variant == "withholding_tax":
+            doc_no = f"WHT-{rng.randint(2567, 2570)}-{rng.randint(10000, 99999)}"
+            payer = rng.choice(THAI_STORES)
+            payer_tax = "0105599" + "".join(str(rng.randint(0, 9)) for _ in range(6))
+            base_val = round(rng.uniform(3500.0, 85000.0), 2)
+            wht_rate = rng.choice([1, 3, 5])
+            wht_amt = round(base_val * wht_rate / 100.0, 2)
+            amt = f"{wht_amt:,.2f}"
+            lines = [
+                f"หนังสือรับรองการหักภาษี ณ ที่จ่าย (๕๐ ทวิ) เลขที่: {doc_no}",
+                f"ผู้มีหน้าที่หักภาษี: {payer} (เลขผู้เสียภาษี {payer_tax})",
+                f"ผู้ถูกหักภาษี: {person} | ที่อยู่: {addr}",
+                f"วันเดือนปีที่จ่าย: {day} {month} พ.ศ. {year}",
+                f"ประเภทเงินได้: ค่าจ้างทำของ/บริการ | เงินที่จ่าย: {base_val:,.2f} บาท",
+                f"ภาษีที่หักนำส่ง ({wht_rate}%): {wht_amt:,.2f} บาท",
             ]
         elif variant == "shipping_slip":
             doc_no = f"TH-SHIP-{rng.randint(2567, 2570)}-{rng.randint(10000, 99999)}"
@@ -963,9 +1013,14 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=12):
                         continue
                     if not local_pq.exists() or local_pq.stat().st_size == 0:
                         try:
+                            import tempfile as _tempfile
                             from huggingface_hub import hf_hub_download
-                            dl_cached = hf_hub_download(repo_id=ds, filename=rf, repo_type="dataset", token=tok or None)
-                            shutil.copyfile(dl_cached, local_pq)
+                            _ocr_cache = _tempfile.mkdtemp(prefix="hf_ocr_cache_")
+                            try:
+                                dl_cached = hf_hub_download(repo_id=ds, filename=rf, repo_type="dataset", token=tok or None, cache_dir=_ocr_cache)
+                                shutil.copyfile(dl_cached, local_pq)
+                            finally:
+                                shutil.rmtree(_ocr_cache, ignore_errors=True)
                         except Exception:
                             raw_bytes = _http_bytes(dl_url, headers=hdrs, timeout=120)
                             local_pq.write_bytes(raw_bytes)
@@ -985,6 +1040,7 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=12):
                             img_b = _extract_parquet_image_bytes(row.get("image"))
                             txt_val = (
                                 row.get("text")
+                                or row.get("ocr_text")
                                 or row.get("transcription")
                                 or row.get("ground_truth")
                                 or row.get("embedded_text_preview")
