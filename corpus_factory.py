@@ -1126,7 +1126,7 @@ def redact(text):
 
 
 CATEGORY_REQUIRED_PATTERNS = {
-    "rag_frontier": re.compile(r"\b(rag|retrieval[- ]augmented|graphrag|rerank\w*|dense retrieval|dense retriever|hybrid search|hybrid retrieval|vector search|bm25|passage retrieval|document retriev\w*|late interaction|colbert|colpali|colqwen|vidore|visual document (?:retrieval|embedding)|multi[- ]vector (?:retrieval|embedding|compression)|late chunking|contextual chunking|lightrag|hipporag|drift search|search[- ]r1|agentic search|search agent\w*|multi[- ]hop (?:rag|qa|retrieval)|kgqa|knowledge graph (?:retrieval|qa)|semantic cach\w*|contextual retrieval|mteb|bright|beir|longbench|open[-_ ]?rag[-_ ]?bench|splade)\b", re.I),
+    "rag_frontier": re.compile(r"\b(rag|retrieval[- ]augmented|graphrag|rerank\w*|dense retrieval|dense retriever|hybrid search|hybrid retrieval|vector search|bm25|passage retrieval|document retriev\w*|late interaction|colbert|colpali|colqwen|vidore|visual document (?:retrieval|embedding)|multi[- ]vector (?:retrieval|embedding|compression)|late chunking|contextual chunking|lightrag|hipporag|drift search|search[- ]r1|agentic search|search agent\w*|multi[- ]hop (?:rag|qa|retrieval)|kgqa|knowledge graph (?:retrieval|qa)|semantic cach\w*|contextual retrieval|mteb|bright|beir|m[- ]beir|longbench|open[-_ ]?rag[-_ ]?bench|splade|agent memory|long[- ]term memory|provenance[- ]aware)\b", re.I),
     "cyber_blue": re.compile(r"\b(security operations(?: center)?|soc (?:analyst\w*|triage|alert\w*|agent\w*|operations|team\w*|siem|telemetry|playbooks?)|siem|sigma|yara|dfir|d3fend|malware|ransomware|edr|xdr|provenance graph|forensic examination|digital forensic\w*|intrusion|threat hunting|threat detection|incident response|cybersecurity|blue[- ]team|wazuh|suricata|falco|kql|sysmon|osquery|zeek|velociraptor|ocsf|hayabusa|chainsaw|volatility|thehive|misp|cti[-_ ]?(?:bench|realm)|volt typhoon|timeline reconstruction|evtx|maltrail)\b", re.I),
     "cyber_red": re.compile(r"\b(red[- ]?team\w*|harmbench|mitre att(?:&|a)ck|att&ck|adversary emulation|penetration test\w*|pentest\w*|exploit\w*|offensive security|jailbreak\w*|prompt injection\w*|adversarial attack)\b", re.I),
     "cyber_purple": re.compile(r"\b(purple[- ]?team|detection engineering|detection rule\w*|cyber attack classification|defense coverage|attack simulation|breach and attack|caldera|atomic red|cyber defense|adversary|mitre|threat hunting|security operations|cti[-_ ]?(?:bench|realm)|evtx|provenance)\b", re.I),
@@ -1146,6 +1146,7 @@ CATEGORY_EXCLUDE_PATTERNS = {
     "rag_frontier": re.compile(
         r"\b(pokemon|novel[- ]writing|ai[- ]novel|creative[- ]writing|fanfic\w*|graphrag4openwebui"
         r"|humor[- ]detection|colbert[ _]humor|stephen colbert|coze[- ]studio|omorfi|promethai|vector[- ]admin"
+        r"|protein folding|bug reports?|brightness|emotion[- ]categories|n8n[- ]templates"
         r"|note[- ]taking|personal[- ]knowledge[- ]management|helpdesk|cancer registrar\w*|kdrama|k-drama)\b|面试准备",
         re.I,
     ),

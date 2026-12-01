@@ -1,7 +1,7 @@
 {
-  "updated_at": "2026-12-01T20:34:14.368800+00:00",
+  "updated_at": "2026-12-01T20:36:33.651568+00:00",
   "last_round": "round-20261201-202521",
-  "total_unique_indexed": 6748,
+  "total_unique_indexed": 6733,
   "using_nas": false,
   "last_round_stats": {
     "scraped": 772,
@@ -54,11 +54,11 @@
     },
     "rag_frontier": {
       "free_commercial": 446,
-      "free_sharealike": 185,
-      "pruned_post_review": 30,
-      "rejected_off_topic": 456,
+      "free_sharealike": 181,
+      "pruned_post_review": 38,
+      "rejected_off_topic": 441,
       "rejected_quality": 7,
-      "to_buy_or_restricted": 277
+      "to_buy_or_restricted": 273
     },
     "thai_nlp_code": {
       "free_commercial": 172,
