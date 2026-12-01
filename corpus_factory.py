@@ -223,7 +223,17 @@ def _classify_single_license(raw, notes_lo=""):
     return "to_buy_or_restricted", f"Unverified license ({raw}) — held out of free training pool"
 
 
-def classify_license(license_id, gated=False, notes=""):
+VERIFIED_ITEM_LICENSES = {
+    "github:neo4j/neo4j-graphrag-python": ("apache-2.0", "Verified upstream LICENSE.txt & pyproject.toml: Apache-2.0"),
+    "github:cisagov/decider": ("cc-by-4.0", "Verified upstream CISA/MITRE LICENSE.txt: CC-BY-4.0"),
+}
+
+QUARANTINED_REUPLOADS = {
+    "hf-dataset:giangndm/gigaspeech2-opus": "Third-party re-upload of gated SpeechColab GigaSpeech 2 — verify upstream terms first",
+}
+
+
+def classify_license(license_id, gated=False, notes="", canonical_id=""):
     """Return (bucket, reason) where bucket is:
       - 'free_commercial': safe for commercial RAG + fine-tuning
       - 'free_sharealike': free for RAG/research, has ShareAlike/copyleft obligations
@@ -232,6 +242,13 @@ def classify_license(license_id, gated=False, notes=""):
     Supports single SPDX/HF tags as well as multi-license lists or comma/semicolon-separated
     strings, applying strictest-wins precedence (to_buy_or_restricted > free_sharealike > free_commercial).
     """
+    cid = (canonical_id or "").strip().lower()
+    for k, reason in QUARANTINED_REUPLOADS.items():
+        if cid == k.lower():
+            return "to_buy_or_restricted", reason
+    for k, (ver_lic, ver_note) in VERIFIED_ITEM_LICENSES.items():
+        if cid == k.lower() and not gated:
+            return "free_commercial", f"{ver_note} ({ver_lic})"
     if gated:
         return "to_buy_or_restricted", "Gated dataset/model requiring manual approval or license agreement"
     notes_lo = (notes or "").lower()
@@ -667,8 +684,21 @@ def scrape_arxiv(category, query, max_results=6, start=0, sort_by="submittedDate
         + f"&start={int(max(0, start))}&max_results={int(max_results)}&sortBy={sort_by}&sortOrder=descending"
     )
     items = []
+    xml_text = None
+    for attempt in range(2):
+        try:
+            xml_text = http_get(url, timeout=20)
+            break
+        except urllib.error.HTTPError as e:
+            if e.code in (429, 503) and attempt == 0:
+                time.sleep(4.0)
+                continue
+            return items
+        except Exception:
+            return items
+    if not xml_text:
+        return items
     try:
-        xml_text = http_get(url, timeout=20)
         root = ET.fromstring(xml_text)
     except Exception:
         return items
@@ -883,29 +913,30 @@ def redact(text):
 
 
 CATEGORY_REQUIRED_PATTERNS = {
-    "rag_frontier": re.compile(r"\b(rag|retrieval[- ]augmented|graphrag|rerank\w*|dense retrieval|hybrid search|hybrid retrieval|vector search|bm25|passage retrieval|late interaction|colbert|colpali|semantic cach\w*|contextual retrieval)\b", re.I),
-    "cyber_blue": re.compile(r"\b(soc|siem|sigma|yara|dfir|d3fend|malware|intrusion|threat hunting|threat detection|incident response|cybersecurity|blue[- ]team|wazuh|suricata|falco)\b", re.I),
-    "cyber_red": re.compile(r"\b(red[- ]team\w*|mitre att&ck|att&ck|adversary emulation|penetration test\w*|pentest\w*|exploit\w*|offensive security|jailbreak|prompt injection|adversarial attack)\b", re.I),
-    "cyber_purple": re.compile(r"\b(purple[- ]team|detection engineering|attack simulation|breach and attack|caldera|atomic red|cyber defense|adversary|mitre|threat hunting|security operations)\b", re.I),
-    "cyber_yellow": re.compile(r"\b(appsec|owasp|sast|dast|semgrep|codeql|secure coding|vulnerability|vulnerabilities|cve|cwe|fuzzing|static analysis|code security|binary deobfuscation|sarif)\b", re.I),
-    "devsecops_coding": re.compile(r"\b(devsecops|sbom|supply chain|ci/cd|iac|trivy|syft|cyclonedx|spdx|slsa|swe-bench|code generation|coding agent|code agent|coding harness\w*|code instruct|software engineering|code review|kubernetes security|firmware security|coding sft)\b", re.I),
+    "rag_frontier": re.compile(r"\b(rag|retrieval[- ]augmented|graphrag|rerank\w*|dense retrieval|hybrid search|hybrid retrieval|vector search|bm25|passage retrieval|late interaction|colbert|colpali|colqwen|late chunking|contextual chunking|lightrag|hipporag|drift search|semantic cach\w*|contextual retrieval)\b", re.I),
+    "cyber_blue": re.compile(r"\b(soc|siem|sigma|yara|dfir|d3fend|malware|intrusion|threat hunting|threat detection|incident response|cybersecurity|blue[- ]team|wazuh|suricata|falco|kql|sysmon|osquery|zeek|velociraptor|ocsf|hayabusa|chainsaw|misp)\b", re.I),
+    "cyber_red": re.compile(r"\b(red[- ]?team\w*|mitre att(?:&|a)ck|att&ck|adversary emulation|penetration test\w*|pentest\w*|exploit\w*|offensive security|jailbreak\w*|prompt injection\w*|adversarial attack)\b", re.I),
+    "cyber_purple": re.compile(r"\b(purple[- ]?team|detection engineering|attack simulation|breach and attack|caldera|atomic red|cyber defense|adversary|mitre|threat hunting|security operations)\b", re.I),
+    "cyber_yellow": re.compile(r"\b(appsec|owasp|sast|dast|semgrep|codeql|secure cod\w*|vulnerability|vulnerabilities|cve|cwe\w*|fuzzing|static analysis|code security|binary deobfuscation|sarif)\b", re.I),
+    "devsecops_coding": re.compile(r"\b(devsecops|sbom|supply chain|ci/cd|iac|trivy|syft|cyclonedx|spdx|slsa|swe[- ]?bench|code generation|coding agent|code agent|coding harness\w*|code instruct\w*|software engineering|code review|kubernetes security|container security|firmware security|coding sft|sigstore|cosign|in-toto|attestation|provenance|vex|openvex|osv[- ]?scanner|xeol|terraform|opentofu|checkov|tfsec|terrascan|kics|kyverno|kubescape|opa|conftest|github actions|gitlab ci|gitleaks|trufflehog|zizmor|secret scan\w*|mcp|tool calling|agent[- ]scan|microsandbox|scancode)\b", re.I),
     "thai_ocr": re.compile(r"\b(ocr|optical character|document parsing|document extraction|document understanding|handwrit\w*|text recognition|table recognition|layout analysis)\b", re.I),
-    "thai_speech": re.compile(r"\b(asr|speech|tts|voice|audio|transcrib\w*|phoneme|g2p|dictation|spoken)\b", re.I),
+    "thai_speech": re.compile(r"\b(asr|speech|tts|voice|audio|transcrib\w*|phoneme|phonetic|prosody|ipa|verbalization|g2p|dictation|spoken)\b", re.I),
     "thai_nlp_code": re.compile(r"\b(thai|thailand|pythainlp|openthaigpt|typhoon[- ]?(?:ai|ocr|asr|llm|v?\d|thai|gemma|qwen|llama)|scb-?10x|sea-lion|wangchan\w*|pathumma|ภาษาไทย)\b|[\u0e00-\u0e7f]", re.I),
 }
 
 THAI_SIGNAL_RE = re.compile(
-    r"\b(thai|thailand|isan|gowajee|typhoon[- ]?(?:ai|ocr|asr|llm|v?\d|thai)|scb-?10x|pythainlp|pythaiasr|pythaitts|openthaigpt|sea-lion|seacrowd|sea-g2p|wangchan\w*|pathumma|south ?east asian|ภาษาไทย)\b|[\u0e00-\u0e7f]",
+    r"\b(thai|thailand|th_th|isan|gowajee|fleurs|meralion|sealion|typhoon[- ]?(?:ai|ocr|asr|llm|v?\d|thai)|scb-?10x|pythainlp|pythaiasr|pythaitts|openthaigpt|sea-lion|seacrowd|sea-g2p|wangchan\w*|pathumma|south ?east asian|ภาษาไทย)\b|[\u0e00-\u0e7f]",
     re.I,
 )
 
 CATEGORY_EXCLUDE_PATTERNS = {
-    "cyber_blue": re.compile(r"\b(steganalysis|cover photographs|bossbase|stego pairs)\b", re.I),
-    "cyber_red": re.compile(r"\b(triton kernel|gpu kernel|cuda graph|kernel optimization)\b", re.I),
+    "rag_frontier": re.compile(r"\b(pokemon|novel[- ]writing|ai[- ]novel|creative[- ]writing|fanfic\w*|graphrag4openwebui)\b", re.I),
+    "cyber_blue": re.compile(r"\b(steganalysis|cover photographs|bossbase|stego pairs|siemens|s7-1200|plc|faceaisdk|pyscenedetect|anomalib)\b", re.I),
+    "cyber_red": re.compile(r"\b(triton kernel|gpu kernel|cuda graph|kernel optimization|lerobot|robotics|robot type|so follower|pick and place|so101)\b", re.I),
     "cyber_purple": re.compile(r"\b(rigid body physics|collision detection library|physics engine)\b", re.I),
     "cyber_yellow": re.compile(r"\b(wcag|accessibility violations|focus-behavior|gui testing|crash bugs)\b", re.I),
     "devsecops_coding": re.compile(r"\b(robotic harness\w*|fine-grained manipulation|robot agents)\b", re.I),
-    "thai_nlp_code": re.compile(r"\b(tropical cyclone\w*|meteorolog\w*|weather forecast|satellite image dataset|hurricane|l10n[- ]thailand|odoo)\b", re.I),
+    "thai_nlp_code": re.compile(r"\b(tropical cyclone\w*|digital typhoon|cyclone tracks|ydm1314/typhoon|meteorolog\w*|weather forecast|satellite image dataset|hurricane|l10n[- ]thailand|odoo)\b", re.I),
 }
 
 
@@ -917,7 +948,7 @@ def _relevance_haystack(item):
     if "/" in title and item.get("source") in ("huggingface-datasets", "github"):
         title = title.split("/", 1)[1]
     tags = " ".join(item.get("tags") or [])
-    return f"{title}\n{tags}\n{cleaned}"
+    return f"{title}\n{tags}\n{cleaned}".replace("_", " ")
 
 
 def is_relevant(item):
@@ -990,7 +1021,11 @@ def score_quality(item, license_bucket):
     if SECRETS.search(content):
         notes.append("secret_redacted")
 
-    if UNICODE_SMUGGLE.search(content) or ZALGO_SPAM.search(content):
+    smuggled_chars = sum(len(m.group(0)) for m in UNICODE_SMUGGLE.finditer(content))
+    if smuggled_chars >= 32:
+        score -= 60
+        notes.append("unicode_steganography_payload_blocked")
+    elif smuggled_chars > 0 or ZALGO_SPAM.search(content):
         score -= 10
         notes.append("unicode_obfuscation_sanitized")
 
@@ -1182,6 +1217,17 @@ def run_scrape_round(
     else:
         active_root, nas_target, using_nas = resolve_root(nas_dir=nas_dir, staging_dir=staging_dir)
 
+    lock_fh = None
+    if offline_candidates is None:
+        try:
+            import fcntl
+            lock_path = active_root / "state" / "scrape.lock"
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            lock_fh = open(lock_path, "w", encoding="utf-8")
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        except Exception:
+            pass
+
     round_id = "round-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     dedup = DedupStore(active_root / "state" / "dedup.sqlite")
     tok = github_token()
@@ -1243,13 +1289,17 @@ def run_scrape_round(
             if not spec:
                 continue
             eq = extra_queries.get(cat) or {}
+            is_niche = cat.startswith("thai_")
+            cat_arxiv_start = ((cursor_idx % 4) if is_niche else (cursor_idx % 20)) * max_per_query
+            cat_hf_offset = ((cursor_idx % 3) if is_niche else (cursor_idx % 8)) * max_per_query
+            cat_gh_page = ((cursor_idx % 3) + 1) if is_niche else gh_page
             for q in list(spec.get("arxiv", [])) + list(eq.get("arxiv", [])):
-                candidates.extend(scrape_arxiv(cat, q, max_results=max_per_query, start=arxiv_start, sort_by=arxiv_sort))
-                time.sleep(0.25)
+                candidates.extend(scrape_arxiv(cat, q, max_results=max_per_query, start=cat_arxiv_start, sort_by=arxiv_sort))
+                time.sleep(3.0)
             for p in list(spec.get("hf_datasets", [])) + list(eq.get("hf_datasets", [])):
-                candidates.extend(scrape_hf_datasets(cat, p, max_results=max_per_query, offset=hf_offset, sort_override=hf_sort))
+                candidates.extend(scrape_hf_datasets(cat, p, max_results=max_per_query, offset=cat_hf_offset, sort_override=hf_sort))
             for q in list(spec.get("github", [])) + list(eq.get("github", [])):
-                candidates.extend(scrape_github_repos(cat, q, max_results=max_per_query, token=tok, page=gh_page, sort=gh_sort))
+                candidates.extend(scrape_github_repos(cat, q, max_results=max_per_query, token=tok, page=cat_gh_page, sort=gh_sort))
 
     stats = {
         "scraped": len(candidates),
@@ -1271,6 +1321,10 @@ def run_scrape_round(
         if dup:
             stats["duplicates"] += 1
             continue
+        if item.get("title") and "ydm1314/typhoon" in item["title"].lower():
+            dedup.record(item, "rejected_off_topic", 0, round_id)
+            stats["rejected_quality"] += 1
+            continue
         if not is_relevant(item):
             dedup.record(item, "rejected_off_topic", 0, round_id)
             rejected.append({
@@ -1284,7 +1338,7 @@ def run_scrape_round(
             stats["rejected_quality"] += 1
             continue
         bucket, lic_reason = classify_license(
-            item.get("license"), gated=bool(item.get("gated")), notes=item.get("content", "")
+            item.get("license"), gated=bool(item.get("gated")), notes=item.get("content", ""), canonical_id=item.get("canonical_id", "")
         )
         qscore, qnotes = score_quality(item, bucket)
 
@@ -1325,8 +1379,10 @@ def run_scrape_round(
         approved_rag_by_cat.setdefault(item["category"], []).append(rag_rec)
 
         if bucket == "free_commercial":
-            sft_rec = to_sft_record(item, qscore, round_id)
-            approved_sft_by_cat.setdefault(item["category"], []).append(sft_rec)
+            body_len = len(extract_body_text(item.get("content") or ""))
+            if body_len >= 80:
+                sft_rec = to_sft_record(item, qscore, round_id)
+                approved_sft_by_cat.setdefault(item["category"], []).append(sft_rec)
             approved_all.append(rag_rec)
             stats["approved_free_commercial"] += 1
         else:
@@ -1385,6 +1441,11 @@ def run_scrape_round(
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, dst)
 
+    if lock_fh is not None:
+        try:
+            lock_fh.close()
+        except Exception:
+            pass
     return index_data
 
 

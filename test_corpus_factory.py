@@ -272,4 +272,29 @@ assert dedup2.check_duplicate(sibling_item) is None, "Same-owner sibling variant
 assert dedup2.check_duplicate(cross_mirror) == "near_duplicate_content", "Cross-owner mirror must be deduplicated"
 dedup2.close()
 
+# 6. Council round-184504 regressions: verified license overrides, underscored names, robotics & steganography blocks
+assert cf.classify_license("noassertion", canonical_id="github:neo4j/neo4j-graphrag-python")[0] == "free_commercial"
+assert cf.classify_license("noassertion", canonical_id="github:cisagov/decider")[0] == "free_commercial"
+assert cf.classify_license("apache-2.0", canonical_id="hf-dataset:giangndm/gigaspeech2-opus")[0] == "to_buy_or_restricted"
+assert not cf.is_relevant({
+    "source": "huggingface-datasets",
+    "category": "cyber_red",
+    "title": "PenTest-duck/so101_pick_and_place",
+    "tags": ["robotics", "lerobot"],
+    "content": "Dataset: PenTest-duck/so101_pick_and_place\nDescription: LeRobot SO101 pick and place manipulation trajectories.",
+})
+assert cf.is_relevant({
+    "source": "huggingface-datasets",
+    "category": "devsecops_coding",
+    "title": "manna-ai/SWE-bench_Mini",
+    "tags": [],
+    "content": "Dataset: manna-ai/SWE-bench_Mini\nDescription: Subset of SWE-bench_Verified for coding agent evaluation.",
+})
+stego_score, stego_notes = cf.score_quality({
+    "source": "github",
+    "signals": {"stars": 2000},
+    "content": "Repository: x/stego\nDescription: Normal looking header " + ("\U000e0110" * 50) + " with hidden payload." * 8,
+}, "free_sharealike")
+assert stego_score < 60 and "unicode_steganography_payload_blocked" in stego_notes, (stego_score, stego_notes)
+
 print("corpus_factory ok")
