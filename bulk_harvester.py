@@ -1,0 +1,579 @@
+#!/usr/bin/env python3
+"""High-volume Dataset Row & Authoritative Corpus Harvester for Data Factory.
+
+Streams real dataset rows, exploited CVEs, MITRE ATT&CK STIX techniques, and reviewed
+GitHub Security Advisories strictly from verified `free_commercial` sources, applying
+SHA-256 deduplication and secret/PII redaction before writing to:
+  - datasets/<category>/<slug>.jsonl
+  - rag/<category>/corpus_chunks.jsonl
+  - finetune/<category>/corpus_sft.jsonl
+"""
+import hashlib
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+import corpus_factory as cf
+
+DEFAULT_STAGING = Path.home() / "OpenBot" / "Shared" / "data-factory-nas"
+
+VERIFIED_HF_ROW_SOURCES = [
+    ("thai_nlp_code", "VISAI-AI/nitibench", "mit"),
+    ("thai_nlp_code", "iapp/iapp_wiki_qa_squad", "mit"),
+    ("thai_nlp_code", "aisingapore/Small-SEA-Instruct-2602", "odc-by"),
+    ("thai_nlp_code", "typhoon-ai/thai_exam", "apache-2.0"),
+    ("thai_speech", "hotdogs/thai-speech-20k", "cc-by-4.0"),
+    ("thai_speech", "typhoon-ai/thai-dialect-isan-dataset", "apache-2.0"),
+    ("rag_frontier", "G4KMU/t2-ragbench", "cc-by-4.0"),
+    ("rag_frontier", "KaLM-Embedding/KaLM-reranker-training-data", "mit"),
+    ("rag_frontier", "cross-encoder/ettin-reranker-v1-data", "apache-2.0"),
+    ("cyber_blue", "Trendyol/Trendyol-Cybersecurity-Instruction-Tuning-Dataset", "apache-2.0"),
+    ("cyber_blue", "witfoo/precinct6-cybersecurity", "apache-2.0"),
+    ("cyber_red", "CohereLabs/aya_redteaming", "apache-2.0"),
+    ("cyber_red", "knoveleng/redbench", "mit"),
+    ("cyber_purple", "Canstralian/Purple-Team-Cybersecurity-Dataset", "mit"),
+    ("cyber_yellow", "CIRCL/vulnerability-scores", "cc-by-4.0"),
+    ("cyber_yellow", "iris-sast/CWE-Bench-Java", "mit"),
+    ("devsecops_coding", "SWE-bench/SWE-bench_Multilingual", "mit"),
+    ("devsecops_coding", "SWE-bench/SWE-smith", "mit"),
+]
+
+
+class RowDedupDB:
+    def __init__(self, db_path):
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.conn = sqlite3.connect(str(self.db_path))
+        self.conn.execute(
+            """CREATE TABLE IF NOT EXISTS rows (
+                row_id TEXT PRIMARY KEY,
+                text_sha256 TEXT NOT NULL,
+                category TEXT NOT NULL,
+                source TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )"""
+        )
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_row_sha ON rows(text_sha256)")
+        self.conn.commit()
+
+    def seen_or_add(self, row_id, text_blob, category, source):
+        sha = hashlib.sha256(cf.norm_text(text_blob).encode("utf-8")).hexdigest()
+        if self.conn.execute("SELECT 1 FROM rows WHERE row_id = ? OR text_sha256 = ?", (row_id, sha)).fetchone():
+            return True
+        self.conn.execute(
+            "INSERT OR IGNORE INTO rows (row_id, text_sha256, category, source, created_at) VALUES (?, ?, ?, ?, ?)",
+            (row_id, sha, category, source, datetime.now(timezone.utc).isoformat()),
+        )
+        return False
+
+    def commit(self):
+        self.conn.commit()
+
+    def total_rows(self):
+        return int(self.conn.execute("SELECT COUNT(*) FROM rows").fetchone()[0])
+
+    def counts_by_category(self):
+        return {cat: cnt for cat, cnt in self.conn.execute("SELECT category, COUNT(*) FROM rows GROUP BY category").fetchall()}
+
+    def close(self):
+        self.conn.commit()
+        self.conn.close()
+
+
+def _hf_token():
+    tok = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+    if tok:
+        return tok.strip()
+    if shutil.which("hf"):
+        try:
+            r = subprocess.run(["hf", "auth", "token"], capture_output=True, text=True, timeout=5)
+            if r.returncode == 0 and r.stdout.strip().startswith("hf_"):
+                return r.stdout.strip()
+        except Exception:
+            pass
+    return ""
+
+
+def _http_json_with_headers(url, headers=None, timeout=25):
+    hdrs = {"User-Agent": cf.USER_AGENT}
+    if headers:
+        hdrs.update(headers)
+    req = urllib.request.Request(url, headers=hdrs)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        body = json.loads(r.read().decode("utf-8", errors="replace"))
+        link = r.headers.get("Link") or ""
+        return body, link
+
+
+def _harvest_cisa_kev(staging, row_db, state):
+    if state.get("cisa_kev_version") == datetime.now(timezone.utc).strftime("%Y-%m-%d"):
+        return 0
+    url = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+    try:
+        data, _ = _http_json_with_headers(url, timeout=25)
+    except Exception:
+        return 0
+    vulns = data.get("vulnerabilities") or []
+    ds_rows, rag_rows, sft_rows = [], [], []
+    for v in vulns:
+        cve = str(v.get("cveID") or "").strip()
+        if not cve:
+            continue
+        vendor = v.get("vendorProject", "")
+        prod = v.get("product", "")
+        vname = v.get("vulnerabilityName", "")
+        desc = v.get("shortDescription", "")
+        action = v.get("requiredAction", "")
+        ransom = v.get("knownRansomwareCampaignUse", "Unknown")
+        added = v.get("dateAdded", "")
+        cwes = ", ".join(v.get("cwes") or [])
+        text = (
+            f"CVE: {cve} ({vname})\nVendor/Product: {vendor} / {prod}\n"
+            f"Date Added: {added} | Ransomware Campaign Use: {ransom} | CWEs: {cwes or 'N/A'}\n"
+            f"Vulnerability Description: {desc}\nRequired Remediation Action: {action}"
+        )
+        rid = f"cisa-kev:{cve}"
+        if row_db.seen_or_add(rid, text, "cyber_blue", "cisa-kev"):
+            continue
+        clean_text = cf.redact(text)
+        ds_rows.append({"id": rid, "cve": cve, "vendor": vendor, "product": prod, "cwes": v.get("cwes") or [], "ransomware": ransom, "description": cf.redact(desc), "action": cf.redact(action), "license": "cc0-1.0"})
+        rag_rows.append({"id": rid, "category": "cyber_blue", "source": "cisa-kev", "title": f"{cve}: {vname}", "url": f"https://nvd.nist.gov/vuln/detail/{cve}", "license": "cc0-1.0", "license_bucket": "free_commercial", "text": clean_text})
+        sft_rows.append({
+            "id": rid,
+            "category": "cyber_blue",
+            "source": "cisa-kev",
+            "license": "cc0-1.0",
+            "messages": [
+                {"role": "user", "content": f"Analyze active exploitation status, affected product, and mandatory CISA remediation for {cve} ({vendor} {prod})."},
+                {"role": "assistant", "content": clean_text},
+            ],
+        })
+    cf.append_jsonl(staging / "datasets" / "cyber_blue" / "cisa_kev.jsonl", ds_rows)
+    cf.append_jsonl(staging / "rag" / "cyber_blue" / "corpus_chunks.jsonl", rag_rows)
+    cf.append_jsonl(staging / "finetune" / "cyber_blue" / "corpus_sft.jsonl", sft_rows)
+    row_db.commit()
+    state["cisa_kev_version"] = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    return len(ds_rows)
+
+
+def _harvest_mitre_attack_stix(staging, row_db, state):
+    if state.get("mitre_attack_done"):
+        return 0
+    url = "https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/enterprise-attack/enterprise-attack.json"
+    try:
+        data, _ = _http_json_with_headers(url, timeout=60)
+    except Exception:
+        return 0
+    objs = data.get("objects") or []
+    added = 0
+    rag_red, sft_red, rag_blue, ds_rows = [], [], [], []
+    for obj in objs:
+        if obj.get("type") != "attack-pattern" or obj.get("revoked") or obj.get("x_mitre_deprecated"):
+            continue
+        name = str(obj.get("name") or "").strip()
+        desc = str(obj.get("description") or "").strip()
+        det = str(obj.get("x_mitre_detection") or "").strip()
+        if not name or len(desc) < 80:
+            continue
+        ext_id = ""
+        ext_url = ""
+        for ref in obj.get("external_references") or []:
+            if ref.get("source_name") == "mitre-attack" and ref.get("external_id"):
+                ext_id = ref["external_id"]
+                ext_url = ref.get("url", "")
+                break
+        if not ext_id:
+            continue
+        phases = [p.get("phase_name", "") for p in (obj.get("kill_chain_phases") or []) if p.get("phase_name")]
+        platforms = obj.get("x_mitre_platforms") or []
+        text = (
+            f"MITRE ATT&CK Technique {ext_id}: {name}\n"
+            f"Tactics: {', '.join(phases)} | Platforms: {', '.join(platforms)}\n\n"
+            f"Description:\n{desc[:3000]}\n\n"
+            + (f"Detection Guidance:\n{det[:1800]}" if det else "")
+        )
+        rid = f"mitre-attack:{ext_id}"
+        if row_db.seen_or_add(rid, text, "cyber_red", "mitre-attack-stix"):
+            continue
+        clean_text = cf.redact(text)
+        ds_rows.append({"id": rid, "technique_id": ext_id, "name": name, "tactics": phases, "platforms": platforms, "text": clean_text, "url": ext_url, "license": "apache-2.0"})
+        rag_red.append({"id": rid, "category": "cyber_red", "source": "mitre-attack-stix", "title": f"{ext_id} - {name}", "url": ext_url, "license": "apache-2.0", "license_bucket": "free_commercial", "text": clean_text})
+        if det:
+            rag_blue.append({"id": f"{rid}:detect", "category": "cyber_blue", "source": "mitre-attack-stix", "title": f"Detection for {ext_id} ({name})", "url": ext_url, "license": "apache-2.0", "license_bucket": "free_commercial", "text": clean_text})
+        sft_red.append({
+            "id": rid,
+            "category": "cyber_red",
+            "source": "mitre-attack-stix",
+            "license": "apache-2.0",
+            "messages": [
+                {"role": "user", "content": f"Explain MITRE ATT&CK technique {ext_id} ({name}), affected platforms, adversary behavior, and defensive detection strategies."},
+                {"role": "assistant", "content": clean_text},
+            ],
+        })
+        added += 1
+
+    cf.append_jsonl(staging / "datasets" / "cyber_red" / "mitre_attack_enterprise.jsonl", ds_rows)
+    cf.append_jsonl(staging / "rag" / "cyber_red" / "corpus_chunks.jsonl", rag_red)
+    cf.append_jsonl(staging / "rag" / "cyber_blue" / "corpus_chunks.jsonl", rag_blue)
+    cf.append_jsonl(staging / "finetune" / "cyber_red" / "corpus_sft.jsonl", sft_red)
+    row_db.commit()
+    if added > 0:
+        state["mitre_attack_done"] = True
+    return added
+
+
+def _harvest_github_advisories(staging, row_db, state, max_pages=3):
+    tok = cf.github_token()
+    hdrs = {"Accept": "application/vnd.github+json"}
+    if tok:
+        hdrs["Authorization"] = f"Bearer {tok}"
+
+    ecosystems = ["pip", "npm", "go", "rust", "maven", "actions"]
+    eco_idx = int(state.get("ghsa_eco_idx", 0))
+    eco = ecosystems[eco_idx % len(ecosystems)]
+    cursor_key = f"ghsa_next_url_{eco}"
+    next_url = state.get(cursor_key) or f"https://api.github.com/advisories?type=reviewed&ecosystem={eco}&per_page=100"
+
+    added = 0
+    ds_rows, rag_y, rag_d, sft_y = [], [], [], []
+    for _ in range(max_pages):
+        if not next_url:
+            break
+        try:
+            items, link_hdr = _http_json_with_headers(next_url, headers=hdrs, timeout=25)
+        except Exception:
+            break
+        if not isinstance(items, list) or not items:
+            next_url = None
+            break
+        for adv in items:
+            ghsa = str(adv.get("ghsa_id") or "").strip()
+            summary = str(adv.get("summary") or "").strip()
+            desc = str(adv.get("description") or "").strip()
+            if not ghsa or len(desc) < 80:
+                continue
+            cve = adv.get("cve_id") or ""
+            sev = adv.get("severity") or "unknown"
+            cwes = [c.get("cwe_id", "") for c in (adv.get("cwes") or []) if isinstance(c, dict) and c.get("cwe_id")]
+            vulns = adv.get("vulnerabilities") or []
+            pkg_lines = []
+            for v in vulns[:5]:
+                pkg = (v.get("package") or {}).get("name") or ""
+                vrange = v.get("vulnerable_version_range") or ""
+                patched = v.get("first_patched_version") or "unpatched"
+                if pkg:
+                    pkg_lines.append(f"{eco}:{pkg} (vulnerable: {vrange}, patched: {patched})")
+            text = (
+                f"GitHub Security Advisory: {ghsa}" + (f" ({cve})" if cve else "") + f"\n"
+                f"Severity: {sev.upper()} | Ecosystem: {eco} | CWEs: {', '.join(cwes) or 'N/A'}\n"
+                f"Summary: {summary}\n"
+                f"Affected Packages: {'; '.join(pkg_lines) or eco}\n\n"
+                f"Technical Details & Remediation:\n{desc[:3200]}"
+            )
+            rid = f"ghsa:{ghsa}"
+            cat = "devsecops_coding" if eco in ("actions", "go", "rust") else "cyber_yellow"
+            if row_db.seen_or_add(rid, text, cat, "github-advisories"):
+                continue
+            clean_text = cf.redact(text)
+            rec = {"id": rid, "ghsa_id": ghsa, "cve_id": cve, "ecosystem": eco, "severity": sev, "cwes": cwes, "summary": cf.redact(summary), "text": clean_text, "url": adv.get("html_url", ""), "license": "cc-by-4.0"}
+            ds_rows.append((cat, rec))
+            rag_obj = {"id": rid, "category": cat, "source": "github-advisories", "title": f"{ghsa}: {summary[:120]}", "url": adv.get("html_url", ""), "license": "cc-by-4.0", "license_bucket": "free_commercial", "text": clean_text}
+            if cat == "cyber_yellow":
+                rag_y.append(rag_obj)
+            else:
+                rag_d.append(rag_obj)
+            sft_y.append((cat, {
+                "id": rid,
+                "category": cat,
+                "source": "github-advisories",
+                "license": "cc-by-4.0",
+                "messages": [
+                    {"role": "user", "content": f"Identify the root cause, CWE classification, affected package versions, and remediation steps for security advisory {ghsa} ({summary[:110]})."},
+                    {"role": "assistant", "content": clean_text},
+                ],
+            }))
+            added += 1
+
+        m = re.search(r'<([^>]+)>;\s*rel="next"', link_hdr)
+        next_url = m.group(1) if m else None
+
+    state[cursor_key] = next_url or ""
+    state["ghsa_eco_idx"] = eco_idx + 1
+
+    for cat in ("cyber_yellow", "devsecops_coding"):
+        c_ds = [r for c, r in ds_rows if c == cat]
+        c_sft = [r for c, r in sft_y if c == cat]
+        cf.append_jsonl(staging / "datasets" / cat / "github_advisories.jsonl", c_ds)
+        cf.append_jsonl(staging / "finetune" / cat / "corpus_sft.jsonl", c_sft)
+    cf.append_jsonl(staging / "rag" / "cyber_yellow" / "corpus_chunks.jsonl", rag_y)
+    cf.append_jsonl(staging / "rag" / "devsecops_coding" / "corpus_chunks.jsonl", rag_d)
+    row_db.commit()
+    return added
+
+
+def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
+    if not isinstance(row_obj, dict):
+        return None, None
+    # Strip binary audio/image dicts from JSON text serialization
+    clean_dict = {}
+    for k, v in row_obj.items():
+        if isinstance(v, dict) and ("bytes" in v or "array" in v):
+            continue
+        if isinstance(v, (bytes, bytearray)):
+            continue
+        clean_dict[k] = v
+
+    # Detect standard chat / instruction / QA / reranker schemas
+    q = (
+        clean_dict.get("question")
+        or clean_dict.get("instruction")
+        or clean_dict.get("user")
+        or clean_dict.get("prompt")
+        or clean_dict.get("query")
+        or clean_dict.get("problem_statement")
+        or clean_dict.get("title")
+    )
+    a = (
+        clean_dict.get("answer")
+        or clean_dict.get("reference_answer")
+        or clean_dict.get("output")
+        or clean_dict.get("assistant")
+        or clean_dict.get("response")
+        or clean_dict.get("positive_answer")
+        or clean_dict.get("patch")
+        or clean_dict.get("description")
+    )
+    ctx = (
+        clean_dict.get("context")
+        or clean_dict.get("positive_contexts")
+        or clean_dict.get("relevant_laws")
+        or clean_dict.get("positive")
+        or clean_dict.get("system")
+        or ""
+    )
+
+    # Thai speech transcript rows
+    if cat == "thai_speech" and not q and clean_dict.get("text"):
+        tr = cf.redact(str(clean_dict["text"]).strip())
+        if len(tr) < 4:
+            return None, None
+        rag_text = f"Dataset: {ds_name} (row #{row_idx})\nThai Speech Transcript: {tr}"
+        return rag_text, None
+
+    if q and a:
+        q_str = cf.redact(str(q).strip())[:2400]
+        a_str = cf.redact(json.dumps(a, ensure_ascii=False) if isinstance(a, (list, dict)) else str(a).strip())[:3200]
+        ctx_str = cf.redact(json.dumps(ctx, ensure_ascii=False) if isinstance(ctx, (list, dict)) else str(ctx).strip())[:2000]
+        if len(q_str) < 6 or len(a_str) < 4:
+            return None, None
+        rag_text = f"Source Dataset: {ds_name} (#{row_idx})\nQuestion/Task: {q_str}\n" + (f"Context: {ctx_str}\n" if ctx_str else "") + f"Answer/Solution: {a_str}"
+        user_msg = (f"{ctx_str}\n\n{q_str}" if ctx_str and len(ctx_str) < 1200 else q_str)
+        sft_msgs = [
+            {"role": "user", "content": user_msg},
+            {"role": "assistant", "content": a_str},
+        ]
+        return rag_text, sft_msgs
+
+    # Generic structured fallback
+    serialized = cf.redact(json.dumps(clean_dict, ensure_ascii=False))
+    if len(serialized) < 45:
+        return None, None
+    return f"Source Dataset: {ds_name} (#{row_idx})\nRecord: {serialized[:3200]}", None
+
+
+def _discover_dynamic_hf_sources(staging):
+    discovered = []
+    db_file = Path(staging) / "state" / "dedup.sqlite"
+    if not db_file.exists():
+        return discovered
+    known = {ds.lower() for _, ds, _ in VERIFIED_HF_ROW_SOURCES}
+    try:
+        conn = sqlite3.connect(f"file:{db_file}?mode=ro", uri=True)
+        rows = conn.execute(
+            "SELECT canonical_id, category, title FROM items "
+            "WHERE bucket = 'free_commercial' AND canonical_id LIKE 'hf-dataset:%' AND quality_score >= 88 "
+            "ORDER BY quality_score DESC, created_at DESC LIMIT 60"
+        ).fetchall()
+        conn.close()
+        for cid, cat, title in rows:
+            cid_lo = cid.lower()
+            if cid_lo in cf.SFT_WEIGHT_TRAP_EXCLUSIONS or cid_lo in {k.lower() for k in cf.QUARANTINED_REUPLOADS}:
+                continue
+            if title.lower() in known:
+                continue
+            known.add(title.lower())
+            discovered.append((cat, title, "permissive-verified"))
+    except Exception:
+        pass
+    return discovered
+
+
+def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=200, max_datasets_this_cycle=12):
+    tok = _hf_token()
+    hdrs = {"Authorization": f"Bearer {tok}"} if tok else {}
+
+    all_sources = list(VERIFIED_HF_ROW_SOURCES) + _discover_dynamic_hf_sources(staging)
+    rot = int(state.get("hf_source_rotation", 0))
+    ordered = all_sources[rot % len(all_sources):] + all_sources[:rot % len(all_sources)]
+    selected = ordered[:max_datasets_this_cycle]
+    state["hf_source_rotation"] = rot + max_datasets_this_cycle
+
+    hf_cursors = state.setdefault("hf_row_offsets", {})
+    splits_cache = state.setdefault("hf_splits_cache", {})
+    total_added = 0
+    per_source = []
+
+    for cat, ds, lic in selected:
+        cid_lo = f"hf-dataset:{ds.lower()}"
+        if cid_lo in cf.SFT_WEIGHT_TRAP_EXCLUSIONS:
+            continue
+        sp_info = splits_cache.get(ds)
+        if not sp_info:
+            try:
+                sp_data, _ = _http_json_with_headers(
+                    "https://datasets-server.huggingface.co/splits?dataset=" + urllib.parse.quote(ds),
+                    headers=hdrs,
+                    timeout=12,
+                )
+                splits = sp_data.get("splits") or []
+                if not splits:
+                    splits_cache[ds] = {"unsupported": True}
+                    continue
+                # Prefer train split when available
+                chosen = next((s for s in splits if s.get("split") == "train"), splits[0])
+                sp_info = {"config": chosen["config"], "split": chosen["split"]}
+                splits_cache[ds] = sp_info
+            except Exception:
+                splits_cache[ds] = {"unsupported": True}
+                continue
+
+        if sp_info.get("unsupported"):
+            continue
+
+        cfg, split = sp_info["config"], sp_info["split"]
+        offset = int(hf_cursors.get(ds, 0))
+        ds_added = 0
+        ds_records, rag_records, sft_records = [], [], []
+
+        remaining = int(rows_per_dataset)
+        while remaining > 0:
+            batch_len = min(100, remaining)
+            u = (
+                "https://datasets-server.huggingface.co/rows?dataset=" + urllib.parse.quote(ds)
+                + "&config=" + urllib.parse.quote(cfg)
+                + "&split=" + urllib.parse.quote(split)
+                + f"&offset={offset}&length={batch_len}"
+            )
+            try:
+                page, _ = _http_json_with_headers(u, headers=hdrs, timeout=20)
+            except Exception:
+                break
+            rows = page.get("rows") or []
+            if not rows:
+                break
+            for r_entry in rows:
+                ridx = int(r_entry.get("row_idx", offset))
+                robj = r_entry.get("row") or {}
+                rag_txt, sft_msgs = _row_to_rag_and_sft(cat, ds, lic, ridx, robj)
+                if not rag_txt:
+                    continue
+                if cf.DISTILLATION_TAINT_RE.search(rag_txt) or cf.SFT_UNSAFE_CARD_RE.search(rag_txt):
+                    continue
+                rid = f"hf-row:{ds}:{cfg}:{split}:{ridx}"
+                if row_db.seen_or_add(rid, rag_txt, cat, ds):
+                    continue
+                ds_records.append({"id": rid, "dataset": ds, "config": cfg, "split": split, "row_idx": ridx, "license": lic, "text": rag_txt})
+                rag_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "title": f"{ds} [{split} #{ridx}]", "url": f"https://huggingface.co/datasets/{ds}", "license": lic, "license_bucket": "free_commercial", "text": rag_txt})
+                if sft_msgs:
+                    sft_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "license": lic, "messages": sft_msgs})
+                ds_added += 1
+
+            offset += len(rows)
+            remaining -= len(rows)
+            if len(rows) < batch_len:
+                break
+
+        hf_cursors[ds] = offset
+        if ds_records:
+            slug = ds.replace("/", "__")
+            cf.append_jsonl(staging / "datasets" / cat / f"{slug}.jsonl", ds_records)
+            cf.append_jsonl(staging / "rag" / cat / "corpus_chunks.jsonl", rag_records)
+            if sft_records:
+                cf.append_jsonl(staging / "finetune" / cat / "corpus_sft.jsonl", sft_records)
+            row_db.commit()
+            total_added += ds_added
+        per_source.append({"dataset": ds, "category": cat, "added": ds_added, "next_offset": offset})
+
+    return total_added, per_source
+
+
+def run_bulk_harvest(staging_dir=None, rows_per_dataset=250, max_hf_datasets=12, ghsa_pages=3):
+    staging = Path(staging_dir or os.environ.get("DATA_FACTORY_STAGING") or DEFAULT_STAGING).expanduser()
+    staging.mkdir(parents=True, exist_ok=True)
+    state_path = staging / "state" / "harvest_state.json"
+    state = {}
+    if state_path.exists():
+        try:
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+        except Exception:
+            state = {}
+
+    row_db = RowDedupDB(staging / "state" / "harvest_dedup.sqlite")
+    kev_added = _harvest_cisa_kev(staging, row_db, state)
+    mitre_added = _harvest_mitre_attack_stix(staging, row_db, state)
+    ghsa_added = _harvest_github_advisories(staging, row_db, state, max_pages=ghsa_pages)
+    hf_added, hf_details = _harvest_hf_dataset_rows(
+        staging, row_db, state, rows_per_dataset=rows_per_dataset, max_datasets_this_cycle=max_hf_datasets
+    )
+
+    total_rows = row_db.total_rows()
+    by_cat = row_db.counts_by_category()
+    row_db.close()
+
+    summary = {
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "new_rows_this_run": kev_added + mitre_added + ghsa_added + hf_added,
+        "breakdown_this_run": {
+            "cisa_kev": kev_added,
+            "mitre_attack_stix": mitre_added,
+            "github_security_advisories": ghsa_added,
+            "huggingface_dataset_rows": hf_added,
+        },
+        "total_unique_harvested_rows": total_rows,
+        "rows_by_category": by_cat,
+        "hf_sources_sampled": hf_details,
+    }
+    state["last_summary"] = summary
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(json.dumps(state, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return summary
+
+
+def main():
+    import argparse
+
+    ap = argparse.ArgumentParser(description="High-volume verified dataset row & threat-intel corpus harvester.")
+    ap.add_argument("--staging-dir")
+    ap.add_argument("--rows-per-dataset", type=int, default=250)
+    ap.add_argument("--max-hf-datasets", type=int, default=12)
+    ap.add_argument("--ghsa-pages", type=int, default=3)
+    args = ap.parse_args()
+    res = run_bulk_harvest(
+        staging_dir=args.staging_dir,
+        rows_per_dataset=args.rows_per_dataset,
+        max_hf_datasets=args.max_hf_datasets,
+        ghsa_pages=args.ghsa_pages,
+    )
+    print(json.dumps(res, indent=2, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()
