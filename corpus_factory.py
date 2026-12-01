@@ -35,10 +35,14 @@ USER_AGENT = "data-factory-corpus/1.0 (+https://github.com/Boom-Vitt/data-factor
 
 SECRETS = re.compile(
     r"sk-[A-Za-z0-9_-]{20,}|(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,}"
+    r"|whsec_[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{20,}|xai-[A-Za-z0-9_-]{20,}|pplx-[A-Za-z0-9]{20,}"
+    r"|SG\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}"
     r"|hf_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{20,}"
     r"|npm_[A-Za-z0-9]{36}|pypi-[A-Za-z0-9_-]{40,}"
     r"|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}"
     r"|(?:AKIA|ASIA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{35}"
+    r"|https://hooks\.slack\.com/services/[A-Za-z0-9/_-]{20,}"
+    r"|https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\d+/[A-Za-z0-9_-]{20,}"
     r"|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
     r"|(?<=[Bb]earer )[A-Za-z0-9._~+/-]{20,}"
     r"|\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp|smb)://[^/\s:@]+:[^/\s@]+@[^\s]+"
@@ -267,6 +271,8 @@ SFT_WEIGHT_TRAP_EXCLUSIONS = {
     "github:scb-10x/typhoon2-audio",
     "github:datalab-to/marker",
     "github:datalab-to/indra",
+    "github:datalab-to/surya",
+    "github:datalab-to/chandra",
 }
 
 
@@ -409,6 +415,7 @@ DISTILLATION_AUDIT = [
     {"model": "fishaudio/drama-3", "category": "TTS / Voice Clone", "license": "Fish Audio Research-NC", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Research & non-commercial use only."},
     {"model": "datalab-to/marker (weights)", "url": "https://github.com/datalab-to/marker", "category": "OCR / PDF Parsing", "license": "Modified AI Pubs OpenRAIL-M", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Repo code is Apache-2.0, but model weights cap commercial revenue (<$5M) & forbid competing models."},
     {"model": "datalab-to/surya (weights)", "url": "https://github.com/datalab-to/surya", "category": "OCR / Document Layout", "license": "Modified AI Pubs OpenRAIL-M", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Repo code is Apache-2.0, but Surya OCR model weights use Modified AI Pubs OpenRAIL-M (revenue cap <$5M & commercial restrictions)."},
+    {"model": "datalab-to/chandra (weights)", "url": "https://github.com/datalab-to/chandra", "category": "OCR / Document Parsing", "license": "Modified OpenRAIL-M", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Repo code is Apache-2.0, but Chandra OCR weights use Modified OpenRAIL-M (free only under $2M funding/revenue; forbids competing models)."},
     {"model": "datalab-to/indra-ocr", "category": "OCR", "license": "Modified AI Pubs OpenRAIL-M", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Weights use Modified OpenRAIL-M; do NOT use as commercial OCR distillation teacher."},
     {"model": "JTS-AI/JaiTTS-F5TTS", "category": "Thai TTS", "license": "CC-BY-NC-4.0", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Wrapper repos are Apache-2.0, but underlying JaiTTS weights are strictly Non-Commercial."},
     {"model": "scb10x/llama3.1-typhoon2-audio-8b-instruct", "category": "Thai Audio / Speech LLM", "license": "Llama 3.1 Community License", "distillation": "FORBIDDEN_OTHER_MODELS", "synthetic_data_commercial": False, "notes": "Repo code is Apache-2.0, but weights inherit Llama 3.1 restriction against training non-Llama models."},
@@ -480,6 +487,8 @@ def _sync_via_userspace_smb(staging, nas_host="169.254.12.20", share="models", s
         "smbclient.register_session(host, username=u, password=pw, connection_timeout=8)\n"
         "base = f'\\\\\\\\{host}\\\\{share}\\\\{subdir}'\n"
         "smbclient.makedirs(base, exist_ok=True)\n"
+        "try: smbclient.remove(f'{base}\\\\state\\\\scrape.lock')\n"
+        "except OSError: pass\n"
         "copied = 0\n"
         "for src in staging.rglob('*'):\n"
         "    if src.is_dir(): continue\n"
@@ -719,7 +728,7 @@ class DedupStore:
                 if jaccard(s, prev) >= 0.85:
                     return "near_duplicate_title"
 
-        body = extract_body_text(item.get("content", ""))
+        body = extract_body_text(item.get("content", ""))[:1500]
         bs = shingles(body)
         if len(bs) >= 15:
             owner = _owner_of(item.get("title", ""))
@@ -1084,15 +1093,62 @@ THAI_SIGNAL_RE = re.compile(
 )
 
 CATEGORY_EXCLUDE_PATTERNS = {
-    "rag_frontier": re.compile(r"\b(pokemon|novel[- ]writing|ai[- ]novel|creative[- ]writing|fanfic\w*|graphrag4openwebui|note[- ]taking|personal[- ]knowledge[- ]management|helpdesk)\b|面试准备", re.I),
-    "cyber_blue": re.compile(r"\b(steganalysis|cover photographs|bossbase|stego pairs|siemens|s7-1200|plc|faceaisdk|pyscenedetect|anomalib)\b", re.I),
-    "cyber_red": re.compile(r"\b(triton kernel|gpu kernel|cuda graph|kernel optimization|lerobot|robot type|so follower|pick and place|so101|palera1n|ios jailbreak|ipados|tvos|bridgeos|webos|smart tv|kindle|location spoofer)\b|破甲|破限", re.I),
-    "cyber_purple": re.compile(r"\b(rigid body physics|collision detection library|physics engine|trivia test adversary|nq test adversary)\b", re.I),
-    "cyber_yellow": re.compile(r"\b(wcag|accessibility violations|focus-behavior|gui testing|crash bugs|overlay network|awesome security newsletters)\b", re.I),
-    "devsecops_coding": re.compile(r"\b(robotic harness\w*|fine-grained manipulation|robot agents|radiomics|medical imag\w*|tumor|infinite-dataset-hub|anime-unslop|character-captions)\b", re.I),
-    "thai_ocr": re.compile(r"\b(genomic|chromatin|open chromatin regions?|atac[- ]seq|dnase[- ]seq|dna methylation|ensembl|weight-space|backdoor|sketch2tikz|gregorian|chant notation|luxembourgish|portuguese essays|chinese grammatical error)\b", re.I),
-    "thai_speech": re.compile(r"\b(attack success rate|hate speech|red[- ]?team\w*|jailbreak\w*|malicious prompts?|safety benchmark|ragnarok|rathena|proximity voice chat|aboriginal|dharawal)\b", re.I),
-    "thai_nlp_code": re.compile(r"\b(tropical cyclone\w*|digital typhoon|cyclone tracks|ydm1314/typhoon|meteorolog\w*|weather forecast|satellite image dataset|hurricane|l10n[- ]thailand|odoo)\b", re.I),
+    "rag_frontier": re.compile(
+        r"\b(pokemon|novel[- ]writing|ai[- ]novel|creative[- ]writing|fanfic\w*|graphrag4openwebui"
+        r"|note[- ]taking|personal[- ]knowledge[- ]management|helpdesk|cancer registrar\w*|kdrama|k-drama)\b|面试准备",
+        re.I,
+    ),
+    "cyber_blue": re.compile(
+        r"\b(steganalysis|cover photographs|bossbase|stego pairs|siemens|s7-1200|plc|faceaisdk|pyscenedetect|anomalib"
+        r"|system[- ]on[- ]chip|systemverilog|hardware security verification|rtl benchmark|hardware description language\w*"
+        r"|clock freezing|static side[- ]channel|risc-v mcus?|job postings?|stated salaries)\b",
+        re.I,
+    ),
+    "cyber_red": re.compile(
+        r"\b(triton kernel|gpu kernel|cuda graph|kernel optimization|lerobot|robot type|so follower|pick and place|so101"
+        r"|palera1n|ios jailbreak|ipados|tvos|bridgeos|webos|smart tv|kindle|location spoofer"
+        r"|no jailbreak|jailbroken ps\d|playstation[- ]?\d|ps5[- ]?(?:homebrew|jailbreak)|ps4[- ]?(?:homebrew|jailbreak)"
+        r"|homebrew app store|trollstore|cydia|airdrop spammer|clipboard manager for ios|file browser, app data manager"
+        r"|protein foundation model\w*|web2api|sub2api)\b|破甲|破限|反向代理",
+        re.I,
+    ),
+    "cyber_purple": re.compile(
+        r"\b(rigid body physics|collision detection library|physics engine|trivia test adversary|nq test adversary"
+        r"|split inference|logit leakage)\b",
+        re.I,
+    ),
+    "cyber_yellow": re.compile(
+        r"\b(wcag|accessibility violations|focus-behavior|gui testing|crash bugs|overlay network|awesome security newsletters"
+        r"|emotional vulnerability|student information management)\b",
+        re.I,
+    ),
+    "devsecops_coding": re.compile(
+        r"\b(robotic harness\w*|fine-grained manipulation|robot agents|radiomics|medical imag\w*|tumor|infinite-dataset-hub"
+        r"|anime-unslop|character-captions|ai video agent|video[- ]editor|maplestory|mlua)\b",
+        re.I,
+    ),
+    "thai_ocr": re.compile(
+        r"\b(genomic|chromatin|open chromatin regions?|atac[- ]seq|dnase[- ]seq|dna methylation|ensembl|weight-space"
+        r"|backdoor|sketch2tikz|gregorian|chant notation|luxembourgish|portuguese essays|chinese grammatical error"
+        r"|gui grounding|braille recognition|reading braille|image manipulation|photo editor"
+        r"|dictionary and translator|cross-platform software for text translation"
+        r"|japanese document parsing|japan ocr|devanagari[- ](?:ocr|post-ocr)|tamil ocr|tibetan (?:ocr|page)"
+        r"|azerbaijani ocr|icelandic ocr|indian[- ]anpr|captcha)\b|划词翻译|词典翻译|验证码",
+        re.I,
+    ),
+    "thai_speech": re.compile(
+        r"\b(attack success rate|hate speech|red[- ]?team\w*|jailbreak\w*|malicious prompts?|safety benchmark"
+        r"|ragnarok|rathena|proximity voice chat|aboriginal|dharawal"
+        r"|part[- ]of[- ]speech|pos[- ]tagging|gender bias in machine translation|morpheme segment\w*)\b",
+        re.I,
+    ),
+    "thai_nlp_code": re.compile(
+        r"\b(tropical cyclone\w*|digital typhoon|cyclone tracks|ydm1314/typhoon|meteorolog\w*|weather forecast"
+        r"|satellite image dataset|hurricane|l10n[- ]thailand|odoo"
+        r"|mammography|breast cancer|my[- ]thai[- ]star|smartcard|national idcard"
+        r"|date, time and interval library|sun/moon-astronomy|election[- ]live|live scoreboard for thai general election|soundscape)\b|ตัวช่วยกรอกที่อยู่",
+        re.I,
+    ),
 }
 
 
@@ -1141,10 +1197,11 @@ def score_quality(item, license_bucket):
     raw_desc = content.split("\nDescription:", 1)[1].strip() if "\nDescription:" in content else ""
     body = extract_body_text(content)
 
+    unique_body_tokens = set(re.findall(r"[a-z0-9\u0e00-\u0e7f]+", body.lower()))
     if (raw_desc and (PLACEHOLDER_DESC_RE.match(raw_desc) or _is_yaml_dump(raw_desc))) or not body or _is_yaml_dump(body):
         score -= 35
         notes.append("boilerplate_or_empty_description")
-    elif len(body) < 40:
+    elif len(body) < 40 or (len(body) < 120 and len(unique_body_tokens) < 6):
         score -= 25
         notes.append("thin_description_stub")
     elif len(content) >= 400 and len(body) >= 120:
