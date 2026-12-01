@@ -515,4 +515,59 @@ dup_title_score, dup_title_notes = cf.score_quality({
 }, "free_commercial")
 assert dup_title_score < 60 and "thin_description_stub" in dup_title_notes, (dup_title_score, dup_title_notes)
 
+# 11. DF-01 & DF-06 round-195909 Thai audit regressions: Wiktionary G2P ShareAlike, RLHF SFT safety gate, OmniVoice quarantine
+assert cf.classify_license("cc0-1.0", canonical_id="hf-dataset:pythainlp/thai-g2p-v4-dataset")[0] == "free_commercial"
+assert cf.classify_license("noassertion", canonical_id="github:PyThaiNLP/thai-g2p-wiktionary-corpus")[0] == "free_sharealike"
+assert cf.classify_license("cc-by-4.0", canonical_id="hf-dataset:SynDataLab-EN/omnivoice-th")[0] == "to_buy_or_restricted"
+
+rlhf_root = tmp / "rlhf-safety-test"
+cf.run_scrape_round(root=rlhf_root, offline_candidates=[{
+    "canonical_id": "hf-dataset:seacrowd/thai_hh_rlhf",
+    "source": "huggingface-datasets",
+    "category": "thai_nlp_code",
+    "title": "SEACrowd/thai_hh_rlhf",
+    "url": "https://huggingface.co/datasets/SEACrowd/thai_hh_rlhf",
+    "published": "2026-01-15",
+    "authors": ["SEACrowd"],
+    "tags": ["th"],
+    "license": "mit",
+    "gated": False,
+    "signals": {"downloads": 1500, "recency": "2026-01-15"},
+    "content": (
+        "Dataset: SEACrowd/thai_hh_rlhf\nDescription: Thai preference dataset. "
+        "These data are meant to train preference models and are not meant for supervised training "
+        "of dialogue agents. Training dialogue agents on these data is likely to lead to harmful models."
+    ),
+}])
+assert (rlhf_root / "rag/thai_nlp_code/chunks.jsonl").exists()
+assert not (rlhf_root / "finetune/thai_nlp_code/sft.jsonl").exists(), "RLHF safety warning must block plain SFT"
+
+# 12. DF-03 & DF-04 round-195909 Cyber audit regressions: SoC/SOC collision, CTI-Bench recovery, WildJailbreak/PrimeVul mirrors, Zeek/MITRE overrides
+assert cf.classify_license("noassertion", canonical_id="github:zeek/zeek")[0] == "free_commercial"
+assert cf.classify_license("noassertion", canonical_id="github:mitre-atlas/atlas-data")[0] == "free_commercial"
+assert cf.classify_license("noassertion", canonical_id="github:wagga40/zircolite")[0] == "free_sharealike"
+assert cf.classify_license("odc-by", canonical_id="hf-dataset:walledai/WildJailbreak")[0] == "to_buy_or_restricted"
+assert cf.classify_license("mit", canonical_id="hf-dataset:HYUKI5/colin__PrimeVul")[0] == "to_buy_or_restricted"
+assert not cf.is_relevant({
+    "source": "arxiv",
+    "category": "cyber_blue",
+    "title": "Supervised Optimism Correction (SOC) for Mathematical Reasoning",
+    "tags": ["cs.LG"],
+    "content": "Abstract:\nWe propose SOC to improve beam search on GSM8K and MATH.",
+})
+assert cf.is_relevant({
+    "source": "huggingface-datasets",
+    "category": "cyber_blue",
+    "title": "the-mitre-corporation/Volt-Typhoon-Cyberattack-Timeline-Reconstruction",
+    "tags": [],
+    "content": "Description: Timeline reconstruction benchmark for Volt Typhoon intrusion analysis.",
+})
+assert cf.is_relevant({
+    "source": "huggingface-datasets",
+    "category": "cyber_blue",
+    "title": "AI4Sec/cti-bench",
+    "tags": [],
+    "content": "Description: CTI-Bench evaluating LLMs in Cyber Threat Intelligence.",
+})
+
 print("corpus_factory ok")

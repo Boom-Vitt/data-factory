@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-01 20:25 UTC | Total items: 1355
+Updated: 2026-12-01 20:31 UTC | Total items: 1341
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -1114,9 +1114,6 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `rag_frontier` | morphik-org/morphik-core | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/morphik-org/morphik-core |
 | high | `cyber_blue` | LOCALINTEL: Generating Organizational Threat Intelligence from Global and Local Cyber Knowledge | `cc-by-nc-4.0` | Restricted / Non-Commercial / Custom license (cc-by-nc-4.0) — separate commercial license required | http://arxiv.org/abs/2401.10036v2 |
 | high | `cyber_blue` | Enhancing Reasoning Capacity of SLM using Cognitive Enhancement | `cc-by-nc-4.0` | Restricted / Non-Commercial / Custom license (cc-by-nc-4.0) — separate commercial license required | http://arxiv.org/abs/2404.01135v1 |
-| high | `cyber_blue` | mthcht/ThreatHunting-Keywords-yara-rules | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/mthcht/ThreatHunting-Keywords-yara-rules |
-| high | `cyber_blue` | zeek/zeek | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/zeek/zeek |
-| high | `cyber_blue` | wagga40/Zircolite | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/wagga40/Zircolite |
 | high | `cyber_blue` | intuitem/ciso-assistant-community | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/intuitem/ciso-assistant-community |
 | high | `cyber_red` | allenai/wildjailbreak | `odc-by` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/allenai/wildjailbreak |
 | medium | `cyber_red` | oceandrifters/strongreject_jailbreakbench_combined | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/oceandrifters/strongreject_jailbreakbench_combined |
@@ -1126,11 +1123,9 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `cyber_red` | shirman/exploitbench-answers | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/shirman/exploitbench-answers |
 | high | `cyber_red` | williamTLmiller/cve-nvd-vulnerability-cpe-matching-exploited-in-the-wild | `cc-by-nc-4.0` | Card text contains private/non-commercial/unasserted license contradiction | https://huggingface.co/datasets/williamTLmiller/cve-nvd-vulnerability-cpe-matching-exploited-in-the-wild |
 | high | `cyber_red` | SecurityRiskAdvisors/VECTR | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/SecurityRiskAdvisors/VECTR |
-| high | `cyber_red` | throwaway31265/free-sleep | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/throwaway31265/free-sleep |
 | high | `cyber_red` | tg12/gpt_jailbreak_status | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/tg12/gpt_jailbreak_status |
 | high | `cyber_red` | blackarrowsec/redteam-research | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/blackarrowsec/redteam-research |
 | high | `cyber_red` | pasquini-dario/project_mantis | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/pasquini-dario/project_mantis |
-| high | `cyber_red` | mitre-atlas/atlas-data | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/mitre-atlas/atlas-data |
 | high | `cyber_purple` | Who Coordinates U.S. Cyber Defense? A Co-Authorship Network Analysis of Joint Cybersecurity Advisories (2024--2025) | `cc-by-nc-4.0` | Restricted / Non-Commercial / Custom license (cc-by-nc-4.0) — separate commercial license required | http://arxiv.org/abs/2510.20080v1 |
 | high | `cyber_purple` | SCART: Simulation of Cyber Attacks for Real-Time | `cc-by-nc-4.0` | Restricted / Non-Commercial / Custom license (cc-by-nc-4.0) — separate commercial license required | http://arxiv.org/abs/2304.03657v2 |
 | medium | `cyber_purple` | Arbitrarily Fast Switched Distributed Stabilization of Partially Unknown Interconnected Multiagent Systems: A Proactive Cyber Defense Perspective | `cc-by-nc-4.0` | Restricted / Non-Commercial / Custom license (cc-by-nc-4.0) — separate commercial license required | http://arxiv.org/abs/2110.14199v2 |
@@ -1148,12 +1143,8 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `cyber_yellow` | Comparing Effectiveness and Efficiency of Interactive Application Security Testing (IAST) and Runtime Application Self-Protection (RASP) Tools in a Large Java-based System | `cc-by-nc-4.0` | Restricted / Non-Commercial / Custom license (cc-by-nc-4.0) — separate commercial license required | http://arxiv.org/abs/2312.17726v1 |
 | high | `cyber_yellow` | LANA-CyberSecurity/cvefixes | `other` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/LANA-CyberSecurity/cvefixes |
 | high | `cyber_yellow` | yeswehack/vulnerable-code-snippets | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/yeswehack/vulnerable-code-snippets |
-| high | `cyber_yellow` | OWASP/DevSecOpsGuideline | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/OWASP/DevSecOpsGuideline |
 | high | `cyber_yellow` | Speykious/cve-rs | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/Speykious/cve-rs |
-| high | `cyber_yellow` | gommzystudio/device-activity-tracker | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/gommzystudio/device-activity-tracker |
 | high | `cyber_yellow` | bikini/exploitarium | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/bikini/exploitarium |
-| high | `cyber_yellow` | MlgmXyysd/Xiaomi-HyperOS-BootLoader-Bypass | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/MlgmXyysd/Xiaomi-HyperOS-BootLoader-Bypass |
-| high | `cyber_yellow` | snyk/cli | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/snyk/cli |
 | high | `devsecops_coding` | Cascaded Vulnerability Attacks in Software Supply Chains | `cc-by-nc-4.0` | Restricted / Non-Commercial / Custom license (cc-by-nc-4.0) — separate commercial license required | http://arxiv.org/abs/2601.20158v1 |
 | high | `devsecops_coding` | Many Hands Make Light Work: An LLM-based Multi-Agent System for Detecting Malicious PyPI Packages | `cc-by-nc-4.0` | Restricted / Non-Commercial / Custom license (cc-by-nc-4.0) — separate commercial license required | http://arxiv.org/abs/2601.12148v3 |
 | high | `devsecops_coding` | SWE-CoWork: Benchmarking Coding Agents as Digital Employees in Organizations | `cc-by-nc-4.0` | Restricted / Non-Commercial / Custom license (cc-by-nc-4.0) — separate commercial license required | http://arxiv.org/abs/2611.20218v1 |
@@ -1167,13 +1158,8 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `devsecops_coding` | FineEnvs/repo2rlenv-swe-smith | `other` | Missing or custom/unclear license (other) — audit or purchase rights before training | https://huggingface.co/datasets/FineEnvs/repo2rlenv-swe-smith |
 | high | `devsecops_coding` | FineEnvs/repo2rlenv-r2e-gym | `other` | Missing or custom/unclear license (other) — audit or purchase rights before training | https://huggingface.co/datasets/FineEnvs/repo2rlenv-r2e-gym |
 | high | `thai_ocr` | gt-free-ocr-metrics/omnidocbench-render-compare-parquet | `cc-by-nc-4.0` | Card text contains private/non-commercial/unasserted license contradiction | https://huggingface.co/datasets/gt-free-ocr-metrics/omnidocbench-render-compare-parquet |
-| high | `thai_ocr` | meharuhanzz/OCR-Bench1000-Malayalam | `mit` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/meharuhanzz/OCR-Bench1000-Malayalam |
-| high | `thai_ocr` | meharuhanzz/OCR-Bench1000-Marathi | `mit` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/meharuhanzz/OCR-Bench1000-Marathi |
-| high | `thai_ocr` | davanstrien/ocr-bench-britannica | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/davanstrien/ocr-bench-britannica |
-| high | `thai_ocr` | TaiChi112/Converter-Mange-OCR | `ofl-1.1` | Unverified license (ofl-1.1) — held out of free training pool | https://github.com/TaiChi112/Converter-Mange-OCR |
 | high | `thai_speech` | Thanarit/Thai-Voice-10000 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Thanarit/Thai-Voice-10000 |
 | high | `thai_speech` | Thanarit/Thai-Voice-100 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Thanarit/Thai-Voice-100 |
-| medium | `thai_speech` | SEACrowd/bloom_speech | `cc` | Unverified license (cc) — held out of free training pool | https://huggingface.co/datasets/SEACrowd/bloom_speech |
 | high | `thai_nlp_code` | vankey/RealText-V2 | `cc-by-nc-4.0` | Card text contains private/non-commercial/unasserted license contradiction | https://huggingface.co/datasets/vankey/RealText-V2 |
 | medium | `thai_nlp_code` | parinzee/claq-qa-thai-dataset | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/parinzee/claq-qa-thai-dataset |
 | medium | `thai_ocr` | aipib/webui_multilingual_ocr_small | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/aipib/webui_multilingual_ocr_small |
