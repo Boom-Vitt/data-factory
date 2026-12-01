@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261201-184557
+# 10-Bot Data Factory Council — round-20261201-184504
 
-- **Timestamp**: 2026-12-01T18:46:33.572148+00:00
+- **Timestamp**: 2026-12-01T18:47:39.536992+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 123 | **Duplicates Dropped**: 12
-- **Approved Free Commercial (RAG + Fine-tune)**: 33
-- **Approved ShareAlike (RAG only, flagged)**: 3
-- **Routed to To-Buy / License Wishlist**: 15
-- **Rejected (Low Quality)**: 60
+- **Candidates Scraped**: 401 | **Duplicates Dropped**: 146
+- **Approved Free Commercial (RAG + Fine-tune)**: 70
+- **Approved ShareAlike (RAG only, flagged)**: 11
+- **Routed to To-Buy / License Wishlist**: 55
+- **Rejected (Low Quality)**: 119
 
 ## 10-Bot Debate Summary
 
@@ -25,12 +25,12 @@
 
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
-| `rag_frontier` | 0 | 0 | — |
-| `cyber_blue` | 0 | 0 | — |
-| `cyber_red` | 0 | 0 | — |
-| `cyber_purple` | 0 | 0 | — |
-| `cyber_yellow` | 0 | 0 | — |
-| `devsecops_coding` | 33 | 3 | kubescape/kubescape |
+| `rag_frontier` | 18 | 3 | pipeshub-ai/pipeshub-ai |
+| `cyber_blue` | 3 | 1 | Jordan123234/malware-families-catalog |
+| `cyber_red` | 15 | 2 | nettitude/PoshC2 |
+| `cyber_purple` | 8 | 3 | scythe-io/purple-team-exercise-framework |
+| `cyber_yellow` | 8 | 2 | awarexone/Agentic-Bug-Hunter |
+| `devsecops_coding` | 7 | 0 | openqodex/openqodex |
 | `thai_ocr` | 0 | 0 | — |
 | `thai_speech` | 0 | 0 | — |
-| `thai_nlp_code` | 0 | 0 | — |
+| `thai_nlp_code` | 11 | 0 | wasintoh/line-oa-mcp-ultimate |
