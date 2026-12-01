@@ -6,6 +6,7 @@ via `smbprotocol` (`smbclient`) inside `.df-venv`, tracking immutable synced sha
 in `state/nas_synced_manifest.json` so syncing tens of thousands of OCR images,
 Parquet shards, and JSONL corpora stays fast and atomic.
 """
+import fcntl
 import json
 import os
 import re
@@ -85,6 +86,20 @@ def sync_to_nas_smb3(
 
     import smbclient
 
+    lock_path = staging / "state" / "nas_sync.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_fh = open(lock_path, "w")
+    try:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        return _sync_to_nas_smb3_locked(staging, nas_host, share, subdir, offload_over_gb, smbclient)
+    finally:
+        try:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+        finally:
+            lock_fh.close()
+
+
+def _sync_to_nas_smb3_locked(staging, nas_host, share, subdir, offload_over_gb, smbclient):
     u, pw = _load_nas_credentials()
     smbclient.register_session(nas_host, username=u, password=pw, connection_timeout=45)
     base = f"\\\\{nas_host}\\{share}\\{subdir}"
@@ -106,7 +121,7 @@ def sync_to_nas_smb3(
 
     all_files = [p for p in staging.rglob("*") if p.is_file()]
     for src in all_files:
-        if src.name in ("scrape.lock", "harvest.lock", "ocr.lock", "nas_synced_manifest.json"):
+        if src.name in ("scrape.lock", "harvest.lock", "ocr.lock", "nas_sync.lock", "nas_synced_manifest.json"):
             continue
         if src.suffix in (".tmp", ".part", ".lock") or "-journal" in src.name or "-wal" in src.name or "-shm" in src.name:
             continue
@@ -162,7 +177,7 @@ def sync_to_nas_smb3(
             expected_size = tmp_snap.stat().st_size
 
         try:
-            tmp_dst = dst + ".part"
+            tmp_dst = f"{dst}.part.{os.getpid()}"
             with open(read_path, "rb") as rf, smbclient.open_file(tmp_dst, mode="wb", connection_timeout=45) as wf:
                 while True:
                     chunk = rf.read(1024 * 1024)
@@ -209,7 +224,9 @@ def sync_to_nas_smb3(
                 continue
 
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    manifest_path.write_text(json.dumps(manifest, separators=(",", ":")), encoding="utf-8")
+    manifest_tmp = manifest_path.with_suffix(f".json.tmp.{os.getpid()}")
+    manifest_tmp.write_text(json.dumps(manifest, separators=(",", ":")), encoding="utf-8")
+    os.replace(manifest_tmp, manifest_path)
 
     return {
         "ok": True,

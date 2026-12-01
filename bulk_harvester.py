@@ -915,6 +915,7 @@ def run_bulk_harvest(staging_dir=None, rows_per_dataset=250, max_hf_datasets=12,
     row_db = RowDedupDB(staging / "state" / "harvest_dedup.sqlite")
     kev_added = _harvest_cisa_kev(staging, row_db, state) if (not category or category == "cyber_blue") else 0
     mitre_added = _harvest_mitre_attack_stix(staging, row_db, state) if (not category or category in ("cyber_red", "cyber_blue")) else 0
+    d3fend_added = _harvest_mitre_d3fend(staging, row_db, state) if (not category or category in ("cyber_blue", "cyber_purple")) else 0
     ghsa_added = _harvest_github_advisories(staging, row_db, state, max_pages=ghsa_pages) if (not category or category in ("cyber_yellow", "devsecops_coding")) else 0
     hf_added, hf_details = _harvest_hf_dataset_rows(
         staging, row_db, state, rows_per_dataset=rows_per_dataset, max_datasets_this_cycle=max_hf_datasets, category=category
@@ -926,10 +927,11 @@ def run_bulk_harvest(staging_dir=None, rows_per_dataset=250, max_hf_datasets=12,
 
     summary = {
         "updated_at": datetime.now(timezone.utc).isoformat(),
-        "new_rows_this_run": kev_added + mitre_added + ghsa_added + hf_added,
+        "new_rows_this_run": kev_added + mitre_added + d3fend_added + ghsa_added + hf_added,
         "breakdown_this_run": {
             "cisa_kev": kev_added,
             "mitre_attack_stix": mitre_added,
+            "mitre_d3fend": d3fend_added,
             "github_security_advisories": ghsa_added,
             "huggingface_dataset_rows": hf_added,
         },

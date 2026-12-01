@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Non-stop 24/7 Autonomous Data Factory Continuous Runner.
+r"""Non-stop 24/7 Autonomous Data Factory Continuous Runner.
 
 Continuously loops:
   1. Real Thai OCR & Handwriting Parquet/image harvesting

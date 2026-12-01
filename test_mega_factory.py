@@ -126,4 +126,64 @@ assert not any("ซีซีบาย" in s for s in mined), "CC-BY sentence mus
 assert not any("Console.WriteLine" in s for s in mined), "Code snippet must not enter Thai handwriting OCR pool"
 assert any("สาธารณสมบัติ" in s for s in mined), "Clean CC0 Thai sentence should be mined"
 
+# 5. DF-07 Quality, Dedup, Anti-Slop & PII regressions
+# 5a. RowDedupDB must catch identical HF row content even with different row_idx headers (#0 vs #99)
+rdb2 = bulk_harvester.RowDedupDB(staging / "state" / "harvest_dedup_df07.sqlite")
+r_a, _ = bulk_harvester._row_to_rag_and_sft(
+    "thai_nlp_code", "VISAI-AI/nitibench", "mit", 0,
+    {"question": "สัญญากู้ยืมเงินเกินกว่าสองพันบาทต้องมีหลักฐานเป็นหนังสือหรือไม่", "answer": "ต้องมีหลักฐานแห่งการกู้ยืมเป็นหนังสืออย่างใดอย่างหนึ่งลงลายมือชื่อผู้ยืม"},
+)
+r_b, _ = bulk_harvester._row_to_rag_and_sft(
+    "thai_nlp_code", "VISAI-AI/nitibench", "mit", 99,
+    {"question": "สัญญากู้ยืมเงินเกินกว่าสองพันบาทต้องมีหลักฐานเป็นหนังสือหรือไม่", "answer": "ต้องมีหลักฐานแห่งการกู้ยืมเป็นหนังสืออย่างใดอย่างหนึ่งลงลายมือชื่อผู้ยืม"},
+)
+assert r_a != r_b and not rdb2.seen_or_add("id-0", r_a, "thai_nlp_code", "VISAI-AI/nitibench")
+assert rdb2.seen_or_add("id-99", r_b, "thai_nlp_code", "VISAI-AI/nitibench"), "Different row_idx headers must NOT bypass content dedup"
+rdb2.close()
+
+# 5b. Non-Thai rows must be filtered out of thai_nlp_code (e.g., 86% non-Thai SEA-Instruct rows)
+bad_lang_r, bad_lang_s = bulk_harvester._row_to_rag_and_sft(
+    "thai_nlp_code", "aisingapore/Small-SEA-Instruct-2602", "odc-by", 1,
+    {"language": "id", "instruction": "Jelaskan cara kerja protokol HTTPS", "output": "HTTPS mengenkripsi lalu lintas menggunakan TLS."},
+)
+assert bad_lang_r is None and bad_lang_s is None, "Non-Thai row must be blocked in thai_nlp_code"
+
+# 5c. Placeholder slop & refusal slop must be rejected; chat messages schema must be extracted; Thai PII redacted
+slop_r, slop_s = bulk_harvester._row_to_rag_and_sft(
+    "cyber_blue", "example/slop", "mit", 2,
+    {"question": "Explain CVE-2026-12345 remediation", "answer": "As an AI language model, I cannot assist with security topics."},
+)
+assert slop_r is None and slop_s is None, "Refusal slop must be rejected"
+na_r, na_s = bulk_harvester._row_to_rag_and_sft(
+    "cyber_blue", "example/slop", "mit", 3,
+    {"question": "Explain CVE-2026-12345 remediation", "answer": "N/A"},
+)
+assert na_r is None and na_s is None, "Placeholder N/A answer must be rejected"
+chat_r, chat_s = bulk_harvester._row_to_rag_and_sft(
+    "cyber_blue", "Trendyol/Trendyol-Cybersecurity-Instruction-Tuning-Dataset", "apache-2.0", 4,
+    {"messages": [
+        {"role": "system", "content": "You are a SOC analyst."},
+        {"role": "user", "content": "How do I detect Kerberoasting via Windows Event 4769?"},
+        {"role": "assistant", "content": "Monitor Event ID 4769 with RC4 (0x17) ticket encryption; contact 081-234-5678 or ID 1100701234567."},
+    ]},
+)
+assert chat_r and chat_s and len(chat_s) == 3
+assert "081-234-5678" not in chat_r and "[PHONE_REDACTED]" in chat_r
+assert "1100701234567" not in chat_r and "[TH_ID_REDACTED]" in chat_r
+
+# 5d. Synthetic Thai OCR: handwriting_form digits must match text & markdown; tax_id must never look like citizen ID
+import re as _re
+rng2 = random.Random(123)
+for i in range(120):
+    s = thai_ocr_forge._build_synthetic_sample(i, rng2, thai_ocr_forge.THAI_HANDWRITING_SENTENCES)
+    if s["doc_type"] == "handwriting_form":
+        has_th_txt = any(c in s["text"] for c in "๐๑๒๓๔๕๖๗๘๙")
+        has_th_md = any(c in s["markdown"] for c in "๐๑๒๓๔๕๖๗๘๙")
+        assert has_th_txt == has_th_md, f"Digit mismatch between text and markdown: {s}"
+    if s["doc_type"] == "thai_receipt_invoice":
+        assert s["structured"]["tax_id"].startswith("0105599"), s["structured"]["tax_id"]
+        assert not _re.search(r"\b[1-8]\d{12}\b", s["text"]), "Synthetic tax_id must not collide with citizen ID pattern"
+san = thai_ocr_forge._sanitize_ocr_text("รหัสบัตร 1100701234567 โทร 089-555-1234")
+assert "1100701234567" not in san and "[TH_ID_REDACTED]" in san and "[PHONE_REDACTED]" in san
+
 print("mega_factory ok")
