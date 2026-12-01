@@ -57,7 +57,7 @@
       {"search": "thai asr", "sort": "downloads", "limit": 10},
       {"search": "thai dialect", "sort": "downloads", "limit": 10},
       {"author": "pythainlp", "filter": "task_categories:text-to-speech", "sort": "downloads", "limit": 10},
-      {"author": "wayu-ai", "sort": "downloads", "limit": 10}
+      {"author": "wayu-ai", "search": "thai", "filter": "task_categories:automatic-speech-recognition", "sort": "downloads", "limit": 10}
     ],
     "github": [
       "thai speech recognition OR pythaitts OR whisper thai stars:>10",
@@ -71,7 +71,7 @@
       "(ti:\"SEA-LION\" OR ti:\"OpenThaiGPT\" OR ti:\"Wangchan\" OR ti:\"SEACrowd\" OR ti:\"Pathumma\") AND (cat:cs.CL OR cat:cs.AI)"
     ],
     "hf_datasets": [
-      {"search": "typhoon", "sort": "downloads", "limit": 12},
+      {"author": "typhoon-ai", "sort": "downloads", "limit": 12},
       {"search": "openthaigpt", "sort": "downloads", "limit": 12},
       {"search": "wangchan", "sort": "downloads", "limit": 12},
       {"author": "pythainlp", "sort": "downloads", "limit": 12},
