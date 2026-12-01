@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-01 19:28 UTC | Total items: 742
+Updated: 2026-12-01 19:29 UTC | Total items: 738
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -428,9 +428,7 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | medium | `rag_frontier` | ManoharPalanisamy/swx-ColPali | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/ManoharPalanisamy/swx-ColPali |
 | medium | `rag_frontier` | ManoharPalanisamy/swx-allpages-ColPali | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/ManoharPalanisamy/swx-allpages-ColPali |
 | high | `rag_frontier` | yuezhiai/jonex | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/yuezhiai/jonex |
-| high | `rag_frontier` | liyupi/codefather | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/liyupi/codefather |
 | high | `rag_frontier` | VanGong1999/FDE | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/VanGong1999/FDE |
-| high | `rag_frontier` | Sumanth077/Hands-On-AI-Engineering | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/Sumanth077/Hands-On-AI-Engineering |
 | high | `rag_frontier` | LeDat98/NexusRAG | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/LeDat98/NexusRAG |
 | high | `cyber_blue` | kleinnner/article-08-siem-log-export | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/kleinnner/article-08-siem-log-export |
 | medium | `cyber_blue` | poliana-moraes/alertas-soc-sft | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/poliana-moraes/alertas-soc-sft |
@@ -449,7 +447,6 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `cyber_red` | LumosLab-Innovation/OpenHunterAI | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/LumosLab-Innovation/OpenHunterAI |
 | high | `cyber_red` | CervantesSec/cervantes | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/CervantesSec/cervantes |
 | high | `cyber_red` | peass-ng/CloudPEASS | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/peass-ng/CloudPEASS |
-| high | `cyber_red` | KindleModding/kindlemodding.github.io | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/KindleModding/kindlemodding.github.io |
 | high | `cyber_red` | w1j0y/penetration-testing-handbook | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/w1j0y/penetration-testing-handbook |
 | high | `cyber_red` | Desred7eam/DesRedTeam | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/Desred7eam/DesRedTeam |
 | high | `cyber_red` | Hacking-Notes/RedTeam | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/Hacking-Notes/RedTeam |
@@ -481,7 +478,6 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `devsecops_coding` | imbue-ai/mngr | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/imbue-ai/mngr |
 | high | `thai_ocr` | PersianML/persian-ocr-benchmark | `other` | Missing or custom/unclear license (other) — audit or purchase rights before training | https://huggingface.co/datasets/PersianML/persian-ocr-benchmark |
 | high | `thai_ocr` | ivrit-ai/hebrew-handwriting-ocr-benchmark | `other` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/ivrit-ai/hebrew-handwriting-ocr-benchmark |
-| high | `thai_ocr` | katarinagresova/Genomic_Benchmarks_human_ocr_ensembl | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/katarinagresova/Genomic_Benchmarks_human_ocr_ensembl |
 | high | `thai_ocr` | openpecha/OCR-Tibetan_line_to_text_benchmark | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/openpecha/OCR-Tibetan_line_to_text_benchmark |
 | medium | `thai_ocr` | mkyra/OCR-benchmark | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/mkyra/OCR-benchmark |
 | medium | `thai_ocr` | easyhyun/Multilingual_OCR_Data | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/easyhyun/Multilingual_OCR_Data |
