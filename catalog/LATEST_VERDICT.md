@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261201-190028
+# 10-Bot Data Factory Council — round-20261201-190627
 
-- **Timestamp**: 2026-12-01T19:04:40.002620+00:00
+- **Timestamp**: 2026-12-01T19:14:44.277629+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 979 | **Duplicates Dropped**: 486
-- **Approved Free Commercial (RAG + Fine-tune)**: 285
-- **Approved ShareAlike (RAG only, flagged)**: 14
-- **Routed to To-Buy / License Wishlist**: 58
-- **Rejected (Low Quality)**: 136
+- **Candidates Scraped**: 1246 | **Duplicates Dropped**: 598
+- **Approved Free Commercial (RAG + Fine-tune)**: 338
+- **Approved ShareAlike (RAG only, flagged)**: 16
+- **Routed to To-Buy / License Wishlist**: 93
+- **Rejected (Low Quality)**: 201
 
 ## 10-Bot Debate Summary
 
@@ -25,12 +25,12 @@
 
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
-| `rag_frontier` | 79 | 1 | ConardLi/garden-skills |
-| `cyber_blue` | 17 | 0 | charles2gan/GDA-android-reversing-Tool |
-| `cyber_red` | 42 | 3 | PentesterFlow/OffsecCyber |
-| `cyber_purple` | 16 | 0 | Machine Learning-Based Cyber Defense for Cloud Infrastructure: An Adaptive Deep Q-Network Architecture for Intelligent Intrusion Detection and Automated Threat Mitigation |
-| `cyber_yellow` | 34 | 6 | erev0s/VAmPI |
-| `devsecops_coding` | 52 | 1 | safedep/vet |
-| `thai_ocr` | 23 | 0 | getomni-ai/ocr-benchmark |
-| `thai_speech` | 0 | 0 | — |
-| `thai_nlp_code` | 22 | 3 | Following the Flow the Law Requires: Training Voice Agents to Transfer to Unseen Regulated Procedures in Debt Collection |
+| `rag_frontier` | 72 | 2 | nageoffer/ragent |
+| `cyber_blue` | 24 | 1 | Decision-Focused Learning for Cyber-Physical Risk-Aware Power Grid Operations |
+| `cyber_red` | 42 | 4 | MDX-Tom/gpt-instruct |
+| `cyber_purple` | 19 | 0 | STRIKE: A Structured Taxonomy of Cybercrime for Risk, Impact, Knowledge, and Evolution |
+| `cyber_yellow` | 45 | 3 | openziti/ziti |
+| `devsecops_coding` | 49 | 2 | LodyAI/Lody |
+| `thai_ocr` | 39 | 1 | datalab-to/marker |
+| `thai_speech` | 25 | 3 | Culturally-Adapted Red-Teaming Across East and Southeast Asian Contexts: A Methodological and Comparative Analysis |
+| `thai_nlp_code` | 23 | 0 | ASCRIBE: Atomic and Significance-Based Reasoning for Thai Clinical SOAP Note Generation |
