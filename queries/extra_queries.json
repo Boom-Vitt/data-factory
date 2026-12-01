@@ -13,7 +13,11 @@
       "all:((\"ReasonIR\" OR \"Rank1\" OR \"reasoning-intensive retrieval\" OR \"test-time compute\") AND (\"retrieval\" OR \"reranking\" OR \"RAG\")) AND (cat:cs.IR OR cat:cs.CL)",
       "all:((\"MUVERA\" OR \"PLAID\" OR \"multi-vector retrieval\" OR \"Matryoshka\" OR \"binary quantization\") AND (\"late interaction\" OR \"ColBERT\" OR \"ColPali\" OR \"retrieval\")) AND (cat:cs.IR OR cat:cs.CL OR cat:cs.DB)",
       "all:((\"TurboRAG\" OR \"Block-Attention\" OR \"BlockAttention\" OR \"KV cache\" OR \"precomputed KV\") AND (\"RAG\" OR \"retrieval-augmented\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.LG)",
-      "all:((\"HyperGraphRAG\" OR \"LatentRAG\" OR \"R1-Searcher\" OR \"temporal knowledge graph\" OR \"hypergraph\") AND (\"RAG\" OR \"retrieval-augmented\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.AI)"
+      "all:((\"HyperGraphRAG\" OR \"LatentRAG\" OR \"R1-Searcher\" OR \"temporal knowledge graph\" OR \"hypergraph\") AND (\"RAG\" OR \"retrieval-augmented\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.AI)",
+      "all:((\"A-RAG\" OR \"HiPRAG\" OR \"RAG-Gym\" OR \"DeepResearcher\" OR \"Search-R2\" OR \"process reward\") AND (\"agentic RAG\" OR \"retrieval-augmented\" OR \"search agent\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.AI)",
+      "all:((\"RAGBoost\" OR \"MemoRAG\" OR \"VisRAG\" OR \"M3DocRAG\" OR \"REAL-MM-RAG\" OR \"visual RAG\") AND (\"retrieval-augmented\" OR \"multimodal RAG\" OR \"document retrieval\" OR \"context reuse\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.CV)",
+      "all:((\"GraphRAG-Bench\" OR \"LazyGraphRAG\" OR \"KAG\" OR \"Cognee\" OR \"Graphiti\" OR \"knowledge graph RAG\") AND (\"retrieval\" OR \"benchmark\" OR \"RAG\" OR \"multi-hop\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.AI)",
+      "all:((\"Qwen3-Embedding\" OR \"Qwen3-Reranker\" OR \"Jina-Reranker\" OR \"BGE-M3\" OR \"hybrid retrieval\" OR \"reciprocal rank fusion\") AND (\"retrieval\" OR \"reranking\" OR \"RAG\")) AND (cat:cs.IR OR cat:cs.CL)"
     ],
     "hf_datasets": [
       {
@@ -100,6 +104,41 @@
         "search": "colbert",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "GraphRAG-Bench",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "REAL-MM-RAG",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "frames-benchmark",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "MultiHopRAG",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "VisRAG",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "CRAG benchmark",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "mirage-bench",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -112,7 +151,11 @@
       "ReasonIR OR rank1 OR BRIGHT retrieval OR reranker stars:>50 pushed:>2025-01-01",
       "fast-plaid OR muvera OR pylate OR it-colbert OR plaid colbert stars:>30 pushed:>2025-01-01",
       "PageIndex OR graphiti OR HyperGraphRAG OR TurboRAG OR R1-Searcher stars:>50 pushed:>2025-01-01",
-      "open-rag-eval OR open_ragbench OR LongBench OR RULER retrieval benchmark stars:>50 pushed:>2025-01-01"
+      "open-rag-eval OR open_ragbench OR LongBench OR RULER retrieval benchmark stars:>50 pushed:>2025-01-01",
+      "RAGBoost OR MemoRAG OR VisRAG OR GraphRAG-Benchmark OR \"agentic rag\" stars:>30 pushed:>2025-01-01",
+      "cognee OR graphiti OR nano-graphrag OR LazyGraphRAG OR KAG knowledge-graph rag stars:>100 pushed:>2025-01-01",
+      "deepeval OR trulens OR ragchecker OR phoenix \"rag evaluation\" stars:>100 pushed:>2025-01-01",
+      "bm25s OR flashrank OR rerankers OR jina-reranker OR bge-m3 stars:>100 pushed:>2025-01-01"
     ]
   },
   "thai_ocr": {
@@ -124,7 +167,8 @@
       "all:((\"vision-language\" OR \"VLM\") AND (\"OCR\" OR \"document parsing\" OR \"PDF extraction\") AND (\"multilingual\" OR \"benchmark\" OR \"markdown\")) AND (cat:cs.CV OR cat:cs.CL)",
       "ti:\"Thai\" AND (abs:\"vision-language\" OR abs:\"VLM\" OR abs:\"chart\" OR abs:\"table\" OR abs:\"PDF\" OR abs:\"layout\")",
       "all:((\"document parsing\" OR \"OCR\" OR \"layout analysis\" OR \"table recognition\") AND (\"OCRBench\" OR \"OmniDocBench\" OR \"olmOCR\" OR \"GOT-OCR\" OR \"MinerU\" OR \"Docling\" OR \"multilingual\")) AND (cat:cs.CV OR cat:cs.CL)",
-      "all:((\"handwritten text recognition\" OR \"historical document\" OR \"receipt\" OR \"invoice\" OR \"form understanding\") AND (\"Thai\" OR \"Southeast Asian\" OR \"low-resource\" OR \"multilingual\")) AND (cat:cs.CV OR cat:cs.CL)"
+      "all:((\"handwritten text recognition\" OR \"historical document\" OR \"receipt\" OR \"invoice\" OR \"form understanding\") AND (\"Thai\" OR \"Southeast Asian\" OR \"low-resource\" OR \"multilingual\")) AND (cat:cs.CV OR cat:cs.CL)",
+      "all:((\"PalmLeaf\" OR \"SEA-Vision\" OR \"ThaiOCRBench\" OR \"Typhoon OCR\" OR \"NayanaOCR\") AND (\"OCR\" OR \"document\" OR \"visual\" OR \"benchmark\" OR \"scene text\")) AND (cat:cs.CV OR cat:cs.CL)"
     ],
     "hf_datasets": [
       {
@@ -243,6 +287,22 @@
         "search": "ocr",
         "sort": "downloads",
         "limit": 10
+      },
+      {
+        "filter": "language:th,task_categories:visual-question-answering",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "filter": "language:th,task_categories:image-text-to-text",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "filter": "language:th,task_categories:image-to-text",
+        "sort": "lastModified",
+        "direction": "-1",
+        "limit": 10
       }
     ],
     "github": [
@@ -255,7 +315,8 @@
       "org:scb-10x ocr",
       "\"thai receipt\" OR \"thai pdf\" OR \"thai-pdf\" ocr pushed:>2025-01-01",
       "(\"got-ocr\" OR \"lightonocr\" OR \"chandra-ocr\" OR \"olmocr\" OR \"rolmocr\" OR \"nanonets-ocr\") (\"ocr\" OR \"document parsing\") stars:>30 pushed:>2025-01-01",
-      "(\"thai\" OR \"thailand\") (\"license-plate\" OR \"id-card\" OR \"receipt\" OR \"handwritten\" OR \"document\") \"ocr\" stars:>5"
+      "(\"thai\" OR \"thailand\") (\"license-plate\" OR \"id-card\" OR \"receipt\" OR \"handwritten\" OR \"document\") \"ocr\" stars:>5",
+      "org:iapp-technology ekyc OR ocr OR idcard"
     ]
   },
   "thai_speech": {
@@ -267,7 +328,8 @@
       "ti:\"Thai\" AND (ti:\"ASR\" OR ti:\"TTS\" OR ti:\"Speech\" OR ti:\"Voice\" OR ti:\"G2P\" OR ti:\"Audio\")",
       "all:((\"Thai\" OR \"Isan\" OR \"Southeast Asian\") AND (\"speech-to-speech\" OR \"audio language model\" OR \"speech LLM\" OR \"spoken QA\" OR \"speech emotion\" OR \"prosody\" OR \"code-switching\")) AND (cat:cs.SD OR cat:cs.CL OR cat:eess.AS)",
       "all:((\"Thai\" OR \"Southeast Asian\") AND (\"G2P\" OR \"grapheme-to-phoneme\" OR \"text normalization\" OR \"forced alignment\" OR \"speaker verification\" OR \"speaker diarization\" OR \"tone recognition\")) AND (cat:cs.SD OR cat:cs.CL OR cat:eess.AS)",
-      "all:((\"Thai\" AND (\"Common Voice\" OR \"FLEURS\" OR \"GigaSpeech\" OR \"Gowajee\" OR \"LOTUS\" OR \"OpenSpeech\" OR \"Pathumma\" OR \"Typhoon\")) AND (\"speech\" OR \"ASR\" OR \"TTS\" OR \"audio\")) AND (cat:cs.SD OR cat:cs.CL OR cat:eess.AS)"
+      "all:((\"Thai\" AND (\"Common Voice\" OR \"FLEURS\" OR \"GigaSpeech\" OR \"Gowajee\" OR \"LOTUS\" OR \"OpenSpeech\" OR \"Pathumma\" OR \"Typhoon\")) AND (\"speech\" OR \"ASR\" OR \"TTS\" OR \"audio\")) AND (cat:cs.SD OR cat:cs.CL OR cat:eess.AS)",
+      "all:((\"VISAI\" OR \"OpenSpeech\" OR \"GigaSpeech2\" OR \"WorldSpeech\" OR \"ThaiScamCall\" OR \"SeamlessAlign\") AND (\"Thai\" OR \"Southeast Asian\") AND (\"speech\" OR \"ASR\" OR \"TTS\" OR \"audio\")) AND (cat:cs.SD OR cat:cs.CL OR cat:eess.AS)"
     ],
     "hf_datasets": [
       {
@@ -449,6 +511,46 @@
         "search": "thai spoken",
         "sort": "downloads",
         "limit": 10
+      },
+      {
+        "filter": "language:th,task_categories:automatic-speech-recognition",
+        "sort": "lastModified",
+        "direction": "-1",
+        "limit": 12
+      },
+      {
+        "filter": "language:th,task_categories:text-to-speech",
+        "sort": "lastModified",
+        "direction": "-1",
+        "limit": 12
+      },
+      {
+        "filter": "language:th,task_categories:audio-classification",
+        "sort": "downloads",
+        "limit": 10
+      },
+      {
+        "filter": "language:th,task_categories:audio-to-audio",
+        "sort": "downloads",
+        "limit": 10
+      },
+      {
+        "author": "wayu-ai",
+        "search": "tts",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "author": "wayu-ai",
+        "search": "aligner",
+        "sort": "downloads",
+        "limit": 5
+      },
+      {
+        "author": "wannaphong",
+        "filter": "task_categories:text-to-speech",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -462,7 +564,8 @@
       "(\"thai\" OR \"thailand\") (\"cosyvoice\" OR \"kokoro\" OR \"chatterbox\" OR \"vits\" OR \"piper\" OR \"mms\" OR \"seamless\") (tts OR speech OR voice) stars:>2",
       "org:biodatlab speech OR asr OR tts OR whisper",
       "org:PyThaiNLP speech OR tts OR g2p OR audio",
-      "(\"thai\" OR \"isan\") (\"g2p\" OR \"phoneme\" OR \"diarization\" OR \"transcription\" OR \"audio\") stars:>3 pushed:>2024-01-01"
+      "(\"thai\" OR \"isan\") (\"g2p\" OR \"phoneme\" OR \"diarization\" OR \"transcription\" OR \"audio\") stars:>3 pushed:>2024-01-01",
+      "org:visai-ai openspeech OR speech OR asr"
     ]
   },
   "thai_nlp_code": {
@@ -474,7 +577,8 @@
       "(ti:\"NitiBench\" OR ti:\"khammoon\" OR ti:\"ThaiTrees\" OR ti:\"Typhoon-S\" OR ti:\"TSWAP\") AND (cat:cs.CL OR cat:cs.AI OR cat:cs.IR)",
       "ti:\"Thai\" AND (ti:\"Legal\" OR ti:\"Clinical\" OR ti:\"Translation\" OR ti:\"Benchmark\" OR ti:\"Corpus\" OR ti:\"Reasoning\")",
       "all:(\"Thai\" AND (\"code generation\" OR \"reasoning\" OR \"retrieval-augmented\" OR \"finance\" OR \"financial\" OR \"medical\" OR \"biomedical\" OR \"legal\") AND (\"LLM\" OR \"benchmark\" OR \"dataset\")) AND (cat:cs.CL OR cat:cs.AI)",
-      "all:((\"Typhoon\" OR \"OpenThaiGPT\" OR \"Wangchan\" OR \"Pathumma\" OR \"SEA-LION\" OR \"SeaLLMs\") AND (\"Thai\" OR \"Southeast Asian\") AND (\"alignment\" OR \"fine-tuning\" OR \"instruction\" OR \"evaluation\" OR \"tokenizer\")) AND (cat:cs.CL OR cat:cs.AI)"
+      "all:((\"Typhoon\" OR \"OpenThaiGPT\" OR \"Wangchan\" OR \"Pathumma\" OR \"SEA-LION\" OR \"SeaLLMs\") AND (\"Thai\" OR \"Southeast Asian\") AND (\"alignment\" OR \"fine-tuning\" OR \"instruction\" OR \"evaluation\" OR \"tokenizer\")) AND (cat:cs.CL OR cat:cs.AI)",
+      "all:((\"ThaiExam\" OR \"ThaiEval\" OR \"SEA-HELM\" OR \"SEAEval\" OR \"WangchanX\" OR \"NitiBench+\" OR \"LATTE-WordSeg\") AND (\"Thai\" OR \"Southeast Asian\")) AND (cat:cs.CL OR cat:cs.AI)"
     ],
     "hf_datasets": [
       {
@@ -594,6 +698,62 @@
         "author": "Porameht",
         "sort": "downloads",
         "limit": 15
+      },
+      {
+        "author": "AIAT",
+        "sort": "downloads",
+        "limit": 10
+      },
+      {
+        "search": "sql thai",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "author": "wannaphong",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "author": "matichon",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "thai pdpa",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "thai financial",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "thai exam",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "filter": "language:th,task_categories:question-answering",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "filter": "language:th,task_categories:text-retrieval",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "filter": "language:th,task_categories:translation",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "filter": "language:th,task_categories:text-generation",
+        "sort": "lastModified",
+        "direction": "-1",
+        "limit": 12
       }
     ],
     "github": [
@@ -604,7 +764,8 @@
       "org:scb-10x typhoon-s",
       "org:PyThaiNLP pushed:>2025-01-01",
       "(\"thai\" OR \"thailand\") (\"rag\" OR \"benchmark\" OR \"eval\" OR \"llm\" OR \"dataset\" OR \"tokenizer\") stars:>5 pushed:>2025-01-01",
-      "org:OpenThaiGPT OR org:airesearch-in-th stars:>5"
+      "org:OpenThaiGPT OR org:airesearch-in-th stars:>5",
+      "org:iapp-technology ChindaMT OR wiki-qa OR thai"
     ]
   },
   "cyber_blue": {
