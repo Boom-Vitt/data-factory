@@ -207,13 +207,22 @@ def run_self_evolution(staging_dir=None, repo_dir=None, harvest_org_siblings=Tru
             synth_ocr_count = sum(1 for _ in f)
 
     real_ocr_rows = 0
-    ocr_st_path = staging / "state" / "ocr_harvest_state.json"
-    if ocr_st_path.exists():
-        try:
-            ost = json.loads(ocr_st_path.read_text(encoding="utf-8"))
-            real_ocr_rows = sum(int(v.get("total_rows", 0)) for v in ost.values() if isinstance(v, dict))
-        except Exception:
-            pass
+    real_ocr_dir = staging / "ocr_images" / "real_commercial"
+    if real_ocr_dir.exists():
+        for lbl_path in real_ocr_dir.glob("*/labels.jsonl"):
+            try:
+                with open(lbl_path, "rb") as f:
+                    real_ocr_rows += sum(1 for _ in f)
+            except Exception:
+                pass
+    if real_ocr_rows == 0:
+        ocr_st_path = staging / "state" / "ocr_harvest_state.json"
+        if ocr_st_path.exists():
+            try:
+                ost = json.loads(ocr_st_path.read_text(encoding="utf-8"))
+                real_ocr_rows = sum(int(v.get("total_rows", 0)) for v in ost.values() if isinstance(v, dict))
+            except Exception:
+                pass
 
     mega = {
         "updated_at": datetime.now(timezone.utc).isoformat(),

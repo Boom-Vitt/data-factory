@@ -17,7 +17,10 @@
       "all:((\"A-RAG\" OR \"HiPRAG\" OR \"RAG-Gym\" OR \"DeepResearcher\" OR \"Search-R2\" OR \"process reward\") AND (\"agentic RAG\" OR \"retrieval-augmented\" OR \"search agent\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.AI)",
       "all:((\"RAGBoost\" OR \"MemoRAG\" OR \"VisRAG\" OR \"M3DocRAG\" OR \"REAL-MM-RAG\" OR \"visual RAG\") AND (\"retrieval-augmented\" OR \"multimodal RAG\" OR \"document retrieval\" OR \"context reuse\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.CV)",
       "all:((\"GraphRAG-Bench\" OR \"LazyGraphRAG\" OR \"KAG\" OR \"Cognee\" OR \"Graphiti\" OR \"knowledge graph RAG\") AND (\"retrieval\" OR \"benchmark\" OR \"RAG\" OR \"multi-hop\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.AI)",
-      "all:((\"Qwen3-Embedding\" OR \"Qwen3-Reranker\" OR \"Jina-Reranker\" OR \"BGE-M3\" OR \"hybrid retrieval\" OR \"reciprocal rank fusion\") AND (\"retrieval\" OR \"reranking\" OR \"RAG\")) AND (cat:cs.IR OR cat:cs.CL)"
+      "all:((\"Qwen3-Embedding\" OR \"Qwen3-Reranker\" OR \"Jina-Reranker\" OR \"BGE-M3\" OR \"hybrid retrieval\" OR \"reciprocal rank fusion\") AND (\"retrieval\" OR \"reranking\" OR \"RAG\")) AND (cat:cs.IR OR cat:cs.CL)",
+      "all:((\"CLAPNQ\" OR \"FRAMES\" OR \"MultiHop-RAG\" OR \"CoREB\" OR \"code reranker\") AND (\"retrieval\" OR \"RAG\" OR \"reranking\")) AND (cat:cs.IR OR cat:cs.CL)",
+      "all:((\"agentic memory\" OR \"conversational memory\" OR \"evidence selection\" OR \"semantic caching\") AND (\"retrieval-augmented\" OR \"RAG\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.AI)",
+      "all:((\"ColModernVBERT\" OR \"Jina-Embeddings-v4\" OR \"Nomic-Embed-Multimodal\" OR \"Visual Document Retrieval\") AND (\"retrieval\" OR \"RAG\" OR \"ViDoRe\")) AND (cat:cs.IR OR cat:cs.CV OR cat:cs.CL)"
     ],
     "hf_datasets": [
       {
@@ -139,6 +142,36 @@
         "search": "mirage-bench",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "clapnq",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "vidore_v3",
+        "sort": "downloads",
+        "limit": 10
+      },
+      {
+        "search": "code reranker",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "permission-aware rag",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "security graphrag",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "lotte",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -155,7 +188,10 @@
       "RAGBoost OR MemoRAG OR VisRAG OR GraphRAG-Benchmark OR \"agentic rag\" stars:>30 pushed:>2025-01-01",
       "cognee OR graphiti OR nano-graphrag OR LazyGraphRAG OR KAG knowledge-graph rag stars:>100 pushed:>2025-01-01",
       "deepeval OR trulens OR ragchecker OR phoenix \"rag evaluation\" stars:>100 pushed:>2025-01-01",
-      "bm25s OR flashrank OR rerankers OR jina-reranker OR bge-m3 stars:>100 pushed:>2025-01-01"
+      "bm25s OR flashrank OR rerankers OR jina-reranker OR bge-m3 stars:>100 pushed:>2025-01-01",
+      "clapnq OR vidore OR \"REAL-MM-RAG\" OR \"permission-aware\" rag stars:>20 pushed:>2025-01-01",
+      "\"semantic cache\" OR \"verified caching\" OR \"knowledge conflict\" rag stars:>30 pushed:>2025-01-01",
+      "\"code reranker\" OR \"hybrid search\" OR \"bm25\" rerank rag stars:>100 pushed:>2025-06-01"
     ]
   },
   "thai_ocr": {
@@ -1062,6 +1098,31 @@
         "search": "digital forensics",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "author": "alirezaaminzadeh",
+        "sort": "downloads",
+        "limit": 10
+      },
+      {
+        "author": "AYI-NEDJIMI",
+        "sort": "downloads",
+        "limit": 10
+      },
+      {
+        "author": "darkknight25",
+        "sort": "downloads",
+        "limit": 10
+      },
+      {
+        "search": "wazuh",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "sigmaforge",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -1092,7 +1153,12 @@
       "org:volatilityfoundation volatility3",
       "org:OpenCTI-Platform opencti",
       "org:SigmaHQ pySigma OR sigma-cli",
-      "org:EricZimmerman OR org:log2timeline dfir OR plaso OR forensics stars:>100"
+      "org:EricZimmerman OR org:log2timeline dfir OR plaso OR forensics stars:>100",
+      "org:d3fend d3fend-ontology",
+      "org:mitre-attack car",
+      "org:magicsword-io LOLDrivers",
+      "org:sublime-security sublime-rules OR babbelphish",
+      "org:MISP MISP OR misp-galaxy"
     ]
   },
   "cyber_red": {
@@ -1401,6 +1467,31 @@
         "author": "simbian",
         "sort": "downloads",
         "limit": 10
+      },
+      {
+        "author": "s0u9ata",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "author": "sublime-security",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "security-kg",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "babbelphish",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "mitre-stix",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -1426,7 +1517,11 @@
       "org:guardicore monkey",
       "org:preludeorg operator OR libraries OR detect",
       "(\"purple-team\" OR \"detection-engineering\" OR \"threat-informed-defense\") (\"mitre\" OR \"attack\" OR \"caldera\" OR \"atomic\") stars:>20 pushed:>2024-01-01",
-      "(\"evtx\" OR \"sysmon\" OR \"telemetry\") (\"attack-samples\" OR \"detection-rules\" OR \"purple-team\" OR \"emulation\") stars:>20"
+      "(\"evtx\" OR \"sysmon\" OR \"telemetry\") (\"attack-samples\" OR \"detection-rules\" OR \"purple-team\" OR \"emulation\") stars:>20",
+      "org:redcanaryco atomic-red-team",
+      "org:splunk attack_range OR security_content",
+      "org:d3fend d3fend-ontology",
+      "org:mitre-attack car OR attack-stix-data"
     ]
   },
   "cyber_yellow": {

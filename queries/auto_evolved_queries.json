@@ -41,6 +41,11 @@
         "author": "ibm-research",
         "sort": "downloads",
         "limit": 20
+      },
+      {
+        "author": "vidore",
+        "sort": "downloads",
+        "limit": 20
       }
     ],
     "github": [
@@ -232,6 +237,11 @@
         "author": "CIRCL",
         "sort": "downloads",
         "limit": 20
+      },
+      {
+        "search": "software vulnerability",
+        "sort": "downloads",
+        "limit": 12
       }
     ],
     "github": [
@@ -240,7 +250,8 @@
       "\"smart contract\" stars:>25 pushed:>2024-06-01",
       "\"static application\" stars:>25 pushed:>2024-06-01",
       "\"application testing\" stars:>25 pushed:>2024-06-01",
-      "\"testing tools\" stars:>25 pushed:>2024-06-01"
+      "\"testing tools\" stars:>25 pushed:>2024-06-01",
+      "\"software vulnerability\" stars:>25 pushed:>2024-06-01"
     ]
   },
   "devsecops_coding": {
@@ -336,10 +347,22 @@
         "author": "wayu-ai",
         "sort": "downloads",
         "limit": 20
+      },
+      {
+        "search": "recognition english",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "english languages",
+        "sort": "downloads",
+        "limit": 12
       }
     ],
     "github": [
-      "\"low-resource languages\" stars:>25 pushed:>2024-06-01"
+      "\"low-resource languages\" stars:>25 pushed:>2024-06-01",
+      "\"recognition english\" stars:>25 pushed:>2024-06-01",
+      "\"english languages\" stars:>25 pushed:>2024-06-01"
     ]
   },
   "thai_nlp_code": {
@@ -384,10 +407,34 @@
         "author": "VISAI-AI",
         "sort": "downloads",
         "limit": 20
+      },
+      {
+        "search": "southeast asia",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "asian languages",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "legal question",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "question answering",
+        "sort": "downloads",
+        "limit": 12
       }
     ],
     "github": [
-      "\"southeast asian\" stars:>25 pushed:>2024-06-01"
+      "\"southeast asian\" stars:>25 pushed:>2024-06-01",
+      "\"southeast asia\" stars:>25 pushed:>2024-06-01",
+      "\"asian languages\" stars:>25 pushed:>2024-06-01",
+      "\"legal question\" stars:>25 pushed:>2024-06-01",
+      "\"question answering\" stars:>25 pushed:>2024-06-01"
     ]
   }
 }
