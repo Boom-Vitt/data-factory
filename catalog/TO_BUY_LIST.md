@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-01 20:38 UTC | Total items: 1409
+Updated: 2026-12-01 20:41 UTC | Total items: 1410
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -1415,3 +1415,4 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `devsecops_coding` | OpenHands/enterprise | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/OpenHands/enterprise |
 | high | `devsecops_coding` | OpenHands/docs | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/OpenHands/docs |
 | high | `devsecops_coding` | OpenHands/third-party-images | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/OpenHands/third-party-images |
+| medium | `thai_speech` | SynDataLab-EN/omnivoice-test-th | `cc-by-4.0` | Derived from k2-fsa/OmniVoice (CC-BY-NC weights) — commercial rights unverified | https://huggingface.co/datasets/SynDataLab-EN/omnivoice-test-th |

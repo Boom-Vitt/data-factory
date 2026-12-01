@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-01T20:39:15.074796+00:00",
+  "updated_at": "2026-12-01T20:41:47.498401+00:00",
   "last_round": "round-20261201-203304",
   "total_unique_indexed": 6924,
   "using_nas": false,
@@ -31,10 +31,10 @@
     "cyber_red": {
       "free_commercial": 279,
       "free_sharealike": 139,
-      "pruned_post_review": 25,
+      "pruned_post_review": 24,
       "rejected_off_topic": 307,
       "rejected_quality": 7,
-      "to_buy_or_restricted": 203
+      "to_buy_or_restricted": 204
     },
     "cyber_yellow": {
       "free_commercial": 285,
@@ -77,12 +77,12 @@
       "to_buy_or_restricted": 81
     },
     "thai_speech": {
-      "free_commercial": 61,
+      "free_commercial": 60,
       "free_sharealike": 25,
       "pruned_post_review": 6,
-      "rejected_off_topic": 104,
+      "rejected_off_topic": 103,
       "rejected_quality": 1,
-      "to_buy_or_restricted": 83
+      "to_buy_or_restricted": 85
     }
   }
 }
