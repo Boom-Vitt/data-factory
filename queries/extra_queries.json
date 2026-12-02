@@ -377,11 +377,6 @@
         "limit": 8
       },
       {
-        "search": "OTel-Reranker",
-        "sort": "downloads",
-        "limit": 8
-      },
-      {
         "search": "sec-10k-retrieval-qa",
         "sort": "downloads",
         "limit": 8
@@ -408,11 +403,6 @@
       },
       {
         "search": "mteb-fr-reranking-alloprof",
-        "sort": "downloads",
-        "limit": 8
-      },
-      {
-        "search": "NanoSciFactRetrieval",
         "sort": "downloads",
         "limit": 8
       },
