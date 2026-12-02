@@ -43,6 +43,18 @@ REFUSAL_SLOP_RE = re.compile(
     r"|\bas\s+an\s+ai(?:\s+(?:language\s+model|assistant))?,?\s+i\s+(?:cannot|can't|am\s+(?:unable|required|not\s+able|programmed))\b",
     re.I,
 )
+HTML_BOILERPLATE_SLOP_RE = re.compile(
+    r"(?:^\s*<style\b[^>]*>.*?</style>\s*$|accept\s+all\s+cookies\b|subscribe\s+to\s+our\s+newsletter\b|javascript\s+is\s+(?:disabled|required\s+to\s+view)\b)",
+    re.I | re.S,
+)
+THAI_GAMBLING_SPAM_RE = re.compile(
+    r"(?:สล็อต(?:เว็บตรง|แตกง่าย|ออนไลน์|ยิงปลา)|บาคาร่า(?:ออนไลน์|เว็บตรง)|เครดิตฟรี\s*(?:ไม่ต้องฝาก|กดรับเอง|ล่าสุด)|เว็บพนันออนไลน์|แทงบอลออนไลน์|ฝากถอนไม่มีขั้นต่ำ|โบนัสต้อนรับ\s*\d+%)",
+    re.I,
+)
+EMPTY_CODE_STUB_RE = re.compile(
+    r"^(?:(?:func|def|fn|function|public\s+\w+|private\s+\w+|static\s+\w+)\b[^\n{]*\{\s*\}|(?:def|async\s+def)\s+\w+\([^)]*\)\s*(?:->[^:]+)?:\s*(?:pass|\.\.\.)\s*)$",
+    re.S,
+)
 THAI_SCRIPT_RE = re.compile(r"[\u0e00-\u0e7f]{2,}")
 THAI_PII_ID_RE = re.compile(
     r"(?<![A-Za-z0-9])(?<!\d\.)[1-8](?:\d{12}|-\d{4}-\d{5}-\d{2}-\d| \d{4} \d{5} \d{2} \d)(?![A-Za-z0-9])(?!\.\d)"
@@ -189,8 +201,9 @@ def _hf_shard_size_bytes(ds, target_file, hdrs=None):
 
 
 def _dedup_payload(text_blob):
-    """Strip per-row Dataset/row_idx header so identical rows at different offsets deduplicate."""
-    return ROW_HEADER_RE.sub("", text_blob or "", count=1)
+    """Strip per-row Dataset/row_idx header and normalize whitespace so identical rows at different offsets deduplicate."""
+    stripped = ROW_HEADER_RE.sub("", text_blob or "", count=1)
+    return re.sub(r"[ \t]+", " ", stripped).strip()
 
 
 def _extract_json_rows(raw_obj):
@@ -1075,18 +1088,25 @@ def _is_slop_text(s):
         return True
     if REFUSAL_SLOP_RE.search(lo):
         return True
+    if HTML_BOILERPLATE_SLOP_RE.search(s or ""):
+        return True
+    if THAI_GAMBLING_SPAM_RE.search(s or ""):
+        return True
     return False
 
 
 def _is_thin_or_echo_sft(q_str, a_str, cat):
-    """Filter out bare yes/no/severity labels, ultra-thin stubs, and query-echo SFT pairs."""
-    a_clean = (a_str or "").strip().strip("\"'`").strip().rstrip(".!?:").strip().lower()
+    """Filter out bare yes/no/severity labels, empty code stubs, ultra-thin stubs, and query-echo SFT pairs."""
+    a_stripped = (a_str or "").strip()
+    a_clean = a_stripped.strip("\"'`").strip().rstrip(".!?:").strip().lower()
     if a_clean in TRIVIAL_SFT_ANSWERS:
         return True
-    min_ans_len = 12 if cat == "thai_nlp_code" else 24
-    if len((a_str or "").strip()) < min_ans_len:
+    if EMPTY_CODE_STUB_RE.match(a_stripped):
         return True
-    if len((a_str or "").strip()) < 80:
+    min_ans_len = 12 if cat == "thai_nlp_code" else 24
+    if len(a_stripped) < min_ans_len:
+        return True
+    if len(a_stripped) < 80:
         qn = cf.norm_text(q_str or "")
         an = cf.norm_text(a_str or "")
         if qn and (an == qn or (qn in an and len(an) - len(qn) < 20)):

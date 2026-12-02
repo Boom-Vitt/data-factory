@@ -1055,4 +1055,19 @@ for _v_th in (
 ):
     assert _v_th in _verified_set, _v_th
 
+# DF-07 Quality, Dedup, Secret Redaction & Anti-Slop Critic guards
+assert bulk_harvester._is_slop_text("<style>.table-container { max-width: 80%; }</style>")
+assert bulk_harvester._is_slop_text("Please accept all cookies before continuing to read this page.")
+assert bulk_harvester._is_slop_text("สมัครสมาชิก สล็อตเว็บตรง ฝากถอนไม่มีขั้นต่ำ โบนัสต้อนรับ 100%")
+assert bulk_harvester._is_thin_or_echo_sft("mark HTML as Output type", "func (*HTML) isOutput() {\n}", "rag_frontier")
+assert bulk_harvester._dedup_payload("Source Dataset: foo (#1)\nhello    world") == bulk_harvester._dedup_payload("Source Dataset: bar (#99)\nhello world")
+assert thai_ocr_forge._sanitize_ocr_text("คณะกรรมการคุรุสภา เรื่อง ก าหนดแบบใบอนุญาต น าเสนอ") == ""
+assert thai_ocr_forge._sanitize_ocr_text("โปรโมชั่น สล็อต เครดิตฟรี ยิงปลา เว็บพนันออนไลน์") == ""
+assert thai_ocr_forge._sanitize_ocr_text("ภภภภภภภภภภภภภภภภภภ") == ""
+assert "ลงชื่อ..............." in thai_ocr_forge._sanitize_ocr_text("ลงชื่อ............... วันที่ 12 มกราคม 2569")
+_md_norm = thai_ocr_forge._sanitize_ocr_text("####### แบบเสนอขอปรับปรุงรายวิชา\nที่  ยธ 0407/2567                    วันที่ 11 ตุลาคม 2568")
+assert _md_norm.startswith("###### แบบเสนอขอปรับปรุงรายวิชา") and "    " not in _md_norm, _md_norm
+_dup_norm = thai_ocr_forge._sanitize_ocr_text("1. ผ่องพรรณแข เทคโนโลยีสารสนเทศ\n1. ผ่องพรรณแข เทคโนโลยีสารสนเทศ\n2. สรุปผลการดำเนินงาน")
+assert _dup_norm.count("ผ่องพรรณแข") == 1, _dup_norm
+
 print("mega_factory ok")
