@@ -46,6 +46,11 @@
         "author": "vidore",
         "sort": "downloads",
         "limit": 20
+      },
+      {
+        "search": "visual document",
+        "sort": "downloads",
+        "limit": 12
       }
     ],
     "github": [
@@ -54,7 +59,8 @@
       "\"retrieval augmented\" stars:>25 pushed:>2024-06-01",
       "\"augmented generation\" stars:>25 pushed:>2024-06-01",
       "\"knowledge graphs\" stars:>25 pushed:>2024-06-01",
-      "\"document retrieval\" stars:>25 pushed:>2024-06-01"
+      "\"document retrieval\" stars:>25 pushed:>2024-06-01",
+      "\"visual document\" stars:>25 pushed:>2024-06-01"
     ]
   },
   "cyber_blue": {
@@ -190,6 +196,11 @@
         "search": "adversary emulation",
         "sort": "downloads",
         "limit": 12
+      },
+      {
+        "search": "attack range",
+        "sort": "downloads",
+        "limit": 12
       }
     ],
     "github": [
@@ -197,7 +208,8 @@
       "\"autonomous defense\" stars:>25 pushed:>2024-06-01",
       "\"industrial control\" stars:>25 pushed:>2024-06-01",
       "\"multi-agent reinforcement\" stars:>25 pushed:>2024-06-01",
-      "\"adversary emulation\" stars:>25 pushed:>2024-06-01"
+      "\"adversary emulation\" stars:>25 pushed:>2024-06-01",
+      "\"attack range\" stars:>25 pushed:>2024-06-01"
     ]
   },
   "cyber_yellow": {
@@ -296,6 +308,11 @@
         "author": "nvidia",
         "sort": "downloads",
         "limit": 20
+      },
+      {
+        "author": "beatsprom",
+        "sort": "downloads",
+        "limit": 20
       }
     ],
     "github": [
@@ -326,13 +343,25 @@
         "search": "boosting multilingual",
         "sort": "downloads",
         "limit": 12
+      },
+      {
+        "search": "technical report",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "handwritten text",
+        "sort": "downloads",
+        "limit": 12
       }
     ],
     "github": [
       "\"document parsing\" stars:>25 pushed:>2024-06-01",
       "\"multilingual scene\" stars:>25 pushed:>2024-06-01",
       "\"scene text\" stars:>25 pushed:>2024-06-01",
-      "\"boosting multilingual\" stars:>25 pushed:>2024-06-01"
+      "\"boosting multilingual\" stars:>25 pushed:>2024-06-01",
+      "\"technical report\" stars:>25 pushed:>2024-06-01",
+      "\"handwritten text\" stars:>25 pushed:>2024-06-01"
     ]
   },
   "thai_speech": {
@@ -357,12 +386,18 @@
         "search": "english languages",
         "sort": "downloads",
         "limit": 12
+      },
+      {
+        "search": "southeast asia",
+        "sort": "downloads",
+        "limit": 12
       }
     ],
     "github": [
       "\"low-resource languages\" stars:>25 pushed:>2024-06-01",
       "\"recognition english\" stars:>25 pushed:>2024-06-01",
-      "\"english languages\" stars:>25 pushed:>2024-06-01"
+      "\"english languages\" stars:>25 pushed:>2024-06-01",
+      "\"southeast asia\" stars:>25 pushed:>2024-06-01"
     ]
   },
   "thai_nlp_code": {
