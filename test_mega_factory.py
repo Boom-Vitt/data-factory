@@ -516,7 +516,7 @@ assert dt_r and "2026-12-02" in dt_r, dt_r
 
 rng_pr = random.Random(77)
 pr_seen = False
-for _i in range(300):
+for _i in range(1200):
     _sp = thai_ocr_forge._build_synthetic_sample(_i, rng_pr, thai_ocr_forge.THAI_HANDWRITING_SENTENCES)
     if _sp["doc_type"] == "handwriting_form" and _sp["structured"].get("variant") == "purchase_request":
         pr_seen = True
@@ -3820,6 +3820,77 @@ assert "ayi-nedjimi/iso27001-en" not in _all_verified_lo
 assert "mteb/lotte" not in _all_verified_lo
 assert "aiat/exp-thai2sql" in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES
 assert "isaacus/mteb-exceptius-en" in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES
+
+# DF-01: Verified zero-taint Thai sources (OASST2 Thai DPO, Thai IT Books CC-BY-only, VoxSumm Thai<->English)
+for _v_df01_new in (
+    "pythainlp/oasst2_dpo_pairs_enth",
+    "pythainlp/thai-it-books",
+    "mcgill-nlp/speech-translation-and-summarization",
+):
+    assert _v_df01_new in _all_verified_lo, _v_df01_new
+assert "mcgill-nlp/speech-translation-and-summarization" in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES
+
+_odpo_en_r, _odpo_en_s = bulk_harvester._row_to_rag_and_sft(
+    "thai_nlp_code",
+    "pythainlp/oasst2_dpo_pairs_enth",
+    "apache-2.0",
+    0,
+    {
+        "lang": "en",
+        "prompt": "How to fix broken mayonnaise?",
+        "chosen": [{"role": "user", "content": "How to fix broken mayonnaise?"}, {"role": "assistant", "content": "Whisk slowly into a fresh egg yolk."}],
+    },
+)
+assert _odpo_en_r is None and _odpo_en_s is None, (_odpo_en_r, _odpo_en_s)
+
+_odpo_th_r, _odpo_th_s = bulk_harvester._row_to_rag_and_sft(
+    "thai_nlp_code",
+    "pythainlp/oasst2_dpo_pairs_enth",
+    "apache-2.0",
+    1,
+    {
+        "lang": "th",
+        "prompt": "อธิบายความแตกต่างระหว่างการเรียนรู้แบบมีผู้สอนและไม่มีผู้สอน",
+        "chosen": [
+            {"role": "user", "content": "อธิบายความแตกต่างระหว่างการเรียนรู้แบบมีผู้สอนและไม่มีผู้สอน"},
+            {"role": "assistant", "content": "การเรียนรู้แบบมีผู้สอนใช้ชุดข้อมูลที่มีป้ายกำกับคำตอบชัดเจน ส่วนแบบไม่มีผู้สอนจะค้นหาโครงสร้างหรือจัดกลุ่มข้อมูลเองโดยไม่มีป้ายกำกับ"},
+        ],
+    },
+)
+assert _odpo_th_r and _odpo_th_s and "Thai OASST2" in _odpo_th_r and "ป้ายกำกับ" in _odpo_th_s[1]["content"], (_odpo_th_r, _odpo_th_s)
+
+_itb_opl_r, _itb_opl_s = bulk_harvester._row_to_rag_and_sft(
+    "thai_nlp_code",
+    "pythainlp/thai-it-books",
+    "cc-by-3.0",
+    0,
+    {"title": "มหาวิหารกับตลาดสด", "license": "Open Publication License v2", "src": "https://linux.thai.net", "text": "เนื้อหาหนังสือภาษาไทย " * 20},
+)
+assert _itb_opl_r is None and _itb_opl_s is None, (_itb_opl_r, _itb_opl_s)
+
+_itb_cc_r, _itb_cc_s = bulk_harvester._row_to_rag_and_sft(
+    "thai_nlp_code",
+    "pythainlp/thai-it-books",
+    "cc-by-3.0",
+    1,
+    {"title": "Python ภาษาไทย", "license": "CC-BY 4.0", "src": "https://python3.wannaphong.com", "text": "บทเรียนการเขียนโปรแกรมภาษาไพธอนสำหรับผู้เริ่มต้นและนักพัฒนาชาวไทย ครอบคลุมโครงสร้างข้อมูล ฟังก์ชัน และโมดูลมาตรฐานอย่างครบถ้วนสมบูรณ์"},
+)
+assert _itb_cc_r and _itb_cc_s and "Python ภาษาไทย" in _itb_cc_r and "ไพธอน" in _itb_cc_s[1]["content"], (_itb_cc_r, _itb_cc_s)
+
+_vx_r, _vx_s = bulk_harvester._row_to_rag_and_sft(
+    "thai_speech",
+    "McGill-NLP/speech-translation-and-summarization",
+    "cc-by-4.0",
+    0,
+    {
+        "direction": "thai_english",
+        "text": "คณะนักวิจัยด้านภาษาศาสตร์และปัญญาประดิษฐ์ได้เผยแพร่ชุดข้อมูลเสียงข่าวภาษาไทยสำหรับงานสรุปความและแปลภาษาข้ามภาษาแบบเปิด",
+        "summary": "Researchers released an open Thai spoken news corpus for cross-lingual summarization and speech translation.",
+        "article_audio_filename": "test-thai_001-article.wav",
+        "summary_audio_filename": "test-thai_001-summary.wav",
+    },
+)
+assert _vx_r and _vx_s is None and "VoxSumm Spoken News Direction: thai_english" in _vx_r and "test-thai_001-article.wav" in _vx_r, (_vx_r, _vx_s)
 
 
 print("mega_factory ok")

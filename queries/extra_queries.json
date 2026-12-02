@@ -802,7 +802,9 @@
       "all:((\"SEA-DocBench\" OR \"Wayu-Paxa-OCR-Zero\" OR \"OpenThai 2.2 OCR\" OR \"ThaiOCRBench\") AND (\"Thai\" OR \"OCR\" OR \"document parsing\" OR \"handwriting\")) AND (cat:cs.CV OR cat:cs.CL)",
       "all:((\"Thai\" OR \"Southeast Asian\") AND (\"cold-chain waybill\" OR \"ISO calibration certificate\" OR \"e-Customs\" OR \"handwritten form\") AND (\"OCR\" OR \"document understanding\" OR \"VLM\")) AND (cat:cs.CV OR cat:cs.CL)",
       "all:((\"Thai\" OR \"Southeast Asian\") AND (\"Bill of Lading\" OR \"packaging label\" OR \"tax form\" OR \"handwritten slip\") AND (\"OCR\" OR \"VLM\" OR \"document parsing\")) AND (cat:cs.CV OR cat:cs.CL)",
-      "all:((\"Thai\" OR \"Southeast Asian\") AND (\"historical manuscript OCR\" OR \"palm leaf OCR\" OR \"Thai receipt parsing\" OR \"Thai form extraction\") AND (\"dataset\" OR \"benchmark\" OR \"OCR\")) AND (cat:cs.CV OR cat:cs.CL)"
+      "all:((\"Thai\" OR \"Southeast Asian\") AND (\"historical manuscript OCR\" OR \"palm leaf OCR\" OR \"Thai receipt parsing\" OR \"Thai form extraction\") AND (\"dataset\" OR \"benchmark\" OR \"OCR\")) AND (cat:cs.CV OR cat:cs.CL)",
+      "all:((\"Wayu-Paxa-OCR-Zero\" OR \"Typhoon OCR\" OR \"KVIS Thai OCR\" OR \"Synthdog-Multilingual\") AND (\"Thai\" OR \"OCR\" OR \"handwriting\" OR \"document\")) AND (cat:cs.CV OR cat:cs.CL)",
+      "all:((\"Thai\" OR \"Southeast Asian\") AND (\"veterinary certificate\" OR \"CNC inspection report\" OR \"BOI form\" OR \"handwritten Thai\") AND (\"OCR\" OR \"VLM\" OR \"document understanding\")) AND (cat:cs.CV OR cat:cs.CL)"
     ],
     "hf_datasets": [
       {
@@ -1390,6 +1392,16 @@
         "search": "thai manuscript ocr",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "kvis_th_ocr",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "Synthdog-Multilingual",
+        "sort": "downloads",
+        "limit": 6
       }
     ],
     "github": [
@@ -1437,7 +1449,9 @@
       "(\"thai-ocr-dataset\" OR \"thai-scanned-pdf\" OR \"thai-table-ocr\" OR \"thai-handwritten-ocr\") (dataset OR parquet OR benchmark OR vlm) stars:>1 pushed:>2025-01-01",
       "(\"evaluation_thai_ocr\" OR \"SEA-DocBench\" OR \"thai-ocr-web\" OR \"FreeThaiOCR\") (ocr OR benchmark OR thai OR handwriting) stars:>1 pushed:>2026-01-01",
       "(\"thai-handwriting-ocr\" OR \"thai-writing-capture\" OR \"thai-ocr-bench\") (ocr OR handwriting OR thai OR dataset) stars:>0 pushed:>2026-01-01",
-      "(\"thai-receipt-ocr\" OR \"thai-document-parsing\" OR \"thai-manuscript-ocr\" OR \"thai-form-ocr\") (ocr OR vlm OR thai OR dataset) stars:>0 pushed:>2025-01-01"
+      "(\"thai-receipt-ocr\" OR \"thai-document-parsing\" OR \"thai-manuscript-ocr\" OR \"thai-form-ocr\") (ocr OR vlm OR thai OR dataset) stars:>0 pushed:>2025-01-01",
+      "(\"Wayu-Paxa-OCR\" OR \"OpenThai2.1-OCR\" OR \"thai-ocr-kit\" OR \"ThaiOCRPerfectMaker\") (ocr OR thai OR handwriting OR vlm) stars:>0 pushed:>2026-01-01",
+      "(\"kvis-thai-ocr\" OR \"thai-handwritten-character\" OR \"thai-document-ocr\") (ocr OR handwriting OR thai OR dataset) stars:>0 pushed:>2024-01-01"
     ]
   },
   "thai_speech": {
@@ -1492,7 +1506,9 @@
       "all:((\"Thai\" OR \"Isan\" OR \"Lanna\" OR \"Southeast Asian\") AND (\"speech recognition\" OR \"ASR\" OR \"text-to-speech\" OR \"dialect\") AND (\"corpus\" OR \"benchmark\" OR \"dataset\")) AND (cat:cs.SD OR cat:cs.CL OR cat:eess.AS)",
       "all:((\"THAI-SER\" OR \"Thai-SUP\" OR \"XLSR-Thai\" OR \"Chula Spoofed Speech\" OR \"Isan conversational speech\") AND (\"Thai\" OR \"speech\" OR \"ASR\" OR \"TTS\")) AND (cat:cs.SD OR cat:eess.AS OR cat:cs.CL)",
       "all:((\"Thai\" OR \"Isan\" OR \"Southeast Asian\") AND (\"single-speaker TTS\" OR \"GigaSpeech2\" OR \"speech alignment\" OR \"streaming ASR\") AND (\"dataset\" OR \"corpus\" OR \"benchmark\")) AND (cat:cs.SD OR cat:eess.AS OR cat:cs.CL)",
-      "all:((\"Thai\" OR \"Isan\" OR \"Northern Thai\" OR \"Southern Thai\") AND (\"code-switching ASR\" OR \"dialect speech\" OR \"tone recognition\" OR \"speech emotion\") AND (\"corpus\" OR \"dataset\" OR \"benchmark\")) AND (cat:cs.SD OR cat:eess.AS OR cat:cs.CL)"
+      "all:((\"Thai\" OR \"Isan\" OR \"Northern Thai\" OR \"Southern Thai\") AND (\"code-switching ASR\" OR \"dialect speech\" OR \"tone recognition\" OR \"speech emotion\") AND (\"corpus\" OR \"dataset\" OR \"benchmark\")) AND (cat:cs.SD OR cat:eess.AS OR cat:cs.CL)",
+      "all:((\"VoxSumm\" OR \"YODAS2-Sidon\" OR \"Wayu-Paxa-TTS\" OR \"Fixed-Voice Thai TTS\") AND (\"Thai\" OR \"speech\" OR \"TTS\" OR \"summarization\" OR \"ASR\")) AND (cat:cs.SD OR cat:eess.AS OR cat:cs.CL)",
+      "all:((\"Thai\" OR \"Isan\") AND (\"spoken news summarization\" OR \"speech translation\" OR \"semantic VAD\" OR \"end-of-turn\") AND (\"dataset\" OR \"corpus\" OR \"benchmark\")) AND (cat:cs.SD OR cat:eess.AS OR cat:cs.CL)"
     ],
     "hf_datasets": [
       {
@@ -2315,6 +2331,17 @@
         "search": "thai code-switching asr",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "speech-translation-and-summarization",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "thai speech translation",
+        "sort": "lastModified",
+        "direction": "-1",
+        "limit": 8
       }
     ],
     "github": [
@@ -2371,7 +2398,9 @@
       "(\"thai-asr\" OR \"thai-tts\" OR \"isan-speech\" OR \"thai-dialect-speech\") (dataset OR corpus OR benchmark OR huggingface) stars:>1 pushed:>2025-01-01",
       "(\"typhoon-asr-inference\" OR \"thai-asr-research\" OR \"hiw-whee-concordancer\" OR \"thai-w2p\") (asr OR tts OR speech OR thai OR phoneme) stars:>0 pushed:>2026-01-01",
       "(\"laoenggo-thai-tts\" OR \"openthai-asr\" OR \"thai-asr-jepa\" OR \"thai-tts-dataset\") (tts OR asr OR speech OR thai) stars:>0 pushed:>2026-01-01",
-      "(\"thai-dialect-asr\" OR \"thai-speech-corpus\" OR \"thai-tts-bench\" OR \"isan-asr\") (asr OR tts OR speech OR audio OR thai) stars:>0 pushed:>2025-01-01"
+      "(\"thai-dialect-asr\" OR \"thai-speech-corpus\" OR \"thai-tts-bench\" OR \"isan-asr\") (asr OR tts OR speech OR audio OR thai) stars:>0 pushed:>2025-01-01",
+      "(\"yodas2\" OR \"voxsumm\" OR \"wayu-tts\" OR \"thai-speech-summarization\") (thai OR speech OR asr OR tts) stars:>0 pushed:>2025-01-01",
+      "(\"thai-voice-cloning\" OR \"thai-forced-alignment\" OR \"thai-ipa-g2p\") (thai OR speech OR phoneme OR tts) stars:>0 pushed:>2025-01-01"
     ]
   },
   "thai_nlp_code": {
@@ -2420,7 +2449,9 @@
       "all:((\"Thai\" OR \"Southeast Asian\") AND (\"instruction tuning\" OR \"code generation\" OR \"legal QA\" OR \"government corpus\") AND (\"open dataset\" OR \"benchmark\" OR \"LLM\")) AND (cat:cs.CL OR cat:cs.AI)",
       "all:((\"CMDF\" OR \"Thai SEC\" OR \"SMOL\" OR \"Thai financial NLP\" OR \"Thai parallel corpus\") AND (\"Thai\" OR \"Southeast Asian\") AND (\"dataset\" OR \"corpus\" OR \"benchmark\")) AND (cat:cs.CL OR cat:cs.AI)",
       "all:((\"Thai\" OR \"Southeast Asian\") AND (\"text-to-SQL\" OR \"HumanEval\" OR \"MATH-500\" OR \"TSWAP\" OR \"Thai wellness RAG\") AND (\"dataset\" OR \"benchmark\" OR \"LLM\")) AND (cat:cs.CL OR cat:cs.AI)",
-      "all:((\"Thai\" OR \"Southeast Asian\") AND (\"MASSIVE\" OR \"intent classification\" OR \"transliteration\" OR \"Thai government corpus\" OR \"classical Thai\") AND (\"dataset\" OR \"corpus\" OR \"benchmark\")) AND (cat:cs.CL OR cat:cs.AI)"
+      "all:((\"Thai\" OR \"Southeast Asian\") AND (\"MASSIVE\" OR \"intent classification\" OR \"transliteration\" OR \"Thai government corpus\" OR \"classical Thai\") AND (\"dataset\" OR \"corpus\" OR \"benchmark\")) AND (cat:cs.CL OR cat:cs.AI)",
+      "all:((\"Thai\" OR \"Southeast Asian\") AND (\"AIME\" OR \"math reasoning\" OR \"OASST2\" OR \"DPO preference\") AND (\"Thai\" OR \"dataset\" OR \"benchmark\" OR \"LLM\")) AND (cat:cs.CL OR cat:cs.AI)",
+      "all:((\"Thai\" OR \"Southeast Asian\") AND (\"open access textbooks\" OR \"Thai IT books\" OR \"Thai code generation\" OR \"LiveCodeBench\") AND (\"dataset\" OR \"corpus\" OR \"benchmark\")) AND (cat:cs.CL OR cat:cs.SE)"
     ],
     "hf_datasets": [
       {
@@ -3146,6 +3177,21 @@
         "search": "tlcv2.0_oa",
         "sort": "downloads",
         "limit": 6
+      },
+      {
+        "search": "oasst2_dpo_pairs_enth",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "thai-it-books",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "aime_2024-th",
+        "sort": "downloads",
+        "limit": 6
       }
     ],
     "github": [
@@ -3190,7 +3236,9 @@
       "(\"thai-legal-nlp\" OR \"thai-instruction-tuning\" OR \"thai-code-dataset\" OR \"thai-open-data\") (dataset OR corpus OR benchmark OR jsonl) stars:>2 pushed:>2025-01-01",
       "(\"CMDF_VISTEC\" OR \"thai-financial-nlp\" OR \"thai-parallel-smol\" OR \"thai-legal-rag\") (dataset OR corpus OR nlp OR thai) stars:>0 pushed:>2026-01-01",
       "(\"thai2sql\" OR \"humaneval-th\" OR \"math-500-th\" OR \"thai-code-benchmark\") (thai OR sql OR python OR benchmark) stars:>0 pushed:>2025-01-01",
-      "(\"thai-english-transliteration\" OR \"thaigov-v2-corpus\" OR \"thai-intent-classification\" OR \"thai-massive\") (thai OR nlp OR dataset OR corpus) stars:>0 pushed:>2024-01-01"
+      "(\"thai-english-transliteration\" OR \"thaigov-v2-corpus\" OR \"thai-intent-classification\" OR \"thai-massive\") (thai OR nlp OR dataset OR corpus) stars:>0 pushed:>2024-01-01",
+      "(\"aime_2024-th\" OR \"aimo-validation-aime-th\" OR \"oasst2_dpo\" OR \"thai-it-books\") (thai OR benchmark OR dataset OR nlp) stars:>0 pushed:>2024-01-01",
+      "(\"thai-math-reasoning\" OR \"thai-dpo-dataset\" OR \"thai-programming-corpus\") (thai OR llm OR dataset OR benchmark) stars:>0 pushed:>2025-01-01"
     ]
   },
   "cyber_blue": {
