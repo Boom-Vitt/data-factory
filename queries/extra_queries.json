@@ -3319,7 +3319,10 @@
       "all:((\"Agentic Workflow Injection\" OR \"GitHub Actions\" OR \"workflow compliance\") AND (\"security\" OR \"auditing\" OR \"vulnerability\" OR \"CI/CD\")) AND (cat:cs.CR OR cat:cs.SE)",
       "all:((\"Text-to-Terraform\" OR \"Kubernetes Misconfigurations\" OR \"Autonomous Operator\") AND (\"security\" OR \"IaC\" OR \"Kubernetes\" OR \"repair\" OR \"LLM\")) AND (cat:cs.CR OR cat:cs.SE)",
       "all:((\"TrustBOM\" OR \"SBOM Specification\" OR \"Cyber Resilience Act\" OR \"SBOM\") AND (\"supply chain\" OR \"compliance\" OR \"provenance\" OR \"vulnerability\")) AND (cat:cs.CR OR cat:cs.SE)",
-      "all:((\"SWE-Bench Pro\" OR \"Active-SWE\" OR \"SWE-ADV\" OR \"SWE-Factory\" OR \"PatchEval\") AND (\"coding agent\" OR \"program repair\" OR \"vulnerability\" OR \"benchmark\")) AND (cat:cs.SE OR cat:cs.CR OR cat:cs.CL)"
+      "all:((\"SWE-Bench Pro\" OR \"Active-SWE\" OR \"SWE-ADV\" OR \"SWE-Factory\" OR \"PatchEval\") AND (\"coding agent\" OR \"program repair\" OR \"vulnerability\" OR \"benchmark\")) AND (cat:cs.SE OR cat:cs.CR OR cat:cs.CL)",
+      "all:((\"SWE-CI\" OR \"SWE-Bench++\" OR \"SecRepoBench\" OR \"SWE-Explore\" OR \"SWE-Touch\") AND (\"coding agent\" OR \"repository\" OR \"security\" OR \"benchmark\")) AND (cat:cs.SE OR cat:cs.CR OR cat:cs.CL)",
+      "all:((\"MCP\" OR \"Model Context Protocol\") AND (\"tool definition\" OR \"tool poisoning\" OR \"rug pull\" OR \"supply chain\" OR \"transparency log\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"post-quantum\" OR \"FIPS 203\" OR \"FIPS 204\" OR \"ML-DSA\" OR \"ML-KEM\") AND (\"code signing\" OR \"Sigstore\" OR \"TLS\" OR \"DevSecOps\" OR \"PKI\")) AND (cat:cs.CR OR cat:cs.SE)"
     ],
     "hf_datasets": [
       {
@@ -3632,6 +3635,46 @@
         "search": "linux-command-dataset",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "Nemotron-RL-Agentic-Function-Calling",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "histor-mcp-tool-definitions",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "linux-security-meanfield",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "code-security-vulnerability-dataset",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "post-quantum-crypto-en",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "sbom-scenarios",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "iac-terraform-lab",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "SecRepoBench",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -3686,7 +3729,11 @@
       "org:aquasecurity tracee",
       "org:kubearmor KubeArmor",
       "\"patcheval\" OR \"swe-factory\" OR \"r2e-gym\" OR \"terminal-bench\" stars:>50 pushed:>2025-06-01",
-      "\"cyclonedx\" OR \"spdx\" OR \"openvex\" OR \"trustbom\" sbom stars:>80 pushed:>2026-01-01"
+      "\"cyclonedx\" OR \"spdx\" OR \"openvex\" OR \"trustbom\" sbom stars:>80 pushed:>2026-01-01",
+      "\"SWE-CI\" OR \"SWE-Bench++\" OR \"SecRepoBench\" OR \"SWE-Explore\" stars:>20 pushed:>2025-06-01",
+      "\"mcp-scan\" OR \"histor\" OR \"tool poisoning\" \"mcp\" security stars:>30 pushed:>2025-06-01",
+      "\"cosign\" OR \"fulcio\" OR \"rekor\" OR \"slsa-verifier\" OR \"witness\" provenance stars:>100 pushed:>2026-01-01",
+      "\"opentofu\" OR \"kyverno\" OR \"gatekeeper\" OR \"checkov\" \"iac\" OR \"kubernetes\" security stars:>150 pushed:>2026-01-01"
     ]
   }
 }
