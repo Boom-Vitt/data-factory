@@ -140,6 +140,9 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "potsawee/thai_dialect_mcq",
     "pythainlp/makhamtts-dataset",
     "pythainlp/som_tts_dataset",
+    "alexar76/histor-mcp-tool-definitions",
+    "mjbommar/linux-security-meanfield",
+    "ayshajavd/code-security-vulnerability-dataset",
 }
 
 SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
@@ -514,6 +517,12 @@ VERIFIED_HF_ROW_SOURCES = [
     ("devsecops_coding", "mecha-org/linux-command-dataset", "apache-2.0"),
     ("devsecops_coding", "nvidia/SWE-Zero-openhands-trajectories", "cc-by-4.0"),
     ("devsecops_coding", "nvidia/SWE-Hero-openhands-trajectories", "cc-by-4.0"),
+    ("devsecops_coding", "nvidia/Nemotron-RL-Agentic-Function-Calling-Pivot-v1", "cc-by-4.0"),
+    ("devsecops_coding", "AYI-NEDJIMI/post-quantum-crypto-en", "apache-2.0"),
+    ("devsecops_coding", "AYI-NEDJIMI/ai-code-multimodal-en", "apache-2.0"),
+    ("devsecops_coding", "alexar76/histor-mcp-tool-definitions", "cc-by-4.0"),
+    ("devsecops_coding", "mjbommar/linux-security-meanfield", "cc-by-4.0"),
+    ("devsecops_coding", "ayshajavd/code-security-vulnerability-dataset", "apache-2.0"),
 ]
 
 
@@ -1233,6 +1242,70 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
                 if _is_thin_or_echo_sft(p_str, a_str, cat):
                     return rag_text, None
                 return rag_text, [{"role": "user", "content": p_str}, {"role": "assistant", "content": a_str}]
+
+    # 1c. NeMo Gym / OpenAI Responses-API agentic tool-calling pivot schema
+    # (e.g., nvidia/Nemotron-RL-Agentic-Function-Calling-Pivot-v1)
+    rcp = clean_dict.get("responses_create_params")
+    exp_act = clean_dict.get("expected_action")
+    if isinstance(rcp, dict) and isinstance(exp_act, dict):
+        inp_items = rcp.get("input") if isinstance(rcp.get("input"), list) else []
+        tools_list = rcp.get("tools") if isinstance(rcp.get("tools"), list) else []
+        tool_summaries = []
+        for t in tools_list[:12]:
+            if isinstance(t, dict):
+                t_name = str(t.get("name") or (t.get("function") or {}).get("name") or "").strip()
+                t_desc = str(t.get("description") or (t.get("function") or {}).get("description") or "").strip()[:140]
+                if t_name:
+                    tool_summaries.append(f"- {t_name}: {t_desc}" if t_desc else f"- {t_name}")
+        pivot_msgs = []
+        if tool_summaries:
+            pivot_msgs.append({"role": "system", "content": _redact_all("Available tools:\n" + "\n".join(tool_summaries))[:1600]})
+        for item in inp_items[-10:]:
+            if not isinstance(item, dict):
+                continue
+            itype = str(item.get("type") or "").strip().lower()
+            role = str(item.get("role") or "").strip().lower()
+            if itype == "function_call":
+                fn_name = str(item.get("name") or "").strip()
+                fn_args = str(item.get("arguments") or "{}").strip()[:600]
+                if fn_name:
+                    pivot_msgs.append({"role": "assistant", "content": _redact_all(f"[tool_call] {fn_name}({fn_args})")})
+            elif itype == "function_call_output":
+                fn_out = _redact_all(str(item.get("output") or "").strip())[:1000]
+                if fn_out:
+                    pivot_msgs.append({"role": "user", "content": f"[tool_output] {fn_out}"})
+            elif role in ("system", "user", "assistant"):
+                raw_c = item.get("content")
+                if isinstance(raw_c, list):
+                    c_txt = " ".join(str(p.get("text") or p.get("content") or "") for p in raw_c if isinstance(p, dict)).strip()
+                else:
+                    c_txt = str(raw_c or "").strip()
+                c_txt = _redact_all(c_txt)[:1600]
+                if c_txt:
+                    if role == "system" and pivot_msgs and pivot_msgs[0]["role"] == "system":
+                        pivot_msgs[0]["content"] = (c_txt[:800] + "\n\n" + pivot_msgs[0]["content"])[:2000]
+                    else:
+                        pivot_msgs.append({"role": role, "content": c_txt})
+        ea_type = str(exp_act.get("type") or "").strip().lower()
+        ea_content = ""
+        if ea_type == "function_call":
+            ea_name = str(exp_act.get("name") or "").strip()
+            ea_args = str(exp_act.get("arguments") or "{}").strip()[:1200]
+            if ea_name:
+                ea_content = _redact_all(f"[tool_call] {ea_name}({ea_args})")
+        elif ea_type == "message":
+            ea_raw = exp_act.get("content")
+            if isinstance(ea_raw, list):
+                ea_content = " ".join(str(p.get("text") or p.get("content") or "") for p in ea_raw if isinstance(p, dict)).strip()
+            else:
+                ea_content = str(ea_raw or "").strip()
+            ea_content = _redact_all(ea_content)[:2400]
+        if ea_content and any(m["role"] == "user" for m in pivot_msgs) and not _is_slop_text(ea_content):
+            pivot_msgs.append({"role": "assistant", "content": ea_content})
+            joined = "\n".join(f"{m['role'].capitalize()}: {m['content']}" for m in pivot_msgs)
+            if _passes_category_lang_gate(cat, clean_dict, joined) and not cf.SYNTHETIC_STUB_SLOP_RE.search(joined):
+                rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{joined[:3600]}"
+                return rag_text, pivot_msgs
 
     # 2. Detect standard instruction / QA / coding / math / summarization / reranker schemas
     q = (

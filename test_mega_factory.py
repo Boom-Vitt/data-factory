@@ -959,4 +959,57 @@ _ghn_r, _ghn_s = bulk_harvester._row_to_rag_and_sft(
 )
 assert _ghn_r and _ghn_s and "Classification: benign" in _ghn_s[1]["content"] and "researcher_asking_about_attack" in _ghn_s[1]["content"], (_ghn_r, _ghn_s)
 
+# DF-05 Self-Evolution: DevSecOps/coding verified sources, RAG-only guards & NeMo Gym Responses-API pivot extractor
+for _v_dev in (
+    ("devsecops_coding", "nvidia/Nemotron-RL-Agentic-Function-Calling-Pivot-v1"),
+    ("devsecops_coding", "AYI-NEDJIMI/post-quantum-crypto-en"),
+    ("devsecops_coding", "AYI-NEDJIMI/ai-code-multimodal-en"),
+    ("devsecops_coding", "alexar76/histor-mcp-tool-definitions"),
+    ("devsecops_coding", "mjbommar/linux-security-meanfield"),
+    ("devsecops_coding", "ayshajavd/code-security-vulnerability-dataset"),
+):
+    assert _v_dev in _verified_set, _v_dev
+for _ro_dev in (
+    "alexar76/histor-mcp-tool-definitions",
+    "mjbommar/linux-security-meanfield",
+    "ayshajavd/code-security-vulnerability-dataset",
+):
+    assert _ro_dev in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES, _ro_dev
+
+_pivot_fc_r, _pivot_fc_s = bulk_harvester._row_to_rag_and_sft(
+    "devsecops_coding",
+    "nvidia/Nemotron-RL-Agentic-Function-Calling-Pivot-v1",
+    "cc-by-4.0",
+    0,
+    {
+        "responses_create_params": {
+            "tools": [{"name": "scan_sbom", "description": "Scan a CycloneDX SBOM for known CVEs."}],
+            "input": [
+                {"role": "user", "content": "Check sbom.json for high severity CVEs."},
+            ],
+        },
+        "expected_action": {"type": "function_call", "name": "scan_sbom", "arguments": '{"path": "sbom.json"}'},
+    },
+)
+assert _pivot_fc_r and _pivot_fc_s and _pivot_fc_s[-1]["role"] == "assistant" and "[tool_call] scan_sbom" in _pivot_fc_s[-1]["content"], (_pivot_fc_r, _pivot_fc_s)
+
+_pivot_msg_r, _pivot_msg_s = bulk_harvester._row_to_rag_and_sft(
+    "devsecops_coding",
+    "nvidia/Nemotron-RL-Agentic-Function-Calling-Pivot-v1",
+    "cc-by-4.0",
+    1,
+    {
+        "responses_create_params": {
+            "tools": [{"name": "scan_sbom", "description": "Scan a CycloneDX SBOM for known CVEs."}],
+            "input": [
+                {"role": "user", "content": "Check sbom.json for high severity CVEs."},
+                {"type": "function_call", "name": "scan_sbom", "arguments": '{"path": "sbom.json"}'},
+                {"type": "function_call_output", "output": '{"cves": ["CVE-2025-1234"]}'},
+            ],
+        },
+        "expected_action": {"type": "message", "content": "Found 1 high severity vulnerability (CVE-2025-1234) in sbom.json; upgrade the affected dependency and re-run SBOM verification."},
+    },
+)
+assert _pivot_msg_r and _pivot_msg_s and _pivot_msg_s[-1]["role"] == "assistant" and "CVE-2025-1234" in _pivot_msg_s[-1]["content"], (_pivot_msg_r, _pivot_msg_s)
+
 print("mega_factory ok")
