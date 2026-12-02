@@ -170,13 +170,24 @@ def _sync_to_nas_smb3_locked(staging, nas_host, share, subdir, offload_over_gb, 
             fd, tpath = tempfile.mkstemp(suffix=".sqlite")
             os.close(fd)
             tmp_snap = Path(tpath)
-            sconn = sqlite3.connect(str(src))
+            sconn = sqlite3.connect(str(src), timeout=60.0)
+            sconn.execute("PRAGMA busy_timeout=60000")
             dconn = sqlite3.connect(str(tmp_snap))
             sconn.backup(dconn)
             dconn.close()
             sconn.close()
             read_path = tmp_snap
             expected_size = tmp_snap.stat().st_size
+
+        if ext in (".sqlite", ".jsonl"):
+            try:
+                rst = smbclient.stat(dst, connection_timeout=30)
+                if rst.st_size > expected_size:
+                    if tmp_snap is not None:
+                        tmp_snap.unlink(missing_ok=True)
+                    continue
+            except OSError:
+                pass
 
         try:
             tmp_dst = f"{dst}.part.{os.getpid()}"
