@@ -61,7 +61,7 @@ def enforce_sft_hygiene(staging_dir):
         for fname in ("sft.jsonl", "sft_synthesized.jsonl"):
             for fpath in sorted(ft_root.glob(f"*/{fname}")):
                 try:
-                    raw_lines = fpath.read_text(encoding="utf-8", errors="replace").splitlines()
+                    raw_lines = fpath.read_text(encoding="utf-8", errors="replace").split("\n")
                 except Exception:
                     continue
                 kept = []

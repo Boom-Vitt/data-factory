@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-090816
+# 10-Bot Data Factory Council — round-20261202-091154
 
-- **Timestamp**: 2026-12-02T09:10:15.095041+00:00
+- **Timestamp**: 2026-12-02T09:11:55.155876+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 135 | **Duplicates Dropped**: 127
+- **Candidates Scraped**: 12 | **Duplicates Dropped**: 7
 - **Approved Free Commercial (RAG + Fine-tune)**: 0
 - **Approved ShareAlike (RAG only, flagged)**: 0
-- **Routed to To-Buy / License Wishlist**: 7
-- **Rejected (Low Quality)**: 1
+- **Routed to To-Buy / License Wishlist**: 0
+- **Rejected (Low Quality)**: 5
 
 ## 10-Bot Debate Summary
 

@@ -456,6 +456,7 @@ QUARANTINED_REUPLOADS = {
     "hf-dataset:heshamharoon/arabic_function_calling": "Upstream dataset card confirms synthetic function-calling examples were generated with proprietary OpenAI GPT-4o despite Apache-2.0 tag",
     "hf-dataset:coderchen01/harmfulgeneration-harmbench": "Aggregates harmful outputs across HarmBench models (GPT-4, GPT-3.5, Claude 2, Gemini, Llama 2) plus evaluation benchmark split despite MIT tag",
     "hf-dataset:eadlith/rag-instruct": "Synthetic RAG instruction dataset omitting teacher model provenance and mirroring quarantined RAG-Instruct naming despite MIT tag",
+    "hf-dataset:visai-ai/nitibench": "NitiBench-CCL derives from quarantined airesearch/WangchanX-Legal-ThaiCCL-RAG (Gemini 1.5 Pro, Meta-Llama-3-70B & Claude-3 Sonnet) plus evaluation test benchmark split despite MIT tag",
 }
 
 SFT_WEIGHT_TRAP_EXCLUSIONS = {
@@ -687,6 +688,9 @@ SFT_WEIGHT_TRAP_EXCLUSIONS = {
     "hf-dataset:stratabox/swebench-verified-erofs",
     "hf-dataset:grain64-labs/leaklens-swe-bench",
     "github:frontiervideo/frontiervideo",
+    "hf-dataset:visai-ai/nitibench",
+    "hf-dataset:mcshao/ethai-asr",
+    "hf-dataset:lifelonglab/cad-cicids2017",
 }
 
 SFT_UNSAFE_CARD_RE = re.compile(
@@ -935,6 +939,7 @@ DISTILLATION_AUDIT = [
     {"model": "HeshamHaroon/Arabic_Function_Calling (dataset)", "url": "https://huggingface.co/datasets/HeshamHaroon/Arabic_Function_Calling", "category": "DevSecOps / Function Calling", "license": "Apache-2.0 (card) / OpenAI GPT-4o generated", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Upstream card confirms synthetic generation with proprietary OpenAI GPT-4o; quarantined."},
     {"model": "coderchen01/HarmfulGeneration-HarmBench (dataset)", "url": "https://huggingface.co/datasets/coderchen01/HarmfulGeneration-HarmBench", "category": "Cyber Red / Safety Eval", "license": "MIT (card) / GPT-4, Claude 2, Gemini & Llama 2 HarmBench outputs", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Aggregates closed/restricted LLM harmful outputs across HarmBench evaluation runs; quarantined."},
     {"model": "Snaseem2026/iac-drift-pairs (dataset)", "url": "https://huggingface.co/datasets/Snaseem2026/iac-drift-pairs", "category": "DevSecOps / IaC Drift", "license": "Apache-2.0 (card) / optional --enrich llm OPENAI_API_KEY postmortem", "distillation": "HELD_RAG_STRIPPED_POSTMORTEM", "synthetic_data_commercial": False, "notes": "Published rows contain non-empty Postmortem text tied to --enrich llm (OPENAI_API_KEY); Postmortem stripped from RAG chunks and held out of commercial SFT."},
+    {"model": "VISAI-AI/nitibench (dataset)", "url": "https://huggingface.co/datasets/VISAI-AI/nitibench", "category": "Thai Legal Eval", "license": "MIT (card) / derived from WangchanX-Legal-ThaiCCL-RAG (Gemini 1.5 Pro, Llama-3-70B, Claude-3 Sonnet)", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "NitiBench-CCL derives from quarantined WangchanX-Legal-ThaiCCL-RAG (Gemini 1.5 Pro + Llama-3-70B + Claude-3 Sonnet) and provides test evaluation splits; quarantined."},
 ]
 
 # --- 10-Bot Council Roles -----------------------------------------------------
