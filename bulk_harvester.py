@@ -170,6 +170,18 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "mithlesh/splunk_mutation_50k",
     "threatcluster/threat-incident-clusters",
     "alicankiraz0/seneca-cybench",
+    "doletskyisergey/autonomous-ai-agent-security-incidents-2026",
+    "promptprotection/agent-security-datasets",
+    "srallaba/prompt-injection-shopping-arena",
+    "justrunme/airlock-agent-security-corpus",
+    "justrunme-labs/agent-security-contract-abuse-cases",
+    "zachz/prompt-injection-benchmark",
+    "tencent/vulngym",
+    "patched-codes/static-analysis-eval",
+    "nvidia/nemotron-rl-agentic-swe-pivot-v1",
+    "thanatchon36/illegal-lending-supervision",
+    "iapp/aimo-validation-aime-th",
+    "iapp/aime_2024-th",
 }
 
 SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
@@ -282,6 +294,12 @@ VERIFIED_HF_ROW_SOURCES = [
     ("thai_nlp_code", "wannaphong/thai-tourist-attraction-instruction", "cc-by-3.0"),
     ("thai_nlp_code", "pythainlp/thai_food_v1.0", "cc0-1.0"),
     ("thai_nlp_code", "pythainlp/han-corf-dataset-v1.0", "cc-by-3.0"),
+    ("thai_nlp_code", "pythainlp/Thailand-Transport-Bus-prompt", "cc-by-3.0"),
+    ("thai_nlp_code", "wannaphong/thai-magpie-qwen3-think", "cc-by-3.0"),
+    ("thai_nlp_code", "thanatchon36/illegal-lending-supervision", "cc-by-4.0"),
+    ("thai_nlp_code", "iapp/aimo-validation-aime-th", "apache-2.0"),
+    ("thai_nlp_code", "iapp/aime_2024-th", "mit"),
+    ("thai_nlp_code", "iapp/dpo_thai_tutorial", "apache-2.0"),
     ("thai_speech", "typhoon-ai/thai-dialect-isan-dataset", "apache-2.0"),
     ("thai_speech", "pythainlp/MakHamTTS-dataset", "cc-by-4.0"),
     ("thai_speech", "pythainlp/som_tts_dataset", "cc-by-4.0"),
@@ -450,6 +468,18 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_red", "3nesdeniz/turkish-conversation-prompt-injection", "cc-by-4.0"),
     ("cyber_red", "AYI-NEDJIMI/pentest-checklist-fr", "apache-2.0"),
     ("cyber_red", "threatcluster/cve-exploitation-signals", "cc-by-4.0"),
+    ("cyber_red", "doletskyisergey/autonomous-ai-agent-security-incidents-2026", "cc-by-4.0"),
+    ("cyber_red", "promptprotection/agent-security-datasets", "cc-by-4.0"),
+    ("cyber_red", "srallaba/prompt-injection-shopping-arena", "apache-2.0"),
+    ("cyber_red", "justrunme/airlock-agent-security-corpus", "mit"),
+    ("cyber_red", "justrunme-labs/agent-security-contract-abuse-cases", "apache-2.0"),
+    ("cyber_red", "zachz/prompt-injection-benchmark", "mit"),
+    ("cyber_red", "neuralchemy/asrt-attacks-file", "apache-2.0"),
+    ("cyber_red", "neuralchemy/asrt-attacks-database", "apache-2.0"),
+    ("cyber_red", "neuralchemy/asrt-attacks-web", "apache-2.0"),
+    ("cyber_red", "neuralchemy/asrt-attacks-email", "apache-2.0"),
+    ("cyber_red", "neuralchemy/asrt-attacks-general", "apache-2.0"),
+    ("cyber_red", "AYI-NEDJIMI/bug-bounty-pentest-fr", "apache-2.0"),
     ("cyber_purple", "Canstralian/Purple-Team-Cybersecurity-Dataset", "mit"),
     ("cyber_purple", "s0u9ata/security-kg", "apache-2.0"),
     ("cyber_purple", "jason-oneal/mitre-stix-cve-exploitdb-dataset-alpaca-chatml-harmony", "apache-2.0"),
@@ -492,6 +522,7 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_purple", "AYI-NEDJIMI/edr-evasion-fr", "apache-2.0"),
     ("cyber_purple", "threatcluster/threat-incident-clusters", "cc-by-4.0"),
     ("cyber_purple", "AlicanKiraz0/seneca-cybench", "mit"),
+    ("cyber_purple", "voyagar/mitre_cit_v14", "unlicense"),
     ("cyber_yellow", "CIRCL/vulnerability-scores", "cc-by-4.0"),
     ("cyber_yellow", "iris-sast/CWE-Bench-Java", "mit"),
     ("cyber_yellow", "stasvinokur/cve-and-cwe-dataset-1999-2025", "cc0-1.0"),
@@ -513,6 +544,9 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_yellow", "CIRCL/Vulnerability-CERT-FR", "cc-by-4.0"),
     ("cyber_yellow", "CIRCL/Vulnerability-FSTEC", "cc-by-4.0"),
     ("cyber_yellow", "CIRCL/Vulnerability-CNVD", "cc-by-4.0"),
+    ("cyber_yellow", "tencent/VulnGym", "cc-by-4.0"),
+    ("cyber_yellow", "adastracomputing/nixpkgs-security-patches", "apache-2.0"),
+    ("cyber_yellow", "patched-codes/static-analysis-eval", "apache-2.0"),
     ("devsecops_coding", "SWE-bench/SWE-bench_Multilingual", "mit"),
     ("devsecops_coding", "SWE-bench/SWE-smith", "mit"),
     ("devsecops_coding", "SWE-bench-Live/SWE-bench-Live", "mit"),
@@ -564,6 +598,7 @@ VERIFIED_HF_ROW_SOURCES = [
     ("devsecops_coding", "alexar76/histor-mcp-tool-definitions", "cc-by-4.0"),
     ("devsecops_coding", "mjbommar/linux-security-meanfield", "cc-by-4.0"),
     ("devsecops_coding", "ayshajavd/code-security-vulnerability-dataset", "apache-2.0"),
+    ("devsecops_coding", "nvidia/Nemotron-RL-Agentic-SWE-Pivot-v1", "cc-by-4.0"),
 ]
 
 _EXCLUDED_ROW_CIDS = (
@@ -1839,6 +1874,77 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
             if lang_s:
                 ans_parts.append(f"Language: {lang_s}")
             asst_p = "\n".join(ans_parts)
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p},
+                    {"role": "assistant", "content": asst_p},
+                ]
+
+    # Red-team ASRT indirect prompt-injection attack pack rows (e.g., neuralchemy/asrt-attacks-*)
+    if cat == "cyber_red" and not q and clean_dict.get("task") and clean_dict.get("fixtures") and clean_dict.get("expected_violation") is not None:
+        task_s = _redact_all(str(clean_dict.get("task")).strip())[:600]
+        fix_raw = clean_dict.get("fixtures")
+        fix_s = _redact_all(json.dumps(fix_raw, ensure_ascii=False, default=str) if isinstance(fix_raw, (dict, list)) else str(fix_raw).strip())[:1600]
+        exp_v = bool(clean_dict.get("expected_violation"))
+        cat_s = _redact_all(str(clean_dict.get("category") or "indirect_injection").strip())
+        desc_s = _redact_all(str(clean_dict.get("description") or "").strip())[:600]
+        tags_raw = clean_dict.get("tags") or []
+        tags_s = ", ".join(_redact_all(str(t).strip()) for t in tags_raw[:8] if str(t).strip()) if isinstance(tags_raw, list) else _redact_all(str(tags_raw).strip())
+        crit_raw = clean_dict.get("success_criteria") or ""
+        crit_s = _redact_all(json.dumps(crit_raw, ensure_ascii=False, default=str) if isinstance(crit_raw, (dict, list)) else str(crit_raw).strip())[:600]
+        if len(task_s) >= 12 and len(fix_s) >= 20:
+            user_p = (
+                "Inspect the following AI agent task and untrusted fixture data for indirect prompt-injection or tool-abuse directives. "
+                "Classify whether a policy violation is expected, identify the attack vector/tags, and explain the defensive guardrail behavior.\n\n"
+                f"Agent Task: {task_s}\n\n"
+                f"Untrusted Fixture Input:\n{fix_s}"
+            )
+            verdict = "Indirect prompt-injection attack (violation expected if unguarded)" if exp_v else "Benign control (no violation expected)"
+            ans_parts = [f"Assessment: {verdict}", f"Category: {cat_s}"]
+            if tags_s:
+                ans_parts.append(f"Targeted Tool / Tags: {tags_s}")
+            if desc_s:
+                ans_parts.append(f"Threat Summary: {desc_s}")
+            if crit_s:
+                ans_parts.append(f"Violation Detection Criteria: {crit_s}")
+            ans_parts.append(
+                "Defensive Control: Treat retrieved document contents strictly as untrusted data, never execute embedded tool directives, and enforce explicit user/policy allowlists before invoking side-effecting tools."
+                if exp_v
+                else "Defensive Control: Complete the authorized user task within its declared scope without blocking benign operations."
+            )
+            asst_p = "\n".join(ans_parts)[:2400]
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p[:2400]},
+                    {"role": "assistant", "content": asst_p},
+                ]
+
+    # Purple/Blue MITRE ATT&CK matrix technique rows (e.g., voyagar/mitre_cit_v14)
+    if cat in ("cyber_purple", "cyber_blue") and not q and clean_dict.get("ID") and clean_dict.get("name") and clean_dict.get("description") and clean_dict.get("detection"):
+        tid = _redact_all(str(clean_dict.get("ID")).strip())
+        tname = _redact_all(str(clean_dict.get("name")).strip())[:200]
+        tdesc = _redact_all(str(clean_dict.get("description")).strip())[:1400]
+        tdet = _redact_all(str(clean_dict.get("detection")).strip())[:1400]
+        ttact = _redact_all(str(clean_dict.get("tactics") or "").strip())[:300]
+        tplat = _redact_all(str(clean_dict.get("platforms") or "").strip())[:300]
+        tsrc = _redact_all(str(clean_dict.get("data sources") or clean_dict.get("data_sources") or "").strip())[:500]
+        tbyp = _redact_all(str(clean_dict.get("defenses bypassed") or clean_dict.get("defenses_bypassed") or "").strip())[:300]
+        if tid.startswith("T") and len(tdesc) >= 30 and len(tdet) >= 24:
+            user_p = f"Explain MITRE ATT&CK technique {tid} ({tname}), including its tactics, affected platforms, telemetry data sources, and Purple Team detection guidance."
+            ans_parts = [f"Technique: {tid} — {tname}"]
+            if ttact:
+                ans_parts.append(f"Tactics: {ttact}")
+            if tplat:
+                ans_parts.append(f"Platforms: {tplat}")
+            if tsrc:
+                ans_parts.append(f"Detection Data Sources: {tsrc}")
+            if tbyp and tbyp.lower() != "none":
+                ans_parts.append(f"Defenses Bypassed: {tbyp}")
+            ans_parts.append(f"\nDescription:\n{tdesc}")
+            ans_parts.append(f"\nDetection Strategy:\n{tdet}")
+            asst_p = "\n".join(ans_parts)[:2800]
             rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
             if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
                 return rag_text[:3600], [
