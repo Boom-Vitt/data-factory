@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-065541
+# 10-Bot Data Factory Council — round-20261202-070017
 
-- **Timestamp**: 2026-12-02T06:58:04.333673+00:00
+- **Timestamp**: 2026-12-02T07:03:42.293656+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 187 | **Duplicates Dropped**: 148
-- **Approved Free Commercial (RAG + Fine-tune)**: 18
-- **Approved ShareAlike (RAG only, flagged)**: 2
-- **Routed to To-Buy / License Wishlist**: 2
-- **Rejected (Low Quality)**: 17
+- **Candidates Scraped**: 416 | **Duplicates Dropped**: 399
+- **Approved Free Commercial (RAG + Fine-tune)**: 1
+- **Approved ShareAlike (RAG only, flagged)**: 3
+- **Routed to To-Buy / License Wishlist**: 5
+- **Rejected (Low Quality)**: 8
 
 ## 10-Bot Debate Summary
 
@@ -26,10 +26,10 @@
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
 | `rag_frontier` | 0 | 0 | — |
-| `cyber_blue` | 15 | 2 | pixlcore/xyops |
-| `cyber_red` | 0 | 0 | — |
-| `cyber_purple` | 3 | 0 | Patrowl/PatrowlHearsData |
-| `cyber_yellow` | 0 | 0 | — |
+| `cyber_blue` | 0 | 0 | — |
+| `cyber_red` | 1 | 1 | mandiant/commando-vm |
+| `cyber_purple` | 0 | 0 | — |
+| `cyber_yellow` | 0 | 2 | — |
 | `devsecops_coding` | 0 | 0 | — |
 | `thai_ocr` | 0 | 0 | — |
 | `thai_speech` | 0 | 0 | — |

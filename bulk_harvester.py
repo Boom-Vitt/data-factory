@@ -212,6 +212,8 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "hzhu721/vulnerability-specifications",
     "sudhanshusiwan/vulnerability-triage-counterfactuals",
     "samyakbayar/cve-vulnerability-catalogue",
+    "pyuvraj/bfcl-v4-jev-routing",
+    "mteb/lotte",
 }
 
 SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
@@ -711,6 +713,16 @@ VERIFIED_HF_ROW_SOURCES = [
     ("devsecops_coding", "fevziegeyurtsevenler/mcp-tool-poisoning", "apache-2.0"),
     ("devsecops_coding", "msaleme/mcp-tool-poisoning-fixtures", "apache-2.0"),
     ("devsecops_coding", "alirezaaminzadeh/secembed-pairs", "mit"),
+    ("cyber_blue", "witfoo/precinct6-cybersecurity-100m", "apache-2.0"),
+    ("cyber_red", "3nesdeniz/english-prompt-injection-3k", "cc-by-4.0"),
+    ("cyber_red", "darkknight25/KALI_LINUX_TOOLKIT_DATASET", "mit"),
+    ("cyber_red", "darkknight25/polyglot_paylods_datasets", "mit"),
+    ("cyber_purple", "JR87/Mitre_Attacks_Framework_Dataset", "mit"),
+    ("cyber_yellow", "sudhanshusiwan/vulnerability-triage-counterfactuals", "apache-2.0"),
+    ("cyber_yellow", "AgileRLArena/vulnerability-scores-cvss-v3", "cc-by-4.0"),
+    ("cyber_yellow", "Leopo1d/OpenVul_CWE_Hierarchical_Mapping", "apache-2.0"),
+    ("devsecops_coding", "pyuvraj/bfcl-v4-jev-routing", "apache-2.0"),
+    ("rag_frontier", "mteb/LoTTE", "mit"),
 ]
 
 _EXCLUDED_ROW_CIDS = (
@@ -2073,6 +2085,114 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
             if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
                 return rag_text[:3600], [
                     {"role": "user", "content": user_p},
+                    {"role": "assistant", "content": asst_p},
+                ]
+
+    # Purple/Blue MITRE ATT&CK Enterprise JSONL technique rows (e.g., JR87/Mitre_Attacks_Framework_Dataset)
+    if cat in ("cyber_purple", "cyber_blue") and not q and clean_dict.get("id") and clean_dict.get("technique") and clean_dict.get("description"):
+        tid = _redact_all(str(clean_dict.get("id")).strip())
+        tname = _redact_all(str(clean_dict.get("technique")).strip())[:200]
+        tdesc = _redact_all(str(clean_dict.get("description")).strip())[:1400]
+        tex = _redact_all(str(clean_dict.get("example") or "").strip())[:1000]
+        if tid.startswith("T") and len(tname) >= 3 and len(tdesc) >= 24:
+            user_p = f"Explain MITRE ATT&CK technique {tid} ({tname}), its adversary behavior, and an observed real-world example for Purple Team emulation and detection."
+            ans_parts = [f"Technique: {tid} — {tname}", f"Behavior: {tdesc}"]
+            if tex:
+                ans_parts.append(f"Observed Example: {tex}")
+            asst_p = "\n".join(ans_parts)[:2400]
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p},
+                    {"role": "assistant", "content": asst_p},
+                ]
+
+    # Red-team security toolkit CLI reference rows (e.g., darkknight25/KALI_LINUX_TOOLKIT_DATASET)
+    if cat == "cyber_red" and not q and clean_dict.get("tool") and clean_dict.get("command") and clean_dict.get("description"):
+        tool_s = _redact_all(str(clean_dict.get("tool")).strip())[:100]
+        cmd_s = _redact_all(str(clean_dict.get("command")).strip())[:500]
+        desc_s = _redact_all(str(clean_dict.get("description")).strip())[:1000]
+        cat_s = _redact_all(str(clean_dict.get("category") or "").strip())[:120]
+        uc_s = _redact_all(str(clean_dict.get("use_case") or "").strip())[:300]
+        flags_raw = clean_dict.get("flags") or ""
+        flags_s = _redact_all(json.dumps(flags_raw, ensure_ascii=False) if isinstance(flags_raw, (list, dict)) else str(flags_raw).strip())[:400]
+        if len(tool_s) >= 2 and len(cmd_s) >= 4 and len(desc_s) >= 16:
+            user_p = f"In an authorized security assessment, explain how `{tool_s}` is used for: {uc_s or desc_s}"
+            ans_parts = [f"Tool: {tool_s}"]
+            if cat_s:
+                ans_parts.append(f"Category: {cat_s}")
+            ans_parts.append(f"Example Command: `{cmd_s}`")
+            ans_parts.append(f"Explanation: {desc_s}")
+            if flags_s and flags_s not in ("[]", "{}"):
+                ans_parts.append(f"Key Flags: {flags_s}")
+            asst_p = "\n".join(ans_parts)[:2200]
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p},
+                    {"role": "assistant", "content": asst_p},
+                ]
+
+    # Red-team / AppSec polyglot payload classification rows (e.g., darkknight25/polyglot_paylods_datasets)
+    if cat in ("cyber_red", "cyber_yellow") and not q and clean_dict.get("payload") and clean_dict.get("type") and clean_dict.get("description"):
+        pay_s = _redact_all(str(clean_dict.get("payload")).strip())[:600]
+        typ_s = _redact_all(str(clean_dict.get("type")).strip())[:120]
+        desc_s = _redact_all(str(clean_dict.get("description")).strip())[:1000]
+        if len(pay_s) >= 4 and len(typ_s) >= 2 and len(desc_s) >= 16:
+            user_p = (
+                "Classify the vulnerability class targeted by the following security test payload and explain its mechanism for defensive detection.\n\n"
+                f"Payload:\n{pay_s}"
+            )
+            asst_p = f"Vulnerability Class: {typ_s}\nMechanism: {desc_s}"
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p},
+                    {"role": "assistant", "content": asst_p},
+                ]
+
+    # AppSec counterfactual SAST vulnerability triage rows (e.g., sudhanshusiwan/vulnerability-triage-counterfactuals)
+    if cat == "cyber_yellow" and not q and clean_dict.get("code_snippet") and clean_dict.get("cwe") and clean_dict.get("explanation") and clean_dict.get("label") is not None:
+        code_s = _redact_all(str(clean_dict.get("code_snippet")).strip())[:1800]
+        cwe_s = _redact_all(str(clean_dict.get("cwe")).strip())[:60]
+        rule_s = _redact_all(str(clean_dict.get("rule_id") or "").strip())[:180]
+        sev_s = _redact_all(str(clean_dict.get("severity") or "").strip())[:40]
+        lbl_s = _redact_all(str(clean_dict.get("label")).strip())[:80]
+        exp_s = _redact_all(str(clean_dict.get("explanation")).strip())[:1400]
+        if len(code_s) >= 20 and len(exp_s) >= 20:
+            user_p = (
+                f"Triage this SAST alert ({cwe_s}" + (f", rule `{rule_s}`" if rule_s else "") + ") and determine whether the code snippet is a true exploitable vulnerability or a safely mitigated false positive.\n\n"
+                f"Code:\n```\n{code_s}\n```"
+            )
+            ans_parts = [f"Triage Verdict: {lbl_s}", f"CWE: {cwe_s}"]
+            if sev_s:
+                ans_parts.append(f"Alert Severity: {sev_s}")
+            ans_parts.append(f"Analysis: {exp_s}")
+            asst_p = "\n".join(ans_parts)[:2400]
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p[:2400]},
+                    {"role": "assistant", "content": asst_p},
+                ]
+
+    # AppSec CVSS v3 severity scoring rows (e.g., AgileRLArena/vulnerability-scores-cvss-v3)
+    if cat == "cyber_yellow" and not q and clean_dict.get("description") and clean_dict.get("severity_band") and clean_dict.get("cvss_v3_1_v3_combined") is not None:
+        desc_s = _redact_all(str(clean_dict.get("description")).strip())[:1800]
+        band_s = _redact_all(str(clean_dict.get("severity_band")).strip())[:40]
+        score_s = _redact_all(str(clean_dict.get("cvss_v3_1_v3_combined")).strip())[:20]
+        cpes_raw = clean_dict.get("cpes") or []
+        cpes_s = ", ".join(_redact_all(str(c)) for c in cpes_raw[:5]) if isinstance(cpes_raw, list) else _redact_all(str(cpes_raw))[:300]
+        if len(desc_s) >= 35 and band_s:
+            user_p = f"Assess the CVSS v3 severity band and score for the following vulnerability description:\n\n{desc_s}"
+            ans_parts = [f"CVSS v3 Severity Band: {band_s}", f"CVSS v3 Combined Score: {score_s}"]
+            if cpes_s:
+                ans_parts.append(f"Affected CPEs: {cpes_s}")
+            asst_p = "\n".join(ans_parts)[:1200]
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p[:2400]},
                     {"role": "assistant", "content": asst_p},
                 ]
 
