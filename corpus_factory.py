@@ -367,6 +367,7 @@ VERIFIED_SHAREALIKE_ITEMS = {
     "hf-dataset:ibm-research/argument_quality_ranking_30k": ("cc-by-sa-3.0", "README Licensing Information explicitly declares Copyright Wikipedia and IBM CC-BY-SA 3.0 despite cc-by-3.0 HF YAML tag — ShareAlike RAG-only"),
     "hf-dataset:nithish2410/benchmark-bright-sustainable-living": ("cc-by-sa-4.0", "BRIGHT sustainable-living split derives from StackExchange forums (CC-BY-SA-4.0 ShareAlike) — RAG-only"),
     "hf-dataset:nootxlm/longbench": ("cc-by-sa-4.0", "LongBench bundles HotpotQA and 2WikiMQA (CC-BY-SA-4.0 ShareAlike) — RAG-only"),
+    "hf-dataset:ayi-nedjimi/iso27001-en": ("cc-by-sa-4.0", "README License section explicitly declares CC BY-SA 4.0 ShareAlike despite apache-2.0 HF YAML frontmatter — ShareAlike RAG-only"),
 }
 
 QUARANTINED_REUPLOADS = {
@@ -478,6 +479,7 @@ QUARANTINED_REUPLOADS = {
     "hf-dataset:emretheus/jev-rag-benchmark": "README states Jev RAG Benchmark English bundles allenai/scifact (CC-BY-NC-2.0 Non-Commercial) and XQuAD (CC-BY-SA-4.0 ShareAlike) despite MIT tag",
     "hf-dataset:mcpshield/mcp-security-scan-2026": "README Pass 2 explicitly runs proprietary Anthropic Claude Haiku (LLM Judge v2) for semantic attack verdicts despite CC-BY-4.0 tag",
     "hf-dataset:skywardnomad92/smart-contract-audit-findings": "Aggregates 49.6k audit findings from Code4rena, OpenZeppelin, Sherlock, and Cantina without third-party audit-firm commercial relicensing rights despite MIT tag",
+    "hf-dataset:teera/relationextraction-nlg-thai": "Web-NLP-Thai.csv is machine-translated WebNLG (GEM/web_nlg CC-BY-NC-4.0 Non-Commercial over DBpedia CC-BY-SA-3.0) re-uploaded under an apache-2.0 HF tag",
 }
 
 SFT_WEIGHT_TRAP_EXCLUSIONS = {
@@ -739,6 +741,8 @@ SFT_WEIGHT_TRAP_EXCLUSIONS = {
     "hf-dataset:foqunty/fitkoc-tool-calling-tr",
     "hf-dataset:lomasub/thai_asr_corrected",
     "github:pucktada/cutkum",
+    "hf-dataset:ayi-nedjimi/iso27001-en",
+    "hf-dataset:teera/relationextraction-nlg-thai",
 }
 
 CARD_SFT_RAG_ONLY_CIDS = {
@@ -766,6 +770,8 @@ CARD_SFT_RAG_ONLY_CIDS = {
     "hf-dataset:3nesdeniz/turkish-prompt-injection-1k",
     "hf-dataset:ahmedhus22/python-static-analysis-linting",
     "hf-dataset:clarin-pl/polichat-rag-evaluation",
+    "hf-dataset:aiat/exp-thai2sql",
+    "hf-dataset:isaacus/mteb-exceptius-en",
 }
 
 SFT_UNSAFE_CARD_RE = re.compile(
@@ -1026,6 +1032,10 @@ DISTILLATION_AUDIT = [
     {"model": "ismailtasdelen/{SecureCodePairs,unified-vulnerability-intelligence-dataset,cvss-v4-qa} (datasets)", "url": "https://huggingface.co/datasets/ismailtasdelen/SecureCodePairs", "category": "Cyber Yellow / AppSec", "license": "MIT (cards) / undisclosed synthetic generator provenance", "distillation": "UNVERIFIED_TEACHER_HELD_RAG", "synthetic_data_commercial": False, "notes": "Structurally clean AppSec patches/QA, held RAG-only out of commercial SFT pending non-closed teacher verification."},
     {"model": "MCPShield/mcp-security-scan-2026 (dataset)", "url": "https://huggingface.co/datasets/MCPShield/mcp-security-scan-2026", "category": "Cyber Red / MCP Scan", "license": "CC-BY-4.0 (card) / Anthropic Claude Haiku Pass-2 LLM Judge v2", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "README Pass 2 confirms Anthropic Claude Haiku semantic judge verdicts; quarantined out of commercial SFT and RAG."},
     {"model": "ahmedhus22/python-static-analysis-linting (dataset)", "url": "https://huggingface.co/datasets/ahmedhus22/python-static-analysis-linting", "category": "DevSecOps / Python Static Analysis", "license": "MIT (card) / unfiltered The-Stack-v2 source Python files", "distillation": "FORBIDDEN_UNFILTERED", "synthetic_data_commercial": False, "notes": "Downloads source Python files from The-Stack-v2 without per-repo permissive SPDX filtering; held RAG-only out of commercial SFT."},
+    {"model": "Teera/RelationExtraction-NLG-Thai (dataset)", "url": "https://huggingface.co/datasets/Teera/RelationExtraction-NLG-Thai", "category": "Thai NLP / Knowledge Graph", "license": "Apache-2.0 (card) / upstream WebNLG CC-BY-NC-4.0 + DBpedia CC-BY-SA-3.0", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Web-NLP-Thai.csv rows are verbatim machine-translated WebNLG (CC-BY-NC-4.0 Non-Commercial) over DBpedia triples; quarantined from commercial pool."},
+    {"model": "AYI-NEDJIMI/iso27001-en (dataset)", "url": "https://huggingface.co/datasets/AYI-NEDJIMI/iso27001-en", "category": "Cyber Blue / ISO 27001", "license": "Apache-2.0 (YAML) / CC-BY-SA-4.0 (README License section)", "distillation": "SHAREALIKE_EXCLUDED", "synthetic_data_commercial": False, "notes": "README License section explicitly declares CC BY-SA 4.0 ShareAlike contradicting Apache-2.0 YAML frontmatter; reclassified ShareAlike (RAG-only, excluded from commercial SFT)."},
+    {"model": "AIAT/EXP-thai2sql (dataset)", "url": "https://huggingface.co/datasets/AIAT/EXP-thai2sql", "category": "Thai NLP / Text-to-SQL", "license": "Apache-2.0 (empty template card) / undisclosed Thai translation model over Gretel SQL", "distillation": "UNVERIFIED_TEACHER_HELD_RAG", "synthetic_data_commercial": False, "notes": "Empty HF template README omits which LLM/translator generated Thai instructions over gretelai/synthetic_text_to_sql schemas; held RAG-only out of commercial SFT."},
+    {"model": "isaacus/mteb-EXCEPTIUS-en (dataset)", "url": "https://huggingface.co/datasets/isaacus/mteb-EXCEPTIUS-en", "category": "RAG Frontier / Legal Eval", "license": "CC0-1.0 / MTEB evaluation test split", "distillation": "EVAL_ONLY_EXCLUDED", "synthetic_data_commercial": False, "notes": "Test split of EXCEPTIUS formatted for MTEB evaluation; held RAG/eval-only out of SFT weights to avoid benchmark contamination."},
 ]
 
 # --- 10-Bot Council Roles -----------------------------------------------------

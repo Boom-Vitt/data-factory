@@ -413,8 +413,9 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "gitmateai/solidity_vulnerability_audit_dataset",
     "ariaaicompany/vuln-priority-lab",
     "vinkius/mcp-registry",
-    "alibabagroup/terminal-bench-pro",
     "trae1oung/swe-touch",
+    "aiat/exp-thai2sql",
+    "isaacus/mteb-exceptius-en",
 }
 
 SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
@@ -1243,7 +1244,6 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_yellow", "AgileRLArena/vulnerability-scores-cvss-v3", "cc-by-4.0"),
     ("cyber_yellow", "Leopo1d/OpenVul_CWE_Hierarchical_Mapping", "apache-2.0"),
     ("devsecops_coding", "pyuvraj/bfcl-v4-jev-routing", "apache-2.0"),
-    ("rag_frontier", "mteb/LoTTE", "mit"),
     ("devsecops_coding", "autoiac-project/iac-eval", "cc-by-4.0"),
     ("devsecops_coding", "iac-eval-v2/iac-eval-v2", "apache-2.0"),
     ("devsecops_coding", "Snaseem2026/iac-drift-pairs", "apache-2.0"),
@@ -1388,7 +1388,6 @@ VERIFIED_HF_ROW_SOURCES = [
     ("thai_speech", "B-K/thai-w2p-ipa", "apache-2.0"),
     ("thai_nlp_code", "AIAT/EXP-thai2sql", "apache-2.0"),
     ("thai_nlp_code", "pythainlp/thai-oldbooks", "cc0-1.0"),
-    ("thai_nlp_code", "Teera/RelationExtraction-NLG-Thai", "apache-2.0"),
     ("rag_frontier", "isaacus/mleb-lexam", "cc-by-4.0"),
     ("rag_frontier", "isaacus/mleb-scalr", "cc-by-4.0"),
     ("rag_frontier", "isaacus/license-tldr-retrieval", "cc-by-3.0"),
@@ -1401,7 +1400,6 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_purple", "AYI-NEDJIMI/security-tool-benchmarks-fr", "mit"),
     ("cyber_purple", "AriaAICompany/threat-intel-reports", "cc-by-4.0"),
     ("cyber_purple", "pyToshka/attacks-daily", "bsd-3-clause"),
-    ("cyber_blue", "AYI-NEDJIMI/iso27001-en", "apache-2.0"),
     ("cyber_blue", "AriaAICompany/aria-soc-cases", "cc-by-4.0"),
     ("cyber_blue", "AriaAICompany/incident-rag-runbooks", "cc-by-4.0"),
     ("cyber_blue", "AriaAICompany/timeline-lab", "cc-by-4.0"),
@@ -1416,10 +1414,8 @@ VERIFIED_HF_ROW_SOURCES = [
     ("thai_nlp_code", "wannaphong/thai-english-transliteration-dictionary", "cc-by-4.0"),
     ("thai_nlp_code", "mteb/amazon_massive_intent", "apache-2.0"),
     ("thai_nlp_code", "mteb/amazon_massive_scenario", "apache-2.0"),
-    ("devsecops_coding", "Lego-X/SWE-Review-Bench", "apache-2.0"),
     ("devsecops_coding", "F-A-I-L/bash-instruct-55k", "apache-2.0"),
     ("devsecops_coding", "Vinkius/mcp-registry", "cc0-1.0"),
-    ("devsecops_coding", "alibabagroup/terminal-bench-pro", "apache-2.0"),
     ("devsecops_coding", "Trae1ounG/SWE-Touch", "mit"),
 ]
 
@@ -5980,6 +5976,11 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                     _vp = [f for f in data_files if f.lower() in ("data/gold.csv", "data/findings.csv")]
                     if _vp:
                         data_files = _vp
+                if ds.lower() == "airesearch/cmdf_vistec":
+                    # Restrict to official Thai SEC regulatory disclosures/Form 56-1; exclude scraped news/brokerage/forum sites.
+                    _sec = [f for f in data_files if "dataset.th_sec/" in f.lower() or "dataset.56-1/" in f.lower()]
+                    if _sec:
+                        data_files = _sec
                 def _shard_sort_key(path_s):
                     lo = path_s.lower()
                     ds_lo = ds.lower()
