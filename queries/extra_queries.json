@@ -1911,7 +1911,7 @@
         "limit": 5
       },
       {
-        "search": "aimo-validation-aime-th",
+        "search": "dpo_thai_tutorial",
         "sort": "downloads",
         "limit": 5
       }
@@ -3677,7 +3677,10 @@
       "all:((\"SWE-Bench Pro\" OR \"Active-SWE\" OR \"SWE-ADV\" OR \"SWE-Factory\" OR \"PatchEval\") AND (\"coding agent\" OR \"program repair\" OR \"vulnerability\" OR \"benchmark\")) AND (cat:cs.SE OR cat:cs.CR OR cat:cs.CL)",
       "all:((\"SWE-CI\" OR \"SWE-Bench++\" OR \"SecRepoBench\" OR \"SWE-Explore\" OR \"SWE-Touch\") AND (\"coding agent\" OR \"repository\" OR \"security\" OR \"benchmark\")) AND (cat:cs.SE OR cat:cs.CR OR cat:cs.CL)",
       "all:((\"MCP\" OR \"Model Context Protocol\") AND (\"tool definition\" OR \"tool poisoning\" OR \"rug pull\" OR \"supply chain\" OR \"transparency log\")) AND (cat:cs.CR OR cat:cs.SE)",
-      "all:((\"post-quantum\" OR \"FIPS 203\" OR \"FIPS 204\" OR \"ML-DSA\" OR \"ML-KEM\") AND (\"code signing\" OR \"Sigstore\" OR \"TLS\" OR \"DevSecOps\" OR \"PKI\")) AND (cat:cs.CR OR cat:cs.SE)"
+      "all:((\"post-quantum\" OR \"FIPS 203\" OR \"FIPS 204\" OR \"ML-DSA\" OR \"ML-KEM\") AND (\"code signing\" OR \"Sigstore\" OR \"TLS\" OR \"DevSecOps\" OR \"PKI\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"GenIaC-SecBench\" OR \"Kubecurity\" OR \"Kubernetes Misconfigurations in the Wild\" OR \"Inside Job\" OR \"network misconfigurations\") AND (\"Kubernetes\" OR \"IaC\" OR \"Terraform\" OR \"security\" OR \"benchmark\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"Unpacking Security Scanners for GitHub Actions\" OR \"GitHub Actions Workflows\" OR \"SBOM manipulation\" OR \"SLSA\") AND (\"CI/CD\" OR \"supply chain\" OR \"provenance\" OR \"security\" OR \"SBOM\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"MCP Security Bench\" OR \"SCAN-MCP\" OR \"IssueTrojanBench\" OR \"SWE-CoWork\" OR \"SWE-Bench Pro\") AND (\"coding agent\" OR \"MCP\" OR \"tool use\" OR \"security\" OR \"benchmark\")) AND (cat:cs.CR OR cat:cs.SE)"
     ],
     "hf_datasets": [
       {
@@ -4030,6 +4033,41 @@
         "search": "SecRepoBench",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "TerminalBench-DockerLess",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "mcp-tool-change-events",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "verified-mcp-tools",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "Long-Horizon-Terminal-Bench",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "secembed-pairs",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "mcp-tool-poisoning",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "mcp-tool-poisoning-fixtures",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -4088,7 +4126,10 @@
       "\"SWE-CI\" OR \"SWE-Bench++\" OR \"SecRepoBench\" OR \"SWE-Explore\" stars:>20 pushed:>2025-06-01",
       "\"mcp-scan\" OR \"histor\" OR \"tool poisoning\" \"mcp\" security stars:>30 pushed:>2025-06-01",
       "\"cosign\" OR \"fulcio\" OR \"rekor\" OR \"slsa-verifier\" OR \"witness\" provenance stars:>100 pushed:>2026-01-01",
-      "\"opentofu\" OR \"kyverno\" OR \"gatekeeper\" OR \"checkov\" \"iac\" OR \"kubernetes\" security stars:>150 pushed:>2026-01-01"
+      "\"opentofu\" OR \"kyverno\" OR \"gatekeeper\" OR \"checkov\" \"iac\" OR \"kubernetes\" security stars:>150 pushed:>2026-01-01",
+      "\"GenIaC-SecBench\" OR \"Kubecurity\" OR \"IssueTrojanBench\" OR \"SCAN-MCP\" OR \"dongsenzhang/MSB\" security OR benchmark",
+      "\"SWEBench-Pro\" OR \"SWE-CoWork\" OR \"Long-Horizon-Terminal-Bench\" OR \"devopsbench-100\" stars:>10 pushed:>2025-06-01",
+      "\"github-actions\" (\"zizmor\" OR \"poutine\" OR \"actionlint\" OR \"harden-runner\" OR \"slsa-github-generator\") security stars:>50 pushed:>2026-01-01"
     ]
   }
 }

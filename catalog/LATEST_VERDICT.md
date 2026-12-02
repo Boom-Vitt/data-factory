@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-062948
+# 10-Bot Data Factory Council — round-20261202-063431
 
-- **Timestamp**: 2026-12-02T06:33:10.902139+00:00
+- **Timestamp**: 2026-12-02T06:37:06.122694+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 308 | **Duplicates Dropped**: 189
-- **Approved Free Commercial (RAG + Fine-tune)**: 18
-- **Approved ShareAlike (RAG only, flagged)**: 4
-- **Routed to To-Buy / License Wishlist**: 19
-- **Rejected (Low Quality)**: 78
+- **Candidates Scraped**: 186 | **Duplicates Dropped**: 186
+- **Approved Free Commercial (RAG + Fine-tune)**: 0
+- **Approved ShareAlike (RAG only, flagged)**: 0
+- **Routed to To-Buy / License Wishlist**: 0
+- **Rejected (Low Quality)**: 0
 
 ## 10-Bot Debate Summary
 
@@ -27,9 +27,9 @@
 |---|---:|---:|---|
 | `rag_frontier` | 0 | 0 | — |
 | `cyber_blue` | 0 | 0 | — |
-| `cyber_red` | 5 | 0 | yunwei37/prompt-hacker-collections |
+| `cyber_red` | 0 | 0 | — |
 | `cyber_purple` | 0 | 0 | — |
-| `cyber_yellow` | 13 | 4 | jaeles-project/jaeles |
+| `cyber_yellow` | 0 | 0 | — |
 | `devsecops_coding` | 0 | 0 | — |
 | `thai_ocr` | 0 | 0 | — |
 | `thai_speech` | 0 | 0 | — |
