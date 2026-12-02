@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 12:16 UTC | Total items: 2715
+Updated: 2026-12-02 12:17 UTC | Total items: 2715
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2717,7 +2717,7 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `thai_nlp_code` | SPAISS6F1/spai-ss6-corpus-wangchanlion-web | `other` | Missing or custom/unclear license (other) — audit or purchase rights before training | https://huggingface.co/datasets/SPAISS6F1/spai-ss6-corpus-wangchanlion-web |
 | high | `cyber_purple` | AYI-NEDJIMI/edr-evasion-en | `apache-2.0` | README License section explicitly restricts use to 'For educational and security research purposes only' (contradicting Apache-2.0 frontmatter / MIT text) | https://huggingface.co/datasets/AYI-NEDJIMI/edr-evasion-en |
 | medium | `rag_frontier` | lightblue/reranker_continuous_filt_max7_train | `cc-by-nd-4.0 / mixed` | Quarantined: upstream lb-reranker data_prep bundles KorQuAD (CC-BY-ND-4.0), sberquad (unknown), and CC-BY-SA-4.0 Wikipedia QA despite Apache-2.0 wrapper | https://huggingface.co/datasets/lightblue/reranker_continuous_filt_max7_train |
-| medium | `thai_nlp_code` | VISAI-AI/nitibench | `mit (card) / derived from WangchanX-Legal-ThaiCCL-RAG (Gemini 1.5 Pro, Llama-3-70B, Claude-3 Sonnet)` |  | https://huggingface.co/datasets/VISAI-AI/nitibench |
+| high | `thai_nlp_code` | VISAI-AI/nitibench | `mit (card) / derived from WangchanX-Legal-ThaiCCL-RAG (Gemini 1.5 Pro, Llama-3-70B, Claude-3 Sonnet)` | NitiBench-CCL derives from quarantined airesearch/WangchanX-Legal-ThaiCCL-RAG (Gemini 1.5 Pro, Meta-Llama-3-70B & Claude-3 Sonnet) plus evaluation test benchmark split despite MIT tag | https://huggingface.co/datasets/VISAI-AI/nitibench |
 | high | `devsecops_coding` | tuandunghcmut/BFCL_v4_information | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/tuandunghcmut/BFCL_v4_information |
 | high | `devsecops_coding` | dflook/terraform-github-actions | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/dflook/terraform-github-actions |
 | high | `devsecops_coding` | nsacyber/HIRS | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/nsacyber/HIRS |
