@@ -1009,4 +1009,35 @@ for _q2_ds, _q2_lic in (
 assert cf.classify_license("cc-by-3.0", canonical_id="hf-dataset:pythainlp/thai-idioms-instruction")[0] == "free_sharealike"
 assert "hf-dataset:pythainlp/thai-idioms-instruction" in cf.SFT_WEIGHT_TRAP_EXCLUSIONS
 
+# 22. DF-06 License Gate audit (GPT-5.4-mini GRPO, Kaggle CC-BY-NC-SA CVE/CWE merge, WildGuard Research taint, p9_honeypot SFT hold)
+for _q3_ds, _q3_lic in (
+    ("hf-dataset:AetherPrior/c_cwe_GRPO", "mit"),
+    ("hf-dataset:AetherPrior/python_cwe_GRPO", "apache-2.0"),
+    ("hf-dataset:regularpooria/CVE_CWE_Software_Mapping_Dataset", "apache-2.0"),
+    ("hf-dataset:neuralchemy/Prompt-injection-dataset", "apache-2.0"),
+    ("hf-dataset:neuralchemy/prompt-injection-technique", "apache-2.0"),
+):
+    assert cf.classify_license(_q3_lic, canonical_id=_q3_ds)[0] == "to_buy_or_restricted", _q3_ds
+    assert _q3_ds.lower() in cf.SFT_WEIGHT_TRAP_EXCLUSIONS, _q3_ds
+assert cf.classify_license("mit", notes="Model: `gpt-5.4-mini`. Filtered through contract smoke.")[0] == "to_buy_or_restricted"
+assert cf.classify_license("apache-2.0", notes="Merges zefang-liu/cve-and-cwe-mapping-dataset with NVD")[0] == "to_buy_or_restricted"
+
+# 23. DF-07 Quality, Dedup, Secret Redaction & Anti-Slop Critic cycle guards
+assert "[REDACTED]" in cf.redact("token=" + "hvs." + "CAESIJ1234567890abcdefghijklmnop")
+assert "[REDACTED]" in cf.redact("key=" + "lin_api_" + "abcdefghijklmnopqrstuvwxyz123456")
+assert "[REDACTED]" in cf.redact("shopify=" + "shpat_" + "0123456789abcdef0123456789abcdef")
+assert "[REDACTED]" in cf.redact("Authorization: Basic dXNlcjpzdXBlcnNlY3JldHBhc3N3b3JkMTIz")
+assert cf.redact("ฐาน\uf700 ญ\uf70f การ\uf70a") == "ฐานฐ ญญ การ่"
+assert "table-container" not in cf.extract_body_text("Description:\n<style>.table-container{max-width:80%;}</style>Real RAG documentation body text.")
+assert cf._repo_slug_info("hf-dataset:vidore/vidore_v3_finance_fr_mteb_format", "vidore/vidore_v3_finance_fr_mteb_format")[2] == "vidore_v3_finance_fr"
+assert not cf.is_relevant({
+    "category": "thai_ocr", "source": "github", "title": "thiagotigaz/ocr-it",
+    "content": "Chrome extension: pin a screen region once, then hotkey your way through a paginated document. OCR runs offline.",
+})
+assert not cf.is_relevant({
+    "category": "devsecops_coding", "source": "huggingface-datasets", "title": "DeepNLP/Coding-Agent-Github-2025-Feb",
+    "content": "Coding Agent AI Agent Directory to Host All Coding Agent related AI Agents Web Traffic Data, Search Ranking, Community.",
+})
+assert cf.DEPRECATED_REDIRECT_RE.search("⚠️ Yeni sürüm var / Superseded: Bu veri seti OWASP LLM Top 10 2025 sürümünü kapsar.")
+
 print("corpus_factory ok")
