@@ -284,7 +284,7 @@ for idx_t in range(720):
         has_th_way_txt = any(c in sm["text"] for c in "๐๑๒๓๔๕๖๗๘๙")
         has_th_way_md = any(c in sm["markdown"] for c in "๐๑๒๓๔๕๖๗๘๙")
         assert has_th_way_txt == has_th_way_md, f"Waybill Thai digit drift: {sm}"
-assert fin_variants == {
+assert fin_variants >= {
     "trial_balance",
     "withholding_50tawi",
     "bank_reconcile",
@@ -292,7 +292,7 @@ assert fin_variants == {
     "payroll_pnd1_summary",
     "ar_aging_schedule",
 }, fin_variants
-assert med_variants == {
+assert med_variants >= {
     "opd_rx",
     "clinical_lab_slip",
     "medical_certificate",
@@ -300,7 +300,7 @@ assert med_variants == {
     "appointment_slip",
     "ipd_discharge_summary",
 }, med_variants
-assert waybill_variants == {
+assert waybill_variants >= {
     "standard_waybill",
     "sorting_manifest_label",
     "cold_chain_temp_waybill",
@@ -371,7 +371,7 @@ assert "นาง ธิดา เผ่ารอด" in id_md and "หมู่
 
 # 8. DF-01 Thai form variants (utility_bill_notice, bank_transfer_slip) + NRCT/number-verbalization extractors
 hw_variants = set()
-for idx_h in range(260):
+for idx_h in range(650):
     sh = thai_ocr_forge._build_synthetic_sample(idx_h, rng2, thai_ocr_forge.THAI_HANDWRITING_SENTENCES)
     if sh["doc_type"] == "handwriting_form":
         hw_variants.add(sh["structured"]["variant"])
@@ -1011,5 +1011,48 @@ _pivot_msg_r, _pivot_msg_s = bulk_harvester._row_to_rag_and_sft(
     },
 )
 assert _pivot_msg_r and _pivot_msg_s and _pivot_msg_s[-1]["role"] == "assistant" and "CVE-2025-1234" in _pivot_msg_s[-1]["content"], (_pivot_msg_r, _pivot_msg_s)
+
+# DF-01 Self-Evolution: NVIDIA Parse block formatter + anti-spam/filler gate, DataCluster annotation parser, new Thai synthetic forms/tables & verified Thai sources
+_nv_clean = thai_ocr_forge._format_nvidia_parse_blocks_to_markdown({
+    "block_classes": ["Title", "Section-header", "Text"],
+    "block_text": ["รายงานประจำปี 2569", "สรุปผลการดำเนินงาน", "โครงการพัฒนาคลังข้อมูลภาษาไทยเปิดสำเร็จตามเป้าหมายทุกประการ"],
+})
+assert "# รายงานประจำปี 2569" in _nv_clean and "## สรุปผลการดำเนินงาน" in _nv_clean, _nv_clean
+assert thai_ocr_forge._format_nvidia_parse_blocks_to_markdown({
+    "block_classes": ["Title", "Text"],
+    "block_text": ["โปรโคตรคุ้ม", "สมัครรับเครดิตฟรี สล็อตยิงปลา ฝากถอนไม่มีขั้นต่ำ โบนัสต้อนรับ 100%"],
+}) == "", "Gambling spam must be filtered out of NVIDIA Thai OCR pages"
+assert thai_ocr_forge._format_nvidia_parse_blocks_to_markdown({
+    "block_classes": ["Text"],
+    "block_text": ["ภภภภภภภภภภภภภภภภภภอออออออออออออาาาาาาาาาาาา"],
+}) == "", "Repeated-character filler must be filtered out of NVIDIA Thai OCR pages"
+
+_dc_md = thai_ocr_forge._format_meta_row_to_markdown({
+    "annotations": [
+        {"transcription": "บรรทัดที่สองของเอกสารราชการ", "polygon": [[100, 200], [500, 200], [500, 240], [100, 240]]},
+        {"transcription": "ประกาศสอบราคาจ้างเหมาทำความสะอาด", "polygon": [[100, 80], [600, 80], [600, 120], [100, 120]]},
+    ]
+})
+assert _dc_md.splitlines() == ["ประกาศสอบราคาจ้างเหมาทำความสะอาด", "บรรทัดที่สองของเอกสารราชการ"], _dc_md
+
+_rng_df01 = random.Random(2026)
+_seen_variants = set()
+for _k in range(600):
+    _s = thai_ocr_forge._build_synthetic_sample(_k, _rng_df01, thai_ocr_forge.THAI_HANDWRITING_SENTENCES)
+    _v = _s.get("structured", {}).get("variant")
+    if _v:
+        _seen_variants.add(_v)
+for _req_v in ("customs_export_declaration", "warranty_repair_ticket", "asset_depreciation_register"):
+    assert _req_v in _seen_variants, f"Missing new synthetic variant {_req_v} in {_seen_variants}"
+
+_ocr_ds_names = {d["dataset"] for d in thai_ocr_forge.REAL_THAI_OCR_DATASETS}
+assert "nvidia/OCR-Synthetic-Multilingual-v2" in _ocr_ds_names
+assert "Dataclusterlabspvtltd/Multilingual_OCR_Annotation_Dataset" in _ocr_ds_names
+for _v_th in (
+    ("thai_nlp_code", "wannaphong/thai-tourist-attraction-instruction"),
+    ("thai_nlp_code", "pythainlp/thai_food_v1.0"),
+    ("thai_nlp_code", "pythainlp/han-corf-dataset-v1.0"),
+):
+    assert _v_th in _verified_set, _v_th
 
 print("mega_factory ok")
