@@ -150,6 +150,8 @@ def _sync_to_nas_smb3_locked(staging, nas_host, share, subdir, offload_over_gb, 
                 offload_candidates.append((lstat.st_mtime, lstat.st_size, src))
             continue
         if prev and ext not in (".json", ".md", ".sqlite", ".jsonl", ".csv") and prev[0] == lstat.st_size and prev[1] == lstat.st_mtime_ns:
+            if ext in (".parquet", ".tar") and lstat.st_size >= 5 * 1024 * 1024 and not rel_posix.startswith("ocr_images/real_commercial/"):
+                offload_candidates.append((lstat.st_mtime, lstat.st_size, src))
             continue
         if prev and ext in (".jsonl", ".csv") and prev[0] == lstat.st_size and prev[1] == lstat.st_mtime_ns:
             continue

@@ -238,7 +238,7 @@ def run_self_evolution(staging_dir=None, repo_dir=None, harvest_org_siblings=Tru
             prev_state = json.loads(state_file.read_text(encoding="utf-8"))
         except Exception:
             prev_state = {}
-    org_denylist = {"darkknight25", "infinite-dataset-hub"}
+    org_denylist = {"darkknight25", "infinite-dataset-hub", "stindardlogic"}
     scouted_orgs = {
         s for s in (prev_state.get("scouted_hf_orgs") or [])
         if str(s).split(":", 1)[-1].strip().lower() not in org_denylist

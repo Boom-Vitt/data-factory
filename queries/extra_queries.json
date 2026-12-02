@@ -5070,12 +5070,6 @@
         "limit": 8
       },
       {
-        "search": "edr-evasion-fr",
-        "author": "AYI-NEDJIMI",
-        "sort": "downloads",
-        "limit": 6
-      },
-      {
         "search": "threat-incident-clusters",
         "author": "threatcluster",
         "sort": "downloads",
@@ -5369,12 +5363,6 @@
         "limit": 8
       },
       {
-        "search": "edr-evasion-en",
-        "author": "AYI-NEDJIMI",
-        "sort": "downloads",
-        "limit": 6
-      },
-      {
         "search": "security-tool-benchmarks-en",
         "author": "AYI-NEDJIMI",
         "sort": "downloads",
@@ -5385,6 +5373,24 @@
         "sort": "lastModified",
         "direction": "-1",
         "limit": 8
+      },
+      {
+        "search": "security-tool-benchmarks-fr",
+        "author": "AYI-NEDJIMI",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "threat-intel-reports",
+        "author": "AriaAICompany",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "attacks-daily",
+        "author": "pyToshka",
+        "sort": "downloads",
+        "limit": 6
       }
     ],
     "github": [
