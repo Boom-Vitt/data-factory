@@ -431,6 +431,13 @@ aime_r, aime_s = bulk_harvester._row_to_rag_and_sft(
 )
 assert aime_r and aime_s and "แยกตัวประกอบ 120" in aime_s[1]["content"] and "Final Answer: 360" in aime_s[1]["content"], (aime_r, aime_s)
 
+import datetime as _dt
+dt_r, _ = bulk_harvester._row_to_rag_and_sft(
+    "thai_nlp_code", "aisingapore/SEA-PILE-v2", "odc-by", 0,
+    {"text": "บทความภาษาไทยทดสอบการจัดการคอลัมน์วันที่จากไฟล์พาร์เกต์", "created_at": _dt.datetime(2026, 12, 2, 10, 0)},
+)
+assert dt_r and "2026-12-02" in dt_r, dt_r
+
 rng_pr = random.Random(77)
 pr_seen = False
 for _i in range(300):
