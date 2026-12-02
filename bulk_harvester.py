@@ -333,6 +333,9 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "alicankiraz0/cybersecurity-dataset-heimdall-v1.1",
     "localllama/terminal-bench-mini",
     "pythainlp/thainer-corpus-v2.2",
+    "thcrull/win-exe-malware-analysis",
+    "openguardrails/terminal-bench-2.1-deepseek-v4-flash-trajectories",
+    "mteb/banking77",
 }
 
 SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
@@ -1153,6 +1156,10 @@ VERIFIED_HF_ROW_SOURCES = [
     ("rag_frontier", "allenai/qasper", "cc-by-4.0"),
     ("thai_nlp_code", "wannaphong/thai-magpie-deepseek", "cc-by-3.0"),
     ("cyber_yellow", "Leopo1d/OpenVul_Distilled_Vulnerability_Reasoning_CoTs_from_DeepSeek-R1-0528", "apache-2.0"),
+    ("cyber_blue", "ethanolivertroy/nist-cybersecurity-training", "cc0-1.0"),
+    ("cyber_blue", "Thcrull/win-exe-malware-analysis", "mit"),
+    ("devsecops_coding", "openguardrails/terminal-bench-2.1-deepseek-v4-flash-trajectories", "mit"),
+    ("rag_frontier", "mteb/banking77", "mit"),
 ]
 
 _EXCLUDED_ROW_CIDS = (
@@ -4005,15 +4012,26 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                 meta, _ = _http_json_with_headers(f"https://huggingface.co/api/datasets/{urllib.parse.quote(ds, safe='/')}", headers=hdrs, timeout=15)
                 sibs = [s.get("rfilename", "") for s in (meta.get("siblings") or []) if s.get("rfilename")]
                 _skip_shard_re = re.compile(
-                    r"(?:^|/)(?:rejected|discarded|failed|invalidated|reported)(?:[-_.][^/]*)?\.(?:parquet|jsonl|csv|json)$"
-                    r"|(?:^|/|[_-])(?:exclusions?|selection_audit|audit_log|manifest|metadata)\.(?:parquet|jsonl|csv|json)$"
+                    r"(?:^|/)(?:rejected|discarded|failed|invalidated|reported|unvalidated_sentences|clip_durations)(?:[-_.][^/]*)?\.(?:parquet|jsonl|csv|tsv|json)$"
+                    r"|(?:^|/|[_-])(?:exclusions?|selection_audit|audit_log|manifest|metadata)\.(?:parquet|jsonl|csv|tsv|json)$"
                     r"|(?:^|/)(?:tests|environment|fixtures?|embeddings?)/"
-                    r"|[_-]embeddings?\.(?:parquet|jsonl|csv|json)$",
+                    r"|[_-]embeddings?\.(?:parquet|jsonl|csv|tsv|json)$",
                     re.I,
                 )
-                data_files = [f for f in sibs if f.endswith((".parquet", ".jsonl")) and not _skip_shard_re.search(f)]
+                _tsv_transcripts = [
+                    f for f in sibs
+                    if cat == "thai_speech"
+                    and f.endswith(".tsv")
+                    and "transcript/" in f.lower()
+                    and re.search(r"(?:^|/|_|-)(?:th|tha|thai)(?:/|_|-|\.)", f.lower())
+                    and not _skip_shard_re.search(f)
+                ]
+                if _tsv_transcripts:
+                    data_files = _tsv_transcripts
+                else:
+                    data_files = [f for f in sibs if f.endswith((".parquet", ".jsonl")) and not _skip_shard_re.search(f)]
                 if not data_files:
-                    data_files = [f for f in sibs if f.endswith(".csv") and not _skip_shard_re.search(f)]
+                    data_files = [f for f in sibs if f.endswith((".csv", ".tsv")) and not _skip_shard_re.search(f)]
                 if not data_files:
                     _skip_meta = ("dataset_infos.json", "dataset_dict.json", "config.json", "build_stats.json", "state.json", "metadata.json", "manifest.json")
                     data_files = [f for f in sibs if f.endswith(".json") and not Path(f).name.lower().endswith(_skip_meta) and not _skip_shard_re.search(f)]
@@ -4171,9 +4189,9 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                         cur_info["row_offset"] = 0
                     else:
                         cur_info["row_offset"] = cur_row
-                elif target_file.endswith(".csv"):
+                elif target_file.endswith((".csv", ".tsv")):
                     with open(local_f, "r", encoding="utf-8", errors="replace", newline="") as cf_in:
-                        reader = csv.DictReader(cf_in)
+                        reader = csv.DictReader(cf_in, delimiter="\t" if target_file.endswith(".tsv") else ",")
                         cur_row = 0
                         eof = True
                         for robj in reader:
