@@ -103,6 +103,12 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "mteb/coreb-c2c-reranking",
     "mteb/coreb-c2t-reranking",
     "athithya117/adaptive-graphrag-datasets",
+    "sambanovasystems/attackqa",
+    "lemon42-ai/code_vulnerability_labeled_dataset",
+    "mjbommar/linux-cve-dossiers",
+    "r2e-gym/r2e-gym-subset",
+    "r2e-gym/r2e-gym-v1",
+    "swe-factory/swe-factory-gym",
 }
 
 SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
@@ -322,7 +328,6 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_blue", "Zenodo-ML/Zeek-Flows-ISCX-IDS-2017", "cc-by-4.0"),
     ("cyber_blue", "yoonholee/agent-skill-malware", "mit"),
     ("cyber_blue", "campobertin/cybersecurity-secops-threat-hunting-traces", "mit"),
-    ("cyber_blue", "tonygarg/threat-intelligence-dataset", "cc-by-4.0"),
     ("cyber_blue", "AYI-NEDJIMI/soc-analyst-en", "apache-2.0"),
     ("cyber_blue", "AYI-NEDJIMI/incident-response-fr", "apache-2.0"),
     ("cyber_blue", "AYI-NEDJIMI/forensics-windows-fr", "apache-2.0"),
