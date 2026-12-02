@@ -379,4 +379,24 @@ ev_r, ev_s = bulk_harvester._row_to_rag_and_sft(
 )
 assert ev_r and ev_s and "millikelvin" in ev_s[1]["content"] and "Quantum Hardware Primer" in ev_s[0]["content"], (ev_r, ev_s)
 
+# 11. DF-01/02/03/04 Mega audit regressions: 50-Tawi/Waybill verbatim GT, /error/ receipt block, clapnq unpack, Fenrir \\n unescape
+for idx_v in range(180):
+    sv = thai_ocr_forge._build_synthetic_sample(idx_v, rng2, thai_ocr_forge.THAI_HANDWRITING_SENTENCES)
+    if sv["doc_type"] == "thai_financial_table" and sv["structured"]["variant"] == "withholding_50tawi":
+        assert "ผู้มีหน้าที่หักภาษี ณ ที่จ่าย" in sv["markdown"] and "ผู้ถูกหักภาษี ณ ที่จ่าย" in sv["markdown"], sv["markdown"]
+    elif sv["doc_type"] == "thai_logistics_label":
+        assert "เลขพัสดุ (Tracking)" in sv["markdown"] and "ผู้ส่ง (Sender)" in sv["markdown"], sv["markdown"]
+
+clap_r, clap_s = bulk_harvester._row_to_rag_and_sft(
+    "rag_frontier", "PrimeQA/clapnq", "apache-2.0", 0,
+    {"input": "What causes aurora borealis?", "passages": "Charged solar wind particles collide with oxygen and nitrogen in Earth's magnetosphere and upper atmosphere, emitting green and red light.", "output": [{"answer": "Charged solar wind particles colliding with gases in Earth's upper atmosphere."}]},
+)
+assert clap_s and not clap_s[1]["content"].startswith("[{"), clap_s
+
+fen_r, fen_s = bulk_harvester._row_to_rag_and_sft(
+    "cyber_blue", "AlicanKiraz0/Cybersecurity-Dataset-Fenrir-v2.1", "apache-2.0", 0,
+    {"instruction": "Outline Sysmon Event ID 1 triage steps for suspicious PowerShell.", "output": "Step 1: Inspect CommandLine.\\n\\nStep 2: Check ParentImage and LogonId."},
+)
+assert fen_s and "\\n" not in fen_s[1]["content"] and "\n\n" in fen_s[1]["content"], fen_s
+
 print("mega_factory ok")

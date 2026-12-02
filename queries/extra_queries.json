@@ -27,7 +27,11 @@
       "all:((\"Ex-GraphRAG\" OR \"Core-based Hierarchies\" OR \"k-core\" OR \"semantic-structural mismatch\" OR \"interpretable GraphRAG\") AND (\"GraphRAG\" OR \"knowledge graph\" OR \"RAG\" OR \"retrieval\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.AI)",
       "all:((\"Argus-Retriever\" OR \"fused MaxSim\" OR \"query-conditioned MoE\" OR \"ColVision\" OR \"multivector retrieval\") AND (\"late interaction\" OR \"ColPali\" OR \"ColQwen\" OR \"visual document retrieval\")) AND (cat:cs.IR OR cat:cs.CV OR cat:cs.CL)",
       "all:((\"counterfactual\" OR \"citation fidelity\" OR \"parametric memory\" OR \"Context-Aware Retriever Evaluation\" OR \"RAGe\") AND (\"RAG\" OR \"retrieval-augmented\" OR \"evaluation\" OR \"attribution\")) AND (cat:cs.CL OR cat:cs.IR)",
-      "all:((\"Rethinking Agentic RAG\" OR \"AgenticRAG\" OR \"logical retrieval\" OR \"hierarchical retrieval interface\" OR \"tool-driven retrieval\") AND (\"agentic\" OR \"RAG\" OR \"retrieval-augmented\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.AI)"
+      "all:((\"Rethinking Agentic RAG\" OR \"AgenticRAG\" OR \"logical retrieval\" OR \"hierarchical retrieval interface\" OR \"tool-driven retrieval\") AND (\"agentic\" OR \"RAG\" OR \"retrieval-augmented\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.AI)",
+      "all:((\"AgenticRag-R1\" OR \"AgenticRAGTracer\" OR \"Search-MM\" OR \"stack memory\" OR \"hop-aware\") AND (\"agentic\" OR \"RAG\" OR \"retrieval\" OR \"multi-step\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.AI)",
+      "all:((\"ColGraphRAG\" OR \"OMD-GraphRAG\" OR \"MemGraphRAG\" OR \"HVM-GraphRAG\" OR \"multimodal graph retrieval\") AND (\"GraphRAG\" OR \"RAG\" OR \"retrieval\" OR \"knowledge graph\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.CV)",
+      "all:((\"DocReRank\" OR \"ColHNQue\" OR \"ColQwen2.5\" OR \"RAGSearch\" OR \"patch pooling\" OR \"token pruning\") AND (\"late interaction\" OR \"ColPali\" OR \"reranking\" OR \"visual document retrieval\" OR \"RAG\")) AND (cat:cs.IR OR cat:cs.CV OR cat:cs.CL)",
+      "all:((\"Mixture-of-Contexts\" OR \"MoC-RAG\" OR \"typed context routing\" OR \"MT-RAG\" OR \"multi-turn retrieval\") AND (\"RAG\" OR \"retrieval-augmented\" OR \"agent memory\" OR \"benchmark\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.AI)"
     ],
     "hf_datasets": [
       {
@@ -234,6 +238,36 @@
         "search": "rag-mini",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "AgenticRAGTracer",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "moc-rag-benchmark",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "ColHNQue",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "mt-rag",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "rag_instruct",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "duorc",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -257,7 +291,9 @@
       "WildGraphBench OR SRA-Bench OR Rankify OR CoRNStack OR LMEB rag OR retrieval OR rerank stars:>20 pushed:>2025-01-01",
       "ColQwen OR ColEmbed OR LateOn OR \"multimodal rag\" OR \"visual document retrieval\" stars:>50 pushed:>2025-06-01",
       "\"multi-modal-rag-with-colpali\" OR \"colvision\" OR \"colqwen2\" OR \"vidore-benchmark\" stars:>30 pushed:>2025-06-01",
-      "\"Ex-GraphRAG\" OR \"A-RAG\" OR \"BrightRetrieval\" OR \"M-BEIR\" OR \"ragbench\" stars:>20 pushed:>2025-01-01"
+      "\"Ex-GraphRAG\" OR \"A-RAG\" OR \"BrightRetrieval\" OR \"M-BEIR\" OR \"ragbench\" stars:>20 pushed:>2025-01-01",
+      "AgenticRAGTracer OR \"MoC-RAG\" OR \"ColGraphRAG\" OR \"DocReRank\" OR \"MT-RAG\" rag OR retrieval stars:>5 pushed:>2025-01-01",
+      "\"ColQwen2.5\" OR \"Visual RAG\" OR \"RAGSearch\" OR \"Graph-R1\" OR \"AgenticRag-R1\" stars:>10 pushed:>2025-06-01"
     ]
   },
   "thai_ocr": {
@@ -1249,7 +1285,9 @@
       "all:((\"Windows event log\" OR \"Sysmon\" OR \"eBPF\" OR \"Zeek\" OR \"Suricata\" OR \"OCSF\") AND (\"intrusion detection\" OR \"threat hunting\" OR \"forensics\" OR \"anomaly detection\")) AND cat:cs.CR",
       "all:((\"ransomware detection\" OR \"lateral movement\" OR \"living off the land\" OR \"LOLBins\" OR \"command-line detection\") AND (\"EDR\" OR \"SIEM\" OR \"SOC\" OR \"telemetry\")) AND cat:cs.CR",
       "all:((\"CyberSOCEval\" OR \"CyberDefense Benchmark\" OR \"SecOps\" OR \"alert disposition\") AND (\"SOC\" OR \"threat hunting\" OR \"LLM\" OR \"benchmark\")) AND cat:cs.CR",
-      "all:((\"detection-as-code\" OR \"Wazuh\" OR \"Falco\" OR \"Velociraptor\" OR \"YARA-X\") AND (\"intrusion detection\" OR \"malware\" OR \"forensics\" OR \"SOC\")) AND cat:cs.CR"
+      "all:((\"detection-as-code\" OR \"Wazuh\" OR \"Falco\" OR \"Velociraptor\" OR \"YARA-X\") AND (\"intrusion detection\" OR \"malware\" OR \"forensics\" OR \"SOC\")) AND cat:cs.CR",
+      "all:((\"ALERT-BENCH\" OR \"AUTOSIGMA\" OR \"CyberClear\" OR \"Investigation Ledger\") AND (\"SOC\" OR \"Sigma\" OR \"alert triage\" OR \"provenance\")) AND cat:cs.CR",
+      "all:((\"CTI-to-Detection\" OR \"automated Sigma rule\" OR \"LLM-generated detection rules\" OR \"UEBA\" OR \"DGA detection\") AND (\"cybersecurity\" OR \"SIEM\" OR \"threat intelligence\" OR \"intrusion\")) AND cat:cs.CR"
     ],
     "hf_datasets": [
       {
@@ -1412,6 +1450,56 @@
         "search": "zeek flows",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "forensics-windows",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "ransomware-playbooks",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "m365-security",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "soc-analytics-alerts",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "socassist",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "blue_team_defense",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "Forensic_Toolkit",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "Advanced_SIEM",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "dga-hunter",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "security-behavior-analytics",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -1450,7 +1538,15 @@
       "org:MISP MISP OR misp-galaxy",
       "\"CyberSOCEval\" OR \"DFIR-Metric\" OR \"soc-triage-harness\" OR \"open-source-llm-cybersecurity-benchmark\" stars:>10",
       "\"yara-x\" OR \"sigma-cli\" OR \"pySigma\" OR \"hayabusa\" OR \"zircolite\" detection OR dfir stars:>50 pushed:>2025-01-01",
-      "\"velociraptor\" OR \"timesketch\" OR \"plaso\" OR \"volatility3\" dfir OR forensics stars:>150 pushed:>2025-01-01"
+      "\"velociraptor\" OR \"timesketch\" OR \"plaso\" OR \"volatility3\" dfir OR forensics stars:>150 pushed:>2025-01-01",
+      "org:mdecrevoisier SIGMA-detection-rules",
+      "org:Gadzhovski TRACE-Forensic-Toolkit",
+      "org:reversinglabs reversinglabs-yara-rules",
+      "org:advanced-threat-research Yara-Rules",
+      "org:matanolabs matano",
+      "org:meirwah awesome-incident-response",
+      "org:cugu awesome-forensics",
+      "org:clong DetectionLab"
     ]
   },
   "cyber_red": {
@@ -1468,7 +1564,9 @@
       "all:((\"MITRE ATLAS\" OR \"AML.T0051\" OR \"AML.T0054\" OR \"AgenticRed\" OR \"adversarial threat landscape\") AND (\"LLM\" OR \"red teaming\" OR \"agent\" OR \"prompt injection\" OR \"benchmark\")) AND (cat:cs.CR OR cat:cs.AI OR cat:cs.CL)",
       "all:((\"Autonomous Adversary\" OR \"end-to-end adversary emulation\" OR \"lateral movement\" OR \"living off the land\") AND (\"MITRE ATT&CK\" OR \"Caldera\" OR \"LLM\" OR \"agent\" OR \"red team\")) AND (cat:cs.CR OR cat:cs.AI)",
       "all:((\"RepoGuardBench\" OR \"PINT benchmark\" OR \"agent coercion\" OR \"repository-borne prompt injection\") AND (\"prompt injection\" OR \"coding agent\" OR \"red teaming\" OR \"benchmark\")) AND (cat:cs.CR OR cat:cs.SE OR cat:cs.AI)",
-      "all:((\"living off the land\" OR \"LOLBins\" OR \"LOLDrivers\" OR \"post-exploitation\" OR \"command and control\") AND (\"red team\" OR \"adversary emulation\" OR \"MITRE ATT&CK\" OR \"LLM\")) AND (cat:cs.CR OR cat:cs.AI)"
+      "all:((\"living off the land\" OR \"LOLBins\" OR \"LOLDrivers\" OR \"post-exploitation\" OR \"command and control\") AND (\"red team\" OR \"adversary emulation\" OR \"MITRE ATT&CK\" OR \"LLM\")) AND (cat:cs.CR OR cat:cs.AI)",
+      "all:((\"REDAgentBench\" OR \"NRT-Bench\" OR \"AdversaBench\" OR \"FinRedTeamBench\" OR \"multi-turn red teaming\") AND (\"red teaming\" OR \"LLM\" OR \"agent\" OR \"sandbox\" OR \"benchmark\")) AND (cat:cs.CR OR cat:cs.AI OR cat:cs.CL)",
+      "all:((\"indirect prompt injection\" OR \"agentic prompt injection\" OR \"OWASP Agentic\" OR \"trust boundary\") AND (\"tool-use\" OR \"MCP\" OR \"RAG\" OR \"red teaming\" OR \"MITRE ATLAS\")) AND (cat:cs.CR OR cat:cs.AI)"
     ],
     "hf_datasets": [
       {
@@ -1610,6 +1708,21 @@
         "search": "penetration testing",
         "sort": "downloads",
         "limit": 10
+      },
+      {
+        "search": "agentic prompt injection",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "mosscap",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "llm-redteam-owasp",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -1633,7 +1746,9 @@
       "\"pint-benchmark\" OR \"RepoGuardBench\" OR \"agent-redteam-benchmark\" OR \"AgenticRed\" OR \"mitre-atlas\" stars:>15",
       "\"deepteam\" OR \"promptfoo\" OR \"pyrit\" OR \"garak\" \"owasp\" OR \"mitre\" OR \"red-team\" stars:>100 pushed:>2025-06-01",
       "org:LOLBAS-Project OR org:GTFOBins stars:>500",
-      "(\"ctf-benchmark\" OR \"cyber-eval\" OR \"red-team-benchmark\" OR \"llm-red-teaming\") stars:>25 pushed:>2025-01-01"
+      "(\"ctf-benchmark\" OR \"cyber-eval\" OR \"red-team-benchmark\" OR \"llm-red-teaming\") stars:>25 pushed:>2025-01-01",
+      "(\"REDAgentBench\" OR \"NRT-Bench\" OR \"AdversaBench\" OR \"benigntwin\" OR \"indirect-prompt-injection\") security OR redteam stars:>10 pushed:>2025-01-01",
+      "(\"mitre-atlas\" OR \"owasp-asi\" OR \"agentic-security\") (\"red-team\" OR \"benchmark\" OR \"adversarial\") stars:>15 pushed:>2025-01-01"
     ]
   },
   "cyber_purple": {
@@ -1655,7 +1770,9 @@
       "all:((\"ATT&CK Flow\" OR \"attack flow\" OR \"OCSF\" OR \"Open Cybersecurity Schema\" OR \"Caldera\") AND (\"detection\" OR \"telemetry\" OR \"purple team\" OR \"threat-informed defense\")) AND (cat:cs.CR OR cat:cs.AI)",
       "all:((\"Sigma to KQL\" OR \"detection rule translation\" OR \"alert fatigue\" OR \"detection coverage\" OR \"purple team exercise\") AND (\"SIEM\" OR \"MITRE\" OR \"LLM\" OR \"benchmark\")) AND (cat:cs.CR OR cat:cs.SE)",
       "all:((\"CyberDefense Benchmark\" OR \"agentic threat hunting\" OR \"hypothesis-driven threat hunting\" OR \"Mordor\") AND (\"LLM\" OR \"telemetry\" OR \"SOC\" OR \"MITRE\")) AND cat:cs.CR",
-      "all:((\"MITRE D3FEND\" OR \"MITRE CAR\" OR \"detection engineering\" OR \"attack-defense\") AND (\"knowledge graph\" OR \"countermeasure\" OR \"Sigma\" OR \"emulation\")) AND cat:cs.CR"
+      "all:((\"MITRE D3FEND\" OR \"MITRE CAR\" OR \"detection engineering\" OR \"attack-defense\") AND (\"knowledge graph\" OR \"countermeasure\" OR \"Sigma\" OR \"emulation\")) AND cat:cs.CR",
+      "all:((\"Autonomous Adversary\" OR \"CyberExplorer\" OR \"adversary emulation\" OR \"Caldera playbook\") AND (\"MITRE ATT&CK\" OR \"LLM\" OR \"benchmark\" OR \"detection\")) AND cat:cs.CR",
+      "all:((\"Evaluating LLM Generated Detection Rules\" OR \"detection rule generation\" OR \"purple team\") AND (\"Sigma\" OR \"YARA\" OR \"MITRE ATT&CK\" OR \"detection engineering\")) AND cat:cs.CR"
     ],
     "hf_datasets": [
       {
@@ -1897,6 +2014,21 @@
         "search": "kql hunting",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "purpleforge",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "ad-attacks",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "MITRE_attack_tactics",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -1932,7 +2064,14 @@
       "\"Detection-Engineering-Framework\" OR \"EvidenceForge\" OR \"attack-flow\" OR \"d3fend-ontology\" stars:>15",
       "\"mitre-d3fend\" OR \"attack-workbench\" OR \"attack-navigator\" OR \"mitre-car\" stars:>50 pushed:>2024-06-01",
       "org:SigmaHQ sigma OR pySigma OR sigma-cli",
-      "org:VirusTotal yara-x OR yara"
+      "org:VirusTotal yara-x OR yara",
+      "org:scythe-io purple-team-exercise-framework",
+      "org:ch33r10 EnterprisePurpleTeaming",
+      "org:iknowjason PurpleCloud",
+      "org:Aegrah PANIX",
+      "org:infosecB awesome-detection-engineering",
+      "org:st0pp3r awesome-detection-engineer",
+      "org:redhuntlabs RedHunt-OS"
     ]
   },
   "cyber_yellow": {
@@ -1950,7 +2089,9 @@
       "all:((\"Vul4Py\" OR \"PVBench\" OR \"P2Patch\" OR \"PSearch\" OR \"patch validation\") AND (\"vulnerability repair\" OR \"CWE\" OR \"CVE\" OR \"automated patching\" OR \"exploit\")) AND (cat:cs.CR OR cat:cs.SE)",
       "all:((\"RealVuln\" OR \"BenchProctor\" OR \"OWASP LLM Top 10\" OR \"CWE-bench\" OR \"DVLAA\") AND (\"SAST\" OR \"DAST\" OR \"vulnerability\" OR \"LLM\" OR \"benchmark\")) AND (cat:cs.CR OR cat:cs.SE)",
       "all:((\"source-to-sink\" OR \"interprocedural taint\" OR \"dataflow analysis\" OR \"SARIF triage\") AND (\"SAST\" OR \"vulnerability detection\" OR \"CWE\" OR \"LLM\")) AND (cat:cs.CR OR cat:cs.SE)",
-      "all:((\"NVD\" OR \"CVE\" OR \"CWE\" OR \"CVSS\") AND (\"automated triage\" OR \"exploitability prediction\" OR \"EPSS\" OR \"vulnerability classification\") AND (\"LLM\" OR \"benchmark\" OR \"dataset\")) AND (cat:cs.CR OR cat:cs.SE)"
+      "all:((\"NVD\" OR \"CVE\" OR \"CWE\" OR \"CVSS\") AND (\"automated triage\" OR \"exploitability prediction\" OR \"EPSS\" OR \"vulnerability classification\") AND (\"LLM\" OR \"benchmark\" OR \"dataset\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"SWEADV\" OR \"RiskyPy\" OR \"PATCHEVAL\" OR \"CWE-bench\" OR \"adversarial program repair\") AND (\"vulnerability\" OR \"CWE\" OR \"SAST\" OR \"repair\" OR \"OWASP\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"SAST false positive\" OR \"LLM-SAST\" OR \"CWE Top 25\" OR \"OWASP Benchmark\") AND (\"CodeQL\" OR \"Semgrep\" OR \"Bandit\" OR \"triage\" OR \"static analysis\")) AND (cat:cs.CR OR cat:cs.SE)"
     ],
     "hf_datasets": [
       {
@@ -2082,6 +2223,21 @@
         "search": "sarif",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "cve-cwe-consensus",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "llm-sast",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "VulnDesc_CWE",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -2104,7 +2260,9 @@
       "\"vul4py\" OR \"vul4c\" OR \"pvbench\" OR \"p2patch\" OR \"realvuln\" OR \"benchproctor\" vulnerability OR repair OR sast stars:>10",
       "\"llm-sast\" OR \"ai-sast\" OR \"owasp-llm\" OR \"dvlaa\" OR \"safegenbench\" security OR appsec stars:>20 pushed:>2025-01-01",
       "org:CVEProject cvelistV5",
-      "(\"cwe-mapping\" OR \"cve-triage\" OR \"epss\" OR \"vuln-repair\") security stars:>25 pushed:>2025-01-01"
+      "(\"cwe-mapping\" OR \"cve-triage\" OR \"epss\" OR \"vuln-repair\") security stars:>25 pushed:>2025-01-01",
+      "(\"PATCHEVAL\" OR \"SWEADV\" OR \"RiskyPy\" OR \"cwe-bench\" OR \"llm-sast\") vulnerability OR repair OR sast stars:>5 pushed:>2025-01-01",
+      "(\"owasp-benchmark\" OR \"bandit\" OR \"semgrep\" OR \"codeql\") (\"false positive\" OR \"triage\") (\"llm\" OR \"agent\") stars:>15 pushed:>2025-01-01"
     ]
   },
   "devsecops_coding": {

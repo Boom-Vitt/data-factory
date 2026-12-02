@@ -47,6 +47,33 @@ THAI_PHONE_RE = re.compile(r"(?<!\d)(?<!\d\.)0[689]\d[- ]?\d{3}[- ]?\d{4}(?!\d)(
 ROW_HEADER_RE = re.compile(r"^(?:Source\s+)?Dataset:\s*[^\n]+\n", re.I)
 QUARANTINED_REUPLOAD_IDS = {k.lower() for k in cf.QUARANTINED_REUPLOADS}
 
+RAG_ONLY_HF_ROW_SOURCES = {
+    "g4kmu/t2-ragbench",
+    "ibm-research/real-mm-rag_finreport",
+    "ibm-research/real-mm-rag_techreport",
+    "ibm-research/real-mm-rag_finslides",
+    "ibm-research/real-mm-rag_techslides",
+    "cross-encoder/ettin-reranker-v1-data",
+    "g4kmu/vectara_open_ragbench",
+    "bstwpy/wildgraphbench",
+    "nikkikaelar/neomme-eval-vidore-v3-industrial",
+    "vidore/docvqa_test_subsampled",
+    "vidore/infovqa_test_subsampled",
+    "vidore/tatdqa_test",
+    "trendyol/trendyol-cybersecurity-instruction-tuning-dataset",
+    "humanlearning/cybersecurity_owasp-sft-dataset",
+    "7h3-r3v3n4n7/pentest-agent-dataset-chatml",
+    "nebius/swe-rebench-leaderboard",
+    "swe-bench/swe-bench_multilingual",
+    "swe-bench-live/swe-bench-live",
+    "swe-bench-live/multilang",
+    "swe-bench-live/os-bench",
+    "swe-bench-live/windows",
+    "libercoders/featurebench",
+    "nebius/swe-rebench-v2",
+    "masterbtc/kubernetes_documentation",
+}
+
 
 def _redact_all(text):
     out = cf.redact(text or "")
@@ -156,6 +183,22 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_blue", "infosecn1nja/soc-triage-golden", "cc-by-4.0"),
     ("cyber_blue", "AYI-NEDJIMI/threat-intelligence", "apache-2.0"),
     ("cyber_blue", "AYI-NEDJIMI/incident-response-playbooks", "mit"),
+    ("cyber_blue", "darkknight25/Advanced_SIEM_Dataset", "mit"),
+    ("cyber_blue", "darkknight25/blue_team_defense_dataset", "mit"),
+    ("cyber_blue", "darkknight25/Forensic_Toolkit_Dataset", "mit"),
+    ("cyber_blue", "darkknight25/WAF_DETECTION_DATASET", "mit"),
+    ("cyber_blue", "darkknight25/Malicious_File_Trick_Detection_Dataset", "mit"),
+    ("cyber_blue", "darkknight25/phishing_benign_email_dataset", "mit"),
+    ("cyber_blue", "AYI-NEDJIMI/forensics-windows-en", "apache-2.0"),
+    ("cyber_blue", "AYI-NEDJIMI/ransomware-playbooks-en", "apache-2.0"),
+    ("cyber_blue", "AYI-NEDJIMI/m365-security-en", "apache-2.0"),
+    ("cyber_blue", "alirezaaminzadeh/soc-analytics-alerts-synthetic", "mit"),
+    ("cyber_blue", "alirezaaminzadeh/socassist-alerts-synthetic", "mit"),
+    ("cyber_blue", "alirezaaminzadeh/security-behavior-analytics-data", "mit"),
+    ("cyber_blue", "alirezaaminzadeh/dga-hunter-domains", "mit"),
+    ("cyber_blue", "pyToshka/network-intrusion-detection", "bsd-3-clause"),
+    ("cyber_blue", "mrmoor/cyber-threat-intelligence-relations-only", "cc-by-4.0"),
+    ("cyber_blue", "threatcluster/ransomware-leak-site-victims", "cc-by-4.0"),
     ("cyber_red", "CohereLabs/aya_redteaming", "apache-2.0"),
     ("cyber_red", "knoveleng/redbench", "mit"),
     ("cyber_red", "darkknight25/LOTL_APT_Red_Team_Dataset", "mit"),
@@ -163,6 +206,10 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_red", "TrustAIRLab/in-the-wild-jailbreak-prompts", "mit"),
     ("cyber_red", "JailbreakBench/JBB-Behaviors", "mit"),
     ("cyber_red", "drk-ram/owasp-asi-agentic-security-benchmark-100", "apache-2.0"),
+    ("cyber_red", "nvidia/Nemotron-RL-Agentic-Indirect-Prompt-Injection-v1", "cc-by-4.0"),
+    ("cyber_red", "3nesdeniz/agentic-prompt-injection-5k", "cc-by-4.0"),
+    ("cyber_red", "Lakera/mosscap_prompt_injection", "mit"),
+    ("cyber_red", "9mark9/llm-redteam-owasp-prompts", "mit"),
     ("cyber_purple", "Canstralian/Purple-Team-Cybersecurity-Dataset", "mit"),
     ("cyber_purple", "s0u9ata/security-kg", "apache-2.0"),
     ("cyber_purple", "jason-oneal/mitre-stix-cve-exploitdb-dataset-alpaca-chatml-harmony", "apache-2.0"),
@@ -175,12 +222,19 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_purple", "Shomi28/cyber-threat-intelligence", "mit"),
     ("cyber_purple", "AYI-NEDJIMI/mitre-attack-fr", "apache-2.0"),
     ("cyber_purple", "AYI-NEDJIMI/threat-hunting-soc-fr", "apache-2.0"),
+    ("cyber_purple", "alirezaaminzadeh/purpleforge-exercises-synthetic", "cc-by-4.0"),
+    ("cyber_purple", "sarahwei/cyber_MITRE_attack_tactics-and-techniques", "mit"),
+    ("cyber_purple", "AYI-NEDJIMI/ad-attacks-en", "apache-2.0"),
+    ("cyber_purple", "AYI-NEDJIMI/ad-attacks-fr", "apache-2.0"),
     ("cyber_yellow", "CIRCL/vulnerability-scores", "cc-by-4.0"),
     ("cyber_yellow", "iris-sast/CWE-Bench-Java", "mit"),
     ("cyber_yellow", "stasvinokur/cve-and-cwe-dataset-1999-2025", "cc0-1.0"),
     ("cyber_yellow", "hitoshura25/cvefixes", "apache-2.0"),
     ("cyber_yellow", "Humanlearning/CyberSecurity_OWASP-sft-dataset", "apache-2.0"),
     ("cyber_yellow", "alirezaaminzadeh/securediff-benchmark-corpus", "mit"),
+    ("cyber_yellow", "exploitintel/cve-cwe-consensus", "cc-by-4.0"),
+    ("cyber_yellow", "aioutfitters/llm-sast-v1", "apache-2.0"),
+    ("cyber_yellow", "Dunateo/VulnDesc_CWE_Mapping", "mit"),
     ("devsecops_coding", "SWE-bench/SWE-bench_Multilingual", "mit"),
     ("devsecops_coding", "SWE-bench/SWE-smith", "mit"),
     ("devsecops_coding", "SWE-bench-Live/SWE-bench-Live", "mit"),
@@ -913,15 +967,33 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         return rag_text, None
 
     if q and a:
+        if isinstance(a, list) and a and isinstance(a[0], dict) and "answer" in a[0]:
+            a = a[0].get("answer") or ""
+        elif isinstance(a, str) and a.lstrip().startswith('[{"answer"'):
+            try:
+                parsed_a = json.loads(a)
+                if isinstance(parsed_a, list) and parsed_a and isinstance(parsed_a[0], dict):
+                    a = parsed_a[0].get("answer") or ""
+            except Exception:
+                pass
         q_str = _redact_all(str(q).strip())[:2400]
-        a_str = _redact_all(json.dumps(a, ensure_ascii=False) if isinstance(a, (list, dict)) else str(a).strip())[:3200]
+        raw_a_str = json.dumps(a, ensure_ascii=False) if isinstance(a, (list, dict)) else str(a).strip()
+        if "\\n" in raw_a_str and "\n" not in raw_a_str:
+            raw_a_str = raw_a_str.replace("\\n", "\n")
+        a_str = _redact_all(raw_a_str)[:3200]
         ctx_str = _redact_all(json.dumps(ctx, ensure_ascii=False) if isinstance(ctx, (list, dict)) else str(ctx).strip())[:2000]
         if len(q_str) < 6 or len(a_str) < 4 or _is_slop_text(q_str) or _is_slop_text(a_str):
             return None, None
         if not _passes_category_lang_gate(cat, clean_dict, f"{q_str}\n{ctx_str}\n{a_str}"):
             return None, None
+        if clean_dict.get("rule_name") and (clean_dict.get("sigma_rule") or clean_dict.get("rule_text")) and len(q_str) < 60:
+            q_str = f"Write a production-ready Sigma detection rule for: {q_str}"
         rag_text = f"Source Dataset: {ds_name} (#{row_idx})\nQuestion/Task: {q_str}\n" + (f"Context: {ctx_str}\n" if ctx_str else "") + f"Answer/Solution: {a_str}"
         if _is_thin_or_echo_sft(q_str, a_str, cat):
+            return rag_text, None
+        if ds_name.lower() == "primeqa/clapnq" and len(ctx_str) < 120:
+            return rag_text, None
+        if q_str.strip().lower() == "security scenario" or a_str.lstrip().startswith("{'"):
             return rag_text, None
         ctx_snippet = ctx_str[:1800] if ctx_str else ""
         user_msg = f"{ctx_snippet}\n\n{q_str}" if ctx_snippet else q_str
@@ -932,8 +1004,13 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         return rag_text, sft_msgs
 
     # Generic structured fallback
+    ds_lo = ds_name.lower()
+    if any(k in ds_lo for k in ("gym-runs", "rcp-ndcg", "economics_reports_v2", "docvqa_test", "infovqa_test", "tatdqa_test")):
+        return None, None
     serialized = _redact_all(json.dumps(clean_dict, ensure_ascii=False))
     if len(serialized) < 45 or cf.SYNTHETIC_STUB_SLOP_RE.search(serialized):
+        return None, None
+    if ds_lo.startswith("vidore/vidore_v3_") and len(str(clean_dict.get("markdown") or "")) < 150:
         return None, None
     if not _passes_category_lang_gate(cat, clean_dict, serialized):
         return None, None
@@ -1143,7 +1220,7 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                             if not row_db.seen_or_add(rid, rag_txt, cat, ds):
                                 ds_records.append({"id": rid, "dataset": ds, "shard": target_file, "row_idx": cur_row, "license": lic, "text": rag_txt})
                                 rag_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "title": f"{ds} [{target_file} #{cur_row}]", "url": f"https://huggingface.co/datasets/{ds}", "license": lic, "license_bucket": "free_commercial", "text": rag_txt})
-                                if sft_msgs:
+                                if sft_msgs and ds.lower() not in RAG_ONLY_HF_ROW_SOURCES and not ds.lower().startswith("darkknight25/"):
                                     sft_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "license": lic, "messages": sft_msgs})
                                 ds_added += 1
                         if scanned >= int(rows_per_dataset):
@@ -1172,7 +1249,7 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                             if not row_db.seen_or_add(rid, rag_txt, cat, ds):
                                 ds_records.append({"id": rid, "dataset": ds, "shard": target_file, "row_idx": cur_row, "license": lic, "text": rag_txt})
                                 rag_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "title": f"{ds} [{target_file} #{cur_row}]", "url": f"https://huggingface.co/datasets/{ds}", "license": lic, "license_bucket": "free_commercial", "text": rag_txt})
-                                if sft_msgs:
+                                if sft_msgs and ds.lower() not in RAG_ONLY_HF_ROW_SOURCES and not ds.lower().startswith("darkknight25/"):
                                     sft_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "license": lic, "messages": sft_msgs})
                                 ds_added += 1
                         if scanned >= int(rows_per_dataset):
@@ -1225,7 +1302,7 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                             if not row_db.seen_or_add(rid, rag_txt, cat, ds):
                                 ds_records.append({"id": rid, "dataset": ds, "shard": target_file, "row_idx": cur_row, "license": lic, "text": rag_txt})
                                 rag_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "title": f"{ds} [{target_file} #{cur_row}]", "url": f"https://huggingface.co/datasets/{ds}", "license": lic, "license_bucket": "free_commercial", "text": rag_txt})
-                                if sft_msgs:
+                                if sft_msgs and ds.lower() not in RAG_ONLY_HF_ROW_SOURCES and not ds.lower().startswith("darkknight25/"):
                                     sft_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "license": lic, "messages": sft_msgs})
                                 ds_added += 1
                         if scanned >= int(rows_per_dataset):
