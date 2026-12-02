@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 04:10 UTC | Total items: 2103
+Updated: 2026-12-02 05:41 UTC | Total items: 2111
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2109,3 +2109,11 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `devsecops_coding` | aoci-spec/aoci-code | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/aoci-spec/aoci-code |
 | high | `devsecops_coding` | rreichel3/US-Stock-Symbols | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/rreichel3/US-Stock-Symbols |
 | high | `devsecops_coding` | maurosoria/dirsearch | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/maurosoria/dirsearch |
+| high | `cyber_blue` | MISP/misp-book | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/MISP/misp-book |
+| high | `cyber_blue` | MISP/PyMISP | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/MISP/PyMISP |
+| high | `cyber_blue` | MISP/misp-website | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/MISP/misp-website |
+| high | `cyber_blue` | MISP/misp-objects | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/MISP/misp-objects |
+| high | `cyber_blue` | MISP/misp-taxonomies | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/MISP/misp-taxonomies |
+| high | `cyber_blue` | MISP/misp-galaxy | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/MISP/misp-galaxy |
+| high | `cyber_blue` | DFIR-Metric/DFIR-Metric | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/DFIR-Metric/DFIR-Metric |
+| high | `cyber_blue` | CrowdStrike/CyberSOCEval_data | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/CrowdStrike/CyberSOCEval_data |

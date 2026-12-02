@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-040741
+# 10-Bot Data Factory Council — round-20261202-053954
 
-- **Timestamp**: 2026-12-02T04:10:01.272282+00:00
+- **Timestamp**: 2026-12-02T05:41:59.480050+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 244 | **Duplicates Dropped**: 172
-- **Approved Free Commercial (RAG + Fine-tune)**: 24
-- **Approved ShareAlike (RAG only, flagged)**: 1
+- **Candidates Scraped**: 201 | **Duplicates Dropped**: 156
+- **Approved Free Commercial (RAG + Fine-tune)**: 9
+- **Approved ShareAlike (RAG only, flagged)**: 7
 - **Routed to To-Buy / License Wishlist**: 8
-- **Rejected (Low Quality)**: 39
+- **Rejected (Low Quality)**: 21
 
 ## 10-Bot Debate Summary
 
@@ -26,11 +26,11 @@
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
 | `rag_frontier` | 0 | 0 | — |
-| `cyber_blue` | 0 | 0 | — |
+| `cyber_blue` | 8 | 6 | ridgelinecyberdefence/vanguard |
 | `cyber_red` | 0 | 0 | — |
-| `cyber_purple` | 0 | 0 | — |
+| `cyber_purple` | 1 | 0 | alirezaaminzadeh/purpleforge-exercises-synthetic |
 | `cyber_yellow` | 0 | 0 | — |
-| `devsecops_coding` | 24 | 1 | nvidia/When2Call |
+| `devsecops_coding` | 0 | 1 | — |
 | `thai_ocr` | 0 | 0 | — |
 | `thai_speech` | 0 | 0 | — |
 | `thai_nlp_code` | 0 | 0 | — |
