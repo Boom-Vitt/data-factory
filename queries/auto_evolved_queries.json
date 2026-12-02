@@ -51,6 +51,11 @@
         "search": "visual document",
         "sort": "downloads",
         "limit": 12
+      },
+      {
+        "author": "Nithish2410",
+        "sort": "downloads",
+        "limit": 20
       }
     ],
     "github": [
@@ -329,12 +334,18 @@
         "author": "beatsprom",
         "sort": "downloads",
         "limit": 20
+      },
+      {
+        "search": "swe-rebench-v2 deepseek-v4",
+        "sort": "downloads",
+        "limit": 12
       }
     ],
     "github": [
       "\"software engineering\" stars:>25 pushed:>2024-06-01",
       "\"supply chain\" stars:>25 pushed:>2024-06-01",
-      "\"software supply\" stars:>25 pushed:>2024-06-01"
+      "\"software supply\" stars:>25 pushed:>2024-06-01",
+      "\"swe-rebench-v2 deepseek-v4\" stars:>25 pushed:>2024-06-01"
     ]
   },
   "thai_ocr": {
