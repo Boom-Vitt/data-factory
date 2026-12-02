@@ -53,6 +53,7 @@ SECRETS = re.compile(
     r"|\bhv[sbr]\.[A-Za-z0-9_-]{24,}\b|\blin_api_[A-Za-z0-9]{30,}\b|\bshp(?:at|ca|pa|ss)_[0-9a-fA-F]{32}\b"
     r"|\bya29\.[A-Za-z0-9_-]{40,}\b|\bsq0(?:atp|csp)-[A-Za-z0-9_-]{20,}\b|\bLTAI[A-Za-z0-9]{16,24}\b"
     r"|\bdp\.(?:st|pt|ct)\.[A-Za-z0-9_-]{30,}\b|\bcf(?:ut|t)_[A-Za-z0-9_-]{32,}\b"
+    r"|\bGOCSPX-[A-Za-z0-9_-]{28}\b|\bntn_[A-Za-z0-9]{40,}\b|\bsntry[su]_[A-Za-z0-9_=-]{30,}\b|\bfo1_[A-Za-z0-9_-]{30,}\b"
     r"|AccountKey=[A-Za-z0-9+/=]{40,}|SharedAccessKey=[A-Za-z0-9+/=]{32,}|SharedAccessSignature=[^\s\"'<>`]{20,}|(?<=[?&]sig=)[A-Za-z0-9%+/=-]{32,}"
     r"|(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|xoxe(?:\.xox[bp])?-[A-Za-z0-9-]{20,}|\bxapp-\d-[A-Z0-9]{8,}-\d{10,}-[a-z0-9]{40,}\b|AIza[A-Za-z0-9_-]{35}"
     r"|https://hooks\.slack\.com/services/[A-Za-z0-9/_-]{20,}"
@@ -258,7 +259,7 @@ FREE_SHAREALIKE_LICENSES = {
 }
 
 CARD_CONTRADICTION_RE = re.compile(
-    r"\b(this private dataset repository|for non-commercial|non-commercial (?:use|research) only|cc[- ]by[- ]nc(?:-sa)?|no blanket license is asserted"
+    r"\b(this private dataset repository|for non-commercial|non-commercial (?:use|research) only|cc[- ]by[- ]nc(?:-sa)?|cc[- ]by[- ]nd(?:-sa)?|no blanket license is asserted"
     r"|no single license is asserted for the combined dataset"
     r"|for educational and (?:security )?research purposes only|strictly for educational and research purposes"
     r"|intended for (?:evaluation and )?research purposes only|responsibly for research purposes only|commercial enterprise deployment rights"
@@ -356,6 +357,9 @@ VERIFIED_SHAREALIKE_ITEMS = {
     "hf-dataset:waiper/exploitdb_dataset": ("gpl-2.0", "Upstream Exploit-DB archive includes GPL-licensed exploit PoCs despite MIT HF wrapper — RAG-only"),
     "hf-dataset:reubencf/adaption-low-resource-doc-qa": ("cc-by-sa-4.0", "Archive.org scanned pages include unfiltered CC-BY-SA items with Gemma-4 annotations — held eval/ShareAlike only"),
     "hf-dataset:openthaigpt/thai-wiki-summary-dataset": ("cc-by-sa-4.0", "Summarizes verbatim Thai Wikipedia articles (CC-BY-SA-4.0 ShareAlike) despite Apache-2.0 HF wrapper — RAG-only"),
+    "hf-dataset:miracl/miracl-corpus": ("cc-by-sa-3.0", "MIRACL retrieval corpus consists of Wikipedia passages (CC-BY-SA-3.0 ShareAlike) despite Apache-2.0 wrapper — RAG-only"),
+    "hf-dataset:miracl/miracl": ("cc-by-sa-3.0", "MIRACL retrieval passages come from Wikipedia (CC-BY-SA-3.0 ShareAlike) despite Apache-2.0 topics/qrels wrapper — RAG-only"),
+    "hf-dataset:wnt3d/ultimate-offensive-red-team": ("cc-by-sa-4.0", "Contains verbatim StackOverflow CC-BY-SA HTML posts and raw JSON stubs despite MIT tag — ShareAlike RAG-only"),
 }
 
 QUARANTINED_REUPLOADS = {
@@ -457,6 +461,7 @@ QUARANTINED_REUPLOADS = {
     "hf-dataset:coderchen01/harmfulgeneration-harmbench": "Aggregates harmful outputs across HarmBench models (GPT-4, GPT-3.5, Claude 2, Gemini, Llama 2) plus evaluation benchmark split despite MIT tag",
     "hf-dataset:eadlith/rag-instruct": "Synthetic RAG instruction dataset omitting teacher model provenance and mirroring quarantined RAG-Instruct naming despite MIT tag",
     "hf-dataset:visai-ai/nitibench": "NitiBench-CCL derives from quarantined airesearch/WangchanX-Legal-ThaiCCL-RAG (Gemini 1.5 Pro, Meta-Llama-3-70B & Claude-3 Sonnet) plus evaluation test benchmark split despite MIT tag",
+    "hf-dataset:lightblue/reranker_continuous_filt_max7_train": "Upstream lb-reranker data_prep/1_collect_data.py bundles KorQuAD/squad_kor_v1 (CC-BY-ND-4.0 NoDerivatives), kuznetsoffandrey/sberquad (unknown license), and ShareAlike Wikipedia QA (hotpot_qa, squad, skquad CC-BY-SA-4.0) despite Apache-2.0 tag",
 }
 
 SFT_WEIGHT_TRAP_EXCLUSIONS = {
@@ -691,6 +696,23 @@ SFT_WEIGHT_TRAP_EXCLUSIONS = {
     "hf-dataset:visai-ai/nitibench",
     "hf-dataset:mcshao/ethai-asr",
     "hf-dataset:lifelonglab/cad-cicids2017",
+    "hf-dataset:lightblue/reranker_continuous_filt_max7_train",
+    "hf-dataset:wnt3d/ultimate-offensive-red-team",
+}
+
+CARD_SFT_RAG_ONLY_CIDS = {
+    "hf-dataset:pythainlp/thaisum",
+    "hf-dataset:circl/vulnerability-cnvd",
+    "hf-dataset:circl/vulnerability-cert-fr",
+    "hf-dataset:circl/vulnerability-fstec",
+    "hf-dataset:circl/vulnerability-cisa-kev",
+    "hf-dataset:prabhatl0dhi/c_c_plus_plus_patch_dataset_for_secure_code_llms",
+    "hf-dataset:leopo1d/openvul_distilled_vulnerability_reasoning_cots_from_deepseek-r1-0528",
+    "hf-dataset:caizhitech/evaluation-dataset-of-ai-agent-security-guardrails",
+    "hf-dataset:purcl/astra-agent-security",
+    "hf-dataset:invariantlabs/agent-ctf24-public",
+    "hf-dataset:miracl/miracl",
+    "hf-dataset:lego-x/swe-review-bench",
 }
 
 SFT_UNSAFE_CARD_RE = re.compile(
@@ -934,12 +956,18 @@ DISTILLATION_AUDIT = [
     {"model": "wannaphong/thai-top100-task & wannaphong/thai_synthetic_math (datasets)", "url": "https://huggingface.co/datasets/wannaphong/thai-top100-task", "category": "Thai NLP / Synthetic Instruct", "license": "CC-BY-3.0 / CC-BY-4.0 (undisclosed generation/translation teacher)", "distillation": "FORBIDDEN_UNVERIFIED", "synthetic_data_commercial": False, "notes": "1-line/empty READMEs omit which model generated thai-top100-task (30k rows) or translated nvidia/Daring-Anteater in thai_synthetic_math; held RAG-only pending teacher provenance."},
     {"model": "ijakenorton/cvefixes_for_ml (dataset)", "url": "https://huggingface.co/datasets/ijakenorton/cvefixes_for_ml", "category": "DevSecOps / Vulnerability ML", "license": "MIT (card) / unfiltered CVEfixes C/C++ functions (incl. LGPL-3.0 rizin)", "distillation": "FORBIDDEN_UNFILTERED", "synthetic_data_commercial": False, "notes": "Unfiltered CVEfixes C/C++ function dump without per-file license filtering (verified LGPL-3.0 rizin source in row 0); held RAG-only out of commercial SFT."},
     {"model": "wannaphong/thai-magpie-deepseek (dataset)", "url": "https://huggingface.co/datasets/wannaphong/thai-magpie-deepseek", "category": "Thai NLP / Instruction SFT", "license": "CC-BY-3.0 (card) / DeepSeek V3.1 & V3.2 MIT teacher", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "Synthesized strictly with MIT-licensed DeepSeek 3.1/3.2; approved for commercial SFT with CC-BY-3.0 attribution."},
-    {"model": "Leopo1d/OpenVul_Distilled_Vulnerability_Reasoning_CoTs_from_DeepSeek-R1-0528 (dataset)", "url": "https://huggingface.co/datasets/Leopo1d/OpenVul_Distilled_Vulnerability_Reasoning_CoTs_from_DeepSeek-R1-0528", "category": "Cyber Yellow / AppSec CoT", "license": "Apache-2.0 (card) / DeepSeek-R1-0528 MIT teacher", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "Distilled strictly from MIT-licensed DeepSeek-R1-0528; approved (filter against ground-truth CWE labels when emitting SFT)."},
+    {"model": "Leopo1d/OpenVul_Distilled_Vulnerability_Reasoning_CoTs_from_DeepSeek-R1-0528 (dataset)", "url": "https://huggingface.co/datasets/Leopo1d/OpenVul_Distilled_Vulnerability_Reasoning_CoTs_from_DeepSeek-R1-0528", "category": "Cyber Yellow / AppSec CoT", "license": "Apache-2.0 (card) / DeepSeek-R1-0528 MIT teacher over unfiltered OSS C/C++ (incl. LGPL/GPL GnuTLS)", "distillation": "FORBIDDEN_UNFILTERED", "synthetic_data_commercial": False, "notes": "DeepSeek-R1-0528 CoT teacher is MIT, but upstream OpenVul query code includes unfiltered LGPL/GPL OSS C/C++ repos (verified gnutls_190cef6e_2_3_vul in row 3); held RAG-only out of commercial SFT unless filtered to MIT/Apache/BSD repos."},
     {"model": "nvidia/Nemotron-RL-Agentic-Function-Calling-Pivot-v1 (dataset)", "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Agentic-Function-Calling-Pivot-v1", "category": "DevSecOps / Agentic Tool Calling", "license": "CC-BY-4.0 (card) / DeepSeek-V3.2 (MIT), GLM-4.6 (MIT), gpt-oss-120b (Apache-2.0), Kimi-K2-Instruct (Modified MIT)", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "Open-weight permissive teachers; Kimi-K2 Modified MIT requires 'Kimi K2' attribution notice only if commercial product exceeds 100M MAU or $20M monthly revenue."},
     {"model": "HeshamHaroon/Arabic_Function_Calling (dataset)", "url": "https://huggingface.co/datasets/HeshamHaroon/Arabic_Function_Calling", "category": "DevSecOps / Function Calling", "license": "Apache-2.0 (card) / OpenAI GPT-4o generated", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Upstream card confirms synthetic generation with proprietary OpenAI GPT-4o; quarantined."},
     {"model": "coderchen01/HarmfulGeneration-HarmBench (dataset)", "url": "https://huggingface.co/datasets/coderchen01/HarmfulGeneration-HarmBench", "category": "Cyber Red / Safety Eval", "license": "MIT (card) / GPT-4, Claude 2, Gemini & Llama 2 HarmBench outputs", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Aggregates closed/restricted LLM harmful outputs across HarmBench evaluation runs; quarantined."},
     {"model": "Snaseem2026/iac-drift-pairs (dataset)", "url": "https://huggingface.co/datasets/Snaseem2026/iac-drift-pairs", "category": "DevSecOps / IaC Drift", "license": "Apache-2.0 (card) / optional --enrich llm OPENAI_API_KEY postmortem", "distillation": "HELD_RAG_STRIPPED_POSTMORTEM", "synthetic_data_commercial": False, "notes": "Published rows contain non-empty Postmortem text tied to --enrich llm (OPENAI_API_KEY); Postmortem stripped from RAG chunks and held out of commercial SFT."},
     {"model": "VISAI-AI/nitibench (dataset)", "url": "https://huggingface.co/datasets/VISAI-AI/nitibench", "category": "Thai Legal Eval", "license": "MIT (card) / derived from WangchanX-Legal-ThaiCCL-RAG (Gemini 1.5 Pro, Llama-3-70B, Claude-3 Sonnet)", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "NitiBench-CCL derives from quarantined WangchanX-Legal-ThaiCCL-RAG (Gemini 1.5 Pro + Llama-3-70B + Claude-3 Sonnet) and provides test evaluation splits; quarantined."},
+    {"model": "deepseek-ai/DeepSeek-V4-Flash", "url": "https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash", "category": "LLM / Reasoning & Agentic", "license": "MIT", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "MIT license explicitly permits commercial distillation and trajectories (note: Terminal-Bench eval splits remain RAG/eval-only)."},
+    {"model": "lightblue/reranker_continuous_filt_max7_train (dataset)", "url": "https://huggingface.co/datasets/lightblue/reranker_continuous_filt_max7_train", "category": "RAG Frontier / Reranker", "license": "Apache-2.0 (card) / KorQuAD CC-BY-ND-4.0 + sberquad unknown + CC-BY-SA-4.0 HotpotQA/SQuAD", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Upstream data_prep/1_collect_data.py bundles KorQuAD/squad_kor_v1 (CC-BY-ND-4.0 NoDerivatives), kuznetsoffandrey/sberquad (unknown license), and CC-BY-SA-4.0 Wikipedia QA despite Apache-2.0 wrapper; quarantined."},
+    {"model": "prabhatl0dhi/C_C_plus_plus_Patch_Dataset_for_Secure_Code_LLMs (dataset)", "url": "https://huggingface.co/datasets/prabhatl0dhi/C_C_plus_plus_Patch_Dataset_for_Secure_Code_LLMs", "category": "Cyber Yellow / AppSec", "license": "MIT (packaging) / unfiltered OSS C/C++ repos incl. GPL-2.0 torvalds/linux", "distillation": "FORBIDDEN_UNFILTERED", "synthetic_data_commercial": False, "notes": "README Provenance & License explicitly states underlying C/C++ functions remain under upstream licenses including GPL-2.0 (torvalds/linux); held RAG-only out of commercial SFT."},
+    {"model": "miracl/miracl & miracl/miracl-corpus (datasets)", "url": "https://huggingface.co/datasets/miracl/miracl", "category": "RAG Frontier / Multilingual IR", "license": "Apache-2.0 (topics/qrels) / Wikipedia CC-BY-SA-3.0 passages", "distillation": "SHAREALIKE_EXCLUDED", "synthetic_data_commercial": False, "notes": "MIRACL retrieval passages come from Wikipedia (CC-BY-SA-3.0 ShareAlike) and topics/qrels are retrieval eval data; held RAG-only out of commercial SFT."},
+    {"model": "CaiZhiTech/Evaluation-Dataset-of-AI-Agent-Security-Guardrails (dataset)", "url": "https://huggingface.co/datasets/CaiZhiTech/Evaluation-Dataset-of-AI-Agent-Security-Guardrails", "category": "Cyber Red / Guardrail Eval", "license": "Apache-2.0 (card) / eval benchmark aggregating third-party jailbreak prompts", "distillation": "EVAL_ONLY_EXCLUDED", "synthetic_data_commercial": False, "notes": "Explicit evaluation benchmark (arXiv:2604.24826) bundling third-party adversarial prompts without per-source upstream license provenance; held RAG/eval-only out of commercial SFT."},
+    {"model": "PurCL/astra-agent-security & invariantlabs/agent-ctf24-public (datasets)", "url": "https://huggingface.co/datasets/PurCL/astra-agent-security", "category": "Cyber Red / Agent Security", "license": "MIT (empty/3-line cards) / undisclosed synthetic attacker & CTF target LLM provenance", "distillation": "UNVERIFIED_TEACHER_HELD_RAG", "synthetic_data_commercial": False, "notes": "Empty/3-line MIT cards omit which attacker/target LLMs generated ASTRA prompts/rationales or Invariant Labs CTF agent summaries; held RAG-only out of commercial SFT."},
 ]
 
 # --- 10-Bot Council Roles -----------------------------------------------------
@@ -1725,7 +1753,8 @@ CATEGORY_EXCLUDE_PATTERNS = {
         r"|dynamics 365|supply chain management|apache ofbiz|erp,\s*crm|operations research|or-tools model library|deploy[- ]to[- ]neocities|github[- ]trending"
         r"|web traffic data,\s*search ranking|ai agent directory to host|auxiliary converter[- ]validation artifact"
         r"|invisible,?\s+robust watermarking|watermark disruption toolkit|ai image detector|c2pa\s*/\s*content credentials|image[- ]provenance"
-        r"|download \.ipa or macos \.pkg|apps on the app store|software[- ]architect[- ]mindmap|mihomo|clash meta|pixel desktop pet)\b"
+        r"|download \.ipa or macos \.pkg|apps on the app store|software[- ]architect[- ]mindmap|mihomo|clash meta|pixel desktop pet"
+        r"|roblox[- ]studio|roblox[- ]brain|roblox game dev)\b"
         r"|自動生成したテキスト|東京工業大学|跟踪\s*github\s*趋势项目|图片溯源",
         re.I,
     ),
@@ -2363,7 +2392,7 @@ def run_scrape_round(
             is_awesome = item.get("source") == "github" and ("/awesome-" in str(item.get("title", "")).lower() or str(item.get("title", "")).lower().endswith("/awesome-lists"))
             is_held_org = cid_lo.startswith("hf-dataset:darkknight25/")
             sft_unsafe = bool(SFT_UNSAFE_CARD_RE.search(item.get("content") or "")) or bool(SFT_UNSAFE_CARD_RE.search(str(item.get("title") or "")))
-            if body_len >= 150 and gh_fresh and not is_awesome and not is_held_org and not sft_unsafe and cid_lo not in SFT_WEIGHT_TRAP_EXCLUSIONS:
+            if body_len >= 150 and gh_fresh and not is_awesome and not is_held_org and not sft_unsafe and cid_lo not in SFT_WEIGHT_TRAP_EXCLUSIONS and cid_lo not in CARD_SFT_RAG_ONLY_CIDS:
                 sft_rec = to_sft_record(item, qscore, round_id)
                 approved_sft_by_cat.setdefault(item["category"], []).append(sft_rec)
             approved_all.append(rag_rec)

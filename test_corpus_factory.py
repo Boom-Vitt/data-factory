@@ -1336,4 +1336,31 @@ _dep_score, _dep_notes = cf.score_quality({
 }, "free_sharealike")
 assert "deprecated_or_redirect_stub" in _dep_notes and _dep_score < 50, (_dep_score, _dep_notes)
 
+# 31. DF-06 / DF-10 (2026-12-02): Quarantine Lightblue reranker & NitiBench; ShareAlike MIRACL & WNT3D
+assert cf.classify_license("apache-2.0", canonical_id="hf-dataset:lightblue/reranker_continuous_filt_max7_train")[0] == "to_buy_or_restricted"
+assert cf.classify_license("mit", canonical_id="hf-dataset:visai-ai/nitibench")[0] == "to_buy_or_restricted"
+assert cf.classify_license("apache-2.0", canonical_id="hf-dataset:miracl/miracl-corpus")[0] == "free_sharealike"
+assert cf.classify_license("apache-2.0", canonical_id="hf-dataset:miracl/miracl")[0] == "free_sharealike"
+assert cf.classify_license("mit", canonical_id="hf-dataset:wnt3d/ultimate-offensive-red-team")[0] == "free_sharealike"
+assert cf.classify_license("apache-2.0", notes="Includes KorQuAD subset under CC-BY-ND-4.0 license")[0] == "to_buy_or_restricted"
+assert "hf-dataset:lego-x/swe-review-bench" in cf.CARD_SFT_RAG_ONLY_CIDS
+
+# 32. DF-07 (2026-12-02 19:15): Extra modern secret redaction (GOCSPX/Notion/Sentry/Fly) & Roblox game-dev exclusion
+_df07_sec_sample = (
+    "gcp=GOCSPX-AbCdEfGhIjKlMnOpQrStUvWxYz12 "
+    "notion=ntn_1234567890abcdef1234567890abcdef1234567890ab "
+    "sentry=sntrys_eyJpYXQiOjE3MDAwMDAwMDB9abcdef1234567890 "
+    "fly=fo1_abcdefghijklmnopqrstuvwxyz0123456789"
+)
+_df07_redacted = cf.redact(_df07_sec_sample)
+assert "GOCSPX-" not in _df07_redacted and "ntn_" not in _df07_redacted and "sntrys_" not in _df07_redacted and "fo1_" not in _df07_redacted, _df07_redacted
+assert _df07_redacted.count("[REDACTED]") == 4, _df07_redacted
+assert not cf.is_relevant({
+    "source": "github",
+    "category": "devsecops_coding",
+    "title": "TabooHarmony/roblox-brain",
+    "content": "Repository: TabooHarmony/roblox-brain\nDescription: The Roblox Studio knowledge your coding agent is missing. Skill library for Roblox Studio game development.",
+    "tags": ["coding-agent", "roblox"],
+})
+
 print("corpus_factory ok")
