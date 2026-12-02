@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-02T06:17:15.255705+00:00",
+  "updated_at": "2026-12-02T06:17:42.123568+00:00",
   "last_round": "round-20261202-060320",
   "total_unique_indexed": 10633,
   "using_nas": false,
@@ -29,12 +29,12 @@
       "to_buy_or_restricted": 134
     },
     "cyber_red": {
-      "free_commercial": 377,
+      "free_commercial": 376,
       "free_sharealike": 156,
       "pruned_post_review": 24,
       "rejected_off_topic": 445,
       "rejected_quality": 11,
-      "to_buy_or_restricted": 278
+      "to_buy_or_restricted": 279
     },
     "cyber_yellow": {
       "free_commercial": 347,
