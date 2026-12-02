@@ -148,6 +148,17 @@ REAL_THAI_OCR_DATASETS = [
         "description": "Real Thai handwritten characters, digits & OBB word/number crops (Apache-2.0)",
     },
     {
+        "dataset": "ahmedheakl/DocAtlas-Bench",
+        "license": "cc-by-4.0",
+        "bucket": "free_commercial",
+        "kind": "parquet_images",
+        "thai_only": True,
+        "max_shards_per_cycle": 2,
+        "max_shard_mb": 445,
+        "extract_png_samples_per_shard": 40,
+        "description": "DocAtlas-Bench Thai full-page document parsing (native DOCX differential rendering, CC-BY-4.0)",
+    },
+    {
         "dataset": "typhoon-ai/ThaiOCRBench",
         "license": "cc-by-sa-4.0",
         "bucket": "free_sharealike",
@@ -603,6 +614,21 @@ THAI_RECEIPT_DOMAINS = [
             ("มัลติมิเตอร์ดิจิทัลวัดแรงดันกระแสสลับ-ตรง", 1450.00),
         ],
     },
+    {
+        "stores": [
+            "ศูนย์ถ่ายเอกสารและเข้าเล่มดิจิทัล สามย่าน",
+            "สหกรณ์การเกษตรเพื่อการตลาดลูกค้า ชัยนาท",
+            "โรงพิมพ์อักษรไทยและบรรจุภัณฑ์ จำกัด (สาขา ๐๐๐๐๓)",
+        ],
+        "items": [
+            ("พิมพ์เอกสารสีขนาด A4 กระดาษอาร์ตมัน 130 แกรม (50 หน้า)", 350.00),
+            ("เข้าเล่มสันกาวปกอ่อนพร้อมเคลือบด้าน", 120.00),
+            ("เมล็ดพันธุ์ข้าวหอมมะลิคัดเกรด 105 (ถุง 10 กก.)", 420.00),
+            ("ปุ๋ยอินทรีย์อัดเม็ดสูตรบำรุงดิน (กระสอบ 25 กก.)", 380.00),
+            ("กล่องลูกฟูก 5 ชั้นสำหรับส่งออกผลไม้ (แพ็ค 20 ใบ)", 560.00),
+            ("ค่าบริการสแกนเอกสารความละเอียดสูง 600 DPI (ชุด)", 240.00),
+        ],
+    },
 ]
 
 THAI_STORES = [s for dom in THAI_RECEIPT_DOMAINS for s in dom["stores"]]
@@ -616,6 +642,8 @@ THAI_HOSPITALS = [
     "โรงพยาบาลทั่วไปศรีนครินทร์ เวชระเบียนผู้ป่วยนอก",
     "โรงพยาบาลชุมชนนครพิงค์ แผนกตรวจโรคทั่วไป",
     "คลินิกเฉพาะทางอายุรกรรมและหัวใจ ลาดพร้าว",
+    "ศูนย์สุขภาพชุมชนอันดามัน-ภูเก็ต แผนกผู้ป่วยนอก",
+    "โรงพยาบาลส่งเสริมสุขภาพตำบลบางเขน งานเวชกรรม",
 ]
 
 THAI_DIAGNOSES = [
@@ -626,6 +654,8 @@ THAI_DIAGNOSES = [
     ("R51 อาการปวดศีรษะจากความเครียดและพักผ่อนน้อย", "แพ้ยา Aspirin และกลุ่ม NSAIDs"),
     ("E11.9 เบาหวานชนิดที่ ๒ ควบคุมระดับน้ำตาลได้ตามเกณฑ์ นัดติดตามผล", "ปฏิเสธประวัติแพ้ยา (NKDA)"),
     ("I10 ความดันโลหิตสูงระยะเริ่มต้น ไม่มีภาวะแทรกซ้อน", "แพ้ยากลุ่ม Sulfa (ลมพิษ)"),
+    ("H10.1 เยื่อบุตาอักเสบจากภูมิแพ้ มีอาการคันตาและน้ำตาไหล", "ปฏิเสธประวัติแพ้ยา (NKDA)"),
+    ("E78.5 ภาวะไขมันในเลือดสูง ควบคุมอาหารและออกกำลังกายร่วมกับยา", "ปฏิเสธประวัติแพ้ยา (NKDA)"),
 ]
 
 THAI_MEDICATIONS = [
@@ -637,6 +667,8 @@ THAI_MEDICATIONS = [
     ("น้ำเกลือล้างจมูก 0.9% NSS 250 ml", "ใช้ล้างโพรงจมูกวันละ 2 ครั้ง เช้า-เย็น", "1 ขวด"),
     ("Amlodipine 5 mg", "รับประทานครั้งละ 1 เม็ด วันละ 1 ครั้ง หลังอาหารเช้า", "30 เม็ด"),
     ("Metformin 500 mg", "รับประทานครั้งละ 1 เม็ด วันละ 2 ครั้ง พร้อมอาหาร เช้า-เย็น", "60 เม็ด"),
+    ("Simvastatin 20 mg", "รับประทานครั้งละ 1 เม็ด วันละ 1 ครั้ง ก่อนนอน", "30 เม็ด"),
+    ("Artificial Tears 0.3% (น้ำตาเทียม)", "หยอดตาครั้งละ 1-2 หยด วันละ 4 ครั้ง หรือเมื่อรู้สึกเคืองตา", "1 ขวด"),
 ]
 
 THAI_CARRIERS = [
@@ -645,6 +677,7 @@ THAI_CARRIERS = [
     ("บูรพาสปีด ขนส่งด่วนทั่วไทย (Burapha Speed)", "HUB-KKC-01", "เมืองขอนแก่น-มิตรภาพ"),
     ("ดิจิทัลโพสต์ โซลูชันส์ (DigitalPost Track)", "HUB-BKK-09", "คลองเตย-สุขุมวิท"),
     ("ล้านนาคาร์โก้ คูลเชน (Lanna Cold-Chain Express)", "HUB-RYG-03", "มาบตาพุด-เมืองระยอง"),
+    ("เจ้าพระยาเฟรท โลจิสติกส์ (ChaoPhraya Freight)", "HUB-AYT-05", "พระนครศรีอยุธยา-โรจนะ"),
 ]
 
 THAI_DELIVERY_NOTES = [
@@ -653,6 +686,7 @@ THAI_DELIVERY_NOTES = [
     "ระวังสินค้าอิเล็กทรอนิกส์แตกหักง่าย ห้ามโยนหรือวางทับซ้อน",
     "ส่งเฉพาะในเวลาทำการ 09:00-17:30 น. ผู้รับลงชื่อด้วยตนเอง",
     "เอกสารทางราชการสำคัญ ห้ามเปียกน้ำและห้ามพับงอ กรุณานำส่งชั้น ๔",
+    "สินค้าควบคุมอุณหภูมิ ๒-๘ องศาเซลเซียส กรุณานำส่งแผนกเภสัชกรรมทันที",
 ]
 
 THAI_FINANCIAL_ACCOUNTS = [
@@ -668,6 +702,8 @@ THAI_FINANCIAL_ACCOUNTS = [
     ("5604-08", "ค่าลิขสิทธิ์ซอฟต์แวร์บัญชีและระบบจัดเก็บเอกสารอิเล็กทรอนิกส์"),
     ("5701-02", "ค่าบริการเช่าวงจรสื่อสารใยแก้วนำแสงสำรองระหว่างสาขา"),
     ("5705-10", "ค่าสอบเทียบเครื่องมือวัดและรับรองมาตรฐานระบบ ISO/IEC 27001"),
+    ("5801-03", "ค่าบริการประกันภัยความเสี่ยงทางไซเบอร์และทรัพย์สินสำนักงาน"),
+    ("5804-12", "ค่าธรรมเนียมยื่นแบบแสดงรายการภาษีและอากรแสตมป์อิเล็กทรอนิกส์"),
 ]
 
 THAI_NAMES = [
@@ -677,6 +713,7 @@ THAI_NAMES = [
     "นายณัฐพล อภิวัฒนากูล", "นางสาวกัญญารัตน์ ภูริปัญญา", "ผศ.ดร.ธีรยุทธ วงศ์สุวรรณ",
     "นายปุญญพัฒน์ เศรษฐภักดี", "นางสาวฐิติมา กฤษณามระ", "นายฤทธิรงค์ บุญญฤทธิ์",
     "นางสาวปภาวรินทร์ ลิ้มเจริญ", "นายวชิรวิชญ์ สุขสมบูรณ์", "นางชุติกาญจน์ พิพัฒน์พงศ์",
+    "นายเอกลักษณ์ ศิริวัฒน์", "นางสาวอภิญญา นาคประเสริฐ", "นายภานุพงศ์ ดำรงค์เดช",
 ]
 
 THAI_STREETS = [
@@ -690,6 +727,8 @@ THAI_STREETS = [
     "54 ซ.ลาดพร้าว 71 แขวงสะพานสอง เขตวังทองหลาง กรุงเทพมหานคร 10310",
     "๑๘๙/๑๒ ถ.สุขุมวิท ต.เนินพระ อ.เมืองระยอง จ.ระยอง ๒๑๐๐๐",
     "64/3 ถ.เพชรเกษม ต.หัวหิน อ.หัวหิน จ.ประจวบคีรีขันธ์ 77110",
+    "27/6 ถ.โรจนะ ต.คานหาม อ.อุทัย จ.พระนครศรีอยุธยา 13210",
+    "๑๐๕/๘ ถ.เทพกระษัตรี ต.ตลาดใหญ่ อ.เมืองภูเก็ต จ.ภูเก็ต ๘๓๐๐๐",
 ]
 
 THAI_HANDWRITING_SENTENCES = [
@@ -743,6 +782,20 @@ THAI_HANDWRITING_SENTENCES = [
     "คำร้องขอรับใบกำกับภาษีเต็มรูปแบบ (e-Tax Invoice) ส่งทางไปรษณีย์อิเล็กทรอนิกส์",
     "รายการตรวจสอบคำสะกดที่มีพยัญชนะคล้ายกัน เช่น ฑ ฒ ณ ฌ ศ ษ ส และตัวการันต์ (์)",
     "รายงานการตรวจวัดคุณภาพอากาศภายในอาคาร ค่าฝุ่น PM2.5 เฉลี่ย ๑๔ ไมโครกรัมต่อลูกบาศก์เมตร",
+    "หนังสือรับรองการหักภาษี ณ ที่จ่าย ตามมาตรา ๕๐ ทวิ แห่งประมวลรัษฎากร อัตราร้อยละ ๓",
+    "ใบคำร้องขอใบรายงานผลการศึกษาฉบับภาษาไทยและภาษาอังกฤษ สำนักทะเบียนและประมวลผล",
+    "บันทึกการตรวจรับมอบงานซ่อมบำรุงระบบไฟฟ้าสำรองประจำปี ๒๕๖๙ ผ่านเกณฑ์ความปลอดภัยครบถ้วน",
+    "รายการจดทะเบียนโอนกรรมสิทธิ์และรังวัดสอบเขตที่ดินตามโฉนดเลขที่ ๔๒๑๐๘ ตำบลสุเทพ",
+    "สัญญาจ้างพัฒนาซอฟต์แวร์อ่านเอกสารอัตโนมัติ กำหนดส่งมอบงวดสุดท้ายภายใน ๔๕ วันปฏิทิน",
+    "ใบขนสินค้าขาออกอิเล็กทรอนิกส์ (e-Customs) พิกัดศุลกากร ๘๔๗๑.๓๐ น้ำหนักสุทธิ ๒๘๐ กิโลกรัม",
+    "แบบบันทึกการประชุมผู้ถือหุ้นสามัญประจำปี รับรองงบดุลและแต่งตั้งผู้สอบบัญชีรับอนุญาต",
+    "สรุปการจำหน่ายเมล็ดพันธุ์ข้าวหอมมะลิและปุ๋ยอินทรีย์ของสหกรณ์การเกษตรประจำฤดูกาลผลิต",
+    "บันทึกการจำหน่ายผู้ป่วยออกจากหอผู้ป่วยใน แพทย์นัดตรวจติดตามแผลผ่าตัดในอีก ๑๔ วัน",
+    "หมายเหตุการตรวจเช็คพัสดุคลังสินค้าเย็น อุณหภูมิขณะรับเข้า ๔.๒ องศาเซลเซียส ไม่พบความเสียหาย",
+    "ใบรับรองการสอบเทียบเครื่องชั่งน้ำหนักดิจิทัล ค่าความคลาดเคลื่อนไม่เกิน ±๐.๐๕ กรัม",
+    "คำชี้แจงเรื่องการขอเปลี่ยนแปลงชื่อบัญชีและสาขาธนาคารสำหรับรับโอนเงินค่าจ้างรายเดือน",
+    "ทดสอบการอ่านพยัญชนะและเครื่องหมายวรรคตอนไทย ได้แก่ ฤๅษี ฎีกา ปฏิญาณ เฒ่าชรา ฯพณฯ และ ๆ",
+    "ขอความอนุเคราะห์ส่งสำเนาใบเสร็จรับเงินฉบับสมบูรณ์เพื่อใช้ประกอบการเบิกจ่ายงบโครงการ",
 ]
 
 
@@ -909,8 +962,37 @@ def _build_synthetic_sample(idx, rng, thai_pool):
         year = rng.randint(2567, 2570)
         note = rng.choice(thai_pool)
         amt = f"{rng.randint(250, 98500):,}.{rng.choice(['00', '25', '50', '75'])}"
-        variant = rng.choice(["application", "saraban_memo", "shipping_slip", "utility_bill_notice", "bank_transfer_slip", "purchase_request"])
-        if variant == "purchase_request":
+        variant = rng.choice(["application", "saraban_memo", "shipping_slip", "utility_bill_notice", "bank_transfer_slip", "purchase_request", "tax_withholding_cert", "academic_transcript_request"])
+        if variant == "tax_withholding_cert":
+            doc_no = f"WHT50-{year}-{rng.randint(10000, 99999)}"
+            payer = rng.choice(THAI_STORES)
+            gross_val = round(rng.uniform(3500.0, 85000.0), 2)
+            wht_rate = rng.choice([1, 2, 3, 5])
+            wht_val = round(gross_val * wht_rate / 100.0, 2)
+            amt = f"{wht_val:,.2f}"
+            income_type = rng.choice(["ค่าจ้างทำของ (มาตรา 40(2))", "ค่าบริการวิชาชีพอิสระ (มาตรา 40(6))", "ค่าเช่าทรัพย์สินและอุปกรณ์", "ค่าบริการขนส่งและโลจิสติกส์"])
+            lines = [
+                f"หนังสือรับรองการหักภาษี ณ ที่จ่าย (มาตรา 50 ทวิ) เลขที่: {doc_no}",
+                f"ผู้มีหน้าที่หักภาษี ณ ที่จ่าย: {payer}",
+                f"ผู้ถูกหักภาษี ณ ที่จ่าย: {person} | ที่อยู่: {addr[:58]}",
+                f"ประเภทเงินได้พึงประเมิน: {income_type} | วันที่จ่าย: {day} {month} {year}",
+                f"จำนวนเงินที่จ่าย: {gross_val:,.2f} บาท | อัตราหัก {wht_rate}% | ภาษีที่หักนำส่ง: {wht_val:,.2f} บาท",
+                f"หมายเหตุผู้จ่ายเงิน: {note[:78]}",
+            ]
+        elif variant == "academic_transcript_request":
+            doc_no = f"REG-{year}-{rng.randint(10000, 99999)}"
+            sid = f"6{rng.randint(5, 9)}{rng.randint(10000000, 99999999)}"
+            faculty = rng.choice(["คณะวิศวกรรมศาสตร์", "คณะวิทยาศาสตร์และเทคโนโลยี", "คณะนิติศาสตร์", "คณะพาณิชยศาสตร์และการบัญชี"])
+            copies = rng.randint(1, 5)
+            lines = [
+                f"คำร้องขอใบรายงานผลการศึกษา (Transcript Request) เลขที่: {doc_no}",
+                f"วันที่ยื่นคำร้อง: {day} {month} พ.ศ. {year} | สำนักทะเบียนและประมวลผล",
+                f"ชื่อ-สกุลนักศึกษา: {person} | รหัสนักศึกษา: {sid}",
+                f"สังกัดคณะ: {faculty} | จำนวนที่ขอคัดสำเนา: {copies} ฉบับ (ภาษาไทย/อังกฤษ)",
+                f"ที่อยู่จัดส่งเอกสาร: {addr}",
+                f"ค่าธรรมเนียมรวม: {copies * 100:.2f} บาท | หมายเหตุ: {note[:65]}",
+            ]
+        elif variant == "purchase_request":
             doc_no = f"PR-{year}-{rng.randint(10000, 99999)}"
             dept = rng.choice(["ฝ่ายวิศวกรรมข้อมูล", "ศูนย์ปฏิบัติการเครือข่าย", "กองพัสดุและจัดซื้อ", "ฝ่ายวิจัยปัญญาประดิษฐ์"])
             vendor = rng.choice(THAI_STORES)
@@ -2564,7 +2646,7 @@ def repair_real_ocr_sft(staging_dir=None):
     return {"kept": len(kept_rows), "upgraded": upgraded, "pruned": pruned, "backfilled": backfilled, "labels_repaired": labels_repaired}
 
 
-def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=12):
+def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=16):
     """Download progressive shards/images of verified real Thai OCR & Handwriting datasets safely on 16 GB RAM."""
     try:
         import pyarrow.parquet as pq  # noqa: F401
@@ -2694,6 +2776,14 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=12):
                                 if row.get("human_verified") is False or not re.search(r"[\u0e00-\u0e7f]{2,}", txt_str):
                                     row_idx += 1
                                     continue
+                            if spec.get("thai_only"):
+                                lang_val = str(row.get("language") or row.get("lang") or "").strip().lower()
+                                if lang_val and lang_val not in ("th", "tha", "thai"):
+                                    row_idx += 1
+                                    continue
+                                if not re.search(r"[\u0e00-\u0e7f]{4,}", txt_str):
+                                    row_idx += 1
+                                    continue
                             rec_id = f"{ds}:{local_pq.name}:{row_idx}"
                             sha = hashlib.sha256(img_b).hexdigest() if img_b else ""
                             if rec_id in seen_ids or (sha and sha in seen_shas):
@@ -2727,7 +2817,8 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=12):
                             kept_in_shard += 1
                             if bucket == "free_commercial" and len(txt_str) >= 2 and sha and sha not in seen_sft_shas and len(sft_batch) < 500:
                                 seen_sft_shas.add(sha)
-                                sft_batch.append({
+                                img_ref = f"<image:{saved_img_rel}>" if (spec.get("thai_only") and saved_img_rel) else f"<parquet_image:{local_pq.name}#{row_idx}>"
+                                sft_entry = {
                                     "id": f"real-ocr:{ds}:{local_pq.stem}:{row_idx}",
                                     "category": "thai_ocr",
                                     "source": ds,
@@ -2736,10 +2827,13 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=12):
                                     "row_index": row_idx,
                                     "image_sha256": sha,
                                     "messages": [
-                                        {"role": "user", "content": f"<parquet_image:{local_pq.name}#{row_idx}>\nอ่านข้อความภาษาไทยจากภาพลายมือ/เอกสารนี้ให้ถูกต้อง"},
+                                        {"role": "user", "content": f"{img_ref}\nอ่านข้อความภาษาไทยจากภาพลายมือ/เอกสารนี้ให้ถูกต้อง"},
                                         {"role": "assistant", "content": txt_str[:2000]},
                                     ],
-                                })
+                                }
+                                if saved_img_rel:
+                                    sft_entry["image_path"] = saved_img_rel
+                                sft_batch.append(sft_entry)
                             row_idx += 1
 
                     if labels_batch:
@@ -2751,6 +2845,9 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=12):
                         with open(sft_out, "a", encoding="utf-8") as sf:
                             for r in sft_batch:
                                 sf.write(json.dumps(r, ensure_ascii=False) + "\n")
+
+                    if spec.get("thai_only"):
+                        local_pq.unlink(missing_ok=True)
 
                     done_set.add(rf)
                     shards_completed_now += 1
