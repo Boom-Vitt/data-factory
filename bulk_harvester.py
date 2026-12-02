@@ -275,6 +275,8 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "pythainlp/makhamtts-dataset",
     "pythainlp/blognone_news",
     "sibivasanm/codesec-sast-dataset",
+    "alirezaaminzadeh/purpleforge-exercises-synthetic",
+    "adastracomputing/nixpkgs-security-patches",
 }
 
 SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
