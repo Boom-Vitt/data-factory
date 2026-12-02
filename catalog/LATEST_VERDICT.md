@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-061703
+# 10-Bot Data Factory Council — round-20261202-062411
 
-- **Timestamp**: 2026-12-02T06:19:31.628010+00:00
+- **Timestamp**: 2026-12-02T06:26:18.238634+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 246 | **Duplicates Dropped**: 144
-- **Approved Free Commercial (RAG + Fine-tune)**: 32
-- **Approved ShareAlike (RAG only, flagged)**: 15
-- **Routed to To-Buy / License Wishlist**: 37
-- **Rejected (Low Quality)**: 18
+- **Candidates Scraped**: 187 | **Duplicates Dropped**: 175
+- **Approved Free Commercial (RAG + Fine-tune)**: 1
+- **Approved ShareAlike (RAG only, flagged)**: 2
+- **Routed to To-Buy / License Wishlist**: 2
+- **Rejected (Low Quality)**: 7
 
 ## 10-Bot Debate Summary
 
@@ -25,8 +25,8 @@
 
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
-| `rag_frontier` | 32 | 15 | Phant0Meow/dsh-meow-memory |
-| `cyber_blue` | 0 | 0 | — |
+| `rag_frontier` | 0 | 0 | — |
+| `cyber_blue` | 1 | 2 | Velocidex/velociraptor-vale |
 | `cyber_red` | 0 | 0 | — |
 | `cyber_purple` | 0 | 0 | — |
 | `cyber_yellow` | 0 | 0 | — |

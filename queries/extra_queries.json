@@ -1846,7 +1846,9 @@
       "all:((\"CloudTrail\" OR \"Wazuh\" OR \"YARA-X\" OR \"OTRF Security-Datasets\" OR \"PCAP IDS\") AND (\"intrusion detection\" OR \"threat hunting\" OR \"malware\" OR \"forensics\")) AND cat:cs.CR",
       "all:((\"Sigma-Hunter\" OR \"RuleGenie\" OR \"Autonomous SOC Operations\" OR \"Syntax Query Metadata\") AND (\"Sigma\" OR \"SIEM\" OR \"SOC\" OR \"threat hunting\" OR \"detection\")) AND cat:cs.CR",
       "all:((\"Trident\" OR \"ADR-Bench\" OR \"Agentic AI Detection and Response\" OR \"SOC-AgentBench\") AND (\"malware\" OR \"SOC\" OR \"endpoint\" OR \"detection\" OR \"triage\")) AND (cat:cs.CR OR cat:cs.AI)",
-      "all:((\"Wazuh\" OR \"OpenRelik\" OR \"Velociraptor\" OR \"Rustinel\" OR \"YARA-X\") AND (\"SIEM\" OR \"DFIR\" OR \"alert triage\" OR \"endpoint detection\" OR \"forensics\")) AND cat:cs.CR"
+      "all:((\"Wazuh\" OR \"OpenRelik\" OR \"Velociraptor\" OR \"Rustinel\" OR \"YARA-X\") AND (\"SIEM\" OR \"DFIR\" OR \"alert triage\" OR \"endpoint detection\" OR \"forensics\")) AND cat:cs.CR",
+      "all:((\"CTI-REALM\" OR \"AUTOSIGMA\" OR \"SIGMERGE\" OR \"ALERT-BENCH\") AND (\"Sigma\" OR \"SIEM\" OR \"SOC\" OR \"alert triage\" OR \"detection\")) AND cat:cs.CR",
+      "all:((\"Cowrie\" OR \"honeypot telemetry\" OR \"Modbus intrusion\" OR \"syslog parsing\" OR \"DFIR-Metric\") AND (\"SOC\" OR \"SIEM\" OR \"DFIR\" OR \"threat hunting\" OR \"detection\")) AND cat:cs.CR"
     ],
     "hf_datasets": [
       {
@@ -2193,6 +2195,42 @@
         "author": "darkknight25",
         "sort": "downloads",
         "limit": 6
+      },
+      {
+        "search": "cowrie-honeypot",
+        "author": "elsiddik",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "syslog-to-artifact",
+        "author": "witfoo",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "honeypot-telemetry",
+        "author": "alirezaaminzadeh",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "icsentinel-modbus",
+        "author": "alirezaaminzadeh",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "m365-security-fr",
+        "author": "AYI-NEDJIMI",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "splunk_mutation",
+        "author": "mithlesh",
+        "sort": "downloads",
+        "limit": 6
       }
     ],
     "github": [
@@ -2257,7 +2295,10 @@
       "repo:gensecaihq/Wazuh-MCP-Server",
       "repo:Digital-Defense-Institute/openrelik-pipeline",
       "repo:sublime-security/sublime-rules",
-      "repo:Agent-Threat-Rule/agent-threat-rules"
+      "repo:Agent-Threat-Rule/agent-threat-rules",
+      "repo:cisagov/Detection_Rules",
+      "repo:d3fend/d3fend-ontology",
+      "repo:d3fend/d3fend"
     ]
   },
   "cyber_red": {
@@ -2570,7 +2611,9 @@
       "all:((\"agentic attack detection\" OR \"honeypot LLM\" OR \"honeytoken\" OR \"anti-forensic\") AND (\"MITRE ATT&CK\" OR \"D3FEND\" OR \"Sigma\" OR \"detection engineering\")) AND (cat:cs.CR OR cat:cs.AI)",
       "all:((\"CVE to ATT&CK\" OR \"vulnerability attack techniques\" OR \"cybersec retrieval benchmark\") AND (\"MITRE ATT&CK\" OR \"detection\" OR \"threat intelligence\" OR \"purple team\")) AND cat:cs.CR",
       "all:((\"Message Query Language\" OR \"email threat detection\" OR \"phishing detection rules\" OR \"detection-as-code\") AND (\"LLM\" OR \"benchmark\" OR \"MITRE ATT&CK\" OR \"purple team\")) AND cat:cs.CR",
-      "all:((\"attack graph\" OR \"adversary emulation\" OR \"detection coverage\" OR \"ATT&CK Flow\") AND (\"Sigma\" OR \"KQL\" OR \"YARA\" OR \"SIEM\" OR \"EDR\")) AND (cat:cs.CR OR cat:cs.AI)"
+      "all:((\"attack graph\" OR \"adversary emulation\" OR \"detection coverage\" OR \"ATT&CK Flow\") AND (\"Sigma\" OR \"KQL\" OR \"YARA\" OR \"SIEM\" OR \"EDR\")) AND (cat:cs.CR OR cat:cs.AI)",
+      "all:((\"MITRE D3FEND\" OR \"D3FEND ontology\" OR \"detection-as-code\" OR \"CACAO playbook\") AND (\"MITRE ATT&CK\" OR \"Sigma\" OR \"YARA\" OR \"purple team\" OR \"countermeasure\")) AND (cat:cs.CR OR cat:cs.AI)",
+      "all:((\"Seneca-CyBench\" OR \"CTI-REALM\" OR \"AIDA\" OR \"Cyber Defense Benchmark\") AND (\"threat hunting\" OR \"detection rule\" OR \"MITRE ATT&CK\" OR \"SecOps\" OR \"purple team\")) AND (cat:cs.CR OR cat:cs.AI)"
     ],
     "hf_datasets": [
       {
@@ -3036,6 +3079,24 @@
         "sort": "lastModified",
         "direction": "-1",
         "limit": 8
+      },
+      {
+        "search": "edr-evasion-fr",
+        "author": "AYI-NEDJIMI",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "threat-incident-clusters",
+        "author": "threatcluster",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "seneca-cybench",
+        "author": "AlicanKiraz0",
+        "sort": "downloads",
+        "limit": 6
       }
     ],
     "github": [
@@ -3100,7 +3161,10 @@
       "repo:ja1sh/artex-defense",
       "repo:samliumay/making_a_honeypot_model",
       "(\"mql\" OR \"sublime-rules\" OR \"sigma-rules\" OR \"kql-queries\") (\"detection-engineering\" OR \"purple-team\" OR \"threat-hunting\") stars:>15 pushed:>2025-06-01",
-      "(\"attack-emulation\" OR \"adversary-emulation\" OR \"purple-team\") (\"caldera\" OR \"atomic-red-team\" OR \"sigma\" OR \"mitre-attack\") stars:>15 pushed:>2025-06-01"
+      "(\"attack-emulation\" OR \"adversary-emulation\" OR \"purple-team\") (\"caldera\" OR \"atomic-red-team\" OR \"sigma\" OR \"mitre-attack\") stars:>15 pushed:>2025-06-01",
+      "repo:mitre-attack/attack-datasources",
+      "repo:mitre-attack/attack-workbench-frontend",
+      "repo:mknd-io/ontologies"
     ]
   },
   "cyber_yellow": {

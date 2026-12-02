@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 06:19 UTC | Total items: 2307
+Updated: 2026-12-02 06:26 UTC | Total items: 2309
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2313,3 +2313,5 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `rag_frontier` | aa0101181514/tw-legal-rag | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/aa0101181514/tw-legal-rag |
 | high | `rag_frontier` | Fire0206/Presight-AI | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/Fire0206/Presight-AI |
 | high | `rag_frontier` | qiantongtech/qKnow | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/qiantongtech/qKnow |
+| medium | `cyber_blue` | Velocidex/velociraptor-docs-old | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/Velocidex/velociraptor-docs-old |
+| high | `cyber_purple` | SigmaHQ/sigma_engine | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/SigmaHQ/sigma_engine |
