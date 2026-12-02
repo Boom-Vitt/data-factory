@@ -242,6 +242,7 @@ DISTILLATION_TAINT_RE = re.compile(
     r"|run google gemini"
     r"|trajectories generated (?:by|with|via) [^.\n]{0,60}(?:claude|gpt-4|gpt-5|gemini|grok)"
     r"|gpt-?4o[_-]?reason|caption[_-]gpt-?4o|default_claude_(?:long|short)|clawscan_model[\"']?\s*[:=]\s*[\"']?gpt-"
+    r"|model:\s*[`\"']?(?:gpt-?[45]|claude|sonnet|opus|gemini|grok)\b|zefang-liu/cve-and-cwe-mapping-dataset"
     r"|grok build|llama-2-\d+b-chat|quixiai/samantha|codealpaca|evol-codealpaca|search-arena-\d+k|arena-human-preference)\b",
     re.I,
 )
@@ -298,6 +299,8 @@ VERIFIED_SHAREALIKE_ITEMS = {
     "hf-dataset:rag-datasets/rag-mini-wikipedia": ("cc-by-sa-3.0", "Derived from Wikipedia Q&A (CC-BY-SA-3.0 ShareAlike), mislabeled cc-by-3.0 on HF — RAG-only"),
     "hf-dataset:g4kmu/ragtopia": ("cc-by-sa-4.0", "Bundles CC-BY-SA-4.0 HotpotQA and FeTaQA under an empty README and MIT HF tag — RAG-only"),
     "hf-dataset:pythainlp/thai-idioms-instruction": ("cc-by-sa-4.0", "Derived from Thai Wiktionary (CC-BY-SA-4.0 ShareAlike), mislabeled cc-by-3.0 on HF — RAG-only"),
+    "hf-dataset:primeqa/clapnq": ("cc-by-sa-3.0", "Derived from Natural Questions Wikipedia passages (CC-BY-SA-3.0 ShareAlike) despite Apache-2.0 wrapper — RAG-only"),
+    "hf-dataset:iapp/iapp_wiki_qa_squad": ("cc-by-sa-3.0", "Derived from Thai Wikipedia articles (CC-BY-SA-3.0 ShareAlike) despite MIT wrapper — RAG-only"),
 }
 
 QUARANTINED_REUPLOADS = {
@@ -343,6 +346,11 @@ QUARANTINED_REUPLOADS = {
     "hf-dataset:pythainlp/thai-sent-local-v2": "README lists isan.clubs.chula.ac.th (CC-BY-SA-NC Non-Commercial) and CC-BY-SA Wiktionary/translation sources despite CC-BY-4.0 tag",
     "hf-dataset:the-mitre-corporation/wizard-spider-cyberattack-timeline-reconstruction": "README states reference timeline construction and summary generation used ten OpenAI GPT-5.5 sessions despite Apache-2.0 tag",
     "hf-dataset:typhoon-ai/thaisafetybench": "README explicitly warns dataset is intended for academic purposes only (non-commercial restriction) despite Apache-2.0 tag",
+    "hf-dataset:aetherprior/c_cwe_grpo": "README Generation section explicitly states Model: gpt-5.4-mini (OpenAI proprietary teacher) despite MIT tag",
+    "hf-dataset:aetherprior/python_cwe_grpo": "Built from the same AetherPrior simple_gen 6_rewritten_guidelines pipeline (gpt-5.4-mini) despite Apache-2.0 tag",
+    "hf-dataset:regularpooria/cve_cwe_software_mapping_dataset": "README states dataset merges zefang-liu/cve-and-cwe-mapping-dataset (Kaggle CC-BY-NC-SA-4.0 Non-Commercial ShareAlike) despite Apache-2.0 tag",
+    "hf-dataset:neuralchemy/prompt-injection-dataset": "README Data Sources table bundles WildGuard / JudgeComparison (Research / gated allenai/wildguardmix GPT-4 synthetic taint) under Apache-2.0 tag",
+    "hf-dataset:neuralchemy/prompt-injection-technique": "Built on the same WildGuard-tainted neuralchemy/Prompt-injection-dataset corpus with Qwen2.5-14B relabeling despite Apache-2.0 tag",
 }
 
 SFT_WEIGHT_TRAP_EXCLUSIONS = {
@@ -422,6 +430,15 @@ SFT_WEIGHT_TRAP_EXCLUSIONS = {
     "hf-dataset:iapp/math-500-th",
     "hf-dataset:jayan12321/rag-evaluation-benchmark",
     "hf-dataset:llmware/rag_instruct_test_dataset2_financial_0.1",
+    "hf-dataset:primeqa/clapnq",
+    "hf-dataset:iapp/iapp_wiki_qa_squad",
+    "hf-dataset:pythainlp/thai-sent-local-v2",
+    "hf-dataset:pythainlp/thai-local-instruction-v2",
+    "hf-dataset:pythainlp/thai-idioms-instruction",
+    "hf-dataset:the-mitre-corporation/wizard-spider-cyberattack-timeline-reconstruction",
+    "hf-dataset:airesearch/wangchanx-legal-thaiccl-rag",
+    "hf-dataset:typhoon-ai/thaisafetybench",
+    "hf-dataset:delores-lin/mdpbench",
     "hf-dataset:sebasastreayah/forge-tool-calling-dataset-v1",
     "hf-dataset:jackyk02/nemotron-rl-indirect-prompt-injection-qwen3.6-35b-a3b-fp8-embeddings-256k",
     "hf-dataset:antoniopelusi/redteaming",
@@ -435,12 +452,12 @@ SFT_WEIGHT_TRAP_EXCLUSIONS = {
     "github:gopasspw/gopass",
     "hf-dataset:alexcuadron/swe-bench-verified-o1-native-tool-calling-reasoning-high-results",
     "hf-dataset:tonygarg/threat-intelligence-dataset",
-    "hf-dataset:airesearch/wangchanx-legal-thaiccl-rag",
-    "hf-dataset:pythainlp/thai-local-instruction-v2",
-    "hf-dataset:pythainlp/thai-sent-local-v2",
-    "hf-dataset:the-mitre-corporation/wizard-spider-cyberattack-timeline-reconstruction",
-    "hf-dataset:typhoon-ai/thaisafetybench",
-    "hf-dataset:pythainlp/thai-idioms-instruction",
+    "hf-dataset:aetherprior/c_cwe_grpo",
+    "hf-dataset:aetherprior/python_cwe_grpo",
+    "hf-dataset:regularpooria/cve_cwe_software_mapping_dataset",
+    "hf-dataset:neuralchemy/prompt-injection-dataset",
+    "hf-dataset:neuralchemy/prompt-injection-technique",
+    "hf-dataset:samliumay/p9_honeypot",
 }
 
 SFT_UNSAFE_CARD_RE = re.compile(
