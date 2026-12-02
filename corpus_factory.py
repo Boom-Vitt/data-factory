@@ -581,7 +581,6 @@ SFT_WEIGHT_TRAP_EXCLUSIONS = {
     "hf-dataset:ismailtasdelen/ethereum-smart-contract-security-qa",
     "hf-dataset:saurav2480/agent-attack-defense-dataset",
     "hf-dataset:milanvelimirovic/code-vulnerability-security-1000",
-    "hf-dataset:logicstar/baxbench",
     "hf-dataset:llmware/rag_instruct_benchmark_tester",
     "hf-dataset:vania-janet/mtrag_taska_results",
     "hf-dataset:solvrenai/hipaa-fda-rag-eval",
@@ -743,6 +742,7 @@ SFT_WEIGHT_TRAP_EXCLUSIONS = {
 }
 
 CARD_SFT_RAG_ONLY_CIDS = {
+    "hf-dataset:logicstar/baxbench",
     "hf-dataset:iapp/openai_humaneval-th",
     "hf-dataset:iapp/math-500-th",
     "hf-dataset:pythainlp/thaisum",

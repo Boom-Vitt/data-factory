@@ -801,7 +801,8 @@
       "all:((\"Thai\" OR \"Southeast Asian\") AND (\"scanned PDF\" OR \"handwritten text recognition\" OR \"key information extraction\" OR \"table parsing\") AND (\"OCR\" OR \"VLM\" OR \"dataset\")) AND (cat:cs.CV OR cat:cs.CL)",
       "all:((\"SEA-DocBench\" OR \"Wayu-Paxa-OCR-Zero\" OR \"OpenThai 2.2 OCR\" OR \"ThaiOCRBench\") AND (\"Thai\" OR \"OCR\" OR \"document parsing\" OR \"handwriting\")) AND (cat:cs.CV OR cat:cs.CL)",
       "all:((\"Thai\" OR \"Southeast Asian\") AND (\"cold-chain waybill\" OR \"ISO calibration certificate\" OR \"e-Customs\" OR \"handwritten form\") AND (\"OCR\" OR \"document understanding\" OR \"VLM\")) AND (cat:cs.CV OR cat:cs.CL)",
-      "all:((\"Thai\" OR \"Southeast Asian\") AND (\"Bill of Lading\" OR \"packaging label\" OR \"tax form\" OR \"handwritten slip\") AND (\"OCR\" OR \"VLM\" OR \"document parsing\")) AND (cat:cs.CV OR cat:cs.CL)"
+      "all:((\"Thai\" OR \"Southeast Asian\") AND (\"Bill of Lading\" OR \"packaging label\" OR \"tax form\" OR \"handwritten slip\") AND (\"OCR\" OR \"VLM\" OR \"document parsing\")) AND (cat:cs.CV OR cat:cs.CL)",
+      "all:((\"Thai\" OR \"Southeast Asian\") AND (\"historical manuscript OCR\" OR \"palm leaf OCR\" OR \"Thai receipt parsing\" OR \"Thai form extraction\") AND (\"dataset\" OR \"benchmark\" OR \"OCR\")) AND (cat:cs.CV OR cat:cs.CL)"
     ],
     "hf_datasets": [
       {
@@ -1384,6 +1385,11 @@
         "sort": "lastModified",
         "direction": "-1",
         "limit": 8
+      },
+      {
+        "search": "thai manuscript ocr",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -1430,7 +1436,8 @@
       "(\"thai-ocr-benchmark\" OR \"thai-document-parsing\" OR \"thai-receipt-ocr\" OR \"thai-handwriting-dataset\") (ocr OR vlm OR dataset OR synthetic) stars:>1 pushed:>2026-01-01",
       "(\"thai-ocr-dataset\" OR \"thai-scanned-pdf\" OR \"thai-table-ocr\" OR \"thai-handwritten-ocr\") (dataset OR parquet OR benchmark OR vlm) stars:>1 pushed:>2025-01-01",
       "(\"evaluation_thai_ocr\" OR \"SEA-DocBench\" OR \"thai-ocr-web\" OR \"FreeThaiOCR\") (ocr OR benchmark OR thai OR handwriting) stars:>1 pushed:>2026-01-01",
-      "(\"thai-handwriting-ocr\" OR \"thai-writing-capture\" OR \"thai-ocr-bench\") (ocr OR handwriting OR thai OR dataset) stars:>0 pushed:>2026-01-01"
+      "(\"thai-handwriting-ocr\" OR \"thai-writing-capture\" OR \"thai-ocr-bench\") (ocr OR handwriting OR thai OR dataset) stars:>0 pushed:>2026-01-01",
+      "(\"thai-receipt-ocr\" OR \"thai-document-parsing\" OR \"thai-manuscript-ocr\" OR \"thai-form-ocr\") (ocr OR vlm OR thai OR dataset) stars:>0 pushed:>2025-01-01"
     ]
   },
   "thai_speech": {
@@ -1484,7 +1491,8 @@
       "all:((\"GigaSpeechBench\" OR \"ML-ListenBench\" OR \"YODAS\" OR \"FLEURS\") AND (\"Thai\" OR \"Southeast Asian\" OR \"low-resource\") AND (\"ASR\" OR \"speech\" OR \"transcription\")) AND (cat:cs.SD OR cat:eess.AS OR cat:cs.CL)",
       "all:((\"Thai\" OR \"Isan\" OR \"Lanna\" OR \"Southeast Asian\") AND (\"speech recognition\" OR \"ASR\" OR \"text-to-speech\" OR \"dialect\") AND (\"corpus\" OR \"benchmark\" OR \"dataset\")) AND (cat:cs.SD OR cat:cs.CL OR cat:eess.AS)",
       "all:((\"THAI-SER\" OR \"Thai-SUP\" OR \"XLSR-Thai\" OR \"Chula Spoofed Speech\" OR \"Isan conversational speech\") AND (\"Thai\" OR \"speech\" OR \"ASR\" OR \"TTS\")) AND (cat:cs.SD OR cat:eess.AS OR cat:cs.CL)",
-      "all:((\"Thai\" OR \"Isan\" OR \"Southeast Asian\") AND (\"single-speaker TTS\" OR \"GigaSpeech2\" OR \"speech alignment\" OR \"streaming ASR\") AND (\"dataset\" OR \"corpus\" OR \"benchmark\")) AND (cat:cs.SD OR cat:eess.AS OR cat:cs.CL)"
+      "all:((\"Thai\" OR \"Isan\" OR \"Southeast Asian\") AND (\"single-speaker TTS\" OR \"GigaSpeech2\" OR \"speech alignment\" OR \"streaming ASR\") AND (\"dataset\" OR \"corpus\" OR \"benchmark\")) AND (cat:cs.SD OR cat:eess.AS OR cat:cs.CL)",
+      "all:((\"Thai\" OR \"Isan\" OR \"Northern Thai\" OR \"Southern Thai\") AND (\"code-switching ASR\" OR \"dialect speech\" OR \"tone recognition\" OR \"speech emotion\") AND (\"corpus\" OR \"dataset\" OR \"benchmark\")) AND (cat:cs.SD OR cat:eess.AS OR cat:cs.CL)"
     ],
     "hf_datasets": [
       {
@@ -2297,6 +2305,16 @@
         "sort": "lastModified",
         "direction": "-1",
         "limit": 8
+      },
+      {
+        "search": "thai dialect speech",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "thai code-switching asr",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -2352,7 +2370,8 @@
       "(\"thai-asr\" OR \"thai-tts\" OR \"thai-whisper\" OR \"thai-speech-corpus\") (dataset OR benchmark OR huggingface OR parquet) stars:>2 pushed:>2026-01-01",
       "(\"thai-asr\" OR \"thai-tts\" OR \"isan-speech\" OR \"thai-dialect-speech\") (dataset OR corpus OR benchmark OR huggingface) stars:>1 pushed:>2025-01-01",
       "(\"typhoon-asr-inference\" OR \"thai-asr-research\" OR \"hiw-whee-concordancer\" OR \"thai-w2p\") (asr OR tts OR speech OR thai OR phoneme) stars:>0 pushed:>2026-01-01",
-      "(\"laoenggo-thai-tts\" OR \"openthai-asr\" OR \"thai-asr-jepa\" OR \"thai-tts-dataset\") (tts OR asr OR speech OR thai) stars:>0 pushed:>2026-01-01"
+      "(\"laoenggo-thai-tts\" OR \"openthai-asr\" OR \"thai-asr-jepa\" OR \"thai-tts-dataset\") (tts OR asr OR speech OR thai) stars:>0 pushed:>2026-01-01",
+      "(\"thai-dialect-asr\" OR \"thai-speech-corpus\" OR \"thai-tts-bench\" OR \"isan-asr\") (asr OR tts OR speech OR audio OR thai) stars:>0 pushed:>2025-01-01"
     ]
   },
   "thai_nlp_code": {
@@ -2400,7 +2419,8 @@
       "all:((\"Thai\" OR \"Southeast Asian\") AND (\"Universal Dependencies\" OR \"dependency treebank\" OR \"low-resource parallel corpus\" OR \"Burmese-Thai\" OR \"Lao-Thai\") AND (\"dataset\" OR \"corpus\" OR \"benchmark\")) AND (cat:cs.CL OR cat:cs.AI)",
       "all:((\"Thai\" OR \"Southeast Asian\") AND (\"instruction tuning\" OR \"code generation\" OR \"legal QA\" OR \"government corpus\") AND (\"open dataset\" OR \"benchmark\" OR \"LLM\")) AND (cat:cs.CL OR cat:cs.AI)",
       "all:((\"CMDF\" OR \"Thai SEC\" OR \"SMOL\" OR \"Thai financial NLP\" OR \"Thai parallel corpus\") AND (\"Thai\" OR \"Southeast Asian\") AND (\"dataset\" OR \"corpus\" OR \"benchmark\")) AND (cat:cs.CL OR cat:cs.AI)",
-      "all:((\"Thai\" OR \"Southeast Asian\") AND (\"text-to-SQL\" OR \"HumanEval\" OR \"MATH-500\" OR \"TSWAP\" OR \"Thai wellness RAG\") AND (\"dataset\" OR \"benchmark\" OR \"LLM\")) AND (cat:cs.CL OR cat:cs.AI)"
+      "all:((\"Thai\" OR \"Southeast Asian\") AND (\"text-to-SQL\" OR \"HumanEval\" OR \"MATH-500\" OR \"TSWAP\" OR \"Thai wellness RAG\") AND (\"dataset\" OR \"benchmark\" OR \"LLM\")) AND (cat:cs.CL OR cat:cs.AI)",
+      "all:((\"Thai\" OR \"Southeast Asian\") AND (\"MASSIVE\" OR \"intent classification\" OR \"transliteration\" OR \"Thai government corpus\" OR \"classical Thai\") AND (\"dataset\" OR \"corpus\" OR \"benchmark\")) AND (cat:cs.CL OR cat:cs.AI)"
     ],
     "hf_datasets": [
       {
@@ -3106,6 +3126,26 @@
         "search": "thai-oldbooks",
         "sort": "downloads",
         "limit": 6
+      },
+      {
+        "search": "thaigov-v2-corpus",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "amazon_massive_intent",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "thai-english-transliteration",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "tlcv2.0_oa",
+        "sort": "downloads",
+        "limit": 6
       }
     ],
     "github": [
@@ -3149,7 +3189,8 @@
       "(\"pythainlp\" OR \"thai-treebank\" OR \"thai-opendata\" OR \"thai-llm-eval\") (dataset OR corpus OR benchmark OR parquet) stars:>2 pushed:>2026-01-01",
       "(\"thai-legal-nlp\" OR \"thai-instruction-tuning\" OR \"thai-code-dataset\" OR \"thai-open-data\") (dataset OR corpus OR benchmark OR jsonl) stars:>2 pushed:>2025-01-01",
       "(\"CMDF_VISTEC\" OR \"thai-financial-nlp\" OR \"thai-parallel-smol\" OR \"thai-legal-rag\") (dataset OR corpus OR nlp OR thai) stars:>0 pushed:>2026-01-01",
-      "(\"thai2sql\" OR \"humaneval-th\" OR \"math-500-th\" OR \"thai-code-benchmark\") (thai OR sql OR python OR benchmark) stars:>0 pushed:>2025-01-01"
+      "(\"thai2sql\" OR \"humaneval-th\" OR \"math-500-th\" OR \"thai-code-benchmark\") (thai OR sql OR python OR benchmark) stars:>0 pushed:>2025-01-01",
+      "(\"thai-english-transliteration\" OR \"thaigov-v2-corpus\" OR \"thai-intent-classification\" OR \"thai-massive\") (thai OR nlp OR dataset OR corpus) stars:>0 pushed:>2024-01-01"
     ]
   },
   "cyber_blue": {
@@ -3932,7 +3973,11 @@
       "all:((\"MITRE ATT&CK\" OR \"MITRE ATLAS\") AND (\"symbolic planning\" OR \"Caldera\" OR \"cyberattack emulation\" OR \"threat report\") AND (\"LLM\" OR \"dataset\" OR \"benchmark\")) AND (cat:cs.CR OR cat:cs.AI)",
       "all:((\"Autonomous Adversary\" OR \"ACEA\" OR \"Adversarial Co-Evolution Arena\" OR \"AuditBench\") AND (\"red teaming\" OR \"adversary emulation\" OR \"MITRE ATT&CK\" OR \"LLM\")) AND (cat:cs.CR OR cat:cs.AI)",
       "all:((\"MCP Security Bench\" OR \"MCPShield\" OR \"MCPTox\" OR \"Saber\") AND (\"Model Context Protocol\" OR \"coding agents\" OR \"operational safety\" OR \"tool poisoning\")) AND (cat:cs.CR OR cat:cs.AI)",
-      "all:((\"Gate AI\" OR \"mosscap\" OR \"indirect prompt injection\" OR \"multilingual jailbreak\") AND (\"benchmark\" OR \"evaluation\" OR \"guardrail\" OR \"dataset\")) AND (cat:cs.CR OR cat:cs.AI OR cat:cs.CL)"
+      "all:((\"Gate AI\" OR \"mosscap\" OR \"indirect prompt injection\" OR \"multilingual jailbreak\") AND (\"benchmark\" OR \"evaluation\" OR \"guardrail\" OR \"dataset\")) AND (cat:cs.CR OR cat:cs.AI OR cat:cs.CL)",
+      "all:((\"AttackSeqBench\" OR \"Mapping CVEs to MITRE ATT&CK\" OR \"End-to-End Adversary Emulation\") AND (\"MITRE ATT&CK\" OR \"Caldera\" OR \"CTI\" OR \"adversary emulation\" OR \"LLM\")) AND (cat:cs.CR OR cat:cs.AI)",
+      "all:((\"LongPIBench\" OR \"AI-Infra-Guard\" OR \"PIMiner\" OR \"IPIArena\") AND (\"prompt injection\" OR \"agentic red teaming\" OR \"MITRE ATLAS\" OR \"benchmark\")) AND (cat:cs.CR OR cat:cs.AI)",
+      "all:((\"Exposed by Design\" OR \"Corvus\" OR \"MCP Security Vulnerability Dataset\" OR \"Formal Security Framework for MCP\") AND (\"Model Context Protocol\" OR \"MCP\" OR \"tool poisoning\" OR \"CVE\")) AND (cat:cs.CR OR cat:cs.AI)",
+      "all:((\"automated exploit generation\" OR \"agentic pentesting\" OR \"tool-poisoning\") AND (\"vulnerability\" OR \"red teaming\" OR \"benchmark\" OR \"LLM\")) AND (cat:cs.CR OR cat:cs.SE OR cat:cs.AI)"
     ],
     "hf_datasets": [
       {
@@ -4483,6 +4528,22 @@
         "search": "Exploit_Database_Dataset",
         "sort": "downloads",
         "limit": 6
+      },
+      {
+        "search": "prompt-guard-lab",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "rag-boundary-lab",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "indirect prompt injection benchmark",
+        "sort": "lastModified",
+        "direction": "-1",
+        "limit": 8
       }
     ],
     "github": [
@@ -4532,7 +4593,10 @@
       "(\"mitre-atlas\" OR \"atlas-data\" OR \"caldera\" OR \"symbolic-planning\") (\"adversary-emulation\" OR \"red-team\" OR \"agentic\" OR \"dataset\") stars:>5 pushed:>2025-10-01",
       "(\"MCPShield\" OR \"MCPTox\" OR \"mcp-security-bench\" OR \"AI-Red-Teaming\") (\"mitre-atlas\" OR \"owasp\" OR \"mcp\" OR \"red-team\" OR \"benchmark\") stars:>3 pushed:>2025-10-01",
       "(\"Autonomous-Adversary\" OR \"ACEA\" OR \"AuditBench\" OR \"CySecBench\") (\"red-teaming\" OR \"adversary-emulation\" OR \"mitre-attack\" OR \"benchmark\") stars:>3 pushed:>2025-10-01",
-      "(\"mosscap\" OR \"zn-prompt-injection\" OR \"nano-guard\" OR \"prompt-injection-guard\") (\"prompt-injection\" OR \"jailbreak\" OR \"guardrail\" OR \"dataset\") stars:>3 pushed:>2025-10-01"
+      "(\"mosscap\" OR \"zn-prompt-injection\" OR \"nano-guard\" OR \"prompt-injection-guard\") (\"prompt-injection\" OR \"jailbreak\" OR \"guardrail\" OR \"dataset\") stars:>3 pushed:>2025-10-01",
+      "(\"AttackSeqBench\" OR \"AI-Infra-Guard\" OR \"LongPIBench\" OR \"IPIArena\") (\"red-teaming\" OR \"prompt-injection\" OR \"mitre-attack\" OR \"mitre-atlas\" OR \"benchmark\") stars:>3 pushed:>2025-10-01",
+      "(\"Corvus\" OR \"mcp-vulnerability-dataset\" OR \"mcp-security-assessment\" OR \"AML.T0051\") (\"mcp\" OR \"mitre-atlas\" OR \"red-teaming\" OR \"security\") stars:>3 pushed:>2025-10-01",
+      "(\"prompt-guard-lab\" OR \"rag-boundary-lab\" OR \"agent-access-boundary\" OR \"canary-leakage\") (\"red-teaming\" OR \"prompt-injection\" OR \"canary\" OR \"security\") stars:>2 pushed:>2025-10-01"
     ]
   },
   "cyber_purple": {
@@ -4602,7 +4666,8 @@
       "all:((\"MITRE D3FEND\" OR \"detection engineering\" OR \"purple team\") AND (\"Sigma\" OR \"KQL\" OR \"ATT&CK\" OR \"agent firewall\") AND (\"dataset\" OR \"benchmark\" OR \"telemetry\")) AND (cat:cs.CR OR cat:cs.AI)",
       "all:((\"purple team\" OR \"adversary emulation\" OR \"detection engineering\" OR \"MITRE D3FEND\") AND (\"Sigma\" OR \"YARA\" OR \"KQL\" OR \"telemetry\" OR \"SOC\") AND (\"dataset\" OR \"benchmark\" OR \"LLM\")) AND (cat:cs.CR OR cat:cs.AI)",
       "all:((\"EDR evasion\" OR \"AMSI bypass\" OR \"ETW patching\" OR \"indirect syscalls\") AND (\"detection engineering\" OR \"Sigma\" OR \"purple team\" OR \"MITRE D3FEND\")) AND (cat:cs.CR OR cat:cs.AI)",
-      "all:((\"Active Directory\" OR \"Kerberoasting\" OR \"BloodHound\") AND (\"attack path\" OR \"detection engineering\" OR \"purple team\" OR \"SIEM\")) AND (cat:cs.CR OR cat:cs.AI)"
+      "all:((\"Active Directory\" OR \"Kerberoasting\" OR \"BloodHound\") AND (\"attack path\" OR \"detection engineering\" OR \"purple team\" OR \"SIEM\")) AND (cat:cs.CR OR cat:cs.AI)",
+      "all:((\"atomic red team\" OR \"CALDERA\" OR \"detection-as-code\" OR \"threat-informed defense\") AND (\"Sigma\" OR \"YARA\" OR \"MITRE ATT&CK\" OR \"purple team\")) AND (cat:cs.CR OR cat:cs.AI)"
     ],
     "hf_datasets": [
       {
@@ -5391,6 +5456,12 @@
         "author": "pyToshka",
         "sort": "downloads",
         "limit": 6
+      },
+      {
+        "search": "purple team attack telemetry",
+        "sort": "lastModified",
+        "direction": "-1",
+        "limit": 8
       }
     ],
     "github": [
@@ -5487,7 +5558,8 @@
       "(\"detection-engineering\" OR \"purple-team\" OR \"mitre-d3fend\") (sigma OR kql OR yara OR atomic-red-team) stars:>20 pushed:>2026-01-01",
       "(\"mitre-d3fend\" OR \"purple-team-eval\" OR \"agent-firewall\" OR \"sigma-detection-rules\") (sigma OR yara OR kql OR benchmark OR dataset) stars:>5 pushed:>2026-01-01",
       "(\"purple-team-dataset\" OR \"detection-engineering-benchmark\" OR \"attack-emulation-telemetry\" OR \"d3fend-mapping\") (sigma OR yara OR kql OR mitre) stars:>5 pushed:>2025-01-01",
-      "(\"edr-evasion\" OR \"amsi-detection\" OR \"etw-detection\" OR \"purple-team-lab\") (sigma OR yara OR sysmon OR mitre) stars:>15 pushed:>2026-01-01"
+      "(\"edr-evasion\" OR \"amsi-detection\" OR \"etw-detection\" OR \"purple-team-lab\") (sigma OR yara OR sysmon OR mitre) stars:>15 pushed:>2026-01-01",
+      "(\"detection-as-code\" OR \"purple-team-telemetry\" OR \"caldera-adversary\" OR \"attack-flow-dataset\") (sigma OR mitre OR yara OR sysmon) stars:>5 pushed:>2025-06-01"
     ]
   },
   "cyber_yellow": {
@@ -5527,7 +5599,10 @@
       "all:((\"CISA KEV\" OR \"EPSS\" OR \"SSVC\" OR \"CVSS v4\") AND (\"vulnerability prioritization\" OR \"remediation\" OR \"CWE-699\" OR \"AppSec\") AND (\"dataset\" OR \"benchmark\" OR \"LLM\")) AND (cat:cs.CR OR cat:cs.SE)",
       "all:((\"PatchBench\" OR \"SECVULEVAL\" OR \"vulnerability patching benchmarks\" OR \"Metrics Failure\") AND (\"vulnerability repair\" OR \"vulnerability patching\" OR \"CWE\" OR \"CVE\")) AND (cat:cs.CR OR cat:cs.SE)",
       "all:((\"Sifting the Noise\" OR \"false positive filtering\" OR \"CodeQL query refinement\" OR \"FormAI\") AND (\"SAST\" OR \"OWASP Benchmark\" OR \"static analysis\" OR \"vulnerability detection\")) AND (cat:cs.CR OR cat:cs.SE)",
-      "all:((\"AI-SaaS AppSec\" OR \"AI-native vulnerability\" OR \"GRPO\" OR \"CWE-Bench-Java\") AND (\"CWE\" OR \"OWASP\" OR \"secure coding\" OR \"vulnerability detection\")) AND (cat:cs.CR OR cat:cs.SE)"
+      "all:((\"AI-SaaS AppSec\" OR \"AI-native vulnerability\" OR \"GRPO\" OR \"CWE-Bench-Java\") AND (\"CWE\" OR \"OWASP\" OR \"secure coding\" OR \"vulnerability detection\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"Vul4Py\" OR \"Kumushi\" OR \"Vul-R2\" OR \"paired oracles\") AND (\"automated vulnerability repair\" OR \"vulnerability patching\" OR \"root-cause\" OR \"CWE\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"RealSec-bench\" OR \"Last Secure Code Benchmark\" OR \"SecurePass@K\") AND (\"secure code generation\" OR \"CWE\" OR \"KEV\" OR \"coding agent\" OR \"benchmark\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"SecGent\" OR \"CAT-RAG\" OR \"CodeGuard+\" OR \"CWEval\") AND (\"secure code generation\" OR \"CodeQL\" OR \"SAST\" OR \"CWE\" OR \"AppSec\")) AND (cat:cs.CR OR cat:cs.SE)"
     ],
     "hf_datasets": [
       {
@@ -5898,6 +5973,21 @@
         "search": "turkish_cyber_security_controls_benchmark",
         "sort": "downloads",
         "limit": 6
+      },
+      {
+        "search": "solidity_vulnerability_audit_dataset",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "vuln-priority-lab",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "CVE_CWE_Software_Mapping_Dataset",
+        "sort": "downloads",
+        "limit": 6
       }
     ],
     "github": [
@@ -5940,7 +6030,10 @@
       "(\"cvss-v4\" OR \"cwe-699\" OR \"ssvc-triage\" OR \"epss-remediation\") (\"vulnerability\" OR \"dataset\" OR \"appsec\" OR \"cve\") stars:>3 pushed:>2025-10-01",
       "(\"PatchBench\" OR \"SECVULEVAL\" OR \"CWE-Bench-Java\" OR \"Awesome-LLMs-for-Vulnerability-Detection\") (\"vulnerability\" OR \"cwe\" OR \"cve\" OR \"sast\" OR \"patch\") stars:>3 pushed:>2025-10-01",
       "(\"red-team-appsec-benchmark\" OR \"repo2rlenv-cve-patches\" OR \"cwe-grpo\" OR \"cve-to-cwe\") (\"appsec\" OR \"owasp\" OR \"cwe\" OR \"cve\" OR \"vulnerability\") stars:>3 pushed:>2025-10-01",
-      "(\"sast-false-positive\" OR \"agentic-codeql\" OR \"owasp-benchmark-llm\" OR \"ai-native-appsec\") (\"sast\" OR \"dast\" OR \"owasp\" OR \"vulnerability-repair\") stars:>3 pushed:>2025-10-01"
+      "(\"sast-false-positive\" OR \"agentic-codeql\" OR \"owasp-benchmark-llm\" OR \"ai-native-appsec\") (\"sast\" OR \"dast\" OR \"owasp\" OR \"vulnerability-repair\") stars:>3 pushed:>2025-10-01",
+      "(\"Vul4Py\" OR \"Kumushi\" OR \"Vul-R2\" OR \"paired-oracle\") (\"vulnerability-repair\" OR \"cwe\" OR \"cve\" OR \"appsec\" OR \"benchmark\") stars:>3 pushed:>2025-10-01",
+      "(\"RealSec-bench\" OR \"Last-Secure-Code-Benchmark\" OR \"CodeGuard+\" OR \"CWEval\") (\"secure-coding\" OR \"cwe\" OR \"sast\" OR \"codeql\" OR \"benchmark\") stars:>3 pushed:>2025-10-01",
+      "(\"SecGent\" OR \"CAT-RAG\" OR \"solidity-vulnerability-audit\" OR \"vuln-priority-lab\") (\"vulnerability\" OR \"audit\" OR \"cwe\" OR \"kev\" OR \"epss\") stars:>2 pushed:>2025-10-01"
     ]
   },
   "devsecops_coding": {
@@ -6006,7 +6099,11 @@
       "all:((\"MCPSecBench\" OR \"MCP Security Bench\" OR \"tool poisoning\" OR \"path traversal\") AND (\"Model Context Protocol\" OR \"MCP\" OR \"CVE\" OR \"security\")) AND (cat:cs.CR OR cat:cs.SE)",
       "all:((\"SWE-Bench ProMax\" OR \"SWE-DeceptionBench\" OR \"SWE-Test\" OR \"SEC-bench\") AND (\"SWE-bench\" OR \"coding agent\" OR \"vulnerability\" OR \"sandbox\" OR \"patch\")) AND (cat:cs.CR OR cat:cs.SE)",
       "all:((\"Human-Anchored Security Benchmark\" OR \"GenIaC-SecBench\" OR \"IaC-Guard-V\" OR \"Helm charts\") AND (\"Terraform\" OR \"Kubernetes\" OR \"IaC\" OR \"Checkov\" OR \"KICS\")) AND (cat:cs.CR OR cat:cs.SE)",
-      "all:((\"Sigstore\" OR \"in-toto\" OR \"SLSA provenance\" OR \"DSSE\") AND (\"GitHub Actions\" OR \"CI/CD\" OR \"build integrity\" OR \"supply chain\")) AND (cat:cs.CR OR cat:cs.SE)"
+      "all:((\"Sigstore\" OR \"in-toto\" OR \"SLSA provenance\" OR \"DSSE\") AND (\"GitHub Actions\" OR \"CI/CD\" OR \"build integrity\" OR \"supply chain\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"IssueTrojanBench\" OR \"HarnessSecurity-Bench\" OR \"SWE-CC\" OR \"SWE-Chain\") AND (\"coding agent\" OR \"SWE-bench\" OR \"sandbox\" OR \"security\" OR \"policy\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"STRIDE-Based Threat Modelling\" OR \"NIST SSDF\" OR \"OWASP Top 10 CI/CD\") AND (\"CI/CD\" OR \"SLSA\" OR \"supply chain\" OR \"Kubernetes\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"Mapping Digital Systems with Bill of Materials\" OR \"AI-BOM\" OR \"CBOM\" OR \"VEX\") AND (\"SBOM\" OR \"CycloneDX\" OR \"SPDX\" OR \"supply chain\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"Terminal-Bench Pro\" OR \"SWE-Review-Bench\" OR \"container sandbox\" OR \"executable verification\") AND (\"coding agent\" OR \"terminal\" OR \"code review\" OR \"benchmark\")) AND (cat:cs.SE OR cat:cs.CR)"
     ],
     "hf_datasets": [
       {
@@ -6599,6 +6696,36 @@
         "author": "vchirrav",
         "sort": "downloads",
         "limit": 6
+      },
+      {
+        "search": "SWE-Review-Bench",
+        "author": "Lego-X",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "bash-instruct-55k",
+        "author": "F-A-I-L",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "mcp-registry",
+        "author": "Vinkius",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "terminal-bench-pro",
+        "author": "alibabagroup",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "SWE-Touch",
+        "author": "Trae1ounG",
+        "sort": "downloads",
+        "limit": 6
       }
     ],
     "github": [
@@ -6713,7 +6840,14 @@
       "repo:sattyamjjain/agent-audit-kit",
       "repo:sbom-tool/sbom-tools-action",
       "repo:PrismorSec/prismor",
-      "repo:erkamyaman/safe-anything"
+      "repo:erkamyaman/safe-anything",
+      "repo:HeadyZhang/agent-audit",
+      "repo:MCP-Audit/MCTS",
+      "repo:guacsec/guac",
+      "repo:CycloneDX/cdxgen",
+      "repo:chainloop-dev/chainloop",
+      "repo:chainguard-dev/apko",
+      "repo:chainguard-dev/melange"
     ]
   }
 }

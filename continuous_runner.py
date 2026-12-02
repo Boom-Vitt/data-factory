@@ -154,7 +154,7 @@ def run_one_mega_cycle(staging_dir=None, repo_dir=None, synth_ocr_count=350, row
     # 5. Userspace SMB3 NAS Upload
     nas_res = {}
     try:
-        nas_res = nas_smb_turbo.sync_to_nas_smb3(staging)
+        nas_res = nas_smb_turbo.sync_to_nas_smb3(staging, offload_over_gb=30.0)
         _log(nas_res.get("message", "NAS sync completed"), log_path)
     except Exception as e:
         _log(f"NAS SMB3 sync error: {e}", log_path)
