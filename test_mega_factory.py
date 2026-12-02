@@ -1177,4 +1177,93 @@ for _v_df01 in (
     assert _v_df01 in _verified_set, _v_df01
 assert "thanatchon36/illegal-lending-supervision" in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES
 
+# DF-02 Frontier RAG: verified free_commercial RAG/reranker sources & pointwise/enterprise/10-K schema extraction
+for _v_df02 in (
+    ("rag_frontier", "jc4845/sec-10k-retrieval-qa"),
+    ("rag_frontier", "Karmane/enterprise-rag-internal-knowledge-search-benchmark-sample"),
+    ("rag_frontier", "mteb/RARbMath"),
+    ("rag_frontier", "mteb/mFollowIR"),
+):
+    assert _v_df02 in _verified_set, _v_df02
+    assert _v_df02[1].lower() in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES, _v_df02[1]
+
+_otel_r, _ = bulk_harvester._row_to_rag_and_sft(
+    "rag_frontier",
+    "att/OTel-Reranker",
+    "apache-2.0",
+    0,
+    {
+        "sentence_0": "How does 5G NR beam management recover from beam failure in 3GPP TS 38.213?",
+        "sentence_1": "In 3GPP TS 38.213, UE monitors beam failure detection reference signals and triggers a PRACH-based recovery request when quality falls below threshold.",
+        "label": 0.96,
+    },
+)
+assert _otel_r and "3GPP TS 38.213" in _otel_r and "PRACH-based recovery" in _otel_r
+_ent_r, _ = bulk_harvester._row_to_rag_and_sft(
+    "rag_frontier",
+    "Karmane/enterprise-rag-internal-knowledge-search-benchmark-sample",
+    "cc-by-4.0",
+    0,
+    {
+        "query_text": "What is the due date for engineering ticket NM-118?",
+        "gold_answer": "The due date for NM-118 is 2026-03-22.",
+        "evidence_summary": "Nimbus SSO engineering ticket NM-118 specifies rollout completion by 2026-03-22.",
+    },
+)
+assert _ent_r and "NM-118" in _ent_r and "2026-03-22" in _ent_r
+
+# DF-07 Cycle: RL path-pointer stub & blind VQA metadata rejection, Thai broken space before ำ repair,
+# PromptPay QR zero-padding safety in OCR sanitization, empty ground_truth dict pruning & tier-level image SHA dedup
+_lego_stub_r, _lego_stub_s = bulk_harvester._row_to_rag_and_sft(
+    "devsecops_coding",
+    "Lego-X/Lego-RL-SWE-Bench-Verified",
+    "apache-2.0",
+    0,
+    {
+        "prompt": [{"content": "/mnt/public/coding_rl/harbor_swe_val_tasks_official/astropy__astropy-12907", "role": "user"}],
+        "reward_model": {"ground_truth": None, "style": "rule"},
+        "extra_info": {"data_source": "harbor", "harbor_task_path": "/mnt/public/coding_rl/harbor_swe_val_tasks_official/astropy__astropy-12907"},
+    },
+)
+assert _lego_stub_r is None and _lego_stub_s is None, "Harbor RL container path-pointer stub must be rejected"
+
+_vqa_stub_r, _vqa_stub_s = bulk_harvester._row_to_rag_and_sft(
+    "rag_frontier",
+    "example/blind_vqa_eval",
+    "mit",
+    0,
+    {
+        "questionId": "57344",
+        "query": "What is the dividend payout in 2012?",
+        "docId": 4720,
+        "image_filename": "rnbx0223",
+        "answer": None,
+        "data_split": "test",
+    },
+)
+assert _vqa_stub_r is None and _vqa_stub_s is None, "Blind VQA null-answer metadata stub must be rejected"
+
+assert bulk_harvester._redact_all("ใบส ำคัญแสดงสิทธิอนุพันธ์") == "ใบสำคัญแสดงสิทธิอนุพันธ์"
+_promptpay_qr = '{"merchant_name": "บริษัท บิลด์พลัส จำกัด", "qr_payload": "1129370016A000000677010111021300000000000005802TH5303764540841032.3663046"}'
+_pp_san = thai_ocr_forge._sanitize_ocr_text(_promptpay_qr)
+assert "บริษัท บิลด์พลัส จำกัด" in _pp_san and "0000000000000" in _pp_san, "PromptPay zero-padded QR must not be wiped by filler guard"
+assert thai_ocr_forge._sanitize_ocr_text("9999999999999999") == "", "Non-zero repeated digit filler must still be rejected"
+assert thai_ocr_forge._sanitize_ocr_text("ใบส ำคัญแสดงสิทธิ") == "ใบสำคัญแสดงสิทธิ"
+assert not thai_ocr_forge._has_nonempty_ground_truth({"file_name": "clean/images/TH-INV-000051_clean.jpg", "ground_truth": ""})
+assert thai_ocr_forge._has_nonempty_ground_truth({"file_name": "a.jpg", "ground_truth": '{"total": 100}'})
+with tempfile.TemporaryDirectory() as _td_tier:
+    _tier_dir = Path(_td_tier) / "ocr_images" / "real_commercial"
+    (_tier_dir / "ds_a").mkdir(parents=True)
+    (_tier_dir / "ds_b").mkdir(parents=True)
+    (_tier_dir / "ds_a" / "labels.jsonl").write_text(json.dumps({"id": "a:1", "image_sha256": "deadbeef1234", "text": "สวัสดี"}) + "\n", encoding="utf-8")
+    _tier_shas = thai_ocr_forge._load_tier_seen_image_shas(_tier_dir, exclude_labels_file=_tier_dir / "ds_b" / "labels.jsonl")
+    assert "deadbeef1234" in _tier_shas, _tier_shas
+    (_tier_dir / "ds_b" / "labels.jsonl").write_text(
+        json.dumps({"id": "b:1", "image_sha256": "aaa1", "ground_truth": {"file_name": "x.jpg", "ground_truth": ""}}) + "\n"
+        + json.dumps({"id": "b:2", "image_sha256": "aaa2", "ground_truth": {"file_name": "y.jpg", "ground_truth": '{"merchant_name": "ร้านกาแฟ"}'}}) + "\n",
+        encoding="utf-8",
+    )
+    _rep_gt = thai_ocr_forge.repair_ocr_labels(_td_tier)
+    assert _rep_gt["corrupt_or_empty_removed"] == 1, _rep_gt
+
 print("mega_factory ok")

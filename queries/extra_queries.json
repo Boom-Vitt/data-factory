@@ -41,7 +41,10 @@
       "all:((\"RAG-Faith-Bench\" OR \"Multi-Hop RAG Diagnostics\" OR \"parametric knowledge filtering\" OR \"contextual faithfulness\" OR \"adaptive GraphRAG\") AND (\"RAG\" OR \"retrieval-augmented\" OR \"GraphRAG\" OR \"benchmark\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.AI)",
       "all:((\"UniGFM-RAG\" OR \"FlowRAG\" OR \"DOTRAG\" OR \"Deep GraphRAG\" OR \"LinearRAG\" OR \"NodeRAG\") AND (\"GraphRAG\" OR \"knowledge graph\" OR \"retrieval-augmented\" OR \"RAG\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.AI)",
       "all:((\"MIDR\" OR \"VaRS-Doc\" OR \"VisDocAgentBench\" OR \"Multi-Vector Index Compression\" OR \"VAREX\") AND (\"visual document retrieval\" OR \"multimodal RAG\" OR \"late interaction\" OR \"document\")) AND (cat:cs.IR OR cat:cs.CV OR cat:cs.CL)",
-      "all:((\"Verbal-R3\" OR \"Agentic-R\" OR \"TreePS-RAG\" OR \"Do We Still Need GraphRAG\" OR \"Recursive Crawling\") AND (\"agentic RAG\" OR \"reranker\" OR \"retrieval-augmented\" OR \"GraphRAG\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.AI)"
+      "all:((\"Verbal-R3\" OR \"Agentic-R\" OR \"TreePS-RAG\" OR \"Do We Still Need GraphRAG\" OR \"Recursive Crawling\") AND (\"agentic RAG\" OR \"reranker\" OR \"retrieval-augmented\" OR \"GraphRAG\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.AI)",
+      "all:((\"Instinct-Reranker\" OR \"Decision Models as Rerankers\" OR \"ConTra\" OR \"ColBERT-Att\" OR \"Agentic-AutoRAG\") AND (\"reranker\" OR \"contextual retrieval\" OR \"late interaction\" OR \"RAG\")) AND (cat:cs.IR OR cat:cs.CL OR cat:cs.AI)",
+      "all:((\"Granite Embedding Vision\" OR \"OmniEVIE\" OR \"VisR-RAG-Fin\" OR \"MMGraph-Agent\" OR \"TopoGraphRAG-Bench\") AND (\"multimodal\" OR \"visual document\" OR \"GraphRAG\" OR \"retrieval\")) AND (cat:cs.IR OR cat:cs.CV OR cat:cs.CL)",
+      "all:((\"KnowledgeClaw\" OR \"ArcRAG\" OR \"PAGE-RAG\" OR \"DAMI\" OR \"Multimodal Evidence Acquisition\") AND (\"agentic\" OR \"knowledge graph\" OR \"long-context retrieval\" OR \"RAG\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.AI)"
     ],
     "hf_datasets": [
       {
@@ -368,6 +371,31 @@
         "search": "qasc",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "OTel-Reranker",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "sec-10k-retrieval-qa",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "enterprise-rag-internal-knowledge",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "RARbMath",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "mFollowIR",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -400,7 +428,9 @@
       "\"agenticrag-benchmark\" OR \"TechRAG\" OR \"MED-VRAG\" OR \"TrioRAG\" OR \"ResRank\" rag OR retrieval stars:>5 pushed:>2025-06-01",
       "\"rag-faithfulness\" OR \"multihop-rag-benchmark\" OR \"adaptive-graphrag\" OR \"ColSmol\" OR \"FollowIR\" rag OR retrieval stars:>5 pushed:>2025-06-01",
       "\"UniGFM-RAG\" OR \"FlowRAG\" OR \"DOTRAG\" OR \"LinearRAG\" OR \"NodeRAG\" rag OR graphrag stars:>5 pushed:>2025-06-01",
-      "\"Verbal-R3\" OR \"Agentic-R\" OR \"TreePS-RAG\" OR \"VisDocAgentBench\" OR \"MIDR\" rag OR retrieval OR reranker stars:>5 pushed:>2025-06-01"
+      "\"Verbal-R3\" OR \"Agentic-R\" OR \"TreePS-RAG\" OR \"VisDocAgentBench\" OR \"MIDR\" rag OR retrieval OR reranker stars:>5 pushed:>2025-06-01",
+      "\"Agentic-AutoRAG\" OR \"MemGraphRAG\" OR \"pylate-rs\" OR \"Instinct-Reranker\" OR \"ArcRAG\" rag OR retrieval OR reranker stars:>5 pushed:>2025-06-01",
+      "\"MMGraph-Agent\" OR \"TopoGraphRAG\" OR \"OmniEVIE\" OR \"Granite-Embedding-Vision\" OR \"ColBERT-Att\" rag OR retrieval OR graphrag stars:>5 pushed:>2025-06-01"
     ]
   },
   "thai_ocr": {
@@ -428,7 +458,8 @@
       "all:((\"Thai\" OR \"Southeast Asian\") AND (\"synthetic document\" OR \"document parsing\" OR \"OCR benchmark\" OR \"bounding box\" OR \"reading order\")) AND (cat:cs.CV OR cat:cs.CL)",
       "all:((\"Nemotron-3.5-Parse\" OR \"OCR-Synthetic-Multilingual\" OR \"Multilingual OCR Annotation\" OR \"Thai street scene text\") AND (\"OCR\" OR \"document parsing\" OR \"Thai\" OR \"layout\")) AND (cat:cs.CV OR cat:cs.CL)",
       "all:((\"Thai\" OR \"Southeast Asian\") AND (\"receipt\" OR \"invoice\" OR \"tax form\" OR \"key information extraction\") AND (\"OCR\" OR \"VLM\" OR \"document understanding\")) AND (cat:cs.CV OR cat:cs.CL)",
-      "all:((\"Wayu-Paxa-OCR-Zero\" OR \"Typhoon OCR 2\" OR \"PM4Bench\" OR \"How Far Can Synthetic Data Take Thai OCR\") AND (\"OCR\" OR \"document\" OR \"Thai\" OR \"multilingual\")) AND (cat:cs.CV OR cat:cs.CL)"
+      "all:((\"Wayu-Paxa-OCR-Zero\" OR \"Typhoon OCR 2\" OR \"PM4Bench\" OR \"How Far Can Synthetic Data Take Thai OCR\") AND (\"OCR\" OR \"document\" OR \"Thai\" OR \"multilingual\")) AND (cat:cs.CV OR cat:cs.CL)",
+      "all:((\"magazines-multilingual-vqa\" OR \"Adaption-low-resource-doc-qa\" OR \"OpenThai 2.1 OCR\" OR \"Thai handwritten slips\") AND (\"OCR\" OR \"document\" OR \"Thai\" OR \"multilingual\")) AND (cat:cs.CV OR cat:cs.CL)"
     ],
     "hf_datasets": [
       {
@@ -801,6 +832,16 @@
         "search": "thai-ocr-test",
         "sort": "downloads",
         "limit": 5
+      },
+      {
+        "search": "Adaption-low-resource-doc-qa",
+        "sort": "downloads",
+        "limit": 5
+      },
+      {
+        "search": "magazines-multilingual-vqa",
+        "sort": "downloads",
+        "limit": 5
       }
     ],
     "github": [
@@ -831,7 +872,8 @@
       "(\"thai-ocr\" OR \"thai-document-parsing\" OR \"thai-handwriting\") (\"vlm\" OR \"ocr\" OR \"dataset\") stars:>1 pushed:>2025-06-01",
       "(\"thai-handwriting-ocr\" OR \"thai-writing-capture\" OR \"ocr-thai-v2\" OR \"Nemotron-3.5-Parse\") stars:>0 pushed:>2025-06-01",
       "(\"thai\" OR \"thailand\") (\"receipt-kie\" OR \"invoice-ocr\" OR \"handwriting-ocr\" OR \"thai-vlm\") (\"ocr\" OR \"dataset\" OR \"benchmark\") stars:>1 pushed:>2025-06-01",
-      "(\"typhoon-ocr2\" OR \"PM4Bench\" OR \"thai-receipt-ocr-bench\" OR \"Wayu-Paxa-OCR\") stars:>0 pushed:>2025-06-01"
+      "(\"typhoon-ocr2\" OR \"PM4Bench\" OR \"thai-receipt-ocr-bench\" OR \"Wayu-Paxa-OCR\") stars:>0 pushed:>2025-06-01",
+      "(\"evaluation_thai_ocr\" OR \"thai-ocr-web\" OR \"thai-handwriting-ocr\" OR \"FreeThaiOCR\") stars:>0 pushed:>2026-01-01"
     ]
   },
   "thai_speech": {
@@ -864,7 +906,8 @@
       "all:((\"OmniVoice\" OR \"GigaSpeechBench\" OR \"Thai voice cloning\" OR \"Thai zero-shot TTS\") AND (\"Thai\" OR \"multilingual\" OR \"speech\" OR \"TTS\")) AND (cat:cs.SD OR cat:eess.AS OR cat:cs.CL)",
       "all:((\"Thai\" OR \"Isan\" OR \"Southeast Asian\") AND (\"Whisper\" OR \"MMS\" OR \"wav2vec\" OR \"HuBERT\") AND (\"ASR\" OR \"speech recognition\" OR \"tone\" OR \"dialect\")) AND (cat:cs.SD OR cat:eess.AS OR cat:cs.CL)",
       "all:((\"Thai\" OR \"Southeast Asian\") AND (\"speaker diarization\" OR \"forced alignment\" OR \"phoneme\" OR \"G2P\" OR \"prosody\") AND (\"speech\" OR \"TTS\" OR \"ASR\")) AND (cat:cs.SD OR cat:eess.AS OR cat:cs.CL)",
-      "all:((\"Typhoon ASR Edge\" OR \"THAI-SER\" OR \"LOTUSDIS\" OR \"Thai Speech Emotion\") AND (\"Thai\" OR \"ASR\" OR \"speech\" OR \"keyword boosting\")) AND (cat:cs.SD OR cat:eess.AS OR cat:cs.CL)"
+      "all:((\"Typhoon ASR Edge\" OR \"THAI-SER\" OR \"LOTUSDIS\" OR \"Thai Speech Emotion\") AND (\"Thai\" OR \"ASR\" OR \"speech\" OR \"keyword boosting\")) AND (cat:cs.SD OR cat:eess.AS OR cat:cs.CL)",
+      "all:((\"OmniVoice\" OR \"TVSpeech\" OR \"Thai speech emotion\" OR \"Thai regional dialect\") AND (\"Thai\" OR \"TTS\" OR \"ASR\" OR \"speech\")) AND (cat:cs.SD OR cat:eess.AS OR cat:cs.CL)"
     ],
     "hf_datasets": [
       {
@@ -1431,6 +1474,11 @@
         "search": "LOTUSDIS",
         "sort": "downloads",
         "limit": 5
+      },
+      {
+        "search": "omnivoice-th",
+        "sort": "downloads",
+        "limit": 5
       }
     ],
     "github": [
@@ -1468,7 +1516,8 @@
       "(\"OmniVoice\" OR \"laoenggo-thai-tts-phase1\" OR \"GigaSpeechBench\") (thai OR tts OR asr) stars:>0",
       "(\"whisper-thai\" OR \"thai-whisper\" OR \"thai-tts\" OR \"thai-g2p\") (\"asr\" OR \"tts\" OR \"dataset\" OR \"benchmark\") stars:>2 pushed:>2025-06-01",
       "(\"thai\" OR \"isan\") (\"forced-alignment\" OR \"diarization\" OR \"speech-corpus\" OR \"voice-dataset\") stars:>1 pushed:>2025-01-01",
-      "(\"Typhoon-ASR-Edge\" OR \"THAI-SER\" OR \"LOTUSDIS\" OR \"thai-keyword-boosting\") stars:>0"
+      "(\"Typhoon-ASR-Edge\" OR \"THAI-SER\" OR \"LOTUSDIS\" OR \"thai-keyword-boosting\") stars:>0",
+      "(\"thai-asr-research\" OR \"openthai-asr-lab\" OR \"lekhanote-models\" OR \"thai-asr-jepa\") stars:>0 pushed:>2026-01-01"
     ]
   },
   "thai_nlp_code": {
@@ -1497,7 +1546,8 @@
       "all:((\"Thai\" AND (\"coreference resolution\" OR \"ThaiSafetyBench\" OR \"safety benchmark\" OR \"personal memory\" OR \"tourist attraction QA\")) AND (\"NLP\" OR \"LLM\" OR \"dataset\" OR \"benchmark\")) AND (cat:cs.CL OR cat:cs.AI)",
       "all:((\"Thai\" AND (\"reasoning\" OR \"chain-of-thought\" OR \"function calling\" OR \"tool use\")) AND (\"LLM\" OR \"benchmark\" OR \"instruction tuning\")) AND (cat:cs.CL OR cat:cs.AI)",
       "all:((\"Thai\" AND (\"legal\" OR \"financial\" OR \"enterprise\" OR \"RAG\")) AND (\"LLM\" OR \"dataset\" OR \"QA\" OR \"benchmark\")) AND (cat:cs.CL OR cat:cs.IR)",
-      "all:((\"TSWAP\" OR \"illegal lending supervision\" OR \"Mangosteen\" OR \"Thai traditional medicine\") AND (\"Thai\" OR \"Thailand\" OR \"NLP\" OR \"RAG\" OR \"corpus\")) AND (cat:cs.CL OR cat:cs.AI OR cat:cs.CY)"
+      "all:((\"TSWAP\" OR \"illegal lending supervision\" OR \"Mangosteen\" OR \"Thai traditional medicine\") AND (\"Thai\" OR \"Thailand\" OR \"NLP\" OR \"RAG\" OR \"corpus\")) AND (cat:cs.CL OR cat:cs.AI OR cat:cs.CY)",
+      "all:((\"Thai local dialect\" OR \"Thai function calling\" OR \"Typhoon-S\" OR \"WangchanX\") AND (\"Thai\" OR \"LLM\" OR \"instruction\" OR \"benchmark\")) AND (cat:cs.CL OR cat:cs.AI)"
     ],
     "hf_datasets": [
       {
@@ -1914,6 +1964,21 @@
         "search": "dpo_thai_tutorial",
         "sort": "downloads",
         "limit": 5
+      },
+      {
+        "search": "thai-local-instruction-v2",
+        "sort": "downloads",
+        "limit": 5
+      },
+      {
+        "search": "verifiable-pythonic-function-calling-lite-thai",
+        "sort": "downloads",
+        "limit": 5
+      },
+      {
+        "search": "thai-magpie-qwen3",
+        "sort": "downloads",
+        "limit": 5
       }
     ],
     "github": [
@@ -1941,7 +2006,8 @@
       "(\"thai-nlp\" OR \"thai-dataset\" OR \"thai-corpus\" OR \"pythainlp\") (\"parquet\" OR \"huggingface\" OR \"benchmark\") stars:>2 pushed:>2025-06-01",
       "(\"thai-llm\" OR \"typhoon\" OR \"openthaigpt\" OR \"pythainlp\") (\"instruction\" OR \"reasoning\" OR \"rag\" OR \"benchmark\") stars:>10 pushed:>2025-06-01",
       "(\"thai\" OR \"thailand\") (\"text-to-sql\" OR \"function-calling\" OR \"legal-qa\" OR \"thai-code\") (\"dataset\" OR \"benchmark\") stars:>2 pushed:>2025-06-01",
-      "(\"illegal-lending-supervision\" OR \"tswap-wellness\" OR \"thai-legal-rag\" OR \"iapp-wiki-qa\") stars:>0"
+      "(\"illegal-lending-supervision\" OR \"tswap-wellness\" OR \"thai-legal-rag\" OR \"iapp-wiki-qa\") stars:>0",
+      "(\"thai-local-instruction\" OR \"thai-function-calling\" OR \"thai-dialect-nlp\") stars:>0 pushed:>2025-06-01"
     ]
   },
   "cyber_blue": {

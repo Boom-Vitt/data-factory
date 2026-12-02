@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 06:47 UTC | Total items: 2392
+Updated: 2026-12-02 06:52 UTC | Total items: 2421
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2398,3 +2398,32 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | medium | `cyber_purple` | AYI-NEDJIMI/edr-evasion-fr | `apache-2.0 (frontmatter) / MIT educational & security research only (README)` | README Licence section explicitly restricts use to 'Utilisation a des fins educatives et de recherche en securite uniquement' (educational/research-only despite Apache-2.0 frontmatter) | https://huggingface.co/datasets/AYI-NEDJIMI/edr-evasion-fr |
 | medium | `cyber_yellow` | patched-codes/static-analysis-eval | `apache-2.0 (card) / unfiltered top-100 Python GitHub repos (GNU GPL-3.0+ & ARR)` | Scrapes top-100 starred GitHub Python repos without license filtering; verified source rows carry GNU GPL-3.0+ and All Rights Reserved headers despite Apache-2.0 tag | https://huggingface.co/datasets/patched-codes/static-analysis-eval |
 | low | `cyber_red` | 01xor/ai-jailbreak-archive | `mit (GitHub) / strictly educational & research only + proprietary LLM responses` | README Disclaimer states 'strictly for educational and research purposes' and archives proprietary OpenAI/Gemini/Claude/Grok jailbreak responses despite MIT tag | https://github.com/01xor/ai-jailbreak-archive |
+| medium | `rag_frontier` | phatvo/rag-mini-bioasq-raft-test | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/phatvo/rag-mini-bioasq-raft-test |
+| medium | `rag_frontier` | phatvo/rag-mini-bioasq-100-raft | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/phatvo/rag-mini-bioasq-100-raft |
+| medium | `rag_frontier` | uzair921/QWEN_SKILLSPAN_LLM_RAG_25_MiniLM | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/uzair921/QWEN_SKILLSPAN_LLM_RAG_25_MiniLM |
+| medium | `rag_frontier` | PJMixers-Dev/RAG-Answers-MT-Sugarquill-G4-26B-KCPP | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/PJMixers-Dev/RAG-Answers-MT-Sugarquill-G4-26B-KCPP |
+| medium | `rag_frontier` | PJMixers-Dev/RAG-Answers-MT-FineWiki-G4-26B-KCPP | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/PJMixers-Dev/RAG-Answers-MT-FineWiki-G4-26B-KCPP |
+| medium | `rag_frontier` | LegionIntel/TechCrunch_instructions_v1_yurts_RAG_response | `unspecified` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/LegionIntel/TechCrunch_instructions_v1_yurts_RAG_response |
+| medium | `rag_frontier` | nsh22/ai-rag-ros-instruction-dataset | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/nsh22/ai-rag-ros-instruction-dataset |
+| medium | `rag_frontier` | lwl-uestc/RAG-Instruct-rawdata | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/lwl-uestc/RAG-Instruct-rawdata |
+| high | `rag_frontier` | akdeniz27/rag_instruct_turkish | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/akdeniz27/rag_instruct_turkish |
+| high | `rag_frontier` | lilinwz/ProRAG | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/lilinwz/ProRAG |
+| high | `rag_frontier` | sleeepeer/PoisonedRAG | `mit` | Contains restricted/proprietary teacher model outputs (GPT/Grok/Llama/Claude distillation risk) | https://github.com/sleeepeer/PoisonedRAG |
+| high | `rag_frontier` | subrata-samanta/RL-Self-Improving-RAG | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/subrata-samanta/RL-Self-Improving-RAG |
+| high | `rag_frontier` | mongodb-developer/mongodb-vector-search-rag | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/mongodb-developer/mongodb-vector-search-rag |
+| high | `rag_frontier` | chenzhongwu20/RuleRAG_ICL_FT | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/chenzhongwu20/RuleRAG_ICL_FT |
+| high | `rag_frontier` | DreamMr/RAP | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/DreamMr/RAP |
+| high | `rag_frontier` | laxmimerit/ollama-chatbot | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/laxmimerit/ollama-chatbot |
+| high | `rag_frontier` | Balaji-R-05/askdocs-ai | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/Balaji-R-05/askdocs-ai |
+| high | `rag_frontier` | jmanhype/Golden-Retriever | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/jmanhype/Golden-Retriever |
+| medium | `rag_frontier` | HuangJZh/AFSIM_AI_Coder | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/HuangJZh/AFSIM_AI_Coder |
+| high | `rag_frontier` | jerry-ai-dev/MODULAR-RAG-MCP-SERVER | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/jerry-ai-dev/MODULAR-RAG-MCP-SERVER |
+| high | `rag_frontier` | MrRezaeiUofT/AMG-RAG | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/MrRezaeiUofT/AMG-RAG |
+| high | `rag_frontier` | Azure-Samples/pghacker-mcp | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/Azure-Samples/pghacker-mcp |
+| high | `rag_frontier` | sarabesh/HybridRAG | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/sarabesh/HybridRAG |
+| high | `rag_frontier` | ITERFORM/Mazemaker | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/ITERFORM/Mazemaker |
+| high | `rag_frontier` | whybe-choi/kovidore-benchmark | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/whybe-choi/kovidore-benchmark |
+| high | `rag_frontier` | Episoode/Double-Bench | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/Episoode/Double-Bench |
+| high | `rag_frontier` | szczyglis-dev/py-gpt | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/szczyglis-dev/py-gpt |
+| high | `rag_frontier` | benchen4395/alpha_agentic_search | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/benchen4395/alpha_agentic_search |
+| medium | `rag_frontier` | yixuantt/MultiHopRAG | `odc-by (card) / OpenAI GPT-4 generated multi-hop QA` | Original MultiHop-RAG benchmark (arXiv:2401.15391) whose multi-hop QA pairs were generated with OpenAI GPT-4 despite ODC-By tag (upstream of quarantined fqaj/multihoprag) | https://huggingface.co/datasets/yixuantt/MultiHopRAG |

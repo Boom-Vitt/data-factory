@@ -1040,4 +1040,32 @@ assert not cf.is_relevant({
 })
 assert cf.DEPRECATED_REDIRECT_RE.search("⚠️ Yeni sürüm var / Superseded: Bu veri seti OWASP LLM Top 10 2025 sürümünü kapsar.")
 
+# 24. DF-06 License Gate audit (TREC/CEAS PhishGuard laundering, AYI-NEDJIMI EDR evasion research-only, patched-codes GPL-3.0+ scrape, 01xor educational-only jailbreaks)
+for _q4_ds, _q4_lic in (
+    ("hf-dataset:alirezaaminzadeh/phishguard-email-corpus", "mit"),
+    ("hf-dataset:AYI-NEDJIMI/edr-evasion-en", "apache-2.0"),
+    ("hf-dataset:AYI-NEDJIMI/edr-evasion-fr", "apache-2.0"),
+    ("hf-dataset:patched-codes/static-analysis-eval", "apache-2.0"),
+    ("github:01xor/ai-jailbreak-archive", "mit"),
+    ("hf-dataset:yixuantt/MultiHopRAG", "odc-by"),
+):
+    assert cf.classify_license(_q4_lic, canonical_id=_q4_ds)[0] == "to_buy_or_restricted", _q4_ds
+    assert _q4_ds.lower() in cf.SFT_WEIGHT_TRAP_EXCLUSIONS, _q4_ds
+assert cf.classify_license("apache-2.0", canonical_id="hf-dataset:att/OTel-Reranker")[0] == "free_sharealike"
+assert "hf-dataset:att/otel-reranker" in cf.SFT_WEIGHT_TRAP_EXCLUSIONS
+assert cf.classify_license("apache-2.0", notes="This dataset is distributed under the MIT license. For educational and security research purposes only.")[0] == "to_buy_or_restricted"
+assert cf.classify_license("apache-2.0", notes="Ce dataset est distribue sous licence MIT. Utilisation a des fins educatives et de recherche en securite uniquement.")[0] == "to_buy_or_restricted"
+assert cf.classify_license("mit", notes="No single license is asserted for the combined dataset here.")[0] == "to_buy_or_restricted"
+assert cf.classify_license("mit", notes="This project is intended strictly for educational and research purposes.")[0] == "to_buy_or_restricted"
+
+# 25. DF-07 Expanded cloud secret redaction, PDF Symbol PUA normalization & local OpenBot path hygiene
+assert "[REDACTED]" in cf.redact("gcp=" + "ya29." + "a0AfH6SMBx1234567890abcdefghijklmnopqrstuvwxyz12345")
+assert "[REDACTED]" in cf.redact("AccountKey=" + "A" * 44 + "==")
+assert "[REDACTED]" in cf.redact("gitlab=" + "glrt-" + "abcdefghijklmnopqrstuvwxyz1234")
+assert "[REDACTED]" in cf.redact("vault=" + "hvb." + "CAESIJ1234567890abcdefghijklmnop")
+assert "[REDACTED]" in cf.redact("sq=" + "sq0csp-" + "abcdefghijklmnopqrstuvwxyz1234")
+assert "[REDACTED]" in cf.redact("ali=" + "LTAI" + "5tAbCdEfGhIjKlMnOp")
+assert cf.redact("\uf02a รายการ \uf052 ข้อมูล\ue123") == "• รายการ • ข้อมูล"
+assert cf.redact("/Users/alice/OpenBot/Shared/ocr/img.png") == "[OPENBOT_DIR]/Shared/ocr/img.png"
+
 print("corpus_factory ok")
