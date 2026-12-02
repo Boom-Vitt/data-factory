@@ -41,11 +41,13 @@ SECRETS = re.compile(
     r"|npm_[A-Za-z0-9]{36}|pypi-[A-Za-z0-9_-]{40,}"
     r"|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}"
     r"|\b\d{8,10}:AA[A-Za-z0-9_-]{33}\b|\bdapi[0-9a-f]{32}\b|\bdop_v1_[0-9a-f]{64}\b|\bPMAK-[0-9a-f]{24}-[0-9a-f]{34}\b"
-    r"|\bSK[0-9a-f]{32}\b|\bAGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}\b"
+    r"|\bSK[0-9a-f]{32}\b|\bkey-[0-9a-f]{32}\b|\bsbp_[0-9a-f]{40}\b|\bdckr_pat_[A-Za-z0-9_-]{20,}\b"
+    r"|\bglc_eyJ[A-Za-z0-9+/=_-]{20,}\b|\bops_eyJ[A-Za-z0-9+/=_-]{40,}\b"
+    r"|\bAGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}\b"
     r"|\bhv[sbr]\.[A-Za-z0-9_-]{24,}\b|\blin_api_[A-Za-z0-9]{30,}\b|\bshp(?:at|ca|pa|ss)_[0-9a-fA-F]{32}\b"
     r"|\bya29\.[A-Za-z0-9_-]{40,}\b|\bsq0(?:atp|csp)-[A-Za-z0-9_-]{20,}\b|\bLTAI[A-Za-z0-9]{16,24}\b"
-    r"|AccountKey=[A-Za-z0-9+/=]{40,}|SharedAccessSignature=[^\s\"'<>`]{20,}"
-    r"|(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{35}"
+    r"|AccountKey=[A-Za-z0-9+/=]{40,}|SharedAccessSignature=[^\s\"'<>`]{20,}|(?<=[?&]sig=)[A-Za-z0-9%+/=-]{32,}"
+    r"|(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|xoxe(?:\.xox[bp])?-[A-Za-z0-9-]{20,}|AIza[A-Za-z0-9_-]{35}"
     r"|https://hooks\.slack\.com/services/[A-Za-z0-9/_-]{20,}"
     r"|https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\d+/[A-Za-z0-9_-]{20,}"
     r"|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
@@ -245,6 +247,7 @@ CARD_CONTRADICTION_RE = re.compile(
     r"\b(this private dataset repository|for non-commercial|non-commercial (?:use|research) only|cc[- ]by[- ]nc(?:-sa)?|no blanket license is asserted"
     r"|no single license is asserted for the combined dataset"
     r"|for educational and (?:security )?research purposes only|strictly for educational and research purposes"
+    r"|intended for (?:evaluation and )?research purposes only|responsibly for research purposes only|commercial enterprise deployment rights"
     r"|utilisation [aà] des fins [eé]ducatives et de recherche(?: en s[eé]curit[eé])? uniquement"
     r"|intended_use:\s*research[-_ ]?only|project_training_policy:\s*blocked|not training data for any model(?:-weight)? update"
     r"|no_license majority is code with no license grant|model outputs may be subject to|llama 3\.1 (?:community )?license"
@@ -324,6 +327,9 @@ VERIFIED_SHAREALIKE_ITEMS = {
     "hf-dataset:iapp/iapp_wiki_qa_squad": ("cc-by-sa-3.0", "Derived from Thai Wikipedia articles (CC-BY-SA-3.0 ShareAlike) despite MIT wrapper — RAG-only"),
     "hf-dataset:ibm-research/duorc": ("cc-by-sa-3.0", "Movie plots derived from Wikipedia (CC-BY-SA ShareAlike) + IMDb despite MIT wrapper — RAG-only"),
     "hf-dataset:att/otel-reranker": ("cc-by-sa-3.0", "README Data Sources table bundles telecom Wikipedia (CC-BY-SA-3.0), arXiv non-exclusive papers, and industry whitepapers despite Apache-2.0 tag — RAG-only"),
+    "hf-dataset:iapp/thai_famous_people_images_dataset": ("cc-by-sa-4.0", "README states text descriptions and images were extracted from Thai Wikipedia dump (CC-BY-SA-4.0 ShareAlike) despite Apache-2.0 wrapper — RAG-only"),
+    "hf-dataset:rajasankarv/embeddings-rag-benchmark": ("cc-by-sa-4.0", "README states derived from Supabase/wikipedia-en-embeddings (Wikipedia CC-BY-SA ShareAlike) despite Apache-2.0 wrapper — RAG-only"),
+    "hf-dataset:mteb/lotte": ("cc-by-sa-4.0", "README confirms LoTTE queries and passages derive from StackExchange forums (CC-BY-SA-4.0 ShareAlike) despite MIT MTEB wrapper — RAG-only"),
 }
 
 QUARANTINED_REUPLOADS = {
@@ -391,6 +397,17 @@ QUARANTINED_REUPLOADS = {
     "hf-dataset:inferencebench/iso-bench-openhands-gpt5-rebuttal": "Card states ISO-Bench OpenHands runs generated with OpenAI GPT-5 (companion to Sonnet-4.5 rebuttal)",
     "hf-dataset:airesearch/wangchanx-seed-free-synthetic-instruct-thai-120k": "Upstream card states Meta Llama 3 70B Instruct produced rating & qc_rationale columns and topics derive from Wikipedia",
     "hf-dataset:koedesk/stt-bench": "Evaluation benchmark bundling closed commercial STT model outputs — excluded from commercial SFT",
+    "hf-dataset:iapp/code_generation_lite-th": "README disclaims MIT tag: upstream LiveCodeBench HF card is unspecified 'cc' and problems belong to LeetCode/AtCoder/Codeforces ('no packager of them, ours included, can license them')",
+    "hf-dataset:ericwang/gpt-oss-distilled-redteam2k": "README restricts dataset 'for research purposes only' (derived from RedTeam-2K / JailBreakV-28K) despite MIT tag",
+    "hf-dataset:tensorlake/ocrbenchv2-docparsing-updatedgt": "README explicitly states 'The dataset is intended for evaluation and research purposes only' despite MIT tag",
+    "hf-dataset:vikhrmodels/grounded-rag-chat-ru": "README confirms synthetic questions & answers generated with OpenAI gpt-4-turbo-1106 over Russian Wikipedia (CC-BY-SA) despite Apache-2.0 tag",
+    "hf-dataset:xlangai/bright": "README confirms queries/documents aggregate StackExchange (CC-BY-SA-4.0) plus copyrighted LeetCode and AoPS math competition problems despite CC-BY-4.0 tag",
+    "hf-dataset:hyukkyu/bright-leetcode": "Converted mirror of BRIGHT copyrighted LeetCode problem split despite CC-BY-4.0 tag",
+    "hf-dataset:mteb/brightretrieval": "MTEB mirror of xlangai/BRIGHT aggregating StackExchange (CC-BY-SA-4.0) plus copyrighted LeetCode and AoPS problems",
+    "hf-dataset:beatsprom/cybersecurity-soc-threat-hunting-sft-dpo-2026": "100-sample Gumroad commercial teaser advertising paid suite for commercial enterprise deployment rights — tracked in To-Buy Wishlist",
+    "hf-dataset:beatsprom/devops-kubernetes-iac-sft-dpo-2026": "100-sample Gumroad commercial teaser advertising paid suite for commercial enterprise deployment rights — tracked in To-Buy Wishlist",
+    "hf-dataset:beatsprom/multimodal-vision-ocr-document-parsing-2026": "100-sample Gumroad commercial teaser advertising paid suite for commercial enterprise deployment rights — tracked in To-Buy Wishlist",
+    "hf-dataset:beatsprom/swe-bench-multi-file-refactoring-sft-dpo-2026": "100-sample Gumroad commercial teaser advertising paid suite for commercial enterprise deployment rights — tracked in To-Buy Wishlist",
 }
 
 SFT_WEIGHT_TRAP_EXCLUSIONS = {
@@ -528,6 +545,21 @@ SFT_WEIGHT_TRAP_EXCLUSIONS = {
     "github:01xor/ai-jailbreak-archive",
     "hf-dataset:yixuantt/multihoprag",
     "hf-dataset:att/otel-reranker",
+    "hf-dataset:iapp/code_generation_lite-th",
+    "hf-dataset:ericwang/gpt-oss-distilled-redteam2k",
+    "hf-dataset:tensorlake/ocrbenchv2-docparsing-updatedgt",
+    "hf-dataset:vikhrmodels/grounded-rag-chat-ru",
+    "hf-dataset:xlangai/bright",
+    "hf-dataset:hyukkyu/bright-leetcode",
+    "hf-dataset:mteb/brightretrieval",
+    "hf-dataset:mteb/lotte",
+    "hf-dataset:beatsprom/cybersecurity-soc-threat-hunting-sft-dpo-2026",
+    "hf-dataset:beatsprom/devops-kubernetes-iac-sft-dpo-2026",
+    "hf-dataset:beatsprom/multimodal-vision-ocr-document-parsing-2026",
+    "hf-dataset:beatsprom/swe-bench-multi-file-refactoring-sft-dpo-2026",
+    "hf-dataset:iapp/thai_famous_people_images_dataset",
+    "hf-dataset:rajasankarv/embeddings-rag-benchmark",
+    "hf-dataset:cyan12343/frames-benchmark",
 }
 
 SFT_UNSAFE_CARD_RE = re.compile(
@@ -671,6 +703,7 @@ DISTILLATION_AUDIT = [
     {"model": "openbmb/VoxCPM2", "category": "Thai TTS / Voice Clone", "license": "Apache-2.0", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "Apache-2.0; synthetic speech generation allowed (respect voice-owner consent)."},
     {"model": "Zyphra/ZONOS3-Mini", "category": "Thai TTS / Voice Clone", "license": "Apache-2.0", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "Apache-2.0; commercial synthetic audio allowed (with speaker consent)."},
     {"model": "baidu/Unlimited-OCR-2", "category": "OCR (Multilingual)", "license": "MIT", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "MIT license; safe teacher for OCR distillation."},
+    {"model": "google/gemma-4-31B-it", "category": "Multimodal LLM / OCR", "license": "Apache-2.0", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "Gemma 4 switched from custom Gemma ToU (Gemma 1-3) to Apache-2.0 (ungated); commercial distillation & OCR synthetic outputs allowed."},
     # SHAREALIKE / CAUTION
     {"model": "typhoon-ai/typhoon-asr-edge", "category": "Thai ASR", "license": "CC-BY-SA-4.0", "distillation": "SHAREALIKE_CAUTION", "synthetic_data_commercial": False, "notes": "CC-BY-SA-4.0 requires ShareAlike on derivatives; avoid mixing into proprietary closed training sets."},
     # RESTRICTED / FORBIDDEN FOR COMMERCIAL DISTILLATION
@@ -734,6 +767,13 @@ DISTILLATION_AUDIT = [
     {"model": "iknow-lab/wildguardmix-*-ko & innodatalabs/rt2-beavertails-simple (datasets)", "url": "https://huggingface.co/datasets/innodatalabs/rt2-beavertails-simple", "category": "Cyber Red / Safety", "license": "ODC-By & Apache-2.0 (cards) / WildGuard Llama-3-8B & BeaverTails CC-BY-NC-4.0", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Ungated WildGuard Llama-3-8B translations and PKU-Alignment/BeaverTails CC-BY-NC-4.0 derivative; quarantined."},
     {"model": "yixuantt/MultiHopRAG (dataset)", "url": "https://huggingface.co/datasets/yixuantt/MultiHopRAG", "category": "RAG Benchmark", "license": "ODC-By (card) / OpenAI GPT-4 generated multi-hop QA", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Original MultiHop-RAG dataset (arXiv:2401.15391, upstream of fqaj/multihoprag) with GPT-4 generated multi-hop queries/answers; quarantined."},
     {"model": "att/OTel-Reranker (dataset)", "url": "https://huggingface.co/datasets/att/OTel-Reranker", "category": "RAG Reranker / Telecom", "license": "Apache-2.0 (card) / telecom Wikipedia CC-BY-SA-3.0 + arXiv + industry whitepapers", "distillation": "SHAREALIKE_EXCLUDED", "synthetic_data_commercial": False, "notes": "README Data Sources table bundles telecom Wikipedia (CC-BY-SA-3.0), arXiv non-exclusive papers, and copyrighted whitepapers; reclassified ShareAlike (RAG-only, excluded from commercial SFT)."},
+    {"model": "iapp/code_generation_lite-th (dataset)", "url": "https://huggingface.co/datasets/iapp/code_generation_lite-th", "category": "Thai Coding Eval", "license": "MIT (card) / LeetCode, AtCoder & Codeforces copyright disclaimer", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "README explicitly disclaims MIT tag: upstream LiveCodeBench HF card is unspecified 'cc' and problems belong to LeetCode/AtCoder/Codeforces ('no packager of them, ours included, can license them'); quarantined."},
+    {"model": "Vikhrmodels/Grounded-RAG-Chat-RU (dataset)", "url": "https://huggingface.co/datasets/Vikhrmodels/Grounded-RAG-Chat-RU", "category": "RAG Grounding", "license": "Apache-2.0 (card) / OpenAI gpt-4-turbo-1106 + Wikipedia CC-BY-SA", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "README confirms synthetic questions & answers were generated with OpenAI gpt-4-turbo-1106 over Russian Wikipedia articles; quarantined."},
+    {"model": "xlangai/BRIGHT & Hyukkyu/bright-leetcode (datasets)", "url": "https://huggingface.co/datasets/xlangai/BRIGHT", "category": "RAG Reasoning Eval", "license": "CC-BY-4.0 (card) / StackExchange CC-BY-SA + copyrighted LeetCode & AoPS", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Aggregates StackExchange (CC-BY-SA-4.0) alongside copyrighted LeetCode and AoPS competition problems; both BRIGHT and bright-leetcode quarantined."},
+    {"model": "Ericwang/gpt-oss-distilled-redteam2k & tensorlake/OCRBenchV2-DocParsing-UpdatedGT (datasets)", "url": "https://huggingface.co/datasets/Ericwang/gpt-oss-distilled-redteam2k", "category": "Red Team & OCR Eval", "license": "MIT (cards) / explicit research-only README restrictions", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "READMEs restrict both datasets to research/evaluation purposes only, contradicting MIT frontmatter; quarantined."},
+    {"model": "beatsprom/* 100-sample Gumroad Teasers (4 datasets)", "url": "https://huggingface.co/beatsprom", "category": "Cyber / DevSecOps / OCR", "license": "CC-BY-4.0 (card) / Paid Gumroad commercial enterprise rights", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "100-sample teaser repos advertising paid Gumroad 10k suites for commercial enterprise deployment rights; quarantined to To-Buy Wishlist."},
+    {"model": "iapp/thai_famous_people_images_dataset & RajasankarV/Embeddings-Rag-Benchmark (datasets)", "url": "https://huggingface.co/datasets/iapp/thai_famous_people_images_dataset", "category": "Thai NLP & RAG Eval", "license": "Apache-2.0 (cards) / Wikipedia CC-BY-SA-4.0 dumps", "distillation": "SHAREALIKE_EXCLUDED", "synthetic_data_commercial": False, "notes": "Extracted from Thai/English Wikipedia dumps (CC-BY-SA-4.0 ShareAlike) despite Apache-2.0 wrapper; reclassified ShareAlike (RAG-only, excluded from commercial SFT)."},
+    {"model": "mteb/LoTTE (dataset)", "url": "https://huggingface.co/datasets/mteb/LoTTE", "category": "RAG Retrieval Eval", "license": "MIT (MTEB wrapper) / StackExchange CC-BY-SA-4.0 passages", "distillation": "SHAREALIKE_EXCLUDED", "synthetic_data_commercial": False, "notes": "LoTTE queries and passages derive from StackExchange forums (CC-BY-SA-4.0 ShareAlike); held RAG/eval-only out of commercial SFT."},
 ]
 
 # --- 10-Bot Council Roles -----------------------------------------------------
@@ -1464,6 +1504,7 @@ CATEGORY_EXCLUDE_PATTERNS = {
         r"|clock freezing|static side[- ]channel|risc-v mcus?|job postings?|stated salaries"
         r"|humanoid[- ]incident|uptime monitoring|espressif|esp32"
         r"|sre incident response playbooks|sre[- ]playbooks"
+        r"|financial market anomaly detection|stock market anomaly"
         r"|ai code generation, multimodal ai|archived:\s*grafana oncall|entered maintenance mode and was archived)\b",
         re.I,
     ),
@@ -1494,8 +1535,9 @@ CATEGORY_EXCLUDE_PATTERNS = {
         r"\b(robotic harness\w*|fine-grained manipulation|robot agents|universal robot policy|vlm as universal robot|radiomics|medical imag\w*|tumor|infinite-dataset-hub"
         r"|anime-unslop|character-captions|ai video agent|video[- ]editor|maplestory|mlua"
         r"|ardupilot|differential privacy|youtube video tracker|splash/landing page"
+        r"|dynamics 365|supply chain management|apache ofbiz|erp,\s*crm|operations research|or-tools model library|deploy[- ]to[- ]neocities|github[- ]trending"
         r"|web traffic data,\s*search ranking|ai agent directory to host|auxiliary converter[- ]validation artifact)\b"
-        r"|自動生成したテキスト|東京工業大学",
+        r"|自動生成したテキスト|東京工業大学|跟踪\s*github\s*趋势项目",
         re.I,
     ),
     "thai_ocr": re.compile(
@@ -1513,7 +1555,8 @@ CATEGORY_EXCLUDE_PATTERNS = {
         r"|document[- ]management[- ]system|edms|real[- ]time screen translator|game[- ]translation|comic/manga translation|media player for language learning|use ocr in windows|vector gnn db"
         r"|vision plugin for deepseek harness|vision bridge for every text-only coding agent|modlens"
         r"|chrome extension:\s*pin a screen region|pin a screen region once"
-        r"|physical intelligence|vision-language-action|japanese scene text|arabic-script|like marathi|hindi, urdu)\b|划词翻译|词典翻译|验证码|漫画ai翻译|漫画图片|漫画翻译",
+        r"|physical intelligence|vision-language-action|japanese scene text|arabic-script|like marathi|hindi, urdu"
+        r"|russian (?:ocr|receipt|document)|receipt[- ]ocr[- ]ru|cyrillic ocr)\b|划词翻译|词典翻译|验证码|漫画ai翻译|漫画图片|漫画翻译",
         re.I,
     ),
     "thai_speech": re.compile(

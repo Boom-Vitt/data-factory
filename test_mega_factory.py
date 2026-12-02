@@ -1304,9 +1304,10 @@ for _v_df10_b in (
     ("cyber_yellow", "AgileRLArena/vulnerability-scores-cvss-v3"),
     ("cyber_yellow", "Leopo1d/OpenVul_CWE_Hierarchical_Mapping"),
     ("devsecops_coding", "pyuvraj/bfcl-v4-jev-routing"),
-    ("rag_frontier", "mteb/LoTTE"),
 ):
     assert _v_df10_b in _verified_set, _v_df10_b
+# mteb/LoTTE is StackExchange CC-BY-SA-4.0 ShareAlike (excluded from free_commercial VERIFIED_HF_ROW_SOURCES)
+assert ("rag_frontier", "mteb/LoTTE") not in _verified_set
 for _ro_df10_b in ("pyuvraj/bfcl-v4-jev-routing", "mteb/lotte", "witfoo/precinct6-cybersecurity-100m", "sudhanshusiwan/vulnerability-triage-counterfactuals"):
     assert _ro_df10_b in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES, _ro_df10_b
 
@@ -1407,5 +1408,30 @@ with tempfile.TemporaryDirectory() as _td_pm4:
     )
     _pm4_rep = thai_ocr_forge.repair_ocr_labels(_td_pm4)
     assert _pm4_rep["corrupt_or_empty_removed"] == 1, _pm4_rep
+
+# DF-02 Frontier RAG: verified IBM watsonxDocsQA, Alloprof-FR reranking, NanoSciFact & ViDoRe3 OCR retrieval
+for _v_df02_r2 in (
+    ("rag_frontier", "ibm-research/watsonxDocsQA"),
+    ("rag_frontier", "lyon-nlp/mteb-fr-reranking-alloprof-s2p"),
+    ("rag_frontier", "mteb/NanoSciFactRetrieval"),
+    ("rag_frontier", "mteb/Vidore3ComputerScienceOCRRetrieval"),
+    ("rag_frontier", "mteb/Vidore3FinanceEnOCRRetrieval"),
+    ("rag_frontier", "mteb/Vidore3IndustrialOCRRetrieval"),
+):
+    assert _v_df02_r2 in _verified_set, _v_df02_r2
+    assert _v_df02_r2[1].lower() in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES, _v_df02_r2[1]
+
+_wx_r, _ = bulk_harvester._row_to_rag_and_sft(
+    "rag_frontier",
+    "ibm-research/watsonxDocsQA",
+    "apache-2.0",
+    0,
+    {
+        "question": "Which foundation models are available in watsonx.ai?",
+        "correct_answer": "watsonx.ai deploys Granite, Flan-T5, and open-source foundation models for enterprise RAG.",
+        "ground_truths_contexts": "Supported foundation models available with watsonx.ai include Granite and Flan-T5 families.",
+    },
+)
+assert _wx_r and "Granite" in _wx_r and "watsonx.ai" in _wx_r, _wx_r
 
 print("mega_factory ok")
