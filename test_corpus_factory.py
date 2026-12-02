@@ -781,4 +781,51 @@ depr_score, depr_notes = cf.score_quality({
 }, "free_commercial")
 assert depr_score < 60 and "deprecated_or_redirect_stub" in depr_notes, (depr_score, depr_notes)
 
+# 15. DF-07 Secret redaction (driver-suffixed DB URIs, slash passwords, truncated PEM) & Thai false-positive/false-negative guards
+db_drv = "DATABASE_URL=mysql+pymysql://wiestell:wiestell@db:3306/wiestell_test"
+db_slash = "mysql://username:otS33+tb/e4=@localhost:3306/database"
+trunc_pem = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7"
+sast_pat = "SAST rule checks for -----BEGIN PRIVATE KEY----- header strings."
+assert "wiestell:wiestell" not in cf.redact(db_drv) and "[REDACTED]" in cf.redact(db_drv)
+assert "otS33+tb/e4=" not in cf.redact(db_slash) and "[REDACTED]" in cf.redact(db_slash)
+assert "MIIEvQIBADAN" not in cf.redact(trunc_pem) and "[REDACTED]" in cf.redact(trunc_pem)
+assert "-----BEGIN PRIVATE KEY-----" in cf.redact(sast_pat), "Benign SAST pattern without key body should remain"
+
+assert not cf.is_relevant({
+    "source": "github", "category": "thai_ocr", "title": "sw33tLie/macshot", "tags": [],
+    "content": "Description: Feature-packed native macOS screenshot & recording tool: annotate, OCR + translate.",
+})
+assert not cf.is_relevant({
+    "source": "github", "category": "thai_ocr", "title": "yuka-friends/Windrecorder", "tags": ["recall"],
+    "content": "Description: Windrecorder is a memory search app by records everything on your screen and query through OCR text.",
+})
+assert not cf.is_relevant({
+    "source": "github", "category": "thai_ocr", "title": "hgmzhn/manga-translator-ui", "tags": ["ocr"],
+    "content": "Description: 基于manga-image-translator 实现的开源漫画AI翻译桌面工具，OCR文字检测。",
+})
+assert not cf.is_relevant({
+    "source": "github", "category": "thai_speech", "title": "Waiyakorn1879/for-the-plot", "tags": ["thai", "renpy"],
+    "content": "Description: Ren'Py visual novel translation skill for Claude Code. Spoken Thai fan-translation workflow.",
+})
+assert not cf.is_relevant({
+    "source": "huggingface-datasets", "category": "thai_speech", "title": "Phupingbut1989/Deploy-Auto", "tags": ["th"],
+    "content": "Languages: th, en | Tasks: automatic-speech-recognition\nDescription: Deploy-Auto — Cristal AI Portal Auto Deploy.",
+})
+assert not cf.is_relevant({
+    "source": "github", "category": "thai_speech", "title": "voreioai/thai-app", "tags": [],
+    "content": "Description: Thai Trainer. A spoken-Thai trainer. Mobile-first PWA: spaced repetition.",
+})
+assert not cf.is_relevant({
+    "source": "github", "category": "thai_nlp_code", "title": "KIBO-Astronut/5th-KIBO", "tags": [],
+    "content": "Description: Code for 5th Kibo Robot Programming Challenge Thailand Representative (KIBORPC5).",
+})
+assert not cf.is_relevant({
+    "source": "github", "category": "thai_nlp_code", "title": "nutdnuy/webull-openapi-AI-Plugin", "tags": [],
+    "content": "Description: Public Claude Code skills for the Webull Thailand OpenAPI.",
+})
+assert cf.is_relevant({
+    "source": "huggingface-datasets", "category": "thai_speech", "title": "pythainlp/MakHamTTS-dataset", "tags": ["th", "text-to-speech"],
+    "content": "Languages: th | Tasks: text-to-speech\nDescription: MakHamTTS Dataset voice id: newvoice female 50 hours.",
+}), "Legitimate Thai TTS dataset tagged Languages: th must stay relevant"
+
 print("corpus_factory ok")

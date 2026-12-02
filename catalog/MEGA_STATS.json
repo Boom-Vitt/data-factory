@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-02T02:49:49.965344+00:00",
+  "updated_at": "2026-12-02T02:51:07.471756+00:00",
   "catalog_unique_indexed": 9112,
   "catalog_free_commercial": 2543,
   "catalog_free_sharealike": 1073,
@@ -16,8 +16,8 @@
     "thai_speech": 10146
   },
   "thai_ocr_real_labeled_images": 42316,
-  "thai_ocr_synthetic_cc0_images": 12503,
-  "total_thai_ocr_samples": 54819,
+  "thai_ocr_synthetic_cc0_images": 12903,
+  "total_thai_ocr_samples": 55219,
   "priority_gap_categories": [
     "thai_speech",
     "cyber_purple",

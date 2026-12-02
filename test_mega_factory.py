@@ -75,15 +75,15 @@ assert (repo / "catalog" / "SELF_EVOLUTION.md").exists()
 evolved_q = json.loads((repo / "queries" / "auto_evolved_queries.json").read_text(encoding="utf-8"))
 assert any(q.get("author") == "iapp" for q in evolved_q.get("thai_ocr", {}).get("hf_datasets", [])), evolved_q
 
-# 3. Synthetic Thai OCR sample builder produces all 4 Thai document/handwriting types
+# 3. Synthetic Thai OCR sample builder produces all 7 Thai document/handwriting types
 import random
 rng = random.Random(42)
 seen_types = set()
-for i in range(60):
+for i in range(140):
     s = thai_ocr_forge._build_synthetic_sample(i, rng, thai_ocr_forge.THAI_HANDWRITING_SENTENCES)
     seen_types.add(s["doc_type"])
     assert len(s["text"]) >= 20 and len(s["markdown"]) >= 20
-assert seen_types == {"handwriting_line", "handwriting_form", "thai_receipt_invoice", "thai_technical_table"}, seen_types
+assert seen_types == set(thai_ocr_forge.DOC_TYPES), seen_types
 
 # 4. DF-06 License Gate & CC0 Provenance regressions
 # 4a. bulk_harvester must block quarantined proprietary-teacher tainted datasets, gated, NC, and ShareAlike
@@ -185,5 +185,19 @@ for i in range(120):
         assert not _re.search(r"\b[1-8]\d{12}\b", s["text"]), "Synthetic tax_id must not collide with citizen ID pattern"
 san = thai_ocr_forge._sanitize_ocr_text("รหัสบัตร 1100701234567 โทร 089-555-1234")
 assert "1100701234567" not in san and "[TH_ID_REDACTED]" in san and "[PHONE_REDACTED]" in san
+
+# 6. DF-10 Verified HF Row Sources integrity & NVD CSV row serialization
+seen_vf = set()
+for cat, ds, lic in bulk_harvester.VERIFIED_HF_ROW_SOURCES:
+    assert ds.lower() not in seen_vf, f"Duplicate VERIFIED_HF_ROW_SOURCES entry: {ds}"
+    seen_vf.add(ds.lower())
+    cid_lo = f"hf-dataset:{ds}".lower()
+    assert cid_lo not in cf.SFT_WEIGHT_TRAP_EXCLUSIONS, f"Weight-trap dataset in VERIFIED_HF_ROW_SOURCES: {ds}"
+    assert cid_lo not in {k.lower() for k in cf.QUARANTINED_REUPLOADS}, f"Quarantined dataset in VERIFIED_HF_ROW_SOURCES: {ds}"
+cve_rag, _ = bulk_harvester._row_to_rag_and_sft(
+    "cyber_yellow", "stasvinokur/cve-and-cwe-dataset-1999-2025", "cc0-1.0", 1,
+    {"CVE-ID": "CVE-2025-0001", "CVSS-V3": "8.8", "SEVERITY": "HIGH", "CWE-ID": "CWE-89", "DESCRIPTION": "SQL injection vulnerability in login endpoint allows remote attackers to execute arbitrary SQL commands."},
+)
+assert cve_rag and "CVE-2025-0001" in cve_rag and "CWE-89" in cve_rag
 
 print("mega_factory ok")
