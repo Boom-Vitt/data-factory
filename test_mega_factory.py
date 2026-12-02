@@ -3327,7 +3327,6 @@ _df04_verified_lo = {ds.lower() for _, ds, _ in bulk_harvester.VERIFIED_HF_ROW_S
 for _df04_ds in (
     "dpevzner/cybersecurity_reasoning_dataset",
     "wambosec/prompt-injections",
-    "darkknight25/exploit_database_dataset",
     "helinity/python-security-benchmark",
     "samliumay/turkish_cyber_security_controls_benchmark",
 ):

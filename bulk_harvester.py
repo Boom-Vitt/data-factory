@@ -1274,7 +1274,6 @@ VERIFIED_HF_ROW_SOURCES = [
     ("rag_frontier", "clarin-pl/polichat-rag-evaluation", "cc-by-4.0"),
     ("cyber_red", "dpevzner/Cybersecurity_Reasoning_Dataset", "apache-2.0"),
     ("cyber_red", "wambosec/prompt-injections", "mit"),
-    ("cyber_red", "darkknight25/Exploit_Database_Dataset", "mit"),
     ("cyber_yellow", "Helinity/python-security-benchmark", "apache-2.0"),
     ("cyber_yellow", "samliumay/turkish_cyber_security_controls_benchmark", "mit"),
     ("thai_nlp_code", "pythainlp/thai_usembassy_th2en_prompt", "cc0-1.0"),
@@ -5242,6 +5241,10 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                     _prose_shards = [f for f in data_files if not re.search(r"(?:^|/|-|_)(?:qrels|top_ranked)(?:/|\.|$)|(?:^|/)default\.jsonl$", f.lower())]
                     if _prose_shards:
                         data_files = _prose_shards
+                if ds.lower() == "samliumay/turkish_cyber_security_controls_benchmark":
+                    _ann = [f for f in data_files if f.lower() == "data/annotated.jsonl"]
+                    if _ann:
+                        data_files = _ann
                 def _shard_sort_key(path_s):
                     lo = path_s.lower()
                     ds_lo = ds.lower()
@@ -5313,10 +5316,19 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                     if first_line and first_line.lstrip().startswith(b"["):
                         # Handle misnamed .jsonl files that actually contain a JSON array (up to MAX_JSONL_STREAM_BYTES)
                         raw_buf = first_line + resp.read(MAX_JSONL_STREAM_BYTES)
+                        raw_str = raw_buf.decode("utf-8", errors="replace")
                         try:
-                            arr_objs = json.loads(raw_buf.decode("utf-8", errors="replace"))
+                            arr_objs = json.loads(raw_str, strict=False)
                         except ValueError:
-                            arr_objs = []
+                            try:
+                                _esc_str = re.sub(
+                                    r'\\(.)',
+                                    lambda m: m.group(0) if m.group(1) in '"\\/bfnrtu' else '\\\\' + m.group(1),
+                                    raw_str,
+                                )
+                                arr_objs = json.loads(_esc_str, strict=False)
+                            except ValueError:
+                                arr_objs = []
                         if isinstance(arr_objs, list):
                             for robj in arr_objs[r_off : r_off + int(rows_per_dataset)]:
                                 cur_row += 1
