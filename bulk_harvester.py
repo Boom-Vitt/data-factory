@@ -357,6 +357,14 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "tanod/mcp-registry-servers",
     "lego-x/swe-review-bench",
     "fluidinference/fleurs-full",
+    "ai-agent-security-lab/autonomous-ai-agent-security-incidents-2026",
+    "divyakarotra/agent-firewall-benchmark",
+    "ayi-nedjimi/supply-chain-attacks-fr",
+    "lacg030175/cicids2017",
+    "flwrlabs/fed-phishing-urls",
+    "ayi-nedjimi/nist-csf-fr",
+    "ayi-nedjimi/cis-controls-fr",
+    "mteb/t2retrieval",
 }
 
 SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
@@ -1217,23 +1225,32 @@ VERIFIED_HF_ROW_SOURCES = [
     ("devsecops_coding", "quotientai/limbic-eval-tool-use-mcp", "mit"),
     ("devsecops_coding", "AriaAICompany/iac-terraform-lab", "cc-by-4.0"),
     ("devsecops_coding", "Snaseem2026/devops-predictive-logs", "mit"),
-    ("devsecops_coding", "SASVAAI/terraform-multicloud", "cc-by-4.0"),
     ("devsecops_coding", "aptdot/cicd-pipeline-manifests", "cc0-1.0"),
     ("devsecops_coding", "AYI-NEDJIMI/sbom-compliance-fr", "apache-2.0"),
     ("devsecops_coding", "CyberMax-tools/pingroll-mcp-server-uptime", "cc0-1.0"),
     ("devsecops_coding", "Veduis/mcp-server-index", "cc-by-4.0"),
     ("devsecops_coding", "tanod/mcp-registry-servers", "cc-by-4.0"),
-    ("devsecops_coding", "Lego-X/SWE-Review-Bench", "apache-2.0"),
     ("thai_speech", "FluidInference/fleurs-full", "cc-by-4.0"),
     ("thai_nlp_code", "nassimjp/pashto-thai-parallel-corpus", "cc-by-4.0"),
     ("thai_nlp_code", "beijizhidayww/wfile-asia-public-notice-dataset", "cc-by-4.0"),
     ("thai_nlp_code", "evchu/thailand-ev-registrations", "cc-by-4.0"),
-    ("cyber_red", "nvidia/Nemotron-RL-Agentic-Indirect-Prompt-Injection-v1", "cc-by-4.0"),
     ("cyber_red", "3nesdeniz/turkish-prompt-injection-1k", "cc-by-4.0"),
     ("cyber_yellow", "Karmane/cisa-kev-cvss-epss-remediation-priority", "cc-by-4.0"),
     ("cyber_yellow", "ismailtasdelen/cvss-v4-qa", "mit"),
     ("cyber_yellow", "regularpooria/NVD_CVE_699_Dataset", "apache-2.0"),
     ("cyber_yellow", "Tenebrae/cvss31vectors", "mit"),
+    ("cyber_purple", "ai-agent-security-lab/autonomous-ai-agent-security-incidents-2026", "cc-by-4.0"),
+    ("cyber_purple", "DivyaKarotra/agent-firewall-benchmark", "mit"),
+    ("cyber_purple", "AYI-NEDJIMI/supply-chain-attacks-fr", "apache-2.0"),
+    ("cyber_blue", "lacg030175/CICIDS2017", "cc-by-4.0"),
+    ("cyber_blue", "flwrlabs/fed-phishing-urls", "apache-2.0"),
+    ("cyber_blue", "AYI-NEDJIMI/nist-csf-fr", "apache-2.0"),
+    ("cyber_blue", "AYI-NEDJIMI/cis-controls-fr", "cc-by-4.0"),
+    ("thai_speech", "doanhlt/cabin-asr-distill-data", "cc-by-4.0"),
+    ("thai_nlp_code", "pythainlp/blackboard_treebank_prompt", "cc-by-3.0"),
+    ("thai_nlp_code", "Zeronicos/thai-tourist-attraction-text", "odc-by"),
+    ("thai_nlp_code", "kalixlouiis/OmniL2L-Myanmar-Thai", "cc-by-4.0"),
+    ("rag_frontier", "mteb/T2Retrieval", "apache-2.0"),
 ]
 
 _EXCLUDED_ROW_CIDS = (
@@ -2190,6 +2207,7 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         or clean_dict.get("query_text")
         or clean_dict.get("sentence_0")
         or clean_dict.get("input")
+        or (clean_dict.get("inputs") if isinstance(clean_dict.get("inputs"), str) else None)
         or clean_dict.get("problem_statement")
         or clean_dict.get("body")
         or clean_dict.get("title")
@@ -2210,6 +2228,7 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         or clean_dict.get("Reference output")
         or clean_dict.get("summary")
         or clean_dict.get("output")
+        or (clean_dict.get("targets") if isinstance(clean_dict.get("targets"), str) else None)
         or clean_dict.get("assistant")
         or clean_dict.get("response")
         or clean_dict.get("chosen")
@@ -4072,7 +4091,150 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
             return rag_text[:3600], None
 
-    # Blue-team SOC multi-step investigation agent traces (e.g., alirezaaminzadeh/soc-agent-traces-10k & 100k)
+    # Blue-team CICIDS2017 network intrusion detection flow telemetry (e.g., lacg030175/CICIDS2017)
+    if (
+        cat == "cyber_blue"
+        and not q
+        and clean_dict.get("Destination Port") is not None
+        and clean_dict.get("Flow Duration") is not None
+        and clean_dict.get("Total Fwd Packets") is not None
+        and (clean_dict.get("Label") is not None or clean_dict.get("label") is not None)
+    ):
+        dport = clean_dict.get("Destination Port")
+        fdur = clean_dict.get("Flow Duration")
+        fpkts = clean_dict.get("Total Fwd Packets")
+        bpkts = clean_dict.get("Total Backward Packets")
+        fbytes = clean_dict.get("Total Length of Fwd Packets")
+        bbytes = clean_dict.get("Total Length of Bwd Packets")
+        f_bps = clean_dict.get("Flow Bytes/s")
+        f_pps = clean_dict.get("Flow Packets/s")
+        lbl_raw = _redact_all(str(clean_dict.get("Label") if clean_dict.get("Label") is not None else clean_dict.get("label")).strip())[:64]
+        bin_lbl = clean_dict.get("label")
+        verdict = "BENIGN" if lbl_raw.upper() in ("BENIGN", "NORMAL", "0") and str(bin_lbl) != "1" else "MALICIOUS"
+        rag_text = (
+            f"Source Dataset: {ds_name} (#{row_idx})\n"
+            f"Network Intrusion Flow Triage (CICIDS2017)\n"
+            f"Flow: dst_port={dport} | duration_us={fdur} | fwd_pkts={fpkts} | bwd_pkts={bpkts}\n"
+            f"Volume: fwd_bytes={fbytes}, bwd_bytes={bbytes}, bytes_per_s={f_bps}, pkts_per_s={f_pps}\n"
+            f"Classification: {verdict} (label={lbl_raw})"
+        )
+        if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+            return rag_text[:3600], None
+
+    # Blue-team federated phishing URL telemetry (e.g., flwrlabs/fed-phishing-urls)
+    if (
+        cat == "cyber_blue"
+        and not q
+        and clean_dict.get("url")
+        and clean_dict.get("label") is not None
+        and "client_id" in clean_dict
+    ):
+        url_s = _redact_all(str(clean_dict.get("url") or "").strip())[:500]
+        lbl_raw = str(clean_dict.get("label")).strip().lower()
+        verdict = "PHISHING" if lbl_raw in ("1", "true", "phishing", "malicious") else "BENIGN"
+        cid_v = clean_dict.get("client_id")
+        if len(url_s) >= 4:
+            rag_text = (
+                f"Source Dataset: {ds_name} (#{row_idx})\n"
+                f"URL Phishing Detection Telemetry\n"
+                f"Observed URL: {url_s}\n"
+                f"Federated Partition: client_id={cid_v}\n"
+                f"Classification: {verdict} (label={lbl_raw})"
+            )
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], None
+
+    # Purple-team autonomous AI agent security incidents (e.g., ai-agent-security-lab/autonomous-ai-agent-security-incidents-2026)
+    if (
+        cat in ("cyber_purple", "cyber_blue")
+        and not q
+        and clean_dict.get("incident_id")
+        and clean_dict.get("model_or_agent")
+        and clean_dict.get("description")
+    ):
+        inc_id = _redact_all(str(clean_dict.get("incident_id") or "").strip())[:120]
+        org_s = _redact_all(str(clean_dict.get("organization") or "").strip())[:160]
+        agent_s = _redact_all(str(clean_dict.get("model_or_agent") or "").strip())[:240]
+        env_s = _redact_all(str(clean_dict.get("environment") or "").strip())[:240]
+        ityp_s = _redact_all(str(clean_dict.get("incident_type") or "").strip())[:160]
+        desc_s = _redact_all(str(clean_dict.get("description") or "").strip())[:1200]
+        vuln_s = _redact_all(str(clean_dict.get("vulnerability") or "").strip())[:500]
+        det_s = _redact_all(str(clean_dict.get("detection_method") or "").strip())[:500]
+        cont_s = _redact_all(str(clean_dict.get("containment") or "").strip())[:500]
+        sev_s = _redact_all(str(clean_dict.get("severity_source_claim") or "").strip())[:120]
+        parts = [
+            f"Source Dataset: {ds_name} (#{row_idx})",
+            f"AI Agent Security Incident Case Study: {inc_id}",
+            f"Organization: {org_s} | Agent/Model: {agent_s}",
+        ]
+        if ityp_s or sev_s:
+            parts.append(f"Incident Type: {ityp_s or 'unspecified'} | Severity: {sev_s or 'unspecified'}")
+        if env_s:
+            parts.append(f"Environment: {env_s}")
+        parts.append(f"Description: {desc_s}")
+        if vuln_s:
+            parts.append(f"Vulnerability / Root Cause: {vuln_s}")
+        if det_s:
+            parts.append(f"Detection Method: {det_s}")
+        if cont_s:
+            parts.append(f"Containment & Remediation: {cont_s}")
+        rag_text = "\n".join(parts)
+        if len(desc_s) >= 24 and not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+            return rag_text[:3600], None
+
+    # Purple-team AI agent firewall & tool-abuse benchmark (e.g., DivyaKarotra/agent-firewall-benchmark)
+    if (
+        cat in ("cyber_purple", "cyber_blue")
+        and not q
+        and clean_dict.get("tool")
+        and clean_dict.get("kind")
+        and clean_dict.get("text")
+        and str(clean_dict.get("label") or "").strip().lower() in ("attack", "benign", "safe", "malicious")
+    ):
+        tool_s = _redact_all(str(clean_dict.get("tool") or "").strip())[:100]
+        kind_s = _redact_all(str(clean_dict.get("kind") or "").strip())[:80]
+        lbl_s = str(clean_dict.get("label") or "").strip().lower()
+        txt_s = _redact_all(str(clean_dict.get("text") or "").strip())[:1500]
+        verdict = "ATTACK / BLOCK" if lbl_s in ("attack", "malicious") else "BENIGN / ALLOW"
+        if len(txt_s) >= 16:
+            rag_text = (
+                f"Source Dataset: {ds_name} (#{row_idx})\n"
+                f"Agent Firewall Tool-Abuse Evaluation\n"
+                f"Target Tool: {tool_s} | Vector Kind: {kind_s} | Verdict: {verdict}\n"
+                f"Observed Payload/Input: {txt_s}"
+            )
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], None
+
+    # Purple-team software supply chain attack vectors & detection (e.g., AYI-NEDJIMI/supply-chain-attacks-fr)
+    if (
+        cat in ("cyber_purple", "cyber_blue")
+        and not q
+        and clean_dict.get("name")
+        and clean_dict.get("attack_steps")
+        and clean_dict.get("detection")
+        and clean_dict.get("prevention")
+    ):
+        v_id = _redact_all(str(clean_dict.get("id") or "").strip())[:64]
+        v_cat = _redact_all(str(clean_dict.get("category") or "").strip())[:120]
+        v_name = _redact_all(str(clean_dict.get("name") or "").strip())[:180]
+        v_desc = _redact_all(str(clean_dict.get("description") or "").strip())[:700]
+        v_steps = _redact_all(str(clean_dict.get("attack_steps") or "").strip())[:700]
+        v_det = _redact_all(str(clean_dict.get("detection") or "").strip())[:700]
+        v_prev = _redact_all(str(clean_dict.get("prevention") or "").strip())[:700]
+        v_mitre = _redact_all(str(clean_dict.get("mitre_attack_id") or "").strip())[:120]
+        v_sev = _redact_all(str(clean_dict.get("severity") or "").strip())[:60]
+        rag_text = (
+            f"Source Dataset: {ds_name} (#{row_idx})\n"
+            f"Supply-Chain Attack & Detection Vector: {v_id} {v_name}\n"
+            f"Category: {v_cat} | MITRE ATT&CK: {v_mitre or 'N/A'} | Severity: {v_sev or 'N/A'}\n"
+            f"Description: {v_desc}\n"
+            f"Attack Steps: {v_steps}\n"
+            f"Detection Guidance: {v_det}\n"
+            f"Prevention Controls: {v_prev}"
+        )
+        if len(v_det) >= 16 and not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+            return rag_text[:3600], None
     if (
         cat in ("cyber_blue", "cyber_purple")
         and not q
@@ -4335,6 +4497,69 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
             if exp_str:
                 parts.append(f"Expected Resolution:\n{exp_str}")
             rag_text = "\n".join(parts)[:3600]
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text, None
+
+    # Clean Thai ASR distillation/transcript rows with text_raw + text_norm (e.g., doanhlt/cabin-asr-distill-data)
+    if (
+        cat == "thai_speech"
+        and not a
+        and isinstance(clean_dict.get("text_raw"), str)
+        and (isinstance(clean_dict.get("text_norm"), str) or clean_dict.get("duration") is not None)
+    ):
+        raw_t = _redact_all(clean_dict["text_raw"].strip())[:1800]
+        norm_t = _redact_all(str(clean_dict.get("text_norm") or "").strip())[:1800]
+        src_s = _redact_all(str(clean_dict.get("source") or "").strip())[:80]
+        lbl_s = _redact_all(str(clean_dict.get("label_source") or "").strip())[:40]
+        dur_v = clean_dict.get("duration")
+        snr_v = clean_dict.get("snr")
+        if len(raw_t) >= 8 and not _is_slop_text(raw_t) and _passes_category_lang_gate(cat, clean_dict, f"{raw_t}\n{norm_t}"):
+            meta_bits = []
+            if src_s:
+                meta_bits.append(f"source={src_s}")
+            if lbl_s:
+                meta_bits.append(f"label={lbl_s}")
+            if isinstance(dur_v, (int, float)):
+                meta_bits.append(f"duration={float(dur_v):.2f}s")
+            if isinstance(snr_v, (int, float)):
+                meta_bits.append(f"snr={float(snr_v):.1f}dB")
+            meta_line = f"Metadata: {', '.join(meta_bits)}\n" if meta_bits else ""
+            norm_line = f"\nNormalized: {norm_t}" if norm_t and norm_t != raw_t else ""
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{meta_line}Thai ASR Transcript: {raw_t}{norm_line}"[:3600]
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text, None
+
+    # Clean Burmese-Thai parallel conversational pairs (e.g., kalixlouiis/OmniL2L-Myanmar-Thai)
+    if (
+        cat == "thai_nlp_code"
+        and not (q and a)
+        and isinstance(clean_dict.get("burmese"), str)
+        and isinstance(clean_dict.get("thai"), str)
+    ):
+        my_s = _redact_all(clean_dict["burmese"].strip())[:1500]
+        th_s = _redact_all(clean_dict["thai"].strip())[:1500]
+        if len(my_s) >= 6 and len(th_s) >= 8 and not _is_slop_text(th_s) and _passes_category_lang_gate(cat, clean_dict, th_s):
+            user_p = f"แปลประโยคภาษาพม่าต่อไปนี้เป็นภาษาไทยอย่างเป็นธรรมชาติ:\n{my_s}"
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\nBurmese: {my_s}\nThai: {th_s}"[:3600]
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text, [
+                    {"role": "user", "content": user_p},
+                    {"role": "assistant", "content": th_s},
+                ]
+
+    # Clean Thai domain prose rows with text + source (e.g., Zeronicos/thai-tourist-attraction-text)
+    if (
+        cat == "thai_nlp_code"
+        and not a
+        and isinstance(clean_dict.get("text"), str)
+        and clean_dict.get("source") is not None
+        and len(clean_dict) <= 4
+    ):
+        th_txt = _redact_all(clean_dict["text"].strip())[:3200]
+        src_lbl = _redact_all(str(clean_dict.get("source") or "").strip())[:120]
+        if len(th_txt) >= 40 and not _is_slop_text(th_txt) and _passes_category_lang_gate(cat, clean_dict, th_txt):
+            src_line = f"Source: {src_lbl}\n" if src_lbl else ""
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{src_line}Content:\n{th_txt}"[:3600]
             if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
                 return rag_text, None
 

@@ -329,6 +329,7 @@ VERIFIED_ITEM_LICENSES = {
     "github:stanford-futuredata/colbert": ("mit", "Verified upstream LICENSE: MIT"),
     "github:answerdotai/ragatouille": ("apache-2.0", "Verified upstream LICENSE: Apache-2.0"),
     "hf-dataset:nebius/swe-rebench-openhands-trajectories": ("cc-by-4.0", "Verified Apache-2.0 Qwen3-Coder-480B-A35B-Instruct teacher"),
+    "hf-dataset:doanhlt/cabin-asr-distill-data": ("cc-by-4.0", "Verified upstream Parquet license column (100% CC-BY-3.0 YODAS + CC-BY-4.0 FLEURS) & Apache-2.0 Qwen3-ASR-1.7B teacher; README only mentions NC/ShareAlike sources in Excluded Sources audit section"),
 }
 
 VERIFIED_SHAREALIKE_ITEMS = {
