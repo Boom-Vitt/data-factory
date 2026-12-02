@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 02:47 UTC | Total items: 1768
+Updated: 2026-12-02 02:57 UTC | Total items: 1786
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -1774,3 +1774,21 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | medium | `cyber_purple` | mitre/proxy | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/mitre/proxy |
 | medium | `cyber_purple` | mitre/caldera-docs | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/mitre/caldera-docs |
 | high | `thai_ocr` | tencent-ailab/Penguin-VL | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/tencent-ailab/Penguin-VL |
+| medium | `devsecops_coding` | Dahoas/base_code_review | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Dahoas/base_code_review |
+| medium | `devsecops_coding` | Dahoas/4096_filtered_base_code_review | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Dahoas/4096_filtered_base_code_review |
+| medium | `devsecops_coding` | Dahoas/2048_has_code_filtered_base_code_review | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Dahoas/2048_has_code_filtered_base_code_review |
+| medium | `devsecops_coding` | Dahoas/code-review-instruct-critique-revision | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Dahoas/code-review-instruct-critique-revision |
+| medium | `devsecops_coding` | Dahoas/code-review-instruct-critique-revision-python | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Dahoas/code-review-instruct-critique-revision-python |
+| medium | `devsecops_coding` | reshinthadith/pairwise-code-review-instruct-critique-revision-python | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/reshinthadith/pairwise-code-review-instruct-critique-revision-python |
+| medium | `devsecops_coding` | lycfight/nebius__SWE-bench-extra__style-2__fs-oracle | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/lycfight/nebius__SWE-bench-extra__style-2__fs-oracle |
+| medium | `devsecops_coding` | jz2023/SWE-bench-extra-500 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/jz2023/SWE-bench-extra-500 |
+| medium | `devsecops_coding` | JuanjoLopez19/Software-Engineering-Dataset_70_30 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/JuanjoLopez19/Software-Engineering-Dataset_70_30 |
+| medium | `devsecops_coding` | ProfessorCastillo/supplychainbrutus | `ecl-2.0` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/ProfessorCastillo/supplychainbrutus |
+| medium | `devsecops_coding` | sebdg/supply_chain_q_a | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/sebdg/supply_chain_q_a |
+| medium | `devsecops_coding` | sebdg/supply_chain_q_a_conversion | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/sebdg/supply_chain_q_a_conversion |
+| medium | `devsecops_coding` | eghitescu/supply_chain | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/eghitescu/supply_chain |
+| medium | `devsecops_coding` | MongoDB/supply_chain_contracts_dataset_small | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/MongoDB/supply_chain_contracts_dataset_small |
+| high | `devsecops_coding` | 0bzrv3/supply_chain_disruption_event | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/0bzrv3/supply_chain_disruption_event |
+| high | `devsecops_coding` | kenken64/NUSISS-DevSecOpsEng | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/kenken64/NUSISS-DevSecOpsEng |
+| high | `devsecops_coding` | We5ter/Scanners-Box | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/We5ter/Scanners-Box |
+| high | `devsecops_coding` | microsoft/regorus | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/microsoft/regorus |
