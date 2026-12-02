@@ -1156,4 +1156,25 @@ _mitre_r, _mitre_s = bulk_harvester._row_to_rag_and_sft(
 )
 assert _mitre_r and _mitre_s and "T1189" in _mitre_s[0]["content"] and "Initial Access" in _mitre_s[1]["content"] and "Firewalls and proxies" in _mitre_s[1]["content"], (_mitre_r, _mitre_s)
 
+# DF-01 Cycle: PM4Bench-QGO-Train Thai OCR list-image parser, new Thai forms/tables, and verified Thai NLP sources
+assert any(d["dataset"] == "DatasetMan/PM4Bench-QGO-Train" and d["bucket"] == "free_commercial" for d in thai_ocr_forge.REAL_THAI_OCR_DATASETS)
+assert thai_ocr_forge._extract_parquet_image_bytes([{"bytes": b"\x89PNGtest", "path": "a.png"}]) == b"\x89PNGtest"
+_df01_hw = set()
+_df01_lab_seen = False
+_rng_df01 = random.Random(20261202)
+for _i in range(900):
+    _s = thai_ocr_forge._build_synthetic_sample(_i, _rng_df01, thai_ocr_forge.THAI_HANDWRITING_SENTENCES)
+    if _s["doc_type"] == "handwriting_form":
+        _df01_hw.add(_s["structured"]["variant"])
+    elif _s["doc_type"] == "thai_technical_table" and _s["structured"].get("lab_no"):
+        _df01_lab_seen = True
+assert {"land_tax_assessment", "cooperative_dividend_slip"}.issubset(_df01_hw), _df01_hw
+assert _df01_lab_seen, "thai_lab_qc_table variant must be generated"
+for _v_df01 in (
+    ("thai_nlp_code", "thanatchon36/illegal-lending-supervision"),
+    ("thai_nlp_code", "iapp/dpo_thai_tutorial"),
+):
+    assert _v_df01 in _verified_set, _v_df01
+assert "thanatchon36/illegal-lending-supervision" in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES
+
 print("mega_factory ok")

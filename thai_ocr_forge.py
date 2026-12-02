@@ -2021,7 +2021,11 @@ def _build_synthetic_sample(idx, rng, thai_pool):
                 "|---|---|---:|---:|---:|---:|---:|",
             ]
             lines = [*hdr_lines, " | ".join(tbl_rows[0])]
-            stock_items = rng.sample(THAI_ITEMS, k=4)
+            physical_stock_pool = [
+                it for dom_idx, dom in enumerate(THAI_RECEIPT_DOMAINS) if dom_idx != 1
+                for it in dom["items"] if not it[0].startswith("ค่า")
+            ]
+            stock_items = rng.sample(physical_stock_pool, k=4)
             tot_end_qty = 0
             tot_val = 0.0
             struct_rows = []

@@ -180,8 +180,13 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "patched-codes/static-analysis-eval",
     "nvidia/nemotron-rl-agentic-swe-pivot-v1",
     "thanatchon36/illegal-lending-supervision",
-    "iapp/aimo-validation-aime-th",
-    "iapp/aime_2024-th",
+    "gemmozero/mcp-tool-change-events",
+    "agenticresourcediscovery/verified-mcp-tools",
+    "intelligencelab/long-horizon-terminal-bench",
+    "noodcon/terminalbench-dockerless",
+    "fevziegeyurtsevenler/mcp-tool-poisoning",
+    "msaleme/mcp-tool-poisoning-fixtures",
+    "alirezaaminzadeh/secembed-pairs",
 }
 
 SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
@@ -297,8 +302,6 @@ VERIFIED_HF_ROW_SOURCES = [
     ("thai_nlp_code", "pythainlp/Thailand-Transport-Bus-prompt", "cc-by-3.0"),
     ("thai_nlp_code", "wannaphong/thai-magpie-qwen3-think", "cc-by-3.0"),
     ("thai_nlp_code", "thanatchon36/illegal-lending-supervision", "cc-by-4.0"),
-    ("thai_nlp_code", "iapp/aimo-validation-aime-th", "apache-2.0"),
-    ("thai_nlp_code", "iapp/aime_2024-th", "mit"),
     ("thai_nlp_code", "iapp/dpo_thai_tutorial", "apache-2.0"),
     ("thai_speech", "typhoon-ai/thai-dialect-isan-dataset", "apache-2.0"),
     ("thai_speech", "pythainlp/MakHamTTS-dataset", "cc-by-4.0"),
@@ -599,6 +602,13 @@ VERIFIED_HF_ROW_SOURCES = [
     ("devsecops_coding", "mjbommar/linux-security-meanfield", "cc-by-4.0"),
     ("devsecops_coding", "ayshajavd/code-security-vulnerability-dataset", "apache-2.0"),
     ("devsecops_coding", "nvidia/Nemotron-RL-Agentic-SWE-Pivot-v1", "cc-by-4.0"),
+    ("devsecops_coding", "gemmozero/mcp-tool-change-events", "cc-by-4.0"),
+    ("devsecops_coding", "AgenticResourceDiscovery/verified-mcp-tools", "cc-by-4.0"),
+    ("devsecops_coding", "IntelligenceLab/Long-Horizon-Terminal-Bench", "apache-2.0"),
+    ("devsecops_coding", "noodcon/TerminalBench-DockerLess", "mit"),
+    ("devsecops_coding", "fevziegeyurtsevenler/mcp-tool-poisoning", "apache-2.0"),
+    ("devsecops_coding", "msaleme/mcp-tool-poisoning-fixtures", "apache-2.0"),
+    ("devsecops_coding", "alirezaaminzadeh/secembed-pairs", "mit"),
 ]
 
 _EXCLUDED_ROW_CIDS = (
