@@ -1,15 +1,15 @@
 {
-  "updated_at": "2026-12-02T03:06:19.459347+00:00",
-  "last_round": "round-20261202-030038",
-  "total_unique_indexed": 9235,
+  "updated_at": "2026-12-02T03:07:29.315755+00:00",
+  "last_round": "round-20261202-025641",
+  "total_unique_indexed": 9172,
   "using_nas": true,
   "last_round_stats": {
-    "scraped": 272,
-    "duplicates": 209,
-    "approved_free_commercial": 25,
-    "approved_sharealike": 10,
-    "routed_to_buy": 11,
-    "rejected_quality": 17
+    "scraped": 168,
+    "duplicates": 108,
+    "approved_free_commercial": 21,
+    "approved_sharealike": 2,
+    "routed_to_buy": 9,
+    "rejected_quality": 28
   },
   "category_breakdown": {
     "cyber_blue": {
