@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-054209
+# 10-Bot Data Factory Council — round-20261202-054151
 
-- **Timestamp**: 2026-12-02T05:44:14.605866+00:00
+- **Timestamp**: 2026-12-02T05:45:33.959217+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 194 | **Duplicates Dropped**: 125
-- **Approved Free Commercial (RAG + Fine-tune)**: 23
-- **Approved ShareAlike (RAG only, flagged)**: 7
-- **Routed to To-Buy / License Wishlist**: 28
-- **Rejected (Low Quality)**: 11
+- **Candidates Scraped**: 325 | **Duplicates Dropped**: 298
+- **Approved Free Commercial (RAG + Fine-tune)**: 8
+- **Approved ShareAlike (RAG only, flagged)**: 1
+- **Routed to To-Buy / License Wishlist**: 2
+- **Rejected (Low Quality)**: 16
 
 ## 10-Bot Debate Summary
 
@@ -25,12 +25,12 @@
 
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
-| `rag_frontier` | 23 | 7 | emarco177/documentation-helper |
+| `rag_frontier` | 0 | 0 | — |
 | `cyber_blue` | 0 | 0 | — |
 | `cyber_red` | 0 | 0 | — |
 | `cyber_purple` | 0 | 0 | — |
 | `cyber_yellow` | 0 | 0 | — |
 | `devsecops_coding` | 0 | 0 | — |
-| `thai_ocr` | 0 | 0 | — |
+| `thai_ocr` | 6 | 1 | Mathpix/mpx-cli |
 | `thai_speech` | 0 | 0 | — |
-| `thai_nlp_code` | 0 | 0 | — |
+| `thai_nlp_code` | 2 | 0 | easylist-thailand/easylist-thailand |

@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 05:44 UTC | Total items: 2139
+Updated: 2026-12-02 05:45 UTC | Total items: 2141
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2145,3 +2145,5 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `rag_frontier` | FanDongzhe123/RAGSearch | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/FanDongzhe123/RAGSearch |
 | high | `rag_frontier` | visual-rag/visual-rag | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/visual-rag/visual-rag |
 | high | `rag_frontier` | ninjaX2o/EvoGraph-R1 | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/ninjaX2o/EvoGraph-R1 |
+| high | `thai_ocr` | doo/scanbot-sdk-example-android | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/doo/scanbot-sdk-example-android |
+| high | `thai_ocr` | doo/scanbot-sdk-example-flutter | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/doo/scanbot-sdk-example-flutter |
