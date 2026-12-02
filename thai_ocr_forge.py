@@ -1050,7 +1050,7 @@ def _build_synthetic_sample(idx, rng, thai_pool):
         month = rng.choice(["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."])
         year = rng.randint(2568, 2570)
         doc_lic = f"ว.{rng.randint(21000, 78999)}"
-        med_variant = rng.choice(["opd_rx", "opd_rx", "clinical_lab_slip"])
+        med_variant = rng.choice(["opd_rx", "clinical_lab_slip", "medical_certificate", "pharmacy_label"])
         if med_variant == "clinical_lab_slip":
             lab_rows_raw = [
                 ("FBS (น้ำตาลในเลือดหลังงดอาหาร)", f"{rng.randint(84, 128)} mg/dL", "70 - 99 mg/dL", rng.choice(["ปกติ", "เฝ้าระวัง"])),
@@ -1082,6 +1082,75 @@ def _build_synthetic_sample(idx, rng, thai_pool):
             )
             col_align = ["L", "R", "R", "C"]
             struct_payload = {"hospital": hosp, "hn": hn, "patient": patient, "variant": med_variant, "allergy": allergy, "labs": [{"test": a, "result": b, "ref": c, "status": d} for a, b, c, d in lab_rows_raw]}
+        elif med_variant == "medical_certificate":
+            cert_id = f"MC-{year}-{rng.randint(10000, 99999)}"
+            rest_days = rng.randint(1, 5)
+            end_day = min(28, day + rest_days - 1)
+            hdr_lines = [
+                hosp,
+                f"ใบรับรองแพทย์ (Medical Certificate) เลขที่: {cert_id} | HN: {hn}",
+                f"วันที่ตรวจ: {day} {month} {year} | ชื่อผู้รับการตรวจ: {patient} | แพทย์ผู้ตรวจ ({doc_lic})",
+            ]
+            exam_rows = [
+                ("สัญญาณชีพแรกรับ", f"BP {sys_bp}/{dia_bp} mmHg, ชีพจร {pulse}/นาที, อุณหภูมิ {temp_c} °C, น้ำหนัก {weight_kg} กก."),
+                ("การวินิจฉัยโรค", diag),
+                ("ประวัติการแพ้ยา", allergy),
+                ("ความเห็นแพทย์", f"เห็นสมควรให้หยุดพักรักษาตัว {rest_days} วัน ({day} - {end_day} {month} {year})"),
+            ]
+            tbl_rows = [["หัวข้อการตรวจประเมิน", "รายละเอียดความเห็นทางการแพทย์"]]
+            md_tbl = ["| หัวข้อการตรวจประเมิน | รายละเอียดความเห็นทางการแพทย์ |", "|---|---|"]
+            body_lines = []
+            for k_ex, v_ex in exam_rows:
+                tbl_rows.append([k_ex, v_ex])
+                md_tbl.append(f"| {k_ex} | {v_ex} |")
+                body_lines.append(f"{k_ex}: {v_ex}")
+            ftr_lines = [f"ลงชื่อแพทย์ผู้ตรวจรักษา ({doc_lic}) — เอกสารรับรองสุขภาพเพื่อประกอบการลาป่วย/เบิกสวัสดิการ"]
+            lines = [*hdr_lines, *body_lines, *ftr_lines]
+            md = (
+                f"## {hosp}\n"
+                f"- **ใบรับรองแพทย์เลขที่**: `{cert_id}` | **HN**: `{hn}` | **วันที่ตรวจ**: {day} {month} {year}\n"
+                f"- **ผู้รับการตรวจ**: {patient} | **แพทย์ผู้ตรวจ**: `{doc_lic}`\n\n"
+                + "\n".join(md_tbl)
+                + f"\n\n*{ftr_lines[0]}*"
+            )
+            col_align = ["L", "L"]
+            struct_payload = {"hospital": hosp, "cert_id": cert_id, "hn": hn, "patient": patient, "variant": med_variant, "diagnosis": diag, "rest_days": rest_days}
+        elif med_variant == "pharmacy_label":
+            drug, sig, qty_txt = rng.choice(THAI_MEDICATIONS)
+            rx_no = f"RX-{year}-{rng.randint(100000, 999999)}"
+            caution = rng.choice([
+                "ดื่มน้ำตามมากๆ และเก็บยาในที่แห้งพ้นแสงแดด",
+                "หากมีอาการผื่นคัน หน้ามืด หรือบวมตามใบหน้า ให้หยุดยาและพบแพทย์ทันที",
+                "ห้ามปรับขนาดยาเอง และควรรับประทานยาให้ตรงเวลาสม่ำเสมอ",
+            ])
+            hdr_lines = [
+                f"{hosp} — ฉลากซองยาผู้ป่วยนอก (Pharmacy Label)",
+                f"เลขใบสั่งยา: {rx_no} | HN: {hn} | วันที่จ่ายยา: {day} {month} {year}",
+                f"ชื่อผู้ป่วย: {patient} | ประวัติแพ้ยา: {allergy}",
+            ]
+            tbl_rows = [
+                ["ชื่อยาและขนาดความแรง", "จำนวนจ่าย", "วิธีรับประทาน / วิธีใช้", "คำเตือนพิเศษ"],
+                [drug, qty_txt, sig, caution],
+            ]
+            ftr_lines = ["ตรวจสอบความถูกต้องโดยเภสัชกรเวรปฏิบัติการ | โปรดอ่านฉลากก่อนใช้ยาทุกครั้ง"]
+            lines = [
+                *hdr_lines,
+                f"ชื่อยา: {drug} | จำนวนจ่าย: {qty_txt}",
+                f"วิธีใช้: {sig}",
+                f"คำเตือนพิเศษ: {caution}",
+                *ftr_lines,
+            ]
+            md = (
+                f"## {hosp} — ฉลากซองยาผู้ป่วยนอก (Pharmacy Label)\n"
+                f"- **เลขใบสั่งยา**: `{rx_no}` | **HN**: `{hn}` | **วันที่จ่ายยา**: {day} {month} {year}\n"
+                f"- **ชื่อผู้ป่วย**: {patient} | **ประวัติแพ้ยา**: {allergy}\n\n"
+                "| ชื่อยาและขนาดความแรง | จำนวนจ่าย | วิธีรับประทาน / วิธีใช้ | คำเตือนพิเศษ |\n"
+                "|---|---:|---|---|\n"
+                f"| {drug} | {qty_txt} | {sig} | {caution} |\n\n"
+                f"*{ftr_lines[0]}*"
+            )
+            col_align = ["L", "R", "L", "L"]
+            struct_payload = {"hospital": hosp, "rx_no": rx_no, "hn": hn, "patient": patient, "variant": med_variant, "drug": drug, "quantity": qty_txt, "dosage": sig, "caution": caution}
         else:
             meds = rng.sample(THAI_MEDICATIONS, k=rng.randint(2, 4))
             hdr_lines = [
@@ -1151,44 +1220,81 @@ def _build_synthetic_sample(idx, rng, thai_pool):
         cod_line = f"เก็บเงินปลายทาง (COD): {cod_amt:,.2f} บาท" if is_cod else "ชำระค่าสินค้าแล้ว (ไม่ต้องเก็บเงินปลายทาง / NON-COD)"
         note = rng.choice(THAI_DELIVERY_NOTES)
         office_tel = f"02-555-{rng.randint(1000, 9999)}"
+        waybill_variant = rng.choice(["standard_waybill", "sorting_manifest_label"])
+        sla_slot = rng.choice(["รอบนำจ่ายด่วนก่อน 12:00 น.", "นำจ่ายมาตรฐานภายใน 18:00 น.", "ควบคุมอุณหภูมิความเย็นตลอดสายส่ง"])
         hdr_lines = [
             f"{carrier}",
             f"เลขพัสดุ (Tracking): {track_no} | ศูนย์คัดแยก: {hub} [{route_code}]",
         ]
-        tbl_rows = [
-            ["ส่วนข้อมูลจัดส่ง", "รายละเอียดชื่อและที่อยู่"],
-            ["ผู้ส่ง (Sender)", f"{sender} — {src_addr}"],
-            ["ผู้รับ (Recipient)", f"{recipient} (โทรสำนักงาน: {office_tel}) — {dst_addr}"],
-            ["ขนาด/น้ำหนัก", f"{dim_box} | น้ำหนักสุทธิ {weight_kg:.2f} กก. | {cod_line}"],
-        ]
-        ftr_lines = [f"หมายเหตุนำจ่าย: {note}"]
-        lines = [
-            *hdr_lines,
-            "========================================",
-            f"ผู้ส่ง (Sender): {sender}",
-            f"ต้นทาง: {src_addr}",
-            "----------------------------------------",
-            f"ผู้รับ (Recipient): {recipient} (ติดต่อสำนักงาน: {office_tel})",
-            f"ปลายทางจัดส่ง: {dst_addr}",
-            "----------------------------------------",
-            f"{dim_box} | น้ำหนักพัสดุ: {weight_kg:.2f} กก. | {cod_line}",
-            *ftr_lines,
-        ]
-        md = (
-            f"## {carrier}\n"
-            f"- **เลขพัสดุ (Tracking)**: `{track_no}` | **ศูนย์คัดแยก**: `{hub}` [{route_code}]\n"
-            f"- **ผู้ส่ง (Sender)**: {sender} — {src_addr}\n"
-            f"- **ผู้รับ (Recipient)**: {recipient} (โทรสำนักงาน: `{office_tel}`) — {dst_addr}\n"
-            f"- **ขนาด/น้ำหนัก**: {dim_box} | น้ำหนักสุทธิ `{weight_kg:.2f} กก.` | {cod_line}\n"
-            f"- **หมายเหตุนำจ่าย**: {note}"
-        )
-        use_boxed_waybill = rng.random() < 0.72
+        if waybill_variant == "sorting_manifest_label":
+            pcs = rng.randint(1, 6)
+            hdr_lines.append(f"ผู้ส่ง (Sender): {sender} — {src_addr}")
+            hdr_lines.append(f"ผู้รับ (Recipient): {recipient} (โทรสำนักงาน: {office_tel}) — {dst_addr}")
+            tbl_rows = [
+                ["รหัสโซนคัดแยก", "รูปแบบบรรจุภัณฑ์", "จำนวนชิ้น", "น้ำหนักสุทธิ", "เงื่อนไขชำระเงิน / SLA"],
+                [route_code, dim_box, f"{pcs} ชิ้น", f"{weight_kg:.2f} กก.", f"{cod_line} | {sla_slot}"],
+            ]
+            col_align = ["C", "L", "C", "R", "L"]
+            ftr_lines = [f"หมายเหตุนำจ่าย: {note}"]
+            lines = [
+                *hdr_lines,
+                f"โซน: {route_code} | {dim_box} | จำนวน: {pcs} ชิ้น | น้ำหนักสุทธิ: {weight_kg:.2f} กก. | {cod_line} | {sla_slot}",
+                *ftr_lines,
+            ]
+            md = (
+                f"## {carrier}\n"
+                f"- **เลขพัสดุ (Tracking)**: `{track_no}` | **ศูนย์คัดแยก**: `{hub}` [{route_code}]\n"
+                f"- **ผู้ส่ง (Sender)**: {sender} — {src_addr}\n"
+                f"- **ผู้รับ (Recipient)**: {recipient} (โทรสำนักงาน: `{office_tel}`) — {dst_addr}\n\n"
+                "| รหัสโซนคัดแยก | รูปแบบบรรจุภัณฑ์ | จำนวนชิ้น | น้ำหนักสุทธิ | เงื่อนไขชำระเงิน / SLA |\n"
+                "|---|---|---:|---:|---|\n"
+                f"| `{route_code}` | {dim_box} | {pcs} ชิ้น | {weight_kg:.2f} กก. | {cod_line} ({sla_slot}) |\n\n"
+                f"- **หมายเหตุนำจ่าย**: {note}"
+            )
+            use_boxed_waybill = True
+        else:
+            tbl_rows = [
+                ["ส่วนข้อมูลจัดส่ง", "รายละเอียดชื่อและที่อยู่"],
+                ["ผู้ส่ง (Sender)", f"{sender} — {src_addr}"],
+                ["ผู้รับ (Recipient)", f"{recipient} (โทรสำนักงาน: {office_tel}) — {dst_addr}"],
+                ["ขนาด/น้ำหนัก", f"{dim_box} | น้ำหนักสุทธิ {weight_kg:.2f} กก. | {cod_line}"],
+            ]
+            col_align = ["L", "L"]
+            ftr_lines = [f"หมายเหตุนำจ่าย: {note}"]
+            lines = [
+                *hdr_lines,
+                "========================================",
+                f"ผู้ส่ง (Sender): {sender}",
+                f"ต้นทาง: {src_addr}",
+                "----------------------------------------",
+                f"ผู้รับ (Recipient): {recipient} (โทรสำนักงาน: {office_tel})",
+                f"ปลายทางจัดส่ง: {dst_addr}",
+                "----------------------------------------",
+                f"{dim_box} | น้ำหนักสุทธิ {weight_kg:.2f} กก. | {cod_line}",
+                *ftr_lines,
+            ]
+            md = (
+                f"## {carrier}\n"
+                f"- **เลขพัสดุ (Tracking)**: `{track_no}` | **ศูนย์คัดแยก**: `{hub}` [{route_code}]\n"
+                f"- **ผู้ส่ง (Sender)**: {sender} — {src_addr}\n"
+                f"- **ผู้รับ (Recipient)**: {recipient} (โทรสำนักงาน: `{office_tel}`) — {dst_addr}\n"
+                f"- **ขนาด/น้ำหนัก**: {dim_box} | น้ำหนักสุทธิ `{weight_kg:.2f} กก.` | {cod_line}\n"
+                f"- **หมายเหตุนำจ่าย**: {note}"
+            )
+            use_boxed_waybill = rng.random() < 0.72
+        if use_thai_digits:
+            lines = [ln.translate(THAI_DIGITS_MAP) for ln in lines]
+            hdr_lines = [ln.translate(THAI_DIGITS_MAP) for ln in hdr_lines]
+            tbl_rows = [[c.translate(THAI_DIGITS_MAP) for c in r] for r in tbl_rows]
+            ftr_lines = [ln.translate(THAI_DIGITS_MAP) for ln in ftr_lines]
+            md = md.translate(THAI_DIGITS_MAP)
         return {
             "doc_type": "thai_logistics_label",
             "preferred_style": rng.choice(["receipt", "document", "handwriting"]),
             "text": "\n".join(lines),
             "markdown": md,
             "structured": {
+                "variant": waybill_variant,
                 "carrier": carrier,
                 "tracking_no": track_no,
                 "hub": hub,
@@ -1202,17 +1308,60 @@ def _build_synthetic_sample(idx, rng, thai_pool):
             "paper": rng.choice(["waybill", "thermal", "white"]),
             "header_lines": hdr_lines if use_boxed_waybill else None,
             "table_rows": tbl_rows if use_boxed_waybill else None,
-            "col_align": ["L", "L"] if use_boxed_waybill else None,
+            "col_align": col_align if use_boxed_waybill else None,
             "footer_lines": ftr_lines if use_boxed_waybill else None,
             "layout_decor": "waybill_barcode",
             "barcode_seed": track_no,
         }
 
     if mode == "thai_financial_table":
-        fin_variant = rng.choice(["trial_balance", "withholding_50tawi", "bank_reconcile"])
+        fin_variant = rng.choice(["trial_balance", "withholding_50tawi", "bank_reconcile", "vat_pp30_ledger"])
         fy = rng.randint(2568, 2570)
 
-        if fin_variant == "withholding_50tawi":
+        if fin_variant == "vat_pp30_ledger":
+            holder_org = rng.choice(THAI_STORES)
+            holder_tax = "0105599" + "".join(str(rng.randint(0, 9)) for _ in range(6))
+            tax_month = rng.choice(["มกราคม", "มีนาคม", "มิถุนายน", "กันยายน", "พฤศจิกายน"])
+            ledger_side = rng.choice(["รายงานภาษีซื้อ (Input VAT)", "รายงานภาษีขาย (Output VAT)"])
+            title = f"{ledger_side} สำหรับยื่นแบบ ภ.พ. 30 ประจำเดือน{tax_month} พ.ศ. {fy}"
+            hdr_lines = [
+                title,
+                f"ชื่อผู้ประกอบการจดทะเบียน: {holder_org} | เลขประจำตัวผู้เสียภาษี: {holder_tax} (สำนักงานใหญ่)",
+            ]
+            tbl_rows = [["ลำดับ", "วันเดือนปี", "เลขที่ใบกำกับภาษี", "ชื่อผู้ซื้อ/ผู้ขายสินค้าหรือบริการ", "มูลค่าฐานภาษี", "ภาษีมูลค่าเพิ่ม 7%"]]
+            md_lines = [
+                f"### {title}",
+                f"- **ชื่อผู้ประกอบการจดทะเบียน**: {holder_org} | **เลขประจำตัวผู้เสียภาษี**: `{holder_tax}`",
+                "",
+                "| ลำดับ | วันเดือนปี | เลขที่ใบกำกับภาษี | ชื่อผู้ซื้อ/ผู้ขายสินค้าหรือบริการ | มูลค่าฐานภาษี | ภาษีมูลค่าเพิ่ม 7% |",
+                "|---:|---|---|---|---:|---:|",
+            ]
+            lines = [*hdr_lines, " | ".join(tbl_rows[0])]
+            partners = rng.sample(THAI_STORES, k=min(4, len(THAI_STORES)))
+            tot_base = 0.0
+            tot_vat = 0.0
+            struct_rows = []
+            for r_no, p_name in enumerate(partners, 1):
+                inv_dt = f"{r_no * 6:02d}/{rng.randint(1, 12):02d}/{fy}"
+                inv_code = f"TIV-{fy}-{rng.randint(10000, 99999)}"
+                base_v = round(float(rng.randint(45, 680) * 100), 2)
+                vat_v = round(base_v * 0.07, 2)
+                tot_base = round(tot_base + base_v, 2)
+                tot_vat = round(tot_vat + vat_v, 2)
+                r_cells = [str(r_no), inv_dt, inv_code, p_name, f"{base_v:,.2f}", f"{vat_v:,.2f}"]
+                tbl_rows.append(r_cells)
+                lines.append(" | ".join(r_cells))
+                md_lines.append(f"| {r_no} | {inv_dt} | `{inv_code}` | {p_name} | {base_v:,.2f} | {vat_v:,.2f} |")
+                struct_rows.append({"seq": r_no, "date": inv_dt, "tax_invoice_no": inv_code, "counterparty": p_name, "tax_base": base_v, "vat_7": vat_v})
+            tot_row = ["รวม", "", "", "รวมมูลค่าฐานภาษีและภาษีมูลค่าเพิ่มประจำเดือน", f"{tot_base:,.2f}", f"{tot_vat:,.2f}"]
+            tbl_rows.append(tot_row)
+            lines.append(" | ".join(tot_row))
+            md_lines.append(f"| **รวม** | | | **รวมมูลค่าฐานภาษีและภาษีมูลค่าเพิ่มประจำเดือน** | **{tot_base:,.2f}** | **{tot_vat:,.2f}** |")
+            ftr_lines = [f"ยอดรวมสุทธิรวมภาษีมูลค่าเพิ่ม: {(tot_base + tot_vat):,.2f} บาท (ตรวจสอบตรงตามใบกำกับภาษีเต็มรูปแบบ)"]
+            col_align = ["C", "C", "C", "L", "R", "R"]
+            structured_fin = {"variant": fin_variant, "tax_id": holder_tax, "period": f"{tax_month} {fy}", "rows": struct_rows, "total_tax_base": tot_base, "total_vat": tot_vat}
+
+        elif fin_variant == "withholding_50tawi":
             payer = rng.choice(THAI_STORES)
             payee = rng.choice(THAI_NAMES)
             payer_tax = "0105599" + "".join(str(rng.randint(0, 9)) for _ in range(6))
@@ -1429,12 +1578,18 @@ def _apply_mesh_distortion(img, rng, is_handwriting, bg_fill):
     padded.paste(img, (pad, pad))
     pw, ph = padded.size
 
-    nx = 12 if is_handwriting else 10
-    ny = 5 if is_handwriting else 4
+    nx = 14 if is_handwriting else 10
+    ny = 6 if is_handwriting else 4
     if is_handwriting:
-        profile = rng.choice(["handwriting_wave_slant", "handwriting_sag_arch", "handwriting_fatigue_droop"])
+        profile = rng.choice([
+            "handwriting_wave_slant",
+            "handwriting_sag_arch",
+            "handwriting_fatigue_droop",
+            "handwriting_pinch_stretch",
+            "handwriting_stair_step",
+        ])
     else:
-        profile = rng.choice(["camera_page_curl", "camera_perspective_keystone"])
+        profile = rng.choice(["camera_page_curl", "camera_perspective_keystone", "camera_cylinder_bow"])
 
     wave_amp = rng.uniform(2.0, 5.4) if is_handwriting else rng.uniform(0.5, 1.8)
     wave_freq = rng.uniform(1.1, 2.5) * math.pi
@@ -1443,6 +1598,8 @@ def _apply_mesh_distortion(img, rng, is_handwriting, bg_fill):
     drift_y = rng.uniform(-3.0, 3.0) if is_handwriting else rng.uniform(-1.0, 1.0)
     arch_amp = rng.uniform(-5.2, 5.2)
     droop_amp = rng.uniform(2.5, 6.2) * rng.choice([-1.0, 1.0])
+    pinch_amp = rng.uniform(2.2, 5.5) * rng.choice([-1.0, 1.0])
+    step_amp = rng.uniform(1.8, 4.0) * rng.choice([-1.0, 1.0])
     persp_x = rng.uniform(-0.018, 0.018)
     persp_y = rng.uniform(-0.014, 0.014)
 
@@ -1458,9 +1615,22 @@ def _apply_mesh_distortion(img, rng, is_handwriting, bg_fill):
             elif profile == "handwriting_fatigue_droop":
                 dy = droop_amp * ((u ** 1.65) - 0.35) + 0.5 * wave_amp * math.sin(u * wave_freq + phase)
                 dx = (slant + 0.018 * u) * (y - ph * 0.5)
+            elif profile == "handwriting_pinch_stretch":
+                # Wrist speed compression mid-phrase + gentle vertical tremor preserving Thai upper vowel/tone stacks
+                dx = pinch_amp * math.sin(u * 2.0 * math.pi + phase) + slant * (y - ph * 0.5)
+                dy = 0.65 * wave_amp * math.sin(u * (wave_freq * 1.35) + phase) + drift_y * (u - 0.5)
+            elif profile == "handwriting_stair_step":
+                # Multi-clause wrist-pivot baseline resets across horizontal segments
+                seg_phase = (u * 3.0) - math.floor(u * 3.0)
+                dy = step_amp * (seg_phase - 0.5) + 0.35 * wave_amp * math.sin(u * wave_freq + phase)
+                dx = (slant - 0.012 * math.cos(u * math.pi)) * (y - ph * 0.5)
             elif profile == "camera_perspective_keystone":
                 dx = persp_x * pw * (v - 0.5) * (u - 0.5) * 2.0 + slant * (y - ph * 0.5)
                 dy = persp_y * ph * (u - 0.5) * (v - 0.5) * 2.0 + wave_amp * math.sin(u * math.pi)
+            elif profile == "camera_cylinder_bow":
+                # Thermal roll / thick ledger spine bow near top/left edge
+                dy = wave_amp * 1.25 * (4.0 * u * (1.0 - u) - 0.5)
+                dx = persp_x * pw * ((v - 0.5) ** 2)
             else:
                 dy = wave_amp * math.sin(u * wave_freq + phase) + drift_y * (u - 0.5)
                 dx = slant * (y - ph * 0.5)
@@ -1552,6 +1722,22 @@ def _augment_ocr_image(png_path, paper_kind, rng, out_jpg_path, is_handwriting=F
 
     angle = rng.uniform(-2.3, 2.3) if is_handwriting else rng.uniform(-1.6, 1.6)
     img = img.rotate(angle, resample=Image.Resampling.BICUBIC, expand=True, fillcolor=bg_fill)
+
+    # Occasional realistic paper fold/crease line on folded receipts, prescriptions, and forms
+    if h >= 110 and w >= 180 and rng.random() < 0.28:
+        crease_layer = Image.new("RGB", img.size, (255, 255, 255))
+        cdraw = ImageDraw.Draw(crease_layer)
+        cw_i, ch_i = img.size
+        if rng.random() < 0.65:
+            cy_f = rng.randint(int(ch_i * 0.28), int(ch_i * 0.72))
+            jitter_y = rng.randint(-3, 3)
+            cdraw.line([(0, cy_f), (cw_i, cy_f + jitter_y)], fill=(234, 233, 229), width=2)
+            cdraw.line([(0, cy_f + 2), (cw_i, cy_f + jitter_y + 2)], fill=(247, 247, 245), width=1)
+        else:
+            cx_f = rng.randint(int(cw_i * 0.28), int(cw_i * 0.72))
+            jitter_x = rng.randint(-3, 3)
+            cdraw.line([(cx_f, 0), (cx_f + jitter_x, ch_i)], fill=(236, 235, 231), width=2)
+        img = ImageChops.multiply(img, crease_layer)
 
     # Realistic directional mobile-camera lighting gradient + subtle paper grain
     if rng.random() < 0.65:
@@ -1905,8 +2091,12 @@ def _verify_ocr_dataset_meta(ds, spec_bucket, spec_license, meta):
     return True, spec_bucket, "ok"
 
 
-_THAI_ID_RE = re.compile(r"(?<!\d)(?<!\d\.)[1-8](?:\d{12}|-\d{4}-\d{5}-\d{2}-\d)(?!\d)(?!\.\d)")
-_THAI_PHONE_RE = re.compile(r"(?<!\d)(?<!\d\.)0[689]\d[- ]?\d{3}[- ]?\d{4}(?!\d)(?!\.\d)")
+_THAI_ID_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?<!\d\.)[1-8](?:\d{12}|-\d{4}-\d{5}-\d{2}-\d| \d{4} \d{5} \d{2} \d)(?![A-Za-z0-9])(?!\.\d)"
+)
+_THAI_PHONE_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?<!\d\.)(?:\+66[- ]?[689]\d[- ]?\d{3}[- ]?\d{4}|0[689]\d[- ]?\d{3}[- ]?\d{4})(?![A-Za-z0-9])(?!\.\d)"
+)
 _CORRUPTED_THAI_COMBINING_RE = re.compile(r"([\u0e31\u0e34-\u0e3a\u0e47-\u0e4e])\1")
 _OCR_CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
@@ -1941,6 +2131,9 @@ def _sanitize_meta_row(meta_row):
     return {k: _sanitize_meta_row(v) for k, v in meta_row.items()}
 
 
+_LEGACY_FLOAT_REDACT_RE = re.compile(r"(\d+)\.\[(?:TH_ID_REDACTED|PHONE_REDACTED)\]")
+
+
 def _format_meta_row_to_markdown(meta_row):
     """Format CSV/JSON structured ground truth into clean Thai OCR text/Markdown for VLM SFT."""
     if not isinstance(meta_row, dict) or not meta_row:
@@ -1948,15 +2141,16 @@ def _format_meta_row_to_markdown(meta_row):
     # Unpack JSON-serialized ground_truth payloads (e.g. DuckerMaster/Thai-Synth-Receipts metadata.jsonl)
     gt_nested = meta_row.get("ground_truth")
     if isinstance(gt_nested, str) and gt_nested.strip().startswith("{"):
+        repaired_gt_str = _LEGACY_FLOAT_REDACT_RE.sub(r"\1.0", gt_nested)
         try:
-            parsed_gt = json.loads(gt_nested)
+            parsed_gt = json.loads(repaired_gt_str)
             if isinstance(parsed_gt, dict) and parsed_gt:
                 merged = dict(meta_row)
                 merged.pop("ground_truth", None)
                 merged.update(parsed_gt)
                 return _format_meta_row_to_markdown(merged)
         except Exception:
-            pass
+            return ""
     elif isinstance(gt_nested, dict) and gt_nested:
         merged = dict(meta_row)
         merged.pop("ground_truth", None)
@@ -1965,7 +2159,7 @@ def _format_meta_row_to_markdown(meta_row):
 
     for k in ("text", "transcription", "ground_truth_text", "ground_truth", "ocr_text", "markdown", "label"):
         v = meta_row.get(k)
-        if isinstance(v, str) and v.strip():
+        if isinstance(v, str) and v.strip() and not v.lstrip().startswith("{"):
             return _sanitize_ocr_text(v.strip())
 
     # Synthetic Thai ID Card CSV schema (Float16-cloud/ThaiIDCardSynt — zero real PII)
@@ -2002,16 +2196,34 @@ def _format_meta_row_to_markdown(meta_row):
         fn_hint = str(meta_row.get("file_name") or meta_row.get("image") or meta_row.get("sample_id") or "").lower()
         if fn_hint.startswith("error/") or "/error/" in fn_hint or "__error__" in fn_hint or "_error." in fn_hint or fn_hint.endswith("_error"):
             return ""
+        ocr_boxes = meta_row.get("ocr_boxes")
+        vis_labels = {
+            str(b.get("label") or "")
+            for b in (ocr_boxes if isinstance(ocr_boxes, list) else [])
+            if isinstance(b, dict)
+        }
+        has_box_gate = bool(vis_labels)
         parts = []
         if merchant:
             parts.append(f"## {merchant}")
-        if meta_row.get("merchant_tax_id"):
+        if meta_row.get("merchant_address") and (not has_box_gate or "merchant_address" in vis_labels):
+            parts.append(f"- ที่อยู่: {str(meta_row['merchant_address']).strip()}")
+        if meta_row.get("merchant_tax_id") and (not has_box_gate or "merchant_tax_id" in vis_labels or "merchant_tax" in vis_labels):
             parts.append(f"- เลขผู้เสียภาษี: `{meta_row['merchant_tax_id']}`")
-        if meta_row.get("sample_id"):
-            parts.append(f"- เลขที่เอกสาร: `{meta_row['sample_id']}`")
-        if meta_row.get("date"):
-            parts.append(f"- วันที่: `{meta_row['date']}`")
-        if meta_row.get("customer_name"):
+        doc_num = (
+            meta_row.get("invoice_number")
+            or meta_row.get("receipt_number")
+            or meta_row.get("quotation_number")
+            or meta_row.get("doc_number")
+        )
+        if doc_num and (not has_box_gate or "invoice_number" in vis_labels or "doc_number" in vis_labels):
+            parts.append(f"- เลขที่เอกสาร: `{doc_num}`")
+        if meta_row.get("date") and (not has_box_gate or "date" in vis_labels or "datetime" in vis_labels):
+            dt_val = str(meta_row["date"]).strip()
+            if meta_row.get("time") and "datetime" in vis_labels:
+                dt_val = f"{dt_val} {str(meta_row['time']).strip()}"
+            parts.append(f"- วันที่: `{dt_val}`")
+        if meta_row.get("customer_name") and (not has_box_gate or "customer_name" in vis_labels):
             parts.append(f"- ลูกค้า: {meta_row['customer_name']}")
         if isinstance(items, list) and items:
             parts.append("\n| รายการ | จำนวน | ราคาต่อหน่วย | รวม |")
@@ -2035,15 +2247,104 @@ def _load_seen_image_shas(labels_file):
     seen = set()
     if labels_file.exists():
         try:
-            for ln in labels_file.read_text(encoding="utf-8", errors="replace").splitlines():
-                if not ln.strip():
-                    continue
-                s = json.loads(ln).get("image_sha256")
-                if s:
-                    seen.add(s)
+            with open(labels_file, "r", encoding="utf-8", errors="replace") as f:
+                for ln in f:
+                    if not ln.strip():
+                        continue
+                    try:
+                        s = json.loads(ln).get("image_sha256")
+                    except Exception:
+                        continue
+                    if s:
+                        seen.add(s)
         except Exception:
             pass
     return seen
+
+
+def _load_seen_label_ids(labels_file):
+    seen = set()
+    if labels_file.exists():
+        try:
+            with open(labels_file, "r", encoding="utf-8", errors="replace") as f:
+                for ln in f:
+                    if not ln.strip():
+                        continue
+                    try:
+                        rid = json.loads(ln).get("id")
+                    except Exception:
+                        continue
+                    if rid:
+                        seen.add(rid)
+        except Exception:
+            pass
+    return seen
+
+
+def repair_ocr_labels(staging_dir=None):
+    """Deduplicate ocr_images/*/*/labels.jsonl by id/image_sha256 and prune empty or corrupted-CMap rows."""
+    staging = Path(staging_dir or os.environ.get("DATA_FACTORY_STAGING") or DEFAULT_STAGING).expanduser()
+    ocr_root = staging / "ocr_images"
+    if not ocr_root.exists():
+        return {"files_cleaned": 0, "dups_removed": 0, "corrupt_or_empty_removed": 0}
+    files_cleaned = 0
+    dups_removed = 0
+    corrupt_removed = 0
+    for lf in sorted(ocr_root.glob("*/*/labels.jsonl")):
+        kept = []
+        seen_ids = set()
+        seen_shas = set()
+        changed = False
+        try:
+            with open(lf, "r", encoding="utf-8", errors="replace") as rf:
+                for ln in rf:
+                    s = ln.strip()
+                    if not s:
+                        changed = True
+                        continue
+                    try:
+                        obj = json.loads(s)
+                    except Exception:
+                        corrupt_removed += 1
+                        changed = True
+                        continue
+                    rid = obj.get("id") or ""
+                    sha = obj.get("image_sha256") or ""
+                    if (rid and rid in seen_ids) or (sha and sha in seen_shas):
+                        dups_removed += 1
+                        changed = True
+                        continue
+                    if "text" in obj:
+                        txt = str(obj.get("text") or "").strip()
+                        san = _sanitize_ocr_text(txt)
+                        if len(san.strip()) < 2:
+                            corrupt_removed += 1
+                            changed = True
+                            continue
+                        if san != txt:
+                            obj["text"] = san[:2000]
+                            changed = True
+                    elif "ground_truth" in obj:
+                        gt = obj.get("ground_truth")
+                        if not gt or (isinstance(gt, dict) and (not gt or set(gt.keys()) <= {"file_name"})):
+                            corrupt_removed += 1
+                            changed = True
+                            continue
+                    if rid:
+                        seen_ids.add(rid)
+                    if sha:
+                        seen_shas.add(sha)
+                    kept.append(obj)
+        except Exception:
+            continue
+        if changed:
+            tmp_lf = lf.with_suffix(".jsonl.tmp")
+            with open(tmp_lf, "w", encoding="utf-8") as wf:
+                for r in kept:
+                    wf.write(json.dumps(r, ensure_ascii=False) + "\n")
+            os.replace(tmp_lf, lf)
+            files_cleaned += 1
+    return {"files_cleaned": files_cleaned, "dups_removed": dups_removed, "corrupt_or_empty_removed": corrupt_removed}
 
 
 def _recover_dataset_state_from_disk(out_root, ds_state, siblings):
@@ -2085,11 +2386,63 @@ def _save_state_atomic(state_path, state):
 
 
 def repair_real_ocr_sft(staging_dir=None):
-    """Upgrade raw-JSON receipt SFT rows to Markdown, prune title-only unverified rows, and backfill Thai ID Card SFT."""
+    """Upgrade raw-JSON/sample_id receipt SFT rows to visibility-faithful Markdown, repair legacy float-redacted labels, and backfill SFT."""
     staging = Path(staging_dir or os.environ.get("DATA_FACTORY_STAGING") or DEFAULT_STAGING).expanduser()
+
+    # Repair legacy float-redacted DuckerMaster labels.jsonl rows from clean local metadata.jsonl
+    ducker_root = staging / "ocr_images" / "real_commercial" / "DuckerMaster__Thai-Synth-Receipts"
+    ducker_lf = ducker_root / "labels.jsonl"
+    ducker_by_sha = {}
+    labels_repaired = 0
+    if ducker_lf.exists():
+        meta_by_name = {}
+        meta_dir = ducker_root / "metadata"
+        if meta_dir.exists():
+            for mf in sorted(meta_dir.glob("*.jsonl")):
+                try:
+                    for mln in mf.read_text(encoding="utf-8", errors="replace").splitlines():
+                        if not mln.strip():
+                            continue
+                        mo = json.loads(mln)
+                        mfn = Path(str(mo.get("file_name") or "")).name
+                        if mfn:
+                            meta_by_name[mfn] = mo
+                except Exception:
+                    continue
+        new_ducker_lines = []
+        ducker_dirty = False
+        for dln in ducker_lf.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not dln.strip():
+                continue
+            try:
+                dobj = json.loads(dln)
+            except Exception:
+                ducker_dirty = True
+                continue
+            gt_obj = dobj.get("ground_truth") or {}
+            gt_str = gt_obj.get("ground_truth") if isinstance(gt_obj, dict) else ""
+            if isinstance(gt_str, str) and ("REDACTED]" in gt_str):
+                fn_key = Path(str(gt_obj.get("file_name") or dobj.get("image_path") or "")).name.split("__")[-1]
+                clean_src = meta_by_name.get(fn_key)
+                if clean_src:
+                    dobj["ground_truth"] = _sanitize_meta_row(dict(clean_src))
+                    labels_repaired += 1
+                    ducker_dirty = True
+                else:
+                    gt_obj["ground_truth"] = _LEGACY_FLOAT_REDACT_RE.sub(r"\1.0", gt_str)
+                    labels_repaired += 1
+                    ducker_dirty = True
+            if dobj.get("image_sha256"):
+                ducker_by_sha[dobj["image_sha256"]] = dobj
+            new_ducker_lines.append(json.dumps(dobj, ensure_ascii=False))
+        if ducker_dirty:
+            tmp_dlf = ducker_lf.with_suffix(".jsonl.tmp")
+            tmp_dlf.write_text("\n".join(new_ducker_lines) + "\n", encoding="utf-8")
+            os.replace(tmp_dlf, ducker_lf)
+
     sft_out = staging / "finetune" / "thai_ocr" / "real_handwriting_ocr_sft.jsonl"
     if not sft_out.exists():
-        return {"kept": 0, "upgraded": 0, "pruned": 0, "backfilled": 0}
+        return {"kept": 0, "upgraded": 0, "pruned": 0, "backfilled": 0, "labels_repaired": labels_repaired}
 
     kept_rows = []
     seen_shas = set()
@@ -2118,17 +2471,24 @@ def repair_real_ocr_sft(staging_dir=None):
             changed = True
             continue
 
-        if src == "DuckerMaster/Thai-Synth-Receipts" and ans.lstrip().startswith("{"):
-            try:
-                parsed = json.loads(ans)
-                md_clean = _format_meta_row_to_markdown(parsed)
-            except Exception:
-                md_clean = ""
-            if len(md_clean) >= 10:
+        if src == "DuckerMaster/Thai-Synth-Receipts":
+            md_clean = ""
+            if sha in ducker_by_sha:
+                md_clean = _format_meta_row_to_markdown(ducker_by_sha[sha].get("ground_truth") or {})
+            elif ans.lstrip().startswith("{"):
+                try:
+                    parsed = json.loads(_LEGACY_FLOAT_REDACT_RE.sub(r"\1.0", ans))
+                    md_clean = _format_meta_row_to_markdown(parsed)
+                except Exception:
+                    md_clean = ""
+            else:
+                md_clean = ans
+            if len(md_clean) >= 10 and md_clean[:2500] != ans:
                 obj["messages"][-1]["content"] = md_clean[:2500]
+                ans = obj["messages"][-1]["content"]
                 upgraded += 1
                 changed = True
-            else:
+            elif len(md_clean) < 10:
                 pruned += 1
                 changed = True
                 continue
@@ -2201,7 +2561,7 @@ def repair_real_ocr_sft(staging_dir=None):
                 wf.write(json.dumps(r, ensure_ascii=False) + "\n")
         os.replace(tmp_sft, sft_out)
 
-    return {"kept": len(kept_rows), "upgraded": upgraded, "pruned": pruned, "backfilled": backfilled}
+    return {"kept": len(kept_rows), "upgraded": upgraded, "pruned": pruned, "backfilled": backfilled, "labels_repaired": labels_repaired}
 
 
 def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=12):
@@ -2218,7 +2578,9 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=12):
     import pyarrow.parquet as pq
 
     staging = Path(staging_dir or os.environ.get("DATA_FACTORY_STAGING") or DEFAULT_STAGING).expanduser()
+    label_repair_stats = repair_ocr_labels(staging)
     repair_stats = repair_real_ocr_sft(staging)
+    repair_stats["ocr_labels_repair"] = label_repair_stats
     state_path = staging / "state" / "ocr_harvest_state.json"
     state = {}
     if state_path.exists():
@@ -2274,6 +2636,7 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=12):
 
         done_set = _recover_dataset_state_from_disk(out_root, ds_state, siblings)
         seen_shas = _load_seen_image_shas(out_root / "labels.jsonl")
+        seen_ids = _load_seen_label_ids(out_root / "labels.jsonl")
 
         if spec["kind"] == "parquet_images":
             max_mb = float(spec.get("max_shard_mb", 400))
@@ -2331,10 +2694,12 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=12):
                                 if row.get("human_verified") is False or not re.search(r"[\u0e00-\u0e7f]{2,}", txt_str):
                                     row_idx += 1
                                     continue
+                            rec_id = f"{ds}:{local_pq.name}:{row_idx}"
                             sha = hashlib.sha256(img_b).hexdigest() if img_b else ""
-                            if sha and sha in seen_shas:
+                            if rec_id in seen_ids or (sha and sha in seen_shas):
                                 row_idx += 1
                                 continue
+                            seen_ids.add(rec_id)
                             if sha:
                                 seen_shas.add(sha)
                             saved_img_rel = None
@@ -2489,13 +2854,17 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=12):
                             imf, img_b, comp_obj = fut.result()
                             img_sha = hashlib.sha256(img_b).hexdigest()
                             done_set.add(imf)
-                            if img_sha in seen_shas:
+                            rec_id = f"{ds}:{imf}"
+                            if rec_id in seen_ids or img_sha in seen_shas:
                                 continue
                             raw_meta = dict(label_lookup.get(Path(imf).name) or comp_obj or {})
+                            if not raw_meta:
+                                continue
                             raw_meta.setdefault("file_name", imf)
                             meta_row = _sanitize_meta_row(raw_meta)
-                            if not meta_row:
+                            if not meta_row or set(meta_row.keys()) <= {"file_name"}:
                                 continue
+                            seen_ids.add(rec_id)
                             seen_shas.add(img_sha)
                             local_im = out_root / "images" / imf.replace("/", "__")
                             local_im.parent.mkdir(parents=True, exist_ok=True)

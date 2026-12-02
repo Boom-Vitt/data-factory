@@ -261,20 +261,29 @@ assert cve_rag and "CVE-2025-0001" in cve_rag and "CWE-89" in cve_rag
 # 7. Multi-column CoreText table/waybill/medical layouts & real OCR SFT ground-truth unpackers
 fin_variants = set()
 med_variants = set()
-for idx_t in range(220):
+waybill_variants = set()
+for idx_t in range(420):
     sm = thai_ocr_forge._build_synthetic_sample(idx_t, rng2, thai_ocr_forge.THAI_HANDWRITING_SENTENCES)
     if sm["doc_type"] == "thai_financial_table":
         fin_variants.add(sm["structured"]["variant"])
         assert sm.get("table_rows") and len(sm["table_rows"]) >= 3
         if sm["structured"]["variant"] == "withholding_50tawi":
             assert sm["structured"]["payer_tax_id"].startswith("0105599")
+        elif sm["structured"]["variant"] == "vat_pp30_ledger":
+            assert sm["structured"]["tax_id"].startswith("0105599")
+            assert "ภ.พ." in sm["markdown"] or "ภ.พ." in sm["text"]
     elif sm["doc_type"] == "thai_medical_slip":
         med_variants.add(sm["structured"]["variant"])
         assert sm.get("table_rows") and sm.get("layout_decor") == "rx_slip"
     elif sm["doc_type"] == "thai_logistics_label":
+        waybill_variants.add(sm["structured"]["variant"])
         assert sm.get("layout_decor") == "waybill_barcode" and sm.get("barcode_seed")
-assert fin_variants == {"trial_balance", "withholding_50tawi", "bank_reconcile"}, fin_variants
-assert med_variants == {"opd_rx", "clinical_lab_slip"}, med_variants
+        has_th_way_txt = any(c in sm["text"] for c in "๐๑๒๓๔๕๖๗๘๙")
+        has_th_way_md = any(c in sm["markdown"] for c in "๐๑๒๓๔๕๖๗๘๙")
+        assert has_th_way_txt == has_th_way_md, f"Waybill Thai digit drift: {sm}"
+assert fin_variants == {"trial_balance", "withholding_50tawi", "bank_reconcile", "vat_pp30_ledger"}, fin_variants
+assert med_variants == {"opd_rx", "clinical_lab_slip", "medical_certificate", "pharmacy_label"}, med_variants
+assert waybill_variants == {"standard_waybill", "sorting_manifest_label"}, waybill_variants
 
 ducker_clean_md = thai_ocr_forge._format_meta_row_to_markdown({
     "file_name": "clean/images/TH-THM-0001.jpg",
@@ -282,11 +291,43 @@ ducker_clean_md = thai_ocr_forge._format_meta_row_to_markdown({
         "sample_id": "TH-THM-0001",
         "merchant_name": "ร้านสยามไอที",
         "merchant_tax_id": "0105599123456",
+        "invoice_number": "INV-9999",
+        "customer_name": "ลูกค้าไม่แสดงบนสลิป",
         "items": [{"name": "สายแลน Cat6", "qty": 2, "unit_price": 150, "total": 300}],
         "grand_total": 321.0,
+        "ocr_boxes": [
+            {"label": "merchant_name", "text": "ร้านสยามไอที"},
+            {"label": "merchant_tax", "text": "TAX ID: 0105599123456"},
+            {"label": "total", "text": "321.00"},
+        ],
     }, ensure_ascii=False),
 })
 assert "## ร้านสยามไอที" in ducker_clean_md and "| สายแลน Cat6 |" in ducker_clean_md, ducker_clean_md
+assert "TH-THM-0001" not in ducker_clean_md and "INV-9999" not in ducker_clean_md and "ลูกค้าไม่แสดงบนสลิป" not in ducker_clean_md, ducker_clean_md
+
+ducker_tax_inv_md = thai_ocr_forge._format_meta_row_to_markdown({
+    "file_name": "clean/images/TH-INV-0013.jpg",
+    "ground_truth": '{"sample_id": "TH-INV-0013", "merchant_name": "บจก. บิลด์พลัส", "invoice_number": "INV-6517", "customer_name": "บจก. นอร์ทเทิร์น", "total": 8140.[TH_ID_REDACTED], "items": [{"name": "แผ่นเมทัลชีท", "qty": 2, "unit_price": 152, "total": 304}], "ocr_boxes": [{"label": "merchant_name", "text": "บจก. บิลด์พลัส"}, {"label": "invoice_number", "text": "INV-6517"}, {"label": "customer_name", "text": "บจก. นอร์ทเทิร์น"}]}',
+})
+assert "INV-6517" in ducker_tax_inv_md and "TH-INV-0013" not in ducker_tax_inv_md and "บจก. นอร์ทเทิร์น" in ducker_tax_inv_md, ducker_tax_inv_md
+
+try:
+    from PIL import Image as _PILImage
+    _dummy_im = _PILImage.new("RGB", (320, 96), (255, 255, 255))
+    _hw_profiles = set()
+    _rng_mesh = random.Random(99)
+    for _ in range(80):
+        _w_im, _prof = thai_ocr_forge._apply_mesh_distortion(_dummy_im, _rng_mesh, is_handwriting=True, bg_fill=(252, 252, 250))
+        _hw_profiles.add(_prof)
+    assert _hw_profiles == {
+        "handwriting_wave_slant",
+        "handwriting_sag_arch",
+        "handwriting_fatigue_droop",
+        "handwriting_pinch_stretch",
+        "handwriting_stair_step",
+    }, _hw_profiles
+except ImportError:
+    pass
 assert thai_ocr_forge._format_meta_row_to_markdown({
     "file_name": "error/images/TH-QUO-0002_error.jpg",
     "ground_truth": json.dumps({"merchant_name": "ร้านผิดพลาด", "grand_total": 100.0}, ensure_ascii=False),
@@ -447,5 +488,54 @@ for _i in range(300):
         assert "ใบขอซื้อพัสดุและอุปกรณ์" in _sp["text"] and "ใบขอซื้อพัสดุและอุปกรณ์" in _sp["markdown"]
         break
 assert pr_seen, "purchase_request form variant should be generated"
+
+# 14. DF-02 ALEA inline chat-tag & prompt_chars SFT extraction + RAG-only guard for HIPAA/PhantomWiki
+alea_chat_r, alea_chat_s = bulk_harvester._row_to_rag_and_sft(
+    "rag_frontier", "alea-institute/alea-multihop-qa", "cc-by-4.0", 0,
+    {
+        "text": "<|start|><|user|>\nPassage: The agency raised filing fees from $90 to $400 according to AAJC, which cited a $675 total cost.\n\nQ: What total cost is cited by the group noting the $90 to $400 increase?<|eot|>\n<|assistant|>\nBridge fact: Asian American Justice Center (AAJC)\nFinal answer: $675 total naturalization filing cost.<|eot|>\n<|end|>",
+    },
+)
+assert alea_chat_r and alea_chat_s and len(alea_chat_s) == 2 and "<|eot|>" not in alea_chat_s[1]["content"] and "$675" in alea_chat_s[1]["content"], (alea_chat_r, alea_chat_s)
+
+cite_txt = "Question: Put this citation into standard form: Bivins v. Jarnigan, 62 Ten. Rep. 282 (Tenn. 1873)\n\nAnswer:\nStandard form: Bivins v. Jarnigan, 62 Tenn. 282 (Tenn. 1873)"
+cite_r, cite_s = bulk_harvester._row_to_rag_and_sft(
+    "rag_frontier", "alea-institute/alea-legal-citations", "cc-by-4.0", 1,
+    {"text": cite_txt, "prompt_chars": cite_txt.index("Answer:")},
+)
+assert cite_r and cite_s and "62 Tenn. 282" in cite_s[1]["content"], (cite_r, cite_s)
+assert "solvrenai/hipaa-fda-rag-eval" in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES
+assert "kilian-group/phantom-wiki-v050" in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES
+
+# 15. DF-07 Space-separated Thai ID, +66 phone, tracking-code preservation, private_test_cases strip, OCR label repair
+pii_sample = "รหัส 8 9723 12345 96 1 โทร +6689-123-4567 พัสดุ KEX0987654321"
+pii_clean = bulk_harvester._redact_all(pii_sample)
+assert "8 9723 12345 96 1" not in pii_clean and "[TH_ID_REDACTED]" in pii_clean, pii_clean
+assert "+6689-123-4567" not in pii_clean and "[PHONE_REDACTED]" in pii_clean, pii_clean
+assert "KEX0987654321" in pii_clean, f"Tracking number must not be corrupted by Thai phone redaction: {pii_clean}"
+lcb_r, _ = bulk_harvester._row_to_rag_and_sft(
+    "thai_nlp_code", "iapp/code_generation_lite-th", "mit", 0,
+    {"question_title": "หมายเลขฮาร์ชาด", "question_content": "จงตรวจสอบว่าจำนวนเต็มบวกหารด้วยผลรวมหลักลงตัวหรือไม่", "private_test_cases": "eJz" + "x" * 300},
+)
+assert lcb_r and "private_test_cases" not in lcb_r and ("x" * 100) not in lcb_r, lcb_r
+
+ocr_rep_dir = tmp / "ocr_rep_staging" / "ocr_images" / "real_commercial" / "demo__ds"
+ocr_rep_dir.mkdir(parents=True, exist_ok=True)
+(ocr_rep_dir / "labels.jsonl").write_text(
+    "\n".join([
+        json.dumps({"id": "d:1", "image_sha256": "aaa", "text": "ทดสอบภาษาไทย"}, ensure_ascii=False),
+        json.dumps({"id": "d:1", "image_sha256": "aaa", "text": "ทดสอบภาษาไทย"}, ensure_ascii=False),
+        json.dumps({"id": "d:2", "image_sha256": "bbb", "text": ""}, ensure_ascii=False),
+        json.dumps({"id": "d:3", "image_sha256": "ccc", "text": "ข้อ\ufffdความเสีย"}, ensure_ascii=False),
+        json.dumps({"id": "d:4", "image_sha256": "ddd", "ground_truth": {}}, ensure_ascii=False),
+        json.dumps({"id": "d:5", "image_sha256": "eee", "ground_truth": {"file_name": "a.jpg"}}, ensure_ascii=False),
+        json.dumps({"id": "d:6", "image_sha256": "fff", "ground_truth": {"file_name": "b.jpg", "text": "ใบเสร็จ"}}, ensure_ascii=False),
+    ]) + "\n",
+    encoding="utf-8",
+)
+rep_res = thai_ocr_forge.repair_ocr_labels(tmp / "ocr_rep_staging")
+assert rep_res["dups_removed"] == 1 and rep_res["corrupt_or_empty_removed"] == 4, rep_res
+kept_lbls = [json.loads(x) for x in (ocr_rep_dir / "labels.jsonl").read_text(encoding="utf-8").splitlines() if x.strip()]
+assert [x["id"] for x in kept_lbls] == ["d:1", "d:6"], kept_lbls
 
 print("mega_factory ok")

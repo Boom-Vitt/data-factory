@@ -49,7 +49,7 @@ SECRETS = re.compile(
     r"|\b(?:postgres(?:ql)?|mysql|mariadb|mongodb|redis|rediss|amqp|amqps|smb|mssql)(?:\+[a-z0-9_]+)?://[^/\s:@]+:[^\s@\"'<>`]+@[A-Za-z0-9._-]+(?::\d+)?(?:/[^\s\"'<>`]*)?"
     r"|https?://[A-Za-z0-9._%+-]+:[^/\s@\"'\\{}\[\]<>`]{4,}@[A-Za-z0-9.-]+(?::\d+)?(?:/[^\s\"'<>`]*)?"
     r"|(?:AWS_SECRET_ACCESS_KEY|aws_secret_access_key)\s*[:=]\s*['\"]?[A-Za-z0-9/+=]{35,45}"
-    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----(?:.*?-----END [A-Z ]*PRIVATE KEY-----|(?:\r?\n|\\n)[A-Za-z0-9+/=\r\n]{24,})",
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----(?:.*?-----END [A-Z ]*PRIVATE KEY-----|(?:\r?\n|\\n)(?:[A-Za-z0-9+/=\r\n]|\\n){24,})",
     re.S,
 )
 
@@ -57,7 +57,11 @@ UNICODE_SMUGGLE = re.compile(
     r"[\U000E0000-\U000E01EF]+|[\uFE00-\uFE0F]{2,}|[\u202A-\u202E\u2066-\u2069]+|[\u200B-\u200F\u2060\uFEFF]{3,}"
 )
 ZALGO_SPAM = re.compile(r"[\u0300-\u036f]{3,}")
-DATA_URI_IMAGE_RE = re.compile(r"data:image/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=_%-]{32,}")
+DATA_URI_IMAGE_RE = re.compile(
+    r"data(?:%3A|:)image(?:%2F|/)[a-zA-Z0-9.+-]+(?:%2B[a-zA-Z0-9.+-]+)?(?:%3B|;)base64(?:%2C|,)[A-Za-z0-9+/=_%-]{24,}",
+    re.I,
+)
+ZLIB_B64_BLOB_RE = re.compile(r"\beJ[zx][A-Za-z0-9+/=]{120,}")
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 C0_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 UNICODE_LINE_SEP_RE = re.compile(r"[\u2028\u2029\x85]")
@@ -1246,6 +1250,7 @@ def redact(text):
     out = SECRETS.sub("[REDACTED]", text or "")
     out = PII_EMAIL_RE.sub("[EMAIL_REDACTED]", out)
     out = DATA_URI_IMAGE_RE.sub("[DATA_URI_STRIPPED]", out)
+    out = ZLIB_B64_BLOB_RE.sub("[BINARY_BLOB_STRIPPED]", out)
     out = ANSI_ESCAPE_RE.sub("", out)
     out = C0_CONTROL_RE.sub("", out)
     out = UNICODE_LINE_SEP_RE.sub("\n", out)
@@ -1288,12 +1293,14 @@ CATEGORY_EXCLUDE_PATTERNS = {
         r"|supervised optimism correction|image forgery|pixel contrast"
         r"|clock freezing|static side[- ]channel|risc-v mcus?|job postings?|stated salaries"
         r"|humanoid[- ]incident|uptime monitoring|espressif|esp32"
+        r"|sre incident response playbooks|sre[- ]playbooks"
         r"|ai code generation, multimodal ai|archived:\s*grafana oncall|entered maintenance mode and was archived)\b",
         re.I,
     ),
     "cyber_red": re.compile(
         r"\b(triton kernel|gpu kernel|cuda graph|kernel optimization|lerobot|robot type|so follower|pick and place|so101"
         r"|palera1n|ios jailbreak|ipados|tvos|bridgeos|webos|smart tv|kindle|location spoofer"
+        r"|roothide|theos[- ]tweak|jailbreak[- ]detection[- ]bypass|tweak developers"
         r"|no jailbreak|without (?:needing to )?jailbreak|patch ios apps|decrypted ipa|frida[- ]ios[- ]dump|jailbroken device|jailbroken ps\d|playstation[- ]?\d|ps5[- ]?(?:homebrew|jailbreak)|ps4[- ]?(?:homebrew|jailbreak)"
         r"|homebrew app store|trollstore|cydia|airdrop spammer|clipboard manager for ios|file browser, app data manager"
         r"|ai[- ]gateway|llm[- ]router|r/chatgptjailbreak|dan prompts|untrammelled|hyperos|bootloader[- ]bypass|free[- ]sleep"
@@ -1331,7 +1338,8 @@ CATEGORY_EXCLUDE_PATTERNS = {
         r"|mange[- ]ocr|manga ocr|manga[- ]translate|manga[- ]translator|manga[- ]image[- ]translator|manga and manhwa|paperless[- ]ngx|teedy|indian[- ]anpr|captcha"
         r"|macos screenshot & recording tool|screenshot & recording tool|windrecorder|records everything on your screen|windows recall"
         r"|html, css, and js processing|psparsehtml|11 indian languages|indicphotoocr|frenchcensus|paris population census"
-        r"|physical intelligence|vision-language-action|japanese scene text|arabic-script|like marathi|hindi, urdu)\b|划词翻译|词典翻译|验证码|漫画ai翻译|漫画图片",
+        r"|document[- ]management[- ]system|edms|real[- ]time screen translator|game[- ]translation|comic/manga translation|media player for language learning|use ocr in windows|vector gnn db"
+        r"|physical intelligence|vision-language-action|japanese scene text|arabic-script|like marathi|hindi, urdu)\b|划词翻译|词典翻译|验证码|漫画ai翻译|漫画图片|漫画翻译",
         re.I,
     ),
     "thai_speech": re.compile(
@@ -1347,6 +1355,7 @@ CATEGORY_EXCLUDE_PATTERNS = {
         r"|satellite image dataset|hurricane|l10n[- ]thailand|odoo"
         r"|mammography|breast cancer|my[- ]thai[- ]star|smartcard|national idcard"
         r"|date, time and interval library|sun/moon-astronomy|election[- ]live|live scoreboard for thai general election|soundscape"
+        r"|prom = thai for ready|design taste for claude"
         r"|modular erp platform|growerp|kibo robot programming|kiborpc|webull(?: thailand)? openapi)\b|ตัวช่วยกรอกที่อยู่",
         re.I,
     ),
@@ -1369,7 +1378,9 @@ def _relevance_haystack(item):
 def is_relevant(item):
     """Whole-word category relevance guard to reject off-topic search false positives."""
     title_lo = str(item.get("title") or "").strip().lower()
-    if item.get("source") == "github" and ("/awesome-" in title_lo or title_lo.endswith("/awesome")):
+    if item.get("source") == "github" and (
+        "/awesome-" in title_lo or title_lo.endswith("/awesome") or title_lo.endswith("/.github")
+    ):
         return False
     cat = item.get("category")
     pat = CATEGORY_REQUIRED_PATTERNS.get(cat)
