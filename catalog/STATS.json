@@ -1,30 +1,30 @@
 {
-  "updated_at": "2026-12-02T07:26:14.483594+00:00",
-  "last_round": "round-20261202-071921",
-  "total_unique_indexed": 11586,
+  "updated_at": "2026-12-02T07:34:08.328178+00:00",
+  "last_round": "round-20261202-073201",
+  "total_unique_indexed": 11694,
   "using_nas": false,
   "last_round_stats": {
-    "scraped": 300,
-    "duplicates": 287,
-    "approved_free_commercial": 0,
-    "approved_sharealike": 0,
-    "routed_to_buy": 1,
-    "rejected_quality": 12
+    "scraped": 214,
+    "duplicates": 155,
+    "approved_free_commercial": 7,
+    "approved_sharealike": 1,
+    "routed_to_buy": 18,
+    "rejected_quality": 33
   },
   "category_breakdown": {
     "cyber_blue": {
-      "free_commercial": 322,
+      "free_commercial": 329,
       "free_sharealike": 136,
       "pruned_post_review": 11,
-      "rejected_off_topic": 339,
-      "rejected_quality": 8,
-      "to_buy_or_restricted": 261
+      "rejected_off_topic": 362,
+      "rejected_quality": 10,
+      "to_buy_or_restricted": 271
     },
     "cyber_purple": {
-      "free_commercial": 197,
+      "free_commercial": 200,
       "free_sharealike": 95,
       "pruned_post_review": 10,
-      "rejected_off_topic": 642,
+      "rejected_off_topic": 646,
       "rejected_quality": 9,
       "to_buy_or_restricted": 142
     },
@@ -32,17 +32,17 @@
       "free_commercial": 387,
       "free_sharealike": 161,
       "pruned_post_review": 23,
-      "rejected_off_topic": 504,
+      "rejected_off_topic": 525,
       "rejected_quality": 11,
-      "to_buy_or_restricted": 294
+      "to_buy_or_restricted": 295
     },
     "cyber_yellow": {
-      "free_commercial": 371,
-      "free_sharealike": 183,
+      "free_commercial": 378,
+      "free_sharealike": 184,
       "pruned_post_review": 15,
-      "rejected_off_topic": 416,
-      "rejected_quality": 8,
-      "to_buy_or_restricted": 264
+      "rejected_off_topic": 426,
+      "rejected_quality": 10,
+      "to_buy_or_restricted": 281
     },
     "devsecops_coding": {
       "free_commercial": 609,
