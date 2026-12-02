@@ -929,6 +929,36 @@ THAI_RECEIPT_DOMAINS = [
             ("อุปกรณ์ป้องกันไฟกระชาก (SPD Type II) และเบรกเกอร์กระแสตรง DC 1000V", 1650.00),
         ],
     },
+    {
+        "stores": [
+            "บริษัท ศรีราชา คูลเชน โลจิสติกส์และคลังสินค้าควบคุมอุณหภูมิ จำกัด",
+            "ศูนย์กระจายสินค้าและพิธีการศุลกากรอิเล็กทรอนิกส์ แหลมฉบัง",
+            "คลังสินค้าทัณฑ์บนและบริการจัดส่งด่วนควบคุมความเย็น บางนา-ตราด",
+        ],
+        "items": [
+            ("ค่าเช่าพื้นที่คลังสินค้าควบคุมอุณหภูมิ ๒-๘ องศาเซลเซียส (ต่อพาเลท/สัปดาห์)", 850.00),
+            ("ค่าบริการเดินพิธีการศุลกากรขาออกอิเล็กทรอนิกส์ (e-Customs Paperless)", 1800.00),
+            ("ค่าขนส่งตู้คอนเทนเนอร์ห้องเย็น 20 ฟุต เส้นทางท่าเรือแหลมฉบัง-กรุงเทพฯ", 6400.00),
+            ("ค่าบริการบรรจุหีบห่อกันกระแทกและติดฉลากบาร์โค้ดมาตรฐาน GS1 (100 กล่อง)", 1250.00),
+            ("ค่าเช่าเครื่องบันทึกอุณหภูมิแบบดิจิทัลพร้อมรายงานกราฟ PDF (Data Logger)", 420.00),
+            ("ค่าบริการตรวจปล่อยสินค้าและออกใบรับรองถิ่นกำเนิดสินค้า (Form D / CO)", 950.00),
+        ],
+    },
+    {
+        "stores": [
+            "ห้องปฏิบัติการสอบเทียบและทดสอบสิ่งแวดล้อม สยามแล็บ (ISO/IEC 17025)",
+            "ศูนย์ตรวจวิเคราะห์คุณภาพน้ำ อากาศ และความปลอดภัยอุตสาหกรรม ระยอง",
+            "สถาบันทดสอบวัสดุวิศวกรรมและสอบเทียบเครื่องมือวัดความเที่ยงตรงสูง ปทุมธานี",
+        ],
+        "items": [
+            ("ค่าบริการตรวจวิเคราะห์คุณภาพน้ำทิ้งอุตสาหกรรม (BOD, COD, TSS, pH)", 2850.00),
+            ("ค่าสอบเทียบเครื่องชั่งวิเคราะห์ความละเอียด 0.1 มก. พร้อมใบรับรอง ISO 17025", 1950.00),
+            ("ค่าตรวจวัดฝุ่นละอองขนาดเล็ก PM2.5/PM10 และก๊าซในสถานประกอบการ (4 จุด)", 4500.00),
+            ("ค่าบริการตรวจสอบและรับรองความปลอดภัยระบบไฟฟ้าประจำปีโดยสามัญวิศวกร", 6800.00),
+            ("ค่าสอบเทียบหัววัดอุณหภูมิและความชื้นสัมพัทธ์ห้องคลีนรูม (Thermo-Hygrometer)", 1450.00),
+            ("ค่าทดสอบกำลังอัดแท่งคอนกรีตทรงกระบอกอายุ ๒๘ วัน จำนวน ๓ ก้อน (มยผ.)", 1200.00),
+        ],
+    },
 ]
 
 THAI_STORES = [s for dom in THAI_RECEIPT_DOMAINS for s in dom["stores"]]
@@ -946,6 +976,8 @@ THAI_HOSPITALS = [
     "โรงพยาบาลส่งเสริมสุขภาพตำบลบางเขน งานเวชกรรม",
     "โรงพยาบาลชุมชนแม่ริม กลุ่มงานเภสัชกรรมและเวชภัณฑ์",
     "คลินิกเวชกรรมเฉพาะทางโรคระบบทางเดินหายใจ รังสิต",
+    "โรงพยาบาลชุมชนสันทราย กลุ่มงานเวชกรรมฟื้นฟูและกายภาพบำบัด",
+    "ศูนย์บริการสาธารณสุขบางนา แผนกตรวจสุขภาพและวัคซีนผู้ใหญ่",
 ]
 
 THAI_DENTAL_CLINICS = [
@@ -975,6 +1007,8 @@ THAI_DIAGNOSES = [
     ("E78.5 ภาวะไขมันในเลือดสูง ควบคุมอาหารและออกกำลังกายร่วมกับยา", "ปฏิเสธประวัติแพ้ยา (NKDA)"),
     ("L23.9 ผื่นผิวหนังอักเสบจากการสัมผัส มีผื่นแดงคันบริเวณแขนทั้งสองข้าง", "แพ้ยากลุ่ม Amoxicillin (ผื่นลมพิษ)"),
     ("K21.9 โรคกรดไหลย้อน มีอาการแสบร้อนกลางอกหลังรับประทานอาหารมื้อเย็น", "ปฏิเสธประวัติแพ้ยา (NKDA)"),
+    ("N39.0 การติดเชื้อทางเดินปัสสาวะส่วนล่าง มีอาการปัสสาวะแสบขัด ๒ วัน", "ปฏิเสธประวัติแพ้ยา (NKDA)"),
+    ("H81.1 อาการเวียนศีรษะบ้านหมุนเมื่อเปลี่ยนท่าทาง ไม่มีอาการอ่อนแรง", "แพ้ยากลุ่ม Ibuprofen (ตาบวม)"),
 ]
 
 THAI_MEDICATIONS = [
@@ -990,6 +1024,8 @@ THAI_MEDICATIONS = [
     ("Artificial Tears 0.3% (น้ำตาเทียม)", "หยอดตาครั้งละ 1-2 หยด วันละ 4 ครั้ง หรือเมื่อรู้สึกเคืองตา", "1 ขวด"),
     ("Triamcinolone Cream 0.1% (15 g)", "ทาบางๆ บริเวณที่มีผื่นคันวันละ 2 ครั้ง เช้า-เย็น หลังอาบน้ำ", "1 หลอด"),
     ("Alginate Suspension (ยาน้ำลดกรดไหลย้อน)", "รับประทานครั้งละ 10 มล. หลังอาหารและก่อนนอน เขย่าขวดก่อนใช้", "1 ขวด"),
+    ("Betahistine 16 mg", "รับประทานครั้งละ 1 เม็ด วันละ 3 ครั้ง หลังอาหาร เพื่อลดอาการเวียนศีรษะ", "15 เม็ด"),
+    ("Vitamin B Complex (วิตามินบีรวม)", "รับประทานครั้งละ 1 เม็ด วันละ 1 ครั้ง หลังอาหารเช้า", "30 เม็ด"),
 ]
 
 THAI_CARRIERS = [
@@ -1043,6 +1079,9 @@ THAI_FINANCIAL_ACCOUNTS = [
     ("5930-05", "ค่าธรรมเนียมต่ออายุใบรับรองมาตรฐานความปลอดภัยข้อมูลคลาวด์ภาครัฐ"),
     ("5932-08", "ค่าใช้จ่ายในการจัดทำเอกสารคู่มือปฏิบัติงานและชุดข้อมูลทดสอบระบบ OCR"),
     ("5935-12", "ค่าบริการเชื่อมต่อระบบใบกำกับภาษีอิเล็กทรอนิกส์ (e-Tax Invoice & e-Receipt)"),
+    ("5938-04", "ค่าบริการสอบเทียบเครื่องมือวัดและตรวจวิเคราะห์สิ่งแวดล้อมมาตรฐาน ISO/IEC 17025"),
+    ("5940-09", "ค่าเช่าพื้นที่คลังสินค้าควบคุมอุณหภูมิและบริการขนส่งสินค้าคูลเชน"),
+    ("5942-14", "ค่าธรรมเนียมยื่นแบบแสดงรายการข้อมูลประจำปี (แบบ 56-1) และค่าสอบทานงบการเงิน"),
 ]
 
 THAI_NAMES = [
@@ -1281,6 +1320,31 @@ THAI_HANDWRITING_SENTENCES = [
     "ใบรับรองการสอบเทียบเครื่องวัดแรงดันโลหิตดิจิทัลประจำคลินิกเวชกรรมชุมชนผ่านเกณฑ์กรมวิทยาศาสตร์การแพทย์",
     "หนังสือมอบอำนาจให้ดำเนินการยื่นขอรับรองเครื่องหมายมาตรฐานผลิตภัณฑ์อุตสาหกรรม (มอก.) แทนบริษัท",
     "บันทึกการส่งมอบเอกสารแบบแปลนก่อสร้างอาคารศูนย์วิจัยปัญญาประดิษฐ์ฉบับแก้ไขครั้งที่ ๓ จำนวน ๕ ชุด",
+    "แบบแสดงรายการข้อมูลประจำปี (แบบ ๕๖-๑) และรายงานความยั่งยืนของบริษัทจดทะเบียนในตลาดหลักทรัพย์",
+    "ใบรับรองผลการสอบเทียบเครื่องวัดอุณหภูมิห้องเย็นคลังเวชภัณฑ์ตามมาตรฐาน ISO/IEC 17025 ครบกำหนดปีหน้า",
+    "หนังสือแจ้งผลการตรวจวิเคราะห์คุณภาพน้ำทิ้งอุตสาหกรรม ค่าบีโอดี ๑๒ มก./ลิตร ผ่านเกณฑ์กรมโรงงาน",
+    "ใบกำกับภาษีอิเล็กทรอนิกส์ (e-Tax Invoice) ค่าขนส่งตู้คอนเทนเนอร์ห้องเย็นเส้นทางแหลมฉบัง-บางนา",
+    "บันทึกการตรวจรับพัสดุอุปกรณ์ห้องปฏิบัติการสอบเทียบและเครื่องตรวจวัดฝุ่น PM2.5 จำนวน ๔ เครื่อง",
+    "คำร้องขอใบอนุญาตนำเข้าตัวอย่างเครื่องมือแพทย์เพื่อการวิจัยและทดสอบทางคลินิก สำนักงาน อย.",
+    "แบบบันทึกการตรวจสอบความถูกต้องของพยัญชนะหายาก เช่น ฎีกา ฏักกสิลา ฐิติ ฑีฆายุ ฒ่าแก่ ณรงค์ ฌาปนกิจ",
+    "ใบเสร็จรับเงินค่าธรรมเนียมออกใบรับรองถิ่นกำเนิดสินค้า (Form D) กรมการค้าต่างประเทศ กระทรวงพาณิชย์",
+    "บันทึกการตรวจสุขภาพประจำปีของบุคลากร ผลตรวจความสมบูรณ์ของเม็ดเลือดและคลื่นไฟฟ้าหัวใจปกติ",
+    "หนังสือยินยอมเปิดเผยข้อมูลเพื่อการตรวจสอบสถานะผู้ค้าภาครัฐในระบบจัดซื้อจัดจ้างอิเล็กทรอนิกส์ (e-GP)",
+    "ใบส่งมอบงานพัฒนาชุดข้อมูลภาษาไทย-อังกฤษแบบคู่ขนานและคลังคำศัพท์สัทอักษรสากล (IPA) จำนวน ๕,๐๐๐ คำ",
+    "รายงานสรุปผลการฝึกซ้อมกู้คืนระบบฐานข้อมูลสำรองจากคลังเก็บข้อมูล NAS ภายในระยะเวลาเป้าหมาย ๑๕ นาที",
+    "คำชี้แจงรายการปรับปรุงบัญชีค่าเสื่อมราคาสะสมเครื่องจักรและอุปกรณ์ห้องปฏิบัติการประจำไตรมาสที่ ๔",
+    "ใบแจ้งหนี้ค่าบริการเช่าพื้นที่คลังสินค้าควบคุมอุณหภูมิ ๒-๘ องศาเซลเซียส จำนวน ๑๘ พาเลท งวดเดือนธันวาคม",
+    "บันทึกข้อความขออนุมัติต่ออายุใบรับรองมาตรฐานความมั่นคงปลอดภัยสารสนเทศ ISO/IEC 27001 ประจำปี ๒๕๗๐",
+    "แบบคำขอเปลี่ยนแปลงข้อมูลผู้มีอำนาจลงนามสั่งจ่ายเช็คและธุรกรรมธนาคารออนไลน์ในนามนิติบุคคล",
+    "ใบรับรองการตรวจวัดระดับเสียงและความเข้มแสงสว่างในสถานประกอบการผ่านเกณฑ์กรมสวัสดิการและคุ้มครองแรงงาน",
+    "สรุปผลการประเมินความแม่นยำการรู้จำลายมือภาษาไทยบนใบเสร็จรับเงินและตารางงบการเงิน อัตราผิดพลาดต่ำกว่าร้อยละ ๒",
+    "หนังสือมอบอำนาจให้ดำเนินการยื่นแบบแสดงรายการภาษีมูลค่าเพิ่ม (ภ.พ. ๓๐) และชำระภาษีแทนบริษัท",
+    "ใบขนสินค้าขาออกอิเล็กทรอนิกส์ (e-Customs) พิกัดศุลกากร ๘๕๔๑.๔๓ แผงเซลล์แสงอาทิตย์ น้ำหนักสุทธิ ๔๒๐ กก.",
+    "บันทึกการประชุมคณะทำงานกลั่นกรองสัญญาอนุญาตชุดข้อมูลเปิดเชิงพาณิชย์ (MIT, Apache-2.0, CC-BY-4.0, CC0)",
+    "คำร้องขอคัดสำเนาหนังสือรับรองการจดทะเบียนนิติบุคคลและบัญชีรายชื่อผู้ถือหุ้น (บอจ. ๕) ฉบับรับรองออนไลน์",
+    "รายงานผลการตรวจเช็คระยะรถยนต์ไฟฟ้า ๖๐,๐๐๐ กิโลเมตร เปลี่ยนถ่ายน้ำมันเกียร์และตรวจสอบชุดแบตเตอรี่แรงดันสูง",
+    "ใบส่งคืนสินค้าชำรุดและใบลดหนี้ (Credit Note) เลขที่ CN-2569-0942 เนื่องจากบรรจุภัณฑ์ได้รับความเสียหายระหว่างขนส่ง",
+    "แบบทดสอบการรู้จำสระลอยและวรรณยุกต์ซ้อนภาษาไทย เช่น ปุ๊บปั๊บ กุ๊กกิ๊ก ภูมิปัญญา ปฏิบัติการณ์ สัปดาห์ พิสูจน์อักษร",
 ]
 
 
@@ -1876,10 +1940,100 @@ def _build_synthetic_sample(idx, rng, thai_pool):
             "physical_therapy_rehab_slip",
             "ophthalmic_optometry_rx_slip",
             "hemodialysis_session_slip",
+            "antenatal_anc_followup_slip",
+            "radiology_imaging_report_slip",
         ])
-        if med_variant in ("ipd_discharge_summary", "er_triage_referral_slip", "hemodialysis_session_slip") and hosp.startswith(("ร้านขายยา", "คลินิก")):
+        if med_variant in ("ipd_discharge_summary", "er_triage_referral_slip", "hemodialysis_session_slip", "antenatal_anc_followup_slip", "radiology_imaging_report_slip") and hosp.startswith(("ร้านขายยา", "คลินิก")):
             hosp = rng.choice([h for h in THAI_HOSPITALS if h.startswith(("โรงพยาบาล", "ศูนย์การแพทย์"))])
-        if med_variant == "hemodialysis_session_slip":
+        if med_variant == "antenatal_anc_followup_slip":
+            anc_id = f"ANC-{year}-{rng.randint(10000, 99999)}"
+            ga_weeks = rng.randint(16, 37)
+            gravida_para = rng.choice(["G1P0", "G2P1", "G3P2"])
+            fhs_bpm = rng.randint(132, 156)
+            fundal_cm = ga_weeks + rng.choice([-1, 0, 1])
+            urine_screen = rng.choice(["Albumin: Negative / Sugar: Negative", "Albumin: Trace / Sugar: Negative"])
+            supp_rx = rng.choice([
+                "Triferdine 1 เม็ด หลังอาหารเช้า + Calcium Carbonate 1,000 มก. หลังอาหารเที่ยง",
+                "Obimin-AZ 1 เม็ด หลังอาหารเช้า + Folic Acid 5 มก. วันละ 1 เม็ด",
+                "Ferrous Fumarate 200 มก. 1 เม็ด + แคลเซียมเสริมสร้างกระดูกทารกวันละ 1 เม็ด",
+            ])
+            next_wks = 2 if ga_weeks >= 30 else 4
+            hdr_lines = [
+                f"{hosp} (คลินิกฝากครรภ์คุณภาพ)",
+                f"ใบบันทึกการฝากครรภ์และคัดกรองสุขภาพมารดา-ทารก (ANC Slip) | เลขที่: {anc_id} | HN: {hn}",
+                f"ชื่อผู้ฝากครรภ์: {patient} ({gravida_para}) | วันที่ตรวจ: {day} {month} {year} | สูติแพทย์ ({doc_lic}) | แพ้ยา: {allergy}",
+            ]
+            tbl_rows = [
+                ["อายุครรภ์ / ครรภ์ที่", "ความดัน / น้ำหนักมารดา", "ยอดมดลูก / หัวใจทารก", "ผลตรวจปัสสาวะคัดกรอง", "ยาบำรุงครรภ์และการนัดหมาย"],
+                [f"GA {ga_weeks} สัปดาห์ ({gravida_para})", f"BP {sys_bp}/{dia_bp} mmHg / {weight_kg} กก.", f"FH {fundal_cm} ซม. / FHS {fhs_bpm} ครั้ง/นาที", urine_screen, f"{supp_rx} (นัดอีก {next_wks} สัปดาห์)"],
+            ]
+            ftr_lines = [f"คำแนะนำมารดาตั้งครรภ์: นับลูกดิ้นทุกวันหลังมื้ออาหาร หากลูกดิ้นน้อยกว่า 10 ครั้งใน 12 ชั่วโมงให้มาพบแพทย์ทันที"]
+            lines = [
+                *hdr_lines,
+                f"อายุครรภ์: GA {ga_weeks} สัปดาห์ ({gravida_para}) | BP {sys_bp}/{dia_bp} mmHg | น้ำหนัก {weight_kg} กก. | ยอดมดลูก {fundal_cm} ซม. | หัวใจทารก {fhs_bpm} ครั้ง/นาที",
+                f"ผลปัสสาวะ: {urine_screen} | ยาบำรุงครรภ์: {supp_rx} | นัดตรวจอีก {next_wks} สัปดาห์",
+                *ftr_lines,
+            ]
+            md = (
+                f"## {hosp} (คลินิกฝากครรภ์คุณภาพ)\n"
+                f"- **เลขบันทึกฝากครรภ์**: `{anc_id}` | **HN**: `{hn}` | **มารดา**: {patient} (`{gravida_para}`) | **สูติแพทย์**: `{doc_lic}`\n"
+                f"- **วันที่ตรวจ**: {day} {month} {year} | **ประวัติแพ้ยา**: {allergy}\n\n"
+                "| อายุครรภ์ / ครรภ์ที่ | ความดัน / น้ำหนักมารดา | ยอดมดลูก / หัวใจทารก | ผลตรวจปัสสาวะคัดกรอง | ยาบำรุงครรภ์และการนัดหมาย |\n"
+                "|---|---|---|---|\n".replace("|---|---|---|---|", "|---|---|---|---|---|")
+                + f"| GA {ga_weeks} สัปดาห์ ({gravida_para}) | BP {sys_bp}/{dia_bp} mmHg / {weight_kg} กก. | FH {fundal_cm} ซม. / FHS {fhs_bpm} ครั้ง/นาที | {urine_screen} | {supp_rx} (นัดอีก {next_wks} สัปดาห์) |\n\n"
+                f"*{ftr_lines[0]}*"
+            )
+            col_align = ["C", "R", "R", "C", "L"]
+            struct_payload = {"hospital": hosp, "anc_id": anc_id, "hn": hn, "patient": patient, "variant": med_variant, "ga_weeks": ga_weeks, "fhs_bpm": fhs_bpm, "fundal_cm": fundal_cm}
+        elif med_variant == "radiology_imaging_report_slip":
+            rad_id = f"RAD-{year}-{rng.randint(10000, 99999)}"
+            rad_studies = [
+                (
+                    "เอกซเรย์ทรวงอกท่าตรง (Chest PA Upright)",
+                    "เนื้อปอดทั้งสองข้างใส ไม่พบรอยฝ้าทึบหรือก้อนผิดปกติ เงาหัวใจขนาดปกติ (CTR 0.46) มุมชายปอดชัดเจน",
+                    "ไม่พบรอยโรคปอดอักเสบเฉียบพลันหรือภาวะน้ำในช่องเยื่อหุ้มปอด (Normal Chest Radiography)",
+                ),
+                (
+                    "อัลตราซาวด์ช่องท้องส่วนบน (Ultrasound Upper Abdomen)",
+                    "ตับขนาดปกติ ขอบเรียบ เนื้อตับสะท้อนเสียงเพิ่มขึ้นเล็กน้อย ถุงน้ำดีผนังไม่หนา ไม่พบนิ่ว ท่อน้ำดีไม่ขยาย",
+                    "ไขมันพอกตับระดับเล็กน้อย (Mild Hepatic Steatosis) ไม่พบนิ่วในถุงน้ำดีหรือท่อน้ำดีอุดตัน",
+                ),
+                (
+                    "ตรวจวัดความหนาแน่นมวลกระดูก (Bone Mineral Density DXA)",
+                    "กระดูกสันหลังส่วนเอว L1-L4 ค่า T-score = -0.8 SD และคอกระดูกต้นขาซ้าย ค่า T-score = -0.9 SD",
+                    "ความหนาแน่นมวลกระดูกอยู่ในเกณฑ์ปกติตามช่วงวัย (Normal Bone Mineral Density)",
+                ),
+            ]
+            study_name, rad_finding, rad_impr = rng.choice(rad_studies)
+            hdr_lines = [
+                f"{hosp} (กลุ่มงานรังสีวิทยาและภาพวินิจฉัย)",
+                f"ใบรายงานผลตรวจทางรังสีวินิจฉัย (Radiology Report) | เลขที่ตรวจ: {rad_id} | HN: {hn}",
+                f"ผู้รับการตรวจ: {patient} | วันที่ตรวจ: {day} {month} {year} | รังสีแพทย์ผู้แปลผล ({doc_lic})",
+            ]
+            tbl_rows = [
+                ["รายการตรวจทางรังสีวิทยา", "สิ่งที่ตรวจพบ (Radiologic Findings)", "สรุปความเห็นรังสีแพทย์ (Impression)"],
+                [study_name, rad_finding, rad_impr],
+            ]
+            ftr_lines = [f"ประวัติแพ้สารทึบรังสี/แพ้ยา: {allergy} | รายงานผลผ่านระบบ PACS ยืนยันความถูกต้องเรียบร้อยแล้ว"]
+            lines = [
+                *hdr_lines,
+                f"รายการตรวจ: {study_name}",
+                f"สิ่งที่ตรวจพบ: {rad_finding}",
+                f"สรุปความเห็นรังสีแพทย์: {rad_impr}",
+                *ftr_lines,
+            ]
+            md = (
+                f"## {hosp} (กลุ่มงานรังสีวิทยาและภาพวินิจฉัย)\n"
+                f"- **เลขที่ตรวจรังสี**: `{rad_id}` | **HN**: `{hn}` | **ผู้รับการตรวจ**: {patient} | **รังสีแพทย์**: `{doc_lic}`\n"
+                f"- **วันที่ตรวจ**: {day} {month} {year} | **ประวัติแพ้ยา/สารทึบรังสี**: {allergy}\n\n"
+                "| รายการตรวจทางรังสีวิทยา | สิ่งที่ตรวจพบ (Radiologic Findings) | สรุปความเห็นรังสีแพทย์ (Impression) |\n"
+                "|---|---|---|\n"
+                f"| {study_name} | {rad_finding} | {rad_impr} |\n\n"
+                f"*{ftr_lines[0]}*"
+            )
+            col_align = ["L", "L", "L"]
+            struct_payload = {"hospital": hosp, "rad_id": rad_id, "hn": hn, "patient": patient, "variant": med_variant, "modality": study_name, "impression": rad_impr}
+        elif med_variant == "hemodialysis_session_slip":
             hd_id = f"HD-{year}-{rng.randint(10000, 99999)}"
             hd_hosp = rng.choice([h for h in THAI_HOSPITALS if h.startswith(("โรงพยาบาลทั่วไป", "โรงพยาบาลชุมชน", "ศูนย์การแพทย์"))])
             dry_wt = round(rng.uniform(50.0, 76.0), 1)
@@ -2397,13 +2551,90 @@ def _build_synthetic_sample(idx, rng, thai_pool):
             "bonded_customs_transit_waybill",
             "smart_locker_pickup_waybill",
             "port_cfs_lcl_consolidation_waybill",
+            "airport_airfreight_awb_label",
+            "agricultural_coop_cold_lot_waybill",
         ])
         sla_slot = rng.choice(["รอบนำจ่ายด่วนก่อน 12:00 น.", "นำจ่ายมาตรฐานภายใน 18:00 น.", "ควบคุมอุณหภูมิความเย็นตลอดสายส่ง"])
         hdr_lines = [
             f"{carrier}",
             f"เลขพัสดุ (Tracking): {track_no} | ศูนย์คัดแยก: {hub} [{route_code}]",
         ]
-        if waybill_variant == "port_cfs_lcl_consolidation_waybill":
+        if waybill_variant == "airport_airfreight_awb_label":
+            awb_no = f"131-BKK-{rng.randint(1000000, 9999999)}"
+            flight_no = f"{rng.choice(['TG', 'WE', 'FD', 'PG'])}{rng.randint(102, 689)}"
+            air_sector = rng.choice([
+                "BKK (สุวรรณภูมิ) -> CNX (เชียงใหม่)",
+                "BKK (สุวรรณภูมิ) -> HKT (ภูเก็ต)",
+                "DMK (ดอนเมือง) -> HDY (หาดใหญ่)",
+                "BKK (สุวรรณภูมิ) -> KKC (ขอนแก่น)",
+            ])
+            chg_wt = round(max(weight_kg, weight_kg * rng.uniform(1.08, 1.35)), 2)
+            xray_code = f"RA-XRAY-OK-{rng.randint(10, 99)}"
+            hdr_lines.append(f"ใบตราส่งสินค้าทางอากาศยาน (Airfreight AWB): {awb_no} | เที่ยวบิน: {flight_no}")
+            hdr_lines.append(f"ผู้ส่ง (Sender): {sender} — {src_addr}")
+            hdr_lines.append(f"ผู้รับคลังสนามบิน (Recipient): {recipient} (โทรสำนักงาน: {office_tel}) — {dst_addr}")
+            tbl_rows = [
+                ["เลขใบตราส่ง AWB", "เที่ยวบิน / เส้นทางบิน", "น้ำหนักจริง / คิดค่าระวาง", "รหัสตรวจเอ็กซเรย์นิรภัย", "เงื่อนไขรับคลังสนามบิน / ชำระเงิน"],
+                [awb_no, f"{flight_no} ({air_sector})", f"{weight_kg:.2f} / {chg_wt:.2f} กก.", xray_code, f"แสดงบัตรผู้รับหน้าคลัง Cargo | {cod_line}"],
+            ]
+            col_align = ["C", "L", "R", "C", "L"]
+            ftr_lines = [f"หมายเหตุคลังอากาศยาน: ผ่านการตรวจเอ็กซเรย์นิรภัยการบินพลเรือน ({xray_code}) เรียบร้อยแล้ว | {note}"]
+            lines = [
+                *hdr_lines,
+                f"AWB: {awb_no} | เที่ยวบิน: {flight_no} ({air_sector}) | น้ำหนัก: {weight_kg:.2f}/{chg_wt:.2f} กก. | X-Ray: {xray_code} | {cod_line}",
+                *ftr_lines,
+            ]
+            md = (
+                f"## {carrier}\n"
+                f"- **เลขพัสดุ (Tracking)**: `{track_no}` | **ศูนย์คัดแยก**: `{hub}` [{route_code}]\n"
+                f"- **ใบตราส่งอากาศยาน (AWB)**: `{awb_no}` | **เที่ยวบิน**: `{flight_no}` ({air_sector})\n"
+                f"- **ผู้ส่ง (Sender)**: {sender} — {src_addr}\n"
+                f"- **ผู้รับคลังสนามบิน (Recipient)**: {recipient} (โทรสำนักงาน: `{office_tel}`) — {dst_addr}\n\n"
+                "| เลขใบตราส่ง AWB | เที่ยวบิน / เส้นทางบิน | น้ำหนักจริง / คิดค่าระวาง | รหัสตรวจเอ็กซเรย์นิรภัย | เงื่อนไขรับคลังสนามบิน / ชำระเงิน |\n"
+                "|---|---|---:|---|---|\n"
+                f"| `{awb_no}` | `{flight_no}` ({air_sector}) | {weight_kg:.2f} / {chg_wt:.2f} กก. | `{xray_code}` | แสดงบัตรผู้รับหน้าคลัง Cargo ({cod_line}) |\n\n"
+                f"- **หมายเหตุคลังอากาศยาน**: ผ่านการตรวจเอ็กซเรย์นิรภัยการบินพลเรือน (`{xray_code}`) เรียบร้อยแล้ว | {note}"
+            )
+            use_boxed_waybill = True
+        elif waybill_variant == "agricultural_coop_cold_lot_waybill":
+            gap_cert = f"GAP-TH-{rng.randint(67, 69)}-{rng.randint(10000, 99999)}"
+            lot_code = f"LOT-AGRI-{rng.randint(2601, 2712)}-{rng.randint(100, 999)}"
+            crop_item = rng.choice([
+                "ทุเรียนหมอนทองคัดเกรดส่งออก (GI จันทบุรี)",
+                "มะม่วงน้ำดอกไม้สีทองอบไอน้ำ (เกรดพรีเมียม)",
+                "ลำไยอีดอสดคัดขนาดตะกร้าขาว (เชียงใหม่-ลำพูน)",
+                "มังคุดผิวมันปลอดสารตกค้าง (นครศรีธรรมราช)",
+            ])
+            reefer_spec = rng.choice(["ตู้รีฟเฟอร์ +13°C / ความชื้น 85%", "ห้องเย็นควบคุม +8°C / ความชื้น 90%"])
+            crate_cnt = rng.randint(6, 36)
+            net_crop_kg = round(crate_cnt * rng.uniform(12.0, 20.0), 1)
+            hdr_lines.append(f"ใบกำกับล็อตผลผลิตเกษตรตรวจสอบย้อนกลับ (GAP Cold-Chain) | ล็อต: {lot_code} | รับรอง: {gap_cert}")
+            hdr_lines.append(f"ผู้ส่ง (Sender): {sender} — {src_addr}")
+            hdr_lines.append(f"ผู้รับปลายทาง (Recipient): {recipient} (โทรสำนักงาน: {office_tel}) — {dst_addr}")
+            tbl_rows = [
+                ["เลขล็อต / รหัสแปลง GAP", "ชนิดผลผลิตเกษตรคัดเกรด", "จำนวนตะกร้า / น้ำหนักสุทธิ", "สภาวะควบคุมความเย็น", "การตรวจรับด่านพืช / ชำระเงิน"],
+                [f"{lot_code} ({gap_cert})", crop_item, f"{crate_cnt} ตะกร้า ({net_crop_kg:,.1f} กก.)", reefer_spec, f"ปลอดศัตรูพืชกักกัน | {cod_line}"],
+            ]
+            col_align = ["C", "L", "R", "C", "L"]
+            ftr_lines = [f"หมายเหตุตรวจสอบย้อนกลับ: สแกนรหัส {lot_code} เพื่อตรวจสอบวันเก็บเกี่ยวและใบรับรอง {gap_cert} | {note}"]
+            lines = [
+                *hdr_lines,
+                f"ล็อตเกษตร: {lot_code} ({gap_cert}) | ผลผลิต: {crop_item} | {crate_cnt} ตะกร้า ({net_crop_kg:,.1f} กก.) | {reefer_spec} | {cod_line}",
+                *ftr_lines,
+            ]
+            md = (
+                f"## {carrier}\n"
+                f"- **เลขพัสดุ (Tracking)**: `{track_no}` | **ศูนย์คัดแยก**: `{hub}` [{route_code}]\n"
+                f"- **เลขล็อตผลผลิต**: `{lot_code}` | **รหัสรับรอง GAP**: `{gap_cert}`\n"
+                f"- **ผู้ส่ง (Sender)**: {sender} — {src_addr}\n"
+                f"- **ผู้รับปลายทาง (Recipient)**: {recipient} (โทรสำนักงาน: `{office_tel}`) — {dst_addr}\n\n"
+                "| เลขล็อต / รหัสแปลง GAP | ชนิดผลผลิตเกษตรคัดเกรด | จำนวนตะกร้า / น้ำหนักสุทธิ | สภาวะควบคุมความเย็น | การตรวจรับด่านพืช / ชำระเงิน |\n"
+                "|---|---|---:|---|---|\n"
+                f"| `{lot_code}` (`{gap_cert}`) | {crop_item} | {crate_cnt} ตะกร้า ({net_crop_kg:,.1f} กก.) | {reefer_spec} | ปลอดศัตรูพืชกักกัน ({cod_line}) |\n\n"
+                f"- **หมายเหตุตรวจสอบย้อนกลับ**: สแกนรหัส `{lot_code}` เพื่อตรวจสอบวันเก็บเกี่ยวและใบรับรอง `{gap_cert}` | {note}"
+            )
+            use_boxed_waybill = True
+        elif waybill_variant == "port_cfs_lcl_consolidation_waybill":
             hbl_no = f"HBL-THBKK-{rng.randint(260000, 279999)}"
             cfs_bay = rng.choice([
                 "คลังบรรจุสินค้าไม่เต็มตู้ CFS ท่าเรือแหลมฉบัง ประตู C-08",
@@ -2774,10 +3005,111 @@ def _build_synthetic_sample(idx, rng, thai_pool):
             "project_budget_variance_report",
             "wht_pnd53_corporate_schedule",
             "wht_pnd3_individual_schedule",
+            "social_security_payroll_deduction_register",
+            "multi_currency_fx_import_settlement_table",
         ])
         fy = rng.randint(2568, 2570)
 
-        if fin_variant == "wht_pnd3_individual_schedule":
+        if fin_variant == "social_security_payroll_deduction_register":
+            employer_org = rng.choice([s for s in THAI_STORES if s.startswith(("บริษัท", "หจก.", "สหกรณ์", "ศูนย์บริการ"))])
+            sso_branch = f"10-{rng.randint(1000000, 9999999)}-00"
+            pay_month = rng.choice(["มกราคม", "เมษายน", "กรกฎาคม", "กันยายน", "พฤศจิกายน"])
+            title = f"ทะเบียนคุมเงินเดือน เงินสมทบประกันสังคม (สปส. 1-10) และภาษี ภ.ง.ด. 1 ประจำเดือน{pay_month} พ.ศ. {fy}"
+            hdr_lines = [
+                title,
+                f"สถานประกอบการ: {employer_org} | เลขบัญชีนายจ้างประกันสังคม: {sso_branch}",
+            ]
+            tbl_rows = [["รหัสแผนก", "ชื่อหน่วยงาน / ฝ่ายปฏิบัติการ", "พนักงาน", "เงินเดือนรวม", "หัก สปส. (5%)", "ภาษี ภ.ง.ด. 1", "โอนเข้าบัญชีสุทธิ"]]
+            md_lines = [
+                f"### {title}",
+                f"- **สถานประกอบการ**: {employer_org} | **เลขบัญชีนายจ้าง**: `{sso_branch}`",
+                "",
+                "| รหัสแผนก | ชื่อหน่วยงาน / ฝ่ายปฏิบัติการ | พนักงาน | เงินเดือนรวม | หัก สปส. (5%) | ภาษี ภ.ง.ด. 1 | โอนเข้าบัญชีสุทธิ |",
+                "|---|---|---:|---:|---:|---:|---:|",
+            ]
+            lines = [*hdr_lines, " | ".join(tbl_rows[0])]
+            dept_pool = [
+                ("HR-101", "ฝ่ายทรัพยากรบุคคลและธุรการกลาง"),
+                ("ENG-204", "ฝ่ายวิศวกรรมระบบคลาวด์และข้อมูล"),
+                ("SEC-309", "ศูนย์ปฏิบัติการความมั่นคงปลอดภัยไซเบอร์"),
+                ("LOG-412", "ฝ่ายคลังพัสดุและประสานงานจัดส่ง"),
+                ("ACC-508", "ฝ่ายบัญชีการเงินและตรวจสอบภายใน"),
+            ]
+            tot_hc = 0
+            tot_gross = tot_sso = tot_pnd1 = tot_net = 0.0
+            struct_rows = []
+            for d_code, d_name in rng.sample(dept_pool, k=4):
+                hc = rng.randint(4, 18)
+                avg_sal = rng.randint(24, 58) * 1000
+                gross_sal = round(float(hc * avg_sal), 2)
+                # Thai SSO 5% capped at 750 THB per insured employee (15,000 THB ceiling)
+                sso_ded = round(float(hc * 750.0), 2)
+                pnd1_ded = round(gross_sal * rng.choice([0.035, 0.045, 0.055]), 2)
+                net_pay = round(gross_sal - sso_ded - pnd1_ded, 2)
+                tot_hc += hc
+                tot_gross = round(tot_gross + gross_sal, 2)
+                tot_sso = round(tot_sso + sso_ded, 2)
+                tot_pnd1 = round(tot_pnd1 + pnd1_ded, 2)
+                tot_net = round(tot_net + net_pay, 2)
+                r_cells = [d_code, d_name, f"{hc} คน", f"{gross_sal:,.2f}", f"{sso_ded:,.2f}", f"{pnd1_ded:,.2f}", f"{net_pay:,.2f}"]
+                tbl_rows.append(r_cells)
+                lines.append(" | ".join(r_cells))
+                md_lines.append(f"| `{d_code}` | {d_name} | {hc} คน | {gross_sal:,.2f} | {sso_ded:,.2f} | {pnd1_ded:,.2f} | {net_pay:,.2f} |")
+                struct_rows.append({"dept_code": d_code, "dept_name": d_name, "headcount": hc, "gross_thb": gross_sal, "sso_thb": sso_ded, "pnd1_thb": pnd1_ded, "net_thb": net_pay})
+            tot_row = ["รวมทั้งสิ้น", "ยอดรวมเงินเดือนและรายการหักนำส่งประจำงวด", f"{tot_hc} คน", f"{tot_gross:,.2f}", f"{tot_sso:,.2f}", f"{tot_pnd1:,.2f}", f"{tot_net:,.2f}"]
+            tbl_rows.append(tot_row)
+            lines.append(" | ".join(tot_row))
+            md_lines.append(f"| **รวมทั้งสิ้น** | **ยอดรวมเงินเดือนและรายการหักนำส่งประจำงวด** | **{tot_hc} คน** | **{tot_gross:,.2f}** | **{tot_sso:,.2f}** | **{tot_pnd1:,.2f}** | **{tot_net:,.2f}** |")
+            ftr_lines = [f"อนุมัติจ่ายเงินเดือนผ่านระบบ Payroll Direct Credit เรียบร้อยแล้ว | เงินสมทบส่วนนายจ้างสมทบเพิ่มอีก {tot_sso:,.2f} บาท"]
+            col_align = ["C", "L", "C", "R", "R", "R", "R"]
+            structured_fin = {"variant": fin_variant, "employer": employer_org, "period": f"{pay_month} {fy}", "total_headcount": tot_hc, "total_gross_thb": tot_gross, "total_sso_thb": tot_sso, "total_pnd1_thb": tot_pnd1, "total_net_thb": tot_net, "rows": struct_rows}
+
+        elif fin_variant == "multi_currency_fx_import_settlement_table":
+            importer_org = rng.choice([s for s in THAI_STORES if s.startswith(("บริษัท", "หจก."))])
+            title = f"ตารางคำนวณต้นทุนโอนเงินตราต่างประเทศตามสัญญา Forward FX ประจำปีบัญชี {fy} (หน่วย: บาท)"
+            hdr_lines = [
+                title,
+                f"ผู้นำเข้า/ผู้ทำสัญญาแลกเปลี่ยน: {importer_org} | ธนาคารตัวแทนรับชำระ: ฝ่ายปริวรรตเงินตราต่างประเทศพาณิชย์",
+            ]
+            tbl_rows = [["เลขสัญญา FX", "สกุลเงิน", "ยอดตามอินวอยซ์", "อัตรา Forward", "มูลค่าเทียบเท่าบาท", "ค่าธรรมเนียม SWIFT", "ยอดตัดบัญชีสุทธิ (บาท)"]]
+            md_lines = [
+                f"### {title}",
+                f"- **นิติบุคคลผู้ชำระค่าสินค้า**: {importer_org}",
+                "",
+                "| เลขสัญญา FX | สกุลเงิน | ยอดตามอินวอยซ์ | อัตรา Forward | มูลค่าเทียบเท่าบาท | ค่าธรรมเนียม SWIFT | ยอดตัดบัญชีสุทธิ (บาท) |",
+                "|---|---|---:|---:|---:|---:|---:|",
+            ]
+            lines = [*hdr_lines, " | ".join(tbl_rows[0])]
+            fx_specs = [
+                ("USD", round(float(rng.randint(12, 65) * 1000), 2), round(rng.uniform(33.45, 35.85), 4)),
+                ("EUR", round(float(rng.randint(8, 42) * 1000), 2), round(rng.uniform(36.20, 38.90), 4)),
+                ("JPY", round(float(rng.randint(850, 4200) * 1000), 2), round(rng.uniform(0.2215, 0.2425), 4)),
+                ("SGD", round(float(rng.randint(10, 48) * 1000), 2), round(rng.uniform(25.10, 26.85), 4)),
+            ]
+            tot_thb_eq = tot_fee = tot_settle = 0.0
+            struct_rows = []
+            for idx_fx, (ccy, fcy_amt, fwd_rate) in enumerate(fx_specs, 1):
+                fx_ref = f"FWD-{fy}-{2400 + idx_fx * 19}"
+                thb_eq = round(fcy_amt * fwd_rate, 2)
+                swift_fee = rng.choice([450.00, 500.00, 550.00])
+                net_debit = round(thb_eq + swift_fee, 2)
+                tot_thb_eq = round(tot_thb_eq + thb_eq, 2)
+                tot_fee = round(tot_fee + swift_fee, 2)
+                tot_settle = round(tot_settle + net_debit, 2)
+                r_cells = [fx_ref, ccy, f"{fcy_amt:,.2f}", f"{fwd_rate:.4f}", f"{thb_eq:,.2f}", f"{swift_fee:,.2f}", f"{net_debit:,.2f}"]
+                tbl_rows.append(r_cells)
+                lines.append(" | ".join(r_cells))
+                md_lines.append(f"| `{fx_ref}` | `{ccy}` | {fcy_amt:,.2f} | {fwd_rate:.4f} | {thb_eq:,.2f} | {swift_fee:,.2f} | {net_debit:,.2f} |")
+                struct_rows.append({"fx_contract": fx_ref, "currency": ccy, "fcy_amount": fcy_amt, "forward_rate": fwd_rate, "thb_equivalent": thb_eq, "swift_fee_thb": swift_fee, "net_settlement_thb": net_debit})
+            tot_row = ["รวมทั้งสิ้น", "-", "รวมต้นทุนโอนเงินตราต่างประเทศทั้งสิ้น", "-", f"{tot_thb_eq:,.2f}", f"{tot_fee:,.2f}", f"{tot_settle:,.2f}"]
+            tbl_rows.append(tot_row)
+            lines.append(" | ".join(tot_row))
+            md_lines.append(f"| **รวมทั้งสิ้น** | **-** | **รวมต้นทุนโอนเงินตราต่างประเทศทั้งสิ้น** | **-** | **{tot_thb_eq:,.2f}** | **{tot_fee:,.2f}** | **{tot_settle:,.2f}** |")
+            ftr_lines = [f"กระทบยอดใบขนสินค้าขาเข้าและหลักฐานโอนเงินต่างประเทศ SWIFT MT103 ครบทุกสัญญา | ยอดตัดบัญชีรวม {tot_settle:,.2f} บาท"]
+            col_align = ["C", "C", "R", "R", "R", "R", "R"]
+            structured_fin = {"variant": fin_variant, "importer": importer_org, "fiscal_year": fy, "total_thb_equivalent": tot_thb_eq, "total_swift_fee_thb": tot_fee, "total_settlement_thb": tot_settle, "rows": struct_rows}
+
+        elif fin_variant == "wht_pnd3_individual_schedule":
             filer_org = rng.choice(THAI_STORES)
             filer_tax = "0105599" + "".join(str(rng.randint(0, 9)) for _ in range(6))
             tax_month = rng.choice(["กุมภาพันธ์", "เมษายน", "กรกฎาคม", "ตุลาคม", "พฤศจิกายน"])
@@ -3558,6 +3890,9 @@ def _apply_mesh_distortion(img, rng, is_handwriting, bg_fill):
             "handwriting_clipboard_bottom_cramp",
             "handwriting_notebook_spine_lift",
             "handwriting_rapid_clause_taper",
+            "handwriting_ballpoint_start_skip_drag",
+            "handwriting_two_column_ledger_fill",
+            "handwriting_thumb_hold_corner_curl",
         ])
     else:
         profile = rng.choice(["camera_page_curl", "camera_perspective_keystone", "camera_cylinder_bow"])
@@ -3658,6 +3993,23 @@ def _apply_mesh_distortion(img, rng, is_handwriting, bg_fill):
                 taper = max(0.0, (u - 0.25) / 0.75)
                 dy = taper_amp * v_rel * (taper ** 1.25) + 0.42 * wave_amp * math.sin(u * wave_freq + phase) + drift_y * 0.5 * (u - 0.5)
                 dx = (slant + 0.016 * taper) * (y - ph * 0.5) + 1.15 * math.sin(u * 2.2 * math.pi + phase)
+            elif profile == "handwriting_ballpoint_start_skip_drag":
+                # Initial ballpoint pen-tip hesitation at left margin transitioning into smooth mid-line wrist glide
+                start_drag = math.exp(-5.0 * u)
+                dy = 2.6 * start_drag * math.cos((v - 0.5) * math.pi) + 0.46 * wave_amp * math.sin(u * (wave_freq * 1.15) + phase)
+                dx = -3.1 * start_drag * (1.0 - u) + (slant + 0.022 * (1.0 - start_drag)) * (y - ph * 0.5)
+            elif profile == "handwriting_two_column_ledger_fill":
+                # Two-zone wrist-reposition dip & micro-shear shift when filling label + value columns on Thai forms
+                col_reset = math.exp(-((u - 0.48) ** 2) / 0.018)
+                dy = 2.4 * math.sin(u * 2.0 * math.pi) - 2.1 * col_reset + 0.35 * wave_amp * math.sin(u * wave_freq + phase)
+                dx = (slant + (0.020 if u >= 0.48 else -0.012)) * (y - ph * 0.5) + 1.4 * col_reset
+            elif profile == "handwriting_thumb_hold_corner_curl":
+                # Writer's non-dominant thumb pinning bottom corner while writing across a counter pad
+                cx_ref = 0.08 if spine_left else 0.92
+                dist_sq = ((u - cx_ref) ** 2) + ((v - 0.88) ** 2)
+                pin_pull = math.exp(-3.6 * dist_sq)
+                dy = 3.2 * pin_pull * (v - 0.5) + 0.44 * wave_amp * math.sin(u * wave_freq + phase)
+                dx = (2.4 if spine_left else -2.4) * pin_pull * (0.5 - abs(u - 0.5)) + slant * (y - ph * 0.5)
             elif profile == "camera_perspective_keystone":
                 dx = persp_x * pw * (v - 0.5) * (u - 0.5) * 2.0 + slant * (y - ph * 0.5)
                 dy = persp_y * ph * (u - 0.5) * (v - 0.5) * 2.0 + wave_amp * math.sin(u * math.pi)
@@ -3695,69 +4047,93 @@ def _apply_mesh_distortion(img, rng, is_handwriting, bg_fill):
     return warped, profile
 
 
+def _build_paper_overlay(size, paper_kind, rng):
+    from PIL import Image, ImageDraw
+
+    ow, oh = size
+    overlay = Image.new("RGB", (ow, oh), (255, 255, 255))
+    draw = ImageDraw.Draw(overlay)
+    if paper_kind == "ruled":
+        step = rng.randint(36, 48)
+        for y in range(step, oh, step):
+            draw.line([(0, y), (ow, y)], fill=(205, 220, 242), width=1)
+        draw.line([(28, 0), (28, oh)], fill=(242, 195, 195), width=1)
+    elif paper_kind == "grid":
+        step = rng.randint(26, 34)
+        for y in range(0, oh, step):
+            draw.line([(0, y), (ow, y)], fill=(224, 232, 240), width=1)
+        for x in range(0, ow, step):
+            draw.line([(x, 0), (x, oh)], fill=(224, 232, 240), width=1)
+    elif paper_kind == "thermal":
+        for _ in range(max(4, ow // 45)):
+            x = rng.randint(0, max(0, ow - 1))
+            draw.line([(x, 0), (x, oh)], fill=(244, 244, 241), width=1)
+    elif paper_kind == "medical_rx":
+        # Clean top border accent + outer clinical frame without slicing across multi-line header text
+        draw.rectangle([(0, 0), (ow - 1, min(oh - 1, 8))], fill=(186, 216, 238))
+        if ow >= 16 and oh >= 16:
+            draw.rectangle([(5, 5), (ow - 6, oh - 6)], outline=(212, 228, 240), width=1)
+    elif paper_kind == "waybill":
+        if ow >= 16 and oh >= 16:
+            draw.rectangle([(6, 6), (ow - 7, oh - 7)], outline=(195, 198, 204), width=2)
+            for x in range(14, ow - 14, 16):
+                draw.line([(x, 12), (min(ow - 14, x + 8), 12)], fill=(180, 184, 190), width=1)
+    elif paper_kind == "dotted_form":
+        step = rng.randint(38, 46)
+        for y in range(step, oh, step):
+            for x in range(22, max(23, ow - 22), 7):
+                draw.line([(x, y), (min(ow - 22, x + 2), y)], fill=(192, 198, 210), width=1)
+    elif paper_kind == "ledger":
+        band_h = 38
+        for idx_b, y in enumerate(range(54, max(54, oh - 8), band_h)):
+            y1 = min(oh - 8, y + band_h - 1)
+            if idx_b % 2 == 0 and y1 >= y and ow - 9 >= 8:
+                draw.rectangle([(8, y), (ow - 9, y1)], fill=(240, 248, 242))
+            if ow - 9 >= 8:
+                draw.line([(8, y), (ow - 9, y)], fill=(214, 228, 218), width=1)
+    return overlay
+
+
 def _augment_ocr_image(png_path, paper_kind, rng, out_jpg_path, is_handwriting=False):
     from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter
 
     img = Image.open(png_path).convert("RGB")
     w, h = img.size
-
-    overlay = Image.new("RGB", (w, h), (255, 255, 255))
-    draw = ImageDraw.Draw(overlay)
-    if paper_kind == "ruled":
-        step = rng.randint(36, 48)
-        for y in range(step, h, step):
-            draw.line([(0, y), (w, y)], fill=(205, 220, 242), width=1)
-        draw.line([(28, 0), (28, h)], fill=(242, 195, 195), width=1)
-    elif paper_kind == "grid":
-        step = rng.randint(26, 34)
-        for y in range(0, h, step):
-            draw.line([(0, y), (w, y)], fill=(224, 232, 240), width=1)
-        for x in range(0, w, step):
-            draw.line([(x, 0), (x, h)], fill=(224, 232, 240), width=1)
-    elif paper_kind == "thermal":
-        for _ in range(max(4, w // 45)):
-            x = rng.randint(0, w - 1)
-            draw.line([(x, 0), (x, h)], fill=(244, 244, 241), width=1)
-    elif paper_kind == "medical_rx":
-        draw.rectangle([(0, 0), (w - 1, min(h - 1, 52))], fill=(236, 246, 252))
-        draw.line([(0, min(h - 1, 53)), (w, min(h - 1, 53))], fill=(182, 212, 234), width=2)
-        for y in range(96, h, 42):
-            draw.line([(16, y), (w - 16, y)], fill=(232, 239, 245), width=1)
-    elif paper_kind == "waybill":
-        draw.rectangle([(6, 6), (w - 7, h - 7)], outline=(195, 198, 204), width=2)
-        for x in range(14, w - 14, 16):
-            draw.line([(x, 12), (min(w - 14, x + 8), 12)], fill=(180, 184, 190), width=1)
-    elif paper_kind == "dotted_form":
-        step = rng.randint(38, 46)
-        for y in range(step, h, step):
-            for x in range(22, max(23, w - 22), 7):
-                draw.line([(x, y), (min(w - 22, x + 2), y)], fill=(192, 198, 210), width=1)
-    elif paper_kind == "ledger":
-        band_h = 38
-        for idx_b, y in enumerate(range(54, max(54, h - 8), band_h)):
-            y1 = min(h - 8, y + band_h - 1)
-            if idx_b % 2 == 0 and y1 >= y and w - 9 >= 8:
-                draw.rectangle([(8, y), (w - 9, y1)], fill=(240, 248, 242))
-            if w - 9 >= 8:
-                draw.line([(8, y), (w - 9, y)], fill=(214, 228, 218), width=1)
-
-    if paper_kind in ("ruled", "grid", "thermal", "medical_rx", "waybill", "dotted_form", "ledger"):
-        img = ImageChops.multiply(img, overlay)
-
     bg_fill = (250, 248, 240) if paper_kind == "cream" else (252, 252, 250)
+    has_paper_overlay = paper_kind in ("ruled", "grid", "thermal", "medical_rx", "waybill", "dotted_form", "ledger")
 
-    # Subtle pen-pressure ink density variation for Thai handwriting before geometric warp
-    if is_handwriting and rng.random() < 0.55:
+    # Subtle pen-pressure & ballpoint dry-streak ink variation for Thai handwriting before geometric warp
+    if is_handwriting and rng.random() < 0.62:
         try:
-            ink_mod = Image.effect_noise((max(12, w // 10), max(8, h // 8)), rng.uniform(8.0, 16.0))
+            ink_mod = Image.effect_noise((max(12, w // 10), max(8, h // 8)), rng.uniform(8.5, 16.5))
             ink_mod = ink_mod.resize((w, h), resample=Image.Resampling.BICUBIC)
             ink_mod = ImageEnhance.Brightness(ink_mod).enhance(1.92).convert("RGB")
-            img = ImageChops.lighter(img, ImageChops.subtract(ink_mod, Image.new("RGB", (w, h), (225, 225, 225))))
+            img = ImageChops.lighter(img, ImageChops.subtract(ink_mod, Image.new("RGB", (w, h), (224, 224, 224))))
+            if rng.random() < 0.35 and h >= 40:
+                skip_layer = Image.new("RGB", (w, h), (0, 0, 0))
+                sdraw = ImageDraw.Draw(skip_layer)
+                for _ in range(rng.randint(1, 3)):
+                    sy = rng.randint(10, h - 10)
+                    sx0 = rng.randint(8, max(9, w - 40))
+                    sdraw.line([(sx0, sy), (min(w - 4, sx0 + rng.randint(16, 48)), sy)], fill=(24, 24, 24), width=1)
+                img = ImageChops.lighter(img, skip_layer)
         except Exception:
             pass
 
-    if rng.random() < (0.88 if is_handwriting else 0.58):
-        img, _ = _apply_mesh_distortion(img, rng, is_handwriting=is_handwriting, bg_fill=bg_fill)
+    if is_handwriting:
+        # Warp human handwriting strokes FIRST so baselines naturally drift/hug relative to straight ruled/form lines
+        if rng.random() < 0.90:
+            img, _ = _apply_mesh_distortion(img, rng, is_handwriting=True, bg_fill=bg_fill)
+        if has_paper_overlay:
+            img = ImageChops.multiply(img, _build_paper_overlay(img.size, paper_kind, rng))
+        # Optional subtle sheet/camera curl applied to both ink and paper together
+        if rng.random() < 0.42:
+            img, _ = _apply_mesh_distortion(img, rng, is_handwriting=False, bg_fill=bg_fill)
+    else:
+        if has_paper_overlay:
+            img = ImageChops.multiply(img, _build_paper_overlay(img.size, paper_kind, rng))
+        if rng.random() < 0.58:
+            img, _ = _apply_mesh_distortion(img, rng, is_handwriting=False, bg_fill=bg_fill)
 
     angle = rng.uniform(-2.3, 2.3) if is_handwriting else rng.uniform(-1.6, 1.6)
     img = img.rotate(angle, resample=Image.Resampling.BICUBIC, expand=True, fillcolor=bg_fill)
