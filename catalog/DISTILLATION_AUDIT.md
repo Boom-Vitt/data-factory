@@ -1,6 +1,6 @@
 # Open-Weight Model Distillation & Synthetic Data Rights Audit
 
-Updated: 2026-12-02 13:16 UTC
+Updated: 2026-12-02 13:19 UTC
 
 | Model | Category | License | Distillation Status | Commercial Synthetic Data | Notes |
 |---|---|---|---|:---:|---|
@@ -140,3 +140,7 @@ Updated: 2026-12-02 13:16 UTC
 | [ismailtasdelen/{SecureCodePairs,unified-vulnerability-intelligence-dataset,cvss-v4-qa} (datasets)](https://huggingface.co/datasets/ismailtasdelen/SecureCodePairs) | Cyber Yellow / AppSec | `MIT (cards) / undisclosed synthetic generator provenance` | **UNVERIFIED_TEACHER_HELD_RAG** | — | Structurally clean AppSec patches/QA, held RAG-only out of commercial SFT pending non-closed teacher verification. |
 | [MCPShield/mcp-security-scan-2026 (dataset)](https://huggingface.co/datasets/MCPShield/mcp-security-scan-2026) | Cyber Red / MCP Scan | `CC-BY-4.0 (card) / Anthropic Claude Haiku Pass-2 LLM Judge v2` | **FORBIDDEN_COMMERCIAL** | — | README Pass 2 confirms Anthropic Claude Haiku semantic judge verdicts; quarantined out of commercial SFT and RAG. |
 | [ahmedhus22/python-static-analysis-linting (dataset)](https://huggingface.co/datasets/ahmedhus22/python-static-analysis-linting) | DevSecOps / Python Static Analysis | `MIT (card) / unfiltered The-Stack-v2 source Python files` | **FORBIDDEN_UNFILTERED** | — | Downloads source Python files from The-Stack-v2 without per-repo permissive SPDX filtering; held RAG-only out of commercial SFT. |
+| [Teera/RelationExtraction-NLG-Thai (dataset)](https://huggingface.co/datasets/Teera/RelationExtraction-NLG-Thai) | Thai NLP / Knowledge Graph | `Apache-2.0 (card) / upstream WebNLG CC-BY-NC-4.0 + DBpedia CC-BY-SA-3.0` | **FORBIDDEN_COMMERCIAL** | — | Web-NLP-Thai.csv rows are verbatim machine-translated WebNLG (CC-BY-NC-4.0 Non-Commercial) over DBpedia triples; quarantined from commercial pool. |
+| [AYI-NEDJIMI/iso27001-en (dataset)](https://huggingface.co/datasets/AYI-NEDJIMI/iso27001-en) | Cyber Blue / ISO 27001 | `Apache-2.0 (YAML) / CC-BY-SA-4.0 (README License section)` | **SHAREALIKE_EXCLUDED** | — | README License section explicitly declares CC BY-SA 4.0 ShareAlike contradicting Apache-2.0 YAML frontmatter; reclassified ShareAlike (RAG-only, excluded from commercial SFT). |
+| [AIAT/EXP-thai2sql (dataset)](https://huggingface.co/datasets/AIAT/EXP-thai2sql) | Thai NLP / Text-to-SQL | `Apache-2.0 (empty template card) / undisclosed Thai translation model over Gretel SQL` | **UNVERIFIED_TEACHER_HELD_RAG** | — | Empty HF template README omits which LLM/translator generated Thai instructions over gretelai/synthetic_text_to_sql schemas; held RAG-only out of commercial SFT. |
+| [isaacus/mteb-EXCEPTIUS-en (dataset)](https://huggingface.co/datasets/isaacus/mteb-EXCEPTIUS-en) | RAG Frontier / Legal Eval | `CC0-1.0 / MTEB evaluation test split` | **EVAL_ONLY_EXCLUDED** | — | Test split of EXCEPTIUS formatted for MTEB evaluation; held RAG/eval-only out of SFT weights to avoid benchmark contamination. |
