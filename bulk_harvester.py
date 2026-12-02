@@ -336,6 +336,16 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "thcrull/win-exe-malware-analysis",
     "openguardrails/terminal-bench-2.1-deepseek-v4-flash-trajectories",
     "mteb/banking77",
+    "policylayer/mcp-server-catalogue",
+    "glimind/mcp-server-reliability",
+    "automatelab/mcp-servers-tool-catalog",
+    "healthai-hq/mcp-server-grades",
+    "quotientai/limbic-eval-tool-use-mcp",
+    "ariaaicompany/iac-terraform-lab",
+    "snaseem2026/devops-predictive-logs",
+    "primeintellect/swe-rebench-v2-filtered-easy-verified",
+    "jonusnattapong/thai-history-society-culture-4000",
+    "visai-ai/nitibench",
 }
 
 SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
@@ -1160,6 +1170,14 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_blue", "Thcrull/win-exe-malware-analysis", "mit"),
     ("devsecops_coding", "openguardrails/terminal-bench-2.1-deepseek-v4-flash-trajectories", "mit"),
     ("rag_frontier", "mteb/banking77", "mit"),
+    ("devsecops_coding", "PolicyLayer/mcp-server-catalogue", "cc-by-4.0"),
+    ("devsecops_coding", "glimind/mcp-server-reliability", "cc-by-4.0"),
+    ("devsecops_coding", "automatelab/mcp-servers-tool-catalog", "cc-by-4.0"),
+    ("devsecops_coding", "healthai-hq/mcp-server-grades", "mit"),
+    ("devsecops_coding", "quotientai/limbic-eval-tool-use-mcp", "mit"),
+    ("devsecops_coding", "AriaAICompany/iac-terraform-lab", "cc-by-4.0"),
+    ("devsecops_coding", "Snaseem2026/devops-predictive-logs", "mit"),
+    ("devsecops_coding", "PrimeIntellect/SWE-rebench-V2-Filtered-Easy-Verified", "cc-by-4.0"),
 ]
 
 _EXCLUDED_ROW_CIDS = (
@@ -2134,7 +2152,13 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
             or ""
         ).strip())
         tr = re.sub(r"^Speaker\s+\d+\s*:\s*", "", tr, flags=re.I).strip()
-        phon = _redact_all(str(clean_dict.get("phoneme") or clean_dict.get("pronunciation") or clean_dict.get("ipa") or "").strip())
+        phon = _redact_all(str(
+            clean_dict.get("phoneme")
+            or clean_dict.get("pronunciation")
+            or clean_dict.get("phonetic_transcription")
+            or clean_dict.get("ipa")
+            or ""
+        ).strip())
         if len(tr) < 2 or _is_slop_text(tr) or not _passes_category_lang_gate(cat, clean_dict, tr):
             return None, None
         extra = f" | Phoneme/IPA: {phon}" if phon else ""
@@ -4007,7 +4031,7 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
         lic = verified_lic
 
         cur_info = hf_cursors.setdefault(ds, {"file_idx": 0, "row_offset": 0, "files": None})
-        if cur_info.get("files") is None or (cur_info.get("files") == [] and not cur_info.get("json_checked")):
+        if cur_info.get("files") is None or (cur_info.get("files") == [] and not cur_info.get("json_checked")) or (cat == "thai_speech" and not cur_info.get("tsv_checked")):
             try:
                 meta, _ = _http_json_with_headers(f"https://huggingface.co/api/datasets/{urllib.parse.quote(ds, safe='/')}", headers=hdrs, timeout=15)
                 sibs = [s.get("rfilename", "") for s in (meta.get("siblings") or []) if s.get("rfilename")]
@@ -4071,9 +4095,13 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                         train_prio = 3
                     return (thai_prio, rag_prio, train_prio, path_s)
                 train_first = sorted(data_files, key=_shard_sort_key)
+                if _tsv_transcripts and not cur_info.get("tsv_checked"):
+                    cur_info["file_idx"] = 0
+                    cur_info["row_offset"] = 0
                 cur_info["files"] = train_first[:30]
                 cur_info["csv_checked"] = True
                 cur_info["json_checked"] = True
+                cur_info["tsv_checked"] = True
             except Exception:
                 cur_info["files"] = []
 

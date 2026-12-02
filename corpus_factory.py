@@ -673,6 +673,20 @@ SFT_WEIGHT_TRAP_EXCLUSIONS = {
     "github:firoorg/firo",
     "github:adonm/stlite-apps",
     "github:pixelpainter/comfyui-ai-prompt-editor",
+    "github:officedev/microsoft-teams-emergency-operations-center",
+    "github:packtpublishing/threat-hunting-with-elastic-stack",
+    "github:ak-cybe/soc-roadmap-2026",
+    "github:cyb3rmik3/hunting-lists",
+    "github:ton-blockchain/acton",
+    "github:kwangsa19/ketmanto-cybersecurity-portfolio",
+    "github:sweetaroo/vuldetectbench",
+    "github:logic-star-ai/baxbench",
+    "hf-dataset:lambdasec/cve-single-line-fixes",
+    "hf-dataset:stindardlogic/code-review-dpo-3k",
+    "hf-dataset:stratabox/swebench-multilingual-erofs",
+    "hf-dataset:stratabox/swebench-verified-erofs",
+    "hf-dataset:grain64-labs/leaklens-swe-bench",
+    "github:frontiervideo/frontiervideo",
 }
 
 SFT_UNSAFE_CARD_RE = re.compile(
