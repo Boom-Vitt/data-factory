@@ -1,6 +1,6 @@
 # Open-Weight Model Distillation & Synthetic Data Rights Audit
 
-Updated: 2026-12-02 06:11 UTC
+Updated: 2026-12-02 06:17 UTC
 
 | Model | Category | License | Distillation Status | Commercial Synthetic Data | Notes |
 |---|---|---|---|:---:|---|
@@ -73,3 +73,6 @@ Updated: 2026-12-02 06:11 UTC
 | [msc-smart-contract-auditing/audits-with-reasons (dataset)](https://huggingface.co/datasets/msc-smart-contract-auditing/audits-with-reasons) | Cyber Yellow / Smart Contract AppSec | `MIT (card) / Llama 3 8B Instruct augmentation` | **FORBIDDEN_OTHER_MODELS** | — | README states audit reasons were synthetically augmented using quantized Llama 3 8B Instruct; quarantined from non-Llama commercial SFT. |
 | [walledai/WildGuardTest & moon12321/WildGuardTest (datasets)](https://huggingface.co/datasets/walledai/WildGuardTest) | Cyber Red / Safety Eval | `Apache-2.0 (re-upload) / gated allenai/wildguardmix + GPT-4 synthetic` | **FORBIDDEN_COMMERCIAL** | — | Ungated third-party mirrors bypassing gated allenai/wildguardmix with GPT-4 synthetic prompts/labels and evaluation split; quarantined. |
 | [openthaigpt/thai-qa-multiturn-answer-dataset (dataset)](https://huggingface.co/datasets/openthaigpt/thai-qa-multiturn-answer-dataset) | Thai NLP | `Apache-2.0 (card) / undisclosed assistant turn generator` | **UNVERIFIED_TEACHER_HELD_RAG** | — | Multi-turn assistant conversations lack teacher model provenance in dataset card; held RAG-only out of commercial SFT. |
+| [AetherPrior/c_cwe_GRPO & python_cwe_GRPO (datasets)](https://huggingface.co/datasets/AetherPrior/c_cwe_GRPO) | Cyber Yellow / AppSec GRPO | `MIT & Apache-2.0 (cards) / OpenAI gpt-5.4-mini simple_gen` | **FORBIDDEN_COMMERCIAL** | — | README explicitly specifies Model: gpt-5.4-mini for the simple_gen pipeline (6_rewrites / 6_rewritten_guidelines); quarantined from commercial pool. |
+| [regularpooria/CVE_CWE_Software_Mapping_Dataset (dataset)](https://huggingface.co/datasets/regularpooria/CVE_CWE_Software_Mapping_Dataset) | Cyber Yellow / CVE-CWE | `Apache-2.0 (card) / upstream zefang-liu CC-BY-NC-SA-4.0` | **FORBIDDEN_COMMERCIAL** | — | Merges zefang-liu/cve-and-cwe-mapping-dataset (Kaggle CC-BY-NC-SA-4.0 Non-Commercial ShareAlike) under an Apache-2.0 HF tag; quarantined. |
+| [neuralchemy/Prompt-injection-dataset & prompt-injection-technique (datasets)](https://huggingface.co/datasets/neuralchemy/Prompt-injection-dataset) | Cyber Red / Prompt Injection | `Apache-2.0 (cards) / WildGuard Research + GPT-4 synthetic` | **FORBIDDEN_COMMERCIAL** | — | Data Sources table includes WildGuard / JudgeComparison (Research / gated allenai/wildguardmix GPT-4 synthetic taint), inherited by prompt-injection-technique; both quarantined. |

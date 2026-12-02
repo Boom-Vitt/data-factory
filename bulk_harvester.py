@@ -103,6 +103,12 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "mteb/coreb-c2c-reranking",
     "mteb/coreb-c2t-reranking",
     "athithya117/adaptive-graphrag-datasets",
+    "mteb/news21instructionretrieval",
+    "mteb/robust04instructionretrieval",
+    "mteb/scidocsrr",
+    "ibm-research/varex",
+    "publicus/cvefixes-security-ir-graphrag",
+    "allenai/qasc",
     "sambanovasystems/attackqa",
     "lemon42-ai/code_vulnerability_labeled_dataset",
     "mjbommar/linux-cve-dossiers",
@@ -144,8 +150,6 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "alexar76/histor-mcp-tool-definitions",
     "mjbommar/linux-security-meanfield",
     "ayshajavd/code-security-vulnerability-dataset",
-    "syndatalab-en/omnivoice-test-th",
-    "typhoon-ai/thaisafetybench",
 }
 
 SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
@@ -159,7 +163,7 @@ def _redact_all(text):
     out = cf.redact(text or "")
     out = THAI_PII_ID_RE.sub("[TH_ID_REDACTED]", out)
     out = THAI_PHONE_RE.sub("[PHONE_REDACTED]", out)
-    return out
+    return out.replace("\u2028", " ").replace("\u2029", " ")
 
 
 def _hf_resolve_url(ds, target_file):
@@ -257,7 +261,6 @@ VERIFIED_HF_ROW_SOURCES = [
     ("thai_nlp_code", "wannaphong/thai-tourist-attraction-instruction", "cc-by-3.0"),
     ("thai_nlp_code", "pythainlp/thai_food_v1.0", "cc0-1.0"),
     ("thai_nlp_code", "pythainlp/han-corf-dataset-v1.0", "cc-by-3.0"),
-    ("thai_nlp_code", "typhoon-ai/ThaiSafetyBench", "apache-2.0"),
     ("thai_speech", "typhoon-ai/thai-dialect-isan-dataset", "apache-2.0"),
     ("thai_speech", "pythainlp/MakHamTTS-dataset", "cc-by-4.0"),
     ("thai_speech", "pythainlp/som_tts_dataset", "cc-by-4.0"),
@@ -276,7 +279,6 @@ VERIFIED_HF_ROW_SOURCES = [
     ("thai_speech", "kadirnar/codecbench-multilingual-v1", "cc-by-4.0"),
     ("thai_speech", "tanukiz111/thai-voice-dataset", "mit"),
     ("thai_speech", "potsawee/thai_dialect_mcq", "apache-2.0"),
-    ("thai_speech", "SynDataLab-EN/omnivoice-test-th", "cc-by-4.0"),
     ("rag_frontier", "KaLM-Embedding/KaLM-reranker-training-data", "mit"),
     ("rag_frontier", "cross-encoder/ettin-reranker-v1-data", "apache-2.0"),
     ("rag_frontier", "G4KMU/vectara_open_ragbench", "apache-2.0"),
@@ -321,6 +323,12 @@ VERIFIED_HF_ROW_SOURCES = [
     ("rag_frontier", "mteb/coreb-c2c-reranking", "apache-2.0"),
     ("rag_frontier", "mteb/coreb-c2t-reranking", "apache-2.0"),
     ("rag_frontier", "Athithya117/adaptive-graphrag-datasets", "cc0-1.0"),
+    ("rag_frontier", "mteb/News21InstructionRetrieval", "mit"),
+    ("rag_frontier", "mteb/Robust04InstructionRetrieval", "mit"),
+    ("rag_frontier", "mteb/SciDocsRR", "cc-by-4.0"),
+    ("rag_frontier", "ibm-research/VAREX", "cdla-permissive-2.0"),
+    ("rag_frontier", "Publicus/cvefixes-security-ir-graphrag", "apache-2.0"),
+    ("rag_frontier", "allenai/qasc", "cc-by-4.0"),
     ("cyber_blue", "Trendyol/Trendyol-Cybersecurity-Instruction-Tuning-Dataset", "apache-2.0"),
     ("cyber_blue", "witfoo/precinct6-cybersecurity", "apache-2.0"),
     ("cyber_blue", "alirezaaminzadeh/sigmaforge-detection-rules", "mit"),
@@ -403,8 +411,6 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_red", "AYI-NEDJIMI/bug-bounty-pentest-en", "apache-2.0"),
     ("cyber_red", "AYI-NEDJIMI/pentest-checklist-en", "apache-2.0"),
     ("cyber_red", "AYI-NEDJIMI/llm-security-en", "apache-2.0"),
-    ("cyber_red", "neuralchemy/Prompt-injection-dataset", "apache-2.0"),
-    ("cyber_red", "neuralchemy/prompt-injection-technique", "apache-2.0"),
     ("cyber_red", "neuralchemy/asrt-attacks-secrets", "apache-2.0"),
     ("cyber_red", "neuralchemy/asrt-attacks-code-exec", "apache-2.0"),
     ("cyber_red", "S-Labs/prompt-injection-dataset", "mit"),
@@ -470,9 +476,6 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_yellow", "AYI-NEDJIMI/cve-top100-en", "apache-2.0"),
     ("cyber_yellow", "alirezaaminzadeh/vulnpriority-cve-corpus", "mit"),
     ("cyber_yellow", "adversarial-rl/owasp-mitre-eu-ai-act-compliance-matrix", "cc-by-4.0"),
-    ("cyber_yellow", "regularpooria/CVE_CWE_Software_Mapping_Dataset", "apache-2.0"),
-    ("cyber_yellow", "AetherPrior/c_cwe_GRPO", "mit"),
-    ("cyber_yellow", "AetherPrior/python_cwe_GRPO", "apache-2.0"),
     ("cyber_yellow", "darkknight25/Smart_Contract_Vulnerability_Dataset", "mit"),
     ("cyber_yellow", "darkknight25/Cloud_Vulnerabilities_Dataset", "mit"),
     ("cyber_yellow", "CIRCL/Vulnerability-CERT-FR", "cc-by-4.0"),
@@ -530,6 +533,21 @@ VERIFIED_HF_ROW_SOURCES = [
     ("devsecops_coding", "mjbommar/linux-security-meanfield", "cc-by-4.0"),
     ("devsecops_coding", "ayshajavd/code-security-vulnerability-dataset", "apache-2.0"),
 ]
+
+_EXCLUDED_ROW_CIDS = (
+    {k.lower() for k in cf.SFT_WEIGHT_TRAP_EXCLUSIONS}
+    | {k.lower() for k in cf.QUARANTINED_REUPLOADS}
+    | {k.lower() for k in cf.VERIFIED_SHAREALIKE_ITEMS}
+)
+_seen_verified_ds = set()
+_filtered_verified_sources = []
+for _vc, _vds, _vlic in VERIFIED_HF_ROW_SOURCES:
+    _vk = _vds.lower()
+    if _vk in _seen_verified_ds or f"hf-dataset:{_vk}" in _EXCLUDED_ROW_CIDS:
+        continue
+    _seen_verified_ds.add(_vk)
+    _filtered_verified_sources.append((_vc, _vds, _vlic))
+VERIFIED_HF_ROW_SOURCES = _filtered_verified_sources
 
 
 class RowDedupDB:
@@ -1198,7 +1216,7 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
     # Strip binary audio/image dicts and compressed test blobs from JSON text serialization
     clean_dict = {}
     for k, v in row_obj.items():
-        if str(k).lower() in ("private_test_cases", "image_bytes", "audio_bytes"):
+        if str(k).lower() in ("private_test_cases", "image_bytes", "audio_bytes", "techniques_derived"):
             continue
         if isinstance(v, dict) and ("bytes" in v or "array" in v):
             continue
