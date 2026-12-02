@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 08:51 UTC | Total items: 2669
+Updated: 2026-12-02 09:01 UTC | Total items: 2673
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2675,3 +2675,7 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `cyber_yellow` | bettercap/bettercap | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/bettercap/bettercap |
 | high | `devsecops_coding` | projectcalico/felix | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/projectcalico/felix |
 | medium | `thai_speech` | awghuku/thai_ser | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/awghuku/thai_ser |
+| high | `cyber_blue` | Velocidex/velociraptor-legacy-build | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/Velocidex/velociraptor-legacy-build |
+| high | `cyber_blue` | Velocidex/velociraptor-site-search | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/Velocidex/velociraptor-site-search |
+| high | `cyber_blue` | Velocidex/velociraptor-macos-legacy-build | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/Velocidex/velociraptor-macos-legacy-build |
+| high | `thai_ocr` | kbrisso/byte-vision | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/kbrisso/byte-vision |

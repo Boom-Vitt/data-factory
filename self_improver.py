@@ -28,8 +28,8 @@ except Exception:
 DEFAULT_STAGING = Path.home() / "OpenBot" / "Shared" / "data-factory-nas"
 DEFAULT_REPO = Path(__file__).resolve().parent
 
-_CHAT_TEMPLATE_LEAK_RE = re.compile(r"<\|(?:im_start|im_end|eot_id|start_header_id|end_header_id)\|>\s*(?:system|user|assistant)?\s*")
-_ZERO_WIDTH_STRIP_RE = re.compile(r"[\u200b\u200c\ufeff]")
+_CHAT_TEMPLATE_LEAK_RE = re.compile(r"<\|(?:im_start|im_end|im_back|eot_id|start_header_id|end_header_id|start|end|user|assistant|system)\|>\s*(?:system|user|assistant)?\s*")
+_ZERO_WIDTH_STRIP_RE = re.compile(r"[\u200b\u200c\u2060\ufeff\u202a-\u202e\u2066-\u2069]")
 
 
 def enforce_sft_hygiene(staging_dir):

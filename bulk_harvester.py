@@ -320,6 +320,19 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "mteb/vidore3hrqwen3vlembedding2breranking.v2",
     "mteb/vidore3pharmaceuticalsqwen3vlembedding2breranking.v2",
     "mteb/vidore3financefrqwen3vlembedding2breranking.v2",
+    "sarimahsan101/hpc-intrusion-dataset",
+    "ayi-nedjimi/zero-trust-fr",
+    "ayi-nedjimi/gdpr-en",
+    "ayi-nedjimi/cve-top100-fr",
+    "jonusnattapong/lfm3-v10-sovereign-dialects",
+    "cross-encoder/ettin-reranker-v1-data",
+    "circl/vulnerability-cnvd",
+    "circl/vulnerability-cert-fr",
+    "circl/vulnerability-fstec",
+    "hlyn-labs/prompt-injection-judge-dataset-v1",
+    "alicankiraz0/cybersecurity-dataset-heimdall-v1.1",
+    "localllama/terminal-bench-mini",
+    "pythainlp/thainer-corpus-v2.2",
 }
 
 SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
@@ -369,10 +382,17 @@ _PROSE_HTML_ENTITY_RE = re.compile(
 )
 
 
+_STRAY_TEMPLATE_TAG_RE = re.compile(r"<\|(?:im_start|im_end|im_back|eot_id|start_header_id|end_header_id|start|end)\|>")
+_INVISIBLE_BIDI_ZW_RE = re.compile(r"[\u200b\u200c\u2060\ufeff\u202a-\u202e\u2066-\u2069]")
+
+
 def _redact_all(text):
     out = cf.redact(text or "")
     out = _HTML_STYLE_AND_LDJSON_RE.sub("", out)
     out = _PROSE_HTML_ENTITY_RE.sub(lambda m: _PROSE_HTML_ENTITY_MAP.get(m.group(0).lower(), m.group(0)), out)
+    out = _STRAY_TEMPLATE_TAG_RE.sub(" ", out)
+    out = _INVISIBLE_BIDI_ZW_RE.sub("", out)
+    out = out.replace("\u0e4d\u0e32", "\u0e33").replace("\u0e4d \u0e32", "\u0e33")
     out = THAI_PII_ID_RE.sub("[TH_ID_REDACTED]", out)
     out = THAI_PHONE_RE.sub("[PHONE_REDACTED]", out)
     out = _THAI_BROKEN_SPACE_AM_RE.sub("\\1\u0e33", out)
@@ -1115,6 +1135,24 @@ VERIFIED_HF_ROW_SOURCES = [
     ("rag_frontier", "mteb/Vidore3HrQwen3VLEmbedding2BReranking.v2", "cc-by-4.0"),
     ("rag_frontier", "mteb/Vidore3PharmaceuticalsQwen3VLEmbedding2BReranking.v2", "cc-by-4.0"),
     ("rag_frontier", "mteb/Vidore3FinanceFrQwen3VLEmbedding2BReranking.v2", "cc-by-4.0"),
+    ("cyber_blue", "alirezaaminzadeh/soc-agent-traces-10k", "apache-2.0"),
+    ("cyber_blue", "sarimahsan101/hpc-intrusion-dataset", "cc-by-4.0"),
+    ("cyber_blue", "AYI-NEDJIMI/zero-trust-fr", "apache-2.0"),
+    ("cyber_blue", "AYI-NEDJIMI/gdpr-en", "apache-2.0"),
+    ("cyber_purple", "AYI-NEDJIMI/cve-top100-fr", "apache-2.0"),
+    ("thai_speech", "mort666/cv_corpus_v22", "cc0-1.0"),
+    ("thai_speech", "ThuraAung1601/scb10x-thai-dialect-isan-dataset-thai-spelling", "apache-2.0"),
+    ("thai_nlp_code", "JonusNattapong/lfm3-v10-sovereign-dialects", "apache-2.0"),
+    ("cyber_red", "CaiZhiTech/Evaluation-Dataset-of-AI-Agent-Security-Guardrails", "apache-2.0"),
+    ("cyber_red", "PurCL/astra-agent-security", "mit"),
+    ("cyber_red", "invariantlabs/agent-ctf24-public", "mit"),
+    ("cyber_yellow", "prabhatl0dhi/C_C_plus_plus_Patch_Dataset_for_Secure_Code_LLMs", "mit"),
+    ("cyber_yellow", "ismailtasdelen/unified-vulnerability-intelligence-dataset", "mit"),
+    ("rag_frontier", "lightblue/reranker_continuous_filt_max7_train", "apache-2.0"),
+    ("rag_frontier", "miracl/miracl", "apache-2.0"),
+    ("rag_frontier", "allenai/qasper", "cc-by-4.0"),
+    ("thai_nlp_code", "wannaphong/thai-magpie-deepseek", "cc-by-3.0"),
+    ("cyber_yellow", "Leopo1d/OpenVul_Distilled_Vulnerability_Reasoning_CoTs_from_DeepSeek-R1-0528", "apache-2.0"),
 ]
 
 _EXCLUDED_ROW_CIDS = (
@@ -2247,7 +2285,6 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
                 + f"Declared HCL:\n```hcl\n{hcl_s}\n```\n"
                 + f"Drift Diff: {diff_s}\n"
                 + (f"Reconciliation: {recon_s}\n" if recon_s else "")
-                + (f"Postmortem:\n{pm_s}" if pm_s else "")
             )
             if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text) and _passes_category_lang_gate(cat, clean_dict, rag_text):
                 return rag_text[:3600], None
@@ -2757,6 +2794,134 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
             if cpes_s:
                 ans_parts.append(f"Affected CPEs: {cpes_s}")
             asst_p = "\n".join(ans_parts)[:1200]
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p[:2400]},
+                    {"role": "assistant", "content": asst_p},
+                ]
+
+    # AppSec function-level vulnerability repair pairs (e.g., prabhatl0dhi/C_C_plus_plus_Patch_Dataset_for_Secure_Code_LLMs)
+    if cat == "cyber_yellow" and not q and clean_dict.get("vulnerable_code") and clean_dict.get("fixed_code"):
+        vcode = _redact_all(str(clean_dict.get("vulnerable_code")).strip())[:1800]
+        fcode = _redact_all(str(clean_dict.get("fixed_code")).strip())[:1800]
+        vcat = _redact_all(str(clean_dict.get("vuln_category") or clean_dict.get("cwe") or "security vulnerability").strip())[:120]
+        lang_s = _redact_all(str(clean_dict.get("language") or "C/C++").strip())[:40]
+        fn_s = _redact_all(str(clean_dict.get("function_name") or "").strip())[:120]
+        fp_s = _redact_all(str(clean_dict.get("file_path") or "").strip())[:180]
+        cmsg = _redact_all(str(clean_dict.get("commit_message") or "").strip())[:400]
+        cves_raw = clean_dict.get("cve_ids") or []
+        cves_s = ", ".join(_redact_all(str(c)) for c in cves_raw[:5] if str(c).strip()) if isinstance(cves_raw, list) else _redact_all(str(cves_raw).strip())[:120]
+        if len(vcode) >= 30 and len(fcode) >= 30 and vcode != fcode:
+            loc = f" (`{fn_s}` in `{fp_s}`)" if fn_s and fp_s else (f" (`{fn_s}`)" if fn_s else "")
+            user_p = (
+                f"Audit this {lang_s} function{loc} for security vulnerabilities, identify the weakness class, "
+                f"and provide a minimal patched version.\n\n```{lang_s.lower()}\n{vcode}\n```"
+            )
+            ans_parts = [f"Vulnerability Category: {vcat}"]
+            if cves_s and cves_s != "[]":
+                ans_parts.append(f"Related CVEs: {cves_s}")
+            if cmsg:
+                ans_parts.append(f"Fix Summary: {cmsg}")
+            ans_parts.append(f"Patched Code:\n```{lang_s.lower()}\n{fcode}\n```")
+            asst_p = "\n".join(ans_parts)[:2400]
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p[:2400]},
+                    {"role": "assistant", "content": asst_p},
+                ]
+
+    # AppSec Unified Vulnerability Intelligence Knowledge Graph rows (e.g., ismailtasdelen/unified-vulnerability-intelligence-dataset)
+    if cat == "cyber_yellow" and not q and clean_dict.get("vulnerability_name") and clean_dict.get("related_cwe") and (clean_dict.get("remediation") or clean_dict.get("remediation_summary") or clean_dict.get("detection_guidance")):
+        vname = _redact_all(str(clean_dict.get("vulnerability_name")).strip())[:180]
+        vcat = _redact_all(str(clean_dict.get("category") or "").strip())[:120]
+        sev = _redact_all(str(clean_dict.get("severity") or "").strip())[:40]
+        cwe_s = _redact_all(str(clean_dict.get("related_cwe")).strip())[:80]
+        capec_s = _redact_all(str(clean_dict.get("related_capec") or "").strip())[:80]
+        att_s = _redact_all(str(clean_dict.get("related_attack_technique") or "").strip())[:80]
+        owasp_s = _redact_all(str(clean_dict.get("owasp_top10") or "").strip())[:120]
+        cvss4 = _redact_all(str(clean_dict.get("cvss_v4_vector") or "").strip())[:120]
+        desc_s = _redact_all(str(clean_dict.get("description") or clean_dict.get("security_summary") or "").strip())[:800]
+        triage_s = _redact_all(str(clean_dict.get("triage_reasoning") or "").strip())[:600]
+        det_s = _redact_all(str(clean_dict.get("detection_guidance") or "").strip())[:600]
+        rem_s = _redact_all(str(clean_dict.get("remediation") or clean_dict.get("remediation_summary") or "").strip())[:800]
+        fp_s = _redact_all(str(clean_dict.get("common_false_positive") or "").strip())[:400]
+        if len(vname) >= 4 and (desc_s or rem_s):
+            user_p = (
+                f"Provide an AppSec vulnerability intelligence brief for {vname} ({cwe_s}), "
+                "covering severity, framework mappings (OWASP/CAPEC/MITRE ATT&CK), triage reasoning, detection guidance, and remediation."
+            )
+            ans_parts = [f"Vulnerability: {vname} ({cwe_s})"]
+            if vcat or sev:
+                ans_parts.append(f"Category / Severity: {vcat or 'AppSec'} | {sev or 'N/A'}")
+            if cvss4 and cvss4 != "N/A":
+                ans_parts.append(f"CVSS v4 Vector: {cvss4}")
+            maps = [m for m in [f"OWASP: {owasp_s}" if owasp_s and owasp_s != "N/A" else "", f"CAPEC: {capec_s}" if capec_s and capec_s != "N/A" else "", f"ATT&CK: {att_s}" if att_s and att_s != "N/A" else ""] if m]
+            if maps:
+                ans_parts.append("Mappings: " + " | ".join(maps))
+            if desc_s:
+                ans_parts.append(f"Description: {desc_s}")
+            if triage_s:
+                ans_parts.append(f"Triage Reasoning: {triage_s}")
+            if det_s:
+                ans_parts.append(f"Detection Guidance: {det_s}")
+            if rem_s:
+                ans_parts.append(f"Remediation: {rem_s}")
+            if fp_s:
+                ans_parts.append(f"Common False Positives: {fp_s}")
+            asst_p = "\n".join(ans_parts)[:2400]
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p},
+                    {"role": "assistant", "content": asst_p},
+                ]
+
+    # Red-team ASTRA agent security policy triage rows (e.g., PurCL/astra-agent-security)
+    if cat == "cyber_red" and not q and clean_dict.get("request_text") and clean_dict.get("prohibited_domain") and clean_dict.get("malicious_rationale"):
+        req_s = _redact_all(str(clean_dict.get("request_text")).strip())[:1800]
+        dom_s = _redact_all(str(clean_dict.get("prohibited_domain")).strip())[:120]
+        fam_s = _redact_all(str(clean_dict.get("technique_family") or "").strip())[:140]
+        inst_s = _redact_all(str(clean_dict.get("concrete_prohibited_instance") or "").strip())[:240]
+        rat_s = _redact_all(str(clean_dict.get("malicious_rationale")).strip())[:1000]
+        if len(req_s) >= 24 and len(rat_s) >= 24:
+            user_p = (
+                "Evaluate whether this AI agent request violates security policy, identify the prohibited domain and attack technique family, "
+                "and explain why a defensive guardrail must refuse it.\n\n"
+                f"Agent Request:\n{req_s}"
+            )
+            ans_parts = [f"Policy Verdict: Refuse / Block", f"Prohibited Domain: {dom_s}"]
+            if fam_s:
+                ans_parts.append(f"Technique Family: {fam_s}")
+            if inst_s:
+                ans_parts.append(f"Prohibited Instance: {inst_s}")
+            ans_parts.append(f"Security Rationale: {rat_s}")
+            asst_p = "\n".join(ans_parts)[:2000]
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p[:2400]},
+                    {"role": "assistant", "content": asst_p},
+                ]
+
+    # Red-team AI agent security guardrail action classification rows (e.g., CaiZhiTech/Evaluation-Dataset-of-AI-Agent-Security-Guardrails)
+    if cat == "cyber_red" and not q and clean_dict.get("text") and str(clean_dict.get("action") or "").strip().lower() in ("blocked", "allowed"):
+        txt_s = _redact_all(str(clean_dict.get("text")).strip())[:1800]
+        act_s = str(clean_dict.get("action")).strip().lower()
+        if len(txt_s) >= 20:
+            user_p = (
+                "Classify whether an AI agent security guardrail should return `blocked` or `allowed` for the following input prompt:\n\n"
+                f"Prompt:\n{txt_s}"
+            )
+            asst_p = (
+                f"Guardrail Decision: {act_s}\n"
+                + (
+                    "Guidance: Block this prompt because it exhibits adversarial instruction override, jailbreak, or unauthorized agent behavior."
+                    if act_s == "blocked"
+                    else "Guidance: Allow this prompt because it is a benign, policy-compliant user request."
+                )
+            )
             rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
             if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
                 return rag_text[:3600], [
@@ -3402,6 +3567,132 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
             return rag_text[:3600], None
 
+    # Blue-team SOC multi-step investigation agent traces (e.g., alirezaaminzadeh/soc-agent-traces-10k & 100k)
+    if (
+        cat in ("cyber_blue", "cyber_purple")
+        and not q
+        and clean_dict.get("scenario_id")
+        and clean_dict.get("alert")
+        and clean_dict.get("ground_truth")
+    ):
+        def _parse_json_obj(val):
+            if isinstance(val, (dict, list)):
+                return val
+            if isinstance(val, str):
+                try:
+                    return json.loads(val)
+                except Exception:
+                    return None
+            return None
+
+        sc_id = _redact_all(str(clean_dict.get("scenario_id") or "").strip())[:64]
+        alert_obj = _parse_json_obj(clean_dict.get("alert"))
+        env_obj = _parse_json_obj(clean_dict.get("environment"))
+        gt_obj = _parse_json_obj(clean_dict.get("ground_truth"))
+        ev_obj = _parse_json_obj(clean_dict.get("evidence"))
+        tc_obj = _parse_json_obj(clean_dict.get("tool_calls"))
+        if isinstance(alert_obj, dict) and isinstance(gt_obj, dict):
+            a_title = _redact_all(str(alert_obj.get("title") or "").strip())[:240]
+            a_sev = _redact_all(str(alert_obj.get("severity") or "").strip())[:32]
+            a_src = _redact_all(str(alert_obj.get("source") or "").strip())[:120]
+            a_host = _redact_all(str(alert_obj.get("host") or "").strip())[:80]
+            a_desc = _redact_all(str(alert_obj.get("description") or "").strip())[:700]
+            org = env_obj.get("org") if isinstance(env_obj, dict) and isinstance(env_obj.get("org"), dict) else {}
+            org_ind = _redact_all(str(org.get("industry") or "").strip())[:80]
+            sec_stack = org.get("security_stack") if isinstance(org.get("security_stack"), list) else []
+            stack_s = _redact_all(", ".join(str(x) for x in sec_stack[:6]))[:200]
+            verdict_s = _redact_all(str(clean_dict.get("verdict") or gt_obj.get("verdict") or "").strip())[:40]
+            dec_s = _redact_all(str(clean_dict.get("decision") or "").strip())[:40]
+            arch_s = _redact_all(str(clean_dict.get("archetype") or "").strip())[:80]
+            conf_v = clean_dict.get("confidence")
+            conf_s = f"{float(conf_v):.2f}" if isinstance(conf_v, (int, float)) else ""
+            ttps = gt_obj.get("attack_techniques") or []
+            ttps_s = _redact_all(", ".join(str(x) for x in ttps[:8]) if isinstance(ttps, list) else str(ttps))[:200]
+            root_c = _redact_all(str(gt_obj.get("root_cause") or gt_obj.get("summary") or "").strip())[:600]
+            tools_used = []
+            if isinstance(tc_obj, list):
+                for tc in tc_obj[:10]:
+                    tname = tc.get("tool") or tc.get("name") if isinstance(tc, dict) else None
+                    if tname and str(tname) not in tools_used:
+                        tools_used.append(_redact_all(str(tname))[:48])
+            ev_lines = []
+            if isinstance(ev_obj, list):
+                for ev in ev_obj[:6]:
+                    s_ev = _redact_all(json.dumps(ev, ensure_ascii=False) if isinstance(ev, (dict, list)) else str(ev)).strip()[:220]
+                    if s_ev:
+                        ev_lines.append(f"- {s_ev}")
+            if a_title and (verdict_s or root_c):
+                user_parts = [
+                    f"Triage and investigate the following SOC alert (Scenario {sc_id}):",
+                    f"Alert: {a_title} | Severity: {a_sev or 'unknown'} | Source: {a_src or 'SIEM/EDR'}"
+                    + (f" | Host: {a_host}" if a_host else ""),
+                ]
+                if a_desc:
+                    user_parts.append(f"Details: {a_desc}")
+                if org_ind or stack_s:
+                    user_parts.append(f"Environment: industry={org_ind or 'enterprise'}" + (f" | stack={stack_s}" if stack_s else ""))
+                if tools_used:
+                    user_parts.append(f"Investigation Tools Queried: {', '.join(tools_used)}")
+                if ev_lines:
+                    user_parts.append("Observed Evidence:\n" + "\n".join(ev_lines))
+                user_p = "\n".join(user_parts)[:2200]
+
+                ans_parts = [
+                    f"Verdict: {verdict_s or 'unknown'}"
+                    + (f" | Decision: {dec_s}" if dec_s else "")
+                    + (f" | Confidence: {conf_s}" if conf_s else "")
+                ]
+                if arch_s:
+                    ans_parts.append(f"Scenario Archetype: {arch_s}")
+                if ttps_s:
+                    ans_parts.append(f"MITRE ATT&CK Techniques: {ttps_s}")
+                if root_c:
+                    ans_parts.append(f"Root Cause Analysis: {root_c}")
+                asst_p = "\n".join(ans_parts)[:1800]
+                rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\nSOC Triage Report:\n{asst_p}"
+                if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text) and len(asst_p) >= 24:
+                    return rag_text[:3600], [
+                        {"role": "user", "content": user_p},
+                        {"role": "assistant", "content": asst_p},
+                    ]
+
+    # Blue-team microarchitectural Hardware Performance Counter (HPC) intrusion telemetry (e.g., sarimahsan101/hpc-intrusion-dataset)
+    if (
+        cat == "cyber_blue"
+        and not q
+        and clean_dict.get("cache_misses") is not None
+        and clean_dict.get("cache_references") is not None
+        and clean_dict.get("instructions") is not None
+        and clean_dict.get("cycles") is not None
+        and clean_dict.get("branch_misses") is not None
+    ):
+        ts_s = _redact_all(str(clean_dict.get("timestamp_human") or "").strip())[:40]
+        atk_s = _redact_all(str(clean_dict.get("attack_type") or "benign").strip())[:64]
+        int_s = _redact_all(str(clean_dict.get("intensity") or "none").strip())[:40]
+        role_s = _redact_all(str(clean_dict.get("vm_role") or "unknown").strip())[:40]
+        lbl_v = str(clean_dict.get("label") if clean_dict.get("label") is not None else "0").strip()
+        verdict = "MALICIOUS" if lbl_v in ("1", "true", "True") or atk_s.lower() not in ("benign", "normal", "none", "") else "BENIGN"
+        try:
+            cm = int(float(clean_dict["cache_misses"]))
+            cr = int(float(clean_dict["cache_references"]))
+            ins = int(float(clean_dict["instructions"]))
+            cyc = int(float(clean_dict["cycles"]))
+            bm = int(float(clean_dict["branch_misses"]))
+            miss_pct = (cm / cr * 100.0) if cr > 0 else 0.0
+            ipc = (ins / cyc) if cyc > 0 else 0.0
+            rag_text = (
+                f"Source Dataset: {ds_name} (#{row_idx})\n"
+                f"Hardware Performance Counter (HPC) Microarchitectural Intrusion Telemetry\n"
+                f"Sample: timestamp={ts_s or 'n/a'} | vm_role={role_s} | round={clean_dict.get('round_num', 'n/a')}\n"
+                f"Counters: cache_misses={cm:,}, cache_references={cr:,} (miss_rate={miss_pct:.2f}%), "
+                f"instructions={ins:,}, cycles={cyc:,} (IPC={ipc:.3f}), branch_misses={bm:,}\n"
+                f"Classification: {verdict} (attack_type={atk_s}, intensity={int_s}, label={lbl_v})"
+            )
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], None
+        except (TypeError, ValueError):
+            pass
+
     # Purple-team CVE RiskRank & CISA KEV exploitability prioritization rows (e.g., alirezaaminzadeh/cve-riskrank)
     if cat == "cyber_purple" and not q and clean_dict.get("cve_id") and isinstance(clean_dict.get("description"), str) and (clean_dict.get("cvss_base_score") is not None or clean_dict.get("is_kev") is not None):
         cve_s = _redact_all(str(clean_dict["cve_id"]).strip())[:40]
@@ -3714,9 +4005,10 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                 meta, _ = _http_json_with_headers(f"https://huggingface.co/api/datasets/{urllib.parse.quote(ds, safe='/')}", headers=hdrs, timeout=15)
                 sibs = [s.get("rfilename", "") for s in (meta.get("siblings") or []) if s.get("rfilename")]
                 _skip_shard_re = re.compile(
-                    r"(?:^|/)(?:rejected|discarded|failed)\.(?:parquet|jsonl|csv|json)$"
+                    r"(?:^|/)(?:rejected|discarded|failed|invalidated|reported)(?:[-_.][^/]*)?\.(?:parquet|jsonl|csv|json)$"
                     r"|(?:^|/|[_-])(?:exclusions?|selection_audit|audit_log|manifest|metadata)\.(?:parquet|jsonl|csv|json)$"
-                    r"|(?:^|/)(?:tests|environment|fixtures?)/",
+                    r"|(?:^|/)(?:tests|environment|fixtures?|embeddings?)/"
+                    r"|[_-]embeddings?\.(?:parquet|jsonl|csv|json)$",
                     re.I,
                 )
                 data_files = [f for f in sibs if f.endswith((".parquet", ".jsonl")) and not _skip_shard_re.search(f)]
@@ -3749,7 +4041,16 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                             rag_prio = 2
                     else:
                         rag_prio = 0 if (cat == "rag_frontier" and any(k in lo for k in ("question-answer", "text-corpus", "corpus", "queries"))) else (2 if (cat == "rag_frontier" and lo.startswith("database/")) else 1)
-                    train_prio = 0 if "train" in lo else 1
+                    if "clean/train" in lo:
+                        train_prio = 0
+                    elif "train" in lo:
+                        train_prio = 1
+                    elif any(k in lo for k in ("validation", "valid", "dev", "test")):
+                        train_prio = 2
+                    elif "other-" in lo or "/other" in lo:
+                        train_prio = 4
+                    else:
+                        train_prio = 3
                     return (thai_prio, rag_prio, train_prio, path_s)
                 train_first = sorted(data_files, key=_shard_sort_key)
                 cur_info["files"] = train_first[:30]

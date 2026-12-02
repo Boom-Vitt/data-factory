@@ -13,6 +13,7 @@ Continues running locally with zero LLM token consumption even while AI agents w
 for 5-hour quota resets.
 """
 import fcntl
+import importlib
 import json
 import os
 import subprocess
@@ -91,6 +92,12 @@ def run_one_mega_cycle(staging_dir=None, repo_dir=None, synth_ocr_count=350, row
     staging = Path(staging_dir or DEFAULT_STAGING).expanduser()
     repo = Path(repo_dir or REPO_DIR).expanduser()
     staging.mkdir(parents=True, exist_ok=True)
+
+    for _mod in (cf, bulk_harvester, thai_ocr_forge, self_improver, nas_smb_turbo):
+        try:
+            importlib.reload(_mod)
+        except Exception as _re_err:
+            _log(f"Module reload warning ({getattr(_mod, '__name__', _mod)}): {_re_err}", log_path)
 
     _log("=== Starting Mega Cycle ===", log_path)
 

@@ -453,6 +453,9 @@ QUARANTINED_REUPLOADS = {
     "hf-dataset:vkehfdl1/banana-vidorev3-synthetic-arms": "Tagged nano-banana-pro; companion ViDoRe v3 synthetic training arms generated via the same Google Gemini (gemini-3-pro-image-preview / gemini-3-flash-preview / gemini-3.1-pro-preview) banana_fullpipe pipeline despite Apache-2.0 tag",
     "hf-dataset:openthaigpt/thai-qa-rag-answer-dataset": "README states seed dataset is Thaweewat/instruct-qa-thai-combined, which bundles Thai QA (CC-BY-SA-NC-3.0 Non-Commercial) alongside XQuAD (CC-BY-SA-4.0) and Wikipedia QA despite Apache-2.0 tag",
     "hf-dataset:thaweewat/instruct-qa-thai-combined": "README Source Data explicitly bundles Thai QA (CC-BY-SA-NC-3.0 Non-Commercial) alongside XQuAD (CC-BY-SA-4.0) and MKQA (Apple) with no permissive release license",
+    "hf-dataset:heshamharoon/arabic_function_calling": "Upstream dataset card confirms synthetic function-calling examples were generated with proprietary OpenAI GPT-4o despite Apache-2.0 tag",
+    "hf-dataset:coderchen01/harmfulgeneration-harmbench": "Aggregates harmful outputs across HarmBench models (GPT-4, GPT-3.5, Claude 2, Gemini, Llama 2) plus evaluation benchmark split despite MIT tag",
+    "hf-dataset:eadlith/rag-instruct": "Synthetic RAG instruction dataset omitting teacher model provenance and mirroring quarantined RAG-Instruct naming despite MIT tag",
 }
 
 SFT_WEIGHT_TRAP_EXCLUSIONS = {
@@ -647,6 +650,29 @@ SFT_WEIGHT_TRAP_EXCLUSIONS = {
     "hf-dataset:openthaigpt/thai-qa-rag-answer-dataset",
     "hf-dataset:thaweewat/instruct-qa-thai-combined",
     "hf-dataset:openthaigpt/thai-wiki-summary-dataset",
+    "hf-dataset:heshamharoon/arabic_function_calling",
+    "hf-dataset:coderchen01/harmfulgeneration-harmbench",
+    "hf-dataset:eadlith/rag-instruct",
+    "hf-dataset:mteb/mfollowircrosslingual",
+    "hf-dataset:kashishmdr/techqa-rag-eval",
+    "hf-dataset:locutusque/function-calling-chatml",
+    "hf-dataset:juliensimon/agent-traces-code-review-pipeline",
+    "hf-dataset:localllama/terminal-bench-mini",
+    "hf-dataset:maverick03511/prepqc-exploitation-benchmarks",
+    "hf-dataset:code-treat/primevul_original_lite",
+    "github:sunblaze-ucb/exploitgym",
+    "github:doronp/agentshield-benchmark",
+    "github:cryptoailab/jailbreakeval",
+    "github:prjseal/passwordgenerator",
+    "github:golang-jwt/jwt",
+    "github:noeflandre/jailbreak-deepseek",
+    "github:kaifcodec/user-scanner",
+    "github:aeria-org/aeria",
+    "github:jacomyal/sigma.js",
+    "github:jonseed/comfyui-detail-daemon",
+    "github:firoorg/firo",
+    "github:adonm/stlite-apps",
+    "github:pixelpainter/comfyui-ai-prompt-editor",
 }
 
 SFT_UNSAFE_CARD_RE = re.compile(
@@ -889,6 +915,12 @@ DISTILLATION_AUDIT = [
     {"model": "openthaigpt/lexitron2_prompt_finetune (dataset)", "url": "https://huggingface.co/datasets/openthaigpt/lexitron2_prompt_finetune", "category": "Thai NLP / Lexicon", "license": "Apache-2.0 (card) / NECTEC LEXiTRON 2.0 custom attribution license", "distillation": "RESTRICTED_CUSTOM_TOU", "synthetic_data_commercial": False, "notes": "Upstream NECTEC LEXiTRON 2.0 LICENSE.txt permits commercial use but requires mandatory NECTEC adaptation acknowledgement and reserves unilateral license updates (Clause 2); held RAG-only out of commercial SFT."},
     {"model": "wannaphong/thai-top100-task & wannaphong/thai_synthetic_math (datasets)", "url": "https://huggingface.co/datasets/wannaphong/thai-top100-task", "category": "Thai NLP / Synthetic Instruct", "license": "CC-BY-3.0 / CC-BY-4.0 (undisclosed generation/translation teacher)", "distillation": "FORBIDDEN_UNVERIFIED", "synthetic_data_commercial": False, "notes": "1-line/empty READMEs omit which model generated thai-top100-task (30k rows) or translated nvidia/Daring-Anteater in thai_synthetic_math; held RAG-only pending teacher provenance."},
     {"model": "ijakenorton/cvefixes_for_ml (dataset)", "url": "https://huggingface.co/datasets/ijakenorton/cvefixes_for_ml", "category": "DevSecOps / Vulnerability ML", "license": "MIT (card) / unfiltered CVEfixes C/C++ functions (incl. LGPL-3.0 rizin)", "distillation": "FORBIDDEN_UNFILTERED", "synthetic_data_commercial": False, "notes": "Unfiltered CVEfixes C/C++ function dump without per-file license filtering (verified LGPL-3.0 rizin source in row 0); held RAG-only out of commercial SFT."},
+    {"model": "wannaphong/thai-magpie-deepseek (dataset)", "url": "https://huggingface.co/datasets/wannaphong/thai-magpie-deepseek", "category": "Thai NLP / Instruction SFT", "license": "CC-BY-3.0 (card) / DeepSeek V3.1 & V3.2 MIT teacher", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "Synthesized strictly with MIT-licensed DeepSeek 3.1/3.2; approved for commercial SFT with CC-BY-3.0 attribution."},
+    {"model": "Leopo1d/OpenVul_Distilled_Vulnerability_Reasoning_CoTs_from_DeepSeek-R1-0528 (dataset)", "url": "https://huggingface.co/datasets/Leopo1d/OpenVul_Distilled_Vulnerability_Reasoning_CoTs_from_DeepSeek-R1-0528", "category": "Cyber Yellow / AppSec CoT", "license": "Apache-2.0 (card) / DeepSeek-R1-0528 MIT teacher", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "Distilled strictly from MIT-licensed DeepSeek-R1-0528; approved (filter against ground-truth CWE labels when emitting SFT)."},
+    {"model": "nvidia/Nemotron-RL-Agentic-Function-Calling-Pivot-v1 (dataset)", "url": "https://huggingface.co/datasets/nvidia/Nemotron-RL-Agentic-Function-Calling-Pivot-v1", "category": "DevSecOps / Agentic Tool Calling", "license": "CC-BY-4.0 (card) / DeepSeek-V3.2 (MIT), GLM-4.6 (MIT), gpt-oss-120b (Apache-2.0), Kimi-K2-Instruct (Modified MIT)", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "Open-weight permissive teachers; Kimi-K2 Modified MIT requires 'Kimi K2' attribution notice only if commercial product exceeds 100M MAU or $20M monthly revenue."},
+    {"model": "HeshamHaroon/Arabic_Function_Calling (dataset)", "url": "https://huggingface.co/datasets/HeshamHaroon/Arabic_Function_Calling", "category": "DevSecOps / Function Calling", "license": "Apache-2.0 (card) / OpenAI GPT-4o generated", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Upstream card confirms synthetic generation with proprietary OpenAI GPT-4o; quarantined."},
+    {"model": "coderchen01/HarmfulGeneration-HarmBench (dataset)", "url": "https://huggingface.co/datasets/coderchen01/HarmfulGeneration-HarmBench", "category": "Cyber Red / Safety Eval", "license": "MIT (card) / GPT-4, Claude 2, Gemini & Llama 2 HarmBench outputs", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Aggregates closed/restricted LLM harmful outputs across HarmBench evaluation runs; quarantined."},
+    {"model": "Snaseem2026/iac-drift-pairs (dataset)", "url": "https://huggingface.co/datasets/Snaseem2026/iac-drift-pairs", "category": "DevSecOps / IaC Drift", "license": "Apache-2.0 (card) / optional --enrich llm OPENAI_API_KEY postmortem", "distillation": "HELD_RAG_STRIPPED_POSTMORTEM", "synthetic_data_commercial": False, "notes": "Published rows contain non-empty Postmortem text tied to --enrich llm (OPENAI_API_KEY); Postmortem stripped from RAG chunks and held out of commercial SFT."},
 ]
 
 # --- 10-Bot Council Roles -----------------------------------------------------
@@ -1639,12 +1671,12 @@ CATEGORY_EXCLUDE_PATTERNS = {
         r"|financial market anomaly detection|stock market anomaly"
         r"|next generation of cronicle|on-call management[^\n]{0,60}status pages|incident management and on-call"
         r"|ai code generation, multimodal ai|archived:\s*grafana oncall|entered maintenance mode and was archived"
-        r"|privacy-focused cryptocurrency|node for comfyui|adjust sigmas that control detail"
+        r"|privacy-focused cryptocurrency|node for comfyui|adjust sigmas that control detail|comfyui|firo\b|zerocoin|stlite"
         r"|visualizing graphs of thousands of nodes|sigmajs\.org|sigma\.js|sigma computing|terraform-provider-sigma|homebrew tap for)\b",
         re.I,
     ),
     "cyber_red": re.compile(
-        r"\b(triton kernel|gpu kernel|cuda graph|kernel optimization|lerobot|robot type|so follower|pick and place|so101"
+        r"\b(triton kernel|gpu kernel|cuda graph|kernel optimization|lerobot|robot type|so follower|pick and place|so101|comfyui"
         r"|palera1n|ios jailbreak|ipados|tvos|bridgeos|webos|smart tv|kindle|location spoofer"
         r"|roothide|theos[- ]tweak|jailbreak[- ]detection[- ]bypass|tweak developers|kali[- ]ios|flutter[_ ]jailbreak|a[- ]bypass|rootbeer"
         r"|no jailbreak|without (?:needing to )?jailbreak|patch ios apps|decrypted ipa|frida[- ]ios[- ]dump|jailbroken device|jailbroken ps\d|playstation[- ]?\d|ps5[- ]?(?:homebrew|jailbreak)|ps4[- ]?(?:homebrew|jailbreak)"
