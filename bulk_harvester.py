@@ -52,6 +52,8 @@ THAI_PHONE_RE = re.compile(
 )
 ROW_HEADER_RE = re.compile(r"^(?:Source\s+)?Dataset:\s*[^\n]+\n", re.I)
 QUARANTINED_REUPLOAD_IDS = {k.lower() for k in cf.QUARANTINED_REUPLOADS}
+MAX_SHARD_DOWNLOAD_BYTES = 250 * 1024 * 1024
+MAX_JSONL_STREAM_BYTES = 64 * 1024 * 1024
 
 RAG_ONLY_HF_ROW_SOURCES = {
     "g4kmu/t2-ragbench",
@@ -88,6 +90,7 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "minpeter/bfcl-v1-non-live-ast-parsed",
     "lego-x/lego-rl-swe-bench-verified",
     "rycerzes/swe-rebench-v2.1-rl-isolated-1k",
+    "bytedance/patcheval",
 }
 
 
@@ -96,6 +99,28 @@ def _redact_all(text):
     out = THAI_PII_ID_RE.sub("[TH_ID_REDACTED]", out)
     out = THAI_PHONE_RE.sub("[PHONE_REDACTED]", out)
     return out
+
+
+def _hf_resolve_url(ds, target_file):
+    return f"https://huggingface.co/datasets/{urllib.parse.quote(ds, safe='/')}/resolve/main/{urllib.parse.quote(target_file, safe='/')}"
+
+
+def _hf_shard_size_bytes(ds, target_file, hdrs=None):
+    """Best-effort remote shard size in bytes via HEAD (X-Linked-Size or Content-Length)."""
+    req = urllib.request.Request(
+        _hf_resolve_url(ds, target_file),
+        headers={"User-Agent": "data-factory-harvester/1.0", **(hdrs or {})},
+        method="HEAD",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            for h in ("X-Linked-Size", "Content-Length"):
+                val = resp.headers.get(h)
+                if val and str(val).isdigit():
+                    return int(val)
+    except Exception:
+        return None
+    return None
 
 
 def _dedup_payload(text_blob):
@@ -348,6 +373,16 @@ VERIFIED_HF_ROW_SOURCES = [
     ("devsecops_coding", "minpeter/bfcl-v1-non-live-ast-parsed", "apache-2.0"),
     ("devsecops_coding", "Lego-X/Lego-RL-SWE-Bench-Verified", "mit"),
     ("devsecops_coding", "rycerzes/swe-rebench-v2.1-rl-isolated-1k", "cc-by-4.0"),
+    ("devsecops_coding", "SWE-Factory/SWE-Factory-Gym", "mit"),
+    ("devsecops_coding", "R2E-Gym/R2E-Gym-V1", "apache-2.0"),
+    ("devsecops_coding", "SWE-bench-Live/Windows", "mit"),
+    ("devsecops_coding", "ByteDance/PatchEval", "apache-2.0"),
+    ("devsecops_coding", "AYI-NEDJIMI/supply-chain-attacks-en", "apache-2.0"),
+    ("devsecops_coding", "AYI-NEDJIMI/cis-controls-en", "apache-2.0"),
+    ("devsecops_coding", "AYI-NEDJIMI/nist-csf-en", "apache-2.0"),
+    ("devsecops_coding", "mjbommar/linux-cve-dossiers", "cc-by-4.0"),
+    ("devsecops_coding", "aelhalili/bash-commands-dataset", "mit"),
+    ("devsecops_coding", "mecha-org/linux-command-dataset", "apache-2.0"),
 ]
 
 
@@ -1105,6 +1140,31 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         rag_text = f"Dataset: {ds_name} (row #{row_idx})\nThai Speech Transcript: {tr}{extra}"
         return rag_text, None
 
+    # Vulnerability patch / repair pairs (e.g., ByteDance/PatchEval with vul_func + fix_func)
+    if not q and not a and clean_dict.get("vul_func") and clean_dict.get("fix_func"):
+        vul_code = _redact_all(str(clean_dict.get("vul_func")).strip())[:1800]
+        fix_code = _redact_all(str(clean_dict.get("fix_func")).strip())[:2400]
+        if len(vul_code) >= 20 and len(fix_code) >= 20 and vul_code != fix_code:
+            cve = str(clean_dict.get("cve_id") or "").strip()
+            cwe = clean_dict.get("cwe_info") or clean_dict.get("cwe_id") or ""
+            cwe_s = ", ".join(str(x) for x in cwe) if isinstance(cwe, list) else str(cwe).strip()
+            repo = str(clean_dict.get("repo") or "").strip()
+            lang = str(clean_dict.get("programming_language") or clean_dict.get("language") or "").strip()
+            desc = _redact_all(str(clean_dict.get("cve_description") or clean_dict.get("description") or "").strip())[:800]
+            header = " | ".join(p for p in (cve, cwe_s, repo, lang) if p)
+            user_prompt = (
+                f"Remediate the security vulnerability ({header or 'CVE patch'}).\n"
+                + (f"Advisory: {desc}\n" if desc else "")
+                + f"Vulnerable Code:\n```\n{vul_code}\n```"
+            )
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_prompt}\nPatched Code:\n```\n{fix_code}\n```"
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text) and _passes_category_lang_gate(cat, clean_dict, rag_text):
+                sft_msgs = [
+                    {"role": "user", "content": user_prompt[:2400]},
+                    {"role": "assistant", "content": f"Patched Code:\n```\n{fix_code}\n```"},
+                ]
+                return rag_text[:3600], sft_msgs
+
     if q and a:
         if not ctx and ds_name.lower() == "alea-institute/alea-answer-present-qa" and isinstance(raw_text_field, str) and len(raw_text_field) > 80:
             q_head = str(q).strip()[:60]
@@ -1336,64 +1396,36 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
         ds_added = 0
         ds_records, rag_records, sft_records = [], [], []
         try:
-            local_f = Path(
-                hf_hub_download(
-                    repo_id=ds,
-                    filename=target_file,
-                    repo_type="dataset",
-                    token=tok or None,
-                    cache_dir=str(tmp_cache),
-                )
-            )
             scanned = 0
-            if target_file.endswith(".parquet"):
-                pf = pq.ParquetFile(local_f)
-                total_in_file = pf.metadata.num_rows
-                cur_row = 0
-                for rg in range(pf.num_row_groups):
-                    rg_rows = pf.metadata.row_group(rg).num_rows
-                    if cur_row + rg_rows <= r_off:
-                        cur_row += rg_rows
-                        continue
-                    schema_names = pf.schema_arrow.names
-                    keep_cols = [c for c in schema_names if c.lower() not in ("image", "audio", "audio_filepath", "bytes", "image_bytes", "private_test_cases")]
-                    tbl = pf.read_row_group(rg, columns=keep_cols or None)
-                    for robj in tbl.to_pylist():
-                        if cur_row < r_off:
-                            cur_row += 1
-                            continue
-                        rag_txt, sft_msgs = _row_to_rag_and_sft(cat, ds, lic, cur_row, robj)
-                        cur_row += 1
-                        scanned += 1
-                        if rag_txt and not cf.DISTILLATION_TAINT_RE.search(rag_txt) and not cf.SFT_UNSAFE_CARD_RE.search(rag_txt) and not cf.CARD_CONTRADICTION_RE.search(rag_txt):
-                            rid = f"hf-row:{ds}:{f_idx}:{cur_row}"
-                            if not row_db.seen_or_add(rid, rag_txt, cat, ds):
-                                ds_records.append({"id": rid, "dataset": ds, "shard": target_file, "row_idx": cur_row, "license": lic, "text": rag_txt})
-                                rag_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "title": f"{ds} [{target_file} #{cur_row}]", "url": f"https://huggingface.co/datasets/{ds}", "license": lic, "license_bucket": "free_commercial", "text": rag_txt})
-                                if sft_msgs and ds.lower() not in RAG_ONLY_HF_ROW_SOURCES and not ds.lower().startswith("darkknight25/"):
-                                    sft_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "license": lic, "messages": sft_msgs})
-                                ds_added += 1
-                        if scanned >= int(rows_per_dataset):
-                            break
-                    if scanned >= int(rows_per_dataset):
-                        break
-                if cur_row >= total_in_file:
-                    cur_info["file_idx"] = f_idx + 1
-                    cur_info["row_offset"] = 0
-                else:
-                    cur_info["row_offset"] = cur_row
-            elif target_file.endswith(".csv"):
-                with open(local_f, "r", encoding="utf-8", errors="replace", newline="") as cf_in:
-                    reader = csv.DictReader(cf_in)
+            if target_file.endswith(".jsonl"):
+                # Stream JSONL directly over HTTP so multi-GB shards (e.g. 7.6GB train_16k.jsonl)
+                # only read the needed slice instead of downloading gigabytes to disk.
+                req = urllib.request.Request(
+                    _hf_resolve_url(ds, target_file),
+                    headers={"User-Agent": "data-factory-harvester/1.0", **(hdrs or {})},
+                )
+                with urllib.request.urlopen(req, timeout=30) as resp:
                     cur_row = 0
                     eof = True
-                    for robj in reader:
+                    bytes_read = 0
+                    for raw_line in resp:
+                        bytes_read += len(raw_line)
                         if cur_row < r_off:
                             cur_row += 1
+                            if bytes_read >= MAX_JSONL_STREAM_BYTES:
+                                eof = True
+                                break
                             continue
                         cur_row += 1
                         scanned += 1
-                        rag_txt, sft_msgs = _row_to_rag_and_sft(cat, ds, lic, cur_row, dict(robj))
+                        try:
+                            robj = json.loads(raw_line.decode("utf-8", errors="replace"))
+                        except ValueError:
+                            if bytes_read >= MAX_JSONL_STREAM_BYTES:
+                                eof = False
+                                break
+                            continue
+                        rag_txt, sft_msgs = _row_to_rag_and_sft(cat, ds, lic, cur_row, robj)
                         if rag_txt and not cf.DISTILLATION_TAINT_RE.search(rag_txt) and not cf.SFT_UNSAFE_CARD_RE.search(rag_txt) and not cf.CARD_CONTRADICTION_RE.search(rag_txt):
                             rid = f"hf-row:{ds}:{f_idx}:{cur_row}"
                             if not row_db.seen_or_add(rid, rag_txt, cat, ds):
@@ -1402,50 +1434,102 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                                 if sft_msgs and ds.lower() not in RAG_ONLY_HF_ROW_SOURCES and not ds.lower().startswith("darkknight25/"):
                                     sft_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "license": lic, "messages": sft_msgs})
                                 ds_added += 1
-                        if scanned >= int(rows_per_dataset):
-                            eof = False
+                        if scanned >= int(rows_per_dataset) or bytes_read >= MAX_JSONL_STREAM_BYTES:
+                            eof = bytes_read >= MAX_JSONL_STREAM_BYTES and scanned == 0
                             break
                     if eof:
                         cur_info["file_idx"] = f_idx + 1
                         cur_info["row_offset"] = 0
                     else:
                         cur_info["row_offset"] = cur_row
-            elif target_file.endswith(".json"):
-                raw_obj = json.loads(Path(local_f).read_text(encoding="utf-8", errors="replace"))
-                rows_list = _extract_json_rows(raw_obj)
-                total_in_file = len(rows_list)
-                cur_row = r_off
-                for robj in rows_list[r_off : r_off + int(rows_per_dataset)]:
-                    cur_row += 1
-                    scanned += 1
-                    rag_txt, sft_msgs = _row_to_rag_and_sft(cat, ds, lic, cur_row, robj)
-                    if rag_txt and not cf.DISTILLATION_TAINT_RE.search(rag_txt) and not cf.SFT_UNSAFE_CARD_RE.search(rag_txt) and not cf.CARD_CONTRADICTION_RE.search(rag_txt):
-                        rid = f"hf-row:{ds}:{f_idx}:{cur_row}"
-                        if not row_db.seen_or_add(rid, rag_txt, cat, ds):
-                            ds_records.append({"id": rid, "dataset": ds, "shard": target_file, "row_idx": cur_row, "license": lic, "text": rag_txt})
-                            rag_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "title": f"{ds} [{target_file} #{cur_row}]", "url": f"https://huggingface.co/datasets/{ds}", "license": lic, "license_bucket": "free_commercial", "text": rag_txt})
-                            if sft_msgs and ds.lower() not in RAG_ONLY_HF_ROW_SOURCES and not ds.lower().startswith("darkknight25/"):
-                                sft_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "license": lic, "messages": sft_msgs})
-                            ds_added += 1
-                if cur_row >= total_in_file:
+            else:
+                shard_bytes = _hf_shard_size_bytes(ds, target_file, hdrs=hdrs)
+                if shard_bytes is not None and shard_bytes > MAX_SHARD_DOWNLOAD_BYTES:
                     cur_info["file_idx"] = f_idx + 1
                     cur_info["row_offset"] = 0
-                else:
-                    cur_info["row_offset"] = cur_row
-            else:
-                with open(local_f, "r", encoding="utf-8", errors="replace") as jf:
+                    per_source.append({"dataset": ds, "category": cat, "added": 0, "skipped_oversized_shard": f"{target_file} ({round(shard_bytes / 1e6, 1)}MB)"})
+                    continue
+                local_f = Path(
+                    hf_hub_download(
+                        repo_id=ds,
+                        filename=target_file,
+                        repo_type="dataset",
+                        token=tok or None,
+                        cache_dir=str(tmp_cache),
+                    )
+                )
+                if target_file.endswith(".parquet"):
+                    pf = pq.ParquetFile(local_f)
+                    total_in_file = pf.metadata.num_rows
                     cur_row = 0
-                    eof = True
-                    for line in jf:
-                        if cur_row < r_off:
-                            cur_row += 1
+                    for rg in range(pf.num_row_groups):
+                        rg_rows = pf.metadata.row_group(rg).num_rows
+                        if cur_row + rg_rows <= r_off:
+                            cur_row += rg_rows
                             continue
+                        schema_names = pf.schema_arrow.names
+                        keep_cols = [c for c in schema_names if c.lower() not in ("image", "audio", "audio_filepath", "bytes", "image_bytes", "private_test_cases")]
+                        tbl = pf.read_row_group(rg, columns=keep_cols or None)
+                        for robj in tbl.to_pylist():
+                            if cur_row < r_off:
+                                cur_row += 1
+                                continue
+                            rag_txt, sft_msgs = _row_to_rag_and_sft(cat, ds, lic, cur_row, robj)
+                            cur_row += 1
+                            scanned += 1
+                            if rag_txt and not cf.DISTILLATION_TAINT_RE.search(rag_txt) and not cf.SFT_UNSAFE_CARD_RE.search(rag_txt) and not cf.CARD_CONTRADICTION_RE.search(rag_txt):
+                                rid = f"hf-row:{ds}:{f_idx}:{cur_row}"
+                                if not row_db.seen_or_add(rid, rag_txt, cat, ds):
+                                    ds_records.append({"id": rid, "dataset": ds, "shard": target_file, "row_idx": cur_row, "license": lic, "text": rag_txt})
+                                    rag_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "title": f"{ds} [{target_file} #{cur_row}]", "url": f"https://huggingface.co/datasets/{ds}", "license": lic, "license_bucket": "free_commercial", "text": rag_txt})
+                                    if sft_msgs and ds.lower() not in RAG_ONLY_HF_ROW_SOURCES and not ds.lower().startswith("darkknight25/"):
+                                        sft_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "license": lic, "messages": sft_msgs})
+                                    ds_added += 1
+                            if scanned >= int(rows_per_dataset):
+                                break
+                        if scanned >= int(rows_per_dataset):
+                            break
+                    if cur_row >= total_in_file:
+                        cur_info["file_idx"] = f_idx + 1
+                        cur_info["row_offset"] = 0
+                    else:
+                        cur_info["row_offset"] = cur_row
+                elif target_file.endswith(".csv"):
+                    with open(local_f, "r", encoding="utf-8", errors="replace", newline="") as cf_in:
+                        reader = csv.DictReader(cf_in)
+                        cur_row = 0
+                        eof = True
+                        for robj in reader:
+                            if cur_row < r_off:
+                                cur_row += 1
+                                continue
+                            cur_row += 1
+                            scanned += 1
+                            rag_txt, sft_msgs = _row_to_rag_and_sft(cat, ds, lic, cur_row, dict(robj))
+                            if rag_txt and not cf.DISTILLATION_TAINT_RE.search(rag_txt) and not cf.SFT_UNSAFE_CARD_RE.search(rag_txt) and not cf.CARD_CONTRADICTION_RE.search(rag_txt):
+                                rid = f"hf-row:{ds}:{f_idx}:{cur_row}"
+                                if not row_db.seen_or_add(rid, rag_txt, cat, ds):
+                                    ds_records.append({"id": rid, "dataset": ds, "shard": target_file, "row_idx": cur_row, "license": lic, "text": rag_txt})
+                                    rag_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "title": f"{ds} [{target_file} #{cur_row}]", "url": f"https://huggingface.co/datasets/{ds}", "license": lic, "license_bucket": "free_commercial", "text": rag_txt})
+                                    if sft_msgs and ds.lower() not in RAG_ONLY_HF_ROW_SOURCES and not ds.lower().startswith("darkknight25/"):
+                                        sft_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "license": lic, "messages": sft_msgs})
+                                    ds_added += 1
+                            if scanned >= int(rows_per_dataset):
+                                eof = False
+                                break
+                        if eof:
+                            cur_info["file_idx"] = f_idx + 1
+                            cur_info["row_offset"] = 0
+                        else:
+                            cur_info["row_offset"] = cur_row
+                elif target_file.endswith(".json"):
+                    raw_obj = json.loads(Path(local_f).read_text(encoding="utf-8", errors="replace"))
+                    rows_list = _extract_json_rows(raw_obj)
+                    total_in_file = len(rows_list)
+                    cur_row = r_off
+                    for robj in rows_list[r_off : r_off + int(rows_per_dataset)]:
                         cur_row += 1
                         scanned += 1
-                        try:
-                            robj = json.loads(line)
-                        except ValueError:
-                            continue
                         rag_txt, sft_msgs = _row_to_rag_and_sft(cat, ds, lic, cur_row, robj)
                         if rag_txt and not cf.DISTILLATION_TAINT_RE.search(rag_txt) and not cf.SFT_UNSAFE_CARD_RE.search(rag_txt) and not cf.CARD_CONTRADICTION_RE.search(rag_txt):
                             rid = f"hf-row:{ds}:{f_idx}:{cur_row}"
@@ -1455,10 +1539,7 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                                 if sft_msgs and ds.lower() not in RAG_ONLY_HF_ROW_SOURCES and not ds.lower().startswith("darkknight25/"):
                                     sft_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "license": lic, "messages": sft_msgs})
                                 ds_added += 1
-                        if scanned >= int(rows_per_dataset):
-                            eof = False
-                            break
-                    if eof:
+                    if cur_row >= total_in_file:
                         cur_info["file_idx"] = f_idx + 1
                         cur_info["row_offset"] = 0
                     else:
