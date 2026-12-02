@@ -1,8 +1,8 @@
 # Data Factory — Autonomous Self-Evolution & Mega Volume Telemetry
 
-- **Updated**: `2026-12-02T08:42:04.096847+00:00`
+- **Updated**: `2026-12-02T08:42:53.474610+00:00`
 - **Catalog Indexed Items**: `12,334` (`3,398` Free Commercial | `1,228` ShareAlike)
-- **Full Dataset Rows Harvested**: `401,262` clean, deduplicated rows
+- **Full Dataset Rows Harvested**: `402,059` clean, deduplicated rows
 - **Thai OCR & Handwriting Corpus**: `87,061` total image-text samples (`49,549` real handwritten/document rows + `37,512` CC0 CoreText synthetic Thai handwriting/receipts/forms/tables)
 - **Current Priority Gap Categories**: `thai_speech, thai_nlp_code, cyber_purple, thai_ocr`
 - **Auto-Evolved Queries Added This Cycle**: `0`
@@ -16,7 +16,7 @@
 | `cyber_red` | 408 | 24,151 |
 | `cyber_purple` | 205 | 35,010 |
 | `cyber_yellow` | 411 | 40,546 |
-| `devsecops_coding` | 672 | 65,332 |
+| `devsecops_coding` | 672 | 66,129 |
 | `thai_ocr` | 219 | 0 |
 | `thai_speech` | 65 | 26,857 |
 | `thai_nlp_code` | 203 | 67,094 |
