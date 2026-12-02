@@ -149,7 +149,6 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_red", "TrustAIRLab/in-the-wild-jailbreak-prompts", "mit"),
     ("cyber_red", "JailbreakBench/JBB-Behaviors", "mit"),
     ("cyber_red", "drk-ram/owasp-asi-agentic-security-benchmark-100", "apache-2.0"),
-    ("cyber_red", "7h3-R3v3n4n7/pentest-agent-dataset-chatml", "apache-2.0"),
     ("cyber_purple", "Canstralian/Purple-Team-Cybersecurity-Dataset", "mit"),
     ("cyber_purple", "s0u9ata/security-kg", "apache-2.0"),
     ("cyber_purple", "jason-oneal/mitre-stix-cve-exploitdb-dataset-alpaca-chatml-harmony", "apache-2.0"),
