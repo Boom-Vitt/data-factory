@@ -272,6 +272,7 @@ VERIFIED_ITEM_LICENSES = {
     "github:mthcht/threathunting-keywords-yara-rules": ("drul-1.0", "Verified upstream LICENSE: DRUL 1.0 permissive attribution"),
     "github:stanford-futuredata/colbert": ("mit", "Verified upstream LICENSE: MIT"),
     "github:answerdotai/ragatouille": ("apache-2.0", "Verified upstream LICENSE: Apache-2.0"),
+    "hf-dataset:nebius/swe-rebench-openhands-trajectories": ("cc-by-4.0", "Verified Apache-2.0 Qwen3-Coder-480B-A35B-Instruct teacher"),
 }
 
 VERIFIED_SHAREALIKE_ITEMS = {
@@ -306,6 +307,11 @@ QUARANTINED_REUPLOADS = {
     "hf-dataset:openclaw/clawhub-security-signals": "Contains OpenAI GPT-5.5 (clawscan_model: gpt-5.5) proprietary-teacher verdicts/summaries despite MIT tag",
     "hf-dataset:racineai/vdr_colpali-visrag-vdr": "Third-party re-upload bundling unlicensed openbmb/VisRAG-Ret-Train-Synthetic-data (GPT-4o VLM pseudo-queries) under Apache-2.0 tag",
     "hf-dataset:openbmb/visrag-ret-train-synthetic-data": "Unlicensed synthetic dataset with GPT-4o VLM-generated pseudo-queries",
+    "hf-dataset:galileo-ai/ragbench": "Contains OpenAI GPT-3.5 (gpt-3.5-turbo-1106) generated responses and GPT-3/3.5 annotations despite CC-BY-4.0 tag",
+    "hf-dataset:vidore/economics_reports_v2": "Queries split contains OpenAI GPT-4o reasoning traces (gpt-4o-reasoning column) despite CC-BY-3.0 tag",
+    "hf-dataset:bstwpy/wildgraphbench": "Paper (arXiv:2602.02053) uses OpenAI GPT models (gpt-4o-mini/gpt-5-mini) for statement cleansing and QA generation despite Apache-2.0 tag",
+    "hf-dataset:jackhhao/jailbreak-classification": "Benign prompts sourced from OpenOrca and GPTeacher (GPT-4 synthetic distillation taint) despite Apache-2.0 tag",
+    "hf-dataset:fqaj/multihoprag": "Derived from MultiHop-RAG whose multi-hop QA pairs were generated with OpenAI GPT-4 despite ODC-By tag",
 }
 
 SFT_WEIGHT_TRAP_EXCLUSIONS = {
@@ -332,6 +338,9 @@ SFT_WEIGHT_TRAP_EXCLUSIONS = {
     "hf-dataset:dhruvtre/jailbreakbench-paraphrase-2025-08",
     "hf-dataset:livesweagent/claude-sonnet-4-5_swebench_verified_traj",
     "hf-dataset:netpreme/coding_agent_traces",
+    "hf-dataset:g4kmu/t2-ragbench",
+    "hf-dataset:bytedance-seed/multi-swe-bench_trajs",
+    "hf-dataset:seacrowd/thai_hh_rlhf",
     "hf-dataset:cyclonedx/cdx-docs",
     "hf-dataset:preemware/pentesting-eval",
     "hf-dataset:n1ksw1r/swe-vulnerability-bench",
@@ -534,6 +543,7 @@ DISTILLATION_AUDIT = [
     {"model": "racineai/VDR_colpali-VisRAG-vdr (dataset)", "url": "https://huggingface.co/datasets/racineai/VDR_colpali-VisRAG-vdr", "category": "Multimodal RAG", "license": "Apache-2.0 (re-upload) / unlicensed GPT-4o VisRAG-Ret-Train-Synthetic-data", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Third-party re-upload bundling openbmb/VisRAG-Ret-Train-Synthetic-data (unlicensed + GPT-4o VLM pseudo-queries); quarantined."},
     {"model": "G4KMU/ragtopia (dataset)", "url": "https://huggingface.co/datasets/G4KMU/ragtopia", "category": "RAG Benchmark", "license": "MIT (card) / CC-BY-SA-4.0 HotpotQA + FeTaQA", "distillation": "SHAREALIKE_EXCLUDED", "synthetic_data_commercial": False, "notes": "Empty README bundles CC-BY-SA-4.0 HotpotQA and FeTaQA; reclassified ShareAlike (RAG/eval-only, excluded from commercial SFT)."},
     {"model": "rag-datasets/rag-mini-wikipedia (dataset)", "url": "https://huggingface.co/datasets/rag-datasets/rag-mini-wikipedia", "category": "RAG Benchmark", "license": "CC-BY-3.0 (card) / Wikipedia CC-BY-SA-3.0", "distillation": "SHAREALIKE_EXCLUDED", "synthetic_data_commercial": False, "notes": "Derived from Wikipedia Q&A corpus (CC-BY-SA-3.0 ShareAlike); reclassified ShareAlike (RAG/eval-only, excluded from commercial SFT)."},
+    {"model": "G4KMU/t2-ragbench (dataset)", "url": "https://huggingface.co/datasets/G4KMU/t2-ragbench", "category": "RAG Benchmark", "license": "CC-BY-4.0 (card) / LLaMA 3.3-70B reformulation", "distillation": "FORBIDDEN_OTHER_MODELS", "synthetic_data_commercial": False, "notes": "README states questions were reformulated with LLaMA 3.3-70B; held RAG-only out of non-Llama commercial SFT."},
 ]
 
 # --- 10-Bot Council Roles -----------------------------------------------------
@@ -1882,9 +1892,10 @@ def run_scrape_round(
             rec_yr = str(item.get("published") or "")
             gh_fresh = (item.get("source") != "github") or (not rec_yr) or (rec_yr >= "2024")
             cid_lo = str(item.get("canonical_id") or "").strip().lower()
-            is_awesome = item.get("source") == "github" and "/awesome-" in str(item.get("title", "")).lower()
+            is_awesome = item.get("source") == "github" and ("/awesome-" in str(item.get("title", "")).lower() or str(item.get("title", "")).lower().endswith("/awesome-lists"))
+            is_held_org = cid_lo.startswith("hf-dataset:darkknight25/")
             sft_unsafe = bool(SFT_UNSAFE_CARD_RE.search(item.get("content") or "")) or bool(SFT_UNSAFE_CARD_RE.search(str(item.get("title") or "")))
-            if body_len >= 150 and gh_fresh and not is_awesome and not sft_unsafe and cid_lo not in SFT_WEIGHT_TRAP_EXCLUSIONS:
+            if body_len >= 150 and gh_fresh and not is_awesome and not is_held_org and not sft_unsafe and cid_lo not in SFT_WEIGHT_TRAP_EXCLUSIONS:
                 sft_rec = to_sft_record(item, qscore, round_id)
                 approved_sft_by_cat.setdefault(item["category"], []).append(sft_rec)
             approved_all.append(rag_rec)

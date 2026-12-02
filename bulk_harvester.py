@@ -130,7 +130,7 @@ VERIFIED_HF_ROW_SOURCES = [
     ("thai_speech", "narawongsa/thai-number-verbalization", "cc-by-4.0"),
     ("thai_speech", "typhoon-ai/gigaspeech2-typhoon", "cc-by-4.0"),
     ("thai_speech", "FILM6912/th-en-zh-tts-200k", "cc-by-4.0"),
-    ("rag_frontier", "G4KMU/t2-ragbench", "cc-by-4.0"),
+    ("thai_speech", "kadirnar/codecbench-multilingual-v1", "cc-by-4.0"),
     ("rag_frontier", "KaLM-Embedding/KaLM-reranker-training-data", "mit"),
     ("rag_frontier", "cross-encoder/ettin-reranker-v1-data", "apache-2.0"),
     ("rag_frontier", "PrimeQA/clapnq", "apache-2.0"),
@@ -177,6 +177,7 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_blue", "mrmoor/cyber-threat-intelligence", "cc-by-4.0"),
     ("cyber_blue", "bnsapa/cybersecurity-ner", "apache-2.0"),
     ("cyber_blue", "AlicanKiraz0/Cybersecurity-Dataset-Fenrir-v2.1", "apache-2.0"),
+    ("cyber_blue", "AlicanKiraz0/Cybersecurity-Dataset-v1", "apache-2.0"),
     ("cyber_blue", "Jordan123234/malware-families-catalog", "apache-2.0"),
     ("cyber_blue", "tegridydev/opensec-triage", "cc-by-4.0"),
     ("cyber_blue", "infosecn1nja/soc-triage-opensec-chat", "cc-by-4.0"),
@@ -210,6 +211,8 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_red", "3nesdeniz/agentic-prompt-injection-5k", "cc-by-4.0"),
     ("cyber_red", "Lakera/mosscap_prompt_injection", "mit"),
     ("cyber_red", "9mark9/llm-redteam-owasp-prompts", "mit"),
+    ("cyber_red", "PentesterFlow/OffsecCyber", "apache-2.0"),
+    ("cyber_red", "pooria/benchmark-exploit-resistance", "cc-by-4.0"),
     ("cyber_purple", "Canstralian/Purple-Team-Cybersecurity-Dataset", "mit"),
     ("cyber_purple", "s0u9ata/security-kg", "apache-2.0"),
     ("cyber_purple", "jason-oneal/mitre-stix-cve-exploitdb-dataset-alpaca-chatml-harmony", "apache-2.0"),
@@ -1073,7 +1076,7 @@ def _verify_hf_dataset_license(ds, declared_lic="", hdrs=None, cache=None, meta=
             except Exception:
                 pass
         audit_text = _extract_readme_audit_text(readme_text)
-        if cf.SFT_UNSAFE_CARD_RE.search(audit_text):
+        if cid_lo not in cf.VERIFIED_ITEM_LICENSES and cf.SFT_UNSAFE_CARD_RE.search(audit_text):
             res = {"allowed": False, "license": "", "reason": "SFT-unsafe / proprietary teacher card detected", "bucket": "to_buy_or_restricted"}
             if cache is not None:
                 cache[ds] = res
@@ -1205,7 +1208,7 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                     if cur_row + rg_rows <= r_off:
                         cur_row += rg_rows
                         continue
-                    schema_names = pf.schema.names
+                    schema_names = pf.schema_arrow.names
                     keep_cols = [c for c in schema_names if c.lower() not in ("image", "audio", "audio_filepath", "bytes", "image_bytes")]
                     tbl = pf.read_row_group(rg, columns=keep_cols or None)
                     for robj in tbl.to_pylist():
