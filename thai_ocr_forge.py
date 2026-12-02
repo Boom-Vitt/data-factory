@@ -1257,12 +1257,17 @@ def _verify_ocr_dataset_meta(ds, spec_bucket, spec_license, meta):
     return True, spec_bucket, "ok"
 
 
-_THAI_ID_RE = re.compile(r"\b[1-8]\d{12}\b")
+_THAI_ID_RE = re.compile(r"\b[1-8](?:\d{12}|-\d{4}-\d{5}-\d{2}-\d)\b")
 _THAI_PHONE_RE = re.compile(r"\b0[689]\d[- ]?\d{3}[- ]?\d{4}\b")
+_CORRUPTED_THAI_COMBINING_RE = re.compile(r"([\u0e31\u0e34-\u0e3a\u0e47-\u0e4e])\1")
 
 
 def _sanitize_ocr_text(txt_str):
     txt_str = txt_str or ""
+    if "\ufffd" in txt_str or "\x00" in txt_str:
+        return ""
+    if len(_CORRUPTED_THAI_COMBINING_RE.findall(txt_str)) >= 3:
+        return ""
     if cf is not None:
         txt_str = cf.redact(txt_str)
         if (
@@ -1498,6 +1503,9 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=12):
                             else:
                                 txt_raw = str(txt_val).strip()
                             txt_str = _sanitize_ocr_text(txt_raw)
+                            if len(txt_str.strip()) < 2:
+                                row_idx += 1
+                                continue
                             sha = hashlib.sha256(img_b).hexdigest() if img_b else ""
                             if sha and sha in seen_shas:
                                 row_idx += 1
@@ -1651,14 +1659,16 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=12):
                             done_set.add(imf)
                             if img_sha in seen_shas:
                                 continue
+                            raw_meta = label_lookup.get(Path(imf).name) or comp_obj or {}
+                            meta_row = _sanitize_meta_row(raw_meta)
+                            if not meta_row:
+                                continue
                             seen_shas.add(img_sha)
                             local_im = out_root / "images" / imf.replace("/", "__")
                             local_im.parent.mkdir(parents=True, exist_ok=True)
                             local_im.write_bytes(img_b)
                             dl_ok += 1
                             total_new_images += 1
-                            raw_meta = label_lookup.get(Path(imf).name) or comp_obj or {}
-                            meta_row = _sanitize_meta_row(raw_meta)
                             rel_im = local_im.relative_to(staging).as_posix()
                             new_labels.append({
                                 "id": f"{ds}:{imf}",

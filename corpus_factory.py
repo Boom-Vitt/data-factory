@@ -46,8 +46,9 @@ SECRETS = re.compile(
     r"|https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\d+/[A-Za-z0-9_-]{20,}"
     r"|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
     r"|(?<=[Bb]earer )[A-Za-z0-9._~+/-]{20,}"
-    r"|\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp|smb)://[^/\s:@]+:[^/\s@]+@[^\s]+"
-    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----",
+    r"|\b(?:postgres(?:ql)?|mysql|mariadb|mongodb|redis|rediss|amqp|amqps|smb|mssql)(?:\+[a-z0-9_]+)?://[^/\s:@]+:[^\s@\"'<>`]+@[A-Za-z0-9._-]+(?::\d+)?(?:/[^\s\"'<>`]*)?"
+    r"|https?://[A-Za-z0-9._%+-]+:[^/\s@\"'\\{}\[\]<>`]{4,}@[A-Za-z0-9.-]+(?::\d+)?(?:/[^\s\"'<>`]*)?"
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----(?:.*?-----END [A-Z ]*PRIVATE KEY-----|(?:\r?\n|\\n)[A-Za-z0-9+/=\r\n]{24,})",
     re.S,
 )
 
@@ -1193,7 +1194,7 @@ CATEGORY_REQUIRED_PATTERNS = {
 }
 
 THAI_SIGNAL_RE = re.compile(
-    r"\b(thai|thailand|th_th|isan|gowajee|fleurs|meralion|sealion|seallms|seabench|openjai|siamgpt|thalle|jaitts|typhoon[- ]?(?:ai|ocr|asr|llm|v?\d|thai)|scb-?10x|pythainlp|pythaiasr|pythaitts|openthaigpt|sea-lion|seacrowd|sea-g2p|wangchan\w*|pathumma|south ?east asian|ภาษาไทย)\b|[\u0e00-\u0e7f]",
+    r"\b(thai|thailand|th_th|isan|gowajee|fleurs|meralion|sealion|seallms|seabench|openjai|siamgpt|thalle|jaitts|typhoon[- ]?(?:ai|ocr|asr|llm|v?\d|thai)|scb-?10x|pythainlp|pythaiasr|pythaitts|openthaigpt|sea-lion|seacrowd|sea-g2p|wangchan\w*|pathumma|south ?east asian|ภาษาไทย)\b|\blanguages:\s*(?:[^\n|]*\b)?th\b|[\u0e00-\u0e7f]",
     re.I,
 )
 
@@ -1203,7 +1204,8 @@ CATEGORY_EXCLUDE_PATTERNS = {
         r"|humor[- ]detection|colbert[ _]humor|stephen colbert|coze[- ]studio|omorfi|promethai|vector[- ]admin"
         r"|protein folding|bug[- ]reports? (?:dataset|triage|classification|localization|benchmark)|brightness|emotion[- ]categories|n8n[- ]templates"
         r"|note[- ]taking|personal[- ]knowledge[- ]management|helpdesk|cancer registrar\w*|kdrama|k-drama"
-        r"|proposed stub card|holo-stats|ouroboros/holo3d|custom nodes for comfyui|rag[- ]assignment)\b"
+        r"|proposed stub card|holo-stats|ouroboros/holo3d|custom nodes for comfyui|rag[- ]assignment"
+        r"|rgbt tracking|visual object tracking)\b"
         r"|面试准备|智能饮食与烹饪|智能菜谱|程序员面试题库|岗位面试宝典|面试鸭|ai 面试官平台|模拟面试|과제 제공 데이터",
         re.I,
     ),
@@ -1218,7 +1220,7 @@ CATEGORY_EXCLUDE_PATTERNS = {
     "cyber_red": re.compile(
         r"\b(triton kernel|gpu kernel|cuda graph|kernel optimization|lerobot|robot type|so follower|pick and place|so101"
         r"|palera1n|ios jailbreak|ipados|tvos|bridgeos|webos|smart tv|kindle|location spoofer"
-        r"|no jailbreak|jailbroken ps\d|playstation[- ]?\d|ps5[- ]?(?:homebrew|jailbreak)|ps4[- ]?(?:homebrew|jailbreak)"
+        r"|no jailbreak|without (?:needing to )?jailbreak|patch ios apps|jailbroken ps\d|playstation[- ]?\d|ps5[- ]?(?:homebrew|jailbreak)|ps4[- ]?(?:homebrew|jailbreak)"
         r"|homebrew app store|trollstore|cydia|airdrop spammer|clipboard manager for ios|file browser, app data manager"
         r"|ai[- ]gateway|llm[- ]router|r/chatgptjailbreak|dan prompts|untrammelled|hyperos|bootloader[- ]bypass|free[- ]sleep"
         r"|protein foundation model\w*|web2api|sub2api"
@@ -1252,14 +1254,17 @@ CATEGORY_EXCLUDE_PATTERNS = {
         r"|azerbaijani ocr|icelandic ocr|ocr[- ]bench1000|malayalam ocr|marathi ocr|ocr[- ]bench[- ]britannica"
         r"|ocrbench[- ]kazakh|kazakh(?:stan)? ocr|hebrew ocr|paddleocr[- ]hebrew|urdu[- ]english|pakistani government"
         r"|bangla read-aloud|kontho pdf|mac(?:os)? photo library|free law project"
-        r"|mange[- ]ocr|manga ocr|paperless[- ]ngx|teedy|indian[- ]anpr|captcha)\b|划词翻译|词典翻译|验证码",
+        r"|mange[- ]ocr|manga ocr|manga[- ]translate|manga[- ]translator|manga[- ]image[- ]translator|manga and manhwa|paperless[- ]ngx|teedy|indian[- ]anpr|captcha"
+        r"|macos screenshot & recording tool|screenshot & recording tool|windrecorder|records everything on your screen|windows recall"
+        r"|physical intelligence|vision-language-action|japanese scene text|arabic-script|like marathi|hindi, urdu)\b|划词翻译|词典翻译|验证码|漫画ai翻译|漫画图片",
         re.I,
     ),
     "thai_speech": re.compile(
         r"\b(attack success rate|hate speech|red[- ]?team\w*|jailbreak\w*|malicious prompts?|safety benchmark"
         r"|ragnarok|rathena|proximity voice chat|aboriginal|dharawal|bloom[_ ]speech"
         r"|part[- ]of[- ]speech|pos[- ]tagging|gender bias in machine translation|morpheme segment\w*"
-        r"|motion videos|remotion|video shotcraft)\b",
+        r"|motion videos|remotion|video shotcraft"
+        r"|ren'?py visual novel|visual novel translation|fan[- ]translation workflow|deploy[- ]auto|cristal ai portal|spoken[- ]thai trainer|mobile[- ]first pwa)\b",
         re.I,
     ),
     "thai_nlp_code": re.compile(
@@ -1267,7 +1272,7 @@ CATEGORY_EXCLUDE_PATTERNS = {
         r"|satellite image dataset|hurricane|l10n[- ]thailand|odoo"
         r"|mammography|breast cancer|my[- ]thai[- ]star|smartcard|national idcard"
         r"|date, time and interval library|sun/moon-astronomy|election[- ]live|live scoreboard for thai general election|soundscape"
-        r"|modular erp platform|growerp)\b|ตัวช่วยกรอกที่อยู่",
+        r"|modular erp platform|growerp|kibo robot programming|kiborpc|webull(?: thailand)? openapi)\b|ตัวช่วยกรอกที่อยู่",
         re.I,
     ),
 }
