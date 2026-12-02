@@ -36,13 +36,14 @@ TRIVIAL_SFT_ANSWERS = {
 REFUSAL_SLOP_RE = re.compile(
     r"^(?:i(?:'m| am)\s+sorry[,.!]?\s+(?:but\s+)?i\s+(?:can(?:'t|not)|am\s+unable)"
     r"|as\s+an\s+ai(?:\s+language\s+model)?"
-    r"|i\s+cannot\s+(?:assist|help|fulfill|comply)\s+with)"
+    r"|i\s+(?:cannot|can't|am\s+unable\s+to)\s+(?:assist|help|fulfill|comply)\s+with"
+    r"|i\s+(?:cannot|can't|am\s+unable\s+to)\s+provide\s+(?:guidance|solutions?|instructions?|assistance|code|steps|details|help)\s+(?:on|for|about|to|with)\b)"
     r"|\bas\s+an\s+ai(?:\s+(?:language\s+model|assistant))?,?\s+i\s+(?:cannot|can't|am\s+(?:unable|required|not\s+able|programmed))\b",
     re.I,
 )
 THAI_SCRIPT_RE = re.compile(r"[\u0e00-\u0e7f]{2,}")
-THAI_PII_ID_RE = re.compile(r"\b[1-8](?:\d{12}|-\d{4}-\d{5}-\d{2}-\d)\b")
-THAI_PHONE_RE = re.compile(r"\b0[689]\d[- ]?\d{3}[- ]?\d{4}\b")
+THAI_PII_ID_RE = re.compile(r"(?<!\d)(?<!\d\.)[1-8](?:\d{12}|-\d{4}-\d{5}-\d{2}-\d)(?!\d)(?!\.\d)")
+THAI_PHONE_RE = re.compile(r"(?<!\d)(?<!\d\.)0[689]\d[- ]?\d{3}[- ]?\d{4}(?!\d)(?!\.\d)")
 ROW_HEADER_RE = re.compile(r"^(?:Source\s+)?Dataset:\s*[^\n]+\n", re.I)
 QUARANTINED_REUPLOAD_IDS = {k.lower() for k in cf.QUARANTINED_REUPLOADS}
 
@@ -131,6 +132,12 @@ VERIFIED_HF_ROW_SOURCES = [
     ("rag_frontier", "rag-datasets/rag-mini-bioasq", "cc-by-2.5"),
     ("rag_frontier", "llmware/rag_instruct_benchmark_tester", "apache-2.0"),
     ("rag_frontier", "ad6398/m3docvqa", "apache-2.0"),
+    ("rag_frontier", "YqjMartin/AgenticRAGTracer", "cc-by-4.0"),
+    ("rag_frontier", "ruslanmv/moc-rag-benchmark", "apache-2.0"),
+    ("rag_frontier", "llmware/rag_instruct_test_dataset2_financial_0.1", "apache-2.0"),
+    ("rag_frontier", "ibm-research/duorc", "mit"),
+    ("rag_frontier", "Jayan12321/rag-evaluation-benchmark", "mit"),
+    ("rag_frontier", "Namra-5/biosearch-retrieval-benchmark", "cc-by-4.0"),
     ("cyber_blue", "Trendyol/Trendyol-Cybersecurity-Instruction-Tuning-Dataset", "apache-2.0"),
     ("cyber_blue", "witfoo/precinct6-cybersecurity", "apache-2.0"),
     ("cyber_blue", "alirezaaminzadeh/sigmaforge-detection-rules", "mit"),
@@ -357,7 +364,7 @@ def _harvest_mitre_attack_stix(staging, row_db, state):
         rid = f"mitre-attack:{ext_id}"
         if row_db.seen_or_add(rid, text, "cyber_red", "mitre-attack-stix"):
             continue
-        clean_text = cf.redact(text)
+        clean_text = _redact_all(text)
         ds_rows.append({"id": rid, "technique_id": ext_id, "name": name, "tactics": phases, "platforms": platforms, "text": clean_text, "url": ext_url, "license": "apache-2.0"})
         rag_red.append({"id": rid, "category": "cyber_red", "source": "mitre-attack-stix", "title": f"{ext_id} - {name}", "url": ext_url, "license": "apache-2.0", "license_bucket": "free_commercial", "text": clean_text})
         if det:
@@ -679,8 +686,8 @@ def _harvest_github_advisories(staging, row_db, state, max_pages=3):
             cat = "devsecops_coding" if eco in ("actions", "go", "rust") else "cyber_yellow"
             if row_db.seen_or_add(rid, text, cat, "github-advisories"):
                 continue
-            clean_text = cf.redact(text)
-            rec = {"id": rid, "ghsa_id": ghsa, "cve_id": cve, "ecosystem": eco, "severity": sev, "cwes": cwes, "summary": cf.redact(summary), "text": clean_text, "url": adv.get("html_url", ""), "license": "cc-by-4.0"}
+            clean_text = _redact_all(text)
+            rec = {"id": rid, "ghsa_id": ghsa, "cve_id": cve, "ecosystem": eco, "severity": sev, "cwes": cwes, "summary": _redact_all(summary), "text": clean_text, "url": adv.get("html_url", ""), "license": "cc-by-4.0"}
             ds_rows.append((cat, rec))
             rag_obj = {"id": rid, "category": cat, "source": "github-advisories", "title": f"{ghsa}: {summary[:120]}", "url": adv.get("html_url", ""), "license": "cc-by-4.0", "license_bucket": "free_commercial", "text": clean_text}
             if cat == "cyber_yellow":
@@ -804,6 +811,7 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
     # 2. Detect standard instruction / QA / coding / math / summarization / reranker schemas
     q = (
         clean_dict.get("question")
+        or clean_dict.get("final_question")
         or clean_dict.get("question_content")
         or clean_dict.get("instruction")
         or clean_dict.get("user")
@@ -818,6 +826,8 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
     )
     a = (
         clean_dict.get("answer")
+        or clean_dict.get("final_answer")
+        or clean_dict.get("ground_truth_answer")
         or clean_dict.get("canonical_solution")
         or clean_dict.get("solution")
         or clean_dict.get("reference_answer")
@@ -839,6 +849,8 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         or clean_dict.get("positive_contexts")
         or clean_dict.get("passages")
         or clean_dict.get("relevant_laws")
+        or clean_dict.get("plot")
+        or clean_dict.get("evidence_doc")
         or clean_dict.get("positive")
         or clean_dict.get("system")
         or ""
