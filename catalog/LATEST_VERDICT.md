@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-123339
+# 10-Bot Data Factory Council — round-20261202-123529
 
-- **Timestamp**: 2026-12-02T12:33:40.531244+00:00
+- **Timestamp**: 2026-12-02T12:37:54.592320+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 40 | **Duplicates Dropped**: 7
-- **Approved Free Commercial (RAG + Fine-tune)**: 1
+- **Candidates Scraped**: 125 | **Duplicates Dropped**: 96
+- **Approved Free Commercial (RAG + Fine-tune)**: 5
 - **Approved ShareAlike (RAG only, flagged)**: 0
-- **Routed to To-Buy / License Wishlist**: 0
-- **Rejected (Low Quality)**: 32
+- **Routed to To-Buy / License Wishlist**: 4
+- **Rejected (Low Quality)**: 20
 
 ## 10-Bot Debate Summary
 
@@ -27,10 +27,10 @@
 |---|---:|---:|---|
 | `rag_frontier` | 0 | 0 | — |
 | `cyber_blue` | 0 | 0 | — |
-| `cyber_red` | 0 | 0 | — |
+| `cyber_red` | 2 | 0 | zardus/ctf-tools |
 | `cyber_purple` | 0 | 0 | — |
-| `cyber_yellow` | 0 | 0 | — |
-| `devsecops_coding` | 1 | 0 | stindardlogic/openai-function-calling-5k |
+| `cyber_yellow` | 3 | 0 | regularpooria/NVD_CVE_699_Dataset |
+| `devsecops_coding` | 0 | 0 | — |
 | `thai_ocr` | 0 | 0 | — |
 | `thai_speech` | 0 | 0 | — |
 | `thai_nlp_code` | 0 | 0 | — |
