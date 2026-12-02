@@ -1,10 +1,10 @@
 {
-  "updated_at": "2026-12-02T07:15:32.394500+00:00",
+  "updated_at": "2026-12-02T07:18:50.877206+00:00",
   "catalog_unique_indexed": 11421,
-  "catalog_free_commercial": 3160,
-  "catalog_free_sharealike": 1190,
-  "catalog_to_buy": 2326,
-  "bulk_harvested_dataset_rows": 331252,
+  "catalog_free_commercial": 3147,
+  "catalog_free_sharealike": 1193,
+  "catalog_to_buy": 2336,
+  "bulk_harvested_dataset_rows": 331141,
   "bulk_rows_by_category": {
     "cyber_blue": 47643,
     "cyber_purple": 28453,
@@ -12,12 +12,12 @@
     "cyber_yellow": 29629,
     "devsecops_coding": 52179,
     "rag_frontier": 79047,
-    "thai_nlp_code": 54011,
+    "thai_nlp_code": 53900,
     "thai_speech": 23196
   },
-  "thai_ocr_real_labeled_images": 52677,
-  "thai_ocr_synthetic_cc0_images": 28803,
-  "total_thai_ocr_samples": 81480,
+  "thai_ocr_real_labeled_images": 52732,
+  "thai_ocr_synthetic_cc0_images": 29303,
+  "total_thai_ocr_samples": 82035,
   "priority_gap_categories": [
     "thai_speech",
     "cyber_purple",
