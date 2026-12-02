@@ -22,6 +22,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -181,6 +182,27 @@ REAL_THAI_OCR_DATASETS = [
         "manifest_json": "MDPBench_public.json",
         "max_images_per_cycle": 80,
         "description": "MDPBench Thai digital & photographed document parsing (shadows/creases/tables/reading-order, Apache-2.0 — eval/RAG only)",
+    },
+    {
+        "dataset": "nvidia/OCR-Synthetic-Multilingual-v2",
+        "license": "cc-by-4.0",
+        "bucket": "free_commercial",
+        "kind": "webdataset_tar_stream",
+        "subdir": "data/Thai",
+        "thai_only": True,
+        "max_shards_per_cycle": 1,
+        "max_records_per_cycle": 45,
+        "description": "NVIDIA Nemotron-3.5-Parse Thai multi-block synthetic document pages with layout classes & boxes (CC-BY-4.0, Thai slice streamed)",
+    },
+    {
+        "dataset": "Dataclusterlabspvtltd/Multilingual_OCR_Annotation_Dataset",
+        "license": "cc-by-4.0",
+        "bucket": "free_commercial",
+        "kind": "raw_images_repo",
+        "subdir_prefix": "sample/Thai",
+        "thai_only": True,
+        "max_images_per_cycle": 20,
+        "description": "DataCluster Labs Thai real photographed official documents & street billboards with line/polygon OCR annotations (CC-BY-4.0)",
     },
     {
         "dataset": "typhoon-ai/ThaiOCRBench",
@@ -666,6 +688,21 @@ THAI_RECEIPT_DOMAINS = [
             ("ค่าบริการสแกนเอกสารความละเอียดสูง 600 DPI (ชุด)", 240.00),
         ],
     },
+    {
+        "stores": [
+            "สถานีอัดประจุยานยนต์ไฟฟ้า พลังงานสะอาดไทย (สาขาบางนา-ตราด)",
+            "บริษัท สุริยะพลังงานและโซลาร์เซลล์ จำกัด (สำนักงานใหญ่)",
+            "ศูนย์บริการติดตั้งระบบกักเก็บพลังงานและอินเวอร์เตอร์ นนทบุรี",
+        ],
+        "items": [
+            ("ค่าบริการอัดประจุไฟฟ้ากระแสตรง DC Fast Charge (48.5 kWh)", 363.75),
+            ("แผงโซลาร์เซลล์ชนิดโมโนคริสตัลไลน์ 550W Tier-1", 3450.00),
+            ("ชุดเบรกเกอร์กันฟ้าผ่า DC Surge Protection 1000V", 890.00),
+            ("ค่าบริการตรวจเช็คประสิทธิภาพระบบอินเวอร์เตอร์และล้างแผง", 1200.00),
+            ("สายไฟโซลาร์เซลล์ PV1-F ขนาด 4 ตร.มม. (ม้วน 50 เมตร)", 1350.00),
+            ("มิเตอร์วัดพลังงานไฟฟ้าดิจิทัล 3 เฟส พร้อมเชื่อมต่อ Modbus", 2150.00),
+        ],
+    },
 ]
 
 THAI_STORES = [s for dom in THAI_RECEIPT_DOMAINS for s in dom["stores"]]
@@ -845,6 +882,18 @@ THAI_HANDWRITING_SENTENCES = [
     "ใบรับฝากธนาณัติออนไลน์และไปรษณีย์ลงทะเบียนตอบรับ ปลายทางอำเภอหาดใหญ่ จังหวัดสงขลา",
     "รายงานผลการสอบเทียบหัววัดอุณหภูมิห้องเย็นคลังเวชภัณฑ์ ค่าเบี่ยงเบนเฉลี่ย ๐.๑๒ องศาเซลเซียส",
     "ขอรับรองว่าเอกสารสำเนาใบกำกับภาษีและใบส่งของที่แนบมานี้ถูกต้องตรงกับต้นฉบับทุกประการ",
+    "ใบเสร็จค่าบริการอัดประจุยานยนต์ไฟฟ้ากระแสตรง ๔๒.๘ กิโลวัตต์ชั่วโมง สถานีบางปะอิน",
+    "แบบคำขอจดทะเบียนสิทธิและนิติกรรมโอนกรรมสิทธิ์ที่ดิน สำนักงานที่ดินจังหวัดนนทบุรี",
+    "รายงานผลการตรวจวัดคุณภาพน้ำประปาประจำเดือน ค่าความเป็นกรดด่าง ๗.๒ ผ่านเกณฑ์มาตรฐาน",
+    "ใบรับซ่อมอุปกรณ์คอมพิวเตอร์โน้ตบุ๊ก หมายเลขงาน SR-2569-3104 ประเมินอาการภายใน ๓ วันทำการ",
+    "สรุปการจ่ายเงินปันผลและเงินเฉลี่ยคืนประจำปีให้แก่สมาชิกสหกรณ์ออมทรัพย์อัตราร้อยละ ๕.๗๕",
+    "เอกสารใบกำกับสินค้าและบัญชีบรรจุหีบห่อ (Packing List) ตู้คอนเทนเนอร์ท่าเรือแหลมฉบัง",
+    "บันทึกการขึ้นทะเบียนโบราณวัตถุและเอกสารจดหมายเหตุใบลานเพื่อจัดทำคลังข้อมูลดิจิทัล",
+    "คำร้องขอรับใบอนุญาตประกอบวิชาชีพวิศวกรรมควบคุมระดับสามัญวิศวกร สาขาวิศวกรรมไฟฟ้า",
+    "ใบแจ้งยอดชำระค่าเบี้ยประกันภัยรถยนต์ภาคบังคับ (พ.ร.บ.) และภาษีประจำปีกรมการขนส่งทางบก",
+    "แบบบันทึกการตรวจสอบความครบถ้วนของวรรณยุกต์ไทย เช่น กุ้งกิ้ง ปุ๋ยอินทรีย์ พิสูจน์อักษร สัปดาห์",
+    "รายงานผลการทดสอบแรงดึงคอนกรีตเสริมเหล็กโครงการก่อสร้างอาคารศูนย์วิจัยชั้นที่ ๔",
+    "หนังสือแจ้งผลการพิจารณาอนุมัติสินเชื่อเพื่อผู้ประกอบการวิสาหกิจขนาดกลางและขนาดย่อม",
 ]
 
 
@@ -1022,8 +1071,43 @@ def _build_synthetic_sample(idx, rng, thai_pool):
             "academic_transcript_request",
             "leave_request_form",
             "petty_cash_voucher",
+            "customs_export_declaration",
+            "warranty_repair_ticket",
         ])
-        if variant == "leave_request_form":
+        if variant == "customs_export_declaration":
+            doc_no = f"EXP-{year}-{rng.randint(100000, 999999)}"
+            hs_code = rng.choice(["8471.30.20", "8541.43.00", "1006.30.40", "9018.90.90"])
+            port = rng.choice(["ท่าเรือแหลมฉบัง จ.ชลบุรี", "ท่าอากาศยานสุวรรณภูมิ", "ด่านศุลกากรกรุงเทพ (คลองเตย)"])
+            exporter = rng.choice(THAI_STORES)
+            net_kg = round(rng.uniform(18.5, 480.0), 1)
+            lines = [
+                f"ใบขนสินค้าขาออกอิเล็กทรอนิกส์ (e-Customs Export) เลขที่: {doc_no}",
+                f"วันที่ยื่นใบขน: {day} {month} พ.ศ. {year} | ด่านตรวจปล่อย: {port}",
+                f"ผู้ส่งออก (Exporter): {exporter} | ตัวแทนออกของ: {person}",
+                f"พิกัดอัตราศุลกากร (HS Code): {hs_code} | น้ำหนักสุทธิ: {net_kg:,.1f} กก.",
+                f"มูลค่าสินค้าตามราคา FOB: {amt} บาท (สกุลเงินบาทไทย — ผ่านพิธีการตรวจปล่อยแล้ว)",
+                f"หมายเหตุบรรจุหีบห่อ: {note[:74]}",
+            ]
+        elif variant == "warranty_repair_ticket":
+            doc_no = f"SRV-{year}-{rng.randint(10000, 99999)}"
+            center = rng.choice(THAI_STORES)
+            dev_name = rng.choice([
+                "เครื่องพิมพ์ใบเสร็จความร้อน Thermal 80mm",
+                "เครื่องสแกนเอกสารความเร็วสูง Duplex 600 DPI",
+                "ชุดอินเวอร์เตอร์โซลาร์เซลล์ Hybrid 5kW",
+                "เครื่องสำรองไฟฟ้า True Online UPS 3kVA",
+            ])
+            serial = f"SN-{rng.randint(24, 26)}{rng.randint(100000, 999999)}"
+            w_stat = rng.choice(["อยู่ในระยะรับประกันศูนย์ (ไม่คิดค่าแรง)", "นอกประกัน (เสนอราคาก่อนซ่อม)"])
+            lines = [
+                f"ใบรับซ่อมอุปกรณ์และตรวจสอบอาการ (Service Ticket) เลขที่: {doc_no}",
+                f"ศูนย์บริการ: {center} | วันที่รับเครื่อง: {day} {month} พ.ศ. {year}",
+                f"ชื่อลูกค้าผู้ส่งซ่อม: {person} | ที่อยู่จัดส่งคืน: {addr[:52]}",
+                f"รุ่นอุปกรณ์: {dev_name} | หมายเลขเครื่อง: {serial}",
+                f"สถานะการรับประกัน: {w_stat} | ประเมินค่าอะไหล่เบื้องต้น: {amt} บาท",
+                f"อาการชำรุดที่แจ้ง: {note[:76]}",
+            ]
+        elif variant == "leave_request_form":
             doc_no = f"LV-{year}-{rng.randint(10000, 99999)}"
             leave_kind = rng.choice(["ใบลาป่วย (Sick Leave)", "ใบลากิจส่วนตัว (Personal Leave)", "ใบลาพักผ่อนประจำปี (Annual Leave)"])
             leave_days = rng.randint(1, 5)
@@ -1647,10 +1731,54 @@ def _build_synthetic_sample(idx, rng, thai_pool):
             "vat_pp30_ledger",
             "payroll_pnd1_summary",
             "ar_aging_schedule",
+            "asset_depreciation_register",
         ])
         fy = rng.randint(2568, 2570)
 
-        if fin_variant == "payroll_pnd1_summary":
+        if fin_variant == "asset_depreciation_register":
+            holder_org = rng.choice(THAI_STORES)
+            title = f"ทะเบียนคุมสินทรัพย์ถาวรและตารางคำนวณค่าเสื่อมราคา ประจำปีบัญชี {fy} (หน่วย: บาท)"
+            hdr_lines = [title, f"นิติบุคคลเจ้าของสินทรัพย์: {holder_org} | วิธีคำนวณ: เส้นตรง (Straight-Line)"]
+            tbl_rows = [["รหัสสินทรัพย์", "รายการครุภัณฑ์และสินทรัพย์ถาวร", "ราคาทุนเดิม", "อัตราเสื่อม/ปี", "ค่าเสื่อมปีนี้", "มูลค่าตามบัญชีสุทธิ"]]
+            md_lines = [
+                f"### {title}",
+                f"- **กิจการ**: {holder_org} | **วิธีคำนวณ**: เส้นตรง (Straight-Line)",
+                "",
+                "| รหัสสินทรัพย์ | รายการครุภัณฑ์และสินทรัพย์ถาวร | ราคาทุนเดิม | อัตราเสื่อม/ปี | ค่าเสื่อมปีนี้ | มูลค่าตามบัญชีสุทธิ |",
+                "|---|---|---:|---:|---:|---:|",
+            ]
+            lines = [*hdr_lines, " | ".join(tbl_rows[0])]
+            asset_pool = [
+                ("FA-IT-101", "เครื่องแม่ข่ายประมวลผล GPU และตู้แร็คเซิร์ฟเวอร์", 20.0),
+                ("FA-IT-108", "ระบบจัดเก็บข้อมูลเครือข่าย NAS ระดับองค์กร 10GbE", 20.0),
+                ("FA-OF-204", "เครื่องสแกนเอกสารความเร็วสูงและระบบสารบรรณดิจิทัล", 20.0),
+                ("FA-EN-302", "ชุดแผงโซลาร์เซลล์และอินเวอร์เตอร์บนหลังคาอาคาร", 10.0),
+                ("FA-VH-405", "รถตู้ขนส่งพัสดุควบคุมอุณหภูมิประจำศูนย์กระจายสินค้า", 20.0),
+            ]
+            tot_cost = tot_dep = tot_nbv = 0.0
+            struct_rows = []
+            for a_code, a_name, rate_p in rng.sample(asset_pool, k=4):
+                cost_v = float(rng.randint(45, 480) * 1000)
+                dep_v = round(cost_v * (rate_p / 100.0), 2)
+                age_y = rng.randint(1, 3)
+                nbv_v = round(max(1.0, cost_v - dep_v * age_y), 2)
+                tot_cost += cost_v
+                tot_dep += dep_v
+                tot_nbv += nbv_v
+                r_cells = [a_code, a_name, f"{cost_v:,.2f}", f"{rate_p:.0f}%", f"{dep_v:,.2f}", f"{nbv_v:,.2f}"]
+                tbl_rows.append(r_cells)
+                lines.append(" | ".join(r_cells))
+                md_lines.append(f"| `{a_code}` | {a_name} | {cost_v:,.2f} | {rate_p:.0f}% | {dep_v:,.2f} | {nbv_v:,.2f} |")
+                struct_rows.append({"asset_code": a_code, "name": a_name, "cost": cost_v, "rate_pct": rate_p, "annual_depreciation": dep_v, "net_book_value": nbv_v})
+            tot_row = ["รวมทั้งสิ้น", "ยอดรวมทะเบียนสินทรัพย์ถาวรประจำงวด", f"{tot_cost:,.2f}", "-", f"{tot_dep:,.2f}", f"{tot_nbv:,.2f}"]
+            tbl_rows.append(tot_row)
+            lines.append(" | ".join(tot_row))
+            md_lines.append(f"| **รวมทั้งสิ้น** | **ยอดรวมทะเบียนสินทรัพย์ถาวรประจำงวด** | **{tot_cost:,.2f}** | **-** | **{tot_dep:,.2f}** | **{tot_nbv:,.2f}** |")
+            ftr_lines = [f"ตรวจนับสินทรัพย์ประจำปีครบถ้วนตามทะเบียนคุม มูลค่าตามบัญชีสุทธิคงเหลือ {tot_nbv:,.2f} บาท"]
+            col_align = ["C", "L", "R", "R", "R", "R"]
+            structured_fin = {"variant": fin_variant, "organization": holder_org, "fiscal_year": fy, "rows": struct_rows, "total_net_book_value": round(tot_nbv, 2)}
+
+        elif fin_variant == "payroll_pnd1_summary":
             employer_org = rng.choice(THAI_STORES)
             employer_tax = "0105599" + "".join(str(rng.randint(0, 9)) for _ in range(6))
             pay_month = rng.choice(["มกราคม", "มีนาคม", "พฤษภาคม", "สิงหาคม", "ตุลาคม", "ธันวาคม"])
@@ -2541,6 +2669,72 @@ _THAI_PDF_CMAP_RE = re.compile(r"(?:[\u0e00-\u0e7f][\u00c0-\u024f]|[\u00c0-\u024
 _THAI_PDF_PUA_RE = re.compile(r"[\uf700-\uf71f\ufffe\uffff]")
 _THAI_PDF_DOUBLED_RE = re.compile(r"([\u0e01-\u0e2e][\u0e31\u0e34-\u0e3a\u0e47-\u0e4e]+).{0,2}\1")
 _OCR_ASCII_GIBBERISH_RE = re.compile(r"[a-z]+[A-Z][a-z]+|[a-zA-Z]+[{}\[\]|~^:;]+[a-zA-Z]+|[bcdfghjklmnpqrstvwxz]{5,}")
+_THAI_GAMBLING_SPAM_RE = re.compile(
+    r"(?:สล็อต|บาคาร่า|เครดิตฟรี|เว็บพนัน|แทงบอล|คาสิโน|ยิงปลา|ฝากถอนไม่มีขั้นต่ำ|พนันออนไลน์|โบนัสต้อนรับ|แจกเพชรฟรี)",
+    re.I,
+)
+_REPEATED_CHAR_FILLER_RE = re.compile(r"(.)\1{9,}")
+
+
+def _format_nvidia_parse_blocks_to_markdown(obj):
+    """Convert NVIDIA OCR-Synthetic-Multilingual-v2 JSON (block_classes + block_text + table_latex) into clean Markdown."""
+    if not isinstance(obj, dict):
+        return ""
+    texts = obj.get("block_text") or []
+    classes = obj.get("block_classes") or []
+    tables = obj.get("table_latex") or []
+    if not isinstance(texts, list) or not texts:
+        return ""
+    blocks = []
+    for idx, raw_t in enumerate(texts):
+        t = str(raw_t or "").strip()
+        cls_name = str(classes[idx] if idx < len(classes) else "Text").strip()
+        if not t and idx < len(tables) and tables[idx]:
+            t = str(tables[idx]).strip()
+        if not t:
+            continue
+        t = _sanitize_ocr_text(t).strip()
+        if not t:
+            continue
+        if cls_name == "Title" and not t.startswith("#"):
+            blocks.append(f"# {t}")
+        elif cls_name == "Section-header" and not t.startswith("#"):
+            blocks.append(f"## {t}")
+        else:
+            blocks.append(t)
+    joined = "\n\n".join(blocks).strip()
+    if not joined:
+        return ""
+    if _THAI_GAMBLING_SPAM_RE.search(joined) or _REPEATED_CHAR_FILLER_RE.search(joined):
+        return ""
+    return joined
+
+
+def _format_datacluster_annotations_to_text(meta_row):
+    """Extract sorted top-to-bottom Thai transcriptions from DataCluster Labs annotation JSONs."""
+    anns = meta_row.get("annotations")
+    if not isinstance(anns, list) or not anns:
+        return ""
+    ordered = []
+    for i, a in enumerate(anns):
+        if not isinstance(a, dict):
+            continue
+        tr = str(a.get("transcription") or a.get("text") or "").strip()
+        if not tr:
+            continue
+        y_key, x_key = float(i), 0.0
+        poly = a.get("polygon")
+        if isinstance(poly, list) and poly and isinstance(poly[0], (list, tuple)) and len(poly[0]) >= 2:
+            try:
+                y_key = min(float(pt[1]) for pt in poly if isinstance(pt, (list, tuple)) and len(pt) >= 2)
+                x_key = min(float(pt[0]) for pt in poly if isinstance(pt, (list, tuple)) and len(pt) >= 2)
+            except Exception:
+                pass
+        ordered.append((y_key, x_key, i, tr))
+    ordered.sort(key=lambda t: (round(t[0] / 12.0), t[1], t[2]))
+    lines = [_sanitize_ocr_text(t[3]).strip() for t in ordered]
+    lines = [ln for ln in lines if ln]
+    return "\n".join(lines).strip()
 
 
 def _sanitize_ocr_text(txt_str):
@@ -2674,6 +2868,12 @@ def _format_meta_row_to_markdown(meta_row):
         v = meta_row.get(k)
         if isinstance(v, str) and v.strip() and not v.lstrip().startswith("{"):
             return _sanitize_ocr_text(v.strip())
+
+    # DataCluster Labs polygon/line OCR annotation JSON schema
+    if isinstance(meta_row.get("annotations"), list) and meta_row["annotations"]:
+        dc_txt = _format_datacluster_annotations_to_text(meta_row)
+        if dc_txt:
+            return dc_txt
 
     # Synthetic Thai ID Card CSV schema (Float16-cloud/ThaiIDCardSynt — zero real PII)
     if meta_row.get("first_name_th") or meta_row.get("birth_date_th"):
@@ -3086,7 +3286,7 @@ def repair_real_ocr_sft(staging_dir=None):
     return {"kept": len(kept_rows), "upgraded": upgraded, "pruned": pruned, "backfilled": backfilled, "labels_repaired": labels_repaired}
 
 
-def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=16):
+def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=24):
     """Download progressive shards/images of verified real Thai OCR & Handwriting datasets safely on 16 GB RAM."""
     try:
         import pyarrow.parquet as pq  # noqa: F401
@@ -3386,13 +3586,20 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=16):
                     except Exception:
                         continue
 
+            subdir_prefix = str(spec.get("subdir_prefix") or "").strip().strip("/")
             img_files = [
                 f for f in siblings
                 if f.lower().endswith((".png", ".jpg", ".jpeg", ".webp"))
                 and "/error/" not in f.lower()
                 and "_error." not in f.lower()
                 and f not in done_set
-                and (not spec.get("thai_only") or Path(f).name in label_lookup or Path(f).name.lower().startswith("th_"))
+                and (not subdir_prefix or f.startswith(subdir_prefix + "/"))
+                and (
+                    not spec.get("thai_only")
+                    or bool(subdir_prefix)
+                    or Path(f).name in label_lookup
+                    or Path(f).name.lower().startswith("th_")
+                )
             ]
             img_files.sort(key=lambda f: (0 if "clean" in f.lower() else 1, f))
             batch_imgs = img_files[: int(spec.get("max_images_per_cycle", 120))]
@@ -3405,8 +3612,15 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=16):
                 img_b = _http_bytes(dl_url, headers=hdrs, timeout=25)
                 comp_obj = {}
                 if Path(imf).name not in label_lookup:
-                    comp_json = imf.replace("/images/", "/json/").rsplit(".", 1)[0] + ".json"
-                    if comp_json in sibling_set:
+                    stem_no_ext = imf.rsplit(".", 1)[0]
+                    cand_jsons = [
+                        imf.replace("/images/", "/json/").rsplit(".", 1)[0] + ".json",
+                        imf.replace("/Images/", "/Annotations/").rsplit(".", 1)[0] + ".json",
+                        imf.replace("/images/", "/annotations/").rsplit(".", 1)[0] + ".json",
+                        stem_no_ext + ".json",
+                    ]
+                    comp_json = next((cj for cj in cand_jsons if cj in sibling_set), None)
+                    if comp_json:
                         try:
                             j_url = f"https://huggingface.co/datasets/{ds}/resolve/main/" + urllib.parse.quote(comp_json)
                             jb = _http_bytes(j_url, headers=hdrs, timeout=20)
@@ -3489,6 +3703,144 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=16):
                 "bucket": bucket,
                 "downloaded_images": dl_ok,
                 "remaining_images": max(0, len(img_files) - len(batch_imgs)),
+            })
+
+        elif spec["kind"] == "webdataset_tar_stream":
+            subdir = str(spec.get("subdir") or "").strip().strip("/")
+            tar_files = [
+                f for f in siblings
+                if f.endswith(".tar") and (not subdir or f.startswith(subdir + "/")) and f not in done_set
+            ]
+            if not tar_files and subdir:
+                try:
+                    tree_items = json.loads(
+                        _http_bytes(
+                            f"https://huggingface.co/api/datasets/{ds}/tree/main/{urllib.parse.quote(subdir, safe='/')}",
+                            headers=hdrs,
+                            timeout=20,
+                        ).decode("utf-8", "replace")
+                    )
+                    tar_files = sorted(
+                        x["path"] for x in tree_items
+                        if isinstance(x, dict) and str(x.get("path") or "").endswith(".tar") and x["path"] not in done_set
+                    )
+                except Exception:
+                    tar_files = []
+            tar_files.sort()
+            batch_tars = tar_files[: int(spec.get("max_shards_per_cycle", 1))]
+            max_recs = int(spec.get("max_records_per_cycle", 45))
+            dl_ok = 0
+            skipped_quality = 0
+            shards_streamed = 0
+
+            for tf_path in batch_tars:
+                dl_url = f"https://huggingface.co/datasets/{ds}/resolve/main/" + urllib.parse.quote(tf_path, safe="/")
+                req = urllib.request.Request(
+                    dl_url,
+                    headers={"User-Agent": "data-factory-ocr/2.2 (+https://github.com/Boom-Vitt/data-factory)", **hdrs},
+                )
+                new_labels = []
+                sft_batch = []
+                pending_imgs = {}
+                pending_jsons = {}
+                shard_stem = Path(tf_path).stem
+                try:
+                    with urllib.request.urlopen(req, timeout=45) as resp:
+                        with tarfile.open(fileobj=resp, mode="r|") as tf:
+                            for member in tf:
+                                if not member.isfile() or member.size > 12 * 1024 * 1024:
+                                    continue
+                                m_name = Path(member.name).name
+                                if "." not in m_name:
+                                    continue
+                                key_stem, ext = m_name.rsplit(".", 1)
+                                ext_l = ext.lower()
+                                if ext_l not in ("jpg", "jpeg", "png", "webp", "json"):
+                                    continue
+                                fobj = tf.extractfile(member)
+                                if fobj is None:
+                                    continue
+                                payload = fobj.read()
+                                if ext_l == "json":
+                                    pending_jsons[key_stem] = payload
+                                else:
+                                    pending_imgs[key_stem] = (ext_l, payload)
+                                if key_stem in pending_imgs and key_stem in pending_jsons:
+                                    img_ext, img_b = pending_imgs.pop(key_stem)
+                                    json_b = pending_jsons.pop(key_stem)
+                                    try:
+                                        ann_obj = json.loads(json_b.decode("utf-8", "replace"))
+                                    except Exception:
+                                        continue
+                                    md_txt = _format_nvidia_parse_blocks_to_markdown(ann_obj)
+                                    if not md_txt or (spec.get("thai_only") and len(re.findall(r"[\u0e00-\u0e7f]", md_txt)) < 25):
+                                        skipped_quality += 1
+                                        continue
+                                    img_sha = hashlib.sha256(img_b).hexdigest()
+                                    rec_id = f"{ds}:{tf_path}:{key_stem}"
+                                    if rec_id in seen_ids or img_sha in seen_shas:
+                                        continue
+                                    seen_ids.add(rec_id)
+                                    seen_shas.add(img_sha)
+                                    local_im = out_root / "images" / shard_stem / f"{key_stem}.{img_ext}"
+                                    local_im.parent.mkdir(parents=True, exist_ok=True)
+                                    local_im.write_bytes(img_b)
+                                    rel_im = local_im.relative_to(staging).as_posix()
+                                    new_labels.append({
+                                        "id": rec_id,
+                                        "dataset": ds,
+                                        "tar_shard": tf_path,
+                                        "image_path": rel_im,
+                                        "image_sha256": img_sha,
+                                        "text": md_txt[:2500],
+                                        "block_classes": (ann_obj.get("block_classes") or [])[:40],
+                                        "license": lic,
+                                        "license_bucket": bucket,
+                                    })
+                                    if bucket == "free_commercial" and not spec.get("eval_only") and img_sha not in seen_sft_shas:
+                                        seen_sft_shas.add(img_sha)
+                                        sft_batch.append({
+                                            "id": f"real-ocr:{rec_id}",
+                                            "category": "thai_ocr",
+                                            "source": ds,
+                                            "license": lic,
+                                            "image_path": rel_im,
+                                            "image_sha256": img_sha,
+                                            "messages": [
+                                                {"role": "user", "content": f"<image:{rel_im}>\nอ่านข้อความภาษาไทยและโครงสร้างหัวข้อจากเอกสารหน้านี้เป็น Markdown ให้ถูกต้อง"},
+                                                {"role": "assistant", "content": md_txt[:2500]},
+                                            ],
+                                        })
+                                    dl_ok += 1
+                                    total_new_images += 1
+                                    if len(new_labels) >= max_recs:
+                                        break
+                    if new_labels:
+                        with open(out_root / "labels.jsonl", "a", encoding="utf-8") as lf:
+                            for r in new_labels:
+                                lf.write(json.dumps(r, ensure_ascii=False) + "\n")
+                        total_new_labels += len(new_labels)
+                    if sft_batch:
+                        sft_out.parent.mkdir(parents=True, exist_ok=True)
+                        with open(sft_out, "a", encoding="utf-8") as sf:
+                            for r in sft_batch:
+                                sf.write(json.dumps(r, ensure_ascii=False) + "\n")
+                    done_set.add(tf_path)
+                    shards_streamed += 1
+                    total_new_shards += 1
+                    ds_state["completed_files"] = sorted(done_set)
+                    ds_state["total_rows"] = int(ds_state.get("total_rows", 0)) + len(new_labels)
+                    _save_state_atomic(state_path, state)
+                except Exception as e:
+                    per_ds_report.append({"dataset": ds, "shard": tf_path, "error": str(e)[:160]})
+
+            per_ds_report.append({
+                "dataset": ds,
+                "bucket": bucket,
+                "streamed_tar_shards": shards_streamed,
+                "remaining_tar_shards": max(0, len(tar_files) - shards_streamed),
+                "downloaded_images": dl_ok,
+                "skipped_spam_or_filler": skipped_quality,
             })
 
     _save_state_atomic(state_path, state)

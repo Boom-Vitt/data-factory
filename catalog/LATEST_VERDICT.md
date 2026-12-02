@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-060320
+# 10-Bot Data Factory Council — round-20261202-061820
 
-- **Timestamp**: 2026-12-02T06:15:01.538435+00:00
+- **Timestamp**: 2026-12-02T06:18:20.910493+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 976 | **Duplicates Dropped**: 816
-- **Approved Free Commercial (RAG + Fine-tune)**: 43
-- **Approved ShareAlike (RAG only, flagged)**: 3
-- **Routed to To-Buy / License Wishlist**: 41
-- **Rejected (Low Quality)**: 73
+- **Candidates Scraped**: 12 | **Duplicates Dropped**: 9
+- **Approved Free Commercial (RAG + Fine-tune)**: 3
+- **Approved ShareAlike (RAG only, flagged)**: 0
+- **Routed to To-Buy / License Wishlist**: 0
+- **Rejected (Low Quality)**: 0
 
 ## 10-Bot Debate Summary
 
@@ -25,12 +25,12 @@
 
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
-| `rag_frontier` | 17 | 0 | FreedomIntelligence/RAG-Instruct |
-| `cyber_blue` | 5 | 1 | aws-samples/aws-incident-response-playbooks |
-| `cyber_red` | 16 | 2 | s0ld13rr/pentestcode |
+| `rag_frontier` | 0 | 0 | — |
+| `cyber_blue` | 0 | 0 | — |
+| `cyber_red` | 3 | 0 | neuralchemy/prompt-injection-binary |
 | `cyber_purple` | 0 | 0 | — |
-| `cyber_yellow` | 1 | 0 | LogicStar/BaxBench |
-| `devsecops_coding` | 4 | 0 | openguardrails/terminal-bench-2.1-deepseek-v4-flash-trajectories |
+| `cyber_yellow` | 0 | 0 | — |
+| `devsecops_coding` | 0 | 0 | — |
 | `thai_ocr` | 0 | 0 | — |
 | `thai_speech` | 0 | 0 | — |
 | `thai_nlp_code` | 0 | 0 | — |
