@@ -58,7 +58,10 @@
       "all:((\"Private Retrieval Augmented Generation\" OR \"Retrieval Augmented Generation Compositionality\" OR \"Predicting Partial Answer Quality\") AND (\"RAG\" OR \"retrieval-augmented\" OR \"evaluation\")) AND (cat:cs.IR OR cat:cs.CL OR cat:cs.CR)",
       "all:((\"ColGraphRAG\" OR \"MMGraph-Agent\" OR \"Graph-R1\" OR \"A2RAG\") AND (\"GraphRAG\" OR \"agentic\" OR \"late interaction\" OR \"multimodal\" OR \"retrieval\")) AND (cat:cs.IR OR cat:cs.CL OR cat:cs.AI)",
       "all:((\"T-Search\" OR \"AgenticRAG-FP\" OR \"SuperIntelligent Retrieval Agent\" OR \"Dr-DCI\" OR \"PatternBloom\") AND (\"agentic RAG\" OR \"multi-step retrieval\" OR \"RAG\" OR \"retrieval\")) AND (cat:cs.IR OR cat:cs.CL OR cat:cs.AI)",
-      "all:((\"Retrieval-Augmented Generation in the Agentic Era\" OR \"VisR-RAG-Fin\" OR \"ColQwen\" OR \"ColNomic\" OR \"MMLongBench-Doc\") AND (\"RAG\" OR \"late interaction\" OR \"multimodal\" OR \"visual document retrieval\")) AND (cat:cs.IR OR cat:cs.CL OR cat:cs.CV)"
+      "all:((\"Retrieval-Augmented Generation in the Agentic Era\" OR \"VisR-RAG-Fin\" OR \"ColQwen\" OR \"ColNomic\" OR \"MMLongBench-Doc\") AND (\"RAG\" OR \"late interaction\" OR \"multimodal\" OR \"visual document retrieval\")) AND (cat:cs.IR OR cat:cs.CL OR cat:cs.CV)",
+      "all:((\"Argus-Retriever\" OR \"ArcRAG\" OR \"LogicalRAG\" OR \"TechGraphRAG\" OR \"Survey of Agentic GraphRAG\") AND (\"RAG\" OR \"GraphRAG\" OR \"late interaction\" OR \"retrieval\")) AND (cat:cs.IR OR cat:cs.CL OR cat:cs.AI)",
+      "all:((\"SemEval-2026 Task 8\" OR \"Context-Aware Retriever Evaluation\" OR \"RAGe\" OR \"Page-Aware Retrieval-Augmented Generation\") AND (\"RAG\" OR \"hybrid retrieval\" OR \"reranking\" OR \"evaluation\")) AND (cat:cs.IR OR cat:cs.CL OR cat:cs.AI)",
+      "all:((\"Massive Legal Embedding Benchmark\" OR \"MLEB\" OR \"MAMUT\" OR \"PoliChat\" OR \"REAL-MM-RAG\") AND (\"retrieval\" OR \"RAG\" OR \"embedding\" OR \"benchmark\")) AND (cat:cs.IR OR cat:cs.CL OR cat:cs.AI)"
     ],
     "hf_datasets": [
       {
@@ -572,6 +575,66 @@
         "author": "mteb",
         "sort": "downloads",
         "limit": 6
+      },
+      {
+        "search": "contractual-clause-retrieval",
+        "author": "isaacus",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "australian-tax-guidance-retrieval",
+        "author": "isaacus",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "singaporean-judicial-keywords",
+        "author": "isaacus",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "uk-legislative-long-titles",
+        "author": "isaacus",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "irish-legislative-summaries",
+        "author": "isaacus",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "echr-retrieval",
+        "author": "isaacus",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "mteb-BillSumUS",
+        "author": "isaacus",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "math_formula_retrieval",
+        "author": "ddrg",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "argument_quality_ranking_30k",
+        "author": "ibm-research",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "polichat-rag-evaluation",
+        "author": "clarin-pl",
+        "sort": "downloads",
+        "limit": 6
       }
     ],
     "github": [
@@ -623,7 +686,18 @@
       "repo:anush008/fastembed-rs",
       "repo:NovaSearch-Team/RAG-Retrieval",
       "repo:michaelfeil/infinity",
-      "repo:zzet/gortex"
+      "repo:zzet/gortex",
+      "repo:deepset-ai/haystack",
+      "repo:illuin-tech/colpali",
+      "repo:illuin-tech/vidore-benchmark",
+      "repo:lightonai/pylate",
+      "repo:lightonai/fast-plaid",
+      "repo:castorini/rank_llm",
+      "repo:neo4j-labs/llm-graph-builder",
+      "repo:vitali87/code-graph-rag",
+      "repo:Graphify-Labs/graphify",
+      "repo:nageoffer/ragent",
+      "repo:superlinear-ai/raglite"
     ]
   },
   "thai_ocr": {
