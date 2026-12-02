@@ -390,6 +390,7 @@ QUARANTINED_REUPLOADS = {
     "hf-dataset:yixuantt/multihoprag": "Original MultiHop-RAG benchmark (arXiv:2401.15391) whose multi-hop QA pairs were generated with OpenAI GPT-4 despite ODC-By tag (upstream of quarantined fqaj/multihoprag)",
     "hf-dataset:inferencebench/iso-bench-openhands-gpt5-rebuttal": "Card states ISO-Bench OpenHands runs generated with OpenAI GPT-5 (companion to Sonnet-4.5 rebuttal)",
     "hf-dataset:airesearch/wangchanx-seed-free-synthetic-instruct-thai-120k": "Upstream card states Meta Llama 3 70B Instruct produced rating & qc_rationale columns and topics derive from Wikipedia",
+    "hf-dataset:koedesk/stt-bench": "Evaluation benchmark bundling closed commercial STT model outputs — excluded from commercial SFT",
 }
 
 SFT_WEIGHT_TRAP_EXCLUSIONS = {
@@ -489,6 +490,7 @@ SFT_WEIGHT_TRAP_EXCLUSIONS = {
     "hf-dataset:voxel51/fiftyone-function-calling-14k",
     "hf-dataset:inferencebench/iso-bench-openhands-gpt5-rebuttal",
     "hf-dataset:airesearch/wangchanx-seed-free-synthetic-instruct-thai-120k",
+    "hf-dataset:koedesk/stt-bench",
     "hf-dataset:stindardlogic/cybersecurity-sft-100k",
     "hf-dataset:stindardlogic/prompt-injection-defense-dpo-3k",
     "hf-dataset:ismailtasdelen/ethereum-smart-contract-security-qa",
