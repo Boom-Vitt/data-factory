@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-120050
+# 10-Bot Data Factory Council — round-20261202-121359
 
-- **Timestamp**: 2026-12-02T12:03:22.137914+00:00
+- **Timestamp**: 2026-12-02T12:16:06.524178+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 225 | **Duplicates Dropped**: 206
-- **Approved Free Commercial (RAG + Fine-tune)**: 1
-- **Approved ShareAlike (RAG only, flagged)**: 0
-- **Routed to To-Buy / License Wishlist**: 0
-- **Rejected (Low Quality)**: 18
+- **Candidates Scraped**: 199 | **Duplicates Dropped**: 164
+- **Approved Free Commercial (RAG + Fine-tune)**: 18
+- **Approved ShareAlike (RAG only, flagged)**: 2
+- **Routed to To-Buy / License Wishlist**: 3
+- **Rejected (Low Quality)**: 12
 
 ## 10-Bot Debate Summary
 
@@ -30,7 +30,7 @@
 | `cyber_red` | 0 | 0 | — |
 | `cyber_purple` | 0 | 0 | — |
 | `cyber_yellow` | 0 | 0 | — |
-| `devsecops_coding` | 0 | 0 | — |
+| `devsecops_coding` | 18 | 2 | goreleaser/goreleaser-action |
 | `thai_ocr` | 0 | 0 | — |
 | `thai_speech` | 0 | 0 | — |
-| `thai_nlp_code` | 1 | 0 | pythainlp/thai_usembassy_th2en_prompt |
+| `thai_nlp_code` | 0 | 0 | — |
