@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 08:35 UTC | Total items: 2650
+Updated: 2026-12-02 08:39 UTC | Total items: 2652
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2656,3 +2656,5 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `cyber_yellow` | devspidr/XSS_payloads_list | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/devspidr/XSS_payloads_list |
 | high | `cyber_yellow` | gowtham0x/Ech0Vulnx | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/gowtham0x/Ech0Vulnx |
 | high | `cyber_yellow` | ZackerRoo/Distributed-Vulnerability-Detection-Powered-by-Go-and-Large-Models | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/ZackerRoo/Distributed-Vulnerability-Detection-Powered-by-Go-and-Large-Models |
+| high | `thai_ocr` | useKled/handwritten-public-signage | `other` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/useKled/handwritten-public-signage |
+| high | `thai_ocr` | eyelevelai/groundx-on-prem | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/eyelevelai/groundx-on-prem |
