@@ -85,6 +85,9 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "typhoon-ai/typhoon-s-sovereign-capability-dataset",
     "masterbtc/kubernetes_documentation",
     "danielohayon/art-mitre-classify-eval",
+    "minpeter/bfcl-v1-non-live-ast-parsed",
+    "lego-x/lego-rl-swe-bench-verified",
+    "rycerzes/swe-rebench-v2.1-rl-isolated-1k",
 }
 
 
@@ -98,6 +101,30 @@ def _redact_all(text):
 def _dedup_payload(text_blob):
     """Strip per-row Dataset/row_idx header so identical rows at different offsets deduplicate."""
     return ROW_HEADER_RE.sub("", text_blob or "", count=1)
+
+
+def _extract_json_rows(raw_obj):
+    """Extract row dicts from top-level JSON lists or benchmark wrapper objects."""
+    if isinstance(raw_obj, list):
+        return raw_obj
+    if not isinstance(raw_obj, dict):
+        return []
+    for key in ("data", "rows", "cases", "items", "records", "examples", "entries", "checklists", "samples", "benchmarks"):
+        val = raw_obj.get(key)
+        if isinstance(val, list) and val:
+            return val
+    for key in ("targets", "results", "scorecards"):
+        val = raw_obj.get(key)
+        if isinstance(val, dict) and val:
+            out = []
+            for k, v in val.items():
+                if isinstance(v, dict):
+                    row = dict(v)
+                    row.setdefault("target_name", k)
+                    out.append(row)
+            if out:
+                return out
+    return []
 
 VERIFIED_HF_ROW_SOURCES = [
     ("thai_nlp_code", "VISAI-AI/nitibench", "mit"),
@@ -132,6 +159,7 @@ VERIFIED_HF_ROW_SOURCES = [
     ("thai_nlp_code", "airesearch/thai-bar-exam-judging", "cc-by-4.0"),
     ("thai_nlp_code", "typhoon-ai/typhoon-s-sovereign-capability-dataset", "odc-by"),
     ("thai_nlp_code", "openthaigpt/thai-qa-multiturn-answer-dataset", "apache-2.0"),
+    ("thai_nlp_code", "aisingapore/SEA-PILE-v2", "odc-by"),
     ("thai_nlp_code", "pythainlp/thaigov-v2-corpus-31032024", "cc0-1.0"),
     ("thai_nlp_code", "pythainlp/jusci-website", "cc-by-3.0"),
     ("thai_nlp_code", "wannaphong/thai-synonym-instruction", "cc0-1.0"),
@@ -249,6 +277,11 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_red", "9mark9/llm-redteam-owasp-prompts", "mit"),
     ("cyber_red", "PentesterFlow/OffsecCyber", "apache-2.0"),
     ("cyber_red", "pooria/benchmark-exploit-resistance", "cc-by-4.0"),
+    ("cyber_red", "darkknight25/Reverse_Shell_Payloads_Dataset", "mit"),
+    ("cyber_red", "3nesdeniz/agentic-prompt-injection-boundary-pairs", "cc-by-4.0"),
+    ("cyber_red", "CieveHe/mcp-security-benchmark", "mit"),
+    ("cyber_red", "AYI-NEDJIMI/bug-bounty-pentest-en", "apache-2.0"),
+    ("cyber_red", "AYI-NEDJIMI/pentest-checklist-en", "apache-2.0"),
     ("cyber_purple", "Canstralian/Purple-Team-Cybersecurity-Dataset", "mit"),
     ("cyber_purple", "s0u9ata/security-kg", "apache-2.0"),
     ("cyber_purple", "jason-oneal/mitre-stix-cve-exploitdb-dataset-alpaca-chatml-harmony", "apache-2.0"),
@@ -278,6 +311,10 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_yellow", "exploitintel/cve-cwe-consensus", "cc-by-4.0"),
     ("cyber_yellow", "aioutfitters/llm-sast-v1", "apache-2.0"),
     ("cyber_yellow", "Dunateo/VulnDesc_CWE_Mapping", "mit"),
+    ("cyber_yellow", "CyberNative/Code_Vulnerability_Security_DPO_v2", "apache-2.0"),
+    ("cyber_yellow", "lemon42-ai/Code_Vulnerability_Labeled_Dataset", "apache-2.0"),
+    ("cyber_yellow", "AYI-NEDJIMI/owasp-top10-fr", "apache-2.0"),
+    ("cyber_yellow", "maddyrucos/code_vulnerability_python", "mit"),
     ("devsecops_coding", "SWE-bench/SWE-bench_Multilingual", "mit"),
     ("devsecops_coding", "SWE-bench/SWE-smith", "mit"),
     ("devsecops_coding", "SWE-bench-Live/SWE-bench-Live", "mit"),
@@ -308,6 +345,9 @@ VERIFIED_HF_ROW_SOURCES = [
     ("devsecops_coding", "nebius/SWE-rebench", "cc-by-4.0"),
     ("devsecops_coding", "R2E-Gym/R2E-Gym-Subset", "apache-2.0"),
     ("devsecops_coding", "mteb/MultiSWEbenchRR", "mit"),
+    ("devsecops_coding", "minpeter/bfcl-v1-non-live-ast-parsed", "apache-2.0"),
+    ("devsecops_coding", "Lego-X/Lego-RL-SWE-Bench-Verified", "mit"),
+    ("devsecops_coding", "rycerzes/swe-rebench-v2.1-rl-isolated-1k", "cc-by-4.0"),
 ]
 
 
@@ -871,15 +911,23 @@ def _extract_chat_messages(clean_dict):
     if not isinstance(raw_msgs, list) or len(raw_msgs) < 2:
         return None
     norm = []
+    tools_val = clean_dict.get("tools")
+    if tools_val and not any(isinstance(m, dict) and str(m.get("role") or m.get("from") or "").strip().lower() == "system" for m in raw_msgs):
+        tools_str = tools_val if isinstance(tools_val, str) else json.dumps(tools_val, ensure_ascii=False, default=str)
+        tools_str = _redact_all(tools_str.strip())[:1600]
+        if tools_str:
+            norm.append({"role": "system", "content": f"Available tools: {tools_str}"})
     for m in raw_msgs:
         if not isinstance(m, dict):
             continue
         role_raw = str(m.get("role") or m.get("from") or "").strip().lower()
         role = {"human": "user", "user": "user", "gpt": "assistant", "assistant": "assistant", "bot": "assistant", "system": "system"}.get(role_raw)
-        content = m.get("content") if m.get("content") is not None else m.get("value")
-        if not role or content is None:
+        if not role:
             continue
-        c_str = _redact_all(str(content).strip())[:3200]
+        content = m.get("content") if m.get("content") is not None else m.get("value")
+        c_str = _redact_all(str(content).strip())[:3200] if content is not None else ""
+        if not c_str and role == "assistant" and isinstance(m.get("tool_calls"), list) and m["tool_calls"]:
+            c_str = _redact_all(f"Tool calls: {json.dumps(m['tool_calls'], ensure_ascii=False, default=str)}")[:3200]
         if not c_str:
             continue
         norm.append({"role": role, "content": c_str})
@@ -1364,7 +1412,7 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                         cur_info["row_offset"] = cur_row
             elif target_file.endswith(".json"):
                 raw_obj = json.loads(Path(local_f).read_text(encoding="utf-8", errors="replace"))
-                rows_list = raw_obj if isinstance(raw_obj, list) else (raw_obj.get("data") or raw_obj.get("rows") or [] if isinstance(raw_obj, dict) else [])
+                rows_list = _extract_json_rows(raw_obj)
                 total_in_file = len(rows_list)
                 cur_row = r_off
                 for robj in rows_list[r_off : r_off + int(rows_per_dataset)]:
