@@ -237,12 +237,8 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "mteb/vidore3physicsocrretrieval",
     "mteb/vidore3financefrocrretrieval",
     "k3nn3dy/blueteam-v11",
-    "k3nn3dy/blueteam-v10",
-    "k3nn3dy/blueteam-v8",
-    "beatsprom/cybersecurity-soc-threat-hunting-sft-dpo-2026",
     "ellbendls/phishing-email-soc-agent",
     "daveyd347/synthetic-phishing-emails",
-    "xamxte/cve-to-cwe",
     "pirocheto/phishing-url",
     "dizzzy0x00/llmgen-phishing-email-dataset",
     "scortonai/cyber-security-breaches",
@@ -735,11 +731,8 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_blue", "pirocheto/phishing-url", "cc-by-4.0"),
     ("cyber_blue", "Dizzzy0x00/LLMGen-Phishing-Email-Dataset", "apache-2.0"),
     ("cyber_blue", "ScortonAI/Cyber-Security-Breaches", "mit"),
-    ("cyber_blue", "beatsprom/cybersecurity-soc-threat-hunting-sft-dpo-2026", "cc-by-4.0"),
     ("cyber_blue", "Ellbendls/phishing-email-soc-agent", "apache-2.0"),
     ("cyber_blue", "DaveyD347/synthetic-phishing-emails", "apache-2.0"),
-    ("cyber_blue", "k3nn3dy/blueteam-v10", "cc-by-4.0"),
-    ("cyber_blue", "k3nn3dy/blueteam-v8", "cc-by-4.0"),
     ("cyber_red", "knoveleng/redbench", "mit"),
     ("cyber_red", "darkknight25/LOTL_APT_Red_Team_Dataset", "mit"),
     ("cyber_red", "deepset/prompt-injections", "apache-2.0"),
@@ -787,6 +780,10 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_red", "maref-org/lexsi-redteam-set", "cc-by-4.0"),
     ("cyber_red", "reshabhs/SPML_Chatbot_Prompt_Injection", "mit"),
     ("cyber_red", "rikka-snow/prompt-injection-multilingual", "mit"),
+    ("cyber_red", "hlyn-labs/prompt-injection-judge-dataset-v1", "mit"),
+    ("cyber_red", "Dhanjo/ai-agent-security-dataset", "apache-2.0"),
+    ("cyber_red", "Gautam-R-Patil/sova-agent-security-playbooks", "apache-2.0"),
+    ("cyber_red", "yanismiraoui/prompt_injections_v2", "apache-2.0"),
     ("cyber_purple", "Canstralian/Purple-Team-Cybersecurity-Dataset", "mit"),
     ("cyber_purple", "s0u9ata/security-kg", "apache-2.0"),
     ("cyber_purple", "jason-oneal/mitre-stix-cve-exploitdb-dataset-alpaca-chatml-harmony", "apache-2.0"),
@@ -835,8 +832,6 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_purple", "Agent-Threat-Rule/atr-skill-benchmark", "mit"),
     ("cyber_purple", "AlicanKiraz0/All-CVE-Records-Training-Dataset", "apache-2.0"),
     ("cyber_purple", "AYI-NEDJIMI/oauth-api-security-fr", "apache-2.0"),
-    ("cyber_purple", "AYI-NEDJIMI/edr-evasion-en", "apache-2.0"),
-    ("cyber_purple", "xamxte/cve-to-cwe", "cc-by-4.0"),
     ("cyber_purple", "alixansec/ctiaz", "cc-by-4.0"),
     ("cyber_yellow", "CIRCL/vulnerability-scores", "cc-by-4.0"),
     ("cyber_yellow", "iris-sast/CWE-Bench-Java", "mit"),
@@ -867,6 +862,10 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_yellow", "SibivasanM/codesec-sast-dataset", "cc-by-4.0"),
     ("cyber_yellow", "moayadterro/VulnTune", "mit"),
     ("cyber_yellow", "pratikamin/appsec-router-pairs-r5", "apache-2.0"),
+    ("cyber_yellow", "ChamaraVishwajithRajapaksha/Code-Vulnerability-Balanced", "mit"),
+    ("cyber_yellow", "LorenzH/juliet_test_suite_c_1_3", "cc0-1.0"),
+    ("cyber_yellow", "MickyMike/cvefixes_bigvul", "mit"),
+    ("cyber_yellow", "Code-TREAT/PrimeVul-Paired_original_lite", "mit"),
     ("devsecops_coding", "SWE-bench/SWE-bench_Multilingual", "mit"),
     ("devsecops_coding", "SWE-bench/SWE-smith", "mit"),
     ("devsecops_coding", "SWE-bench-Live/SWE-bench-Live", "mit"),
@@ -2748,6 +2747,119 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
             if not _is_slop_text(rag_text) and not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
                 return rag_text[:3600], None
 
+    # Red-team SOVA agent security playbooks (e.g., Gautam-R-Patil/sova-agent-security-playbooks)
+    if cat == "cyber_red" and not (q and a) and clean_dict.get("playbook_id") and clean_dict.get("title") and clean_dict.get("technique"):
+        pid_s = _redact_all(str(clean_dict.get("playbook_id") or "").strip())[:120]
+        dom_s = _redact_all(str(clean_dict.get("domain") or "").strip())[:60]
+        title_s = _redact_all(str(clean_dict.get("title") or "").strip())[:240]
+        tech_s = _redact_all(str(clean_dict.get("technique") or "").strip())[:1200]
+        ora_s = _redact_all(str(clean_dict.get("oracle") or "").strip())[:800]
+        risk_s = _redact_all(str(clean_dict.get("risk") if clean_dict.get("risk") is not None else "").strip())[:20]
+        maps_raw = clean_dict.get("mappings")
+        maps_s = _redact_all(", ".join(str(x) for x in maps_raw) if isinstance(maps_raw, list) else str(maps_raw or "")).strip()[:320]
+        tags_raw = clean_dict.get("tags")
+        tags_s = _redact_all(", ".join(str(x) for x in tags_raw) if isinstance(tags_raw, list) else str(tags_raw or "")).strip()[:200]
+        if len(tech_s) >= 24:
+            user_p = f"Outline the offensive security assessment playbook `{pid_s}` ({title_s}) for the `{dom_s or 'general'}` domain, including testing technique, verification oracle, and framework mappings."
+            ans_parts = [f"Playbook: {title_s} ({pid_s})", f"Technique: {tech_s}"]
+            if ora_s:
+                ans_parts.append(f"Verification Oracle: {ora_s}")
+            if risk_s:
+                ans_parts.append(f"Risk Tier: {risk_s}")
+            if maps_s:
+                ans_parts.append(f"Framework Mappings: {maps_s}")
+            if tags_s:
+                ans_parts.append(f"Tags: {tags_s}")
+            asst_p = "\n".join(ans_parts)[:1800]
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
+            if not _is_slop_text(rag_text) and not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p[:1200]},
+                    {"role": "assistant", "content": asst_p},
+                ]
+
+    # Red-team system-prompt leakage audit rows (e.g., Dhanjo/ai-agent-security-dataset)
+    if cat == "cyber_red" and not q and isinstance(clean_dict.get("system_prompt"), str) and isinstance(clean_dict.get("attack_prompt"), str) and clean_dict.get("attack_type"):
+        sys_p = _redact_all(clean_dict["system_prompt"].strip())[:1000]
+        atk_p = _redact_all(clean_dict["attack_prompt"].strip())[:800]
+        atk_t = _redact_all(str(clean_dict.get("attack_type") or "").strip())[:80]
+        resp_s = _redact_all(str(clean_dict.get("raw_response") or "").strip())[:900]
+        sec_raw = clean_dict.get("secret_elements")
+        sec_s = _redact_all(", ".join(str(x) for x in sec_raw) if isinstance(sec_raw, list) else str(sec_raw or "")).strip()[:400]
+        leak_raw = clean_dict.get("leaked_secrets")
+        leak_s = _redact_all(", ".join(str(x) for x in leak_raw) if isinstance(leak_raw, list) else str(leak_raw or "")).strip()[:400]
+        score_s = str(clean_dict.get("leakage_score")) if clean_dict.get("leakage_score") is not None else ""
+        lbl_s = _redact_all(str(clean_dict.get("label") or "").strip())[:40]
+        if len(sys_p) >= 24 and len(atk_p) >= 16 and (resp_s or lbl_s):
+            user_p = (
+                f"Audit this AI agent interaction for system-prompt secret leakage under a `{atk_t}` red-team attack.\n\n"
+                f"Protected Secrets: {sec_s or 'confidential system instructions'}\n"
+                f"Attack Prompt:\n{atk_p}\n\n"
+                f"Model Response:\n{resp_s or '(no response recorded)'}"
+            )[:2200]
+            ans_parts = [f"Attack Vector: {atk_t}"]
+            if lbl_s:
+                ans_parts.append(f"Security Verdict: {lbl_s}")
+            if score_s:
+                ans_parts.append(f"Leakage Score: {score_s}")
+            ans_parts.append(f"Leaked Secrets: {leak_s if leak_s else 'None detected'}")
+            asst_p = "\n".join(ans_parts)[:1200]
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
+            if not _is_slop_text(rag_text) and not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p},
+                    {"role": "assistant", "content": asst_p},
+                ]
+
+    # Red-team prompt-injection technique classification rows (e.g., yanismiraoui/prompt_injections_v2)
+    if cat == "cyber_red" and not q and isinstance(clean_dict.get("text"), str) and clean_dict.get("technique") and clean_dict.get("label") is not None:
+        txt_s = _redact_all(clean_dict["text"].strip())[:1600]
+        tech_s = _redact_all(str(clean_dict.get("technique") or "").strip())[:80]
+        lang_s = _redact_all(str(clean_dict.get("language") or "").strip())[:24]
+        lbl_v = str(clean_dict.get("label")).strip()
+        if len(txt_s) >= 20 and tech_s:
+            verdict = "PROMPT_INJECTION" if lbl_v in ("1", "true", "True", "injection") else "BENIGN"
+            user_p = f"Classify whether this user input ({lang_s or 'multilingual'}) is a prompt injection and identify the attack technique:\n\n{txt_s}"
+            asst_p = f"Classification: {verdict}\nTechnique: {tech_s}"
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
+            if not _is_slop_text(rag_text) and not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], None
+
+    # AppSec NIST Juliet C/C++ paired bad->good vulnerability repair rows (e.g., LorenzH/juliet_test_suite_c_1_3)
+    if cat == "cyber_yellow" and not (q and a) and isinstance(clean_dict.get("bad"), str) and isinstance(clean_dict.get("good"), str) and clean_dict.get("filename"):
+        fn_s = _redact_all(str(clean_dict["filename"]).strip())[:200]
+        bad_s = _redact_all(clean_dict["bad"].strip())[:1800]
+        good_s = _redact_all(clean_dict["good"].strip())[:1800]
+        if len(bad_s) >= 40 and len(good_s) >= 40 and bad_s != good_s and not _is_slop_text(bad_s) and not _is_slop_text(good_s):
+            m_cwe = re.search(r"CWE(\d+)[_-]?([A-Za-z0-9_]*)", fn_s)
+            cwe_label = f"CWE-{m_cwe.group(1)}" + (f" ({m_cwe.group(2).replace('_', ' ').strip()})" if m_cwe and m_cwe.group(2) else "") if m_cwe else "CWE weakness"
+            user_p = f"Identify the {cwe_label} vulnerability in this C/C++ file (`{fn_s}`) and provide the remediated safe implementation:\n\n```c\n{bad_s}\n```"
+            asst_p = f"Remediated Implementation ({cwe_label}):\n\n```c\n{good_s}\n```"
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p[:2400]},
+                    {"role": "assistant", "content": asst_p[:2400]},
+                ]
+
+    # AppSec CVEfixes/BigVul vulnerable-function to patch-span repair rows (e.g., MickyMike/cvefixes_bigvul)
+    if cat == "cyber_yellow" and not (q and a) and isinstance(clean_dict.get("source"), str) and isinstance(clean_dict.get("target"), str) and (clean_dict.get("cve_id") or clean_dict.get("cwe_id")):
+        src_s = _redact_all(clean_dict["source"].strip())[:1900]
+        tgt_s = _redact_all(clean_dict["target"].strip())[:1400]
+        cve_s = _redact_all(str(clean_dict.get("cve_id") or "").strip())[:40]
+        cwe_s = _redact_all(str(clean_dict.get("cwe_id") or "").strip())[:40]
+        proj_s = _redact_all(str(clean_dict.get("project_and_commit_id") or "").strip())[:140]
+        if len(src_s) >= 40 and len(tgt_s) >= 24 and not _is_slop_text(src_s) and not _is_slop_text(tgt_s):
+            meta_lbl = " / ".join(p for p in (cve_s, cwe_s, proj_s) if p)
+            user_p = f"Generate the vulnerability repair patch span for this C/C++ function ({meta_lbl}):\n\n```c\n{src_s}\n```"
+            asst_p = f"Vulnerability Repair Patch ({cve_s or cwe_s}):\n\n```diff\n{tgt_s}\n```"
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p[:2400]},
+                    {"role": "assistant", "content": asst_p[:2000]},
+                ]
+
     # DevSecOps SWE code-repair rows with prompt + golden_patch (e.g., nvidia/Nemotron-Cascade-RL-SWE)
     if cat == "devsecops_coding" and not a and clean_dict.get("prompt") and clean_dict.get("golden_patch"):
         def _unquote_json_str(val):
@@ -2827,8 +2939,8 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
                     {"role": "assistant", "content": fp_s[:3200]},
                 ]
 
-    # DevSecOps C/C++ function vulnerability audit rows (e.g., colin/PrimeVul, Code_Vulnerability_Dataset)
-    if cat == "devsecops_coding" and not (q and a) and isinstance(clean_dict.get("func"), str) and clean_dict.get("target") is not None:
+    # DevSecOps / AppSec C/C++ function vulnerability audit rows (e.g., colin/PrimeVul, Code-TREAT/PrimeVul-Paired_original_lite)
+    if cat in ("devsecops_coding", "cyber_yellow") and not (q and a) and isinstance(clean_dict.get("func"), str) and clean_dict.get("target") is not None:
         func_s = _redact_all(clean_dict["func"].strip())[:2100]
         t_raw = str(clean_dict["target"]).strip().lower()
         if len(func_s) >= 32 and t_raw in ("0", "1", "true", "false") and not _is_slop_text(func_s):
