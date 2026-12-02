@@ -1973,10 +1973,9 @@ assert "\u200b" not in _ocr_zw and "<!-- image -->" not in _ocr_zw and "<u>" not
 _ocr_dup = thai_ocr_forge._sanitize_ocr_text("ระยะเวลาดำเนินงาน ๑ ปีงบประมาณ (สิ้นสุดกันยายน ๒๕๖๓) ระยะเวลาดำเนินงาน ๑ ปีงบประมาณ (สิ้นสุดกันยายน ๒๕๖๓)")
 assert _ocr_dup == "ระยะเวลาดำเนินงาน ๑ ปีงบประมาณ (สิ้นสุดกันยายน ๒๕๖๓)", _ocr_dup
 
-# DF-04 Cycle: 8 newly verified free_commercial Cyber Red/Yellow sources & SOVA/leakage/PI-v2/Juliet/CVEfixes/PrimeVul extractors
+# DF-04 Cycle: verified free_commercial Cyber Red/Yellow sources (Dhanjo/ai-agent-security-dataset quarantined by DF-06 for Llama-2 outputs)
 for _v_df04 in (
     ("cyber_red", "hlyn-labs/prompt-injection-judge-dataset-v1"),
-    ("cyber_red", "Dhanjo/ai-agent-security-dataset"),
     ("cyber_red", "Gautam-R-Patil/sova-agent-security-playbooks"),
     ("cyber_red", "yanismiraoui/prompt_injections_v2"),
     ("cyber_yellow", "ChamaraVishwajithRajapaksha/Code-Vulnerability-Balanced"),
@@ -1985,6 +1984,14 @@ for _v_df04 in (
     ("cyber_yellow", "Code-TREAT/PrimeVul-Paired_original_lite"),
 ):
     assert _v_df04 in _verified_set, _v_df04
+assert ("cyber_red", "Dhanjo/ai-agent-security-dataset") not in _verified_set
+for _df06_rag_only in (
+    "chamaravishwajithrajapaksha/code-vulnerability-balanced",
+    "mickymike/cvefixes_bigvul",
+    "code-treat/primevul-paired_original_lite",
+    "hitoshura25/cvefixes",
+):
+    assert _df06_rag_only in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES, _df06_rag_only
 
 _sova_r, _sova_s = bulk_harvester._row_to_rag_and_sft(
     "cyber_red",
