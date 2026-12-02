@@ -476,6 +476,8 @@ QUARANTINED_REUPLOADS = {
     "hf-dataset:lacg030175/cicids2017": "Unofficial third-party reupload applying CC-BY-4.0 to UNB CIC-IDS2017 whose official UNB license states it is publicly available for researchers only",
     "hf-dataset:flwrlabs/fed-phishing-urls": "README merges unlicensed kmack/Phishing_urls (no license asserted on HF) with ealvaradob/phishing-dataset under Apache-2.0 wrapper",
     "hf-dataset:emretheus/jev-rag-benchmark": "README states Jev RAG Benchmark English bundles allenai/scifact (CC-BY-NC-2.0 Non-Commercial) and XQuAD (CC-BY-SA-4.0 ShareAlike) despite MIT tag",
+    "hf-dataset:mcpshield/mcp-security-scan-2026": "README Pass 2 explicitly runs proprietary Anthropic Claude Haiku (LLM Judge v2) for semantic attack verdicts despite CC-BY-4.0 tag",
+    "hf-dataset:skywardnomad92/smart-contract-audit-findings": "Aggregates 49.6k audit findings from Code4rena, OpenZeppelin, Sherlock, and Cantina without third-party audit-firm commercial relicensing rights despite MIT tag",
 }
 
 SFT_WEIGHT_TRAP_EXCLUSIONS = {
@@ -551,8 +553,6 @@ SFT_WEIGHT_TRAP_EXCLUSIONS = {
     "hf-dataset:aarish173/thaiscamcall",
     "hf-dataset:ahmedheakl/docatlas-bench",
     "hf-dataset:narawit16/thai-govern-test-ocr",
-    "hf-dataset:iapp/openai_humaneval-th",
-    "hf-dataset:iapp/math-500-th",
     "hf-dataset:jayan12321/rag-evaluation-benchmark",
     "hf-dataset:llmware/rag_instruct_test_dataset2_financial_0.1",
     "hf-dataset:primeqa/clapnq",
@@ -727,9 +727,24 @@ SFT_WEIGHT_TRAP_EXCLUSIONS = {
     "github:xiaomingx/data-cve-poc",
     "github:7h30th3r0n3/raspyjack",
     "github:whitecat18/powershell-scripts-for-hackers-and-pentesters",
+    "hf-dataset:mcpshield/mcp-security-scan-2026",
+    "hf-dataset:skywardnomad92/smart-contract-audit-findings",
+    "hf-dataset:mathieu123/swe-rebench-leaderboard-surgeon",
+    "hf-dataset:arist12/swe-gym-verified",
+    "hf-dataset:nvidia/bfcl-hi",
+    "hf-dataset:ronantakizawa/codereview-bench",
+    "github:a1393323447/aseprite-builder",
+    "github:huepfer13/algorithmic-activism",
+    "hf-dataset:ehzawad/bangla-tool-calling-200",
+    "hf-dataset:md-nishat-008/bangla-code-instruct",
+    "hf-dataset:foqunty/fitkoc-tool-calling-tr",
+    "hf-dataset:lomasub/thai_asr_corrected",
+    "github:pucktada/cutkum",
 }
 
 CARD_SFT_RAG_ONLY_CIDS = {
+    "hf-dataset:iapp/openai_humaneval-th",
+    "hf-dataset:iapp/math-500-th",
     "hf-dataset:pythainlp/thaisum",
     "hf-dataset:circl/vulnerability-cnvd",
     "hf-dataset:circl/vulnerability-cert-fr",
@@ -749,6 +764,8 @@ CARD_SFT_RAG_ONLY_CIDS = {
     "hf-dataset:ismailtasdelen/cvss-v4-qa",
     "hf-dataset:dpevzner/cybersecurity_reasoning_dataset",
     "hf-dataset:3nesdeniz/turkish-prompt-injection-1k",
+    "hf-dataset:ahmedhus22/python-static-analysis-linting",
+    "hf-dataset:clarin-pl/polichat-rag-evaluation",
 }
 
 SFT_UNSAFE_CARD_RE = re.compile(
@@ -1007,6 +1024,8 @@ DISTILLATION_AUDIT = [
     {"model": "wannaphong/thai-tourist-attraction-instruction (dataset)", "url": "https://huggingface.co/datasets/wannaphong/thai-tourist-attraction-instruction", "category": "Thai NLP / Tourism QA", "license": "CC-BY-3.0 (card, built from ODC-By TAT OpenData) / undisclosed instruction-pair generator", "distillation": "UNVERIFIED_TEACHER_HELD_RAG", "synthetic_data_commercial": False, "notes": "Underlying facts come from Tourism Authority of Thailand OpenData (wannaphong/thai-tourist-attraction-text, ODC-By), but card omits which LLM generated the 51.6k instruction pairs; held RAG-only out of commercial SFT."},
     {"model": "emretheus/jev-rag-benchmark (dataset)", "url": "https://huggingface.co/datasets/emretheus/jev-rag-benchmark", "category": "RAG Frontier / Eval", "license": "MIT (card) / allenai/scifact CC-BY-NC-2.0 + XQuAD CC-BY-SA-4.0", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "README states English split bundles SciFact (CC-BY-NC-2.0 Non-Commercial) and XQuAD (CC-BY-SA-4.0 ShareAlike) despite MIT tag; quarantined."},
     {"model": "ismailtasdelen/{SecureCodePairs,unified-vulnerability-intelligence-dataset,cvss-v4-qa} (datasets)", "url": "https://huggingface.co/datasets/ismailtasdelen/SecureCodePairs", "category": "Cyber Yellow / AppSec", "license": "MIT (cards) / undisclosed synthetic generator provenance", "distillation": "UNVERIFIED_TEACHER_HELD_RAG", "synthetic_data_commercial": False, "notes": "Structurally clean AppSec patches/QA, held RAG-only out of commercial SFT pending non-closed teacher verification."},
+    {"model": "MCPShield/mcp-security-scan-2026 (dataset)", "url": "https://huggingface.co/datasets/MCPShield/mcp-security-scan-2026", "category": "Cyber Red / MCP Scan", "license": "CC-BY-4.0 (card) / Anthropic Claude Haiku Pass-2 LLM Judge v2", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "README Pass 2 confirms Anthropic Claude Haiku semantic judge verdicts; quarantined out of commercial SFT and RAG."},
+    {"model": "ahmedhus22/python-static-analysis-linting (dataset)", "url": "https://huggingface.co/datasets/ahmedhus22/python-static-analysis-linting", "category": "DevSecOps / Python Static Analysis", "license": "MIT (card) / unfiltered The-Stack-v2 source Python files", "distillation": "FORBIDDEN_UNFILTERED", "synthetic_data_commercial": False, "notes": "Downloads source Python files from The-Stack-v2 without per-repo permissive SPDX filtering; held RAG-only out of commercial SFT."},
 ]
 
 # --- 10-Bot Council Roles -----------------------------------------------------
@@ -2431,7 +2450,7 @@ def run_scrape_round(
             gh_fresh = (item.get("source") != "github") or (not rec_yr) or (rec_yr >= "2024")
             cid_lo = str(item.get("canonical_id") or "").strip().lower()
             is_awesome = item.get("source") == "github" and ("/awesome-" in str(item.get("title", "")).lower() or str(item.get("title", "")).lower().endswith("/awesome-lists"))
-            is_held_org = cid_lo.startswith("hf-dataset:darkknight25/")
+            is_held_org = cid_lo.startswith(("hf-dataset:darkknight25/", "hf-dataset:stindardlogic/"))
             sft_unsafe = bool(SFT_UNSAFE_CARD_RE.search(item.get("content") or "")) or bool(SFT_UNSAFE_CARD_RE.search(str(item.get("title") or "")))
             if body_len >= 150 and gh_fresh and not is_awesome and not is_held_org and not sft_unsafe and cid_lo not in SFT_WEIGHT_TRAP_EXCLUSIONS and cid_lo not in CARD_SFT_RAG_ONLY_CIDS:
                 sft_rec = to_sft_record(item, qscore, round_id)
