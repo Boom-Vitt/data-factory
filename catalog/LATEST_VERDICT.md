@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-125147
+# 10-Bot Data Factory Council — round-20261202-125705
 
-- **Timestamp**: 2026-12-02T12:59:33.542950+00:00
+- **Timestamp**: 2026-12-02T13:00:18.000247+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 602 | **Duplicates Dropped**: 516
-- **Approved Free Commercial (RAG + Fine-tune)**: 13
-- **Approved ShareAlike (RAG only, flagged)**: 3
-- **Routed to To-Buy / License Wishlist**: 18
-- **Rejected (Low Quality)**: 52
+- **Candidates Scraped**: 218 | **Duplicates Dropped**: 218
+- **Approved Free Commercial (RAG + Fine-tune)**: 0
+- **Approved ShareAlike (RAG only, flagged)**: 0
+- **Routed to To-Buy / License Wishlist**: 0
+- **Rejected (Low Quality)**: 0
 
 ## 10-Bot Debate Summary
 
@@ -25,12 +25,12 @@
 
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
-| `rag_frontier` | 5 | 1 | khalilur14103026/crypto-accumulation-scanner |
-| `cyber_blue` | 1 | 2 | log2timeline/plaso |
-| `cyber_red` | 1 | 0 | General-Analysis/mcp-guard |
+| `rag_frontier` | 0 | 0 | — |
+| `cyber_blue` | 0 | 0 | — |
+| `cyber_red` | 0 | 0 | — |
 | `cyber_purple` | 0 | 0 | — |
-| `cyber_yellow` | 3 | 0 | ArkhAngelLifeJiggy/unified-vulnerability-intelligence-dataset |
+| `cyber_yellow` | 0 | 0 | — |
 | `devsecops_coding` | 0 | 0 | — |
 | `thai_ocr` | 0 | 0 | — |
 | `thai_speech` | 0 | 0 | — |
-| `thai_nlp_code` | 3 | 0 | wannaphong/thai-english-transliteration-dictionary |
+| `thai_nlp_code` | 0 | 0 | — |
