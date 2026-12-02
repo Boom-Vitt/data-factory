@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 07:23 UTC | Total items: 2486
+Updated: 2026-12-02 07:34 UTC | Total items: 2514
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2492,3 +2492,31 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `rag_frontier` | mteb/nanoscifactretrieval | `cc-by-nc-2.0` | Derived from upstream allenai/scifact (CC-BY-NC-2.0 Non-Commercial) despite CC-BY-4.0 MTEB wrapper | https://huggingface.co/datasets/mteb/nanoscifactretrieval |
 | high | `rag_frontier` | orgrctera/beir_scifact | `cc-by-nc-2.0` | Mirror of BEIR SciFact derived from upstream allenai/scifact (CC-BY-NC-2.0 Non-Commercial) | https://huggingface.co/datasets/orgrctera/beir_scifact |
 | high | `rag_frontier` | robro612/scifact_answerai_colbert_small | `cc-by-nc-2.0` | Derived from upstream allenai/scifact (CC-BY-NC-2.0 Non-Commercial) | https://huggingface.co/datasets/robro612/scifact_answerai_colbert_small |
+| high | `cyber_blue` | alirezaaminzadeh/threatgraph-ioc-graph | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/alirezaaminzadeh/threatgraph-ioc-graph |
+| high | `cyber_blue` | bountyhunterzain/nice-ai-cybersecurity-dataset | `mit` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/bountyhunterzain/nice-ai-cybersecurity-dataset |
+| high | `cyber_blue` | Vanessasml/cybersecurity_32k_instruction_input_output | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Vanessasml/cybersecurity_32k_instruction_input_output |
+| medium | `cyber_blue` | dattaraj/rag_eval_cybersecurity | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/dattaraj/rag_eval_cybersecurity |
+| medium | `cyber_blue` | Falah/Practical_AI_for_Cybersecurity | `unspecified` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/Falah/Practical_AI_for_Cybersecurity |
+| high | `cyber_blue` | zeek/zeek-websocket-rs | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/zeek/zeek-websocket-rs |
+| medium | `cyber_blue` | zeek/try-zeek | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/zeek/try-zeek |
+| high | `cyber_blue` | zeek/zeekscript | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/zeek/zeekscript |
+| medium | `cyber_blue` | zeek/zeek-aux | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/zeek/zeek-aux |
+| high | `cyber_blue` | zeek/zeek-training | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/zeek/zeek-training |
+| medium | `cyber_red` | Abdennebi/synthetic-prompt-injections | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Abdennebi/synthetic-prompt-injections |
+| medium | `cyber_yellow` | mn7k5hk/Vulnerability_Identification | `mit` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/mn7k5hk/Vulnerability_Identification |
+| medium | `cyber_yellow` | safaa3/QML-Based-Network-vulnerability-Analysis-of-IIoT | `unspecified` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/safaa3/QML-Based-Network-vulnerability-Analysis-of-IIoT |
+| high | `cyber_yellow` | zkaedi/solidity-vulnerability-energy-signatures | `apache-2.0` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/zkaedi/solidity-vulnerability-energy-signatures |
+| high | `cyber_yellow` | oi-uae/CVEs | `other` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/oi-uae/CVEs |
+| medium | `cyber_yellow` | jiandong/crimson-cve-mapping | `unknown` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/jiandong/crimson-cve-mapping |
+| high | `cyber_yellow` | tandevllc/cve_dataset | `other` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/tandevllc/cve_dataset |
+| high | `cyber_yellow` | SongTonyLi/CVE_NVD | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/SongTonyLi/CVE_NVD |
+| medium | `cyber_yellow` | Alex-xu/secalign-cwe502-java-pair-cluster-1k | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Alex-xu/secalign-cwe502-java-pair-cluster-1k |
+| medium | `cyber_yellow` | Esahe/CWE_EXTENDED | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Esahe/CWE_EXTENDED |
+| medium | `cyber_yellow` | lilili896/control_cwe | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/lilili896/control_cwe |
+| medium | `cyber_yellow` | lilili896/cwe_type | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/lilili896/cwe_type |
+| medium | `cyber_yellow` | lilili896/data_cwe | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/lilili896/data_cwe |
+| high | `cyber_yellow` | LANA-CyberSecurity/owasp-api-security | `other` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/LANA-CyberSecurity/owasp-api-security |
+| high | `cyber_yellow` | LANA-CyberSecurity/owasp-cheatsheets | `other` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/LANA-CyberSecurity/owasp-cheatsheets |
+| high | `cyber_yellow` | LANA-CyberSecurity/owasp-masvs | `other` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/LANA-CyberSecurity/owasp-masvs |
+| high | `cyber_yellow` | LANA-CyberSecurity/owasp-wstg | `other` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/LANA-CyberSecurity/owasp-wstg |
+| medium | `cyber_yellow` | rufimelo/primevul-cwe | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/rufimelo/primevul-cwe |
