@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 08:25 UTC | Total items: 2632
+Updated: 2026-12-02 08:28 UTC | Total items: 2636
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2638,3 +2638,7 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `devsecops_coding` | Provenance-Emu/Provenance | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/Provenance-Emu/Provenance |
 | high | `rag_frontier` | HYUKI5/nvidia__TechQA-RAG-Eval | `apache-2.0` | Unofficial third-party HYUKI5 mirror — verify upstream dataset license first | https://huggingface.co/datasets/HYUKI5/nvidia__TechQA-RAG-Eval |
 | high | `rag_frontier` | roipony/flash-maxsim | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/roipony/flash-maxsim |
+| medium | `cyber_blue` | ianmathu/Advanced_SIEM_LinuxSubsetV2 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/ianmathu/Advanced_SIEM_LinuxSubsetV2 |
+| high | `cyber_blue` | CodeWithHarry/Sigma-Web-Dev-Course | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/CodeWithHarry/Sigma-Web-Dev-Course |
+| high | `cyber_blue` | target/strelka | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/target/strelka |
+| high | `cyber_blue` | sigma-py/quadpy | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/sigma-py/quadpy |

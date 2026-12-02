@@ -1037,6 +1037,10 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_blue", "alirezaaminzadeh/soc-playbook-rag-corpus", "apache-2.0"),
     ("cyber_blue", "lacg030175/UNSW-NB15", "cc-by-4.0"),
     ("cyber_purple", "alirezaaminzadeh/cve-riskrank", "mit"),
+    ("cyber_red", "jasonzhuyansen/agent-skills-security-grades", "cc-by-4.0"),
+    ("cyber_red", "walledai/TDC23-RedTeaming", "mit"),
+    ("cyber_yellow", "ismailtasdelen/SecureCodePairs", "mit"),
+    ("cyber_yellow", "Qwovadis/red-team-appsec-benchmark", "apache-2.0"),
 ]
 
 _EXCLUDED_ROW_CIDS = (
@@ -3240,12 +3244,15 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         dttl_v = clean_dict.get("dttl")
         rtt_v = clean_dict.get("tcprtt")
         ct_st = clean_dict.get("ct_state_ttl")
+        dur_s = f"{float(dur_v):.4f}s" if isinstance(dur_v, (int, float)) else str(dur_v)
+        rate_part = f" | rate={float(rate_v):.2f}" if isinstance(rate_v, (int, float)) else ""
+        rtt_s = f"{float(rtt_v):.4f}" if isinstance(rtt_v, (int, float)) else str(rtt_v)
         rag_text = (
             f"Source Dataset: {ds_name} (#{row_idx})\n"
             f"Network Intrusion Flow Triage (UNSW-NB15)\n"
-            f"Flow: proto={proto_s} | service={svc_s} | state={state_s} | duration={dur_v}s | rate={rate_v}\n"
+            f"Flow: proto={proto_s} | service={svc_s} | state={state_s} | duration={dur_s}{rate_part}\n"
             f"Volume: src_pkts={spkts}, dst_pkts={dpkts}, src_bytes={clean_dict.get('sbytes')}, dst_bytes={clean_dict.get('dbytes')}\n"
-            f"Timing/TTL: sttl={sttl_v}, dttl={dttl_v}, tcprtt={rtt_v}, ct_state_ttl={ct_st}\n"
+            f"Timing/TTL: sttl={sttl_v}, dttl={dttl_v}, tcprtt={rtt_s}, ct_state_ttl={ct_st}\n"
             f"Classification: {verdict} (attack_cat={atk_s}, label={lbl_v})"
         )
         if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
@@ -3256,7 +3263,8 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         cve_s = _redact_all(str(clean_dict["cve_id"]).strip())[:40]
         desc_s = _redact_all(clean_dict["description"].strip())[:1600]
         pub_s = _redact_all(str(clean_dict.get("published") or "").strip())[:32]
-        score_s = str(clean_dict.get("cvss_base_score")) if clean_dict.get("cvss_base_score") is not None else ""
+        raw_score = clean_dict.get("cvss_base_score")
+        score_s = f"{float(raw_score):.1f}" if isinstance(raw_score, (int, float)) else (str(raw_score) if raw_score is not None else "")
         sev_s = _redact_all(str(clean_dict.get("cvss_severity") or "").strip())[:24]
         vec_s = _redact_all(str(clean_dict.get("cvss_vector") or "").strip())[:120]
         cwe_s = _redact_all(str(clean_dict.get("primary_cwe") or clean_dict.get("cwe_ids") or "").strip())[:100]
