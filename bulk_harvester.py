@@ -294,6 +294,9 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "alirezaaminzadeh/soc-playbook-rag-corpus",
     "lacg030175/unsw-nb15",
     "alirezaaminzadeh/cve-riskrank",
+    "cambridgeltl/xcopa",
+    "google/wmt24pp",
+    "hotdogs/thai-speech-20k",
 }
 
 SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
@@ -1041,6 +1044,16 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_red", "walledai/TDC23-RedTeaming", "mit"),
     ("cyber_yellow", "ismailtasdelen/SecureCodePairs", "mit"),
     ("cyber_yellow", "Qwovadis/red-team-appsec-benchmark", "apache-2.0"),
+    ("thai_nlp_code", "openthaigpt/lexitron2_prompt_finetune", "apache-2.0"),
+    ("thai_nlp_code", "wannaphong/thai_synthetic_math", "cc-by-4.0"),
+    ("thai_nlp_code", "wannaphong/thai-top100-task", "cc-by-3.0"),
+    ("thai_nlp_code", "cambridgeltl/xcopa", "cc-by-4.0"),
+    ("thai_nlp_code", "google/wmt24pp", "apache-2.0"),
+    ("thai_speech", "hotdogs/thai-speech-20k", "cc-by-4.0"),
+    ("devsecops_coding", "rgeada/k8s-resource-prompt-injection", "apache-2.0"),
+    ("devsecops_coding", "katta698/hf-model-supply-chain-audit", "cc-by-4.0"),
+    ("devsecops_coding", "csoai/mcp-contract-parity", "cc-by-4.0"),
+    ("devsecops_coding", "SamuelChien821/devopsbench-100", "cc-by-4.0"),
 ]
 
 _EXCLUDED_ROW_CIDS = (
@@ -2014,6 +2027,7 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
             or clean_dict.get("word")
             or ""
         ).strip())
+        tr = re.sub(r"^Speaker\s+\d+\s*:\s*", "", tr, flags=re.I).strip()
         phon = _redact_all(str(clean_dict.get("phoneme") or clean_dict.get("pronunciation") or clean_dict.get("ipa") or "").strip())
         if len(tr) < 2 or _is_slop_text(tr) or not _passes_category_lang_gate(cat, clean_dict, tr):
             return None, None
@@ -2087,6 +2101,33 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
             if len(q_inst) >= 8 and len(a_inst) >= 16 and not _is_slop_text(a_inst) and _passes_category_lang_gate(cat, clean_dict, f"{q_inst} {a_inst}"):
                 rag_text = f"Source Dataset: {ds_name} (#{row_idx})\nQuestion: {q_inst}\nAnswer: {a_inst}"
                 return rag_text[:3600], [{"role": "user", "content": q_inst}, {"role": "assistant", "content": a_inst}]
+
+    # Thai commonsense causal reasoning rows (e.g., cambridgeltl/xcopa th config)
+    if cat == "thai_nlp_code" and clean_dict.get("premise") and clean_dict.get("choice1") and clean_dict.get("choice2") and clean_dict.get("label") in (0, 1, "0", "1"):
+        prem = _redact_all(str(clean_dict.get("premise")).strip())[:600]
+        ch1 = _redact_all(str(clean_dict.get("choice1")).strip())[:400]
+        ch2 = _redact_all(str(clean_dict.get("choice2")).strip())[:400]
+        q_kind = str(clean_dict.get("question") or "effect").strip().lower()
+        lbl = int(clean_dict.get("label"))
+        if prem and ch1 and ch2 and _passes_category_lang_gate(cat, clean_dict, f"{prem} {ch1} {ch2}"):
+            rel_th = "สาเหตุ (Cause)" if q_kind == "cause" else "ผลลัพธ์ (Effect)"
+            ans_ch = ch1 if lbl == 0 else ch2
+            user_p = f"พิจารณาประโยคต่อไปนี้แล้วเลือกว่าตัวเลือกใดเป็น{rel_th}ที่สมเหตุสมผลที่สุด:\nเหตุการณ์: {prem}\n1) {ch1}\n2) {ch2}"
+            asst_p = f"คำตอบที่ถูกต้องคือตัวเลือกที่ {lbl + 1}: {ans_ch} ({rel_th}ของ \"{prem}\")"
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n{asst_p}"
+            return rag_text[:3600], [{"role": "user", "content": user_p}, {"role": "assistant", "content": asst_p}]
+
+    # Thai-English WMT24++ human translation rows (e.g., google/wmt24pp en-th_TH), strictly excluding canary & bad_source rows
+    if cat == "thai_nlp_code" and not q and clean_dict.get("source") and clean_dict.get("target") and "th" in str(clean_dict.get("lp") or "").lower():
+        dom_s = str(clean_dict.get("domain") or "").strip().lower()
+        src_s = _redact_all(str(clean_dict.get("source")).strip())[:1800]
+        tgt_s = _redact_all(str(clean_dict.get("target")).strip())[:1800]
+        if dom_s == "canary" or clean_dict.get("is_bad_source") is True or "CANARY GUID" in src_s.upper():
+            return None, None
+        if len(src_s) >= 12 and len(tgt_s) >= 12 and _passes_category_lang_gate(cat, clean_dict, tgt_s):
+            dom_tag = f" ({dom_s})" if dom_s else ""
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx}){dom_tag}\n[EN] {src_s}\n[TH] {tgt_s}"
+            return rag_text[:3600], None
 
     # Thai Government PRD Open Data news rows (e.g., pythainlp/prd_news_30112023)
     if cat == "thai_nlp_code" and not q and clean_dict.get("NewsTitle") and clean_dict.get("Detail"):
@@ -3361,6 +3402,43 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
             if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
                 return rag_text[:3600], None
 
+    # Clean DevOpsBench-100 SRE/DevOps/MCP task formatter (extracts task_id, task_name, prompt, investigations, expected answer before schema bloat)
+    if (
+        cat == "devsecops_coding"
+        and isinstance(clean_dict.get("task_id"), str)
+        and isinstance(clean_dict.get("prompt"), str)
+        and isinstance(clean_dict.get("required_investigations"), list)
+    ):
+        t_id = _redact_all(clean_dict.get("task_id", "").strip())[:120]
+        t_name = _redact_all(str(clean_dict.get("task_name") or "").strip())[:240]
+        t_prompt = _redact_all(clean_dict.get("prompt", "").strip())[:1600]
+        inv_lines = []
+        for inv in clean_dict.get("required_investigations")[:8]:
+            if isinstance(inv, dict):
+                desc = _redact_all(str(inv.get("description") or "").strip())[:180]
+                tools = []
+                for opt in (inv.get("any_of") or [])[:3]:
+                    if isinstance(opt, dict) and opt.get("tool"):
+                        tools.append(str(opt["tool"]))
+                tool_tag = f" [{' | '.join(tools)}]" if tools else ""
+                if desc or tool_tag:
+                    inv_lines.append(f"- {desc}{tool_tag}")
+        exp_obj = clean_dict.get("expected")
+        exp_ans = exp_obj.get("answer") if isinstance(exp_obj, dict) else exp_obj
+        exp_str = _redact_all(json.dumps(exp_ans, ensure_ascii=False, default=str))[:900] if exp_ans else ""
+        if len(t_prompt) >= 40 and not _is_slop_text(t_prompt):
+            parts = [f"Source Dataset: {ds_name} (#{row_idx})", f"Task ID: {t_id}"]
+            if t_name:
+                parts.append(f"Title: {t_name}")
+            parts.append(f"Scenario:\n{t_prompt}")
+            if inv_lines:
+                parts.append("Required Investigations:\n" + "\n".join(inv_lines))
+            if exp_str:
+                parts.append(f"Expected Resolution:\n{exp_str}")
+            rag_text = "\n".join(parts)[:3600]
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text, None
+
     # Generic structured fallback
     ds_lo = ds_name.lower()
     if any(k in ds_lo for k in ("gym-runs", "rcp-ndcg", "economics_reports_v2", "docvqa_test", "infovqa_test", "tatdqa_test")):
@@ -3544,6 +3622,10 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                 if not data_files:
                     _skip_meta = ("dataset_infos.json", "dataset_dict.json", "config.json", "build_stats.json", "state.json", "metadata.json", "manifest.json")
                     data_files = [f for f in sibs if f.endswith(".json") and not Path(f).name.lower().endswith(_skip_meta) and not _skip_shard_re.search(f)]
+                if cat.startswith("thai_"):
+                    _thai_shards = [f for f in data_files if re.search(r"(?:^|/|_|-)(?:th|tha|thai)(?:/|_|-|\.)", f.lower())]
+                    if _thai_shards and (len(data_files) - len(_thai_shards)) >= 3:
+                        data_files = _thai_shards
                 def _shard_sort_key(path_s):
                     lo = path_s.lower()
                     ds_lo = ds.lower()
