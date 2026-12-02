@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 08:28 UTC | Total items: 2636
+Updated: 2026-12-02 08:35 UTC | Total items: 2650
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2642,3 +2642,17 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `cyber_blue` | CodeWithHarry/Sigma-Web-Dev-Course | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/CodeWithHarry/Sigma-Web-Dev-Course |
 | high | `cyber_blue` | target/strelka | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/target/strelka |
 | high | `cyber_blue` | sigma-py/quadpy | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/sigma-py/quadpy |
+| medium | `cyber_red` | theblackcat102/oasst-red-team | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/theblackcat102/oasst-red-team |
+| high | `cyber_red` | Naphula/System_Prompts_Jailbreaks_Creative_Writing | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Naphula/System_Prompts_Jailbreaks_Creative_Writing |
+| high | `cyber_red` | MarkrAI/ko-jailbreak | `other` | Missing or custom/unclear license (other) — audit or purchase rights before training | https://huggingface.co/datasets/MarkrAI/ko-jailbreak |
+| medium | `cyber_red` | deadbits/vigil-jailbreak-ada-002 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/deadbits/vigil-jailbreak-ada-002 |
+| medium | `cyber_red` | deadbits/vigil-jailbreak-all-mpnet-base-v2 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/deadbits/vigil-jailbreak-all-mpnet-base-v2 |
+| high | `cyber_red` | hivetrace/prompt-2-prompt-injection-v2-dataset-ru | `unspecified` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/hivetrace/prompt-2-prompt-injection-v2-dataset-ru |
+| medium | `cyber_red` | imoxto/prompt_injection_cleaned_dataset | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/imoxto/prompt_injection_cleaned_dataset |
+| medium | `cyber_red` | imoxto/prompt_injection_hackaprompt_gpt35 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/imoxto/prompt_injection_hackaprompt_gpt35 |
+| high | `cyber_red` | Irsyadmr354/Limen | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/Irsyadmr354/Limen |
+| medium | `cyber_yellow` | GIZ/vulnerability_training_data_full | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/GIZ/vulnerability_training_data_full |
+| high | `cyber_yellow` | h0tak88r/apkX | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/h0tak88r/apkX |
+| high | `cyber_yellow` | devspidr/XSS_payloads_list | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/devspidr/XSS_payloads_list |
+| high | `cyber_yellow` | gowtham0x/Ech0Vulnx | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/gowtham0x/Ech0Vulnx |
+| high | `cyber_yellow` | ZackerRoo/Distributed-Vulnerability-Detection-Powered-by-Go-and-Large-Models | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/ZackerRoo/Distributed-Vulnerability-Detection-Powered-by-Go-and-Large-Models |

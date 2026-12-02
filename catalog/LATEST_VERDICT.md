@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-082659
+# 10-Bot Data Factory Council — round-20261202-083245
 
-- **Timestamp**: 2026-12-02T08:28:57.898754+00:00
+- **Timestamp**: 2026-12-02T08:35:34.606596+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 185 | **Duplicates Dropped**: 160
-- **Approved Free Commercial (RAG + Fine-tune)**: 12
-- **Approved ShareAlike (RAG only, flagged)**: 3
-- **Routed to To-Buy / License Wishlist**: 4
-- **Rejected (Low Quality)**: 6
+- **Candidates Scraped**: 282 | **Duplicates Dropped**: 228
+- **Approved Free Commercial (RAG + Fine-tune)**: 7
+- **Approved ShareAlike (RAG only, flagged)**: 1
+- **Routed to To-Buy / License Wishlist**: 14
+- **Rejected (Low Quality)**: 32
 
 ## 10-Bot Debate Summary
 
@@ -26,10 +26,10 @@
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
 | `rag_frontier` | 0 | 0 | — |
-| `cyber_blue` | 7 | 1 | jacomyal/sigma.js |
+| `cyber_blue` | 0 | 0 | — |
 | `cyber_red` | 0 | 0 | — |
-| `cyber_purple` | 5 | 2 | swimlane/pyattck |
-| `cyber_yellow` | 0 | 0 | — |
+| `cyber_purple` | 0 | 0 | — |
+| `cyber_yellow` | 7 | 1 | Kwangsa19/Ketmanto-Cybersecurity-Portfolio |
 | `devsecops_coding` | 0 | 0 | — |
 | `thai_ocr` | 0 | 0 | — |
 | `thai_speech` | 0 | 0 | — |
