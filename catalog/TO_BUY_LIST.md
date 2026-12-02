@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 07:34 UTC | Total items: 2514
+Updated: 2026-12-02 07:39 UTC | Total items: 2515
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2520,3 +2520,4 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `cyber_yellow` | LANA-CyberSecurity/owasp-masvs | `other` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/LANA-CyberSecurity/owasp-masvs |
 | high | `cyber_yellow` | LANA-CyberSecurity/owasp-wstg | `other` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/LANA-CyberSecurity/owasp-wstg |
 | medium | `cyber_yellow` | rufimelo/primevul-cwe | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/rufimelo/primevul-cwe |
+| medium | `devsecops_coding` | evalstate/mcp-clients-dedup | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/evalstate/mcp-clients-dedup |
