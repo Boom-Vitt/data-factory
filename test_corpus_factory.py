@@ -1081,6 +1081,9 @@ for _q5_ds, _q5_lic in (
     ("hf-dataset:beatsprom/devops-kubernetes-iac-sft-dpo-2026", "cc-by-4.0"),
     ("hf-dataset:beatsprom/multimodal-vision-ocr-document-parsing-2026", "cc-by-4.0"),
     ("hf-dataset:beatsprom/swe-bench-multi-file-refactoring-sft-dpo-2026", "cc-by-4.0"),
+    ("hf-dataset:mteb/NanoSciFactRetrieval", "cc-by-4.0"),
+    ("hf-dataset:orgrctera/beir_scifact", "cc-by-4.0"),
+    ("hf-dataset:robro612/scifact_answerai_colbert_small", "cc-by-sa-4.0"),
 ):
     assert cf.classify_license(_q5_lic, canonical_id=_q5_ds)[0] == "to_buy_or_restricted", _q5_ds
     assert _q5_ds.lower() in cf.SFT_WEIGHT_TRAP_EXCLUSIONS, _q5_ds
