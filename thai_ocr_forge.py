@@ -104,10 +104,11 @@ REAL_THAI_OCR_DATASETS = [
         "license": "odc-by,cc-by-4.0",
         "bucket": "free_commercial",
         "kind": "parquet_images",
+        "eval_only": True,
         "max_shards_per_cycle": 1,
         "max_shard_mb": 380,
         "extract_png_samples_per_shard": 25,
-        "description": "Thai Government PDF OCR (Rajakitcha, LawGoTh, Saraban, DLA)",
+        "description": "Thai Government PDF OCR (Rajakitcha, LawGoTh, Saraban, DLA; VLM/API-drafted + human-verified — eval/RAG only)",
     },
     {
         "dataset": "DuckerMaster/Thai-Synth-Receipts",
@@ -216,7 +217,7 @@ REAL_THAI_OCR_DATASETS = [
         "kind": "parquet_images",
         "thai_only": True,
         "eval_only": True,
-        "max_shards_per_cycle": 1,
+        "max_shards_per_cycle": 0,
         "max_shard_mb": 400,
         "extract_png_samples_per_shard": 40,
         "description": "OpenDataLab PM4Bench-QGO synthetic multilingual OCR corpus with Thai script rows & embedded images (Apache-2.0, eval/RAG-only)",
@@ -612,7 +613,7 @@ for job in jobs {
 
 THAI_DIGITS_MAP = str.maketrans("0123456789", "๐๑๒๓๔๕๖๗๘๙")
 _ASCII_CODE_OR_DIGITS_RE = re.compile(
-    r"[A-Za-z][A-Za-z0-9._/-]*\d[A-Za-z0-9._/-]*|\d+[A-Za-z][A-Za-z0-9._/-]*|(\d+)"
+    r"[A-Za-z][A-Za-z0-9._/-]*\d[A-Za-z0-9._/-]*|\d+-?[A-Za-z][A-Za-z0-9._/-]*|(\d+)"
 )
 
 
@@ -1947,6 +1948,14 @@ def _build_synthetic_sample(idx, rng, thai_pool):
             hosp = rng.choice([h for h in THAI_HOSPITALS if h.startswith(("โรงพยาบาล", "ศูนย์การแพทย์"))])
         if med_variant == "antenatal_anc_followup_slip":
             anc_id = f"ANC-{year}-{rng.randint(10000, 99999)}"
+            patient = rng.choice([
+                "นางสาวพิมพ์ชนก ศรีสุวรรณ",
+                "นางกัญญาณัฐ วงศ์สวัสดิ์",
+                "นางสาวชนิกานต์ เจริญสุข",
+                "นางปาริชาติ เลิศรัตนกุล",
+                "นางสาวณัฐณิชา เกียรติดำรง",
+                "นางสุภัสสรา อัศวเมธี",
+            ])
             ga_weeks = rng.randint(16, 37)
             gravida_para = rng.choice(["G1P0", "G2P1", "G3P2"])
             fhs_bpm = rng.randint(132, 156)
@@ -1967,7 +1976,10 @@ def _build_synthetic_sample(idx, rng, thai_pool):
                 ["อายุครรภ์ / ครรภ์ที่", "ความดัน / น้ำหนักมารดา", "ยอดมดลูก / หัวใจทารก", "ผลตรวจปัสสาวะคัดกรอง", "ยาบำรุงครรภ์และการนัดหมาย"],
                 [f"GA {ga_weeks} สัปดาห์ ({gravida_para})", f"BP {sys_bp}/{dia_bp} mmHg / {weight_kg} กก.", f"FH {fundal_cm} ซม. / FHS {fhs_bpm} ครั้ง/นาที", urine_screen, f"{supp_rx} (นัดอีก {next_wks} สัปดาห์)"],
             ]
-            ftr_lines = [f"คำแนะนำมารดาตั้งครรภ์: นับลูกดิ้นทุกวันหลังมื้ออาหาร หากลูกดิ้นน้อยกว่า 10 ครั้งใน 12 ชั่วโมงให้มาพบแพทย์ทันที"]
+            if ga_weeks >= 28:
+                ftr_lines = ["คำแนะนำมารดาตั้งครรภ์: นับลูกดิ้นทุกวันหลังมื้ออาหาร หากลูกดิ้นน้อยกว่า 10 ครั้งใน 12 ชั่วโมงให้มาพบแพทย์ทันที"]
+            else:
+                ftr_lines = ["คำแนะนำมารดาตั้งครรภ์: รับประทานยาบำรุงครรภ์สม่ำเสมอ หากมีเลือดออกผิดปกติ ปวดท้องรุนแรง หรือน้ำเดินก่อนกำหนดให้มาพบแพทย์ทันที"]
             lines = [
                 *hdr_lines,
                 f"อายุครรภ์: GA {ga_weeks} สัปดาห์ ({gravida_para}) | BP {sys_bp}/{dia_bp} mmHg | น้ำหนัก {weight_kg} กก. | ยอดมดลูก {fundal_cm} ซม. | หัวใจทารก {fhs_bpm} ครั้ง/นาที",
@@ -4478,23 +4490,29 @@ def _extract_parquet_ocr_text(row):
     """Extract OCR ground-truth text from a parquet row, preferring explicit ground-truth/answer over VQA prompts."""
     rm_obj = row.get("reward_model") if isinstance(row.get("reward_model"), dict) else {}
     ei_obj = row.get("extra_info") if isinstance(row.get("extra_info"), dict) else {}
-    has_qa_pair = bool(row.get("question")) and bool(row.get("answer"))
+    ans_val = row.get("answer")
+    has_nonempty_ans = ans_val is not None and (not isinstance(ans_val, str) or bool(ans_val.strip()))
+    has_qa_pair = bool(row.get("question") or row.get("query") or row.get("prompt") or row.get("text")) and has_nonempty_ans
     txt_val = (
         row.get("transcription")
         or row.get("ground_truth_text")
         or row.get("ground_truth")
         or row.get("markdown")
         or row.get("ocr_text")
-        or (row.get("answer") if has_qa_pair else None)
-        or row.get("text")
-        or row.get("embedded_text_preview")
-        or row.get("content")
-        or row.get("label")
-        or row.get("answer")
-        or rm_obj.get("ground_truth")
-        or ei_obj.get("answer")
-        or ""
     )
+    if (txt_val is None or (isinstance(txt_val, str) and not txt_val.strip())) and has_qa_pair:
+        txt_val = ans_val
+    if txt_val is None or (isinstance(txt_val, str) and not txt_val.strip()):
+        txt_val = (
+            row.get("text")
+            or row.get("embedded_text_preview")
+            or row.get("content")
+            or row.get("label")
+            or (ans_val if has_nonempty_ans else None)
+            or rm_obj.get("ground_truth")
+            or ei_obj.get("answer")
+            or ""
+        )
     if isinstance(txt_val, (dict, list)):
         return json.dumps(txt_val, ensure_ascii=False)
     return str(txt_val).strip()
@@ -4539,12 +4557,22 @@ def _verify_ocr_dataset_meta(ds, spec_bucket, spec_license, meta):
 
 
 _THAI_ID_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?<!\d\.)[1-8](?:\d{12}|-\d{4}-\d{5}-\d{2}-\d| \d{4} \d{5} \d{2} \d)(?![A-Za-z0-9])(?!\.\d)"
+    r"(?<![A-Za-z0-9-])(?<!\d\.)[1-8](?:\d{12}|-\d{4}-\d{5}-\d{2}-\d| \d{4} \d{5} \d{2} \d)(?![A-Za-z0-9])(?!\.\d)"
+)
+_OCR_TS_KEY_PREFIX_RE = re.compile(
+    r"[\"']?(?:created_?at|updated_?at|deleted_?at|started_?at|ended_?at|modified_?at|expires_?at|last_?seen"
+    r"|timestamp|time|ts|date|epoch(?:_ms)?|ms|millis)[\"']?\s*[:=]\s*[\"']?$",
+    re.I,
 )
 _THAI_PHONE_RE = re.compile(
     r"(?<![A-Za-z0-9])(?<!\d\.)(?:\+66[- ]?[689]\d[- ]?\d{3}[- ]?\d{4}|0[689]\d[- ]?\d{3}[- ]?\d{4})(?![A-Za-z0-9])(?!\.\d)"
 )
-_CORRUPTED_THAI_COMBINING_RE = re.compile(r"([\u0e31\u0e34-\u0e3a\u0e47-\u0e4e])\1")
+_CORRUPTED_THAI_COMBINING_RE = re.compile(r"([\u0e31\u0e34-\u0e3a\u0e47-\u0e4e])\1+")
+_CONFLICTING_THAI_SLOT_MARKS_RE = re.compile(
+    r"(?:([\u0e48-\u0e4b])(?!\1)[\u0e48-\u0e4b]"
+    r"|([\u0e31\u0e34-\u0e37])(?!\2)[\u0e31\u0e34-\u0e37]"
+    r"|([\u0e38\u0e39\u0e3a])(?!\3)[\u0e38\u0e39\u0e3a])"
+)
 _OCR_CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _TIS620_MOJIBAKE_RE = re.compile(
     r"(?:[\u00a1-\u00ff\u0152\u0153\u0160\u0161\u0178\u017d\u017e\u0192\u02c6\u02dc"
@@ -4664,12 +4692,28 @@ def _format_datacluster_annotations_to_text(meta_row):
     return "\n".join(lines).strip()
 
 
+def _redact_ocr_thai_ids(txt_str):
+    if not txt_str:
+        return ""
+    def _repl(m):
+        val = m.group(0)
+        if "-" not in val and " " not in val:
+            prefix = txt_str[max(0, m.start() - 40):m.start()]
+            if _OCR_TS_KEY_PREFIX_RE.search(prefix):
+                return val
+        return "[TH_ID_REDACTED]"
+    return _THAI_ID_RE.sub(_repl, txt_str)
+
+
 def _sanitize_ocr_text(txt_str):
     txt_str = txt_str or ""
     if "\ufffd" in txt_str or _OCR_CONTROL_CHAR_RE.search(txt_str):
         return ""
+    if _CONFLICTING_THAI_SLOT_MARKS_RE.search(txt_str):
+        return ""
     if len(_CORRUPTED_THAI_COMBINING_RE.findall(txt_str)) >= 3:
         return ""
+    txt_str = _CORRUPTED_THAI_COMBINING_RE.sub(r"\1", txt_str)
     if len(_TIS620_MOJIBAKE_RE.findall(txt_str)) >= 2:
         return ""
     if _THAI_PDF_CMAP_RE.search(txt_str) or _THAI_PDF_PUA_RE.search(txt_str):
@@ -4712,7 +4756,7 @@ def _sanitize_ocr_text(txt_str):
             or cf.SYNTHETIC_STUB_SLOP_RE.search(txt_str)
         ):
             return ""
-    txt_str = _THAI_ID_RE.sub("[TH_ID_REDACTED]", txt_str)
+    txt_str = _redact_ocr_thai_ids(txt_str)
     txt_str = _THAI_PHONE_RE.sub("[PHONE_REDACTED]", txt_str)
     txt_str = _OCR_ZERO_WIDTH_RE.sub("", txt_str)
     txt_str = _OCR_HTML_COMMENT_RE.sub("", txt_str)

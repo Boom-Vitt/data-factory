@@ -60,7 +60,12 @@ EMPTY_CODE_STUB_RE = re.compile(
 )
 THAI_SCRIPT_RE = re.compile(r"[\u0e00-\u0e7f]{2,}")
 THAI_PII_ID_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?<!\d\.)[1-8](?:\d{12}|-\d{4}-\d{5}-\d{2}-\d| \d{4} \d{5} \d{2} \d)(?![A-Za-z0-9])(?!\.\d)"
+    r"(?<![A-Za-z0-9-])(?<!\d\.)[1-8](?:\d{12}|-\d{4}-\d{5}-\d{2}-\d| \d{4} \d{5} \d{2} \d)(?![A-Za-z0-9])(?!\.\d)"
+)
+_TS_KEY_PREFIX_RE = re.compile(
+    r"[\"']?(?:created_?at|updated_?at|deleted_?at|started_?at|ended_?at|modified_?at|expires_?at|last_?seen"
+    r"|timestamp|time|ts|date|epoch(?:_ms)?|ms|millis)[\"']?\s*[:=]\s*[\"']?$",
+    re.I,
 )
 THAI_PHONE_RE = re.compile(
     r"(?<![A-Za-z0-9])(?<!\d\.)(?:\+66[- ]?[689]\d[- ]?\d{3}[- ]?\d{4}|0[689]\d[- ]?\d{3}[- ]?\d{4})(?![A-Za-z0-9])(?!\.\d)"
@@ -376,6 +381,19 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "ayi-nedjimi/devsecops-pipeline-fr",
     "automatelab/mcp-servers-catalog",
     "vchirrav/github-actions-provenance-signed-untampered",
+    "wambosec/prompt-injections",
+    "isaacus/mleb-lexam",
+    "isaacus/mleb-scalr",
+    "isaacus/license-tldr-retrieval",
+    "isaacus/mteb-billsumca",
+    "isaacus/mteb-govreport",
+    "ibm-research/multihierttretrieval",
+    "wannaphong/thai-tourist-attraction-instruction",
+    "ismailtasdelen/securecodepairs",
+    "ismailtasdelen/unified-vulnerability-intelligence-dataset",
+    "ismailtasdelen/cvss-v4-qa",
+    "dpevzner/cybersecurity_reasoning_dataset",
+    "3nesdeniz/turkish-prompt-injection-1k",
 }
 
 SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
@@ -429,6 +447,20 @@ _STRAY_TEMPLATE_TAG_RE = re.compile(r"<\|(?:im_start|im_end|im_back|eot_id|start
 _INVISIBLE_BIDI_ZW_RE = re.compile(r"[\u200b\u200c\u2060\ufeff\u202a-\u202e\u2066-\u2069]")
 
 
+def _redact_thai_pii_ids(text):
+    """Redact Thai 13-digit IDs while preserving JSON/KV millisecond epoch timestamps (e.g. createdAt/time/Date)."""
+    if not text:
+        return ""
+    def _repl(m):
+        val = m.group(0)
+        if "-" not in val and " " not in val:
+            prefix = text[max(0, m.start() - 40):m.start()]
+            if _TS_KEY_PREFIX_RE.search(prefix):
+                return val
+        return "[TH_ID_REDACTED]"
+    return THAI_PII_ID_RE.sub(_repl, text)
+
+
 def _redact_all(text):
     out = cf.redact(text or "")
     out = _HTML_STYLE_AND_LDJSON_RE.sub("", out)
@@ -436,7 +468,7 @@ def _redact_all(text):
     out = _STRAY_TEMPLATE_TAG_RE.sub(" ", out)
     out = _INVISIBLE_BIDI_ZW_RE.sub("", out)
     out = out.replace("\u0e4d\u0e32", "\u0e33").replace("\u0e4d \u0e32", "\u0e33")
-    out = THAI_PII_ID_RE.sub("[TH_ID_REDACTED]", out)
+    out = _redact_thai_pii_ids(out)
     out = THAI_PHONE_RE.sub("[PHONE_REDACTED]", out)
     out = _THAI_BROKEN_SPACE_AM_RE.sub("\\1\u0e33", out)
     out = _THAI_BROKEN_COMBINING_SPACE_RE.sub(r"\1\2", out)
@@ -491,6 +523,52 @@ def _is_blind_vqa_metadata_stub(clean_dict):
     if isinstance(ocr_v, str) and len(ocr_v.strip()) >= 60 and '"BlockType"' not in ocr_v[:240]:
         return False
     return True
+
+
+_BENCH_META_PROSE_KEYS = (
+    "text", "content", "prompt", "question", "instruction", "query", "input",
+    "answer", "response", "output", "solution", "code", "patch", "test_patch",
+    "problem_statement", "markdown", "messages", "conversations", "message",
+    "description", "summary", "body", "cve_description", "diff",
+)
+_SESSION_EVENT_STUB_TYPES = frozenset({
+    "session", "turn/start", "turn/end", "agent/inbox/spliced", "heartbeat",
+})
+_RANK_MANIFEST_KEYS = frozenset({
+    "rank", "seed", "task_id", "task", "instance_id", "split", "id", "idx", "index",
+    "benchmark", "field_pass_rate", "spread_across_agents", "trial_noise", "n_agents",
+})
+
+
+def _is_benchmark_metadata_stub(clean_dict):
+    """Reject zero-prose benchmark manifest pointers, leaderboard score rows, trace session headers, and empty verification stubs."""
+    if not isinstance(clean_dict, dict) or not clean_dict:
+        return False
+    for pk in _BENCH_META_PROSE_KEYS:
+        v = clean_dict.get(pk)
+        if isinstance(v, str) and len(v.strip()) >= 30:
+            return False
+        if isinstance(v, (list, dict)) and len(v) > 0:
+            return False
+    keys_lo = {str(k).strip().lower() for k in clean_dict.keys()}
+    # 1. Rank/seed/task-ID manifest or leaderboard pass-rate score rows (e.g. swegym-1k-rootless-apptainer, terminal-bench-mini)
+    if keys_lo <= _RANK_MANIFEST_KEYS and ({"task_id", "seed"} <= keys_lo or {"benchmark", "field_pass_rate"} <= keys_lo):
+        return True
+    # 2. Agent trace session/turn lifecycle event headers with no message payload
+    ev_type = str(clean_dict.get("type") or "").strip().lower()
+    if ev_type in _SESSION_EVENT_STUB_TYPES and ({"cwd", "version"} & keys_lo or {"seq", "turn"} & keys_lo):
+        data_val = clean_dict.get("data")
+        if not isinstance(data_val, dict) or len(json.dumps(data_val, ensure_ascii=False, default=str)) < 80:
+            return True
+    # 3. Empty SWE-Gym verification audit rows (label_counts / has_false_positive / hardened with empty tests & null test_file)
+    if {"instance_id", "has_false_positive", "hardened"} <= keys_lo:
+        tests_v = clean_dict.get("tests")
+        if not tests_v and not clean_dict.get("test_file") and not clean_dict.get("checks"):
+            return True
+    # 4. Build-env status-only stubs (e.g. CWE-Bench-Java project_slug + jdk_version/mvn_version + status)
+    if {"project_slug", "status"} <= keys_lo and ({"jdk_version", "mvn_version", "gradle_version"} & keys_lo):
+        return True
+    return False
 
 
 def _is_hash_audit_metadata_stub(clean_dict):
@@ -1253,10 +1331,8 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_purple", "ai-agent-security-lab/autonomous-ai-agent-security-incidents-2026", "cc-by-4.0"),
     ("cyber_purple", "DivyaKarotra/agent-firewall-benchmark", "mit"),
     ("cyber_purple", "AYI-NEDJIMI/supply-chain-attacks-fr", "apache-2.0"),
-    ("cyber_blue", "lacg030175/CICIDS2017", "cc-by-4.0"),
-    ("cyber_blue", "flwrlabs/fed-phishing-urls", "apache-2.0"),
     ("cyber_blue", "AYI-NEDJIMI/nist-csf-fr", "apache-2.0"),
-    ("cyber_blue", "AYI-NEDJIMI/cis-controls-fr", "cc-by-4.0"),
+    ("cyber_blue", "AYI-NEDJIMI/cis-controls-fr", "apache-2.0"),
     ("thai_speech", "doanhlt/cabin-asr-distill-data", "cc-by-4.0"),
     ("thai_nlp_code", "pythainlp/blackboard_treebank_prompt", "cc-by-3.0"),
     ("thai_nlp_code", "Zeronicos/thai-tourist-attraction-text", "odc-by"),
@@ -1270,7 +1346,6 @@ VERIFIED_HF_ROW_SOURCES = [
     ("rag_frontier", "isaacus/echr-retrieval", "cc-by-4.0"),
     ("rag_frontier", "isaacus/mteb-BillSumUS", "cc0-1.0"),
     ("rag_frontier", "ddrg/math_formula_retrieval", "cc-by-4.0"),
-    ("rag_frontier", "ibm-research/argument_quality_ranking_30k", "cc-by-3.0"),
     ("rag_frontier", "clarin-pl/polichat-rag-evaluation", "cc-by-4.0"),
     ("cyber_red", "dpevzner/Cybersecurity_Reasoning_Dataset", "apache-2.0"),
     ("cyber_red", "wambosec/prompt-injections", "mit"),
@@ -1281,10 +1356,7 @@ VERIFIED_HF_ROW_SOURCES = [
     ("thai_nlp_code", "pythainlp/wisesight_sentiment_prompt", "cc0-1.0"),
     ("thai_nlp_code", "pythainlp/thailand-policy-statements", "cc0-1.0"),
     ("thai_nlp_code", "pythainlp/thai-open-data-go-th", "cc-by-3.0"),
-    ("cyber_red", "neuralchemy/prompt-injection-intent", "apache-2.0"),
-    ("cyber_red", "neuralchemy/prompt-injection-severity", "apache-2.0"),
     ("cyber_red", "alirezaaminzadeh/pentestbrief-findings-corpus", "mit"),
-    ("cyber_purple", "alirezaaminzadeh/pentestforge-findings-corpus", "cc-by-4.0"),
     ("rag_frontier", "emretheus/jev-rag-benchmark", "mit"),
     ("devsecops_coding", "AYI-NEDJIMI/devsecops-pipeline-fr", "apache-2.0"),
     ("devsecops_coding", "automatelab/mcp-servers-catalog", "cc-by-4.0"),
@@ -1293,6 +1365,14 @@ VERIFIED_HF_ROW_SOURCES = [
     ("thai_nlp_code", "google/smol", "cc-by-4.0"),
     ("thai_nlp_code", "airesearch/CMDF_VISTEC", "cc-by-4.0"),
     ("thai_speech", "B-K/thai-w2p-ipa", "apache-2.0"),
+    ("rag_frontier", "isaacus/mleb-lexam", "cc-by-4.0"),
+    ("rag_frontier", "isaacus/mleb-scalr", "cc-by-4.0"),
+    ("rag_frontier", "isaacus/license-tldr-retrieval", "cc-by-3.0"),
+    ("rag_frontier", "isaacus/mteb-BillSumCA", "cc0-1.0"),
+    ("rag_frontier", "isaacus/mteb-GovReport", "cc-by-4.0"),
+    ("rag_frontier", "isaacus/mteb-EXCEPTIUS-en", "cc0-1.0"),
+    ("rag_frontier", "ibm-research/MultiHierttRetrieval", "cc-by-4.0"),
+    ("rag_frontier", "deepset/covid_qa_deepset", "apache-2.0"),
 ]
 
 _EXCLUDED_ROW_CIDS = (
@@ -5033,11 +5113,102 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
             if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
                 return rag_text, None
 
+    # Clean SQuAD-style extractive QA rows with centered evidence window (e.g., deepset/covid_qa_deepset)
+    if (
+        cat == "rag_frontier"
+        and not a
+        and isinstance(clean_dict.get("question"), str)
+        and isinstance(clean_dict.get("context"), str)
+        and isinstance(clean_dict.get("answers"), dict)
+        and not clean_dict.get("is_impossible")
+    ):
+        ans_texts = clean_dict["answers"].get("text")
+        ans_starts = clean_dict["answers"].get("answer_start")
+        if isinstance(ans_texts, list) and ans_texts and isinstance(ans_texts[0], str):
+            q_txt = _redact_all(clean_dict["question"].strip())[:600]
+            ans_txt = _redact_all(ans_texts[0].strip())[:1000]
+            full_ctx = clean_dict["context"]
+            start_pos = 0
+            if isinstance(ans_starts, list) and ans_starts and isinstance(ans_starts[0], int) and ans_starts[0] >= 0:
+                start_pos = ans_starts[0]
+            win_radius = 1100
+            win_lo = max(0, start_pos - win_radius)
+            win_hi = min(len(full_ctx), start_pos + len(ans_texts[0]) + win_radius)
+            if win_lo > 0:
+                sp = full_ctx.find(" ", win_lo)
+                if 0 < sp - win_lo < 80:
+                    win_lo = sp + 1
+            if win_hi < len(full_ctx):
+                sp = full_ctx.rfind(" ", win_lo, win_hi)
+                if sp > win_lo:
+                    win_hi = sp
+            ctx_excerpt = _redact_all(full_ctx[win_lo:win_hi].strip())[:2400]
+            if (
+                len(q_txt) >= 12
+                and len(ans_txt) >= 12
+                and len(ctx_excerpt) >= 60
+                and ans_txt.lower() not in TRIVIAL_SFT_ANSWERS
+                and not _is_slop_text(ans_txt)
+                and not _is_slop_text(ctx_excerpt)
+            ):
+                rag_text = (
+                    f"Source Dataset: {ds_name} (#{row_idx})\n"
+                    f"Question: {q_txt}\nContext:\n{ctx_excerpt}\nAnswer: {ans_txt}"
+                )[:3600]
+                user_p = (
+                    "Answer the following question using strictly the provided scientific context passage:\n\n"
+                    f"Question: {q_txt}\n\nContext:\n{ctx_excerpt}"
+                )
+                if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                    return rag_text, [
+                        {"role": "user", "content": user_p},
+                        {"role": "assistant", "content": ans_txt},
+                    ]
+
+    # Clean EXCEPTIUS European legislative emergency-measure rows (isaacus/mteb-EXCEPTIUS-en)
+    if (
+        cat == "rag_frontier"
+        and not a
+        and ds_name.lower() == "isaacus/mteb-exceptius-en"
+        and isinstance(clean_dict.get("text"), str)
+        and isinstance(clean_dict.get("label"), list)
+    ):
+        _exceptius_map = {
+            0: "state of emergency",
+            1: "restrictions of fundamental rights and civil liberties",
+            2: "restrictions of daily liberties",
+            3: "closures / lockdown",
+            4: "suspension of international cooperation and commitments",
+            5: "police mobilization",
+            6: "army mobilization",
+            7: "government oversight",
+        }
+        leg_txt = _redact_all(clean_dict["text"].strip())[:2400]
+        lbl_names = [_exceptius_map[int(i)] for i in clean_dict["label"] if isinstance(i, int) and int(i) in _exceptius_map]
+        if len(leg_txt) >= 35 and lbl_names and not _is_slop_text(leg_txt):
+            lbl_str = ", ".join(lbl_names)
+            rag_text = (
+                f"Source Dataset: {ds_name} (#{row_idx})\n"
+                f"Legislative Measure Text: {leg_txt}\nCategories: {lbl_str}"
+            )[:3600]
+            user_p = (
+                "Classify the applicable emergency-legislation measure categories for the following European legislative excerpt "
+                "(choose from: state of emergency; restrictions of fundamental rights and civil liberties; restrictions of daily liberties; "
+                "closures / lockdown; suspension of international cooperation and commitments; police mobilization; army mobilization; government oversight):\n\n"
+                f"{leg_txt}"
+            )
+            asst_r = f"Applicable emergency-legislation categories: {lbl_str}."
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text, [
+                    {"role": "user", "content": user_p},
+                    {"role": "assistant", "content": asst_r},
+                ]
+
     # Generic structured fallback
     ds_lo = ds_name.lower()
     if any(k in ds_lo for k in ("gym-runs", "rcp-ndcg", "economics_reports_v2", "docvqa_test", "infovqa_test", "tatdqa_test")):
         return None, None
-    if _is_rl_path_pointer_stub(clean_dict) or _is_blind_vqa_metadata_stub(clean_dict) or _is_bare_rdf_stub(clean_dict) or _is_hash_audit_metadata_stub(clean_dict) or _is_ir_qrels_id_stub(clean_dict):
+    if _is_rl_path_pointer_stub(clean_dict) or _is_blind_vqa_metadata_stub(clean_dict) or _is_bare_rdf_stub(clean_dict) or _is_hash_audit_metadata_stub(clean_dict) or _is_ir_qrels_id_stub(clean_dict) or _is_benchmark_metadata_stub(clean_dict):
         return None, None
     if _is_non_cyber_safety_redteam_row(cat, clean_dict):
         return None, None
@@ -5237,8 +5408,8 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                     _thai_shards = [f for f in data_files if re.search(r"(?:^|/|_|-)(?:th|tha|thai)(?:/|_|-|\.)", f.lower())]
                     if _thai_shards and (len(data_files) - len(_thai_shards)) >= 3:
                         data_files = _thai_shards
-                if cat == "rag_frontier" and ds.lower().startswith(("mteb/", "isaacus/")):
-                    _prose_shards = [f for f in data_files if not re.search(r"(?:^|/|-|_)(?:qrels|top_ranked)(?:/|\.|$)|(?:^|/)default\.jsonl$", f.lower())]
+                if cat == "rag_frontier" and ds.lower().startswith(("mteb/", "isaacus/", "ibm-research/", "mteb-br/")):
+                    _prose_shards = [f for f in data_files if not re.search(r"(?:^|/|-|_)(?:qrels|top_ranked|qid_uid)(?:/|\.|$)|(?:^|/)default\.jsonl$|\.default\.mteb\.jsonl$", f.lower())]
                     if _prose_shards:
                         data_files = _prose_shards
                 if ds.lower() == "samliumay/turkish_cyber_security_controls_benchmark":

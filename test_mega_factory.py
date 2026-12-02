@@ -3017,8 +3017,6 @@ for _v_bp in (
     ("cyber_purple", "ai-agent-security-lab/autonomous-ai-agent-security-incidents-2026"),
     ("cyber_purple", "DivyaKarotra/agent-firewall-benchmark"),
     ("cyber_purple", "AYI-NEDJIMI/supply-chain-attacks-fr"),
-    ("cyber_blue", "lacg030175/CICIDS2017"),
-    ("cyber_blue", "flwrlabs/fed-phishing-urls"),
     ("cyber_blue", "AYI-NEDJIMI/nist-csf-fr"),
     ("cyber_blue", "AYI-NEDJIMI/cis-controls-fr"),
 ):
@@ -3224,7 +3222,6 @@ for _df02_ds in (
     "isaacus/echr-retrieval",
     "isaacus/mteb-billsumus",
     "ddrg/math_formula_retrieval",
-    "ibm-research/argument_quality_ranking_30k",
     "clarin-pl/polichat-rag-evaluation",
 ):
     assert _df02_ds in _df02_verified_lo, f"Missing DF-02 verified source {_df02_ds}"
@@ -3464,5 +3461,114 @@ _w2p_r, _w2p_s = bulk_harvester._row_to_rag_and_sft(
     {"text": "กกุธภัณฑ์", "phoneme": "k a ˨˩ . k u t ˨˩ . tʰ a ˦˥ . pʰ an ˧"},
 )
 assert _w2p_r and _w2p_s and "Phoneme/IPA:" in _w2p_r and "k a ˨˩" in _w2p_s[1]["content"], (_w2p_r, _w2p_s)
+
+# DF-06 (2026-12-02 19:35): Verify quarantined/ShareAlike sources excluded from VERIFIED_HF_ROW_SOURCES, WamboSec RAG-only, narawit16 eval_only
+_df06_verified_lo = {ds.lower() for _, ds, _ in bulk_harvester.VERIFIED_HF_ROW_SOURCES}
+for _df06_blocked in (
+    "ibm-research/argument_quality_ranking_30k",
+    "neuralchemy/prompt-injection-intent",
+    "neuralchemy/prompt-injection-severity",
+    "alirezaaminzadeh/pentestforge-findings-corpus",
+    "on1onmangoes/terminal-bench-science",
+    "lacg030175/cicids2017",
+    "flwrlabs/fed-phishing-urls",
+):
+    assert _df06_blocked not in _df06_verified_lo, f"Quarantined/ShareAlike source leaked into VERIFIED_HF_ROW_SOURCES: {_df06_blocked}"
+assert "wambosec/prompt-injections" in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES
+_narawit_spec = next(s for s in thai_ocr_forge.REAL_THAI_OCR_DATASETS if s["dataset"] == "narawit16/thai-govern-test-ocr")
+assert _narawit_spec.get("eval_only") is True, _narawit_spec
+
+# DF-07 (2026-12-02 19:45): Preserve JSON ms timestamps & negative IDs from TH_ID false positives, reject benchmark metadata stubs,
+# repair 1-2 identical Thai combining-mark double-taps, reject conflicting mixed Thai tone/vowel marks, and harden VQA answer precedence
+_ts_json = '{"createdAt": 1731528492000, "Date": 1528848000000, "time": 1731528492123, "chat_id": -1001234567890, "citizen_id": "1100701234567"}'
+_ts_red = bulk_harvester._redact_all(_ts_json)
+assert '"createdAt": 1731528492000' in _ts_red and '"Date": 1528848000000' in _ts_red and '"time": 1731528492123' in _ts_red, _ts_red
+assert "-1001234567890" in _ts_red, _ts_red
+assert "1100701234567" not in _ts_red and "[TH_ID_REDACTED]" in _ts_red, _ts_red
+
+assert bulk_harvester._row_to_rag_and_sft(
+    "devsecops_coding", "laion/swegym-1k-rootless-apptainer", "mit", 1,
+    {"rank": 1, "seed": "swegym1k-overfit-v1", "task_id": "swegym-0052"},
+) == (None, None)
+assert bulk_harvester._row_to_rag_and_sft(
+    "devsecops_coding", "LocalLLaMA/terminal-bench-mini", "mit", 1,
+    {"task": "filter-js-from-html", "benchmark": "terminal-bench-2.0", "field_pass_rate": 0.1189, "spread_across_agents": 0.31, "trial_noise": 0.0222, "n_agents": 37},
+) == (None, None)
+assert bulk_harvester._row_to_rag_and_sft(
+    "devsecops_coding", "Lottolabs/terminal-bench-2.1-qwen3.8-27b-traces", "apache-2.0", 1,
+    {"cwd": "/app", "id": "01a01a01-bfff-7000-a158-d84a285cfa8e", "timestamp": "2026-08-19T12:31:57.439Z", "type": "session", "version": 3},
+) == (None, None)
+assert bulk_harvester._row_to_rag_and_sft(
+    "devsecops_coding", "Arist12/SWE-Gym-Verified", "apache-2.0", 1,
+    {"instance_id": "Project-MONAI__MONAI-1011", "n_patches": 8, "label_counts": {"correct": 7}, "has_false_positive": False, "hardened": False, "test_file": None, "tests": [], "checks": None},
+) == (None, None)
+assert bulk_harvester._row_to_rag_and_sft(
+    "cyber_yellow", "iris-sast/CWE-Bench-Java", "mit", 1,
+    {"project_slug": "perwendel__spark_CVE-2018-9159_2.7.1", "status": "success", "jdk_version": "8u202", "mvn_version": "3.5.0"},
+) == (None, None)
+
+# Thai OCR combining-mark repair (1-2 identical double-taps) vs rejection (conflicting mixed tone/vowel marks)
+assert thai_ocr_forge._sanitize_ocr_text("ชี้วัดข้อเสนอการปฏิบััติราชการ") == "ชี้วัดข้อเสนอการปฏิบัติราชการ"
+assert thai_ocr_forge._sanitize_ocr_text("มีละครผู้หญิงโรงใหญ่่อยู่") == "มีละครผู้หญิงโรงใหญ่อยู่"
+assert thai_ocr_forge._sanitize_ocr_text("อยู่บ้านนี้ดีกว่า") == "อยู่บ้านนี้ดีกว่า"
+assert thai_ocr_forge._sanitize_ocr_text("ต่ำกว่าหรือต่้ากว่าชั้นประถม") == "", "Conflicting mixed Thai tone marks (่้) must be rejected"
+assert thai_ocr_forge._sanitize_ocr_text("ขายกันอยุู่ตามท้องตลาด") == "", "Conflicting mixed Thai below-vowels (ุู) must be rejected"
+assert thai_ocr_forge._sanitize_ocr_text('{"createdAt": 1731528492000, "note": "บัตร 1100701234567"}') == '{"createdAt": 1731528492000, "note": "บัตร [TH_ID_REDACTED]"}'
+assert thai_ocr_forge._extract_parquet_ocr_text({"text": "คำถามในภาพมีกี่ชิ้น", "answer": 0}) == "0"
+assert thai_ocr_forge._extract_parquet_ocr_text({"prompt": "อ่านป้ายในภาพ", "answer": "สถานีกลางกรุงเทพอภิวัฒน์"}) == "สถานีกลางกรุงเทพอภิวัฒน์"
+
+# DF-02 (2026-12-02 19:50): 8 verified free_commercial RAG/QA sources (MLEB LEXam/SCALR/LicenseTLDR/BillSumCA/GovReport/EXCEPTIUS,
+# IBM MultiHierttRetrieval, deepset COVID-QA) + SQuAD centered-window & EXCEPTIUS legal measure extractors
+_df02_new_verified = {ds for c, ds, _ in bulk_harvester.VERIFIED_HF_ROW_SOURCES if c == "rag_frontier"}
+for _df02_ds in (
+    "isaacus/mleb-lexam",
+    "isaacus/mleb-scalr",
+    "isaacus/license-tldr-retrieval",
+    "isaacus/mteb-BillSumCA",
+    "isaacus/mteb-GovReport",
+    "isaacus/mteb-EXCEPTIUS-en",
+    "ibm-research/MultiHierttRetrieval",
+    "deepset/covid_qa_deepset",
+):
+    assert _df02_ds in _df02_new_verified, f"Missing verified DF-02 source: {_df02_ds}"
+for _df02_ro in (
+    "isaacus/mleb-lexam",
+    "isaacus/mleb-scalr",
+    "isaacus/license-tldr-retrieval",
+    "isaacus/mteb-billsumca",
+    "isaacus/mteb-govreport",
+    "ibm-research/multihierttretrieval",
+):
+    assert _df02_ro in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES, _df02_ro
+
+_cov_prefix = "Scientific background sentence. " * 90
+_cov_ans = "Mother-to-child transmission (MTCT) is the main cause of HIV-1 infection in children worldwide."
+_cov_r, _cov_s = bulk_harvester._row_to_rag_and_sft(
+    "rag_frontier",
+    "deepset/covid_qa_deepset",
+    "apache-2.0",
+    0,
+    {
+        "document_id": 630,
+        "context": _cov_prefix + _cov_ans + " Follow-up clinical discussion.",
+        "question": "What is the main cause of HIV-1 infection in children?",
+        "is_impossible": False,
+        "id": 262,
+        "answers": {"text": [_cov_ans], "answer_start": [len(_cov_prefix)]},
+    },
+)
+assert _cov_r and _cov_ans in _cov_r and _cov_s and _cov_ans in _cov_s[0]["content"] and _cov_s[1]["content"] == _cov_ans, (_cov_r, _cov_s)
+
+_exc_r, _exc_s = bulk_harvester._row_to_rag_and_sft(
+    "rag_frontier",
+    "isaacus/mteb-EXCEPTIUS-en",
+    "cc0-1.0",
+    0,
+    {
+        "text": "As of Friday 7 February 2020, a total of 620 UK tests have concluded, of which 617 were confirmed negative and 3 positive.",
+        "label": [2, 7],
+    },
+)
+assert _exc_r and "government oversight" in _exc_r and _exc_s and "restrictions of daily liberties" in _exc_s[1]["content"], (_exc_r, _exc_s)
 
 print("mega_factory ok")

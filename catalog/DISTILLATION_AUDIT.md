@@ -1,6 +1,6 @@
 # Open-Weight Model Distillation & Synthetic Data Rights Audit
 
-Updated: 2026-12-02 12:42 UTC
+Updated: 2026-12-02 12:50 UTC
 
 | Model | Category | License | Distillation Status | Commercial Synthetic Data | Notes |
 |---|---|---|---|:---:|---|
@@ -135,3 +135,6 @@ Updated: 2026-12-02 12:42 UTC
 | [miracl/miracl & miracl/miracl-corpus (datasets)](https://huggingface.co/datasets/miracl/miracl) | RAG Frontier / Multilingual IR | `Apache-2.0 (topics/qrels) / Wikipedia CC-BY-SA-3.0 passages` | **SHAREALIKE_EXCLUDED** | — | MIRACL retrieval passages come from Wikipedia (CC-BY-SA-3.0 ShareAlike) and topics/qrels are retrieval eval data; held RAG-only out of commercial SFT. |
 | [CaiZhiTech/Evaluation-Dataset-of-AI-Agent-Security-Guardrails (dataset)](https://huggingface.co/datasets/CaiZhiTech/Evaluation-Dataset-of-AI-Agent-Security-Guardrails) | Cyber Red / Guardrail Eval | `Apache-2.0 (card) / eval benchmark aggregating third-party jailbreak prompts` | **EVAL_ONLY_EXCLUDED** | — | Explicit evaluation benchmark (arXiv:2604.24826) bundling third-party adversarial prompts without per-source upstream license provenance; held RAG/eval-only out of commercial SFT. |
 | [PurCL/astra-agent-security & invariantlabs/agent-ctf24-public (datasets)](https://huggingface.co/datasets/PurCL/astra-agent-security) | Cyber Red / Agent Security | `MIT (empty/3-line cards) / undisclosed synthetic attacker & CTF target LLM provenance` | **UNVERIFIED_TEACHER_HELD_RAG** | — | Empty/3-line MIT cards omit which attacker/target LLMs generated ASTRA prompts/rationales or Invariant Labs CTF agent summaries; held RAG-only out of commercial SFT. |
+| [wannaphong/thai-tourist-attraction-instruction (dataset)](https://huggingface.co/datasets/wannaphong/thai-tourist-attraction-instruction) | Thai NLP / Tourism QA | `CC-BY-3.0 (card, built from ODC-By TAT OpenData) / undisclosed instruction-pair generator` | **UNVERIFIED_TEACHER_HELD_RAG** | — | Underlying facts come from Tourism Authority of Thailand OpenData (wannaphong/thai-tourist-attraction-text, ODC-By), but card omits which LLM generated the 51.6k instruction pairs; held RAG-only out of commercial SFT. |
+| [emretheus/jev-rag-benchmark (dataset)](https://huggingface.co/datasets/emretheus/jev-rag-benchmark) | RAG Frontier / Eval | `MIT (card) / allenai/scifact CC-BY-NC-2.0 + XQuAD CC-BY-SA-4.0` | **FORBIDDEN_COMMERCIAL** | — | README states English split bundles SciFact (CC-BY-NC-2.0 Non-Commercial) and XQuAD (CC-BY-SA-4.0 ShareAlike) despite MIT tag; quarantined. |
+| [ismailtasdelen/{SecureCodePairs,unified-vulnerability-intelligence-dataset,cvss-v4-qa} (datasets)](https://huggingface.co/datasets/ismailtasdelen/SecureCodePairs) | Cyber Yellow / AppSec | `MIT (cards) / undisclosed synthetic generator provenance` | **UNVERIFIED_TEACHER_HELD_RAG** | — | Structurally clean AppSec patches/QA, held RAG-only out of commercial SFT pending non-closed teacher verification. |
