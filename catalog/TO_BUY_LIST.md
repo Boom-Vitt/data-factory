@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 07:03 UTC | Total items: 2429
+Updated: 2026-12-02 07:10 UTC | Total items: 2439
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2435,3 +2435,13 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | medium | `cyber_yellow` | Muneerali199/rakshak-cwe-v3-data | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Muneerali199/rakshak-cwe-v3-data |
 | high | `cyber_yellow` | LANA-CyberSecurity/owasp-asvs | `other` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/LANA-CyberSecurity/owasp-asvs |
 | high | `cyber_yellow` | semgrep/semgrep-ocaml | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/semgrep/semgrep-ocaml |
+| high | `devsecops_coding` | electricsheepafrica/africa-supply-chain-vendor-attacks | `other` | Missing or custom/unclear license (other) — audit or purchase rights before training | https://huggingface.co/datasets/electricsheepafrica/africa-supply-chain-vendor-attacks |
+| high | `devsecops_coding` | jamesdborin/Nemotron-RL-Agentic-Function-Calling-Pivot-v1-prompt-only | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/jamesdborin/Nemotron-RL-Agentic-Function-Calling-Pivot-v1-prompt-only |
+| high | `devsecops_coding` | kkzzhizhou/scoop-apps | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/kkzzhizhou/scoop-apps |
+| high | `devsecops_coding` | yan-labs/serenity-aleabitoreddit | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/yan-labs/serenity-aleabitoreddit |
+| high | `devsecops_coding` | terraform-aws-modules/terraform-aws-security-group | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/terraform-aws-modules/terraform-aws-security-group |
+| high | `devsecops_coding` | infiniumtek/terraform-review-agent | `mit` | Contains restricted/proprietary teacher model outputs (GPT/Grok/Llama/Claude distillation risk) | https://github.com/infiniumtek/terraform-review-agent |
+| medium | `devsecops_coding` | aquasecurity/katacoda-scenarios | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/aquasecurity/katacoda-scenarios |
+| high | `devsecops_coding` | ucsb-mlsec/terminal-bench-env | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/ucsb-mlsec/terminal-bench-env |
+| high | `devsecops_coding` | heartyguy/Apex2-Terminal-Bench-Agent | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/heartyguy/Apex2-Terminal-Bench-Agent |
+| high | `devsecops_coding` | Danau5tin/terminal-bench-rl | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/Danau5tin/terminal-bench-rl |

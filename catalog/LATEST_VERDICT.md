@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-070017
+# 10-Bot Data Factory Council — round-20261202-070902
 
-- **Timestamp**: 2026-12-02T07:03:42.293656+00:00
+- **Timestamp**: 2026-12-02T07:10:59.156028+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 416 | **Duplicates Dropped**: 399
-- **Approved Free Commercial (RAG + Fine-tune)**: 1
+- **Candidates Scraped**: 129 | **Duplicates Dropped**: 54
+- **Approved Free Commercial (RAG + Fine-tune)**: 26
 - **Approved ShareAlike (RAG only, flagged)**: 3
-- **Routed to To-Buy / License Wishlist**: 5
-- **Rejected (Low Quality)**: 8
+- **Routed to To-Buy / License Wishlist**: 10
+- **Rejected (Low Quality)**: 36
 
 ## 10-Bot Debate Summary
 
@@ -27,10 +27,10 @@
 |---|---:|---:|---|
 | `rag_frontier` | 0 | 0 | — |
 | `cyber_blue` | 0 | 0 | — |
-| `cyber_red` | 1 | 1 | mandiant/commando-vm |
+| `cyber_red` | 0 | 0 | — |
 | `cyber_purple` | 0 | 0 | — |
-| `cyber_yellow` | 0 | 2 | — |
-| `devsecops_coding` | 0 | 0 | — |
+| `cyber_yellow` | 0 | 0 | — |
+| `devsecops_coding` | 26 | 3 | nvidia/Nemotron-RL-Agentic-Function-Calling-Pivot-v1 |
 | `thai_ocr` | 0 | 0 | — |
 | `thai_speech` | 0 | 0 | — |
 | `thai_nlp_code` | 0 | 0 | — |

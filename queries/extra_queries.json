@@ -4005,7 +4005,9 @@
       "all:((\"post-quantum\" OR \"FIPS 203\" OR \"FIPS 204\" OR \"ML-DSA\" OR \"ML-KEM\") AND (\"code signing\" OR \"Sigstore\" OR \"TLS\" OR \"DevSecOps\" OR \"PKI\")) AND (cat:cs.CR OR cat:cs.SE)",
       "all:((\"GenIaC-SecBench\" OR \"Kubecurity\" OR \"Kubernetes Misconfigurations in the Wild\" OR \"Inside Job\" OR \"network misconfigurations\") AND (\"Kubernetes\" OR \"IaC\" OR \"Terraform\" OR \"security\" OR \"benchmark\")) AND (cat:cs.CR OR cat:cs.SE)",
       "all:((\"Unpacking Security Scanners for GitHub Actions\" OR \"GitHub Actions Workflows\" OR \"SBOM manipulation\" OR \"SLSA\") AND (\"CI/CD\" OR \"supply chain\" OR \"provenance\" OR \"security\" OR \"SBOM\")) AND (cat:cs.CR OR cat:cs.SE)",
-      "all:((\"MCP Security Bench\" OR \"SCAN-MCP\" OR \"IssueTrojanBench\" OR \"SWE-CoWork\" OR \"SWE-Bench Pro\") AND (\"coding agent\" OR \"MCP\" OR \"tool use\" OR \"security\" OR \"benchmark\")) AND (cat:cs.CR OR cat:cs.SE)"
+      "all:((\"MCP Security Bench\" OR \"SCAN-MCP\" OR \"IssueTrojanBench\" OR \"SWE-CoWork\" OR \"SWE-Bench Pro\") AND (\"coding agent\" OR \"MCP\" OR \"tool use\" OR \"security\" OR \"benchmark\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"DevOps-Gym\" OR \"IaC-Eval\" OR \"IaC-Guard\" OR \"configuration drift\" OR \"SWE-Bench-Mutated\") AND (\"DevSecOps\" OR \"CI/CD\" OR \"Terraform\" OR \"OPA\" OR \"coding agent\" OR \"benchmark\")) AND (cat:cs.SE OR cat:cs.CR)",
+      "all:((\"eBPF\" OR \"Tracee\" OR \"Tetragon\" OR \"Falco\") AND (\"Kubernetes\" OR \"container\" OR \"syscall\") AND (\"attack detection\" OR \"intrusion\" OR \"runtime security\" OR \"dataset\")) AND (cat:cs.CR OR cat:cs.DC)"
     ],
     "hf_datasets": [
       {
@@ -4393,6 +4395,31 @@
         "search": "mcp-tool-poisoning-fixtures",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "iac-eval-v2",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "iac-drift-pairs",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "ebpf-k8s-attack-detection",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "SWE-rebench-V2-Filtered-Verified",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "mcp-clients",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -4454,7 +4481,9 @@
       "\"opentofu\" OR \"kyverno\" OR \"gatekeeper\" OR \"checkov\" \"iac\" OR \"kubernetes\" security stars:>150 pushed:>2026-01-01",
       "\"GenIaC-SecBench\" OR \"Kubecurity\" OR \"IssueTrojanBench\" OR \"SCAN-MCP\" OR \"dongsenzhang/MSB\" security OR benchmark",
       "\"SWEBench-Pro\" OR \"SWE-CoWork\" OR \"Long-Horizon-Terminal-Bench\" OR \"devopsbench-100\" stars:>10 pushed:>2025-06-01",
-      "\"github-actions\" (\"zizmor\" OR \"poutine\" OR \"actionlint\" OR \"harden-runner\" OR \"slsa-github-generator\") security stars:>50 pushed:>2026-01-01"
+      "\"github-actions\" (\"zizmor\" OR \"poutine\" OR \"actionlint\" OR \"harden-runner\" OR \"slsa-github-generator\") security stars:>50 pushed:>2026-01-01",
+      "\"DevOps-Gym\" OR \"iac-eval\" OR \"SWE-Bench-Mutated\" OR \"iac-drift\" benchmark OR security stars:>10 pushed:>2025-01-01",
+      "\"ebpf\" \"kubernetes\" (\"attack detection\" OR \"runtime security\" OR \"tracee\" OR \"tetragon\") stars:>30 pushed:>2026-01-01"
     ]
   }
 }
