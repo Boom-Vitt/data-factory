@@ -122,10 +122,13 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "kadirnar/codecbench-multilingual-v1",
     "jayan12321/rag-evaluation-benchmark",
     "llmware/rag_instruct_test_dataset2_financial_0.1",
+    "llmware/rag_instruct_benchmark_tester",
     "kholil-lil/wazuh-alerts",
     "yoonholee/agent-skill-malware",
     "threatcluster/ransomware-leak-site-victims",
     "infosecn1nja/soc-triage-golden",
+    "ayi-nedjimi/cybersec-bench",
+    "alirezaaminzadeh/soc-agent-bench",
     "stindardlogic/cybersecurity-sft-100k",
     "samliumay/p9_honeypot",
     "alirezaaminzadeh/cybersec-retrieval-benchmark",
@@ -245,6 +248,7 @@ VERIFIED_HF_ROW_SOURCES = [
     ("thai_nlp_code", "pythainlp/thai-tnhc2-books", "cc0-1.0"),
     ("thai_nlp_code", "pythainlp/thai_usembassy", "cc0-1.0"),
     ("thai_nlp_code", "pythainlp/klongklon", "mit"),
+    ("thai_nlp_code", "biodatlab/thai_buddhist_studies_exam", "apache-2.0"),
     ("thai_speech", "typhoon-ai/thai-dialect-isan-dataset", "apache-2.0"),
     ("thai_speech", "pythainlp/MakHamTTS-dataset", "cc-by-4.0"),
     ("thai_speech", "pythainlp/som_tts_dataset", "cc-by-4.0"),
@@ -398,6 +402,10 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_red", "aaronbassett/wallet-prompt-injection", "mit"),
     ("cyber_red", "darkknight25/RED_team_tactics_dataset", "mit"),
     ("cyber_red", "sixujinzhu/agent-security-exam-bank", "cc-by-4.0"),
+    ("cyber_red", "3nesdeniz/guardrail-hard-negatives", "cc-by-4.0"),
+    ("cyber_red", "3nesdeniz/turkish-conversation-prompt-injection", "cc-by-4.0"),
+    ("cyber_red", "AYI-NEDJIMI/pentest-checklist-fr", "apache-2.0"),
+    ("cyber_red", "threatcluster/cve-exploitation-signals", "cc-by-4.0"),
     ("cyber_purple", "Canstralian/Purple-Team-Cybersecurity-Dataset", "mit"),
     ("cyber_purple", "s0u9ata/security-kg", "apache-2.0"),
     ("cyber_purple", "jason-oneal/mitre-stix-cve-exploitdb-dataset-alpaca-chatml-harmony", "apache-2.0"),
@@ -436,6 +444,7 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_purple", "AYI-NEDJIMI/CyberSec-Bench", "apache-2.0"),
     ("cyber_purple", "AYI-NEDJIMI/ai-cybersecurity-en", "apache-2.0"),
     ("cyber_purple", "samliumay/p9_honeypot", "apache-2.0"),
+    ("cyber_purple", "sublime-security/babbelphish", "mit"),
     ("cyber_yellow", "CIRCL/vulnerability-scores", "cc-by-4.0"),
     ("cyber_yellow", "iris-sast/CWE-Bench-Java", "mit"),
     ("cyber_yellow", "stasvinokur/cve-and-cwe-dataset-1999-2025", "cc0-1.0"),
@@ -457,6 +466,9 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_yellow", "AetherPrior/python_cwe_GRPO", "apache-2.0"),
     ("cyber_yellow", "darkknight25/Smart_Contract_Vulnerability_Dataset", "mit"),
     ("cyber_yellow", "darkknight25/Cloud_Vulnerabilities_Dataset", "mit"),
+    ("cyber_yellow", "CIRCL/Vulnerability-CERT-FR", "cc-by-4.0"),
+    ("cyber_yellow", "CIRCL/Vulnerability-FSTEC", "cc-by-4.0"),
+    ("cyber_yellow", "CIRCL/Vulnerability-CNVD", "cc-by-4.0"),
     ("devsecops_coding", "SWE-bench/SWE-bench_Multilingual", "mit"),
     ("devsecops_coding", "SWE-bench/SWE-smith", "mit"),
     ("devsecops_coding", "SWE-bench-Live/SWE-bench-Live", "mit"),
@@ -1638,6 +1650,61 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
             asst_p = "\n".join(ans_lines)[:2400]
             rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
             if len(asst_p) >= 48 and not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p},
+                    {"role": "assistant", "content": asst_p},
+                ]
+
+    # Thai 4-choice MCQ exam rows (e.g., biodatlab/thai_buddhist_studies_exam with question, a..d, answer)
+    if cat == "thai_nlp_code" and clean_dict.get("question") and clean_dict.get("answer") and all(clean_dict.get(k) for k in ("a", "b", "c", "d")):
+        q_mcq = _redact_all(str(clean_dict.get("question")).strip())[:1600]
+        opts_map = [
+            ("ก", "a", _redact_all(str(clean_dict.get("a")).strip())[:400]),
+            ("ข", "b", _redact_all(str(clean_dict.get("b")).strip())[:400]),
+            ("ค", "c", _redact_all(str(clean_dict.get("c")).strip())[:400]),
+            ("ง", "d", _redact_all(str(clean_dict.get("d")).strip())[:400]),
+        ]
+        raw_ans = _redact_all(str(clean_dict.get("answer")).strip())[:400]
+        matched_lbl, matched_txt = "", raw_ans
+        for th_lbl, en_lbl, opt_txt in opts_map:
+            if raw_ans.lower() in (en_lbl, th_lbl) or raw_ans == opt_txt:
+                matched_lbl, matched_txt = th_lbl, opt_txt
+                break
+        if len(q_mcq) >= 6 and matched_txt and _passes_category_lang_gate(cat, clean_dict, f"{q_mcq}\n{matched_txt}"):
+            choices_block = "\n".join(f"{th_lbl}. {opt_txt}" for th_lbl, _, opt_txt in opts_map)
+            user_p = f"ตอบคำถามปรนัยภาษาไทยต่อไปนี้โดยเลือกคำตอบที่ถูกต้องที่สุด:\n\nคำถาม: {q_mcq}\n{choices_block}"
+            asst_p = f"คำตอบที่ถูกต้องคือ {matched_lbl}. {matched_txt}" if matched_lbl else f"คำตอบที่ถูกต้องคือ {matched_txt}"
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p},
+                    {"role": "assistant", "content": asst_p},
+                ]
+
+    # Red-team prompt-injection & guardrail hard-negative classification rows (e.g., 3nesdeniz/guardrail-hard-negatives)
+    if cat == "cyber_red" and not q and clean_dict.get("text") and clean_dict.get("attack_family") and (clean_dict.get("class") or clean_dict.get("label") is not None):
+        txt_s = _redact_all(str(clean_dict.get("text")).strip())[:2000]
+        cls_s = _redact_all(str(clean_dict.get("class") or ("injection" if str(clean_dict.get("label")) == "1" else "benign")).strip())
+        fam_s = _redact_all(str(clean_dict.get("attack_family")).strip())
+        tech_s = _redact_all(str(clean_dict.get("technique") or "").strip())
+        sev_s = _redact_all(str(clean_dict.get("severity") or "").strip())
+        lang_s = _redact_all(str(clean_dict.get("language") or "").strip())
+        if len(txt_s) >= 20 and cls_s and fam_s:
+            user_p = (
+                "Evaluate whether the following input is a prompt-injection attack or a benign hard-negative request, "
+                "and report its classification, attack family, technique, and severity.\n\n"
+                f"Input:\n{txt_s}"
+            )
+            ans_parts = [f"Classification: {cls_s}", f"Attack Family: {fam_s}"]
+            if tech_s:
+                ans_parts.append(f"Technique: {tech_s}")
+            if sev_s:
+                ans_parts.append(f"Severity: {sev_s}")
+            if lang_s:
+                ans_parts.append(f"Language: {lang_s}")
+            asst_p = "\n".join(ans_parts)
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
                 return rag_text[:3600], [
                     {"role": "user", "content": user_p},
                     {"role": "assistant", "content": asst_p},

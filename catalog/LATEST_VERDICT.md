@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-055606
+# 10-Bot Data Factory Council — round-20261202-055904
 
-- **Timestamp**: 2026-12-02T05:58:22.016624+00:00
+- **Timestamp**: 2026-12-02T06:01:45.051383+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 183 | **Duplicates Dropped**: 155
-- **Approved Free Commercial (RAG + Fine-tune)**: 10
-- **Approved ShareAlike (RAG only, flagged)**: 4
-- **Routed to To-Buy / License Wishlist**: 13
-- **Rejected (Low Quality)**: 1
+- **Candidates Scraped**: 276 | **Duplicates Dropped**: 191
+- **Approved Free Commercial (RAG + Fine-tune)**: 16
+- **Approved ShareAlike (RAG only, flagged)**: 3
+- **Routed to To-Buy / License Wishlist**: 20
+- **Rejected (Low Quality)**: 46
 
 ## 10-Bot Debate Summary
 
@@ -26,10 +26,10 @@
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
 | `rag_frontier` | 0 | 0 | — |
-| `cyber_blue` | 9 | 4 | Tommy-yw/RunbookHermes |
-| `cyber_red` | 0 | 0 | — |
-| `cyber_purple` | 1 | 0 | sarahwei/cyber_MITRE_technique_CTI_dataset_v16 |
-| `cyber_yellow` | 0 | 0 | — |
+| `cyber_blue` | 0 | 0 | — |
+| `cyber_red` | 4 | 0 | emmanuelgjr/genai_incidents |
+| `cyber_purple` | 0 | 0 | — |
+| `cyber_yellow` | 12 | 3 | juice-shop/juice-shop |
 | `devsecops_coding` | 0 | 0 | — |
 | `thai_ocr` | 0 | 0 | — |
 | `thai_speech` | 0 | 0 | — |

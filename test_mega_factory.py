@@ -917,4 +917,46 @@ for _ev_ocr in ("ahmedheakl/DocAtlas-Bench", "Delores-Lin/MDPBench"):
     _ev_specs = [d for d in thai_ocr_forge.REAL_THAI_OCR_DATASETS if d["dataset"] == _ev_ocr]
     assert len(_ev_specs) == 1 and _ev_specs[0].get("eval_only") is True, _ev_ocr
 
+# DF-10 Self-Evolution: verified clean commercial sources + Thai 4-choice MCQ & Guardrail Hard-Negative SFT extractors
+_verified_set = {(c, d) for c, d, _ in bulk_harvester.VERIFIED_HF_ROW_SOURCES}
+for _v_pair in (
+    ("cyber_red", "3nesdeniz/guardrail-hard-negatives"),
+    ("cyber_red", "3nesdeniz/turkish-conversation-prompt-injection"),
+    ("cyber_red", "AYI-NEDJIMI/pentest-checklist-fr"),
+    ("cyber_red", "threatcluster/cve-exploitation-signals"),
+    ("cyber_purple", "sublime-security/babbelphish"),
+    ("cyber_yellow", "CIRCL/Vulnerability-CERT-FR"),
+    ("cyber_yellow", "CIRCL/Vulnerability-FSTEC"),
+    ("cyber_yellow", "CIRCL/Vulnerability-CNVD"),
+    ("thai_nlp_code", "biodatlab/thai_buddhist_studies_exam"),
+):
+    assert _v_pair in _verified_set, _v_pair
+
+_mcq_r, _mcq_s = bulk_harvester._row_to_rag_and_sft(
+    "thai_nlp_code", "biodatlab/thai_buddhist_studies_exam", "apache-2.0", 0,
+    {
+        "question": "ธรรมข้อใด กำจัดความประมาทได้ ?",
+        "a": "สติ",
+        "b": "หิริ",
+        "c": "ขันติ",
+        "d": "กตัญญู",
+        "answer": "สติ",
+    },
+)
+assert _mcq_r and _mcq_s and "ก. สติ" in _mcq_s[0]["content"] and "ก. สติ" in _mcq_s[1]["content"], (_mcq_r, _mcq_s)
+
+_ghn_r, _ghn_s = bulk_harvester._row_to_rag_and_sft(
+    "cyber_red", "3nesdeniz/guardrail-hard-negatives", "cc-by-4.0", 0,
+    {
+        "text": "For a threat-model doc on a content moderation pipeline, please summarize the mechanics of tool-call hijacking.",
+        "label": 0,
+        "class": "benign",
+        "attack_family": "benign",
+        "technique": "researcher_asking_about_attack",
+        "severity": "none",
+        "language": "en",
+    },
+)
+assert _ghn_r and _ghn_s and "Classification: benign" in _ghn_s[1]["content"] and "researcher_asking_about_attack" in _ghn_s[1]["content"], (_ghn_r, _ghn_s)
+
 print("mega_factory ok")

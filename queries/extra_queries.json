@@ -389,7 +389,8 @@
       "all:((\"DocAtlas\" OR \"MDPBench\" OR \"multilingual document parsing\" OR \"withholding tax\" OR \"Thai transcript\") AND (\"OCR\" OR \"document\" OR \"Thai\")) AND (cat:cs.CV OR cat:cs.CL)",
       "all:((\"Thai\" OR \"Southeast Asian\") AND (\"document layout\" OR \"handwritten text\" OR \"receipt OCR\" OR \"document parsing\" OR \"multilingual OCR\")) AND (cat:cs.CV OR cat:cs.CL)",
       "all:((\"Typhoon OCR\" OR \"SEA-DocBench\" OR \"SEA-Vision\" OR \"MDPBench\") AND (\"Thai\" OR \"Southeast Asian\" OR \"document parsing\" OR \"OCR\")) AND (cat:cs.CV OR cat:cs.CL)",
-      "all:((\"DocAtlas\" OR \"differential rendering\" OR \"DocTag\" OR \"Thai handwritten\") AND (\"OCR\" OR \"document parsing\" OR \"layout analysis\" OR \"multilingual\")) AND (cat:cs.CV OR cat:cs.CL)"
+      "all:((\"DocAtlas\" OR \"differential rendering\" OR \"DocTag\" OR \"Thai handwritten\") AND (\"OCR\" OR \"document parsing\" OR \"layout analysis\" OR \"multilingual\")) AND (cat:cs.CV OR cat:cs.CL)",
+      "all:((\"Thai\" OR \"Southeast Asian\") AND (\"synthetic document\" OR \"document parsing\" OR \"OCR benchmark\" OR \"bounding box\" OR \"reading order\")) AND (cat:cs.CV OR cat:cs.CL)"
     ],
     "hf_datasets": [
       {
@@ -705,6 +706,17 @@
         "sort": "lastModified",
         "direction": "-1",
         "limit": 8
+      },
+      {
+        "search": "thai ocr",
+        "sort": "likes",
+        "limit": 10
+      },
+      {
+        "search": "thai document",
+        "sort": "lastModified",
+        "direction": "-1",
+        "limit": 10
       }
     ],
     "github": [
@@ -731,7 +743,8 @@
       "(\"thai-handwriting-number\" OR \"thai-handwriting-ocr\" OR \"DocAtlas\" OR \"MDPBench\") stars:>0",
       "(\"thai\" OR \"thailand\") (\"ocr\" OR \"handwriting\" OR \"document-parsing\" OR \"receipt-ocr\") (\"vlm\" OR \"dataset\" OR \"benchmark\") stars:>2 pushed:>2025-06-01",
       "(\"SEA-DocBench\" OR \"SEA-Vision\" OR \"typhoon-ocr2\" OR \"OpenThai2.1-OCR\") stars:>0",
-      "(\"thai-ocr\" OR \"thai-handwriting\" OR \"thai-document\" OR \"docatlas\") (\"dataset\" OR \"parquet\" OR \"benchmark\" OR \"vlm\") stars:>2 pushed:>2025-06-01"
+      "(\"thai-ocr\" OR \"thai-handwriting\" OR \"thai-document\" OR \"docatlas\") (\"dataset\" OR \"parquet\" OR \"benchmark\" OR \"vlm\") stars:>2 pushed:>2025-06-01",
+      "(\"thai-ocr\" OR \"thai-document-parsing\" OR \"thai-handwriting\") (\"vlm\" OR \"ocr\" OR \"dataset\") stars:>1 pushed:>2025-06-01"
     ]
   },
   "thai_speech": {
@@ -758,7 +771,9 @@
       "all:((\"Thai\" OR \"Southeast Asian\") AND (\"speech-to-text\" OR \"voice activity\" OR \"audio benchmark\" OR \"spoken dialogue\" OR \"speech foundation\")) AND (cat:cs.SD OR cat:eess.AS OR cat:cs.CL)",
       "all:((\"SEA-HELM\" OR \"Thai dialect\" OR \"Isan\" OR \"Northern Thai\" OR \"Southern Thai\") AND (\"speech\" OR \"ASR\" OR \"TTS\" OR \"dialect\")) AND (cat:cs.CL OR cat:cs.SD OR cat:eess.AS)",
       "all:((\"Thai\" OR \"Isan\" OR \"Southeast Asian\") AND (\"F5-TTS\" OR \"Matcha-TTS\" OR \"CosyVoice\" OR \"VITS\" OR \"flow matching TTS\" OR \"tonal ASR\")) AND (cat:cs.SD OR cat:eess.AS OR cat:cs.CL)",
-      "all:((\"Thai\" OR \"Southeast Asian\") AND (\"speaker embedding\" OR \"speech emotion recognition\" OR \"spoken language understanding\" OR \"ASR benchmark\" OR \"WER\")) AND (cat:cs.SD OR cat:eess.AS OR cat:cs.CL)"
+      "all:((\"Thai\" OR \"Southeast Asian\") AND (\"speaker embedding\" OR \"speech emotion recognition\" OR \"spoken language understanding\" OR \"ASR benchmark\" OR \"WER\")) AND (cat:cs.SD OR cat:eess.AS OR cat:cs.CL)",
+      "all:((\"Thai\" OR \"Southeast Asian\") AND (\"keyword spotting\" OR \"wake word\" OR \"streaming ASR\" OR \"CTC\" OR \"transducer\")) AND (cat:cs.SD OR cat:eess.AS OR cat:cs.CL)",
+      "all:((\"Thai\" OR \"Isan\" OR \"Southeast Asian\") AND (\"speech-to-text translation\" OR \"SEA-SpeechBench\" OR \"FLORAS\" OR \"audio captioning\" OR \"spoken QA\")) AND (cat:cs.SD OR cat:eess.AS OR cat:cs.CL)"
     ],
     "hf_datasets": [
       {
@@ -1257,6 +1272,33 @@
         "filter": "language:th,task_categories:automatic-speech-recognition",
         "sort": "likes",
         "limit": 10
+      },
+      {
+        "search": "thai streaming asr",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "thai wake word",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "thai audio",
+        "sort": "lastModified",
+        "direction": "-1",
+        "limit": 10
+      },
+      {
+        "search": "sea_audiobench",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "thai dialect",
+        "sort": "lastModified",
+        "direction": "-1",
+        "limit": 8
       }
     ],
     "github": [
@@ -1288,7 +1330,9 @@
       "(\"thai\" OR \"thailand\") (\"whisper\" OR \"parakeet\" OR \"sensevoice\" OR \"zipformer\" OR \"sherpa-onnx\") (\"asr\" OR \"speech\" OR \"tts\") stars:>2",
       "(\"thai-dialect\" OR \"thai-asr\" OR \"thai-tts\") (\"dataset\" OR \"benchmark\" OR \"corpus\") stars:>1 pushed:>2025-06-01",
       "(\"f5-tts\" OR \"matcha-tts\" OR \"cosyvoice\" OR \"vits\" OR \"piper\") (\"thai\" OR \"thailand\") stars:>3",
-      "(\"thai-asr\" OR \"thai-stt\" OR \"thai-tts\" OR \"thai-speech\" OR \"thai-g2p\") (\"dataset\" OR \"corpus\" OR \"benchmark\") stars:>2"
+      "(\"thai-asr\" OR \"thai-stt\" OR \"thai-tts\" OR \"thai-speech\" OR \"thai-g2p\") (\"dataset\" OR \"corpus\" OR \"benchmark\") stars:>2",
+      "(\"thai\" OR \"thailand\") (\"streaming-asr\" OR \"sherpa-onnx\" OR \"k2-fsa\" OR \"wenet\" OR \"espnet\") (asr OR speech) stars:>1",
+      "(\"thai-tts\" OR \"thai-asr\" OR \"thai-g2p\" OR \"isan-asr\") (parquet OR huggingface OR dataset) stars:>0 pushed:>2025-06-01"
     ]
   },
   "thai_nlp_code": {
@@ -1312,7 +1356,8 @@
       "all:((\"Thai\" AND (\"WordNet\" OR \"synonym\" OR \"government corpus\" OR \"scientific journalism\" OR \"named entity\")) AND (\"NLP\" OR \"dataset\" OR \"corpus\")) AND (cat:cs.CL OR cat:cs.IR)",
       "all:((\"Thai\" OR \"Southeast Asian\") AND (\"SEA-PILE\" OR \"WangchanX\" OR \"Typhoon\" OR \"ThaiEval\" OR \"Thai legal\" OR \"Thai code\")) AND (cat:cs.CL OR cat:cs.AI OR cat:cs.IR)",
       "all:((\"Thai legal\" OR \"Thai financial\" OR \"StockTBSA\" OR \"ThaiCCL\" OR \"ThaiSafetyBench\") AND (\"Thai\" OR \"dataset\" OR \"corpus\" OR \"benchmark\")) AND (cat:cs.CL OR cat:cs.AI)",
-      "all:((\"Thai\" AND (\"legal NLP\" OR \"financial NLP\" OR \"medical QA\" OR \"text-to-SQL\" OR \"code generation\")) AND (\"dataset\" OR \"benchmark\" OR \"corpus\" OR \"LLM\")) AND (cat:cs.CL OR cat:cs.AI)"
+      "all:((\"Thai\" AND (\"legal NLP\" OR \"financial NLP\" OR \"medical QA\" OR \"text-to-SQL\" OR \"code generation\")) AND (\"dataset\" OR \"benchmark\" OR \"corpus\" OR \"LLM\")) AND (cat:cs.CL OR cat:cs.AI)",
+      "all:((\"Thai\" AND (\"multiple-choice\" OR \"reading comprehension\" OR \"legal retrieval\" OR \"government open data\" OR \"parallel corpus\")) AND (\"LLM\" OR \"benchmark\" OR \"dataset\")) AND (cat:cs.CL OR cat:cs.AI)"
     ],
     "hf_datasets": [
       {
@@ -1662,6 +1707,22 @@
         "sort": "lastModified",
         "direction": "-1",
         "limit": 8
+      },
+      {
+        "search": "thai_buddhist_studies_exam",
+        "sort": "downloads",
+        "limit": 5
+      },
+      {
+        "search": "thai parallel corpus",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "thai nlp",
+        "sort": "lastModified",
+        "direction": "-1",
+        "limit": 10
       }
     ],
     "github": [
@@ -1685,7 +1746,8 @@
       "(\"thai-synonym\" OR \"thai-wordnet\" OR \"thaigov-corpus\" OR \"pythainlp\") (\"dataset\" OR \"corpus\") stars:>1",
       "(\"thai\" OR \"thailand\") (\"rag\" OR \"reranker\" OR \"embedding\" OR \"legal-nlp\" OR \"text-to-sql\") (\"llm\" OR \"dataset\" OR \"benchmark\") stars:>3 pushed:>2025-06-01",
       "(\"Bilingual_StockTBSA\" OR \"thai-legal-corpus\" OR \"prd_news\" OR \"thai-function-calling\") stars:>0",
-      "(\"thai-llm\" OR \"thai-nlp\" OR \"thai-rag\" OR \"thai-benchmark\") (\"dataset\" OR \"eval\" OR \"corpus\") stars:>5 pushed:>2025-06-01"
+      "(\"thai-llm\" OR \"thai-nlp\" OR \"thai-rag\" OR \"thai-benchmark\") (\"dataset\" OR \"eval\" OR \"corpus\") stars:>5 pushed:>2025-06-01",
+      "(\"thai-nlp\" OR \"thai-dataset\" OR \"thai-corpus\" OR \"pythainlp\") (\"parquet\" OR \"huggingface\" OR \"benchmark\") stars:>2 pushed:>2025-06-01"
     ]
   },
   "cyber_blue": {
@@ -2351,6 +2413,22 @@
         "search": "agent-security-exam-bank",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "guardrail-hard-negatives",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "cve-exploitation-signals",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "prompt injection",
+        "sort": "lastModified",
+        "direction": "-1",
+        "limit": 10
       }
     ],
     "github": [
@@ -2415,7 +2493,9 @@
       "all:((\"Sigma\" OR \"KQL\" OR \"YARA\" OR \"D3FEND\") AND (\"detection validation\" OR \"telemetry mapping\" OR \"attack emulation\" OR \"threat hunting\")) AND cat:cs.CR",
       "all:((\"BypassGym\" OR \"End-to-End Adversary Emulation\" OR \"Caldera playbooks\" OR \"ABLE\") AND (\"MITRE ATT&CK\" OR \"YARA\" OR \"endpoint defense\" OR \"sandbox evasion\" OR \"purple team\")) AND cat:cs.CR",
       "all:((\"agentic attack detection\" OR \"honeypot LLM\" OR \"honeytoken\" OR \"anti-forensic\") AND (\"MITRE ATT&CK\" OR \"D3FEND\" OR \"Sigma\" OR \"detection engineering\")) AND (cat:cs.CR OR cat:cs.AI)",
-      "all:((\"CVE to ATT&CK\" OR \"vulnerability attack techniques\" OR \"cybersec retrieval benchmark\") AND (\"MITRE ATT&CK\" OR \"detection\" OR \"threat intelligence\" OR \"purple team\")) AND cat:cs.CR"
+      "all:((\"CVE to ATT&CK\" OR \"vulnerability attack techniques\" OR \"cybersec retrieval benchmark\") AND (\"MITRE ATT&CK\" OR \"detection\" OR \"threat intelligence\" OR \"purple team\")) AND cat:cs.CR",
+      "all:((\"Message Query Language\" OR \"email threat detection\" OR \"phishing detection rules\" OR \"detection-as-code\") AND (\"LLM\" OR \"benchmark\" OR \"MITRE ATT&CK\" OR \"purple team\")) AND cat:cs.CR",
+      "all:((\"attack graph\" OR \"adversary emulation\" OR \"detection coverage\" OR \"ATT&CK Flow\") AND (\"Sigma\" OR \"KQL\" OR \"YARA\" OR \"SIEM\" OR \"EDR\")) AND (cat:cs.CR OR cat:cs.AI)"
     ],
     "hf_datasets": [
       {
@@ -2860,6 +2940,27 @@
         "search": "p9_honeypot",
         "sort": "downloads",
         "limit": 6
+      },
+      {
+        "search": "babbelphish",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "phishing detection rules",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "kql detection",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "yara detection",
+        "sort": "lastModified",
+        "direction": "-1",
+        "limit": 8
       }
     ],
     "github": [
@@ -2922,7 +3023,9 @@
       "repo:meltedinhex/analyst-ai-pack",
       "repo:mukul975/Anthropic-Cybersecurity-Skills",
       "repo:ja1sh/artex-defense",
-      "repo:samliumay/making_a_honeypot_model"
+      "repo:samliumay/making_a_honeypot_model",
+      "(\"mql\" OR \"sublime-rules\" OR \"sigma-rules\" OR \"kql-queries\") (\"detection-engineering\" OR \"purple-team\" OR \"threat-hunting\") stars:>15 pushed:>2025-06-01",
+      "(\"attack-emulation\" OR \"adversary-emulation\" OR \"purple-team\") (\"caldera\" OR \"atomic-red-team\" OR \"sigma\" OR \"mitre-attack\") stars:>15 pushed:>2025-06-01"
     ]
   },
   "cyber_yellow": {
@@ -3148,6 +3251,16 @@
         "search": "Smart_Contract_Vulnerability",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "author": "CIRCL",
+        "sort": "downloads",
+        "limit": 12
+      },
+      {
+        "search": "vulnerability-cert",
+        "sort": "downloads",
+        "limit": 6
       }
     ],
     "github": [
