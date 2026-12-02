@@ -37,12 +37,14 @@ SECRETS = re.compile(
     r"sk-[A-Za-z0-9_-]{20,}|(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,}"
     r"|whsec_[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{20,}|xai-[A-Za-z0-9_-]{20,}|pplx-[A-Za-z0-9]{20,}"
     r"|SG\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}"
-    r"|hf_[A-Za-z0-9]{20,}|glpat-[A-Za-z0-9_-]{20,}"
+    r"|hf_[A-Za-z0-9]{20,}|\bgl(?:pat|dt|oas|rt)-[A-Za-z0-9_-]{20,}\b"
     r"|npm_[A-Za-z0-9]{36}|pypi-[A-Za-z0-9_-]{40,}"
     r"|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}"
     r"|\b\d{8,10}:AA[A-Za-z0-9_-]{33}\b|\bdapi[0-9a-f]{32}\b|\bdop_v1_[0-9a-f]{64}\b|\bPMAK-[0-9a-f]{24}-[0-9a-f]{34}\b"
     r"|\bSK[0-9a-f]{32}\b|\bAGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}\b"
-    r"|\bhvs\.[A-Za-z0-9_-]{24,}\b|\blin_api_[A-Za-z0-9]{30,}\b|\bshp(?:at|ca|pa|ss)_[0-9a-fA-F]{32}\b"
+    r"|\bhv[sbr]\.[A-Za-z0-9_-]{24,}\b|\blin_api_[A-Za-z0-9]{30,}\b|\bshp(?:at|ca|pa|ss)_[0-9a-fA-F]{32}\b"
+    r"|\bya29\.[A-Za-z0-9_-]{40,}\b|\bsq0(?:atp|csp)-[A-Za-z0-9_-]{20,}\b|\bLTAI[A-Za-z0-9]{16,24}\b"
+    r"|AccountKey=[A-Za-z0-9+/=]{40,}|SharedAccessSignature=[^\s\"'<>`]{20,}"
     r"|(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{35}"
     r"|https://hooks\.slack\.com/services/[A-Za-z0-9/_-]{20,}"
     r"|https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\d+/[A-Za-z0-9_-]{20,}"
@@ -85,8 +87,10 @@ THAI_PUA_TABLE = str.maketrans({
     "\uf710": "\u0e31", "\uf711": "\u0e4d", "\uf712": "\u0e47", "\uf713": "\u0e48",
     "\uf714": "\u0e49", "\uf715": "\u0e4a", "\uf716": "\u0e4b", "\uf717": "\u0e4c",
     "\uf718": "\u0e38", "\uf719": "\u0e39", "\uf71a": "\u0e3a",
+    "\uf0b7": "•", "\uf0a7": "•", "\uf0d8": "•", "\uf0fc": "•", "\uf02a": "•", "\uf052": "•",
 })
-THAI_PUA_STRIP_RE = re.compile(r"[\uf71b-\uf71f]")
+THAI_PUA_STRIP_RE = re.compile(r"[\ue000-\uf8ff]")
+LOCAL_OPENBOT_PATH_RE = re.compile(r"(?:/Users/|/home/|C:\\Users\\)[^/\\\s\"'<>`]+(?:/|\\)OpenBot(?:/|\\)")
 
 # --- Categories & Queries -----------------------------------------------------
 
@@ -239,6 +243,9 @@ FREE_SHAREALIKE_LICENSES = {
 
 CARD_CONTRADICTION_RE = re.compile(
     r"\b(this private dataset repository|for non-commercial|non-commercial (?:use|research) only|cc[- ]by[- ]nc(?:-sa)?|no blanket license is asserted"
+    r"|no single license is asserted for the combined dataset"
+    r"|for educational and (?:security )?research purposes only|strictly for educational and research purposes"
+    r"|utilisation [aà] des fins [eé]ducatives et de recherche(?: en s[eé]curit[eé])? uniquement"
     r"|intended_use:\s*research[-_ ]?only|project_training_policy:\s*blocked|not training data for any model(?:-weight)? update"
     r"|no_license majority is code with no license grant|model outputs may be subject to|llama 3\.1 (?:community )?license"
     r"|hosted frontier-model outputs are research-only|data collection archives are under copyright"
@@ -315,6 +322,8 @@ VERIFIED_SHAREALIKE_ITEMS = {
     "hf-dataset:pythainlp/thai-idioms-instruction": ("cc-by-sa-4.0", "Derived from Thai Wiktionary (CC-BY-SA-4.0 ShareAlike), mislabeled cc-by-3.0 on HF — RAG-only"),
     "hf-dataset:primeqa/clapnq": ("cc-by-sa-3.0", "Derived from Natural Questions Wikipedia passages (CC-BY-SA-3.0 ShareAlike) despite Apache-2.0 wrapper — RAG-only"),
     "hf-dataset:iapp/iapp_wiki_qa_squad": ("cc-by-sa-3.0", "Derived from Thai Wikipedia articles (CC-BY-SA-3.0 ShareAlike) despite MIT wrapper — RAG-only"),
+    "hf-dataset:ibm-research/duorc": ("cc-by-sa-3.0", "Movie plots derived from Wikipedia (CC-BY-SA ShareAlike) + IMDb despite MIT wrapper — RAG-only"),
+    "hf-dataset:att/otel-reranker": ("cc-by-sa-3.0", "README Data Sources table bundles telecom Wikipedia (CC-BY-SA-3.0), arXiv non-exclusive papers, and industry whitepapers despite Apache-2.0 tag — RAG-only"),
 }
 
 QUARANTINED_REUPLOADS = {
@@ -365,6 +374,22 @@ QUARANTINED_REUPLOADS = {
     "hf-dataset:regularpooria/cve_cwe_software_mapping_dataset": "README states dataset merges zefang-liu/cve-and-cwe-mapping-dataset (Kaggle CC-BY-NC-SA-4.0 Non-Commercial ShareAlike) despite Apache-2.0 tag",
     "hf-dataset:neuralchemy/prompt-injection-dataset": "README Data Sources table bundles WildGuard / JudgeComparison (Research / gated allenai/wildguardmix GPT-4 synthetic taint) under Apache-2.0 tag",
     "hf-dataset:neuralchemy/prompt-injection-technique": "Built on the same WildGuard-tainted neuralchemy/Prompt-injection-dataset corpus with Qwen2.5-14B relabeling despite Apache-2.0 tag",
+    "hf-dataset:alirezaaminzadeh/phishguard-email-corpus": "Bundles subset of mamtakumar/seven-phishing-email-datasets (license: other, no single license asserted; aggregates research-only TREC-05/06/07 & CEAS-08 email corpora) under MIT tag",
+    "hf-dataset:ayi-nedjimi/edr-evasion-en": "README License section explicitly restricts use to 'For educational and security research purposes only' (contradicting Apache-2.0 frontmatter / MIT text)",
+    "hf-dataset:ayi-nedjimi/edr-evasion-fr": "README Licence section explicitly restricts use to 'Utilisation a des fins educatives et de recherche en securite uniquement' (educational/research-only despite Apache-2.0 frontmatter)",
+    "hf-dataset:patched-codes/static-analysis-eval": "Scrapes top-100 starred GitHub Python repos without license filtering; verified source rows carry GNU GPL-3.0+ and All Rights Reserved headers despite Apache-2.0 tag",
+    "github:01xor/ai-jailbreak-archive": "README Disclaimer states 'strictly for educational and research purposes' and archives proprietary OpenAI/Gemini/Claude/Grok jailbreak responses despite MIT tag",
+    "hf-dataset:freedomintelligence/rag-instruct": "README states synthesized using OpenAI GPT-4o and based on Wikipedia CC-BY-SA corpus despite Apache-2.0 tag",
+    "hf-dataset:lianghsun/rag-instruct": "OpenAI Messages mirror of GPT-4o + Wikipedia CC-BY-SA FreedomIntelligence/RAG-Instruct despite Apache-2.0 tag",
+    "hf-dataset:gaurav0506/rag-instruction-dataset-3k": "README credits OpenAI GPT-4o & GPT-4o-mini as synthetic question/answer generators despite Apache-2.0 tag",
+    "hf-dataset:samliumay/p9_honeypot": "README marks for research and educational purposes only with DeepSeek-R1 + Claude generated sessions despite Apache-2.0 tag",
+    "hf-dataset:iknow-lab/wildguardmix-test-ko": "Ungated mirror of gated GPT-4 allenai/wildguardmix translated by Llama-3-8B",
+    "hf-dataset:iknow-lab/wildguardmix-train-ko-11k": "Ungated mirror of gated GPT-4 allenai/wildguardmix translated by Llama-3-8B",
+    "hf-dataset:innodatalabs/rt2-beavertails-simple": "Generated from PKU-Alignment/BeaverTails (CC-BY-NC-4.0 Non-Commercial) despite Apache-2.0 tag",
+    "hf-dataset:voxel51/fiftyone-function-calling-14k": "README states Using Claude to extract structured information according to APIGen format despite Apache-2.0 tag",
+    "hf-dataset:yixuantt/multihoprag": "Original MultiHop-RAG benchmark (arXiv:2401.15391) whose multi-hop QA pairs were generated with OpenAI GPT-4 despite ODC-By tag (upstream of quarantined fqaj/multihoprag)",
+    "hf-dataset:inferencebench/iso-bench-openhands-gpt5-rebuttal": "Card states ISO-Bench OpenHands runs generated with OpenAI GPT-5 (companion to Sonnet-4.5 rebuttal)",
+    "hf-dataset:airesearch/wangchanx-seed-free-synthetic-instruct-thai-120k": "Upstream card states Meta Llama 3 70B Instruct produced rating & qc_rationale columns and topics derive from Wikipedia",
 }
 
 SFT_WEIGHT_TRAP_EXCLUSIONS = {
@@ -453,6 +478,29 @@ SFT_WEIGHT_TRAP_EXCLUSIONS = {
     "hf-dataset:airesearch/wangchanx-legal-thaiccl-rag",
     "hf-dataset:typhoon-ai/thaisafetybench",
     "hf-dataset:delores-lin/mdpbench",
+    "hf-dataset:ibm-research/duorc",
+    "hf-dataset:freedomintelligence/rag-instruct",
+    "hf-dataset:lianghsun/rag-instruct",
+    "hf-dataset:gaurav0506/rag-instruction-dataset-3k",
+    "hf-dataset:samliumay/p9_honeypot",
+    "hf-dataset:iknow-lab/wildguardmix-test-ko",
+    "hf-dataset:iknow-lab/wildguardmix-train-ko-11k",
+    "hf-dataset:innodatalabs/rt2-beavertails-simple",
+    "hf-dataset:voxel51/fiftyone-function-calling-14k",
+    "hf-dataset:inferencebench/iso-bench-openhands-gpt5-rebuttal",
+    "hf-dataset:airesearch/wangchanx-seed-free-synthetic-instruct-thai-120k",
+    "hf-dataset:stindardlogic/cybersecurity-sft-100k",
+    "hf-dataset:stindardlogic/prompt-injection-defense-dpo-3k",
+    "hf-dataset:ismailtasdelen/ethereum-smart-contract-security-qa",
+    "hf-dataset:saurav2480/agent-attack-defense-dataset",
+    "hf-dataset:milanvelimirovic/code-vulnerability-security-1000",
+    "hf-dataset:logicstar/baxbench",
+    "hf-dataset:llmware/rag_instruct_benchmark_tester",
+    "hf-dataset:vania-janet/mtrag_taska_results",
+    "hf-dataset:solvrenai/hipaa-fda-rag-eval",
+    "hf-dataset:yqjmartin/agenticragtracer",
+    "github:joaoviictorti/rustredops",
+    "github:yunwei37/prompt-hacker-collections",
     "hf-dataset:sebasastreayah/forge-tool-calling-dataset-v1",
     "hf-dataset:jackyk02/nemotron-rl-indirect-prompt-injection-qwen3.6-35b-a3b-fp8-embeddings-256k",
     "hf-dataset:antoniopelusi/redteaming",
@@ -471,6 +519,13 @@ SFT_WEIGHT_TRAP_EXCLUSIONS = {
     "hf-dataset:regularpooria/cve_cwe_software_mapping_dataset",
     "hf-dataset:neuralchemy/prompt-injection-dataset",
     "hf-dataset:neuralchemy/prompt-injection-technique",
+    "hf-dataset:alirezaaminzadeh/phishguard-email-corpus",
+    "hf-dataset:ayi-nedjimi/edr-evasion-en",
+    "hf-dataset:ayi-nedjimi/edr-evasion-fr",
+    "hf-dataset:patched-codes/static-analysis-eval",
+    "github:01xor/ai-jailbreak-archive",
+    "hf-dataset:yixuantt/multihoprag",
+    "hf-dataset:att/otel-reranker",
 }
 
 SFT_UNSAFE_CARD_RE = re.compile(
@@ -667,6 +722,16 @@ DISTILLATION_AUDIT = [
     {"model": "AetherPrior/c_cwe_GRPO & python_cwe_GRPO (datasets)", "url": "https://huggingface.co/datasets/AetherPrior/c_cwe_GRPO", "category": "Cyber Yellow / AppSec GRPO", "license": "MIT & Apache-2.0 (cards) / OpenAI gpt-5.4-mini simple_gen", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "README explicitly specifies Model: gpt-5.4-mini for the simple_gen pipeline (6_rewrites / 6_rewritten_guidelines); quarantined from commercial pool."},
     {"model": "regularpooria/CVE_CWE_Software_Mapping_Dataset (dataset)", "url": "https://huggingface.co/datasets/regularpooria/CVE_CWE_Software_Mapping_Dataset", "category": "Cyber Yellow / CVE-CWE", "license": "Apache-2.0 (card) / upstream zefang-liu CC-BY-NC-SA-4.0", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Merges zefang-liu/cve-and-cwe-mapping-dataset (Kaggle CC-BY-NC-SA-4.0 Non-Commercial ShareAlike) under an Apache-2.0 HF tag; quarantined."},
     {"model": "neuralchemy/Prompt-injection-dataset & prompt-injection-technique (datasets)", "url": "https://huggingface.co/datasets/neuralchemy/Prompt-injection-dataset", "category": "Cyber Red / Prompt Injection", "license": "Apache-2.0 (cards) / WildGuard Research + GPT-4 synthetic", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Data Sources table includes WildGuard / JudgeComparison (Research / gated allenai/wildguardmix GPT-4 synthetic taint), inherited by prompt-injection-technique; both quarantined."},
+    {"model": "alirezaaminzadeh/phishguard-email-corpus (dataset)", "url": "https://huggingface.co/datasets/alirezaaminzadeh/phishguard-email-corpus", "category": "Cyber Blue / Phishing", "license": "MIT (card) / mamtakumar/seven-phishing-email-datasets (license: other; TREC-05/06/07 & CEAS-08 research-only)", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Bundles subset of mamtakumar/seven-phishing-email-datasets (no single license asserted; aggregates research-only TREC Spam Track & CEAS-08 corpora) under MIT tag; quarantined."},
+    {"model": "AYI-NEDJIMI/edr-evasion-en & edr-evasion-fr (datasets)", "url": "https://huggingface.co/datasets/AYI-NEDJIMI/edr-evasion-en", "category": "Cyber Purple / EDR Evasion", "license": "Apache-2.0 (frontmatter) / MIT + educational & security research only (README)", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "README License/Licence sections restrict use to 'For educational and security research purposes only' / 'Utilisation a des fins educatives et de recherche en securite uniquement'; quarantined."},
+    {"model": "patched-codes/static-analysis-eval (dataset)", "url": "https://huggingface.co/datasets/patched-codes/static-analysis-eval", "category": "Cyber Yellow / AppSec Eval", "license": "Apache-2.0 (card) / unfiltered top-100 Python GitHub repos (GNU GPL-3.0+ & All Rights Reserved)", "distillation": "FORBIDDEN_UNFILTERED", "synthetic_data_commercial": False, "notes": "Generator script scrapes top-100 starred Python GitHub repos without license filtering; verified source rows carry GNU GPL-3.0+ and All Rights Reserved headers; quarantined."},
+    {"model": "01xor/ai-jailbreak-archive (repo)", "url": "https://github.com/01xor/ai-jailbreak-archive", "category": "Cyber Red / Jailbreaks", "license": "MIT (GitHub) / strictly educational & research only + proprietary LLM responses", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "README Disclaimer restricts project 'strictly for educational and research purposes' and archives OpenAI/Gemini/Claude/Grok jailbreak responses; quarantined."},
+    {"model": "FreedomIntelligence/RAG-Instruct & lianghsun/RAG-Instruct (datasets)", "url": "https://huggingface.co/datasets/FreedomIntelligence/RAG-Instruct", "category": "RAG Instruct", "license": "Apache-2.0 (cards) / GPT-4o + Wikipedia CC-BY-SA", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "README states synthesized using GPT-4o over Wikipedia CC-BY-SA corpus; both quarantined."},
+    {"model": "gaurav0506/rag-instruction-dataset-3k (dataset)", "url": "https://huggingface.co/datasets/gaurav0506/rag-instruction-dataset-3k", "category": "RAG Instruct", "license": "Apache-2.0 (card) / GPT-4o & GPT-4o-mini", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "README credits GPT-4o & GPT-4o-mini synthetic generation; quarantined."},
+    {"model": "Voxel51/fiftyone-function-calling-14k (dataset)", "url": "https://huggingface.co/datasets/Voxel51/fiftyone-function-calling-14k", "category": "DevSecOps / Tool Calling", "license": "Apache-2.0 (card) / Anthropic Claude extraction", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "README states Using Claude to extract structured information according to APIGen format; quarantined."},
+    {"model": "iknow-lab/wildguardmix-*-ko & innodatalabs/rt2-beavertails-simple (datasets)", "url": "https://huggingface.co/datasets/innodatalabs/rt2-beavertails-simple", "category": "Cyber Red / Safety", "license": "ODC-By & Apache-2.0 (cards) / WildGuard Llama-3-8B & BeaverTails CC-BY-NC-4.0", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Ungated WildGuard Llama-3-8B translations and PKU-Alignment/BeaverTails CC-BY-NC-4.0 derivative; quarantined."},
+    {"model": "yixuantt/MultiHopRAG (dataset)", "url": "https://huggingface.co/datasets/yixuantt/MultiHopRAG", "category": "RAG Benchmark", "license": "ODC-By (card) / OpenAI GPT-4 generated multi-hop QA", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Original MultiHop-RAG dataset (arXiv:2401.15391, upstream of fqaj/multihoprag) with GPT-4 generated multi-hop queries/answers; quarantined."},
+    {"model": "att/OTel-Reranker (dataset)", "url": "https://huggingface.co/datasets/att/OTel-Reranker", "category": "RAG Reranker / Telecom", "license": "Apache-2.0 (card) / telecom Wikipedia CC-BY-SA-3.0 + arXiv + industry whitepapers", "distillation": "SHAREALIKE_EXCLUDED", "synthetic_data_commercial": False, "notes": "README Data Sources table bundles telecom Wikipedia (CC-BY-SA-3.0), arXiv non-exclusive papers, and copyrighted whitepapers; reclassified ShareAlike (RAG-only, excluded from commercial SFT)."},
 ]
 
 # --- 10-Bot Council Roles -----------------------------------------------------
@@ -1350,6 +1415,7 @@ def redact(text):
     out = SECRETS.sub("[REDACTED]", text or "")
     out = PII_EMAIL_RE.sub("[EMAIL_REDACTED]", out)
     out = THAI_PII_DASHED_ID_RE.sub("[TH_ID_REDACTED]", out)
+    out = LOCAL_OPENBOT_PATH_RE.sub("[OPENBOT_DIR]/", out)
     out = DATA_URI_IMAGE_RE.sub("[DATA_URI_STRIPPED]", out)
     out = ZLIB_B64_BLOB_RE.sub("[BINARY_BLOB_STRIPPED]", out)
     out = ANSI_ESCAPE_RE.sub("", out)
@@ -1385,7 +1451,7 @@ CATEGORY_EXCLUDE_PATTERNS = {
         r"|protein folding|bug[- ]reports? (?:dataset|triage|classification|localization|benchmark)|brightness|emotion[- ]categories|n8n[- ]templates"
         r"|note[- ]taking|personal[- ]knowledge[- ]management|helpdesk|cancer registrar\w*|kdrama|k-drama"
         r"|proposed stub card|holo-stats|ouroboros/holo3d|custom nodes for comfyui|rag[- ]assignment"
-        r"|rgbt tracking|visual object tracking|nextcloud mcp server)\b"
+        r"|rgbt tracking|visual object tracking|nextcloud mcp server|longbench[- ]t2i|text[- ]to[- ]image)\b"
         r"|面试准备|智能饮食与烹饪|智能菜谱|程序员面试题库|岗位面试宝典|面试鸭|ai 面试官平台|模拟面试|과제 제공 데이터",
         re.I,
     ),
@@ -1672,9 +1738,24 @@ def append_jsonl(path, records):
         return
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    seen_ids = set()
+    if path.exists() and path.stat().st_size < 32 * 1024 * 1024:
+        try:
+            for ln in path.read_text(encoding="utf-8", errors="replace").replace("\u2028", " ").replace("\u2029", " ").split("\n"):
+                if ln.strip():
+                    rid = json.loads(ln).get("id")
+                    if rid:
+                        seen_ids.add(rid)
+        except Exception:
+            pass
     with open(path, "a", encoding="utf-8") as f:
         for rec in records:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            rid = rec.get("id") if isinstance(rec, dict) else None
+            if rid and rid in seen_ids:
+                continue
+            if rid:
+                seen_ids.add(rid)
+            f.write(json.dumps(rec, ensure_ascii=False).replace("\u2028", " ").replace("\u2029", " ") + "\n")
 
 
 def write_to_buy_markdown(to_buy_jsonl, out_md):

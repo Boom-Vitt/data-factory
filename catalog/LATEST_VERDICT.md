@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-063726
+# 10-Bot Data Factory Council — round-20261202-064829
 
-- **Timestamp**: 2026-12-02T06:47:01.952045+00:00
+- **Timestamp**: 2026-12-02T06:50:23.224040+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 857 | **Duplicates Dropped**: 619
-- **Approved Free Commercial (RAG + Fine-tune)**: 68
-- **Approved ShareAlike (RAG only, flagged)**: 5
-- **Routed to To-Buy / License Wishlist**: 51
-- **Rejected (Low Quality)**: 114
+- **Candidates Scraped**: 202 | **Duplicates Dropped**: 104
+- **Approved Free Commercial (RAG + Fine-tune)**: 27
+- **Approved ShareAlike (RAG only, flagged)**: 2
+- **Routed to To-Buy / License Wishlist**: 28
+- **Rejected (Low Quality)**: 41
 
 ## 10-Bot Debate Summary
 
@@ -25,12 +25,12 @@
 
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
-| `rag_frontier` | 28 | 3 | vitali87/code-graph-rag |
-| `cyber_blue` | 9 | 0 | init5iv3/BCCC-CSE-CIC-IDS2018 |
-| `cyber_red` | 4 | 0 | stindardlogic/prompt-injection-defense-dpo-3k |
-| `cyber_purple` | 5 | 1 | elchacal801/countermap |
-| `cyber_yellow` | 8 | 1 | Giskard-AI/giskard-oss |
-| `devsecops_coding` | 14 | 0 | cobusgreyling/loop-engineering |
+| `rag_frontier` | 27 | 2 | pguso/rag-from-scratch |
+| `cyber_blue` | 0 | 0 | — |
+| `cyber_red` | 0 | 0 | — |
+| `cyber_purple` | 0 | 0 | — |
+| `cyber_yellow` | 0 | 0 | — |
+| `devsecops_coding` | 0 | 0 | — |
 | `thai_ocr` | 0 | 0 | — |
 | `thai_speech` | 0 | 0 | — |
 | `thai_nlp_code` | 0 | 0 | — |

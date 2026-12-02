@@ -142,6 +142,13 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "llmware/rag_instruct_test_dataset2_financial_0.1",
     "llmware/rag_instruct_benchmark_tester",
     "primeqa/clapnq",
+    "yqjmartin/agenticragtracer",
+    "nebius/longtail-swe",
+    "nebius/swe-bench-extra",
+    "ayi-nedjimi/cve-top100-en",
+    "ayi-nedjimi/bug-bounty-pentest-fr",
+    "saurav2480/agent-attack-defense-dataset",
+    "milanvelimirovic/code-vulnerability-security-1000",
     "kholil-lil/wazuh-alerts",
     "yoonholee/agent-skill-malware",
     "threatcluster/ransomware-leak-site-victims",
@@ -159,13 +166,13 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "potsawee/thai_dialect_mcq",
     "pythainlp/makhamtts-dataset",
     "pythainlp/som_tts_dataset",
+    "syndatalab-en/omnivoice-th",
     "alexar76/histor-mcp-tool-definitions",
     "mjbommar/linux-security-meanfield",
     "ayshajavd/code-security-vulnerability-dataset",
     "elsiddik/cowrie-honeypot-ai-sample",
     "alirezaaminzadeh/honeypot-telemetry-dataset",
     "alirezaaminzadeh/icsentinel-modbus-traffic-synthetic",
-    "alirezaaminzadeh/phishguard-email-corpus",
     "alirezaaminzadeh/phishfusion-url-corpus",
     "mithlesh/splunk_mutation_50k",
     "threatcluster/threat-incident-clusters",
@@ -177,7 +184,6 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "justrunme-labs/agent-security-contract-abuse-cases",
     "zachz/prompt-injection-benchmark",
     "tencent/vulngym",
-    "patched-codes/static-analysis-eval",
     "nvidia/nemotron-rl-agentic-swe-pivot-v1",
     "thanatchon36/illegal-lending-supervision",
     "gemmozero/mcp-tool-change-events",
@@ -187,6 +193,10 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "fevziegeyurtsevenler/mcp-tool-poisoning",
     "msaleme/mcp-tool-poisoning-fixtures",
     "alirezaaminzadeh/secembed-pairs",
+    "jc4845/sec-10k-retrieval-qa",
+    "karmane/enterprise-rag-internal-knowledge-search-benchmark-sample",
+    "mteb/rarbmath",
+    "mteb/mfollowir",
 }
 
 SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
@@ -196,11 +206,69 @@ SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
 )
 
 
+_THAI_BROKEN_SPACE_AM_RE = re.compile(r"([\u0e01-\u0e2e])[ \t]+\u0e33")
+_RL_CONTAINER_PATH_RE = re.compile(
+    r"^(?:/(?:mnt|workspace|data|tmp|home|opt|var|srv|root)/|s3://|gs://|hdfs://)\S+$",
+    re.I,
+)
+
+
 def _redact_all(text):
     out = cf.redact(text or "")
     out = THAI_PII_ID_RE.sub("[TH_ID_REDACTED]", out)
     out = THAI_PHONE_RE.sub("[PHONE_REDACTED]", out)
+    out = _THAI_BROKEN_SPACE_AM_RE.sub("\\1\u0e33", out)
     return out.replace("\u2028", " ").replace("\u2029", " ")
+
+
+def _is_rl_path_pointer_stub(clean_dict):
+    """Reject RL harness metadata rows whose only prompt is a container/storage path and ground_truth is empty/null."""
+    if not isinstance(clean_dict, dict):
+        return False
+    for content_k in ("answer", "response", "output", "solution", "patch", "code", "problem_statement", "markdown"):
+        v = clean_dict.get(content_k)
+        if isinstance(v, str) and len(v.strip()) >= 20:
+            return False
+    rm = clean_dict.get("reward_model")
+    if isinstance(rm, dict) and rm.get("ground_truth") not in (None, "", [], {}):
+        return False
+    prompt_val = clean_dict.get("prompt")
+    prompt_texts = []
+    if isinstance(prompt_val, str):
+        prompt_texts.append(prompt_val.strip())
+    elif isinstance(prompt_val, list) and prompt_val:
+        for turn in prompt_val:
+            if isinstance(turn, dict):
+                c = str(turn.get("content") or turn.get("value") or "").strip()
+                if c:
+                    prompt_texts.append(c)
+            elif isinstance(turn, str) and turn.strip():
+                prompt_texts.append(turn.strip())
+    if prompt_texts and all(_RL_CONTAINER_PATH_RE.match(t) for t in prompt_texts):
+        return True
+    extra = clean_dict.get("extra_info")
+    if isinstance(extra, dict) and extra.get("harbor_task_path") and not prompt_texts:
+        return True
+    return False
+
+
+def _is_blind_vqa_metadata_stub(clean_dict):
+    """Reject image-only blind VQA test metadata rows with null answer and no readable prose body."""
+    if not isinstance(clean_dict, dict):
+        return False
+    if clean_dict.get("answer") not in (None, "", []):
+        return False
+    has_img_ref = bool(clean_dict.get("image_filename") or (clean_dict.get("docId") and clean_dict.get("questionId")))
+    if not has_img_ref:
+        return False
+    for prose_k in ("markdown", "context", "passage", "document", "text"):
+        v = clean_dict.get(prose_k)
+        if isinstance(v, str) and len(v.strip()) >= 60:
+            return False
+    ocr_v = clean_dict.get("ocr")
+    if isinstance(ocr_v, str) and len(ocr_v.strip()) >= 60 and '"BlockType"' not in ocr_v[:240]:
+        return False
+    return True
 
 
 def _hf_resolve_url(ds, target_file):
@@ -303,6 +371,9 @@ VERIFIED_HF_ROW_SOURCES = [
     ("thai_nlp_code", "wannaphong/thai-magpie-qwen3-think", "cc-by-3.0"),
     ("thai_nlp_code", "thanatchon36/illegal-lending-supervision", "cc-by-4.0"),
     ("thai_nlp_code", "iapp/dpo_thai_tutorial", "apache-2.0"),
+    ("thai_nlp_code", "pythainlp/thai-local-instruction-v2", "cc-by-4.0"),
+    ("thai_nlp_code", "wannaphong/verifiable-pythonic-function-calling-lite-thai", "cc-by-3.0"),
+    ("thai_nlp_code", "wannaphong/thai-magpie-qwen3", "cc-by-3.0"),
     ("thai_speech", "typhoon-ai/thai-dialect-isan-dataset", "apache-2.0"),
     ("thai_speech", "pythainlp/MakHamTTS-dataset", "cc-by-4.0"),
     ("thai_speech", "pythainlp/som_tts_dataset", "cc-by-4.0"),
@@ -321,6 +392,7 @@ VERIFIED_HF_ROW_SOURCES = [
     ("thai_speech", "kadirnar/codecbench-multilingual-v1", "cc-by-4.0"),
     ("thai_speech", "tanukiz111/thai-voice-dataset", "mit"),
     ("thai_speech", "potsawee/thai_dialect_mcq", "apache-2.0"),
+    ("thai_speech", "SynDataLab-EN/omnivoice-th", "cc-by-4.0"),
     ("rag_frontier", "KaLM-Embedding/KaLM-reranker-training-data", "mit"),
     ("rag_frontier", "cross-encoder/ettin-reranker-v1-data", "apache-2.0"),
     ("rag_frontier", "G4KMU/vectara_open_ragbench", "apache-2.0"),
@@ -371,6 +443,10 @@ VERIFIED_HF_ROW_SOURCES = [
     ("rag_frontier", "ibm-research/VAREX", "cdla-permissive-2.0"),
     ("rag_frontier", "Publicus/cvefixes-security-ir-graphrag", "apache-2.0"),
     ("rag_frontier", "allenai/qasc", "cc-by-4.0"),
+    ("rag_frontier", "jc4845/sec-10k-retrieval-qa", "mit"),
+    ("rag_frontier", "Karmane/enterprise-rag-internal-knowledge-search-benchmark-sample", "cc-by-4.0"),
+    ("rag_frontier", "mteb/RARbMath", "mit"),
+    ("rag_frontier", "mteb/mFollowIR", "odc-by"),
     ("cyber_blue", "Trendyol/Trendyol-Cybersecurity-Instruction-Tuning-Dataset", "apache-2.0"),
     ("cyber_blue", "witfoo/precinct6-cybersecurity", "apache-2.0"),
     ("cyber_blue", "alirezaaminzadeh/sigmaforge-detection-rules", "mit"),
@@ -439,7 +515,6 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_blue", "witfoo/syslog-to-artifact", "apache-2.0"),
     ("cyber_blue", "alirezaaminzadeh/honeypot-telemetry-dataset", "mit"),
     ("cyber_blue", "alirezaaminzadeh/icsentinel-modbus-traffic-synthetic", "mit"),
-    ("cyber_blue", "alirezaaminzadeh/phishguard-email-corpus", "mit"),
     ("cyber_blue", "alirezaaminzadeh/phishfusion-url-corpus", "mit"),
     ("cyber_blue", "AYI-NEDJIMI/m365-security-fr", "apache-2.0"),
     ("cyber_blue", "mithlesh/splunk_mutation_50k", "mit"),
@@ -511,7 +586,6 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_purple", "avernaut/cyber-defense-actions", "cc-by-4.0"),
     ("cyber_purple", "rezaduty/cybersecurity-qa-v2", "apache-2.0"),
     ("cyber_purple", "mariiazhiv/cybersecurity_qa", "apache-2.0"),
-    ("cyber_purple", "AYI-NEDJIMI/edr-evasion-en", "apache-2.0"),
     ("cyber_purple", "AYI-NEDJIMI/ad-tiering-model-en", "apache-2.0"),
     ("cyber_purple", "AYI-NEDJIMI/ad-tiering-model-fr", "apache-2.0"),
     ("cyber_purple", "CIRCL/vulnerability-attack-techniques", "cc-by-4.0"),
@@ -522,7 +596,6 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_purple", "AYI-NEDJIMI/ai-cybersecurity-en", "apache-2.0"),
     ("cyber_purple", "samliumay/p9_honeypot", "apache-2.0"),
     ("cyber_purple", "sublime-security/babbelphish", "mit"),
-    ("cyber_purple", "AYI-NEDJIMI/edr-evasion-fr", "apache-2.0"),
     ("cyber_purple", "threatcluster/threat-incident-clusters", "cc-by-4.0"),
     ("cyber_purple", "AlicanKiraz0/seneca-cybench", "mit"),
     ("cyber_purple", "voyagar/mitre_cit_v14", "unlicense"),
@@ -549,7 +622,6 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_yellow", "CIRCL/Vulnerability-CNVD", "cc-by-4.0"),
     ("cyber_yellow", "tencent/VulnGym", "cc-by-4.0"),
     ("cyber_yellow", "adastracomputing/nixpkgs-security-patches", "apache-2.0"),
-    ("cyber_yellow", "patched-codes/static-analysis-eval", "apache-2.0"),
     ("devsecops_coding", "SWE-bench/SWE-bench_Multilingual", "mit"),
     ("devsecops_coding", "SWE-bench/SWE-smith", "mit"),
     ("devsecops_coding", "SWE-bench-Live/SWE-bench-Live", "mit"),
@@ -1297,6 +1369,11 @@ def _extract_chat_messages(clean_dict):
 def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
     if not isinstance(row_obj, dict):
         return None, None
+    for _lk in ("license", "license_name", "repo_license", "spdx_id"):
+        _lv = row_obj.get(_lk)
+        if isinstance(_lv, str) and _lv.strip() and len(_lv.strip()) <= 64 and " " not in _lv.strip():
+            if cf.classify_license(_lv.strip())[0] != "free_commercial":
+                return None, None
     # Strip binary audio/image dicts and compressed test blobs from JSON text serialization
     clean_dict = {}
     for k, v in row_obj.items():
@@ -1425,6 +1502,8 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         or clean_dict.get("prompt")
         or clean_dict.get("problem")
         or clean_dict.get("query")
+        or clean_dict.get("query_text")
+        or clean_dict.get("sentence_0")
         or clean_dict.get("input")
         or clean_dict.get("problem_statement")
         or clean_dict.get("body")
@@ -1435,6 +1514,7 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
     a = (
         clean_dict.get("answer")
         or clean_dict.get("final_answer")
+        or clean_dict.get("gold_answer")
         or clean_dict.get("ground_truth_answer")
         or clean_dict.get("canonical_solution")
         or clean_dict.get("solution")
@@ -1446,6 +1526,8 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         or clean_dict.get("chosen")
         or clean_dict.get("completion")
         or clean_dict.get("positive_answer")
+        or clean_dict.get("passage")
+        or clean_dict.get("sentence_1")
         or clean_dict.get("sigma_rule")
         or clean_dict.get("rule_content")
         or clean_dict.get("rule_text")
@@ -1467,6 +1549,8 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         or clean_dict.get("relevant_laws")
         or clean_dict.get("plot")
         or clean_dict.get("evidence_doc")
+        or clean_dict.get("evidence_summary")
+        or clean_dict.get("evidence_list")
         or clean_dict.get("positive")
         or clean_dict.get("system")
         or (clean_dict.get("input") if clean_dict.get("instruction") else "")
@@ -2011,6 +2095,8 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
     # Generic structured fallback
     ds_lo = ds_name.lower()
     if any(k in ds_lo for k in ("gym-runs", "rcp-ndcg", "economics_reports_v2", "docvqa_test", "infovqa_test", "tatdqa_test")):
+        return None, None
+    if _is_rl_path_pointer_stub(clean_dict) or _is_blind_vqa_metadata_stub(clean_dict):
         return None, None
     serialized = _redact_all(json.dumps(clean_dict, ensure_ascii=False, default=str))
     if len(serialized) < 45 or cf.SYNTHETIC_STUB_SLOP_RE.search(serialized):

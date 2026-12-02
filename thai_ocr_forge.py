@@ -216,6 +216,17 @@ REAL_THAI_OCR_DATASETS = [
         "description": "OpenDataLab PM4Bench-QGO synthetic multilingual OCR corpus with Thai script rows & embedded images (Apache-2.0, Thai slice)",
     },
     {
+        "dataset": "Reubencf/Adaption-low-resource-doc-qa",
+        "license": "cc-by-4.0",
+        "bucket": "free_commercial",
+        "kind": "parquet_images",
+        "thai_only": True,
+        "max_shards_per_cycle": 3,
+        "max_shard_mb": 140,
+        "extract_png_samples_per_shard": 50,
+        "description": "Public-domain scanned Thai magazines & newspapers from archive.org with verbatim OCR (Gemma 4 31B, CC-BY-4.0, Thai slice)",
+    },
+    {
         "dataset": "typhoon-ai/ThaiOCRBench",
         "license": "cc-by-sa-4.0",
         "bucket": "free_sharealike",
@@ -749,6 +760,21 @@ THAI_RECEIPT_DOMAINS = [
             ("เครื่องบันทึกอุณหภูมิห้องเย็นอัตโนมัติ USB Data Logger", 790.00),
         ],
     },
+    {
+        "stores": [
+            "โรงแรมเจ้าพระยา แกรนด์ คอนเวนชัน เซ็นเตอร์ (สาขาเจริญกรุง)",
+            "บริษัท อันดามัน ทราเวล แอนด์ ทัวร์ เซอร์วิส จำกัด (ใบอนุญาตเลขที่ 11/09842)",
+            "ศูนย์ประชุมและแสดงสินค้านานาชาติล้านนา เชียงใหม่",
+        ],
+        "items": [
+            ("ค่าห้องพักประเภทดีลักซ์พร้อมอาหารเช้า (2 คืน)", 4600.00),
+            ("ค่าเช่าห้องประชุมสัมมนาพร้อมชุดอาหารว่างและเครื่องดื่ม (30 ท่าน)", 9800.00),
+            ("ค่าบริการรถตู้ปรับอากาศรับ-ส่งสนามบินสุวรรณภูมิ (ไป-กลับ)", 1800.00),
+            ("ค่าธรรมเนียมออกบัตรโดยสารเครื่องบินเส้นทางภายในประเทศ", 2450.00),
+            ("ค่าบริการจัดชุดอุปกรณ์ล่ามแปลภาษาและระบบเสียงห้องบรรยาย", 5200.00),
+            ("ค่าเช่าพื้นที่บูธนิทรรศการมาตรฐาน 3x3 เมตร พร้อมป้ายชื่อบริษัท", 8500.00),
+        ],
+    },
 ]
 
 THAI_STORES = [s for dom in THAI_RECEIPT_DOMAINS for s in dom["stores"]]
@@ -952,6 +978,18 @@ THAI_HANDWRITING_SENTENCES = [
     "สรุปยอดการผลิตพลังงานไฟฟ้าจากแผงโซลาร์รูฟท็อปประจำเดือนพฤศจิกายน รวม ๓,๔๘๒ กิโลวัตต์ชั่วโมง",
     "ใบส่งมอบตัวอย่างดินและปุ๋ยอินทรีย์เพื่อวิเคราะห์ค่าธาตุอาหารหลัก เอ็น-พี-เค ห้องปฏิบัติการเกษตร",
     "หนังสือแจ้งกำหนดการปิดปรับปรุงระบบไฟฟ้าแรงสูงชั่วคราวเพื่อเปลี่ยนหม้อแปลงบริเวณถนนวิภาวดีรังสิต",
+    "ใบรับรองการตรวจสภาพรถยนต์ประจำปี (ตรอ.) หมายเลขทะเบียน กท ๔๘๒๑ ผ่านเกณฑ์ตรวจวัดควันดำและเสียง",
+    "แบบคำขออนุญาตก่อสร้าง ดัดแปลง หรือรื้อถอนอาคาร (ข.๑) ตามพระราชบัญญัติควบคุมอาคาร พ.ศ. ๒๕๒๒",
+    "รายงานสรุปการเชื่อมต่อระบบผลิตไฟฟ้าพลังงานแสงอาทิตย์บนหลังคา (Solar Rooftop) ขนานกับโครงข่าย กฟน.",
+    "ใบเสร็จรับเงินค่าธรรมเนียมต่อใบอนุญาตขับรถยนต์ส่วนบุคคลชนิด ๕ ปี สำนักงานขนส่งจังหวัดเชียงใหม่",
+    "หนังสือแจ้งผลการตรวจรับรองมาตรฐานอาหารปลอดภัย (GMP/HACCP) ประจำปี ๒๕๖๙ โรงงานแปรรูปผลไม้",
+    "บันทึกการตรวจเช็คถังดับเพลิงชนิดเคมีแห้งและระบบสัญญาณแจ้งเหตุเพลิงไหม้ประจำเดือนอาคารสำนักงาน",
+    "คำร้องขอรับเงินชดเชยค่าสินไหมทดแทนประกันสุขภาพผู้ป่วยนอกตามใบเสร็จรับเงินและใบรับรองแพทย์",
+    "รายงานปริมาณการขนถ่ายตู้สินค้าขาเข้า-ขาออก ท่าเรือกรุงเทพ ประจำสัปดาห์ที่ ๔ เดือนพฤศจิกายน ๒๕๖๙",
+    "ใบกำกับภาษีอย่างย่อและหลักฐานการชำระค่าบริการทางพิเศษด้วยบัตรอัตโนมัติ ด่านบางนา กม.๖",
+    "แบบบันทึกการตรวจสอบการสะกดคำที่มีตัวการันต์และสระประสม เช่น ไปรษณีย์ โทรทัศน์ ศิลปศาสตร์ ปริมาณ",
+    "หนังสือรับรองการขึ้นทะเบียนเกษตรกรและแปลงปลูกข้าวหอมมะลิอินทรีย์ พื้นที่รวม ๑๘ ไร่ ๒ งาน",
+    "สรุปรายงานการใช้พลังงานไฟฟ้าและค่าน้ำประปาประจำอาคารศูนย์ข้อมูลเพื่อคำนวณค่า PUE รายเดือน",
 ]
 
 
@@ -1133,8 +1171,38 @@ def _build_synthetic_sample(idx, rng, thai_pool):
             "warranty_repair_ticket",
             "land_tax_assessment",
             "cooperative_dividend_slip",
+            "vehicle_tax_compulsory_insurance",
+            "building_permit_inspection",
         ])
-        if variant == "land_tax_assessment":
+        if variant == "vehicle_tax_compulsory_insurance":
+            doc_no = f"DLT-{year}-{rng.randint(100000, 999999)}"
+            plate_prefix = rng.choice(["กท", "ขก", "ชม", "นบ", "ชบ", "สข"])
+            plate_no = f"{rng.randint(1, 9)}{plate_prefix} {rng.randint(1000, 9999)}"
+            prb_no = f"PRB-{year}-{rng.randint(1000000, 9999999)}"
+            tax_amt = rng.choice(["1,450.00", "2,180.00", "3,250.50", "890.00"])
+            prb_amt = rng.choice(["645.21", "967.28", "1,182.35"])
+            lines = [
+                f"ใบเสร็จรับเงินค่าภาษีรถยนต์ประจำปีและ พ.ร.บ. คุ้มครองผู้ประสบภัยจากรถ เลขที่: {doc_no}",
+                f"กรมการขนส่งทางบก | วันที่ชำระ: {day} {month} {year} | หมายเลขทะเบียน: {plate_no}",
+                f"ผู้ครอบครองรถ: {person} | กรมธรรม์ พ.ร.บ. เลขที่: {prb_no}",
+                f"ที่อยู่ตามเล่มทะเบียน: {addr}",
+                f"ค่าภาษีรถประจำปี: {tax_amt} บาท | ค่าเบี้ย พ.ร.บ.: {prb_amt} บาท | ตรวจสภาพ (ตรอ.): ผ่านเกณฑ์",
+                f"หมายเหตุนายทะเบียน: {_clip_thai_text(note, 78)}",
+            ]
+        elif variant == "building_permit_inspection":
+            doc_no = f"อ1-{year}-{rng.randint(1000, 9999)}"
+            area_sqm = rng.randint(120, 1850)
+            bldg_type = rng.choice(["อาคารสำนักงาน คสล. ๓ ชั้น", "คลังสินค้าโครงสร้างเหล็กชั้นเดียว", "อาคารพาณิชย์ดัดแปลง ๔ ชั้น"])
+            local_org = rng.choice(["สำนักการโยธา กรุงเทพมหานคร", "เทศบาลนครนนทบุรี", "เทศบาลเมืองศรีราชา", "เทศบาลนครหาดใหญ่"])
+            lines = [
+                f"ใบอนุญาตก่อสร้างและดัดแปลงอาคาร (แบบ อ.๑) เลขที่: {doc_no}",
+                f"เจ้าพนักงานท้องถิ่น: {local_org} | ออกให้ ณ วันที่: {day} {month} {year}",
+                f"ผู้รับใบอนุญาต: {person} | ประเภทอาคาร: {bldg_type}",
+                f"สถานที่ก่อสร้าง: {addr}",
+                f"พื้นที่ใช้สอยรวม: {area_sqm:,} ตารางเมตร | ค่าธรรมเนียมใบอนุญาต: {amt} บาท",
+                f"เงื่อนไขความปลอดภัยและวิศวกรผู้ควบคุมงาน: {_clip_thai_text(note, 72)}",
+            ]
+        elif variant == "land_tax_assessment":
             doc_no = f"ภดส6-{year}-{rng.randint(10000, 99999)}"
             deed_no = f"{rng.randint(12000, 98999)}"
             land_use = rng.choice(["ที่อยู่อาศัย (อัตรา 0.02%)", "ประกอบพาณิชยกรรม (อัตรา 0.30%)", "เกษตรกรรม (ยกเว้นตามเกณฑ์)"])
@@ -2023,7 +2091,7 @@ def _build_synthetic_sample(idx, rng, thai_pool):
             lines = [*hdr_lines, " | ".join(tbl_rows[0])]
             physical_stock_pool = [
                 it for dom_idx, dom in enumerate(THAI_RECEIPT_DOMAINS) if dom_idx != 1
-                for it in dom["items"] if not it[0].startswith("ค่า")
+                for it in dom["items"] if not it[0].startswith("ค่า") and "บริการ" not in it[0]
             ]
             stock_items = rng.sample(physical_stock_pool, k=4)
             tot_end_qty = 0
@@ -2381,7 +2449,7 @@ def _build_synthetic_sample(idx, rng, thai_pool):
         }
 
     # thai_technical_table
-    tbl_kind = rng.choice(["security_advisory", "procurement_summary", "thai_lab_qc_table"])
+    tbl_kind = rng.choice(["security_advisory", "procurement_summary", "thai_lab_qc_table", "thai_solar_grid_telemetry"])
     if tbl_kind == "security_advisory":
         cve_rows = [
             (f"CVE-2026-{rng.randint(10000, 49999)}", rng.choice(["วิกฤต (Critical)", "สูง (High)", "ปานกลาง (Medium)"]), rng.choice(["อัปเดตแพตช์ทันที", "จำกัดสิทธิ์เครือข่าย", "ตรวจสอบบันทึก SIEM"])),
@@ -2419,6 +2487,24 @@ def _build_synthetic_sample(idx, rng, thai_pool):
             md_lines.append(f"| {p_name} | {p_val} | {p_std} | {p_res} |")
         col_align = ["L", "R", "R", "C"]
         structured_tbl = {"lab_no": lab_no, "rows": [{"parameter": a, "measured": b, "standard": c, "result": d} for a, b, c, d in qc_pick]}
+    elif tbl_kind == "thai_solar_grid_telemetry":
+        site_id = f"PV-{rng.choice(['BKK', 'CNX', 'RYG', 'KKN', 'AYT'])}-{rng.randint(101, 999)}"
+        inv_rows = [
+            ("อินเวอร์เตอร์ชุดที่ 1 (อาคาร A)", f"{rng.uniform(42.0, 58.5):.1f} kW", f"{rng.uniform(310.0, 445.0):.1f} kWh", "ปกติ (Online)"),
+            ("อินเวอร์เตอร์ชุดที่ 2 (อาคาร B)", f"{rng.uniform(38.0, 54.0):.1f} kW", f"{rng.uniform(285.0, 410.0):.1f} kWh", "ปกติ (Online)"),
+            ("ระบบกักเก็บพลังงาน BESS-01", f"{rng.uniform(18.0, 32.0):.1f} kW", f"SOC {rng.randint(72, 96)}%", "กำลังคายประจุ"),
+            ("มิเตอร์เชื่อมต่อโครงข่าย (Grid)", f"{rng.uniform(12.0, 28.5):.1f} kW", f"PF {rng.uniform(0.96, 0.99):.2f}", "ผ่านเกณฑ์ กฟน."),
+        ]
+        hdr_lines = [f"ตารางสรุปการผลิตไฟฟ้าโซลาร์รูฟท็อปและโครงข่าย (Solar Telemetry) สถานี: {site_id}"]
+        tbl_rows = [["อุปกรณ์ / หน่วยผลิต", "กำลังไฟฟ้า", "พลังงานสะสม / สถานะ", "ผลการตรวจสอบ"]]
+        lines = [hdr_lines[0], "อุปกรณ์ / หน่วยผลิต | กำลังไฟฟ้า | พลังงานสะสม / สถานะ | ผลการตรวจสอบ"]
+        md_lines = [f"### {hdr_lines[0]}", "", "| อุปกรณ์ / หน่วยผลิต | กำลังไฟฟ้า | พลังงานสะสม / สถานะ | ผลการตรวจสอบ |", "|---|---:|---:|---|"]
+        for u_name, kw, kwh, st in inv_rows:
+            tbl_rows.append([u_name, kw, kwh, st])
+            lines.append(f"{u_name} | {kw} | {kwh} | {st}")
+            md_lines.append(f"| {u_name} | {kw} | {kwh} | {st} |")
+        col_align = ["L", "R", "R", "C"]
+        structured_tbl = {"site_id": site_id, "rows": [{"unit": a, "power": b, "energy": c, "status": d} for a, b, c, d in inv_rows]}
     else:
         proc_items = rng.sample(THAI_ITEMS, k=3)
         hdr_lines = ["ตารางสรุปการจัดซื้อจัดจ้างและงบประมาณ (Procurement Summary)"]
@@ -3030,8 +3116,9 @@ _THAI_GAMBLING_SPAM_RE = re.compile(
     re.I,
 )
 _REPEATED_CHAR_FILLER_RE = re.compile(r"(.)\1{9,}")
-_REPEATED_ALNUM_THAI_FILLER_RE = re.compile(r"([A-Za-z0-9\u0e00-\u0e7f])\1{9,}")
+_REPEATED_ALNUM_THAI_FILLER_RE = re.compile(r"([A-Za-z\u0e00-\u0e7f])\1{9,}|([1-9])\2{11,}")
 _THAI_PDF_BROKEN_SARA_AM_RE = re.compile(r"[\u0e01-\u0e2e] \u0e32")
+_THAI_PDF_BROKEN_SPACE_AM_RE = re.compile(r"([\u0e01-\u0e2e])[ \t]+\u0e33")
 _OVERLONG_MD_HEADING_RE = re.compile(r"^#{7,}(\s+)", re.M)
 _EXCESS_INLINE_SPACES_RE = re.compile(r" {4,}")
 
@@ -3114,6 +3201,7 @@ def _sanitize_ocr_text(txt_str):
     broken_sara_am = _THAI_PDF_BROKEN_SARA_AM_RE.findall(txt_str)
     if len(broken_sara_am) >= 2 or (len(broken_sara_am) == 1 and len(txt_str.strip()) < 120):
         return ""
+    txt_str = txt_str.replace("\u0e4d\u0e32", "\u0e33")
     if _THAI_GAMBLING_SPAM_RE.search(txt_str) or _REPEATED_ALNUM_THAI_FILLER_RE.search(txt_str):
         return ""
     if len(txt_str) >= 40 and not re.search(r"[\u0e00-\u0e7f]", txt_str) and len(_OCR_ASCII_GIBBERISH_RE.findall(txt_str)) >= 6:
@@ -3129,6 +3217,7 @@ def _sanitize_ocr_text(txt_str):
             return ""
     txt_str = _THAI_ID_RE.sub("[TH_ID_REDACTED]", txt_str)
     txt_str = _THAI_PHONE_RE.sub("[PHONE_REDACTED]", txt_str)
+    txt_str = _THAI_PDF_BROKEN_SPACE_AM_RE.sub("\\1\u0e33", txt_str)
     txt_str = _OVERLONG_MD_HEADING_RE.sub(r"######\1", txt_str)
     txt_str = _EXCESS_INLINE_SPACES_RE.sub("  ", txt_str)
     # Collapse exact consecutive duplicate OCR lines (>= 20 chars)
@@ -3336,6 +3425,43 @@ def _format_meta_row_to_markdown(meta_row):
     return ""
 
 
+_GT_METADATA_ONLY_KEYS = {"file_name", "image", "image_path", "split", "id", "language", "lang"}
+
+
+def _has_nonempty_ground_truth(gt):
+    """Return True only when an OCR ground_truth payload carries non-empty annotation content beyond file_name metadata."""
+    if gt is None:
+        return False
+    if isinstance(gt, str):
+        return bool(gt.strip())
+    if isinstance(gt, list):
+        return any(_has_nonempty_ground_truth(item) for item in gt)
+    if isinstance(gt, dict):
+        for k, v in gt.items():
+            if str(k) in _GT_METADATA_ONLY_KEYS:
+                continue
+            if isinstance(v, (str, list, dict)):
+                if _has_nonempty_ground_truth(v):
+                    return True
+            elif v is not None and v != "":
+                return True
+        return False
+    return True
+
+
+def _load_tier_seen_image_shas(tier_root, exclude_labels_file=None):
+    """Load image_sha256 values across all sibling datasets in the same OCR license tier for cross-dataset dedup."""
+    seen = set()
+    if not tier_root.exists():
+        return seen
+    excl = exclude_labels_file.resolve() if exclude_labels_file else None
+    for lf in sorted(tier_root.glob("*/labels.jsonl")):
+        if excl is not None and lf.resolve() == excl:
+            continue
+        seen.update(_load_seen_image_shas(lf))
+    return seen
+
+
 def _load_seen_image_shas(labels_file):
     seen = set()
     if labels_file.exists():
@@ -3419,7 +3545,7 @@ def repair_ocr_labels(staging_dir=None):
                             changed = True
                     elif "ground_truth" in obj:
                         gt = obj.get("ground_truth")
-                        if not gt or (isinstance(gt, dict) and (not gt or set(gt.keys()) <= {"file_name"})):
+                        if not _has_nonempty_ground_truth(gt):
                             corrupt_removed += 1
                             changed = True
                             continue
@@ -3738,6 +3864,7 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=24):
 
         done_set = _recover_dataset_state_from_disk(out_root, ds_state, siblings)
         seen_shas = _load_seen_image_shas(out_root / "labels.jsonl")
+        seen_shas.update(_load_tier_seen_image_shas(staging / "ocr_images" / tier_dir, exclude_labels_file=out_root / "labels.jsonl"))
         seen_ids = _load_seen_label_ids(out_root / "labels.jsonl")
 
         if spec["kind"] == "parquet_images":
@@ -3802,11 +3929,13 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=24):
                                     row_idx += 1
                                     continue
                             if spec.get("thai_only"):
-                                lang_val = str(row.get("language") or row.get("lang") or "").strip().lower()
+                                lang_val = str(row.get("page_language") or row.get("language") or row.get("lang") or "").strip().lower()
                                 if lang_val and lang_val not in ("th", "tha", "thai"):
                                     row_idx += 1
                                     continue
-                                if not re.search(r"[\u0e00-\u0e7f]{4,}", txt_str):
+                                _th_cnt = len(re.findall(r"[\u0e00-\u0e7f]", txt_str))
+                                _alpha_cnt = len(re.findall(r"[^\s\d\W_]", txt_str))
+                                if _th_cnt < 4 or (_alpha_cnt >= 8 and _th_cnt / float(_alpha_cnt) < 0.50):
                                     row_idx += 1
                                     continue
                             rec_id = f"{ds}:{local_pq.name}:{row_idx}"
@@ -4032,7 +4161,7 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=24):
                                 continue
                             raw_meta.setdefault("file_name", imf)
                             meta_row = _sanitize_meta_row(raw_meta)
-                            if not meta_row or set(meta_row.keys()) <= {"file_name"}:
+                            if not _has_nonempty_ground_truth(meta_row):
                                 continue
                             seen_ids.add(rec_id)
                             seen_shas.add(img_sha)
