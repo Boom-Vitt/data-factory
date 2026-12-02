@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 12:51 UTC | Total items: 2778
+Updated: 2026-12-02 12:59 UTC | Total items: 2804
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2784,3 +2784,29 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `thai_nlp_code` | lst-nectec/lst20 | `other` | Missing or custom/unclear license (other) — audit or purchase rights before training | https://huggingface.co/datasets/lst-nectec/lst20 |
 | high | `rag_frontier` | SichengLong26/deepresearch_agent_harness | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/SichengLong26/deepresearch_agent_harness |
 | high | `rag_frontier` | meilisearch/meilisearch | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/meilisearch/meilisearch |
+| high | `cyber_blue` | LANA-CyberSecurity/exploitdb | `other` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/LANA-CyberSecurity/exploitdb |
+| high | `cyber_blue` | jackwilkie/microsoft_malware_subset | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/jackwilkie/microsoft_malware_subset |
+| high | `cyber_blue` | MISP/misp-training | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/MISP/misp-training |
+| high | `cyber_blue` | MISP/x_old_misp_docker | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/MISP/x_old_misp_docker |
+| high | `cyber_blue` | mir1ce/Hawkeye | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/mir1ce/Hawkeye |
+| high | `cyber_blue` | uttambodara/TryHackMeRoadmap | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/uttambodara/TryHackMeRoadmap |
+| high | `cyber_blue` | DoS0x99/cyber-security-books | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/DoS0x99/cyber-security-books |
+| high | `cyber_blue` | KSwordDEV/KSword | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/KSwordDEV/KSword |
+| high | `rag_frontier` | jaimeirazabal1/rag-architectures | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/jaimeirazabal1/rag-architectures |
+| high | `rag_frontier` | theaiautomators/claude-code-agentic-rag-series | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/theaiautomators/claude-code-agentic-rag-series |
+| high | `rag_frontier` | MattMagg/agentic-rag-sdk | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/MattMagg/agentic-rag-sdk |
+| high | `rag_frontier` | SpillwaveSolutions/agent-brain | `mit` | Contains restricted/proprietary teacher model outputs (GPT/Grok/Llama/Claude distillation risk) | https://github.com/SpillwaveSolutions/agent-brain |
+| high | `rag_frontier` | QSong-github/DrugClaw | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/QSong-github/DrugClaw |
+| high | `rag_frontier` | Niruthiya04/echomind-voice-assistant | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/Niruthiya04/echomind-voice-assistant |
+| medium | `cyber_blue` | MISP/misp-decaying-models | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/MISP/misp-decaying-models |
+| medium | `cyber_blue` | MISP/misp-noticelist | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/MISP/misp-noticelist |
+| medium | `cyber_blue` | MISP/mail_to_misp_test | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/MISP/mail_to_misp_test |
+| medium | `cyber_blue` | MISP/threat-intelligence-browser | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/MISP/threat-intelligence-browser |
+| high | `cyber_red` | facebookresearch/SecAlign | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/facebookresearch/SecAlign |
+| high | `cyber_red` | jiaxiaojunQAQ/SkillJect | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/jiaxiaojunQAQ/SkillJect |
+| high | `cyber_red` | getagentseal/agentseal | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/getagentseal/agentseal |
+| high | `thai_ocr` | Misraj/OmniDocBench-EN-250 | `cc-by-nc-4.0` | Card text contains private/non-commercial/unasserted license contradiction | https://huggingface.co/datasets/Misraj/OmniDocBench-EN-250 |
+| medium | `thai_nlp_code` | wannaphong/fineweb2-thai | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/wannaphong/fineweb2-thai |
+| high | `thai_nlp_code` | Jnx03/kanitakorn-qwen-v33-calibration-thaiexam-clean-20260614 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Jnx03/kanitakorn-qwen-v33-calibration-thaiexam-clean-20260614 |
+| high | `thai_nlp_code` | Jnx03/kanitakorn-thaiexam-v33-option-boundary-worker-m-20260614 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Jnx03/kanitakorn-thaiexam-v33-option-boundary-worker-m-20260614 |
+| high | `thai_nlp_code` | li-lab/HealthBench-ProX | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/li-lab/HealthBench-ProX |
