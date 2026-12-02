@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-02T13:00:07.060664+00:00",
+  "updated_at": "2026-12-02T13:01:57.999442+00:00",
   "catalog_unique_indexed": 13193,
   "catalog_free_commercial": 3555,
   "catalog_free_sharealike": 1264,
@@ -15,9 +15,9 @@
     "thai_nlp_code": 90793,
     "thai_speech": 34993
   },
-  "thai_ocr_real_labeled_images": 50415,
-  "thai_ocr_synthetic_cc0_images": 47612,
-  "total_thai_ocr_samples": 98027,
+  "thai_ocr_real_labeled_images": 50440,
+  "thai_ocr_synthetic_cc0_images": 48112,
+  "total_thai_ocr_samples": 98552,
   "priority_gap_categories": [
     "thai_speech",
     "thai_nlp_code",

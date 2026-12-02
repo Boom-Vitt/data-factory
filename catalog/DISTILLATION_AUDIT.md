@@ -1,6 +1,6 @@
 # Open-Weight Model Distillation & Synthetic Data Rights Audit
 
-Updated: 2026-12-02 12:59 UTC
+Updated: 2026-12-02 13:00 UTC
 
 | Model | Category | License | Distillation Status | Commercial Synthetic Data | Notes |
 |---|---|---|---|:---:|---|
@@ -138,3 +138,5 @@ Updated: 2026-12-02 12:59 UTC
 | [wannaphong/thai-tourist-attraction-instruction (dataset)](https://huggingface.co/datasets/wannaphong/thai-tourist-attraction-instruction) | Thai NLP / Tourism QA | `CC-BY-3.0 (card, built from ODC-By TAT OpenData) / undisclosed instruction-pair generator` | **UNVERIFIED_TEACHER_HELD_RAG** | — | Underlying facts come from Tourism Authority of Thailand OpenData (wannaphong/thai-tourist-attraction-text, ODC-By), but card omits which LLM generated the 51.6k instruction pairs; held RAG-only out of commercial SFT. |
 | [emretheus/jev-rag-benchmark (dataset)](https://huggingface.co/datasets/emretheus/jev-rag-benchmark) | RAG Frontier / Eval | `MIT (card) / allenai/scifact CC-BY-NC-2.0 + XQuAD CC-BY-SA-4.0` | **FORBIDDEN_COMMERCIAL** | — | README states English split bundles SciFact (CC-BY-NC-2.0 Non-Commercial) and XQuAD (CC-BY-SA-4.0 ShareAlike) despite MIT tag; quarantined. |
 | [ismailtasdelen/{SecureCodePairs,unified-vulnerability-intelligence-dataset,cvss-v4-qa} (datasets)](https://huggingface.co/datasets/ismailtasdelen/SecureCodePairs) | Cyber Yellow / AppSec | `MIT (cards) / undisclosed synthetic generator provenance` | **UNVERIFIED_TEACHER_HELD_RAG** | — | Structurally clean AppSec patches/QA, held RAG-only out of commercial SFT pending non-closed teacher verification. |
+| [MCPShield/mcp-security-scan-2026 (dataset)](https://huggingface.co/datasets/MCPShield/mcp-security-scan-2026) | Cyber Red / MCP Scan | `CC-BY-4.0 (card) / Anthropic Claude Haiku Pass-2 LLM Judge v2` | **FORBIDDEN_COMMERCIAL** | — | README Pass 2 confirms Anthropic Claude Haiku semantic judge verdicts; quarantined out of commercial SFT and RAG. |
+| [ahmedhus22/python-static-analysis-linting (dataset)](https://huggingface.co/datasets/ahmedhus22/python-static-analysis-linting) | DevSecOps / Python Static Analysis | `MIT (card) / unfiltered The-Stack-v2 source Python files` | **FORBIDDEN_UNFILTERED** | — | Downloads source Python files from The-Stack-v2 without per-repo permissive SPDX filtering; held RAG-only out of commercial SFT. |
