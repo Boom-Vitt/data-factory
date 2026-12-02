@@ -1251,6 +1251,16 @@ VERIFIED_HF_ROW_SOURCES = [
     ("thai_nlp_code", "Zeronicos/thai-tourist-attraction-text", "odc-by"),
     ("thai_nlp_code", "kalixlouiis/OmniL2L-Myanmar-Thai", "cc-by-4.0"),
     ("rag_frontier", "mteb/T2Retrieval", "apache-2.0"),
+    ("rag_frontier", "isaacus/contractual-clause-retrieval", "cc-by-4.0"),
+    ("rag_frontier", "isaacus/australian-tax-guidance-retrieval", "cc-by-4.0"),
+    ("rag_frontier", "isaacus/singaporean-judicial-keywords", "cc-by-4.0"),
+    ("rag_frontier", "isaacus/uk-legislative-long-titles", "cc-by-4.0"),
+    ("rag_frontier", "isaacus/irish-legislative-summaries", "cc-by-4.0"),
+    ("rag_frontier", "isaacus/echr-retrieval", "cc-by-4.0"),
+    ("rag_frontier", "isaacus/mteb-BillSumUS", "cc0-1.0"),
+    ("rag_frontier", "ddrg/math_formula_retrieval", "cc-by-4.0"),
+    ("rag_frontier", "ibm-research/argument_quality_ranking_30k", "cc-by-3.0"),
+    ("rag_frontier", "clarin-pl/polichat-rag-evaluation", "cc-by-4.0"),
 ]
 
 _EXCLUDED_ROW_CIDS = (
@@ -4563,6 +4573,92 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
             if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
                 return rag_text, None
 
+    # Clean Mathematical Formula Retrieval & equivalence pairs (e.g., ddrg/math_formula_retrieval / MAMUT)
+    if (
+        cat == "rag_frontier"
+        and not a
+        and isinstance(clean_dict.get("formula1"), str)
+        and isinstance(clean_dict.get("formula2"), str)
+        and clean_dict.get("label") is not None
+    ):
+        f1 = _redact_all(clean_dict["formula1"].strip())[:1400]
+        f2 = _redact_all(clean_dict["formula2"].strip())[:1400]
+        fname = _redact_all(str(clean_dict.get("formula1_name_id") or "").strip())[:160]
+        lbl_raw = clean_dict.get("label")
+        is_eq = lbl_raw is True or str(lbl_raw).strip().lower() in ("true", "1", "yes", "equivalent")
+        verdict = "Equivalent" if is_eq else "Not Equivalent"
+        if len(f1) >= 12 and len(f2) >= 12 and not _is_slop_text(f1) and not _is_slop_text(f2):
+            id_line = f"Formula Identity: {fname}\n" if fname else ""
+            rag_text = (
+                f"Source Dataset: {ds_name} (#{row_idx})\n"
+                f"{id_line}Formula 1: {f1}\nFormula 2: {f2}\nEquivalence Label: {verdict}"
+            )[:3600]
+            user_p = (
+                "Determine whether the following two mathematical statements or formulas are mathematically equivalent "
+                "(answer Equivalent or Not Equivalent and identify the reference identity if applicable):\n\n"
+                f"Formula 1:\n{f1}\n\nFormula 2:\n{f2}"
+            )
+            asst_r = f"Equivalence: {verdict}." + (f" Reference identity for Formula 1: {fname}." if fname else "")
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text, [
+                    {"role": "user", "content": user_p},
+                    {"role": "assistant", "content": asst_r},
+                ]
+
+    # Clean Argument Quality & Stance Ranking rows (e.g., ibm-research/argument_quality_ranking_30k)
+    if (
+        cat == "rag_frontier"
+        and not a
+        and isinstance(clean_dict.get("argument"), str)
+        and isinstance(clean_dict.get("topic"), str)
+        and clean_dict.get("WA") is not None
+    ):
+        arg_s = _redact_all(clean_dict["argument"].strip())[:1800]
+        top_s = _redact_all(clean_dict["topic"].strip())[:240]
+        try:
+            wa_f = float(clean_dict["WA"])
+        except Exception:
+            wa_f = None
+        mace_v = clean_dict.get("MACE-P")
+        try:
+            mace_f = float(mace_v) if mace_v is not None and str(mace_v).strip() != "" else None
+        except Exception:
+            mace_f = None
+        st_raw = str(clean_dict.get("stance_WA") or "").strip()
+        stance_lbl = "Pro" if st_raw in ("1", "1.0", "+1") else ("Con" if st_raw in ("-1", "-1.0") else "Neutral/Unclear")
+        if len(arg_s) >= 25 and len(top_s) >= 8 and wa_f is not None and not _is_slop_text(arg_s):
+            qual_band = "High" if wa_f >= 0.75 else ("Medium" if wa_f >= 0.50 else "Low")
+            score_line = f"Quality Score (WA): {wa_f:.3f} ({qual_band})" + (f" | MACE-P: {mace_f:.3f}" if mace_f is not None else "")
+            rag_text = (
+                f"Source Dataset: {ds_name} (#{row_idx})\n"
+                f"Topic: {top_s}\nArgument: {arg_s}\n{score_line} | Stance: {stance_lbl}"
+            )[:3600]
+            user_p = (
+                "Rate the quality and stance of the following argument relative to the topic for passage ranking:\n"
+                f"Topic: {top_s}\nArgument: {arg_s}"
+            )
+            asst_r = f"Argument Quality: {qual_band} (WA={wa_f:.3f}" + (f", MACE-P={mace_f:.3f}" if mace_f is not None else "") + f"). Stance toward topic: {stance_lbl}."
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text, [
+                    {"role": "user", "content": user_p},
+                    {"role": "assistant", "content": asst_r},
+                ]
+
+    # Clean regulatory / institutional document passage rows with id + contents (e.g., clarin-pl/polichat-rag-evaluation)
+    if (
+        cat == "rag_frontier"
+        and not a
+        and isinstance(clean_dict.get("contents"), str)
+        and clean_dict.get("id") is not None
+        and len(clean_dict) <= 4
+    ):
+        p_id = _redact_all(str(clean_dict["id"]).strip())[:80]
+        p_txt = _redact_all(clean_dict["contents"].strip())[:3200]
+        if len(p_txt) >= 40 and not _is_slop_text(p_txt):
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\nDocument ID: {p_id}\nPassage:\n{p_txt}"[:3600]
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text, None
+
     # Generic structured fallback
     ds_lo = ds_name.lower()
     if any(k in ds_lo for k in ("gym-runs", "rcp-ndcg", "economics_reports_v2", "docvqa_test", "infovqa_test", "tatdqa_test")):
@@ -4767,8 +4863,8 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                     _thai_shards = [f for f in data_files if re.search(r"(?:^|/|_|-)(?:th|tha|thai)(?:/|_|-|\.)", f.lower())]
                     if _thai_shards and (len(data_files) - len(_thai_shards)) >= 3:
                         data_files = _thai_shards
-                if cat == "rag_frontier" and ds.lower().startswith("mteb/"):
-                    _prose_shards = [f for f in data_files if not re.search(r"(?:^|/|-|_)(?:qrels|top_ranked)(?:/|\.|$)|^default\.jsonl$", f.lower())]
+                if cat == "rag_frontier" and ds.lower().startswith(("mteb/", "isaacus/")):
+                    _prose_shards = [f for f in data_files if not re.search(r"(?:^|/|-|_)(?:qrels|top_ranked)(?:/|\.|$)|(?:^|/)default\.jsonl$", f.lower())]
                     if _prose_shards:
                         data_files = _prose_shards
                 def _shard_sort_key(path_s):

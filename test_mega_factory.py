@@ -3210,4 +3210,61 @@ _mcp_probe_r, _mcp_probe_s = bulk_harvester._row_to_rag_and_sft(
 )
 assert _mcp_probe_r and _mcp_probe_s is None and "MCP Server: io.example/mcp" in _mcp_probe_r and "scan_sbom" in _mcp_probe_r, (_mcp_probe_r, _mcp_probe_s)
 
+# DF-02 (2026-12-02): Verified MLEB/MAMUT/IBM-ArgQuality/PoliChat rag_frontier sources & extractors
+_df02_verified_lo = {ds.lower() for _, ds, _ in bulk_harvester.VERIFIED_HF_ROW_SOURCES}
+for _df02_ds in (
+    "isaacus/contractual-clause-retrieval",
+    "isaacus/australian-tax-guidance-retrieval",
+    "isaacus/singaporean-judicial-keywords",
+    "isaacus/uk-legislative-long-titles",
+    "isaacus/irish-legislative-summaries",
+    "isaacus/echr-retrieval",
+    "isaacus/mteb-billsumus",
+    "ddrg/math_formula_retrieval",
+    "ibm-research/argument_quality_ranking_30k",
+    "clarin-pl/polichat-rag-evaluation",
+):
+    assert _df02_ds in _df02_verified_lo, f"Missing DF-02 verified source {_df02_ds}"
+
+_mfr_r, _mfr_s = bulk_harvester._row_to_rag_and_sft(
+    "rag_frontier",
+    "ddrg/math_formula_retrieval",
+    "cc-by-4.0",
+    0,
+    {
+        "formula1": "For any right triangle with legs a, b and hypotenuse c, $a^2 + b^2 = c^2$.",
+        "formula2": "The square of the hypotenuse equals the sum of the squares of the other two sides: $c^2 = a^2 + b^2$.",
+        "label": True,
+        "formula1_name_id": "Pythagorean Theorem",
+    },
+)
+assert _mfr_r and _mfr_s and "Equivalent" in _mfr_s[1]["content"] and "Pythagorean Theorem" in _mfr_r, (_mfr_r, _mfr_s)
+
+_arg_r, _arg_s = bulk_harvester._row_to_rag_and_sft(
+    "rag_frontier",
+    "ibm-research/argument_quality_ranking_30k",
+    "cc-by-3.0",
+    0,
+    {
+        "argument": "Open-access datasets accelerate reproducible retrieval evaluation across specialized legal and scientific domains.",
+        "topic": "We should mandate open retrieval benchmarks",
+        "WA": 0.86,
+        "MACE-P": 0.72,
+        "stance_WA": 1,
+    },
+)
+assert _arg_r and _arg_s and "High" in _arg_s[1]["content"] and "Pro" in _arg_s[1]["content"], (_arg_r, _arg_s)
+
+_poli_r, _poli_s = bulk_harvester._row_to_rag_and_sft(
+    "rag_frontier",
+    "clarin-pl/polichat-rag-evaluation",
+    "cc-by-4.0",
+    0,
+    {
+        "id": "1000/1648/0",
+        "contents": "Wytyczne do tworzenia programow ksztalcenia i planow studiow na Politechnice Wroclawskiej.",
+    },
+)
+assert _poli_r and _poli_s is None and "Document ID: 1000/1648/0" in _poli_r and "Passage:" in _poli_r, (_poli_r, _poli_s)
+
 print("mega_factory ok")
