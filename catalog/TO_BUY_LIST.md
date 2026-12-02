@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 12:21 UTC | Total items: 2726
+Updated: 2026-12-02 12:23 UTC | Total items: 2727
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2732,3 +2732,4 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `cyber_yellow` | enjoiz/XXEinjector | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/enjoiz/XXEinjector |
 | high | `cyber_yellow` | fb0sh/dsh-pentester | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/fb0sh/dsh-pentester |
 | high | `cyber_yellow` | OWASP/www-project-artificial-intelligence-vulnerability-scoring-system | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/OWASP/www-project-artificial-intelligence-vulnerability-scoring-system |
+| high | `rag_frontier` | datawhalechina/hello-agents | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/datawhalechina/hello-agents |
