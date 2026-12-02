@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 08:40 UTC | Total items: 2658
+Updated: 2026-12-02 08:51 UTC | Total items: 2669
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2664,3 +2664,14 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `devsecops_coding` | aws-samples/aws-security-reference-architecture-examples | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/aws-samples/aws-security-reference-architecture-examples |
 | high | `devsecops_coding` | AndrewDryga/emisar | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/AndrewDryga/emisar |
 | high | `devsecops_coding` | LodyAI/lody-ios | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/LodyAI/lody-ios |
+| high | `rag_frontier` | hcompai/late-interaction-kernels | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/hcompai/late-interaction-kernels |
+| high | `rag_frontier` | hanifsyarubany/VisText-RAG-Document-QNA | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/hanifsyarubany/VisText-RAG-Document-QNA |
+| high | `cyber_blue` | dfir-g0blin/Detection-Engineering-Portfolio | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/dfir-g0blin/Detection-Engineering-Portfolio |
+| high | `cyber_blue` | malwarekid/SOAR-Flow | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/malwarekid/SOAR-Flow |
+| high | `cyber_blue` | s4ntrx/My-Windows-Cheat-sheet | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/s4ntrx/My-Windows-Cheat-sheet |
+| high | `cyber_blue` | chocolatecoat/DFIR-Templates | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/chocolatecoat/DFIR-Templates |
+| high | `cyber_blue` | monnappa22/Garuda-framework | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/monnappa22/Garuda-framework |
+| high | `cyber_yellow` | FallibleInc/security-guide-for-developers | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/FallibleInc/security-guide-for-developers |
+| high | `cyber_yellow` | bettercap/bettercap | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/bettercap/bettercap |
+| high | `devsecops_coding` | projectcalico/felix | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/projectcalico/felix |
+| medium | `thai_speech` | awghuku/thai_ser | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/awghuku/thai_ser |

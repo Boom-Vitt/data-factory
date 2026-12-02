@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-083847
+# 10-Bot Data Factory Council — round-20261202-084204
 
-- **Timestamp**: 2026-12-02T08:40:59.832622+00:00
+- **Timestamp**: 2026-12-02T08:51:01.096187+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 208 | **Duplicates Dropped**: 169
-- **Approved Free Commercial (RAG + Fine-tune)**: 14
+- **Candidates Scraped**: 802 | **Duplicates Dropped**: 745
+- **Approved Free Commercial (RAG + Fine-tune)**: 17
 - **Approved ShareAlike (RAG only, flagged)**: 1
-- **Routed to To-Buy / License Wishlist**: 6
-- **Rejected (Low Quality)**: 18
+- **Routed to To-Buy / License Wishlist**: 10
+- **Rejected (Low Quality)**: 29
 
 ## 10-Bot Debate Summary
 
@@ -25,12 +25,12 @@
 
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
-| `rag_frontier` | 0 | 0 | — |
-| `cyber_blue` | 0 | 0 | — |
+| `rag_frontier` | 1 | 0 | DSLab-MultiAgent/chatbot-project |
+| `cyber_blue` | 11 | 1 | Ak-cybe/soc-roadmap-2026 |
 | `cyber_red` | 0 | 0 | — |
-| `cyber_purple` | 0 | 0 | — |
+| `cyber_purple` | 2 | 0 | protectyr-labs/agent-detections |
 | `cyber_yellow` | 0 | 0 | — |
-| `devsecops_coding` | 14 | 1 | pulseaiclub/phi |
+| `devsecops_coding` | 3 | 0 | controlplaneio/simulator |
 | `thai_ocr` | 0 | 0 | — |
 | `thai_speech` | 0 | 0 | — |
 | `thai_nlp_code` | 0 | 0 | — |
