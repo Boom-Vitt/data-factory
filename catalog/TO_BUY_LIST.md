@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 03:50 UTC | Total items: 2062
+Updated: 2026-12-02 03:56 UTC | Total items: 2067
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2068,3 +2068,8 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `thai_speech` | giangndm/gigaspeech2-opus | `quarantined` | Third-party re-upload of gated SpeechColab GigaSpeech 2 — verify upstream terms first | https://huggingface.co/datasets/giangndm/gigaspeech2-opus |
 | high | `rag_frontier` | Bstwpy/WildGraphBench | `quarantined` | Paper (arXiv:2602.02053) uses OpenAI GPT models (gpt-4o-mini/gpt-5-mini) for statement cleansing and QA generation despite Apache-2.0 tag | https://huggingface.co/datasets/Bstwpy/WildGraphBench |
 | high | `rag_frontier` | openbmb/VisRAG-Ret-Train-Synthetic-data | `quarantined` | Unlicensed synthetic dataset with GPT-4o VLM-generated pseudo-queries | https://huggingface.co/datasets/openbmb/VisRAG-Ret-Train-Synthetic-data |
+| medium | `cyber_blue` | akiliaiafrica/soc-triage-training-data | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/akiliaiafrica/soc-triage-training-data |
+| medium | `cyber_blue` | AZAS123/soc-triage-fr | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/AZAS123/soc-triage-fr |
+| high | `cyber_blue` | MathBorgess/soc-triage-v12 | `other` | Missing or custom/unclear license (other) — audit or purchase rights before training | https://huggingface.co/datasets/MathBorgess/soc-triage-v12 |
+| high | `cyber_blue` | MathBorgess/soc-triage-guardiao-v2 | `other` | Missing or custom/unclear license (other) — audit or purchase rights before training | https://huggingface.co/datasets/MathBorgess/soc-triage-guardiao-v2 |
+| high | `cyber_purple` | BushidoUK/Ransomware-Tool-Matrix | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/BushidoUK/Ransomware-Tool-Matrix |

@@ -24,6 +24,8 @@ from pathlib import Path
 
 import corpus_factory as cf
 
+csv.field_size_limit(min(sys.maxsize, 10_000_000))
+
 DEFAULT_STAGING = Path.home() / "OpenBot" / "Shared" / "data-factory-nas"
 
 SLOP_PLACEHOLDER_ANSWERS = {
@@ -82,6 +84,7 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "ibragim-bad/swe-rebench-v2.1",
     "typhoon-ai/typhoon-s-sovereign-capability-dataset",
     "masterbtc/kubernetes_documentation",
+    "danielohayon/art-mitre-classify-eval",
 }
 
 
@@ -129,6 +132,11 @@ VERIFIED_HF_ROW_SOURCES = [
     ("thai_nlp_code", "airesearch/thai-bar-exam-judging", "cc-by-4.0"),
     ("thai_nlp_code", "typhoon-ai/typhoon-s-sovereign-capability-dataset", "odc-by"),
     ("thai_nlp_code", "openthaigpt/thai-qa-multiturn-answer-dataset", "apache-2.0"),
+    ("thai_nlp_code", "pythainlp/thaigov-v2-corpus-31032024", "cc0-1.0"),
+    ("thai_nlp_code", "pythainlp/jusci-website", "cc-by-3.0"),
+    ("thai_nlp_code", "wannaphong/thai-synonym-instruction", "cc0-1.0"),
+    ("thai_nlp_code", "wannaphong/thai-name-instruction", "apache-2.0"),
+    ("thai_nlp_code", "wannaphong/thai-wordnet-instruction", "cc-by-4.0"),
     ("thai_speech", "typhoon-ai/thai-dialect-isan-dataset", "apache-2.0"),
     ("thai_speech", "pythainlp/MakHamTTS-dataset", "cc-by-4.0"),
     ("thai_speech", "pythainlp/som_tts_dataset", "cc-by-4.0"),
@@ -145,6 +153,7 @@ VERIFIED_HF_ROW_SOURCES = [
     ("thai_speech", "typhoon-ai/gigaspeech2-typhoon", "cc-by-4.0"),
     ("thai_speech", "FILM6912/th-en-zh-tts-200k", "cc-by-4.0"),
     ("thai_speech", "kadirnar/codecbench-multilingual-v1", "cc-by-4.0"),
+    ("thai_speech", "tanukiz111/thai-voice-dataset", "mit"),
     ("rag_frontier", "KaLM-Embedding/KaLM-reranker-training-data", "mit"),
     ("rag_frontier", "cross-encoder/ettin-reranker-v1-data", "apache-2.0"),
     ("rag_frontier", "PrimeQA/clapnq", "apache-2.0"),
@@ -220,6 +229,14 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_blue", "pyToshka/network-intrusion-detection", "bsd-3-clause"),
     ("cyber_blue", "mrmoor/cyber-threat-intelligence-relations-only", "cc-by-4.0"),
     ("cyber_blue", "threatcluster/ransomware-leak-site-victims", "cc-by-4.0"),
+    ("cyber_blue", "AlicanKiraz0/Cybersecurity-Dataset-Heimdall-v1.1", "apache-2.0"),
+    ("cyber_blue", "elsiddik/daily-threat-intel-stix21", "apache-2.0"),
+    ("cyber_blue", "pawlaszc/mobile-forensics-sql", "apache-2.0"),
+    ("cyber_blue", "cowWhySo/sysmon-configuration-dpo", "mit"),
+    ("cyber_blue", "kholil-lil/wazuh-alerts", "mit"),
+    ("cyber_blue", "Zenodo-ML/Zeek-Flows-ISCX-IDS-2017", "cc-by-4.0"),
+    ("cyber_blue", "yoonholee/agent-skill-malware", "mit"),
+    ("cyber_blue", "campobertin/cybersecurity-secops-threat-hunting-traces", "mit"),
     ("cyber_red", "CohereLabs/aya_redteaming", "apache-2.0"),
     ("cyber_red", "knoveleng/redbench", "mit"),
     ("cyber_red", "darkknight25/LOTL_APT_Red_Team_Dataset", "mit"),
@@ -248,6 +265,10 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_purple", "sarahwei/cyber_MITRE_attack_tactics-and-techniques", "mit"),
     ("cyber_purple", "AYI-NEDJIMI/ad-attacks-en", "apache-2.0"),
     ("cyber_purple", "AYI-NEDJIMI/ad-attacks-fr", "apache-2.0"),
+    ("cyber_purple", "sambanovasystems/attackqa", "apache-2.0"),
+    ("cyber_purple", "sarahwei/cyber_MITRE_CTI_dataset_v15", "mit"),
+    ("cyber_purple", "danielohayon/art-mitre-classify-eval", "apache-2.0"),
+    ("cyber_purple", "HoangCuongNguyen/CTI-to-MITRE-dataset", "apache-2.0"),
     ("cyber_yellow", "CIRCL/vulnerability-scores", "cc-by-4.0"),
     ("cyber_yellow", "iris-sast/CWE-Bench-Java", "mit"),
     ("cyber_yellow", "stasvinokur/cve-and-cwe-dataset-1999-2025", "cc0-1.0"),
@@ -951,6 +972,7 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         or clean_dict.get("output")
         or clean_dict.get("assistant")
         or clean_dict.get("response")
+        or clean_dict.get("chosen")
         or clean_dict.get("completion")
         or clean_dict.get("positive_answer")
         or clean_dict.get("sigma_rule")
@@ -975,6 +997,7 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         or clean_dict.get("evidence_doc")
         or clean_dict.get("positive")
         or clean_dict.get("system")
+        or (clean_dict.get("input") if clean_dict.get("instruction") else "")
         or ""
     )
 
