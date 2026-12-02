@@ -1,19 +1,19 @@
 {
-  "updated_at": "2026-12-02T06:18:21.083482+00:00",
-  "catalog_unique_indexed": 10656,
-  "catalog_free_commercial": 2949,
-  "catalog_free_sharealike": 1146,
-  "catalog_to_buy": 2151,
-  "bulk_harvested_dataset_rows": 275817,
+  "updated_at": "2026-12-02T06:21:14.062671+00:00",
+  "catalog_unique_indexed": 10761,
+  "catalog_free_commercial": 2984,
+  "catalog_free_sharealike": 1161,
+  "catalog_to_buy": 2188,
+  "bulk_harvested_dataset_rows": 279146,
   "bulk_rows_by_category": {
     "cyber_blue": 43066,
     "cyber_purple": 25029,
-    "cyber_red": 13577,
+    "cyber_red": 13897,
     "cyber_yellow": 21633,
-    "devsecops_coding": 35741,
-    "rag_frontier": 72012,
+    "devsecops_coding": 36229,
+    "rag_frontier": 72763,
     "thai_nlp_code": 43833,
-    "thai_speech": 20926
+    "thai_speech": 22696
   },
   "thai_ocr_real_labeled_images": 51591,
   "thai_ocr_synthetic_cc0_images": 24903,
@@ -25,7 +25,7 @@
     "thai_ocr"
   ],
   "auto_evolved_queries_added": 0,
-  "org_sibling_approved_added": 3,
+  "org_sibling_approved_added": 0,
   "scouted_hf_orgs": [
     "cyber_blue:AYI-NEDJIMI",
     "cyber_blue:alirezaaminzadeh",

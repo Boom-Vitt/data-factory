@@ -2674,6 +2674,10 @@ _THAI_GAMBLING_SPAM_RE = re.compile(
     re.I,
 )
 _REPEATED_CHAR_FILLER_RE = re.compile(r"(.)\1{9,}")
+_REPEATED_ALNUM_THAI_FILLER_RE = re.compile(r"([A-Za-z0-9\u0e00-\u0e7f])\1{9,}")
+_THAI_PDF_BROKEN_SARA_AM_RE = re.compile(r"[\u0e01-\u0e2e] \u0e32")
+_OVERLONG_MD_HEADING_RE = re.compile(r"^#{7,}(\s+)", re.M)
+_EXCESS_INLINE_SPACES_RE = re.compile(r" {4,}")
 
 
 def _format_nvidia_parse_blocks_to_markdown(obj):
@@ -2693,6 +2697,8 @@ def _format_nvidia_parse_blocks_to_markdown(obj):
             t = str(tables[idx]).strip()
         if not t:
             continue
+        if _THAI_GAMBLING_SPAM_RE.search(t) or _REPEATED_CHAR_FILLER_RE.search(t):
+            return ""
         t = _sanitize_ocr_text(t).strip()
         if not t:
             continue
@@ -2749,6 +2755,11 @@ def _sanitize_ocr_text(txt_str):
         return ""
     if len(_THAI_PDF_DOUBLED_RE.findall(txt_str)) >= 4:
         return ""
+    broken_sara_am = _THAI_PDF_BROKEN_SARA_AM_RE.findall(txt_str)
+    if len(broken_sara_am) >= 2 or (len(broken_sara_am) == 1 and len(txt_str.strip()) < 120):
+        return ""
+    if _THAI_GAMBLING_SPAM_RE.search(txt_str) or _REPEATED_ALNUM_THAI_FILLER_RE.search(txt_str):
+        return ""
     if len(txt_str) >= 40 and not re.search(r"[\u0e00-\u0e7f]", txt_str) and len(_OCR_ASCII_GIBBERISH_RE.findall(txt_str)) >= 6:
         return ""
     if cf is not None:
@@ -2762,6 +2773,19 @@ def _sanitize_ocr_text(txt_str):
             return ""
     txt_str = _THAI_ID_RE.sub("[TH_ID_REDACTED]", txt_str)
     txt_str = _THAI_PHONE_RE.sub("[PHONE_REDACTED]", txt_str)
+    txt_str = _OVERLONG_MD_HEADING_RE.sub(r"######\1", txt_str)
+    txt_str = _EXCESS_INLINE_SPACES_RE.sub("  ", txt_str)
+    # Collapse exact consecutive duplicate OCR lines (>= 20 chars)
+    if "\n" in txt_str:
+        deduped_lines = []
+        prev_norm = None
+        for ln in txt_str.splitlines():
+            ln_norm = ln.strip()
+            if len(ln_norm) >= 20 and ln_norm == prev_norm:
+                continue
+            deduped_lines.append(ln)
+            prev_norm = ln_norm if ln_norm else None
+        txt_str = "\n".join(deduped_lines)
     return txt_str
 
 
