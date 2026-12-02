@@ -1001,11 +1001,11 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
             except Exception:
                 pass
         q_str = _redact_all(str(q).strip())[:2400]
-        raw_a_str = json.dumps(a, ensure_ascii=False) if isinstance(a, (list, dict)) else str(a).strip()
+        raw_a_str = json.dumps(a, ensure_ascii=False, default=str) if isinstance(a, (list, dict)) else str(a).strip()
         if "\\n" in raw_a_str and "\n" not in raw_a_str:
             raw_a_str = raw_a_str.replace("\\n", "\n")
         a_str = _redact_all(raw_a_str)[:3200]
-        ctx_str = _redact_all(json.dumps(ctx, ensure_ascii=False) if isinstance(ctx, (list, dict)) else str(ctx).strip())[:2000]
+        ctx_str = _redact_all(json.dumps(ctx, ensure_ascii=False, default=str) if isinstance(ctx, (list, dict)) else str(ctx).strip())[:2000]
         if len(q_str) < 6 or len(a_str) < 4 or _is_slop_text(q_str) or _is_slop_text(a_str):
             return None, None
         if not _passes_category_lang_gate(cat, clean_dict, f"{q_str}\n{ctx_str}\n{a_str}"):
@@ -1031,7 +1031,7 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
     ds_lo = ds_name.lower()
     if any(k in ds_lo for k in ("gym-runs", "rcp-ndcg", "economics_reports_v2", "docvqa_test", "infovqa_test", "tatdqa_test")):
         return None, None
-    serialized = _redact_all(json.dumps(clean_dict, ensure_ascii=False))
+    serialized = _redact_all(json.dumps(clean_dict, ensure_ascii=False, default=str))
     if len(serialized) < 45 or cf.SYNTHETIC_STUB_SLOP_RE.search(serialized):
         return None, None
     if ds_lo.startswith("vidore/vidore_v3_") and len(str(clean_dict.get("markdown") or "")) < 150:
