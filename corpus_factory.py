@@ -337,6 +337,8 @@ VERIFIED_SHAREALIKE_ITEMS = {
     "hf-dataset:mteb/lotte": ("cc-by-sa-4.0", "README confirms LoTTE queries and passages derive from StackExchange forums (CC-BY-SA-4.0 ShareAlike) despite MIT MTEB wrapper — RAG-only"),
     "hf-dataset:colbertv2/lotte": ("cc-by-sa-4.0", "LoTTE queries and passages derive from StackExchange forums (CC-BY-SA-4.0 ShareAlike) despite Apache-2.0 wrapper — RAG-only"),
     "hf-dataset:colbertv2/lotte_passages": ("cc-by-sa-4.0", "LoTTE passages derive from StackExchange forums (CC-BY-SA-4.0 ShareAlike) despite Apache-2.0 wrapper — RAG-only"),
+    "hf-dataset:robro612/lotte_pooled_dev_search_neomme_260m_li": ("cc-by-sa-4.0", "LoTTE pooled dev search derived from StackExchange (CC-BY-SA-4.0 ShareAlike) despite Apache-2.0 wrapper — RAG-only"),
+    "hf-dataset:robro612/lotte_pooled_dev_search_answerai_colbert_small": ("cc-by-sa-4.0", "LoTTE pooled dev search derived from StackExchange (CC-BY-SA-4.0 ShareAlike) despite Apache-2.0 wrapper — RAG-only"),
     "hf-dataset:waiper/exploitdb_dataset": ("gpl-2.0", "Upstream Exploit-DB archive includes GPL-licensed exploit PoCs despite MIT HF wrapper — RAG-only"),
     "hf-dataset:reubencf/adaption-low-resource-doc-qa": ("cc-by-sa-4.0", "Archive.org scanned pages include unfiltered CC-BY-SA items with Gemma-4 annotations — held eval/ShareAlike only"),
 }
@@ -595,6 +597,8 @@ SFT_WEIGHT_TRAP_EXCLUSIONS = {
     "hf-dataset:waiper/exploitdb_dataset",
     "hf-dataset:colbertv2/lotte",
     "hf-dataset:colbertv2/lotte_passages",
+    "hf-dataset:robro612/lotte_pooled_dev_search_neomme_260m_li",
+    "hf-dataset:robro612/lotte_pooled_dev_search_answerai_colbert_small",
     "hf-dataset:nvidia/nemotron-aiq-agentic-safety-dataset-1.0",
     "hf-dataset:vikasgupta700/prompt-injection-guardrails-eval",
     "hf-dataset:cheezone/prompt-injection-jailbreak-chinese-japanese-korean-english",

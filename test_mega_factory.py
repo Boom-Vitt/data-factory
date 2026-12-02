@@ -1562,6 +1562,7 @@ for _rag_df04 in (
     "maref-org/lexsi-redteam-set",
     "reshabhs/spml_chatbot_prompt_injection",
     "rikka-snow/prompt-injection-multilingual",
+    "sibivasanm/codesec-sast-dataset",
     "moayadterro/vulntune",
     "pratikamin/appsec-router-pairs-r5",
 ):
