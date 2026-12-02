@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 08:39 UTC | Total items: 2652
+Updated: 2026-12-02 08:40 UTC | Total items: 2658
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2658,3 +2658,9 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `cyber_yellow` | ZackerRoo/Distributed-Vulnerability-Detection-Powered-by-Go-and-Large-Models | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/ZackerRoo/Distributed-Vulnerability-Detection-Powered-by-Go-and-Large-Models |
 | high | `thai_ocr` | useKled/handwritten-public-signage | `other` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/useKled/handwritten-public-signage |
 | high | `thai_ocr` | eyelevelai/groundx-on-prem | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/eyelevelai/groundx-on-prem |
+| high | `devsecops_coding` | vals-ai/swebench_multimodal | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/vals-ai/swebench_multimodal |
+| high | `devsecops_coding` | emgena/docker_non_root_user_dockerfile_guard_teaser | `cc-by-nc-4.0` | Card text contains private/non-commercial/unasserted license contradiction | https://huggingface.co/datasets/emgena/docker_non_root_user_dockerfile_guard_teaser |
+| medium | `devsecops_coding` | DCAgent2/terminal_bench_2_a1_stack_dockerfile_20260711_150443 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/DCAgent2/terminal_bench_2_a1_stack_dockerfile_20260711_150443 |
+| high | `devsecops_coding` | aws-samples/aws-security-reference-architecture-examples | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/aws-samples/aws-security-reference-architecture-examples |
+| high | `devsecops_coding` | AndrewDryga/emisar | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/AndrewDryga/emisar |
+| high | `devsecops_coding` | LodyAI/lody-ios | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/LodyAI/lody-ios |

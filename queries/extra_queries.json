@@ -1569,11 +1569,6 @@
         "limit": 5
       },
       {
-        "search": "thai-speech-20k",
-        "sort": "downloads",
-        "limit": 5
-      },
-      {
         "search": "thai single speaker tts",
         "sort": "downloads",
         "limit": 8
@@ -1842,11 +1837,6 @@
         "limit": 8
       },
       {
-        "search": "thai-speech-20k",
-        "sort": "downloads",
-        "limit": 8
-      },
-      {
         "search": "ThaiScamCall",
         "sort": "downloads",
         "limit": 8
@@ -1902,7 +1892,7 @@
       "(\"laoenggo-thai-tts\" OR \"FastThaiG2P\" OR \"thai-number-verbalization\" OR \"maichimfun\") stars:>0 pushed:>2025-01-01",
       "(\"thai-tts\" OR \"thai-voice\" OR \"thai-asr\" OR \"isan-asr\") (dataset OR corpus OR benchmark) stars:>1",
       "(\"fleurs\" OR \"common-voice\" OR \"gigaspeech2\") (\"thai\" OR \"th-th\") (asr OR tts OR speech) stars:>2",
-      "(\"thai-speech-20k\" OR \"vibevoice thai\" OR \"thai-tts-dataset\" OR \"thai-asr-eval\") stars:>0 pushed:>2025-01-01",
+      "(\"vibevoice thai\" OR \"thai-tts-dataset\" OR \"thai-asr-eval\") stars:>0 pushed:>2025-01-01",
       "(\"laoenggo-thai-tts\" OR \"thai-voice-dataset\" OR \"thai-mfa\" OR \"thai-asr-corpus\") stars:>0 pushed:>2025-01-01",
       "(\"thai\" OR \"thailand\") (\"whisper\" OR \"parakeet\" OR \"sensevoice\" OR \"zipformer\" OR \"sherpa-onnx\") (\"asr\" OR \"speech\" OR \"tts\") stars:>2",
       "(\"thai-dialect\" OR \"thai-asr\" OR \"thai-tts\") (\"dataset\" OR \"benchmark\" OR \"corpus\") stars:>1 pushed:>2025-06-01",
@@ -1922,7 +1912,7 @@
       "(\"thai-speech\" OR \"thai-voice\" OR \"isan-asr\" OR \"lanna-speech\") (asr OR tts OR diarization OR audio) stars:>1 pushed:>2025-06-01",
       "(\"thai-g2p\" OR \"thai-ipa\" OR \"thai-tts\" OR \"thai-asr\") (\"dataset\" OR \"corpus\" OR \"parquet\" OR \"benchmark\") stars:>1 pushed:>2026-01-01",
       "(\"SeaBench-Audio\" OR \"MERaLiON\" OR \"thai-dialect-asr\" OR \"thai-speech-translation\") (asr OR audio OR benchmark OR dataset) stars:>2 pushed:>2025-06-01",
-      "(\"thai-speech-20k\" OR \"thai-tts-bench\" OR \"thai-asr-eval\" OR \"thai-scam-call\") (asr OR tts OR audio OR dataset) stars:>0 pushed:>2025-06-01",
+      "(\"thai-tts-bench\" OR \"thai-asr-eval\" OR \"thai-scam-call\") (asr OR tts OR audio OR dataset) stars:>0 pushed:>2025-06-01",
       "(\"thai-whisper\" OR \"thai-tts\" OR \"thai-asr\" OR \"thai-diarization\") (\"parquet\" OR \"huggingface\" OR \"training\" OR \"benchmark\") stars:>2 pushed:>2025-09-01"
     ]
   },

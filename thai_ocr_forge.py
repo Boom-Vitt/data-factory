@@ -823,6 +823,51 @@ THAI_RECEIPT_DOMAINS = [
             ("แผ่นเจลประคบร้อน-เย็นสำหรับฟื้นฟูกล้ามเนื้อและข้อต่อ", 380.00),
         ],
     },
+    {
+        "stores": [
+            "นิติบุคคลอาคารชุด เดอะ พาร์ควิว รัชดาภิเษก",
+            "สำนักงานบริหารจัดการน้ำและสาธารณูปโภคชุมชน นนทบุรี",
+            "สหกรณ์เคหสถานและบริหารทรัพย์สินบางนา-ศรีนครินทร์",
+        ],
+        "items": [
+            ("ค่าส่วนกลางอาคารชุดประจำไตรมาส (54.50 ตร.ม.)", 2452.50),
+            ("ค่าน้ำประปาประจำรอบบิล (หน่วยที่ 1248-1266 = 18 หน่วย)", 324.00),
+            ("ค่าบริการจัดเก็บขยะมูลฝอยและบำบัดน้ำเสียส่วนกลาง", 180.00),
+            ("ค่าธรรมเนียมบัตรจอดรถรายเดือนคันที่ ๒ (อาคารจอดรถ B)", 1000.00),
+            ("ค่าซ่อมแซมวาล์วน้ำและเปลี่ยนประเก็นท่อน้ำดีภายในห้องชุด", 650.00),
+            ("เงินกองทุนสำรองซ่อมบำรุงลิฟต์และระบบไฟฟ้าฉุกเฉิน", 500.00),
+        ],
+    },
+    {
+        "stores": [
+            "สำนักทะเบียนและประมวลผล สถาบันเทคโนโลยีดิจิทัลสยาม",
+            "ศูนย์ทดสอบภาษาและอบรมวิชาชีพวิศวกรรมข้อมูล พญาไท",
+            "วิทยาลัยอาชีวศึกษาและนวัตกรรมอุตสาหกรรม ชลบุรี",
+        ],
+        "items": [
+            ("ค่าลงทะเบียนเรียนภาคการศึกษาปลาย (18 หน่วยกิต)", 14500.00),
+            ("ค่าธรรมเนียมออกใบรับรองผลการศึกษา (Transcript) ภาษาไทย-อังกฤษ", 200.00),
+            ("ค่าบำรุงห้องปฏิบัติการคอมพิวเตอร์และเครือข่ายวิจัย", 1800.00),
+            ("ค่าสมัครสอบวัดระดับความรู้ภาษาอังกฤษและทักษะดิจิทัล", 950.00),
+            ("ค่าอบรมเชิงปฏิบัติการด้านการวิเคราะห์ข้อมูลและปัญญาประดิษฐ์ (2 วัน)", 4900.00),
+            ("ค่าประกันของเสียหายห้องปฏิบัติการวิทยาศาสตร์ (คืนเมื่อสำเร็จการศึกษา)", 1000.00),
+        ],
+    },
+    {
+        "stores": [
+            "บริษัท แหลมฉบัง คัสตอมส์ แอนด์ เฟรท โบรคเกอร์ จำกัด",
+            "ศูนย์กระจายสินค้าและแพ็คพัสดุอีคอมเมิร์ซ บางพลี ฟูลฟิลเมนต์",
+            "หจก. เอเชีย ชิปปิ้ง แอนด์ พอร์ต เซอร์วิส สมุทรปราการ",
+        ],
+        "items": [
+            ("ค่าบริการเดินพิธีการศุลกากรขาเข้า (ใบขนสินค้าเลขที่ A026)", 3200.00),
+            ("ค่าธรรมเนียมยกตู้สินค้าและลานจอดท่าเรือ (THC / Lift-On)", 4850.00),
+            ("ค่าบริการจัดเก็บสินค้าในคลังควบคุมความชื้น (รายพาเลท/เดือน)", 1650.00),
+            ("ค่าบริการหยิบ-แพ็ค-ติดฉลากบาร์โค้ดพัสดุอีคอมเมิร์ซ (250 ออเดอร์)", 2750.00),
+            ("ค่าประกันภัยการขนส่งสินค้าทางทะเลและทางบก (All Risks)", 1980.00),
+            ("ค่าบรรจุภัณฑ์กล่องกันกระแทกและฟิล์มยืดพันพาเลทอุตสาหกรรม", 840.00),
+        ],
+    },
 ]
 
 THAI_STORES = [s for dom in THAI_RECEIPT_DOMAINS for s in dom["stores"]]
@@ -919,6 +964,12 @@ THAI_FINANCIAL_ACCOUNTS = [
     ("5705-10", "ค่าสอบเทียบเครื่องมือวัดและรับรองมาตรฐานระบบ ISO/IEC 27001"),
     ("5801-03", "ค่าบริการประกันภัยความเสี่ยงทางไซเบอร์และทรัพย์สินสำนักงาน"),
     ("5804-12", "ค่าธรรมเนียมยื่นแบบแสดงรายการภาษีและอากรแสตมป์อิเล็กทรอนิกส์"),
+    ("5901-04", "ค่าบริการพิธีการศุลกากรและค่าธรรมเนียมท่าเรือขนส่งสินค้าระหว่างประเทศ"),
+    ("5903-08", "ค่าเช่าพื้นที่คลังสินค้าอัจฉริยะและบริการจัดการคำสั่งซื้ออีคอมเมิร์ซ"),
+    ("5906-15", "ค่าธรรมเนียมต่ออายุใบอนุญาตประกอบกิจการและเครื่องหมายรับรอง มอก."),
+    ("5910-02", "ค่าบริการจัดเก็บและทำลายเอกสารความลับทางธุรกิจตามมาตรฐาน PDPA"),
+    ("5912-07", "ค่าบำรุงรักษาระบบผลิตไฟฟ้าพลังงานแสงอาทิตย์และอินเวอร์เตอร์อาคาร"),
+    ("5915-09", "ค่าใช้จ่ายในการวิจัยทดสอบแบบจำลองการรู้จำอักขระและลายมือภาษาไทย"),
 ]
 
 THAI_NAMES = [
@@ -1091,6 +1142,28 @@ THAI_HANDWRITING_SENTENCES = [
     "หนังสือแจ้งกำหนดการตรวจสอบความปลอดภัยระบบก๊าซหุงต้มและท่อดับเพลิงประจำอาคารชุดทุก ๖ เดือน",
     "บันทึกข้อตกลงระดับการให้บริการ (SLA) ความพร้อมใช้งานระบบคลาวด์ไม่ต่ำกว่าร้อยละ ๙๙.๙๕ ต่อเดือน",
     "ใบคำร้องขอเปลี่ยนแปลงมิเตอร์ไฟฟ้าจากขนาด ๑๕(๔๕) แอมป์ เป็นขนาด ๓๐(๑๐๐) แอมป์ ชนิด ๓ เฟส",
+    "ใบแจ้งหนี้ค่าส่วนกลางอาคารชุดประจำงวดที่ ๔/๒๕๖๙ พื้นที่ ๕๔.๕๐ ตร.ม. ชำระภายในวันที่ ๑๐",
+    "คำร้องขอออกใบรับรองผลการศึกษาฉบับภาษาไทยและภาษาอังกฤษ จำนวน ๒ ชุด รับเอกสารทางไปรษณีย์",
+    "ใบขนสินค้าขาเข้าด่านศุลกากรท่าเรือแหลมฉบัง พิกัดอัตราศุลกากร ๘๔๗๑.๓๐ ยกเว้นอากรตามสิทธิ์",
+    "บันทึกการตรวจนับพัสดุคงคลังประจำเดือนธันวาคม พ.ศ. ๒๕๖๙ ยอดสูญหาย ๐ ชิ้น ตรงตามระบบ WMS",
+    "แบบแสดงรายการภาษีเงินได้หัก ณ ที่จ่าย (ภ.ง.ด. ๕๓) ยอดเงินได้พึงประเมิน ๓๒,๐๐๐.๐๐ บาท",
+    "หนังสือรับรองการหักภาษี ณ ที่จ่าย ตามมาตรา ๕๐ ทวิ แห่งประมวลรัษฎากร อัตราร้อยละ ๓.๐๐",
+    "ใบคำร้องขอผ่อนชำระค่าน้ำประปาส่วนภูมิภาค ประเภทผู้ใช้น้ำที่อยู่อาศัย เลขที่ผู้ใช้น้ำ ๐๔๒-๘๘๑๙",
+    "บันทึกผลการตรวจสอบมาตรฐานความมั่นคงปลอดภัยสารสนเทศ ISO/IEC 27001 ไม่พบข้อบกพร่องร้ายแรง",
+    "คำสั่งอนุมัติลากิจส่วนตัวและลาพักผ่อนประจำปี ตั้งแต่วันที่ ๑๘ ถึง ๒๐ พฤศจิกายน ๒๕๖๙ (๓ วัน)",
+    "ใบส่งตัวอย่างดินและน้ำบาดาลเพื่อตรวจวัดค่าโลหะหนัก ณ ห้องปฏิบัติการกรมวิทยาศาสตร์บริการ",
+    "หนังสือมอบหมายให้เจ้าหน้าที่เข้าตรวจรับงานติดตั้งแผงโซลาร์เซลล์ขนาด ๒๐ กิโลวัตต์บนหลังคา",
+    "ใบรับรองแพทย์ตรวจสุขภาพประจำปี ความสมบูรณ์ของเม็ดเลือดและเอกซเรย์ปอดอยู่ในเกณฑ์ปกติ",
+    "แบบคำขอขึ้นทะเบียนผู้ค้ากับภาครัฐในระบบจัดซื้อจัดจ้างอิเล็กทรอนิกส์ (e-GP) กรมบัญชีกลาง",
+    "บันทึกการประชุมรับฟังความคิดเห็นโครงการปรับปรุงระบบระบายน้ำและบำบัดน้ำเสียเทศบาลนคร",
+    "ใบแจ้งรายละเอียดการตัดบัตรเครดิตและค่าธรรมเนียมรายปี โปรดตรวจสอบยอดภายใน ๑๕ วันทำการ",
+    "รายงานสรุปปริมาณการใช้ไฟฟ้าและลดการปล่อยก๊าซเรือนกระจก (คาร์บอนฟุตพริ้นท์) ประจำปี ๒๕๖๙",
+    "หนังสือขออนุญาตใช้สถานที่ห้องประชุมใหญ่เพื่อจัดสัมมนาวิชาการด้านปัญญาประดิษฐ์และภาษาไทย",
+    "คำร้องขอแก้ไขตัวสะกดชื่อ-นามสกุลในทะเบียนผู้ถือหุ้นให้ตรงตามบัตรประจำตัวประชาชนฉบับปัจจุบัน",
+    "ใบรับฝากเอกสารทางกฎหมายและสัญญาเช่าพื้นที่พาณิชย์ฉบับคู่สัญญา ระยะเวลาเช่า ๓ ปีบริบูรณ์",
+    "การทดสอบการรู้จำอักษรควบกล้ำและคำไทยที่มีตัวการันต์ เช่น ฤทธิ์ สิทธิ์ ปฏิบัติการณ์ ศักดิ์ศรี โจทย์",
+    "บันทึกการโอนสิทธิ์การเช่าซื้อยานยนต์และเปลี่ยนชื่อผู้ครอบครอง ณ กรมการขนส่งทางบก จตุจักร",
+    "ใบสรุปค่าใช้จ่ายการเดินทางไปปฏิบัติงานต่างจังหวัด (ค่าที่พัก เบี้ยเลี้ยง และค่าพาหนะตามจริง)",
 ]
 
 
@@ -1278,8 +1351,31 @@ def _build_synthetic_sample(idx, rng, thai_pool):
             "hotel_guest_folio_registration",
             "customs_import_duty_receipt",
             "property_lease_handover_form",
+            "warehouse_goods_receipt_note",
         ])
-        if variant == "customs_import_duty_receipt":
+        if variant == "warehouse_goods_receipt_note":
+            doc_no = f"GRN-{year}-{rng.randint(100000, 999999)}"
+            po_ref = f"PO-{year}-{rng.randint(10000, 99999)}"
+            wh_site = rng.choice([
+                "คลังสินค้ากลางบางนา-ตราด กม. ๑๘ (อาคาร B2)",
+                "คลังพัสดุดิจิทัล นิคมอุตสาหกรรมลาดกระบัง โซน ๓",
+                "ศูนย์กระจายสินค้าภูมิภาค วังน้อย จ.พระนครศรีอยุธยา",
+            ])
+            supplier = rng.choice(THAI_STORES)
+            item_name, u_price = rng.choice(THAI_ITEMS)
+            ord_qty = rng.randint(6, 30)
+            acc_qty = ord_qty - rng.choice([0, 0, 1])
+            grn_tot = round(acc_qty * u_price, 2)
+            amt = f"{grn_tot:,.2f}"
+            lines = [
+                f"ใบตรวจรับพัสดุเข้าคลังสินค้า (Goods Receipt Note) เลขที่: {doc_no}",
+                f"อ้างอิงใบสั่งซื้อ: {po_ref} | วันที่รับเข้าคลัง: {day} {month} พ.ศ. {year}",
+                f"สถานที่รับมอบ: {wh_site} | ผู้ส่งมอบสินค้า: {supplier}",
+                f"รายการพัสดุ: {item_name} | สั่งซื้อ: {ord_qty} หน่วย | รับจริงผ่านเกณฑ์ QC: {acc_qty} หน่วย",
+                f"ราคาต่อหน่วย: {u_price:,.2f} บาท | มูลค่ารับเข้าคลังสุทธิ: {amt} บาท",
+                f"ผู้ตรวจรับพัสดุ: {person} | หมายเหตุคลัง: {_clip_thai_text(note, 74)}",
+            ]
+        elif variant == "customs_import_duty_receipt":
             doc_no = f"CUST-{year}-{rng.randint(100000, 999999)}"
             port_name = rng.choice([
                 "สำนักงานศุลกากรท่าเรือแหลมฉบัง",
@@ -1662,10 +1758,65 @@ def _build_synthetic_sample(idx, rng, thai_pool):
             "dental_treatment_claim_slip",
             "physical_therapy_rehab_slip",
             "ophthalmic_optometry_rx_slip",
+            "hemodialysis_session_slip",
         ])
-        if med_variant in ("ipd_discharge_summary", "er_triage_referral_slip") and hosp.startswith(("ร้านขายยา", "คลินิก")):
+        if med_variant in ("ipd_discharge_summary", "er_triage_referral_slip", "hemodialysis_session_slip") and hosp.startswith(("ร้านขายยา", "คลินิก")):
             hosp = rng.choice([h for h in THAI_HOSPITALS if h.startswith(("โรงพยาบาล", "ศูนย์การแพทย์"))])
-        if med_variant == "ophthalmic_optometry_rx_slip":
+        if med_variant == "hemodialysis_session_slip":
+            hd_id = f"HD-{year}-{rng.randint(10000, 99999)}"
+            hd_hosp = rng.choice([h for h in THAI_HOSPITALS if h.startswith(("โรงพยาบาลทั่วไป", "โรงพยาบาลชุมชน", "ศูนย์การแพทย์"))])
+            dry_wt = round(rng.uniform(50.0, 76.0), 1)
+            uf_goal_ml = rng.choice([1800, 2000, 2200, 2500, 2800])
+            uf_actual_ml = uf_goal_ml - rng.choice([0, 0, 50, 100])
+            pre_wt = round(dry_wt + (uf_goal_ml / 1000.0), 2)
+            post_wt = round(pre_wt - (uf_actual_ml / 1000.0), 2)
+            qb_rate = rng.choice([280, 300, 320, 350])
+            post_sys = max(104, sys_bp - rng.randint(4, 14))
+            post_dia = max(64, dia_bp - rng.randint(2, 8))
+            access_type = rng.choice(["AVF แขนซ้าย (Left Radiocephalic)", "AVF แขนขวา (Right Brachiocephalic)", "AVG แขนซ้าย"])
+            hdr_lines = [
+                f"{hd_hosp} (หน่วยไตเทียม)",
+                f"ใบบันทึกการฟอกเลือดด้วยเครื่องไตเทียม (Hemodialysis Record) | เลขที่: {hd_id} | HN: {hn}",
+                f"ผู้ป่วย: {patient} | วันที่ฟอกเลือด: {day} {month} {year} (รอบ 4.0 ชม.) | แพทย์โรคไต ({doc_lic}) | เส้นเลือด: {access_type}",
+            ]
+            tbl_rows = [
+                ["พารามิเตอร์คลินิก", "ก่อนฟอก (Pre-HD)", "หลังฟอก (Post-HD)", "ค่าตั้งเครื่อง / เป้าหมาย", "ผลการประเมิน"],
+                ["น้ำหนักตัวผู้ป่วย (Weight)", f"{pre_wt:.2f} กก.", f"{post_wt:.2f} กก.", f"Dry Weight {dry_wt:.1f} กก.", "ตามเกณฑ์เป้าหมาย"],
+                ["ปริมาตรดึงน้ำสุทธิ (UF Volume)", "0 มล.", f"{uf_actual_ml:,} มล.", f"UF Goal {uf_goal_ml:,} มล.", "สมดุลสารน้ำปกติ"],
+                ["ความดันโลหิต / อัตราไหลเลือด", f"{sys_bp}/{dia_bp} mmHg", f"{post_sys}/{post_dia} mmHg", f"Qb {qb_rate} / Qd 500 มล./นาที", "สัญญาณชีพคงที่"],
+            ]
+            ftr_lines = [f"ห้ามวัดความดันหรือเจาะเลือดแขนข้างที่มีเส้นฟอกเลือด ({access_type}) | นัดฟอกเลือดครั้งถัดไปตามตารางประจำสัปดาห์"]
+            lines = [
+                *hdr_lines,
+                f"น้ำหนักก่อนฟอก: {pre_wt:.2f} กก. | หลังฟอก: {post_wt:.2f} กก. | Dry Weight: {dry_wt:.1f} กก. | ดึงน้ำสุทธิ: {uf_actual_ml:,}/{uf_goal_ml:,} มล.",
+                f"ความดันโลหิตก่อนฟอก: {sys_bp}/{dia_bp} mmHg | หลังฟอก: {post_sys}/{post_dia} mmHg | Qb {qb_rate} / Qd 500 มล./นาที",
+                *ftr_lines,
+            ]
+            md = (
+                f"## {hd_hosp} (หน่วยไตเทียม)\n"
+                f"- **เลขที่ใบบันทึกไตเทียม**: `{hd_id}` | **HN**: `{hn}` | **ผู้ป่วย**: {patient} | **แพทย์โรคไต**: `{doc_lic}`\n"
+                f"- **วันที่ฟอกเลือด**: {day} {month} {year} (4.0 ชม.) | **เส้นเลือดฟอกไต**: {access_type}\n\n"
+                "| พารามิเตอร์คลินิก | ก่อนฟอก (Pre-HD) | หลังฟอก (Post-HD) | ค่าตั้งเครื่อง / เป้าหมาย | ผลการประเมิน |\n"
+                "|---|---:|---:|---:|---|\n"
+                f"| น้ำหนักตัวผู้ป่วย (Weight) | {pre_wt:.2f} กก. | {post_wt:.2f} กก. | Dry Weight {dry_wt:.1f} กก. | ตามเกณฑ์เป้าหมาย |\n"
+                f"| ปริมาตรดึงน้ำสุทธิ (UF Volume) | 0 มล. | {uf_actual_ml:,} มล. | UF Goal {uf_goal_ml:,} มล. | สมดุลสารน้ำปกติ |\n"
+                f"| ความดันโลหิต / อัตราไหลเลือด | {sys_bp}/{dia_bp} mmHg | {post_sys}/{post_dia} mmHg | Qb {qb_rate} / Qd 500 มล./นาที | สัญญาณชีพคงที่ |\n\n"
+                f"*{ftr_lines[0]}*"
+            )
+            col_align = ["L", "R", "R", "R", "C"]
+            struct_payload = {
+                "hospital": hd_hosp,
+                "hd_id": hd_id,
+                "hn": hn,
+                "patient": patient,
+                "variant": med_variant,
+                "dry_weight_kg": dry_wt,
+                "pre_weight_kg": pre_wt,
+                "post_weight_kg": post_wt,
+                "uf_actual_ml": uf_actual_ml,
+                "uf_goal_ml": uf_goal_ml,
+            }
+        elif med_variant == "ophthalmic_optometry_rx_slip":
             opt_id = f"OPT-{year}-{rng.randint(10000, 99999)}"
             opt_lic = f"นทัศน์.{rng.randint(1010, 4999)}"
             eye_hosp = hosp if hosp.startswith(("โรงพยาบาลทั่วไป", "ศูนย์การแพทย์")) else rng.choice(THAI_EYE_CLINICS)
@@ -2128,13 +2279,51 @@ def _build_synthetic_sample(idx, rng, thai_pool):
             "dangerous_goods_hazmat_waybill",
             "bonded_customs_transit_waybill",
             "smart_locker_pickup_waybill",
+            "port_cfs_lcl_consolidation_waybill",
         ])
         sla_slot = rng.choice(["รอบนำจ่ายด่วนก่อน 12:00 น.", "นำจ่ายมาตรฐานภายใน 18:00 น.", "ควบคุมอุณหภูมิความเย็นตลอดสายส่ง"])
         hdr_lines = [
             f"{carrier}",
             f"เลขพัสดุ (Tracking): {track_no} | ศูนย์คัดแยก: {hub} [{route_code}]",
         ]
-        if waybill_variant == "smart_locker_pickup_waybill":
+        if waybill_variant == "port_cfs_lcl_consolidation_waybill":
+            hbl_no = f"HBL-THBKK-{rng.randint(260000, 279999)}"
+            cfs_bay = rng.choice([
+                "คลังบรรจุสินค้าไม่เต็มตู้ CFS ท่าเรือแหลมฉบัง ประตู C-08",
+                "คลังรวมสินค้าส่งออก CFS ท่าเรือกรุงเทพ (คลองเตย) โกดัง 4",
+                "สถานีบรรจุสินค้ากล่องลาดกระบัง (ICD) โซน LCL Export",
+            ])
+            carton_cnt = rng.randint(4, 28)
+            cbm_lcl = round(rng.uniform(0.85, 6.40), 2)
+            lcl_wt = round(carton_cnt * rng.uniform(6.5, 18.0), 1)
+            pod_port = rng.choice(["THLCB -> JPTYO (Tokyo)", "THLCB -> SGSIN (Singapore)", "THBKK -> VNSGN (Ho Chi Minh)"])
+            hdr_lines.append(f"ใบปะหน้ารับสินค้าเข้าคลังรวมตู้ LCL (CFS Consolidation) | ใบตราส่งย่อย: {hbl_no}")
+            hdr_lines.append(f"ผู้ส่ง (Sender): {sender} — {src_addr}")
+            hdr_lines.append(f"ผู้รับคลัง CFS (Recipient): {recipient} (โทรสำนักงาน: {office_tel}) — {cfs_bay}")
+            tbl_rows = [
+                ["เลขใบตราส่ง HBL", "เส้นทางเรือปลายทาง", "จำนวนหีบห่อ", "น้ำหนัก / ปริมาตรคิว", "เงื่อนไขตรวจรับหน้าคลัง / ชำระเงิน"],
+                [hbl_no, pod_port, f"1-{carton_cnt}/{carton_cnt} กล่อง", f"{lcl_wt:,.1f} กก. / {cbm_lcl:.2f} CBM", f"ปิดป้าย Shipping Mark ครบ | {cod_line}"],
+            ]
+            col_align = ["C", "C", "C", "R", "L"]
+            ftr_lines = [f"หมายเหตุคลัง CFS: ต้องส่งมอบสินค้าและใบขนขาออกก่อนเวลา Cut-off 24 ชม. | {note}"]
+            lines = [
+                *hdr_lines,
+                f"HBL: {hbl_no} | เส้นทาง: {pod_port} | หีบห่อ: 1-{carton_cnt}/{carton_cnt} กล่อง | {lcl_wt:,.1f} กก. ({cbm_lcl:.2f} CBM) | {cod_line}",
+                *ftr_lines,
+            ]
+            md = (
+                f"## {carrier}\n"
+                f"- **เลขพัสดุ (Tracking)**: `{track_no}` | **ศูนย์คัดแยก**: `{hub}` [{route_code}]\n"
+                f"- **ใบตราส่งสินค้าย่อย (HBL)**: `{hbl_no}` | **เส้นทางเรือ**: `{pod_port}`\n"
+                f"- **ผู้ส่ง (Sender)**: {sender} — {src_addr}\n"
+                f"- **ผู้รับคลัง CFS (Recipient)**: {recipient} (โทรสำนักงาน: `{office_tel}`) — {cfs_bay}\n\n"
+                "| เลขใบตราส่ง HBL | เส้นทางเรือปลายทาง | จำนวนหีบห่อ | น้ำหนัก / ปริมาตรคิว | เงื่อนไขตรวจรับหน้าคลัง / ชำระเงิน |\n"
+                "|---|---|---:|---:|---|\n"
+                f"| `{hbl_no}` | {pod_port} | 1-{carton_cnt}/{carton_cnt} กล่อง | {lcl_wt:,.1f} กก. / {cbm_lcl:.2f} CBM | ปิดป้าย Shipping Mark ครบ ({cod_line}) |\n\n"
+                f"- **หมายเหตุคลัง CFS**: ต้องส่งมอบสินค้าและใบขนขาออกก่อนเวลา Cut-off 24 ชม. | {note}"
+            )
+            use_boxed_waybill = True
+        elif waybill_variant == "smart_locker_pickup_waybill":
             locker_id = f"LCK-{rng.choice(['BKK', 'CNX', 'NON', 'SPK'])}-{rng.randint(101, 899)}"
             slot_cell = f"{rng.choice(['S', 'M', 'L'])}{rng.randint(1, 4)}-{rng.randint(1, 24):02d}"
             hold_hrs = rng.choice([48, 72])
@@ -2467,10 +2656,58 @@ def _build_synthetic_sample(idx, rng, thai_pool):
             "import_lc_landed_cost_sheet",
             "project_budget_variance_report",
             "wht_pnd53_corporate_schedule",
+            "wht_pnd3_individual_schedule",
         ])
         fy = rng.randint(2568, 2570)
 
-        if fin_variant == "wht_pnd53_corporate_schedule":
+        if fin_variant == "wht_pnd3_individual_schedule":
+            filer_org = rng.choice(THAI_STORES)
+            filer_tax = "0105599" + "".join(str(rng.randint(0, 9)) for _ in range(6))
+            tax_month = rng.choice(["กุมภาพันธ์", "เมษายน", "กรกฎาคม", "ตุลาคม", "พฤศจิกายน"])
+            title = f"ใบแนบ ภ.ง.ด. 3 สรุปรายการภาษีเงินได้บุคคลธรรมดาหัก ณ ที่จ่าย ประจำเดือน{tax_month} พ.ศ. {fy}"
+            hdr_lines = [
+                title,
+                f"ผู้มีหน้าที่หักภาษี ณ ที่จ่าย: {filer_org} | เลขประจำตัวผู้เสียภาษีนิติบุคคล: {filer_tax}",
+            ]
+            tbl_rows = [["ลำดับ", "รหัสทะเบียนผู้รับเงิน", "ชื่อ-นามสกุลผู้มีเงินได้", "ประเภทเงินได้พึงประเมิน", "อัตรา", "จำนวนเงินที่จ่าย", "ภาษีที่หักนำส่ง"]]
+            md_lines = [
+                f"### {title}",
+                f"- **ผู้มีหน้าที่หักภาษี ณ ที่จ่าย**: {filer_org} | **เลขผู้เสียภาษี**: `{filer_tax}`",
+                "",
+                "| ลำดับ | รหัสทะเบียนผู้รับเงิน | ชื่อ-นามสกุลผู้มีเงินได้ | ประเภทเงินได้พึงประเมิน | อัตรา | จำนวนเงินที่จ่าย | ภาษีที่หักนำส่ง |",
+                "|---:|---|---|---|---:|---:|---:|",
+            ]
+            lines = [*hdr_lines, " | ".join(tbl_rows[0])]
+            ind_payees = rng.sample(THAI_NAMES, k=4)
+            pnd3_kinds = [
+                ("ค่าวิชาชีพอิสระตรวจสอบและที่ปรึกษา (40(6))", 3),
+                ("ค่าจ้างทำของพัฒนาระบบและออกแบบสื่อ (40(8))", 3),
+                ("ค่าเช่าพื้นที่สำนักงานและโกดังเก็บพัสดุ (40(5))", 5),
+                ("ค่าบริการขนส่งพัสดุรายเที่ยว (40(8))", 1),
+            ]
+            tot_paid = tot_tax = 0.0
+            struct_rows = []
+            for idx_p, p_person in enumerate(ind_payees, 1):
+                vendor_ref = f"PND3-{fy}-{1000 + idx_p * 37}"
+                inc_desc, rate_pct = pnd3_kinds[(idx_p - 1) % len(pnd3_kinds)]
+                gross_amt = float(rng.randint(8, 95) * 1000)
+                wht_amt = round(gross_amt * (rate_pct / 100.0), 2)
+                tot_paid = round(tot_paid + gross_amt, 2)
+                tot_tax = round(tot_tax + wht_amt, 2)
+                r_cells = [str(idx_p), vendor_ref, p_person, inc_desc, f"{rate_pct}%", f"{gross_amt:,.2f}", f"{wht_amt:,.2f}"]
+                tbl_rows.append(r_cells)
+                lines.append(" | ".join(r_cells))
+                md_lines.append(f"| {idx_p} | `{vendor_ref}` | {p_person} | {inc_desc} | {rate_pct}% | {gross_amt:,.2f} | {wht_amt:,.2f} |")
+                struct_rows.append({"seq": idx_p, "payee_ref": vendor_ref, "payee": p_person, "income_type": inc_desc, "rate_pct": rate_pct, "paid_thb": gross_amt, "wht_thb": wht_amt})
+            tot_row = ["รวม", "-", "รวมยอดเงินได้บุคคลธรรมดาและภาษีหักนำส่งทั้งสิ้น", "-", "-", f"{tot_paid:,.2f}", f"{tot_tax:,.2f}"]
+            tbl_rows.append(tot_row)
+            lines.append(" | ".join(tot_row))
+            md_lines.append(f"| **รวม** | **-** | **รวมยอดเงินได้บุคคลธรรมดาและภาษีหักนำส่งทั้งสิ้น** | **-** | **-** | **{tot_paid:,.2f}** | **{tot_tax:,.2f}** |")
+            ftr_lines = [f"นำส่งกรมสรรพากรผ่านระบบ e-Filing (ภ.ง.ด. 3) ครบถ้วน | ยอดภาษีหักนำส่งรวม {tot_tax:,.2f} บาท"]
+            col_align = ["C", "C", "L", "L", "C", "R", "R"]
+            structured_fin = {"variant": fin_variant, "tax_id": filer_tax, "period": f"{tax_month} {fy}", "total_paid_thb": tot_paid, "total_wht_thb": tot_tax, "rows": struct_rows}
+
+        elif fin_variant == "wht_pnd53_corporate_schedule":
             filer_org = rng.choice(THAI_STORES)
             filer_tax = "0105599" + "".join(str(rng.randint(0, 9)) for _ in range(6))
             tax_month = rng.choice(["มกราคม", "มีนาคม", "มิถุนายน", "กันยายน", "ธันวาคม"])
@@ -3201,6 +3438,8 @@ def _apply_mesh_distortion(img, rng, is_handwriting, bg_fill):
             "handwriting_form_line_hug",
             "handwriting_wrist_arc_pivot",
             "handwriting_clipboard_bottom_cramp",
+            "handwriting_notebook_spine_lift",
+            "handwriting_rapid_clause_taper",
         ])
     else:
         profile = rng.choice(["camera_page_curl", "camera_perspective_keystone", "camera_cylinder_bow"])
@@ -3222,6 +3461,9 @@ def _apply_mesh_distortion(img, rng, is_handwriting, bg_fill):
     hug_lift = rng.uniform(2.0, 4.6)
     wrist_arc = rng.uniform(2.4, 5.2) * rng.choice([-1.0, 1.0])
     cramp_amp = rng.uniform(2.0, 4.8)
+    spine_lift = rng.uniform(2.4, 5.4)
+    spine_left = rng.random() < 0.5
+    taper_amp = rng.uniform(1.6, 3.4)
     persp_x = rng.uniform(-0.018, 0.018)
     persp_y = rng.uniform(-0.014, 0.014)
 
@@ -3285,6 +3527,19 @@ def _apply_mesh_distortion(img, rng, is_handwriting, bg_fill):
                 btm = max(0.0, (v - 0.35) / 0.65)
                 dy = -cramp_amp * (btm ** 1.4) * (0.4 + 0.6 * u) + 0.4 * wave_amp * math.sin(u * 3.4 * math.pi + phase)
                 dx = (slant - 0.022 * btm) * (y - ph * 0.5) - 1.8 * btm * (u ** 1.5)
+            elif profile == "handwriting_notebook_spine_lift":
+                # Stitched/spiral Thai notebook inner-gutter bow & slight horizontal crowding near left or right binding
+                d_gutter = u if spine_left else (1.0 - u)
+                gutter_decay = math.exp(-4.2 * d_gutter)
+                dy = -spine_lift * gutter_decay * (0.7 + 0.3 * math.cos((v - 0.5) * math.pi)) + 0.35 * wave_amp * math.sin(u * wave_freq + phase)
+                sign_x = 1.0 if spine_left else -1.0
+                dx = sign_x * 2.6 * gutter_decay * d_gutter * 4.0 + slant * (y - ph * 0.5)
+            elif profile == "handwriting_rapid_clause_taper":
+                # Fast note-taking taper: slight vertical glyph-span tightening toward right half while preserving vowel/tone stacks
+                v_rel = v - 0.5
+                taper = max(0.0, (u - 0.25) / 0.75)
+                dy = taper_amp * v_rel * (taper ** 1.25) + 0.42 * wave_amp * math.sin(u * wave_freq + phase) + drift_y * 0.5 * (u - 0.5)
+                dx = (slant + 0.016 * taper) * (y - ph * 0.5) + 1.15 * math.sin(u * 2.2 * math.pi + phase)
             elif profile == "camera_perspective_keystone":
                 dx = persp_x * pw * (v - 0.5) * (u - 0.5) * 2.0 + slant * (y - ph * 0.5)
                 dy = persp_y * ph * (u - 0.5) * (v - 0.5) * 2.0 + wave_amp * math.sin(u * math.pi)
