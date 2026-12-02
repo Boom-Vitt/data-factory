@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261201-210831
+# 10-Bot Data Factory Council — round-20261202-024442
 
-- **Timestamp**: 2026-12-01T21:11:13.626220+00:00
+- **Timestamp**: 2026-12-02T02:47:33.409674+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 295 | **Duplicates Dropped**: 144
-- **Approved Free Commercial (RAG + Fine-tune)**: 50
-- **Approved ShareAlike (RAG only, flagged)**: 26
-- **Routed to To-Buy / License Wishlist**: 44
-- **Rejected (Low Quality)**: 31
+- **Candidates Scraped**: 298 | **Duplicates Dropped**: 284
+- **Approved Free Commercial (RAG + Fine-tune)**: 0
+- **Approved ShareAlike (RAG only, flagged)**: 0
+- **Routed to To-Buy / License Wishlist**: 0
+- **Rejected (Low Quality)**: 14
 
 ## 10-Bot Debate Summary
 
@@ -25,7 +25,7 @@
 
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
-| `rag_frontier` | 50 | 26 | StarTrail-org/PixelRAG |
+| `rag_frontier` | 0 | 0 | — |
 | `cyber_blue` | 0 | 0 | — |
 | `cyber_red` | 0 | 0 | — |
 | `cyber_purple` | 0 | 0 | — |

@@ -2,17 +2,20 @@
 """Thai OCR & Handwriting Industrial Engine for Data Factory.
 
 1) Downloads REAL Thai Handwriting & OCR image datasets (Parquet shards + raw images
-   + ground-truth JSONL) with strict license separation:
+   + companion JSON/CSV ground-truth) with strict license separation & 16 GB RAM safety:
      - free_commercial -> ocr_images/real_commercial/<slug>/ + finetune/thai_ocr/
      - free_sharealike -> ocr_images/eval_sharealike/<slug>/ (evaluation/RAG only)
-2) Generates unlimited, 100% CC0-owned Synthetic Thai Handwriting, Forms, Receipts,
-   and Technical Tables using native macOS CoreText complex Thai shaping + 14 SIL OFL
-   Thai handwriting/document fonts + realistic paper/notebook/scanner augmentations.
+2) Generates unlimited, 100% CC0-owned Synthetic Thai Handwriting, Medical Slips,
+   Logistics Waybills, Multi-Column Financial Tables, Forms, Receipts, and Technical Tables
+   using native macOS CoreText complex Thai shaping + 14 SIL OFL Thai fonts + realistic
+   handwriting baseline-wave/slant mesh distortion, camera lighting gradients, and paper textures.
 """
+from concurrent.futures import ThreadPoolExecutor
 import csv
 import hashlib
 import io
 import json
+import math
 import os
 import random
 import re
@@ -33,7 +36,20 @@ except Exception:
     cf = None
 
 CC0_SAFE_MINING_LICENSES = {"cc0-1.0", "unlicense", "wtfpl", "mit-0"}
-_CODE_NOISE_RE = re.compile(r"([`{};=<>/\\]|Console\.|\bdef\s+|\bimport\s+|github\.com|http|word_tokenize\()", re.I)
+_CODE_NOISE_RE = re.compile(
+    r"([`{};=<>/\\|\[\]]|→|->|=>|Console\.|\bdef\s+|\bimport\s+|github\.com|http|word_tokenize\(|[A-Za-z0-9]+_[A-Za-z0-9]+)",
+    re.I,
+)
+
+DOC_TYPES = (
+    "handwriting_line",
+    "handwriting_form",
+    "thai_receipt_invoice",
+    "thai_technical_table",
+    "thai_medical_slip",
+    "thai_logistics_label",
+    "thai_financial_table",
+)
 
 DEFAULT_STAGING = Path.home() / "OpenBot" / "Shared" / "data-factory-nas"
 VENV_PY = Path.home() / "OpenBot" / "Shared" / ".df-venv" / "bin" / "python"
@@ -62,8 +78,9 @@ REAL_THAI_OCR_DATASETS = [
         "license": "apache-2.0",
         "bucket": "free_commercial",
         "kind": "parquet_images",
-        "max_shards_per_cycle": 3,
-        "extract_png_samples_per_shard": 40,
+        "max_shards_per_cycle": 2,
+        "max_shard_mb": 320,
+        "extract_png_samples_per_shard": 35,
         "description": "BEST 2019 + Wang Thai Handwritten Sentences (2,026 writers)",
     },
     {
@@ -72,6 +89,7 @@ REAL_THAI_OCR_DATASETS = [
         "bucket": "free_commercial",
         "kind": "parquet_images",
         "max_shards_per_cycle": 2,
+        "max_shard_mb": 380,
         "extract_png_samples_per_shard": 30,
         "description": "Text-disjoint Thai Handwriting train/test benchmark",
     },
@@ -80,7 +98,8 @@ REAL_THAI_OCR_DATASETS = [
         "license": "odc-by,cc-by-4.0",
         "bucket": "free_commercial",
         "kind": "parquet_images",
-        "max_shards_per_cycle": 2,
+        "max_shards_per_cycle": 1,
+        "max_shard_mb": 380,
         "extract_png_samples_per_shard": 25,
         "description": "Thai Government PDF OCR (Rajakitcha, LawGoTh, Saraban, DLA)",
     },
@@ -89,7 +108,7 @@ REAL_THAI_OCR_DATASETS = [
         "license": "mit",
         "bucket": "free_commercial",
         "kind": "raw_images_repo",
-        "max_images_per_cycle": 250,
+        "max_images_per_cycle": 120,
         "description": "14,976 Thai Receipts, Tax Invoices, Thermal Slips & Quotations",
     },
     {
@@ -106,6 +125,7 @@ REAL_THAI_OCR_DATASETS = [
         "bucket": "free_commercial",
         "kind": "parquet_images",
         "max_shards_per_cycle": 2,
+        "max_shard_mb": 380,
         "extract_png_samples_per_shard": 35,
         "description": "4,000 Thai OCR samples across general text, tables/invoices, and official government docs",
     },
@@ -114,7 +134,7 @@ REAL_THAI_OCR_DATASETS = [
         "license": "apache-2.0",
         "bucket": "free_commercial",
         "kind": "raw_images_repo",
-        "max_images_per_cycle": 120,
+        "max_images_per_cycle": 100,
         "description": "Synthetic Thai ID Card OCR images with structured Thai/English CSV labels (zero real PII)",
     },
     {
@@ -122,7 +142,8 @@ REAL_THAI_OCR_DATASETS = [
         "license": "cc-by-sa-4.0",
         "bucket": "free_sharealike",
         "kind": "parquet_images",
-        "max_shards_per_cycle": 2,
+        "max_shards_per_cycle": 1,
+        "max_shard_mb": 400,
         "extract_png_samples_per_shard": 25,
         "description": "Typhoon ThaiOCRBench (ShareAlike — evaluation & RAG only)",
     },
@@ -131,17 +152,8 @@ REAL_THAI_OCR_DATASETS = [
         "license": "cc-by-sa-4.0",
         "bucket": "free_sharealike",
         "kind": "raw_images_repo",
-        "max_images_per_cycle": 120,
+        "max_images_per_cycle": 80,
         "description": "OpenThaiGPT Handwritten & Document OCR Eval (ShareAlike — eval only)",
-    },
-    {
-        "dataset": "botnick/Netra-Thai-Accounting-Synth",
-        "license": "cc-by-sa-4.0",
-        "bucket": "free_sharealike",
-        "kind": "parquet_images",
-        "max_shards_per_cycle": 2,
-        "extract_png_samples_per_shard": 25,
-        "description": "Netra Thai Accounting Synth: invoices, tax invoices, 50-Tawi, POS & bank slips with Markdown OCR + KIE (ShareAlike — eval only)",
     },
 ]
 
@@ -158,6 +170,7 @@ struct RenderJob: Decodable {
     let fg: [Double]
     let bg: [Double]
     let line_spacing: Double
+    let kern: Double?
     let pad_x: Int
     let pad_y: Int
 }
@@ -195,17 +208,21 @@ for job in jobs {
         blue: CGFloat(job.fg[2]),
         alpha: 1.0
     )
-    let attrs: [NSAttributedString.Key: Any] = [
+    var attrs: [NSAttributedString.Key: Any] = [
         .font: font,
         .foregroundColor: fgColor,
         .paragraphStyle: para
     ]
+    if let k = job.kern {
+        attrs[.kern] = CGFloat(k)
+    }
 
     let nsText = job.text as NSString
-    let maxRect = NSSize(width: 1500, height: 2400)
+    let maxRect = NSSize(width: 1650, height: 2600)
     let bounds = nsText.boundingRect(with: maxRect, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrs)
-    let w = max(120, Int(ceil(bounds.width)) + job.pad_x * 2)
-    let h = max(56, Int(ceil(bounds.height)) + job.pad_y * 2)
+    let extraV = Int(ceil(job.font_size * 0.48))
+    let w = max(140, Int(ceil(bounds.width)) + job.pad_x * 2 + 12)
+    let h = max(68, Int(ceil(bounds.height)) + job.pad_y * 2 + extraV)
 
     guard let rep = NSBitmapImageRep(
         bitmapDataPlanes: nil,
@@ -230,7 +247,12 @@ for job in jobs {
     ).setFill()
     NSRect(x: 0, y: 0, width: w, height: h).fill()
 
-    let drawRect = NSRect(x: CGFloat(job.pad_x), y: CGFloat(job.pad_y), width: ceil(bounds.width) + 8, height: ceil(bounds.height) + 8)
+    let drawRect = NSRect(
+        x: CGFloat(job.pad_x),
+        y: CGFloat(job.pad_y) + CGFloat(extraV) * 0.45,
+        width: ceil(bounds.width) + 12,
+        height: ceil(bounds.height) + CGFloat(extraV) * 0.55
+    )
     nsText.draw(with: drawRect, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrs)
     NSGraphicsContext.restoreGraphicsState()
 
@@ -242,52 +264,106 @@ for job in jobs {
 
 THAI_DIGITS_MAP = str.maketrans("0123456789", "๐๑๒๓๔๕๖๗๘๙")
 
-THAI_STORES = [
-    "บริษัท ไทยคลาวด์ ดาต้า จำกัด (สำนักงานใหญ่)",
-    "ร้านกาแฟบ้านสวน อารีย์",
-    "สหกรณ์ร้านค้าเทคโนไซเบอร์ จำกัด",
-    "หจก. สยามซัพพลาย แอนด์ ฮาร์ดแวร์",
-    "คลินิกเวชกรรมสุขใจ การแพทย์",
-    "บริษัท บูรพา ซีเคียวริตี้ โซลูชันส์ จำกัด",
-    "มินิมาร์ท รุ่งเรือง ๒๔ ชั่วโมง",
-    "ร้านหนังสือปัญญาชน สยามสแควร์",
-    "บริษัท อันดามัน โลจิสติกส์ เอ็กซ์เพรส จำกัด (สาขา ๐๐๐๐๒)",
-    "ร้านขายยาเภสัชกรล้านนา เวชภัณฑ์",
-    "ห้างหุ้นส่วนจำกัด อีสานเกษตรวิศวกรรม",
-    "ศูนย์บริการซ่อมบำรุงอุปกรณ์สำนักงาน กรุงธนบุรี",
-    "โรงพยาบาลเฉพาะทางเวชศาสตร์ฟื้นฟู ปทุมวัน",
-    "บริษัท นครหลวง พลังงานสะอาด จำกัด (มหาชน)",
-    "บริษัท ธนบุรี ออโตเมชัน แอนด์ โรโบติกส์ จำกัด",
-    "สำนักงานบัญชีและตรวจสอบภายใน ศรีอยุธยา",
-    "ร้านเครื่องเขียนและอุปกรณ์ศิลปะ วังบูรพา",
-    "บริษัท เชียงราย คอฟฟี่ โรสเตอร์ส จำกัด (สาขา ๐๐๐๐๔)",
+THAI_RECEIPT_DOMAINS = [
+    {
+        "stores": [
+            "บริษัท ไทยคลาวด์ ดาต้า จำกัด (สำนักงานใหญ่)",
+            "สหกรณ์ร้านค้าเทคโนไซเบอร์ จำกัด",
+            "หจก. สยามซัพพลาย แอนด์ ฮาร์ดแวร์",
+            "บริษัท บูรพา ซีเคียวริตี้ โซลูชันส์ จำกัด",
+            "บริษัท นครหลวง พลังงานสะอาด จำกัด (มหาชน)",
+        ],
+        "items": [
+            ("เซิร์ฟเวอร์ SSD NVMe 2TB", 4890.00),
+            ("สายแลน Cat6A 10GbE (5 เมตร)", 350.00),
+            ("ค่าบริการตรวจสอบช่องโหว่ระบบ (VA)", 15000.00),
+            ("ใบอนุญาตใช้งานซอฟต์แวร์วิเคราะห์ข้อมูล", 8500.00),
+            ("เครื่องสำรองไฟ UPS 1500VA/900W", 3490.00),
+            ("ค่าบริการบำรุงรักษาฐานข้อมูลรายไตรมาส", 12500.00),
+            ("อุปกรณ์แปลงสัญญาณ USB-C เป็น HDMI 4K", 490.00),
+        ],
+    },
+    {
+        "stores": [
+            "ร้านกาแฟบ้านสวน อารีย์",
+            "มินิมาร์ท รุ่งเรือง ๒๔ ชั่วโมง",
+            "ครัวคุณยาย อาหารตามสั่ง สะพานควาย",
+        ],
+        "items": [
+            ("อเมริกาโน่เย็น ไม่หวาน", 65.00),
+            ("ชาเขียวมัทฉะลาเต้ หวานน้อย", 85.00),
+            ("ข้าวผัดกะเพราไก่ไข่ดาว", 75.00),
+            ("น้ำดื่มบริสุทธิ์ แพ็ค 12 ขวด", 69.00),
+            ("ขนมปังโฮลวีตอบสด", 48.00),
+        ],
+    },
+    {
+        "stores": [
+            "ร้านหนังสือปัญญาชน สยามสแควร์",
+            "ศูนย์บริการซ่อมบำรุงอุปกรณ์สำนักงาน กรุงธนบุรี",
+            "บริษัท อันดามัน โลจิสติกส์ เอ็กซ์เพรส จำกัด (สาขา ๐๐๐๐๒)",
+        ],
+        "items": [
+            ("สมุดบันทึกปกแข็ง ขนาด A4", 120.00),
+            ("ปากกาลูกลื่นหมึกเจล สีน้ำเงิน", 25.00),
+            ("กระดาษถ่ายเอกสาร 80 แกรม (5 รีม)", 625.00),
+            ("หมึกพิมพ์เลเซอร์สีดำ ตลับแท้", 1890.00),
+            ("แฟ้มเอกสารสันกว้าง ๓ นิ้ว (แพ็ค ๖ ชิ้น)", 340.00),
+            ("ค่าขนส่งพัสดุด่วนพิเศษ กรุงเทพฯ-เชียงใหม่", 185.00),
+        ],
+    },
 ]
 
-THAI_ITEMS = [
-    ("เซิร์ฟเวอร์ SSD NVMe 2TB", 4890.00),
-    ("สายแลน Cat6A 10GbE (5 เมตร)", 350.00),
-    ("อเมริกาโน่เย็น ไม่หวาน", 65.00),
-    ("ข้าวผัดกะเพราไก่ไข่ดาว", 75.00),
-    ("สมุดบันทึกปกแข็ง ขนาด A4", 120.00),
-    ("ปากกาลูกลื่นหมึกเจล สีน้ำเงิน", 25.00),
-    ("ค่าบริการตรวจสอบช่องโหว่ระบบ (VA)", 15000.00),
-    ("ใบอนุญาตใช้งานซอฟต์แวร์วิเคราะห์ข้อมูล", 8500.00),
-    ("น้ำดื่มบริสุทธิ์ แพ็ค 12 ขวด", 69.00),
-    ("กระดาษถ่ายเอกสาร 80 แกรม (5 รีม)", 625.00),
-    ("ค่าขนส่งพัสดุด่วนพิเศษ กรุงเทพฯ-เชียงใหม่", 185.00),
-    ("เครื่องสำรองไฟ UPS 1500VA/900W", 3490.00),
-    ("ค่าตรวจสุขภาพประจำปี ชุดมาตรฐาน", 2450.00),
-    ("หมึกพิมพ์เลเซอร์สีดำ ตลับแท้", 1890.00),
-    ("ค่าบริการบำรุงรักษาฐานข้อมูลรายไตรมาส", 12500.00),
-    ("ชาเขียวมัทฉะลาเต้ หวานน้อย", 85.00),
-    ("อุปกรณ์แปลงสัญญาณ USB-C เป็น HDMI 4K", 490.00),
-    ("แฟ้มเอกสารสันกว้าง ๓ นิ้ว (แพ็ค ๖ ชิ้น)", 340.00),
-    ("ค่าบริการสอบบัญชีและปิดงบการเงินประจำปี", 28000.00),
-    ("ฮาร์ดดิสก์ NAS Enterprise SATA 16TB", 11900.00),
-    ("ค่าเช่าพื้นที่ตู้แร็คศูนย์ข้อมูล (รายเดือน)", 6800.00),
-    ("อุปกรณ์อ่านบัตรสมาร์ทการ์ด USB-A", 420.00),
-    ("ใบเสร็จค่าธรรมเนียมจดทะเบียนเครื่องหมายการค้า", 1000.00),
-    ("ชุดตรวจคัดกรองไข้หวัดใหญ่และโควิด-19", 145.00),
+THAI_STORES = [s for dom in THAI_RECEIPT_DOMAINS for s in dom["stores"]]
+THAI_ITEMS = [it for dom in THAI_RECEIPT_DOMAINS for it in dom["items"]]
+
+THAI_HOSPITALS = [
+    "โรงพยาบาลเฉพาะทางเวชศาสตร์ฟื้นฟู ปทุมวัน",
+    "คลินิกเวชกรรมสุขใจ การแพทย์และแล็บ",
+    "ร้านขายยาเภสัชกรล้านนา เวชภัณฑ์",
+    "ศูนย์การแพทย์ปฐมภูมิธนบุรี-บางกอกน้อย",
+    "โรงพยาบาลทั่วไปศรีนครินทร์ เวชระเบียนผู้ป่วยนอก",
+]
+
+THAI_DIAGNOSES = [
+    ("J02.9 คอหอยอักเสบเฉียบพลัน มีไข้ต่ำและเจ็บคอ ๒ วัน", "ปฏิเสธประวัติแพ้ยา (NKDA)"),
+    ("K29.7 กระเพาะอาหารอักเสบ ปวดจุกแน่นลิ้นปี่หลังอาหาร", "ปฏิเสธประวัติแพ้ยา (NKDA)"),
+    ("J30.4 โรคจมูกอักเสบจากภูมิแพ้ จามคัดจมูกช่วงเช้า", "แพ้ยากลุ่ม Penicillin (ผื่นคัน)"),
+    ("M54.5 อาการปวดกล้ามเนื้อหลังส่วนล่างจากการทำงาน", "ปฏิเสธประวัติแพ้ยา (NKDA)"),
+    ("R51 อาการปวดศีรษะจากความเครียดและพักผ่อนน้อย", "แพ้ยา Aspirin และกลุ่ม NSAIDs"),
+]
+
+THAI_MEDICATIONS = [
+    ("Paracetamol 500 mg", "รับประทานครั้งละ 1 เม็ด ทุก 4-6 ชั่วโมง เวลาปวดหรือมีไข้", "20 เม็ด"),
+    ("Cetirizine 10 mg", "รับประทานครั้งละ 1 เม็ด วันละ 1 ครั้ง ก่อนนอน", "10 เม็ด"),
+    ("Omeprazole 20 mg", "รับประทานครั้งละ 1 แคปซูล วันละ 1 ครั้ง ก่อนอาหารเช้า 30 นาที", "14 แคปซูล"),
+    ("ORS ผงเกลือแร่", "ละลายน้ำสุกที่เย็นแล้ว 1 ซอง จิบแทนน้ำบ่อยๆ เมื่ออ่อนเพลีย", "5 ซอง"),
+    ("Orphenadrine + Paracetamol", "รับประทานครั้งละ 1 เม็ด วันละ 3 ครั้ง หลังอาหาร เช้า-กลางวัน-เย็น", "15 เม็ด"),
+    ("น้ำเกลือล้างจมูก 0.9% NSS 250 ml", "ใช้ล้างโพรงจมูกวันละ 2 ครั้ง เช้า-เย็น", "1 ขวด"),
+]
+
+THAI_CARRIERS = [
+    ("สยามเอ็กซ์เพรส พาร์เซล (SiamExpress EMS ด่วนพิเศษ)", "HUB-BKK-04", "พญาไท-จตุจักร"),
+    ("อันดามัน โลจิสติกส์ วันเดย์ (Andaman Next-Day)", "HUB-CNX-02", "เมืองเชียงใหม่-สุเทพ"),
+    ("บูรพาสปีด ขนส่งด่วนทั่วไทย (Burapha Speed)", "HUB-KKC-01", "เมืองขอนแก่น-มิตรภาพ"),
+    ("ดิจิทัลโพสต์ โซลูชันส์ (DigitalPost Track)", "HUB-BKK-09", "คลองเตย-สุขุมวิท"),
+]
+
+THAI_DELIVERY_NOTES = [
+    "กรุณาโทรแจ้งผู้รับล่วงหน้าก่อนนำจ่าย 15 นาที ห้ามวางตากแดด",
+    "ฝากพัสดุไว้ที่ห้องนิติบุคคล อาคาร B ชั้น 1 พร้อมถ่ายรูปหลักฐาน",
+    "ระวังสินค้าอิเล็กทรอนิกส์แตกหักง่าย ห้ามโยนหรือวางทับซ้อน",
+    "ส่งเฉพาะในเวลาทำการ 09:00-17:30 น. ผู้รับลงชื่อด้วยตนเอง",
+]
+
+THAI_FINANCIAL_ACCOUNTS = [
+    ("5101-01", "ค่าเช่าเครื่องแม่ข่ายคลาวด์และพื้นที่จัดเก็บข้อมูล"),
+    ("5102-04", "ค่าบำรุงรักษาระบบรักษาความปลอดภัยไซเบอร์ (SOC)"),
+    ("5201-02", "เงินเดือนและค่าตอบแทนวิศวกรข้อมูลประจำโครงการ"),
+    ("5203-07", "ค่าธรรมเนียมตรวจสอบบัญชีและที่ปรึกษากฎหมาย"),
+    ("5301-05", "ค่าวัสดุสำนักงานและครุภัณฑ์คอมพิวเตอร์"),
+    ("5402-03", "ค่าขนส่งพัสดุและกระจายสินค้าส่วนภูมิภาค"),
+    ("5501-09", "ค่าไฟฟ้าและระบบทำความเย็นห้องปฏิบัติการเซิร์ฟเวอร์"),
 ]
 
 THAI_NAMES = [
@@ -296,8 +372,6 @@ THAI_NAMES = [
     "นางกมลวรรณ ทองดี", "นายพีรพัฒน์ อัครเดช", "นางสาววรัญญา จันทร์เพ็ญ",
     "นายณัฐพล อภิวัฒนากูล", "นางสาวกัญญารัตน์ ภูริปัญญา", "ผศ.ดร.ธีรยุทธ วงศ์สุวรรณ",
     "นายปุญญพัฒน์ เศรษฐภักดี", "นางสาวฐิติมา กฤษณามระ", "นายฤทธิรงค์ บุญญฤทธิ์",
-    "นางสาวณัฏฐนิช ฌานวรางกูร", "นายภัทรดนัย เตชะไพบูลย์", "พญ.สิริกร พิพัฒน์พงศ์",
-    "นายวิชญ์พล อรุณรุ่งเรือง", "นางสาวชนัญชิดา ศิริวัฒนา", "รศ.ดร.ปิยวัฒน์ ธรรมรงค์",
 ]
 
 THAI_STREETS = [
@@ -309,9 +383,6 @@ THAI_STREETS = [
     "๗๗ หมู่ ๓ ต.เสม็ด อ.เมืองชลบุรี จ.ชลบุรี ๒๐๐๐๐",
     "310/2 ถ.ราชดำเนิน ต.พระปฐมเจดีย์ อ.เมืองนครปฐม จ.นครปฐม 73000",
     "54 ซ.ลาดพร้าว 71 แขวงสะพานสอง เขตวังทองหลาง กรุงเทพมหานคร 10310",
-    "๑๘/๙ ถ.นิมมานเหมินท์ ต.สุเทพ อ.เมืองเชียงใหม่ จ.เชียงใหม่ ๕๐๒๐๐",
-    "888/12 ถ.พระราม 9 แขวงห้วยขวาง เขตห้วยขวาง กรุงเทพฯ 10310",
-    "109 หมู่ 2 ต.คลองหนึ่ง อ.คลองหลวง จ.ปทุมธานี 12120",
 ]
 
 THAI_HANDWRITING_SENTENCES = [
@@ -343,16 +414,6 @@ THAI_HANDWRITING_SENTENCES = [
     "คำสั่งแต่งตั้งคณะทำงานพัฒนามาตรฐานข้อมูลเปิดภาครัฐและการเชื่อมโยงระบบ API กลาง",
     "ตรวจวัดอุณหภูมิห้องควบคุมเซิร์ฟเวอร์ ๒๑.๕ องศาเซลเซียส ความชื้นสัมพัทธ์ ๔๘%",
     "รับรองสำเนาถูกต้อง ใช้สำหรับยื่นประกอบการขอจดทะเบียนนิติบุคคลเท่านั้น",
-    "หนังสือรับรองการหักภาษี ณ ที่จ่าย ตามมาตรา ๕๐ ทวิ แห่งประมวลรัษฎากร อัตราร้อยละ ๓",
-    "โปรดตรวจสอบพยัญชนะหายาก ฆ ฌ ฎ ฏ ฐ ฑ ฒ ณ ษ ฬ และตัว ฤ ฤๅ ให้ตรงตามต้นฉบับทุกอักขระ",
-    "ใบสั่งยาผู้ป่วยนอก: พาราเซตามอล ๕๐๐ มก. รับประทานครั้งละ ๑ เม็ด ทุก ๖ ชั่วโมงเมื่อมีไข้",
-    "แจ้งเปลี่ยนรหัสผ่านระบบเครือข่ายภายในทุก ๙๐ วัน และเปิดยืนยันตัวตนสองชั้นผ่าน FIDO2",
-    "รายงานการตรวจรับงานจ้างงวดที่ ๒ ครบถ้วนตามขอบเขตงาน (TOR) ลงวันที่ ๑๘ พฤศจิกายน ๒๕๖๙",
-    "สรุปยอดคงเหลือสินค้าในคลังพัสดุกลาง สาขาแหลมฉบัง ณ สิ้นไตรมาสที่ ๔ ประจำปี ๒๕๖๙",
-    "ขอหนังสือรับรองเงินเดือนและอายุงาน เพื่อประกอบการพิจารณาสินเชื่อที่อยู่อาศัยกับธนาคาร",
-    "บันทึกรายการปรับปรุงบัญชีค่าเสื่อมราคาอุปกรณ์คอมพิวเตอร์ประจำเดือนพฤศจิกายน ๒๕๖๙",
-    "ใบตรวจสภาพรถยนต์ประจำปี ตรอ. ผ่านเกณฑ์ค่าควันดำ เสียงท่อไอเสีย และระบบเบรกครบทุกจุด",
-    "สัญญาจ้างพัฒนาระบบถอดความเอกสารอัตโนมัติ กำหนดส่งมอบต้นแบบภายใน ๔๕ วันนับจากวันลงนาม",
 ]
 
 
@@ -374,12 +435,33 @@ def _hf_token():
 
 
 def _http_bytes(url, headers=None, timeout=30):
-    hdrs = {"User-Agent": "data-factory-ocr/2.0 (+https://github.com/Boom-Vitt/data-factory)"}
+    hdrs = {"User-Agent": "data-factory-ocr/2.2 (+https://github.com/Boom-Vitt/data-factory)"}
     if headers:
         hdrs.update(headers)
     req = urllib.request.Request(url, headers=hdrs)
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read()
+
+
+def _http_download_stream(url, dst_path, headers=None, timeout=240):
+    hdrs = {"User-Agent": "data-factory-ocr/2.2 (+https://github.com/Boom-Vitt/data-factory)"}
+    if headers:
+        hdrs.update(headers)
+    dst_path = Path(dst_path)
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = dst_path.with_suffix(dst_path.suffix + ".part")
+    req = urllib.request.Request(url, headers=hdrs)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r, open(tmp_path, "wb") as wf:
+            while True:
+                chunk = r.read(1024 * 1024)
+                if not chunk:
+                    break
+                wf.write(chunk)
+        os.replace(tmp_path, dst_path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def ensure_ofl_fonts(staging_dir):
@@ -406,27 +488,47 @@ def ensure_ofl_fonts(staging_dir):
 def _ensure_coretext_binary():
     if sys.platform != "darwin" or not shutil.which("swiftc"):
         return None
-    if CORETEXT_BIN.exists() and os.access(str(CORETEXT_BIN), os.X_OK):
+    src_sha = hashlib.sha256(SWIFT_BATCH_RENDERER_SRC.encode("utf-8")).hexdigest()[:16]
+    sha_file = CORETEXT_BIN.with_suffix(".sha256")
+    if (
+        CORETEXT_BIN.exists()
+        and os.access(str(CORETEXT_BIN), os.X_OK)
+        and sha_file.exists()
+        and sha_file.read_text(encoding="utf-8", errors="replace").strip() == src_sha
+    ):
         return CORETEXT_BIN
     CORETEXT_BIN.parent.mkdir(parents=True, exist_ok=True)
     src_path = CORETEXT_BIN.with_suffix(".swift")
     src_path.write_text(SWIFT_BATCH_RENDERER_SRC, encoding="utf-8")
     try:
-        r = subprocess.run(["swiftc", "-O", str(src_path), "-o", str(CORETEXT_BIN)], capture_output=True, text=True, timeout=45)
+        r = subprocess.run(["swiftc", "-O", str(src_path), "-o", str(CORETEXT_BIN)], capture_output=True, text=True, timeout=60)
         src_path.unlink(missing_ok=True)
         if r.returncode == 0 and CORETEXT_BIN.exists():
+            sha_file.write_text(src_sha + "\n", encoding="utf-8")
             return CORETEXT_BIN
     except Exception:
         src_path.unlink(missing_ok=True)
     return None
 
 
+def _is_clean_thai_prose(sent):
+    s = (sent or "").strip()
+    if not (24 <= len(s) <= 130):
+        return False
+    if not re.search(r"[\u0e01-\u0e2e]{5,}", s):
+        return False
+    if _CODE_NOISE_RE.search(s):
+        return False
+    return True
+
+
 def _mine_clean_thai_sentences(staging_dir, max_Pool=250):
     pool = list(THAI_HANDWRITING_SENTENCES)
+    seen = set(pool)
     rag_th = Path(staging_dir) / "rag" / "thai_nlp_code" / "chunks.jsonl"
     if rag_th.exists():
         try:
-            for line in rag_th.read_text(encoding="utf-8", errors="replace").splitlines()[-150:]:
+            for line in rag_th.read_text(encoding="utf-8", errors="replace").splitlines()[-180:]:
                 obj = json.loads(line)
                 if obj.get("license_bucket") != "free_commercial":
                     continue
@@ -437,7 +539,8 @@ def _mine_clean_thai_sentences(staging_dir, max_Pool=250):
                 txt = obj.get("text", "")
                 for sent in re.split(r"[\r\n]+", txt):
                     sent = sent.strip()
-                    if 24 <= len(sent) <= 130 and re.search(r"[\u0e01-\u0e2e]{5,}", sent) and not _CODE_NOISE_RE.search(sent):
+                    if sent not in seen and _is_clean_thai_prose(sent):
+                        seen.add(sent)
                         pool.append(sent)
                         if len(pool) >= max_Pool:
                             return pool
@@ -448,8 +551,8 @@ def _mine_clean_thai_sentences(staging_dir, max_Pool=250):
 
 def _build_synthetic_sample(idx, rng, thai_pool):
     mode = rng.choices(
-        ["handwriting_line", "handwriting_form", "thai_receipt_invoice", "thai_technical_table"],
-        weights=[0.42, 0.22, 0.22, 0.14],
+        list(DOC_TYPES),
+        weights=[0.25, 0.15, 0.15, 0.11, 0.12, 0.11, 0.11],
         k=1,
     )[0]
     use_thai_digits = rng.random() < 0.35
@@ -457,9 +560,9 @@ def _build_synthetic_sample(idx, rng, thai_pool):
     if mode == "handwriting_line":
         n_lines = rng.choice([1, 1, 2, 2, 3])
         chosen = rng.sample(thai_pool, k=min(n_lines, len(thai_pool)))
-        text = "\n".join(chosen)
         if use_thai_digits:
-            text = text.translate(THAI_DIGITS_MAP)
+            chosen = [ln.translate(THAI_DIGITS_MAP) for ln in chosen]
+        text = "\n".join(chosen)
         return {
             "doc_type": "handwriting_line",
             "preferred_style": "handwriting",
@@ -477,7 +580,7 @@ def _build_synthetic_sample(idx, rng, thai_pool):
         year = rng.randint(2567, 2570)
         note = rng.choice(thai_pool)
         amt = f"{rng.randint(250, 98500):,}.{rng.choice(['00', '25', '50', '75'])}"
-        variant = rng.choice(["application", "saraban_memo", "shipping_slip", "withholding_tax"])
+        variant = rng.choice(["application", "saraban_memo", "shipping_slip"])
         if variant == "saraban_memo":
             doc_no = f"ศธ 0512.{rng.randint(10, 99)}/{rng.randint(100, 9999)}"
             dept = rng.choice(["สำนักเทคโนโลยีดิจิทัล", "กองคลังและพัสดุ", "ฝ่ายวิจัยและพัฒนาข้อมูลเปิด", "ศูนย์ปฏิบัติการความมั่นคงไซเบอร์"])
@@ -488,22 +591,6 @@ def _build_synthetic_sample(idx, rng, thai_pool):
                 f"เรียน: ผู้อำนวยการ{dept}",
                 f"ผู้เสนอเรื่อง: {person} | วงเงิน: {amt} บาท",
                 f"รายละเอียด: {note[:85]}",
-            ]
-        elif variant == "withholding_tax":
-            doc_no = f"WHT-{rng.randint(2567, 2570)}-{rng.randint(10000, 99999)}"
-            payer = rng.choice(THAI_STORES)
-            payer_tax = "0105599" + "".join(str(rng.randint(0, 9)) for _ in range(6))
-            base_val = round(rng.uniform(3500.0, 85000.0), 2)
-            wht_rate = rng.choice([1, 3, 5])
-            wht_amt = round(base_val * wht_rate / 100.0, 2)
-            amt = f"{wht_amt:,.2f}"
-            lines = [
-                f"หนังสือรับรองการหักภาษี ณ ที่จ่าย (๕๐ ทวิ) เลขที่: {doc_no}",
-                f"ผู้มีหน้าที่หักภาษี: {payer} (เลขผู้เสียภาษี {payer_tax})",
-                f"ผู้ถูกหักภาษี: {person} | ที่อยู่: {addr}",
-                f"วันเดือนปีที่จ่าย: {day} {month} พ.ศ. {year}",
-                f"ประเภทเงินได้: ค่าจ้างทำของ/บริการ | เงินที่จ่าย: {base_val:,.2f} บาท",
-                f"ภาษีที่หักนำส่ง ({wht_rate}%): {wht_amt:,.2f} บาท",
             ]
         elif variant == "shipping_slip":
             doc_no = f"TH-SHIP-{rng.randint(2567, 2570)}-{rng.randint(10000, 99999)}"
@@ -541,11 +628,12 @@ def _build_synthetic_sample(idx, rng, thai_pool):
         }
 
     if mode == "thai_receipt_invoice":
-        store = rng.choice(THAI_STORES)
+        dom = rng.choice(THAI_RECEIPT_DOMAINS)
+        store = rng.choice(dom["stores"])
         inv_id = f"INV-{rng.randint(2025, 2027)}-{rng.randint(100000, 999999)}"
         # Synthetic juristic-entity prefix (0105599...) so it never collides with citizen IDs [1-8]\d{12}
         tax_id = "0105599" + "".join(str(rng.randint(0, 9)) for _ in range(6))
-        items = rng.sample(THAI_ITEMS, k=rng.randint(2, 4))
+        items = rng.sample(dom["items"], k=rng.randint(2, min(4, len(dom["items"]))))
         subtotal = 0.0
         item_lines = []
         md_rows = ["| รายการ | จำนวน | ราคาต่อหน่วย | รวม |", "|---|---:|---:|---:|"]
@@ -577,6 +665,161 @@ def _build_synthetic_sample(idx, rng, thai_pool):
             "markdown": md,
             "structured": {"merchant": store, "invoice_id": inv_id, "tax_id": tax_id, "subtotal": subtotal, "vat": vat, "total": grand},
             "paper": rng.choice(["thermal", "white", "cream"]),
+        }
+
+    if mode == "thai_medical_slip":
+        hosp = rng.choice(THAI_HOSPITALS)
+        hn = f"HN-{rng.randint(66, 69)}-{rng.randint(100000, 999999)}"
+        patient = rng.choice(THAI_NAMES)
+        diag, allergy = rng.choice(THAI_DIAGNOSES)
+        sys_bp = rng.randint(108, 138)
+        dia_bp = rng.randint(68, 88)
+        pulse = rng.randint(64, 92)
+        temp_c = round(rng.uniform(36.4, 38.2), 1)
+        weight_kg = round(rng.uniform(48.0, 84.5), 1)
+        meds = rng.sample(THAI_MEDICATIONS, k=rng.randint(2, 4))
+        day = rng.randint(1, 28)
+        month = rng.choice(["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."])
+        year = rng.randint(2568, 2570)
+        med_lines = []
+        md_meds = ["| รายการยาและเวชภัณฑ์ | วิธีใช้ยา | จำนวน |", "|---|---|---:|"]
+        for m_idx, (drug, sig, qty_txt) in enumerate(meds, 1):
+            med_lines.append(f"{m_idx}) {drug} — {sig} [{qty_txt}]")
+            md_meds.append(f"| {drug} | {sig} | {qty_txt} |")
+        lines = [
+            hosp,
+            f"ใบสั่งจ่ายยาผู้ป่วยนอก (OPD Prescription) | เลขที่เวชระเบียน: {hn}",
+            f"วันที่ตรวจ: {day} {month} {year} | ชื่อผู้ป่วย: {patient}",
+            f"สัญญาณชีพ: BP {sys_bp}/{dia_bp} mmHg | ชีพจร {pulse}/นาที | อุณหภูมิ {temp_c} °C | น้ำหนัก {weight_kg} กก.",
+            f"การวินิจฉัย: {diag}",
+            f"ประวัติแพ้ยา: {allergy}",
+            "รายการยาที่ได้รับ:",
+            *med_lines,
+            "คำแนะนำเภสัชกร: รับประทานยาตามแพทย์สั่งอย่างเคร่งครัด หากมีผื่นคันหรือหายใจติดขัดให้พบแพทย์ทันที",
+        ]
+        md = (
+            f"## {hosp}\n"
+            f"- **HN**: `{hn}` | **ผู้ป่วย**: {patient} | **วันที่**: {day} {month} {year}\n"
+            f"- **สัญญาณชีพ**: BP `{sys_bp}/{dia_bp} mmHg`, Pulse `{pulse}/min`, Temp `{temp_c} °C`, น้ำหนัก `{weight_kg} กก.`\n"
+            f"- **การวินิจฉัย**: {diag}\n"
+            f"- **ประวัติแพ้ยา**: {allergy}\n\n"
+            + "\n".join(md_meds)
+        )
+        if use_thai_digits:
+            lines = [ln.translate(THAI_DIGITS_MAP) for ln in lines]
+            md = md.translate(THAI_DIGITS_MAP)
+        return {
+            "doc_type": "thai_medical_slip",
+            "preferred_style": rng.choice(["handwriting", "document"]),
+            "text": "\n".join(lines),
+            "markdown": md,
+            "structured": {
+                "hospital": hosp,
+                "hn": hn,
+                "patient": patient,
+                "diagnosis": diag,
+                "allergy": allergy,
+                "medications": [{"drug": d, "dosage": s, "quantity": q} for d, s, q in meds],
+            },
+            "paper": rng.choice(["medical_rx", "cream", "white", "ruled"]),
+        }
+
+    if mode == "thai_logistics_label":
+        carrier, hub, zone = rng.choice(THAI_CARRIERS)
+        track_no = f"TH{rng.randint(26, 27)}{rng.randint(100000000, 999999999)}BKK"
+        route_code = f"{zone}-{rng.randint(10, 99):02d}"
+        sender, recipient = rng.sample(THAI_NAMES, k=2)
+        src_addr, dst_addr = rng.sample(THAI_STREETS, k=2)
+        weight_kg = round(rng.uniform(0.25, 12.80), 2)
+        is_cod = rng.random() < 0.55
+        cod_amt = round(rng.randint(120, 6800) + rng.choice([0, 0, 50]), 2) if is_cod else 0.0
+        cod_line = f"เก็บเงินปลายทาง (COD): {cod_amt:,.2f} บาท" if is_cod else "ชำระค่าสินค้าแล้ว (ไม่ต้องเก็บเงินปลายทาง / NON-COD)"
+        note = rng.choice(THAI_DELIVERY_NOTES)
+        lines = [
+            f"{carrier}",
+            f"เลขพัสดุ (Tracking): {track_no} | ศูนย์คัดแยก: {hub} [{route_code}]",
+            "========================================",
+            f"ผู้ส่ง (Sender): {sender}",
+            f"ต้นทาง: {src_addr}",
+            "----------------------------------------",
+            f"ผู้รับ (Recipient): {recipient} (ติดต่อสำนักงาน: 02-555-{rng.randint(1000, 9999)})",
+            f"ปลายทางจัดส่ง: {dst_addr}",
+            "----------------------------------------",
+            f"น้ำหนักพัสดุ: {weight_kg:.2f} กก. | {cod_line}",
+            f"หมายเหตุนำจ่าย: {note}",
+        ]
+        md = (
+            f"## {carrier}\n"
+            f"- **เลขพัสดุ**: `{track_no}` | **ศูนย์คัดแยก**: `{hub}` (`{route_code}`)\n"
+            f"- **ผู้ส่ง**: {sender} — {src_addr}\n"
+            f"- **ผู้รับ**: {recipient} — {dst_addr}\n"
+            f"- **น้ำหนัก**: `{weight_kg:.2f} กก.` | **สถานะชำระเงิน**: {cod_line}\n"
+            f"- **หมายเหตุนำจ่าย**: {note}"
+        )
+        return {
+            "doc_type": "thai_logistics_label",
+            "preferred_style": rng.choice(["receipt", "document", "handwriting"]),
+            "text": "\n".join(lines),
+            "markdown": md,
+            "structured": {
+                "carrier": carrier,
+                "tracking_no": track_no,
+                "hub": hub,
+                "route_code": route_code,
+                "sender": sender,
+                "recipient": recipient,
+                "weight_kg": weight_kg,
+                "cod_thb": cod_amt,
+            },
+            "paper": rng.choice(["waybill", "thermal", "white"]),
+        }
+
+    if mode == "thai_financial_table":
+        qtr = rng.randint(1, 4)
+        fy = rng.randint(2568, 2570)
+        picked = rng.sample(THAI_FINANCIAL_ACCOUNTS, k=rng.randint(3, 5))
+        tot_budget = 0.0
+        tot_actual = 0.0
+        tot_remain = 0.0
+        title = f"ตารางงบทดลองและสรุปการเบิกจ่ายงบประมาณ ไตรมาสที่ {qtr}/{fy} (หน่วย: บาท)"
+        lines = [
+            title,
+            "รหัสบัญชี | รายการหมวดค่าใช้จ่าย | งบประมาณอนุมัติ | เบิกจ่ายจริง | คงเหลือสุทธิ | สัดส่วนใช้ไป",
+        ]
+        md_lines = [
+            f"### {title}",
+            "",
+            "| รหัสบัญชี | รายการหมวดค่าใช้จ่าย | งบประมาณอนุมัติ | เบิกจ่ายจริง | คงเหลือสุทธิ | สัดส่วนใช้ไป |",
+            "|---|---|---:|---:|---:|---:|",
+        ]
+        struct_rows = []
+        for acc_code, acc_name in picked:
+            budget = float(rng.randint(40, 950) * 1000)
+            pct = rng.uniform(0.52, 0.98)
+            actual = round(budget * pct, 2)
+            remain = round(budget - actual, 2)
+            used_pct = round((actual / budget) * 100.0, 1)
+            tot_budget += budget
+            tot_actual += actual
+            tot_remain += remain
+            lines.append(f"{acc_code} | {acc_name} | {budget:,.2f} | {actual:,.2f} | {remain:,.2f} | {used_pct:.1f}%")
+            md_lines.append(f"| `{acc_code}` | {acc_name} | {budget:,.2f} | {actual:,.2f} | {remain:,.2f} | {used_pct:.1f}% |")
+            struct_rows.append({"account_code": acc_code, "name": acc_name, "budget": budget, "actual": actual, "remaining": remain, "used_pct": used_pct})
+        tot_pct = round((tot_actual / tot_budget) * 100.0, 1) if tot_budget else 0.0
+        lines.append(f"รวมทั้งสิ้น | ยอดรวมงบประมาณประจำงวด | {tot_budget:,.2f} | {tot_actual:,.2f} | {tot_remain:,.2f} | {tot_pct:.1f}%")
+        md_lines.append(f"| **รวมทั้งสิ้น** | **ยอดรวมงบประมาณประจำงวด** | **{tot_budget:,.2f}** | **{tot_actual:,.2f}** | **{tot_remain:,.2f}** | **{tot_pct:.1f}%** |")
+        raw = "\n".join(lines)
+        md = "\n".join(md_lines)
+        if use_thai_digits:
+            raw = raw.translate(THAI_DIGITS_MAP)
+            md = md.translate(THAI_DIGITS_MAP)
+        return {
+            "doc_type": "thai_financial_table",
+            "preferred_style": "document",
+            "text": raw,
+            "markdown": md,
+            "structured": {"fiscal_quarter": f"Q{qtr}/{fy}", "rows": struct_rows, "total_budget": round(tot_budget, 2), "total_actual": round(tot_actual, 2), "total_remaining": round(tot_remain, 2)},
+            "paper": rng.choice(["ledger", "white", "cream"]),
         }
 
     # thai_technical_table
@@ -611,17 +854,71 @@ def _build_synthetic_sample(idx, rng, thai_pool):
         "text": "\n".join(lines),
         "markdown": "\n".join(md_lines),
         "structured": structured_tbl,
-        "paper": rng.choice(["white", "cream"]),
+        "paper": rng.choice(["white", "cream", "ledger"]),
     }
 
 
-def _augment_ocr_image(png_path, paper_kind, rng, out_jpg_path):
-    from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
+def _apply_mesh_distortion(img, rng, is_handwriting, bg_fill):
+    """Apply smooth baseline-wave + slant warp for Thai handwriting or gentle camera curl for documents."""
+    from PIL import Image
+
+    w, h = img.size
+    if w < 80 or h < 48:
+        return img, "flat"
+
+    pad = 14 if is_handwriting else 8
+    padded = Image.new("RGB", (w + pad * 2, h + pad * 2), bg_fill)
+    padded.paste(img, (pad, pad))
+    pw, ph = padded.size
+
+    nx = 10
+    ny = 4
+    wave_amp = rng.uniform(2.2, 5.6) if is_handwriting else rng.uniform(0.6, 2.0)
+    wave_freq = rng.uniform(1.1, 2.3) * math.pi
+    phase = rng.uniform(0.0, 2.0 * math.pi)
+    slant = rng.uniform(-0.042, 0.042) if is_handwriting else rng.uniform(-0.015, 0.015)
+    drift_y = rng.uniform(-2.8, 2.8) if is_handwriting else rng.uniform(-1.0, 1.0)
+
+    def src_pt(ix, iy):
+        x = (ix / nx) * pw
+        y = (iy / ny) * ph
+        if 0 < ix < nx or 0 < iy < ny:
+            u = ix / nx
+            dy = wave_amp * math.sin(u * wave_freq + phase) + drift_y * (u - 0.5)
+            dx = slant * (y - ph * 0.5)
+            if is_handwriting:
+                dy += rng.uniform(-0.85, 0.85)
+                dx += rng.uniform(-0.65, 0.65)
+            x = max(0.0, min(float(pw), x - dx))
+            y = max(0.0, min(float(ph), y - dy))
+        return (x, y)
+
+    mesh = []
+    for iy in range(ny):
+        for ix in range(nx):
+            x0 = int(round((ix / nx) * pw))
+            y0 = int(round((iy / ny) * ph))
+            x1 = int(round(((ix + 1) / nx) * pw))
+            y1 = int(round(((iy + 1) / ny) * ph))
+            p00 = src_pt(ix, iy)
+            p01 = src_pt(ix, iy + 1)
+            p11 = src_pt(ix + 1, iy + 1)
+            p10 = src_pt(ix + 1, iy)
+            mesh.append((
+                (x0, y0, x1, y1),
+                (p00[0], p00[1], p01[0], p01[1], p11[0], p11[1], p10[0], p10[1]),
+            ))
+
+    warped = padded.transform((pw, ph), Image.Transform.MESH, mesh, resample=Image.Resampling.BICUBIC)
+    return warped, ("handwriting_wave_slant" if is_handwriting else "camera_page_curl")
+
+
+def _augment_ocr_image(png_path, paper_kind, rng, out_jpg_path, is_handwriting=False):
+    from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter
 
     img = Image.open(png_path).convert("RGB")
     w, h = img.size
 
-    # Overlay subtle ruled notebook or grid lines behind dark ink using multiply-like blending
     overlay = Image.new("RGB", (w, h), (255, 255, 255))
     draw = ImageDraw.Draw(overlay)
     if paper_kind == "ruled":
@@ -638,22 +935,69 @@ def _augment_ocr_image(png_path, paper_kind, rng, out_jpg_path):
     elif paper_kind == "thermal":
         for _ in range(max(4, w // 45)):
             x = rng.randint(0, w - 1)
-            draw.line([(x, 0), (x, h)], fill=(246, 246, 244), width=1)
+            draw.line([(x, 0), (x, h)], fill=(244, 244, 241), width=1)
+    elif paper_kind == "medical_rx":
+        draw.rectangle([(0, 0), (w - 1, min(h - 1, 52))], fill=(236, 246, 252))
+        draw.line([(0, min(h - 1, 53)), (w, min(h - 1, 53))], fill=(182, 212, 234), width=2)
+        for y in range(96, h, 42):
+            draw.line([(16, y), (w - 16, y)], fill=(232, 239, 245), width=1)
+    elif paper_kind == "waybill":
+        draw.rectangle([(6, 6), (w - 7, h - 7)], outline=(195, 198, 204), width=2)
+        for x in range(14, w - 14, 16):
+            draw.line([(x, 12), (min(w - 14, x + 8), 12)], fill=(180, 184, 190), width=1)
+    elif paper_kind == "ledger":
+        band_h = 38
+        for idx_b, y in enumerate(range(54, max(54, h - 8), band_h)):
+            y1 = min(h - 8, y + band_h - 1)
+            if idx_b % 2 == 0 and y1 >= y and w - 9 >= 8:
+                draw.rectangle([(8, y), (w - 9, y1)], fill=(240, 248, 242))
+            if w - 9 >= 8:
+                draw.line([(8, y), (w - 9, y)], fill=(214, 228, 218), width=1)
 
-    if paper_kind in ("ruled", "grid", "thermal"):
-        from PIL import ImageChops
+    if paper_kind in ("ruled", "grid", "thermal", "medical_rx", "waybill", "ledger"):
         img = ImageChops.multiply(img, overlay)
 
-    angle = rng.uniform(-2.3, 2.3)
     bg_fill = (250, 248, 240) if paper_kind == "cream" else (252, 252, 250)
+    if rng.random() < (0.85 if is_handwriting else 0.55):
+        img, _ = _apply_mesh_distortion(img, rng, is_handwriting=is_handwriting, bg_fill=bg_fill)
+
+    angle = rng.uniform(-2.3, 2.3) if is_handwriting else rng.uniform(-1.6, 1.6)
     img = img.rotate(angle, resample=Image.Resampling.BICUBIC, expand=True, fillcolor=bg_fill)
 
+    # Realistic directional mobile-camera lighting gradient + subtle paper grain
+    if rng.random() < 0.65:
+        gw, gh = img.size
+        lo = rng.randint(228, 244)
+        hi = rng.randint(249, 255)
+        horiz = rng.random() < 0.55
+        grad_small = Image.new("L", (16, 16))
+        gpx = grad_small.load()
+        flip = rng.random() < 0.5
+        for gy in range(16):
+            for gx in range(16):
+                t = (gx / 15.0) if horiz else ((0.6 * gy + 0.4 * gx) / 15.0)
+                if flip:
+                    t = 1.0 - t
+                gpx[gx, gy] = int(lo + (hi - lo) * max(0.0, min(1.0, t)))
+        grad = grad_small.resize((gw, gh), resample=Image.Resampling.BILINEAR).convert("RGB")
+        img = ImageChops.multiply(img, grad)
+
+    if rng.random() < 0.45:
+        try:
+            gw, gh = img.size
+            noise = Image.effect_noise((max(16, gw // 2), max(16, gh // 2)), rng.uniform(3.0, 7.0))
+            noise = noise.resize((gw, gh), resample=Image.Resampling.BILINEAR)
+            noise = ImageEnhance.Brightness(noise).enhance(1.88).convert("RGB")
+            img = ImageChops.multiply(img, noise)
+        except Exception:
+            pass
+
     if rng.random() < 0.55:
-        img = img.filter(ImageFilter.GaussianBlur(radius=rng.uniform(0.2, 0.65)))
+        img = img.filter(ImageFilter.GaussianBlur(radius=rng.uniform(0.2, 0.62)))
     if rng.random() < 0.5:
-        img = ImageEnhance.Contrast(img).enhance(rng.uniform(0.84, 1.16))
+        img = ImageEnhance.Contrast(img).enhance(rng.uniform(0.85, 1.16))
     if rng.random() < 0.5:
-        img = ImageEnhance.Brightness(img).enhance(rng.uniform(0.91, 1.06))
+        img = ImageEnhance.Brightness(img).enhance(rng.uniform(0.92, 1.05))
 
     qual = rng.randint(74, 94)
     img.save(out_jpg_path, format="JPEG", quality=qual, optimize=True)
@@ -661,7 +1005,7 @@ def _augment_ocr_image(png_path, paper_kind, rng, out_jpg_path):
 
 
 def generate_synthetic_thai_ocr(staging_dir=None, count=300, seed=None):
-    """Generate `count` CC0-licensed Thai Handwriting, Form, Receipt & Table OCR images + Parquet + SFT."""
+    """Generate `count` CC0-licensed Thai Handwriting, Medical, Logistics, Financial, Form, Receipt & Table OCR images + Parquet + SFT."""
     if "PIL" not in sys.modules:
         try:
             import PIL  # noqa: F401
@@ -708,7 +1052,6 @@ def generate_synthetic_thai_ocr(staging_dir=None, count=300, seed=None):
 
     specs = []
     render_jobs = []
-    tmp_pngs = []
 
     for i in range(int(count)):
         sample = None
@@ -724,27 +1067,39 @@ def generate_synthetic_thai_ocr(staging_dir=None, count=300, seed=None):
                 break
         if sample is None:
             continue
-        fsize = rng.uniform(25.0, 38.0) if sample["doc_type"] == "handwriting_line" else rng.uniform(21.0, 29.0)
+
+        is_hw = sample["doc_type"] in ("handwriting_line", "handwriting_form") or font_choice["style"] == "handwriting"
+        if sample["doc_type"] == "handwriting_line":
+            fsize = rng.uniform(25.5, 38.0)
+        elif sample["doc_type"] in ("thai_financial_table", "thai_medical_slip"):
+            fsize = rng.uniform(19.5, 25.5)
+        else:
+            fsize = rng.uniform(21.0, 28.5)
+
         ink_choices = [
-            [0.07, 0.11, 0.30],  # blue ballpoint ink
-            [0.10, 0.10, 0.12],  # black gel pen / print
-            [0.16, 0.13, 0.36],  # fountain navy
-            [0.18, 0.18, 0.20],  # faded charcoal thermal
+            [0.06, 0.11, 0.32],  # blue ballpoint ink
+            [0.09, 0.09, 0.12],  # black gel pen / print
+            [0.15, 0.12, 0.38],  # fountain navy
+            [0.18, 0.18, 0.21],  # faded charcoal thermal
+            [0.08, 0.20, 0.28],  # dark teal rollerball
         ]
         bg_choices = {
             "cream": [0.985, 0.972, 0.935],
             "ruled": [0.99, 0.99, 0.98],
             "grid": [0.99, 0.995, 0.99],
-            "thermal": [0.97, 0.97, 0.96],
+            "thermal": [0.972, 0.972, 0.962],
+            "medical_rx": [0.992, 0.996, 0.998],
+            "waybill": [0.988, 0.988, 0.985],
+            "ledger": [0.992, 0.995, 0.99],
             "white": [0.995, 0.995, 0.995],
         }
         fg = rng.choice(ink_choices)
         bg = bg_choices.get(sample["paper"], [0.99, 0.99, 0.99])
+        kern_val = round(rng.uniform(-0.25, 0.85), 2) if is_hw else round(rng.uniform(-0.1, 0.3), 2)
         item_id = f"synth_th_{batch_id}_{i:05d}"
         raw_png = img_dir / f".raw_{item_id}.png"
         final_jpg = img_dir / f"{item_id}.jpg"
-        specs.append((item_id, sample, font_choice, raw_png, final_jpg))
-        tmp_pngs.append(raw_png)
+        specs.append((item_id, sample, font_choice, is_hw, raw_png, final_jpg))
         render_jobs.append({
             "out_path": str(raw_png),
             "font_path": font_choice["file"],
@@ -752,22 +1107,23 @@ def generate_synthetic_thai_ocr(staging_dir=None, count=300, seed=None):
             "font_size": round(fsize, 1),
             "fg": fg,
             "bg": bg,
-            "line_spacing": round(rng.uniform(6.0, 13.0), 1),
-            "pad_x": rng.randint(22, 42),
-            "pad_y": rng.randint(18, 34),
+            "line_spacing": round(rng.uniform(7.0, 14.0) if is_hw else rng.uniform(5.5, 10.5), 1),
+            "kern": kern_val,
+            "pad_x": rng.randint(26, 46),
+            "pad_y": rng.randint(24, 40),
         })
 
     if ct_bin is not None:
         job_file = img_dir / ".jobs.json"
         job_file.write_text(json.dumps(render_jobs, ensure_ascii=False), encoding="utf-8")
-        subprocess.run([str(ct_bin), str(job_file)], check=False, timeout=120)
+        subprocess.run([str(ct_bin), str(job_file)], check=False, timeout=150)
         job_file.unlink(missing_ok=True)
     else:
         for job in render_jobs:
             fnt = ImageFont.truetype(job["font_path"], int(job["font_size"]))
             lines = job["text"].splitlines() or [job["text"]]
-            w = max(220, max(len(ln) for ln in lines) * int(job["font_size"] * 0.62) + job["pad_x"] * 2)
-            h = max(64, len(lines) * int(job["font_size"] * 1.55) + job["pad_y"] * 2)
+            w = max(240, max(len(ln) for ln in lines) * int(job["font_size"] * 0.62) + job["pad_x"] * 2)
+            h = max(72, len(lines) * int(job["font_size"] * 1.62) + job["pad_y"] * 2)
             bg_rgb = tuple(int(c * 255) for c in job["bg"])
             fg_rgb = tuple(int(c * 255) for c in job["fg"])
             im = Image.new("RGB", (w, h), bg_rgb)
@@ -777,21 +1133,24 @@ def generate_synthetic_thai_ocr(staging_dir=None, count=300, seed=None):
 
     labels_records = []
     sft_records = []
+    by_doc_type = {}
     pq_rows = {"id": [], "image_bytes": [], "text": [], "markdown": [], "doc_type": [], "font_family": [], "width": [], "height": [], "sha256": [], "license": []}
 
-    for item_id, sample, font_choice, raw_png, final_jpg in specs:
+    for item_id, sample, font_choice, is_hw, raw_png, final_jpg in specs:
         if not raw_png.exists():
             continue
-        w, h = _augment_ocr_image(raw_png, sample["paper"], rng, final_jpg)
+        w, h = _augment_ocr_image(raw_png, sample["paper"], rng, final_jpg, is_handwriting=is_hw)
         raw_png.unlink(missing_ok=True)
         img_bytes = final_jpg.read_bytes()
         sha = hashlib.sha256(img_bytes).hexdigest()
         rel_img = final_jpg.relative_to(staging).as_posix()
+        dt = sample["doc_type"]
+        by_doc_type[dt] = by_doc_type.get(dt, 0) + 1
 
         rec = {
             "id": item_id,
             "category": "thai_ocr",
-            "doc_type": sample["doc_type"],
+            "doc_type": dt,
             "image_path": rel_img,
             "width": w,
             "height": h,
@@ -810,6 +1169,7 @@ def generate_synthetic_thai_ocr(staging_dir=None, count=300, seed=None):
             "id": f"ocr-vlm:{item_id}",
             "category": "thai_ocr",
             "source": "synthetic-thai-ocr-forge",
+            "doc_type": dt,
             "license": "cc0-1.0",
             "image_path": rel_img,
             "image_sha256": sha,
@@ -823,7 +1183,7 @@ def generate_synthetic_thai_ocr(staging_dir=None, count=300, seed=None):
         pq_rows["image_bytes"].append(img_bytes)
         pq_rows["text"].append(sample["text"])
         pq_rows["markdown"].append(sample["markdown"])
-        pq_rows["doc_type"].append(sample["doc_type"])
+        pq_rows["doc_type"].append(dt)
         pq_rows["font_family"].append(font_choice["family"])
         pq_rows["width"].append(w)
         pq_rows["height"].append(h)
@@ -856,6 +1216,7 @@ def generate_synthetic_thai_ocr(staging_dir=None, count=300, seed=None):
     return {
         "batch_id": batch_id,
         "generated_images": len(labels_records),
+        "by_doc_type": by_doc_type,
         "images_dir": str(img_dir),
         "parquet_shard": pq_written,
         "labels_jsonl": str(labels_path),
@@ -917,15 +1278,51 @@ def _sanitize_ocr_text(txt_str):
 
 
 def _sanitize_meta_row(meta_row):
+    if isinstance(meta_row, str):
+        return _sanitize_ocr_text(meta_row)
+    if isinstance(meta_row, list):
+        return [_sanitize_meta_row(x) for x in meta_row]
     if not isinstance(meta_row, dict):
-        return {}
-    out = {}
-    for k, v in meta_row.items():
-        if isinstance(v, str):
-            out[k] = _sanitize_ocr_text(v)
-        else:
-            out[k] = v
-    return out
+        return meta_row
+    return {k: _sanitize_meta_row(v) for k, v in meta_row.items()}
+
+
+def _format_meta_row_to_markdown(meta_row):
+    """Format CSV/JSON structured ground truth into clean Thai OCR text/Markdown for VLM SFT."""
+    if not isinstance(meta_row, dict) or not meta_row:
+        return ""
+    for k in ("text", "transcription", "ground_truth", "ocr_text", "markdown", "label"):
+        v = meta_row.get(k)
+        if isinstance(v, str) and v.strip():
+            return _sanitize_ocr_text(v.strip())
+    merchant = str(meta_row.get("merchant_name") or "").strip()
+    items = meta_row.get("items")
+    if merchant or isinstance(items, list):
+        parts = []
+        if merchant:
+            parts.append(f"## {merchant}")
+        if meta_row.get("merchant_tax_id"):
+            parts.append(f"- เลขผู้เสียภาษี: `{meta_row['merchant_tax_id']}`")
+        if meta_row.get("sample_id"):
+            parts.append(f"- เลขที่เอกสาร: `{meta_row['sample_id']}`")
+        if meta_row.get("date"):
+            parts.append(f"- วันที่: `{meta_row['date']}`")
+        if isinstance(items, list) and items:
+            parts.append("\n| รายการ | จำนวน | ราคาต่อหน่วย | รวม |")
+            parts.append("|---|---:|---:|---:|")
+            for it in items[:25]:
+                if isinstance(it, dict):
+                    nm = it.get("name") or it.get("description") or ""
+                    qt = it.get("qty") or it.get("quantity") or 1
+                    up = it.get("unit_price") or it.get("price") or ""
+                    tot = it.get("total") or it.get("amount") or ""
+                    parts.append(f"| {nm} | {qt} | {up} | {tot} |")
+        for tot_k in ("grand_total", "total", "net_total", "total_amount"):
+            if meta_row.get(tot_k) is not None:
+                parts.append(f"\n**ยอดสุทธิ: {meta_row[tot_k]} บาท**")
+                break
+        return _sanitize_ocr_text("\n".join(parts).strip())
+    return ""
 
 
 def _load_seen_image_shas(labels_file):
@@ -943,8 +1340,46 @@ def _load_seen_image_shas(labels_file):
     return seen
 
 
+def _recover_dataset_state_from_disk(out_root, ds_state, siblings):
+    lbl_file = out_root / "labels.jsonl"
+    done = set(ds_state.get("completed_files") or [])
+    if not lbl_file.exists():
+        return done
+    stem_to_rf = {rf.replace("/", "_"): rf for rf in siblings if rf.endswith(".parquet")}
+    row_count = 0
+    try:
+        with open(lbl_file, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                row_count += 1
+                obj = json.loads(line)
+                ps = obj.get("parquet_shard", "")
+                if ps:
+                    fn = Path(ps).name
+                    if fn in stem_to_rf:
+                        done.add(stem_to_rf[fn])
+                else:
+                    rid = str(obj.get("id") or "")
+                    if ":" in rid:
+                        done.add(rid.split(":", 1)[1])
+    except Exception:
+        pass
+    if row_count > int(ds_state.get("total_rows", 0)):
+        ds_state["total_rows"] = row_count
+    ds_state["completed_files"] = sorted(done)
+    return done
+
+
+def _save_state_atomic(state_path, state):
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = state_path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, state_path)
+
+
 def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=12):
-    """Download progressive shards/images of verified real Thai OCR & Handwriting datasets."""
+    """Download progressive shards/images of verified real Thai OCR & Handwriting datasets safely on 16 GB RAM."""
     try:
         import pyarrow.parquet as pq  # noqa: F401
     except ImportError:
@@ -965,6 +1400,19 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=12):
         except Exception:
             state = {}
 
+    sft_out = staging / "finetune" / "thai_ocr" / "real_handwriting_ocr_sft.jsonl"
+    seen_sft_shas = set()
+    if sft_out.exists():
+        try:
+            with open(sft_out, "r", encoding="utf-8", errors="replace") as sf:
+                for ln in sf:
+                    if ln.strip():
+                        sh = json.loads(ln).get("image_sha256")
+                        if sh:
+                            seen_sft_shas.add(sh)
+        except Exception:
+            pass
+
     tok = _hf_token()
     hdrs = {"Authorization": f"Bearer {tok}"} if tok else {}
 
@@ -982,11 +1430,12 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=12):
         out_root = staging / "ocr_images" / tier_dir / slug
         out_root.mkdir(parents=True, exist_ok=True)
         ds_state = state.setdefault(ds, {"completed_files": [], "total_rows": 0})
-        done_set = set(ds_state.get("completed_files") or [])
 
         try:
-            meta = json.loads(_http_bytes(f"https://huggingface.co/api/datasets/{ds}", headers=hdrs, timeout=15).decode("utf-8", "replace"))
-            siblings = [s.get("rfilename", "") for s in (meta.get("siblings") or []) if s.get("rfilename")]
+            meta = json.loads(_http_bytes(f"https://huggingface.co/api/datasets/{ds}?blobs=true", headers=hdrs, timeout=20).decode("utf-8", "replace"))
+            sib_objs = [s for s in (meta.get("siblings") or []) if s.get("rfilename")]
+            siblings = [s["rfilename"] for s in sib_objs]
+            size_map = {s["rfilename"]: int(s.get("size") or 0) for s in sib_objs}
         except Exception as e:
             per_ds_report.append({"dataset": ds, "error": str(e)[:160]})
             continue
@@ -996,34 +1445,27 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=12):
             per_ds_report.append({"dataset": ds, "skipped_license_gate": f"{live_bucket}: {lic_reason[:140]}"})
             continue
 
+        done_set = _recover_dataset_state_from_disk(out_root, ds_state, siblings)
         seen_shas = _load_seen_image_shas(out_root / "labels.jsonl")
 
         if spec["kind"] == "parquet_images":
+            max_mb = float(spec.get("max_shard_mb", 400))
             pq_files = [f for f in siblings if f.endswith(".parquet") and f not in done_set]
-            batch_files = pq_files[: int(spec.get("max_shards_per_cycle", 2))]
+            pq_files.sort(key=lambda f: size_map.get(f, 0))
+            sized_pqs = [f for f in pq_files if size_map.get(f, 0) <= max_mb * 1048576] or pq_files[:1]
+            batch_files = sized_pqs[: int(spec.get("max_shards_per_cycle", 2))]
             ds_rows_added = 0
             ds_imgs_extracted = 0
+            shards_completed_now = 0
+
             for rf in batch_files:
                 dl_url = f"https://huggingface.co/datasets/{ds}/resolve/main/" + urllib.parse.quote(rf)
                 local_pq = out_root / "parquet" / rf.replace("/", "_")
                 local_pq.parent.mkdir(parents=True, exist_ok=True)
                 try:
-                    if local_pq.exists() and local_pq.stat().st_size > 1024 and (out_root / "labels.jsonl").exists():
-                        done_set.add(rf)
-                        continue
-                    if not local_pq.exists() or local_pq.stat().st_size == 0:
-                        try:
-                            import tempfile as _tempfile
-                            from huggingface_hub import hf_hub_download
-                            _ocr_cache = _tempfile.mkdtemp(prefix="hf_ocr_cache_")
-                            try:
-                                dl_cached = hf_hub_download(repo_id=ds, filename=rf, repo_type="dataset", token=tok or None, cache_dir=_ocr_cache)
-                                shutil.copyfile(dl_cached, local_pq)
-                            finally:
-                                shutil.rmtree(_ocr_cache, ignore_errors=True)
-                        except Exception:
-                            raw_bytes = _http_bytes(dl_url, headers=hdrs, timeout=120)
-                            local_pq.write_bytes(raw_bytes)
+                    expected_sz = size_map.get(rf, 0)
+                    if not local_pq.exists() or local_pq.stat().st_size == 0 or (expected_sz and local_pq.stat().st_size != expected_sz):
+                        _http_download_stream(dl_url, local_pq, headers=hdrs, timeout=240)
                     pf = pq.ParquetFile(local_pq)
                     sample_limit = int(spec.get("extract_png_samples_per_shard", 30))
                     sample_dir = out_root / "sample_images" / local_pq.stem
@@ -1032,23 +1474,30 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=12):
                     labels_batch = []
                     sft_batch = []
                     row_idx = 0
-                    for rg_idx in range(pf.num_row_groups):
-                        tbl = pf.read_row_group(rg_idx)
-                        cols = set(tbl.column_names)
-                        rows_py = tbl.to_pylist()
-                        for row in rows_py:
+                    kept_in_shard = 0
+                    shard_imgs = 0
+                    for record_batch in pf.iter_batches(batch_size=32):
+                        for row in record_batch.to_pylist():
                             img_b = _extract_parquet_image_bytes(row.get("image"))
                             txt_val = (
                                 row.get("text")
-                                or row.get("ocr_text")
                                 or row.get("transcription")
                                 or row.get("ground_truth")
+                                or row.get("markdown")
+                                or row.get("ocr_text")
                                 or row.get("embedded_text_preview")
+                                or row.get("content")
+                                or row.get("label")
+                                or row.get("answer")
                                 or row.get("question")
                                 or row.get("title")
                                 or ""
                             )
-                            txt_str = _sanitize_ocr_text(str(txt_val).strip())
+                            if isinstance(txt_val, (dict, list)):
+                                txt_raw = json.dumps(txt_val, ensure_ascii=False)
+                            else:
+                                txt_raw = str(txt_val).strip()
+                            txt_str = _sanitize_ocr_text(txt_raw)
                             sha = hashlib.sha256(img_b).hexdigest() if img_b else ""
                             if sha and sha in seen_shas:
                                 row_idx += 1
@@ -1056,11 +1505,12 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=12):
                             if sha:
                                 seen_shas.add(sha)
                             saved_img_rel = None
-                            if img_b and ds_imgs_extracted < sample_limit:
+                            if img_b and shard_imgs < sample_limit:
                                 ext = ".png" if img_b[:4] == b"\x89PNG" else ".jpg"
                                 img_file = sample_dir / f"r{row_idx:05d}{ext}"
                                 img_file.write_bytes(img_b)
                                 saved_img_rel = img_file.relative_to(staging).as_posix()
+                                shard_imgs += 1
                                 ds_imgs_extracted += 1
                                 total_new_images += 1
 
@@ -1076,7 +1526,9 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=12):
                                 "license_bucket": bucket,
                             }
                             labels_batch.append(rec)
-                            if bucket == "free_commercial" and len(txt_str) >= 2 and sha:
+                            kept_in_shard += 1
+                            if bucket == "free_commercial" and len(txt_str) >= 2 and sha and sha not in seen_sft_shas and len(sft_batch) < 500:
+                                seen_sft_shas.add(sha)
                                 sft_batch.append({
                                     "id": f"real-ocr:{ds}:{local_pq.stem}:{row_idx}",
                                     "category": "thai_ocr",
@@ -1092,36 +1544,40 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=12):
                                 })
                             row_idx += 1
 
-                    with open(out_root / "labels.jsonl", "a", encoding="utf-8") as lf:
-                        for r in labels_batch:
-                            lf.write(json.dumps(r, ensure_ascii=False) + "\n")
+                    if labels_batch:
+                        with open(out_root / "labels.jsonl", "a", encoding="utf-8") as lf:
+                            for r in labels_batch:
+                                lf.write(json.dumps(r, ensure_ascii=False) + "\n")
                     if sft_batch:
-                        sft_out = staging / "finetune" / "thai_ocr" / "real_handwriting_ocr_sft.jsonl"
                         sft_out.parent.mkdir(parents=True, exist_ok=True)
                         with open(sft_out, "a", encoding="utf-8") as sf:
-                            for r in sft_batch[:500]:
+                            for r in sft_batch:
                                 sf.write(json.dumps(r, ensure_ascii=False) + "\n")
 
                     done_set.add(rf)
-                    ds_rows_added += row_idx
-                    total_new_labels += row_idx
+                    shards_completed_now += 1
+                    ds_rows_added += kept_in_shard
+                    total_new_labels += kept_in_shard
                     total_new_shards += 1
+                    ds_state["completed_files"] = sorted(done_set)
+                    ds_state["total_rows"] = int(ds_state.get("total_rows", 0)) + kept_in_shard
+                    _save_state_atomic(state_path, state)
                 except Exception as e:
                     per_ds_report.append({"dataset": ds, "shard": rf, "error": str(e)[:160]})
 
             ds_state["completed_files"] = sorted(done_set)
-            ds_state["total_rows"] = int(ds_state.get("total_rows", 0)) + ds_rows_added
+            _save_state_atomic(state_path, state)
             per_ds_report.append({
                 "dataset": ds,
                 "bucket": bucket,
-                "new_shards": len(batch_files),
-                "remaining_shards": max(0, len(pq_files) - len(batch_files)),
+                "new_shards": shards_completed_now,
+                "remaining_shards": max(0, len([f for f in siblings if f.endswith(".parquet") and f not in done_set])),
                 "rows_indexed": ds_rows_added,
                 "sample_images_extracted": ds_imgs_extracted,
             })
 
         elif spec["kind"] == "raw_images_repo":
-            # Download any new metadata files first, then index all cached metadata files
+            sibling_set = set(siblings)
             meta_files = [f for f in siblings if f.endswith(("metadata.jsonl", "metadata.csv", ".jsonl", ".csv")) and f not in done_set]
             meta_dir = out_root / "metadata"
             meta_dir.mkdir(parents=True, exist_ok=True)
@@ -1129,8 +1585,9 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=12):
                 dl_url = f"https://huggingface.co/datasets/{ds}/resolve/main/" + urllib.parse.quote(mf)
                 local_mf = meta_dir / mf.replace("/", "__")
                 try:
-                    raw_b = _http_bytes(dl_url, headers=hdrs, timeout=45)
-                    local_mf.write_bytes(raw_b)
+                    if not local_mf.exists() or local_mf.stat().st_size == 0:
+                        raw_b = _http_bytes(dl_url, headers=hdrs, timeout=45)
+                        local_mf.write_bytes(raw_b)
                     done_set.add(mf)
                 except Exception:
                     continue
@@ -1163,50 +1620,88 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=12):
                             label_lookup[f"file_{fidx}.jpg"] = row
 
             img_files = [f for f in siblings if f.lower().endswith((".png", ".jpg", ".jpeg", ".webp")) and f not in done_set]
-            batch_imgs = img_files[: int(spec.get("max_images_per_cycle", 150))]
+            batch_imgs = img_files[: int(spec.get("max_images_per_cycle", 120))]
             dl_ok = 0
             new_labels = []
-            from concurrent.futures import ThreadPoolExecutor
+            sft_batch = []
 
-            def _fetch_img_bytes(imf):
+            def _fetch_img_and_companion(imf):
                 dl_url = f"https://huggingface.co/datasets/{ds}/resolve/main/" + urllib.parse.quote(imf)
-                return imf, _http_bytes(dl_url, headers=hdrs, timeout=25)
+                img_b = _http_bytes(dl_url, headers=hdrs, timeout=25)
+                comp_obj = {}
+                if Path(imf).name not in label_lookup:
+                    comp_json = imf.replace("/images/", "/json/").rsplit(".", 1)[0] + ".json"
+                    if comp_json in sibling_set:
+                        try:
+                            j_url = f"https://huggingface.co/datasets/{ds}/resolve/main/" + urllib.parse.quote(comp_json)
+                            jb = _http_bytes(j_url, headers=hdrs, timeout=20)
+                            (meta_dir / comp_json.replace("/", "__")).write_bytes(jb)
+                            comp_obj = json.loads(jb.decode("utf-8", "replace"))
+                        except Exception:
+                            comp_obj = {}
+                return imf, img_b, comp_obj
 
-            with ThreadPoolExecutor(max_workers=12) as pool:
-                futs = [pool.submit(_fetch_img_bytes, imf) for imf in batch_imgs]
-                for fut in futs:
-                    try:
-                        imf, img_b = fut.result()
-                        img_sha = hashlib.sha256(img_b).hexdigest()
-                        done_set.add(imf)
-                        if img_sha in seen_shas:
+            if batch_imgs:
+                with ThreadPoolExecutor(max_workers=10) as pool:
+                    futs = [pool.submit(_fetch_img_and_companion, imf) for imf in batch_imgs]
+                    for fut in futs:
+                        try:
+                            imf, img_b, comp_obj = fut.result()
+                            img_sha = hashlib.sha256(img_b).hexdigest()
+                            done_set.add(imf)
+                            if img_sha in seen_shas:
+                                continue
+                            seen_shas.add(img_sha)
+                            local_im = out_root / "images" / imf.replace("/", "__")
+                            local_im.parent.mkdir(parents=True, exist_ok=True)
+                            local_im.write_bytes(img_b)
+                            dl_ok += 1
+                            total_new_images += 1
+                            raw_meta = label_lookup.get(Path(imf).name) or comp_obj or {}
+                            meta_row = _sanitize_meta_row(raw_meta)
+                            rel_im = local_im.relative_to(staging).as_posix()
+                            new_labels.append({
+                                "id": f"{ds}:{imf}",
+                                "dataset": ds,
+                                "image_path": rel_im,
+                                "image_sha256": img_sha,
+                                "license": lic,
+                                "license_bucket": bucket,
+                                "ground_truth": meta_row,
+                            })
+                            if bucket == "free_commercial" and img_sha not in seen_sft_shas:
+                                gt_md = _format_meta_row_to_markdown(meta_row)
+                                if len(gt_md) >= 2:
+                                    seen_sft_shas.add(img_sha)
+                                    sft_batch.append({
+                                        "id": f"real-ocr:{ds}:{imf}",
+                                        "category": "thai_ocr",
+                                        "source": ds,
+                                        "license": lic,
+                                        "image_path": rel_im,
+                                        "image_sha256": img_sha,
+                                        "messages": [
+                                            {"role": "user", "content": f"<image:{rel_im}>\nอ่านข้อความภาษาไทยและโครงสร้างข้อมูลจากภาพเอกสารนี้ให้ถูกต้อง"},
+                                            {"role": "assistant", "content": gt_md[:2500]},
+                                        ],
+                                    })
+                        except Exception:
                             continue
-                        seen_shas.add(img_sha)
-                        local_im = out_root / "images" / imf.replace("/", "__")
-                        local_im.parent.mkdir(parents=True, exist_ok=True)
-                        local_im.write_bytes(img_b)
-                        dl_ok += 1
-                        total_new_images += 1
-                        meta_row = _sanitize_meta_row(label_lookup.get(Path(imf).name, {}))
-                        new_labels.append({
-                            "id": f"{ds}:{imf}",
-                            "dataset": ds,
-                            "image_path": local_im.relative_to(staging).as_posix(),
-                            "image_sha256": img_sha,
-                            "license": lic,
-                            "license_bucket": bucket,
-                            "ground_truth": meta_row,
-                        })
-                    except Exception:
-                        continue
+
             if new_labels:
                 with open(out_root / "labels.jsonl", "a", encoding="utf-8") as lf:
                     for r in new_labels:
                         lf.write(json.dumps(r, ensure_ascii=False) + "\n")
                 total_new_labels += len(new_labels)
+            if sft_batch:
+                sft_out.parent.mkdir(parents=True, exist_ok=True)
+                with open(sft_out, "a", encoding="utf-8") as sf:
+                    for r in sft_batch:
+                        sf.write(json.dumps(r, ensure_ascii=False) + "\n")
 
             ds_state["completed_files"] = sorted(done_set)
             ds_state["total_rows"] = int(ds_state.get("total_rows", 0)) + dl_ok
+            _save_state_atomic(state_path, state)
             per_ds_report.append({
                 "dataset": ds,
                 "bucket": bucket,
@@ -1214,8 +1709,7 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=12):
                 "remaining_images": max(0, len(img_files) - len(batch_imgs)),
             })
 
-    state_path.parent.mkdir(parents=True, exist_ok=True)
-    state_path.write_text(json.dumps(state, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    _save_state_atomic(state_path, state)
 
     return {
         "updated_at": datetime.now(timezone.utc).isoformat(),
@@ -1232,7 +1726,7 @@ def main():
     ap = argparse.ArgumentParser(description="Thai OCR & Handwriting Real Downloader + CoreText Synthetic Forge")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    s_syn = sub.add_parser("synth", help="Generate CC0 synthetic Thai handwriting/receipts/forms/tables")
+    s_syn = sub.add_parser("synth", help="Generate CC0 synthetic Thai handwriting/medical/logistics/financial/receipt/table images")
     s_syn.add_argument("--staging-dir")
     s_syn.add_argument("--count", type=int, default=300)
     s_syn.add_argument("--seed", type=int)

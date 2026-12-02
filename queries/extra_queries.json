@@ -20,7 +20,10 @@
       "all:((\"Qwen3-Embedding\" OR \"Qwen3-Reranker\" OR \"Jina-Reranker\" OR \"BGE-M3\" OR \"hybrid retrieval\" OR \"reciprocal rank fusion\") AND (\"retrieval\" OR \"reranking\" OR \"RAG\")) AND (cat:cs.IR OR cat:cs.CL)",
       "all:((\"CLAPNQ\" OR \"FRAMES\" OR \"MultiHop-RAG\" OR \"CoREB\" OR \"code reranker\") AND (\"retrieval\" OR \"RAG\" OR \"reranking\")) AND (cat:cs.IR OR cat:cs.CL)",
       "all:((\"agentic memory\" OR \"conversational memory\" OR \"evidence selection\" OR \"semantic caching\") AND (\"retrieval-augmented\" OR \"RAG\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.AI)",
-      "all:((\"ColModernVBERT\" OR \"Jina-Embeddings-v4\" OR \"Nomic-Embed-Multimodal\" OR \"Visual Document Retrieval\") AND (\"retrieval\" OR \"RAG\" OR \"ViDoRe\")) AND (cat:cs.IR OR cat:cs.CV OR cat:cs.CL)"
+      "all:((\"ColModernVBERT\" OR \"Jina-Embeddings-v4\" OR \"Nomic-Embed-Multimodal\" OR \"Visual Document Retrieval\") AND (\"retrieval\" OR \"RAG\" OR \"ViDoRe\")) AND (cat:cs.IR OR cat:cs.CV OR cat:cs.CL)",
+      "all:((\"WildGraphBench\" OR \"SRA-Bench\" OR \"UniDoc-Bench\" OR \"SciRerankBench\" OR \"LMEB\") AND (\"RAG\" OR \"retrieval\" OR \"reranking\" OR \"benchmark\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.AI)",
+      "all:((\"ColQwen\" OR \"ColEmbed\" OR \"CoRNStack\" OR \"LateOn\" OR \"Rankify\") AND (\"late interaction\" OR \"retrieval\" OR \"reranking\" OR \"multimodal\")) AND (cat:cs.IR OR cat:cs.CL OR cat:cs.CV)",
+      "all:((\"LongMemEval\" OR \"ConvoMem\" OR \"long-term memory retrieval\" OR \"skill retrieval\" OR \"RAGCap\") AND (\"agentic\" OR \"RAG\" OR \"retrieval\" OR \"LLM\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.AI)"
     ],
     "hf_datasets": [
       {
@@ -172,6 +175,36 @@
         "search": "lotte",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "WildGraphBench",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "SRA-Bench",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "LMEB",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "cornstack",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "hybrid late interaction",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "ragtopia",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -191,7 +224,9 @@
       "bm25s OR flashrank OR rerankers OR jina-reranker OR bge-m3 stars:>100 pushed:>2025-01-01",
       "clapnq OR vidore OR \"REAL-MM-RAG\" OR \"permission-aware\" rag stars:>20 pushed:>2025-01-01",
       "\"semantic cache\" OR \"verified caching\" OR \"knowledge conflict\" rag stars:>30 pushed:>2025-01-01",
-      "\"code reranker\" OR \"hybrid search\" OR \"bm25\" rerank rag stars:>100 pushed:>2025-06-01"
+      "\"code reranker\" OR \"hybrid search\" OR \"bm25\" rerank rag stars:>100 pushed:>2025-06-01",
+      "WildGraphBench OR SRA-Bench OR Rankify OR CoRNStack OR LMEB rag OR retrieval OR rerank stars:>20 pushed:>2025-01-01",
+      "ColQwen OR ColEmbed OR LateOn OR \"multimodal rag\" OR \"visual document retrieval\" stars:>50 pushed:>2025-06-01"
     ]
   },
   "thai_ocr": {
