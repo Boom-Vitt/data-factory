@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 07:19 UTC | Total items: 2474
+Updated: 2026-12-02 07:22 UTC | Total items: 2482
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2480,3 +2480,11 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | medium | `thai_nlp_code` | Thassanawalai/thai-slang-parallel-corpus | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Thassanawalai/thai-slang-parallel-corpus |
 | medium | `thai_nlp_code` | szzs1693/intro-nlp-thai-news | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/szzs1693/intro-nlp-thai-news |
 | high | `thai_nlp_code` | cpe-kmutt-nlp/Thai-E-MCQ-200 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/cpe-kmutt-nlp/Thai-E-MCQ-200 |
+| high | `rag_frontier` | Karmane/enterprise-rag-internal-knowledge-search-benchmark | `cc-by-4.0` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/Karmane/enterprise-rag-internal-knowledge-search-benchmark |
+| medium | `rag_frontier` | jhu-clsp/mFollowIR-parquet-mteb | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/jhu-clsp/mFollowIR-parquet-mteb |
+| medium | `rag_frontier` | jhu-clsp/mFollowIR-cross-lingual-parquet-mteb | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/jhu-clsp/mFollowIR-cross-lingual-parquet-mteb |
+| high | `rag_frontier` | hacrex/devops-ai-engineer-roadmap | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/hacrex/devops-ai-engineer-roadmap |
+| high | `rag_frontier` | Bike4Mind/bike4mind | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/Bike4Mind/bike4mind |
+| high | `rag_frontier` | tangpan360/RAG_Techniques_CN | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/tangpan360/RAG_Techniques_CN |
+| high | `rag_frontier` | Lyra-stellAI/BYO-LLM-WIKI | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/Lyra-stellAI/BYO-LLM-WIKI |
+| high | `rag_frontier` | nashsu/llm_wiki | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/nashsu/llm_wiki |

@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-070904
+# 10-Bot Data Factory Council — round-20261202-072046
 
-- **Timestamp**: 2026-12-02T07:19:46.191126+00:00
+- **Timestamp**: 2026-12-02T07:22:34.807792+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 807 | **Duplicates Dropped**: 712
-- **Approved Free Commercial (RAG + Fine-tune)**: 42
+- **Candidates Scraped**: 155 | **Duplicates Dropped**: 98
+- **Approved Free Commercial (RAG + Fine-tune)**: 18
 - **Approved ShareAlike (RAG only, flagged)**: 1
-- **Routed to To-Buy / License Wishlist**: 24
-- **Rejected (Low Quality)**: 28
+- **Routed to To-Buy / License Wishlist**: 8
+- **Rejected (Low Quality)**: 30
 
 ## 10-Bot Debate Summary
 
@@ -25,12 +25,12 @@
 
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
-| `rag_frontier` | 2 | 0 | brightdata/cli |
-| `cyber_blue` | 8 | 0 | ethanolivertroy/nist-cybersecurity-training |
-| `cyber_red` | 3 | 0 | BlackArch/blackarch |
+| `rag_frontier` | 18 | 1 | brightdata/brightdata-mcp |
+| `cyber_blue` | 0 | 0 | — |
+| `cyber_red` | 0 | 0 | — |
 | `cyber_purple` | 0 | 0 | — |
-| `cyber_yellow` | 5 | 0 | fuzzland/ityfuzz |
-| `devsecops_coding` | 23 | 1 | LING71671/open-reverselab |
+| `cyber_yellow` | 0 | 0 | — |
+| `devsecops_coding` | 0 | 0 | — |
 | `thai_ocr` | 0 | 0 | — |
 | `thai_speech` | 0 | 0 | — |
-| `thai_nlp_code` | 1 | 0 | nassimjp/pashto-thai-parallel-corpus |
+| `thai_nlp_code` | 0 | 0 | — |
