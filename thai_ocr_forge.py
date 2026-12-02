@@ -3461,6 +3461,32 @@ def generate_synthetic_thai_ocr(staging_dir=None, count=300, seed=None):
     }
 
 
+def _extract_parquet_ocr_text(row):
+    """Extract OCR ground-truth text from a parquet row, preferring explicit ground-truth/answer over VQA prompts."""
+    rm_obj = row.get("reward_model") if isinstance(row.get("reward_model"), dict) else {}
+    ei_obj = row.get("extra_info") if isinstance(row.get("extra_info"), dict) else {}
+    has_qa_pair = bool(row.get("question")) and bool(row.get("answer"))
+    txt_val = (
+        row.get("transcription")
+        or row.get("ground_truth_text")
+        or row.get("ground_truth")
+        or row.get("markdown")
+        or row.get("ocr_text")
+        or (row.get("answer") if has_qa_pair else None)
+        or row.get("text")
+        or row.get("embedded_text_preview")
+        or row.get("content")
+        or row.get("label")
+        or row.get("answer")
+        or rm_obj.get("ground_truth")
+        or ei_obj.get("answer")
+        or ""
+    )
+    if isinstance(txt_val, (dict, list)):
+        return json.dumps(txt_val, ensure_ascii=False)
+    return str(txt_val).strip()
+
+
 def _extract_parquet_image_bytes(val):
     if val is None:
         return None
@@ -3516,13 +3542,22 @@ _THAI_PDF_PUA_RE = re.compile(r"[\uf700-\uf71f\ufffe\uffff]")
 _THAI_PDF_DOUBLED_RE = re.compile(r"([\u0e01-\u0e2e][\u0e31\u0e34-\u0e3a\u0e47-\u0e4e]+).{0,2}\1")
 _OCR_ASCII_GIBBERISH_RE = re.compile(r"[a-z]+[A-Z][a-z]+|[a-zA-Z]+[{}\[\]|~^:;]+[a-zA-Z]+|[bcdfghjklmnpqrstvwxz]{5,}")
 _THAI_GAMBLING_SPAM_RE = re.compile(
-    r"(?:สล็อต|บาคาร่า|เครดิตฟรี|เว็บพนัน|แทงบอล|คาสิโน|ยิงปลา|ฝากถอนไม่มีขั้นต่ำ|พนันออนไลน์|โบนัสต้อนรับ|แจกเพชรฟรี)",
+    r"(?:สล็อต|บาคาร่า|เครดิตฟรี|เว็บพนัน|แทงบอล|คาสิโน|ยิงปลา|ฝากถอนไม่มีขั้นต่ำ|พนันออนไลน์|โบนัสต้อนรับ|แจกเพชรฟรี"
+    r"|onlyfans|เปิดวาร์ป|ไฟหน้าใหญ่|คลิปหลุด|หนังโป๊|เว็บดูหนังออนไลน์|ดูหนังออนไลน์ฟรี|แทงหวย|หวยออนไลน์|ปั่นสล็อต)",
     re.I,
 )
 _REPEATED_CHAR_FILLER_RE = re.compile(r"(.)\1{9,}")
 _REPEATED_ALNUM_THAI_FILLER_RE = re.compile(r"([A-Za-z\u0e00-\u0e7f])\1{9,}|([1-9])\2{11,}")
 _THAI_PDF_BROKEN_SARA_AM_RE = re.compile(r"[\u0e01-\u0e2e] \u0e32")
+_THAI_PDF_BROKEN_SARA_AM_STEM_RE = re.compile(
+    r"(?:ก|ส|ท|น|จ|อ|ต|ด|บ|ร|ค|ข|ผ|ป|ล)[ \t]+\u0e32(?:หนด|หรับ|งาน|เสนอ|นวน|นาจ|แหน่ง|เนิน|รุง|คัญ|รวจ|สั่ง|เร็จ|ดับ|ลอง)"
+)
 _THAI_PDF_BROKEN_SPACE_AM_RE = re.compile(r"([\u0e01-\u0e2e])[ \t]+\u0e33")
+_THAI_PDF_BROKEN_COMBINING_SPACE_RE = re.compile(r"([\u0e01-\u0e2e\u0e31\u0e34-\u0e3a])[ \t]+([\u0e31\u0e34-\u0e3a\u0e47-\u0e4e])")
+_THAI_SINGLE_BROKEN_AA_RE = re.compile(r"(?<!สระ)([\u0e01-\u0e2e\u0e48-\u0e4b])[ \t]+(\u0e32)")
+_THAI_OCR_PROMPT_ECHO_RE = re.compile(
+    r"แบ่งความยาวและความสูงของรูปภาพออกเป็น\s*\d+\s*ส่วน\s*แล้วช่วยดึงข้อความที่อยู่ในพิกัด"
+)
 _OVERLONG_MD_HEADING_RE = re.compile(r"^#{7,}(\s+)", re.M)
 _EXCESS_INLINE_SPACES_RE = re.compile(r" {4,}")
 
@@ -3603,7 +3638,13 @@ def _sanitize_ocr_text(txt_str):
     if len(_THAI_PDF_DOUBLED_RE.findall(txt_str)) >= 4:
         return ""
     broken_sara_am = _THAI_PDF_BROKEN_SARA_AM_RE.findall(txt_str)
-    if len(broken_sara_am) >= 2 or (len(broken_sara_am) == 1 and len(txt_str.strip()) < 120):
+    if (
+        len(broken_sara_am) >= 2
+        or (len(broken_sara_am) == 1 and len(txt_str.strip()) < 120)
+        or _THAI_PDF_BROKEN_SARA_AM_STEM_RE.search(txt_str)
+    ):
+        return ""
+    if _THAI_OCR_PROMPT_ECHO_RE.search(txt_str):
         return ""
     txt_str = txt_str.replace("\u0e4d\u0e32", "\u0e33")
     if _THAI_GAMBLING_SPAM_RE.search(txt_str) or _REPEATED_ALNUM_THAI_FILLER_RE.search(txt_str):
@@ -3622,6 +3663,8 @@ def _sanitize_ocr_text(txt_str):
     txt_str = _THAI_ID_RE.sub("[TH_ID_REDACTED]", txt_str)
     txt_str = _THAI_PHONE_RE.sub("[PHONE_REDACTED]", txt_str)
     txt_str = _THAI_PDF_BROKEN_SPACE_AM_RE.sub("\\1\u0e33", txt_str)
+    txt_str = _THAI_PDF_BROKEN_COMBINING_SPACE_RE.sub(r"\1\2", txt_str)
+    txt_str = _THAI_SINGLE_BROKEN_AA_RE.sub(r"\1\2", txt_str)
     txt_str = _OVERLONG_MD_HEADING_RE.sub(r"######\1", txt_str)
     txt_str = _EXCESS_INLINE_SPACES_RE.sub("  ", txt_str)
     # Collapse exact consecutive duplicate OCR lines (>= 20 chars)
@@ -4338,27 +4381,7 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=24):
                     for record_batch in pf.iter_batches(batch_size=32):
                         for row in record_batch.to_pylist():
                             img_b = _extract_parquet_image_bytes(row.get("image") if row.get("image") is not None else row.get("images"))
-                            rm_obj = row.get("reward_model") if isinstance(row.get("reward_model"), dict) else {}
-                            ei_obj = row.get("extra_info") if isinstance(row.get("extra_info"), dict) else {}
-                            txt_val = (
-                                row.get("text")
-                                or row.get("transcription")
-                                or row.get("ground_truth_text")
-                                or row.get("ground_truth")
-                                or row.get("markdown")
-                                or row.get("ocr_text")
-                                or row.get("embedded_text_preview")
-                                or row.get("content")
-                                or row.get("label")
-                                or row.get("answer")
-                                or rm_obj.get("ground_truth")
-                                or ei_obj.get("answer")
-                                or ""
-                            )
-                            if isinstance(txt_val, (dict, list)):
-                                txt_raw = json.dumps(txt_val, ensure_ascii=False)
-                            else:
-                                txt_raw = str(txt_val).strip()
+                            txt_raw = _extract_parquet_ocr_text(row)
                             txt_str = _sanitize_ocr_text(txt_raw)
                             if len(txt_str.strip()) < 2:
                                 row_idx += 1
