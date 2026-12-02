@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-122236
+# 10-Bot Data Factory Council — round-20261202-123339
 
-- **Timestamp**: 2026-12-02T12:23:52.440678+00:00
+- **Timestamp**: 2026-12-02T12:33:40.531244+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 140 | **Duplicates Dropped**: 128
-- **Approved Free Commercial (RAG + Fine-tune)**: 2
+- **Candidates Scraped**: 40 | **Duplicates Dropped**: 7
+- **Approved Free Commercial (RAG + Fine-tune)**: 1
 - **Approved ShareAlike (RAG only, flagged)**: 0
-- **Routed to To-Buy / License Wishlist**: 1
-- **Rejected (Low Quality)**: 9
+- **Routed to To-Buy / License Wishlist**: 0
+- **Rejected (Low Quality)**: 32
 
 ## 10-Bot Debate Summary
 
@@ -25,12 +25,12 @@
 
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
-| `rag_frontier` | 2 | 0 | isaacus/mteb-BillSumUS |
+| `rag_frontier` | 0 | 0 | — |
 | `cyber_blue` | 0 | 0 | — |
 | `cyber_red` | 0 | 0 | — |
 | `cyber_purple` | 0 | 0 | — |
 | `cyber_yellow` | 0 | 0 | — |
-| `devsecops_coding` | 0 | 0 | — |
+| `devsecops_coding` | 1 | 0 | stindardlogic/openai-function-calling-5k |
 | `thai_ocr` | 0 | 0 | — |
 | `thai_speech` | 0 | 0 | — |
 | `thai_nlp_code` | 0 | 0 | — |

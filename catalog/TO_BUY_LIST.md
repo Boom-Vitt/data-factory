@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 12:23 UTC | Total items: 2727
+Updated: 2026-12-02 12:33 UTC | Total items: 2756
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2733,3 +2733,32 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `cyber_yellow` | fb0sh/dsh-pentester | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/fb0sh/dsh-pentester |
 | high | `cyber_yellow` | OWASP/www-project-artificial-intelligence-vulnerability-scoring-system | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/OWASP/www-project-artificial-intelligence-vulnerability-scoring-system |
 | high | `rag_frontier` | datawhalechina/hello-agents | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/datawhalechina/hello-agents |
+| high | `rag_frontier` | srpone/zoowork-instinct-reranker-eval | `other` | Missing or custom/unclear license (other) — audit or purchase rights before training | https://huggingface.co/datasets/srpone/zoowork-instinct-reranker-eval |
+| high | `rag_frontier` | davanstrien/ufo-ColPali-hpd-smoke | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/davanstrien/ufo-ColPali-hpd-smoke |
+| high | `rag_frontier` | lightonai/colpali-train-fine-tuning | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/lightonai/colpali-train-fine-tuning |
+| high | `rag_frontier` | lightonai/colpali-train-images | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/lightonai/colpali-train-images |
+| medium | `rag_frontier` | wm07070/colpali-agree-train-maps | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/wm07070/colpali-agree-train-maps |
+| high | `rag_frontier` | siyrus/BToks-vidore_colpali_train_set | `other` | Missing or custom/unclear license (other) — audit or purchase rights before training | https://huggingface.co/datasets/siyrus/BToks-vidore_colpali_train_set |
+| high | `rag_frontier` | BidirLM/colpali_train_retrieval | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/BidirLM/colpali_train_retrieval |
+| medium | `rag_frontier` | Omundu-Riad/colpali_train_set_hard_only | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Omundu-Riad/colpali_train_set_hard_only |
+| medium | `rag_frontier` | 5a-community/colpali-moca-v1-internal-nonorm | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/5a-community/colpali-moca-v1-internal-nonorm |
+| medium | `rag_frontier` | Siilhouette/bright-cache | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Siilhouette/bright-cache |
+| medium | `rag_frontier` | NeuromancerJialin/longbench-v2-parity-experiments | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/NeuromancerJialin/longbench-v2-parity-experiments |
+| high | `rag_frontier` | ShikharV/LongBench | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/ShikharV/LongBench |
+| high | `rag_frontier` | Yanlin77/longbench-full | `apache-2.0` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/Yanlin77/longbench-full |
+| high | `rag_frontier` | VisionTheta/LongBench-Parquet | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/VisionTheta/LongBench-Parquet |
+| high | `rag_frontier` | YashJoshi2109/QuantTrade-AI | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/YashJoshi2109/QuantTrade-AI |
+| high | `rag_frontier` | elizaOS/knowledge | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/elizaOS/knowledge |
+| high | `rag_frontier` | NaniToka/bhashasentry-research | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/NaniToka/bhashasentry-research |
+| high | `rag_frontier` | mansoorsharif03099/ragatouille | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/mansoorsharif03099/ragatouille |
+| high | `cyber_red` | HYUKI5/deepset__prompt-injections | `apache-2.0` | Unofficial third-party HYUKI5 mirror — verify upstream dataset license first | https://huggingface.co/datasets/HYUKI5/deepset__prompt-injections |
+| high | `cyber_red` | Ignitetechnologies/Credential-Dumping | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/Ignitetechnologies/Credential-Dumping |
+| high | `cyber_red` | alex193a/Root-My-Pixel | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/alex193a/Root-My-Pixel |
+| high | `devsecops_coding` | uygarkurt/xlam-tool-calling-mixed | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/uygarkurt/xlam-tool-calling-mixed |
+| high | `devsecops_coding` | dakr-pandas/tool-calling-conversations-mwy7sw00 | `unspecified` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/dakr-pandas/tool-calling-conversations-mwy7sw00 |
+| high | `devsecops_coding` | HYUKI5/nebius__SWE-rebench-openhands-trajectories | `cc-by-4.0` | Unofficial third-party HYUKI5 mirror — verify upstream dataset license first | https://huggingface.co/datasets/HYUKI5/nebius__SWE-rebench-openhands-trajectories |
+| high | `devsecops_coding` | HYUKI5/SWE-Gym__OpenHands-Sampled-Trajectories | `other` | Unofficial third-party HYUKI5 mirror — verify upstream dataset license first | https://huggingface.co/datasets/HYUKI5/SWE-Gym__OpenHands-Sampled-Trajectories |
+| high | `devsecops_coding` | AlignmentResearch/impossible-swegym | `mit` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/AlignmentResearch/impossible-swegym |
+| medium | `devsecops_coding` | jiaxingx/swegym_100_pi_synthesis | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/jiaxingx/swegym_100_pi_synthesis |
+| medium | `devsecops_coding` | synthetic-code-training/swegym_dv4f_1466i | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/synthetic-code-training/swegym_dv4f_1466i |
+| high | `thai_nlp_code` | Zenithgeeks/antifakenews_scam | `cc-by-nc-4.0` | Card text contains private/non-commercial/unasserted license contradiction | https://huggingface.co/datasets/Zenithgeeks/antifakenews_scam |
