@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 08:04 UTC | Total items: 2559
+Updated: 2026-12-02 08:09 UTC | Total items: 2567
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2565,3 +2565,11 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `cyber_yellow` | SecurityRAT/SecurityRAT | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/SecurityRAT/SecurityRAT |
 | high | `cyber_yellow` | stong/how-to-exploit-a-double-free | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/stong/how-to-exploit-a-double-free |
 | high | `cyber_yellow` | harishsg993010/damn-vulnerable-MCP-server | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/harishsg993010/damn-vulnerable-MCP-server |
+| medium | `devsecops_coding` | ryanhoangt/threshold-calib-sonnet-4-swe-gym-lite-13k | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/ryanhoangt/threshold-calib-sonnet-4-swe-gym-lite-13k |
+| medium | `devsecops_coding` | ASSERT-KTH/Nano-SFT-SWE-Gym-gemini-2.5-flash | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/ASSERT-KTH/Nano-SFT-SWE-Gym-gemini-2.5-flash |
+| high | `devsecops_coding` | liangzhidanta/claude-code-glm53-swesmith-compact-trajectories | `other` | Missing or custom/unclear license (other) — audit or purchase rights before training | https://huggingface.co/datasets/liangzhidanta/claude-code-glm53-swesmith-compact-trajectories |
+| medium | `devsecops_coding` | zhenghaoxu/R2E-Gym-Trajs | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/zhenghaoxu/R2E-Gym-Trajs |
+| medium | `devsecops_coding` | Jofthomas/hermes-function-calling-thinking-V1 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Jofthomas/hermes-function-calling-thinking-V1 |
+| high | `devsecops_coding` | Trelis/function_calling_extended | `unspecified` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/Trelis/function_calling_extended |
+| high | `devsecops_coding` | AymanTarig/function-calling-v0.2-with-r1-cot | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/AymanTarig/function-calling-v0.2-with-r1-cot |
+| high | `devsecops_coding` | pbakaus/impeccable | `apache-2.0` | Contains restricted/proprietary teacher model outputs (GPT/Grok/Llama/Claude distillation risk) | https://github.com/pbakaus/impeccable |
