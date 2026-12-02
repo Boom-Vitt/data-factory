@@ -416,6 +416,7 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "trae1oung/swe-touch",
     "aiat/exp-thai2sql",
     "isaacus/mteb-exceptius-en",
+    "mcgill-nlp/speech-translation-and-summarization",
 }
 
 SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
@@ -1417,6 +1418,9 @@ VERIFIED_HF_ROW_SOURCES = [
     ("devsecops_coding", "F-A-I-L/bash-instruct-55k", "apache-2.0"),
     ("devsecops_coding", "Vinkius/mcp-registry", "cc0-1.0"),
     ("devsecops_coding", "Trae1ounG/SWE-Touch", "mit"),
+    ("thai_nlp_code", "pythainlp/oasst2_dpo_pairs_enth", "apache-2.0"),
+    ("thai_nlp_code", "pythainlp/thai-it-books", "cc-by-3.0"),
+    ("thai_speech", "McGill-NLP/speech-translation-and-summarization", "cc-by-4.0"),
 ]
 
 _EXCLUDED_ROW_CIDS = (
@@ -3093,6 +3097,29 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
             ]
             return rag_text[:3600], sft_msgs
 
+    # VoxSumm Thai<->English long-form spoken news speech translation & summarization (McGill-NLP/speech-translation-and-summarization)
+    if (
+        cat == "thai_speech"
+        and clean_dict.get("direction") in ("thai_english", "english_thai")
+        and isinstance(clean_dict.get("text"), str)
+        and isinstance(clean_dict.get("summary"), str)
+    ):
+        vx_dir = str(clean_dict.get("direction") or "").strip()
+        vx_txt = _redact_all(clean_dict["text"].strip())[:1800]
+        vx_sum = _redact_all(clean_dict["summary"].strip())[:1200]
+        vx_art_aud = _redact_all(str(clean_dict.get("article_audio_filename") or "").strip())[:160]
+        vx_sum_aud = _redact_all(str(clean_dict.get("summary_audio_filename") or "").strip())[:160]
+        if len(vx_txt) >= 40 and len(vx_sum) >= 20 and not _is_slop_text(vx_txt) and _passes_category_lang_gate(cat, clean_dict, f"{vx_txt}\n{vx_sum}"):
+            aud_line = f"\nAudio Files: article={vx_art_aud}, summary={vx_sum_aud}" if vx_art_aud else ""
+            rag_text = (
+                f"Source Dataset: {ds_name} (#{row_idx})\n"
+                f"VoxSumm Spoken News Direction: {vx_dir}{aud_line}\n"
+                f"Spoken Article Transcript:\n{vx_txt}\n"
+                f"Cross-Lingual Summary:\n{vx_sum}"
+            )[:3600]
+            return rag_text, None
+        return None, None
+
     # Thai speech transcript & G2P rows
     if cat == "thai_speech" and not q and (
         clean_dict.get("text")
@@ -3354,6 +3381,48 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
                 {"role": "assistant", "content": tlc_txt[:1800]},
             ]
             return rag_text[:3600], sft_msgs
+
+    # Thai human-written OASST2 DPO pairs (e.g., pythainlp/oasst2_dpo_pairs_enth, Apache-2.0, strictly lang=='th')
+    if (
+        cat == "thai_nlp_code"
+        and "oasst2_dpo_pairs" in (ds_name or "").lower()
+        and clean_dict.get("chosen") is not None
+    ):
+        if str(clean_dict.get("lang") or "").strip().lower() != "th":
+            return None, None
+        chosen_raw = clean_dict.get("chosen")
+        if isinstance(chosen_raw, list) and len(chosen_raw) >= 2:
+            u_turns = [_redact_all(str(m.get("content") or "").strip()) for m in chosen_raw if isinstance(m, dict) and str(m.get("role") or "").lower() == "user"]
+            a_turns = [_redact_all(str(m.get("content") or "").strip()) for m in chosen_raw if isinstance(m, dict) and str(m.get("role") or "").lower() == "assistant"]
+            u_txt = u_turns[0][:1400] if u_turns else _redact_all(str(clean_dict.get("prompt") or "").strip())[:1400]
+            a_txt = a_turns[-1][:2200] if a_turns else ""
+            if len(u_txt) >= 8 and len(a_txt) >= 20 and not _is_slop_text(a_txt) and _passes_category_lang_gate(cat, clean_dict, f"{u_txt}\n{a_txt}"):
+                rag_text = f"Source Dataset: {ds_name} (#{row_idx})\nคำถาม (Thai OASST2): {u_txt}\nคำตอบที่ได้รับคะแนนสูงสุด: {a_txt}"[:3600]
+                return rag_text, [{"role": "user", "content": u_txt}, {"role": "assistant", "content": a_txt}]
+        return None, None
+
+    # Open-access Thai IT & ML books (e.g., pythainlp/thai-it-books; strict per-row CC-BY license check excludes OPL rows)
+    if (
+        cat == "thai_nlp_code"
+        and "thai-it-books" in (ds_name or "").lower()
+        and isinstance(clean_dict.get("text"), str)
+        and clean_dict.get("title")
+    ):
+        row_lic = str(clean_dict.get("license") or "").strip().lower()
+        if not row_lic.startswith("cc-by"):
+            return None, None
+        it_title = _redact_all(str(clean_dict.get("title") or "").strip())[:240]
+        it_src = _redact_all(str(clean_dict.get("src") or "").strip())[:240]
+        it_body = _redact_all(clean_dict["text"].strip())[:2800]
+        if len(it_title) >= 3 and len(it_body) >= 120 and not _is_slop_text(it_body) and _passes_category_lang_gate(cat, clean_dict, f"{it_title}\n{it_body}"):
+            src_line = f"\nแหล่งที่มา: {it_src} ({clean_dict.get('license')})" if it_src else ""
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\nหนังสือไอทีโอเพนแอกเซสภาษาไทย: {it_title}{src_line}\nเนื้อหา:\n{it_body}"[:3600]
+            sft_msgs = [
+                {"role": "user", "content": f"สรุปและยกตัวอย่างเนื้อหาความรู้ด้านวิทยาการคอมพิวเตอร์และไอทีจากหนังสือภาษาไทยแบบเปิดเรื่อง \"{it_title}\""},
+                {"role": "assistant", "content": it_body[:1800]},
+            ]
+            return rag_text, sft_msgs
+        return None, None
 
     # Thai RAG QA rows where `instruction` is context, `input` is question, and `output` is full Thai answer (e.g., openthaigpt/thai-qa-rag-answer-dataset)
     if cat == "thai_nlp_code" and clean_dict.get("instruction") and clean_dict.get("input") and clean_dict.get("output") and clean_dict.get("answer") is not None:
@@ -5981,6 +6050,10 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                     _sec = [f for f in data_files if "dataset.th_sec/" in f.lower() or "dataset.56-1/" in f.lower()]
                     if _sec:
                         data_files = _sec
+                if ds.lower() == "mcgill-nlp/speech-translation-and-summarization":
+                    _vx_th = [f for f in data_files if ("/thai_english/" in f.lower() or "/english_thai/" in f.lower()) and f.lower().endswith(".jsonl")]
+                    if _vx_th:
+                        data_files = _vx_th
                 def _shard_sort_key(path_s):
                     lo = path_s.lower()
                     ds_lo = ds.lower()

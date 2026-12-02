@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 13:17 UTC | Total items: 2815
+Updated: 2026-12-02 13:24 UTC | Total items: 2817
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2821,3 +2821,5 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | medium | `cyber_yellow` | semgrep/semgrep-lang-template | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/semgrep/semgrep-lang-template |
 | high | `cyber_yellow` | semgrep/semgrep-bash | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/semgrep/semgrep-bash |
 | high | `cyber_yellow` | semgrep/semgrep-julia | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/semgrep/semgrep-julia |
+| high | `thai_ocr` | HaileyTQuach/docchat-docling | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/HaileyTQuach/docchat-docling |
+| high | `thai_ocr` | GiftMungmeeprued/document-parsers-list | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/GiftMungmeeprued/document-parsers-list |

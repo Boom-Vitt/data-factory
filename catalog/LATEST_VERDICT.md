@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-131349
+# 10-Bot Data Factory Council — round-20261202-132217
 
-- **Timestamp**: 2026-12-02T13:16:21.375646+00:00
+- **Timestamp**: 2026-12-02T13:24:30.140853+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 266 | **Duplicates Dropped**: 243
-- **Approved Free Commercial (RAG + Fine-tune)**: 5
-- **Approved ShareAlike (RAG only, flagged)**: 2
-- **Routed to To-Buy / License Wishlist**: 10
-- **Rejected (Low Quality)**: 6
+- **Candidates Scraped**: 150 | **Duplicates Dropped**: 133
+- **Approved Free Commercial (RAG + Fine-tune)**: 2
+- **Approved ShareAlike (RAG only, flagged)**: 0
+- **Routed to To-Buy / License Wishlist**: 2
+- **Rejected (Low Quality)**: 13
 
 ## 10-Bot Debate Summary
 
@@ -27,10 +27,10 @@
 |---|---:|---:|---|
 | `rag_frontier` | 0 | 0 | — |
 | `cyber_blue` | 0 | 0 | — |
-| `cyber_red` | 3 | 2 | urbanadventurer/username-anarchy |
+| `cyber_red` | 0 | 0 | — |
 | `cyber_purple` | 0 | 0 | — |
-| `cyber_yellow` | 2 | 0 | semgrep/semgrep-policies-gitops |
+| `cyber_yellow` | 0 | 0 | — |
 | `devsecops_coding` | 0 | 0 | — |
-| `thai_ocr` | 0 | 0 | — |
+| `thai_ocr` | 1 | 0 | aimclub/documentor |
 | `thai_speech` | 0 | 0 | — |
-| `thai_nlp_code` | 0 | 0 | — |
+| `thai_nlp_code` | 1 | 0 | Jommarn/Thai-LifeSim-PersonalMemory |
