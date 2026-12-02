@@ -1838,14 +1838,15 @@ def _verify_ocr_dataset_meta(ds, spec_bucket, spec_license, meta):
     return True, spec_bucket, "ok"
 
 
-_THAI_ID_RE = re.compile(r"\b[1-8](?:\d{12}|-\d{4}-\d{5}-\d{2}-\d)\b")
-_THAI_PHONE_RE = re.compile(r"\b0[689]\d[- ]?\d{3}[- ]?\d{4}\b")
+_THAI_ID_RE = re.compile(r"(?<!\d)(?<!\d\.)[1-8](?:\d{12}|-\d{4}-\d{5}-\d{2}-\d)(?!\d)(?!\.\d)")
+_THAI_PHONE_RE = re.compile(r"(?<!\d)(?<!\d\.)0[689]\d[- ]?\d{3}[- ]?\d{4}(?!\d)(?!\.\d)")
 _CORRUPTED_THAI_COMBINING_RE = re.compile(r"([\u0e31\u0e34-\u0e3a\u0e47-\u0e4e])\1")
+_OCR_CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
 
 def _sanitize_ocr_text(txt_str):
     txt_str = txt_str or ""
-    if "\ufffd" in txt_str or "\x00" in txt_str:
+    if "\ufffd" in txt_str or _OCR_CONTROL_CHAR_RE.search(txt_str):
         return ""
     if len(_CORRUPTED_THAI_COMBINING_RE.findall(txt_str)) >= 3:
         return ""
@@ -2062,6 +2063,20 @@ def repair_real_ocr_sft(staging_dir=None):
             pruned += 1
             changed = True
             continue
+
+        if _OCR_CONTROL_CHAR_RE.search(ans) or "\ufffd" in ans or len(_CORRUPTED_THAI_COMBINING_RE.findall(ans)) >= 3:
+            pruned += 1
+            changed = True
+            continue
+        san_ans = _sanitize_ocr_text(ans)
+        if not san_ans:
+            pruned += 1
+            changed = True
+            continue
+        if san_ans != ans and msgs:
+            obj["messages"][-1]["content"] = san_ans[:2500]
+            upgraded += 1
+            changed = True
 
         if sha:
             if sha in seen_shas:

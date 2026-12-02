@@ -48,6 +48,7 @@ SECRETS = re.compile(
     r"|(?<=[Bb]earer )[A-Za-z0-9._~+/-]{20,}"
     r"|\b(?:postgres(?:ql)?|mysql|mariadb|mongodb|redis|rediss|amqp|amqps|smb|mssql)(?:\+[a-z0-9_]+)?://[^/\s:@]+:[^\s@\"'<>`]+@[A-Za-z0-9._-]+(?::\d+)?(?:/[^\s\"'<>`]*)?"
     r"|https?://[A-Za-z0-9._%+-]+:[^/\s@\"'\\{}\[\]<>`]{4,}@[A-Za-z0-9.-]+(?::\d+)?(?:/[^\s\"'<>`]*)?"
+    r"|(?:AWS_SECRET_ACCESS_KEY|aws_secret_access_key)\s*[:=]\s*['\"]?[A-Za-z0-9/+=]{35,45}"
     r"|-----BEGIN [A-Z ]*PRIVATE KEY-----(?:.*?-----END [A-Z ]*PRIVATE KEY-----|(?:\r?\n|\\n)[A-Za-z0-9+/=\r\n]{24,})",
     re.S,
 )
@@ -56,6 +57,10 @@ UNICODE_SMUGGLE = re.compile(
     r"[\U000E0000-\U000E01EF]+|[\uFE00-\uFE0F]{2,}|[\u202A-\u202E\u2066-\u2069]+|[\u200B-\u200F\u2060\uFEFF]{3,}"
 )
 ZALGO_SPAM = re.compile(r"[\u0300-\u036f]{3,}")
+DATA_URI_IMAGE_RE = re.compile(r"data:image/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=_%-]{32,}")
+ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+C0_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+UNICODE_LINE_SEP_RE = re.compile(r"[\u2028\u2029\x85]")
 PII_EMAIL_RE = re.compile(
     r"\b(?![A-Za-z0-9._%+-]+@(?:users\.noreply\.github\.com|example\.(?:com|org|net))\b)"
     r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b",
@@ -1008,6 +1013,7 @@ def _fetch_hf_readme_snippet(did, repo_type="datasets", max_chars=2800):
         raw = http_get(url, timeout=8)
         raw = YAML_FRONTMATTER_RE.sub("", raw)
         raw = HTML_COMMENT_RE.sub(" ", raw)
+        raw = DATA_URI_IMAGE_RE.sub("[DATA_URI_STRIPPED]", raw)
         raw = BADGE_RE.sub(" ", raw)
         raw = HTML_TAG_RE.sub(" ", raw).strip()
         return raw[:max_chars]
@@ -1150,7 +1156,8 @@ def scrape_github_repos(category, query, max_results=6, token=None, page=1, sort
         try:
             rm = http_get(f"https://raw.githubusercontent.com/{full}/{default_branch}/README.md", timeout=6)
             if rm and len(rm) > 100:
-                rm_clean = HTML_TAG_RE.sub(" ", BADGE_RE.sub(" ", HTML_COMMENT_RE.sub(" ", rm))).strip()
+                rm_no_uri = DATA_URI_IMAGE_RE.sub("[DATA_URI_STRIPPED]", rm)
+                rm_clean = HTML_TAG_RE.sub(" ", BADGE_RE.sub(" ", HTML_COMMENT_RE.sub(" ", rm_no_uri))).strip()
                 desc = (desc + "\n\n" + rm_clean[:2400]).strip()
         except Exception:
             pass
@@ -1202,6 +1209,10 @@ def _is_yaml_dump(text):
 def redact(text):
     out = SECRETS.sub("[REDACTED]", text or "")
     out = PII_EMAIL_RE.sub("[EMAIL_REDACTED]", out)
+    out = DATA_URI_IMAGE_RE.sub("[DATA_URI_STRIPPED]", out)
+    out = ANSI_ESCAPE_RE.sub("", out)
+    out = C0_CONTROL_RE.sub("", out)
+    out = UNICODE_LINE_SEP_RE.sub("\n", out)
     out = UNICODE_SMUGGLE.sub("", out)
     out = ZALGO_SPAM.sub("", out)
     return out
@@ -1231,7 +1242,7 @@ CATEGORY_EXCLUDE_PATTERNS = {
         r"|protein folding|bug[- ]reports? (?:dataset|triage|classification|localization|benchmark)|brightness|emotion[- ]categories|n8n[- ]templates"
         r"|note[- ]taking|personal[- ]knowledge[- ]management|helpdesk|cancer registrar\w*|kdrama|k-drama"
         r"|proposed stub card|holo-stats|ouroboros/holo3d|custom nodes for comfyui|rag[- ]assignment"
-        r"|rgbt tracking|visual object tracking)\b"
+        r"|rgbt tracking|visual object tracking|nextcloud mcp server)\b"
         r"|面试准备|智能饮食与烹饪|智能菜谱|程序员面试题库|岗位面试宝典|面试鸭|ai 面试官平台|模拟面试|과제 제공 데이터",
         re.I,
     ),
@@ -1240,13 +1251,14 @@ CATEGORY_EXCLUDE_PATTERNS = {
         r"|system[- ]on[- ]chip|systemverilog|hardware security verification|rtl benchmark|hardware description language\w*"
         r"|supervised optimism correction|image forgery|pixel contrast"
         r"|clock freezing|static side[- ]channel|risc-v mcus?|job postings?|stated salaries"
-        r"|humanoid[- ]incident|uptime monitoring|espressif|esp32)\b",
+        r"|humanoid[- ]incident|uptime monitoring|espressif|esp32"
+        r"|ai code generation, multimodal ai|archived:\s*grafana oncall|entered maintenance mode and was archived)\b",
         re.I,
     ),
     "cyber_red": re.compile(
         r"\b(triton kernel|gpu kernel|cuda graph|kernel optimization|lerobot|robot type|so follower|pick and place|so101"
         r"|palera1n|ios jailbreak|ipados|tvos|bridgeos|webos|smart tv|kindle|location spoofer"
-        r"|no jailbreak|without (?:needing to )?jailbreak|patch ios apps|jailbroken ps\d|playstation[- ]?\d|ps5[- ]?(?:homebrew|jailbreak)|ps4[- ]?(?:homebrew|jailbreak)"
+        r"|no jailbreak|without (?:needing to )?jailbreak|patch ios apps|decrypted ipa|frida[- ]ios[- ]dump|jailbroken device|jailbroken ps\d|playstation[- ]?\d|ps5[- ]?(?:homebrew|jailbreak)|ps4[- ]?(?:homebrew|jailbreak)"
         r"|homebrew app store|trollstore|cydia|airdrop spammer|clipboard manager for ios|file browser, app data manager"
         r"|ai[- ]gateway|llm[- ]router|r/chatgptjailbreak|dan prompts|untrammelled|hyperos|bootloader[- ]bypass|free[- ]sleep"
         r"|protein foundation model\w*|web2api|sub2api"
@@ -1265,7 +1277,7 @@ CATEGORY_EXCLUDE_PATTERNS = {
         re.I,
     ),
     "devsecops_coding": re.compile(
-        r"\b(robotic harness\w*|fine-grained manipulation|robot agents|radiomics|medical imag\w*|tumor|infinite-dataset-hub"
+        r"\b(robotic harness\w*|fine-grained manipulation|robot agents|universal robot policy|vlm as universal robot|radiomics|medical imag\w*|tumor|infinite-dataset-hub"
         r"|anime-unslop|character-captions|ai video agent|video[- ]editor|maplestory|mlua"
         r"|ardupilot|differential privacy|youtube video tracker|splash/landing page)\b"
         r"|自動生成したテキスト|東京工業大学",
@@ -1282,6 +1294,7 @@ CATEGORY_EXCLUDE_PATTERNS = {
         r"|bangla read-aloud|kontho pdf|mac(?:os)? photo library|free law project"
         r"|mange[- ]ocr|manga ocr|manga[- ]translate|manga[- ]translator|manga[- ]image[- ]translator|manga and manhwa|paperless[- ]ngx|teedy|indian[- ]anpr|captcha"
         r"|macos screenshot & recording tool|screenshot & recording tool|windrecorder|records everything on your screen|windows recall"
+        r"|html, css, and js processing|psparsehtml|11 indian languages|indicphotoocr|frenchcensus|paris population census"
         r"|physical intelligence|vision-language-action|japanese scene text|arabic-script|like marathi|hindi, urdu)\b|划词翻译|词典翻译|验证码|漫画ai翻译|漫画图片",
         re.I,
     ),
@@ -1341,7 +1354,10 @@ def is_relevant(item):
 
 
 SYNTHETIC_STUB_SLOP_RE = re.compile(
-    r"\b(?:proposed stub card|holo-stats 3d live|auto-generated stub)\b",
+    r"\b(?:proposed stub card|holo-stats 3d live|auto-generated stub"
+    r"|full \d[\d,]*[- ]?(?:paper|sample|row|item)s?\s+b2b\s+dataset\s+available\s+on\s+gumroad"
+    r"|official \d+[- ]sample production (?:teaser|preview)"
+    r"|10-in-1 mega-bundle)\b",
     re.I,
 )
 DEPRECATED_REDIRECT_RE = re.compile(
@@ -1349,7 +1365,8 @@ DEPRECATED_REDIRECT_RE = re.compile(
     r"|superseded by\s+https?://"
     r"|this repository (?:is|has been) (?:archived|deprecated)"
     r"|use https://github\.com/"
-    r"|the splash/landing page for\b)",
+    r"|the splash/landing page for\b)"
+    r"|entered maintenance mode and was archived\b|#\s*(?:🚨\s*)?archived:",
     re.I,
 )
 
@@ -1381,7 +1398,7 @@ def score_quality(item, license_bucket):
     if SYNTHETIC_STUB_SLOP_RE.search(body):
         score -= 50
         notes.append("synthetic_stub_slop")
-    elif DEPRECATED_REDIRECT_RE.search(body):
+    elif DEPRECATED_REDIRECT_RE.search(body[:320]):
         score -= 45
         notes.append("deprecated_or_redirect_stub")
 

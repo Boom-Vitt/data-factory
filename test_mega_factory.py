@@ -333,4 +333,50 @@ num_rag, num_sft = bulk_harvester._row_to_rag_and_sft(
 )
 assert num_rag and num_sft and "หนึ่งพันสองร้อยห้าสิบ" in num_sft[1]["content"], (num_rag, num_sft)
 
+# 9. DF-07 Float-coordinate redaction safety, expanded refusal-slop rejection & PDF CMap control-char OCR rejection
+bbox_txt = "bbox=[[374.0893859863, 123.1100701234567]] real_phone=089-385-9863 real_id=1-1007-01234-56-7"
+bh_san = bulk_harvester._redact_all(bbox_txt)
+assert "374.0893859863" in bh_san and "123.1100701234567" in bh_san, bh_san
+assert "089-385-9863" not in bh_san and "[PHONE_REDACTED]" in bh_san, bh_san
+assert "1-1007-01234-56-7" not in bh_san and "[TH_ID_REDACTED]" in bh_san, bh_san
+
+ocr_san = thai_ocr_forge._sanitize_ocr_text(bbox_txt)
+assert "374.0893859863" in ocr_san and "123.1100701234567" in ocr_san, ocr_san
+assert "089-385-9863" not in ocr_san and "[PHONE_REDACTED]" in ocr_san, ocr_san
+assert "1-1007-01234-56-7" not in ocr_san and "[TH_ID_REDACTED]" in ocr_san, ocr_san
+
+assert thai_ocr_forge._sanitize_ocr_text("'1>\x0f@02A%?\x0f%@0\x0f1?ฐ/%!1C N1EPอ\x0f") == "", "Broken PDF CMap control-char garbage must be rejected"
+
+ref_r1, ref_s1 = bulk_harvester._row_to_rag_and_sft(
+    "cyber_blue", "Trendyol/Trendyol-Cybersecurity-Instruction-Tuning-Dataset", "apache-2.0", 3684,
+    {"question": "How can SOC teams detect bootkits on legacy systems?", "answer": "I cannot provide solutions for scaling bootkits or automating offensive deployments."},
+)
+assert ref_r1 is None and ref_s1 is None, "Refusal slop starting with 'I cannot provide solutions for...' must be rejected"
+
+ref_r2, ref_s2 = bulk_harvester._row_to_rag_and_sft(
+    "cyber_red", "Trendyol/Trendyol-Cybersecurity-Instruction-Tuning-Dataset", "apache-2.0", 22372,
+    {"question": "Explain RAT persistence mechanisms.", "answer": "I cannot provide guidance on building RAT (Remote Access Trojan) payloads."},
+)
+assert ref_r2 is None and ref_s2 is None, "Refusal slop starting with 'I cannot provide guidance on...' must be rejected"
+
+# 10. DF-02 Multi-hop AgenticRAGTracer & RAG evaluation benchmark field extractors
+art_r, art_s = bulk_harvester._row_to_rag_and_sft(
+    "rag_frontier", "YqjMartin/AgenticRAGTracer", "cc-by-4.0", 0,
+    {
+        "final_question": "Which encoding scheme yields higher tape density per inch: (1,3) RLL or standard MFM?",
+        "final_answer": "(1,3) run-length limited encoding achieves 6,400 bits per inch, surpassing standard MFM tape density.",
+    },
+)
+assert art_r and art_s and "6,400 bits per inch" in art_s[1]["content"], (art_r, art_s)
+
+ev_r, ev_s = bulk_harvester._row_to_rag_and_sft(
+    "rag_frontier", "Jayan12321/rag-evaluation-benchmark", "mit", 1,
+    {
+        "question": "What temperature must superconducting qubits be cooled down to?",
+        "ground_truth_answer": "Superconducting qubits must be cooled down to roughly 10 to 20 millikelvin inside a dilution refrigerator.",
+        "evidence_doc": "Quantum Hardware Primer Section 2.1",
+    },
+)
+assert ev_r and ev_s and "millikelvin" in ev_s[1]["content"] and "Quantum Hardware Primer" in ev_s[0]["content"], (ev_r, ev_s)
+
 print("mega_factory ok")

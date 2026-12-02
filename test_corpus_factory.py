@@ -828,4 +828,66 @@ assert cf.is_relevant({
     "content": "Languages: th | Tasks: text-to-speech\nDescription: MakHamTTS Dataset voice id: newvoice female 50 hours.",
 }), "Legitimate Thai TTS dataset tagged Languages: th must stay relevant"
 
+# 16. DF-07 Base64 data-URI stripping, ANSI/C0/line-sep hygiene, Gumroad teaser slop, archived banners & off-topic guards
+b64_svg = "logo=data:image/svg+xml;base64," + ("PHN2Zz4=" * 12) + "&style=flat"
+san_b64 = cf.redact(b64_svg)
+assert "PHN2Zz4=" not in san_b64 and "[DATA_URI_STRIPPED]" in san_b64, san_b64
+
+ansi_and_ls = "Line1\u2028Line2\x85\x1b[4mDESC\x1b[0m\x0fClean AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+san_ctrl = cf.redact(ansi_and_ls)
+assert "\u2028" not in san_ctrl and "\x85" not in san_ctrl and "\x1b" not in san_ctrl and "\x0f" not in san_ctrl
+assert "wJalrXUtnFEMI" not in san_ctrl and "[REDACTED]" in san_ctrl
+assert len(json.dumps({"text": san_ctrl}, ensure_ascii=False).splitlines()) == 1
+
+gumroad_score, gumroad_notes = cf.score_quality({
+    "source": "huggingface-datasets",
+    "signals": {"downloads": 80, "recency": "2026-09-03"},
+    "content": (
+        "Dataset: beatsprom/ai-security-red-teaming-defense-2026\n"
+        "Description: Sample dataset of 30 audit-verified AI Security papers. "
+        "Full 1,000 Paper B2B Dataset Available on Gumroad. Official 100-sample production teaser." * 2
+    ),
+}, "free_commercial")
+assert gumroad_score < 60 and "synthetic_stub_slop" in gumroad_notes, (gumroad_score, gumroad_notes)
+
+arch_score, arch_notes = cf.score_quality({
+    "source": "github",
+    "signals": {"stars": 3800, "recency": "2026-03-24"},
+    "content": (
+        "Repository: grafana-cold-storage/oncall\n"
+        "Description: Developer-friendly incident response. # 🚨 Archived: Grafana OnCall OSS 🚨 "
+        "On 2025-03-11 Grafana OnCall (OSS) entered maintenance mode and was archived on 2026-03-24." * 2
+    ),
+}, "free_sharealike")
+assert arch_score < 60 and "deprecated_or_redirect_stub" in arch_notes, (arch_score, arch_notes)
+
+assert not cf.is_relevant({
+    "source": "github", "category": "thai_ocr", "title": "EvotecIT/HtmlTinkerX", "tags": ["html"],
+    "content": "Description: HtmlTinkerX is a powerful async C# library for HTML, CSS, and JS processing, document parsing, and PSParseHTML.",
+})
+assert not cf.is_relevant({
+    "source": "github", "category": "thai_ocr", "title": "Bhashini-IITJ/IndicPhotoOCR", "tags": ["ocr"],
+    "content": "Description: Comprehensive Scene Text Recognition Toolkit across 11 Indian Languages.",
+})
+assert not cf.is_relevant({
+    "source": "huggingface-datasets", "category": "thai_ocr", "title": "agomberto/FrenchCensus-handwritten-texts", "tags": ["fr"],
+    "content": "Description: POPP project for Paris Population Census handwriting text recognition.",
+})
+assert not cf.is_relevant({
+    "source": "github", "category": "cyber_red", "title": "AloneMonkey/frida-ios-dump", "tags": ["ios"],
+    "content": "Description: Pull a decrypted IPA from a jailbroken device using Frida.",
+})
+assert not cf.is_relevant({
+    "source": "huggingface-datasets", "category": "cyber_blue", "title": "AYI-NEDJIMI/ai-code-multimodal-en", "tags": [],
+    "content": "Description: Dataset: AI Code Generation, Multimodal AI & Small Language Models (EN) for software development.",
+})
+assert not cf.is_relevant({
+    "source": "github", "category": "rag_frontier", "title": "cbcoutinho/nextcloud-mcp-server", "tags": ["rag"],
+    "content": "Description: Nextcloud MCP Server connects AI assistants to your Nextcloud instance.",
+})
+assert not cf.is_relevant({
+    "source": "arxiv", "category": "devsecops_coding", "title": "RoMA: VLM as Universal Robot Policy via Environment Grounding", "tags": ["cs.RO"],
+    "content": "Abstract: Everyday world knowledge, coding, and 2D grounding give VLMs the capability to serve as a universal robot policy.",
+})
+
 print("corpus_factory ok")
