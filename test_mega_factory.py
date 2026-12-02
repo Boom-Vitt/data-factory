@@ -800,4 +800,16 @@ assert _swe_traj_r and _swe_traj_s and len(_swe_traj_s) == 2, (_swe_traj_r, _swe
 _docatlas_specs = [d for d in thai_ocr_forge.REAL_THAI_OCR_DATASETS if d["dataset"] == "ahmedheakl/docatlas_instruct"]
 assert len(_docatlas_specs) == 1 and _docatlas_specs[0]["thai_only"] is True and _docatlas_specs[0]["bucket"] == "free_commercial"
 
+# 25. DF-06 License Gate audit: quarantine tonygarg (Malpedia NC + Dolly SA) & hold Llama-3/DeepSeek-v1/copyleft-SWE RAG-only
+assert all(ds.lower() != "tonygarg/threat-intelligence-dataset" for _, ds, _ in bulk_harvester.VERIFIED_HF_ROW_SOURCES)
+for _ro_df06 in (
+    "sambanovasystems/attackqa",
+    "lemon42-ai/code_vulnerability_labeled_dataset",
+    "mjbommar/linux-cve-dossiers",
+    "r2e-gym/r2e-gym-subset",
+    "r2e-gym/r2e-gym-v1",
+    "swe-factory/swe-factory-gym",
+):
+    assert _ro_df06 in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES, _ro_df06
+
 print("mega_factory ok")

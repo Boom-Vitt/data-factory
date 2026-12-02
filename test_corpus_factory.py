@@ -969,4 +969,18 @@ assert cf.classify_license("apache-2.0", notes="Model: Azure OpenAI (GPT-4-class
 assert cf.classify_license("cc-by-4.0", notes="All 318,979 CVE descriptions were relabeled using Claude Sonnet 4.6")[0] == "to_buy_or_restricted"
 assert cf.classify_license("cc-by-4.0", notes="Verified reasoning traces from the O1 model on SWE-Bench")[0] == "to_buy_or_restricted"
 
+# 20. DF-06 License Gate audit (Malpedia NC + Dolly SA quarantine; Llama 3 / DeepSeek v1 / copyleft-SWE distillation audit)
+assert cf.classify_license("cc-by-4.0", canonical_id="hf-dataset:tonygarg/threat-intelligence-dataset")[0] == "to_buy_or_restricted"
+assert "hf-dataset:tonygarg/threat-intelligence-dataset" in cf.SFT_WEIGHT_TRAP_EXCLUSIONS
+_audit_models = {row["model"] for row in cf.DISTILLATION_AUDIT}
+for _m in (
+    "tonygarg/threat-intelligence-dataset (dataset)",
+    "sambanovasystems/attackqa (dataset)",
+    "lemon42-ai/Code_Vulnerability_Labeled_Dataset (dataset)",
+    "mjbommar/linux-cve-dossiers (dataset)",
+    "R2E-Gym/R2E-Gym-Subset & R2E-Gym-V1 (datasets)",
+    "SWE-Factory/SWE-Factory-Gym (dataset)",
+):
+    assert _m in _audit_models, _m
+
 print("corpus_factory ok")
