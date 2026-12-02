@@ -273,6 +273,12 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "sibivasanm/codesec-sast-dataset",
     "alirezaaminzadeh/purpleforge-exercises-synthetic",
     "adastracomputing/nixpkgs-security-patches",
+    "meralion/sea_audiobench_datasets_st",
+    "seallms/seabench-audio",
+    "neuralchemy/prompt-injection-technique",
+    "marin-community/swe-rebench-v2-codeworldmodeling",
+    "lottolabs/terminal-bench-2.1-qwen3.8-27b-traces",
+    "mteb/vidore3industrialqwen3vlembedding2breranking.v2",
 }
 
 SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
@@ -954,6 +960,13 @@ VERIFIED_HF_ROW_SOURCES = [
     ("devsecops_coding", "ChamaraVishwajithRajapaksha/Code_Vulnerability_Dataset", "mit"),
     ("devsecops_coding", "whitecircle/swe-rebench-v2-clean-python-tasks", "cc-by-4.0"),
     ("devsecops_coding", "OpenAgentLab/SWE-Bench_Verified_ABS", "apache-2.0"),
+    ("thai_nlp_code", "aisingapore/WangchanLION-Web", "odc-by"),
+    ("thai_speech", "MERaLiON/sea_audiobench_datasets_ST", "cc-by-4.0"),
+    ("thai_speech", "SeaLLMs/SeaBench-Audio", "apache-2.0"),
+    ("cyber_red", "neuralchemy/prompt-injection-technique", "apache-2.0"),
+    ("devsecops_coding", "marin-community/swe-rebench-v2-CodeWorldModeling", "cc-by-4.0"),
+    ("devsecops_coding", "Lottolabs/terminal-bench-2.1-qwen3.8-27b-traces", "mit"),
+    ("rag_frontier", "mteb/Vidore3IndustrialQwen3VLEmbedding2BReranking.v2", "cc-by-4.0"),
 ]
 
 _EXCLUDED_ROW_CIDS = (
