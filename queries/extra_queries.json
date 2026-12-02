@@ -4646,7 +4646,11 @@
       "all:((\"Breaking the Protocol\" OR \"MCPSec\" OR \"SMCP\" OR \"Model Context Protocol Ecosystem\") AND (\"MCP\" OR \"tool poisoning\" OR \"capability attestation\" OR \"security\")) AND (cat:cs.CR OR cat:cs.SE)",
       "all:((\"SEC-bench\" OR \"PrimeVul\" OR \"SWE-Gym\" OR \"DiverseVul\") AND (\"vulnerability\" OR \"patch\" OR \"sanitizer\" OR \"OSS-Fuzz\" OR \"benchmark\")) AND (cat:cs.CR OR cat:cs.SE)",
       "all:((\"CBOM\" OR \"AI-BOM\" OR \"CycloneDX\" OR \"OWASP Top 10 CI/CD\") AND (\"SLSA\" OR \"provenance\" OR \"attestation\" OR \"supply chain\" OR \"SBOM\")) AND (cat:cs.CR OR cat:cs.SE)",
-      "all:((\"zizmor\" OR \"poutine\" OR \"actionlint\" OR \"harden-runner\" OR \"GitHub Actions\") AND (\"script injection\" OR \"supply chain\" OR \"static analysis\" OR \"CI/CD\")) AND (cat:cs.CR OR cat:cs.SE)"
+      "all:((\"zizmor\" OR \"poutine\" OR \"actionlint\" OR \"harden-runner\" OR \"GitHub Actions\") AND (\"script injection\" OR \"supply chain\" OR \"static analysis\" OR \"CI/CD\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"Wild SBOMs\" OR \"Policy-driven Software Bill of Materials\" OR \"Reality Check on SBOM\" OR \"State of SBOM Tools\") AND (\"SBOM\" OR \"SPDX\" OR \"CycloneDX\" OR \"supply chain\" OR \"vulnerability\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"ChimangoScan\" OR \"Docker Hub Images\" OR \"Kubernetes Compliance Standards\" OR \"CIS Docker\") AND (\"Dockerfile\" OR \"container\" OR \"Kubernetes\" OR \"misconfiguration\" OR \"security\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"SUSVIBES\" OR \"LSCBench\" OR \"Last Secure Code Benchmark\" OR \"How Safe Are AI-Generated Patches\") AND (\"SWE-bench\" OR \"coding agent\" OR \"vulnerability\" OR \"patch\" OR \"security\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"SWE-Test\" OR \"VulContextBench\" OR \"CVE-Factory\" OR \"AgentBouncer\") AND (\"coding agent\" OR \"vulnerability\" OR \"CVE\" OR \"DevSecOps\" OR \"syscall\")) AND (cat:cs.CR OR cat:cs.SE)"
     ],
     "hf_datasets": [
       {
@@ -5101,6 +5105,30 @@
         "author": "OpenAgentLab",
         "sort": "downloads",
         "limit": 6
+      },
+      {
+        "search": "terminal-bench-2.1",
+        "author": "harborframework",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "terminal-bench-science",
+        "author": "harborframework",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "gspc-mcp",
+        "author": "csoai",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "cvefixes_for_ml",
+        "author": "ijakenorton",
+        "sort": "downloads",
+        "limit": 6
       }
     ],
     "github": [
@@ -5182,7 +5210,13 @@
       "repo:snyk/agent-scan",
       "repo:cisco-ai-defense/mcp-scanner",
       "repo:harbor-framework/harbor",
-      "repo:SWE-Gym/SWE-Gym"
+      "repo:SWE-Gym/SWE-Gym",
+      "repo:open-policy-agent/conftest",
+      "repo:kyverno/kyverno",
+      "repo:aquasecurity/kube-bench",
+      "repo:google/osv-scanner",
+      "repo:Checkmarx/kics",
+      "repo:indoor47/gh-workflow-hardener"
     ]
   }
 }

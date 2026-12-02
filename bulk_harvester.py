@@ -279,6 +279,8 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "marin-community/swe-rebench-v2-codeworldmodeling",
     "lottolabs/terminal-bench-2.1-qwen3.8-27b-traces",
     "mteb/vidore3industrialqwen3vlembedding2breranking.v2",
+    "csoai/gspc-mcp",
+    "ijakenorton/cvefixes_for_ml",
 }
 
 SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
@@ -967,6 +969,8 @@ VERIFIED_HF_ROW_SOURCES = [
     ("devsecops_coding", "marin-community/swe-rebench-v2-CodeWorldModeling", "cc-by-4.0"),
     ("devsecops_coding", "Lottolabs/terminal-bench-2.1-qwen3.8-27b-traces", "mit"),
     ("rag_frontier", "mteb/Vidore3IndustrialQwen3VLEmbedding2BReranking.v2", "cc-by-4.0"),
+    ("devsecops_coding", "csoai/gspc-mcp", "cc-by-4.0"),
+    ("devsecops_coding", "ijakenorton/cvefixes_for_ml", "mit"),
 ]
 
 _EXCLUDED_ROW_CIDS = (
@@ -3342,7 +3346,11 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
             try:
                 meta, _ = _http_json_with_headers(f"https://huggingface.co/api/datasets/{urllib.parse.quote(ds, safe='/')}", headers=hdrs, timeout=15)
                 sibs = [s.get("rfilename", "") for s in (meta.get("siblings") or []) if s.get("rfilename")]
-                _skip_shard_re = re.compile(r"(?:^|/)(?:rejected|discarded|failed)\.(?:parquet|jsonl|csv|json)$", re.I)
+                _skip_shard_re = re.compile(
+                    r"(?:^|/)(?:rejected|discarded|failed)\.(?:parquet|jsonl|csv|json)$"
+                    r"|(?:^|/)(?:tests|environment|fixtures?)/",
+                    re.I,
+                )
                 data_files = [f for f in sibs if f.endswith((".parquet", ".jsonl")) and not _skip_shard_re.search(f)]
                 if not data_files:
                     data_files = [f for f in sibs if f.endswith(".csv") and not _skip_shard_re.search(f)]
