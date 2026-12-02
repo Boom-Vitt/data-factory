@@ -13,6 +13,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import csv
 import hashlib
+import html
 import io
 import json
 import math
@@ -849,6 +850,13 @@ THAI_DENTAL_CLINICS = [
     "คลินิกทันตกรรมครอบครัวสุขุมวิท",
 ]
 
+THAI_EYE_CLINICS = [
+    "ศูนย์จักษุและวัดสายตาทัศนมาตร ปทุมวัน",
+    "คลินิกเฉพาะทางจักษุวิทยาและเลนส์สายตา อารีย์",
+    "ศูนย์ตรวจวัดสายตาและต้อกระจก รัชดาวิชัน",
+    "คลินิกจักษุแพทย์และทัศนมาตรครอบครัว บางนา",
+]
+
 THAI_DIAGNOSES = [
     ("J02.9 คอหอยอักเสบเฉียบพลัน มีไข้ต่ำและเจ็บคอ ๒ วัน", "ปฏิเสธประวัติแพ้ยา (NKDA)"),
     ("K29.7 กระเพาะอาหารอักเสบ ปวดจุกแน่นลิ้นปี่หลังอาหาร", "ปฏิเสธประวัติแพ้ยา (NKDA)"),
@@ -1653,10 +1661,58 @@ def _build_synthetic_sample(idx, rng, thai_pool):
             "er_triage_referral_slip",
             "dental_treatment_claim_slip",
             "physical_therapy_rehab_slip",
+            "ophthalmic_optometry_rx_slip",
         ])
         if med_variant in ("ipd_discharge_summary", "er_triage_referral_slip") and hosp.startswith(("ร้านขายยา", "คลินิก")):
             hosp = rng.choice([h for h in THAI_HOSPITALS if h.startswith(("โรงพยาบาล", "ศูนย์การแพทย์"))])
-        if med_variant == "dental_treatment_claim_slip":
+        if med_variant == "ophthalmic_optometry_rx_slip":
+            opt_id = f"OPT-{year}-{rng.randint(10000, 99999)}"
+            opt_lic = f"นทัศน์.{rng.randint(1010, 4999)}"
+            eye_hosp = hosp if hosp.startswith(("โรงพยาบาลทั่วไป", "ศูนย์การแพทย์")) else rng.choice(THAI_EYE_CLINICS)
+            od_sph = rng.choice(["-1.25", "-2.00", "-2.75", "-3.50", "+1.00", "+1.50"])
+            os_sph = rng.choice(["-1.50", "-2.25", "-2.75", "-3.25", "+1.25", "+1.75"])
+            od_cyl = rng.choice(["-0.50", "-0.75", "-1.00", "-1.25", "0.00"])
+            os_cyl = rng.choice(["-0.50", "-0.75", "-1.25", "0.00"])
+            od_ax = str(rng.choice([90, 95, 165, 175, 180])) if od_cyl != "0.00" else "-"
+            os_ax = str(rng.choice([85, 90, 170, 175, 180])) if os_cyl != "0.00" else "-"
+            add_pwr = rng.choice(["-", "+1.25", "+1.75", "+2.00"])
+            pd_half = round(rng.uniform(30.5, 33.5), 1)
+            pd_tot = round(pd_half * 2.0, 1)
+            lens_spec = rng.choice([
+                "เลนส์มัลติโค้ทกรองแสงสีฟ้า ย่อบาง Index 1.60 ป้องกันรังสี UV400",
+                "เลนส์โปรเกรสซีฟไร้รอยต่อ มุมมองกว้างพิเศษ Index 1.67 เคลือบกันรอยขีดข่วน",
+                "เลนส์เปลี่ยนสีอัตโนมัติเมื่อออกแดด (Photochromic Gray) Index 1.56",
+            ])
+            hdr_lines = [
+                eye_hosp,
+                f"ใบตรวจวัดสายตาและสั่งตัดเลนส์แว่นตา (Optometry Rx) | เลขที่: {opt_id} | HN: {hn}",
+                f"ผู้รับบริการ: {patient} | วันที่วัดสายตา: {day} {month} {year} | นักทัศนมาตร ({opt_lic}) | PD รวม: {pd_tot:.1f} มม.",
+            ]
+            tbl_rows = [
+                ["ข้างตา (Eye)", "ค่าสายตา (SPH)", "สายตาเอียง (CYL)", "องศาเอียง (AXIS)", "ค่าอ่านใกล้ (ADD)", "ระยะรูม่านตา (PD)"],
+                ["ตาขวา (OD)", f"{od_sph} D", f"{od_cyl} D", f"{od_ax}°" if od_ax != "-" else "-", add_pwr, f"{pd_half:.1f} มม."],
+                ["ตาซ้าย (OS)", f"{os_sph} D", f"{os_cyl} D", f"{os_ax}°" if os_ax != "-" else "-", add_pwr, f"{pd_half:.1f} มม."],
+            ]
+            ftr_lines = [f"ชนิดเลนส์ที่สั่งตัด: {lens_spec} | แนะนำตรวจวัดสายตาซ้ำทุก 12 เดือน"]
+            lines = [
+                *hdr_lines,
+                f"ตาขวา (OD): SPH {od_sph} D, CYL {od_cyl} D, AXIS {od_ax}, ADD {add_pwr}, PD {pd_half:.1f} มม.",
+                f"ตาซ้าย (OS): SPH {os_sph} D, CYL {os_cyl} D, AXIS {os_ax}, ADD {add_pwr}, PD {pd_half:.1f} มม.",
+                *ftr_lines,
+            ]
+            md = (
+                f"## {eye_hosp}\n"
+                f"- **เลขที่ใบวัดสายตา**: `{opt_id}` | **HN**: `{hn}` | **ผู้รับบริการ**: {patient} | **นักทัศนมาตร**: `{opt_lic}`\n"
+                f"- **วันที่วัดสายตา**: {day} {month} {year} | **ระยะห่างรูม่านตารวม (PD)**: `{pd_tot:.1f} มม.`\n\n"
+                "| ข้างตา (Eye) | ค่าสายตา (SPH) | สายตาเอียง (CYL) | องศาเอียง (AXIS) | ค่าอ่านใกล้ (ADD) | ระยะรูม่านตา (PD) |\n"
+                "|---|---:|---:|---:|---:|---:|\n"
+                f"| ตาขวา (OD) | {od_sph} D | {od_cyl} D | {od_ax + '°' if od_ax != '-' else '-'} | {add_pwr} | {pd_half:.1f} มม. |\n"
+                f"| ตาซ้าย (OS) | {os_sph} D | {os_cyl} D | {os_ax + '°' if os_ax != '-' else '-'} | {add_pwr} | {pd_half:.1f} มม. |\n\n"
+                f"*{ftr_lines[0]}*"
+            )
+            col_align = ["C", "R", "R", "C", "C", "R"]
+            struct_payload = {"hospital": eye_hosp, "opt_id": opt_id, "hn": hn, "patient": patient, "variant": med_variant, "od_sph": od_sph, "os_sph": os_sph, "pd_total_mm": pd_tot}
+        elif med_variant == "dental_treatment_claim_slip":
             dent_id = f"DNT-{year}-{rng.randint(10000, 99999)}"
             dent_lic = f"ท.{rng.randint(11000, 34999)}"
             dent_hosp = hosp if hosp.startswith(("โรงพยาบาลทั่วไป", "โรงพยาบาลชุมชน", "ศูนย์การแพทย์")) else rng.choice(THAI_DENTAL_CLINICS)
@@ -2071,13 +2127,49 @@ def _build_synthetic_sample(idx, rng, thai_pool):
             "same_day_messenger_pod",
             "dangerous_goods_hazmat_waybill",
             "bonded_customs_transit_waybill",
+            "smart_locker_pickup_waybill",
         ])
         sla_slot = rng.choice(["รอบนำจ่ายด่วนก่อน 12:00 น.", "นำจ่ายมาตรฐานภายใน 18:00 น.", "ควบคุมอุณหภูมิความเย็นตลอดสายส่ง"])
         hdr_lines = [
             f"{carrier}",
             f"เลขพัสดุ (Tracking): {track_no} | ศูนย์คัดแยก: {hub} [{route_code}]",
         ]
-        if waybill_variant == "dangerous_goods_hazmat_waybill":
+        if waybill_variant == "smart_locker_pickup_waybill":
+            locker_id = f"LCK-{rng.choice(['BKK', 'CNX', 'NON', 'SPK'])}-{rng.randint(101, 899)}"
+            slot_cell = f"{rng.choice(['S', 'M', 'L'])}{rng.randint(1, 4)}-{rng.randint(1, 24):02d}"
+            hold_hrs = rng.choice([48, 72])
+            locker_loc = rng.choice([
+                "จุดตู้ล็อกเกอร์อัจฉริยะ 24 ชม. สถานีรถไฟฟ้าพญาไท ทางออก 3",
+                "จุดตู้ล็อกเกอร์อัตโนมัติ ลานจอดรถชั้น B1 อาคารสำนักงานสีลม",
+                "จุดตู้รับพัสดุอัจฉริยะ หน้าอาคารนิติบุคคลคอนโดสุขุมวิท 71",
+            ])
+            hdr_lines.append(f"ใบปะหน้าฝากตู้ล็อกเกอร์อัจฉริยะ (Smart Locker): {locker_id} | ช่องตู้: {slot_cell}")
+            hdr_lines.append(f"ผู้ส่ง (Sender): {sender} — {src_addr}")
+            hdr_lines.append(f"ผู้รับพัสดุที่ตู้ (Recipient): {recipient} (โทรสำนักงาน: {office_tel}) — {locker_loc}")
+            tbl_rows = [
+                ["รหัสตู้ล็อกเกอร์", "ช่องฝากพัสดุ", "บรรจุภัณฑ์ / น้ำหนัก", "กำหนดรับภายใน", "เงื่อนไขรับพัสดุ / ชำระเงิน"],
+                [locker_id, slot_cell, f"{dim_box} ({weight_kg:.2f} กก.)", f"{hold_hrs} ชั่วโมง", f"สแกน QR / กดรหัสรับหน้าตู้ | {cod_line}"],
+            ]
+            col_align = ["C", "C", "L", "C", "L"]
+            ftr_lines = [f"หมายเหตุตู้ล็อกเกอร์: หากพ้นกำหนด {hold_hrs} ชม. พัสดุจะถูกนำกลับศูนย์คัดแยก {hub} | {note}"]
+            lines = [
+                *hdr_lines,
+                f"รหัสตู้: {locker_id} | ช่องตู้: {slot_cell} | {dim_box} ({weight_kg:.2f} กก.) | รับภายใน {hold_hrs} ชม. | {cod_line}",
+                *ftr_lines,
+            ]
+            md = (
+                f"## {carrier}\n"
+                f"- **เลขพัสดุ (Tracking)**: `{track_no}` | **ศูนย์คัดแยก**: `{hub}` [{route_code}]\n"
+                f"- **รหัสตู้ล็อกเกอร์อัจฉริยะ**: `{locker_id}` | **ช่องฝากพัสดุ**: `{slot_cell}`\n"
+                f"- **ผู้ส่ง (Sender)**: {sender} — {src_addr}\n"
+                f"- **ผู้รับพัสดุที่ตู้ (Recipient)**: {recipient} (โทรสำนักงาน: `{office_tel}`) — {locker_loc}\n\n"
+                "| รหัสตู้ล็อกเกอร์ | ช่องฝากพัสดุ | บรรจุภัณฑ์ / น้ำหนัก | กำหนดรับภายใน | เงื่อนไขรับพัสดุ / ชำระเงิน |\n"
+                "|---|---|---|---|---|\n"
+                f"| `{locker_id}` | `{slot_cell}` | {dim_box} ({weight_kg:.2f} กก.) | {hold_hrs} ชั่วโมง | สแกน QR / กดรหัสรับหน้าตู้ ({cod_line}) |\n\n"
+                f"- **หมายเหตุตู้ล็อกเกอร์**: หากพ้นกำหนด {hold_hrs} ชม. พัสดุจะถูกนำกลับศูนย์คัดแยก `{hub}` | {note}"
+            )
+            use_boxed_waybill = True
+        elif waybill_variant == "dangerous_goods_hazmat_waybill":
             dg_pool = [
                 ("UN3481", "Class 9 (แบตเตอรี่ลิเธียมไอออนในอุปกรณ์)", "PG II", "ห้ามโยนทับซ้อนและห้ามบรรทุกขึ้นอากาศยานโดยสาร"),
                 ("UN1263", "Class 3 (สีและสารเคลือบผิวอุตสาหกรรม)", "PG III", "เก็บห่างจากประกายไฟและความร้อนเกิน 40°C"),
@@ -2374,10 +2466,58 @@ def _build_synthetic_sample(idx, rng, thai_pool):
             "petty_cash_replenishment_ledger",
             "import_lc_landed_cost_sheet",
             "project_budget_variance_report",
+            "wht_pnd53_corporate_schedule",
         ])
         fy = rng.randint(2568, 2570)
 
-        if fin_variant == "project_budget_variance_report":
+        if fin_variant == "wht_pnd53_corporate_schedule":
+            filer_org = rng.choice(THAI_STORES)
+            filer_tax = "0105599" + "".join(str(rng.randint(0, 9)) for _ in range(6))
+            tax_month = rng.choice(["มกราคม", "มีนาคม", "มิถุนายน", "กันยายน", "ธันวาคม"])
+            title = f"ใบแนบ ภ.ง.ด. 53 สรุปรายการภาษีเงินได้นิติบุคคลหัก ณ ที่จ่าย ประจำเดือน{tax_month} พ.ศ. {fy}"
+            hdr_lines = [
+                title,
+                f"ผู้มีหน้าที่หักภาษี ณ ที่จ่าย: {filer_org} | เลขประจำตัวผู้เสียภาษี: {filer_tax}",
+            ]
+            tbl_rows = [["ลำดับ", "เลขผู้เสียภาษีผู้รับเงิน", "ชื่อนิติบุคคลผู้รับเงิน", "ประเภทเงินได้พึงประเมิน", "อัตรา", "จำนวนเงินที่จ่าย", "ภาษีที่หักนำส่ง"]]
+            md_lines = [
+                f"### {title}",
+                f"- **ผู้มีหน้าที่หักภาษี ณ ที่จ่าย**: {filer_org} | **เลขผู้เสียภาษี**: `{filer_tax}`",
+                "",
+                "| ลำดับ | เลขผู้เสียภาษีผู้รับเงิน | ชื่อนิติบุคคลผู้รับเงิน | ประเภทเงินได้พึงประเมิน | อัตรา | จำนวนเงินที่จ่าย | ภาษีที่หักนำส่ง |",
+                "|---:|---|---|---|---:|---:|---:|",
+            ]
+            lines = [*hdr_lines, " | ".join(tbl_rows[0])]
+            payees = rng.sample([s for s in THAI_STORES if s != filer_org], k=4)
+            inc_kinds = [
+                ("ค่าขนส่งพัสดุและโลจิสติกส์", 1),
+                ("ค่าโฆษณาและประชาสัมพันธ์ดิจิทัล", 2),
+                ("ค่าบริการบำรุงรักษาระบบและที่ปรึกษา", 3),
+                ("ค่าเช่าเครื่องจักรและอุปกรณ์สำนักงาน", 5),
+            ]
+            tot_paid = tot_tax = 0.0
+            struct_rows = []
+            for idx_p, payee_name in enumerate(payees, 1):
+                p_tax_id = "0105598" + "".join(str(rng.randint(0, 9)) for _ in range(6))
+                inc_desc, rate_pct = inc_kinds[(idx_p - 1) % len(inc_kinds)]
+                gross_amt = float(rng.randint(15, 190) * 1000)
+                wht_amt = round(gross_amt * (rate_pct / 100.0), 2)
+                tot_paid = round(tot_paid + gross_amt, 2)
+                tot_tax = round(tot_tax + wht_amt, 2)
+                r_cells = [str(idx_p), p_tax_id, payee_name, inc_desc, f"{rate_pct}%", f"{gross_amt:,.2f}", f"{wht_amt:,.2f}"]
+                tbl_rows.append(r_cells)
+                lines.append(" | ".join(r_cells))
+                md_lines.append(f"| {idx_p} | `{p_tax_id}` | {payee_name} | {inc_desc} | {rate_pct}% | {gross_amt:,.2f} | {wht_amt:,.2f} |")
+                struct_rows.append({"seq": idx_p, "payee_tax_id": p_tax_id, "payee": payee_name, "income_type": inc_desc, "rate_pct": rate_pct, "paid_thb": gross_amt, "wht_thb": wht_amt})
+            tot_row = ["รวม", "-", "รวมยอดเงินได้ที่จ่ายและภาษีหักนำส่งกรมสรรพากรทั้งสิ้น", "-", "-", f"{tot_paid:,.2f}", f"{tot_tax:,.2f}"]
+            tbl_rows.append(tot_row)
+            lines.append(" | ".join(tot_row))
+            md_lines.append(f"| **รวม** | **-** | **รวมยอดเงินได้ที่จ่ายและภาษีหักนำส่งกรมสรรพากรทั้งสิ้น** | **-** | **-** | **{tot_paid:,.2f}** | **{tot_tax:,.2f}** |")
+            ftr_lines = [f"ยื่นแบบ ภ.ง.ด. 53 อิเล็กทรอนิกส์ (e-Withholding Tax) ภายในวันที่ 15 ของเดือนถัดไป | รวมภาษีนำส่ง {tot_tax:,.2f} บาท"]
+            col_align = ["C", "C", "L", "L", "C", "R", "R"]
+            structured_fin = {"variant": fin_variant, "filer_tax_id": filer_tax, "period": f"{tax_month} {fy}", "total_paid_thb": tot_paid, "total_wht_thb": tot_tax, "rows": struct_rows}
+
+        elif fin_variant == "project_budget_variance_report":
             proj_org = rng.choice(THAI_STORES)
             proj_code = f"PRJ-{fy}-{rng.randint(100, 999)}"
             rep_q = rng.choice(["ไตรมาสที่ 1", "ไตรมาสที่ 2", "ไตรมาสที่ 3", "ไตรมาสที่ 4"])
@@ -3059,6 +3199,8 @@ def _apply_mesh_distortion(img, rng, is_handwriting, bg_fill):
             "handwriting_cursive_shear_accel",
             "handwriting_vowel_stack_breathing",
             "handwriting_form_line_hug",
+            "handwriting_wrist_arc_pivot",
+            "handwriting_clipboard_bottom_cramp",
         ])
     else:
         profile = rng.choice(["camera_page_curl", "camera_perspective_keystone", "camera_cylinder_bow"])
@@ -3078,6 +3220,8 @@ def _apply_mesh_distortion(img, rng, is_handwriting, bg_fill):
     accel_shear = rng.uniform(0.018, 0.052) * rng.choice([-1.0, 1.0])
     stack_amp = rng.uniform(1.6, 3.6)
     hug_lift = rng.uniform(2.0, 4.6)
+    wrist_arc = rng.uniform(2.4, 5.2) * rng.choice([-1.0, 1.0])
+    cramp_amp = rng.uniform(2.0, 4.8)
     persp_x = rng.uniform(-0.018, 0.018)
     persp_y = rng.uniform(-0.014, 0.014)
 
@@ -3131,6 +3275,16 @@ def _apply_mesh_distortion(img, rng, is_handwriting, bg_fill):
                 span_bell = math.sin(u * math.pi) ** 1.3
                 dy = -hug_lift * span_bell + 0.32 * wave_amp * math.sin(u * 3.0 * math.pi + phase)
                 dx = (slant * (0.8 + 0.4 * span_bell)) * (y - ph * 0.5) + 1.1 * (u - 0.5) * span_bell
+            elif profile == "handwriting_wrist_arc_pivot":
+                # Forearm/wrist sweep arc across wide Thai clauses with coupled radial character fan-out
+                u_rel = u - 0.45
+                dy = wrist_arc * (u_rel ** 2 - 0.12) + 0.35 * wave_amp * math.sin(u * wave_freq + phase)
+                dx = (slant + 0.032 * u_rel) * (y - ph * 0.5) + 1.25 * math.sin(u * math.pi + phase)
+            elif profile == "handwriting_clipboard_bottom_cramp":
+                # Unsupported palm near bottom of clipboard/pad causing progressive lower-row climb & horizontal squeeze
+                btm = max(0.0, (v - 0.35) / 0.65)
+                dy = -cramp_amp * (btm ** 1.4) * (0.4 + 0.6 * u) + 0.4 * wave_amp * math.sin(u * 3.4 * math.pi + phase)
+                dx = (slant - 0.022 * btm) * (y - ph * 0.5) - 1.8 * btm * (u ** 1.5)
             elif profile == "camera_perspective_keystone":
                 dx = persp_x * pw * (v - 0.5) * (u - 0.5) * 2.0 + slant * (y - ph * 0.5)
                 dy = persp_y * ph * (u - 0.5) * (v - 0.5) * 2.0 + wave_amp * math.sin(u * math.pi)
@@ -3667,6 +3821,21 @@ _THAI_PDF_BROKEN_COMBINING_SPACE_RE = re.compile(r"([\u0e01-\u0e2e\u0e31\u0e34-\
 _THAI_SINGLE_BROKEN_AA_RE = re.compile(r"(?<!สระ)([\u0e01-\u0e2e\u0e48-\u0e4b])[ \t]+(\u0e32)")
 _THAI_OCR_PROMPT_ECHO_RE = re.compile(
     r"แบ่งความยาวและความสูงของรูปภาพออกเป็น\s*\d+\s*ส่วน\s*แล้วช่วยดึงข้อความที่อยู่ในพิกัด"
+    r"|ดึงข้อความ(?:ทั้งหมด)?ในภาพ\s*(?:ทั้งหมด)?\s*แสดงออกมาเป็นข้อความ"
+    r"|กรุณาดึงข้อมูลตารางในรูปภาพนี้"
+    r"|แปลงข้อมูลสำคัญ(?:จาก|ใน)แผนภูมิเป็นโครงสร้าง\s*Dict\s*ในภาษา\s*Python"
+)
+_THAI_PDF_SARA_AM_CORRUPT_WORDS_RE = re.compile(
+    r"(?:ภำษำ|เอกสำร|กรุณำ|ประกำศ|กฎหมำย|รำยกำร|รำยละเอียด|หมำยเหตุ|มำตรำ|มำตรฐำน"
+    r"|ทำงกำร|รำชกำร|รำคำ|อำคำร|วิชำกำร|ประชำชน|อย่ำง|เท่ำนั้น|สำมำรถ|ตำรำง"
+    r"|พยำบำล|มหำวิทยำลัย|เจ้ำหน้ำที่|สำนักงำน|ธนำคำร|บริกำร|กำรศึกษำ|ควำม"
+    r"|มำตรกำร|พยำยำม|กล่ำว|รำยงำน|ภำยใต้|ภำยใน|ประมำณ|สภำพ|สถำนที่"
+    r"|โรงงำน|พนักงำน|โครงกำร|ธรรมชำติ|บริหำร|แห่งชำติ|ตำนำน)"
+)
+_OCR_UNDERSCORE_RULE_STUB_RE = re.compile(r"_{20,}")
+_OCR_SAFE_HTML_ENTITY_RE = re.compile(
+    r"&(?:nbsp|amp|quot|apos|#0?39|#x27|#160|#8203|#8211|#8212|#8216|#8217|#8220|#8221|#8230);",
+    re.I,
 )
 _OVERLONG_MD_HEADING_RE = re.compile(r"^#{7,}(\s+)", re.M)
 _EXCESS_INLINE_SPACES_RE = re.compile(r" {4,}")
@@ -3674,6 +3843,7 @@ _OCR_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u2060\ufeff]+")
 _OCR_HTML_COMMENT_RE = re.compile(r"<!--\s*(?:image|figure|page[-_ ]?break)\s*-->", re.I)
 _OCR_INLINE_HTML_TAG_RE = re.compile(r"</?(?:u|font|span)\b[^>]*>", re.I)
 _OCR_INLINE_REPEAT_RE = re.compile(r"([^\n|]{28,240}?)[ \t]+\1")
+_ORPHAN_THAI_COMBINING_RE = re.compile(r"(?:^|[\s#*|`(\[\"-])[\u0e31\u0e33\u0e34-\u0e3a\u0e47-\u0e4e]")
 
 
 def _format_nvidia_parse_blocks_to_markdown(obj):
@@ -3693,11 +3863,11 @@ def _format_nvidia_parse_blocks_to_markdown(obj):
             t = str(tables[idx]).strip()
         if not t:
             continue
-        if _THAI_GAMBLING_SPAM_RE.search(t) or _REPEATED_CHAR_FILLER_RE.search(t):
+        if _THAI_GAMBLING_SPAM_RE.search(t) or _REPEATED_CHAR_FILLER_RE.search(t) or _ORPHAN_THAI_COMBINING_RE.search(t):
             return ""
         t = _sanitize_ocr_text(t).strip()
-        if not t:
-            continue
+        if not t or _ORPHAN_THAI_COMBINING_RE.search(t):
+            return ""
         if cls_name == "Title" and not t.startswith("#"):
             blocks.append(f"# {t}")
         elif cls_name == "Section-header" and not t.startswith("#"):
@@ -3707,7 +3877,7 @@ def _format_nvidia_parse_blocks_to_markdown(obj):
     joined = "\n\n".join(blocks).strip()
     if not joined:
         return ""
-    if _THAI_GAMBLING_SPAM_RE.search(joined) or _REPEATED_CHAR_FILLER_RE.search(joined):
+    if _THAI_GAMBLING_SPAM_RE.search(joined) or _REPEATED_CHAR_FILLER_RE.search(joined) or _ORPHAN_THAI_COMBINING_RE.search(joined):
         return ""
     return joined
 
@@ -3760,6 +3930,16 @@ def _sanitize_ocr_text(txt_str):
         return ""
     if _THAI_OCR_PROMPT_ECHO_RE.search(txt_str):
         return ""
+    _sara_am_corrupt = _THAI_PDF_SARA_AM_CORRUPT_WORDS_RE.findall(txt_str)
+    if len(_sara_am_corrupt) >= 2:
+        return ""
+    if len(_sara_am_corrupt) == 1:
+        _cnt_am = txt_str.count("\u0e33")
+        _cnt_aa = txt_str.count("\u0e32")
+        if _cnt_am >= 6 and (_cnt_am / float(max(1, _cnt_aa + _cnt_am))) >= 0.70:
+            return ""
+    if _OCR_UNDERSCORE_RULE_STUB_RE.search(txt_str) and len(re.findall(r"[\u0e00-\u0e7f]", txt_str)) < 10:
+        return ""
     txt_str = txt_str.replace("\u0e4d\u0e32", "\u0e33")
     if _THAI_GAMBLING_SPAM_RE.search(txt_str) or _REPEATED_ALNUM_THAI_FILLER_RE.search(txt_str):
         return ""
@@ -3779,6 +3959,8 @@ def _sanitize_ocr_text(txt_str):
     txt_str = _OCR_ZERO_WIDTH_RE.sub("", txt_str)
     txt_str = _OCR_HTML_COMMENT_RE.sub("", txt_str)
     txt_str = _OCR_INLINE_HTML_TAG_RE.sub("", txt_str)
+    txt_str = _OCR_SAFE_HTML_ENTITY_RE.sub(lambda m: html.unescape(m.group(0)).replace("\u00a0", " "), txt_str)
+    txt_str = _OCR_ZERO_WIDTH_RE.sub("", txt_str)
     txt_str = _THAI_PDF_BROKEN_SPACE_AM_RE.sub("\\1\u0e33", txt_str)
     txt_str = _THAI_PDF_BROKEN_COMBINING_SPACE_RE.sub(r"\1\2", txt_str)
     txt_str = _THAI_SINGLE_BROKEN_AA_RE.sub(r"\1\2", txt_str)
@@ -3822,7 +4004,7 @@ def _html_table_to_markdown(html_str):
         cells = []
         for cell_m in re.finditer(r"<t[hd]\b[^>]*>(.*?)</t[hd]>", tr_m.group(1), flags=re.I | re.S):
             raw_c = re.sub(r"<br\s*/?>", " ", cell_m.group(1), flags=re.I)
-            clean_c = re.sub(r"<[^>]+>", "", raw_c)
+            clean_c = html.unescape(re.sub(r"<[^>]+>", "", raw_c)).replace("\u00a0", " ")
             clean_c = re.sub(r"\s+", " ", clean_c).strip().replace("|", "\\|")
             cells.append(clean_c)
         if any(cells):
@@ -4097,6 +4279,16 @@ def repair_ocr_labels(staging_dir=None):
                         continue
                     rid = obj.get("id") or ""
                     sha = obj.get("image_sha256") or ""
+                    rid_lo = str(rid).lower()
+                    im_lo = str(obj.get("image_path") or "").lower()
+                    if "/error/" in rid_lo or "_error." in rid_lo or "__error__" in im_lo or "_error." in im_lo:
+                        for _im_k in ("sample_image", "image_path"):
+                            _im_rel = obj.get(_im_k)
+                            if _im_rel:
+                                (staging / _im_rel).unlink(missing_ok=True)
+                        corrupt_removed += 1
+                        changed = True
+                        continue
                     if (rid and rid in seen_ids) or (sha and sha in seen_shas):
                         dups_removed += 1
                         changed = True
@@ -4104,7 +4296,11 @@ def repair_ocr_labels(staging_dir=None):
                     if "text" in obj:
                         txt = str(obj.get("text") or "").strip()
                         san = _sanitize_ocr_text(txt)
-                        if len(san.strip()) < 2:
+                        if len(san.strip()) < 2 or (lf.parent.name == "nvidia__OCR-Synthetic-Multilingual-v2" and _ORPHAN_THAI_COMBINING_RE.search(san)):
+                            for _im_k in ("sample_image", "image_path"):
+                                _im_rel = obj.get(_im_k)
+                                if _im_rel:
+                                    (staging / _im_rel).unlink(missing_ok=True)
                             corrupt_removed += 1
                             changed = True
                             continue
@@ -4307,6 +4503,11 @@ def repair_real_ocr_sft(staging_dir=None):
                 continue
 
         if src == "narawit16/thai-govern-test-ocr" and len(ans.strip()) < 45 and "\n" not in ans.strip():
+            pruned += 1
+            changed = True
+            continue
+
+        if src == "nvidia/OCR-Synthetic-Multilingual-v2" and _ORPHAN_THAI_COMBINING_RE.search(ans):
             pruned += 1
             changed = True
             continue

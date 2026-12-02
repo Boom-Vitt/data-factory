@@ -353,6 +353,8 @@ try:
         "handwriting_cursive_shear_accel",
         "handwriting_vowel_stack_breathing",
         "handwriting_form_line_hug",
+        "handwriting_wrist_arc_pivot",
+        "handwriting_clipboard_bottom_cramp",
     }, _hw_profiles
 except ImportError:
     pass
@@ -2205,5 +2207,95 @@ assert _inst_r and _inst_s and "หลักประกันสัญญา" i
 
 assert len(thai_ocr_forge.THAI_HANDWRITING_SENTENCES) >= 140
 assert len(thai_ocr_forge.THAI_RECEIPT_DOMAINS) >= 13
+
+# Master OCR Forge upgrade: Optometry Rx, Smart Locker Waybill, PND.53 Corporate WHT Schedule, Wrist/Clipboard distortions & SynthDoG orphan-combining gate
+assert thai_ocr_forge._format_nvidia_parse_blocks_to_markdown({
+    "block_classes": ["Text", "Title"],
+    "block_text": ["ในครั้งนี้ ก็ได้เน้นในเรื่องของการอน", "**ุรักษ์สืบสานผ้าพื้นเมือง**"],
+}) == "", "Orphaned Thai combining-mark SynthDoG pages must be rejected"
+
+_rng_m30 = random.Random(2026120215)
+_m30_variants = set()
+for _mi in range(1400):
+    _ms = thai_ocr_forge._build_synthetic_sample(_mi, _rng_m30, thai_ocr_forge.THAI_HANDWRITING_SENTENCES)
+    _mv = (_ms.get("structured") or {}).get("variant")
+    if _mv:
+        _m30_variants.add(_mv)
+for _req_m30 in ("ophthalmic_optometry_rx_slip", "smart_locker_pickup_waybill", "wht_pnd53_corporate_schedule"):
+    assert _req_m30 in _m30_variants, f"Missing synthetic variant {_req_m30}"
+
+try:
+    from PIL import Image as _PILImage2
+    _dummy_hw2 = _PILImage2.new("RGB", (320, 96), (252, 252, 250))
+    _seen_prof2 = set()
+    _rng_m30_mesh = random.Random(1507)
+    for _ in range(140):
+        _, _p2 = thai_ocr_forge._apply_mesh_distortion(_dummy_hw2, _rng_m30_mesh, is_handwriting=True, bg_fill=(252, 252, 250))
+        _seen_prof2.add(_p2)
+    assert {"handwriting_wrist_arc_pivot", "handwriting_clipboard_bottom_cramp"} <= _seen_prof2, _seen_prof2
+except ImportError:
+    pass
+
+# DF-07 Critic upgrades: hash-audit stub guard, BOM key strip, prose HTML entity unescape, Thai sara-am PDF font corruption, underscore-divider stubs, OCR prompt-echo & HTML entity unescape
+assert bulk_harvester._is_hash_audit_metadata_stub({
+    "id": "live_multiple_1048-275-0",
+    "category": "live_multiple",
+    "row_number": 1049,
+    "normalized_request_sha256": "0fef1f9b71038228574f13c0246ae772a6d860bf9e58857d17aa661455ec1a7d",
+    "catalog_sha256": "430632831193d423e6f8cd26ee7c319b2c89c7b5c7f178a8c5e46f2da20784de",
+    "source_family": "live_multiple",
+}), "Pure SHA256 audit/exclusion metadata stub must be rejected"
+assert not bulk_harvester._is_hash_audit_metadata_stub({
+    "id": "live_multiple_997-228-0",
+    "normalized_request_sha256": "0fef1f9b71038228574f13c0246ae772",
+    "prompt": "Call the Kubernetes policy checker tool to inspect namespace isolation and PodSecurity standards.",
+}), "Rows with real prompts alongside audit hashes must be preserved"
+assert bulk_harvester._row_to_rag_and_sft(
+    "devsecops_coding",
+    "pyuvraj/bfcl-v4-jev-routing",
+    "mit",
+    900,
+    {
+        "id": "live_multiple_1048-275-0",
+        "category": "live_multiple",
+        "row_number": 1049,
+        "normalized_request_sha256": "0fef1f9b71038228574f13c0246ae772a6d860bf9e58857d17aa661455ec1a7d",
+        "catalog_sha256": "430632831193d423e6f8cd26ee7c319b2c89c7b5c7f178a8c5e46f2da20784de",
+    },
+) == (None, None)
+
+_bom_rag, _ = bulk_harvester._row_to_rag_and_sft(
+    "thai_nlp_code",
+    "thanatchon36/illegal-lending-supervision",
+    "mit",
+    102,
+    {"\ufeffลำดับ": "102", "ประเภทผู้ให้บริการ": "Non-Bank สินเชื่อส่วนบุคคลภายใต้การกำกับของธนาคารแห่งประเทศไทย"},
+)
+assert _bom_rag and "\ufeff" not in _bom_rag and '"ลำดับ"' in _bom_rag, _bom_rag
+
+_prose_ent = bulk_harvester._redact_all("ภารกิจถ้ำหลวง &#8211; แถลงการณ์&nbsp;และ replace(/&/g, '&amp;')")
+assert "&#8211;" not in _prose_ent and "&nbsp;" not in _prose_ent and "–" in _prose_ent and "&amp;" in _prose_ent, _prose_ent
+
+assert thai_ocr_forge._sanitize_ocr_text(
+    "ยื่นวีซ่ำโชว์ตัวจะต้องนำเอกสำรตัวจริงทุกอย่ำงพร้อมสำเนำ อย่ำงละ 1 ชุด กรุณำกรอกข้อมูลให้ครบ"
+) == "", "PDF sara-aa -> sara-am font-encoding corruption must be rejected"
+assert thai_ocr_forge._sanitize_ocr_text(
+    "บริษัท อิสยาภรณ์พริ้นติ้ง จำกัด\n49 ตำบลหัวหนอง อำเภอบ้านไผ่ จังหวัดขอนแก่น 40110\nจำนวนเงิน 1,500.00 บาท"
+) != "", "Clean Thai invoice with legitimate sara-am words must be preserved"
+assert thai_ocr_forge._sanitize_ocr_text(
+    "- 2 - ___________________________________________________________________________________________ DISCLAIMER: THIS TEXT"
+) == "", "Underscore divider / English disclaimer OCR stub must be rejected"
+assert thai_ocr_forge._sanitize_ocr_text(
+    "ดึงข้อความทั้งหมดในภาพ แสดงออกมาเป็นข้อความธรรมดา"
+) == "", "ThaiOCRBench VQA prompt echo must be rejected"
+assert thai_ocr_forge._sanitize_ocr_text(
+    "แปลงข้อมูลสำคัญจากแผนภูมิเป็นโครงสร้าง Dict ในภาษา Python โดยต้องมีฟิลด์ 'title_th'"
+) == "", "ThaiOCRBench chart-dict prompt echo must be rejected"
+_ocr_ent = thai_ocr_forge._sanitize_ocr_text(
+    "<table><tbody><tr><td>ดูในหนังสือ &#x27;อัล - อัศลุ&#x27; (Inbound &amp; Outbound)</td></tr></tbody></table>"
+)
+assert "&#x27;" not in _ocr_ent and "&amp;" not in _ocr_ent and "'อัล - อัศลุ'" in _ocr_ent and "(Inbound & Outbound)" in _ocr_ent, _ocr_ent
+_md_tbl = thai_ocr_forge._html_table_to_markdown("<table><tr><th>รายการ</th><th>หมายเหตุ</th></tr><tr><td>A &amp; B</td><td>&#x27;ok&#x27;</td></tr></table>")
+assert "A & B" in _md_tbl and "'ok'" in _md_tbl, _md_tbl
 
 print("mega_factory ok")

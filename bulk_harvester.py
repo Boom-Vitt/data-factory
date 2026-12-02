@@ -306,9 +306,31 @@ _RL_CONTAINER_PATH_RE = re.compile(
 )
 
 
+_PROSE_HTML_ENTITY_MAP = {
+    "&nbsp;": " ",
+    "&#160;": " ",
+    "&#8203;": "",
+    "&#8211;": "\u2013",
+    "&#8212;": "\u2014",
+    "&#8216;": "\u2018",
+    "&#8217;": "\u2019",
+    "&#039;": "'",
+    "&#39;": "'",
+    "&#x27;": "'",
+    "&#8220;": "\u201c",
+    "&#8221;": "\u201d",
+    "&#8230;": "\u2026",
+}
+_PROSE_HTML_ENTITY_RE = re.compile(
+    r"&(?:nbsp|#160|#8203|#8211|#8212|#8216|#8217|#0?39|#x27|#8220|#8221|#8230);",
+    re.I,
+)
+
+
 def _redact_all(text):
     out = cf.redact(text or "")
     out = _HTML_STYLE_AND_LDJSON_RE.sub("", out)
+    out = _PROSE_HTML_ENTITY_RE.sub(lambda m: _PROSE_HTML_ENTITY_MAP.get(m.group(0).lower(), m.group(0)), out)
     out = THAI_PII_ID_RE.sub("[TH_ID_REDACTED]", out)
     out = THAI_PHONE_RE.sub("[PHONE_REDACTED]", out)
     out = _THAI_BROKEN_SPACE_AM_RE.sub("\\1\u0e33", out)
@@ -363,6 +385,29 @@ def _is_blind_vqa_metadata_stub(clean_dict):
     ocr_v = clean_dict.get("ocr")
     if isinstance(ocr_v, str) and len(ocr_v.strip()) >= 60 and '"BlockType"' not in ocr_v[:240]:
         return False
+    return True
+
+
+def _is_hash_audit_metadata_stub(clean_dict):
+    """Reject benchmark exclusion / selection-audit index rows containing only SHA256 hashes and row IDs."""
+    if not isinstance(clean_dict, dict):
+        return False
+    keys_lo = {str(k).strip().lower() for k in clean_dict.keys()}
+    has_audit_hash = bool(
+        keys_lo & {"normalized_request_sha256", "catalog_sha256", "exclusion_reason", "selection_audit", "audit_status"}
+    )
+    if not has_audit_hash:
+        return False
+    for prose_k in (
+        "text", "content", "prompt", "question", "instruction", "query", "input",
+        "answer", "response", "output", "solution", "code", "patch", "markdown",
+        "messages", "conversations", "functions", "tools", "expected_action",
+    ):
+        v = clean_dict.get(prose_k)
+        if isinstance(v, str) and len(v.strip()) >= 40:
+            return False
+        if isinstance(v, (list, dict)) and len(v) > 0:
+            return False
     return True
 
 
@@ -1684,16 +1729,17 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         if isinstance(_lv, str) and _lv.strip() and len(_lv.strip()) <= 64 and " " not in _lv.strip():
             if cf.classify_license(_lv.strip())[0] != "free_commercial":
                 return None, None
-    # Strip binary audio/image dicts and compressed test blobs from JSON text serialization
+    # Strip binary audio/image dicts, UTF-8 BOM key prefixes, and compressed test blobs from JSON text serialization
     clean_dict = {}
     for k, v in row_obj.items():
-        if str(k).lower() in ("private_test_cases", "image_bytes", "audio_bytes", "techniques_derived"):
+        k_clean = k.lstrip("\ufeff") if isinstance(k, str) else k
+        if str(k_clean).lower() in ("private_test_cases", "image_bytes", "audio_bytes", "techniques_derived"):
             continue
         if isinstance(v, dict) and ("bytes" in v or "array" in v):
             continue
         if isinstance(v, (bytes, bytearray)):
             continue
-        clean_dict[k] = v
+        clean_dict[k_clean] = v
 
     # 1. Native chat / multi-turn messages, conversations, trajectory or JSON trace schema
     chat_msgs = _extract_chat_messages(clean_dict)
@@ -3182,7 +3228,7 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
     ds_lo = ds_name.lower()
     if any(k in ds_lo for k in ("gym-runs", "rcp-ndcg", "economics_reports_v2", "docvqa_test", "infovqa_test", "tatdqa_test")):
         return None, None
-    if _is_rl_path_pointer_stub(clean_dict) or _is_blind_vqa_metadata_stub(clean_dict) or _is_bare_rdf_stub(clean_dict):
+    if _is_rl_path_pointer_stub(clean_dict) or _is_blind_vqa_metadata_stub(clean_dict) or _is_bare_rdf_stub(clean_dict) or _is_hash_audit_metadata_stub(clean_dict):
         return None, None
     if _is_non_cyber_safety_redteam_row(cat, clean_dict):
         return None, None
@@ -3351,6 +3397,7 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                 sibs = [s.get("rfilename", "") for s in (meta.get("siblings") or []) if s.get("rfilename")]
                 _skip_shard_re = re.compile(
                     r"(?:^|/)(?:rejected|discarded|failed)\.(?:parquet|jsonl|csv|json)$"
+                    r"|(?:^|/|[_-])(?:exclusions?|selection_audit|audit_log|manifest|metadata)\.(?:parquet|jsonl|csv|json)$"
                     r"|(?:^|/)(?:tests|environment|fixtures?)/",
                     re.I,
                 )
