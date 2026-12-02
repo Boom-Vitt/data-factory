@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-123751
+# 10-Bot Data Factory Council — round-20261202-124745
 
-- **Timestamp**: 2026-12-02T12:42:03.898698+00:00
+- **Timestamp**: 2026-12-02T12:50:32.046778+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 275 | **Duplicates Dropped**: 250
-- **Approved Free Commercial (RAG + Fine-tune)**: 5
+- **Candidates Scraped**: 282 | **Duplicates Dropped**: 272
+- **Approved Free Commercial (RAG + Fine-tune)**: 0
 - **Approved ShareAlike (RAG only, flagged)**: 0
 - **Routed to To-Buy / License Wishlist**: 1
-- **Rejected (Low Quality)**: 19
+- **Rejected (Low Quality)**: 9
 
 ## 10-Bot Debate Summary
 
@@ -31,6 +31,6 @@
 | `cyber_purple` | 0 | 0 | — |
 | `cyber_yellow` | 0 | 0 | — |
 | `devsecops_coding` | 0 | 0 | — |
-| `thai_ocr` | 3 | 0 | Pigeon111111/SeisLearner-RAG |
-| `thai_speech` | 1 | 0 | B-K/thai-w2p-ipa |
-| `thai_nlp_code` | 1 | 0 | pythainlp/oasst2_dpo_pairs_enth |
+| `thai_ocr` | 0 | 0 | — |
+| `thai_speech` | 0 | 0 | — |
+| `thai_nlp_code` | 0 | 0 | — |
