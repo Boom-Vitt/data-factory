@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-080809
+# 10-Bot Data Factory Council — round-20261202-080557
 
-- **Timestamp**: 2026-12-02T08:09:56.006405+00:00
+- **Timestamp**: 2026-12-02T08:16:55.435974+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 262 | **Duplicates Dropped**: 236
-- **Approved Free Commercial (RAG + Fine-tune)**: 6
-- **Approved ShareAlike (RAG only, flagged)**: 1
-- **Routed to To-Buy / License Wishlist**: 8
-- **Rejected (Low Quality)**: 11
+- **Candidates Scraped**: 918 | **Duplicates Dropped**: 731
+- **Approved Free Commercial (RAG + Fine-tune)**: 50
+- **Approved ShareAlike (RAG only, flagged)**: 5
+- **Routed to To-Buy / License Wishlist**: 63
+- **Rejected (Low Quality)**: 69
 
 ## 10-Bot Debate Summary
 
@@ -25,12 +25,12 @@
 
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
-| `rag_frontier` | 1 | 0 | Instinct-Reranker: From Ranking to Decisions in Retrieval |
-| `cyber_blue` | 0 | 0 | — |
-| `cyber_red` | 0 | 0 | — |
+| `rag_frontier` | 10 | 2 | Future-House/paper-qa |
+| `cyber_blue` | 4 | 1 | simbianai/cyber_defense_benchmark |
+| `cyber_red` | 10 | 1 | bountyyfi/invisible-prompt-injection |
 | `cyber_purple` | 0 | 0 | — |
-| `cyber_yellow` | 0 | 0 | — |
-| `devsecops_coding` | 5 | 1 | HeshamHaroon/Arabic_Function_Calling |
+| `cyber_yellow` | 1 | 0 | MustacheCase/zanadir |
+| `devsecops_coding` | 24 | 1 | kaifcodec/user-scanner |
 | `thai_ocr` | 0 | 0 | — |
 | `thai_speech` | 0 | 0 | — |
-| `thai_nlp_code` | 0 | 0 | — |
+| `thai_nlp_code` | 1 | 0 | pythainlp/thaigov-corpus |
