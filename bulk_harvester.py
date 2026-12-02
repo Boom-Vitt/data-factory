@@ -83,6 +83,10 @@ VERIFIED_HF_ROW_SOURCES = [
     ("thai_nlp_code", "pythainlp/thainer-corpus-v2.2", "cc-by-3.0"),
     ("thai_nlp_code", "wannaphong/thai-tourist-attraction-text", "odc-by"),
     ("thai_nlp_code", "pythainlp/oasst2_thai_top1_chat_format", "apache-2.0"),
+    ("thai_nlp_code", "pythainlp/wisesight_sentiment", "cc0-1.0"),
+    ("thai_nlp_code", "pythainlp/blognone_news", "cc-by-3.0"),
+    ("thai_nlp_code", "nectec/nrct_instruction_dataset", "mit"),
+    ("thai_nlp_code", "pythainlp/thai-cc-license", "cc0-1.0"),
     ("thai_speech", "typhoon-ai/thai-dialect-isan-dataset", "apache-2.0"),
     ("thai_speech", "pythainlp/MakHamTTS-dataset", "cc-by-4.0"),
     ("thai_speech", "pythainlp/som_tts_dataset", "cc-by-4.0"),
@@ -95,6 +99,9 @@ VERIFIED_HF_ROW_SOURCES = [
     ("thai_speech", "Porameht/processed-cv-17-th-130k", "cc0-1.0"),
     ("thai_speech", "lomasub/thai_asr_corrected", "cc-by-4.0"),
     ("thai_speech", "lunarlist/edited_common_voice", "mit"),
+    ("thai_speech", "narawongsa/thai-number-verbalization", "cc-by-4.0"),
+    ("thai_speech", "typhoon-ai/gigaspeech2-typhoon", "cc-by-4.0"),
+    ("thai_speech", "FILM6912/th-en-zh-tts-200k", "cc-by-4.0"),
     ("rag_frontier", "G4KMU/t2-ragbench", "cc-by-4.0"),
     ("rag_frontier", "KaLM-Embedding/KaLM-reranker-training-data", "mit"),
     ("rag_frontier", "cross-encoder/ettin-reranker-v1-data", "apache-2.0"),
@@ -836,6 +843,39 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         or clean_dict.get("system")
         or ""
     )
+
+    # Ranked multi-answer instruction rows (e.g., nectec/nrct_instruction_dataset with answers + scores)
+    if q and not a and isinstance(clean_dict.get("answers"), list) and clean_dict["answers"]:
+        cand_ans = clean_dict["answers"]
+        cand_scores = clean_dict.get("scores")
+        best_idx = 0
+        if isinstance(cand_scores, list) and len(cand_scores) == len(cand_ans):
+            try:
+                best_idx = max(range(len(cand_ans)), key=lambda idx_s: float(cand_scores[idx_s]))
+            except Exception:
+                best_idx = 0
+        if isinstance(cand_ans[best_idx], str) and cand_ans[best_idx].strip():
+            a = cand_ans[best_idx].strip()
+
+    # Thai TTS / ASR number verbalization & BAHTTEXT rows (e.g., narawongsa/thai-number-verbalization)
+    if cat == "thai_speech" and not q and clean_dict.get("number") is not None and clean_dict.get("thai_words"):
+        num_s = _redact_all(str(clean_dict.get("number")).strip())
+        th_dig = _redact_all(str(clean_dict.get("thai_digits") or "").strip())
+        th_w = _redact_all(str(clean_dict.get("thai_words") or "").strip())
+        baht_w = _redact_all(str(clean_dict.get("baht_text") or "").strip())
+        if num_s and th_w and _passes_category_lang_gate(cat, clean_dict, f"{th_w} {baht_w}"):
+            parts = [f"คำอ่านภาษาไทย: {th_w}"]
+            if th_dig:
+                parts.append(f"เลขไทย: {th_dig}")
+            if baht_w:
+                parts.append(f"จำนวนเงิน (BAHTTEXT): {baht_w}")
+            ans_s = " | ".join(parts)
+            rag_text = f"Dataset: {ds_name} (row #{row_idx})\nThai Speech Number Verbalization: {num_s} -> {ans_s}"
+            sft_msgs = [
+                {"role": "user", "content": f"แปลงตัวเลข {num_s} เป็นคำอ่านภาษาไทยสำหรับระบบแปลงข้อความเป็นเสียงพูด (TTS) พร้อมเลขไทยและคำอ่านจำนวนเงินบาท"},
+                {"role": "assistant", "content": ans_s},
+            ]
+            return rag_text, sft_msgs
 
     # Thai speech transcript & G2P rows
     if cat == "thai_speech" and not q and (

@@ -304,4 +304,33 @@ id_md = thai_ocr_forge._format_meta_row_to_markdown({
 })
 assert "นาง ธิดา เผ่ารอด" in id_md and "หมู่ที่ 4" in id_md, id_md
 
+# 8. DF-01 Thai form variants (utility_bill_notice, bank_transfer_slip) + NRCT/number-verbalization extractors
+hw_variants = set()
+for idx_h in range(260):
+    sh = thai_ocr_forge._build_synthetic_sample(idx_h, rng2, thai_ocr_forge.THAI_HANDWRITING_SENTENCES)
+    if sh["doc_type"] == "handwriting_form":
+        hw_variants.add(sh["structured"]["variant"])
+assert {"application", "saraban_memo", "shipping_slip", "utility_bill_notice", "bank_transfer_slip"}.issubset(hw_variants), hw_variants
+
+nrct_rag, nrct_sft = bulk_harvester._row_to_rag_and_sft(
+    "thai_nlp_code", "nectec/nrct_instruction_dataset", "mit", 0,
+    {
+        "instruction": "ปรับปรุงการสะกดผิดของหัวข้อวิจัยต่อไปนี้ให้ถูกต้อง : แนวโน้มโรคมะเร็งปอด จังหยัดขอนแก่น",
+        "answers": ["คำตอบคะแนนต่ำ", "แนวโน้มโรคมะเร็งปอด จังหวัดขอนแก่น"],
+        "scores": [2, 9],
+    },
+)
+assert nrct_rag and nrct_sft and "จังหวัดขอนแก่น" in nrct_sft[1]["content"], (nrct_rag, nrct_sft)
+
+num_rag, num_sft = bulk_harvester._row_to_rag_and_sft(
+    "thai_speech", "narawongsa/thai-number-verbalization", "cc-by-4.0", 0,
+    {
+        "number": "1250.50",
+        "thai_digits": "๑๒๕๐.๕๐",
+        "thai_words": "หนึ่งพันสองร้อยห้าสิบจุดห้าศูนย์",
+        "baht_text": "หนึ่งพันสองร้อยห้าสิบบาทห้าสิบสตางค์",
+    },
+)
+assert num_rag and num_sft and "หนึ่งพันสองร้อยห้าสิบ" in num_sft[1]["content"], (num_rag, num_sft)
+
 print("mega_factory ok")
