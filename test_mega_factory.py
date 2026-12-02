@@ -2298,4 +2298,129 @@ assert "&#x27;" not in _ocr_ent and "&amp;" not in _ocr_ent and "'อัล - �
 _md_tbl = thai_ocr_forge._html_table_to_markdown("<table><tr><th>รายการ</th><th>หมายเหตุ</th></tr><tr><td>A &amp; B</td><td>&#x27;ok&#x27;</td></tr></table>")
 assert "A & B" in _md_tbl and "'ok'" in _md_tbl, _md_tbl
 
+# DF-02 Frontier RAG: verified FinQARetrieval + Vidore3 BM25s Reranking v2 sources & clean MTEB passage/query extractor
+_v_df02_r2 = {ds for cat, ds, _ in bulk_harvester.VERIFIED_HF_ROW_SOURCES if cat == "rag_frontier"}
+for _req_r2 in (
+    "mteb/FinQARetrieval",
+    "mteb/Vidore3ComputerScienceBM25sReranking.v2",
+    "mteb/Vidore3FinanceEnBM25sReranking.v2",
+    "mteb/Vidore3EnergyBM25sReranking.v2",
+    "mteb/Vidore3IndustrialBM25sReranking.v2",
+    "mteb/Vidore3PhysicsBM25sReranking.v2",
+):
+    assert _req_r2 in _v_df02_r2, f"Missing DF-02 verified source {_req_r2}"
+    assert _req_r2.lower() in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES, f"DF-02 eval source must be RAG-only: {_req_r2}"
+
+_mteb_p_rag, _mteb_p_sft = bulk_harvester._row_to_rag_and_sft(
+    "rag_frontier",
+    "mteb/FinQARetrieval",
+    "mit",
+    1,
+    {
+        "id": "000000000",
+        "title": "Entergy Corp 2015 MD&A",
+        "text": "Entergy Corporation and subsidiaries management financial discussion and analysis of net revenue changes in 2015.",
+    },
+)
+assert _mteb_p_rag and "Document ID: 000000000" in _mteb_p_rag and "Record:" not in _mteb_p_rag and _mteb_p_sft is None, (_mteb_p_rag, _mteb_p_sft)
+
+_mteb_q_rag, _mteb_q_sft = bulk_harvester._row_to_rag_and_sft(
+    "rag_frontier",
+    "mteb/Vidore3FinanceEnBM25sReranking.v2",
+    "cc-by-4.0",
+    2,
+    {
+        "language": "english",
+        "id": "query-test-308",
+        "text": "How do the annual amounts planned for investments in rail freight differ from inland waterway freight?",
+    },
+)
+assert _mteb_q_rag and "Query ID: query-test-308 (english)" in _mteb_q_rag and "Record:" not in _mteb_q_rag and _mteb_q_sft is None, (_mteb_q_rag, _mteb_q_sft)
+
+# DF-03 Cyber Blue & Purple: verified SOC Playbook RAG, UNSW-NB15 IDS & CVE RiskRank sources + extractors
+for _v_df03_r2 in (
+    ("cyber_blue", "alirezaaminzadeh/soc-playbook-rag-corpus"),
+    ("cyber_blue", "lacg030175/UNSW-NB15"),
+    ("cyber_purple", "alirezaaminzadeh/cve-riskrank"),
+):
+    assert _v_df03_r2 in _verified_set, _v_df03_r2
+    assert _v_df03_r2[1].lower() in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES, _v_df03_r2
+
+_socpb_r, _socpb_s = bulk_harvester._row_to_rag_and_sft(
+    "cyber_blue",
+    "alirezaaminzadeh/soc-playbook-rag-corpus",
+    "apache-2.0",
+    0,
+    {
+        "chunk_id": "pb-t1110-bruteforce::playbook",
+        "doc_id": "pb-t1110-bruteforce",
+        "doc_title": "Playbook T1110 password spray",
+        "text": "Alert cluster: more than 25 Windows 4625 failures in 10 minutes against a single account; escalate on 4624 success.",
+    },
+)
+assert _socpb_r and "Playbook T1110 password spray" in _socpb_r and "Record:" not in _socpb_r and _socpb_s is None, (_socpb_r, _socpb_s)
+
+_socpb_q_r, _socpb_q_s = bulk_harvester._row_to_rag_and_sft(
+    "cyber_blue",
+    "alirezaaminzadeh/soc-playbook-rag-corpus",
+    "apache-2.0",
+    1,
+    {
+        "id": "q1",
+        "question": "Password spray with 30 Windows 4625 failures in 10 minutes. What is the first action and when do I escalate?",
+        "expected_doc_id": "pb-t1110-bruteforce",
+        "expected_keywords": ["10", "4624"],
+    },
+)
+assert _socpb_q_r and "pb-t1110-bruteforce" in _socpb_q_r and "4624" in _socpb_q_r and _socpb_q_s is None, (_socpb_q_r, _socpb_q_s)
+
+_unsw_r, _unsw_s = bulk_harvester._row_to_rag_and_sft(
+    "cyber_blue",
+    "lacg030175/UNSW-NB15",
+    "cc-by-4.0",
+    0,
+    {
+        "proto": "tcp",
+        "service": "http",
+        "state": "FIN",
+        "dur": 0.42,
+        "Spkts": 12,
+        "Dpkts": 8,
+        "sbytes": 1420,
+        "dbytes": 620,
+        "rate": 45.2,
+        "sttl": 254,
+        "dttl": 252,
+        "tcprtt": 0.05,
+        "ct_state_ttl": 1,
+        "attack_cat": "Exploits",
+        "label": 1,
+    },
+)
+assert _unsw_r and "MALICIOUS" in _unsw_r and "attack_cat=Exploits" in _unsw_r and "Record:" not in _unsw_r and _unsw_s is None, (_unsw_r, _unsw_s)
+
+_cverr_r, _cverr_s = bulk_harvester._row_to_rag_and_sft(
+    "cyber_purple",
+    "alirezaaminzadeh/cve-riskrank",
+    "mit",
+    0,
+    {
+        "cve_id": "CVE-2024-3400",
+        "published": "2024-04-12",
+        "description": "A command injection vulnerability in the GlobalProtect feature of Palo Alto Networks PAN-OS software allows unauthenticated remote code execution.",
+        "cvss_base_score": 10.0,
+        "cvss_severity": "CRITICAL",
+        "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H",
+        "primary_cwe": "CWE-77",
+        "vendors": "paloaltonetworks",
+        "products": "pan-os",
+        "is_kev": 1,
+        "has_exploit_ref": 1,
+        "has_patch_ref": 1,
+        "kev_ransomware": "Unknown",
+        "kev_required_action": "Apply mitigations per vendor instructions.",
+    },
+)
+assert _cverr_r and "CVE-2024-3400" in _cverr_r and "is_kev=1" in _cverr_r and "Record:" not in _cverr_r and _cverr_s is None, (_cverr_r, _cverr_s)
+
 print("mega_factory ok")
