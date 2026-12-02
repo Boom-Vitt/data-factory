@@ -1526,6 +1526,11 @@
         "limit": 8
       },
       {
+        "search": "owasp-asi",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
         "search": "living off the land",
         "sort": "downloads",
         "limit": 8
@@ -1563,7 +1568,7 @@
       "org:meta-llama PurpleLlama",
       "org:ethz-spylab agentdojo",
       "\"owasp\" \"llm\" OR \"genai\" \"top-10\" OR \"red-teaming\" stars:>100 pushed:>2025-01-01",
-      "org:mitre atlas-data OR atlas-navigator",
+      "org:mitre-atlas atlas-data OR atlas-navigator",
       "\"pint-benchmark\" OR \"RepoGuardBench\" OR \"agent-redteam-benchmark\" OR \"AgenticRed\" OR \"mitre-atlas\" stars:>15",
       "\"deepteam\" OR \"promptfoo\" OR \"pyrit\" OR \"garak\" \"owasp\" OR \"mitre\" OR \"red-team\" stars:>100 pushed:>2025-06-01",
       "org:LOLBAS-Project OR org:GTFOBins stars:>500",
