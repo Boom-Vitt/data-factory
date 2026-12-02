@@ -586,10 +586,15 @@ def probe_dir_writable(path, timeout_sec=3.0):
 
 
 def resolve_root(nas_dir=None, staging_dir=None):
-    """Return (active_root, nas_target, using_nas)."""
+    """Return (active_root, nas_target, using_nas).
+
+    Always use local staging as single write master on the production host unless DATA_FACTORY_DIRECT_NAS=1,
+    preventing two-master split-brain with bulk_harvester and thai_ocr_forge before SMB3 NAS replication.
+    """
     nas_target = Path(nas_dir or os.environ.get("DATA_FACTORY_NAS") or DEFAULT_NAS_DIR).expanduser()
     staging = Path(staging_dir or os.environ.get("DATA_FACTORY_STAGING") or DEFAULT_STAGING_DIR).expanduser()
-    if probe_dir_writable(nas_target):
+    is_prod_smb_mount = (nas_target == DEFAULT_NAS_DIR.expanduser())
+    if (not is_prod_smb_mount or os.environ.get("DATA_FACTORY_DIRECT_NAS") == "1") and probe_dir_writable(nas_target):
         return nas_target, nas_target, True
     staging.mkdir(parents=True, exist_ok=True)
     return staging, nas_target, False

@@ -56,6 +56,7 @@ def sync_to_nas_smb3(
     subdir="data-factory",
     offload_over_gb=30.0,
     timeout_sec=600,
+    allow_shrink=False,
 ):
     """Incrementally upload new/changed files from staging_dir to \\\\nas_host\\share\\subdir."""
     staging = Path(staging_dir or os.environ.get("DATA_FACTORY_STAGING") or DEFAULT_STAGING).expanduser()
@@ -76,6 +77,8 @@ def sync_to_nas_smb3(
             "--offload-over-gb", str(offload_over_gb),
             "--json",
         ]
+        if allow_shrink:
+            cmd.append("--allow-shrink")
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_sec)
         if r.returncode == 0 and r.stdout.strip():
             try:
@@ -91,7 +94,7 @@ def sync_to_nas_smb3(
     lock_fh = open(lock_path, "w")
     try:
         fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
-        return _sync_to_nas_smb3_locked(staging, nas_host, share, subdir, offload_over_gb, smbclient)
+        return _sync_to_nas_smb3_locked(staging, nas_host, share, subdir, offload_over_gb, smbclient, allow_shrink=allow_shrink)
     finally:
         try:
             fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
@@ -99,11 +102,16 @@ def sync_to_nas_smb3(
             lock_fh.close()
 
 
-def _sync_to_nas_smb3_locked(staging, nas_host, share, subdir, offload_over_gb, smbclient):
+def _sync_to_nas_smb3_locked(staging, nas_host, share, subdir, offload_over_gb, smbclient, allow_shrink=False):
     u, pw = _load_nas_credentials()
     smbclient.register_session(nas_host, username=u, password=pw, connection_timeout=45)
     base = f"\\\\{nas_host}\\{share}\\{subdir}"
     smbclient.makedirs(base, exist_ok=True, connection_timeout=45)
+    for stale_rel in ("state\\scrape.lock", "state\\continuous_runner.lock", "state\\.smb_sync.lock", "state\\nas_sync.lock", "index.sqlite", "state\\catalog.sqlite"):
+        try:
+            smbclient.remove(f"{base}\\{stale_rel}")
+        except OSError:
+            pass
 
     manifest_path = staging / "state" / "nas_synced_manifest.json"
     manifest = {}
@@ -182,7 +190,11 @@ def _sync_to_nas_smb3_locked(staging, nas_host, share, subdir, offload_over_gb, 
         if ext in (".sqlite", ".jsonl"):
             try:
                 rst = smbclient.stat(dst, connection_timeout=30)
-                if rst.st_size > expected_size:
+                if expected_size == 0 and rst.st_size > 0:
+                    if tmp_snap is not None:
+                        tmp_snap.unlink(missing_ok=True)
+                    continue
+                if not allow_shrink and rst.st_size > expected_size:
                     if tmp_snap is not None:
                         tmp_snap.unlink(missing_ok=True)
                     continue
@@ -302,6 +314,7 @@ def main():
     s1.add_argument("--share", default="models")
     s1.add_argument("--subdir", default="data-factory")
     s1.add_argument("--offload-over-gb", type=float, default=30.0)
+    s1.add_argument("--allow-shrink", action="store_true")
     s1.add_argument("--json", action="store_true")
 
     s2 = sub.add_parser("inspect")
@@ -317,6 +330,7 @@ def main():
             share=args.share,
             subdir=args.subdir,
             offload_over_gb=args.offload_over_gb,
+            allow_shrink=args.allow_shrink,
         )
         print(json.dumps(res, ensure_ascii=False) if args.json else res["message"])
         if not res.get("ok"):

@@ -1,6 +1,6 @@
 # Open-Weight Model Distillation & Synthetic Data Rights Audit
 
-Updated: 2026-12-02 03:04 UTC
+Updated: 2026-12-02 03:37 UTC
 
 | Model | Category | License | Distillation Status | Commercial Synthetic Data | Notes |
 |---|---|---|---|:---:|---|
@@ -63,3 +63,4 @@ Updated: 2026-12-02 03:04 UTC
 | [racineai/VDR_colpali-VisRAG-vdr (dataset)](https://huggingface.co/datasets/racineai/VDR_colpali-VisRAG-vdr) | Multimodal RAG | `Apache-2.0 (re-upload) / unlicensed GPT-4o VisRAG-Ret-Train-Synthetic-data` | **FORBIDDEN_COMMERCIAL** | — | Third-party re-upload bundling openbmb/VisRAG-Ret-Train-Synthetic-data (unlicensed + GPT-4o VLM pseudo-queries); quarantined. |
 | [G4KMU/ragtopia (dataset)](https://huggingface.co/datasets/G4KMU/ragtopia) | RAG Benchmark | `MIT (card) / CC-BY-SA-4.0 HotpotQA + FeTaQA` | **SHAREALIKE_EXCLUDED** | — | Empty README bundles CC-BY-SA-4.0 HotpotQA and FeTaQA; reclassified ShareAlike (RAG/eval-only, excluded from commercial SFT). |
 | [rag-datasets/rag-mini-wikipedia (dataset)](https://huggingface.co/datasets/rag-datasets/rag-mini-wikipedia) | RAG Benchmark | `CC-BY-3.0 (card) / Wikipedia CC-BY-SA-3.0` | **SHAREALIKE_EXCLUDED** | — | Derived from Wikipedia Q&A corpus (CC-BY-SA-3.0 ShareAlike); reclassified ShareAlike (RAG/eval-only, excluded from commercial SFT). |
+| [G4KMU/t2-ragbench (dataset)](https://huggingface.co/datasets/G4KMU/t2-ragbench) | RAG Benchmark | `CC-BY-4.0 (card) / LLaMA 3.3-70B reformulation` | **FORBIDDEN_OTHER_MODELS** | — | README states questions were reformulated with LLaMA 3.3-70B; held RAG-only out of non-Llama commercial SFT. |

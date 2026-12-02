@@ -115,6 +115,12 @@ VERIFIED_HF_ROW_SOURCES = [
     ("thai_nlp_code", "pythainlp/blognone_news", "cc-by-3.0"),
     ("thai_nlp_code", "nectec/nrct_instruction_dataset", "mit"),
     ("thai_nlp_code", "pythainlp/thai-cc-license", "cc0-1.0"),
+    ("thai_nlp_code", "pythainlp/thai-constitution-corpus", "cc0-1.0"),
+    ("thai_nlp_code", "airesearch/thai-bar-exam-judging", "cc-by-4.0"),
+    ("thai_nlp_code", "typhoon-ai/typhoon-s-sovereign-capability-dataset", "odc-by"),
+    ("thai_nlp_code", "openthaigpt/thai-qa-multiturn-answer-dataset", "apache-2.0"),
+    ("thai_nlp_code", "iapp/aimo-validation-aime-th", "apache-2.0"),
+    ("thai_nlp_code", "iapp/aime_2024-th", "mit"),
     ("thai_speech", "typhoon-ai/thai-dialect-isan-dataset", "apache-2.0"),
     ("thai_speech", "pythainlp/MakHamTTS-dataset", "cc-by-4.0"),
     ("thai_speech", "pythainlp/som_tts_dataset", "cc-by-4.0"),
@@ -130,6 +136,7 @@ VERIFIED_HF_ROW_SOURCES = [
     ("thai_speech", "narawongsa/thai-number-verbalization", "cc-by-4.0"),
     ("thai_speech", "typhoon-ai/gigaspeech2-typhoon", "cc-by-4.0"),
     ("thai_speech", "FILM6912/th-en-zh-tts-200k", "cc-by-4.0"),
+    ("thai_speech", "hotdogs/thai-speech-20k", "cc-by-4.0"),
     ("thai_speech", "kadirnar/codecbench-multilingual-v1", "cc-by-4.0"),
     ("rag_frontier", "KaLM-Embedding/KaLM-reranker-training-data", "mit"),
     ("rag_frontier", "cross-encoder/ettin-reranker-v1-data", "apache-2.0"),
@@ -260,6 +267,14 @@ VERIFIED_HF_ROW_SOURCES = [
     ("devsecops_coding", "AYI-NEDJIMI/oauth-api-security-en", "apache-2.0"),
     ("devsecops_coding", "AYI-NEDJIMI/owasp-top10-en", "apache-2.0"),
     ("devsecops_coding", "alirezaaminzadeh/agentshield-bench", "apache-2.0"),
+    ("devsecops_coding", "galcan/terraform_sec", "apache-2.0"),
+    ("devsecops_coding", "SASVAAI/terraform-multicloud", "cc-by-4.0"),
+    ("devsecops_coding", "AYI-NEDJIMI/devsecops-pipeline-en", "apache-2.0"),
+    ("devsecops_coding", "AYI-NEDJIMI/supply-chain-security", "apache-2.0"),
+    ("devsecops_coding", "nebius/SWE-rebench-V2", "cc-by-4.0"),
+    ("devsecops_coding", "nebius/SWE-rebench", "cc-by-4.0"),
+    ("devsecops_coding", "R2E-Gym/R2E-Gym-Subset", "apache-2.0"),
+    ("devsecops_coding", "mteb/MultiSWEbenchRR", "mit"),
 ]
 
 
@@ -901,6 +916,12 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         or clean_dict.get("document")
         or clean_dict.get("description")
     )
+    # Prefer full step-by-step solution when answer is a short numeric/scalar value (e.g. AIME/MATH-500)
+    sol_text = clean_dict.get("solution") or clean_dict.get("canonical_solution")
+    if isinstance(sol_text, str) and len(sol_text.strip()) >= 20 and a is not None and not isinstance(a, (list, dict)):
+        a_short = str(a).strip()
+        if len(a_short) < 20 and sol_text.strip() != a_short:
+            a = f"{sol_text.strip()}\n\nFinal Answer: {a_short}" if a_short else sol_text.strip()
     ctx = (
         clean_dict.get("context")
         or clean_dict.get("positive_contexts")
@@ -1168,7 +1189,12 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                 if not data_files:
                     _skip_meta = ("dataset_infos.json", "dataset_dict.json", "config.json", "build_stats.json", "state.json", "metadata.json")
                     data_files = [f for f in sibs if f.endswith(".json") and not Path(f).name.lower().endswith(_skip_meta)]
-                train_first = sorted(data_files, key=lambda x: (0 if "train" in x.lower() else 1, x))
+                def _shard_sort_key(path_s):
+                    lo = path_s.lower()
+                    thai_prio = 0 if (cat.startswith("thai_") and re.search(r"(?:^|/|_|-)(?:th|tha|thai)(?:/|_|-|\.)", lo)) else 1
+                    train_prio = 0 if "train" in lo else 1
+                    return (thai_prio, train_prio, path_s)
+                train_first = sorted(data_files, key=_shard_sort_key)
                 cur_info["files"] = train_first[:30]
                 cur_info["csv_checked"] = True
                 cur_info["json_checked"] = True
