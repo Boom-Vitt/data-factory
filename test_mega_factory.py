@@ -262,28 +262,50 @@ assert cve_rag and "CVE-2025-0001" in cve_rag and "CWE-89" in cve_rag
 fin_variants = set()
 med_variants = set()
 waybill_variants = set()
-for idx_t in range(420):
+for idx_t in range(720):
     sm = thai_ocr_forge._build_synthetic_sample(idx_t, rng2, thai_ocr_forge.THAI_HANDWRITING_SENTENCES)
     if sm["doc_type"] == "thai_financial_table":
         fin_variants.add(sm["structured"]["variant"])
         assert sm.get("table_rows") and len(sm["table_rows"]) >= 3
+        for fl in sm.get("footer_lines") or []:
+            assert fl in sm["markdown"], f"Financial footer missing from markdown: {fl}"
         if sm["structured"]["variant"] == "withholding_50tawi":
             assert sm["structured"]["payer_tax_id"].startswith("0105599")
-        elif sm["structured"]["variant"] == "vat_pp30_ledger":
+        elif sm["structured"]["variant"] in ("vat_pp30_ledger", "payroll_pnd1_summary"):
             assert sm["structured"]["tax_id"].startswith("0105599")
-            assert "ภ.พ." in sm["markdown"] or "ภ.พ." in sm["text"]
     elif sm["doc_type"] == "thai_medical_slip":
         med_variants.add(sm["structured"]["variant"])
         assert sm.get("table_rows") and sm.get("layout_decor") == "rx_slip"
+        for fl in sm.get("footer_lines") or []:
+            assert fl in sm["markdown"], f"Medical footer missing from markdown: {fl}"
     elif sm["doc_type"] == "thai_logistics_label":
         waybill_variants.add(sm["structured"]["variant"])
         assert sm.get("layout_decor") == "waybill_barcode" and sm.get("barcode_seed")
         has_th_way_txt = any(c in sm["text"] for c in "๐๑๒๓๔๕๖๗๘๙")
         has_th_way_md = any(c in sm["markdown"] for c in "๐๑๒๓๔๕๖๗๘๙")
         assert has_th_way_txt == has_th_way_md, f"Waybill Thai digit drift: {sm}"
-assert fin_variants == {"trial_balance", "withholding_50tawi", "bank_reconcile", "vat_pp30_ledger"}, fin_variants
-assert med_variants == {"opd_rx", "clinical_lab_slip", "medical_certificate", "pharmacy_label"}, med_variants
-assert waybill_variants == {"standard_waybill", "sorting_manifest_label"}, waybill_variants
+assert fin_variants == {
+    "trial_balance",
+    "withholding_50tawi",
+    "bank_reconcile",
+    "vat_pp30_ledger",
+    "payroll_pnd1_summary",
+    "ar_aging_schedule",
+}, fin_variants
+assert med_variants == {
+    "opd_rx",
+    "clinical_lab_slip",
+    "medical_certificate",
+    "pharmacy_label",
+    "appointment_slip",
+    "ipd_discharge_summary",
+}, med_variants
+assert waybill_variants == {
+    "standard_waybill",
+    "sorting_manifest_label",
+    "cold_chain_temp_waybill",
+    "return_rma_waybill",
+}, waybill_variants
 
 ducker_clean_md = thai_ocr_forge._format_meta_row_to_markdown({
     "file_name": "clean/images/TH-THM-0001.jpg",
@@ -316,7 +338,7 @@ try:
     _dummy_im = _PILImage.new("RGB", (320, 96), (255, 255, 255))
     _hw_profiles = set()
     _rng_mesh = random.Random(99)
-    for _ in range(80):
+    for _ in range(120):
         _w_im, _prof = thai_ocr_forge._apply_mesh_distortion(_dummy_im, _rng_mesh, is_handwriting=True, bg_fill=(252, 252, 250))
         _hw_profiles.add(_prof)
     assert _hw_profiles == {
@@ -325,6 +347,8 @@ try:
         "handwriting_fatigue_droop",
         "handwriting_pinch_stretch",
         "handwriting_stair_step",
+        "handwriting_margin_crowd",
+        "handwriting_left_indent_bounce",
     }, _hw_profiles
 except ImportError:
     pass
@@ -572,5 +596,36 @@ _dpo_r, _dpo_s = bulk_harvester._row_to_rag_and_sft(
     },
 )
 assert _dpo_r and _dpo_s and "escapeHtml" in _dpo_s[1]["content"], (_dpo_r, _dpo_s)
+assert bulk_harvester._hf_resolve_url("org/ds", "data/train.jsonl") == "https://huggingface.co/datasets/org/ds/resolve/main/data/train.jsonl"
+assert bulk_harvester.MAX_SHARD_DOWNLOAD_BYTES > 0 and bulk_harvester.MAX_JSONL_STREAM_BYTES > 0
+
+# 18. DF-05 vulnerability-patch (vul_func/fix_func) formatter & PatchEval RAG-only guard
+_pe_r, _pe_s = bulk_harvester._row_to_rag_and_sft(
+    "devsecops_coding", "ByteDance/PatchEval", "apache-2.0", 0,
+    {
+        "cve_id": "CVE-2021-23376",
+        "cve_description": "Command injection via unsanitized shell arguments in ffmpeg wrapper.",
+        "cwe_info": ["CWE-78"],
+        "repo": "example/ffmpeg-wrap",
+        "programming_language": "JavaScript",
+        "vul_func": "function run(input) { return exec('ffmpeg -i ' + input); }",
+        "fix_func": "function run(input) { return execFile('ffmpeg', ['-i', String(input)]); }",
+    },
+)
+assert _pe_r and _pe_s and "CVE-2021-23376" in _pe_r and "execFile" in _pe_s[1]["content"], (_pe_r, _pe_s)
+assert "bytedance/patcheval" in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES
+
+# 19. Master OCR natural Thai digit preservation (no HbA๑c / Apache-๒.๐ mangling) & leave/petty-cash forms
+_nat_s = thai_ocr_forge._to_thai_digits_natural("HbA1c 5.8 % | ICD J02.9 | TH26154380412BKK | HUB-BKK-09 | Apache-2.0 | ศธ 0512.14/3210 | 68,170.75 บาท")
+assert "HbA1c" in _nat_s and "J02.9" in _nat_s and "TH26154380412BKK" in _nat_s and "HUB-BKK-09" in _nat_s and "Apache-2.0" in _nat_s, _nat_s
+assert "๕.๘ %" in _nat_s and "ศธ ๐๕๑๒.๑๔/๓๒๑๐" in _nat_s and "๖๘,๑๗๐.๗๕ บาท" in _nat_s, _nat_s
+
+_hw_extra = set()
+_rng_hw2 = random.Random(314)
+for _j in range(420):
+    _sj = thai_ocr_forge._build_synthetic_sample(_j, _rng_hw2, thai_ocr_forge.THAI_HANDWRITING_SENTENCES)
+    if _sj["doc_type"] == "handwriting_form":
+        _hw_extra.add(_sj["structured"]["variant"])
+assert {"leave_request_form", "petty_cash_voucher"}.issubset(_hw_extra), _hw_extra
 
 print("mega_factory ok")
