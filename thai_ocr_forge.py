@@ -210,21 +210,23 @@ REAL_THAI_OCR_DATASETS = [
         "bucket": "free_commercial",
         "kind": "parquet_images",
         "thai_only": True,
+        "eval_only": True,
         "max_shards_per_cycle": 1,
         "max_shard_mb": 400,
         "extract_png_samples_per_shard": 40,
-        "description": "OpenDataLab PM4Bench-QGO synthetic multilingual OCR corpus with Thai script rows & embedded images (Apache-2.0, Thai slice)",
+        "description": "OpenDataLab PM4Bench-QGO synthetic multilingual OCR corpus with Thai script rows & embedded images (Apache-2.0, eval/RAG-only)",
     },
     {
         "dataset": "Reubencf/Adaption-low-resource-doc-qa",
-        "license": "cc-by-4.0",
-        "bucket": "free_commercial",
+        "license": "cc-by-sa-4.0",
+        "bucket": "free_sharealike",
         "kind": "parquet_images",
         "thai_only": True,
+        "eval_only": True,
         "max_shards_per_cycle": 3,
         "max_shard_mb": 140,
         "extract_png_samples_per_shard": 50,
-        "description": "Public-domain scanned Thai magazines & newspapers from archive.org with verbatim OCR (Gemma 4 31B, CC-BY-4.0, Thai slice)",
+        "description": "Archive.org scanned Thai magazines & newspapers with OCR/Gemma-4 annotations (held ShareAlike eval/RAG-only due to unfiltered CC-BY-SA pages)",
     },
     {
         "dataset": "typhoon-ai/ThaiOCRBench",
@@ -805,6 +807,14 @@ THAI_HOSPITALS = [
     "คลินิกเฉพาะทางอายุรกรรมและหัวใจ ลาดพร้าว",
     "ศูนย์สุขภาพชุมชนอันดามัน-ภูเก็ต แผนกผู้ป่วยนอก",
     "โรงพยาบาลส่งเสริมสุขภาพตำบลบางเขน งานเวชกรรม",
+]
+
+THAI_DENTAL_CLINICS = [
+    "คลินิกทันตกรรมบางกอกสไมล์ สาขาลาดพร้าว",
+    "ศูนย์ทันตกรรมเฉพาะทางปิ่นเกล้าและรากฟันเทียม",
+    "คลินิกทันตกรรมอารีย์เดนทัลแคร์",
+    "ศูนย์ทันตกรรมดิจิทัลสยาม-ปทุมวัน",
+    "คลินิกทันตกรรมครอบครัวสุขุมวิท",
 ]
 
 THAI_DIAGNOSES = [
@@ -1549,7 +1559,7 @@ def _build_synthetic_sample(idx, rng, thai_pool):
         if med_variant == "dental_treatment_claim_slip":
             dent_id = f"DNT-{year}-{rng.randint(10000, 99999)}"
             dent_lic = f"ท.{rng.randint(11000, 34999)}"
-            dent_hosp = hosp if not hosp.startswith("ร้านขายยา") else "คลินิกทันตกรรมและเวชกรรมปิ่นเกล้า"
+            dent_hosp = hosp if hosp.startswith(("โรงพยาบาลทั่วไป", "โรงพยาบาลชุมชน", "ศูนย์การแพทย์")) else rng.choice(THAI_DENTAL_CLINICS)
             proc_pool = [
                 ("#16, #26", "ขูดหินปูนทั้งปากและขัดฟันขจัดคราบจุลินทรีย์ (Full-Mouth Scaling)", 900.0),
                 ("#36", "อุดฟันวัสดุสีเหมือนฟันชนิดบ่มด้วยแสง 2 ด้าน (Composite Filling)", 1200.0),
@@ -3560,6 +3570,10 @@ _THAI_OCR_PROMPT_ECHO_RE = re.compile(
 )
 _OVERLONG_MD_HEADING_RE = re.compile(r"^#{7,}(\s+)", re.M)
 _EXCESS_INLINE_SPACES_RE = re.compile(r" {4,}")
+_OCR_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u2060\ufeff]+")
+_OCR_HTML_COMMENT_RE = re.compile(r"<!--\s*(?:image|figure|page[-_ ]?break)\s*-->", re.I)
+_OCR_INLINE_HTML_TAG_RE = re.compile(r"</?(?:u|font|span)\b[^>]*>", re.I)
+_OCR_INLINE_REPEAT_RE = re.compile(r"([^\n|]{28,240}?)[ \t]+\1")
 
 
 def _format_nvidia_parse_blocks_to_markdown(obj):
@@ -3662,11 +3676,16 @@ def _sanitize_ocr_text(txt_str):
             return ""
     txt_str = _THAI_ID_RE.sub("[TH_ID_REDACTED]", txt_str)
     txt_str = _THAI_PHONE_RE.sub("[PHONE_REDACTED]", txt_str)
+    txt_str = _OCR_ZERO_WIDTH_RE.sub("", txt_str)
+    txt_str = _OCR_HTML_COMMENT_RE.sub("", txt_str)
+    txt_str = _OCR_INLINE_HTML_TAG_RE.sub("", txt_str)
     txt_str = _THAI_PDF_BROKEN_SPACE_AM_RE.sub("\\1\u0e33", txt_str)
     txt_str = _THAI_PDF_BROKEN_COMBINING_SPACE_RE.sub(r"\1\2", txt_str)
     txt_str = _THAI_SINGLE_BROKEN_AA_RE.sub(r"\1\2", txt_str)
     txt_str = _OVERLONG_MD_HEADING_RE.sub(r"######\1", txt_str)
     txt_str = _EXCESS_INLINE_SPACES_RE.sub("  ", txt_str)
+    txt_str = _OCR_INLINE_REPEAT_RE.sub(r"\1", txt_str)
+    txt_str = re.sub(r"\n{3,}", "\n\n", txt_str).strip()
     # Collapse exact consecutive duplicate OCR lines (>= 20 chars)
     if "\n" in txt_str:
         deduped_lines = []
@@ -4149,6 +4168,18 @@ def repair_real_ocr_sft(staging_dir=None):
         im_lo = str(obj.get("image_path") or "").lower()
 
         if "/error/" in rid_lo or "_error." in rid_lo or "__error__" in im_lo or "_error." in im_lo:
+            pruned += 1
+            changed = True
+            continue
+        if src.strip().lower() in (
+            "reubencf/magazines-multilingual-vqa",
+            "reubencf/adaption-low-resource-doc-qa",
+            "datasetman/pm4bench-qgo-train",
+            "ahmedheakl/docatlas-bench",
+            "typhoon-ai/thaiocrbench",
+            "openthaigpt/thai-ocr-evaluation",
+            "botnick/netra-thai-accounting-synth",
+        ):
             pruned += 1
             changed = True
             continue

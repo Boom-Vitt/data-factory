@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-02T07:50:08.246013+00:00",
+  "updated_at": "2026-12-02T07:53:52.152385+00:00",
   "last_round": "round-20261202-074840",
   "total_unique_indexed": 11853,
   "using_nas": false,
@@ -13,7 +13,7 @@
   },
   "category_breakdown": {
     "cyber_blue": {
-      "free_commercial": 334,
+      "free_commercial": 333,
       "free_sharealike": 136,
       "pruned_post_review": 11,
       "rejected_off_topic": 380,
@@ -29,8 +29,8 @@
       "to_buy_or_restricted": 142
     },
     "cyber_red": {
-      "free_commercial": 392,
-      "free_sharealike": 164,
+      "free_commercial": 391,
+      "free_sharealike": 165,
       "pruned_post_review": 23,
       "rejected_off_topic": 526,
       "rejected_quality": 11,
@@ -42,7 +42,7 @@
       "pruned_post_review": 15,
       "rejected_off_topic": 447,
       "rejected_quality": 10,
-      "to_buy_or_restricted": 282
+      "to_buy_or_restricted": 283
     },
     "devsecops_coding": {
       "free_commercial": 629,
@@ -53,8 +53,8 @@
       "to_buy_or_restricted": 400
     },
     "rag_frontier": {
-      "free_commercial": 850,
-      "free_sharealike": 310,
+      "free_commercial": 848,
+      "free_sharealike": 312,
       "pruned_post_review": 38,
       "rejected_off_topic": 871,
       "rejected_quality": 15,
@@ -65,24 +65,24 @@
       "free_sharealike": 77,
       "pruned_post_review": 13,
       "rejected_off_topic": 572,
-      "rejected_quality": 14,
-      "to_buy_or_restricted": 194
+      "rejected_quality": 13,
+      "to_buy_or_restricted": 195
     },
     "thai_ocr": {
-      "free_commercial": 219,
-      "free_sharealike": 68,
+      "free_commercial": 218,
+      "free_sharealike": 69,
       "pruned_post_review": 14,
-      "rejected_off_topic": 191,
+      "rejected_off_topic": 190,
       "rejected_quality": 5,
-      "to_buy_or_restricted": 130
+      "to_buy_or_restricted": 131
     },
     "thai_speech": {
-      "free_commercial": 66,
+      "free_commercial": 65,
       "free_sharealike": 27,
       "pruned_post_review": 6,
       "rejected_off_topic": 246,
       "rejected_quality": 1,
-      "to_buy_or_restricted": 101
+      "to_buy_or_restricted": 102
     }
   }
 }

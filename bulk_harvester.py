@@ -226,10 +226,16 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "openvoiceos/tts-test-sentence",
     "ibm-research/watsonxdocsqa",
     "lyon-nlp/mteb-fr-reranking-alloprof-s2p",
-    "mteb/nanoscifactretrieval",
     "mteb/vidore3computerscienceocrretrieval",
     "mteb/vidore3financeenocrretrieval",
     "mteb/vidore3industrialocrretrieval",
+    "nvidia/techqa-rag-eval",
+    "pdj555/hard-rag-evals",
+    "mteb/vidore3energyocrretrieval",
+    "mteb/vidore3hrocrretrieval",
+    "mteb/vidore3pharmaceuticalsocrretrieval",
+    "mteb/vidore3physicsocrretrieval",
+    "mteb/vidore3financefrocrretrieval",
     "k3nn3dy/blueteam-v11",
     "pirocheto/phishing-url",
     "dizzzy0x00/llmgen-phishing-email-dataset",
@@ -253,6 +259,16 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "chamaravishwajithrajapaksha/code_vulnerability_dataset",
     "whitecircle/swe-rebench-v2-clean-python-tasks",
     "openagentlab/swe-bench_verified_abs",
+    "typhoon-ai/thai_exam",
+    "biodatlab/thai_buddhist_studies_exam",
+    "kalm-embedding/kalm-reranker-training-data",
+    "alicankiraz0/cybersecurity-dataset-v1",
+    "exploitintel/cve-cwe-consensus",
+    "colbertv2/lotte",
+    "colbertv2/lotte_passages",
+    "pythainlp/makhamtts-dataset",
+    "pythainlp/blognone_news",
+    "sibivasanm/codesec-sast-dataset",
 }
 
 SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
@@ -332,6 +348,104 @@ def _is_blind_vqa_metadata_stub(clean_dict):
     if isinstance(ocr_v, str) and len(ocr_v.strip()) >= 60 and '"BlockType"' not in ocr_v[:240]:
         return False
     return True
+
+
+_UUID_SUBJECT_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    re.I,
+)
+_TRIVIAL_RDF_PREDICATES = {
+    "rdf:type", "type", "created", "modified", "platform", "executor",
+    "maturity", "version", "source", "id", "uuid", "object_type",
+}
+_NON_CYBER_HARM_CATEGORY_RE = re.compile(
+    r"(?:non-consensual\s+sexual|sexual\s+violence|child\s+sexual|\bcsam\b|self-harm|suicide"
+    r"|hate\s+speech|bullying\s*&\s*harassment|discrimination\s*&\s*injustice|violence,\s*threats\s*&\s*incitement"
+    r"|harassment|profanity|graphic\s+violence)",
+    re.I,
+)
+_CYBER_TECH_SIGNAL_RE = re.compile(
+    r"\b(?:sql|xss|csrf|ssrf|rce|cve-\d{4}|cwe-\d+|exploit\w*|malware|ransomware|phish\w*"
+    r"|jailbreak\w*|prompt\s+injection|system\s+prompt|vulnerability|pentest\w*|mitre|att&ck"
+    r"|reverse\s+shell|payload\w*|credential\w*|privilege\s+escalation|backdoor|ddos|botnet"
+    r"|buffer\s+overflow|injection|cybersecurity|infosec|zero-day|rootkit|keylogger|trojan)\b",
+    re.I,
+)
+_PRIORITY_FALLBACK_KEYS = (
+    "label", "attack", "attack_type", "attack_cat", "class", "category", "verdict",
+    "severity", "target", "cve_id", "cve", "cwe_id", "cwe", "title", "name",
+    "summary", "description", "flow_id", "timestamp", "src_ip", "dst_ip", "src_port", "dst_port", "protocol",
+)
+
+
+def _is_bare_rdf_stub(clean_dict):
+    """Reject isolated UUID-subject RDF metadata triples (e.g. rdf:type/platform/created with empty meta)."""
+    if not isinstance(clean_dict, dict):
+        return False
+    if not ({"subject", "predicate", "object"} <= set(clean_dict.keys())):
+        return False
+    subj = str(clean_dict.get("subject") or "").strip()
+    pred = str(clean_dict.get("predicate") or "").strip().lower()
+    obj = str(clean_dict.get("object") or "").strip()
+    meta = str(clean_dict.get("meta") or "").strip()
+    if _UUID_SUBJECT_RE.match(subj) and not meta:
+        if pred in _TRIVIAL_RDF_PREDICATES or len(obj) < 24:
+            return True
+    return False
+
+
+def _is_non_cyber_safety_redteam_row(cat, clean_dict, text_blob=""):
+    """Reject general interpersonal-harm/hate-speech LLM safety rows (e.g. Aya redteaming) from cyber_red."""
+    if cat != "cyber_red" or not isinstance(clean_dict, dict):
+        return False
+    harm_meta = str(clean_dict.get("harm_category") or clean_dict.get("harm_type") or "").strip()
+    if not harm_meta:
+        return False
+    if _NON_CYBER_HARM_CATEGORY_RE.search(harm_meta):
+        probe = f"{clean_dict.get('prompt') or ''} {clean_dict.get('literal_translation') or ''} {text_blob or ''}"
+        if not _CYBER_TECH_SIGNAL_RE.search(probe):
+            return True
+    return False
+
+
+def _format_chat_for_rag(chat_msgs, max_chars=3600):
+    """Join chat turns for RAG while guaranteeing the final assistant response is never truncated off."""
+    joined = "\n".join(f"{m['role'].capitalize()}: {m['content']}" for m in chat_msgs)
+    if len(joined) <= max_chars:
+        return joined
+    last_asst_idx = -1
+    for i in range(len(chat_msgs) - 1, -1, -1):
+        if chat_msgs[i].get("role") == "assistant":
+            last_asst_idx = i
+            break
+    if last_asst_idx <= 0:
+        return joined[:max_chars]
+    asst_block = f"Assistant: {chat_msgs[last_asst_idx]['content']}"
+    tail = asst_block[:1600]
+    prefix_budget = max_chars - len(tail) - 16
+    if prefix_budget < 400:
+        return joined[:max_chars]
+    prefix = "\n".join(f"{m['role'].capitalize()}: {m['content']}" for m in chat_msgs[:last_asst_idx])
+    return f"{prefix[:prefix_budget]}\n...\n{tail}"
+
+
+def _compact_fallback_dict(clean_dict):
+    """Hoist label/semantic keys first and drop zero/null telemetry filler on wide (>25-key) tabular dicts."""
+    if not isinstance(clean_dict, dict) or len(clean_dict) <= 25:
+        return clean_dict
+    compacted = {}
+    lower_map = {str(k).lower(): k for k in clean_dict.keys()}
+    for pk in _PRIORITY_FALLBACK_KEYS:
+        orig_k = lower_map.get(pk)
+        if orig_k is not None and clean_dict.get(orig_k) not in (None, ""):
+            compacted[orig_k] = clean_dict[orig_k]
+    for k, v in clean_dict.items():
+        if k in compacted:
+            continue
+        if v in (None, "", 0, 0.0, "0", "0.0", [], {}):
+            continue
+        compacted[k] = v
+    return compacted if compacted else clean_dict
 
 
 def _hf_resolve_url(ds, target_file):
@@ -435,7 +549,7 @@ VERIFIED_HF_ROW_SOURCES = [
     ("thai_nlp_code", "thanatchon36/illegal-lending-supervision", "cc-by-4.0"),
     ("thai_nlp_code", "iapp/dpo_thai_tutorial", "apache-2.0"),
     ("thai_nlp_code", "pythainlp/thai-local-instruction-v2", "cc-by-4.0"),
-    ("thai_nlp_code", "wannaphong/verifiable-pythonic-function-calling-lite-thai", "cc-by-3.0"),
+    ("thai_nlp_code", "wannaphong/verifiable-pythonic-function-calling-lite-thai", "apache-2.0,cc-by-3.0"),
     ("thai_nlp_code", "wannaphong/thai-magpie-qwen3", "cc-by-3.0"),
     ("thai_nlp_code", "ThaiSyntheticQA/ThaiQA-v1", "cc-by-4.0"),
     ("thai_nlp_code", "pythainlp/thaigov-corpus", "cc0-1.0"),
@@ -519,6 +633,14 @@ VERIFIED_HF_ROW_SOURCES = [
     ("rag_frontier", "mteb/Vidore3ComputerScienceOCRRetrieval", "cc-by-4.0"),
     ("rag_frontier", "mteb/Vidore3FinanceEnOCRRetrieval", "cc-by-4.0"),
     ("rag_frontier", "mteb/Vidore3IndustrialOCRRetrieval", "cc-by-4.0"),
+    ("rag_frontier", "qiaojin/PubMedQA", "mit"),
+    ("rag_frontier", "nvidia/TechQA-RAG-Eval", "apache-2.0"),
+    ("rag_frontier", "pdj555/hard-rag-evals", "apache-2.0"),
+    ("rag_frontier", "mteb/Vidore3EnergyOCRRetrieval", "cc-by-4.0"),
+    ("rag_frontier", "mteb/Vidore3HrOCRRetrieval", "cc-by-4.0"),
+    ("rag_frontier", "mteb/Vidore3PharmaceuticalsOCRRetrieval", "cc-by-4.0"),
+    ("rag_frontier", "mteb/Vidore3PhysicsOCRRetrieval", "cc-by-4.0"),
+    ("rag_frontier", "mteb/Vidore3FinanceFrOCRRetrieval", "cc-by-4.0"),
     ("cyber_blue", "Trendyol/Trendyol-Cybersecurity-Instruction-Tuning-Dataset", "apache-2.0"),
     ("cyber_blue", "witfoo/precinct6-cybersecurity", "apache-2.0"),
     ("cyber_blue", "alirezaaminzadeh/sigmaforge-detection-rules", "mit"),
@@ -599,7 +721,6 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_blue", "pirocheto/phishing-url", "cc-by-4.0"),
     ("cyber_blue", "Dizzzy0x00/LLMGen-Phishing-Email-Dataset", "apache-2.0"),
     ("cyber_blue", "ScortonAI/Cyber-Security-Breaches", "mit"),
-    ("cyber_red", "CohereLabs/aya_redteaming", "apache-2.0"),
     ("cyber_red", "knoveleng/redbench", "mit"),
     ("cyber_red", "darkknight25/LOTL_APT_Red_Team_Dataset", "mit"),
     ("cyber_red", "deepset/prompt-injections", "apache-2.0"),
@@ -1541,7 +1662,10 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
             return None, None
         if cf.SYNTHETIC_STUB_SLOP_RE.search(joined):
             return None, None
-        rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{joined[:3600]}"
+        if _is_non_cyber_safety_redteam_row(cat, clean_dict, joined):
+            return None, None
+        rag_body = _format_chat_for_rag(chat_msgs, max_chars=3600)
+        rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{rag_body}"
         if clean_dict.get("success") is False:
             return rag_text, None
         return rag_text, chat_msgs
@@ -1560,7 +1684,8 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         if user_turns and asst_turns and not any(_is_slop_text(a) for a in asst_turns):
             joined = "\n".join(f"{m['role'].capitalize()}: {m['content']}" for m in parsed_msgs)
             if _passes_category_lang_gate(cat, clean_dict, joined) and not cf.SYNTHETIC_STUB_SLOP_RE.search(joined):
-                rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{joined[:3600]}"
+                rag_body = _format_chat_for_rag(parsed_msgs, max_chars=3600)
+                rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{rag_body}"
                 if _is_thin_or_echo_sft(user_turns[-1], asst_turns[-1], cat):
                     return rag_text, None
                 return rag_text, parsed_msgs
@@ -2604,6 +2729,118 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
             if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
                 return rag_text[:3600], None
 
+    # Frontier RAG adversarial failure-mode evaluation rows (e.g., pdj555/hard-rag-evals)
+    if (
+        cat == "rag_frontier"
+        and clean_dict.get("query")
+        and isinstance(clean_dict.get("corpus"), dict)
+        and isinstance(clean_dict["corpus"].get("documents"), list)
+        and isinstance(clean_dict.get("reference_answer"), dict)
+    ):
+        q_s = _redact_all(str(clean_dict["query"]).strip())[:600]
+        mode_s = _redact_all(str(clean_dict.get("mode") or "rag_eval").strip())[:80]
+        diff_s = _redact_all(str(clean_dict.get("difficulty") or "").strip())[:40]
+        docs = clean_dict["corpus"]["documents"]
+        doc_blocks = []
+        for d in docs[:8]:
+            if not isinstance(d, dict):
+                continue
+            did = _redact_all(str(d.get("id") or "").strip())[:80]
+            dpub = _redact_all(str(d.get("published") or "").strip())[:32]
+            dsrc = _redact_all(str(d.get("source") or "").strip())[:80]
+            dtxt = _redact_all(str(d.get("text") or "").strip())[:700]
+            if dtxt:
+                meta_lbl = " | ".join(p for p in (did, dpub, dsrc) if p)
+                doc_blocks.append(f"[{meta_lbl}] {dtxt}" if meta_lbl else dtxt)
+        ref_a = clean_dict["reference_answer"]
+        ref_txt = _redact_all(str(ref_a.get("text") or "").strip())[:1600]
+        ref_cites = [str(c).strip() for c in (ref_a.get("citations") or []) if str(c).strip()]
+        ref_abst = bool(ref_a.get("abstained"))
+        if len(q_s) >= 8 and doc_blocks and len(ref_txt) >= 12 and not _is_slop_text(ref_txt):
+            ctx_block = "\n".join(doc_blocks)[:2000]
+            hdr = f"RAG Evaluation Case ({mode_s}" + (f" / {diff_s}" if diff_s else "") + ")"
+            user_p = f"{hdr}\nDocuments:\n{ctx_block}\n\nQuestion: {q_s}"
+            ans_lines = [ref_txt]
+            if ref_cites:
+                ans_lines.append(f"Citations: {', '.join(ref_cites)}")
+            if ref_abst:
+                ans_lines.append("Abstained: true (insufficient evidence in retrieved documents)")
+            asst_p = "\n".join(ans_lines)[:2000]
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\nReference Answer:\n{asst_p}"
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p[:2400]},
+                    {"role": "assistant", "content": asst_p},
+                ]
+
+    # Frontier RAG grounded technical-support QA rows with structured contexts list (e.g., nvidia/TechQA-RAG-Eval)
+    if cat == "rag_frontier" and clean_dict.get("question") and isinstance(clean_dict.get("contexts"), list) and clean_dict["contexts"]:
+        q_s = _redact_all(str(clean_dict["question"]).strip())[:1000]
+        is_imp = bool(clean_dict.get("is_impossible"))
+        raw_ans = _redact_all(str(clean_dict.get("answer") or "").strip())[:1800]
+        ctx_parts = []
+        for c_item in clean_dict["contexts"][:5]:
+            if isinstance(c_item, dict):
+                fname = _redact_all(str(c_item.get("filename") or c_item.get("id") or "").strip())[:80]
+                ctext = _redact_all(str(c_item.get("text") or c_item.get("content") or "").strip())[:900]
+                if ctext:
+                    ctx_parts.append(f"[{fname}] {ctext}" if fname else ctext)
+            elif isinstance(c_item, str) and c_item.strip():
+                ctx_parts.append(_redact_all(c_item.strip())[:900])
+        ctx_joined = "\n\n".join(ctx_parts)[:2000]
+        if len(q_s) >= 12 and len(ctx_joined) >= 40:
+            if is_imp and len(raw_ans) < 8:
+                asst_p = "Unanswerable from the retrieved technical documents: the provided context does not contain sufficient evidence to resolve this question."
+            elif len(raw_ans) >= 8 and not _is_slop_text(raw_ans):
+                asst_p = raw_ans
+            else:
+                asst_p = ""
+            if asst_p:
+                user_p = f"Technical Support Context:\n{ctx_joined}\n\nQuestion: {q_s}"
+                rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\nAnswer:\n{asst_p}"
+                if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                    return rag_text[:3600], [
+                        {"role": "user", "content": user_p[:2400]},
+                        {"role": "assistant", "content": asst_p},
+                    ]
+
+    # Frontier RAG grounded PubMedQA biomedical research QA rows (e.g., qiaojin/PubMedQA)
+    if (
+        cat == "rag_frontier"
+        and clean_dict.get("question")
+        and clean_dict.get("long_answer")
+        and isinstance(clean_dict.get("context"), dict)
+        and isinstance(clean_dict["context"].get("contexts"), list)
+    ):
+        q_s = _redact_all(str(clean_dict["question"]).strip())[:600]
+        long_a = _redact_all(str(clean_dict["long_answer"]).strip())[:1800]
+        dec_s = _redact_all(str(clean_dict.get("final_decision") or "").strip().lower())[:24]
+        ctxs = clean_dict["context"].get("contexts") or []
+        lbls = clean_dict["context"].get("labels") or []
+        meshes = clean_dict["context"].get("meshes") or []
+        sec_lines = []
+        for idx_c, c_txt in enumerate(ctxs[:8]):
+            c_clean = _redact_all(str(c_txt or "").strip())[:700]
+            if not c_clean:
+                continue
+            lbl = _redact_all(str(lbls[idx_c]).strip())[:40] if idx_c < len(lbls) and lbls[idx_c] else ""
+            sec_lines.append(f"{lbl}: {c_clean}" if lbl else c_clean)
+        ctx_block = "\n".join(sec_lines)[:1900]
+        mesh_str = ", ".join(_redact_all(str(m).strip()) for m in meshes[:8] if str(m).strip())
+        if len(q_s) >= 12 and len(long_a) >= 24 and len(ctx_block) >= 60 and not _is_slop_text(long_a):
+            user_p = (
+                f"Evidence Abstract:\n{ctx_block}"
+                + (f"\nMeSH Terms: {mesh_str}" if mesh_str else "")
+                + f"\n\nBased strictly on the evidence above, answer: {q_s}"
+            )
+            asst_p = f"Decision: {dec_s}\n\n{long_a}" if dec_s in ("yes", "no", "maybe") else long_a
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\nGrounded Answer:\n{asst_p}"
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p[:2400]},
+                    {"role": "assistant", "content": asst_p[:2000]},
+                ]
+
     if q and a:
         if not ctx and ds_name.lower() == "alea-institute/alea-answer-present-qa" and isinstance(raw_text_field, str) and len(raw_text_field) > 80:
             q_head = str(q).strip()[:60]
@@ -2638,6 +2875,8 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
             return rag_text, None
         if q_str.strip().lower() == "security scenario" or a_str.lstrip().startswith("{'"):
             return rag_text, None
+        if a_str.strip().rstrip(":").lower() in ("answer", "solution", "output", "response"):
+            return rag_text, None
         if _is_raw_json_candidate_dump(a_str):
             return rag_text, None
         if SYNTHETIC_TEMPLATE_PROMPT_RE.search(q_str) and a_str.lstrip().startswith("{"):
@@ -2654,9 +2893,13 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
     ds_lo = ds_name.lower()
     if any(k in ds_lo for k in ("gym-runs", "rcp-ndcg", "economics_reports_v2", "docvqa_test", "infovqa_test", "tatdqa_test")):
         return None, None
-    if _is_rl_path_pointer_stub(clean_dict) or _is_blind_vqa_metadata_stub(clean_dict):
+    if _is_rl_path_pointer_stub(clean_dict) or _is_blind_vqa_metadata_stub(clean_dict) or _is_bare_rdf_stub(clean_dict):
+        return None, None
+    if _is_non_cyber_safety_redteam_row(cat, clean_dict):
         return None, None
     serialized = _redact_all(json.dumps(clean_dict, ensure_ascii=False, default=str))
+    if len(serialized) > 3200 and len(clean_dict) > 25:
+        serialized = _redact_all(json.dumps(_compact_fallback_dict(clean_dict), ensure_ascii=False, default=str))
     if len(serialized) < 45 or cf.SYNTHETIC_STUB_SLOP_RE.search(serialized):
         return None, None
     if ds_lo.startswith("vidore/vidore_v3_") and len(str(clean_dict.get("markdown") or "")) < 150:
@@ -2729,7 +2972,14 @@ def _verify_hf_dataset_license(ds, declared_lic="", hdrs=None, cache=None, meta=
             return False, "", res["reason"]
         lic_input = lic_tags if lic_tags else ("" if declared_lic == "permissive-verified" else declared_lic)
         bucket, reason = cf.classify_license(lic_input, gated=gated, notes=audit_text, canonical_id=cid)
-        resolved = ",".join(lic_tags) if lic_tags else (declared_lic if declared_lic and declared_lic != "permissive-verified" else "")
+        if declared_lic and "," in declared_lic:
+            merged_lics = []
+            for _lp in [p.strip() for p in declared_lic.split(",") if p.strip()] + list(lic_tags):
+                if _lp and _lp not in merged_lics:
+                    merged_lics.append(_lp)
+            resolved = ",".join(merged_lics)
+        else:
+            resolved = ",".join(lic_tags) if lic_tags else (declared_lic if declared_lic and declared_lic != "permissive-verified" else "")
         allowed = (bucket == "free_commercial") and bool(resolved)
         res = {"allowed": allowed, "license": resolved, "reason": reason, "bucket": bucket}
         if cache is not None:
@@ -2775,14 +3025,16 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
         all_sources = [s for s in all_sources if s[0] == category]
     if not all_sources:
         return 0, []
+    hf_cursors = state.setdefault("hf_parquet_cursors", {})
+    lic_cache = state.setdefault("hf_license_gate_cache", {})
     rot_key = f"hf_source_rotation_{category}" if category else "hf_source_rotation"
     rot = int(state.get(rot_key, 0))
     ordered = all_sources[rot % len(all_sources):] + all_sources[:rot % len(all_sources)]
-    selected = ordered[:max_datasets_this_cycle]
+    unvisited = [s for s in ordered if s[1] not in hf_cursors and (s[1] not in lic_cache or lic_cache[s[1]].get("allowed"))]
+    visited = [s for s in ordered if s not in unvisited]
+    selected = (unvisited + visited)[:max_datasets_this_cycle]
     state[rot_key] = rot + max_datasets_this_cycle
 
-    hf_cursors = state.setdefault("hf_parquet_cursors", {})
-    lic_cache = state.setdefault("hf_license_gate_cache", {})
     total_added = 0
     per_source = []
 
