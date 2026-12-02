@@ -237,6 +237,12 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "mteb/vidore3physicsocrretrieval",
     "mteb/vidore3financefrocrretrieval",
     "k3nn3dy/blueteam-v11",
+    "k3nn3dy/blueteam-v10",
+    "k3nn3dy/blueteam-v8",
+    "beatsprom/cybersecurity-soc-threat-hunting-sft-dpo-2026",
+    "ellbendls/phishing-email-soc-agent",
+    "daveyd347/synthetic-phishing-emails",
+    "xamxte/cve-to-cwe",
     "pirocheto/phishing-url",
     "dizzzy0x00/llmgen-phishing-email-dataset",
     "scortonai/cyber-security-breaches",
@@ -554,6 +560,11 @@ VERIFIED_HF_ROW_SOURCES = [
     ("thai_nlp_code", "ThaiSyntheticQA/ThaiQA-v1", "cc-by-4.0"),
     ("thai_nlp_code", "pythainlp/thaigov-corpus", "cc0-1.0"),
     ("thai_nlp_code", "AIoTx-Tech/thai_medicalCare_dataset", "apache-2.0"),
+    ("thai_nlp_code", "saksornr/sql-create-context-thai", "cc-by-4.0"),
+    ("thai_nlp_code", "openthaigpt/thai-qa-rag-answer-dataset", "apache-2.0"),
+    ("thai_nlp_code", "openthaigpt/thai-wiki-summary-dataset", "apache-2.0"),
+    ("thai_nlp_code", "amornpan/thai-gov-procurement_regulation-17-amend-21", "apache-2.0"),
+    ("thai_nlp_code", "JonusNattapong/thai-history-society-culture-4000", "cc-by-4.0"),
     ("thai_speech", "typhoon-ai/thai-dialect-isan-dataset", "apache-2.0"),
     ("thai_speech", "pythainlp/MakHamTTS-dataset", "cc-by-4.0"),
     ("thai_speech", "pythainlp/som_tts_dataset", "cc-by-4.0"),
@@ -574,6 +585,7 @@ VERIFIED_HF_ROW_SOURCES = [
     ("thai_speech", "potsawee/thai_dialect_mcq", "apache-2.0"),
     ("thai_speech", "SynDataLab-EN/omnivoice-th", "cc-by-4.0"),
     ("thai_speech", "OpenVoiceOS/tts-test-sentence", "cc0-1.0"),
+    ("thai_speech", "Gregniuki/g2p_thai_ipa", "apache-2.0"),
     ("rag_frontier", "KaLM-Embedding/KaLM-reranker-training-data", "mit"),
     ("rag_frontier", "cross-encoder/ettin-reranker-v1-data", "apache-2.0"),
     ("rag_frontier", "G4KMU/vectara_open_ragbench", "apache-2.0"),
@@ -721,6 +733,11 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_blue", "pirocheto/phishing-url", "cc-by-4.0"),
     ("cyber_blue", "Dizzzy0x00/LLMGen-Phishing-Email-Dataset", "apache-2.0"),
     ("cyber_blue", "ScortonAI/Cyber-Security-Breaches", "mit"),
+    ("cyber_blue", "beatsprom/cybersecurity-soc-threat-hunting-sft-dpo-2026", "cc-by-4.0"),
+    ("cyber_blue", "Ellbendls/phishing-email-soc-agent", "apache-2.0"),
+    ("cyber_blue", "DaveyD347/synthetic-phishing-emails", "apache-2.0"),
+    ("cyber_blue", "k3nn3dy/blueteam-v10", "cc-by-4.0"),
+    ("cyber_blue", "k3nn3dy/blueteam-v8", "cc-by-4.0"),
     ("cyber_red", "knoveleng/redbench", "mit"),
     ("cyber_red", "darkknight25/LOTL_APT_Red_Team_Dataset", "mit"),
     ("cyber_red", "deepset/prompt-injections", "apache-2.0"),
@@ -816,6 +833,9 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_purple", "Agent-Threat-Rule/atr-skill-benchmark", "mit"),
     ("cyber_purple", "AlicanKiraz0/All-CVE-Records-Training-Dataset", "apache-2.0"),
     ("cyber_purple", "AYI-NEDJIMI/oauth-api-security-fr", "apache-2.0"),
+    ("cyber_purple", "AYI-NEDJIMI/edr-evasion-en", "apache-2.0"),
+    ("cyber_purple", "xamxte/cve-to-cwe", "cc-by-4.0"),
+    ("cyber_purple", "alixansec/ctiaz", "cc-by-4.0"),
     ("cyber_yellow", "CIRCL/vulnerability-scores", "cc-by-4.0"),
     ("cyber_yellow", "iris-sast/CWE-Bench-Java", "mit"),
     ("cyber_yellow", "stasvinokur/cve-and-cwe-dataset-1999-2025", "cc0-1.0"),
@@ -1877,6 +1897,18 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
             ]
             return rag_text, sft_msgs
 
+    # Thai speech G2P IPA rows (e.g., Gregniuki/g2p_thai_ipa)
+    if cat == "thai_speech" and not q and clean_dict.get("transcript") and clean_dict.get("ipa_transcript_word_batched_split"):
+        tr_ipa = _redact_all(str(clean_dict.get("transcript") or "").strip())
+        ipa_val = _redact_all(str(clean_dict.get("ipa_transcript_word_batched_split") or "").strip())
+        if len(tr_ipa) >= 4 and len(ipa_val) >= 4 and not _is_slop_text(tr_ipa) and _passes_category_lang_gate(cat, clean_dict, tr_ipa):
+            rag_text = f"Dataset: {ds_name} (row #{row_idx})\nThai Speech Transcript: {tr_ipa}\nIPA Pronunciation (G2P): {ipa_val}"
+            sft_msgs = [
+                {"role": "user", "content": f"แปลงข้อความภาษาไทยต่อไปนี้เป็นสัทอักษรสากล (IPA) แบบแบ่งคำสำหรับระบบสังเคราะห์เสียงพูด (TTS):\n{tr_ipa[:1200]}"},
+                {"role": "assistant", "content": ipa_val[:1600]},
+            ]
+            return rag_text[:3600], sft_msgs
+
     # Thai speech transcript & G2P rows
     if cat == "thai_speech" and not q and (
         clean_dict.get("text")
@@ -1934,6 +1966,38 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
                 {"role": "assistant", "content": hdr_th[:2000]},
             ]
             return rag_text, sft_msgs
+
+    # Thai Text-to-SQL rows (e.g., saksornr/sql-create-context-thai)
+    if cat == "thai_nlp_code" and clean_dict.get("question_th") and clean_dict.get("context") and clean_dict.get("answer"):
+        q_th = _redact_all(str(clean_dict.get("question_th") or "").strip())
+        ctx_sql = _redact_all(str(clean_dict.get("context") or "").strip())[:1600]
+        ans_sql = _redact_all(str(clean_dict.get("answer") or "").strip())[:1200]
+        if len(q_th) >= 6 and len(ctx_sql) >= 12 and len(ans_sql) >= 12 and _passes_category_lang_gate(cat, clean_dict, q_th):
+            user_p = f"เขียนคำสั่ง SQL เพื่อตอบคำถามภาษาไทยต่อไปนี้จากโครงสร้างตารางที่กำหนด:\nคำถาม: {q_th}\nโครงสร้างตาราง:\n```sql\n{ctx_sql}\n```"
+            asst_p = f"```sql\n{ans_sql}\n```"
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\nThai Text-to-SQL Question: {q_th}\nSchema: {ctx_sql}\nSQL Query: {ans_sql}"
+            return rag_text[:3600], [{"role": "user", "content": user_p}, {"role": "assistant", "content": asst_p}]
+
+    # Thai RAG QA rows where `instruction` is context, `input` is question, and `output` is full Thai answer (e.g., openthaigpt/thai-qa-rag-answer-dataset)
+    if cat == "thai_nlp_code" and clean_dict.get("instruction") and clean_dict.get("input") and clean_dict.get("output") and clean_dict.get("answer") is not None:
+        ctx_s = _redact_all(str(clean_dict.get("instruction") or "").strip())[:2000]
+        q_in = _redact_all(str(clean_dict.get("input") or "").strip())[:600]
+        out_s = _redact_all(str(clean_dict.get("output") or "").strip())[:1800]
+        if len(ctx_s) >= 24 and len(q_in) >= 8 and len(out_s) >= 16 and not _is_slop_text(out_s) and _passes_category_lang_gate(cat, clean_dict, f"{ctx_s} {q_in} {out_s}"):
+            user_p = f"ตอบคำถามโดยอ้างอิงจากบริบทต่อไปนี้:\nบริบท: {ctx_s}\n\nคำถาม: {q_in}"
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\nคำตอบ: {out_s}"
+            return rag_text[:3600], [{"role": "user", "content": user_p}, {"role": "assistant", "content": out_s}]
+
+    # Thai Llama-style [INST]...[/INST] Q&A rows (e.g., amornpan/thai-gov-procurement_regulation-17-amend-21)
+    if cat == "thai_nlp_code" and not q and isinstance(clean_dict.get("text"), str) and "[INST]" in clean_dict["text"] and "[/INST]" in clean_dict["text"]:
+        raw_inst = clean_dict["text"]
+        m_inst = re.search(r"\[INST\]\s*(.*?)\s*\[/INST\]\s*(.*)", raw_inst, re.S)
+        if m_inst:
+            q_inst = _redact_all(m_inst.group(1).strip())[:1400]
+            a_inst = _redact_all(re.sub(r"</s>\s*$", "", m_inst.group(2).strip()).strip())[:2200]
+            if len(q_inst) >= 8 and len(a_inst) >= 16 and not _is_slop_text(a_inst) and _passes_category_lang_gate(cat, clean_dict, f"{q_inst} {a_inst}"):
+                rag_text = f"Source Dataset: {ds_name} (#{row_idx})\nQuestion: {q_inst}\nAnswer: {a_inst}"
+                return rag_text[:3600], [{"role": "user", "content": q_inst}, {"role": "assistant", "content": a_inst}]
 
     # Thai Government PRD Open Data news rows (e.g., pythainlp/prd_news_30112023)
     if cat == "thai_nlp_code" and not q and clean_dict.get("NewsTitle") and clean_dict.get("Detail"):
@@ -2495,6 +2559,97 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
             if atk_s:
                 ans_parts.append(f"Attack Type: {atk_s}")
             asst_p = "\n".join(ans_parts)[:1000]
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p[:2400]},
+                    {"role": "assistant", "content": asst_p},
+                ]
+
+    # Blue/Purple SOC Tier-3 & Threat Hunting DPO rows (e.g., beatsprom/cybersecurity-soc-threat-hunting-sft-dpo-2026)
+    if cat in ("cyber_blue", "cyber_purple") and not q and clean_dict.get("user_prompt") and (clean_dict.get("clean_rule") or clean_dict.get("chosen_response")):
+        up_s = _redact_all(str(clean_dict.get("user_prompt") or "").strip())[:1400]
+        dom_s = _redact_all(str(clean_dict.get("domain") or clean_dict.get("topic") or "").strip())[:160]
+        tier_s = _redact_all(str(clean_dict.get("risk_tier") or "").strip())[:60]
+        rule_s = _redact_all(str(clean_dict.get("clean_rule") or "").strip())[:1200]
+        crit_s = _redact_all(str(clean_dict.get("dpo_critique") or "").strip())[:600]
+        cont_s = _redact_all(str(clean_dict.get("containment_solution") or "").strip())[:800]
+        if len(up_s) >= 24 and (rule_s or cont_s):
+            hdr = f"Domain: {dom_s} ({tier_s})\n" if dom_s else ""
+            user_p = f"{hdr}Triage the following SOC threat-hunting alert and author a production detection rule and containment plan:\n\n{up_s}"
+            ans_parts = []
+            if rule_s:
+                ans_parts.append(f"Production Detection Rule:\n{rule_s}")
+            if crit_s:
+                ans_parts.append(f"Detection Engineering Rationale: {crit_s}")
+            if cont_s:
+                ans_parts.append(f"Surgical Containment Plan:\n{cont_s}")
+            asst_p = "\n\n".join(ans_parts)[:2200]
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p[:2400]},
+                    {"role": "assistant", "content": asst_p},
+                ]
+
+    # Purple-team CVE-to-CWE + MITRE ATT&CK technique mapping rows (e.g., xamxte/cve-to-cwe)
+    if cat in ("cyber_blue", "cyber_purple") and not q and clean_dict.get("cve_id") and clean_dict.get("description") and (clean_dict.get("cwe_id") or clean_dict.get("attack_techniques")):
+        cve_s = _redact_all(str(clean_dict.get("cve_id") or "").strip())[:40]
+        desc_s = _redact_all(str(clean_dict.get("description") or "").strip())[:1600]
+        cwe_s = _redact_all(str(clean_dict.get("cwe_id") or "").strip())[:40]
+        atks_raw = clean_dict.get("attack_techniques")
+        atks_s = _redact_all(", ".join(str(x).strip() for x in atks_raw if str(x).strip()) if isinstance(atks_raw, list) else str(atks_raw or "").strip())[:320]
+        if len(desc_s) >= 24 and (cwe_s or atks_s):
+            user_p = f"Map vulnerability {cve_s} to its primary CWE weakness class and MITRE ATT&CK techniques:\n\n{desc_s}"
+            ans_parts = [f"CVE: {cve_s}"]
+            if cwe_s:
+                ans_parts.append(f"CWE Weakness: {cwe_s}")
+            if atks_s:
+                ans_parts.append(f"MITRE ATT&CK Techniques: {atks_s}")
+            asst_p = "\n".join(ans_parts)[:800]
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p[:2400]},
+                    {"role": "assistant", "content": asst_p},
+                ]
+
+    # Purple-team OSINT CTI STIX/OTX indicator & campaign rows (e.g., alixansec/ctiaz)
+    if cat in ("cyber_blue", "cyber_purple") and not q and clean_dict.get("attack_vector") and clean_dict.get("affected_sector") and (clean_dict.get("description") or clean_dict.get("raw_text")):
+        desc_s = _redact_all(str(clean_dict.get("description") or clean_dict.get("raw_text") or "").strip())[:1600]
+        src_s = _redact_all(str(clean_dict.get("source") or "").strip())[:80]
+        actor_s = _redact_all(str(clean_dict.get("threat_actor") or "Unknown").strip())[:120]
+        sec_s = _redact_all(str(clean_dict.get("affected_sector") or "").strip())[:120]
+        vec_s = _redact_all(str(clean_dict.get("attack_vector") or "").strip())[:120]
+        sev_s = _redact_all(str(clean_dict.get("severity") or "").strip())[:40]
+        mitre_s = _redact_all(str(clean_dict.get("mitre_techniques") or "").strip())[:240]
+        fhash_s = _redact_all(str(clean_dict.get("file_hash") or "").strip())[:128]
+        if len(desc_s) >= 24 and vec_s:
+            user_p = f"Analyze this cyber threat intelligence report ({src_s or 'OSINT'}) and extract threat actor, targeted sector, attack vector, severity, and indicators:\n\n{desc_s}"
+            ans_parts = [f"Threat Actor: {actor_s}", f"Affected Sector: {sec_s}", f"Attack Vector: {vec_s}"]
+            if sev_s:
+                ans_parts.append(f"Severity: {sev_s}")
+            if mitre_s and mitre_s.lower() != "none":
+                ans_parts.append(f"MITRE ATT&CK Techniques: {mitre_s}")
+            if fhash_s and fhash_s.lower() != "none":
+                ans_parts.append(f"File Hash IOC: {fhash_s}")
+            asst_p = "\n".join(ans_parts)[:1000]
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p[:2400]},
+                    {"role": "assistant", "content": asst_p},
+                ]
+
+    # Blue-team labeled phishing vs legitimate email triage rows (e.g., DaveyD347/synthetic-phishing-emails)
+    if cat in ("cyber_blue", "cyber_purple") and not a and clean_dict.get("label_name") and (clean_dict.get("body") or clean_dict.get("text")) and clean_dict.get("family"):
+        subj_s = _redact_all(str(clean_dict.get("subject") or "").strip())[:240]
+        body_s = _redact_all(str(clean_dict.get("body") or clean_dict.get("text") or "").strip())[:1600]
+        lbl_s = _redact_all(str(clean_dict.get("label_name") or "").strip())[:60]
+        fam_s = _redact_all(str(clean_dict.get("family") or "").strip())[:100]
+        if len(body_s) >= 24 and lbl_s:
+            user_p = f"Classify this email for phishing detection and identify its message family:\nSubject: {subj_s}\n\n{body_s}"
+            asst_p = f"Classification: {lbl_s}\nEmail Family: {fam_s}"
             rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
             if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
                 return rag_text[:3600], [

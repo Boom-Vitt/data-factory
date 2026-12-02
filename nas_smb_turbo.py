@@ -54,7 +54,7 @@ def sync_to_nas_smb3(
     nas_host="169.254.12.20",
     share="models",
     subdir="data-factory",
-    offload_over_gb=30.0,
+    offload_over_gb=60.0,
     timeout_sec=600,
     allow_shrink=False,
 ):
@@ -223,7 +223,7 @@ def _sync_to_nas_smb3_locked(staging, nas_host, share, subdir, offload_over_gb, 
                 manifest[rel_posix] = [lstat.st_size, lstat.st_mtime_ns]
                 copied += 1
                 bytes_copied += expected_size
-                if ext in (".parquet", ".tar") and lstat.st_size >= 5 * 1024 * 1024:
+                if ext in (".parquet", ".tar") and lstat.st_size >= 5 * 1024 * 1024 and not rel_posix.startswith("ocr_images/real_commercial/"):
                     offload_candidates.append((lstat.st_mtime, lstat.st_size, src))
         finally:
             if tmp_snap is not None:
@@ -313,7 +313,7 @@ def main():
     s1.add_argument("--nas-host", default="169.254.12.20")
     s1.add_argument("--share", default="models")
     s1.add_argument("--subdir", default="data-factory")
-    s1.add_argument("--offload-over-gb", type=float, default=30.0)
+    s1.add_argument("--offload-over-gb", type=float, default=60.0)
     s1.add_argument("--allow-shrink", action="store_true")
     s1.add_argument("--json", action="store_true")
 

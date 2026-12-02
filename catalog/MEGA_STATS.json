@@ -1,9 +1,9 @@
 {
-  "updated_at": "2026-12-02T07:54:04.071536+00:00",
+  "updated_at": "2026-12-02T07:55:09.707764+00:00",
   "catalog_unique_indexed": 11853,
-  "catalog_free_commercial": 3264,
-  "catalog_free_sharealike": 1208,
-  "catalog_to_buy": 2429,
+  "catalog_free_commercial": 3262,
+  "catalog_free_sharealike": 1210,
+  "catalog_to_buy": 2430,
   "bulk_harvested_dataset_rows": 360886,
   "bulk_rows_by_category": {
     "cyber_blue": 51397,
