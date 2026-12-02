@@ -1,15 +1,15 @@
 {
-  "updated_at": "2026-12-02T08:01:52.558234+00:00",
-  "last_round": "round-20261202-075558",
-  "total_unique_indexed": 11864,
+  "updated_at": "2026-12-02T08:06:06.455314+00:00",
+  "last_round": "round-20261202-080138",
+  "total_unique_indexed": 11936,
   "using_nas": false,
   "last_round_stats": {
-    "scraped": 184,
-    "duplicates": 180,
-    "approved_free_commercial": 3,
-    "approved_sharealike": 0,
-    "routed_to_buy": 1,
-    "rejected_quality": 0
+    "scraped": 266,
+    "duplicates": 194,
+    "approved_free_commercial": 29,
+    "approved_sharealike": 6,
+    "routed_to_buy": 18,
+    "rejected_quality": 19
   },
   "category_breakdown": {
     "cyber_blue": {
@@ -29,20 +29,20 @@
       "to_buy_or_restricted": 143
     },
     "cyber_red": {
-      "free_commercial": 391,
-      "free_sharealike": 165,
+      "free_commercial": 398,
+      "free_sharealike": 166,
       "pruned_post_review": 23,
-      "rejected_off_topic": 525,
+      "rejected_off_topic": 532,
       "rejected_quality": 11,
-      "to_buy_or_restricted": 302
+      "to_buy_or_restricted": 307
     },
     "cyber_yellow": {
-      "free_commercial": 381,
-      "free_sharealike": 186,
+      "free_commercial": 403,
+      "free_sharealike": 191,
       "pruned_post_review": 15,
-      "rejected_off_topic": 447,
-      "rejected_quality": 10,
-      "to_buy_or_restricted": 283
+      "rejected_off_topic": 457,
+      "rejected_quality": 12,
+      "to_buy_or_restricted": 296
     },
     "devsecops_coding": {
       "free_commercial": 629,

@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 07:58 UTC | Total items: 2541
+Updated: 2026-12-02 08:04 UTC | Total items: 2559
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2547,3 +2547,21 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `cyber_blue` | Avegas/incident_response_posters | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Avegas/incident_response_posters |
 | medium | `cyber_purple` | mitre/skeleton | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/mitre/skeleton |
 | high | `thai_nlp_code` | siamaids/Magpie-DPO-Thai-76K | `unspecified` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/siamaids/Magpie-DPO-Thai-76K |
+| high | `cyber_red` | 0x4D31/airt | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/0x4D31/airt |
+| high | `cyber_red` | Kimonarrow/ChatGPT-4o-Jailbreak | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/Kimonarrow/ChatGPT-4o-Jailbreak |
+| high | `cyber_red` | precize/Agentic-AI-Top10-Vulnerability | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/precize/Agentic-AI-Top10-Vulnerability |
+| high | `cyber_red` | TwoSevenOneT/EDRStartupHinder | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/TwoSevenOneT/EDRStartupHinder |
+| high | `cyber_red` | Arcanum-Sec/arc_pi_taxonomy | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/Arcanum-Sec/arc_pi_taxonomy |
+| high | `cyber_yellow` | 316usman/vulnerability-triage | `unknown` | Missing or custom/unclear license (unknown) — audit or purchase rights before training | https://huggingface.co/datasets/316usman/vulnerability-triage |
+| medium | `cyber_yellow` | zkaedi/solidity-vulnerability-energy-signatures-cleaned | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/zkaedi/solidity-vulnerability-energy-signatures-cleaned |
+| medium | `cyber_yellow` | Eathus/cwe_view1000_list_gpt_few_cwe_desc_gpt_prompt | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Eathus/cwe_view1000_list_gpt_few_cwe_desc_gpt_prompt |
+| high | `cyber_yellow` | OWASP/www-project-agentic-skills-top-10 | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/OWASP/www-project-agentic-skills-top-10 |
+| high | `cyber_yellow` | silentchainai/SILENTCHAIN | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/silentchainai/SILENTCHAIN |
+| high | `cyber_yellow` | cypherpunk-symposium/security-pentesting-toolkit | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/cypherpunk-symposium/security-pentesting-toolkit |
+| high | `cyber_yellow` | AgentSecOps/SecOpsAgentKit | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/AgentSecOps/SecOpsAgentKit |
+| high | `cyber_yellow` | payload-box/xss-payload-list | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/payload-box/xss-payload-list |
+| high | `cyber_yellow` | We5ter/Scanners-Box | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/We5ter/Scanners-Box |
+| high | `cyber_yellow` | BWASP/BWASP | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/BWASP/BWASP |
+| high | `cyber_yellow` | SecurityRAT/SecurityRAT | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/SecurityRAT/SecurityRAT |
+| high | `cyber_yellow` | stong/how-to-exploit-a-double-free | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/stong/how-to-exploit-a-double-free |
+| high | `cyber_yellow` | harishsg993010/damn-vulnerable-MCP-server | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/harishsg993010/damn-vulnerable-MCP-server |
