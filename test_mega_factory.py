@@ -1682,4 +1682,79 @@ _thlaw_r, _thlaw_s = bulk_harvester._row_to_rag_and_sft(
 )
 assert _thlaw_r and _thlaw_s is None and "คุ้มครองข้อมูลส่วนบุคคล" in _thlaw_r and "มาตรา ๖" in _thlaw_r, (_thlaw_r, _thlaw_s)
 
+# DF-05: Verified SEC-bench, PrimeVul, CWE-enriched DiverseVul & SWE-rebench/Verified HF sources + security-patch/vuln-audit extractors
+for _v_df05 in (
+    ("devsecops_coding", "SEC-bench/SEC-bench"),
+    ("devsecops_coding", "SEC-bench/SEC-bench-Pro"),
+    ("devsecops_coding", "SEC-bench/Seed"),
+    ("devsecops_coding", "colin/PrimeVul"),
+    ("devsecops_coding", "ChamaraVishwajithRajapaksha/Code_Vulnerability_Dataset"),
+    ("devsecops_coding", "whitecircle/swe-rebench-v2-clean-python-tasks"),
+    ("devsecops_coding", "OpenAgentLab/SWE-Bench_Verified_ABS"),
+):
+    assert _v_df05 in _verified_set, _v_df05
+    assert _v_df05[1].lower() in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES, _v_df05
+
+_secb_r, _secb_s = bulk_harvester._row_to_rag_and_sft(
+    "devsecops_coding",
+    "SEC-bench/SEC-bench",
+    "mit",
+    0,
+    {
+        "instance_id": "njs.cve-2022-32414",
+        "repo": "nginx/njs",
+        "sanitizer": "address",
+        "bug_description": "Nginx NJS v0.7.2 contains a segmentation violation in njs_vmcode_interpreter.",
+        "sanitizer_report": "ERROR: AddressSanitizer: SEGV on unknown address",
+        "patch": "diff --git a/src/njs_promise.c b/src/njs_promise.c\n@@ -1369,6 +1369,10 @@\n+if (value == NULL) return NJS_ERROR;",
+    },
+)
+assert _secb_r and _secb_s and "nginx/njs" in _secb_s[0]["content"] and "diff --git a/src/njs_promise.c" in _secb_s[1]["content"], (_secb_r, _secb_s)
+
+_secbp_r, _secbp_s = bulk_harvester._row_to_rag_and_sft(
+    "devsecops_coding",
+    "SEC-bench/SEC-bench-Pro",
+    "apache-2.0",
+    0,
+    {
+        "instance_id": "v8__324596281",
+        "project": "v8",
+        "target_vulnerability_type": "Type confusion",
+        "target_source_files": ["src/runtime/runtime-wasm.cc"],
+        "description": "A type confusion vulnerability exists in V8 WebAssembly tier-up within Runtime_TierUpWasmToJSWrapper.",
+        "fix_patches": ["diff --git a/src/runtime/runtime-wasm.cc b/src/runtime/runtime-wasm.cc\n@@ -10,2 +10,3 @@\n+CHECK(wrapper.is_valid());"],
+    },
+)
+assert _secbp_r and _secbp_s and "Type confusion" in _secbp_s[0]["content"] and "CHECK(wrapper.is_valid())" in _secbp_s[1]["content"], (_secbp_r, _secbp_s)
+
+_pv_v_r, _pv_v_s = bulk_harvester._row_to_rag_and_sft(
+    "devsecops_coding",
+    "colin/PrimeVul",
+    "mit",
+    0,
+    {
+        "project": "openssl",
+        "func": "long ssl_get_algorithm2(SSL *s) {\n  long alg2 = s->s3->tmp.new_cipher->algorithm2;\n  return alg2;\n}",
+        "target": 1,
+        "cwe": ["CWE-310"],
+        "cve": "CVE-2013-6449",
+        "cve_desc": "Obtains TLS version number from incorrect data structure.",
+    },
+)
+assert _pv_v_r and _pv_v_s and "Verdict: Vulnerable" in _pv_v_s[1]["content"] and "CWE-310" in _pv_v_s[1]["content"] and "CVE-2013-6449" in _pv_v_s[1]["content"], (_pv_v_r, _pv_v_s)
+
+_pv_s_r, _pv_s_s = bulk_harvester._row_to_rag_and_sft(
+    "devsecops_coding",
+    "ChamaraVishwajithRajapaksha/Code_Vulnerability_Dataset",
+    "mit",
+    1,
+    {
+        "project": "accel-ppp",
+        "func": "static int check_bounds(size_t len, size_t cap) {\n  if (len > cap) return -1;\n  return 0;\n}",
+        "target": 0,
+        "cwe": ["CWE-787"],
+    },
+)
+assert _pv_s_r and _pv_s_s and "Verdict: Safe" in _pv_s_s[1]["content"] and "Verdict: Vulnerable" not in _pv_s_s[1]["content"], (_pv_s_r, _pv_s_s)
+
 print("mega_factory ok")
