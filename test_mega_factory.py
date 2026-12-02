@@ -765,4 +765,39 @@ for _ro_rag in (
 ):
     assert _ro_rag in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES, _ro_rag
 
+# 24. DF-10 trace/trajectory agent SFT extraction, failed-trace SFT guard & DocAtlas-Instruct Thai-only OCR registration
+_soc_trace_json = json.dumps([
+    {"role": "system", "content": "You are a SOC investigation agent."},
+    {"role": "user", "content": "Please triage alert A-035175: rundll32.exe executing from temp directory."},
+    {"role": "assistant", "content": None, "tool_calls": [{"id": "c1", "function": {"name": "lookup_attack", "arguments": "{\"q\":\"T1218.011\"}"}}]},
+    {"role": "tool", "content": "{\"technique\":\"T1218.011\",\"name\":\"Rundll32\"}"},
+    {"role": "assistant", "content": "Verdict: malicious (T1218.011). Escalate to IR and isolate WKS-020."},
+])
+_soc_ok_r, _soc_ok_s = bulk_harvester._row_to_rag_and_sft(
+    "cyber_blue", "alirezaaminzadeh/soc-agent-traces-100k", "apache-2.0", 0,
+    {"scenario_id": "sc-1", "success": True, "trace": _soc_trace_json},
+)
+assert _soc_ok_r and _soc_ok_s and len(_soc_ok_s) == 5 and _soc_ok_s[3]["role"] == "user" and _soc_ok_s[3]["content"].startswith("Tool output:"), (_soc_ok_r, _soc_ok_s)
+_soc_fail_r, _soc_fail_s = bulk_harvester._row_to_rag_and_sft(
+    "cyber_blue", "alirezaaminzadeh/soc-agent-traces-100k", "apache-2.0", 1,
+    {"scenario_id": "sc-2", "success": False, "trace": _soc_trace_json},
+)
+assert _soc_fail_r and _soc_fail_s is None, (_soc_fail_r, _soc_fail_s)
+
+_swe_traj_r, _swe_traj_s = bulk_harvester._row_to_rag_and_sft(
+    "devsecops_coding", "nvidia/SWE-Zero-openhands-trajectories", "cc-by-4.0", 0,
+    {
+        "trajectory_id": "t-1",
+        "license": "mit",
+        "trajectory": [
+            {"role": "user", "content": "Fix null pointer dereference in auth middleware."},
+            {"role": "assistant", "content": "Inspecting auth.py and adding nil guard plus unit test."},
+        ],
+    },
+)
+assert _swe_traj_r and _swe_traj_s and len(_swe_traj_s) == 2, (_swe_traj_r, _swe_traj_s)
+
+_docatlas_specs = [d for d in thai_ocr_forge.REAL_THAI_OCR_DATASETS if d["dataset"] == "ahmedheakl/docatlas_instruct"]
+assert len(_docatlas_specs) == 1 and _docatlas_specs[0]["thai_only"] is True and _docatlas_specs[0]["bucket"] == "free_commercial"
+
 print("mega_factory ok")
