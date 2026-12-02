@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-080138
+# 10-Bot Data Factory Council — round-20261202-080809
 
-- **Timestamp**: 2026-12-02T08:04:44.480893+00:00
+- **Timestamp**: 2026-12-02T08:09:56.006405+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 266 | **Duplicates Dropped**: 194
-- **Approved Free Commercial (RAG + Fine-tune)**: 29
-- **Approved ShareAlike (RAG only, flagged)**: 6
-- **Routed to To-Buy / License Wishlist**: 18
-- **Rejected (Low Quality)**: 19
+- **Candidates Scraped**: 262 | **Duplicates Dropped**: 236
+- **Approved Free Commercial (RAG + Fine-tune)**: 6
+- **Approved ShareAlike (RAG only, flagged)**: 1
+- **Routed to To-Buy / License Wishlist**: 8
+- **Rejected (Low Quality)**: 11
 
 ## 10-Bot Debate Summary
 
@@ -25,12 +25,12 @@
 
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
-| `rag_frontier` | 0 | 0 | — |
+| `rag_frontier` | 1 | 0 | Instinct-Reranker: From Ranking to Decisions in Retrieval |
 | `cyber_blue` | 0 | 0 | — |
-| `cyber_red` | 7 | 1 | dodoguardai/dodoguard |
+| `cyber_red` | 0 | 0 | — |
 | `cyber_purple` | 0 | 0 | — |
-| `cyber_yellow` | 22 | 5 | skills/secure-code-game |
-| `devsecops_coding` | 0 | 0 | — |
+| `cyber_yellow` | 0 | 0 | — |
+| `devsecops_coding` | 5 | 1 | HeshamHaroon/Arabic_Function_Calling |
 | `thai_ocr` | 0 | 0 | — |
 | `thai_speech` | 0 | 0 | — |
 | `thai_nlp_code` | 0 | 0 | — |
