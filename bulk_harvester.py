@@ -297,6 +297,16 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "cambridgeltl/xcopa",
     "google/wmt24pp",
     "hotdogs/thai-speech-20k",
+    "threatcluster/cve-exploitation-signals",
+    "threatcluster/ransomware-leak-site-victims",
+    "seallms/seaexam",
+    "mteb/vidore3hrbm25sreranking.v2",
+    "mteb/vidore3pharmaceuticalsbm25sreranking.v2",
+    "mteb/vidore3financefrbm25sreranking.v2",
+    "rgeada/k8s-resource-prompt-injection",
+    "katta698/hf-model-supply-chain-audit",
+    "csoai/mcp-contract-parity",
+    "samuelchien821/devopsbench-100",
 }
 
 SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
@@ -1054,6 +1064,12 @@ VERIFIED_HF_ROW_SOURCES = [
     ("devsecops_coding", "katta698/hf-model-supply-chain-audit", "cc-by-4.0"),
     ("devsecops_coding", "csoai/mcp-contract-parity", "cc-by-4.0"),
     ("devsecops_coding", "SamuelChien821/devopsbench-100", "cc-by-4.0"),
+    ("cyber_red", "threatcluster/cve-exploitation-signals", "cc-by-4.0"),
+    ("cyber_purple", "threatcluster/ransomware-leak-site-victims", "cc-by-4.0"),
+    ("thai_nlp_code", "SeaLLMs/SeaExam", "apache-2.0"),
+    ("rag_frontier", "mteb/Vidore3HrBM25sReranking.v2", "cc-by-4.0"),
+    ("rag_frontier", "mteb/Vidore3PharmaceuticalsBM25sReranking.v2", "cc-by-4.0"),
+    ("rag_frontier", "mteb/Vidore3FinanceFrBM25sReranking.v2", "cc-by-4.0"),
 ]
 
 _EXCLUDED_ROW_CIDS = (
