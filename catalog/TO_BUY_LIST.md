@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 06:52 UTC | Total items: 2421
+Updated: 2026-12-02 06:58 UTC | Total items: 2424
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2427,3 +2427,6 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `rag_frontier` | szczyglis-dev/py-gpt | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/szczyglis-dev/py-gpt |
 | high | `rag_frontier` | benchen4395/alpha_agentic_search | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/benchen4395/alpha_agentic_search |
 | medium | `rag_frontier` | yixuantt/MultiHopRAG | `odc-by (card) / OpenAI GPT-4 generated multi-hop QA` | Original MultiHop-RAG benchmark (arXiv:2401.15391) whose multi-hop QA pairs were generated with OpenAI GPT-4 despite ODC-By tag (upstream of quarantined fqaj/multihoprag) | https://huggingface.co/datasets/yixuantt/MultiHopRAG |
+| medium | `thai_nlp_code` | Kongongong/Thai-Physics-Data-40K | `unspecified` | Card text contains private/non-commercial/unasserted license contradiction | https://huggingface.co/datasets/Kongongong/Thai-Physics-Data-40K |
+| high | `cyber_blue` | wolfSSL/wolfsentry | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/wolfSSL/wolfsentry |
+| high | `cyber_blue` | Sergio-Albea-Git/Threat-Hunting-KQL-Queries | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/Sergio-Albea-Git/Threat-Hunting-KQL-Queries |
