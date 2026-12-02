@@ -5294,7 +5294,11 @@
       "all:((\"VeriSBOM\" OR \"SBOM confusion\" OR \"SBOM divergence\" OR \"CISA SBOM\") AND (\"SBOM\" OR \"Syft\" OR \"Trivy\" OR \"cdxgen\" OR \"supply chain\")) AND (cat:cs.CR OR cat:cs.SE)",
       "all:((\"IaC-Guard-V\" OR \"Text-to-Terraform\" OR \"Infrastructure-as-Code Repairs\" OR \"Terraform misconfiguration\") AND (\"Terraform\" OR \"Kubernetes\" OR \"Checkov\" OR \"Trivy\" OR \"IaC\")) AND (cat:cs.CR OR cat:cs.SE)",
       "all:((\"Trajectory-Level Security Debt\" OR \"SWE-Misbehavior\" OR \"Is Vibe Coding Safe\" OR \"Boundary Violations\") AND (\"SWE-bench\" OR \"coding agent\" OR \"vulnerability\" OR \"patch\" OR \"security\")) AND (cat:cs.CR OR cat:cs.SE)",
-      "all:((\"GHAST\" OR \"ARGUS\" OR \"workflow smells\" OR \"GitHub Actions workflow\") AND (\"GitHub Actions\" OR \"CI/CD\" OR \"supply chain\" OR \"static analysis\" OR \"security\")) AND (cat:cs.CR OR cat:cs.SE)"
+      "all:((\"GHAST\" OR \"ARGUS\" OR \"workflow smells\" OR \"GitHub Actions workflow\") AND (\"GitHub Actions\" OR \"CI/CD\" OR \"supply chain\" OR \"static analysis\" OR \"security\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"No Edges, No Verdict\" OR \"Beyond Compliance\" OR \"zkSBOM\" OR \"GitHub SBOMs\") AND (\"SBOM\" OR \"dependency graph\" OR \"Syft\" OR \"Trivy\" OR \"supply chain\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"Permission Denied\" OR \"HarnessSecurity-Bench\" OR \"hardened environments\" OR \"policy-graded\") AND (\"coding agent\" OR \"Terminal-Bench\" OR \"sandbox\" OR \"security\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"Constructing and Analyzing an MCP Security\" OR \"MCPSEC\" OR \"Model Context Protocol Threat Modeling\" OR \"STRIDE\") AND (\"MCP\" OR \"tool poisoning\" OR \"indirect prompt injection\" OR \"vulnerability\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"STRIDE-Based Threat Modelling\" OR \"GitHub Actions Documentation\" OR \"OWASP Top 10 CI/CD\" OR \"NIST SSDF\") AND (\"CI/CD\" OR \"GitHub Actions\" OR \"supply chain\" OR \"DevSecOps\")) AND (cat:cs.CR OR cat:cs.SE)"
     ],
     "hf_datasets": [
       {
@@ -5797,6 +5801,48 @@
         "author": "SamuelChien821",
         "sort": "downloads",
         "limit": 6
+      },
+      {
+        "search": "mcp-server-catalogue",
+        "author": "PolicyLayer",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "mcp-server-reliability",
+        "author": "glimind",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "mcp-servers-tool-catalog",
+        "author": "automatelab",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "mcp-server-grades",
+        "author": "healthai-hq",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "limbic-eval-tool-use-mcp",
+        "author": "quotientai",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "devops-predictive-logs",
+        "author": "Snaseem2026",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "SWE-rebench-V2-Filtered-Easy-Verified",
+        "author": "PrimeIntellect",
+        "sort": "downloads",
+        "limit": 6
       }
     ],
     "github": [
@@ -5889,7 +5935,13 @@
       "repo:controlplaneio/kubesec",
       "repo:datreeio/datree",
       "repo:aquasecurity/chain-bench",
-      "repo:slsa-framework/slsa-verifier"
+      "repo:slsa-framework/slsa-verifier",
+      "repo:sbomify/sbom-benchmarks",
+      "repo:interlynk-io/sbomqs",
+      "repo:microsoft/sbom-tool",
+      "repo:ossf/allstar",
+      "repo:anchore/grant",
+      "repo:google/capslock"
     ]
   }
 }

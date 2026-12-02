@@ -2700,6 +2700,22 @@ assert "jonusnattapong/lfm3-v10-sovereign-dialects" in bulk_harvester.RAG_ONLY_H
 assert any("สุริยะคลีนพาวเวอร์" in s for s in thai_ocr_forge.THAI_STORES)
 assert any("โรงพยาบาลสัตว์ปทุมวัน-อารีย์" in s for s in thai_ocr_forge.THAI_STORES)
 assert any(code == "5925-03" for code, _ in thai_ocr_forge.THAI_FINANCIAL_ACCOUNTS)
+_cv_r, _cv_s = bulk_harvester._row_to_rag_and_sft(
+    "thai_speech",
+    "mort666/cv_corpus_v22",
+    "cc0-1.0",
+    0,
+    {"client_id": "abc", "path": "common_voice_th_0001.mp3", "sentence": "การตรวจสอบคุณภาพเสียงพูดภาษาไทยมาตรฐาน", "locale": "th"},
+)
+assert _cv_r and _cv_s is None and "การตรวจสอบคุณภาพเสียงพูดภาษาไทยมาตรฐาน" in _cv_r, (_cv_r, _cv_s)
+_isan_ph_r, _isan_ph_s = bulk_harvester._row_to_rag_and_sft(
+    "thai_speech",
+    "typhoon-ai/isan-phonetic-dictionary",
+    "apache-2.0",
+    0,
+    {"word": "[คึด]<คิด>", "phonetic_transcription": "kʰ ɯ t̚ ˦"},
+)
+assert _isan_ph_r and _isan_ph_s is None and "kʰ ɯ t̚ ˦" in _isan_ph_r, (_isan_ph_r, _isan_ph_s)
 
 # DF-04 (2026-12-02 15:53): Verified Red/AppSec HF sources + C/C++ patch, UVID KG, ASTRA & Guardrail SFT extractors
 _df04_row_set = {(c, ds) for c, ds, _ in bulk_harvester.VERIFIED_HF_ROW_SOURCES}
