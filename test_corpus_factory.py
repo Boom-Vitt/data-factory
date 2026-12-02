@@ -1100,4 +1100,41 @@ assert cf.classify_license("mit", notes="Content should be used responsibly for 
 assert cf.classify_license("cc-by-4.0", notes="Buy Gumroad suite for commercial enterprise deployment rights.")[0] == "to_buy_or_restricted"
 assert any(r["model"] == "google/gemma-4-31B-it" and r["distillation"] == "ALLOWED" for r in cf.DISTILLATION_AUDIT)
 
+# 27. DF-07 Secret redaction (Slack xoxe, Docker PAT, Grafana/1Password/Supabase/Mailgun, Azure SAS sig) & off-topic ERP/finance/RU-OCR guards
+assert "[REDACTED]" in cf.redact("slack=" + "xoxe.xoxp-" + "1-abcdef1234567890abcdef1234567890")
+assert "[REDACTED]" in cf.redact("docker=" + "dckr_pat_" + "AbCdEfGhIjKlMnOpQrStUvWx")
+assert "[REDACTED]" in cf.redact("grafana=" + "glc_eyJ" + "vIjoiMTIzNDU2Nzg5MCIsIm4iOiJ0ZXN0In0=")
+assert "[REDACTED]" in cf.redact("op=" + "ops_eyJ" + "zaWduSW5BZGRyZXNzIjoibXkuMXBhc3N3b3JkLmNvbSIsInYiOjF9")
+assert "[REDACTED]" in cf.redact("supa=" + "sbp_" + "0123456789abcdef0123456789abcdef01234567")
+assert "[REDACTED]" in cf.redact("mg=" + "key-" + "0123456789abcdef0123456789abcdef")
+assert "[REDACTED]" in cf.redact("https://acct.blob.core.windows.net/c/b?sv=2022-11-02&sig=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789%3D")
+assert not cf.is_relevant({
+    "source": "github",
+    "category": "devsecops_coding",
+    "title": "MicrosoftDocs/dynamics-365-unified-operations-public",
+    "tags": ["erp"],
+    "content": "Description: Documentation for Microsoft Dynamics 365 Supply Chain Management and Finance.",
+})
+assert not cf.is_relevant({
+    "source": "github",
+    "category": "devsecops_coding",
+    "title": "apache/ofbiz-plugins",
+    "tags": ["erp"],
+    "content": "Description: Apache OFBiz ERP, CRM, E-Commerce, Supply Chain Management and Manufacturing.",
+})
+assert not cf.is_relevant({
+    "source": "github",
+    "category": "cyber_blue",
+    "title": "mrcanlaco/PeakPulse-AI",
+    "tags": ["finance"],
+    "content": "Description: Real-Time Financial Market Anomaly Detection Engine for threat and drift monitoring.",
+})
+assert not cf.is_relevant({
+    "source": "huggingface-datasets",
+    "category": "thai_ocr",
+    "title": "cdek-ocr/receipt-ocr-ru",
+    "tags": ["ocr"],
+    "content": "Description: Russian receipt OCR dataset for document extraction.",
+})
+
 print("corpus_factory ok")
