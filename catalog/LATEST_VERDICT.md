@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-073201
+# 10-Bot Data Factory Council — round-20261202-073848
 
-- **Timestamp**: 2026-12-02T07:34:03.788163+00:00
+- **Timestamp**: 2026-12-02T07:39:36.198401+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 214 | **Duplicates Dropped**: 155
-- **Approved Free Commercial (RAG + Fine-tune)**: 7
-- **Approved ShareAlike (RAG only, flagged)**: 1
-- **Routed to To-Buy / License Wishlist**: 18
-- **Rejected (Low Quality)**: 33
+- **Candidates Scraped**: 46 | **Duplicates Dropped**: 34
+- **Approved Free Commercial (RAG + Fine-tune)**: 4
+- **Approved ShareAlike (RAG only, flagged)**: 0
+- **Routed to To-Buy / License Wishlist**: 1
+- **Rejected (Low Quality)**: 7
 
 ## 10-Bot Debate Summary
 
@@ -29,8 +29,8 @@
 | `cyber_blue` | 0 | 0 | — |
 | `cyber_red` | 0 | 0 | — |
 | `cyber_purple` | 0 | 0 | — |
-| `cyber_yellow` | 7 | 1 | DLVulDet/PrimeVul |
-| `devsecops_coding` | 0 | 0 | — |
+| `cyber_yellow` | 0 | 0 | — |
+| `devsecops_coding` | 4 | 0 | majd/ipatool |
 | `thai_ocr` | 0 | 0 | — |
 | `thai_speech` | 0 | 0 | — |
 | `thai_nlp_code` | 0 | 0 | — |
