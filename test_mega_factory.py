@@ -2164,8 +2164,6 @@ assert _ph_r and _ph_s and "phishing" in _ph_s[1]["content"] and "credential_har
 for _v_df01 in (
     ("thai_speech", "Gregniuki/g2p_thai_ipa"),
     ("thai_nlp_code", "saksornr/sql-create-context-thai"),
-    ("thai_nlp_code", "openthaigpt/thai-qa-rag-answer-dataset"),
-    ("thai_nlp_code", "openthaigpt/thai-wiki-summary-dataset"),
     ("thai_nlp_code", "amornpan/thai-gov-procurement_regulation-17-amend-21"),
     ("thai_nlp_code", "JonusNattapong/thai-history-society-culture-4000"),
 ):
@@ -2524,8 +2522,25 @@ for _df05_ds in (
     "rgeada/k8s-resource-prompt-injection",
     "katta698/hf-model-supply-chain-audit",
     "csoai/mcp-contract-parity",
-    "samuelchien821/devopsbench-100",
 ):
     assert _df05_ds in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES, f"Missing RAG-only guard for {_df05_ds}"
+
+# DF-06: Verify quarantined & ShareAlike sources stay out of VERIFIED_HF_ROW_SOURCES and Thai custom/unverified sources stay RAG-only
+_vds_low = {ds.lower() for _, ds, _ in bulk_harvester.VERIFIED_HF_ROW_SOURCES}
+for _blocked_ds in (
+    "qwovadis/red-team-appsec-benchmark",
+    "vkehfdl1/banana-vidorev3-fullpipe",
+    "vkehfdl1/banana-vidorev3-synthetic-arms",
+    "openthaigpt/thai-qa-rag-answer-dataset",
+    "openthaigpt/thai-wiki-summary-dataset",
+):
+    assert _blocked_ds not in _vds_low, f"Quarantined/ShareAlike source leaked into VERIFIED_HF_ROW_SOURCES: {_blocked_ds}"
+for _ro_ds in (
+    "openthaigpt/lexitron2_prompt_finetune",
+    "wannaphong/thai_synthetic_math",
+    "wannaphong/thai-top100-task",
+    "ijakenorton/cvefixes_for_ml",
+):
+    assert _ro_ds in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES, f"Missing RAG-only hold for {_ro_ds}"
 
 print("mega_factory ok")
