@@ -38,7 +38,10 @@
       "all:((\"PhantomWiki\" OR \"DocHop-QA\" OR \"DocHopQA\" OR \"Deep Search Agents\" OR \"claim-level grounding\") AND (\"retrieval\" OR \"RAG\" OR \"multi-hop\" OR \"benchmark\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.AI)",
       "all:((\"TechRAG\" OR \"MED-VRAG\" OR \"TrioRAG\" OR \"ColSmol\" OR \"evidence-gated\") AND (\"multimodal RAG\" OR \"late interaction\" OR \"ColQwen\" OR \"retrieval-augmented\")) AND (cat:cs.IR OR cat:cs.CL OR cat:cs.CV)",
       "all:((\"ResRank\" OR \"RRPO\" OR \"ReRanking Preference Optimization\" OR \"FollowIR\" OR \"Core17InstructionRetrieval\") AND (\"reranking\" OR \"reranker\" OR \"retrieval\" OR \"RAG\")) AND (cat:cs.IR OR cat:cs.CL)",
-      "all:((\"RAG-Faith-Bench\" OR \"Multi-Hop RAG Diagnostics\" OR \"parametric knowledge filtering\" OR \"contextual faithfulness\" OR \"adaptive GraphRAG\") AND (\"RAG\" OR \"retrieval-augmented\" OR \"GraphRAG\" OR \"benchmark\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.AI)"
+      "all:((\"RAG-Faith-Bench\" OR \"Multi-Hop RAG Diagnostics\" OR \"parametric knowledge filtering\" OR \"contextual faithfulness\" OR \"adaptive GraphRAG\") AND (\"RAG\" OR \"retrieval-augmented\" OR \"GraphRAG\" OR \"benchmark\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.AI)",
+      "all:((\"UniGFM-RAG\" OR \"FlowRAG\" OR \"DOTRAG\" OR \"Deep GraphRAG\" OR \"LinearRAG\" OR \"NodeRAG\") AND (\"GraphRAG\" OR \"knowledge graph\" OR \"retrieval-augmented\" OR \"RAG\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.AI)",
+      "all:((\"MIDR\" OR \"VaRS-Doc\" OR \"VisDocAgentBench\" OR \"Multi-Vector Index Compression\" OR \"VAREX\") AND (\"visual document retrieval\" OR \"multimodal RAG\" OR \"late interaction\" OR \"document\")) AND (cat:cs.IR OR cat:cs.CV OR cat:cs.CL)",
+      "all:((\"Verbal-R3\" OR \"Agentic-R\" OR \"TreePS-RAG\" OR \"Do We Still Need GraphRAG\" OR \"Recursive Crawling\") AND (\"agentic RAG\" OR \"reranker\" OR \"retrieval-augmented\" OR \"GraphRAG\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.AI)"
     ],
     "hf_datasets": [
       {
@@ -335,6 +338,36 @@
         "search": "coreb-c2c-reranking",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "News21InstructionRetrieval",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "Robust04InstructionRetrieval",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "SciDocsRR",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "VAREX",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "cvefixes-security-ir-graphrag",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "qasc",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -365,7 +398,9 @@
       "\"phantom-wiki\" OR \"DocHopQA\" OR \"LongRanker\" OR \"Re3Rank\" OR \"ZipRerank\" rag OR retrieval stars:>5 pushed:>2025-01-01",
       "\"visual-rag\" OR \"colvision\" OR \"late-interaction\" OR \"reranker\" (\"ColQwen\" OR \"ColPali\" OR \"ViDoRe\") stars:>15 pushed:>2026-01-01",
       "\"agenticrag-benchmark\" OR \"TechRAG\" OR \"MED-VRAG\" OR \"TrioRAG\" OR \"ResRank\" rag OR retrieval stars:>5 pushed:>2025-06-01",
-      "\"rag-faithfulness\" OR \"multihop-rag-benchmark\" OR \"adaptive-graphrag\" OR \"ColSmol\" OR \"FollowIR\" rag OR retrieval stars:>5 pushed:>2025-06-01"
+      "\"rag-faithfulness\" OR \"multihop-rag-benchmark\" OR \"adaptive-graphrag\" OR \"ColSmol\" OR \"FollowIR\" rag OR retrieval stars:>5 pushed:>2025-06-01",
+      "\"UniGFM-RAG\" OR \"FlowRAG\" OR \"DOTRAG\" OR \"LinearRAG\" OR \"NodeRAG\" rag OR graphrag stars:>5 pushed:>2025-06-01",
+      "\"Verbal-R3\" OR \"Agentic-R\" OR \"TreePS-RAG\" OR \"VisDocAgentBench\" OR \"MIDR\" rag OR retrieval OR reranker stars:>5 pushed:>2025-06-01"
     ]
   },
   "thai_ocr": {
@@ -390,7 +425,8 @@
       "all:((\"Thai\" OR \"Southeast Asian\") AND (\"document layout\" OR \"handwritten text\" OR \"receipt OCR\" OR \"document parsing\" OR \"multilingual OCR\")) AND (cat:cs.CV OR cat:cs.CL)",
       "all:((\"Typhoon OCR\" OR \"SEA-DocBench\" OR \"SEA-Vision\" OR \"MDPBench\") AND (\"Thai\" OR \"Southeast Asian\" OR \"document parsing\" OR \"OCR\")) AND (cat:cs.CV OR cat:cs.CL)",
       "all:((\"DocAtlas\" OR \"differential rendering\" OR \"DocTag\" OR \"Thai handwritten\") AND (\"OCR\" OR \"document parsing\" OR \"layout analysis\" OR \"multilingual\")) AND (cat:cs.CV OR cat:cs.CL)",
-      "all:((\"Thai\" OR \"Southeast Asian\") AND (\"synthetic document\" OR \"document parsing\" OR \"OCR benchmark\" OR \"bounding box\" OR \"reading order\")) AND (cat:cs.CV OR cat:cs.CL)"
+      "all:((\"Thai\" OR \"Southeast Asian\") AND (\"synthetic document\" OR \"document parsing\" OR \"OCR benchmark\" OR \"bounding box\" OR \"reading order\")) AND (cat:cs.CV OR cat:cs.CL)",
+      "all:((\"Nemotron-3.5-Parse\" OR \"OCR-Synthetic-Multilingual\" OR \"Multilingual OCR Annotation\" OR \"Thai street scene text\") AND (\"OCR\" OR \"document parsing\" OR \"Thai\" OR \"layout\")) AND (cat:cs.CV OR cat:cs.CL)"
     ],
     "hf_datasets": [
       {
@@ -717,6 +753,21 @@
         "sort": "lastModified",
         "direction": "-1",
         "limit": 10
+      },
+      {
+        "search": "OCR-Synthetic-Multilingual-v2",
+        "sort": "downloads",
+        "limit": 5
+      },
+      {
+        "search": "Multilingual_OCR_Annotation_Dataset",
+        "sort": "downloads",
+        "limit": 5
+      },
+      {
+        "search": "thai billboard ocr",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -744,7 +795,8 @@
       "(\"thai\" OR \"thailand\") (\"ocr\" OR \"handwriting\" OR \"document-parsing\" OR \"receipt-ocr\") (\"vlm\" OR \"dataset\" OR \"benchmark\") stars:>2 pushed:>2025-06-01",
       "(\"SEA-DocBench\" OR \"SEA-Vision\" OR \"typhoon-ocr2\" OR \"OpenThai2.1-OCR\") stars:>0",
       "(\"thai-ocr\" OR \"thai-handwriting\" OR \"thai-document\" OR \"docatlas\") (\"dataset\" OR \"parquet\" OR \"benchmark\" OR \"vlm\") stars:>2 pushed:>2025-06-01",
-      "(\"thai-ocr\" OR \"thai-document-parsing\" OR \"thai-handwriting\") (\"vlm\" OR \"ocr\" OR \"dataset\") stars:>1 pushed:>2025-06-01"
+      "(\"thai-ocr\" OR \"thai-document-parsing\" OR \"thai-handwriting\") (\"vlm\" OR \"ocr\" OR \"dataset\") stars:>1 pushed:>2025-06-01",
+      "(\"thai-handwriting-ocr\" OR \"thai-writing-capture\" OR \"ocr-thai-v2\" OR \"Nemotron-3.5-Parse\") stars:>0 pushed:>2025-06-01"
     ]
   },
   "thai_speech": {
@@ -773,7 +825,8 @@
       "all:((\"Thai\" OR \"Isan\" OR \"Southeast Asian\") AND (\"F5-TTS\" OR \"Matcha-TTS\" OR \"CosyVoice\" OR \"VITS\" OR \"flow matching TTS\" OR \"tonal ASR\")) AND (cat:cs.SD OR cat:eess.AS OR cat:cs.CL)",
       "all:((\"Thai\" OR \"Southeast Asian\") AND (\"speaker embedding\" OR \"speech emotion recognition\" OR \"spoken language understanding\" OR \"ASR benchmark\" OR \"WER\")) AND (cat:cs.SD OR cat:eess.AS OR cat:cs.CL)",
       "all:((\"Thai\" OR \"Southeast Asian\") AND (\"keyword spotting\" OR \"wake word\" OR \"streaming ASR\" OR \"CTC\" OR \"transducer\")) AND (cat:cs.SD OR cat:eess.AS OR cat:cs.CL)",
-      "all:((\"Thai\" OR \"Isan\" OR \"Southeast Asian\") AND (\"speech-to-text translation\" OR \"SEA-SpeechBench\" OR \"FLORAS\" OR \"audio captioning\" OR \"spoken QA\")) AND (cat:cs.SD OR cat:eess.AS OR cat:cs.CL)"
+      "all:((\"Thai\" OR \"Isan\" OR \"Southeast Asian\") AND (\"speech-to-text translation\" OR \"SEA-SpeechBench\" OR \"FLORAS\" OR \"audio captioning\" OR \"spoken QA\")) AND (cat:cs.SD OR cat:eess.AS OR cat:cs.CL)",
+      "all:((\"OmniVoice\" OR \"GigaSpeechBench\" OR \"Thai voice cloning\" OR \"Thai zero-shot TTS\") AND (\"Thai\" OR \"multilingual\" OR \"speech\" OR \"TTS\")) AND (cat:cs.SD OR cat:eess.AS OR cat:cs.CL)"
     ],
     "hf_datasets": [
       {
@@ -1299,6 +1352,11 @@
         "sort": "lastModified",
         "direction": "-1",
         "limit": 8
+      },
+      {
+        "search": "GigaSpeechBench",
+        "sort": "downloads",
+        "limit": 5
       }
     ],
     "github": [
@@ -1332,7 +1390,8 @@
       "(\"f5-tts\" OR \"matcha-tts\" OR \"cosyvoice\" OR \"vits\" OR \"piper\") (\"thai\" OR \"thailand\") stars:>3",
       "(\"thai-asr\" OR \"thai-stt\" OR \"thai-tts\" OR \"thai-speech\" OR \"thai-g2p\") (\"dataset\" OR \"corpus\" OR \"benchmark\") stars:>2",
       "(\"thai\" OR \"thailand\") (\"streaming-asr\" OR \"sherpa-onnx\" OR \"k2-fsa\" OR \"wenet\" OR \"espnet\") (asr OR speech) stars:>1",
-      "(\"thai-tts\" OR \"thai-asr\" OR \"thai-g2p\" OR \"isan-asr\") (parquet OR huggingface OR dataset) stars:>0 pushed:>2025-06-01"
+      "(\"thai-tts\" OR \"thai-asr\" OR \"thai-g2p\" OR \"isan-asr\") (parquet OR huggingface OR dataset) stars:>0 pushed:>2025-06-01",
+      "(\"OmniVoice\" OR \"laoenggo-thai-tts-phase1\" OR \"GigaSpeechBench\") (thai OR tts OR asr) stars:>0"
     ]
   },
   "thai_nlp_code": {
@@ -1357,7 +1416,8 @@
       "all:((\"Thai\" OR \"Southeast Asian\") AND (\"SEA-PILE\" OR \"WangchanX\" OR \"Typhoon\" OR \"ThaiEval\" OR \"Thai legal\" OR \"Thai code\")) AND (cat:cs.CL OR cat:cs.AI OR cat:cs.IR)",
       "all:((\"Thai legal\" OR \"Thai financial\" OR \"StockTBSA\" OR \"ThaiCCL\" OR \"ThaiSafetyBench\") AND (\"Thai\" OR \"dataset\" OR \"corpus\" OR \"benchmark\")) AND (cat:cs.CL OR cat:cs.AI)",
       "all:((\"Thai\" AND (\"legal NLP\" OR \"financial NLP\" OR \"medical QA\" OR \"text-to-SQL\" OR \"code generation\")) AND (\"dataset\" OR \"benchmark\" OR \"corpus\" OR \"LLM\")) AND (cat:cs.CL OR cat:cs.AI)",
-      "all:((\"Thai\" AND (\"multiple-choice\" OR \"reading comprehension\" OR \"legal retrieval\" OR \"government open data\" OR \"parallel corpus\")) AND (\"LLM\" OR \"benchmark\" OR \"dataset\")) AND (cat:cs.CL OR cat:cs.AI)"
+      "all:((\"Thai\" AND (\"multiple-choice\" OR \"reading comprehension\" OR \"legal retrieval\" OR \"government open data\" OR \"parallel corpus\")) AND (\"LLM\" OR \"benchmark\" OR \"dataset\")) AND (cat:cs.CL OR cat:cs.AI)",
+      "all:((\"Thai\" AND (\"coreference resolution\" OR \"ThaiSafetyBench\" OR \"safety benchmark\" OR \"personal memory\" OR \"tourist attraction QA\")) AND (\"NLP\" OR \"LLM\" OR \"dataset\" OR \"benchmark\")) AND (cat:cs.CL OR cat:cs.AI)"
     ],
     "hf_datasets": [
       {
@@ -1723,6 +1783,21 @@
         "sort": "lastModified",
         "direction": "-1",
         "limit": 10
+      },
+      {
+        "search": "thai-tourist-attraction-instruction",
+        "sort": "downloads",
+        "limit": 5
+      },
+      {
+        "search": "han-corf-dataset",
+        "sort": "downloads",
+        "limit": 5
+      },
+      {
+        "search": "thai_food_v1.0",
+        "sort": "downloads",
+        "limit": 5
       }
     ],
     "github": [
