@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 04:01 UTC | Total items: 2075
+Updated: 2026-12-02 04:10 UTC | Total items: 2103
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2081,3 +2081,31 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `thai_nlp_code` | Jnx03/kanitakorn-thaiexam-v26-broad-reasoning-agent2-20260614 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Jnx03/kanitakorn-thaiexam-v26-broad-reasoning-agent2-20260614 |
 | medium | `thai_ocr` | Sigurdur/icelandic-handwritten-text | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Sigurdur/icelandic-handwritten-text |
 | high | `thai_ocr` | zhihengli-casia/PureDocBench | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/zhihengli-casia/PureDocBench |
+| high | `cyber_red` | Necent/llm-jailbreak-prompt-injection-dataset | `mit` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/Necent/llm-jailbreak-prompt-injection-dataset |
+| medium | `cyber_red` | Z-Edgar/Indirect-Prompt-Injection-in-Agent-Structured-Interaction-Datasets | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Z-Edgar/Indirect-Prompt-Injection-in-Agent-Structured-Interaction-Datasets |
+| high | `cyber_red` | tandevllc/offsec_redteam_info | `other` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/tandevllc/offsec_redteam_info |
+| high | `cyber_red` | aakash-agarwal/Indic-Jailbreak-Bench | `unspecified` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/aakash-agarwal/Indic-Jailbreak-Bench |
+| high | `cyber_red` | emgena/automated_redteaming_adversarial_jailbreak_eval_teaser | `cc-by-nc-4.0` | Card text contains private/non-commercial/unasserted license contradiction | https://huggingface.co/datasets/emgena/automated_redteaming_adversarial_jailbreak_eval_teaser |
+| high | `cyber_red` | mitre-atlas/atlas-navigator-data | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/mitre-atlas/atlas-navigator-data |
+| high | `cyber_red` | mitre-atlas/atlas-knowledge-base-agent | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/mitre-atlas/atlas-knowledge-base-agent |
+| high | `cyber_red` | SnailSploit/AATMF-Adversarial-AI-Threat-Modeling-Framework | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/SnailSploit/AATMF-Adversarial-AI-Threat-Modeling-Framework |
+| high | `cyber_yellow` | LANA-CyberSecurity/securecode | `other` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/LANA-CyberSecurity/securecode |
+| medium | `cyber_yellow` | rufimelo/diversevul-cwe | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/rufimelo/diversevul-cwe |
+| high | `cyber_yellow` | ESAPI/esapi-java-legacy | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/ESAPI/esapi-java-legacy |
+| high | `cyber_yellow` | OWASP/www-project-kubernetes-top-ten | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/OWASP/www-project-kubernetes-top-ten |
+| high | `cyber_yellow` | netsquare/BrowserBruter | `ms-pl` | Unverified license (ms-pl) — held out of free training pool | https://github.com/netsquare/BrowserBruter |
+| high | `cyber_yellow` | Chocapikk/CVE-2026-21858 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/Chocapikk/CVE-2026-21858 |
+| high | `cyber_yellow` | wpscanteam/wpscan | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/wpscanteam/wpscan |
+| high | `cyber_yellow` | botesjuan/Burp-Suite-Certified-Practitioner-Exam-Study | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/botesjuan/Burp-Suite-Certified-Practitioner-Exam-Study |
+| high | `cyber_yellow` | epsylon/xsser | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/epsylon/xsser |
+| high | `cyber_yellow` | AlbusSec/Penetration-List | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/AlbusSec/Penetration-List |
+| high | `cyber_yellow` | Gowtham-Darkseid/AutoPentestX | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/Gowtham-Darkseid/AutoPentestX |
+| high | `cyber_yellow` | fossas/fossa-cli | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/fossas/fossa-cli |
+| high | `devsecops_coding` | dakr-pandas/tool-calling-conversations-mwtxhc00 | `unspecified` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/dakr-pandas/tool-calling-conversations-mwtxhc00 |
+| medium | `devsecops_coding` | tejeshbhalla/tool_calling | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/tejeshbhalla/tool_calling |
+| medium | `devsecops_coding` | Kedar84/tool_calling_extended | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Kedar84/tool_calling_extended |
+| medium | `devsecops_coding` | actaylor/github-terraform-provider-issues | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/actaylor/github-terraform-provider-issues |
+| medium | `devsecops_coding` | JuanjoLopez19/Software-Engineering-Dataset_70_30 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/JuanjoLopez19/Software-Engineering-Dataset_70_30 |
+| high | `devsecops_coding` | aoci-spec/aoci-code | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/aoci-spec/aoci-code |
+| high | `devsecops_coding` | rreichel3/US-Stock-Symbols | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/rreichel3/US-Stock-Symbols |
+| high | `devsecops_coding` | maurosoria/dirsearch | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/maurosoria/dirsearch |
