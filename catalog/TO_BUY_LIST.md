@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 09:05 UTC | Total items: 2675
+Updated: 2026-12-02 09:10 UTC | Total items: 2682
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2681,3 +2681,10 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `thai_ocr` | kbrisso/byte-vision | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/kbrisso/byte-vision |
 | high | `cyber_red` | CJJones/Synthetic_PenTest_Reports | `cc-by-nc-sa-4.0` | Card text contains private/non-commercial/unasserted license contradiction | https://huggingface.co/datasets/CJJones/Synthetic_PenTest_Reports |
 | high | `cyber_yellow` | monero-project/monero | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/monero-project/monero |
+| medium | `devsecops_coding` | DCAgent2/GLM-4.7-swe_rebench-sandboxes-maxeps-131k-jup_chunk5 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/DCAgent2/GLM-4.7-swe_rebench-sandboxes-maxeps-131k-jup_chunk5 |
+| medium | `devsecops_coding` | DCAgent2/GLM-4.7-swe_rebench-sandboxes-maxeps-131k-jup_chunk1 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/DCAgent2/GLM-4.7-swe_rebench-sandboxes-maxeps-131k-jup_chunk1 |
+| medium | `devsecops_coding` | DCAgent2/GLM-4.7-swe_rebench-sandboxes-maxeps-131k-jup_chunk3 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/DCAgent2/GLM-4.7-swe_rebench-sandboxes-maxeps-131k-jup_chunk3 |
+| medium | `devsecops_coding` | DCAgent2/GLM-4.7-swe_rebench-sandboxes-maxeps-131k-jup_chunk4 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/DCAgent2/GLM-4.7-swe_rebench-sandboxes-maxeps-131k-jup_chunk4 |
+| medium | `devsecops_coding` | DCAgent/swe_rebench_patched | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/DCAgent/swe_rebench_patched |
+| medium | `devsecops_coding` | DCAgent/swe_rebench_patched_oracle | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/DCAgent/swe_rebench_patched_oracle |
+| medium | `devsecops_coding` | DCAgent/rl__24GPU_base__swe_rebench_patched_oracle__r2egym-nl2bash-stack | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/DCAgent/rl__24GPU_base__swe_rebench_patched_oracle__r2egym-nl2bash-stack |

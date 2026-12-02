@@ -1,6 +1,6 @@
 # Open-Weight Model Distillation & Synthetic Data Rights Audit
 
-Updated: 2026-12-02 09:05 UTC
+Updated: 2026-12-02 09:10 UTC
 
 | Model | Category | License | Distillation Status | Commercial Synthetic Data | Notes |
 |---|---|---|---|:---:|---|
