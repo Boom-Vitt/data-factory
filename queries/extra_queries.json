@@ -51,7 +51,11 @@
       "all:((\"Agentic RAG Evaluation\" OR \"Query-Agnostic RAG Evaluation\" OR \"Compression Is Not Evaluation-Neutral\" OR \"LëtzCross\" OR \"MTRAGEval\") AND (\"RAG evaluation\" OR \"multimodal retrieval\" OR \"multi-turn RAG\" OR \"retrieval\")) AND (cat:cs.IR OR cat:cs.CL)",
       "all:((\"Q-CARE\" OR \"Trustworthy RAG\" OR \"CS-RAG\" OR \"SPRIG\" OR \"Democratizing GraphRAG\") AND (\"RAG\" OR \"GraphRAG\" OR \"retrieval-augmented\" OR \"knowledge poisoning\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.AI)",
       "all:((\"Training-Free Semantic Trees\" OR \"Multi-Prefix Embedding\" OR \"Q-RAG\" OR \"Query-focused and Memory-aware Reranker\" OR \"Cost-Aware Hybrid\") AND (\"long-context retrieval\" OR \"reranker\" OR \"RAG\" OR \"retrieval\")) AND (cat:cs.IR OR cat:cs.CL OR cat:cs.AI)",
-      "all:((\"VLD-RAG\" OR \"RidgeRank\" OR \"HiEvi-RAG\" OR \"Visual Document Reranking\" OR \"Counterfactual Citation\") AND (\"visual document retrieval\" OR \"multimodal RAG\" OR \"ViDoRe\" OR \"RAG evaluation\")) AND (cat:cs.IR OR cat:cs.CV OR cat:cs.CL)"
+      "all:((\"VLD-RAG\" OR \"RidgeRank\" OR \"HiEvi-RAG\" OR \"Visual Document Reranking\" OR \"Counterfactual Citation\") AND (\"visual document retrieval\" OR \"multimodal RAG\" OR \"ViDoRe\" OR \"RAG evaluation\")) AND (cat:cs.IR OR cat:cs.CV OR cat:cs.CL)",
+      "all:((\"Q2D-Web\" OR \"Typed-Centrality Grounding\" OR \"Heterogeneous Graph RAG\" OR \"Multimodal GraphRAG\") AND (\"agentic RAG\" OR \"GraphRAG\" OR \"retrieval\" OR \"knowledge graph\")) AND (cat:cs.IR OR cat:cs.CL OR cat:cs.AI)",
+      "all:((\"EigenLI\" OR \"Generative Late-Interaction Embeddings\" OR \"ACARE\" OR \"Graph-Modified Embeddings\") AND (\"late interaction\" OR \"reranker\" OR \"MaxSim\" OR \"ColPali\" OR \"RAG\")) AND (cat:cs.IR OR cat:cs.CL OR cat:cs.CV)",
+      "all:((\"UNREAL\" OR \"RIT-RAG\" OR \"Retrieval-Induced Trees\" OR \"Retrieval as Traversal\" OR \"Context as Infrastructure\") AND (\"long-context\" OR \"agentic\" OR \"retrieval\" OR \"RAG\")) AND (cat:cs.IR OR cat:cs.CL OR cat:cs.AI)",
+      "all:((\"Private Retrieval Augmented Generation\" OR \"Retrieval Augmented Generation Compositionality\" OR \"Predicting Partial Answer Quality\") AND (\"RAG\" OR \"retrieval-augmented\" OR \"evaluation\")) AND (cat:cs.IR OR cat:cs.CL OR cat:cs.CR)"
     ],
     "hf_datasets": [
       {
@@ -463,6 +467,42 @@
         "search": "Vidore3FinanceFrOCRRetrieval",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "FinQARetrieval",
+        "author": "mteb",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "Vidore3ComputerScienceBM25sReranking",
+        "author": "mteb",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "Vidore3FinanceEnBM25sReranking",
+        "author": "mteb",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "Vidore3EnergyBM25sReranking",
+        "author": "mteb",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "Vidore3IndustrialBM25sReranking",
+        "author": "mteb",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "Vidore3PhysicsBM25sReranking",
+        "author": "mteb",
+        "sort": "downloads",
+        "limit": 6
       }
     ],
     "github": [
@@ -503,7 +543,15 @@
       "\"EvoEmbedding\" OR \"Relink\" OR \"NeoMME\" OR \"MTRAGEval\" OR \"ragent\" graphrag OR agentic-rag OR retrieval stars:>5 pushed:>2025-10-01",
       "\"hard-rag-evals\" OR \"kb-arena\" OR \"ConvMemory\" OR \"MDKeyChunker\" OR \"rag-cpp\" rag OR retrieval OR reranker stars:>5 pushed:>2026-01-01",
       "\"headroom\" OR \"graphify\" OR \"morphik-core\" OR \"raglite\" OR \"fast-plaid\" rag OR retrieval OR knowledge-graph stars:>100 pushed:>2026-06-01",
-      "\"VLD-RAG\" OR \"RidgeRank\" OR \"HiEvi-RAG\" OR \"Q-CARE\" OR \"CS-RAG\" rag OR retrieval OR reranker stars:>3 pushed:>2026-01-01"
+      "\"VLD-RAG\" OR \"RidgeRank\" OR \"HiEvi-RAG\" OR \"Q-CARE\" OR \"CS-RAG\" rag OR retrieval OR reranker stars:>3 pushed:>2026-01-01",
+      "repo:pipeshub-ai/pipeshub-ai",
+      "repo:redhat-et/ripwire",
+      "repo:ontogr/agentic-graphrag",
+      "repo:ClickHouse/loom",
+      "repo:oneprolabs/sourcelens",
+      "repo:hcompai/late-interaction-kernels",
+      "repo:hotchpotch/jev-reranker",
+      "repo:anush008/fastembed-rs"
     ]
   },
   "thai_ocr": {
@@ -2442,7 +2490,10 @@
       "all:((\"Smart-SIEM\" OR \"SuriCap\" OR \"Wazuh\") AND (\"intrusion detection\" OR \"Suricata\" OR \"SIEM\" OR \"log anomaly\")) AND (cat:cs.CR OR cat:cs.AI)",
       "all:((\"Forensic Implications of Localized AI\" OR \"Artifact Analysis of Ollama\") AND (\"DFIR\" OR \"forensic\" OR \"artifact\")) AND (cat:cs.CR OR cat:cs.AI)",
       "all:((\"CAM-LDS\" OR \"SIEM Detection Engineering\" OR \"EDR Serviceability\") AND (\"SIEM\" OR \"SOC\" OR \"system logs\" OR \"security alerts\")) AND (cat:cs.CR OR cat:cs.AI)",
-      "all:((\"HyperGLLM\" OR \"Endpoint Threat Detection\" OR \"BYOVD\") AND (\"EDR\" OR \"kernel driver\" OR \"threat detection\")) AND (cat:cs.CR OR cat:cs.AI)"
+      "all:((\"HyperGLLM\" OR \"Endpoint Threat Detection\" OR \"BYOVD\") AND (\"EDR\" OR \"kernel driver\" OR \"threat detection\")) AND (cat:cs.CR OR cat:cs.AI)",
+      "all:((\"CTI-REALM\" OR \"Policy-Guided Threat Hunting\" OR \"Syntax Query Metadata\") AND (\"SOC\" OR \"SIEM\" OR \"Splunk\" OR \"QRadar\" OR \"detection rule\")) AND (cat:cs.CR OR cat:cs.AI)",
+      "all:((\"Autonomous SOC Operations\" OR \"AIDA\" OR \"Investigation Ledger\") AND (\"alert triage\" OR \"SIEM\" OR \"SOC\" OR \"incident response\")) AND (cat:cs.CR OR cat:cs.AI)",
+      "all:((\"UNSW-NB15\" OR \"CICIDS2017\" OR \"CICIDS2018\" OR \"SIMARGL2021\") AND (\"intrusion detection\" OR \"network flow\" OR \"anomaly detection\" OR \"SIEM\")) AND (cat:cs.CR OR cat:cs.LG)"
     ],
     "hf_datasets": [
       {
@@ -2909,6 +2960,36 @@
         "author": "browtastic1",
         "sort": "downloads",
         "limit": 6
+      },
+      {
+        "search": "soc-playbook-rag-corpus",
+        "author": "alirezaaminzadeh",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "UNSW-NB15",
+        "author": "lacg030175",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "CAD-CICIDS2017",
+        "author": "lifelonglab",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "CAD-CICIDS2018",
+        "author": "lifelonglab",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "SIMARGL2021-Intrusion-Detection-Systems",
+        "author": "shivamjaisingh",
+        "sort": "downloads",
+        "limit": 6
       }
     ],
     "github": [
@@ -2995,7 +3076,11 @@
       "repo:dcrowder252/threat-hunting-detections",
       "repo:dipsh0v/PERSEPTOR",
       "repo:SUmidcyber/ZeroScout",
-      "repo:bogdanticu88/ApexHunter"
+      "repo:bogdanticu88/ApexHunter",
+      "repo:cisagov/SIGMA_Rules",
+      "repo:Ak-cybe/soc-roadmap-2026",
+      "repo:Ke0xes/Detection-Engineering-Framework",
+      "repo:dfir-g0blin/Detection-Engineering-Portfolio"
     ]
   },
   "cyber_red": {
@@ -3522,7 +3607,10 @@
       "all:((\"Synthetic APTs\" OR \"Collapse of TTP-Based Attribution\") AND (\"TTP\" OR \"APT\" OR \"MITRE\" OR \"threat intelligence\")) AND (cat:cs.CR OR cat:cs.AI)",
       "all:((\"Automating Tactics, Techniques, and Procedures Extraction\" OR \"Waiting Thread Hijacking\") AND (\"ATT&CK\" OR \"purple team\" OR \"detection\" OR \"CTI\")) AND (cat:cs.CR OR cat:cs.AI)",
       "all:((\"Sigma rules that never fire\" OR \"CROP\") AND (\"Sigma\" OR \"detection\" OR \"CVE\" OR \"CPE\")) AND (cat:cs.CR OR cat:cs.AI)",
-      "all:((\"purple team\" OR \"adversary emulation\" OR \"detection engineering\") AND (\"Sigma\" OR \"MITRE D3FEND\" OR \"ATT&CK\" OR \"Caldera\" OR \"Atomic Red Team\") AND (\"LLM\" OR \"benchmark\" OR \"dataset\")) AND (cat:cs.CR OR cat:cs.AI)"
+      "all:((\"purple team\" OR \"adversary emulation\" OR \"detection engineering\") AND (\"Sigma\" OR \"MITRE D3FEND\" OR \"ATT&CK\" OR \"Caldera\" OR \"Atomic Red Team\") AND (\"LLM\" OR \"benchmark\" OR \"dataset\")) AND (cat:cs.CR OR cat:cs.AI)",
+      "all:((\"CTI-REALM\" OR \"AutoSigma\" OR \"ALERT-BENCH\") AND (\"detection rule\" OR \"Sigma\" OR \"SOC\" OR \"MITRE ATT&CK\")) AND (cat:cs.CR OR cat:cs.AI)",
+      "all:((\"Syntax Query Metadata\" OR \"Policy-Guided Threat Hunting\" OR \"Autonomous SOC Operations\") AND (\"SIEM\" OR \"Splunk\" OR \"QRadar\" OR \"MITRE\")) AND (cat:cs.CR OR cat:cs.AI)",
+      "all:((\"KEV\" OR \"CVE prioritization\" OR \"exploitability prediction\") AND (\"MITRE ATT&CK\" OR \"D3FEND\" OR \"purple team\" OR \"vulnerability triage\")) AND (cat:cs.CR OR cat:cs.AI)"
     ],
     "hf_datasets": [
       {
@@ -4156,6 +4244,24 @@
         "search": "adversary emulation caldera",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "cve-riskrank",
+        "author": "alirezaaminzadeh",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "circl-ail-dataset-01-updated",
+        "author": "CIRCL",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "CyberThreat-Eval",
+        "author": "xse",
+        "sort": "downloads",
+        "limit": 6
       }
     ],
     "github": [
@@ -4237,7 +4343,9 @@
       "(\"cti-to-attack\" OR \"threat-hunting\" OR \"soc-benchmark\") (\"dataset\" OR \"corpus\" OR \"evaluation\" OR \"sigma\") stars:>5 pushed:>2025-06-01",
       "(\"edr-evasion\" OR \"amsi-bypass\" OR \"sigma-rules\") (\"detection\" OR \"purple-team\" OR \"sysmon\") stars:>10 pushed:>2026-01-01",
       "(\"wazuh-rules\" OR \"suricata-rules\" OR \"yara-rules\") (\"threat-hunting\" OR \"soc\" OR \"dfir\") stars:>10 pushed:>2026-01-01",
-      "(\"purpleforge\" OR \"mitre-d3fend\" OR \"detection-engineering-benchmark\" OR \"atomic-red-team-sigma\") (sigma OR attack OR d3fend OR detection) stars:>5 pushed:>2025-06-01"
+      "(\"purpleforge\" OR \"mitre-d3fend\" OR \"detection-engineering-benchmark\" OR \"atomic-red-team-sigma\") (sigma OR attack OR d3fend OR detection) stars:>5 pushed:>2025-06-01",
+      "(\"detection-engineering-framework\" OR \"sigma-ci\" OR \"purple-team-playbook\") (\"mitre-attack\" OR \"d3fend\" OR \"sigma\" OR \"wazuh\") stars:>10 pushed:>2026-01-01",
+      "(\"wazuh-rules\" OR \"custom-decoders\" OR \"soc-automation\") (\"mitre-attack\" OR \"sigma\" OR \"soar\") stars:>10 pushed:>2026-01-01"
     ]
   },
   "cyber_yellow": {

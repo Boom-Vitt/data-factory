@@ -285,6 +285,15 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "mickymike/cvefixes_bigvul",
     "code-treat/primevul-paired_original_lite",
     "hitoshura25/cvefixes",
+    "mteb/finqaretrieval",
+    "mteb/vidore3computersciencebm25sreranking.v2",
+    "mteb/vidore3financeenbm25sreranking.v2",
+    "mteb/vidore3energybm25sreranking.v2",
+    "mteb/vidore3industrialbm25sreranking.v2",
+    "mteb/vidore3physicsbm25sreranking.v2",
+    "alirezaaminzadeh/soc-playbook-rag-corpus",
+    "lacg030175/unsw-nb15",
+    "alirezaaminzadeh/cve-riskrank",
 }
 
 SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
@@ -1019,6 +1028,15 @@ VERIFIED_HF_ROW_SOURCES = [
     ("rag_frontier", "mteb/Vidore3IndustrialQwen3VLEmbedding2BReranking.v2", "cc-by-4.0"),
     ("devsecops_coding", "csoai/gspc-mcp", "cc-by-4.0"),
     ("devsecops_coding", "ijakenorton/cvefixes_for_ml", "mit"),
+    ("rag_frontier", "mteb/FinQARetrieval", "mit"),
+    ("rag_frontier", "mteb/Vidore3ComputerScienceBM25sReranking.v2", "cc-by-4.0"),
+    ("rag_frontier", "mteb/Vidore3FinanceEnBM25sReranking.v2", "cc-by-4.0"),
+    ("rag_frontier", "mteb/Vidore3EnergyBM25sReranking.v2", "cc-by-4.0"),
+    ("rag_frontier", "mteb/Vidore3IndustrialBM25sReranking.v2", "cc-by-4.0"),
+    ("rag_frontier", "mteb/Vidore3PhysicsBM25sReranking.v2", "cc-by-4.0"),
+    ("cyber_blue", "alirezaaminzadeh/soc-playbook-rag-corpus", "apache-2.0"),
+    ("cyber_blue", "lacg030175/UNSW-NB15", "cc-by-4.0"),
+    ("cyber_purple", "alirezaaminzadeh/cve-riskrank", "mit"),
 ]
 
 _EXCLUDED_ROW_CIDS = (
@@ -3176,6 +3194,95 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
                     {"role": "assistant", "content": asst_p[:2000]},
                 ]
 
+    # Blue-team SOC Playbook RAG chunks & escalation QA (e.g., alirezaaminzadeh/soc-playbook-rag-corpus)
+    if cat == "cyber_blue" and clean_dict.get("chunk_id") and clean_dict.get("doc_title") and isinstance(clean_dict.get("text"), str):
+        cid_s = _redact_all(str(clean_dict["chunk_id"]).strip())[:120]
+        did_s = _redact_all(str(clean_dict.get("doc_id") or "").strip())[:100]
+        title_s = _redact_all(str(clean_dict["doc_title"]).strip())[:240]
+        body_s = _redact_all(clean_dict["text"].strip())[:2800]
+        if len(body_s) >= 24 and not _is_slop_text(body_s):
+            rag_text = (
+                f"Source Dataset: {ds_name} (#{row_idx})\n"
+                f"SOC Playbook: {title_s} ({did_s or cid_s})\n"
+                f"Chunk ID: {cid_s}\n\n{body_s}"
+            )
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], None
+
+    if cat == "cyber_blue" and isinstance(clean_dict.get("question"), str) and clean_dict.get("expected_doc_id"):
+        q_s = _redact_all(clean_dict["question"].strip())[:800]
+        edoc_s = _redact_all(str(clean_dict["expected_doc_id"]).strip())[:120]
+        ekws = clean_dict.get("expected_keywords")
+        ekw_s = _redact_all(", ".join(str(x) for x in ekws) if isinstance(ekws, list) else str(ekws or "")).strip()[:400]
+        if len(q_s) >= 16 and edoc_s and not _is_slop_text(q_s):
+            rag_text = (
+                f"Source Dataset: {ds_name} (#{row_idx})\n"
+                f"SOC Playbook Triage Query: {q_s}\n"
+                f"Expected Playbook: {edoc_s}"
+                + (f"\nRequired Detection/Escalation Signals: {ekw_s}" if ekw_s else "")
+            )
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], None
+
+    # Blue-team UNSW-NB15 network intrusion detection flow telemetry (e.g., lacg030175/UNSW-NB15)
+    if cat == "cyber_blue" and not q and clean_dict.get("attack_cat") is not None and clean_dict.get("proto") is not None and clean_dict.get("sbytes") is not None and clean_dict.get("dbytes") is not None:
+        proto_s = _redact_all(str(clean_dict.get("proto") or "").strip())[:32]
+        svc_s = _redact_all(str(clean_dict.get("service") or "-").strip())[:40]
+        state_s = _redact_all(str(clean_dict.get("state") or "").strip())[:32]
+        atk_s = _redact_all(str(clean_dict.get("attack_cat") or "Normal").strip())[:64]
+        lbl_v = str(clean_dict.get("label") if clean_dict.get("label") is not None else ("0" if atk_s.lower() == "normal" else "1")).strip()
+        verdict = "MALICIOUS" if lbl_v in ("1", "true", "True") or atk_s.lower() not in ("normal", "benign", "") else "BENIGN"
+        spkts = clean_dict.get("Spkts") if clean_dict.get("Spkts") is not None else clean_dict.get("spkts")
+        dpkts = clean_dict.get("Dpkts") if clean_dict.get("Dpkts") is not None else clean_dict.get("dpkts")
+        dur_v = clean_dict.get("dur")
+        rate_v = clean_dict.get("rate")
+        sttl_v = clean_dict.get("sttl")
+        dttl_v = clean_dict.get("dttl")
+        rtt_v = clean_dict.get("tcprtt")
+        ct_st = clean_dict.get("ct_state_ttl")
+        rag_text = (
+            f"Source Dataset: {ds_name} (#{row_idx})\n"
+            f"Network Intrusion Flow Triage (UNSW-NB15)\n"
+            f"Flow: proto={proto_s} | service={svc_s} | state={state_s} | duration={dur_v}s | rate={rate_v}\n"
+            f"Volume: src_pkts={spkts}, dst_pkts={dpkts}, src_bytes={clean_dict.get('sbytes')}, dst_bytes={clean_dict.get('dbytes')}\n"
+            f"Timing/TTL: sttl={sttl_v}, dttl={dttl_v}, tcprtt={rtt_v}, ct_state_ttl={ct_st}\n"
+            f"Classification: {verdict} (attack_cat={atk_s}, label={lbl_v})"
+        )
+        if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+            return rag_text[:3600], None
+
+    # Purple-team CVE RiskRank & CISA KEV exploitability prioritization rows (e.g., alirezaaminzadeh/cve-riskrank)
+    if cat == "cyber_purple" and not q and clean_dict.get("cve_id") and isinstance(clean_dict.get("description"), str) and (clean_dict.get("cvss_base_score") is not None or clean_dict.get("is_kev") is not None):
+        cve_s = _redact_all(str(clean_dict["cve_id"]).strip())[:40]
+        desc_s = _redact_all(clean_dict["description"].strip())[:1600]
+        pub_s = _redact_all(str(clean_dict.get("published") or "").strip())[:32]
+        score_s = str(clean_dict.get("cvss_base_score")) if clean_dict.get("cvss_base_score") is not None else ""
+        sev_s = _redact_all(str(clean_dict.get("cvss_severity") or "").strip())[:24]
+        vec_s = _redact_all(str(clean_dict.get("cvss_vector") or "").strip())[:120]
+        cwe_s = _redact_all(str(clean_dict.get("primary_cwe") or clean_dict.get("cwe_ids") or "").strip())[:100]
+        vend_s = _redact_all(str(clean_dict.get("vendors") or "").strip())[:160]
+        prod_s = _redact_all(str(clean_dict.get("products") or "").strip())[:200]
+        is_kev = clean_dict.get("is_kev")
+        kev_rans = _redact_all(str(clean_dict.get("kev_ransomware") or "").strip())[:40]
+        kev_act = _redact_all(str(clean_dict.get("kev_required_action") or "").strip())[:300]
+        has_exp = clean_dict.get("has_exploit_ref")
+        has_pat = clean_dict.get("has_patch_ref")
+        if len(desc_s) >= 24 and cve_s and not _is_slop_text(desc_s):
+            parts = [
+                f"Source Dataset: {ds_name} (#{row_idx})",
+                f"CVE Vulnerability Risk Prioritization: {cve_s}" + (f" (Published: {pub_s})" if pub_s else ""),
+                f"CVSS: {score_s} ({sev_s}) | Vector: {vec_s}" if score_s else (f"CVSS Severity: {sev_s}" if sev_s else ""),
+                f"Weakness: {cwe_s}" if cwe_s else "",
+                f"Affected: vendors={vend_s} | products={prod_s}" if (vend_s or prod_s) else "",
+                f"Exploit/KEV Signals: is_kev={is_kev}, has_exploit_ref={has_exp}, has_patch_ref={has_pat}"
+                + (f", kev_ransomware={kev_rans}" if kev_rans and kev_rans.lower() != "none" else ""),
+                f"CISA KEV Required Action: {kev_act}" if kev_act and kev_act.lower() != "none" else "",
+                f"Description: {desc_s}",
+            ]
+            rag_text = "\n".join(p for p in parts if p)
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], None
+
     if q and a:
         if not ctx and ds_name.lower() == "alea-institute/alea-answer-present-qa" and isinstance(raw_text_field, str) and len(raw_text_field) > 80:
             q_head = str(q).strip()[:60]
@@ -3223,6 +3330,28 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
             {"role": "assistant", "content": a_str},
         ]
         return rag_text, sft_msgs
+
+    # Clean MTEB retrieval/reranking corpus passages & queries (e.g., mteb/FinQARetrieval, mteb/Vidore3*BM25sReranking.v2, mteb/Vidore3*OCRRetrieval)
+    if (
+        cat == "rag_frontier"
+        and not a
+        and isinstance(clean_dict.get("text"), str)
+        and (clean_dict.get("id") is not None or clean_dict.get("_id") is not None)
+    ):
+        m_id = _redact_all(str(clean_dict.get("id") if clean_dict.get("id") is not None else clean_dict.get("_id")).strip())[:80]
+        m_txt = _redact_all(clean_dict["text"].strip())[:3100]
+        m_title = _redact_all(str(clean_dict.get("title") or "").strip())[:240]
+        m_lang = _redact_all(str(clean_dict.get("language") or "").strip())[:32]
+        if len(m_txt) >= 35 and not _is_slop_text(m_txt) and _passes_category_lang_gate(cat, clean_dict, f"{m_title}\n{m_txt}"):
+            is_q = m_id.lower().startswith("query") or (bool(m_lang) and m_txt.endswith("?"))
+            if is_q:
+                lang_tag = f" ({m_lang})" if m_lang else ""
+                rag_text = f"Source Dataset: {ds_name} (#{row_idx})\nQuery ID: {m_id}{lang_tag}\nQuery: {m_txt}"
+            else:
+                title_line = f"Title: {m_title}\n" if m_title else ""
+                rag_text = f"Source Dataset: {ds_name} (#{row_idx})\nDocument ID: {m_id}\n{title_line}Passage:\n{m_txt}"
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], None
 
     # Generic structured fallback
     ds_lo = ds_name.lower()
@@ -3409,8 +3538,20 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                     data_files = [f for f in sibs if f.endswith(".json") and not Path(f).name.lower().endswith(_skip_meta) and not _skip_shard_re.search(f)]
                 def _shard_sort_key(path_s):
                     lo = path_s.lower()
+                    ds_lo = ds.lower()
                     thai_prio = 0 if (cat.startswith("thai_") and re.search(r"(?:^|/|_|-)(?:th|tha|thai)(?:/|_|-|\.)", lo)) else 1
-                    rag_prio = 0 if (cat == "rag_frontier" and any(k in lo for k in ("question-answer", "text-corpus", "corpus", "queries"))) else (2 if (cat == "rag_frontier" and lo.startswith("database/")) else 1)
+                    if cat == "rag_frontier" and "vidore3" in ds_lo and "reranking" in ds_lo:
+                        # Prioritize lightweight English/multilingual query shards before 300MB+ image-embedded corpus parquets.
+                        if "english-queries" in lo:
+                            rag_prio = 0
+                        elif "queries" in lo:
+                            rag_prio = 1
+                        elif "corpus" in lo:
+                            rag_prio = 3
+                        else:
+                            rag_prio = 2
+                    else:
+                        rag_prio = 0 if (cat == "rag_frontier" and any(k in lo for k in ("question-answer", "text-corpus", "corpus", "queries"))) else (2 if (cat == "rag_frontier" and lo.startswith("database/")) else 1)
                     train_prio = 0 if "train" in lo else 1
                     return (thai_prio, rag_prio, train_prio, path_s)
                 train_first = sorted(data_files, key=_shard_sort_key)

@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 08:16 UTC | Total items: 2630
+Updated: 2026-12-02 08:25 UTC | Total items: 2632
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2636,3 +2636,5 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `devsecops_coding` | 7onez/cti-expert | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/7onez/cti-expert |
 | high | `devsecops_coding` | Dicklesworthstone/markdown_web_browser | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/Dicklesworthstone/markdown_web_browser |
 | high | `devsecops_coding` | Provenance-Emu/Provenance | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/Provenance-Emu/Provenance |
+| high | `rag_frontier` | HYUKI5/nvidia__TechQA-RAG-Eval | `apache-2.0` | Unofficial third-party HYUKI5 mirror — verify upstream dataset license first | https://huggingface.co/datasets/HYUKI5/nvidia__TechQA-RAG-Eval |
+| high | `rag_frontier` | roipony/flash-maxsim | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/roipony/flash-maxsim |
