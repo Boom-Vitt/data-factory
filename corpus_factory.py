@@ -271,7 +271,7 @@ DISTILLATION_TAINT_RE = re.compile(
     r"|model:\s*[`\"']?(?:gpt-?[45]|claude|sonnet|opus|gemini|grok)\b|zefang-liu/cve-and-cwe-mapping-dataset"
     r"|generated\s+(?:by|with|using|via)\s+(?:the\s+)?openai\s+(?:llms?|models?|api|gpt)"
     r"|(?:employ|employed|employing)\s+(?:openai'?s\s+)?(?:gpt-?4|gpt-?5|chatgpt|claude|gemini)\b"
-    r"|(?:taxonomy|prompts|responses|judge|generator|teacher)\s*\|\s*[`\"']?(?:openai/gpt-?[45]|anthropic/claude|google/gemini|meta-llama/llama-?3)"
+    r"|(?:taxonomy|prompts|responses|judge|generator|teacher)\s*\|\s*[`\"']?(?:openai/gpt-?[45][a-z0-9._-]*|anthropic/claude[a-z0-9._-]*|google/gemini[a-z0-9._-]*|meta-llama/llama-?3[a-z0-9._-]*)"
     r"|grok build|llama-2-\d+b-chat|quixiai/samantha|codealpaca|evol-codealpaca|search-arena-\d+k|arena-human-preference)\b",
     re.I,
 )
