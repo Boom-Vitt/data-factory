@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-064829
+# 10-Bot Data Factory Council — round-20261202-065541
 
-- **Timestamp**: 2026-12-02T06:50:23.224040+00:00
+- **Timestamp**: 2026-12-02T06:58:04.333673+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 202 | **Duplicates Dropped**: 104
-- **Approved Free Commercial (RAG + Fine-tune)**: 27
+- **Candidates Scraped**: 187 | **Duplicates Dropped**: 148
+- **Approved Free Commercial (RAG + Fine-tune)**: 18
 - **Approved ShareAlike (RAG only, flagged)**: 2
-- **Routed to To-Buy / License Wishlist**: 28
-- **Rejected (Low Quality)**: 41
+- **Routed to To-Buy / License Wishlist**: 2
+- **Rejected (Low Quality)**: 17
 
 ## 10-Bot Debate Summary
 
@@ -25,10 +25,10 @@
 
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
-| `rag_frontier` | 27 | 2 | pguso/rag-from-scratch |
-| `cyber_blue` | 0 | 0 | — |
+| `rag_frontier` | 0 | 0 | — |
+| `cyber_blue` | 15 | 2 | pixlcore/xyops |
 | `cyber_red` | 0 | 0 | — |
-| `cyber_purple` | 0 | 0 | — |
+| `cyber_purple` | 3 | 0 | Patrowl/PatrowlHearsData |
 | `cyber_yellow` | 0 | 0 | — |
 | `devsecops_coding` | 0 | 0 | — |
 | `thai_ocr` | 0 | 0 | — |

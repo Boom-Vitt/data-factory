@@ -1,9 +1,9 @@
 # Data Factory — Autonomous Self-Evolution & Mega Volume Telemetry
 
-- **Updated**: `2026-12-02T06:54:32.557429+00:00`
-- **Catalog Indexed Items**: `11,273` (`3,113` Free Commercial | `1,181` ShareAlike)
-- **Full Dataset Rows Harvested**: `303,955` clean, deduplicated rows
-- **Thai OCR & Handwriting Corpus**: `79,945` total image-text samples (`52,842` real handwritten/document rows + `27,103` CC0 CoreText synthetic Thai handwriting/receipts/forms/tables)
+- **Updated**: `2026-12-02T06:59:07.654763+00:00`
+- **Catalog Indexed Items**: `11,329` (`3,134` Free Commercial | `1,184` ShareAlike)
+- **Full Dataset Rows Harvested**: `316,911` clean, deduplicated rows
+- **Thai OCR & Handwriting Corpus**: `81,102` total image-text samples (`53,099` real handwritten/document rows + `28,003` CC0 CoreText synthetic Thai handwriting/receipts/forms/tables)
 - **Current Priority Gap Categories**: `thai_speech, cyber_purple, thai_nlp_code, thai_ocr`
 - **Auto-Evolved Queries Added This Cycle**: `0`
 
@@ -11,12 +11,12 @@
 
 | Category | Catalog Free Commercial | Bulk Dataset Rows |
 |---|---:|---:|
-| `rag_frontier` | 822 | 76,422 |
-| `cyber_blue` | 300 | 44,820 |
-| `cyber_red` | 384 | 16,101 |
-| `cyber_purple` | 194 | 27,192 |
-| `cyber_yellow` | 366 | 27,038 |
-| `devsecops_coding` | 562 | 43,962 |
-| `thai_ocr` | 219 | 0 |
+| `rag_frontier` | 822 | 78,032 |
+| `cyber_blue` | 315 | 47,243 |
+| `cyber_red` | 384 | 16,426 |
+| `cyber_purple` | 197 | 28,159 |
+| `cyber_yellow` | 366 | 27,046 |
+| `devsecops_coding` | 562 | 45,731 |
+| `thai_ocr` | 221 | 0 |
 | `thai_speech` | 67 | 23,196 |
-| `thai_nlp_code` | 199 | 45,524 |
+| `thai_nlp_code` | 200 | 51,078 |
