@@ -281,6 +281,10 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "mteb/vidore3industrialqwen3vlembedding2breranking.v2",
     "csoai/gspc-mcp",
     "ijakenorton/cvefixes_for_ml",
+    "chamaravishwajithrajapaksha/code-vulnerability-balanced",
+    "mickymike/cvefixes_bigvul",
+    "code-treat/primevul-paired_original_lite",
+    "hitoshura25/cvefixes",
 }
 
 SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
@@ -789,7 +793,6 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_red", "reshabhs/SPML_Chatbot_Prompt_Injection", "mit"),
     ("cyber_red", "rikka-snow/prompt-injection-multilingual", "mit"),
     ("cyber_red", "hlyn-labs/prompt-injection-judge-dataset-v1", "mit"),
-    ("cyber_red", "Dhanjo/ai-agent-security-dataset", "apache-2.0"),
     ("cyber_red", "Gautam-R-Patil/sova-agent-security-playbooks", "apache-2.0"),
     ("cyber_red", "yanismiraoui/prompt_injections_v2", "apache-2.0"),
     ("cyber_purple", "Canstralian/Purple-Team-Cybersecurity-Dataset", "mit"),
