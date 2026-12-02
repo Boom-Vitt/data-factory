@@ -110,8 +110,6 @@ VERIFIED_HF_ROW_SOURCES = [
     ("rag_frontier", "colbertv2/lotte", "apache-2.0"),
     ("rag_frontier", "colbertv2/lotte_passages", "apache-2.0"),
     ("rag_frontier", "lightonai/cornstack", "apache-2.0"),
-    ("rag_frontier", "KaLM-Embedding/LMEB", "mit"),
-    ("rag_frontier", "G4KMU/ragtopia", "mit"),
     ("rag_frontier", "DevLCodes/permission-aware-enterprise-rag-benchmark", "mit"),
     ("rag_frontier", "hq-bench/coreb-code-reranker-train-test-dataset", "apache-2.0"),
     ("rag_frontier", "ibm-research/REAL-MM-RAG_FinReport", "cdla-permissive-2.0"),
@@ -119,12 +117,10 @@ VERIFIED_HF_ROW_SOURCES = [
     ("rag_frontier", "ibm-research/REAL-MM-RAG_FinSlides", "cdla-permissive-2.0"),
     ("rag_frontier", "ibm-research/REAL-MM-RAG_TechSlides", "cdla-permissive-2.0"),
     ("rag_frontier", "mteb/BrightRetrieval", "cc-by-4.0"),
-    ("rag_frontier", "KaLM-Embedding/KaLM-embedding-finetuning-data", "mit"),
     ("rag_frontier", "vidore/vidore_v3_finance_fr", "cc-by-4.0"),
     ("rag_frontier", "vidore/docvqa_test_subsampled", "mit"),
     ("rag_frontier", "vidore/infovqa_test_subsampled", "mit"),
     ("rag_frontier", "vidore/tatdqa_test", "cc-by-4.0"),
-    ("rag_frontier", "rag-datasets/rag-mini-wikipedia", "cc-by-3.0"),
     ("rag_frontier", "rag-datasets/rag-mini-bioasq", "cc-by-2.5"),
     ("rag_frontier", "llmware/rag_instruct_benchmark_tester", "apache-2.0"),
     ("rag_frontier", "ad6398/m3docvqa", "apache-2.0"),
@@ -152,6 +148,7 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_red", "deepset/prompt-injections", "apache-2.0"),
     ("cyber_red", "TrustAIRLab/in-the-wild-jailbreak-prompts", "mit"),
     ("cyber_red", "JailbreakBench/JBB-Behaviors", "mit"),
+    ("cyber_red", "drk-ram/owasp-asi-agentic-security-benchmark-100", "apache-2.0"),
     ("cyber_red", "7h3-R3v3n4n7/pentest-agent-dataset-chatml", "apache-2.0"),
     ("cyber_purple", "Canstralian/Purple-Team-Cybersecurity-Dataset", "mit"),
     ("cyber_purple", "s0u9ata/security-kg", "apache-2.0"),
@@ -190,6 +187,9 @@ VERIFIED_HF_ROW_SOURCES = [
     ("devsecops_coding", "ScaleAI/MCP-Atlas", "cc-by-4.0"),
     ("devsecops_coding", "SWE-bench-Live/OS-bench", "cc-by-4.0"),
     ("devsecops_coding", "nvidia/When2Call", "cc-by-4.0"),
+    ("devsecops_coding", "AYI-NEDJIMI/oauth-api-security-en", "apache-2.0"),
+    ("devsecops_coding", "AYI-NEDJIMI/owasp-top10-en", "apache-2.0"),
+    ("devsecops_coding", "alirezaaminzadeh/agentshield-bench", "apache-2.0"),
 ]
 
 
@@ -197,7 +197,8 @@ class RowDedupDB:
     def __init__(self, db_path):
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(str(self.db_path))
+        self.conn = sqlite3.connect(str(self.db_path), timeout=60.0)
+        self.conn.execute("PRAGMA busy_timeout=60000")
         self.conn.execute(
             """CREATE TABLE IF NOT EXISTS rows (
                 row_id TEXT PRIMARY KEY,
@@ -888,6 +889,23 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
     return f"Source Dataset: {ds_name} (#{row_idx})\nRecord: {serialized[:3200]}", None
 
 
+def _extract_readme_audit_text(raw_readme):
+    """Preserve markdown body even when HF YAML frontmatter is 30KB+ of configs."""
+    text = raw_readme or ""
+    if text.startswith("---"):
+        parts = text.split("---", 2)
+        if len(parts) == 3:
+            yaml_head, body = parts[1], parts[2]
+            # Keep config_name / path / license lines from YAML + up to 24KB of markdown body
+            yaml_lines = [
+                ln for ln in yaml_head.splitlines()
+                if any(k in ln.lower() for k in ("license", "config_name", "path:", "gpt", "claude", "gemini", "llama"))
+            ]
+            yaml_excerpt = "\n".join(yaml_lines[:200])[:6000]
+            return f"{yaml_excerpt}\n---\n{body[:24000]}"
+    return text[:24000]
+
+
 def _verify_hf_dataset_license(ds, declared_lic="", hdrs=None, cache=None, meta=None, readme_text=None):
     """Enforce DF-06 free_commercial license & distillation-taint gate before streaming HF rows.
 
@@ -923,16 +941,17 @@ def _verify_hf_dataset_license(ds, declared_lic="", hdrs=None, cache=None, meta=
                     headers={"User-Agent": cf.USER_AGENT, **(hdrs or {})},
                 )
                 with urllib.request.urlopen(req, timeout=10) as r:
-                    readme_text = r.read().decode("utf-8", errors="replace")[:12000]
+                    readme_text = r.read(160000).decode("utf-8", errors="replace")
             except Exception:
                 pass
-        if cf.SFT_UNSAFE_CARD_RE.search(readme_text or ""):
+        audit_text = _extract_readme_audit_text(readme_text)
+        if cf.SFT_UNSAFE_CARD_RE.search(audit_text):
             res = {"allowed": False, "license": "", "reason": "SFT-unsafe / proprietary teacher card detected", "bucket": "to_buy_or_restricted"}
             if cache is not None:
                 cache[ds] = res
             return False, "", res["reason"]
         lic_input = lic_tags if lic_tags else ("" if declared_lic == "permissive-verified" else declared_lic)
-        bucket, reason = cf.classify_license(lic_input, gated=gated, notes=readme_text, canonical_id=cid)
+        bucket, reason = cf.classify_license(lic_input, gated=gated, notes=audit_text, canonical_id=cid)
         resolved = ",".join(lic_tags) if lic_tags else (declared_lic if declared_lic and declared_lic != "permissive-verified" else "")
         allowed = (bucket == "free_commercial") and bool(resolved)
         res = {"allowed": allowed, "license": resolved, "reason": reason, "bucket": bucket}

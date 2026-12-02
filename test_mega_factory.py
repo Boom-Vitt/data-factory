@@ -93,6 +93,23 @@ ok, _, _ = bulk_harvester._verify_hf_dataset_license("marin-community/mcp-atlas-
 assert not ok, "Claude-Sonnet synthetic dataset must be blocked"
 ok, _, _ = bulk_harvester._verify_hf_dataset_license("Chalermdej/yodas2_sidon_th_tts")
 assert not ok, "Gemini-merged TTS dataset must be blocked"
+for blocked_ds in (
+    "KaLM-Embedding/LMEB",
+    "KaLM-Embedding/KaLM-embedding-finetuning-data",
+    "mm-bright/MM-BRIGHT",
+    "OpenClaw/clawhub-security-signals",
+    "racineai/VDR_colpali-VisRAG-vdr",
+    "G4KMU/ragtopia",
+    "rag-datasets/rag-mini-wikipedia",
+):
+    ok, _, _ = bulk_harvester._verify_hf_dataset_license(blocked_ds)
+    assert not ok, f"Quarantined/ShareAlike dataset {blocked_ds} must be blocked"
+huge_yaml_nc_readme = "---\nlicense: mit\nconfigs:\n" + ("  - config_name: c\n    path: data/x.jsonl\n" * 600) + "---\n## Dataset Licenses\n- LoCoMo: Provided under the CC BY-NC 4.0 license.\n"
+ok, _, _ = bulk_harvester._verify_hf_dataset_license("example/huge-yaml-nc", meta={"tags": ["license:mit"], "gated": False}, readme_text=huge_yaml_nc_readme)
+assert not ok, "Space-separated CC BY-NC after 20KB+ YAML frontmatter must be blocked"
+gpt5_readme = '---\nlicense: mit\n---\n{"clawscan_model": "gpt-5.5", "verdict": "suspicious"}\n'
+ok, _, _ = bulk_harvester._verify_hf_dataset_license("example/gpt5-verdict", meta={"tags": ["license:mit"], "gated": False}, readme_text=gpt5_readme)
+assert not ok, "GPT-5 clawscan_model proprietary-teacher card must be blocked"
 ok, _, _ = bulk_harvester._verify_hf_dataset_license("example/nc-ds", meta={"tags": ["license:cc-by-nc-4.0"], "gated": False}, readme_text="")
 assert not ok, "NC dataset must be blocked"
 ok, _, _ = bulk_harvester._verify_hf_dataset_license("example/sa-ds", meta={"tags": ["license:cc-by-sa-4.0"], "gated": False}, readme_text="")
@@ -240,5 +257,51 @@ cve_rag, _ = bulk_harvester._row_to_rag_and_sft(
     {"CVE-ID": "CVE-2025-0001", "CVSS-V3": "8.8", "SEVERITY": "HIGH", "CWE-ID": "CWE-89", "DESCRIPTION": "SQL injection vulnerability in login endpoint allows remote attackers to execute arbitrary SQL commands."},
 )
 assert cve_rag and "CVE-2025-0001" in cve_rag and "CWE-89" in cve_rag
+
+# 7. Multi-column CoreText table/waybill/medical layouts & real OCR SFT ground-truth unpackers
+fin_variants = set()
+med_variants = set()
+for idx_t in range(220):
+    sm = thai_ocr_forge._build_synthetic_sample(idx_t, rng2, thai_ocr_forge.THAI_HANDWRITING_SENTENCES)
+    if sm["doc_type"] == "thai_financial_table":
+        fin_variants.add(sm["structured"]["variant"])
+        assert sm.get("table_rows") and len(sm["table_rows"]) >= 3
+        if sm["structured"]["variant"] == "withholding_50tawi":
+            assert sm["structured"]["payer_tax_id"].startswith("0105599")
+    elif sm["doc_type"] == "thai_medical_slip":
+        med_variants.add(sm["structured"]["variant"])
+        assert sm.get("table_rows") and sm.get("layout_decor") == "rx_slip"
+    elif sm["doc_type"] == "thai_logistics_label":
+        assert sm.get("layout_decor") == "waybill_barcode" and sm.get("barcode_seed")
+assert fin_variants == {"trial_balance", "withholding_50tawi", "bank_reconcile"}, fin_variants
+assert med_variants == {"opd_rx", "clinical_lab_slip"}, med_variants
+
+ducker_clean_md = thai_ocr_forge._format_meta_row_to_markdown({
+    "file_name": "clean/images/TH-THM-0001.jpg",
+    "ground_truth": json.dumps({
+        "sample_id": "TH-THM-0001",
+        "merchant_name": "ร้านสยามไอที",
+        "merchant_tax_id": "0105599123456",
+        "items": [{"name": "สายแลน Cat6", "qty": 2, "unit_price": 150, "total": 300}],
+        "grand_total": 321.0,
+    }, ensure_ascii=False),
+})
+assert "## ร้านสยามไอที" in ducker_clean_md and "| สายแลน Cat6 |" in ducker_clean_md, ducker_clean_md
+assert thai_ocr_forge._format_meta_row_to_markdown({
+    "file_name": "error/images/TH-QUO-0002_error.jpg",
+    "ground_truth": json.dumps({"merchant_name": "ร้านผิดพลาด", "grand_total": 100.0}, ensure_ascii=False),
+}) == "", "Crossed-out error split receipts must not pollute clean OCR SFT"
+id_md = thai_ocr_forge._format_meta_row_to_markdown({
+    "first_name_th": "นาง ธิดา เผ่ารอด",
+    "first_name_en": "Mrs. Thida",
+    "last_name_en": "Paorod",
+    "birth_date_th": "9 ก.ค. 2525",
+    "religion": "คริสต์",
+    "first_address_th": "99",
+    "second_address_th": "4",
+    "third_address_th": "ต.สุเทพ อ.เมือง",
+    "forth_address_th": "จ.เชียงใหม่",
+})
+assert "นาง ธิดา เผ่ารอด" in id_md and "หมู่ที่ 4" in id_md, id_md
 
 print("mega_factory ok")
