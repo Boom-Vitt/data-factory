@@ -339,6 +339,11 @@
         "search": "swe-rebench-v2 deepseek-v4",
         "sort": "downloads",
         "limit": 12
+      },
+      {
+        "author": "stindardlogic",
+        "sort": "downloads",
+        "limit": 20
       }
     ],
     "github": [

@@ -1,15 +1,15 @@
 {
-  "updated_at": "2026-12-02T12:34:00.631078+00:00",
-  "last_round": "round-20261202-123339",
-  "total_unique_indexed": 12958,
+  "updated_at": "2026-12-02T12:39:15.110973+00:00",
+  "last_round": "round-20261202-123529",
+  "total_unique_indexed": 13033,
   "using_nas": false,
   "last_round_stats": {
-    "scraped": 40,
-    "duplicates": 7,
-    "approved_free_commercial": 1,
+    "scraped": 125,
+    "duplicates": 96,
+    "approved_free_commercial": 5,
     "approved_sharealike": 0,
-    "routed_to_buy": 0,
-    "rejected_quality": 32
+    "routed_to_buy": 4,
+    "rejected_quality": 20
   },
   "category_breakdown": {
     "cyber_blue": {
@@ -29,28 +29,28 @@
       "to_buy_or_restricted": 150
     },
     "cyber_red": {
-      "free_commercial": 413,
+      "free_commercial": 415,
       "free_sharealike": 169,
       "pruned_post_review": 24,
-      "rejected_off_topic": 582,
+      "rejected_off_topic": 595,
       "rejected_quality": 12,
-      "to_buy_or_restricted": 354
+      "to_buy_or_restricted": 357
     },
     "cyber_yellow": {
-      "free_commercial": 423,
+      "free_commercial": 426,
       "free_sharealike": 198,
       "pruned_post_review": 18,
-      "rejected_off_topic": 523,
+      "rejected_off_topic": 530,
       "rejected_quality": 14,
-      "to_buy_or_restricted": 316
+      "to_buy_or_restricted": 317
     },
     "devsecops_coding": {
-      "free_commercial": 724,
-      "free_sharealike": 149,
+      "free_commercial": 740,
+      "free_sharealike": 151,
       "pruned_post_review": 22,
-      "rejected_off_topic": 937,
+      "rejected_off_topic": 950,
       "rejected_quality": 17,
-      "to_buy_or_restricted": 455
+      "to_buy_or_restricted": 461
     },
     "rag_frontier": {
       "free_commercial": 892,
@@ -62,11 +62,11 @@
     },
     "thai_nlp_code": {
       "free_commercial": 206,
-      "free_sharealike": 83,
+      "free_sharealike": 84,
       "pruned_post_review": 12,
-      "rejected_off_topic": 689,
+      "rejected_off_topic": 695,
       "rejected_quality": 13,
-      "to_buy_or_restricted": 207
+      "to_buy_or_restricted": 209
     },
     "thai_ocr": {
       "free_commercial": 221,
