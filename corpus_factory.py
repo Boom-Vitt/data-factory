@@ -297,6 +297,7 @@ VERIFIED_SHAREALIKE_ITEMS = {
     "github:hotpotqa/hotpot": ("cc-by-sa-4.0", "Verified upstream LICENSE: CC-BY-SA-4.0 (RAG-only)"),
     "hf-dataset:rag-datasets/rag-mini-wikipedia": ("cc-by-sa-3.0", "Derived from Wikipedia Q&A (CC-BY-SA-3.0 ShareAlike), mislabeled cc-by-3.0 on HF — RAG-only"),
     "hf-dataset:g4kmu/ragtopia": ("cc-by-sa-4.0", "Bundles CC-BY-SA-4.0 HotpotQA and FeTaQA under an empty README and MIT HF tag — RAG-only"),
+    "hf-dataset:pythainlp/thai-idioms-instruction": ("cc-by-sa-4.0", "Derived from Thai Wiktionary (CC-BY-SA-4.0 ShareAlike), mislabeled cc-by-3.0 on HF — RAG-only"),
 }
 
 QUARANTINED_REUPLOADS = {
@@ -331,8 +332,17 @@ QUARANTINED_REUPLOADS = {
     "hf-dataset:vllm-sr/jailbreak-detection-dataset": "Merges GPT-4-tainted jackhhao/jailbreak-classification (OpenOrca/GPTeacher) under Apache-2.0 tag",
     "hf-dataset:theelderemo/pentesting-explanations": "README states synthetic MCQ/explanations generated with Azure OpenAI (GPT-4-class) despite Apache-2.0 tag",
     "hf-dataset:xamxte/cve-to-cwe": "README states all 318,979 CVE descriptions were relabeled using Claude Sonnet 4.6 via Anthropic Batch API despite CC-BY-4.0 tag",
+    "hf-dataset:hyuki5/xamxte__cve-to-cwe": "Unofficial third-party mirror of Claude Sonnet 4.6 relabeled xamxte/cve-to-cwe",
+    "hf-dataset:msc-smart-contract-auditing/audits-with-reasons": "README states vulnerability explanations were synthetically augmented using quantized Llama 3 8B Instruct",
+    "hf-dataset:walledai/wildguardtest": "Ungated third-party re-upload of gated allenai/wildguardmix evaluation benchmark (GPT-4 synthetic taint)",
+    "hf-dataset:moon12321/wildguardtest": "Ungated third-party re-upload of gated allenai/wildguardmix evaluation benchmark (GPT-4 synthetic taint)",
     "hf-dataset:alexcuadron/swe-bench-verified-o1-native-tool-calling-reasoning-high-results": "README states dataset contains verified reasoning traces from OpenAI O1 despite CC-BY-4.0 tag",
     "hf-dataset:tonygarg/threat-intelligence-dataset": "README lists Malpedia (CC-BY-NC-SA-3.0 Non-Commercial) and Databricks Dolly (CC-BY-SA-3.0 ShareAlike in train_blended.jsonl) as upstream sources whose original terms still apply despite CC-BY-4.0 tag",
+    "hf-dataset:airesearch/wangchanx-legal-thaiccl-rag": "README states training questions were generated with Gemini 1.5 Pro and answers with Meta-Llama-3-70B and Claude-3 Sonnet despite MIT tag",
+    "hf-dataset:pythainlp/thai-local-instruction-v2": "README lists isan.clubs.chula.ac.th (CC-BY-SA-NC Non-Commercial) and CC-BY-SA Wiktionary/translation sources despite CC-BY-4.0 tag",
+    "hf-dataset:pythainlp/thai-sent-local-v2": "README lists isan.clubs.chula.ac.th (CC-BY-SA-NC Non-Commercial) and CC-BY-SA Wiktionary/translation sources despite CC-BY-4.0 tag",
+    "hf-dataset:the-mitre-corporation/wizard-spider-cyberattack-timeline-reconstruction": "README states reference timeline construction and summary generation used ten OpenAI GPT-5.5 sessions despite Apache-2.0 tag",
+    "hf-dataset:typhoon-ai/thaisafetybench": "README explicitly warns dataset is intended for academic purposes only (non-commercial restriction) despite Apache-2.0 tag",
 }
 
 SFT_WEIGHT_TRAP_EXCLUSIONS = {
@@ -398,8 +408,39 @@ SFT_WEIGHT_TRAP_EXCLUSIONS = {
     "hf-dataset:ibragim-bad/swe-rebench-v2.1",
     "hf-dataset:theelderemo/pentesting-explanations",
     "hf-dataset:xamxte/cve-to-cwe",
+    "hf-dataset:hyuki5/xamxte__cve-to-cwe",
+    "hf-dataset:msc-smart-contract-auditing/audits-with-reasons",
+    "hf-dataset:msc-smart-contract-auditing/vulnerability-severity-classification",
+    "hf-dataset:msc-smart-contract-auditing/vulnerable-functions-base",
+    "hf-dataset:walledai/wildguardtest",
+    "hf-dataset:moon12321/wildguardtest",
+    "hf-dataset:openthaigpt/thai-qa-multiturn-answer-dataset",
+    "hf-dataset:aarish173/thaiscamcall",
+    "hf-dataset:ahmedheakl/docatlas-bench",
+    "hf-dataset:narawit16/thai-govern-test-ocr",
+    "hf-dataset:iapp/openai_humaneval-th",
+    "hf-dataset:iapp/math-500-th",
+    "hf-dataset:jayan12321/rag-evaluation-benchmark",
+    "hf-dataset:llmware/rag_instruct_test_dataset2_financial_0.1",
+    "hf-dataset:sebasastreayah/forge-tool-calling-dataset-v1",
+    "hf-dataset:jackyk02/nemotron-rl-indirect-prompt-injection-qwen3.6-35b-a3b-fp8-embeddings-256k",
+    "hf-dataset:antoniopelusi/redteaming",
+    "github:badsamuraidev/bs-lists",
+    "github:grepstrength/wideopenai",
+    "github:offensive-panda/shadowdumper",
+    "github:sourangshupal/agentic-rag-project",
+    "github:zebir-sir/agentic-rag-paper-assistant",
+    "github:agegr/pi-web",
+    "github:jaxton07/percho",
+    "github:gopasspw/gopass",
     "hf-dataset:alexcuadron/swe-bench-verified-o1-native-tool-calling-reasoning-high-results",
     "hf-dataset:tonygarg/threat-intelligence-dataset",
+    "hf-dataset:airesearch/wangchanx-legal-thaiccl-rag",
+    "hf-dataset:pythainlp/thai-local-instruction-v2",
+    "hf-dataset:pythainlp/thai-sent-local-v2",
+    "hf-dataset:the-mitre-corporation/wizard-spider-cyberattack-timeline-reconstruction",
+    "hf-dataset:typhoon-ai/thaisafetybench",
+    "hf-dataset:pythainlp/thai-idioms-instruction",
 }
 
 SFT_UNSAFE_CARD_RE = re.compile(
@@ -422,6 +463,8 @@ def classify_license(license_id, gated=False, notes="", canonical_id=""):
     strings, applying strictest-wins precedence (to_buy_or_restricted > free_sharealike > free_commercial).
     """
     cid = (canonical_id or "").strip().lower()
+    if cid.startswith("hf-dataset:hyuki5/"):
+        return "to_buy_or_restricted", "Unofficial third-party HYUKI5 mirror — verify upstream dataset license first"
     for k, reason in QUARANTINED_REUPLOADS.items():
         if cid == k.lower():
             return "to_buy_or_restricted", reason
@@ -588,6 +631,9 @@ DISTILLATION_AUDIT = [
     {"model": "mjbommar/linux-cve-dossiers (dataset)", "url": "https://huggingface.co/datasets/mjbommar/linux-cve-dossiers", "category": "DevSecOps / Linux CVE", "license": "CC-BY-4.0 (card) / GPL-2/LGPL-2 upstream patches + unattributed agent", "distillation": "FORBIDDEN_UNFILTERED", "synthetic_data_commercial": False, "notes": "README notes upstream patches remain GPL-2/LGPL-2 and dossiers were generated by an unattributed LLM agent (reasoning_effort=low, model=null); held RAG-only."},
     {"model": "R2E-Gym/R2E-Gym-Subset & R2E-Gym-V1 (datasets)", "url": "https://huggingface.co/datasets/R2E-Gym/R2E-Gym-V1", "category": "DevSecOps / SWE", "license": "Apache-2.0 (wrapper) / mixed GPL-3.0 upstream repos (orange3)", "distillation": "FORBIDDEN_UNFILTERED", "synthetic_data_commercial": False, "notes": "Contains raw source-file diffs from copyleft repos including GPL-3.0 orange3; held RAG-only — use NVIDIA's MIT/Apache/BSD-filtered SWE-Zero/SWE-Hero trajectories for commercial SFT."},
     {"model": "SWE-Factory/SWE-Factory-Gym (dataset)", "url": "https://huggingface.co/datasets/SWE-Factory/SWE-Factory-Gym", "category": "DevSecOps / SWE", "license": "MIT (wrapper) / mixed LGPL-2.1 upstream repos (checkstyle)", "distillation": "FORBIDDEN_UNFILTERED", "synthetic_data_commercial": False, "notes": "Contains raw GitHub PR diffs from mixed-license repos including LGPL-2.1 checkstyle/checkstyle; held RAG-only out of commercial SFT."},
+    {"model": "msc-smart-contract-auditing/audits-with-reasons (dataset)", "url": "https://huggingface.co/datasets/msc-smart-contract-auditing/audits-with-reasons", "category": "Cyber Yellow / Smart Contract AppSec", "license": "MIT (card) / Llama 3 8B Instruct augmentation", "distillation": "FORBIDDEN_OTHER_MODELS", "synthetic_data_commercial": False, "notes": "README states audit reasons were synthetically augmented using quantized Llama 3 8B Instruct; quarantined from non-Llama commercial SFT."},
+    {"model": "walledai/WildGuardTest & moon12321/WildGuardTest (datasets)", "url": "https://huggingface.co/datasets/walledai/WildGuardTest", "category": "Cyber Red / Safety Eval", "license": "Apache-2.0 (re-upload) / gated allenai/wildguardmix + GPT-4 synthetic", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Ungated third-party mirrors bypassing gated allenai/wildguardmix with GPT-4 synthetic prompts/labels and evaluation split; quarantined."},
+    {"model": "openthaigpt/thai-qa-multiturn-answer-dataset (dataset)", "url": "https://huggingface.co/datasets/openthaigpt/thai-qa-multiturn-answer-dataset", "category": "Thai NLP", "license": "Apache-2.0 (card) / undisclosed assistant turn generator", "distillation": "UNVERIFIED_TEACHER_HELD_RAG", "synthetic_data_commercial": False, "notes": "Multi-turn assistant conversations lack teacher model provenance in dataset card; held RAG-only out of commercial SFT."},
 ]
 
 # --- 10-Bot Council Roles -----------------------------------------------------
@@ -1320,7 +1366,7 @@ CATEGORY_EXCLUDE_PATTERNS = {
     "cyber_red": re.compile(
         r"\b(triton kernel|gpu kernel|cuda graph|kernel optimization|lerobot|robot type|so follower|pick and place|so101"
         r"|palera1n|ios jailbreak|ipados|tvos|bridgeos|webos|smart tv|kindle|location spoofer"
-        r"|roothide|theos[- ]tweak|jailbreak[- ]detection[- ]bypass|tweak developers"
+        r"|roothide|theos[- ]tweak|jailbreak[- ]detection[- ]bypass|tweak developers|kali[- ]ios|flutter[_ ]jailbreak|a[- ]bypass|rootbeer"
         r"|no jailbreak|without (?:needing to )?jailbreak|patch ios apps|decrypted ipa|frida[- ]ios[- ]dump|jailbroken device|jailbroken ps\d|playstation[- ]?\d|ps5[- ]?(?:homebrew|jailbreak)|ps4[- ]?(?:homebrew|jailbreak)"
         r"|homebrew app store|trollstore|cydia|airdrop spammer|clipboard manager for ios|file browser, app data manager"
         r"|ai[- ]gateway|llm[- ]router|r/chatgptjailbreak|dan prompts|untrammelled|hyperos|bootloader[- ]bypass|free[- ]sleep"

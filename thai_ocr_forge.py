@@ -144,6 +144,7 @@ REAL_THAI_OCR_DATASETS = [
         "kind": "parquet_images",
         "max_shards_per_cycle": 3,
         "max_shard_mb": 30,
+        "max_pure_digit_sft": 300,
         "extract_png_samples_per_shard": 30,
         "description": "Real Thai handwritten characters, digits & OBB word/number crops (Apache-2.0)",
     },
@@ -153,10 +154,11 @@ REAL_THAI_OCR_DATASETS = [
         "bucket": "free_commercial",
         "kind": "parquet_images",
         "thai_only": True,
+        "eval_only": True,
         "max_shards_per_cycle": 2,
         "max_shard_mb": 445,
         "extract_png_samples_per_shard": 40,
-        "description": "DocAtlas-Bench Thai full-page document parsing (native DOCX differential rendering, CC-BY-4.0)",
+        "description": "DocAtlas-Bench Thai full-page document parsing (native DOCX differential rendering, CC-BY-4.0 — eval/RAG only)",
     },
     {
         "dataset": "ahmedheakl/docatlas_instruct",
@@ -175,9 +177,10 @@ REAL_THAI_OCR_DATASETS = [
         "bucket": "free_commercial",
         "kind": "raw_images_repo",
         "thai_only": True,
+        "eval_only": True,
         "manifest_json": "MDPBench_public.json",
         "max_images_per_cycle": 80,
-        "description": "MDPBench Thai digital & photographed document parsing (shadows/creases/tables/reading-order, Apache-2.0)",
+        "description": "MDPBench Thai digital & photographed document parsing (shadows/creases/tables/reading-order, Apache-2.0 — eval/RAG only)",
     },
     {
         "dataset": "typhoon-ai/ThaiOCRBench",
@@ -3210,7 +3213,8 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=16):
                                 row_idx += 1
                                 continue
                             if ds == "narawit16/thai-govern-test-ocr":
-                                if row.get("human_verified") is False or not re.search(r"[\u0e00-\u0e7f]{2,}", txt_str):
+                                _gt_ok = (row.get("gt_status") == "human_verified") if "gt_status" in row else (row.get("human_verified") is True)
+                                if not _gt_ok or not re.search(r"[\u0e00-\u0e7f]{2,}", txt_str):
                                     row_idx += 1
                                     continue
                             if spec.get("thai_only"):
@@ -3252,7 +3256,13 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=16):
                             }
                             labels_batch.append(rec)
                             kept_in_shard += 1
-                            if bucket == "free_commercial" and len(txt_str) >= 2 and sha and sha not in seen_sft_shas and len(sft_batch) < 500:
+                            _allow_sft = (
+                                bucket == "free_commercial"
+                                and not spec.get("eval_only")
+                                and not ds.lower().endswith("-bench")
+                                and "_test-" not in local_pq.name
+                            )
+                            if _allow_sft and len(txt_str) >= 2 and sha and sha not in seen_sft_shas and len(sft_batch) < 500:
                                 seen_sft_shas.add(sha)
                                 img_ref = f"<image:{saved_img_rel}>" if (spec.get("thai_only") and saved_img_rel) else f"<parquet_image:{local_pq.name}#{row_idx}>"
                                 sft_entry = {
@@ -3441,7 +3451,7 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=16):
                                 "license_bucket": bucket,
                                 "ground_truth": meta_row,
                             })
-                            if bucket == "free_commercial" and img_sha not in seen_sft_shas:
+                            if bucket == "free_commercial" and not spec.get("eval_only") and not ds.lower().endswith("bench") and img_sha not in seen_sft_shas:
                                 gt_md = _format_meta_row_to_markdown(meta_row)
                                 if len(gt_md) >= 2:
                                     seen_sft_shas.add(img_sha)

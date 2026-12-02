@@ -110,6 +110,11 @@
         "author": "darkknight25",
         "sort": "downloads",
         "limit": 20
+      },
+      {
+        "search": "anomaly detection",
+        "sort": "downloads",
+        "limit": 12
       }
     ],
     "github": [
@@ -118,7 +123,8 @@
       "\"incident response\" stars:>25 pushed:>2024-06-01",
       "\"threat hunting\" stars:>25 pushed:>2024-06-01",
       "\"detecting threats\" stars:>25 pushed:>2024-06-01",
-      "\"generation hardware\" stars:>25 pushed:>2024-06-01"
+      "\"generation hardware\" stars:>25 pushed:>2024-06-01",
+      "\"anomaly detection\" stars:>25 pushed:>2024-06-01"
     ]
   },
   "cyber_red": {
@@ -156,6 +162,11 @@
       },
       {
         "author": "darkknight25",
+        "sort": "downloads",
+        "limit": 20
+      },
+      {
+        "author": "3nesdeniz",
         "sort": "downloads",
         "limit": 20
       }

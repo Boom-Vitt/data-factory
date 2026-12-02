@@ -812,4 +812,109 @@ for _ro_df06 in (
 ):
     assert _ro_df06 in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES, _ro_df06
 
+# 26. DF-03 Blue/Purple structured SFT extractors (SOC-AgentBench, CIRCL CVE->ATT&CK, SOC Playbooks, AI-Cyber Defense)
+_sb_r, _sb_s = bulk_harvester._row_to_rag_and_sft(
+    "cyber_blue", "alirezaaminzadeh/soc-agent-bench", "apache-2.0", 0,
+    {
+        "episode_id": "soc-000010",
+        "scenario_name": "lsass_memory_dump",
+        "initial_alert": {"alert_id": "a-1", "title": "LSASS memory access via procdump.exe", "severity": "high"},
+        "available_tools": ["search_logs", "get_host_context", "submit_incident_report"],
+        "hidden_ground_truth": {"incident_type": "credential_access", "attack_techniques": ["T1003.001"], "root_cause": "Credential dumping via procdump.exe"},
+        "expected_response": {"summary": "True positive LSASS dump on WS-104", "severity": "high", "recommended_actions": ["Isolate WS-104", "Rotate credentials"]},
+        "gold_timeline": [{"timestamp": "2025-06-11T00:05:00Z", "event_type": "detection", "description": "procdump.exe accessed lsass.exe"}],
+    },
+)
+assert _sb_r and _sb_s and "lsass_memory_dump" in _sb_s[0]["content"] and "T1003.001" in _sb_s[1]["content"], (_sb_r, _sb_s)
+
+_circl_r, _circl_s = bulk_harvester._row_to_rag_and_sft(
+    "cyber_purple", "CIRCL/vulnerability-attack-techniques", "cc-by-4.0", 0,
+    {
+        "id": "CVE-2023-36851",
+        "title": "Junos OS J-Web unauthenticated file upload",
+        "description": "A Missing Authentication for Critical Function vulnerability in Juniper Networks Junos OS allows unauthenticated remote file upload.",
+        "exploitation_techniques": ["T1190"],
+        "primary_impact": ["T1059"],
+        "secondary_impact": [],
+        "techniques": ["T1059", "T1190"],
+        "cwes": ["CWE-306"],
+        "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:L/A:N",
+    },
+)
+assert _circl_r and _circl_s and "CVE-2023-36851" in _circl_s[0]["content"] and "T1190" in _circl_s[1]["content"] and "T1059" in _circl_s[1]["content"], (_circl_r, _circl_s)
+
+_pb_r, _pb_s = bulk_harvester._row_to_rag_and_sft(
+    "cyber_blue", "AYI-NEDJIMI/soc-analyst-fr", "apache-2.0", 0,
+    {
+        "type": "playbook",
+        "alert_type": "phishing",
+        "severity": "high",
+        "sla_minutes": 30,
+        "triage_steps": ["Verifier SPF/DKIM/DMARC", "Analyser les pieces jointes en sandbox"],
+        "containment_actions": ["Purger le mail sur Exchange", "Revoquer les sessions actives"],
+    },
+)
+assert _pb_r and _pb_s and "phishing" in _pb_s[0]["content"] and "SPF/DKIM/DMARC" in _pb_s[1]["content"], (_pb_r, _pb_s)
+
+_ai_r, _ai_s = bulk_harvester._row_to_rag_and_sft(
+    "cyber_purple", "AYI-NEDJIMI/ai-cybersecurity-en", "apache-2.0", 0,
+    {
+        "name": "AI-Generated Phishing Emails",
+        "category": "Social Engineering",
+        "description": "Attackers leverage LLMs to generate personalized spearphishing lures at scale.",
+        "mitre_technique": "T1566.001 - Spearphishing Attachment",
+        "detection": "Monitor SPF/DKIM anomalies, newly registered lookalike domains, and linguistic perplexity signals.",
+        "mitigation": "Enforce FIDO2 phishing-resistant MFA, DMARC reject policy, and out-of-band verification.",
+    },
+)
+assert _ai_r and _ai_s and "AI-Generated Phishing Emails" in _ai_s[0]["content"] and "T1566.001" in _ai_s[1]["content"] and "FIDO2" in _ai_s[1]["content"], (_ai_r, _ai_s)
+
+# Red/AppSec JSON wrapper extraction & CVE-CWE / OWASP-ATLAS extractors
+assert len(bulk_harvester._extract_json_rows({"cves": [{"id": "CVE-2021-44228"}]})) == 1
+assert len(bulk_harvester._extract_json_rows({"vulnerabilities": [{"id": "V-1"}]})) == 1
+_cve_r, _cve_s = bulk_harvester._row_to_rag_and_sft(
+    "cyber_yellow", "alirezaaminzadeh/vulnpriority-cve-corpus", "mit", 0,
+    {
+        "cve_id": "CVE-2021-44228",
+        "vendor": "apache",
+        "product": "log4j",
+        "cvss": 10.0,
+        "cvss_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H",
+        "cwe": "CWE-502",
+        "epss": 0.975,
+        "fixed_version": "2.17.1",
+        "description": "Apache Log4j2 JNDI injection (Log4Shell) allows remote code execution.",
+    },
+)
+assert _cve_r and _cve_s and "CVE-2021-44228" in _cve_s[0]["content"] and "CWE-502" in _cve_s[1]["content"] and "2.17.1" in _cve_s[1]["content"], (_cve_r, _cve_s)
+
+_atlas_r, _atlas_s = bulk_harvester._row_to_rag_and_sft(
+    "cyber_yellow", "adversarial-rl/owasp-mitre-eu-ai-act-compliance-matrix", "cc-by-4.0", 0,
+    {
+        "owasp_llm_2025": "LLM01:2025",
+        "mitre_atlas_id": "AML.T0051.000",
+        "mitre_atlas_tactic": "Direct Prompt Injection",
+        "vulnerability_name": "System Prompt Override",
+        "eu_ai_act_article": "Article 15",
+    },
+)
+assert _atlas_r and _atlas_s and "LLM01:2025" in _atlas_s[0]["content"] and "AML.T0051.000" in _atlas_s[1]["content"], (_atlas_r, _atlas_s)
+
+# Council final round guards: RAG-only eval/undisclosed benchmarks & DocAtlas-Bench / MDPBench eval_only flags
+for _ro_final in (
+    "openthaigpt/thai-qa-multiturn-answer-dataset",
+    "iapp/openai_humaneval-th",
+    "iapp/math-500-th",
+    "jayan12321/rag-evaluation-benchmark",
+    "llmware/rag_instruct_test_dataset2_financial_0.1",
+    "swe-bench-live/repo-build-test-benchmark",
+    "msc-smart-contract-auditing/vulnerability-severity-classification",
+    "msc-smart-contract-auditing/vulnerable-functions-base",
+    "potsawee/thai_dialect_mcq",
+):
+    assert _ro_final in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES, _ro_final
+for _ev_ocr in ("ahmedheakl/DocAtlas-Bench", "Delores-Lin/MDPBench"):
+    _ev_specs = [d for d in thai_ocr_forge.REAL_THAI_OCR_DATASETS if d["dataset"] == _ev_ocr]
+    assert len(_ev_specs) == 1 and _ev_specs[0].get("eval_only") is True, _ev_ocr
+
 print("mega_factory ok")
