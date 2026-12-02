@@ -2543,4 +2543,49 @@ for _ro_ds in (
 ):
     assert _ro_ds in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES, f"Missing RAG-only hold for {_ro_ds}"
 
+# DF-02: Verify MTEB qrels/top_ranked ID-stub guard and newly verified rag_frontier legal/medical/Vidore3 Qwen3-VL sources
+_qrel_r, _qrel_s = bulk_harvester._row_to_rag_and_sft(
+    "rag_frontier",
+    "mteb/medical_qa",
+    "cc0-1.0",
+    0,
+    {"query-id": "2d3e200a-8ddf-4062-a678-5d279a2a11fe", "corpus-id": "0377f7ec-d481-4bb2-a878-5d279a2a11fe", "score": 1.0},
+)
+assert _qrel_r is None and _qrel_s is None, (_qrel_r, _qrel_s)
+_topr_r, _topr_s = bulk_harvester._row_to_rag_and_sft(
+    "rag_frontier",
+    "mteb/Vidore3FinanceEnQwen3VLEmbedding2BReranking.v2",
+    "cc-by-4.0",
+    0,
+    {"query-id": "q-101", "corpus-ids": ["c-1", "c-2", "c-3", "c-4"]},
+)
+assert _topr_r is None and _topr_s is None, (_topr_r, _topr_s)
+_med_r, _med_s = bulk_harvester._row_to_rag_and_sft(
+    "rag_frontier",
+    "mteb/medical_qa",
+    "cc0-1.0",
+    1,
+    {
+        "_id": "0377f7ec-d481-4bb2-a878-5d279a2a11fe",
+        "title": "",
+        "text": "LCMV infections can occur after exposure to fresh urine, droppings, saliva, or nesting materials from infected rodents.",
+    },
+)
+assert _med_r and "Document ID: 0377f7ec-d481-4bb2-a878-5d279a2a11fe" in _med_r and "LCMV infections" in _med_r and _med_s is None, (_med_r, _med_s)
+for _df02_ds in (
+    "mteb/medical_qa",
+    "mteb/aila_casedocs",
+    "mteb/aila_statutes",
+    "mteb/legalbench_corporate_lobbying",
+    "mteb/vidore3computerscienceqwen3vlembedding2breranking.v2",
+    "mteb/vidore3financeenqwen3vlembedding2breranking.v2",
+    "mteb/vidore3energyqwen3vlembedding2breranking.v2",
+    "mteb/vidore3physicsqwen3vlembedding2breranking.v2",
+    "mteb/vidore3hrqwen3vlembedding2breranking.v2",
+    "mteb/vidore3pharmaceuticalsqwen3vlembedding2breranking.v2",
+    "mteb/vidore3financefrqwen3vlembedding2breranking.v2",
+):
+    assert _df02_ds in _vds_low, f"Missing verified rag_frontier source: {_df02_ds}"
+    assert _df02_ds in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES, f"Missing RAG-only hold for {_df02_ds}"
+
 print("mega_factory ok")

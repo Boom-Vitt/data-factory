@@ -55,7 +55,10 @@
       "all:((\"Q2D-Web\" OR \"Typed-Centrality Grounding\" OR \"Heterogeneous Graph RAG\" OR \"Multimodal GraphRAG\") AND (\"agentic RAG\" OR \"GraphRAG\" OR \"retrieval\" OR \"knowledge graph\")) AND (cat:cs.IR OR cat:cs.CL OR cat:cs.AI)",
       "all:((\"EigenLI\" OR \"Generative Late-Interaction Embeddings\" OR \"ACARE\" OR \"Graph-Modified Embeddings\") AND (\"late interaction\" OR \"reranker\" OR \"MaxSim\" OR \"ColPali\" OR \"RAG\")) AND (cat:cs.IR OR cat:cs.CL OR cat:cs.CV)",
       "all:((\"UNREAL\" OR \"RIT-RAG\" OR \"Retrieval-Induced Trees\" OR \"Retrieval as Traversal\" OR \"Context as Infrastructure\") AND (\"long-context\" OR \"agentic\" OR \"retrieval\" OR \"RAG\")) AND (cat:cs.IR OR cat:cs.CL OR cat:cs.AI)",
-      "all:((\"Private Retrieval Augmented Generation\" OR \"Retrieval Augmented Generation Compositionality\" OR \"Predicting Partial Answer Quality\") AND (\"RAG\" OR \"retrieval-augmented\" OR \"evaluation\")) AND (cat:cs.IR OR cat:cs.CL OR cat:cs.CR)"
+      "all:((\"Private Retrieval Augmented Generation\" OR \"Retrieval Augmented Generation Compositionality\" OR \"Predicting Partial Answer Quality\") AND (\"RAG\" OR \"retrieval-augmented\" OR \"evaluation\")) AND (cat:cs.IR OR cat:cs.CL OR cat:cs.CR)",
+      "all:((\"ColGraphRAG\" OR \"MMGraph-Agent\" OR \"Graph-R1\" OR \"A2RAG\") AND (\"GraphRAG\" OR \"agentic\" OR \"late interaction\" OR \"multimodal\" OR \"retrieval\")) AND (cat:cs.IR OR cat:cs.CL OR cat:cs.AI)",
+      "all:((\"T-Search\" OR \"AgenticRAG-FP\" OR \"SuperIntelligent Retrieval Agent\" OR \"Dr-DCI\" OR \"PatternBloom\") AND (\"agentic RAG\" OR \"multi-step retrieval\" OR \"RAG\" OR \"retrieval\")) AND (cat:cs.IR OR cat:cs.CL OR cat:cs.AI)",
+      "all:((\"Retrieval-Augmented Generation in the Agentic Era\" OR \"VisR-RAG-Fin\" OR \"ColQwen\" OR \"ColNomic\" OR \"MMLongBench-Doc\") AND (\"RAG\" OR \"late interaction\" OR \"multimodal\" OR \"visual document retrieval\")) AND (cat:cs.IR OR cat:cs.CL OR cat:cs.CV)"
     ],
     "hf_datasets": [
       {
@@ -503,6 +506,72 @@
         "author": "mteb",
         "sort": "downloads",
         "limit": 6
+      },
+      {
+        "search": "medical_qa",
+        "author": "mteb",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "AILA_casedocs",
+        "author": "mteb",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "AILA_statutes",
+        "author": "mteb",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "legalbench_corporate_lobbying",
+        "author": "mteb",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "Vidore3ComputerScienceQwen3VLEmbedding2BReranking",
+        "author": "mteb",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "Vidore3FinanceEnQwen3VLEmbedding2BReranking",
+        "author": "mteb",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "Vidore3EnergyQwen3VLEmbedding2BReranking",
+        "author": "mteb",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "Vidore3PhysicsQwen3VLEmbedding2BReranking",
+        "author": "mteb",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "Vidore3HrQwen3VLEmbedding2BReranking",
+        "author": "mteb",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "Vidore3PharmaceuticalsQwen3VLEmbedding2BReranking",
+        "author": "mteb",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "Vidore3FinanceFrQwen3VLEmbedding2BReranking",
+        "author": "mteb",
+        "sort": "downloads",
+        "limit": 6
       }
     ],
     "github": [
@@ -551,7 +620,10 @@
       "repo:oneprolabs/sourcelens",
       "repo:hcompai/late-interaction-kernels",
       "repo:hotchpotch/jev-reranker",
-      "repo:anush008/fastembed-rs"
+      "repo:anush008/fastembed-rs",
+      "repo:NovaSearch-Team/RAG-Retrieval",
+      "repo:michaelfeil/infinity",
+      "repo:zzet/gortex"
     ]
   },
   "thai_ocr": {

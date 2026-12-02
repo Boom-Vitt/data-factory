@@ -309,6 +309,17 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "openthaigpt/lexitron2_prompt_finetune",
     "wannaphong/thai_synthetic_math",
     "wannaphong/thai-top100-task",
+    "mteb/medical_qa",
+    "mteb/aila_casedocs",
+    "mteb/aila_statutes",
+    "mteb/legalbench_corporate_lobbying",
+    "mteb/vidore3computerscienceqwen3vlembedding2breranking.v2",
+    "mteb/vidore3financeenqwen3vlembedding2breranking.v2",
+    "mteb/vidore3energyqwen3vlembedding2breranking.v2",
+    "mteb/vidore3physicsqwen3vlembedding2breranking.v2",
+    "mteb/vidore3hrqwen3vlembedding2breranking.v2",
+    "mteb/vidore3pharmaceuticalsqwen3vlembedding2breranking.v2",
+    "mteb/vidore3financefrqwen3vlembedding2breranking.v2",
 }
 
 SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
@@ -431,6 +442,25 @@ def _is_hash_audit_metadata_stub(clean_dict):
         if isinstance(v, str) and len(v.strip()) >= 40:
             return False
         if isinstance(v, (list, dict)) and len(v) > 0:
+            return False
+    return True
+
+
+def _is_ir_qrels_id_stub(clean_dict):
+    """Reject IR qrels / top_ranked ID-mapping rows containing only query/corpus IDs and scores."""
+    if not isinstance(clean_dict, dict):
+        return False
+    keys_lo = {str(k).strip().lower() for k in clean_dict.keys()}
+    has_q_id = bool(keys_lo & {"query-id", "query_id", "qid"})
+    has_c_id = bool(keys_lo & {"corpus-id", "corpus_id", "corpus-ids", "corpus_ids", "doc-id", "doc_id", "doc_ids"})
+    if not (has_q_id and has_c_id):
+        return False
+    for prose_k in (
+        "text", "content", "query", "question", "passage", "document", "context",
+        "answer", "response", "title", "markdown", "prompt", "instruction",
+    ):
+        v = clean_dict.get(prose_k)
+        if isinstance(v, str) and len(v.strip()) >= 30:
             return False
     return True
 
@@ -1067,6 +1097,17 @@ VERIFIED_HF_ROW_SOURCES = [
     ("rag_frontier", "mteb/Vidore3HrBM25sReranking.v2", "cc-by-4.0"),
     ("rag_frontier", "mteb/Vidore3PharmaceuticalsBM25sReranking.v2", "cc-by-4.0"),
     ("rag_frontier", "mteb/Vidore3FinanceFrBM25sReranking.v2", "cc-by-4.0"),
+    ("rag_frontier", "mteb/medical_qa", "cc0-1.0"),
+    ("rag_frontier", "mteb/AILA_casedocs", "cc-by-4.0"),
+    ("rag_frontier", "mteb/AILA_statutes", "cc-by-4.0"),
+    ("rag_frontier", "mteb/legalbench_corporate_lobbying", "cc-by-4.0"),
+    ("rag_frontier", "mteb/Vidore3ComputerScienceQwen3VLEmbedding2BReranking.v2", "cc-by-4.0"),
+    ("rag_frontier", "mteb/Vidore3FinanceEnQwen3VLEmbedding2BReranking.v2", "cc-by-4.0"),
+    ("rag_frontier", "mteb/Vidore3EnergyQwen3VLEmbedding2BReranking.v2", "cc-by-4.0"),
+    ("rag_frontier", "mteb/Vidore3PhysicsQwen3VLEmbedding2BReranking.v2", "cc-by-4.0"),
+    ("rag_frontier", "mteb/Vidore3HrQwen3VLEmbedding2BReranking.v2", "cc-by-4.0"),
+    ("rag_frontier", "mteb/Vidore3PharmaceuticalsQwen3VLEmbedding2BReranking.v2", "cc-by-4.0"),
+    ("rag_frontier", "mteb/Vidore3FinanceFrQwen3VLEmbedding2BReranking.v2", "cc-by-4.0"),
 ]
 
 _EXCLUDED_ROW_CIDS = (
@@ -3456,7 +3497,7 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
     ds_lo = ds_name.lower()
     if any(k in ds_lo for k in ("gym-runs", "rcp-ndcg", "economics_reports_v2", "docvqa_test", "infovqa_test", "tatdqa_test")):
         return None, None
-    if _is_rl_path_pointer_stub(clean_dict) or _is_blind_vqa_metadata_stub(clean_dict) or _is_bare_rdf_stub(clean_dict) or _is_hash_audit_metadata_stub(clean_dict):
+    if _is_rl_path_pointer_stub(clean_dict) or _is_blind_vqa_metadata_stub(clean_dict) or _is_bare_rdf_stub(clean_dict) or _is_hash_audit_metadata_stub(clean_dict) or _is_ir_qrels_id_stub(clean_dict):
         return None, None
     if _is_non_cyber_safety_redteam_row(cat, clean_dict):
         return None, None
@@ -3639,6 +3680,10 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                     _thai_shards = [f for f in data_files if re.search(r"(?:^|/|_|-)(?:th|tha|thai)(?:/|_|-|\.)", f.lower())]
                     if _thai_shards and (len(data_files) - len(_thai_shards)) >= 3:
                         data_files = _thai_shards
+                if cat == "rag_frontier" and ds.lower().startswith("mteb/"):
+                    _prose_shards = [f for f in data_files if not re.search(r"(?:^|/|-|_)(?:qrels|top_ranked)(?:/|\.|$)|^default\.jsonl$", f.lower())]
+                    if _prose_shards:
+                        data_files = _prose_shards
                 def _shard_sort_key(path_s):
                     lo = path_s.lower()
                     ds_lo = ds.lower()
