@@ -5815,12 +5815,6 @@
         "limit": 6
       },
       {
-        "search": "mcp-servers-tool-catalog",
-        "author": "automatelab",
-        "sort": "downloads",
-        "limit": 6
-      },
-      {
         "search": "mcp-server-grades",
         "author": "healthai-hq",
         "sort": "downloads",
@@ -5835,12 +5829,6 @@
       {
         "search": "devops-predictive-logs",
         "author": "Snaseem2026",
-        "sort": "downloads",
-        "limit": 6
-      },
-      {
-        "search": "SWE-rebench-V2-Filtered-Easy-Verified",
-        "author": "PrimeIntellect",
         "sort": "downloads",
         "limit": 6
       }

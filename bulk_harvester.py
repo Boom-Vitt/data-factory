@@ -338,14 +338,13 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "mteb/banking77",
     "policylayer/mcp-server-catalogue",
     "glimind/mcp-server-reliability",
-    "automatelab/mcp-servers-tool-catalog",
     "healthai-hq/mcp-server-grades",
     "quotientai/limbic-eval-tool-use-mcp",
     "ariaaicompany/iac-terraform-lab",
     "snaseem2026/devops-predictive-logs",
-    "primeintellect/swe-rebench-v2-filtered-easy-verified",
     "jonusnattapong/thai-history-society-culture-4000",
     "visai-ai/nitibench",
+    "pythainlp/thaisum",
 }
 
 SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
@@ -1172,12 +1171,10 @@ VERIFIED_HF_ROW_SOURCES = [
     ("rag_frontier", "mteb/banking77", "mit"),
     ("devsecops_coding", "PolicyLayer/mcp-server-catalogue", "cc-by-4.0"),
     ("devsecops_coding", "glimind/mcp-server-reliability", "cc-by-4.0"),
-    ("devsecops_coding", "automatelab/mcp-servers-tool-catalog", "cc-by-4.0"),
     ("devsecops_coding", "healthai-hq/mcp-server-grades", "mit"),
     ("devsecops_coding", "quotientai/limbic-eval-tool-use-mcp", "mit"),
     ("devsecops_coding", "AriaAICompany/iac-terraform-lab", "cc-by-4.0"),
     ("devsecops_coding", "Snaseem2026/devops-predictive-logs", "mit"),
-    ("devsecops_coding", "PrimeIntellect/SWE-rebench-V2-Filtered-Easy-Verified", "cc-by-4.0"),
 ]
 
 _EXCLUDED_ROW_CIDS = (
@@ -1913,6 +1910,8 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         rag_body = _format_chat_for_rag(chat_msgs, max_chars=3600)
         rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{rag_body}"
         if clean_dict.get("success") is False:
+            return rag_text, None
+        if ds_name.lower() == "jason-oneal/mitre-stix-cve-exploitdb-dataset-alpaca-chatml-harmony" and re.search(r"exploit[-_ ]?db|exploit\s+evidence\s*\(", joined, re.I):
             return rag_text, None
         return rag_text, chat_msgs
 
