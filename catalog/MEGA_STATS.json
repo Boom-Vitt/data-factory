@@ -1,9 +1,9 @@
 {
-  "updated_at": "2026-12-02T08:38:10.033734+00:00",
-  "catalog_unique_indexed": 12265,
-  "catalog_free_commercial": 3383,
+  "updated_at": "2026-12-02T08:39:56.946584+00:00",
+  "catalog_unique_indexed": 12295,
+  "catalog_free_commercial": 3384,
   "catalog_free_sharealike": 1227,
-  "catalog_to_buy": 2542,
+  "catalog_to_buy": 2544,
   "bulk_harvested_dataset_rows": 398320,
   "bulk_rows_by_category": {
     "cyber_blue": 54757,
@@ -15,9 +15,9 @@
     "thai_nlp_code": 66689,
     "thai_speech": 26857
   },
-  "thai_ocr_real_labeled_images": 49459,
+  "thai_ocr_real_labeled_images": 49549,
   "thai_ocr_synthetic_cc0_images": 36612,
-  "total_thai_ocr_samples": 86071,
+  "total_thai_ocr_samples": 86161,
   "priority_gap_categories": [
     "thai_speech",
     "thai_nlp_code",

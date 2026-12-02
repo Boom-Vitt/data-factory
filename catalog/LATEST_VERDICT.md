@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-083245
+# 10-Bot Data Factory Council — round-20261202-083637
 
-- **Timestamp**: 2026-12-02T08:35:34.606596+00:00
+- **Timestamp**: 2026-12-02T08:39:48.019569+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 282 | **Duplicates Dropped**: 228
-- **Approved Free Commercial (RAG + Fine-tune)**: 7
-- **Approved ShareAlike (RAG only, flagged)**: 1
-- **Routed to To-Buy / License Wishlist**: 14
-- **Rejected (Low Quality)**: 32
+- **Candidates Scraped**: 269 | **Duplicates Dropped**: 239
+- **Approved Free Commercial (RAG + Fine-tune)**: 1
+- **Approved ShareAlike (RAG only, flagged)**: 0
+- **Routed to To-Buy / License Wishlist**: 2
+- **Rejected (Low Quality)**: 27
 
 ## 10-Bot Debate Summary
 
@@ -29,8 +29,8 @@
 | `cyber_blue` | 0 | 0 | — |
 | `cyber_red` | 0 | 0 | — |
 | `cyber_purple` | 0 | 0 | — |
-| `cyber_yellow` | 7 | 1 | Kwangsa19/Ketmanto-Cybersecurity-Portfolio |
+| `cyber_yellow` | 0 | 0 | — |
 | `devsecops_coding` | 0 | 0 | — |
-| `thai_ocr` | 0 | 0 | — |
+| `thai_ocr` | 1 | 0 | koninik/DiffusionPen |
 | `thai_speech` | 0 | 0 | — |
 | `thai_nlp_code` | 0 | 0 | — |
