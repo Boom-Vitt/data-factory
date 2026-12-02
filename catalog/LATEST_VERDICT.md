@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-025641
+# 10-Bot Data Factory Council — round-20261202-025120
 
-- **Timestamp**: 2026-12-02T02:59:48.634701+00:00
-- **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (NAS online)
-- **Candidates Scraped**: 168 | **Duplicates Dropped**: 108
-- **Approved Free Commercial (RAG + Fine-tune)**: 21
-- **Approved ShareAlike (RAG only, flagged)**: 2
-- **Routed to To-Buy / License Wishlist**: 9
-- **Rejected (Low Quality)**: 28
+- **Timestamp**: 2026-12-02T03:09:23.309802+00:00
+- **Active Store**: `/Users/boombignose-server-macmini-001/nas-models/data-factory` (NAS online)
+- **Candidates Scraped**: 1257 | **Duplicates Dropped**: 848
+- **Approved Free Commercial (RAG + Fine-tune)**: 126
+- **Approved ShareAlike (RAG only, flagged)**: 10
+- **Routed to To-Buy / License Wishlist**: 111
+- **Rejected (Low Quality)**: 162
 
 ## 10-Bot Debate Summary
 
@@ -25,12 +25,12 @@
 
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
-| `rag_frontier` | 21 | 1 | emarco177/langchain-course |
-| `cyber_blue` | 0 | 0 | — |
-| `cyber_red` | 0 | 0 | — |
-| `cyber_purple` | 0 | 0 | — |
-| `cyber_yellow` | 0 | 0 | — |
-| `devsecops_coding` | 0 | 1 | — |
-| `thai_ocr` | 0 | 0 | — |
+| `rag_frontier` | 41 | 2 | MemMachine/MemMachine |
+| `cyber_blue` | 7 | 3 | zeek/zeek |
+| `cyber_red` | 9 | 1 | NightFallTech/cve-exploitation-signals |
+| `cyber_purple` | 2 | 0 | tstromberg/ttp-bench |
+| `cyber_yellow` | 13 | 1 | GamehunterKaan/AutoPWN-Suite |
+| `devsecops_coding` | 49 | 0 | harborframework/terminal-bench |
+| `thai_ocr` | 2 | 1 | thiagotigaz/ocr-it |
 | `thai_speech` | 0 | 0 | — |
-| `thai_nlp_code` | 0 | 0 | — |
+| `thai_nlp_code` | 3 | 2 | easylist-thailand/easylist-thailand |
