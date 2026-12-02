@@ -42,8 +42,12 @@ REFUSAL_SLOP_RE = re.compile(
     re.I,
 )
 THAI_SCRIPT_RE = re.compile(r"[\u0e00-\u0e7f]{2,}")
-THAI_PII_ID_RE = re.compile(r"(?<!\d)(?<!\d\.)[1-8](?:\d{12}|-\d{4}-\d{5}-\d{2}-\d)(?!\d)(?!\.\d)")
-THAI_PHONE_RE = re.compile(r"(?<!\d)(?<!\d\.)0[689]\d[- ]?\d{3}[- ]?\d{4}(?!\d)(?!\.\d)")
+THAI_PII_ID_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?<!\d\.)[1-8](?:\d{12}|-\d{4}-\d{5}-\d{2}-\d| \d{4} \d{5} \d{2} \d)(?![A-Za-z0-9])(?!\.\d)"
+)
+THAI_PHONE_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?<!\d\.)(?:\+66[- ]?[689]\d[- ]?\d{3}[- ]?\d{4}|0[689]\d[- ]?\d{3}[- ]?\d{4})(?![A-Za-z0-9])(?!\.\d)"
+)
 ROW_HEADER_RE = re.compile(r"^(?:Source\s+)?Dataset:\s*[^\n]+\n", re.I)
 QUARANTINED_REUPLOAD_IDS = {k.lower() for k in cf.QUARANTINED_REUPLOADS}
 
@@ -60,6 +64,8 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "vidore/docvqa_test_subsampled",
     "vidore/infovqa_test_subsampled",
     "vidore/tatdqa_test",
+    "solvrenai/hipaa-fda-rag-eval",
+    "kilian-group/phantom-wiki-v050",
     "trendyol/trendyol-cybersecurity-instruction-tuning-dataset",
     "humanlearning/cybersecurity_owasp-sft-dataset",
     "7h3-r3v3n4n7/pentest-agent-dataset-chatml",
@@ -173,6 +179,12 @@ VERIFIED_HF_ROW_SOURCES = [
     ("rag_frontier", "ibm-research/duorc", "mit"),
     ("rag_frontier", "Jayan12321/rag-evaluation-benchmark", "mit"),
     ("rag_frontier", "Namra-5/biosearch-retrieval-benchmark", "cc-by-4.0"),
+    ("rag_frontier", "alea-institute/alea-multihop-qa", "cc-by-4.0"),
+    ("rag_frontier", "alea-institute/alea-answer-present-qa", "cc-by-4.0"),
+    ("rag_frontier", "alea-institute/alea-legal-citations", "cc-by-4.0"),
+    ("rag_frontier", "evidence-retrieval/DocHopQA-retrieval", "cc-by-4.0"),
+    ("rag_frontier", "SolvrenAI/hipaa-fda-rag-eval", "cc0-1.0"),
+    ("rag_frontier", "kilian-group/phantom-wiki-v050", "mit"),
     ("cyber_blue", "Trendyol/Trendyol-Cybersecurity-Instruction-Tuning-Dataset", "apache-2.0"),
     ("cyber_blue", "witfoo/precinct6-cybersecurity", "apache-2.0"),
     ("cyber_blue", "alirezaaminzadeh/sigmaforge-detection-rules", "mit"),
@@ -860,9 +872,11 @@ def _extract_chat_messages(clean_dict):
 def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
     if not isinstance(row_obj, dict):
         return None, None
-    # Strip binary audio/image dicts from JSON text serialization
+    # Strip binary audio/image dicts and compressed test blobs from JSON text serialization
     clean_dict = {}
     for k, v in row_obj.items():
+        if str(k).lower() in ("private_test_cases", "image_bytes", "audio_bytes"):
+            continue
         if isinstance(v, dict) and ("bytes" in v or "array" in v):
             continue
         if isinstance(v, (bytes, bytearray)):
@@ -879,6 +893,36 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
             return None, None
         rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{joined[:3600]}"
         return rag_text, chat_msgs
+
+    # 1b. Inline chat-tagged text (e.g., ALEA <|start|><|user|>...<|eot|><|assistant|>...<|eot|>) or prompt_chars split
+    raw_text_field = clean_dict.get("text")
+    if isinstance(raw_text_field, str) and "<|user|>" in raw_text_field and "<|assistant|>" in raw_text_field:
+        turns = re.findall(r"<\|(system|user|assistant)\|>\s*(.*?)(?=<\|eot\|>|<\|end\|>|<\|(?:system|user|assistant)\|>|\Z)", raw_text_field, flags=re.S)
+        parsed_msgs = []
+        for role, body in turns:
+            c_str = _redact_all(body.strip())[:3200]
+            if c_str:
+                parsed_msgs.append({"role": role, "content": c_str})
+        user_turns = [m["content"] for m in parsed_msgs if m["role"] == "user"]
+        asst_turns = [m["content"] for m in parsed_msgs if m["role"] == "assistant"]
+        if user_turns and asst_turns and not any(_is_slop_text(a) for a in asst_turns):
+            joined = "\n".join(f"{m['role'].capitalize()}: {m['content']}" for m in parsed_msgs)
+            if _passes_category_lang_gate(cat, clean_dict, joined) and not cf.SYNTHETIC_STUB_SLOP_RE.search(joined):
+                rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{joined[:3600]}"
+                if _is_thin_or_echo_sft(user_turns[-1], asst_turns[-1], cat):
+                    return rag_text, None
+                return rag_text, parsed_msgs
+    elif isinstance(raw_text_field, str) and isinstance(clean_dict.get("prompt_chars"), int) and 20 <= clean_dict["prompt_chars"] < len(raw_text_field) - 10:
+        split_at = clean_dict["prompt_chars"]
+        p_str = _redact_all(raw_text_field[:split_at].strip())[:2800]
+        a_str = _redact_all(raw_text_field[split_at:].strip())[:2400]
+        if len(p_str) >= 12 and len(a_str) >= 4 and not _is_slop_text(p_str) and not _is_slop_text(a_str):
+            combined = f"{p_str}\n{a_str}"
+            if _passes_category_lang_gate(cat, clean_dict, combined) and not cf.SYNTHETIC_STUB_SLOP_RE.search(combined):
+                rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{combined[:3600]}"
+                if _is_thin_or_echo_sft(p_str, a_str, cat):
+                    return rag_text, None
+                return rag_text, [{"role": "user", "content": p_str}, {"role": "assistant", "content": a_str}]
 
     # 2. Detect standard instruction / QA / coding / math / summarization / reranker schemas
     q = (
@@ -991,6 +1035,11 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         return rag_text, None
 
     if q and a:
+        if not ctx and ds_name.lower() == "alea-institute/alea-answer-present-qa" and isinstance(raw_text_field, str) and len(raw_text_field) > 80:
+            q_head = str(q).strip()[:60]
+            q_pos = raw_text_field.find(q_head) if q_head else -1
+            if q_pos > 40:
+                ctx = raw_text_field[:q_pos].strip()
         if isinstance(a, list) and a and isinstance(a[0], dict) and "answer" in a[0]:
             a = a[0].get("answer") or ""
         elif isinstance(a, str) and a.lstrip().startswith('[{"answer"'):
@@ -1192,8 +1241,9 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                 def _shard_sort_key(path_s):
                     lo = path_s.lower()
                     thai_prio = 0 if (cat.startswith("thai_") and re.search(r"(?:^|/|_|-)(?:th|tha|thai)(?:/|_|-|\.)", lo)) else 1
+                    rag_prio = 0 if (cat == "rag_frontier" and any(k in lo for k in ("question-answer", "text-corpus", "corpus", "queries"))) else (2 if (cat == "rag_frontier" and lo.startswith("database/")) else 1)
                     train_prio = 0 if "train" in lo else 1
-                    return (thai_prio, train_prio, path_s)
+                    return (thai_prio, rag_prio, train_prio, path_s)
                 train_first = sorted(data_files, key=_shard_sort_key)
                 cur_info["files"] = train_first[:30]
                 cur_info["csv_checked"] = True
@@ -1235,7 +1285,7 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                         cur_row += rg_rows
                         continue
                     schema_names = pf.schema_arrow.names
-                    keep_cols = [c for c in schema_names if c.lower() not in ("image", "audio", "audio_filepath", "bytes", "image_bytes")]
+                    keep_cols = [c for c in schema_names if c.lower() not in ("image", "audio", "audio_filepath", "bytes", "image_bytes", "private_test_cases")]
                     tbl = pf.read_row_group(rg, columns=keep_cols or None)
                     for robj in tbl.to_pylist():
                         if cur_row < r_off:
@@ -1303,7 +1353,7 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                         if not row_db.seen_or_add(rid, rag_txt, cat, ds):
                             ds_records.append({"id": rid, "dataset": ds, "shard": target_file, "row_idx": cur_row, "license": lic, "text": rag_txt})
                             rag_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "title": f"{ds} [{target_file} #{cur_row}]", "url": f"https://huggingface.co/datasets/{ds}", "license": lic, "license_bucket": "free_commercial", "text": rag_txt})
-                            if sft_msgs:
+                            if sft_msgs and ds.lower() not in RAG_ONLY_HF_ROW_SOURCES and not ds.lower().startswith("darkknight25/"):
                                 sft_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "license": lic, "messages": sft_msgs})
                             ds_added += 1
                 if cur_row >= total_in_file:

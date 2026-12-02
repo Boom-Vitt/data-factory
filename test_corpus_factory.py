@@ -902,4 +902,44 @@ assert cf.classify_license("apache-2.0", canonical_id="hf-dataset:vllm-sr/jailbr
 assert cf.classify_license("mit", notes="raw_answer: The raw ChatGPT answer before any post-processing.")[0] == "to_buy_or_restricted"
 assert cf.classify_license("mit", notes="The AIME competition problems belong to the MAA and no packager can license them.")[0] == "to_buy_or_restricted"
 
+# 18. DF-07 Redaction (URL-encoded data URIs, truncated JSON-escaped private keys, zlib base64) & off-topic blocks
+url_enc_badge = "https://img.shields.io/badge/x?logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB3aWR0aD0iMTYiIGhlaWdodD0iMTYiIHZpZXdCb3g9IjAgMCAxNiAxNiI%3D"
+assert "[DATA_URI_STRIPPED]" in cf.redact(url_enc_badge) and "PHN2Zy" not in cf.redact(url_enc_badge)
+trunc_pem = 'rsa_key="-----BEGIN RSA PRIVATE KEY-----\\nMIICXgIBAAKBgQDk1/bxyS8Q8jiheHeYYp/4rEKJopeQRRKKpZI4s5i+UPwVpupG\\nAlwXWfzXwSMaKPAoKJNdu7tqKRniqst5'
+assert "[REDACTED]" in cf.redact(trunc_pem) and "MIICXgIBAAKBgQDk1" not in cf.redact(trunc_pem)
+zlib_blob = "private_test_cases: " + "eJz" + "A" * 140
+assert "[BINARY_BLOB_STRIPPED]" in cf.redact(zlib_blob) and ("A" * 120) not in cf.redact(zlib_blob)
+assert not cf.is_relevant({
+    "source": "github", "category": "thai_nlp_code", "title": "open-law-data-thailand/.github", "tags": [],
+    "content": "Description: โปรไฟล์องค์กรและเอกสารกลางของ Open Law Data Thailand",
+})
+assert not cf.is_relevant({
+    "source": "github", "category": "thai_nlp_code", "title": "sva-admin/sv-academy-prom-design", "tags": ["design"],
+    "content": "Description: Ready-to-use design taste for Claude Code, Cowork, and Cursor. Prom = Thai for ready.",
+})
+assert not cf.is_relevant({
+    "source": "github", "category": "cyber_red", "title": "roothide/Developer", "tags": ["jailbreak"],
+    "content": "Description: document for tweak Developers: update jailbreak apps/tweaks for roothide and theos-tweak.",
+})
+assert not cf.is_relevant({
+    "source": "github", "category": "cyber_blue", "title": "Scoutflo/Scoutflo-SRE-Playbooks", "tags": ["incident-response"],
+    "content": "Description: SRE incident response playbooks for AWS & Kubernetes troubleshooting.",
+})
+assert not cf.is_relevant({
+    "source": "github", "category": "thai_ocr", "title": "ramjke/Translumo", "tags": ["ocr"],
+    "content": "Description: Advanced real-time screen translator for games and hardcoded subtitles.",
+})
+assert not cf.is_relevant({
+    "source": "github", "category": "thai_ocr", "title": "dmMaze/BallonsTranslator", "tags": ["ocr"],
+    "content": "Description: Yet another computer-aided comic/manga translation tool powered by deeplearning.",
+})
+assert not cf.is_relevant({
+    "source": "github", "category": "thai_ocr", "title": "eikek/docspell", "tags": ["ocr", "edms"],
+    "content": "Description: Personal document-management-system for organizing scanned files.",
+})
+assert not cf.is_relevant({
+    "source": "github", "category": "thai_ocr", "title": "ruvnet/RuVector", "tags": ["ai-ocr"],
+    "content": "Description: RuVector provides Vector GNN DB built in Rust for agent memory.",
+})
+
 print("corpus_factory ok")

@@ -31,7 +31,11 @@
       "all:((\"AgenticRag-R1\" OR \"AgenticRAGTracer\" OR \"Search-MM\" OR \"stack memory\" OR \"hop-aware\") AND (\"agentic\" OR \"RAG\" OR \"retrieval\" OR \"multi-step\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.AI)",
       "all:((\"ColGraphRAG\" OR \"OMD-GraphRAG\" OR \"MemGraphRAG\" OR \"HVM-GraphRAG\" OR \"multimodal graph retrieval\") AND (\"GraphRAG\" OR \"RAG\" OR \"retrieval\" OR \"knowledge graph\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.CV)",
       "all:((\"DocReRank\" OR \"ColHNQue\" OR \"ColQwen2.5\" OR \"RAGSearch\" OR \"patch pooling\" OR \"token pruning\") AND (\"late interaction\" OR \"ColPali\" OR \"reranking\" OR \"visual document retrieval\" OR \"RAG\")) AND (cat:cs.IR OR cat:cs.CV OR cat:cs.CL)",
-      "all:((\"Mixture-of-Contexts\" OR \"MoC-RAG\" OR \"typed context routing\" OR \"MT-RAG\" OR \"multi-turn retrieval\") AND (\"RAG\" OR \"retrieval-augmented\" OR \"agent memory\" OR \"benchmark\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.AI)"
+      "all:((\"Mixture-of-Contexts\" OR \"MoC-RAG\" OR \"typed context routing\" OR \"MT-RAG\" OR \"multi-turn retrieval\") AND (\"RAG\" OR \"retrieval-augmented\" OR \"agent memory\" OR \"benchmark\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.AI)",
+      "all:((\"Hydra\" OR \"GLIE\" OR \"Visual RAG Toolkit\" OR \"Attention Grounded Enhancement\" OR \"Inverting Multi-Vector\") AND (\"late interaction\" OR \"ColPali\" OR \"ColQwen\" OR \"multi-vector\" OR \"visual document retrieval\")) AND (cat:cs.IR OR cat:cs.CV OR cat:cs.CL)",
+      "all:((\"Re3Rank\" OR \"LongRanker\" OR \"ZipRerank\" OR \"ACARe\" OR \"DeepEra\") AND (\"reranking\" OR \"reranker\" OR \"listwise\" OR \"RAG\" OR \"retrieval\")) AND (cat:cs.IR OR cat:cs.CL OR cat:cs.AI)",
+      "all:((\"Youtu-GraphRAG\" OR \"MTRAGEval\" OR \"SemEval-2026\" OR \"Generator-in-the-Loop\" OR \"evidence-grounded RAG\") AND (\"RAG\" OR \"GraphRAG\" OR \"retrieval-augmented\" OR \"multi-turn\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.AI)",
+      "all:((\"PhantomWiki\" OR \"DocHop-QA\" OR \"DocHopQA\" OR \"Deep Search Agents\" OR \"claim-level grounding\") AND (\"retrieval\" OR \"RAG\" OR \"multi-hop\" OR \"benchmark\")) AND (cat:cs.CL OR cat:cs.IR OR cat:cs.AI)"
     ],
     "hf_datasets": [
       {
@@ -268,6 +272,36 @@
         "search": "duorc",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "alea-multihop-qa",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "DocHopQA",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "phantom-wiki",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "hipaa-fda-rag-eval",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "alea-legal-citations",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "hybrid-late-interaction",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -293,7 +327,10 @@
       "\"multi-modal-rag-with-colpali\" OR \"colvision\" OR \"colqwen2\" OR \"vidore-benchmark\" stars:>30 pushed:>2025-06-01",
       "\"Ex-GraphRAG\" OR \"A-RAG\" OR \"BrightRetrieval\" OR \"M-BEIR\" OR \"ragbench\" stars:>20 pushed:>2025-01-01",
       "AgenticRAGTracer OR \"MoC-RAG\" OR \"ColGraphRAG\" OR \"DocReRank\" OR \"MT-RAG\" rag OR retrieval stars:>5 pushed:>2025-01-01",
-      "\"ColQwen2.5\" OR \"Visual RAG\" OR \"RAGSearch\" OR \"Graph-R1\" OR \"AgenticRag-R1\" stars:>10 pushed:>2025-06-01"
+      "\"ColQwen2.5\" OR \"Visual RAG\" OR \"RAGSearch\" OR \"Graph-R1\" OR \"AgenticRag-R1\" stars:>10 pushed:>2025-06-01",
+      "\"Youtu-GraphRAG\" OR \"mmore-colvision-benchmark\" OR \"rag-2026-benchmark\" OR \"LangGraph-Agentic-GraphRAG\" stars:>5 pushed:>2025-06-01",
+      "\"phantom-wiki\" OR \"DocHopQA\" OR \"LongRanker\" OR \"Re3Rank\" OR \"ZipRerank\" rag OR retrieval stars:>5 pushed:>2025-01-01",
+      "\"visual-rag\" OR \"colvision\" OR \"late-interaction\" OR \"reranker\" (\"ColQwen\" OR \"ColPali\" OR \"ViDoRe\") stars:>15 pushed:>2026-01-01"
     ]
   },
   "thai_ocr": {
