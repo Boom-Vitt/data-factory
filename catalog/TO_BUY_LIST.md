@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 06:37 UTC | Total items: 2328
+Updated: 2026-12-02 06:40 UTC | Total items: 2336
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2334,3 +2334,11 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | medium | `cyber_yellow` | cornedor/sast-report-explorer | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/cornedor/sast-report-explorer |
 | high | `cyber_yellow` | matrixleons/evilwaf | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/matrixleons/evilwaf |
 | medium | `cyber_yellow` | 247arjun/ai-secure-code-review | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/247arjun/ai-secure-code-review |
+| high | `devsecops_coding` | openaudit/code-review-sycophancy | `cc-by-4.0` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/openaudit/code-review-sycophancy |
+| medium | `devsecops_coding` | junlin-modal/swe-rebench-v2 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/junlin-modal/swe-rebench-v2 |
+| high | `devsecops_coding` | ibragim-bad/swe_rebench_07_2026_trajectories | `other` | Missing or custom/unclear license (other) — audit or purchase rights before training | https://huggingface.co/datasets/ibragim-bad/swe_rebench_07_2026_trajectories |
+| high | `devsecops_coding` | stanford-iris-lab/meta-harness-tbench2-artifact | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/stanford-iris-lab/meta-harness-tbench2-artifact |
+| medium | `devsecops_coding` | sigstore/rekor-operator | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/sigstore/rekor-operator |
+| medium | `devsecops_coding` | slsa-framework/slsa-github-generator-go | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/slsa-framework/slsa-github-generator-go |
+| medium | `devsecops_coding` | slsa-framework/governance | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/slsa-framework/governance |
+| medium | `devsecops_coding` | slsa-framework/slsa-proposals | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/slsa-framework/slsa-proposals |

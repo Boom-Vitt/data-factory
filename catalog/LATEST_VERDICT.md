@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-063431
+# 10-Bot Data Factory Council — round-20261202-063844
 
-- **Timestamp**: 2026-12-02T06:37:06.122694+00:00
+- **Timestamp**: 2026-12-02T06:40:33.504984+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 186 | **Duplicates Dropped**: 186
-- **Approved Free Commercial (RAG + Fine-tune)**: 0
-- **Approved ShareAlike (RAG only, flagged)**: 0
-- **Routed to To-Buy / License Wishlist**: 0
-- **Rejected (Low Quality)**: 0
+- **Candidates Scraped**: 180 | **Duplicates Dropped**: 135
+- **Approved Free Commercial (RAG + Fine-tune)**: 29
+- **Approved ShareAlike (RAG only, flagged)**: 1
+- **Routed to To-Buy / License Wishlist**: 8
+- **Rejected (Low Quality)**: 7
 
 ## 10-Bot Debate Summary
 
@@ -30,7 +30,7 @@
 | `cyber_red` | 0 | 0 | — |
 | `cyber_purple` | 0 | 0 | — |
 | `cyber_yellow` | 0 | 0 | — |
-| `devsecops_coding` | 0 | 0 | — |
+| `devsecops_coding` | 29 | 1 | harbor-framework/terminal-bench-1 |
 | `thai_ocr` | 0 | 0 | — |
 | `thai_speech` | 0 | 0 | — |
 | `thai_nlp_code` | 0 | 0 | — |
