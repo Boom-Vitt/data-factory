@@ -12,6 +12,10 @@
 """
 from concurrent.futures import ThreadPoolExecutor
 import csv
+try:
+    import fcntl
+except Exception:
+    fcntl = None
 import hashlib
 import html
 import io
@@ -4062,7 +4066,8 @@ _THAI_PDF_DOUBLED_RE = re.compile(r"([\u0e01-\u0e2e][\u0e31\u0e34-\u0e3a\u0e47-\
 _OCR_ASCII_GIBBERISH_RE = re.compile(r"[a-z]+[A-Z][a-z]+|[a-zA-Z]+[{}\[\]|~^:;]+[a-zA-Z]+|[bcdfghjklmnpqrstvwxz]{5,}")
 _THAI_GAMBLING_SPAM_RE = re.compile(
     r"(?:สล็อต|บาคาร่า|เครดิตฟรี|เว็บพนัน|แทงบอล|คาสิโน|ยิงปลา|ฝากถอนไม่มีขั้นต่ำ|พนันออนไลน์|โบนัสต้อนรับ|แจกเพชรฟรี"
-    r"|onlyfans|เปิดวาร์ป|ไฟหน้าใหญ่|คลิปหลุด|หนังโป๊|เว็บดูหนังออนไลน์|ดูหนังออนไลน์ฟรี|แทงหวย|หวยออนไลน์|ปั่นสล็อต)",
+    r"|onlyfans|เปิดวาร์ป|ไฟหน้าใหญ่|คลิปหลุด|หนังโป๊|เว็บดูหนังออนไลน์|ดูหนังออนไลน์ฟรี|แทงหวย|หวยออนไลน์|ปั่นสล็อต"
+    r"|เลขเด็ดงวดนี้|หวยของเธอ|สาวหุ่นแซ่บ|เพจดังแฉ!สาว)",
     re.I,
 )
 _REPEATED_CHAR_FILLER_RE = re.compile(r"(.)\1{9,}")
@@ -4071,6 +4076,7 @@ _THAI_PDF_BROKEN_SARA_AM_RE = re.compile(r"[\u0e01-\u0e2e] \u0e32")
 _THAI_PDF_BROKEN_SARA_AM_STEM_RE = re.compile(
     r"(?:ก|ส|ท|น|จ|อ|ต|ด|บ|ร|ค|ข|ผ|ป|ล)[ \t]+\u0e32(?:หนด|หรับ|งาน|เสนอ|นวน|นาจ|แหน่ง|เนิน|รุง|คัญ|รวจ|สั่ง|เร็จ|ดับ|ลอง)"
 )
+_THAI_DECOMPOSED_SARA_AM_RE = re.compile(r"\u0e4d([\u0e48-\u0e4b]?)[ \t]*\u0e32")
 _THAI_PDF_BROKEN_SPACE_AM_RE = re.compile(r"([\u0e01-\u0e2e])[ \t]+\u0e33")
 _THAI_PDF_BROKEN_COMBINING_SPACE_RE = re.compile(r"([\u0e01-\u0e2e\u0e31\u0e34-\u0e3a])[ \t]+([\u0e31\u0e34-\u0e3a\u0e47-\u0e4e])")
 _THAI_SINGLE_BROKEN_AA_RE = re.compile(r"(?<!สระ)([\u0e01-\u0e2e\u0e48-\u0e4b])[ \t]+(\u0e32)")
@@ -4195,7 +4201,7 @@ def _sanitize_ocr_text(txt_str):
             return ""
     if _OCR_UNDERSCORE_RULE_STUB_RE.search(txt_str) and len(re.findall(r"[\u0e00-\u0e7f]", txt_str)) < 10:
         return ""
-    txt_str = txt_str.replace("\u0e4d\u0e32", "\u0e33")
+    txt_str = _THAI_DECOMPOSED_SARA_AM_RE.sub("\\1\u0e33", txt_str)
     if _THAI_GAMBLING_SPAM_RE.search(txt_str) or _REPEATED_ALNUM_THAI_FILLER_RE.search(txt_str):
         return ""
     if len(txt_str) >= 40 and not re.search(r"[\u0e00-\u0e7f]", txt_str) and len(_OCR_ASCII_GIBBERISH_RE.findall(txt_str)) >= 6:
@@ -4501,6 +4507,43 @@ def _load_seen_label_ids(labels_file):
         except Exception:
             pass
     return seen
+
+
+def _append_dedup_jsonl_locked(path, records, id_key="id", sha_key="image_sha256"):
+    """Atomically deduplicate against on-disk IDs/image SHAs under flock before appending, preventing concurrent-worker duplicates."""
+    if not records:
+        return 0
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.parent / f".{path.name}.lock"
+    lock_fh = open(lock_path, "w")
+    try:
+        if fcntl is not None:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        disk_ids = _load_seen_label_ids(path) if id_key else set()
+        disk_shas = _load_seen_image_shas(path) if sha_key else set()
+        fresh = []
+        for r in records:
+            rid = r.get(id_key) if id_key else None
+            sha = r.get(sha_key) if sha_key else None
+            if (rid and rid in disk_ids) or (sha and sha in disk_shas):
+                continue
+            if rid:
+                disk_ids.add(rid)
+            if sha:
+                disk_shas.add(sha)
+            fresh.append(r)
+        if fresh:
+            with open(path, "a", encoding="utf-8") as wf:
+                for r in fresh:
+                    wf.write(json.dumps(r, ensure_ascii=False) + "\n")
+        return len(fresh)
+    finally:
+        try:
+            if fcntl is not None:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+        finally:
+            lock_fh.close()
 
 
 def repair_ocr_labels(staging_dir=None):
@@ -5261,15 +5304,9 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=24):
                             continue
 
             if new_labels:
-                with open(out_root / "labels.jsonl", "a", encoding="utf-8") as lf:
-                    for r in new_labels:
-                        lf.write(json.dumps(r, ensure_ascii=False) + "\n")
-                total_new_labels += len(new_labels)
+                total_new_labels += _append_dedup_jsonl_locked(out_root / "labels.jsonl", new_labels)
             if sft_batch:
-                sft_out.parent.mkdir(parents=True, exist_ok=True)
-                with open(sft_out, "a", encoding="utf-8") as sf:
-                    for r in sft_batch:
-                        sf.write(json.dumps(r, ensure_ascii=False) + "\n")
+                _append_dedup_jsonl_locked(sft_out, sft_batch)
 
             ds_state["completed_files"] = sorted(done_set)
             ds_state["total_rows"] = int(ds_state.get("total_rows", 0)) + dl_ok
@@ -5392,15 +5429,10 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=24):
                                     if len(new_labels) >= max_recs:
                                         break
                     if new_labels:
-                        with open(out_root / "labels.jsonl", "a", encoding="utf-8") as lf:
-                            for r in new_labels:
-                                lf.write(json.dumps(r, ensure_ascii=False) + "\n")
-                        total_new_labels += len(new_labels)
+                        added_lbl = _append_dedup_jsonl_locked(out_root / "labels.jsonl", new_labels)
+                        total_new_labels += added_lbl
                     if sft_batch:
-                        sft_out.parent.mkdir(parents=True, exist_ok=True)
-                        with open(sft_out, "a", encoding="utf-8") as sf:
-                            for r in sft_batch:
-                                sf.write(json.dumps(r, ensure_ascii=False) + "\n")
+                        _append_dedup_jsonl_locked(sft_out, sft_batch)
                     done_set.add(tf_path)
                     shards_streamed += 1
                     total_new_shards += 1

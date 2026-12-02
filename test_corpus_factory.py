@@ -1280,4 +1280,60 @@ assert cf.classify_license("apache-2.0", canonical_id="hf-dataset:openthaigpt/th
 assert cf.classify_license("apache-2.0", notes="Nano Banana Pro full-pipeline synthetic training data via gemini-3-pro-image-preview")[0] == "to_buy_or_restricted"
 assert cf.classify_license("apache-2.0", notes="Метки пересобраны двухмодельным консенсусом (Claude Fable + Opus)")[0] == "to_buy_or_restricted"
 
+# 30. DF-07 Decomposed Thai sara-am, HTML entity decoding in extract_body_text, extra secrets, HF blank template/deprecated penalties & off-topic guards
+_sara_am_fixed = cf.redact("การน\u0e4d\u0e32ผ้าไหม จ\u0e4d\u0e32กัด ท\u0e4d \u0e32ผม ทรัพยากรน\u0e49\u0e4d \u0e32 น\u0e4d\u0e49 \u0e32 \uf711\u0e32")
+assert "การนำผ้าไหม" in _sara_am_fixed and "จำกัด" in _sara_am_fixed and "ทำผม" in _sara_am_fixed and "ทรัพยากรน้ำ" in _sara_am_fixed, _sara_am_fixed
+assert "\u0e4d" not in _sara_am_fixed and "\uf711" not in _sara_am_fixed, _sara_am_fixed
+
+_body_ent = cf.extract_body_text("Repository: demo/repo\nDescription: Download&nbsp;&amp;&nbsp;&#9989; Guide\u200b")
+assert "&nbsp;" not in _body_ent and "&amp;" not in _body_ent and "&#9989;" not in _body_ent and "\u200b" not in _body_ent, _body_ent
+assert "Download & ✅ Guide" in _body_ent, _body_ent
+
+assert "[REDACTED]" in cf.redact("SharedAccessKey=" + "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/==")
+assert "[REDACTED]" in cf.redact("glsa_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6" + "_deadbeef")
+assert "[REDACTED]" in cf.redact("xapp-1-A0123456789-1234567890123-" + "abcdef0123" * 4)
+assert "[REDACTED]" in cf.redact("dp.st.prd_" + "AbCdEfGhIjKlMnOpQrStUvWxYz012345")
+assert "[REDACTED]" in cf.redact("cfut_" + "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789")
+
+for _off_cat, _off_title, _off_desc in (
+    ("cyber_blue", "firoorg/firo", "The privacy-focused cryptocurrency formerly known as Zcoin using Sigma protocol."),
+    ("cyber_blue", "Jonseed/ComfyUI-Detail-Daemon", "A port of sd-webui-Detail-Daemon as a node for ComfyUI, to adjust sigmas that control detail."),
+    ("cyber_blue", "jacomyal/sigma.js", "A JavaScript library aimed at visualizing graphs of thousands of nodes and edges at https://www.sigmajs.org"),
+    ("cyber_blue", "civitaspo/terraform-provider-sigma", "Terraform provider for Sigma Computing analytics platform."),
+    ("cyber_blue", "zeek/homebrew-zeek", "Homebrew tap for Zeek subprojects and formulas."),
+    ("cyber_yellow", "ton-blockchain/acton", "Toolchain for TON smart contract development and security vulnerability checks for TON dApps."),
+    ("cyber_yellow", "Kwangsa19/Ketmanto-Cybersecurity-Portfolio", "I developed a rigorous cybersecurity project portfolio on mock clients covering vulnerability audits."),
+    ("cyber_red", "galfrevn/promptsmith", "A TypeScript library for crafting structured, maintainable system prompts with prompt injection notes."),
+    ("devsecops_coding", "rullerzhou-afk/clawd-on-desk", "A pixel desktop pet that watches Claude Code, Codex, Cursor & other AI coding agents."),
+    ("thai_ocr", "STranslate/STranslate", "A ready-to-go translation ocr tool developed with WPF for desktop translation."),
+    ("thai_ocr", "DayBreak-u/chineseocr_lite", "超轻量级中文ocr，支持竖排文字识别 (dbnet + crnn) text recognition."),
+    ("thai_ocr", "Azyrn/Scanly", "Scanly — a fast, private document scanner for Android with on-device OCR."),
+    ("thai_nlp_code", "easylist-thailand/easylist-thailand", "EasyList filter subscription for Thailand รายการตัวกรอง **EasyList** สำหรับประเทศไทย"),
+):
+    assert not cf.is_relevant({
+        "source": "github",
+        "category": _off_cat,
+        "title": _off_title,
+        "tags": [],
+        "content": f"Repository: {_off_title}\nDescription: {_off_desc}",
+    }), f"Expected off-topic rejection for {_off_cat}:{_off_title}"
+
+_tpl_score, _tpl_notes = cf.score_quality({
+    "source": "huggingface-datasets",
+    "category": "cyber_yellow",
+    "title": "lambdasec/cve-single-line-fixes",
+    "content": "Dataset: lambdasec/cve-single-line-fixes\nDescription: Dataset Card for Dataset Name Dataset Summary This dataset card aims to be a base template for new datasets.",
+    "signals": {"downloads": 200, "recency": "2026-01-10"},
+}, "free_commercial")
+assert "synthetic_stub_slop" in _tpl_notes and _tpl_score < 50, (_tpl_score, _tpl_notes)
+
+_dep_score, _dep_notes = cf.score_quality({
+    "source": "github",
+    "category": "cyber_purple",
+    "title": "Yamato-Security/WELA-deprecated",
+    "content": "Repository: Yamato-Security/WELA-deprecated\nDescription: WELA Windows Event Log Analyzer for MITRE ATT&CK detection.",
+    "signals": {"stars": 800, "recency": "2025-05-01"},
+}, "free_sharealike")
+assert "deprecated_or_redirect_stub" in _dep_notes and _dep_score < 50, (_dep_score, _dep_notes)
+
 print("corpus_factory ok")

@@ -46,14 +46,15 @@ SECRETS = re.compile(
     r"|\bre_[A-Za-z0-9_]{28,}\b|\bfw_[A-Za-z0-9]{20,}\b|\bATATT3xFfGF0[A-Za-z0-9_-]{80,}\b|\bv1\.0-[0-9a-f]{24}-[0-9a-f]{146}\b"
     r"|\b[0-9a-f]{32}-us\d{1,2}\b|\"private_key_id\"\s*:\s*\"[0-9a-f]{40}\""
     r"|\b(?:DD_API_KEY|DATADOG_API_KEY|TWILIO_AUTH_TOKEN)\s*[:=]\s*['\"]?[0-9a-f]{32}\b"
-    r"|\bglc_eyJ[A-Za-z0-9+/=_-]{20,}\b|\bops_eyJ[A-Za-z0-9+/=_-]{40,}\b"
+    r"|\bglc_eyJ[A-Za-z0-9+/=_-]{20,}\b|\bglsa_[A-Za-z0-9]{32}_[0-9a-f]{8}\b|\bops_eyJ[A-Za-z0-9+/=_-]{40,}\b"
     r"|\br8_[A-Za-z0-9]{37}\b|\bvercel_[A-Za-z0-9_-]{24,}\b|\bfigd_[A-Za-z0-9_-]{35,}\b"
     r"|\bpscale_(?:tkn|pw)_[A-Za-z0-9_.-]{32,}\b|\bNRAK-[A-Z0-9]{27}\b|\bxkeysib-[a-f0-9]{64}-[A-Za-z0-9]{16}\b"
     r"|\bAGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}\b"
     r"|\bhv[sbr]\.[A-Za-z0-9_-]{24,}\b|\blin_api_[A-Za-z0-9]{30,}\b|\bshp(?:at|ca|pa|ss)_[0-9a-fA-F]{32}\b"
     r"|\bya29\.[A-Za-z0-9_-]{40,}\b|\bsq0(?:atp|csp)-[A-Za-z0-9_-]{20,}\b|\bLTAI[A-Za-z0-9]{16,24}\b"
-    r"|AccountKey=[A-Za-z0-9+/=]{40,}|SharedAccessSignature=[^\s\"'<>`]{20,}|(?<=[?&]sig=)[A-Za-z0-9%+/=-]{32,}"
-    r"|(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|xoxe(?:\.xox[bp])?-[A-Za-z0-9-]{20,}|AIza[A-Za-z0-9_-]{35}"
+    r"|\bdp\.(?:st|pt|ct)\.[A-Za-z0-9_-]{30,}\b|\bcf(?:ut|t)_[A-Za-z0-9_-]{32,}\b"
+    r"|AccountKey=[A-Za-z0-9+/=]{40,}|SharedAccessKey=[A-Za-z0-9+/=]{32,}|SharedAccessSignature=[^\s\"'<>`]{20,}|(?<=[?&]sig=)[A-Za-z0-9%+/=-]{32,}"
+    r"|(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|xoxe(?:\.xox[bp])?-[A-Za-z0-9-]{20,}|\bxapp-\d-[A-Z0-9]{8,}-\d{10,}-[a-z0-9]{40,}\b|AIza[A-Za-z0-9_-]{35}"
     r"|https://hooks\.slack\.com/services/[A-Za-z0-9/_-]{20,}"
     r"|https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\d+/[A-Za-z0-9_-]{20,}"
     r"|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
@@ -98,6 +99,8 @@ THAI_PUA_TABLE = str.maketrans({
     "\uf0b7": "•", "\uf0a7": "•", "\uf0d8": "•", "\uf0fc": "•", "\uf02a": "•", "\uf052": "•",
 })
 THAI_PUA_STRIP_RE = re.compile(r"[\ue000-\uf8ff]")
+# Normalize decomposed Thai sara-am (nikhahit + optional tone mark + optional space + sara-aa -> canonical tone + U+0E33)
+THAI_DECOMPOSED_SARA_AM_RE = re.compile(r"\u0e4d([\u0e48-\u0e4b]?)[ \t]*\u0e32")
 TINYMCE_BOOKMARK_RE = re.compile(
     r"<span\b[^>]*data-mce-type=[\"']bookmark[\"'][^>]*>.*?</span>",
     re.I | re.S,
@@ -1098,6 +1101,8 @@ def extract_body_text(content):
     body = HTML_STYLE_SCRIPT_RE.sub(" ", body)
     body = BADGE_RE.sub(" ", body)
     body = HTML_TAG_RE.sub(" ", body)
+    body = html.unescape(body).replace("\u00a0", " ")
+    body = STRAY_ZERO_WIDTH_RE.sub("", body)
     body = SEE_FULL_RE.sub(" ", body)
     return " ".join(body.split())
 
@@ -1522,7 +1527,7 @@ def scrape_github_repos(category, query, max_results=6, token=None, page=1, sort
             continue
         lic_obj = repo.get("license") or {}
         spdx = (lic_obj.get("spdx_id") or "").lower()
-        desc = " ".join(str(repo.get("description") or "").split())
+        desc = " ".join(html.unescape(str(repo.get("description") or "")).replace("\u00a0", " ").split())
         default_branch = repo.get("default_branch") or "main"
         try:
             rm = http_get(f"https://raw.githubusercontent.com/{full}/{default_branch}/README.md", timeout=6)
@@ -1591,6 +1596,7 @@ def redact(text):
     out = STRAY_ZERO_WIDTH_RE.sub("", out)
     out = ZALGO_SPAM.sub("", out)
     out = THAI_PUA_STRIP_RE.sub("", out.translate(THAI_PUA_TABLE))
+    out = THAI_DECOMPOSED_SARA_AM_RE.sub("\\1\u0e33", out)
     return out
 
 
@@ -1632,7 +1638,9 @@ CATEGORY_EXCLUDE_PATTERNS = {
         r"|sre incident response playbooks|sre[- ]playbooks"
         r"|financial market anomaly detection|stock market anomaly"
         r"|next generation of cronicle|on-call management[^\n]{0,60}status pages|incident management and on-call"
-        r"|ai code generation, multimodal ai|archived:\s*grafana oncall|entered maintenance mode and was archived)\b",
+        r"|ai code generation, multimodal ai|archived:\s*grafana oncall|entered maintenance mode and was archived"
+        r"|privacy-focused cryptocurrency|node for comfyui|adjust sigmas that control detail"
+        r"|visualizing graphs of thousands of nodes|sigmajs\.org|sigma\.js|sigma computing|terraform-provider-sigma|homebrew tap for)\b",
         re.I,
     ),
     "cyber_red": re.compile(
@@ -1642,7 +1650,7 @@ CATEGORY_EXCLUDE_PATTERNS = {
         r"|no jailbreak|without (?:needing to )?jailbreak|patch ios apps|decrypted ipa|frida[- ]ios[- ]dump|jailbroken device|jailbroken ps\d|playstation[- ]?\d|ps5[- ]?(?:homebrew|jailbreak)|ps4[- ]?(?:homebrew|jailbreak)"
         r"|homebrew app store|trollstore|cydia|airdrop spammer|clipboard manager for ios|file browser, app data manager"
         r"|ai[- ]gateway|llm[- ]router|r/chatgptjailbreak|dan prompts|untrammelled|hyperos|bootloader[- ]bypass|free[- ]sleep"
-        r"|protein foundation model\w*|web2api|sub2api"
+        r"|protein foundation model\w*|web2api|sub2api|crafting structured, maintainable system prompts"
         r"|shelly wall display|home assistant|pkg viewer|wii u|xbox 360|control4|composer pro|endangered uralic|komi-zyrian)\b|破甲|破限|反向代理",
         re.I,
     ),
@@ -1655,7 +1663,8 @@ CATEGORY_EXCLUDE_PATTERNS = {
         r"\b(wcag|accessibility violations|focus-behavior|gui testing|crash bugs|overlay network|awesome security newsletters"
         r"|emotional vulnerability|student information management"
         r"|socioeconomic vulnerability|geospatial data on hazards|physiological waveforms|wfdb"
-        r"|howtheysre|curated collection of[^\n]{0,60}\bsre\b)\b",
+        r"|howtheysre|curated collection of[^\n]{0,60}\bsre\b"
+        r"|ton smart contract|ton dapps?|cybersecurity project portfolio)\b",
         re.I,
     ),
     "devsecops_coding": re.compile(
@@ -1665,7 +1674,7 @@ CATEGORY_EXCLUDE_PATTERNS = {
         r"|dynamics 365|supply chain management|apache ofbiz|erp,\s*crm|operations research|or-tools model library|deploy[- ]to[- ]neocities|github[- ]trending"
         r"|web traffic data,\s*search ranking|ai agent directory to host|auxiliary converter[- ]validation artifact"
         r"|invisible,?\s+robust watermarking|watermark disruption toolkit|ai image detector|c2pa\s*/\s*content credentials|image[- ]provenance"
-        r"|download \.ipa or macos \.pkg|apps on the app store|software[- ]architect[- ]mindmap|mihomo|clash meta)\b"
+        r"|download \.ipa or macos \.pkg|apps on the app store|software[- ]architect[- ]mindmap|mihomo|clash meta|pixel desktop pet)\b"
         r"|自動生成したテキスト|東京工業大学|跟踪\s*github\s*趋势项目|图片溯源",
         re.I,
     ),
@@ -1686,7 +1695,8 @@ CATEGORY_EXCLUDE_PATTERNS = {
         r"|chrome extension:\s*pin a screen region|pin a screen region once"
         r"|physical intelligence|vision-language-action|japanese scene text|arabic-script|like marathi|hindi, urdu"
         r"|russian (?:ocr|receipt|document)|receipt[- ]ocr[- ]ru|cyrillic ocr"
-        r"|epstein[- ]?(?:pipeline|files|case files)|jeffrey epstein|german[- ]ocr|german document ocr|extract text from german documents)\b|划词翻译|词典翻译|验证码|漫画ai翻译|漫画图片|漫画翻译",
+        r"|translation ocr tool developed with wpf|extracting hard-coded subtitle|chineseocr_lite|document scanner for android|offline document viewer for android"
+        r"|epstein[- ]?(?:pipeline|files|case files)|jeffrey epstein|german[- ]ocr|german document ocr|extract text from german documents)\b|划词翻译|词典翻译|验证码|漫画ai翻译|漫画图片|漫画翻译|视频硬字幕提取|超轻量级中文ocr",
         re.I,
     ),
     "thai_speech": re.compile(
@@ -1702,8 +1712,8 @@ CATEGORY_EXCLUDE_PATTERNS = {
         r"|satellite image dataset|hurricane|l10n[- ]thailand|odoo"
         r"|mammography|breast cancer|my[- ]thai[- ]star|smartcard|national idcard"
         r"|date, time and interval library|sun/moon-astronomy|election[- ]live|live scoreboard for thai general election|soundscape"
-        r"|prom = thai for ready|design taste for claude"
-        r"|modular erp platform|growerp|kibo robot programming|kiborpc|webull(?: thailand)? openapi)\b|ตัวช่วยกรอกที่อยู่",
+        r"|prom = thai for ready|design taste for claude|easylist filter subscription"
+        r"|modular erp platform|growerp|kibo robot programming|kiborpc|webull(?: thailand)? openapi)\b|ตัวช่วยกรอกที่อยู่|รายการตัวกรอง\s*\*\*easylist\*\*",
         re.I,
     ),
 }
@@ -1754,6 +1764,7 @@ def is_relevant(item):
 
 SYNTHETIC_STUB_SLOP_RE = re.compile(
     r"\b(?:proposed stub card|holo-stats 3d live|auto-generated stub"
+    r"|this dataset card aims to be a base template for new datasets|dataset card for dataset name"
     r"|full \d[\d,]*[- ]?(?:paper|sample|row|item)s?\s+b2b\s+dataset\s+available\s+on\s+gumroad"
     r"|official \d+[- ]sample production (?:teaser|preview)"
     r"|10-in-1 mega-bundle)\b",
@@ -1765,7 +1776,7 @@ DEPRECATED_REDIRECT_RE = re.compile(
     r"|this repository (?:is|has been) (?:archived|deprecated)"
     r"|use https://github\.com/"
     r"|the splash/landing page for\b)"
-    r"|entered maintenance mode and was archived\b|#\s*(?:🚨\s*)?archived:"
+    r"|entered maintenance mode and was archived\b|#\s*(?:🚨\s*)?archived:|\[deprecated\]"
     r"|(?:yeni sürüm var\s*/\s*superseded|⚠️\s*superseded\b|this dataset (?:is|has been) (?:deprecated|superseded))",
     re.I,
 )
@@ -1795,10 +1806,11 @@ def score_quality(item, license_bucket):
         score -= 20
         notes.append("too_short_low_density")
 
+    title_lo = str(item.get("title") or "").strip().lower()
     if SYNTHETIC_STUB_SLOP_RE.search(body):
         score -= 50
         notes.append("synthetic_stub_slop")
-    elif DEPRECATED_REDIRECT_RE.search(body[:320]):
+    elif DEPRECATED_REDIRECT_RE.search(body[:320]) or title_lo.endswith(("-deprecated", "_deprecated")):
         score -= 45
         notes.append("deprecated_or_redirect_stub")
 
