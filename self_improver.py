@@ -20,8 +20,93 @@ from pathlib import Path
 
 import corpus_factory as cf
 
+try:
+    import bulk_harvester as _bh
+except Exception:
+    _bh = None
+
 DEFAULT_STAGING = Path.home() / "OpenBot" / "Shared" / "data-factory-nas"
 DEFAULT_REPO = Path(__file__).resolve().parent
+
+_CHAT_TEMPLATE_LEAK_RE = re.compile(r"<\|(?:im_start|im_end|eot_id|start_header_id|end_header_id)\|>\s*(?:system|user|assistant)?\s*")
+_ZERO_WIDTH_STRIP_RE = re.compile(r"[\u200b\u200c\ufeff]")
+
+
+def enforce_sft_hygiene(staging_dir):
+    """Strip excluded, quarantined, ShareAlike, RAG-only, and darkknight25 rows (including #synth-v1) from finetune/*/{sft,sft_synthesized}.jsonl."""
+    staging = Path(staging_dir).expanduser()
+    blocked_cids = (
+        {k.lower() for k in cf.SFT_WEIGHT_TRAP_EXCLUSIONS}
+        | {k.lower() for k in cf.QUARANTINED_REUPLOADS}
+        | {k.lower() for k in cf.VERIFIED_SHAREALIKE_ITEMS}
+    )
+    if _bh is not None:
+        blocked_cids |= {f"hf-dataset:{ds.lower()}" for ds in getattr(_bh, "RAG_ONLY_HF_ROW_SOURCES", ())}
+
+    db_path = staging / "state" / "dedup.sqlite"
+    if db_path.exists():
+        try:
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+            for (cid,) in conn.execute("SELECT canonical_id FROM items WHERE bucket != 'free_commercial'"):
+                if cid:
+                    blocked_cids.add(str(cid).strip().lower())
+            conn.close()
+        except Exception:
+            pass
+
+    pruned_total = 0
+    sanitized_total = 0
+    ft_root = staging / "finetune"
+    if ft_root.exists():
+        for fname in ("sft.jsonl", "sft_synthesized.jsonl"):
+            for fpath in sorted(ft_root.glob(f"*/{fname}")):
+                try:
+                    raw_lines = fpath.read_text(encoding="utf-8", errors="replace").splitlines()
+                except Exception:
+                    continue
+                kept = []
+                seen_ids = set()
+                dirty = False
+                for ln in raw_lines:
+                    if not ln.strip():
+                        continue
+                    try:
+                        obj = json.loads(ln)
+                    except Exception:
+                        dirty = True
+                        pruned_total += 1
+                        continue
+                    rid = str(obj.get("id") or "").strip()
+                    base_id = rid.split("#", 1)[0].strip().lower()
+                    src_lo = str(obj.get("source") or "").strip().lower()
+                    src_ds = src_lo.split("hf-rows:", 1)[-1] if src_lo.startswith("hf-rows:") else src_lo
+                    if (
+                        base_id in blocked_cids
+                        or base_id.startswith("hf-dataset:darkknight25/")
+                        or "darkknight25/" in src_lo
+                        or (src_ds and f"hf-dataset:{src_ds}" in blocked_cids)
+                        or (rid and rid in seen_ids)
+                    ):
+                        dirty = True
+                        pruned_total += 1
+                        continue
+                    if rid:
+                        seen_ids.add(rid)
+                    msgs = obj.get("messages")
+                    if isinstance(msgs, list):
+                        for m in msgs:
+                            if isinstance(m, dict) and isinstance(m.get("content"), str):
+                                cleaned = _ZERO_WIDTH_STRIP_RE.sub("", _CHAT_TEMPLATE_LEAK_RE.sub("", m["content"])).strip()
+                                if cleaned != m["content"]:
+                                    m["content"] = cleaned
+                                    dirty = True
+                                    sanitized_total += 1
+                    kept.append(json.dumps(obj, ensure_ascii=False))
+                if dirty:
+                    tmp_p = fpath.with_suffix(".jsonl.hygiene_tmp")
+                    tmp_p.write_text(("\n".join(kept) + "\n") if kept else "", encoding="utf-8")
+                    os.replace(tmp_p, fpath)
+    return {"pruned": pruned_total, "sanitized": sanitized_total}
 
 STOPWORDS = {
     "dataset", "datasets", "model", "models", "using", "based", "data", "system", "systems",
@@ -52,6 +137,8 @@ def run_self_evolution(staging_dir=None, repo_dir=None, harvest_org_siblings=Tru
     db_path = staging / "state" / "dedup.sqlite"
     if not db_path.exists():
         return {"ok": False, "reason": "dedup.sqlite not found"}
+
+    hygiene_stats = enforce_sft_hygiene(staging)
 
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     cat_counts = {c: 0 for c in cf.CATEGORIES}
@@ -151,7 +238,11 @@ def run_self_evolution(staging_dir=None, repo_dir=None, harvest_org_siblings=Tru
             prev_state = json.loads(state_file.read_text(encoding="utf-8"))
         except Exception:
             prev_state = {}
-    scouted_orgs = set(prev_state.get("scouted_hf_orgs") or [])
+    org_denylist = {"darkknight25", "infinite-dataset-hub"}
+    scouted_orgs = {
+        s for s in (prev_state.get("scouted_hf_orgs") or [])
+        if str(s).split(":", 1)[-1].strip().lower() not in org_denylist
+    }
 
     # Optionally scout unseen sibling datasets directly from top permissive HF orgs
     sibling_ingested = 0
@@ -171,7 +262,6 @@ def run_self_evolution(staging_dir=None, repo_dir=None, harvest_org_siblings=Tru
         for (cat, owner), _ in top_hf_orgs.most_common(25):
             seed_orgs.append((cat, owner))
 
-        org_denylist = {"darkknight25", "infinite-dataset-hub"}
         candidates = []
         checked_this_turn = 0
         for cat, owner in seed_orgs:

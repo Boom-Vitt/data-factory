@@ -43,6 +43,8 @@ SECRETS = re.compile(
     r"|\b\d{8,10}:AA[A-Za-z0-9_-]{33}\b|\bdapi[0-9a-f]{32}\b|\bdop_v1_[0-9a-f]{64}\b|\bPMAK-[0-9a-f]{24}-[0-9a-f]{34}\b"
     r"|\bSK[0-9a-f]{32}\b|\bkey-[0-9a-f]{32}\b|\bsbp_[0-9a-f]{40}\b|\bdckr_pat_[A-Za-z0-9_-]{20,}\b"
     r"|\bglc_eyJ[A-Za-z0-9+/=_-]{20,}\b|\bops_eyJ[A-Za-z0-9+/=_-]{40,}\b"
+    r"|\br8_[A-Za-z0-9]{37}\b|\bvercel_[A-Za-z0-9_-]{24,}\b|\bfigd_[A-Za-z0-9_-]{35,}\b"
+    r"|\bpscale_(?:tkn|pw)_[A-Za-z0-9_.-]{32,}\b|\bNRAK-[A-Z0-9]{27}\b|\bxkeysib-[a-f0-9]{64}-[A-Za-z0-9]{16}\b"
     r"|\bAGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}\b"
     r"|\bhv[sbr]\.[A-Za-z0-9_-]{24,}\b|\blin_api_[A-Za-z0-9]{30,}\b|\bshp(?:at|ca|pa|ss)_[0-9a-fA-F]{32}\b"
     r"|\bya29\.[A-Za-z0-9_-]{40,}\b|\bsq0(?:atp|csp)-[A-Za-z0-9_-]{20,}\b|\bLTAI[A-Za-z0-9]{16,24}\b"
@@ -267,6 +269,9 @@ DISTILLATION_TAINT_RE = re.compile(
     r"|trajectories generated (?:by|with|via) [^.\n]{0,60}(?:claude|gpt-4|gpt-5|gemini|grok)"
     r"|gpt-?4o[_-]?reason|caption[_-]gpt-?4o|default_claude_(?:long|short)|clawscan_model[\"']?\s*[:=]\s*[\"']?gpt-"
     r"|model:\s*[`\"']?(?:gpt-?[45]|claude|sonnet|opus|gemini|grok)\b|zefang-liu/cve-and-cwe-mapping-dataset"
+    r"|generated\s+(?:by|with|using|via)\s+(?:the\s+)?openai\s+(?:llms?|models?|api|gpt)"
+    r"|(?:employ|employed|employing)\s+(?:openai'?s\s+)?(?:gpt-?4|gpt-?5|chatgpt|claude|gemini)\b"
+    r"|(?:taxonomy|prompts|responses|judge|generator|teacher)\s*\|\s*[`\"']?(?:openai/gpt-?[45]|anthropic/claude|google/gemini|meta-llama/llama-?3)"
     r"|grok build|llama-2-\d+b-chat|quixiai/samantha|codealpaca|evol-codealpaca|search-arena-\d+k|arena-human-preference)\b",
     re.I,
 )
@@ -330,6 +335,10 @@ VERIFIED_SHAREALIKE_ITEMS = {
     "hf-dataset:iapp/thai_famous_people_images_dataset": ("cc-by-sa-4.0", "README states text descriptions and images were extracted from Thai Wikipedia dump (CC-BY-SA-4.0 ShareAlike) despite Apache-2.0 wrapper — RAG-only"),
     "hf-dataset:rajasankarv/embeddings-rag-benchmark": ("cc-by-sa-4.0", "README states derived from Supabase/wikipedia-en-embeddings (Wikipedia CC-BY-SA ShareAlike) despite Apache-2.0 wrapper — RAG-only"),
     "hf-dataset:mteb/lotte": ("cc-by-sa-4.0", "README confirms LoTTE queries and passages derive from StackExchange forums (CC-BY-SA-4.0 ShareAlike) despite MIT MTEB wrapper — RAG-only"),
+    "hf-dataset:colbertv2/lotte": ("cc-by-sa-4.0", "LoTTE queries and passages derive from StackExchange forums (CC-BY-SA-4.0 ShareAlike) despite Apache-2.0 wrapper — RAG-only"),
+    "hf-dataset:colbertv2/lotte_passages": ("cc-by-sa-4.0", "LoTTE passages derive from StackExchange forums (CC-BY-SA-4.0 ShareAlike) despite Apache-2.0 wrapper — RAG-only"),
+    "hf-dataset:waiper/exploitdb_dataset": ("gpl-2.0", "Upstream Exploit-DB archive includes GPL-licensed exploit PoCs despite MIT HF wrapper — RAG-only"),
+    "hf-dataset:reubencf/adaption-low-resource-doc-qa": ("cc-by-sa-4.0", "Archive.org scanned pages include unfiltered CC-BY-SA items with Gemma-4 annotations — held eval/ShareAlike only"),
 }
 
 QUARANTINED_REUPLOADS = {
@@ -411,6 +420,16 @@ QUARANTINED_REUPLOADS = {
     "hf-dataset:mteb/nanoscifactretrieval": "Derived from upstream allenai/scifact (CC-BY-NC-2.0 Non-Commercial) despite CC-BY-4.0 MTEB wrapper",
     "hf-dataset:orgrctera/beir_scifact": "Mirror of BEIR SciFact derived from upstream allenai/scifact (CC-BY-NC-2.0 Non-Commercial)",
     "hf-dataset:robro612/scifact_answerai_colbert_small": "Derived from upstream allenai/scifact (CC-BY-NC-2.0 Non-Commercial)",
+    "hf-dataset:mteb/scifact": "Derived from upstream allenai/scifact (CC-BY-NC-2.0 Non-Commercial) despite MTEB wrapper",
+    "hf-dataset:reubencf/magazines-multilingual-vqa": "README states synthetic VQA pairs generated with Google Gemini 3 Flash despite CC-BY-4.0 tag",
+    "hf-dataset:futurema/evasionbench": "Evaluation benchmark scored/generated with proprietary Claude Opus 4.5 and Gemini 3 Pro judges despite MIT tag",
+    "hf-dataset:sakonii/nepal-cybersecurity-qa-sft": "README confirms synthetic Q&A pairs generated with OpenAI GPT-4o-mini and Anthropic Claude 3.5 Haiku despite Apache-2.0 tag",
+    "hf-dataset:sudhanshusiwan/vulnerability-triage-counterfactuals": "Dataset card discloses synthetic CVE counterfactuals generated via GPT-4o-mini / Claude pipeline despite MIT tag",
+    "hf-dataset:aarish173/thaiscamcall": "Unverified call-audio consent and upstream rights — quarantined out of commercial RAG/SFT",
+    "hf-dataset:aiotx-tech/thai_medicalcare_dataset": "Unsubstantiated Apache-2.0 tag over machine-translated ChatDoctor / HealthCareMagic scraped clinical Q&A without verified commercial release",
+    "hf-dataset:k3nn3dy/blueteam-v11": "README confirms synthetic taxonomy/prompts/judge generated via OpenAI gpt-4o-mini/gpt-4.1-mini and responses via meta-llama/llama-3.2-1b-instruct despite CC-BY-4.0 tag",
+    "hf-dataset:dizzzy0x00/llmgen-phishing-email-dataset": "README explicitly states English phishing/legitimate emails were synthetically generated using OpenAI LLMs despite Apache-2.0 tag",
+    "hf-dataset:reshabhs/spml_chatbot_prompt_injection": "README explicitly states system prompts and prompt-injection payloads were generated/extrapolated using GPT-4 despite MIT tag",
 }
 
 SFT_WEIGHT_TRAP_EXCLUSIONS = {
@@ -566,6 +585,36 @@ SFT_WEIGHT_TRAP_EXCLUSIONS = {
     "hf-dataset:mteb/nanoscifactretrieval",
     "hf-dataset:orgrctera/beir_scifact",
     "hf-dataset:robro612/scifact_answerai_colbert_small",
+    "hf-dataset:mteb/scifact",
+    "hf-dataset:reubencf/magazines-multilingual-vqa",
+    "hf-dataset:reubencf/adaption-low-resource-doc-qa",
+    "hf-dataset:aiotx-tech/thai_medicalcare_dataset",
+    "hf-dataset:futurema/evasionbench",
+    "hf-dataset:sakonii/nepal-cybersecurity-qa-sft",
+    "hf-dataset:sudhanshusiwan/vulnerability-triage-counterfactuals",
+    "hf-dataset:waiper/exploitdb_dataset",
+    "hf-dataset:colbertv2/lotte",
+    "hf-dataset:colbertv2/lotte_passages",
+    "hf-dataset:nvidia/nemotron-aiq-agentic-safety-dataset-1.0",
+    "hf-dataset:vikasgupta700/prompt-injection-guardrails-eval",
+    "hf-dataset:cheezone/prompt-injection-jailbreak-chinese-japanese-korean-english",
+    "hf-dataset:tencent/vulngym",
+    "hf-dataset:rycerzes/swe-rebench-v2.1-rl-isolated-1k",
+    "hf-dataset:mteb/multiswebenchrr",
+    "hf-dataset:buildkit-ai/devops-code-review-bugs",
+    "hf-dataset:datasetman/pm4bench-qgo-train",
+    "github:pixlcore/xyops",
+    "github:selimfirat/pysad",
+    "github:zeek/homebrew-zeek",
+    "github:zeek/action-zkg-install",
+    "github:zeek/package-template",
+    "github:offseq/offseq.github.io",
+    "github:aeternity/aeternity",
+    "github:secopsnews/news",
+    "github:t3l3machus/hoaxshell",
+    "hf-dataset:k3nn3dy/blueteam-v11",
+    "hf-dataset:dizzzy0x00/llmgen-phishing-email-dataset",
+    "hf-dataset:reshabhs/spml_chatbot_prompt_injection",
 }
 
 SFT_UNSAFE_CARD_RE = re.compile(
@@ -779,7 +828,23 @@ DISTILLATION_AUDIT = [
     {"model": "Ericwang/gpt-oss-distilled-redteam2k & tensorlake/OCRBenchV2-DocParsing-UpdatedGT (datasets)", "url": "https://huggingface.co/datasets/Ericwang/gpt-oss-distilled-redteam2k", "category": "Red Team & OCR Eval", "license": "MIT (cards) / explicit research-only README restrictions", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "READMEs restrict both datasets to research/evaluation purposes only, contradicting MIT frontmatter; quarantined."},
     {"model": "beatsprom/* 100-sample Gumroad Teasers (4 datasets)", "url": "https://huggingface.co/beatsprom", "category": "Cyber / DevSecOps / OCR", "license": "CC-BY-4.0 (card) / Paid Gumroad commercial enterprise rights", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "100-sample teaser repos advertising paid Gumroad 10k suites for commercial enterprise deployment rights; quarantined to To-Buy Wishlist."},
     {"model": "iapp/thai_famous_people_images_dataset & RajasankarV/Embeddings-Rag-Benchmark (datasets)", "url": "https://huggingface.co/datasets/iapp/thai_famous_people_images_dataset", "category": "Thai NLP & RAG Eval", "license": "Apache-2.0 (cards) / Wikipedia CC-BY-SA-4.0 dumps", "distillation": "SHAREALIKE_EXCLUDED", "synthetic_data_commercial": False, "notes": "Extracted from Thai/English Wikipedia dumps (CC-BY-SA-4.0 ShareAlike) despite Apache-2.0 wrapper; reclassified ShareAlike (RAG-only, excluded from commercial SFT)."},
-    {"model": "mteb/LoTTE (dataset)", "url": "https://huggingface.co/datasets/mteb/LoTTE", "category": "RAG Retrieval Eval", "license": "MIT (MTEB wrapper) / StackExchange CC-BY-SA-4.0 passages", "distillation": "SHAREALIKE_EXCLUDED", "synthetic_data_commercial": False, "notes": "LoTTE queries and passages derive from StackExchange forums (CC-BY-SA-4.0 ShareAlike); held RAG/eval-only out of commercial SFT."},
+    {"model": "mteb/LoTTE & colbertv2/lotte* (datasets)", "url": "https://huggingface.co/datasets/mteb/LoTTE", "category": "RAG Retrieval Eval", "license": "MIT/Apache-2.0 (wrappers) / StackExchange CC-BY-SA-4.0 passages", "distillation": "SHAREALIKE_EXCLUDED", "synthetic_data_commercial": False, "notes": "LoTTE queries and passages derive from StackExchange forums (CC-BY-SA-4.0 ShareAlike); held RAG/eval-only out of commercial SFT."},
+    {"model": "wannaphong/thai-magpie-qwen3 & thai-magpie-qwen3-think (datasets)", "url": "https://huggingface.co/datasets/wannaphong/thai-magpie-qwen3", "category": "Thai NLP / Reasoning SFT", "license": "CC-BY-3.0 (card) / Qwen3-235B-A22B Apache-2.0 teacher", "distillation": "ALLOWED", "synthetic_data_commercial": True, "notes": "Synthesized with Apache-2.0 Qwen/Qwen3-235B-A22B; cleared for commercial SFT with CC-BY-3.0 attribution."},
+    {"model": "Reubencf/magazines-multilingual-vqa (dataset)", "url": "https://huggingface.co/datasets/Reubencf/magazines-multilingual-vqa", "category": "Thai / Multilingual VQA", "license": "CC-BY-4.0 (card) / Google Gemini 3 Flash VQA", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Synthetic VQA pairs generated with proprietary Google Gemini 3 Flash; quarantined from commercial pool."},
+    {"model": "FutureMa/EvasionBench (dataset)", "url": "https://huggingface.co/datasets/FutureMa/EvasionBench", "category": "Cyber Red Eval", "license": "MIT (card) / Claude Opus 4.5 & Gemini 3 Pro judges", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Evaluation benchmark scored/generated with proprietary Claude Opus 4.5 & Gemini 3 Pro; quarantined."},
+    {"model": "Sakonii/nepal-cybersecurity-qa-sft (dataset)", "url": "https://huggingface.co/datasets/Sakonii/nepal-cybersecurity-qa-sft", "category": "Cyber Blue QA", "license": "Apache-2.0 (card) / GPT-4o-mini & Claude 3.5 Haiku", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Synthetic Q&A pairs generated with OpenAI GPT-4o-mini and Anthropic Claude 3.5 Haiku; quarantined."},
+    {"model": "SudhanshuSiwan/vulnerability-triage-counterfactuals (dataset)", "url": "https://huggingface.co/datasets/SudhanshuSiwan/vulnerability-triage-counterfactuals", "category": "Cyber Yellow / AppSec", "license": "MIT (card) / GPT-4o-mini & Claude counterfactuals", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Dataset card discloses synthetic CVE counterfactuals generated via GPT-4o-mini / Claude pipeline; quarantined."},
+    {"model": "mteb/scifact (dataset)", "url": "https://huggingface.co/datasets/mteb/scifact", "category": "RAG Eval", "license": "Upstream allenai/scifact CC-BY-NC-2.0", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Derived from Non-Commercial CC-BY-NC-2.0 allenai/scifact; quarantined alongside NanoSciFactRetrieval & beir_scifact."},
+    {"model": "nvidia/Nemotron-AIQ-Agentic-Safety-Dataset-1.0 (dataset)", "url": "https://huggingface.co/datasets/nvidia/Nemotron-AIQ-Agentic-Safety-Dataset-1.0", "category": "Cyber Red / Agentic Safety Eval", "license": "NVIDIA Evaluation Dataset License Agreement", "distillation": "EVAL_ONLY_EXCLUDED", "synthetic_data_commercial": False, "notes": "Governed by NVIDIA Evaluation Dataset License Agreement (evaluation-only) despite CC-BY-4.0 HF tag; held out of SFT."},
+    {"model": "Waiper/ExploitDB_DataSet (dataset)", "url": "https://huggingface.co/datasets/Waiper/ExploitDB_DataSet", "category": "Cyber Red / ExploitDB", "license": "MIT (card) / upstream Exploit-DB GPL", "distillation": "SHAREALIKE_EXCLUDED", "synthetic_data_commercial": False, "notes": "Upstream Exploit-DB archive contains GPL-licensed exploit PoCs; reclassified ShareAlike (RAG-only, excluded from commercial SFT)."},
+    {"model": "Reubencf/Adaption-low-resource-doc-qa (dataset)", "url": "https://huggingface.co/datasets/Reubencf/Adaption-low-resource-doc-qa", "category": "Thai Historical OCR", "license": "CC-BY-4.0 (card) / unfiltered Archive.org CC-BY-SA + Gemma 4 31B", "distillation": "SHAREALIKE_EXCLUDED", "synthetic_data_commercial": False, "notes": "Source Archive.org scans include unfiltered CC-BY-SA works with Gemma-4 annotations; held eval/ShareAlike out of commercial SFT."},
+    {"model": "AIoTx-Tech/thai_medicalCare_dataset (dataset)", "url": "https://huggingface.co/datasets/AIoTx-Tech/thai_medicalCare_dataset", "category": "Thai Medical QA", "license": "Apache-2.0 (2-line card) / MT ChatDoctor & HealthCareMagic web scrape", "distillation": "FORBIDDEN_UNVERIFIED", "synthetic_data_commercial": False, "notes": "Rows match machine-translated ChatDoctor/HealthCareMagic web consultations ('Chat Doctor...') with no verified upstream commercial license; quarantined."},
+    {"model": "k3nn3dy/blueteam-v11 (dataset)", "url": "https://huggingface.co/datasets/k3nn3dy/blueteam-v11", "category": "Cyber Blue / SOC", "license": "CC-BY-4.0 (card) / OpenAI gpt-4o-mini, gpt-4.1-mini & Llama-3.2-1B-Instruct", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Dataset Genie README explicitly lists openai/gpt-4o-mini (taxonomy/prompts), openai/gpt-4.1-mini (judge), and meta-llama/llama-3.2-1b-instruct (responses); quarantined."},
+    {"model": "Dizzzy0x00/LLMGen-Phishing-Email-Dataset (dataset)", "url": "https://huggingface.co/datasets/Dizzzy0x00/LLMGen-Phishing-Email-Dataset", "category": "Cyber Blue / Phishing", "license": "Apache-2.0 (card) / OpenAI LLMs + DeepSeek synthetic emails", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "README explicitly discloses English phishing/legitimate emails were synthetically generated using OpenAI LLMs; quarantined from commercial pool."},
+    {"model": "reshabhs/SPML_Chatbot_Prompt_Injection (dataset)", "url": "https://huggingface.co/datasets/reshabhs/SPML_Chatbot_Prompt_Injection", "category": "Cyber Red / Prompt Injection", "license": "MIT (card) / OpenAI GPT-4 synthetic prompts & injections", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "README states GPT-4 extrapolated leaked chatbot system prompts and generated inverse-rule prompt injection payloads; quarantined."},
+    {"model": "moayadterro/VulnTune (dataset)", "url": "https://huggingface.co/datasets/moayadterro/VulnTune", "category": "Cyber Yellow / AppSec", "license": "MIT (compilation) / CyberNative v1 DeepSeek-Coder-33B + BigVul/CrossVul", "distillation": "RESTRICTED_CUSTOM_TOU", "synthetic_data_commercial": False, "notes": "Bundles CyberNative v1 (deepseek-coder-33b-instruct DeepSeek License v1.0) and BigVul/CrossVul with upstream licenses preserved; held RAG-only out of commercial SFT."},
+    {"model": "SibivasanM/codesec-sast-dataset (dataset)", "url": "https://huggingface.co/datasets/SibivasanM/codesec-sast-dataset", "category": "Cyber Yellow / SAST", "license": "CC-BY-4.0 (aggregate) / unlicensed DiverseVul (150+ OSS C/C++ repos) + BigVul", "distillation": "FORBIDDEN_UNFILTERED", "synthetic_data_commercial": False, "notes": "Bundles claudios/DiverseVul (unlicensed upstream wagner-group/diversevul across 150+ unfiltered OSS C/C++ projects including GPL code) + BigVul; held RAG-only out of commercial SFT."},
+    {"model": "7h3-R3v3n4n7/pentest-agent-dataset-chatml (dataset)", "url": "https://huggingface.co/datasets/7h3-R3v3n4n7/pentest-agent-dataset-chatml", "category": "Cyber Red / Pentest", "license": "Apache-2.0 (card) / Exploit-DB GPL-2.0 + unlicensed resk-fr/pentesting-for-agents", "distillation": "FORBIDDEN_UNFILTERED", "synthetic_data_commercial": False, "notes": "Aggregates ExploitDB (GPL-2.0 upstream) and resk-fr/pentesting-for-agents (no license asserted); held RAG-only out of commercial SFT."},
 ]
 
 # --- 10-Bot Council Roles -----------------------------------------------------
@@ -1542,8 +1607,10 @@ CATEGORY_EXCLUDE_PATTERNS = {
         r"|anime-unslop|character-captions|ai video agent|video[- ]editor|maplestory|mlua"
         r"|ardupilot|differential privacy|youtube video tracker|splash/landing page"
         r"|dynamics 365|supply chain management|apache ofbiz|erp,\s*crm|operations research|or-tools model library|deploy[- ]to[- ]neocities|github[- ]trending"
-        r"|web traffic data,\s*search ranking|ai agent directory to host|auxiliary converter[- ]validation artifact)\b"
-        r"|自動生成したテキスト|東京工業大学|跟踪\s*github\s*趋势项目",
+        r"|web traffic data,\s*search ranking|ai agent directory to host|auxiliary converter[- ]validation artifact"
+        r"|invisible,?\s+robust watermarking|watermark disruption toolkit|ai image detector|c2pa\s*/\s*content credentials|image[- ]provenance"
+        r"|download \.ipa or macos \.pkg|apps on the app store|software[- ]architect[- ]mindmap)\b"
+        r"|自動生成したテキスト|東京工業大学|跟踪\s*github\s*趋势项目|图片溯源",
         re.I,
     ),
     "thai_ocr": re.compile(
@@ -1562,7 +1629,8 @@ CATEGORY_EXCLUDE_PATTERNS = {
         r"|vision plugin for deepseek harness|vision bridge for every text-only coding agent|modlens"
         r"|chrome extension:\s*pin a screen region|pin a screen region once"
         r"|physical intelligence|vision-language-action|japanese scene text|arabic-script|like marathi|hindi, urdu"
-        r"|russian (?:ocr|receipt|document)|receipt[- ]ocr[- ]ru|cyrillic ocr)\b|划词翻译|词典翻译|验证码|漫画ai翻译|漫画图片|漫画翻译",
+        r"|russian (?:ocr|receipt|document)|receipt[- ]ocr[- ]ru|cyrillic ocr"
+        r"|epstein[- ]?(?:pipeline|files|case files)|jeffrey epstein|german[- ]ocr|german document ocr|extract text from german documents)\b|划词翻译|词典翻译|验证码|漫画ai翻译|漫画图片|漫画翻译",
         re.I,
     ),
     "thai_speech": re.compile(
