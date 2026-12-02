@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 09:01 UTC | Total items: 2673
+Updated: 2026-12-02 09:05 UTC | Total items: 2675
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2679,3 +2679,5 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `cyber_blue` | Velocidex/velociraptor-site-search | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/Velocidex/velociraptor-site-search |
 | high | `cyber_blue` | Velocidex/velociraptor-macos-legacy-build | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/Velocidex/velociraptor-macos-legacy-build |
 | high | `thai_ocr` | kbrisso/byte-vision | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/kbrisso/byte-vision |
+| high | `cyber_red` | CJJones/Synthetic_PenTest_Reports | `cc-by-nc-sa-4.0` | Card text contains private/non-commercial/unasserted license contradiction | https://huggingface.co/datasets/CJJones/Synthetic_PenTest_Reports |
+| high | `cyber_yellow` | monero-project/monero | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/monero-project/monero |

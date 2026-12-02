@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-085811
+# 10-Bot Data Factory Council — round-20261202-090201
 
-- **Timestamp**: 2026-12-02T09:01:51.348984+00:00
+- **Timestamp**: 2026-12-02T09:05:31.076829+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 164 | **Duplicates Dropped**: 142
-- **Approved Free Commercial (RAG + Fine-tune)**: 3
+- **Candidates Scraped**: 291 | **Duplicates Dropped**: 265
+- **Approved Free Commercial (RAG + Fine-tune)**: 2
 - **Approved ShareAlike (RAG only, flagged)**: 1
-- **Routed to To-Buy / License Wishlist**: 1
-- **Rejected (Low Quality)**: 17
+- **Routed to To-Buy / License Wishlist**: 2
+- **Rejected (Low Quality)**: 21
 
 ## 10-Bot Debate Summary
 
@@ -27,10 +27,10 @@
 |---|---:|---:|---|
 | `rag_frontier` | 0 | 0 | — |
 | `cyber_blue` | 0 | 0 | — |
-| `cyber_red` | 0 | 0 | — |
+| `cyber_red` | 2 | 0 | uphiago/recon-skills |
 | `cyber_purple` | 0 | 0 | — |
-| `cyber_yellow` | 0 | 0 | — |
+| `cyber_yellow` | 0 | 1 | — |
 | `devsecops_coding` | 0 | 0 | — |
-| `thai_ocr` | 2 | 1 | mercoa-finance/llm-document-ocr |
-| `thai_speech` | 1 | 0 | mcshao/EThai-ASR |
+| `thai_ocr` | 0 | 0 | — |
+| `thai_speech` | 0 | 0 | — |
 | `thai_nlp_code` | 0 | 0 | — |
