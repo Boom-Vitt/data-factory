@@ -1,32 +1,32 @@
 {
-  "updated_at": "2026-12-02T03:20:24.913400+00:00",
-  "last_round": "round-20261202-025641",
-  "total_unique_indexed": 9172,
+  "updated_at": "2026-12-02T03:27:29.863577+00:00",
+  "last_round": "round-20261202-032443",
+  "total_unique_indexed": 9226,
   "using_nas": true,
   "last_round_stats": {
-    "scraped": 168,
-    "duplicates": 108,
+    "scraped": 272,
+    "duplicates": 218,
     "approved_free_commercial": 21,
-    "approved_sharealike": 2,
-    "routed_to_buy": 9,
-    "rejected_quality": 28
+    "approved_sharealike": 0,
+    "routed_to_buy": 13,
+    "rejected_quality": 20
   },
   "category_breakdown": {
     "cyber_blue": {
-      "free_commercial": 230,
+      "free_commercial": 238,
       "free_sharealike": 116,
       "pruned_post_review": 10,
-      "rejected_off_topic": 263,
+      "rejected_off_topic": 278,
       "rejected_quality": 7,
-      "to_buy_or_restricted": 192
+      "to_buy_or_restricted": 203
     },
     "cyber_purple": {
-      "free_commercial": 173,
+      "free_commercial": 186,
       "free_sharealike": 94,
       "pruned_post_review": 10,
-      "rejected_off_topic": 591,
+      "rejected_off_topic": 596,
       "rejected_quality": 9,
-      "to_buy_or_restricted": 130
+      "to_buy_or_restricted": 132
     },
     "cyber_red": {
       "free_commercial": 299,
@@ -61,26 +61,26 @@
       "to_buy_or_restricted": 413
     },
     "thai_nlp_code": {
-      "free_commercial": 205,
-      "free_sharealike": 73,
+      "free_commercial": 201,
+      "free_sharealike": 72,
       "pruned_post_review": 13,
-      "rejected_off_topic": 498,
+      "rejected_off_topic": 471,
       "rejected_quality": 13,
-      "to_buy_or_restricted": 176
+      "to_buy_or_restricted": 175
     },
     "thai_ocr": {
-      "free_commercial": 206,
+      "free_commercial": 204,
       "free_sharealike": 63,
       "pruned_post_review": 14,
-      "rejected_off_topic": 172,
+      "rejected_off_topic": 165,
       "rejected_quality": 4,
-      "to_buy_or_restricted": 120
+      "to_buy_or_restricted": 118
     },
     "thai_speech": {
       "free_commercial": 68,
       "free_sharealike": 27,
       "pruned_post_review": 6,
-      "rejected_off_topic": 231,
+      "rejected_off_topic": 226,
       "rejected_quality": 1,
       "to_buy_or_restricted": 97
     }
