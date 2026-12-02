@@ -338,7 +338,7 @@ try:
     _dummy_im = _PILImage.new("RGB", (320, 96), (255, 255, 255))
     _hw_profiles = set()
     _rng_mesh = random.Random(99)
-    for _ in range(120):
+    for _ in range(180):
         _w_im, _prof = thai_ocr_forge._apply_mesh_distortion(_dummy_im, _rng_mesh, is_handwriting=True, bg_fill=(252, 252, 250))
         _hw_profiles.add(_prof)
     assert _hw_profiles == {
@@ -351,6 +351,8 @@ try:
         "handwriting_left_indent_bounce",
         "handwriting_interline_breath",
         "handwriting_cursive_shear_accel",
+        "handwriting_vowel_stack_breathing",
+        "handwriting_form_line_hug",
     }, _hw_profiles
 except ImportError:
     pass
@@ -1337,5 +1339,73 @@ _cvss_r, _cvss_s = bulk_harvester._row_to_rag_and_sft(
     {"description": "Unauthenticated remote code execution in Example Web Gateway via unsanitized deserialization in HTTP header parsing.", "cvss_v3_1_v3_combined": 9.8, "severity_band": "critical", "cpes": ["cpe:2.3:a:example:gateway:1.0:*:*:*:*:*:*:*"]},
 )
 assert _cvss_r and _cvss_s and "critical" in _cvss_s[1]["content"] and "9.8" in _cvss_s[1]["content"], (_cvss_r, _cvss_s)
+
+# DF-05 Cycle: 7 newly verified DevSecOps/IaC/eBPF/SBOM/SWE-rebench/MCP datasets + IaC-Eval & IaC Drift Pairs extractors
+for _v_df05 in (
+    ("devsecops_coding", "autoiac-project/iac-eval"),
+    ("devsecops_coding", "iac-eval-v2/iac-eval-v2"),
+    ("devsecops_coding", "Snaseem2026/iac-drift-pairs"),
+    ("devsecops_coding", "jniecko/ebpf-k8s-attack-detection"),
+    ("devsecops_coding", "PrimeIntellect/SWE-rebench-V2-Filtered-Verified"),
+    ("devsecops_coding", "AriaAICompany/sbom-scenarios"),
+    ("devsecops_coding", "evalstate/mcp-clients"),
+):
+    assert _v_df05 in _verified_set, _v_df05
+    assert _v_df05[1].lower() in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES, _v_df05
+
+_iaceval_r, _ = bulk_harvester._row_to_rag_and_sft(
+    "devsecops_coding", "iac-eval-v2/iac-eval-v2", "apache-2.0", 0,
+    {
+        "prompt": "Create an encrypted AWS S3 bucket with public access blocked.",
+        "rego_policy": "package terraform.analysis\nimport rego.v1\nmain if { input.resource_changes[_].type == \"aws_s3_bucket_public_access_block\" }",
+        "reference_output": "resource \"aws_s3_bucket_public_access_block\" \"b\" { block_public_acls = true }",
+    },
+)
+assert _iaceval_r and "aws_s3_bucket_public_access_block" in _iaceval_r and "rego.v1" in _iaceval_r, _iaceval_r
+
+_drift_r, _drift_s = bulk_harvester._row_to_rag_and_sft(
+    "devsecops_coding", "Snaseem2026/iac-drift-pairs", "apache-2.0", 0,
+    {
+        "resource_type": "aws_lambda_function_url",
+        "resource_name": "fn-staging-7468",
+        "declared_hcl": "resource \"aws_lambda_function_url\" \"fn\" {\n  authorization_type = \"AWS_IAM\"\n}",
+        "drift_diff": [{"path": "authorization_type", "declared": "AWS_IAM", "observed": "NONE"}],
+        "risk": {"category": "security", "severity": "critical"},
+        "reconciliation": {"action": "require_iam_auth"},
+        "postmortem": "Lambda URL drifted to NONE; enforce AWS_IAM via CI terraform plan.",
+    },
+)
+assert _drift_r and _drift_s is None and "IaC Security Drift: aws_lambda_function_url" in _drift_r and "require_iam_auth" in _drift_r, (_drift_r, _drift_s)
+
+# Master OCR Upgrade: dental/PT slips, hazmat/bonded waybills, petty-cash/import-LC financial tables, facility guard & thai_only label repair
+_rng_m30 = random.Random(20261203)
+_m30_variants = set()
+for _idx_m in range(1400):
+    _sm30 = thai_ocr_forge._build_synthetic_sample(_idx_m, _rng_m30, thai_ocr_forge.THAI_HANDWRITING_SENTENCES)
+    _vm30 = _sm30.get("structured", {}).get("variant")
+    if _vm30:
+        _m30_variants.add(_vm30)
+    if _vm30 in ("ipd_discharge_summary", "er_triage_referral_slip"):
+        assert not _sm30["structured"]["hospital"].startswith(("ร้านขายยา", "คลินิก")), _sm30["structured"]
+for _req_m30 in (
+    "dental_treatment_claim_slip",
+    "physical_therapy_rehab_slip",
+    "dangerous_goods_hazmat_waybill",
+    "bonded_customs_transit_waybill",
+    "petty_cash_replenishment_ledger",
+    "import_lc_landed_cost_sheet",
+):
+    assert _req_m30 in _m30_variants, f"Missing synthetic layout {_req_m30} in {_m30_variants}"
+
+with tempfile.TemporaryDirectory() as _td_pm4:
+    _pm4_dir = Path(_td_pm4) / "ocr_images" / "real_commercial" / "DatasetMan__PM4Bench-QGO-Train"
+    _pm4_dir.mkdir(parents=True)
+    (_pm4_dir / "labels.jsonl").write_text(
+        json.dumps({"id": "pm4:0", "image_sha256": "s1", "text": "Relic Maluku Islands 이와테현 면역계 กว"}) + "\n"
+        + json.dumps({"id": "pm4:1", "image_sha256": "s2", "text": "ประกาศกระทรวงดิจิทัลเพื่อเศรษฐกิจและสังคม เรื่องมาตรฐานความมั่นคงปลอดภัย"}) + "\n",
+        encoding="utf-8",
+    )
+    _pm4_rep = thai_ocr_forge.repair_ocr_labels(_td_pm4)
+    assert _pm4_rep["corrupt_or_empty_removed"] == 1, _pm4_rep
 
 print("mega_factory ok")

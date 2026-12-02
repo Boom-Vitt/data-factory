@@ -1406,7 +1406,7 @@ def _build_synthetic_sample(idx, rng, thai_pool):
             "text": raw,
             "markdown": f"### {lines[0]}\n" + "\n".join(f"- {ln}" for ln in lines[1:]),
             "structured": {"doc_no": doc_no, "applicant": person, "amount_thb": amt, "variant": variant},
-            "paper": rng.choice(["ruled", "cream", "white"]),
+            "paper": rng.choice(["ruled", "dotted_form", "cream", "white"]),
         }
 
     if mode == "thai_receipt_invoice":
@@ -1472,8 +1472,99 @@ def _build_synthetic_sample(idx, rng, thai_pool):
             "ipd_discharge_summary",
             "vaccination_record",
             "er_triage_referral_slip",
+            "dental_treatment_claim_slip",
+            "physical_therapy_rehab_slip",
         ])
-        if med_variant == "vaccination_record":
+        if med_variant in ("ipd_discharge_summary", "er_triage_referral_slip") and hosp.startswith(("ร้านขายยา", "คลินิก")):
+            hosp = rng.choice([h for h in THAI_HOSPITALS if h.startswith(("โรงพยาบาล", "ศูนย์การแพทย์"))])
+        if med_variant == "dental_treatment_claim_slip":
+            dent_id = f"DNT-{year}-{rng.randint(10000, 99999)}"
+            dent_lic = f"ท.{rng.randint(11000, 34999)}"
+            dent_hosp = hosp if not hosp.startswith("ร้านขายยา") else "คลินิกทันตกรรมและเวชกรรมปิ่นเกล้า"
+            proc_pool = [
+                ("#16, #26", "ขูดหินปูนทั้งปากและขัดฟันขจัดคราบจุลินทรีย์ (Full-Mouth Scaling)", 900.0),
+                ("#36", "อุดฟันวัสดุสีเหมือนฟันชนิดบ่มด้วยแสง 2 ด้าน (Composite Filling)", 1200.0),
+                ("#48", "ถอนฟันกรามซี่ในร่วมกับยาชาเฉพาะที่และผ้าก๊อซห้ามเลือด", 1500.0),
+                ("#24", "เคลือบหลุมร่องฟันและทาฟลูออไรด์วานิชป้องกันฟันผุ", 650.0),
+                ("#38", "เอกซเรย์ฟิล์มเล็กในช่องปาก (Periapical X-Ray) และตรวจประเมินรากฟัน", 350.0),
+            ]
+            picked_dent = rng.sample(proc_pool, k=2)
+            tot_dent = round(sum(x[2] for x in picked_dent), 2)
+            sso_claim = round(min(900.0, tot_dent), 2)
+            copay_thb = round(max(0.0, tot_dent - sso_claim), 2)
+            hdr_lines = [
+                dent_hosp,
+                f"ใบแจ้งรายการรักษาทันตกรรมและใช้สิทธิประกันสังคม | เลขที่: {dent_id} | HN: {hn}",
+                f"ผู้รับบริการ: {patient} | วันที่รักษา: {day} {month} {year} | ทันตแพทย์ ({dent_lic}) | แพ้ยา: {allergy}",
+            ]
+            tbl_rows = [["ตำแหน่งซี่ฟัน", "รายการหัตถการทันตกรรม", "ค่ารักษา (บาท)", "เบิกประกันสังคม", "ชำระส่วนเกิน"]]
+            md_tbl = [
+                "| ตำแหน่งซี่ฟัน | รายการหัตถการทันตกรรม | ค่ารักษา (บาท) | เบิกประกันสังคม | ชำระส่วนเกิน |",
+                "|---|---|---:|---:|---:|",
+            ]
+            body_lines = []
+            rem_sso = sso_claim
+            for t_pos, p_desc, p_fee in picked_dent:
+                use_sso = round(min(rem_sso, p_fee), 2)
+                rem_sso = round(rem_sso - use_sso, 2)
+                row_copay = round(p_fee - use_sso, 2)
+                tbl_rows.append([t_pos, p_desc, f"{p_fee:,.2f}", f"{use_sso:,.2f}", f"{row_copay:,.2f}"])
+                md_tbl.append(f"| `{t_pos}` | {p_desc} | {p_fee:,.2f} | {use_sso:,.2f} | {row_copay:,.2f} |")
+                body_lines.append(f"{t_pos} {p_desc}: {p_fee:,.2f} บาท (เบิก ม.33/39 {use_sso:,.2f}, ชำระเอง {row_copay:,.2f})")
+            tbl_rows.append(["รวมสุทธิ", "รวมค่ารักษาทันตกรรมและยอดชำระส่วนเกินสุทธิ", f"{tot_dent:,.2f}", f"{sso_claim:,.2f}", f"{copay_thb:,.2f}"])
+            md_tbl.append(f"| **รวมสุทธิ** | **รวมค่ารักษาทันตกรรมและยอดชำระส่วนเกินสุทธิ** | **{tot_dent:,.2f}** | **{sso_claim:,.2f}** | **{copay_thb:,.2f}** |")
+            ftr_lines = [f"สิทธิประกันสังคม มาตรา 33/39 เบิกตรง {sso_claim:,.2f} บาท | ผู้ป่วยชำระส่วนเกินสุทธิ {copay_thb:,.2f} บาท"]
+            lines = [*hdr_lines, *body_lines, *ftr_lines]
+            md = (
+                f"## {dent_hosp}\n"
+                f"- **เลขที่ใบทันตกรรม**: `{dent_id}` | **HN**: `{hn}` | **ผู้รับบริการ**: {patient} | **ทันตแพทย์**: `{dent_lic}`\n"
+                f"- **วันที่รักษา**: {day} {month} {year} | **ประวัติแพ้ยา**: {allergy}\n\n"
+                + "\n".join(md_tbl)
+                + f"\n\n*{ftr_lines[0]}*"
+            )
+            col_align = ["C", "L", "R", "R", "R"]
+            struct_payload = {"hospital": dent_hosp, "dental_id": dent_id, "hn": hn, "patient": patient, "variant": med_variant, "total_fee_thb": tot_dent, "sso_claim_thb": sso_claim, "copay_thb": copay_thb}
+        elif med_variant == "physical_therapy_rehab_slip":
+            pt_id = f"PT-{year}-{rng.randint(10000, 99999)}"
+            pt_lic = f"กภ.{rng.randint(10500, 28999)}"
+            rehab_hosp = hosp if not hosp.startswith("ร้านขายยา") else "โรงพยาบาลเฉพาะทางเวชศาสตร์ฟื้นฟู ปทุมวัน"
+            vas_pre = rng.randint(5, 8)
+            vas_post = max(1, vas_pre - rng.randint(2, 4))
+            pt_pool = [
+                ("ประคบแผ่นความร้อนชื้น (Hydrocollator Hot Pack)", "กล้ามเนื้อหลังส่วนล่างและสะบัก", "20 นาที", "กล้ามเนื้อคลายตัวดี"),
+                ("อัลตราซาวด์บำบัดคลื่นลึก (Ultrasound 1 MHz, 1.2 W/cm²)", "จุดกดเจ็บเอ็นข้อไหล่และบ่า", "8 นาที", "ลดปวดตึงเฉพาะจุด"),
+                ("กระตุ้นไฟฟ้าลดปวดผ่านผิวหนัง (TENS 100 Hz)", "แนวเส้นประสาทเอว-สะโพก", "15 นาที", "อาการชาร้าวลดลง"),
+                ("ดึงกระดูกสันหลังส่วนเอวด้วยเครื่องอัตโนมัติ (Pelvic Traction)", "ระดับข้อต่อ L4-L5", "15 นาที", "พิสัยก้มเงยดีขึ้น"),
+                ("ฝึกยืดเหยียดกล้ามเนื้อและปรับสมดุลท่าทาง (Therapeutic Exercise)", "แกนกลางลำตัวและคอ-บ่า", "15 นาที", "ทำท่าบริหารเองได้ถูกต้อง"),
+            ]
+            picked_pt = rng.sample(pt_pool, k=3)
+            hdr_lines = [
+                rehab_hosp,
+                f"ใบบันทึกหัตถการกายภาพบำบัดและเวชศาสตร์ฟื้นฟู | เลขที่: {pt_id} | HN: {hn}",
+                f"ผู้ป่วย: {patient} | วันที่บำบัด: {day} {month} {year} | นักกายภาพบำบัด ({pt_lic}) | VAS ก่อน-หลัง: {vas_pre}/10 -> {vas_post}/10",
+            ]
+            tbl_rows = [["หัตถการทางกายภาพบำบัด (Modality)", "ตำแหน่งที่รักษา", "ระยะเวลา", "การตอบสนองหลังรักษา"]]
+            md_tbl = [
+                "| หัตถการทางกายภาพบำบัด (Modality) | ตำแหน่งที่รักษา | ระยะเวลา | การตอบสนองหลังรักษา |",
+                "|---|---|---:|---|",
+            ]
+            body_lines = []
+            for m_mod, m_area, m_dur, m_resp in picked_pt:
+                tbl_rows.append([m_mod, m_area, m_dur, m_resp])
+                md_tbl.append(f"| {m_mod} | {m_area} | {m_dur} | {m_resp} |")
+                body_lines.append(f"{m_mod} ({m_area}, {m_dur}) — {m_resp}")
+            ftr_lines = [f"สัญญาณชีพหลังทำกายภาพบำบัด: BP {sys_bp}/{dia_bp} mmHg, PR {pulse}/นาที ไม่มีอาการหน้ามืด | นัดฟื้นฟูต่อเนื่องสัปดาห์หน้า"]
+            lines = [*hdr_lines, *body_lines, *ftr_lines]
+            md = (
+                f"## {rehab_hosp}\n"
+                f"- **เลขบันทึกกายภาพบำบัด**: `{pt_id}` | **HN**: `{hn}` | **ผู้ป่วย**: {patient} | **นักกายภาพบำบัด**: `{pt_lic}`\n"
+                f"- **วันที่บำบัด**: {day} {month} {year} | **ระดับความปวด (VAS)**: `{vas_pre}/10 -> {vas_post}/10`\n\n"
+                + "\n".join(md_tbl)
+                + f"\n\n*{ftr_lines[0]}*"
+            )
+            col_align = ["L", "L", "C", "L"]
+            struct_payload = {"hospital": rehab_hosp, "pt_id": pt_id, "hn": hn, "patient": patient, "variant": med_variant, "vas_pre": vas_pre, "vas_post": vas_post}
+        elif med_variant == "vaccination_record":
             vac_id = f"VAC-{year}-{rng.randint(10000, 99999)}"
             vaccines_pool = [
                 ("วัคซีนไข้หวัดใหญ่ชนิด 4 สายพันธุ์ (Quadrivalent Influenza)", "ฉีดเข้ากล้ามเนื้อต้นแขนซ้าย (IM)", "เข็มประจำปี"),
@@ -1799,13 +1890,84 @@ def _build_synthetic_sample(idx, rng, thai_pool):
             "return_rma_waybill",
             "cross_dock_pallet_waybill",
             "same_day_messenger_pod",
+            "dangerous_goods_hazmat_waybill",
+            "bonded_customs_transit_waybill",
         ])
         sla_slot = rng.choice(["รอบนำจ่ายด่วนก่อน 12:00 น.", "นำจ่ายมาตรฐานภายใน 18:00 น.", "ควบคุมอุณหภูมิความเย็นตลอดสายส่ง"])
         hdr_lines = [
             f"{carrier}",
             f"เลขพัสดุ (Tracking): {track_no} | ศูนย์คัดแยก: {hub} [{route_code}]",
         ]
-        if waybill_variant == "cross_dock_pallet_waybill":
+        if waybill_variant == "dangerous_goods_hazmat_waybill":
+            dg_pool = [
+                ("UN3481", "Class 9 (แบตเตอรี่ลิเธียมไอออนในอุปกรณ์)", "PG II", "ห้ามโยนทับซ้อนและห้ามบรรทุกขึ้นอากาศยานโดยสาร"),
+                ("UN1263", "Class 3 (สีและสารเคลือบผิวอุตสาหกรรม)", "PG III", "เก็บห่างจากประกายไฟและความร้อนเกิน 40°C"),
+                ("UN1993", "Class 3 (น้ำยาทำความสะอาดแอลกอฮอล์แล็บ)", "PG II", "ตั้งกล่องตรงตามลูกศร ห้ามคว่ำถังบรรจุ"),
+            ]
+            un_code, dg_class, pg_grp, dg_rule = rng.choice(dg_pool)
+            emerg_tel = f"02-555-{rng.randint(1000, 9999)}"
+            hdr_lines.append(f"ใบกำกับพัสดุวัตถุอันตราย (ADR/DG Waybill): {un_code} — {dg_class} | โทรฉุกเฉิน 24 ชม.: {emerg_tel}")
+            hdr_lines.append(f"ผู้ส่ง (Sender): {sender} — {src_addr}")
+            hdr_lines.append(f"ผู้รับ (Recipient): {recipient} (โทรสำนักงาน: {office_tel}) — {dst_addr}")
+            tbl_rows = [
+                ["รหัส UN", "ประเภทความเสี่ยง / กลุ่มบรรจุ", "บรรจุภัณฑ์รับรอง", "น้ำหนักสุทธิ", "ข้อปฏิบัติความปลอดภัย / การชำระ"],
+                [un_code, f"{dg_class} [{pg_grp}]", dim_box, f"{weight_kg:.2f} กก.", f"{dg_rule} | {cod_line}"],
+            ]
+            col_align = ["C", "L", "L", "R", "L"]
+            ftr_lines = [f"หมายเหตุความปลอดภัยวัตถุอันตราย: แนบเอกสารข้อมูลความปลอดภัย (SDS) ครบถ้วน | {note}"]
+            lines = [
+                *hdr_lines,
+                f"วัตถุอันตราย: {un_code} ({dg_class}, {pg_grp}) | {dim_box} | น้ำหนัก: {weight_kg:.2f} กก. | {dg_rule} | {cod_line}",
+                *ftr_lines,
+            ]
+            md = (
+                f"## {carrier}\n"
+                f"- **เลขพัสดุ (Tracking)**: `{track_no}` | **ศูนย์คัดแยก**: `{hub}` [{route_code}]\n"
+                f"- **รหัสวัตถุอันตราย**: `{un_code}` — {dg_class} (`{pg_grp}`) | **โทรฉุกเฉิน**: `{emerg_tel}`\n"
+                f"- **ผู้ส่ง (Sender)**: {sender} — {src_addr}\n"
+                f"- **ผู้รับ (Recipient)**: {recipient} (โทรสำนักงาน: `{office_tel}`) — {dst_addr}\n\n"
+                "| รหัส UN | ประเภทความเสี่ยง / กลุ่มบรรจุ | บรรจุภัณฑ์รับรอง | น้ำหนักสุทธิ | ข้อปฏิบัติความปลอดภัย / การชำระ |\n"
+                "|---|---|---|---:|---|\n"
+                f"| `{un_code}` | {dg_class} [{pg_grp}] | {dim_box} | {weight_kg:.2f} กก. | {dg_rule} ({cod_line}) |\n\n"
+                f"- **หมายเหตุความปลอดภัยวัตถุอันตราย**: แนบเอกสารข้อมูลความปลอดภัย (SDS) ครบถ้วน | {note}"
+            )
+            use_boxed_waybill = True
+        elif waybill_variant == "bonded_customs_transit_waybill":
+            cntr_no = f"{rng.choice(['MSCU', 'TCNU', 'SITG', 'OOLU'])}{rng.randint(1000000, 9999999)}"
+            elock_id = f"ELOCK-TH-{rng.randint(10000, 99999)}"
+            transit_corridor = rng.choice([
+                "สถานีบรรจุและแยกสินค้ากล่องลาดกระบัง (ICD) -> ท่าเรือแหลมฉบัง ท่า C3",
+                "เขตปลอดอากรท่าอากาศยานสุวรรณภูมิ -> คลังสินค้าทัณฑ์บนนิคมบางปู",
+                "ด่านศุลกากรคลองเตย -> เขตประกอบการเสรีนิคมอุตสาหกรรมมาบตาพุด",
+            ])
+            gross_ton = round(rng.uniform(6.4, 21.8), 2)
+            hdr_lines.append(f"ใบกำกับตู้สินค้าถ่ายลำศุลกากร (Bonded Transit) | เบอร์ตู้: {cntr_no} | ซีลอิเล็กทรอนิกส์: {elock_id}")
+            hdr_lines.append(f"ผู้ส่ง (Sender): {sender} — {src_addr}")
+            hdr_lines.append(f"ผู้รับปลายทาง (Recipient): {recipient} (โทรสำนักงาน: {office_tel}) — {dst_addr}")
+            tbl_rows = [
+                ["หมายเลขตู้สินค้า", "ซีลล็อก GPS ศุลกากร", "เส้นทางควบคุมถ่ายลำ", "น้ำหนักรวมพิกัด", "สถานะตรวจปล่อย / ชำระเงิน"],
+                [cntr_no, elock_id, transit_corridor, f"{gross_ton:.2f} ตัน", f"ผ่านด่าน e-Tracking | {cod_line}"],
+            ]
+            col_align = ["C", "C", "L", "R", "L"]
+            ftr_lines = [f"คำเตือนศุลกากร: ห้ามปลดล็อกซีล {elock_id} ก่อนนายตรวจศุลกากรปลายทางยืนยันในระบบ | {note}"]
+            lines = [
+                *hdr_lines,
+                f"ตู้สินค้า: {cntr_no} | ซีล GPS: {elock_id} | เส้นทาง: {transit_corridor} | น้ำหนักรวม: {gross_ton:.2f} ตัน | {cod_line}",
+                *ftr_lines,
+            ]
+            md = (
+                f"## {carrier}\n"
+                f"- **เลขพัสดุ (Tracking)**: `{track_no}` | **ศูนย์คัดแยก**: `{hub}` [{route_code}]\n"
+                f"- **หมายเลขตู้สินค้า**: `{cntr_no}` | **ซีลล็อก GPS ศุลกากร**: `{elock_id}`\n"
+                f"- **ผู้ส่ง (Sender)**: {sender} — {src_addr}\n"
+                f"- **ผู้รับปลายทาง (Recipient)**: {recipient} (โทรสำนักงาน: `{office_tel}`) — {dst_addr}\n\n"
+                "| หมายเลขตู้สินค้า | ซีลล็อก GPS ศุลกากร | เส้นทางควบคุมถ่ายลำ | น้ำหนักรวมพิกัด | สถานะตรวจปล่อย / ชำระเงิน |\n"
+                "|---|---|---|---:|---|\n"
+                f"| `{cntr_no}` | `{elock_id}` | {transit_corridor} | {gross_ton:.2f} ตัน | ผ่านด่าน e-Tracking ({cod_line}) |\n\n"
+                f"- **คำเตือนศุลกากร**: ห้ามปลดล็อกซีล `{elock_id}` ก่อนนายตรวจศุลกากรปลายทางยืนยันในระบบ | {note}"
+            )
+            use_boxed_waybill = True
+        elif waybill_variant == "cross_dock_pallet_waybill":
             pallet_id = f"PLT-{rng.randint(26, 27)}-{rng.randint(1000, 9999)}"
             bay_gate = f"BAY-CD-{rng.randint(1, 18):02d}"
             cartons = rng.randint(8, 42)
@@ -2030,10 +2192,110 @@ def _build_synthetic_sample(idx, rng, thai_pool):
             "asset_depreciation_register",
             "ap_payment_voucher_schedule",
             "inventory_stock_valuation",
+            "petty_cash_replenishment_ledger",
+            "import_lc_landed_cost_sheet",
         ])
         fy = rng.randint(2568, 2570)
 
-        if fin_variant == "ap_payment_voucher_schedule":
+        if fin_variant == "petty_cash_replenishment_ledger":
+            cust_org = rng.choice(THAI_STORES)
+            cust_person = rng.choice(THAI_NAMES)
+            rep_month = rng.choice(["มกราคม", "เมษายน", "กรกฎาคม", "ตุลาคม"])
+            float_limit = float(rng.choice([20000, 30000, 50000]))
+            title = f"ตารางสรุปเบิกชดเชยวงเงินสดย่อยระบบ Imprest ประจำเดือน{rep_month} พ.ศ. {fy}"
+            hdr_lines = [
+                title,
+                f"หน่วยงาน: {cust_org} | ผู้รักษาเงินสดย่อย: {cust_person} | วงเงินสดย่อยตั้งต้น: {float_limit:,.2f} บาท",
+            ]
+            tbl_rows = [["วันที่จ่าย", "เลขใบสำคัญ", "รหัสบัญชี", "รายการจ่ายเงินสดย่อย", "แผนกที่เบิก", "จำนวนเงิน (บาท)", "หลักฐานแนบ"]]
+            md_lines = [
+                f"### {title}",
+                f"- **หน่วยงาน**: {cust_org} | **ผู้รักษาเงินสดย่อย**: {cust_person} | **วงเงินตั้งต้น**: `{float_limit:,.2f} บาท`",
+                "",
+                "| วันที่จ่าย | เลขใบสำคัญ | รหัสบัญชี | รายการจ่ายเงินสดย่อย | แผนกที่เบิก | จำนวนเงิน (บาท) | หลักฐานแนบ |",
+                "|---|---|---|---|---|---:|---|",
+            ]
+            lines = [*hdr_lines, " | ".join(tbl_rows[0])]
+            pc_pool = [
+                ("5301-05", "ค่ากระดาษถ่ายเอกสารและแฟ้มจัดเก็บด่วน", "ฝ่ายสารบรรณ", 1250.00, "ใบกำกับภาษีอย่างย่อ"),
+                ("5402-03", "ค่าส่งเอกสารด่วนไปรษณีย์ลงทะเบียนตอบรับ", "ฝ่ายกฎหมาย", 480.50, "ใบเสร็จไปรษณีย์"),
+                ("5503-11", "ค่าหลอดไฟ LED และฟิวส์สำรองห้องเครื่อง", "ฝ่ายอาคาร", 1890.00, "ใบเสร็จรับเงิน"),
+                ("5203-07", "ค่าธรรมเนียมคัดหนังสือรับรองนิติบุคคลกรมพัฒนาธุรกิจฯ", "ฝ่ายบัญชี", 600.00, "ใบเสร็จราชการ"),
+                ("5301-08", "ค่าน้ำดื่มและชุดรับรองการประชุมตรวจรับงาน", "ฝ่ายโครงการ", 945.00, "ใบกำกับภาษีอย่างย่อ"),
+            ]
+            picked_pc = rng.sample(pc_pool, k=4)
+            tot_spent = 0.0
+            struct_rows = []
+            for p_idx, (acc_c, desc_s, dept_s, amt_s, doc_ev) in enumerate(picked_pc, 1):
+                dt_s = f"{p_idx * 5:02d}/10/{fy}"
+                pcv_no = f"PC-{fy}-{310 + p_idx * 4:04d}"
+                tot_spent = round(tot_spent + amt_s, 2)
+                r_cells = [dt_s, pcv_no, acc_c, desc_s, dept_s, f"{amt_s:,.2f}", doc_ev]
+                tbl_rows.append(r_cells)
+                lines.append(" | ".join(r_cells))
+                md_lines.append(f"| {dt_s} | `{pcv_no}` | `{acc_c}` | {desc_s} | {dept_s} | {amt_s:,.2f} | {doc_ev} |")
+                struct_rows.append({"date": dt_s, "pcv_no": pcv_no, "account": acc_c, "description": desc_s, "dept": dept_s, "amount_thb": amt_s, "evidence": doc_ev})
+            cash_left = round(float_limit - tot_spent, 2)
+            tot_row = ["รวมเบิกชดเชย", "-", "-", "รวมยอดจ่ายจริงและขออนุมัติเบิกชดเชยเข้าวงเงินสดย่อย", "-", f"{tot_spent:,.2f}", "ตรวจครบ"]
+            tbl_rows.append(tot_row)
+            lines.append(" | ".join(tot_row))
+            md_lines.append(f"| **รวมเบิกชดเชย** | **-** | **-** | **รวมยอดจ่ายจริงและขออนุมัติเบิกชดเชยเข้าวงเงินสดย่อย** | **-** | **{tot_spent:,.2f}** | **ตรวจครบ** |")
+            ftr_lines = [f"เงินสดคงเหลือตรวจนับจริง {cash_left:,.2f} บาท + ยอดขอเบิกชดเชย {tot_spent:,.2f} บาท = วงเงินตั้งต้น {float_limit:,.2f} บาท"]
+            col_align = ["C", "C", "C", "L", "C", "R", "C"]
+            structured_fin = {"variant": fin_variant, "organization": cust_org, "float_limit_thb": float_limit, "total_replenish_thb": tot_spent, "cash_on_hand_thb": cash_left, "rows": struct_rows}
+
+        elif fin_variant == "import_lc_landed_cost_sheet":
+            imp_org = rng.choice(THAI_STORES)
+            entry_no = f"IMP-{fy}-{rng.randint(100000, 999999)}"
+            fx_rate = round(rng.uniform(33.45, 35.85), 2)
+            title = f"ตารางคำนวณต้นทุนนำเข้าสินค้าแยกตามใบขนขาเข้า เลขที่ {entry_no} (หน่วย: บาท)"
+            hdr_lines = [
+                title,
+                f"ผู้นำเข้า: {imp_org} | อัตราแลกเปลี่ยนอ้างอิง ธปท.: {fx_rate:.2f} บาท/USD",
+            ]
+            tbl_rows = [["รหัสสินค้า", "รายการครุภัณฑ์และอะไหล่นำเข้า", "มูลค่า CIF (บาท)", "อากรขาเข้า", "ค่าท่าเรือ/ชิปปิ้ง", "ต้นทุนรวมเข้าคลัง", "ต้นทุน/หน่วย"]]
+            md_lines = [
+                f"### {title}",
+                f"- **ผู้นำเข้า**: {imp_org} | **อัตราแลกเปลี่ยนอ้างอิง ธปท.**: `{fx_rate:.2f} บาท/USD`",
+                "",
+                "| รหัสสินค้า | รายการครุภัณฑ์และอะไหล่นำเข้า | มูลค่า CIF (บาท) | อากรขาเข้า | ค่าท่าเรือ/ชิปปิ้ง | ต้นทุนรวมเข้าคลัง | ต้นทุน/หน่วย |",
+                "|---|---|---:|---:|---:|---:|---:|",
+            ]
+            lines = [*hdr_lines, " | ".join(tbl_rows[0])]
+            imp_pool = [
+                ("IMP-NVME-01", "หน่วยความจำแฟลชเซิร์ฟเวอร์ Enterprise NVMe 4TB", 10, 0.00),
+                ("IMP-OPT-04", "หัวรับส่งสัญญาณแสงไฟเบอร์ออปติก QSFP28 100G", 20, 0.05),
+                ("IMP-BATT-09", "โมดูลแบตเตอรี่ลิเธียมฟอสเฟตระบบสำรองไฟ LFP 48V", 8, 0.10),
+                ("IMP-SENS-12", "หัววัดอุณหภูมิและความชื้นอุตสาหกรรมความแม่นยำสูง", 25, 0.05),
+                ("IMP-INV-07", "ชุดควบคุมการแปลงผันพลังงานแสงอาทิตย์ Hybrid MPPT", 6, 0.05),
+            ]
+            picked_imp = rng.sample(imp_pool, k=4)
+            t_cif = t_duty = t_clear = t_land = 0.0
+            struct_rows = []
+            for sku_i, desc_i, qty_i, duty_r in picked_imp:
+                cif_v = round(float(rng.randint(45, 220) * 1000), 2)
+                duty_v = round(cif_v * duty_r, 2)
+                clear_v = round(rng.randint(18, 65) * 100.0, 2)
+                land_v = round(cif_v + duty_v + clear_v, 2)
+                unit_v = round(land_v / qty_i, 2)
+                t_cif = round(t_cif + cif_v, 2)
+                t_duty = round(t_duty + duty_v, 2)
+                t_clear = round(t_clear + clear_v, 2)
+                t_land = round(t_land + land_v, 2)
+                r_cells = [sku_i, f"{desc_i} ({qty_i} ชิ้น)", f"{cif_v:,.2f}", f"{duty_v:,.2f}", f"{clear_v:,.2f}", f"{land_v:,.2f}", f"{unit_v:,.2f}"]
+                tbl_rows.append(r_cells)
+                lines.append(" | ".join(r_cells))
+                md_lines.append(f"| `{sku_i}` | {desc_i} ({qty_i} ชิ้น) | {cif_v:,.2f} | {duty_v:,.2f} | {clear_v:,.2f} | {land_v:,.2f} | {unit_v:,.2f} |")
+                struct_rows.append({"sku": sku_i, "item": desc_i, "qty": qty_i, "cif_thb": cif_v, "duty_thb": duty_v, "clearance_thb": clear_v, "landed_total_thb": land_v, "unit_cost_thb": unit_v})
+            tot_row = ["รวมทั้งสิ้น", "รวมต้นทุนนำเข้าสินค้าตามใบขนขาเข้าสุทธิ", f"{t_cif:,.2f}", f"{t_duty:,.2f}", f"{t_clear:,.2f}", f"{t_land:,.2f}", "-"]
+            tbl_rows.append(tot_row)
+            lines.append(" | ".join(tot_row))
+            md_lines.append(f"| **รวมทั้งสิ้น** | **รวมต้นทุนนำเข้าสินค้าตามใบขนขาเข้าสุทธิ** | **{t_cif:,.2f}** | **{t_duty:,.2f}** | **{t_clear:,.2f}** | **{t_land:,.2f}** | **-** |")
+            ftr_lines = [f"บันทึกต้นทุนนำเข้าคลังสินค้าเรียบร้อยแล้ว ต้นทุนรวมสุทธิ (ไม่รวมภาษีซื้อขอคืนได้) {t_land:,.2f} บาท"]
+            col_align = ["C", "L", "R", "R", "R", "R", "R"]
+            structured_fin = {"variant": fin_variant, "importer": imp_org, "entry_no": entry_no, "fx_rate_thb_usd": fx_rate, "total_landed_thb": t_land, "rows": struct_rows}
+
+        elif fin_variant == "ap_payment_voucher_schedule":
             payer_org = rng.choice(THAI_STORES)
             payer_tax = "0105599" + "".join(str(rng.randint(0, 9)) for _ in range(6))
             run_month = rng.choice(["กุมภาพันธ์", "พฤษภาคม", "สิงหาคม", "พฤศจิกายน"])
@@ -2563,6 +2825,8 @@ def _apply_mesh_distortion(img, rng, is_handwriting, bg_fill):
             "handwriting_left_indent_bounce",
             "handwriting_interline_breath",
             "handwriting_cursive_shear_accel",
+            "handwriting_vowel_stack_breathing",
+            "handwriting_form_line_hug",
         ])
     else:
         profile = rng.choice(["camera_page_curl", "camera_perspective_keystone", "camera_cylinder_bow"])
@@ -2580,6 +2844,8 @@ def _apply_mesh_distortion(img, rng, is_handwriting, bg_fill):
     bounce_amp = rng.uniform(2.4, 5.4) * rng.choice([-1.0, 1.0])
     breath_amp = rng.uniform(1.8, 4.2) * rng.choice([-1.0, 1.0])
     accel_shear = rng.uniform(0.018, 0.052) * rng.choice([-1.0, 1.0])
+    stack_amp = rng.uniform(1.6, 3.6)
+    hug_lift = rng.uniform(2.0, 4.6)
     persp_x = rng.uniform(-0.018, 0.018)
     persp_y = rng.uniform(-0.014, 0.014)
 
@@ -2623,6 +2889,16 @@ def _apply_mesh_distortion(img, rng, is_handwriting, bg_fill):
                 eff_slant = slant + accel_shear * (u ** 1.35)
                 dx = eff_slant * (y - ph * 0.5) + 1.5 * math.sin(u * math.pi * 1.5 + phase)
                 dy = 0.5 * wave_amp * math.sin(u * wave_freq + phase) + drift_y * (u ** 1.2 - 0.45)
+            elif profile == "handwriting_vowel_stack_breathing":
+                # Subtle vertical micro-clearance modulation preserving Thai multi-tier vowel/tone stacks (ิ ี ึ ื + ่ ้ ๊ ๋)
+                v_centered = v - 0.5
+                dy = stack_amp * v_centered * (0.55 + 0.45 * math.sin(u * 4.0 * math.pi + phase)) + 0.38 * wave_amp * math.sin(u * wave_freq + phase)
+                dx = slant * (y - ph * 0.5) + 1.35 * math.sin(u * 2.5 * math.pi + phase)
+            elif profile == "handwriting_form_line_hug":
+                # Form-field baseline hugging: anchored at left/right margins with mid-span upward wrist lift for Thai lower vowels (ุ ู)
+                span_bell = math.sin(u * math.pi) ** 1.3
+                dy = -hug_lift * span_bell + 0.32 * wave_amp * math.sin(u * 3.0 * math.pi + phase)
+                dx = (slant * (0.8 + 0.4 * span_bell)) * (y - ph * 0.5) + 1.1 * (u - 0.5) * span_bell
             elif profile == "camera_perspective_keystone":
                 dx = persp_x * pw * (v - 0.5) * (u - 0.5) * 2.0 + slant * (y - ph * 0.5)
                 dy = persp_y * ph * (u - 0.5) * (v - 0.5) * 2.0 + wave_amp * math.sin(u * math.pi)
@@ -2692,6 +2968,11 @@ def _augment_ocr_image(png_path, paper_kind, rng, out_jpg_path, is_handwriting=F
         draw.rectangle([(6, 6), (w - 7, h - 7)], outline=(195, 198, 204), width=2)
         for x in range(14, w - 14, 16):
             draw.line([(x, 12), (min(w - 14, x + 8), 12)], fill=(180, 184, 190), width=1)
+    elif paper_kind == "dotted_form":
+        step = rng.randint(38, 46)
+        for y in range(step, h, step):
+            for x in range(22, max(23, w - 22), 7):
+                draw.line([(x, y), (min(w - 22, x + 2), y)], fill=(192, 198, 210), width=1)
     elif paper_kind == "ledger":
         band_h = 38
         for idx_b, y in enumerate(range(54, max(54, h - 8), band_h)):
@@ -2701,7 +2982,7 @@ def _augment_ocr_image(png_path, paper_kind, rng, out_jpg_path, is_handwriting=F
             if w - 9 >= 8:
                 draw.line([(8, y), (w - 9, y)], fill=(214, 228, 218), width=1)
 
-    if paper_kind in ("ruled", "grid", "thermal", "medical_rx", "waybill", "ledger"):
+    if paper_kind in ("ruled", "grid", "thermal", "medical_rx", "waybill", "dotted_form", "ledger"):
         img = ImageChops.multiply(img, overlay)
 
     bg_fill = (250, 248, 240) if paper_kind == "cream" else (252, 252, 250)
@@ -2865,6 +3146,7 @@ def generate_synthetic_thai_ocr(staging_dir=None, count=300, seed=None):
         bg_choices = {
             "cream": [0.985, 0.972, 0.935],
             "ruled": [0.99, 0.99, 0.98],
+            "dotted_form": [0.992, 0.991, 0.984],
             "grid": [0.99, 0.995, 0.99],
             "thermal": [0.972, 0.972, 0.962],
             "medical_rx": [0.992, 0.996, 0.998],
@@ -3501,15 +3783,17 @@ def _load_seen_label_ids(labels_file):
 
 
 def repair_ocr_labels(staging_dir=None):
-    """Deduplicate ocr_images/*/*/labels.jsonl by id/image_sha256 and prune empty or corrupted-CMap rows."""
+    """Deduplicate ocr_images/*/*/labels.jsonl by id/image_sha256 and prune empty, corrupted-CMap, or legacy non-Thai rows."""
     staging = Path(staging_dir or os.environ.get("DATA_FACTORY_STAGING") or DEFAULT_STAGING).expanduser()
     ocr_root = staging / "ocr_images"
     if not ocr_root.exists():
         return {"files_cleaned": 0, "dups_removed": 0, "corrupt_or_empty_removed": 0}
+    thai_only_slugs = {d["dataset"].replace("/", "__") for d in REAL_THAI_OCR_DATASETS if d.get("thai_only")}
     files_cleaned = 0
     dups_removed = 0
     corrupt_removed = 0
     for lf in sorted(ocr_root.glob("*/*/labels.jsonl")):
+        is_thai_only_ds = lf.parent.name in thai_only_slugs
         kept = []
         seen_ids = set()
         seen_shas = set()
@@ -3540,6 +3824,17 @@ def repair_ocr_labels(staging_dir=None):
                             corrupt_removed += 1
                             changed = True
                             continue
+                        if is_thai_only_ds:
+                            _th_cnt = len(re.findall(r"[\u0e00-\u0e7f]", san))
+                            _alpha_cnt = len(re.findall(r"[^\s\d\W_]", san))
+                            if _th_cnt < 4 or (_alpha_cnt >= 8 and _th_cnt / float(_alpha_cnt) < 0.50):
+                                for _im_k in ("sample_image", "image_path"):
+                                    _im_rel = obj.get(_im_k)
+                                    if _im_rel:
+                                        (staging / _im_rel).unlink(missing_ok=True)
+                                corrupt_removed += 1
+                                changed = True
+                                continue
                         if san != txt:
                             obj["text"] = san[:2000]
                             changed = True
@@ -3663,6 +3958,9 @@ def repair_real_ocr_sft(staging_dir=None):
     if not sft_out.exists():
         return {"kept": 0, "upgraded": 0, "pruned": 0, "backfilled": 0, "labels_repaired": labels_repaired}
 
+    thai_only_ds = {d["dataset"] for d in REAL_THAI_OCR_DATASETS if d.get("thai_only")}
+    digit_caps = {d["dataset"]: int(d["max_pure_digit_sft"]) for d in REAL_THAI_OCR_DATASETS if d.get("max_pure_digit_sft") is not None}
+    pure_digit_counts = {}
     kept_rows = []
     seen_shas = set()
     upgraded = 0
@@ -3726,6 +4024,19 @@ def repair_real_ocr_sft(staging_dir=None):
             pruned += 1
             changed = True
             continue
+        if src in thai_only_ds:
+            _th_c = len(re.findall(r"[\u0e00-\u0e7f]", san_ans))
+            _al_c = len(re.findall(r"[^\s\d\W_]", san_ans))
+            if _th_c < 4 or (_al_c >= 8 and _th_c / float(_al_c) < 0.50):
+                pruned += 1
+                changed = True
+                continue
+        if src in digit_caps and not re.search(r"[\u0e00-\u0e7fA-Za-z]", san_ans):
+            if pure_digit_counts.get(src, 0) >= digit_caps[src]:
+                pruned += 1
+                changed = True
+                continue
+            pure_digit_counts[src] = pure_digit_counts.get(src, 0) + 1
         if san_ans != ans and msgs:
             obj["messages"][-1]["content"] = san_ans[:2500]
             upgraded += 1
@@ -3819,14 +4130,21 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=24):
 
     sft_out = staging / "finetune" / "thai_ocr" / "real_handwriting_ocr_sft.jsonl"
     seen_sft_shas = set()
+    sft_pure_digit_by_ds = {}
     if sft_out.exists():
         try:
             with open(sft_out, "r", encoding="utf-8", errors="replace") as sf:
                 for ln in sf:
                     if ln.strip():
-                        sh = json.loads(ln).get("image_sha256")
+                        sobj = json.loads(ln)
+                        sh = sobj.get("image_sha256")
                         if sh:
                             seen_sft_shas.add(sh)
+                        s_msgs = sobj.get("messages") or []
+                        s_ans = s_msgs[-1].get("content", "") if s_msgs else ""
+                        if s_ans and not re.search(r"[\u0e00-\u0e7fA-Za-z]", s_ans):
+                            s_ds = sobj.get("source") or ""
+                            sft_pure_digit_by_ds[s_ds] = sft_pure_digit_by_ds.get(s_ds, 0) + 1
         except Exception:
             pass
 
@@ -3977,8 +4295,19 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=24):
                                 and "_test_" not in local_pq.name
                                 and "test_part_" not in local_pq.name
                             )
-                            if _allow_sft and len(txt_str) >= 2 and sha and sha not in seen_sft_shas and len(sft_batch) < 500:
+                            _is_pure_digit_row = not re.search(r"[\u0e00-\u0e7fA-Za-z]", txt_str)
+                            _max_digit_sft = spec.get("max_pure_digit_sft")
+                            if (
+                                _allow_sft
+                                and len(txt_str) >= 2
+                                and sha
+                                and sha not in seen_sft_shas
+                                and len(sft_batch) < 500
+                                and (not _is_pure_digit_row or _max_digit_sft is None or sft_pure_digit_by_ds.get(ds, 0) < int(_max_digit_sft))
+                            ):
                                 seen_sft_shas.add(sha)
+                                if _is_pure_digit_row:
+                                    sft_pure_digit_by_ds[ds] = sft_pure_digit_by_ds.get(ds, 0) + 1
                                 img_ref = f"<image:{saved_img_rel}>" if (spec.get("thai_only") and saved_img_rel) else f"<parquet_image:{local_pq.name}#{row_idx}>"
                                 sft_entry = {
                                     "id": f"real-ocr:{ds}:{local_pq.stem}:{row_idx}",

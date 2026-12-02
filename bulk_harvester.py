@@ -214,6 +214,13 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "samyakbayar/cve-vulnerability-catalogue",
     "pyuvraj/bfcl-v4-jev-routing",
     "mteb/lotte",
+    "autoiac-project/iac-eval",
+    "iac-eval-v2/iac-eval-v2",
+    "snaseem2026/iac-drift-pairs",
+    "jniecko/ebpf-k8s-attack-detection",
+    "primeintellect/swe-rebench-v2-filtered-verified",
+    "ariaaicompany/sbom-scenarios",
+    "evalstate/mcp-clients",
 }
 
 SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
@@ -723,6 +730,13 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_yellow", "Leopo1d/OpenVul_CWE_Hierarchical_Mapping", "apache-2.0"),
     ("devsecops_coding", "pyuvraj/bfcl-v4-jev-routing", "apache-2.0"),
     ("rag_frontier", "mteb/LoTTE", "mit"),
+    ("devsecops_coding", "autoiac-project/iac-eval", "cc-by-4.0"),
+    ("devsecops_coding", "iac-eval-v2/iac-eval-v2", "apache-2.0"),
+    ("devsecops_coding", "Snaseem2026/iac-drift-pairs", "apache-2.0"),
+    ("devsecops_coding", "jniecko/ebpf-k8s-attack-detection", "cc-by-4.0"),
+    ("devsecops_coding", "PrimeIntellect/SWE-rebench-V2-Filtered-Verified", "cc-by-4.0"),
+    ("devsecops_coding", "AriaAICompany/sbom-scenarios", "cc-by-4.0"),
+    ("devsecops_coding", "evalstate/mcp-clients", "mit"),
 ]
 
 _EXCLUDED_ROW_CIDS = (
@@ -1542,6 +1556,7 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         or clean_dict.get("instruction")
         or clean_dict.get("user")
         or clean_dict.get("prompt")
+        or clean_dict.get("Prompt")
         or clean_dict.get("problem")
         or clean_dict.get("query")
         or clean_dict.get("query_text")
@@ -1561,6 +1576,8 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         or clean_dict.get("canonical_solution")
         or clean_dict.get("solution")
         or clean_dict.get("reference_answer")
+        or clean_dict.get("reference_output")
+        or clean_dict.get("Reference output")
         or clean_dict.get("summary")
         or clean_dict.get("output")
         or clean_dict.get("assistant")
@@ -1595,6 +1612,8 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         or clean_dict.get("evidence_list")
         or clean_dict.get("positive")
         or clean_dict.get("system")
+        or clean_dict.get("rego_policy")
+        or clean_dict.get("Rego intent")
         or (clean_dict.get("input") if clean_dict.get("instruction") else "")
         or ""
     )
@@ -1725,6 +1744,32 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
                     {"role": "assistant", "content": f"Patched Code:\n```\n{fix_code}\n```"},
                 ]
                 return rag_text[:3600], sft_msgs
+
+    # IaC configuration drift & security remediation pairs (e.g., Snaseem2026/iac-drift-pairs)
+    if not q and not a and clean_dict.get("declared_hcl") and clean_dict.get("drift_diff"):
+        res_type = _redact_all(str(clean_dict.get("resource_type") or "").strip())
+        res_name = _redact_all(str(clean_dict.get("resource_name") or "").strip())
+        hcl_s = _redact_all(str(clean_dict.get("declared_hcl") or "").strip())[:1400]
+        diff_raw = clean_dict.get("drift_diff")
+        diff_s = _redact_all(json.dumps(diff_raw, ensure_ascii=False, default=str) if isinstance(diff_raw, (list, dict)) else str(diff_raw).strip())[:900]
+        risk_raw = clean_dict.get("risk")
+        risk_s = _redact_all(json.dumps(risk_raw, ensure_ascii=False, default=str) if isinstance(risk_raw, (list, dict)) else str(risk_raw or "").strip())[:300]
+        recon_raw = clean_dict.get("reconciliation")
+        recon_s = _redact_all(json.dumps(recon_raw, ensure_ascii=False, default=str) if isinstance(recon_raw, (list, dict)) else str(recon_raw or "").strip())[:700]
+        pm_s = _redact_all(str(clean_dict.get("postmortem") or clean_dict.get("narrative") or "").strip())[:1200]
+        if len(hcl_s) >= 20 and len(diff_s) >= 10:
+            hdr = f"{res_type} ({res_name})" if res_type and res_name else (res_type or "IaC Resource")
+            rag_text = (
+                f"Source Dataset: {ds_name} (#{row_idx})\n"
+                f"IaC Security Drift: {hdr}\n"
+                + (f"Risk: {risk_s}\n" if risk_s else "")
+                + f"Declared HCL:\n```hcl\n{hcl_s}\n```\n"
+                + f"Drift Diff: {diff_s}\n"
+                + (f"Reconciliation: {recon_s}\n" if recon_s else "")
+                + (f"Postmortem:\n{pm_s}" if pm_s else "")
+            )
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text) and _passes_category_lang_gate(cat, clean_dict, rag_text):
+                return rag_text[:3600], None
 
     # RAG faithfulness / evaluation judge pairs (e.g., SalutefaceAAC/rag-evaluation-pairs, Kicaulah/rag-faithfulness-benchmark)
     cand_ans_raw = clean_dict.get("candidate_answer") or clean_dict.get("generated_answer")
