@@ -202,6 +202,7 @@ FREE_COMMERCIAL_LICENSES = {
     "unlicense", "isc", "wtfpl", "zlib", "odc-by", "pddl", "odc-pddl", "odc-pddl-1.0", "upl-1.0",
     "cdla-permissive-1.0", "cdla-permissive-2.0", "public-domain",
     "nvidia-open-model-license", "arxiv-cc-by-4.0", "0bsd", "bsl-1.0",
+    "drl-1.0", "drl-1.1", "drul-1.0",
 }
 
 FREE_SHAREALIKE_LICENSES = {
@@ -219,11 +220,12 @@ CARD_CONTRADICTION_RE = re.compile(
     r"\b(this private dataset repository|for non-commercial|non-commercial (?:use|research) only|cc[- ]by[- ]nc(?:-sa)?|no blanket license is asserted"
     r"|intended_use:\s*research[-_ ]?only|project_training_policy:\s*blocked|not training data for any model(?:-weight)? update"
     r"|no_license majority is code with no license grant|model outputs may be subject to|llama 3\.1 (?:community )?license"
-    r"|hosted frontier-model outputs are research-only|data collection archives are under copyright)\b",
+    r"|hosted frontier-model outputs are research-only|data collection archives are under copyright"
+    r"|belong to the maa|property of the mathematical association of america|no packager.{0,30}can license)\b",
     re.I,
 )
 DISTILLATION_TAINT_RE = re.compile(
-    r"\b(co-authored with chatgpt|generated (?:by|with|using|via) (?:chatgpt|gpt-4|gpt-4o|gpt-5|grok|claude|gemini)"
+    r"\b(co-authored with chatgpt|raw chatgpt answer|original chatgpt answer|generated (?:by|with|using|via) (?:chatgpt|gpt-4|gpt-4o|gpt-5|grok|claude|gemini)"
     r"|generated using llms including [^.\n]{0,80}(?:claude|gpt-4|gpt-5|gemini|grok)"
     r"|(?:claude|sonnet|opus|gpt-4|gpt-5|gemini)[^.\n]{0,20}\bgenerated\b"
     r"|synthetic\s*\([^)]{0,40}(?:claude|sonnet|gpt-4|gpt-5|gemini|grok)"
@@ -312,6 +314,12 @@ QUARANTINED_REUPLOADS = {
     "hf-dataset:bstwpy/wildgraphbench": "Paper (arXiv:2602.02053) uses OpenAI GPT models (gpt-4o-mini/gpt-5-mini) for statement cleansing and QA generation despite Apache-2.0 tag",
     "hf-dataset:jackhhao/jailbreak-classification": "Benign prompts sourced from OpenOrca and GPTeacher (GPT-4 synthetic distillation taint) despite Apache-2.0 tag",
     "hf-dataset:fqaj/multihoprag": "Derived from MultiHop-RAG whose multi-hop QA pairs were generated with OpenAI GPT-4 despite ODC-By tag",
+    "hf-dataset:lakera/mosscap_prompt_injection": "README confirms raw_answer column contains raw OpenAI ChatGPT responses (OpenAI ToS training restriction) despite MIT tag",
+    "hf-dataset:hotdogs/thai-speech-20k": "Third-party re-upload of unlicensed Thanarit/Thai-Voice-Test7 derived from gated SpeechColab GigaSpeech 2 — verify upstream terms first",
+    "hf-dataset:iapp/aimo-validation-aime-th": "README/LICENSE disclaims underlying AIME competition problems (MAA copyright & AoPS wiki text; no packager can license them)",
+    "hf-dataset:iapp/aime_2024-th": "LICENSE explicitly states underlying AIME competition problems belong to MAA and solutions came from AoPS wiki (no packager can license them)",
+    "hf-dataset:racineai/vdr_2_vdr-visrag-colpali": "Merges unlicensed openbmb/VisRAG-Ret-Train-Synthetic-data (GPT-4o VLM pseudo-queries) under Apache-2.0 tag",
+    "hf-dataset:vllm-sr/jailbreak-detection-dataset": "Merges GPT-4-tainted jackhhao/jailbreak-classification (OpenOrca/GPTeacher) under Apache-2.0 tag",
 }
 
 SFT_WEIGHT_TRAP_EXCLUSIONS = {
@@ -362,6 +370,19 @@ SFT_WEIGHT_TRAP_EXCLUSIONS = {
     "hf-dataset:openbmb/visrag-ret-train-synthetic-data",
     "hf-dataset:rag-datasets/rag-mini-wikipedia",
     "hf-dataset:g4kmu/ragtopia",
+    "hf-dataset:galileo-ai/ragbench",
+    "hf-dataset:vidore/economics_reports_v2",
+    "hf-dataset:bstwpy/wildgraphbench",
+    "hf-dataset:jackhhao/jailbreak-classification",
+    "hf-dataset:fqaj/multihoprag",
+    "hf-dataset:lakera/mosscap_prompt_injection",
+    "hf-dataset:hotdogs/thai-speech-20k",
+    "hf-dataset:iapp/aimo-validation-aime-th",
+    "hf-dataset:iapp/aime_2024-th",
+    "hf-dataset:racineai/vdr_2_vdr-visrag-colpali",
+    "hf-dataset:vllm-sr/jailbreak-detection-dataset",
+    "hf-dataset:nebius/swe-rebench-v2-prs",
+    "hf-dataset:ibragim-bad/swe-rebench-v2.1",
 }
 
 SFT_UNSAFE_CARD_RE = re.compile(
