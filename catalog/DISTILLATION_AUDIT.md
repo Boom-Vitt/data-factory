@@ -1,6 +1,6 @@
 # Open-Weight Model Distillation & Synthetic Data Rights Audit
 
-Updated: 2026-12-02 09:10 UTC
+Updated: 2026-12-02 09:17 UTC
 
 | Model | Category | License | Distillation Status | Commercial Synthetic Data | Notes |
 |---|---|---|---|:---:|---|
@@ -128,3 +128,4 @@ Updated: 2026-12-02 09:10 UTC
 | [HeshamHaroon/Arabic_Function_Calling (dataset)](https://huggingface.co/datasets/HeshamHaroon/Arabic_Function_Calling) | DevSecOps / Function Calling | `Apache-2.0 (card) / OpenAI GPT-4o generated` | **FORBIDDEN_COMMERCIAL** | — | Upstream card confirms synthetic generation with proprietary OpenAI GPT-4o; quarantined. |
 | [coderchen01/HarmfulGeneration-HarmBench (dataset)](https://huggingface.co/datasets/coderchen01/HarmfulGeneration-HarmBench) | Cyber Red / Safety Eval | `MIT (card) / GPT-4, Claude 2, Gemini & Llama 2 HarmBench outputs` | **FORBIDDEN_COMMERCIAL** | — | Aggregates closed/restricted LLM harmful outputs across HarmBench evaluation runs; quarantined. |
 | [Snaseem2026/iac-drift-pairs (dataset)](https://huggingface.co/datasets/Snaseem2026/iac-drift-pairs) | DevSecOps / IaC Drift | `Apache-2.0 (card) / optional --enrich llm OPENAI_API_KEY postmortem` | **HELD_RAG_STRIPPED_POSTMORTEM** | — | Published rows contain non-empty Postmortem text tied to --enrich llm (OPENAI_API_KEY); Postmortem stripped from RAG chunks and held out of commercial SFT. |
+| [VISAI-AI/nitibench (dataset)](https://huggingface.co/datasets/VISAI-AI/nitibench) | Thai Legal Eval | `MIT (card) / derived from WangchanX-Legal-ThaiCCL-RAG (Gemini 1.5 Pro, Llama-3-70B, Claude-3 Sonnet)` | **FORBIDDEN_COMMERCIAL** | — | NitiBench-CCL derives from quarantined WangchanX-Legal-ThaiCCL-RAG (Gemini 1.5 Pro + Llama-3-70B + Claude-3 Sonnet) and provides test evaluation splits; quarantined. |
