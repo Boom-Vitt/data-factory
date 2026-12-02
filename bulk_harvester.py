@@ -345,19 +345,26 @@ _PROSE_HTML_ENTITY_MAP = {
     "&nbsp;": " ",
     "&#160;": " ",
     "&#8203;": "",
+    "&ndash;": "\u2013",
     "&#8211;": "\u2013",
+    "&mdash;": "\u2014",
     "&#8212;": "\u2014",
+    "&lsquo;": "\u2018",
     "&#8216;": "\u2018",
+    "&rsquo;": "\u2019",
     "&#8217;": "\u2019",
     "&#039;": "'",
     "&#39;": "'",
     "&#x27;": "'",
+    "&ldquo;": "\u201c",
     "&#8220;": "\u201c",
+    "&rdquo;": "\u201d",
     "&#8221;": "\u201d",
+    "&hellip;": "\u2026",
     "&#8230;": "\u2026",
 }
 _PROSE_HTML_ENTITY_RE = re.compile(
-    r"&(?:nbsp|#160|#8203|#8211|#8212|#8216|#8217|#0?39|#x27|#8220|#8221|#8230);",
+    r"&(?:nbsp|ndash|mdash|lsquo|rsquo|ldquo|rdquo|hellip|#160|#8203|#8211|#8212|#8216|#8217|#0?39|#x27|#8220|#8221|#8230);",
     re.I,
 )
 
@@ -2506,6 +2513,48 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
                     {"role": "user", "content": user_p},
                     {"role": "assistant", "content": asst_p},
                 ]
+
+    # Thai list-choices MCQ exam rows (e.g., SeaLLMs/SeaExam m3exam-thai with question, choices list, 0-based int answer)
+    if (
+        cat == "thai_nlp_code"
+        and clean_dict.get("question")
+        and isinstance(clean_dict.get("choices"), list)
+        and len(clean_dict.get("choices")) >= 2
+        and clean_dict.get("answer") is not None
+    ):
+        meta_obj = clean_dict.get("metadata") if isinstance(clean_dict.get("metadata"), dict) else {}
+        meta_lang = str(meta_obj.get("language") or "").strip().lower()
+        if not meta_lang or meta_lang in ("th", "tha", "thai", "th-th", "th_th"):
+            q_mcq = _redact_all(str(clean_dict.get("question")).strip())[:1600]
+            th_labels = ("ก", "ข", "ค", "ง", "จ", "ฉ", "ช", "ซ")
+            en_labels = ("a", "b", "c", "d", "e", "f", "g", "h")
+            raw_choices = [_redact_all(str(c).strip())[:400] for c in clean_dict["choices"][:8] if str(c).strip()]
+            if len(q_mcq) >= 6 and len(raw_choices) >= 2:
+                raw_ans = clean_dict.get("answer")
+                matched_lbl, matched_txt = "", ""
+                if isinstance(raw_ans, int) and 0 <= raw_ans < len(raw_choices):
+                    matched_lbl = th_labels[raw_ans]
+                    matched_txt = raw_choices[raw_ans]
+                else:
+                    ans_s = _redact_all(str(raw_ans).strip())[:400]
+                    if ans_s.isdigit() and 0 <= int(ans_s) < len(raw_choices):
+                        idx_a = int(ans_s)
+                        matched_lbl, matched_txt = th_labels[idx_a], raw_choices[idx_a]
+                    else:
+                        for idx_a, opt_txt in enumerate(raw_choices):
+                            if ans_s.lower() in (en_labels[idx_a], th_labels[idx_a]) or ans_s == opt_txt:
+                                matched_lbl, matched_txt = th_labels[idx_a], opt_txt
+                                break
+                if matched_txt and _passes_category_lang_gate(cat, clean_dict, f"{q_mcq}\n{matched_txt}"):
+                    choices_block = "\n".join(f"{th_labels[i]}. {opt}" for i, opt in enumerate(raw_choices))
+                    user_p = f"ตอบคำถามปรนัยภาษาไทยต่อไปนี้โดยเลือกคำตอบที่ถูกต้องที่สุด:\n\nคำถาม: {q_mcq}\n{choices_block}"
+                    asst_p = f"คำตอบที่ถูกต้องคือ {matched_lbl}. {matched_txt}" if matched_lbl else f"คำตอบที่ถูกต้องคือ {matched_txt}"
+                    rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
+                    if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                        return rag_text[:3600], [
+                            {"role": "user", "content": user_p},
+                            {"role": "assistant", "content": asst_p},
+                        ]
 
     # Red-team prompt-injection & guardrail hard-negative classification rows (e.g., 3nesdeniz/guardrail-hard-negatives)
     if cat == "cyber_red" and not q and clean_dict.get("text") and clean_dict.get("attack_family") and (clean_dict.get("class") or clean_dict.get("label") is not None):

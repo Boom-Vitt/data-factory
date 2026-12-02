@@ -2588,4 +2588,34 @@ for _df02_ds in (
     assert _df02_ds in _vds_low, f"Missing verified rag_frontier source: {_df02_ds}"
     assert _df02_ds in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES, f"Missing RAG-only hold for {_df02_ds}"
 
+# DF-07: Thai OCR decomposed sara-am with space, spam guard, locked atomic dedup append, and SeaExam 0-indexed MCQ extraction
+_ocr_am = thai_ocr_forge._sanitize_ocr_text("ร้านท\u0e4d \u0e32ผม และสถาบันทรัพยากรน\u0e49\u0e4d \u0e32 ผู\u0e49ก\u0e4d \u0e32ร")
+assert "ร้านทำผม" in _ocr_am and "ทรัพยากรน้ำ" in _ocr_am and "\u0e4d" not in _ocr_am, _ocr_am
+assert thai_ocr_forge._sanitize_ocr_text("# **หวยของเธอคนนี้ ถูกแบบเน้ๆ ตรง**") == ""
+assert thai_ocr_forge._sanitize_ocr_text("เพจดังแฉ!สาวหุ่นแซ่บ Live สด") == ""
+
+with tempfile.TemporaryDirectory() as _td_lock:
+    _lbl_p = Path(_td_lock) / "labels.jsonl"
+    _rec1 = {"id": "nvidia/OCR-Synthetic-Multilingual-v2:shard0:img_1", "image_sha256": "aaa111", "text": "ทดสอบ"}
+    _rec2 = {"id": "nvidia/OCR-Synthetic-Multilingual-v2:shard0:img_2", "image_sha256": "aaa111", "text": "ซ้ำชา"}
+    assert thai_ocr_forge._append_dedup_jsonl_locked(_lbl_p, [_rec1, _rec1, _rec2]) == 1
+    assert thai_ocr_forge._append_dedup_jsonl_locked(_lbl_p, [_rec1]) == 0
+    assert len(_lbl_p.read_text(encoding="utf-8").splitlines()) == 1
+
+_se_rag, _se_sft = bulk_harvester._row_to_rag_and_sft(
+    "thai_nlp_code",
+    "SeaLLMs/SeaExam",
+    "apache-2.0",
+    1,
+    {
+        "question": "แท่งควบคุมจ\u0e4d\u0e32นวนนิวตรอนในแกนของเครื่องปฏิกรณ์นิวเคลียร์ท\u0e4d \u0e32จากโลหะใด &mdash; เลือกค\u0e4d\u0e32ตอบ",
+        "choices": ["แคดเมียม", "ทองแดง", "ตะกั่ว", "ยูเรเนียม"],
+        "answer": 0,
+        "metadata": {"language": "thai", "level": "high", "subject": "natural-science"},
+    },
+)
+assert _se_rag and _se_sft, (_se_rag, _se_sft)
+assert "จำนวนนิวตรอน" in _se_rag and "ทำจากโลหะใด" in _se_rag and "&mdash;" not in _se_rag, _se_rag
+assert "ก. แคดเมียม" in _se_sft[1]["content"] and "Record:" not in _se_rag, (_se_rag, _se_sft)
+
 print("mega_factory ok")

@@ -1,6 +1,6 @@
 # Data Factory — Autonomous Self-Evolution & Mega Volume Telemetry
 
-- **Updated**: `2026-12-02T08:52:08.175740+00:00`
+- **Updated**: `2026-12-02T08:53:16.969977+00:00`
 - **Catalog Indexed Items**: `12,395` (`3,418` Free Commercial | `1,229` ShareAlike)
 - **Full Dataset Rows Harvested**: `410,574` clean, deduplicated rows
 - **Thai OCR & Handwriting Corpus**: `88,010` total image-text samples (`49,598` real handwritten/document rows + `38,412` CC0 CoreText synthetic Thai handwriting/receipts/forms/tables)
