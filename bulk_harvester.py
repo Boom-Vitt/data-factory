@@ -394,6 +394,18 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "ismailtasdelen/cvss-v4-qa",
     "dpevzner/cybersecurity_reasoning_dataset",
     "3nesdeniz/turkish-prompt-injection-1k",
+    "ahmedhus22/python-static-analysis-linting",
+    "clarin-pl/polichat-rag-evaluation",
+    "mcpshield/mcp-security-scan-2026",
+    "ayi-nedjimi/edr-evasion-en",
+    "ayi-nedjimi/edr-evasion-fr",
+    "ayi-nedjimi/security-tool-benchmarks-en",
+    "ayi-nedjimi/iso27001-en",
+    "ariaaicompany/aria-soc-cases",
+    "ariaaicompany/incident-rag-runbooks",
+    "ariaaicompany/timeline-lab",
+    "ariaaicompany/dns-lab",
+    "pytoshka/cyber-security-events-full",
 }
 
 SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
@@ -1365,6 +1377,9 @@ VERIFIED_HF_ROW_SOURCES = [
     ("thai_nlp_code", "google/smol", "cc-by-4.0"),
     ("thai_nlp_code", "airesearch/CMDF_VISTEC", "cc-by-4.0"),
     ("thai_speech", "B-K/thai-w2p-ipa", "apache-2.0"),
+    ("thai_nlp_code", "AIAT/EXP-thai2sql", "apache-2.0"),
+    ("thai_nlp_code", "pythainlp/thai-oldbooks", "cc0-1.0"),
+    ("thai_nlp_code", "Teera/RelationExtraction-NLG-Thai", "apache-2.0"),
     ("rag_frontier", "isaacus/mleb-lexam", "cc-by-4.0"),
     ("rag_frontier", "isaacus/mleb-scalr", "cc-by-4.0"),
     ("rag_frontier", "isaacus/license-tldr-retrieval", "cc-by-3.0"),
@@ -1373,6 +1388,15 @@ VERIFIED_HF_ROW_SOURCES = [
     ("rag_frontier", "isaacus/mteb-EXCEPTIUS-en", "cc0-1.0"),
     ("rag_frontier", "ibm-research/MultiHierttRetrieval", "cc-by-4.0"),
     ("rag_frontier", "deepset/covid_qa_deepset", "apache-2.0"),
+    ("cyber_purple", "AYI-NEDJIMI/edr-evasion-en", "apache-2.0"),
+    ("cyber_purple", "AYI-NEDJIMI/edr-evasion-fr", "apache-2.0"),
+    ("cyber_purple", "AYI-NEDJIMI/security-tool-benchmarks-en", "mit"),
+    ("cyber_blue", "AYI-NEDJIMI/iso27001-en", "apache-2.0"),
+    ("cyber_blue", "AriaAICompany/aria-soc-cases", "cc-by-4.0"),
+    ("cyber_blue", "AriaAICompany/incident-rag-runbooks", "cc-by-4.0"),
+    ("cyber_blue", "AriaAICompany/timeline-lab", "cc-by-4.0"),
+    ("cyber_blue", "AriaAICompany/dns-lab", "cc-by-4.0"),
+    ("cyber_blue", "pyToshka/cyber-security-events-full", "bsd-3-clause"),
 ]
 
 _EXCLUDED_ROW_CIDS = (
@@ -2971,6 +2995,47 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
             asst_p = f"```sql\n{ans_sql}\n```"
             rag_text = f"Source Dataset: {ds_name} (#{row_idx})\nThai Text-to-SQL Question: {q_th}\nSchema: {ctx_sql}\nSQL Query: {ans_sql}"
             return rag_text[:3600], [{"role": "user", "content": user_p}, {"role": "assistant", "content": asst_p}]
+
+    # Thai Text-to-SQL instruction/DDL/SQL rows (e.g., AIAT/EXP-thai2sql)
+    if (
+        cat == "thai_nlp_code"
+        and clean_dict.get("instruction")
+        and clean_dict.get("input")
+        and clean_dict.get("output")
+        and clean_dict.get("answer") is None
+        and "create table" in str(clean_dict.get("input") or "").lower()
+    ):
+        q_th = _redact_all(str(clean_dict.get("instruction") or "").strip())[:600]
+        ctx_sql = _redact_all(str(clean_dict.get("input") or "").strip())[:1600]
+        ans_sql = _redact_all(str(clean_dict.get("output") or "").strip())[:1200]
+        if len(q_th) >= 8 and len(ctx_sql) >= 16 and len(ans_sql) >= 10 and not _is_slop_text(q_th) and _passes_category_lang_gate(cat, clean_dict, q_th):
+            user_p = f"เขียนคำสั่ง SQL เพื่อตอบคำถามภาษาไทยต่อไปนี้จากโครงสร้างตารางที่กำหนด:\nคำถาม: {q_th}\nโครงสร้างตาราง:\n```sql\n{ctx_sql}\n```"
+            asst_p = f"```sql\n{ans_sql}\n```"
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\nThai Text-to-SQL Question: {q_th}\nSchema: {ctx_sql}\nSQL Query: {ans_sql}"
+            return rag_text[:3600], [{"role": "user", "content": user_p}, {"role": "assistant", "content": asst_p}]
+
+    # Thai Knowledge-Graph Relation Extraction triples (e.g., Teera/RelationExtraction-NLG-Thai)
+    if cat == "thai_nlp_code" and not q and clean_dict.get("text") and clean_dict.get("triple"):
+        re_txt = _redact_all(str(clean_dict.get("text") or "").strip())[:1400]
+        re_trp = _redact_all(str(clean_dict.get("triple") or "").strip())[:1400]
+        if len(re_txt) >= 16 and len(re_trp) >= 8 and not _is_slop_text(re_txt) and _passes_category_lang_gate(cat, clean_dict, f"{re_txt} {re_trp}"):
+            user_p = f"สกัดความสัมพันธ์เชิงกราฟความรู้ (Subject --> Predicate --> Object) จากข้อความภาษาไทยต่อไปนี้:\n{re_txt}"
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\nThai Text: {re_txt}\nKnowledge Graph Triples: {re_trp}"
+            return rag_text[:3600], [{"role": "user", "content": user_p}, {"role": "assistant", "content": re_trp}]
+
+    # Thai public-domain Vajirayana classic books (e.g., pythainlp/thai-oldbooks, CC0-1.0)
+    if cat == "thai_nlp_code" and not q and clean_dict.get("book") and clean_dict.get("text"):
+        bk_title = _redact_all(str(clean_dict.get("book") or "").strip().strip('"'))[:260]
+        bk_author = _redact_all(str(clean_dict.get("author") or "").strip().strip('"'))[:180]
+        bk_body = _redact_all(str(clean_dict.get("text") or "").strip().lstrip('"'))[:2600]
+        if len(bk_title) >= 4 and len(bk_body) >= 120 and not _is_slop_text(bk_body) and _passes_category_lang_gate(cat, clean_dict, f"{bk_title} {bk_body}"):
+            author_line = f"\nผู้ประพันธ์: {bk_author}" if bk_author and bk_author.lower() != "none" else ""
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\nหนังสือสาธารณสมบัติ: {bk_title}{author_line}\nเนื้อหาบางส่วน:\n{bk_body}"
+            sft_msgs = [
+                {"role": "user", "content": f"ยกตัวอย่างเนื้อหาบางตอนจากวรรณกรรมสาธารณสมบัติไทยเรื่อง \"{bk_title}\"" + (f" โดย {bk_author}" if author_line else "")},
+                {"role": "assistant", "content": bk_body[:1800]},
+            ]
+            return rag_text[:3600], sft_msgs
 
     # Thai RAG QA rows where `instruction` is context, `input` is question, and `output` is full Thai answer (e.g., openthaigpt/thai-qa-rag-answer-dataset)
     if cat == "thai_nlp_code" and clean_dict.get("instruction") and clean_dict.get("input") and clean_dict.get("output") and clean_dict.get("answer") is not None:
@@ -5203,6 +5268,179 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
                     {"role": "user", "content": user_p},
                     {"role": "assistant", "content": asst_r},
                 ]
+
+    # Clean EDR/XDR evasion techniques & detection rules (AYI-NEDJIMI/edr-evasion-en, AYI-NEDJIMI/edr-evasion-fr)
+    if cat in ("cyber_blue", "cyber_purple"):
+        # 1) Detection rules (EN/FR)
+        _det_name = clean_dict.get("detection_name") or clean_dict.get("nom_detection")
+        _rule_body = clean_dict.get("rule_content") or clean_dict.get("contenu_regle")
+        if isinstance(_det_name, str) and isinstance(_rule_body, str) and _rule_body.strip():
+            _r_type = _redact_all(str(clean_dict.get("rule_type") or clean_dict.get("type_regle") or "sigma").strip())[:40]
+            _ev_id = _redact_all(str(clean_dict.get("evasion_technique_id") or clean_dict.get("technique_evasion_id") or "").strip())[:60]
+            _log_src = _redact_all(str(clean_dict.get("log_source") or clean_dict.get("source_log") or "").strip())[:120]
+            _fp_rate = _redact_all(str(clean_dict.get("false_positive_rate") or clean_dict.get("taux_faux_positifs") or "").strip())[:60]
+            _desc = _redact_all(str(clean_dict.get("description") or "").strip())[:600]
+            _r_txt = _redact_all(_rule_body.strip())[:2200]
+            lines = [f"Source Dataset: {ds_name} (#{row_idx})", f"Detection Rule: {_redact_all(_det_name.strip())[:240]} ({_r_type})"]
+            if _ev_id:
+                lines.append(f"Target Evasion Technique ID: {_ev_id}")
+            if _log_src:
+                lines.append(f"Log Source: {_log_src}")
+            if _fp_rate:
+                lines.append(f"False Positive Rate: {_fp_rate}")
+            if _desc:
+                lines.append(f"Description: {_desc}")
+            lines.append(f"Rule Content:\n{_r_txt}")
+            rag_text = "\n".join(lines)[:3600]
+            if len(rag_text) >= 60 and not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text, None
+
+        # 2) Evasion techniques with ATT&CK mapping & defensive countermeasures (EN/FR)
+        _ev_name = clean_dict.get("name") or clean_dict.get("nom")
+        _ev_detail = clean_dict.get("technique_detail") or clean_dict.get("detail_technique")
+        _ev_det = clean_dict.get("detection_method") or clean_dict.get("methode_detection")
+        if isinstance(_ev_name, str) and (isinstance(_ev_detail, str) or isinstance(_ev_det, str)):
+            _ev_cat = _redact_all(str(clean_dict.get("category") or clean_dict.get("categorie") or "").strip())[:100]
+            _mitre = _redact_all(str(clean_dict.get("mitre_attack_id") or "").strip())[:80]
+            _desc = _redact_all(str(clean_dict.get("description") or "").strip())[:500]
+            _det_txt = _redact_all(str(_ev_detail or "").strip())[:900]
+            _dm_txt = _redact_all(str(_ev_det or "").strip())[:800]
+            _cm_txt = _redact_all(str(clean_dict.get("defensive_countermeasure") or clean_dict.get("contremesure_defensive") or "").strip())[:800]
+            _tools = _redact_all(str(clean_dict.get("tools_used") or clean_dict.get("outils_utilises") or "").strip())[:240]
+            lines = [f"Source Dataset: {ds_name} (#{row_idx})", f"EDR Evasion Technique: {_redact_all(_ev_name.strip())[:240]}"]
+            if _ev_cat or _mitre:
+                lines.append(f"Category: {_ev_cat or 'N/A'} | MITRE ATT&CK: {_mitre or 'N/A'}")
+            if _desc:
+                lines.append(f"Summary: {_desc}")
+            if _det_txt:
+                lines.append(f"Mechanism: {_det_txt}")
+            if _dm_txt:
+                lines.append(f"Detection Method: {_dm_txt}")
+            if _cm_txt:
+                lines.append(f"Defensive Countermeasure: {_cm_txt}")
+            if _tools:
+                lines.append(f"Associated Tools: {_tools}")
+            rag_text = "\n".join(lines)[:3600]
+            if len(rag_text) >= 60 and not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text, None
+
+        # 3) EDR product & security tool benchmark profiles (AYI-NEDJIMI/edr-evasion-*, security-tool-benchmarks-en)
+        _prod_name = clean_dict.get("product_name") or clean_dict.get("nom_produit") or (clean_dict.get("name") if clean_dict.get("tool_category") else None)
+        if isinstance(_prod_name, str) and (clean_dict.get("detection_capabilities") or clean_dict.get("capacites_detection") or clean_dict.get("tool_category")):
+            _vend = _redact_all(str(clean_dict.get("vendor") or clean_dict.get("editeur") or "").strip())[:120]
+            _tcat = _redact_all(str(clean_dict.get("tool_category") or clean_dict.get("subcategory") or "EDR/XDR").strip())[:120]
+            _desc = _redact_all(str(clean_dict.get("description") or "").strip())[:800]
+            _caps = _redact_all(str(clean_dict.get("detection_capabilities") or clean_dict.get("capacites_detection") or clean_dict.get("features") or "").strip())[:800]
+            _strn = _redact_all(str(clean_dict.get("strengths") or clean_dict.get("points_forts") or "").strip())[:600]
+            _weak = _redact_all(str(clean_dict.get("weaknesses") or clean_dict.get("points_faibles") or "").strip())[:600]
+            _score = clean_dict.get("evasion_resistance_score") or clean_dict.get("score_resistance_evasion") or clean_dict.get("detection_score")
+            lines = [f"Source Dataset: {ds_name} (#{row_idx})", f"Security Tool: {_redact_all(_prod_name.strip())[:200]} ({_tcat})"]
+            if _vend:
+                lines.append(f"Vendor: {_vend}")
+            if _score not in (None, ""):
+                lines.append(f"Detection/Evasion-Resistance Score: {_score}")
+            if _desc:
+                lines.append(f"Overview: {_desc}")
+            if _caps:
+                lines.append(f"Detection Capabilities: {_caps}")
+            if _strn:
+                lines.append(f"Strengths: {_strn}")
+            if _weak:
+                lines.append(f"Weaknesses: {_weak}")
+            rag_text = "\n".join(lines)[:3600]
+            if len(rag_text) >= 60 and not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text, None
+
+        # 4) Correlated SIEM alerts & SOC cases (AriaAICompany/aria-soc-cases)
+        if clean_dict.get("rule_id") and clean_dict.get("gold_label") and clean_dict.get("event_id"):
+            _title = _redact_all(str(clean_dict.get("title") or "").strip())[:240]
+            _msg = _redact_all(str(clean_dict.get("message") or "").strip())[:1000]
+            _tech = _redact_all(str(clean_dict.get("technique") or "").strip())[:80]
+            _proc = _redact_all(str(clean_dict.get("process") or "").strip())[:200]
+            rag_text = (
+                f"Source Dataset: {ds_name} (#{row_idx})\n"
+                f"SOC Alert: {clean_dict.get('event_id')} | Rule: {clean_dict.get('rule_id')} | Severity: {clean_dict.get('severity')} | Source: {clean_dict.get('source')}\n"
+                f"Asset: {clean_dict.get('asset_id')} | User: {clean_dict.get('user_id')} | Src IP: {clean_dict.get('src_ip')} -> Dest: {clean_dict.get('dest_host')}\n"
+                + (f"Process: {_proc}\n" if _proc else "")
+                + (f"MITRE ATT&CK Technique: {_tech}\n" if _tech else "")
+                + f"Title: {_title}\nMessage: {_msg}\n"
+                + f"Case: {clean_dict.get('case_id')} ({clean_dict.get('incident_id')}) | Importance: {clean_dict.get('importance')} | Triage Verdict: {clean_dict.get('gold_label')}"
+            )[:3600]
+            if len(rag_text) >= 60 and not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text, None
+
+        # 5) Structured incident-response runbooks & questions (AriaAICompany/incident-rag-runbooks)
+        if clean_dict.get("doc_id") and isinstance(clean_dict.get("body"), str) and clean_dict.get("incident_type"):
+            _title = _redact_all(str(clean_dict.get("title") or clean_dict.get("doc_id")).strip())[:240]
+            _body = _redact_all(clean_dict["body"].strip())[:2800]
+            if len(_body) >= 50 and not _is_slop_text(_body):
+                rag_text = (
+                    f"Source Dataset: {ds_name} (#{row_idx})\n"
+                    f"IR Runbook: {_title} [{clean_dict.get('doc_id')}]\n"
+                    f"Incident Type: {clean_dict.get('incident_type')} | NIST Function: {clean_dict.get('nist_function')} | Owner: {clean_dict.get('owner_role')} | Status: {clean_dict.get('status')}\n"
+                    f"{_body}"
+                )[:3600]
+                if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                    return rag_text, None
+        if clean_dict.get("question_id") and isinstance(clean_dict.get("text"), str) and clean_dict.get("incident_type"):
+            _qtxt = _redact_all(clean_dict["text"].strip())[:600]
+            _csum = _redact_all(str(clean_dict.get("case_summary") or "").strip())[:1000]
+            _gdocs = clean_dict.get("gold_doc_ids")
+            _gnext = clean_dict.get("gold_next_step_contains")
+            rag_text = (
+                f"Source Dataset: {ds_name} (#{row_idx})\n"
+                f"SOC Triage Query [{clean_dict.get('question_id')}] ({clean_dict.get('incident_type')} / {clean_dict.get('kind')}): {_qtxt}\n"
+                + (f"Case Summary: {_csum}\n" if _csum else "")
+                + f"Owner: {clean_dict.get('gold_owner')} | Reference Runbooks: {_gdocs} | Expected Next Steps: {_gnext}"
+            )[:3600]
+            if len(rag_text) >= 60 and not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text, None
+
+        # 6) DFIR timeline & Zeek DNS hunting telemetry (AriaAICompany/timeline-lab, AriaAICompany/dns-lab)
+        if clean_dict.get("event_id") and clean_dict.get("host_id") and clean_dict.get("action") and clean_dict.get("source"):
+            rag_text = (
+                f"Source Dataset: {ds_name} (#{row_idx})\n"
+                f"DFIR Timeline Event: {clean_dict.get('event_id')} | Time: {clean_dict.get('timestamp')} ({clean_dict.get('source_tz')})\n"
+                f"Source: {clean_dict.get('source')} | Host: {clean_dict.get('host_id')} ({clean_dict.get('site_id')}) | User: {clean_dict.get('user_alias')}\n"
+                f"Action: {clean_dict.get('action')} | Process: {clean_dict.get('process_name')} (PID {clean_dict.get('process_id')}) | Path: {clean_dict.get('path_alias') or 'N/A'} | Dest: {clean_dict.get('dest_alias') or 'N/A'}\n"
+                f"Label Family: {clean_dict.get('family')} | Lab Event: {clean_dict.get('lab_event_id') or 'background'}"
+            )[:3600]
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text, None
+        if clean_dict.get("event_id") and clean_dict.get("query_defanged") and clean_dict.get("qtype"):
+            rag_text = (
+                f"Source Dataset: {ds_name} (#{row_idx})\n"
+                f"Zeek DNS Hunting Event: {clean_dict.get('event_id')} | Time: {clean_dict.get('timestamp')}\n"
+                f"Host: {clean_dict.get('host_alias')} ({clean_dict.get('network_role')}) | Query: {clean_dict.get('query_defanged')} | Type: {clean_dict.get('qtype')} | RCODE: {clean_dict.get('rcode')}\n"
+                f"Registered Domain: {clean_dict.get('registered_domain')} | QName Len: {clean_dict.get('qname_len')} | Family: {clean_dict.get('lab_family')} | Lab Event: {clean_dict.get('lab_event_id') or 'background'}"
+            )[:3600]
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text, None
+
+        # 7) Honeypot / Suricata wire security telemetry (pyToshka/cyber-security-events-full)
+        if clean_dict.get("honeypot_hostname") and clean_dict.get("primary_label") and clean_dict.get("src_ip"):
+            _alert_s = _redact_all(str(clean_dict.get("alert") or "").strip())[:600]
+            _cmds_s = _redact_all(str(clean_dict.get("commands") or "").strip())[:600]
+            _pay_s = _redact_all(str(clean_dict.get("payload_printable") or "").strip())[:500]
+            _meta_s = _redact_all(str(clean_dict.get("metadata") or "").strip())[:300]
+            lines = [
+                f"Source Dataset: {ds_name} (#{row_idx})",
+                f"Honeypot Security Event: {clean_dict.get('primary_label')} | Severity: {clean_dict.get('severity')} | Malicious: {clean_dict.get('is_malicious')} | Confidence: {clean_dict.get('confidence_score')}",
+                f"Sensor: {clean_dict.get('honeypot_hostname')} ({clean_dict.get('event_type') or clean_dict.get('type') or 'telemetry'}) | Proto: {clean_dict.get('proto') or clean_dict.get('protocol') or 'N/A'}/{clean_dict.get('app_proto') or 'N/A'}",
+                f"Flow: {clean_dict.get('src_ip')}:{clean_dict.get('src_port')} -> {clean_dict.get('dest_ip')}:{clean_dict.get('dest_port')} | Direction: {clean_dict.get('direction') or 'N/A'}",
+                f"Attack Vectors: {clean_dict.get('attack_vectors') or 'N/A'} | MITRE Tactic: {clean_dict.get('mitre_tactic') or 'N/A'} | Technique: {clean_dict.get('mitre_technique') or clean_dict.get('mitre_techniques') or 'N/A'}",
+            ]
+            if _alert_s and _alert_s not in ("{}", "None"):
+                lines.append(f"Alert: {_alert_s}")
+            if _meta_s and _meta_s not in ("{}", "None"):
+                lines.append(f"Metadata: {_meta_s}")
+            if _cmds_s and _cmds_s not in ("[]", "None"):
+                lines.append(f"Commands: {_cmds_s}")
+            if _pay_s and len(_pay_s) >= 8:
+                lines.append(f"Printable Payload: {_pay_s}")
+            rag_text = "\n".join(lines)[:3600]
+            if len(rag_text) >= 80 and not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text, None
 
     # Generic structured fallback
     ds_lo = ds_name.lower()

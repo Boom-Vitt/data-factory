@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-124745
+# 10-Bot Data Factory Council — round-20261202-124944
 
-- **Timestamp**: 2026-12-02T12:50:32.046778+00:00
+- **Timestamp**: 2026-12-02T12:51:29.137980+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 282 | **Duplicates Dropped**: 272
-- **Approved Free Commercial (RAG + Fine-tune)**: 0
+- **Candidates Scraped**: 116 | **Duplicates Dropped**: 96
+- **Approved Free Commercial (RAG + Fine-tune)**: 3
 - **Approved ShareAlike (RAG only, flagged)**: 0
-- **Routed to To-Buy / License Wishlist**: 1
-- **Rejected (Low Quality)**: 9
+- **Routed to To-Buy / License Wishlist**: 2
+- **Rejected (Low Quality)**: 15
 
 ## 10-Bot Debate Summary
 
@@ -25,7 +25,7 @@
 
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
-| `rag_frontier` | 0 | 0 | — |
+| `rag_frontier` | 3 | 0 | llmware-ai/llmware |
 | `cyber_blue` | 0 | 0 | — |
 | `cyber_red` | 0 | 0 | — |
 | `cyber_purple` | 0 | 0 | — |
