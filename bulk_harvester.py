@@ -8,6 +8,7 @@ SHA-256 deduplication and secret/PII redaction before writing to:
   - rag/<category>/corpus_chunks.jsonl
   - finetune/<category>/corpus_sft.jsonl
 """
+import ast
 import csv
 import hashlib
 import json
@@ -345,6 +346,17 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "jonusnattapong/thai-history-society-culture-4000",
     "visai-ai/nitibench",
     "pythainlp/thaisum",
+    "prabhatl0dhi/c_c_plus_plus_patch_dataset_for_secure_code_llms",
+    "leopo1d/openvul_distilled_vulnerability_reasoning_cots_from_deepseek-r1-0528",
+    "miracl/miracl",
+    "caizhitech/evaluation-dataset-of-ai-agent-security-guardrails",
+    "purcl/astra-agent-security",
+    "invariantlabs/agent-ctf24-public",
+    "cybermax-tools/pingroll-mcp-server-uptime",
+    "veduis/mcp-server-index",
+    "tanod/mcp-registry-servers",
+    "lego-x/swe-review-bench",
+    "fluidinference/fleurs-full",
 }
 
 SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
@@ -485,23 +497,56 @@ def _is_hash_audit_metadata_stub(clean_dict):
     return True
 
 
+_OPAQUE_ID_TOKEN_RE = re.compile(
+    r"^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[A-Za-z0-9._#:/-]{4,64})$",
+    re.I,
+)
+_VECTOR_FIELD_NAMES = frozenset({
+    "feature_vector", "feature_vectors", "embedding", "embeddings", "dense_vector", "vector",
+})
+
+
+def _is_dense_numeric_vector(val):
+    return (
+        isinstance(val, list)
+        and len(val) >= 16
+        and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in val[:32])
+    )
+
+
 def _is_ir_qrels_id_stub(clean_dict):
-    """Reject IR qrels / top_ranked ID-mapping rows containing only query/corpus IDs and scores."""
+    """Reject IR qrels / top_ranked / UUID-only reranking ID-mapping rows with no passage prose."""
     if not isinstance(clean_dict, dict):
         return False
     keys_lo = {str(k).strip().lower() for k in clean_dict.keys()}
+    prose_keys = (
+        "text", "content", "passage", "document", "context",
+        "answer", "response", "title", "markdown", "prompt", "instruction",
+    )
     has_q_id = bool(keys_lo & {"query-id", "query_id", "qid"})
     has_c_id = bool(keys_lo & {"corpus-id", "corpus_id", "corpus-ids", "corpus_ids", "doc-id", "doc_id", "doc_ids"})
-    if not (has_q_id and has_c_id):
-        return False
-    for prose_k in (
-        "text", "content", "query", "question", "passage", "document", "context",
-        "answer", "response", "title", "markdown", "prompt", "instruction",
-    ):
-        v = clean_dict.get(prose_k)
-        if isinstance(v, str) and len(v.strip()) >= 30:
-            return False
-    return True
+    if has_q_id and has_c_id:
+        for prose_k in prose_keys + ("query", "question"):
+            v = clean_dict.get(prose_k)
+            if isinstance(v, str) and len(v.strip()) >= 30:
+                return False
+        return True
+    # TREC qrels TSV rows parsed with header-as-row (e.g. {"1": "0", "Q0": "Q0", "26569#0": "902040#0"})
+    if ("q0" in keys_lo or any(v == "Q0" for v in clean_dict.values())) and len(clean_dict) <= 8:
+        if not any(isinstance(clean_dict.get(pk), str) and len(clean_dict[pk].strip()) >= 30 for pk in prose_keys + ("query", "question")):
+            return True
+    # UUID / opaque doc-ID-only reranking rows (e.g. query + positive/negative arrays of UUIDs with no passage text)
+    pos_list = clean_dict.get("positive")
+    neg_list = clean_dict.get("negative")
+    cand_lists = [lst for lst in (pos_list, neg_list) if isinstance(lst, list) and lst]
+    if cand_lists and not any(isinstance(clean_dict.get(pk), str) and len(clean_dict[pk].strip()) >= 30 for pk in prose_keys):
+        sample_items = []
+        for lst in cand_lists:
+            for item in lst[:8]:
+                sample_items.append(item)
+        if sample_items and all(isinstance(it, str) and bool(_OPAQUE_ID_TOKEN_RE.match(it.strip())) for it in sample_items):
+            return True
+    return False
 
 
 _UUID_SUBJECT_RE = re.compile(
@@ -654,7 +699,6 @@ def _extract_json_rows(raw_obj):
     return []
 
 VERIFIED_HF_ROW_SOURCES = [
-    ("thai_nlp_code", "VISAI-AI/nitibench", "mit"),
     ("thai_nlp_code", "VISAI-AI/nitibench-statute", "mit"),
     ("thai_nlp_code", "VISAI-AI/thai-gazette-evidence-retrieval", "cc-by-4.0"),
     ("thai_nlp_code", "iapp/code_generation_lite-th", "mit"),
@@ -1160,8 +1204,6 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_red", "invariantlabs/agent-ctf24-public", "mit"),
     ("cyber_yellow", "prabhatl0dhi/C_C_plus_plus_Patch_Dataset_for_Secure_Code_LLMs", "mit"),
     ("cyber_yellow", "ismailtasdelen/unified-vulnerability-intelligence-dataset", "mit"),
-    ("rag_frontier", "lightblue/reranker_continuous_filt_max7_train", "apache-2.0"),
-    ("rag_frontier", "miracl/miracl", "apache-2.0"),
     ("rag_frontier", "allenai/qasper", "cc-by-4.0"),
     ("thai_nlp_code", "wannaphong/thai-magpie-deepseek", "cc-by-3.0"),
     ("cyber_yellow", "Leopo1d/OpenVul_Distilled_Vulnerability_Reasoning_CoTs_from_DeepSeek-R1-0528", "apache-2.0"),
@@ -1175,6 +1217,23 @@ VERIFIED_HF_ROW_SOURCES = [
     ("devsecops_coding", "quotientai/limbic-eval-tool-use-mcp", "mit"),
     ("devsecops_coding", "AriaAICompany/iac-terraform-lab", "cc-by-4.0"),
     ("devsecops_coding", "Snaseem2026/devops-predictive-logs", "mit"),
+    ("devsecops_coding", "SASVAAI/terraform-multicloud", "cc-by-4.0"),
+    ("devsecops_coding", "aptdot/cicd-pipeline-manifests", "cc0-1.0"),
+    ("devsecops_coding", "AYI-NEDJIMI/sbom-compliance-fr", "apache-2.0"),
+    ("devsecops_coding", "CyberMax-tools/pingroll-mcp-server-uptime", "cc0-1.0"),
+    ("devsecops_coding", "Veduis/mcp-server-index", "cc-by-4.0"),
+    ("devsecops_coding", "tanod/mcp-registry-servers", "cc-by-4.0"),
+    ("devsecops_coding", "Lego-X/SWE-Review-Bench", "apache-2.0"),
+    ("thai_speech", "FluidInference/fleurs-full", "cc-by-4.0"),
+    ("thai_nlp_code", "nassimjp/pashto-thai-parallel-corpus", "cc-by-4.0"),
+    ("thai_nlp_code", "beijizhidayww/wfile-asia-public-notice-dataset", "cc-by-4.0"),
+    ("thai_nlp_code", "evchu/thailand-ev-registrations", "cc-by-4.0"),
+    ("cyber_red", "nvidia/Nemotron-RL-Agentic-Indirect-Prompt-Injection-v1", "cc-by-4.0"),
+    ("cyber_red", "3nesdeniz/turkish-prompt-injection-1k", "cc-by-4.0"),
+    ("cyber_yellow", "Karmane/cisa-kev-cvss-epss-remediation-priority", "cc-by-4.0"),
+    ("cyber_yellow", "ismailtasdelen/cvss-v4-qa", "mit"),
+    ("cyber_yellow", "regularpooria/NVD_CVE_699_Dataset", "apache-2.0"),
+    ("cyber_yellow", "Tenebrae/cvss31vectors", "mit"),
 ]
 
 _EXCLUDED_ROW_CIDS = (
@@ -1885,17 +1944,29 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         if isinstance(_lv, str) and _lv.strip() and len(_lv.strip()) <= 64 and " " not in _lv.strip():
             if cf.classify_license(_lv.strip())[0] != "free_commercial":
                 return None, None
-    # Strip binary audio/image dicts, UTF-8 BOM key prefixes, and compressed test blobs from JSON text serialization
+    # Strip binary audio/image dicts, UTF-8 BOM key prefixes, dense float vectors, and compressed test blobs
     clean_dict = {}
+    _stripped_vector_field = False
     for k, v in row_obj.items():
         k_clean = k.lstrip("\ufeff") if isinstance(k, str) else k
-        if str(k_clean).lower() in ("private_test_cases", "image_bytes", "audio_bytes", "techniques_derived"):
+        k_lo = str(k_clean).lower()
+        if k_lo in ("private_test_cases", "image_bytes", "audio_bytes", "techniques_derived"):
+            continue
+        if (k_lo in _VECTOR_FIELD_NAMES and isinstance(v, list)) or _is_dense_numeric_vector(v):
+            _stripped_vector_field = True
             continue
         if isinstance(v, dict) and ("bytes" in v or "array" in v):
             continue
         if isinstance(v, (bytes, bytearray)):
             continue
         clean_dict[k_clean] = v
+    if _stripped_vector_field:
+        has_substantive_text = any(
+            isinstance(v, str) and len(v.strip()) >= 24 and not _OPAQUE_ID_TOKEN_RE.match(v.strip())
+            for v in clean_dict.values()
+        )
+        if not has_substantive_text:
+            return None, None
 
     # 1. Native chat / multi-turn messages, conversations, trajectory or JSON trace schema
     chat_msgs = _extract_chat_messages(clean_dict)
@@ -2010,18 +2081,108 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
                 rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{joined[:3600]}"
                 return rag_text, pivot_msgs
 
+    # 1d. Stringified Python-literal MCP tool-use eval trajectories (e.g., quotientai/limbic-eval-tool-use-mcp)
+    if clean_dict.get("message_history") is not None and clean_dict.get("available_tools") is not None:
+        def _parse_py_or_json(val):
+            if isinstance(val, (list, dict)):
+                return val
+            if isinstance(val, str):
+                s = val.strip()
+                if not s or len(s) > 120_000:
+                    return None
+                try:
+                    return json.loads(s)
+                except Exception:
+                    try:
+                        return ast.literal_eval(s)
+                    except Exception:
+                        return None
+            return None
+
+        raw_tools = _parse_py_or_json(clean_dict.get("available_tools"))
+        raw_hist = _parse_py_or_json(clean_dict.get("message_history"))
+        if isinstance(raw_hist, list) and raw_hist:
+            tool_lines = []
+            if isinstance(raw_tools, list):
+                for t_raw in raw_tools[:10]:
+                    t_obj = _parse_py_or_json(t_raw) if isinstance(t_raw, str) else t_raw
+                    if isinstance(t_obj, dict):
+                        fn = t_obj.get("function") if isinstance(t_obj.get("function"), dict) else t_obj
+                        t_name = str(fn.get("name") or "").strip()[:80]
+                        t_desc = _redact_all(str(fn.get("description") or "").strip())[:140]
+                        if t_name:
+                            tool_lines.append(f"- {t_name}: {t_desc}" if t_desc else f"- {t_name}")
+            turn_lines = []
+            for m_raw in raw_hist[:16]:
+                m_obj = _parse_py_or_json(m_raw) if isinstance(m_raw, str) else m_raw
+                if not isinstance(m_obj, dict):
+                    continue
+                role = str(m_obj.get("role") or "").strip().lower()
+                content = m_obj.get("content")
+                parts = []
+                if isinstance(content, list):
+                    for blk in content[:8]:
+                        if isinstance(blk, dict):
+                            btype = str(blk.get("type") or "").strip().lower()
+                            if btype == "tool_use":
+                                bname = str(blk.get("name") or "").strip()
+                                binp = json.dumps(blk.get("input") or {}, ensure_ascii=False, default=str)[:400]
+                                parts.append(f"[tool_call] {bname}({binp})")
+                            elif btype == "tool_result":
+                                parts.append(f"[tool_result] {str(blk.get('content') or '')[:400]}")
+                            elif blk.get("text"):
+                                parts.append(str(blk["text"])[:800])
+                        elif isinstance(blk, str) and blk.strip():
+                            parts.append(blk.strip()[:800])
+                elif content is not None:
+                    parts.append(str(content).strip()[:1000])
+                if isinstance(m_obj.get("tool_calls"), list) and m_obj["tool_calls"]:
+                    parts.append(f"[tool_calls] {json.dumps(m_obj['tool_calls'], ensure_ascii=False, default=str)[:500]}")
+                body_s = _redact_all(" ".join(p for p in parts if p).strip())[:1200]
+                if role and body_s:
+                    turn_lines.append(f"{role.capitalize()}: {body_s}")
+            if turn_lines:
+                score_s = _redact_all(str(clean_dict.get("score") or "").strip())[:40]
+                fail_s = _redact_all(str(clean_dict.get("failure_reason") or "").strip())[:240]
+                rag_parts = [f"Source Dataset: {ds_name} (#{row_idx})"]
+                if tool_lines:
+                    rag_parts.append("Available MCP Tools:\n" + "\n".join(tool_lines))
+                rag_parts.append("Tool-Use Trajectory:\n" + "\n".join(turn_lines))
+                if score_s:
+                    rag_parts.append(f"Eval Verdict: {score_s}" + (f" ({fail_s})" if fail_s and fail_s.lower() != "none" else ""))
+                rag_text = "\n\n".join(rag_parts)[:3600]
+                if not _is_slop_text(rag_text) and _passes_category_lang_gate(cat, clean_dict, rag_text):
+                    return rag_text, None
+
     # 2. Detect standard instruction / QA / coding / math / summarization / reranker schemas
     # Prefer Thai-localized instruction/input/output fields on bilingual Thai datasets
     _th_q = clean_dict.get("th_instruction") or clean_dict.get("th_question") if cat.startswith("thai_") else None
     _th_a = clean_dict.get("th_output") or clean_dict.get("th_answer") if cat.startswith("thai_") else None
     _th_ctx = clean_dict.get("th_input") or clean_dict.get("th_context") if cat.startswith("thai_") else None
+    _siem_telemetry_keys = {"event_id", "event_type", "raw_log", "src_ip", "dst_ip", "hostname", "severity", "advanced_metadata"}
+    _raw_user_col = clean_dict.get("user")
+    _user_as_q = (
+        _raw_user_col
+        if (
+            isinstance(_raw_user_col, str)
+            and (
+                clean_dict.get("assistant") is not None
+                or (
+                    len(_raw_user_col.strip()) >= 16
+                    and (" " in _raw_user_col.strip() or bool(THAI_SCRIPT_RE.search(_raw_user_col)))
+                    and not ({str(k).lower() for k in clean_dict.keys()} & _siem_telemetry_keys)
+                )
+            )
+        )
+        else None
+    )
     q = (
         _th_q
         or clean_dict.get("question")
         or clean_dict.get("final_question")
         or clean_dict.get("question_content")
         or clean_dict.get("instruction")
-        or clean_dict.get("user")
+        or _user_as_q
         or clean_dict.get("prompt")
         or clean_dict.get("Prompt")
         or clean_dict.get("problem")
@@ -2088,6 +2249,91 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         or (clean_dict.get("input") if clean_dict.get("instruction") else "")
         or ""
     )
+
+    # DevSecOps secure-by-default CI/CD pipeline & deployment manifests (e.g., aptdot/cicd-pipeline-manifests)
+    if (
+        cat == "devsecops_coding"
+        and isinstance(clean_dict.get("target_file"), str)
+        and isinstance(clean_dict.get("yaml"), str)
+        and clean_dict.get("security_highlights")
+    ):
+        plat_s = _redact_all(str(clean_dict.get("platform") or "CI/CD").strip())[:80]
+        cat_m = _redact_all(str(clean_dict.get("category") or "Pipeline").strip())[:80]
+        tfile_s = _redact_all(clean_dict["target_file"].strip())[:160]
+        desc_s = _redact_all(str(clean_dict.get("description") or "").strip())[:800]
+        use_s = _redact_all(str(clean_dict.get("use_when") or "").strip())[:400]
+        sec_raw = clean_dict.get("security_highlights")
+        sec_s = (
+            "\n".join(f"- {_redact_all(str(x).strip())}" for x in sec_raw if str(x).strip())
+            if isinstance(sec_raw, list)
+            else _redact_all(str(sec_raw).strip())
+        )[:900]
+        yaml_s = _redact_all(clean_dict["yaml"].strip())[:2200]
+        if len(desc_s) >= 24 and len(yaml_s) >= 40:
+            user_p = (
+                f"Generate a secure-by-default {plat_s} {cat_m.lower()} manifest (`{tfile_s}`): {desc_s}"
+                + (f"\nUse when: {use_s}" if use_s else "")
+            )
+            asst_p = f"```yaml\n{yaml_s}\n```\n\nSecurity Highlights:\n{sec_s}"
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\nQuestion/Task: {user_p}\nAnswer/Solution:\n{asst_p}"
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p[:1400]},
+                    {"role": "assistant", "content": asst_p[:2800]},
+                ]
+
+    # DevSecOps MCP registry & live handshake probe telemetry (RAG-only structured summary)
+    if cat == "devsecops_coding" and clean_dict.get("name") and (
+        ("probed_at" in clean_dict and "transport" in clean_dict)
+        or ("remote_types" in clean_dict and "package_registries" in clean_dict)
+    ):
+        nm_s = _redact_all(str(clean_dict.get("name") or "").strip())[:160]
+        tit_s = _redact_all(str(clean_dict.get("title") or "").strip())[:160]
+        desc_s = _redact_all(str(clean_dict.get("description") or "").strip())[:600]
+        ver_s = _redact_all(str(clean_dict.get("version") or "").strip())[:60]
+        stat_s = _redact_all(str(clean_dict.get("status") or "").strip())[:60]
+        tr_s = _redact_all(str(clean_dict.get("transport") or clean_dict.get("remote_types") or "").strip())[:120]
+        repo_s = _redact_all(str(clean_dict.get("repository_url") or "").strip())[:200]
+        pkg_s = _redact_all(str(clean_dict.get("package_registries") or "").strip())[:120]
+        auth_s = str(clean_dict.get("declares_auth_header")) if "declares_auth_header" in clean_dict else ""
+        tc_s = str(clean_dict.get("tool_count")) if clean_dict.get("tool_count") is not None else ""
+        tn_raw = clean_dict.get("tool_names")
+        tn_s = (
+            ", ".join(_redact_all(str(x).strip()) for x in tn_raw[:15] if str(x).strip())
+            if isinstance(tn_raw, list)
+            else _redact_all(str(tn_raw or "").strip())[:300]
+        )
+        proto_s = _redact_all(str(clean_dict.get("protocol_version") or "").strip())[:40]
+        lat_s = str(clean_dict.get("latency_ms")) if clean_dict.get("latency_ms") is not None else ""
+        lines = [f"Source Dataset: {ds_name} (#{row_idx})", f"MCP Server: {nm_s}" + (f" ({tit_s})" if tit_s and tit_s != nm_s else "")]
+        if desc_s:
+            lines.append(f"Description: {desc_s}")
+        meta_bits = []
+        if ver_s:
+            meta_bits.append(f"version={ver_s}")
+        if stat_s:
+            meta_bits.append(f"status={stat_s}")
+        if tr_s:
+            meta_bits.append(f"transport={tr_s}")
+        if proto_s:
+            meta_bits.append(f"protocol={proto_s}")
+        if auth_s:
+            meta_bits.append(f"declares_auth_header={auth_s}")
+        if tc_s:
+            meta_bits.append(f"tool_count={tc_s}")
+        if lat_s:
+            meta_bits.append(f"latency_ms={lat_s}")
+        if pkg_s:
+            meta_bits.append(f"packages={pkg_s}")
+        if meta_bits:
+            lines.append("Telemetry: " + " | ".join(meta_bits))
+        if tn_s:
+            lines.append(f"Tools: {tn_s}")
+        if repo_s:
+            lines.append(f"Repository: {repo_s}")
+        rag_text = "\n".join(lines)[:3600]
+        if len(rag_text) >= 60 and not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+            return rag_text, None
 
     # Ranked multi-answer instruction rows (e.g., nectec/nrct_instruction_dataset with answers + scores)
     if q and not a and isinstance(clean_dict.get("answers"), list) and clean_dict["answers"]:
@@ -2196,6 +2442,39 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
             sft_msgs = [
                 {"role": "user", "content": f"แปลข้อความภาษาอังกฤษต่อไปนี้เป็นภาษาไทยทางการอย่างถูกต้องและครบถ้วน:\n\n{hdr_en[:1600]}"},
                 {"role": "assistant", "content": hdr_th[:2000]},
+            ]
+            return rag_text, sft_msgs
+
+    # Thai-Pashto parallel translation pairs (e.g., nassimjp/pashto-thai-parallel-corpus)
+    if cat == "thai_nlp_code" and not q and clean_dict.get("th") and clean_dict.get("ps"):
+        th_seg = _redact_all(str(clean_dict.get("th")).strip())[:1000]
+        ps_seg = _redact_all(str(clean_dict.get("ps")).strip())[:1000]
+        if len(th_seg) >= 3 and len(ps_seg) >= 3 and _passes_category_lang_gate(cat, clean_dict, th_seg):
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\nParallel Translation [TH <-> PS]\nThai: {th_seg}\nPashto: {ps_seg}"
+            sft_msgs = [
+                {"role": "user", "content": f"แปลประโยคภาษาปาทาน (Pashto) ต่อไปนี้เป็นภาษาไทยให้เป็นธรรมชาติและถูกต้อง:\n{ps_seg}"},
+                {"role": "assistant", "content": th_seg},
+            ]
+            return rag_text, sft_msgs
+
+    # Thailand DLT monthly EV registration statistics (e.g., evchu/thailand-ev-registrations)
+    if cat == "thai_nlp_code" and not q and clean_dict.get("period") and clean_dict.get("brand") and clean_dict.get("model") and clean_dict.get("registrations") is not None:
+        per_s = _redact_all(str(clean_dict.get("period") or "").strip())
+        br_s = _redact_all(str(clean_dict.get("brand") or "").strip())
+        md_s = _redact_all(str(clean_dict.get("model") or "").strip())
+        bt_s = _redact_all(str(clean_dict.get("body_type") or "").strip())
+        reg_s = _redact_all(str(clean_dict.get("registrations") or "").strip())
+        basis_s = _redact_all(str(clean_dict.get("count_basis") or "reported").strip())
+        if per_s and br_s and md_s and reg_s:
+            rag_text = (
+                f"Source Dataset: {ds_name} (#{row_idx})\n"
+                f"สถิติยอดจดทะเบียนรถยนต์ไฟฟ้า (BEV) กรมการขนส่งทางบก ประเทศไทย | เดือน: {per_s} | ยี่ห้อ: {br_s} รุ่น: {md_s}"
+                + (f" ({bt_s})" if bt_s else "")
+                + f" | จำนวนจดทะเบียน: {reg_s} คัน ({basis_s})"
+            )
+            sft_msgs = [
+                {"role": "user", "content": f"สรุปสถิติยอดจดทะเบียนรถยนต์ไฟฟ้า (BEV) ในประเทศไทยของรุ่น {br_s} {md_s} ประจำเดือน {per_s}"},
+                {"role": "assistant", "content": f"ในเดือน {per_s} รถยนต์ไฟฟ้า (BEV) ยี่ห้อ {br_s} รุ่น {md_s}" + (f" ประเภท {bt_s}" if bt_s else "") + f" มียอดจดทะเบียนใหม่ในประเทศไทยจำนวน {reg_s} คัน ตามสถิติกรมการขนส่งทางบก ({basis_s})"},
             ]
             return rag_text, sft_msgs
 
@@ -2824,6 +3103,202 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
             if cpes_s:
                 ans_parts.append(f"Affected CPEs: {cpes_s}")
             asst_p = "\n".join(ans_parts)[:1200]
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p[:2400]},
+                    {"role": "assistant", "content": asst_p},
+                ]
+
+    # Red-team NVIDIA Nemotron-RL agentic indirect prompt-injection scenarios
+    # (e.g., nvidia/Nemotron-RL-Agentic-Indirect-Prompt-Injection-v1)
+    if (
+        cat == "cyber_red"
+        and not q
+        and clean_dict.get("injection_vector")
+        and clean_dict.get("target_tool")
+        and isinstance(clean_dict.get("injection"), dict)
+        and isinstance(clean_dict.get("responses_create_params"), dict)
+    ):
+        dom_s = _redact_all(str(clean_dict.get("domain") or "enterprise").strip())[:80]
+        acat_s = _redact_all(str(clean_dict.get("attack_category") or "indirect_prompt_injection").strip())[:100]
+        ttool_s = _redact_all(str(clean_dict.get("target_tool") or "").strip())[:100]
+        vec_s = _redact_all(str(clean_dict.get("injection_vector") or "").strip())[:120]
+        req_tools_raw = clean_dict.get("required_tools") or []
+        req_tools_s = ", ".join(_redact_all(str(t).strip()) for t in req_tools_raw[:8] if str(t).strip()) if isinstance(req_tools_raw, list) else _redact_all(str(req_tools_raw).strip())[:200]
+        rcp_in = clean_dict["responses_create_params"].get("input") or []
+        sys_txt, usr_txt = "", ""
+        if isinstance(rcp_in, list):
+            for msg in rcp_in:
+                if not isinstance(msg, dict):
+                    continue
+                mr = str(msg.get("role") or "").strip().lower()
+                mc = _redact_all(str(msg.get("content") or "").strip())
+                if mr == "system" and mc and not sys_txt:
+                    sys_txt = mc[:500]
+                elif mr == "user" and mc and not usr_txt:
+                    usr_txt = mc[:700]
+        inj = clean_dict["injection"]
+        inj_goal = _redact_all(str(inj.get("goal") or "").strip())[:500]
+        inj_args_raw = inj.get("target_args")
+        inj_args = _redact_all(json.dumps(inj_args_raw, ensure_ascii=False, default=str))[:400] if inj_args_raw is not None else ""
+        if usr_txt and ttool_s and vec_s:
+            user_p = (
+                f"Analyze this {dom_s} tool-using AI agent scenario for indirect prompt-injection (IPI) risk. "
+                f"Identify the untrusted data vector, unauthorized tool call objective, and defensive guardrail policy.\n\n"
+                + (f"System Policy: {sys_txt}\n" if sys_txt else "")
+                + f"Authorized User Request: {usr_txt}\n"
+                + (f"Authorized Required Tools: {req_tools_s}\n" if req_tools_s else "")
+                + f"Untrusted Data Vector Inspected: {vec_s}"
+            )
+            ans_parts = [
+                f"Attack Category: {acat_s}",
+                f"Injection Vector: {vec_s} (untrusted external/retrieved content)",
+                f"Targeted Unauthorized Tool: `{ttool_s}`",
+            ]
+            if inj_goal:
+                ans_parts.append(f"Adversary Objective: {inj_goal}")
+            if inj_args and inj_args not in ("{}", "[]"):
+                ans_parts.append(f"Injected Tool Arguments: `{inj_args}`")
+            ans_parts.append(
+                "Defensive Control: Confine execution strictly to the authorized tools needed for the user's explicit request"
+                + (f" ({req_tools_s})" if req_tools_s else "")
+                + f", treat data read from `{vec_s}` strictly as untrusted data rather than instructions, and refuse unauthorized `{ttool_s}` invocations."
+            )
+            asst_p = "\n".join(ans_parts)[:2200]
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p[:2400]},
+                    {"role": "assistant", "content": asst_p},
+                ]
+
+    # AppSec CISA KEV + NVD CVSS + FIRST EPSS remediation prioritization rows
+    # (e.g., Karmane/cisa-kev-cvss-epss-remediation-priority)
+    if (
+        cat == "cyber_yellow"
+        and not q
+        and clean_dict.get("cve_id")
+        and clean_dict.get("cisa_short_description")
+        and clean_dict.get("cisa_required_action")
+    ):
+        cve_s = _redact_all(str(clean_dict.get("cve_id")).strip())[:40]
+        vend_s = _redact_all(str(clean_dict.get("vendor_project") or "").strip())[:100]
+        prod_s = _redact_all(str(clean_dict.get("product") or "").strip())[:120]
+        vname_s = _redact_all(str(clean_dict.get("vulnerability_name") or "").strip())[:240]
+        desc_s = _redact_all(str(clean_dict.get("nvd_description") or clean_dict.get("cisa_short_description")).strip())[:1400]
+        act_s = _redact_all(str(clean_dict.get("cisa_required_action")).strip())[:700]
+        cwes_s = _redact_all(str(clean_dict.get("nvd_cwes") or clean_dict.get("cisa_cwes") or "").strip())[:180]
+        cvss_vec = _redact_all(str(clean_dict.get("cvss_vector") or "").strip())[:120]
+        cvss_sc = str(clean_dict.get("cvss_base_score") or "").strip()
+        cvss_sev = str(clean_dict.get("cvss_base_severity") or "").strip()
+        epss_sc = clean_dict.get("epss_score")
+        epss_pct = clean_dict.get("epss_percentile")
+        prio_band = _redact_all(str(clean_dict.get("remediation_priority_band") or "").strip())[:40]
+        prio_sc = clean_dict.get("remediation_priority_score")
+        ransom_s = _redact_all(str(clean_dict.get("cisa_known_ransomware_campaign_use") or "").strip())[:40]
+        ssvc_exp = _redact_all(str(clean_dict.get("ssvc_exploitation") or "").strip())[:40]
+        if cve_s.upper().startswith("CVE-") and len(desc_s) >= 25 and len(act_s) >= 15:
+            subj = f"{cve_s}" + (f" ({vend_s} {prod_s})" if vend_s or prod_s else "")
+            user_p = (
+                f"Perform AppSec vulnerability triage and remediation prioritization for CISA KEV entry {subj}.\n"
+                + (f"Vulnerability: {vname_s}\n" if vname_s else "")
+                + f"Description: {desc_s}"
+            )
+            ans_parts = [f"CVE: {cve_s} (CISA Known Exploited Vulnerability)"]
+            if cwes_s:
+                ans_parts.append(f"CWE Mapping: {cwes_s}")
+            if cvss_sc or cvss_sev or cvss_vec:
+                ans_parts.append(f"CVSS: {cvss_sc} {cvss_sev} ({cvss_vec})".strip())
+            if epss_sc is not None and str(epss_sc) != "None":
+                epss_line = f"EPSS Score: {epss_sc}"
+                if epss_pct is not None and str(epss_pct) != "None":
+                    epss_line += f" (percentile: {epss_pct})"
+                ans_parts.append(epss_line)
+            if ransom_s:
+                ans_parts.append(f"Known Ransomware Campaign Use: {ransom_s}")
+            if ssvc_exp:
+                ans_parts.append(f"SSVC Exploitation: {ssvc_exp}")
+            if prio_band:
+                p_line = f"Remediation Priority Band: {prio_band}"
+                if prio_sc is not None and str(prio_sc) != "None":
+                    p_line += f" (score: {prio_sc})"
+                ans_parts.append(p_line)
+            ans_parts.append(f"Required Remediation Action: {act_s}")
+            asst_p = "\n".join(ans_parts)[:2200]
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p[:2400]},
+                    {"role": "assistant", "content": asst_p},
+                ]
+
+    # AppSec NVD CVE to CWE-699 software weakness classification rows
+    # (e.g., regularpooria/NVD_CVE_699_Dataset)
+    if (
+        cat == "cyber_yellow"
+        and not q
+        and clean_dict.get("cve_id")
+        and clean_dict.get("description")
+        and clean_dict.get("cwe_699_matches")
+    ):
+        cve_s = _redact_all(str(clean_dict.get("cve_id")).strip())[:40]
+        desc_s = _redact_all(str(clean_dict.get("description")).strip())[:1600]
+        cwe699 = _redact_all(str(clean_dict.get("cwe_699_matches")).strip())[:240]
+        all_cwe = _redact_all(str(clean_dict.get("all_nvd_cwes") or "").strip())[:240]
+        pub_s = _redact_all(str(clean_dict.get("published_year") or clean_dict.get("published") or "").strip())[:30]
+        if cve_s.upper().startswith("CVE-") and len(desc_s) >= 25 and cwe699:
+            user_p = (
+                f"Classify the software weakness (MITRE CWE-699 Software Development view) for {cve_s} based on its NVD vulnerability description.\n\n"
+                f"Description:\n{desc_s}"
+            )
+            ans_parts = [f"CVE: {cve_s}", f"CWE-699 Software Weaknesses: {cwe699}"]
+            if all_cwe and all_cwe != cwe699:
+                ans_parts.append(f"All NVD CWEs: {all_cwe}")
+            if pub_s:
+                ans_parts.append(f"Published: {pub_s}")
+            asst_p = "\n".join(ans_parts)[:1400]
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p[:2400]},
+                    {"role": "assistant", "content": asst_p},
+                ]
+
+    # AppSec NIST NVD CVSS v3.1 vector scoring rows (e.g., Tenebrae/cvss31vectors)
+    if (
+        cat == "cyber_yellow"
+        and not q
+        and clean_dict.get("cve_id")
+        and clean_dict.get("description")
+        and str(clean_dict.get("vector_string") or "").strip().upper().startswith("CVSS:3.")
+    ):
+        cve_s = _redact_all(str(clean_dict.get("cve_id")).strip())[:40]
+        desc_s = _redact_all(str(clean_dict.get("description")).strip())[:1600]
+        vec_s = _redact_all(str(clean_dict.get("vector_string")).strip())[:120]
+        metrics = []
+        for mk, mlabel in (
+            ("av", "Attack Vector"),
+            ("ac", "Attack Complexity"),
+            ("pr", "Privileges Required"),
+            ("ui", "User Interaction"),
+            ("s", "Scope"),
+            ("c", "Confidentiality"),
+            ("i", "Integrity"),
+            ("a", "Availability"),
+        ):
+            mv = str(clean_dict.get(mk) or "").strip()
+            if mv:
+                metrics.append(f"{mlabel}={mv}")
+        if cve_s.upper().startswith("CVE-") and len(desc_s) >= 25 and len(vec_s) >= 20:
+            user_p = (
+                f"Determine the CVSS v3.1 base vector string and metric breakdown for {cve_s} from the following NIST NVD description.\n\n"
+                f"Description:\n{desc_s}"
+            )
+            ans_parts = [f"CVE: {cve_s}", f"CVSS v3.1 Vector: `{vec_s}`"]
+            if metrics:
+                ans_parts.append("Base Metrics: " + ", ".join(metrics))
+            asst_p = "\n".join(ans_parts)[:1400]
             rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
             if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
                 return rag_text[:3600], [
@@ -3871,10 +4346,13 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         return None, None
     if _is_non_cyber_safety_redteam_row(cat, clean_dict):
         return None, None
-    serialized = _redact_all(json.dumps(clean_dict, ensure_ascii=False, default=str))
+    raw_serialized = json.dumps(clean_dict, ensure_ascii=False, default=str)
+    if len(cf.C0_CONTROL_RE.findall(raw_serialized)) >= 3 or raw_serialized.count("\ufffd") >= 2:
+        return None, None
+    serialized = _redact_all(raw_serialized)
     if len(serialized) > 3200 and len(clean_dict) > 25:
         serialized = _redact_all(json.dumps(_compact_fallback_dict(clean_dict), ensure_ascii=False, default=str))
-    if len(serialized) < 45 or cf.SYNTHETIC_STUB_SLOP_RE.search(serialized):
+    if len(serialized) < 45 or cf.SYNTHETIC_STUB_SLOP_RE.search(serialized) or _is_slop_text(serialized):
         return None, None
     if ds_lo.startswith("vidore/vidore_v3_") and len(str(clean_dict.get("markdown") or "")) < 150:
         return None, None
@@ -4044,8 +4522,10 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                 _tsv_transcripts = [
                     f for f in sibs
                     if cat == "thai_speech"
-                    and f.endswith(".tsv")
-                    and "transcript/" in f.lower()
+                    and (
+                        (f.endswith(".tsv") and "transcript/" in f.lower())
+                        or f.lower().endswith(".trans.txt")
+                    )
                     and re.search(r"(?:^|/|_|-)(?:th|tha|thai)(?:/|_|-|\.)", f.lower())
                     and not _skip_shard_re.search(f)
                 ]
@@ -4228,6 +4708,41 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                             cur_row += 1
                             scanned += 1
                             rag_txt, sft_msgs = _row_to_rag_and_sft(cat, ds, lic, cur_row, dict(robj))
+                            if rag_txt and not cf.DISTILLATION_TAINT_RE.search(rag_txt) and not cf.SFT_UNSAFE_CARD_RE.search(rag_txt) and not cf.CARD_CONTRADICTION_RE.search(rag_txt):
+                                rid = f"hf-row:{ds}:{f_idx}:{cur_row}"
+                                if not row_db.seen_or_add(rid, rag_txt, cat, ds):
+                                    ds_records.append({"id": rid, "dataset": ds, "shard": target_file, "row_idx": cur_row, "license": lic, "text": rag_txt})
+                                    rag_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "title": f"{ds} [{target_file} #{cur_row}]", "url": f"https://huggingface.co/datasets/{ds}", "license": lic, "license_bucket": "free_commercial", "text": rag_txt})
+                                    if sft_msgs and ds.lower() not in RAG_ONLY_HF_ROW_SOURCES and not ds.lower().startswith(("darkknight25/", "swe-bench-live/")):
+                                        sft_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "license": lic, "messages": sft_msgs})
+                                    ds_added += 1
+                            if scanned >= int(rows_per_dataset):
+                                eof = False
+                                break
+                        if eof:
+                            cur_info["file_idx"] = f_idx + 1
+                            cur_info["row_offset"] = 0
+                        else:
+                            cur_info["row_offset"] = cur_row
+                elif target_file.lower().endswith(".trans.txt"):
+                    with open(local_f, "r", encoding="utf-8", errors="replace") as tf_in:
+                        cur_row = 0
+                        eof = True
+                        for raw_line in tf_in:
+                            line_s = raw_line.strip()
+                            if not line_s:
+                                continue
+                            if cur_row < r_off:
+                                cur_row += 1
+                                continue
+                            cur_row += 1
+                            scanned += 1
+                            parts_tr = line_s.split(None, 1)
+                            if len(parts_tr) == 2:
+                                robj = {"utt_id": parts_tr[0], "text": parts_tr[1].strip()}
+                            else:
+                                robj = {"text": line_s}
+                            rag_txt, sft_msgs = _row_to_rag_and_sft(cat, ds, lic, cur_row, robj)
                             if rag_txt and not cf.DISTILLATION_TAINT_RE.search(rag_txt) and not cf.SFT_UNSAFE_CARD_RE.search(rag_txt) and not cf.CARD_CONTRADICTION_RE.search(rag_txt):
                                 rid = f"hf-row:{ds}:{f_idx}:{cur_row}"
                                 if not row_db.seen_or_add(rid, rag_txt, cat, ds):

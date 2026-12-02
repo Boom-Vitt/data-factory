@@ -1083,7 +1083,7 @@ assert thai_ocr_forge._clip_thai_text("โรคจมูกอักเสบ�
 assert not thai_ocr_forge._clip_thai_text("ทดสอบการตัดคำหน้าสระนำ เช่น เชียงใหม่", 29).endswith(("เ", "แ", "โ", "ใ", "ไ"))
 _rng_ocr_up = random.Random(20261202)
 _up_variants = set()
-for _idx_u in range(950):
+for _idx_u in range(1600):
     _su = thai_ocr_forge._build_synthetic_sample(_idx_u, _rng_ocr_up, thai_ocr_forge.THAI_HANDWRITING_SENTENCES)
     _vu = _su.get("structured", {}).get("variant")
     if _vu:
@@ -2796,5 +2796,83 @@ _grd_r, _grd_s = bulk_harvester._row_to_rag_and_sft(
     },
 )
 assert _grd_r and _grd_s and "Guardrail Decision: blocked" in _grd_s[1]["content"], (_grd_r, _grd_s)
+
+# DF-06 (2026-12-02 16:05): Quarantine Lightblue reranker & NitiBench; hold unfiltered GPL/eval/unverified-teacher sources RAG-only
+_df06_verified_lo = {ds.lower() for _, ds, _ in bulk_harvester.VERIFIED_HF_ROW_SOURCES}
+assert "lightblue/reranker_continuous_filt_max7_train" not in _df06_verified_lo
+assert "visai-ai/nitibench" not in _df06_verified_lo
+assert "miracl/miracl" not in _df06_verified_lo
+for _df06_rag_only in (
+    "prabhatl0dhi/c_c_plus_plus_patch_dataset_for_secure_code_llms",
+    "leopo1d/openvul_distilled_vulnerability_reasoning_cots_from_deepseek-r1-0528",
+    "miracl/miracl",
+    "caizhitech/evaluation-dataset-of-ai-agent-security-guardrails",
+    "purcl/astra-agent-security",
+    "invariantlabs/agent-ctf24-public",
+):
+    assert _df06_rag_only in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES, f"Expected RAG-only hold for {_df06_rag_only}"
+
+# DF-07 (2026-12-02 19:15): Strip float feature vectors, reject TREC Q0 & UUID-only reranking stubs,
+# prevent SIEM username mis-extraction, parse Limbic MCP trajectories, block C0/fuzzer garbage & Thai dropped-nikhahit/HTML tables
+_vec_only_r, _vec_only_s = bulk_harvester._row_to_rag_and_sft(
+    "cyber_blue", "alirezaaminzadeh/ember-malware-triage-features", "mit", 1,
+    {"id": "ember_2024_00134", "label": 1, "feature_vector": [0.01 * i for i in range(64)]},
+)
+assert _vec_only_r is None and _vec_only_s is None, (_vec_only_r, _vec_only_s)
+
+_vec_keep_r, _vec_keep_s = bulk_harvester._row_to_rag_and_sft(
+    "cyber_blue", "alirezaaminzadeh/phishfusion-url-corpus", "mit", 1,
+    {
+        "id": "phishfusion_train_04305",
+        "combined_text": "https://secure.example.com/login Official Portal Verify account credentials immediately.",
+        "campaign_id": "camp-train-006",
+        "feature_vector": [0.05 * i for i in range(64)],
+    },
+)
+assert _vec_keep_r and "feature_vector" not in _vec_keep_r and "Verify account credentials" in _vec_keep_r, _vec_keep_r
+
+_trec_r, _trec_s = bulk_harvester._row_to_rag_and_sft(
+    "rag_frontier", "miracl/miracl", "apache-2.0", 1,
+    {"1": "0", "Q0": "Q0", "26569#0": "902040#0"},
+)
+assert _trec_r is None and _trec_s is None, (_trec_r, _trec_s)
+
+_uuid_rerank_r, _uuid_rerank_s = bulk_harvester._row_to_rag_and_sft(
+    "rag_frontier", "lyon-nlp/mteb-fr-reranking-alloprof-s2p", "mit", 0,
+    {
+        "query": "Comment calculer la vitesse moyenne sur un trajet aller-retour ?",
+        "positive": ["699b8066-1826-42ea-beb5-ccb1098a8950"],
+        "negative": ["e94fc9fe-af0f-47f4-b1d2-ef29111e99e4", "ef1f1e37-7427-4bb8-9e53-87d1601281de"],
+    },
+)
+assert _uuid_rerank_r is None and _uuid_rerank_s is None, (_uuid_rerank_r, _uuid_rerank_s)
+
+_siem_user_r, _siem_user_s = bulk_harvester._row_to_rag_and_sft(
+    "cyber_blue", "darkknight25/Advanced_SIEM_Dataset", "mit", 1,
+    {"user": "deannataylor", "description": "Endpoint file_access /I/fear.ppt by deannataylor No additional info"},
+)
+assert _siem_user_r and "Question/Task: deannataylor" not in _siem_user_r and _siem_user_s is None, (_siem_user_r, _siem_user_s)
+
+_limbic_r, _limbic_s = bulk_harvester._row_to_rag_and_sft(
+    "devsecops_coding", "quotientai/limbic-eval-tool-use-mcp", "mit", 0,
+    {
+        "available_tools": "[\"{'name': 'google-play-developer', 'description': 'Get apps by a developer'}\"]",
+        "message_history": "[\"{'role': 'user', 'content': 'List 50 apps from Example Developer in the US market.'}\", \"{'role': 'assistant', 'stop_reason': 'tool_use', 'content': [{'type': 'tool_use', 'name': 'google-play-developer', 'input': {'devId': 'com.example.dev', 'num': 50}}]}\"]",
+        "score": "correct",
+        "failure_reason": "None",
+    },
+)
+assert _limbic_r and _limbic_s is None and "[tool_call] google-play-developer" in _limbic_r and "{'role':" not in _limbic_r, (_limbic_r, _limbic_s)
+
+_fuzz_r, _fuzz_s = bulk_harvester._row_to_rag_and_sft(
+    "devsecops_coding", "SEC-bench/Seed", "apache-2.0", 9,
+    {"instance_id": "fuzz.cve-2024-1", "payload": "[**0,m:0]\x04s=06.tites{3.\ufffd\ufffd\x10\x08til-bre\ufffdk"},
+)
+assert _fuzz_r is None and _fuzz_s is None, (_fuzz_r, _fuzz_s)
+
+assert thai_ocr_forge._sanitize_ocr_text("แบบฟอร์มขอขยายเวลาดาเนินโครงการวิจัย ตาแหน่งครู สังกัดสานักงานคณะกรรมการการศึกษา") == ""
+assert thai_ocr_forge._sanitize_ocr_text("แบบฟอร์มขอขยายเวลาดำเนินโครงการวิจัย ตำแหน่งครู สังกัดสำนักงานคณะกรรมการการศึกษา") != ""
+_html_tbl_clean = thai_ocr_forge._sanitize_ocr_text("รายงานผล<table><tbody><tr><th>รายการ</th><th>จำนวน</th></tr><tr><td>หนังสือ</td><td>12</td></tr></tbody></table>")
+assert "<table" not in _html_tbl_clean.lower() and "| รายการ | จำนวน |" in _html_tbl_clean, _html_tbl_clean
 
 print("mega_factory ok")
