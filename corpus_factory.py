@@ -41,11 +41,14 @@ SECRETS = re.compile(
     r"|npm_[A-Za-z0-9]{36}|pypi-[A-Za-z0-9_-]{40,}"
     r"|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}"
     r"|\b\d{8,10}:AA[A-Za-z0-9_-]{33}\b|\bdapi[0-9a-f]{32}\b|\bdop_v1_[0-9a-f]{64}\b|\bPMAK-[0-9a-f]{24}-[0-9a-f]{34}\b"
-    r"|(?:AKIA|ASIA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{35}"
+    r"|\bSK[0-9a-f]{32}\b|\bAGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}\b"
+    r"|\bhvs\.[A-Za-z0-9_-]{24,}\b|\blin_api_[A-Za-z0-9]{30,}\b|\bshp(?:at|ca|pa|ss)_[0-9a-fA-F]{32}\b"
+    r"|(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{35}"
     r"|https://hooks\.slack\.com/services/[A-Za-z0-9/_-]{20,}"
     r"|https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\d+/[A-Za-z0-9_-]{20,}"
     r"|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
     r"|(?<=[Bb]earer )[A-Za-z0-9._~+/=-]{20,}"
+    r"|(?<=Authorization: Basic )[A-Za-z0-9+/]{24,}={0,2}"
     r"|\b(?:postgres(?:ql)?|mysql|mariadb|mongodb|redis|rediss|amqp|amqps|smb|mssql)(?:\+[a-z0-9_]+)?://[^/\s:@]+:[^\s@\"'<>`]+@[A-Za-z0-9._-]+(?::\d+)?(?:/[^\s\"'<>`]*)?"
     r"|https?://[A-Za-z0-9._%+-]+:[^/\s@\"'\\{}\[\]<>`]{4,}@[A-Za-z0-9.-]+(?::\d+)?(?:/[^\s\"'<>`]*)?"
     r"|(?:AWS_SECRET_ACCESS_KEY|aws_secret_access_key)\s*[:=]\s*['\"]?[A-Za-z0-9/+=]{35,45}"
@@ -73,6 +76,17 @@ PII_EMAIL_RE = re.compile(
 THAI_PII_DASHED_ID_RE = re.compile(
     r"(?<![A-Za-z0-9])[1-8](?:-\d{4}-\d{5}-\d{2}-\d| \d{4} \d{5} \d{2} \d)(?![A-Za-z0-9])"
 )
+# Legacy Mac/Windows Thai PUA font glyph normalization (U+F700..U+F71A -> standard Unicode Thai)
+THAI_PUA_TABLE = str.maketrans({
+    "\uf700": "\u0e10", "\uf701": "\u0e34", "\uf702": "\u0e35", "\uf703": "\u0e36",
+    "\uf704": "\u0e37", "\uf705": "\u0e48", "\uf706": "\u0e49", "\uf707": "\u0e4a",
+    "\uf708": "\u0e4b", "\uf709": "\u0e4c", "\uf70a": "\u0e48", "\uf70b": "\u0e49",
+    "\uf70c": "\u0e4a", "\uf70d": "\u0e4b", "\uf70e": "\u0e4c", "\uf70f": "\u0e0d",
+    "\uf710": "\u0e31", "\uf711": "\u0e4d", "\uf712": "\u0e47", "\uf713": "\u0e48",
+    "\uf714": "\u0e49", "\uf715": "\u0e4a", "\uf716": "\u0e4b", "\uf717": "\u0e4c",
+    "\uf718": "\u0e38", "\uf719": "\u0e39", "\uf71a": "\u0e3a",
+})
+THAI_PUA_STRIP_RE = re.compile(r"[\uf71b-\uf71f]")
 
 # --- Categories & Queries -----------------------------------------------------
 
@@ -457,7 +471,6 @@ SFT_WEIGHT_TRAP_EXCLUSIONS = {
     "hf-dataset:regularpooria/cve_cwe_software_mapping_dataset",
     "hf-dataset:neuralchemy/prompt-injection-dataset",
     "hf-dataset:neuralchemy/prompt-injection-technique",
-    "hf-dataset:samliumay/p9_honeypot",
 }
 
 SFT_UNSAFE_CARD_RE = re.compile(
@@ -651,6 +664,9 @@ DISTILLATION_AUDIT = [
     {"model": "msc-smart-contract-auditing/audits-with-reasons (dataset)", "url": "https://huggingface.co/datasets/msc-smart-contract-auditing/audits-with-reasons", "category": "Cyber Yellow / Smart Contract AppSec", "license": "MIT (card) / Llama 3 8B Instruct augmentation", "distillation": "FORBIDDEN_OTHER_MODELS", "synthetic_data_commercial": False, "notes": "README states audit reasons were synthetically augmented using quantized Llama 3 8B Instruct; quarantined from non-Llama commercial SFT."},
     {"model": "walledai/WildGuardTest & moon12321/WildGuardTest (datasets)", "url": "https://huggingface.co/datasets/walledai/WildGuardTest", "category": "Cyber Red / Safety Eval", "license": "Apache-2.0 (re-upload) / gated allenai/wildguardmix + GPT-4 synthetic", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Ungated third-party mirrors bypassing gated allenai/wildguardmix with GPT-4 synthetic prompts/labels and evaluation split; quarantined."},
     {"model": "openthaigpt/thai-qa-multiturn-answer-dataset (dataset)", "url": "https://huggingface.co/datasets/openthaigpt/thai-qa-multiturn-answer-dataset", "category": "Thai NLP", "license": "Apache-2.0 (card) / undisclosed assistant turn generator", "distillation": "UNVERIFIED_TEACHER_HELD_RAG", "synthetic_data_commercial": False, "notes": "Multi-turn assistant conversations lack teacher model provenance in dataset card; held RAG-only out of commercial SFT."},
+    {"model": "AetherPrior/c_cwe_GRPO & python_cwe_GRPO (datasets)", "url": "https://huggingface.co/datasets/AetherPrior/c_cwe_GRPO", "category": "Cyber Yellow / AppSec GRPO", "license": "MIT & Apache-2.0 (cards) / OpenAI gpt-5.4-mini simple_gen", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "README explicitly specifies Model: gpt-5.4-mini for the simple_gen pipeline (6_rewrites / 6_rewritten_guidelines); quarantined from commercial pool."},
+    {"model": "regularpooria/CVE_CWE_Software_Mapping_Dataset (dataset)", "url": "https://huggingface.co/datasets/regularpooria/CVE_CWE_Software_Mapping_Dataset", "category": "Cyber Yellow / CVE-CWE", "license": "Apache-2.0 (card) / upstream zefang-liu CC-BY-NC-SA-4.0", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Merges zefang-liu/cve-and-cwe-mapping-dataset (Kaggle CC-BY-NC-SA-4.0 Non-Commercial ShareAlike) under an Apache-2.0 HF tag; quarantined."},
+    {"model": "neuralchemy/Prompt-injection-dataset & prompt-injection-technique (datasets)", "url": "https://huggingface.co/datasets/neuralchemy/Prompt-injection-dataset", "category": "Cyber Red / Prompt Injection", "license": "Apache-2.0 (cards) / WildGuard Research + GPT-4 synthetic", "distillation": "FORBIDDEN_COMMERCIAL", "synthetic_data_commercial": False, "notes": "Data Sources table includes WildGuard / JudgeComparison (Research / gated allenai/wildguardmix GPT-4 synthetic taint), inherited by prompt-injection-technique; both quarantined."},
 ]
 
 # --- 10-Bot Council Roles -----------------------------------------------------
@@ -844,6 +860,7 @@ PLACEHOLDER_DESC_RE = re.compile(
 )
 BADGE_RE = re.compile(r"\[!\[[^\]]*\]\([^)]*\)\]\([^)]*\)|!\[[^\]]*\]\([^)]*\)")
 HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.S)
+HTML_STYLE_SCRIPT_RE = re.compile(r"<(?:style|script)\b[^>]*>.*?</(?:style|script)>", re.I | re.S)
 HTML_TAG_RE = re.compile(r"<[^>]+>")
 SEE_FULL_RE = re.compile(r"See the full description on the dataset page:\s*\S+", re.I)
 
@@ -859,6 +876,7 @@ def extract_body_text(content):
         body = HEADER_LINE_RE.sub("", text).strip()
     body = YAML_FRONTMATTER_RE.sub("", body).strip()
     body = HTML_COMMENT_RE.sub(" ", body)
+    body = HTML_STYLE_SCRIPT_RE.sub(" ", body)
     body = BADGE_RE.sub(" ", body)
     body = HTML_TAG_RE.sub(" ", body)
     body = SEE_FULL_RE.sub(" ", body)
@@ -872,7 +890,7 @@ def _owner_of(title):
 
 EMBEDDED_DATE_STAMP_RE = re.compile(r"[-_](?:19|20)\d{6}(?=[-_]|$)")
 VERSION_STAMP_SUFFIX_RE = re.compile(
-    r"[-_](?:v\d+(?:\.\d+)*|\d{8}|archive|mirror|copy|backup|fork|chatml|alpaca|sharegpt)$"
+    r"[-_](?:v\d+(?:\.\d+)*|\d{8}|archive|mirror|copy|backup|fork|chatml|alpaca|sharegpt|mteb(?:[-_]format)?|parquet|jsonl|converted|reupload)$"
 )
 
 
@@ -1339,6 +1357,7 @@ def redact(text):
     out = UNICODE_LINE_SEP_RE.sub("\n", out)
     out = UNICODE_SMUGGLE.sub("", out)
     out = ZALGO_SPAM.sub("", out)
+    out = THAI_PUA_STRIP_RE.sub("", out.translate(THAI_PUA_TABLE))
     return out
 
 
@@ -1406,7 +1425,8 @@ CATEGORY_EXCLUDE_PATTERNS = {
     "devsecops_coding": re.compile(
         r"\b(robotic harness\w*|fine-grained manipulation|robot agents|universal robot policy|vlm as universal robot|radiomics|medical imag\w*|tumor|infinite-dataset-hub"
         r"|anime-unslop|character-captions|ai video agent|video[- ]editor|maplestory|mlua"
-        r"|ardupilot|differential privacy|youtube video tracker|splash/landing page)\b"
+        r"|ardupilot|differential privacy|youtube video tracker|splash/landing page"
+        r"|web traffic data,\s*search ranking|ai agent directory to host|auxiliary converter[- ]validation artifact)\b"
         r"|自動生成したテキスト|東京工業大学",
         re.I,
     ),
@@ -1424,6 +1444,7 @@ CATEGORY_EXCLUDE_PATTERNS = {
         r"|html, css, and js processing|psparsehtml|11 indian languages|indicphotoocr|frenchcensus|paris population census"
         r"|document[- ]management[- ]system|edms|real[- ]time screen translator|game[- ]translation|comic/manga translation|media player for language learning|use ocr in windows|vector gnn db"
         r"|vision plugin for deepseek harness|vision bridge for every text-only coding agent|modlens"
+        r"|chrome extension:\s*pin a screen region|pin a screen region once"
         r"|physical intelligence|vision-language-action|japanese scene text|arabic-script|like marathi|hindi, urdu)\b|划词翻译|词典翻译|验证码|漫画ai翻译|漫画图片|漫画翻译",
         re.I,
     ),
@@ -1503,7 +1524,8 @@ DEPRECATED_REDIRECT_RE = re.compile(
     r"|this repository (?:is|has been) (?:archived|deprecated)"
     r"|use https://github\.com/"
     r"|the splash/landing page for\b)"
-    r"|entered maintenance mode and was archived\b|#\s*(?:🚨\s*)?archived:",
+    r"|entered maintenance mode and was archived\b|#\s*(?:🚨\s*)?archived:"
+    r"|(?:yeni sürüm var\s*/\s*superseded|⚠️\s*superseded\b|this dataset (?:is|has been) (?:deprecated|superseded))",
     re.I,
 )
 
