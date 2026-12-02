@@ -996,4 +996,17 @@ for _m in (
 ):
     assert _m in _audit_models, _m
 
+# 21. DF-10 Self-Evolution audit quarantines (WangchanX Gemini/Llama/Claude, Thai local NC/SA, Wizard Spider GPT-5.5, ThaiSafetyBench academic-only, Wiktionary SA)
+for _q2_ds, _q2_lic in (
+    ("hf-dataset:airesearch/WangchanX-Legal-ThaiCCL-RAG", "mit"),
+    ("hf-dataset:pythainlp/thai-local-instruction-v2", "cc-by-4.0"),
+    ("hf-dataset:pythainlp/thai-sent-local-v2", "cc-by-4.0"),
+    ("hf-dataset:the-mitre-corporation/wizard-spider-cyberattack-timeline-reconstruction", "apache-2.0"),
+    ("hf-dataset:typhoon-ai/ThaiSafetyBench", "apache-2.0"),
+):
+    assert cf.classify_license(_q2_lic, canonical_id=_q2_ds)[0] == "to_buy_or_restricted", _q2_ds
+    assert _q2_ds.lower() in cf.SFT_WEIGHT_TRAP_EXCLUSIONS, _q2_ds
+assert cf.classify_license("cc-by-3.0", canonical_id="hf-dataset:pythainlp/thai-idioms-instruction")[0] == "free_sharealike"
+assert "hf-dataset:pythainlp/thai-idioms-instruction" in cf.SFT_WEIGHT_TRAP_EXCLUSIONS
+
 print("corpus_factory ok")

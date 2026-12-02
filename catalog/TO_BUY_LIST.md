@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 05:58 UTC | Total items: 2192
+Updated: 2026-12-02 06:01 UTC | Total items: 2212
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2198,3 +2198,23 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `cyber_blue` | Raiders0786/web3-security-resources | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/Raiders0786/web3-security-resources |
 | high | `cyber_blue` | Securonix/AutonomousThreatSweeper | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/Securonix/AutonomousThreatSweeper |
 | high | `cyber_blue` | randomuserid/Adama | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/randomuserid/Adama |
+| medium | `cyber_red` | suleyilmaz/prompt_injection_samples_tr | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/suleyilmaz/prompt_injection_samples_tr |
+| medium | `cyber_red` | 404-OS/cibersecurity-synthetic-prompt-injections | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/404-OS/cibersecurity-synthetic-prompt-injections |
+| medium | `cyber_red` | Weni/WeniEval-prompt-injections | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Weni/WeniEval-prompt-injections |
+| medium | `cyber_red` | rikka-snow/translated-prompt-injections-vi | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/rikka-snow/translated-prompt-injections-vi |
+| high | `cyber_red` | GenAI-Security-Project/GenAI-Data-Security-Initiative | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/GenAI-Security-Project/GenAI-Data-Security-Initiative |
+| high | `cyber_red` | ultrasecurity/Storm-Breaker | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/ultrasecurity/Storm-Breaker |
+| high | `cyber_red` | nishu2402/HEAVEN-Autonomous-Penetration-Testing | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/nishu2402/HEAVEN-Autonomous-Penetration-Testing |
+| high | `cyber_yellow` | LANA-CyberSecurity/owasp-top10 | `other` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/LANA-CyberSecurity/owasp-top10 |
+| high | `cyber_yellow` | LinteAI/fincle-smart-contract-defi-vulnerability | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/LinteAI/fincle-smart-contract-defi-vulnerability |
+| medium | `cyber_yellow` | jhsu12/smart_contract_vulnerability_kaggle | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/jhsu12/smart_contract_vulnerability_kaggle |
+| high | `cyber_yellow` | juice-shop/pwning-juice-shop | `noassertion` | Card text contains private/non-commercial/unasserted license contradiction | https://github.com/juice-shop/pwning-juice-shop |
+| high | `cyber_yellow` | jegly/globalcve | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/jegly/globalcve |
+| high | `cyber_yellow` | mandiant/Vulnerability-Disclosures | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/mandiant/Vulnerability-Disclosures |
+| medium | `cyber_yellow` | semgrep/semgrep-gomod | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/semgrep/semgrep-gomod |
+| medium | `cyber_yellow` | semgrep/semgrep-scala | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/semgrep/semgrep-scala |
+| high | `cyber_yellow` | semgrep/semgrep-hcl | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/semgrep/semgrep-hcl |
+| high | `cyber_yellow` | semgrep/semgrep-kotlin | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/semgrep/semgrep-kotlin |
+| high | `cyber_yellow` | semgrep/semgrep-go | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/semgrep/semgrep-go |
+| medium | `cyber_yellow` | semgrep/semgrep-elixir | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/semgrep/semgrep-elixir |
+| high | `cyber_yellow` | semgrep/semgrep-powershell | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/semgrep/semgrep-powershell |
