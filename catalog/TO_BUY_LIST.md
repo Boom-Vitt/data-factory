@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 13:10 UTC | Total items: 2804
+Updated: 2026-12-02 13:17 UTC | Total items: 2815
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2810,3 +2810,14 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `thai_nlp_code` | Jnx03/kanitakorn-qwen-v33-calibration-thaiexam-clean-20260614 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Jnx03/kanitakorn-qwen-v33-calibration-thaiexam-clean-20260614 |
 | high | `thai_nlp_code` | Jnx03/kanitakorn-thaiexam-v33-option-boundary-worker-m-20260614 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Jnx03/kanitakorn-thaiexam-v33-option-boundary-worker-m-20260614 |
 | high | `thai_nlp_code` | li-lab/HealthBench-ProX | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/li-lab/HealthBench-ProX |
+| low | `thai_nlp_code` | Teera/RelationExtraction-NLG-Thai | `cc-by-nc-4.0` | Web-NLP-Thai.csv is machine-translated WebNLG (GEM/web_nlg CC-BY-NC-4.0 Non-Commercial over DBpedia CC-BY-SA-3.0) re-uploaded under an apache-2.0 HF tag | https://huggingface.co/datasets/Teera/RelationExtraction-NLG-Thai |
+| high | `cyber_yellow` | OWASP/www-project-top-10-for-large-language-model-applications | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/OWASP/www-project-top-10-for-large-language-model-applications |
+| high | `cyber_yellow` | AhmadHassan-BTed/SilentSniffer | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/AhmadHassan-BTed/SilentSniffer |
+| high | `cyber_yellow` | rapid7/metasploitable3 | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/rapid7/metasploitable3 |
+| high | `cyber_yellow` | semgrep/semgrep-r | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/semgrep/semgrep-r |
+| high | `cyber_yellow` | semgrep/semgrep-lua | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/semgrep/semgrep-lua |
+| high | `cyber_yellow` | semgrep/semgrep-php | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/semgrep/semgrep-php |
+| high | `cyber_yellow` | semgrep/semgrep-python | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/semgrep/semgrep-python |
+| medium | `cyber_yellow` | semgrep/semgrep-lang-template | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/semgrep/semgrep-lang-template |
+| high | `cyber_yellow` | semgrep/semgrep-bash | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/semgrep/semgrep-bash |
+| high | `cyber_yellow` | semgrep/semgrep-julia | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/semgrep/semgrep-julia |

@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-131017
+# 10-Bot Data Factory Council — round-20261202-131349
 
-- **Timestamp**: 2026-12-02T13:10:56.437406+00:00
+- **Timestamp**: 2026-12-02T13:16:21.375646+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 30 | **Duplicates Dropped**: 21
-- **Approved Free Commercial (RAG + Fine-tune)**: 8
-- **Approved ShareAlike (RAG only, flagged)**: 0
-- **Routed to To-Buy / License Wishlist**: 0
-- **Rejected (Low Quality)**: 1
+- **Candidates Scraped**: 266 | **Duplicates Dropped**: 243
+- **Approved Free Commercial (RAG + Fine-tune)**: 5
+- **Approved ShareAlike (RAG only, flagged)**: 2
+- **Routed to To-Buy / License Wishlist**: 10
+- **Rejected (Low Quality)**: 6
 
 ## 10-Bot Debate Summary
 
@@ -27,10 +27,10 @@
 |---|---:|---:|---|
 | `rag_frontier` | 0 | 0 | — |
 | `cyber_blue` | 0 | 0 | — |
-| `cyber_red` | 0 | 0 | — |
+| `cyber_red` | 3 | 2 | urbanadventurer/username-anarchy |
 | `cyber_purple` | 0 | 0 | — |
-| `cyber_yellow` | 0 | 0 | — |
-| `devsecops_coding` | 8 | 0 | csoai/gspc-mcp |
+| `cyber_yellow` | 2 | 0 | semgrep/semgrep-policies-gitops |
+| `devsecops_coding` | 0 | 0 | — |
 | `thai_ocr` | 0 | 0 | — |
 | `thai_speech` | 0 | 0 | — |
 | `thai_nlp_code` | 0 | 0 | — |
