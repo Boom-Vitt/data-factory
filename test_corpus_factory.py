@@ -971,7 +971,17 @@ assert cf.classify_license("cc-by-4.0", notes="Verified reasoning traces from th
 
 # 20. DF-06 License Gate audit (Malpedia NC + Dolly SA quarantine; Llama 3 / DeepSeek v1 / copyleft-SWE distillation audit)
 assert cf.classify_license("cc-by-4.0", canonical_id="hf-dataset:tonygarg/threat-intelligence-dataset")[0] == "to_buy_or_restricted"
+assert cf.classify_license("mit", canonical_id="hf-dataset:HYUKI5/xamxte__cve-to-cwe")[0] == "to_buy_or_restricted"
+assert cf.classify_license("mit", canonical_id="hf-dataset:msc-smart-contract-auditing/audits-with-reasons")[0] == "to_buy_or_restricted"
+assert cf.classify_license("apache-2.0", canonical_id="hf-dataset:walledai/WildGuardTest")[0] == "to_buy_or_restricted"
+assert cf.classify_license("apache-2.0", canonical_id="hf-dataset:moon12321/WildGuardTest")[0] == "to_buy_or_restricted"
 assert "hf-dataset:tonygarg/threat-intelligence-dataset" in cf.SFT_WEIGHT_TRAP_EXCLUSIONS
+assert "hf-dataset:openthaigpt/thai-qa-multiturn-answer-dataset" in cf.SFT_WEIGHT_TRAP_EXCLUSIONS
+assert "hf-dataset:aarish173/thaiscamcall" in cf.SFT_WEIGHT_TRAP_EXCLUSIONS
+assert not cf.is_relevant({
+    "source": "github", "category": "cyber_red", "title": "finlandhl/kali-ios", "tags": ["ios"],
+    "content": "Description: Run kali-ios tools on iPhone.",
+})
 _audit_models = {row["model"] for row in cf.DISTILLATION_AUDIT}
 for _m in (
     "tonygarg/threat-intelligence-dataset (dataset)",
@@ -980,6 +990,9 @@ for _m in (
     "mjbommar/linux-cve-dossiers (dataset)",
     "R2E-Gym/R2E-Gym-Subset & R2E-Gym-V1 (datasets)",
     "SWE-Factory/SWE-Factory-Gym (dataset)",
+    "msc-smart-contract-auditing/audits-with-reasons (dataset)",
+    "walledai/WildGuardTest & moon12321/WildGuardTest (datasets)",
+    "openthaigpt/thai-qa-multiturn-answer-dataset (dataset)",
 ):
     assert _m in _audit_models, _m
 

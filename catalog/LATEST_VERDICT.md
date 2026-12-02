@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-053822
+# 10-Bot Data Factory Council — round-20261202-055606
 
-- **Timestamp**: 2026-12-02T05:47:47.332412+00:00
+- **Timestamp**: 2026-12-02T05:58:22.016624+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 1013 | **Duplicates Dropped**: 862
-- **Approved Free Commercial (RAG + Fine-tune)**: 37
+- **Candidates Scraped**: 183 | **Duplicates Dropped**: 155
+- **Approved Free Commercial (RAG + Fine-tune)**: 10
 - **Approved ShareAlike (RAG only, flagged)**: 4
-- **Routed to To-Buy / License Wishlist**: 34
-- **Rejected (Low Quality)**: 76
+- **Routed to To-Buy / License Wishlist**: 13
+- **Rejected (Low Quality)**: 1
 
 ## 10-Bot Debate Summary
 
@@ -25,12 +25,12 @@
 
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
-| `rag_frontier` | 12 | 0 | postgresml/postgresml |
-| `cyber_blue` | 2 | 0 | Sec-Link/Argus-Agentic-SOC-Platform |
-| `cyber_red` | 6 | 3 | trailofbits/anamorpher |
-| `cyber_purple` | 1 | 0 | sambanovasystems/attackqa |
-| `cyber_yellow` | 3 | 0 | auren-research/cve-sft-v5 |
-| `devsecops_coding` | 12 | 1 | IntelligenceLab/Long-Horizon-Terminal-Bench |
-| `thai_ocr` | 1 | 0 | thiagotigaz/ocr-it |
+| `rag_frontier` | 0 | 0 | — |
+| `cyber_blue` | 9 | 4 | Tommy-yw/RunbookHermes |
+| `cyber_red` | 0 | 0 | — |
+| `cyber_purple` | 1 | 0 | sarahwei/cyber_MITRE_technique_CTI_dataset_v16 |
+| `cyber_yellow` | 0 | 0 | — |
+| `devsecops_coding` | 0 | 0 | — |
+| `thai_ocr` | 0 | 0 | — |
 | `thai_speech` | 0 | 0 | — |
 | `thai_nlp_code` | 0 | 0 | — |

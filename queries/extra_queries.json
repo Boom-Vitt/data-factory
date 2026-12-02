@@ -1706,7 +1706,10 @@
       "all:((\"mobile forensics\" OR \"SQLite forensics\" OR \"artifact analysis\" OR \"Sysmon\" OR \"STIX 2.1\") AND (\"DFIR\" OR \"incident response\" OR \"detection\" OR \"threat intelligence\")) AND cat:cs.CR",
       "all:((\"AuditBench\" OR \"AIDA\" OR \"Cyber Defense Benchmark\" OR \"Policy-Guided Threat Hunting\") AND (\"SOC\" OR \"SIEM\" OR \"threat hunting\" OR \"alert triage\" OR \"audit logs\")) AND cat:cs.CR",
       "all:((\"Event-Centric Explainability\" OR \"multi-agent LLM\" OR \"reasoning-enabled language models\") AND (\"DFIR\" OR \"digital forensics\" OR \"endpoint detection\" OR \"SOC\" OR \"alert triage\")) AND cat:cs.CR",
-      "all:((\"CloudTrail\" OR \"Wazuh\" OR \"YARA-X\" OR \"OTRF Security-Datasets\" OR \"PCAP IDS\") AND (\"intrusion detection\" OR \"threat hunting\" OR \"malware\" OR \"forensics\")) AND cat:cs.CR"
+      "all:((\"CloudTrail\" OR \"Wazuh\" OR \"YARA-X\" OR \"OTRF Security-Datasets\" OR \"PCAP IDS\") AND (\"intrusion detection\" OR \"threat hunting\" OR \"malware\" OR \"forensics\")) AND cat:cs.CR",
+      "all:((\"Sigma-Hunter\" OR \"RuleGenie\" OR \"Autonomous SOC Operations\" OR \"Syntax Query Metadata\") AND (\"Sigma\" OR \"SIEM\" OR \"SOC\" OR \"threat hunting\" OR \"detection\")) AND cat:cs.CR",
+      "all:((\"Trident\" OR \"ADR-Bench\" OR \"Agentic AI Detection and Response\" OR \"SOC-AgentBench\") AND (\"malware\" OR \"SOC\" OR \"endpoint\" OR \"detection\" OR \"triage\")) AND (cat:cs.CR OR cat:cs.AI)",
+      "all:((\"Wazuh\" OR \"OpenRelik\" OR \"Velociraptor\" OR \"Rustinel\" OR \"YARA-X\") AND (\"SIEM\" OR \"DFIR\" OR \"alert triage\" OR \"endpoint detection\" OR \"forensics\")) AND cat:cs.CR"
     ],
     "hf_datasets": [
       {
@@ -1999,6 +2002,60 @@
         "author": "alirezaaminzadeh",
         "sort": "downloads",
         "limit": 6
+      },
+      {
+        "search": "wazuh-alert-analyst",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "soc-agent-bench",
+        "author": "alirezaaminzadeh",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "cybersecurity-sft-100k",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "BCCC-CSE-CIC-IDS2018",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "Ransomware_PE_Header",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "EDR_Telemetry_Sample",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "DFIR-Metric",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "soc-analyst-fr",
+        "author": "AYI-NEDJIMI",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "zero-trust-en",
+        "author": "AYI-NEDJIMI",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "Phishing_Link_Pattern",
+        "author": "darkknight25",
+        "sort": "downloads",
+        "limit": 6
       }
     ],
     "github": [
@@ -2055,7 +2112,15 @@
       "org:VirusTotal yara-x",
       "org:simbianai cyber_defense_benchmark",
       "\"Hatchepsoute/sigma-rules\" OR \"SIGMA_Rules\" OR \"yara-x\" sigma OR yara pushed:>2025-06-01",
-      "(\"soc-agent\" OR \"alert-triage\" OR \"cloudtrail\" OR \"dfir\") (\"sigma\" OR \"wazuh\" OR \"velociraptor\" OR \"threat-hunting\") stars:>20 pushed:>2026-01-01"
+      "(\"soc-agent\" OR \"alert-triage\" OR \"cloudtrail\" OR \"dfir\") (\"sigma\" OR \"wazuh\" OR \"velociraptor\" OR \"threat-hunting\") stars:>20 pushed:>2026-01-01",
+      "repo:ThreatDefence/agentic-attack-detections",
+      "repo:timescale/rsigma",
+      "repo:Karib0u/rustinel",
+      "repo:depalmar/ai-dfir-toolkit",
+      "repo:gensecaihq/Wazuh-MCP-Server",
+      "repo:Digital-Defense-Institute/openrelik-pipeline",
+      "repo:sublime-security/sublime-rules",
+      "repo:Agent-Threat-Rule/agent-threat-rules"
     ]
   },
   "cyber_red": {
@@ -2077,7 +2142,9 @@
       "all:((\"REDAgentBench\" OR \"NRT-Bench\" OR \"AdversaBench\" OR \"FinRedTeamBench\" OR \"multi-turn red teaming\") AND (\"red teaming\" OR \"LLM\" OR \"agent\" OR \"sandbox\" OR \"benchmark\")) AND (cat:cs.CR OR cat:cs.AI OR cat:cs.CL)",
       "all:((\"indirect prompt injection\" OR \"agentic prompt injection\" OR \"OWASP Agentic\" OR \"trust boundary\") AND (\"tool-use\" OR \"MCP\" OR \"RAG\" OR \"red teaming\" OR \"MITRE ATLAS\")) AND (cat:cs.CR OR cat:cs.AI)",
       "all:((\"MCPSecBench\" OR \"MCP Security Bench\" OR \"Tool Description Poisoning\" OR \"MCP-TDP\" OR \"MCP security\") AND (\"Model Context Protocol\" OR \"LLM\" OR \"agent\" OR \"benchmark\" OR \"red teaming\")) AND (cat:cs.CR OR cat:cs.AI)",
-      "all:((\"RIFT-Bench\" OR \"AgentRedBench\" OR \"Red-Teaming the Agentic Red-Team\" OR \"AgentRedGuard\") AND (\"red teaming\" OR \"agentic\" OR \"prompt injection\" OR \"benchmark\" OR \"LLM\")) AND (cat:cs.CR OR cat:cs.AI)"
+      "all:((\"RIFT-Bench\" OR \"AgentRedBench\" OR \"Red-Teaming the Agentic Red-Team\" OR \"AgentRedGuard\") AND (\"red teaming\" OR \"agentic\" OR \"prompt injection\" OR \"benchmark\" OR \"LLM\")) AND (cat:cs.CR OR cat:cs.AI)",
+      "all:((\"Autonomous Adversary\" OR \"PentestEval\" OR \"Red-MIRROR\" OR \"MITRE Caldera\") AND (\"MITRE ATT&CK\" OR \"penetration testing\" OR \"adversary emulation\" OR \"red teaming\")) AND (cat:cs.CR OR cat:cs.AI)",
+      "all:((\"LLM-driven penetration testing\" OR \"autonomous pentesting\" OR \"RLVR\") AND (\"red team\" OR \"vulnerability exploitation\" OR \"adversary emulation\" OR \"benchmark\")) AND (cat:cs.CR OR cat:cs.AI)"
     ],
     "hf_datasets": [
       {
@@ -2254,6 +2321,36 @@
         "search": "pentest-checklist",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "llm-security-en",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "asrt-attacks",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "prompt-injection-technique",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "wallet-prompt-injection",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "RED_team_tactics_dataset",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "agent-security-exam-bank",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -2280,7 +2377,9 @@
       "(\"ctf-benchmark\" OR \"cyber-eval\" OR \"red-team-benchmark\" OR \"llm-red-teaming\") stars:>25 pushed:>2025-01-01",
       "(\"REDAgentBench\" OR \"NRT-Bench\" OR \"AdversaBench\" OR \"benigntwin\" OR \"indirect-prompt-injection\") security OR redteam stars:>10 pushed:>2025-01-01",
       "(\"mitre-atlas\" OR \"owasp-asi\" OR \"agentic-security\") (\"red-team\" OR \"benchmark\" OR \"adversarial\") stars:>15 pushed:>2025-01-01",
-      "(\"MCPSecBench\" OR \"mcp-security-benchmark\" OR \"RIFT-Bench\" OR \"AgentRedBench\" OR \"mcp-poisoning\") security OR benchmark stars:>5 pushed:>2025-06-01"
+      "(\"MCPSecBench\" OR \"mcp-security-benchmark\" OR \"RIFT-Bench\" OR \"AgentRedBench\" OR \"mcp-poisoning\") security OR benchmark stars:>5 pushed:>2025-06-01",
+      "(\"PentestEval\" OR \"Red-MIRROR\" OR \"Autonomous Adversary\" OR \"autonomous-pentesting\") (\"red-team\" OR \"pentest\" OR \"mitre-attack\") stars:>5 pushed:>2025-06-01",
+      "(\"mitre-atlas\" OR \"asrt\" OR \"prompt-injection-benchmark\") (\"agentic\" OR \"red-teaming\" OR \"jailbreak\") stars:>10 pushed:>2025-06-01"
     ]
   },
   "cyber_purple": {
@@ -2313,7 +2412,10 @@
       "all:((\"Instrumented Purple Teaming\" OR \"bidirectional knowledge graph\" OR \"measurable detection improvement\") AND (\"ATT&CK\" OR \"D3FEND\" OR \"Sigma\" OR \"purple team\")) AND (cat:cs.CR OR cat:cs.AI)",
       "all:((\"autonomous cyber defense\" OR \"risk-aware cyber defense\" OR \"EDR evasion detection\") AND (\"MITRE ATT&CK\" OR \"MITRE D3FEND\" OR \"detection rule\" OR \"Sigma\" OR \"KQL\")) AND (cat:cs.CR OR cat:cs.AI)",
       "all:((\"purple team\" OR \"breach and attack simulation\" OR \"attack-defense\" OR \"autonomous cyber operations\" OR \"CAGE challenge\") AND (\"MITRE ATT&CK\" OR \"detection engineering\" OR \"SIEM\" OR \"SOC\")) AND (cat:cs.CR OR cat:cs.AI)",
-      "all:((\"Sigma\" OR \"KQL\" OR \"YARA\" OR \"D3FEND\") AND (\"detection validation\" OR \"telemetry mapping\" OR \"attack emulation\" OR \"threat hunting\")) AND cat:cs.CR"
+      "all:((\"Sigma\" OR \"KQL\" OR \"YARA\" OR \"D3FEND\") AND (\"detection validation\" OR \"telemetry mapping\" OR \"attack emulation\" OR \"threat hunting\")) AND cat:cs.CR",
+      "all:((\"BypassGym\" OR \"End-to-End Adversary Emulation\" OR \"Caldera playbooks\" OR \"ABLE\") AND (\"MITRE ATT&CK\" OR \"YARA\" OR \"endpoint defense\" OR \"sandbox evasion\" OR \"purple team\")) AND cat:cs.CR",
+      "all:((\"agentic attack detection\" OR \"honeypot LLM\" OR \"honeytoken\" OR \"anti-forensic\") AND (\"MITRE ATT&CK\" OR \"D3FEND\" OR \"Sigma\" OR \"detection engineering\")) AND (cat:cs.CR OR cat:cs.AI)",
+      "all:((\"CVE to ATT&CK\" OR \"vulnerability attack techniques\" OR \"cybersec retrieval benchmark\") AND (\"MITRE ATT&CK\" OR \"detection\" OR \"threat intelligence\" OR \"purple team\")) AND cat:cs.CR"
     ],
     "hf_datasets": [
       {
@@ -2717,6 +2819,47 @@
         "search": "soc-agent-traces",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "cybersec-retrieval-benchmark",
+        "author": "alirezaaminzadeh",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "wizard-spider-cyberattack-timeline",
+        "author": "the-mitre-corporation",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "ANTI_forensic",
+        "author": "darkknight25",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "APT_STYLE_Privilege_Escalation",
+        "author": "darkknight25",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "CyberSec-Bench",
+        "author": "AYI-NEDJIMI",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "ai-cybersecurity-en",
+        "author": "AYI-NEDJIMI",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "p9_honeypot",
+        "sort": "downloads",
+        "limit": 6
       }
     ],
     "github": [
@@ -2773,7 +2916,13 @@
       "(\"Detection-Engineering-Framework\" OR \"agentic-detection-engineering\" OR \"UniRule\" OR \"AUTOSIGMA\") sigma OR mitre",
       "(\"mitre-d3fend\" OR \"d3fend\" OR \"caldera\" OR \"atomic-red-team\") (\"sigma\" OR \"kql\" OR \"detection-engineering\" OR \"purple-team\") stars:>15 pushed:>2026-01-01",
       "(\"atomic-red-team\" OR \"caldera\" OR \"stratus-red-team\" OR \"attack-flow\") (\"detection\" OR \"sigma\" OR \"purple-team\" OR \"telemetry\") stars:>20 pushed:>2025-06-01",
-      "(\"mitre-attack\" OR \"d3fend\" OR \"sigma-rules\") (\"detection-engineering\" OR \"purple-team\" OR \"benchmark\" OR \"dataset\") stars:>15 pushed:>2025-06-01"
+      "(\"mitre-attack\" OR \"d3fend\" OR \"sigma-rules\") (\"detection-engineering\" OR \"purple-team\" OR \"benchmark\" OR \"dataset\") stars:>15 pushed:>2025-06-01",
+      "repo:joshuagodwin7929/Purple-Team-Automation",
+      "repo:sowmiksudo/GenVirus",
+      "repo:meltedinhex/analyst-ai-pack",
+      "repo:mukul975/Anthropic-Cybersecurity-Skills",
+      "repo:ja1sh/artex-defense",
+      "repo:samliumay/making_a_honeypot_model"
     ]
   },
   "cyber_yellow": {
@@ -2795,7 +2944,9 @@
       "all:((\"SWEADV\" OR \"RiskyPy\" OR \"PATCHEVAL\" OR \"CWE-bench\" OR \"adversarial program repair\") AND (\"vulnerability\" OR \"CWE\" OR \"SAST\" OR \"repair\" OR \"OWASP\")) AND (cat:cs.CR OR cat:cs.SE)",
       "all:((\"SAST false positive\" OR \"LLM-SAST\" OR \"CWE Top 25\" OR \"OWASP Benchmark\") AND (\"CodeQL\" OR \"Semgrep\" OR \"Bandit\" OR \"triage\" OR \"static analysis\")) AND (cat:cs.CR OR cat:cs.SE)",
       "all:((\"SastBench\" OR \"CrossCommitVuln-Bench\" OR \"L-AVRBench\" OR \"VulnRepairBench\" OR \"PatchBench\") AND (\"SAST\" OR \"vulnerability repair\" OR \"CWE\" OR \"CVE\" OR \"patching\")) AND (cat:cs.CR OR cat:cs.SE)",
-      "all:((\"Adaptive Hierarchical Evaluation\" OR \"CWE Prediction\" OR \"multi-commit\" OR \"execution-verified\") AND (\"SAST\" OR \"CWE\" OR \"vulnerability\" OR \"secure coding\" OR \"Python\")) AND (cat:cs.CR OR cat:cs.SE)"
+      "all:((\"Adaptive Hierarchical Evaluation\" OR \"CWE Prediction\" OR \"multi-commit\" OR \"execution-verified\") AND (\"SAST\" OR \"CWE\" OR \"vulnerability\" OR \"secure coding\" OR \"Python\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"RealSec-bench\" OR \"Vul4Py\" OR \"SecRepoBench\" OR \"ChainVul\" OR \"LiLCVE\") AND (\"vulnerability repair\" OR \"secure coding\" OR \"CWE\" OR \"SAST\" OR \"benchmark\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"SafeGenBench\" OR \"SecTDD\" OR \"LLM-in-the-Loop vulnerabilities\" OR \"Vulnerability Patching Benchmarks\") AND (\"CWE\" OR \"CVE\" OR \"SAST\" OR \"patch\" OR \"repair\")) AND (cat:cs.CR OR cat:cs.SE)"
     ],
     "hf_datasets": [
       {
@@ -2962,6 +3113,41 @@
         "search": "owasp-top10",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "cve-top100-en",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "vulnpriority-cve-corpus",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "owasp-mitre-eu-ai-act",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "CVE_CWE_Software_Mapping",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "c_cwe_GRPO",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "python_cwe_GRPO",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "Smart_Contract_Vulnerability",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -2987,7 +3173,9 @@
       "(\"cwe-mapping\" OR \"cve-triage\" OR \"epss\" OR \"vuln-repair\") security stars:>25 pushed:>2025-01-01",
       "(\"PATCHEVAL\" OR \"SWEADV\" OR \"RiskyPy\" OR \"cwe-bench\" OR \"llm-sast\") vulnerability OR repair OR sast stars:>5 pushed:>2025-01-01",
       "(\"owasp-benchmark\" OR \"bandit\" OR \"semgrep\" OR \"codeql\") (\"false positive\" OR \"triage\") (\"llm\" OR \"agent\") stars:>15 pushed:>2025-01-01",
-      "(\"CrossCommitVuln-Bench\" OR \"SastBench\" OR \"L-AVRBench\" OR \"VulnRepairBench\" OR \"PatchBench\") vulnerability OR sast OR repair stars:>5 pushed:>2025-06-01"
+      "(\"CrossCommitVuln-Bench\" OR \"SastBench\" OR \"L-AVRBench\" OR \"VulnRepairBench\" OR \"PatchBench\") vulnerability OR sast OR repair stars:>5 pushed:>2025-06-01",
+      "(\"RealSec-bench\" OR \"Vul4Py\" OR \"SecRepoBench\" OR \"ChainVul\" OR \"LiLCVE\") (vulnerability OR repair OR cwe OR sast) stars:>3 pushed:>2025-06-01",
+      "(\"SafeGenBench\" OR \"SecTDD\" OR \"owasp-mitre\" OR \"cwe-grpo\") (security OR appsec OR sast OR vulnerability) stars:>5 pushed:>2025-06-01"
     ]
   },
   "devsecops_coding": {

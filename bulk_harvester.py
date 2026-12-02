@@ -109,6 +109,34 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "r2e-gym/r2e-gym-subset",
     "r2e-gym/r2e-gym-v1",
     "swe-factory/swe-factory-gym",
+    "openthaigpt/thai-qa-multiturn-answer-dataset",
+    "iapp/openai_humaneval-th",
+    "iapp/math-500-th",
+    "pythainlp/blognone_news",
+    "airesearch/thai-bar-exam-judging",
+    "typhoon-ai/gigaspeech2-typhoon",
+    "lomasub/thai_asr_corrected",
+    "wayu-ai/thai-aligner-bench",
+    "wayu-ai/thai-tts-keyword-bench",
+    "wayu-ai/thai-tts-pause-bench",
+    "kadirnar/codecbench-multilingual-v1",
+    "jayan12321/rag-evaluation-benchmark",
+    "llmware/rag_instruct_test_dataset2_financial_0.1",
+    "kholil-lil/wazuh-alerts",
+    "yoonholee/agent-skill-malware",
+    "threatcluster/ransomware-leak-site-victims",
+    "infosecn1nja/soc-triage-golden",
+    "stindardlogic/cybersecurity-sft-100k",
+    "samliumay/p9_honeypot",
+    "alirezaaminzadeh/cybersec-retrieval-benchmark",
+    "cycloevan/ransomware_pe_header_feature_dataset",
+    "fenar/sec_ops",
+    "swe-bench-live/repo-build-test-benchmark",
+    "msc-smart-contract-auditing/vulnerability-severity-classification",
+    "msc-smart-contract-auditing/vulnerable-functions-base",
+    "potsawee/thai_dialect_mcq",
+    "pythainlp/makhamtts-dataset",
+    "pythainlp/som_tts_dataset",
 }
 
 SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
@@ -158,7 +186,7 @@ def _extract_json_rows(raw_obj):
         return raw_obj
     if not isinstance(raw_obj, dict):
         return []
-    for key in ("data", "rows", "cases", "items", "records", "examples", "entries", "checklists", "samples", "benchmarks"):
+    for key in ("data", "rows", "cases", "items", "records", "examples", "entries", "checklists", "samples", "benchmarks", "cves", "vulnerabilities", "attacks", "findings"):
         val = raw_obj.get(key)
         if isinstance(val, list) and val:
             return val
@@ -180,9 +208,7 @@ VERIFIED_HF_ROW_SOURCES = [
     ("thai_nlp_code", "VISAI-AI/nitibench-statute", "mit"),
     ("thai_nlp_code", "VISAI-AI/thai-gazette-evidence-retrieval", "cc-by-4.0"),
     ("thai_nlp_code", "iapp/iapp_wiki_qa_squad", "mit"),
-    ("thai_nlp_code", "iapp/openai_humaneval-th", "mit"),
     ("thai_nlp_code", "iapp/code_generation_lite-th", "mit"),
-    ("thai_nlp_code", "iapp/math-500-th", "mit"),
     ("thai_nlp_code", "iapp/rag_thai_laws", "mit"),
     ("thai_nlp_code", "aisingapore/Small-SEA-Instruct-2602", "odc-by"),
     ("thai_nlp_code", "typhoon-ai/thai_exam", "apache-2.0"),
@@ -207,7 +233,6 @@ VERIFIED_HF_ROW_SOURCES = [
     ("thai_nlp_code", "pythainlp/thai-constitution-corpus", "cc0-1.0"),
     ("thai_nlp_code", "airesearch/thai-bar-exam-judging", "cc-by-4.0"),
     ("thai_nlp_code", "typhoon-ai/typhoon-s-sovereign-capability-dataset", "odc-by"),
-    ("thai_nlp_code", "openthaigpt/thai-qa-multiturn-answer-dataset", "apache-2.0"),
     ("thai_nlp_code", "aisingapore/SEA-PILE-v2", "odc-by"),
     ("thai_nlp_code", "pythainlp/thaigov-v2-corpus-31032024", "cc0-1.0"),
     ("thai_nlp_code", "pythainlp/jusci-website", "cc-by-3.0"),
@@ -268,9 +293,7 @@ VERIFIED_HF_ROW_SOURCES = [
     ("rag_frontier", "ad6398/m3docvqa", "apache-2.0"),
     ("rag_frontier", "YqjMartin/AgenticRAGTracer", "cc-by-4.0"),
     ("rag_frontier", "ruslanmv/moc-rag-benchmark", "apache-2.0"),
-    ("rag_frontier", "llmware/rag_instruct_test_dataset2_financial_0.1", "apache-2.0"),
     ("rag_frontier", "ibm-research/duorc", "mit"),
-    ("rag_frontier", "Jayan12321/rag-evaluation-benchmark", "mit"),
     ("rag_frontier", "Namra-5/biosearch-retrieval-benchmark", "cc-by-4.0"),
     ("rag_frontier", "alea-institute/alea-multihop-qa", "cc-by-4.0"),
     ("rag_frontier", "alea-institute/alea-answer-present-qa", "cc-by-4.0"),
@@ -339,6 +362,16 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_blue", "poliana-moraes/alertas-soc-triagem", "apache-2.0"),
     ("cyber_blue", "alirezaaminzadeh/soc-agent-traces-100k", "apache-2.0"),
     ("cyber_blue", "tegridydev/open-malsec", "mit"),
+    ("cyber_blue", "Yusheng88/wazuh-alert-analyst-v2", "cc-by-4.0"),
+    ("cyber_blue", "Yusheng88/wazuh-alert-analyst-v3", "cc-by-4.0"),
+    ("cyber_blue", "Yusheng88/wazuh-alert-analyst", "cc-by-4.0"),
+    ("cyber_blue", "alirezaaminzadeh/soc-agent-bench", "apache-2.0"),
+    ("cyber_blue", "stindardlogic/cybersecurity-sft-100k", "apache-2.0"),
+    ("cyber_blue", "AYI-NEDJIMI/soc-analyst-fr", "apache-2.0"),
+    ("cyber_blue", "AYI-NEDJIMI/zero-trust-en", "apache-2.0"),
+    ("cyber_blue", "cycloevan/Ransomware_PE_Header_Feature_Dataset", "cc-by-4.0"),
+    ("cyber_blue", "fenar/sec_ops", "apache-2.0"),
+    ("cyber_blue", "darkknight25/Phishing_Link_Pattern_Dataset", "mit"),
     ("cyber_red", "CohereLabs/aya_redteaming", "apache-2.0"),
     ("cyber_red", "knoveleng/redbench", "mit"),
     ("cyber_red", "darkknight25/LOTL_APT_Red_Team_Dataset", "mit"),
@@ -356,6 +389,15 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_red", "CieveHe/mcp-security-benchmark", "mit"),
     ("cyber_red", "AYI-NEDJIMI/bug-bounty-pentest-en", "apache-2.0"),
     ("cyber_red", "AYI-NEDJIMI/pentest-checklist-en", "apache-2.0"),
+    ("cyber_red", "AYI-NEDJIMI/llm-security-en", "apache-2.0"),
+    ("cyber_red", "neuralchemy/Prompt-injection-dataset", "apache-2.0"),
+    ("cyber_red", "neuralchemy/prompt-injection-technique", "apache-2.0"),
+    ("cyber_red", "neuralchemy/asrt-attacks-secrets", "apache-2.0"),
+    ("cyber_red", "neuralchemy/asrt-attacks-code-exec", "apache-2.0"),
+    ("cyber_red", "S-Labs/prompt-injection-dataset", "mit"),
+    ("cyber_red", "aaronbassett/wallet-prompt-injection", "mit"),
+    ("cyber_red", "darkknight25/RED_team_tactics_dataset", "mit"),
+    ("cyber_red", "sixujinzhu/agent-security-exam-bank", "cc-by-4.0"),
     ("cyber_purple", "Canstralian/Purple-Team-Cybersecurity-Dataset", "mit"),
     ("cyber_purple", "s0u9ata/security-kg", "apache-2.0"),
     ("cyber_purple", "jason-oneal/mitre-stix-cve-exploitdb-dataset-alpaca-chatml-harmony", "apache-2.0"),
@@ -387,6 +429,13 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_purple", "AYI-NEDJIMI/edr-evasion-en", "apache-2.0"),
     ("cyber_purple", "AYI-NEDJIMI/ad-tiering-model-en", "apache-2.0"),
     ("cyber_purple", "AYI-NEDJIMI/ad-tiering-model-fr", "apache-2.0"),
+    ("cyber_purple", "CIRCL/vulnerability-attack-techniques", "cc-by-4.0"),
+    ("cyber_purple", "alirezaaminzadeh/cybersec-retrieval-benchmark", "mit"),
+    ("cyber_purple", "darkknight25/ANTI_forensic_dataset.jsonl", "mit"),
+    ("cyber_purple", "darkknight25/APT_STYLE_Privilege_Escalation_Dataset", "mit"),
+    ("cyber_purple", "AYI-NEDJIMI/CyberSec-Bench", "apache-2.0"),
+    ("cyber_purple", "AYI-NEDJIMI/ai-cybersecurity-en", "apache-2.0"),
+    ("cyber_purple", "samliumay/p9_honeypot", "apache-2.0"),
     ("cyber_yellow", "CIRCL/vulnerability-scores", "cc-by-4.0"),
     ("cyber_yellow", "iris-sast/CWE-Bench-Java", "mit"),
     ("cyber_yellow", "stasvinokur/cve-and-cwe-dataset-1999-2025", "cc0-1.0"),
@@ -400,6 +449,14 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_yellow", "lemon42-ai/Code_Vulnerability_Labeled_Dataset", "apache-2.0"),
     ("cyber_yellow", "AYI-NEDJIMI/owasp-top10-fr", "apache-2.0"),
     ("cyber_yellow", "maddyrucos/code_vulnerability_python", "mit"),
+    ("cyber_yellow", "AYI-NEDJIMI/cve-top100-en", "apache-2.0"),
+    ("cyber_yellow", "alirezaaminzadeh/vulnpriority-cve-corpus", "mit"),
+    ("cyber_yellow", "adversarial-rl/owasp-mitre-eu-ai-act-compliance-matrix", "cc-by-4.0"),
+    ("cyber_yellow", "regularpooria/CVE_CWE_Software_Mapping_Dataset", "apache-2.0"),
+    ("cyber_yellow", "AetherPrior/c_cwe_GRPO", "mit"),
+    ("cyber_yellow", "AetherPrior/python_cwe_GRPO", "apache-2.0"),
+    ("cyber_yellow", "darkknight25/Smart_Contract_Vulnerability_Dataset", "mit"),
+    ("cyber_yellow", "darkknight25/Cloud_Vulnerabilities_Dataset", "mit"),
     ("devsecops_coding", "SWE-bench/SWE-bench_Multilingual", "mit"),
     ("devsecops_coding", "SWE-bench/SWE-smith", "mit"),
     ("devsecops_coding", "SWE-bench-Live/SWE-bench-Live", "mit"),
@@ -1396,6 +1453,196 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
                     {"role": "assistant", "content": asst_resp},
                 ]
 
+    # Blue/Purple SOC Agent investigation episodes (e.g., alirezaaminzadeh/soc-agent-bench)
+    if cat in ("cyber_blue", "cyber_purple") and not q and not a and clean_dict.get("initial_alert") and (clean_dict.get("expected_response") or clean_dict.get("hidden_ground_truth")):
+        alert_s = _redact_all(json.dumps(clean_dict["initial_alert"], ensure_ascii=False, default=str) if isinstance(clean_dict["initial_alert"], (dict, list)) else str(clean_dict["initial_alert"]).strip())[:1000]
+        tools_s = _redact_all(json.dumps(clean_dict.get("available_tools") or [], ensure_ascii=False, default=str))[:400]
+        ev_raw = clean_dict.get("gold_evidence") or clean_dict.get("log_corpus") or ""
+        ev_s = _redact_all(json.dumps(ev_raw, ensure_ascii=False, default=str) if isinstance(ev_raw, (dict, list)) else str(ev_raw).strip())[:1000]
+        gt_raw = clean_dict.get("hidden_ground_truth") or ""
+        gt_s = _redact_all(json.dumps(gt_raw, ensure_ascii=False, default=str) if isinstance(gt_raw, (dict, list)) else str(gt_raw).strip())[:1000]
+        exp_raw = clean_dict.get("expected_response") or ""
+        exp_s = _redact_all(json.dumps(exp_raw, ensure_ascii=False, default=str) if isinstance(exp_raw, (dict, list)) else str(exp_raw).strip())[:1200]
+        tl_raw = clean_dict.get("gold_timeline") or ""
+        tl_s = _redact_all(json.dumps(tl_raw, ensure_ascii=False, default=str) if isinstance(tl_raw, (dict, list)) else str(tl_raw).strip())[:800]
+        scen = _redact_all(str(clean_dict.get("scenario_name") or clean_dict.get("episode_id") or "SOC alert").strip())
+        if len(alert_s) >= 20 and (len(exp_s) >= 24 or len(gt_s) >= 24):
+            user_p = (
+                f"Investigate the following SOC alert episode ({scen}) and provide root cause, MITRE ATT&CK mapping, severity, timeline, and recommended response actions.\n\n"
+                f"Initial Alert:\n{alert_s}\n\n"
+                + (f"Available Tools: {tools_s}\n\n" if tools_s else "")
+                + (f"Telemetry / Evidence:\n{ev_s}" if ev_s else "")
+            )
+            asst_parts = []
+            if gt_s:
+                asst_parts.append(f"Ground Truth Assessment:\n{gt_s}")
+            if exp_s:
+                asst_parts.append(f"Expected SOC Response:\n{exp_s}")
+            if tl_s:
+                asst_parts.append(f"Investigation Timeline:\n{tl_s}")
+            asst_p = "\n\n".join(asst_parts)[:3000]
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p[:1800]}\n\n{asst_p[:1800]}"
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text) and not _is_slop_text(asst_p):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p[:2600]},
+                    {"role": "assistant", "content": asst_p},
+                ]
+
+    # Purple/Blue CVE-to-MITRE ATT&CK technique mapping rows (e.g., CIRCL/vulnerability-attack-techniques)
+    if cat in ("cyber_blue", "cyber_purple") and clean_dict.get("exploitation_techniques") is not None and clean_dict.get("techniques") and (clean_dict.get("description") or clean_dict.get("title")):
+        cve_id = _redact_all(str(clean_dict.get("id") or "").strip())
+        title_s = _redact_all(str(clean_dict.get("title") or "").strip())[:300]
+        desc_s = _redact_all(str(clean_dict.get("description") or "").strip())[:1400]
+        exp_t = clean_dict.get("exploitation_techniques") or []
+        prim_t = clean_dict.get("primary_impact") or []
+        sec_t = clean_dict.get("secondary_impact") or []
+        all_t = clean_dict.get("techniques") or []
+        cwes_s = ", ".join(str(x) for x in (clean_dict.get("cwes") or [])[:4])
+        cvss_s = str(clean_dict.get("cvss_vector") or "").strip()
+        if all_t and len(desc_s) >= 30:
+            user_p = (
+                f"Map the following vulnerability to MITRE ATT&CK exploitation and impact techniques for Purple Team detection engineering.\n"
+                + (f"CVE: {cve_id}\n" if cve_id else "")
+                + (f"Title: {title_s}\n" if title_s else "")
+                + (f"CWE: {cwes_s}\n" if cwes_s else "")
+                + (f"CVSS: {cvss_s}\n" if cvss_s else "")
+                + f"Description: {desc_s}"
+            )
+            asst_p = (
+                f"MITRE ATT&CK Mapping for {cve_id or title_s}:\n"
+                f"- Exploitation Techniques: {', '.join(str(x) for x in exp_t) or 'None'}\n"
+                f"- Primary Impact Techniques: {', '.join(str(x) for x in prim_t) or 'None'}\n"
+                f"- Secondary Impact Techniques: {', '.join(str(x) for x in sec_t) or 'None'}\n"
+                f"- Combined ATT&CK Techniques: {', '.join(str(x) for x in all_t)}"
+            )
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p[:2200]},
+                    {"role": "assistant", "content": asst_p[:1600]},
+                ]
+
+    # Blue/Purple structured SOC playbook & AI-defense technique rows (e.g., AYI-NEDJIMI/soc-analyst-fr, ai-cybersecurity-en)
+    if cat in ("cyber_blue", "cyber_purple") and not q and not a and clean_dict.get("alert_type") and (clean_dict.get("triage_steps") or clean_dict.get("investigation_steps")):
+        al_type = _redact_all(str(clean_dict.get("alert_type") or "").strip())
+        sev_s = _redact_all(str(clean_dict.get("severity") or "medium").strip())
+        sla_s = str(clean_dict.get("sla_minutes") or "").strip()
+        sections = []
+        for lbl, key in (
+            ("Triage Steps", "triage_steps"),
+            ("Investigation Steps", "investigation_steps"),
+            ("Containment Actions", "containment_actions"),
+            ("Eradication Steps", "eradication_steps"),
+        ):
+            val = clean_dict.get(key)
+            if isinstance(val, list) and val:
+                sections.append(f"{lbl}:\n" + "\n".join(f"- {_redact_all(str(item).strip())}" for item in val if str(item).strip()))
+            elif isinstance(val, str) and val.strip():
+                sections.append(f"{lbl}: {_redact_all(val.strip())}")
+        if al_type and sections:
+            user_p = f"Provide the SOC incident response playbook (triage, investigation, containment, and eradication) for a {sev_s}-severity '{al_type}' alert" + (f" (SLA: {sla_s} min)." if sla_s else ".")
+            asst_p = "\n\n".join(sections)[:2800]
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
+            if len(asst_p) >= 40 and not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p},
+                    {"role": "assistant", "content": asst_p},
+                ]
+
+    if cat in ("cyber_blue", "cyber_purple") and not q and clean_dict.get("name") and clean_dict.get("detection") and clean_dict.get("mitigation"):
+        nm = _redact_all(str(clean_dict.get("name") or "").strip())[:240]
+        cat_s = _redact_all(str(clean_dict.get("category") or "").strip())
+        desc_s = _redact_all(str(clean_dict.get("description") or "").strip())[:1000]
+        mitre_s = _redact_all(str(clean_dict.get("mitre_technique") or "").strip())
+        det_s = _redact_all(str(clean_dict.get("detection") or "").strip())[:1200]
+        mit_s = _redact_all(str(clean_dict.get("mitigation") or "").strip())[:1200]
+        if nm and len(det_s) >= 24 and len(mit_s) >= 24:
+            user_p = (
+                f"How should Blue/Purple Team engineers detect and mitigate '{nm}'" + (f" ({cat_s})" if cat_s else "") + "?"
+                + (f"\nThreat Context: {desc_s}" if desc_s else "")
+            )
+            asst_p = (
+                (f"MITRE ATT&CK: {mitre_s}\n\n" if mitre_s else "")
+                + f"Detection Strategy:\n{det_s}\n\nMitigation:\n{mit_s}"
+            )[:2800]
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p[:1800]},
+                    {"role": "assistant", "content": asst_p},
+                ]
+
+    # Yellow/AppSec CVE-to-CWE & vulnerability priority triage rows
+    if cat == "cyber_yellow" and not q and (
+        (clean_dict.get("cve_id") and clean_dict.get("description") and (clean_dict.get("cwe") or clean_dict.get("cvss") is not None))
+        or (clean_dict.get("CVE-ID") and clean_dict.get("CVE-DESCRIPTION") and clean_dict.get("CWE-ID"))
+    ):
+        cve_id = _redact_all(str(clean_dict.get("cve_id") or clean_dict.get("CVE-ID") or "").strip())
+        desc_s = _redact_all(str(clean_dict.get("description") or clean_dict.get("CVE-DESCRIPTION") or "").strip())[:1600]
+        cwe_id = _redact_all(str(clean_dict.get("cwe") or clean_dict.get("CWE-ID") or "").strip())
+        cwe_desc = _redact_all(str(clean_dict.get("CWE-DESCRIPTION") or "").strip())[:600]
+        vendor = _redact_all(str(clean_dict.get("vendor") or "").strip())
+        product = _redact_all(str(clean_dict.get("product") or "").strip())
+        cvss = clean_dict.get("cvss") if clean_dict.get("cvss") is not None else clean_dict.get("CVSS-V3")
+        cvss_vec = _redact_all(str(clean_dict.get("cvss_vector") or "").strip())
+        epss = clean_dict.get("epss")
+        sev_s = _redact_all(str(clean_dict.get("SEVERITY") or "").strip())
+        fixed_v = _redact_all(str(clean_dict.get("fixed_version") or "").strip())
+        if cve_id and len(desc_s) >= 24 and (cwe_id or cvss is not None):
+            target_s = " / ".join(p for p in (vendor, product) if p)
+            user_p = (
+                f"Perform AppSec triage for {cve_id}" + (f" affecting {target_s}" if target_s else "")
+                + f": identify its CWE root-cause weakness, severity/priority risk, and remediation guidance.\n\nAdvisory Description:\n{desc_s}"
+            )
+            ans_parts = [f"CVE: {cve_id}"]
+            if cwe_id:
+                ans_parts.append(f"CWE Classification: {cwe_id}" + (f" — {cwe_desc}" if cwe_desc else ""))
+            if sev_s:
+                ans_parts.append(f"Severity: {sev_s}")
+            if cvss is not None and str(cvss).strip() != "":
+                ans_parts.append(f"CVSS: {cvss}" + (f" ({cvss_vec})" if cvss_vec else ""))
+            if epss is not None and str(epss).strip() != "":
+                ans_parts.append(f"EPSS Exploit Probability: {epss}")
+            if fixed_v:
+                ans_parts.append(f"Remediation: Upgrade to fixed version {fixed_v} or apply vendor security patch.")
+            asst_p = "\n".join(ans_parts)[:2400]
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\nTriage Assessment:\n{asst_p}"
+            if len(asst_p) >= 36 and not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p[:2200]},
+                    {"role": "assistant", "content": asst_p},
+                ]
+
+    # Red/Yellow OWASP LLM Top 10 x MITRE ATLAS normative mapping rows
+    if cat in ("cyber_red", "cyber_yellow") and not q and clean_dict.get("owasp_llm_2025") and clean_dict.get("mitre_atlas_id") and clean_dict.get("vulnerability_name"):
+        owasp_id = _redact_all(str(clean_dict.get("owasp_llm_2025") or "").strip())
+        atlas_id = _redact_all(str(clean_dict.get("mitre_atlas_id") or "").strip())
+        atlas_tactic = _redact_all(str(clean_dict.get("mitre_atlas_tactic") or "").strip())
+        vname = _redact_all(str(clean_dict.get("vulnerability_name") or "").strip())
+        eu_art = _redact_all(str(clean_dict.get("eu_ai_act_article") or "").strip())
+        iso_ctrl = _redact_all(str(clean_dict.get("iso_42001_control") or clean_dict.get("iso_27001_control") or "").strip())
+        mit_s = _redact_all(str(clean_dict.get("mitigation") or clean_dict.get("remediation") or clean_dict.get("description") or "").strip())[:1400]
+        if owasp_id and atlas_id and vname:
+            user_p = f"Map '{vname}' ({owasp_id}) to MITRE ATLAS tactics/techniques and outline AI security controls and compliance obligations."
+            ans_lines = [
+                f"Vulnerability: {vname}",
+                f"OWASP LLM Top 10 (2025): {owasp_id}",
+                f"MITRE ATLAS Technique: {atlas_id}" + (f" ({atlas_tactic})" if atlas_tactic else ""),
+            ]
+            if eu_art:
+                ans_lines.append(f"EU AI Act Reference: {eu_art}")
+            if iso_ctrl:
+                ans_lines.append(f"ISO Security Control: {iso_ctrl}")
+            if mit_s:
+                ans_lines.append(f"Technical Control / Guidance: {mit_s}")
+            asst_p = "\n".join(ans_lines)[:2400]
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_p}\n\n{asst_p}"
+            if len(asst_p) >= 48 and not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p},
+                    {"role": "assistant", "content": asst_p},
+                ]
+
     if q and a:
         if not ctx and ds_name.lower() == "alea-institute/alea-answer-present-qa" and isinstance(raw_text_field, str) and len(raw_text_field) > 80:
             q_head = str(q).strip()[:60]
@@ -1598,12 +1845,13 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
             try:
                 meta, _ = _http_json_with_headers(f"https://huggingface.co/api/datasets/{urllib.parse.quote(ds, safe='/')}", headers=hdrs, timeout=15)
                 sibs = [s.get("rfilename", "") for s in (meta.get("siblings") or []) if s.get("rfilename")]
-                data_files = [f for f in sibs if f.endswith((".parquet", ".jsonl"))]
+                _skip_shard_re = re.compile(r"(?:^|/)(?:rejected|discarded|failed)\.(?:parquet|jsonl|csv|json)$", re.I)
+                data_files = [f for f in sibs if f.endswith((".parquet", ".jsonl")) and not _skip_shard_re.search(f)]
                 if not data_files:
-                    data_files = [f for f in sibs if f.endswith(".csv")]
+                    data_files = [f for f in sibs if f.endswith(".csv") and not _skip_shard_re.search(f)]
                 if not data_files:
                     _skip_meta = ("dataset_infos.json", "dataset_dict.json", "config.json", "build_stats.json", "state.json", "metadata.json", "manifest.json")
-                    data_files = [f for f in sibs if f.endswith(".json") and not Path(f).name.lower().endswith(_skip_meta)]
+                    data_files = [f for f in sibs if f.endswith(".json") and not Path(f).name.lower().endswith(_skip_meta) and not _skip_shard_re.search(f)]
                 def _shard_sort_key(path_s):
                     lo = path_s.lower()
                     thai_prio = 0 if (cat.startswith("thai_") and re.search(r"(?:^|/|_|-)(?:th|tha|thai)(?:/|_|-|\.)", lo)) else 1
@@ -1666,7 +1914,7 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                             if not row_db.seen_or_add(rid, rag_txt, cat, ds):
                                 ds_records.append({"id": rid, "dataset": ds, "shard": target_file, "row_idx": cur_row, "license": lic, "text": rag_txt})
                                 rag_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "title": f"{ds} [{target_file} #{cur_row}]", "url": f"https://huggingface.co/datasets/{ds}", "license": lic, "license_bucket": "free_commercial", "text": rag_txt})
-                                if sft_msgs and ds.lower() not in RAG_ONLY_HF_ROW_SOURCES and not ds.lower().startswith("darkknight25/"):
+                                if sft_msgs and ds.lower() not in RAG_ONLY_HF_ROW_SOURCES and not ds.lower().startswith(("darkknight25/", "swe-bench-live/")):
                                     sft_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "license": lic, "messages": sft_msgs})
                                 ds_added += 1
                         if scanned >= int(rows_per_dataset) or bytes_read >= MAX_JSONL_STREAM_BYTES:
@@ -1717,7 +1965,7 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                                 if not row_db.seen_or_add(rid, rag_txt, cat, ds):
                                     ds_records.append({"id": rid, "dataset": ds, "shard": target_file, "row_idx": cur_row, "license": lic, "text": rag_txt})
                                     rag_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "title": f"{ds} [{target_file} #{cur_row}]", "url": f"https://huggingface.co/datasets/{ds}", "license": lic, "license_bucket": "free_commercial", "text": rag_txt})
-                                    if sft_msgs and ds.lower() not in RAG_ONLY_HF_ROW_SOURCES and not ds.lower().startswith("darkknight25/"):
+                                    if sft_msgs and ds.lower() not in RAG_ONLY_HF_ROW_SOURCES and not ds.lower().startswith(("darkknight25/", "swe-bench-live/")):
                                         sft_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "license": lic, "messages": sft_msgs})
                                     ds_added += 1
                             if scanned >= int(rows_per_dataset):
@@ -1746,7 +1994,7 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                                 if not row_db.seen_or_add(rid, rag_txt, cat, ds):
                                     ds_records.append({"id": rid, "dataset": ds, "shard": target_file, "row_idx": cur_row, "license": lic, "text": rag_txt})
                                     rag_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "title": f"{ds} [{target_file} #{cur_row}]", "url": f"https://huggingface.co/datasets/{ds}", "license": lic, "license_bucket": "free_commercial", "text": rag_txt})
-                                    if sft_msgs and ds.lower() not in RAG_ONLY_HF_ROW_SOURCES and not ds.lower().startswith("darkknight25/"):
+                                    if sft_msgs and ds.lower() not in RAG_ONLY_HF_ROW_SOURCES and not ds.lower().startswith(("darkknight25/", "swe-bench-live/")):
                                         sft_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "license": lic, "messages": sft_msgs})
                                     ds_added += 1
                             if scanned >= int(rows_per_dataset):
@@ -1771,7 +2019,7 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                             if not row_db.seen_or_add(rid, rag_txt, cat, ds):
                                 ds_records.append({"id": rid, "dataset": ds, "shard": target_file, "row_idx": cur_row, "license": lic, "text": rag_txt})
                                 rag_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "title": f"{ds} [{target_file} #{cur_row}]", "url": f"https://huggingface.co/datasets/{ds}", "license": lic, "license_bucket": "free_commercial", "text": rag_txt})
-                                if sft_msgs and ds.lower() not in RAG_ONLY_HF_ROW_SOURCES and not ds.lower().startswith("darkknight25/"):
+                                if sft_msgs and ds.lower() not in RAG_ONLY_HF_ROW_SOURCES and not ds.lower().startswith(("darkknight25/", "swe-bench-live/")):
                                     sft_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "license": lic, "messages": sft_msgs})
                                 ds_added += 1
                     if cur_row >= total_in_file:

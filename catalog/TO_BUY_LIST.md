@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 05:48 UTC | Total items: 2179
+Updated: 2026-12-02 05:58 UTC | Total items: 2192
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2185,3 +2185,16 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `cyber_red` | theelderemo/pentesting-explanations | `apache-2.0 (Azure OpenAI GPT-4-class synthetic)` | README states synthetic MCQ/explanations generated with Azure OpenAI (GPT-4-class) despite Apache-2.0 tag | https://huggingface.co/datasets/theelderemo/pentesting-explanations |
 | high | `cyber_yellow` | xamxte/cve-to-cwe | `cc-by-4.0 (Claude Sonnet 4.6 Batch API relabeling)` | README states all 318,979 CVE descriptions were relabeled using Claude Sonnet 4.6 via Anthropic Batch API despite CC-BY-4.0 tag | https://huggingface.co/datasets/xamxte/cve-to-cwe |
 | high | `devsecops_coding` | AlexCuadron/SWE-Bench-Verified-O1-native-tool-calling-reasoning-high-results | `cc-by-4.0 (OpenAI O1 reasoning traces)` | README states dataset contains verified reasoning traces from OpenAI O1 despite CC-BY-4.0 tag | https://huggingface.co/datasets/AlexCuadron/SWE-Bench-Verified-O1-native-tool-calling-reasoning-high-results |
+| high | `cyber_blue` | c2dc/AB-TRAP | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/c2dc/AB-TRAP |
+| high | `cyber_blue` | Rakesh-b002/SNN_IDS | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/Rakesh-b002/SNN_IDS |
+| medium | `cyber_blue` | DesuGayathri/AI-Cloud-Intrusion-Detection-System | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/DesuGayathri/AI-Cloud-Intrusion-Detection-System |
+| medium | `cyber_blue` | Scorks/GAN_DRL_IDS | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/Scorks/GAN_DRL_IDS |
+| medium | `cyber_blue` | Jumabek/net_intrusion_detection | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/Jumabek/net_intrusion_detection |
+| high | `cyber_blue` | Just-Hack-For-Fun/Windows-INCIDENT-RESPONSE-COOKBOOK | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/Just-Hack-For-Fun/Windows-INCIDENT-RESPONSE-COOKBOOK |
+| high | `cyber_blue` | awslabs/aws-security-automation | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/awslabs/aws-security-automation |
+| high | `cyber_blue` | dfirtrack/dfirtrack | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/dfirtrack/dfirtrack |
+| high | `cyber_blue` | WMAL/kodachios | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/WMAL/kodachios |
+| high | `cyber_blue` | wilsonvs/CompTIA-Security-SY0-701 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/wilsonvs/CompTIA-Security-SY0-701 |
+| high | `cyber_blue` | Raiders0786/web3-security-resources | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/Raiders0786/web3-security-resources |
+| high | `cyber_blue` | Securonix/AutonomousThreatSweeper | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/Securonix/AutonomousThreatSweeper |
+| high | `cyber_blue` | randomuserid/Adama | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/randomuserid/Adama |
