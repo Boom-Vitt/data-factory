@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-073848
+# 10-Bot Data Factory Council — round-20261202-074840
 
-- **Timestamp**: 2026-12-02T07:39:36.198401+00:00
+- **Timestamp**: 2026-12-02T07:49:49.819908+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 46 | **Duplicates Dropped**: 34
-- **Approved Free Commercial (RAG + Fine-tune)**: 4
-- **Approved ShareAlike (RAG only, flagged)**: 0
-- **Routed to To-Buy / License Wishlist**: 1
-- **Rejected (Low Quality)**: 7
+- **Candidates Scraped**: 103 | **Duplicates Dropped**: 83
+- **Approved Free Commercial (RAG + Fine-tune)**: 5
+- **Approved ShareAlike (RAG only, flagged)**: 1
+- **Routed to To-Buy / License Wishlist**: 2
+- **Rejected (Low Quality)**: 12
 
 ## 10-Bot Debate Summary
 
@@ -25,12 +25,12 @@
 
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
-| `rag_frontier` | 0 | 0 | — |
+| `rag_frontier` | 5 | 1 | Azure-Samples/azure-search-openai-demo |
 | `cyber_blue` | 0 | 0 | — |
 | `cyber_red` | 0 | 0 | — |
 | `cyber_purple` | 0 | 0 | — |
 | `cyber_yellow` | 0 | 0 | — |
-| `devsecops_coding` | 4 | 0 | majd/ipatool |
+| `devsecops_coding` | 0 | 0 | — |
 | `thai_ocr` | 0 | 0 | — |
 | `thai_speech` | 0 | 0 | — |
 | `thai_nlp_code` | 0 | 0 | — |

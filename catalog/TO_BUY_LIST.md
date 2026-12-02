@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 07:39 UTC | Total items: 2515
+Updated: 2026-12-02 07:49 UTC | Total items: 2538
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2521,3 +2521,26 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `cyber_yellow` | LANA-CyberSecurity/owasp-wstg | `other` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/LANA-CyberSecurity/owasp-wstg |
 | medium | `cyber_yellow` | rufimelo/primevul-cwe | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/rufimelo/primevul-cwe |
 | medium | `devsecops_coding` | evalstate/mcp-clients-dedup | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/evalstate/mcp-clients-dedup |
+| medium | `rag_frontier` | AnthonyPa57/Instruct-rag-training | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/AnthonyPa57/Instruct-rag-training |
+| medium | `rag_frontier` | angus-deepmentor/gemma-3-27b-rag-instruct-distillations-optimize | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/angus-deepmentor/gemma-3-27b-rag-instruct-distillations-optimize |
+| medium | `rag_frontier` | AbderrahmanSkiredj1/FreedomIntelligence-RAG-Instruct-darija15k | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/AbderrahmanSkiredj1/FreedomIntelligence-RAG-Instruct-darija15k |
+| high | `rag_frontier` | alfredodeza/learn-retrieval-augmented-generation | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/alfredodeza/learn-retrieval-augmented-generation |
+| high | `rag_frontier` | AIAnytime/Self-Healing-RAG | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/AIAnytime/Self-Healing-RAG |
+| high | `rag_frontier` | yixuantt/MultiHop-RAG | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/yixuantt/MultiHop-RAG |
+| high | `rag_frontier` | AIGeeksGroup/ReMoMask | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/AIGeeksGroup/ReMoMask |
+| medium | `cyber_blue` | advanced-threat-research/Russian_CyberThreats_Yara | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/advanced-threat-research/Russian_CyberThreats_Yara |
+| high | `cyber_red` | mmabas77/Pentest-Tools | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/mmabas77/Pentest-Tools |
+| high | `cyber_red` | nairuzabulhul/R3d-Buck3T | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/nairuzabulhul/R3d-Buck3T |
+| high | `cyber_red` | SagarBiswas-MultiHAT/penetration-testing-roadmap | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/SagarBiswas-MultiHAT/penetration-testing-roadmap |
+| high | `cyber_red` | CommonHuman-Lab/nyxstrike | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/CommonHuman-Lab/nyxstrike |
+| high | `cyber_red` | CSU-JPG/VJA | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/CSU-JPG/VJA |
+| high | `cyber_red` | kaiyuanCui/UltraBreak | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/kaiyuanCui/UltraBreak |
+| high | `cyber_yellow` | tech-leads-club/agent-skills | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/tech-leads-club/agent-skills |
+| high | `devsecops_coding` | ahmershahdev/old_portfolio_v2 | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/ahmershahdev/old_portfolio_v2 |
+| high | `devsecops_coding` | SAILResearch/AI_Teammates_in_SE3 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/SAILResearch/AI_Teammates_in_SE3 |
+| high | `devsecops_coding` | arsenyinfo/skills | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/arsenyinfo/skills |
+| high | `devsecops_coding` | dertin/cargo-cooldown | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/dertin/cargo-cooldown |
+| high | `devsecops_coding` | xenosaac/WorldPulse | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/xenosaac/WorldPulse |
+| high | `devsecops_coding` | andrew/nesbitt.io | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/andrew/nesbitt.io |
+| high | `rag_frontier` | HYUKI5/mteb__Robust04InstructionRetrieval | `mit` | Unofficial third-party HYUKI5 mirror — verify upstream dataset license first | https://huggingface.co/datasets/HYUKI5/mteb__Robust04InstructionRetrieval |
+| high | `rag_frontier` | opendatalab/Sciverse-Agent-Tools | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/opendatalab/Sciverse-Agent-Tools |
