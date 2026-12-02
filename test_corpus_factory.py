@@ -1068,4 +1068,33 @@ assert "[REDACTED]" in cf.redact("ali=" + "LTAI" + "5tAbCdEfGhIjKlMnOp")
 assert cf.redact("\uf02a รายการ \uf052 ข้อมูล\ue123") == "• รายการ • ข้อมูล"
 assert cf.redact("/Users/alice/OpenBot/Shared/ocr/img.png") == "[OPENBOT_DIR]/Shared/ocr/img.png"
 
+# 26. DF-06 License Gate audit (LiveCodeBench/BRIGHT LeetCode copyright, research-only READMEs, GPT-4-Turbo Vikhr, Gumroad teasers, Wikipedia ShareAlike, Gemma 4 Apache-2.0)
+for _q5_ds, _q5_lic in (
+    ("hf-dataset:iapp/code_generation_lite-th", "mit"),
+    ("hf-dataset:Ericwang/gpt-oss-distilled-redteam2k", "mit"),
+    ("hf-dataset:tensorlake/OCRBenchV2-DocParsing-UpdatedGT", "mit"),
+    ("hf-dataset:Vikhrmodels/Grounded-RAG-Chat-RU", "apache-2.0"),
+    ("hf-dataset:xlangai/BRIGHT", "cc-by-4.0"),
+    ("hf-dataset:Hyukkyu/bright-leetcode", "cc-by-4.0"),
+    ("hf-dataset:mteb/BrightRetrieval", "cc-by-4.0"),
+    ("hf-dataset:beatsprom/cybersecurity-soc-threat-hunting-sft-dpo-2026", "cc-by-4.0"),
+    ("hf-dataset:beatsprom/devops-kubernetes-iac-sft-dpo-2026", "cc-by-4.0"),
+    ("hf-dataset:beatsprom/multimodal-vision-ocr-document-parsing-2026", "cc-by-4.0"),
+    ("hf-dataset:beatsprom/swe-bench-multi-file-refactoring-sft-dpo-2026", "cc-by-4.0"),
+):
+    assert cf.classify_license(_q5_lic, canonical_id=_q5_ds)[0] == "to_buy_or_restricted", _q5_ds
+    assert _q5_ds.lower() in cf.SFT_WEIGHT_TRAP_EXCLUSIONS, _q5_ds
+for _sa5_ds, _sa5_lic in (
+    ("hf-dataset:iapp/thai_famous_people_images_dataset", "apache-2.0"),
+    ("hf-dataset:RajasankarV/Embeddings-Rag-Benchmark", "apache-2.0"),
+    ("hf-dataset:mteb/LoTTE", "mit"),
+):
+    assert cf.classify_license(_sa5_lic, canonical_id=_sa5_ds)[0] == "free_sharealike", _sa5_ds
+    assert _sa5_ds.lower() in cf.SFT_WEIGHT_TRAP_EXCLUSIONS, _sa5_ds
+assert "hf-dataset:cyan12343/frames-benchmark" in cf.SFT_WEIGHT_TRAP_EXCLUSIONS
+assert cf.classify_license("mit", notes="The dataset is intended for evaluation and research purposes only.")[0] == "to_buy_or_restricted"
+assert cf.classify_license("mit", notes="Content should be used responsibly for research purposes only.")[0] == "to_buy_or_restricted"
+assert cf.classify_license("cc-by-4.0", notes="Buy Gumroad suite for commercial enterprise deployment rights.")[0] == "to_buy_or_restricted"
+assert any(r["model"] == "google/gemma-4-31B-it" and r["distillation"] == "ALLOWED" for r in cf.DISTILLATION_AUDIT)
+
 print("corpus_factory ok")

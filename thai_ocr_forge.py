@@ -775,6 +775,21 @@ THAI_RECEIPT_DOMAINS = [
             ("ค่าเช่าพื้นที่บูธนิทรรศการมาตรฐาน 3x3 เมตร พร้อมป้ายชื่อบริษัท", 8500.00),
         ],
     },
+    {
+        "stores": [
+            "บริษัท บูรพา สมาร์ทบิลดิ้ง แอนด์ ซิเคียวริตี้ จำกัด (สำนักงานใหญ่)",
+            "ศูนย์จำหน่ายอุปกรณ์เครือข่ายและกล้องวงจรปิด พันธุ์ทิพย์ งามวงศ์วาน",
+            "หจก. อีสานเทเลคอม แอนด์ ไฟเบอร์โซลูชันส์ ขอนแก่น",
+        ],
+        "items": [
+            ("กล้องวงจรปิดไอพีความละเอียด 4K ชนิดกันน้ำ IP67 (รุ่น Dome)", 2850.00),
+            ("เครื่องบันทึกภาพเครือข่าย NVR 16 ช่อง รองรับ PoE ในตัว", 6400.00),
+            ("ฮาร์ดดิสก์สำหรับงานบันทึกภาพต่อเนื่อง 24 ชม. ความจุ 6TB", 5290.00),
+            ("สวิตช์เครือข่าย PoE+ Managed 24 พอร์ต Gigabit SFP", 7850.00),
+            ("ชุดควบคุมประตูเข้า-ออกด้วยคีย์การ์ดและสแกนลายนิ้วมือ", 3200.00),
+            ("ค่าบริการเดินสายแลน Cat6 ภายในท่อร้อยสายและทดสอบสัญญาณ (จุด)", 650.00),
+        ],
+    },
 ]
 
 THAI_STORES = [s for dom in THAI_RECEIPT_DOMAINS for s in dom["stores"]]
@@ -990,6 +1005,18 @@ THAI_HANDWRITING_SENTENCES = [
     "แบบบันทึกการตรวจสอบการสะกดคำที่มีตัวการันต์และสระประสม เช่น ไปรษณีย์ โทรทัศน์ ศิลปศาสตร์ ปริมาณ",
     "หนังสือรับรองการขึ้นทะเบียนเกษตรกรและแปลงปลูกข้าวหอมมะลิอินทรีย์ พื้นที่รวม ๑๘ ไร่ ๒ งาน",
     "สรุปรายงานการใช้พลังงานไฟฟ้าและค่าน้ำประปาประจำอาคารศูนย์ข้อมูลเพื่อคำนวณค่า PUE รายเดือน",
+    "แบบแสดงรายการส่งเงินสมทบกองทุนประกันสังคม (สปส. ๑-๑๐) ประจำงวดเดือนพฤศจิกายน พ.ศ. ๒๕๖๙",
+    "ใบเสร็จรับเงินค่าธรรมเนียมการต่ออายุหนังสือเดินทางอิเล็กทรอนิกส์ชนิด ๑๐ ปี กรมการกงสุล",
+    "หนังสือรับรองการผ่านการตรวจประเมินมาตรฐานความปลอดภัยทางชีวภาพห้องปฏิบัติการจุลชีววิทยา",
+    "บันทึกการตรวจรับมอบอุปกรณ์กล้องวงจรปิดความละเอียดสูงและเครื่องสำรองไฟประจำอาคารคลังสินค้า",
+    "คำร้องขอติดตั้งมาตรวัดน้ำประปาขนาด ๑/๒ นิ้ว และเดินท่อเชื่อมต่อประปาภูมิภาคสาขาชลบุรี",
+    "ใบลงทะเบียนผู้เข้าพักโรงแรมและสรุปค่าใช้จ่ายห้องประชุมสัมมนา รวมค่าบริการและภาษีมูลค่าเพิ่ม",
+    "รายงานผลการตรวจวัดค่าความเข้มแสงสว่างและระดับเสียงในสถานประกอบกิจการตามกฎกระทรวงแรงงาน",
+    "ทดสอบการอ่านสระและตัวสะกดภาษาไทยที่ซับซ้อน เช่น พฤหัสบดี อัศจรรย์ นิทรรศการ ภูมิศาสตร์ เศรษฐกิจ",
+    "ใบยืนยันการจองตั๋วโดยสารรถไฟด่วนพิเศษชั้น ๑ เส้นทางสถานีกลางกรุงเทพอภิวัฒน์-เชียงใหม่",
+    "หนังสือแจ้งผลการยื่นคำขอรับรองมาตรฐานผลิตภัณฑ์ชุมชน (มผช.) จากสำนักงานอุตสาหกรรมจังหวัด",
+    "บันทึกการตรวจนับทรัพย์สินถาวรและติดป้ายรหัสครุภัณฑ์ประจำปีงบประมาณ ๒๕๖๙ ครบทุกแผนก",
+    "ใบส่งมอบตัวอย่างน้ำเสียหลังระบบบำบัดเพื่อตรวจวิเคราะห์ค่าบีโอดีและซีโอดีตามประกาศกรมควบคุมมลพิษ",
 ]
 
 
@@ -1173,8 +1200,50 @@ def _build_synthetic_sample(idx, rng, thai_pool):
             "cooperative_dividend_slip",
             "vehicle_tax_compulsory_insurance",
             "building_permit_inspection",
+            "social_security_contribution_form",
+            "hotel_guest_folio_registration",
         ])
-        if variant == "vehicle_tax_compulsory_insurance":
+        if variant == "social_security_contribution_form":
+            doc_no = f"SSO110-{year}-{rng.randint(100000, 999999)}"
+            emp_code = f"10-{rng.randint(1000000, 9999999)}-{rng.randint(0, 9)}"
+            insured_cnt = rng.randint(8, 65)
+            total_wage = float(insured_cnt * rng.randint(13500, 15000))
+            emp_contrib = round(total_wage * 0.05, 2)
+            tot_contrib = round(emp_contrib * 2.0, 2)
+            amt = f"{tot_contrib:,.2f}"
+            company = rng.choice(THAI_STORES)
+            lines = [
+                f"แบบแสดงรายการส่งเงินสมทบกองทุนประกันสังคม (สปส. ๑-๑๐) เลขที่รับ: {doc_no}",
+                f"สถานประกอบการ: {company} | เลขที่บัญชีนายจ้าง: {emp_code}",
+                f"ประจำงวดค่าจ้างเดือน: {month} พ.ศ. {year} | วันที่ยื่นแบบ: {day} {month} {year}",
+                f"ผู้ยื่นรายการ/ฝ่ายบุคคล: {person} | จำนวนผู้ประกันตน: {insured_cnt} คน | ค่าจ้างรวม: {total_wage:,.2f} บาท",
+                f"เงินสมทบส่วนผู้ประกันตน (5%): {emp_contrib:,.2f} บาท | ส่วนนายจ้าง (5%): {emp_contrib:,.2f} บาท | รวมนำส่ง: {amt} บาท",
+                f"สถานที่ตั้งสถานประกอบการ: {addr}",
+            ]
+        elif variant == "hotel_guest_folio_registration":
+            doc_no = f"HTL-{year}-{rng.randint(100000, 999999)}"
+            hotel_name = rng.choice([
+                "โรงแรมเจ้าพระยา แกรนด์ คอนเวนชัน เซ็นเตอร์ (สาขาเจริญกรุง)",
+                "โรงแรมล้านนา เฮอริเทจ รีสอร์ท เชียงใหม่",
+                "โรงแรมอันดามัน บีช วิลล่า แอนด์ สปา ภูเก็ต",
+            ])
+            room_no = f"{rng.randint(3, 18)}{rng.randint(1, 24):02d}"
+            nights = rng.randint(1, 4)
+            rate = float(rng.choice([1850, 2400, 3200, 4500]))
+            room_tot = round(rate * nights, 2)
+            svc_charge = round(room_tot * 0.10, 2)
+            vat_h = round((room_tot + svc_charge) * 0.07, 2)
+            grand_h = round(room_tot + svc_charge + vat_h, 2)
+            amt = f"{grand_h:,.2f}"
+            lines = [
+                f"ใบลงทะเบียนผู้เข้าพักและสรุปรายการค่าที่พัก (Guest Folio) เลขที่: {doc_no}",
+                f"สถานประกอบการโรงแรม: {hotel_name} | หมายเลขห้องพัก: {room_no}",
+                f"ชื่อผู้เข้าพัก: {person} | เข้าพักวันที่: {day} {month} {year} (จำนวน {nights} คืน)",
+                f"ที่อยู่ผู้เข้าพัก/ออกใบกำกับภาษี: {addr}",
+                f"ค่าห้องพัก ({nights} คืน x {rate:,.2f}): {room_tot:,.2f} | ค่าบริการ 10%: {svc_charge:,.2f} | VAT 7%: {vat_h:,.2f} | รวมสุทธิ: {amt} บาท",
+                f"หมายเหตุแขกผู้เข้าพัก: {_clip_thai_text(note, 78)}",
+            ]
+        elif variant == "vehicle_tax_compulsory_insurance":
             doc_no = f"DLT-{year}-{rng.randint(100000, 999999)}"
             plate_prefix = rng.choice(["กท", "ขก", "ชม", "นบ", "ชบ", "สข"])
             plate_no = f"{rng.randint(1, 9)}{plate_prefix} {rng.randint(1000, 9999)}"
@@ -2194,10 +2263,63 @@ def _build_synthetic_sample(idx, rng, thai_pool):
             "inventory_stock_valuation",
             "petty_cash_replenishment_ledger",
             "import_lc_landed_cost_sheet",
+            "project_budget_variance_report",
         ])
         fy = rng.randint(2568, 2570)
 
-        if fin_variant == "petty_cash_replenishment_ledger":
+        if fin_variant == "project_budget_variance_report":
+            proj_org = rng.choice(THAI_STORES)
+            proj_code = f"PRJ-{fy}-{rng.randint(100, 999)}"
+            rep_q = rng.choice(["ไตรมาสที่ 1", "ไตรมาสที่ 2", "ไตรมาสที่ 3", "ไตรมาสที่ 4"])
+            title = f"ตารางเปรียบเทียบงบประมาณโครงการกับค่าใช้จ่ายจริง รหัส {proj_code} ({rep_q} พ.ศ. {fy})"
+            hdr_lines = [
+                title,
+                f"หน่วยงานรับผิดชอบ: {proj_org} | ผู้รายงานงบประมาณ: {rng.choice(THAI_NAMES)} | หน่วย: บาท",
+            ]
+            tbl_rows = [["หมวดงบประมาณ", "รายการค่าใช้จ่ายโครงการ", "งบอนุมัติ (บาท)", "จ่ายจริง (บาท)", "ผลต่างคงเหลือ", "% เบิกจ่าย", "สถานะ"]]
+            md_lines = [
+                f"### {title}",
+                f"- **หน่วยงานรับผิดชอบ**: {proj_org} | **งวดรายงาน**: {rep_q} พ.ศ. {fy}",
+                "",
+                "| หมวดงบประมาณ | รายการค่าใช้จ่ายโครงการ | งบอนุมัติ (บาท) | จ่ายจริง (บาท) | ผลต่างคงเหลือ | % เบิกจ่าย | สถานะ |",
+                "|---|---|---:|---:|---:|---:|---|",
+            ]
+            lines = [*hdr_lines, " | ".join(tbl_rows[0])]
+            b_pool = [
+                ("BG-01", "ค่าพัฒนาและฝึกสอนแบบจำลอง OCR ภาษาไทย"),
+                ("BG-02", "ค่าเช่าโครงสร้างพื้นฐานคลาวด์และพื้นที่เก็บข้อมูล NAS"),
+                ("BG-03", "ค่าจ้างตรวจประเมินความปลอดภัยไซเบอร์และทดสอบเจาะระบบ"),
+                ("BG-04", "ค่าจัดหาอุปกรณ์สแกนเอกสารและระบบกล้องวงจรปิดอาคาร"),
+                ("BG-05", "ค่าอบรมบุคลากรและจัดทำคู่มือมาตรฐานข้อมูลเปิด"),
+            ]
+            picked_b = rng.sample(b_pool, k=4)
+            tot_bud = tot_act = 0.0
+            struct_rows = []
+            for b_code, b_desc in picked_b:
+                bud_v = float(rng.randint(120, 680) * 1000)
+                act_v = round(bud_v * rng.uniform(0.62, 1.06), 2)
+                var_v = round(bud_v - act_v, 2)
+                pct_v = round((act_v / bud_v) * 100.0, 1)
+                st_lbl = "ประหยัดงบ" if var_v >= 0 else "เกินงบเล็กน้อย"
+                tot_bud = round(tot_bud + bud_v, 2)
+                tot_act = round(tot_act + act_v, 2)
+                r_cells = [b_code, b_desc, f"{bud_v:,.2f}", f"{act_v:,.2f}", f"{var_v:+,.2f}", f"{pct_v:.1f}%", st_lbl]
+                tbl_rows.append(r_cells)
+                lines.append(" | ".join(r_cells))
+                md_lines.append(f"| `{b_code}` | {b_desc} | {bud_v:,.2f} | {act_v:,.2f} | {var_v:+,.2f} | {pct_v:.1f}% | {st_lbl} |")
+                struct_rows.append({"code": b_code, "item": b_desc, "budget_thb": bud_v, "actual_thb": act_v, "variance_thb": var_v, "util_pct": pct_v, "status": st_lbl})
+            tot_var = round(tot_bud - tot_act, 2)
+            tot_pct = round((tot_act / tot_bud) * 100.0, 1) if tot_bud else 0.0
+            tot_st = "อยู่ในกรอบงบประมาณ" if tot_var >= 0 else "ต้องขอโอนเปลี่ยนแปลงงบ"
+            tot_row = ["รวมโครงการ", "สรุปยอดงบประมาณอนุมัติและเบิกจ่ายจริงสะสม", f"{tot_bud:,.2f}", f"{tot_act:,.2f}", f"{tot_var:+,.2f}", f"{tot_pct:.1f}%", tot_st]
+            tbl_rows.append(tot_row)
+            lines.append(" | ".join(tot_row))
+            md_lines.append(f"| **รวมโครงการ** | **สรุปยอดงบประมาณอนุมัติและเบิกจ่ายจริงสะสม** | **{tot_bud:,.2f}** | **{tot_act:,.2f}** | **{tot_var:+,.2f}** | **{tot_pct:.1f}%** | **{tot_st}** |")
+            ftr_lines = [f"สรุปอัตราการเบิกจ่ายสะสม {tot_pct:.1f}% | งบประมาณคงเหลือสุทธิ {tot_var:+,.2f} บาท ({tot_st})"]
+            col_align = ["C", "L", "R", "R", "R", "R", "C"]
+            structured_fin = {"variant": fin_variant, "organization": proj_org, "project_code": proj_code, "total_budget_thb": tot_bud, "total_actual_thb": tot_act, "variance_thb": tot_var, "rows": struct_rows}
+
+        elif fin_variant == "petty_cash_replenishment_ledger":
             cust_org = rng.choice(THAI_STORES)
             cust_person = rng.choice(THAI_NAMES)
             rep_month = rng.choice(["มกราคม", "เมษายน", "กรกฎาคม", "ตุลาคม"])

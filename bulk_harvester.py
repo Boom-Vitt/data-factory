@@ -221,6 +221,15 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "primeintellect/swe-rebench-v2-filtered-verified",
     "ariaaicompany/sbom-scenarios",
     "evalstate/mcp-clients",
+    "typhoon-ai/thaisafetybench",
+    "aiotx-tech/thai_medicalcare_dataset",
+    "openvoiceos/tts-test-sentence",
+    "ibm-research/watsonxdocsqa",
+    "lyon-nlp/mteb-fr-reranking-alloprof-s2p",
+    "mteb/nanoscifactretrieval",
+    "mteb/vidore3computerscienceocrretrieval",
+    "mteb/vidore3financeenocrretrieval",
+    "mteb/vidore3industrialocrretrieval",
 }
 
 SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
@@ -398,6 +407,10 @@ VERIFIED_HF_ROW_SOURCES = [
     ("thai_nlp_code", "pythainlp/thai-local-instruction-v2", "cc-by-4.0"),
     ("thai_nlp_code", "wannaphong/verifiable-pythonic-function-calling-lite-thai", "cc-by-3.0"),
     ("thai_nlp_code", "wannaphong/thai-magpie-qwen3", "cc-by-3.0"),
+    ("thai_nlp_code", "ThaiSyntheticQA/ThaiQA-v1", "cc-by-4.0"),
+    ("thai_nlp_code", "pythainlp/thaigov-corpus", "cc0-1.0"),
+    ("thai_nlp_code", "typhoon-ai/ThaiSafetyBench", "apache-2.0"),
+    ("thai_nlp_code", "AIoTx-Tech/thai_medicalCare_dataset", "apache-2.0"),
     ("thai_speech", "typhoon-ai/thai-dialect-isan-dataset", "apache-2.0"),
     ("thai_speech", "pythainlp/MakHamTTS-dataset", "cc-by-4.0"),
     ("thai_speech", "pythainlp/som_tts_dataset", "cc-by-4.0"),
@@ -417,6 +430,7 @@ VERIFIED_HF_ROW_SOURCES = [
     ("thai_speech", "tanukiz111/thai-voice-dataset", "mit"),
     ("thai_speech", "potsawee/thai_dialect_mcq", "apache-2.0"),
     ("thai_speech", "SynDataLab-EN/omnivoice-th", "cc-by-4.0"),
+    ("thai_speech", "OpenVoiceOS/tts-test-sentence", "cc0-1.0"),
     ("rag_frontier", "KaLM-Embedding/KaLM-reranker-training-data", "mit"),
     ("rag_frontier", "cross-encoder/ettin-reranker-v1-data", "apache-2.0"),
     ("rag_frontier", "G4KMU/vectara_open_ragbench", "apache-2.0"),
@@ -471,6 +485,12 @@ VERIFIED_HF_ROW_SOURCES = [
     ("rag_frontier", "Karmane/enterprise-rag-internal-knowledge-search-benchmark-sample", "cc-by-4.0"),
     ("rag_frontier", "mteb/RARbMath", "mit"),
     ("rag_frontier", "mteb/mFollowIR", "odc-by"),
+    ("rag_frontier", "ibm-research/watsonxDocsQA", "apache-2.0"),
+    ("rag_frontier", "lyon-nlp/mteb-fr-reranking-alloprof-s2p", "mit"),
+    ("rag_frontier", "mteb/NanoSciFactRetrieval", "cc-by-4.0"),
+    ("rag_frontier", "mteb/Vidore3ComputerScienceOCRRetrieval", "cc-by-4.0"),
+    ("rag_frontier", "mteb/Vidore3FinanceEnOCRRetrieval", "cc-by-4.0"),
+    ("rag_frontier", "mteb/Vidore3IndustrialOCRRetrieval", "cc-by-4.0"),
     ("cyber_blue", "Trendyol/Trendyol-Cybersecurity-Instruction-Tuning-Dataset", "apache-2.0"),
     ("cyber_blue", "witfoo/precinct6-cybersecurity", "apache-2.0"),
     ("cyber_blue", "alirezaaminzadeh/sigmaforge-detection-rules", "mit"),
@@ -1571,6 +1591,7 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
     a = (
         clean_dict.get("answer")
         or clean_dict.get("final_answer")
+        or clean_dict.get("correct_answer")
         or clean_dict.get("gold_answer")
         or clean_dict.get("ground_truth_answer")
         or clean_dict.get("canonical_solution")
@@ -1603,6 +1624,7 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
             a = f"{sol_text.strip()}\n\nFinal Answer: {a_short}" if a_short else sol_text.strip()
     ctx = (
         clean_dict.get("context")
+        or clean_dict.get("ground_truths_contexts")
         or clean_dict.get("positive_contexts")
         or clean_dict.get("passages")
         or clean_dict.get("relevant_laws")
