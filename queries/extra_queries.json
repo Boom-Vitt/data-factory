@@ -2708,7 +2708,11 @@
       "all:((\"AIBOM\" OR \"ML-BOM\" OR \"AI Bill of Materials\" OR \"model supply chain\" OR \"safetensors\") AND (\"security\" OR \"SBOM\" OR \"vulnerability\" OR \"supply chain\")) AND (cat:cs.CR OR cat:cs.SE)",
       "all:((\"tfsec\" OR \"Checkov\" OR \"Terrascan\" OR \"KICS\" OR \"Trivy\" OR \"OpenTofu\") AND (\"Terraform\" OR \"IaC\" OR \"infrastructure as code\" OR \"misconfiguration\" OR \"security\")) AND (cat:cs.CR OR cat:cs.SE)",
       "all:((\"reproducible builds\" OR \"OpenSSF Scorecard\" OR \"GUAC\" OR \"apko\" OR \"melange\" OR \"artifact provenance\") AND (\"supply chain\" OR \"SBOM\" OR \"SLSA\" OR \"container\")) AND (cat:cs.CR OR cat:cs.SE)",
-      "all:((\"SWE-rebench\" OR \"SWE-bench-Live\" OR \"R2E-Gym\" OR \"SWE-smith\" OR \"Multi-SWE-bench\") AND (\"repository\" OR \"benchmark\" OR \"coding agent\" OR \"program repair\")) AND (cat:cs.SE OR cat:cs.CL)"
+      "all:((\"SWE-rebench\" OR \"SWE-bench-Live\" OR \"R2E-Gym\" OR \"SWE-smith\" OR \"Multi-SWE-bench\") AND (\"repository\" OR \"benchmark\" OR \"coding agent\" OR \"program repair\")) AND (cat:cs.SE OR cat:cs.CL)",
+      "all:((\"Agentic Workflow Injection\" OR \"GitHub Actions\" OR \"workflow compliance\") AND (\"security\" OR \"auditing\" OR \"vulnerability\" OR \"CI/CD\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"Text-to-Terraform\" OR \"Kubernetes Misconfigurations\" OR \"Autonomous Operator\") AND (\"security\" OR \"IaC\" OR \"Kubernetes\" OR \"repair\" OR \"LLM\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"TrustBOM\" OR \"SBOM Specification\" OR \"Cyber Resilience Act\" OR \"SBOM\") AND (\"supply chain\" OR \"compliance\" OR \"provenance\" OR \"vulnerability\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"SWE-Bench Pro\" OR \"Active-SWE\" OR \"SWE-ADV\" OR \"SWE-Factory\" OR \"PatchEval\") AND (\"coding agent\" OR \"program repair\" OR \"vulnerability\" OR \"benchmark\")) AND (cat:cs.SE OR cat:cs.CR OR cat:cs.CL)"
     ],
     "hf_datasets": [
       {
@@ -2976,6 +2980,51 @@
         "search": "MultiSWEbenchRR",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "SWE-Factory-Gym",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "PatchEval",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "R2E-Gym-V1",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "supply-chain-attacks",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "cis-controls",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "nist-csf",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "linux-cve-dossiers",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "bash-commands-dataset",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "linux-command-dataset",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -3025,7 +3074,12 @@
       "kubescape OR \"security-profiles-operator\" OR stackrox kubernetes security stars:>100 pushed:>2026-01-01",
       "cdxgen OR \"osv-scanner\" OR \"guac\" OR \"scorecard\" sbom OR \"supply chain\" stars:>100 pushed:>2026-01-01",
       "\"SWE-rebench\" OR \"R2E-Gym\" OR \"SWE-bench-Live\" OR \"FeatureBench\" stars:>50 pushed:>2025-06-01",
-      "tfsec OR trivy OR checkov OR kics OR \"opentofu\" \"terraform\" security stars:>100 pushed:>2025-06-01"
+      "tfsec OR trivy OR checkov OR kics OR \"opentofu\" \"terraform\" security stars:>100 pushed:>2025-06-01",
+      "org:konflux-ci konflux-ci OR build-definitions",
+      "org:aquasecurity tracee",
+      "org:kubearmor KubeArmor",
+      "\"patcheval\" OR \"swe-factory\" OR \"r2e-gym\" OR \"terminal-bench\" stars:>50 pushed:>2025-06-01",
+      "\"cyclonedx\" OR \"spdx\" OR \"openvex\" OR \"trustbom\" sbom stars:>80 pushed:>2026-01-01"
     ]
   }
 }
