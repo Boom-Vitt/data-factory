@@ -4349,7 +4349,11 @@
       "all:((\"Unpacking Security Scanners for GitHub Actions\" OR \"GitHub Actions Workflows\" OR \"SBOM manipulation\" OR \"SLSA\") AND (\"CI/CD\" OR \"supply chain\" OR \"provenance\" OR \"security\" OR \"SBOM\")) AND (cat:cs.CR OR cat:cs.SE)",
       "all:((\"MCP Security Bench\" OR \"SCAN-MCP\" OR \"IssueTrojanBench\" OR \"SWE-CoWork\" OR \"SWE-Bench Pro\") AND (\"coding agent\" OR \"MCP\" OR \"tool use\" OR \"security\" OR \"benchmark\")) AND (cat:cs.CR OR cat:cs.SE)",
       "all:((\"DevOps-Gym\" OR \"IaC-Eval\" OR \"IaC-Guard\" OR \"configuration drift\" OR \"SWE-Bench-Mutated\") AND (\"DevSecOps\" OR \"CI/CD\" OR \"Terraform\" OR \"OPA\" OR \"coding agent\" OR \"benchmark\")) AND (cat:cs.SE OR cat:cs.CR)",
-      "all:((\"eBPF\" OR \"Tracee\" OR \"Tetragon\" OR \"Falco\") AND (\"Kubernetes\" OR \"container\" OR \"syscall\") AND (\"attack detection\" OR \"intrusion\" OR \"runtime security\" OR \"dataset\")) AND (cat:cs.CR OR cat:cs.DC)"
+      "all:((\"eBPF\" OR \"Tracee\" OR \"Tetragon\" OR \"Falco\") AND (\"Kubernetes\" OR \"container\" OR \"syscall\") AND (\"attack detection\" OR \"intrusion\" OR \"runtime security\" OR \"dataset\")) AND (cat:cs.CR OR cat:cs.DC)",
+      "all:((\"Breaking the Protocol\" OR \"MCPSec\" OR \"SMCP\" OR \"Model Context Protocol Ecosystem\") AND (\"MCP\" OR \"tool poisoning\" OR \"capability attestation\" OR \"security\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"SEC-bench\" OR \"PrimeVul\" OR \"SWE-Gym\" OR \"DiverseVul\") AND (\"vulnerability\" OR \"patch\" OR \"sanitizer\" OR \"OSS-Fuzz\" OR \"benchmark\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"CBOM\" OR \"AI-BOM\" OR \"CycloneDX\" OR \"OWASP Top 10 CI/CD\") AND (\"SLSA\" OR \"provenance\" OR \"attestation\" OR \"supply chain\" OR \"SBOM\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"zizmor\" OR \"poutine\" OR \"actionlint\" OR \"harden-runner\" OR \"GitHub Actions\") AND (\"script injection\" OR \"supply chain\" OR \"static analysis\" OR \"CI/CD\")) AND (cat:cs.CR OR cat:cs.SE)"
     ],
     "hf_datasets": [
       {
@@ -4762,6 +4766,48 @@
         "search": "mcp-clients",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "SEC-bench",
+        "author": "SEC-bench",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "SEC-bench-Pro",
+        "author": "SEC-bench",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "Seed",
+        "author": "SEC-bench",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "PrimeVul",
+        "author": "colin",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "Code_Vulnerability_Dataset",
+        "author": "ChamaraVishwajithRajapaksha",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "swe-rebench-v2-clean-python-tasks",
+        "author": "whitecircle",
+        "sort": "downloads",
+        "limit": 6
+      },
+      {
+        "search": "SWE-Bench_Verified_ABS",
+        "author": "OpenAgentLab",
+        "sort": "downloads",
+        "limit": 6
       }
     ],
     "github": [
@@ -4825,7 +4871,25 @@
       "\"SWEBench-Pro\" OR \"SWE-CoWork\" OR \"Long-Horizon-Terminal-Bench\" OR \"devopsbench-100\" stars:>10 pushed:>2025-06-01",
       "\"github-actions\" (\"zizmor\" OR \"poutine\" OR \"actionlint\" OR \"harden-runner\" OR \"slsa-github-generator\") security stars:>50 pushed:>2026-01-01",
       "\"DevOps-Gym\" OR \"iac-eval\" OR \"SWE-Bench-Mutated\" OR \"iac-drift\" benchmark OR security stars:>10 pushed:>2025-01-01",
-      "\"ebpf\" \"kubernetes\" (\"attack detection\" OR \"runtime security\" OR \"tracee\" OR \"tetragon\") stars:>30 pushed:>2026-01-01"
+      "\"ebpf\" \"kubernetes\" (\"attack detection\" OR \"runtime security\" OR \"tracee\" OR \"tetragon\") stars:>30 pushed:>2026-01-01",
+      "repo:zizmorcore/zizmor",
+      "repo:step-security/harden-runner",
+      "repo:rhysd/actionlint",
+      "repo:boostsecurityio/poutine",
+      "repo:anchore/syft",
+      "repo:anchore/grype",
+      "repo:sigstore/cosign",
+      "repo:slsa-framework/slsa-github-generator",
+      "repo:in-toto/witness",
+      "repo:bridgecrewio/checkov",
+      "repo:aquasecurity/trivy",
+      "repo:kubescape/kubescape",
+      "repo:stackrox/kube-linter",
+      "repo:goodwithtech/dockle",
+      "repo:snyk/agent-scan",
+      "repo:cisco-ai-defense/mcp-scanner",
+      "repo:harbor-framework/harbor",
+      "repo:SWE-Gym/SWE-Gym"
     ]
   }
 }

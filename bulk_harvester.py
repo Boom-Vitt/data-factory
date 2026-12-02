@@ -246,6 +246,13 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "rikka-snow/prompt-injection-multilingual",
     "moayadterro/vulntune",
     "pratikamin/appsec-router-pairs-r5",
+    "sec-bench/sec-bench",
+    "sec-bench/sec-bench-pro",
+    "sec-bench/seed",
+    "colin/primevul",
+    "chamaravishwajithrajapaksha/code_vulnerability_dataset",
+    "whitecircle/swe-rebench-v2-clean-python-tasks",
+    "openagentlab/swe-bench_verified_abs",
 }
 
 SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
@@ -798,6 +805,13 @@ VERIFIED_HF_ROW_SOURCES = [
     ("devsecops_coding", "harborframework/terminal-bench", "apache-2.0"),
     ("devsecops_coding", "nvidia/Nemotron-Cascade-RL-SWE", "cc-by-4.0"),
     ("thai_nlp_code", "atyko/rag_thai_laws", "mit"),
+    ("devsecops_coding", "SEC-bench/SEC-bench", "mit"),
+    ("devsecops_coding", "SEC-bench/SEC-bench-Pro", "apache-2.0"),
+    ("devsecops_coding", "SEC-bench/Seed", "mit"),
+    ("devsecops_coding", "colin/PrimeVul", "mit"),
+    ("devsecops_coding", "ChamaraVishwajithRajapaksha/Code_Vulnerability_Dataset", "mit"),
+    ("devsecops_coding", "whitecircle/swe-rebench-v2-clean-python-tasks", "cc-by-4.0"),
+    ("devsecops_coding", "OpenAgentLab/SWE-Bench_Verified_ABS", "apache-2.0"),
 ]
 
 _EXCLUDED_ROW_CIDS = (
@@ -2488,6 +2502,98 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
             rag_text = f"Source Dataset: {ds_name} (#{row_idx})\nTask: {t_name}\nInstruction:\n{t_inst}"
             if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
                 return rag_text[:3600], None
+
+    # DevSecOps SEC-bench CVE/OSS-Fuzz security-patch rows (e.g., SEC-bench/SEC-bench)
+    if cat == "devsecops_coding" and not (q and a) and clean_dict.get("bug_description") and clean_dict.get("patch"):
+        inst_s = _redact_all(str(clean_dict.get("instance_id") or "").strip())[:120]
+        repo_s = _redact_all(str(clean_dict.get("repo") or clean_dict.get("project_name") or "").strip())[:120]
+        san_s = _redact_all(str(clean_dict.get("sanitizer") or "").strip())[:40]
+        desc_s = _redact_all(str(clean_dict["bug_description"]).strip())[:1400]
+        san_rep = _redact_all(str(clean_dict.get("sanitizer_report") or "").strip())[:900]
+        patch_s = _redact_all(str(clean_dict["patch"]).strip())[:3200]
+        if len(desc_s) >= 24 and len(patch_s) >= 24 and not _is_slop_text(desc_s) and not _is_slop_text(patch_s):
+            hdr = f"Fix the security vulnerability in `{repo_s}` ({inst_s})" if repo_s and inst_s else "Fix the following security vulnerability"
+            if san_s:
+                hdr += f" detected under `{san_s}` sanitizer"
+            user_p = f"{hdr}:\n\nBug Description:\n{desc_s}" + (f"\n\nSanitizer Report:\n{san_rep}" if san_rep else "")
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\nQuestion/Task: {user_p}\nAnswer/Solution:\n{patch_s}"
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p[:2400]},
+                    {"role": "assistant", "content": patch_s[:3200]},
+                ]
+
+    # DevSecOps SEC-bench-Pro multi-file security-patch rows (e.g., SEC-bench/SEC-bench-Pro)
+    if cat == "devsecops_coding" and not (q and a) and clean_dict.get("description") and clean_dict.get("fix_patches"):
+        raw_fp = clean_dict["fix_patches"]
+        if isinstance(raw_fp, list):
+            fp_s = "\n\n".join(str(x).strip() for x in raw_fp if str(x).strip())
+        else:
+            fp_s = str(raw_fp).strip()
+        fp_s = _redact_all(fp_s)[:3200]
+        desc_s = _redact_all(str(clean_dict["description"]).strip())[:1800]
+        proj_s = _redact_all(str(clean_dict.get("project") or clean_dict.get("instance_id") or "").strip())[:120]
+        vtype_s = _redact_all(str(clean_dict.get("target_vulnerability_type") or "").strip())[:120]
+        tfiles = clean_dict.get("target_source_files")
+        tfiles_s = ", ".join(str(x).strip() for x in tfiles[:6] if str(x).strip()) if isinstance(tfiles, list) else str(tfiles or "").strip()[:240]
+        if len(desc_s) >= 24 and len(fp_s) >= 24 and not _is_slop_text(desc_s) and not _is_slop_text(fp_s):
+            user_p = f"Develop a security patch for `{proj_s}`" + (f" ({vtype_s})" if vtype_s else "") + (f" affecting {tfiles_s}" if tfiles_s else "") + f":\n\n{desc_s}"
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\nQuestion/Task: {user_p}\nAnswer/Solution:\n{fp_s}"
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p[:2400]},
+                    {"role": "assistant", "content": fp_s[:3200]},
+                ]
+
+    # DevSecOps C/C++ function vulnerability audit rows (e.g., colin/PrimeVul, Code_Vulnerability_Dataset)
+    if cat == "devsecops_coding" and not (q and a) and isinstance(clean_dict.get("func"), str) and clean_dict.get("target") is not None:
+        func_s = _redact_all(clean_dict["func"].strip())[:2100]
+        t_raw = str(clean_dict["target"]).strip().lower()
+        if len(func_s) >= 32 and t_raw in ("0", "1", "true", "false") and not _is_slop_text(func_s):
+            is_vuln = t_raw in ("1", "true")
+            proj_s = _redact_all(str(clean_dict.get("project") or "").strip())[:100]
+            cwe_val = clean_dict.get("cwe")
+            if isinstance(cwe_val, list):
+                cwe_list = [str(x).strip() for x in cwe_val if str(x).strip() and str(x).strip().upper() != "N/A"]
+            elif isinstance(cwe_val, str) and cwe_val.strip():
+                cwe_list = [cwe_val.strip()]
+            else:
+                cwe_list = []
+            cve_s = _redact_all(str(clean_dict.get("cve") or "").strip())[:60]
+            cve_desc = _redact_all(str(clean_dict.get("cve_desc") or "").strip())[:900]
+            cwe_det_str = ""
+            raw_det = clean_dict.get("cwe_details")
+            if isinstance(raw_det, str) and raw_det.strip().startswith("{"):
+                try:
+                    det_obj = json.loads(raw_det)
+                    if isinstance(det_obj, dict):
+                        vt = str(det_obj.get("vulnerability_type") or "").strip()
+                        dd = str(det_obj.get("description") or "").strip()
+                        cwe_det_str = _redact_all(f"{vt}: {dd}".strip(": "))[:700]
+                except Exception:
+                    pass
+            user_p = f"Audit the following function" + (f" from `{proj_s}`" if proj_s else "") + f" for security vulnerabilities and identify any CWE/CVE weakness:\n\n```c\n{func_s}\n```"
+            if is_vuln:
+                parts = ["Verdict: Vulnerable"]
+                if cwe_list:
+                    parts.append(f"CWE: {', '.join(cwe_list)}")
+                if cve_s and cve_s.lower() != "none":
+                    parts.append(f"CVE: {cve_s}")
+                if cve_desc and cve_desc.lower() != "none":
+                    parts.append(f"Details: {cve_desc}")
+                elif cwe_det_str:
+                    parts.append(f"Weakness Details: {cwe_det_str}")
+            else:
+                parts = ["Verdict: Safe (no active vulnerability flagged in this function version)"]
+                if cwe_list:
+                    parts.append(f"Related Commit Context: {', '.join(cwe_list)} (patched/non-vulnerable state)")
+            asst_p = "\n".join(parts)
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\nQuestion/Task: {user_p}\nAnswer/Solution: {asst_p}"
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_p[:2400]},
+                    {"role": "assistant", "content": asst_p[:1600]},
+                ]
 
     # Thai statutory law document rows with title + txt (e.g., atyko/rag_thai_laws)
     if cat == "thai_nlp_code" and not a and isinstance(clean_dict.get("txt"), str) and clean_dict.get("title"):
