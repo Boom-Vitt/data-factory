@@ -941,5 +941,32 @@ assert not cf.is_relevant({
     "source": "github", "category": "thai_ocr", "title": "ruvnet/RuVector", "tags": ["ai-ocr"],
     "content": "Description: RuVector provides Vector GNN DB built in Rust for agent memory.",
 })
+# DF-07: reject -awesome suffix, modlens vision bridge in thai_ocr, howtheysre in cyber_yellow, and redact dashed Thai ID + padded Bearer token
+assert not cf.is_relevant({
+    "source": "github", "category": "cyber_yellow", "title": "ashishb/android-security-awesome", "tags": ["appsec"],
+    "content": "Description: A collection of android security related resources for vulnerability research.",
+})
+assert not cf.is_relevant({
+    "source": "github", "category": "thai_ocr", "title": "liustack/modlens", "tags": ["ocr"],
+    "content": "Description: The first vision plugin for DeepSeek Harness, and the vision bridge for every text-only coding agent.",
+})
+assert not cf.is_relevant({
+    "source": "github", "category": "cyber_yellow", "title": "upgundecha/howtheysre", "tags": ["sre"],
+    "content": "Description: A curated collection of publicly available resources on how technology companies do SRE and handle vulnerability incidents.",
+})
+assert "[TH_ID_REDACTED]" in cf.redact("พนักงาน เลขบัตร 6-7913-36524-39-4 ติดต่อ")
+assert "[REDACTED]" in cf.redact("Authorization: Bearer YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXo=")
+
+# 19. DF-10 Council audit quarantines (Azure OpenAI GPT-4, Claude Sonnet 4.6 relabeling, OpenAI O1 reasoning traces)
+for _q_ds, _q_lic in (
+    ("hf-dataset:theelderemo/pentesting-explanations", "apache-2.0"),
+    ("hf-dataset:xamxte/cve-to-cwe", "cc-by-4.0"),
+    ("hf-dataset:AlexCuadron/SWE-Bench-Verified-O1-native-tool-calling-reasoning-high-results", "cc-by-4.0"),
+):
+    assert cf.classify_license(_q_lic, canonical_id=_q_ds)[0] == "to_buy_or_restricted", _q_ds
+    assert _q_ds.lower() in cf.SFT_WEIGHT_TRAP_EXCLUSIONS, _q_ds
+assert cf.classify_license("apache-2.0", notes="Model: Azure OpenAI (GPT-4-class)")[0] == "to_buy_or_restricted"
+assert cf.classify_license("cc-by-4.0", notes="All 318,979 CVE descriptions were relabeled using Claude Sonnet 4.6")[0] == "to_buy_or_restricted"
+assert cf.classify_license("cc-by-4.0", notes="Verified reasoning traces from the O1 model on SWE-Bench")[0] == "to_buy_or_restricted"
 
 print("corpus_factory ok")

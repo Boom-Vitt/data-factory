@@ -45,7 +45,7 @@ SECRETS = re.compile(
     r"|https://hooks\.slack\.com/services/[A-Za-z0-9/_-]{20,}"
     r"|https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\d+/[A-Za-z0-9_-]{20,}"
     r"|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
-    r"|(?<=[Bb]earer )[A-Za-z0-9._~+/-]{20,}"
+    r"|(?<=[Bb]earer )[A-Za-z0-9._~+/=-]{20,}"
     r"|\b(?:postgres(?:ql)?|mysql|mariadb|mongodb|redis|rediss|amqp|amqps|smb|mssql)(?:\+[a-z0-9_]+)?://[^/\s:@]+:[^\s@\"'<>`]+@[A-Za-z0-9._-]+(?::\d+)?(?:/[^\s\"'<>`]*)?"
     r"|https?://[A-Za-z0-9._%+-]+:[^/\s@\"'\\{}\[\]<>`]{4,}@[A-Za-z0-9.-]+(?::\d+)?(?:/[^\s\"'<>`]*)?"
     r"|(?:AWS_SECRET_ACCESS_KEY|aws_secret_access_key)\s*[:=]\s*['\"]?[A-Za-z0-9/+=]{35,45}"
@@ -69,6 +69,9 @@ PII_EMAIL_RE = re.compile(
     r"\b(?![A-Za-z0-9._%+-]+@(?:users\.noreply\.github\.com|example\.(?:com|org|net))\b)"
     r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b",
     re.I,
+)
+THAI_PII_DASHED_ID_RE = re.compile(
+    r"(?<![A-Za-z0-9])[1-8](?:-\d{4}-\d{5}-\d{2}-\d| \d{4} \d{5} \d{2} \d)(?![A-Za-z0-9])"
 )
 
 # --- Categories & Queries -----------------------------------------------------
@@ -232,8 +235,10 @@ DISTILLATION_TAINT_RE = re.compile(
     r"\b(co-authored with chatgpt|raw chatgpt answer|original chatgpt answer|generated (?:by|with|using|via) (?:chatgpt|gpt-4|gpt-4o|gpt-5|grok|claude|gemini)"
     r"|generated using llms including [^.\n]{0,80}(?:claude|gpt-4|gpt-5|gemini|grok)"
     r"|(?:claude|sonnet|opus|gpt-4|gpt-5|gemini)[^.\n]{0,20}\bgenerated\b"
-    r"|synthetic\s*\([^)]{0,40}(?:claude|sonnet|gpt-4|gpt-5|gemini|grok)"
+    r"|synthetic\s*\([^)]{0,40}(?:claude|sonnet|opus|gpt-4|gpt-5|gemini|grok)"
     r"|vlm-generated\s*\([^)]{0,30}(?:gpt-4|gpt-4o|gpt-5|claude|gemini)"
+    r"|azure openai\s*\(?gpt-?4|relabeled\s+(?:by|with|using)\s+(?:claude|sonnet|opus|gpt-?4|gpt-?5)"
+    r"|reasoning traces from (?:the )?(?:openai )?o1\b"
     r"|run google gemini"
     r"|trajectories generated (?:by|with|via) [^.\n]{0,60}(?:claude|gpt-4|gpt-5|gemini|grok)"
     r"|gpt-?4o[_-]?reason|caption[_-]gpt-?4o|default_claude_(?:long|short)|clawscan_model[\"']?\s*[:=]\s*[\"']?gpt-"
@@ -324,6 +329,9 @@ QUARANTINED_REUPLOADS = {
     "hf-dataset:iapp/aime_2024-th": "LICENSE explicitly states underlying AIME competition problems belong to MAA and solutions came from AoPS wiki (no packager can license them)",
     "hf-dataset:racineai/vdr_2_vdr-visrag-colpali": "Merges unlicensed openbmb/VisRAG-Ret-Train-Synthetic-data (GPT-4o VLM pseudo-queries) under Apache-2.0 tag",
     "hf-dataset:vllm-sr/jailbreak-detection-dataset": "Merges GPT-4-tainted jackhhao/jailbreak-classification (OpenOrca/GPTeacher) under Apache-2.0 tag",
+    "hf-dataset:theelderemo/pentesting-explanations": "README states synthetic MCQ/explanations generated with Azure OpenAI (GPT-4-class) despite Apache-2.0 tag",
+    "hf-dataset:xamxte/cve-to-cwe": "README states all 318,979 CVE descriptions were relabeled using Claude Sonnet 4.6 via Anthropic Batch API despite CC-BY-4.0 tag",
+    "hf-dataset:alexcuadron/swe-bench-verified-o1-native-tool-calling-reasoning-high-results": "README states dataset contains verified reasoning traces from OpenAI O1 despite CC-BY-4.0 tag",
 }
 
 SFT_WEIGHT_TRAP_EXCLUSIONS = {
@@ -387,6 +395,9 @@ SFT_WEIGHT_TRAP_EXCLUSIONS = {
     "hf-dataset:vllm-sr/jailbreak-detection-dataset",
     "hf-dataset:nebius/swe-rebench-v2-prs",
     "hf-dataset:ibragim-bad/swe-rebench-v2.1",
+    "hf-dataset:theelderemo/pentesting-explanations",
+    "hf-dataset:xamxte/cve-to-cwe",
+    "hf-dataset:alexcuadron/swe-bench-verified-o1-native-tool-calling-reasoning-high-results",
 }
 
 SFT_UNSAFE_CARD_RE = re.compile(
@@ -1249,6 +1260,7 @@ def _is_yaml_dump(text):
 def redact(text):
     out = SECRETS.sub("[REDACTED]", text or "")
     out = PII_EMAIL_RE.sub("[EMAIL_REDACTED]", out)
+    out = THAI_PII_DASHED_ID_RE.sub("[TH_ID_REDACTED]", out)
     out = DATA_URI_IMAGE_RE.sub("[DATA_URI_STRIPPED]", out)
     out = ZLIB_B64_BLOB_RE.sub("[BINARY_BLOB_STRIPPED]", out)
     out = ANSI_ESCAPE_RE.sub("", out)
@@ -1316,7 +1328,8 @@ CATEGORY_EXCLUDE_PATTERNS = {
     "cyber_yellow": re.compile(
         r"\b(wcag|accessibility violations|focus-behavior|gui testing|crash bugs|overlay network|awesome security newsletters"
         r"|emotional vulnerability|student information management"
-        r"|socioeconomic vulnerability|geospatial data on hazards|physiological waveforms|wfdb)\b",
+        r"|socioeconomic vulnerability|geospatial data on hazards|physiological waveforms|wfdb"
+        r"|howtheysre|curated collection of[^\n]{0,60}\bsre\b)\b",
         re.I,
     ),
     "devsecops_coding": re.compile(
@@ -1339,6 +1352,7 @@ CATEGORY_EXCLUDE_PATTERNS = {
         r"|macos screenshot & recording tool|screenshot & recording tool|windrecorder|records everything on your screen|windows recall"
         r"|html, css, and js processing|psparsehtml|11 indian languages|indicphotoocr|frenchcensus|paris population census"
         r"|document[- ]management[- ]system|edms|real[- ]time screen translator|game[- ]translation|comic/manga translation|media player for language learning|use ocr in windows|vector gnn db"
+        r"|vision plugin for deepseek harness|vision bridge for every text-only coding agent|modlens"
         r"|physical intelligence|vision-language-action|japanese scene text|arabic-script|like marathi|hindi, urdu)\b|划词翻译|词典翻译|验证码|漫画ai翻译|漫画图片|漫画翻译",
         re.I,
     ),
@@ -1379,7 +1393,12 @@ def is_relevant(item):
     """Whole-word category relevance guard to reject off-topic search false positives."""
     title_lo = str(item.get("title") or "").strip().lower()
     if item.get("source") == "github" and (
-        "/awesome-" in title_lo or title_lo.endswith("/awesome") or title_lo.endswith("/.github")
+        "/awesome-" in title_lo
+        or "/awesome_" in title_lo
+        or title_lo.endswith("/awesome")
+        or title_lo.endswith("-awesome")
+        or title_lo.endswith("_awesome")
+        or title_lo.endswith("/.github")
     ):
         return False
     cat = item.get("category")

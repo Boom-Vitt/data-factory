@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 05:41 UTC | Total items: 2111
+Updated: 2026-12-02 05:44 UTC | Total items: 2139
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2117,3 +2117,31 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `cyber_blue` | MISP/misp-galaxy | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/MISP/misp-galaxy |
 | high | `cyber_blue` | DFIR-Metric/DFIR-Metric | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/DFIR-Metric/DFIR-Metric |
 | high | `cyber_blue` | CrowdStrike/CyberSOCEval_data | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/CrowdStrike/CyberSOCEval_data |
+| medium | `rag_frontier` | lightblue/reranker_fulltrain_scored_filtered | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/lightblue/reranker_fulltrain_scored_filtered |
+| medium | `rag_frontier` | tomaarsen/gooaq-reranker-blogpost-datasets | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/tomaarsen/gooaq-reranker-blogpost-datasets |
+| high | `rag_frontier` | hpprc/reranker-scores | `other` | Missing or custom/unclear license (other) — audit or purchase rights before training | https://huggingface.co/datasets/hpprc/reranker-scores |
+| high | `rag_frontier` | cl-nagoya/ruri-v3-dataset-reranker-preview | `other` | Missing or custom/unclear license (other) — audit or purchase rights before training | https://huggingface.co/datasets/cl-nagoya/ruri-v3-dataset-reranker-preview |
+| medium | `rag_frontier` | achinta3/reasoning-v0.2-relevance-reranker-tiny-test-inference | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/achinta3/reasoning-v0.2-relevance-reranker-tiny-test-inference |
+| medium | `rag_frontier` | vidore/docvqa_test_subsampled_captioning | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/vidore/docvqa_test_subsampled_captioning |
+| medium | `rag_frontier` | vidore/arxivqa_test_subsampled_captioning | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/vidore/arxivqa_test_subsampled_captioning |
+| medium | `rag_frontier` | vidore/infovqa_test_subsampled_captioning | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/vidore/infovqa_test_subsampled_captioning |
+| medium | `rag_frontier` | vidore/syntheticDocQA_energy_test_captioning | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/vidore/syntheticDocQA_energy_test_captioning |
+| medium | `rag_frontier` | dinhquangson/ufo-ColPali | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/dinhquangson/ufo-ColPali |
+| medium | `rag_frontier` | hantech/ufo-ColPali | `unspecified` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/hantech/ufo-ColPali |
+| medium | `rag_frontier` | dbharga/ufo-ColPali | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/dbharga/ufo-ColPali |
+| medium | `rag_frontier` | ynuwara/norsk-olje-gass-ColPali | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/ynuwara/norsk-olje-gass-ColPali |
+| medium | `rag_frontier` | ynuwara/norsk-olje-gass-QnA-ColPali | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/ynuwara/norsk-olje-gass-QnA-ColPali |
+| medium | `rag_frontier` | 5CD-AI/Viet-colpali_train_set-Gemini | `unspecified` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/5CD-AI/Viet-colpali_train_set-Gemini |
+| high | `rag_frontier` | isaaccorley/bright | `other` | Missing or custom/unclear license (other) — audit or purchase rights before training | https://huggingface.co/datasets/isaaccorley/bright |
+| high | `rag_frontier` | weaviate/reasonir-bright5 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/weaviate/reasonir-bright5 |
+| medium | `rag_frontier` | giulio98/LongBench | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/giulio98/LongBench |
+| medium | `rag_frontier` | giulio98/LongBench-512 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/giulio98/LongBench-512 |
+| medium | `rag_frontier` | giulio98/LongBench-1024 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/giulio98/LongBench-1024 |
+| medium | `rag_frontier` | giulio98/LongBench-2048 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/giulio98/LongBench-2048 |
+| medium | `rag_frontier` | giulio98/LongBench-v2-1024 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/giulio98/LongBench-v2-1024 |
+| medium | `rag_frontier` | giulio98/LongBench-v2-2048 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/giulio98/LongBench-v2-2048 |
+| medium | `rag_frontier` | giulio98/LongBench-v2-4096 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/giulio98/LongBench-v2-4096 |
+| high | `rag_frontier` | scrypster/muninndb | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/scrypster/muninndb |
+| high | `rag_frontier` | FanDongzhe123/RAGSearch | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/FanDongzhe123/RAGSearch |
+| high | `rag_frontier` | visual-rag/visual-rag | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/visual-rag/visual-rag |
+| high | `rag_frontier` | ninjaX2o/EvoGraph-R1 | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/ninjaX2o/EvoGraph-R1 |

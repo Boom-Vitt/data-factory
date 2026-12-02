@@ -628,4 +628,141 @@ for _j in range(420):
         _hw_extra.add(_sj["structured"]["variant"])
 assert {"leave_request_form", "petty_cash_voucher"}.issubset(_hw_extra), _hw_extra
 
+# 20. DF-03 detection_name/rule_content Sigma/KQL SFT extractor & benchmark RAG-only guards
+_det_r, _det_s = bulk_harvester._row_to_rag_and_sft(
+    "cyber_purple", "AYI-NEDJIMI/edr-evasion-en", "apache-2.0", 0,
+    {
+        "id": "DET-001",
+        "detection_name": "AMSI Patch Detection - AmsiScanBuffer",
+        "description": "Detects attempts to modify AmsiScanBuffer in amsi.dll via VirtualProtect.",
+        "rule_type": "sigma",
+        "rule_content": "title: AMSI Bypass\nlogsource:\n  category: process_creation\n  product: windows\ndetection:\n  selection:\n    CommandLine|contains: AmsiScanBuffer\n  condition: selection\nlevel: high",
+    },
+)
+assert _det_r and _det_s and "AMSI Patch Detection" in _det_s[0]["content"] and "AmsiScanBuffer" in _det_s[1]["content"], (_det_r, _det_s)
+for _b_ro in (
+    "simbian/cyber-defense-benchmark",
+    "avernaut/cyber-defense-actions",
+    "cha0ss/cyborg-cage4-real-pcap-ids",
+    "alirezaaminzadeh/ember-malware-triage-features",
+    "hq-bench/coreb-code-reranker-train-test-dataset",
+    "wnt3d/ultimate-offensive-red-team",
+):
+    assert _b_ro in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES, _b_ro
+
+# 21. DF-07 anti-slop structural SFT guards, keyed multi-turn chat unpacking & corrupted Thai PDF OCR sanitization
+_rerank_r, _rerank_s = bulk_harvester._row_to_rag_and_sft(
+    "rag_frontier", "hq-bench/coreb-code-reranker-train-test-dataset", "apache-2.0", 0,
+    {
+        "query": "Find binary search implementation in Python",
+        "pos": [{"id": "code_001", "text": "def bisect(a, x):\n    lo, hi = 0, len(a)\n    return lo"}],
+    },
+)
+assert _rerank_r and _rerank_s is None, (_rerank_r, _rerank_s)
+
+_clap_r, _clap_s = bulk_harvester._row_to_rag_and_sft(
+    "rag_frontier", "PrimeQA/clapnq", "apache-2.0", 0,
+    {
+        "input": "when is the new episode of lucifer airing",
+        "output": '[{"answer": "", "meta": {"skip": false}}]',
+    },
+)
+assert _clap_r is None and _clap_s is None, (_clap_r, _clap_s)
+
+_wnt_r, _wnt_s = bulk_harvester._row_to_rag_and_sft(
+    "cyber_red", "WNT3D/Ultimate-Offensive-Red-Team", "mit", 0,
+    {
+        "instruction": "Tell me about sample data 62\n\nUser query",
+        "output": '{\n  "cveID": "CVE-2024-37085",\n  "vendorProject": "VMware"\n}',
+    },
+)
+assert _wnt_r and _wnt_s is None, (_wnt_r, _wnt_s)
+
+_mt_r, _mt_s = bulk_harvester._row_to_rag_and_sft(
+    "thai_nlp_code", "openthaigpt/thai-qa-multiturn-answer-dataset", "apache-2.0", 0,
+    {
+        "question": '[{"human": "สวัสดีครับ ขอสอบถามเรื่องวิวัฒนาการ"}, {"assistant": "สวัสดีค่ะ ยินดีค่ะ"}, {"human": "มนุษย์เริ่มมีวิวัฒนาการเมื่อไร"}]',
+        "answer": "วิวัฒนาการของมนุษย์เริ่มต้นขึ้นเมื่อหลายล้านปีก่อนค่ะ",
+    },
+)
+assert _mt_r and _mt_s and len(_mt_s) == 4 and _mt_s[0]["role"] == "user" and _mt_s[-1]["role"] == "assistant", (_mt_r, _mt_s)
+assert not _mt_s[0]["content"].startswith("[{"), _mt_s
+
+# Corrupted Thai PDF OCR guards (TIS-620 mojibake, broken ToUnicode CMap, Windows PDF PUA, doubled syllable)
+assert thai_ocr_forge._sanitize_ocr_text("ä» Í.â¾¸Ôì·Í§ ÇÑ´¢‹ÍÂ (ÇÑ§»ÅÒ) Í¹ØÊÒÇÃÕÂ") == ""
+assert thai_ocr_forge._sanitize_ocr_text("92 ภาพที่ 4.10 ระดับดัชนีคุณภาพĂากาý PM2.5") == ""
+assert thai_ocr_forge._sanitize_ocr_text("กรมÿ่งเÿริมการปกครองท้องถิ่น") == ""
+assert thai_ocr_forge._sanitize_ocr_text("มลู ลูคา\uf70a การกอ\uf70a สรา\uf70b") == ""
+assert thai_ocr_forge._sanitize_ocr_text("4. กรณีใช้ง ช้ านเป็น ป็ ครั้งรั้แรกให้ล ห้ งทะเบียนสมาชิกชิ โดยเลือก สําสํ หรับรัหน่วยงานภาครัฐรั") == ""
+assert thai_ocr_forge._sanitize_ocr_text("rflf,u1adio{nrw8uri rauronaqrJ:unou{uudorgT uunr:ttu dtaiuil duqo{ud ,o fiuutsu baagr {ouartahj rflf:urT nuq:vdrT bcdgfklm") == ""
+assert "บริษัท สยามการค้า จำกัด" in thai_ocr_forge._sanitize_ocr_text("บริษัท สยามการค้า จำกัด ยอดรวม 1,250.00 บาท")
+
+# 22. DF-01 MDPBench Thai layout/table Markdown converter & Thai dialect/parallel/PRD extractors
+_mdp_md = thai_ocr_forge._format_mdpbench_layout_to_markdown({
+    "page_info": {"image_path": "th_book_38.JPEG", "page_attribute": {"language": "Thai"}},
+    "layout_dets": [
+        {"category_type": "text_block", "order": 1, "anno_id": 3, "text": "งบประมาณรายจ่ายประจำปี พ.ศ.๒๕๖๔"},
+        {"category_type": "title", "order": 0, "anno_id": 2, "text": "๙. งบประมาณ"},
+        {"category_type": "table", "order": 2, "anno_id": 4, "html": "<table><thead><tr><th>ลำดับ</th><th>รายการ</th></tr></thead><tbody><tr><td>1</td><td>ค่าวัสดุ</td></tr></tbody></table>"},
+    ],
+})
+assert _mdp_md.startswith("## ๙. งบประมาณ") and "| ลำดับ | รายการ |" in _mdp_md and "| 1 | ค่าวัสดุ |" in _mdp_md, _mdp_md
+
+_dial_r, _dial_s = bulk_harvester._row_to_rag_and_sft(
+    "thai_speech", "potsawee/thai_dialect_mcq", "apache-2.0", 1,
+    {"type": "southern", "dialect": "ต่อเช้า", "central": "พรุ่งนี้", "options": ["เย็นนี้", "พรุ่งนี้"]},
+)
+assert _dial_r and _dial_s and "ต่อเช้า" in _dial_r and "พรุ่งนี้" in _dial_s[1]["content"], (_dial_r, _dial_s)
+
+_par_r, _par_s = bulk_harvester._row_to_rag_and_sft(
+    "thai_nlp_code", "pythainlp/thai_usembassy", "cc0-1.0", 1,
+    {
+        "title_th": "แถลงการณ์ร่วมไทย-สหรัฐ",
+        "title_en": "Joint Statement",
+        "th": "ประเทศไทยและสหรัฐอเมริการ่วมมือกันพัฒนาโครงสร้างพื้นฐานดิจิทัลและเศรษฐกิจสีเขียวอย่างยั่งยืน",
+        "en": "Thailand and the United States cooperate on sustainable digital infrastructure and green economy development.",
+    },
+)
+assert _par_r and _par_s and "แถลงการณ์ร่วมไทย-สหรัฐ" in _par_s[1]["content"], (_par_r, _par_s)
+
+_prd_r, _prd_s = bulk_harvester._row_to_rag_and_sft(
+    "thai_nlp_code", "pythainlp/prd_news_30112023", "cc0-1.0", 1,
+    {
+        "NewsTitle": "กรมประชาสัมพันธ์เปิดบริการข้อมูลข่าวสารสาธารณะ",
+        "Detail": "สำนักงานประชาสัมพันธ์จังหวัดเชียงใหม่รายงานความคืบหน้าโครงการบริหารจัดการน้ำและป้องกันฝุ่นละอองขนาดเล็กในพื้นที่ภาคเหนือ",
+        "Department": "กรมประชาสัมพันธ์",
+        "Province": "เชียงใหม่",
+    },
+)
+assert _prd_r and _prd_s is None and "กรมประชาสัมพันธ์" in _prd_r, (_prd_r, _prd_s)
+
+# 23. DF-02 RAG faithfulness / evaluation judge extractor & RAG-only eval benchmark guards
+_eval_r, _eval_s = bulk_harvester._row_to_rag_and_sft(
+    "rag_frontier",
+    "SalutefaceAAC/rag-evaluation-pairs",
+    "apache-2.0",
+    0,
+    {
+        "context": "The Treaty of Versailles was signed on June 28, 1919, ending World War I.",
+        "question": "When was the Treaty of Versailles signed?",
+        "candidate_answer": "It was signed in 1918 right after the armistice.",
+        "faithfulness_score": 1,
+        "relevance_score": 4,
+        "completeness_score": 3,
+        "verdict": "incorrect",
+        "error_type": "date_hallucination",
+        "explanation": "The candidate answer contradicts the retrieved context by stating 1918 instead of June 28, 1919.",
+    },
+)
+assert _eval_r and _eval_s and "Verdict: incorrect" in _eval_s[1]["content"] and "June 28, 1919" in _eval_s[1]["content"], (_eval_r, _eval_s)
+for _ro_rag in (
+    "kicaulah/rag-faithfulness-benchmark",
+    "mteb/core17instructionretrieval",
+    "mteb/swebenchcoderetrieval",
+    "mteb/coreb-c2c-reranking",
+    "mteb/coreb-c2t-reranking",
+    "athithya117/adaptive-graphrag-datasets",
+):
+    assert _ro_rag in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES, _ro_rag
+
 print("mega_factory ok")

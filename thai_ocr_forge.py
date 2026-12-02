@@ -159,6 +159,27 @@ REAL_THAI_OCR_DATASETS = [
         "description": "DocAtlas-Bench Thai full-page document parsing (native DOCX differential rendering, CC-BY-4.0)",
     },
     {
+        "dataset": "ahmedheakl/docatlas_instruct",
+        "license": "cc-by-4.0",
+        "bucket": "free_commercial",
+        "kind": "parquet_images",
+        "thai_only": True,
+        "max_shards_per_cycle": 1,
+        "max_shard_mb": 510,
+        "extract_png_samples_per_shard": 50,
+        "description": "DocAtlas-Instruct Thai full-page document parsing (180k multilingual DOCX differential rendering, CC-BY-4.0, Thai slice only)",
+    },
+    {
+        "dataset": "Delores-Lin/MDPBench",
+        "license": "apache-2.0",
+        "bucket": "free_commercial",
+        "kind": "raw_images_repo",
+        "thai_only": True,
+        "manifest_json": "MDPBench_public.json",
+        "max_images_per_cycle": 80,
+        "description": "MDPBench Thai digital & photographed document parsing (shadows/creases/tables/reading-order, Apache-2.0)",
+    },
+    {
         "dataset": "typhoon-ai/ThaiOCRBench",
         "license": "cc-by-sa-4.0",
         "bucket": "free_sharealike",
@@ -809,6 +830,18 @@ THAI_HANDWRITING_SENTENCES = [
     "คำชี้แจงเรื่องการขอเปลี่ยนแปลงชื่อบัญชีและสาขาธนาคารสำหรับรับโอนเงินค่าจ้างรายเดือน",
     "ทดสอบการอ่านพยัญชนะและเครื่องหมายวรรคตอนไทย ได้แก่ ฤๅษี ฎีกา ปฏิญาณ เฒ่าชรา ฯพณฯ และ ๆ",
     "ขอความอนุเคราะห์ส่งสำเนาใบเสร็จรับเงินฉบับสมบูรณ์เพื่อใช้ประกอบการเบิกจ่ายงบโครงการ",
+    "ใบแจ้งค่าไฟฟ้าประจำเดือนพฤศจิกายน ๒๕๖๙ หน่วยที่ใช้ ๔๑๘ หน่วย ยอดชำระสุทธิ ๑,๙๒๔.๕๐ บาท",
+    "บันทึกการนัดหมายตรวจสุขภาพช่องปากและขูดหินปูน ณ คลินิกทันตกรรมชุมชน เวลา ๐๙.๓๐ น.",
+    "แบบรายงานการตรวจสอบบัญชีสินค้าคงคลังประจำไตรมาสที่ ๔ พบยอดคงเหลือตรงตามสมุดคุมพัสดุ",
+    "คำร้องขอผ่อนผันการชำระค่าลงทะเบียนเรียนภาคการศึกษาที่ ๒ ประจำปีการศึกษา ๒๕๖๙",
+    "รายการส่งมอบพัสดุด่วนควบคุมอุณหภูมิ ศูนย์คัดแยกจังหวัดขอนแก่น รหัสเส้นทาง KKN-04",
+    "หนังสือรับรองผลงานการติดตั้งแผงโซลาร์เซลล์ขนาด ๑๕ กิโลวัตต์ อาคารสำนักงานเทศบาลตำบล",
+    "แบบสำรวจปริมาณน้ำฝนและระดับน้ำท่าในลุ่มน้ำเจ้าพระยาตอนล่าง ประจำสัปดาห์ที่ ๓ ของเดือน",
+    "บันทึกข้อความขออนุมัติจัดซื้อหมึกพิมพ์และกระดาษเอสี่จำนวน ๒๕ รีม สำหรับงานสารบรรณกลาง",
+    "ทดสอบคำศัพท์ที่มีพยัญชนะหายาก เช่น ฆราวาส ฌาปนกิจ ญาติมิตร ฐานันดร ฑีฆายุ ณัฐพล ศิริลักษณ์",
+    "ใบรับฝากธนาณัติออนไลน์และไปรษณีย์ลงทะเบียนตอบรับ ปลายทางอำเภอหาดใหญ่ จังหวัดสงขลา",
+    "รายงานผลการสอบเทียบหัววัดอุณหภูมิห้องเย็นคลังเวชภัณฑ์ ค่าเบี่ยงเบนเฉลี่ย ๐.๑๒ องศาเซลเซียส",
+    "ขอรับรองว่าเอกสารสำเนาใบกำกับภาษีและใบส่งของที่แนบมานี้ถูกต้องตรงกับต้นฉบับทุกประการ",
 ]
 
 
@@ -2497,6 +2530,14 @@ _THAI_PHONE_RE = re.compile(
 )
 _CORRUPTED_THAI_COMBINING_RE = re.compile(r"([\u0e31\u0e34-\u0e3a\u0e47-\u0e4e])\1")
 _OCR_CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_TIS620_MOJIBAKE_RE = re.compile(
+    r"(?:[\u00a1-\u00ff\u0152\u0153\u0160\u0161\u0178\u017d\u017e\u0192\u02c6\u02dc"
+    r"\u2013\u2014\u2018-\u201e\u2020-\u2022\u2026\u2030\u2039\u203a\u20ac\u2122]){3,}"
+)
+_THAI_PDF_CMAP_RE = re.compile(r"(?:[\u0e00-\u0e7f][\u00c0-\u024f]|[\u00c0-\u024f][\u0e00-\u0e7f])")
+_THAI_PDF_PUA_RE = re.compile(r"[\uf700-\uf71f\ufffe\uffff]")
+_THAI_PDF_DOUBLED_RE = re.compile(r"([\u0e01-\u0e2e][\u0e31\u0e34-\u0e3a\u0e47-\u0e4e]+).{0,2}\1")
+_OCR_ASCII_GIBBERISH_RE = re.compile(r"[a-z]+[A-Z][a-z]+|[a-zA-Z]+[{}\[\]|~^:;]+[a-zA-Z]+|[bcdfghjklmnpqrstvwxz]{5,}")
 
 
 def _sanitize_ocr_text(txt_str):
@@ -2504,6 +2545,14 @@ def _sanitize_ocr_text(txt_str):
     if "\ufffd" in txt_str or _OCR_CONTROL_CHAR_RE.search(txt_str):
         return ""
     if len(_CORRUPTED_THAI_COMBINING_RE.findall(txt_str)) >= 3:
+        return ""
+    if len(_TIS620_MOJIBAKE_RE.findall(txt_str)) >= 2:
+        return ""
+    if _THAI_PDF_CMAP_RE.search(txt_str) or _THAI_PDF_PUA_RE.search(txt_str):
+        return ""
+    if len(_THAI_PDF_DOUBLED_RE.findall(txt_str)) >= 4:
+        return ""
+    if len(txt_str) >= 40 and not re.search(r"[\u0e00-\u0e7f]", txt_str) and len(_OCR_ASCII_GIBBERISH_RE.findall(txt_str)) >= 6:
         return ""
     if cf is not None:
         txt_str = cf.redact(txt_str)
@@ -2530,6 +2579,69 @@ def _sanitize_meta_row(meta_row):
 
 
 _LEGACY_FLOAT_REDACT_RE = re.compile(r"(\d+)\.\[(?:TH_ID_REDACTED|PHONE_REDACTED)\]")
+
+
+def _html_table_to_markdown(html_str):
+    """Convert simple HTML <table> blocks (e.g., MDPBench table detections) to clean Markdown tables."""
+    if not html_str or "<tr" not in html_str.lower():
+        return re.sub(r"<[^>]+>", " ", html_str or "").strip()
+    rows = []
+    for tr_m in re.finditer(r"<tr\b[^>]*>(.*?)</tr>", html_str, flags=re.I | re.S):
+        cells = []
+        for cell_m in re.finditer(r"<t[hd]\b[^>]*>(.*?)</t[hd]>", tr_m.group(1), flags=re.I | re.S):
+            raw_c = re.sub(r"<br\s*/?>", " ", cell_m.group(1), flags=re.I)
+            clean_c = re.sub(r"<[^>]+>", "", raw_c)
+            clean_c = re.sub(r"\s+", " ", clean_c).strip().replace("|", "\\|")
+            cells.append(clean_c)
+        if any(cells):
+            rows.append(cells)
+    if not rows:
+        return re.sub(r"<[^>]+>", " ", html_str).strip()
+    max_cols = max(len(r) for r in rows)
+    norm_rows = [r + [""] * (max_cols - len(r)) for r in rows]
+    out = [
+        "| " + " | ".join(norm_rows[0]) + " |",
+        "| " + " | ".join(["---"] * max_cols) + " |",
+    ]
+    for r in norm_rows[1:]:
+        out.append("| " + " | ".join(r) + " |")
+    return "\n".join(out)
+
+
+def _format_mdpbench_layout_to_markdown(entry):
+    """Convert an MDPBench page annotation dict (layout_dets + page_info) into ordered Markdown ground truth."""
+    if not isinstance(entry, dict):
+        return ""
+    dets = entry.get("layout_dets") or []
+    if not isinstance(dets, list) or not dets:
+        return ""
+
+    def _order_key(item):
+        ord_v = item.get("order")
+        if isinstance(ord_v, (int, float)):
+            return (0, float(ord_v), int(item.get("anno_id") or 0))
+        if isinstance(ord_v, str) and ord_v.isdigit():
+            return (0, float(ord_v), int(item.get("anno_id") or 0))
+        return (1, 0.0, int(item.get("anno_id") or 0))
+
+    blocks = []
+    for det in sorted([d for d in dets if isinstance(d, dict)], key=_order_key):
+        cat_t = str(det.get("category_type") or "").strip().lower()
+        if cat_t in ("abandon", "figure", "page_footnote", "page_number"):
+            continue
+        if cat_t == "table":
+            html_t = str(det.get("html") or "").strip()
+            txt_t = _html_table_to_markdown(html_t) if html_t else str(det.get("text") or det.get("latex") or "").strip()
+        else:
+            txt_t = str(det.get("text") or det.get("latex") or "").strip()
+        txt_t = _sanitize_ocr_text(txt_t).strip()
+        if not txt_t:
+            continue
+        if cat_t == "title":
+            blocks.append(f"## {txt_t}")
+        else:
+            blocks.append(txt_t)
+    return "\n\n".join(blocks).strip()
 
 
 def _format_meta_row_to_markdown(meta_row):
@@ -3199,14 +3311,17 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=16):
         elif spec["kind"] == "raw_images_repo":
             sibling_set = set(siblings)
             meta_files = [f for f in siblings if f.endswith(("metadata.jsonl", "metadata.csv", ".jsonl", ".csv")) and f not in done_set]
+            manifest_json = spec.get("manifest_json")
+            if manifest_json and manifest_json in sibling_set and manifest_json not in done_set:
+                meta_files.append(manifest_json)
             meta_dir = out_root / "metadata"
             meta_dir.mkdir(parents=True, exist_ok=True)
-            for mf in meta_files[:6]:
+            for mf in meta_files[:8]:
                 dl_url = f"https://huggingface.co/datasets/{ds}/resolve/main/" + urllib.parse.quote(mf)
                 local_mf = meta_dir / mf.replace("/", "__")
                 try:
                     if not local_mf.exists() or local_mf.stat().st_size == 0:
-                        raw_b = _http_bytes(dl_url, headers=hdrs, timeout=45)
+                        raw_b = _http_bytes(dl_url, headers=hdrs, timeout=60)
                         local_mf.write_bytes(raw_b)
                     done_set.add(mf)
                 except Exception:
@@ -3238,6 +3353,28 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=16):
                         if fidx:
                             label_lookup[f"file_{fidx}.png"] = row
                             label_lookup[f"file_{fidx}.jpg"] = row
+                elif manifest_json and local_mf.name == manifest_json.replace("/", "__"):
+                    try:
+                        parsed_manifest = json.loads(txt_m)
+                        if isinstance(parsed_manifest, list):
+                            for entry in parsed_manifest:
+                                if not isinstance(entry, dict):
+                                    continue
+                                pinfo = entry.get("page_info") or {}
+                                img_p = str(pinfo.get("image_path") or entry.get("image_path") or entry.get("file_name") or "").strip()
+                                if not img_p:
+                                    continue
+                                lang_v = str((pinfo.get("page_attribute") or {}).get("language") or entry.get("language") or "").strip().lower()
+                                if spec.get("thai_only"):
+                                    if lang_v and lang_v not in ("th", "tha", "thai"):
+                                        continue
+                                    if not lang_v and not Path(img_p).name.lower().startswith("th_"):
+                                        continue
+                                md_txt = _format_mdpbench_layout_to_markdown(entry)
+                                if len(md_txt) >= 10 and (not spec.get("thai_only") or re.search(r"[\u0e00-\u0e7f]{4,}", md_txt)):
+                                    label_lookup[Path(img_p).name] = {"file_name": img_p, "text": md_txt, "language": lang_v or "thai"}
+                    except Exception:
+                        continue
 
             img_files = [
                 f for f in siblings
@@ -3245,6 +3382,7 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=16):
                 and "/error/" not in f.lower()
                 and "_error." not in f.lower()
                 and f not in done_set
+                and (not spec.get("thai_only") or Path(f).name in label_lookup or Path(f).name.lower().startswith("th_"))
             ]
             img_files.sort(key=lambda f: (0 if "clean" in f.lower() else 1, f))
             batch_imgs = img_files[: int(spec.get("max_images_per_cycle", 120))]
