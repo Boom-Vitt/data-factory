@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 12:19 UTC | Total items: 2715
+Updated: 2026-12-02 12:21 UTC | Total items: 2726
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2721,3 +2721,14 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `devsecops_coding` | tuandunghcmut/BFCL_v4_information | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/tuandunghcmut/BFCL_v4_information |
 | high | `devsecops_coding` | dflook/terraform-github-actions | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/dflook/terraform-github-actions |
 | high | `devsecops_coding` | nsacyber/HIRS | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/nsacyber/HIRS |
+| high | `cyber_yellow` | Check-Risk-WAF/Check-Risk-WAF | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/Check-Risk-WAF/Check-Risk-WAF |
+| high | `cyber_yellow` | OWASP/secure-agent-playbook | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/OWASP/secure-agent-playbook |
+| high | `cyber_yellow` | spearbit/armory | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/spearbit/armory |
+| high | `cyber_yellow` | rustsec/advisory-db | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/rustsec/advisory-db |
+| high | `cyber_yellow` | cisco-ai-defense/skill-scanner | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/cisco-ai-defense/skill-scanner |
+| high | `cyber_yellow` | GenAI-Security-Project/GenAI-LLM-Top10 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/GenAI-Security-Project/GenAI-LLM-Top10 |
+| high | `cyber_yellow` | visa/visa-vulnerability-agentic-harness | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/visa/visa-vulnerability-agentic-harness |
+| high | `cyber_yellow` | CERTCC/SSVC | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/CERTCC/SSVC |
+| high | `cyber_yellow` | enjoiz/XXEinjector | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/enjoiz/XXEinjector |
+| high | `cyber_yellow` | fb0sh/dsh-pentester | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/fb0sh/dsh-pentester |
+| high | `cyber_yellow` | OWASP/www-project-artificial-intelligence-vulnerability-scoring-system | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/OWASP/www-project-artificial-intelligence-vulnerability-scoring-system |

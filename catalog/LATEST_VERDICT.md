@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-121601
+# 10-Bot Data Factory Council — round-20261202-121826
 
-- **Timestamp**: 2026-12-02T12:19:24.297589+00:00
+- **Timestamp**: 2026-12-02T12:21:38.607743+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 290 | **Duplicates Dropped**: 274
-- **Approved Free Commercial (RAG + Fine-tune)**: 0
+- **Candidates Scraped**: 135 | **Duplicates Dropped**: 122
+- **Approved Free Commercial (RAG + Fine-tune)**: 2
 - **Approved ShareAlike (RAG only, flagged)**: 0
 - **Routed to To-Buy / License Wishlist**: 0
-- **Rejected (Low Quality)**: 16
+- **Rejected (Low Quality)**: 11
 
 ## 10-Bot Debate Summary
 
@@ -26,9 +26,9 @@
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
 | `rag_frontier` | 0 | 0 | — |
-| `cyber_blue` | 0 | 0 | — |
+| `cyber_blue` | 1 | 0 | teler-sh/teler |
 | `cyber_red` | 0 | 0 | — |
-| `cyber_purple` | 0 | 0 | — |
+| `cyber_purple` | 1 | 0 | pygrum/monarch |
 | `cyber_yellow` | 0 | 0 | — |
 | `devsecops_coding` | 0 | 0 | — |
 | `thai_ocr` | 0 | 0 | — |
