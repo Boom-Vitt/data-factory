@@ -1435,4 +1435,62 @@ _wx_r, _ = bulk_harvester._row_to_rag_and_sft(
 )
 assert _wx_r and "Granite" in _wx_r and "watsonx.ai" in _wx_r, _wx_r
 
+# DF-07 Quality & Anti-Slop Critic: HTML <style>/JSON-LD stripping, U+FFFD & Thai NSFW/pirate-SEO filtering, Thai combining-mark/sara-aa repair & VQA OCR answer precedence
+_html_clean = bulk_harvester._redact_all(
+    "<style>.tbl { color: red; }</style>Detection rule <script type=\"application/ld+json\">{\"@type\":\"Article\"}</script> XSS <script>alert(1)</script>"
+)
+assert "<style>" not in _html_clean and "application/ld+json" not in _html_clean and "<script>alert(1)</script>" in _html_clean, _html_clean
+assert bulk_harvester._redact_all("เกี่ยวก ับงานบัญชีและรับพ ิจารณา") == "เกี่ยวกับงานบัญชีและรับพิจารณา"
+assert bulk_harvester._is_slop_text("ถั\ufffdวงอกที่เติบโตในห้องมืด")
+assert bulk_harvester._is_slop_text("เว็บดูหนังออนไลน์ฟรี HD ครบทุกเรื่อง")
+assert thai_ocr_forge._sanitize_ocr_text("เปิดวาร์ป น้องยูมิ ทีเด็ด Onlyfans ไฟหน้าใหญ่") == ""
+assert thai_ocr_forge._sanitize_ocr_text("เว็บดูหนังออนไลน์ฟรี HD พากย์ไทย") == ""
+assert thai_ocr_forge._sanitize_ocr_text("แบ่งความยาวและความสูงของรูปภาพออกเป็น 1000 ส่วน แล้วช่วยดึงข้อความที่อยู่ในพิกัด [274, 385, 573, 501] ของรูปภาพออกมาให้หน่อย") == ""
+_long_broken_am = "เอกสารราชการฉบับนี้จัดทำขึ้นเพื่อชี้แจงรายละเอียดโครงการพัฒนาโครงสร้างพื้นฐานดิจิทัลของหน่วยงานภาครัฐประจำปีงบประมาณ " + "ก าหนดแนวทางปฏิบัติงาน"
+assert thai_ocr_forge._sanitize_ocr_text(_long_broken_am) == ""
+_long_wrap_aa = "เอกสารรายงานประจำปีแสดงข้อมูลเกี่ยวกับกระทรวงแรงง านและขั้นตอนการรับพ ิจารณาโครงการเพื่อความโปร่งใสในการให ้บริการประชาชนทั่วประเทศอย่างต่อเนื่องและยั่งยืน"
+_san_wrap = thai_ocr_forge._sanitize_ocr_text(_long_wrap_aa)
+assert "กระทรวงแรงงาน" in _san_wrap and "รับพิจารณา" in _san_wrap and "การให้บริการ" in _san_wrap, _san_wrap
+assert thai_ocr_forge._extract_parquet_ocr_text({
+    "text": "แบ่งความยาวและความสูงของรูปภาพออกเป็น 1000 ส่วน แล้วช่วยดึงข้อความที่อยู่ในพิกัด [1, 2, 3, 4]",
+    "question": "แบ่งความยาวและความสูงของรูปภาพออกเป็น 1000 ส่วน แล้วช่วยดึงข้อความที่อยู่ในพิกัด [1, 2, 3, 4]",
+    "answer": "ทองเนื้อเก้า",
+}) == "ทองเนื้อเก้า"
+
+# DF-01 Thai bilingual th_instruction/th_input/th_output preference & new synthetic OCR forms/tables
+for _v_df01_new in (
+    ("thai_nlp_code", "ThaiSyntheticQA/ThaiQA-v1"),
+    ("thai_nlp_code", "pythainlp/thaigov-corpus"),
+    ("thai_nlp_code", "AIoTx-Tech/thai_medicalCare_dataset"),
+    ("thai_speech", "OpenVoiceOS/tts-test-sentence"),
+):
+    assert _v_df01_new in _verified_set, _v_df01_new
+assert "aiotx-tech/thai_medicalcare_dataset" in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES
+assert "openvoiceos/tts-test-sentence" in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES
+
+_th_med_r, _th_med_s = bulk_harvester._row_to_rag_and_sft(
+    "thai_nlp_code",
+    "AIoTx-Tech/thai_medicalCare_dataset",
+    "apache-2.0",
+    0,
+    {
+        "instruction": "What tests diagnose this syndrome?",
+        "input": "Clinical signs include vitamin deficiency.",
+        "output": "Blood tests and lipid panel are used.",
+        "th_instruction": "ต้องใช้การตรวจใดในการวินิจฉัยภาวะขาดวิตามินดังกล่าว",
+        "th_input": "อาการทางคลินิกรวมถึงภาวะขาดวิตามินและระดับไขมันในเลือดผิดปกติ",
+        "th_output": "ใช้การตรวจเลือด ระดับไขมัน และการทำงานของตับเพื่อยืนยันการวินิจฉัย",
+    },
+)
+assert _th_med_r and "การตรวจเลือด" in _th_med_r and "วินิจฉัย" in _th_med_r, (_th_med_r, _th_med_s)
+
+_rng_df01 = random.Random(20261202)
+_seen_df01_v = set()
+for _i in range(600):
+    _sp = thai_ocr_forge._build_synthetic_sample(_i, _rng_df01, thai_ocr_forge.THAI_HANDWRITING_SENTENCES)
+    _vv = (_sp["doc_type"], (_sp.get("structured") or {}).get("variant"))
+    if _vv[1] in ("social_security_contribution_form", "hotel_guest_folio_registration", "project_budget_variance_report"):
+        _seen_df01_v.add(_vv[1])
+assert _seen_df01_v == {"social_security_contribution_form", "hotel_guest_folio_registration", "project_budget_variance_report"}, _seen_df01_v
+
 print("mega_factory ok")

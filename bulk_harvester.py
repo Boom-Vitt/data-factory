@@ -48,7 +48,8 @@ HTML_BOILERPLATE_SLOP_RE = re.compile(
     re.I | re.S,
 )
 THAI_GAMBLING_SPAM_RE = re.compile(
-    r"(?:สล็อต(?:เว็บตรง|แตกง่าย|ออนไลน์|ยิงปลา)|บาคาร่า(?:ออนไลน์|เว็บตรง)|เครดิตฟรี\s*(?:ไม่ต้องฝาก|กดรับเอง|ล่าสุด)|เว็บพนันออนไลน์|แทงบอลออนไลน์|ฝากถอนไม่มีขั้นต่ำ|โบนัสต้อนรับ\s*\d+%)",
+    r"(?:สล็อต(?:เว็บตรง|แตกง่าย|ออนไลน์|ยิงปลา)|บาคาร่า(?:ออนไลน์|เว็บตรง)|เครดิตฟรี\s*(?:ไม่ต้องฝาก|กดรับเอง|ล่าสุด)|เว็บพนันออนไลน์|แทงบอลออนไลน์|ฝากถอนไม่มีขั้นต่ำ|โบนัสต้อนรับ\s*\d+%"
+    r"|เว็บดูหนังออนไลน์|ดูหนังออนไลน์ฟรี|แทงหวยออนไลน์|ปั่นสล็อต|คลิปหลุด|หนังโป๊|เปิดวาร์ป[^\n]{0,60}onlyfans)",
     re.I,
 )
 EMPTY_CODE_STUB_RE = re.compile(
@@ -221,7 +222,6 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "primeintellect/swe-rebench-v2-filtered-verified",
     "ariaaicompany/sbom-scenarios",
     "evalstate/mcp-clients",
-    "typhoon-ai/thaisafetybench",
     "aiotx-tech/thai_medicalcare_dataset",
     "openvoiceos/tts-test-sentence",
     "ibm-research/watsonxdocsqa",
@@ -240,6 +240,11 @@ SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
 
 
 _THAI_BROKEN_SPACE_AM_RE = re.compile(r"([\u0e01-\u0e2e])[ \t]+\u0e33")
+_THAI_BROKEN_COMBINING_SPACE_RE = re.compile(r"([\u0e01-\u0e2e\u0e31\u0e34-\u0e3a])[ \t]+([\u0e31\u0e34-\u0e3a\u0e47-\u0e4e])")
+_HTML_STYLE_AND_LDJSON_RE = re.compile(
+    r"<style\b[^>]*>.*?</style>|<script\b[^>]*type=[\"']application/ld\+json[\"'][^>]*>.*?</script>",
+    re.I | re.S,
+)
 _RL_CONTAINER_PATH_RE = re.compile(
     r"^(?:/(?:mnt|workspace|data|tmp|home|opt|var|srv|root)/|s3://|gs://|hdfs://)\S+$",
     re.I,
@@ -248,9 +253,11 @@ _RL_CONTAINER_PATH_RE = re.compile(
 
 def _redact_all(text):
     out = cf.redact(text or "")
+    out = _HTML_STYLE_AND_LDJSON_RE.sub("", out)
     out = THAI_PII_ID_RE.sub("[TH_ID_REDACTED]", out)
     out = THAI_PHONE_RE.sub("[PHONE_REDACTED]", out)
     out = _THAI_BROKEN_SPACE_AM_RE.sub("\\1\u0e33", out)
+    out = _THAI_BROKEN_COMBINING_SPACE_RE.sub(r"\1\2", out)
     return out.replace("\u2028", " ").replace("\u2029", " ")
 
 
@@ -409,7 +416,6 @@ VERIFIED_HF_ROW_SOURCES = [
     ("thai_nlp_code", "wannaphong/thai-magpie-qwen3", "cc-by-3.0"),
     ("thai_nlp_code", "ThaiSyntheticQA/ThaiQA-v1", "cc-by-4.0"),
     ("thai_nlp_code", "pythainlp/thaigov-corpus", "cc0-1.0"),
-    ("thai_nlp_code", "typhoon-ai/ThaiSafetyBench", "apache-2.0"),
     ("thai_nlp_code", "AIoTx-Tech/thai_medicalCare_dataset", "apache-2.0"),
     ("thai_speech", "typhoon-ai/thai-dialect-isan-dataset", "apache-2.0"),
     ("thai_speech", "pythainlp/MakHamTTS-dataset", "cc-by-4.0"),
@@ -487,7 +493,6 @@ VERIFIED_HF_ROW_SOURCES = [
     ("rag_frontier", "mteb/mFollowIR", "odc-by"),
     ("rag_frontier", "ibm-research/watsonxDocsQA", "apache-2.0"),
     ("rag_frontier", "lyon-nlp/mteb-fr-reranking-alloprof-s2p", "mit"),
-    ("rag_frontier", "mteb/NanoSciFactRetrieval", "cc-by-4.0"),
     ("rag_frontier", "mteb/Vidore3ComputerScienceOCRRetrieval", "cc-by-4.0"),
     ("rag_frontier", "mteb/Vidore3FinanceEnOCRRetrieval", "cc-by-4.0"),
     ("rag_frontier", "mteb/Vidore3IndustrialOCRRetrieval", "cc-by-4.0"),
@@ -1293,16 +1298,19 @@ def _harvest_github_advisories(staging, row_db, state, max_pages=3):
 
 
 def _is_slop_text(s):
-    lo = (s or "").strip().lower()
+    raw = s or ""
+    lo = raw.strip().lower()
     if lo in SLOP_PLACEHOLDER_ANSWERS:
         return True
-    if cf.SYNTHETIC_STUB_SLOP_RE.search(s or ""):
+    if raw.count("\ufffd") >= 2 or ("\ufffd" in raw and len(lo) < 200):
+        return True
+    if cf.SYNTHETIC_STUB_SLOP_RE.search(raw):
         return True
     if REFUSAL_SLOP_RE.search(lo):
         return True
-    if HTML_BOILERPLATE_SLOP_RE.search(s or ""):
+    if HTML_BOILERPLATE_SLOP_RE.search(raw):
         return True
-    if THAI_GAMBLING_SPAM_RE.search(s or ""):
+    if THAI_GAMBLING_SPAM_RE.search(raw):
         return True
     return False
 
@@ -1569,8 +1577,13 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
                 return rag_text, pivot_msgs
 
     # 2. Detect standard instruction / QA / coding / math / summarization / reranker schemas
+    # Prefer Thai-localized instruction/input/output fields on bilingual Thai datasets
+    _th_q = clean_dict.get("th_instruction") or clean_dict.get("th_question") if cat.startswith("thai_") else None
+    _th_a = clean_dict.get("th_output") or clean_dict.get("th_answer") if cat.startswith("thai_") else None
+    _th_ctx = clean_dict.get("th_input") or clean_dict.get("th_context") if cat.startswith("thai_") else None
     q = (
-        clean_dict.get("question")
+        _th_q
+        or clean_dict.get("question")
         or clean_dict.get("final_question")
         or clean_dict.get("question_content")
         or clean_dict.get("instruction")
@@ -1589,7 +1602,8 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         or clean_dict.get("detection_name")
     )
     a = (
-        clean_dict.get("answer")
+        _th_a
+        or clean_dict.get("answer")
         or clean_dict.get("final_answer")
         or clean_dict.get("correct_answer")
         or clean_dict.get("gold_answer")
@@ -1623,7 +1637,8 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         if len(a_short) < 20 and sol_text.strip() != a_short:
             a = f"{sol_text.strip()}\n\nFinal Answer: {a_short}" if a_short else sol_text.strip()
     ctx = (
-        clean_dict.get("context")
+        _th_ctx
+        or clean_dict.get("context")
         or clean_dict.get("ground_truths_contexts")
         or clean_dict.get("positive_contexts")
         or clean_dict.get("passages")
