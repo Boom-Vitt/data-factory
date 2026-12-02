@@ -197,6 +197,21 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "karmane/enterprise-rag-internal-knowledge-search-benchmark-sample",
     "mteb/rarbmath",
     "mteb/mfollowir",
+    "witfoo/precinct6-cybersecurity-100m",
+    "logtriage/security-log-samples",
+    "codingkiddo/smartnet-network-incidents",
+    "init5iv3/federated-ocpp1.6-intrusion-detection",
+    "ayi-nedjimi/dora-controls-en",
+    "neo111x/dfir-metric",
+    "chipholmes/threat-intelligence-dataset-archive",
+    "fatimahemadeldin/agent-intrusion-escalation-forensics",
+    "eminli/llm-redteam-injection-corpus",
+    "alib011/llm-red-team-probes",
+    "daveyd347/prompt-injection-benchmark",
+    "goekhankoese/promptinjections-dataset",
+    "hzhu721/vulnerability-specifications",
+    "sudhanshusiwan/vulnerability-triage-counterfactuals",
+    "samyakbayar/cve-vulnerability-catalogue",
 }
 
 SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
@@ -305,7 +320,7 @@ def _extract_json_rows(raw_obj):
         return raw_obj
     if not isinstance(raw_obj, dict):
         return []
-    for key in ("data", "rows", "cases", "items", "records", "examples", "entries", "checklists", "samples", "benchmarks", "cves", "vulnerabilities", "attacks", "findings"):
+    for key in ("data", "rows", "cases", "items", "records", "examples", "entries", "checklists", "samples", "benchmarks", "questions", "cves", "vulnerabilities", "attacks", "findings"):
         val = raw_obj.get(key)
         if isinstance(val, list) and val:
             return val
@@ -518,6 +533,11 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_blue", "alirezaaminzadeh/phishfusion-url-corpus", "mit"),
     ("cyber_blue", "AYI-NEDJIMI/m365-security-fr", "apache-2.0"),
     ("cyber_blue", "mithlesh/splunk_mutation_50k", "mit"),
+    ("cyber_blue", "witfoo/precinct6-cybersecurity-100m", "apache-2.0"),
+    ("cyber_blue", "logtriage/security-log-samples", "cc-by-4.0"),
+    ("cyber_blue", "codingkiddo/smartnet-network-incidents", "apache-2.0"),
+    ("cyber_blue", "init5iv3/Federated-OCPP1.6-Intrusion-Detection", "cc-by-4.0"),
+    ("cyber_blue", "AYI-NEDJIMI/dora-controls-en", "apache-2.0"),
     ("cyber_red", "CohereLabs/aya_redteaming", "apache-2.0"),
     ("cyber_red", "knoveleng/redbench", "mit"),
     ("cyber_red", "darkknight25/LOTL_APT_Red_Team_Dataset", "mit"),
@@ -558,6 +578,10 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_red", "neuralchemy/asrt-attacks-email", "apache-2.0"),
     ("cyber_red", "neuralchemy/asrt-attacks-general", "apache-2.0"),
     ("cyber_red", "AYI-NEDJIMI/bug-bounty-pentest-fr", "apache-2.0"),
+    ("cyber_red", "eminli/llm-redteam-injection-corpus", "cc-by-4.0"),
+    ("cyber_red", "alib011/llm-red-team-probes", "mit"),
+    ("cyber_red", "DaveyD347/prompt-injection-benchmark", "apache-2.0"),
+    ("cyber_red", "goekhankoese/promptinjections-dataset", "cc-by-4.0"),
     ("cyber_purple", "Canstralian/Purple-Team-Cybersecurity-Dataset", "mit"),
     ("cyber_purple", "s0u9ata/security-kg", "apache-2.0"),
     ("cyber_purple", "jason-oneal/mitre-stix-cve-exploitdb-dataset-alpaca-chatml-harmony", "apache-2.0"),
@@ -599,6 +623,9 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_purple", "threatcluster/threat-incident-clusters", "cc-by-4.0"),
     ("cyber_purple", "AlicanKiraz0/seneca-cybench", "mit"),
     ("cyber_purple", "voyagar/mitre_cit_v14", "unlicense"),
+    ("cyber_purple", "Neo111x/DFIR-Metric", "apache-2.0"),
+    ("cyber_purple", "ChipHolmes/threat-intelligence-dataset-archive", "cc-by-4.0"),
+    ("cyber_purple", "FatimahEmadEldin/agent-intrusion-escalation-forensics", "cc-by-4.0"),
     ("cyber_yellow", "CIRCL/vulnerability-scores", "cc-by-4.0"),
     ("cyber_yellow", "iris-sast/CWE-Bench-Java", "mit"),
     ("cyber_yellow", "stasvinokur/cve-and-cwe-dataset-1999-2025", "cc0-1.0"),
@@ -622,6 +649,9 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_yellow", "CIRCL/Vulnerability-CNVD", "cc-by-4.0"),
     ("cyber_yellow", "tencent/VulnGym", "cc-by-4.0"),
     ("cyber_yellow", "adastracomputing/nixpkgs-security-patches", "apache-2.0"),
+    ("cyber_yellow", "hzhu721/vulnerability-specifications", "apache-2.0"),
+    ("cyber_yellow", "sudhanshusiwan/vulnerability-triage-counterfactuals", "apache-2.0"),
+    ("cyber_yellow", "samyakbayar/cve-vulnerability-catalogue", "cc0-1.0"),
     ("devsecops_coding", "SWE-bench/SWE-bench_Multilingual", "mit"),
     ("devsecops_coding", "SWE-bench/SWE-smith", "mit"),
     ("devsecops_coding", "SWE-bench-Live/SWE-bench-Live", "mit"),

@@ -1266,4 +1266,29 @@ with tempfile.TemporaryDirectory() as _td_tier:
     _rep_gt = thai_ocr_forge.repair_ocr_labels(_td_tier)
     assert _rep_gt["corrupt_or_empty_removed"] == 1, _rep_gt
 
+# DF-03: JSON benchmark wrapper extraction for 'questions' arrays (e.g. Neo111x/DFIR-Metric)
+_dfir_q_rows = bulk_harvester._extract_json_rows({
+    "dataset": "DFIR-Metric Dataset (Module I MCQ challenges)",
+    "questions": [
+        {"question": "Which Windows artifact tracks program execution?", "answer": "Prefetch"},
+        {"question": "Which Event ID logs a cleared Security log?", "answer": "1102"},
+    ],
+})
+assert len(_dfir_q_rows) == 2 and _dfir_q_rows[1]["answer"] == "1102", _dfir_q_rows
+
+# DF-01: Verified Thai OCR/Speech/NLP registry & new synthetic Thai forms/tables
+_ocr_ids = {d["dataset"] for d in thai_ocr_forge.REAL_THAI_OCR_DATASETS}
+assert "Reubencf/Adaption-low-resource-doc-qa" in _ocr_ids
+_row_ids = {ds for _, ds, _ in bulk_harvester.VERIFIED_HF_ROW_SOURCES}
+for _th_ds in (
+    "wannaphong/verifiable-pythonic-function-calling-lite-thai",
+    "wannaphong/thai-magpie-qwen3",
+):
+    assert _th_ds in _row_ids, f"Missing verified Thai source {_th_ds}"
+_rng_df01 = random.Random(20261202)
+_df01_texts = [thai_ocr_forge._build_synthetic_sample(i, _rng_df01, thai_ocr_forge.THAI_HANDWRITING_SENTENCES)["text"] for i in range(420)]
+assert any("DLT-" in t for t in _df01_texts), "Missing vehicle_tax_compulsory_insurance form"
+assert any("อ1-" in t for t in _df01_texts), "Missing building_permit_inspection form"
+assert any("Solar Telemetry" in t for t in _df01_texts), "Missing thai_solar_grid_telemetry table"
+
 print("mega_factory ok")
