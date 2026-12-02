@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 06:58 UTC | Total items: 2424
+Updated: 2026-12-02 07:03 UTC | Total items: 2429
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2430,3 +2430,8 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | medium | `thai_nlp_code` | Kongongong/Thai-Physics-Data-40K | `unspecified` | Card text contains private/non-commercial/unasserted license contradiction | https://huggingface.co/datasets/Kongongong/Thai-Physics-Data-40K |
 | high | `cyber_blue` | wolfSSL/wolfsentry | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/wolfSSL/wolfsentry |
 | high | `cyber_blue` | Sergio-Albea-Git/Threat-Hunting-KQL-Queries | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/Sergio-Albea-Git/Threat-Hunting-KQL-Queries |
+| high | `cyber_red` | ZeroLeaks/zeroleaks | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/ZeroLeaks/zeroleaks |
+| medium | `cyber_yellow` | ods01/BigVul_cwe_types | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/ods01/BigVul_cwe_types |
+| medium | `cyber_yellow` | Muneerali199/rakshak-cwe-v3-data | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Muneerali199/rakshak-cwe-v3-data |
+| high | `cyber_yellow` | LANA-CyberSecurity/owasp-asvs | `other` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/LANA-CyberSecurity/owasp-asvs |
+| high | `cyber_yellow` | semgrep/semgrep-ocaml | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/semgrep/semgrep-ocaml |

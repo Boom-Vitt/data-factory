@@ -1291,4 +1291,51 @@ assert any("DLT-" in t for t in _df01_texts), "Missing vehicle_tax_compulsory_in
 assert any("อ1-" in t for t in _df01_texts), "Missing building_permit_inspection form"
 assert any("Solar Telemetry" in t for t in _df01_texts), "Missing thai_solar_grid_telemetry table"
 
+# DF-10 Self-Evolution cycle (2026-12-02 13:53): 10 verified clean HF sources + 5 structured security extractors
+for _v_df10_b in (
+    ("cyber_blue", "witfoo/precinct6-cybersecurity-100m"),
+    ("cyber_red", "3nesdeniz/english-prompt-injection-3k"),
+    ("cyber_red", "darkknight25/KALI_LINUX_TOOLKIT_DATASET"),
+    ("cyber_red", "darkknight25/polyglot_paylods_datasets"),
+    ("cyber_purple", "JR87/Mitre_Attacks_Framework_Dataset"),
+    ("cyber_yellow", "sudhanshusiwan/vulnerability-triage-counterfactuals"),
+    ("cyber_yellow", "AgileRLArena/vulnerability-scores-cvss-v3"),
+    ("cyber_yellow", "Leopo1d/OpenVul_CWE_Hierarchical_Mapping"),
+    ("devsecops_coding", "pyuvraj/bfcl-v4-jev-routing"),
+    ("rag_frontier", "mteb/LoTTE"),
+):
+    assert _v_df10_b in _verified_set, _v_df10_b
+for _ro_df10_b in ("pyuvraj/bfcl-v4-jev-routing", "mteb/lotte", "witfoo/precinct6-cybersecurity-100m", "sudhanshusiwan/vulnerability-triage-counterfactuals"):
+    assert _ro_df10_b in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES, _ro_df10_b
+
+_kali_r, _kali_s = bulk_harvester._row_to_rag_and_sft(
+    "cyber_red", "darkknight25/KALI_LINUX_TOOLKIT_DATASET", "mit", 0,
+    {"tool": "nmap", "command": "nmap -sV -p 1-65535 192.0.2.10", "description": "Scan TCP ports and detect service versions on an authorized target host.", "category": "Networking", "use_case": "Port scanning and service detection", "flags": "-sV -p"},
+)
+assert _kali_r and _kali_s and "nmap" in _kali_s[0]["content"] and "-sV" in _kali_s[1]["content"], (_kali_r, _kali_s)
+
+_poly_r, _poly_s = bulk_harvester._row_to_rag_and_sft(
+    "cyber_red", "darkknight25/polyglot_paylods_datasets", "mit", 0,
+    {"payload": "<svg/onload=alert(1)>", "type": "XSS", "description": "SVG event-handler cross-site scripting probe for WAF and output-encoding verification."},
+)
+assert _poly_r and _poly_s and "Vulnerability Class: XSS" in _poly_s[1]["content"], (_poly_r, _poly_s)
+
+_jr_r, _jr_s = bulk_harvester._row_to_rag_and_sft(
+    "cyber_purple", "JR87/Mitre_Attacks_Framework_Dataset", "mit", 0,
+    {"id": "T1003.001", "technique": "LSASS Memory", "description": "Adversaries may attempt to access credential material stored in the Windows LSASS process memory.", "example": "APT29 dumped LSASS memory during authorized purple-team emulation.", "source": "MITRE ATT&CK"},
+)
+assert _jr_r and _jr_s and "T1003.001" in _jr_s[0]["content"] and "APT29" in _jr_s[1]["content"], (_jr_r, _jr_s)
+
+_cf_r, _cf_s = bulk_harvester._row_to_rag_and_sft(
+    "cyber_yellow", "sudhanshusiwan/vulnerability-triage-counterfactuals", "apache-2.0", 0,
+    {"rule_id": "python.subprocess.shell-true", "cwe": "CWE-78", "severity": "HIGH", "code_snippet": "subprocess.run(['ping', '-c', '1', host], shell=False)", "label": "false_positive", "explanation": "Using argument list with shell=False neutralizes shell metacharacter injection."},
+)
+assert _cf_r and _cf_s and "CWE-78" in _cf_s[0]["content"] and "false_positive" in _cf_s[1]["content"], (_cf_r, _cf_s)
+
+_cvss_r, _cvss_s = bulk_harvester._row_to_rag_and_sft(
+    "cyber_yellow", "AgileRLArena/vulnerability-scores-cvss-v3", "cc-by-4.0", 0,
+    {"description": "Unauthenticated remote code execution in Example Web Gateway via unsanitized deserialization in HTTP header parsing.", "cvss_v3_1_v3_combined": 9.8, "severity_band": "critical", "cpes": ["cpe:2.3:a:example:gateway:1.0:*:*:*:*:*:*:*"]},
+)
+assert _cvss_r and _cvss_s and "critical" in _cvss_s[1]["content"] and "9.8" in _cvss_s[1]["content"], (_cvss_r, _cvss_s)
+
 print("mega_factory ok")
