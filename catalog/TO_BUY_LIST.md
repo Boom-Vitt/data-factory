@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 03:56 UTC | Total items: 2067
+Updated: 2026-12-02 04:01 UTC | Total items: 2075
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2073,3 +2073,11 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `cyber_blue` | MathBorgess/soc-triage-v12 | `other` | Missing or custom/unclear license (other) — audit or purchase rights before training | https://huggingface.co/datasets/MathBorgess/soc-triage-v12 |
 | high | `cyber_blue` | MathBorgess/soc-triage-guardiao-v2 | `other` | Missing or custom/unclear license (other) — audit or purchase rights before training | https://huggingface.co/datasets/MathBorgess/soc-triage-guardiao-v2 |
 | high | `cyber_purple` | BushidoUK/Ransomware-Tool-Matrix | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/BushidoUK/Ransomware-Tool-Matrix |
+| medium | `cyber_blue` | ianmathu/Advanced_SIEM_LinuxSubset | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/ianmathu/Advanced_SIEM_LinuxSubset |
+| medium | `cyber_blue` | ianmathu/Advanced_SIEM_LinuxSubsetV3_Alpaca-Style | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/ianmathu/Advanced_SIEM_LinuxSubsetV3_Alpaca-Style |
+| high | `cyber_red` | 0140454/hackbar | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/0140454/hackbar |
+| high | `cyber_red` | kmkz/Pentesting | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/kmkz/Pentesting |
+| high | `thai_nlp_code` | Jnx03/kanitakorn-v57-clean-thai-exam-skills-seed-20260615 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Jnx03/kanitakorn-v57-clean-thai-exam-skills-seed-20260615 |
+| high | `thai_nlp_code` | Jnx03/kanitakorn-thaiexam-v26-broad-reasoning-agent2-20260614 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Jnx03/kanitakorn-thaiexam-v26-broad-reasoning-agent2-20260614 |
+| medium | `thai_ocr` | Sigurdur/icelandic-handwritten-text | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Sigurdur/icelandic-handwritten-text |
+| high | `thai_ocr` | zhihengli-casia/PureDocBench | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/zhihengli-casia/PureDocBench |
