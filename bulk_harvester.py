@@ -1027,7 +1027,7 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
         lic = verified_lic
 
         cur_info = hf_cursors.setdefault(ds, {"file_idx": 0, "row_offset": 0, "files": None})
-        if cur_info.get("files") is None:
+        if cur_info.get("files") is None or (cur_info.get("files") == [] and not cur_info.get("csv_checked")):
             try:
                 meta, _ = _http_json_with_headers(f"https://huggingface.co/api/datasets/{urllib.parse.quote(ds, safe='/')}", headers=hdrs, timeout=15)
                 sibs = [s.get("rfilename", "") for s in (meta.get("siblings") or []) if s.get("rfilename")]
@@ -1036,6 +1036,7 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                     data_files = [f for f in sibs if f.endswith(".csv")]
                 train_first = sorted(data_files, key=lambda x: (0 if "train" in x.lower() else 1, x))
                 cur_info["files"] = train_first[:30]
+                cur_info["csv_checked"] = True
             except Exception:
                 cur_info["files"] = []
 
