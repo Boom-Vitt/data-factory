@@ -1066,16 +1066,20 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
         lic = verified_lic
 
         cur_info = hf_cursors.setdefault(ds, {"file_idx": 0, "row_offset": 0, "files": None})
-        if cur_info.get("files") is None or (cur_info.get("files") == [] and not cur_info.get("csv_checked")):
+        if cur_info.get("files") is None or (cur_info.get("files") == [] and not cur_info.get("json_checked")):
             try:
                 meta, _ = _http_json_with_headers(f"https://huggingface.co/api/datasets/{urllib.parse.quote(ds, safe='/')}", headers=hdrs, timeout=15)
                 sibs = [s.get("rfilename", "") for s in (meta.get("siblings") or []) if s.get("rfilename")]
                 data_files = [f for f in sibs if f.endswith((".parquet", ".jsonl"))]
                 if not data_files:
                     data_files = [f for f in sibs if f.endswith(".csv")]
+                if not data_files:
+                    _skip_meta = ("dataset_infos.json", "dataset_dict.json", "config.json", "build_stats.json", "state.json", "metadata.json")
+                    data_files = [f for f in sibs if f.endswith(".json") and not Path(f).name.lower().endswith(_skip_meta)]
                 train_first = sorted(data_files, key=lambda x: (0 if "train" in x.lower() else 1, x))
                 cur_info["files"] = train_first[:30]
                 cur_info["csv_checked"] = True
+                cur_info["json_checked"] = True
             except Exception:
                 cur_info["files"] = []
 
@@ -1167,6 +1171,28 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                         cur_info["row_offset"] = 0
                     else:
                         cur_info["row_offset"] = cur_row
+            elif target_file.endswith(".json"):
+                raw_obj = json.loads(Path(local_f).read_text(encoding="utf-8", errors="replace"))
+                rows_list = raw_obj if isinstance(raw_obj, list) else (raw_obj.get("data") or raw_obj.get("rows") or [] if isinstance(raw_obj, dict) else [])
+                total_in_file = len(rows_list)
+                cur_row = r_off
+                for robj in rows_list[r_off : r_off + int(rows_per_dataset)]:
+                    cur_row += 1
+                    scanned += 1
+                    rag_txt, sft_msgs = _row_to_rag_and_sft(cat, ds, lic, cur_row, robj)
+                    if rag_txt and not cf.DISTILLATION_TAINT_RE.search(rag_txt) and not cf.SFT_UNSAFE_CARD_RE.search(rag_txt) and not cf.CARD_CONTRADICTION_RE.search(rag_txt):
+                        rid = f"hf-row:{ds}:{f_idx}:{cur_row}"
+                        if not row_db.seen_or_add(rid, rag_txt, cat, ds):
+                            ds_records.append({"id": rid, "dataset": ds, "shard": target_file, "row_idx": cur_row, "license": lic, "text": rag_txt})
+                            rag_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "title": f"{ds} [{target_file} #{cur_row}]", "url": f"https://huggingface.co/datasets/{ds}", "license": lic, "license_bucket": "free_commercial", "text": rag_txt})
+                            if sft_msgs:
+                                sft_records.append({"id": rid, "category": cat, "source": f"hf-rows:{ds}", "license": lic, "messages": sft_msgs})
+                            ds_added += 1
+                if cur_row >= total_in_file:
+                    cur_info["file_idx"] = f_idx + 1
+                    cur_info["row_offset"] = 0
+                else:
+                    cur_info["row_offset"] = cur_row
             else:
                 with open(local_f, "r", encoding="utf-8", errors="replace") as jf:
                     cur_row = 0
