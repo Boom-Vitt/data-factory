@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-025641
+# 10-Bot Data Factory Council — round-20261202-030038
 
-- **Timestamp**: 2026-12-02T02:59:48.634701+00:00
-- **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (NAS online)
-- **Candidates Scraped**: 168 | **Duplicates Dropped**: 108
-- **Approved Free Commercial (RAG + Fine-tune)**: 21
-- **Approved ShareAlike (RAG only, flagged)**: 2
-- **Routed to To-Buy / License Wishlist**: 9
-- **Rejected (Low Quality)**: 28
+- **Timestamp**: 2026-12-02T03:04:47.346365+00:00
+- **Active Store**: `/Users/boombignose-server-macmini-001/nas-models/data-factory` (NAS online)
+- **Candidates Scraped**: 272 | **Duplicates Dropped**: 209
+- **Approved Free Commercial (RAG + Fine-tune)**: 25
+- **Approved ShareAlike (RAG only, flagged)**: 10
+- **Routed to To-Buy / License Wishlist**: 11
+- **Rejected (Low Quality)**: 17
 
 ## 10-Bot Debate Summary
 
@@ -25,12 +25,12 @@
 
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
-| `rag_frontier` | 21 | 1 | emarco177/langchain-course |
-| `cyber_blue` | 0 | 0 | — |
+| `rag_frontier` | 0 | 0 | — |
+| `cyber_blue` | 24 | 9 | cossacklabs/acra |
 | `cyber_red` | 0 | 0 | — |
-| `cyber_purple` | 0 | 0 | — |
+| `cyber_purple` | 1 | 1 | OpenRAE/lilrae |
 | `cyber_yellow` | 0 | 0 | — |
-| `devsecops_coding` | 0 | 1 | — |
+| `devsecops_coding` | 0 | 0 | — |
 | `thai_ocr` | 0 | 0 | — |
 | `thai_speech` | 0 | 0 | — |
 | `thai_nlp_code` | 0 | 0 | — |
