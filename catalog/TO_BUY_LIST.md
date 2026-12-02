@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 06:26 UTC | Total items: 2309
+Updated: 2026-12-02 06:33 UTC | Total items: 2328
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2315,3 +2315,22 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `rag_frontier` | qiantongtech/qKnow | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/qiantongtech/qKnow |
 | medium | `cyber_blue` | Velocidex/velociraptor-docs-old | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/Velocidex/velociraptor-docs-old |
 | high | `cyber_purple` | SigmaHQ/sigma_engine | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/SigmaHQ/sigma_engine |
+| medium | `cyber_red` | CMCC-ROCK/Pentest | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/CMCC-ROCK/Pentest |
+| medium | `cyber_red` | Dilgam/exploit | `openrail` | Restricted / Non-Commercial / Custom license (openrail) — separate commercial license required | https://huggingface.co/datasets/Dilgam/exploit |
+| medium | `cyber_red` | detoxioai/exploit_db_train_v1 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/detoxioai/exploit_db_train_v1 |
+| medium | `cyber_red` | Gopher-Lab/bankless_ROLLUP_Curve_Exploit__BASE_Memecoins__Richard_Heart_vs_SEC | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Gopher-Lab/bankless_ROLLUP_Curve_Exploit__BASE_Memecoins__Richard_Heart_vs_SEC |
+| medium | `cyber_red` | iknow-lab/wildguardmix-train-ko | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/iknow-lab/wildguardmix-train-ko |
+| high | `cyber_red` | EvanZhouDev/apple-prompt-injection | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/EvanZhouDev/apple-prompt-injection |
+| medium | `cyber_yellow` | bziemba/cve_cwe_cvss | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/bziemba/cve_cwe_cvss |
+| medium | `cyber_yellow` | bziemba/cve_cwe_cvss-test_ds_2026 | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/bziemba/cve_cwe_cvss-test_ds_2026 |
+| medium | `cyber_yellow` | bziemba/cve_cwe_cvss_refurbished | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/bziemba/cve_cwe_cvss_refurbished |
+| medium | `cyber_yellow` | bziemba/cve_cwe_cvss_2026_refurbished | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/bziemba/cve_cwe_cvss_2026_refurbished |
+| medium | `cyber_yellow` | bziemba/cve_cwe_cvss_refurbished_missing_data | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/bziemba/cve_cwe_cvss_refurbished_missing_data |
+| high | `cyber_yellow` | Really-Simple-Plugins/really-simple-ssl | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/Really-Simple-Plugins/really-simple-ssl |
+| high | `cyber_yellow` | DependableSystemsLab/SolidiFI-benchmark | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/DependableSystemsLab/SolidiFI-benchmark |
+| medium | `cyber_yellow` | securesauce/precli | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/securesauce/precli |
+| high | `cyber_yellow` | zakirkun/ice-tea | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/zakirkun/ice-tea |
+| high | `cyber_yellow` | ASTTeam/SAST | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/ASTTeam/SAST |
+| medium | `cyber_yellow` | cornedor/sast-report-explorer | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/cornedor/sast-report-explorer |
+| high | `cyber_yellow` | matrixleons/evilwaf | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/matrixleons/evilwaf |
+| medium | `cyber_yellow` | 247arjun/ai-secure-code-review | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/247arjun/ai-secure-code-review |
