@@ -305,7 +305,10 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "rgeada/k8s-resource-prompt-injection",
     "katta698/hf-model-supply-chain-audit",
     "csoai/mcp-contract-parity",
-    "samuelchien821/devopsbench-100",
+    "openthaigpt/thai-wiki-summary-dataset",
+    "openthaigpt/lexitron2_prompt_finetune",
+    "wannaphong/thai_synthetic_math",
+    "wannaphong/thai-top100-task",
 }
 
 SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
@@ -637,8 +640,6 @@ VERIFIED_HF_ROW_SOURCES = [
     ("thai_nlp_code", "pythainlp/thaigov-corpus", "cc0-1.0"),
     ("thai_nlp_code", "AIoTx-Tech/thai_medicalCare_dataset", "apache-2.0"),
     ("thai_nlp_code", "saksornr/sql-create-context-thai", "cc-by-4.0"),
-    ("thai_nlp_code", "openthaigpt/thai-qa-rag-answer-dataset", "apache-2.0"),
-    ("thai_nlp_code", "openthaigpt/thai-wiki-summary-dataset", "apache-2.0"),
     ("thai_nlp_code", "amornpan/thai-gov-procurement_regulation-17-amend-21", "apache-2.0"),
     ("thai_nlp_code", "JonusNattapong/thai-history-society-culture-4000", "cc-by-4.0"),
     ("thai_speech", "typhoon-ai/thai-dialect-isan-dataset", "apache-2.0"),
@@ -1052,7 +1053,6 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_red", "jasonzhuyansen/agent-skills-security-grades", "cc-by-4.0"),
     ("cyber_red", "walledai/TDC23-RedTeaming", "mit"),
     ("cyber_yellow", "ismailtasdelen/SecureCodePairs", "mit"),
-    ("cyber_yellow", "Qwovadis/red-team-appsec-benchmark", "apache-2.0"),
     ("thai_nlp_code", "openthaigpt/lexitron2_prompt_finetune", "apache-2.0"),
     ("thai_nlp_code", "wannaphong/thai_synthetic_math", "cc-by-4.0"),
     ("thai_nlp_code", "wannaphong/thai-top100-task", "cc-by-3.0"),
@@ -1061,7 +1061,6 @@ VERIFIED_HF_ROW_SOURCES = [
     ("devsecops_coding", "rgeada/k8s-resource-prompt-injection", "apache-2.0"),
     ("devsecops_coding", "katta698/hf-model-supply-chain-audit", "cc-by-4.0"),
     ("devsecops_coding", "csoai/mcp-contract-parity", "cc-by-4.0"),
-    ("devsecops_coding", "SamuelChien821/devopsbench-100", "cc-by-4.0"),
     ("cyber_red", "threatcluster/cve-exploitation-signals", "cc-by-4.0"),
     ("cyber_purple", "threatcluster/ransomware-leak-site-victims", "cc-by-4.0"),
     ("thai_nlp_code", "SeaLLMs/SeaExam", "apache-2.0"),

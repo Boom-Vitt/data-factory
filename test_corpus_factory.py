@@ -1266,4 +1266,18 @@ assert not cf.is_relevant({
     "content": "Description: Mihomo / Clash Meta YAML proxy config rules built daily via GitHub Actions.",
 })
 
+# DF-06: Quarantine Claude-consensus Qwovadis, Gemini-3 Nano Banana ViDoRe v3, NC-tainted Thai QA, and reclassify Thai Wiki Summary as ShareAlike
+for _qcid in (
+    "hf-dataset:qwovadis/red-team-appsec-benchmark",
+    "hf-dataset:vkehfdl1/banana-vidorev3-fullpipe",
+    "hf-dataset:vkehfdl1/banana-vidorev3-synthetic-arms",
+    "hf-dataset:openthaigpt/thai-qa-rag-answer-dataset",
+    "hf-dataset:thaweewat/instruct-qa-thai-combined",
+):
+    _qb, _qr = cf.classify_license("apache-2.0", canonical_id=_qcid)
+    assert _qb == "to_buy_or_restricted", (_qcid, _qb, _qr)
+assert cf.classify_license("apache-2.0", canonical_id="hf-dataset:openthaigpt/thai-wiki-summary-dataset")[0] == "free_sharealike"
+assert cf.classify_license("apache-2.0", notes="Nano Banana Pro full-pipeline synthetic training data via gemini-3-pro-image-preview")[0] == "to_buy_or_restricted"
+assert cf.classify_license("apache-2.0", notes="Метки пересобраны двухмодельным консенсусом (Claude Fable + Opus)")[0] == "to_buy_or_restricted"
+
 print("corpus_factory ok")
