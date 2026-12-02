@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-02T06:59:56.514175+00:00",
+  "updated_at": "2026-12-02T07:00:33.068257+00:00",
   "last_round": "round-20261202-065541",
   "total_unique_indexed": 11329,
   "using_nas": false,
@@ -77,12 +77,12 @@
       "to_buy_or_restricted": 128
     },
     "thai_speech": {
-      "free_commercial": 67,
+      "free_commercial": 66,
       "free_sharealike": 27,
       "pruned_post_review": 6,
       "rejected_off_topic": 238,
       "rejected_quality": 1,
-      "to_buy_or_restricted": 99
+      "to_buy_or_restricted": 100
     }
   }
 }
