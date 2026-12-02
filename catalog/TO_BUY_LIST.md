@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 07:49 UTC | Total items: 2538
+Updated: 2026-12-02 07:58 UTC | Total items: 2541
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2544,3 +2544,6 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `devsecops_coding` | andrew/nesbitt.io | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/andrew/nesbitt.io |
 | high | `rag_frontier` | HYUKI5/mteb__Robust04InstructionRetrieval | `mit` | Unofficial third-party HYUKI5 mirror — verify upstream dataset license first | https://huggingface.co/datasets/HYUKI5/mteb__Robust04InstructionRetrieval |
 | high | `rag_frontier` | opendatalab/Sciverse-Agent-Tools | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/opendatalab/Sciverse-Agent-Tools |
+| high | `cyber_blue` | Avegas/incident_response_posters | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://huggingface.co/datasets/Avegas/incident_response_posters |
+| medium | `cyber_purple` | mitre/skeleton | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/mitre/skeleton |
+| high | `thai_nlp_code` | siamaids/Magpie-DPO-Thai-76K | `unspecified` | Gated dataset/model requiring manual approval or license agreement | https://huggingface.co/datasets/siamaids/Magpie-DPO-Thai-76K |

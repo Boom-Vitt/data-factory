@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-074840
+# 10-Bot Data Factory Council — round-20261202-075558
 
-- **Timestamp**: 2026-12-02T07:49:49.819908+00:00
+- **Timestamp**: 2026-12-02T07:58:20.461948+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 103 | **Duplicates Dropped**: 83
-- **Approved Free Commercial (RAG + Fine-tune)**: 5
-- **Approved ShareAlike (RAG only, flagged)**: 1
-- **Routed to To-Buy / License Wishlist**: 2
-- **Rejected (Low Quality)**: 12
+- **Candidates Scraped**: 184 | **Duplicates Dropped**: 180
+- **Approved Free Commercial (RAG + Fine-tune)**: 3
+- **Approved ShareAlike (RAG only, flagged)**: 0
+- **Routed to To-Buy / License Wishlist**: 1
+- **Rejected (Low Quality)**: 0
 
 ## 10-Bot Debate Summary
 
@@ -25,7 +25,7 @@
 
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
-| `rag_frontier` | 5 | 1 | Azure-Samples/azure-search-openai-demo |
+| `rag_frontier` | 0 | 0 | — |
 | `cyber_blue` | 0 | 0 | — |
 | `cyber_red` | 0 | 0 | — |
 | `cyber_purple` | 0 | 0 | — |
@@ -33,4 +33,4 @@
 | `devsecops_coding` | 0 | 0 | — |
 | `thai_ocr` | 0 | 0 | — |
 | `thai_speech` | 0 | 0 | — |
-| `thai_nlp_code` | 0 | 0 | — |
+| `thai_nlp_code` | 3 | 0 | wannaphong/thai-magpie-deepseek |
