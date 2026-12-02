@@ -399,4 +399,46 @@ fen_r, fen_s = bulk_harvester._row_to_rag_and_sft(
 )
 assert fen_s and "\\n" not in fen_s[1]["content"] and "\n\n" in fen_s[1]["content"], fen_s
 
+# 12. DF-04 Nested Parquet struct/list columns (e.g., messages) must use schema_arrow.names
+try:
+    import pyarrow as _pa
+    import pyarrow.parquet as _pq
+    _pq_path = tmp / "nested_messages.parquet"
+    _tbl = _pa.table({
+        "messages": [[
+            {"role": "user", "content": "Map CVE-2026-0001 SQL injection in login query to its primary CWE."},
+            {"role": "assistant", "content": "CWE-89 (Improper Neutralization of Special Elements used in an SQL Command)."},
+        ]]
+    })
+    _pq.write_table(_tbl, _pq_path)
+    _pf = _pq.ParquetFile(_pq_path)
+    assert "messages" in _pf.schema_arrow.names and "messages" not in _pf.schema.names
+    _keep = [c for c in _pf.schema_arrow.names if c.lower() not in ("image", "audio", "audio_filepath", "bytes", "image_bytes")]
+    _row0 = _pf.read_row_group(0, columns=_keep).to_pylist()[0]
+    _nr, _ns = bulk_harvester._row_to_rag_and_sft("cyber_yellow", "exploitintel/cve-cwe-consensus", "cc-by-4.0", 0, _row0)
+    assert _nr and _ns and "CWE-89" in _ns[1]["content"], (_nr, _ns)
+except ImportError:
+    pass
+
+# 13. DF-01 Math step-by-step solution preference over short scalar answer (e.g. AIME-th / MATH-500-th) & purchase_request form
+aime_r, aime_s = bulk_harvester._row_to_rag_and_sft(
+    "thai_nlp_code", "iapp/aime_2024-th", "mit", 0,
+    {
+        "problem": "หาผลรวมของจำนวนเต็มบวกทั้งหมดที่หาร 120 ลงตัว",
+        "solution": "แยกตัวประกอบ 120 = 2^3 * 3 * 5 ดังนั้นผลรวมตัวประกอบคือ (1+2+4+8)(1+3)(1+5) = 15 * 4 * 6 = 360",
+        "answer": "360",
+    },
+)
+assert aime_r and aime_s and "แยกตัวประกอบ 120" in aime_s[1]["content"] and "Final Answer: 360" in aime_s[1]["content"], (aime_r, aime_s)
+
+rng_pr = random.Random(77)
+pr_seen = False
+for _i in range(300):
+    _sp = thai_ocr_forge._build_synthetic_sample(_i, rng_pr, thai_ocr_forge.THAI_HANDWRITING_SENTENCES)
+    if _sp["doc_type"] == "handwriting_form" and _sp["structured"].get("variant") == "purchase_request":
+        pr_seen = True
+        assert "ใบขอซื้อพัสดุและอุปกรณ์" in _sp["text"] and "ใบขอซื้อพัสดุและอุปกรณ์" in _sp["markdown"]
+        break
+assert pr_seen, "purchase_request form variant should be generated"
+
 print("mega_factory ok")

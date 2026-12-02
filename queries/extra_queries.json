@@ -312,7 +312,8 @@
       "all:((\"Typhoon OCR 2\" OR \"synthetic data\" OR \"donor-content\" OR \"OCR-VQA\") AND (\"Thai\" OR \"multilingual\" OR \"script\")) AND (cat:cs.CV OR cat:cs.CL)",
       "all:((\"Thai\" OR \"Southeast Asian\") AND (\"waybill\" OR \"medical prescription\" OR \"bank slip\" OR \"financial table\" OR \"tax invoice\" OR \"form OCR\")) AND (cat:cs.CV OR cat:cs.CL)",
       "all:((\"Thai\" OR \"Southeast Asian\") AND (\"handwritten character\" OR \"stroke\" OR \"PromptPay\" OR \"utility bill\" OR \"document layout\" OR \"KVIS\")) AND (cat:cs.CV OR cat:cs.CL)",
-      "all:((\"Thai\" AND (\"scene text recognition\" OR \"handwritten text recognition\" OR \"table structure recognition\" OR \"receipt OCR\" OR \"license plate\")) AND (\"OCR\" OR \"VLM\" OR \"dataset\")) AND (cat:cs.CV OR cat:cs.CL)"
+      "all:((\"Thai\" AND (\"scene text recognition\" OR \"handwritten text recognition\" OR \"table structure recognition\" OR \"receipt OCR\" OR \"license plate\")) AND (\"OCR\" OR \"VLM\" OR \"dataset\")) AND (cat:cs.CV OR cat:cs.CL)",
+      "all:((\"Thai\" OR \"Southeast Asian\") AND (\"handwritten digits\" OR \"lottery slip\" OR \"e-Tax Invoice\" OR \"purchase request\" OR \"clinical lab report\" OR \"OBB text\")) AND (cat:cs.CV OR cat:cs.CL)"
     ],
     "hf_datasets": [
       {
@@ -551,6 +552,27 @@
         "search": "thai utility bill",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "author": "Koreniac",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "thai handwrite",
+        "sort": "downloads",
+        "limit": 10
+      },
+      {
+        "search": "thai handwritten digits",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "thai document layout",
+        "sort": "lastModified",
+        "direction": "-1",
+        "limit": 10
       }
     ],
     "github": [
@@ -572,7 +594,8 @@
       "(\"thai\" OR \"thailand\") (\"accounting\" OR \"invoice\" OR \"tax-invoice\" OR \"50-tawi\" OR \"slip\") (\"ocr\" OR \"kie\" OR \"extract\") stars:>2",
       "(\"thai-handwriting\" OR \"thai-document-ocr\" OR \"thai-receipt-ocr\" OR \"thai-invoice-ocr\") stars:>2",
       "(\"thai-stroke-engine\" OR \"Thai-Synth-Receipts-Generator\" OR \"kvis_th_ocr\" OR \"thai-ocr\") stars:>0 pushed:>2025-01-01",
-      "(\"thai-ocr\" OR \"thai-handwriting\" OR \"thai-receipt\" OR \"thai-license-plate\") (\"dataset\" OR \"benchmark\" OR \"ocr\") stars:>2"
+      "(\"thai-ocr\" OR \"thai-handwriting\" OR \"thai-receipt\" OR \"thai-license-plate\") (\"dataset\" OR \"benchmark\" OR \"ocr\") stars:>2",
+      "(\"wai-handwrite\" OR \"thai-handwritten\" OR \"thai-etax\" OR \"thai-receipt-parser\") stars:>0 pushed:>2025-01-01"
     ]
   },
   "thai_speech": {
@@ -593,7 +616,8 @@
       "all:((\"Thai\" OR \"Isan\" OR \"Lanna\") AND (\"conversational speech\" OR \"call center\" OR \"spontaneous speech\" OR \"code-switching ASR\" OR \"punctuation restoration\")) AND (cat:cs.SD OR cat:cs.CL OR cat:eess.AS)",
       "all:((\"Thai\" OR \"Southeast Asian\") AND (\"speaker diarization\" OR \"voice activity detection\" OR \"speech separation\" OR \"noise robust ASR\" OR \"far-field ASR\")) AND (cat:cs.SD OR cat:cs.CL OR cat:eess.AS)",
       "all:((\"Thai\" OR \"Southeast Asian\") AND (\"number verbalization\" OR \"BAHTTEXT\" OR \"text normalization\" OR \"multi-speaker TTS\" OR \"Kokoro\" OR \"FastThaiG2P\")) AND (cat:cs.SD OR cat:cs.CL OR cat:eess.AS)",
-      "all:((\"Thai\" OR \"Isan\" OR \"Southern Thai\" OR \"Northern Thai\") AND (\"speech recognition\" OR \"dialect ASR\" OR \"speech synthesis\" OR \"prosody\" OR \"phoneme\")) AND (cat:cs.SD OR cat:eess.AS OR cat:cs.CL)"
+      "all:((\"Thai\" OR \"Isan\" OR \"Southern Thai\" OR \"Northern Thai\") AND (\"speech recognition\" OR \"dialect ASR\" OR \"speech synthesis\" OR \"prosody\" OR \"phoneme\")) AND (cat:cs.SD OR cat:eess.AS OR cat:cs.CL)",
+      "all:((\"Thai\" OR \"Southeast Asian\") AND (\"single-speaker TTS\" OR \"GigaSpeech2\" OR \"speech codec\" OR \"audio alignment\" OR \"phonetic transcription\")) AND (cat:cs.SD OR cat:cs.CL OR cat:eess.AS)"
     ],
     "hf_datasets": [
       {
@@ -985,6 +1009,22 @@
         "search": "thai voice dataset",
         "sort": "downloads",
         "limit": 10
+      },
+      {
+        "author": "hotdogs",
+        "search": "thai",
+        "sort": "downloads",
+        "limit": 5
+      },
+      {
+        "search": "thai-speech-20k",
+        "sort": "downloads",
+        "limit": 5
+      },
+      {
+        "search": "thai single speaker tts",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -1010,7 +1050,8 @@
       "(\"thai-speech\" OR \"thai-asr\" OR \"thai-tts\" OR \"thai-g2p\") stars:>2 pushed:>2024-06-01",
       "(\"laoenggo-thai-tts\" OR \"FastThaiG2P\" OR \"thai-number-verbalization\" OR \"maichimfun\") stars:>0 pushed:>2025-01-01",
       "(\"thai-tts\" OR \"thai-voice\" OR \"thai-asr\" OR \"isan-asr\") (dataset OR corpus OR benchmark) stars:>1",
-      "(\"fleurs\" OR \"common-voice\" OR \"gigaspeech2\") (\"thai\" OR \"th-th\") (asr OR tts OR speech) stars:>2"
+      "(\"fleurs\" OR \"common-voice\" OR \"gigaspeech2\") (\"thai\" OR \"th-th\") (asr OR tts OR speech) stars:>2",
+      "(\"thai-speech-20k\" OR \"vibevoice thai\" OR \"thai-tts-dataset\" OR \"thai-asr-eval\") stars:>0 pushed:>2025-01-01"
     ]
   },
   "thai_nlp_code": {
@@ -1029,7 +1070,8 @@
       "all:((\"LATTE-WordSeg-Lite\" OR \"Mangosteen\" OR \"Thai statutory\" OR \"Thai NER\") AND (\"Thai\" OR \"segmentation\" OR \"corpus\" OR \"benchmark\")) AND (cat:cs.CL OR cat:cs.AI)",
       "all:((\"Thai\" AND (\"statutory\" OR \"legislation\" OR \"financial NLP\" OR \"medical QA\" OR \"clinical NLP\" OR \"code-switching\")) AND (\"benchmark\" OR \"dataset\" OR \"LLM\")) AND (cat:cs.CL OR cat:cs.AI)",
       "all:((\"Thai\" AND (\"spelling correction\" OR \"NRCT\" OR \"Wisesight\" OR \"Blognone\" OR \"Thai legal corpus\" OR \"Thai spelling benchmark\")) AND (cat:cs.CL OR cat:cs.AI))",
-      "all:((\"Thai\" AND (\"code generation\" OR \"mathematical reasoning\" OR \"legal QA\" OR \"instruction tuning\" OR \"preference dataset\")) AND (\"LLM\" OR \"benchmark\" OR \"corpus\")) AND (cat:cs.CL OR cat:cs.SE)"
+      "all:((\"Thai\" AND (\"code generation\" OR \"mathematical reasoning\" OR \"legal QA\" OR \"instruction tuning\" OR \"preference dataset\")) AND (\"LLM\" OR \"benchmark\" OR \"corpus\")) AND (cat:cs.CL OR cat:cs.SE)",
+      "all:((\"Thai\" AND (\"bar exam\" OR \"constitution\" OR \"sovereign AI\" OR \"AIME\" OR \"competition math\" OR \"multi-turn QA\")) AND (\"LLM\" OR \"benchmark\" OR \"dataset\")) AND (cat:cs.CL OR cat:cs.AI)"
     ],
     "hf_datasets": [
       {
@@ -1290,6 +1332,31 @@
         "search": "thai summarization",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "thai-bar-exam",
+        "sort": "downloads",
+        "limit": 5
+      },
+      {
+        "search": "thai-constitution",
+        "sort": "downloads",
+        "limit": 5
+      },
+      {
+        "search": "typhoon-s-sovereign",
+        "sort": "downloads",
+        "limit": 5
+      },
+      {
+        "search": "aime-th",
+        "sort": "downloads",
+        "limit": 5
+      },
+      {
+        "search": "thai-qa-multiturn",
+        "sort": "downloads",
+        "limit": 5
       }
     ],
     "github": [
@@ -1308,7 +1375,8 @@
       "(\"matra\" OR \"thainer\" OR \"thai-geo-db\" OR \"thai-legal-corpus\") (\"thai\" OR \"thailand\") stars:>2",
       "org:open-law-data-thailand",
       "(\"JamThai-Spelling-Bench\" OR \"thailand-geodata\" OR \"nrct_instruction\") stars:>0 pushed:>2025-01-01",
-      "(\"thai-llm\" OR \"thai-nlp\" OR \"thai-benchmark\") (\"dataset\" OR \"eval\" OR \"corpus\") stars:>5 pushed:>2025-01-01"
+      "(\"thai-llm\" OR \"thai-nlp\" OR \"thai-benchmark\") (\"dataset\" OR \"eval\" OR \"corpus\") stars:>5 pushed:>2025-01-01",
+      "(\"thai-bar-exam\" OR \"typhoon-s\" OR \"aime-th\" OR \"thai-constitution\") stars:>0 pushed:>2025-01-01"
     ]
   },
   "cyber_blue": {
@@ -2341,7 +2409,10 @@
       "all:((\"reachability analysis\" OR \"software composition analysis\" OR \"transitive dependency\" OR \"dependency update\" OR \"Dependabot\") AND (\"vulnerability\" OR \"SBOM\" OR \"supply chain\")) AND (cat:cs.CR OR cat:cs.SE)",
       "all:((\"Semgrep\" OR \"CodeQL\" OR \"static analysis\" OR \"SAST\") AND (\"vulnerability repair\" OR \"automated patching\" OR \"code review\" OR \"LLM\" OR \"coding agent\")) AND (cat:cs.CR OR cat:cs.SE)",
       "all:((\"Falco\" OR \"Tetragon\" OR \"distroless\" OR \"container image\" OR \"supply chain\") AND (\"Kubernetes\" OR \"eBPF\" OR \"runtime security\" OR \"CVE\")) AND (cat:cs.CR OR cat:cs.SE)",
-      "all:((\"AIBOM\" OR \"ML-BOM\" OR \"AI Bill of Materials\" OR \"model supply chain\" OR \"safetensors\") AND (\"security\" OR \"SBOM\" OR \"vulnerability\" OR \"supply chain\")) AND (cat:cs.CR OR cat:cs.SE)"
+      "all:((\"AIBOM\" OR \"ML-BOM\" OR \"AI Bill of Materials\" OR \"model supply chain\" OR \"safetensors\") AND (\"security\" OR \"SBOM\" OR \"vulnerability\" OR \"supply chain\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"tfsec\" OR \"Checkov\" OR \"Terrascan\" OR \"KICS\" OR \"Trivy\" OR \"OpenTofu\") AND (\"Terraform\" OR \"IaC\" OR \"infrastructure as code\" OR \"misconfiguration\" OR \"security\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"reproducible builds\" OR \"OpenSSF Scorecard\" OR \"GUAC\" OR \"apko\" OR \"melange\" OR \"artifact provenance\") AND (\"supply chain\" OR \"SBOM\" OR \"SLSA\" OR \"container\")) AND (cat:cs.CR OR cat:cs.SE)",
+      "all:((\"SWE-rebench\" OR \"SWE-bench-Live\" OR \"R2E-Gym\" OR \"SWE-smith\" OR \"Multi-SWE-bench\") AND (\"repository\" OR \"benchmark\" OR \"coding agent\" OR \"program repair\")) AND (cat:cs.SE OR cat:cs.CL)"
     ],
     "hf_datasets": [
       {
@@ -2579,6 +2650,36 @@
         "search": "Longtail-SWE",
         "sort": "downloads",
         "limit": 8
+      },
+      {
+        "search": "terraform_sec",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "terraform-multicloud",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "devsecops-pipeline",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "supply-chain-security",
+        "sort": "downloads",
+        "limit": 8
+      },
+      {
+        "search": "SWE-rebench",
+        "sort": "downloads",
+        "limit": 10
+      },
+      {
+        "search": "MultiSWEbenchRR",
+        "sort": "downloads",
+        "limit": 8
       }
     ],
     "github": [
@@ -2624,7 +2725,11 @@
       "org:semgrep semgrep OR semgrep-rules",
       "org:github codeql OR advisory-database",
       "\"ai-bom\" OR \"aibom\" OR \"openvex\" OR \"cdxgen\" OR \"syft\" OR \"grype\" sbom stars:>100 pushed:>2025-01-01",
-      "\"wrkflw\" OR \"act\" OR \"actionlint\" OR \"zizmor\" OR \"poutine\" \"github actions\" stars:>200 pushed:>2025-01-01"
+      "\"wrkflw\" OR \"act\" OR \"actionlint\" OR \"zizmor\" OR \"poutine\" \"github actions\" stars:>200 pushed:>2025-01-01",
+      "kubescape OR \"security-profiles-operator\" OR stackrox kubernetes security stars:>100 pushed:>2026-01-01",
+      "cdxgen OR \"osv-scanner\" OR \"guac\" OR \"scorecard\" sbom OR \"supply chain\" stars:>100 pushed:>2026-01-01",
+      "\"SWE-rebench\" OR \"R2E-Gym\" OR \"SWE-bench-Live\" OR \"FeatureBench\" stars:>50 pushed:>2025-06-01",
+      "tfsec OR trivy OR checkov OR kics OR \"opentofu\" \"terraform\" security stars:>100 pushed:>2025-06-01"
     ]
   }
 }
