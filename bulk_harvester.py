@@ -91,7 +91,25 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "lego-x/lego-rl-swe-bench-verified",
     "rycerzes/swe-rebench-v2.1-rl-isolated-1k",
     "bytedance/patcheval",
+    "simbian/cyber-defense-benchmark",
+    "avernaut/cyber-defense-actions",
+    "cha0ss/cyborg-cage4-real-pcap-ids",
+    "alirezaaminzadeh/ember-malware-triage-features",
+    "hq-bench/coreb-code-reranker-train-test-dataset",
+    "wnt3d/ultimate-offensive-red-team",
+    "kicaulah/rag-faithfulness-benchmark",
+    "mteb/core17instructionretrieval",
+    "mteb/swebenchcoderetrieval",
+    "mteb/coreb-c2c-reranking",
+    "mteb/coreb-c2t-reranking",
+    "athithya117/adaptive-graphrag-datasets",
 }
+
+SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
+    r"(?:\b(?:sample\s+(?:data|records?)|chain)\s+\d+\s*(?:\n+(?:User query|Tool usage))?\s*$"
+    r"|\n\n(?:User query|Tool usage)\s*$)",
+    re.I,
+)
 
 
 def _redact_all(text):
@@ -190,6 +208,12 @@ VERIFIED_HF_ROW_SOURCES = [
     ("thai_nlp_code", "wannaphong/thai-synonym-instruction", "cc0-1.0"),
     ("thai_nlp_code", "wannaphong/thai-name-instruction", "apache-2.0"),
     ("thai_nlp_code", "wannaphong/thai-wordnet-instruction", "cc-by-4.0"),
+    ("thai_nlp_code", "pythainlp/prd_news_30112023", "cc0-1.0"),
+    ("thai_nlp_code", "airesearch/Bilingual_StockTBSA", "mit"),
+    ("thai_nlp_code", "phoneee/thai-legal-corpus", "cc-by-4.0"),
+    ("thai_nlp_code", "pythainlp/thai-tnhc2-books", "cc0-1.0"),
+    ("thai_nlp_code", "pythainlp/thai_usembassy", "cc0-1.0"),
+    ("thai_nlp_code", "pythainlp/klongklon", "mit"),
     ("thai_speech", "typhoon-ai/thai-dialect-isan-dataset", "apache-2.0"),
     ("thai_speech", "pythainlp/MakHamTTS-dataset", "cc-by-4.0"),
     ("thai_speech", "pythainlp/som_tts_dataset", "cc-by-4.0"),
@@ -207,6 +231,7 @@ VERIFIED_HF_ROW_SOURCES = [
     ("thai_speech", "FILM6912/th-en-zh-tts-200k", "cc-by-4.0"),
     ("thai_speech", "kadirnar/codecbench-multilingual-v1", "cc-by-4.0"),
     ("thai_speech", "tanukiz111/thai-voice-dataset", "mit"),
+    ("thai_speech", "potsawee/thai_dialect_mcq", "apache-2.0"),
     ("rag_frontier", "KaLM-Embedding/KaLM-reranker-training-data", "mit"),
     ("rag_frontier", "cross-encoder/ettin-reranker-v1-data", "apache-2.0"),
     ("rag_frontier", "PrimeQA/clapnq", "apache-2.0"),
@@ -247,6 +272,13 @@ VERIFIED_HF_ROW_SOURCES = [
     ("rag_frontier", "evidence-retrieval/DocHopQA-retrieval", "cc-by-4.0"),
     ("rag_frontier", "SolvrenAI/hipaa-fda-rag-eval", "cc0-1.0"),
     ("rag_frontier", "kilian-group/phantom-wiki-v050", "mit"),
+    ("rag_frontier", "SalutefaceAAC/rag-evaluation-pairs", "apache-2.0"),
+    ("rag_frontier", "Kicaulah/rag-faithfulness-benchmark", "apache-2.0"),
+    ("rag_frontier", "mteb/Core17InstructionRetrieval", "mit"),
+    ("rag_frontier", "mteb/SWEbenchCodeRetrieval", "mit"),
+    ("rag_frontier", "mteb/coreb-c2c-reranking", "apache-2.0"),
+    ("rag_frontier", "mteb/coreb-c2t-reranking", "apache-2.0"),
+    ("rag_frontier", "Athithya117/adaptive-graphrag-datasets", "cc0-1.0"),
     ("cyber_blue", "Trendyol/Trendyol-Cybersecurity-Instruction-Tuning-Dataset", "apache-2.0"),
     ("cyber_blue", "witfoo/precinct6-cybersecurity", "apache-2.0"),
     ("cyber_blue", "alirezaaminzadeh/sigmaforge-detection-rules", "mit"),
@@ -290,6 +322,18 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_blue", "Zenodo-ML/Zeek-Flows-ISCX-IDS-2017", "cc-by-4.0"),
     ("cyber_blue", "yoonholee/agent-skill-malware", "mit"),
     ("cyber_blue", "campobertin/cybersecurity-secops-threat-hunting-traces", "mit"),
+    ("cyber_blue", "tonygarg/threat-intelligence-dataset", "cc-by-4.0"),
+    ("cyber_blue", "AYI-NEDJIMI/soc-analyst-en", "apache-2.0"),
+    ("cyber_blue", "AYI-NEDJIMI/incident-response-fr", "apache-2.0"),
+    ("cyber_blue", "AYI-NEDJIMI/forensics-windows-fr", "apache-2.0"),
+    ("cyber_blue", "AYI-NEDJIMI/ransomware-playbooks-fr", "apache-2.0"),
+    ("cyber_blue", "cha0ss/cyborg-cage4-real-pcap-ids", "mit"),
+    ("cyber_blue", "alirezaaminzadeh/ember-malware-triage-features", "mit"),
+    ("cyber_blue", "alirezaaminzadeh/cyber-incident-forecasting-data", "mit"),
+    ("cyber_blue", "AriaAICompany/cloudtrail-lab", "cc-by-4.0"),
+    ("cyber_blue", "poliana-moraes/alertas-soc-triagem", "apache-2.0"),
+    ("cyber_blue", "alirezaaminzadeh/soc-agent-traces-100k", "apache-2.0"),
+    ("cyber_blue", "tegridydev/open-malsec", "mit"),
     ("cyber_red", "CohereLabs/aya_redteaming", "apache-2.0"),
     ("cyber_red", "knoveleng/redbench", "mit"),
     ("cyber_red", "darkknight25/LOTL_APT_Red_Team_Dataset", "mit"),
@@ -327,6 +371,17 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_purple", "sarahwei/cyber_MITRE_CTI_dataset_v15", "mit"),
     ("cyber_purple", "danielohayon/art-mitre-classify-eval", "apache-2.0"),
     ("cyber_purple", "HoangCuongNguyen/CTI-to-MITRE-dataset", "apache-2.0"),
+    ("cyber_purple", "CIRCL/vulnerability-attack-techniques-llm-scaling", "cc-by-4.0"),
+    ("cyber_purple", "simbian/cyber-defense-benchmark", "mit"),
+    ("cyber_purple", "sarahwei/cyber_MITRE_technique_CTI_dataset_v16", "apache-2.0"),
+    ("cyber_purple", "tegridydev/infosec-tool-output", "apache-2.0"),
+    ("cyber_purple", "pAILabs/infosec-security-qa", "apache-2.0"),
+    ("cyber_purple", "avernaut/cyber-defense-actions", "cc-by-4.0"),
+    ("cyber_purple", "rezaduty/cybersecurity-qa-v2", "apache-2.0"),
+    ("cyber_purple", "mariiazhiv/cybersecurity_qa", "apache-2.0"),
+    ("cyber_purple", "AYI-NEDJIMI/edr-evasion-en", "apache-2.0"),
+    ("cyber_purple", "AYI-NEDJIMI/ad-tiering-model-en", "apache-2.0"),
+    ("cyber_purple", "AYI-NEDJIMI/ad-tiering-model-fr", "apache-2.0"),
     ("cyber_yellow", "CIRCL/vulnerability-scores", "cc-by-4.0"),
     ("cyber_yellow", "iris-sast/CWE-Bench-Java", "mit"),
     ("cyber_yellow", "stasvinokur/cve-and-cwe-dataset-1999-2025", "cc0-1.0"),
@@ -383,6 +438,8 @@ VERIFIED_HF_ROW_SOURCES = [
     ("devsecops_coding", "mjbommar/linux-cve-dossiers", "cc-by-4.0"),
     ("devsecops_coding", "aelhalili/bash-commands-dataset", "mit"),
     ("devsecops_coding", "mecha-org/linux-command-dataset", "apache-2.0"),
+    ("devsecops_coding", "nvidia/SWE-Zero-openhands-trajectories", "cc-by-4.0"),
+    ("devsecops_coding", "nvidia/SWE-Hero-openhands-trajectories", "cc-by-4.0"),
 ]
 
 
@@ -941,9 +998,74 @@ def _passes_category_lang_gate(cat, row_obj, combined_text):
     return lang_val in ("th", "tha", "thai", "th-th", "th_th")
 
 
+def _is_raw_json_candidate_dump(a_str):
+    """Reject raw JSON arrays of reranker/annotation dicts (e.g., [{"id":..,"text":..}] or [{"answer":"","meta":..}]) as SFT replies."""
+    s = (a_str or "").lstrip()
+    if not s.startswith("["):
+        return False
+    try:
+        parsed = json.loads(s)
+    except Exception:
+        return s.startswith('[{"id":') or s.startswith('[{"answer":')
+    if isinstance(parsed, list) and parsed and isinstance(parsed[0], dict):
+        k0 = set(parsed[0].keys())
+        if {"id", "text"} <= k0 or {"answer", "meta"} <= k0 or ("answer" in k0 and not str(parsed[0].get("answer") or "").strip()):
+            return True
+    return False
+
+
+def _parse_keyed_chat_history(raw_val):
+    """Unpack single-key turn lists such as [{"human": "..."}, {"assistant": "..."}] (even JSON-stringified)."""
+    items = raw_val
+    if isinstance(raw_val, str):
+        s = raw_val.strip()
+        if not (s.startswith("[") and s.endswith("]")):
+            return None
+        try:
+            items = json.loads(s)
+        except Exception:
+            return None
+    if not isinstance(items, list) or not items:
+        return None
+    role_map = {"human": "user", "user": "user", "assistant": "assistant", "gpt": "assistant", "bot": "assistant", "system": "system"}
+    turns = []
+    for entry in items:
+        if not isinstance(entry, dict) or len(entry) != 1:
+            return None
+        k, v = next(iter(entry.items()))
+        role = role_map.get(str(k).strip().lower())
+        if not role or v is None:
+            return None
+        c_str = _redact_all(str(v).strip())[:3200]
+        if c_str:
+            turns.append({"role": role, "content": c_str})
+    return turns if turns else None
+
+
 def _extract_chat_messages(clean_dict):
-    raw_msgs = clean_dict.get("messages") or clean_dict.get("conversations")
+    raw_msgs = clean_dict.get("messages") or clean_dict.get("conversations") or clean_dict.get("trajectory") or clean_dict.get("trace")
+    if isinstance(raw_msgs, str):
+        s_raw = raw_msgs.strip()
+        if s_raw.startswith("[") and s_raw.endswith("]"):
+            try:
+                raw_msgs = json.loads(s_raw)
+            except Exception:
+                raw_msgs = None
+        else:
+            raw_msgs = None
     if not isinstance(raw_msgs, list) or len(raw_msgs) < 2:
+        # Support keyed multi-turn history in question/input/history + final answer/output
+        for qk in ("question", "input", "history", "prompt"):
+            hist = _parse_keyed_chat_history(clean_dict.get(qk))
+            if hist:
+                ans = clean_dict.get("answer") or clean_dict.get("output") or clean_dict.get("response")
+                a_str = _redact_all(str(ans).strip())[:3200] if ans is not None else ""
+                if a_str and not _is_slop_text(a_str):
+                    hist.append({"role": "assistant", "content": a_str})
+                has_u = any(m["role"] == "user" and len(m["content"]) >= 4 for m in hist)
+                assts = [m["content"] for m in hist if m["role"] == "assistant"]
+                if has_u and assts and not all(_is_slop_text(x) or len(x) < 4 for x in assts):
+                    return hist
         return None
     norm = []
     tools_val = clean_dict.get("tools")
@@ -952,20 +1074,28 @@ def _extract_chat_messages(clean_dict):
         tools_str = _redact_all(tools_str.strip())[:1600]
         if tools_str:
             norm.append({"role": "system", "content": f"Available tools: {tools_str}"})
-    for m in raw_msgs:
+    for m in raw_msgs[:24]:
         if not isinstance(m, dict):
             continue
         role_raw = str(m.get("role") or m.get("from") or "").strip().lower()
-        role = {"human": "user", "user": "user", "gpt": "assistant", "assistant": "assistant", "bot": "assistant", "system": "system"}.get(role_raw)
+        role = {
+            "human": "user", "user": "user",
+            "gpt": "assistant", "assistant": "assistant", "bot": "assistant",
+            "system": "system", "tool": "tool", "observation": "tool",
+        }.get(role_raw)
         if not role:
             continue
         content = m.get("content") if m.get("content") is not None else m.get("value")
         c_str = _redact_all(str(content).strip())[:3200] if content is not None else ""
-        if not c_str and role == "assistant" and isinstance(m.get("tool_calls"), list) and m["tool_calls"]:
-            c_str = _redact_all(f"Tool calls: {json.dumps(m['tool_calls'], ensure_ascii=False, default=str)}")[:3200]
+        if role == "assistant" and isinstance(m.get("tool_calls"), list) and m["tool_calls"]:
+            tc_str = _redact_all(f"Tool calls: {json.dumps(m['tool_calls'], ensure_ascii=False, default=str)}")[:3200]
+            c_str = f"{c_str}\n{tc_str}"[:3200] if c_str else tc_str
         if not c_str:
             continue
-        norm.append({"role": role, "content": c_str})
+        if role == "tool":
+            norm.append({"role": "user", "content": f"Tool output: {c_str[:2400]}"})
+        else:
+            norm.append({"role": role, "content": c_str})
     has_user = any(m["role"] == "user" and len(m["content"]) >= 6 for m in norm)
     asst_msgs = [m["content"] for m in norm if m["role"] == "assistant"]
     if not has_user or not asst_msgs or all(_is_slop_text(a) or len(a) < 4 for a in asst_msgs):
@@ -987,7 +1117,7 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
             continue
         clean_dict[k] = v
 
-    # 1. Native chat / multi-turn messages or conversations schema
+    # 1. Native chat / multi-turn messages, conversations, trajectory or JSON trace schema
     chat_msgs = _extract_chat_messages(clean_dict)
     if chat_msgs:
         joined = "\n".join(f"{m['role'].capitalize()}: {m['content']}" for m in chat_msgs)
@@ -996,6 +1126,8 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         if cf.SYNTHETIC_STUB_SLOP_RE.search(joined):
             return None, None
         rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{joined[:3600]}"
+        if clean_dict.get("success") is False:
+            return rag_text, None
         return rag_text, chat_msgs
 
     # 1b. Inline chat-tagged text (e.g., ALEA <|start|><|user|>...<|eot|><|assistant|>...<|eot|>) or prompt_chars split
@@ -1043,6 +1175,7 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         or clean_dict.get("body")
         or clean_dict.get("title")
         or clean_dict.get("rule_name")
+        or clean_dict.get("detection_name")
     )
     a = (
         clean_dict.get("answer")
@@ -1059,6 +1192,7 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         or clean_dict.get("completion")
         or clean_dict.get("positive_answer")
         or clean_dict.get("sigma_rule")
+        or clean_dict.get("rule_content")
         or clean_dict.get("rule_text")
         or clean_dict.get("patch")
         or clean_dict.get("pos")
@@ -1140,6 +1274,52 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         rag_text = f"Dataset: {ds_name} (row #{row_idx})\nThai Speech Transcript: {tr}{extra}"
         return rag_text, None
 
+    # Thai regional dialect MCQ rows (e.g., potsawee/thai_dialect_mcq)
+    if cat == "thai_speech" and not q and clean_dict.get("dialect") and clean_dict.get("central"):
+        dial_w = _redact_all(str(clean_dict.get("dialect")).strip())
+        cent_w = _redact_all(str(clean_dict.get("central")).strip())
+        dial_type = _redact_all(str(clean_dict.get("type") or "regional").strip())
+        opts = clean_dict.get("options") if isinstance(clean_dict.get("options"), list) else []
+        if dial_w and cent_w and _passes_category_lang_gate(cat, clean_dict, f"{dial_w} {cent_w}"):
+            opts_str = ", ".join(str(o).strip() for o in opts if str(o).strip())
+            rag_text = (
+                f"Dataset: {ds_name} (row #{row_idx})\n"
+                f"Thai Dialect ({dial_type}): {dial_w} -> Central Thai: {cent_w}"
+                + (f" | Options: {opts_str}" if opts_str else "")
+            )
+            user_p = f"คำภาษาถิ่นไทย ({dial_type}) คำว่า \"{dial_w}\" มีความหมายตรงกับคำใดในภาษาไทยมาตรฐาน"
+            if opts_str:
+                user_p += f" (ตัวเลือก: {opts_str})"
+            ans_p = f"คำว่า \"{dial_w}\" ในภาษาถิ่น ({dial_type}) หมายถึง \"{cent_w}\" ในภาษาไทยมาตรฐาน"
+            return rag_text, [{"role": "user", "content": user_p}, {"role": "assistant", "content": ans_p}]
+
+    # Thai-English parallel document rows (e.g., pythainlp/thai_usembassy)
+    if cat == "thai_nlp_code" and not q and clean_dict.get("th") and clean_dict.get("en"):
+        th_body = _redact_all(str(clean_dict.get("th")).strip())[:2200]
+        en_body = _redact_all(str(clean_dict.get("en")).strip())[:2200]
+        th_title = _redact_all(str(clean_dict.get("title_th") or "").strip())[:240]
+        en_title = _redact_all(str(clean_dict.get("title_en") or "").strip())[:240]
+        if len(th_body) >= 40 and len(en_body) >= 40 and _passes_category_lang_gate(cat, clean_dict, th_body):
+            hdr_th = f"{th_title}\n{th_body}" if th_title else th_body
+            hdr_en = f"{en_title}\n{en_body}" if en_title else en_body
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n[TH] {hdr_th[:1800]}\n[EN] {hdr_en[:1600]}"
+            sft_msgs = [
+                {"role": "user", "content": f"แปลข้อความภาษาอังกฤษต่อไปนี้เป็นภาษาไทยทางการอย่างถูกต้องและครบถ้วน:\n\n{hdr_en[:1600]}"},
+                {"role": "assistant", "content": hdr_th[:2000]},
+            ]
+            return rag_text, sft_msgs
+
+    # Thai Government PRD Open Data news rows (e.g., pythainlp/prd_news_30112023)
+    if cat == "thai_nlp_code" and not q and clean_dict.get("NewsTitle") and clean_dict.get("Detail"):
+        nt = _redact_all(str(clean_dict.get("NewsTitle")).strip())[:300]
+        dt = _redact_all(str(clean_dict.get("Detail")).strip())[:2800]
+        dept = _redact_all(str(clean_dict.get("Department") or "").strip())
+        prov = _redact_all(str(clean_dict.get("Province") or "").strip())
+        if len(nt) >= 8 and len(dt) >= 50 and _passes_category_lang_gate(cat, clean_dict, f"{nt}\n{dt}"):
+            meta_tag = " | ".join(p for p in (dept, prov) if p)
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\nหัวข้อข่าว: {nt}" + (f" ({meta_tag})" if meta_tag else "") + f"\nรายละเอียด: {dt}"
+            return rag_text[:3600], None
+
     # Vulnerability patch / repair pairs (e.g., ByteDance/PatchEval with vul_func + fix_func)
     if not q and not a and clean_dict.get("vul_func") and clean_dict.get("fix_func"):
         vul_code = _redact_all(str(clean_dict.get("vul_func")).strip())[:1800]
@@ -1165,6 +1345,52 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
                 ]
                 return rag_text[:3600], sft_msgs
 
+    # RAG faithfulness / evaluation judge pairs (e.g., SalutefaceAAC/rag-evaluation-pairs, Kicaulah/rag-faithfulness-benchmark)
+    cand_ans_raw = clean_dict.get("candidate_answer") or clean_dict.get("generated_answer")
+    eval_expl_raw = clean_dict.get("explanation") or clean_dict.get("annotation_rationale")
+    if q and not a and ctx and cand_ans_raw and eval_expl_raw:
+        q_str = _redact_all(str(q).strip())[:1600]
+        ctx_str = _redact_all(json.dumps(ctx, ensure_ascii=False, default=str) if isinstance(ctx, (list, dict)) else str(ctx).strip())[:1800]
+        cand_str = _redact_all(str(cand_ans_raw).strip())[:1600]
+        expl_str = _redact_all(str(eval_expl_raw).strip())[:2000]
+        if (
+            len(q_str) >= 8
+            and len(ctx_str) >= 20
+            and len(cand_str) >= 4
+            and len(expl_str) >= 24
+            and not _is_slop_text(q_str)
+            and not _is_slop_text(expl_str)
+        ):
+            score_parts = []
+            for lbl, key in (
+                ("Verdict", "verdict"),
+                ("Label", "ground_truth_label"),
+                ("Faithfulness", "faithfulness_score"),
+                ("Relevance", "relevance_score"),
+                ("Completeness", "completeness_score"),
+                ("Contradiction", "contradiction_label"),
+                ("Error Type", "error_type"),
+            ):
+                val = clean_dict.get(key)
+                if val is not None and str(val).strip() != "":
+                    score_parts.append(f"{lbl}: {str(val).strip()}")
+            score_hdr = " | ".join(score_parts)
+            user_prompt = (
+                "Evaluate the following RAG candidate answer for faithfulness, relevance, and completeness against the retrieved context.\n\n"
+                f"Question: {q_str}\n\n"
+                f"Retrieved Context:\n{ctx_str}\n\n"
+                f"Candidate Answer:\n{cand_str}"
+            )
+            asst_resp = (f"{score_hdr}\n\nExplanation: {expl_str}" if score_hdr else expl_str)[:2800]
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\n{user_prompt}\n\nEvaluation:\n{asst_resp}"
+            if _passes_category_lang_gate(cat, clean_dict, rag_text) and not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                if _is_thin_or_echo_sft(q_str, asst_resp, cat):
+                    return rag_text[:3600], None
+                return rag_text[:3600], [
+                    {"role": "user", "content": user_prompt[:2800]},
+                    {"role": "assistant", "content": asst_resp},
+                ]
+
     if q and a:
         if not ctx and ds_name.lower() == "alea-institute/alea-answer-present-qa" and isinstance(raw_text_field, str) and len(raw_text_field) > 80:
             q_head = str(q).strip()[:60]
@@ -1173,10 +1399,10 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
                 ctx = raw_text_field[:q_pos].strip()
         if isinstance(a, list) and a and isinstance(a[0], dict) and "answer" in a[0]:
             a = a[0].get("answer") or ""
-        elif isinstance(a, str) and a.lstrip().startswith('[{"answer"'):
+        elif isinstance(a, str) and a.lstrip().startswith("[") and '"answer"' in a[:60]:
             try:
                 parsed_a = json.loads(a)
-                if isinstance(parsed_a, list) and parsed_a and isinstance(parsed_a[0], dict):
+                if isinstance(parsed_a, list) and parsed_a and isinstance(parsed_a[0], dict) and "answer" in parsed_a[0]:
                     a = parsed_a[0].get("answer") or ""
             except Exception:
                 pass
@@ -1198,6 +1424,10 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         if ds_name.lower() == "primeqa/clapnq" and len(ctx_str) < 120:
             return rag_text, None
         if q_str.strip().lower() == "security scenario" or a_str.lstrip().startswith("{'"):
+            return rag_text, None
+        if _is_raw_json_candidate_dump(a_str):
+            return rag_text, None
+        if SYNTHETIC_TEMPLATE_PROMPT_RE.search(q_str) and a_str.lstrip().startswith("{"):
             return rag_text, None
         ctx_snippet = ctx_str[:1800] if ctx_str else ""
         user_msg = f"{ctx_snippet}\n\n{q_str}" if ctx_snippet else q_str
@@ -1367,7 +1597,7 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                 if not data_files:
                     data_files = [f for f in sibs if f.endswith(".csv")]
                 if not data_files:
-                    _skip_meta = ("dataset_infos.json", "dataset_dict.json", "config.json", "build_stats.json", "state.json", "metadata.json")
+                    _skip_meta = ("dataset_infos.json", "dataset_dict.json", "config.json", "build_stats.json", "state.json", "metadata.json", "manifest.json")
                     data_files = [f for f in sibs if f.endswith(".json") and not Path(f).name.lower().endswith(_skip_meta)]
                 def _shard_sort_key(path_s):
                     lo = path_s.lower()
@@ -1608,6 +1838,145 @@ def run_bulk_harvest(staging_dir=None, rows_per_dataset=250, max_hf_datasets=12,
     return summary
 
 
+def repair_staged_corpus(staging_dir=None):
+    """Atomically redact secrets/PII, dedup exact repeats, unpack keyed multiturn chat, and prune structural SFT slop."""
+    staging = Path(staging_dir or os.environ.get("DATA_FACTORY_STAGING") or DEFAULT_STAGING).expanduser()
+    stats = {
+        "files_updated": 0,
+        "sft_slop_removed": 0,
+        "sft_multiturn_unpacked": 0,
+        "exact_dups_removed": 0,
+        "records_redacted": 0,
+    }
+    purge_sft_sources = {
+        "hf-rows:hq-bench/coreb-code-reranker-train-test-dataset",
+        "hf-rows:wnt3d/ultimate-offensive-red-team",
+    }
+
+    # 1. Repair finetune/*/*.jsonl
+    for fp in sorted((staging / "finetune").glob("*/*.jsonl")) if (staging / "finetune").exists() else []:
+        kept = []
+        seen_hashes = set()
+        changed = False
+        try:
+            with open(fp, "r", encoding="utf-8", errors="replace") as rf:
+                for ln in rf:
+                    s = ln.strip()
+                    if not s:
+                        changed = True
+                        continue
+                    try:
+                        obj = json.loads(s)
+                    except Exception:
+                        changed = True
+                        continue
+                    src_lo = str(obj.get("source") or "").strip().lower()
+                    if src_lo in purge_sft_sources:
+                        stats["sft_slop_removed"] += 1
+                        changed = True
+                        continue
+                    msgs = obj.get("messages")
+                    if isinstance(msgs, list) and msgs:
+                        # Unpack raw JSON keyed chat history in first user turn
+                        if len(msgs) == 2 and msgs[0].get("role") == "user" and msgs[1].get("role") == "assistant":
+                            unpacked = _parse_keyed_chat_history(msgs[0].get("content"))
+                            if unpacked:
+                                asst_c = cf.redact(str(msgs[1].get("content") or "").strip())
+                                if asst_c:
+                                    unpacked.append({"role": "assistant", "content": asst_c})
+                                    obj["messages"] = unpacked
+                                    msgs = unpacked
+                                    stats["sft_multiturn_unpacked"] += 1
+                                    changed = True
+                        u_txt = "\n".join(str(m.get("content") or "") for m in msgs if isinstance(m, dict) and m.get("role") == "user").strip()
+                        a_txt = "\n".join(str(m.get("content") or "") for m in msgs if isinstance(m, dict) and m.get("role") == "assistant").strip()
+                        if _is_raw_json_candidate_dump(a_txt) or (
+                            SYNTHETIC_TEMPLATE_PROMPT_RE.search(u_txt) and a_txt.lstrip().startswith("{")
+                        ):
+                            stats["sft_slop_removed"] += 1
+                            changed = True
+                            continue
+                        row_redacted = False
+                        for m in msgs:
+                            if isinstance(m, dict) and isinstance(m.get("content"), str):
+                                red = cf.redact(m["content"])
+                                if red != m["content"]:
+                                    m["content"] = red
+                                    row_redacted = True
+                        if row_redacted:
+                            stats["records_redacted"] += 1
+                            changed = True
+                        norm_key = hashlib.md5(
+                            re.sub(r"\s+", " ", "\n".join(f"{m.get('role')}:{m.get('content','')}" for m in msgs if isinstance(m, dict)).strip().lower()).encode("utf-8", errors="ignore")
+                        ).hexdigest()
+                    else:
+                        norm_key = hashlib.md5(s.encode("utf-8", errors="ignore")).hexdigest()
+                    if norm_key in seen_hashes:
+                        stats["exact_dups_removed"] += 1
+                        changed = True
+                        continue
+                    seen_hashes.add(norm_key)
+                    kept.append(obj)
+        except Exception:
+            continue
+        if changed:
+            tmp = fp.with_suffix(".jsonl.tmp")
+            with open(tmp, "w", encoding="utf-8") as wf:
+                for r in kept:
+                    wf.write(json.dumps(r, ensure_ascii=False) + "\n")
+            os.replace(tmp, fp)
+            stats["files_updated"] += 1
+
+    # 2. Repair rag/*/*.jsonl and datasets/*/*.jsonl (redaction + intra-file exact dedup)
+    for sub in ("rag", "datasets"):
+        sub_dir = staging / sub
+        if not sub_dir.exists():
+            continue
+        for fp in sorted(sub_dir.glob("*/*.jsonl")):
+            kept = []
+            seen_hashes = set()
+            changed = False
+            try:
+                with open(fp, "r", encoding="utf-8", errors="replace") as rf:
+                    for ln in rf:
+                        s = ln.strip()
+                        if not s:
+                            changed = True
+                            continue
+                        try:
+                            obj = json.loads(s)
+                        except Exception:
+                            changed = True
+                            continue
+                        txt = obj.get("text")
+                        if isinstance(txt, str):
+                            red = cf.redact(txt)
+                            if red != txt:
+                                obj["text"] = red
+                                txt = red
+                                stats["records_redacted"] += 1
+                                changed = True
+                            payload = re.sub(r"\s+", " ", _dedup_payload(txt).strip().lower())
+                            norm_key = hashlib.md5(payload.encode("utf-8", errors="ignore")).hexdigest()
+                            if norm_key in seen_hashes:
+                                stats["exact_dups_removed"] += 1
+                                changed = True
+                                continue
+                            seen_hashes.add(norm_key)
+                        kept.append(obj)
+            except Exception:
+                continue
+            if changed:
+                tmp = fp.with_suffix(".jsonl.tmp")
+                with open(tmp, "w", encoding="utf-8") as wf:
+                    for r in kept:
+                        wf.write(json.dumps(r, ensure_ascii=False) + "\n")
+                os.replace(tmp, fp)
+                stats["files_updated"] += 1
+
+    return stats
+
+
 def main():
     import argparse
 
@@ -1617,7 +1986,12 @@ def main():
     ap.add_argument("--rows-per-dataset", type=int, default=250)
     ap.add_argument("--max-hf-datasets", type=int, default=12)
     ap.add_argument("--ghsa-pages", type=int, default=3)
+    ap.add_argument("--repair-only", action="store_true", help="Only sanitize/dedup existing staged RAG/SFT/dataset JSONL files.")
     args = ap.parse_args()
+    if args.repair_only:
+        res = repair_staged_corpus(staging_dir=args.staging_dir)
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        return
     res = run_bulk_harvest(
         staging_dir=args.staging_dir,
         rows_per_dataset=args.rows_per_dataset,
