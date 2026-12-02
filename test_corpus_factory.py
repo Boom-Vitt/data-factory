@@ -890,4 +890,16 @@ assert not cf.is_relevant({
     "content": "Abstract: Everyday world knowledge, coding, and 2D grounding give VLMs the capability to serve as a universal robot policy.",
 })
 
+# 17. DF-06 License Gatekeeper regressions (DRL/DRUL, ChatGPT raw_answer taint, MAA/AoPS AIME copyright, GigaSpeech2 re-upload, derivative quarantinings)
+assert cf.classify_license("drl-1.1")[0] == "free_commercial"
+assert cf.classify_license("drul-1.0")[0] == "free_commercial"
+assert cf.classify_license("mit", canonical_id="hf-dataset:Lakera/mosscap_prompt_injection")[0] == "to_buy_or_restricted"
+assert cf.classify_license("cc-by-4.0", canonical_id="hf-dataset:hotdogs/thai-speech-20k")[0] == "to_buy_or_restricted"
+assert cf.classify_license("apache-2.0", canonical_id="hf-dataset:iapp/aimo-validation-aime-th")[0] == "to_buy_or_restricted"
+assert cf.classify_license("mit", canonical_id="hf-dataset:iapp/aime_2024-th")[0] == "to_buy_or_restricted"
+assert cf.classify_license("apache-2.0", canonical_id="hf-dataset:racineai/VDR_2_vdr-visRAG-colpali")[0] == "to_buy_or_restricted"
+assert cf.classify_license("apache-2.0", canonical_id="hf-dataset:vllm-sr/jailbreak-detection-dataset")[0] == "to_buy_or_restricted"
+assert cf.classify_license("mit", notes="raw_answer: The raw ChatGPT answer before any post-processing.")[0] == "to_buy_or_restricted"
+assert cf.classify_license("mit", notes="The AIME competition problems belong to the MAA and no packager can license them.")[0] == "to_buy_or_restricted"
+
 print("corpus_factory ok")
