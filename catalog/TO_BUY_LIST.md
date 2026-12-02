@@ -1,6 +1,6 @@
 # Data Factory — To-Buy / Commercial License Wishlist
 
-Updated: 2026-12-02 07:22 UTC | Total items: 2482
+Updated: 2026-12-02 07:23 UTC | Total items: 2486
 
 Items below were **excluded from the free commercial fine-tune pool** because they are paid, gated, non-commercial (NC/RAIL-M), or have unclear/custom licenses.
 
@@ -2488,3 +2488,7 @@ Items below were **excluded from the free commercial fine-tune pool** because th
 | high | `rag_frontier` | tangpan360/RAG_Techniques_CN | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/tangpan360/RAG_Techniques_CN |
 | high | `rag_frontier` | Lyra-stellAI/BYO-LLM-WIKI | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/Lyra-stellAI/BYO-LLM-WIKI |
 | high | `rag_frontier` | nashsu/llm_wiki | `noassertion` | Missing or custom/unclear license (noassertion) — audit or purchase rights before training | https://github.com/nashsu/llm_wiki |
+| high | `thai_speech` | xerenon/PITWALL | `unspecified` | Missing or custom/unclear license (unspecified) — audit or purchase rights before training | https://github.com/xerenon/PITWALL |
+| high | `rag_frontier` | mteb/nanoscifactretrieval | `cc-by-nc-2.0` | Derived from upstream allenai/scifact (CC-BY-NC-2.0 Non-Commercial) despite CC-BY-4.0 MTEB wrapper | https://huggingface.co/datasets/mteb/nanoscifactretrieval |
+| high | `rag_frontier` | orgrctera/beir_scifact | `cc-by-nc-2.0` | Mirror of BEIR SciFact derived from upstream allenai/scifact (CC-BY-NC-2.0 Non-Commercial) | https://huggingface.co/datasets/orgrctera/beir_scifact |
+| high | `rag_frontier` | robro612/scifact_answerai_colbert_small | `cc-by-nc-2.0` | Derived from upstream allenai/scifact (CC-BY-NC-2.0 Non-Commercial) | https://huggingface.co/datasets/robro612/scifact_answerai_colbert_small |

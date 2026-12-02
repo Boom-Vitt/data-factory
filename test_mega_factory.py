@@ -1413,13 +1413,14 @@ with tempfile.TemporaryDirectory() as _td_pm4:
 for _v_df02_r2 in (
     ("rag_frontier", "ibm-research/watsonxDocsQA"),
     ("rag_frontier", "lyon-nlp/mteb-fr-reranking-alloprof-s2p"),
-    ("rag_frontier", "mteb/NanoSciFactRetrieval"),
     ("rag_frontier", "mteb/Vidore3ComputerScienceOCRRetrieval"),
     ("rag_frontier", "mteb/Vidore3FinanceEnOCRRetrieval"),
     ("rag_frontier", "mteb/Vidore3IndustrialOCRRetrieval"),
 ):
     assert _v_df02_r2 in _verified_set, _v_df02_r2
     assert _v_df02_r2[1].lower() in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES, _v_df02_r2[1]
+# mteb/NanoSciFactRetrieval derives from allenai/scifact (CC-BY-NC-2.0 Non-Commercial) -> quarantined
+assert ("rag_frontier", "mteb/NanoSciFactRetrieval") not in _verified_set
 
 _wx_r, _ = bulk_harvester._row_to_rag_and_sft(
     "rag_frontier",

@@ -408,6 +408,9 @@ QUARANTINED_REUPLOADS = {
     "hf-dataset:beatsprom/devops-kubernetes-iac-sft-dpo-2026": "100-sample Gumroad commercial teaser advertising paid suite for commercial enterprise deployment rights — tracked in To-Buy Wishlist",
     "hf-dataset:beatsprom/multimodal-vision-ocr-document-parsing-2026": "100-sample Gumroad commercial teaser advertising paid suite for commercial enterprise deployment rights — tracked in To-Buy Wishlist",
     "hf-dataset:beatsprom/swe-bench-multi-file-refactoring-sft-dpo-2026": "100-sample Gumroad commercial teaser advertising paid suite for commercial enterprise deployment rights — tracked in To-Buy Wishlist",
+    "hf-dataset:mteb/nanoscifactretrieval": "Derived from upstream allenai/scifact (CC-BY-NC-2.0 Non-Commercial) despite CC-BY-4.0 MTEB wrapper",
+    "hf-dataset:orgrctera/beir_scifact": "Mirror of BEIR SciFact derived from upstream allenai/scifact (CC-BY-NC-2.0 Non-Commercial)",
+    "hf-dataset:robro612/scifact_answerai_colbert_small": "Derived from upstream allenai/scifact (CC-BY-NC-2.0 Non-Commercial)",
 }
 
 SFT_WEIGHT_TRAP_EXCLUSIONS = {
@@ -560,6 +563,9 @@ SFT_WEIGHT_TRAP_EXCLUSIONS = {
     "hf-dataset:iapp/thai_famous_people_images_dataset",
     "hf-dataset:rajasankarv/embeddings-rag-benchmark",
     "hf-dataset:cyan12343/frames-benchmark",
+    "hf-dataset:mteb/nanoscifactretrieval",
+    "hf-dataset:orgrctera/beir_scifact",
+    "hf-dataset:robro612/scifact_answerai_colbert_small",
 }
 
 SFT_UNSAFE_CARD_RE = re.compile(

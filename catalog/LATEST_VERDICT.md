@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-072046
+# 10-Bot Data Factory Council — round-20261202-071921
 
-- **Timestamp**: 2026-12-02T07:22:34.807792+00:00
+- **Timestamp**: 2026-12-02T07:23:01.888707+00:00
 - **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
-- **Candidates Scraped**: 155 | **Duplicates Dropped**: 98
-- **Approved Free Commercial (RAG + Fine-tune)**: 18
-- **Approved ShareAlike (RAG only, flagged)**: 1
-- **Routed to To-Buy / License Wishlist**: 8
-- **Rejected (Low Quality)**: 30
+- **Candidates Scraped**: 300 | **Duplicates Dropped**: 287
+- **Approved Free Commercial (RAG + Fine-tune)**: 0
+- **Approved ShareAlike (RAG only, flagged)**: 0
+- **Routed to To-Buy / License Wishlist**: 1
+- **Rejected (Low Quality)**: 12
 
 ## 10-Bot Debate Summary
 
@@ -25,7 +25,7 @@
 
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
-| `rag_frontier` | 18 | 1 | brightdata/brightdata-mcp |
+| `rag_frontier` | 0 | 0 | — |
 | `cyber_blue` | 0 | 0 | — |
 | `cyber_red` | 0 | 0 | — |
 | `cyber_purple` | 0 | 0 | — |
