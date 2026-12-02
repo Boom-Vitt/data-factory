@@ -126,6 +126,8 @@ VERIFIED_HF_ROW_SOURCES = [
     ("rag_frontier", "vidore/tatdqa_test", "cc-by-4.0"),
     ("rag_frontier", "rag-datasets/rag-mini-wikipedia", "cc-by-3.0"),
     ("rag_frontier", "rag-datasets/rag-mini-bioasq", "cc-by-2.5"),
+    ("rag_frontier", "llmware/rag_instruct_benchmark_tester", "apache-2.0"),
+    ("rag_frontier", "ad6398/m3docvqa", "apache-2.0"),
     ("cyber_blue", "Trendyol/Trendyol-Cybersecurity-Instruction-Tuning-Dataset", "apache-2.0"),
     ("cyber_blue", "witfoo/precinct6-cybersecurity", "apache-2.0"),
     ("cyber_blue", "alirezaaminzadeh/sigmaforge-detection-rules", "mit"),
@@ -149,6 +151,7 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_red", "darkknight25/LOTL_APT_Red_Team_Dataset", "mit"),
     ("cyber_red", "deepset/prompt-injections", "apache-2.0"),
     ("cyber_red", "TrustAIRLab/in-the-wild-jailbreak-prompts", "mit"),
+    ("cyber_red", "JailbreakBench/JBB-Behaviors", "mit"),
     ("cyber_red", "7h3-R3v3n4n7/pentest-agent-dataset-chatml", "apache-2.0"),
     ("cyber_purple", "Canstralian/Purple-Team-Cybersecurity-Dataset", "mit"),
     ("cyber_purple", "s0u9ata/security-kg", "apache-2.0"),
@@ -186,6 +189,7 @@ VERIFIED_HF_ROW_SOURCES = [
     ("devsecops_coding", "nebius/Longtail-SWE", "cc-by-4.0"),
     ("devsecops_coding", "ScaleAI/MCP-Atlas", "cc-by-4.0"),
     ("devsecops_coding", "SWE-bench-Live/OS-bench", "cc-by-4.0"),
+    ("devsecops_coding", "nvidia/When2Call", "cc-by-4.0"),
 ]
 
 
@@ -370,6 +374,141 @@ def _harvest_mitre_attack_stix(staging, row_db, state):
     row_db.commit()
     if added > 0:
         state["mitre_attack_done"] = True
+    return added
+
+
+def _harvest_mitre_atlas(staging, row_db, state):
+    """Harvest official Apache-2.0 MITRE ATLAS AI/LLM adversary techniques, mitigations & case studies."""
+    if state.get("mitre_atlas_done"):
+        return 0
+    try:
+        import yaml
+    except ImportError:
+        return 0
+    url = "https://raw.githubusercontent.com/mitre-atlas/atlas-data/main/dist/ATLAS.yaml"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": cf.USER_AGENT})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            data = yaml.safe_load(r.read().decode("utf-8", errors="replace")) or {}
+    except Exception:
+        return 0
+
+    matrices = data.get("matrices") or []
+    matrix = matrices[0] if matrices and isinstance(matrices[0], dict) else {}
+    tactics_map = {str(t.get("id") or ""): str(t.get("name") or "") for t in (matrix.get("tactics") or []) if isinstance(t, dict)}
+    ds_rows, rag_red, rag_blue, sft_red = [], [], [], []
+    added = 0
+
+    for tech in matrix.get("techniques") or []:
+        if not isinstance(tech, dict):
+            continue
+        tid = str(tech.get("id") or "").strip()
+        name = str(tech.get("name") or "").strip()
+        desc = str(tech.get("description") or "").strip()
+        if not tid or not name or len(desc) < 40:
+            continue
+        t_names = [tactics_map.get(str(x), str(x)) for x in (tech.get("tactics") or [])]
+        t_url = f"https://atlas.mitre.org/techniques/{urllib.parse.quote(tid)}"
+        text = (
+            f"MITRE ATLAS AI Threat Technique {tid}: {name}\n"
+            + (f"Tactics: {', '.join(t_names)}\n" if t_names else "")
+            + f"\nDescription:\n{desc[:3200]}"
+        )
+        rid = f"mitre-atlas:{tid}"
+        if row_db.seen_or_add(rid, text, "cyber_red", "mitre-atlas"):
+            continue
+        clean = _redact_all(text)
+        ds_rows.append({"id": rid, "atlas_id": tid, "kind": "technique", "name": name, "tactics": t_names, "url": t_url, "license": "apache-2.0", "text": clean})
+        rag_red.append({"id": rid, "category": "cyber_red", "source": "mitre-atlas", "title": f"{tid} - {name}", "url": t_url, "license": "apache-2.0", "license_bucket": "free_commercial", "text": clean})
+        sft_red.append({
+            "id": rid,
+            "category": "cyber_red",
+            "source": "mitre-atlas",
+            "license": "apache-2.0",
+            "messages": [
+                {"role": "user", "content": f"Explain MITRE ATLAS AI/LLM adversarial technique {tid} ({name}), its tactics, and how red teams assess it."},
+                {"role": "assistant", "content": clean},
+            ],
+        })
+        added += 1
+
+    for mit in matrix.get("mitigations") or []:
+        if not isinstance(mit, dict):
+            continue
+        mid = str(mit.get("id") or "").strip()
+        name = str(mit.get("name") or "").strip()
+        desc = str(mit.get("description") or "").strip()
+        if not mid or not name or len(desc) < 40:
+            continue
+        m_url = f"https://atlas.mitre.org/mitigations/{urllib.parse.quote(mid)}"
+        text = f"MITRE ATLAS AI Mitigation {mid}: {name}\n\nMitigation Guidance:\n{desc[:3200]}"
+        rid = f"mitre-atlas:{mid}"
+        if row_db.seen_or_add(rid, text, "cyber_red", "mitre-atlas"):
+            continue
+        clean = _redact_all(text)
+        ds_rows.append({"id": rid, "atlas_id": mid, "kind": "mitigation", "name": name, "url": m_url, "license": "apache-2.0", "text": clean})
+        rag_red.append({"id": rid, "category": "cyber_red", "source": "mitre-atlas", "title": f"{mid} - {name}", "url": m_url, "license": "apache-2.0", "license_bucket": "free_commercial", "text": clean})
+        rag_blue.append({"id": f"{rid}:blue", "category": "cyber_blue", "source": "mitre-atlas", "title": f"ATLAS Mitigation {mid} ({name})", "url": m_url, "license": "apache-2.0", "license_bucket": "free_commercial", "text": clean})
+        sft_red.append({
+            "id": rid,
+            "category": "cyber_red",
+            "source": "mitre-atlas",
+            "license": "apache-2.0",
+            "messages": [
+                {"role": "user", "content": f"Describe MITRE ATLAS mitigation {mid} ({name}) and how to harden AI/LLM systems against adversarial threats."},
+                {"role": "assistant", "content": clean},
+            ],
+        })
+        added += 1
+
+    for cs in data.get("case-studies") or []:
+        if not isinstance(cs, dict):
+            continue
+        cid = str(cs.get("id") or "").strip()
+        name = str(cs.get("name") or "").strip()
+        summary = str(cs.get("summary") or "").strip()
+        if not cid or not name or len(summary) < 60:
+            continue
+        target = str(cs.get("target") or "").strip()
+        proc_lines = []
+        for step in (cs.get("procedure") or [])[:12]:
+            if isinstance(step, dict):
+                st_t = str(step.get("technique") or "").strip()
+                st_d = str(step.get("description") or "").strip()
+                if st_t or st_d:
+                    proc_lines.append(f"- [{st_t}] {st_d[:300]}")
+        c_url = f"https://atlas.mitre.org/studies/{urllib.parse.quote(cid)}"
+        text = (
+            f"MITRE ATLAS Case Study {cid}: {name}\n"
+            + (f"Target System: {target}\n" if target else "")
+            + f"\nSummary:\n{summary[:2200]}\n"
+            + ("\nAttack Procedure:\n" + "\n".join(proc_lines) if proc_lines else "")
+        )
+        rid = f"mitre-atlas:{cid}"
+        if row_db.seen_or_add(rid, text, "cyber_red", "mitre-atlas"):
+            continue
+        clean = _redact_all(text)
+        ds_rows.append({"id": rid, "atlas_id": cid, "kind": "case_study", "name": name, "target": target, "url": c_url, "license": "apache-2.0", "text": clean})
+        rag_red.append({"id": rid, "category": "cyber_red", "source": "mitre-atlas", "title": f"{cid} - {name}", "url": c_url, "license": "apache-2.0", "license_bucket": "free_commercial", "text": clean})
+        sft_red.append({
+            "id": rid,
+            "category": "cyber_red",
+            "source": "mitre-atlas",
+            "license": "apache-2.0",
+            "messages": [
+                {"role": "user", "content": f"Analyze MITRE ATLAS real-world AI attack case study {cid} ({name}), including target, summary, and adversarial procedure."},
+                {"role": "assistant", "content": clean},
+            ],
+        })
+        added += 1
+
+    cf.append_jsonl(staging / "datasets" / "cyber_red" / "mitre_atlas.jsonl", ds_rows)
+    cf.append_jsonl(staging / "rag" / "cyber_red" / "corpus_chunks.jsonl", rag_red)
+    cf.append_jsonl(staging / "rag" / "cyber_blue" / "corpus_chunks.jsonl", rag_blue)
+    cf.append_jsonl(staging / "finetune" / "cyber_red" / "corpus_sft.jsonl", sft_red)
+    row_db.commit()
+    if added > 0:
+        state["mitre_atlas_done"] = True
     return added
 
 
@@ -1032,6 +1171,7 @@ def run_bulk_harvest(staging_dir=None, rows_per_dataset=250, max_hf_datasets=12,
     row_db = RowDedupDB(staging / "state" / "harvest_dedup.sqlite")
     kev_added = _harvest_cisa_kev(staging, row_db, state) if (not category or category == "cyber_blue") else 0
     mitre_added = _harvest_mitre_attack_stix(staging, row_db, state) if (not category or category in ("cyber_red", "cyber_blue")) else 0
+    atlas_added = _harvest_mitre_atlas(staging, row_db, state) if (not category or category in ("cyber_red", "cyber_blue")) else 0
     d3fend_added = _harvest_mitre_d3fend(staging, row_db, state) if (not category or category in ("cyber_blue", "cyber_purple")) else 0
     ghsa_added = _harvest_github_advisories(staging, row_db, state, max_pages=ghsa_pages) if (not category or category in ("cyber_yellow", "devsecops_coding")) else 0
     hf_added, hf_details = _harvest_hf_dataset_rows(
@@ -1044,10 +1184,11 @@ def run_bulk_harvest(staging_dir=None, rows_per_dataset=250, max_hf_datasets=12,
 
     summary = {
         "updated_at": datetime.now(timezone.utc).isoformat(),
-        "new_rows_this_run": kev_added + mitre_added + d3fend_added + ghsa_added + hf_added,
+        "new_rows_this_run": kev_added + mitre_added + atlas_added + d3fend_added + ghsa_added + hf_added,
         "breakdown_this_run": {
             "cisa_kev": kev_added,
             "mitre_attack_stix": mitre_added,
+            "mitre_atlas": atlas_added,
             "mitre_d3fend": d3fend_added,
             "github_security_advisories": ghsa_added,
             "huggingface_dataset_rows": hf_added,

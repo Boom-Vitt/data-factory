@@ -1,12 +1,12 @@
-# 10-Bot Data Factory Council — round-20261202-025457
+# 10-Bot Data Factory Council — round-20261202-025641
 
-- **Timestamp**: 2026-12-02T02:57:42.174897+00:00
-- **Active Store**: `/Users/boombignose-server-macmini-001/nas-models/data-factory` (NAS online)
-- **Candidates Scraped**: 238 | **Duplicates Dropped**: 153
-- **Approved Free Commercial (RAG + Fine-tune)**: 28
-- **Approved ShareAlike (RAG only, flagged)**: 4
-- **Routed to To-Buy / License Wishlist**: 18
-- **Rejected (Low Quality)**: 35
+- **Timestamp**: 2026-12-02T02:59:48.634701+00:00
+- **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (NAS online)
+- **Candidates Scraped**: 168 | **Duplicates Dropped**: 108
+- **Approved Free Commercial (RAG + Fine-tune)**: 21
+- **Approved ShareAlike (RAG only, flagged)**: 2
+- **Routed to To-Buy / License Wishlist**: 9
+- **Rejected (Low Quality)**: 28
 
 ## 10-Bot Debate Summary
 
@@ -25,12 +25,12 @@
 
 | Category | Approved Free (RAG+SFT) | ShareAlike (RAG only) | Top Highlight |
 |---|---:|---:|---|
-| `rag_frontier` | 0 | 0 | — |
+| `rag_frontier` | 21 | 1 | emarco177/langchain-course |
 | `cyber_blue` | 0 | 0 | — |
 | `cyber_red` | 0 | 0 | — |
 | `cyber_purple` | 0 | 0 | — |
 | `cyber_yellow` | 0 | 0 | — |
-| `devsecops_coding` | 28 | 4 | nvidia/When2Call |
+| `devsecops_coding` | 0 | 1 | — |
 | `thai_ocr` | 0 | 0 | — |
 | `thai_speech` | 0 | 0 | — |
 | `thai_nlp_code` | 0 | 0 | — |
