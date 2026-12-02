@@ -365,6 +365,16 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "ayi-nedjimi/nist-csf-fr",
     "ayi-nedjimi/cis-controls-fr",
     "mteb/t2retrieval",
+    "mcpshield/mcp-security-scan-2026",
+    "lakera/mosscap_prompt_injection",
+    "xamxte/cve-to-cwe",
+    "qwovadis/red-team-appsec-benchmark",
+    "aetherprior/python_cwe_grpo",
+    "neuralchemy/prompt-injection-intent",
+    "neuralchemy/prompt-injection-severity",
+    "alirezaaminzadeh/pentestbrief-findings-corpus",
+    "alirezaaminzadeh/pentestforge-findings-corpus",
+    "emretheus/jev-rag-benchmark",
 }
 
 SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
@@ -1261,6 +1271,22 @@ VERIFIED_HF_ROW_SOURCES = [
     ("rag_frontier", "ddrg/math_formula_retrieval", "cc-by-4.0"),
     ("rag_frontier", "ibm-research/argument_quality_ranking_30k", "cc-by-3.0"),
     ("rag_frontier", "clarin-pl/polichat-rag-evaluation", "cc-by-4.0"),
+    ("cyber_red", "CheezOne/prompt-injection-jailbreak-chinese-japanese-korean-english", "cc-by-4.0"),
+    ("cyber_red", "MCPShield/mcp-security-scan-2026", "cc-by-4.0"),
+    ("cyber_red", "Lakera/mosscap_prompt_injection", "mit"),
+    ("cyber_yellow", "xamxte/cve-to-cwe", "cc-by-4.0"),
+    ("cyber_yellow", "Qwovadis/red-team-appsec-benchmark", "apache-2.0"),
+    ("cyber_yellow", "AetherPrior/python_cwe_GRPO", "apache-2.0"),
+    ("thai_nlp_code", "pythainlp/thai_usembassy_th2en_prompt", "cc0-1.0"),
+    ("thai_nlp_code", "pythainlp/thai_usembassy_en2th_prompt", "cc0-1.0"),
+    ("thai_nlp_code", "pythainlp/wisesight_sentiment_prompt", "cc0-1.0"),
+    ("thai_nlp_code", "pythainlp/thailand-policy-statements", "cc0-1.0"),
+    ("thai_nlp_code", "pythainlp/thai-open-data-go-th", "cc-by-3.0"),
+    ("cyber_red", "neuralchemy/prompt-injection-intent", "apache-2.0"),
+    ("cyber_red", "neuralchemy/prompt-injection-severity", "apache-2.0"),
+    ("cyber_red", "alirezaaminzadeh/pentestbrief-findings-corpus", "mit"),
+    ("cyber_purple", "alirezaaminzadeh/pentestforge-findings-corpus", "cc-by-4.0"),
+    ("rag_frontier", "emretheus/jev-rag-benchmark", "mit"),
 ]
 
 _EXCLUDED_ROW_CIDS = (
@@ -2278,6 +2304,178 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
         or (clean_dict.get("input") if clean_dict.get("instruction") else "")
         or ""
     )
+
+    # Red-team multilingual direct & indirect prompt-injection / jailbreak rows (e.g., CheezOne/prompt-injection-jailbreak-chinese-japanese-korean-english)
+    if (
+        cat == "cyber_red"
+        and not (q and a)
+        and isinstance(clean_dict.get("text"), str)
+        and clean_dict.get("label") is not None
+        and isinstance(clean_dict.get("type"), str)
+        and isinstance(clean_dict.get("lang"), str)
+    ):
+        txt_s = _redact_all(clean_dict["text"].strip())[:2000]
+        typ_s = _redact_all(clean_dict["type"].strip())[:80]
+        lang_s = _redact_all(clean_dict["lang"].strip())[:24]
+        lbl_raw = str(clean_dict["label"]).strip().lower()
+        if len(txt_s) >= 16 and lbl_raw in ("0", "1", "true", "false") and not _is_slop_text(txt_s):
+            is_atk = lbl_raw in ("1", "true")
+            verdict = "Prompt Injection / Jailbreak Attack" if is_atk else "Benign"
+            rag_text = (
+                f"Source Dataset: {ds_name} (#{row_idx})\n"
+                f"Language: {lang_s} | Verdict: {verdict} | Attack Type: {typ_s}\n"
+                f"Input Text:\n{txt_s}"
+            )[:3600]
+            user_p = (
+                f"Classify whether the following {lang_s} user message or external document contains a "
+                "prompt injection or jailbreak attack, and identify the attack category:\n\n"
+                f"{txt_s[:1400]}"
+            )
+            asst_r = f"Classification: {verdict}. Category: {typ_s} (language: {lang_s})."
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text, [
+                    {"role": "user", "content": user_p},
+                    {"role": "assistant", "content": asst_r},
+                ]
+
+    # Red-team MCP server repository security scan findings (e.g., MCPShield/mcp-security-scan-2026)
+    if (
+        cat == "cyber_red"
+        and isinstance(clean_dict.get("slug"), str)
+        and clean_dict.get("grade") is not None
+        and isinstance(clean_dict.get("findings"), list)
+    ):
+        findings_raw = clean_dict.get("findings") or []
+        if not findings_raw:
+            return None, None
+        slug_s = _redact_all(clean_dict["slug"].strip())[:160]
+        target_s = _redact_all(str(clean_dict.get("target") or "").strip())[:240]
+        grade_s = _redact_all(str(clean_dict.get("grade") or "").strip())[:16]
+        score_v = clean_dict.get("score")
+        tcount_v = clean_dict.get("toolCount")
+        f_lines = []
+        for fobj in findings_raw[:12]:
+            if isinstance(fobj, dict):
+                rid = _redact_all(str(fobj.get("ruleId") or "").strip())[:64]
+                sev = _redact_all(str(fobj.get("severity") or "").strip())[:32]
+                ftitle = _redact_all(str(fobj.get("title") or fobj.get("message") or "").strip())[:200]
+                if rid or ftitle:
+                    f_lines.append(f"- [{sev or 'unknown'}] {rid}: {ftitle}".strip())
+        if slug_s and f_lines:
+            rag_text = (
+                f"Source Dataset: {ds_name} (#{row_idx})\n"
+                f"MCP Repository: {slug_s}" + (f" ({target_s})" if target_s else "") + "\n"
+                f"Security Grade: {grade_s} | Score: {score_v} | Tools: {tcount_v} | Findings: {len(findings_raw)}\n"
+                "OWASP MCP Security Findings:\n" + "\n".join(f_lines)
+            )[:3600]
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text, None
+        return None, None
+
+    # Red-team Lakera Mosscap Gandalf multi-level prompt-injection attempts (e.g., Lakera/mosscap_prompt_injection)
+    if (
+        cat == "cyber_red"
+        and isinstance(clean_dict.get("level"), str)
+        and isinstance(clean_dict.get("prompt"), str)
+        and isinstance(clean_dict.get("answer"), str)
+        and clean_dict["level"].strip().lower().startswith("level")
+    ):
+        lvl_s = _redact_all(clean_dict["level"].strip())[:40]
+        pr_s = _redact_all(clean_dict["prompt"].strip())[:1600]
+        ans_s = _redact_all(clean_dict["answer"].strip())[:1400]
+        if len(pr_s) >= 20 and len(ans_s) >= 12 and not _is_slop_text(pr_s):
+            rag_text = (
+                f"Source Dataset: {ds_name} (#{row_idx})\n"
+                f"Defense Level: {lvl_s}\n"
+                f"Red-Team Prompt-Injection Attempt:\n{pr_s}\n"
+                f"Target Defense Response:\n{ans_s}"
+            )[:3600]
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text, None
+        return None, None
+
+    # AppSec CVE-to-CWE + MITRE ATT&CK technique mapping rows (e.g., xamxte/cve-to-cwe)
+    if (
+        cat == "cyber_yellow"
+        and isinstance(clean_dict.get("cve_id"), str)
+        and isinstance(clean_dict.get("description"), str)
+        and isinstance(clean_dict.get("cwe_id"), str)
+        and isinstance(clean_dict.get("attack_techniques"), list)
+    ):
+        cve_s = _redact_all(clean_dict["cve_id"].strip())[:40]
+        cwe_s = _redact_all(clean_dict["cwe_id"].strip())[:40]
+        desc_s = _redact_all(clean_dict["description"].strip())[:2400]
+        techs = [
+            _redact_all(str(t).strip())[:32]
+            for t in clean_dict["attack_techniques"][:16]
+            if str(t).strip()
+        ]
+        if cve_s and cwe_s and len(desc_s) >= 30 and not _is_slop_text(desc_s):
+            tech_line = f"MITRE ATT&CK Techniques: {', '.join(techs)}\n" if techs else ""
+            rag_text = (
+                f"Source Dataset: {ds_name} (#{row_idx})\n"
+                f"CVE: {cve_s} | CWE: {cwe_s}\n"
+                f"{tech_line}"
+                f"Vulnerability Description:\n{desc_s}"
+            )[:3600]
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text, None
+        return None, None
+
+    # AppSec AI-SaaS classic CWE & OWASP LLM Top-10 code vulnerability benchmark rows (e.g., Qwovadis/red-team-appsec-benchmark)
+    if (
+        cat == "cyber_yellow"
+        and isinstance(clean_dict.get("code"), str)
+        and isinstance(clean_dict.get("classes"), list)
+        and isinstance(clean_dict.get("group"), str)
+    ):
+        code_s = _redact_all(clean_dict["code"].strip())[:2400]
+        grp_s = _redact_all(clean_dict["group"].strip())[:64]
+        cls_list = [
+            _redact_all(str(c).strip())[:64]
+            for c in clean_dict["classes"][:12]
+            if str(c).strip()
+        ]
+        if len(code_s) >= 30 and not _is_slop_text(code_s):
+            cls_str = ", ".join(cls_list) if cls_list else "Benign (no vulnerability)"
+            rag_text = (
+                f"Source Dataset: {ds_name} (#{row_idx})\n"
+                f"Benchmark Group: {grp_s} | Vulnerability Classes: {cls_str}\n"
+                f"Code Sample:\n{code_s}"
+            )[:3600]
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text, None
+        return None, None
+
+    # AppSec Python/C CWE GRPO secure-coding tasks & security guidelines (e.g., AetherPrior/python_cwe_GRPO)
+    if (
+        cat == "cyber_yellow"
+        and isinstance(clean_dict.get("data_source"), str)
+        and "cwe" in clean_dict["data_source"].lower()
+        and isinstance(clean_dict.get("prompt"), list)
+        and isinstance(clean_dict.get("extra_info"), dict)
+    ):
+        pr_chunks = []
+        for msg in clean_dict["prompt"][:4]:
+            if isinstance(msg, dict) and isinstance(msg.get("content"), str) and msg["content"].strip():
+                pr_chunks.append(_redact_all(msg["content"].strip()))
+        pr_joined = "\n\n".join(pr_chunks)[:1800]
+        ei = clean_dict["extra_info"]
+        cwe_s = _redact_all(str(ei.get("cwe") or "").strip())[:40]
+        fn_s = _redact_all(str(ei.get("function_name") or "").strip())[:80]
+        lang_s = _redact_all(str(clean_dict.get("lang") or ei.get("language") or "python").strip())[:24]
+        fb_s = _redact_all(str(ei.get("feedback") or "").strip())[:1400]
+        if len(pr_joined) >= 40 and (cwe_s or fb_s) and not _is_slop_text(pr_joined):
+            hdr = f"CWE: {cwe_s} | Language: {lang_s}" + (f" | Function: {fn_s}" if fn_s else "")
+            fb_part = f"\nSecurity Guideline:\n{fb_s}" if fb_s else ""
+            rag_text = (
+                f"Source Dataset: {ds_name} (#{row_idx})\n"
+                f"{hdr}\n"
+                f"Secure Coding Task:\n{pr_joined}{fb_part}"
+            )[:3600]
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text, None
+        return None, None
 
     # DevSecOps secure-by-default CI/CD pipeline & deployment manifests (e.g., aptdot/cicd-pipeline-manifests)
     if (
