@@ -6698,12 +6698,6 @@
         "limit": 6
       },
       {
-        "search": "SWE-Review-Bench",
-        "author": "Lego-X",
-        "sort": "downloads",
-        "limit": 6
-      },
-      {
         "search": "bash-instruct-55k",
         "author": "F-A-I-L",
         "sort": "downloads",
@@ -6712,12 +6706,6 @@
       {
         "search": "mcp-registry",
         "author": "Vinkius",
-        "sort": "downloads",
-        "limit": 6
-      },
-      {
-        "search": "terminal-bench-pro",
-        "author": "alibabagroup",
         "sort": "downloads",
         "limit": 6
       },

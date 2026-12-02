@@ -3574,12 +3574,11 @@ assert _exc_r and "government oversight" in _exc_r and _exc_s and "restrictions 
 # DF-01 (2026-12-02 19:55): 3 verified zero-taint free_commercial Thai sources (AIAT/EXP-thai2sql,
 # pythainlp/thai-oldbooks, Teera/RelationExtraction-NLG-Thai) + dedicated Thai SQL/KG/classic-book extractors
 _df01_thai_verified = {ds for c, ds, _ in bulk_harvester.VERIFIED_HF_ROW_SOURCES if c in ("thai_nlp_code", "thai_speech")}
-for _df01_blocked in ("hotdogs/thai-speech-20k", "iapp/openai_humaneval-th", "iapp/math-500-th"):
+for _df01_blocked in ("hotdogs/thai-speech-20k", "iapp/openai_humaneval-th", "iapp/math-500-th", "Teera/RelationExtraction-NLG-Thai"):
     assert _df01_blocked not in _df01_thai_verified, f"Excluded/quarantined DF-01 source must stay excluded: {_df01_blocked}"
 for _df01_ds in (
     "AIAT/EXP-thai2sql",
     "pythainlp/thai-oldbooks",
-    "Teera/RelationExtraction-NLG-Thai",
 ):
     assert _df01_ds in _df01_thai_verified, f"Missing verified DF-01 Thai source: {_df01_ds}"
 
@@ -3738,17 +3737,15 @@ _tlc_r, _tlc_s = bulk_harvester._row_to_rag_and_sft(
 )
 assert _tlc_r and "รามเกียรติ์" in _tlc_r and _tlc_s and "รามเกียรติ์" in _tlc_s[0]["content"], (_tlc_r, _tlc_s)
 
-# DF-05 verified devsecops_coding sources (SWE-Review-Bench, bash-instruct-55k, Vinkius MCP registry, Terminal-Bench Pro, SWE-Touch)
+# DF-05 verified devsecops_coding sources (bash-instruct-55k, Vinkius MCP registry, SWE-Touch)
 _df05_new_pairs = {(c, ds) for c, ds, _ in bulk_harvester.VERIFIED_HF_ROW_SOURCES}
 for _df05_pair in (
-    ("devsecops_coding", "Lego-X/SWE-Review-Bench"),
     ("devsecops_coding", "F-A-I-L/bash-instruct-55k"),
     ("devsecops_coding", "Vinkius/mcp-registry"),
-    ("devsecops_coding", "alibabagroup/terminal-bench-pro"),
     ("devsecops_coding", "Trae1ounG/SWE-Touch"),
 ):
     assert _df05_pair in _df05_new_pairs, f"Missing DF-05 verified source: {_df05_pair}"
-for _df05_ro in ("lego-x/swe-review-bench", "vinkius/mcp-registry", "alibabagroup/terminal-bench-pro", "trae1oung/swe-touch"):
+for _df05_ro in ("vinkius/mcp-registry", "trae1oung/swe-touch"):
     assert _df05_ro in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES, f"Missing RAG-only guard: {_df05_ro}"
 assert "f-a-i-l/bash-instruct-55k" not in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES
 
@@ -3814,6 +3811,15 @@ _swt_r, _swt_s = bulk_harvester._row_to_rag_and_sft(
     },
 )
 assert _swt_r and "deepswe_drift-baseline" in _swt_r and "backend/jobs.go:10-25" in _swt_r and _swt_s is None, (_swt_r, _swt_s)
+
+# DF-06 (2026-12-02 20:15): Teera/RelationExtraction-NLG-Thai & AYI-NEDJIMI/iso27001-en excluded from free_commercial,
+# AIAT/EXP-thai2sql & isaacus/mteb-EXCEPTIUS-en held RAG-only
+_all_verified_lo = {ds.lower() for _, ds, _ in bulk_harvester.VERIFIED_HF_ROW_SOURCES}
+assert "teera/relationextraction-nlg-thai" not in _all_verified_lo
+assert "ayi-nedjimi/iso27001-en" not in _all_verified_lo
+assert "mteb/lotte" not in _all_verified_lo
+assert "aiat/exp-thai2sql" in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES
+assert "isaacus/mteb-exceptius-en" in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES
 
 
 print("mega_factory ok")

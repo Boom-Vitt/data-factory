@@ -1417,4 +1417,13 @@ assert not cf.is_relevant({
     "tags": ["ai-ethics", "algorithmic-activism", "mcp"],
 })
 
+# DF-06 (2026-12-02 20:15): Quarantine Teera/RelationExtraction-NLG-Thai (WebNLG CC-BY-NC-4.0),
+# reclassify AYI-NEDJIMI/iso27001-en -> free_sharealike (CC-BY-SA-4.0), hold EXP-thai2sql & mteb-EXCEPTIUS-en RAG-only
+assert cf.classify_license("apache-2.0", canonical_id="hf-dataset:Teera/RelationExtraction-NLG-Thai")[0] == "to_buy_or_restricted"
+assert cf.classify_license("apache-2.0", canonical_id="hf-dataset:AYI-NEDJIMI/iso27001-en")[0] == "free_sharealike"
+assert "hf-dataset:teera/relationextraction-nlg-thai" in cf.SFT_WEIGHT_TRAP_EXCLUSIONS
+assert "hf-dataset:ayi-nedjimi/iso27001-en" in cf.SFT_WEIGHT_TRAP_EXCLUSIONS
+assert "hf-dataset:aiat/exp-thai2sql" in cf.CARD_SFT_RAG_ONLY_CIDS
+assert "hf-dataset:isaacus/mteb-exceptius-en" in cf.CARD_SFT_RAG_ONLY_CIDS
+
 print("corpus_factory ok")
