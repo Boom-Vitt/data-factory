@@ -538,4 +538,39 @@ assert rep_res["dups_removed"] == 1 and rep_res["corrupt_or_empty_removed"] == 4
 kept_lbls = [json.loads(x) for x in (ocr_rep_dir / "labels.jsonl").read_text(encoding="utf-8").splitlines() if x.strip()]
 assert [x["id"] for x in kept_lbls] == ["d:1", "d:6"], kept_lbls
 
+# 16. DF-10 BFCL tool_calls chat extraction + newly added verified sources & RAG-only guards
+bfcl_r, bfcl_s = bulk_harvester._row_to_rag_and_sft(
+    "devsecops_coding", "minpeter/bfcl-v1-non-live-ast-parsed", "apache-2.0", 0,
+    {
+        "tools": '[{"type":"function","function":{"name":"calculate_triangle_area","parameters":{"type":"dict"}}}]',
+        "messages": [
+            {"role": "user", "content": "Find the area of a triangle with base 10 and height 5.", "tool_calls": None},
+            {"role": "assistant", "content": None, "tool_calls": [{"type": "function", "function": {"name": "calculate_triangle_area", "arguments": '{"base": 10, "height": 5}'}}]},
+        ],
+    },
+)
+assert bfcl_r and bfcl_s and len(bfcl_s) == 3, (bfcl_r, bfcl_s)
+assert "Available tools:" in bfcl_s[0]["content"] and "calculate_triangle_area" in bfcl_s[2]["content"]
+for _rag_only in (
+    "minpeter/bfcl-v1-non-live-ast-parsed",
+    "lego-x/lego-rl-swe-bench-verified",
+    "rycerzes/swe-rebench-v2.1-rl-isolated-1k",
+):
+    assert _rag_only in bulk_harvester.RAG_ONLY_HF_ROW_SOURCES, _rag_only
+
+# 17. DF-04 JSON benchmark wrapper extraction (cases/targets) & execution-verified DPO secure-coding SFT
+assert len(bulk_harvester._extract_json_rows({"schema": "mcp@1", "cases": [{"id": "c1"}, {"id": "c2"}]})) == 2
+_t_rows = bulk_harvester._extract_json_rows({"targets": {"demo-mcp": {"verdict": "critical", "score": 4.8}}})
+assert len(_t_rows) == 1 and _t_rows[0]["target_name"] == "demo-mcp" and _t_rows[0]["verdict"] == "critical", _t_rows
+_dpo_r, _dpo_s = bulk_harvester._row_to_rag_and_sft(
+    "cyber_yellow", "CyberNative/Code_Vulnerability_Security_DPO_v2", "apache-2.0", 0,
+    {
+        "question": "Create a function renderProfile(fields) that builds safe HTML for a user profile.",
+        "chosen": "```javascript\nfunction escapeHtml(s){return String(s).replace(/[&<>\"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[m]));}\n```",
+        "rejected": "function renderProfile(f){return `<div>${f.name}</div>`;}",
+        "cwe": "CWE-79",
+    },
+)
+assert _dpo_r and _dpo_s and "escapeHtml" in _dpo_s[1]["content"], (_dpo_r, _dpo_s)
+
 print("mega_factory ok")
