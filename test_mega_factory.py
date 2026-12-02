@@ -3571,4 +3571,54 @@ _exc_r, _exc_s = bulk_harvester._row_to_rag_and_sft(
 )
 assert _exc_r and "government oversight" in _exc_r and _exc_s and "restrictions of daily liberties" in _exc_s[1]["content"], (_exc_r, _exc_s)
 
+# DF-01 (2026-12-02 19:55): 3 verified zero-taint free_commercial Thai sources (AIAT/EXP-thai2sql,
+# pythainlp/thai-oldbooks, Teera/RelationExtraction-NLG-Thai) + dedicated Thai SQL/KG/classic-book extractors
+_df01_thai_verified = {ds for c, ds, _ in bulk_harvester.VERIFIED_HF_ROW_SOURCES if c in ("thai_nlp_code", "thai_speech")}
+for _df01_blocked in ("hotdogs/thai-speech-20k", "iapp/openai_humaneval-th", "iapp/math-500-th"):
+    assert _df01_blocked not in _df01_thai_verified, f"Excluded/quarantined DF-01 source must stay excluded: {_df01_blocked}"
+for _df01_ds in (
+    "AIAT/EXP-thai2sql",
+    "pythainlp/thai-oldbooks",
+    "Teera/RelationExtraction-NLG-Thai",
+):
+    assert _df01_ds in _df01_thai_verified, f"Missing verified DF-01 Thai source: {_df01_ds}"
+
+_tsql_r, _tsql_s = bulk_harvester._row_to_rag_and_sft(
+    "thai_nlp_code",
+    "AIAT/EXP-thai2sql",
+    "apache-2.0",
+    0,
+    {
+        "instruction": " ค้นหายอดขายรวมในแต่ละภูมิภาค",
+        "input": "CREATE TABLE sales_data (id INT, region VARCHAR(64), sales FLOAT);",
+        "output": "SELECT region, SUM(sales) FROM sales_data GROUP BY region;",
+    },
+)
+assert _tsql_r and "SUM(sales)" in _tsql_r and _tsql_s and "```sql" in _tsql_s[1]["content"], (_tsql_r, _tsql_s)
+
+_rekg_r, _rekg_s = bulk_harvester._row_to_rag_and_sft(
+    "thai_nlp_code",
+    "Teera/RelationExtraction-NLG-Thai",
+    "apache-2.0",
+    0,
+    {
+        "text": "สนามกีฬานี้ตั้งอยู่ในจังหวัดเชียงใหม่และรองรับผู้ชมได้สองหมื่นคน",
+        "triple": "[สนามกีฬา --> สถานที่ --> จังหวัดเชียงใหม่]",
+    },
+)
+assert _rekg_r and "จังหวัดเชียงใหม่" in _rekg_r and _rekg_s and "-->" in _rekg_s[1]["content"], (_rekg_r, _rekg_s)
+
+_ob_r, _ob_s = bulk_harvester._row_to_rag_and_sft(
+    "thai_nlp_code",
+    "pythainlp/thai-oldbooks",
+    "cc0-1.0",
+    0,
+    {
+        "author": '"พระบาทสมเด็จพระพุทธเลิศหล้านภาลัย',
+        "book": "บทละครนอกเรื่องสังข์ทอง",
+        "text": '"บทละครนอกเรื่องสังข์ทองเป็นวรรณกรรมไทยสมัยรัตนโกสินทร์ตอนต้นที่มีคุณค่าทางภาษาและวัฒนธรรมอย่างยิ่ง สืบทอดมาจนถึงปัจจุบันเพื่อให้คนรุ่นหลังได้ศึกษาภาษาไทยดั้งเดิม',
+    },
+)
+assert _ob_r and "สังข์ทอง" in _ob_r and _ob_s and "สังข์ทอง" in _ob_s[0]["content"], (_ob_r, _ob_s)
+
 print("mega_factory ok")
