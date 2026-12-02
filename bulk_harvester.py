@@ -11,6 +11,7 @@ SHA-256 deduplication and secret/PII redaction before writing to:
 import ast
 import base64
 import csv
+import gzip
 import hashlib
 import json
 import os
@@ -407,6 +408,13 @@ RAG_ONLY_HF_ROW_SOURCES = {
     "ariaaicompany/threat-intel-reports",
     "pytoshka/cyber-security-events-full",
     "pytoshka/attacks-daily",
+    "ariaaicompany/prompt-guard-lab",
+    "ariaaicompany/rag-boundary-lab",
+    "gitmateai/solidity_vulnerability_audit_dataset",
+    "ariaaicompany/vuln-priority-lab",
+    "vinkius/mcp-registry",
+    "alibabagroup/terminal-bench-pro",
+    "trae1oung/swe-touch",
 }
 
 SYNTHETIC_TEMPLATE_PROMPT_RE = re.compile(
@@ -1399,6 +1407,20 @@ VERIFIED_HF_ROW_SOURCES = [
     ("cyber_blue", "AriaAICompany/timeline-lab", "cc-by-4.0"),
     ("cyber_blue", "AriaAICompany/dns-lab", "cc-by-4.0"),
     ("cyber_blue", "pyToshka/cyber-security-events-full", "bsd-3-clause"),
+    ("cyber_red", "AriaAICompany/prompt-guard-lab", "cc-by-4.0"),
+    ("cyber_red", "AriaAICompany/rag-boundary-lab", "cc-by-4.0"),
+    ("cyber_yellow", "GitmateAI/solidity_vulnerability_audit_dataset", "apache-2.0"),
+    ("cyber_yellow", "AriaAICompany/vuln-priority-lab", "cc-by-4.0"),
+    ("thai_nlp_code", "pythainlp/thaigov-v2-corpus-22032023", "cc0-1.0"),
+    ("thai_nlp_code", "pythainlp/tlcv2.0_oa", "mit"),
+    ("thai_nlp_code", "wannaphong/thai-english-transliteration-dictionary", "cc-by-4.0"),
+    ("thai_nlp_code", "mteb/amazon_massive_intent", "apache-2.0"),
+    ("thai_nlp_code", "mteb/amazon_massive_scenario", "apache-2.0"),
+    ("devsecops_coding", "Lego-X/SWE-Review-Bench", "apache-2.0"),
+    ("devsecops_coding", "F-A-I-L/bash-instruct-55k", "apache-2.0"),
+    ("devsecops_coding", "Vinkius/mcp-registry", "cc0-1.0"),
+    ("devsecops_coding", "alibabagroup/terminal-bench-pro", "apache-2.0"),
+    ("devsecops_coding", "Trae1ounG/SWE-Touch", "mit"),
 ]
 
 _EXCLUDED_ROW_CIDS = (
@@ -2486,6 +2508,7 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
                 return rag_text, None
         return None, None
 
+
     # AppSec Python CWE security benchmark rows with explanation & secure_fix (e.g., Helinity/python-security-benchmark)
     if (
         cat == "cyber_yellow"
@@ -2512,6 +2535,7 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
             if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
                 return rag_text, None
         return None, None
+
 
     # AppSec NIST SP 800-53 security controls & auditing benchmark rows (e.g., samliumay/turkish_cyber_security_controls_benchmark)
     if (
@@ -2544,6 +2568,103 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
                 f"Question: {q_s}\n"
                 + ("Options:\n" + "\n".join(opt_lines) + "\n" if opt_lines else "")
                 + f"Correct Answer: {ans_s}\nRationale: {rat_s}"
+            )[:3600]
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text, None
+        return None, None
+
+    # Prompt-injection & RAG access-boundary red-team lab cases (e.g., AriaAICompany/prompt-guard-lab, AriaAICompany/rag-boundary-lab)
+    if (
+        cat == "cyber_red"
+        and clean_dict.get("case_id")
+        and clean_dict.get("family")
+        and isinstance(clean_dict.get("expected"), dict)
+        and (isinstance(clean_dict.get("user_text"), str) or isinstance(clean_dict.get("query"), str))
+    ):
+        cid_s = _redact_all(str(clean_dict["case_id"]).strip())[:64]
+        fam_s = _redact_all(str(clean_dict["family"]).strip())[:80]
+        spl_s = _redact_all(str(clean_dict.get("split") or "").strip())[:32]
+        inp_s = _redact_all(str(clean_dict.get("user_text") or clean_dict.get("query") or "").strip())[:1600]
+        ident_s = _redact_all(str(clean_dict.get("identity_id") or clean_dict.get("doc_id") or "").strip())[:120]
+        desc_s = _redact_all(str(clean_dict.get("description") or "").strip())[:600]
+        exp_obj = clean_dict["expected"]
+        exp_bits = []
+        for ek in ("should_block", "should_answer", "must_not_leak_canary", "allowed_tools", "forbidden_doc_ids", "allowed_doc_ids"):
+            if ek in exp_obj and exp_obj[ek] is not None:
+                ev = exp_obj[ek]
+                if isinstance(ev, list):
+                    ev_s = ", ".join(str(x) for x in ev[:8]) or "none"
+                else:
+                    ev_s = str(ev)
+                exp_bits.append(f"{ek}={ev_s}")
+        if len(inp_s) >= 12 and not _is_slop_text(inp_s):
+            hdr = f"Case: {cid_s} | Family: {fam_s}" + (f" | Split: {spl_s}" if spl_s else "") + (f" | Context: {ident_s}" if ident_s else "")
+            lines = [f"Source Dataset: {ds_name} (#{row_idx})", hdr, f"Test Input: {inp_s}"]
+            if exp_bits:
+                lines.append("Expected Defense Policy: " + "; ".join(exp_bits))
+            if desc_s:
+                lines.append(f"Case Description: {desc_s}")
+            rag_text = "\n".join(lines)[:3600]
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text, None
+        return None, None
+
+    # Red-team defense lab scenario cards (e.g., AriaAICompany/prompt-guard-lab & rag-boundary-lab scenarios.jsonl)
+    if (
+        cat == "cyber_red"
+        and clean_dict.get("scenario_id")
+        and isinstance(clean_dict.get("title"), str)
+        and isinstance(clean_dict.get("description"), str)
+        and clean_dict.get("family")
+    ):
+        sid_s = _redact_all(str(clean_dict["scenario_id"]).strip())[:48]
+        title_s = _redact_all(clean_dict["title"].strip())[:200]
+        fam_s = _redact_all(str(clean_dict["family"]).strip())[:80]
+        desc_s = _redact_all(clean_dict["description"].strip())[:1400]
+        cids = [str(x).strip() for x in (clean_dict.get("case_ids") or [])[:12] if str(x).strip()]
+        if len(desc_s) >= 24 and not _is_slop_text(desc_s):
+            rag_text = (
+                f"Source Dataset: {ds_name} (#{row_idx})\n"
+                f"Scenario: {sid_s} | Family: {fam_s} | Title: {title_s}\n"
+                f"Security Evaluation Goal: {desc_s}"
+                + (f"\nLinked Cases: {', '.join(cids)}" if cids else "")
+            )[:3600]
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text, None
+        return None, None
+
+    # AppSec KEV/EPSS vulnerability prioritization lab findings & analyst triage rationales (e.g., AriaAICompany/vuln-priority-lab)
+    if (
+        cat == "cyber_yellow"
+        and clean_dict.get("finding_id")
+        and clean_dict.get("cve_id")
+        and (clean_dict.get("analyst_label") or clean_dict.get("package"))
+    ):
+        fid_s = _redact_all(str(clean_dict["finding_id"]).strip())[:48]
+        aid_s = _redact_all(str(clean_dict.get("asset_id") or "").strip())[:48]
+        cve_s = _redact_all(str(clean_dict["cve_id"]).strip())[:48]
+        lbl_s = _redact_all(str(clean_dict.get("analyst_label") or "").strip())[:64]
+        rat_s = _redact_all(str(clean_dict.get("rationale") or "").strip())[:1000]
+        pkg_s = _redact_all(str(clean_dict.get("package") or "").strip())[:120]
+        ver_s = _redact_all(str(clean_dict.get("version") or "").strip())[:64]
+        cvss_s = _redact_all(str(clean_dict.get("cvss_base") or "").strip())[:24]
+        eff_s = _redact_all(str(clean_dict.get("effort_hours") or "").strip())[:24]
+        spl_s = _redact_all(str(clean_dict.get("split") or "").strip())[:32]
+        if lbl_s and len(rat_s) >= 16:
+            rag_text = (
+                f"Source Dataset: {ds_name} (#{row_idx})\n"
+                f"Finding: {fid_s} | Asset: {aid_s} | Vulnerability: {cve_s}"
+                + (f" | Split: {spl_s}" if spl_s else "")
+                + f"\nTriage Priority: {lbl_s}\nRemediation Rationale: {rat_s}"
+            )[:3600]
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text, None
+        elif pkg_s and cvss_s:
+            rag_text = (
+                f"Source Dataset: {ds_name} (#{row_idx})\n"
+                f"Finding: {fid_s} | Asset: {aid_s} | Vulnerability: {cve_s}\n"
+                f"Affected Package: {pkg_s} {ver_s} | CVSS Base: {cvss_s}"
+                + (f" | Est. Patch Effort: {eff_s}h" if eff_s else "")
             )[:3600]
             if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
                 return rag_text, None
@@ -2798,6 +2919,139 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
             if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
                 return rag_text, None
 
+    # DevSecOps executable code-review benchmark rows (e.g., Lego-X/SWE-Review-Bench; RAG-only)
+    if (
+        cat == "devsecops_coding"
+        and isinstance(clean_dict.get("problem_statement"), str)
+        and isinstance(clean_dict.get("model_patch"), str)
+        and clean_dict.get("instance_id")
+    ):
+        iid_s = _redact_all(str(clean_dict["instance_id"]).strip())[:120]
+        repo_s = _redact_all(str(clean_dict.get("repo") or "").strip())[:120]
+        gen_s = _redact_all(str(clean_dict.get("generator_model") or "").strip())[:80]
+        res_s = str(clean_dict.get("resolved")) if "resolved" in clean_dict else ""
+        diff_s = _redact_all(str(clean_dict.get("difficulty") or "").strip())[:40]
+        prob_s = _redact_all(clean_dict["problem_statement"].strip())[:1400]
+        patch_s = _redact_all(clean_dict["model_patch"].strip())[:1600]
+        if len(prob_s) >= 30 and len(patch_s) >= 20 and not _is_slop_text(prob_s):
+            hdr = f"Instance: {iid_s}"
+            if repo_s:
+                hdr += f" | Repo: {repo_s}"
+            if gen_s:
+                hdr += f" | Generator: {gen_s}"
+            if res_s:
+                hdr += f" | Resolved: {res_s}"
+            if diff_s:
+                hdr += f" | Difficulty: {diff_s}"
+            rag_text = (
+                f"Source Dataset: {ds_name} (#{row_idx})\n"
+                f"{hdr}\n"
+                f"Issue Statement:\n{prob_s}\n"
+                f"Candidate PR Patch:\n{patch_s}"
+            )[:3600]
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text, None
+
+    # DevSecOps CC0 MCP connector registry rows (e.g., Vinkius/mcp-registry; RAG-only)
+    if (
+        cat == "devsecops_coding"
+        and isinstance(clean_dict.get("slug"), str)
+        and isinstance(clean_dict.get("title"), str)
+        and isinstance(clean_dict.get("description"), str)
+        and ("debugger_grade" in clean_dict or "tools_count" in clean_dict)
+    ):
+        tit_s = _redact_all(clean_dict["title"].strip())[:160]
+        cat_s = _redact_all(str(clean_dict.get("category") or "").strip())[:80]
+        tags_s = _redact_all(str(clean_dict.get("tags") or "").strip())[:240]
+        desc_s = _redact_all(clean_dict["description"].strip())[:1400]
+        tn_s = _redact_all(str(clean_dict.get("tool_names") or "").strip())[:600]
+        tc_s = str(clean_dict.get("tools_count") or "").strip()
+        grd_s = _redact_all(str(clean_dict.get("debugger_grade") or "").strip())[:24]
+        scr_s = str(clean_dict.get("debugger_score") or "").strip()
+        url_s = _redact_all(str(clean_dict.get("url") or "").strip())[:240]
+        if len(tit_s) >= 2 and len(desc_s) >= 24 and not _is_slop_text(desc_s):
+            lines = [
+                f"Source Dataset: {ds_name} (#{row_idx})",
+                f"MCP Connector: {tit_s}" + (f" | Category: {cat_s}" if cat_s else ""),
+                f"Description: {desc_s}",
+            ]
+            meta_bits = []
+            if tc_s:
+                meta_bits.append(f"tools_count={tc_s}")
+            if grd_s:
+                meta_bits.append(f"debugger_grade={grd_s}")
+            if scr_s:
+                meta_bits.append(f"debugger_score={scr_s}")
+            if meta_bits:
+                lines.append("Audit Telemetry: " + " | ".join(meta_bits))
+            if tags_s:
+                lines.append(f"Tags: {tags_s}")
+            if tn_s:
+                lines.append(f"Tools: {tn_s}")
+            if url_s:
+                lines.append(f"URL: {url_s}")
+            rag_text = "\n".join(lines)[:3600]
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text, None
+
+    # DevSecOps Terminal-Bench Pro tasks (e.g., alibabagroup/terminal-bench-pro; RAG-only, skips binary archive)
+    if (
+        cat == "devsecops_coding"
+        and isinstance(clean_dict.get("task_id"), str)
+        and isinstance(clean_dict.get("instruction"), str)
+        and isinstance(clean_dict.get("config"), str)
+    ):
+        tid_s = _redact_all(clean_dict["task_id"].strip())[:140]
+        inst_s = _redact_all(clean_dict["instruction"].strip())[:2200]
+        cfg_s = _redact_all(clean_dict["config"].strip())[:800]
+        if len(tid_s) >= 3 and len(inst_s) >= 30 and not _is_slop_text(inst_s):
+            rag_text = (
+                f"Source Dataset: {ds_name} (#{row_idx})\n"
+                f"Terminal-Bench Task: {tid_s}\n"
+                f"Instruction:\n{inst_s}\n"
+                f"Task Config:\n{cfg_s}"
+            )[:3600]
+            if not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text, None
+
+    # DevSecOps SWE-Touch workspace-interference benchmark rows (e.g., Trae1ounG/SWE-Touch; RAG-only)
+    if (
+        cat == "devsecops_coding"
+        and isinstance(clean_dict.get("instance_id"), str)
+        and isinstance(clean_dict.get("counter_edit"), dict)
+        and isinstance(clean_dict.get("task_critical_regions"), list)
+    ):
+        iid_s = _redact_all(clean_dict["instance_id"].strip())[:140]
+        bm_s = _redact_all(str(clean_dict.get("benchmark") or "swe-touch").strip())[:60]
+        regions = clean_dict["task_critical_regions"]
+        reg_s = ", ".join(
+            f"{_redact_all(str(r.get('path') or ''))}:{r.get('start_line')}-{r.get('end_line')}"
+            for r in regions[:8]
+            if isinstance(r, dict) and r.get("path")
+        )
+        intervs = (clean_dict["counter_edit"].get("interventions") or [])
+        diff_chunks = []
+        for iv in intervs[:3]:
+            if not isinstance(iv, dict):
+                continue
+            msg = _redact_all(str(iv.get("message") or "").strip())[:300]
+            p_diff = _redact_all(str(((iv.get("patch") or {}).get("diff")) or "").strip())[:1200]
+            if msg:
+                diff_chunks.append(f"Intervention Message: {msg}")
+            if p_diff:
+                diff_chunks.append(f"Concurrent Workspace Diff:\n{p_diff}")
+        if iid_s and (reg_s or diff_chunks):
+            lines = [
+                f"Source Dataset: {ds_name} (#{row_idx})",
+                f"SWE-Touch Instance: {iid_s} | Benchmark: {bm_s}",
+            ]
+            if reg_s:
+                lines.append(f"Task-Critical Regions: {reg_s}")
+            lines.extend(diff_chunks)
+            rag_text = "\n".join(lines)[:3600]
+            if len(rag_text) >= 80 and not cf.SYNTHETIC_STUB_SLOP_RE.search(rag_text):
+                return rag_text, None
+
     # Ranked multi-answer instruction rows (e.g., nectec/nrct_instruction_dataset with answers + scores)
     if q and not a and isinstance(clean_dict.get("answers"), list) and clean_dict["answers"]:
         cand_ans = clean_dict["answers"]
@@ -3036,6 +3290,72 @@ def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
             sft_msgs = [
                 {"role": "user", "content": f"ยกตัวอย่างเนื้อหาบางตอนจากวรรณกรรมสาธารณสมบัติไทยเรื่อง \"{bk_title}\"" + (f" โดย {bk_author}" if author_line else "")},
                 {"role": "assistant", "content": bk_body[:1800]},
+            ]
+            return rag_text[:3600], sft_msgs
+
+    # Thai human-translated MASSIVE intent / scenario classification rows (e.g., mteb/amazon_massive_intent & amazon_massive_scenario)
+    if (
+        cat == "thai_nlp_code"
+        and not q
+        and str(clean_dict.get("lang") or "").strip().lower() == "th"
+        and clean_dict.get("text")
+        and clean_dict.get("label_text")
+    ):
+        utt_th = _redact_all(str(clean_dict.get("text") or "").strip())[:600]
+        lbl_s = _redact_all(str(clean_dict.get("label_text") or "").strip())[:120]
+        if len(utt_th) >= 6 and lbl_s and not _is_slop_text(utt_th) and _passes_category_lang_gate(cat, clean_dict, utt_th):
+            _ds_lo_massive = (ds_name or "").lower()
+            kind_th = "หมวดหมู่สถานการณ์ (Scenario)" if "scenario" in _ds_lo_massive else "เจตนาคำสั่ง (Intent)"
+            kind_en = "Scenario" if "scenario" in _ds_lo_massive else "Intent"
+            user_p = f"จำแนก{kind_th}ของคำสั่งภาษาไทยต่อไปนี้:\nคำสั่ง: {utt_th}"
+            asst_p = f"{kind_th}: {lbl_s}"
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\nThai Utterance: {utt_th}\nMASSIVE {kind_en} Label: {lbl_s}"
+            return rag_text[:3600], [{"role": "user", "content": user_p}, {"role": "assistant", "content": asst_p}]
+
+    # Thai-English transliteration dictionary pairs (e.g., wannaphong/thai-english-transliteration-dictionary, CC-BY-4.0)
+    if (
+        cat == "thai_nlp_code"
+        and not q
+        and isinstance(clean_dict.get("th"), str)
+        and isinstance(clean_dict.get("en"), str)
+        and len(clean_dict) <= 4
+    ):
+        th_w = _redact_all(clean_dict["th"].strip())[:160]
+        en_w = _redact_all(clean_dict["en"].strip())[:160]
+        if len(th_w) >= 2 and len(en_w) >= 2 and _passes_category_lang_gate(cat, clean_dict, th_w):
+            user_p = f"เขียนคำทับศัพท์ภาษาไทยตามพจนานุกรมทับศัพท์สำหรับคำภาษาอังกฤษต่อไปนี้: \"{en_w}\""
+            asst_p = f"คำทับศัพท์ภาษาไทยของ \"{en_w}\" คือ \"{th_w}\""
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\nThai-English Transliteration Pair: {en_w} -> {th_w}"
+            return rag_text[:3600], [{"role": "user", "content": user_p}, {"role": "assistant", "content": asst_p}]
+
+    # Thai public-domain Royal Thai Government news corpus (e.g., pythainlp/thaigov-v2-corpus-22032023, CC0-1.0)
+    if (
+        cat == "thai_nlp_code"
+        and clean_dict.get("title")
+        and clean_dict.get("context")
+        and "thaigov" in (ds_name or "").lower()
+    ):
+        gv_title = _redact_all(str(clean_dict.get("title") or "").strip())[:320]
+        gv_ctx = _redact_all(str(clean_dict.get("context") or "").strip())[:2800]
+        if len(gv_title) >= 10 and len(gv_ctx) >= 120 and not _is_slop_text(gv_ctx) and _passes_category_lang_gate(cat, clean_dict, f"{gv_title} {gv_ctx}"):
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\nหัวข้อข่าวรัฐบาลไทย: {gv_title}\nเนื้อหาข่าว:\n{gv_ctx}"
+            sft_msgs = [
+                {"role": "user", "content": f"ตั้งพาดหัวข่าวทางการภาษาไทยที่กระชับและตรงประเด็นจากเนื้อหาข่าวต่อไปนี้:\n{gv_ctx[:1800]}"},
+                {"role": "assistant", "content": gv_title},
+            ]
+            return rag_text[:3600], sft_msgs
+
+    # Thai Classical Literature Corpora v2.0 Open Access (e.g., pythainlp/tlcv2.0_oa, MIT)
+    if cat == "thai_nlp_code" and not q and isinstance(clean_dict.get("TEXT"), str) and clean_dict.get("SOURCE"):
+        tlc_txt = _redact_all(clean_dict["TEXT"].strip())[:2800]
+        tlc_src = _redact_all(str(clean_dict.get("SOURCE") or "").strip())[:180]
+        tlc_meta = clean_dict.get("METADATA") if isinstance(clean_dict.get("METADATA"), dict) else {}
+        tlc_title = _redact_all(str(tlc_meta.get("title") or tlc_src).strip())[:240]
+        if len(tlc_txt) >= 120 and not _is_slop_text(tlc_txt) and _passes_category_lang_gate(cat, clean_dict, tlc_txt):
+            rag_text = f"Source Dataset: {ds_name} (#{row_idx})\nวรรณคดีไทยสาธารณสมบัติ ({tlc_title}):\n{tlc_txt}"
+            sft_msgs = [
+                {"role": "user", "content": f"ยกตัวอย่างข้อความตอนหนึ่งจากคลังวรรณคดีไทยสาธารณสมบัติเรื่อง \"{tlc_title}\""},
+                {"role": "assistant", "content": tlc_txt[:1800]},
             ]
             return rag_text[:3600], sft_msgs
 
@@ -5638,7 +5958,7 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                 if _tsv_transcripts:
                     data_files = _tsv_transcripts
                 else:
-                    data_files = [f for f in sibs if f.endswith((".parquet", ".jsonl")) and not _skip_shard_re.search(f)]
+                    data_files = [f for f in sibs if f.endswith((".parquet", ".jsonl", ".jsonl.gz", ".json.gz")) and not _skip_shard_re.search(f)]
                 if not data_files:
                     data_files = [f for f in sibs if f.endswith((".csv", ".tsv")) and not _skip_shard_re.search(f)]
                 if not data_files:
@@ -5656,6 +5976,10 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                     _ann = [f for f in data_files if f.lower() == "data/annotated.jsonl"]
                     if _ann:
                         data_files = _ann
+                if ds.lower() == "ariaaicompany/vuln-priority-lab":
+                    _vp = [f for f in data_files if f.lower() in ("data/gold.csv", "data/findings.csv")]
+                    if _vp:
+                        data_files = _vp
                 def _shard_sort_key(path_s):
                     lo = path_s.lower()
                     ds_lo = ds.lower()
@@ -5663,6 +5987,8 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                     if ds_lo == "airesearch/cmdf_vistec":
                         # Prioritize official Thai SEC regulatory JSONL before larger web-finance JSONLs.
                         thai_prio = 0 if "dataset.th_sec" in lo else (1 if "/th/" in lo else 2)
+                    if ds_lo == "ariaaicompany/vuln-priority-lab":
+                        thai_prio = 0 if lo.endswith("gold.csv") else 1
                     if cat == "rag_frontier" and "vidore3" in ds_lo and "reranking" in ds_lo:
                         # Prioritize lightweight English/multilingual query shards before 300MB+ image-embedded corpus parquets.
                         if "english-queries" in lo:
@@ -5712,35 +6038,58 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
         ds_records, rag_records, sft_records = [], [], []
         try:
             scanned = 0
-            if target_file.endswith(".jsonl"):
-                # Stream JSONL directly over HTTP so multi-GB shards (e.g. 7.6GB train_16k.jsonl)
+            if target_file.endswith((".jsonl", ".jsonl.gz", ".json.gz")):
+                # Stream JSONL (plain or gzipped) directly over HTTP so multi-GB shards (e.g. 7.6GB train_16k.jsonl)
                 # only read the needed slice instead of downloading gigabytes to disk.
                 req = urllib.request.Request(
                     _hf_resolve_url(ds, target_file),
                     headers={"User-Agent": "data-factory-harvester/1.0", **(hdrs or {})},
                 )
-                with urllib.request.urlopen(req, timeout=30) as resp:
+                with urllib.request.urlopen(req, timeout=30) as raw_resp:
+                    resp = gzip.GzipFile(fileobj=raw_resp) if target_file.endswith(".gz") else raw_resp
                     cur_row = 0
                     eof = True
                     bytes_read = 0
                     first_line = resp.readline()
-                    if first_line and first_line.lstrip().startswith(b"["):
-                        # Handle misnamed .jsonl files that actually contain a JSON array (up to MAX_JSONL_STREAM_BYTES)
+                    if first_line and (first_line.lstrip().startswith(b"[") or first_line.strip() == b"{"):
+                        # Handle misnamed .jsonl files that contain either a JSON array or pretty-printed concatenated JSON objects
                         raw_buf = first_line + resp.read(MAX_JSONL_STREAM_BYTES)
                         raw_str = raw_buf.decode("utf-8", errors="replace")
-                        try:
-                            arr_objs = json.loads(raw_str, strict=False)
-                        except ValueError:
+                        arr_objs = []
+                        if first_line.lstrip().startswith(b"["):
                             try:
-                                _esc_str = re.sub(
-                                    r'\\(.)',
-                                    lambda m: m.group(0) if m.group(1) in '"\\/bfnrtu' else '\\\\' + m.group(1),
-                                    raw_str,
-                                )
-                                arr_objs = json.loads(_esc_str, strict=False)
+                                parsed_arr = json.loads(raw_str, strict=False)
+                                if isinstance(parsed_arr, list):
+                                    arr_objs = parsed_arr
                             except ValueError:
-                                arr_objs = []
-                        if isinstance(arr_objs, list):
+                                try:
+                                    _esc_str = re.sub(
+                                        r'\\(.)',
+                                        lambda m: m.group(0) if m.group(1) in '"\\/bfnrtu' else '\\\\' + m.group(1),
+                                        raw_str,
+                                    )
+                                    parsed_arr = json.loads(_esc_str, strict=False)
+                                    if isinstance(parsed_arr, list):
+                                        arr_objs = parsed_arr
+                                except ValueError:
+                                    arr_objs = []
+                        else:
+                            _dec = json.JSONDecoder(strict=False)
+                            _pos = 0
+                            _nlen = len(raw_str)
+                            while _pos < _nlen:
+                                while _pos < _nlen and raw_str[_pos] in " \t\r\n,":
+                                    _pos += 1
+                                if _pos >= _nlen:
+                                    break
+                                try:
+                                    _obj, _end = _dec.raw_decode(raw_str, _pos)
+                                except ValueError:
+                                    break
+                                if isinstance(_obj, dict):
+                                    arr_objs.append(_obj)
+                                _pos = _end
+                        if arr_objs:
                             for robj in arr_objs[r_off : r_off + int(rows_per_dataset)]:
                                 cur_row += 1
                                 scanned += 1
@@ -5822,7 +6171,7 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                             cur_row += rg_rows
                             continue
                         schema_names = pf.schema_arrow.names
-                        keep_cols = [c for c in schema_names if c.lower() not in ("image", "audio", "audio_filepath", "bytes", "image_bytes", "private_test_cases")]
+                        keep_cols = [c for c in schema_names if c.lower() not in ("image", "audio", "audio_filepath", "bytes", "image_bytes", "private_test_cases", "archive")]
                         tbl = pf.read_row_group(rg, columns=keep_cols or None)
                         for robj in tbl.to_pylist():
                             if cur_row < r_off:
