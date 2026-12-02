@@ -171,9 +171,12 @@ def run_self_evolution(staging_dir=None, repo_dir=None, harvest_org_siblings=Tru
         for (cat, owner), _ in top_hf_orgs.most_common(25):
             seed_orgs.append((cat, owner))
 
+        org_denylist = {"darkknight25", "infinite-dataset-hub"}
         candidates = []
         checked_this_turn = 0
         for cat, owner in seed_orgs:
+            if owner.lower() in org_denylist:
+                continue
             key = f"{cat}:{owner}"
             if key in scouted_orgs:
                 continue

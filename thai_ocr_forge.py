@@ -1114,10 +1114,10 @@ def _build_synthetic_sample(idx, rng, thai_pool):
         ]
         md = (
             f"## {carrier}\n"
-            f"- **เลขพัสดุ**: `{track_no}` | **ศูนย์คัดแยก**: `{hub}` (`{route_code}`)\n"
-            f"- **ผู้ส่ง**: {sender} — {src_addr}\n"
-            f"- **ผู้รับ**: {recipient} (โทรสำนักงาน: `{office_tel}`) — {dst_addr}\n"
-            f"- **บรรจุภัณฑ์/น้ำหนัก**: {dim_box}, `{weight_kg:.2f} กก.` | **สถานะชำระเงิน**: {cod_line}\n"
+            f"- **เลขพัสดุ (Tracking)**: `{track_no}` | **ศูนย์คัดแยก**: `{hub}` [{route_code}]\n"
+            f"- **ผู้ส่ง (Sender)**: {sender} — {src_addr}\n"
+            f"- **ผู้รับ (Recipient)**: {recipient} (โทรสำนักงาน: `{office_tel}`) — {dst_addr}\n"
+            f"- **ขนาด/น้ำหนัก**: {dim_box} | น้ำหนักสุทธิ `{weight_kg:.2f} กก.` | {cod_line}\n"
             f"- **หมายเหตุนำจ่าย**: {note}"
         )
         use_boxed_waybill = rng.random() < 0.72
@@ -1163,16 +1163,18 @@ def _build_synthetic_sample(idx, rng, thai_pool):
             ]
             picked_wht = rng.sample(wht_pool, k=rng.randint(2, 3))
             pay_date = f"{rng.randint(1, 28):02d}/{rng.randint(1, 12):02d}/{fy}"
+            pnd_form = rng.choice(["ภ.ง.ด. 3", "ภ.ง.ด. 53"])
             title = f"หนังสือรับรองการหักภาษี ณ ที่จ่าย ตามมาตรา 50 ทวิ เลขที่ {cert_no}"
             hdr_lines = [
                 title,
                 f"ผู้มีหน้าที่หักภาษี ณ ที่จ่าย: {payer} (เลขผู้เสียภาษีนิติบุคคล: {payer_tax})",
-                f"ผู้ถูกหักภาษี ณ ที่จ่าย: {payee} | แบบยื่นรายการ: {rng.choice(['ภ.ง.ด. 3', 'ภ.ง.ด. 53'])}",
+                f"ผู้ถูกหักภาษี ณ ที่จ่าย: {payee} | แบบยื่นรายการ: {pnd_form}",
             ]
             tbl_rows = [["ประเภทเงินได้พึงประเมินที่จ่าย", "วันเดือนปีที่จ่าย", "จำนวนเงินที่จ่าย", "อัตราภาษี", "ภาษีที่หักนำส่ง"]]
             md_lines = [
                 f"### {title}",
-                f"- **ผู้จ่ายเงิน**: {payer} (`{payer_tax}`) | **ผู้รับเงิน**: {payee}",
+                f"- **ผู้มีหน้าที่หักภาษี ณ ที่จ่าย**: {payer} (เลขผู้เสียภาษีนิติบุคคล: `{payer_tax}`)",
+                f"- **ผู้ถูกหักภาษี ณ ที่จ่าย**: {payee} | **แบบยื่นรายการ**: {pnd_form}",
                 "",
                 "| ประเภทเงินได้พึงประเมินที่จ่าย | วันเดือนปีที่จ่าย | จำนวนเงินที่จ่าย | อัตราภาษี | ภาษีที่หักนำส่ง |",
                 "|---|---:|---:|---:|---:|",
@@ -1708,6 +1710,7 @@ def generate_synthetic_thai_ocr(staging_dir=None, count=300, seed=None):
                 dr.multiline_text((job["pad_x"], job["pad_y"]), job["text"], font=fnt, fill=fg_rgb, spacing=int(job["line_spacing"]))
                 im.save(job["out_path"], format="PNG")
 
+    renderer_used = "coretext" if ct_bin is not None else "pillow"
     labels_records = []
     sft_records = []
     by_doc_type = {}
@@ -1732,6 +1735,7 @@ def generate_synthetic_thai_ocr(staging_dir=None, count=300, seed=None):
             "id": item_id,
             "category": "thai_ocr",
             "doc_type": dt,
+            "renderer": renderer_used,
             "image_path": rel_img,
             "width": w,
             "height": h,
@@ -1751,6 +1755,7 @@ def generate_synthetic_thai_ocr(staging_dir=None, count=300, seed=None):
             "category": "thai_ocr",
             "source": "synthetic-thai-ocr-forge",
             "doc_type": dt,
+            "renderer": renderer_used,
             "license": "cc0-1.0",
             "image_path": rel_img,
             "image_sha256": sha,
@@ -1932,8 +1937,8 @@ def _format_meta_row_to_markdown(meta_row):
     items = meta_row.get("items")
     if merchant or isinstance(items, list):
         # Skip intentionally crossed-out/corrupted error receipts in SFT if marked as error split
-        fn_hint = str(meta_row.get("file_name") or "")
-        if fn_hint.startswith("error/") or "_error." in fn_hint:
+        fn_hint = str(meta_row.get("file_name") or meta_row.get("image") or meta_row.get("sample_id") or "").lower()
+        if fn_hint.startswith("error/") or "/error/" in fn_hint or "__error__" in fn_hint or "_error." in fn_hint or fn_hint.endswith("_error"):
             return ""
         parts = []
         if merchant:
@@ -2043,6 +2048,13 @@ def repair_real_ocr_sft(staging_dir=None):
         msgs = obj.get("messages") or []
         ans = msgs[-1].get("content", "") if msgs else ""
         sha = obj.get("image_sha256") or ""
+        rid_lo = str(obj.get("id") or "").lower()
+        im_lo = str(obj.get("image_path") or "").lower()
+
+        if "/error/" in rid_lo or "_error." in rid_lo or "__error__" in im_lo or "_error." in im_lo:
+            pruned += 1
+            changed = True
+            continue
 
         if src == "DuckerMaster/Thai-Synth-Receipts" and ans.lstrip().startswith("{"):
             try:
@@ -2253,6 +2265,10 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=12):
                             if len(txt_str.strip()) < 2:
                                 row_idx += 1
                                 continue
+                            if ds == "narawit16/thai-govern-test-ocr":
+                                if row.get("human_verified") is False or not re.search(r"[\u0e00-\u0e7f]{2,}", txt_str):
+                                    row_idx += 1
+                                    continue
                             sha = hashlib.sha256(img_b).hexdigest() if img_b else ""
                             if sha and sha in seen_shas:
                                 row_idx += 1
@@ -2374,7 +2390,14 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=12):
                             label_lookup[f"file_{fidx}.png"] = row
                             label_lookup[f"file_{fidx}.jpg"] = row
 
-            img_files = [f for f in siblings if f.lower().endswith((".png", ".jpg", ".jpeg", ".webp")) and f not in done_set]
+            img_files = [
+                f for f in siblings
+                if f.lower().endswith((".png", ".jpg", ".jpeg", ".webp"))
+                and "/error/" not in f.lower()
+                and "_error." not in f.lower()
+                and f not in done_set
+            ]
+            img_files.sort(key=lambda f: (0 if "clean" in f.lower() else 1, f))
             batch_imgs = img_files[: int(spec.get("max_images_per_cycle", 120))]
             dl_ok = 0
             new_labels = []
@@ -2406,7 +2429,8 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=12):
                             done_set.add(imf)
                             if img_sha in seen_shas:
                                 continue
-                            raw_meta = label_lookup.get(Path(imf).name) or comp_obj or {}
+                            raw_meta = dict(label_lookup.get(Path(imf).name) or comp_obj or {})
+                            raw_meta.setdefault("file_name", imf)
                             meta_row = _sanitize_meta_row(raw_meta)
                             if not meta_row:
                                 continue
