@@ -1200,4 +1200,70 @@ assert not cf.is_relevant({
     "content": "Description: German-OCR is specifically trained to extract text from German documents including invoices and receipts.",
 })
 
+# 29. DF-07 TinyMCE bookmark & stray zero-width stripping, README HTML entity decoding, extra provider tokens & off-topic guards
+_tinymce_sample = (
+    '18 พ.ย. 2562\n<span data-mce-type="bookmark" style="display: inline-block; width: 0px;" '
+    'class="mce_SELRES_start">\ufeff</span>ข้อความไฟฟ้\u200b\u200bาและ👨‍💻 dev'
+)
+_clean_tm = cf.redact(_tinymce_sample)
+assert "mce_SELRES" not in _clean_tm and "\ufeff" not in _clean_tm and "\u200b" not in _clean_tm, _clean_tm
+assert "ไฟฟ้า" in _clean_tm and "👨‍💻" in _clean_tm, _clean_tm
+
+_readme_clean = cf._clean_readme_text(
+    '---\ntitle: demo\n---\n<div align="center">Read the Docs&nbsp;&rarr;&nbsp;&#129520;</div>\n\n\n\n<style>body{}</style>Hello &#039;world&#039; &#8203;!',
+    strip_frontmatter=True,
+)
+assert "&nbsp;" not in _readme_clean and "&#129520;" not in _readme_clean and "&#039;" not in _readme_clean and "body{}" not in _readme_clean, _readme_clean
+assert "Hello 'world' !" in _readme_clean, _readme_clean
+
+assert "[REDACTED]" in cf.redact("rs=" + "re_" + "AbCdEfGhIjKlMnOpQrStUvWxYz0123")
+assert "[REDACTED]" in cf.redact("fw=" + "fw_" + "AbCdEfGhIjKlMnOpQrSt1234")
+assert "[REDACTED]" in cf.redact("do=" + "doo_v1_" + "0123456789abcdef" * 4)
+assert "[REDACTED]" in cf.redact("mc=" + "0123456789abcdef" * 2 + "-us14")
+assert "[REDACTED]" in cf.redact('{"private_key_id": "' + "a1b2c3d4e5" * 4 + '"}')
+assert "[REDACTED]" in cf.redact("DD_API_KEY=" + "0123456789abcdef" * 2)
+
+assert not cf.is_relevant({
+    "source": "github",
+    "category": "rag_frontier",
+    "title": "archie0732/healthy-diet-ai-agent",
+    "tags": ["rag"],
+    "content": "Description: Healthy Diet AI Agent for nutrition chat, food-image analysis, RAG document ingestion, and diet guidance.",
+})
+assert not cf.is_relevant({
+    "source": "github",
+    "category": "rag_frontier",
+    "title": "guangshu100/BidMaster-Pro",
+    "tags": ["rag"],
+    "content": "Description: 全流程智能招投标 Agent：标书生成 · RAG 知识库 · OCR 抽取。",
+})
+assert not cf.is_relevant({
+    "source": "github",
+    "category": "rag_frontier",
+    "title": "iamzulx/crypto-rag",
+    "tags": ["rag"],
+    "content": "Description: Asisten crypto berbahasa Indonesia: RAG pengetahuan 267 topik + DeFi.",
+})
+assert not cf.is_relevant({
+    "source": "github",
+    "category": "cyber_blue",
+    "title": "pixlcore/xyops",
+    "tags": ["incident-response"],
+    "content": "Description: The next generation of Cronicle: open-source job scheduling, server monitoring, alerting, and incident response.",
+})
+assert not cf.is_relevant({
+    "source": "github",
+    "category": "cyber_blue",
+    "title": "opsknight-labs/OpsKnight",
+    "tags": ["incident-response"],
+    "content": "Description: Open-source platform for on-call management, incident response, and status pages for DevOps & SRE teams.",
+})
+assert not cf.is_relevant({
+    "source": "github",
+    "category": "devsecops_coding",
+    "title": "HenryChiao/MIHOMO_YAMLS",
+    "tags": ["github-actions"],
+    "content": "Description: Mihomo / Clash Meta YAML proxy config rules built daily via GitHub Actions.",
+})
+
 print("corpus_factory ok")

@@ -16,6 +16,7 @@ Strictly separates:
 """
 import argparse
 import hashlib
+import html
 import json
 import os
 import re
@@ -40,8 +41,11 @@ SECRETS = re.compile(
     r"|hf_[A-Za-z0-9]{20,}|\bgl(?:pat|dt|oas|rt)-[A-Za-z0-9_-]{20,}\b"
     r"|npm_[A-Za-z0-9]{36}|pypi-[A-Za-z0-9_-]{40,}"
     r"|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}"
-    r"|\b\d{8,10}:AA[A-Za-z0-9_-]{33}\b|\bdapi[0-9a-f]{32}\b|\bdop_v1_[0-9a-f]{64}\b|\bPMAK-[0-9a-f]{24}-[0-9a-f]{34}\b"
+    r"|\b\d{8,10}:AA[A-Za-z0-9_-]{33}\b|\bdapi[0-9a-f]{32}\b|\bdo[por]_v1_[0-9a-f]{64}\b|\bPMAK-[0-9a-f]{24}-[0-9a-f]{34}\b"
     r"|\bSK[0-9a-f]{32}\b|\bkey-[0-9a-f]{32}\b|\bsbp_[0-9a-f]{40}\b|\bdckr_pat_[A-Za-z0-9_-]{20,}\b"
+    r"|\bre_[A-Za-z0-9_]{28,}\b|\bfw_[A-Za-z0-9]{20,}\b|\bATATT3xFfGF0[A-Za-z0-9_-]{80,}\b|\bv1\.0-[0-9a-f]{24}-[0-9a-f]{146}\b"
+    r"|\b[0-9a-f]{32}-us\d{1,2}\b|\"private_key_id\"\s*:\s*\"[0-9a-f]{40}\""
+    r"|\b(?:DD_API_KEY|DATADOG_API_KEY|TWILIO_AUTH_TOKEN)\s*[:=]\s*['\"]?[0-9a-f]{32}\b"
     r"|\bglc_eyJ[A-Za-z0-9+/=_-]{20,}\b|\bops_eyJ[A-Za-z0-9+/=_-]{40,}\b"
     r"|\br8_[A-Za-z0-9]{37}\b|\bvercel_[A-Za-z0-9_-]{24,}\b|\bfigd_[A-Za-z0-9_-]{35,}\b"
     r"|\bpscale_(?:tkn|pw)_[A-Za-z0-9_.-]{32,}\b|\bNRAK-[A-Z0-9]{27}\b|\bxkeysib-[a-f0-9]{64}-[A-Za-z0-9]{16}\b"
@@ -94,6 +98,11 @@ THAI_PUA_TABLE = str.maketrans({
     "\uf0b7": "•", "\uf0a7": "•", "\uf0d8": "•", "\uf0fc": "•", "\uf02a": "•", "\uf052": "•",
 })
 THAI_PUA_STRIP_RE = re.compile(r"[\ue000-\uf8ff]")
+TINYMCE_BOOKMARK_RE = re.compile(
+    r"<span\b[^>]*data-mce-type=[\"']bookmark[\"'][^>]*>.*?</span>",
+    re.I | re.S,
+)
+STRAY_ZERO_WIDTH_RE = re.compile(r"[\u200b\u2060\ufeff\u00ad]+")
 LOCAL_OPENBOT_PATH_RE = re.compile(r"(?:/Users/|/home/|C:\\Users\\)[^/\\\s\"'<>`]+(?:/|\\)OpenBot(?:/|\\)")
 
 # --- Categories & Queries -----------------------------------------------------
@@ -1335,17 +1344,29 @@ def scrape_arxiv(category, query, max_results=6, start=0, sort_by="submittedDate
     return items
 
 
+def _clean_readme_text(raw, strip_frontmatter=False):
+    """Strip HTML tags/comments/badges, decode HTML entities, and normalize blank lines in README text."""
+    s = raw or ""
+    if strip_frontmatter:
+        s = YAML_FRONTMATTER_RE.sub("", s)
+    s = HTML_STYLE_SCRIPT_RE.sub(" ", s)
+    s = HTML_COMMENT_RE.sub(" ", s)
+    s = DATA_URI_IMAGE_RE.sub("[DATA_URI_STRIPPED]", s)
+    s = BADGE_RE.sub(" ", s)
+    s = HTML_TAG_RE.sub(" ", s)
+    s = html.unescape(s).replace("\u00a0", " ")
+    s = STRAY_ZERO_WIDTH_RE.sub("", s)
+    s = re.sub(r"[ \t]+\n", "\n", s)
+    s = re.sub(r"\n(?:[ \t]*\n){2,}", "\n\n", s)
+    return s.strip()
+
+
 def _fetch_hf_readme_snippet(did, repo_type="datasets", max_chars=2800):
     prefix = "datasets/" if repo_type == "datasets" else ""
     url = f"https://huggingface.co/{prefix}{did}/raw/main/README.md"
     try:
         raw = http_get(url, timeout=8)
-        raw = YAML_FRONTMATTER_RE.sub("", raw)
-        raw = HTML_COMMENT_RE.sub(" ", raw)
-        raw = DATA_URI_IMAGE_RE.sub("[DATA_URI_STRIPPED]", raw)
-        raw = BADGE_RE.sub(" ", raw)
-        raw = HTML_TAG_RE.sub(" ", raw).strip()
-        return raw[:max_chars]
+        return _clean_readme_text(raw, strip_frontmatter=True)[:max_chars]
     except Exception:
         return ""
 
@@ -1485,8 +1506,7 @@ def scrape_github_repos(category, query, max_results=6, token=None, page=1, sort
         try:
             rm = http_get(f"https://raw.githubusercontent.com/{full}/{default_branch}/README.md", timeout=6)
             if rm and len(rm) > 100:
-                rm_no_uri = DATA_URI_IMAGE_RE.sub("[DATA_URI_STRIPPED]", rm)
-                rm_clean = HTML_TAG_RE.sub(" ", BADGE_RE.sub(" ", HTML_COMMENT_RE.sub(" ", rm_no_uri))).strip()
+                rm_clean = _clean_readme_text(rm, strip_frontmatter=False)
                 desc = (desc + "\n\n" + rm_clean[:2400]).strip()
         except Exception:
             pass
@@ -1542,10 +1562,12 @@ def redact(text):
     out = LOCAL_OPENBOT_PATH_RE.sub("[OPENBOT_DIR]/", out)
     out = DATA_URI_IMAGE_RE.sub("[DATA_URI_STRIPPED]", out)
     out = ZLIB_B64_BLOB_RE.sub("[BINARY_BLOB_STRIPPED]", out)
+    out = TINYMCE_BOOKMARK_RE.sub("", out)
     out = ANSI_ESCAPE_RE.sub("", out)
     out = C0_CONTROL_RE.sub("", out)
     out = UNICODE_LINE_SEP_RE.sub("\n", out)
     out = UNICODE_SMUGGLE.sub("", out)
+    out = STRAY_ZERO_WIDTH_RE.sub("", out)
     out = ZALGO_SPAM.sub("", out)
     out = THAI_PUA_STRIP_RE.sub("", out.translate(THAI_PUA_TABLE))
     return out
@@ -1575,8 +1597,9 @@ CATEGORY_EXCLUDE_PATTERNS = {
         r"|protein folding|bug[- ]reports? (?:dataset|triage|classification|localization|benchmark)|brightness|emotion[- ]categories|n8n[- ]templates"
         r"|note[- ]taking|personal[- ]knowledge[- ]management|helpdesk|cancer registrar\w*|kdrama|k-drama"
         r"|proposed stub card|holo-stats|ouroboros/holo3d|custom nodes for comfyui|rag[- ]assignment"
-        r"|rgbt tracking|visual object tracking|nextcloud mcp server|longbench[- ]t2i|text[- ]to[- ]image)\b"
-        r"|面试准备|智能饮食与烹饪|智能菜谱|程序员面试题库|岗位面试宝典|面试鸭|ai 面试官平台|模拟面试|과제 제공 데이터",
+        r"|rgbt tracking|visual object tracking|nextcloud mcp server|longbench[- ]t2i|text[- ]to[- ]image"
+        r"|healthy[- ]diet|nutrition chat|diet guidance|asisten crypto|crypto[- ]rag)\b"
+        r"|面试准备|智能饮食与烹饪|智能菜谱|程序员面试题库|岗位面试宝典|面试鸭|ai 面试官平台|模拟面试|과제 제공 데이터|智能招投标|标书生成",
         re.I,
     ),
     "cyber_blue": re.compile(
@@ -1587,6 +1610,7 @@ CATEGORY_EXCLUDE_PATTERNS = {
         r"|humanoid[- ]incident|uptime monitoring|espressif|esp32"
         r"|sre incident response playbooks|sre[- ]playbooks"
         r"|financial market anomaly detection|stock market anomaly"
+        r"|next generation of cronicle|on-call management[^\n]{0,60}status pages|incident management and on-call"
         r"|ai code generation, multimodal ai|archived:\s*grafana oncall|entered maintenance mode and was archived)\b",
         re.I,
     ),
@@ -1620,7 +1644,7 @@ CATEGORY_EXCLUDE_PATTERNS = {
         r"|dynamics 365|supply chain management|apache ofbiz|erp,\s*crm|operations research|or-tools model library|deploy[- ]to[- ]neocities|github[- ]trending"
         r"|web traffic data,\s*search ranking|ai agent directory to host|auxiliary converter[- ]validation artifact"
         r"|invisible,?\s+robust watermarking|watermark disruption toolkit|ai image detector|c2pa\s*/\s*content credentials|image[- ]provenance"
-        r"|download \.ipa or macos \.pkg|apps on the app store|software[- ]architect[- ]mindmap)\b"
+        r"|download \.ipa or macos \.pkg|apps on the app store|software[- ]architect[- ]mindmap|mihomo|clash meta)\b"
         r"|自動生成したテキスト|東京工業大学|跟踪\s*github\s*趋势项目|图片溯源",
         re.I,
     ),
