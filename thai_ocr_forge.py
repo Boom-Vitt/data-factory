@@ -155,6 +155,16 @@ REAL_THAI_OCR_DATASETS = [
         "max_images_per_cycle": 80,
         "description": "OpenThaiGPT Handwritten & Document OCR Eval (ShareAlike — eval only)",
     },
+    {
+        "dataset": "botnick/Netra-Thai-Accounting-Synth",
+        "license": "cc-by-sa-4.0",
+        "bucket": "free_sharealike",
+        "kind": "parquet_images",
+        "max_shards_per_cycle": 1,
+        "max_shard_mb": 405,
+        "extract_png_samples_per_shard": 25,
+        "description": "Netra Thai Accounting & Tax Forms Synthetic OCR (ShareAlike — eval & RAG only)",
+    },
 ]
 
 SWIFT_BATCH_RENDERER_SRC = r"""
@@ -173,6 +183,28 @@ struct RenderJob: Decodable {
     let kern: Double?
     let pad_x: Int
     let pad_y: Int
+    let header_lines: [String]?
+    let table_rows: [[String]]?
+    let col_align: [String]?
+    let footer_lines: [String]?
+    let layout_decor: String?
+    let barcode_seed: String?
+}
+
+func makeAttrs(font: NSFont, fgColor: NSColor, lineSpacing: Double, alignment: NSTextAlignment, kern: Double?) -> [NSAttributedString.Key: Any] {
+    let para = NSMutableParagraphStyle()
+    para.lineSpacing = CGFloat(lineSpacing)
+    para.alignment = alignment
+    para.lineBreakMode = .byWordWrapping
+    var a: [NSAttributedString.Key: Any] = [
+        .font: font,
+        .foregroundColor: fgColor,
+        .paragraphStyle: para
+    ]
+    if let k = kern {
+        a[.kern] = CGFloat(k)
+    }
+    return a
 }
 
 let args = CommandLine.arguments
@@ -197,10 +229,7 @@ for job in jobs {
     }
     let psName = fontCache[fpath] ?? "Thonburi"
     let font = NSFont(name: psName, size: CGFloat(job.font_size)) ?? NSFont.systemFont(ofSize: CGFloat(job.font_size))
-
-    let para = NSMutableParagraphStyle()
-    para.lineSpacing = CGFloat(job.line_spacing)
-    para.alignment = .left
+    let smallFont = NSFont(name: psName, size: CGFloat(max(13.0, job.font_size * 0.88))) ?? font
 
     let fgColor = NSColor(
         calibratedRed: CGFloat(job.fg[0]),
@@ -208,21 +237,221 @@ for job in jobs {
         blue: CGFloat(job.fg[2]),
         alpha: 1.0
     )
-    var attrs: [NSAttributedString.Key: Any] = [
-        .font: font,
-        .foregroundColor: fgColor,
-        .paragraphStyle: para
-    ]
-    if let k = job.kern {
-        attrs[.kern] = CGFloat(k)
+    let bgColor = NSColor(
+        calibratedRed: CGFloat(job.bg[0]),
+        green: CGFloat(job.bg[1]),
+        blue: CGFloat(job.bg[2]),
+        alpha: 1.0
+    )
+    let attrsLeft = makeAttrs(font: font, fgColor: fgColor, lineSpacing: job.line_spacing, alignment: .left, kern: job.kern)
+    let extraV = CGFloat(ceil(job.font_size * 0.48))
+    let padX = CGFloat(job.pad_x)
+    let padY = CGFloat(job.pad_y)
+    let decor = job.layout_decor ?? ""
+
+    if let tRows = job.table_rows, !tRows.isEmpty {
+        let numCols = tRows.map { $0.count }.max() ?? 1
+        var colWidths = Array(repeating: CGFloat(56.0), count: numCols)
+        let cellPadX: CGFloat = 11.0
+        let cellPadY: CGFloat = 7.0
+        let maxColW: CGFloat = numCols >= 5 ? 360.0 : 480.0
+
+        for r in tRows {
+            for (cIdx, cell) in r.enumerated() where cIdx < numCols {
+                let ns = cell as NSString
+                let b = ns.boundingRect(with: NSSize(width: maxColW, height: 600), options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrsLeft)
+                colWidths[cIdx] = max(colWidths[cIdx], ceil(b.width) + cellPadX * 2 + 6)
+            }
+        }
+        var rowHeights: [CGFloat] = []
+        for r in tRows {
+            var rh: CGFloat = ceil(CGFloat(job.font_size) * 1.45) + cellPadY * 2
+            for (cIdx, cell) in r.enumerated() where cIdx < numCols {
+                let availW = max(36.0, colWidths[cIdx] - cellPadX * 2)
+                let b = (cell as NSString).boundingRect(with: NSSize(width: availW, height: 800), options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrsLeft)
+                rh = max(rh, ceil(b.height) + cellPadY * 2 + extraV * 0.38)
+            }
+            rowHeights.append(rh)
+        }
+
+        let tableW = colWidths.reduce(0, +)
+        let hdrLines = job.header_lines ?? []
+        let ftrLines = job.footer_lines ?? []
+        let hdrText = hdrLines.joined(separator: "\n") as NSString
+        let ftrText = ftrLines.joined(separator: "\n") as NSString
+        var contentW = max(420.0, tableW)
+        if hdrLines.count > 0 {
+            let hbProbe = hdrText.boundingRect(with: NSSize(width: 1500, height: 800), options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrsLeft)
+            contentW = max(contentW, min(1520.0, ceil(hbProbe.width) + 16))
+        }
+        if contentW > tableW && numCols > 0 {
+            let bonus = (contentW - tableW) / CGFloat(numCols)
+            for i in 0..<numCols { colWidths[i] += bonus }
+        }
+        let finalTableW = colWidths.reduce(0, +)
+        let hdrB = hdrLines.isEmpty ? NSRect.zero : hdrText.boundingRect(with: NSSize(width: finalTableW, height: 1200), options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrsLeft)
+        let ftrAttrs = makeAttrs(font: smallFont, fgColor: fgColor, lineSpacing: max(4.0, job.line_spacing * 0.8), alignment: .left, kern: job.kern)
+        let ftrB = ftrLines.isEmpty ? NSRect.zero : ftrText.boundingRect(with: NSSize(width: finalTableW, height: 900), options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: ftrAttrs)
+
+        let barcodeH: CGFloat = (decor == "waybill_barcode") ? 46.0 : 0.0
+        let hdrH: CGFloat = hdrLines.isEmpty ? 0.0 : (ceil(hdrB.height) + extraV * 0.45 + 14.0)
+        let tableH: CGFloat = rowHeights.reduce(0, +)
+        let ftrH: CGFloat = ftrLines.isEmpty ? 0.0 : (ceil(ftrB.height) + extraV * 0.4 + 14.0)
+
+        let w = max(260, Int(ceil(finalTableW + padX * 2)))
+        let h = max(120, Int(ceil(padY * 2 + barcodeH + hdrH + tableH + ftrH + 8.0)))
+
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .calibratedRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ) else { continue }
+
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        bgColor.setFill()
+        NSRect(x: 0, y: 0, width: w, height: h).fill()
+
+        let H = CGFloat(h)
+        var curTop = padY
+
+        if decor == "waybill_barcode" {
+            let seedBytes = Array((job.barcode_seed ?? "TH2600001").utf8)
+            var bx = padX + 4.0
+            let barTop = curTop + 4.0
+            let barH: CGFloat = 30.0
+            fgColor.withAlphaComponent(0.88).setFill()
+            for idx in 0..<58 {
+                let sb = Int(seedBytes[idx % max(1, seedBytes.count)])
+                let barW: CGFloat = CGFloat(((sb + idx * 7) % 3) + 1) * 1.85
+                let gapW: CGFloat = CGFloat(((sb + idx * 3) % 2) + 1) * 1.55
+                if bx + barW < padX + finalTableW * 0.62 {
+                    NSRect(x: bx, y: H - barTop - barH, width: barW, height: barH).fill()
+                }
+                bx += barW + gapW
+            }
+            curTop += barcodeH
+        }
+
+        if !hdrLines.isEmpty {
+            if decor == "rx_slip" {
+                NSColor(calibratedRed: 0.90, green: 0.95, blue: 0.99, alpha: 1.0).setFill()
+                NSRect(x: padX - 4, y: H - curTop - hdrH + 6, width: finalTableW + 8, height: hdrH - 4).fill()
+            }
+            let hRect = NSRect(x: padX, y: H - curTop - (hdrH - 8.0), width: finalTableW, height: hdrH - 6.0)
+            hdrText.draw(with: hRect, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrsLeft)
+            curTop += hdrH
+        }
+
+        let tableTop = curTop
+        let gridColor = fgColor.withAlphaComponent(decor == "ledger_table" ? 0.42 : 0.55)
+        let headerShade = (decor == "rx_slip")
+            ? NSColor(calibratedRed: 0.88, green: 0.94, blue: 0.98, alpha: 1.0)
+            : NSColor(calibratedRed: CGFloat(max(0.0, job.bg[0] - 0.065)), green: CGFloat(max(0.0, job.bg[1] - 0.06)), blue: CGFloat(max(0.0, job.bg[2] - 0.05)), alpha: 1.0)
+
+        var rowTop = tableTop
+        for (rIdx, r) in tRows.enumerated() {
+            let rh = rowHeights[rIdx]
+            if rIdx == 0 {
+                headerShade.setFill()
+                NSRect(x: padX, y: H - rowTop - rh, width: finalTableW, height: rh).fill()
+            } else if decor == "ledger_table" && rIdx == tRows.count - 1 && tRows.count >= 3 {
+                headerShade.withAlphaComponent(0.65).setFill()
+                NSRect(x: padX, y: H - rowTop - rh, width: finalTableW, height: rh).fill()
+            }
+
+            var cx = padX
+            for cIdx in 0..<numCols {
+                let cw = colWidths[cIdx]
+                let cellTxt = (cIdx < r.count ? r[cIdx] : "") as NSString
+                let alignCode = (job.col_align != nil && cIdx < job.col_align!.count) ? job.col_align![cIdx] : "L"
+                let nsAlign: NSTextAlignment = (rIdx == 0) ? .center : (alignCode == "R" ? .right : (alignCode == "C" ? .center : .left))
+                let cAttrs = makeAttrs(font: font, fgColor: fgColor, lineSpacing: max(3.0, job.line_spacing * 0.72), alignment: nsAlign, kern: job.kern)
+                let cRect = NSRect(
+                    x: cx + cellPadX,
+                    y: H - rowTop - rh + cellPadY * 0.55,
+                    width: max(20.0, cw - cellPadX * 2),
+                    height: rh - cellPadY * 0.85
+                )
+                cellTxt.draw(with: cRect, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: cAttrs)
+                cx += cw
+            }
+
+            gridColor.setStroke()
+            let topLine = NSBezierPath()
+            topLine.lineWidth = (rIdx == 0 || rIdx == 1) ? 1.35 : 0.85
+            topLine.move(to: NSPoint(x: padX, y: H - rowTop))
+            topLine.line(to: NSPoint(x: padX + finalTableW, y: H - rowTop))
+            topLine.stroke()
+            rowTop += rh
+        }
+
+        // Bottom table border (+ double accounting rule for ledger_table)
+        gridColor.setStroke()
+        let botLine = NSBezierPath()
+        botLine.lineWidth = 1.4
+        botLine.move(to: NSPoint(x: padX, y: H - rowTop))
+        botLine.line(to: NSPoint(x: padX + finalTableW, y: H - rowTop))
+        botLine.stroke()
+        if decor == "ledger_table" {
+            let dblLine = NSBezierPath()
+            dblLine.lineWidth = 1.1
+            dblLine.move(to: NSPoint(x: padX, y: H - rowTop - 3.0))
+            dblLine.line(to: NSPoint(x: padX + finalTableW, y: H - rowTop - 3.0))
+            dblLine.stroke()
+        }
+
+        // Vertical column dividers
+        if decor != "ledger_table" {
+            var vx = padX
+            for cIdx in 0...numCols {
+                let vLine = NSBezierPath()
+                vLine.lineWidth = (cIdx == 0 || cIdx == numCols) ? 1.35 : 0.8
+                vLine.move(to: NSPoint(x: vx, y: H - tableTop))
+                vLine.line(to: NSPoint(x: vx, y: H - rowTop))
+                vLine.stroke()
+                if cIdx < numCols { vx += colWidths[cIdx] }
+            }
+        } else {
+            var vx = padX
+            for cIdx in 0..<numCols {
+                vx += colWidths[cIdx]
+                if cIdx < numCols - 1 {
+                    let vLine = NSBezierPath()
+                    vLine.lineWidth = 0.65
+                    vLine.move(to: NSPoint(x: vx, y: H - tableTop))
+                    vLine.line(to: NSPoint(x: vx, y: H - rowTop))
+                    vLine.stroke()
+                }
+            }
+        }
+
+        curTop = rowTop + 10.0
+        if !ftrLines.isEmpty {
+            let fRect = NSRect(x: padX, y: H - curTop - (ftrH - 6.0), width: finalTableW, height: ftrH - 4.0)
+            ftrText.draw(with: fRect, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: ftrAttrs)
+        }
+
+        if decor == "waybill_barcode" {
+            fgColor.withAlphaComponent(0.55).setStroke()
+            let framePath = NSBezierPath(rect: NSRect(x: padX * 0.55, y: padY * 0.55, width: CGFloat(w) - padX * 1.1, height: CGFloat(h) - padY * 1.1))
+            framePath.lineWidth = 1.6
+            framePath.stroke()
+        }
+
+        NSGraphicsContext.restoreGraphicsState()
+        if let png = rep.representation(using: .png, properties: [:]) {
+            try? png.write(to: URL(fileURLWithPath: job.out_path))
+        }
+        continue
     }
 
     let nsText = job.text as NSString
     let maxRect = NSSize(width: 1650, height: 2600)
-    let bounds = nsText.boundingRect(with: maxRect, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrs)
-    let extraV = Int(ceil(job.font_size * 0.48))
+    let bounds = nsText.boundingRect(with: maxRect, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrsLeft)
+    let barTopExtra: CGFloat = (decor == "waybill_barcode") ? 44.0 : 0.0
     let w = max(140, Int(ceil(bounds.width)) + job.pad_x * 2 + 12)
-    let h = max(68, Int(ceil(bounds.height)) + job.pad_y * 2 + extraV)
+    let h = max(68, Int(ceil(bounds.height)) + job.pad_y * 2 + Int(extraV) + Int(barTopExtra))
 
     guard let rep = NSBitmapImageRep(
         bitmapDataPlanes: nil,
@@ -239,21 +468,32 @@ for job in jobs {
 
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-    NSColor(
-        calibratedRed: CGFloat(job.bg[0]),
-        green: CGFloat(job.bg[1]),
-        blue: CGFloat(job.bg[2]),
-        alpha: 1.0
-    ).setFill()
+    bgColor.setFill()
     NSRect(x: 0, y: 0, width: w, height: h).fill()
 
+    if decor == "waybill_barcode" {
+        let seedBytes = Array((job.barcode_seed ?? "TH2600001").utf8)
+        var bx = padX + 2.0
+        let barH: CGFloat = 28.0
+        fgColor.withAlphaComponent(0.88).setFill()
+        for idx in 0..<54 {
+            let sb = Int(seedBytes[idx % max(1, seedBytes.count)])
+            let barW: CGFloat = CGFloat(((sb + idx * 7) % 3) + 1) * 1.8
+            let gapW: CGFloat = CGFloat(((sb + idx * 5) % 2) + 1) * 1.5
+            if bx + barW < CGFloat(w) - padX - 12.0 {
+                NSRect(x: bx, y: CGFloat(h) - padY - barH - 2.0, width: barW, height: barH).fill()
+            }
+            bx += barW + gapW
+        }
+    }
+
     let drawRect = NSRect(
-        x: CGFloat(job.pad_x),
-        y: CGFloat(job.pad_y) + CGFloat(extraV) * 0.45,
+        x: padX,
+        y: padY + extraV * 0.45,
         width: ceil(bounds.width) + 12,
-        height: ceil(bounds.height) + CGFloat(extraV) * 0.55
+        height: ceil(bounds.height) + extraV * 0.55
     )
-    nsText.draw(with: drawRect, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrs)
+    nsText.draw(with: drawRect, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrsLeft)
     NSGraphicsContext.restoreGraphicsState()
 
     if let png = rep.representation(using: .png, properties: [:]) {
