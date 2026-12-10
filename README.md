@@ -263,3 +263,6 @@ Output: `<NAS>/phase2/<category>/<subcategory>/…`, index `<NAS>/phase2/catalog
 Setup: `python3.14 -m venv ~/.venvs/phase2 && ~/.venvs/phase2/bin/pip install pyarrow huggingface_hub requests`.
 Next round: `~/.venvs/phase2/bin/python phase2_harvest.py [--only cyber,llm] [--source id]`; checks: `--selfcheck`, `--dry-run`.
 Add sources by appending to `SOURCES`; NAS writes are throttled via `nas_probe.py` (pause at p50 > 3x baseline or > 100 ms twice).
+Unattended run (tiers: 1 legit/permissive, 2 third-party dumps of restricted platforms, 3 other-channel YouTube + crawling, only with `--tier 3`):
+`nohup ./phase2_run.sh A cyber,llm,coding,ocr,vlm,sharealike,platform_restricted & disown; nohup ./phase2_run.sh B asr & disown`
+Progress: `tail -3 <NAS>/phase2/logs/A-*.log` · `phase2_harvest.py --report` · Stop: `kill -TERM $(cat ~/data-factory-staging/A.pid)` · Resume: rerun the same command (state-driven).

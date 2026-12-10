@@ -841,6 +841,16 @@ def build_index(st):
 def nas_put_plain(src, rel):
     d = P2 / rel; d.parent.mkdir(parents=True, exist_ok=True); shutil.copyfile(src, d); os.unlink(src)
 
+def report():
+    st = State(STAGE / "phase2_state.sqlite"); tier = {x["id"]: x["tier"] for x in SOURCES}; L = []
+    L += ["# Phase 2 harvest report", f"generated {RUN} UTC. Commercial-safe tree: `{P2}` (index `catalog/CATEGORY_INDEX.json`). Isolated: `youtube_standard/`, `platform_restricted/<platform>/`, `rag_sharealike/phase2/`.",
+          f"NAS probe p50 baseline {st.get('nas_base')} ms, worst {st.get('nas_worst')} ms, pauses {st.get('nas_pauses', 0)}.", "",
+          "| tier | category/sub | source | license | rows | GB | hours | rejected (top) |", "|---|---|---|---|---:|---:|---:|---|"]
+    for s_, c, sub, lic, url, rows, by, fl, hrs, rej, upd in sorted(st.c.execute("select * from manifest"), key=lambda r: (tier.get(r[0], 1), r[1], r[0])):
+        rj = {k: v for k, v in json.loads(rej).items() if not k.startswith("_")}; top = ", ".join(f"{k}:{v}" for k, v in sorted(rj.items(), key=lambda x: -x[1])[:3])
+        L.append(f"| {tier.get(s_, 1)} | {c}/{sub} | {s_} | {lic} | {rows} | {by / 1e9:.2f} | {hrs:.1f} | {top} |")
+    out = "\n".join(L); (P2.parent / "PHASE2_HARVEST_REPORT.md").write_text(out + "\n"); print(out)
+
 def selfcheck():
     assert normalize("ทำํา a@b.com 0812345678") .count("REDACTED") >= 2
     assert lang_id("สวัสดีครับ วันนี้อากาศดีมาก เราไปเที่ยวกัน") == "th" and lang_id("the cat is on the mat and it is that of the dog") == "en"
@@ -853,8 +863,9 @@ def selfcheck():
 def main():
     global DRY, RUN
     ap = argparse.ArgumentParser(); ap.add_argument("--only", default=""); ap.add_argument("--source", default="")
-    ap.add_argument("--dry-run", action="store_true"); ap.add_argument("--selfcheck", action="store_true"); ap.add_argument("--seed-phase1", action="store_true"); ap.add_argument("--tier", default="1,2"); a = ap.parse_args()
+    ap.add_argument("--dry-run", action="store_true"); ap.add_argument("--selfcheck", action="store_true"); ap.add_argument("--seed-phase1", action="store_true"); ap.add_argument("--report", action="store_true"); ap.add_argument("--tier", default="1,2"); a = ap.parse_args()
     if a.selfcheck: return selfcheck()
+    if a.report: return report()
     import signal; signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))  # graceful stop: sinks flush in finally
     DRY = a.dry_run; STAGE.mkdir(parents=True, exist_ok=True)
     st = State(STAGE / ("phase2_state_dry.sqlite" if DRY else "phase2_state.sqlite")); nas = Nas(st)
