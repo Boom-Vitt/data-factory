@@ -28,7 +28,9 @@ SHAREALIKE = ("sa", "gpl", "agpl", "lgpl")
 CC_YT = "creative commons"
 
 # ---- source table: id -> spec. kind: hfp (parquet stream) | hfj (json/jsonl) | fleurs | yt | cyber_* ----
-def S(id, cat, sub, kind, lic, **kw): return dict(id=id, category=cat, subcategory=sub, kind=kind, license=lic, **kw)
+TIER2 = {"pantip_qa_200k", "pantip_qa_1k", "wongnai_reviews", "wisesight_social", "reddit_tech"}  # 3rd-party dumps of restricted platforms
+TIER3 = {"yt_standard", "thai_news_blogs_crawl"}  # other-channel YouTube + live crawling: only on explicit --tier 3
+def S(id, cat, sub, kind, lic, **kw): return dict(id=id, category=cat, subcategory=sub, kind=kind, license=lic, tier=3 if id in TIER3 else 2 if id in TIER2 else 1, **kw)
 FW2 = "data/tha_Thai/train/*.parquet"
 def PR(id, plat, repo, files, **kw): return S(id, "platform_restricted", plat, "hfp", "platform-tos", repo=repo, files=files, **{"restricted": True, "langs": {"th", "en"}, "min_len": 40, **kw})
 SOURCES = [
@@ -346,6 +348,7 @@ class Sink:
             if s.tar.fileobj.tell() > (256 << 20): s._close_tar()
         if s.fh is None: s.jp = s.dir / f"{sp['id']}-{RUN}-{s.k:04d}.jsonl"; s.fh = open(s.jp, "w")
         s.fh.write(json.dumps(rec, ensure_ascii=False) + "\n"); s.rows += 1
+        if s.rows % 500 == 0: s.st.c.commit()  # short write txns: several processes share the state DB
         if s.fh.tell() > (64 << 20): s.flush()
     def _close_tar(s):
         if s.tar:
@@ -850,7 +853,7 @@ def selfcheck():
 def main():
     global DRY, RUN
     ap = argparse.ArgumentParser(); ap.add_argument("--only", default=""); ap.add_argument("--source", default="")
-    ap.add_argument("--dry-run", action="store_true"); ap.add_argument("--selfcheck", action="store_true"); ap.add_argument("--seed-phase1", action="store_true"); a = ap.parse_args()
+    ap.add_argument("--dry-run", action="store_true"); ap.add_argument("--selfcheck", action="store_true"); ap.add_argument("--seed-phase1", action="store_true"); ap.add_argument("--tier", default="1,2"); a = ap.parse_args()
     if a.selfcheck: return selfcheck()
     import signal; signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))  # graceful stop: sinks flush in finally
     DRY = a.dry_run; STAGE.mkdir(parents=True, exist_ok=True)
@@ -863,10 +866,11 @@ def main():
                 try: t = json.loads(l).get("text") or ""
                 except Exception: continue
                 if len(t) >= 200: st.nearcheck(normalize(t)); n += 1
-                if n % 20000 == 0: st.c.commit()
+                if n % 500 == 0: st.c.commit()
         st.c.commit(); st.put("phase1_seeded", n); return print("seeded", n)
     nas.baseline(); only = set(filter(None, a.only.split(","))); one = set(filter(None, a.source.split(",")))
-    for spec in SOURCES:
+    for spec in sorted(SOURCES, key=lambda x: x["tier"]):
+        if str(spec["tier"]) not in a.tier.split(","): continue
         if (only and spec["category"] not in only) or (one and spec["id"] not in one): continue
         if stage_used() > MAX_STAGE: sys.exit("staging cap")
         run_source(spec, st, nas)
