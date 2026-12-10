@@ -205,7 +205,7 @@ def platform_clean(t):
 class State:
     def __init__(s, path):
         path.parent.mkdir(parents=True, exist_ok=True)
-        s.c = sqlite3.connect(path, timeout=120); s.c.execute("pragma journal_mode=wal")
+        s.c = sqlite3.connect(path, timeout=300, isolation_level=None); s.c.execute("pragma journal_mode=wal"); s.c.execute("pragma synchronous=normal")  # autocommit: several processes share this DB
         s.c.executescript("""create table if not exists seen(sha text primary key, source text);
         create table if not exists sim(b0 int,b1 int,b2 int,b3 int,h text);
         create table if not exists mh(k int, d int);create index if not exists imh on mh(k);
@@ -470,11 +470,9 @@ def feed(spec, sk, r, mc):
 
 # ---- ASR filters ----
 import wave, array
-def speech_ok(wav):
-    """1-30 s, >=30% active 20 ms frames (cheap energy VAD). Returns (reason|None, seconds)."""
-    try:
-        w = wave.open(io.BytesIO(wav)); n = w.getnframes(); sec = n / w.getframerate(); pcm = array.array("h"); pcm.frombytes(w.readframes(n))
-    except Exception: return "broken_audio", 0
+def speech_ok(raw):
+    """raw 16 kHz mono s16le. 1-30 s, >=30% active 20 ms frames (cheap energy VAD). Returns (reason|None, seconds)."""
+    pcm = array.array("h"); pcm.frombytes(raw[: len(raw) // 2 * 2]); sec = len(pcm) / 16000
     if not 1 <= sec <= 30: return "duration_out_of_range", sec
     fr = [(sum(x * x for x in pcm[i:i + 320]) / 320) ** 0.5 for i in range(0, len(pcm) - 320, 320)]
     thr = max(150, 0.15 * sorted(fr)[int(len(fr) * 0.95)]) if fr else 1e9
@@ -482,10 +480,12 @@ def speech_ok(wav):
 
 def add_audio(sk, text, wav, dur, lg, sp, loc):
     """FLEURS: transcript required, duration/VAD gate, stored as 16k mono flac."""
-    why, sec = speech_ok(wav)
+    ff = ["ffmpeg", "-v", "error"]
+    raw = subprocess.run(ff + ["-i", "pipe:0", "-ar", "16000", "-ac", "1", "-f", "s16le", "pipe:1"], input=wav, capture_output=True).stdout
+    why, sec = speech_ok(raw)
     if why: return sk.reject(why)
     if not text.strip(): return sk.reject("no_transcript")
-    flac = subprocess.run(["ffmpeg", "-v", "error", "-i", "pipe:0", "-ar", "16000", "-ac", "1", "-f", "flac", "pipe:1"], input=wav, capture_output=True).stdout
+    flac = subprocess.run(ff + ["-f", "s16le", "-ar", "16000", "-ac", "1", "-i", "pipe:0", "-f", "flac", "pipe:1"], input=raw, capture_output=True).stdout
     before = sk.rows; sk.add(text, {"duration_s": round(sec, 2), "split": sp, "locale": loc}, flac, "flac", url="https://huggingface.co/datasets/google/fleurs", near=False, rec_lang=lg)
     if sk.rows > before: sk.hours += sec / 3600
 
