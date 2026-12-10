@@ -682,13 +682,15 @@ def harvest_cyber(spec, st, nas):
                 z = zipfile.ZipFile(inner) if inner else z0
                 for nm in z.namelist():
                     if not (nm.endswith(".json") and "cves/" in nm) or sk.full(): continue
-                    j = json.loads(z.read(nm)); cn = j.get("containers", {}).get("cna", {}); md = j.get("cveMetadata", {})
-                    if md.get("state") != "PUBLISHED": continue
-                    desc = next((x["value"] for x in cn.get("descriptions", []) if x.get("lang", "en").startswith("en")), "")
-                    cw = sorted({d.get("cweId") for pt in cn.get("problemTypes", []) for d in pt.get("descriptions", []) if d.get("cweId")})
-                    aff = "; ".join(f"{x.get('vendor', '')} {x.get('product', '')}".strip() for x in cn.get("affected", [])[:5])
-                    sk.add(cve_row(md["cveId"], desc, {"Published": (md.get("datePublished") or "")[:10], "Assigner": md.get("assignerShortName"),
-                           "CWE": ", ".join(cw), "Affected": aff}), {"cve": md["cveId"], "cwe": cw}, url=f"https://www.cve.org/CVERecord?id={md['cveId']}", near=False, rec_lang="en")
+                    try:
+                        j = json.loads(z.read(nm)); cn = j.get("containers", {}).get("cna", {}); md = j.get("cveMetadata", {})
+                        if md.get("state") != "PUBLISHED": continue
+                        desc = next((x["value"] for x in cn.get("descriptions", []) if x.get("lang", "en").startswith("en")), "")
+                        cw = sorted({d.get("cweId") for pt in cn.get("problemTypes", []) for d in pt.get("descriptions", []) if d.get("cweId")})
+                        aff = "; ".join(f"{x.get('vendor', '')} {x.get('product', '')}".strip() for x in cn.get("affected", [])[:5])
+                        sk.add(cve_row(md["cveId"], desc, {"Published": (md.get("datePublished") or "")[:10], "Assigner": md.get("assignerShortName"),
+                               "CWE": ", ".join(cw), "Affected": aff}), {"cve": md["cveId"], "cwe": cw}, url=f"https://www.cve.org/CVERecord?id={md['cveId']}", near=False, rec_lang="en")
+                    except Exception: sk.reject("schema_invalid")
             sk.bytes += keep_raw(nas, p, spec); st.setcur("cvelistv5", {"asset": a["name"]})
         elif k == "cyber_cwe":
             import xml.etree.ElementTree as ET
