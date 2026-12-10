@@ -17,7 +17,7 @@ STAGE = Path(os.environ.get("DF_STAGE", "~/data-factory-staging")).expanduser()
 PROBE = NAS / "handoffs/thai-ocr-pilot-20261203/nas_probe.py"
 RUN = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M")
 GiB = 1 << 30
-MAX_ADD, MIN_FREE, MAX_STAGE = 1024 * GiB, int(1.5 * 1024 * GiB), 30 * GiB
+MIN_FREE, MAX_STAGE = 1024 * GiB, 30 * GiB  # owner 2026-12-10: harvest until NAS free < 1 TiB
 DRY = False
 
 # ---- license gate (Phase 1 set + ODC-By + public-domain gov + permissive-custom feeds) ----
@@ -29,47 +29,78 @@ CC_YT = "creative commons"
 
 # ---- source table: id -> spec. kind: hfp (parquet stream) | hfj (json/jsonl) | fleurs | yt | cyber_* ----
 def S(id, cat, sub, kind, lic, **kw): return dict(id=id, category=cat, subcategory=sub, kind=kind, license=lic, **kw)
+FW2 = "data/tha_Thai/train/*.parquet"
+def PR(id, plat, repo, files, **kw): return S(id, "platform_restricted", plat, "hfp", "platform-tos", repo=repo, files=files, **{"restricted": True, "langs": {"th", "en"}, "min_len": 40, **kw})
 SOURCES = [
- S("fineweb2_tha", "llm", "web_th", "hfp", "odc-by", repo="HuggingFaceFW/fineweb-2", files=["data/tha_Thai/train/000_00000.parquet"],
-   langs={"th"}, max_rows=150000, min_len=300, long_at=4000, url_col="url"),
- S("fineweb_edu_en", "llm", "web_en", "hfp", "odc-by", repo="HuggingFaceFW/fineweb-edu", files=["sample/10BT/000_00000.parquet"],
-   langs={"en"}, max_rows=150000, min_len=500, long_at=4000, url_col="url"),
- S("numina_math", "llm", "reasoning_math", "hfp", "apache-2.0", repo="AI-MO/NuminaMath-CoT", files=["data/train-00000-of-00005.parquet"],
-   langs={"en"}, max_rows=60000, min_len=80, mapper="qa:problem:solution"),
- S("code_instructions_122k", "coding", "instruct", "hfj", "apache-2.0", repo="TokenBender/code_instructions_122k_alpaca_style",
-   files=["code_instructions_120k.json"], langs={"en"}, max_rows=120000, min_len=40, mapper="alpaca", code=True),
- S("react_code_instructions", "coding", "instruct_frontend", "hfj", "mit", repo="cfahlgren1/react-code-instructions",
-   files=["data/data_ed7e68fb-44fe-47fc-b603-0279f2f8a7ca.jsonl"], langs={"en"}, max_rows=20000, min_len=100, code=True),
- S("stack_smol_readable", "coding", "pretrain_code", "hfp", "odc-by", repo="BEE-spoke-data/the-stack-smol-xl-readable",
-   files=["data/train-00000-of-00003-3debaf16ce325fe6.parquet"], langs=None, max_rows=100000, min_len=200, long_at=6000,
-   text_col="text", code=True, row_lic="max_stars_repo_licenses"),
- S("iapp_th_handwriting", "ocr", "handwriting_th", "hfp", "apache-2.0", repo="iapp/thai_handwriting_dataset",
-   files=["train-0000.parquet", "train-0001.parquet"], langs=None, max_rows=20000, min_len=1, text_col="text", media_col="image"),
- S("docvqa_single_page", "vlm", "document_vqa", "hfp", "mit", repo="pixparse/docvqa-single-page-questions",
-   files=["data/train-00000-of-00036.parquet"], langs=None, max_rows=6000, min_len=1, mapper="qa:question:answers", media_col="image"),
- S("chartqapro", "vlm", "chart_qa", "hfp", "mit", repo="ahmed-masry/ChartQAPro", files=["data/test-00000-of-00001.parquet"],
-   langs=None, max_rows=3000, min_len=1, mapper="qa:Question:Answer", media_col="image"),
- S("website_screenshots", "vlm", "screenshots_ui", "hfp", "mit", repo="Zexanima/website_screenshots_image_dataset",
-   files=["data/train-00000-of-00001.parquet"], langs=None, max_rows=3000, min_len=0, mapper="objects", media_col="image"),
- S("fleurs_th_en", "asr", "speech_th_en", "fleurs", "cc-by-4.0", repo="google/fleurs", sets=[("th_th", "th"), ("en_us", "en")], splits=["dev", "test", "train"],
-   max_gb=4.0),
- S("yt_boombignose", "asr", "youtube_owner", "yt", "owner-own-content", channel="https://www.youtube.com/@boombignose/videos", max_videos=40, mode="owner"),
- S("yt_cc_th", "asr", "youtube_cc", "yt", "youtube-cc-by", mode="cc", max_videos=30, max_dur=1500,
-   queries=["สอนภาษาไทย บรรยาย", "สัมภาษณ์ ภาษาไทย", "ข่าว ภาษาไทย", "thai lecture", "tutorial thai programming"]),
+ # --- cyber first: small, high value, quick ---
  S("nvd", "cyber", "cve_nvd", "cyber_nvd", "us-gov-pd", url="https://services.nvd.nist.gov/rest/json/cves/2.0"),
  S("cvelistv5", "cyber", "cve_list", "cyber_cvelist", "cve-terms-of-use", url="https://github.com/CVEProject/cvelistV5"),
  S("cwe", "cyber", "cwe", "cyber_cwe", "mitre-tou", url="https://cwe.mitre.org/data/xml/cwec_latest.xml.zip"),
  S("capec", "cyber", "capec", "cyber_capec", "mitre-tou", url="https://capec.mitre.org/data/xml/capec_latest.xml"),
- S("attack", "cyber", "mitre_attack", "cyber_attack", "mitre-tou",
-   url="https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/enterprise-attack/enterprise-attack.json"),
+ S("attack", "cyber", "mitre_attack", "cyber_attack", "mitre-tou", url="https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/enterprise-attack/enterprise-attack.json"),
  S("cisa_kev", "cyber", "kev", "cyber_kev", "us-gov-pd", url="https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"),
  S("ghsa", "cyber", "advisories_ghsa", "cyber_ghsa", "cc-by-4.0", url="https://codeload.github.com/github/advisory-database/tar.gz/refs/heads/main"),
- S("osv", "cyber", "advisories_osv", "cyber_osv", "cc-by-4.0", ecosystems=["PyPI", "npm", "Go", "crates.io", "Maven", "RubyGems", "Packagist", "NuGet"]),
+ S("osv", "cyber", "advisories_osv", "cyber_osv", "cc-by-4.0", ecosystems=["PyPI", "npm", "Go", "crates.io", "Maven", "RubyGems", "Packagist", "NuGet", "Pub", "Hex"]),
+ # --- llm (Thai/English clean text; long_form bucket = "MTP" long-form text/code) ---
+ S("fineweb2_tha", "llm", "web_th", "hfp", "odc-by", repo="HuggingFaceFW/fineweb-2", files=[FW2], langs={"th"}, max_rows=6_000_000, min_len=300, long_at=4000, url_col="url"),
+ S("fineweb_edu_en", "llm", "web_en", "hfp", "odc-by", repo="HuggingFaceFW/fineweb-edu", files=["sample/10BT/*.parquet"], langs={"en"}, max_rows=4_000_000, min_len=500, long_at=4000, url_col="url"),
+ S("thai_law_ratchakitcha", "llm", "law_th", "hfp", "auto", repo="open-law-data-thailand/soc-ratchakitcha", files=["**/*.parquet"], langs={"th", "en"}, max_rows=500000, min_len=200, long_at=4000),
+ S("thai_law_krisdika", "llm", "law_th", "hfp", "auto", repo="open-law-data-thailand/ocs-krisdika", files=["**/*.parquet"], langs={"th", "en"}, max_rows=200000, min_len=200, long_at=4000),
+ S("pg19_books", "llm", "books_en", "hfp", "auto", repo="emozilla/pg19", files=["data/train-*.parquet"], langs={"en"}, max_rows=60000, min_len=2000, long_at=4000),
+ S("numina_math", "llm", "reasoning_math", "hfp", "apache-2.0", repo="AI-MO/NuminaMath-CoT", files=["data/train-*.parquet"], langs={"en"}, max_rows=900000, min_len=80, mapper="qa:problem:solution"),
+ # --- coding ---
+ S("code_instructions_122k", "coding", "instruct", "hfj", "apache-2.0", repo="TokenBender/code_instructions_122k_alpaca_style", files=["code_instructions_120k.json"], max_rows=120000, min_len=40, mapper="alpaca", code=True),
+ S("react_code_instructions", "coding", "instruct_frontend", "hfj", "mit", repo="cfahlgren1/react-code-instructions", files=["data/*.jsonl"], max_rows=50000, min_len=100, code=True),
+ S("stack_smol_readable", "coding", "pretrain_code", "hfp", "odc-by", repo="BEE-spoke-data/the-stack-smol-xl-readable", files=["data/train-*.parquet"], max_rows=400000, min_len=200, long_at=6000, text_col="text", code=True, row_lic="max_stars_repo_licenses"),
+ S("github_code_clean", "coding", "pretrain_code", "hfp", "per-row", repo="codeparrot/github-code-clean", files=["**/*.parquet"], max_rows=2_000_000, min_len=200, long_at=6000, text_col="code", code=True, row_lic="license"),
+ S("opencodeinstruct", "coding", "instruct", "hfp", "auto", repo="nvidia/OpenCodeInstruct", files=["**/*.parquet"], max_rows=1_500_000, min_len=60, code=True),
+ S("magicoder_oss", "coding", "instruct", "hfp", "auto", repo="ise-uiuc/Magicoder-OSS-Instruct-75K", files=["**/*.jsonl", "**/*.parquet"], max_rows=80000, min_len=60, code=True),
+ S("magicoder_evol", "coding", "instruct", "hfp", "auto", repo="ise-uiuc/Magicoder-Evol-Instruct-110K", files=["**/*.jsonl", "**/*.parquet"], max_rows=120000, min_len=60, code=True),
+ S("codefeedback", "coding", "instruct", "hfp", "auto", repo="m-a-p/CodeFeedback-Filtered-Instruction", files=["**/*.jsonl", "**/*.parquet"], max_rows=200000, min_len=60, code=True),
+ S("acecode", "coding", "instruct", "hfp", "auto", repo="TIGER-Lab/AceCode-87K", files=["**/*.parquet"], max_rows=90000, min_len=60, code=True),
+ S("codeforces_cots", "coding", "reasoning_code", "hfp", "auto", repo="open-r1/codeforces-cots", files=["**/*.parquet"], max_rows=100000, min_len=100, code=True),
+ # --- ocr / vlm (min 64 px, decodable, caption required, perceptual-hash dedup) ---
+ S("iapp_th_handwriting", "ocr", "handwriting_th", "hfp", "apache-2.0", repo="iapp/thai_handwriting_dataset", files=["train-*.parquet"], max_rows=250000, min_len=1, text_col="text", media_col="image"),
+ S("arxiv_2023_ocr", "ocr", "documents_en", "hfp", "auto", repo="SlowGuess/Arxiv_2023_OCR", files=["**/*.parquet"], max_rows=30000, min_len=1, media_col="auto"),
+ S("arxiv_2024_ocr", "ocr", "documents_en", "hfp", "auto", repo="SlowGuess/Arxiv_2024_OCR", files=["**/*.parquet"], max_rows=30000, min_len=1, media_col="auto"),
+ S("jp_money_ocr", "ocr", "documents_ja", "hfp", "auto", repo="Isamu136/Japanese-Political-Money-OCR-with-Qwen", files=["**/*.parquet"], max_rows=30000, min_len=1, media_col="auto"),
+ S("docvqa_single_page", "vlm", "document_vqa", "hfp", "mit", repo="pixparse/docvqa-single-page-questions", files=["data/train-*.parquet"], max_rows=60000, min_len=1, mapper="qa:question:answers", media_col="image"),
+ S("tr_docvqa_synth", "vlm", "document_vqa", "hfp", "auto", repo="Ethosoft/TR-DocVQA-Synth", files=["**/*.parquet"], max_rows=30000, min_len=1, media_col="auto"),
+ S("chartqapro", "vlm", "chart_qa", "hfp", "mit", repo="ahmed-masry/ChartQAPro", files=["data/*.parquet"], max_rows=5000, min_len=1, mapper="qa:Question:Answer", media_col="image"),
+ S("chartography", "vlm", "chart_qa", "hfp", "auto", repo="surgeai/Chartography-v1.1", files=["**/*.parquet"], max_rows=20000, min_len=1, media_col="auto"),
+ S("chartm60k", "vlm", "chart_qa", "hfp", "auto", repo="RuiyangLiang/ChartM60k", files=["**/*.parquet"], max_rows=60000, min_len=1, media_col="auto"),
+ S("website_screenshots", "vlm", "screenshots_ui", "hfp", "mit", repo="Zexanima/website_screenshots_image_dataset", files=["data/*.parquet"], max_rows=10000, min_len=0, mapper="objects", media_col="image"),
+ S("screenshot_training", "vlm", "screenshots_ui", "hfp", "auto", repo="Chrisyichuan/screenshot-training-natural-filtered-4o-40k", files=["**/*.parquet"], max_rows=40000, min_len=1, media_col="auto"),
+ # --- asr ---
+ S("fleurs_th_en", "asr", "speech_th_en", "fleurs", "cc-by-4.0", repo="google/fleurs", sets=[("th_th", "th"), ("en_us", "en")], splits=["dev", "test", "train"], fleurs=True),
+ S("yt_boombignose", "asr", "youtube_owner", "yt", "owner-own-content", channel="https://www.youtube.com/@boombignose/videos", max_videos=1000, mode="owner", langs={"th", "en"}),
+ S("yt_cc", "asr", "youtube_cc", "yt", "youtube-cc-by", mode="cc", max_videos=800, max_dur=3600, langs={"th", "en"},
+   queries=["สอนภาษาไทย บรรยาย", "สัมภาษณ์ ภาษาไทย", "ข่าว ภาษาไทย", "thai lecture", "บรรยาย วิชาการ", "สอนโปรแกรม ภาษาไทย", "python tutorial", "security talk", "machine learning lecture"]),
+ S("yt_standard", "youtube_standard", "speech", "yt", "youtube-standard", mode="std", max_videos=100000, langs={"th", "en"}),
+ # --- ShareAlike area (isolated: <NAS>/rag_sharealike/phase2) ---
+ S("thwiki_clean", "sharealike", "wikipedia_th", "hfp", "cc-by-sa-3.0", repo="pythainlp/thai_wikipedia_clean_20230101", files=["data/*.parquet"], sa=True, langs={"th", "en"}, max_rows=2_000_000, min_len=200, long_at=4000),
+ S("stackexchange_prefs", "sharealike", "stackexchange_qa", "hfp", "cc-by-sa-4.0", repo="HuggingFaceH4/stack-exchange-preferences", files=["data/Stackoverflow.com/*.parquet", "data/security.stackexchange.com/*.parquet", "data/serverfault.com/*.parquet", "data/superuser.com/*.parquet", "data/unix.stackexchange.com/*.parquet", "data/softwareengineering.stackexchange.com/*.parquet", "data/datascience.stackexchange.com/*.parquet", "data/ai.stackexchange.com/*.parquet", "data/thai.stackexchange.com/*.parquet"], sa=True, langs=None, max_rows=3_000_000, min_len=200, mapper="se", code=True),
+ # --- platform_restricted (license=platform-tos, isolated, usernames stripped, tox/nsfw tagged) ---
+ PR("pantip_qa_200k", "pantip", "amitysolution/Pantip_QA_200000_20220220", ["*.csv"], max_rows=300000),
+ PR("pantip_qa_1k", "pantip", "Adun/pantip_qa_1000", ["*.csv"], max_rows=5000),
+ PR("wongnai_reviews", "wongnai", "Wongnai/wongnai_reviews", ["data/train-*.parquet"], max_rows=100000),
+ PR("wisesight_social", "wisesight", "pythainlp/wisesight_sentiment", ["wisesight_sentiment/train-*.parquet"], max_rows=100000, min_len=15),
+ PR("reddit_tech", "reddit", "HuggingFaceGECLM/REDDIT_comments", ["data/programming-*.parquet", "data/netsec-*.parquet", "data/sysadmin-*.parquet", "data/LocalLLaMA-*.parquet", "data/MachineLearning-*.parquet",
+    "data/learnprogramming-*.parquet", "data/cybersecurity-*.parquet", "data/AskNetsec-*.parquet", "data/Thailand-*.parquet", "data/thailand-*.parquet", "data/askscience-*.parquet", "data/explainlikeimfive-*.parquet"], max_rows=3_000_000),
+ PR("hackernews", "hackernews", "open-index/hacker-news", ["data/20*/*.parquet"], max_rows=2_000_000, text_col="text"),
+ S("thai_news_blogs_crawl", "platform_restricted", "web_crawl", "crawl", "platform-tos", restricted=True, langs={"th", "en"}, min_len=300, max_pages=20000,
+   sites=["www.blognone.com", "prachatai.com", "www.thaipbs.or.th", "www.gotoknow.org", "www.bangkokpost.com", "techsauce.co", "www.beartai.com", "brandinside.globish.co.th", "thestandard.co",
+          "www.khaosod.co.th", "www.matichon.co.th", "www.thairath.co.th", "www.sanook.com", "www.kapook.com", "mgronline.com", "pantip.com", "www.dek-d.com", "blockdit.com", "www.jeban.com", "www.wongnai.com",
+          "www.ncsa.or.th", "www.thaicert.or.th", "data.go.th", "www.ratchakitcha.soc.go.th", "www.krisdika.go.th"]),
 ]
 TO_BUY_NOTES = [  # unclear / restricted: recorded as notes, not data
  ("exploit-db", "GPL + working exploit code: out of scope (defensive-only rule)"),
  ("common_voice (HF mirrors)", "gated / account login required; Phase 1 already holds 21k CC0 Thai clips"),
  ("hotdogs/thai-speech-20k", "CC-BY card but transcripts look machine-garbled: quality fail"),
+ ("Facebook, X/Twitter, Instagram, TikTok, LINE OpenChat/VOOM, member-only areas", "need an account/login: not collected"),
+ ("Shopee / Lazada reviews", "anti-bot / robots disallow: not collected"),
+ ("Reddit live crawl", "robots.txt disallows; only archive dumps (HF mirrors) used"),
+ ("Thai podcasts (RSS)", "audio + show notes but no transcripts: no ASR pairs; round 2 if a transcript source is found"),
  ("wikipedia, singletongue/*, Thai wiki", "CC-BY-SA -> ShareAlike area only; not harvested in round 1"),
  ("iapp/thai_handwriting_dataset shards 2+", "licensed OK, deferred for size (9 GB total)"),
  ("DuckerMaster/Thai-Synth-Receipts", "MIT, but 45k tiny files; needs pair-packer, round 2"),
@@ -100,36 +131,82 @@ def normalize(t):
 def lang_id(t):
     s = t[:3000]; th, la = len(TH_RE.findall(s)), len(LAT_RE.findall(s))
     if th + la < 20: return "other"
-    if th / (th + la) > 0.3: return "th"
+    if th / (th + la) > 0.5: return "th"  # confidence threshold: >50% Thai letters
     w = re.findall(r"[a-z]+", s.lower())
     return "en" if w and sum(x in EN_STOP for x in w) / len(w) > 0.08 else "other"
 
-def quality(t, spec):
+SPAM = re.compile(r"สล็อต|บาคาร่า|เว็บพนัน|แทงบอล|หวยออนไลน์|คาสิโน|ufabet|slot gacor|viagra|cialis|porn|xxx|casino|betting|lorem ipsum|เว็บตรง", re.I)
+BOILER = re.compile(r"cookie policy|accept all cookies|enable javascript|all rights reserved|privacy policy|terms of use|subscribe to our newsletter|คุกกี้|นโยบายความเป็นส่วนตัว", re.I)
+GEN_MARK = re.compile(r"auto-?generated|do not edit|generated by|@generated|this file was generated|DO NOT MODIFY", re.I)
+CODE_BAD_EXT = {"json", "csv", "tsv", "xml", "txt", "svg", "lock", "log", "sql", "ipynb", "md", "rst", "yaml", "yml", "toml", "min.js"}
+
+def quality(t, spec, lg="en"):
+    """Gopher/C4-style rule filter. Returns reject reason or None."""
     if len(t) < spec.get("min_len", 1): return "too_short"
     if len(t) > 400_000: return "too_long"
-    if spec.get("code") or spec["kind"].startswith("cyber"): return None
-    letters = sum(c.isalpha() for c in t[:5000])
-    if t and letters / min(len(t), 5000) < 0.5 and not spec.get("media_col"): return "low_alpha"
-    lines = [l for l in t.split("\n") if l.strip()]
-    if len(lines) > 8 and len(set(lines)) / len(lines) < 0.5: return "repetitive"
+    if spec.get("code"): return code_quality(t)
+    if spec["kind"].startswith("cyber") or spec.get("media_col") or spec.get("fleurs"): return None
+    if SPAM.search(t[:20000]): return "spam"
+    if len(BOILER.findall(t[:20000])) >= 3: return "boilerplate"
+    s = t[:20000]; letters = sum(c.isalpha() for c in s)
+    if letters / len(s) < 0.5: return "low_alpha"
+    if (s.count("#") + s.count("...") + s.count("…")) / max(len(s.split()), 1) > 0.1: return "symbol_ratio"
+    lines = [l.strip() for l in t.split("\n") if l.strip()]
+    if len(lines) > 8:
+        if len(set(lines)) / len(lines) < 0.5: return "repetitive"
+        if sum(l[:1] in "-*•·" for l in lines) / len(lines) > 0.9: return "bullet_list"
+        if sum(l.endswith(("...", "…")) for l in lines) / len(lines) > 0.3: return "truncated_lines"
+    if lg == "en":
+        w = s.split()
+        if len(w) >= 50 and sum(any(c.isalpha() for c in x) for x in w) / len(w) < 0.8: return "non_word_ratio"
+        if not 3 <= sum(len(x) for x in w) / max(len(w), 1) <= 10: return "mean_word_len"
+        if sum(x.lower() in EN_STOP for x in w) < 2: return "no_stopwords"  # machine-garbled / not prose
+    if lg == "th" and len(TH_RE.findall(s)) / max(letters, 1) < 0.6: return "mixed_script"
     return None
 
-def simhash(t):
-    s = re.sub(r"\s+", " ", t[:800]); v = [0] * 64
-    for i in range(0, max(len(s) - 4, 1), 2):
-        g = s[i:i + 5].encode(); h = zlib.crc32(g) | (zlib.crc32(g, 7) << 32)
-        for b in range(64): v[b] += 1 if h >> b & 1 else -1
-    return sum(1 << b for b in range(64) if v[b] > 0)
+def code_quality(t):
+    ls = t.split("\n"); mx = max(map(len, ls)); n = len(t)
+    if mx > 1000 or n / len(ls) > 100: return "minified_or_long_lines"
+    if GEN_MARK.search(t[:1500]): return "autogenerated"
+    if not 0.25 <= sum(c.isalnum() for c in t) / n <= 0.9: return "alnum_ratio"
+    return None
+
+_MASKS = [(zlib.crc32(b"mh%d" % i) * 2654435761) & 0xFFFFFFFF for i in range(32)]
+def minhash(t):
+    s = re.sub(r"\s+", " ", t[:3000]); g = {zlib.crc32(s[i:i + 5].encode()) for i in range(0, max(len(s) - 4, 1), 2)}
+    return [min(x ^ m for x in g) for m in _MASKS]
+
+def img_check(b):
+    """min 64px side, decodable, 9x8 dHash. Returns hash hex or '!reason'."""
+    try:
+        from PIL import Image
+        im = Image.open(io.BytesIO(b)); w, h = im.size
+        if min(w, h) < 64: return "!low_resolution"
+        g = im.convert("L").resize((9, 8)); px = list(g.getdata())
+        return "%016x" % sum(1 << (r * 8 + c) for r in range(8) for c in range(8) if px[r * 9 + c] > px[r * 9 + c + 1])
+    except Exception: return "!broken_image"
+
+MENTION = re.compile(r"(?<![\w])/?(?:u|r/u|user)/[\w-]+|@[\w.]{2,30}|\bคุณ\s?[\w]+:\s", re.I)
+BOTSPAM = re.compile(r"i am a bot|this action was performed automatically|^\[(deleted|removed)\]$|ติดต่อสอบถาม.*line|add line @|แอดไลน์", re.I | re.M)
+ILLEGAL = re.compile(r"child (porn|sexual abuse material)|\bcsam\b|เด็ก.{0,10}(โป๊|อนาจาร)", re.I)
+TOXIC = re.compile(r"\b(fuck|shit|bitch|asshole|cunt)\b|เหี้ย|สัส|ควย|ไอ้สัตว์|อีดอก", re.I)
+NSFW = re.compile(r"\b(porn|nsfw|nude|sex)\b|โป๊|เซ็กส์|ภาพเปลือย", re.I)
+def platform_clean(t):
+    """restricted-area text: drop usernames/@mentions, drop deleted/bot/spam/illegal, tag toxic/nsfw (tag, don't delete)."""
+    if ILLEGAL.search(t): return None, "illegal", []
+    if BOTSPAM.search(t): return None, "deleted_or_bot", []
+    if SPAM.search(t): return None, "spam", []
+    t = MENTION.sub("", t); tags = (["toxic"] if TOXIC.search(t) else []) + (["nsfw"] if NSFW.search(t) else [])
+    return t, ("too_short" if len(t) < 40 else None), tags
 
 # ---- state: dedup, cursors, manifest, NAS stats ----
 class State:
     def __init__(s, path):
         path.parent.mkdir(parents=True, exist_ok=True)
-        s.c = sqlite3.connect(path); s.c.execute("pragma journal_mode=wal")
+        s.c = sqlite3.connect(path, timeout=120); s.c.execute("pragma journal_mode=wal")
         s.c.executescript("""create table if not exists seen(sha text primary key, source text);
         create table if not exists sim(b0 int,b1 int,b2 int,b3 int,h text);
-        create index if not exists i0 on sim(b0);create index if not exists i1 on sim(b1);
-        create index if not exists i2 on sim(b2);create index if not exists i3 on sim(b3);
+        create table if not exists mh(k int, d int);create index if not exists imh on mh(k);
         create table if not exists cursor(source text primary key, v text);
         create table if not exists manifest(source text primary key, category text, subcategory text, license text, url text,
           rows int default 0, bytes int default 0, files int default 0, hours real default 0, rejects text default '{}', updated text);
@@ -152,11 +229,16 @@ class State:
     def dup(s, sha, text, near):
         if sha in s.p1: return "dup_phase1"
         if s.c.execute("select 1 from seen where sha=?", (sha,)).fetchone(): return "dup_exact"
-        if near and len(text) >= 200:
-            h = simhash(text); b = [(h >> (16 * i)) & 0xFFFF for i in range(4)]
-            for r in s.c.execute("select h from sim where b0=? or b1=? or b2=? or b3=?", b):
-                if bin(int(r[0]) ^ h).count("1") <= 3: return "dup_near"
-            s.c.execute("insert into sim values(?,?,?,?,?)", (*b, str(h)))
+        if near and len(text) >= 200: return s.nearcheck(text)
+        return None
+    def nearcheck(s, text, insert=True):
+        sig = minhash(text); ks = [(i << 32) | zlib.crc32(repr(sig[i * 4:i * 4 + 4]).encode()) for i in range(8)]
+        hits = {}
+        for k in ks:
+            for (d,) in s.c.execute("select d from mh where k=?", (k,)): hits[d] = hits.get(d, 0) + 1
+        if any(v >= 2 for v in hits.values()): return "dup_near"
+        if insert:
+            did = (s.c.execute("select coalesce(max(d),0)+1 from mh").fetchone()[0]); s.c.executemany("insert into mh values(?,?)", [(k, did) for k in ks])
         return None
     def mark(s, sha, src): s.c.execute("insert or ignore into seen values(?,?)", (sha, src))
     def manifest(s, spec, rows=0, bytes_=0, files=0, hours=0.0, rej=None):
@@ -193,17 +275,26 @@ class Nas:
                 s.pauses += 1; s.st.put("nas_pauses", s.pauses); print(f"NAS PAUSE p50={v}ms", flush=True); time.sleep(120)
             else: time.sleep(20)
         du = shutil.disk_usage(NAS)
-        if du.free < MIN_FREE: sys.exit(f"NAS free {du.free / GiB:.0f}GiB < 1.5TiB: stop")
-        if s.st.get("added", 0) > MAX_ADD: sys.exit("phase2 1TiB cap reached")
+        if du.free < MIN_FREE: sys.exit(f"NAS free {du.free / GiB:.0f}GiB < 1TiB: stop")
+        while stage_used() > MAX_STAGE: print("staging cap, waiting", flush=True); time.sleep(60)
     def put(s, local, rel):
         """copy staging file to NAS (tmp + rename), verify size, delete staging."""
         local = Path(local); sz = local.stat().st_size
         if DRY: local.unlink(); return sz
-        s.gate(); dst = P2 / rel; dst.parent.mkdir(parents=True, exist_ok=True); tmp = dst.with_name(dst.name + ".part")
+        s.gate(); dst = root_for(rel); dst.parent.mkdir(parents=True, exist_ok=True); tmp = dst.with_name(dst.name + ".part")
         with open(local, "rb") as a, open(tmp, "wb") as b:
             while ch := a.read(8 << 20): b.write(ch); time.sleep(0.02)
         if tmp.stat().st_size != sz: sys.exit(f"verify failed {rel}")
         os.replace(tmp, dst); local.unlink(); s.st.put("added", s.st.get("added", 0) + sz); return sz
+
+def root_for(rel):
+    """isolation: ShareAlike / youtube_standard / platform_restricted live outside the commercial-safe phase2/ tree."""
+    if rel.startswith(("youtube_standard/", "platform_restricted/")): return NAS / rel
+    if rel.startswith("sharealike/"): return NAS / "rag_sharealike" / "phase2" / rel[len("sharealike/"):]
+    return P2 / rel
+def nas_rel(rel): return str(root_for(rel).relative_to(NAS))
+AREAS = {"phase2": P2 / "catalog" / "CATEGORY_INDEX.json", "youtube_standard": NAS / "youtube_standard" / "INDEX.json",
+         "platform_restricted": NAS / "platform_restricted" / "INDEX.json", "sharealike": NAS / "rag_sharealike" / "phase2" / "INDEX.json"}
 
 def stage_used(): return sum(f.stat().st_size for f in STAGE.rglob("*") if f.is_file()) if STAGE.exists() else 0
 
@@ -221,15 +312,25 @@ class Sink:
     def add(s, text, fields=None, media=None, ext="jpg", url="", lic=None, sub=None, extra=None, near=True, rec_lang=None):
         sp = s.spec
         text = normalize(text) if text else ""
+        if sp.get("restricted") and text:
+            text, why, tags = platform_clean(text)
+            if why: return s.reject(why)
+            if tags: fields = {**(fields or {}), "tags": tags}
         if not text and not media: return s.reject("empty")
-        why = quality(text, sp) if text else None
         lg = rec_lang or ("code" if sp.get("code") else lang_id(text) if text else "other")
+        why = quality(text, sp, lg) if text else None
         if not why and sp.get("langs") and lg not in sp["langs"] and text and not sp.get("code"): why = "lang_mismatch"
         if why: return s.reject(why)
+        ph = None
+        if media and ext in ("jpg", "png"):
+            ph = img_check(media)
+            if ph.startswith("!"): return s.reject(ph[1:])
+            if s.st.c.execute("select 1 from seen where sha=?", ("ph:" + ph,)).fetchone(): return s.reject("dup_image_phash")
         sha = hashlib.sha256((text + "\0").encode() + (media or b"")).hexdigest()
         why = s.st.dup(sha, text, near and not media)
         if why: return s.reject(why)
         s.st.mark(sha, sp["id"])
+        if ph: s.st.mark("ph:" + ph, sp["id"])
         sub = sub or sp["subcategory"]
         if sp.get("long_at") and len(text) >= sp["long_at"]: sub = "long_form"  # "MTP" interpretation: long-form clean text/code
         rec = dict(id=f"{sp['id']}:{sha[:16]}", category=sp["category"], subcategory=sub, source=sp["id"], license=lic or sp["license"],
@@ -241,7 +342,7 @@ class Sink:
             if s.tar is None:
                 s.mk += 1; s.tarp = s.dir / f"{sp['id']}-{RUN}-m{s.mk:04d}.tar"; s.tar = tarfile.open(s.tarp, "w")
             name = f"{sha[:24]}.{ext}"; ti = tarfile.TarInfo(name); ti.size = len(media); s.tar.addfile(ti, io.BytesIO(media))
-            rec["media"] = f"phase2/{sp['category']}/{sp['subcategory']}/{s.tarp.name}#{name}"
+            rec["media"] = nas_rel(f"{rec['category']}/{sub}/{s.tarp.name}") + "#" + name
             if s.tar.fileobj.tell() > (256 << 20): s._close_tar()
         if s.fh is None: s.jp = s.dir / f"{sp['id']}-{RUN}-{s.k:04d}.jsonl"; s.fh = open(s.jp, "w")
         s.fh.write(json.dumps(rec, ensure_ascii=False) + "\n"); s.rows += 1
@@ -260,6 +361,8 @@ class Sink:
         shutil.rmtree(s.dir, ignore_errors=True)
 
 # ---- generic row mapping ----
+PAIRS = [("instruction", "output"), ("instruction", "response"), ("query", "response"), ("problem", "solution"), ("question", "answer"),
+         ("prompt", "completion"), ("prompt", "response"), ("Question", "Answer"), ("question", "answers"), ("query", "answer")]
 def row_text(r, spec):
     m = spec.get("mapper", "")
     if m.startswith("qa:"):
@@ -269,26 +372,53 @@ def row_text(r, spec):
     if m == "alpaca":
         i = r.get("instruction", ""); inp = r.get("input", ""); o = r.get("output", "")
         return f"{i}\n{inp}\n\n{o}".strip(), {"instruction": i, "input": inp, "output": o}
+    if m == "se":
+        strip = lambda x: re.sub(r"<[^>]+>", " ", x or "")
+        an = sorted(r.get("answers") or [], key=lambda a: -(a.get("pm_score") or 0))
+        if not an: return "", None
+        return f"Question: {strip(r.get('question'))}\n\nAnswer: {strip(an[0].get('text'))}", {"date": r.get("date")}
     if m == "objects": return "", {"objects": json.dumps(r.get("objects"), ensure_ascii=False)[:2000], "w": r.get("width"), "h": r.get("height")}
     tc = spec.get("text_col")
     if tc: return r.get(tc) or "", None
-    if "messages" in r and r["messages"]:
-        return "\n".join(f"{x.get('role', x.get('from', ''))}: {x.get('content', x.get('value', ''))}" for x in r["messages"]), None
-    for k in ("text", "content", "output"):
-        if r.get(k): return r[k], None
-    return " ".join(str(v) for v in r.values() if isinstance(v, str)), None
+    for k in ("messages", "conversations"):
+        if r.get(k) and isinstance(r[k], list):
+            return "\n".join(f"{x.get('role', x.get('from', ''))}: {x.get('content', x.get('value', ''))}" for x in r[k]), None
+    for q, a in PAIRS:
+        if r.get(q) and r.get(a):
+            qv = r[q][0] if isinstance(r[q], list) else r[q]; av = r[a][0] if isinstance(r[a], list) else r[a]
+            return f"{qv}\n\n{av}", {"question": str(qv)[:2000]}
+    for k in ("text", "content", "code", "output", "caption", "ocr", "body", "comment", "review_body", "message"):
+        if isinstance(r.get(k), str) and r[k]: return r[k], None
+    return " ".join(v for k, v in r.items() if isinstance(v, str) and not re.search(r"author|user|name|(^|_)id$|link|url|flair|permalink|license", k, re.I))[:20000], None
 
 def lic_row_ok(spec, r):
     col = spec.get("row_lic")
     if not col: return True
-    ls = [x.lower() for x in (r.get(col) or [])]
+    v = r.get(col); ls = [x.lower() for x in ([v] if isinstance(v, str) else (v or []))]
     return bool(ls) and all(x in CODE_LIC for x in ls)
 
 def check_repo_license(spec):
     from huggingface_hub import HfApi
     i = HfApi().dataset_info(spec["repo"]); lic = [t[8:] for t in i.tags if t.startswith("license:")]
-    if i.gated or not lic or lic[0] not in OK_LIC or any(x in lic[0] for x in SHAREALIKE) or lic[0] != spec["license"]:
+    card = lic[0] if lic else None
+    if spec.get("restricted") or spec.get("sa"):  # isolated areas: only gated=False required; card license recorded, label forced
+        if i.gated: raise RuntimeError(f"gated {spec['repo']}")
+        if spec.get("sa") and card not in ("cc-by-sa-3.0", "cc-by-sa-4.0"): raise RuntimeError(f"sa gate {card}")
+        spec["card_license"] = card; return
+    if i.gated or (card not in OK_LIC and not spec.get("row_lic")) or (card and any(x in card for x in SHAREALIKE)):
         raise RuntimeError(f"license gate: {spec['repo']} card={lic} gated={i.gated}")
+    if spec["license"] == "auto": spec["license"] = card or "per-row"
+    elif card and card != spec["license"] and not spec.get("row_lic"): raise RuntimeError(f"license mismatch {spec['repo']} {card}")
+
+def expand(spec, fs):
+    out = []
+    for f in spec["files"]:
+        if "*" in f:
+            g = sorted(x.split(spec["repo"] + "/", 1)[1] for x in fs.glob(f"datasets/{spec['repo']}/{f}"))
+            if any("train" in x for x in g): g = [x for x in g if "train" in x]
+            out += g
+        else: out.append(f)
+    return [x for x in out if x.endswith((".parquet", ".json", ".jsonl", ".csv"))]
 
 def harvest_hf(spec, st, nas):
     import pyarrow.parquet as pq
@@ -296,39 +426,66 @@ def harvest_hf(spec, st, nas):
     check_repo_license(spec); sk = Sink(spec, st, nas); cur = st.cur(spec["id"]); fs = HfFileSystem()
     mc = spec.get("media_col"); fi0, rg0 = cur.get("file", 0), cur.get("rg", 0)
     try:
-        for fi, f in enumerate(spec["files"]):
-            if fi < fi0: continue
-            if spec["kind"] == "hfp":
-                pf = pq.ParquetFile(fs.open(f"datasets/{spec['repo']}/{f}"))
-                for rg in range(rg0 if fi == fi0 else 0, pf.num_row_groups):
-                    nas.gate()
-                    for r in pf.read_row_group(rg).to_pylist():
+        files = expand(spec, fs); print(f"[{spec['id']}] {len(files)} files from {fi0}", flush=True)
+        for fi, f in enumerate(files):
+            if fi < fi0 or sk.full(): continue
+            try:
+                if f.endswith(".parquet"):
+                    pf = pq.ParquetFile(fs.open(f"datasets/{spec['repo']}/{f}"))
+                    for rg in range(rg0 if fi == fi0 else 0, pf.num_row_groups):
+                        nas.gate()
+                        for b in pf.iter_batches(batch_size=512, row_groups=[rg]):
+                            for r in b.to_pylist():
+                                if sk.full(): break
+                                feed(spec, sk, r, mc)
+                        st.setcur(spec["id"], {"file": fi, "rg": rg + 1})
+                        if sk.full(): break
+                else:
+                    p = hf_hub_download(spec["repo"], f, repo_type="dataset", local_dir=str(STAGE / "dl"))
+                    if p.endswith(".csv"): import csv; csv.field_size_limit(10**8); rows = csv.DictReader(open(p, encoding="utf8", errors="ignore"))
+                    else: rows = json.load(open(p)) if p.endswith(".json") else (json.loads(l) for l in open(p))
+                    for r in rows:
                         if sk.full(): break
                         feed(spec, sk, r, mc)
-                    st.setcur(spec["id"], {"file": fi, "rg": rg + 1})
-                    if sk.full(): break
-            else:
-                p = hf_hub_download(spec["repo"], f, repo_type="dataset", local_dir=str(STAGE / "dl"))
-                rows = json.load(open(p)) if p.endswith(".json") else (json.loads(l) for l in open(p))
-                for n, r in enumerate(rows):
-                    if sk.full(): break
-                    if n < cur.get("row", 0) and fi == fi0: continue
-                    feed(spec, sk, r, mc)
-                os.unlink(p)
-            if sk.full(): break
+                    os.unlink(p)
+            except Exception as e: print(f"[{spec['id']}] file {f} skipped: {type(e).__name__} {str(e)[:100]}", flush=True)
             st.setcur(spec["id"], {"file": fi + 1, "rg": 0})
     finally: sk.close()
 
 def feed(spec, sk, r, mc):
     if not lic_row_ok(spec, r): return sk.reject("row_license")
+    if spec.get("code") and str(r.get("ext", "")).lower().lstrip(".") in CODE_BAD_EXT: return sk.reject("data_file")
     text, fields = row_text(r, spec); media = None; ext = "jpg"
     if mc:
-        v = r.get(mc); media = v.get("bytes") if isinstance(v, dict) else v
-        if not media: return sk.reject("no_media")
+        v = r.get(mc) if mc != "auto" else next((x for k, x in r.items() if k in ("image", "img", "images", "picture", "png") and x), None)
+        if isinstance(v, list) and v: v = v[0]
+        media = v.get("bytes") if isinstance(v, dict) else v
+        if not isinstance(media, (bytes, bytearray)) or not media: return sk.reject("no_media")
         ext = "png" if media[:4] == b"\x89PNG" else "jpg"
+        if not text.strip(): return sk.reject("no_caption")
     sk.add(text, fields, media, ext, url=r.get(sk.spec.get("url_col", "-"), "") or "")
 
-# ---- ASR: FLEURS ----
+# ---- ASR filters ----
+import wave, array
+def speech_ok(wav):
+    """1-30 s, >=30% active 20 ms frames (cheap energy VAD). Returns (reason|None, seconds)."""
+    try:
+        w = wave.open(io.BytesIO(wav)); n = w.getnframes(); sec = n / w.getframerate(); pcm = array.array("h"); pcm.frombytes(w.readframes(n))
+    except Exception: return "broken_audio", 0
+    if not 1 <= sec <= 30: return "duration_out_of_range", sec
+    fr = [(sum(x * x for x in pcm[i:i + 320]) / 320) ** 0.5 for i in range(0, len(pcm) - 320, 320)]
+    thr = max(150, 0.15 * sorted(fr)[int(len(fr) * 0.95)]) if fr else 1e9
+    return (None if fr and sum(f > thr for f in fr) / len(fr) >= 0.3 else "silence"), sec
+
+def add_audio(sk, text, wav, dur, lg, sp, loc):
+    """FLEURS: transcript required, duration/VAD gate, stored as 16k mono flac."""
+    why, sec = speech_ok(wav)
+    if why: return sk.reject(why)
+    if not text.strip(): return sk.reject("no_transcript")
+    flac = subprocess.run(["ffmpeg", "-v", "error", "-i", "pipe:0", "-ar", "16000", "-ac", "1", "-f", "flac", "pipe:1"], input=wav, capture_output=True).stdout
+    before = sk.rows; sk.add(text, {"duration_s": round(sec, 2), "split": sp, "locale": loc}, flac, "flac", url="https://huggingface.co/datasets/google/fleurs", near=False, rec_lang=lg)
+    if sk.rows > before: sk.hours += sec / 3600
+
 def harvest_fleurs(spec, st, nas):
     from huggingface_hub import hf_hub_download
     check_repo_license(spec); sk = Sink(spec, st, nas); done = st.cur(spec["id"]).get("done", [])
@@ -341,68 +498,131 @@ def harvest_fleurs(spec, st, nas):
                 tr = {}
                 for l in open(tsv, encoding="utf8"):
                     c = l.rstrip("\n").split("\t")
-                    if len(c) >= 4: tr[c[1]] = c[3]  # file name -> normalized transcript (col 3 raw: c[2])
+                    if len(c) >= 4: tr[c[1]] = c[3]
                 tp = hf_hub_download(spec["repo"], f"data/{loc}/audio/{sp}.tar.gz", repo_type="dataset", local_dir=str(STAGE / "dl"))
                 with tarfile.open(tp) as t:
                     for m in t:
                         if not m.isfile() or not m.name.endswith(".wav"): continue
-                        wav = t.extractfile(m).read(); fn = os.path.basename(m.name); dur = max(len(wav) - 44, 0) / 32000.0
-                        add_audio(sk, tr.get(fn, ''), wav, dur, lg, sp, loc)
+                        wav = t.extractfile(m).read(); fn = os.path.basename(m.name)
+                        add_audio(sk, tr.get(fn, ""), wav, 0, lg, sp, loc)
                         if DRY and sk.rows >= 5: break
                 os.unlink(tp); st.setcur(spec["id"], {"done": done + [key]}); done.append(key)
     finally: sk.close()
 
-def add_audio(sk, text, wav, dur, lg, sp, loc):
-    """store 16k mono flac via ffmpeg (FLEURS wavs are already 16 kHz mono)."""
-    flac = subprocess.run(["ffmpeg", "-v", "error", "-i", "pipe:0", "-ar", "16000", "-ac", "1", "-f", "flac", "pipe:1"], input=wav, capture_output=True).stdout
-    before = sk.rows; sk.add(text, {"duration_s": round(dur, 2), "split": sp, "locale": loc}, flac, "flac", url="https://huggingface.co/datasets/google/fleurs", near=False, rec_lang=lg)
-    if sk.rows > before: sk.hours += dur / 3600
-
-# ---- ASR: YouTube (owner channel + CC-licensed only; audio only; no cookies) ----
+# ---- ASR: YouTube. owner + CC -> commercial-safe asr/; standard-license channels -> isolated youtube_standard/ ----
 YT = ["yt-dlp", "--no-warnings", "--no-cookies", "--sleep-requests", "1", "--sleep-interval", "5", "--max-sleep-interval", "15", "--limit-rate", "2M"]
 CC_SP = "EgIwAQ%253D%253D"  # YouTube search filter: Creative Commons
+BOT = re.compile(r"sign in to confirm|not a bot|HTTP Error 429|Too Many Requests|confirm you.re not", re.I)
+class Blocked(Exception): pass
+def yt(args, retry=True):
+    """one yt-dlp call, no cookies. On bot-check/429: back off 3 h once (no evasion), then stop the source."""
+    r = subprocess.run(YT + args, capture_output=True, text=True)
+    if BOT.search(r.stderr or ""):
+        print(f"YT_BACKOFF {RUN}: {r.stderr[-120:].strip()}", flush=True)
+        if not retry or DRY: raise Blocked()
+        time.sleep(3 * 3600); return yt(args, retry=False)
+    return r
 def yt_json(url, n=None):
-    a = YT + ["--flat-playlist", "-J"] + (["--playlist-end", str(n)] if n else []) + [url]
-    o = subprocess.run(a, capture_output=True, text=True).stdout
+    r = yt(["--flat-playlist", "-J"] + (["--playlist-end", str(n)] if n else []) + [url]); o = r.stdout
     return json.loads(o) if o.strip().startswith("{") else {}
 
-def harvest_yt(spec, st, nas):
-    sk = Sink(spec, st, nas); done = set(st.cur(spec["id"]).get("done", [])); n = 0; cap = 2 if DRY else spec["max_videos"]
-    cands = []
-    if spec["mode"] == "owner": cands = [e["id"] for e in yt_json(spec["channel"], cap + len(done)).get("entries", []) if e]
-    else:
-        for q in spec["queries"]:
-            u = f"https://www.youtube.com/results?search_query={q.replace(' ', '+')}&sp={CC_SP}"
-            cands += [e["id"] for e in yt_json(u, 15).get("entries", []) if e and e.get("id")]
+STD_QUERIES = ["บรรยาย ภาษาไทย", "สัมภาษณ์ ภาษาไทย", "พอดแคสต์ ภาษาไทย", "ข่าว ภาษาไทย", "สารคดี ภาษาไทย", "เล่าเรื่อง ภาษาไทย", "TEDx Thailand", "สอนเขียนโปรแกรม",
+    "สอน python ภาษาไทย", "AI ภาษาไทย", "ความปลอดภัยไซเบอร์ ภาษาไทย", "สอนทำอาหาร", "ธุรกิจ การเงิน ภาษาไทย", "สุขภาพ แพทย์ ให้ความรู้", "cybersecurity conference talk",
+    "python tutorial", "DEF CON talk", "CVE explained", "kubernetes talk", "LLM tutorial", "machine learning lecture", "secure coding talk", "reverse engineering lecture (defensive)", "devsecops talk"]
+
+def seg_events(path):
+    ev = []
+    for e in json.load(open(path)).get("events", []):
+        t = "".join(x.get("utf8", "") for x in e.get("segs", [])).replace("\n", " ").strip()
+        if t and "tStartMs" in e: ev.append((e["tStartMs"] / 1000, (e["tStartMs"] + e.get("dDurationMs", 0)) / 1000, t))
+    ev.sort(); out = []
+    for s0, e0, t in ev:
+        if out and s0 - out[-1][1] < 0.6 and e0 - out[-1][0] <= 20: out[-1] = (out[-1][0], max(out[-1][1], e0), out[-1][2] + " " + t)
+        else: out.append((s0, e0, t))
+    return [x for x in out if 1 <= x[1] - x[0] <= 30]
+
+def silences(path):
+    o = subprocess.run(["ffmpeg", "-i", str(path), "-af", "silencedetect=noise=-35dB:d=0.4", "-f", "null", "-"], capture_output=True, text=True).stderr
+    st_, out = None, []
+    for l in o.splitlines():
+        m = re.search(r"silence_start: ([\d.]+)", l)
+        if m: st_ = float(m.group(1))
+        m = re.search(r"silence_end: ([\d.]+)", l)
+        if m and st_ is not None: out.append((st_, float(m.group(1)))); st_ = None
+    return out
+
+def process_video(spec, sk, st, nas, vid, meta, mode):
+    """download audio (+subs), cut subtitle-aligned 1-30 s opus segments, VAD-gate, store."""
+    sub_m, sub_a = meta.get("subtitles") or {}, meta.get("automatic_captions") or {}
+    hint = (meta.get("language") or "")[:2]
+    pick = next(((lg, True) for lg in [hint, "th", "en"] if lg in ("th", "en") and lg in sub_m), None) or next(((lg, False) for lg in [hint, "th", "en"] if lg in ("th", "en") and lg in sub_a), None)
+    if not pick: return sk.reject("yt_no_subtitles")
+    lg, manual = pick; d = STAGE / "yt" / vid; d.mkdir(parents=True, exist_ok=True)
     try:
-        for vid in dict.fromkeys(cands):
-            if n >= cap: break
-            if vid in done: continue
-            meta = json.loads(subprocess.run(YT + ["-J", "--skip-download", f"https://www.youtube.com/watch?v={vid}"], capture_output=True, text=True).stdout or "{}")
-            lic = (meta.get("license") or "").lower()
-            if spec["mode"] == "cc" and (CC_YT not in lic or (meta.get("duration") or 0) > spec["max_dur"]): sk.reject("yt_not_cc_or_long"); done.add(vid); continue
-            if spec["mode"] == "owner" and "boombignose" not in (meta.get("channel") or "").lower(): sk.reject("yt_not_owner"); done.add(vid); continue
-            d = STAGE / "yt" / vid; d.mkdir(parents=True, exist_ok=True)
-            subprocess.run(YT + ["-f", "bestaudio", "-x", "--audio-format", "flac", "--postprocessor-args", "ExtractAudio:-ar 16000 -ac 1",
-                                 "--write-subs", "--sub-langs", "th,en", "--sub-format", "vtt/srt", "-o", str(d / "%(id)s.%(ext)s"),
-                                 f"https://www.youtube.com/watch?v={vid}"], capture_output=True)
-            fl = d / f"{vid}.flac"
-            if not fl.exists(): sk.reject("yt_download_failed"); shutil.rmtree(d, ignore_errors=True); continue
-            sub = [str(p.name) for p in d.glob("*.vtt")] + [str(p.name) for p in d.glob("*.srt")]
-            base = f"{spec['category']}/{spec['subcategory']}/{vid}"
-            sz = nas.put(fl, base + ".flac"); fz = 1
-            for p in d.iterdir(): sz += nas.put(p, f"{base}.{p.name.split('.', 1)[1]}"); fz += 1
-            dur = float(meta.get("duration") or 0)
-            rec = dict(id=f"{spec['id']}:{vid}", category="asr", subcategory=spec["subcategory"], source=spec["id"], license=meta.get("license") or spec["license"],
-                       url=f"https://www.youtube.com/watch?v={vid}", sha256=hashlib.sha256(vid.encode()).hexdigest(), lang=meta.get("language") or "",
-                       audio=f"phase2/{base}.flac", subtitles=[f"phase2/{base}.{s.split('.', 1)[1]}" for s in sub],
-                       fields=dict(channel=meta.get("channel"), channel_id=meta.get("channel_id"), video_id=vid, upload_date=meta.get("upload_date"),
-                                   duration_s=dur, title=meta.get("title"), yt_license=meta.get("license")))
-            if sk.fh is None: sk.jp = sk.dir / f"{spec['id']}-{RUN}-{sk.k:04d}.jsonl"; sk.fh = open(sk.jp, "w")
-            sk.fh.write(json.dumps(rec, ensure_ascii=False) + "\n"); sk.rows += 1; sk.hours += dur / 3600; sk.bytes += sz; sk.files += fz
-            shutil.rmtree(d, ignore_errors=True); done.add(vid); n += 1; st.setcur(spec["id"], {"done": sorted(done)})
-    finally:
-        st.setcur(spec["id"], {"done": sorted(done)}); sk.close()
+        yt(["-x", "--audio-format", "opus", "--postprocessor-args", "ExtractAudio:-ar 16000 -ac 1", "--write-subs" if manual else "--write-auto-subs", "--sub-langs", lg,
+            "--sub-format", "json3", "-o", str(d / "%(id)s.%(ext)s"), f"https://www.youtube.com/watch?v={vid}"])
+        au, sj = d / f"{vid}.opus", d / f"{vid}.{lg}.json3"
+        if not au.exists() or not sj.exists(): return sk.reject("yt_download_failed")
+        sil = silences(au); sub = spec["subcategory"]; sl = sub + ("" if manual else "_auto")
+        for s0, e0, t in seg_events(sj):
+            ov = sum(max(0, min(e0, b) - max(s0, a)) for a, b in sil)
+            if ov / (e0 - s0) > 0.7: sk.reject("silence_or_music"); continue
+            opus = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{s0:.2f}", "-t", f"{e0 - s0:.2f}", "-i", str(au), "-ar", "16000", "-ac", "1", "-c:a", "libopus", "-b:a", "32k", "-f", "ogg", "pipe:1"], capture_output=True).stdout
+            before = sk.rows
+            sk.add(t, dict(channel=meta.get("channel"), channel_id=meta.get("channel_id"), video_id=vid, upload_date=meta.get("upload_date"), start=round(s0, 2), end=round(e0, 2),
+                           duration_s=round(e0 - s0, 2), yt_license=meta.get("license"), auto_caption=not manual, sub_lang=lg, title=(meta.get("title") or "")[:200]),
+                   opus, "opus", url=f"https://www.youtube.com/watch?v={vid}", lic=("youtube-standard" if mode == "std" else meta.get("license") or spec["license"]),
+                   sub=sl, near=False)
+            if sk.rows > before: sk.hours += (e0 - s0) / 3600; sk.rej["_hours_manual"] = sk.rej.get("_hours_manual", 0) + ((e0 - s0) / 3600 if manual else 0)
+        nas.put(sj, f"{spec['category']}/{sl}/subs/{vid}.{lg}.json3")
+    finally: shutil.rmtree(d, ignore_errors=True)
+
+def video_ok(meta, mode, spec):
+    if meta.get("availability") not in (None, "public", "unlisted") : return "yt_not_public"
+    if (meta.get("age_limit") or 0) >= 18: return "yt_age_gated"
+    if meta.get("is_live") or meta.get("live_status") in ("is_live", "is_upcoming"): return "yt_live"
+    if (meta.get("duration") or 0) > spec.get("max_dur", 7200): return "yt_too_long"
+    lic = (meta.get("license") or "").lower()
+    if mode == "cc" and CC_YT not in lic: return "yt_not_cc"
+    if mode == "owner" and "boombignose" not in (meta.get("channel") or "").lower(): return "yt_not_owner"
+    return None
+
+def harvest_yt(spec, st, nas):
+    sk = Sink(spec, st, nas); mode = spec["mode"]; cap = 2 if DRY else spec["max_videos"]; n = 0
+    def todo(vids):
+        return [v for v in vids if not st.c.execute("select 1 from seen where sha=?", ("yt:" + v,)).fetchone()]
+    try:
+        if mode == "owner": groups = [("owner", yt_json(spec["channel"], cap)["entries"])]
+        else:
+            chans = st.get(f"yt_ch_{mode}", {})
+            for q in (spec["queries"] if mode == "cc" else STD_QUERIES)[: (1 if DRY else 99)]:
+                u = f"https://www.youtube.com/results?search_query={q.replace(' ', '+')}" + (f"&sp={CC_SP}" if mode == "cc" else "")
+                for e in yt_json(u, 30).get("entries", []):
+                    if e and e.get("id"):
+                        cid = e.get("channel_id") or e["id"]; c = chans.setdefault(cid, {"name": e.get("channel"), "vids": [], "manual": None}); c["vids"].append(e["id"])
+            st.put(f"yt_ch_{mode}", chans)
+            def prio(kv):  # manual-subtitle channels first (probe one video per channel)
+                c = kv[1]
+                if c["manual"] is None and c["vids"]:
+                    m = json.loads(yt(["-J", "--skip-download", f"https://www.youtube.com/watch?v={c['vids'][0]}"]).stdout or "{}")
+                    c["manual"] = any(l in (m.get("subtitles") or {}) for l in ("th", "en"))
+                return not c["manual"]
+            order = sorted(chans.items(), key=prio) if mode == "std" else list(chans.items())
+            st.put(f"yt_ch_{mode}", chans)
+            groups = []
+            for cid, c in order:
+                vids = c["vids"] if mode == "cc" else [x["id"] for x in yt_json(f"https://www.youtube.com/channel/{cid}/videos", 500).get("entries", []) if x]
+                groups.append((cid, [{"id": v} for v in vids]))
+        for gname, ents in groups:
+            for e in todo([x["id"] for x in ents if x]):
+                if n >= cap: return
+                meta = json.loads(yt(["-J", "--skip-download", f"https://www.youtube.com/watch?v={e}"]).stdout or "{}")
+                why = video_ok(meta, mode, spec) if meta else "yt_meta_failed"
+                if why: sk.reject(why)
+                else: process_video(spec, sk, st, nas, e, meta, mode); n += 1
+                st.mark("yt:" + e, spec["id"]); st.c.commit()
+    except Blocked: print(f"[{spec['id']}] stopped: YouTube bot-check/429, resume later", flush=True)
+    finally: sk.close()
 
 # ---- cyber feeds (defensive metadata only: descriptions, mappings; no exploit code) ----
 import requests
@@ -529,27 +749,91 @@ def harvest_cyber(spec, st, nas):
                 if DRY: break
     finally: sk.close()
 
+# ---- polite robots-aware crawler for public no-login sites (restricted area, platform-tos) ----
+from html.parser import HTMLParser
+from urllib import robotparser
+CRAWL_UA = "DataFactoryResearchBot/1.0 (polite; honors robots.txt)"
+class _Txt(HTMLParser):
+    def __init__(s): super().__init__(); s.skip = 0; s.out = []; s.title = ""; s.t = False; s.date = ""
+    def handle_starttag(s, tag, a):
+        if tag in ("script", "style", "nav", "footer", "header", "aside", "form", "noscript"): s.skip += 1
+        if tag == "title": s.t = True
+        if tag == "meta" and dict(a).get("property") in ("article:published_time", "og:published_time"): s.date = dict(a).get("content", "")[:10]
+    def handle_endtag(s, tag):
+        if tag in ("script", "style", "nav", "footer", "header", "aside", "form", "noscript") and s.skip: s.skip -= 1
+        if tag == "title": s.t = False
+        if tag in ("p", "h1", "h2", "h3", "li", "br"): s.out.append("\n")
+    def handle_data(s, d):
+        if s.t: s.title += d
+        elif not s.skip: s.out.append(d)
+def page_text(html):
+    p = _Txt(); p.feed(html); body = "\n".join(l.strip() for l in "".join(p.out).split("\n") if len(l.strip()) > 30)
+    return p.title.strip(), body, p.date
+
+def harvest_crawl(spec, st, nas):
+    sk = Sink(spec, st, nas); cap = 3 if DRY else spec["max_pages"]; sites = {}
+    try:
+        for dom in spec["sites"]:
+            rp = robotparser.RobotFileParser(f"https://{dom}/robots.txt")
+            try: rp.read()
+            except Exception: sk.reject(f"robots_unreadable:{dom}"); continue
+            if not rp.can_fetch(CRAWL_UA, f"https://{dom}/"): sk.reject(f"robots_disallow:{dom}"); continue
+            maps = (rp.site_maps() or []) or [f"https://{dom}/sitemap.xml"]; urls = []
+            for m in maps[:3]:
+                try:
+                    for loc in re.findall(r"<loc>\s*([^<\s]+)\s*</loc>", get(m).text)[:20000]:
+                        if loc.endswith(".xml") or "sitemap" in loc:
+                            try: urls += re.findall(r"<loc>\s*([^<\s]+)\s*</loc>", get(loc).text)[:5000]
+                            except Exception: pass
+                        else: urls.append(loc)
+                except Exception: pass
+            sites[dom] = dict(rp=rp, q=[u for u in dict.fromkeys(urls) if rp.can_fetch(CRAWL_UA, u) and not st.c.execute("select 1 from seen where sha=?", ("url:" + u,)).fetchone()][:cap], last=0.0, n=0)
+            print(f"[crawl] {dom}: {len(sites[dom]['q'])} urls queued", flush=True)
+        while any(v["q"] and not v.get("stop") for v in sites.values()):
+            for dom, v in sites.items():
+                if not v["q"] or v.get("stop"): continue
+                nas.gate(); wait = 6 - (time.time() - v["last"])  # >=6 s between requests per site, one at a time
+                if wait > 0: time.sleep(wait)
+                u = v["q"].pop(0); v["last"] = time.time(); st.mark("url:" + u, spec["id"])
+                try:
+                    r = requests.get(u, headers={"User-Agent": CRAWL_UA}, timeout=30)
+                    if r.status_code in (403, 429, 503) or re.search(r"captcha|are you a robot", r.text[:3000], re.I):
+                        print(f"CRAWL_BACKOFF {dom} {r.status_code}", flush=True); sk.reject(f"blocked:{dom}")
+                        if v.get("bo"): v["stop"] = True
+                        else: v["bo"] = True; v["q"].insert(0, u); v["last"] = time.time() + 3 * 3600
+                        continue
+                    if r.status_code != 200 or "html" not in r.headers.get("content-type", ""): sk.reject("http_error"); continue
+                    title, body, date = page_text(r.text)
+                    sk.add(f"{title}\n\n{body}", {"platform": dom, "created": date, "subforum": u.split("/")[3] if u.count("/") > 3 else ""}, url=u, sub=dom.replace("www.", ""))
+                except Exception as e: sk.reject("fetch_error")
+    finally: sk.close()
+
 def run_source(spec, st, nas):
-    k = spec["kind"]; f = harvest_hf if k in ("hfp", "hfj") else harvest_fleurs if k == "fleurs" else harvest_yt if k == "yt" else harvest_cyber
+    k = spec["kind"]; f = harvest_crawl if k == "crawl" else harvest_hf if k in ("hfp", "hfj") else harvest_fleurs if k == "fleurs" else harvest_yt if k == "yt" else harvest_cyber
     t = time.time()
     try: f(spec, st, nas)
     except Exception as e: print(f"[{spec['id']}] FAILED {type(e).__name__}: {str(e)[:200]}", flush=True)
     print(f"[{spec['id']}] {time.time() - t:.0f}s stage={stage_used() >> 20}MB", flush=True)
 
-# ---- category index ----
+# ---- category index (one per isolation area; restricted areas never appear in the commercial-safe index) ----
 def build_index(st):
-    cats = {}
-    for s, c, sub, lic, url, rows, by, fl, hrs, rej, upd in st.c.execute("select * from manifest"):
-        e = cats.setdefault(c, {}).setdefault(sub, {"sources": []})
-        e["sources"].append(dict(source=s, license=lic, url=url, rows=rows, bytes=by, files=fl, hours=round(hrs, 2), rejected=json.loads(rej), updated=upd))
-    idx = dict(generated=RUN, root=str(P2), phase1_untouched=True, categories=cats, to_buy_notes=[{"item": a, "note": b} for a, b in TO_BUY_NOTES],
-               nas=dict(baseline_p50_ms=st.get("nas_base"), worst_p50_ms=st.get("nas_worst"), pauses=st.get("nas_pauses", 0), added_bytes=st.get("added", 0)))
-    out = STAGE / "CATEGORY_INDEX.json"; out.write_text(json.dumps(idx, indent=1, ensure_ascii=False))
+    areas = {k: {} for k in AREAS}
+    for s_, c, sub, lic, url, rows, by, fl, hrs, rej, upd in st.c.execute("select * from manifest"):
+        area = c if c in ("youtube_standard", "platform_restricted", "sharealike") else "phase2"
+        e = areas[area].setdefault(c, {}).setdefault(sub, {"sources": []})
+        e["sources"].append(dict(source=s_, license=lic, url=url, rows=rows, bytes=by, files=fl, hours=round(hrs, 2), rejected=json.loads(rej), updated=upd))
+    out = {}
+    for area, cats in areas.items():
+        idx = dict(generated=RUN, area=area, commercial_safe=(area == "phase2"), categories=cats)
+        if area == "phase2":
+            idx.update(phase1_untouched=True, to_buy_notes=[{"item": a, "note": b} for a, b in TO_BUY_NOTES],
+                       nas=dict(baseline_p50_ms=st.get("nas_base"), worst_p50_ms=st.get("nas_worst"), pauses=st.get("nas_pauses", 0), added_bytes=st.get("added", 0)))
+        out[area] = idx
+        if not DRY and cats:
+            AREAS[area].parent.mkdir(parents=True, exist_ok=True); AREAS[area].write_text(json.dumps(idx, indent=1, ensure_ascii=False))
     if not DRY:
-        for c, v in cats.items(): (STAGE / f"i-{c}.json").write_text(json.dumps(v, indent=1)); nas_put_plain(STAGE / f"i-{c}.json", f"{c}/INDEX.json")
-        nas_put_plain(out, "catalog/CATEGORY_INDEX.json")
-        (P2 / 'state').mkdir(parents=True, exist_ok=True); st.c.commit(); shutil.copyfile(STAGE / 'phase2_state.sqlite', P2 / 'state/phase2_state.sqlite')
-    return idx
+        (P2 / "state").mkdir(parents=True, exist_ok=True); st.c.commit(); shutil.copyfile(STAGE / "phase2_state.sqlite", P2 / "state/phase2_state.sqlite")
+    return out
 
 def nas_put_plain(src, rel):
     d = P2 / rel; d.parent.mkdir(parents=True, exist_ok=True); shutil.copyfile(src, d); os.unlink(src)
@@ -558,24 +842,35 @@ def selfcheck():
     assert normalize("ทำํา a@b.com 0812345678") .count("REDACTED") >= 2
     assert lang_id("สวัสดีครับ วันนี้อากาศดีมาก เราไปเที่ยวกัน") == "th" and lang_id("the cat is on the mat and it is that of the dog") == "en"
     assert th_id_ok("1101700230732") and not th_id_ok("1234567890123")
-    assert simhash("hello world " * 30) == simhash("hello world " * 30)
-    assert all(s["license"] in OK_LIC or s["license"] in ("owner-own-content", "youtube-cc-by") for s in SOURCES)
+    assert minhash("hello world " * 30) == minhash("hello world " * 30) and quality("buy casino slots now" * 5, {"min_len": 1, "kind": "hfp"}) == "spam"
+    assert code_quality("x=1\n" * 5) is None and code_quality("# auto-generated\nx=1") == "autogenerated"
+    assert len({x["id"] for x in SOURCES}) == len(SOURCES)
     print("selfcheck ok")
 
 def main():
     global DRY, RUN
     ap = argparse.ArgumentParser(); ap.add_argument("--only", default=""); ap.add_argument("--source", default="")
-    ap.add_argument("--dry-run", action="store_true"); ap.add_argument("--selfcheck", action="store_true"); a = ap.parse_args()
+    ap.add_argument("--dry-run", action="store_true"); ap.add_argument("--selfcheck", action="store_true"); ap.add_argument("--seed-phase1", action="store_true"); a = ap.parse_args()
     if a.selfcheck: return selfcheck()
+    import signal; signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))  # graceful stop: sinks flush in finally
     DRY = a.dry_run; STAGE.mkdir(parents=True, exist_ok=True)
     st = State(STAGE / ("phase2_state_dry.sqlite" if DRY else "phase2_state.sqlite")); nas = Nas(st)
     if not DRY: P2.mkdir(parents=True, exist_ok=True)
+    if a.seed_phase1:  # one-time: put Phase 1 text into the MinHash index so Phase 2 near-dedups against it
+        n = 0
+        for f in sorted(glob.glob(str(NAS / "datasets/*/*.jsonl"))):
+            for l in open(f, encoding="utf8", errors="ignore"):
+                try: t = json.loads(l).get("text") or ""
+                except Exception: continue
+                if len(t) >= 200: st.nearcheck(normalize(t)); n += 1
+                if n % 20000 == 0: st.c.commit()
+        st.c.commit(); st.put("phase1_seeded", n); return print("seeded", n)
     nas.baseline(); only = set(filter(None, a.only.split(","))); one = set(filter(None, a.source.split(",")))
     for spec in SOURCES:
         if (only and spec["category"] not in only) or (one and spec["id"] not in one): continue
         if stage_used() > MAX_STAGE: sys.exit("staging cap")
         run_source(spec, st, nas)
-    idx = build_index(st); print("index:", P2 / "catalog/CATEGORY_INDEX.json", "worst p50", nas.worst, "pauses", nas.pauses)
+    build_index(st); print("index:", AREAS["phase2"], "worst p50", nas.worst, "pauses", nas.pauses)
 
 if __name__ == "__main__":
     main()
