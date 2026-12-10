@@ -256,3 +256,10 @@ It runs against a temporary fake home and touches none of your data. The same ch
 ## License
 
 MIT
+
+## Phase 2 harvest (`phase2_harvest.py`)
+Generic, resumable, license-gated harvester: asr (FLEURS, YouTube owner + CC only), coding, ocr, vlm, llm (+long-form "MTP" bucket), cyber (NVD, cvelistV5, CWE, CAPEC, ATT&CK, KEV, GHSA, OSV).
+Output: `<NAS>/phase2/<category>/<subcategory>/…`, index `<NAS>/phase2/catalog/CATEGORY_INDEX.json`, state `~/data-factory-staging/phase2_state.sqlite`.
+Setup: `python3.14 -m venv ~/.venvs/phase2 && ~/.venvs/phase2/bin/pip install pyarrow huggingface_hub requests`.
+Next round: `~/.venvs/phase2/bin/python phase2_harvest.py [--only cyber,llm] [--source id]`; checks: `--selfcheck`, `--dry-run`.
+Add sources by appending to `SOURCES`; NAS writes are throttled via `nas_probe.py` (pause at p50 > 3x baseline or > 100 ms twice).
