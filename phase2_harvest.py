@@ -681,7 +681,7 @@ def harvest_cyber(spec, st, nas):
                 inner = io.BytesIO(z0.read(z0.namelist()[0])) if z0.namelist()[0].endswith(".zip") else None
                 z = zipfile.ZipFile(inner) if inner else z0
                 for nm in z.namelist():
-                    if not (nm.endswith(".json") and "/cves/" in nm) or sk.full(): continue
+                    if not (nm.endswith(".json") and "cves/" in nm) or sk.full(): continue
                     j = json.loads(z.read(nm)); cn = j.get("containers", {}).get("cna", {}); md = j.get("cveMetadata", {})
                     if md.get("state") != "PUBLISHED": continue
                     desc = next((x["value"] for x in cn.get("descriptions", []) if x.get("lang", "en").startswith("en")), "")
