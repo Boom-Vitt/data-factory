@@ -91,7 +91,7 @@ SOURCES = [
  PR("reddit_tech", "reddit", "HuggingFaceGECLM/REDDIT_comments", ["data/programming-*.parquet", "data/netsec-*.parquet", "data/sysadmin-*.parquet", "data/LocalLLaMA-*.parquet", "data/MachineLearning-*.parquet",
     "data/learnprogramming-*.parquet", "data/cybersecurity-*.parquet", "data/AskNetsec-*.parquet", "data/Thailand-*.parquet", "data/thailand-*.parquet", "data/askscience-*.parquet", "data/explainlikeimfive-*.parquet"], max_rows=3_000_000),
  PR("hackernews", "hackernews", "open-index/hacker-news", ["data/20*/*.parquet"], max_rows=2_000_000, text_col="text"),
- S("thai_news_blogs_crawl", "platform_restricted", "web_crawl", "crawl", "platform-tos", restricted=True, langs={"th", "en"}, min_len=300, max_pages=20000,
+ S("thai_news_blogs_crawl", "platform_restricted", "web_crawl", "crawl", "platform-tos", restricted=True, cloak=True, langs={"th", "en"}, min_len=300, max_pages=20000,
    sites=["www.blognone.com", "prachatai.com", "www.thaipbs.or.th", "www.gotoknow.org", "www.bangkokpost.com", "techsauce.co", "www.beartai.com", "brandinside.globish.co.th", "thestandard.co",
           "www.khaosod.co.th", "www.matichon.co.th", "www.thairath.co.th", "www.sanook.com", "www.kapook.com", "mgronline.com", "pantip.com", "www.dek-d.com", "blockdit.com", "www.jeban.com", "www.wongnai.com",
           "www.ncsa.or.th", "www.thaicert.or.th", "data.go.th", "www.ratchakitcha.soc.go.th", "www.krisdika.go.th"]),
@@ -779,6 +779,29 @@ def page_text(html):
     p = _Txt(); p.feed(html); body = "\n".join(l.strip() for l in "".join(p.out).split("\n") if len(l.strip()) > 30)
     return p.title.strip(), body, p.date
 
+# ---- CloakBrowser fallback (owner-approved 2026-12-11). Only for pages plain HTTP cannot load (403/503/captcha wall, JS-only shell). ----
+# Isolation: pinned keyless image (0.6.5; 0.7+ need a key), one container at a time, no host mounts except <STAGE>/cloak, no proxy, no cookies, fresh profile per page.
+CLOAK_IMG = "cloakhq/cloakbrowser:0.6.5@sha256:d25e539dd029d899734aa6e2a706ccc7fa4014cc5654dc07cb5afcfe1048c4e9"
+CAPTCHA = re.compile(r"captcha|are you a robot|verify you are human|just a moment|attention required|access denied", re.I)
+def ram_free_pct():
+    try: return int(re.search(r"(\d+)%", subprocess.run(["memory_pressure", "-Q"], capture_output=True, text=True).stdout).group(1))
+    except Exception: return 100
+def cloak_fetch(url):
+    """-> (status, html) or None (docker/image unavailable, timeout, or redirected off the robots-checked host)."""
+    d = STAGE / "cloak"; (d / "cache").mkdir(parents=True, exist_ok=True)
+    while ram_free_pct() < 12: print("CLOAK waiting: RAM pressure", flush=True); time.sleep(60)
+    (d / "cloak_fetch.py").write_text(Path(__file__).with_name("cloak_fetch.py").read_text()); (d / "in.json").write_text(json.dumps({"url": url})); (d / "out.json").unlink(missing_ok=True)
+    cmd = ["docker", "run", "--rm", "--name", "phase2-cloak", "--memory", "1500m", "--cpus", "2", "--shm-size", "512m", "--pids-limit", "512", "--cap-drop", "ALL",
+           "--security-opt", "no-new-privileges", "--tmpfs", "/tmp:size=512m", "-e", "CLOAKBROWSER_CACHE_DIR=/work/cache", "-v", f"{d}:/work", "--entrypoint", "python", CLOAK_IMG, "/work/cloak_fetch.py"]
+    try: subprocess.run(cmd, capture_output=True, text=True, timeout=150 if any((d / "cache").iterdir()) else 600)
+    except Exception as e: print(f"CLOAK failed {type(e).__name__}", flush=True); subprocess.run(["docker", "rm", "-f", "phase2-cloak"], capture_output=True); return None
+    try: o = json.loads((d / "out.json").read_text())
+    except Exception: return None
+    from urllib.parse import urlparse
+    if urlparse(o["final"]).hostname != urlparse(url).hostname: return None  # never follow off the host we checked robots for
+    return o["status"], o["html"]
+def needs_js(html): return len(html) > 2000 and len(page_text(html)[1]) < 200
+
 def harvest_crawl(spec, st, nas):
     sk = Sink(spec, st, nas); cap = 3 if DRY else spec["max_pages"]; sites = {}
     try:
@@ -805,15 +828,19 @@ def harvest_crawl(spec, st, nas):
                 if wait > 0: time.sleep(wait)
                 u = v["q"].pop(0); v["last"] = time.time(); st.mark("url:" + u, spec["id"])
                 try:
-                    r = requests.get(u, headers={"User-Agent": CRAWL_UA}, timeout=30)
-                    if r.status_code in (403, 429, 503) or re.search(r"captcha|are you a robot", r.text[:3000], re.I):
-                        print(f"CRAWL_BACKOFF {dom} {r.status_code}", flush=True); sk.reject(f"blocked:{dom}")
+                    r = requests.get(u, headers={"User-Agent": CRAWL_UA}, timeout=30); fetcher = "http"; code, html = r.status_code, r.text
+                    ctype = r.headers.get("content-type", "")
+                    if code != 429 and spec.get("cloak") and (code in (403, 503) or CAPTCHA.search(html[:3000]) or (code == 200 and "html" in ctype and needs_js(html))):
+                        c = cloak_fetch(u)  # fallback only; same robots-checked URL, same pacing
+                        if c: code, html, ctype, fetcher = c[0], c[1], "text/html", "cloakbrowser"
+                    if code in (403, 429, 503) or CAPTCHA.search(html[:3000]):  # ban / challenge we cannot pass: back off 3 h, then skip the site (no solver, no proxy)
+                        print(f"CRAWL_BACKOFF {dom} {code}", flush=True); sk.reject(f"blocked:{dom}")
                         if v.get("bo"): v["stop"] = True
                         else: v["bo"] = True; v["q"].insert(0, u); v["last"] = time.time() + 3 * 3600
                         continue
-                    if r.status_code != 200 or "html" not in r.headers.get("content-type", ""): sk.reject("http_error"); continue
-                    title, body, date = page_text(r.text)
-                    sk.add(f"{title}\n\n{body}", {"platform": dom, "created": date, "subforum": u.split("/")[3] if u.count("/") > 3 else ""}, url=u, sub=dom.replace("www.", ""))
+                    if code != 200 or "html" not in ctype: sk.reject("http_error"); continue
+                    title, body, date = page_text(html); fs = st.get("crawl_fetchers", {}); fs.setdefault(dom, {}); fs[dom][fetcher] = fs[dom].get(fetcher, 0) + 1; st.put("crawl_fetchers", fs)
+                    sk.add(f"{title}\n\n{body}", {"platform": dom, "created": date, "fetcher": fetcher, "subforum": u.split("/")[3] if u.count("/") > 3 else ""}, url=u, sub=dom.replace("www.", ""))
                 except Exception as e: sk.reject("fetch_error")
     finally: sk.close()
 
