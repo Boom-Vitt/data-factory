@@ -128,7 +128,7 @@ def check(tp, seed, prompt_q, resp):
     if prompt_q is not None and not 10 <= len(prompt_q) <= 400: return "length"
     if tp["kind"] == "tr" and not 0.3 <= len(resp) / max(len(cut(seed, 700)), 1) <= 3: return "length_ratio"
     if tp["kind"] == "para" and (not 0.6 <= len(resp) / max(len(cut(seed, 700)), 1) <= 1.6 or overlap(resp, cut(seed, 700)) > 0.9): return "copy_or_ratio"
-    if tp["kind"] in ("qa", "cyber", "expl") and overlap(resp, seed) < 0.25: return "ungrounded"
+    if tp["kind"] in ("qa", "cyber", "expl") and overlap(resp, seed) < (0.15 if tp["kind"] == "cyber" else 0.25): return "ungrounded"
     return H.quality(resp, {"min_len": lo, "kind": "synthetic", "code": False}, lg)
 
 
