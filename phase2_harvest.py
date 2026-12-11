@@ -19,6 +19,7 @@ RUN = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M")
 GiB = 1 << 30
 MIN_FREE, MAX_STAGE = 1024 * GiB, 30 * GiB  # owner 2026-12-10: harvest until NAS free < 1 TiB
 DRY = False
+EXIT_FLOOR, EXIT_PARTIAL = 3, 4  # exit codes the loop supervisor understands: NAS floor reached / some source failed
 
 # ---- license gate (Phase 1 set + ODC-By + public-domain gov + permissive-custom feeds) ----
 OK_LIC = {"mit", "apache-2.0", "cc0-1.0", "cc-by-4.0", "cc-by-3.0", "odc-by", "bsd-3-clause", "bsd-2-clause",
@@ -208,7 +209,7 @@ class State:
         s.c = sqlite3.connect(path, timeout=300, isolation_level=None); s.c.execute("pragma journal_mode=wal"); s.c.execute("pragma synchronous=normal")  # autocommit: several processes share this DB
         s.c.executescript("""create table if not exists seen(sha text primary key, source text);
         create table if not exists sim(b0 int,b1 int,b2 int,b3 int,h text);
-        create table if not exists mh(k int, d int);create index if not exists imh on mh(k);
+        create table if not exists mh(k int, d int);create index if not exists imh on mh(k);create index if not exists imd on mh(d);
         create table if not exists cursor(source text primary key, v text);
         create table if not exists manifest(source text primary key, category text, subcategory text, license text, url text,
           rows int default 0, bytes int default 0, files int default 0, hours real default 0, rejects text default '{}', updated text);
@@ -277,7 +278,9 @@ class Nas:
                 s.pauses += 1; s.st.put("nas_pauses", s.pauses); print(f"NAS PAUSE p50={v}ms", flush=True); time.sleep(120)
             else: time.sleep(20)
         du = shutil.disk_usage(NAS)
-        if du.free < MIN_FREE: sys.exit(f"NAS free {du.free / GiB:.0f}GiB < 1TiB: stop")
+        if du.free < MIN_FREE: print(f"NAS free {du.free / GiB:.0f}GiB < 1TiB: stop", flush=True); sys.exit(EXIT_FLOOR)
+        try: s.st.c.execute("pragma wal_checkpoint(PASSIVE)")  # keep the WAL from growing without bound
+        except Exception: pass
         while stage_used() > MAX_STAGE: print("staging cap, waiting", flush=True); time.sleep(60)
     def put(s, local, rel):
         """copy staging file to NAS (tmp + rename), verify size, delete staging."""
@@ -291,7 +294,7 @@ class Nas:
 
 def root_for(rel):
     """isolation: ShareAlike / youtube_standard / platform_restricted live outside the commercial-safe phase2/ tree."""
-    if rel.startswith(("youtube_standard/", "platform_restricted/")): return NAS / rel
+    if rel.startswith(("youtube_standard/", "platform_restricted/", "synthetic/")): return NAS / rel
     if rel.startswith("sharealike/"): return NAS / "rag_sharealike" / "phase2" / rel[len("sharealike/"):]
     return P2 / rel
 def nas_rel(rel): return str(root_for(rel).relative_to(NAS))
@@ -518,13 +521,14 @@ CC_SP = "EgIwAQ%253D%253D"  # YouTube search filter: Creative Commons
 BOT = re.compile(r"sign in to confirm|not a bot|HTTP Error 429|Too Many Requests|confirm you.re not", re.I)
 class Blocked(Exception): pass
 def yt(args, retry=True):
-    """one yt-dlp call, no cookies. On bot-check/429: back off 3 h once (no evasion), then stop the source."""
-    r = subprocess.run(YT + args, capture_output=True, text=True)
-    if BOT.search(r.stderr or ""):
-        print(f"YT_BACKOFF {RUN}: {r.stderr[-120:].strip()}", flush=True)
-        if not retry or DRY: raise Blocked()
-        time.sleep(3 * 3600); return yt(args, retry=False)
-    return r
+    """one yt-dlp call, no cookies. On bot-check/429: sleep through the back-off (3 h, doubling to 12 h; no evasion) and retry. Only DRY gives up."""
+    wait = 3 * 3600
+    while True:
+        r = subprocess.run(YT + args, capture_output=True, text=True)
+        if not BOT.search(r.stderr or ""): return r
+        print(f"YT_BACKOFF {datetime.now(timezone.utc):%Y%m%dT%H%M} sleep {wait // 3600}h: {r.stderr[-120:].strip()}", flush=True)
+        if DRY: raise Blocked()
+        time.sleep(wait); wait = min(wait * 2, 12 * 3600)
 def yt_json(url, n=None):
     r = yt(["--flat-playlist", "-J"] + (["--playlist-end", str(n)] if n else []) + [url]); o = r.stdout
     return json.loads(o) if o.strip().startswith("{") else {}
@@ -815,10 +819,10 @@ def harvest_crawl(spec, st, nas):
 
 def run_source(spec, st, nas):
     k = spec["kind"]; f = harvest_crawl if k == "crawl" else harvest_hf if k in ("hfp", "hfj") else harvest_fleurs if k == "fleurs" else harvest_yt if k == "yt" else harvest_cyber
-    t = time.time()
+    t = time.time(); ok = True
     try: f(spec, st, nas)
-    except Exception as e: print(f"[{spec['id']}] FAILED {type(e).__name__}: {str(e)[:200]}", flush=True)
-    print(f"[{spec['id']}] {time.time() - t:.0f}s stage={stage_used() >> 20}MB", flush=True)
+    except Exception as e: print(f"[{spec['id']}] FAILED {type(e).__name__}: {str(e)[:200]}", flush=True); ok = False
+    print(f"[{spec['id']}] {time.time() - t:.0f}s stage={stage_used() >> 20}MB", flush=True); return ok
 
 # ---- category index (one per isolation area; restricted areas never appear in the commercial-safe index) ----
 def build_index(st):
@@ -853,6 +857,20 @@ def report():
         L.append(f"| {tier.get(s_, 1)} | {c}/{sub} | {s_} | {lic} | {rows} | {by / 1e9:.2f} | {hrs:.1f} | {top} |")
     out = "\n".join(L); (P2.parent / "PHASE2_HARVEST_REPORT.md").write_text(out + "\n"); print(out)
 
+def refresh_skip(spec, st):
+    """Incremental round: True = nothing new for this source, skip it. HF sources re-run only when the dataset revision changed (cursor reset; row dedup absorbs overlap)."""
+    k = spec["kind"]
+    if k == "fleurs": return True  # static benchmark
+    if k in ("hfp", "hfj"):
+        try:
+            from huggingface_hub import HfApi
+            rev = HfApi().dataset_info(spec["repo"]).sha
+        except Exception: return True
+        if st.get("rev_" + spec["id"]) == rev: return True
+        if st.get("rev_" + spec["id"]) is not None: st.setcur(spec["id"], {})  # new revision: rescan from the start
+        st.put("rev_" + spec["id"], rev)
+    return False
+
 def selfcheck():
     assert normalize("ทำํา a@b.com 0812345678") .count("REDACTED") >= 2
     assert lang_id("สวัสดีครับ วันนี้อากาศดีมาก เราไปเที่ยวกัน") == "th" and lang_id("the cat is on the mat and it is that of the dog") == "en"
@@ -865,7 +883,8 @@ def selfcheck():
 def main():
     global DRY, RUN
     ap = argparse.ArgumentParser(); ap.add_argument("--only", default=""); ap.add_argument("--source", default="")
-    ap.add_argument("--dry-run", action="store_true"); ap.add_argument("--selfcheck", action="store_true"); ap.add_argument("--seed-phase1", action="store_true"); ap.add_argument("--report", action="store_true"); ap.add_argument("--tier", default="1,2"); a = ap.parse_args()
+    ap.add_argument("--dry-run", action="store_true"); ap.add_argument("--selfcheck", action="store_true"); ap.add_argument("--seed-phase1", action="store_true"); ap.add_argument("--report", action="store_true"); ap.add_argument("--tier", default="1,2")
+    ap.add_argument("--exclude", default="", help="categories to skip"); ap.add_argument("--refresh", action="store_true", help="incremental round: re-check HF revisions, re-run feeds"); a = ap.parse_args()
     if a.selfcheck: return selfcheck()
     if a.report: return report()
     import signal; signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))  # graceful stop: sinks flush in finally
@@ -881,13 +900,15 @@ def main():
                 if len(t) >= 200: st.nearcheck(normalize(t)); n += 1
                 if n % 500 == 0: st.c.commit()
         st.c.commit(); st.put("phase1_seeded", n); return print("seeded", n)
-    nas.baseline(); only = set(filter(None, a.only.split(","))); one = set(filter(None, a.source.split(",")))
+    nas.baseline(); only = set(filter(None, a.only.split(","))); one = set(filter(None, a.source.split(","))); excl = set(filter(None, a.exclude.split(","))); failed = []
     for spec in sorted(SOURCES, key=lambda x: x["tier"]):
         if str(spec["tier"]) not in a.tier.split(","): continue
-        if (only and spec["category"] not in only) or (one and spec["id"] not in one): continue
-        if stage_used() > MAX_STAGE: sys.exit("staging cap")
-        run_source(spec, st, nas)
-    build_index(st); print("index:", AREAS["phase2"], "worst p50", nas.worst, "pauses", nas.pauses)
+        if (only and spec["category"] not in only) or (one and spec["id"] not in one) or spec["category"] in excl: continue
+        if a.refresh and refresh_skip(spec, st): continue
+        while stage_used() > MAX_STAGE: print("staging cap, waiting", flush=True); time.sleep(60)
+        if not run_source(spec, st, nas): failed.append(spec["id"])
+    build_index(st); print("index:", AREAS["phase2"], "worst p50", nas.worst, "pauses", nas.pauses, "failed", failed, flush=True)
+    if failed: sys.exit(EXIT_PARTIAL)
 
 if __name__ == "__main__":
     main()

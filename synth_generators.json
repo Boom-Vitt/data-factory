@@ -1,0 +1,77 @@
+{
+ "verified_at": "2026-12-11T07:07:10+00:00",
+ "generators": {
+  "qwen3-4b-instruct-2507": {
+   "repo": "Qwen/Qwen3-4B-Instruct-2507",
+   "mlx": "mlx-community/Qwen3-4B-Instruct-2507-4bit",
+   "note": "default: ~2.5 GB, Thai capable",
+   "ok": true,
+   "version": "cdbee75f17c01a7cc42f958dc650907174af0554",
+   "license": "apache-2.0",
+   "license_url": "https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507/blob/main/LICENSE",
+   "license_sha256": "832dd9e00a68dd83b3c3fb9f5588dad7dcf337a0db50f7d9483f310cd292e92e",
+   "mlx_version": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+   "mlx_license": "apache-2.0",
+   "url": "https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507"
+  },
+  "qwen2.5-7b-instruct": {
+   "repo": "Qwen/Qwen2.5-7B-Instruct",
+   "mlx": "mlx-community/Qwen2.5-7B-Instruct-4bit",
+   "note": "optional: ~4.5 GB, only when RAM is free",
+   "ok": true,
+   "version": "a09a35458c702b33eeacc393d103063234e8bc28",
+   "license": "apache-2.0",
+   "license_url": "https://huggingface.co/Qwen/Qwen2.5-7B-Instruct/blob/main/LICENSE",
+   "license_sha256": "832dd9e00a68dd83b3c3fb9f5588dad7dcf337a0db50f7d9483f310cd292e92e",
+   "mlx_version": "c26a38f6a37d0a51b4e9a1eb3026530fa35d9fed",
+   "mlx_license": "apache-2.0",
+   "url": "https://huggingface.co/Qwen/Qwen2.5-7B-Instruct"
+  },
+  "mistral-7b-instruct-v0.3": {
+   "repo": "mistralai/Mistral-7B-Instruct-v0.3",
+   "mlx": "mlx-community/Mistral-7B-Instruct-v0.3-4bit",
+   "note": "optional: weak Thai",
+   "ok": false,
+   "error": "HTTPError: HTTP Error 404: Not Found"
+  }
+ },
+ "excluded": {
+  "meta-llama/Llama-3.2-3B-Instruct": {
+   "reason": "custom Llama license: naming + AUP conditions",
+   "license_tag": "llama3.2",
+   "used": false
+  },
+  "google/gemma-3-4b-it": {
+   "reason": "custom Gemma terms: use restrictions flow down to derivatives",
+   "license_tag": "gemma",
+   "used": false
+  },
+  "Qwen/Qwen2.5-3B-Instruct": {
+   "reason": "qwen-research license (non-commercial)",
+   "license_tag": "other",
+   "used": false
+  },
+  "deepseek-ai/DeepSeek-V3": {
+   "reason": "custom DeepSeek license with use-based restrictions; too large for 16 GB anyway",
+   "license_tag": null,
+   "used": false
+  }
+ },
+ "hosted_not_used": {
+  "Anthropic Claude API": {
+   "url": "https://www.anthropic.com/legal/commercial-terms",
+   "clause_found": true,
+   "snippet": "Customer may not and must not attempt to (a) access the Services to build a competing product or service, including to train competing AI models or resell the Services except as expressly approved by Anthropic; (b) reverse engineer or duplicate the Services; or (c) support any third party’s at"
+  },
+  "OpenAI API": {
+   "url": "https://openai.com/policies/terms-of-use",
+   "clause_found": true,
+   "snippet": "Use Output to develop models that compete with OpenAI"
+  },
+  "Google Gemini API": {
+   "url": "https://ai.google.dev/gemini-api/terms",
+   "clause_found": true,
+   "snippet": "** You may not use the Services to develop models that compete with the Services (e"
+  }
+ }
+}

@@ -263,6 +263,13 @@ Output: `<NAS>/phase2/<category>/<subcategory>/…`, index `<NAS>/phase2/catalog
 Setup: `python3.14 -m venv ~/.venvs/phase2 && ~/.venvs/phase2/bin/pip install pyarrow huggingface_hub requests`.
 Next round: `~/.venvs/phase2/bin/python phase2_harvest.py [--only cyber,llm] [--source id]`; checks: `--selfcheck`, `--dry-run`.
 Add sources by appending to `SOURCES`; NAS writes are throttled via `nas_probe.py` (pause at p50 > 3x baseline or > 100 ms twice).
-Unattended run (tiers: 1 legit/permissive, 2 third-party dumps of restricted platforms, 3 other-channel YouTube + crawling, only with `--tier 3`):
-`nohup ./phase2_run.sh A cyber,llm,coding,ocr,vlm,sharealike,platform_restricted & disown; nohup ./phase2_run.sh B asr & disown`
-Progress: `tail -3 <NAS>/phase2/logs/A-*.log` · `phase2_harvest.py --report` · Stop: `kill -TERM $(cat ~/data-factory-staging/A.pid)` · Resume: rerun the same command (state-driven).
+Long-run (unattended, no agent): `phase2_run.sh` execs `phase2_loop.py`, so `~/data-factory-staging/{A,B}.pid` is a long-lived supervisor.
+Tier order 1 (legit/permissive) -> 2 (3rd-party dumps) -> 3 (other-channel YouTube + polite robots-honoring crawl; no stealth browser, no proxies, no logins), then incremental rounds forever: cyber daily, everything else weekly (`--refresh`: HF sources re-scan only when the dataset revision changed).
+It exits only on SIGTERM (0), NAS free floor (3) or a crash / 6 consecutive failed passes (1). YouTube 429/bot-check is slept through (3 h doubling to 12 h), never an exit.
+`nohup ./phase2_run.sh A cyber,llm,coding,ocr,vlm,sharealike,platform_restricted >/dev/null 2>&1 & disown; nohup ./phase2_run.sh B asr,youtube_standard >/dev/null 2>&1 & disown`
+Starting it again takes over the pid file and winds the old runner down gracefully. Progress: `tail -3 <NAS>/phase2/logs/A-*.log` · `phase2_harvest.py --report` · Stop: `kill -TERM $(cat ~/data-factory-staging/A.pid)` · Resume: rerun the same command (state-driven).
+
+### Augmentation stage (`phase2_synth.py`)
+Starts by itself (inside runner A's supervisor) only when tiers 1-3 are done on A and B, the last full incremental round added < 1% new rows, and the NAS is above the floor (`phase2_synth.py --trigger` says why not). `touch ~/data-factory-staging/SYNTH_STOP` pauses it.
+Generators must be open-weight, Apache-2.0/MIT, license text verified (`--verify-generators` -> `synth_generators.json`); local `mlx_lm.server` on 127.0.0.1 only, no accounts/keys/hosted providers. Seeds are commercial-safe `phase2/` rows only.
+Output `<NAS>/synthetic/<category>/` + `catalog/SYNTH_INDEX.json`; rows carry `synthetic=true`, generator model/version/license, `seed_id`, `prompt_template_id`; capped per category at the real row count. Check it works: `phase2_synth.py --dry-run` (~20 rows, no NAS writes).
