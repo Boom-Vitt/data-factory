@@ -362,8 +362,9 @@ def add(path):
     else:
         files, dest = [src], lambda p: NOTES / (p.stem.lstrip(".") + ".md")
     if BRAIN.exists():  # already in the brain, or a link into it: never copied again. By file identity, so a link or a
-        brain = BRAIN.stat()  # differently cased path still matches
-        files = [p for p in files if not any(os.path.samestat(brain, d.stat()) for d in {*p.parents, *p.resolve().parents})]
+        marks = [d.stat() for d in (BRAIN, NOTES) if d.exists()]  # differently cased path still matches, and brain/notes
+        files = [p for p in files if not any(os.path.samestat(m, s) for s in map(os.stat, {*p.parents, *p.resolve().parents})
+                                             for m in marks)]  # may itself be a link to a folder outside the brain
     copied = same = clash = 0
     for p in files:
         d, text = dest(p), redact(p.read_text(encoding="utf-8", errors="replace"))

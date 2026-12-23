@@ -51,6 +51,18 @@ except OSError:  # Windows without developer mode cannot make symlinks
     pass
 for src in links * 2:
     assert " 0 copied" in brain.add(src) and notes() == kept, (src, notes())
+# notes kept in a folder outside the brain and linked in as brain/notes are the brain too
+outside = tmp / "notes elsewhere"
+brain.NOTES.rename(outside)
+try:
+    os.symlink(outside, brain.NOTES, target_is_directory=True)
+except OSError:  # Windows without developer mode cannot make symlinks
+    outside.rename(brain.NOTES)
+else:
+    for src in (brain.NOTES, outside):
+        assert " 0 copied" in brain.add(src) and notes() == kept, (src, notes())
+    brain.NOTES.unlink()
+    outside.rename(brain.NOTES)
 assert (brain.NOTES / "vault" / "people" / "Mira Okafor.md").exists()
 assert (brain.NOTES / "vault" / "gardening.md").exists(), "a .txt file becomes a note"
 assert not list(brain.NOTES.rglob("app.json")), "hidden folders are not imported"
