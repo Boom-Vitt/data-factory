@@ -1,0 +1,302 @@
+"""Run: python test_brain.py  (uses a temp store; touches nothing real). Runs in CI on Linux, macOS and Windows.
+Every note here is synthetic."""
+import json, os, re, socket, subprocess, sys, tempfile, threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+tmp = Path(tempfile.mkdtemp())
+os.environ["DATA_FACTORY_HOME"] = str(tmp / "store")
+os.environ["DATA_FACTORY_NO_OPEN"] = "1"
+for k in ("DATA_FACTORY_EMBED_URL", "DATA_FACTORY_EMBED_MODEL"):
+    os.environ.pop(k, None)
+import brain
+import factory as f
+
+KEY = "sk-" + "b" * 30
+ROOT = Path(__file__).resolve().parent
+
+# a user's existing graph database from another tool must never be opened or rewritten
+f.STORE.mkdir(parents=True)
+legacy = f.STORE / "graph_vector.db"
+legacy.write_bytes(b"not ours")
+
+# --- import a small vault: brain add copies .md and .txt files in, keeps folders, skips hidden ones
+vault = tmp / "vault"
+(vault / "people").mkdir(parents=True)
+(vault / ".obsidian").mkdir()
+(vault / ".obsidian" / "app.json").write_text("{}", encoding="utf-8")
+(vault / "Project Falcon.md").write_text(
+    "# Project Falcon\n\nProject Falcon is a delivery drone. Its flight software runs on the [[Kestrel Engine]].\n"
+    "\n## Status\n\nTest flights start in spring. #drones\n", encoding="utf-8")
+(vault / "Kestrel Engine.md").write_text(
+    "---\ntags: [runtime, scheduler]\n---\n# Kestrel Engine\n\nA small real-time scheduler written by [[Mira Okafor|Mira]].\n",
+    encoding="utf-8")
+(vault / "people" / "Mira Okafor.md").write_text(
+    "# Mira Okafor\n\nMira keeps the on-call rota and prefers tea from Darjeeling.\n", encoding="utf-8")
+(vault / "gardening.txt").write_text("Tomatoes need six hours of sun a day.\n", encoding="utf-8")
+(vault / "ภาษาไทย.md").write_text("# บันทึก\n\nการเรียนรู้ของเครื่องช่วยจัดหมวดหมู่เอกสารภาษาไทยได้\n", encoding="utf-8")
+
+out = brain.add(vault)
+assert "5 notes" in out, out
+assert (brain.NOTES / "vault" / "people" / "Mira Okafor.md").exists()
+assert (brain.NOTES / "vault" / "gardening.md").exists(), "a .txt file becomes a note"
+assert not list(brain.NOTES.rglob("app.json")), "hidden folders are not imported"
+assert "5 notes" in brain.add(vault) and len(list(brain.NOTES.rglob("*.md"))) == 5, "importing twice copies nothing new"
+
+
+def paths(result):
+    return [p["path"] for p in result["passages"]]
+
+
+# --- graph expansion finds a passage that seed ranking alone misses (two hops away)
+seed_only = brain.retrieve("falcon", hops=0)
+assert set(paths(seed_only)) == {"vault/Project Falcon.md"}, seed_only
+one_hop = brain.retrieve("falcon", hops=1)
+assert "vault/Kestrel Engine.md" in paths(one_hop) and "vault/people/Mira Okafor.md" not in paths(one_hop), one_hop
+two = brain.retrieve("falcon")  # default: two hops
+mira = next(p for p in two["passages"] if p["path"] == "vault/people/Mira Okafor.md")
+assert mira["hops"] == 2 and mira["line"] == 1 and "Darjeeling" in mira["text"], mira
+assert {"Kestrel Engine", "Mira Okafor"} <= set(mira["entities"]), mira
+assert any("links_to" in e and "Mira Okafor" in e for e in mira["via"]), mira["via"]
+falcon = two["passages"][0]
+assert falcon["path"] == "vault/Project Falcon.md" and falcon["hops"] == 0 and falcon["match"] == ["text"], falcon
+assert all(a["score"] >= b["score"] for a, b in zip(two["passages"], two["passages"][1:]))
+assert "gardening" not in " ".join(paths(two)), "unconnected notes are not pulled in"
+
+# --- no embedding backend: FTS + graph, and the output says so
+assert two["mode"] == "FTS + graph" and "no embedding backend" in two["note"].lower(), two
+text = brain.search("falcon")
+assert "FTS + graph" in text and "vault/people/Mira Okafor.md:1" in text and "Kestrel Engine" in text, text
+assert "no matches" in brain.search("zzzqqq").lower()
+
+# Thai text is found without spaces between words (character trigrams)
+assert paths(brain.retrieve("จัดหมวดหมู่"))[:1] == ["vault/ภาษาไทย.md"]
+
+# --- brain_save: a .md note with frontmatter, indexed at once, secrets redacted, never escapes the notes folder
+msg = brain.save("Kestrel Benchmarks", f"Kestrel schedules 10k tasks per second on one core. token {KEY}",
+                 tags=["perf"], entities=["Kestrel Engine"],
+                 relations=[{"source": "Kestrel Benchmarks", "relation": "measures", "target": "Kestrel Engine"}])
+note = brain.NOTES / "Kestrel Benchmarks.md"
+body = note.read_text(encoding="utf-8")
+assert note.exists() and "Kestrel Benchmarks.md" in msg, msg
+assert body.startswith("---\n") and 'title: "Kestrel Benchmarks"' in body and '"perf"' in body, body
+assert "Kestrel Benchmarks -> measures -> Kestrel Engine" in body and KEY not in body and "[REDACTED]" in body, body
+assert "Kestrel Benchmarks.md" in paths(brain.retrieve("tasks per second")), "saved notes are searchable at once"
+assert "Kestrel Benchmarks.md" in paths(brain.retrieve("falcon")), "the saved entities join the graph"
+brain.save("Kestrel Benchmarks", "a second note with the same title")
+assert (brain.NOTES / "Kestrel Benchmarks 2.md").exists() and note.read_text(encoding="utf-8") == body, "never overwrite"
+brain.save("../../escape", "hostile title")
+assert [p.relative_to(tmp) for p in tmp.rglob("escape*.md")] == [(brain.NOTES / "escape.md").relative_to(tmp)]
+for bad in ({"title": "", "content": "x"}, {"title": "x", "content": "y", "relations": [{"source": "a"}]}):
+    try:
+        brain.save(**bad)
+        raise AssertionError(f"accepted {bad}")
+    except ValueError:
+        pass
+
+# --- the .md files are the source of truth: delete the database, rebuild, same answers
+questions = ("falcon", "who wrote the scheduler", "tasks per second", "จัดหมวดหมู่", "tea")
+before = [brain.retrieve(q) for q in questions]
+brain.DB.unlink()
+assert "notes" in brain.build()
+assert [brain.retrieve(q) for q in questions] == before, "rebuilt index must answer the same"
+assert "notes" in brain.build() and [brain.retrieve(q) for q in questions] == before, "rebuild is repeatable"
+
+# edits made outside (e.g. in Obsidian) are picked up by the next search, without a build
+(brain.NOTES / "vault" / "gardening.md").write_text("Basil grows next to [[Mira Okafor]]'s tomatoes.\n", encoding="utf-8")
+assert "vault/gardening.md" in paths(brain.retrieve("basil"))
+(brain.NOTES / "vault" / "gardening.md").unlink()
+assert "vault/gardening.md" not in paths(brain.retrieve("basil"))
+
+# --- brain graph: an overview, and one entity's edges with their evidence
+overview = brain.graph()
+assert "notes" in overview and "Kestrel Engine" in overview, overview
+ke = brain.graph("kestrel engine")
+assert "Mira Okafor" in ke and "links_to" in ke and "measures" in ke and "Kestrel Benchmarks.md" in ke, ke
+assert "no entity" in brain.graph("nobody at all").lower()
+
+# --- optional vectors: a local OpenAI-compatible /v1/embeddings server (a fake one here)
+SYNONYMS = {"car": 0, "automobile": 0, "vehicle": 0, "tea": 1, "drink": 1, "drone": 2, "aircraft": 2}
+calls, down = [], []
+
+
+class Fake(BaseHTTPRequestHandler):
+    def do_POST(self):
+        req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if down:
+            self.send_response(503)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        calls.append(len(req["input"]))
+        vecs = []
+        for t in req["input"]:
+            v = [0.0] * 4
+            for w in re.findall(r"\w+", t.lower()):
+                v[SYNONYMS.get(w, 3)] += 1
+            vecs.append(v)
+        data = json.dumps({"data": [{"embedding": v, "index": i} for i, v in enumerate(vecs)]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *a):
+        pass
+
+
+server = HTTPServer(("127.0.0.1", 0), Fake)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+brain.save("Garage", "My car needs new tyres before winter.")
+assert "Garage.md" not in paths(brain.retrieve("automobile")), "no lexical overlap: text search alone misses it"
+os.environ["DATA_FACTORY_EMBED_URL"] = f"http://127.0.0.1:{server.server_port}/v1/embeddings"
+os.environ["DATA_FACTORY_EMBED_MODEL"] = "fake-embed"
+stale = brain.retrieve("automobile")
+assert stale["mode"] == "FTS + graph" and "brain build" in stale["note"], "index has no vectors for this model yet"
+assert "vectors" in brain.build()
+vec = brain.retrieve("automobile")
+assert vec["mode"] == "vectors + FTS + graph" and "fake-embed" in vec["note"], vec
+assert paths(vec)[0] == "Garage.md" and vec["passages"][0]["match"] == ["vector"], vec
+sent = sum(calls)
+brain.build()
+assert sum(calls) == sent, "a rebuild takes chunk vectors from the cache"
+# the build recorded its endpoint and model: a server started without these variables (a plugin) still embeds
+for k in ("DATA_FACTORY_EMBED_URL", "DATA_FACTORY_EMBED_MODEL"):
+    os.environ.pop(k)
+assert brain.retrieve("automobile") == vec
+brain.save("Tea Shop", "The new tea shop opened on Monday.")
+assert brain.retrieve("drink")["passages"][0]["path"] == "Tea Shop.md", "saved notes are embedded with the recorded model"
+# a note edited while the server is down gets its vectors once it is back, as a full build would give them
+down.append(1)
+(brain.NOTES / "Hangar.md").write_text("The drone sleeps in the hangar.\n", encoding="utf-8")
+assert "unreachable" in brain.retrieve("aircraft")["note"]
+down.clear()
+caught_up = brain.retrieve("aircraft")
+brain.build()
+assert "Hangar.md" in paths(caught_up) and caught_up == brain.retrieve("aircraft"), caught_up
+os.environ["DATA_FACTORY_EMBED_MODEL"] = "other-embed"  # never compare vectors from two different models
+other = brain.retrieve("automobile")
+assert other["mode"] == "FTS + graph" and "fake-embed" in other["note"] and "brain build" in other["note"], other
+os.environ.pop("DATA_FACTORY_EMBED_MODEL")
+os.environ["DATA_FACTORY_EMBED_URL"] = "http://127.0.0.1:9/v1/embeddings"  # nothing listens there
+down = brain.retrieve("automobile")
+assert down["mode"] == "FTS + graph" and "unreachable" in down["note"], down
+os.environ.pop("DATA_FACTORY_EMBED_URL")
+server.shutdown()
+server.server_close()
+assert brain.retrieve("automobile")["mode"] == "FTS + graph" and "unreachable" in brain.retrieve("automobile")["note"]
+# a port that answers in something other than HTTP, or a mistyped URL, falls back the same way
+odd = socket.socket()
+odd.bind(("127.0.0.1", 0))
+odd.listen(5)
+
+
+def not_http():
+    while True:
+        c, _ = odd.accept()
+        c.recv(65536)
+        c.sendall(b"SSH-2.0-OpenSSH_9.9\r\n")
+        c.close()
+
+
+threading.Thread(target=not_http, daemon=True).start()
+for url in (f"http://127.0.0.1:{odd.getsockname()[1]}/v1/embeddings", "http://localhost:port/v1/embeddings"):
+    os.environ["DATA_FACTORY_EMBED_URL"] = url
+    assert "unreachable" in brain.retrieve("automobile")["note"], url
+os.environ.pop("DATA_FACTORY_EMBED_URL")
+
+# --- the CLI
+script = str(ROOT / "factory.py")
+cli_home = tmp / "cli"
+env = {**os.environ, "DATA_FACTORY_HOME": str(cli_home)}
+
+
+def run(*args):
+    return subprocess.run([sys.executable, script, "brain", *args], capture_output=True, text=True,
+                          encoding="utf-8", env=env, check=True).stdout
+
+
+assert "5 notes" in run("add", str(vault))
+assert "notes" in run("build")
+out = run("search", "falcon")
+assert "vault/people/Mira Okafor.md:1" in out and "FTS + graph" in out, out
+assert "Mira Okafor" in run("graph", "Kestrel Engine")
+assert "entities" in run("graph")
+
+# --- MCP over stdio: the three existing tools stay, the three brain tools join them
+reqs = [
+    {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+    {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+    {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "brain_save", "arguments": {
+        "title": "Heron Protocol", "content": "Heron is the radio link between Falcon drones and the ground station.",
+        "tags": ["radio"], "entities": ["Project Falcon"],
+        "relations": [{"source": "Project Falcon", "relation": "uses", "target": "Heron Protocol"}]}}},
+    {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "brain_search", "arguments": {
+        "query": "radio link", "limit": 3}}},
+    {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "brain_graph", "arguments": {"entity": "Project Falcon"}}},
+    {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "brain_graph", "arguments": {}}},
+    {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "brain_save", "arguments": {"content": "no title"}}},
+]
+res = subprocess.run([sys.executable, script, "mcp"], capture_output=True, text=True, encoding="utf-8", env=env,
+                     input="".join(json.dumps(r) + "\n" for r in reqs), check=True).stdout
+r = {m["id"]: m for m in map(json.loads, res.splitlines())}
+assert {t["name"] for t in r[2]["result"]["tools"]} == {
+    "factory_log", "factory_search", "factory_show", "brain_save", "brain_search", "brain_graph"}
+assert [t for t in r[2]["result"]["tools"] if t["name"] == "factory_log"] == [t for t in f.TOOLS if t["name"] == "factory_log"]
+assert "Heron Protocol.md" in r[3]["result"]["content"][0]["text"], r[3]
+hit = r[4]["result"]["content"][0]["text"]
+assert "Heron Protocol.md:" in hit and "FTS + graph" in hit, hit
+assert "Heron Protocol" in r[5]["result"]["content"][0]["text"] and "uses" in r[5]["result"]["content"][0]["text"], r[5]
+assert "entities" in r[6]["result"]["content"][0]["text"]
+assert r[7]["error"]["code"] == -32602, r[7]
+assert (cli_home / "brain" / "notes" / "Heron Protocol.md").exists()
+assert not (cli_home / "index.html").exists(), "brain tools do not pop up the factory page"
+
+# --- the plugin: marketplace and plugin manifests, bundled MCP server, one skill
+plugin = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+market = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
+assert plugin["name"] == "data-factory" and plugin["license"] == "MIT" and plugin["version"], plugin
+assert plugin["mcpServers"]["data-factory"]["args"] == ["${CLAUDE_PLUGIN_ROOT}/factory.py", "mcp"], plugin
+assert market["owner"]["name"] and [p["name"] for p in market["plugins"]] == ["data-factory"], market
+assert market["plugins"][0]["source"] == "./", market
+skill = (ROOT / "skills" / "second-brain" / "SKILL.md").read_text(encoding="utf-8")
+front = skill.split("---")[1]
+assert "name: second-brain" in front and "description:" in front, front
+assert all(t in skill for t in ("brain_save", "brain_search", "brain_graph"))
+assert len(skill.splitlines()) < 60, "keep the skill short"
+
+# --- edge cases: a broken index is rebuilt, not fatal
+brain.DB.write_bytes(b"not a database " * 100)
+assert "notes" in brain.build() and "vault/Project Falcon.md" in paths(brain.retrieve("falcon"))
+# a long Thai title still fits the 255-byte file name limit of Linux file systems
+brain.save("ก" * 100, "a long Thai title")
+assert all(len(p.name.encode()) <= 255 for p in brain.NOTES.glob("*.md")), "file names fit in 255 bytes"
+# a byte order mark (old Windows editors) does not hide the frontmatter
+(brain.NOTES / "bom.md").write_bytes("\ufeff---\ntags: [byteorder]\n---\n# BOM note\n\nSaved by an old editor.\n".encode())
+assert "1 edge" in brain.graph("#byteorder"), brain.graph("#byteorder")
+# Thai vowel and tone marks stay in their trigram: pig (หมู) is not bear (หมี)
+brain.save("Thai pork", "ร้านนี้ขายหมูกระทะอร่อย")
+brain.save("Thai bear", "หมีขั้วโลกอาศัยอยู่บนน้ำแข็ง")
+assert paths(brain.retrieve("หมี", hops=0)) == ["Thai bear.md"], brain.retrieve("หมี", hops=0)
+assert "Thai pork.md" in paths(brain.retrieve("หมู", hops=0)) and "Thai bear.md" not in paths(brain.retrieve("หมู", hops=0))
+# a relation named "contains" is an edge between entities, not a note's edge to its passages
+brain.save("Toybox", "The toybox holds a ball.", entities=["Ball"],
+           relations=[{"source": "Box", "relation": "contains", "target": "Ball"}])
+brain.save("Box", "A cardboard box from the attic.")
+ball, box = brain.graph("Ball"), brain.graph("Box")
+assert "no note of its own" in ball and "Box -contains-> Ball" in ball and "Toybox -mentions-> Ball" in ball, ball
+assert box.startswith("Box: note Box.md, 1 edge") and "Box -contains-> Ball" in box, box
+assert "Box -contains-> Ball (Toybox.md:" in brain.search("cardboard"), brain.search("cardboard")
+# secrets are redacted in entities and relations too
+brain.save("Vault keys", "Where the keys are kept.", entities=[f"token {KEY}"],
+           relations=[{"source": "Vault", "relation": "stores", "target": KEY}])
+assert KEY not in (brain.NOTES / "Vault keys.md").read_text(encoding="utf-8")
+# a hidden folder is imported under a visible name, so its notes are searchable
+(tmp / ".hidden notes").mkdir()
+(tmp / ".hidden notes" / "zeppelin.md").write_text("Zeppelins float on hydrogen.\n", encoding="utf-8")
+brain.add(tmp / ".hidden notes")
+assert "hidden notes/zeppelin.md" in paths(brain.retrieve("zeppelins")), brain.retrieve("zeppelins")
+
+assert legacy.read_bytes() == b"not ours", "graph_vector.db must stay untouched"
+print("ok")

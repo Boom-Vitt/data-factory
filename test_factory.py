@@ -124,7 +124,7 @@ out = subprocess.run([sys.executable, str(Path(f.__file__).resolve()), "mcp"], c
                      input="".join(json.dumps(r) + "\n" for r in reqs) + "garbage\n", check=True).stdout
 r = {m["id"]: m for m in map(json.loads, out.splitlines())}
 assert len(r) == 7 and r[1]["result"]["serverInfo"]["name"] == "data-factory"
-assert {t["name"] for t in r[2]["result"]["tools"]} == {"factory_log", "factory_search", "factory_show"}
+assert {t["name"] for t in r[2]["result"]["tools"]} == {"factory_log", "factory_search", "factory_show", "brain_save", "brain_search", "brain_graph"}
 assert "needle question" in r[4]["result"]["content"][0]["text"]
 assert r[5]["error"]["code"] == -32602 and r[6]["error"]["code"] == -32601
 logged = list((f.SESSIONS / "grok").glob("mcp-*.jsonl"))
