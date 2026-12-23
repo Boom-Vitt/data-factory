@@ -311,7 +311,7 @@ export DATA_FACTORY_EMBED_MODEL=bge-m3
 python3 data-factory/factory.py brain build
 ```
 
-LM Studio serves the same endpoint at `http://localhost:1234/v1/embeddings`; use the embedding model's name as it lists it. The last line of `brain build` then reads `..., 5 vectors from bge-m3.` and search results start with `vectors + FTS + graph`.
+LM Studio serves the same endpoint at `http://localhost:1234/v1/embeddings`; use the embedding model's name as it lists it. The first line of `brain build` then ends `..., 5 vectors from bge-m3.` and search results start with `vectors + FTS + graph`.
 
 `brain build` records the URL and model in the index, so the MCP server, which your agent starts without your shell's variables, embeds questions with the same model. The variables override what was recorded. Vectors from one model are never compared with another's: after changing the model, run `brain build`. When the embedding server is down, search falls back to FTS + graph and says so in its first line. Passages are embedded once and kept by content, so a rebuild only embeds what changed.
 
