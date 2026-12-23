@@ -332,7 +332,7 @@ data-factory MCP over HTTP at http://127.0.0.1:8765/mcp: brain tools only, beare
 
 - It speaks MCP Streamable HTTP and offers only `brain_save`, `brain_search` and `brain_graph`. The conversation tools stay on the local stdio server, so your conversations never go online.
 - It listens on 127.0.0.1 unless `--host` says otherwise, and it refuses any other address while `DATA_FACTORY_TOKEN` is unset. With the token set, every request must carry `Authorization: Bearer <token>`; anything else gets 401 and never reaches a tool.
-- Requests from web pages (they carry an `Origin` header) get 403, and so does any request forwarded by a proxy while no token is set. One request is one message of at most 1 MB.
+- Requests from web pages (they carry an `Origin` header) get 403. While no token is set, so does a request that a proxy marked with `X-Forwarded-For` or `Forwarded`, as Caddy does; a proxy or tunnel that adds neither goes unnoticed, so set the token whenever anything forwards to the server. One request is one message of at most 1 MB.
 
 The server speaks plain HTTP; TLS is the reverse proxy's job. [Caddy](https://caddyserver.com) fetches a certificate by itself:
 
