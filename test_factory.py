@@ -1,6 +1,6 @@
 """Run: python test_factory.py  (uses a temp store and a fake home; touches nothing real).
 Runs in CI on Linux, macOS and Windows."""
-import base64, json, os, subprocess, sys, tempfile, zipfile
+import base64, json, os, re, subprocess, sys, tempfile, zipfile
 from pathlib import Path
 
 tmp = Path(tempfile.mkdtemp())
@@ -134,7 +134,7 @@ assert not [p for p in tmp.rglob("*.jsonl") if f.STORE not in p.parents and home
 # the factory page: rebuilt by collect and by every tool call, prompt text escaped
 page = (f.STORE / "index.html").read_text(encoding="utf-8")
 assert "index.html" in r[7]["result"]["content"][0]["text"]
-assert "Claude Code" in page and "Grok" in page and "__" not in page
+assert "Claude Code" in page and "Grok" in page and not re.search(r"__[A-Z]+__", page), "every placeholder filled"
 assert "&lt;script&gt;alert(1)" in page and "<script>alert" not in page
 assert page.count('class="rec ') == 9 and "Gemma 4" in page and "Claude Code" in page
 prof = json.loads((f.STORE / "profile.json").read_text(encoding="utf-8"))

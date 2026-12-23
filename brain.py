@@ -128,21 +128,40 @@ def parse(text):
 
 
 def connect():
+    """Open the index, creating it, or replacing an old or broken one. Several processes may do this at once (each
+    agent starts its own server), so the check and the build happen under one write lock: the first builds, the
+    others wait for it and then find the index current."""
     NOTES.mkdir(parents=True, exist_ok=True)
+    current = lambda: db.execute("SELECT name FROM sqlite_master WHERE name='gv_meta'").fetchone() and db.execute(
+        "SELECT value FROM gv_meta WHERE key='schema'").fetchone() == (SCHEMA,)
     db = sqlite3.connect(DB, timeout=30)
     try:
-        if db.execute("SELECT value FROM gv_meta WHERE key='schema'").fetchone() == (SCHEMA,):
+        if current():
             return db
-    except sqlite3.DatabaseError:  # also "file is not a database": a broken index is rebuilt like an old one
-        pass
-    db.close()
-    DB.unlink()  # our own derived index, never the user's notes
-    db = sqlite3.connect(DB, timeout=30)
+        db.execute("BEGIN IMMEDIATE")
+        if current():
+            db.rollback()
+            return db
+    except sqlite3.OperationalError:  # locked for longer than the timeout: never delete an index another process uses
+        db.close()
+        raise
+    except sqlite3.DatabaseError:  # "file is not a database": a broken index is our own derived file, never a note
+        db.close()
+        DB.unlink(missing_ok=True)
+        return connect()
+    tables = db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite%'"
+                        " ORDER BY sql LIKE 'CREATE VIRTUAL%' DESC").fetchall()
+    for (name,) in tables:  # an old schema: virtual tables first, they take their shadow tables with them
+        db.execute(f'DROP TABLE IF EXISTS "{name}"')
+    stmt = ""
     try:
-        db.executescript(SQL)
+        for line in SQL.splitlines(keepends=True):  # one statement at a time: executescript would commit the lock away
+            stmt += line
+            if sqlite3.complete_statement(stmt):
+                db.execute(stmt)
+                stmt = ""
     except sqlite3.OperationalError as e:
         db.close()
-        DB.unlink()
         raise RuntimeError(f"this Python's SQLite cannot build the index ({e}); it needs FTS5") from e
     db.execute("INSERT INTO gv_meta VALUES ('schema', ?)", (SCHEMA,))
     db.commit()
@@ -342,8 +361,10 @@ def add(path):
         dest = lambda p: NOTES / src.name.lstrip(".") / p.relative_to(src).with_suffix(".md")
     else:
         files, dest = [src], lambda p: NOTES / (p.stem.lstrip(".") + ".md")
-    if src == NOTES.resolve() or NOTES.resolve() in src.parents:
-        files = []  # already in the brain: just index it
+    if BRAIN.exists():  # already in the brain, or a link into it: never copied again. By file identity, so a link or a
+        marks = [d.stat() for d in (BRAIN, NOTES) if d.exists()]  # differently cased path still matches, and brain/notes
+        files = [p for p in files if not any(os.path.samestat(m, s) for s in map(os.stat, {*p.parents, *p.resolve().parents})
+                                             for m in marks)]  # may itself be a link to a folder outside the brain
     copied = same = clash = 0
     for p in files:
         d, text = dest(p), redact(p.read_text(encoding="utf-8", errors="replace"))

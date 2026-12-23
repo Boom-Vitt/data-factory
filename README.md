@@ -319,7 +319,20 @@ Thai is written without spaces between words, so text search splits Thai into ov
 
 ### Host it on a VPS
 
-Run the brain on a server and every agent you use, from any vendor and on any machine, talks to the same notes.
+Run the brain on a server and the agents you use on any machine talk to the same notes. An app connects if it can reach an MCP server by URL with a fixed bearer token; an app that accepts only OAuth cannot, because this server has a token, not an OAuth login.
+
+| App | Connects | How | Source |
+|---|---|---|---|
+| Claude Code | Yes | `claude mcp add` with a header, below | Run against this server |
+| Claude app | Yes | A custom connector with the request header `authorization` set to `Bearer <token>`, on all plans. The server must be reachable from the internet on port 443. | [Docs](https://claude.com/docs/connectors/custom/add-unlisted) |
+| Codex CLI and IDE extension | Yes | `bearer_token_env_var`, below | Run: codex-cli 0.179.0 with the line below listed all three tools |
+| ChatGPT desktop app | Through Codex | It shares Codex's MCP configuration on the same machine. | [Docs](https://learn.chatgpt.com/docs/extend/mcp) |
+| Gemini CLI | Yes | `gemini mcp add` with a header, below | Run against this server |
+| Hermes Agent | Yes | `url` and `headers` under `mcp_servers` in `config.yaml` | Run: `hermes mcp test` with v1.0.8 connected and listed all three tools ([docs](https://hermes-agent.nousresearch.com/docs/reference/mcp-config-reference)) |
+| ChatGPT on the web | No | A custom MCP server there takes OAuth or no authentication. | [Docs](https://developers.openai.com/api/docs/guides/custom-mcp-server) |
+| Gemini app | No | It needs OAuth, and custom apps are open only to users in the US. | [Docs](https://support.google.com/gemini/answer/17209137) |
+
+Rows marked Run were connected to this server; the others come from each vendor's documentation, read on 2026-12-23.
 
 ```bash
 export DATA_FACTORY_TOKEN=$(python3 -c "import secrets; print(secrets.token_urlsafe(32))")
@@ -331,7 +344,7 @@ data-factory MCP over HTTP at http://127.0.0.1:8765/mcp: brain tools only, beare
 ```
 
 - It speaks MCP Streamable HTTP and offers only `brain_save`, `brain_search` and `brain_graph`. The conversation tools stay on the local stdio server, so your conversations never go online.
-- It listens on 127.0.0.1 unless `--host` says otherwise, and it refuses any other address while `DATA_FACTORY_TOKEN` is unset. With the token set, every request must carry `Authorization: Bearer <token>`; anything else gets 401 and never reaches a tool.
+- It listens on 127.0.0.1 unless `--host` says otherwise, and it refuses any other address while `DATA_FACTORY_TOKEN` is unset. With the token set, every request must carry `Authorization: Bearer <token>` (the word Bearer in any case); anything else gets 401 and never reaches a tool.
 - Requests from web pages (they carry an `Origin` header) get 403. While no token is set, so does a request that a proxy marked with `X-Forwarded-For` or `Forwarded`, as Caddy does; a proxy or tunnel that adds neither goes unnoticed, so set the token whenever anything forwards to the server. One request is one message of at most 1 MB.
 
 The server speaks plain HTTP; TLS is the reverse proxy's job. [Caddy](https://caddyserver.com) fetches a certificate by itself:
