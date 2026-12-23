@@ -9,7 +9,9 @@
   factory.py label [--yes]      show what labelling would send to an AI agent; with --yes, send it (opt-in)
   factory.py search QUERY       find past questions and results
   factory.py show               open the factory page (a local HTML view of the store)
-  factory.py mcp                run as an MCP server (factory_log, factory_search, factory_show)
+  factory.py brain add|build|search|graph   a Second Brain of .md notes with GraphRAG search (see brain.py)
+  factory.py mcp                run as an MCP server (factory_log, factory_search, factory_show,
+                                brain_save, brain_search, brain_graph)
   factory.py install [NAME]     connect that MCP server to Claude Code, Codex, Gemini CLI, Claude desktop
   factory.py scrape             run one deduplicated, license-gated RAG/SFT scraping & 10-bot council round
   factory.py nas-sync           sync locally staged corpus files onto the NAS data-factory share
@@ -901,6 +903,27 @@ TOOLS = [
     {"name": "factory_show",
      "description": "Open the data factory page in the user's browser: totals per agent and the latest sessions.",
      "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "brain_save",
+     "description": "Save a note to the user's Second Brain as a .md file and index it. Use for facts, decisions "
+                    "and lessons worth keeping. Name the people, projects and tools in it as entities, and how they "
+                    "relate as relations, so later searches can follow them.",
+     "inputSchema": {"type": "object", "required": ["title", "content"], "properties": {
+         "title": {"type": "string", "description": "becomes the file name: <title>.md"},
+         "content": {"type": "string", "description": "Markdown; [[Other Note]] links and #tags join the graph"},
+         "tags": {"type": "array", "items": {"type": "string"}},
+         "entities": {"type": "array", "items": {"type": "string"}, "description": "names this note is about"},
+         "relations": {"type": "array", "items": {"type": "object", "required": ["source", "relation", "target"],
+                       "properties": {"source": {"type": "string"}, "relation": {"type": "string"},
+                                      "target": {"type": "string"}}}}}}},
+    {"name": "brain_search",
+     "description": "Search the user's Second Brain. Returns evidence passages, each with its .md path and line "
+                    "and the graph edges that connected it to the question. Answer from these and cite path:line.",
+     "inputSchema": {"type": "object", "required": ["query"], "properties": {
+         "query": {"type": "string"}, "limit": {"type": "integer", "default": 8}}}},
+    {"name": "brain_graph",
+     "description": "Show the Second Brain's graph: with no entity, the most connected entities; with one, "
+                    "every edge it has and the note line each comes from.",
+     "inputSchema": {"type": "object", "properties": {"entity": {"type": "string"}}}},
 ]
 OPENED = False  # the page pops up on the first tool call of each server session
 
@@ -917,6 +940,17 @@ def handle(method, p):
     if method == "tools/call":
         global OPENED
         a = p.get("arguments") or {}
+        if str(p.get("name")).startswith("brain_"):  # the brain has no page to refresh
+            import brain
+            if p["name"] == "brain_save":
+                text = brain.save(a["title"], a["content"], a.get("tags"), a.get("entities"), a.get("relations"))
+            elif p["name"] == "brain_search":
+                text = brain.search(a["query"], int(a.get("limit") or 8))
+            elif p["name"] == "brain_graph":
+                text = brain.graph(a.get("entity"))
+            else:
+                raise NotImplementedError(f"unknown tool {p['name']}")
+            return {"content": [{"type": "text", "text": text}]}
         if p.get("name") == "factory_log":
             text = log(str(a["source"]), str(a["prompt"]), str(a["response"]), a.get("model"))
         elif p.get("name") == "factory_search":
@@ -1017,6 +1051,14 @@ def main():
     sub.add_parser("show")
     sub.add_parser("install").add_argument("only", nargs="*", metavar="NAME", help="e.g. claude, codex, gemini")
     sub.add_parser("mcp")
+    br = sub.add_parser("brain", help="a Second Brain of .md notes with GraphRAG search").add_subparsers(
+        dest="brain", required=True)
+    br.add_parser("add", help="copy a .md/.txt file or a folder of them into the notes").add_argument("path")
+    br.add_parser("build", help="rebuild the index from the notes")
+    bq = br.add_parser("search", help="ranked passages with the graph edges that connect them")
+    bq.add_argument("question")
+    bq.add_argument("-n", "--limit", type=int, default=8)
+    br.add_parser("graph", help="the most connected entities, or one entity's edges").add_argument("entity", nargs="?")
     sc = sub.add_parser("scrape")
     sc.add_argument("--nas-dir")
     sc.add_argument("--staging-dir")
@@ -1067,6 +1109,16 @@ def main():
         print(show())
     elif a.cmd == "mcp":
         mcp()
+    elif a.cmd == "brain":
+        import brain
+        if a.brain == "add":
+            print(brain.add(a.path))
+        elif a.brain == "build":
+            print(brain.build())
+        elif a.brain == "search":
+            print(brain.search(a.question, a.limit))
+        else:
+            print(brain.graph(a.entity))
     elif a.cmd == "scrape":
         import corpus_factory as cf
         res = cf.run_scrape_round(
