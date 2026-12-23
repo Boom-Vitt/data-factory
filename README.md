@@ -331,7 +331,7 @@ To remove the brain, delete `~/.data-factory/brain`. To keep the notes and drop 
 
 ### Privacy
 
-- The brain sends nothing anywhere by itself. With `DATA_FACTORY_EMBED_URL` set, note text and questions go to that server, so point it at one on your own machine.
+- The brain sends nothing anywhere by itself. With `DATA_FACTORY_EMBED_URL` set, or recorded by `brain build`, note text and questions go to that server, so point it at one on your own machine. To stop, unset the variables and delete `index.db`.
 - `brain_save` and `brain add` replace common secret shapes with `[REDACTED]` on the way in, with the limits described under [Privacy](#privacy). The files you import are not changed.
 - An agent saves whatever it is told to remember. Read your notes folder now and then, as you would any folder your tools write to.
 

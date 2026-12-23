@@ -1,6 +1,6 @@
 """Run: python test_brain.py  (uses a temp store; touches nothing real). Runs in CI on Linux, macOS and Windows.
 Every note here is synthetic."""
-import json, os, re, subprocess, sys, tempfile, threading
+import json, os, re, socket, subprocess, sys, tempfile, threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -117,12 +117,17 @@ assert "no entity" in brain.graph("nobody at all").lower()
 
 # --- optional vectors: a local OpenAI-compatible /v1/embeddings server (a fake one here)
 SYNONYMS = {"car": 0, "automobile": 0, "vehicle": 0, "tea": 1, "drink": 1, "drone": 2, "aircraft": 2}
-calls = []
+calls, down = [], []
 
 
 class Fake(BaseHTTPRequestHandler):
     def do_POST(self):
         req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if down:
+            self.send_response(503)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         calls.append(len(req["input"]))
         vecs = []
         for t in req["input"]:
@@ -162,6 +167,14 @@ for k in ("DATA_FACTORY_EMBED_URL", "DATA_FACTORY_EMBED_MODEL"):
 assert brain.retrieve("automobile") == vec
 brain.save("Tea Shop", "The new tea shop opened on Monday.")
 assert brain.retrieve("drink")["passages"][0]["path"] == "Tea Shop.md", "saved notes are embedded with the recorded model"
+# a note edited while the server is down gets its vectors once it is back, as a full build would give them
+down.append(1)
+(brain.NOTES / "Hangar.md").write_text("The drone sleeps in the hangar.\n", encoding="utf-8")
+assert "unreachable" in brain.retrieve("aircraft")["note"]
+down.clear()
+caught_up = brain.retrieve("aircraft")
+brain.build()
+assert "Hangar.md" in paths(caught_up) and caught_up == brain.retrieve("aircraft"), caught_up
 os.environ["DATA_FACTORY_EMBED_MODEL"] = "other-embed"  # never compare vectors from two different models
 other = brain.retrieve("automobile")
 assert other["mode"] == "FTS + graph" and "fake-embed" in other["note"] and "brain build" in other["note"], other
@@ -173,6 +186,25 @@ os.environ.pop("DATA_FACTORY_EMBED_URL")
 server.shutdown()
 server.server_close()
 assert brain.retrieve("automobile")["mode"] == "FTS + graph" and "unreachable" in brain.retrieve("automobile")["note"]
+# a port that answers in something other than HTTP, or a mistyped URL, falls back the same way
+odd = socket.socket()
+odd.bind(("127.0.0.1", 0))
+odd.listen(5)
+
+
+def not_http():
+    while True:
+        c, _ = odd.accept()
+        c.recv(65536)
+        c.sendall(b"SSH-2.0-OpenSSH_9.9\r\n")
+        c.close()
+
+
+threading.Thread(target=not_http, daemon=True).start()
+for url in (f"http://127.0.0.1:{odd.getsockname()[1]}/v1/embeddings", "http://localhost:port/v1/embeddings"):
+    os.environ["DATA_FACTORY_EMBED_URL"] = url
+    assert "unreachable" in brain.retrieve("automobile")["note"], url
+os.environ.pop("DATA_FACTORY_EMBED_URL")
 
 # --- the CLI
 script = str(ROOT / "factory.py")
@@ -233,6 +265,38 @@ front = skill.split("---")[1]
 assert "name: second-brain" in front and "description:" in front, front
 assert all(t in skill for t in ("brain_save", "brain_search", "brain_graph"))
 assert len(skill.splitlines()) < 60, "keep the skill short"
+
+# --- edge cases: a broken index is rebuilt, not fatal
+brain.DB.write_bytes(b"not a database " * 100)
+assert "notes" in brain.build() and "vault/Project Falcon.md" in paths(brain.retrieve("falcon"))
+# a long Thai title still fits the 255-byte file name limit of Linux file systems
+brain.save("ก" * 100, "a long Thai title")
+assert all(len(p.name.encode()) <= 255 for p in brain.NOTES.glob("*.md")), "file names fit in 255 bytes"
+# a byte order mark (old Windows editors) does not hide the frontmatter
+(brain.NOTES / "bom.md").write_bytes("\ufeff---\ntags: [byteorder]\n---\n# BOM note\n\nSaved by an old editor.\n".encode())
+assert "1 edge" in brain.graph("#byteorder"), brain.graph("#byteorder")
+# Thai vowel and tone marks stay in their trigram: pig (หมู) is not bear (หมี)
+brain.save("Thai pork", "ร้านนี้ขายหมูกระทะอร่อย")
+brain.save("Thai bear", "หมีขั้วโลกอาศัยอยู่บนน้ำแข็ง")
+assert paths(brain.retrieve("หมี", hops=0)) == ["Thai bear.md"], brain.retrieve("หมี", hops=0)
+assert "Thai pork.md" in paths(brain.retrieve("หมู", hops=0)) and "Thai bear.md" not in paths(brain.retrieve("หมู", hops=0))
+# a relation named "contains" is an edge between entities, not a note's edge to its passages
+brain.save("Toybox", "The toybox holds a ball.", entities=["Ball"],
+           relations=[{"source": "Box", "relation": "contains", "target": "Ball"}])
+brain.save("Box", "A cardboard box from the attic.")
+ball, box = brain.graph("Ball"), brain.graph("Box")
+assert "no note of its own" in ball and "Box -contains-> Ball" in ball and "Toybox -mentions-> Ball" in ball, ball
+assert box.startswith("Box: note Box.md, 1 edge") and "Box -contains-> Ball" in box, box
+assert "Box -contains-> Ball (Toybox.md:" in brain.search("cardboard"), brain.search("cardboard")
+# secrets are redacted in entities and relations too
+brain.save("Vault keys", "Where the keys are kept.", entities=[f"token {KEY}"],
+           relations=[{"source": "Vault", "relation": "stores", "target": KEY}])
+assert KEY not in (brain.NOTES / "Vault keys.md").read_text(encoding="utf-8")
+# a hidden folder is imported under a visible name, so its notes are searchable
+(tmp / ".hidden notes").mkdir()
+(tmp / ".hidden notes" / "zeppelin.md").write_text("Zeppelins float on hydrogen.\n", encoding="utf-8")
+brain.add(tmp / ".hidden notes")
+assert "hidden notes/zeppelin.md" in paths(brain.retrieve("zeppelins")), brain.retrieve("zeppelins")
 
 assert legacy.read_bytes() == b"not ours", "graph_vector.db must stay untouched"
 print("ok")
