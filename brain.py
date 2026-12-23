@@ -1,0 +1,556 @@
+"""Second Brain: notes kept as plain .md files, indexed for GraphRAG search in one local SQLite file.
+
+  factory.py brain add PATH          copy a .md/.txt file, or a folder of them, into the notes and index it
+  factory.py brain build             rebuild the index from the notes
+  factory.py brain search QUESTION   passages ranked by text match (and vectors, if set up), expanded along the graph
+  factory.py brain graph [ENTITY]    the most connected entities, or one entity's edges and where each comes from
+
+The notes live in $DATA_FACTORY_HOME/brain/notes, a folder that opens as an Obsidian vault. They are the source of
+truth: brain/index.db is rebuilt from them at any time. The graph comes from [[wikilinks]], #tags, headings and the
+frontmatter fields tags, entities and relations; no model is called to build it. Vectors are optional: set
+DATA_FACTORY_EMBED_URL and DATA_FACTORY_EMBED_MODEL to a local OpenAI-compatible /v1/embeddings server
+(Ollama, LM Studio, llama.cpp). Without one, search uses FTS + graph and says so.
+"""
+import array, hashlib, json, math, os, re, sqlite3, sys, urllib.request
+from collections import defaultdict, deque
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
+
+from factory import STORE, redact
+
+BRAIN = STORE / "brain"
+NOTES = BRAIN / "notes"
+DB = BRAIN / "index.db"  # never graph_vector.db: that file belongs to another tool
+SCHEMA = "1"  # the index is derived from the notes, so a new schema simply rebuilds it
+CHUNK = 1200  # characters per passage; passages also break at every heading
+SQL = """
+CREATE TABLE gv_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE gv_nodes (id TEXT PRIMARY KEY, kind TEXT NOT NULL, label TEXT NOT NULL, path TEXT NOT NULL DEFAULT '',
+    line INTEGER NOT NULL DEFAULT 0, content TEXT NOT NULL DEFAULT '', mtime INTEGER NOT NULL DEFAULT 0,
+    size INTEGER NOT NULL DEFAULT 0, embed_mode TEXT NOT NULL DEFAULT '', embedding BLOB);
+CREATE INDEX idx_gv_nodes_path ON gv_nodes(path);
+CREATE TABLE gv_edges (src_id TEXT NOT NULL, dst_id TEXT NOT NULL, relation TEXT NOT NULL, path TEXT NOT NULL,
+    line INTEGER NOT NULL, src_label TEXT NOT NULL, dst_label TEXT NOT NULL);
+CREATE INDEX idx_gv_edges_src ON gv_edges(src_id);
+CREATE INDEX idx_gv_edges_dst ON gv_edges(dst_id);
+CREATE INDEX idx_gv_edges_path ON gv_edges(path);
+CREATE VIRTUAL TABLE gv_fts USING fts5(node_id UNINDEXED, label, content);
+CREATE TABLE gv_vectors (key TEXT PRIMARY KEY, vector BLOB NOT NULL);
+"""
+HEADING = re.compile(r"\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$")
+WIKILINK = re.compile(r"(!?)\[\[([^\]|#\n]+)(?:#[^\]|\n]*)?(?:\|[^\]\n]*)?\]\]")
+TAG = re.compile(r"(?:^|(?<=[\s(]))#([\w฀-๿/-]+)")
+STOP = set("a an and are as at be by did do does for from had has have how i in is it its me my of on or our so "
+           "that the their them then there these they this to was we were what when where which who why will "
+           "with you your".split())
+
+
+def norm(name):
+    return " ".join(name.split()).casefold()
+
+
+def terms(text):
+    """Search terms: words, and runs of Thai (written without spaces) as overlapping 3-character pieces."""
+    out = []
+    for tok in re.findall(r"[฀-๿]+|[^\W_฀-๿]+", text.casefold()):
+        if "฀" <= tok[0] <= "๿" and len(tok) > 3:
+            out += [tok[i:i + 3] for i in range(len(tok) - 2)]
+        elif tok not in STOP and (len(tok) > 1 or tok.isdigit()):
+            out.append(tok)
+    return out
+
+
+def unquote(v):
+    v = v.strip()
+    if len(v) > 1 and v[0] == v[-1] == '"':
+        try:
+            return str(json.loads(v))
+        except ValueError:
+            return v[1:-1]
+    return v[1:-1].replace("''", "'") if len(v) > 1 and v[0] == v[-1] == "'" else v
+
+
+def frontmatter(lines):
+    """({key: [(value, line)]}, index of the first body line) for the YAML subset notes use:
+    `key: value`, `key: [a, b]` and `- item` lists. No closing --- means no frontmatter."""
+    if not lines or lines[0].strip() != "---":
+        return {}, 0
+    fields, key = {}, None
+    for i, line in enumerate(lines[1:], 1):
+        if line.strip() in ("---", "..."):
+            return fields, i + 1
+        m = re.match(r"([A-Za-z_][\w-]*)\s*:\s*(.*)$", line)
+        if m:
+            key, val = m.group(1).lower(), m.group(2).strip()
+            if val.startswith("[") and val.endswith("]"):
+                try:
+                    items = [str(x) for x in json.loads(val)]
+                except ValueError:
+                    items = [unquote(x) for x in val[1:-1].split(",")]
+            else:
+                items = [unquote(val)]
+            fields[key] = [(x, i + 1) for x in items if x.strip()]
+        elif key and re.match(r"\s*-\s", line):
+            item = unquote(line.split("-", 1)[1])
+            if item:
+                fields[key].append((item, i + 1))
+    return {}, 0
+
+
+def parse(text):
+    """Frontmatter, and passages as (first line, heading, [(line, text, in code)]): split at headings, kept short."""
+    lines = text.split("\n")
+    fields, body = frontmatter(lines)
+    code, fence = [], False
+    for line in lines:
+        mark = line.lstrip().startswith(("```", "~~~"))
+        code.append(fence or mark)
+        fence ^= mark
+    passages, cur, size, heading = [], [], 0, ""
+
+    def flush():
+        if any(t.strip() and not (HEADING.match(t) and not c) for _, t, c in cur):
+            passages.append((cur[0][0], heading, cur))
+
+    for i in range(body, len(lines)):
+        h = None if code[i] else HEADING.match(lines[i])
+        if cur and (h or size + len(lines[i]) > CHUNK):
+            flush()
+            cur, size = [], 0
+        if h:
+            heading = h.group(2)
+        cur.append((i + 1, lines[i], code[i]))
+        size += len(lines[i]) + 1
+    if cur:
+        flush()
+    return fields, passages
+
+
+def connect():
+    NOTES.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(DB, timeout=30)
+    try:
+        if db.execute("SELECT value FROM gv_meta WHERE key='schema'").fetchone() == (SCHEMA,):
+            return db
+    except sqlite3.OperationalError:
+        pass
+    db.close()
+    DB.unlink()  # our own derived index, never the user's notes
+    db = sqlite3.connect(DB, timeout=30)
+    try:
+        db.executescript(SQL)
+    except sqlite3.OperationalError as e:
+        db.close()
+        DB.unlink()
+        raise RuntimeError(f"this Python's SQLite cannot build the index ({e}); it needs FTS5") from e
+    db.execute("INSERT INTO gv_meta VALUES ('schema', ?)", (SCHEMA,))
+    db.commit()
+    return db
+
+
+def meta(db, key, value=None):
+    if value is not None:
+        db.execute("INSERT OR REPLACE INTO gv_meta VALUES (?, ?)", (key, value))
+        return value
+    row = db.execute("SELECT value FROM gv_meta WHERE key=?", (key,)).fetchone()
+    return row[0] if row else ""
+
+
+def backend(db):
+    """((url, model) to embed with, or ('', '')), and the model the index's vectors come from ('' for none).
+    The environment wins over what the last build recorded, so a server started without it still embeds."""
+    rec = json.loads(meta(db, "embed") or "{}")
+    url = os.environ.get("DATA_FACTORY_EMBED_URL") or rec.get("url", "")
+    model = os.environ.get("DATA_FACTORY_EMBED_MODEL") or rec.get("model", "")
+    return ((url, model) if url and model else ("", "")), rec.get("model", "")
+
+
+def embed(url, model, texts):
+    """Unit vectors for texts from an OpenAI-compatible /v1/embeddings server (None for an empty vector)."""
+    if not url.startswith(("http://", "https://")):
+        raise ValueError(f"DATA_FACTORY_EMBED_URL must be an http(s) URL, not {url!r}")
+    req = urllib.request.Request(url, json.dumps({"model": model, "input": texts}).encode(),
+                                 {"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        data = sorted(json.loads(r.read())["data"], key=lambda d: d.get("index", 0))
+    if len(data) != len(texts):
+        raise ValueError(f"asked for {len(texts)} vectors, got {len(data)}")
+    out = []
+    for d in data:
+        v = [float(x) for x in d["embedding"]]
+        n = math.sqrt(sum(x * x for x in v))
+        out.append([x / n for x in v] if n and math.isfinite(n) else None)
+    return out
+
+
+FAILED = (OSError, ValueError, KeyError, TypeError)  # what a missing or odd embedding server raises
+
+
+def vectorize(db, url, model, items):
+    """Give each (passage id, text) its vector, from the cache or the server. Returns why it failed, or ''."""
+    keys = [hashlib.sha256(f"{model}\0{t}".encode()).hexdigest() for _, t in items]
+    have = {}
+    for k in set(keys):
+        row = db.execute("SELECT vector FROM gv_vectors WHERE key=?", (k,)).fetchone()
+        if row:
+            have[k] = row[0]
+    todo = list({k: t for k, (_, t) in zip(keys, items) if k not in have}.items())
+    error = ""
+    for i in range(0, len(todo), 32):
+        part = todo[i:i + 32]
+        try:
+            vecs = embed(url, model, [t for _, t in part])
+        except FAILED as e:
+            error = f"{type(e).__name__}: {e}"
+            break
+        for (k, _), v in zip(part, vecs):
+            if v:
+                have[k] = array.array("f", v).tobytes()
+                db.execute("INSERT OR REPLACE INTO gv_vectors VALUES (?, ?)", (k, have[k]))
+    db.executemany("UPDATE gv_nodes SET embedding=?, embed_mode=? WHERE id=?",
+                   [(have[k], model, pid) for k, (pid, _) in zip(keys, items) if k in have])
+    return error
+
+
+def index_note(db, rel, text, mtime, size):
+    """Write one note's passages, edges and search rows. Returns (passage id, text to embed) pairs."""
+    stem = Path(rel).stem
+    me = "e:" + norm(stem)
+    fields, passages = parse(text)
+    db.execute("INSERT INTO gv_nodes (id, kind, label, path, mtime, size) VALUES (?, 'note', ?, ?, ?, ?)",
+               ("n:" + rel, stem, rel, mtime, size))
+    edges = {}
+
+    def edge(src, src_label, relation, dst, dst_label, line):
+        edges.setdefault((src, dst, relation), (src, dst, relation, rel, line, src_label, dst_label))
+
+    extra = " ".join(v for k in ("tags", "entities") for v, _ in fields.get(k, []))
+    out = []
+    for n, (first, heading, rows) in enumerate(passages):
+        pid, where = f"c:{rel}:{first}", f"{rel}:{first}"
+        body = "\n".join(t for _, t, _ in rows).strip()
+        db.execute("INSERT INTO gv_nodes (id, kind, label, path, line, content) VALUES (?, 'chunk', ?, ?, ?, ?)",
+                   (pid, heading or stem, rel, first, body))
+        db.execute("INSERT INTO gv_fts VALUES (?, ?, ?)",
+                   (pid, " ".join(terms(f"{stem} {heading} {extra if n == 0 else ''}")), " ".join(terms(body))))
+        edge(me, stem, "contains", pid, where, first)
+        for line, t, in_code in rows:
+            if in_code:
+                continue
+            for bang, target in WIKILINK.findall(t):
+                target = target.strip().replace("\\", "/").rsplit("/", 1)[-1]
+                target = target[:-3] if target.lower().endswith(".md") else target
+                if target and not (bang and Path(target).suffix):  # ![[picture.png]] is an attachment
+                    edge(pid, where, "links_to", "e:" + norm(target), target, line)
+            for tag in TAG.findall(t):
+                if not tag.isdigit():
+                    edge(pid, where, "tagged", "e:#" + norm(tag), "#" + tag, line)
+        out.append((pid, f"{stem}\n{body}"))
+    if out:
+        first_pid, first_where = out[0][0], out[0][0][2:]
+        for tag, line in fields.get("tags", []):
+            tag = tag.strip().lstrip("#")
+            if tag:
+                edge(first_pid, first_where, "tagged", "e:#" + norm(tag), "#" + tag, line)
+        for name, line in fields.get("entities", []):
+            name = " ".join(name.split())
+            hits = [(pid, text) for pid, text in out if norm(name) in norm(text)] or out[:1]
+            for pid, _ in hits:
+                edge(pid, pid[2:], "mentions", "e:" + norm(name), name, line)
+    for item, line in fields.get("relations", []):
+        parts = [" ".join(p.split()) for p in item.split("->")]
+        if len(parts) == 3 and all(parts):
+            edge("e:" + norm(parts[0]), parts[0], parts[1].replace(" ", "_"), "e:" + norm(parts[2]), parts[2], line)
+    db.executemany("INSERT INTO gv_edges VALUES (?, ?, ?, ?, ?, ?, ?)", list(edges.values()))
+    return out
+
+
+def sync(db, full=False):
+    """Bring the index in line with the notes on disk: index new and changed notes, drop deleted ones.
+    full (and the very first run) starts from nothing and records the embedding backend in use."""
+    disk = {}
+    for p in sorted(NOTES.rglob("*.md")):
+        rel = p.relative_to(NOTES)
+        if p.is_file() and not any(part.startswith(".") for part in rel.parts):  # .obsidian, .trash
+            st = p.stat()
+            disk[rel.as_posix()] = (p, st.st_mtime_ns, st.st_size)
+    (url, model), built = backend(db)
+    if full or not meta(db, "embed"):
+        for table in ("gv_nodes", "gv_edges", "gv_fts"):
+            db.execute(f"DELETE FROM {table}")
+        built = model
+        meta(db, "embed", json.dumps({"url": url, "model": model}) if model else "{}")
+    indexed = {p: (m, s) for p, m, s in db.execute("SELECT path, mtime, size FROM gv_nodes WHERE kind='note'")}
+    changed = [rel for rel, (_, m, s) in disk.items() if indexed.get(rel) != (m, s)]
+    gone = [rel for rel in indexed if rel not in disk]
+    for rel in changed + gone:
+        db.execute("DELETE FROM gv_fts WHERE node_id IN (SELECT id FROM gv_nodes WHERE path=? AND kind='chunk')", (rel,))
+        db.execute("DELETE FROM gv_nodes WHERE path=?", (rel,))
+        db.execute("DELETE FROM gv_edges WHERE path=?", (rel,))
+    todo = []
+    for rel in changed:
+        p, m, s = disk[rel]
+        todo += index_note(db, rel, p.read_text(encoding="utf-8", errors="replace"), m, s)
+    error = vectorize(db, url, model, todo) if todo and model and model == built else ""
+    if full and error:  # no half-embedded index: search falls back to FTS + graph until a build succeeds
+        meta(db, "embed", "{}")
+        built = ""
+    if changed or gone:  # entity names: the first spelling in sort order, so any build order gives the same
+        db.execute("DELETE FROM gv_nodes WHERE kind='entity'")
+        db.execute("INSERT INTO gv_nodes (id, kind, label) SELECT id, 'entity', MIN(label) FROM ("
+                   "SELECT src_id id, src_label label FROM gv_edges UNION ALL SELECT dst_id, dst_label FROM gv_edges)"
+                   " WHERE substr(id, 1, 2) = 'e:' GROUP BY id")
+    db.commit()
+    return {"url": url, "model": built, "error": error}
+
+
+def summary(db, s):
+    n = dict(db.execute("SELECT kind, COUNT(*) FROM gv_nodes GROUP BY kind"))
+    edges = db.execute("SELECT COUNT(*) FROM gv_edges").fetchone()[0]
+    text = (f"Indexed {n.get('note', 0):,} notes: {n.get('chunk', 0):,} passages, {n.get('entity', 0):,} entities, "
+            f"{edges:,} edges")
+    if s["model"]:
+        vecs = db.execute("SELECT COUNT(*) FROM gv_nodes WHERE kind='chunk' AND embed_mode=? AND embedding IS NOT NULL",
+                          (s["model"],)).fetchone()[0]
+        text += f", {vecs:,} vectors from {s['model']}."
+    elif s["error"]:
+        text += f". Vectors skipped: the embedding server at {s['url']} failed ({s['error']}). Search uses FTS + graph."
+    else:
+        text += ". No embedding backend is set, so search uses FTS + graph."
+    if s["model"] and s["error"]:
+        text += f" Some new passages have no vector yet ({s['error']}): run brain build when the server is back."
+    return text + f"\nNotes: {NOTES}"
+
+
+def build():
+    with closing(connect()) as db:
+        return summary(db, sync(db, full=True))
+
+
+def add(path):
+    """Copy a .md or .txt file, or every one in a folder, into the notes. An existing note is never replaced."""
+    src = Path(path).expanduser().resolve()
+    if not src.exists():
+        sys.exit(f"no such file or folder: {src}")
+    if src.is_dir():
+        files = [p for p in sorted(src.rglob("*")) if p.suffix.lower() in (".md", ".txt") and p.is_file()
+                 and not any(part.startswith(".") for part in p.relative_to(src).parts)]
+        dest = lambda p: NOTES / src.name / p.relative_to(src).with_suffix(".md")
+    else:
+        files, dest = [src], lambda p: NOTES / (p.stem + ".md")
+    if src == NOTES.resolve() or NOTES.resolve() in src.parents:
+        files = []  # already in the brain: just index it
+    copied = same = clash = 0
+    for p in files:
+        d, text = dest(p), redact(p.read_text(encoding="utf-8", errors="replace"))
+        if d.exists():
+            if d.read_text(encoding="utf-8", errors="replace") == text:
+                same += 1
+            else:
+                clash += 1
+            continue
+        d.parent.mkdir(parents=True, exist_ok=True)
+        d.write_text(text, encoding="utf-8")
+        copied += 1
+    head = f"{len(files):,} notes from {src}: {copied:,} copied, {same:,} already in the brain"
+    if clash:
+        head += f", {clash:,} skipped because a different note with that name is already there"
+    with closing(connect()) as db:
+        return head + "\n" + summary(db, sync(db))
+
+
+def quote(s):
+    return json.dumps(s, ensure_ascii=False)
+
+
+def save(title, content, tags=None, entities=None, relations=None):
+    """Write a note as NOTES/<title>.md (never over an existing one) and index it."""
+    title = " ".join(redact(str(title)).split())
+    name = " ".join(re.sub(r'[\\/:*?"<>|#^\[\]\x00-\x1f]', " ", title).split()).strip(" .")[:120].strip(" .")
+    if not name:
+        raise ValueError("title is empty")
+    if re.fullmatch(r"(con|prn|aux|nul|com\d|lpt\d)(\..*)?", name, re.I):  # reserved file names on Windows
+        name += " note"
+    content = redact(str(content)).strip()
+    if not content:
+        raise ValueError("content is empty")
+
+    def names(values, what):
+        if not isinstance(values, list) or not all(isinstance(v, str) and v.strip() and "\n" not in v for v in values):
+            raise ValueError(f"{what} must be a list of one-line strings")
+        return [" ".join(v.split()) for v in values]
+
+    tags = [t.lstrip("#") for t in names(tags or [], "tags")]
+    if not all(re.fullmatch(r"[^\s#,\[\]]+", t) for t in tags):
+        raise ValueError("a tag is one word without spaces, # , [ or ]")
+    entities = names(entities or [], "entities")
+    rels = []
+    for r in relations or []:
+        if not isinstance(r, dict):
+            raise ValueError('each relation is {"source": ..., "relation": ..., "target": ...}')
+        parts = names([r.get("source"), r.get("relation"), r.get("target")],
+                      'each relation\'s "source", "relation" and "target"')
+        if any("->" in p for p in parts):
+            raise ValueError('"->" separates the parts of a relation and cannot appear inside one')
+        rels.append(f"{parts[0]} -> {parts[1].replace(' ', '_')} -> {parts[2]}")
+    lines = ["---", f"title: {quote(title)}", f"created: {quote(datetime.now(timezone.utc).isoformat(timespec='seconds'))}"]
+    if tags:
+        lines.append(f"tags: [{', '.join(map(quote, tags))}]")
+    if entities:
+        lines.append(f"entities: [{', '.join(map(quote, entities))}]")
+    if rels:
+        lines += ["relations:"] + [f"  - {quote(r)}" for r in rels]
+    NOTES.mkdir(parents=True, exist_ok=True)
+    n = 1
+    while True:
+        path = NOTES / (f"{name}.md" if n == 1 else f"{name} {n}.md")
+        try:
+            with open(path, "x", encoding="utf-8") as f:
+                f.write("\n".join(lines + ["---", content, ""]))
+            break
+        except FileExistsError:
+            n += 1
+    with closing(connect()) as db:
+        s = sync(db)
+    text = f"saved {path.relative_to(NOTES).as_posix()} in {NOTES} and indexed it"
+    return text + (f". It has no vector yet ({s['error']}): run brain build later." if s["error"] else ".")
+
+
+def retrieve(question, limit=8, hops=2):
+    """Evidence for a question: passages seeded by FTS (and vectors, when set up), then expanded along the graph.
+    Each passage carries its note path and line, plus the entities and edges that connected it to a seed."""
+    question = str(question).strip()
+    if not question:
+        raise ValueError("the question is empty")
+    limit, hops = max(1, min(int(limit), 50)), max(0, min(int(hops), 3))
+    with closing(connect()) as db:
+        sync(db)
+        (url, model), built = backend(db)
+        ranks = {}
+        words = list(dict.fromkeys(terms(question)))[:64]
+        if words:
+            ranks["text"] = [r[0] for r in db.execute(
+                "SELECT node_id FROM gv_fts WHERE gv_fts MATCH ? ORDER BY rank, node_id LIMIT ?",
+                (" OR ".join(f'"{w}"' for w in words), limit))]
+        mode = "FTS + graph"
+        if not model:
+            note = ("No embedding backend is set, so vectors were skipped: set DATA_FACTORY_EMBED_URL and "
+                    "DATA_FACTORY_EMBED_MODEL to a local /v1/embeddings server to add them.")
+        elif not built:
+            note = f"The index has no vectors yet, so vectors were skipped: run brain build to embed the notes with {model}."
+        elif model != built:
+            note = f"The index holds vectors from {built}, not {model}, so vectors were skipped: run brain build to re-embed."
+        else:
+            try:
+                qv = embed(url, model, [question])[0]
+            except FAILED as e:
+                note = f"The embedding server at {url} is unreachable ({type(e).__name__}), so vectors were skipped."
+            else:
+                mode, note = "vectors + FTS + graph", f"Vectors from {model}."
+                # shortcut: compares against every vector in Python; fine for thousands of passages, add an ANN index beyond
+                sims = []
+                for pid, blob in db.execute("SELECT id, embedding FROM gv_nodes WHERE kind='chunk' AND embed_mode=? "
+                                            "AND embedding IS NOT NULL", (model,)):
+                    v = array.array("f")
+                    v.frombytes(blob)
+                    if qv and len(v) == len(qv):
+                        sims.append((-sum(a * b for a, b in zip(qv, v)), pid))
+                ranks["vector"] = [pid for s, pid in sorted(sims)[:limit] if s < 0]
+        seed, match = defaultdict(float), defaultdict(list)
+        for kind in ("text", "vector"):  # reciprocal-rank fusion
+            for i, pid in enumerate(ranks.get(kind, []), 1):
+                seed[pid] += 1 / (60 + i)
+                match[pid].append(kind)
+        top = max(seed.values(), default=1)
+        adj = defaultdict(list)
+        # shortcut: loads every edge per question; fine for a personal vault, move the walk into SQL if it gets slow
+        for s, d, relation, path, line in db.execute("SELECT src_id, dst_id, relation, path, line FROM gv_edges"):
+            adj[s].append((d, (s, relation, d, path, line)))
+            adj[d].append((s, (s, relation, d, path, line)))
+        best, queue = {}, deque()  # node -> (entities crossed, seed score, route)
+        for pid in sorted(seed, key=lambda p: (-seed[p], p)):
+            best[pid] = (0, seed[pid] / top, [])
+            queue.append(pid)
+        while queue:  # 0-1 BFS: crossing an entity costs one hop, entering a passage costs nothing
+            node = queue.popleft()
+            k, score, route = best[node]
+            for nxt, e in sorted(adj[node])[:50]:  # shortcut: a hub entity only spreads to its first 50 neighbours
+                nk = k + nxt.startswith("e:")
+                if nk <= hops and (nxt not in best or (nk, -score) < (best[nxt][0], -best[nxt][1])):
+                    best[nxt] = (nk, score, route + [(nxt, e)])
+                    queue.appendleft(nxt) if nk == k else queue.append(nxt)
+        where = lambda pid: (pid[2:].rsplit(":", 1)[0], int(pid.rsplit(":", 1)[1]))
+        scored = {pid: (b[1] * 0.5 ** b[0], where(pid)) for pid, b in best.items() if pid.startswith("c:")}
+        order = lambda pid: (-scored[pid][0], scored[pid][1])
+        seeds = sorted((p for p in scored if best[p][0] == 0), key=order)
+        linked = sorted((p for p in scored if best[p][0] > 0), key=order)
+        # half the passages are direct matches and the rest come from the graph, when it has any
+        keep = seeds[:max((limit + 1) // 2, limit - len(linked))]
+        picked = sorted(keep + linked[:limit - len(keep)], key=order)
+        labels = dict(db.execute("SELECT id, label FROM gv_nodes WHERE kind='entity'"))
+        show = lambda n: labels.get(n, n[2:])
+        passages = []
+        for pid in picked:
+            k, _, route = best[pid]
+            row = db.execute("SELECT path, line, label, content FROM gv_nodes WHERE id=?", (pid,)).fetchone()
+            passages.append({
+                "path": row[0], "line": row[1], "heading": row[2], "text": row[3],
+                "score": round(scored[pid][0], 4), "hops": k, "match": match.get(pid, []),
+                "entities": list(dict.fromkeys(show(n) for n, _ in route if n.startswith("e:"))),
+                "via": [f"{show(s)} -{relation}-> {show(d)}" + ("" if s.startswith("c:") or d.startswith("c:") else f" ({path}:{line})")
+                        for _, (s, relation, d, path, line) in route]})
+    return {"mode": mode, "note": note, "notes_dir": str(NOTES), "passages": passages}
+
+
+def search(question, limit=8):
+    r = retrieve(question, limit)
+    out = [f"{r['mode']}. {r['note']}", f"Notes: {r['notes_dir']}", ""]
+    if not r["passages"]:
+        return "\n".join(out + ["no matches"])
+    for i, p in enumerate(r["passages"], 1):
+        how = " + ".join(p["match"]) + " match" if not p["hops"] else f"{p['hops']} hop{'s' * (p['hops'] > 1)} away"
+        out.append(f"{i}. {p['path']}:{p['line']}  score {p['score']:.2f}  {how}")
+        edges = [e for e in p["via"] if " -contains-> " not in e] or p["via"]  # the next edge already names the passage
+        if edges:
+            out.append("   via " + "; ".join(edges))
+        out += ["   " + t for t in p["text"].splitlines() if t.strip()] + [""]
+    return "\n".join(out).rstrip()
+
+
+def graph(entity=None):
+    """With no entity: totals and the most connected entities. With one: its edges and the line each comes from."""
+    with closing(connect()) as db:
+        sync(db)
+        labels = dict(db.execute("SELECT id, label FROM gv_nodes WHERE kind='entity'"))
+        if not entity:
+            n = dict(db.execute("SELECT kind, COUNT(*) FROM gv_nodes GROUP BY kind"))
+            edges = db.execute("SELECT COUNT(*) FROM gv_edges").fetchone()[0]
+            out = [f"{n.get('note', 0):,} notes, {n.get('chunk', 0):,} passages, {n.get('entity', 0):,} entities, "
+                   f"{edges:,} edges. Notes: {NOTES}"]
+            top = db.execute("SELECT id, COUNT(*) c FROM (SELECT src_id id FROM gv_edges WHERE relation != 'contains' "
+                             "UNION ALL SELECT dst_id FROM gv_edges WHERE relation != 'contains') "
+                             "WHERE substr(id, 1, 2) = 'e:' GROUP BY id ORDER BY c DESC, id LIMIT 15").fetchall()
+            if top:
+                width = max(len(labels[i]) for i, _ in top)
+                out += ["Most connected entities:"] + [f"  {labels[i]:{width}}  {c:,} edges" for i, c in top]
+                out.append('Run brain graph "<entity>" to see one entity\'s edges and where each comes from.')
+            return "\n".join(out)
+        eid = "e:" + norm(str(entity))
+        if eid not in labels:
+            close = sorted(v for k, v in labels.items() if norm(str(entity)) in k)[:10]
+            return f"No entity named {str(entity)!r}." + (f" Close: {', '.join(close)}" if close else "")
+        owner = dict(db.execute("SELECT dst_id, src_id FROM gv_edges WHERE relation='contains'"))
+        name = lambda n: labels.get(owner.get(n, n), n[2:])  # a passage stands for the note that contains it
+        rows = db.execute(
+            "SELECT src_id, relation, dst_id, path, line FROM gv_edges WHERE relation != 'contains' AND "
+            "(src_id = :e OR dst_id = :e OR src_id IN (SELECT dst_id FROM gv_edges WHERE src_id = :e AND relation = 'contains'))",
+            {"e": eid}).fetchall()
+        notes = [p for (p,) in db.execute("SELECT DISTINCT path FROM gv_edges WHERE src_id=? AND relation='contains'", (eid,))]
+        lines = sorted({(f"{name(s)} -{relation}-> {name(d)}", f"{path}:{line}") for s, relation, d, path, line in rows},
+                       key=lambda x: (x[1].rsplit(":", 1)[0], int(x[1].rsplit(":", 1)[1]), x[0]))
+        out = [f"{labels[eid]}: " + (f"note {', '.join(notes)}" if notes else "no note of its own") + f", {len(lines):,} edges"]
+        if lines:
+            width = max(len(a) for a, _ in lines[:100])
+            out += [f"  {a:{width}}  {b}" for a, b in lines[:100]]
+        return "\n".join(out)

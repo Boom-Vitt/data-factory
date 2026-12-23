@@ -1,0 +1,14 @@
+{
+  "name": "data-factory",
+  "owner": {
+    "name": "Boom-Vitt"
+  },
+  "description": "data-factory from Boom-Vitt/data-factory: a local Second Brain with GraphRAG search, as a Claude Code plugin.",
+  "plugins": [
+    {
+      "name": "data-factory",
+      "source": "./",
+      "description": "Notes as .md files, GraphRAG search and the data-factory MCP server."
+    }
+  ]
+}
