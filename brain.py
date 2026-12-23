@@ -11,7 +11,7 @@ frontmatter fields tags, entities and relations; no model is called to build it.
 DATA_FACTORY_EMBED_URL and DATA_FACTORY_EMBED_MODEL to a local OpenAI-compatible /v1/embeddings server
 (Ollama, LM Studio, llama.cpp). Without one, search uses FTS + graph and says so.
 """
-import array, hashlib, json, math, os, re, sqlite3, sys, urllib.request
+import array, hashlib, http.client, json, math, os, re, sqlite3, sys, urllib.request
 from collections import defaultdict, deque
 from contextlib import closing
 from datetime import datetime, timezone
@@ -22,7 +22,7 @@ from factory import STORE, redact
 BRAIN = STORE / "brain"
 NOTES = BRAIN / "notes"
 DB = BRAIN / "index.db"  # never graph_vector.db: that file belongs to another tool
-SCHEMA = "1"  # the index is derived from the notes, so a new schema simply rebuilds it
+SCHEMA = "2"  # the index is derived from the notes, so a new schema simply rebuilds it
 CHUNK = 1200  # characters per passage; passages also break at every heading
 SQL = """
 CREATE TABLE gv_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -35,7 +35,7 @@ CREATE TABLE gv_edges (src_id TEXT NOT NULL, dst_id TEXT NOT NULL, relation TEXT
 CREATE INDEX idx_gv_edges_src ON gv_edges(src_id);
 CREATE INDEX idx_gv_edges_dst ON gv_edges(dst_id);
 CREATE INDEX idx_gv_edges_path ON gv_edges(path);
-CREATE VIRTUAL TABLE gv_fts USING fts5(node_id UNINDEXED, label, content);
+CREATE VIRTUAL TABLE gv_fts USING fts5(node_id UNINDEXED, label, content, tokenize="unicode61 categories 'L* N* Co Mn'");  -- Mn: Thai vowel and tone marks stay in their term
 CREATE TABLE gv_vectors (key TEXT PRIMARY KEY, vector BLOB NOT NULL);
 """
 HEADING = re.compile(r"\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$")
@@ -133,7 +133,7 @@ def connect():
     try:
         if db.execute("SELECT value FROM gv_meta WHERE key='schema'").fetchone() == (SCHEMA,):
             return db
-    except sqlite3.OperationalError:
+    except sqlite3.DatabaseError:  # also "file is not a database": a broken index is rebuilt like an old one
         pass
     db.close()
     DB.unlink()  # our own derived index, never the user's notes
@@ -184,7 +184,7 @@ def embed(url, model, texts):
     return out
 
 
-FAILED = (OSError, ValueError, KeyError, TypeError)  # what a missing or odd embedding server raises
+FAILED = (OSError, ValueError, KeyError, TypeError, http.client.HTTPException)  # what a missing or odd embedding server raises
 
 
 def vectorize(db, url, model, items):
@@ -291,8 +291,11 @@ def sync(db, full=False):
     todo = []
     for rel in changed:
         p, m, s = disk[rel]
-        todo += index_note(db, rel, p.read_text(encoding="utf-8", errors="replace"), m, s)
+        todo += index_note(db, rel, p.read_text(encoding="utf-8-sig", errors="replace"), m, s)  # -sig: a BOM hides the frontmatter
     error = vectorize(db, url, model, todo) if todo and model and model == built else ""
+    if model and model == built and not error:  # also embed what an earlier failure left without a vector, as a full build would
+        error = vectorize(db, url, model, [(pid, f"{Path(path).stem}\n{text}") for pid, path, text in db.execute(
+            "SELECT id, path, content FROM gv_nodes WHERE kind='chunk' AND embedding IS NULL")])
     if full and error:  # no half-embedded index: search falls back to FTS + graph until a build succeeds
         meta(db, "embed", "{}")
         built = ""
@@ -333,12 +336,12 @@ def add(path):
     src = Path(path).expanduser().resolve()
     if not src.exists():
         sys.exit(f"no such file or folder: {src}")
-    if src.is_dir():
+    if src.is_dir():  # a copy loses a leading dot: the index skips hidden files and folders
         files = [p for p in sorted(src.rglob("*")) if p.suffix.lower() in (".md", ".txt") and p.is_file()
                  and not any(part.startswith(".") for part in p.relative_to(src).parts)]
-        dest = lambda p: NOTES / src.name / p.relative_to(src).with_suffix(".md")
+        dest = lambda p: NOTES / src.name.lstrip(".") / p.relative_to(src).with_suffix(".md")
     else:
-        files, dest = [src], lambda p: NOTES / (p.stem + ".md")
+        files, dest = [src], lambda p: NOTES / (p.stem.lstrip(".") + ".md")
     if src == NOTES.resolve() or NOTES.resolve() in src.parents:
         files = []  # already in the brain: just index it
     copied = same = clash = 0
@@ -367,7 +370,8 @@ def quote(s):
 def save(title, content, tags=None, entities=None, relations=None):
     """Write a note as NOTES/<title>.md (never over an existing one) and index it."""
     title = " ".join(redact(str(title)).split())
-    name = " ".join(re.sub(r'[\\/:*?"<>|#^\[\]\x00-\x1f]', " ", title).split()).strip(" .")[:120].strip(" .")
+    name = " ".join(re.sub(r'[\\/:*?"<>|#^\[\]\x00-\x1f]', " ", title).split()).strip(" .")[:120]
+    name = name.encode()[:240].decode("utf-8", "ignore").strip(" .")  # Linux allows 255 bytes per file name, and a Thai letter is 3
     if not name:
         raise ValueError("title is empty")
     if re.fullmatch(r"(con|prn|aux|nul|com\d|lpt\d)(\..*)?", name, re.I):  # reserved file names on Windows
@@ -379,7 +383,7 @@ def save(title, content, tags=None, entities=None, relations=None):
     def names(values, what):
         if not isinstance(values, list) or not all(isinstance(v, str) and v.strip() and "\n" not in v for v in values):
             raise ValueError(f"{what} must be a list of one-line strings")
-        return [" ".join(v.split()) for v in values]
+        return [" ".join(redact(v).split()) for v in values]
 
     tags = [t.lstrip("#") for t in names(tags or [], "tags")]
     if not all(re.fullmatch(r"[^\s#,\[\]]+", t) for t in tags):
@@ -511,7 +515,9 @@ def search(question, limit=8):
     for i, p in enumerate(r["passages"], 1):
         how = " + ".join(p["match"]) + " match" if not p["hops"] else f"{p['hops']} hop{'s' * (p['hops'] > 1)} away"
         out.append(f"{i}. {p['path']}:{p['line']}  score {p['score']:.2f}  {how}")
-        edges = [e for e in p["via"] if " -contains-> " not in e] or p["via"]  # the next edge already names the passage
+        # a note's edge to its passage ends in path:line, and the next edge already names the passage; a
+        # relation named "contains" between two entities ends in "(path:line)" and stays
+        edges = [e for e in p["via"] if " -contains-> " not in e or e.endswith(")")] or p["via"]
         if edges:
             out.append("   via " + "; ".join(edges))
         out += ["   " + t for t in p["text"].splitlines() if t.strip()] + [""]
@@ -528,8 +534,9 @@ def graph(entity=None):
             edges = db.execute("SELECT COUNT(*) FROM gv_edges").fetchone()[0]
             out = [f"{n.get('note', 0):,} notes, {n.get('chunk', 0):,} passages, {n.get('entity', 0):,} entities, "
                    f"{edges:,} edges. Notes: {NOTES}"]
-            top = db.execute("SELECT id, COUNT(*) c FROM (SELECT src_id id FROM gv_edges WHERE relation != 'contains' "
-                             "UNION ALL SELECT dst_id FROM gv_edges WHERE relation != 'contains') "
+            # only a note's edges to its own passages end at a passage ('c:'): a relation named "contains" is not one
+            top = db.execute("SELECT id, COUNT(*) c FROM (SELECT src_id id FROM gv_edges WHERE substr(dst_id, 1, 2) != 'c:' "
+                             "UNION ALL SELECT dst_id FROM gv_edges WHERE substr(dst_id, 1, 2) != 'c:') "
                              "WHERE substr(id, 1, 2) = 'e:' GROUP BY id ORDER BY c DESC, id LIMIT 15").fetchall()
             if top:
                 width = max(len(labels[i]) for i, _ in top)
@@ -540,13 +547,13 @@ def graph(entity=None):
         if eid not in labels:
             close = sorted(v for k, v in labels.items() if norm(str(entity)) in k)[:10]
             return f"No entity named {str(entity)!r}." + (f" Close: {', '.join(close)}" if close else "")
-        owner = dict(db.execute("SELECT dst_id, src_id FROM gv_edges WHERE relation='contains'"))
+        owner = dict(db.execute("SELECT dst_id, src_id FROM gv_edges WHERE substr(dst_id, 1, 2) = 'c:'"))
         name = lambda n: labels.get(owner.get(n, n), n[2:])  # a passage stands for the note that contains it
         rows = db.execute(
-            "SELECT src_id, relation, dst_id, path, line FROM gv_edges WHERE relation != 'contains' AND "
-            "(src_id = :e OR dst_id = :e OR src_id IN (SELECT dst_id FROM gv_edges WHERE src_id = :e AND relation = 'contains'))",
+            "SELECT src_id, relation, dst_id, path, line FROM gv_edges WHERE substr(dst_id, 1, 2) != 'c:' AND "
+            "(src_id = :e OR dst_id = :e OR src_id IN (SELECT dst_id FROM gv_edges WHERE src_id = :e AND substr(dst_id, 1, 2) = 'c:'))",
             {"e": eid}).fetchall()
-        notes = [p for (p,) in db.execute("SELECT DISTINCT path FROM gv_edges WHERE src_id=? AND relation='contains'", (eid,))]
+        notes = [p for (p,) in db.execute("SELECT DISTINCT path FROM gv_edges WHERE src_id=? AND substr(dst_id, 1, 2) = 'c:'", (eid,))]
         lines = sorted({(f"{name(s)} -{relation}-> {name(d)}", f"{path}:{line}") for s, relation, d, path, line in rows},
                        key=lambda x: (x[1].rsplit(":", 1)[0], int(x[1].rsplit(":", 1)[1]), x[0]))
         out = [f"{labels[eid]}: " + (f"note {', '.join(notes)}" if notes else "no note of its own") + f", {len(lines):,} edge{'s' * (len(lines) != 1)}"]
