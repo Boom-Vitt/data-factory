@@ -297,6 +297,8 @@ put = call("brain_save", {"title": "Via HTTP", "content": "Saved over the wire f
 for h in ({}, {"Authorization": "Bearer wrong"}, {"Authorization": TOKEN}, {"Authorization": f"Bearer {TOKEN}x"}):
     assert post(port, put, h) == (401, None, "Bearer"), h
 assert not (cli_home / "brain" / "notes" / "Via HTTP.md").exists(), "a refused request never reaches a tool"
+# the client is still sending a big body when the 401 goes out: it must read the 401, not a reset connection
+assert post(port, call("brain_save", {"title": "Big", "content": "z" * (f.MAX_BODY - 1000)}), {})[0] == 401
 auth = {"Authorization": f"Bearer {TOKEN}"}
 status, init, _ = post(port, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}}, auth)
 assert status == 200 and init["result"]["protocolVersion"] == "2025-11-25", init
@@ -311,6 +313,7 @@ assert post(port, call("factory_search", {"query": "x"}), auth)[1]["error"]["cod
 assert post(port, {"jsonrpc": "2.0", "id": 3, "method": "tools/list"}, {**auth, "MCP-Protocol-Version": "2026-07-28"})[:2] == (400, None)
 assert post(port, [{"jsonrpc": "2.0", "id": 4, "method": "tools/list"}], auth)[0] == 400, "no batches"
 assert post(port, None, {**auth, "Content-Length": str(f.MAX_BODY + 1)})[0] == 413, "the body is capped"
+assert post(port, {"pad": "x" * f.MAX_BODY}, auth)[0] == 413, "and a client still sending one sees the 413"
 assert post(port, None, auth, "GET")[0] == 405 and post(port, None, auth, "DELETE")[0] == 405
 assert post(port, put, {**auth, "Origin": "https://example.com"})[0] == 403
 srv.terminate()

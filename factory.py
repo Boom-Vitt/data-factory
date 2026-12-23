@@ -1003,7 +1003,7 @@ MAX_BODY = 1 << 20  # bytes in one request; a note bigger than this belongs in b
 def mcp_http(host="127.0.0.1", port=8765):
     """MCP over Streamable HTTP (JSON replies, no SSE stream) with only the brain tools, for a brain on a server.
     Anything but loopback needs DATA_FACTORY_TOKEN, and then every request needs it as a bearer token."""
-    import hmac, ipaddress, socket, threading
+    import hmac, ipaddress, socket, threading, time
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     token = os.environ.get("DATA_FACTORY_TOKEN", "")
     try:
@@ -1031,19 +1031,31 @@ def mcp_http(host="127.0.0.1", port=8765):
             self.end_headers()
             self.wfile.write(data)
 
+        def refuse(self, code, headers=()):
+            """Reply and close without reading the body. Closing on unread bytes resets the connection, and the client
+            (or a proxy in front, as a 502) loses the reply, so first discard what it still sends, for a few seconds."""
+            self.reply(code, headers=[("Connection", "close"), *headers])
+            end = time.monotonic() + 3
+            try:
+                self.connection.shutdown(socket.SHUT_WR)
+                self.connection.settimeout(1)
+                while time.monotonic() < end and self.connection.recv(1 << 16):
+                    pass
+            except OSError:
+                pass
+
         def allowed(self):
             if self.path.split("?")[0] != "/mcp":
-                self.reply(404)
+                self.refuse(404)
             elif self.headers.get("Origin"):  # a web page: DNS rebinding or a forged request
-                self.reply(403)
+                self.refuse(403)
             elif token and not hmac.compare_digest(
                     hashlib.sha256(self.headers.get("Authorization", "").encode()).digest(), want):
-                self.reply(401, headers=[("WWW-Authenticate", "Bearer")])
+                self.refuse(401, [("WWW-Authenticate", "Bearer")])
             elif not token and (self.headers.get("X-Forwarded-For") or self.headers.get("Forwarded")):
-                self.reply(403)  # a proxy in front of a loopback server would open it to everyone
+                self.refuse(403)  # a proxy in front of a loopback server would open it to everyone
             else:
                 return True
-            self.close_connection = True
             return False
 
         def do_GET(self):
@@ -1060,8 +1072,7 @@ def mcp_http(host="127.0.0.1", port=8765):
             except ValueError:
                 size = -1
             if not 0 <= size <= MAX_BODY:
-                self.close_connection = True
-                return self.reply(413 if size > MAX_BODY else 411)
+                return self.refuse(413 if size > MAX_BODY else 411)
             body = self.rfile.read(size)
             # an unknown revision gets an empty 400, which tells a newer client to fall back to initialize
             if self.headers.get("MCP-Protocol-Version", VERSIONS[1]) not in VERSIONS:
