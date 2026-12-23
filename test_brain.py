@@ -38,6 +38,31 @@ vault = tmp / "vault"
 
 out = brain.add(vault)
 assert "5 notes" in out, out
+# the brain is never copied into itself, whichever folder or link leads to it
+notes = lambda: sorted(p.relative_to(brain.NOTES).as_posix() for p in brain.NOTES.rglob("*.md"))
+kept = notes()
+links = [f.STORE, brain.BRAIN, brain.NOTES]
+try:
+    os.symlink(f.STORE, tmp / "store link", target_is_directory=True)
+    (tmp / "with link").mkdir()
+    os.symlink(brain.NOTES / "vault" / "Kestrel Engine.md", tmp / "with link" / "kestrel.md")
+    links += [tmp / "store link", tmp / "store link" / "brain" / "notes", tmp / "with link"]
+except OSError:  # Windows without developer mode cannot make symlinks
+    pass
+for src in links * 2:
+    assert " 0 copied" in brain.add(src) and notes() == kept, (src, notes())
+# notes kept in a folder outside the brain and linked in as brain/notes are the brain too
+outside = tmp / "notes elsewhere"
+brain.NOTES.rename(outside)
+try:
+    os.symlink(outside, brain.NOTES, target_is_directory=True)
+except OSError:  # Windows without developer mode cannot make symlinks
+    outside.rename(brain.NOTES)
+else:
+    for src in (brain.NOTES, outside):
+        assert " 0 copied" in brain.add(src) and notes() == kept, (src, notes())
+    brain.NOTES.unlink()
+    outside.rename(brain.NOTES)
 assert (brain.NOTES / "vault" / "people" / "Mira Okafor.md").exists()
 assert (brain.NOTES / "vault" / "gardening.md").exists(), "a .txt file becomes a note"
 assert not list(brain.NOTES.rglob("app.json")), "hidden folders are not imported"
@@ -294,8 +319,13 @@ srv, port, banner = serve({"DATA_FACTORY_TOKEN": TOKEN})
 assert "bearer token required" in banner and TOKEN not in banner, banner
 call = lambda name, args, i=9: {"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": name, "arguments": args}}
 put = call("brain_save", {"title": "Via HTTP", "content": "Saved over the wire from a remote harness."})
-for h in ({}, {"Authorization": "Bearer wrong"}, {"Authorization": TOKEN}, {"Authorization": f"Bearer {TOKEN}x"}):
+for h in ({}, {"Authorization": "Bearer wrong"}, {"Authorization": TOKEN}, {"Authorization": f"Bearer {TOKEN}x"},
+          {"Authorization": f"Basic {TOKEN}"}, {"Authorization": f"Bearer  {TOKEN}"}, {"Authorization": f"bearer{TOKEN}"},
+          {"Authorization": f"bearer {TOKEN.upper()}"}):
     assert post(port, put, h) == (401, None, "Bearer"), h
+# the scheme name is case-insensitive (RFC 9110, 11.1); the token is not
+for scheme in ("bearer", "BEARER", "bEaReR"):
+    assert post(port, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, {"Authorization": f"{scheme} {TOKEN}"})[0] == 200, scheme
 assert not (cli_home / "brain" / "notes" / "Via HTTP.md").exists(), "a refused request never reaches a tool"
 # the client is still sending a big body when the 401 goes out: it must read the 401, not a reset connection
 assert post(port, call("brain_save", {"title": "Big", "content": "z" * (f.MAX_BODY - 1000)}), {})[0] == 401
@@ -333,6 +363,13 @@ srv.wait()
 # --- edge cases: a broken index is rebuilt, not fatal
 brain.DB.write_bytes(b"not a database " * 100)
 assert "notes" in brain.build() and "vault/Project Falcon.md" in paths(brain.retrieve("falcon"))
+# and an index from an older schema is replaced in place
+import sqlite3
+
+with sqlite3.connect(brain.DB) as db:
+    db.execute("UPDATE gv_meta SET value='1' WHERE key='schema'")
+db.close()
+assert "vault/Project Falcon.md" in paths(brain.retrieve("falcon"))
 # a long Thai title still fits the 255-byte file name limit of Linux file systems
 brain.save("ก" * 100, "a long Thai title")
 assert all(len(p.name.encode()) <= 255 for p in brain.NOTES.glob("*.md")), "file names fit in 255 bytes"
@@ -361,6 +398,26 @@ assert KEY not in (brain.NOTES / "Vault keys.md").read_text(encoding="utf-8")
 (tmp / ".hidden notes" / "zeppelin.md").write_text("Zeppelins float on hydrogen.\n", encoding="utf-8")
 brain.add(tmp / ".hidden notes")
 assert "hidden notes/zeppelin.md" in paths(brain.retrieve("zeppelins")), brain.retrieve("zeppelins")
+
+# first use from several agents at once: each starts its own server on a store with notes and no index yet
+import shutil
+
+race = tmp / "race"
+shutil.copytree(brain.NOTES, race / "brain" / "notes")
+go = """import sys, time
+sys.path.insert(0, sys.argv[1])
+import brain
+time.sleep(max(0, float(sys.argv[2]) - time.time()))
+print(brain.search("falcon"))"""
+for _ in range(3):
+    (race / "brain" / "index.db").unlink() if (race / "brain" / "index.db").exists() else None
+    start = str(__import__("time").time() + 3)  # every process has imported brain by then, so they all open at once
+    procs = [subprocess.Popen([sys.executable, "-c", go, str(ROOT), start], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True, encoding="utf-8", env={**os.environ, "DATA_FACTORY_HOME": str(race)})
+             for _ in range(6)]
+    outs = [p.communicate(timeout=120) + (p.returncode,) for p in procs]
+    assert all(code == 0 for _, _, code in outs), [err for _, err, code in outs if code]
+    assert len({o for o, _, _ in outs}) == 1 and "Project Falcon.md" in outs[0][0], outs
 
 assert legacy.read_bytes() == b"not ours", "graph_vector.db must stay untouched"
 print("ok")

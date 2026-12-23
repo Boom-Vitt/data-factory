@@ -1045,12 +1045,14 @@ def mcp_http(host="127.0.0.1", port=8765):
                 pass
 
         def allowed(self):
+            auth = self.headers.get("Authorization", "")
+            if auth[:7].lower() == "bearer ":  # the scheme name is case-insensitive (RFC 9110, 11.1), the token is not
+                auth = "Bearer " + auth[7:]
             if self.path.split("?")[0] != "/mcp":
                 self.refuse(404)
             elif self.headers.get("Origin"):  # a web page: DNS rebinding or a forged request
                 self.refuse(403)
-            elif token and not hmac.compare_digest(
-                    hashlib.sha256(self.headers.get("Authorization", "").encode()).digest(), want):
+            elif token and not hmac.compare_digest(hashlib.sha256(auth.encode()).digest(), want):
                 self.refuse(401, [("WWW-Authenticate", "Bearer")])
             elif not token and (self.headers.get("X-Forwarded-For") or self.headers.get("Forwarded")):
                 self.refuse(403)  # a proxy in front of a loopback server would open it to everyone
