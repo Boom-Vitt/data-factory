@@ -12,6 +12,7 @@
   factory.py brain add|build|search|graph   a Second Brain of .md notes with GraphRAG search (see brain.py)
   factory.py mcp                run as an MCP server (factory_log, factory_search, factory_show,
                                 brain_save, brain_search, brain_graph)
+  factory.py mcp --http         serve only the brain tools over MCP Streamable HTTP, e.g. from a VPS
   factory.py install [NAME]     connect that MCP server to Claude Code, Codex, Gemini CLI, Claude desktop
   factory.py scrape             run one deduplicated, license-gated RAG/SFT scraping & 10-bot council round
   factory.py nas-sync           sync locally staged corpus files onto the NAS data-factory share
@@ -926,20 +927,25 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {"entity": {"type": "string"}}}},
 ]
 OPENED = False  # the page pops up on the first tool call of each server session
+VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")  # MCP revisions this server speaks
 
 
-def handle(method, p):
+def handle(method, p, remote=False):
+    """One JSON-RPC method. remote (the HTTP server) offers only the brain tools: conversations stay on this machine."""
     if method == "initialize":
-        return {"protocolVersion": p.get("protocolVersion", "2025-06-18"),
+        asked = p.get("protocolVersion")
+        return {"protocolVersion": asked if asked in VERSIONS else VERSIONS[-1],
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "data-factory", "version": "0.1.0"}}
     if method == "ping":
         return {}
     if method == "tools/list":
-        return {"tools": TOOLS}
+        return {"tools": [t for t in TOOLS if not remote or t["name"].startswith("brain_")]}
     if method == "tools/call":
         global OPENED
         a = p.get("arguments") or {}
+        if remote and not str(p.get("name")).startswith("brain_"):
+            raise NotImplementedError(f"unknown tool {p.get('name')}")
         if str(p.get("name")).startswith("brain_"):  # the brain has no page to refresh
             import brain
             if p["name"] == "brain_save":
@@ -966,6 +972,17 @@ def handle(method, p):
     raise NotImplementedError(f"unknown method {method}")
 
 
+def rpc(req, remote=False):
+    reply = {"jsonrpc": "2.0", "id": req["id"]}
+    try:
+        reply["result"] = handle(req.get("method"), req.get("params") or {}, remote)
+    except NotImplementedError as e:
+        reply["error"] = {"code": -32601, "message": str(e)}
+    except Exception as e:  # bad arguments, disk errors: report, keep serving
+        reply["error"] = {"code": -32602, "message": f"{type(e).__name__}: {e}"}
+    return reply
+
+
 def mcp():
     out = os.fdopen(os.dup(1), "w", encoding="utf-8")  # replies go here; anything else printed goes to stderr
     os.dup2(2, 1)
@@ -977,14 +994,111 @@ def mcp():
             continue
         if not isinstance(req, dict) or "id" not in req:
             continue  # notifications need no reply
-        reply = {"jsonrpc": "2.0", "id": req["id"]}
-        try:
-            reply["result"] = handle(req.get("method"), req.get("params") or {})
-        except NotImplementedError as e:
-            reply["error"] = {"code": -32601, "message": str(e)}
-        except Exception as e:  # bad arguments, disk errors: report, keep serving
-            reply["error"] = {"code": -32602, "message": f"{type(e).__name__}: {e}"}
-        print(json.dumps(reply), file=out, flush=True)
+        print(json.dumps(rpc(req)), file=out, flush=True)
+
+
+MAX_BODY = 1 << 20  # bytes in one request; a note bigger than this belongs in brain add
+
+
+def mcp_http(host="127.0.0.1", port=8765):
+    """MCP over Streamable HTTP (JSON replies, no SSE stream) with only the brain tools, for a brain on a server.
+    Anything but loopback needs DATA_FACTORY_TOKEN, and then every request needs it as a bearer token."""
+    import hmac, ipaddress, socket, threading, time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    token = os.environ.get("DATA_FACTORY_TOKEN", "")
+    try:
+        loopback = host == "localhost" or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        loopback = False
+    if not loopback and not token:
+        sys.exit(f"refusing to listen on {host} without DATA_FACTORY_TOKEN: anyone who can reach it could read and "
+                 "write your notes. Set DATA_FACTORY_TOKEN to a long random secret, or keep the default 127.0.0.1.")
+    want = hashlib.sha256(f"Bearer {token}".encode()).digest()
+    lock = threading.Lock()  # one tool call at a time: the index has a single writer
+
+    class Handler(BaseHTTPRequestHandler):
+        timeout = 30  # a client that stops sending mid-request is dropped
+        protocol_version = "HTTP/1.1"
+
+        def reply(self, code, body=None, headers=()):
+            data = json.dumps(body).encode() if body is not None else b""
+            self.send_response(code)
+            for k, v in headers:
+                self.send_header(k, v)
+            if body is not None:
+                self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def refuse(self, code, headers=()):
+            """Reply and close without reading the body. Closing on unread bytes resets the connection, and the client
+            (or a proxy in front, as a 502) loses the reply, so first discard what it still sends, for a few seconds."""
+            self.reply(code, headers=[("Connection", "close"), *headers])
+            end = time.monotonic() + 3
+            try:
+                self.connection.shutdown(socket.SHUT_WR)
+                self.connection.settimeout(1)
+                while time.monotonic() < end and self.connection.recv(1 << 16):
+                    pass
+            except OSError:
+                pass
+
+        def allowed(self):
+            if self.path.split("?")[0] != "/mcp":
+                self.refuse(404)
+            elif self.headers.get("Origin"):  # a web page: DNS rebinding or a forged request
+                self.refuse(403)
+            elif token and not hmac.compare_digest(
+                    hashlib.sha256(self.headers.get("Authorization", "").encode()).digest(), want):
+                self.refuse(401, [("WWW-Authenticate", "Bearer")])
+            elif not token and (self.headers.get("X-Forwarded-For") or self.headers.get("Forwarded")):
+                self.refuse(403)  # a proxy in front of a loopback server would open it to everyone
+            else:
+                return True
+            return False
+
+        def do_GET(self):
+            if self.allowed():
+                self.reply(405, headers=[("Allow", "POST")])
+
+        do_DELETE = do_GET
+
+        def do_POST(self):
+            if not self.allowed():
+                return
+            try:
+                size = int(self.headers.get("Content-Length", ""))
+            except ValueError:
+                size = -1
+            if not 0 <= size <= MAX_BODY:
+                return self.refuse(413 if size > MAX_BODY else 411)
+            body = self.rfile.read(size)
+            # an unknown revision gets an empty 400, which tells a newer client to fall back to initialize
+            if self.headers.get("MCP-Protocol-Version", VERSIONS[1]) not in VERSIONS:
+                return self.reply(400)
+            try:
+                req = json.loads(body)
+            except ValueError:
+                return self.reply(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}})
+            if not isinstance(req, dict):  # one message per request, no batches
+                return self.reply(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request"}})
+            if "id" not in req or "method" not in req:
+                return self.reply(202)  # notifications and responses get no reply
+            with lock:
+                self.reply(200, rpc(req, remote=True))
+
+    server_class = ThreadingHTTPServer
+    if ":" in host:
+        server_class = type("Server6", (ThreadingHTTPServer,), {"address_family": socket.AF_INET6})
+    server = server_class((host, port), Handler)
+    where = f"[{host}]" if ":" in host else host
+    print(f"data-factory MCP over HTTP at http://{where}:{server.server_address[1]}/mcp: brain tools only, "
+          + ("bearer token required" if token else "no token, so this machine only"), file=sys.stderr, flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
 
 
 def install(only=()):
@@ -1050,7 +1164,10 @@ def main():
     s.add_argument("-n", "--limit", type=int, default=20)
     sub.add_parser("show")
     sub.add_parser("install").add_argument("only", nargs="*", metavar="NAME", help="e.g. claude, codex, gemini")
-    sub.add_parser("mcp")
+    mc = sub.add_parser("mcp")
+    mc.add_argument("--http", action="store_true", help="serve the brain tools over HTTP instead of stdio")
+    mc.add_argument("--host", default="127.0.0.1", help="address to listen on (default 127.0.0.1; others need DATA_FACTORY_TOKEN)")
+    mc.add_argument("--port", type=int, default=8765)
     br = sub.add_parser("brain", help="a Second Brain of .md notes with GraphRAG search").add_subparsers(
         dest="brain", required=True)
     br.add_parser("add", help="copy a .md/.txt file or a folder of them into the notes").add_argument("path")
@@ -1108,7 +1225,7 @@ def main():
     elif a.cmd == "show":
         print(show())
     elif a.cmd == "mcp":
-        mcp()
+        mcp_http(a.host, a.port) if a.http else mcp()
     elif a.cmd == "brain":
         import brain
         if a.brain == "add":
