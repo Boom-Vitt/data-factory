@@ -16,6 +16,7 @@ You talk to Claude Code, Codex, Gemini, Antigravity, ChatGPT, Grok and a dozen o
 - **No hooks to install.** It reads the transcripts your agents already write.
 - **One MCP server**, connected to all your agents with one command.
 - **One page** that shows your whole factory, popped up in your browser whenever an agent uses it.
+- **A Second Brain**: your notes as plain `.md` files, with GraphRAG search that every agent can use. See [Second Brain](#second-brain).
 
 ## Quick start
 
@@ -98,7 +99,7 @@ Claude desktop  connected. Quit and reopen the app to load it. (previous config 
 
 Clients that are not installed are skipped. To connect just one, name it: `factory.py install codex`.
 
-Each client then has three tools: `factory_log`, `factory_search` and `factory_show`. Clients load MCP servers when a session starts, so open a new session before you look for them.
+Each client then has six tools: `factory_log`, `factory_search` and `factory_show` for your conversations, and `brain_save`, `brain_search` and `brain_graph` for your [Second Brain](#second-brain). Clients load MCP servers when a session starts, so open a new session before you look for them.
 
 | Client | Where to see it |
 | --- | --- |
@@ -175,6 +176,165 @@ python3 factory.py export
 
 Left out of both: short steers ("done?", "continue"), agent-to-agent messages, context summaries, automated OCR calls, and exact repeats of a prompt. The sorting is by keyword rules, so check a sample before training on it.
 
+## Second Brain
+
+One place for what you know: notes, decisions, people, and how they connect. data-factory keeps it as plain Markdown on your own disk and gives every agent you use the same way to search it and add to it.
+
+- **Plain `.md` files.** Notes live in `~/.data-factory/brain/notes`. Open that folder as an Obsidian vault, edit notes in any editor, back them up like any folder.
+- **GraphRAG search.** Search finds passages by text (and by meaning, if you run a local embedding model), then follows `[[links]]`, `#tags` and named relations to the passages connected to them. Each passage comes back with its file and line and the links that led to it. The brain returns evidence; your agent writes the answer.
+- **No model builds the graph.** Links, tags, headings and frontmatter do. An agent saving a note adds the entities and relations it noticed.
+- **The notes are the truth.** The index is one SQLite file built from them. Delete it, run `brain build`, and you get the same answers. Notes you edit by hand are picked up by the next search.
+
+### Install it as a Claude Code plugin
+
+```bash
+claude plugin marketplace add Boom-Vitt/data-factory
+```
+
+```bash
+claude plugin install data-factory@data-factory
+```
+
+Or, inside a Claude Code session, in one step:
+
+```text
+/plugin install data-factory --marketplace Boom-Vitt/data-factory
+```
+
+Start a new session. The plugin brings the data-factory MCP server with all six tools, and a `second-brain` skill that tells Claude when to search the brain and when to save to it. The server runs with `python3`, so that must be on your `PATH`. If you already connected Claude Code with `factory.py install`, remove that copy so the tools are not listed twice: `claude mcp remove data-factory -s user`.
+
+Codex, Gemini CLI and the Claude desktop app use the same server: connect them with [`factory.py install`](#connect-your-agents).
+
+### Use the terminal
+
+Bring in notes you already have: one `.md` or `.txt` file, or a whole folder, Obsidian vault included.
+
+```bash
+python3 data-factory/factory.py brain add my-notes
+```
+
+```text
+4 notes from /home/you/my-notes: 4 copied, 0 already in the brain
+Indexed 4 notes: 5 passages, 6 entities, 9 edges. No embedding backend is set, so search uses FTS + graph.
+Notes: /home/you/.data-factory/brain/notes
+```
+
+Files are copied in, never moved; a note already in the brain is never replaced. Hidden folders such as `.obsidian` are skipped.
+
+```bash
+python3 data-factory/factory.py brain search "Who do I talk to about the Falcon flight software?"
+```
+
+```text
+FTS + graph. No embedding backend is set, so vectors were skipped: set DATA_FACTORY_EMBED_URL and DATA_FACTORY_EMBED_MODEL to a local /v1/embeddings server to add them.
+Notes: /home/you/.data-factory/brain/notes
+
+1. my-notes/Project Falcon.md:4  score 1.00  text match
+   # Project Falcon
+   Project Falcon is our delivery drone. Its flight software runs on the [[Kestrel Engine]].
+
+2. my-notes/Project Falcon.md:8  score 0.98  text match
+   ## Status
+   Test flights start in spring. #roadmap
+
+3. my-notes/Kestrel Engine.md:1  score 0.50  1 hop away
+   via my-notes/Project Falcon.md:4 -links_to-> Kestrel Engine
+   # Kestrel Engine
+   A small real-time scheduler, written by [[Mira Okafor]]. It runs every task on a fixed 5 ms tick.
+
+4. my-notes/people/Mira Okafor.md:1  score 0.25  2 hops away
+   via my-notes/Project Falcon.md:4 -links_to-> Kestrel Engine; my-notes/Kestrel Engine.md:1 -links_to-> Mira Okafor
+   # Mira Okafor
+   Mira keeps the on-call rota. Ask her before changing anything with a timer in it.
+```
+
+The note about Mira shares no words with the question. The graph found it two links away. Half the passages are direct matches and the rest come through the graph, when it has any; `-n 12` returns more.
+
+```bash
+python3 data-factory/factory.py brain graph "Kestrel Engine"
+```
+
+```text
+Kestrel Engine: note my-notes/Kestrel Engine.md, 2 edges
+  Kestrel Engine -links_to-> Mira Okafor     my-notes/Kestrel Engine.md:3
+  Project Falcon -links_to-> Kestrel Engine  my-notes/Project Falcon.md:6
+```
+
+`brain graph` with no name lists the most connected entities. `brain build` rebuilds the index from the notes; run it after changing the embedding settings below.
+
+### Ask your agent
+
+- "Remember that we moved the Falcon test flights to May."
+- "What do I know about the Kestrel Engine?"
+- "Search my brain for who owns the on-call rota, and show me where it says so."
+
+| Tool | What it does |
+| --- | --- |
+| `brain_save` | Writes `<title>.md` with frontmatter and indexes it. Takes `title`, `content`, and optionally `tags`, `entities` and `relations` (`{"source": ..., "relation": ..., "target": ...}`). A second note with the same title becomes `<title> 2.md`; nothing is overwritten. |
+| `brain_search` | Ranked passages for a question, each with its `path:line`, how it was found (text, vector, or how many hops away) and the edges that connected it. |
+| `brain_graph` | The most connected entities, or every edge of one entity with the line each comes from. |
+
+A note an agent saved:
+
+```markdown
+---
+title: "Kestrel Benchmarks"
+created: "2026-12-23T09:14:02+00:00"
+tags: ["perf"]
+entities: ["Kestrel Engine"]
+relations:
+  - "Kestrel Benchmarks -> measures -> Kestrel Engine"
+---
+Kestrel schedules 10k tasks per second on one core.
+```
+
+### What builds the graph
+
+| In a note | Becomes |
+| --- | --- |
+| `[[Note]]`, `[[Note\|label]]`, `[[Note#Heading]]` | a `links_to` edge from that passage to the note named `Note` (matched on the file name, as Obsidian does) |
+| `#tag` in the text, `tags:` in the frontmatter | a `tagged` edge |
+| `entities:` in the frontmatter | a `mentions` edge from each passage that names the entity |
+| `relations:` in the frontmatter, `"A -> relation -> B"` | an edge between the two entities |
+| headings | passage boundaries: each section is one passage, and the note `contains` them |
+
+Search starts from the passages that match the question, crosses at most two entities, and scores each hop at half the one before.
+
+### Search by meaning (optional)
+
+Text search finds words. To also find passages that mean the same thing in other words, run a local embedding model behind an OpenAI-compatible `/v1/embeddings` endpoint: [Ollama](https://ollama.com), LM Studio and llama.cpp's `llama-server` all serve one. With Ollama:
+
+```bash
+ollama pull bge-m3
+export DATA_FACTORY_EMBED_URL=http://localhost:11434/v1/embeddings
+export DATA_FACTORY_EMBED_MODEL=bge-m3
+python3 data-factory/factory.py brain build
+```
+
+LM Studio serves the same endpoint at `http://localhost:1234/v1/embeddings`; use the embedding model's name as it lists it. The last line of `brain build` then reads `..., 5 vectors from bge-m3.` and search results start with `vectors + FTS + graph`.
+
+`brain build` records the URL and model in the index, so the MCP server, which your agent starts without your shell's variables, embeds questions with the same model. The variables override what was recorded. Vectors from one model are never compared with another's: after changing the model, run `brain build`. When the embedding server is down, search falls back to FTS + graph and says so in its first line. Passages are embedded once and kept by content, so a rebuild only embeds what changed.
+
+Thai is written without spaces between words, so text search splits Thai into overlapping three-letter pieces. A multilingual embedding model such as `bge-m3` helps most here.
+
+### Where it lives
+
+```text
+~/.data-factory/brain/
+  notes/      your notes, one .md file each: an Obsidian vault, and the source of truth
+  index.db    passages, vectors, full-text index, graph nodes and edges, all rebuilt from notes/
+```
+
+`DATA_FACTORY_HOME` moves it along with the rest of the store. Any `graph_vector.db` you have from other tools is never opened.
+
+To remove the brain, delete `~/.data-factory/brain`. To keep the notes and drop only the index, delete `index.db`.
+
+### Privacy
+
+- The brain sends nothing anywhere by itself. With `DATA_FACTORY_EMBED_URL` set, note text and questions go to that server, so point it at one on your own machine.
+- `brain_save` and `brain add` replace common secret shapes with `[REDACTED]` on the way in, with the limits described under [Privacy](#privacy). The files you import are not changed.
+- An agent saves whatever it is told to remember. Read your notes folder now and then, as you would any folder your tools write to.
+
 ## What gets collected
 
 | Agent | How | Where it is read from |
@@ -249,6 +409,7 @@ python3 factory.py nas-sync
 ```bash
 python3 test_factory.py
 python3 test_corpus_factory.py
+python3 test_brain.py
 ```
 
 It runs against a temporary fake home and touches none of your data. The same check runs on Linux, macOS and Windows for every pull request.

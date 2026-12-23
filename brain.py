@@ -533,7 +533,7 @@ def graph(entity=None):
                              "WHERE substr(id, 1, 2) = 'e:' GROUP BY id ORDER BY c DESC, id LIMIT 15").fetchall()
             if top:
                 width = max(len(labels[i]) for i, _ in top)
-                out += ["Most connected entities:"] + [f"  {labels[i]:{width}}  {c:,} edges" for i, c in top]
+                out += ["Most connected entities:"] + [f"  {labels[i]:{width}}  {c:,} edge{'s' * (c != 1)}" for i, c in top]
                 out.append('Run brain graph "<entity>" to see one entity\'s edges and where each comes from.')
             return "\n".join(out)
         eid = "e:" + norm(str(entity))
@@ -549,7 +549,7 @@ def graph(entity=None):
         notes = [p for (p,) in db.execute("SELECT DISTINCT path FROM gv_edges WHERE src_id=? AND relation='contains'", (eid,))]
         lines = sorted({(f"{name(s)} -{relation}-> {name(d)}", f"{path}:{line}") for s, relation, d, path, line in rows},
                        key=lambda x: (x[1].rsplit(":", 1)[0], int(x[1].rsplit(":", 1)[1]), x[0]))
-        out = [f"{labels[eid]}: " + (f"note {', '.join(notes)}" if notes else "no note of its own") + f", {len(lines):,} edges"]
+        out = [f"{labels[eid]}: " + (f"note {', '.join(notes)}" if notes else "no note of its own") + f", {len(lines):,} edge{'s' * (len(lines) != 1)}"]
         if lines:
             width = max(len(a) for a, _ in lines[:100])
             out += [f"  {a:{width}}  {b}" for a, b in lines[:100]]
