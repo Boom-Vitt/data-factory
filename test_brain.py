@@ -234,5 +234,66 @@ assert "name: second-brain" in front and "description:" in front, front
 assert all(t in skill for t in ("brain_save", "brain_search", "brain_graph"))
 assert len(skill.splitlines()) < 60, "keep the skill short"
 
+# --- MCP over HTTP, for a brain on a server: bearer token, brain tools only, one capped message per request
+import http.client
+
+env.pop("DATA_FACTORY_TOKEN", None)
+TOKEN = "tok-" + "x" * 40
+
+
+def serve(extra):
+    proc = subprocess.Popen([sys.executable, script, "mcp", "--http", "--port", "0"], stderr=subprocess.PIPE,
+                            text=True, encoding="utf-8", env={**env, **extra})
+    banner = proc.stderr.readline()
+    return proc, int(re.search(r":(\d+)/mcp", banner).group(1)), banner
+
+
+def post(port, body, headers=None, method="POST"):
+    c = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+    c.request(method, "/mcp", None if body is None else json.dumps(body).encode(),
+              {"Content-Type": "application/json", "Accept": "application/json, text/event-stream", **(headers or {})})
+    r = c.getresponse()
+    data = r.read()
+    c.close()
+    return r.status, json.loads(data) if data else None, r.getheader("WWW-Authenticate")
+
+
+srv, port, banner = serve({"DATA_FACTORY_TOKEN": TOKEN})
+assert "bearer token required" in banner and TOKEN not in banner, banner
+call = lambda name, args, i=9: {"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": name, "arguments": args}}
+put = call("brain_save", {"title": "Via HTTP", "content": "Saved over the wire from a remote harness."})
+for h in ({}, {"Authorization": "Bearer wrong"}, {"Authorization": TOKEN}, {"Authorization": f"Bearer {TOKEN}x"}):
+    assert post(port, put, h) == (401, None, "Bearer"), h
+assert not (cli_home / "brain" / "notes" / "Via HTTP.md").exists(), "a refused request never reaches a tool"
+auth = {"Authorization": f"Bearer {TOKEN}"}
+status, init, _ = post(port, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}}, auth)
+assert status == 200 and init["result"]["protocolVersion"] == "2025-11-25", init
+auth["MCP-Protocol-Version"] = "2025-11-25"
+assert post(port, {"jsonrpc": "2.0", "method": "notifications/initialized"}, auth)[:2] == (202, None)
+status, listed, _ = post(port, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, auth)
+assert {t["name"] for t in listed["result"]["tools"]} == {"brain_save", "brain_search", "brain_graph"}, listed
+assert "Via HTTP.md" in post(port, put, auth)[1]["result"]["content"][0]["text"]
+found = post(port, call("brain_search", {"query": "remote harness"}), auth)[1]["result"]["content"][0]["text"]
+assert "Via HTTP.md:" in found, found
+assert post(port, call("factory_search", {"query": "x"}), auth)[1]["error"]["code"] == -32601, "conversations stay local"
+assert post(port, {"jsonrpc": "2.0", "id": 3, "method": "tools/list"}, {**auth, "MCP-Protocol-Version": "2026-07-28"})[:2] == (400, None)
+assert post(port, [{"jsonrpc": "2.0", "id": 4, "method": "tools/list"}], auth)[0] == 400, "no batches"
+assert post(port, None, {**auth, "Content-Length": str(f.MAX_BODY + 1)})[0] == 413, "the body is capped"
+assert post(port, None, auth, "GET")[0] == 405 and post(port, None, auth, "DELETE")[0] == 405
+assert post(port, put, {**auth, "Origin": "https://example.com"})[0] == 403
+srv.terminate()
+srv.wait()
+
+# no token: loopback only, and never behind a proxy
+bind = subprocess.run([sys.executable, script, "mcp", "--http", "--host", "0.0.0.0"], capture_output=True, text=True,
+                      encoding="utf-8", env=env, timeout=60)
+assert bind.returncode != 0 and "DATA_FACTORY_TOKEN" in bind.stderr, bind
+srv, port, banner = serve({})
+assert "this machine only" in banner, banner
+assert post(port, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})[0] == 200
+assert post(port, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, {"X-Forwarded-For": "203.0.113.9"})[0] == 403
+srv.terminate()
+srv.wait()
+
 assert legacy.read_bytes() == b"not ours", "graph_vector.db must stay untouched"
 print("ok")

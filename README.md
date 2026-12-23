@@ -317,6 +317,70 @@ LM Studio serves the same endpoint at `http://localhost:1234/v1/embeddings`; use
 
 Thai is written without spaces between words, so text search splits Thai into overlapping three-letter pieces. A multilingual embedding model such as `bge-m3` helps most here.
 
+### Host it on a VPS
+
+Run the brain on a server and every agent you use, from any vendor and on any machine, talks to the same notes.
+
+```bash
+export DATA_FACTORY_TOKEN=$(python3 -c "import secrets; print(secrets.token_urlsafe(32))")
+python3 data-factory/factory.py mcp --http
+```
+
+```text
+data-factory MCP over HTTP at http://127.0.0.1:8765/mcp: brain tools only, bearer token required
+```
+
+- It speaks MCP Streamable HTTP and offers only `brain_save`, `brain_search` and `brain_graph`. The conversation tools stay on the local stdio server, so your conversations never go online.
+- It listens on 127.0.0.1 unless `--host` says otherwise, and it refuses any other address while `DATA_FACTORY_TOKEN` is unset. With the token set, every request must carry `Authorization: Bearer <token>`; anything else gets 401 and never reaches a tool.
+- Requests from web pages (they carry an `Origin` header) get 403, and so does any request forwarded by a proxy while no token is set. One request is one message of at most 1 MB.
+
+The server speaks plain HTTP; TLS is the reverse proxy's job. [Caddy](https://caddyserver.com) fetches a certificate by itself:
+
+```bash
+caddy reverse-proxy --from brain.example.com --to 127.0.0.1:8765
+```
+
+To keep it running, a systemd service is enough. Create its user with `sudo useradd -m brain`, and put `DATA_FACTORY_TOKEN=...` in `/etc/data-factory.env`, readable only by root:
+
+```ini
+[Unit]
+Description=data-factory Second Brain
+After=network.target
+
+[Service]
+EnvironmentFile=/etc/data-factory.env
+ExecStart=/usr/bin/python3 /opt/data-factory/factory.py mcp --http
+User=brain
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Then connect each agent by URL, with the same token in your shell:
+
+```bash
+claude mcp add --transport http brain https://brain.example.com/mcp --header "Authorization: Bearer $DATA_FACTORY_TOKEN"
+```
+
+```bash
+codex mcp add brain --url https://brain.example.com/mcp --bearer-token-env-var DATA_FACTORY_TOKEN
+```
+
+```bash
+gemini mcp add -s user -t http -H "Authorization: Bearer $DATA_FACTORY_TOKEN" brain https://brain.example.com/mcp
+```
+
+Codex reads the token from `DATA_FACTORY_TOKEN` each time it starts, so export it in the shell you run Codex from; Claude Code and Gemini CLI store the header in their config. Any other client that takes a Streamable HTTP URL and a header connects the same way.
+
+Back up the notes folder; the index rebuilds from it. From your own machine:
+
+```bash
+rsync -a brain@brain.example.com:.data-factory/brain/notes/ ~/brain-backup/
+```
+
+For search by meaning on the server, run the embedding model there too and add the two `DATA_FACTORY_EMBED_` variables to `/etc/data-factory.env`.
+
 ### Where it lives
 
 ```text
@@ -333,6 +397,7 @@ To remove the brain, delete `~/.data-factory/brain`. To keep the notes and drop 
 
 - The brain sends nothing anywhere by itself. With `DATA_FACTORY_EMBED_URL` set, note text and questions go to that server, so point it at one on your own machine.
 - `brain_save` and `brain add` replace common secret shapes with `[REDACTED]` on the way in, with the limits described under [Privacy](#privacy). The files you import are not changed.
+- `mcp --http` puts your notes on the network: anyone with the token can read and change them. Use HTTPS, a long random token, and a new token if one leaks.
 - An agent saves whatever it is told to remember. Read your notes folder now and then, as you would any folder your tools write to.
 
 ## What gets collected
