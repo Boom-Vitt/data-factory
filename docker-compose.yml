@@ -1,0 +1,34 @@
+# สมอง AI (Second Brain) บน VPS ที่มี Docker กับ Traefik อยู่แล้ว
+# ตั้งสองค่าใน .env หรือช่อง environment: BRAIN_HOST=brain.example.com และ DATA_FACTORY_TOKEN=<รหัสสุ่มยาวๆ>
+services:
+  brain:
+    image: python:3.13-slim
+    restart: unless-stopped
+    environment:
+      DATA_FACTORY_HOME: /data
+      DATA_FACTORY_TOKEN: ${DATA_FACTORY_TOKEN:?}
+    volumes:
+      - brain:/data
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE] # อ่านโน้ตที่คัดลอกเข้ามาได้ แม้ไฟล์ตั้งสิทธิ์ส่วนตัวไว้
+    working_dir: /app/data-factory-main
+    # โหลดโค้ดล่าสุดจาก GitHub ทุกครั้งที่เริ่ม จะอัปเดตก็แค่ restart ถ้าโหลดไม่ได้จะใช้โค้ดชุดเดิม
+    command:
+      - sh
+      - -c
+      - |
+        python - <<'PY'
+        import io, tarfile, urllib.request
+        url = "https://github.com/Boom-Vitt/data-factory/archive/refs/heads/main.tar.gz"
+        tarfile.open(fileobj=io.BytesIO(urllib.request.urlopen(url, timeout=60).read())).extractall("/app", filter="data")
+        PY
+        exec python factory.py mcp --http --host 0.0.0.0
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.brain.rule=Host(`${BRAIN_HOST:?}`)
+      - traefik.http.routers.brain.entrypoints=websecure
+      - traefik.http.routers.brain.tls.certresolver=letsencrypt
+      - traefik.http.services.brain.loadbalancer.server.port=8765
+
+volumes:
+  brain:
