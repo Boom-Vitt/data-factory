@@ -343,8 +343,10 @@ LM Studio ให้ endpoint เดียวกันที่ `http://localhost
 
 แถวที่เขียนว่ารันแล้ว คือต่อกับ server นี้จริง ส่วนแถวอื่นมาจากเอกสารของผู้ให้บริการแต่ละราย อ่านเมื่อ 2026-12-23 (LM Studio: 2026-12-24)
 
+ลองบนเครื่องตัวเองก่อนได้ กด Ctrl+C เพื่อหยุด:
+
 ```bash
-export DATA_FACTORY_TOKEN=$(python3 -c "import secrets; print(secrets.token_urlsafe(32))")
+export DATA_FACTORY_TOKEN=$(openssl rand -hex 32)
 python3 data-factory/factory.py mcp --http
 ```
 
@@ -356,13 +358,22 @@ data-factory MCP over HTTP at http://127.0.0.1:8765/mcp: brain tools only, beare
 - server ฟังที่ 127.0.0.1 เว้นแต่ `--host` จะบอกเป็นอย่างอื่น และจะไม่ยอมฟังที่ address อื่นตราบใดที่ยังไม่ได้ตั้ง `DATA_FACTORY_TOKEN` เมื่อตั้ง token แล้ว ทุกคำขอต้องมี `Authorization: Bearer <token>` (คำว่า Bearer จะพิมพ์ตัวใหญ่หรือเล็กก็ได้) คำขออื่นจะได้ 401 และไม่ถึง tool เลย
 - คำขอจากหน้าเว็บ (ซึ่งมี header `Origin`) จะได้ 403 และระหว่างที่ยังไม่ตั้ง token คำขอที่ proxy ใส่ `X-Forwarded-For` หรือ `Forwarded` มา (อย่างที่ Caddy ทำ) ก็ได้ 403 เช่นกัน ส่วน proxy หรือ tunnel ที่ไม่ใส่ header ทั้งสองตัวจะไม่ถูกตรวจเจอ จึงต้องตั้ง token ทุกครั้งที่มีอะไรส่งต่อคำขอมายัง server คำขอหนึ่งครั้งคือหนึ่งข้อความ ขนาดไม่เกิน 1 MB
 
-server รับแค่ HTTP ธรรมดา ส่วนการเข้ารหัส TLS (HTTPS) เป็นหน้าที่ของ reverse proxy และ [Caddy](https://caddyserver.com) ขอใบรับรองให้เองอัตโนมัติ:
+มีสองแบบ: ถ้า VPS มี Docker กับ Traefik อยู่แล้ว ใช้[แบบ Docker](#vps-ที่มี-docker-กับ-traefik-อยู่แล้ว) ซึ่งสั้นกว่า ถ้าเป็น Ubuntu เปล่า ทำตามนี้
+
+#### VPS ที่เป็น Ubuntu เปล่า
+
+ใช้ Ubuntu 24.04 และเตรียมสามอย่างก่อน: โดเมนที่ชี้ (A record) มาที่ IP ของ VPS, port 80 กับ 443 ที่เปิดอยู่ และ Caddy ที่[ติดตั้งแล้ว](https://caddyserver.com/docs/install#debian-ubuntu-raspbian) server ของเรารับแค่ HTTP ธรรมดา ส่วน HTTPS เป็นหน้าที่ของ Caddy ซึ่งขอใบรับรองให้เองอัตโนมัติ เปลี่ยน `brain.example.com` เป็นโดเมนของคุณ และ `you` เป็น user ที่คุณใช้ล็อกอิน
+
+**1. วางโค้ด และสร้าง token** โค้ดรันด้วย user แยกชื่อ `brain` ส่วน token อยู่ในไฟล์ที่อ่านได้เฉพาะ root บรรทัดสุดท้ายแสดง token ให้คัดลอกเฉพาะส่วนหลังเครื่องหมาย `=` ไปใช้บนเครื่องของคุณ
 
 ```bash
-caddy reverse-proxy --from brain.example.com --to 127.0.0.1:8765
+sudo git clone https://github.com/Boom-Vitt/data-factory /opt/data-factory
+sudo useradd -m brain
+echo "DATA_FACTORY_TOKEN=$(openssl rand -hex 32)" | sudo install -m 600 /dev/stdin /etc/data-factory.env
+sudo cat /etc/data-factory.env
 ```
 
-ถ้าจะให้รันตลอดเวลา ใช้ systemd service ก็พอ สร้าง user ด้วย `sudo useradd -m brain` แล้วใส่ `DATA_FACTORY_TOKEN=...` ไว้ใน `/etc/data-factory.env` ให้อ่านได้เฉพาะ root:
+**2. ให้รันตลอดเวลา** สร้างไฟล์ `/etc/systemd/system/data-factory.service`:
 
 ```ini
 [Unit]
@@ -379,10 +390,96 @@ Restart=always
 WantedBy=multi-user.target
 ```
 
-จากนั้นต่อ agent แต่ละตัวด้วย URL โดยมี token เดียวกันอยู่ใน shell ของคุณ:
+แล้วเปิดใช้:
 
 ```bash
-claude mcp add --transport http brain https://brain.example.com/mcp --header "Authorization: Bearer $DATA_FACTORY_TOKEN"
+sudo systemctl enable --now data-factory
+```
+
+**3. เปิด HTTPS** เพิ่มบล็อกนี้ต่อท้ายไฟล์ `/etc/caddy/Caddyfile`:
+
+```text
+brain.example.com {
+	reverse_proxy 127.0.0.1:8765
+}
+```
+
+```bash
+sudo systemctl reload caddy
+```
+
+ถ้า port 80 หรือ 443 มี proxy ตัวอื่นใช้อยู่ ให้ตั้งตัวนั้นส่งต่อมาที่ `127.0.0.1:8765` แทน Caddy
+
+**4. เช็กจากเครื่องของคุณ** ได้ `401` แปลว่าออนไลน์แล้ว และคนที่ไม่มี token เข้าไม่ได้ ถ้าได้ `000` ให้เช็กโดเมนกับ port แล้วดู log บน server ด้วย `sudo journalctl -u caddy`:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' -X POST https://brain.example.com/mcp
+```
+
+**5. ใส่โน้ตที่มีอยู่** (ข้ามได้) ต้องสั่งด้วย user `brain` ถ้าสั่งด้วย user อื่น โน้ตจะไปอยู่ในสมองอีกชุดที่ server มองไม่เห็น:
+
+```bash
+scp -r my-notes you@brain.example.com:/tmp/
+ssh -t you@brain.example.com 'chmod -R a+rX /tmp/my-notes && sudo -u brain python3 /opt/data-factory/factory.py brain add /tmp/my-notes && rm -rf /tmp/my-notes'
+```
+
+สำรองโน้ต สั่งจากเครื่องของคุณ (ดัชนีไม่ต้องสำรอง สร้างใหม่จากโน้ตได้เสมอ) ถ้าล็อกอินเป็น root ให้ตัด `--rsync-path` ออก ถ้าเป็น user อื่น user นั้นต้องใช้ `sudo` ได้โดยไม่ถามรหัสผ่าน:
+
+```bash
+rsync -a --rsync-path="sudo rsync" you@brain.example.com:/home/brain/.data-factory/brain/notes/ ~/brain-backup/
+```
+
+อัปเดตโค้ดเป็นรุ่นล่าสุด สั่งบน server:
+
+```bash
+sudo git -C /opt/data-factory pull && sudo systemctl restart data-factory
+```
+
+#### VPS ที่มี Docker กับ Traefik อยู่แล้ว
+
+Traefik ใช้ port 80 กับ 443 อยู่แล้ว จึงใช้แบบนี้แทนขั้นที่ 1 ถึง 3 ด้านบน ไม่ต้องลง Caddy และไม่ต้อง clone repo ใช้แค่ไฟล์ [`docker-compose.yml`](docker-compose.yml) กับสองค่า: `BRAIN_HOST` คือโดเมนของคุณ และ `DATA_FACTORY_TOKEN` คือ token ถ้า VPS มีหน้าจัดการ Docker ก็วางไฟล์นี้กับสองค่าในหน้านั้นได้เลย ถ้าใช้ terminal ให้เปลี่ยน `brain.example.com` ก่อนรัน (ถ้าไม่ใช่ root และไม่ได้อยู่ในกลุ่ม `docker` ให้ใส่ `sudo` หน้า `docker` ทุกคำสั่ง):
+
+```bash
+mkdir -p second-brain && cd second-brain
+curl -O https://raw.githubusercontent.com/Boom-Vitt/data-factory/main/docker-compose.yml
+(umask 077 && printf 'BRAIN_HOST=brain.example.com\nDATA_FACTORY_TOKEN=%s\n' "$(openssl rand -hex 32)" > .env)
+docker compose up -d
+cat .env
+```
+
+ไฟล์นี้ใช้ entrypoint `websecure` กับ certresolver `letsencrypt` ของ Traefik ถ้าของคุณตั้งชื่ออื่น ให้แก้สอง label นั้น และถ้า Traefik ไม่ได้รันแบบ `network_mode: host` ให้ต่อ service นี้เข้า network เดียวกับ Traefik ด้วย จากนั้นเช็กด้วยขั้นที่ 4 ด้านบน คำสั่งที่เหลือรันในโฟลเดอร์เดียวกัน
+
+ใส่โน้ตที่มีอยู่ ส่งขึ้น server จากเครื่องของคุณก่อนด้วย `scp -r my-notes you@brain.example.com:second-brain/` แล้วสั่งบน server:
+
+```bash
+docker compose cp my-notes brain:/tmp/
+docker compose exec brain python factory.py brain add /tmp/my-notes
+```
+
+สำรองโน้ต สั่งบน server แล้วดึงลงเครื่องของคุณด้วย `scp -r you@brain.example.com:second-brain/brain-backup .`:
+
+```bash
+docker compose cp brain:/data/brain/notes/. ./brain-backup
+```
+
+อัปเดตโค้ดเป็นรุ่นล่าสุด:
+
+```bash
+docker compose restart
+```
+
+ทั้งสองแบบลองครบทุกคำสั่งแล้วในเครื่องทดลอง (Ubuntu 24.04 กับ Caddy 2.11 และ Docker กับ Traefik 3.8) ด้วยใบรับรองทดสอบ ยกเว้นคำสั่ง `scp` และ `brain build` ที่เพิ่มทีหลัง ยังไม่ได้ลองกับโดเมนจริง
+
+#### ต่อ agent เข้ากับ server
+
+ต่อ agent แต่ละตัวด้วย URL โดยมี token จากขั้นที่ 1 (แบบ Docker อยู่ใน `.env`) อยู่ใน shell ของคุณ:
+
+```bash
+export DATA_FACTORY_TOKEN="<token>"
+```
+
+```bash
+claude mcp add --scope user --transport http brain https://brain.example.com/mcp --header "Authorization: Bearer $DATA_FACTORY_TOKEN"
 ```
 
 ```bash
@@ -399,15 +496,9 @@ Local AI ใน LM Studio: เปิดแท็บ Program แล้วกด I
 { "mcpServers": { "brain": { "url": "https://brain.example.com/mcp", "headers": { "Authorization": "Bearer <token>" } } } }
 ```
 
-Codex อ่าน token จาก `DATA_FACTORY_TOKEN` ทุกครั้งที่เริ่ม จึงต้อง export ไว้ใน shell ที่คุณใช้รัน Codex ส่วน Claude Code และ Gemini CLI เก็บ header ไว้ใน config ของตัวเอง client อื่นที่รับ Streamable HTTP URL และ header ได้ ก็ต่อด้วยวิธีเดียวกัน
+`--scope user` ทำให้ Claude Code เห็น server นี้ในทุกโฟลเดอร์ ส่วน Codex อ่าน token จาก `DATA_FACTORY_TOKEN` ทุกครั้งที่เริ่ม จึงต้อง export ไว้ใน shell ที่คุณใช้รัน Codex ทั้ง Claude Code และ Gemini CLI เก็บ header ไว้ใน config ของตัวเอง และ Gemini CLI จะเปิดใช้ MCP server เฉพาะในโฟลเดอร์ที่คุณกด trust แล้ว client อื่นที่รับ Streamable HTTP URL และ header ได้ ก็ต่อด้วยวิธีเดียวกัน
 
-สำรองโฟลเดอร์โน้ตไว้ ดัชนีสร้างใหม่จากโน้ตได้เสมอ สั่งจากเครื่องของคุณเอง:
-
-```bash
-rsync -a brain@brain.example.com:.data-factory/brain/notes/ ~/brain-backup/
-```
-
-ถ้าจะค้นตามความหมายบน server ให้รัน embedding model บน server ด้วย และเพิ่มตัวแปร `DATA_FACTORY_EMBED_` ทั้งสองตัวลงใน `/etc/data-factory.env`
+ถ้าจะค้นตามความหมายบน server ให้รัน embedding model บน server ด้วย และเพิ่มตัวแปร `DATA_FACTORY_EMBED_` ทั้งสองตัวลงใน `/etc/data-factory.env` แล้วสั่ง `sudo systemctl restart data-factory` แบบ Docker ให้ใส่ใต้ `environment` ใน `docker-compose.yml` แล้วสั่ง `docker compose up -d` (ใน container `localhost` คือตัว container เอง ไม่ใช่ VPS) จากนั้นรัน `brain build` หนึ่งครั้ง ไม่อย่างนั้นการค้นจะยังไม่ใช้ vector: บน Ubuntu ใช้ `sudo -u brain env DATA_FACTORY_EMBED_URL=... DATA_FACTORY_EMBED_MODEL=... python3 /opt/data-factory/factory.py brain build` ส่วน Docker ใช้ `docker compose exec brain python factory.py brain build`
 
 ### เก็บไว้ที่ไหน
 
