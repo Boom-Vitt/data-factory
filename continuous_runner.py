@@ -6,8 +6,7 @@ Continuously loops:
   2. CoreText CC0 Synthetic Thai Handwriting, Receipt, Form & Table generation
   3. Bulk dataset row streaming (HF datasets + CISA KEV + MITRE ATT&CK + GitHub Advisories)
   4. Autonomous query self-evolution & gap-priority catalog scraping
-  5. Userspace SMB3 incremental upload to UGREEN NAS (\\169.254.12.20\models\data-factory)
-  6. Periodic safe GitHub catalog & telemetry sync (Boom-Vitt/data-factory)
+  5. Periodic safe GitHub catalog & telemetry sync (Boom-Vitt/data-factory)
 
 Continues running locally with zero LLM token consumption even while AI agents wait
 for 5-hour quota resets.
@@ -29,7 +28,6 @@ if str(REPO_DIR) not in sys.path:
 
 import bulk_harvester
 import corpus_factory as cf
-import nas_smb_turbo
 import self_improver
 import thai_ocr_forge
 
@@ -93,7 +91,7 @@ def run_one_mega_cycle(staging_dir=None, repo_dir=None, synth_ocr_count=350, row
     repo = Path(repo_dir or REPO_DIR).expanduser()
     staging.mkdir(parents=True, exist_ok=True)
 
-    for _mod in (cf, bulk_harvester, thai_ocr_forge, self_improver, nas_smb_turbo):
+    for _mod in (cf, bulk_harvester, thai_ocr_forge, self_improver):
         try:
             importlib.reload(_mod)
         except Exception as _re_err:
@@ -151,15 +149,7 @@ def run_one_mega_cycle(staging_dir=None, repo_dir=None, synth_ocr_count=350, row
     except Exception as e:
         _log(f"Self-evolution/scrape error: {e}", log_path)
 
-    # 5. Userspace SMB3 NAS Upload
-    nas_res = {}
-    try:
-        nas_res = nas_smb_turbo.sync_to_nas_smb3(staging, offload_over_gb=30.0)
-        _log(nas_res.get("message", "NAS sync completed"), log_path)
-    except Exception as e:
-        _log(f"NAS SMB3 sync error: {e}", log_path)
-
-    # 6. GitHub Catalog & Telemetry Sync
+    # 5. GitHub Catalog & Telemetry Sync
     if do_git_push:
         _safe_git_catalog_push(staging, repo, log_path=log_path)
 
@@ -168,7 +158,6 @@ def run_one_mega_cycle(staging_dir=None, repo_dir=None, synth_ocr_count=350, row
         "synthetic_thai_ocr": ocr_synth,
         "bulk_harvest": bulk_res,
         "self_evolution": evo_res,
-        "nas_sync": nas_res,
     }
 
 
