@@ -13,7 +13,7 @@ DATA_FACTORY_EMBED_URL and DATA_FACTORY_EMBED_MODEL to a local OpenAI-compatible
 """
 import array, hashlib, http.client, json, math, os, re, sqlite3, sys, urllib.request
 from collections import defaultdict, deque
-from contextlib import closing
+from contextlib import closing, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -383,6 +383,9 @@ def add(path):
                     d.lstat()
                     if d.suffix.lower() in (".md", ".txt") and d.is_file():
                         files.append(d)
+                    elif d.suffix.lower() in (".md", ".txt"):  # newer Pythons' is_file() is False, not an error, for
+                        with suppress(FileNotFoundError):  # a linked note it may not read; a broken link holds no note
+                            d.stat()
             except OSError as e:
                 if d == src:
                     sys.exit(f"cannot read {d}: {e.strerror}")
