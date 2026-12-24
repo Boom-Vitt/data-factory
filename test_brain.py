@@ -1,6 +1,6 @@
 """Run: python test_brain.py  (uses a temp store; touches nothing real). Runs in CI on Linux, macOS and Windows.
 Every note here is synthetic."""
-import json, os, re, socket, subprocess, sys, tempfile, threading
+import json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -203,6 +203,22 @@ assert "Hangar.md" in paths(caught_up) and caught_up == brain.retrieve("aircraft
 os.environ["DATA_FACTORY_EMBED_MODEL"] = "other-embed"  # never compare vectors from two different models
 other = brain.retrieve("automobile")
 assert other["mode"] == "FTS + graph" and "fake-embed" in other["note"] and "brain build" in other["note"], other
+# a search that found the index embedded with fake-embed reaches its vectors only after a build with another model
+# has put in its passages: it leaves them to the build, or they would keep vectors from the wrong model
+real = brain.vectorize
+
+
+def meanwhile(db, url, model, fresh):
+    brain.vectorize = real
+    late = brain.connect()
+    real(late, url, "fake-embed", False)
+    late.close()
+    return real(db, url, model, fresh)
+
+
+brain.vectorize, os.environ["DATA_FACTORY_EMBED_MODEL"] = meanwhile, "new-embed"
+out = brain.build()
+assert re.search(r"([\d,]+) passages, .*, \1 vectors from new-embed", out), out
 os.environ.pop("DATA_FACTORY_EMBED_MODEL")
 os.environ["DATA_FACTORY_EMBED_URL"] = "http://127.0.0.1:9/v1/embeddings"  # nothing listens there
 down = brain.retrieve("automobile")
@@ -399,25 +415,96 @@ assert KEY not in (brain.NOTES / "Vault keys.md").read_text(encoding="utf-8")
 brain.add(tmp / ".hidden notes")
 assert "hidden notes/zeppelin.md" in paths(brain.retrieve("zeppelins")), brain.retrieve("zeppelins")
 
-# first use from several agents at once: each starts its own server on a store with notes and no index yet
-import shutil
+# a first build that waits on a slow embedding server holds no write lock meanwhile: another process still searches,
+# though both give up on a lock after half a second here instead of 30
+waiting = threading.Event()
+
+
+class Slow(BaseHTTPRequestHandler):
+    def do_POST(self):
+        n = len(json.loads(self.rfile.read(int(self.headers["Content-Length"])))["input"])
+        waiting.set()
+        time.sleep(2)
+        data = json.dumps({"data": [{"embedding": [1.0, 0.0], "index": i} for i in range(n)]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *a):
+        pass
+
+
+slow = HTTPServer(("127.0.0.1", 0), Slow)
+threading.Thread(target=slow.serve_forever, daemon=True).start()
+shutil.copytree(brain.NOTES, tmp / "slow" / "brain" / "notes")
+short = ("import sqlite3, sys; c = sqlite3.connect; sqlite3.connect = lambda *a, **k: c(*a, **{**k, 'timeout': 0.5}); "
+         "sys.path.insert(0, sys.argv[1]); import brain; print(brain.%s)")
+slow_env = {**os.environ, "DATA_FACTORY_HOME": str(tmp / "slow")}
+builder = subprocess.Popen([sys.executable, "-c", short % "build()", str(ROOT)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           text=True, encoding="utf-8", env={**slow_env, "DATA_FACTORY_EMBED_MODEL": "slow-embed",
+                           "DATA_FACTORY_EMBED_URL": f"http://127.0.0.1:{slow.server_port}/v1/embeddings"})
+assert waiting.wait(60), builder.communicate()
+other = subprocess.run([sys.executable, "-c", short % 'search("falcon")', str(ROOT)], capture_output=True, text=True,
+                       encoding="utf-8", env=slow_env, timeout=60)
+built = builder.communicate(timeout=60)
+assert other.returncode == 0 and "Project Falcon.md" in other.stdout, other.stderr
+assert builder.returncode == 0 and "vectors from slow-embed" in built[0], built
+slow.shutdown()
+slow.server_close()
+held = sqlite3.connect(tmp / "slow" / "brain" / "index.db")  # another process writes meanwhile: a search only reads
+held.execute("BEGIN IMMEDIATE")
+other = subprocess.run([sys.executable, "-c", short % 'search("falcon")', str(ROOT)], capture_output=True, text=True,
+                       encoding="utf-8", env=slow_env, timeout=60)
+held.close()
+assert other.returncode == 0 and "Project Falcon.md" in other.stdout, other.stderr
+
+# first use from several agents at once: each starts its own server on a store with notes and no index yet,
+# or with a broken index (not SQLite at all, or a truncated SQLite file) that one of them must replace
+import sqlite3
+from contextlib import closing
 
 race = tmp / "race"
 shutil.copytree(brain.NOTES, race / "brain" / "notes")
-go = """import sys, time
+race_db = race / "brain" / "index.db"
+race_notes = {p: p.read_bytes() for p in (race / "brain" / "notes").rglob("*.md")}
+go = """import os, sys, time
 sys.path.insert(0, sys.argv[1])
 import brain
+if sys.argv[3] == "0":  # slow to empty a broken index: the others may have rebuilt it by then
+    truncate = os.truncate
+    os.truncate = lambda *a: (time.sleep(1), truncate(*a))
 time.sleep(max(0, float(sys.argv[2]) - time.time()))
+db = brain.connect()
+brain.sync(db)
+db.execute("INSERT INTO gv_meta VALUES (?, '')", ("seen " + sys.argv[3],))  # lost if another process removes this index
+db.commit()
+db.close()
 print(brain.search("falcon"))"""
-for _ in range(3):
-    (race / "brain" / "index.db").unlink() if (race / "brain" / "index.db").exists() else None
+for broken in [None] * 3 + ["not sqlite", "truncated"] * 3:
+    if broken == "truncated":
+        race_db.write_bytes(good[:len(good) // 2])
+    elif broken:
+        race_db.write_bytes(b"this is not a database\n" * 200)
+    elif race_db.exists():
+        race_db.unlink()
     start = str(__import__("time").time() + 3)  # every process has imported brain by then, so they all open at once
-    procs = [subprocess.Popen([sys.executable, "-c", go, str(ROOT), start], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              text=True, encoding="utf-8", env={**os.environ, "DATA_FACTORY_HOME": str(race)})
-             for _ in range(6)]
+    procs = [subprocess.Popen([sys.executable, "-c", go, str(ROOT), start, str(i)], stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True, encoding="utf-8", env={**os.environ, "DATA_FACTORY_HOME": str(race)})
+             for i in range(6)]
     outs = [p.communicate(timeout=120) + (p.returncode,) for p in procs]
-    assert all(code == 0 for _, _, code in outs), [err for _, err, code in outs if code]
-    assert len({o for o, _, _ in outs}) == 1 and "Project Falcon.md" in outs[0][0], outs
+    assert all(code == 0 for _, _, code in outs), (broken, [err for _, err, code in outs if code])
+    assert len({o for o, _, _ in outs}) == 1 and "Project Falcon.md" in outs[0][0], (broken, outs)
+    with closing(sqlite3.connect(race_db)) as db:  # read as it is, without the sync a search would do first
+        seen = {k for (k,) in db.execute("SELECT key FROM gv_meta WHERE key LIKE 'seen %'")}
+        found = {p for (p,) in db.execute("SELECT DISTINCT path FROM gv_nodes JOIN gv_fts ON node_id = id")}
+        db.execute("DELETE FROM gv_meta WHERE key LIKE 'seen %'")
+        db.commit()
+    assert seen == {f"seen {i}" for i in range(6)}, (broken, "an index another process had just built was removed", seen)
+    assert found == {p.relative_to(race / "brain" / "notes").as_posix() for p in race_notes}, (broken, found)
+    good = race_db.read_bytes()
+assert {p: p.read_bytes() for p in (race / "brain" / "notes").rglob("*.md")} == race_notes, "notes are never touched"
 
 assert legacy.read_bytes() == b"not ours", "graph_vector.db must stay untouched"
 print("ok")
