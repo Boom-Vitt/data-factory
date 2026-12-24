@@ -506,6 +506,7 @@ Local AI ใน LM Studio: เปิดแท็บ Program แล้วกด I
 ~/.data-factory/brain/
   notes/      your notes, one .md file each: an Obsidian vault, and the source of truth
   index.db    passages, vectors, full-text index, graph nodes and edges, all rebuilt from notes/
+  index.lock  empty lock file; safe to delete when nothing has the brain open
 ```
 
 `notes/` คือโน้ตของคุณ ไฟล์ `.md` ละหนึ่งโน้ต เปิดเป็น Obsidian vault ได้ และเป็นต้นฉบับจริง ส่วน `index.db` เก็บ passage, vector, ดัชนีค้นข้อความ และ node กับ edge ของ graph ทั้งหมดนี้สร้างใหม่จาก `notes/` ได้
