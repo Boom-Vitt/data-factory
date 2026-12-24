@@ -438,6 +438,39 @@ if os.name != "nt" and os.geteuid() != 0:  # Windows and root ignore these permi
     finally:
         for p in [*blocked.values(), locked / "sub/notes/.hidden", locked / "listed"]:
             p.chmod(0o755)
+# a partial add copies and indexes every note it can read, then names the rest (five, then a count) and exits 1,
+# so "brain add X && rm -r X" never deletes what was left behind. Windows Documents holds such locked folders
+part = tmp / "partial"
+(part / "locked").mkdir(parents=True)
+(part / "ok.md").write_text("Quokkas smile at visitors.\n", encoding="utf-8")
+(part / "locked" / "x.md").write_text("Behind a locked door.\n", encoding="utf-8")
+for i in range(7):
+    (part / f"bad{i}.md").write_text("Not readable.\n", encoding="utf-8")
+unreadable = [part / "locked", *(part / f"bad{i}.md" for i in range(7))]
+if os.name == "nt":  # chmod only sets the read-only flag there: deny reading in the ACL instead
+    acl = lambda p, *a: subprocess.run(["icacls", str(p), *a], capture_output=True, text=True, check=True)
+    lock, unlock = (lambda p: acl(p, "/deny", f"{os.environ['USERNAME']}:(RD)")), (lambda p: acl(p, "/remove:d", os.environ["USERNAME"]))
+else:
+    lock, unlock = (lambda p: p.chmod(0)), (lambda p: p.chmod(0o755))
+if os.name == "nt" or os.geteuid() != 0:  # root reads anything
+    try:
+        for p in unreadable:
+            lock(p)
+        try:
+            os.listdir(part / "locked")
+            raise AssertionError("could not lock a folder for the partial add test")
+        except PermissionError:
+            pass
+        r = subprocess.run([sys.executable, script, "brain", "add", str(part)], capture_output=True, text=True,
+                           encoding="utf-8", env=env)
+    finally:
+        for p in unreadable:
+            unlock(p)
+    lines = r.stderr.strip().splitlines()
+    assert r.returncode == 1 and " 1 copied" in r.stdout and "Indexed" in r.stdout, r
+    assert len(lines) == 6 and str((part / "locked").resolve()) in lines[0] and "3 more" in lines[5], r.stderr
+    assert "partial/ok.md" in run("search", "quokkas"), "the readable note is indexed"
+    print("partial add with locked files:", "icacls" if os.name == "nt" else "chmod")
 
 # a first build that waits on a slow embedding server holds no write lock meanwhile: another process still searches,
 # though both give up on a lock after half a second here instead of 30

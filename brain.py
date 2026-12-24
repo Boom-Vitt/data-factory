@@ -371,14 +371,22 @@ def add(path):
     src = Path(path).expanduser().resolve()
     if not os.path.exists(src):  # before Python 3.14, Path.exists() raises for a path in a folder it may not enter
         sys.exit(f"no such file or folder: {src}")
+    unread = []  # what could not be read: named after the summary, with exit 1, so a partial add is never a success
     if src.is_dir():  # a copy loses a leading dot: the index skips hidden files and folders
         found = [p for p in [src, *sorted(src.rglob("*"))] if not any(part.startswith(".") for part in p.relative_to(src).parts)]
+        files = []
         for d in found:  # rglob passes over a folder it may not read: that would be a false "0 copied"
             try:  # a linked folder is never entered; lstat fails on a note in a folder it may list but not enter
-                os.listdir(d) if d.is_dir() and not d.is_symlink() else d.lstat()
+                if d.is_dir() and not d.is_symlink():
+                    os.listdir(d)
+                else:
+                    d.lstat()
+                    if d.suffix.lower() in (".md", ".txt") and d.is_file():
+                        files.append(d)
             except OSError as e:
-                sys.exit(f"cannot read {d}: {e.strerror}")
-        files = [p for p in found if p.suffix.lower() in (".md", ".txt") and p.is_file()]
+                if d == src:
+                    sys.exit(f"cannot read {d}: {e.strerror}")
+                unread.append(f"cannot read {d}: {e.strerror}")
         dest = lambda p: NOTES / src.name.lstrip(".") / p.relative_to(src).with_suffix(".md")
     else:
         files, dest = [src], lambda p: NOTES / (p.stem.lstrip(".") + ".md")
@@ -390,8 +398,9 @@ def add(path):
     for p in files:
         try:
             d, text = dest(p), redact(p.read_text(encoding="utf-8", errors="replace"))
-        except OSError as e:  # notes copied so far stay: adding again skips them
-            sys.exit(f"cannot read {p}: {e.strerror}")
+        except OSError as e:
+            unread.append(f"cannot read {p}: {e.strerror}")
+            continue
         if d.exists():
             if d.read_text(encoding="utf-8", errors="replace") == text:
                 same += 1
@@ -405,7 +414,11 @@ def add(path):
     if clash:
         head += f", {clash:,} skipped because a different note with that name is already there"
     with closing(connect()) as db:
-        return head + "\n" + summary(db, sync(db))
+        out = head + "\n" + summary(db, sync(db))
+    if unread:
+        print(out)
+        sys.exit("\n".join(unread[:5] + [f"and {len(unread) - 5:,} more that could not be read"] * (len(unread) > 5)))
+    return out
 
 
 def quote(s):
