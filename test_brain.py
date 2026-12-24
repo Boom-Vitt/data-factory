@@ -42,6 +42,11 @@ assert "5 notes" in out, out
 notes = lambda: sorted(p.relative_to(brain.NOTES).as_posix() for p in brain.NOTES.rglob("*.md"))
 kept = notes()
 links = [f.STORE, brain.BRAIN, brain.NOTES]
+try:  # TEMP diagnostic, removed before merge
+    os.symlink(f.STORE, tmp / "diag link", target_is_directory=True)
+    print("DIAG symlinks: made")
+except OSError as e:
+    print("DIAG symlinks: skipped", e)
 try:
     os.symlink(f.STORE, tmp / "store link", target_is_directory=True)
     (tmp / "with link").mkdir()
