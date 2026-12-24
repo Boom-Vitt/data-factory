@@ -103,14 +103,14 @@ BOTH_CSS = """
 """ + factory.FLOOR_CSS + """
 .both .top{padding-bottom:4px}.both h1{font-size:30px}.both .top a{color:#ffc35c}
 .both main{display:grid;grid-template-columns:1fr 1fr;overflow:hidden}
-.floor{display:flex;flex-direction:column;min-width:0;min-height:0}.floor .room{flex:1;display:flex;flex-direction:column;justify-content:center;min-height:0}
+.floor{display:flex;flex-direction:column;min-width:0;min-height:0}.floor .room{flex:1;display:flex;flex-direction:column;justify-content:center;min-height:0}.floor .bar{position:relative;z-index:3}
 .both .tag:last-child b{line-height:1.7}.both .stage{margin:0;border:0;overflow:visible;z-index:1}
 .both .ground{-webkit-mask-image:radial-gradient(closest-side,#000 35%,transparent 92%);mask-image:radial-gradient(closest-side,#000 35%,transparent 92%);pointer-events:none}
 #flow{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:2}
 #flow path{fill:none;stroke-width:2.5;stroke-dasharray:3 9;stroke-linecap:round;opacity:.75}
 .say{position:absolute;left:0;top:0;z-index:3;pointer-events:none;padding:3px 12px 4px;border-radius:12px;background:#071528;border:1px solid;font-size:15px;line-height:1.4;text-align:center;max-width:210px}
 #keep,#toBrain{color:#ffc35c;stroke:#ffb020}#recall,#toAgents{color:#9cc4ff;stroke:#7fb0ff}
-@media(max-width:860px){body.both{height:auto;overflow:auto}.both main{grid-template-columns:1fr;flex:none}.floor .room{padding:30px 0 0}.floor .bar{padding-bottom:64px;position:relative;z-index:3}.brain{height:68vh;height:68svh}
+@media(max-width:860px){body.both{height:auto;overflow:auto}.both main{grid-template-columns:1fr;flex:none}.floor .room{padding:30px 0 0}.floor .bar{padding-bottom:64px}.brain{height:68vh;height:68svh}
 }
 """
 
@@ -134,7 +134,7 @@ canvas:focus-visible{outline:3px solid #ffb020;outline-offset:-4px}
 #names span{position:absolute;left:0;top:0;max-width:230px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:1px 9px 2px;
 border-radius:9px;background:rgba(6,17,34,.8);font-size:14px;visibility:hidden}
 #names .on{background:#ffb020;color:#14171a;font-weight:600}
-#card{position:absolute;z-index:4;right:16px;bottom:70px;width:min(350px,calc(100% - 32px));max-height:40%;overflow:auto;
+#card{position:absolute;z-index:4;right:16px;bottom:calc(var(--bar,62px) + 8px);width:min(350px,calc(100% - 32px));max-height:40%;overflow:auto;
 padding:14px 18px 16px;background:#071225;border-radius:14px;border:1px solid #2c4a78}
 #card h2{font-size:19px;line-height:1.4;margin:0 32px 0 0;overflow-wrap:anywhere}
 #card h3{font-size:15px;margin:12px 0 2px}#card p{margin:6px 0 0;overflow-wrap:anywhere}#card .path{color:#a9bbda;font-size:13px;margin:0}
@@ -151,7 +151,9 @@ padding:20px 24px;background:rgba(6,17,34,.9);border:1px solid #2c4a78;border-ra
 #empty h2{margin:0;font-size:22px}#empty p{margin:8px 0 0}
 code{display:block;margin-top:6px;padding:9px 12px;background:#020711;border-radius:8px;font:14px/1.5 ui-monospace,Menlo,Consolas,monospace;overflow-wrap:anywhere;user-select:all}
 @media(max-width:560px){.top{padding:12px 16px 0}.bar{padding:8px 16px 12px}select{flex-basis:100%;max-width:none}#card{position:relative;inset:auto;width:auto;flex:none;max-height:44%;margin:0 12px}}
-__CSS__</style><body class="__KIND__">
+__CSS__
+@media(max-height:480px){body{height:auto;overflow:auto}main{flex:none}.brain{height:440px}}
+</style><body class="__KIND__">
 <div class="top">__HEAD__<p>__TOTALS__<span id="count"></span></p></div>
 <main>__FLOOR__<section class="brain" aria-label="สมอง AI"><div class="view"><canvas tabindex="0" role="application" aria-label="สมอง 3 มิติ จุดสว่างแต่ละจุดคือหนึ่งโน้ต ปุ่มลูกศรใช้หมุน บวกและลบใช้ซูม เลือกโน้ตได้จากรายการถัดไป"></canvas>
 <div id="names" aria-hidden="true"></div>
@@ -174,8 +176,8 @@ const num=x=>x.toLocaleString('th-TH');
 // --- the notes: who is linked to whom, directly or through an entity both name
 const near=notes.map(()=>new Map()),deg=notes.map(()=>0);
 for(const [a,b] of D.links){near[a].set(b,[]);near[b].set(a,[]);deg[a]++;deg[b]++}
-for(const [label,who] of D.shared)for(const a of who){deg[a]++;
-  if(who.length<=200)for(const b of who)if(a!==b){const via=near[a].get(b);if(!via)near[a].set(b,[label]);else if(via.length)via.push(label)}}
+const share=(a,[label,who])=>{for(const b of who)if(a!==b){const via=near[a].get(b);if(!via)near[a].set(b,[label]);else if(via.length&&!via.includes(label))via.push(label)}};
+for(const s of D.shared)for(const a of s[1]){deg[a]++;if(s[1].length<=200)share(a,s)}  // more would be too many pairs: choose() adds those of one note
 $('#count').textContent=num(n)+' โน้ต, '+num(D.links.length)+' ลิงก์ระหว่างโน้ต, '+num(D.shared.length)+' เรื่องที่โน้ตมีร่วมกัน'+
   (D.unread?' (อ่านไม่ได้ '+num(D.unread)+' ไฟล์)':'');
 notes.map((o,i)=>[o.title,i]).sort((a,b)=>a[0].localeCompare(b[0],'th')).forEach(([t,i])=>pick.add(new Option(t,i)));
@@ -270,6 +272,7 @@ let {yaw,pitch,dist}=VIEW,goal=null,spin=!still.matches,W=1,H=1,px=1,F=[1,1],las
 const wake=()=>{if(!queued){queued=true;requestAnimationFrame(frame)}};
 const eye=p=>{const [x,y,z]=[0,1,2].map(r=>M[r]*p[0]+M[r+3]*p[1]+M[r+6]*p[2]),d=dist-z;return[(x*F[0]/d+1)*W/2,(1-y*F[1]/d)*H/2,z]};  // on screen, and how near
 function size(){W=cv.clientWidth||1;H=cv.clientHeight||1;px=Math.min(devicePixelRatio||1,2);cv.width=Math.round(W*px);cv.height=Math.round(H*px);
+  $('.brain').style.setProperty('--bar',$('.brain .bar').offsetHeight+'px');  // it wraps on a narrow screen: the card stays above it
   const fit=3.7*Math.min(1,W/H*.95);F=[fit*H/W,fit];wake()}
 function frame(now){
   queued=false;const dt=Math.min(.05,(now-last)/1000||0);last=now;
@@ -329,6 +332,7 @@ function flow(){
 function choose(i){
   sel=i;pick.value=i<0?'':i;card.hidden=i<0;
   if(i>=0){
+    for(const s of D.shared)if(s[1].length>200&&s[1].includes(i))share(i,s);
     const o=notes[i],p=at[i],side=Math.hypot(p[0],p[2]);
     $('#card h2').textContent=o.title;$('#card .path').textContent=o.path;$('#card .text').textContent=o.text||'(โน้ตนี้ยังไม่มีเนื้อหา)';
     const all=[...near[i]].sort((a,b)=>(a[1].length>0)-(b[1].length>0)||b[1].length-a[1].length||deg[b[0]]-deg[a[0]]);
@@ -373,6 +377,7 @@ cv.addEventListener('wheel',e=>{const next=dist*Math.exp(e.deltaY*.0012);
 cv.addEventListener('webglcontextlost',e=>e.preventDefault());cv.addEventListener('webglcontextrestored',()=>{setup();wake()});
 try{setup()}catch(e){gl=null;$('#count').textContent+=' (เบราว์เซอร์นี้แสดงภาพ 3 มิติไม่ได้ แต่ยังเลือกอ่านโน้ตจากรายการได้)'}
 __FLOORJS__
+if($('#flow'))new MutationObserver(wake).observe(document.documentElement,{attributes:true});  // the floor was turned: move the path with it
 new ResizeObserver(size).observe(cv);size();label();
 </script></html>"""
 
@@ -384,11 +389,11 @@ def thai(text, **values):
 def brain_page(notes, floor=False):
     """The brain, and with floor the factory in front of it in one scene."""
     folder = notes or brain.NOTES
-    data = {**brain.overview(folder), "folder": str(folder), "command": ""}
+    data = {**brain.overview(folder), "folder": os.path.abspath(folder), "command": ""}
     if not notes:
         me, home = str(Path(__file__).resolve().with_name("factory.py")), os.environ.get("DATA_FACTORY_HOME")
         data["command"] = (f'python "{me}" brain add my-notes' if os.name == "nt" else
-                           (f"DATA_FACTORY_HOME={shlex.quote(home)} " if home else "") + f"python3 {shlex.quote(me)} brain add my-notes")
+                           (f"DATA_FACTORY_HOME={shlex.quote(os.path.abspath(home))} " if home else "") + f"python3 {shlex.quote(me)} brain add my-notes")
     fill = {"__CSS__": "", "__KIND__": "", "__HEAD__": BACK + "<h1>สมอง AI</h1>", "__TOTALS__": "", "__FLOOR__": "", "__ALONE__": "", "__FLOORJS__": "",
             # a note may hold any text: without a "<" it cannot close the script tag that carries it
             "__DATA__": json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")}
@@ -421,7 +426,7 @@ def headers(page):
 def serve(port=8766, notes=None):
     if notes:
         notes = Path(notes).expanduser().resolve()
-        if not notes.is_dir():
+        if not os.path.isdir(notes):  # before Python 3.14, Path.is_dir() raises for a path in a folder it may not enter
             sys.exit(f"no such folder: {notes}")
     routes = {"/": lambda: brain_page(notes, floor=True), "/factory": factory_page, "/brain": lambda: brain_page(notes),
               "/favicon.ico": lambda: ""}  # browsers ask for it; an empty answer keeps their console clean

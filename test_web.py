@@ -1,6 +1,6 @@
 """Run: python test_web.py  (uses a temp store; touches nothing real). Runs in CI.
 Every note and conversation here is synthetic."""
-import base64, hashlib, http.client, json, os, re, socket, subprocess, sys, tempfile
+import base64, hashlib, http.client, json, os, re, shutil, socket, subprocess, sys, tempfile
 from pathlib import Path
 
 tmp = Path(tempfile.mkdtemp())
@@ -111,6 +111,22 @@ try:
         assert len(data(ask(port, "/brain")[2])["notes"]) == 4 and brain.DB.read_bytes() == broken
     brain.DB.unlink()
     assert files() == before, "the pages write nothing"
+
+    # --- a note that cannot be read, or stops the indexer halfway, is counted and hides no other note
+    (n / "half.md").write_text('---\ntags: [ok, "\\ud83d"]\n---\nsee [[evil]]\n', encoding="utf-8")  # half an emoji, after a link
+    (n / "locked").mkdir()
+    (n / "locked" / "x.md").write_text("x", encoding="utf-8")
+    (n / "locked").chmod(0o444)  # listed but not entered, as after chmod -R 644; Windows and root ignore it
+    code, _, page = ask(port, "/brain")
+    (n / "locked").chmod(0o755)
+    shutil.rmtree(n / "locked")
+    (n / "half.md").unlink()
+    assert code == 200 and data(page)["unread"] and {o["path"] for o in data(page)["notes"]} - {"locked/x.md"} == set(at), page[-300:]
+    if os.name != "nt" and os.geteuid():  # Windows and root ignore these permissions
+        n.chmod(0)
+        code, _, page = ask(port, "/brain")
+        n.chmod(0o755)
+        assert code == 500 and "PermissionError" in page, "a brain that may not be read must not look empty"
 
     # --- only this computer, asked for by its own name, and only to read
     for host in (f"localhost:{port}", f"LOCALHOST:{port}", f"[::1]:{port}"):

@@ -306,9 +306,14 @@ def scan(folder):
     disk = {}
     for p in sorted(folder.rglob("*.md")):
         rel = p.relative_to(folder)
-        if p.is_file() and not any(part.startswith(".") for part in rel.parts):  # .obsidian, .trash
-            st = p.stat()
-            disk[rel.as_posix()] = (p, st.st_mtime_ns, st.st_size)
+        if any(part.startswith(".") for part in rel.parts):  # .obsidian, .trash
+            continue
+        try:
+            if p.is_file():
+                st = p.stat()
+                disk[rel.as_posix()] = (p, st.st_mtime_ns, st.st_size)
+        except OSError:  # it may not even be looked at: listed all the same, so reading it is what fails
+            disk[rel.as_posix()] = (p, 0, 0)
     return disk
 
 
@@ -635,13 +640,16 @@ def overview(folder):
     tags that several notes share. Indexed in memory from the notes themselves: it writes nothing, a missing or broken
     index.db does not matter, and no embedding server is called."""
     notes, links, shared, unread = [], set(), {}, 0
+    with suppress(FileNotFoundError):  # rglob passes over a folder it may not read: that would look like an empty brain
+        os.listdir(folder)
     with closing(sqlite3.connect(":memory:")) as db:
         db.executescript(SQL)
         for rel, (p, mtime, size) in scan(folder).items():
             try:
                 text = redact(p.read_text(encoding="utf-8-sig", errors="replace"))  # folder may never have been through brain add
-                index_note(db, rel, text, mtime, size)
-            except (OSError, ValueError):  # no permission, just deleted, or a file name that is not valid text
+                with db:  # all of the note's rows, or none
+                    index_note(db, rel, text, mtime, size)
+            except Exception:  # no permission, just deleted, text SQLite refuses: one bad note must not hide the others
                 unread += 1
                 continue
             title = frontmatter(text.split("\n"))[0].get("title") or [(Path(rel).stem, 0)]
