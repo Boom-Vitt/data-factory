@@ -417,23 +417,26 @@ assert "hidden notes/zeppelin.md" in paths(brain.retrieve("zeppelins")), brain.r
 # notes it may not read: brain add says which path and exits 1, never a false "0 copied" (the upload may be deleted next)
 if os.name != "nt" and os.geteuid() != 0:  # Windows and root ignore these permissions
     locked = tmp / "locked"
-    for d in ("folder", "file/notes", "sub/notes/deep", "sub/notes/.hidden", "empty"):
+    for d in ("folder", "file/notes", "sub/notes/deep", "sub/notes/.hidden", "empty", "listed"):
         (locked / d).mkdir(parents=True)
-    for p in ("folder/a.md", "file/notes/a.md", "file/notes/b.md", "sub/notes/a.md", "sub/notes/deep/b.md", "sub/notes/.hidden/c.md"):
+    for p in ("folder/a.md", "file/notes/a.md", "file/notes/b.md", "sub/notes/a.md", "sub/notes/deep/b.md", "sub/notes/.hidden/c.md",
+              "listed/a.md"):
         (locked / p).write_text(f"# {p}\n\nnot readable\n", encoding="utf-8")
     (locked / "empty" / "photo.jpg").write_bytes(b"")
+    os.symlink(locked / "folder", locked / "empty" / "link")  # a linked folder is never entered, so it may be unreadable
     # each folder to add, and the path its error must name
     blocked = {"folder": locked / "folder", "file/notes": locked / "file/notes/b.md", "sub/notes": locked / "sub/notes/deep"}
     for p in [*blocked.values(), locked / "sub/notes/.hidden"]:
         p.chmod(0)
-    try:
-        for name, bad in blocked.items():
+    (locked / "listed").chmod(0o444)  # listed but not entered, as after chmod -R 644
+    try:  # also a note inside a folder it may not enter
+        for name, bad in [*blocked.items(), ("folder/a.md", locked / "folder/a.md"), ("listed", locked / "listed/a.md")]:
             r = subprocess.run([sys.executable, script, "brain", "add", str(locked / name)], capture_output=True, text=True,
                                encoding="utf-8", env=env)
             assert r.returncode == 1 and str(bad.resolve()) in r.stderr and len(r.stderr.strip().splitlines()) == 1, (name, r)
         assert "0 notes" in run("add", str(locked / "empty")), "a readable folder without notes is no error"
     finally:
-        for p in [*blocked.values(), locked / "sub/notes/.hidden"]:
+        for p in [*blocked.values(), locked / "sub/notes/.hidden", locked / "listed"]:
             p.chmod(0o755)
 
 # a first build that waits on a slow embedding server holds no write lock meanwhile: another process still searches,
