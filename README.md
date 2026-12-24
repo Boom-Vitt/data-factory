@@ -1,24 +1,32 @@
-<p align="center"><img src="assets/banner.svg" alt="data-factory: every AI conversation you have ever had, in one factory on your own disk" width="100%"></p>
+<p align="center"><img src="assets/banner.svg" alt="Data Factory × สมอง AI: เก็บทุกบทสนทนากับ AI ไว้ที่เดียว และมีสมองความรู้ที่ AI หลายค่ายใช้ร่วมกัน" width="100%"></p>
 
-# data-factory
+# Data Factory × สมอง AI
 
 [![test](https://github.com/Boom-Vitt/data-factory/actions/workflows/test.yml/badge.svg)](https://github.com/Boom-Vitt/data-factory/actions/workflows/test.yml)
 
-### One factory for every AI conversation you have ever had.
+### เก็บทุกบทสนทนากับ AI ไว้ที่เดียว และมีสมองความรู้ที่ AI หลายค่ายใช้ร่วมกัน
 
-You talk to Claude Code, Codex, Gemini, Antigravity, ChatGPT, Grok and a dozen other agents. Every question, every answer and every piece of finished work is scattered across hidden folders in a dozen formats, or locked in someone else's cloud.
+repo นี้มีสองส่วน ใช้คู่กันหรือเลือกใช้ส่วนเดียวก็ได้:
 
-`data-factory` pulls all of it into one plain JSONL store on your own disk: searchable today, ready to fine-tune your own local model tomorrow.
+| ส่วน | ได้อะไร | เริ่มตรงไหน |
+| --- | --- | --- |
+| **Data Factory** | รวมบทสนทนาจาก Claude Code, Codex, Gemini, ChatGPT และ agent อื่นไว้บนดิสก์ของคุณ ค้นได้ และเอาไป fine-tune ต่อได้ | [เริ่มใช้งานเร็ว](#เริ่มใช้งานเร็ว) |
+| **สมอง AI** (Second Brain) | เก็บความรู้ของคุณเป็นโน้ต `.md` ค้นแบบ GraphRAG ให้ agent อ่านและบันทึกผ่าน MCP วางบนเครื่องตัวเองหรือบน VPS ก็ได้ | [Second Brain](#second-brain) |
 
-- **One file, zero dependencies.** `factory.py` is plain Python standard library (3.9 or newer) and runs on macOS, Linux and Windows.
-- **Nothing leaves your machine** unless you ask for it. No account, no server, no telemetry. The one exception is the optional `label --yes` command below.
-- **You choose what is collected.** Name a folder and it is never read again.
-- **No hooks to install.** It reads the transcripts your agents already write.
-- **One MCP server**, connected to all your agents with one command.
-- **One page** that shows your whole factory, popped up in your browser whenever an agent uses it.
-- **A Second Brain**: your notes as plain `.md` files, with GraphRAG search that every agent can use. See [Second Brain](#second-brain).
+สองส่วนเก็บข้อมูลแยกกัน บทสนทนาไม่ได้ไหลเข้าสมองเอง คุณหรือ agent เป็นคนเลือกว่าจะบันทึกอะไรลงสมอง
 
-## Quick start
+คุณคุยกับ Claude Code, Codex, Gemini, Antigravity, ChatGPT, Grok และ agent อื่นอีกนับสิบตัว ทุกคำถาม ทุกคำตอบ และทุกงานที่ทำเสร็จ กระจายอยู่ในโฟลเดอร์ซ่อนหลายสิบรูปแบบ หรือถูกล็อกไว้ในคลาวด์ของคนอื่น
+
+`data-factory` ดึงทั้งหมดมารวมเป็นที่เก็บ JSONL ธรรมดาที่เดียวบนดิสก์ของคุณเอง วันนี้ค้นได้ทันที และพร้อมใช้ fine-tune โมเดล local ของคุณเองในวันหน้า
+
+- **ไฟล์เดียว ไม่ต้องลงอะไรเพิ่ม** `factory.py` ใช้แค่ standard library ของ Python (3.9 ขึ้นไป) และรันได้บน macOS, Linux และ Windows
+- **ไม่มีอะไรออกจากเครื่องคุณ** ถ้าคุณไม่สั่ง ไม่ต้องมีบัญชี ไม่มี server ไม่มีการส่งข้อมูลการใช้งาน (telemetry) ข้อยกเว้นเดียวคือคำสั่ง `label --yes` ด้านล่าง ซึ่งจะใช้หรือไม่ใช้ก็ได้
+- **คุณเลือกเองว่าจะเก็บอะไร** ระบุโฟลเดอร์ไหน โฟลเดอร์นั้นจะไม่ถูกอ่านอีกเลย
+- **ไม่ต้องติดตั้ง hook** มันอ่าน transcript (บันทึกบทสนทนา) ที่ agent ของคุณเขียนไว้อยู่แล้ว
+- **MCP server ตัวเดียว** ต่อกับ agent ทุกตัวของคุณได้ด้วยคำสั่งเดียว (MCP คือมาตรฐานที่ให้ agent เรียกใช้ tool ภายนอกได้)
+- **หน้าเดียว** ที่แสดงโรงงานทั้งหมดของคุณ เปิดขึ้นมาในเบราว์เซอร์ทุกครั้งที่ agent ใช้งานมัน
+
+## เริ่มใช้งานเร็ว
 
 ```bash
 git clone https://github.com/Boom-Vitt/data-factory
@@ -35,35 +43,35 @@ gemini            2 sessions found,      0 updated,        0 messages written
 antigravity      12 sessions found,     12 updated,      751 messages written
 ```
 
-Run it again any time. Only sessions that changed are rewritten, so it is safe to put on a timer:
+รันซ้ำได้ทุกเมื่อ ระบบจะเขียนใหม่เฉพาะ session ที่เปลี่ยนไป จึงตั้งให้รันตามเวลาได้อย่างปลอดภัย:
 
 ```bash
 (crontab -l 2>/dev/null; echo "0 * * * * python3 $PWD/data-factory/factory.py collect") | crontab -
 ```
 
-On Windows, the same with Task Scheduler:
+บน Windows ทำแบบเดียวกันด้วย Task Scheduler:
 
 ```bash
 schtasks /create /sc hourly /tn data-factory /tr "python C:\path\to\data-factory\factory.py collect"
 ```
 
-### Choose what is collected
+### เลือกว่าจะเก็บอะไร
 
-Keep a folder out of the factory, for example client work:
+กันโฟลเดอร์ไม่ให้เข้าโรงงาน เช่น งานของลูกค้า:
 
 ```bash
 python3 data-factory/factory.py exclude ~/work/client-project
 ```
 
-This deletes the conversations already stored from that folder (and everything inside it) together with the images and files pasted into them, rebuilds the training files without them, and skips the folder on every later collect. `exclude` with no folder shows the list, and `exclude FOLDER --remove` takes one off again. The list is a plain file, `~/.data-factory/exclude.txt`.
+คำสั่งนี้จะลบบทสนทนาจากโฟลเดอร์นั้น (และทุกอย่างข้างใน) ที่เก็บไว้แล้ว พร้อมรูปและไฟล์ที่วางไว้ในบทสนทนาเหล่านั้น สร้างไฟล์สำหรับเทรนใหม่โดยไม่มีข้อมูลพวกนี้ และข้ามโฟลเดอร์นั้นในการ collect ทุกครั้งหลังจากนี้ `exclude` แบบไม่ระบุโฟลเดอร์จะแสดงรายการ และ `exclude FOLDER --remove` จะเอาโฟลเดอร์ออกจากรายการ รายการนี้เป็นไฟล์ธรรมดา คือ `~/.data-factory/exclude.txt`
 
-It works for agents that record which folder a conversation happened in: Claude Code and Codex. Gemini CLI, Antigravity, web exports and `factory_log` entries carry no folder, so they cannot be excluded this way.
+ใช้ได้กับ agent ที่บันทึกว่าบทสนทนาเกิดในโฟลเดอร์ไหน คือ Claude Code และ Codex ส่วน Gemini CLI, Antigravity, ไฟล์ export จากเว็บ และรายการจาก `factory_log` ไม่มีข้อมูลโฟลเดอร์ จึงกันออกด้วยวิธีนี้ไม่ได้
 
-To stop the factory page opening in your browser, set `DATA_FACTORY_NO_OPEN=1` for the MCP server.
+ถ้าไม่อยากให้หน้าโรงงานเปิดในเบราว์เซอร์ ให้ตั้ง `DATA_FACTORY_NO_OPEN=1` ให้กับ MCP server
 
-### Label your requests with an AI agent (optional)
+### ให้ AI agent ติดป้ายคำขอของคุณ (ไม่บังคับ)
 
-Keyword rules can tell a request you typed from machine chatter, but not what the request was for or whether the answer was any good. An AI agent can. This is the only command that sends your text anywhere, so it is off unless you say otherwise:
+กฎแบบ keyword แยกได้ว่าข้อความไหนคุณพิมพ์เอง ข้อความไหนเป็นของเครื่อง แต่บอกไม่ได้ว่าคำขอนั้นทำไปเพื่ออะไร หรือคำตอบดีหรือไม่ AI agent บอกได้ นี่เป็นคำสั่งเดียวที่ส่งข้อความของคุณออกไปที่อื่น จึงปิดไว้จนกว่าคุณจะสั่ง:
 
 ```bash
 python3 data-factory/factory.py label
@@ -75,16 +83,16 @@ This run would send 50 requests and the end of their answers (about 25,634 token
 Nothing was sent. Add --yes to send, --limit N to change how many.
 ```
 
-Add `--yes` to send that batch. Each request gets a task, a difficulty, a language and a verdict on its answer (good, bad or unsure), saved in `~/.data-factory/labels.jsonl` and copied onto the matching lines of `train.jsonl` as `"labels"`. Later runs only send what is still unlabelled.
+เติม `--yes` เพื่อส่งชุดนั้น คำขอแต่ละข้อจะได้ประเภทงาน ความยาก ภาษา และคำตัดสินคำตอบ (good, bad หรือ unsure) บันทึกใน `~/.data-factory/labels.jsonl` และคัดลอกไปไว้ในบรรทัดที่ตรงกันของ `train.jsonl` เป็นฟิลด์ `"labels"` การรันครั้งต่อไปจะส่งเฉพาะที่ยังไม่มีป้าย
 
-- It uses the agent CLI you already have and are signed in to: `claude`, `codex` or `gemini` (pick one with `--with`). The usage counts against that account.
-- `--limit N` caps one run; the default is 50 requests.
-- `--command your-program args` uses any program that reads the instructions on standard input and prints a reply, for example a model running on your own machine.
-- Only the first 1,200 characters of each request and the last 1,200 of its answer are sent. Secrets were already replaced on the way in, with the limits described under Privacy.
+- ใช้ agent CLI ที่คุณมีและล็อกอินไว้แล้ว คือ `claude`, `codex` หรือ `gemini` (เลือกด้วย `--with`) การใช้งานจะนับกับบัญชีนั้น
+- `--limit N` จำกัดจำนวนต่อการรันหนึ่งครั้ง ค่าเริ่มต้นคือ 50 คำขอ
+- `--command your-program args` ใช้โปรแกรมอะไรก็ได้ที่อ่านคำสั่งจาก standard input แล้วพิมพ์คำตอบออกมา เช่น โมเดลที่รันบนเครื่องของคุณเอง
+- ส่งไปเฉพาะ 1,200 ตัวอักษรแรกของแต่ละคำขอ และ 1,200 ตัวอักษรสุดท้ายของคำตอบ ความลับถูกแทนที่ไปแล้วตั้งแต่ตอนเก็บเข้า โดยมีข้อจำกัดตามที่เขียนไว้ในหัวข้อความเป็นส่วนตัว
 
-### Connect your agents
+### ต่อ agent ของคุณ
 
-One command connects the factory to every AI client it finds on your machine:
+คำสั่งเดียวต่อโรงงานเข้ากับ AI client ทุกตัวที่เจอในเครื่องคุณ:
 
 ```bash
 python3 data-factory/factory.py install
@@ -97,23 +105,23 @@ Gemini CLI      connected. Start a new session to use it.
 Claude desktop  connected. Quit and reopen the app to load it. (previous config saved as claude_desktop_config.json.bak)
 ```
 
-Clients that are not installed are skipped. To connect just one, name it: `factory.py install codex`.
+client ที่ไม่ได้ติดตั้งจะถูกข้าม ถ้าจะต่อแค่ตัวเดียว ให้ระบุชื่อ: `factory.py install codex`
 
-Each client then has six tools: `factory_log`, `factory_search` and `factory_show` for your conversations, and `brain_save`, `brain_search` and `brain_graph` for your [Second Brain](#second-brain). Clients load MCP servers when a session starts, so open a new session before you look for them.
+จากนั้น client แต่ละตัวจะมี tool หกตัว: `factory_log`, `factory_search` และ `factory_show` สำหรับบทสนทนาของคุณ และ `brain_save`, `brain_search` และ `brain_graph` สำหรับ [Second Brain](#second-brain) ของคุณ client จะโหลด MCP server ตอนเริ่ม session จึงต้องเปิด session ใหม่ก่อนจะมองหา tool เหล่านี้
 
-| Client | Where to see it |
+| Client | ดูได้ที่ไหน |
 | --- | --- |
-| Claude Code | type `/mcp` in a new session |
+| Claude Code | พิมพ์ `/mcp` ใน session ใหม่ |
 | Codex | `codex mcp list` |
 | Gemini CLI | `gemini mcp list` |
-| Claude desktop app | with the app's local MCP servers, after a restart |
+| แอป Claude desktop | อยู่รวมกับ local MCP server ของแอป หลังรีสตาร์ต |
 
-The first tool call in each agent session opens the factory page (`~/.data-factory/index.html`) in your browser: a 3D factory floor you can drag to turn, with one machine per agent, conveyor belts carrying conversations in and crates of training pairs coming out, plus tables of totals and your latest sessions. Under the floor it lists what your data can train (search, a test set, a prompt router, report writing, summaries, a Thai assistant, OCR, speech), how many examples you have for each, and which open model to start from. Every later call refreshes it, and the open tab reloads itself. It is a local file; nothing is served or uploaded.
+การเรียก tool ครั้งแรกในแต่ละ session ของ agent จะเปิดหน้าโรงงาน (`~/.data-factory/index.html`) ในเบราว์เซอร์ของคุณ: พื้นโรงงาน 3D ที่ลากหมุนได้ มีเครื่องจักรหนึ่งเครื่องต่อหนึ่ง agent สายพานลำเลียงบทสนทนาเข้ามา และลังคู่ข้อมูลสำหรับเทรนส่งออกไป พร้อมตารางยอดรวมและ session ล่าสุดของคุณ ใต้พื้นโรงงานจะบอกว่าข้อมูลของคุณเอาไปเทรนอะไรได้บ้าง (การค้น, ชุดทดสอบ, prompt router, การเขียนรายงาน, การสรุป, ผู้ช่วยภาษาไทย, OCR, เสียงพูด) แต่ละอย่างมีตัวอย่างกี่ชิ้น และควรเริ่มจาก open model ตัวไหน การเรียกครั้งถัดไปทุกครั้งจะอัปเดตหน้านี้ และแท็บที่เปิดอยู่จะรีโหลดเอง หน้านี้เป็นไฟล์บนเครื่อง ไม่มีอะไรถูก serve หรืออัปโหลด
 
 <details>
-<summary>Set it up by hand, or in another MCP client</summary>
+<summary>ตั้งค่าเอง หรือใช้กับ MCP client ตัวอื่น</summary>
 
-Any client that can launch a local (stdio) MCP server works. The command is `python3 /path/to/data-factory/factory.py mcp`.
+client ไหนก็ได้ที่เปิด MCP server แบบ local (stdio) ได้ ใช้ได้หมด คำสั่งคือ `python3 /path/to/data-factory/factory.py mcp`
 
 ```bash
 claude mcp add --scope user data-factory -- python3 /path/to/data-factory/factory.py mcp
@@ -127,7 +135,7 @@ codex mcp add data-factory -- python3 /path/to/data-factory/factory.py mcp
 gemini mcp add -s user data-factory python3 /path/to/data-factory/factory.py mcp
 ```
 
-For clients configured with JSON (Claude desktop's `claude_desktop_config.json`, Cursor, and others):
+สำหรับ client ที่ตั้งค่าด้วย JSON (`claude_desktop_config.json` ของ Claude desktop, Cursor และอื่นๆ):
 
 ```json
 { "mcpServers": { "data-factory": { "command": "python3", "args": ["/path/to/data-factory/factory.py", "mcp"] } } }
@@ -135,15 +143,15 @@ For clients configured with JSON (Claude desktop's `claude_desktop_config.json`,
 
 </details>
 
-**Why is it not under Connectors in Claude?** Connectors are remote servers on the internet that Claude's cloud calls. The factory is a local program that reads files on your own disk, which is the point: your conversations never leave your machine. Turning it into a Connector would mean publishing your store at a public address.
+**ทำไมไม่อยู่ใต้ Connectors ใน Claude?** Connectors คือ server ระยะไกลบนอินเทอร์เน็ตที่คลาวด์ของ Claude เป็นฝ่ายเรียก ส่วนโรงงานนี้เป็นโปรแกรมบนเครื่องที่อ่านไฟล์บนดิสก์ของคุณเอง และนั่นคือจุดประสงค์: บทสนทนาของคุณไม่เคยออกจากเครื่อง การทำให้มันเป็น Connector หมายถึงการเปิดที่เก็บข้อมูลของคุณไว้ที่ address สาธารณะ
 
-### Ask your agent
+### สั่ง agent ได้เลย
 
-- "Show me the factory."
-- "Search the factory for how we fixed the Supabase auth bug last month."
-- "Save this question and your answer to the factory."
+- "เปิดโรงงานให้ดูหน่อย"
+- "ค้นในโรงงานว่าเดือนที่แล้วเราแก้บั๊ก Supabase auth ยังไง"
+- "บันทึกคำถามนี้และคำตอบของคุณลงโรงงาน"
 
-### Use the terminal
+### ใช้ผ่าน terminal
 
 ```bash
 python3 factory.py show
@@ -165,27 +173,27 @@ python3 factory.py ocr ~/my-ocr-dataset
 python3 factory.py export
 ```
 
-`ocr` indexes every `{"image": ..., "text": ...}` record in the JSONL manifests under a folder, as image + correct-text pairs for training an OCR model. It records where each image is rather than copying it, and keeps anything under a `test` path apart as a held-out test set.
+`ocr` ทำดัชนีทุก record `{"image": ..., "text": ...}` ในไฟล์ manifest แบบ JSONL ใต้โฟลเดอร์ เป็นคู่รูปภาพกับข้อความที่ถูกต้อง สำหรับเทรนโมเดล OCR มันบันทึกตำแหน่งของรูปแต่ละรูปแทนการคัดลอก และแยกทุกอย่างที่อยู่ใต้ path ชื่อ `test` ไว้เป็นชุดทดสอบต่างหาก
 
-`export` writes two files in the chat `messages` format that fine-tuning tools (MLX, Unsloth, Axolotl, llama.cpp) accept, one prompt and its full answer per line. It also runs at the end of every `collect`, so they are always current.
+`export` เขียนไฟล์สองไฟล์ในรูปแบบแชต `messages` ที่เครื่องมือ fine-tune (MLX, Unsloth, Axolotl, llama.cpp) รับได้ หนึ่งบรรทัดคือหนึ่ง prompt พร้อมคำตอบเต็ม คำสั่งนี้รันตอนท้ายของ `collect` ทุกครั้งด้วย ไฟล์จึงเป็นปัจจุบันเสมอ
 
-| File | What is in it |
+| ไฟล์ | ข้างในมีอะไร |
 | --- | --- |
-| `train.jsonl` | Requests you typed yourself (60 characters or longer) |
-| `train_briefs.jsonl` | Briefs one AI wrote for another, with the report that came back. Kept apart because both sides are machine-written |
+| `train.jsonl` | คำขอที่คุณพิมพ์เอง (ยาว 60 ตัวอักษรขึ้นไป) |
+| `train_briefs.jsonl` | brief ที่ AI ตัวหนึ่งเขียนให้อีกตัว พร้อมรายงานที่ได้กลับมา แยกไว้ต่างหากเพราะทั้งสองฝั่งเขียนโดยเครื่อง |
 
-Left out of both: short steers ("done?", "continue"), agent-to-agent messages, context summaries, automated OCR calls, and exact repeats of a prompt. The sorting is by keyword rules, so check a sample before training on it.
+ที่ไม่ใส่ในทั้งสองไฟล์: คำสั่งสั้นๆ ("done?", "continue"), ข้อความระหว่าง agent กับ agent, สรุป context, การเรียก OCR อัตโนมัติ และ prompt ที่ซ้ำกันเป๊ะ การคัดแยกใช้กฎแบบ keyword จึงควรสุ่มตรวจก่อนเอาไปเทรน
 
 ## Second Brain
 
-One place for what you know: notes, decisions, people, and how they connect. data-factory keeps it as plain Markdown on your own disk and gives every agent you use the same way to search it and add to it.
+คลังความรู้กลางของสิ่งที่คุณรู้: โน้ต การตัดสินใจ ผู้คน และความเชื่อมโยงระหว่างกัน data-factory เก็บไว้เป็น Markdown ธรรมดาบนดิสก์ของคุณเอง และให้ agent ทุกตัวที่คุณใช้ ค้นและเพิ่มโน้ตได้ด้วยวิธีเดียวกัน
 
-- **Plain `.md` files.** Notes live in `~/.data-factory/brain/notes`. Open that folder as an Obsidian vault, edit notes in any editor, back them up like any folder.
-- **GraphRAG search.** Search finds passages by text (and by meaning, if you run a local embedding model), then follows `[[links]]`, `#tags` and named relations to the passages connected to them. Each passage comes back with its file and line and the links that led to it. The brain returns evidence; your agent writes the answer.
-- **No model builds the graph.** Links, tags, headings and frontmatter do. An agent saving a note adds the entities and relations it noticed.
-- **The notes are the truth.** The index is one SQLite file built from them. Delete it, run `brain build`, and you get the same answers. Notes you edit by hand are picked up by the next search.
+- **ไฟล์ `.md` ธรรมดา** โน้ตอยู่ใน `~/.data-factory/brain/notes` เปิดโฟลเดอร์นี้เป็น Obsidian vault ได้ แก้โน้ตด้วย editor ไหนก็ได้ และสำรองได้เหมือนโฟลเดอร์ทั่วไป
+- **ค้นแบบ GraphRAG** การค้นจะหา passage (ท่อนข้อความ) จากตัวอักษร (และจากความหมาย ถ้าคุณรัน embedding model บนเครื่อง) แล้วตาม `[[links]]`, `#tags` และ relation ที่ตั้งชื่อไว้ ไปยัง passage ที่เชื่อมกัน แต่ละ passage กลับมาพร้อมชื่อไฟล์ เลขบรรทัด และลิงก์ที่พามาถึง สมองส่งหลักฐานกลับมา ส่วน agent ของคุณเป็นคนเขียนคำตอบ
+- **ไม่มีโมเดลไหนสร้าง graph** ลิงก์ แท็ก หัวข้อ และ frontmatter เป็นตัวสร้าง agent ที่บันทึกโน้ตจะใส่ entity (สิ่งที่ถูกพูดถึง เช่น คนหรือโปรเจกต์) และ relation ที่มันสังเกตเห็นเพิ่มเข้าไป
+- **โน้ตคือต้นฉบับ** ดัชนี (index) เป็นไฟล์ SQLite ไฟล์เดียวที่สร้างจากโน้ต ลบทิ้งแล้วรัน `brain build` ก็ได้คำตอบเหมือนเดิม โน้ตที่คุณแก้เองจะถูกอ่านในการค้นครั้งถัดไป
 
-### Install it as a Claude Code plugin
+### ติดตั้งเป็น plugin ของ Claude Code
 
 ```bash
 claude plugin marketplace add Boom-Vitt/data-factory
@@ -195,19 +203,19 @@ claude plugin marketplace add Boom-Vitt/data-factory
 claude plugin install data-factory@data-factory
 ```
 
-Or, inside a Claude Code session, in one step:
+หรือทำในขั้นตอนเดียว ภายใน session ของ Claude Code:
 
 ```text
 /plugin install data-factory --marketplace Boom-Vitt/data-factory
 ```
 
-Start a new session. The plugin brings the data-factory MCP server with all six tools, and a `second-brain` skill that tells Claude when to search the brain and when to save to it. The server runs with `python3`, so that must be on your `PATH`. If you already connected Claude Code with `factory.py install`, remove that copy so the tools are not listed twice: `claude mcp remove data-factory -s user`.
+เริ่ม session ใหม่ plugin นี้มาพร้อม MCP server ของ data-factory ที่มีครบทั้งหก tool และ skill ชื่อ `second-brain` ที่บอก Claude ว่าเมื่อไหร่ควรค้นในสมอง และเมื่อไหร่ควรบันทึกลงไป server รันด้วย `python3` จึงต้องมี `python3` อยู่ใน `PATH` ถ้าคุณเคยต่อ Claude Code ด้วย `factory.py install` ไว้แล้ว ให้ลบตัวนั้นออก tool จะได้ไม่ขึ้นซ้ำสองชุด: `claude mcp remove data-factory -s user`
 
-Codex, Gemini CLI and the Claude desktop app use the same server: connect them with [`factory.py install`](#connect-your-agents).
+Codex, Gemini CLI และแอป Claude desktop ใช้ server ตัวเดียวกัน: ต่อด้วย [`factory.py install`](#ต่อ-agent-ของคุณ)
 
-### Use the terminal
+### ใช้ผ่าน terminal
 
-Bring in notes you already have: one `.md` or `.txt` file, or a whole folder, Obsidian vault included.
+นำโน้ตที่มีอยู่แล้วเข้ามา: ไฟล์ `.md` หรือ `.txt` ไฟล์เดียว หรือทั้งโฟลเดอร์ รวมถึง Obsidian vault
 
 ```bash
 python3 data-factory/factory.py brain add my-notes
@@ -219,7 +227,7 @@ Indexed 4 notes: 5 passages, 6 entities, 9 edges. No embedding backend is set, s
 Notes: /home/you/.data-factory/brain/notes
 ```
 
-Files are copied in, never moved; a note already in the brain is never replaced. Hidden folders such as `.obsidian` are skipped.
+ไฟล์จะถูกคัดลอกเข้ามา ไม่ใช่ย้าย และโน้ตที่มีอยู่ในสมองแล้วจะไม่ถูกเขียนทับ โฟลเดอร์ซ่อนอย่าง `.obsidian` จะถูกข้าม
 
 ```bash
 python3 data-factory/factory.py brain search "Who do I talk to about the Falcon flight software?"
@@ -248,7 +256,7 @@ Notes: /home/you/.data-factory/brain/notes
    Mira keeps the on-call rota. Ask her before changing anything with a timer in it.
 ```
 
-The note about Mira shares no words with the question. The graph found it two links away. Half the passages are direct matches and the rest come through the graph, when it has any; `-n 12` returns more.
+โน้ตเรื่อง Mira ไม่มีคำไหนตรงกับคำถามเลย graph เป็นตัวหามันเจอ โดยห่างออกไปสองลิงก์ ผลลัพธ์ครึ่งหนึ่งเป็นการตรงกันโดยตรง ที่เหลือมาจาก graph ถ้ามี ใส่ `-n 12` จะได้ผลมากขึ้น
 
 ```bash
 python3 data-factory/factory.py brain graph "Kestrel Engine"
@@ -260,21 +268,21 @@ Kestrel Engine: note my-notes/Kestrel Engine.md, 2 edges
   Project Falcon -links_to-> Kestrel Engine  my-notes/Project Falcon.md:6
 ```
 
-`brain graph` with no name lists the most connected entities. `brain build` rebuilds the index from the notes; run it after changing the embedding settings below.
+`brain graph` แบบไม่ใส่ชื่อ จะแสดง entity ที่เชื่อมโยงมากที่สุด `brain build` สร้างดัชนีใหม่จากโน้ต ให้รันหลังเปลี่ยนการตั้งค่า embedding ด้านล่าง
 
-### Ask your agent
+### สั่ง agent ได้เลย
 
-- "Remember that we moved the Falcon test flights to May."
-- "What do I know about the Kestrel Engine?"
-- "Search my brain for who owns the on-call rota, and show me where it says so."
+- "จำไว้ว่าเราเลื่อนการทดสอบบินของ Falcon ไปเดือนพฤษภาคม"
+- "ฉันรู้อะไรเกี่ยวกับ Kestrel Engine บ้าง?"
+- "ค้นในสมองว่าใครดูแลตารางเวร on-call และบอกด้วยว่าเขียนไว้ที่ไหน"
 
-| Tool | What it does |
+| Tool | ทำอะไร |
 | --- | --- |
-| `brain_save` | Writes `<title>.md` with frontmatter and indexes it. Takes `title`, `content`, and optionally `tags`, `entities` and `relations` (`{"source": ..., "relation": ..., "target": ...}`). A second note with the same title becomes `<title> 2.md`; nothing is overwritten. |
-| `brain_search` | Ranked passages for a question, each with its `path:line`, how it was found (text, vector, or how many hops away) and the edges that connected it. |
-| `brain_graph` | The most connected entities, or every edge of one entity with the line each comes from. |
+| `brain_save` | เขียนไฟล์ `<title>.md` พร้อม frontmatter แล้วทำดัชนี รับ `title`, `content` และใส่ `tags`, `entities` และ `relations` (`{"source": ..., "relation": ..., "target": ...}`) เพิ่มได้ถ้าต้องการ ถ้ามีโน้ตชื่อเดียวกันอยู่แล้ว ตัวใหม่จะเป็น `<title> 2.md` ไม่มีอะไรถูกเขียนทับ |
+| `brain_search` | passage ที่จัดอันดับแล้วสำหรับคำถาม แต่ละอันมี `path:line` บอกว่าเจอด้วยวิธีไหน (ตัวอักษร, vector หรือห่างกี่ hop) และ edge ที่เชื่อมมันเข้ามา |
+| `brain_graph` | entity ที่เชื่อมโยงมากที่สุด หรือทุก edge ของ entity หนึ่งตัว พร้อมบรรทัดที่แต่ละ edge มาจาก |
 
-A note an agent saved:
+ตัวอย่างโน้ตที่ agent บันทึก:
 
 ```markdown
 ---
@@ -288,21 +296,21 @@ relations:
 Kestrel schedules 10k tasks per second on one core.
 ```
 
-### What builds the graph
+### อะไรสร้าง graph
 
-| In a note | Becomes |
+| ในโน้ต | กลายเป็น |
 | --- | --- |
-| `[[Note]]`, `[[Note\|label]]`, `[[Note#Heading]]` | a `links_to` edge from that passage to the note named `Note` (matched on the file name, as Obsidian does) |
-| `#tag` in the text, `tags:` in the frontmatter | a `tagged` edge |
-| `entities:` in the frontmatter | a `mentions` edge from each passage that names the entity |
-| `relations:` in the frontmatter, `"A -> relation -> B"` | an edge between the two entities |
-| headings | passage boundaries: each section is one passage, and the note `contains` them |
+| `[[Note]]`, `[[Note\|label]]`, `[[Note#Heading]]` | edge `links_to` จาก passage นั้นไปยังโน้ตชื่อ `Note` (จับคู่จากชื่อไฟล์ เหมือนที่ Obsidian ทำ) |
+| `#tag` ในข้อความ, `tags:` ใน frontmatter | edge `tagged` |
+| `entities:` ใน frontmatter | edge `mentions` จากทุก passage ที่เอ่ยชื่อ entity นั้น |
+| `relations:` ใน frontmatter, `"A -> relation -> B"` | edge ระหว่าง entity สองตัวนั้น |
+| หัวข้อ (heading) | ขอบเขตของ passage: แต่ละ section คือหนึ่ง passage และโน้ต `contains` passage เหล่านั้น |
 
-Search starts from the passages that match the question, crosses at most two entities, and scores each hop at half the one before.
+การค้นเริ่มจาก passage ที่ตรงกับคำถาม ข้าม entity ได้ไม่เกินสองตัว และให้คะแนนแต่ละ hop เป็นครึ่งหนึ่งของ hop ก่อนหน้า
 
-### Search by meaning (optional)
+### ค้นตามความหมาย (ไม่บังคับ)
 
-Text search finds words. To also find passages that mean the same thing in other words, run a local embedding model behind an OpenAI-compatible `/v1/embeddings` endpoint: [Ollama](https://ollama.com), LM Studio and llama.cpp's `llama-server` all serve one. With Ollama:
+การค้นด้วยตัวอักษรหาเจอแค่คำที่ตรงกัน ถ้าจะหา passage ที่ความหมายเดียวกันแต่ใช้คำต่างกันด้วย ให้รัน embedding model (โมเดลที่แปลงข้อความเป็นตัวเลขตามความหมาย) บนเครื่อง ผ่าน endpoint `/v1/embeddings` ที่เข้ากันได้กับ OpenAI: [Ollama](https://ollama.com), LM Studio และ `llama-server` ของ llama.cpp ทำได้ทั้งหมด ตัวอย่างกับ Ollama:
 
 ```bash
 ollama pull bge-m3
@@ -311,28 +319,28 @@ export DATA_FACTORY_EMBED_MODEL=bge-m3
 python3 data-factory/factory.py brain build
 ```
 
-LM Studio serves the same endpoint at `http://localhost:1234/v1/embeddings`; use the embedding model's name as it lists it. The first line of `brain build` then ends `..., 5 vectors from bge-m3.` and search results start with `vectors + FTS + graph`.
+LM Studio ให้ endpoint เดียวกันที่ `http://localhost:1234/v1/embeddings` ใช้ชื่อ embedding model ตามที่มันแสดง จากนั้นบรรทัดแรกของ `brain build` จะลงท้ายด้วย `..., 5 vectors from bge-m3.` และผลการค้นจะขึ้นต้นด้วย `vectors + FTS + graph`
 
-`brain build` records the URL and model in the index, so the MCP server, which your agent starts without your shell's variables, embeds questions with the same model. The variables override what was recorded. Vectors from one model are never compared with another's: after changing the model, run `brain build`. When the embedding server is down, search falls back to FTS + graph and says so in its first line. Passages are embedded once and kept by content, so a rebuild only embeds what changed.
+`brain build` บันทึก URL และโมเดลไว้ในดัชนี ดังนั้น MCP server ซึ่ง agent เปิดขึ้นมาโดยไม่มีตัวแปรจาก shell ของคุณ ก็จะ embed คำถามด้วยโมเดลเดียวกัน ตัวแปรที่ตั้งไว้จะใช้แทนค่าที่บันทึกไว้ vector จากโมเดลหนึ่งจะไม่ถูกเทียบกับของอีกโมเดล: หลังเปลี่ยนโมเดล ให้รัน `brain build` ถ้า embedding server ล่ม การค้นจะกลับไปใช้ FTS + graph และบอกไว้ในบรรทัดแรก passage จะถูก embed ครั้งเดียวและเก็บไว้ตามเนื้อหา การสร้างใหม่จึง embed เฉพาะส่วนที่เปลี่ยน
 
-Thai is written without spaces between words, so text search splits Thai into overlapping three-letter pieces. A multilingual embedding model such as `bge-m3` helps most here.
+ภาษาไทยเขียนติดกันโดยไม่เว้นวรรคระหว่างคำ การค้นด้วยตัวอักษรจึงตัดภาษาไทยเป็นชิ้นละสามตัวอักษรที่ซ้อนกัน embedding model หลายภาษาอย่าง `bge-m3` ช่วยได้มากที่สุดในกรณีนี้
 
-### Host it on a VPS
+### ตั้งไว้บน VPS
 
-Run the brain on a server and the agents you use on any machine talk to the same notes. An app connects if it can reach an MCP server by URL with a fixed bearer token; an app that accepts only OAuth cannot, because this server has a token, not an OAuth login.
+รันสมองไว้บน server แล้ว agent ที่คุณใช้บนเครื่องไหนก็ตามจะใช้โน้ตชุดเดียวกัน เป็นคลังความรู้กลางที่เดียว แอปจะต่อได้ถ้ามันเรียก MCP server ด้วย URL พร้อม bearer token แบบคงที่ได้ (token คือรหัสลับยาวๆ ที่ส่งไปกับทุกคำขอ) แอปที่รับเฉพาะ OAuth ต่อไม่ได้ เพราะ server นี้ใช้ token ไม่มีการล็อกอินแบบ OAuth
 
-| App | Connects | How | Source |
+| แอป | ต่อได้ไหม | วิธี | ที่มา |
 |---|---|---|---|
-| Claude Code | Yes | `claude mcp add` with a header, below | Run against this server |
-| Claude app | Yes | A custom connector with the request header `authorization` set to `Bearer <token>`, on all plans. The server must be reachable from the internet on port 443. | [Docs](https://claude.com/docs/connectors/custom/add-unlisted) |
-| Codex CLI and IDE extension | Yes | `bearer_token_env_var`, below | Run: codex-cli 0.179.0 with the line below listed all three tools |
-| ChatGPT desktop app | Through Codex | It shares Codex's MCP configuration on the same machine. | [Docs](https://learn.chatgpt.com/docs/extend/mcp) |
-| Gemini CLI | Yes | `gemini mcp add` with a header, below | Run against this server |
-| Hermes Agent | Yes | `url` and `headers` under `mcp_servers` in `config.yaml` | Run: `hermes mcp test` with v1.0.8 connected and listed all three tools ([docs](https://hermes-agent.nousresearch.com/docs/reference/mcp-config-reference)) |
-| ChatGPT on the web | No | A custom MCP server there takes OAuth or no authentication. | [Docs](https://developers.openai.com/api/docs/guides/custom-mcp-server) |
-| Gemini app | No | It needs OAuth, and custom apps are open only to users in the US. | [Docs](https://support.google.com/gemini/answer/17209137) |
+| Claude Code | ได้ | `claude mcp add` พร้อม header ด้านล่าง | รันกับ server นี้แล้ว |
+| แอป Claude | ได้ | custom connector ที่ตั้ง request header `authorization` เป็น `Bearer <token>` ได้ทุกแพ็กเกจ server ต้องเข้าถึงได้จากอินเทอร์เน็ตที่ port 443 | [เอกสาร](https://claude.com/docs/connectors/custom/add-unlisted) |
+| Codex CLI และ IDE extension | ได้ | `bearer_token_env_var` ด้านล่าง | รันแล้ว: codex-cli 0.179.0 กับบรรทัดด้านล่าง แสดง tool ครบทั้งสามตัว |
+| แอป ChatGPT desktop | ผ่าน Codex | ใช้การตั้งค่า MCP ร่วมกับ Codex บนเครื่องเดียวกัน | [เอกสาร](https://learn.chatgpt.com/docs/extend/mcp) |
+| Gemini CLI | ได้ | `gemini mcp add` พร้อม header ด้านล่าง | รันกับ server นี้แล้ว |
+| Hermes Agent | ได้ | `url` และ `headers` ใต้ `mcp_servers` ใน `config.yaml` | รันแล้ว: `hermes mcp test` กับ v1.0.8 ต่อได้และแสดง tool ครบทั้งสามตัว ([เอกสาร](https://hermes-agent.nousresearch.com/docs/reference/mcp-config-reference)) |
+| ChatGPT บนเว็บ | ไม่ได้ | custom MCP server ที่นั่นรับแค่ OAuth หรือไม่มีการยืนยันตัวตนเลย | [เอกสาร](https://developers.openai.com/api/docs/guides/custom-mcp-server) |
+| แอป Gemini | ไม่ได้ | ต้องใช้ OAuth และ custom app เปิดให้เฉพาะผู้ใช้ในสหรัฐอเมริกา | [เอกสาร](https://support.google.com/gemini/answer/17209137) |
 
-Rows marked Run were connected to this server; the others come from each vendor's documentation, read on 2026-12-23.
+แถวที่เขียนว่ารันแล้ว คือต่อกับ server นี้จริง ส่วนแถวอื่นมาจากเอกสารของผู้ให้บริการแต่ละราย อ่านเมื่อ 2026-12-23
 
 ```bash
 export DATA_FACTORY_TOKEN=$(python3 -c "import secrets; print(secrets.token_urlsafe(32))")
@@ -343,17 +351,17 @@ python3 data-factory/factory.py mcp --http
 data-factory MCP over HTTP at http://127.0.0.1:8765/mcp: brain tools only, bearer token required
 ```
 
-- It speaks MCP Streamable HTTP and offers only `brain_save`, `brain_search` and `brain_graph`. The conversation tools stay on the local stdio server, so your conversations never go online.
-- It listens on 127.0.0.1 unless `--host` says otherwise, and it refuses any other address while `DATA_FACTORY_TOKEN` is unset. With the token set, every request must carry `Authorization: Bearer <token>` (the word Bearer in any case); anything else gets 401 and never reaches a tool.
-- Requests from web pages (they carry an `Origin` header) get 403. While no token is set, so does a request that a proxy marked with `X-Forwarded-For` or `Forwarded`, as Caddy does; a proxy or tunnel that adds neither goes unnoticed, so set the token whenever anything forwards to the server. One request is one message of at most 1 MB.
+- server นี้ใช้ MCP แบบ Streamable HTTP และเปิดให้ใช้แค่ `brain_save`, `brain_search` และ `brain_graph` ส่วน tool สำหรับบทสนทนาอยู่กับ stdio server บนเครื่องเท่านั้น บทสนทนาของคุณจึงไม่ขึ้นออนไลน์เลย
+- server ฟังที่ 127.0.0.1 เว้นแต่ `--host` จะบอกเป็นอย่างอื่น และจะไม่ยอมฟังที่ address อื่นตราบใดที่ยังไม่ได้ตั้ง `DATA_FACTORY_TOKEN` เมื่อตั้ง token แล้ว ทุกคำขอต้องมี `Authorization: Bearer <token>` (คำว่า Bearer จะพิมพ์ตัวใหญ่หรือเล็กก็ได้) คำขออื่นจะได้ 401 และไม่ถึง tool เลย
+- คำขอจากหน้าเว็บ (ซึ่งมี header `Origin`) จะได้ 403 และระหว่างที่ยังไม่ตั้ง token คำขอที่ proxy ใส่ `X-Forwarded-For` หรือ `Forwarded` มา (อย่างที่ Caddy ทำ) ก็ได้ 403 เช่นกัน ส่วน proxy หรือ tunnel ที่ไม่ใส่ header ทั้งสองตัวจะไม่ถูกตรวจเจอ จึงต้องตั้ง token ทุกครั้งที่มีอะไรส่งต่อคำขอมายัง server คำขอหนึ่งครั้งคือหนึ่งข้อความ ขนาดไม่เกิน 1 MB
 
-The server speaks plain HTTP; TLS is the reverse proxy's job. [Caddy](https://caddyserver.com) fetches a certificate by itself:
+server รับแค่ HTTP ธรรมดา ส่วนการเข้ารหัส TLS (HTTPS) เป็นหน้าที่ของ reverse proxy และ [Caddy](https://caddyserver.com) ขอใบรับรองให้เองอัตโนมัติ:
 
 ```bash
 caddy reverse-proxy --from brain.example.com --to 127.0.0.1:8765
 ```
 
-To keep it running, a systemd service is enough. Create its user with `sudo useradd -m brain`, and put `DATA_FACTORY_TOKEN=...` in `/etc/data-factory.env`, readable only by root:
+ถ้าจะให้รันตลอดเวลา ใช้ systemd service ก็พอ สร้าง user ด้วย `sudo useradd -m brain` แล้วใส่ `DATA_FACTORY_TOKEN=...` ไว้ใน `/etc/data-factory.env` ให้อ่านได้เฉพาะ root:
 
 ```ini
 [Unit]
@@ -370,7 +378,7 @@ Restart=always
 WantedBy=multi-user.target
 ```
 
-Then connect each agent by URL, with the same token in your shell:
+จากนั้นต่อ agent แต่ละตัวด้วย URL โดยมี token เดียวกันอยู่ใน shell ของคุณ:
 
 ```bash
 claude mcp add --transport http brain https://brain.example.com/mcp --header "Authorization: Bearer $DATA_FACTORY_TOKEN"
@@ -384,17 +392,17 @@ codex mcp add brain --url https://brain.example.com/mcp --bearer-token-env-var D
 gemini mcp add -s user -t http -H "Authorization: Bearer $DATA_FACTORY_TOKEN" brain https://brain.example.com/mcp
 ```
 
-Codex reads the token from `DATA_FACTORY_TOKEN` each time it starts, so export it in the shell you run Codex from; Claude Code and Gemini CLI store the header in their config. Any other client that takes a Streamable HTTP URL and a header connects the same way.
+Codex อ่าน token จาก `DATA_FACTORY_TOKEN` ทุกครั้งที่เริ่ม จึงต้อง export ไว้ใน shell ที่คุณใช้รัน Codex ส่วน Claude Code และ Gemini CLI เก็บ header ไว้ใน config ของตัวเอง client อื่นที่รับ Streamable HTTP URL และ header ได้ ก็ต่อด้วยวิธีเดียวกัน
 
-Back up the notes folder; the index rebuilds from it. From your own machine:
+สำรองโฟลเดอร์โน้ตไว้ ดัชนีสร้างใหม่จากโน้ตได้เสมอ สั่งจากเครื่องของคุณเอง:
 
 ```bash
 rsync -a brain@brain.example.com:.data-factory/brain/notes/ ~/brain-backup/
 ```
 
-For search by meaning on the server, run the embedding model there too and add the two `DATA_FACTORY_EMBED_` variables to `/etc/data-factory.env`.
+ถ้าจะค้นตามความหมายบน server ให้รัน embedding model บน server ด้วย และเพิ่มตัวแปร `DATA_FACTORY_EMBED_` ทั้งสองตัวลงใน `/etc/data-factory.env`
 
-### Where it lives
+### เก็บไว้ที่ไหน
 
 ```text
 ~/.data-factory/brain/
@@ -402,87 +410,89 @@ For search by meaning on the server, run the embedding model there too and add t
   index.db    passages, vectors, full-text index, graph nodes and edges, all rebuilt from notes/
 ```
 
-`DATA_FACTORY_HOME` moves it along with the rest of the store. Any `graph_vector.db` you have from other tools is never opened.
+`notes/` คือโน้ตของคุณ ไฟล์ `.md` ละหนึ่งโน้ต เปิดเป็น Obsidian vault ได้ และเป็นต้นฉบับจริง ส่วน `index.db` เก็บ passage, vector, ดัชนีค้นข้อความ และ node กับ edge ของ graph ทั้งหมดนี้สร้างใหม่จาก `notes/` ได้
 
-To remove the brain, delete `~/.data-factory/brain`. To keep the notes and drop only the index, delete `index.db`.
+`DATA_FACTORY_HOME` ย้ายสมองไปพร้อมกับที่เก็บข้อมูลส่วนอื่น ไฟล์ `graph_vector.db` ที่คุณมีจากเครื่องมืออื่นจะไม่ถูกเปิดเลย
 
-### Privacy
+ถ้าจะลบสมอง ให้ลบ `~/.data-factory/brain` ถ้าจะเก็บโน้ตไว้และลบแค่ดัชนี ให้ลบ `index.db`
 
-- The brain sends nothing anywhere by itself. With `DATA_FACTORY_EMBED_URL` set, or recorded by `brain build`, note text and questions go to that server, so point it at one on your own machine. To stop, unset the variables and delete `index.db`.
-- `brain_save` and `brain add` replace common secret shapes with `[REDACTED]` on the way in, with the limits described under [Privacy](#privacy). The files you import are not changed.
-- `mcp --http` puts your notes on the network: anyone with the token can read and change them. Use HTTPS, a long random token, and a new token if one leaks.
-- An agent saves whatever it is told to remember. Read your notes folder now and then, as you would any folder your tools write to.
+### ความเป็นส่วนตัวของสมอง
 
-## What gets collected
+- สมองไม่ส่งอะไรออกไปไหนเอง เมื่อตั้ง `DATA_FACTORY_EMBED_URL` ไว้ หรือ `brain build` บันทึกไว้ ข้อความในโน้ตและคำถามจะถูกส่งไปที่ server นั้น จึงควรชี้ไปที่ server บนเครื่องของคุณเอง ถ้าจะหยุด ให้ยกเลิกตัวแปรและลบ `index.db`
+- `brain_save` และ `brain add` แทนที่ความลับรูปแบบที่พบบ่อยด้วย `[REDACTED]` ตอนเก็บเข้า โดยมีข้อจำกัดตามที่เขียนไว้ใน[ความเป็นส่วนตัว](#ความเป็นส่วนตัว) ไฟล์ที่คุณนำเข้าจะไม่ถูกแก้
+- `mcp --http` เอาโน้ตของคุณขึ้นเครือข่าย: ใครก็ตามที่มี token อ่านและแก้โน้ตได้ ใช้ HTTPS ใช้ token ที่ยาวและสุ่ม และเปลี่ยน token ใหม่ทันทีถ้าหลุด
+- agent บันทึกทุกอย่างที่ถูกสั่งให้จำ เปิดดูโฟลเดอร์โน้ตเป็นระยะ เหมือนโฟลเดอร์อื่นที่เครื่องมือของคุณเขียนลงไป
 
-| Agent | How | Where it is read from |
+## เก็บอะไรบ้าง
+
+| Agent | วิธี | อ่านจากที่ไหน |
 | --- | --- | --- |
 | Claude Code (CLI, desktop, IDE, Orca workers) | `collect` | `~/.claude/projects` |
 | Codex (CLI, app, Orca workers) | `collect` | `~/.codex/sessions` |
 | Gemini CLI | `collect` | `~/.gemini/tmp/*/chats` |
 | Antigravity | `collect` | `~/.gemini/antigravity/brain` |
-| ChatGPT | `import` | your data export (`.zip`) |
-| Claude.ai chat | `import` | your data export (`conversations.json`) |
-| Grok, Cowork, anything else with MCP | `factory_log` tool | the agent saves its own turns |
+| ChatGPT | `import` | ไฟล์ export ข้อมูลของคุณ (`.zip`) |
+| Claude.ai chat | `import` | ไฟล์ export ข้อมูลของคุณ (`conversations.json`) |
+| Grok, Cowork และอะไรก็ได้ที่มี MCP | tool `factory_log` | agent บันทึกบทสนทนาของตัวเอง |
 
-## How it works
+## ทำงานอย่างไร
 
-Every message becomes one line:
+ทุกข้อความกลายเป็นหนึ่งบรรทัด:
 
 ```json
 {"source": "codex", "session": "rollout-…", "role": "user", "text": "…", "ts": "2026-11-14T09:42:06Z", "model": "…", "cwd": "/path/to/project"}
 ```
 
-Stored as `~/.data-factory/sessions/<source>/<session>.jsonl` (set `DATA_FACTORY_HOME` to move it). Tool calls, tool output and harness chatter are dropped, so what remains is what you asked and what the agent told you.
+เก็บเป็น `~/.data-factory/sessions/<source>/<session>.jsonl` (ตั้ง `DATA_FACTORY_HOME` เพื่อย้ายที่) การเรียก tool, ผลลัพธ์จาก tool และข้อความจาก harness ถูกตัดทิ้ง สิ่งที่เหลือจึงเป็นสิ่งที่คุณถาม และสิ่งที่ agent ตอบคุณ
 
-Images and files you pasted into a chat are kept too (Claude Code and Codex). Each is saved once under `~/.data-factory/media/`, named by its content hash, and the message that carried it gains a `"media": ["ab/abcd….png"]` field. Images an agent read by itself through a tool, such as screenshots, are tool output and are not stored.
+รูปภาพและไฟล์ที่คุณวางในแชตก็ถูกเก็บด้วย (Claude Code และ Codex) แต่ละไฟล์ถูกบันทึกครั้งเดียวใต้ `~/.data-factory/media/` ตั้งชื่อตาม hash ของเนื้อหา และข้อความที่แนบไฟล์นั้นจะมีฟิลด์ `"media": ["ab/abcd….png"]` เพิ่มขึ้น รูปที่ agent อ่านเองผ่าน tool เช่น screenshot นับเป็นผลลัพธ์จาก tool และไม่ถูกเก็บ
 
-## Privacy
+## ความเป็นส่วนตัว
 
-Your conversations contain your code, your clients and your keys. So:
+บทสนทนาของคุณมีโค้ด ข้อมูลลูกค้า และ key ของคุณอยู่ข้างใน ดังนั้น:
 
-- The store lives **outside** this repository and is never committed.
-- Common secret shapes (API keys, tokens, JWTs, private keys) are replaced with `[REDACTED]` on the way in. This is a safety net, not a guarantee: run a real scanner before you share or train on the data.
-- Pasted images and files are stored exactly as they were. Nothing inside a picture is redacted, so a screenshot of a password stays a screenshot of a password.
-- `label --yes` sends requests and answers to the AI provider behind the agent you choose. Nothing else in this tool sends anything.
-- Only collect conversations you have the right to keep, and `exclude` the folders you should not.
-- Some AI providers restrict using their models' output to train other models. Check the terms of the services you use before you train on this data.
+- ที่เก็บข้อมูลอยู่**นอก** repository นี้ และไม่เคยถูก commit
+- ความลับรูปแบบที่พบบ่อย (API key, token, JWT, private key) ถูกแทนที่ด้วย `[REDACTED]` ตอนเก็บเข้า นี่เป็นตาข่ายกันพลาด ไม่ใช่การรับประกัน: ใช้เครื่องมือสแกนจริงก่อนแชร์หรือเอาข้อมูลไปเทรน
+- รูปและไฟล์ที่วางไว้ถูกเก็บตามเดิมทุกอย่าง ไม่มีการ redact อะไรในรูป screenshot ของรหัสผ่านก็ยังเป็น screenshot ของรหัสผ่าน
+- `label --yes` ส่งคำขอและคำตอบไปยังผู้ให้บริการ AI ของ agent ที่คุณเลือก นอกจากคำสั่งนี้ ไม่มีส่วนไหนของเครื่องมือนี้ส่งอะไรออกไปเลย
+- เก็บเฉพาะบทสนทนาที่คุณมีสิทธิ์เก็บ และ `exclude` โฟลเดอร์ที่ไม่ควรเก็บ
+- ผู้ให้บริการ AI บางรายห้ามเอาผลลัพธ์จากโมเดลของเขาไปเทรนโมเดลอื่น ตรวจเงื่อนไขของบริการที่คุณใช้ก่อนเอาข้อมูลนี้ไปเทรน
 
-## FAQ
+## คำถามที่พบบ่อย
 
-**Does it capture a prompt the moment I send it?** No. It sweeps the transcripts agents already save, so schedule `collect` hourly. That means no hooks inside your agents and nothing to break when they update.
+**มันจับ prompt ทันทีที่ฉันส่งไหม?** ไม่ มันกวาดอ่าน transcript ที่ agent บันทึกไว้อยู่แล้ว จึงควรตั้งให้ `collect` ทุกชั่วโมง ข้อดีคือไม่มี hook อยู่ใน agent ของคุณ และไม่มีอะไรพังตอน agent อัปเดต
 
-**Why JSONL files and not a database?** `grep`, `jq`, pandas and every training tool read them directly. Add a database when a real query needs one.
+**ทำไมเป็นไฟล์ JSONL ไม่ใช่ database?** `grep`, `jq`, pandas และเครื่องมือเทรนทุกตัวอ่านได้โดยตรง ค่อยเพิ่ม database เมื่อมี query จริงที่ต้องใช้
 
-**An agent is missing.** A source is one glob and one ~6-line parser in `SOURCES` in `factory.py`. Pull requests welcome; please include a line in `test_factory.py`.
+**ไม่มี agent ที่ฉันใช้** แหล่งข้อมูลหนึ่งแหล่งคือ glob หนึ่งตัวกับ parser ประมาณ 6 บรรทัดใน `SOURCES` ใน `factory.py` ยินดีรับ pull request และช่วยเพิ่มหนึ่งบรรทัดใน `test_factory.py` ด้วย
 
-**Is the format stable?** The seven fields above are, plus the optional `media` list. Agent transcript formats are not, and they change without notice: if a source suddenly collects nothing, open an issue.
+**รูปแบบข้อมูลคงที่ไหม?** เจ็ดฟิลด์ด้านบนคงที่ รวมถึงรายการ `media` ที่มีหรือไม่มีก็ได้ แต่รูปแบบ transcript ของ agent ไม่คงที่ และเปลี่ยนได้โดยไม่บอกล่วงหน้า ถ้าแหล่งไหนจู่ๆ เก็บอะไรไม่ได้เลย ให้เปิด issue
 
-## Automated Corpus Scraping, License Gate & NAS Data Factory
+## เก็บ corpus อัตโนมัติ, ตรวจ license และ NAS Data Factory
 
-In addition to collecting local agent transcripts, `data-factory` includes a zero-dependency **Corpus Factory** (`corpus_factory.py`) that scrapes, deduplicates, license-audits, and organizes datasets, frontier papers, and open-source repos for **RAG** and **Fine-tuning** by category:
+นอกจากเก็บ transcript ของ agent บนเครื่องแล้ว `data-factory` ยังมี **Corpus Factory** (`corpus_factory.py`) ที่ไม่ต้องลงอะไรเพิ่ม ใช้ดึงข้อมูล ตัดตัวซ้ำ ตรวจ license และจัดระเบียบ dataset, งานวิจัยล่าสุด และ repo โอเพนซอร์ส สำหรับ **RAG** และ **Fine-tuning** แยกตามหมวด:
 
-- **Categories**: `rag_frontier`, `cyber_blue`, `cyber_red`, `cyber_purple`, `cyber_yellow`, `devsecops_coding`, `thai_ocr`, `thai_speech`, `thai_nlp_code`
-- **Strict License Gate**:
-  - **Free / Permissive Commercial** (`MIT`, `Apache-2.0`, `CC0`, `CC-BY`, `BSD`, `NVIDIA Open Model License`) -> exported to both `rag/<category>/chunks.jsonl` and `finetune/<category>/sft.jsonl`
-  - **ShareAlike / Copyleft** (`CC-BY-SA`, `GPL`) -> stored in `rag/` (flagged) and excluded from `finetune/` by default
-  - **Paid / Non-Commercial / RAIL-M / Gated / Unknown** -> excluded from the free pool and logged into `to_buy/to_buy_list.jsonl` & `to_buy/TO_BUY_LIST.md`
-- **Global Deduplication**: SQLite canonical-ID, SHA-256 content/title hashing, and 3-gram Jaccard near-duplicate filtering prevent repeats across scheduled 5-hour rounds.
-- **Open-Weight Distillation Audit**: exports verified commercial distillation & synthetic data rights (`distillation/DISTILLATION_AUDIT.md`).
-- **NAS Storage with Safe Fallback**: writes directly to `DATA_FACTORY_NAS` (default `~/nas-models/data-factory`) when mounted and responsive, or stages locally and syncs later via `nas-sync`.
+- **หมวด**: `rag_frontier`, `cyber_blue`, `cyber_red`, `cyber_purple`, `cyber_yellow`, `devsecops_coding`, `thai_ocr`, `thai_speech`, `thai_nlp_code`
+- **ด่านตรวจ license แบบเข้มงวด**:
+  - **ฟรี / ใช้เชิงพาณิชย์ได้แบบ permissive** (`MIT`, `Apache-2.0`, `CC0`, `CC-BY`, `BSD`, `NVIDIA Open Model License`) -> ส่งออกไปทั้ง `rag/<category>/chunks.jsonl` และ `finetune/<category>/sft.jsonl`
+  - **ShareAlike / Copyleft** (`CC-BY-SA`, `GPL`) -> เก็บใน `rag/` (ติดธงไว้) และไม่ใส่ใน `finetune/` โดยค่าเริ่มต้น
+  - **เสียเงิน / ห้ามใช้เชิงพาณิชย์ / RAIL-M / ต้องขอสิทธิ์ / ไม่ทราบ license** -> ไม่ใส่ใน pool ฟรี และบันทึกลง `to_buy/to_buy_list.jsonl` และ `to_buy/TO_BUY_LIST.md`
+- **ตัดตัวซ้ำทั้งระบบ**: canonical ID ใน SQLite, hash SHA-256 ของเนื้อหาและชื่อเรื่อง และตัวกรองข้อมูลที่ใกล้เคียงกันด้วย 3-gram Jaccard กันไม่ให้ซ้ำข้ามรอบที่ตั้งเวลาไว้ทุก 5 ชั่วโมง
+- **ตรวจสิทธิ์ distillation ของ open-weight model**: ส่งออกสิทธิ์ distillation และสิทธิ์ข้อมูลสังเคราะห์เชิงพาณิชย์ที่ตรวจแล้ว (`distillation/DISTILLATION_AUDIT.md`)
+- **เก็บบน NAS พร้อมทางสำรองที่ปลอดภัย**: เขียนตรงไปที่ `DATA_FACTORY_NAS` (ค่าเริ่มต้น `~/nas-models/data-factory`) เมื่อ mount อยู่และตอบสนอง หรือพักไว้บนเครื่องก่อน แล้ว sync ทีหลังด้วย `nas-sync`
 
 ```bash
-# Run one deduplicated, license-gated scrape & 10-bot council audit round
+# รันการดึงข้อมูลหนึ่งรอบ: ตัดตัวซ้ำ ผ่านด่าน license และให้สภา 10 บอตตรวจ
 python3 factory.py scrape --nas-dir ~/nas-models/data-factory
 
-# Export the Open-Weight Model Distillation & Synthetic Data Rights audit
+# ส่งออกรายงานสิทธิ์ distillation และข้อมูลสังเคราะห์ของ open-weight model
 python3 factory.py distillation
 
-# Sync locally staged data onto NAS once mounted
+# sync ข้อมูลที่พักไว้บนเครื่องขึ้น NAS เมื่อ mount แล้ว
 python3 factory.py nas-sync
 ```
 
-## Contributing
+## ร่วมพัฒนา
 
 ```bash
 python3 test_factory.py
@@ -490,7 +500,7 @@ python3 test_corpus_factory.py
 python3 test_brain.py
 ```
 
-It runs against a temporary fake home and touches none of your data. The same check runs on Linux, macOS and Windows for every pull request.
+การทดสอบรันกับ home ปลอมชั่วคราว และไม่แตะข้อมูลของคุณเลย การตรวจเดียวกันนี้รันบน Linux, macOS และ Windows ทุก pull request
 
 ## License
 
