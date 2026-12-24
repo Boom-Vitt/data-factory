@@ -208,6 +208,22 @@ assert "Hangar.md" in paths(caught_up) and caught_up == brain.retrieve("aircraft
 os.environ["DATA_FACTORY_EMBED_MODEL"] = "other-embed"  # never compare vectors from two different models
 other = brain.retrieve("automobile")
 assert other["mode"] == "FTS + graph" and "fake-embed" in other["note"] and "brain build" in other["note"], other
+# a search that found the index embedded with fake-embed reaches its vectors only after a build with another model
+# has put in its passages: it leaves them to the build, or they would keep vectors from the wrong model
+real = brain.vectorize
+
+
+def meanwhile(db, url, model, fresh):
+    brain.vectorize = real
+    late = brain.connect()
+    real(late, url, "fake-embed", False)
+    late.close()
+    return real(db, url, model, fresh)
+
+
+brain.vectorize, os.environ["DATA_FACTORY_EMBED_MODEL"] = meanwhile, "new-embed"
+out = brain.build()
+assert re.search(r"([\d,]+) passages, .*, \1 vectors from new-embed", out), out
 os.environ.pop("DATA_FACTORY_EMBED_MODEL")
 os.environ["DATA_FACTORY_EMBED_URL"] = "http://127.0.0.1:9/v1/embeddings"  # nothing listens there
 down = brain.retrieve("automobile")
@@ -442,6 +458,12 @@ assert other.returncode == 0 and "Project Falcon.md" in other.stdout, other.stde
 assert builder.returncode == 0 and "vectors from slow-embed" in built[0], built
 slow.shutdown()
 slow.server_close()
+held = sqlite3.connect(tmp / "slow" / "brain" / "index.db")  # another process writes meanwhile: a search only reads
+held.execute("BEGIN IMMEDIATE")
+other = subprocess.run([sys.executable, "-c", short % 'search("falcon")', str(ROOT)], capture_output=True, text=True,
+                       encoding="utf-8", env=slow_env, timeout=60)
+held.close()
+assert other.returncode == 0 and "Project Falcon.md" in other.stdout, other.stderr
 
 # first use from several agents at once: each starts its own server on a store with notes and no index yet,
 # or with a broken index (not SQLite at all, or a truncated SQLite file) that one of them must replace
@@ -452,9 +474,12 @@ race = tmp / "race"
 shutil.copytree(brain.NOTES, race / "brain" / "notes")
 race_db = race / "brain" / "index.db"
 race_notes = {p: p.read_bytes() for p in (race / "brain" / "notes").rglob("*.md")}
-go = """import sys, time
+go = """import os, sys, time
 sys.path.insert(0, sys.argv[1])
 import brain
+if sys.argv[3] == "0":  # slow to empty a broken index: the others may have rebuilt it by then
+    truncate = os.truncate
+    os.truncate = lambda *a: (time.sleep(1), truncate(*a))
 time.sleep(max(0, float(sys.argv[2]) - time.time()))
 db = brain.connect()
 brain.sync(db)

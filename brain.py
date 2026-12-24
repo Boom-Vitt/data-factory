@@ -216,14 +216,17 @@ def embed(url, model, texts):
 FAILED = (OSError, ValueError, KeyError, TypeError, http.client.HTTPException)  # what a missing or odd embedding server raises
 
 
-def vectorize(db, url, model):
+def vectorize(db, url, model, fresh):
     """Give each passage without a vector its vector, from the cache or the server. The server is waited on with no
     transaction open, so other processes go on using the index meanwhile. Returns why it failed, or ''."""
     missing = lambda: [(pid, f"{Path(path).stem}\n{text}") for pid, path, text in db.execute(
         "SELECT id, path, content FROM gv_nodes WHERE kind='chunk' AND embedding IS NULL")]
     key = lambda t: hashlib.sha256(f"{model}\0{t}".encode()).hexdigest()
     cached = lambda k: db.execute("SELECT vector FROM gv_vectors WHERE key=?", (k,)).fetchone()
-    todo = list({key(t): t for _, t in missing() if not cached(key(t))}.items())
+    items = missing()
+    if not items:  # nothing to embed, so a search takes no write lock
+        return ""
+    todo = list({key(t): t for _, t in items if not cached(key(t))}.items())
     error = ""
     for i in range(0, len(todo), 32):
         part = todo[i:i + 32]
@@ -236,10 +239,11 @@ def vectorize(db, url, model):
                        [(k, array.array("f", v).tobytes()) for (k, _), v in zip(part, vecs) if v])
         db.commit()
     db.execute("BEGIN IMMEDIATE")  # the passages as they are now: another process may have changed them meanwhile
-    for pid, t in missing():
-        row = cached(key(t))
-        if row:
-            db.execute("UPDATE gv_nodes SET embedding=?, embed_mode=? WHERE id=?", (row[0], model, pid))
+    if fresh or backend(db)[1] == model:  # a build begun meanwhile, perhaps with another model, embeds its own
+        for pid, t in missing():
+            row = cached(key(t))
+            if row:
+                db.execute("UPDATE gv_nodes SET embedding=?, embed_mode=? WHERE id=?", (row[0], model, pid))
     db.commit()
     return error
 
@@ -330,7 +334,7 @@ def sync(db, full=False):
                    " WHERE substr(id, 1, 2) = 'e:' GROUP BY id")
     db.commit()  # the passages are searchable now, and no write lock is held while the embedding server works
     # also embeds what an earlier failure left without a vector, as a full build would
-    error = vectorize(db, url, model) if model and model == built else ""
+    error = vectorize(db, url, model, fresh) if model and model == built else ""
     if full and error:  # no half-embedded index: search falls back to FTS + graph until a build succeeds
         built = ""
     elif fresh and model:
