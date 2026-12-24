@@ -1,5 +1,5 @@
 """Run: python test_factory.py  (uses a temp store and a fake home; touches nothing real).
-Runs in CI on Linux, macOS and Windows."""
+Runs in CI."""
 import base64, json, os, re, subprocess, sys, tempfile, zipfile
 from pathlib import Path
 
