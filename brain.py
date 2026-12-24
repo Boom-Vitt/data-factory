@@ -369,11 +369,16 @@ def build():
 def add(path):
     """Copy a .md or .txt file, or every one in a folder, into the notes. An existing note is never replaced."""
     src = Path(path).expanduser().resolve()
-    if not src.exists():
+    if not os.path.exists(src):  # before Python 3.14, Path.exists() raises for a path in a folder it may not enter
         sys.exit(f"no such file or folder: {src}")
     if src.is_dir():  # a copy loses a leading dot: the index skips hidden files and folders
-        files = [p for p in sorted(src.rglob("*")) if p.suffix.lower() in (".md", ".txt") and p.is_file()
-                 and not any(part.startswith(".") for part in p.relative_to(src).parts)]
+        found = [p for p in [src, *sorted(src.rglob("*"))] if not any(part.startswith(".") for part in p.relative_to(src).parts)]
+        for d in found:  # rglob passes over a folder it may not read: that would be a false "0 copied"
+            try:  # a linked folder is never entered; lstat fails on a note in a folder it may list but not enter
+                os.listdir(d) if d.is_dir() and not d.is_symlink() else d.lstat()
+            except OSError as e:
+                sys.exit(f"cannot read {d}: {e.strerror}")
+        files = [p for p in found if p.suffix.lower() in (".md", ".txt") and p.is_file()]
         dest = lambda p: NOTES / src.name.lstrip(".") / p.relative_to(src).with_suffix(".md")
     else:
         files, dest = [src], lambda p: NOTES / (p.stem.lstrip(".") + ".md")
@@ -383,7 +388,10 @@ def add(path):
                                              for m in marks)]  # may itself be a link to a folder outside the brain
     copied = same = clash = 0
     for p in files:
-        d, text = dest(p), redact(p.read_text(encoding="utf-8", errors="replace"))
+        try:
+            d, text = dest(p), redact(p.read_text(encoding="utf-8", errors="replace"))
+        except OSError as e:  # notes copied so far stay: adding again skips them
+            sys.exit(f"cannot read {p}: {e.strerror}")
         if d.exists():
             if d.read_text(encoding="utf-8", errors="replace") == text:
                 same += 1
