@@ -1049,150 +1049,20 @@ COUNCIL_ROLES = [
     ("DF-06", "License & Distillation Counsel", "Enforces strict Free Commercial vs ShareAlike vs To-Buy separation and distillation compliance."),
     ("DF-07", "Quality & Dedup Critic", "Devil's advocate: rejects slop, duplicates, thin stubs, outdated noise, and unredacted secrets."),
     ("DF-08", "Paper & Technique Synthesizer", "Structures approved items into clean RAG chunks and high-signal SFT messages pairs."),
-    ("DF-09", "NAS & Pipeline Engineer", "Verifies SHA-256 integrity, SQLite dedup index, and NAS storage/sync health."),
+    ("DF-09", "Storage & Pipeline Engineer", "Verifies SHA-256 integrity, SQLite dedup index, and storage health."),
     ("DF-10", "Council Judge & Editor", "Tallies 10-bot consensus votes, issues final round verdict, and tracks gaps for next 5h run."),
 ]
 
-# --- NAS Probe & Storage Resolution -------------------------------------------
+# --- Storage Resolution -------------------------------------------------------
 
-DEFAULT_NAS_DIR = Path.home() / "nas-models" / "data-factory"
-DEFAULT_STAGING_DIR = Path.home() / "OpenBot" / "Shared" / "data-factory-nas"
-
-
-def probe_dir_writable(path, timeout_sec=3.0):
-    """Non-blocking probe in a child process so a hung SMB mount never freezes the factory."""
-    code = (
-        "import os, sys; p = sys.argv[1]; "
-        "os.makedirs(p, exist_ok=True); "
-        "t = os.path.join(p, '.df_probe'); "
-        "open(t, 'w').write('ok'); os.remove(t); print('OK')"
-    )
-    try:
-        r = subprocess.run(
-            [sys.executable, "-c", code, str(path)],
-            capture_output=True, text=True, timeout=timeout_sec,
-        )
-        return r.returncode == 0 and "OK" in r.stdout
-    except (subprocess.TimeoutExpired, OSError):
-        return False
+DEFAULT_STAGING_DIR = Path.home() / "OpenBot" / "Shared" / "data-factory-nas"  # name kept: existing corpora live here
 
 
-def resolve_root(nas_dir=None, staging_dir=None):
-    """Return (active_root, nas_target, using_nas).
-
-    Always use local staging as single write master on the production host unless DATA_FACTORY_DIRECT_NAS=1,
-    preventing two-master split-brain with bulk_harvester and thai_ocr_forge before SMB3 NAS replication.
-    """
-    nas_target = Path(nas_dir or os.environ.get("DATA_FACTORY_NAS") or DEFAULT_NAS_DIR).expanduser()
-    staging = Path(staging_dir or os.environ.get("DATA_FACTORY_STAGING") or DEFAULT_STAGING_DIR).expanduser()
-    is_prod_smb_mount = (nas_target == DEFAULT_NAS_DIR.expanduser())
-    if (not is_prod_smb_mount or os.environ.get("DATA_FACTORY_DIRECT_NAS") == "1") and probe_dir_writable(nas_target):
-        return nas_target, nas_target, True
-    staging.mkdir(parents=True, exist_ok=True)
-    return staging, nas_target, False
-
-
-def _sync_via_userspace_smb(staging, nas_host="169.254.12.20", share="models", subdir="data-factory"):
-    """Fallback userspace SMB3 uploader when macOS kernel smbfs is held by container file leases."""
-    try:
-        import nas_smb_turbo
-        turbo_res = nas_smb_turbo.sync_to_nas_smb3(staging_dir=staging, nas_host=nas_host, share=share, subdir=subdir)
-        if turbo_res.get("ok"):
-            return True, int(turbo_res.get("copied", 0)), str(turbo_res.get("message", "Synced via nas_smb_turbo"))
-    except Exception:
-        pass
-    venv_py = Path.home() / "OpenBot" / "Shared" / ".df-venv" / "bin" / "python"
-    mount_sh = Path.home() / "opt" / "nas" / "mount-models.sh"
-    if not venv_py.exists() or not mount_sh.exists():
-        return False, 0, "Userspace SMB helper not configured"
-    helper = (
-        "import os, pathlib, re, sqlite3, sys, tempfile, urllib.parse, smbclient\n"
-        "staging = pathlib.Path(sys.argv[1])\n"
-        "host, share, subdir = sys.argv[2], sys.argv[3], sys.argv[4]\n"
-        "txt = pathlib.Path(sys.argv[5]).read_text()\n"
-        "m = re.search(r'//([^:]+):([^@]+)@', txt)\n"
-        "if not m: sys.exit(2)\n"
-        "u, pw = urllib.parse.unquote(m.group(1)), urllib.parse.unquote(m.group(2))\n"
-        "smbclient.register_session(host, username=u, password=pw, connection_timeout=8)\n"
-        "base = f'\\\\\\\\{host}\\\\{share}\\\\{subdir}'\n"
-        "smbclient.makedirs(base, exist_ok=True)\n"
-        "try: smbclient.remove(f'{base}\\\\state\\\\scrape.lock')\n"
-        "except OSError: pass\n"
-        "copied = 0\n"
-        "for src in staging.rglob('*'):\n"
-        "    if src.is_dir(): continue\n"
-        "    if src.name == 'scrape.lock' or src.suffix == '.tmp': continue\n"
-        "    rel = str(src.relative_to(staging)).replace('/', '\\\\')\n"
-        "    dst = f'{base}\\\\{rel}'\n"
-        "    parent = dst.rsplit('\\\\', 1)[0]\n"
-        "    smbclient.makedirs(parent, exist_ok=True)\n"
-        "    lstat = src.stat()\n"
-        "    need = True\n"
-        "    try:\n"
-        "        st = smbclient.stat(dst)\n"
-        "        if st.st_size == lstat.st_size and lstat.st_mtime <= st.st_mtime + 1.0 and src.suffix not in ('.json', '.md', '.sqlite'):\n"
-        "            need = False\n"
-        "    except OSError:\n"
-        "        need = True\n"
-        "    if need:\n"
-        "        read_path = src\n"
-        "        tmp_snap = None\n"
-        "        if src.name == 'dedup.sqlite':\n"
-        "            fd, tpath = tempfile.mkstemp(suffix='.sqlite')\n"
-        "            os.close(fd)\n"
-        "            tmp_snap = pathlib.Path(tpath)\n"
-        "            sconn = sqlite3.connect(str(src))\n"
-        "            dconn = sqlite3.connect(str(tmp_snap))\n"
-        "            sconn.backup(dconn)\n"
-        "            dconn.close(); sconn.close()\n"
-        "            read_path = tmp_snap\n"
-        "        try:\n"
-        "            with open(read_path, 'rb') as rf, smbclient.open_file(dst, mode='wb') as wf:\n"
-        "                while True:\n"
-        "                    buf = rf.read(262144)\n"
-        "                    if not buf: break\n"
-        "                    wf.write(buf)\n"
-        "            copied += 1\n"
-        "        finally:\n"
-        "            if tmp_snap is not None:\n"
-        "                tmp_snap.unlink(missing_ok=True)\n"
-        "print(copied)\n"
-    )
-    try:
-        r = subprocess.run(
-            [str(venv_py), "-c", helper, str(staging), nas_host, share, subdir, str(mount_sh)],
-            capture_output=True, text=True, timeout=120,
-        )
-        if r.returncode == 0:
-            n = int((r.stdout.strip().splitlines() or ["0"])[-1])
-            return True, n, f"Synced {n} file(s) from {staging} -> \\\\{nas_host}\\{share}\\{subdir} (userspace SMB3)"
-    except (subprocess.TimeoutExpired, OSError, ValueError):
-        pass
-    return False, 0, "Userspace SMB sync did not complete"
-
-
-def sync_staging_to_nas(staging_dir=None, nas_dir=None):
-    """Copy staged files to NAS once the NAS mount is responsive. Returns (ok, copied_count, message)."""
-    nas_target = Path(nas_dir or os.environ.get("DATA_FACTORY_NAS") or DEFAULT_NAS_DIR).expanduser()
-    staging = Path(staging_dir or os.environ.get("DATA_FACTORY_STAGING") or DEFAULT_STAGING_DIR).expanduser()
-    if not staging.exists():
-        return True, 0, f"No local staging directory at {staging}"
-    if not probe_dir_writable(nas_target):
-        ok_smb, n_smb, msg_smb = _sync_via_userspace_smb(staging)
-        if ok_smb:
-            return True, n_smb, msg_smb
-        return False, 0, f"NAS not writable right now ({nas_target}); data remains safely staged at {staging}"
-    copied = 0
-    for src in staging.rglob("*"):
-        if src.is_dir():
-            continue
-        rel = src.relative_to(staging)
-        dst = nas_target / rel
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        if not dst.exists() or src.stat().st_mtime_ns > dst.stat().st_mtime_ns or src.stat().st_size != dst.stat().st_size:
-            shutil.copy2(src, dst)
-            copied += 1
-    return True, copied, f"Synced {copied} file(s) from {staging} -> {nas_target}"
+def resolve_root(staging_dir=None):
+    """Return the local corpus folder, creating it if needed."""
+    root = Path(staging_dir or os.environ.get("DATA_FACTORY_STAGING") or DEFAULT_STAGING_DIR).expanduser()
+    root.mkdir(parents=True, exist_ok=True)
+    return root
 
 
 # --- Global Deduplication Store (SQLite) --------------------------------------
@@ -2151,7 +2021,7 @@ def export_distillation_audit(root):
     return out_dir / "DISTILLATION_AUDIT.md"
 
 
-def build_council_report(root, round_id, stats, approved, sharealike, to_buy_new, rejected, using_nas, nas_target):
+def build_council_report(root, round_id, stats, approved, sharealike, to_buy_new, rejected):
     rdir = Path(root) / "rounds" / round_id
     rdir.mkdir(parents=True, exist_ok=True)
     top_by_cat = {}
@@ -2162,8 +2032,6 @@ def build_council_report(root, round_id, stats, approved, sharealike, to_buy_new
         "round_id": round_id,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "storage_root": str(root),
-        "nas_target": str(nas_target),
-        "using_nas": using_nas,
         "stats": stats,
         "borderline_for_debate": [r for r in (approved + sharealike) if r["quality_score"] < 75][:15],
         "new_to_buy": to_buy_new[:20],
@@ -2178,7 +2046,6 @@ def build_council_report(root, round_id, stats, approved, sharealike, to_buy_new
         f"# 10-Bot Data Factory Council — {round_id}",
         "",
         f"- **Timestamp**: {agenda['timestamp']}",
-        f"- **Active Store**: `{root}` ({'NAS online' if using_nas else f'Local staging; NAS target {nas_target} pending reconnect'})",
         f"- **Candidates Scraped**: {stats['scraped']} | **Duplicates Dropped**: {stats['duplicates']}",
         f"- **Approved Free Commercial (RAG + Fine-tune)**: {stats['approved_free_commercial']}",
         f"- **Approved ShareAlike (RAG only, flagged)**: {stats['approved_sharealike']}",
@@ -2210,7 +2077,6 @@ def build_council_report(root, round_id, stats, approved, sharealike, to_buy_new
 
 def run_scrape_round(
     root=None,
-    nas_dir=None,
     staging_dir=None,
     categories=None,
     min_quality=60,
@@ -2220,10 +2086,10 @@ def run_scrape_round(
 ):
     """Execute one full deduplicated, license-gated scraping & council audit round."""
     if root is not None:
-        active_root, nas_target, using_nas = Path(root), Path(root), True
+        active_root = Path(root)
         active_root.mkdir(parents=True, exist_ok=True)
     else:
-        active_root, nas_target, using_nas = resolve_root(nas_dir=nas_dir, staging_dir=staging_dir)
+        active_root = resolve_root(staging_dir)
 
     round_id = "round-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     tok = github_token()
@@ -2484,7 +2350,7 @@ def run_scrape_round(
     write_to_buy_markdown(to_buy_path, active_root / "to_buy" / "TO_BUY_LIST.md")
     dist_md = export_distillation_audit(active_root)
     verdict_md = build_council_report(
-        active_root, round_id, stats, approved_all, sharealike_all, to_buy_new, rejected, using_nas, nas_target
+        active_root, round_id, stats, approved_all, sharealike_all, to_buy_new, rejected
     )
 
     total_indexed = dedup.total_count()
@@ -2494,8 +2360,6 @@ def run_scrape_round(
         "last_round": round_id,
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "storage_root": str(active_root),
-        "nas_target": str(nas_target),
-        "using_nas": using_nas,
         "total_unique_indexed": total_indexed,
         "last_round_stats": stats,
         "verdict_md": str(verdict_md),
@@ -2531,9 +2395,9 @@ def run_scrape_round(
     return index_data
 
 
-def export_repo_catalog(staging_or_nas_root, repo_dir=None):
+def export_repo_catalog(root, repo_dir=None):
     """Export lightweight, secret-redacted catalog & telemetry manifests into the GitHub repo."""
-    root = Path(staging_or_nas_root).expanduser()
+    root = Path(root).expanduser()
     rdir = Path(repo_dir or Path(__file__).resolve().parent).expanduser()
     cat_dir = rdir / "catalog"
     cat_dir.mkdir(parents=True, exist_ok=True)
@@ -2571,7 +2435,6 @@ def export_repo_catalog(staging_or_nas_root, repo_dir=None):
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "last_round": idx.get("last_round"),
         "total_unique_indexed": idx.get("total_unique_indexed", 0),
-        "using_nas": idx.get("using_nas", False),
         "last_round_stats": idx.get("last_round_stats", {}),
         "category_breakdown": by_cat_bucket,
     }
@@ -2601,24 +2464,17 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     sc = sub.add_parser("scrape", help="Run one deduplicated, license-gated scrape & 10-bot council audit round")
-    sc.add_argument("--nas-dir", help="NAS target root (default: ~/nas-models/data-factory)")
-    sc.add_argument("--staging-dir", help="Local fallback staging root if NAS is unavailable")
+    sc.add_argument("--staging-dir", help="Local corpus folder (default: DATA_FACTORY_STAGING)")
     sc.add_argument("--category", action="append", choices=sorted(CATEGORIES.keys()), help="Limit to specific category")
     sc.add_argument("--min-quality", type=int, default=60)
     sc.add_argument("--max-per-query", type=int, default=6)
     sc.add_argument("--mirror-dir", help="Mirror lightweight manifests/verdicts here")
 
-    sy = sub.add_parser("nas-sync", help="Sync local staged data-factory corpus onto NAS")
-    sy.add_argument("--nas-dir")
-    sy.add_argument("--staging-dir")
-
     di = sub.add_parser("distillation", help="Export Open-Weight Model Distillation & Synthetic Data Rights Audit")
-    di.add_argument("--nas-dir")
     di.add_argument("--staging-dir")
 
     cs = sub.add_parser("catalog-sync", help="Export clean catalog manifests into the repo for GitHub commits")
     cs.add_argument("--staging-dir")
-    cs.add_argument("--nas-dir")
     cs.add_argument("--repo-dir")
 
     hv = sub.add_parser("harvest", help="Stream bulk verified dataset rows, CISA KEV, MITRE ATT&CK & GitHub Advisories")
@@ -2640,7 +2496,6 @@ def main():
 
     if a.cmd == "scrape":
         res = run_scrape_round(
-            nas_dir=a.nas_dir,
             staging_dir=a.staging_dir,
             categories=a.category,
             min_quality=a.min_quality,
@@ -2648,17 +2503,12 @@ def main():
             mirror_dir=a.mirror_dir,
         )
         print(json.dumps(res, indent=2, ensure_ascii=False))
-    elif a.cmd == "nas-sync":
-        ok, n, msg = sync_staging_to_nas(staging_dir=a.staging_dir, nas_dir=a.nas_dir)
-        print(msg)
-        if not ok:
-            sys.exit(1)
     elif a.cmd == "distillation":
-        active_root, _, _ = resolve_root(nas_dir=a.nas_dir, staging_dir=a.staging_dir)
+        active_root = resolve_root(a.staging_dir)
         p = export_distillation_audit(active_root)
         print(f"wrote {p}")
     elif a.cmd == "catalog-sync":
-        active_root, _, _ = resolve_root(nas_dir=a.nas_dir, staging_dir=a.staging_dir)
+        active_root = resolve_root(a.staging_dir)
         out_dir = export_repo_catalog(active_root, repo_dir=a.repo_dir)
         print(f"exported catalog -> {out_dir}")
     elif a.cmd == "harvest":

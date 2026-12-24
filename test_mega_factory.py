@@ -200,8 +200,8 @@ for i in range(120):
     if s["doc_type"] == "thai_receipt_invoice":
         assert s["structured"]["tax_id"].startswith("0105599"), s["structured"]["tax_id"]
         assert not _re.search(r"\b[1-8]\d{12}\b", s["text"]), "Synthetic tax_id must not collide with citizen ID pattern"
-san = thai_ocr_forge._sanitize_ocr_text("รหัสบัตร 1100701234567 หรือ 2-2779-98537-50-1 โทร 089-555-1234")
-assert "1100701234567" not in san and "2-2779-98537-50-1" not in san and "[TH_ID_REDACTED]" in san and "[PHONE_REDACTED]" in san
+san = thai_ocr_forge._sanitize_ocr_text("รหัสบัตร 1100701234567 หรือ 2-2222-22222-22-7 โทร 089-555-1234")
+assert "1100701234567" not in san and "2-2222-22222-22-7" not in san and "[TH_ID_REDACTED]" in san and "[PHONE_REDACTED]" in san
 assert thai_ocr_forge._sanitize_ocr_text("ข้อมูลผู้จัดท\ufffdำ พิมพ์ครั้งที่ 1") == "", "UTF-8 replacement char OCR label must be rejected"
 assert thai_ocr_forge._sanitize_ocr_text("ทรััพย์์สิินทางปััญญา ที่่คุ้้มครองผลงาน") == "", "PDF mojibake duplicated Thai combining marks must be rejected"
 
@@ -239,10 +239,10 @@ assert rag_ctx_s and "Passage detail about hybrid" in rag_ctx_s[0]["content"], "
 
 dash_r, dash_s = bulk_harvester._row_to_rag_and_sft(
     "thai_nlp_code", "DuckerMaster/Thai-PII-Synthetic", "cc-by-4.0", 10,
-    {"question": "ตรวจสอบข้อมูลเลขบัตรประชาชนในข้อความนี้", "answer": "พบรหัสบัตรประชาชน 2-2779-98537-50-1 และฐานข้อมูล mysql://user:otS33+tb/e4=@db.local/app"},
+    {"question": "ตรวจสอบข้อมูลเลขบัตรประชาชนในข้อความนี้", "answer": "พบรหัสบัตรประชาชน 2-2222-22222-22-7 และฐานข้อมูล mysql://user:fakePw+ab/c1=@db.local/app"},
 )
-assert dash_r and "2-2779-98537-50-1" not in dash_r and "[TH_ID_REDACTED]" in dash_r
-assert "otS33+tb/e4=" not in dash_r and "[REDACTED]" in dash_r
+assert dash_r and "2-2222-22222-22-7" not in dash_r and "[TH_ID_REDACTED]" in dash_r
+assert "fakePw+ab/c1=" not in dash_r and "[REDACTED]" in dash_r
 
 # 6. DF-10 Verified HF Row Sources integrity & NVD CSV row serialization
 seen_vf = set()

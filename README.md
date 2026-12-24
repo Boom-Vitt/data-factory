@@ -567,7 +567,7 @@ Local AI ใน LM Studio: เปิดแท็บ Program แล้วกด I
 
 **รูปแบบข้อมูลคงที่ไหม?** เจ็ดฟิลด์ด้านบนคงที่ รวมถึงรายการ `media` ที่มีหรือไม่มีก็ได้ แต่รูปแบบ transcript ของ agent ไม่คงที่ และเปลี่ยนได้โดยไม่บอกล่วงหน้า ถ้าแหล่งไหนจู่ๆ เก็บอะไรไม่ได้เลย ให้เปิด issue
 
-## เก็บ corpus อัตโนมัติ, ตรวจ license และ NAS Data Factory
+## เก็บ corpus อัตโนมัติและตรวจ license
 
 นอกจากเก็บ transcript ของ agent บนเครื่องแล้ว `data-factory` ยังมี **Corpus Factory** (`corpus_factory.py`) ที่ไม่ต้องลงอะไรเพิ่ม ใช้ดึงข้อมูล ตัดตัวซ้ำ ตรวจ license และจัดระเบียบ dataset, งานวิจัยล่าสุด และ repo โอเพนซอร์ส สำหรับ **RAG** และ **Fine-tuning** แยกตามหมวด:
 
@@ -578,17 +578,14 @@ Local AI ใน LM Studio: เปิดแท็บ Program แล้วกด I
   - **เสียเงิน / ห้ามใช้เชิงพาณิชย์ / RAIL-M / ต้องขอสิทธิ์ / ไม่ทราบ license** -> ไม่ใส่ใน pool ฟรี และบันทึกลง `to_buy/to_buy_list.jsonl` และ `to_buy/TO_BUY_LIST.md`
 - **ตัดตัวซ้ำทั้งระบบ**: canonical ID ใน SQLite, hash SHA-256 ของเนื้อหาและชื่อเรื่อง และตัวกรองข้อมูลที่ใกล้เคียงกันด้วย 3-gram Jaccard กันไม่ให้ซ้ำข้ามรอบที่ตั้งเวลาไว้ทุก 5 ชั่วโมง
 - **ตรวจสิทธิ์ distillation ของ open-weight model**: ส่งออกสิทธิ์ distillation และสิทธิ์ข้อมูลสังเคราะห์เชิงพาณิชย์ที่ตรวจแล้ว (`distillation/DISTILLATION_AUDIT.md`)
-- **เก็บบน NAS พร้อมทางสำรองที่ปลอดภัย**: เขียนตรงไปที่ `DATA_FACTORY_NAS` (ค่าเริ่มต้น `~/nas-models/data-factory`) เมื่อ mount อยู่และตอบสนอง หรือพักไว้บนเครื่องก่อน แล้ว sync ทีหลังด้วย `nas-sync`
+- **เก็บไว้ในเครื่อง**: เลือกโฟลเดอร์ได้ด้วย `--staging-dir` หรือตัวแปร `DATA_FACTORY_STAGING`
 
 ```bash
 # รันการดึงข้อมูลหนึ่งรอบ: ตัดตัวซ้ำ ผ่านด่าน license และให้สภา 10 บอตตรวจ
-python3 factory.py scrape --nas-dir ~/nas-models/data-factory
+python3 factory.py scrape --staging-dir ~/data-factory-corpus
 
 # ส่งออกรายงานสิทธิ์ distillation และข้อมูลสังเคราะห์ของ open-weight model
 python3 factory.py distillation
-
-# sync ข้อมูลที่พักไว้บนเครื่องขึ้น NAS เมื่อ mount แล้ว
-python3 factory.py nas-sync
 ```
 
 ## ร่วมพัฒนา
