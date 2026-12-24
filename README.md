@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/banner.svg" alt="Data Factory × สมอง AI: เก็บทุกบทสนทนากับ AI ไว้ที่เดียว และมีสมองความรู้ที่ AI หลายค่ายใช้ร่วมกัน" width="100%"></p>
+<p align="center"><img src="assets/data-factory-brain.jpg" alt="Data Factory × สมอง AI: โรงงานที่รวมบทสนทนาจาก Claude Code, Codex, Gemini และ Antigravity คู่กับโครงข่ายสมอง 3D ที่ Claude, Codex, Gemini CLI, Hermes และ Local AI ใช้ร่วมกัน" width="100%"></p>
 
 # Data Factory × สมอง AI
 
@@ -11,7 +11,7 @@ repo นี้มีสองส่วน ใช้คู่กันหรื�
 | ส่วน | ได้อะไร | เริ่มตรงไหน |
 | --- | --- | --- |
 | **Data Factory** | รวมบทสนทนาจาก Claude Code, Codex, Gemini, ChatGPT และ agent อื่นไว้บนดิสก์ของคุณ ค้นได้ และเอาไป fine-tune ต่อได้ | [เริ่มใช้งานเร็ว](#เริ่มใช้งานเร็ว) |
-| **สมอง AI** (Second Brain) | เก็บความรู้ของคุณเป็นโน้ต `.md` ค้นแบบ GraphRAG ให้ agent อ่านและบันทึกผ่าน MCP วางบนเครื่องตัวเองหรือบน VPS ก็ได้ | [Second Brain](#second-brain) |
+| **สมอง AI** (Second Brain) | เก็บความรู้ของคุณเป็นโน้ต `.md` ค้นแบบ GraphRAG ให้ทั้ง AI บนคลาวด์และ Local AI อ่านและบันทึกผ่าน MCP วางบนเครื่องตัวเองหรือบน VPS ก็ได้ | [Second Brain](#second-brain) |
 
 สองส่วนเก็บข้อมูลแยกกัน บทสนทนาไม่ได้ไหลเข้าสมองเอง คุณหรือ agent เป็นคนเลือกว่าจะบันทึกอะไรลงสมอง
 
@@ -337,10 +337,11 @@ LM Studio ให้ endpoint เดียวกันที่ `http://localhost
 | แอป ChatGPT desktop | ผ่าน Codex | ใช้การตั้งค่า MCP ร่วมกับ Codex บนเครื่องเดียวกัน | [เอกสาร](https://learn.chatgpt.com/docs/extend/mcp) |
 | Gemini CLI | ได้ | `gemini mcp add` พร้อม header ด้านล่าง | รันกับ server นี้แล้ว |
 | Hermes Agent | ได้ | `url` และ `headers` ใต้ `mcp_servers` ใน `config.yaml` | รันแล้ว: `hermes mcp test` กับ v1.0.8 ต่อได้และแสดง tool ครบทั้งสามตัว ([เอกสาร](https://hermes-agent.nousresearch.com/docs/reference/mcp-config-reference)) |
+| Local AI: โมเดลจาก [Hugging Face](https://huggingface.co/models) ที่รันบนเครื่องคุณ | ได้ | LM Studio: `url` และ `headers` ใน `mcp.json` ด้านล่าง หรือ MCP client ของ `huggingface_hub` | รันแล้ว: Qwen3.5 9B บน `llama-server` ผ่าน `huggingface_hub` 2.8.0 เรียก `brain_search` และตอบจากโน้ตได้ ส่วน LM Studio มาจาก[เอกสาร](https://lmstudio.ai/docs/app/mcp) |
 | ChatGPT บนเว็บ | ไม่ได้ | custom MCP server ที่นั่นรับแค่ OAuth หรือไม่มีการยืนยันตัวตนเลย | [เอกสาร](https://developers.openai.com/api/docs/guides/custom-mcp-server) |
 | แอป Gemini | ไม่ได้ | ต้องใช้ OAuth และ custom app เปิดให้เฉพาะผู้ใช้ในสหรัฐอเมริกา | [เอกสาร](https://support.google.com/gemini/answer/17209137) |
 
-แถวที่เขียนว่ารันแล้ว คือต่อกับ server นี้จริง ส่วนแถวอื่นมาจากเอกสารของผู้ให้บริการแต่ละราย อ่านเมื่อ 2026-12-23
+แถวที่เขียนว่ารันแล้ว คือต่อกับ server นี้จริง ส่วนแถวอื่นมาจากเอกสารของผู้ให้บริการแต่ละราย อ่านเมื่อ 2026-12-23 (LM Studio: 2026-12-24)
 
 ```bash
 export DATA_FACTORY_TOKEN=$(python3 -c "import secrets; print(secrets.token_urlsafe(32))")
@@ -390,6 +391,12 @@ codex mcp add brain --url https://brain.example.com/mcp --bearer-token-env-var D
 
 ```bash
 gemini mcp add -s user -t http -H "Authorization: Bearer $DATA_FACTORY_TOKEN" brain https://brain.example.com/mcp
+```
+
+Local AI ใน LM Studio: เปิดแท็บ Program แล้วกด Install > Edit mcp.json ใส่ server นี้ และเลือกโมเดลที่เรียก tool ได้
+
+```json
+{ "mcpServers": { "brain": { "url": "https://brain.example.com/mcp", "headers": { "Authorization": "Bearer <token>" } } } }
 ```
 
 Codex อ่าน token จาก `DATA_FACTORY_TOKEN` ทุกครั้งที่เริ่ม จึงต้อง export ไว้ใน shell ที่คุณใช้รัน Codex ส่วน Claude Code และ Gemini CLI เก็บ header ไว้ใน config ของตัวเอง client อื่นที่รับ Streamable HTTP URL และ header ได้ ก็ต่อด้วยวิธีเดียวกัน
