@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 480" width="1280" height="480" font-family="'Avenir Next Condensed','DIN Condensed','Roboto Condensed','Arial Narrow','Helvetica Neue',Arial,sans-serif" role="img" aria-label="data-factory: every AI conversation you have ever had, in one factory on your own disk">
-<title>data-factory</title><rect width="1280" height="480" fill="#14171a"/><clipPath id="c"><rect width="1280" height="480"/></clipPath><g clip-path="url(#c)">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 480" width="1280" height="480" font-family="'Avenir Next Condensed','DIN Condensed','Roboto Condensed','Arial Narrow','Helvetica Neue',Arial,'Thonburi','Leelawadee UI','Noto Sans Thai',sans-serif" role="img" aria-label="Data Factory × สมอง AI: เก็บทุกบทสนทนากับ AI ไว้ที่เดียว และมีสมองความรู้ที่ AI หลายค่ายใช้ร่วมกัน">
+<title>Data Factory × สมอง AI</title><rect width="1280" height="480" fill="#14171a"/><clipPath id="c"><rect width="1280" height="480"/></clipPath><g clip-path="url(#c)">
 <line x1="838" y1="-952" x2="-1296" y2="280" stroke="#262c32" stroke-width="1.5"/>
 <line x1="838" y1="-952" x2="2972" y2="280" stroke="#262c32" stroke-width="1.5"/>
 <line x1="877" y1="-930" x2="-1257" y2="302" stroke="#262c32" stroke-width="1.5"/>
@@ -156,9 +156,10 @@
 <g transform="translate(1064,361)"><rect width="106" height="24" fill="#262c31"/><rect width="4" height="24" fill="#c9a063"/><text x="12" y="17" font-size="15" font-weight="600" fill="#e8ecef">train.jsonl</text></g>
 </g>
 <rect width="1280" height="8" fill="#f2c200"/>
-<text x="64" y="208" font-size="104" font-weight="700" fill="#f4f6f7" letter-spacing="1">data-factory</text>
-<text x="66" y="262" font-size="31" fill="#c9d1d7">Every AI conversation you have ever had,</text>
-<text x="66" y="302" font-size="31" fill="#c9d1d7">in one factory on your own disk.</text>
-<rect x="66" y="340" width="56" height="5" fill="#f2c200"/>
-<text x="66" y="384" font-size="22" fill="#93a0ab">Collect it. Search it. Train on it.</text>
+<text x="64" y="150" font-size="104" font-weight="700" fill="#f4f6f7" letter-spacing="1">Data Factory</text>
+<text x="64" y="258" font-size="88" font-weight="700" fill="#f2c200">× สมอง AI</text>
+<text x="66" y="318" font-size="28" fill="#c9d1d7">เก็บทุกบทสนทนากับ AI ไว้ที่เดียว</text>
+<text x="66" y="358" font-size="28" fill="#c9d1d7">มีสมองความรู้ที่ AI หลายค่ายใช้ร่วมกัน</text>
+<rect x="66" y="388" width="56" height="5" fill="#f2c200"/>
+<text x="66" y="430" font-size="22" fill="#93a0ab">.md + GraphRAG + MCP</text>
 </svg>
