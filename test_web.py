@@ -1,4 +1,4 @@
-"""Run: python test_web.py  (uses a temp store; touches nothing real). Runs in CI on Linux, macOS and Windows.
+"""Run: python test_web.py  (uses a temp store; touches nothing real). Runs in CI.
 Every note and conversation here is synthetic."""
 import base64, hashlib, http.client, json, os, re, socket, subprocess, sys, tempfile
 from pathlib import Path

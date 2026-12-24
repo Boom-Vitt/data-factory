@@ -1,4 +1,4 @@
-"""Run: python test_brain.py  (uses a temp store; touches nothing real). Runs in CI on Linux, macOS and Windows.
+"""Run: python test_brain.py  (uses a temp store; touches nothing real). Runs in CI.
 Every note here is synthetic."""
 import json, os, re, shutil, socket, subprocess, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
