@@ -301,15 +301,21 @@ def index_note(db, rel, text, mtime, size):
     return out
 
 
-def sync(db, full=False):
-    """Bring the index in line with the notes on disk: index new and changed notes, drop deleted ones.
-    full (and the very first run) starts from nothing and records the embedding backend in use."""
+def scan(folder):
+    """{relative path: (path, mtime, size)} for every note in folder."""
     disk = {}
-    for p in sorted(NOTES.rglob("*.md")):
-        rel = p.relative_to(NOTES)
+    for p in sorted(folder.rglob("*.md")):
+        rel = p.relative_to(folder)
         if p.is_file() and not any(part.startswith(".") for part in rel.parts):  # .obsidian, .trash
             st = p.stat()
             disk[rel.as_posix()] = (p, st.st_mtime_ns, st.st_size)
+    return disk
+
+
+def sync(db, full=False):
+    """Bring the index in line with the notes on disk: index new and changed notes, drop deleted ones.
+    full (and the very first run) starts from nothing and records the embedding backend in use."""
+    disk = scan(NOTES)
     (url, model), built = backend(db)
     fresh = full or not meta(db, "embed")
     if fresh:
@@ -622,3 +628,39 @@ def graph(entity=None):
             width = max(len(a) for a, _ in lines[:100])
             out += [f"  {a:{width}}  {b}" for a, b in lines[:100]]
         return "\n".join(out)
+
+
+def overview(folder):
+    """The notes in folder as points and lines, for the web page: notes, links between two notes, and the entities and
+    tags that several notes share. Indexed in memory from the notes themselves: it writes nothing, a missing or broken
+    index.db does not matter, and no embedding server is called."""
+    notes, links, shared, unread = [], set(), {}, 0
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.executescript(SQL)
+        for rel, (p, mtime, size) in scan(folder).items():
+            try:
+                text = redact(p.read_text(encoding="utf-8-sig", errors="replace"))  # folder may never have been through brain add
+                index_note(db, rel, text, mtime, size)
+            except (OSError, ValueError):  # no permission, just deleted, or a file name that is not valid text
+                unread += 1
+                continue
+            title = frontmatter(text.split("\n"))[0].get("title") or [(Path(rel).stem, 0)]
+            passages = db.execute("SELECT content FROM gv_nodes WHERE path=? AND kind='chunk' ORDER BY line", (rel,))
+            body = "\n".join(t for (c,) in passages for t in c.splitlines() if not HEADING.match(t))
+            body = " ".join(WIKILINK.sub(r"\2", body).split())
+            notes.append({"title": title[0][0], "path": rel, "text": body[:300] + "…" * (len(body) > 300)})
+        number = {n["path"]: i for i, n in enumerate(notes)}
+        named = defaultdict(list)  # entity -> the notes with that name
+        for path, i in number.items():
+            named["e:" + norm(Path(path).stem)].append(i)
+        for path, src, dst, src_label, dst_label in db.execute(
+                "SELECT path, src_id, dst_id, src_label, dst_label FROM gv_edges WHERE substr(dst_id, 1, 2) != 'c:' ORDER BY path, line"):
+            i = number[path]
+            pairs = [(a, b) for a in named.get(src, ()) for b in named.get(dst, ())]
+            for eid, label in ((src, src_label), (dst, dst_label)):
+                pairs += [(i, j) for j in named.get(eid, ())]
+                if eid.startswith("e:") and eid not in named:
+                    shared.setdefault(eid, (label, set()))[1].add(i)
+            links |= {(min(a, b), max(a, b)) for a, b in pairs if a != b}
+    return {"notes": notes, "links": sorted(links), "unread": unread,
+            "shared": [[label, sorted(who)] for label, who in shared.values() if len(who) > 1]}

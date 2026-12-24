@@ -9,6 +9,7 @@
   factory.py label [--yes]      show what labelling would send to an AI agent; with --yes, send it (opt-in)
   factory.py search QUERY       find past questions and results
   factory.py show               open the factory page (a local HTML view of the store)
+  factory.py web                the factory page and the brain in 3D, side by side, on this computer only (see web.py)
   factory.py brain add|build|search|graph   a Second Brain of .md notes with GraphRAG search (see brain.py)
   factory.py mcp                run as an MCP server (factory_log, factory_search, factory_show,
                                 brain_save, brain_search, brain_graph)
@@ -559,21 +560,7 @@ def add_ocr(folder):
 
 # --- the factory page ---------------------------------------------------------
 
-PAGE = """<!doctype html><html lang="en"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="120">
-<title>data-factory</title><style>
-:root{--bg:#e6e9eb;--ink:#14171a;--dim:#56606a;--line:#c3c9ce;--floor:#d3d8dc;--joint:#bcc3c9;--wall:#aeb6bd;
---belt:#2a2e32;--hazard:#f2c200;--glow:#fff6c9;--tag:#ffffff;--ok:#2f7d6b;--bad:#a63f2b;--rz:40deg;--rx:58deg;--s:1}
-@media(prefers-color-scheme:dark){:root{--bg:#14171a;--ink:#e8ecef;--dim:#9aa6b0;--line:#2c3339;--floor:#1f2428;
---joint:#2b3238;--wall:#59636c;--belt:#0b0d0e;--glow:#ffd96a;--tag:#262c31;--ok:#3d9c86;--bad:#c9573f}}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Sukhumvit Set",Thonburi,sans-serif}
-main{max-width:1040px;margin:0 auto;padding:28px 16px 56px}
-h1,h2,h3,.tag b,.n,.chip{font-family:"Avenir Next Condensed","DIN Condensed","Roboto Condensed","Arial Narrow",system-ui,sans-serif}
-h1{font-size:44px;line-height:1;margin:0;font-weight:700;letter-spacing:.01em}
-.sub{margin:10px 0 0;max-width:68ch;font-size:18px}.note,.lead{color:var(--dim);margin:4px 0 0;max-width:70ch;font-size:15px}
-h2{font-size:26px;font-weight:600;margin:44px 0 0}.lead{margin-bottom:12px}
-.stage{position:relative;height:calc(__SH__px*var(--s));margin:18px 0 0;overflow:hidden;background:var(--floor);
+FLOOR_CSS = """.stage{position:relative;height:calc(__SH__px*var(--s));margin:18px 0 0;overflow:hidden;background:var(--floor);
 border-top:6px solid var(--hazard);perspective:1800px;cursor:grab;touch-action:pan-y;user-select:none;-webkit-user-select:none}
 .stage:active{cursor:grabbing}
 .world{position:absolute;left:50%;top:57%;width:__GW__px;height:__GD__px;margin:calc(__GD__px/-2) 0 0 calc(__GW__px/-2);
@@ -605,7 +592,31 @@ border-left:4px solid var(--c,var(--hazard));box-shadow:0 1px 0 rgba(0,0,0,.25)}
 @keyframes puff{0%{opacity:0;transform:translateZ(var(--z)) rotateZ(calc(-1*var(--rz))) rotateX(calc(-1*var(--rx))) scale(.5)}
 15%{opacity:.45}100%{opacity:0;transform:translateZ(calc(var(--z) + 120px)) rotateZ(calc(-1*var(--rz))) rotateX(calc(-1*var(--rx))) scale(2)}}
 @media(prefers-reduced-motion:reduce){.rider,.puff{animation:none}}
-.ctl{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0 0}
+"""  # the 3D floor and its drag script are also part of the joint page in web.py
+FLOOR_JS = """const st=document.querySelector('.stage'),R=document.documentElement.style;let rz=40,rx=58;
+try{[rz,rx]=JSON.parse(sessionStorage.df)}catch(e){}
+const set=()=>{R.setProperty('--rz',rz+'deg');R.setProperty('--rx',rx+'deg');try{sessionStorage.df=JSON.stringify([rz,rx])}catch(e){}};
+const fit=()=>R.setProperty('--s',Math.min(1,st.clientWidth/__FIT__));
+st.onpointerdown=e=>{st.setPointerCapture(e.pointerId);let x=e.clientX,y=e.clientY;
+st.onpointermove=m=>{rz-=(m.clientX-x)*.4;rx=Math.max(30,Math.min(80,rx-(m.clientY-y)*.3));x=m.clientX;y=m.clientY;set()}};
+st.onpointerup=st.onpointercancel=()=>st.onpointermove=null;addEventListener('resize',fit);fit();set();
+document.querySelectorAll('.ctl button').forEach(b=>b.onclick=()=>{+b.dataset.d?rz+=+b.dataset.d:(rz=40,rx=58);set()});
+"""
+PAGE = """<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="120">
+<title>data-factory</title><style>
+:root{--bg:#e6e9eb;--ink:#14171a;--dim:#56606a;--line:#c3c9ce;--floor:#d3d8dc;--joint:#bcc3c9;--wall:#aeb6bd;
+--belt:#2a2e32;--hazard:#f2c200;--glow:#fff6c9;--tag:#ffffff;--ok:#2f7d6b;--bad:#a63f2b;--rz:40deg;--rx:58deg;--s:1}
+@media(prefers-color-scheme:dark){:root{--bg:#14171a;--ink:#e8ecef;--dim:#9aa6b0;--line:#2c3339;--floor:#1f2428;
+--joint:#2b3238;--wall:#59636c;--belt:#0b0d0e;--glow:#ffd96a;--tag:#262c31;--ok:#3d9c86;--bad:#c9573f}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Sukhumvit Set",Thonburi,sans-serif}
+main{max-width:1040px;margin:0 auto;padding:28px 16px 56px}
+h1,h2,h3,.tag b,.n,.chip{font-family:"Avenir Next Condensed","DIN Condensed","Roboto Condensed","Arial Narrow",system-ui,sans-serif}
+h1{font-size:44px;line-height:1;margin:0;font-weight:700;letter-spacing:.01em}
+.sub{margin:10px 0 0;max-width:68ch;font-size:18px}.note,.lead{color:var(--dim);margin:4px 0 0;max-width:70ch;font-size:15px}
+h2{font-size:26px;font-weight:600;margin:44px 0 0}.lead{margin-bottom:12px}
+""" + FLOOR_CSS + """.ctl{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0 0}
 .ctl span{color:var(--dim);font-size:15px;margin-right:auto;max-width:60ch}
 button{font:inherit;font-size:15px;color:var(--ink);background:var(--tag);border:1px solid var(--line);padding:6px 14px;cursor:pointer}
 button:hover{border-color:var(--ink)}button:focus-visible{outline:3px solid var(--hazard);outline-offset:2px}
@@ -642,15 +653,7 @@ th{font-size:14px;color:var(--dim);font-weight:500;border-top:2px solid var(--in
 <h2>Latest conversations</h2><div class="box"><table><tr><th>Last activity</th><th>Agent</th><th>It started with</th></tr>__RECENT__</table></div>
 <footer>Stored in __STORE__</footer></main>
 <script>
-const st=document.querySelector('.stage'),R=document.documentElement.style;let rz=40,rx=58;
-try{[rz,rx]=JSON.parse(sessionStorage.df)}catch(e){}
-const set=()=>{R.setProperty('--rz',rz+'deg');R.setProperty('--rx',rx+'deg');try{sessionStorage.df=JSON.stringify([rz,rx])}catch(e){}};
-const fit=()=>R.setProperty('--s',Math.min(1,st.clientWidth/__FIT__));
-st.onpointerdown=e=>{st.setPointerCapture(e.pointerId);let x=e.clientX,y=e.clientY;
-st.onpointermove=m=>{rz-=(m.clientX-x)*.4;rx=Math.max(30,Math.min(80,rx-(m.clientY-y)*.3));x=m.clientX;y=m.clientY;set()}};
-st.onpointerup=st.onpointercancel=()=>st.onpointermove=null;addEventListener('resize',fit);fit();set();
-document.querySelectorAll('.ctl button').forEach(b=>b.onclick=()=>{+b.dataset.d?rz+=+b.dataset.d:(rz=40,rx=58);set()});
-const ago=new Intl.RelativeTimeFormat('en',{numeric:'auto'});
+""" + FLOOR_JS + """const ago=new Intl.RelativeTimeFormat('en',{numeric:'auto'});
 document.querySelectorAll('[data-t]').forEach(e=>{const s=e.dataset.t-Date.now()/1000,a=Math.abs(s);
 const [n,u]=a<3600?[s/60,'minute']:a<86400?[s/3600,'hour']:[s/86400,'day'];e.title=e.textContent;e.textContent=ago.format(Math.round(n),u)});
 </script></html>"""
@@ -659,6 +662,11 @@ PAINTS = ["#2f7d6b", "#2b5fa8", "#a63f2b", "#6a5a9c", "#b07a1e", "#1f7f8c", "#8a
 CRATE = "#c9a063"
 NAMES = {"claude-code": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI", "antigravity": "Antigravity",
          "chatgpt": "ChatGPT", "claude-chat": "Claude chat", "grok": "Grok", "cowork": "Cowork"}
+
+
+def english(text, **values):
+    """The page's own words. web.py passes a function that says the same in Thai."""
+    return text.format(**values)
 
 
 def nice(source):
@@ -682,10 +690,10 @@ def riders(x, y, length, seconds, c):
         f'--dl:{-seconds * k / 3:.1f}s">{cube(0, 0, 12, 12, 10, c)}</div>' for k in range(3))
 
 
-def scene(agents, total, pairs_n):
+def scene(agents, total, pairs_n, say=english):
     """The factory floor: one machine per agent, belts into the factory, crates of training pairs out.
     Returns (html, floor width, floor depth). Units are px on the floor plane; z is up."""
-    agents = agents or [("nothing collected yet", 0, 0)]
+    agents = agents or [(say("nothing collected yet"), 0, 0)]
     n = len(agents)
     slot = max(52, min(96, 440 // n))  # floor depth per machine
     mw, depth, fx, fw, fh = slot * .62, n * slot, 420, 190, 110
@@ -699,7 +707,7 @@ def scene(agents, total, pairs_n):
         parts += [cube(40, y + (slot - mw) / 2, mw, mw, h, c),
                   cube(40 + mw, y + slot / 2 - 9, fx - 40 - mw, 18, 8, "var(--belt)"),
                   riders(40 + mw / 2, y + slot / 2 - 6, fx - 20 - mw / 2, seconds, c),
-                  tag(40 + mw / 2, y + slot / 2, h + 10, nice(name), f"{m:,} messages", c)]
+                  tag(40 + mw / 2, y + slot / 2, h + 10, nice(name), say("{n:,} messages", n=m), c)]
     parts += [
         cube(fx, 40, fw, depth, fh, "var(--wall)", cls="fac"),
         cube(fx - 8, 32, fw + 16, depth + 16, 8, "var(--hazard)", z=fh),            # roof
@@ -708,13 +716,13 @@ def scene(agents, total, pairs_n):
         f'<div class="puff" style="--x:{fx + fw - 41}px;--y:61px;--z:{fh + 96}px;--dl:0s"></div>',
         f'<div class="puff" style="--x:{fx + fw - 41}px;--y:61px;--z:{fh + 96}px;--dl:-2.5s"></div>',
         f'<div class="puff" style="--x:{fx + fw - 41}px;--y:95px;--z:{fh + 74}px;--dl:-1.2s"></div>',
-        tag(fx + fw / 2 - 20, cy + 10, fh + 22, "data-factory", f"{total:,} messages stored"),
+        tag(fx + fw / 2 - 20, cy + 10, fh + 22, "data-factory", say("{n:,} messages stored", n=total)),
         cube(fx + fw, cy - 9, 120, 18, 8, "var(--belt)"),                           # outbound belt
         riders(fx + fw - 14, cy - 6, 126, 5, CRATE),
         f'<div class="zone" style="left:{fx + fw + 108}px;top:{cy - 52:.0f}px;width:104px;height:104px"></div>',
         cube(fx + fw + 122, cy - 38, 34, 34, 28, CRATE), cube(fx + fw + 122, cy + 4, 34, 34, 28, CRATE),
         cube(fx + fw + 162, cy - 18, 34, 34, 28, CRATE), cube(fx + fw + 130, cy - 18, 34, 34, 28, CRATE, z=28),
-        tag(fx + fw + 160, cy, 70, "Training pairs", f"{pairs_n:,} ready", CRATE),
+        tag(fx + fw + 160, cy, 70, say("Training pairs"), say("{n:,} ready", n=pairs_n), CRATE),
     ]
     return "".join(parts), fx + fw + 250, depth + 80
 
@@ -742,7 +750,7 @@ def kind(session_file, prompt):
     return "steer" if len(lo) < 60 else "asked"
 
 
-def profile():
+def tally():
     """Count what kinds of question-and-answer examples the store holds, for the training advice."""
     c = dict.fromkeys(("asked", "thai", "steer", "brief", "review", "summary", "ocr", "ocr_pairs", "ocr_test"), 0)
     for p in (STORE / "ocr").glob("*.jsonl"):
@@ -756,6 +764,12 @@ def profile():
             if k == "asked":
                 c["thai"] += bool(THAI.search(prompt))
                 c["review"] += bool(re.search(r"review|audit|ตรวจ", prompt.lower()))
+    return c
+
+
+def profile():
+    """Count, and keep the counts for the factory page."""
+    c = tally()
     STORE.mkdir(parents=True, exist_ok=True)
     (STORE / "profile.json").write_text(json.dumps(c), encoding="utf-8")
     return c
@@ -765,7 +779,7 @@ STATUS = {"ready": "Ready now", "prep": "Needs preparation", "more": "Needs more
           "missing": "Not collected yet", "no": "Not recommended"}
 
 
-def recommendations(c, messages):
+def recommendations(c, messages, say=english):
     """What this store can train. Base models are open-weight releases checked 2026-11; update as they change."""
     typed = c["asked"] + c["steer"]
     rows = [  # title, what it gives you, examples you have, sensible minimum, forced status, start from, next step
@@ -786,11 +800,11 @@ def recommendations(c, messages):
         ("A Thai assistant in your own words", "Answers Thai requests the way you ask and the way you like them answered.",
          c["thai"], 3000, None, "Start from Qwen3.5-9B or Gemma 4 12B with LoRA",
          "Keep collecting, and import your ChatGPT and Gemini history."),
-        ("Read Thai text from images (OCR)", f"A small vision model that replaces paid OCR calls. The factory saw {c['ocr']:,} of them.",
+        ("Read Thai text from images (OCR)", say("A small vision model that replaces paid OCR calls. The factory saw {n:,} of them.", n=c["ocr"]),
          c.get("ocr_pairs", 0), 2000, None if c.get("ocr_pairs") else "missing",
          "Start from Typhoon OCR2 (2B) or dots.mocr with LoRA. Smaller: PaddleOCR-VL-1.6 (0.9B) or Nemotron 3.5 Parse (0.6B); test their Thai first",
-         f"{c.get('ocr_test', 0):,} more pairs are held out as a test set. Never train on those." if c.get("ocr_pairs")
-         else "Index a folder of images and their correct text: factory.py ocr FOLDER"),
+         say("{n:,} more pairs are held out as a test set. Never train on those.", n=c.get("ocr_test", 0)) if c.get("ocr_pairs")
+         else say("Index a folder of images and their correct text: factory.py ocr FOLDER")),
         ("Thai speech to text", "Transcribe Thai speech and dialects without a paid service.",
          0, 0, "missing", "Start from Typhoon ASR Real-time (115M) or Typhoon Whisper Turbo; Typhoon Isan for the Isan dialect", "Add audio clips together with their correct transcripts."),
         ("Replace your coding agent", "A local model that edits code and runs tools the way Claude Code or Codex does.",
@@ -803,29 +817,29 @@ def recommendations(c, messages):
         meter = ""
         if target:
             meter = (f'<div class="meter"><i style="width:{min(100, 100 * have / target):.0f}%"></i></div>'
-                     f'<p class="cnt">' + (f"{have:,} examples; {target:,} is enough" if have >= target
-                                      else f"{have:,} of {target:,} examples") + "</p>")
+                     f'<p class="cnt">' + say("{have:,} examples; {target:,} is enough" if have >= target
+                                         else "{have:,} of {target:,} examples", have=have, target=target) + "</p>")
         elif have:
-            meter = f'<p class="cnt">{have:,} messages to search</p>'
-        out += (f'<li class="rec s-{status}"><div><h3>{e(title)}</h3><p>{e(what)}</p><p class="next">{e(step)}</p></div>'
-                f'<div><span class="chip">{STATUS[status]}</span>{meter}<p class="model">{e(model)}</p></div></li>')
+            meter = f'<p class="cnt">{say("{n:,} messages to search", n=have)}</p>'
+        out += (f'<li class="rec s-{status}"><div><h3>{e(say(title))}</h3><p>{e(say(what))}</p><p class="next">{e(say(step))}</p></div>'
+                f'<div><span class="chip">{say(STATUS[status])}</span>{meter}<p class="model">{e(say(model))}</p></div></li>')
     return out
 
 
-def more_sources(have):
+def more_sources(have, say=english):
     """How to bring in agents that are not in the store yet."""
     here = Path(__file__).resolve()
     tips = [
-        ("chatgpt", f"<b>ChatGPT:</b> ask for your data export in its settings, then run <code>python3 {html.escape(str(here))} import export.zip</code>"),
-        ("claude-chat", f"<b>Claude chat:</b> export your data in its settings, then run <code>python3 {html.escape(str(here))} import conversations.json</code>"),
-        ("grok", "<b>Grok, Cowork and others:</b> connect this factory to them as an MCP server and ask them to save each answer with <code>factory_log</code>"),
+        ("chatgpt", say("<b>ChatGPT:</b> ask for your data export in its settings, then run <code>python3 {me} import export.zip</code>", me=html.escape(str(here)))),
+        ("claude-chat", say("<b>Claude chat:</b> export your data in its settings, then run <code>python3 {me} import conversations.json</code>", me=html.escape(str(here)))),
+        ("grok", say("<b>Grok, Cowork and others:</b> connect this factory to them as an MCP server and ask them to save each answer with <code>factory_log</code>")),
     ]
     out = "".join(f"<li>{tip}</li>" for key, tip in tips if key not in have)
-    return out or "<li>Every agent this factory knows about is already sending conversations in.</li>"
+    return out or f"<li>{say('Every agent this factory knows about is already sending conversations in.')}</li>"
 
 
-def dashboard():
-    """Rebuild the one-page HTML view of the store. Returns its path."""
+def facts(count, say=english):
+    """What fills the page. count (profile, or tally to write nothing) runs if no counts are kept yet."""
     # ponytail: rescans every session file on each rebuild (fine at ~100 MB). Cache counts if it grows to GBs.
     e = html.escape
     files = sorted(SESSIONS.glob("*/*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
@@ -844,7 +858,7 @@ def dashboard():
     recent = ""
     for p in files[:25]:
         first = next((r for r in lines(p) if r.get("role") == "user"), {})
-        snippet = " ".join(str(first.get("text") or "(no prompt)").split())[:160]
+        snippet = " ".join(str(first.get("text") or say("(no prompt)")).split())[:160]
         mtime = p.stat().st_mtime
         recent += (f'<tr style="--c:{paint[p.parent.name]}"><td class="t" data-t="{mtime:.0f}">'
                    f'{datetime.fromtimestamp(mtime):%Y-%m-%d %H:%M}</td>'
@@ -853,25 +867,33 @@ def dashboard():
     try:  # written by collect; counting needs a full parse, too slow for every tool call
         counts = json.loads((STORE / "profile.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        counts = profile()
+        counts = count()
     media_n = sum(1 for _ in MEDIA.glob("*/*"))
     label_n = len(labels())
-    floor, gw, gd = scene(agents, total, pairs_n)
-    fill = {
+    floor, gw, gd = scene(agents, total, pairs_n, say)
+    return {
         "__NOW__": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "__SESSIONS__": f"{len(files):,}", "__MESSAGES__": f"{total:,}", "__PAIRS__": f"{pairs_n:,}",
-        "__NSOURCES__": f"{len(per)} AI agent" + "s" * (len(per) != 1), "__STORE__": e(str(STORE)),
+        "__NSOURCES__": say("{n} AI agent" if len(per) == 1 else "{n} AI agents", n=len(per)), "__STORE__": e(str(STORE)),
         "__SCENE__": floor, "__GW__": str(gw), "__GD__": str(gd),
         "__SH__": f"{(gw + gd) * .36 + 140:.0f}", "__FIT__": f"{(gw + gd) * .72:.0f}",
-        "__OCRLINE__": (f" It also indexes {counts['ocr_pairs']:,} images with their correct text for OCR training." if counts.get("ocr_pairs") else "")
-        + (f" {media_n:,} images and files you pasted into chats are kept too." if media_n else ""),
-        "__RECS__": recommendations(counts, total), "__MORE__": more_sources(per),
-        "__LABELS__": (f"An AI agent has labelled {label_n:,} of your typed requests by task, difficulty and answer quality."
-                       if label_n else "None of your requests are labelled yet; <code>factory.py label</code> shows what labelling would send, and sends nothing."),
-        "__SOURCES__": sources or '<tr><td colspan="4">Nothing collected yet. Run: factory.py collect</td></tr>',
-        "__RECENT__": recent or '<tr><td colspan="3">No conversations yet.</td></tr>',
+        "__OCRLINE__": (say(" It also indexes {n:,} images with their correct text for OCR training.", n=counts["ocr_pairs"]) if counts.get("ocr_pairs") else "")
+        + (say(" {n:,} images and files you pasted into chats are kept too.", n=media_n) if media_n else ""),
+        "__RECS__": recommendations(counts, total, say), "__MORE__": more_sources(per, say),
+        "__LABELS__": (say("An AI agent has labelled {n:,} of your typed requests by task, difficulty and answer quality.", n=label_n)
+                       if label_n else say("None of your requests are labelled yet; <code>factory.py label</code> shows what labelling would send, and sends nothing.")),
+        "__SOURCES__": sources or f'<tr><td colspan="4">{say("Nothing collected yet. Run: factory.py collect")}</td></tr>',
+        "__RECENT__": recent or f'<tr><td colspan="3">{say("No conversations yet.")}</td></tr>',
     }
-    page = re.sub("|".join(fill), lambda m: fill[m.group()], PAGE)
+
+
+def render(fill, page=PAGE):
+    return re.sub("|".join(fill), lambda m: fill[m.group()], page)
+
+
+def dashboard():
+    """Rebuild the factory page. Returns its path."""
+    page = render(facts(profile))
     STORE.mkdir(parents=True, exist_ok=True)
     out = STORE / "index.html"
     tmp = out.with_suffix(".tmp")
@@ -997,13 +1019,27 @@ def mcp():
         print(json.dumps(rpc(req)), file=out, flush=True)
 
 
+def drain(conn):
+    """Discard what a refused client still sends, for a few seconds. Closing on unread bytes resets the connection, and
+    the client (or a proxy in front, as a 502) loses the reply."""
+    import socket, time
+    end = time.monotonic() + 3
+    try:
+        conn.shutdown(socket.SHUT_WR)
+        conn.settimeout(1)
+        while time.monotonic() < end and conn.recv(1 << 16):
+            pass
+    except OSError:
+        pass
+
+
 MAX_BODY = 1 << 20  # bytes in one request; a note bigger than this belongs in brain add
 
 
 def mcp_http(host="127.0.0.1", port=8765):
     """MCP over Streamable HTTP (JSON replies, no SSE stream) with only the brain tools, for a brain on a server.
     Anything but loopback needs DATA_FACTORY_TOKEN, and then every request needs it as a bearer token."""
-    import hmac, ipaddress, socket, threading, time
+    import hmac, ipaddress, socket, threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     token = os.environ.get("DATA_FACTORY_TOKEN", "")
     try:
@@ -1032,17 +1068,9 @@ def mcp_http(host="127.0.0.1", port=8765):
             self.wfile.write(data)
 
         def refuse(self, code, headers=()):
-            """Reply and close without reading the body. Closing on unread bytes resets the connection, and the client
-            (or a proxy in front, as a 502) loses the reply, so first discard what it still sends, for a few seconds."""
+            """Reply and close without reading the body."""
             self.reply(code, headers=[("Connection", "close"), *headers])
-            end = time.monotonic() + 3
-            try:
-                self.connection.shutdown(socket.SHUT_WR)
-                self.connection.settimeout(1)
-                while time.monotonic() < end and self.connection.recv(1 << 16):
-                    pass
-            except OSError:
-                pass
+            drain(self.connection)
 
         def allowed(self):
             auth = self.headers.get("Authorization", "")
@@ -1165,6 +1193,9 @@ def main():
     s.add_argument("query")
     s.add_argument("-n", "--limit", type=int, default=20)
     sub.add_parser("show")
+    wb = sub.add_parser("web", help="the factory and the 3D brain side by side, on this computer only")
+    wb.add_argument("--port", type=int, default=8766)
+    wb.add_argument("--notes", metavar="FOLDER", help="show the notes in FOLDER instead of the brain's own, e.g. a backup")
     sub.add_parser("install").add_argument("only", nargs="*", metavar="NAME", help="e.g. claude, codex, gemini")
     mc = sub.add_parser("mcp")
     mc.add_argument("--http", action="store_true", help="serve the brain tools over HTTP instead of stdio")
@@ -1226,6 +1257,9 @@ def main():
         install(a.only)
     elif a.cmd == "show":
         print(show())
+    elif a.cmd == "web":
+        import web as page  # web() above reads a web export
+        page.serve(a.port, a.notes)
     elif a.cmd == "mcp":
         mcp_http(a.host, a.port) if a.http else mcp()
     elif a.cmd == "brain":

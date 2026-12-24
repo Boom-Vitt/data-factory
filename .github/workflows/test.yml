@@ -30,3 +30,4 @@ jobs:
       - run: python test_factory.py
       - run: python test_corpus_factory.py
       - run: python test_brain.py
+      - run: python test_web.py
