@@ -29,7 +29,7 @@ assert cf.classify_license("odc-by,cc-by-4.0")[0] == "free_commercial"
 
 # 2. End-to-end offline scraping round with license separation, secret redaction, quality & dedup
 tmp = Path(tempfile.mkdtemp())
-root = tmp / "nas-factory"
+root = tmp / "corpus"
 mirror = tmp / "mirror"
 secret = "sk-" + "z" * 30
 
@@ -170,10 +170,10 @@ st2 = res2["last_round_stats"]
 assert st2["approved_free_commercial"] == 0 and st2["approved_sharealike"] == 0, st2
 assert st2["duplicates"] == len(candidates), st2
 
-# 4. Staging-to-NAS sync test
-nas_sim = tmp / "simulated-nas"
-ok, copied, msg = cf.sync_staging_to_nas(staging_dir=root, nas_dir=nas_sim)
-assert ok and copied >= 5 and (nas_sim / "index.json").exists(), (ok, copied, msg)
+# 4. The catalog exported to the public repo never carries this machine's paths
+assert cf.resolve_root(tmp / "new-corpus").is_dir()
+for exported in cf.export_repo_catalog(root, repo_dir=tmp / "repo").iterdir():
+    assert str(tmp) not in exported.read_text(encoding="utf-8"), exported.name
 
 # 5. Tightened anti-slop, off-topic, cross-owner mirror dedup, and secret/Unicode redaction checks
 assert not cf.is_relevant({
@@ -308,7 +308,7 @@ trunc_yaml_score, trunc_yaml_notes = cf.score_quality({
     "content": "Dataset: x/rerank\nDescription: ---\ndataset_info:\n  features:\n  - name: query\n    dtype: string\n  - name: positive\n    dtype: string\n  splits:\n  - name: train\n    num_bytes: 12345",
 }, "free_commercial")
 assert trunc_yaml_score < 60 and "boilerplate_or_empty_description" in trunc_yaml_notes, (trunc_yaml_score, trunc_yaml_notes)
-assert "[EMAIL_REDACTED]" in cf.redact("Contact maintainer at kobkrit@iapp.co.th or wannaphong@yahoo.com")
+assert "[EMAIL_REDACTED]" in cf.redact("Contact maintainer at somchai@example.co.th or somying@example.com")
 assert not cf.is_relevant({
     "source": "arxiv",
     "category": "thai_speech",
@@ -782,12 +782,12 @@ depr_score, depr_notes = cf.score_quality({
 assert depr_score < 60 and "deprecated_or_redirect_stub" in depr_notes, (depr_score, depr_notes)
 
 # 15. DF-07 Secret redaction (driver-suffixed DB URIs, slash passwords, truncated PEM) & Thai false-positive/false-negative guards
-db_drv = "DATABASE_URL=mysql+pymysql://wiestell:wiestell@db:3306/wiestell_test"
-db_slash = "mysql://username:otS33+tb/e4=@localhost:3306/database"
+db_drv = "DATABASE_URL=mysql+pymysql://appuser:appuser@db:3306/appuser_test"
+db_slash = "mysql://username:fakePw+ab/c1=@localhost:3306/database"
 trunc_pem = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7"
 sast_pat = "SAST rule checks for -----BEGIN PRIVATE KEY----- header strings."
-assert "wiestell:wiestell" not in cf.redact(db_drv) and "[REDACTED]" in cf.redact(db_drv)
-assert "otS33+tb/e4=" not in cf.redact(db_slash) and "[REDACTED]" in cf.redact(db_slash)
+assert "appuser:appuser" not in cf.redact(db_drv) and "[REDACTED]" in cf.redact(db_drv)
+assert "fakePw+ab/c1=" not in cf.redact(db_slash) and "[REDACTED]" in cf.redact(db_slash)
 assert "MIIEvQIBADAN" not in cf.redact(trunc_pem) and "[REDACTED]" in cf.redact(trunc_pem)
 assert "-----BEGIN PRIVATE KEY-----" in cf.redact(sast_pat), "Benign SAST pattern without key body should remain"
 
@@ -954,7 +954,7 @@ assert not cf.is_relevant({
     "source": "github", "category": "cyber_yellow", "title": "upgundecha/howtheysre", "tags": ["sre"],
     "content": "Description: A curated collection of publicly available resources on how technology companies do SRE and handle vulnerability incidents.",
 })
-assert "[TH_ID_REDACTED]" in cf.redact("พนักงาน เลขบัตร 6-7913-36524-39-4 ติดต่อ")
+assert "[TH_ID_REDACTED]" in cf.redact("พนักงาน เลขบัตร 6-6666-66666-66-0 ติดต่อ")
 assert "[REDACTED]" in cf.redact("Authorization: Bearer YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXo=")
 
 # 19. DF-10 Council audit quarantines (Azure OpenAI GPT-4, Claude Sonnet 4.6 relabeling, OpenAI O1 reasoning traces)

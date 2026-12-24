@@ -1,7 +1,6 @@
 # 10-Bot Data Factory Council — round-20261202-132217
 
 - **Timestamp**: 2026-12-02T13:24:30.140853+00:00
-- **Active Store**: `/Users/boombignose-server-macmini-001/OpenBot/Shared/data-factory-nas` (Local staging; NAS target /Users/boombignose-server-macmini-001/nas-models/data-factory pending reconnect)
 - **Candidates Scraped**: 150 | **Duplicates Dropped**: 133
 - **Approved Free Commercial (RAG + Fine-tune)**: 2
 - **Approved ShareAlike (RAG only, flagged)**: 0
@@ -18,7 +17,7 @@
 - **DF-06 (License & Distillation Counsel)**: Enforces strict Free Commercial vs ShareAlike vs To-Buy separation and distillation compliance.
 - **DF-07 (Quality & Dedup Critic)**: Devil's advocate: rejects slop, duplicates, thin stubs, outdated noise, and unredacted secrets.
 - **DF-08 (Paper & Technique Synthesizer)**: Structures approved items into clean RAG chunks and high-signal SFT messages pairs.
-- **DF-09 (NAS & Pipeline Engineer)**: Verifies SHA-256 integrity, SQLite dedup index, and NAS storage/sync health.
+- **DF-09 (Storage & Pipeline Engineer)**: Verifies SHA-256 integrity, SQLite dedup index, and storage health.
 - **DF-10 (Council Judge & Editor)**: Tallies 10-bot consensus votes, issues final round verdict, and tracks gaps for next 5h run.
 
 ## Approved Items by Category
