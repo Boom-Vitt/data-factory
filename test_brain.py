@@ -414,6 +414,27 @@ assert KEY not in (brain.NOTES / "Vault keys.md").read_text(encoding="utf-8")
 (tmp / ".hidden notes" / "zeppelin.md").write_text("Zeppelins float on hydrogen.\n", encoding="utf-8")
 brain.add(tmp / ".hidden notes")
 assert "hidden notes/zeppelin.md" in paths(brain.retrieve("zeppelins")), brain.retrieve("zeppelins")
+# notes it may not read: brain add says which path and exits 1, never a false "0 copied" (the upload may be deleted next)
+if os.name != "nt" and os.geteuid() != 0:  # Windows and root ignore these permissions
+    locked = tmp / "locked"
+    for d in ("folder", "file/notes", "sub/notes/deep", "sub/notes/.hidden", "empty"):
+        (locked / d).mkdir(parents=True)
+    for p in ("folder/a.md", "file/notes/a.md", "file/notes/b.md", "sub/notes/a.md", "sub/notes/deep/b.md", "sub/notes/.hidden/c.md"):
+        (locked / p).write_text(f"# {p}\n\nnot readable\n", encoding="utf-8")
+    (locked / "empty" / "photo.jpg").write_bytes(b"")
+    # each folder to add, and the path its error must name
+    blocked = {"folder": locked / "folder", "file/notes": locked / "file/notes/b.md", "sub/notes": locked / "sub/notes/deep"}
+    for p in [*blocked.values(), locked / "sub/notes/.hidden"]:
+        p.chmod(0)
+    try:
+        for name, bad in blocked.items():
+            r = subprocess.run([sys.executable, script, "brain", "add", str(locked / name)], capture_output=True, text=True,
+                               encoding="utf-8", env=env)
+            assert r.returncode == 1 and str(bad.resolve()) in r.stderr and len(r.stderr.strip().splitlines()) == 1, (name, r)
+        assert "0 notes" in run("add", str(locked / "empty")), "a readable folder without notes is no error"
+    finally:
+        for p in [*blocked.values(), locked / "sub/notes/.hidden"]:
+            p.chmod(0o755)
 
 # a first build that waits on a slow embedding server holds no write lock meanwhile: another process still searches,
 # though both give up on a lock after half a second here instead of 30
