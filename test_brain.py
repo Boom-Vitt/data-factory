@@ -457,7 +457,7 @@ db.execute("INSERT INTO gv_meta VALUES (?, '')", ("seen " + sys.argv[3],))  # lo
 db.commit()
 db.close()
 print(brain.search("falcon"))"""
-for broken in [None] * 3 + ["not sqlite", "truncated"] * 2:
+for broken in [None] * 3 + ["not sqlite", "truncated"] * 3:
     if broken == "truncated":
         race_db.write_bytes(good[:len(good) // 2])
     elif broken:

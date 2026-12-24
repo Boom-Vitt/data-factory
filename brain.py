@@ -132,22 +132,32 @@ def connect():
     agent starts its own server), so the check and the build happen under one write lock: the first builds, the
     others wait for it and then find the index current."""
     NOTES.mkdir(parents=True, exist_ok=True)
-    current = lambda: db.execute("SELECT name FROM sqlite_master WHERE name='gv_meta'").fetchone() and db.execute(
+    current = lambda db: db.execute("SELECT name FROM sqlite_master WHERE name='gv_meta'").fetchone() and db.execute(
         "SELECT value FROM gv_meta WHERE key='schema'").fetchone() == (SCHEMA,)
     db = sqlite3.connect(DB, timeout=30)
     try:
-        if current():
+        if current(db):
             return db
         db.execute("BEGIN IMMEDIATE")
-        if current():
+        if current(db):
             db.rollback()
             return db
     except sqlite3.OperationalError:  # locked for longer than the timeout: never delete an index another process uses
         db.close()
         raise
-    except sqlite3.DatabaseError:  # "file is not a database": a broken index is our own derived file, never a note
+    except sqlite3.DatabaseError:  # "not a database", "malformed": a broken index is our own derived file, never a note
         db.close()
-        DB.unlink(missing_ok=True)
+        # SQLite cannot lock a broken file, so one lock beside it lets one process at a time look again and empty it
+        # only if it is still broken: never an index another process has just rebuilt
+        with closing(sqlite3.connect(BRAIN / "index.lock", timeout=30)) as lock:
+            lock.execute("BEGIN EXCLUSIVE")
+            try:
+                with closing(sqlite3.connect(DB, timeout=30)) as db:
+                    current(db)
+            except sqlite3.OperationalError:
+                raise
+            except sqlite3.DatabaseError:
+                os.truncate(DB, 0)  # an empty file is an empty database; unlike a delete, works on Windows while it is open
         return connect()
     tables = db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite%'"
                         " ORDER BY sql LIKE 'CREATE VIRTUAL%' DESC").fetchall()
@@ -206,15 +216,14 @@ def embed(url, model, texts):
 FAILED = (OSError, ValueError, KeyError, TypeError, http.client.HTTPException)  # what a missing or odd embedding server raises
 
 
-def vectorize(db, url, model, items):
-    """Give each (passage id, text) its vector, from the cache or the server. Returns why it failed, or ''."""
-    keys = [hashlib.sha256(f"{model}\0{t}".encode()).hexdigest() for _, t in items]
-    have = {}
-    for k in set(keys):
-        row = db.execute("SELECT vector FROM gv_vectors WHERE key=?", (k,)).fetchone()
-        if row:
-            have[k] = row[0]
-    todo = list({k: t for k, (_, t) in zip(keys, items) if k not in have}.items())
+def vectorize(db, url, model):
+    """Give each passage without a vector its vector, from the cache or the server. The server is waited on with no
+    transaction open, so other processes go on using the index meanwhile. Returns why it failed, or ''."""
+    missing = lambda: [(pid, f"{Path(path).stem}\n{text}") for pid, path, text in db.execute(
+        "SELECT id, path, content FROM gv_nodes WHERE kind='chunk' AND embedding IS NULL")]
+    key = lambda t: hashlib.sha256(f"{model}\0{t}".encode()).hexdigest()
+    cached = lambda k: db.execute("SELECT vector FROM gv_vectors WHERE key=?", (k,)).fetchone()
+    todo = list({key(t): t for _, t in missing() if not cached(key(t))}.items())
     error = ""
     for i in range(0, len(todo), 32):
         part = todo[i:i + 32]
@@ -223,12 +232,15 @@ def vectorize(db, url, model, items):
         except FAILED as e:
             error = f"{type(e).__name__}: {e}"
             break
-        for (k, _), v in zip(part, vecs):
-            if v:
-                have[k] = array.array("f", v).tobytes()
-                db.execute("INSERT OR REPLACE INTO gv_vectors VALUES (?, ?)", (k, have[k]))
-    db.executemany("UPDATE gv_nodes SET embedding=?, embed_mode=? WHERE id=?",
-                   [(have[k], model, pid) for k, (pid, _) in zip(keys, items) if k in have])
+        db.executemany("INSERT OR REPLACE INTO gv_vectors VALUES (?, ?)",
+                       [(k, array.array("f", v).tobytes()) for (k, _), v in zip(part, vecs) if v])
+        db.commit()
+    db.execute("BEGIN IMMEDIATE")  # the passages as they are now: another process may have changed them meanwhile
+    for pid, t in missing():
+        row = cached(key(t))
+        if row:
+            db.execute("UPDATE gv_nodes SET embedding=?, embed_mode=? WHERE id=?", (row[0], model, pid))
+    db.commit()
     return error
 
 
@@ -295,11 +307,12 @@ def sync(db, full=False):
             st = p.stat()
             disk[rel.as_posix()] = (p, st.st_mtime_ns, st.st_size)
     (url, model), built = backend(db)
-    if full or not meta(db, "embed"):
+    fresh = full or not meta(db, "embed")
+    if fresh:
         for table in ("gv_nodes", "gv_edges", "gv_fts"):
             db.execute(f"DELETE FROM {table}")
         built = model
-        meta(db, "embed", json.dumps({"url": url, "model": model}) if model else "{}")
+        meta(db, "embed", "{}")  # the model is recorded after its vectors, so no other process embeds them meanwhile
     indexed = {p: (m, s) for p, m, s in db.execute("SELECT path, mtime, size FROM gv_nodes WHERE kind='note'")}
     changed = [rel for rel, (_, m, s) in disk.items() if indexed.get(rel) != (m, s)]
     gone = [rel for rel in indexed if rel not in disk]
@@ -307,23 +320,22 @@ def sync(db, full=False):
         db.execute("DELETE FROM gv_fts WHERE node_id IN (SELECT id FROM gv_nodes WHERE path=? AND kind='chunk')", (rel,))
         db.execute("DELETE FROM gv_nodes WHERE path=?", (rel,))
         db.execute("DELETE FROM gv_edges WHERE path=?", (rel,))
-    todo = []
     for rel in changed:
         p, m, s = disk[rel]
-        todo += index_note(db, rel, p.read_text(encoding="utf-8-sig", errors="replace"), m, s)  # -sig: a BOM hides the frontmatter
-    error = vectorize(db, url, model, todo) if todo and model and model == built else ""
-    if model and model == built and not error:  # also embed what an earlier failure left without a vector, as a full build would
-        error = vectorize(db, url, model, [(pid, f"{Path(path).stem}\n{text}") for pid, path, text in db.execute(
-            "SELECT id, path, content FROM gv_nodes WHERE kind='chunk' AND embedding IS NULL")])
-    if full and error:  # no half-embedded index: search falls back to FTS + graph until a build succeeds
-        meta(db, "embed", "{}")
-        built = ""
+        index_note(db, rel, p.read_text(encoding="utf-8-sig", errors="replace"), m, s)  # -sig: a BOM hides the frontmatter
     if changed or gone:  # entity names: the first spelling in sort order, so any build order gives the same
         db.execute("DELETE FROM gv_nodes WHERE kind='entity'")
         db.execute("INSERT INTO gv_nodes (id, kind, label) SELECT id, 'entity', MIN(label) FROM ("
                    "SELECT src_id id, src_label label FROM gv_edges UNION ALL SELECT dst_id, dst_label FROM gv_edges)"
                    " WHERE substr(id, 1, 2) = 'e:' GROUP BY id")
-    db.commit()
+    db.commit()  # the passages are searchable now, and no write lock is held while the embedding server works
+    # also embeds what an earlier failure left without a vector, as a full build would
+    error = vectorize(db, url, model) if model and model == built else ""
+    if full and error:  # no half-embedded index: search falls back to FTS + graph until a build succeeds
+        built = ""
+    elif fresh and model:
+        meta(db, "embed", json.dumps({"url": url, "model": model}))
+        db.commit()
     return {"url": url, "model": built, "error": error}
 
 
