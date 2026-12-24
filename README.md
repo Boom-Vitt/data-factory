@@ -1,10 +1,19 @@
-<p align="center"><img src="assets/banner.svg" alt="data-factory: ทุกบทสนทนากับ AI ที่คุณเคยคุย รวมไว้ในโรงงานเดียวบนดิสก์ของคุณเอง" width="100%"></p>
+<p align="center"><img src="assets/banner.svg" alt="Data Factory × สมอง AI: เก็บทุกบทสนทนากับ AI ไว้ที่เดียว และมีสมองความรู้ที่ AI หลายค่ายใช้ร่วมกัน" width="100%"></p>
 
-# data-factory
+# Data Factory × สมอง AI
 
 [![test](https://github.com/Boom-Vitt/data-factory/actions/workflows/test.yml/badge.svg)](https://github.com/Boom-Vitt/data-factory/actions/workflows/test.yml)
 
-### โรงงานเดียว สำหรับทุกบทสนทนากับ AI ที่คุณเคยคุย
+### เก็บทุกบทสนทนากับ AI ไว้ที่เดียว และมีสมองความรู้ที่ AI หลายค่ายใช้ร่วมกัน
+
+repo นี้มีสองส่วน ใช้คู่กันหรือเลือกใช้ส่วนเดียวก็ได้:
+
+| ส่วน | ได้อะไร | เริ่มตรงไหน |
+| --- | --- | --- |
+| **Data Factory** | รวมบทสนทนาจาก Claude Code, Codex, Gemini, ChatGPT และ agent อื่นไว้บนดิสก์ของคุณ ค้นได้ และเอาไป fine-tune ต่อได้ | [เริ่มใช้งานเร็ว](#เริ่มใช้งานเร็ว) |
+| **สมอง AI** (Second Brain) | เก็บความรู้ของคุณเป็นโน้ต `.md` ค้นแบบ GraphRAG ให้ agent อ่านและบันทึกผ่าน MCP วางบนเครื่องตัวเองหรือบน VPS ก็ได้ | [Second Brain](#second-brain) |
+
+สองส่วนเก็บข้อมูลแยกกัน บทสนทนาไม่ได้ไหลเข้าสมองเอง คุณหรือ agent เป็นคนเลือกว่าจะบันทึกอะไรลงสมอง
 
 คุณคุยกับ Claude Code, Codex, Gemini, Antigravity, ChatGPT, Grok และ agent อื่นอีกนับสิบตัว ทุกคำถาม ทุกคำตอบ และทุกงานที่ทำเสร็จ กระจายอยู่ในโฟลเดอร์ซ่อนหลายสิบรูปแบบ หรือถูกล็อกไว้ในคลาวด์ของคนอื่น
 
@@ -16,7 +25,6 @@
 - **ไม่ต้องติดตั้ง hook** มันอ่าน transcript (บันทึกบทสนทนา) ที่ agent ของคุณเขียนไว้อยู่แล้ว
 - **MCP server ตัวเดียว** ต่อกับ agent ทุกตัวของคุณได้ด้วยคำสั่งเดียว (MCP คือมาตรฐานที่ให้ agent เรียกใช้ tool ภายนอกได้)
 - **หน้าเดียว** ที่แสดงโรงงานทั้งหมดของคุณ เปิดขึ้นมาในเบราว์เซอร์ทุกครั้งที่ agent ใช้งานมัน
-- **Second Brain**: โน้ตของคุณเป็นไฟล์ `.md` ธรรมดา พร้อมการค้นแบบ GraphRAG ที่ agent ทุกตัวใช้ได้ ดู [Second Brain](#second-brain)
 
 ## เริ่มใช้งานเร็ว
 
@@ -183,7 +191,7 @@ python3 factory.py export
 - **ไฟล์ `.md` ธรรมดา** โน้ตอยู่ใน `~/.data-factory/brain/notes` เปิดโฟลเดอร์นี้เป็น Obsidian vault ได้ แก้โน้ตด้วย editor ไหนก็ได้ และสำรองได้เหมือนโฟลเดอร์ทั่วไป
 - **ค้นแบบ GraphRAG** การค้นจะหา passage (ท่อนข้อความ) จากตัวอักษร (และจากความหมาย ถ้าคุณรัน embedding model บนเครื่อง) แล้วตาม `[[links]]`, `#tags` และ relation ที่ตั้งชื่อไว้ ไปยัง passage ที่เชื่อมกัน แต่ละ passage กลับมาพร้อมชื่อไฟล์ เลขบรรทัด และลิงก์ที่พามาถึง สมองส่งหลักฐานกลับมา ส่วน agent ของคุณเป็นคนเขียนคำตอบ
 - **ไม่มีโมเดลไหนสร้าง graph** ลิงก์ แท็ก หัวข้อ และ frontmatter เป็นตัวสร้าง agent ที่บันทึกโน้ตจะใส่ entity (สิ่งที่ถูกพูดถึง เช่น คนหรือโปรเจกต์) และ relation ที่มันสังเกตเห็นเพิ่มเข้าไป
-- **โน้ตคือความจริง** ดัชนี (index) เป็นไฟล์ SQLite ไฟล์เดียวที่สร้างจากโน้ต ลบทิ้งแล้วรัน `brain build` ก็ได้คำตอบเหมือนเดิม โน้ตที่คุณแก้เองจะถูกอ่านในการค้นครั้งถัดไป
+- **โน้ตคือต้นฉบับ** ดัชนี (index) เป็นไฟล์ SQLite ไฟล์เดียวที่สร้างจากโน้ต ลบทิ้งแล้วรัน `brain build` ก็ได้คำตอบเหมือนเดิม โน้ตที่คุณแก้เองจะถูกอ่านในการค้นครั้งถัดไป
 
 ### ติดตั้งเป็น plugin ของ Claude Code
 
@@ -343,11 +351,11 @@ python3 data-factory/factory.py mcp --http
 data-factory MCP over HTTP at http://127.0.0.1:8765/mcp: brain tools only, bearer token required
 ```
 
-- server นี้พูด MCP Streamable HTTP และมีแค่ `brain_save`, `brain_search` และ `brain_graph` ส่วน tool สำหรับบทสนทนาอยู่กับ stdio server บนเครื่องเท่านั้น บทสนทนาของคุณจึงไม่ขึ้นออนไลน์เลย
+- server นี้ใช้ MCP แบบ Streamable HTTP และเปิดให้ใช้แค่ `brain_save`, `brain_search` และ `brain_graph` ส่วน tool สำหรับบทสนทนาอยู่กับ stdio server บนเครื่องเท่านั้น บทสนทนาของคุณจึงไม่ขึ้นออนไลน์เลย
 - server ฟังที่ 127.0.0.1 เว้นแต่ `--host` จะบอกเป็นอย่างอื่น และจะไม่ยอมฟังที่ address อื่นตราบใดที่ยังไม่ได้ตั้ง `DATA_FACTORY_TOKEN` เมื่อตั้ง token แล้ว ทุกคำขอต้องมี `Authorization: Bearer <token>` (คำว่า Bearer จะพิมพ์ตัวใหญ่หรือเล็กก็ได้) คำขออื่นจะได้ 401 และไม่ถึง tool เลย
 - คำขอจากหน้าเว็บ (ซึ่งมี header `Origin`) จะได้ 403 และระหว่างที่ยังไม่ตั้ง token คำขอที่ proxy ใส่ `X-Forwarded-For` หรือ `Forwarded` มา (อย่างที่ Caddy ทำ) ก็ได้ 403 เช่นกัน ส่วน proxy หรือ tunnel ที่ไม่ใส่ header ทั้งสองตัวจะไม่ถูกตรวจเจอ จึงต้องตั้ง token ทุกครั้งที่มีอะไรส่งต่อคำขอมายัง server คำขอหนึ่งครั้งคือหนึ่งข้อความ ขนาดไม่เกิน 1 MB
 
-server พูด HTTP ธรรมดา การเข้ารหัส TLS (HTTPS) เป็นหน้าที่ของ reverse proxy และ [Caddy](https://caddyserver.com) ขอใบรับรองให้เองอัตโนมัติ:
+server รับแค่ HTTP ธรรมดา ส่วนการเข้ารหัส TLS (HTTPS) เป็นหน้าที่ของ reverse proxy และ [Caddy](https://caddyserver.com) ขอใบรับรองให้เองอัตโนมัติ:
 
 ```bash
 caddy reverse-proxy --from brain.example.com --to 127.0.0.1:8765
