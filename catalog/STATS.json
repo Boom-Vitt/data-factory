@@ -2,7 +2,6 @@
   "updated_at": "2026-12-02T13:27:12.929217+00:00",
   "last_round": "round-20261202-132217",
   "total_unique_indexed": 13242,
-  "using_nas": false,
   "last_round_stats": {
     "scraped": 150,
     "duplicates": 133,
