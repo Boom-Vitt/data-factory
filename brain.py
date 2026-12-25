@@ -11,7 +11,7 @@ frontmatter fields tags, entities and relations; no model is called to build it.
 NOSEKNOWS_EMBED_URL and NOSEKNOWS_EMBED_MODEL to a local OpenAI-compatible /v1/embeddings server
 (Ollama, LM Studio, llama.cpp). Without one, search uses FTS + graph and says so.
 """
-import array, hashlib, http.client, json, math, os, re, sqlite3, sys, urllib.request
+import array, hashlib, http.client, json, math, os, re, sqlite3, sys, unicodedata, urllib.request
 from collections import defaultdict, deque
 from contextlib import closing, suppress
 from datetime import datetime, timezone
@@ -22,7 +22,7 @@ from factory import STORE, fold, heard, redact
 BRAIN = STORE / "brain"
 NOTES = BRAIN / "notes"
 DB = BRAIN / "index.db"  # never graph_vector.db: that file belongs to another tool
-SCHEMA = "6"  # the index is derived from the notes, so a new schema simply rebuilds it
+SCHEMA = "7"  # the index is derived from the notes, so a new schema simply rebuilds it
 CHUNK = 1200  # characters per passage; passages also break at every heading
 SQL = """
 CREATE TABLE gv_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -40,8 +40,9 @@ CREATE VIRTUAL TABLE gv_fts USING fts5(node_id UNINDEXED, label, content, tokeni
 CREATE TABLE IF NOT EXISTS gv_vectors (key TEXT PRIMARY KEY, vector BLOB NOT NULL);
 """
 HEADING = re.compile(r"\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$")
-WIKILINK = re.compile(r"(!?)\[\[([^\]|#\n]+)(?:#[^\]|\n]*)?(?:\|[^\]\n]*)?\]\]")
-TAG = re.compile(r"(?:^|(?<=[\s(]))#([\w฀-๿/-]+)")
+WIKILINK = re.compile(r"(!?)\[\[([^\]|#\n]+?)\\?(?:#[^\]|\n]*)?(?:\|[^\]\n]*)?\]\]")  # \\?: a table writes the bar as \|
+TAG = re.compile(r"(?:^|(?<=[\s(]))(?<!\]\()#([\w฀-๿/-]+)")  # [text](#heading) is a link, not a tag
+FENCE = re.compile(r"\s*(`{3,}(?!.*`)|~{3,})(.*)")  # ```code``` on one line opens nothing
 STOP = set("a an and are as at be by did do does for from had has have how i in is it its me my of on or our so "
            "that the their them then there these they this to was we were what when where which who why will "
            "with you your".split())
@@ -66,7 +67,7 @@ def may(allowed, scope):
 
 
 def norm(name):
-    return " ".join(name.split()).casefold()
+    return unicodedata.normalize("NFC", " ".join(name.split()).casefold())  # macOS may spell é in a file name as e + accent
 
 
 def terms(text, ends=False):
@@ -114,7 +115,7 @@ def frontmatter(lines):
                 except ValueError:
                     items = [unquote(x) for x in val[1:-1].split(",")]
             else:
-                items = [unquote(val)]
+                items = [unquote(val if val[:1] in ('"', "'") else re.split(r"\s+#\s", val)[0])]  # a YAML comment
             fields[key] = [(x, i + 1) for x in items if x.strip()]
         elif key and re.match(r"\s*-\s", line):
             item = unquote(line.split("-", 1)[1])
@@ -127,11 +128,13 @@ def parse(text):
     """Frontmatter, and passages as (first line, heading, [(line, text, in code)]): split at headings, kept short."""
     lines = text.split("\n")
     fields, body = frontmatter(lines)
-    code, fence = [], False
+    code, fence = [], ""
     for line in lines:
-        mark = line.lstrip().startswith(("```", "~~~"))
-        code.append(fence or mark)
-        fence ^= mark
+        m = FENCE.match(line)  # only a bare fence of the same kind, at least as long, closes one
+        mark = bool(m and (not fence or m[1].startswith(fence) and not m[2].strip()))
+        code.append(bool(fence) or mark)
+        if mark:
+            fence = "" if fence else m[1]
     passages, cur, size, heading = [], [], 0, ""
 
     def flush():
