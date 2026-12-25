@@ -12,6 +12,6 @@ Rules that tests cannot see:
 - Notes are the user's. Never edit, overwrite or delete one. `index.db` and `sessions.db` are derived: change what goes in them, then raise `SCHEMA`.
 - Every read goes through `narrow()` (notes) or `scopes_of()` (conversations). Never query `main.gv_*` for text an agent will see.
 - Nothing leaves the machine without `--yes`.
-- README.md is in Thai. When behaviour changes, change it in the same commit.
+- README.md and docs/ are in Thai, README.en.md in English. When behaviour changes, change them in the same commit.
 - A bug fix comes with the assertion that fails without it.
 - Work on a branch and open a pull request. Commit as the owner or Claude, with no other bot credited.
