@@ -955,6 +955,8 @@ TOOLS = [
          "relations": {"type": "array", "items": {"type": "object", "required": ["source", "relation", "target"],
                        "properties": {"source": {"type": "string"}, "relation": {"type": "string"},
                                       "target": {"type": "string"}}}},
+         "type": {"type": "string", "enum": ["fact", "rule", "lesson"], "default": "fact",
+                  "description": "rule: always follow it. lesson: what to do next time, learned from work that went well or badly"},
          "scope": SCOPE,
          "supersedes": {"type": "array", "items": {"type": "string"},
                         "description": "paths of outdated notes this one replaces, as brain_search shows them"}}}},
@@ -963,6 +965,11 @@ TOOLS = [
                     "and the graph edges that connected it to the question. Answer from these and cite path:line.",
      "inputSchema": {"type": "object", "required": ["query"], "properties": {
          "query": {"type": "string"}, "limit": {"type": "integer", "default": 8}, "scope": SCOPE}}},
+    {"name": "brain_start",
+     "description": "Call once at the start of a task, before anything else: the user's standing rules for this client "
+                    "or project, the one lesson closest to the task, and the newest notes.",
+     "inputSchema": {"type": "object", "properties": {
+         "task": {"type": "string", "description": "what you are about to do, in one sentence"}, "scope": SCOPE}}},
     {"name": "brain_graph",
      "description": "Show the Second Brain's graph: with no entity, the most connected entities; with one, "
                     "every edge it has and the note line each comes from.",
@@ -975,9 +982,15 @@ VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")  # MCP revis
 def handle(method, p, remote=False):
     """One JSON-RPC method. remote (the HTTP server) offers only the brain tools: conversations stay on this machine."""
     if method == "initialize":
+        import brain
         asked = p.get("protocolVersion")
+        try:
+            hello = brain.start(scope="" if remote else scope_here())
+        except Exception as e:  # a locked or unreadable brain must not stop the server from starting
+            hello = f"The Second Brain could not be read ({type(e).__name__}). Call brain_start to try again."
         return {"protocolVersion": asked if asked in VERSIONS else VERSIONS[-1],
                 "capabilities": {"tools": {}},
+                "instructions": hello,
                 "serverInfo": {"name": "data-factory", "version": "0.1.0"}}
     if method == "ping":
         return {}
@@ -995,7 +1008,9 @@ def handle(method, p, remote=False):
                 scope = "" if remote else scope_here()
             if p["name"] == "brain_save":
                 text = brain.save(a["title"], a["content"], a.get("tags"), a.get("entities"), a.get("relations"),
-                                  scope, a.get("supersedes"))
+                                  scope, a.get("supersedes"), a.get("type") or "fact")
+            elif p["name"] == "brain_start":
+                text = brain.start(str(a.get("task") or ""), scope)
             elif p["name"] == "brain_search":
                 text = brain.search(a["query"], int(a.get("limit") or 8), scope)
             elif p["name"] == "brain_graph":
