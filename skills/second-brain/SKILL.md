@@ -1,11 +1,11 @@
 ---
 name: second-brain
-description: Use the user's Second Brain through the data-factory MCP tools brain_search, brain_save and brain_graph. Search it before answering questions about the user's own projects, decisions, people or past work. Save to it when the user asks you to remember something, or when a decision, fact or lesson is worth keeping.
+description: Use the user's Second Brain through the noseknows MCP tools brain_search, brain_save and brain_graph. Search it before answering questions about the user's own projects, decisions, people or past work. Save to it when the user asks you to remember something, or when a decision, fact or lesson is worth keeping.
 ---
 
 # Second Brain
 
-The user's notes are plain `.md` files in `~/.data-factory/brain/notes` (or `$DATA_FACTORY_HOME/brain/notes`), a folder that opens as an Obsidian vault. The data-factory MCP server indexes them for GraphRAG search: text match, optional vectors, then a walk along the links between notes.
+The user's notes are plain `.md` files in `~/.noseknows/brain/notes` (or `$NOSEKNOWS_HOME/brain/notes`), a folder that opens as an Obsidian vault. The noseknows MCP server indexes them for GraphRAG search: text match, optional vectors, then a walk along the links between notes.
 
 ## Start with the rules
 

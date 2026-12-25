@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""data-factory: every AI conversation on this machine, in one JSONL store you own.
+"""noseknows: every AI conversation on this machine, in one JSONL store you own.
 
   factory.py collect            sweep local agent transcripts into the store
   factory.py import FILE        add a ChatGPT / Claude.ai export (.zip or conversations.json)
@@ -18,13 +18,20 @@
   factory.py scrape             run one deduplicated, license-gated RAG/SFT scraping & 10-bot council round
   factory.py distillation       export the Open-Weight Model Distillation & Synthetic Data Rights audit
 
-Store: ~/.data-factory (override with DATA_FACTORY_HOME). Stdlib only, Python 3.9+.
+Store: ~/.noseknows (override with NOSEKNOWS_HOME). Stdlib only, Python 3.9+.
 """
 import argparse, base64, hashlib, html, json, math, os, re, shutil, subprocess, sys, webbrowser, zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-STORE = Path(os.environ.get("DATA_FACTORY_HOME") or Path.home() / ".data-factory")
+for k in [k for k in os.environ if k.startswith("DATA_FACTORY_")]:  # this project's old name: its settings still work
+    os.environ.setdefault(k.replace("DATA_FACTORY_", "NOSEKNOWS_"), os.environ[k])
+STORE = Path(os.environ.get("NOSEKNOWS_HOME") or Path.home() / ".noseknows")
+CONFIG = [STORE]  # where scopes.txt and the other settings files are read
+if not os.environ.get("NOSEKNOWS_HOME") and (Path.home() / ".data-factory").exists() \
+        and not any((STORE / x).exists() for x in ("sessions", "brain")):
+    STORE = Path.home() / ".data-factory"  # a store made under the old name stays where it is
+    CONFIG.append(STORE)
 SESSIONS = STORE / "sessions"
 MEDIA = STORE / "media"
 VERSION = "2"  # bump when stored records gain something: the next collect then re-reads every transcript still on disk
@@ -47,7 +54,7 @@ HARNESS = re.compile(r"\s*<[a-z]+[-_][a-z_-]+>")
 
 
 def redact(s):
-    return SECRETS.sub("[REDACTED]", s)
+    return SECRETS.sub("[REDACTED]", s.encode("utf-8", "replace").decode())  # half an emoji cannot be written to a file
 
 
 def text_of(content):
@@ -138,10 +145,13 @@ def clean_name(s):
 
 def lines_of(name):
     """The lines of a settings file in the store, without the empty ones."""
-    try:
-        return [x.strip() for x in (STORE / name).read_text(encoding="utf-8").splitlines() if x.strip()]
-    except OSError:
-        return []
+    out = []
+    for folder in CONFIG:
+        try:
+            out += [x.strip() for x in (folder / name).read_text(encoding="utf-8-sig").splitlines() if x.strip()]  # -sig: Notepad adds a BOM
+        except OSError:
+            pass
+    return out
 
 
 def excluded():
@@ -149,12 +159,23 @@ def excluded():
     return [Path(x) for x in lines_of("exclude.txt")]
 
 
+def samecase(path):
+    """The path as macOS and Windows compare it: there, Work and work are one folder."""
+    return Path(str(path).casefold()) if sys.platform in ("darwin", "win32") else Path(path)
+
+
 def is_excluded(cwd, folders):
     """True if cwd is one of the folders or inside one. Whole path parts: /work/app does not catch /work/app2."""
     if not cwd or not folders:
         return False
-    here = Path(cwd)
-    return any(here == f or f in here.parents for f in folders)
+    here = samecase(cwd)
+    return any(here == f or f in here.parents for f in map(samecase, folders))
+
+
+def fold(scope):
+    """A scope's name as it is compared: any case, and "shared" for the notes that belong to all work."""
+    scope = str(scope or "").strip().casefold()
+    return "" if scope == "shared" else scope
 
 
 def scope_here(folder=None):
@@ -164,9 +185,18 @@ def scope_here(folder=None):
     for line in lines_of("scopes.txt"):
         where, _, name = line.rpartition("=")
         f = Path(where.strip()).expanduser()
-        if where.strip() and is_excluded(here, [f]):
-            best = max(best, (len(f.parts), name.strip()))
+        # agents record a folder as typed or as what its link points to: either form is that folder
+        if where.strip() and any(is_excluded(h, {f, f.resolve()}) for h in {Path(here), Path(here).resolve()}):
+            best = max(best, (len(f.resolve().parts), fold(name)))
     return best[1]
+
+
+def scopes_of(recs):
+    """Each message's scope. One sent from a folder without a scope belongs to the work before it, or else after it."""
+    known = {cwd: scope_here(cwd) for cwd in {r.get("cwd") for r in recs} if cwd}
+    own = [known.get(r.get("cwd"), "") for r in recs]
+    last = next(filter(None, own), "")
+    return [last := scope or last for scope in own]
 
 
 def exclude(folder=None, remove=False):
@@ -179,21 +209,27 @@ def exclude(folder=None, remove=False):
         STORE.mkdir(parents=True, exist_ok=True)
         (STORE / "exclude.txt").write_text("".join(f"{f}\n" for f in folders), encoding="utf-8")
         if remove:
+            for f in CONFIG:  # the list is read from each of these
+                if (f / "exclude.txt").exists():
+                    (f / "exclude.txt").write_text("".join(f"{x}\n" for x in folders), encoding="utf-8")
             print(f"{typed} will be collected again on the next collect")
         else:
             gone = 0
+            import brain, learn
+            quoting = {rel: session_file(brain.source_of(p)) for rel, (p, _, _) in brain.scan(brain.NOTES).items() if brain.source_of(p)}
             for p in SESSIONS.glob("*/*.jsonl"):
                 if any(is_excluded(r.get("cwd"), folders) for r in lines(p)):
                     p.unlink()
                     gone += 1
-            forget_index()
-            import learn
+                    for rel in [rel for rel, src in quoting.items() if src == p]:  # notes are yours: named, never deleted
+                        print(f"still quotes a removed conversation, delete it yourself if you want: {brain.NOTES / rel}")
             learn.prune()
             print(f"removed {gone:,} stored conversations and {gc_media():,} of their images and files "
                   f"from {typed}; it will not be collected again")
             profile()
             export()
             dashboard()
+            forget_index()  # last: if another program holds it, everything else is already done
     print("excluded folders:" + "".join(f"\n  {f}" for f in folders) if folders else "no folders are excluded")
 
 
@@ -398,15 +434,32 @@ def export():
           f"{count['machine']:,} agent-to-agent messages, {count['summary']:,} context summaries, {count['ocr']:,} OCR calls")
 
 
+def open_index():
+    """sessions.db, locked for writing. It is derived from the conversations, so a damaged one is simply emptied."""
+    import sqlite3
+    STORE.mkdir(parents=True, exist_ok=True)
+    for again in (True, False):
+        db = sqlite3.connect(STORE / "sessions.db", timeout=30, isolation_level=None)
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("SELECT name FROM sqlite_master").fetchall()
+            return db
+        except sqlite3.DatabaseError as e:
+            db.close()
+            if isinstance(e, sqlite3.OperationalError) or not again:  # locked, not damaged
+                raise
+            os.truncate(STORE / "sessions.db", 0)
+
+
 def sessions_index():
-    """An open search index over the stored conversations, brought up to date. Derived: delete sessions.db any time."""
-    import sqlite3, brain
-    db = sqlite3.connect(STORE / "sessions.db", timeout=30)
-    db.executescript("""CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, mtime INTEGER, size INTEGER);
-        CREATE TABLE IF NOT EXISTS msgs (id INTEGER PRIMARY KEY, path TEXT, n INTEGER);
-        CREATE INDEX IF NOT EXISTS idx_msgs ON msgs(path);
-        CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(words, tokenize="unicode61 categories 'L* N* Co Mn'");""")
-    db.execute("BEGIN IMMEDIATE")
+    """An open search index over the stored conversations, brought up to date and still locked: commit when done.
+    Derived: delete sessions.db any time."""
+    import brain
+    db = open_index()
+    for table in ("TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, mtime INTEGER, size INTEGER)",
+                  "TABLE IF NOT EXISTS msgs (id INTEGER PRIMARY KEY, path TEXT, n INTEGER)", "INDEX IF NOT EXISTS idx_msgs ON msgs(path)",
+                  "VIRTUAL TABLE IF NOT EXISTS fts USING fts5(words, tokenize=\"unicode61 categories 'L* N* Co Mn'\")"):
+        db.execute("CREATE " + table)
     disk = {p.relative_to(SESSIONS).as_posix(): p.stat() for p in SESSIONS.glob("*/*.jsonl")}
     seen = {p: (m, s) for p, m, s in db.execute("SELECT path, mtime, size FROM files")}
     for path in [p for p in seen if p not in disk or seen[p] != (disk[p].st_mtime_ns, disk[p].st_size)]:
@@ -417,9 +470,8 @@ def sessions_index():
     for path in disk.keys() - seen.keys():
         for n, r in enumerate(lines(SESSIONS / path)):
             row = db.execute("INSERT INTO msgs (path, n) VALUES (?, ?)", (path, n)).lastrowid
-            db.execute("INSERT INTO fts (rowid, words) VALUES (?, ?)", (row, " ".join(brain.terms(r["text"]))))
+            db.execute("INSERT INTO fts (rowid, words) VALUES (?, ?)", (row, " ".join(brain.terms(r["text"], ends=True))))
         db.execute("INSERT INTO files VALUES (?, ?, ?)", (path, disk[path].st_mtime_ns, disk[path].st_size))
-    db.commit()
     return db
 
 
@@ -427,46 +479,68 @@ def forget_index():
     """Empty the search index, file included: SQLite keeps the text of deleted rows until VACUUM. The next search refills it."""
     import sqlite3
     from contextlib import closing
-    with closing(sqlite3.connect(STORE / "sessions.db", timeout=30, isolation_level=None)) as db:
-        for table in ("fts", "msgs", "files"):
-            db.execute(f"DROP TABLE IF EXISTS {table}")
-        db.execute("VACUUM")
+    try:
+        with closing(open_index()) as db:
+            for table in ("fts", "msgs", "files"):
+                db.execute(f"DROP TABLE IF EXISTS {table}")
+            db.execute("COMMIT")
+            db.execute("VACUUM")
+    except sqlite3.DatabaseError as e:
+        if type(e) is sqlite3.OperationalError and "locked" in str(e):
+            raise
+        os.truncate(STORE / "sessions.db", 0)  # damaged further in
 
 
 def search(query, limit=20, scope=""):
     """Messages holding every word of the query, best first; those holding any of them when none holds all."""
-    import brain
+    import sqlite3, brain
     from contextlib import closing
-    words = [f'"{w}"' for w in dict.fromkeys(brain.terms(query))][:64]
+    words, scope = list(dict.fromkeys(brain.terms(query)))[:64], fold(scope)
     hits, held, cache = [], set(), {}
     if not words:
         return hits
-    with closing(sessions_index()) as db:
-        for how in (" AND ", " OR "):
-            for path, n in db.execute("SELECT path, n FROM fts JOIN msgs ON id = fts.rowid WHERE fts MATCH ? ORDER BY rank, id",
-                                      (how.join(words),)):
-                if path not in cache:
-                    cache[path] = list(lines(SESSIONS / path))
-                r = cache[path][n]
-                where = scope_here(r["cwd"]) if r.get("cwd") else ""
-                if where not in ("", scope):  # another client's conversation
-                    held.add(where)
-                    continue
-                text = " ".join(r["text"].split())
-                low = text.lower()
-                i = max(0, min((j for j in (low.find(w.strip('"')) for w in words) if j >= 0), default=0) - 80)
-                hits.append(f"[{r['source']} {r['session']} {r.get('ts') or ''}] {r['role']}: {text[i:i + 280]}")
-                if len(hits) >= limit:
-                    return hits
-            if hits:
-                break
+    for again in (True, False):
+        try:
+            with closing(sessions_index()) as db:
+                rows = [db.execute("SELECT path, n FROM fts JOIN msgs ON id = fts.rowid WHERE fts MATCH ? ORDER BY rank, id",
+                                   (brain.match(words, how),)).fetchall() for how in ("AND", "OR")]
+                db.execute("COMMIT")
+            break
+        except sqlite3.DatabaseError as e:
+            if "locked" in str(e) or not again:
+                raise
+            forget_index()  # damaged: build it again
+    for found in rows:
+        for path, n in found:
+            if path not in cache:
+                recs = list(lines(SESSIONS / path)) if (SESSIONS / path).exists() else []
+                cache[path] = recs, scopes_of(recs)
+            recs, scopes = cache[path]
+            if n >= len(recs):  # just removed or rewritten
+                continue
+            if scopes[n] not in ("", scope):  # said while working for another client
+                held.add(scopes[n])
+                continue
+            r, text = recs[n], " ".join(recs[n]["text"].split())
+            low = text.lower()
+            i = max(0, min((j for j in map(low.find, words) if j >= 0), default=0) - 80)
+            hits.append(f"[{r['source']} {r['session']} {r.get('ts') or ''}] {r['role']}: {text[i:i + 280]}")
+            if len(hits) >= limit:
+                return hits
+        if hits:
+            break
     return hits + ([f"Not shown: matches in {', '.join(sorted(held))}. Search again with that scope if the work is for it."] if held else [])
+
+
+def session_file(source):
+    """Where the conversation named `<agent> <session>` is stored."""
+    agent, _, session = source.partition(" ")
+    return SESSIONS / clean_name(agent) / f"{clean_name(session)}.jsonl"
 
 
 def heard(source, words):
     """Who said these exact words in a stored conversation, named `<agent> <session>` as search shows it: user, ai or ''."""
-    agent, _, session = source.partition(" ")
-    path = SESSIONS / clean_name(agent) / f"{clean_name(session)}.jsonl"
+    path = session_file(source)
     who = {r["role"] for r in lines(path) if words in " ".join(r["text"].split())} if path.is_file() else ()
     return "user" if "user" in who else "ai" if who else ""
 
@@ -686,7 +760,7 @@ document.querySelectorAll('.ctl button').forEach(b=>b.onclick=()=>{+b.dataset.d?
 """
 PAGE = """<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="120">
-<title>data-factory</title><style>
+<title>noseknows</title><style>
 :root{--bg:#e6e9eb;--ink:#14171a;--dim:#56606a;--line:#c3c9ce;--floor:#d3d8dc;--joint:#bcc3c9;--wall:#aeb6bd;
 --belt:#2a2e32;--hazard:#f2c200;--glow:#fff6c9;--tag:#ffffff;--ok:#2f7d6b;--bad:#a63f2b;--rz:40deg;--rx:58deg;--s:1}
 @media(prefers-color-scheme:dark){:root{--bg:#14171a;--ink:#e8ecef;--dim:#9aa6b0;--line:#2c3339;--floor:#1f2428;
@@ -721,7 +795,7 @@ th{font-size:14px;color:var(--dim);font-weight:500;border-top:2px solid var(--in
 .bar{width:38%;min-width:90px}.bar i{display:block;height:10px;margin-top:9px;background:var(--c)}
 .q{overflow-wrap:anywhere}footer{color:var(--dim);font-size:14px;margin-top:36px}
 @media(max-width:720px){.rec{grid-template-columns:1fr}h1{font-size:36px}}
-</style><main><h1>data-factory</h1>
+</style><main><h1>noseknows</h1>
 <p class="sub">Your factory holds __SESSIONS__ conversations (__MESSAGES__ messages) from __NSOURCES__, and has packed __PAIRS__ question-and-answer pairs for training.__OCRLINE__</p>
 <p class="note">Updated __NOW__. Everything on this page stays on your computer.</p>
 <div class="stage" role="img" aria-label="3D factory floor: each AI agent is a machine sending crates of conversations into the factory, which ships training pairs. The same numbers are in the tables below."><div class="world"><div class="ground"></div>__SCENE__</div></div>
@@ -798,7 +872,7 @@ def scene(agents, total, pairs_n, say=english):
         f'<div class="puff" style="--x:{fx + fw - 41}px;--y:61px;--z:{fh + 96}px;--dl:0s"></div>',
         f'<div class="puff" style="--x:{fx + fw - 41}px;--y:61px;--z:{fh + 96}px;--dl:-2.5s"></div>',
         f'<div class="puff" style="--x:{fx + fw - 41}px;--y:95px;--z:{fh + 74}px;--dl:-1.2s"></div>',
-        tag(fx + fw / 2 - 20, cy + 10, fh + 22, "data-factory", say("{n:,} messages stored", n=total)),
+        tag(fx + fw / 2 - 20, cy + 10, fh + 22, "noseknows", say("{n:,} messages stored", n=total)),
         cube(fx + fw, cy - 9, 120, 18, 8, "var(--belt)"),                           # outbound belt
         riders(fx + fw - 14, cy - 6, 126, 5, CRATE),
         f'<div class="zone" style="left:{fx + fw + 108}px;top:{cy - 52:.0f}px;width:104px;height:104px"></div>',
@@ -978,7 +1052,7 @@ def dashboard():
     page = render(facts(profile))
     STORE.mkdir(parents=True, exist_ok=True)
     out = STORE / "index.html"
-    tmp = out.with_suffix(".tmp")
+    tmp = out.with_suffix(f".{os.getpid()}.tmp")  # several agents may refresh the page at once
     tmp.write_text(page, encoding="utf-8")
     os.replace(tmp, out)
     return out
@@ -986,7 +1060,7 @@ def dashboard():
 
 def show(open_browser=True):
     page = dashboard()
-    if open_browser and not os.environ.get("DATA_FACTORY_NO_OPEN"):
+    if open_browser and not os.environ.get("NOSEKNOWS_NO_OPEN"):
         webbrowser.open(page.as_uri())
     return f"factory page: {page}"
 
@@ -997,18 +1071,18 @@ SCOPE = {"type": "string", "description": "the client or project this is for. Le
                                           "scope; an empty string means shared by all work"}
 TOOLS = [
     {"name": "factory_log",
-     "description": "Save a user prompt and your final result into the data factory. "
+     "description": "Save a user prompt and your final result into NoseKnows. "
                     "Call once after answering, if this agent is not already collected from disk.",
      "inputSchema": {"type": "object", "required": ["source", "prompt", "response"], "properties": {
          "source": {"type": "string", "description": "agent name, e.g. grok, cowork, chatgpt"},
          "prompt": {"type": "string"}, "response": {"type": "string"},
          "model": {"type": "string"}}}},
     {"name": "factory_search",
-     "description": "Search every past AI conversation in the data factory by words, in any order.",
+     "description": "Search every past AI conversation in NoseKnows by words, in any order.",
      "inputSchema": {"type": "object", "required": ["query"], "properties": {
          "query": {"type": "string"}, "limit": {"type": "integer", "default": 20}, "scope": SCOPE}}},
     {"name": "factory_show",
-     "description": "Open the data factory page in the user's browser: totals per agent and the latest sessions.",
+     "description": "Open NoseKnows page in the user's browser: totals per agent and the latest sessions.",
      "inputSchema": {"type": "object", "properties": {}}},
     {"name": "brain_save",
      "description": "Save a note to the user's Second Brain as a .md file and index it. Use for facts, decisions "
@@ -1063,7 +1137,7 @@ def handle(method, p, remote=False, allowed=None):
         return {"protocolVersion": asked if asked in VERSIONS else VERSIONS[-1],
                 "capabilities": {"tools": {}},
                 "instructions": hello,
-                "serverInfo": {"name": "data-factory", "version": "0.1.0"}}
+                "serverInfo": {"name": "noseknows", "version": "0.1.0"}}
     if method == "ping":
         return {}
     if method == "tools/list":
@@ -1078,6 +1152,7 @@ def handle(method, p, remote=False, allowed=None):
             scope = a.get("scope")
             if scope is None:  # a server's own folder says nothing about a remote caller's work
                 scope = only if remote else scope_here()
+            scope = fold(scope)
             if not brain.may(allowed, scope):
                 raise ValueError(f"this token has no access to {scope or 'shared notes'}: name one of {', '.join(sorted(allowed))}")
             if p["name"] == "brain_save":
@@ -1096,7 +1171,7 @@ def handle(method, p, remote=False, allowed=None):
             text = log(str(a["source"]), str(a["prompt"]), str(a["response"]), a.get("model"))
         elif p.get("name") == "factory_search":
             text = "\n".join(search(str(a["query"]), int(a.get("limit") or 20),
-                                    scope_here() if a.get("scope") is None else a["scope"])) or "no matches"
+                                    scope_here() if a.get("scope") is None else str(a["scope"]))) or "no matches"
         elif p.get("name") == "factory_show":
             text = "opened in the browser"
         else:
@@ -1122,7 +1197,7 @@ def rpc(req, remote=False, allowed=None):
 def mcp():
     out = os.fdopen(os.dup(1), "w", encoding="utf-8")  # replies go here; anything else printed goes to stderr
     os.dup2(2, 1)
-    sys.stdin.reconfigure(encoding="utf-8")  # clients send UTF-8 whatever the console code page is
+    sys.stdin.reconfigure(encoding="utf-8", errors="replace")  # clients send UTF-8 whatever the console code page is
     for line in sys.stdin:
         try:
             req = json.loads(line)
@@ -1152,17 +1227,21 @@ MAX_BODY = 1 << 20  # bytes in one request; a note bigger than this belongs in b
 
 def mcp_http(host="127.0.0.1", port=8765):
     """MCP over Streamable HTTP (JSON replies, no SSE stream) with only the brain tools, for a brain on a server.
-    Anything but loopback needs DATA_FACTORY_TOKEN, and then every request needs it as a bearer token."""
+    Anything but loopback needs NOSEKNOWS_TOKEN, and then every request needs it as a bearer token."""
     import hmac, ipaddress, socket, threading
+    from contextlib import nullcontext
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-    token = os.environ.get("DATA_FACTORY_TOKEN", "")
+    token = os.environ.get("NOSEKNOWS_TOKEN", "")
     try:
         loopback = host == "localhost" or ipaddress.ip_address(host).is_loopback
     except ValueError:
         loopback = False
     if not loopback and not token:
-        sys.exit(f"refusing to listen on {host} without DATA_FACTORY_TOKEN: anyone who can reach it could read and "
-                 "write your notes. Set DATA_FACTORY_TOKEN to a long random secret, or keep the default 127.0.0.1.")
+        sys.exit(f"refusing to listen on {host} without NOSEKNOWS_TOKEN: anyone who can reach it could read and "
+                 "write your notes. Set NOSEKNOWS_TOKEN to a long random secret, or keep the default 127.0.0.1.")
+    guests_only = "tokens.txt names guests, so the owner needs a token too: set NOSEKNOWS_TOKEN, or anyone without one is the owner"
+    if not token and lines_of("tokens.txt"):
+        sys.exit(guests_only)
     digest = lambda t: hashlib.sha256(f"Bearer {t}".encode()).digest()
     want = digest(token)
 
@@ -1170,8 +1249,8 @@ def mcp_http(host="127.0.0.1", port=8765):
         """The scopes a guest token may use, from lines of `token = scope, scope` in tokens.txt, or None if it is unknown."""
         found = None
         for line in lines_of("tokens.txt"):  # read each time, so removing a line shuts that guest out at once
-            key, _, names = line.partition("=")
-            names = frozenset(n.strip() for n in names.split(",") if n.strip())
+            key, _, names = line.rpartition("=")  # the last one: a base64 token ends in "="
+            names = frozenset(fold(n) or "shared" for n in names.split(",") if n.strip())
             if len(key.strip()) >= 32 and names and hmac.compare_digest(hashlib.sha256(auth.encode()).digest(), digest(key.strip())):
                 found = names
         return found
@@ -1210,6 +1289,8 @@ def mcp_http(host="127.0.0.1", port=8765):
             elif token and not hmac.compare_digest(hashlib.sha256(auth.encode()).digest(), want) \
                     and not self.is_guest(auth):
                 self.refuse(401, [("WWW-Authenticate", "Bearer")])
+            elif not token and lines_of("tokens.txt"):  # added while running without an owner token
+                self.refuse(401, [("WWW-Authenticate", "Bearer")])
             elif not token and (self.headers.get("X-Forwarded-For") or self.headers.get("Forwarded")):
                 self.refuse(403)  # a proxy in front of a loopback server would open it to everyone
             else:
@@ -1247,15 +1328,16 @@ def mcp_http(host="127.0.0.1", port=8765):
                 return self.reply(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request"}})
             if "id" not in req or "method" not in req:
                 return self.reply(202)  # notifications and responses get no reply
-            with lock:
-                self.reply(200, rpc(req, remote=True, allowed=self.scopes))
+            with lock if req["method"] == "tools/call" else nullcontext():  # a slow search must not hold up a new session
+                answer = rpc(req, remote=True, allowed=self.scopes)
+            self.reply(200, answer)
 
     server_class = ThreadingHTTPServer
     if ":" in host:
         server_class = type("Server6", (ThreadingHTTPServer,), {"address_family": socket.AF_INET6})
     server = server_class((host, port), Handler)
     where = f"[{host}]" if ":" in host else host
-    print(f"data-factory MCP over HTTP at http://{where}:{server.server_address[1]}/mcp: brain tools only, "
+    print(f"noseknows MCP over HTTP at http://{where}:{server.server_address[1]}/mcp: brain tools only, "
           + ("bearer token required" if token else "no token, so this machine only"), file=sys.stderr, flush=True)
     try:
         server.serve_forever()
@@ -1265,7 +1347,7 @@ def mcp_http(host="127.0.0.1", port=8765):
 
 def install(only=()):
     """Connect this MCP server to every AI client found on this machine (or only those named)."""
-    py, me, tag = sys.executable or "python3", str(Path(__file__).resolve()), "data-factory"
+    py, me, tag = sys.executable or "python3", str(Path(__file__).resolve()), "noseknows"
     clis = {  # client -> (program, remove an older entry, add)
         "Claude Code": ("claude", ["mcp", "remove", tag, "-s", "user"], ["mcp", "add", "--scope", "user", tag, "--", py, me, "mcp"]),
         "Codex": ("codex", ["mcp", "remove", tag], ["mcp", "add", tag, "--", py, me, "mcp"]),
@@ -1280,7 +1362,8 @@ def install(only=()):
             print(f"{name:15} not installed, skipped")
             continue
         try:
-            subprocess.run([path, *remove], capture_output=True, timeout=120)
+            for t in (tag, "data-factory"):  # also the entry made under the old name, or the agent gets every tool twice
+                subprocess.run([path, *(t if a == tag else a for a in remove)], capture_output=True, timeout=120)
             r = subprocess.run([path, *add], capture_output=True, text=True, timeout=120)
             why = (r.stderr or r.stdout).strip().splitlines()[-1:] or ["no output"]
             print(f"{name:15} " + ("connected. Start a new session to use it." if r.returncode == 0 else f"failed: {why[0]}"))
@@ -1295,7 +1378,8 @@ def install(only=()):
             return
         try:  # merge into the app's config; never overwrite a file we cannot parse
             data = json.loads(cfg.read_text(encoding="utf-8")) if cfg.exists() else {}
-            data.setdefault("mcpServers", {})[tag] = {"command": py, "args": [me, "mcp"]}
+            data.setdefault("mcpServers", {}).pop("data-factory", None)
+            data["mcpServers"][tag] = {"command": py, "args": [me, "mcp"]}
             if cfg.exists():
                 shutil.copy2(cfg, cfg.with_name(cfg.name + ".bak"))
             tmp = cfg.with_name(cfg.name + ".tmp")
@@ -1328,7 +1412,7 @@ def main():
     sub.add_parser("install").add_argument("only", nargs="*", metavar="NAME", help="e.g. claude, codex, gemini")
     mc = sub.add_parser("mcp")
     mc.add_argument("--http", action="store_true", help="serve the brain tools over HTTP instead of stdio")
-    mc.add_argument("--host", default="127.0.0.1", help="address to listen on (default 127.0.0.1; others need DATA_FACTORY_TOKEN)")
+    mc.add_argument("--host", default="127.0.0.1", help="address to listen on (default 127.0.0.1; others need NOSEKNOWS_TOKEN)")
     mc.add_argument("--port", type=int, default=8765)
     br = sub.add_parser("brain", help="a Second Brain of .md notes with GraphRAG search").add_subparsers(
         dest="brain", required=True)
