@@ -1589,4 +1589,30 @@ _sft = [json.loads(x) for p in (_ocr / "finetune").rglob("*.jsonl") for x in p.r
 assert _sft, _report
 assert all((_ocr / r.get("image_path", "none")).is_file() or (_ocr / r["parquet_shard"]).is_file() for r in _sft)
 
+# The runner pushes nothing unless it was started with --yes
+sys.modules.setdefault("fcntl", types.SimpleNamespace(flock=lambda *a: None, LOCK_EX=0, LOCK_NB=0))  # Windows has none
+import continuous_runner as runner
+class _Stop(Exception):
+    pass
+def _pushes(*flags):
+    seen = []
+    def cycle(do_git_push=False, **kw):
+        seen.append(do_git_push)
+    def sleep(seconds):
+        if len(seen) == 4:
+            raise _Stop
+    real = runner.run_one_mega_cycle, runner.time, sys.argv
+    runner.run_one_mega_cycle, runner.time = cycle, types.SimpleNamespace(sleep=sleep)
+    sys.argv = ["continuous_runner.py", "--staging-dir", tempfile.mkdtemp(), *flags]
+    try:
+        runner.main()
+    except _Stop:
+        return seen
+    finally:
+        runner.run_one_mega_cycle, runner.time, sys.argv = real
+import inspect
+assert inspect.signature(runner.run_one_mega_cycle).parameters["do_git_push"].default is False
+assert _pushes() == [False] * 4
+assert _pushes("--yes") == [True, False, False, True]
+
 print("corpus_factory ok")
