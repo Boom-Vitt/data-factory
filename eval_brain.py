@@ -2,7 +2,7 @@
                                                   python eval_brain.py cases.jsonl (your own notes, read only)
 One case per line: {"q": "...", "scope": "acme", "want": ["Note.md"], "not": ["Other client.md"]}
 want: at least one must come back. not: none may come back (outdated, or another client's)."""
-import inspect, json, os, sys, tempfile
+import inspect, json, os, re, sys, tempfile
 from pathlib import Path
 
 DEMO = not sys.argv[1:]
@@ -11,11 +11,11 @@ if DEMO:
 import brain
 
 K = 5
-NOTES = [  # title, content, scope, title it replaces
+NOTES = [  # title, content, scope, title it replaces, type
     ("Acme price", "The Acme Pro plan costs 990 baht per month.", "acme", None),
     ("Acme price 2027", "The Acme Pro plan costs 1290 baht per month.", "acme", "Acme price"),
     ("Acme deploys", "Acme said there is no need to ask before deploying. Uses [[Supabase]].", "acme", None),
-    ("Birch deploys", "Birch deploys go through a change board first. Uses [[Supabase]].", "birch", None),
+    ("Birch deploys", "Birch deploys go through a change board first. Uses [[Supabase]].", "birch", None, "rule"),
     ("ราคา ลูกค้า ก", "ลูกค้า ก จ่ายค่าดูแลระบบเดือนละ 15000 บาท", "acme", None),
     ("ราคา ลูกค้า ข", "ลูกค้า ข จ่ายค่าดูแลระบบเดือนละ 22000 บาท", "birch", None),
     ("Supabase redirect", "Auth redirect loops when the URL is missing from the Supabase allow list.", "", None),
@@ -35,7 +35,12 @@ takes = lambda fn, **kw: {k: v for k, v in kw.items() if v and k in inspect.sign
 
 def with_brain(c):
     ps = brain.retrieve(c["q"], K, **takes(brain.retrieve, scope=c.get("scope")))["passages"]
-    return [p["path"] for p in ps], sum(len(p["text"]) for p in ps)
+    paths, chars = [p["path"] for p in ps], sum(len(p["text"]) for p in ps)
+    if hasattr(brain, "start"):  # an agent reads this first, so it counts, and so do its characters
+        hello = brain.start(c["q"], c.get("scope") or "")
+        paths += re.findall(r"^(?:RULE|LESSON) .*\((.+?\.md)\)$", hello, re.M)
+        chars += len(hello)
+    return paths, chars
 
 
 def with_words(c):
@@ -65,9 +70,9 @@ def score(arm, cases):
 
 if __name__ == "__main__":
     if DEMO:
-        for title, content, scope, old in NOTES:
+        for title, content, scope, old, *kind in NOTES:
             path = f"scopes/{scope}/{old}.md" if scope else f"{old}.md"
-            brain.save(title, content, **takes(brain.save, scope=scope, supersedes=old and [path]))
+            brain.save(title, content, **takes(brain.save, scope=scope, supersedes=old and [path], kind="".join(kind)))
         cases = CASES
     else:
         cases = [json.loads(x) for x in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines() if x.strip()]
