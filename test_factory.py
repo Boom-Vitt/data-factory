@@ -267,7 +267,8 @@ other = "\n".join(f.search("redirect Supabase", scope="yo"))
 assert "matches in za" in other and "allow list" not in other and "auth" not in other, other
 import brain
 brain.save("Redirect fix", "Check the allow list first.", scope="za", source="codex za", said="missing from the allow list")
-assert "from codex za" in brain.search("allow list", scope="za")
+assert "from codex za, said by the ai" in brain.search("allow list", scope="za")
+assert f.heard("codex za", "Supabase auth redirect") == "user"
 for bad in ({"source": "codex za", "said": "words nobody said"}, {"source": "codex nope", "said": "allow list"},
             {"source": "codex za"}, {"source": "../../x y", "said": "a"}, {"source": "codex za", "said": "allow list", "remote": True}):
     try:
@@ -276,7 +277,38 @@ for bad in ({"source": "codex za", "said": "words nobody said"}, {"source": "cod
     except ValueError:
         pass
 assert b"supabase" in (f.STORE / "sessions.db").read_bytes()
+
+# --- brain learn: corrections only, nothing sent without --yes, invented quotes dropped, you approve each note
+import io, contextlib, learn
+f.save("codex", "zb", [("user", "Write the caption for the clip please, short and in Thai language for the page", "", None, "/work/za"),
+                       ("assistant", "Here is an English caption.", "", "m", "/work/za"),
+                       ("user", "ไม่ใช่ บอกแล้วว่าแคปชั่นต้องเป็นภาษาไทยเสมอ", "", None, "/work/za"), ("assistant", "Sorry.", "", "m", "/work/za"),
+                       ("user", "thanks, looks great now", "", None, "/work/za")])
+assert [c["scope"] for c in learn.corrections()] == ["za"], learn.corrections()
+fake_agent = tmp / "agent.py"
+fake_agent.write_text("""import json, pathlib, sys
+pathlib.Path(sys.argv[1]).write_text(sys.stdin.buffer.read().decode("utf-8"), encoding="utf-8")
+d = {"n": 1, "type": "rule", "title": "Captions in Thai", "content": "Captions are always in Thai."}
+sys.stdout.buffer.write(json.dumps([{**d, "quote": sys.argv[2]}]).encode())""", encoding="utf-8")
+got, cmd = tmp / "asked.txt", lambda quote: [sys.executable, str(fake_agent), str(tmp / "asked.txt"), quote]
+with contextlib.redirect_stdout(io.StringIO()) as said:
+    learn.learn(command=cmd("x"))
+assert "Nothing was sent" in said.getvalue() and not got.exists()
+with contextlib.redirect_stdout(io.StringIO()):
+    learn.learn(yes=True, command=cmd("words the user never said"))
+assert "ต้องเป็นภาษาไทย" in got.read_text(encoding="utf-8") and not learn.prune() and not learn.corrections()
+learn.SEEN.unlink()
+with contextlib.redirect_stdout(io.StringIO()):
+    learn.learn(yes=True, command=cmd("ต้องเป็นภาษาไทยเสมอ"))
+assert len(learn.prune()) == 1 and "Captions" not in brain.start("caption", "za"), "a draft is not a rule yet"
+with contextlib.redirect_stdout(io.StringIO()):
+    learn.review(lambda _: "s")
+    assert len(learn.prune()) == 1
+    learn.review(lambda _: "y")
+assert not learn.prune() and "RULE Captions are always in Thai." in brain.start("", "za") and "Captions" not in brain.start()
+learn.write([{"title": "t", "content": "c", "kind": "rule", "scope": "za", "source": "codex zb", "said": "บอกแล้ว"}])
 f.exclude("/work/za")
+assert not learn.DRAFTS.read_text(encoding="utf-8"), "exclude drops drafts made from that folder"
 assert b"supabase" not in (f.STORE / "sessions.db").read_bytes() and not f.search("redirect Supabase", scope="za"), "excluded text leaves the index too"
 
 print("ok")

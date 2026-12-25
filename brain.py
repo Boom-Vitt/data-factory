@@ -22,14 +22,14 @@ from factory import STORE, heard, redact
 BRAIN = STORE / "brain"
 NOTES = BRAIN / "notes"
 DB = BRAIN / "index.db"  # never graph_vector.db: that file belongs to another tool
-SCHEMA = "5"  # the index is derived from the notes, so a new schema simply rebuilds it
+SCHEMA = "6"  # the index is derived from the notes, so a new schema simply rebuilds it
 CHUNK = 1200  # characters per passage; passages also break at every heading
 SQL = """
 CREATE TABLE gv_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE gv_nodes (id TEXT PRIMARY KEY, kind TEXT NOT NULL, label TEXT NOT NULL, path TEXT NOT NULL DEFAULT '',
     line INTEGER NOT NULL DEFAULT 0, content TEXT NOT NULL DEFAULT '', mtime INTEGER NOT NULL DEFAULT 0,
     size INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL DEFAULT '',
-    type TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '', embed_mode TEXT NOT NULL DEFAULT '', embedding BLOB);
+    type TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '', said_by TEXT NOT NULL DEFAULT '', embed_mode TEXT NOT NULL DEFAULT '', embedding BLOB);
 CREATE INDEX idx_gv_nodes_path ON gv_nodes(path);
 CREATE TABLE gv_edges (src_id TEXT NOT NULL, dst_id TEXT NOT NULL, relation TEXT NOT NULL, path TEXT NOT NULL,
     line INTEGER NOT NULL, src_label TEXT NOT NULL, dst_label TEXT NOT NULL);
@@ -267,8 +267,9 @@ def index_note(db, rel, text, mtime, size):
     stem = Path(rel).stem
     me = "e:" + norm(stem)
     fields, passages = parse(text)
-    db.execute("INSERT INTO gv_nodes (id, kind, label, path, mtime, size, created, type, source) VALUES (?, 'note', ?, ?, ?, ?, ?, ?, ?)",
-               ("n:" + rel, stem, rel, mtime, size, *(fields.get(k, [("", 0)])[0][0][:c] for k, c in (("created", 10), ("type", 10), ("source", 200)))))
+    db.execute("INSERT INTO gv_nodes (id, kind, label, path, mtime, size, created, type, source, said_by) "
+               "VALUES (?, 'note', ?, ?, ?, ?, ?, ?, ?, ?)",
+               ("n:" + rel, stem, rel, mtime, size, *(fields.get(k, [("", 0)])[0][0][:c] for k, c in (("created", 10), ("type", 10), ("source", 200), ("said_by", 10)))))
     edges = {}
 
     def edge(src, src_label, relation, dst, dst_label, line):
@@ -510,7 +511,8 @@ def save(title, content, tags=None, entities=None, relations=None, scope="", sup
         source, said = names([source, said], "source and quote go together: each")
         if remote:  # the conversations are not on that server, so nothing there could check it
             raise ValueError("save a note with a source on the computer that holds the conversation")
-        if not heard(source, said):
+        who = heard(source, said)
+        if not who:
             raise ValueError(f"those words are not in the conversation {source!r}: quote it exactly, or save without a source")
     supersedes = names(supersedes or [], "supersedes")
     for old in supersedes:
@@ -525,7 +527,7 @@ def save(title, content, tags=None, entities=None, relations=None, scope="", sup
     if rels:
         lines += ["relations:"] + [f"  - {quote(r)}" for r in rels]
     if source:
-        lines += [f"source: {quote(source)}", f"quote: {quote(said)}"]
+        lines += [f"source: {quote(source)}", f"quote: {quote(said)}", f"said_by: {who}"]
     if kind != "fact":
         lines.append(f"type: {kind}")
     if supersedes:
@@ -627,10 +629,10 @@ def retrieve(question, limit=8, hops=2, scope=""):
         passages = []
         for pid in picked:
             k, _, route = best[pid]
-            row = db.execute("SELECT c.path, c.line, c.label, c.content, n.created, n.type, n.source FROM gv_nodes c "
+            row = db.execute("SELECT c.path, c.line, c.label, c.content, n.created, n.type, n.source, n.said_by FROM gv_nodes c "
                              "JOIN main.gv_nodes n ON n.id = 'n:' || c.path WHERE c.id=?", (pid,)).fetchone()
             passages.append({
-                "path": row[0], "line": row[1], "heading": row[2], "text": row[3], "created": row[4], "type": row[5], "source": row[6],
+                "path": row[0], "line": row[1], "heading": row[2], "text": row[3], "created": row[4], "type": row[5], "source": row[6], "said_by": row[7],
                 "score": round(scored[pid][0], 4), "hops": k, "match": match.get(pid, []),
                 "entities": list(dict.fromkeys(show(n) for n, _ in route if n.startswith("e:"))),
                 "via": [f"{show(s)} -{relation}-> {show(d)}" + ("" if s.startswith("c:") or d.startswith("c:") else f" ({path}:{line})")
@@ -648,7 +650,7 @@ def search(question, limit=8, scope=""):
         return "\n".join(out + ["no matches"])
     for i, p in enumerate(r["passages"], 1):
         how = " + ".join(p["match"]) + " match" if not p["hops"] else f"{p['hops']} hop{'s' * (p['hops'] > 1)} away"
-        out.append(f"{i}. {p['path']}:{p['line']}  score {p['score']:.2f}  {how}" + (f"  saved {p['created']}" if p["created"] else "") + (f"  from {p['source']}" if p["source"] else ""))
+        out.append(f"{i}. {p['path']}:{p['line']}  score {p['score']:.2f}  {how}" + (f"  saved {p['created']}" if p["created"] else "") + (f"  from {p['source']}" if p["source"] else "") + (f", said by the {p['said_by']}" if p["said_by"] else ""))
         # a note's edge to its passage ends in path:line, and the next edge already names the passage; a
         # relation named "contains" between two entities ends in "(path:line)" and stays
         edges = [e for e in p["via"] if " -contains-> " not in e or e.endswith(")")] or p["via"]
