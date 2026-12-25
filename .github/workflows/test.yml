@@ -10,14 +10,29 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-24.04  # the newest Ubuntu image no longer ships Python 3.9, the oldest version supported
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+        python: ["3.9", "3.x"]
+        exclude:
+          - {os: macos-latest, python: "3.9"}  # no 3.9 build for Apple silicon; 3.10 stands in below
+        include:
+          - {os: macos-latest, python: "3.10"}
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.9"
+          python-version: ${{ matrix.python }}
       - run: python test_factory.py
-      - run: python test_corpus_factory.py
       - run: python test_brain.py
-      - run: python eval_brain.py
+        if: always()
       - run: python test_web.py
+        if: always()
+      - run: python test_corpus_factory.py
+        if: always()
+      - run: python test_mega_factory.py
+        if: always()
+      - run: python eval_brain.py
+        if: always()
