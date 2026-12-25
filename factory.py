@@ -187,6 +187,8 @@ def exclude(folder=None, remove=False):
                     p.unlink()
                     gone += 1
             forget_index()
+            import learn
+            learn.prune()
             print(f"removed {gone:,} stored conversations and {gc_media():,} of their images and files "
                   f"from {typed}; it will not be collected again")
             profile()
@@ -462,10 +464,11 @@ def search(query, limit=20, scope=""):
 
 
 def heard(source, words):
-    """True if a stored conversation, named `<agent> <session>` as search shows it, holds these exact words."""
+    """Who said these exact words in a stored conversation, named `<agent> <session>` as search shows it: user, ai or ''."""
     agent, _, session = source.partition(" ")
     path = SESSIONS / clean_name(agent) / f"{clean_name(session)}.jsonl"
-    return path.is_file() and any(words in " ".join(r["text"].split()) for r in lines(path))
+    who = {r["role"] for r in lines(path) if words in " ".join(r["text"].split())} if path.is_file() else ()
+    return "user" if "user" in who else "ai" if who else ""
 
 
 def log(source, prompt, response, model=None):
@@ -482,7 +485,7 @@ def log(source, prompt, response, model=None):
 
 
 # --- opt-in labelling by a paid agent -----------------------------------------
-# The only part of data-factory that sends your text anywhere, and only when run with --yes.
+# This and `brain learn` are the only parts that send your text anywhere, and only when run with --yes.
 
 ENGINES = {  # each reads the instructions on stdin and prints its answer
     "claude": ["claude", "-p", "--model", "haiku", "--tools", "", "--strict-mcp-config", "--no-session-persistence"],
@@ -528,6 +531,19 @@ def parse_labels(reply, count):
     return good
 
 
+def pick_engine(engine=None, command=None):
+    """(name, command line, its program or None) of the agent CLI to ask."""
+    if command:
+        name, cmd = Path(command[0]).name, list(command)
+    else:
+        name = engine or next((e for e in ENGINES if shutil.which(e)), None)
+        if name not in ENGINES:
+            sys.exit(f"no agent to ask: install one of {', '.join(ENGINES)}, name one with --with, "
+                     f"or give your own with --command")
+        cmd = ENGINES[name]
+    return name, cmd, shutil.which(cmd[0])
+
+
 def label(engine=None, limit=50, yes=False, command=None):
     """Ask an AI agent to label typed requests. Shows what would be sent; sends only with yes=True."""
     train = STORE / "train.jsonl"
@@ -537,15 +553,7 @@ def label(engine=None, limit=50, yes=False, command=None):
     rows = [r for r in lines(train)]
     todo = [r for r in rows if prompt_key(r["messages"][0]["content"]) not in done]
     batch = todo[:max(0, limit)]
-    if command:
-        name, cmd = Path(command[0]).name, list(command)
-    else:
-        name = engine or next((e for e in ENGINES if shutil.which(e)), None)
-        if name not in ENGINES:
-            sys.exit(f"no agent to label with: install one of {', '.join(ENGINES)}, name one with --with, "
-                     f"or give your own with --command")
-        cmd = ENGINES[name]
-    exe = shutil.which(cmd[0])
+    name, cmd, exe = pick_engine(engine, command)
     chars = sum(min(len(m["content"]), CLIP) for r in batch for m in r["messages"])
     calls = -(-len(batch) // BATCH)
     print(f"{len(rows) - len(todo):,} of {len(rows):,} typed requests are labelled; {len(todo):,} are not.")
@@ -1283,10 +1291,6 @@ def main():
     sub.add_parser("ocr").add_argument("folder")
     sub.add_parser("export")
     lb = sub.add_parser("label")
-    lb.add_argument("--yes", action="store_true", help="actually send; without it nothing leaves this machine")
-    lb.add_argument("--with", dest="engine", choices=sorted(ENGINES), help="which agent CLI to use")
-    lb.add_argument("--limit", type=int, default=50, help="how many requests to send in this run (default 50)")
-    lb.add_argument("--command", nargs=argparse.REMAINDER, help="your own labeller: reads stdin, prints the reply")
     x = sub.add_parser("exclude")
     x.add_argument("folder", nargs="?")
     x.add_argument("--remove", action="store_true", help="take FOLDER off the list")
@@ -1312,6 +1316,13 @@ def main():
     bq.add_argument("-n", "--limit", type=int, default=8)
     bg = br.add_parser("graph", help="the most connected entities, or one entity's edges")
     bg.add_argument("entity", nargs="?")
+    br.add_parser("review", help="approve, edit or drop the drafts brain learn made")
+    ln = br.add_parser("learn", help="draft rules and lessons from the times you corrected an agent")
+    for b, n in ((lb, 50), (ln, 20)):
+        b.add_argument("--yes", action="store_true", help="actually send; without it nothing leaves this machine")
+        b.add_argument("--with", dest="engine", choices=sorted(ENGINES), help="which agent CLI to use")
+        b.add_argument("--limit", type=int, default=n, help=f"how many to send in this run (default {n})")
+        b.add_argument("--command", nargs=argparse.REMAINDER, help="your own program: reads stdin, prints the reply")
     for b in (bq, bg):
         b.add_argument("--scope", help="a client or project; default: the one scopes.txt gives this folder")
     sc = sub.add_parser("scrape")
@@ -1367,6 +1378,12 @@ def main():
             print(brain.add(a.path))
         elif a.brain == "build":
             print(brain.build())
+        elif a.brain == "learn":
+            import learn
+            learn.learn(a.engine, a.limit, a.yes, a.command)
+        elif a.brain == "review":
+            import learn
+            learn.review()
         elif a.brain == "search":
             print(brain.search(a.question, a.limit, scope_here() if a.scope is None else a.scope))
         else:
