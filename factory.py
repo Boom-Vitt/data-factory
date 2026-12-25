@@ -186,6 +186,7 @@ def exclude(folder=None, remove=False):
                 if any(is_excluded(r.get("cwd"), folders) for r in lines(p)):
                     p.unlink()
                     gone += 1
+            forget_index()
             print(f"removed {gone:,} stored conversations and {gc_media():,} of their images and files "
                   f"from {typed}; it will not be collected again")
             profile()
@@ -395,18 +396,76 @@ def export():
           f"{count['machine']:,} agent-to-agent messages, {count['summary']:,} context summaries, {count['ocr']:,} OCR calls")
 
 
-def search(query, limit=20):
-    # ponytail: linear scan of every file. Add SQLite FTS when this gets slow.
-    q, hits = query.lower(), []
-    for p in sorted(SESSIONS.glob("*/*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True):
-        for r in lines(p):
-            i = r["text"].lower().find(q)
-            if i >= 0:
-                snippet = " ".join(r["text"][max(0, i - 80): i + 200].split())
-                hits.append(f"[{r['source']} {r['session']} {r.get('ts') or ''}] {r['role']}: {snippet}")
+def sessions_index():
+    """An open search index over the stored conversations, brought up to date. Derived: delete sessions.db any time."""
+    import sqlite3, brain
+    db = sqlite3.connect(STORE / "sessions.db", timeout=30)
+    db.executescript("""CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, mtime INTEGER, size INTEGER);
+        CREATE TABLE IF NOT EXISTS msgs (id INTEGER PRIMARY KEY, path TEXT, n INTEGER);
+        CREATE INDEX IF NOT EXISTS idx_msgs ON msgs(path);
+        CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(words, tokenize="unicode61 categories 'L* N* Co Mn'");""")
+    db.execute("BEGIN IMMEDIATE")
+    disk = {p.relative_to(SESSIONS).as_posix(): p.stat() for p in SESSIONS.glob("*/*.jsonl")}
+    seen = {p: (m, s) for p, m, s in db.execute("SELECT path, mtime, size FROM files")}
+    for path in [p for p in seen if p not in disk or seen[p] != (disk[p].st_mtime_ns, disk[p].st_size)]:
+        db.execute("DELETE FROM fts WHERE rowid IN (SELECT id FROM msgs WHERE path=?)", (path,))
+        db.execute("DELETE FROM msgs WHERE path=?", (path,))
+        db.execute("DELETE FROM files WHERE path=?", (path,))
+        del seen[path]
+    for path in disk.keys() - seen.keys():
+        for n, r in enumerate(lines(SESSIONS / path)):
+            row = db.execute("INSERT INTO msgs (path, n) VALUES (?, ?)", (path, n)).lastrowid
+            db.execute("INSERT INTO fts (rowid, words) VALUES (?, ?)", (row, " ".join(brain.terms(r["text"]))))
+        db.execute("INSERT INTO files VALUES (?, ?, ?)", (path, disk[path].st_mtime_ns, disk[path].st_size))
+    db.commit()
+    return db
+
+
+def forget_index():
+    """Empty the search index, file included: SQLite keeps the text of deleted rows until VACUUM. The next search refills it."""
+    import sqlite3
+    from contextlib import closing
+    with closing(sqlite3.connect(STORE / "sessions.db", timeout=30, isolation_level=None)) as db:
+        for table in ("fts", "msgs", "files"):
+            db.execute(f"DROP TABLE IF EXISTS {table}")
+        db.execute("VACUUM")
+
+
+def search(query, limit=20, scope=""):
+    """Messages holding every word of the query, best first; those holding any of them when none holds all."""
+    import brain
+    from contextlib import closing
+    words = [f'"{w}"' for w in dict.fromkeys(brain.terms(query))][:64]
+    hits, held, cache = [], set(), {}
+    if not words:
+        return hits
+    with closing(sessions_index()) as db:
+        for how in (" AND ", " OR "):
+            for path, n in db.execute("SELECT path, n FROM fts JOIN msgs ON id = fts.rowid WHERE fts MATCH ? ORDER BY rank, id",
+                                      (how.join(words),)):
+                if path not in cache:
+                    cache[path] = list(lines(SESSIONS / path))
+                r = cache[path][n]
+                where = scope_here(r["cwd"]) if r.get("cwd") else ""
+                if where not in ("", scope):  # another client's conversation
+                    held.add(where)
+                    continue
+                text = " ".join(r["text"].split())
+                low = text.lower()
+                i = max(0, min((j for j in (low.find(w.strip('"')) for w in words) if j >= 0), default=0) - 80)
+                hits.append(f"[{r['source']} {r['session']} {r.get('ts') or ''}] {r['role']}: {text[i:i + 280]}")
                 if len(hits) >= limit:
                     return hits
-    return hits
+            if hits:
+                break
+    return hits + ([f"Not shown: matches in {', '.join(sorted(held))}. Search again with that scope if the work is for it."] if held else [])
+
+
+def heard(source, words):
+    """True if a stored conversation, named `<agent> <session>` as search shows it, holds these exact words."""
+    agent, _, session = source.partition(" ")
+    path = SESSIONS / clean_name(agent) / f"{clean_name(session)}.jsonl"
+    return path.is_file() and any(words in " ".join(r["text"].split()) for r in lines(path))
 
 
 def log(source, prompt, response, model=None):
@@ -937,9 +996,9 @@ TOOLS = [
          "prompt": {"type": "string"}, "response": {"type": "string"},
          "model": {"type": "string"}}}},
     {"name": "factory_search",
-     "description": "Search every past AI conversation in the data factory for a phrase.",
+     "description": "Search every past AI conversation in the data factory by words, in any order.",
      "inputSchema": {"type": "object", "required": ["query"], "properties": {
-         "query": {"type": "string"}, "limit": {"type": "integer", "default": 20}}}},
+         "query": {"type": "string"}, "limit": {"type": "integer", "default": 20}, "scope": SCOPE}}},
     {"name": "factory_show",
      "description": "Open the data factory page in the user's browser: totals per agent and the latest sessions.",
      "inputSchema": {"type": "object", "properties": {}}},
@@ -957,6 +1016,8 @@ TOOLS = [
                                       "target": {"type": "string"}}}},
          "type": {"type": "string", "enum": ["fact", "rule", "lesson"], "default": "fact",
                   "description": "rule: always follow it. lesson: what to do next time, learned from work that went well or badly"},
+         "source": {"type": "string", "description": "the conversation this comes from, as factory_search shows it: <agent> <session>"},
+         "quote": {"type": "string", "description": "the exact words there that support this note; needed with source"},
          "scope": SCOPE,
          "supersedes": {"type": "array", "items": {"type": "string"},
                         "description": "paths of outdated notes this one replaces, as brain_search shows them"}}}},
@@ -1008,7 +1069,7 @@ def handle(method, p, remote=False):
                 scope = "" if remote else scope_here()
             if p["name"] == "brain_save":
                 text = brain.save(a["title"], a["content"], a.get("tags"), a.get("entities"), a.get("relations"),
-                                  scope, a.get("supersedes"), a.get("type") or "fact")
+                                  scope, a.get("supersedes"), a.get("type") or "fact", a.get("source"), a.get("quote"), remote)
             elif p["name"] == "brain_start":
                 text = brain.start(str(a.get("task") or ""), scope)
             elif p["name"] == "brain_search":
@@ -1021,7 +1082,8 @@ def handle(method, p, remote=False):
         if p.get("name") == "factory_log":
             text = log(str(a["source"]), str(a["prompt"]), str(a["response"]), a.get("model"))
         elif p.get("name") == "factory_search":
-            text = "\n".join(search(str(a["query"]), int(a.get("limit") or 20))) or "no matches"
+            text = "\n".join(search(str(a["query"]), int(a.get("limit") or 20),
+                                    scope_here() if a.get("scope") is None else a["scope"])) or "no matches"
         elif p.get("name") == "factory_show":
             text = "opened in the browser"
         else:
@@ -1231,6 +1293,7 @@ def main():
     s = sub.add_parser("search")
     s.add_argument("query")
     s.add_argument("-n", "--limit", type=int, default=20)
+    s.add_argument("--scope", help="a client or project; default: the one scopes.txt gives this folder")
     sub.add_parser("show")
     wb = sub.add_parser("web", help="the factory and the 3D brain side by side, on this computer only")
     wb.add_argument("--port", type=int, default=8766)
@@ -1288,7 +1351,7 @@ def main():
     elif a.cmd == "label":
         label(a.engine, a.limit, a.yes, a.command)
     elif a.cmd == "search":
-        print("\n".join(search(a.query, a.limit)) or "no matches")
+        print("\n".join(search(a.query, a.limit, scope_here() if a.scope is None else a.scope)) or "no matches")
     elif a.cmd == "install":
         install(a.only)
     elif a.cmd == "show":
