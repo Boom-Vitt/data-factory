@@ -59,7 +59,7 @@ claude plugin install noseknows@noseknows
 
 ## What you get
 
-| | |
+| Feature | What it means |
 | --- | --- |
 | **Rules an agent sees from the first message** | No prompting, and no hoping it searches. Checked with Claude Code, Codex and Gemini CLI ([versions and results](docs/agents.md)) |
 | **Each client's work stays apart** | Map a folder to a client; an agent working there sees that client's notes and the shared ones |
