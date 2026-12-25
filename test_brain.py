@@ -318,6 +318,7 @@ def serve(extra):
     proc = subprocess.Popen([sys.executable, script, "mcp", "--http", "--port", "0"], stderr=subprocess.PIPE,
                             text=True, encoding="utf-8", env={**env, **extra})
     banner = proc.stderr.readline()
+    threading.Thread(target=proc.stderr.read, daemon=True).start()  # an unread log fills the pipe and stops the server
     return proc, int(re.search(r":(\d+)/mcp", banner).group(1)), banner
 
 

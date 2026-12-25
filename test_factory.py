@@ -272,9 +272,10 @@ out = subprocess.run([sys.executable, script, "install", "desktop"], capture_out
 assert "config left untouched" in out and cfg.read_text(encoding="utf-8") == "{ broken" and "Codex" not in out, out
 
 # --- search: words in any order, Thai too, one client's conversations never shown for another
-f.save("codex", "za", [("user", "How did we fix the Supabase auth redirect bug?", "2026-12-01T00:00:00Z", None, "/work/za"),
-                       ("assistant", "The URL was missing from the allow list. แก้ที่หน้าตั้งค่า", "2026-12-01T00:01:00Z", "m", "/work/za")])
-(f.STORE / "scopes.txt").write_text("/work/za = za\n", encoding="utf-8")
+ZA = os.path.abspath("/work/za")  # with a drive letter on Windows, as an agent there records it
+f.save("codex", "za", [("user", "How did we fix the Supabase auth redirect bug?", "2026-12-01T00:00:00Z", None, ZA),
+                       ("assistant", "The URL was missing from the allow list. แก้ที่หน้าตั้งค่า", "2026-12-01T00:01:00Z", "m", ZA)])
+(f.STORE / "scopes.txt").write_text(f"{ZA} = za\n", encoding="utf-8")
 assert len(f.search("redirect Supabase", scope="za")) == 1 and len(f.search("หน้าตั้งค่า", scope="za")) == 1
 assert f.search("zebra Supabase redirect", scope="za"), "falls back to any of the words"
 other = "\n".join(f.search("redirect Supabase", scope="yo"))
@@ -300,10 +301,10 @@ except OSError:  # Windows without developer mode cannot make symlinks
     os.rename(real, tmp / "zc")
     real = tmp / "zc"
 f.save("codex", "zc", [("user", "quokka budget is secret", "", None, str(real)), ("assistant", "quokka noted", "", "m", str(tmp))])
-(f.STORE / "scopes.txt").write_text(f"{tmp / 'zc'} = ZC\n/work/za = za\n", encoding="utf-8-sig")
+(f.STORE / "scopes.txt").write_text(f"{tmp / 'zc'} = ZC\n{ZA} = za\n", encoding="utf-8-sig")
 assert f.scope_here(str(real)) == f.scope_here(str(tmp / "zc" / "api")) == "zc"
 assert "quokka" not in " ".join(f.search("quokka", scope="za")) and len(f.search("quokka", scope="Zc")) == 2
-(f.STORE / "scopes.txt").write_text("/w/a = a\n/w/a/app = app\n/work/za = za\n", encoding="utf-8")
+(f.STORE / "scopes.txt").write_text(f"/w/a = a\n/w/a/app = app\n{ZA} = za\n", encoding="utf-8")
 f.save("codex", "two", [("user", "numbat one", "", None, "/w/a"), ("user", "numbat two", "", None, "/w/a/app"), ("user", "numbat three", "", None, "/tmp")])
 assert [len(f.search("numbat", scope=s)) for s in ("a", "app")] == [2, 3], "each scope finds its own part, and a line about the rest"
 assert "three" not in " ".join(f.search("numbat", scope="a")) and "one" not in " ".join(f.search("numbat", scope="app"))
@@ -323,7 +324,7 @@ for act in (lambda: f.search("redirect Supabase", scope="za"), lambda: f.forget_
 call = lambda name, **a: f.handle("tools/call", {"name": name, "arguments": a})["content"][0]["text"]
 (tmp / "zf").mkdir()
 (tmp / "zg").mkdir()
-(f.STORE / "scopes.txt").write_text(f"{tmp / 'zf'} = zf\n/work/za = za\n", encoding="utf-8")
+(f.STORE / "scopes.txt").write_text(f"{tmp / 'zf'} = zf\n{ZA} = za\n", encoding="utf-8")
 for folder, animal in (("zf", "okapi"), ("zg", "tapir")):
     os.environ["CLAUDE_PROJECT_DIR"] = str(tmp / folder)
     call("factory_log", source="grok", prompt=f"{animal} launch code", response="noted")
@@ -338,10 +339,10 @@ f.exclude(str(tmp / "zf"), remove=True)
 
 # --- brain learn: corrections only, nothing sent without --yes, invented quotes dropped, you approve each note
 import io, contextlib, learn
-f.save("codex", "zb", [("user", "Write the caption for the clip please, short and in Thai language for the page", "", None, "/work/za"),
-                       ("assistant", "Here is an English caption.", "", "m", "/work/za"),
-                       ("user", "ไม่ใช่ บอกแล้วว่าแคปชั่นต้องเป็นภาษาไทยเสมอ", "", None, "/work/za"), ("assistant", "Sorry.", "", "m", "/work/za"),
-                       ("user", "thanks, looks great now", "", None, "/work/za")])
+f.save("codex", "zb", [("user", "Write the caption for the clip please, short and in Thai language for the page", "", None, ZA),
+                       ("assistant", "Here is an English caption.", "", "m", ZA),
+                       ("user", "ไม่ใช่ บอกแล้วว่าแคปชั่นต้องเป็นภาษาไทยเสมอ", "", None, ZA), ("assistant", "Sorry.", "", "m", ZA),
+                       ("user", "thanks, looks great now", "", None, ZA)])
 assert [c["scope"] for c in learn.corrections()] == ["za"], learn.corrections()
 f.save("codex", "a newer one", [("assistant", "Done.", "", "m", None), ("user", "No, that is the wrong file", "", None, None)])
 os.utime(f.SESSIONS / "codex/zb.jsonl", (1, 1))
@@ -371,7 +372,7 @@ assert not learn.prune() and "RULE Captions are always in Thai." in brain.start(
 learn.write([{"title": "t", "content": "c", "kind": "rule", "scope": "za", "source": "codex zb", "said": "บอกแล้ว"}])
 (f.STORE / "sessions.db").write_bytes(b"damaged " * 500)
 with contextlib.redirect_stdout(io.StringIO()) as said:
-    f.exclude("/work/za")
+    f.exclude(ZA)
 assert "still quotes a removed conversation" in said.getvalue() and "Redirect fix.md" in said.getvalue()
 assert not learn.DRAFTS.read_text(encoding="utf-8"), "exclude drops drafts made from that folder"
 assert b"supabase" not in (f.STORE / "sessions.db").read_bytes() and not f.search("redirect Supabase", scope="za"), "excluded text leaves the index too"
