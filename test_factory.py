@@ -35,6 +35,8 @@ write(home / ".codex/sessions/2026/01/01/r1.jsonl", [
 ])
 write(home / ".gemini/tmp/x/chats/g1.jsonl", [
     {"sessionId": "g"}, {"type": "user", "content": [{"text": "gq"}]}, {"type": "gemini", "content": "ga"}])
+write(home / ".gemini/tmp/proj/chats/g2.jsonl", [{"type": "user", "content": [{"text": "gq2"}]}])
+(home / ".gemini/tmp/proj/.project_root").write_text("/g/proj", encoding="utf-8")  # current versions name the folder here
 write(home / ".gemini/antigravity/brain/B1/.system_generated/logs/transcript_full.jsonl", [
     {"source": "SYSTEM", "content": "sys"}, {"source": "USER_EXPLICIT", "content": "aq"}, {"source": "MODEL", "content": "aa"}])
 # pasted images: stored once by content, even when pasted twice; what a tool read is not stored
@@ -65,6 +67,7 @@ assert c[0]["cwd"] == "/w" and c[1]["model"] == "m"
 x = read("codex/r1.jsonl")
 assert [(r["role"], r["text"], r["cwd"]) for r in x] == [("user", "q", "/c"), ("assistant", "a", "/c")], x
 assert [r["text"] for r in read("gemini/g1.jsonl")] == ["gq", "ga"]
+assert [r["cwd"] for r in read("gemini/g1.jsonl") + read("gemini/g2.jsonl")] == [None, None, "/g/proj"], "exclude and scopes need the folder"
 assert [r["text"] for r in read("antigravity/B1.jsonl")] == ["aq", "aa"]
 
 s2 = read("claude-code/s2.jsonl")
@@ -316,6 +319,23 @@ for act in (lambda: f.search("redirect Supabase", scope="za"), lambda: f.forget_
     (f.STORE / "sessions.db").write_bytes(whole[:8192] + b"x" * (len(whole) - 8192))  # damaged further in
     assert act()
 
+# what an agent logs belongs to the folder it works in: the client's scope applies, and an excluded folder is not stored
+call = lambda name, **a: f.handle("tools/call", {"name": name, "arguments": a})["content"][0]["text"]
+(tmp / "zf").mkdir()
+(tmp / "zg").mkdir()
+(f.STORE / "scopes.txt").write_text(f"{tmp / 'zf'} = zf\n/work/za = za\n", encoding="utf-8")
+for folder, animal in (("zf", "okapi"), ("zg", "tapir")):
+    os.environ["CLAUDE_PROJECT_DIR"] = str(tmp / folder)
+    call("factory_log", source="grok", prompt=f"{animal} launch code", response="noted")
+assert "tapir launch" in call("factory_search", query="tapir") and "okapi launch" not in call("factory_search", query="okapi")
+assert "okapi launch" in call("factory_search", query="okapi", scope="zf")
+f.exclude(str(tmp / "zf"))
+assert not f.search("okapi", scope="zf") and f.search("tapir"), "only what was logged from that folder goes"
+os.environ["CLAUDE_PROJECT_DIR"] = str(tmp / "zf")
+assert "not saved" in call("factory_log", source="grok", prompt="okapi again", response="noted") and not f.search("okapi", scope="zf")
+del os.environ["CLAUDE_PROJECT_DIR"]
+f.exclude(str(tmp / "zf"), remove=True)
+
 # --- brain learn: corrections only, nothing sent without --yes, invented quotes dropped, you approve each note
 import io, contextlib, learn
 f.save("codex", "zb", [("user", "Write the caption for the clip please, short and in Thai language for the page", "", None, "/work/za"),
@@ -323,6 +343,10 @@ f.save("codex", "zb", [("user", "Write the caption for the clip please, short an
                        ("user", "ไม่ใช่ บอกแล้วว่าแคปชั่นต้องเป็นภาษาไทยเสมอ", "", None, "/work/za"), ("assistant", "Sorry.", "", "m", "/work/za"),
                        ("user", "thanks, looks great now", "", None, "/work/za")])
 assert [c["scope"] for c in learn.corrections()] == ["za"], learn.corrections()
+f.save("codex", "a newer one", [("assistant", "Done.", "", "m", None), ("user", "No, that is the wrong file", "", None, None)])
+os.utime(f.SESSIONS / "codex/zb.jsonl", (1, 1))
+assert [c["source"] for c in learn.corrections()] == ["codex zb", "codex a newer one"], "oldest first, whatever the names: learn sends the newest"
+(f.SESSIONS / "codex/a-newer-one.jsonl").unlink()
 fake_agent = tmp / "agent.py"
 fake_agent.write_text("""import json, pathlib, sys
 pathlib.Path(sys.argv[1]).write_text(sys.stdin.buffer.read().decode("utf-8"), encoding="utf-8")

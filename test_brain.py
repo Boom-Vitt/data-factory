@@ -672,7 +672,17 @@ brain.save("L" * 119, "wombat " * 60, scope="s" * 60, kind="lesson")
 assert len(brain.start("wombat", "s" * 60)) <= brain.START and brain.start("wombat", "s" * 60).endswith("each time.")
 shutil.rmtree(brain.NOTES / "Scopes", ignore_errors=True)
 shutil.rmtree(brain.NOTES / "scopes", ignore_errors=True)
-for name in ("Empty keys", "Plain", "Team", "ยา"):
+# links in a table, contents lists, one-line fences, YAML comments and names as macOS may write them
+(brain.NOTES / "Vault.md").write_text(
+    "| [[Dugong\\|the cow]] | x |\n\n- [Setup](#setup) (#manatee)\n\n```npm i```\n\n# After\n[[Narwhal]]\n\n"
+    "~~~\n```\n[[Hidden]]\n~~~\n\n# Later\n[[Cafe\u0301]]\n", encoding="utf-8")
+for name in ("Dugong", "#manatee", "Narwhal", "Caf\u00e9"):
+    assert "Vault.md:" in brain.graph(name), name
+for name in ("#setup", "Hidden"):
+    assert "No entity" in brain.graph(name), name
+(brain.NOTES / "Commented.md").write_text("---\ntype: rule  # always\n---\nFeed the dugong.\n", encoding="utf-8")
+assert "RULE Feed the dugong." in brain.start()
+for name in ("Vault", "Commented", "Empty keys", "Plain", "Team", "ยา"):
     (brain.NOTES / f"{name}.md").unlink()
 # a new schema keeps the embedding server and the vectors already paid for
 with closing(brain.connect()) as db:

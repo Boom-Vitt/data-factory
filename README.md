@@ -83,7 +83,7 @@ python3 noseknows/factory.py exclude ~/work/client-project
 
 คำสั่งนี้จะลบบทสนทนาจากโฟลเดอร์นั้น (และทุกอย่างข้างใน) ที่เก็บไว้แล้ว พร้อมรูปและไฟล์ที่วางไว้ในบทสนทนาเหล่านั้น สร้างไฟล์สำหรับเทรนใหม่โดยไม่มีข้อมูลพวกนี้ และข้ามโฟลเดอร์นั้นในการ collect ทุกครั้งหลังจากนี้ `exclude` แบบไม่ระบุโฟลเดอร์จะแสดงรายการ และ `exclude FOLDER --remove` จะเอาโฟลเดอร์ออกจากรายการ รายการนี้เป็นไฟล์ธรรมดา คือ `~/.noseknows/exclude.txt`
 
-ใช้ได้กับ agent ที่บันทึกว่าบทสนทนาเกิดในโฟลเดอร์ไหน คือ Claude Code และ Codex ส่วน Gemini CLI, Antigravity, ไฟล์ export จากเว็บ และรายการจาก `factory_log` ไม่มีข้อมูลโฟลเดอร์ จึงกันออกด้วยวิธีนี้ไม่ได้
+ใช้ได้กับ agent ที่บันทึกว่าบทสนทนาเกิดในโฟลเดอร์ไหน คือ Claude Code, Codex, Gemini CLI รุ่นปัจจุบัน และรายการจาก `factory_log` (นับตามโฟลเดอร์ที่ agent เปิดอยู่) ส่วน Antigravity, Gemini CLI รุ่นเก่า, ไฟล์ export จากเว็บ และรายการ `factory_log` ที่เก็บไว้ก่อนรุ่นนี้ ไม่มีข้อมูลโฟลเดอร์ จึงกันออกด้วยวิธีนี้ไม่ได้
 
 ถ้าไม่อยากให้หน้าโรงงานเปิดในเบราว์เซอร์ ให้ตั้ง `NOSEKNOWS_NO_OPEN=1` ให้กับ MCP server
 
@@ -134,6 +134,16 @@ client ที่ไม่ได้ติดตั้งจะถูกข้า�
 | Gemini CLI | `gemini mcp list` |
 | แอป Claude desktop | อยู่รวมกับ local MCP server ของแอป หลังรีสตาร์ต |
 
+**agent เห็นกฎของคุณตั้งแต่เปิด session** โดยไม่ต้องสั่ง เพราะ server ส่งข้อความเดียวกับ `brain_start` ไปใน MCP `instructions` ด้วย ลองจริงเมื่อ 2026-12-25 โดยดักดูคำขอที่แต่ละตัวส่งถึงโมเดล:
+
+| Client | เห็นกฎตอนเปิด session | tool พร้อมใช้ |
+| --- | --- | --- |
+| Claude Code 2.1.358 | เห็น | พร้อม |
+| Codex CLI 0.180.0 | เห็น | พร้อม |
+| Gemini CLI 0.74.1 | เห็น ในโฟลเดอร์ที่กด trust แล้ว | แบบสั่งครั้งเดียว (`gemini -p`) จะไม่มี tool เพราะไม่มีใครกดอนุญาต ถ้าต้องใช้ ให้เพิ่ม server ด้วย `gemini mcp add -s user --trust noseknows python3 /path/to/noseknows/factory.py mcp` ซึ่งแปลว่า Gemini จะเรียก tool ของ server นี้โดยไม่ถามอีก |
+
+client อื่นที่ไม่ส่ง `instructions` ให้โมเดล ให้ใส่บรรทัดนี้ในไฟล์คำสั่งของมัน: "เรียก `brain_start` ก่อนเริ่มงานทุกครั้ง แล้วทำตามกฎที่ได้"
+
 การเรียก tool ครั้งแรกในแต่ละ session ของ agent จะเปิดหน้าโรงงาน (`~/.noseknows/index.html`) ในเบราว์เซอร์ของคุณ: พื้นโรงงาน 3D ที่ลากหมุนได้ มีเครื่องจักรหนึ่งเครื่องต่อหนึ่ง agent สายพานลำเลียงบทสนทนาเข้ามา และลังคู่ข้อมูลสำหรับเทรนส่งออกไป พร้อมตารางยอดรวมและ session ล่าสุดของคุณ ใต้พื้นโรงงานจะบอกว่าข้อมูลของคุณเอาไปเทรนอะไรได้บ้าง (การค้น, ชุดทดสอบ, prompt router, การเขียนรายงาน, การสรุป, ผู้ช่วยภาษาไทย, OCR, เสียงพูด) แต่ละอย่างมีตัวอย่างกี่ชิ้น และควรเริ่มจาก open model ตัวไหน การเรียกครั้งถัดไปทุกครั้งจะอัปเดตหน้านี้ และแท็บที่เปิดอยู่จะรีโหลดเอง หน้านี้เป็นไฟล์บนเครื่อง ไม่มีอะไรถูก serve หรืออัปโหลด
 
 <details>
@@ -172,23 +182,23 @@ gemini mcp add -s user noseknows python3 /path/to/noseknows/factory.py mcp
 ### ใช้ผ่าน terminal
 
 ```bash
-python3 factory.py show
+python3 noseknows/factory.py show
 ```
 
 ```bash
-python3 factory.py search "docker compose"
+python3 noseknows/factory.py search "docker compose"
 ```
 
 ```bash
-python3 factory.py import ~/Downloads/chatgpt-export.zip
+python3 noseknows/factory.py import ~/Downloads/chatgpt-export.zip
 ```
 
 ```bash
-python3 factory.py ocr ~/my-ocr-dataset
+python3 noseknows/factory.py ocr ~/my-ocr-dataset
 ```
 
 ```bash
-python3 factory.py export
+python3 noseknows/factory.py export
 ```
 
 `ocr` ทำดัชนีทุก record `{"image": ..., "text": ...}` ในไฟล์ manifest แบบ JSONL ใต้โฟลเดอร์ เป็นคู่รูปภาพกับข้อความที่ถูกต้อง สำหรับเทรนโมเดล OCR มันบันทึกตำแหน่งของรูปแต่ละรูปแทนการคัดลอก และแยกทุกอย่างที่อยู่ใต้ path ชื่อ `test` ไว้เป็นชุดทดสอบต่างหาก
@@ -326,7 +336,7 @@ Kestrel schedules 10k tasks per second on one core.
 ```
 
 - ถามในงาน birch จะไม่เห็นโน้ต ลิงก์ หรือบทสนทนาของ acme (ข้อความที่พิมพ์จากโฟลเดอร์ที่ไม่มี scope นับเป็นของงานก่อนหน้าในบทสนทนาเดียวกัน) ถ้าไม่มี scope จะเห็นแค่โน้ตร่วม และได้รู้แค่ชื่อ scope อื่นที่มีคำตรงกัน
-- บทสนทนาจาก Gemini, Antigravity และเว็บไม่ได้บันทึกโฟลเดอร์ไว้ จึงแยกไม่ได้และนับเป็นของร่วม
+- บทสนทนาจาก Antigravity, Gemini CLI รุ่นเก่า และเว็บไม่ได้บันทึกโฟลเดอร์ไว้ จึงแยกไม่ได้และนับเป็นของร่วม
 - scope กันการหยิบผิด ไม่ใช่กำแพงความปลอดภัย: agent บนเครื่องคุณขอดู scope อื่นได้ถ้าระบุชื่อ ถ้าจะให้คนอื่นใช้ ให้ใช้ [token แยกตามงาน](#token-แยกตามงาน)
 
 ### กฎ บทเรียน และข้อมูลที่เปลี่ยนไป
@@ -560,6 +570,8 @@ Local AI ใน LM Studio: เปิดแท็บ Program แล้วกด I
 
 `--scope user` ทำให้ Claude Code เห็น server นี้ในทุกโฟลเดอร์ ส่วน Codex อ่าน token จาก `NOSEKNOWS_TOKEN` ทุกครั้งที่เริ่ม จึงต้อง export ไว้ใน shell ที่คุณใช้รัน Codex ทั้ง Claude Code และ Gemini CLI เก็บ header ไว้ใน config ของตัวเอง และ Gemini CLI จะเปิดใช้ MCP server เฉพาะในโฟลเดอร์ที่คุณกด trust แล้ว client อื่นที่รับ Streamable HTTP URL และ header ได้ ก็ต่อด้วยวิธีเดียวกัน
 
+server ไม่รู้ว่า agent เปิดอยู่ในโฟลเดอร์ไหน `scopes.txt` จึงไม่มีผลกับการต่อแบบนี้ ตอนเปิด session agent จะเห็นแค่กฎร่วม ถ้าเป็นงานของลูกค้ารายเดียว ให้ใช้ token ที่มี scope เดียวด้านล่าง แล้ว agent จะเห็นกฎของงานนั้นเอง หรือสั่ง agent ให้ระบุ `scope`
+
 #### Token แยกตามงาน
 
 `NOSEKNOWS_TOKEN` คือ token ของเจ้าของ เห็นทุกอย่าง ถ้าจะให้ลูกค้าหรือทีมใช้ ให้สร้าง token คนละตัวใน `tokens.txt` ในโฟลเดอร์เก็บข้อมูลของ server (`/home/brain/.noseknows/` หรือ `/data/` ใน Docker) ตัว token ต้องยาวอย่างน้อย 32 ตัวอักษร:
@@ -655,10 +667,10 @@ Local AI ใน LM Studio: เปิดแท็บ Program แล้วกด I
 
 ```bash
 # รันการดึงข้อมูลหนึ่งรอบ: ตัดตัวซ้ำ ผ่านด่าน license และให้สภา 10 บอตตรวจ
-python3 factory.py scrape --staging-dir ~/noseknows-corpus
+python3 noseknows/factory.py scrape --staging-dir ~/noseknows-corpus
 
 # ส่งออกรายงานสิทธิ์ distillation และข้อมูลสังเคราะห์ของ open-weight model
-python3 factory.py distillation
+python3 noseknows/factory.py distillation
 ```
 
 ## ร่วมพัฒนา
@@ -668,6 +680,7 @@ python3 test_factory.py
 python3 test_corpus_factory.py
 python3 test_brain.py
 python3 test_web.py
+python3 eval_brain.py
 ```
 
 การทดสอบรันกับ home ปลอมชั่วคราว และไม่แตะข้อมูลของคุณเลย การตรวจเดียวกันนี้รันบน Linux ทุก pull request
