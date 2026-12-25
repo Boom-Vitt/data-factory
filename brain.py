@@ -22,13 +22,13 @@ from factory import STORE, redact
 BRAIN = STORE / "brain"
 NOTES = BRAIN / "notes"
 DB = BRAIN / "index.db"  # never graph_vector.db: that file belongs to another tool
-SCHEMA = "2"  # the index is derived from the notes, so a new schema simply rebuilds it
+SCHEMA = "3"  # the index is derived from the notes, so a new schema simply rebuilds it
 CHUNK = 1200  # characters per passage; passages also break at every heading
 SQL = """
 CREATE TABLE gv_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE gv_nodes (id TEXT PRIMARY KEY, kind TEXT NOT NULL, label TEXT NOT NULL, path TEXT NOT NULL DEFAULT '',
     line INTEGER NOT NULL DEFAULT 0, content TEXT NOT NULL DEFAULT '', mtime INTEGER NOT NULL DEFAULT 0,
-    size INTEGER NOT NULL DEFAULT 0, embed_mode TEXT NOT NULL DEFAULT '', embedding BLOB);
+    size INTEGER NOT NULL DEFAULT 0, created TEXT NOT NULL DEFAULT '', embed_mode TEXT NOT NULL DEFAULT '', embedding BLOB);
 CREATE INDEX idx_gv_nodes_path ON gv_nodes(path);
 CREATE TABLE gv_edges (src_id TEXT NOT NULL, dst_id TEXT NOT NULL, relation TEXT NOT NULL, path TEXT NOT NULL,
     line INTEGER NOT NULL, src_label TEXT NOT NULL, dst_label TEXT NOT NULL);
@@ -44,6 +44,12 @@ TAG = re.compile(r"(?:^|(?<=[\s(]))#([\w฀-๿/-]+)")
 STOP = set("a an and are as at be by did do does for from had has have how i in is it its me my of on or our so "
            "that the their them then there these they this to was we were what when where which who why will "
            "with you your".split())
+
+
+def scope_of(rel):
+    """The scope of a note: notes/scopes/<name>/... belongs to <name>, everything else ('') is shared."""
+    p = rel.split("/")
+    return p[1] if len(p) > 2 and p[0] == "scopes" else ""
 
 
 def norm(name):
@@ -253,8 +259,8 @@ def index_note(db, rel, text, mtime, size):
     stem = Path(rel).stem
     me = "e:" + norm(stem)
     fields, passages = parse(text)
-    db.execute("INSERT INTO gv_nodes (id, kind, label, path, mtime, size) VALUES (?, 'note', ?, ?, ?, ?)",
-               ("n:" + rel, stem, rel, mtime, size))
+    db.execute("INSERT INTO gv_nodes (id, kind, label, path, mtime, size, created) VALUES (?, 'note', ?, ?, ?, ?, ?)",
+               ("n:" + rel, stem, rel, mtime, size, fields.get("created", [("", 0)])[0][0][:10]))
     edges = {}
 
     def edge(src, src_label, relation, dst, dst_label, line):
@@ -297,8 +303,21 @@ def index_note(db, rel, text, mtime, size):
         parts = [" ".join(p.split()) for p in item.split("->")]
         if len(parts) == 3 and all(parts):
             edge("e:" + norm(parts[0]), parts[0], parts[1].replace(" ", "_"), "e:" + norm(parts[2]), parts[2], line)
+    for old, line in fields.get("supersedes", []):  # only within its own scope: one client's note cannot hide another's
+        if scope_of(old) == scope_of(rel) and old != rel:
+            edge("n:" + rel, stem, "supersedes", "n:" + old, old, line)
     db.executemany("INSERT INTO gv_edges VALUES (?, ?, ?, ?, ?, ?, ?)", list(edges.values()))
     return out
+
+
+def narrow(db, scope):
+    """From here on db's gv_nodes and gv_edges show only shared notes and scope's own, without those a newer note
+    replaced. Temporary views shadow the tables, so every query on this connection is covered, the graph walk too."""
+    old = {d[2:] for (d,) in db.execute("SELECT dst_id FROM gv_edges WHERE relation='supersedes' AND substr(dst_id, 1, 2)='n:'")}
+    db.create_function("hidden", 1, lambda rel: scope_of(rel) not in ("", scope) or rel in old)
+    db.execute("CREATE TEMP VIEW gv_edges AS SELECT * FROM main.gv_edges WHERE NOT hidden(path)")
+    db.execute("CREATE TEMP VIEW gv_nodes AS SELECT * FROM main.gv_nodes WHERE CASE kind WHEN 'entity' THEN "
+               "id IN (SELECT src_id FROM gv_edges UNION SELECT dst_id FROM gv_edges) ELSE NOT hidden(path) END")
 
 
 def scan(folder):
@@ -439,8 +458,9 @@ def quote(s):
     return json.dumps(s, ensure_ascii=False)
 
 
-def save(title, content, tags=None, entities=None, relations=None):
-    """Write a note as NOTES/<title>.md (never over an existing one) and index it."""
+def save(title, content, tags=None, entities=None, relations=None, scope="", supersedes=None):
+    """Write a note as NOTES/<title>.md, or NOTES/scopes/<scope>/<title>.md (never over an existing one), and index it.
+    supersedes: paths of the notes it replaces. Those files are not touched, so deleting this note brings them back."""
     title = " ".join(redact(str(title)).split())
     name = " ".join(re.sub(r'[\\/:*?"<>|#^\[\]\x00-\x1f]', " ", title).split()).strip(" .")[:120]
     name = name.encode()[:240].decode("utf-8", "ignore").strip(" .")  # Linux allows 255 bytes per file name, and a Thai letter is 3
@@ -470,6 +490,13 @@ def save(title, content, tags=None, entities=None, relations=None):
         if any("->" in p for p in parts):
             raise ValueError('"->" separates the parts of a relation and cannot appear inside one')
         rels.append(f"{parts[0]} -> {parts[1].replace(' ', '_')} -> {parts[2]}")
+    if scope and not re.fullmatch(r"[\w-]{1,60}", scope):
+        raise ValueError("a scope is one name of letters, digits, - or _")
+    supersedes = names(supersedes or [], "supersedes")
+    for old in supersedes:
+        if scope_of(old) != scope or old not in scan(NOTES):
+            raise ValueError(f"cannot replace {old!r}: give the path of a note in the same scope, as brain_search shows it")
+    folder = NOTES / "scopes" / scope if scope else NOTES
     lines = ["---", f"title: {quote(title)}", f"created: {quote(datetime.now(timezone.utc).isoformat(timespec='seconds'))}"]
     if tags:
         lines.append(f"tags: [{', '.join(map(quote, tags))}]")
@@ -477,10 +504,12 @@ def save(title, content, tags=None, entities=None, relations=None):
         lines.append(f"entities: [{', '.join(map(quote, entities))}]")
     if rels:
         lines += ["relations:"] + [f"  - {quote(r)}" for r in rels]
-    NOTES.mkdir(parents=True, exist_ok=True)
+    if supersedes:
+        lines.append(f"supersedes: [{', '.join(map(quote, supersedes))}]")
+    folder.mkdir(parents=True, exist_ok=True)
     n = 1
     while True:
-        path = NOTES / (f"{name}.md" if n == 1 else f"{name} {n}.md")
+        path = folder / (f"{name}.md" if n == 1 else f"{name} {n}.md")
         try:
             with open(path, "x", encoding="utf-8") as f:
                 f.write("\n".join(lines + ["---", content, ""]))
@@ -493,7 +522,7 @@ def save(title, content, tags=None, entities=None, relations=None):
     return text + (f". It has no vector yet ({s['error']}): run brain build later." if s["error"] else ".")
 
 
-def retrieve(question, limit=8, hops=2):
+def retrieve(question, limit=8, hops=2, scope=""):
     """Evidence for a question: passages seeded by FTS (and vectors, when set up), then expanded along the graph.
     Each passage carries its note path and line, plus the entities and edges that connected it to a seed."""
     question = str(question).strip()
@@ -503,12 +532,17 @@ def retrieve(question, limit=8, hops=2):
     with closing(connect()) as db:
         sync(db)
         (url, model), built = backend(db)
-        ranks = {}
+        narrow(db, scope)
+        ranks, elsewhere = {}, []
         words = list(dict.fromkeys(terms(question)))[:64]
         if words:
+            match_any = " OR ".join(f'"{w}"' for w in words)
             ranks["text"] = [r[0] for r in db.execute(
-                "SELECT node_id FROM gv_fts WHERE gv_fts MATCH ? ORDER BY rank, node_id LIMIT ?",
-                (" OR ".join(f'"{w}"' for w in words), limit))]
+                "SELECT node_id FROM gv_fts JOIN gv_nodes ON id = node_id WHERE gv_fts MATCH ? ORDER BY rank, node_id LIMIT ?",
+                (match_any, limit))]
+            if not scope:  # name the scopes that also match, never what they say
+                elsewhere = sorted({scope_of(p) for (p,) in db.execute(
+                    "SELECT path FROM gv_fts JOIN main.gv_nodes ON id = node_id WHERE gv_fts MATCH ?", (match_any,))} - {""})
         mode = "FTS + graph"
         if not model:
             note = ("No embedding backend is set, so vectors were skipped: set DATA_FACTORY_EMBED_URL and "
@@ -569,24 +603,28 @@ def retrieve(question, limit=8, hops=2):
         passages = []
         for pid in picked:
             k, _, route = best[pid]
-            row = db.execute("SELECT path, line, label, content FROM gv_nodes WHERE id=?", (pid,)).fetchone()
+            row = db.execute("SELECT path, line, label, content, (SELECT created FROM main.gv_nodes WHERE id = 'n:' || c.path) "
+                             "FROM gv_nodes c WHERE id=?", (pid,)).fetchone()
             passages.append({
-                "path": row[0], "line": row[1], "heading": row[2], "text": row[3],
+                "path": row[0], "line": row[1], "heading": row[2], "text": row[3], "created": row[4],
                 "score": round(scored[pid][0], 4), "hops": k, "match": match.get(pid, []),
                 "entities": list(dict.fromkeys(show(n) for n, _ in route if n.startswith("e:"))),
                 "via": [f"{show(s)} -{relation}-> {show(d)}" + ("" if s.startswith("c:") or d.startswith("c:") else f" ({path}:{line})")
                         for _, (s, relation, d, path, line) in route]})
-    return {"mode": mode, "note": note, "notes_dir": str(NOTES), "passages": passages}
+    return {"mode": mode, "note": note, "notes_dir": str(NOTES), "passages": passages, "elsewhere": elsewhere}
 
 
-def search(question, limit=8):
-    r = retrieve(question, limit)
-    out = [f"{r['mode']}. {r['note']}", f"Notes: {r['notes_dir']}", ""]
+def search(question, limit=8, scope=""):
+    r = retrieve(question, limit, scope=scope)
+    out = [f"{r['mode']}. {r['note']}", f"Notes: {r['notes_dir']}", f"Scope: {scope or 'none, so shared notes only'}"]
+    if r["elsewhere"]:
+        out.append(f"Not shown: matches in {', '.join(r['elsewhere'])}. If the work is for one of these, search again with that scope.")
+    out.append("")
     if not r["passages"]:
         return "\n".join(out + ["no matches"])
     for i, p in enumerate(r["passages"], 1):
         how = " + ".join(p["match"]) + " match" if not p["hops"] else f"{p['hops']} hop{'s' * (p['hops'] > 1)} away"
-        out.append(f"{i}. {p['path']}:{p['line']}  score {p['score']:.2f}  {how}")
+        out.append(f"{i}. {p['path']}:{p['line']}  score {p['score']:.2f}  {how}" + (f"  saved {p['created']}" if p["created"] else ""))
         # a note's edge to its passage ends in path:line, and the next edge already names the passage; a
         # relation named "contains" between two entities ends in "(path:line)" and stays
         edges = [e for e in p["via"] if " -contains-> " not in e or e.endswith(")")] or p["via"]
@@ -596,10 +634,11 @@ def search(question, limit=8):
     return "\n".join(out).rstrip()
 
 
-def graph(entity=None):
+def graph(entity=None, scope=""):
     """With no entity: totals and the most connected entities. With one: its edges and the line each comes from."""
     with closing(connect()) as db:
         sync(db)
+        narrow(db, scope)
         labels = dict(db.execute("SELECT id, label FROM gv_nodes WHERE kind='entity'"))
         if not entity:
             n = dict(db.execute("SELECT kind, COUNT(*) FROM gv_nodes GROUP BY kind"))
