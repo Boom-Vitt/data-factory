@@ -377,4 +377,20 @@ assert "still quotes a removed conversation" in said.getvalue() and "Redirect fi
 assert not learn.DRAFTS.read_text(encoding="utf-8"), "exclude drops drafts made from that folder"
 assert b"supabase" not in (f.STORE / "sessions.db").read_bytes() and not f.search("redirect Supabase", scope="za"), "excluded text leaves the index too"
 
+# every link in the docs lands on a file, and on a heading that is there
+md = {p: p.read_text(encoding="utf-8") for g in ("*.md", "docs/*.md") for p in Path(script).parent.glob(g)}
+slug = lambda h: re.sub(r"[^\w\- \u0e00-\u0e7f]", "", h.strip().lower()).replace(" ", "-")
+heads = {p.resolve(): {slug(h) for h in re.findall(r"^#+ (.+)$", re.sub(r"^```.*?^```", "", t, flags=re.M | re.S), re.M)} for p, t in md.items()}
+for p, t in md.items():
+    for link in re.findall(r"\]\(([^)\s]+)\)|src=\"([^\"]+)\"", re.sub(r"^```.*?^```|`[^`\n]*`", "", t, flags=re.M | re.S)):
+        to, _, part = "".join(link).partition("#")
+        if "://" not in to:
+            there = (p.parent / to).resolve() if to else p.resolve()
+            assert there.exists() and (not part or part in heads[there]), f"{p.name}: broken link {''.join(link)}"
+# one version number, wherever it is written
+versions = [json.loads((Path(script).parent / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))["version"],
+            re.search(r'^version = "(.+)"', (Path(script).parent / "pyproject.toml").read_text(encoding="utf-8"), re.M)[1],
+            f.handle("initialize", {})["serverInfo"]["version"]]
+assert len(set(versions)) == 1, versions
+
 print("ok")

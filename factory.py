@@ -1469,6 +1469,9 @@ def main():
     a = ap.parse_args()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")  # a legacy console must not crash on Thai text
+    if a.cmd in ("scrape", "distillation", "catalog-sync", "harvest", "thai-ocr", "evolve") \
+            and not Path(__file__).with_name("corpus_factory.py").exists():
+        sys.exit(f"{a.cmd} is not in the installed package. Run it from a clone: git clone https://github.com/Boom-Vitt/noseknows")
     if a.cmd == "collect":
         collect()
     elif a.cmd == "import":
