@@ -20,6 +20,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -2123,14 +2124,25 @@ def _extract_chat_messages(clean_dict):
     return norm
 
 
+def _row_license_is_free(value):
+    """A row's own licence, written as an SPDX id, a full name or a list. What is not recognised is held out."""
+    if isinstance(value, (list, tuple)):
+        return all(_row_license_is_free(v) for v in value)
+    if not isinstance(value, str) or not value.strip():
+        return True
+    name = re.sub(r"[\s_,()\"]+", "-", value.strip().splitlines()[0].lower()).strip("-")
+    short = name.replace("creative-commons-attribution", "cc-by").replace("creative-commons-zero", "cc0")
+    short = re.sub(r"^the-|-licen[cs]e\b|-version\b|-(?:international|universal|unported)\b|-new-or-revised|-simplified", "", short)
+    short = re.sub(r"-v(?=\d)", "-", short)
+    return any(cf.classify_license(n)[0] == "free_commercial" for n in (name, short))
+
+
 def _row_to_rag_and_sft(cat, ds_name, lic, row_idx, row_obj):
     if not isinstance(row_obj, dict):
         return None, None
     for _lk in ("license", "license_name", "repo_license", "spdx_id"):
-        _lv = row_obj.get(_lk)
-        if isinstance(_lv, str) and _lv.strip() and len(_lv.strip()) <= 64 and " " not in _lv.strip():
-            if cf.classify_license(_lv.strip())[0] != "free_commercial":
-                return None, None
+        if not _row_license_is_free(row_obj.get(_lk)):
+            return None, None
     # Strip binary audio/image dicts, UTF-8 BOM key prefixes, dense float vectors, and compressed test blobs
     clean_dict = {}
     _stripped_vector_field = False
@@ -5905,8 +5917,9 @@ def _verify_hf_dataset_license(ds, declared_lic="", hdrs=None, cache=None, meta=
                 )
                 with urllib.request.urlopen(req, timeout=10) as r:
                     readme_text = r.read(160000).decode("utf-8", errors="replace")
-            except Exception:
-                pass
+            except urllib.error.HTTPError as e:
+                if e.code != 404:  # only a missing card may be read as an empty one
+                    raise
         audit_text = _extract_readme_audit_text(readme_text)
         if cid_lo not in cf.VERIFIED_ITEM_LICENSES and cf.SFT_UNSAFE_CARD_RE.search(audit_text):
             res = {"allowed": False, "license": "", "reason": "SFT-unsafe / proprietary teacher card detected", "bucket": "to_buy_or_restricted"}
@@ -6357,6 +6370,7 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                     else:
                         cur_info["row_offset"] = cur_row
         except Exception as e:
+            row_db.conn.rollback()  # these rows were never written, so the next run must see them as new
             per_source.append({"dataset": ds, "category": cat, "added": 0, "error": str(e)[:140]})
             continue
 
