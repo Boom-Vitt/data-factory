@@ -684,6 +684,28 @@ for name in ("#setup", "Hidden"):
 assert "RULE Feed the dugong." in brain.start()
 for name in ("Vault", "Commented", "Empty keys", "Plain", "Team", "ยา"):
     (brain.NOTES / f"{name}.md").unlink()
+# a backup of the brain added back: a client's notes stay that client's
+backup = tmp / "brain-backup"
+(backup / "scopes/yak").mkdir(parents=True)
+(backup / "scopes/yak/Price.md").write_text("The numbat price is 900.\n", encoding="utf-8")
+(backup / "Hours.md").write_text("The numbat shop opens at 9.\n", encoding="utf-8")
+brain.add(backup)
+assert "opens at 9" in brain.search("numbat") and "900" not in brain.search("numbat") and "900" in brain.search("numbat", scope="yak")
+assert " 0 copied" in brain.add(backup)
+shutil.rmtree(brain.NOTES / "scopes")
+shutil.rmtree(brain.NOTES / "brain-backup")
+# brain_start opens a session, so an embedding server that hangs may hold it for seconds, not minutes
+waits, real_open, real_backend = [], brain.urllib.request.urlopen, brain.backend
+
+
+def hangs(req, timeout):
+    waits.append(timeout)
+    raise TimeoutError
+
+
+brain.urllib.request.urlopen, brain.backend = hangs, lambda db: (("http://127.0.0.1:9/v1/embeddings", "m"), "m")
+assert "Second Brain" in brain.start("numbat price") and waits and sum(waits) <= 5, waits
+brain.urllib.request.urlopen, brain.backend = real_open, real_backend
 # a new schema keeps the embedding server and the vectors already paid for
 with closing(brain.connect()) as db:
     db.execute("INSERT OR REPLACE INTO gv_meta VALUES ('embed', ?)", (json.dumps({"url": "http://127.0.0.1:9/x", "model": "kept"}),))
