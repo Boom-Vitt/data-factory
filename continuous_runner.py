@@ -6,7 +6,7 @@ Continuously loops:
   2. CoreText CC0 Synthetic Thai Handwriting, Receipt, Form & Table generation
   3. Bulk dataset row streaming (HF datasets + CISA KEV + MITRE ATT&CK + GitHub Advisories)
   4. Autonomous query self-evolution & gap-priority catalog scraping
-  5. Periodic safe GitHub catalog & telemetry sync (Boom-Vitt/noseknows)
+  5. With --yes only: commit the catalog and push it to origin main, every third cycle
 
 Continues running locally with zero LLM token consumption even while AI agents wait
 for 5-hour quota resets.
@@ -85,7 +85,7 @@ def _safe_git_catalog_push(staging, repo_dir, log_path=None):
     return False
 
 
-def run_one_mega_cycle(staging_dir=None, repo_dir=None, synth_ocr_count=350, rows_per_dataset=300, do_git_push=True, log_path=None):
+def run_one_mega_cycle(staging_dir=None, repo_dir=None, synth_ocr_count=350, rows_per_dataset=300, do_git_push=False, log_path=None):
     staging = Path(staging_dir or DEFAULT_STAGING).expanduser()
     repo = Path(repo_dir or REPO_DIR).expanduser()
     staging.mkdir(parents=True, exist_ok=True)
@@ -170,6 +170,7 @@ def main():
     ap.add_argument("--synth-count", type=int, default=350)
     ap.add_argument("--rows-per-dataset", type=int, default=300)
     ap.add_argument("--once", action="store_true", help="Run one mega-cycle and exit")
+    ap.add_argument("--yes", action="store_true", help="Also pull, commit the catalog and push it to origin main every third cycle")
     args = ap.parse_args()
 
     staging = Path(args.staging_dir).expanduser()
@@ -202,7 +203,7 @@ def main():
     cycle_num = 0
     while True:
         cycle_num += 1
-        do_git = (cycle_num % 3 == 1)
+        do_git = args.yes and cycle_num % 3 == 1
         try:
             run_one_mega_cycle(
                 staging_dir=staging,
