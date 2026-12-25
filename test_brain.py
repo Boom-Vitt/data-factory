@@ -565,5 +565,32 @@ for broken in [None] * 3 + ["not sqlite", "truncated"] * 3:
     good = race_db.read_bytes()
 assert {p: p.read_bytes() for p in (race / "brain" / "notes").rglob("*.md")} == race_notes, "notes are never touched"
 
+# --- scopes and replaced notes: what must not reach the agent never does, and no old file is touched
+brain.save("Zed price", "The Zed plan costs 990 baht. Runs on [[Quokka]].", scope="zed")
+before = (brain.NOTES / "scopes/zed/Zed price.md").read_bytes()
+brain.save("Zed price 2027", "The Zed plan costs 1290 baht.", scope="zed", supersedes=["scopes/zed/Zed price.md"])
+brain.save("Yak rules", "Yak deploys on [[Quokka]] need a sign-off.", entities=["Yak board"], scope="yak")
+paths = lambda q, scope: [p["path"] for p in brain.retrieve(q, 20, scope=scope)["passages"]]
+assert "scopes/zed/Zed price 2027.md" in paths("Zed plan costs", "zed") and "scopes/zed/Zed price.md" not in paths("Zed plan costs", "zed")
+assert (brain.NOTES / "scopes/zed/Zed price.md").read_bytes() == before
+for q in ("Zed plan costs", "Quokka", "Yak deploys sign-off"):  # Quokka is in both scopes: the graph must not bridge them
+    assert not [p for p in paths(q, "zed") if "/yak/" in p] and not [p for p in paths(q, "yak") if "/zed/" in p], q
+    assert not [p for p in paths(q, "") if p.startswith("scopes/")], q
+assert "matches in yak" in brain.search("Yak deploys sign-off") and "sign-off" not in brain.search("Yak deploys").split("Not shown", 1)[1]
+assert "Yak board" in brain.graph("Yak board", "yak") and "No entity named" in brain.graph("Yak board", "zed")
+assert "yak" not in brain.graph("Quokka", "zed").lower() and "Yak" not in brain.graph(None, "zed")
+for bad in ({"scope": "../up"}, {"scope": "a/b"}, {"supersedes": ["scopes/zed/Zed price.md"]}, {"supersedes": ["No such note.md"]}):
+    try:
+        brain.save("Refused", "text", **bad)
+        raise SystemExit(f"accepted {bad}")
+    except ValueError:
+        pass
+(brain.NOTES / "scopes/zed/Zed price 2027.md").unlink()  # undo: delete the new note
+assert "scopes/zed/Zed price.md" in paths("Zed plan costs", "zed")
+(f.STORE / "scopes.txt").write_text("/work = shared-work\n/work/zed = zed\n", encoding="utf-8")
+assert [f.scope_here(x) for x in ("/work/zed/api", "/work/zed2", "/home")] == ["zed", "shared-work", ""]
+(f.STORE / "scopes.txt").unlink()
+shutil.rmtree(brain.NOTES / "scopes")
+
 assert legacy.read_bytes() == b"not ours", "graph_vector.db must stay untouched"
 print("ok")

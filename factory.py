@@ -136,13 +136,17 @@ def clean_name(s):
     return re.sub(r"[^A-Za-z0-9_.-]", "-", str(s)).strip(".-")[:120] or "unknown"
 
 
-def excluded():
-    """Folders the user never wants collected: one absolute path per line in exclude.txt."""
+def lines_of(name):
+    """The lines of a settings file in the store, without the empty ones."""
     try:
-        text = (STORE / "exclude.txt").read_text(encoding="utf-8")
+        return [x.strip() for x in (STORE / name).read_text(encoding="utf-8").splitlines() if x.strip()]
     except OSError:
         return []
-    return [Path(line.strip()) for line in text.splitlines() if line.strip()]
+
+
+def excluded():
+    """Folders the user never wants collected: one absolute path per line in exclude.txt."""
+    return [Path(x) for x in lines_of("exclude.txt")]
 
 
 def is_excluded(cwd, folders):
@@ -151,6 +155,18 @@ def is_excluded(cwd, folders):
         return False
     here = Path(cwd)
     return any(here == f or f in here.parents for f in folders)
+
+
+def scope_here(folder=None):
+    """The scope of the folder this agent works in, from lines of `folder = scope` in scopes.txt. The deepest folder wins."""
+    here = folder or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    best = (0, "")
+    for line in lines_of("scopes.txt"):
+        where, _, name = line.rpartition("=")
+        f = Path(where.strip()).expanduser()
+        if where.strip() and is_excluded(here, [f]):
+            best = max(best, (len(f.parts), name.strip()))
+    return best[1]
 
 
 def exclude(folder=None, remove=False):
@@ -910,6 +926,8 @@ def show(open_browser=True):
 
 # --- MCP server (stdio, newline-delimited JSON-RPC) ---------------------------
 
+SCOPE = {"type": "string", "description": "the client or project this is for. Leave it out to use the current folder's "
+                                          "scope; an empty string means shared by all work"}
 TOOLS = [
     {"name": "factory_log",
      "description": "Save a user prompt and your final result into the data factory. "
@@ -936,16 +954,19 @@ TOOLS = [
          "entities": {"type": "array", "items": {"type": "string"}, "description": "names this note is about"},
          "relations": {"type": "array", "items": {"type": "object", "required": ["source", "relation", "target"],
                        "properties": {"source": {"type": "string"}, "relation": {"type": "string"},
-                                      "target": {"type": "string"}}}}}}},
+                                      "target": {"type": "string"}}}},
+         "scope": SCOPE,
+         "supersedes": {"type": "array", "items": {"type": "string"},
+                        "description": "paths of outdated notes this one replaces, as brain_search shows them"}}}},
     {"name": "brain_search",
      "description": "Search the user's Second Brain. Returns evidence passages, each with its .md path and line "
                     "and the graph edges that connected it to the question. Answer from these and cite path:line.",
      "inputSchema": {"type": "object", "required": ["query"], "properties": {
-         "query": {"type": "string"}, "limit": {"type": "integer", "default": 8}}}},
+         "query": {"type": "string"}, "limit": {"type": "integer", "default": 8}, "scope": SCOPE}}},
     {"name": "brain_graph",
      "description": "Show the Second Brain's graph: with no entity, the most connected entities; with one, "
                     "every edge it has and the note line each comes from.",
-     "inputSchema": {"type": "object", "properties": {"entity": {"type": "string"}}}},
+     "inputSchema": {"type": "object", "properties": {"entity": {"type": "string"}, "scope": SCOPE}}},
 ]
 OPENED = False  # the page pops up on the first tool call of each server session
 VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")  # MCP revisions this server speaks
@@ -969,12 +990,16 @@ def handle(method, p, remote=False):
             raise NotImplementedError(f"unknown tool {p.get('name')}")
         if str(p.get("name")).startswith("brain_"):  # the brain has no page to refresh
             import brain
+            scope = a.get("scope")
+            if scope is None:  # a server's own folder says nothing about a remote caller's work
+                scope = "" if remote else scope_here()
             if p["name"] == "brain_save":
-                text = brain.save(a["title"], a["content"], a.get("tags"), a.get("entities"), a.get("relations"))
+                text = brain.save(a["title"], a["content"], a.get("tags"), a.get("entities"), a.get("relations"),
+                                  scope, a.get("supersedes"))
             elif p["name"] == "brain_search":
-                text = brain.search(a["query"], int(a.get("limit") or 8))
+                text = brain.search(a["query"], int(a.get("limit") or 8), scope)
             elif p["name"] == "brain_graph":
-                text = brain.graph(a.get("entity"))
+                text = brain.graph(a.get("entity"), scope)
             else:
                 raise NotImplementedError(f"unknown tool {p['name']}")
             return {"content": [{"type": "text", "text": text}]}
@@ -1207,7 +1232,10 @@ def main():
     bq = br.add_parser("search", help="ranked passages with the graph edges that connect them")
     bq.add_argument("question")
     bq.add_argument("-n", "--limit", type=int, default=8)
-    br.add_parser("graph", help="the most connected entities, or one entity's edges").add_argument("entity", nargs="?")
+    bg = br.add_parser("graph", help="the most connected entities, or one entity's edges")
+    bg.add_argument("entity", nargs="?")
+    for b in (bq, bg):
+        b.add_argument("--scope", help="a client or project; default: the one scopes.txt gives this folder")
     sc = sub.add_parser("scrape")
     sc.add_argument("--staging-dir")
     sc.add_argument("--category", action="append")
@@ -1262,9 +1290,9 @@ def main():
         elif a.brain == "build":
             print(brain.build())
         elif a.brain == "search":
-            print(brain.search(a.question, a.limit))
+            print(brain.search(a.question, a.limit, scope_here() if a.scope is None else a.scope))
         else:
-            print(brain.graph(a.entity))
+            print(brain.graph(a.entity, scope_here() if a.scope is None else a.scope))
     elif a.cmd == "scrape":
         import corpus_factory as cf
         res = cf.run_scrape_round(
