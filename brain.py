@@ -228,13 +228,13 @@ def backend(db):
     return ((url, model) if url and model else ("", "")), rec.get("model", "")
 
 
-def embed(url, model, texts):
+def embed(url, model, texts, timeout=60):
     """Unit vectors for texts from an OpenAI-compatible /v1/embeddings server (None for an empty vector)."""
     if not url.startswith(("http://", "https://")):
         raise ValueError(f"NOSEKNOWS_EMBED_URL must be an http(s) URL, not {url!r}")
     req = urllib.request.Request(url, json.dumps({"model": model, "input": texts}).encode(),
                                  {"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=60) as r:
+    with urllib.request.urlopen(req, timeout=timeout) as r:
         data = sorted(json.loads(r.read())["data"], key=lambda d: d.get("index", 0))
     if len(data) != len(texts):
         raise ValueError(f"asked for {len(texts)} vectors, got {len(data)}")
@@ -462,7 +462,11 @@ def add(path):
                 if d == src:
                     sys.exit(f"cannot read {d}: {e.strerror}")
                 unread.append(f"cannot read {d}: {e.strerror}")
-        dest = lambda p: NOTES / src.name.lstrip(".") / p.relative_to(src).with_suffix(".md")
+
+        def dest(p):
+            rel = p.relative_to(src).with_suffix(".md")
+            scope = scope_of(rel.as_posix())  # a backup of the brain: a client's notes must not become everyone's
+            return NOTES.joinpath(*(("scopes", scope) if scope else ()), src.name.lstrip("."), *rel.parts[2 if scope else 0:])
     else:
         files, dest = [src], lambda p: NOTES / (p.stem.lstrip(".") + ".md")
     if BRAIN.exists():  # already in the brain, or a link into it: never copied again. By file identity, so a link or a
@@ -582,15 +586,16 @@ def save(title, content, tags=None, entities=None, relations=None, scope="", sup
     return text + (f". It has no vector yet ({s['error']}): run brain build later." if s["error"] else ".")
 
 
-def retrieve(question, limit=8, hops=2, scope="", allowed=None):
+def retrieve(question, limit=8, hops=2, scope="", allowed=None, quick=False):
     """Evidence for a question: passages seeded by FTS (and vectors, when set up), then expanded along the graph.
+    quick: give a slow embedding server a few seconds, not minutes, and embed no new notes meanwhile.
     Each passage carries its note path and line, plus the entities and edges that connected it to a seed."""
     question = str(question).strip()
     if not question:
         raise ValueError("the question is empty")
     limit, hops = max(1, min(int(limit), 50)), max(0, min(int(hops), 3))
     with closing(connect()) as db:
-        sync(db)
+        sync(db, vectors=not quick)
         (url, model), built = backend(db)
         narrow(db, scope, allowed)
         ranks, elsewhere = {}, []
@@ -614,7 +619,7 @@ def retrieve(question, limit=8, hops=2, scope="", allowed=None):
             note = f"The index holds vectors from {built}, not {model}, so vectors were skipped: run brain build to re-embed."
         else:
             try:
-                qv = embed(url, model, [question])[0]
+                qv = embed(url, model, [question], 5 if quick else 60)[0]
             except FAILED as e:
                 note = f"The embedding server at {url} is unreachable ({type(e).__name__}), so vectors were skipped."
             else:
@@ -702,7 +707,7 @@ def start(task="", scope="", allowed=None):
     scope = fold(scope)
     # one lesson, not several: in ReasoningBank one helped more (49.7%) than four (44.4%)
     # ponytail: looks among the 20 best passages; search lessons alone if facts ever crowd them out
-    hits = retrieve(task, 20, 0, scope, allowed)["passages"] if task.strip() else []
+    hits = retrieve(task, 20, 0, scope, allowed, quick=True)["passages"] if task.strip() else []
     lesson = next((p for p in hits if p["type"] == "lesson"), None)
     with closing(connect(wait=5)) as db:
         sync(db, vectors=False)  # a session must open even when the embedding server is slow
