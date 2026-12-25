@@ -257,4 +257,26 @@ cfg.write_text("{ broken", encoding="utf-8")  # an unreadable config must be lef
 out = subprocess.run([sys.executable, script, "install", "desktop"], capture_output=True, text=True, env=env, check=True).stdout
 assert "config left untouched" in out and cfg.read_text(encoding="utf-8") == "{ broken" and "Codex" not in out, out
 
+# --- search: words in any order, Thai too, one client's conversations never shown for another
+f.save("codex", "za", [("user", "How did we fix the Supabase auth redirect bug?", "2026-12-01T00:00:00Z", None, "/work/za"),
+                       ("assistant", "The URL was missing from the allow list. แก้ที่หน้าตั้งค่า", "2026-12-01T00:01:00Z", "m", "/work/za")])
+(f.STORE / "scopes.txt").write_text("/work/za = za\n", encoding="utf-8")
+assert len(f.search("redirect Supabase", scope="za")) == 1 and len(f.search("หน้าตั้งค่า", scope="za")) == 1
+assert f.search("zebra Supabase redirect", scope="za"), "falls back to any of the words"
+other = "\n".join(f.search("redirect Supabase", scope="yo"))
+assert "matches in za" in other and "allow list" not in other and "auth" not in other, other
+import brain
+brain.save("Redirect fix", "Check the allow list first.", scope="za", source="codex za", said="missing from the allow list")
+assert "from codex za" in brain.search("allow list", scope="za")
+for bad in ({"source": "codex za", "said": "words nobody said"}, {"source": "codex nope", "said": "allow list"},
+            {"source": "codex za"}, {"source": "../../x y", "said": "a"}, {"source": "codex za", "said": "allow list", "remote": True}):
+    try:
+        brain.save("Refused", "text", **bad)
+        raise SystemExit(f"accepted {bad}")
+    except ValueError:
+        pass
+assert b"supabase" in (f.STORE / "sessions.db").read_bytes()
+f.exclude("/work/za")
+assert b"supabase" not in (f.STORE / "sessions.db").read_bytes() and not f.search("redirect Supabase", scope="za"), "excluded text leaves the index too"
+
 print("ok")
