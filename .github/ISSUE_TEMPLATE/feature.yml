@@ -1,0 +1,13 @@
+name: Idea or new agent · ไอเดีย หรือ agent ที่อยากให้รองรับ
+description: Something you want it to do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What are you trying to do? · อยากทำอะไร
+    validations: {required: true}
+  - type: textarea
+    id: agent
+    attributes:
+      label: For a new agent, where does it keep its transcripts, and what does one made-up line look like? · ถ้าเป็น agent ใหม่ มันเก็บบทสนทนาไว้ที่ไหน หน้าตาเป็นอย่างไร (ใช้ตัวอย่างสมมุติ)
