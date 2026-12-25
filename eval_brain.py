@@ -7,7 +7,7 @@ from pathlib import Path
 
 DEMO = not sys.argv[1:]
 if DEMO:
-    os.environ["DATA_FACTORY_HOME"] = tempfile.mkdtemp()
+    os.environ["NOSEKNOWS_HOME"] = tempfile.mkdtemp()
 import brain
 
 K = 5

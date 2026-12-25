@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Thai OCR & Handwriting Industrial Engine for Data Factory.
+"""Thai OCR & Handwriting Industrial Engine for NoseKnows.
 
 1) Downloads REAL Thai Handwriting & OCR image datasets (Parquet shards + raw images
    + companion JSON/CSV ground-truth) with strict license separation & 16 GB RAM safety:
@@ -36,10 +36,7 @@ from pathlib import Path
 _REPO_DIR = Path(__file__).resolve().parent
 if str(_REPO_DIR) not in sys.path:
     sys.path.insert(0, str(_REPO_DIR))
-try:
-    import corpus_factory as cf
-except Exception:
-    cf = None
+import corpus_factory as cf
 
 CC0_SAFE_MINING_LICENSES = {"cc0-1.0", "unlicense", "wtfpl", "mit-0"}
 _CODE_NOISE_RE = re.compile(
@@ -57,9 +54,9 @@ DOC_TYPES = (
     "thai_financial_table",
 )
 
-DEFAULT_STAGING = Path.home() / "OpenBot" / "Shared" / "data-factory-nas"
-VENV_PY = Path.home() / "OpenBot" / "Shared" / ".df-venv" / "bin" / "python"
-CORETEXT_BIN = Path.home() / "OpenBot" / "Shared" / ".df-venv" / "bin" / "thai_coretext_batch"
+DEFAULT_STAGING = cf.DEFAULT_STAGING_DIR
+VENV_PY = DEFAULT_STAGING.parent / ".df-venv" / "bin" / "python"
+CORETEXT_BIN = DEFAULT_STAGING.parent / ".df-venv" / "bin" / "thai_coretext_batch"
 
 OFL_FONTS = {
     "Itim-Regular.ttf": ("Itim", "handwriting", "https://raw.githubusercontent.com/google/fonts/main/ofl/itim/Itim-Regular.ttf"),
@@ -1472,7 +1469,7 @@ def _hf_token():
 
 
 def _http_bytes(url, headers=None, timeout=30):
-    hdrs = {"User-Agent": "data-factory-ocr/2.2 (+https://github.com/Boom-Vitt/data-factory)"}
+    hdrs = {"User-Agent": "noseknows-ocr/2.2 (+https://github.com/Boom-Vitt/noseknows)"}
     if headers:
         hdrs.update(headers)
     req = urllib.request.Request(url, headers=hdrs)
@@ -1481,7 +1478,7 @@ def _http_bytes(url, headers=None, timeout=30):
 
 
 def _http_download_stream(url, dst_path, headers=None, timeout=240):
-    hdrs = {"User-Agent": "data-factory-ocr/2.2 (+https://github.com/Boom-Vitt/data-factory)"}
+    hdrs = {"User-Agent": "noseknows-ocr/2.2 (+https://github.com/Boom-Vitt/noseknows)"}
     if headers:
         hdrs.update(headers)
     dst_path = Path(dst_path)
@@ -4327,7 +4324,7 @@ def generate_synthetic_thai_ocr(staging_dir=None, count=300, seed=None):
 
     from PIL import Image, ImageDraw, ImageFont
 
-    staging = Path(staging_dir or os.environ.get("DATA_FACTORY_STAGING") or DEFAULT_STAGING).expanduser()
+    staging = Path(staging_dir or os.environ.get("NOSEKNOWS_STAGING") or DEFAULT_STAGING).expanduser()
     fonts = ensure_ofl_fonts(staging)
     if not fonts:
         raise RuntimeError("No Thai fonts available for synthetic OCR generation")
@@ -5196,7 +5193,7 @@ def _append_dedup_jsonl_locked(path, records, id_key="id", sha_key="image_sha256
 
 def repair_ocr_labels(staging_dir=None):
     """Deduplicate ocr_images/*/*/labels.jsonl by id/image_sha256 and prune empty, corrupted-CMap, or legacy non-Thai rows."""
-    staging = Path(staging_dir or os.environ.get("DATA_FACTORY_STAGING") or DEFAULT_STAGING).expanduser()
+    staging = Path(staging_dir or os.environ.get("NOSEKNOWS_STAGING") or DEFAULT_STAGING).expanduser()
     ocr_root = staging / "ocr_images"
     if not ocr_root.exists():
         return {"files_cleaned": 0, "dups_removed": 0, "corrupt_or_empty_removed": 0}
@@ -5327,7 +5324,7 @@ def _save_state_atomic(state_path, state):
 
 def repair_real_ocr_sft(staging_dir=None):
     """Upgrade raw-JSON/sample_id receipt SFT rows to visibility-faithful Markdown, repair legacy float-redacted labels, and backfill SFT."""
-    staging = Path(staging_dir or os.environ.get("DATA_FACTORY_STAGING") or DEFAULT_STAGING).expanduser()
+    staging = Path(staging_dir or os.environ.get("NOSEKNOWS_STAGING") or DEFAULT_STAGING).expanduser()
 
     # Repair legacy float-redacted DuckerMaster labels.jsonl rows from clean local metadata.jsonl
     ducker_root = staging / "ocr_images" / "real_commercial" / "DuckerMaster__Thai-Synth-Receipts"
@@ -5559,7 +5556,7 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=24):
 
     import pyarrow.parquet as pq
 
-    staging = Path(staging_dir or os.environ.get("DATA_FACTORY_STAGING") or DEFAULT_STAGING).expanduser()
+    staging = Path(staging_dir or os.environ.get("NOSEKNOWS_STAGING") or DEFAULT_STAGING).expanduser()
     label_repair_stats = repair_ocr_labels(staging)
     repair_stats = repair_real_ocr_sft(staging)
     repair_stats["ocr_labels_repair"] = label_repair_stats
@@ -5998,7 +5995,7 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=24):
                 dl_url = f"https://huggingface.co/datasets/{ds}/resolve/main/" + urllib.parse.quote(tf_path, safe="/")
                 req = urllib.request.Request(
                     dl_url,
-                    headers={"User-Agent": "data-factory-ocr/2.2 (+https://github.com/Boom-Vitt/data-factory)", **hdrs},
+                    headers={"User-Agent": "noseknows-ocr/2.2 (+https://github.com/Boom-Vitt/noseknows)", **hdrs},
                 )
                 new_labels = []
                 sft_batch = []

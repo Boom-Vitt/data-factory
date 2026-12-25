@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Self-Evolution & Autonomous Discovery Engine for Data Factory.
+"""Self-Evolution & Autonomous Discovery Engine for NoseKnows.
 
 Analyzes yield, category gaps, rejection patterns, and high-performing permissive
 organizations in `dedup.sqlite` to:
@@ -25,7 +25,7 @@ try:
 except Exception:
     _bh = None
 
-DEFAULT_STAGING = Path.home() / "OpenBot" / "Shared" / "data-factory-nas"
+DEFAULT_STAGING = cf.DEFAULT_STAGING_DIR
 DEFAULT_REPO = Path(__file__).resolve().parent
 
 _CHAT_TEMPLATE_LEAK_RE = re.compile(r"<\|(?:im_start|im_end|im_back|eot_id|start_header_id|end_header_id|start|end|user|assistant|system)\|>\s*(?:system|user|assistant)?\s*")
@@ -132,7 +132,7 @@ def _http_json(url, headers=None, timeout=15):
 
 
 def run_self_evolution(staging_dir=None, repo_dir=None, harvest_org_siblings=True):
-    staging = Path(staging_dir or os.environ.get("DATA_FACTORY_STAGING") or DEFAULT_STAGING).expanduser()
+    staging = Path(staging_dir or os.environ.get("NOSEKNOWS_STAGING") or DEFAULT_STAGING).expanduser()
     repo = Path(repo_dir or DEFAULT_REPO).expanduser()
     db_path = staging / "state" / "dedup.sqlite"
     if not db_path.exists():
@@ -340,7 +340,7 @@ def run_self_evolution(staging_dir=None, repo_dir=None, harvest_org_siblings=Tru
     (cat_dir / "MEGA_STATS.json").write_text(json.dumps(mega, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
     md_lines = [
-        "# Data Factory — Autonomous Self-Evolution & Mega Volume Telemetry",
+        "# NoseKnows — Autonomous Self-Evolution & Mega Volume Telemetry",
         "",
         f"- **Updated**: `{mega['updated_at']}`",
         f"- **Catalog Indexed Items**: `{mega['catalog_unique_indexed']:,}` (`{mega['catalog_free_commercial']:,}` Free Commercial | `{mega['catalog_free_sharealike']:,}` ShareAlike)",
@@ -364,7 +364,7 @@ def run_self_evolution(staging_dir=None, repo_dir=None, harvest_org_siblings=Tru
 def main():
     import argparse
 
-    ap = argparse.ArgumentParser(description="Run Data Factory self-evolution & mega telemetry.")
+    ap = argparse.ArgumentParser(description="Run NoseKnows self-evolution & mega telemetry.")
     ap.add_argument("--staging-dir")
     ap.add_argument("--repo-dir")
     ap.add_argument("--no-siblings", action="store_true")

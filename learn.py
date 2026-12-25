@@ -36,8 +36,8 @@ def corrections():
     """[{key, source, scope, before, said}] for every message of yours that corrects the answer before it."""
     seen, out = set(factory.lines_of("brain/learned.txt")), []
     for p in sorted(factory.SESSIONS.glob("*/*.jsonl")):
-        before = None
-        for r in factory.lines(p):
+        before, recs = None, list(factory.lines(p))
+        for r, scope in zip(recs, factory.scopes_of(recs)):
             text = " ".join(r["text"].split())
             if r["role"] == "assistant":
                 before = text
@@ -46,7 +46,7 @@ def corrections():
             if before and key not in seen and len(text) < 2000 and factory.kind(p, text) in ("asked", "steer") and CORRECTION.search(text):
                 seen.add(key)
                 out.append({"key": key, "source": f"{r['source']} {r['session']}", "before": before[-CLIP:], "said": text[:CLIP],
-                            "scope": factory.scope_here(r["cwd"]) if r.get("cwd") else ""})
+                            "scope": scope})
             before = None
     return out
 

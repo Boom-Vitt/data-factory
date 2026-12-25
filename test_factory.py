@@ -4,8 +4,8 @@ import base64, json, os, re, subprocess, sys, tempfile, zipfile
 from pathlib import Path
 
 tmp = Path(tempfile.mkdtemp())
-os.environ["DATA_FACTORY_HOME"] = str(tmp / "store")
-os.environ["DATA_FACTORY_NO_OPEN"] = "1"  # never pop a browser from the test
+os.environ["NOSEKNOWS_HOME"] = str(tmp / "store")
+os.environ["NOSEKNOWS_NO_OPEN"] = "1"  # never pop a browser from the test
 import factory as f
 
 KEY = "sk-" + "a" * 30
@@ -123,7 +123,7 @@ reqs = [
 out = subprocess.run([sys.executable, str(Path(f.__file__).resolve()), "mcp"], capture_output=True, text=True,
                      input="".join(json.dumps(r) + "\n" for r in reqs) + "garbage\n", check=True).stdout
 r = {m["id"]: m for m in map(json.loads, out.splitlines())}
-assert len(r) == 7 and r[1]["result"]["serverInfo"]["name"] == "data-factory"
+assert len(r) == 7 and r[1]["result"]["serverInfo"]["name"] == "noseknows"
 assert {t["name"] for t in r[2]["result"]["tools"]} == {"factory_log", "factory_search", "factory_show", "brain_save", "brain_search", "brain_start", "brain_graph"}
 assert "needle question" in r[4]["result"]["content"][0]["text"]
 assert r[5]["error"]["code"] == -32602 and r[6]["error"]["code"] == -32601
@@ -239,7 +239,7 @@ desk = [fake / "Library/Application Support/Claude", fake / ".config/Claude"]
 for d in desk:
     d.mkdir(parents=True)
     (d / "claude_desktop_config.json").write_text(
-        json.dumps({"mcpServers": {"other": {"command": "x"}}, "preferences": {"a": 1}}), encoding="utf-8")
+        json.dumps({"mcpServers": {"other": {"command": "x"}, "data-factory": {"command": "old"}}, "preferences": {"a": 1}}), encoding="utf-8")
 # a bare environment: the real claude/codex/gemini on this machine must not be reachable
 system = [os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")] if os.name == "nt" else ["/usr/bin", "/bin"]
 env = {k: v for k, v in os.environ.items() if k.upper() in ("SYSTEMROOT", "COMSPEC", "PATHEXT", "TEMP", "TMP")}
@@ -247,12 +247,23 @@ env.update(HOME=str(fake), USERPROFILE=str(fake), APPDATA=str(fake / ".config"),
 script = str(Path(f.__file__).resolve())
 out = subprocess.run([sys.executable, script, "install"], capture_output=True, text=True, env=env, check=True).stdout
 calls = (fake / "calls.log").read_text(encoding="utf-8")
-assert "claude mcp add --scope user data-factory --" in calls and "codex mcp add data-factory --" in calls, calls
+assert "claude mcp add --scope user noseknows --" in calls and "codex mcp add noseknows --" in calls, calls
 assert calls.count(script + " mcp") == 2 and "Gemini CLI      not installed" in out, out
 cfg = next(d for d in desk if (d / "claude_desktop_config.json.bak").exists()) / "claude_desktop_config.json"
 merged = json.loads(cfg.read_text(encoding="utf-8"))
-assert set(merged["mcpServers"]) == {"other", "data-factory"} and merged["preferences"] == {"a": 1}, merged
-assert merged["mcpServers"]["data-factory"]["args"] == [script, "mcp"]
+assert set(merged["mcpServers"]) == {"other", "noseknows"} and merged["preferences"] == {"a": 1}, merged
+assert merged["mcpServers"]["noseknows"]["args"] == [script, "mcp"]
+assert "claude mcp remove data-factory" in calls and "codex mcp remove data-factory" in calls, "the entry under the old name goes"
+# a store and settings made under the old name are found; once there is a new store, that one wins
+where = lambda **e: subprocess.run([sys.executable, "-c", "import factory; print(factory.STORE)"], capture_output=True, text=True,
+                                   env={**env, **e}, cwd=Path(script).parent, check=True).stdout.strip()
+assert where() == str(fake / ".noseknows")
+(fake / ".data-factory").mkdir()
+assert where() == str(fake / ".data-factory") and where(DATA_FACTORY_HOME="/old") == str(Path("/old"))
+(fake / ".noseknows").mkdir()  # only settings in it: the notes are still in the old store
+assert where() == str(fake / ".data-factory")
+(fake / ".noseknows/brain").mkdir()
+assert where() == str(fake / ".noseknows") and where(DATA_FACTORY_HOME="/old", NOSEKNOWS_HOME="/new") == str(Path("/new"))
 cfg.write_text("{ broken", encoding="utf-8")  # an unreadable config must be left alone
 out = subprocess.run([sys.executable, script, "install", "desktop"], capture_output=True, text=True, env=env, check=True).stdout
 assert "config left untouched" in out and cfg.read_text(encoding="utf-8") == "{ broken" and "Codex" not in out, out
@@ -277,6 +288,33 @@ for bad in ({"source": "codex za", "said": "words nobody said"}, {"source": "cod
     except ValueError:
         pass
 assert b"supabase" in (f.STORE / "sessions.db").read_bytes()
+# scopes.txt as people really write it: saved by Notepad, pointing at a link, in another case, for a session that moves on
+real = tmp / "real" / "zc"
+real.mkdir(parents=True)
+try:
+    os.symlink(real, tmp / "zc", target_is_directory=True)
+except OSError:  # Windows without developer mode cannot make symlinks
+    os.rename(real, tmp / "zc")
+    real = tmp / "zc"
+f.save("codex", "zc", [("user", "quokka budget is secret", "", None, str(real)), ("assistant", "quokka noted", "", "m", str(tmp))])
+(f.STORE / "scopes.txt").write_text(f"{tmp / 'zc'} = ZC\n/work/za = za\n", encoding="utf-8-sig")
+assert f.scope_here(str(real)) == f.scope_here(str(tmp / "zc" / "api")) == "zc"
+assert "quokka" not in " ".join(f.search("quokka", scope="za")) and len(f.search("quokka", scope="Zc")) == 2
+(f.STORE / "scopes.txt").write_text("/w/a = a\n/w/a/app = app\n/work/za = za\n", encoding="utf-8")
+f.save("codex", "two", [("user", "numbat one", "", None, "/w/a"), ("user", "numbat two", "", None, "/w/a/app"), ("user", "numbat three", "", None, "/tmp")])
+assert [len(f.search("numbat", scope=s)) for s in ("a", "app")] == [2, 3], "each scope finds its own part, and a line about the rest"
+assert "three" not in " ".join(f.search("numbat", scope="a")) and "one" not in " ".join(f.search("numbat", scope="app"))
+real_platform, sys.platform = sys.platform, "darwin"
+assert f.is_excluded("/Work/Acme/api", [Path("/work/acme")]) and not f.is_excluded("/work/acme2", [Path("/work/acme")])
+sys.platform = real_platform
+assert f.search("สินค้า") == [] and f.save("codex", "zd", [("user", "กินยาแล้ว ซื้อยา", "", None, None)]) and len(f.search("ยา")) == 1
+assert f.save("codex", "ze", [("user", "half an emoji \ud83d here", "", None, None)]) == 1, "one odd character must not stop collect"
+(f.STORE / "sessions.db").write_bytes(b"damaged " * 500)
+assert f.search("redirect Supabase", scope="za"), "a damaged index is rebuilt"
+whole = (f.STORE / "sessions.db").read_bytes()
+for act in (lambda: f.search("redirect Supabase", scope="za"), lambda: f.forget_index() or True):
+    (f.STORE / "sessions.db").write_bytes(whole[:8192] + b"x" * (len(whole) - 8192))  # damaged further in
+    assert act()
 
 # --- brain learn: corrections only, nothing sent without --yes, invented quotes dropped, you approve each note
 import io, contextlib, learn
@@ -307,7 +345,10 @@ with contextlib.redirect_stdout(io.StringIO()):
     learn.review(lambda _: "y")
 assert not learn.prune() and "RULE Captions are always in Thai." in brain.start("", "za") and "Captions" not in brain.start()
 learn.write([{"title": "t", "content": "c", "kind": "rule", "scope": "za", "source": "codex zb", "said": "บอกแล้ว"}])
-f.exclude("/work/za")
+(f.STORE / "sessions.db").write_bytes(b"damaged " * 500)
+with contextlib.redirect_stdout(io.StringIO()) as said:
+    f.exclude("/work/za")
+assert "still quotes a removed conversation" in said.getvalue() and "Redirect fix.md" in said.getvalue()
 assert not learn.DRAFTS.read_text(encoding="utf-8"), "exclude drops drafts made from that folder"
 assert b"supabase" not in (f.STORE / "sessions.db").read_bytes() and not f.search("redirect Supabase", scope="za"), "excluded text leaves the index too"
 

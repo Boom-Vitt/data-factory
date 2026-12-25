@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""corpus_factory: Automated multi-source Data Factory for RAG & Fine-tuning.
+"""corpus_factory: Automated multi-source NoseKnows for RAG & Fine-tuning.
 
 Stdlib-only (Python 3.9+), cross-platform (macOS/Linux/Windows).
 Collects high-quality, deduplicated, license-audited datasets, frontier papers,
@@ -32,7 +32,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
 
-USER_AGENT = "data-factory-corpus/1.0 (+https://github.com/Boom-Vitt/data-factory)"
+USER_AGENT = "noseknows-corpus/1.0 (+https://github.com/Boom-Vitt/noseknows)"
 
 SECRETS = re.compile(
     r"sk-[A-Za-z0-9_-]{20,}|(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,}"
@@ -110,7 +110,8 @@ TINYMCE_BOOKMARK_RE = re.compile(
     re.I | re.S,
 )
 STRAY_ZERO_WIDTH_RE = re.compile(r"[\u200b\u2060\ufeff\u00ad]+")
-LOCAL_OPENBOT_PATH_RE = re.compile(r"(?:/Users/|/home/|C:\\Users\\)[^/\\\s\"'<>`]+(?:/|\\)OpenBot(?:/|\\)")
+# this machine's own home folder, not every /home/user a tutorial mentions; "/root" is too common to replace
+LOCAL_HOME_RE = re.compile(re.escape(str(Path.home())) + r"[/\\]" if len(Path.home().parts) > 2 else r"(?!)")
 
 # --- Categories & Queries -----------------------------------------------------
 
@@ -1055,12 +1056,13 @@ COUNCIL_ROLES = [
 
 # --- Storage Resolution -------------------------------------------------------
 
-DEFAULT_STAGING_DIR = Path.home() / "OpenBot" / "Shared" / "data-factory-nas"  # name kept: existing corpora live here
+DEFAULT_STAGING_DIR = Path(os.environ.get("NOSEKNOWS_STAGING") or os.environ.get("DATA_FACTORY_STAGING")  # the old name still works
+                           or Path.home() / "noseknows-corpus").expanduser()
 
 
 def resolve_root(staging_dir=None):
     """Return the local corpus folder, creating it if needed."""
-    root = Path(staging_dir or os.environ.get("DATA_FACTORY_STAGING") or DEFAULT_STAGING_DIR).expanduser()
+    root = Path(staging_dir or os.environ.get("NOSEKNOWS_STAGING") or DEFAULT_STAGING_DIR).expanduser()
     root.mkdir(parents=True, exist_ok=True)
     return root
 
@@ -1602,7 +1604,7 @@ def redact(text):
     out = SECRETS.sub("[REDACTED]", text or "")
     out = PII_EMAIL_RE.sub("[EMAIL_REDACTED]", out)
     out = THAI_PII_DASHED_ID_RE.sub("[TH_ID_REDACTED]", out)
-    out = LOCAL_OPENBOT_PATH_RE.sub("[OPENBOT_DIR]/", out)
+    out = LOCAL_HOME_RE.sub("[HOME]/", out)
     out = DATA_URI_IMAGE_RE.sub("[DATA_URI_STRIPPED]", out)
     out = ZLIB_B64_BLOB_RE.sub("[BINARY_BLOB_STRIPPED]", out)
     out = TINYMCE_BOOKMARK_RE.sub("", out)
@@ -1974,7 +1976,7 @@ def write_to_buy_markdown(to_buy_jsonl, out_md):
             except ValueError:
                 continue
     lines = [
-        "# Data Factory — To-Buy / Commercial License Wishlist",
+        "# NoseKnows — To-Buy / Commercial License Wishlist",
         "",
         f"Updated: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')} | Total items: {len(rows)}",
         "",
@@ -2043,7 +2045,7 @@ def build_council_report(root, round_id, stats, approved, sharealike, to_buy_new
     )
 
     lines = [
-        f"# 10-Bot Data Factory Council — {round_id}",
+        f"# 10-Bot NoseKnows Council — {round_id}",
         "",
         f"- **Timestamp**: {agenda['timestamp']}",
         f"- **Candidates Scraped**: {stats['scraped']} | **Duplicates Dropped**: {stats['duplicates']}",
@@ -2370,7 +2372,7 @@ def run_scrape_round(
         json.dumps(index_data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
 
-    # Optionally mirror lightweight manifests so OpenBot agents can read them easily
+    # Optionally mirror lightweight manifests so other agents can read them easily
     if mirror_dir:
         mdir = Path(mirror_dir)
         mdir.mkdir(parents=True, exist_ok=True)
@@ -2460,11 +2462,11 @@ def export_repo_catalog(root, repo_dir=None):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Automated RAG & Fine-tuning Data Factory scraper and license auditor.")
+    ap = argparse.ArgumentParser(description="Automated RAG & Fine-tuning NoseKnows scraper and license auditor.")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     sc = sub.add_parser("scrape", help="Run one deduplicated, license-gated scrape & 10-bot council audit round")
-    sc.add_argument("--staging-dir", help="Local corpus folder (default: DATA_FACTORY_STAGING)")
+    sc.add_argument("--staging-dir", help="Local corpus folder (default: NOSEKNOWS_STAGING)")
     sc.add_argument("--category", action="append", choices=sorted(CATEGORIES.keys()), help="Limit to specific category")
     sc.add_argument("--min-quality", type=int, default=60)
     sc.add_argument("--max-per-query", type=int, default=6)

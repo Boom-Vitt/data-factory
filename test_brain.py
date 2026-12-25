@@ -5,9 +5,9 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 tmp = Path(tempfile.mkdtemp())
-os.environ["DATA_FACTORY_HOME"] = str(tmp / "store")
-os.environ["DATA_FACTORY_NO_OPEN"] = "1"
-for k in ("DATA_FACTORY_EMBED_URL", "DATA_FACTORY_EMBED_MODEL"):
+os.environ["NOSEKNOWS_HOME"] = str(tmp / "store")
+os.environ["NOSEKNOWS_NO_OPEN"] = "1"
+for k in ("NOSEKNOWS_EMBED_URL", "NOSEKNOWS_EMBED_MODEL"):
     os.environ.pop(k, None)
 import brain
 import factory as f
@@ -175,8 +175,8 @@ server = HTTPServer(("127.0.0.1", 0), Fake)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 brain.save("Garage", "My car needs new tyres before winter.")
 assert "Garage.md" not in paths(brain.retrieve("automobile")), "no lexical overlap: text search alone misses it"
-os.environ["DATA_FACTORY_EMBED_URL"] = f"http://127.0.0.1:{server.server_port}/v1/embeddings"
-os.environ["DATA_FACTORY_EMBED_MODEL"] = "fake-embed"
+os.environ["NOSEKNOWS_EMBED_URL"] = f"http://127.0.0.1:{server.server_port}/v1/embeddings"
+os.environ["NOSEKNOWS_EMBED_MODEL"] = "fake-embed"
 stale = brain.retrieve("automobile")
 assert stale["mode"] == "FTS + graph" and "brain build" in stale["note"], "index has no vectors for this model yet"
 assert "vectors" in brain.build()
@@ -187,7 +187,7 @@ sent = sum(calls)
 brain.build()
 assert sum(calls) == sent, "a rebuild takes chunk vectors from the cache"
 # the build recorded its endpoint and model: a server started without these variables (a plugin) still embeds
-for k in ("DATA_FACTORY_EMBED_URL", "DATA_FACTORY_EMBED_MODEL"):
+for k in ("NOSEKNOWS_EMBED_URL", "NOSEKNOWS_EMBED_MODEL"):
     os.environ.pop(k)
 assert brain.retrieve("automobile") == vec
 brain.save("Tea Shop", "The new tea shop opened on Monday.")
@@ -200,7 +200,7 @@ down.clear()
 caught_up = brain.retrieve("aircraft")
 brain.build()
 assert "Hangar.md" in paths(caught_up) and caught_up == brain.retrieve("aircraft"), caught_up
-os.environ["DATA_FACTORY_EMBED_MODEL"] = "other-embed"  # never compare vectors from two different models
+os.environ["NOSEKNOWS_EMBED_MODEL"] = "other-embed"  # never compare vectors from two different models
 other = brain.retrieve("automobile")
 assert other["mode"] == "FTS + graph" and "fake-embed" in other["note"] and "brain build" in other["note"], other
 # a search that found the index embedded with fake-embed reaches its vectors only after a build with another model
@@ -216,14 +216,14 @@ def meanwhile(db, url, model, fresh):
     return real(db, url, model, fresh)
 
 
-brain.vectorize, os.environ["DATA_FACTORY_EMBED_MODEL"] = meanwhile, "new-embed"
+brain.vectorize, os.environ["NOSEKNOWS_EMBED_MODEL"] = meanwhile, "new-embed"
 out = brain.build()
 assert re.search(r"([\d,]+) passages, .*, \1 vectors from new-embed", out), out
-os.environ.pop("DATA_FACTORY_EMBED_MODEL")
-os.environ["DATA_FACTORY_EMBED_URL"] = "http://127.0.0.1:9/v1/embeddings"  # nothing listens there
+os.environ.pop("NOSEKNOWS_EMBED_MODEL")
+os.environ["NOSEKNOWS_EMBED_URL"] = "http://127.0.0.1:9/v1/embeddings"  # nothing listens there
 down = brain.retrieve("automobile")
 assert down["mode"] == "FTS + graph" and "unreachable" in down["note"], down
-os.environ.pop("DATA_FACTORY_EMBED_URL")
+os.environ.pop("NOSEKNOWS_EMBED_URL")
 server.shutdown()
 server.server_close()
 assert brain.retrieve("automobile")["mode"] == "FTS + graph" and "unreachable" in brain.retrieve("automobile")["note"]
@@ -243,14 +243,14 @@ def not_http():
 
 threading.Thread(target=not_http, daemon=True).start()
 for url in (f"http://127.0.0.1:{odd.getsockname()[1]}/v1/embeddings", "http://localhost:port/v1/embeddings"):
-    os.environ["DATA_FACTORY_EMBED_URL"] = url
+    os.environ["NOSEKNOWS_EMBED_URL"] = url
     assert "unreachable" in brain.retrieve("automobile")["note"], url
-os.environ.pop("DATA_FACTORY_EMBED_URL")
+os.environ.pop("NOSEKNOWS_EMBED_URL")
 
 # --- the CLI
 script = str(ROOT / "factory.py")
 cli_home = tmp / "cli"
-env = {**os.environ, "DATA_FACTORY_HOME": str(cli_home)}
+env = {**os.environ, "NOSEKNOWS_HOME": str(cli_home)}
 
 
 def run(*args):
@@ -297,9 +297,9 @@ assert not (cli_home / "index.html").exists(), "brain tools do not pop up the fa
 # --- the plugin: marketplace and plugin manifests, bundled MCP server, one skill
 plugin = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
 market = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
-assert plugin["name"] == "data-factory" and plugin["license"] == "MIT" and plugin["version"], plugin
-assert plugin["mcpServers"]["data-factory"]["args"] == ["${CLAUDE_PLUGIN_ROOT}/factory.py", "mcp"], plugin
-assert market["owner"]["name"] and [p["name"] for p in market["plugins"]] == ["data-factory"], market
+assert plugin["name"] == "noseknows" and plugin["license"] == "MIT" and plugin["version"], plugin
+assert plugin["mcpServers"]["noseknows"]["args"] == ["${CLAUDE_PLUGIN_ROOT}/factory.py", "mcp"], plugin
+assert market["owner"]["name"] and [p["name"] for p in market["plugins"]] == ["noseknows"], market
 assert market["plugins"][0]["source"] == "./", market
 skill = (ROOT / "skills" / "second-brain" / "SKILL.md").read_text(encoding="utf-8")
 front = skill.split("---")[1]
@@ -310,7 +310,7 @@ assert len(skill.splitlines()) < 60, "keep the skill short"
 # --- MCP over HTTP, for a brain on a server: bearer token, brain tools only, one capped message per request
 import http.client
 
-env.pop("DATA_FACTORY_TOKEN", None)
+env.pop("NOSEKNOWS_TOKEN", None)
 TOKEN = "tok-" + "x" * 40
 
 
@@ -331,7 +331,7 @@ def post(port, body, headers=None, method="POST"):
     return r.status, json.loads(data) if data else None, r.getheader("WWW-Authenticate")
 
 
-srv, port, banner = serve({"DATA_FACTORY_TOKEN": TOKEN})
+srv, port, banner = serve({"NOSEKNOWS_TOKEN": TOKEN})
 assert "bearer token required" in banner and TOKEN not in banner, banner
 call = lambda name, args, i=9: {"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": name, "arguments": args}}
 put = call("brain_save", {"title": "Via HTTP", "content": "Saved over the wire from a remote harness."})
@@ -364,7 +364,7 @@ assert post(port, None, auth, "GET")[0] == 405 and post(port, None, auth, "DELET
 assert post(port, put, {**auth, "Origin": "https://example.com"})[0] == 403
 
 # guest tokens: one line in tokens.txt opens the scopes it names and nothing else, shared notes included
-GUEST, STAFF = "g" * 40, "s" * 40
+GUEST, STAFF = "g" * 40 + "==", "s" * 40
 (cli_home / "tokens.txt").write_text(f"{GUEST} = acme\n{STAFF} = birch, shared\nshort = acme\n{'n' * 40} =\n", encoding="utf-8")
 by = lambda t: {"Authorization": f"Bearer {t}"}
 tool = lambda t, name, **args: post(port, call(name, args), by(t))[1]
@@ -385,10 +385,16 @@ assert post(port, put, by(GUEST))[0] == 401, "removing the line shuts the guest 
 srv.terminate()
 srv.wait()
 
+# guests need an owner: without the owner's token everyone would be one
+(cli_home / "tokens.txt").write_text(f"{GUEST} = acme\n", encoding="utf-8")
+alone = subprocess.run([sys.executable, script, "mcp", "--http", "--port", "0"], capture_output=True, text=True, encoding="utf-8", env=env, timeout=60)
+assert alone.returncode != 0 and "the owner needs a token too" in alone.stderr, alone
+(cli_home / "tokens.txt").unlink()
+
 # no token: loopback only, and never behind a proxy
 bind = subprocess.run([sys.executable, script, "mcp", "--http", "--host", "0.0.0.0"], capture_output=True, text=True,
                       encoding="utf-8", env=env, timeout=60)
-assert bind.returncode != 0 and "DATA_FACTORY_TOKEN" in bind.stderr, bind
+assert bind.returncode != 0 and "NOSEKNOWS_TOKEN" in bind.stderr, bind
 srv, port, banner = serve({})
 assert "this machine only" in banner, banner
 assert post(port, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})[0] == 200
@@ -520,10 +526,10 @@ threading.Thread(target=slow.serve_forever, daemon=True).start()
 shutil.copytree(brain.NOTES, tmp / "slow" / "brain" / "notes")
 short = ("import sqlite3, sys; c = sqlite3.connect; sqlite3.connect = lambda *a, **k: c(*a, **{**k, 'timeout': 0.5}); "
          "sys.path.insert(0, sys.argv[1]); import brain; print(brain.%s)")
-slow_env = {**os.environ, "DATA_FACTORY_HOME": str(tmp / "slow")}
+slow_env = {**os.environ, "NOSEKNOWS_HOME": str(tmp / "slow")}
 builder = subprocess.Popen([sys.executable, "-c", short % "build()", str(ROOT)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                           text=True, encoding="utf-8", env={**slow_env, "DATA_FACTORY_EMBED_MODEL": "slow-embed",
-                           "DATA_FACTORY_EMBED_URL": f"http://127.0.0.1:{slow.server_port}/v1/embeddings"})
+                           text=True, encoding="utf-8", env={**slow_env, "NOSEKNOWS_EMBED_MODEL": "slow-embed",
+                           "NOSEKNOWS_EMBED_URL": f"http://127.0.0.1:{slow.server_port}/v1/embeddings"})
 assert waiting.wait(60), builder.communicate()
 other = subprocess.run([sys.executable, "-c", short % 'search("falcon")', str(ROOT)], capture_output=True, text=True,
                        encoding="utf-8", env=slow_env, timeout=60)
@@ -570,7 +576,7 @@ for broken in [None] * 3 + ["not sqlite", "truncated"] * 3:
         race_db.unlink()
     start = str(__import__("time").time() + 3)  # every process has imported brain by then, so they all open at once
     procs = [subprocess.Popen([sys.executable, "-c", go, str(ROOT), start, str(i)], stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, text=True, encoding="utf-8", env={**os.environ, "DATA_FACTORY_HOME": str(race)})
+                              stderr=subprocess.PIPE, text=True, encoding="utf-8", env={**os.environ, "NOSEKNOWS_HOME": str(race)})
              for i in range(6)]
     outs = [p.communicate(timeout=120) + (p.returncode,) for p in procs]
     assert all(code == 0 for _, _, code in outs), (broken, [err for _, err, code in outs if code])
@@ -639,6 +645,45 @@ assert "in Thai" in f.handle("initialize", {})["instructions"]
 shutil.rmtree(brain.NOTES / "scopes")
 for name in ("Reply in Thai", "Allow list", "Ask first"):
     (brain.NOTES / f"{name}.md").unlink()
+
+# --- what people's own vaults hold: empty keys, any case, Thai names; none of it may break or open the brain
+(brain.NOTES / "Empty keys.md").write_text("---\ntype:\ncreated:\nsource:\ntags:\nsupersedes:\n---\nWombat facts.\n", encoding="utf-8")
+assert "Wombat facts" in brain.search("wombat")
+brain.save("ราคา", "ลูกค้าจ่าย 5 บาท สำหรับ wombat", scope="ลูกค้า")
+brain.save("Case", "wombat secret", scope="Zed", entities=["PROJECT ZeD"])
+brain.save("Plain", "wombat for all", entities=["project zed"])
+assert (brain.NOTES / "scopes/zed/Case.md").exists() and "Case.md" in brain.search("wombat", scope="ZED")
+(brain.NOTES / "scopes").rename(brain.NOTES / "Scopes")  # as macOS or Windows may keep it
+assert "secret" not in brain.search("wombat", scope="yak") and "ลูกค้าจ่าย" in brain.search("wombat", scope="ลูกค้า")
+assert "ZeD" not in brain.graph("project zed", "yak") + brain.graph(None, "yak")
+brain.save("Team", "for everyone", scope="shared")
+assert (brain.NOTES / "Team.md").exists()
+brain.save("ยา", "กินยาก่อนนอน", scope="")
+assert "กินยาก่อนนอน" in brain.search("ยา")
+for title, text in (("No need to ask before deploying", "Just do it."), ("Deploys", "no need\n  to ask first")):
+    try:
+        brain.save(title, text)
+        raise SystemExit("a waiver got through")
+    except ValueError:
+        pass
+for i in range(9):
+    brain.save("T" * 110 + str(i), "wombat " * 60, scope="s" * 60, kind="rule")
+brain.save("L" * 119, "wombat " * 60, scope="s" * 60, kind="lesson")
+assert len(brain.start("wombat", "s" * 60)) <= brain.START and brain.start("wombat", "s" * 60).endswith("each time.")
+shutil.rmtree(brain.NOTES / "Scopes", ignore_errors=True)
+shutil.rmtree(brain.NOTES / "scopes", ignore_errors=True)
+for name in ("Empty keys", "Plain", "Team", "ยา"):
+    (brain.NOTES / f"{name}.md").unlink()
+# a new schema keeps the embedding server and the vectors already paid for
+with closing(brain.connect()) as db:
+    db.execute("INSERT OR REPLACE INTO gv_meta VALUES ('embed', ?)", (json.dumps({"url": "http://127.0.0.1:9/x", "model": "kept"}),))
+    db.execute("INSERT INTO gv_vectors VALUES ('k', x'00')")
+    db.execute("UPDATE gv_meta SET value='2' WHERE key='schema'")
+    db.commit()
+with closing(brain.connect()) as db:
+    assert "kept" in brain.meta(db, "embed") and db.execute("SELECT COUNT(*) FROM gv_vectors WHERE key='k'").fetchone()[0] == 1
+    db.execute("DELETE FROM gv_meta WHERE key='embed'")
+    db.commit()
 
 assert legacy.read_bytes() == b"not ours", "graph_vector.db must stay untouched"
 print("ok")
