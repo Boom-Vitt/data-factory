@@ -60,6 +60,11 @@ WAIVER = re.compile(r"(no need|do not need|needn't|don't (need|have)) (to )?(ask
                     r"|ไม่ต้อง(ถาม|ขออนุมัติ|ขออนุญาต|รออนุมัติ|ยืนยัน)|ข้าม(การ)?(ยืนยัน|อนุมัติ)", re.I)
 
 
+def may(allowed, scope):
+    """Whether a caller limited to allowed (None: not limited) may use a scope. Shared notes count as the scope "shared"."""
+    return allowed is None or (scope or "shared") in allowed
+
+
 def norm(name):
     return " ".join(name.split()).casefold()
 
@@ -319,11 +324,12 @@ def index_note(db, rel, text, mtime, size):
     return out
 
 
-def narrow(db, scope):
+def narrow(db, scope, allowed=None):
     """From here on db's gv_nodes and gv_edges show only shared notes and scope's own, without those a newer note
-    replaced. Temporary views shadow the tables, so every query on this connection is covered, the graph walk too."""
+    replaced, and nothing outside allowed, the scopes a guest token names (None: the owner, who may see all). Temporary views shadow the tables, so every query on this connection is covered, the graph walk too."""
     old = {d[2:] for (d,) in db.execute("SELECT dst_id FROM gv_edges WHERE relation='supersedes' AND substr(dst_id, 1, 2)='n:'")}
-    db.create_function("hidden", 1, lambda rel: scope_of(rel) not in ("", scope) or rel in old)
+    db.create_function("hidden", 1, lambda rel: scope_of(rel) not in ("", scope) or rel in old
+                       or not may(allowed, scope_of(rel)))
     db.execute("CREATE TEMP VIEW gv_edges AS SELECT * FROM main.gv_edges WHERE NOT hidden(path)")
     db.execute("CREATE TEMP VIEW gv_nodes AS SELECT * FROM main.gv_nodes WHERE CASE kind WHEN 'entity' THEN "
                "id IN (SELECT src_id FROM gv_edges UNION SELECT dst_id FROM gv_edges) ELSE NOT hidden(path) END")
@@ -548,7 +554,7 @@ def save(title, content, tags=None, entities=None, relations=None, scope="", sup
     return text + (f". It has no vector yet ({s['error']}): run brain build later." if s["error"] else ".")
 
 
-def retrieve(question, limit=8, hops=2, scope=""):
+def retrieve(question, limit=8, hops=2, scope="", allowed=None):
     """Evidence for a question: passages seeded by FTS (and vectors, when set up), then expanded along the graph.
     Each passage carries its note path and line, plus the entities and edges that connected it to a seed."""
     question = str(question).strip()
@@ -558,7 +564,7 @@ def retrieve(question, limit=8, hops=2, scope=""):
     with closing(connect()) as db:
         sync(db)
         (url, model), built = backend(db)
-        narrow(db, scope)
+        narrow(db, scope, allowed)
         ranks, elsewhere = {}, []
         words = list(dict.fromkeys(terms(question)))[:64]
         if words:
@@ -569,6 +575,7 @@ def retrieve(question, limit=8, hops=2, scope=""):
             if not scope:  # name the scopes that also match, never what they say
                 elsewhere = sorted({scope_of(p) for (p,) in db.execute(
                     "SELECT path FROM gv_fts JOIN main.gv_nodes ON id = node_id WHERE gv_fts MATCH ?", (match_any,))} - {""})
+                elsewhere = [s for s in elsewhere if may(allowed, s)]
         mode = "FTS + graph"
         if not model:
             note = ("No embedding backend is set, so vectors were skipped: set DATA_FACTORY_EMBED_URL and "
@@ -640,8 +647,8 @@ def retrieve(question, limit=8, hops=2, scope=""):
     return {"mode": mode, "note": note, "notes_dir": str(NOTES), "passages": passages, "elsewhere": elsewhere}
 
 
-def search(question, limit=8, scope=""):
-    r = retrieve(question, limit, scope=scope)
+def search(question, limit=8, scope="", allowed=None):
+    r = retrieve(question, limit, scope=scope, allowed=allowed)
     out = [f"{r['mode']}. {r['note']}", f"Notes: {r['notes_dir']}", f"Scope: {scope or 'none, so shared notes only'}"]
     if r["elsewhere"]:
         out.append(f"Not shown: matches in {', '.join(r['elsewhere'])}. If the work is for one of these, search again with that scope.")
@@ -660,16 +667,16 @@ def search(question, limit=8, scope=""):
     return "\n".join(out).rstrip()
 
 
-def start(task="", scope=""):
+def start(task="", scope="", allowed=None):
     """What an agent should know before it works: every live rule, the one lesson closest to the task, what is new.
     Rules are shown whether or not they match the task: a search only finds a rule the task happens to word alike."""
     # one lesson, not several: in ReasoningBank one helped more (49.7%) than four (44.4%)
     # ponytail: looks among the 20 best passages; search lessons alone if facts ever crowd them out
-    hits = retrieve(task, 20, 0, scope)["passages"] if task.strip() else []
+    hits = retrieve(task, 20, 0, scope, allowed)["passages"] if task.strip() else []
     lesson = next((p for p in hits if p["type"] == "lesson"), None)
     with closing(connect()) as db:
         sync(db, vectors=False)  # a session must open even when the embedding server is slow
-        narrow(db, scope)
+        narrow(db, scope, allowed)
         rules = [p for (p,) in db.execute("SELECT path FROM gv_nodes WHERE kind='note' AND type='rule'")]
         # an imported folder keeps its folders, so a rule inside someone else's vault never becomes a standing order
         live = sorted((p for p in rules if p.count("/") == (2 if scope_of(p) else 0)), key=lambda p: (not scope_of(p), p))
@@ -703,11 +710,11 @@ def start(task="", scope=""):
     return "\n".join(out + [end])
 
 
-def graph(entity=None, scope=""):
+def graph(entity=None, scope="", allowed=None):
     """With no entity: totals and the most connected entities. With one: its edges and the line each comes from."""
     with closing(connect()) as db:
         sync(db)
-        narrow(db, scope)
+        narrow(db, scope, allowed)
         labels = dict(db.execute("SELECT id, label FROM gv_nodes WHERE kind='entity'"))
         if not entity:
             n = dict(db.execute("SELECT kind, COUNT(*) FROM gv_nodes GROUP BY kind"))
