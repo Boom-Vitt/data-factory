@@ -1428,4 +1428,165 @@ assert "hf-dataset:ayi-nedjimi/iso27001-en" in cf.SFT_WEIGHT_TRAP_EXCLUSIONS
 assert "hf-dataset:aiat/exp-thai2sql" in cf.CARD_SFT_RAG_ONLY_CIDS
 assert "hf-dataset:isaacus/mteb-exceptius-en" in cf.CARD_SFT_RAG_ONLY_CIDS
 
+# Non-commercial wording that has no "cc-by-nc" tag, in English and in Thai
+for _card in ("Creative Commons Attribution-NonCommercial 4.0 International", "Released for noncommercial use only",
+              "For noncommercial purposes", "ชุดข้อมูลนี้ห้ามนำไปใช้ในเชิงพาณิชย์", "ไม่อนุญาตให้ใช้เพื่อการค้า"):
+    assert cf.classify_license("mit", notes=_card)[0] == "to_buy_or_restricted", _card
+assert cf.classify_license("mit", notes="ใช้ในเชิงพาณิชย์ได้ โดยไม่ต้องขออนุญาต")[0] == "free_commercial"
+# Naming the NVIDIA licence of something else does not license this item
+assert cf.classify_license("other", notes="Benchmarked against Nemotron, released under the NVIDIA Open Model License")[0] == "to_buy_or_restricted"
+for _card in ("license: other\nlicense_name: nvidia-open-model-license", "## License\n[NVIDIA Open Model License](https://x.y)",
+              "This dataset is released under the NVIDIA Open Model License."):
+    assert cf.classify_license("other", notes=_card)[0] == "free_commercial", _card
+
+# A row's own licence is checked however it is written
+import bulk_harvester as bh
+def _row(lic):
+    return bh._row_to_rag_and_sft("rag_frontier", "org/x", "mit", 0, {
+        "license": lic, "instruction": "Explain how hybrid search merges BM25 and vector scores",
+        "output": "Hybrid search normalises both scores and adds them with a weight, then a reranker orders the best passages."})[0]
+for _lic in ("MIT License", "Apache License 2.0", "Apache License, Version 2.0", "CC BY 4.0", 'BSD 3-Clause "New" or "Revised" License',
+             "Creative Commons Attribution 4.0 International", "Creative Commons Zero v1.0 Universal", "The Unlicense",
+             "NVIDIA Open Model License", ["mit", "Apache-2.0"], "", None, []):
+    assert _row(_lic), _lic
+for _lic in ("CC BY-NC 4.0", "GNU General Public License v3.0", "All rights reserved", ["mit", "CC BY-NC 4.0"],
+             "Creative Commons Attribution Non Commercial 4.0 International"):
+    assert _row(_lic) is None, _lic
+
+# Only a missing card (404) means "no card": any other failure must neither pass the gate nor be remembered
+import io
+import sys
+import types
+import urllib.error
+_urlopen = bh.urllib.request.urlopen
+def _web(readme_error):
+    def get(req, timeout=0):
+        url = req if isinstance(req, str) else req.full_url
+        if url.endswith("README.md"):
+            raise readme_error
+        r = io.BytesIO(b'{"tags": ["license:mit"]}')
+        r.headers = {}
+        return r
+    return get
+_cache = {}
+bh.urllib.request.urlopen = _web(TimeoutError("slow"))
+assert bh._verify_hf_dataset_license("org/x", cache=_cache)[0] is False and not _cache
+bh.urllib.request.urlopen = _web(urllib.error.HTTPError("u", 404, "none", {}, None))
+assert bh._verify_hf_dataset_license("org/x", cache=_cache)[0] is True and "org/x" in _cache
+
+# A dropped connection forgets the rows it never wrote, so the next run takes them
+_rows = [json.dumps({"instruction": f"Explain retrieval step number {i} for hybrid search over documents",
+                     "output": f"Step {i} embeds the query, searches the index, reranks passages and returns {i + 3} chunks."}) for i in range(4)]
+class _Drop(io.BytesIO):
+    headers = {}
+    left = 99
+    def _tick(self):
+        self.left -= 1
+        if self.left < 0:
+            raise ConnectionResetError("reset by peer")
+    def readline(self, *a):
+        self._tick()
+        return super().readline(*a)
+    def __next__(self):
+        self._tick()
+        return super().__next__()
+def _hub(left):
+    def get(req, timeout=0):
+        url = req if isinstance(req, str) else req.full_url
+        if "/api/datasets/" in url:
+            r = _Drop(b'{"tags": ["license:mit"], "siblings": [{"rfilename": "train.jsonl"}]}')
+        elif url.endswith("README.md"):
+            r = _Drop(b"card")
+        elif "org/one/" in url:
+            r = _Drop("\n".join(_rows).encode() + b"\n")
+            r.left = left
+        else:
+            raise OSError("offline")
+        return r
+    return get
+# The harvesters need these two; stand-ins keep the test offline and free of installs
+_pq, _pa, _hh = types.ModuleType("pyarrow.parquet"), types.ModuleType("pyarrow"), types.ModuleType("huggingface_hub")
+_pa.parquet = _pq
+_hh.hf_hub_download = None
+_mods = {k: sys.modules.get(k) for k in ("pyarrow", "pyarrow.parquet", "huggingface_hub")}
+sys.modules.update({"pyarrow": _pa, "pyarrow.parquet": _pq, "huggingface_hub": _hh})
+_bulk = Path(tempfile.mkdtemp())
+_sources, bh.VERIFIED_HF_ROW_SOURCES = bh.VERIFIED_HF_ROW_SOURCES, [("rag_frontier", "org/one", "mit")]
+for _left in (2, 99):
+    bh.urllib.request.urlopen = _hub(_left)
+    bh.run_bulk_harvest(_bulk, rows_per_dataset=50, category="rag_frontier")
+bh.VERIFIED_HF_ROW_SOURCES = _sources
+bh.urllib.request.urlopen = _urlopen
+_got = (_bulk / "rag" / "rag_frontier" / "corpus_chunks.jsonl").read_text(encoding="utf-8").splitlines()
+assert len(_got) == 4, len(_got)
+
+# A round that dies before its files are written leaves nothing marked as done
+_item = dict(candidates[0], canonical_id="arxiv:2611.77777")
+_crash = Path(tempfile.mkdtemp())
+_append = cf.append_jsonl
+def _full_disk(path, records):
+    if Path(path).name == "chunks.jsonl":
+        raise OSError("no space left")
+    return _append(path, records)
+cf.append_jsonl = _full_disk
+try:
+    cf.run_scrape_round(root=_crash, offline_candidates=[dict(_item)])
+    raise SystemExit("the round should have failed")
+except OSError:
+    pass
+finally:
+    cf.append_jsonl = _append
+cf.run_scrape_round(root=_crash, offline_candidates=[dict(_item)])
+assert "2611.77777" in (_crash / "rag" / _item["category"] / "chunks.jsonl").read_text(encoding="utf-8")
+_buy = [json.loads(x)["title"] for x in (_crash / "to_buy" / "to_buy_list.jsonl").read_text(encoding="utf-8").splitlines()]
+assert len(_buy) == len(set(_buy)) >= len(cf.BASELINE_TO_BUY)
+
+# Off topic in one category is still free to match another
+_other = dict(_item, canonical_id="arxiv:2611.88888", category="thai_ocr")
+assert cf.is_relevant(dict(_other, category=_item["category"])) and not cf.is_relevant(_other)
+_topic = Path(tempfile.mkdtemp())
+cf.run_scrape_round(root=_topic, offline_candidates=[_other])
+cf.run_scrape_round(root=_topic, offline_candidates=[_other, dict(_other, category=_item["category"])])
+assert "2611.88888" in (_topic / "rag" / _item["category"] / "chunks.jsonl").read_text(encoding="utf-8")
+
+# A line cut short by a crash costs that line only, and ids around it are still known
+_cut = Path(tempfile.mkdtemp()) / "x.jsonl"
+_cut.write_text('{"id": "a"}\n{"id": "b"}\n{"id": "c', encoding="utf-8")
+cf.append_jsonl(_cut, [{"id": "b"}, {"id": "d"}])
+assert _cut.read_text(encoding="utf-8").splitlines() == ['{"id": "a"}', '{"id": "b"}', '{"id": "c', '{"id": "d"}']
+_mid = _cut.with_name("y.jsonl")
+_mid.write_text('{"id": "a\n{"id": "b"}\n', encoding="utf-8")
+cf.append_jsonl(_mid, [{"id": "b"}])
+assert _mid.read_text(encoding="utf-8").count('"b"') == 1
+
+# Every OCR training row must point at an image that is still on disk (thai_only shards are deleted after sampling)
+import thai_ocr_forge as ocr
+_th = "กขคงจฉชซญฎฏฐฑฒณดตถทธ"
+class _Parquet:
+    def __init__(self, path):
+        pass
+    def iter_batches(self, batch_size=32):
+        yield types.SimpleNamespace(to_pylist=lambda: [
+            {"image": {"bytes": b"\x89PNG%05d" % i}, "text": "ประเทศไทยมีเอกสารราชการ " + _th[i % 20] + _th[i // 20] * 3} for i in range(60)])
+_pq.ParquetFile = _Parquet
+_spec = next(d for d in ocr.REAL_THAI_OCR_DATASETS if d["kind"] == "parquet_images" and d.get("thai_only") and d["bucket"] == "free_commercial"
+             and not d.get("eval_only") and d.get("extract_png_samples_per_shard", 30) < 60)
+def _ocr_hub(req, timeout=0):
+    url = req if isinstance(req, str) else req.full_url
+    r = io.BytesIO(json.dumps({"tags": ["license:" + _spec["license"]], "siblings": [{"rfilename": "train.parquet"}]}).encode()
+                   if "/api/datasets/" in url else b"PAR1")
+    r.headers = {}
+    return r
+_specs, ocr.REAL_THAI_OCR_DATASETS = ocr.REAL_THAI_OCR_DATASETS, [_spec]
+ocr.urllib.request.urlopen = _ocr_hub
+_ocr = Path(tempfile.mkdtemp())
+_report = ocr.harvest_real_thai_ocr(_ocr)
+ocr.urllib.request.urlopen = _urlopen
+ocr.REAL_THAI_OCR_DATASETS = _specs
+for _k, _v in _mods.items():
+    sys.modules.pop(_k) if _v is None else sys.modules.update({_k: _v})
+_sft = [json.loads(x) for p in (_ocr / "finetune").rglob("*.jsonl") for x in p.read_text(encoding="utf-8").splitlines()]
+assert _sft, _report
+assert all((_ocr / r.get("image_path", "none")).is_file() or (_ocr / r["parquet_shard"]).is_file() for r in _sft)
+
 print("corpus_factory ok")

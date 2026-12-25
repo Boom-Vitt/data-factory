@@ -5714,6 +5714,7 @@ def harvest_real_thai_ocr(staging_dir=None, max_datasets_per_run=24):
                                 and "_test-" not in local_pq.name
                                 and "_test_" not in local_pq.name
                                 and "test_part_" not in local_pq.name
+                                and (saved_img_rel or not spec.get("thai_only"))  # a thai_only shard is deleted below
                             )
                             _is_pure_digit_row = not re.search(r"[\u0e00-\u0e7fA-Za-z]", txt_str)
                             _max_digit_sft = spec.get("max_pure_digit_sft")
