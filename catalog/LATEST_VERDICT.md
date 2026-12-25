@@ -1,4 +1,4 @@
-# 10-Bot Data Factory Council — round-20261202-132217
+# 10-Bot NoseKnows Council — round-20261202-132217
 
 - **Timestamp**: 2026-12-02T13:24:30.140853+00:00
 - **Candidates Scraped**: 150 | **Duplicates Dropped**: 133

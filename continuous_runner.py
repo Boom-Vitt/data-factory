@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-r"""Non-stop 24/7 Autonomous Data Factory Continuous Runner.
+r"""Non-stop 24/7 Autonomous NoseKnows Continuous Runner.
 
 Continuously loops:
   1. Real Thai OCR & Handwriting Parquet/image harvesting
   2. CoreText CC0 Synthetic Thai Handwriting, Receipt, Form & Table generation
   3. Bulk dataset row streaming (HF datasets + CISA KEV + MITRE ATT&CK + GitHub Advisories)
   4. Autonomous query self-evolution & gap-priority catalog scraping
-  5. Periodic safe GitHub catalog & telemetry sync (Boom-Vitt/data-factory)
+  5. Periodic safe GitHub catalog & telemetry sync (Boom-Vitt/noseknows)
 
 Continues running locally with zero LLM token consumption even while AI agents wait
 for 5-hour quota resets.
@@ -31,8 +31,8 @@ import corpus_factory as cf
 import self_improver
 import thai_ocr_forge
 
-DEFAULT_STAGING = Path.home() / "OpenBot" / "Shared" / "data-factory-nas"
-DEFAULT_MIRROR = Path.home() / "OpenBot" / "Shared" / "data-factory-council"
+DEFAULT_STAGING = cf.DEFAULT_STAGING_DIR
+DEFAULT_MIRROR = os.environ.get("NOSEKNOWS_MIRROR")  # a second folder for the manifests; none by default
 
 
 def _log(msg, log_path=None):
@@ -69,16 +69,15 @@ def _safe_git_catalog_push(staging, repo_dir, log_path=None):
         mega_file = Path(repo_dir) / "catalog" / "MEGA_STATS.json"
         mega = json.loads(mega_file.read_text(encoding="utf-8")) if mega_file.exists() else {}
         msg = (
-            f"Autonomous Data Factory mega-cycle sync: "
+            f"Autonomous NoseKnows mega-cycle sync: "
             f"{mega.get('catalog_unique_indexed', 0)} catalog, "
             f"{mega.get('bulk_harvested_dataset_rows', 0)} rows, "
-            f"{mega.get('total_thai_ocr_samples', 0)} Thai OCR samples\n\n"
-            f"Co-authored-by: OpenBot <335604065+openbotgit[bot]@users.noreply.github.com>"
+            f"{mega.get('total_thai_ocr_samples', 0)} Thai OCR samples"
         )
         subprocess.run(["git", "commit", "-m", msg], cwd=str(repo_dir), capture_output=True, text=True, timeout=20)
         pr = subprocess.run(["git", "push", "origin", "main"], cwd=str(repo_dir), capture_output=True, text=True, timeout=45)
         if pr.returncode == 0:
-            _log("GitHub Boom-Vitt/data-factory catalog & mega stats pushed.", log_path)
+            _log("GitHub Boom-Vitt/noseknows catalog & mega stats pushed.", log_path)
             return True
         _log(f"Git push non-zero: {pr.stderr.strip()[:200]}", log_path)
     except Exception as e:
@@ -164,7 +163,7 @@ def run_one_mega_cycle(staging_dir=None, repo_dir=None, synth_ocr_count=350, row
 def main():
     import argparse
 
-    ap = argparse.ArgumentParser(description="Continuous 24/7 Data Factory runner.")
+    ap = argparse.ArgumentParser(description="Continuous 24/7 NoseKnows runner.")
     ap.add_argument("--staging-dir", default=str(DEFAULT_STAGING))
     ap.add_argument("--repo-dir", default=str(REPO_DIR))
     ap.add_argument("--interval-sec", type=int, default=420, help="Seconds between cycles in daemon mode")

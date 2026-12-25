@@ -1,4 +1,4 @@
-# Data Factory — Autonomous Self-Evolution & Mega Volume Telemetry
+# NoseKnows — Autonomous Self-Evolution & Mega Volume Telemetry
 
 - **Updated**: `2026-12-02T13:27:14.306517+00:00`
 - **Catalog Indexed Items**: `13,242` (`3,570` Free Commercial | `1,266` ShareAlike)

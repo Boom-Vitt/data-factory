@@ -1,14 +1,14 @@
 {
-  "name": "data-factory",
+  "name": "noseknows",
   "owner": {
     "name": "Boom-Vitt"
   },
-  "description": "data-factory from Boom-Vitt/data-factory: a local Second Brain with GraphRAG search, as a Claude Code plugin.",
+  "description": "noseknows from Boom-Vitt/noseknows: a local Second Brain with GraphRAG search, as a Claude Code plugin.",
   "plugins": [
     {
-      "name": "data-factory",
+      "name": "noseknows",
       "source": "./",
-      "description": "Notes as .md files, GraphRAG search and the data-factory MCP server."
+      "description": "Notes as .md files, GraphRAG search and the noseknows MCP server."
     }
   ]
 }

@@ -76,7 +76,7 @@ THAI = {
 WORDS = {
     '<html lang="en">': '<html lang="th">', "</style>":  # condensed Latin faces have no Thai letters, and their tight lines cut the tone marks
         'h1,h2,h3,.tag b,.n,.chip{font-family:system-ui,-apple-system,"Sukhumvit Set",Thonburi,"Leelawadee UI","Noto Sans Thai",sans-serif}h1{line-height:1.5}.tag:last-child b{line-height:1.7}</style>',
-    "RelativeTimeFormat('en'": "RelativeTimeFormat('th'", "<h1>data-factory</h1>": "<h1>โรงงานข้อมูล</h1>",
+    "RelativeTimeFormat('en'": "RelativeTimeFormat('th'", "<h1>noseknows</h1>": "<h1>โรงงานข้อมูล</h1>",
     "Your factory holds __SESSIONS__ conversations (__MESSAGES__ messages) from __NSOURCES__, and has packed __PAIRS__ question-and-answer pairs for training.":
         "โรงงานของคุณมี __SESSIONS__ บทสนทนา (__MESSAGES__ ข้อความ) จาก __NSOURCES__ และแพ็กคู่ถามตอบสำหรับเทรนไว้แล้ว __PAIRS__ คู่",
     "Updated __NOW__. Everything on this page stays on your computer.": "อัปเดต __NOW__ ทุกอย่างในหน้านี้อยู่บนเครื่องของคุณเท่านั้น",
@@ -391,16 +391,16 @@ def brain_page(notes, floor=False):
     folder = notes or brain.NOTES
     data = {**brain.overview(folder), "folder": os.path.abspath(folder), "command": ""}
     if not notes:
-        me, home = str(Path(__file__).resolve().with_name("factory.py")), os.environ.get("DATA_FACTORY_HOME")
+        me, home = str(Path(__file__).resolve().with_name("factory.py")), os.environ.get("NOSEKNOWS_HOME")
         data["command"] = (f'python "{me}" brain add my-notes' if os.name == "nt" else
-                           (f"DATA_FACTORY_HOME={shlex.quote(os.path.abspath(home))} " if home else "") + f"python3 {shlex.quote(me)} brain add my-notes")
+                           (f"NOSEKNOWS_HOME={shlex.quote(os.path.abspath(home))} " if home else "") + f"python3 {shlex.quote(me)} brain add my-notes")
     fill = {"__CSS__": "", "__KIND__": "", "__HEAD__": BACK + "<h1>สมอง AI</h1>", "__TOTALS__": "", "__FLOOR__": "", "__ALONE__": "", "__FLOORJS__": "",
             # a note may hold any text: without a "<" it cannot close the script tag that carries it
             "__DATA__": json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")}
     if floor:
         facts = factory.facts(factory.tally, thai)
         fill.update({
-            "__CSS__": factory.render(facts, BOTH_CSS), "__KIND__": "both", "__HEAD__": "<h1>Data Factory × สมอง AI</h1>",
+            "__CSS__": factory.render(facts, BOTH_CSS), "__KIND__": "both", "__HEAD__": "<h1>NoseKnows × สมอง AI</h1>",
             "__TOTALS__": factory.render(facts, "__SESSIONS__ บทสนทนาจาก __NSOURCES__ เชื่อมกับสมองที่มี "), "__FLOOR__": factory.render(facts, FLOOR),
             "__ALONE__": '<a href="/brain">เปิดสมองเต็มหน้า</a>', "__FLOORJS__": "{" + factory.render(facts, factory.FLOOR_JS) + "}"})
     return factory.render(fill, BRAIN)
@@ -491,7 +491,7 @@ def serve(port=8766, notes=None):
                  else f"cannot listen on 127.0.0.1 port {port}: {e}")
     url = f"http://127.0.0.1:{server.server_address[1]}/"
     print(f"factory and brain: {url} (this computer only; Ctrl+C stops it)", flush=True)
-    if not os.environ.get("DATA_FACTORY_NO_OPEN"):
+    if not os.environ.get("NOSEKNOWS_NO_OPEN"):
         threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()  # some browsers block until closed
     try:
         server.serve_forever()
