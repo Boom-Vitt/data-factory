@@ -34,7 +34,7 @@ if not os.environ.get("NOSEKNOWS_HOME") and (Path.home() / ".data-factory").exis
     CONFIG.append(STORE)
 SESSIONS = STORE / "sessions"
 MEDIA = STORE / "media"
-VERSION = "2"  # bump when stored records gain something: the next collect then re-reads every transcript still on disk
+VERSION = "3"  # bump when stored records gain something: the next collect then re-reads every transcript still on disk
 
 # ponytail: catches common key shapes only, not every secret. Run a real scanner
 # (gitleaks/trufflehog) over the store before it ever leaves this machine.
@@ -119,8 +119,13 @@ def codex(path):
 
 def gemini(path):
     roles = {"user": "user", "gemini": "assistant", "model": "assistant", "assistant": "assistant"}
+    cwd = None
+    try:  # current versions write the folder's path beside chats/
+        cwd = (path.parent.parent / ".project_root").read_text(encoding="utf-8").strip() or None
+    except (OSError, ValueError):
+        pass
     for d in lines(path):
-        yield roles.get(d.get("type")), text_of(d.get("content")), d.get("timestamp"), d.get("model"), None
+        yield roles.get(d.get("type")), text_of(d.get("content")), d.get("timestamp"), d.get("model"), cwd
 
 
 def antigravity(path):
@@ -178,9 +183,14 @@ def fold(scope):
     return "" if scope == "shared" else scope
 
 
+def folder_here():
+    """The folder this agent works in."""
+    return os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+
+
 def scope_here(folder=None):
     """The scope of the folder this agent works in, from lines of `folder = scope` in scopes.txt. The deepest folder wins."""
-    here = folder or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    here = folder or folder_here()
     best = (0, "")
     for line in lines_of("scopes.txt"):
         where, _, name = line.rpartition("=")
@@ -547,14 +557,17 @@ def heard(source, words):
 
 def log(source, prompt, response, model=None):
     """Append one prompt/result pair. For agents that keep no local transcript."""
-    now = datetime.now(timezone.utc)
-    out = SESSIONS / clean_name(source.lower()) / f"mcp-{now:%Y-%m-%d}.jsonl"
+    now, cwd = datetime.now(timezone.utc), folder_here()
+    if is_excluded(cwd, excluded()):
+        return f"not saved: {cwd} is excluded"
+    # one file per folder: exclude deletes whole files, and one client's work must not lend its scope to another's
+    out = SESSIONS / clean_name(source.lower()) / f"mcp-{now:%Y-%m-%d}-{hashlib.md5(cwd.encode()).hexdigest()[:8]}.jsonl"
     out.parent.mkdir(parents=True, exist_ok=True)
     with open(out, "a", encoding="utf-8") as f:
         for role, text in (("user", prompt), ("assistant", response)):
             f.write(json.dumps({"source": out.parent.name, "session": out.stem, "role": role,
                                 "text": redact(text), "ts": now.isoformat(), "model": model,
-                                "cwd": None}, ensure_ascii=False) + "\n")
+                                "cwd": cwd}, ensure_ascii=False) + "\n")
     return f"saved to {out}"
 
 

@@ -33,9 +33,9 @@ Reply with ONLY a JSON array, [] when nothing is worth keeping.
 
 
 def corrections():
-    """[{key, source, scope, before, said}] for every message of yours that corrects the answer before it."""
+    """[{key, source, scope, before, said}] for every message of yours that corrects the answer before it, latest session last."""
     seen, out = set(factory.lines_of("brain/learned.txt")), []
-    for p in sorted(factory.SESSIONS.glob("*/*.jsonl")):
+    for p in sorted(factory.SESSIONS.glob("*/*.jsonl"), key=lambda p: (p.stat().st_mtime, p)):
         before, recs = None, list(factory.lines(p))
         for r, scope in zip(recs, factory.scopes_of(recs)):
             text = " ".join(r["text"].split())
