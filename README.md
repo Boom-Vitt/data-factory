@@ -255,7 +255,9 @@ Indexed 4 notes: 5 passages, 6 entities, 9 edges. No embedding backend is set, s
 Notes: /home/you/.noseknows/brain/notes
 ```
 
-ไฟล์จะถูกคัดลอกเข้ามา ไม่ใช่ย้าย และโน้ตที่มีอยู่ในสมองแล้วจะไม่ถูกเขียนทับ โฟลเดอร์ซ่อนอย่าง `.obsidian` จะถูกข้าม
+ไฟล์จะถูกคัดลอกเข้ามา ไม่ใช่ย้าย และโน้ตที่มีอยู่ในสมองแล้วจะไม่ถูกเขียนทับ โฟลเดอร์ซ่อนอย่าง `.obsidian` จะถูกข้าม ถ้าในโฟลเดอร์มี `scopes/<ชื่อ>/` โน้ตข้างในจะยังเป็นของงานนั้น
+
+ถ้าจะกู้สมองจากโฟลเดอร์สำรอง ไม่ต้องใช้ `brain add` ให้คัดลอกเนื้อในกลับไปที่ `~/.noseknows/brain/notes` ตรงๆ path จะเหมือนเดิม กฎและ `supersedes` จึงใช้ได้ต่อ
 
 ```bash
 python3 noseknows/factory.py brain search "Who do I talk to about the Falcon flight software?"
