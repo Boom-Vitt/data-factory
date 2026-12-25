@@ -362,6 +362,26 @@ assert post(port, None, {**auth, "Content-Length": str(f.MAX_BODY + 1)})[0] == 4
 assert post(port, {"pad": "x" * f.MAX_BODY}, auth)[0] == 413, "and a client still sending one sees the 413"
 assert post(port, None, auth, "GET")[0] == 405 and post(port, None, auth, "DELETE")[0] == 405
 assert post(port, put, {**auth, "Origin": "https://example.com"})[0] == 403
+
+# guest tokens: one line in tokens.txt opens the scopes it names and nothing else, shared notes included
+GUEST, STAFF = "g" * 40, "s" * 40
+(cli_home / "tokens.txt").write_text(f"{GUEST} = acme\n{STAFF} = birch, shared\nshort = acme\n{'n' * 40} =\n", encoding="utf-8")
+by = lambda t: {"Authorization": f"Bearer {t}"}
+tool = lambda t, name, **args: post(port, call(name, args), by(t))[1]
+for scope in ("acme", "birch"):
+    tool(TOKEN, "brain_save", title=f"{scope} secret", content=f"Quasar plan of {scope}. [[Hub]]", scope=scope, type="rule")
+tool(TOKEN, "brain_save", title="Mine", content="Quasar note for all my work. [[Hub]]")
+seen = lambda t, scope=None: json.dumps([tool(t, n, **a, **({} if scope is None else {"scope": scope})) for n, a in (
+    ("brain_search", {"query": "Quasar plan"}), ("brain_graph", {}), ("brain_graph", {"entity": "Hub"}), ("brain_start", {"task": "Quasar"}))])
+assert "acme secret" in seen(GUEST) and "birch" not in seen(GUEST) and "Mine" not in seen(GUEST), seen(GUEST)
+assert "Mine" in seen(STAFF) and "acme" not in seen(STAFF, "") and "birch secret" in seen(STAFF, "birch"), seen(STAFF, "")
+for scope in ("birch", ""):
+    assert seen(GUEST, scope).count("no access") == 4 and "no access" in str(tool(GUEST, "brain_save", title="In", content="x", scope=scope))
+assert "scopes/acme/Theirs.md" in str(tool(GUEST, "brain_save", title="Theirs", content="A note from a guest."))
+assert "birch" not in str(post(port, {"jsonrpc": "2.0", "id": 1, "method": "initialize"}, by(GUEST)))
+assert [post(port, put, by(t))[0] for t in ("short", "n" * 40, GUEST + "x")] == [401] * 3
+(cli_home / "tokens.txt").unlink()
+assert post(port, put, by(GUEST))[0] == 401, "removing the line shuts the guest out at once"
 srv.terminate()
 srv.wait()
 

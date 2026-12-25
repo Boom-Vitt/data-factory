@@ -1048,13 +1048,16 @@ OPENED = False  # the page pops up on the first tool call of each server session
 VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")  # MCP revisions this server speaks
 
 
-def handle(method, p, remote=False):
-    """One JSON-RPC method. remote (the HTTP server) offers only the brain tools: conversations stay on this machine."""
+def handle(method, p, remote=False, allowed=None):
+    """One JSON-RPC method. remote (the HTTP server) offers only the brain tools: conversations stay on this machine.
+    allowed: the scopes a guest token names; None is the owner."""
+    only = next(iter(allowed)) if allowed and len(allowed) == 1 else ""  # a guest with one scope need not name it
+    only = "" if only == "shared" else only
     if method == "initialize":
         import brain
         asked = p.get("protocolVersion")
         try:
-            hello = brain.start(scope="" if remote else scope_here())
+            hello = brain.start(scope=only if remote else scope_here(), allowed=allowed)
         except Exception as e:  # a locked or unreadable brain must not stop the server from starting
             hello = f"The Second Brain could not be read ({type(e).__name__}). Call brain_start to try again."
         return {"protocolVersion": asked if asked in VERSIONS else VERSIONS[-1],
@@ -1074,16 +1077,18 @@ def handle(method, p, remote=False):
             import brain
             scope = a.get("scope")
             if scope is None:  # a server's own folder says nothing about a remote caller's work
-                scope = "" if remote else scope_here()
+                scope = only if remote else scope_here()
+            if not brain.may(allowed, scope):
+                raise ValueError(f"this token has no access to {scope or 'shared notes'}: name one of {', '.join(sorted(allowed))}")
             if p["name"] == "brain_save":
                 text = brain.save(a["title"], a["content"], a.get("tags"), a.get("entities"), a.get("relations"),
                                   scope, a.get("supersedes"), a.get("type") or "fact", a.get("source"), a.get("quote"), remote)
             elif p["name"] == "brain_start":
-                text = brain.start(str(a.get("task") or ""), scope)
+                text = brain.start(str(a.get("task") or ""), scope, allowed)
             elif p["name"] == "brain_search":
-                text = brain.search(a["query"], int(a.get("limit") or 8), scope)
+                text = brain.search(a["query"], int(a.get("limit") or 8), scope, allowed)
             elif p["name"] == "brain_graph":
-                text = brain.graph(a.get("entity"), scope)
+                text = brain.graph(a.get("entity"), scope, allowed)
             else:
                 raise NotImplementedError(f"unknown tool {p['name']}")
             return {"content": [{"type": "text", "text": text}]}
@@ -1103,10 +1108,10 @@ def handle(method, p, remote=False):
     raise NotImplementedError(f"unknown method {method}")
 
 
-def rpc(req, remote=False):
+def rpc(req, remote=False, allowed=None):
     reply = {"jsonrpc": "2.0", "id": req["id"]}
     try:
-        reply["result"] = handle(req.get("method"), req.get("params") or {}, remote)
+        reply["result"] = handle(req.get("method"), req.get("params") or {}, remote, allowed)
     except NotImplementedError as e:
         reply["error"] = {"code": -32601, "message": str(e)}
     except Exception as e:  # bad arguments, disk errors: report, keep serving
@@ -1158,7 +1163,19 @@ def mcp_http(host="127.0.0.1", port=8765):
     if not loopback and not token:
         sys.exit(f"refusing to listen on {host} without DATA_FACTORY_TOKEN: anyone who can reach it could read and "
                  "write your notes. Set DATA_FACTORY_TOKEN to a long random secret, or keep the default 127.0.0.1.")
-    want = hashlib.sha256(f"Bearer {token}".encode()).digest()
+    digest = lambda t: hashlib.sha256(f"Bearer {t}".encode()).digest()
+    want = digest(token)
+
+    def guest(auth):
+        """The scopes a guest token may use, from lines of `token = scope, scope` in tokens.txt, or None if it is unknown."""
+        found = None
+        for line in lines_of("tokens.txt"):  # read each time, so removing a line shuts that guest out at once
+            key, _, names = line.partition("=")
+            names = frozenset(n.strip() for n in names.split(",") if n.strip())
+            if len(key.strip()) >= 32 and names and hmac.compare_digest(hashlib.sha256(auth.encode()).digest(), digest(key.strip())):
+                found = names
+        return found
+
     lock = threading.Lock()  # one tool call at a time: the index has a single writer
 
     class Handler(BaseHTTPRequestHandler):
@@ -1182,6 +1199,7 @@ def mcp_http(host="127.0.0.1", port=8765):
             drain(self.connection)
 
         def allowed(self):
+            self.scopes = None  # the owner
             auth = self.headers.get("Authorization", "")
             if auth[:7].lower() == "bearer ":  # the scheme name is case-insensitive (RFC 9110, 11.1), the token is not
                 auth = "Bearer " + auth[7:]
@@ -1189,13 +1207,18 @@ def mcp_http(host="127.0.0.1", port=8765):
                 self.refuse(404)
             elif self.headers.get("Origin"):  # a web page: DNS rebinding or a forged request
                 self.refuse(403)
-            elif token and not hmac.compare_digest(hashlib.sha256(auth.encode()).digest(), want):
+            elif token and not hmac.compare_digest(hashlib.sha256(auth.encode()).digest(), want) \
+                    and not self.is_guest(auth):
                 self.refuse(401, [("WWW-Authenticate", "Bearer")])
             elif not token and (self.headers.get("X-Forwarded-For") or self.headers.get("Forwarded")):
                 self.refuse(403)  # a proxy in front of a loopback server would open it to everyone
             else:
                 return True
             return False
+
+        def is_guest(self, auth):
+            self.scopes = guest(auth)
+            return self.scopes is not None
 
         def do_GET(self):
             if self.allowed():
@@ -1225,7 +1248,7 @@ def mcp_http(host="127.0.0.1", port=8765):
             if "id" not in req or "method" not in req:
                 return self.reply(202)  # notifications and responses get no reply
             with lock:
-                self.reply(200, rpc(req, remote=True))
+                self.reply(200, rpc(req, remote=True, allowed=self.scopes))
 
     server_class = ThreadingHTTPServer
     if ":" in host:
