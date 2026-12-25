@@ -36,3 +36,5 @@ jobs:
         if: always()
       - run: python eval_brain.py
         if: always()
+      - run: pip install . && noseknows brain graph && noseknows brain learn  # the package has every file it needs
+        if: always()
