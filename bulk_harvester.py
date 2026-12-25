@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""High-volume Dataset Row & Authoritative Corpus Harvester for Data Factory.
+"""High-volume Dataset Row & Authoritative Corpus Harvester for NoseKnows.
 
 Streams real dataset rows, exploited CVEs, MITRE ATT&CK STIX techniques, and reviewed
 GitHub Security Advisories strictly from verified `free_commercial` sources, applying
@@ -29,7 +29,7 @@ import corpus_factory as cf
 
 csv.field_size_limit(min(sys.maxsize, 10_000_000))
 
-DEFAULT_STAGING = Path.home() / "OpenBot" / "Shared" / "data-factory-nas"
+DEFAULT_STAGING = cf.DEFAULT_STAGING_DIR
 
 SLOP_PLACEHOLDER_ANSWERS = {
     "", "none", "null", "n/a", "na", "nan", "unknown", "[]", "{}", "todo", "tbd", "undefined", "error",
@@ -775,7 +775,7 @@ def _hf_shard_size_bytes(ds, target_file, hdrs=None):
     """Best-effort remote shard size in bytes via HEAD (X-Linked-Size or Content-Length)."""
     req = urllib.request.Request(
         _hf_resolve_url(ds, target_file),
-        headers={"User-Agent": "data-factory-harvester/1.0", **(hdrs or {})},
+        headers={"User-Agent": "noseknows-harvester/1.0", **(hdrs or {})},
         method="HEAD",
     )
     try:
@@ -6117,7 +6117,7 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
                 # only read the needed slice instead of downloading gigabytes to disk.
                 req = urllib.request.Request(
                     _hf_resolve_url(ds, target_file),
-                    headers={"User-Agent": "data-factory-harvester/1.0", **(hdrs or {})},
+                    headers={"User-Agent": "noseknows-harvester/1.0", **(hdrs or {})},
                 )
                 with urllib.request.urlopen(req, timeout=30) as raw_resp:
                     resp = gzip.GzipFile(fileobj=raw_resp) if target_file.endswith(".gz") else raw_resp
@@ -6375,7 +6375,7 @@ def _harvest_hf_dataset_rows(staging, row_db, state, rows_per_dataset=600, max_d
 
 
 def run_bulk_harvest(staging_dir=None, rows_per_dataset=250, max_hf_datasets=12, ghsa_pages=3, category=None):
-    staging = Path(staging_dir or os.environ.get("DATA_FACTORY_STAGING") or DEFAULT_STAGING).expanduser()
+    staging = Path(staging_dir or os.environ.get("NOSEKNOWS_STAGING") or DEFAULT_STAGING).expanduser()
     staging.mkdir(parents=True, exist_ok=True)
     state_path = staging / "state" / "harvest_state.json"
     state = {}
@@ -6422,7 +6422,7 @@ def run_bulk_harvest(staging_dir=None, rows_per_dataset=250, max_hf_datasets=12,
 
 def repair_staged_corpus(staging_dir=None):
     """Atomically redact secrets/PII, dedup exact repeats, unpack keyed multiturn chat, and prune structural SFT slop."""
-    staging = Path(staging_dir or os.environ.get("DATA_FACTORY_STAGING") or DEFAULT_STAGING).expanduser()
+    staging = Path(staging_dir or os.environ.get("NOSEKNOWS_STAGING") or DEFAULT_STAGING).expanduser()
     stats = {
         "files_updated": 0,
         "sft_slop_removed": 0,

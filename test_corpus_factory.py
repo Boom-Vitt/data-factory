@@ -1058,7 +1058,7 @@ assert cf.classify_license("apache-2.0", notes="Ce dataset est distribue sous li
 assert cf.classify_license("mit", notes="No single license is asserted for the combined dataset here.")[0] == "to_buy_or_restricted"
 assert cf.classify_license("mit", notes="This project is intended strictly for educational and research purposes.")[0] == "to_buy_or_restricted"
 
-# 25. DF-07 Expanded cloud secret redaction, PDF Symbol PUA normalization & local OpenBot path hygiene
+# 25. DF-07 Expanded cloud secret redaction, PDF Symbol PUA normalization & local home path hygiene
 assert "[REDACTED]" in cf.redact("gcp=" + "ya29." + "a0AfH6SMBx1234567890abcdefghijklmnopqrstuvwxyz12345")
 assert "[REDACTED]" in cf.redact("AccountKey=" + "A" * 44 + "==")
 assert "[REDACTED]" in cf.redact("gitlab=" + "glrt-" + "abcdefghijklmnopqrstuvwxyz1234")
@@ -1066,7 +1066,9 @@ assert "[REDACTED]" in cf.redact("vault=" + "hvb." + "CAESIJ1234567890abcdefghij
 assert "[REDACTED]" in cf.redact("sq=" + "sq0csp-" + "abcdefghijklmnopqrstuvwxyz1234")
 assert "[REDACTED]" in cf.redact("ali=" + "LTAI" + "5tAbCdEfGhIjKlMnOp")
 assert cf.redact("\uf02a รายการ \uf052 ข้อมูล\ue123") == "• รายการ • ข้อมูล"
-assert cf.redact("/Users/alice/OpenBot/Shared/ocr/img.png") == "[OPENBOT_DIR]/Shared/ocr/img.png"
+if len(Path.home().parts) > 2:
+    assert cf.redact(f"{Path.home()}/ocr/img.png") == "[HOME]/ocr/img.png"
+assert cf.redact("cd /home/user/app") == "cd /home/user/app"
 
 # 26. DF-06 License Gate audit (LiveCodeBench/BRIGHT LeetCode copyright, research-only READMEs, GPT-4-Turbo Vikhr, Gumroad teasers, Wikipedia ShareAlike, Gemma 4 Apache-2.0)
 for _q5_ds, _q5_lic in (

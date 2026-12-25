@@ -1,17 +1,17 @@
 {
-  "name": "data-factory",
-  "displayName": "data-factory",
+  "name": "noseknows",
+  "displayName": "noseknows",
   "version": "0.1.0",
-  "description": "A Second Brain on your own disk: notes as plain .md files, GraphRAG search over a local SQLite index, and every AI conversation in one store. Bundles the data-factory MCP server.",
+  "description": "A Second Brain on your own disk: notes as plain .md files, GraphRAG search over a local SQLite index, and every AI conversation in one store. Bundles the noseknows MCP server.",
   "author": {
     "name": "Boom-Vitt"
   },
-  "homepage": "https://github.com/Boom-Vitt/data-factory#readme",
-  "repository": "https://github.com/Boom-Vitt/data-factory",
+  "homepage": "https://github.com/Boom-Vitt/noseknows#readme",
+  "repository": "https://github.com/Boom-Vitt/noseknows",
   "license": "MIT",
   "keywords": ["second-brain", "graphrag", "knowledge-base", "obsidian", "mcp"],
   "mcpServers": {
-    "data-factory": {
+    "noseknows": {
       "command": "python3",
       "args": ["${CLAUDE_PLUGIN_ROOT}/factory.py", "mcp"]
     }

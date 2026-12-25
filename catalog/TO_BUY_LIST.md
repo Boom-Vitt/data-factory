@@ -1,4 +1,4 @@
-# Data Factory — To-Buy / Commercial License Wishlist
+# NoseKnows — To-Buy / Commercial License Wishlist
 
 Updated: 2026-12-02 13:24 UTC | Total items: 2817
 

@@ -4,13 +4,13 @@ import base64, hashlib, http.client, json, os, re, shutil, socket, subprocess, s
 from pathlib import Path
 
 tmp = Path(tempfile.mkdtemp())
-os.environ["DATA_FACTORY_HOME"] = str(tmp / "store")
-os.environ["DATA_FACTORY_NO_OPEN"] = "1"
+os.environ["NOSEKNOWS_HOME"] = str(tmp / "store")
+os.environ["NOSEKNOWS_NO_OPEN"] = "1"
 # an embedding server that must never be called by looking at a page
 trap = socket.create_server(("127.0.0.1", 0))
 trap.settimeout(0)
-os.environ["DATA_FACTORY_EMBED_URL"] = f"http://127.0.0.1:{trap.getsockname()[1]}/v1/embeddings"
-os.environ["DATA_FACTORY_EMBED_MODEL"] = "never"
+os.environ["NOSEKNOWS_EMBED_URL"] = f"http://127.0.0.1:{trap.getsockname()[1]}/v1/embeddings"
+os.environ["NOSEKNOWS_EMBED_MODEL"] = "never"
 import brain
 import factory as f
 import web
