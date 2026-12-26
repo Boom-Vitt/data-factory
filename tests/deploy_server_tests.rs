@@ -1497,13 +1497,13 @@ async fn e2e_server_mounts_capabilities_mcp_and_enforces_origin_guard() {
     );
     let resources_count = caps_json["mcp"]["resources_count"].as_u64().unwrap_or(0);
     assert!(
-        resources_count >= 23,
-        "expected mcp.resources_count >= 23, got {resources_count}"
+        resources_count >= 24,
+        "expected mcp.resources_count >= 24, got {resources_count}"
     );
     let prompts_count = caps_json["mcp"]["prompts_count"].as_u64().unwrap_or(0);
     assert!(
-        prompts_count >= 16,
-        "expected mcp.prompts_count >= 16, got {prompts_count}"
+        prompts_count >= 17,
+        "expected mcp.prompts_count >= 17, got {prompts_count}"
     );
     assert_eq!(
         caps_json["governance"]["scoped_guest_tokens"],
@@ -1584,6 +1584,11 @@ async fn e2e_server_mounts_capabilities_mcp_and_enforces_origin_guard() {
         caps_json["governance"]["sync_bundle_and_budget_optimizer"],
         Value::Bool(true),
         "expected governance.sync_bundle_and_budget_optimizer == true, got: {caps_json}"
+    );
+    assert_eq!(
+        caps_json["governance"]["repo_hotspots_and_test_recommender"],
+        Value::Bool(true),
+        "expected governance.repo_hotspots_and_test_recommender == true, got: {caps_json}"
     );
 
     // 2. GET /mcp/info -> 200 OK with server == "panyaforge"
@@ -4660,6 +4665,263 @@ async fn e2e_phase32_sync_bundle_and_budget_pack_http() {
                 .contains("personal"),
         "ReadOnly work guest budget-pack leaked personal data: {guest_budget_serialized}"
     );
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn e2e_phase33_repo_hotspots_recommend_tests_and_trace_http() {
+    let tmp = tempdir().expect("create tempdir");
+    let paths = StorePaths::from_root(tmp.path().join("live-phase33-code-impact-store"));
+    paths.ensure_dirs().expect("ensure store dirs");
+
+    // 1. Seed a mini Rust repository with a 3-hop call chain, an integration test, and a 2-file cycle.
+    let mini_repo = tmp.path().join("phase33-mini-repo");
+    let src_dir = mini_repo.join("src");
+    let tests_dir = mini_repo.join("tests");
+    fs::create_dir_all(&src_dir).expect("create mini repo src dir");
+    fs::create_dir_all(&tests_dir).expect("create mini repo tests dir");
+
+    fs::write(
+        src_dir.join("lib.rs"),
+        "pub mod api;\npub mod core;\npub mod cycle_a;\npub mod cycle_b;\npub mod service;\n",
+    )
+    .expect("write src/lib.rs");
+    fs::write(
+        src_dir.join("core.rs"),
+        "pub fn verify_ledger_token(token: &str) -> bool {\n    !token.is_empty()\n}\n",
+    )
+    .expect("write src/core.rs");
+    fs::write(
+        src_dir.join("service.rs"),
+        "use crate::core::verify_ledger_token;\n\npub fn dispatch_ledger_service(token: &str) -> bool {\n    verify_ledger_token(token)\n}\n",
+    )
+    .expect("write src/service.rs");
+    fs::write(
+        src_dir.join("api.rs"),
+        "use crate::service::dispatch_ledger_service;\n\npub fn handle_ledger_endpoint(token: &str) -> bool {\n    let _route = \"/api/ledger/check\";\n    dispatch_ledger_service(token)\n}\n",
+    )
+    .expect("write src/api.rs");
+    fs::write(
+        src_dir.join("cycle_a.rs"),
+        "use crate::cycle_b::ping_cycle_beta;\n\npub fn ping_cycle_alpha(depth: usize) -> usize {\n    if depth == 0 {\n        0\n    } else {\n        ping_cycle_beta(depth - 1)\n    }\n}\n",
+    )
+    .expect("write src/cycle_a.rs");
+    fs::write(
+        src_dir.join("cycle_b.rs"),
+        "use crate::cycle_a::ping_cycle_alpha;\n\npub fn ping_cycle_beta(depth: usize) -> usize {\n    if depth == 0 {\n        0\n    } else {\n        ping_cycle_alpha(depth - 1)\n    }\n}\n",
+    )
+    .expect("write src/cycle_b.rs");
+    fs::write(
+        tests_dir.join("ledger_tests.rs"),
+        "use crate::api::handle_ledger_endpoint;\n\n#[test]\nfn verifies_ledger_endpoint() {\n    assert!(handle_ledger_endpoint(\"token-1\"));\n}\n",
+    )
+    .expect("write tests/ledger_tests.rs");
+
+    // 2. Resolve optional Master bearer token without mutating process-wide env across parallel tests.
+    let master_bearer =
+        panyaforge::brain::tokens::master_token_from_env().map(|tok| format!("Bearer {tok}"));
+    let apply_master = |req: reqwest::RequestBuilder| -> reqwest::RequestBuilder {
+        if let Some(auth) = master_bearer.as_deref() {
+            req.header("Authorization", auth)
+        } else {
+            req
+        }
+    };
+
+    // 3. Bind live Axum HTTP server on 127.0.0.1:0.
+    let (addr, listener, router) =
+        bind_server(paths, 0, Arc::new(panyaforge::ui::render_live_app))
+            .await
+            .expect("bind live Axum server on 127.0.0.1:0");
+
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("build loopback client");
+
+    // 4. Build the mini code impact graph as Master.
+    let build_resp = apply_master(client.post(format!("{base}/api/code/impact/build")))
+        .json(&json!({
+            "repo_dir": mini_repo.to_string_lossy(),
+        }))
+        .send()
+        .await
+        .expect("POST /api/code/impact/build as Master");
+    assert_eq!(
+        build_resp.status(),
+        StatusCode::OK,
+        "Master POST /api/code/impact/build must return 200 OK"
+    );
+    let build_json: Value = build_resp
+        .json()
+        .await
+        .expect("parse POST /api/code/impact/build JSON");
+    let indexed_files = build_json["files_indexed"]
+        .as_array()
+        .expect("POST /api/code/impact/build missing files_indexed array");
+    assert!(
+        indexed_files.len() >= 6,
+        "expected >= 6 indexed files in mini repo, got: {build_json}"
+    );
+
+    // 5. POST /api/code/impact/hotspots -> 200 { ok: true, report: { hotspots, circular_dependencies, ... } }
+    let hotspots_resp = apply_master(client.post(format!("{base}/api/code/impact/hotspots")))
+        .json(&json!({ "top_k": 10 }))
+        .send()
+        .await
+        .expect("POST /api/code/impact/hotspots as Master");
+    assert_eq!(
+        hotspots_resp.status(),
+        StatusCode::OK,
+        "POST /api/code/impact/hotspots must return 200 OK"
+    );
+    let hotspots_json: Value = hotspots_resp
+        .json()
+        .await
+        .expect("parse POST /api/code/impact/hotspots JSON");
+    assert_eq!(hotspots_json["ok"], Value::Bool(true));
+    let hotspots_report = &hotspots_json["report"];
+    assert!(
+        hotspots_report.is_object(),
+        "hotspots response missing report object: {hotspots_json}"
+    );
+    let hotspots = hotspots_report["hotspots"]
+        .as_array()
+        .expect("hotspots report missing hotspots array");
+    assert!(
+        !hotspots.is_empty(),
+        "expected non-empty hotspots array, got: {hotspots_json}"
+    );
+    let circular_deps = hotspots_report["circular_dependencies"]
+        .as_array()
+        .expect("hotspots report missing circular_dependencies array");
+    assert!(
+        !circular_deps.is_empty(),
+        "expected circular_dependencies to detect cycle_a <-> cycle_b, got: {hotspots_json}"
+    );
+
+    // 6. POST /api/code/impact/recommend-tests -> 200 { ok: true, report: { recommended_tests, suggested_commands, ... } }
+    //    and 400 Bad Request on empty changed_files.
+    let recommend_resp =
+        apply_master(client.post(format!("{base}/api/code/impact/recommend-tests")))
+            .json(&json!({
+                "changed_files": ["src/core.rs"],
+                "max_hops": 4,
+            }))
+            .send()
+            .await
+            .expect("POST /api/code/impact/recommend-tests as Master");
+    assert_eq!(
+        recommend_resp.status(),
+        StatusCode::OK,
+        "POST /api/code/impact/recommend-tests must return 200 OK"
+    );
+    let recommend_json: Value = recommend_resp
+        .json()
+        .await
+        .expect("parse POST /api/code/impact/recommend-tests JSON");
+    assert_eq!(recommend_json["ok"], Value::Bool(true));
+    let recommend_report = &recommend_json["report"];
+    assert!(
+        recommend_report.is_object(),
+        "recommend-tests response missing report object: {recommend_json}"
+    );
+    let recommended_tests = recommend_report["recommended_tests"]
+        .as_array()
+        .expect("recommend-tests report missing recommended_tests array");
+    assert!(
+        !recommended_tests.is_empty()
+            && recommend_report["recommended_tests"]
+                .to_string()
+                .contains("ledger_tests.rs"),
+        "expected recommended_tests to include ledger_tests.rs, got: {recommend_json}"
+    );
+    let suggested_commands = recommend_report["suggested_commands"]
+        .as_array()
+        .expect("recommend-tests report missing suggested_commands array");
+    assert!(
+        !suggested_commands.is_empty(),
+        "expected non-empty suggested_commands, got: {recommend_json}"
+    );
+
+    let empty_recommend_resp =
+        apply_master(client.post(format!("{base}/api/code/impact/recommend-tests")))
+            .json(&json!({ "changed_files": [] }))
+            .send()
+            .await
+            .expect("POST /api/code/impact/recommend-tests with empty changed_files");
+    assert_eq!(
+        empty_recommend_resp.status(),
+        StatusCode::BAD_REQUEST,
+        "empty changed_files POST /api/code/impact/recommend-tests must return 400 Bad Request"
+    );
+
+    // 7. POST /api/code/impact/trace -> 200 { ok: true, report: { found, path, ... } }
+    //    and 400 Bad Request on empty from/to.
+    let trace_resp = apply_master(client.post(format!("{base}/api/code/impact/trace")))
+        .json(&json!({
+            "from": "handle_ledger_endpoint",
+            "to": "verify_ledger_token",
+            "max_hops": 5,
+        }))
+        .send()
+        .await
+        .expect("POST /api/code/impact/trace as Master");
+    assert_eq!(
+        trace_resp.status(),
+        StatusCode::OK,
+        "POST /api/code/impact/trace must return 200 OK"
+    );
+    let trace_json: Value = trace_resp
+        .json()
+        .await
+        .expect("parse POST /api/code/impact/trace JSON");
+    assert_eq!(trace_json["ok"], Value::Bool(true));
+    let trace_report = &trace_json["report"];
+    assert!(
+        trace_report.is_object(),
+        "trace response missing report object: {trace_json}"
+    );
+    assert_eq!(
+        trace_report["found"],
+        Value::Bool(true),
+        "expected trace report.found == true, got: {trace_json}"
+    );
+    let trace_path = trace_report["path"]
+        .as_array()
+        .expect("trace report missing path array");
+    assert!(
+        trace_path.len() >= 2,
+        "expected trace report.path to span multiple hops, got: {trace_json}"
+    );
+
+    for (label, payload) in [
+        (
+            "empty from",
+            json!({ "from": "", "to": "verify_ledger_token" }),
+        ),
+        (
+            "empty to",
+            json!({ "from": "handle_ledger_endpoint", "to": "" }),
+        ),
+    ] {
+        let bad_trace_resp = apply_master(client.post(format!("{base}/api/code/impact/trace")))
+            .json(&payload)
+            .send()
+            .await
+            .expect("POST /api/code/impact/trace with invalid empty endpoint");
+        assert_eq!(
+            bad_trace_resp.status(),
+            StatusCode::BAD_REQUEST,
+            "{label} POST /api/code/impact/trace must return 400 Bad Request"
+        );
+    }
 
     server_task.abort();
 }

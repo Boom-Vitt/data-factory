@@ -1,6 +1,6 @@
 //! End-to-end integration tests for PanyaForge Universal Second Brain MCP server:
-//! 1. Full stdio MCP JSON-RPC 2.0 spec (59 tools, 23 static resources + 5 URI templates,
-//!    16 pre-hydrated prompts, and end-to-end stateful Second Brain / Hybrid RAG / GraphRAG / Bridge workflow).
+//! 1. Full stdio MCP JSON-RPC 2.0 spec (59 tools, 24 static resources + 5 URI templates,
+//!    17 pre-hydrated prompts, and end-to-end stateful Second Brain / Hybrid RAG / GraphRAG / Bridge workflow).
 //! 2. Streamable HTTP MCP transport (`/mcp`, `/mcp/info`, CORS origin checks, SSE content negotiation,
 //!    `Mcp-Session-Id` lifecycle, live SSE broadcasts, session teardown, and telemetry counters).
 //! 3. Universal 12-client MCP configuration generator and safe file-based installers for
@@ -370,7 +370,7 @@ fn build_feedback_log_args(
 }
 
 #[test]
-fn e2e_mcp_stdio_full_spec_59_tools_23_resources_16_prompts() {
+fn e2e_mcp_stdio_full_spec_59_tools_24_resources_17_prompts() {
     let tmp = tempdir().expect("create isolated tempdir");
     let paths = StorePaths::from_root(tmp.path().join("store"));
     paths.ensure_dirs().expect("ensure store directories");
@@ -499,7 +499,7 @@ fn e2e_mcp_stdio_full_spec_59_tools_23_resources_16_prompts() {
         );
     }
 
-    // 3. Verify resources/list (23 static) and resources/templates/list (5 dynamic).
+    // 3. Verify resources/list (24 static) and resources/templates/list (5 dynamic).
     let res_list = rpc_ok(
         &paths,
         &mut opened_once,
@@ -512,8 +512,8 @@ fn e2e_mcp_stdio_full_spec_59_tools_23_resources_16_prompts() {
         .expect("resources/list must return resources array");
     assert_eq!(
         static_resources.len(),
-        23,
-        "expected exactly 23 static MCP resources"
+        24,
+        "expected exactly 24 static MCP resources"
     );
     let static_uris: Vec<&str> = static_resources
         .iter()
@@ -522,7 +522,7 @@ fn e2e_mcp_stdio_full_spec_59_tools_23_resources_16_prompts() {
     let static_uri_set: HashSet<&str> = static_uris.iter().copied().collect();
     assert_eq!(
         static_uri_set.len(),
-        23,
+        24,
         "static resource URIs must be unique"
     );
     for required_resource in [
@@ -536,6 +536,7 @@ fn e2e_mcp_stdio_full_spec_59_tools_23_resources_16_prompts() {
         "panyaforge://brain/flywheel/ledger",
         "panyaforge://brain/benchmark/latest",
         "panyaforge://brain/budget/profiles",
+        "panyaforge://brain/code/hotspots",
         "panyaforge://corpus/catalog",
     ] {
         assert!(
@@ -576,7 +577,7 @@ fn e2e_mcp_stdio_full_spec_59_tools_23_resources_16_prompts() {
         );
     }
 
-    // 4. Verify prompts/list advertises all 16 workflow prompts.
+    // 4. Verify prompts/list advertises all 17 workflow prompts.
     let prompts_res = rpc_ok(
         &paths,
         &mut opened_once,
@@ -587,7 +588,7 @@ fn e2e_mcp_stdio_full_spec_59_tools_23_resources_16_prompts() {
     let prompts = prompts_res["prompts"]
         .as_array()
         .expect("prompts/list must return prompts array");
-    assert_eq!(prompts.len(), 16, "expected exactly 16 MCP prompts");
+    assert_eq!(prompts.len(), 17, "expected exactly 17 MCP prompts");
     let prompt_names: HashSet<&str> = prompts
         .iter()
         .map(|p| p["name"].as_str().expect("prompt name string"))
@@ -625,6 +626,17 @@ fn e2e_mcp_stdio_full_spec_59_tools_23_resources_16_prompts() {
                 .collect()
         })
         .unwrap_or_default();
+    let pr_change_risk_prompt_required_args: Vec<String> = prompts
+        .iter()
+        .find(|p| p["name"].as_str() == Some("pr-change-risk-and-tests"))
+        .and_then(|p| p["arguments"].as_array())
+        .map(|args| {
+            args.iter()
+                .filter(|arg| arg["required"].as_bool() == Some(true))
+                .filter_map(|arg| arg["name"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
     for expected_prompt in [
         "second-brain-briefing",
         "graphrag-deep-dive",
@@ -642,6 +654,7 @@ fn e2e_mcp_stdio_full_spec_59_tools_23_resources_16_prompts() {
         "close-feedback-flywheel",
         "benchmark-beyond-paper",
         "sync-brain-bundle",
+        "pr-change-risk-and-tests",
     ] {
         assert!(
             prompt_names.contains(expected_prompt),
@@ -1604,7 +1617,71 @@ fn e2e_mcp_stdio_full_spec_59_tools_23_resources_16_prompts() {
         "panyaforge_budget_pack expected total_tokens_used <= 4096, got {total_tokens_used}: {budget_pack}"
     );
 
-    // 6. Read all 23 static resources and verify formats & live content.
+    // 5j. Exercise Phase 33 code impact actions: repo hotspots & changed-file test recommendations.
+    let code_hotspots = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_code_impact",
+        json!({ "action": "hotspots", "top_k": 5 }),
+    );
+    assert!(
+        code_hotspots.as_object().is_some_and(|obj| !obj.is_empty()),
+        "panyaforge_code_impact(hotspots) must return a non-empty structured object: {code_hotspots}"
+    );
+    if let Some(action) = code_hotspots.get("action").and_then(Value::as_str) {
+        assert_eq!(
+            action, "hotspots",
+            "panyaforge_code_impact(hotspots) action mismatch: {code_hotspots}"
+        );
+    }
+    let hotspots_arr = code_hotspots
+        .get("hotspots")
+        .or_else(|| code_hotspots.get("report").and_then(|r| r.get("hotspots")))
+        .or_else(|| code_hotspots.get("result").and_then(|r| r.get("hotspots")))
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| {
+            panic!("panyaforge_code_impact(hotspots) must return a hotspots array: {code_hotspots}")
+        });
+    assert!(
+        hotspots_arr.len() <= 5,
+        "panyaforge_code_impact(hotspots, top_k: 5) returned more than 5 hotspots: {code_hotspots}"
+    );
+
+    let recommended_tests = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_code_impact",
+        json!({
+            "action": "recommend_tests",
+            "changed_files": ["src/api.rs"]
+        }),
+    );
+    assert!(
+        recommended_tests
+            .as_object()
+            .is_some_and(|obj| !obj.is_empty()),
+        "panyaforge_code_impact(recommend_tests) must return a non-empty structured object: {recommended_tests}"
+    );
+    if let Some(action) = recommended_tests.get("action").and_then(Value::as_str) {
+        assert_eq!(
+            action, "recommend_tests",
+            "panyaforge_code_impact(recommend_tests) action mismatch: {recommended_tests}"
+        );
+    }
+    if let Some(recs) = recommended_tests
+        .get("recommendations")
+        .or_else(|| recommended_tests.get("recommended_tests"))
+        .or_else(|| recommended_tests.get("tests"))
+    {
+        assert!(
+            recs.is_array(),
+            "panyaforge_code_impact(recommend_tests) test recommendations field must be an array: {recommended_tests}"
+        );
+    }
+
+    // 6. Read all 24 static resources and verify formats & live content.
     let mut graph_summary_json = Value::Null;
     let mut read_brain_start = false;
     let mut read_blackboard = false;
@@ -1615,6 +1692,7 @@ fn e2e_mcp_stdio_full_spec_59_tools_23_resources_16_prompts() {
     let mut read_flywheel_ledger = false;
     let mut read_benchmark_latest = false;
     let mut read_budget_profiles = false;
+    let mut read_code_hotspots = false;
     for uri in &static_uris {
         let (mime, text) = read_resource_ok(&paths, &mut opened_once, alloc_id(), uri);
         match *uri {
@@ -1767,6 +1845,28 @@ fn e2e_mcp_stdio_full_spec_59_tools_23_resources_16_prompts() {
                     );
                 }
             }
+            "panyaforge://brain/code/hotspots" => {
+                read_code_hotspots = true;
+                assert_eq!(mime, "application/json", "unexpected mimeType for {uri}");
+                let parsed: Value = serde_json::from_str(&text)
+                    .unwrap_or_else(|e| panic!("invalid JSON from resource {uri}: {e}"));
+                assert!(
+                    parsed.is_object() || parsed.is_array(),
+                    "panyaforge://brain/code/hotspots JSON payload must be object or array: {parsed}"
+                );
+                if let Some(obj) = parsed.as_object() {
+                    assert!(
+                        !obj.is_empty(),
+                        "panyaforge://brain/code/hotspots JSON object must not be empty: {parsed}"
+                    );
+                    if let Some(hotspots) = obj.get("hotspots") {
+                        assert!(
+                            hotspots.is_array(),
+                            "panyaforge://brain/code/hotspots 'hotspots' field must be an array: {parsed}"
+                        );
+                    }
+                }
+            }
             _ => {
                 assert_eq!(mime, "application/json", "unexpected mimeType for {uri}");
                 let parsed: Value = serde_json::from_str(&text)
@@ -1812,6 +1912,10 @@ fn e2e_mcp_stdio_full_spec_59_tools_23_resources_16_prompts() {
     assert!(
         read_budget_profiles,
         "expected panyaforge://brain/budget/profiles to be read among static resources"
+    );
+    assert!(
+        read_code_hotspots,
+        "expected panyaforge://brain/code/hotspots to be read among static resources"
     );
 
     // 7. Read all 5 dynamic URI templates with live IDs/keys from the populated store.
@@ -2170,6 +2274,42 @@ fn e2e_mcp_stdio_full_spec_59_tools_23_resources_16_prompts() {
     assert!(
         !sync_bundle_prompt_text.trim().is_empty(),
         "sync-brain-bundle prompt text must not be empty"
+    );
+
+    let mut pr_change_risk_prompt_args = Map::new();
+    for arg in &pr_change_risk_prompt_required_args {
+        let val = match arg.as_str() {
+            "scope" | "namespace" => "alpha",
+            "lang" | "language" => "en",
+            "top_k" | "limit" => "5",
+            _ => "src/api.rs",
+        };
+        pr_change_risk_prompt_args.insert(arg.clone(), json!(val));
+    }
+    let pr_change_risk_prompt = rpc_ok(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "prompts/get",
+        json!({
+            "name": "pr-change-risk-and-tests",
+            "arguments": Value::Object(pr_change_risk_prompt_args)
+        }),
+    );
+    assert!(
+        !pr_change_risk_prompt["description"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .is_empty(),
+        "pr-change-risk-and-tests description must not be empty: {pr_change_risk_prompt}"
+    );
+    let pr_change_risk_prompt_text = pr_change_risk_prompt["messages"][0]["content"]["text"]
+        .as_str()
+        .expect("pr-change-risk-and-tests prompt text");
+    assert!(
+        !pr_change_risk_prompt_text.trim().is_empty(),
+        "pr-change-risk-and-tests prompt text must not be empty"
     );
 
     // 9. Finish stateful lifecycle with panyaforge_brain_forget and confirm deletion.

@@ -701,16 +701,18 @@ def _run_suite(tmp: Path) -> None:
     assert expected_tools.issubset(tool_names), tool_names
 
     resource_uris = {r["uri"] for r in replies[10]["result"]["resources"]}
-    assert len(resource_uris) == 23, f"expected 23 MCP resources, got {len(resource_uris)}"
+    assert len(resource_uris) == 24, f"expected 24 MCP resources, got {len(resource_uris)}"
     assert "panyaforge://brain/flywheel/ledger" in resource_uris, resource_uris
     assert "panyaforge://brain/benchmark/latest" in resource_uris, resource_uris
     assert "panyaforge://brain/budget/profiles" in resource_uris, resource_uris
+    assert "panyaforge://brain/code/hotspots" in resource_uris, resource_uris
 
     prompt_names = {p["name"] for p in replies[11]["result"]["prompts"]}
-    assert len(prompt_names) == 16, f"expected 16 MCP prompts, got {len(prompt_names)}"
+    assert len(prompt_names) == 17, f"expected 17 MCP prompts, got {len(prompt_names)}"
     assert "close-feedback-flywheel" in prompt_names, prompt_names
     assert "benchmark-beyond-paper" in prompt_names, prompt_names
     assert "sync-brain-bundle" in prompt_names, prompt_names
+    assert "pr-change-risk-and-tests" in prompt_names, prompt_names
 
     assert "result" in replies[3], replies[3]
     assert "needle question" in replies[4]["result"]["content"][0]["text"], replies[4]
@@ -936,8 +938,8 @@ def _run_suite(tmp: Path) -> None:
     mcp_caps = r3_doc.get("mcp_capabilities")
     assert isinstance(mcp_caps, dict), r3_doc
     assert mcp_caps.get("tools") == 59, mcp_caps
-    assert mcp_caps.get("resources") == 23, mcp_caps
-    assert mcp_caps.get("prompts") == 16, mcp_caps
+    assert mcp_caps.get("resources") == 24, mcp_caps
+    assert mcp_caps.get("prompts") == 17, mcp_caps
     assert isinstance(r3_doc.get("governance"), dict), r3_doc
 
     brain_start = run_json(["brain", "start", "--json"], env)
@@ -1243,6 +1245,19 @@ def _run_suite(tmp: Path) -> None:
         and not isinstance(total_tokens_used, bool)
         and 0 <= total_tokens_used <= 4096
     ), budget_pack
+
+    # ------------------------------------------------------------------
+    # 22. Phase 33 CLI additions (code-impact hotspots & circular dependencies)
+    # ------------------------------------------------------------------
+    code_hotspots = run_json(
+        ["graph", "code-impact", "--action", "hotspots", "--json"],
+        env,
+    )
+    assert isinstance(code_hotspots, dict), code_hotspots
+    assert isinstance(code_hotspots.get("hotspots"), list), code_hotspots
+    assert isinstance(
+        code_hotspots.get("circular_dependencies"), list
+    ), code_hotspots
 
 
 if __name__ == "__main__":

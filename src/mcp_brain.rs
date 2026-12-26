@@ -147,6 +147,10 @@ const DEFAULT_CODE_IMPACT_MAX_HOPS: usize = 3;
 const MIN_CODE_IMPACT_LIMIT: usize = 1;
 const MAX_CODE_IMPACT_LIMIT: usize = 200;
 const DEFAULT_CODE_IMPACT_LIMIT: usize = 50;
+const MIN_CODE_IMPACT_TOP_K: usize = 1;
+const MAX_CODE_IMPACT_TOP_K: usize = 100;
+const DEFAULT_CODE_IMPACT_TOP_K: usize = 10;
+const MAX_CODE_IMPACT_CHANGED_FILES: usize = 128;
 const MAX_PHASE28_TARGET_CHARS: usize = 1_024;
 const MAX_PHASE28_REPO_DIR_BYTES: usize = 4_096;
 const MAX_PHASE28_TOPIC_CHARS: usize = 4_096;
@@ -1670,15 +1674,22 @@ pub fn brain_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "panyaforge_code_impact",
-            "description": "Analyze multi-language (Rust/Python/TS/JS/Go) code dependencies and pre-edit blast radius (direct callers, transitive impacted files, impacted tests, routes, MCP tools, risk level) or find orphan symbols before refactoring.",
+            "description": "Analyze multi-language (Rust/Python/TS/JS/Go) code dependencies: pre-edit blast radius (direct callers, transitive impacted files, impacted tests, routes, MCP tools, risk level), orphan symbols, repository architectural hotspots and cycles, changed-file test recommendations, and shortest symbol call-chain traces.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["blast_radius", "orphans", "build"],
+                        "enum": [
+                            "blast_radius",
+                            "orphans",
+                            "hotspots",
+                            "recommend_tests",
+                            "trace",
+                            "build"
+                        ],
                         "default": "blast_radius",
-                        "description": "Code impact operation: 'blast_radius' (default; compute pre-edit blast radius for target symbol/file), 'orphans' (list unreferenced orphan symbols before refactoring), or 'build' (admin-only; scan repository and persist code impact index)"
+                        "description": "Code impact operation: 'blast_radius' (default; compute pre-edit blast radius for target symbol/file), 'orphans' (list unreferenced orphan symbols before refactoring), 'hotspots' (rank architectural hotspot files and detect dependency cycles), 'recommend_tests' (recommend prioritized tests for changed_files), 'trace' (find shortest call chain from 'from' to 'to'), or 'build' (admin-only; scan repository and persist code impact index)"
                     },
                     "target": {
                         "type": "string",
@@ -1693,7 +1704,7 @@ pub fn brain_tool_definitions() -> Vec<Value> {
                         "minimum": MIN_CODE_IMPACT_MAX_HOPS,
                         "maximum": MAX_CODE_IMPACT_MAX_HOPS,
                         "default": DEFAULT_CODE_IMPACT_MAX_HOPS,
-                        "description": "Maximum transitive caller/dependency hops for action='blast_radius' (clamped to 1..=6, default 3)"
+                        "description": "Maximum transitive caller/dependency hops for action='blast_radius', 'recommend_tests', or 'trace' (clamped to 1..=6, default 3)"
                     },
                     "limit": {
                         "type": "integer",
@@ -1701,6 +1712,27 @@ pub fn brain_tool_definitions() -> Vec<Value> {
                         "maximum": MAX_CODE_IMPACT_LIMIT,
                         "default": DEFAULT_CODE_IMPACT_LIMIT,
                         "description": "Maximum orphan symbols to return for action='orphans' (clamped to 1..=200, default 50)"
+                    },
+                    "top_k": {
+                        "type": "integer",
+                        "minimum": MIN_CODE_IMPACT_TOP_K,
+                        "maximum": MAX_CODE_IMPACT_TOP_K,
+                        "default": DEFAULT_CODE_IMPACT_TOP_K,
+                        "description": "Maximum hotspot files to return for action='hotspots' (clamped to 1..=100, default 10)"
+                    },
+                    "changed_files": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "maxItems": MAX_CODE_IMPACT_CHANGED_FILES,
+                        "description": "Non-empty list of changed file paths for action='recommend_tests' (required when action is 'recommend_tests'; max 128 files, each max 1024 chars)"
+                    },
+                    "from": {
+                        "type": "string",
+                        "description": "Source symbol name or file path for action='trace' (required when action is 'trace'; max 1024 chars)"
+                    },
+                    "to": {
+                        "type": "string",
+                        "description": "Destination symbol name or file path for action='trace' (required when action is 'trace'; max 1024 chars)"
                     }
                 }
             }
@@ -4361,6 +4393,17 @@ fn handle_raptor_query(
     }
 }
 
+fn load_code_impact_or_empty(
+    paths: &StorePaths,
+) -> Result<(bool, crate::graphrag::code_impact::CodeImpactIndex), String> {
+    let index_opt = crate::graphrag::load_code_impact(paths)
+        .map_err(|e| format!("code impact index load failed: {e}"))?;
+    Ok(match index_opt {
+        Some(index) => (true, index),
+        None => (false, crate::graphrag::code_impact::CodeImpactIndex::default()),
+    })
+}
+
 fn handle_code_impact(
     paths: &StorePaths,
     args: &Map<String, Value>,
@@ -4371,13 +4414,19 @@ fn handle_code_impact(
         None => "blast_radius",
     };
 
+    if action == "build" {
+        if matches!(auth, AuthContext::Guest { .. }) {
+            return Err(
+                "forbidden: admin-only action cannot be called with a guest token".to_string(),
+            );
+        }
+    } else if let Some(allowed) = auth.allowed_scopes() {
+        crate::brain::tokens::narrow_scopes(None, Some(allowed))
+            .map_err(|e| format!("code impact failed: {e}"))?;
+    }
+
     match action {
         "build" => {
-            if matches!(auth, AuthContext::Guest { .. }) {
-                return Err(
-                    "forbidden: admin-only action cannot be called with a guest token".to_string(),
-                );
-            }
             let validated_repo_dir = match optional_string(args, "repo_dir")? {
                 Some(raw) => Some(validate_repo_dir(raw)?),
                 None => None,
@@ -4439,6 +4488,81 @@ fn handle_code_impact(
                 "limit": limit,
                 "count": orphans.len(),
                 "orphans": orphans_value,
+            }))
+        }
+        "hotspots" => {
+            let top_k = optional_usize_clamped(
+                args,
+                "top_k",
+                DEFAULT_CODE_IMPACT_TOP_K,
+                MIN_CODE_IMPACT_TOP_K,
+                MAX_CODE_IMPACT_TOP_K,
+            )?;
+            let (indexed, index) = load_code_impact_or_empty(paths)?;
+            let report = crate::graphrag::code_impact::compute_repo_hotspots(&index, top_k);
+            let report_value = serde_json::to_value(&report)
+                .map_err(|e| format!("serialize repo hotspots report failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "hotspots",
+                "indexed": indexed,
+                "top_k": top_k,
+                "report": report_value,
+            }))
+        }
+        "recommend_tests" => {
+            let changed_files = require_non_empty_string_vec(
+                args,
+                "changed_files",
+                MAX_CODE_IMPACT_CHANGED_FILES,
+                MAX_PHASE28_TARGET_CHARS,
+            )?;
+            let max_hops = optional_usize_clamped(
+                args,
+                "max_hops",
+                DEFAULT_CODE_IMPACT_MAX_HOPS,
+                MIN_CODE_IMPACT_MAX_HOPS,
+                MAX_CODE_IMPACT_MAX_HOPS,
+            )?;
+            let (indexed, index) = load_code_impact_or_empty(paths)?;
+            let report = crate::graphrag::code_impact::recommend_tests_for_changed_files(
+                &index,
+                &changed_files,
+                max_hops,
+            );
+            let report_value = serde_json::to_value(&report)
+                .map_err(|e| format!("serialize test selection report failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "recommend_tests",
+                "indexed": indexed,
+                "changed_files": changed_files,
+                "max_hops": max_hops,
+                "report": report_value,
+            }))
+        }
+        "trace" => {
+            let from = require_non_empty_string(args, "from")?;
+            check_max_chars(from, "from", MAX_PHASE28_TARGET_CHARS)?;
+            let to = require_non_empty_string(args, "to")?;
+            check_max_chars(to, "to", MAX_PHASE28_TARGET_CHARS)?;
+            let max_hops = optional_usize_clamped(
+                args,
+                "max_hops",
+                DEFAULT_CODE_IMPACT_MAX_HOPS,
+                MIN_CODE_IMPACT_MAX_HOPS,
+                MAX_CODE_IMPACT_MAX_HOPS,
+            )?;
+            let (indexed, index) = load_code_impact_or_empty(paths)?;
+            let report =
+                crate::graphrag::code_impact::trace_symbol_call_chain(&index, from, to, max_hops);
+            let report_value = serde_json::to_value(&report)
+                .map_err(|e| format!("serialize call chain report failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "trace",
+                "indexed": indexed,
+                "from": from,
+                "to": to,
+                "max_hops": max_hops,
+                "report": report_value,
             }))
         }
         _ => Err(format!("unknown code impact action '{action}'")),
@@ -5146,6 +5270,44 @@ fn optional_string<'a>(
     }
 }
 
+fn require_non_empty_string_vec(
+    args: &Map<String, Value>,
+    key: &str,
+    max_items: usize,
+    max_item_chars: usize,
+) -> Result<Vec<String>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Err(format!("missing required argument: {key}")),
+        Some(Value::Array(items)) => {
+            if items.is_empty() {
+                return Err(format!("argument '{key}' must not be empty"));
+            }
+            if items.len() > max_items {
+                return Err(format!(
+                    "argument '{key}' exceeds maximum of {max_items} items (got {})",
+                    items.len()
+                ));
+            }
+            let mut out = Vec::with_capacity(items.len());
+            for (idx, item) in items.iter().enumerate() {
+                let s = item
+                    .as_str()
+                    .ok_or_else(|| format!("argument '{key}[{idx}]' must be a string"))?;
+                let elem_key = format!("{key}[{idx}]");
+                reject_nul_bytes(s, &elem_key)?;
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    return Err(format!("argument '{elem_key}' must not be empty"));
+                }
+                check_max_chars(trimmed, &elem_key, max_item_chars)?;
+                out.push(trimmed.to_string());
+            }
+            Ok(out)
+        }
+        Some(_) => Err(format!("argument '{key}' must be an array of strings")),
+    }
+}
+
 fn optional_string_vec(args: &Map<String, Value>, key: &str) -> Result<Vec<String>, String> {
     optional_string_vec_capped(args, key, MAX_TAGS)
 }
@@ -5616,9 +5778,12 @@ fn parse_code_impact_action(raw: &str) -> Result<&'static str, String> {
     match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
         "blast_radius" => Ok("blast_radius"),
         "orphans" => Ok("orphans"),
+        "hotspots" => Ok("hotspots"),
+        "recommend_tests" => Ok("recommend_tests"),
+        "trace" => Ok("trace"),
         "build" => Ok("build"),
         _ => Err(format!(
-            "unknown code impact action '{}'; valid values: blast_radius, orphans, build",
+            "unknown code impact action '{}'; valid values: blast_radius, orphans, hotspots, recommend_tests, trace, build",
             crate::redact::redact(raw.trim())
         )),
     }
@@ -12099,5 +12264,439 @@ mod tests {
             json!({ "query": "WAL checksums", "token_budget": "eight-k" }),
         );
         assert!(bad_budget.contains("token_budget"));
+    }
+
+    #[test]
+    fn test_phase33_code_impact_hotspots_recommend_tests_and_trace_mcp() {
+        // 1. Tool count stays at 47 and panyaforge_code_impact schema exposes all 6 actions & new params.
+        let defs = brain_tool_definitions();
+        assert_eq!(defs.len(), 47, "brain tool count must remain 47");
+        let code_impact_def = defs
+            .iter()
+            .find(|d| d["name"] == "panyaforge_code_impact")
+            .expect("panyaforge_code_impact definition must exist");
+        let props = code_impact_def["inputSchema"]["properties"]
+            .as_object()
+            .expect("inputSchema.properties must be object");
+        let action_enum: Vec<&str> = props["action"]["enum"]
+            .as_array()
+            .expect("action enum must be array")
+            .iter()
+            .map(|v| v.as_str().expect("action enum entry must be string"))
+            .collect();
+        for expected_action in [
+            "blast_radius",
+            "orphans",
+            "hotspots",
+            "recommend_tests",
+            "trace",
+            "build",
+        ] {
+            assert!(
+                action_enum.contains(&expected_action),
+                "missing action '{expected_action}' in schema enum: {action_enum:?}"
+            );
+        }
+        for expected_prop in ["top_k", "changed_files", "from", "to"] {
+            assert!(
+                props.contains_key(expected_prop),
+                "missing property '{expected_prop}' in panyaforge_code_impact schema"
+            );
+        }
+
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        let repo_dir = dir.path().join("phase33_repo");
+        fs::create_dir_all(repo_dir.join("src")).unwrap();
+        fs::create_dir_all(repo_dir.join("tests")).unwrap();
+        fs::write(
+            repo_dir.join("src/core.rs"),
+            "pub fn core_leaf() -> i32 { 42 }\n",
+        )
+        .unwrap();
+        fs::write(
+            repo_dir.join("src/service.rs"),
+            "use crate::core::core_leaf;\n\
+             pub fn service_mid() -> i32 { core_leaf() + 1 }\n",
+        )
+        .unwrap();
+        fs::write(
+            repo_dir.join("src/api.rs"),
+            "use crate::service::service_mid;\n\
+             pub fn api_entry() -> i32 { service_mid() }\n",
+        )
+        .unwrap();
+        fs::write(
+            repo_dir.join("tests/service_test.rs"),
+            "#[test]\n\
+             fn test_service_flow() { let _ = service_mid(); }\n",
+        )
+        .unwrap();
+        let repo_dir_str = repo_dir.to_string_lossy().to_string();
+
+        // 2. Unindexed calls return cleanly with indexed=false and valid report objects.
+        let pre_hotspots = call_ok(
+            &paths,
+            "panyaforge_code_impact",
+            json!({ "action": "hotspots" }),
+        );
+        let pre_hs = &pre_hotspots["structuredContent"];
+        assert_eq!(pre_hs["action"], "hotspots");
+        assert_eq!(pre_hs["indexed"], false);
+        assert_eq!(pre_hs["top_k"], DEFAULT_CODE_IMPACT_TOP_K);
+        assert!(pre_hs["report"].is_object());
+
+        let pre_rec = call_ok(
+            &paths,
+            "panyaforge_code_impact",
+            json!({
+                "action": "recommend_tests",
+                "changed_files": ["src/core.rs"]
+            }),
+        );
+        let pre_rec_sc = &pre_rec["structuredContent"];
+        assert_eq!(pre_rec_sc["action"], "recommend_tests");
+        assert_eq!(pre_rec_sc["indexed"], false);
+        assert_eq!(pre_rec_sc["max_hops"], DEFAULT_CODE_IMPACT_MAX_HOPS);
+        assert!(pre_rec_sc["report"].is_object());
+
+        let pre_trace = call_ok(
+            &paths,
+            "panyaforge_code_impact",
+            json!({
+                "action": "trace",
+                "from": "api_entry",
+                "to": "core_leaf"
+            }),
+        );
+        let pre_trace_sc = &pre_trace["structuredContent"];
+        assert_eq!(pre_trace_sc["action"], "trace");
+        assert_eq!(pre_trace_sc["indexed"], false);
+        assert_eq!(pre_trace_sc["from"], "api_entry");
+        assert_eq!(pre_trace_sc["to"], "core_leaf");
+        assert_eq!(pre_trace_sc["max_hops"], DEFAULT_CODE_IMPACT_MAX_HOPS);
+        assert!(pre_trace_sc["report"].is_object());
+
+        // 3. Build index and verify hotspots, recommend_tests, and trace + clamping.
+        call_ok(
+            &paths,
+            "panyaforge_code_impact",
+            json!({ "action": "build", "repo_dir": repo_dir_str }),
+        );
+
+        let hotspots = call_ok(
+            &paths,
+            "panyaforge_code_impact",
+            json!({ "action": "hotspots", "top_k": 5 }),
+        );
+        let hs_sc = &hotspots["structuredContent"];
+        assert_eq!(hs_sc["action"], "hotspots");
+        assert_eq!(hs_sc["indexed"], true);
+        assert_eq!(hs_sc["top_k"], 5);
+        assert!(hs_sc["report"].is_object());
+
+        let hs_lo = call_ok(
+            &paths,
+            "panyaforge_code_impact",
+            json!({ "action": "hotspots", "top_k": 0 }),
+        );
+        assert_eq!(hs_lo["structuredContent"]["top_k"], MIN_CODE_IMPACT_TOP_K);
+
+        let hs_hi = call_ok(
+            &paths,
+            "panyaforge_code_impact",
+            json!({ "action": "hotspots", "top_k": 999 }),
+        );
+        assert_eq!(hs_hi["structuredContent"]["top_k"], MAX_CODE_IMPACT_TOP_K);
+
+        let rec = call_ok(
+            &paths,
+            "panyaforge_code_impact",
+            json!({
+                "action": "recommend-tests",
+                "changed_files": ["src/core.rs"],
+                "max_hops": 4
+            }),
+        );
+        let rec_sc = &rec["structuredContent"];
+        assert_eq!(rec_sc["action"], "recommend_tests");
+        assert_eq!(rec_sc["indexed"], true);
+        assert_eq!(rec_sc["changed_files"], json!(["src/core.rs"]));
+        assert_eq!(rec_sc["max_hops"], 4);
+        assert!(rec_sc["report"].is_object());
+
+        let rec_clamped = call_ok(
+            &paths,
+            "panyaforge_code_impact",
+            json!({
+                "action": "recommend_tests",
+                "changed_files": ["src/core.rs"],
+                "max_hops": 99
+            }),
+        );
+        assert_eq!(
+            rec_clamped["structuredContent"]["max_hops"],
+            MAX_CODE_IMPACT_MAX_HOPS
+        );
+
+        let trace = call_ok(
+            &paths,
+            "panyaforge_code_impact",
+            json!({
+                "action": "trace",
+                "from": "api_entry",
+                "to": "core_leaf",
+                "max_hops": 4
+            }),
+        );
+        let trace_sc = &trace["structuredContent"];
+        assert_eq!(trace_sc["action"], "trace");
+        assert_eq!(trace_sc["indexed"], true);
+        assert_eq!(trace_sc["from"], "api_entry");
+        assert_eq!(trace_sc["to"], "core_leaf");
+        assert_eq!(trace_sc["max_hops"], 4);
+        assert!(trace_sc["report"].is_object());
+
+        let trace_lo = call_ok(
+            &paths,
+            "panyaforge_code_impact",
+            json!({
+                "action": "trace",
+                "from": "api_entry",
+                "to": "core_leaf",
+                "max_hops": 0
+            }),
+        );
+        assert_eq!(
+            trace_lo["structuredContent"]["max_hops"],
+            MIN_CODE_IMPACT_MAX_HOPS
+        );
+
+        // 4. Input validation: required fields, blank strings, NUL bytes, bounds, bad types.
+        assert!(call_err(
+            &paths,
+            "panyaforge_code_impact",
+            json!({ "action": "hotspots", "top_k": -1 }),
+        )
+        .contains("non-negative integer"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_code_impact",
+            json!({ "action": "hotspots", "top_k": "5" }),
+        )
+        .contains("integer"));
+
+        assert!(call_err(
+            &paths,
+            "panyaforge_code_impact",
+            json!({ "action": "recommend_tests" }),
+        )
+        .contains("changed_files"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_code_impact",
+            json!({ "action": "recommend_tests", "changed_files": [] }),
+        )
+        .contains("empty"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_code_impact",
+            json!({ "action": "recommend_tests", "changed_files": ["   "] }),
+        )
+        .contains("empty"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_code_impact",
+            json!({ "action": "recommend_tests", "changed_files": "src/core.rs" }),
+        )
+        .contains("array"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_code_impact",
+            json!({ "action": "recommend_tests", "changed_files": [123] }),
+        )
+        .contains("string"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_code_impact",
+            json!({ "action": "recommend_tests", "changed_files": ["src/bad\0.rs"] }),
+        )
+        .contains("NUL"));
+        let too_many_files: Vec<String> = (0..=MAX_CODE_IMPACT_CHANGED_FILES)
+            .map(|i| format!("src/f{i}.rs"))
+            .collect();
+        assert!(call_err(
+            &paths,
+            "panyaforge_code_impact",
+            json!({ "action": "recommend_tests", "changed_files": too_many_files }),
+        )
+        .contains("exceeds maximum"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_code_impact",
+            json!({
+                "action": "recommend_tests",
+                "changed_files": ["x".repeat(MAX_PHASE28_TARGET_CHARS + 1)]
+            }),
+        )
+        .contains("maximum length"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_code_impact",
+            json!({
+                "action": "recommend_tests",
+                "changed_files": ["src/core.rs"],
+                "max_hops": -2
+            }),
+        )
+        .contains("non-negative integer"));
+
+        assert!(call_err(
+            &paths,
+            "panyaforge_code_impact",
+            json!({ "action": "trace", "to": "core_leaf" }),
+        )
+        .contains("from"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_code_impact",
+            json!({ "action": "trace", "from": "   ", "to": "core_leaf" }),
+        )
+        .contains("from"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_code_impact",
+            json!({ "action": "trace", "from": "api\0entry", "to": "core_leaf" }),
+        )
+        .contains("NUL"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_code_impact",
+            json!({
+                "action": "trace",
+                "from": "f".repeat(MAX_PHASE28_TARGET_CHARS + 1),
+                "to": "core_leaf"
+            }),
+        )
+        .contains("maximum length"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_code_impact",
+            json!({ "action": "trace", "from": "api_entry" }),
+        )
+        .contains("to"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_code_impact",
+            json!({ "action": "trace", "from": "api_entry", "to": "   " }),
+        )
+        .contains("to"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_code_impact",
+            json!({ "action": "trace", "from": "api_entry", "to": "core\0leaf" }),
+        )
+        .contains("NUL"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_code_impact",
+            json!({
+                "action": "trace",
+                "from": "api_entry",
+                "to": "t".repeat(MAX_PHASE28_TARGET_CHARS + 1)
+            }),
+        )
+        .contains("maximum length"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_code_impact",
+            json!({
+                "action": "trace",
+                "from": "api_entry",
+                "to": "core_leaf",
+                "max_hops": "3"
+            }),
+        )
+        .contains("integer"));
+
+        // 5. Auth: non-empty-scope guests (ReadOnly & ReadWrite) can call all 3 new read-only actions.
+        let guest_ro = AuthContext::Guest {
+            token_id: "tok-p33-impact-ro".to_string(),
+            label: "work-ro".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_rw = AuthContext::Guest {
+            token_id: "tok-p33-impact-rw".to_string(),
+            label: "work-rw".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadWrite,
+        };
+        for guest in [&guest_ro, &guest_rw] {
+            let g_hs = call_scoped_ok(
+                &paths,
+                "panyaforge_code_impact",
+                json!({ "action": "hotspots", "top_k": 5 }),
+                guest,
+            );
+            assert_eq!(g_hs["structuredContent"]["action"], "hotspots");
+            assert!(g_hs["structuredContent"]["report"].is_object());
+
+            let g_rec = call_scoped_ok(
+                &paths,
+                "panyaforge_code_impact",
+                json!({
+                    "action": "recommend_tests",
+                    "changed_files": ["src/core.rs"],
+                    "max_hops": 3
+                }),
+                guest,
+            );
+            assert_eq!(g_rec["structuredContent"]["action"], "recommend_tests");
+            assert!(g_rec["structuredContent"]["report"].is_object());
+
+            let g_trace = call_scoped_ok(
+                &paths,
+                "panyaforge_code_impact",
+                json!({
+                    "action": "trace",
+                    "from": "api_entry",
+                    "to": "core_leaf",
+                    "max_hops": 3
+                }),
+                guest,
+            );
+            assert_eq!(g_trace["structuredContent"]["action"], "trace");
+            assert!(g_trace["structuredContent"]["report"].is_object());
+        }
+
+        // 6. Empty-scope guests fail closed across all read-only code impact actions.
+        let empty_ro = AuthContext::Guest {
+            token_id: "tok-p33-empty-ro".to_string(),
+            label: "empty-ro".to_string(),
+            scopes: vec![],
+            permission: TokenPermission::ReadOnly,
+        };
+        let empty_rw = AuthContext::Guest {
+            token_id: "tok-p33-empty-rw".to_string(),
+            label: "empty-rw".to_string(),
+            scopes: vec![],
+            permission: TokenPermission::ReadWrite,
+        };
+        for empty_guest in [&empty_ro, &empty_rw] {
+            for payload in [
+                json!({ "action": "hotspots", "top_k": 5 }),
+                json!({ "action": "recommend_tests", "changed_files": ["src/core.rs"] }),
+                json!({ "action": "trace", "from": "api_entry", "to": "core_leaf" }),
+                json!({ "action": "blast_radius", "target": "core_leaf" }),
+                json!({ "action": "orphans", "limit": 10 }),
+            ] {
+                let err = call_scoped_err(&paths, "panyaforge_code_impact", payload, empty_guest);
+                assert!(
+                    err.contains("forbidden"),
+                    "empty-scope guest must fail closed on code impact: {err}"
+                );
+            }
+        }
     }
 }

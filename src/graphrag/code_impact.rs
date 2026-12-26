@@ -11,7 +11,7 @@ use chrono::Utc;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -220,6 +220,62 @@ pub struct BlastRadiusReport {
     pub risk_level: String, // "low" | "medium" | "high" | "critical"
     pub summary_en: String,
     pub summary_th: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileHotspot {
+    pub file: String,
+    pub fan_in: usize,
+    pub fan_out: usize,
+    pub symbol_count: usize,
+    pub route_or_tool_count: usize,
+    pub risk_score: f64,
+    pub risk_tier: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DependencyCycle {
+    pub files: Vec<String>,
+    pub edge_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RepoHotspotsReport {
+    pub total_files: usize,
+    pub total_edges: usize,
+    pub hotspots: Vec<FileHotspot>,
+    pub circular_dependencies: Vec<DependencyCycle>,
+    pub summary_en: String,
+    pub summary_th: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecommendedTest {
+    pub test_file: String,
+    pub reason: String,
+    pub min_hops: usize,
+    pub triggered_by: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TestSelectionReport {
+    pub changed_files: Vec<String>,
+    pub resolved_files: Vec<String>,
+    pub recommended_tests: Vec<RecommendedTest>,
+    pub impacted_routes: Vec<String>,
+    pub impacted_mcp_tools: Vec<String>,
+    pub suggested_commands: Vec<String>,
+    pub coverage_confidence: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CallChainReport {
+    pub from: String,
+    pub to: String,
+    pub found: bool,
+    pub hop_count: usize,
+    pub path: Vec<String>,
+    pub edge_kinds: Vec<String>,
 }
 
 struct Patterns {
@@ -524,15 +580,7 @@ pub fn compute_blast_radius(
         return empty_blast_radius(target, clamped_hops);
     }
 
-    let mut rev_adj: HashMap<&str, BTreeSet<&str>> = HashMap::new();
-    for edge in &index.edges {
-        if edge.from_file != edge.to_file {
-            rev_adj
-                .entry(edge.to_file.as_str())
-                .or_default()
-                .insert(edge.from_file.as_str());
-        }
-    }
+    let rev_adj = build_reverse_adjacency(index);
 
     let mut visited: HashSet<String> = resolved_files.iter().cloned().collect();
     let mut queue: VecDeque<(String, usize)> = resolved_files
@@ -686,9 +734,591 @@ pub fn find_orphan_symbols(index: &CodeImpactIndex, limit: usize) -> Vec<CodeSym
     orphans
 }
 
+/// Computes repository-wide coupling hotspots (ranked by weighted fan-in, fan-out,
+/// symbol density, and route/MCP tool exposure) and detects all circular dependency
+/// groups using iterative Tarjan's Strongly Connected Components (SCC) algorithm.
+pub fn compute_repo_hotspots(index: &CodeImpactIndex, top_k: usize) -> RepoHotspotsReport {
+    let cap = top_k.clamp(1, 200);
+
+    let mut all_files_set: BTreeSet<&str> =
+        index.files_indexed.iter().map(String::as_str).collect();
+    let mut distinct_edges: BTreeSet<(&str, &str)> = BTreeSet::new();
+    for edge in &index.edges {
+        if edge.from_file != edge.to_file {
+            all_files_set.insert(edge.from_file.as_str());
+            all_files_set.insert(edge.to_file.as_str());
+            distinct_edges.insert((edge.from_file.as_str(), edge.to_file.as_str()));
+        }
+    }
+
+    let nodes: Vec<&str> = all_files_set.into_iter().collect();
+    let total_files = nodes.len();
+    let total_edges = distinct_edges.len();
+
+    let node_to_idx: HashMap<&str, usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(idx, &file)| (file, idx))
+        .collect();
+
+    let mut out_adj: Vec<Vec<usize>> = vec![Vec::new(); total_files];
+    let mut fan_in_counts: Vec<usize> = vec![0; total_files];
+    let mut fan_out_counts: Vec<usize> = vec![0; total_files];
+
+    for &(from_file, to_file) in &distinct_edges {
+        if let (Some(&u), Some(&v)) = (node_to_idx.get(from_file), node_to_idx.get(to_file)) {
+            out_adj[u].push(v);
+            fan_out_counts[u] += 1;
+            fan_in_counts[v] += 1;
+        }
+    }
+    for neighbors in &mut out_adj {
+        neighbors.sort_unstable();
+        neighbors.dedup();
+    }
+
+    let mut symbol_counts: HashMap<&str, usize> = HashMap::new();
+    for sym in &index.symbols {
+        *symbol_counts.entry(sym.file_path.as_str()).or_insert(0) += 1;
+    }
+
+    let mut route_sets: HashMap<&str, HashSet<&str>> = HashMap::new();
+    for (route, file) in &index.routes {
+        route_sets
+            .entry(file.as_str())
+            .or_default()
+            .insert(route.as_str());
+    }
+    let mut tool_sets: HashMap<&str, HashSet<&str>> = HashMap::new();
+    for (tool, file) in &index.mcp_tools {
+        tool_sets
+            .entry(file.as_str())
+            .or_default()
+            .insert(tool.as_str());
+    }
+
+    let mut hotspots: Vec<FileHotspot> = nodes
+        .iter()
+        .enumerate()
+        .map(|(idx, &file)| {
+            let fan_in = fan_in_counts[idx];
+            let fan_out = fan_out_counts[idx];
+            let symbol_count = symbol_counts.get(file).copied().unwrap_or(0);
+            let route_count = route_sets.get(file).map_or(0, HashSet::len);
+            let tool_count = tool_sets.get(file).map_or(0, HashSet::len);
+            let route_or_tool_count = route_count + tool_count;
+            let risk_score = (fan_in as f64) * 2.5
+                + (fan_out as f64) * 1.0
+                + (symbol_count as f64) * 0.2
+                + (route_or_tool_count as f64) * 3.0;
+            let risk_tier = if risk_score >= 25.0 {
+                "critical"
+            } else if risk_score >= 12.0 {
+                "high"
+            } else if risk_score >= 5.0 {
+                "medium"
+            } else {
+                "low"
+            };
+            FileHotspot {
+                file: file.to_string(),
+                fan_in,
+                fan_out,
+                symbol_count,
+                route_or_tool_count,
+                risk_score,
+                risk_tier: risk_tier.to_string(),
+            }
+        })
+        .collect();
+
+    hotspots.sort_by(|a, b| {
+        b.risk_score
+            .total_cmp(&a.risk_score)
+            .then_with(|| a.file.cmp(&b.file))
+    });
+    hotspots.truncate(cap);
+
+    let sccs = tarjan_scc_iterative(&out_adj);
+    let mut circular_dependencies: Vec<DependencyCycle> = sccs
+        .into_iter()
+        .filter(|comp| comp.len() >= 2)
+        .map(|comp| {
+            let member_set: HashSet<usize> = comp.iter().copied().collect();
+            let edge_count: usize = comp
+                .iter()
+                .map(|&u| {
+                    out_adj[u]
+                        .iter()
+                        .filter(|v| member_set.contains(v))
+                        .count()
+                })
+                .sum();
+            let mut files: Vec<String> = comp.into_iter().map(|i| nodes[i].to_string()).collect();
+            files.sort();
+            DependencyCycle { files, edge_count }
+        })
+        .collect();
+
+    circular_dependencies.sort_by(|a, b| {
+        b.files
+            .len()
+            .cmp(&a.files.len())
+            .then_with(|| a.files.first().cmp(&b.files.first()))
+    });
+
+    let top_summary_en = match hotspots.first() {
+        Some(top) => format!(
+            "top hotspot '{}' (score {:.1}, tier: {})",
+            top.file, top.risk_score, top.risk_tier
+        ),
+        None => "no hotspots".to_string(),
+    };
+    let top_summary_th = match hotspots.first() {
+        Some(top) => {
+            let tier_th = match top.risk_tier.as_str() {
+                "critical" => "วิกฤต",
+                "high" => "สูง",
+                "medium" => "ปานกลาง",
+                _ => "ต่ำ",
+            };
+            format!(
+                "จุดเสี่ยงสูงสุด '{}' (คะแนน {:.1}, ระดับ: {tier_th})",
+                top.file, top.risk_score
+            )
+        }
+        None => "ไม่พบจุดเสี่ยง".to_string(),
+    };
+
+    let summary_en = format!(
+        "Analyzed {total_files} file(s) and {total_edges} dependency edge(s); reported {} hotspot(s) ({top_summary_en}) and {} circular dependency group(s).",
+        hotspots.len(),
+        circular_dependencies.len()
+    );
+    let summary_th = format!(
+        "วิเคราะห์ {total_files} ไฟล์ และ {total_edges} เส้นเชื่อมการพึ่งพา รายงานจุดเสี่ยง {} ไฟล์ ({top_summary_th}) และพบการพึ่งพาแบบวนรอบ {} กลุ่ม",
+        hotspots.len(),
+        circular_dependencies.len()
+    );
+
+    RepoHotspotsReport {
+        total_files,
+        total_edges,
+        hotspots,
+        circular_dependencies,
+        summary_en,
+        summary_th,
+    }
+}
+
+/// Recommends the minimal set of test files and runnable commands covering a set
+/// of changed files (e.g., from `git diff`), along with impacted HTTP routes and
+/// MCP tools within `max_hops.clamp(1, 6)`.
+pub fn recommend_tests_for_changed_files(
+    index: &CodeImpactIndex,
+    changed_files: &[String],
+    max_hops: usize,
+) -> TestSelectionReport {
+    let clamped_hops = max_hops.clamp(1, 6);
+
+    let mut resolved_set: BTreeSet<String> = BTreeSet::new();
+    for raw in changed_files {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let (matched_files, _) = resolve_target(index, trimmed);
+        for f in matched_files {
+            resolved_set.insert(f);
+        }
+    }
+
+    let resolved_files: Vec<String> = resolved_set.into_iter().collect();
+    if resolved_files.is_empty() {
+        return TestSelectionReport {
+            changed_files: changed_files.to_vec(),
+            resolved_files,
+            recommended_tests: Vec::new(),
+            impacted_routes: Vec::new(),
+            impacted_mcp_tools: Vec::new(),
+            suggested_commands: Vec::new(),
+            coverage_confidence: "low".to_string(),
+        };
+    }
+
+    let rev_adj = build_reverse_adjacency(index);
+
+    let mut test_hits: HashMap<String, (usize, BTreeSet<String>)> = HashMap::new();
+    let mut affected_scope: HashSet<String> = HashSet::new();
+    let mut covered_resolved: HashSet<String> = HashSet::new();
+
+    for rf in &resolved_files {
+        affected_scope.insert(rf.clone());
+
+        if is_test_file(rf) {
+            covered_resolved.insert(rf.clone());
+            let entry = test_hits
+                .entry(rf.clone())
+                .or_insert_with(|| (0, BTreeSet::new()));
+            entry.0 = 0;
+            entry.1.insert(rf.clone());
+        }
+
+        let mut visited: HashSet<&str> = HashSet::new();
+        visited.insert(rf.as_str());
+        let mut queue: VecDeque<(&str, usize)> = VecDeque::new();
+        queue.push_back((rf.as_str(), 0));
+
+        while let Some((current, depth)) = queue.pop_front() {
+            if depth >= clamped_hops {
+                continue;
+            }
+            if let Some(callers) = rev_adj.get(current) {
+                for &caller in callers {
+                    if visited.insert(caller) {
+                        let next_depth = depth + 1;
+                        affected_scope.insert(caller.to_string());
+                        if is_test_file(caller) {
+                            covered_resolved.insert(rf.clone());
+                            let entry = test_hits
+                                .entry(caller.to_string())
+                                .or_insert_with(|| (next_depth, BTreeSet::new()));
+                            entry.0 = entry.0.min(next_depth);
+                            entry.1.insert(rf.clone());
+                        }
+                        queue.push_back((caller, next_depth));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut recommended_tests: Vec<RecommendedTest> = test_hits
+        .into_iter()
+        .map(|(test_file, (min_hops, triggered_set))| {
+            let triggered_by: Vec<String> = triggered_set.into_iter().collect();
+            let reason = if min_hops == 0 {
+                "Directly modified test file".to_string()
+            } else if min_hops == 1 {
+                format!("Direct test/caller of {} changed file(s)", triggered_by.len())
+            } else {
+                format!(
+                    "Transitively impacted ({min_hops} hops) by {} changed file(s)",
+                    triggered_by.len()
+                )
+            };
+            RecommendedTest {
+                test_file,
+                reason,
+                min_hops,
+                triggered_by,
+            }
+        })
+        .collect();
+
+    recommended_tests.sort_by(|a, b| {
+        a.min_hops
+            .cmp(&b.min_hops)
+            .then_with(|| a.test_file.cmp(&b.test_file))
+    });
+
+    let impacted_routes: Vec<String> = index
+        .routes
+        .iter()
+        .filter(|(_, file)| affected_scope.contains(file.as_str()))
+        .map(|(route, _)| route.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+
+    let impacted_mcp_tools: Vec<String> = index
+        .mcp_tools
+        .iter()
+        .filter(|(_, file)| affected_scope.contains(file.as_str()))
+        .map(|(tool, _)| tool.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+
+    let mut seen_cmds: HashSet<String> = HashSet::new();
+    let mut suggested_commands: Vec<String> = Vec::new();
+    for rec in &recommended_tests {
+        if let Some(cmd) = suggested_command_for_test(&rec.test_file) {
+            if seen_cmds.insert(cmd.clone()) {
+                suggested_commands.push(cmd);
+            }
+        }
+    }
+
+    let coverage_confidence = if recommended_tests.is_empty() {
+        "low"
+    } else if covered_resolved.len() == resolved_files.len() {
+        "high"
+    } else {
+        "medium"
+    };
+
+    TestSelectionReport {
+        changed_files: changed_files.to_vec(),
+        resolved_files,
+        recommended_tests,
+        impacted_routes,
+        impacted_mcp_tools,
+        suggested_commands,
+        coverage_confidence: coverage_confidence.to_string(),
+    }
+}
+
+/// Traces the shortest directed dependency/call path between `from` and `to`
+/// (each resolved by exact file path, path suffix, or symbol name -> defining file)
+/// up to `max_hops.clamp(1, 8)`.
+pub fn trace_symbol_call_chain(
+    index: &CodeImpactIndex,
+    from: &str,
+    to: &str,
+    max_hops: usize,
+) -> CallChainReport {
+    let clamped_hops = max_hops.clamp(1, 8);
+    let from_trimmed = from.trim();
+    let to_trimmed = to.trim();
+
+    if from_trimmed.is_empty() || to_trimmed.is_empty() {
+        return CallChainReport {
+            from: from.to_string(),
+            to: to.to_string(),
+            found: false,
+            hop_count: 0,
+            path: Vec::new(),
+            edge_kinds: Vec::new(),
+        };
+    }
+
+    let (from_files, _) = resolve_target(index, from_trimmed);
+    let (to_files, _) = resolve_target(index, to_trimmed);
+    if from_files.is_empty() || to_files.is_empty() {
+        return CallChainReport {
+            from: from.to_string(),
+            to: to.to_string(),
+            found: false,
+            hop_count: 0,
+            path: Vec::new(),
+            edge_kinds: Vec::new(),
+        };
+    }
+
+    let to_set: HashSet<&str> = to_files.iter().map(String::as_str).collect();
+    if let Some(shared) = from_files.iter().find(|f| to_set.contains(f.as_str())) {
+        return CallChainReport {
+            from: from.to_string(),
+            to: to.to_string(),
+            found: true,
+            hop_count: 0,
+            path: vec![shared.clone()],
+            edge_kinds: Vec::new(),
+        };
+    }
+
+    let mut fwd_adj: HashMap<&str, BTreeMap<&str, &str>> = HashMap::new();
+    for edge in &index.edges {
+        if edge.from_file == edge.to_file {
+            continue;
+        }
+        let neighbors = fwd_adj.entry(edge.from_file.as_str()).or_default();
+        neighbors
+            .entry(edge.to_file.as_str())
+            .and_modify(|existing| {
+                if edge_relation_priority(edge.relation.as_str())
+                    > edge_relation_priority(existing)
+                {
+                    *existing = edge.relation.as_str();
+                }
+            })
+            .or_insert(edge.relation.as_str());
+    }
+
+    let mut visited: HashSet<&str> = from_files.iter().map(String::as_str).collect();
+    let mut parent: HashMap<&str, (&str, &str)> = HashMap::new();
+    let mut queue: VecDeque<(&str, usize)> = from_files
+        .iter()
+        .map(|f| (f.as_str(), 0usize))
+        .collect();
+
+    let mut target_hit: Option<&str> = None;
+
+    'bfs: while let Some((current, depth)) = queue.pop_front() {
+        if depth >= clamped_hops {
+            continue;
+        }
+        if let Some(neighbors) = fwd_adj.get(current) {
+            for (&next, &kind) in neighbors {
+                if visited.insert(next) {
+                    parent.insert(next, (current, kind));
+                    if to_set.contains(next) {
+                        target_hit = Some(next);
+                        break 'bfs;
+                    }
+                    queue.push_back((next, depth + 1));
+                }
+            }
+        }
+    }
+
+    let Some(mut cursor) = target_hit else {
+        return CallChainReport {
+            from: from.to_string(),
+            to: to.to_string(),
+            found: false,
+            hop_count: 0,
+            path: Vec::new(),
+            edge_kinds: Vec::new(),
+        };
+    };
+
+    let mut path: Vec<String> = Vec::new();
+    let mut edge_kinds: Vec<String> = Vec::new();
+    while let Some(&(prev, kind)) = parent.get(cursor) {
+        path.push(cursor.to_string());
+        edge_kinds.push(kind.to_string());
+        cursor = prev;
+    }
+    path.push(cursor.to_string());
+    path.reverse();
+    edge_kinds.reverse();
+
+    let hop_count = edge_kinds.len();
+    CallChainReport {
+        from: from.to_string(),
+        to: to.to_string(),
+        found: true,
+        hop_count,
+        path,
+        edge_kinds,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Internal implementation
 // ---------------------------------------------------------------------------
+
+fn build_reverse_adjacency(index: &CodeImpactIndex) -> HashMap<&str, BTreeSet<&str>> {
+    let mut rev_adj: HashMap<&str, BTreeSet<&str>> = HashMap::new();
+    for edge in &index.edges {
+        if edge.from_file != edge.to_file {
+            rev_adj
+                .entry(edge.to_file.as_str())
+                .or_default()
+                .insert(edge.from_file.as_str());
+        }
+    }
+    rev_adj
+}
+
+fn tarjan_scc_iterative(adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    let n = adj.len();
+    let mut index_counter = 0usize;
+    let mut indices: Vec<Option<usize>> = vec![None; n];
+    let mut lowlink: Vec<usize> = vec![0; n];
+    let mut on_stack: Vec<bool> = vec![false; n];
+    let mut tarjan_stack: Vec<usize> = Vec::new();
+    let mut call_stack: Vec<(usize, usize)> = Vec::new();
+    let mut sccs: Vec<Vec<usize>> = Vec::new();
+
+    for start in 0..n {
+        if indices[start].is_some() {
+            continue;
+        }
+        indices[start] = Some(index_counter);
+        lowlink[start] = index_counter;
+        index_counter += 1;
+        tarjan_stack.push(start);
+        on_stack[start] = true;
+        call_stack.push((start, 0));
+
+        while let Some((v, next_idx)) = call_stack.last_mut() {
+            let v = *v;
+            if *next_idx < adj[v].len() {
+                let w = adj[v][*next_idx];
+                *next_idx += 1;
+                match indices[w] {
+                    None => {
+                        indices[w] = Some(index_counter);
+                        lowlink[w] = index_counter;
+                        index_counter += 1;
+                        tarjan_stack.push(w);
+                        on_stack[w] = true;
+                        call_stack.push((w, 0));
+                    }
+                    Some(w_idx) if on_stack[w] => {
+                        lowlink[v] = lowlink[v].min(w_idx);
+                    }
+                    Some(_) => {}
+                }
+            } else {
+                call_stack.pop();
+                if Some(lowlink[v]) == indices[v] {
+                    let mut component = Vec::new();
+                    while let Some(w) = tarjan_stack.pop() {
+                        on_stack[w] = false;
+                        component.push(w);
+                        if w == v {
+                            break;
+                        }
+                    }
+                    sccs.push(component);
+                }
+                if let Some(&(parent, _)) = call_stack.last() {
+                    lowlink[parent] = lowlink[parent].min(lowlink[v]);
+                }
+            }
+        }
+    }
+
+    sccs
+}
+
+fn suggested_command_for_test(test_file: &str) -> Option<String> {
+    let path = Path::new(test_file);
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    let lower = test_file.to_ascii_lowercase();
+
+    if ext.as_deref() == Some("rs") {
+        let stem = path.file_stem().and_then(|s| s.to_str())?;
+        if lower.starts_with("tests/") {
+            return Some(format!("cargo test --test {stem}"));
+        }
+        return Some(format!("cargo test {stem}"));
+    }
+    if ext.as_deref() == Some("py") {
+        return Some(format!("python3 {test_file}"));
+    }
+    if lower.ends_with(".test.ts")
+        || lower.ends_with(".spec.ts")
+        || lower.ends_with(".test.tsx")
+        || lower.ends_with(".spec.tsx")
+        || lower.ends_with(".test.js")
+        || lower.ends_with(".spec.js")
+        || lower.ends_with(".test.jsx")
+        || lower.ends_with(".spec.jsx")
+    {
+        return Some(format!("npx vitest run {test_file}"));
+    }
+    if lower.ends_with("_test.go") {
+        return Some("go test ./...".to_string());
+    }
+    None
+}
+
+fn edge_relation_priority(relation: &str) -> u8 {
+    match relation {
+        "calls_symbol" => 3,
+        "tests" => 2,
+        "imports" => 1,
+        _ => 0,
+    }
+}
 
 struct SourceFile {
     path: String,
@@ -1872,7 +2502,6 @@ fn empty_blast_radius(target: &str, max_hops: usize) -> BlastRadiusReport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
     use tempfile::tempdir;
 
     fn write_fixture(root: &Path, rel: &str, content: &str) {
@@ -2384,5 +3013,361 @@ pub fn invoke_pipeline() -> bool {
         assert_eq!(report_unknown.risk_level, "low");
         assert!(!report_unknown.summary_en.is_empty());
         assert!(!report_unknown.summary_th.is_empty());
+    }
+
+    fn make_edge(from: &str, to: &str, relation: &str, sym: &str) -> CodeEdge {
+        CodeEdge {
+            from_file: from.to_string(),
+            to_file: to.to_string(),
+            relation: relation.to_string(),
+            symbol_or_ref: sym.to_string(),
+        }
+    }
+
+    fn make_test_sym(file: &str, name: &str, line: usize) -> CodeSymbol {
+        make_symbol(file, line, CodeLanguage::Rust, "fn", name, true)
+    }
+
+    #[test]
+    fn test_compute_repo_hotspots_tarjan_3_node_cycle_and_risk_tiers() {
+        let index = CodeImpactIndex {
+            version: CODE_IMPACT_VERSION,
+            built_at: "2026-12-26T00:00:00Z".to_string(),
+            root_dir: None,
+            files_indexed: vec![
+                "src/a.rs".to_string(),
+                "src/b.rs".to_string(),
+                "src/c.rs".to_string(),
+                "src/hub.rs".to_string(),
+                "src/leaf.rs".to_string(),
+                "src/x.rs".to_string(),
+                "src/y.rs".to_string(),
+            ],
+            symbols: vec![
+                make_test_sym("src/hub.rs", "hub_one", 1),
+                make_test_sym("src/hub.rs", "hub_two", 2),
+                make_test_sym("src/hub.rs", "hub_three", 3),
+                make_test_sym("src/hub.rs", "hub_four", 4),
+                make_test_sym("src/hub.rs", "hub_five", 5),
+                make_test_sym("src/a.rs", "alpha_fn", 1),
+            ],
+            edges: vec![
+                // 3-node cycle: c -> a -> b -> c (+ duplicate edge & self-loop to verify dedup)
+                make_edge("src/c.rs", "src/a.rs", "imports", "a"),
+                make_edge("src/c.rs", "src/a.rs", "calls_symbol", "alpha_fn"),
+                make_edge("src/a.rs", "src/a.rs", "exposes_route", "/self"),
+                make_edge("src/a.rs", "src/b.rs", "imports", "b"),
+                make_edge("src/b.rs", "src/c.rs", "imports", "c"),
+                // 2-node cycle: x <-> y
+                make_edge("src/x.rs", "src/y.rs", "imports", "y"),
+                make_edge("src/y.rs", "src/x.rs", "imports", "x"),
+                // High fan-in into hub (5 callers) + hub depends on leaf
+                make_edge("src/a.rs", "src/hub.rs", "imports", "hub"),
+                make_edge("src/b.rs", "src/hub.rs", "imports", "hub"),
+                make_edge("src/c.rs", "src/hub.rs", "imports", "hub"),
+                make_edge("src/x.rs", "src/hub.rs", "imports", "hub"),
+                make_edge("src/y.rs", "src/hub.rs", "imports", "hub"),
+                make_edge("src/hub.rs", "src/leaf.rs", "imports", "leaf"),
+            ],
+            routes: vec![
+                ("/api/hub/one".to_string(), "src/hub.rs".to_string()),
+                ("/api/hub/two".to_string(), "src/hub.rs".to_string()),
+                ("/api/a".to_string(), "src/a.rs".to_string()),
+            ],
+            mcp_tools: vec![
+                ("panyaforge_hub_a".to_string(), "src/hub.rs".to_string()),
+                ("panyaforge_hub_b".to_string(), "src/hub.rs".to_string()),
+                ("panyaforge_a_one".to_string(), "src/a.rs".to_string()),
+                ("panyaforge_a_two".to_string(), "src/a.rs".to_string()),
+            ],
+        };
+
+        let report = compute_repo_hotspots(&index, 20);
+        assert_eq!(report.total_files, 7);
+        // 3 (a,b,c) + 2 (x,y) + 5 (into hub) + 1 (hub->leaf) = 11 distinct non-self edges
+        assert_eq!(report.total_edges, 11);
+
+        // Top hotspot: src/hub.rs: fan_in=5, fan_out=1, symbols=5, routes+tools=4
+        // risk_score = 5*2.5 + 1*1.0 + 5*0.2 + 4*3.0 = 12.5 + 1.0 + 1.0 + 12.0 = 26.5 -> critical
+        let hub = &report.hotspots[0];
+        assert_eq!(hub.file, "src/hub.rs");
+        assert_eq!(hub.fan_in, 5);
+        assert_eq!(hub.fan_out, 1);
+        assert_eq!(hub.symbol_count, 5);
+        assert_eq!(hub.route_or_tool_count, 4);
+        assert!((hub.risk_score - 26.5).abs() < 1e-9);
+        assert_eq!(hub.risk_tier, "critical");
+
+        // Second hotspot: src/a.rs: fan_in=1, fan_out=2, symbols=1, routes+tools=3
+        // risk_score = 1*2.5 + 2*1.0 + 1*0.2 + 3*3.0 = 2.5 + 2.0 + 0.2 + 9.0 = 13.7 -> high
+        let a = &report.hotspots[1];
+        assert_eq!(a.file, "src/a.rs");
+        assert!((a.risk_score - 13.7).abs() < 1e-9);
+        assert_eq!(a.risk_tier, "high");
+
+        // src/leaf.rs: fan_in=1, fan_out=0, symbols=0, routes+tools=0 -> 2.5 -> low
+        let leaf = report
+            .hotspots
+            .iter()
+            .find(|h| h.file == "src/leaf.rs")
+            .expect("leaf hotspot");
+        assert!((leaf.risk_score - 2.5).abs() < 1e-9);
+        assert_eq!(leaf.risk_tier, "low");
+
+        // Tarjan SCC: 2 cycles sorted by files.len() desc then files[0] asc
+        assert_eq!(report.circular_dependencies.len(), 2);
+        assert_eq!(
+            report.circular_dependencies[0].files,
+            vec!["src/a.rs", "src/b.rs", "src/c.rs"]
+        );
+        assert_eq!(report.circular_dependencies[0].edge_count, 3);
+        assert_eq!(
+            report.circular_dependencies[1].files,
+            vec!["src/x.rs", "src/y.rs"]
+        );
+        assert_eq!(report.circular_dependencies[1].edge_count, 2);
+
+        assert!(!report.summary_en.is_empty());
+        assert!(!report.summary_th.is_empty());
+
+        // top_k clamping (0 -> 1)
+        let clamped = compute_repo_hotspots(&index, 0);
+        assert_eq!(clamped.hotspots.len(), 1);
+        assert_eq!(clamped.hotspots[0].file, "src/hub.rs");
+    }
+
+    #[test]
+    fn test_compute_repo_hotspots_acyclic_dag_has_no_cycles() {
+        let index = CodeImpactIndex {
+            version: CODE_IMPACT_VERSION,
+            built_at: "2026-12-26T00:00:00Z".to_string(),
+            root_dir: None,
+            files_indexed: vec![
+                "src/api.rs".to_string(),
+                "src/app.rs".to_string(),
+                "src/db.rs".to_string(),
+                "src/service.rs".to_string(),
+            ],
+            symbols: Vec::new(),
+            edges: vec![
+                make_edge("src/app.rs", "src/api.rs", "imports", "api"),
+                make_edge("src/app.rs", "src/service.rs", "imports", "service"),
+                make_edge("src/api.rs", "src/service.rs", "imports", "service"),
+                make_edge("src/service.rs", "src/db.rs", "imports", "db"),
+            ],
+            routes: Vec::new(),
+            mcp_tools: Vec::new(),
+        };
+
+        let report = compute_repo_hotspots(&index, 10);
+        assert_eq!(report.total_files, 4);
+        assert_eq!(report.total_edges, 4);
+        assert!(report.circular_dependencies.is_empty());
+
+        // src/service.rs: fan_in=2, fan_out=1 -> 2*2.5 + 1.0 = 6.0 -> medium
+        assert_eq!(report.hotspots[0].file, "src/service.rs");
+        assert!((report.hotspots[0].risk_score - 6.0).abs() < 1e-9);
+        assert_eq!(report.hotspots[0].risk_tier, "medium");
+    }
+
+    #[test]
+    fn test_recommend_tests_for_changed_files_multi_language_and_commands() {
+        let index = CodeImpactIndex {
+            version: CODE_IMPACT_VERSION,
+            built_at: "2026-12-26T00:00:00Z".to_string(),
+            root_dir: None,
+            files_indexed: vec![
+                "internal/auth/token.go".to_string(),
+                "internal/auth/token_test.go".to_string(),
+                "pkg/auth.py".to_string(),
+                "src/api/routes.rs".to_string(),
+                "src/core/engine.rs".to_string(),
+                "src/core/engine_test.rs".to_string(),
+                "src/mcp/tools.rs".to_string(),
+                "src/orphan/isolated.rs".to_string(),
+                "tests/api_e2e.rs".to_string(),
+                "tests/direct_modified.rs".to_string(),
+                "tests/engine_integration.rs".to_string(),
+                "tests/test_auth.py".to_string(),
+                "web/utils.spec.ts".to_string(),
+                "web/utils.test.ts".to_string(),
+                "web/utils.ts".to_string(),
+            ],
+            symbols: Vec::new(),
+            edges: vec![
+                make_edge("tests/engine_integration.rs", "src/core/engine.rs", "tests", "run_engine"),
+                make_edge("src/core/engine_test.rs", "src/core/engine.rs", "tests", "run_engine"),
+                make_edge("src/api/routes.rs", "src/core/engine.rs", "imports", "engine"),
+                make_edge("tests/api_e2e.rs", "src/api/routes.rs", "tests", "mount_routes"),
+                make_edge("src/mcp/tools.rs", "src/api/routes.rs", "imports", "routes"),
+                make_edge("tests/test_auth.py", "pkg/auth.py", "tests", "verify"),
+                make_edge("web/utils.test.ts", "web/utils.ts", "tests", "format"),
+                make_edge("web/utils.spec.ts", "web/utils.ts", "tests", "format"),
+                make_edge("internal/auth/token_test.go", "internal/auth/token.go", "tests", "Verify"),
+            ],
+            routes: vec![("/api/v1/run".to_string(), "src/api/routes.rs".to_string())],
+            mcp_tools: vec![(
+                "panyaforge_run_engine".to_string(),
+                "src/mcp/tools.rs".to_string(),
+            )],
+        };
+
+        let changed = vec![
+            "src/core/engine.rs".to_string(),
+            "pkg/auth.py".to_string(),
+            "web/utils.ts".to_string(),
+            "internal/auth/token.go".to_string(),
+            "tests/direct_modified.rs".to_string(),
+        ];
+        let report = recommend_tests_for_changed_files(&index, &changed, 3);
+        assert_eq!(report.resolved_files.len(), 5);
+        assert_eq!(report.coverage_confidence, "high");
+        assert_eq!(report.impacted_routes, vec!["/api/v1/run".to_string()]);
+        assert_eq!(
+            report.impacted_mcp_tools,
+            vec!["panyaforge_run_engine".to_string()]
+        );
+
+        let direct = report
+            .recommended_tests
+            .iter()
+            .find(|t| t.test_file == "tests/direct_modified.rs")
+            .expect("directly modified test");
+        assert_eq!(direct.min_hops, 0);
+        assert_eq!(direct.triggered_by, vec!["tests/direct_modified.rs"]);
+
+        let eng_int = report
+            .recommended_tests
+            .iter()
+            .find(|t| t.test_file == "tests/engine_integration.rs")
+            .expect("engine integration test");
+        assert_eq!(eng_int.min_hops, 1);
+        assert_eq!(eng_int.triggered_by, vec!["src/core/engine.rs"]);
+
+        let api_e2e = report
+            .recommended_tests
+            .iter()
+            .find(|t| t.test_file == "tests/api_e2e.rs")
+            .expect("transitive api e2e test");
+        assert_eq!(api_e2e.min_hops, 2);
+        assert_eq!(api_e2e.triggered_by, vec!["src/core/engine.rs"]);
+
+        for expected_cmd in [
+            "cargo test --test direct_modified",
+            "cargo test --test engine_integration",
+            "cargo test engine_test",
+            "cargo test --test api_e2e",
+            "python3 tests/test_auth.py",
+            "npx vitest run web/utils.test.ts",
+            "npx vitest run web/utils.spec.ts",
+            "go test ./...",
+        ] {
+            assert!(
+                report
+                    .suggested_commands
+                    .iter()
+                    .any(|c| c == expected_cmd),
+                "missing suggested command: {expected_cmd}"
+            );
+        }
+
+        // Partial coverage -> medium
+        let partial = recommend_tests_for_changed_files(
+            &index,
+            &[
+                "src/core/engine.rs".to_string(),
+                "src/orphan/isolated.rs".to_string(),
+            ],
+            3,
+        );
+        assert_eq!(partial.coverage_confidence, "medium");
+
+        // Uncovered & unresolved -> low
+        let uncovered = recommend_tests_for_changed_files(
+            &index,
+            &["src/orphan/isolated.rs".to_string()],
+            3,
+        );
+        assert!(uncovered.recommended_tests.is_empty());
+        assert_eq!(uncovered.coverage_confidence, "low");
+
+        let unresolved = recommend_tests_for_changed_files(
+            &index,
+            &["src/nonexistent.rs".to_string()],
+            3,
+        );
+        assert!(unresolved.resolved_files.is_empty());
+        assert_eq!(unresolved.coverage_confidence, "low");
+    }
+
+    #[test]
+    fn test_trace_symbol_call_chain_found_same_file_and_not_found() {
+        let index = CodeImpactIndex {
+            version: CODE_IMPACT_VERSION,
+            built_at: "2026-12-26T00:00:00Z".to_string(),
+            root_dir: None,
+            files_indexed: vec![
+                "src/api.rs".to_string(),
+                "src/db.rs".to_string(),
+                "src/isolated.rs".to_string(),
+                "src/mcp.rs".to_string(),
+                "src/service.rs".to_string(),
+            ],
+            symbols: vec![
+                make_test_sym("src/mcp.rs", "handle_mcp_entry", 1),
+                make_test_sym("src/api.rs", "dispatch_request", 1),
+                make_test_sym("src/service.rs", "run_business_logic", 1),
+                make_test_sym("src/db.rs", "query_records", 1),
+                make_test_sym("src/isolated.rs", "standalone_helper", 1),
+            ],
+            edges: vec![
+                make_edge("src/mcp.rs", "src/api.rs", "imports", "api"),
+                make_edge("src/api.rs", "src/service.rs", "calls_symbol", "run_business_logic"),
+                make_edge("src/service.rs", "src/db.rs", "imports", "db"),
+            ],
+            routes: Vec::new(),
+            mcp_tools: Vec::new(),
+        };
+
+        // 3-hop chain resolved via symbol names
+        let chain = trace_symbol_call_chain(&index, "handle_mcp_entry", "query_records", 5);
+        assert!(chain.found);
+        assert_eq!(chain.hop_count, 3);
+        assert_eq!(
+            chain.path,
+            vec!["src/mcp.rs", "src/api.rs", "src/service.rs", "src/db.rs"]
+        );
+        assert_eq!(
+            chain.edge_kinds,
+            vec!["imports", "calls_symbol", "imports"]
+        );
+
+        // Resolved via file suffixes
+        let suffix_chain = trace_symbol_call_chain(&index, "mcp.rs", "service.rs", 4);
+        assert!(suffix_chain.found);
+        assert_eq!(suffix_chain.hop_count, 2);
+        assert_eq!(
+            suffix_chain.path,
+            vec!["src/mcp.rs", "src/api.rs", "src/service.rs"]
+        );
+
+        // Same file -> hop_count 0
+        let same = trace_symbol_call_chain(&index, "src/api.rs", "dispatch_request", 4);
+        assert!(same.found);
+        assert_eq!(same.hop_count, 0);
+        assert_eq!(same.path, vec!["src/api.rs"]);
+        assert!(same.edge_kinds.is_empty());
+
+        // Hop limit too small -> not found
+        let too_far = trace_symbol_call_chain(&index, "src/mcp.rs", "src/db.rs", 2);
+        assert!(!too_far.found);
+        assert_eq!(too_far.hop_count, 0);
+        assert!(too_far.path.is_empty());
+        assert!(too_far.edge_kinds.is_empty());
+
+        // Reverse direction (no path), disconnected target, and missing symbol -> not found
+        assert!(!trace_symbol_call_chain(&index, "src/db.rs", "src/mcp.rs", 8).found);
+        assert!(!trace_symbol_call_chain(&index, "src/mcp.rs", "standalone_helper", 8).found);
+        assert!(!trace_symbol_call_chain(&index, "unknown_symbol", "src/db.rs", 8).found);
     }
 }

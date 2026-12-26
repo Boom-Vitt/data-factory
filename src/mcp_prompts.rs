@@ -1,6 +1,6 @@
 //! MCP Prompts support (`prompts/list`, `prompts/get`) for PanyaForge Second Brain & GraphRAG.
 //!
-//! Exposes 16 pre-hydrated slash-prompts so any connected AI client (Claude Code, Codex,
+//! Exposes 17 pre-hydrated slash-prompts so any connected AI client (Claude Code, Codex,
 //! Cursor, Antigravity, Gemini CLI) receives live local Second Brain memories, Hybrid RAG
 //! citations, Knowledge Graph reasoning subgraphs, hardware-aware fine-tuning plans,
 //! cross-AI project handoff briefings, daily Second Brain digests, instant error-grounded
@@ -9,8 +9,9 @@
 //! bi-temporal belief contradiction audits, dry-run sleep consolidation + skill reviews,
 //! pre-edit code blast-radius + architectural decision ("why") checklists, closed-loop
 //! self-improving retrieval feedback flywheel workflows, reproducible 6-architecture
-//! Beyond-Paper benchmark analysis playbooks, and portable cross-machine Second Brain
-//! sync bundle export/verify/CRDT-merge playbooks.
+//! Beyond-Paper benchmark analysis playbooks, portable cross-machine Second Brain
+//! sync bundle export/verify/CRDT-merge playbooks, and pre-PR change risk, coupling
+//! hotspot, circular-dependency, and minimal test selection playbooks.
 
 use crate::brain::learn::{export_drafts_review_markdown, list_pending_drafts, DraftKind};
 use crate::brain::start::{
@@ -35,6 +36,7 @@ use crate::bridge::flywheel::{
     RetrievalFeedbackEvent,
 };
 use crate::config::{truncate_chars, StorePaths};
+use crate::graphrag::code_impact::{compute_repo_hotspots, load_code_impact, RepoHotspotsReport};
 use crate::graphrag::graph::{export_subgraph_mermaid, load_graph};
 use crate::graphrag::{
     explain_decision_why_scoped, graph_bitemporal_report, query_code_blast_radius, query_graphrag,
@@ -63,6 +65,7 @@ const PROMPT_PRE_EDIT_BLAST_RADIUS: &str = "pre-edit-blast-radius";
 const PROMPT_CLOSE_FEEDBACK_FLYWHEEL: &str = "close-feedback-flywheel";
 const PROMPT_BENCHMARK_BEYOND_PAPER: &str = "benchmark-beyond-paper";
 const PROMPT_SYNC_BRAIN_BUNDLE: &str = "sync-brain-bundle";
+const PROMPT_PR_CHANGE_RISK_AND_TESTS: &str = "pr-change-risk-and-tests";
 
 const DEFAULT_BUDGET_TOKENS: usize = 2_048;
 const DEFAULT_COMPACT_PROMPT_TOKENS: usize = 600;
@@ -72,6 +75,7 @@ const DEFAULT_DIGEST_LIMIT: usize = 15;
 const MIN_DIGEST_LIMIT: usize = 1;
 const MAX_DIGEST_LIMIT: usize = 50;
 const DEFAULT_BLAST_RADIUS_HOPS: usize = 3;
+const DEFAULT_PR_HOTSPOTS_TOP_K: usize = 5;
 
 const MAX_PINNED_BRIEFING: usize = 12;
 const MAX_TOPIC_HITS: usize = 6;
@@ -108,7 +112,7 @@ enum PromptLang {
     Th,
 }
 
-/// Return the MCP `prompts/list` payload advertising all 16 PanyaForge Second Brain &
+/// Return the MCP `prompts/list` payload advertising all 17 PanyaForge Second Brain &
 /// GraphRAG workflow prompts.
 pub fn prompts_list() -> Value {
     json!({
@@ -398,6 +402,22 @@ pub fn prompts_list() -> Value {
                         "required": false
                     }
                 ]
+            },
+            {
+                "name": PROMPT_PR_CHANGE_RISK_AND_TESTS,
+                "description": "Guide an AI agent before opening a PR to analyze coupling hotspots, detect circular dependencies, and compute the exact minimal test commands using `panyaforge_code_impact` (`hotspots`, `recommend_tests`, `trace`).",
+                "arguments": [
+                    {
+                        "name": "changed_files",
+                        "description": "Optional comma-separated list of changed file paths in the PR (e.g. 'src/mcp_prompts.rs,src/graphrag/code_impact.rs')",
+                        "required": false
+                    },
+                    {
+                        "name": "language",
+                        "description": "Prompt language: 'en' or 'th' (default: 'en', auto-detects Thai from changed_files when omitted)",
+                        "required": false
+                    }
+                ]
             }
         ]
     })
@@ -492,8 +512,11 @@ pub fn get_prompt_scoped(
             build_benchmark_beyond_paper(paths, args, allowed_scopes)
         }
         PROMPT_SYNC_BRAIN_BUNDLE => build_sync_brain_bundle(paths, args, allowed_scopes),
+        PROMPT_PR_CHANGE_RISK_AND_TESTS => {
+            build_pr_change_risk_and_tests(paths, args, allowed_scopes)
+        }
         _ => Err(format!(
-            "unknown prompt '{name}'; available prompts: {PROMPT_SECOND_BRAIN_BRIEFING}, {PROMPT_GRAPHRAG_DEEP_DIVE}, {PROMPT_RAG_GROUNDED_ANSWER}, {PROMPT_FINETUNE_FROM_BRAIN}, {PROMPT_PROJECT_HANDOFF}, {PROMPT_DAILY_SECOND_BRAIN_DIGEST}, {PROMPT_DEBUG_WITH_BRAIN}, {PROMPT_OBSIDIAN_KNOWLEDGE_SYNTHESIS}, {PROMPT_SESSION_START_BRIEFING}, {PROMPT_REVIEW_LEARNED_RULES}, {PROMPT_RESOLVE_BELIEF_CONTRADICTIONS}, {PROMPT_SLEEP_CONSOLIDATION_REVIEW}, {PROMPT_PRE_EDIT_BLAST_RADIUS}, {PROMPT_CLOSE_FEEDBACK_FLYWHEEL}, {PROMPT_BENCHMARK_BEYOND_PAPER}, {PROMPT_SYNC_BRAIN_BUNDLE}"
+            "unknown prompt '{name}'; available prompts: {PROMPT_SECOND_BRAIN_BRIEFING}, {PROMPT_GRAPHRAG_DEEP_DIVE}, {PROMPT_RAG_GROUNDED_ANSWER}, {PROMPT_FINETUNE_FROM_BRAIN}, {PROMPT_PROJECT_HANDOFF}, {PROMPT_DAILY_SECOND_BRAIN_DIGEST}, {PROMPT_DEBUG_WITH_BRAIN}, {PROMPT_OBSIDIAN_KNOWLEDGE_SYNTHESIS}, {PROMPT_SESSION_START_BRIEFING}, {PROMPT_REVIEW_LEARNED_RULES}, {PROMPT_RESOLVE_BELIEF_CONTRADICTIONS}, {PROMPT_SLEEP_CONSOLIDATION_REVIEW}, {PROMPT_PRE_EDIT_BLAST_RADIUS}, {PROMPT_CLOSE_FEEDBACK_FLYWHEEL}, {PROMPT_BENCHMARK_BEYOND_PAPER}, {PROMPT_SYNC_BRAIN_BUNDLE}, {PROMPT_PR_CHANGE_RISK_AND_TESTS}"
         )),
     };
     res.map_err(|err| crate::redact::redact(&err))
@@ -6709,6 +6732,309 @@ fn render_sync_brain_bundle(
     out
 }
 
+// ============================================================================
+// 17. pr-change-risk-and-tests
+// ============================================================================
+
+fn parse_changed_files_csv(raw: Option<&str>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let Some(input) = raw else {
+        return out;
+    };
+    for part in input.split(',') {
+        let trimmed = part.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+fn build_pr_change_risk_and_tests(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    allowed_scopes: Option<&[String]>,
+) -> Result<Value, String> {
+    let changed_files_raw = optional_str_arg(args, "changed_files")?;
+    let language_raw = match optional_str_arg(args, "language")? {
+        Some(v) => Some(v),
+        None => optional_str_arg(args, "lang")?,
+    };
+    let lang = match language_raw.as_deref() {
+        Some(raw) => parse_lang(Some(raw))?,
+        None if changed_files_raw.as_deref().is_some_and(contains_thai) => PromptLang::Th,
+        None => PromptLang::En,
+    };
+
+    let effective_scopes = crate::brain::tokens::narrow_scopes(None, allowed_scopes)
+        .map_err(|e| format!("failed to validate PR change risk prompt scope: {e}"))?;
+    let is_scoped_guest = allowed_scopes.is_some() || effective_scopes.is_some();
+
+    let hotspots_report: Option<RepoHotspotsReport> = if is_scoped_guest {
+        None
+    } else {
+        load_code_impact(paths)
+            .map_err(|e| format!("failed to load code impact index for PR risk prompt: {e}"))?
+            .map(|index| compute_repo_hotspots(&index, DEFAULT_PR_HOTSPOTS_TOP_K))
+    };
+
+    let changed_files = parse_changed_files_csv(changed_files_raw.as_deref());
+    let text = render_pr_change_risk_and_tests(
+        lang,
+        &changed_files,
+        is_scoped_guest,
+        hotspots_report.as_ref(),
+    );
+
+    let description = match lang {
+        PromptLang::En => {
+            "Pre-PR change risk, coupling hotspots, circular dependency audit, and minimal test command selection playbook using panyaforge_code_impact"
+        }
+        PromptLang::Th => {
+            "คู่มือวิเคราะห์ความเสี่ยงก่อนเปิด PR ตรวจจุดเชื่อมโยงสูง วงจรการพึ่งพา และคำนวณชุดคำสั่งทดสอบขั้นต่ำด้วย panyaforge_code_impact"
+        }
+    };
+
+    Ok(prompt_response(description, text))
+}
+
+fn render_pr_change_risk_and_tests(
+    lang: PromptLang,
+    changed_files: &[String],
+    is_scoped_guest: bool,
+    hotspots_report: Option<&RepoHotspotsReport>,
+) -> String {
+    let is_th = lang == PromptLang::Th;
+    let changed_files_display = if changed_files.is_empty() {
+        if is_th {
+            "(ไม่ได้ระบุ — รัน `git diff --name-only origin/main...HEAD` เพื่อรวบรวมรายชื่อไฟล์ที่แก้ไข)".to_string()
+        } else {
+            "(not provided — run `git diff --name-only origin/main...HEAD` to collect changed files)".to_string()
+        }
+    } else {
+        changed_files
+            .iter()
+            .map(|f| format!("`{}`", f.replace('`', "'")))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    let mut out = String::with_capacity(3072);
+
+    if is_th {
+        let _ = writeln!(
+            out,
+            "# วิเคราะห์ความเสี่ยงก่อนเปิด PR จุดเชื่อมโยงสูง และชุดทดสอบขั้นต่ำ (PR Change Risk & Tests · PanyaForge)"
+        );
+        let _ = writeln!(out, "- ไฟล์ที่แก้ไขใน PR (`changed_files`): {changed_files_display}");
+        if is_scoped_guest {
+            let _ = writeln!(
+                out,
+                "- มุมมองแขกแบบจำกัดขอบเขต: ซ่อนเส้นทางไฟล์ของโฮสต์ จุดเชื่อมโยงสูง และจำนวนวงจรการพึ่งพาเพื่อป้องกันการรั่วไหลของโครงสร้างเครื่องโฮสต์ (การวิเคราะห์ `panyaforge_code_impact` บนคลังโฮสต์ต้องใช้สิทธิ์ local/master)"
+            );
+        }
+
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "## 1. สถานะจุดเชื่อมโยงสูงและวงจรการพึ่งพาของคลังโค้ด (Live Code Impact Snapshot)"
+        );
+        if is_scoped_guest {
+            let _ = writeln!(
+                out,
+                "_ซ่อนสถิติจุดเชื่อมโยงและวงจรการพึ่งพาของเครื่องโฮสต์ในโหมดแขกแบบจำกัดขอบเขต — ใช้สิทธิ์ local/master เพื่อดูรายงานสดของคลังโค้ด_"
+            );
+        } else if let Some(report) = hotspots_report {
+            let _ = writeln!(
+                out,
+                "- จำนวนไฟล์ในดัชนี (`total_files`): **{}** ไฟล์",
+                report.total_files
+            );
+            let _ = writeln!(
+                out,
+                "- วงจรการพึ่งพาที่ตรวจพบ (`circular_dependencies`): **{}** วงจร",
+                report.circular_dependencies.len()
+            );
+            let _ = writeln!(
+                out,
+                "- จุดเชื่อมโยงความเสี่ยงสูงสุด (Top {} Hotspots):",
+                report.hotspots.len()
+            );
+            if report.hotspots.is_empty() {
+                let _ = writeln!(out, "  - _(ยังไม่มีไฟล์ hotspot ที่มีนัยสำคัญในดัชนี)_");
+            } else {
+                for (idx, hotspot) in report.hotspots.iter().enumerate() {
+                    let file_safe = hotspot.file.replace('`', "'");
+                    let tier_safe = hotspot.risk_tier.replace('`', "'");
+                    let _ = writeln!(
+                        out,
+                        "  {}. `{file_safe}` — ระดับความเสี่ยง: **`{tier_safe}`** (fan-in: {}, fan-out: {})",
+                        idx + 1,
+                        hotspot.fan_in,
+                        hotspot.fan_out
+                    );
+                }
+            }
+        } else {
+            let _ = writeln!(
+                out,
+                "> ยังไม่พบดัชนี code impact ที่บันทึกไว้ — เรียก `panyaforge_code_impact` ด้วย `action=\"build\"` เพื่อสแกนคลังโค้ดและสร้างรายงานจุดเชื่อมโยงและวงจรการพึ่งพา"
+            );
+        }
+
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "## 2. เกณฑ์ประเมินความเสี่ยง PR และการเลือกชุดทดสอบขั้นต่ำ"
+        );
+        let _ = writeln!(
+            out,
+            "- **จุดเชื่อมโยงสูง (Coupling Hotspots):** ไฟล์ที่มี fan-in / fan-out สูงหรือเปิดเผย HTTP route / MCP tool มีรัศมีผลกระทบกว้าง ต้องตรวจผู้เรียกใช้งานและสัญญาเชื่อมต่ออย่างรอบคอบ"
+        );
+        let _ = writeln!(
+            out,
+            "- **วงจรการพึ่งพา (Circular Dependencies):** ห้ามปล่อยให้ PR เพิ่มวงจรการพึ่งพาใหม่ระหว่างโมดูล หากแตะวงจรเดิมให้ระบุความเสี่ยงและแผนตัดวงจรให้ชัดเจน"
+        );
+        let _ = writeln!(
+            out,
+            "- **ชุดทดสอบขั้นต่ำที่แม่นยำ (Minimal Test Commands):** ใช้กราฟการพึ่งพาเลือกเฉพาะชุดทดสอบที่ได้รับผลกระทบจริงเพื่อลดเวลารอ CI โดยไม่ลดความครอบคลุม"
+        );
+        let _ = writeln!(
+            out,
+            "- **การไล่สายการเรียกฟังก์ชัน (Symbol Call-Chain Trace):** ไล่สายการเรียกของสัญลักษณ์หลักที่แก้ไขเพื่อให้แน่ใจว่าไม่ทำลาย boundary ของ API, CLI หรือ MCP"
+        );
+
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "## 3. ขั้นตอนวิเคราะห์ความเสี่ยงและคำนวณคำสั่งทดสอบก่อนเปิด PR"
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **1. ตรวจจุดเชื่อมโยงและวงจรการพึ่งพา (`panyaforge_code_impact` · `action=\"hotspots\"`):** เรียก `panyaforge_code_impact` ด้วย `action=\"hotspots\"` เพื่อเทียบไฟล์ใน `changed_files` กับไฟล์ความเสี่ยงสูงและตรวจว่ามีการเพิ่ม circular dependencies หรือไม่"
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **2. คำนวณคำสั่งทดสอบขั้นต่ำ (`panyaforge_code_impact` · `action=\"recommend_tests\"`):** ส่งรายชื่อ `changed_files` ให้ `panyaforge_code_impact` ด้วย `action=\"recommend_tests\"` เพื่อรับรายชื่อไฟล์ทดสอบและคำสั่งรันทดสอบขั้นต่ำที่ตรงจุดที่สุด"
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **3. ไล่สายการเรียกสัญลักษณ์สำคัญ (`panyaforge_code_impact` · `action=\"trace\"`):** สำหรับฟังก์ชันหรือ struct หลักที่เปลี่ยน signature หรือพฤติกรรม ให้เรียก `panyaforge_code_impact` ด้วย `action=\"trace\"` เพื่อตรวจ caller chain, HTTP routes และ MCP tools ที่ได้รับผลกระทบ"
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **4. รันชุดทดสอบขั้นต่ำและสรุปหลักฐานลง PR:** รันคำสั่งทดสอบที่ได้จาก `recommend_tests` พร้อมตรวจ clippy/linter แล้วแนบสรุประดับความเสี่ยง, สถานะ circular dependencies และผลทดสอบไว้ในรายละเอียด PR"
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "# Pre-PR Change Risk, Coupling Hotspots & Minimal Tests (PanyaForge)"
+        );
+        let _ = writeln!(out, "- PR changed files (`changed_files`): {changed_files_display}");
+        if is_scoped_guest {
+            let _ = writeln!(
+                out,
+                "- Scoped guest view: live host repository file paths, coupling hotspots, and circular dependency counts are hidden to prevent host path disclosure (running `panyaforge_code_impact` on the host repository requires local/master access)."
+            );
+        }
+
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "## 1. Live Repository Hotspots & Circular Dependencies Snapshot"
+        );
+        if is_scoped_guest {
+            let _ = writeln!(
+                out,
+                "_Host repository hotspot and cycle counts are withheld for scoped guest sessions — use local/master access to inspect live repository metrics._"
+            );
+        } else if let Some(report) = hotspots_report {
+            let _ = writeln!(
+                out,
+                "- Total indexed files (`total_files`): **{}**",
+                report.total_files
+            );
+            let _ = writeln!(
+                out,
+                "- Circular dependencies detected (`circular_dependencies`): **{}**",
+                report.circular_dependencies.len()
+            );
+            let _ = writeln!(
+                out,
+                "- Top coupling hotspots (showing **{}**):",
+                report.hotspots.len()
+            );
+            if report.hotspots.is_empty() {
+                let _ = writeln!(out, "  - _(No coupling hotspots detected in the current index yet.)_");
+            } else {
+                for (idx, hotspot) in report.hotspots.iter().enumerate() {
+                    let file_safe = hotspot.file.replace('`', "'");
+                    let tier_safe = hotspot.risk_tier.replace('`', "'");
+                    let _ = writeln!(
+                        out,
+                        "  {}. `{file_safe}` — risk tier: **`{tier_safe}`** (fan-in: {}, fan-out: {})",
+                        idx + 1,
+                        hotspot.fan_in,
+                        hotspot.fan_out
+                    );
+                }
+            }
+        } else {
+            let _ = writeln!(
+                out,
+                "> No persisted code impact index found yet. Run `panyaforge_code_impact` with `action=\"build\"` to scan the repository and compute coupling hotspots and circular dependency diagnostics."
+            );
+        }
+
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "## 2. Pre-PR Risk Signals & Minimal Test Selection Principles"
+        );
+        let _ = writeln!(
+            out,
+            "- **Coupling Hotspots:** Files with high fan-in/fan-out or exposed HTTP routes / MCP tools carry disproportionate blast radius; flag any touched hotspot in the PR summary and audit its callers."
+        );
+        let _ = writeln!(
+            out,
+            "- **Circular Dependencies:** Never introduce new module import cycles; if a PR touches an existing cycle, document the coupling hazard and avoid deepening it."
+        );
+        let _ = writeln!(
+            out,
+            "- **Minimal Targeted Test Commands:** Use dependency-graph test selection to run the exact minimal test commands covering every changed file and transitive dependent without wasting time on unrelated suites."
+        );
+        let _ = writeln!(
+            out,
+            "- **Call-Chain Tracing:** Trace critical modified symbols to confirm public contracts, HTTP endpoints, and MCP tool schemas remain intact."
+        );
+
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "## 3. Step-by-Step Pre-PR Analysis & Test Playbook"
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **1. Audit coupling hotspots & cycles (`panyaforge_code_impact` · `action=\"hotspots\"`):** invoke `panyaforge_code_impact` with `action=\"hotspots\"` to cross-check `changed_files` against high-risk hotspot files and confirm zero newly introduced circular dependencies."
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **2. Compute exact minimal test commands (`panyaforge_code_impact` · `action=\"recommend_tests\"`):** pass `changed_files` to `panyaforge_code_impact` with `action=\"recommend_tests\"` to derive the minimal targeted test suite and exact runnable commands."
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **3. Trace critical modified symbols (`panyaforge_code_impact` · `action=\"trace\"`):** for any high-risk symbol whose signature, error semantics, or invariants changed, run `panyaforge_code_impact` with `action=\"trace\"` to inspect transitive callers, routes, and MCP tools."
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **4. Execute minimal tests & report evidence:** run the recommended test commands (plus linter/clippy checks) and include the touched hotspot tier, circular-dependency status, and verified test commands in the PR description."
+        );
+    }
+
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6930,12 +7256,12 @@ mod tests {
     }
 
     #[test]
-    fn test_prompts_list_returns_all_sixteen_prompts_with_schemas() {
+    fn test_prompts_list_returns_all_seventeen_prompts_with_schemas() {
         let payload = prompts_list();
         let prompts = payload["prompts"]
             .as_array()
             .expect("prompts_list must return {\"prompts\": [...]}");
-        assert_eq!(prompts.len(), 16);
+        assert_eq!(prompts.len(), 17);
 
         let names: Vec<&str> = prompts
             .iter()
@@ -6960,6 +7286,7 @@ mod tests {
                 "close-feedback-flywheel",
                 "benchmark-beyond-paper",
                 "sync-brain-bundle",
+                "pr-change-risk-and-tests",
             ]
         );
 
@@ -7039,6 +7366,11 @@ mod tests {
         assert_eq!(
             all_arg_names("sync-brain-bundle"),
             vec!["namespace", "language"]
+        );
+        assert!(required_args("pr-change-risk-and-tests").is_empty());
+        assert_eq!(
+            all_arg_names("pr-change-risk-and-tests"),
+            vec!["changed_files", "language"]
         );
     }
 
@@ -7516,6 +7848,7 @@ mod tests {
         assert!(unknown.contains(PROMPT_CLOSE_FEEDBACK_FLYWHEEL));
         assert!(unknown.contains(PROMPT_BENCHMARK_BEYOND_PAPER));
         assert!(unknown.contains(PROMPT_SYNC_BRAIN_BUNDLE));
+        assert!(unknown.contains(PROMPT_PR_CHANGE_RISK_AND_TESTS));
     }
 
     #[test]
@@ -7795,6 +8128,30 @@ mod tests {
             "# คู่มือซิงก์ Second Brain แบบพกพาข้ามเครื่อง (Sync Brain Bundle · PanyaForge)"
         ));
         assert!(r16_th_text.contains("panyaforge_sync_bundle"));
+
+        let r17_en = get_prompt(
+            &paths,
+            PROMPT_PR_CHANGE_RISK_AND_TESTS,
+            &make_args(&[("language", json!("en"))]),
+        )
+        .unwrap();
+        let r17_en_text = extract_prompt_text(&r17_en);
+        assert!(
+            r17_en_text.contains("# Pre-PR Change Risk, Coupling Hotspots & Minimal Tests (PanyaForge)")
+        );
+        assert!(r17_en_text.contains("panyaforge_code_impact"));
+
+        let r17_th = get_prompt(
+            &paths,
+            PROMPT_PR_CHANGE_RISK_AND_TESTS,
+            &make_args(&[("language", json!("th"))]),
+        )
+        .unwrap();
+        let r17_th_text = extract_prompt_text(&r17_th);
+        assert!(r17_th_text.contains(
+            "# วิเคราะห์ความเสี่ยงก่อนเปิด PR จุดเชื่อมโยงสูง และชุดทดสอบขั้นต่ำ (PR Change Risk & Tests · PanyaForge)"
+        ));
+        assert!(r17_th_text.contains("panyaforge_code_impact"));
     }
 
     fn write_test_drafts(paths: &StorePaths, drafts: &[LearningDraft]) {
@@ -9400,6 +9757,272 @@ mod tests {
             ),
             (
                 PROMPT_SYNC_BRAIN_BUNDLE,
+                make_args(&[("language", json!("en\0"))]),
+            ),
+        ] {
+            let err = get_prompt(&paths, prompt_name, &args).unwrap_err();
+            assert!(err.contains("NUL"), "expected NUL rejection, got: {err}");
+        }
+    }
+
+    #[test]
+    fn test_pr_change_risk_and_tests_prompt_en_th_and_guest_scoping() {
+        use crate::graphrag::code_impact::{
+            save_code_impact, CodeEdge, CodeImpactIndex, CodeLanguage, CodeSymbol,
+        };
+
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        assert_eq!(
+            max_arg_bytes_for_key("changed_files"),
+            MAX_PROMPT_TEXT_ARG_BYTES
+        );
+        assert_eq!(max_arg_bytes_for_key("language"), MAX_PROMPT_META_ARG_BYTES);
+
+        // 1. Empty store EN & TH rendering (no code_impact.json yet)
+        let empty_en = get_prompt(&paths, PROMPT_PR_CHANGE_RISK_AND_TESTS, &Map::new()).unwrap();
+        let empty_en_text = extract_prompt_text(&empty_en);
+        assert!(empty_en_text.contains("PanyaForge Safety Notice"));
+        assert!(empty_en_text
+            .contains("# Pre-PR Change Risk, Coupling Hotspots & Minimal Tests (PanyaForge)"));
+        assert!(empty_en_text.contains("No persisted code impact index found yet"));
+        assert!(empty_en_text.contains("panyaforge_code_impact"));
+        assert!(empty_en_text.contains("hotspots"));
+        assert!(empty_en_text.contains("recommend_tests"));
+        assert!(empty_en_text.contains("trace"));
+
+        let empty_th = get_prompt(
+            &paths,
+            PROMPT_PR_CHANGE_RISK_AND_TESTS,
+            &make_args(&[("language", json!("th"))]),
+        )
+        .unwrap();
+        let empty_th_text = extract_prompt_text(&empty_th);
+        assert!(empty_th_text.contains("PanyaForge Safety Notice"));
+        assert!(empty_th_text.contains(
+            "# วิเคราะห์ความเสี่ยงก่อนเปิด PR จุดเชื่อมโยงสูง และชุดทดสอบขั้นต่ำ (PR Change Risk & Tests · PanyaForge)"
+        ));
+        assert!(empty_th_text.contains("ยังไม่พบดัชนี code impact"));
+        assert!(empty_th_text.contains("panyaforge_code_impact"));
+        assert!(empty_th_text.contains("hotspots"));
+        assert!(empty_th_text.contains("recommend_tests"));
+        assert!(empty_th_text.contains("trace"));
+
+        // 2. Seed a persisted CodeImpactIndex with hotspots + a circular dependency
+        let index = CodeImpactIndex {
+            version: 1,
+            built_at: "2026-12-26T20:00:00Z".to_string(),
+            root_dir: Some("/private/host/repo".to_string()),
+            files_indexed: vec![
+                "src/core/hub.rs".to_string(),
+                "src/core/cycle_a.rs".to_string(),
+                "src/core/cycle_b.rs".to_string(),
+            ],
+            symbols: vec![
+                CodeSymbol {
+                    id: "sym-hub".to_string(),
+                    name: "dispatch_core_hub".to_string(),
+                    kind: "fn".to_string(),
+                    file_path: "src/core/hub.rs".to_string(),
+                    line: 10,
+                    language: CodeLanguage::Rust,
+                    exported: true,
+                },
+                CodeSymbol {
+                    id: "sym-a".to_string(),
+                    name: "run_cycle_alpha".to_string(),
+                    kind: "fn".to_string(),
+                    file_path: "src/core/cycle_a.rs".to_string(),
+                    line: 12,
+                    language: CodeLanguage::Rust,
+                    exported: true,
+                },
+                CodeSymbol {
+                    id: "sym-b".to_string(),
+                    name: "run_cycle_beta".to_string(),
+                    kind: "fn".to_string(),
+                    file_path: "src/core/cycle_b.rs".to_string(),
+                    line: 14,
+                    language: CodeLanguage::Rust,
+                    exported: true,
+                },
+            ],
+            edges: vec![
+                CodeEdge {
+                    from_file: "src/core/cycle_a.rs".to_string(),
+                    to_file: "src/core/hub.rs".to_string(),
+                    relation: "imports".to_string(),
+                    symbol_or_ref: "dispatch_core_hub".to_string(),
+                },
+                CodeEdge {
+                    from_file: "src/core/cycle_b.rs".to_string(),
+                    to_file: "src/core/hub.rs".to_string(),
+                    relation: "imports".to_string(),
+                    symbol_or_ref: "dispatch_core_hub".to_string(),
+                },
+                CodeEdge {
+                    from_file: "src/core/cycle_a.rs".to_string(),
+                    to_file: "src/core/cycle_b.rs".to_string(),
+                    relation: "imports".to_string(),
+                    symbol_or_ref: "run_cycle_beta".to_string(),
+                },
+                CodeEdge {
+                    from_file: "src/core/cycle_b.rs".to_string(),
+                    to_file: "src/core/cycle_a.rs".to_string(),
+                    relation: "imports".to_string(),
+                    symbol_or_ref: "run_cycle_alpha".to_string(),
+                },
+            ],
+            routes: vec![("/api/core/hub".to_string(), "src/core/hub.rs".to_string())],
+            mcp_tools: vec![(
+                "panyaforge_code_impact".to_string(),
+                "src/core/hub.rs".to_string(),
+            )],
+        };
+        save_code_impact(&paths, &index).unwrap();
+        let expected_report = compute_repo_hotspots(&index, DEFAULT_PR_HOTSPOTS_TOP_K);
+        assert_eq!(expected_report.total_files, 3);
+        assert!(!expected_report.hotspots.is_empty());
+
+        // 3. Unscoped master EN view embeds live hotspot & circular dependency metrics + parsed changed_files
+        let admin_en = get_prompt(
+            &paths,
+            PROMPT_PR_CHANGE_RISK_AND_TESTS,
+            &make_args(&[
+                (
+                    "changed_files",
+                    json!("src/core/hub.rs, src/core/cycle_a.rs , src/core/hub.rs"),
+                ),
+                ("language", json!("en")),
+            ]),
+        )
+        .unwrap();
+        let admin_en_text = extract_prompt_text(&admin_en);
+        assert!(!admin_en_text.contains("Scoped guest view"));
+        assert!(admin_en_text.contains("- Total indexed files (`total_files`): **3**"));
+        assert!(admin_en_text.contains(&format!(
+            "- Circular dependencies detected (`circular_dependencies`): **{}**",
+            expected_report.circular_dependencies.len()
+        )));
+        for hotspot in &expected_report.hotspots {
+            assert!(admin_en_text.contains(&hotspot.file));
+            assert!(admin_en_text.contains(&hotspot.risk_tier));
+        }
+        assert!(admin_en_text.contains("`src/core/hub.rs`, `src/core/cycle_a.rs`"));
+
+        // 4. Unscoped master TH view (explicit, `lang` alias, and auto-detected Thai)
+        let admin_th = get_prompt(
+            &paths,
+            PROMPT_PR_CHANGE_RISK_AND_TESTS,
+            &make_args(&[
+                ("changed_files", json!("src/core/hub.rs")),
+                ("language", json!("th")),
+            ]),
+        )
+        .unwrap();
+        let admin_th_text = extract_prompt_text(&admin_th);
+        assert!(admin_th_text.contains("- จำนวนไฟล์ในดัชนี (`total_files`): **3** ไฟล์"));
+        assert!(admin_th_text.contains(&format!(
+            "- วงจรการพึ่งพาที่ตรวจพบ (`circular_dependencies`): **{}** วงจร",
+            expected_report.circular_dependencies.len()
+        )));
+        assert!(admin_th_text.contains("src/core/hub.rs"));
+
+        let th_via_lang_alias = get_prompt(
+            &paths,
+            PROMPT_PR_CHANGE_RISK_AND_TESTS,
+            &make_args(&[("lang", json!("th"))]),
+        )
+        .unwrap();
+        assert!(
+            extract_prompt_text(&th_via_lang_alias).contains("วิเคราะห์ความเสี่ยงก่อนเปิด PR")
+        );
+
+        let auto_th = get_prompt(
+            &paths,
+            PROMPT_PR_CHANGE_RISK_AND_TESTS,
+            &make_args(&[("changed_files", json!("src/โมดูล_ไทย.rs"))]),
+        )
+        .unwrap();
+        let auto_th_text = extract_prompt_text(&auto_th);
+        assert!(auto_th_text.contains("วิเคราะห์ความเสี่ยงก่อนเปิด PR"));
+        assert!(auto_th_text.contains("`src/โมดูล_ไทย.rs`"));
+
+        // 5. Scoped guest isolation: NEVER leak host repo paths, hotspots, or cycle counts
+        let alpha_scopes = ["alpha".to_string()];
+        let guest_en = get_prompt_scoped(
+            &paths,
+            PROMPT_PR_CHANGE_RISK_AND_TESTS,
+            &make_args(&[("language", json!("en"))]),
+            Some(&alpha_scopes),
+        )
+        .unwrap();
+        let guest_en_text = extract_prompt_text(&guest_en);
+        assert!(guest_en_text.contains("Scoped guest view"));
+        assert!(!guest_en_text.contains("src/core/hub.rs"));
+        assert!(!guest_en_text.contains("src/core/cycle_a.rs"));
+        assert!(!guest_en_text.contains("src/core/cycle_b.rs"));
+        assert!(!guest_en_text.contains("Total indexed files"));
+        assert!(guest_en_text.contains("panyaforge_code_impact"));
+
+        let guest_th = get_prompt_scoped(
+            &paths,
+            PROMPT_PR_CHANGE_RISK_AND_TESTS,
+            &make_args(&[("language", json!("th"))]),
+            Some(&alpha_scopes),
+        )
+        .unwrap();
+        let guest_th_text = extract_prompt_text(&guest_th);
+        assert!(guest_th_text.contains("มุมมองแขกแบบจำกัดขอบเขต"));
+        assert!(!guest_th_text.contains("src/core/hub.rs"));
+        assert!(!guest_th_text.contains("src/core/cycle_a.rs"));
+        assert!(!guest_th_text.contains("src/core/cycle_b.rs"));
+        assert!(!guest_th_text.contains("จำนวนไฟล์ในดัชนี"));
+
+        // Empty allowlist fails closed via narrow_scopes(None, allowed_scopes)
+        let empty_scopes: &[String] = &[];
+        let empty_scope_err = get_prompt_scoped(
+            &paths,
+            PROMPT_PR_CHANGE_RISK_AND_TESTS,
+            &Map::new(),
+            Some(empty_scopes),
+        )
+        .unwrap_err();
+        assert!(
+            empty_scope_err.to_ascii_lowercase().contains("forbidden")
+                || empty_scope_err.to_ascii_lowercase().contains("scope"),
+            "expected fail-closed empty scope rejection, got: {empty_scope_err}"
+        );
+
+        // 6. Secret redaction & NUL rejection
+        let secret_tok = "sk-proj-prriskpromptsecret1234567890abcd";
+        let bad_lang_err = get_prompt(
+            &paths,
+            PROMPT_PR_CHANGE_RISK_AND_TESTS,
+            &make_args(&[("language", json!(format!("xx-{secret_tok}")))]),
+        )
+        .unwrap_err();
+        assert!(bad_lang_err.contains("invalid 'lang'"));
+        assert!(!bad_lang_err.contains(secret_tok));
+
+        let secret_changed = get_prompt(
+            &paths,
+            PROMPT_PR_CHANGE_RISK_AND_TESTS,
+            &make_args(&[("changed_files", json!(format!("src/{secret_tok}.rs")))]),
+        )
+        .unwrap();
+        assert!(!extract_prompt_text(&secret_changed).contains(secret_tok));
+
+        for (prompt_name, args) in [
+            ("pr-change-risk-and-tests\0bad", Map::new()),
+            (
+                PROMPT_PR_CHANGE_RISK_AND_TESTS,
+                make_args(&[("changed_files", json!("src/a.rs\0src/b.rs"))]),
+            ),
+            (
+                PROMPT_PR_CHANGE_RISK_AND_TESTS,
                 make_args(&[("language", json!("en\0"))]),
             ),
         ] {

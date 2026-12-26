@@ -11,7 +11,9 @@ use crate::brain::memory::{
 use crate::brain::types::{MemoryItem, MemoryKind};
 use crate::collect::{read_bounded_line, BoundedLineRead, MAX_JSONL_LINE_BYTES};
 use crate::config::{truncate_chars, StorePaths};
-use crate::graphrag::code_impact::{compute_blast_radius, load_code_impact, BlastRadiusReport};
+use crate::graphrag::code_impact::{
+    compute_blast_radius, compute_repo_hotspots, load_code_impact, BlastRadiusReport,
+};
 use crate::graphrag::{graph::load_graph, graph_bitemporal_report};
 use crate::preprocess::quality::estimate_tokens;
 use crate::rag::tokenizer::tokenize;
@@ -40,6 +42,7 @@ const MAX_START_CHARS: usize = 12_000;
 const SKILL_TIP_TITLE_MAX_CHARS: usize = 80;
 const SKILL_TIP_DETAIL_MAX_CHARS: usize = 160;
 const CODE_BLAST_RADIUS_MAX_HOPS: usize = 3;
+const TOP_CODE_HOTSPOTS_LIMIT: usize = 3;
 const MAX_CODE_PATH_CANDIDATES: usize = 8;
 const CODE_IMPACT_EXTENSIONS: [&str; 6] = [".rs", ".py", ".ts", ".tsx", ".js", ".go"];
 const FLYWHEEL_FEEDBACK_SCAN_LIMIT: usize = 200;
@@ -99,6 +102,10 @@ pub struct BrainStartBriefing {
     pub latest_benchmark_score: Option<f64>,
     #[serde(default)]
     pub recommended_budget_profile: Option<String>,
+    #[serde(default)]
+    pub top_code_hotspots: Vec<String>,
+    #[serde(default)]
+    pub circular_dependency_count: usize,
     pub instructions: String,
     pub rendered_markdown: String,
 }
@@ -250,6 +257,11 @@ where
     } else {
         Some("balanced".to_string())
     };
+    let (top_code_hotspots, circular_dependency_count) = if allowed_scopes.is_none() {
+        select_code_hotspots(paths)
+    } else {
+        (Vec::new(), 0)
+    };
     let use_thai = should_render_thai(req);
     let flywheel_hint = (pending_feedback_events > 0)
         .then(|| format_flywheel_hint(pending_feedback_events, flywheel_cycles, use_thai));
@@ -290,6 +302,8 @@ where
         latest_benchmark_winner,
         latest_benchmark_score,
         recommended_budget_profile,
+        top_code_hotspots,
+        circular_dependency_count,
         instructions,
         rendered_markdown,
     })
@@ -817,6 +831,24 @@ fn select_code_blast_radius(paths: &StorePaths, task_text: &str) -> Option<Blast
         }
     }
     None
+}
+
+fn select_code_hotspots(paths: &StorePaths) -> (Vec<String>, usize) {
+    let Some(index) = load_code_impact(paths)
+        .ok()
+        .flatten()
+        .filter(|index| !index.files_indexed.is_empty())
+    else {
+        return (Vec::new(), 0);
+    };
+    let report = compute_repo_hotspots(&index, TOP_CODE_HOTSPOTS_LIMIT);
+    let top_hotspots = report
+        .hotspots
+        .into_iter()
+        .take(TOP_CODE_HOTSPOTS_LIMIT)
+        .map(|hotspot| hotspot.file)
+        .collect();
+    (top_hotspots, report.circular_dependencies.len())
 }
 
 fn format_code_blast_radius_hint(report: &BlastRadiusReport, use_thai: bool) -> String {
@@ -2414,6 +2446,8 @@ mod tests {
             latest_benchmark_winner: None,
             latest_benchmark_score: None,
             recommended_budget_profile: None,
+            top_code_hotspots: Vec::new(),
+            circular_dependency_count: 0,
             instructions: String::new(),
             rendered_markdown: String::new(),
         };
@@ -2490,6 +2524,8 @@ mod tests {
             latest_benchmark_winner: None,
             latest_benchmark_score: None,
             recommended_budget_profile: None,
+            top_code_hotspots: Vec::new(),
+            circular_dependency_count: 0,
             instructions: String::new(),
             rendered_markdown: String::new(),
         };
@@ -3488,5 +3524,129 @@ mod tests {
             research.recommended_budget_profile.as_deref(),
             Some("research")
         );
+    }
+
+    #[test]
+    fn test_brain_start_code_hotspots_and_cycles_master_only() {
+        use crate::graphrag::code_impact::{save_code_impact, CodeEdge, CodeImpactIndex};
+
+        // 1. Legacy payload without hotspot/cycle fields deserializes cleanly.
+        let legacy_json = serde_json::json!({
+            "scope": "default",
+            "standing_rules": [],
+            "top_lesson": null,
+            "recent_bug_fixes": [],
+            "pending_drafts_count": 0,
+            "instructions": "",
+            "rendered_markdown": ""
+        });
+        let decoded: BrainStartBriefing =
+            serde_json::from_value(legacy_json).expect("deserialize legacy BrainStartBriefing");
+        assert!(decoded.top_code_hotspots.is_empty());
+        assert_eq!(decoded.circular_dependency_count, 0);
+
+        // 2. Empty store or empty files_indexed yields empty hotspots and 0 cycles.
+        let dir = tempdir().expect("tempdir");
+        let paths = test_paths(&dir);
+        let empty_briefing =
+            build_brain_start(&paths, &BrainStartRequest::default()).expect("empty briefing");
+        assert!(empty_briefing.top_code_hotspots.is_empty());
+        assert_eq!(empty_briefing.circular_dependency_count, 0);
+
+        save_code_impact(&paths, &CodeImpactIndex::default()).expect("save empty code impact");
+        let empty_index_briefing =
+            build_brain_start(&paths, &BrainStartRequest::default()).expect("empty index briefing");
+        assert!(empty_index_briefing.top_code_hotspots.is_empty());
+        assert_eq!(empty_index_briefing.circular_dependency_count, 0);
+
+        // 3. Populated index with a clear hub + circular dependency (alpha <-> beta).
+        let index = CodeImpactIndex {
+            version: 1,
+            built_at: "2026-12-26T00:00:00Z".to_string(),
+            files_indexed: vec![
+                "src/core.rs".to_string(),
+                "src/alpha.rs".to_string(),
+                "src/beta.rs".to_string(),
+                "src/leaf.rs".to_string(),
+            ],
+            edges: vec![
+                CodeEdge {
+                    from_file: "src/alpha.rs".to_string(),
+                    to_file: "src/core.rs".to_string(),
+                    relation: "imports".to_string(),
+                    symbol_or_ref: "core".to_string(),
+                },
+                CodeEdge {
+                    from_file: "src/beta.rs".to_string(),
+                    to_file: "src/core.rs".to_string(),
+                    relation: "imports".to_string(),
+                    symbol_or_ref: "core".to_string(),
+                },
+                CodeEdge {
+                    from_file: "src/leaf.rs".to_string(),
+                    to_file: "src/core.rs".to_string(),
+                    relation: "imports".to_string(),
+                    symbol_or_ref: "core".to_string(),
+                },
+                CodeEdge {
+                    from_file: "src/alpha.rs".to_string(),
+                    to_file: "src/beta.rs".to_string(),
+                    relation: "imports".to_string(),
+                    symbol_or_ref: "beta".to_string(),
+                },
+                CodeEdge {
+                    from_file: "src/beta.rs".to_string(),
+                    to_file: "src/alpha.rs".to_string(),
+                    relation: "imports".to_string(),
+                    symbol_or_ref: "alpha".to_string(),
+                },
+            ],
+            ..Default::default()
+        };
+        save_code_impact(&paths, &index).expect("save populated code impact");
+
+        let expected_report = compute_repo_hotspots(&index, TOP_CODE_HOTSPOTS_LIMIT);
+        let expected_cycles = expected_report.circular_dependencies.len();
+        let expected_hotspots: Vec<String> = expected_report
+            .hotspots
+            .into_iter()
+            .take(TOP_CODE_HOTSPOTS_LIMIT)
+            .map(|hotspot| hotspot.file)
+            .collect();
+        assert!(!expected_hotspots.is_empty());
+        assert!(expected_hotspots.len() <= TOP_CODE_HOTSPOTS_LIMIT);
+        assert!(expected_cycles > 0);
+
+        // Master (allowed_scopes: None) sees top hotspots + circular dependency count.
+        let master = build_brain_start(&paths, &BrainStartRequest::default())
+            .expect("build master briefing");
+        assert_eq!(master.top_code_hotspots, expected_hotspots);
+        assert!(master.top_code_hotspots.iter().any(|f| f == "src/core.rs"));
+        assert_eq!(master.circular_dependency_count, expected_cycles);
+
+        // Scoped guest MUST NOT see host repo hotspots or cycle count.
+        let scoped_guest = build_brain_start(
+            &paths,
+            &BrainStartRequest {
+                scope: Some("ops".to_string()),
+                allowed_scopes: Some(vec!["ops".to_string()]),
+                ..Default::default()
+            },
+        )
+        .expect("build scoped guest briefing");
+        assert!(scoped_guest.top_code_hotspots.is_empty());
+        assert_eq!(scoped_guest.circular_dependency_count, 0);
+
+        // Fail-closed guest (empty allowed_scopes) also sees empty hotspots and 0 cycles.
+        let fail_closed_guest = build_brain_start(
+            &paths,
+            &BrainStartRequest {
+                allowed_scopes: Some(Vec::new()),
+                ..Default::default()
+            },
+        )
+        .expect("build fail-closed guest briefing");
+        assert!(fail_closed_guest.top_code_hotspots.is_empty());
+        assert_eq!(fail_closed_guest.circular_dependency_count, 0);
     }
 }

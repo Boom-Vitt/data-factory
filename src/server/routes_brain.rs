@@ -91,6 +91,9 @@ const DEFAULT_RAPTOR_TOP_K: usize = 6;
 const DEFAULT_BLAST_RADIUS_HOPS: usize = 3;
 const MAX_BLAST_RADIUS_HOPS: usize = 10;
 const MAX_CODE_TARGET_LEN: usize = 512;
+const DEFAULT_CODE_HOTSPOTS_TOP_K: usize = 20;
+const MAX_CODE_HOTSPOTS_TOP_K: usize = 200;
+const MAX_CHANGED_FILES: usize = 200;
 const DEFAULT_DECISIONS_LIMIT: usize = 50;
 const DEFAULT_FEEDBACK_LIMIT: usize = 50;
 const MAX_FEEDBACK_LIMIT: usize = 500;
@@ -217,6 +220,13 @@ where
             "/api/code/impact/blast-radius",
             post(post_code_blast_radius),
         )
+        // Phase 33: Code Impact Intelligence (Hotspots, Test Selection & Call-Chain Trace)
+        .route("/api/code/impact/hotspots", post(post_code_impact_hotspots))
+        .route(
+            "/api/code/impact/recommend-tests",
+            post(post_code_impact_recommend_tests),
+        )
+        .route("/api/code/impact/trace", post(post_code_impact_trace))
         .route("/api/graph/explain-why", post(post_graph_explain_why))
         .route("/api/graph/decisions", get(get_graph_decisions))
         // Second Brain <-> Data Factory Bridge & OpenAI RAG Proxy
@@ -682,6 +692,27 @@ struct CodeImpactBuildRequest {
 #[derive(Debug, Deserialize)]
 struct CodeBlastRadiusRequest {
     target: String,
+    #[serde(default)]
+    max_hops: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct CodeImpactHotspotsRequest {
+    #[serde(default)]
+    top_k: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CodeImpactRecommendTestsRequest {
+    changed_files: Vec<String>,
+    #[serde(default)]
+    max_hops: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CodeImpactTraceRequest {
+    from: String,
+    to: String,
     #[serde(default)]
     max_hops: Option<usize>,
 }
@@ -2499,6 +2530,127 @@ async fn post_code_blast_radius(
     })
     .await?;
     Ok(Json(report))
+}
+
+fn validate_code_impact_target(raw: &str, field: &str) -> Result<String, ApiError> {
+    validate_no_nul(raw, field)?;
+    if raw.chars().any(char::is_control) {
+        return Err(ApiError::bad_request(format!(
+            "{field} must not contain control characters"
+        )));
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(ApiError::bad_request(format!("{field} must not be empty")));
+    }
+    if trimmed.chars().count() > MAX_CODE_TARGET_LEN {
+        return Err(ApiError::bad_request(format!(
+            "{field} exceeds maximum length of {MAX_CODE_TARGET_LEN} characters"
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn load_code_impact_or_empty(paths: &StorePaths) -> Result<CodeImpactIndex, ApiError> {
+    crate::graphrag::code_impact::load_code_impact(paths)
+        .map(Option::unwrap_or_default)
+        .map_err(classify_path_error)
+}
+
+// --- Phase 33 Handlers: Code Impact Hotspots, Test Selection & Trace --------
+
+async fn post_code_impact_hotspots(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let req: CodeImpactHotspotsRequest = parse_optional_json(&body)?;
+    let top_k = req
+        .top_k
+        .unwrap_or(DEFAULT_CODE_HOTSPOTS_TOP_K)
+        .clamp(1, MAX_CODE_HOTSPOTS_TOP_K);
+
+    let report = run_blocking(move || {
+        let index = load_code_impact_or_empty(&paths)?;
+        Ok(crate::graphrag::code_impact::compute_repo_hotspots(
+            &index, top_k,
+        ))
+    })
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "report": report,
+    })))
+}
+
+async fn post_code_impact_recommend_tests(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Json(req): Json<CodeImpactRecommendTestsRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    if req.changed_files.is_empty() {
+        return Err(ApiError::bad_request("changed_files must not be empty"));
+    }
+    if req.changed_files.len() > MAX_CHANGED_FILES {
+        return Err(ApiError::bad_request(format!(
+            "changed_files exceeds maximum of {MAX_CHANGED_FILES} entries"
+        )));
+    }
+    let mut changed_files = Vec::with_capacity(req.changed_files.len());
+    for file in &req.changed_files {
+        changed_files.push(validate_code_impact_target(file, "changed_files")?);
+    }
+    let max_hops = req
+        .max_hops
+        .unwrap_or(DEFAULT_BLAST_RADIUS_HOPS)
+        .clamp(1, MAX_BLAST_RADIUS_HOPS);
+
+    let report = run_blocking(move || {
+        let index = load_code_impact_or_empty(&paths)?;
+        Ok(
+            crate::graphrag::code_impact::recommend_tests_for_changed_files(
+                &index,
+                &changed_files,
+                max_hops,
+            ),
+        )
+    })
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "report": report,
+    })))
+}
+
+async fn post_code_impact_trace(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Json(req): Json<CodeImpactTraceRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let from = validate_code_impact_target(&req.from, "from")?;
+    let to = validate_code_impact_target(&req.to, "to")?;
+    let max_hops = req
+        .max_hops
+        .unwrap_or(DEFAULT_BLAST_RADIUS_HOPS)
+        .clamp(1, MAX_BLAST_RADIUS_HOPS);
+
+    let report = run_blocking(move || {
+        let index = load_code_impact_or_empty(&paths)?;
+        Ok(crate::graphrag::code_impact::trace_symbol_call_chain(
+            &index, &from, &to, max_hops,
+        ))
+    })
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "report": report,
+    })))
 }
 
 async fn post_graph_explain_why(
@@ -8923,6 +9075,287 @@ mod tests {
             .await
             .unwrap_err();
             assert_eq!(err.status, StatusCode::FORBIDDEN);
+        }
+    }
+
+    async fn build_phase33_sample_code_impact(dir: &std::path::Path, state: &BrainState) {
+        let repo_dir = dir.join("sample_repo");
+        let src_dir = repo_dir.join("src");
+        let tests_dir = repo_dir.join("tests");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&tests_dir).unwrap();
+        std::fs::write(src_dir.join("lib.rs"), "pub mod caller;\npub mod core;\n").unwrap();
+        std::fs::write(
+            src_dir.join("core.rs"),
+            "pub fn compute_blast_score(x: usize) -> usize {\n    x + 1\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            src_dir.join("caller.rs"),
+            "use crate::core::compute_blast_score;\n\npub fn handle_request() -> usize {\n    compute_blast_score(42)\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tests_dir.join("core_test.rs"),
+            "use crate::caller::handle_request;\n\n#[test]\nfn verifies_handle_request() {\n    assert_eq!(handle_request(), 43);\n}\n",
+        )
+        .unwrap();
+
+        let build_body = Bytes::from(
+            serde_json::to_vec(&json!({
+                "repo_dir": repo_dir.to_string_lossy(),
+            }))
+            .unwrap(),
+        );
+        let _ = post_code_impact_build(State(state.clone()), None, build_body)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_phase33_code_impact_hotspots_route() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths);
+
+        // Unbuilt store falls back to an empty index and accepts empty/optional JSON payloads.
+        for payload in [
+            Bytes::new(),
+            Bytes::from_static(b"{}"),
+            Bytes::from_static(br#"{"top_k":5}"#),
+            Bytes::from_static(br#"{"top_k":0}"#),
+            Bytes::from_static(br#"{"top_k":999}"#),
+        ] {
+            let Json(resp) = post_code_impact_hotspots(State(state.clone()), None, payload)
+                .await
+                .unwrap();
+            assert_eq!(resp["ok"], json!(true));
+            assert!(resp["report"].is_object());
+        }
+
+        // Malformed JSON returns 400 Bad Request.
+        let err = post_code_impact_hotspots(
+            State(state.clone()),
+            None,
+            Bytes::from_static(b"{not-json"),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.status, StatusCode::BAD_REQUEST);
+
+        // Empty-scope and blank-scope guests fail closed with 403 Forbidden.
+        for guest in [
+            guest_auth(&[], TokenPermission::ReadOnly),
+            guest_auth(&["   "], TokenPermission::ReadWrite),
+        ] {
+            let err = post_code_impact_hotspots(State(state.clone()), guest, Bytes::new())
+                .await
+                .unwrap_err();
+            assert_eq!(err.status, StatusCode::FORBIDDEN);
+        }
+
+        // Built index returns hotspots report for Master, LocalOpen, and scoped guests.
+        build_phase33_sample_code_impact(dir.path(), &state).await;
+        for auth in [
+            Some(Extension(AuthContext::Master)),
+            Some(Extension(AuthContext::LocalOpen)),
+            guest_auth(&["alpha"], TokenPermission::ReadOnly),
+            guest_auth(&["alpha"], TokenPermission::ReadWrite),
+        ] {
+            let Json(resp) = post_code_impact_hotspots(
+                State(state.clone()),
+                auth,
+                Bytes::from_static(br#"{"top_k":10}"#),
+            )
+            .await
+            .unwrap();
+            assert_eq!(resp["ok"], json!(true));
+            assert!(resp["report"].is_object());
+            assert!(!resp["report"].as_object().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn test_phase33_code_impact_recommend_tests_route() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths);
+
+        // Unbuilt store falls back to an empty index and returns 200.
+        let Json(empty_resp) = post_code_impact_recommend_tests(
+            State(state.clone()),
+            None,
+            Json(CodeImpactRecommendTestsRequest {
+                changed_files: vec!["src/core.rs".to_string()],
+                max_hops: None,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(empty_resp["ok"], json!(true));
+        assert!(empty_resp["report"].is_object());
+
+        // Empty list, >200 items, empty/whitespace, NUL, control-char, or oversized entries -> 400.
+        let oversized_list: Vec<String> = (0..=MAX_CHANGED_FILES)
+            .map(|i| format!("src/file_{i}.rs"))
+            .collect();
+        for bad_files in [
+            Vec::new(),
+            oversized_list,
+            vec![String::new()],
+            vec!["   ".to_string()],
+            vec!["src/core\0.rs".to_string()],
+            vec!["src/core\n.rs".to_string()],
+            vec!["a".repeat(MAX_CODE_TARGET_LEN + 1)],
+        ] {
+            let err = post_code_impact_recommend_tests(
+                State(state.clone()),
+                None,
+                Json(CodeImpactRecommendTestsRequest {
+                    changed_files: bad_files,
+                    max_hops: None,
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::BAD_REQUEST);
+        }
+
+        // Empty-scope and blank-scope guests fail closed with 403 Forbidden.
+        for guest in [
+            guest_auth(&[], TokenPermission::ReadOnly),
+            guest_auth(&["   "], TokenPermission::ReadWrite),
+        ] {
+            let err = post_code_impact_recommend_tests(
+                State(state.clone()),
+                guest,
+                Json(CodeImpactRecommendTestsRequest {
+                    changed_files: vec!["src/core.rs".to_string()],
+                    max_hops: Some(3),
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::FORBIDDEN);
+        }
+
+        // Built index returns test recommendations for Master, LocalOpen, and scoped guests.
+        build_phase33_sample_code_impact(dir.path(), &state).await;
+        for auth in [
+            Some(Extension(AuthContext::Master)),
+            Some(Extension(AuthContext::LocalOpen)),
+            guest_auth(&["alpha"], TokenPermission::ReadOnly),
+            guest_auth(&["alpha"], TokenPermission::ReadWrite),
+        ] {
+            let Json(resp) = post_code_impact_recommend_tests(
+                State(state.clone()),
+                auth,
+                Json(CodeImpactRecommendTestsRequest {
+                    changed_files: vec!["src/core.rs".to_string()],
+                    max_hops: Some(4),
+                }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(resp["ok"], json!(true));
+            assert!(resp["report"].is_object());
+            assert!(!resp["report"].as_object().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn test_phase33_code_impact_trace_route() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths);
+
+        // Unbuilt store falls back to an empty index and returns 200.
+        let Json(empty_resp) = post_code_impact_trace(
+            State(state.clone()),
+            None,
+            Json(CodeImpactTraceRequest {
+                from: "handle_request".to_string(),
+                to: "compute_blast_score".to_string(),
+                max_hops: None,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(empty_resp["ok"], json!(true));
+        assert!(empty_resp["report"].is_object());
+
+        // Empty, whitespace, NUL, control-char, or oversized from/to -> 400 Bad Request.
+        let too_long = "a".repeat(MAX_CODE_TARGET_LEN + 1);
+        for (from, to) in [
+            ("", "compute_blast_score"),
+            ("   ", "compute_blast_score"),
+            ("bad\0from", "compute_blast_score"),
+            ("bad\nfrom", "compute_blast_score"),
+            (too_long.as_str(), "compute_blast_score"),
+            ("handle_request", ""),
+            ("handle_request", "   "),
+            ("handle_request", "bad\0to"),
+            ("handle_request", "bad\nto"),
+            ("handle_request", too_long.as_str()),
+        ] {
+            let err = post_code_impact_trace(
+                State(state.clone()),
+                None,
+                Json(CodeImpactTraceRequest {
+                    from: from.to_string(),
+                    to: to.to_string(),
+                    max_hops: None,
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::BAD_REQUEST);
+        }
+
+        // Empty-scope and blank-scope guests fail closed with 403 Forbidden.
+        for guest in [
+            guest_auth(&[], TokenPermission::ReadOnly),
+            guest_auth(&["   "], TokenPermission::ReadWrite),
+        ] {
+            let err = post_code_impact_trace(
+                State(state.clone()),
+                guest,
+                Json(CodeImpactTraceRequest {
+                    from: "handle_request".to_string(),
+                    to: "compute_blast_score".to_string(),
+                    max_hops: Some(4),
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::FORBIDDEN);
+        }
+
+        // Built index returns call-chain trace report for Master, LocalOpen, and scoped guests.
+        build_phase33_sample_code_impact(dir.path(), &state).await;
+        for auth in [
+            Some(Extension(AuthContext::Master)),
+            Some(Extension(AuthContext::LocalOpen)),
+            guest_auth(&["alpha"], TokenPermission::ReadOnly),
+            guest_auth(&["alpha"], TokenPermission::ReadWrite),
+        ] {
+            let Json(resp) = post_code_impact_trace(
+                State(state.clone()),
+                auth,
+                Json(CodeImpactTraceRequest {
+                    from: "handle_request".to_string(),
+                    to: "compute_blast_score".to_string(),
+                    max_hops: Some(5),
+                }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(resp["ok"], json!(true));
+            assert!(resp["report"].is_object());
+            assert!(!resp["report"].as_object().unwrap().is_empty());
         }
     }
 }

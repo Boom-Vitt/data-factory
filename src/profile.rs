@@ -885,6 +885,18 @@ pub fn build_governance_recommendations(paths: &StorePaths) -> Vec<serde_json::V
     let chunks = crate::brain::ingest::load_chunks(paths).map_or(0, |v| v.len());
     let (raptor_l1, raptor_l2) = crate::brain::raptor_summary_counts(paths);
     let (code_files, code_symbols, code_edges) = crate::brain::code_impact_counts(paths);
+    let (top_hotspot_file, circular_dependencies) = if code_files > 0 {
+        crate::graphrag::code_impact::load_code_impact(paths)
+            .ok()
+            .flatten()
+            .map_or((None, 0), |index| {
+                let report = crate::graphrag::code_impact::compute_repo_hotspots(&index, 1);
+                let top_hotspot = report.hotspots.into_iter().next().map(|h| h.file);
+                (top_hotspot, report.circular_dependencies.len())
+            })
+    } else {
+        (None, 0)
+    };
     let (feedback_events, flywheel_cycles) = crate::brain::flywheel_counts(paths);
     let benchmark_summary = crate::brain::latest_benchmark_summary(paths);
     let memories_count =
@@ -907,6 +919,8 @@ pub fn build_governance_recommendations(paths: &StorePaths) -> Vec<serde_json::V
         code_files,
         code_symbols,
         code_edges,
+        top_hotspot_file,
+        circular_dependencies,
     ));
     cards.push(build_flywheel_governance_card(
         feedback_events,
@@ -1123,6 +1137,8 @@ fn build_code_impact_governance_card(
     files: usize,
     symbols: usize,
     edges: usize,
+    top_hotspot_file: Option<String>,
+    circular_dependencies: usize,
 ) -> serde_json::Value {
     let (status, what_en, what_th, next_en, next_th) = if files > 0 {
         (
@@ -1176,6 +1192,8 @@ fn build_code_impact_governance_card(
             "code_files": files,
             "code_symbols": symbols,
             "code_edges": edges,
+            "top_hotspot_file": top_hotspot_file,
+            "circular_dependencies": circular_dependencies,
         },
     })
 }
@@ -2277,6 +2295,7 @@ mod tests {
     #[test]
     fn test_governance_recommendations_includes_code_impact_index() {
         use crate::brain::types::{BrainDocKind, BrainDocument};
+        use crate::graphrag::code_impact::{save_code_impact, CodeEdge, CodeImpactIndex};
         use std::collections::BTreeMap;
 
         let dir = tempdir().unwrap();
@@ -2294,6 +2313,11 @@ mod tests {
         assert_eq!(missing_card["metrics"]["code_files"].as_u64(), Some(0));
         assert_eq!(missing_card["metrics"]["code_symbols"].as_u64(), Some(0));
         assert_eq!(missing_card["metrics"]["code_edges"].as_u64(), Some(0));
+        assert!(missing_card["metrics"]["top_hotspot_file"].is_null());
+        assert_eq!(
+            missing_card["metrics"]["circular_dependencies"].as_u64(),
+            Some(0)
+        );
         assert!(missing_card["next_en"]
             .as_str()
             .unwrap()
@@ -2336,6 +2360,11 @@ mod tests {
         assert_eq!(prep_card["metrics"]["code_files"].as_u64(), Some(0));
         assert_eq!(prep_card["metrics"]["code_symbols"].as_u64(), Some(0));
         assert_eq!(prep_card["metrics"]["code_edges"].as_u64(), Some(0));
+        assert!(prep_card["metrics"]["top_hotspot_file"].is_null());
+        assert_eq!(
+            prep_card["metrics"]["circular_dependencies"].as_u64(),
+            Some(0)
+        );
         assert!(prep_card["next_en"]
             .as_str()
             .unwrap()
@@ -2345,9 +2374,81 @@ mod tests {
             .unwrap()
             .contains("panyaforge graph code-impact --action build --repo-dir ."));
 
+        // Persisted CodeImpactIndex with hub + cycle -> "ready" with top_hotspot_file & circular_dependencies
+        let index = CodeImpactIndex {
+            version: 1,
+            built_at: "2026-12-26T12:00:00Z".to_string(),
+            files_indexed: vec![
+                "src/core.rs".to_string(),
+                "src/a.rs".to_string(),
+                "src/b.rs".to_string(),
+                "src/leaf.rs".to_string(),
+            ],
+            edges: vec![
+                CodeEdge {
+                    from_file: "src/a.rs".to_string(),
+                    to_file: "src/core.rs".to_string(),
+                    relation: "imports".to_string(),
+                    symbol_or_ref: "core".to_string(),
+                },
+                CodeEdge {
+                    from_file: "src/b.rs".to_string(),
+                    to_file: "src/core.rs".to_string(),
+                    relation: "imports".to_string(),
+                    symbol_or_ref: "core".to_string(),
+                },
+                CodeEdge {
+                    from_file: "src/leaf.rs".to_string(),
+                    to_file: "src/core.rs".to_string(),
+                    relation: "imports".to_string(),
+                    symbol_or_ref: "core".to_string(),
+                },
+                CodeEdge {
+                    from_file: "src/a.rs".to_string(),
+                    to_file: "src/b.rs".to_string(),
+                    relation: "imports".to_string(),
+                    symbol_or_ref: "b".to_string(),
+                },
+                CodeEdge {
+                    from_file: "src/b.rs".to_string(),
+                    to_file: "src/a.rs".to_string(),
+                    relation: "imports".to_string(),
+                    symbol_or_ref: "a".to_string(),
+                },
+            ],
+            ..Default::default()
+        };
+        save_code_impact(&paths, &index).unwrap();
+
+        let populated_cards = build_governance_recommendations(&paths);
+        assert_governance_cards_bilingual_and_clean(&populated_cards);
+        let populated_card = populated_cards
+            .iter()
+            .find(|c| c["id"].as_str() == Some("code_impact_index"))
+            .expect("code_impact_index card must be present when index exists");
+        assert_eq!(populated_card["status"].as_str(), Some("ready"));
+        assert_eq!(populated_card["metrics"]["code_files"].as_u64(), Some(4));
+        assert_eq!(populated_card["metrics"]["code_symbols"].as_u64(), Some(0));
+        assert_eq!(populated_card["metrics"]["code_edges"].as_u64(), Some(5));
+        assert_eq!(
+            populated_card["metrics"]["top_hotspot_file"].as_str(),
+            Some("src/core.rs")
+        );
+        assert_eq!(
+            populated_card["metrics"]["circular_dependencies"].as_u64(),
+            Some(1)
+        );
+
         // Indexed code files > 0 -> "ready" (with or without Brain documents)
-        let ready_card = build_code_impact_governance_card(1, 5, 24, 38);
-        let ready_no_docs_card = build_code_impact_governance_card(0, 2, 8, 12);
+        let ready_card = build_code_impact_governance_card(
+            1,
+            5,
+            24,
+            38,
+            Some("src/core.rs".to_string()),
+            2,
+        );
+        let ready_no_docs_card = build_code_impact_governance_card(0, 2, 8, 12, None, 0);
         assert_governance_cards_bilingual_and_clean(std::slice::from_ref(&ready_card));
         assert_governance_cards_bilingual_and_clean(std::slice::from_ref(&ready_no_docs_card));
         assert_eq!(ready_card["id"].as_str(), Some("code_impact_index"));
@@ -2355,10 +2456,23 @@ mod tests {
         assert_eq!(ready_card["metrics"]["code_files"].as_u64(), Some(5));
         assert_eq!(ready_card["metrics"]["code_symbols"].as_u64(), Some(24));
         assert_eq!(ready_card["metrics"]["code_edges"].as_u64(), Some(38));
+        assert_eq!(
+            ready_card["metrics"]["top_hotspot_file"].as_str(),
+            Some("src/core.rs")
+        );
+        assert_eq!(
+            ready_card["metrics"]["circular_dependencies"].as_u64(),
+            Some(2)
+        );
         assert_eq!(ready_no_docs_card["status"].as_str(), Some("ready"));
         assert_eq!(ready_no_docs_card["metrics"]["code_files"].as_u64(), Some(2));
         assert_eq!(ready_no_docs_card["metrics"]["code_symbols"].as_u64(), Some(8));
         assert_eq!(ready_no_docs_card["metrics"]["code_edges"].as_u64(), Some(12));
+        assert!(ready_no_docs_card["metrics"]["top_hotspot_file"].is_null());
+        assert_eq!(
+            ready_no_docs_card["metrics"]["circular_dependencies"].as_u64(),
+            Some(0)
+        );
     }
 
     #[test]

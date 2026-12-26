@@ -30,9 +30,12 @@
     agenticMode: null, // 'agentic' | 'raptor-build' | 'raptor-query'
     codeImpactIndex: null,
     blastRadius: null,
+    codeHotspots: null,
+    testRecommendations: null,
+    callChain: null,
     whyExplanation: null,
     decisions: null,
-    codeImpactMode: null, // 'build' | 'blast' | 'why' | 'decisions'
+    codeImpactMode: null, // 'build' | 'blast' | 'hotspots' | 'recommend-tests' | 'trace' | 'why' | 'decisions'
     benchmarkReport: null,
     flywheelReport: null,
     flywheelLedger: null,
@@ -1670,6 +1673,358 @@
       return;
     }
 
+    if (state.codeImpactMode === 'hotspots' && state.codeHotspots) {
+      const r = state.codeHotspots;
+      const hotspots = Array.isArray(r.hotspots)
+        ? r.hotspots
+        : Array.isArray(r.top_hotspots)
+          ? r.top_hotspots
+          : [];
+      const cycles = Array.isArray(r.circular_dependencies)
+        ? r.circular_dependencies
+        : Array.isArray(r.cycles)
+          ? r.cycles
+          : Array.isArray(r.dependency_cycles)
+            ? r.dependency_cycles
+            : [];
+      const summary = isThai() ? r.summary_th || r.summary_en : r.summary_en || r.summary_th;
+      const totalFiles = typeof r.total_files === 'number' ? r.total_files : null;
+      const totalEdges = typeof r.total_edges === 'number' ? r.total_edges : null;
+
+      let html =
+        '<div class="gov-item">' +
+        '<div class="gov-item-head">' +
+        '<strong>' +
+        esc(tr('Code Hotspots & Circular Dependencies', 'จุดเสี่ยงของโค้ดและการพึ่งพาแบบวนรอบ')) +
+        '</strong>' +
+        '<div class="token-meta-row">' +
+        '<span class="badge">' +
+        esc(fmtInt(hotspots.length) + ' ' + tr('hotspots', 'จุดเสี่ยง')) +
+        '</span>' +
+        '<span class="' +
+        (cycles.length > 0 ? 'badge-quarantined' : 'badge-verified') +
+        '">' +
+        esc(fmtInt(cycles.length) + ' ' + tr('cycles', 'วงจรวนรอบ')) +
+        '</span>' +
+        (totalFiles !== null
+          ? '<span class="badge">' +
+            esc(fmtInt(totalFiles) + ' ' + tr('files', 'ไฟล์')) +
+            '</span>'
+          : '') +
+        (totalEdges !== null
+          ? '<span class="badge">' +
+            esc(fmtInt(totalEdges) + ' ' + tr('edges', 'เส้นเชื่อม')) +
+            '</span>'
+          : '') +
+        '</div></div>' +
+        (summary ? '<div>' + esc(summary) + '</div>' : '') +
+        '</div>';
+
+      if (hotspots.length === 0) {
+        html +=
+          '<div class="gov-item"><div class="token-meta-row"><span>' +
+          esc(tr('No hotspot files detected.', 'ไม่พบไฟล์จุดเสี่ยง')) +
+          '</span></div></div>';
+      } else {
+        hotspots.slice(0, 20).forEach((h, idx) => {
+          const item = h && typeof h === 'object' ? h : { file_path: String(h || '') };
+          const filePath = item.file_path || item.file || item.path || '';
+          const fanIn =
+            typeof item.fan_in === 'number'
+              ? item.fan_in
+              : typeof item.in_degree === 'number'
+                ? item.in_degree
+                : null;
+          const fanOut =
+            typeof item.fan_out === 'number'
+              ? item.fan_out
+              : typeof item.out_degree === 'number'
+                ? item.out_degree
+                : null;
+          const score =
+            typeof item.hotspot_score === 'number'
+              ? item.hotspot_score
+              : typeof item.coupling_score === 'number'
+                ? item.coupling_score
+                : typeof item.risk_score === 'number'
+                  ? item.risk_score
+                  : typeof item.score === 'number'
+                    ? item.score
+                    : null;
+          const symCount =
+            typeof item.symbol_count === 'number'
+              ? item.symbol_count
+              : typeof item.symbols === 'number'
+                ? item.symbols
+                : null;
+          const routeCount = typeof item.route_count === 'number' ? item.route_count : null;
+          const mcpCount = typeof item.mcp_tool_count === 'number' ? item.mcp_tool_count : null;
+
+          html +=
+            '<div class="gov-item">' +
+            '<div class="gov-item-head">' +
+            '<strong>#' +
+            esc(fmtInt(idx + 1)) +
+            ' <code>' +
+            esc(filePath) +
+            '</code></strong>' +
+            '<div class="token-meta-row">' +
+            (item.risk_level ? statusBadgeHtml(item.risk_level) : '') +
+            (score !== null
+              ? '<span class="badge-drift">' +
+                esc(tr('Score', 'คะแนน') + ': ' + fmtNum(score, 2)) +
+                '</span>'
+              : '') +
+            '</div></div>' +
+            '<div class="token-meta-row">' +
+            (fanIn !== null
+              ? '<span class="badge">' + esc('fan-in: ' + fmtInt(fanIn)) + '</span>'
+              : '') +
+            (fanOut !== null
+              ? '<span class="badge">' + esc('fan-out: ' + fmtInt(fanOut)) + '</span>'
+              : '') +
+            (symCount !== null
+              ? '<span class="badge">' +
+                esc(tr('Symbols', 'สัญลักษณ์') + ': ' + fmtInt(symCount)) +
+                '</span>'
+              : '') +
+            (routeCount !== null && routeCount > 0
+              ? '<span class="badge">' +
+                esc(tr('Routes', 'เส้นทาง API') + ': ' + fmtInt(routeCount)) +
+                '</span>'
+              : '') +
+            (mcpCount !== null && mcpCount > 0
+              ? '<span class="badge">' + esc('MCP: ' + fmtInt(mcpCount)) + '</span>'
+              : '') +
+            '</div></div>';
+        });
+      }
+
+      if (cycles.length === 0) {
+        html +=
+          '<div class="gov-item"><div class="gov-item-head">' +
+          '<strong>' +
+          esc(tr('Circular Dependencies (Tarjan SCC)', 'การพึ่งพาแบบวนรอบ (Tarjan SCC)')) +
+          '</strong>' +
+          '<span class="badge-verified">' +
+          esc(tr('No cycles detected', 'ไม่พบวงจรวนรอบ')) +
+          '</span></div></div>';
+      } else {
+        html +=
+          '<div class="gov-item"><div class="gov-item-head">' +
+          '<strong>' +
+          esc(tr('Circular Dependencies (Tarjan SCC)', 'การพึ่งพาแบบวนรอบ (Tarjan SCC)')) +
+          '</strong>' +
+          '<span class="badge-quarantined">' +
+          esc(fmtInt(cycles.length) + ' ' + tr('SCC cycle(s)', 'วงจร SCC')) +
+          '</span></div>';
+        cycles.slice(0, 20).forEach((c, idx) => {
+          const nodes = Array.isArray(c)
+            ? c
+            : Array.isArray(c && c.files)
+              ? c.files
+              : Array.isArray(c && c.nodes)
+                ? c.nodes
+                : Array.isArray(c && c.cycle)
+                  ? c.cycle
+                  : [];
+          const loopNodes =
+            nodes.length > 1 && nodes[0] !== nodes[nodes.length - 1]
+              ? nodes.concat([nodes[0]])
+              : nodes;
+          const chainText = loopNodes.map((n) => String(n)).join(' → ');
+          const sev = c && typeof c === 'object' ? c.severity || c.risk_level : '';
+          html +=
+            '<div class="token-meta-row" style="margin-top:6px;">' +
+            '<span class="badge-quarantined">' +
+            esc(
+              tr('Cycle', 'วงจร') +
+                ' #' +
+                fmtInt(idx + 1) +
+                ' (' +
+                fmtInt(nodes.length) +
+                ')'
+            ) +
+            '</span>' +
+            (sev ? statusBadgeHtml(sev) : '') +
+            '<code>' +
+            esc(chainText || '—') +
+            '</code></div>';
+        });
+        html += '</div>';
+      }
+
+      out.innerHTML = html;
+      return;
+    }
+
+    if (state.codeImpactMode === 'recommend-tests' && state.testRecommendations) {
+      const rec = state.testRecommendations;
+      const tests = Array.isArray(rec.recommended_tests)
+        ? rec.recommended_tests
+        : Array.isArray(rec.tests)
+          ? rec.tests
+          : [];
+      const changed = Array.isArray(rec.changed_files) ? rec.changed_files : [];
+      const summary = isThai() ? rec.summary_th || rec.summary_en : rec.summary_en || rec.summary_th;
+
+      let html =
+        '<div class="gov-item">' +
+        '<div class="gov-item-head">' +
+        '<strong>' +
+        esc(tr('Recommended Tests', 'เทสต์ที่แนะนำให้รัน')) +
+        '</strong>' +
+        '<div class="token-meta-row">' +
+        '<span class="badge-verified">' +
+        esc(fmtInt(tests.length) + ' ' + tr('tests', 'เทสต์')) +
+        '</span>' +
+        (typeof rec.max_hops === 'number'
+          ? '<span class="badge">' +
+            esc(tr('Hops', 'ฮอป') + ': ' + fmtInt(rec.max_hops)) +
+            '</span>'
+          : '') +
+        '</div></div>' +
+        (summary ? '<div>' + esc(summary) + '</div>' : '') +
+        renderTagList(tr('Changed Files', 'ไฟล์ที่เปลี่ยนแปลง'), changed) +
+        '</div>';
+
+      if (tests.length === 0) {
+        html +=
+          '<div class="gov-item"><div class="token-meta-row"><span>' +
+          esc(tr('No affected tests matched the changed files.', 'ไม่พบเทสต์ที่ได้รับผลกระทบจากไฟล์ที่ระบุ')) +
+          '</span></div></div>';
+      } else {
+        tests.slice(0, 25).forEach((t) => {
+          const item = t && typeof t === 'object' ? t : { test_file: String(t || '') };
+          const testFile = item.test_file || item.file_path || item.file || item.path || '';
+          const hops =
+            typeof item.min_hops === 'number'
+              ? item.min_hops
+              : typeof item.hops === 'number'
+                ? item.hops
+                : typeof item.distance === 'number'
+                  ? item.distance
+                  : null;
+          const score = typeof item.score === 'number' ? item.score : null;
+          const priority = item.priority || item.risk_level || '';
+          const reasons = Array.isArray(item.triggered_by)
+            ? item.triggered_by
+            : Array.isArray(item.matched_changed_files)
+              ? item.matched_changed_files
+              : Array.isArray(item.reasons)
+                ? item.reasons
+                : [];
+          html +=
+            '<div class="gov-item">' +
+            '<div class="gov-item-head">' +
+            '<code>' +
+            esc(testFile) +
+            '</code>' +
+            '<div class="token-meta-row">' +
+            (priority ? statusBadgeHtml(priority) : '') +
+            (hops !== null
+              ? '<span class="badge">' +
+                esc(fmtInt(hops) + ' ' + tr('hop(s)', 'ฮอป')) +
+                '</span>'
+              : '') +
+            (score !== null
+              ? '<span class="badge">' + esc(fmtNum(score, 2)) + '</span>'
+              : '') +
+            '</div></div>' +
+            (item.reason ? '<div>' + esc(item.reason) + '</div>' : '') +
+            renderTagList(tr('Triggered By', 'เชื่อมโยงจาก'), reasons) +
+            '</div>';
+        });
+      }
+
+      out.innerHTML = html;
+      return;
+    }
+
+    if (state.codeImpactMode === 'trace' && state.callChain) {
+      const trc = state.callChain;
+      const pathFiles = Array.isArray(trc.path)
+        ? trc.path
+        : Array.isArray(trc.files)
+          ? trc.files
+          : Array.isArray(trc.chain)
+            ? trc.chain
+            : [];
+      const steps = Array.isArray(trc.steps)
+        ? trc.steps
+        : Array.isArray(trc.edges)
+          ? trc.edges
+          : [];
+      const found =
+        trc.found !== undefined
+          ? Boolean(trc.found)
+          : trc.reachable !== undefined
+            ? Boolean(trc.reachable)
+            : pathFiles.length > 0 || steps.length > 0;
+      const summary = isThai() ? trc.summary_th || trc.summary_en : trc.summary_en || trc.summary_th;
+      const fromLabel = trc.from || trc.source || '';
+      const toLabel = trc.to || trc.target || '';
+      const hopCount =
+        typeof trc.hops === 'number'
+          ? trc.hops
+          : typeof trc.hop_count === 'number'
+            ? trc.hop_count
+            : steps.length > 0
+              ? steps.length
+              : pathFiles.length > 1
+                ? pathFiles.length - 1
+                : 0;
+
+      let html =
+        '<div class="gov-item">' +
+        '<div class="gov-item-head">' +
+        '<strong>' +
+        esc(tr('Call Chain Trace', 'รอยเส้นทางการเรียกใช้งาน') + ': ' + fromLabel + ' → ' + toLabel) +
+        '</strong>' +
+        '<div class="token-meta-row">' +
+        statusBadgeHtml(found ? 'resolved' : 'warning') +
+        '<span class="badge">' +
+        esc(fmtInt(hopCount) + ' ' + tr('hop(s)', 'ฮอป')) +
+        '</span></div></div>' +
+        (summary ? '<div>' + esc(summary) + '</div>' : '');
+
+      if (pathFiles.length > 0) {
+        html +=
+          '<div class="token-meta-row" style="margin-top:6px;"><code>' +
+          esc(pathFiles.map((p) => String(p)).join(' → ')) +
+          '</code></div>';
+      }
+
+      if (steps.length > 0) {
+        html += '<div style="margin-top:8px;">';
+        steps.slice(0, 20).forEach((st) => {
+          if (typeof st === 'string') {
+            html += '<div class="token-meta-row"><code>' + esc(st) + '</code></div>';
+            return;
+          }
+          const src = st.from_file || st.from || st.source || '';
+          const dst = st.to_file || st.to || st.target || '';
+          const rel = st.relation || st.kind || '->';
+          const ref = st.symbol_or_ref || st.symbol || '';
+          const edgeLabel = ref ? rel + ': ' + ref : rel;
+          html +=
+            '<div class="token-meta-row"><code>' +
+            esc(src + ' —[' + edgeLabel + ']→ ' + dst) +
+            '</code></div>';
+        });
+        html += '</div>';
+      } else if (!found && !summary) {
+        html +=
+          '<div class="token-meta-row"><span>' +
+          esc(tr('No call chain path found within the hop limit.', 'ไม่พบเส้นทางการเรียกใช้งานภายในจำนวนฮอปที่กำหนด')) +
+          '</span></div>';
+      }
+
+      html += '</div>';
+      out.innerHTML = html;
+      return;
+    }
+
     if (state.codeImpactMode === 'why' && state.whyExplanation) {
       const w = state.whyExplanation;
       const answer = isThai() ? w.answer_th || w.answer_en : w.answer_en || w.answer_th;
@@ -1788,7 +2143,12 @@
           return null;
         }
       },
-      [byId('bp-code-blast-btn'), byId('bp-explain-why-btn'), byId('bp-decisions-btn')]
+      [
+        byId('bp-code-blast-btn'),
+        byId('bp-code-hotspots-btn'),
+        byId('bp-explain-why-btn'),
+        byId('bp-decisions-btn'),
+      ]
     );
   }
 
@@ -1821,8 +2181,151 @@
           return null;
         }
       },
-      [byId('bp-code-build-btn'), byId('bp-explain-why-btn'), byId('bp-decisions-btn')]
+      [
+        byId('bp-code-build-btn'),
+        byId('bp-code-hotspots-btn'),
+        byId('bp-explain-why-btn'),
+        byId('bp-decisions-btn'),
+      ]
     );
+  }
+
+  async function loadCodeHotspots(topK) {
+    if (!guardLiveMode()) return null;
+    const rawTopK = topK && typeof topK === 'object' ? topK.top_k : topK;
+    const parsedTopK = Number(rawTopK);
+    const effectiveTopK =
+      Number.isFinite(parsedTopK) && parsedTopK > 0 ? Math.floor(parsedTopK) : 15;
+    const btn = byId('bp-code-hotspots-btn');
+    return withBusyLock(
+      'bp-code-hotspots',
+      btn,
+      tr('Analyzing…', 'กำลังวิเคราะห์…'),
+      async () => {
+        try {
+          const report = await apiJson('/api/code/impact/hotspots', {
+            method: 'POST',
+            body: { top_k: effectiveTopK },
+          });
+          state.codeHotspots = report;
+          state.codeImpactMode = 'hotspots';
+          renderCodeImpactPanel();
+          return report;
+        } catch (err) {
+          renderPanelError(
+            byId('bp-code-impact-out'),
+            err,
+            tr('Code Hotspots & Cycles', 'จุดเสี่ยงและวงจรการพึ่งพา')
+          );
+          return null;
+        }
+      },
+      [
+        byId('bp-code-build-btn'),
+        byId('bp-code-blast-btn'),
+        byId('bp-explain-why-btn'),
+        byId('bp-decisions-btn'),
+      ]
+    );
+  }
+
+  async function recommendTests(changedFiles, maxHops) {
+    if (!guardLiveMode()) return null;
+    let rawFiles = changedFiles;
+    let rawMaxHops = maxHops;
+    if (changedFiles && typeof changedFiles === 'object' && !Array.isArray(changedFiles)) {
+      rawFiles = changedFiles.changed_files;
+      if (rawMaxHops === undefined) rawMaxHops = changedFiles.max_hops;
+    }
+    let files = [];
+    if (Array.isArray(rawFiles)) {
+      files = rawFiles.map((f) => String(f || '').trim()).filter(Boolean);
+    } else if (typeof rawFiles === 'string') {
+      files = rawFiles
+        .split(/[\n,]/)
+        .map((f) => f.trim())
+        .filter(Boolean);
+    } else {
+      const fallback = readInput('bp-code-target');
+      if (fallback) {
+        files = fallback
+          .split(/[\n,]/)
+          .map((f) => f.trim())
+          .filter(Boolean);
+      }
+    }
+    if (files.length === 0) {
+      toast(
+        tr('Provide at least one changed file path first.', 'กรุณาระบุพาธไฟล์ที่เปลี่ยนแปลงอย่างน้อย 1 ไฟล์ก่อน'),
+        'warn'
+      );
+      return null;
+    }
+    const parsedHops = Number(rawMaxHops);
+    const effectiveHops =
+      Number.isFinite(parsedHops) && parsedHops > 0 ? Math.floor(parsedHops) : 3;
+    return withBusyLock('bp-code-recommend-tests', null, '', async () => {
+      try {
+        const report = await apiJson('/api/code/impact/recommend-tests', {
+          method: 'POST',
+          body: { changed_files: files, max_hops: effectiveHops },
+        });
+        state.testRecommendations = report;
+        state.codeImpactMode = 'recommend-tests';
+        renderCodeImpactPanel();
+        return report;
+      } catch (err) {
+        renderPanelError(
+          byId('bp-code-impact-out'),
+          err,
+          tr('Recommend Tests', 'แนะนำเทสต์ที่เกี่ยวข้อง')
+        );
+        return null;
+      }
+    });
+  }
+
+  async function traceCodeCallChain(from, to, maxHops) {
+    if (!guardLiveMode()) return null;
+    let rawFrom = from;
+    let rawTo = to;
+    let rawMaxHops = maxHops;
+    if (from && typeof from === 'object') {
+      rawFrom = from.from;
+      rawTo = from.to;
+      if (rawMaxHops === undefined) rawMaxHops = from.max_hops;
+    }
+    const fromVal = String(rawFrom == null ? '' : rawFrom).trim();
+    const toVal = String(rawTo == null ? '' : rawTo).trim();
+    if (!fromVal || !toVal) {
+      toast(
+        tr('Provide both source and target files/symbols to trace.', 'กรุณาระบุทั้งต้นทางและปลายทางเพื่อติดตามเส้นทางการเรียก'),
+        'warn'
+      );
+      return null;
+    }
+    const parsedHops = Number(rawMaxHops);
+    const effectiveHops =
+      Number.isFinite(parsedHops) && parsedHops > 0 ? Math.floor(parsedHops) : 6;
+    return withBusyLock('bp-code-trace', null, '', async () => {
+      try {
+        const report = await apiJson('/api/code/impact/trace', {
+          method: 'POST',
+          body: { from: fromVal, to: toVal, max_hops: effectiveHops },
+        });
+        state.callChain = report;
+        state.codeImpactMode = 'trace';
+        renderCodeImpactPanel();
+        return report;
+      } catch (err) {
+        renderPanelError(
+          byId('bp-code-impact-out'),
+          err,
+          tr('Trace Call Chain', 'ติดตามเส้นทางการเรียกใช้งาน')
+        );
+        return null;
+      }
+    });
   }
 
   async function explainWhy(opts) {
@@ -1856,7 +2359,12 @@
           return null;
         }
       },
-      [byId('bp-code-build-btn'), byId('bp-code-blast-btn'), byId('bp-decisions-btn')]
+      [
+        byId('bp-code-build-btn'),
+        byId('bp-code-blast-btn'),
+        byId('bp-code-hotspots-btn'),
+        byId('bp-decisions-btn'),
+      ]
     );
   }
 
@@ -1883,7 +2391,12 @@
           return null;
         }
       },
-      [byId('bp-code-build-btn'), byId('bp-code-blast-btn'), byId('bp-explain-why-btn')]
+      [
+        byId('bp-code-build-btn'),
+        byId('bp-code-blast-btn'),
+        byId('bp-code-hotspots-btn'),
+        byId('bp-explain-why-btn'),
+      ]
     );
   }
 
@@ -2457,6 +2970,7 @@
     // Panel 5: Code Impact & Decision Lineage
     bindClick('bp-code-build-btn', () => buildCodeImpact());
     bindClick('bp-code-blast-btn', () => runBlastRadius());
+    bindClick('bp-code-hotspots-btn', () => loadCodeHotspots());
     bindClick('bp-explain-why-btn', () => explainWhy());
     bindClick('bp-decisions-btn', () => loadDecisions());
     bindEnter('bp-code-target', () => runBlastRadius());
@@ -2564,6 +3078,9 @@
     queryRaptor,
     buildCodeImpact,
     runBlastRadius,
+    loadCodeHotspots,
+    recommendTests,
+    traceCodeCallChain,
     explainWhy,
     loadDecisions,
     runBenchmark,
