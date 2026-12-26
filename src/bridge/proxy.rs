@@ -842,6 +842,60 @@ pub async fn handle_chat_completions_scoped(
     handle_chat_completions_inner(paths, req, Some(scopes)).await
 }
 
+/// Best-effort telemetry helper that logs a `LowConfidenceMiss` flywheel event
+/// when retrieval produces no hits or its top hit falls below `min_score`.
+///
+/// Returns `false` if `query` is blank, if the top hit has a finite score
+/// `>= min_score`, or if the scoped flywheel write fails.
+pub fn maybe_log_proxy_low_confidence(
+    paths: &StorePaths,
+    query: &str,
+    hits: &[crate::brain::types::RagHit],
+    namespace: Option<&str>,
+    allowed_scopes: Option<&[String]>,
+    min_score: f64,
+) -> bool {
+    let trimmed_query = query.trim();
+    if trimmed_query.is_empty()
+        || hits
+            .first()
+            .is_some_and(|h| h.score.is_finite() && h.score >= min_score)
+    {
+        return false;
+    }
+
+    let safe_query = redact_error_text(trimmed_query);
+    if safe_query.trim().is_empty() {
+        return false;
+    }
+
+    let wrong_chunk_ids: Vec<String> = hits
+        .iter()
+        .take(3)
+        .map(|h| h.chunk.id.trim())
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .collect();
+    let top_score = hits
+        .first()
+        .and_then(|h| h.score.is_finite().then_some(h.score));
+
+    let req = crate::bridge::flywheel::LogFeedbackRequest {
+        kind: crate::bridge::flywheel::FeedbackKind::LowConfidenceMiss,
+        query: safe_query,
+        namespace: namespace.map(str::to_string),
+        expected_answer: None,
+        correct_chunk_ids: Vec::new(),
+        wrong_chunk_ids,
+        bad_answer: None,
+        top_score,
+        agent_id: Some("openai_proxy".to_string()),
+        note: None,
+    };
+
+    crate::bridge::flywheel::log_retrieval_feedback_scoped(paths, req, allowed_scopes).is_ok()
+}
+
 async fn handle_chat_completions_inner(
     paths: &StorePaths,
     req: BrainProxyChatRequest,
@@ -4743,5 +4797,212 @@ mod tests {
                 .unwrap();
         assert_eq!(override_resp["panyaforge_context"]["mode"], "bm25");
         assert_eq!(override_resp["panyaforge_context"]["retrieved_mode"], "bm25");
+    }
+
+    fn make_test_rag_hit(
+        chunk_id: &str,
+        rank: usize,
+        score: f64,
+        namespace: &str,
+    ) -> crate::brain::types::RagHit {
+        crate::brain::types::RagHit {
+            rank,
+            chunk: BrainChunk {
+                id: chunk_id.to_string(),
+                doc_id: format!("doc-{chunk_id}"),
+                doc_title: format!("Title {chunk_id}"),
+                kind: crate::brain::types::BrainDocKind::Markdown,
+                namespace: namespace.to_string(),
+                source: "test".to_string(),
+                source_path: None,
+                section: String::new(),
+                chunk_index: 0,
+                total_chunks: 1,
+                text: format!("Snippet for {chunk_id}"),
+                token_estimate: 5,
+                char_start: 0,
+                char_end: 20,
+                tags: Vec::new(),
+                created_at: "2026-12-26T00:00:00Z".to_string(),
+                content_hash: format!("hash-{chunk_id}"),
+            },
+            score,
+            bm25_score: score,
+            vector_score: 0.0,
+            graph_score: 0.0,
+            citation_id: format!("[{rank}]"),
+            matched_terms: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn test_maybe_log_proxy_low_confidence_high_score_skip_and_low_score_record() {
+        let tmp = tempdir().unwrap();
+        let paths = StorePaths::from_root(tmp.path().join("panyaforge"));
+        paths.ensure_dirs().unwrap();
+
+        let high_hits = [make_test_rag_hit("chunk-hi", 1, 0.85, "alpha")];
+        let boundary_hits = [make_test_rag_hit("chunk-eq", 1, 0.50, "alpha")];
+
+        // Blank query and scores >= min_score are skipped without logging.
+        assert!(!maybe_log_proxy_low_confidence(
+            &paths,
+            "   ",
+            &[],
+            Some("alpha"),
+            None,
+            0.50
+        ));
+        assert!(!maybe_log_proxy_low_confidence(
+            &paths,
+            "Where is the failover runbook?",
+            &high_hits,
+            Some("alpha"),
+            None,
+            0.50
+        ));
+        assert!(!maybe_log_proxy_low_confidence(
+            &paths,
+            "Where is the failover runbook?",
+            &boundary_hits,
+            Some("alpha"),
+            None,
+            0.50
+        ));
+        let skipped = crate::bridge::flywheel::list_retrieval_feedback_scoped(
+            &paths,
+            Some("alpha"),
+            Some(crate::bridge::flywheel::FeedbackKind::LowConfidenceMiss),
+            10,
+            None,
+        )
+        .unwrap();
+        assert!(skipped.is_empty());
+
+        // Low-score hits log LowConfidenceMiss capped to the top 3 wrong_chunk_ids.
+        let low_hits = [
+            make_test_rag_hit("chunk-1", 1, 0.22, "alpha"),
+            make_test_rag_hit("chunk-2", 2, 0.18, "alpha"),
+            make_test_rag_hit("chunk-3", 3, 0.11, "alpha"),
+            make_test_rag_hit("chunk-4", 4, 0.05, "alpha"),
+        ];
+        assert!(maybe_log_proxy_low_confidence(
+            &paths,
+            "Where is the failover runbook?",
+            &low_hits,
+            Some("alpha"),
+            None,
+            0.50
+        ));
+
+        let recorded = crate::bridge::flywheel::list_retrieval_feedback_scoped(
+            &paths,
+            Some("alpha"),
+            Some(crate::bridge::flywheel::FeedbackKind::LowConfidenceMiss),
+            10,
+            None,
+        )
+        .unwrap();
+        assert_eq!(recorded.len(), 1);
+        let ev = &recorded[0];
+        assert!(matches!(
+            ev.kind,
+            crate::bridge::flywheel::FeedbackKind::LowConfidenceMiss
+        ));
+        assert_eq!(ev.query, "Where is the failover runbook?");
+        assert_eq!(ev.agent_id.as_deref(), Some("openai_proxy"));
+        assert_eq!(ev.wrong_chunk_ids, ["chunk-1", "chunk-2", "chunk-3"]);
+        assert!(ev.top_score.is_some_and(|s| (s - 0.22).abs() < 1e-9));
+
+        // Empty hits also log a LowConfidenceMiss with empty wrong_chunk_ids and top_score = None.
+        assert!(maybe_log_proxy_low_confidence(
+            &paths,
+            "Unindexed architecture question?",
+            &[],
+            Some("empty_ns"),
+            None,
+            0.50
+        ));
+        let empty_recorded = crate::bridge::flywheel::list_retrieval_feedback_scoped(
+            &paths,
+            Some("empty_ns"),
+            Some(crate::bridge::flywheel::FeedbackKind::LowConfidenceMiss),
+            10,
+            None,
+        )
+        .unwrap();
+        assert_eq!(empty_recorded.len(), 1);
+        assert!(empty_recorded[0].wrong_chunk_ids.is_empty());
+        assert!(empty_recorded[0].top_score.is_none());
+        assert_eq!(empty_recorded[0].agent_id.as_deref(), Some("openai_proxy"));
+    }
+
+    #[test]
+    fn test_maybe_log_proxy_low_confidence_secret_redaction_and_scope_safety() {
+        let tmp = tempdir().unwrap();
+        let paths = StorePaths::from_root(tmp.path().join("panyaforge"));
+        paths.ensure_dirs().unwrap();
+
+        let alpha_scopes = ["alpha".to_string()];
+        let empty_scopes: &[String] = &[];
+        let low_hits = [make_test_rag_hit("chunk-low", 1, 0.10, "alpha")];
+
+        let leaky_query = "Lookup token sk-proj-secret1234567890abcdefghij \
+                           Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456ghi789 \
+                           api_key=super_secret_token_999";
+
+        // Authorized scoped write succeeds and redacts secrets before storage.
+        assert!(maybe_log_proxy_low_confidence(
+            &paths,
+            leaky_query,
+            &low_hits,
+            Some("alpha"),
+            Some(alpha_scopes.as_slice()),
+            0.50
+        ));
+
+        let alpha_events = crate::bridge::flywheel::list_retrieval_feedback_scoped(
+            &paths,
+            Some("alpha"),
+            Some(crate::bridge::flywheel::FeedbackKind::LowConfidenceMiss),
+            10,
+            Some(alpha_scopes.as_slice()),
+        )
+        .unwrap();
+        assert_eq!(alpha_events.len(), 1);
+        let ev = &alpha_events[0];
+        assert_eq!(ev.agent_id.as_deref(), Some("openai_proxy"));
+        assert!(ev.query.contains("[REDACTED]"));
+        assert!(!ev.query.contains("sk-proj-secret1234567890abcdefghij"));
+        assert!(!ev.query.contains("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"));
+        assert!(!ev.query.contains("super_secret_token_999"));
+
+        // Out-of-scope namespace and empty scope allowlist fail closed and return false.
+        assert!(!maybe_log_proxy_low_confidence(
+            &paths,
+            "Cross-tenant probe for beta secrets",
+            &low_hits,
+            Some("beta"),
+            Some(alpha_scopes.as_slice()),
+            0.50
+        ));
+        assert!(!maybe_log_proxy_low_confidence(
+            &paths,
+            "Empty scope probe",
+            &low_hits,
+            Some("alpha"),
+            Some(empty_scopes),
+            0.50
+        ));
+
+        let beta_events = crate::bridge::flywheel::list_retrieval_feedback_scoped(
+            &paths,
+            Some("beta"),
+            None,
+            10,
+            None,
+        )
+        .unwrap();
+        assert!(beta_events.is_empty());
     }
 }

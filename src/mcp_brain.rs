@@ -17,6 +17,7 @@ use crate::brain::types::{
     GraphQueryRequest, GraphQueryResponse, KnowledgeGraphSnapshot, MemoryKind, RagEvalCase,
     RagEvalReport, RagHit, RagQueryRequest, RecallQuery, RememberRequest, RetrievalMode,
 };
+use crate::bridge::flywheel::{FeedbackKind, FlywheelRunConfig, LogFeedbackRequest};
 use crate::config::StorePaths;
 use crate::corpus::catalog::CatalogSearchFilter;
 use crate::corpus::license_gate::{LicenseCheckRequest, LicenseTier};
@@ -145,6 +146,33 @@ const MAX_PHASE28_REPO_DIR_BYTES: usize = 4_096;
 const MAX_PHASE28_TOPIC_CHARS: usize = 4_096;
 const MAX_PHASE28_SCOPE_CHARS: usize = 128;
 
+const DEFAULT_FEEDBACK_LIST_LIMIT: usize = 50;
+const MIN_FEEDBACK_LIST_LIMIT: usize = 1;
+const MAX_FEEDBACK_LIST_LIMIT: usize = 200;
+const DEFAULT_FLYWHEEL_EVAL_CASES: usize = 16;
+const MIN_FLYWHEEL_EVAL_CASES: usize = 1;
+const MAX_FLYWHEEL_EVAL_CASES: usize = 100;
+const DEFAULT_FLYWHEEL_MIN_GAIN: f64 = -0.02;
+const MIN_FLYWHEEL_MIN_GAIN: f64 = -1.0;
+const MAX_FLYWHEEL_MIN_GAIN: f64 = 1.0;
+const DEFAULT_FLYWHEEL_LEDGER_LIMIT: usize = 50;
+const MIN_FLYWHEEL_LEDGER_LIMIT: usize = 1;
+const MAX_FLYWHEEL_LEDGER_LIMIT: usize = 200;
+const MAX_PHASE29_QUERY_CHARS: usize = 4_096;
+const MAX_PHASE29_ANSWER_CHARS: usize = 16_384;
+const MAX_PHASE29_NOTE_CHARS: usize = 4_096;
+const MAX_PHASE29_NAMESPACE_CHARS: usize = 128;
+const MAX_PHASE29_AGENT_CHARS: usize = 128;
+const MAX_PHASE29_CHUNK_IDS: usize = 64;
+const MAX_PHASE29_CHUNK_ID_CHARS: usize = 256;
+
+const FEEDBACK_KIND_ENUM: &[&str] = &[
+    "low_confidence_miss",
+    "user_correction",
+    "wrong_citation",
+    "positive_signal",
+];
+
 const BLACKBOARD_KIND_ENUM: &[&str] = &["finding", "task_claim", "warning", "artifact", "question"];
 
 const MEMORY_KIND_ENUM: &[&str] = &[
@@ -171,11 +199,12 @@ const DOC_KIND_ENUM: &[&str] = &[
     "html_page",
 ];
 
-/// Returns JSON-Schema MCP tool definitions for all 42 Universal Second Brain,
+/// Returns JSON-Schema MCP tool definitions for all 44 Universal Second Brain,
 /// Hybrid RAG, Agentic RAG, Hierarchical RAPTOR, GraphRAG, Code Impact,
-/// Decision Lineage (Explain-Why), Bi-Temporal Time-Travel, Sleep Consolidation,
-/// Procedural Skill Mining, Unified Search, Governance, Multi-Agent Blackboard,
-/// Live Vault Watcher, Corpus Factory, and Brain-to-Factory Bridge tools.
+/// Decision Lineage (Explain-Why), Closed-Loop Retrieval Feedback & Self-Improving
+/// Flywheel, Bi-Temporal Time-Travel, Sleep Consolidation, Procedural Skill Mining,
+/// Unified Search, Governance, Multi-Agent Blackboard, Live Vault Watcher,
+/// Corpus Factory, and Brain-to-Factory Bridge tools.
 pub fn brain_tool_definitions() -> Vec<Value> {
     vec![
         json!({
@@ -1673,6 +1702,121 @@ pub fn brain_tool_definitions() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "panyaforge_feedback_log",
+            "description": "Log or inspect retrieval misses, user corrections, wrong citations, or positive signals to feed the closed-loop self-improving fine-tuning flywheel (scoped fail-closed, secret-redacted).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["log", "list"],
+                        "default": "log",
+                        "description": "Feedback operation: 'log' (default; record a feedback event; requires write permission) or 'list' (inspect logged feedback events; read-only safe, strictly scoped)"
+                    },
+                    "kind": {
+                        "type": "string",
+                        "enum": FEEDBACK_KIND_ENUM,
+                        "description": "Feedback signal category: low_confidence_miss, user_correction, wrong_citation, or positive_signal (required when action='log'; optional filter when action='list')"
+                    },
+                    "query": {
+                        "type": "string",
+                        "description": "User query that triggered retrieval (required when action='log'; max 4096 chars)"
+                    },
+                    "namespace": {
+                        "type": "string",
+                        "description": "Optional namespace/scope (max 128 chars; required and must be within allowed_scopes for guest writes, filtered within allowed_scopes for guest reads)"
+                    },
+                    "expected_answer": {
+                        "type": "string",
+                        "description": "Expected or corrected answer text for action='log' (max 16384 chars; secrets redacted)"
+                    },
+                    "bad_answer": {
+                        "type": "string",
+                        "description": "Incorrect or low-quality answer produced by retrieval for action='log' (max 16384 chars; secrets redacted)"
+                    },
+                    "correct_chunk_ids": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Chunk IDs that should have been retrieved/cited (max 64 items)"
+                    },
+                    "wrong_chunk_ids": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Chunk IDs that were wrongly retrieved or cited as hard negatives (max 64 items)"
+                    },
+                    "top_score": {
+                        "type": "number",
+                        "description": "Top retrieval similarity/ranking score observed for the query"
+                    },
+                    "agent_id": {
+                        "type": "string",
+                        "description": "Identifier of the agent or client reporting feedback (max 128 chars)"
+                    },
+                    "note": {
+                        "type": "string",
+                        "description": "Optional diagnostic note or context (max 4096 chars; secrets redacted)"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": MIN_FEEDBACK_LIST_LIMIT,
+                        "maximum": MAX_FEEDBACK_LIST_LIMIT,
+                        "default": DEFAULT_FEEDBACK_LIST_LIMIT,
+                        "description": "Maximum feedback events to return for action='list' (clamped to 1..=200, default 50)"
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "panyaforge_flywheel_run",
+            "description": "Run the closed-loop self-improving flywheel (action: \"run\" for full mine + A/B regression gate + ledger, \"mine\" to mine hard-negative triplets/DPO/SFT, \"ledger\" to inspect historical cycles).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["run", "mine", "ledger"],
+                        "default": "run",
+                        "description": "Flywheel operation: 'run' (default; master-only full mine + A/B regression gate + ledger), 'mine' (mine hard-negative triplets/DPO/SFT; persisting datasets requires master privileges), or 'ledger' (inspect historical flywheel cycle ledger; read-only safe, strictly scoped)"
+                    },
+                    "namespace": {
+                        "type": "string",
+                        "description": "Optional namespace/scope filter (max 128 chars; for guest tokens must be within allowed_scopes)"
+                    },
+                    "max_eval_cases": {
+                        "type": "integer",
+                        "minimum": MIN_FLYWHEEL_EVAL_CASES,
+                        "maximum": MAX_FLYWHEEL_EVAL_CASES,
+                        "default": DEFAULT_FLYWHEEL_EVAL_CASES,
+                        "description": "Maximum A/B regression evaluation cases for action='run' (clamped to 1..=100, default 16)"
+                    },
+                    "min_gain_threshold": {
+                        "type": "number",
+                        "minimum": MIN_FLYWHEEL_MIN_GAIN,
+                        "maximum": MAX_FLYWHEEL_MIN_GAIN,
+                        "default": DEFAULT_FLYWHEEL_MIN_GAIN,
+                        "description": "Minimum allowed A/B quality delta threshold for the regression gate (clamped to -1.0..=1.0, default -0.02)"
+                    },
+                    "write_datasets": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Persist mined hard-negative/DPO/SFT datasets to disk (default true for action='run', default false for action='mine'; writing datasets on action='mine' requires master privileges unless dry_run=true)"
+                    },
+                    "dry_run": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Preview without writing datasets or appending to the flywheel ledger (default false)"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": MIN_FLYWHEEL_LEDGER_LIMIT,
+                        "maximum": MAX_FLYWHEEL_LEDGER_LIMIT,
+                        "default": DEFAULT_FLYWHEEL_LEDGER_LIMIT,
+                        "description": "Maximum ledger entries to return for action='ledger' (clamped to 1..=200, default 50)"
+                    }
+                }
+            }
+        }),
     ]
 }
 
@@ -1706,11 +1850,11 @@ fn is_mutating_brain_tool(name: &str) -> bool {
     )
 }
 
-/// Dispatches an MCP `tools/call` invocation if `name` is one of the 42
+/// Dispatches an MCP `tools/call` invocation if `name` is one of the 44
 /// Second Brain / Hybrid RAG / Agentic RAG / RAPTOR / GraphRAG / Code Impact /
-/// Decision Lineage (Explain-Why) / Bi-Temporal / Consolidation / Skills /
-/// Governance / Blackboard / Watcher / Corpus / Unified Search / Bridge tools,
-/// running with unrestricted local open authorization.
+/// Decision Lineage (Explain-Why) / Retrieval Feedback & Flywheel / Bi-Temporal /
+/// Consolidation / Skills / Governance / Blackboard / Watcher / Corpus /
+/// Unified Search / Bridge tools, running with unrestricted local open authorization.
 ///
 /// - Returns `None` when `name` is not handled by this module.
 /// - Returns `Some(Ok(result))` formatted with standard MCP `content` + `structuredContent`.
@@ -1724,11 +1868,11 @@ pub fn try_handle_brain_tool(
     try_handle_brain_tool_scoped(paths, name, args, &AuthContext::LocalOpen)
 }
 
-/// Auth-aware scoped MCP `tools/call` dispatcher for all 42 Second Brain,
+/// Auth-aware scoped MCP `tools/call` dispatcher for all 44 Second Brain,
 /// Hybrid RAG, Agentic RAG, Hierarchical RAPTOR, GraphRAG, Code Impact,
-/// Decision Lineage (Explain-Why), Bi-Temporal, Consolidation, Procedural Skills,
-/// Governance, Blackboard, Live Vault Watcher, Corpus Factory, Unified Search,
-/// and Bridge tools.
+/// Decision Lineage (Explain-Why), Retrieval Feedback & Flywheel, Bi-Temporal,
+/// Consolidation, Procedural Skills, Governance, Blackboard, Live Vault Watcher,
+/// Corpus Factory, Unified Search, and Bridge tools.
 ///
 /// Enforces fail-closed guest token rules when `auth` is [`AuthContext::Guest`]:
 /// - Rejects admin-only tools (`token_manage`, `exclude`, `learn`, `review`, `backup`,
@@ -1798,6 +1942,8 @@ pub fn try_handle_brain_tool_scoped(
         "panyaforge_raptor_query" => handle_raptor_query(paths, args, auth),
         "panyaforge_code_impact" => handle_code_impact(paths, args, auth),
         "panyaforge_explain_why" => handle_explain_why(paths, args, auth),
+        "panyaforge_feedback_log" => handle_feedback_log(paths, args, auth),
+        "panyaforge_flywheel_run" => handle_flywheel_run(paths, args, auth),
         _ => return None,
     };
 
@@ -4184,6 +4330,260 @@ fn handle_explain_why(
 }
 
 // ============================================================================
+// Phase 29 Tool Handlers (Closed-Loop Retrieval Feedback & Self-Improving Flywheel)
+// ============================================================================
+
+fn handle_feedback_log(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<Value, String> {
+    let action = match optional_string(args, "action")? {
+        Some(raw) => parse_feedback_log_action(raw)?,
+        None => "log",
+    };
+    let namespace = optional_string(args, "namespace")?;
+    if let Some(ns) = namespace {
+        check_max_chars(ns, "namespace", MAX_PHASE29_NAMESPACE_CHARS)?;
+    }
+
+    match action {
+        "log" => {
+            if !auth.can_write() {
+                return Err(
+                    "forbidden: read-only guest token cannot modify brain data".to_string(),
+                );
+            }
+            validate_guest_write_namespace(namespace, auth, "feedback_log")?;
+
+            let kind_raw = require_non_empty_string(args, "kind")?;
+            let kind = parse_feedback_kind(kind_raw)?;
+            let query = require_non_empty_string(args, "query")?;
+            check_max_chars(query, "query", MAX_PHASE29_QUERY_CHARS)?;
+
+            let expected_answer = optional_string(args, "expected_answer")?;
+            if let Some(ans) = expected_answer {
+                check_max_chars(ans, "expected_answer", MAX_PHASE29_ANSWER_CHARS)?;
+            }
+            let bad_answer = optional_string(args, "bad_answer")?;
+            if let Some(ans) = bad_answer {
+                check_max_chars(ans, "bad_answer", MAX_PHASE29_ANSWER_CHARS)?;
+            }
+            let correct_chunk_ids =
+                optional_string_vec_capped(args, "correct_chunk_ids", MAX_PHASE29_CHUNK_IDS)?;
+            for (idx, cid) in correct_chunk_ids.iter().enumerate() {
+                check_max_chars(
+                    cid,
+                    &format!("correct_chunk_ids[{idx}]"),
+                    MAX_PHASE29_CHUNK_ID_CHARS,
+                )?;
+            }
+            let wrong_chunk_ids =
+                optional_string_vec_capped(args, "wrong_chunk_ids", MAX_PHASE29_CHUNK_IDS)?;
+            for (idx, cid) in wrong_chunk_ids.iter().enumerate() {
+                check_max_chars(
+                    cid,
+                    &format!("wrong_chunk_ids[{idx}]"),
+                    MAX_PHASE29_CHUNK_ID_CHARS,
+                )?;
+            }
+            let top_score =
+                optional_opt_f64_clamped(args, "top_score", -1_000.0, 1_000_000.0)?;
+            let agent_id = optional_string(args, "agent_id")?;
+            if let Some(aid) = agent_id {
+                check_max_chars(aid, "agent_id", MAX_PHASE29_AGENT_CHARS)?;
+            }
+            let note = optional_string(args, "note")?;
+            if let Some(n) = note {
+                check_max_chars(n, "note", MAX_PHASE29_NOTE_CHARS)?;
+            }
+
+            let req = LogFeedbackRequest {
+                kind,
+                query: query.to_string(),
+                namespace: namespace.map(str::to_string),
+                expected_answer: expected_answer.map(str::to_string),
+                correct_chunk_ids,
+                wrong_chunk_ids,
+                bad_answer: bad_answer.map(str::to_string),
+                top_score,
+                agent_id: agent_id.map(str::to_string),
+                note: note.map(str::to_string),
+            };
+
+            let event = crate::bridge::flywheel::log_retrieval_feedback_scoped(
+                paths,
+                req,
+                auth.allowed_scopes(),
+            )
+            .map_err(|e| format!("feedback log failed: {e}"))?;
+
+            tool_structured_result(json!({
+                "action": "log",
+                "logged": true,
+                "event": event,
+            }))
+        }
+        "list" => {
+            let kind = match optional_string(args, "kind")? {
+                Some(raw) => Some(parse_feedback_kind(raw)?),
+                None => None,
+            };
+            let kind_label = kind.as_ref().map(FeedbackKind::as_str);
+            let limit = optional_usize_clamped(
+                args,
+                "limit",
+                DEFAULT_FEEDBACK_LIST_LIMIT,
+                MIN_FEEDBACK_LIST_LIMIT,
+                MAX_FEEDBACK_LIST_LIMIT,
+            )?;
+
+            if let Some(allowed) = auth.allowed_scopes() {
+                crate::brain::tokens::narrow_scopes(namespace, Some(allowed))
+                    .map_err(|e| format!("feedback list failed: {e}"))?;
+            }
+
+            let events = crate::bridge::flywheel::list_retrieval_feedback_scoped(
+                paths,
+                namespace,
+                kind,
+                limit,
+                auth.allowed_scopes(),
+            )
+            .map_err(|e| format!("feedback list failed: {e}"))?;
+
+            tool_structured_result(json!({
+                "action": "list",
+                "namespace": namespace,
+                "kind": kind_label,
+                "limit": limit,
+                "count": events.len(),
+                "events": events,
+            }))
+        }
+        _ => Err(format!("unknown feedback log action '{action}'")),
+    }
+}
+
+fn handle_flywheel_run(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<Value, String> {
+    let action = match optional_string(args, "action")? {
+        Some(raw) => parse_flywheel_action(raw)?,
+        None => "run",
+    };
+    let namespace = optional_string(args, "namespace")?;
+    if let Some(ns) = namespace {
+        check_max_chars(ns, "namespace", MAX_PHASE29_NAMESPACE_CHARS)?;
+    }
+
+    match action {
+        "run" => {
+            if matches!(auth, AuthContext::Guest { .. }) {
+                return Err(
+                    "forbidden: admin-only action cannot be called with a guest token".to_string(),
+                );
+            }
+            let max_eval_cases = optional_usize_clamped(
+                args,
+                "max_eval_cases",
+                DEFAULT_FLYWHEEL_EVAL_CASES,
+                MIN_FLYWHEEL_EVAL_CASES,
+                MAX_FLYWHEEL_EVAL_CASES,
+            )?;
+            let min_gain_threshold = optional_f64_clamped(
+                args,
+                "min_gain_threshold",
+                DEFAULT_FLYWHEEL_MIN_GAIN,
+                MIN_FLYWHEEL_MIN_GAIN,
+                MAX_FLYWHEEL_MIN_GAIN,
+            )?;
+            let write_datasets = optional_bool(args, "write_datasets", true)?;
+            let dry_run = optional_bool(args, "dry_run", false)?;
+
+            let cfg = FlywheelRunConfig {
+                namespace: namespace.map(str::to_string),
+                max_eval_cases,
+                min_gain_threshold,
+                write_datasets,
+                dry_run,
+            };
+            let report = crate::bridge::flywheel::run_flywheel_cycle(paths, cfg)
+                .map_err(|e| format!("flywheel run failed: {e}"))?;
+            let report_value = serde_json::to_value(&report)
+                .map_err(|e| format!("serialize flywheel report failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "run",
+                "namespace": namespace,
+                "max_eval_cases": max_eval_cases,
+                "min_gain_threshold": min_gain_threshold,
+                "write_datasets": write_datasets,
+                "dry_run": dry_run,
+                "report": report_value,
+            }))
+        }
+        "mine" => {
+            let write_datasets = optional_bool(args, "write_datasets", false)?;
+            let dry_run = optional_bool(args, "dry_run", false)?;
+            let persist_datasets = write_datasets && !dry_run;
+            if persist_datasets && matches!(auth, AuthContext::Guest { .. }) {
+                return Err(
+                    "forbidden: admin-only action cannot be called with a guest token".to_string(),
+                );
+            }
+            if let Some(allowed) = auth.allowed_scopes() {
+                crate::brain::tokens::narrow_scopes(namespace, Some(allowed))
+                    .map_err(|e| format!("flywheel mine failed: {e}"))?;
+            }
+            let mined = crate::bridge::flywheel::mine_hard_negatives_scoped(
+                paths,
+                namespace,
+                persist_datasets,
+                auth.allowed_scopes(),
+            )
+            .map_err(|e| format!("flywheel mine failed: {e}"))?;
+            let mined_value = serde_json::to_value(&mined)
+                .map_err(|e| format!("serialize mined flywheel data failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "mine",
+                "namespace": namespace,
+                "write_datasets": persist_datasets,
+                "dry_run": dry_run,
+                "mined": mined_value,
+            }))
+        }
+        "ledger" => {
+            let limit = optional_usize_clamped(
+                args,
+                "limit",
+                DEFAULT_FLYWHEEL_LEDGER_LIMIT,
+                MIN_FLYWHEEL_LEDGER_LIMIT,
+                MAX_FLYWHEEL_LEDGER_LIMIT,
+            )?;
+            if let Some(allowed) = auth.allowed_scopes() {
+                crate::brain::tokens::narrow_scopes(namespace, Some(allowed))
+                    .map_err(|e| format!("flywheel ledger failed: {e}"))?;
+            }
+            let entries = crate::bridge::flywheel::list_flywheel_ledger_scoped(
+                paths,
+                limit,
+                auth.allowed_scopes(),
+            )
+            .map_err(|e| format!("flywheel ledger failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "ledger",
+                "limit": limit,
+                "count": entries.len(),
+                "entries": entries,
+            }))
+        }
+        _ => Err(format!("unknown flywheel action '{action}'")),
+    }
+}
+
+// ============================================================================
 // Context Packing & Redaction Helpers
 // ============================================================================
 
@@ -4863,6 +5263,38 @@ fn parse_code_impact_action(raw: &str) -> Result<&'static str, String> {
     }
 }
 
+fn parse_feedback_log_action(raw: &str) -> Result<&'static str, String> {
+    match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "log" => Ok("log"),
+        "list" => Ok("list"),
+        _ => Err(format!(
+            "unknown feedback log action '{}'; valid values: log, list",
+            crate::redact::redact(raw.trim())
+        )),
+    }
+}
+
+fn parse_feedback_kind(raw: &str) -> Result<FeedbackKind, String> {
+    FeedbackKind::parse_kind(raw).map_err(|_| {
+        format!(
+            "unknown feedback kind '{}'; valid values: low_confidence_miss, user_correction, wrong_citation, positive_signal",
+            crate::redact::redact(raw.trim())
+        )
+    })
+}
+
+fn parse_flywheel_action(raw: &str) -> Result<&'static str, String> {
+    match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "run" => Ok("run"),
+        "mine" => Ok("mine"),
+        "ledger" => Ok("ledger"),
+        _ => Err(format!(
+            "unknown flywheel action '{}'; valid values: run, mine, ledger",
+            crate::redact::redact(raw.trim())
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4952,7 +5384,7 @@ mod tests {
     #[test]
     fn test_brain_tool_definitions_count_uniqueness_and_schema_validity() {
         let defs = brain_tool_definitions();
-        assert_eq!(defs.len(), 42, "expected exactly 42 brain MCP tools");
+        assert_eq!(defs.len(), 44, "expected exactly 44 brain MCP tools");
 
         let expected: HashSet<&str> = [
             "panyaforge_brain_remember",
@@ -4979,6 +5411,8 @@ mod tests {
             "panyaforge_graph_time_travel",
             "panyaforge_code_impact",
             "panyaforge_explain_why",
+            "panyaforge_feedback_log",
+            "panyaforge_flywheel_run",
             "panyaforge_bridge_export_dataset",
             "panyaforge_bridge_export_mcp_sft",
             "panyaforge_bridge_eval",
@@ -9866,6 +10300,604 @@ mod tests {
             assert!(
                 !secret_err.contains(fake_secret),
                 "error must redact secrets: {secret_err}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_phase29_feedback_log_mcp_tool_and_guest_scoping() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        // 1. Listing on an empty store succeeds cleanly.
+        let empty = call_ok(
+            &paths,
+            "panyaforge_feedback_log",
+            json!({ "action": "list" }),
+        );
+        let empty_sc = &empty["structuredContent"];
+        assert_eq!(empty_sc["action"], "list");
+        assert_eq!(empty_sc["count"], 0);
+        assert_eq!(empty_sc["events"], json!([]));
+
+        // 2. Default action ("log") records feedback in "work" (with secret redaction) and "personal".
+        let fake_secret = "sk-proj-Phase29FeedbackSecret1234567890abcd";
+        let logged_work = call_ok(
+            &paths,
+            "panyaforge_feedback_log",
+            json!({
+                "kind": "user_correction",
+                "query": "Which storage engine backs PanyaForge memory?",
+                "namespace": "work",
+                "expected_answer": "Append-only JSONL with local BM25 + vector hybrid index.",
+                "bad_answer": "External MongoDB cluster.",
+                "correct_chunk_ids": ["chunk-work-1"],
+                "wrong_chunk_ids": ["chunk-wrong-9"],
+                "top_score": 0.42,
+                "agent_id": "claude-code",
+                "note": format!("Corrected after leak check {fake_secret}")
+            }),
+        );
+        let logged_work_sc = &logged_work["structuredContent"];
+        assert_eq!(logged_work_sc["action"], "log");
+        assert_eq!(logged_work_sc["logged"], true);
+        assert!(logged_work_sc["event"].is_object());
+        assert!(
+            !logged_work["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains(fake_secret),
+            "logged feedback output must redact secrets"
+        );
+
+        call_ok(
+            &paths,
+            "panyaforge_feedback_log",
+            json!({
+                "action": "log",
+                "kind": "low_confidence_miss",
+                "query": "PrivatePersonalFeedbackSentinel901 tax vault location",
+                "namespace": "personal",
+                "top_score": 0.11,
+                "note": "PrivatePersonalFeedbackSentinel901 private note"
+            }),
+        );
+
+        // 3. Listing with namespace/kind filter and limit clamping.
+        let listed_work = call_ok(
+            &paths,
+            "panyaforge_feedback_log",
+            json!({
+                "action": "list",
+                "namespace": "work",
+                "kind": "user_correction",
+                "limit": 999
+            }),
+        );
+        let listed_sc = &listed_work["structuredContent"];
+        assert_eq!(listed_sc["action"], "list");
+        assert_eq!(listed_sc["namespace"], "work");
+        assert_eq!(listed_sc["kind"], "user_correction");
+        assert_eq!(listed_sc["limit"], MAX_FEEDBACK_LIST_LIMIT);
+        assert_eq!(listed_sc["count"], 1);
+        assert!(!listed_work["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("PrivatePersonalFeedbackSentinel901"));
+
+        let clamped_low = call_ok(
+            &paths,
+            "panyaforge_feedback_log",
+            json!({ "action": "list", "limit": 0 }),
+        );
+        assert_eq!(
+            clamped_low["structuredContent"]["limit"],
+            MIN_FEEDBACK_LIST_LIMIT
+        );
+
+        // 4. Validation errors and secret redaction.
+        assert!(call_err(&paths, "panyaforge_feedback_log", json!({})).contains("kind"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_feedback_log",
+            json!({ "kind": "user_correction" }),
+        )
+        .contains("query"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_feedback_log",
+            json!({ "kind": "user_correction", "query": "   " }),
+        )
+        .contains("query"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_feedback_log",
+            json!({ "kind": "user_correction", "query": "bad\0query" }),
+        )
+        .contains("NUL"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_feedback_log",
+            json!({
+                "kind": "user_correction",
+                "query": "q".repeat(MAX_PHASE29_QUERY_CHARS + 1)
+            }),
+        )
+        .contains("maximum length"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_feedback_log",
+            json!({
+                "kind": "user_correction",
+                "query": "ok",
+                "namespace": "n".repeat(MAX_PHASE29_NAMESPACE_CHARS + 1)
+            }),
+        )
+        .contains("maximum length"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_feedback_log",
+            json!({
+                "kind": "user_correction",
+                "query": "ok",
+                "correct_chunk_ids": "not-an-array"
+            }),
+        )
+        .contains("array"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_feedback_log",
+            json!({
+                "kind": "user_correction",
+                "query": "ok",
+                "top_score": "not-a-number"
+            }),
+        )
+        .contains("number"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_feedback_log",
+            json!({ "action": "list", "limit": -5 }),
+        )
+        .contains("non-negative integer"));
+
+        let bad_kind_err = call_err(
+            &paths,
+            "panyaforge_feedback_log",
+            json!({ "kind": fake_secret, "query": "test" }),
+        );
+        assert!(
+            !bad_kind_err.contains(fake_secret),
+            "bad kind error must redact secrets: {bad_kind_err}"
+        );
+        let bad_action_err = call_err(
+            &paths,
+            "panyaforge_feedback_log",
+            json!({ "action": fake_secret }),
+        );
+        assert!(
+            !bad_action_err.contains(fake_secret),
+            "bad action error must redact secrets: {bad_action_err}"
+        );
+
+        // 5. Guest auth & scope isolation.
+        let guest_ro = AuthContext::Guest {
+            token_id: "tok-fb-ro".to_string(),
+            label: "work-ro".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_rw = AuthContext::Guest {
+            token_id: "tok-fb-rw".to_string(),
+            label: "work-rw".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadWrite,
+        };
+
+        // ReadOnly guest cannot log feedback, but can list within allowed_scopes.
+        let ro_log_err = call_scoped_err(
+            &paths,
+            "panyaforge_feedback_log",
+            json!({
+                "kind": "positive_signal",
+                "query": "work query",
+                "namespace": "work"
+            }),
+            &guest_ro,
+        );
+        assert_eq!(
+            ro_log_err,
+            "forbidden: read-only guest token cannot modify brain data"
+        );
+
+        let ro_list = call_scoped_ok(
+            &paths,
+            "panyaforge_feedback_log",
+            json!({ "action": "list" }),
+            &guest_ro,
+        );
+        assert_eq!(ro_list["structuredContent"]["count"], 1);
+        assert!(!ro_list["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("PrivatePersonalFeedbackSentinel901"));
+
+        let ro_cross_err = call_scoped_err(
+            &paths,
+            "panyaforge_feedback_log",
+            json!({ "action": "list", "namespace": "personal" }),
+            &guest_ro,
+        );
+        assert!(
+            ro_cross_err.contains("forbidden"),
+            "expected forbidden cross-scope list error, got: {ro_cross_err}"
+        );
+
+        // ReadWrite guest must specify an allowed namespace to log; out-of-scope or missing rejected.
+        let rw_missing_ns_err = call_scoped_err(
+            &paths,
+            "panyaforge_feedback_log",
+            json!({ "kind": "positive_signal", "query": "missing ns" }),
+            &guest_rw,
+        );
+        assert!(
+            rw_missing_ns_err.contains("forbidden"),
+            "expected forbidden missing-namespace error, got: {rw_missing_ns_err}"
+        );
+
+        let rw_cross_log_err = call_scoped_err(
+            &paths,
+            "panyaforge_feedback_log",
+            json!({
+                "kind": "positive_signal",
+                "query": "cross scope",
+                "namespace": "personal"
+            }),
+            &guest_rw,
+        );
+        assert!(
+            rw_cross_log_err.contains("forbidden"),
+            "expected forbidden cross-scope log error, got: {rw_cross_log_err}"
+        );
+
+        let rw_ok_log = call_scoped_ok(
+            &paths,
+            "panyaforge_feedback_log",
+            json!({
+                "kind": "positive_signal",
+                "query": "How does hybrid RRF combine BM25 and vectors?",
+                "namespace": "work",
+                "top_score": 0.93,
+                "agent_id": "guest-rw-agent"
+            }),
+            &guest_rw,
+        );
+        assert_eq!(rw_ok_log["structuredContent"]["logged"], true);
+
+        let rw_list = call_scoped_ok(
+            &paths,
+            "panyaforge_feedback_log",
+            json!({ "action": "list", "namespace": "work" }),
+            &guest_rw,
+        );
+        assert_eq!(rw_list["structuredContent"]["count"], 2);
+        assert!(!rw_list["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("PrivatePersonalFeedbackSentinel901"));
+    }
+
+    #[test]
+    fn test_phase29_flywheel_run_mcp_tool_and_guest_auth() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        // Seed memories in "work" and "personal", build RAG index, and log feedback in both scopes.
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Hybrid RAG Architecture",
+                "content": "PanyaForge combines BM25 lexical search with dense vector embeddings using Reciprocal Rank Fusion.",
+                "kind": "project_fact",
+                "namespace": "work",
+                "tags": ["rag", "hybrid"]
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Personal Estate Ledger",
+                "content": "PrivatePersonalFlywheelSentinel902: Private family vault key stored offline.",
+                "kind": "semantic",
+                "namespace": "personal",
+                "tags": ["private"]
+            }),
+        );
+        call_ok(&paths, "panyaforge_rag_index", json!({}));
+
+        call_ok(
+            &paths,
+            "panyaforge_feedback_log",
+            json!({
+                "kind": "user_correction",
+                "query": "How does PanyaForge fuse BM25 and vector scores?",
+                "namespace": "work",
+                "expected_answer": "Using Reciprocal Rank Fusion over BM25 and dense vectors.",
+                "bad_answer": "Using SQL LIKE queries.",
+                "correct_chunk_ids": ["work-chunk-1"],
+                "wrong_chunk_ids": ["wrong-chunk-1"],
+                "top_score": 0.35
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_feedback_log",
+            json!({
+                "kind": "wrong_citation",
+                "query": "PrivatePersonalFlywheelSentinel902 vault key?",
+                "namespace": "personal",
+                "expected_answer": "PrivatePersonalFlywheelSentinel902 offline hardware vault.",
+                "bad_answer": "Cloud bucket.",
+                "wrong_chunk_ids": ["wrong-personal-1"],
+                "top_score": 0.20
+            }),
+        );
+
+        // 1. Ledger before any cycle returns empty array cleanly.
+        let empty_ledger = call_ok(
+            &paths,
+            "panyaforge_flywheel_run",
+            json!({ "action": "ledger" }),
+        );
+        assert_eq!(empty_ledger["structuredContent"]["action"], "ledger");
+        assert_eq!(empty_ledger["structuredContent"]["count"], 0);
+        assert_eq!(empty_ledger["structuredContent"]["entries"], json!([]));
+
+        // 2. action="mine" (read-only default and dry_run override) works for local/master.
+        let mined_ro = call_ok(
+            &paths,
+            "panyaforge_flywheel_run",
+            json!({ "action": "mine", "namespace": "work" }),
+        );
+        let mined_sc = &mined_ro["structuredContent"];
+        assert_eq!(mined_sc["action"], "mine");
+        assert_eq!(mined_sc["namespace"], "work");
+        assert_eq!(mined_sc["write_datasets"], false);
+        assert!(mined_sc["mined"].is_object());
+        assert!(!mined_ro["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("PrivatePersonalFlywheelSentinel902"));
+
+        let mined_dry = call_ok(
+            &paths,
+            "panyaforge_flywheel_run",
+            json!({
+                "action": "mine",
+                "namespace": "work",
+                "write_datasets": true,
+                "dry_run": true
+            }),
+        );
+        assert_eq!(mined_dry["structuredContent"]["write_datasets"], false);
+        assert_eq!(mined_dry["structuredContent"]["dry_run"], true);
+
+        // 3. Default action ("run") as local/master clamps parameters and runs cycle.
+        let run_dry = call_ok(
+            &paths,
+            "panyaforge_flywheel_run",
+            json!({
+                "namespace": "work",
+                "max_eval_cases": 999,
+                "min_gain_threshold": -5.0,
+                "write_datasets": false,
+                "dry_run": true
+            }),
+        );
+        let run_dry_sc = &run_dry["structuredContent"];
+        assert_eq!(run_dry_sc["action"], "run");
+        assert_eq!(run_dry_sc["max_eval_cases"], MAX_FLYWHEEL_EVAL_CASES);
+        assert_eq!(
+            run_dry_sc["min_gain_threshold"],
+            json!(MIN_FLYWHEEL_MIN_GAIN)
+        );
+        assert_eq!(run_dry_sc["dry_run"], true);
+        assert!(run_dry_sc["report"].is_object());
+
+        let run_live = call_ok(
+            &paths,
+            "panyaforge_flywheel_run",
+            json!({
+                "action": "run",
+                "namespace": "work",
+                "max_eval_cases": 4,
+                "write_datasets": false,
+                "dry_run": false
+            }),
+        );
+        assert_eq!(run_live["structuredContent"]["action"], "run");
+        assert!(run_live["structuredContent"]["report"].is_object());
+
+        let ledger = call_ok(
+            &paths,
+            "panyaforge_flywheel_run",
+            json!({ "action": "ledger", "limit": 999 }),
+        );
+        let ledger_sc = &ledger["structuredContent"];
+        assert_eq!(ledger_sc["action"], "ledger");
+        assert_eq!(ledger_sc["limit"], MAX_FLYWHEEL_LEDGER_LIMIT);
+        let entries_arr = ledger_sc["entries"].as_array().unwrap();
+        assert_eq!(
+            ledger_sc["count"].as_u64(),
+            u64::try_from(entries_arr.len()).ok()
+        );
+
+        // 4. Validation errors and secret redaction.
+        assert!(call_err(
+            &paths,
+            "panyaforge_flywheel_run",
+            json!({ "namespace": "bad\0ns" }),
+        )
+        .contains("NUL"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_flywheel_run",
+            json!({ "namespace": "n".repeat(MAX_PHASE29_NAMESPACE_CHARS + 1) }),
+        )
+        .contains("maximum length"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_flywheel_run",
+            json!({ "max_eval_cases": -1 }),
+        )
+        .contains("non-negative integer"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_flywheel_run",
+            json!({ "min_gain_threshold": "nope" }),
+        )
+        .contains("number"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_flywheel_run",
+            json!({ "action": "mine", "write_datasets": "yes" }),
+        )
+        .contains("boolean"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_flywheel_run",
+            json!({ "action": "mine", "dry_run": 1 }),
+        )
+        .contains("boolean"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_flywheel_run",
+            json!({ "action": "ledger", "limit": -3 }),
+        )
+        .contains("non-negative integer"));
+
+        let fake_secret = "sk-proj-Phase29FlywheelSecret1234567890abcd";
+        let bad_action_err = call_err(
+            &paths,
+            "panyaforge_flywheel_run",
+            json!({ "action": fake_secret }),
+        );
+        assert!(
+            !bad_action_err.contains(fake_secret),
+            "bad flywheel action error must redact secrets: {bad_action_err}"
+        );
+
+        // 5. Guest auth & scope isolation for both ReadOnly and ReadWrite guests.
+        let guest_ro = AuthContext::Guest {
+            token_id: "tok-fw-ro".to_string(),
+            label: "work-ro".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_rw = AuthContext::Guest {
+            token_id: "tok-fw-rw".to_string(),
+            label: "work-rw".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadWrite,
+        };
+
+        for guest in [&guest_ro, &guest_rw] {
+            // action="run" is ALWAYS master-only (even with dry_run=true).
+            let run_err = call_scoped_err(
+                &paths,
+                "panyaforge_flywheel_run",
+                json!({ "namespace": "work", "dry_run": true }),
+                guest,
+            );
+            assert_eq!(
+                run_err,
+                "forbidden: admin-only action cannot be called with a guest token"
+            );
+
+            // action="mine" with write_datasets=true && !dry_run is master-only.
+            let mine_write_err = call_scoped_err(
+                &paths,
+                "panyaforge_flywheel_run",
+                json!({
+                    "action": "mine",
+                    "namespace": "work",
+                    "write_datasets": true,
+                    "dry_run": false
+                }),
+                guest,
+            );
+            assert_eq!(
+                mine_write_err,
+                "forbidden: admin-only action cannot be called with a guest token"
+            );
+
+            // action="mine" without write_datasets (or with dry_run=true) is ReadOnly+ scoped.
+            let guest_mine = call_scoped_ok(
+                &paths,
+                "panyaforge_flywheel_run",
+                json!({ "action": "mine" }),
+                guest,
+            );
+            assert_eq!(guest_mine["structuredContent"]["action"], "mine");
+            assert_eq!(guest_mine["structuredContent"]["write_datasets"], false);
+            assert!(!guest_mine["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("PrivatePersonalFlywheelSentinel902"));
+
+            let guest_mine_dry = call_scoped_ok(
+                &paths,
+                "panyaforge_flywheel_run",
+                json!({
+                    "action": "mine",
+                    "namespace": "work",
+                    "write_datasets": true,
+                    "dry_run": true
+                }),
+                guest,
+            );
+            assert_eq!(guest_mine_dry["structuredContent"]["write_datasets"], false);
+            assert!(!guest_mine_dry["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("PrivatePersonalFlywheelSentinel902"));
+
+            // Out-of-scope namespace rejected on mine and ledger.
+            let mine_cross_err = call_scoped_err(
+                &paths,
+                "panyaforge_flywheel_run",
+                json!({ "action": "mine", "namespace": "personal" }),
+                guest,
+            );
+            assert!(
+                mine_cross_err.contains("forbidden"),
+                "expected forbidden cross-scope mine error, got: {mine_cross_err}"
+            );
+
+            let guest_ledger = call_scoped_ok(
+                &paths,
+                "panyaforge_flywheel_run",
+                json!({ "action": "ledger", "limit": 10 }),
+                guest,
+            );
+            assert_eq!(guest_ledger["structuredContent"]["action"], "ledger");
+            assert!(guest_ledger["structuredContent"]["entries"].is_array());
+            assert!(!guest_ledger["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("PrivatePersonalFlywheelSentinel902"));
+
+            let ledger_cross_err = call_scoped_err(
+                &paths,
+                "panyaforge_flywheel_run",
+                json!({ "action": "ledger", "namespace": "personal" }),
+                guest,
+            );
+            assert!(
+                ledger_cross_err.contains("forbidden"),
+                "expected forbidden cross-scope ledger error, got: {ledger_cross_err}"
             );
         }
     }

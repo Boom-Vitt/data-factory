@@ -1435,6 +1435,90 @@ pub fn retrieve_agentic_multihop(
     })
 }
 
+/// Inspects an [`AgenticRagResponse`] for retrieval misses or low top-hit confidence.
+///
+/// Returns `Some("no_hits_found")` when `result.hits` is empty, or
+/// `Some("low_top_score:<score><<threshold>")` when the top hit score is non-finite
+/// or below `min_score_threshold`. Returns `None` otherwise.
+pub fn detect_low_confidence_miss(
+    result: &AgenticRagResponse,
+    min_score_threshold: f64,
+) -> Option<String> {
+    let Some(top_hit) = result.hits.first() else {
+        return Some("no_hits_found".to_string());
+    };
+    let score = top_hit.score;
+    if !score.is_finite() || score < min_score_threshold {
+        Some(format!("low_top_score:{score:.4}<{min_score_threshold:.4}"))
+    } else {
+        None
+    }
+}
+
+/// Executes [`retrieve_agentic_multihop`] and optionally records a best-effort
+/// [`crate::bridge::flywheel::FeedbackKind::LowConfidenceMiss`] event when no hits
+/// are returned or the top hit score falls below `auto_log_miss_threshold`.
+///
+/// Feedback logging is best-effort (`let _ = ...`) so retrieval never fails due to
+/// read-only scopes or disk errors.
+pub fn retrieve_agentic_with_feedback(
+    paths: &StorePaths,
+    req: AgenticRagRequest,
+    allowed_scopes: Option<&[String]>,
+    auto_log_miss_threshold: Option<f64>,
+) -> Result<AgenticRagResponse> {
+    let res = retrieve_agentic_multihop(paths, &req, allowed_scopes)?;
+
+    if let Some(reason) = auto_log_miss_threshold
+        .and_then(|threshold| detect_low_confidence_miss(&res, threshold))
+    {
+        let ns = req
+            .namespace
+            .as_deref()
+            .map(str::trim)
+            .filter(|ns| !ns.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                allowed_scopes.and_then(|scopes| match scopes {
+                    [only] => {
+                        let trimmed = only.trim();
+                        if trimmed.is_empty() {
+                            None
+                        } else {
+                            Some(trimmed.to_string())
+                        }
+                    }
+                    _ => None,
+                })
+            })
+            .unwrap_or_else(|| "default".to_string());
+
+        let _ = crate::bridge::flywheel::log_retrieval_feedback_scoped(
+            paths,
+            crate::bridge::flywheel::LogFeedbackRequest {
+                kind: crate::bridge::flywheel::FeedbackKind::LowConfidenceMiss,
+                query: req.query,
+                namespace: Some(ns),
+                expected_answer: None,
+                correct_chunk_ids: Vec::new(),
+                wrong_chunk_ids: res
+                    .hits
+                    .iter()
+                    .take(3)
+                    .map(|h| h.chunk.id.clone())
+                    .collect(),
+                bad_answer: None,
+                top_score: res.hits.first().map(|h| h.score),
+                agent_id: Some("agentic_planner".to_string()),
+                note: Some(reason),
+            },
+            allowed_scopes,
+        );
+    }
+
+    Ok(res)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1923,5 +2007,249 @@ mod tests {
         assert!(resp.raptor_summaries.is_empty());
         assert_eq!(resp.confidence, 0.0);
         assert!(!raptor_tree_path(&paths).exists());
+    }
+
+    #[test]
+    fn test_detect_low_confidence_miss_empty_nonfinite_and_threshold() {
+        let empty = AgenticRagResponse::default();
+        assert_eq!(
+            detect_low_confidence_miss(&empty, 0.5),
+            Some("no_hits_found".to_string())
+        );
+
+        let low_resp = AgenticRagResponse {
+            hits: vec![make_hit(1, "c1", "Low", "snippet", &[], 0.25)],
+            ..AgenticRagResponse::default()
+        };
+        assert_eq!(
+            detect_low_confidence_miss(&low_resp, 0.5),
+            Some("low_top_score:0.2500<0.5000".to_string())
+        );
+
+        let nan_resp = AgenticRagResponse {
+            hits: vec![make_hit(1, "c2", "NaN", "snippet", &[], f64::NAN)],
+            ..AgenticRagResponse::default()
+        };
+        assert!(detect_low_confidence_miss(&nan_resp, 0.5)
+            .is_some_and(|reason| reason.starts_with("low_top_score:")));
+
+        let inf_resp = AgenticRagResponse {
+            hits: vec![make_hit(1, "c3", "Inf", "snippet", &[], f64::INFINITY)],
+            ..AgenticRagResponse::default()
+        };
+        assert!(detect_low_confidence_miss(&inf_resp, 0.5)
+            .is_some_and(|reason| reason.starts_with("low_top_score:")));
+
+        let exact_resp = AgenticRagResponse {
+            hits: vec![make_hit(1, "c4", "Exact", "snippet", &[], 0.5)],
+            ..AgenticRagResponse::default()
+        };
+        assert_eq!(detect_low_confidence_miss(&exact_resp, 0.5), None);
+
+        let high_resp = AgenticRagResponse {
+            hits: vec![make_hit(1, "c5", "High", "snippet", &[], 0.88)],
+            ..AgenticRagResponse::default()
+        };
+        assert_eq!(detect_low_confidence_miss(&high_resp, 0.5), None);
+    }
+
+    #[test]
+    fn test_retrieve_agentic_with_feedback_auto_logs_miss_and_respects_scope_isolation() {
+        fn find_feedback_jsonl(root: &std::path::Path) -> Option<std::path::PathBuf> {
+            walkdir::WalkDir::new(root)
+                .into_iter()
+                .filter_map(std::result::Result::ok)
+                .find(|entry| {
+                    entry.file_type().is_file()
+                        && entry.file_name() == "retrieval_feedback.jsonl"
+                })
+                .map(walkdir::DirEntry::into_path)
+        }
+
+        fn read_feedback_entries(path: &std::path::Path) -> Vec<serde_json::Value> {
+            std::fs::read_to_string(path)
+                .unwrap()
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect()
+        }
+
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        let docs = vec![
+            make_doc(
+                "doc-work",
+                "WorkGateway Telemetry",
+                "work",
+                "WorkGateway emits public telemetry metrics for the work namespace.",
+            ),
+            make_doc(
+                "doc-secret",
+                "SecretVaultBridge Classified",
+                "secret",
+                "SecretVaultBridge protects classified_secret_token_777 and override_keys.",
+            ),
+        ];
+        let chunks = vec![
+            make_chunk(
+                "chk-work",
+                "doc-work",
+                "WorkGateway Telemetry",
+                "work",
+                &docs[0].content,
+                &["work"],
+            ),
+            make_chunk(
+                "chk-secret",
+                "doc-secret",
+                "SecretVaultBridge Classified",
+                "secret",
+                &docs[1].content,
+                &["secret"],
+            ),
+        ];
+        write_docs_and_chunks(&paths, &docs, &chunks);
+        crate::rag::index_brain(&paths).unwrap();
+
+        let empty_team_scopes = vec!["empty_team".to_string()];
+        let work_scopes = vec!["work".to_string()];
+
+        // 1. Threshold = None never writes feedback even when zero hits are returned.
+        let no_log_req = AgenticRagRequest {
+            query: "SecretVaultBridge classified_secret_token_777".to_string(),
+            top_k: 5,
+            max_hops: 2,
+            namespace: None,
+            max_context_tokens: 1_000,
+            use_maxsim_rerank: false,
+            use_raptor_context: false,
+        };
+        let no_log_resp = retrieve_agentic_with_feedback(
+            &paths,
+            no_log_req,
+            Some(&empty_team_scopes),
+            None,
+        )
+        .unwrap();
+        assert!(no_log_resp.hits.is_empty());
+        assert!(
+            find_feedback_jsonl(&paths.root).is_none(),
+            "feedback file must not be created when auto_log_miss_threshold is None"
+        );
+
+        // 2. Unauthorized explicit namespace fails closed and logs nothing.
+        let forbidden_req = AgenticRagRequest {
+            query: "SecretVaultBridge classified_secret_token_777".to_string(),
+            top_k: 5,
+            max_hops: 2,
+            namespace: Some("secret".to_string()),
+            max_context_tokens: 1_000,
+            use_maxsim_rerank: false,
+            use_raptor_context: false,
+        };
+        assert!(retrieve_agentic_with_feedback(
+            &paths,
+            forbidden_req,
+            Some(&work_scopes),
+            Some(0.95),
+        )
+        .is_err());
+        assert!(
+            find_feedback_jsonl(&paths.root).is_none(),
+            "unauthorized namespace must fail closed without logging feedback"
+        );
+
+        // 3. Authorized empty scope gets zero hits (secret doc isolated) and auto-logs
+        //    no_hits_found under the single allowed scope namespace.
+        let miss_req = AgenticRagRequest {
+            query: "classified_secret_token_777".to_string(),
+            top_k: 5,
+            max_hops: 2,
+            namespace: None,
+            max_context_tokens: 1_000,
+            use_maxsim_rerank: false,
+            use_raptor_context: false,
+        };
+        let miss_resp = retrieve_agentic_with_feedback(
+            &paths,
+            miss_req,
+            Some(&empty_team_scopes),
+            Some(0.5),
+        )
+        .unwrap();
+        assert!(miss_resp.hits.is_empty());
+
+        let feedback_path = find_feedback_jsonl(&paths.root)
+            .expect("expected retrieval_feedback.jsonl after low-confidence miss");
+        let entries = read_feedback_entries(&feedback_path);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0]["query"].as_str(),
+            Some("classified_secret_token_777")
+        );
+        assert_eq!(entries[0]["namespace"].as_str(), Some("empty_team"));
+        assert_eq!(entries[0]["agent_id"].as_str(), Some("agentic_planner"));
+        assert_eq!(entries[0]["note"].as_str(), Some("no_hits_found"));
+        assert!(entries[0]["top_score"].is_null());
+
+        // 4. Authorized work scope returns only work hits; threshold 1.1 triggers low_top_score
+        //    and records wrong_chunk_ids strictly within the work scope.
+        let low_score_req = AgenticRagRequest {
+            query: "WorkGateway Telemetry".to_string(),
+            top_k: 5,
+            max_hops: 2,
+            namespace: Some("work".to_string()),
+            max_context_tokens: 1_000,
+            use_maxsim_rerank: false,
+            use_raptor_context: false,
+        };
+        let low_score_resp = retrieve_agentic_with_feedback(
+            &paths,
+            low_score_req,
+            Some(&work_scopes),
+            Some(1.1),
+        )
+        .unwrap();
+        assert!(!low_score_resp.hits.is_empty());
+        assert!(low_score_resp
+            .hits
+            .iter()
+            .all(|h| h.chunk.namespace.eq_ignore_ascii_case("work")));
+
+        let entries = read_feedback_entries(&feedback_path);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[1]["query"].as_str(), Some("WorkGateway Telemetry"));
+        assert_eq!(entries[1]["namespace"].as_str(), Some("work"));
+        assert_eq!(entries[1]["agent_id"].as_str(), Some("agentic_planner"));
+        assert!(entries[1]["note"]
+            .as_str()
+            .is_some_and(|note| note.starts_with("low_top_score:")));
+        let wrong_ids = entries[1]["wrong_chunk_ids"]
+            .as_array()
+            .expect("expected wrong_chunk_ids array");
+        assert!(wrong_ids.iter().any(|v| v.as_str() == Some("chk-work")));
+        assert!(!wrong_ids.iter().any(|v| v.as_str() == Some("chk-secret")));
+
+        // 5. Above-threshold retrieval does not append any additional miss entry.
+        let ok_req = AgenticRagRequest {
+            query: "WorkGateway Telemetry".to_string(),
+            top_k: 5,
+            max_hops: 2,
+            namespace: Some("work".to_string()),
+            max_context_tokens: 1_000,
+            use_maxsim_rerank: false,
+            use_raptor_context: false,
+        };
+        let ok_resp = retrieve_agentic_with_feedback(
+            &paths,
+            ok_req,
+            Some(&work_scopes),
+            Some(0.0),
+        )
+        .unwrap();
+        assert!(!ok_resp.hits.is_empty());
+        assert_eq!(read_feedback_entries(&feedback_path).len(), 2);
     }
 }

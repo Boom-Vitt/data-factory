@@ -27,6 +27,7 @@ use crate::brain::{
     BlackboardEntry, BlackboardPostRequest, ConsolidationConfig, ConsolidationReport,
     NoseKnowsExportConfig, NoseKnowsExportReport, WatchConfig, WatchState, WatchSyncReport,
 };
+use crate::bridge::flywheel::{FeedbackKind, FlywheelRunConfig, LogFeedbackRequest};
 use crate::config::StorePaths;
 use crate::graphrag::graph::{UiGraphEdge, UiGraphNode};
 use crate::graphrag::{
@@ -85,6 +86,10 @@ const DEFAULT_BLAST_RADIUS_HOPS: usize = 3;
 const MAX_BLAST_RADIUS_HOPS: usize = 10;
 const MAX_CODE_TARGET_LEN: usize = 512;
 const DEFAULT_DECISIONS_LIMIT: usize = 50;
+const DEFAULT_FEEDBACK_LIMIT: usize = 50;
+const MAX_FEEDBACK_LIMIT: usize = 500;
+const DEFAULT_FLYWHEEL_LEDGER_LIMIT: usize = 20;
+const MAX_FLYWHEEL_LEDGER_LIMIT: usize = 200;
 
 #[derive(Clone)]
 struct BrainState(StorePaths);
@@ -214,6 +219,16 @@ where
         .route("/api/bridge/export-mcp-sft", post(post_bridge_export_mcp_sft))
         .route("/api/bridge/eval", post(post_bridge_eval))
         .route("/api/bridge/compare-modes", post(post_bridge_compare_modes))
+        // Phase 29: Retrieval Feedback & Self-Improving Flywheel
+        .route(
+            "/api/bridge/feedback",
+            get(get_bridge_feedback).post(post_bridge_feedback),
+        )
+        .route("/api/bridge/flywheel/run", post(post_bridge_flywheel_run))
+        .route(
+            "/api/bridge/flywheel/ledger",
+            get(get_bridge_flywheel_ledger),
+        )
         .route("/api/mcp/clients", get(get_mcp_clients))
         .route("/v1/models", get(get_v1_models))
         .route("/v1/chat/completions", post(post_v1_chat_completions))
@@ -655,6 +670,22 @@ struct GraphExplainWhyRequest {
 struct GraphDecisionsQuery {
     #[serde(default)]
     scope: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct BridgeFeedbackQuery {
+    #[serde(default)]
+    namespace: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct BridgeFlywheelLedgerQuery {
     #[serde(default)]
     limit: Option<usize>,
 }
@@ -2612,6 +2643,154 @@ async fn post_bridge_compare_modes(
     Ok(Json(report))
 }
 
+// --- Phase 29 Handlers: Retrieval Feedback & Self-Improving Flywheel --------
+
+async fn post_bridge_feedback(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Json(req): Json<LogFeedbackRequest>,
+) -> Result<Json<Value>, ApiError> {
+    require_write_auth(auth.as_ref())?;
+    validate_optional_no_nul(req.namespace.as_deref(), "namespace")?;
+    if let Some(Extension(ctx @ AuthContext::Guest { .. })) = auth.as_ref() {
+        let target_scope = req
+            .namespace
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("default");
+        if !ctx.can_access_scope(target_scope) {
+            return Err(ApiError::forbidden(format!(
+                "Forbidden scope: '{target_scope}' is outside allowed token scopes"
+            )));
+        }
+    }
+    validate_no_nul(&req.query, "query")?;
+    if req.query.trim().is_empty() {
+        return Err(ApiError::bad_request("query must not be empty"));
+    }
+    validate_optional_no_nul(req.expected_answer.as_deref(), "expected_answer")?;
+    validate_optional_no_nul(req.bad_answer.as_deref(), "bad_answer")?;
+    validate_optional_no_nul(req.agent_id.as_deref(), "agent_id")?;
+    validate_optional_no_nul(req.note.as_deref(), "note")?;
+    for id in &req.correct_chunk_ids {
+        validate_no_nul(id, "correct_chunk_ids")?;
+    }
+    for id in &req.wrong_chunk_ids {
+        validate_no_nul(id, "wrong_chunk_ids")?;
+    }
+    if req.top_score.is_some_and(|s| !s.is_finite()) {
+        return Err(ApiError::bad_request("top_score must be a finite number"));
+    }
+
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    let event = run_blocking(move || {
+        crate::bridge::flywheel::log_retrieval_feedback_scoped(
+            &paths,
+            req,
+            allowed_scopes.as_deref(),
+        )
+        .map_err(classify_flywheel_error)
+    })
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "event": event,
+    })))
+}
+
+async fn get_bridge_feedback(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Query(params): Query<BridgeFeedbackQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let namespace = validate_optional_no_nul(params.namespace.as_deref(), "namespace")?;
+    require_guest_scope_access(auth.as_ref(), namespace.as_deref())?;
+    let parsed_kind = match validate_optional_no_nul(params.kind.as_deref(), "kind")? {
+        Some(raw) => Some(
+            FeedbackKind::parse_kind(&raw)
+                .map_err(|err| ApiError::bad_request(format!("{err:#}")))?,
+        ),
+        None => None,
+    };
+    let limit = params
+        .limit
+        .unwrap_or(DEFAULT_FEEDBACK_LIMIT)
+        .clamp(1, MAX_FEEDBACK_LIMIT);
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+
+    let events = run_blocking(move || {
+        crate::bridge::flywheel::list_retrieval_feedback_scoped(
+            &paths,
+            namespace.as_deref(),
+            parsed_kind,
+            limit,
+            allowed_scopes.as_deref(),
+        )
+        .map_err(classify_flywheel_error)
+    })
+    .await?;
+    let count = events.len();
+    Ok(Json(json!({
+        "ok": true,
+        "count": count,
+        "events": events,
+    })))
+}
+
+async fn post_bridge_flywheel_run(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    let cfg: FlywheelRunConfig = parse_optional_json(&body)?;
+    validate_optional_no_nul(cfg.namespace.as_deref(), "namespace")?;
+    if !cfg.min_gain_threshold.is_finite() {
+        return Err(ApiError::bad_request(
+            "min_gain_threshold must be a finite number",
+        ));
+    }
+
+    let report = run_blocking(move || {
+        crate::bridge::flywheel::run_flywheel_cycle(&paths, cfg)
+            .map_err(classify_flywheel_error)
+    })
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "report": report,
+    })))
+}
+
+async fn get_bridge_flywheel_ledger(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Query(params): Query<BridgeFlywheelLedgerQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let limit = params
+        .limit
+        .unwrap_or(DEFAULT_FLYWHEEL_LEDGER_LIMIT)
+        .clamp(1, MAX_FLYWHEEL_LEDGER_LIMIT);
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+
+    let entries = run_blocking(move || {
+        crate::bridge::flywheel::list_flywheel_ledger_scoped(
+            &paths,
+            limit,
+            allowed_scopes.as_deref(),
+        )
+        .map_err(classify_flywheel_error)
+    })
+    .await?;
+    let count = entries.len();
+    Ok(Json(json!({
+        "ok": true,
+        "count": count,
+        "entries": entries,
+    })))
+}
+
 async fn get_mcp_clients(Query(params): Query<McpClientsQuery>) -> Result<Json<Value>, ApiError> {
     let port = params.port.unwrap_or(DEFAULT_MCP_PORT);
     if port == 0 {
@@ -3181,6 +3360,25 @@ fn classify_scoped_error(err: anyhow::Error) -> ApiError {
     let lower = msg.to_ascii_lowercase();
     if is_forbidden_scope_error(&lower) {
         ApiError::forbidden(msg)
+    } else {
+        ApiError::internal(msg)
+    }
+}
+
+fn classify_flywheel_error(err: anyhow::Error) -> ApiError {
+    let msg = format!("{err:#}");
+    let lower = msg.to_ascii_lowercase();
+    if is_forbidden_scope_error(&lower) {
+        ApiError::forbidden(msg)
+    } else if lower.contains("must not")
+        || lower.contains("invalid")
+        || lower.contains("exceeds maximum")
+        || lower.contains("out of range")
+        || lower.contains("nul")
+        || lower.contains("control characters")
+        || lower.contains("empty")
+    {
+        ApiError::bad_request(msg)
     } else {
         ApiError::internal(msg)
     }
@@ -7431,5 +7629,367 @@ mod tests {
             .status,
             StatusCode::BAD_REQUEST
         );
+    }
+
+    fn make_feedback_req(
+        kind: FeedbackKind,
+        query: &str,
+        namespace: Option<&str>,
+    ) -> LogFeedbackRequest {
+        LogFeedbackRequest {
+            kind,
+            query: query.to_string(),
+            namespace: namespace.map(str::to_string),
+            expected_answer: None,
+            correct_chunk_ids: Vec::new(),
+            wrong_chunk_ids: Vec::new(),
+            bad_answer: None,
+            top_score: None,
+            agent_id: None,
+            note: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn test_phase29_bridge_feedback_post_auth_validation_and_redaction() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths);
+
+        let master = Some(Extension(AuthContext::Master));
+        let alpha_rw = guest_auth(&["alpha"], TokenPermission::ReadWrite);
+        let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+
+        // Master can log feedback with secret redaction enforced.
+        let mut master_req = make_feedback_req(
+            FeedbackKind::UserCorrection,
+            "How to rotate key sk-proj-abcdefghijklmnopqrstuvwxyz123456 safely?",
+            Some("beta"),
+        );
+        master_req.expected_answer = Some(
+            "Never hardcode ghp_1234567890abcdefghijklmnopqrstuvwxyz; use vault rotation."
+                .to_string(),
+        );
+        master_req.note = Some("BetaSecretFeedbackMarker".to_string());
+        let Json(master_resp) =
+            post_bridge_feedback(State(state.clone()), master.clone(), Json(master_req))
+                .await
+                .unwrap();
+        assert_eq!(master_resp["ok"], json!(true));
+        assert!(master_resp["event"].is_object());
+        let master_serialized = serde_json::to_string(&master_resp["event"]).unwrap();
+        assert!(!master_serialized.contains("sk-proj-abcdefghijklmnopqrstuvwxyz123456"));
+        assert!(!master_serialized.contains("ghp_1234567890abcdefghijklmnopqrstuvwxyz"));
+
+        // ReadWrite Guest in-scope ("alpha") succeeds.
+        let rw_req = make_feedback_req(
+            FeedbackKind::LowConfidenceMiss,
+            "Alpha WAL recovery checklist",
+            Some("alpha"),
+        );
+        let Json(rw_resp) =
+            post_bridge_feedback(State(state.clone()), alpha_rw.clone(), Json(rw_req))
+                .await
+                .unwrap();
+        assert_eq!(rw_resp["ok"], json!(true));
+        assert!(rw_resp["event"].is_object());
+
+        // ReadWrite Guest out-of-scope ("beta" or omitted default) returns 403 Forbidden.
+        for disallowed_ns in [Some("beta"), None] {
+            let err = post_bridge_feedback(
+                State(state.clone()),
+                alpha_rw.clone(),
+                Json(make_feedback_req(
+                    FeedbackKind::WrongCitation,
+                    "Cross-scope write attempt",
+                    disallowed_ns,
+                )),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::FORBIDDEN);
+        }
+
+        // ReadOnly Guest returns 403 Forbidden even for an in-scope namespace.
+        let ro_err = post_bridge_feedback(
+            State(state.clone()),
+            alpha_ro,
+            Json(make_feedback_req(
+                FeedbackKind::PositiveSignal,
+                "Read-only write attempt",
+                Some("alpha"),
+            )),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(ro_err.status, StatusCode::FORBIDDEN);
+
+        // Empty, whitespace-only, or NUL query returns 400 Bad Request.
+        for bad_query in ["", "   ", "bad\0query"] {
+            let err = post_bridge_feedback(
+                State(state.clone()),
+                master.clone(),
+                Json(make_feedback_req(
+                    FeedbackKind::UserCorrection,
+                    bad_query,
+                    Some("alpha"),
+                )),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::BAD_REQUEST);
+        }
+    }
+
+    #[tokio::test]
+    async fn test_phase29_bridge_feedback_get_scoped_and_filtering() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths);
+
+        let master = Some(Extension(AuthContext::Master));
+        let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+
+        let _ = post_bridge_feedback(
+            State(state.clone()),
+            master.clone(),
+            Json(make_feedback_req(
+                FeedbackKind::UserCorrection,
+                "AlphaOnlyQueryMarker",
+                Some("alpha"),
+            )),
+        )
+        .await
+        .unwrap();
+        let _ = post_bridge_feedback(
+            State(state.clone()),
+            master.clone(),
+            Json(make_feedback_req(
+                FeedbackKind::LowConfidenceMiss,
+                "BetaSecretQueryMarker",
+                Some("beta"),
+            )),
+        )
+        .await
+        .unwrap();
+
+        // Master sees events across all namespaces.
+        let Json(master_list) = get_bridge_feedback(
+            State(state.clone()),
+            master.clone(),
+            Query(BridgeFeedbackQuery::default()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(master_list["ok"], json!(true));
+        let master_events = master_list["events"].as_array().unwrap();
+        assert_eq!(master_list["count"], json!(master_events.len()));
+        assert_eq!(master_events.len(), 2);
+
+        // Guest scoped to "alpha" only sees in-scope events and never leaks "beta".
+        let Json(guest_list) = get_bridge_feedback(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Query(BridgeFeedbackQuery::default()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(guest_list["ok"], json!(true));
+        let guest_events = guest_list["events"].as_array().unwrap();
+        assert_eq!(guest_list["count"], json!(guest_events.len()));
+        assert_eq!(guest_events.len(), 1);
+        let guest_serialized = serde_json::to_string(guest_events).unwrap();
+        assert!(guest_serialized.contains("AlphaOnlyQueryMarker"));
+        assert!(!guest_serialized.contains("BetaSecretQueryMarker"));
+
+        // Guest requesting explicit out-of-scope namespace returns 403 Forbidden.
+        let err = get_bridge_feedback(
+            State(state.clone()),
+            alpha_ro,
+            Query(BridgeFeedbackQuery {
+                namespace: Some("beta".to_string()),
+                kind: None,
+                limit: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.status, StatusCode::FORBIDDEN);
+
+        // Valid kind filter succeeds; invalid kind returns 400 Bad Request.
+        let Json(filtered) = get_bridge_feedback(
+            State(state.clone()),
+            master.clone(),
+            Query(BridgeFeedbackQuery {
+                namespace: None,
+                kind: Some("user_correction".to_string()),
+                limit: Some(999),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(filtered["ok"], json!(true));
+        let filtered_events = filtered["events"].as_array().unwrap();
+        assert_eq!(filtered["count"], json!(filtered_events.len()));
+        assert_eq!(filtered_events.len(), 1);
+
+        let bad_kind_err = get_bridge_feedback(
+            State(state),
+            master,
+            Query(BridgeFeedbackQuery {
+                namespace: None,
+                kind: Some("not_a_valid_kind".to_string()),
+                limit: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(bad_kind_err.status, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn test_phase29_bridge_flywheel_run_and_ledger_scoping() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths);
+
+        let master = Some(Extension(AuthContext::Master));
+        let alpha_rw = guest_auth(&["alpha"], TokenPermission::ReadWrite);
+        let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+
+        // Seed minimal vault memories + feedback in alpha and beta namespaces.
+        for (ns, title, content) in [
+            (
+                "alpha",
+                "Alpha Flywheel Rule",
+                "Always run alpha WAL verification before shipping.",
+            ),
+            (
+                "beta",
+                "Beta Flywheel Rule",
+                "Keep beta vault keys isolated from alpha workers.",
+            ),
+        ] {
+            let _ = post_remember(
+                State(state.clone()),
+                Json(RememberRequest {
+                    title: Some(title.to_string()),
+                    content: content.to_string(),
+                    namespace: Some(ns.to_string()),
+                    ..RememberRequest::default()
+                }),
+            )
+            .await
+            .unwrap();
+            let _ = post_bridge_feedback(
+                State(state.clone()),
+                master.clone(),
+                Json(make_feedback_req(
+                    FeedbackKind::UserCorrection,
+                    &format!("What is the {ns} rule?"),
+                    Some(ns),
+                )),
+            )
+            .await
+            .unwrap();
+        }
+
+        // POST /api/bridge/flywheel/run rejects both ReadWrite and ReadOnly guests with 403.
+        for guest in [alpha_rw.clone(), alpha_ro.clone()] {
+            let err = post_bridge_flywheel_run(State(state.clone()), guest, Bytes::new())
+                .await
+                .unwrap_err();
+            assert_eq!(err.status, StatusCode::FORBIDDEN);
+        }
+
+        // Malformed JSON returns 400 Bad Request.
+        assert_eq!(
+            post_bridge_flywheel_run(
+                State(state.clone()),
+                master.clone(),
+                Bytes::from_static(b"{not-json"),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::BAD_REQUEST
+        );
+
+        // Master runs global + alpha-scoped + beta-scoped flywheel cycles.
+        let Json(global_run) =
+            post_bridge_flywheel_run(State(state.clone()), master.clone(), Bytes::new())
+                .await
+                .unwrap();
+        assert_eq!(global_run["ok"], json!(true));
+        assert!(global_run["report"].is_object());
+
+        let Json(alpha_run) = post_bridge_flywheel_run(
+            State(state.clone()),
+            master.clone(),
+            Bytes::from_static(br#"{"namespace":"alpha","write_datasets":false,"dry_run":false}"#),
+        )
+        .await
+        .unwrap();
+        assert_eq!(alpha_run["ok"], json!(true));
+        assert!(alpha_run["report"].is_object());
+
+        let Json(beta_run) = post_bridge_flywheel_run(
+            State(state.clone()),
+            master.clone(),
+            Bytes::from_static(br#"{"namespace":"beta","write_datasets":false,"dry_run":false}"#),
+        )
+        .await
+        .unwrap();
+        assert_eq!(beta_run["ok"], json!(true));
+        assert!(beta_run["report"].is_object());
+
+        // GET /api/bridge/flywheel/ledger: Master sees global + alpha + beta entries.
+        let Json(master_ledger) = get_bridge_flywheel_ledger(
+            State(state.clone()),
+            master,
+            Query(BridgeFlywheelLedgerQuery::default()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(master_ledger["ok"], json!(true));
+        let master_entries = master_ledger["entries"].as_array().unwrap();
+        assert_eq!(master_ledger["count"], json!(master_entries.len()));
+        assert!(master_entries.len() >= 3);
+        assert!(master_entries.iter().any(|e| e["namespace"].is_null()));
+        assert!(master_entries.iter().any(|e| {
+            e["namespace"]
+                .as_str()
+                .is_some_and(|ns| ns.eq_ignore_ascii_case("alpha"))
+        }));
+        assert!(master_entries.iter().any(|e| {
+            e["namespace"]
+                .as_str()
+                .is_some_and(|ns| ns.eq_ignore_ascii_case("beta"))
+        }));
+
+        // GET /api/bridge/flywheel/ledger: Guest sees ONLY in-scope ("alpha") entries,
+        // never global (null) or out-of-scope ("beta") entries.
+        for guest in [alpha_ro, alpha_rw] {
+            let Json(guest_ledger) = get_bridge_flywheel_ledger(
+                State(state.clone()),
+                guest,
+                Query(BridgeFlywheelLedgerQuery { limit: Some(200) }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(guest_ledger["ok"], json!(true));
+            let guest_entries = guest_ledger["entries"].as_array().unwrap();
+            assert_eq!(guest_ledger["count"], json!(guest_entries.len()));
+            assert!(!guest_entries.is_empty());
+            assert!(guest_entries.len() < master_entries.len());
+            assert!(guest_entries.iter().all(|e| {
+                e["namespace"]
+                    .as_str()
+                    .is_some_and(|ns| ns.eq_ignore_ascii_case("alpha"))
+            }));
+        }
     }
 }

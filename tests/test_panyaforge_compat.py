@@ -675,11 +675,13 @@ def _run_suite(tmp: Path) -> None:
             "params": {"name": "factory_log", "arguments": {}},
         },
         {"jsonrpc": "2.0", "id": 9, "method": "nope"},
+        {"jsonrpc": "2.0", "id": 10, "method": "resources/list"},
+        {"jsonrpc": "2.0", "id": 11, "method": "prompts/list"},
     ]
     mcp_in = "".join(json.dumps(req) + "\n" for req in reqs) + "garbage\n"
     mcp_res = run_cli(["mcp"], env, stdin_text=mcp_in)
     replies = {m["id"]: m for m in map(json.loads, mcp_res.stdout.splitlines()) if "id" in m}
-    assert len(replies) == 9, replies
+    assert len(replies) == 11, replies
     assert replies[1]["result"]["serverInfo"]["name"] == "panyaforge", replies[1]
 
     tool_names = {t["name"] for t in replies[2]["result"]["tools"]}
@@ -689,8 +691,19 @@ def _run_suite(tmp: Path) -> None:
         "factory_show",
         "panyaforge_status",
         "panyaforge_deploy_plan",
+        "panyaforge_feedback_log",
+        "panyaforge_flywheel_run",
     }
+    assert len(tool_names) == 56, f"expected 56 MCP tools, got {len(tool_names)}"
     assert expected_tools.issubset(tool_names), tool_names
+
+    resource_uris = {r["uri"] for r in replies[10]["result"]["resources"]}
+    assert len(resource_uris) == 21, f"expected 21 MCP resources, got {len(resource_uris)}"
+    assert "panyaforge://brain/flywheel/ledger" in resource_uris, resource_uris
+
+    prompt_names = {p["name"] for p in replies[11]["result"]["prompts"]}
+    assert len(prompt_names) == 14, f"expected 14 MCP prompts, got {len(prompt_names)}"
+    assert "close-feedback-flywheel" in prompt_names, prompt_names
 
     assert "result" in replies[3], replies[3]
     assert "needle question" in replies[4]["result"]["content"][0]["text"], replies[4]
@@ -915,9 +928,9 @@ def _run_suite(tmp: Path) -> None:
     assert isinstance(r3_doc, dict), r3_doc
     mcp_caps = r3_doc.get("mcp_capabilities")
     assert isinstance(mcp_caps, dict), r3_doc
-    assert mcp_caps.get("tools") == 54, mcp_caps
-    assert mcp_caps.get("resources") == 20, mcp_caps
-    assert mcp_caps.get("prompts") == 13, mcp_caps
+    assert mcp_caps.get("tools") == 56, mcp_caps
+    assert mcp_caps.get("resources") == 21, mcp_caps
+    assert mcp_caps.get("prompts") == 14, mcp_caps
     assert isinstance(r3_doc.get("governance"), dict), r3_doc
 
     brain_start = run_json(["brain", "start", "--json"], env)
@@ -1043,6 +1056,63 @@ def _run_suite(tmp: Path) -> None:
     )
     assert isinstance(code_impact, dict), code_impact
     assert "risk_level" in code_impact, code_impact
+
+    # ------------------------------------------------------------------
+    # 18. Phase 29 CLI additions (closed-loop feedback & flywheel)
+    # ------------------------------------------------------------------
+    fb_log = run_json(
+        [
+            "bridge",
+            "feedback",
+            "--action",
+            "log",
+            "--query",
+            "How does PanyaForge run the closed-loop feedback flywheel?",
+            "--expected-answer",
+            "It mines hard negatives and DPO pairs from retrieval feedback and gates regressions.",
+            "--bad-answer",
+            "It discards all user feedback without storing a ledger.",
+            "--namespace",
+            "compat",
+            "--json",
+        ],
+        env,
+    )
+    assert isinstance(fb_log, dict) and fb_log, fb_log
+
+    fb_list = run_json(
+        ["bridge", "feedback", "--action", "list", "--namespace", "compat", "--json"],
+        env,
+    )
+    if isinstance(fb_list, dict):
+        fb_items = next(
+            (
+                fb_list[k]
+                for k in ("events", "feedback", "entries", "items")
+                if isinstance(fb_list.get(k), list)
+            ),
+            next((v for v in fb_list.values() if isinstance(v, list)), None),
+        )
+        assert isinstance(fb_items, list) and len(fb_items) >= 1, fb_list
+    else:
+        assert isinstance(fb_list, list) and len(fb_list) >= 1, fb_list
+
+    fw_run = run_json(["bridge", "flywheel", "--action", "run", "--json"], env)
+    assert isinstance(fw_run, dict) and fw_run, fw_run
+
+    fw_ledger = run_json(["bridge", "flywheel", "--action", "ledger", "--json"], env)
+    if isinstance(fw_ledger, dict):
+        ledger_entries = next(
+            (
+                fw_ledger[k]
+                for k in ("entries", "ledger", "cycles", "runs", "items")
+                if isinstance(fw_ledger.get(k), list)
+            ),
+            next((v for v in fw_ledger.values() if isinstance(v, list)), None),
+        )
+        assert isinstance(ledger_entries, list) and len(ledger_entries) >= 1, fw_ledger
+    else:
+        assert isinstance(fw_ledger, list) and len(fw_ledger) >= 1, fw_ledger
 
 
 if __name__ == "__main__":

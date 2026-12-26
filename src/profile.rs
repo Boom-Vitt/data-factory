@@ -871,8 +871,8 @@ const RAPTOR_MIN_CHUNKS_THRESHOLD: usize = 10;
 
 /// Builds concise bilingual (EN + TH) governance recommendations by inspecting
 /// pending self-learning drafts, folder exclusions, scoped guest tokens, any local
-/// approved 500k+ corpus catalog, RAPTOR hierarchical summary tree, and Code Impact
-/// Index readiness.
+/// approved 500k+ corpus catalog, RAPTOR hierarchical summary tree, Code Impact
+/// Index, and Closed-Loop Retrieval Flywheel readiness.
 pub fn build_governance_recommendations(paths: &StorePaths) -> Vec<serde_json::Value> {
     let pending_drafts = crate::brain::learn::list_pending_drafts(paths, None).unwrap_or_default();
     let excluded_folders = crate::brain::exclude::list_excluded_folders(paths).unwrap_or_default();
@@ -884,6 +884,7 @@ pub fn build_governance_recommendations(paths: &StorePaths) -> Vec<serde_json::V
     let chunks = crate::brain::ingest::load_chunks(paths).map_or(0, |v| v.len());
     let (raptor_l1, raptor_l2) = crate::brain::raptor_summary_counts(paths);
     let (code_files, code_symbols, code_edges) = crate::brain::code_impact_counts(paths);
+    let (feedback_events, flywheel_cycles) = crate::brain::flywheel_counts(paths);
 
     let mut cards = build_governance_recommendations_from_parts(
         &pending_drafts,
@@ -897,6 +898,10 @@ pub fn build_governance_recommendations(paths: &StorePaths) -> Vec<serde_json::V
         code_files,
         code_symbols,
         code_edges,
+    ));
+    cards.push(build_flywheel_governance_card(
+        feedback_events,
+        flywheel_cycles,
     ));
     cards
 }
@@ -1156,6 +1161,65 @@ fn build_code_impact_governance_card(
             "code_files": files,
             "code_symbols": symbols,
             "code_edges": edges,
+        },
+    })
+}
+
+fn build_flywheel_governance_card(
+    feedback_events: usize,
+    flywheel_cycles: usize,
+) -> serde_json::Value {
+    let (status, what_en, what_th, next_en, next_th) = if flywheel_cycles > 0 {
+        (
+            "ready",
+            format!(
+                "Closed-Loop Retrieval Flywheel is active ({flywheel_cycles} completed cycle(s), {feedback_events} logged retrieval feedback event(s)), continuously turning real retrieval misses into hard negatives and regression-gated training data."
+            ),
+            format!(
+                "วงจรป้อนกลับการค้นหาแบบปิด (Retrieval Flywheel) พร้อมใช้งานแล้ว (ทำงานครบแล้ว {flywheel_cycles} รอบ, บันทึกฟีดแบ็กการค้นหา {feedback_events} รายการ) ช่วยเปลี่ยนผลค้นหาที่พลาดให้เป็นชุดข้อมูลฝึกและผ่านเกณฑ์ตรวจสอบอย่างต่อเนื่อง"
+            ),
+            "Keep logging retrieval corrections with `panyaforge bridge feedback` and run periodic improvement cycles via `panyaforge bridge flywheel`.",
+            "บันทึกการแก้ไขผลการค้นหาอย่างต่อเนื่องด้วย `panyaforge bridge feedback` และรันรอบปรับปรุงคุณภาพเป็นระยะด้วย `panyaforge bridge flywheel`",
+        )
+    } else if feedback_events > 0 {
+        (
+            "action_needed",
+            format!(
+                "{feedback_events} retrieval feedback event(s) are logged, but no flywheel cycle has run yet ({flywheel_cycles} cycle(s)). Running a cycle mines hard negatives and DPO/SFT pairs with an A/B regression gate."
+            ),
+            format!(
+                "มีบันทึกฟีดแบ็กการค้นหาแล้ว {feedback_events} รายการ แต่ยังไม่ได้รันรอบ Flywheel ({flywheel_cycles} รอบ) การรันรอบ Flywheel จะช่วยขุด Hard Negatives และคู่ข้อมูล DPO/SFT พร้อมตรวจสอบการถดถอยแบบ A/B"
+            ),
+            "Run `panyaforge bridge flywheel` to mine hard negatives and execute your first regression-gated cycle (log more signals anytime with `panyaforge bridge feedback`).",
+            "รัน `panyaforge bridge flywheel` เพื่อขุด Hard Negatives และเริ่มรอบแรกที่ผ่านเกณฑ์ตรวจสอบการถดถอย (เพิ่มสัญญาณฟีดแบ็กได้ทุกเมื่อด้วย `panyaforge bridge feedback`)",
+        )
+    } else {
+        (
+            "recommended",
+            format!(
+                "No retrieval feedback events or flywheel cycles are recorded yet ({feedback_events} feedback event(s), {flywheel_cycles} cycle(s)). Logging real retrieval corrections bootstraps closed-loop RAG and fine-tuning improvements."
+            ),
+            format!(
+                "ยังไม่มีบันทึกฟีดแบ็กการค้นหาหรือรอบ Flywheel ({feedback_events} ฟีดแบ็ก, {flywheel_cycles} รอบ) การบันทึกการแก้ไขผลการค้นหาจริงจะช่วยเริ่มต้นวงจรปรับปรุง RAG และการฝึกโมเดลแบบปิด"
+            ),
+            "Start capturing retrieval feedback with `panyaforge bridge feedback`, then run `panyaforge bridge flywheel` to close the learning loop.",
+            "เริ่มต้นบันทึกฟีดแบ็กการค้นหาด้วย `panyaforge bridge feedback` จากนั้นรัน `panyaforge bridge flywheel` เพื่อปิดวงจรการเรียนรู้",
+        )
+    };
+
+    json!({
+        "id": "flywheel_readiness",
+        "category": "governance",
+        "status": status,
+        "title_en": "Closed-Loop Retrieval Flywheel Readiness",
+        "title_th": "ความพร้อมวงจรป้อนกลับการค้นหาแบบปิด (Retrieval Flywheel)",
+        "what_en": what_en,
+        "what_th": what_th,
+        "next_en": next_en,
+        "next_th": next_th,
+        "metrics": {
+            "feedback_events": feedback_events,
+            "flywheel_cycles": flywheel_cycles,
         },
     })
 }
@@ -1761,7 +1825,15 @@ mod tests {
             "legacy factory.py reference found in governance cards: {serialized}"
         );
 
-        let valid_statuses: HashSet<&str> = ["ready", "prep", "more", "missing"].into();
+        let valid_statuses: HashSet<&str> = [
+            "ready",
+            "prep",
+            "more",
+            "missing",
+            "action_needed",
+            "recommended",
+        ]
+        .into();
         let mut seen_ids: HashSet<&str> = HashSet::new();
 
         for card in cards {
@@ -2173,5 +2245,82 @@ mod tests {
         assert_eq!(ready_no_docs_card["metrics"]["code_files"].as_u64(), Some(2));
         assert_eq!(ready_no_docs_card["metrics"]["code_symbols"].as_u64(), Some(8));
         assert_eq!(ready_no_docs_card["metrics"]["code_edges"].as_u64(), Some(12));
+    }
+
+    #[test]
+    fn test_governance_recommendations_includes_flywheel_readiness() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        // Empty store (0 feedback events, 0 flywheel cycles) -> "recommended"
+        let empty_cards = build_governance_recommendations(&paths);
+        assert_governance_cards_bilingual_and_clean(&empty_cards);
+        let recommended_card = empty_cards
+            .iter()
+            .find(|c| c["id"].as_str() == Some("flywheel_readiness"))
+            .expect("flywheel_readiness card must be present on empty store");
+        assert_eq!(recommended_card["status"].as_str(), Some("recommended"));
+        assert_eq!(
+            recommended_card["metrics"]["feedback_events"].as_u64(),
+            Some(0)
+        );
+        assert_eq!(
+            recommended_card["metrics"]["flywheel_cycles"].as_u64(),
+            Some(0)
+        );
+        assert!(recommended_card["next_en"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge bridge feedback"));
+        assert!(recommended_card["next_en"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge bridge flywheel"));
+        assert!(recommended_card["next_th"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge bridge feedback"));
+        assert!(recommended_card["next_th"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge bridge flywheel"));
+
+        // Logged feedback events with 0 flywheel cycles -> "action_needed"
+        let action_card = build_flywheel_governance_card(4, 0);
+        assert_governance_cards_bilingual_and_clean(std::slice::from_ref(&action_card));
+        assert_eq!(action_card["id"].as_str(), Some("flywheel_readiness"));
+        assert_eq!(action_card["status"].as_str(), Some("action_needed"));
+        assert_eq!(action_card["metrics"]["feedback_events"].as_u64(), Some(4));
+        assert_eq!(action_card["metrics"]["flywheel_cycles"].as_u64(), Some(0));
+        assert!(action_card["next_en"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge bridge flywheel"));
+        assert!(action_card["next_th"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge bridge flywheel"));
+
+        // Completed flywheel cycles > 0 -> "ready" (with or without pending feedback)
+        let ready_card = build_flywheel_governance_card(4, 2);
+        let ready_zero_feedback_card = build_flywheel_governance_card(0, 1);
+        assert_governance_cards_bilingual_and_clean(std::slice::from_ref(&ready_card));
+        assert_governance_cards_bilingual_and_clean(std::slice::from_ref(
+            &ready_zero_feedback_card,
+        ));
+        assert_eq!(ready_card["id"].as_str(), Some("flywheel_readiness"));
+        assert_eq!(ready_card["status"].as_str(), Some("ready"));
+        assert_eq!(ready_card["metrics"]["feedback_events"].as_u64(), Some(4));
+        assert_eq!(ready_card["metrics"]["flywheel_cycles"].as_u64(), Some(2));
+        assert_eq!(ready_zero_feedback_card["status"].as_str(), Some("ready"));
+        assert_eq!(
+            ready_zero_feedback_card["metrics"]["feedback_events"].as_u64(),
+            Some(0)
+        );
+        assert_eq!(
+            ready_zero_feedback_card["metrics"]["flywheel_cycles"].as_u64(),
+            Some(1)
+        );
     }
 }

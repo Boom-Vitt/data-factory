@@ -1003,6 +1003,132 @@ pub fn generate_self_eval_cases(paths: &StorePaths, max_cases: usize) -> Result<
     Ok(generate_self_eval_cases_from_chunks(&chunks, capped_cases))
 }
 
+/// Generates deterministic [`RagEvalCase`] entries from logged retrieval
+/// feedback events (via [`crate::bridge::flywheel::list_retrieval_feedback`])
+/// for closed-loop regression evaluation.
+///
+/// Duplicate queries are skipped case-insensitively, `correct_chunk_ids` are
+/// resolved to deduplicated `doc_id` values via [`load_chunks`] (falling back
+/// to the raw chunk ID when absent from the corpus), and salient EN/TH
+/// keywords are extracted from `expected_answer` or `query`.
+pub fn generate_feedback_eval_cases(
+    paths: &StorePaths,
+    namespace: Option<&str>,
+    max_cases: usize,
+) -> Result<Vec<RagEvalCase>> {
+    if max_cases == 0 {
+        return Ok(Vec::new());
+    }
+    let capped_cases = max_cases.clamp(1, MAX_SELF_EVAL_CASES);
+    let events =
+        crate::bridge::flywheel::list_retrieval_feedback(paths, namespace, None, capped_cases)
+            .context("failed to list retrieval feedback for eval case generation")?;
+    if events.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let chunks =
+        load_chunks(paths).context("failed to load Second Brain chunks for feedback eval")?;
+    let chunk_to_doc: HashMap<String, String> = chunks
+        .into_iter()
+        .filter(|c| !c.id.trim().is_empty() && !c.doc_id.trim().is_empty())
+        .map(|c| (c.id, c.doc_id))
+        .collect();
+
+    let mut seen_queries: HashSet<String> = HashSet::new();
+    let mut cases: Vec<RagEvalCase> = Vec::with_capacity(events.len().min(capped_cases));
+
+    for event in events {
+        if cases.len() >= capped_cases {
+            break;
+        }
+        let query_trimmed = event.query.trim();
+        if query_trimmed.is_empty() {
+            continue;
+        }
+        let query_key = collapse_whitespace(query_trimmed).to_lowercase();
+        if !seen_queries.insert(query_key) {
+            continue;
+        }
+
+        let mut seen_docs: HashSet<String> = HashSet::new();
+        let mut expected_doc_ids: Vec<String> = Vec::new();
+        for raw_id in &event.correct_chunk_ids {
+            let trimmed = raw_id.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let resolved = chunk_to_doc
+                .get(trimmed)
+                .cloned()
+                .unwrap_or_else(|| trimmed.to_string());
+            if seen_docs.insert(resolved.clone()) {
+                expected_doc_ids.push(resolved);
+            }
+        }
+
+        let reference_answer = event.expected_answer.filter(|ans| !ans.trim().is_empty());
+
+        let mut expected_keywords = match reference_answer.as_deref() {
+            Some(ans) => extract_salient_keywords(ans, MAX_SELF_EVAL_KEYWORDS),
+            None => Vec::new(),
+        };
+        if expected_keywords.is_empty() {
+            expected_keywords = extract_salient_keywords(&event.query, MAX_SELF_EVAL_KEYWORDS);
+        }
+
+        cases.push(RagEvalCase {
+            query: event.query,
+            expected_doc_ids,
+            expected_keywords,
+            reference_answer,
+            candidate_answer: None,
+        });
+    }
+
+    Ok(cases)
+}
+
+fn extract_salient_keywords(text: &str, max_keywords: usize) -> Vec<String> {
+    if max_keywords == 0 {
+        return Vec::new();
+    }
+    let mut terms = extract_surface_terms(text);
+    if terms.is_empty() {
+        terms = tokenize(text)
+            .into_iter()
+            .filter(|t| t.chars().count() >= 2 && !is_stopword(t))
+            .collect();
+    }
+    if terms.is_empty() {
+        return Vec::new();
+    }
+
+    let mut tf: BTreeMap<String, usize> = BTreeMap::new();
+    for term in terms {
+        *tf.entry(term).or_insert(0) += 1;
+    }
+
+    let mut ranked: Vec<(String, usize, usize)> = tf
+        .into_iter()
+        .map(|(term, count)| {
+            let char_len = term.chars().count();
+            (term, count, char_len)
+        })
+        .collect();
+    ranked.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+
+    ranked
+        .into_iter()
+        .take(max_keywords)
+        .map(|(term, _, _)| term)
+        .collect()
+}
+
 fn retrieve_for_case(
     paths: &StorePaths,
     query: &str,
@@ -3720,5 +3846,180 @@ mod tests {
 
         // Scoped evaluation must not overwrite global persisted latest_rag_eval.json.
         assert!(!paths.evals.join(LATEST_RAG_EVAL_FILE).exists());
+    }
+
+    #[test]
+    fn test_generate_feedback_eval_cases_empty_and_thai_english_feedback() {
+        use crate::bridge::flywheel::{log_retrieval_feedback, FeedbackKind, LogFeedbackRequest};
+
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        paths.ensure_dirs().unwrap();
+
+        // Empty store returns empty vec for both positive and zero limits.
+        assert!(generate_feedback_eval_cases(&paths, None, 10)
+            .unwrap()
+            .is_empty());
+        assert!(generate_feedback_eval_cases(&paths, Some("default"), 0)
+            .unwrap()
+            .is_empty());
+
+        // Ingest a real document so we verify chunk_id -> doc_id resolution, dedup, and raw fallback.
+        let notes_dir = dir.path().join("notes");
+        fs::create_dir_all(&notes_dir).unwrap();
+        fs::write(
+            notes_dir.join("hybrid_rag.md"),
+            "# PanyaForge Hybrid RAG\n\nPanyaForge combines BM25 lexical search with dense vectors via Reciprocal Rank Fusion.\n",
+        )
+        .unwrap();
+        crate::brain::ingest::ingest_single_path(&paths, &notes_dir, "default", false).unwrap();
+
+        let chunks = load_chunks(&paths).unwrap();
+        let real_chunk = chunks
+            .iter()
+            .find(|c| c.text.contains("Reciprocal Rank Fusion"))
+            .expect("ingested hybrid_rag chunk");
+        let real_chunk_id = real_chunk.id.clone();
+        let real_doc_id = real_chunk.doc_id.clone();
+
+        // Log English correction feedback with chunk ID + same doc ID (dedup) + unmapped raw chunk ID.
+        log_retrieval_feedback(
+            &paths,
+            LogFeedbackRequest {
+                kind: FeedbackKind::UserCorrection,
+                query: "How does PanyaForge Hybrid RAG fuse BM25 and vectors?".to_string(),
+                namespace: Some("default".to_string()),
+                expected_answer: Some(
+                    "PanyaForge Hybrid RAG fuses BM25 lexical search with dense vectors via Reciprocal Rank Fusion."
+                        .to_string(),
+                ),
+                correct_chunk_ids: vec![
+                    real_chunk_id.clone(),
+                    real_doc_id.clone(),
+                    "unmapped-chunk-99".to_string(),
+                ],
+                wrong_chunk_ids: vec!["distractor-chunk-1".to_string()],
+                bad_answer: Some("It only runs regex.".to_string()),
+                top_score: Some(0.22),
+                agent_id: Some("eval-test-agent".to_string()),
+                note: Some("english user correction".to_string()),
+            },
+        )
+        .unwrap();
+
+        // Log case-insensitive duplicate query — must be skipped.
+        log_retrieval_feedback(
+            &paths,
+            LogFeedbackRequest {
+                kind: FeedbackKind::WrongCitation,
+                query: "how does panyaforge hybrid rag fuse bm25 and vectors?".to_string(),
+                namespace: Some("default".to_string()),
+                expected_answer: Some(
+                    "PanyaForge Hybrid RAG fuses BM25 lexical search with dense vectors via Reciprocal Rank Fusion."
+                        .to_string(),
+                ),
+                correct_chunk_ids: vec![
+                    real_chunk_id,
+                    real_doc_id.clone(),
+                    "unmapped-chunk-99".to_string(),
+                ],
+                wrong_chunk_ids: Vec::new(),
+                bad_answer: None,
+                top_score: Some(0.31),
+                agent_id: None,
+                note: None,
+            },
+        )
+        .unwrap();
+
+        // Log Thai + English miss with no expected_answer (keywords fall back to query).
+        log_retrieval_feedback(
+            &paths,
+            LogFeedbackRequest {
+                kind: FeedbackKind::LowConfidenceMiss,
+                query: "สถาปัตยกรรม GraphRAG ค้นหา เอนทิตี Hybrid".to_string(),
+                namespace: Some("default".to_string()),
+                expected_answer: None,
+                correct_chunk_ids: vec!["thai-chunk-raw-1".to_string()],
+                wrong_chunk_ids: Vec::new(),
+                bad_answer: None,
+                top_score: Some(0.14),
+                agent_id: Some("thai-agent".to_string()),
+                note: Some("thai low confidence".to_string()),
+            },
+        )
+        .unwrap();
+
+        // Log feedback in another namespace to verify namespace filtering.
+        log_retrieval_feedback(
+            &paths,
+            LogFeedbackRequest {
+                kind: FeedbackKind::PositiveSignal,
+                query: "Isolated namespace QuantumVault feedback".to_string(),
+                namespace: Some("other_ns".to_string()),
+                expected_answer: Some("QuantumVault stores isolated workspace policies.".to_string()),
+                correct_chunk_ids: vec!["other-chunk-1".to_string()],
+                wrong_chunk_ids: Vec::new(),
+                bad_answer: None,
+                top_score: Some(0.95),
+                agent_id: None,
+                note: None,
+            },
+        )
+        .unwrap();
+
+        let default_cases = generate_feedback_eval_cases(&paths, Some("default"), 10).unwrap();
+        assert_eq!(default_cases.len(), 2);
+
+        let en_case = default_cases
+            .iter()
+            .find(|c| c.query.to_lowercase().contains("panyaforge"))
+            .expect("expected English feedback eval case");
+        assert_eq!(
+            en_case.expected_doc_ids,
+            vec![real_doc_id, "unmapped-chunk-99".to_string()]
+        );
+        assert_eq!(
+            en_case.reference_answer.as_deref(),
+            Some(
+                "PanyaForge Hybrid RAG fuses BM25 lexical search with dense vectors via Reciprocal Rank Fusion."
+            )
+        );
+        assert!(en_case.candidate_answer.is_none());
+        assert!(!en_case.expected_keywords.is_empty());
+        assert!(en_case.expected_keywords.len() <= MAX_SELF_EVAL_KEYWORDS);
+        assert!(en_case
+            .expected_keywords
+            .iter()
+            .any(|kw| kw == "panyaforge" || kw == "reciprocal" || kw == "lexical"));
+
+        let th_case = default_cases
+            .iter()
+            .find(|c| c.query.contains("GraphRAG"))
+            .expect("expected Thai+English feedback eval case");
+        assert_eq!(
+            th_case.expected_doc_ids,
+            vec!["thai-chunk-raw-1".to_string()]
+        );
+        assert!(th_case.reference_answer.is_none());
+        assert!(th_case.candidate_answer.is_none());
+        assert!(!th_case.expected_keywords.is_empty());
+        assert!(th_case.expected_keywords.len() <= MAX_SELF_EVAL_KEYWORDS);
+        assert!(th_case
+            .expected_keywords
+            .iter()
+            .any(|kw| kw.chars().any(is_thai_char)));
+        assert!(th_case
+            .expected_keywords
+            .iter()
+            .any(|kw| kw == "graphrag" || kw == "hybrid"));
+
+        // Unrestricted namespace returns all 3 unique queries across namespaces.
+        let all_cases = generate_feedback_eval_cases(&paths, None, 10).unwrap();
+        assert_eq!(all_cases.len(), 3);
+
+        // Respects max_cases bound.
+        let capped = generate_feedback_eval_cases(&paths, None, 1).unwrap();
+        assert_eq!(capped.len(), 1);
     }
 }

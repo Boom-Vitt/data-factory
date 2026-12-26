@@ -42,6 +42,8 @@ const SKILL_TIP_DETAIL_MAX_CHARS: usize = 160;
 const CODE_BLAST_RADIUS_MAX_HOPS: usize = 3;
 const MAX_CODE_PATH_CANDIDATES: usize = 8;
 const CODE_IMPACT_EXTENSIONS: [&str; 6] = [".rs", ".py", ".ts", ".tsx", ".js", ".go"];
+const FLYWHEEL_FEEDBACK_SCAN_LIMIT: usize = 200;
+const FLYWHEEL_LEDGER_SCAN_LIMIT: usize = 50;
 
 /// Request payload for building a Second Brain session-start briefing.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -85,6 +87,12 @@ pub struct BrainStartBriefing {
     pub pending_drafts_count: usize,
     #[serde(default)]
     pub conflicts_count: usize,
+    #[serde(default)]
+    pub pending_feedback_events: usize,
+    #[serde(default)]
+    pub flywheel_cycles: usize,
+    #[serde(default)]
+    pub flywheel_hint: Option<String>,
     pub instructions: String,
     pub rendered_markdown: String,
 }
@@ -190,7 +198,23 @@ pub fn build_brain_start(
         task_text,
         &task_tokens,
     );
+    let pending_feedback_events = crate::bridge::flywheel::list_retrieval_feedback_scoped(
+        paths,
+        None,
+        None,
+        FLYWHEEL_FEEDBACK_SCAN_LIMIT,
+        allowed_scopes.as_deref(),
+    )
+    .map_or(0, |events| events.len());
+    let flywheel_cycles = crate::bridge::flywheel::list_flywheel_ledger_scoped(
+        paths,
+        FLYWHEEL_LEDGER_SCAN_LIMIT,
+        allowed_scopes.as_deref(),
+    )
+    .map_or(0, |entries| entries.len());
     let use_thai = should_render_thai(req);
+    let flywheel_hint = (pending_feedback_events > 0)
+        .then(|| format_flywheel_hint(pending_feedback_events, flywheel_cycles, use_thai));
     let instructions = build_instructions(&effective_scope, pending_drafts_count, use_thai);
     let mut rendered_markdown = render_markdown(
         &standing_rules,
@@ -211,6 +235,9 @@ pub fn build_brain_start(
         let hint = format_code_blast_radius_hint(&report, use_thai);
         append_section_within_budget(&mut rendered_markdown, &hint, MAX_START_CHARS);
     }
+    if let Some(hint) = flywheel_hint.as_deref() {
+        append_section_within_budget(&mut rendered_markdown, hint, MAX_START_CHARS);
+    }
 
     Ok(BrainStartBriefing {
         scope: effective_scope,
@@ -219,6 +246,9 @@ pub fn build_brain_start(
         recent_bug_fixes,
         pending_drafts_count,
         conflicts_count,
+        pending_feedback_events,
+        flywheel_cycles,
+        flywheel_hint,
         instructions,
         rendered_markdown,
     })
@@ -777,6 +807,32 @@ fn format_code_blast_radius_hint(report: &BlastRadiusReport, use_thai: bool) -> 
     } else {
         format!(
             "⚡ Code Blast Radius ({target}): {risk} risk — {direct_callers} direct callers, {impacted_files} impacted files, {impacted_tests} tests."
+        )
+    }
+}
+
+fn format_flywheel_hint(
+    pending_feedback_events: usize,
+    flywheel_cycles: usize,
+    use_thai: bool,
+) -> String {
+    if use_thai {
+        format!(
+            "🔄 วงจรป้อนกลับการค้นหา (Flywheel): มีเหตุการณ์ป้อนกลับ {pending_feedback_events} รายการ (รันแล้ว {flywheel_cycles} รอบ) — เรียกใช้ `panyaforge_flywheel_run` หรือ `panyaforge bridge flywheel` เพื่อสร้างชุดฝึกและปรับปรุงความแม่นยำการค้นหา"
+        )
+    } else {
+        let event_noun = if pending_feedback_events == 1 {
+            "event"
+        } else {
+            "events"
+        };
+        let cycle_noun = if flywheel_cycles == 1 {
+            "cycle"
+        } else {
+            "cycles"
+        };
+        format!(
+            "🔄 Retrieval Flywheel: {pending_feedback_events} feedback {event_noun} logged ({flywheel_cycles} {cycle_noun} completed) — run `panyaforge_flywheel_run` or `panyaforge bridge flywheel` to mine hard negatives and improve retrieval."
         )
     }
 }
@@ -2311,6 +2367,9 @@ mod tests {
             recent_bug_fixes: Vec::new(),
             pending_drafts_count: 0,
             conflicts_count: 1,
+            pending_feedback_events: 0,
+            flywheel_cycles: 0,
+            flywheel_hint: None,
             instructions: String::new(),
             rendered_markdown: String::new(),
         };
@@ -2381,6 +2440,9 @@ mod tests {
             recent_bug_fixes: Vec::new(),
             pending_drafts_count: 0,
             conflicts_count: 0,
+            pending_feedback_events: 0,
+            flywheel_cycles: 0,
+            flywheel_hint: None,
             instructions: String::new(),
             rendered_markdown: String::new(),
         };
@@ -3015,5 +3077,163 @@ mod tests {
                 .is_none(),
             "build_brain_start must be strictly read-only and never build a code impact index on read"
         );
+    }
+
+    #[test]
+    fn test_brain_start_flywheel_fields_respect_guest_scope_isolation() {
+        use crate::bridge::flywheel::{log_retrieval_feedback, FeedbackKind, LogFeedbackRequest};
+
+        let dir = tempdir().expect("tempdir");
+        let paths = test_paths(&dir);
+
+        // Empty store reports 0 feedback events, 0 cycles, and no flywheel hint.
+        let empty = build_brain_start(&paths, &BrainStartRequest::default())
+            .expect("build empty briefing");
+        assert_eq!(empty.pending_feedback_events, 0);
+        assert_eq!(empty.flywheel_cycles, 0);
+        assert!(empty.flywheel_hint.is_none());
+
+        // Seed 1 feedback event in "ops" and 2 feedback events in "private-ops".
+        log_retrieval_feedback(
+            &paths,
+            LogFeedbackRequest {
+                kind: FeedbackKind::UserCorrection,
+                query: "How do we roll back an ops deployment?".to_string(),
+                namespace: Some("ops".to_string()),
+                expected_answer: Some("Trigger canary rollback when 5xx exceeds 1%.".to_string()),
+                correct_chunk_ids: vec!["ops-chunk-1".to_string()],
+                wrong_chunk_ids: vec!["ops-chunk-2".to_string()],
+                bad_answer: Some("Wait for manual approval.".to_string()),
+                top_score: Some(0.35),
+                agent_id: Some("test-agent".to_string()),
+                note: Some("ops feedback".to_string()),
+            },
+        )
+        .expect("log ops feedback");
+
+        for idx in 1..=2 {
+            log_retrieval_feedback(
+                &paths,
+                LogFeedbackRequest {
+                    kind: FeedbackKind::LowConfidenceMiss,
+                    query: format!("Private vault rotation policy #{idx}"),
+                    namespace: Some("private-ops".to_string()),
+                    expected_answer: None,
+                    correct_chunk_ids: Vec::new(),
+                    wrong_chunk_ids: vec![format!("priv-chunk-{idx}")],
+                    bad_answer: None,
+                    top_score: Some(0.2),
+                    agent_id: Some("test-agent".to_string()),
+                    note: None,
+                },
+            )
+            .expect("log private-ops feedback");
+        }
+
+        // Guest scoped to "ops" sees only its 1 event and receives an actionable EN hint.
+        let ops_en = build_brain_start(
+            &paths,
+            &BrainStartRequest {
+                scope: Some("ops".to_string()),
+                allowed_scopes: Some(vec!["ops".to_string()]),
+                lang: Some("en".to_string()),
+                ..Default::default()
+            },
+        )
+        .expect("build ops en briefing");
+        assert_eq!(ops_en.pending_feedback_events, 1);
+        assert_eq!(ops_en.flywheel_cycles, 0);
+        let hint_en = ops_en
+            .flywheel_hint
+            .as_deref()
+            .expect("expected flywheel_hint when pending_feedback_events > 0");
+        assert!(
+            hint_en.contains("panyaforge_flywheel_run"),
+            "EN flywheel_hint must mention panyaforge_flywheel_run, got: {hint_en}"
+        );
+        assert!(
+            hint_en.contains("panyaforge bridge flywheel"),
+            "EN flywheel_hint must mention panyaforge bridge flywheel, got: {hint_en}"
+        );
+        assert!(
+            ops_en.rendered_markdown.contains(hint_en),
+            "rendered_markdown should surface flywheel_hint"
+        );
+        assert!(
+            ops_en.rendered_markdown.chars().count() <= MAX_START_CHARS,
+            "rendered_markdown must stay within MAX_START_CHARS budget"
+        );
+
+        // Thai guest scoped to "ops" receives a Thai hint referencing both MCP tool and CLI.
+        let ops_th = build_brain_start(
+            &paths,
+            &BrainStartRequest {
+                scope: Some("ops".to_string()),
+                allowed_scopes: Some(vec!["ops".to_string()]),
+                lang: Some("th".to_string()),
+                ..Default::default()
+            },
+        )
+        .expect("build ops th briefing");
+        assert_eq!(ops_th.pending_feedback_events, 1);
+        let hint_th = ops_th
+            .flywheel_hint
+            .as_deref()
+            .expect("expected Thai flywheel_hint");
+        assert!(hint_th.contains("panyaforge_flywheel_run"));
+        assert!(hint_th.contains("panyaforge bridge flywheel"));
+
+        // Guest in a clean namespace sees zero counts and NO hint (strict scope isolation).
+        let clean_guest = build_brain_start(
+            &paths,
+            &BrainStartRequest {
+                scope: Some("clean-guest".to_string()),
+                allowed_scopes: Some(vec!["clean-guest".to_string()]),
+                lang: Some("en".to_string()),
+                ..Default::default()
+            },
+        )
+        .expect("build clean guest briefing");
+        assert_eq!(clean_guest.pending_feedback_events, 0);
+        assert_eq!(clean_guest.flywheel_cycles, 0);
+        assert!(
+            clean_guest.flywheel_hint.is_none(),
+            "guest without feedback in allowed scopes must not see flywheel_hint"
+        );
+        assert!(
+            !clean_guest
+                .rendered_markdown
+                .contains("panyaforge_flywheel_run"),
+            "forbidden namespace feedback must not leak into clean guest markdown"
+        );
+
+        // Unscoped admin sees all 3 feedback events across namespaces.
+        let admin = build_brain_start(
+            &paths,
+            &BrainStartRequest {
+                lang: Some("en".to_string()),
+                ..Default::default()
+            },
+        )
+        .expect("build admin briefing");
+        assert_eq!(admin.pending_feedback_events, 3);
+        assert_eq!(admin.flywheel_cycles, 0);
+        assert!(admin.flywheel_hint.is_some());
+
+        // Legacy serialized BrainStartBriefing payloads without flywheel fields deserialize cleanly.
+        let legacy_json = serde_json::json!({
+            "scope": "default",
+            "standing_rules": [],
+            "top_lesson": null,
+            "recent_bug_fixes": [],
+            "pending_drafts_count": 0,
+            "instructions": "",
+            "rendered_markdown": ""
+        });
+        let decoded: BrainStartBriefing =
+            serde_json::from_value(legacy_json).expect("deserialize legacy BrainStartBriefing");
+        assert_eq!(decoded.pending_feedback_events, 0);
+        assert_eq!(decoded.flywheel_cycles, 0);
+        assert!(decoded.flywheel_hint.is_none());
     }
 }

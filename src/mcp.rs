@@ -1014,7 +1014,8 @@ where
                     ));
                 }
             };
-            crate::mcp_prompts::get_prompt(paths, name, prompt_args).map_err(RpcError::InvalidOrRun)
+            crate::mcp_prompts::get_prompt_scoped(paths, name, prompt_args, auth.allowed_scopes())
+                .map_err(map_scoped_error)
         }),
         (
             "initialize"
