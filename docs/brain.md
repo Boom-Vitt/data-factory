@@ -190,3 +190,13 @@ LM Studio ให้ endpoint เดียวกันที่ `http://localhost
 - `brain_save` และ `brain add` แทนที่ความลับรูปแบบที่พบบ่อยด้วย `[REDACTED]` ตอนเก็บเข้า โดยมีข้อจำกัดตามที่เขียนไว้ใน[ความเป็นส่วนตัว](../README.md#ความเป็นส่วนตัว) ไฟล์ที่คุณนำเข้าจะไม่ถูกแก้
 - `mcp --http` เอาโน้ตของคุณขึ้นเครือข่าย: ใครก็ตามที่มี token อ่านและแก้โน้ตได้ ใช้ HTTPS ใช้ token ที่ยาวและสุ่ม และเปลี่ยน token ใหม่ทันทีถ้าหลุด วิธีเปลี่ยน: แก้ `/etc/noseknows.env` แล้วสั่ง `sudo systemctl restart noseknows` แบบ Docker แก้ `.env` แล้วสั่ง `docker compose up -d` (ถ้าสั่งแค่ `docker compose restart` token เดิมจะยังใช้ได้)
 - agent บันทึกทุกอย่างที่ถูกสั่งให้จำ เปิดดูโฟลเดอร์โน้ตเป็นระยะ เหมือนโฟลเดอร์อื่นที่เครื่องมือของคุณเขียนลงไป
+
+## PanyaForge Rust Beyond-Paper Interop
+
+PanyaForge's Rust knowledge engine interoperates with the NoseKnows Markdown vault (`~/.noseknows/brain/notes/`) via bidirectional Markdown sync so both tools share notes, wikilinks, tags, and frontmatter:
+
+- `brain ingest-noseknows`: imports NoseKnows Markdown notes and frontmatter into the PanyaForge Rust brain store.
+- `brain export-noseknows`: exports PanyaForge brain entries back to NoseKnows-compatible Markdown so `notes/` remains an editable vault.
+- Architecture & Rust beyond-paper design: [BEYOND_PAPER_ARCHITECTURE.md](BEYOND_PAPER_ARCHITECTURE.md)
+- Second Brain MCP tools & workflows: [SECOND_BRAIN_MCP.md](SECOND_BRAIN_MCP.md)
+- VPS hosting & guest token access: [VPS_AND_GUEST_TOKENS.md](VPS_AND_GUEST_TOKENS.md)

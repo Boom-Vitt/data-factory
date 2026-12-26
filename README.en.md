@@ -13,6 +13,8 @@
 
 Tell one agent once and the others know it too. Each client's notes stay apart, and a fact that was replaced stops showing up in answers. All of it is plain `.md` files on your computer. Works with Claude Code, Codex, Gemini CLI, Claude desktop and anything else that speaks MCP.
 
+> **Powered by PanyaForge Beyond-Paper Studio v4 (Phases 1–40)** — Pure-Rust local Second Brain, Hybrid RAG, Bi-Temporal GraphRAG, Universal MCP Hub (**60 MCP tools · 27 static resources + 5 URI templates · 19 prompts** across 12 AI clients), and Fine-Tuning & Serving Foundry — 100% backward-compatible with NoseKnows and zero-dependency `factory.py`.
+
 <p align="center"><img src="assets/noseknows-demo.gif" alt="Simulated demo: Claude Code is told once that Birch deploys need approval. Codex then knows that rule without seeing another client's, and Gemini CLI answers with the current price, not the old one" width="100%"></p>
 
 ## Quick start
@@ -71,6 +73,39 @@ claude plugin install noseknows@noseknows
 
 Notes and conversations are stored apart. Conversations do not flow into the notes by themselves: you or your agent choose what to save.
 
+## PanyaForge Beyond-Paper Studio v4 (Phases 1–40)
+
+Built as a single compiled Rust binary (`panyaforge`, with thin optional Python bridges for GPU/Apple Silicon training and serving), **PanyaForge Beyond-Paper Studio v4** extends the local Markdown Second Brain into a full research-grade retrieval, code-intelligence, verification, and fine-tuning workbench.
+
+### Universal MCP Surface
+
+Available over **stdio** (`panyaforge mcp`), **Streamable HTTP** (`/mcp`), and an **OpenAI-compatible RAG/GraphRAG proxy** (`/v1/chat/completions`, `/v1/embeddings`):
+
+| Surface | Count | Highlights |
+| --- | :---: | --- |
+| **MCP Tools** | **60** | Second Brain & Living Brain memory, Hybrid RAG, ColBERT MaxSim, RAPTOR, Agentic Multi-Hop, Bi-Temporal GraphRAG, Code Blast-Radius & Tarjan Cycles, Causal Lineage, Citation Verifier, Adaptive Budget Optimizer, CRDT Sync, Self-Improving Flywheel, Workflow Miner, Knowledge Gap Detector, 6-Arch Benchmark, Bridge/Eval, HF Hub, Fine-Tuning & Deploy |
+| **Static Resources (+ Templates)** | **27 (+ 5)** | Live `panyaforge://` snapshots for brain overview, graph health, temporal history, code impact, causal lineage, flywheel telemetry, workflows, knowledge gaps, benchmark results, readiness, plus **5 parameterized URI templates** (`memories/{namespace}`, `entity/{key}`, `document/{id}`, `community/{id}`, `similar/{chunk_id}`) |
+| **Slash Prompts** | **19** | Reusable workflows for briefings, GraphRAG deep dives, RAG-grounded answers, code blast-radius reviews, causal debugging, citation audits, workflow mining, fine-tuning from brain, and project handoffs |
+
+### 12-Pillar Beyond-Paper Capabilities
+
+| # | Pillar | What It Delivers |
+| :-: | --- | --- |
+| 1 | **Living Brain** | Cross-agent memory vault with salience decay, consolidation, conflict detection, namespaces, pins, TTL expiry, and Markdown/JSON export |
+| 2 | **Bi-Temporal GraphRAG** | Valid-time and transaction-time fact tracking (`as_of`), automatic supersession of stale facts, and Local / Global / DRIFT GraphRAG |
+| 3 | **ColBERT MaxSim Reranker** | Deterministic token-level MaxSim late-interaction and proximity-span reranking tuned for English, Thai, and code |
+| 4 | **RAPTOR Summary Pyramid** | Hierarchical recursive summary tree uniting broad thematic synthesis with exact chunk-level grounding |
+| 5 | **Agentic Multi-Hop Planner** | Iterative query decomposition, bridge-entity hopping, and multi-hop evidence assembly |
+| 6 | **Code Blast-Radius, Tarjan Cycles & Test Recommender** | Multi-language symbol/dependency graph, iterative Tarjan SCC circular-dependency detection, change blast-radius analysis, and impacted test recommendations |
+| 7 | **Causal Lineage** | End-to-end decision provenance linking bugs, root causes, architectural choices, and superseding changes |
+| 8 | **Claim-Level Citation Verifier** | Audits individual answer claims against retrieved file/line evidence spans and flags unsupported assertions |
+| 9 | **Adaptive Budget Optimizer** | Dynamically packs memories, RAG passages, graph neighborhoods, and code impact within strict token budgets |
+| 10 | **Signed CRDT Sync Bundle** | Portable, cryptographically signed conflict-free delta bundles for offline-first multi-machine sync |
+| 11 | **Self-Improving Flywheel** | Retrieval feedback loop, A/B regression gate, 6-track Brain-to-Fine-Tune dataset synthesis, and reproducible 6-architecture evaluation |
+| 12 | **Workflow Miner, Knowledge Gap Detector & Studio UI v4** | Mines recurring multi-step agent workflows, flags undocumented knowledge gaps, and exposes every workbench in the embedded bilingual (EN/TH) Studio UI v4 (`panyaforge serve`) |
+
+See [Beyond-Paper Architecture](docs/BEYOND_PAPER_ARCHITECTURE.md) for the full design and [VPS & Guest Tokens](docs/VPS_AND_GUEST_TOKENS.md) for remote multi-client serving.
+
 ## See it all on one page
 
 ```bash
@@ -91,6 +126,19 @@ One dot is one note. Drag to turn it, click to read. The page is read-only and o
 | NoseKnows | 100% | 0% |
 
 The set is small and we wrote it ourselves, so read it as a regression test, not a benchmark. Run `python3 noseknows/eval_brain.py cases.jsonl` from a clone to measure it on your own notes.
+
+### 6-Architecture Beyond-Paper Benchmark
+
+To measure retrieval quality across harder real-world workloads, PanyaForge includes a deterministic pure-Rust benchmark harness (`panyaforge bridge benchmark --action run`) over **16 bilingual (English + Thai + Rust code) cases** spanning **4 categories**: Multi-Hop Bridge, Bi-Temporal Belief Evolution, Tight Proximity & Thai Compound, and Thematic Synthesis & Code Blast-Radius.
+
+| Rank | Architecture | Measured Composite Score | Gap vs. Full-Stack |
+| :-: | --- | :-: | :-: |
+| 1 | **PanyaForge Full-Stack** | **0.932** | — |
+| 2 | GraphRAG | 0.877 | -0.055 |
+| 3 | HippoRAG PPR | 0.752 | -0.180 |
+| 4 | BM25 | 0.724 | -0.208 |
+| 5 | Naive Hybrid RRF | 0.644 | -0.288 |
+| 6 | Dense Vector | 0.570 | -0.362 |
 
 ## Everyday commands
 
@@ -121,9 +169,16 @@ To keep each client's notes apart, list the folders in `~/.noseknows/scopes.txt`
 
 ## Documentation
 
-The guides are in Thai for now; the commands in them read the same in any language. Translations are welcome.
+Core guides (mostly in Thai; commands read the same in any language — translations are welcome):
 
 [Agents](docs/agents.md) · [Notes](docs/brain.md) · [Conversations](docs/conversations.md) · [VPS](docs/vps.md) · [Corpus tools](docs/corpus.md)
+
+PanyaForge Beyond-Paper Studio v4 deep-dive guides:
+
+- [Beyond-Paper Architecture](docs/BEYOND_PAPER_ARCHITECTURE.md) — 12-pillar Beyond-Paper Studio v4 architecture, 60 MCP tools / 27 static resources (+ 5 templates) / 19 prompts, and benchmark methodology
+- [VPS & Guest Tokens](docs/VPS_AND_GUEST_TOKENS.md) — Self-hosting on a VPS, scoped guest tokens, TLS/loopback hardening, and multi-client access
+- [Second Brain & Universal MCP Hub](docs/SECOND_BRAIN_MCP.md) · [Hybrid RAG & GraphRAG](docs/HYBRID_RAG_AND_GRAPHRAG.md) · [Brain-to-Fine-Tune Bridge](docs/BRAIN_TO_FINETUNE_BRIDGE.md) · [System Architecture](docs/ARCHITECTURE.md) · [MCP & Migration](docs/MCP_AND_MIGRATION.md)
+- [Pre/Post-Processing](docs/PRE_POST_PROCESSING.md) · [Fine-Tuning Guide](docs/FINETUNING_GUIDE.md) · [Multi-Platform Serving](docs/MULTI_PLATFORM_SERVING.md) · [HuggingFace Hub](docs/HUGGINGFACE_HUB.md)
 
 ## Contributing
 

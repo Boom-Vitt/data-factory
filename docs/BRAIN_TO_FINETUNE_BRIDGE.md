@@ -30,6 +30,11 @@
    - [4.6 SSRF & Secret-Leakage Hardening · การป้องกัน SSRF และข้อมูลลับรั่วไหล](#46-ssrf--secret-leakage-hardening--การป้องกัน-ssrf-และข้อมูลลับรั่วไหล)
    - [4.7 Concrete Usage Examples (`curl` & Python `openai` SDK) · ตัวอย่างการใช้งานจริง](#47-concrete-usage-examples-curl--python-openai-sdk--ตัวอย่างการใช้งานจริง)
 5. [CLI, HTTP API & Storage Reference · สรุปคำสั่ง CLI, API และตำแหน่งไฟล์](#5-cli-http-api--storage-reference--สรุปคำสั่ง-cli-api-และตำแหน่งไฟล์)
+6. [Closed-Loop Self-Improving Flywheel, Verifier Feedback & Benchmark Harness (Phases 28–38) · วงจร Flywheel พัฒนาตัวเอง ฟีดแบ็กจาก Verifier และชุด Benchmark 6 สถาปัตยกรรม](#6-closed-loop-self-improving-flywheel-verifier-feedback--benchmark-harness-phases-2838--วงจร-flywheel-พัฒนาตัวเอง-ฟีดแบ็กจาก-verifier-และชุด-benchmark-6-สถาปัตยกรรม)
+   - [6.1 Retrieval Feedback Telemetry & Automatic Capture · ระบบเก็บ Telemetry และจับข้อผิดพลาดอัตโนมัติ](#61-retrieval-feedback-telemetry--automatic-capture--ระบบเก็บ-telemetry-และจับข้อผิดพลาดอัตโนมัติ)
+   - [6.2 Automatic Hard-Negative Mining, Causal Decision-Lineage SFT & Workflow Skill SFT · การขุด Hard Negative และสังเคราะห์ชุดฝึกเชิงเหตุผลและเวิร์กโฟลว์](#62-automatic-hard-negative-mining-causal-decision-lineage-sft--workflow-skill-sft--การขุด-hard-negative-และสังเคราะห์ชุดฝึกเชิงเหตุผลและเวิร์กโฟลว์)
+   - [6.3 Closed-Loop A/B Regression Gate & Cycle Ledger · เกณฑ์ตรวจ Regression แบบ A/B และสมุดบัญชีรอบ Flywheel](#63-closed-loop-ab-regression-gate--cycle-ledger--เกณฑ์ตรวจ-regression-แบบ-ab-และสมุดบัญชีรอบ-flywheel)
+   - [6.4 Reproducible 6-Architecture Benchmark Harness · ชุดทดสอบ 6 สถาปัตยกรรมแบบทำซ้ำได้](#64-reproducible-6-architecture-benchmark-harness--ชุดทดสอบ-6-สถาปัตยกรรมแบบทำซ้ำได้)
 
 ---
 
@@ -641,6 +646,9 @@ print("Embedding vector dim:", len(emb.data[0].embedding))
 | `panyaforge bridge suite` | 1-click export of all 6 tracks + JSON manifest | `--namespace`, `--max-per-format` (300), `--json` |
 | `panyaforge bridge eval` | Run Pure-Rust RAGAS eval (8 metrics) | `--mode` (`bm25`\|`vector`\|`hybrid`\|`graph_local`\|`graph_global`\|`graph_hybrid`), `--top-k` (5), `--max-cases` (20), `--cases-file`, `--json` |
 | `panyaforge bridge compare-modes` | Benchmark all 6 retrieval modes side-by-side | `--top-k` (5), `--max-cases` (12), `--json` |
+| `panyaforge bridge feedback` | Log or inspect retrieval feedback telemetry events | `--action` (`list`\|`log`), `--query`, `--kind`, `--expected-answer`, `--bad-answer`, `--namespace`, `--correct-chunks`, `--wrong-chunks`, `--note`, `--limit` (50), `--json` |
+| `panyaforge bridge flywheel` | Run closed-loop hard-negative mining, A/B regression gate & cycle ledger | `--action` (`run`\|`mine`\|`ledger`), `--namespace`, `--max-eval-cases` (16), `--dry-run`, `--limit` (20), `--json` |
+| `panyaforge bridge benchmark` | Run or inspect the reproducible 6-architecture Beyond-Paper benchmark | `--action` (`run`\|`latest`), `--top-k` (5), `--no-save`, `--details`, `--markdown`, `--json` |
 
 ### HTTP Endpoints
 
@@ -653,6 +661,11 @@ print("Embedding vector dim:", len(emb.data[0].embedding))
 | `/api/bridge/export-mcp-sft` | `POST` | `routes_brain.rs` | Export agentic MCP `tool_calling` track |
 | `/api/bridge/eval` | `POST` | `routes_brain.rs` | Run Pure-Rust 8-metric RAGAS evaluation (auto or custom cases) |
 | `/api/bridge/compare-modes` | `POST` | `routes_brain.rs` | Benchmark all 6 retrieval modes and return ranked composite scores |
+| `/api/bridge/feedback` | `GET` / `POST` | `routes_brain.rs` | List or log scoped, secret-redacted retrieval feedback telemetry events |
+| `/api/bridge/flywheel/run` | `POST` | `routes_brain.rs` | Master-only trigger for full flywheel mining + A/B regression gate cycle |
+| `/api/bridge/flywheel/ledger` | `GET` | `routes_brain.rs` | Inspect historical flywheel cycle ledger (strictly scoped for guests) |
+| `/api/bridge/benchmark` | `POST` | `routes_brain.rs` | Master-only execution of the 6-architecture Beyond-Paper benchmark suite |
+| `/api/bridge/benchmark/latest` | `GET` | `routes_brain.rs` | Read the latest persisted benchmark report (Master & valid scoped guests) |
 | `/v1/models` | `GET` | `routes_brain.rs` | OpenAI-compatible list of virtual proxy, embedding & local models |
 | `/v1/chat/completions` | `POST` | `routes_brain.rs` | Second-Brain-augmented chat completions (`dry_run`, `"auto"`, or explicit upstream) |
 | `/v1/embeddings` | `POST` | `routes_brain.rs` | Offline deterministic feature-hashing embeddings (`32..=2048` dims) |
@@ -663,7 +676,140 @@ print("Embedding vector dim:", len(emb.data[0].embedding))
 |---|---|---|
 | `exports/brain_<format>/{train,val}.jsonl` | `export_brain_dataset` / `export_all_brain_datasets` | Schema-validated, redacted JSONL splits (`rag_sft`, `graph_sft`, `embedding_triplets`, `rag_dpo`, `memory_sft`) |
 | `exports/brain_mcp_tool_calling/{train,val}.jsonl` | `export_mcp_tool_calling_dataset` | Schema-validated OpenAI tool-calling trajectories across all 5 MCP tools |
-| `exports/second_brain_suite_manifest.json` | `export_full_second_brain_suite` (`bridge suite`) | Atomic JSON manifest summarizing all exported tracks & example counts |
+| `exports/flywheel_hard_negatives.jsonl` | `mine_hard_negatives_from_feedback` / `bridge suite` | Contrastive `(anchor, positive, hard_negative)` triplets mined from feedback |
+| `exports/flywheel_correction_dpo.jsonl` | `mine_hard_negatives_from_feedback` / `bridge suite` | Preference `(prompt, chosen, rejected)` DPO pairs from user/verifier corrections |
+| `exports/flywheel_retrieval_sft.jsonl` | `mine_hard_negatives_from_feedback` / `bridge suite` | Grounded `(instruction, context, response)` retrieval SFT samples |
+| `exports/workflow_skill_sft.jsonl` | `synthesize_workflow_skill_sft` / `bridge suite` | Procedural recurring-workflow and error-fix ChatML SFT records |
+| `exports/second_brain_suite_manifest.json` | `export_full_second_brain_suite` (`bridge suite`) | Atomic JSON manifest summarizing all tracks, flywheel/workflow counts & license governance |
 | `evals/latest_rag_eval.json` | `evaluate_rag_cases` | Latest full `RagEvalReport` including all per-case scores |
 | `evals/rag_eval_history.jsonl` | `evaluate_rag_cases` | Bounded 50-entry JSONL history of compact `RagEvalReport` snapshots |
+| `evals/retrieval_feedback.jsonl` | `log_retrieval_feedback_scoped` / verifier / proxy hook | Bounded 2,000-entry secret-redacted JSONL stream of retrieval feedback events |
+| `evals/flywheel_ledger.jsonl` | `run_flywheel_cycle` | Bounded 200-entry append-only ledger of flywheel A/B regression gate cycles |
+| `evals/latest_benchmark.json` | `run_beyond_paper_benchmark` | Latest persisted 6-architecture Beyond-Paper benchmark report (16 MiB read cap) |
 | `deployments/serve_*.json` | Deploy Hub / `panyaforge deploy` | Local serving `DeployConfig` manifests inspected by proxy `"auto"` discovery |
+
+---
+
+## 6. Closed-Loop Self-Improving Flywheel, Verifier Feedback & Benchmark Harness (Phases 28–38) · วงจร Flywheel พัฒนาตัวเอง ฟีดแบ็กจาก Verifier และชุด Benchmark 6 สถาปัตยกรรม
+
+**EN:** Phases 28–38 upgrade the Brain-to-Fine-Tune Bridge from a one-way exporter into an **autonomous closed-loop self-improving system** implemented in [`src/bridge/flywheel.rs`](../src/bridge/flywheel.rs), [`src/bridge/datasets.rs`](../src/bridge/datasets.rs), [`src/bridge/proxy.rs`](../src/bridge/proxy.rs), and [`src/bridge/benchmark.rs`](../src/bridge/benchmark.rs). Every retrieval miss, user correction, and citation-verifier failure is captured automatically, mined into hard-negative / DPO / SFT datasets alongside causal decision-lineage and procedural workflow tracks, gated by an A/B regression check, and verified against a reproducible 6-architecture benchmark suite. For the broader Beyond-Paper retrieval architecture (Agentic Multi-Hop, Bi-Temporal Graph, RAPTOR, Code Impact, and Token Budget Packing), see [BEYOND_PAPER_ARCHITECTURE.md](BEYOND_PAPER_ARCHITECTURE.md).
+
+**TH:** ใน Phase 28–38 ระบบ Bridge ถูกยกระดับจากตัวส่งออกชุดข้อมูลทางเดียวให้กลายเป็น **วงจรพัฒนาตัวเองแบบปิด (Closed-Loop Self-Improving Flywheel)** ที่เก็บสัญญาณข้อผิดพลาดจากการค้นหาและตัวตรวจสอบคำตอบโดยอัตโนมัติ นำมาขุดเป็นชุดฝึก Hard Negatives / DPO / SFT ควบคู่กับชุดฝึกสายเหตุผลของการตัดสินใจ (Causal Decision-Lineage) และทักษะเวิร์กโฟลว์ (Workflow Skill) พร้อมตรวจ Regression แบบ A/B และพิสูจน์ผลด้วยชุด Benchmark 6 สถาปัตยกรรมที่ทำซ้ำได้ ดูรายละเอียดสถาปัตยกรรมเชิงลึกทั้งหมดใน [BEYOND_PAPER_ARCHITECTURE.md](BEYOND_PAPER_ARCHITECTURE.md)
+
+```mermaid
+flowchart LR
+    P["Live Proxy & MCP Queries<br/>maybe_log_proxy_low_confidence"] --> FB["evals/retrieval_feedback.jsonl<br/>Bounded 2,000 · Secret-Redacted"]
+    V["Citation Verifier<br/>log_verification_failures_as_feedback"] --> FB
+    U["User / Agent Signals<br/>bridge feedback · panyaforge_feedback_log"] --> FB
+    FB --> M["Hard-Negative Miner<br/>flywheel_hard_negatives.jsonl<br/>flywheel_correction_dpo.jsonl<br/>flywheel_retrieval_sft.jsonl"]
+    G["Causal ADRs & Workflows<br/>decision_lineage_sft · workflow_skill_sft.jsonl"] --> FT["Fine-Tuning & Reranker Updates"]
+    M --> GATE["A/B Regression Gate<br/>run_flywheel_cycle<br/>Hybrid vs agentic_reranked"]
+    GATE -->|"promote_and_finetune"| FT
+    GATE --> L["evals/flywheel_ledger.jsonl<br/>Bounded 200 · Scoped"]
+    FT --> B["6-Architecture Benchmark<br/>bridge benchmark · SHA-256 Fingerprint<br/>Full-Stack 0.932"]
+```
+
+---
+
+### 6.1 Retrieval Feedback Telemetry & Automatic Capture · ระบบเก็บ Telemetry และจับข้อผิดพลาดอัตโนมัติ
+
+- **Bounded, Secret-Redacted Telemetry Store (`evals/retrieval_feedback.jsonl`):** Every feedback event (`RetrievalFeedbackEvent`) is validated, secret-redacted via `redact_secrets`, scope-checked fail-closed via `narrow_scopes`, and persisted atomically with bounded FIFO retention (`MAX_FEEDBACK_EVENTS = 2,000`). Excluded or dangling chunk references are pruned automatically during brain exclusion sweeps (`src/brain/exclude.rs`).
+- **Four Canonical `FeedbackKind` Signals:**
+  - `low_confidence_miss` — retrieval returned no hits or top score fell below confidence threshold.
+  - `user_correction` — explicit user/agent correction or rule contradiction with expected answer.
+  - `wrong_citation` — retrieved or cited passage did not support the attributed claim.
+  - `positive_signal` — confirmed high-quality grounded retrieval.
+- **Explicit Logging Interfaces:**
+  - **CLI:** `panyaforge bridge feedback --action log --kind wrong_citation --query "..." --expected-answer "..." --bad-answer "..." --wrong-chunks chk_12` (or `--action list --limit 50`).
+  - **MCP Tool:** `panyaforge_feedback_log` (`action: "log" | "list"`, fail-closed namespace scoping for guest tokens, `limit` clamped `1..=200`).
+  - **HTTP API:** `POST /api/bridge/feedback` and `GET /api/bridge/feedback`.
+- **Automatic Low-Confidence Miss Capture (`maybe_log_proxy_low_confidence` in [`src/bridge/proxy.rs`](../src/bridge/proxy.rs)):** Best-effort telemetry hook invoked during OpenAI proxy retrieval. Whenever retrieval produces zero hits or the top hit's score is below `min_score`, it records a secret-redacted `FeedbackKind::LowConfidenceMiss` event (`agent_id: "openai_proxy"`, up to 3 `wrong_chunk_ids`, and `top_score`) via `log_retrieval_feedback_scoped`. Blank queries, high-confidence hits (`score >= min_score`), and out-of-scope writes are safely skipped without interrupting serving.
+- **Automatic Verifier-Failure Capture (`log_verification_failures_as_feedback` in [`src/bridge/flywheel.rs`](../src/bridge/flywheel.rs)):** Closes the loop between claim-level citation verification (`src/rag/verifier.rs`) and training data collection. Given a `VerificationReport`, it logs up to `5` actionable flagged claims per call (`MAX_VERIFICATION_FEEDBACK_CLAIMS = 5`, `agent_id: "citation_verifier"`, note `verdict:<verdict> groundedness:<score>`), mapping each failure status directly to a flywheel signal:
+
+| `ClaimStatus` (Verifier) | Mapped `FeedbackKind` | Captured Payload |
+|---|---|---|
+| `MisattributedCitation` | `wrong_citation` | Flagged claim as `bad_answer`; `suggested_fix` (or `contradiction_detail`) as `expected_answer` |
+| `ContradictsRule` | `user_correction` | Contradicting claim as `bad_answer`; rule fix/detail as `expected_answer` |
+| `Unsupported` | `low_confidence_miss` | Unsupported claim as `bad_answer`; `suggested_fix` if available |
+| `Supported` / `PartiallySupported` | *(skipped)* | Not logged as failure telemetry |
+
+---
+
+### 6.2 Automatic Hard-Negative Mining, Causal Decision-Lineage SFT & Workflow Skill SFT · การขุด Hard Negative และสังเคราะห์ชุดฝึกเชิงเหตุผลและเวิร์กโฟลว์
+
+#### A. Automatic Hard-Negative, DPO & Retrieval SFT Mining (`mine_hard_negatives_scoped`)
+
+Scanning `evals/retrieval_feedback.jsonl` with strict fail-closed chunk-scope enforcement (`chunk_allowed_in_scopes`) and secret redaction on every field, the miner synthesizes three complementary JSONL files under `<PANYAFORGE_HOME>/exports/`:
+
+| Export File | Rust Record Type | Core Fields | Mining Logic |
+|---|---|---|---|
+| `exports/flywheel_hard_negatives.jsonl` | `HardNegativeTriplet` | `anchor`, `positive`, `hard_negative`, `positive_chunk_id`, `hard_negative_chunk_id`, `source_kind` | Resolves `positive` from permitted `correct_chunk_ids` (fallback: `expected_answer`) and `hard_negative` from permitted `wrong_chunk_ids` (fallback: top distinct scoped Hybrid RAG distractor, then `bad_answer`). |
+| `exports/flywheel_correction_dpo.jsonl` | `CorrectionDpoPair` | `prompt`, `chosen`, `rejected`, `source_kind` | Pairs `expected_answer`/positive as `chosen` against `bad_answer`/hard negative as `rejected`. Pure `positive_signal` events are skipped unless a distinct `bad_answer` is supplied. |
+| `exports/flywheel_retrieval_sft.jsonl` | `RetrievalSftSample` | `instruction`, `context`, `response`, `source_kind` | Emits grounded retrieval SFT examples pairing the query (`instruction`) and positive chunk context (or top scoped Hybrid RAG passage) with the verified `response`. |
+
+#### B. Causal Decision-Lineage SFT (`synthesize_decision_lineage_sft`)
+
+Implemented in [`src/bridge/datasets.rs`](../src/bridge/datasets.rs) (`source: "brain_decision_lineage_sft"`), this synthesizer reads scoped `DecisionRecord`s via `list_decision_timeline_scoped` (up to `1,000` records, fail-closed guest isolation) and produces bilingual EN/TH ChatML SFT examples validated through `validate_and_repair_record` (`FinetuneParadigm::SftChatml`). Instead of memorizing static facts, the fine-tuned model learns **architectural causality**:
+- **Why** each technical decision was adopted (`summary` & `rationale`) and what problem triggered it (`triggered_by_problems`).
+- **Which alternatives were rejected** (`rejected_alternatives`) and which codebase files are affected (`related_files`).
+- **Decision lifecycle status** (`active`, `disputed`, or `superseded` with explicit `superseded_by` lineage and evidence quotes).
+
+#### C. Procedural Workflow & Error-Fix Skill SFT (`exports/workflow_skill_sft.jsonl`)
+
+Implemented by `synthesize_workflow_skill_sft` in [`src/bridge/datasets.rs`](../src/bridge/datasets.rs) (`track: "workflow_skill_sft"`), this track queries `mine_recurring_workflows_scoped` to distill two procedural skill families into redacted, ChatML-validated SFT rows:
+- **`kind: "workflow"`:** Multi-step recurring engineering procedures and generated skill markdown (`suggested_skill_markdown` + numbered steps).
+- **`kind: "error_fix"`:** Recurring error signatures paired with their verified troubleshooting fixes (`error_signature` → `fix_summary`).
+
+> **Automatic Suite Integration:** Running `panyaforge bridge suite` (`export_full_second_brain_suite`) now automatically executes both `mine_hard_negatives_from_feedback` and `synthesize_workflow_skill_sft`, writing `flywheel_*.jsonl` and `exports/workflow_skill_sft.jsonl` alongside the 6 core tracks and recording `flywheel_triplets_count`, `flywheel_dpo_pairs_count`, `flywheel_sft_samples_count`, `workflow_skill_sft_count`, and `license_governance` (`origin: "local_second_brain"`, `distillation_taint_risk: false`, `pii_redaction_applied: true`) in `exports/second_brain_suite_manifest.json`.
+
+---
+
+### 6.3 Closed-Loop A/B Regression Gate & Cycle Ledger · เกณฑ์ตรวจ Regression แบบ A/B และสมุดบัญชีรอบ Flywheel
+
+Before mined datasets are promoted into a fine-tuning run, `run_flywheel_cycle` ([`src/bridge/flywheel.rs`](../src/bridge/flywheel.rs)) runs an automated A/B regression gate configured by `FlywheelRunConfig` (`namespace`, `max_eval_cases` default `16` / max `64`, `min_gain_threshold` default `-0.02`, `write_datasets` default `true`, `dry_run` default `false`):
+
+1. **Mine Datasets:** Extracts hard-negative triplets, DPO pairs, and retrieval SFT samples (persisted only when `write_datasets && !dry_run`).
+2. **Assemble Eval Set:** Deduplicates evaluation cases combining logged feedback queries with corpus self-eval cases (`build_flywheel_eval_cases`).
+3. **Run Head-to-Head A/B Eval (`top_k = 5`):** Evaluates baseline `RetrievalMode::Hybrid` (`evaluate_rag_cases_scoped`) against candidate `agentic_reranked` (`evaluate_agentic_reranked_mode`, Agentic MaxSim-reranked retrieval).
+4. **Apply Regression Gate:** Computes a 6-metric composite `overall_score` (mean of `Recall@K`, `MRR`, `NDCG@K`, `Faithfulness`, `Answer Relevance`, and `Citation Accuracy`) and checks `score_delta >= min_gain_threshold`:
+   - `promote_and_finetune` — gate passed and at least 1 training sample was mined.
+   - `collect_more_feedback` — gate passed, but 0 samples were mined yet.
+   - `hold_regression` — candidate regressed below `min_gain_threshold`; hold promotion and inspect diffs.
+5. **Persist Audit Ledger (`evals/flywheel_ledger.jsonl`):** Appends a `FlywheelLedgerEntry` (`cycle_id: "fw_..."`) atomically with bounded FIFO retention (`MAX_LEDGER_ENTRIES = 200`; skipped on `dry_run: true`).
+
+```bash
+# Preview mined counts & A/B regression delta without writing files or ledger
+panyaforge bridge flywheel --action run --dry-run
+
+# Execute a live cycle (Master-only on HTTP/MCP) and inspect recent ledger entries
+panyaforge bridge flywheel --action run --max-eval-cases 16
+panyaforge bridge flywheel --action ledger --limit 20
+```
+
+- **MCP & Access Control:** Exposed via `panyaforge_flywheel_run` (`action: "run" | "mine" | "ledger"`) and MCP Resource `panyaforge://brain/flywheel/ledger`. Full cycle execution (`POST /api/bridge/flywheel/run` and MCP `action="run"`) is **Master-only**; guest reads via `GET /api/bridge/flywheel/ledger` or `list_flywheel_ledger_scoped` are fail-closed and return only entries matching `allowed_scopes` (global `namespace: None` entries are never leaked to scoped guests).
+
+---
+
+### 6.4 Reproducible 6-Architecture Benchmark Harness · ชุดทดสอบ 6 สถาปัตยกรรมแบบทำซ้ำได้
+
+Implemented in [`src/bridge/benchmark.rs`](../src/bridge/benchmark.rs) (`run_beyond_paper_benchmark`), the benchmark harness provides an objective, zero-side-effect evaluation of PanyaForge's full retrieval stack against five reference architectures:
+
+- **Isolated Scratch Execution:** Seeds a fresh RAII temporary store (`TempBenchDir` — never touches or pollutes the caller's live Second Brain) with a deterministic bilingual corpus (English + Thai + Rust code), builds the full index stack (BM25F + local dense vectors, Knowledge Graph + communities, hierarchical RAPTOR summary tree, and multi-language Code Impact graph), and evaluates **6 architectures** across **16 real-world cases** spanning **4 categories**:
+  - **6 Architectures:** `bm25_plain` (BM25 Plain), `dense_vector` (Dense Vector), `naive_hybrid_rrf` (Naive Hybrid RRF), `graphrag_standard` (GraphRAG Standard), `hipporag_ppr` (HippoRAG PPR), and `panyaforge_full_stack` (PanyaForge Full-Stack).
+  - **4 Categories:** `multihop_bridge`, `bitemporal_evolution`, `proximity_thai_compound`, and `thematic_and_code_impact`.
+- **Composite Scoring & Measured Full-Stack Result:** Each architecture's `overall_score` combines 7 quality dimensions (with `faithfulness`, `p50_latency_ms`, and `p95_latency_ms` reported alongside):
+  $$\text{overall\_score} = 0.20\cdot\text{Recall@5} + 0.15\cdot\text{MRR} + 0.15\cdot\text{NDCG@5} + 0.15\cdot\text{Multi-Hop} + 0.15\cdot\text{Temporal} + 0.10\cdot\text{Proximity} + 0.10\cdot\text{Thematic}$$
+  On the reproducible 6-architecture suite, **`panyaforge_full_stack` achieves a measured `0.932` overall score**, ranking #1 across the combined multi-hop, bi-temporal, Thai/proximity, and thematic/code-impact tasks.
+- **SHA-256 Determinism Fingerprint (`verify_benchmark_determinism_fingerprint`):** Computes a canonical lowercase SHA-256 hex digest over `corpus_docs`, `total_cases`, `top_k`, `winner`, and all architectures sorted by `architecture.as_str()` with quality scores rounded to 3 decimal places—deliberately excluding volatile fields (`benchmark_id`, `timestamp`, and wall-clock latencies)—so anyone can independently re-run the suite and confirm bit-identical quality metrics.
+- **CLI, HTTP & MCP Interfaces:**
+  - **CLI:**
+    ```bash
+    # Run the 6-architecture suite and persist evals/latest_benchmark.json
+    panyaforge bridge benchmark --action run --top-k 5 --markdown
+
+    # Read the latest persisted report as JSON (no re-run)
+    panyaforge bridge benchmark --action latest --json
+    ```
+  - **MCP Tool:** `panyaforge_run_benchmark` (`action: "latest" | "run"`, `top_k` clamped `1..=20`, `save_report`, `include_case_details`). Running (`action: "run"`) is **Master-only**; reading (`action: "latest"`) is available to Master and valid scoped guests.
+  - **HTTP API:** `POST /api/bridge/benchmark` (Master-only) and `GET /api/bridge/benchmark/latest` (Master & valid scoped guests; empty-scope guests fail closed with `403`).
+- **Further Reading:** See [BEYOND_PAPER_ARCHITECTURE.md](BEYOND_PAPER_ARCHITECTURE.md) for the complete architecture specification, per-category benchmark breakdown, and Beyond-Paper retrieval design.

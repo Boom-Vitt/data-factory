@@ -465,3 +465,34 @@ curl -s "http://127.0.0.1:7860/api/hf/embeddings-catalog"
 
 - [`docs/HYBRID_RAG_AND_GRAPHRAG.md`](./HYBRID_RAG_AND_GRAPHRAG.md) — Hybrid BM25 + Vector RAG, Knowledge Graph / DRIFT GraphRAG retrieval, and embedding index configuration.
 - [`docs/BRAIN_TO_FINETUNE_BRIDGE.md`](./BRAIN_TO_FINETUNE_BRIDGE.md) — End-to-end bridge from Second Brain memories and OpenAI Proxy traffic into curated fine-tuning datasets and deployed local models.
+
+---
+
+## 6. Beyond-Paper OpenAI Proxy Models, Guardrails & SSRF Hardening (Phases 27–38)
+
+> **สรุปภาษาไทย:** ส่วนเสริม OpenAI Proxy ใน Phase 27–38 เพิ่ม Virtual Model ขั้นสูง 4 ตัว (`panyaforge-agentic`, `panyaforge-raptor`, `panyaforge-architect`, `panyaforge-budget`), ระบบตรวจคำตอบหลังสร้างด้วย `verify_proxy_response_scoped` กับตัวเก็บ miss อัตโนมัติ `maybe_log_proxy_low_confidence` และการป้องกัน SSRF สำหรับ Upstream URL อย่างเข้มงวด
+
+### 6.1 Beyond-Paper Virtual OpenAI Proxy Models (`/v1/models` & `/v1/chat/completions`)
+
+In addition to the standard RAG/GraphRAG aliases in Section 5.1, `GET /v1/models` advertises four advanced virtual proxy models (active on `POST /v1/chat/completions` when `retrieval_mode` stays at its default `hybrid`, and strictly tenant-isolated via `handle_chat_completions_scoped`):
+
+| Virtual Model ID | Strategy | Retrieval & Context Pipeline | Scope Behavior |
+| :--- | :--- | :--- | :--- |
+| `panyaforge-agentic` | `agentic` | **Multi-Hop + MaxSim:** Iterative multi-hop retrieval with late-interaction MaxSim reranking and RAPTOR summary synthesis. | Scoped via `query_rag_agentic_scoped`; fail-closed on unauthorized/empty guest scopes. |
+| `panyaforge-raptor` | `raptor` | **Hierarchical Pyramid:** Multi-resolution RAPTOR tree retrieval combining fine chunks and recursive cluster summaries. | Strictly scoped to `allowed_scopes` / `namespace`. |
+| `panyaforge-architect` | `architect` | **Causal Lineage + Code Hotspots:** Prepends causal ADR decision lineage (`explain_decision_why_scoped`) to Agentic Multi-Hop RAG, plus workspace Code Hotspots summary. | Causal lineage + RAG stay strictly scoped; **Code Hotspots** are appended **only for unscoped callers** (`allowed_scopes.is_none()`) to prevent cross-workspace leakage. |
+| `panyaforge-budget` | `budget` | **Adaptive 6-Stratum Context Budget Optimizer:** Allocates the context token window across 6 priority strata (`pack_adaptive_budget_scoped`, default `balanced` profile). | Strictly scoped to `allowed_scopes` / `namespace`. |
+
+### 6.2 Post-Generation Citation Guardrail & Active Learning Flywheel Hook
+
+- **Post-Generation Citation Guardrail (`verify_proxy_response_scoped`):** Verifies a generated proxy candidate answer claim-by-claim against the retrieved `RagHit` evidence passages (and active standing rules) via `rag::verifier::verify_answer_scoped`, returning a structured `VerificationReport` to flag unsupported or hallucinated claims while strictly enforcing `namespace` and `allowed_scopes`.
+- **Low-Confidence Flywheel Hook (`maybe_log_proxy_low_confidence`):** Best-effort telemetry hook that writes a secret-redacted `LowConfidenceMiss` event (`agent_id: "openai_proxy"`) via `bridge::flywheel::log_retrieval_feedback_scoped` whenever retrieval returns zero hits or the top hit score falls below `min_score`. Blank queries, high-confidence hits (`score >= min_score`), and out-of-scope writes are safely skipped.
+
+### 6.3 Hardened Upstream URL SSRF Protection (`validate_upstream_url`)
+
+Every upstream LLM URL passed to `/v1/chat/completions` is validated before any outbound request (`http://` and `https://` only; loopback-only `localhost` / `127.0.0.0/8` / `::1` unless `PANYAFORGE_ALLOW_REMOTE_PROXY=1`). Even when remote upstream proxies are enabled, `validate_upstream_url` unconditionally blocks:
+
+- **Cloud Metadata & Private/Local Networks:** AWS/GCP/Azure link-local metadata `169.254.169.254` (`169.254.0.0/16`), AWS EC2 IMDSv2 IPv6 `fd00:ec2::254` (IPv6 ULA `fc00::/7`), CGNAT / Alibaba metadata (`100.64.0.0/10` / `100.100.100.200`), RFC1918 private ranges, unspecified `0.0.0.0/8` and `::`, IPv6 link-local `fe80::/10`, and metadata / `.internal` / `.local` hostnames.
+- **IPv6 Transition & Obfuscated IP Bypasses:** **6to4** (`2002::/16`), **Teredo** (`2001::/32`), IPv4-mapped (`::ffff:0:0/96`), NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`), IPv4-compatible/translated, discard-only (`100::/64`), and non-canonical numeric IPv4 forms (decimal, hex, octal, short dotted).
+- **Authority, Port & Header Injection Hazards:** **Embedded credentials** (`user:pass@`), **port `0`**, query strings or fragments, backslashes / userinfo smuggling, and **raw or percent-encoded CRLF / control character injection** (as well as whitespace and Unicode bidi control characters).
+

@@ -11,6 +11,7 @@
 3. [CLI Reference & Examples](#3-cli-reference--examples)
 4. [REST API Reference](#4-rest-api-reference)
 5. [Integration with Second Brain, Hybrid RAG & 6-Track Bridge (การทำงานร่วมกับสมองที่สองและ Bridge)](#5-integration-with-second-brain-hybrid-rag--6-track-bridge-การทำงานร่วมกับสมองที่สองและ-bridge)
+6. [Phases 23–38 Zero-Taint License Gate, Expanded Secret Redaction & Post-Verification](#6-phases-2338-zero-taint-license-gate-expanded-secret-redaction--post-verification)
 
 ---
 
@@ -457,3 +458,62 @@ panyaforge eval ./eval_samples.jsonl --json
 
 - **[Hybrid RAG & GraphRAG Guide](./HYBRID_RAG_AND_GRAPHRAG.md)** — Detailed architecture of BM25 + dense vector RRF fusion, Thai tokenization, Knowledge Graph extraction, community summaries, and the 6 retrieval modes.
 - **[Brain-to-Finetune Bridge Guide](./BRAIN_TO_FINETUNE_BRIDGE.md)** — End-to-end guide to all 6 Second Brain dataset synthesis tracks, MCP tool-calling trajectories, RAGAS benchmarking, and the OpenAI-compatible RAG proxy.
+
+---
+
+## 6. Phases 23–38 Zero-Taint License Gate, Expanded Secret Redaction & Post-Verification
+
+> **TH / ภาพรวม:** ส่วนขยายด้านความปลอดภัยและความถูกต้องเชิงกำหนด (deterministic) จาก Phases 23–38 ครอบคลุมตัวคัดกรองลิขสิทธิ์แบบ SPDX Zero-Taint, การปกปิดความลับยุคใหม่แบบไร้ false positive บน JSON, ตัวตรวจสอบคำตอบระดับข้อกล่าวอ้างและการอ้างอิงหลังสร้างคำตอบ และกฎคงตัว (invariants) ของการปรับมาตรฐานอักขระไทย/Unicode/BiDi
+
+### 6.1 Recursive-Descent Zero-Taint SPDX License Gate (`src/corpus/license_gate.rs`)
+
+Enforces PanyaForge's zero-taint commercial dataset policy before fine-tuning or dataset export, returning bilingual decisions (`reason_en`, `reason_th`) across six `LicenseTier` levels (`free_commercial`, `share_alike`, `non_commercial`, `rag_only`, `quarantined`, `unknown`):
+
+- **Recursive-Descent SPDX Expression Parser (`SpdxParser`):** Tokenizes and evaluates compound SPDX expressions supporting `WITH`, `AND`, `OR`, and parenthesized grouping with standard precedence (`WITH` > `AND` > `OR`). Permissive exceptions and `WITH` clauses (`classify_with_exception`) still propagate hard quarantine or non-commercial/no-train restrictions when present.
+- **Bounded Nesting Depth (`MAX_SPDX_DEPTH = 32`):** Caps parenthesized recursion at 32 levels (hardened against 5,000+ nested parentheses without stack overflow). Expressions exceeding `MAX_SPDX_DEPTH` fail closed—never admitting training or RAG—while still triggering `Quarantined` if distillation taint markers are present.
+- **BiDi & Soft-Hyphen Stealth Taint Stripping (`sanitize_unicode` / `is_stealth_control_char`):** Strips soft hyphen (`U+00AD`), Arabic Letter Mark (`U+061C`), zero-width/directional marks (`U+200B..=U+200F`), BiDi embeddings/overrides (`U+202A..=U+202E`), word joiners & BiDi isolates (`U+2060..=U+206F`), and BOM (`U+FEFF`) before Unicode NFC normalization. Stealth-split taint tokens (e.g., `g\u{200B}pt-4`, `sha\u{00AD}regpt`) in dataset names, licenses, or notes cannot evade quarantine.
+- **Batch SPDX Gate (`evaluate_spdx_batch`):** Evaluates `&[(&str, &str)]` `(dataset_name, spdx_expression)` pairs strictly for commercial weight fine-tuning (`allow_share_alike = false`, `allow_non_commercial = false`, `target_use = "finetune_weights"`), returning deterministic JSON with `total`, `allowed_count`, `blocked_count`, `zero_taint_passed`, and per-dataset `decisions`.
+
+### 6.2 Expanded Secret Redaction (`src/redact.rs`)
+
+The single-pass Pure-Rust engine (`secret_regex()` in `src/redact.rs`, backing `redact_secrets` and `redact`) covers modern AI, cloud, key-block, and database credentials while guarding against code/JSON false positives:
+
+| Category | Matched Patterns | Preservation / False-Positive Guard |
+| --- | --- | --- |
+| **OpenAI & Anthropic** | `sk-*` (`sk-…`, `sk-proj-…`, `sk-live-…`, `sk-ant-api03-…`, 20+ chars) | Replaced with `[REDACTED]`; short placeholders like `sk-short` or `sk_learn_pipeline_config` stay intact. |
+| **GitHub & HuggingFace** | `gh[pousr]_*`, fine-grained `github_pat_*` (plus GitLab `glpat-*`), and `hf_*` (20+ alnum chars) | ASCII word-bounded (`(?-u:\b)`) so identifiers like `hf_model_config_loader` or `ghp_client_builder_options` are never redaction targets. |
+| **AWS, Google & Slack** | AWS IAM `AKIA*` & STS `ASIA*` (exact 20-char keys), Google `AIza*` (39 chars), Slack `xox[baprs]-*` (`xoxb`, `xoxp`, etc.) & app-level `xapp-<digit>-*` | Exact length/boundary checks prevent matching overlong strings (`AKIA…EXTRA`) or short placeholders (`xoxb-short`, `AIzaShort`). |
+| **PEM & PGP Private Key Blocks** | Multiline `-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?----- … -----END …-----` (RSA, EC, PKCS#8, `OPENSSH PRIVATE KEY`, `PGP PRIVATE KEY BLOCK`) | Ignores `PUBLIC KEY`, `CERTIFICATE`, and bare header strings without a matching `END` footer. |
+| **Database & Broker DSNs** | `postgres(ql)?`, `mysql`, `mariadb`, `mssql`, `mongodb`, `redis`, `rediss`, `amqp(s)?` with optional driver suffix `+<driver>` (e.g., SQLAlchemy `postgresql+asyncpg://`, `mysql+pymysql://`, `mongodb+srv://`) and empty-username Redis (`redis://:pass@host`) | Preserves scheme, driver, username, and host (`scheme://user:[REDACTED]@host`). Disallowing `` "'`<> `` in userinfo/password prevents JSON false positives such as `{"db":"postgres://db.internal:5432","owner":"ops@example.com"}`. |
+| **Additional Tokens** | `Bearer <token>` (case-insensitive, preserves `Bearer ` prefix), JWTs (`eyJ…`), Stripe (`sk_live_*`, `sk_test_*`, `rk_*`, `whsec_*`), Groq (`gsk_*`), xAI (`xai-*`), Perplexity (`pplx-*`), SendGrid (`SG.*.*`), NPM (`npm_*`), PyPI (`pypi-*`), Telegram bot tokens | `Bearer <token>` placeholders and short environment expressions remain unredacted. |
+
+### 6.3 Post-Generation Claim-Level Citation Verifier & Thai/Unicode/BiDi Invariants
+
+#### Deterministic Claim-Level Citation Verifier (`src/rag/verifier.rs`)
+
+Performs sub-millisecond, zero-LLM post-generation verification across CLI, MCP, and REST (`verify_answer_scoped`):
+
+- **Interfaces:**
+  - **CLI:** `panyaforge rag verify --answer "<text>" [--query "<q>"] [--namespace <ns>] [--top-k 6] [--no-rules] [--json]`
+  - **MCP Tool:** `panyaforge_verify_answer` (accepts `answer`, optional `query`, `namespace`, explicit `passages[]`, `top_k` clamped to `1..=20`, and `check_standing_rules` defaulting to `true`)
+  - **REST API:** `POST /api/rag/verify-answer`
+- **Verification Pipeline:**
+  1. **Atomic Claim Decomposition (`split_atomic_claims`):** Splits answers across English, Thai clause boundaries, and fenced code blocks (capped at `MAX_CLAIMS_VERIFIED = 200`, `MAX_PASSAGES_VERIFIED = 64`) without splitting inside backtick spans, decimal/version numbers (`3.14`, `v1.2.3`), or abbreviations (`e.g.`, `i.e.`).
+  2. **Inline Citation Attribution (`extract_inline_citations`):** Extracts deduplicated 1-based `[n]` markers (`[1]`, `[1, 3]`, `[1][2]`), ignoring backticks, non-numeric brackets, zero, and indices `> 10_000`.
+  3. **Multi-Signal Evidence Scoring:** Combines token overlap, Thai character 3-gram recall, and critical number/version/symbol verification to classify every claim as `supported`, `partially_supported`, `unsupported`, `misattributed_citation`, or `contradicts_rule`.
+  4. **Standing-Rule Contradiction & Fail-Closed Scoping:** Checks affirmative claims against pinned EN/TH standing rules (`strip_zero_width_and_bidi` applied before matching), enforces fail-closed guest namespace narrowing via `narrow_scopes`, and redacts secrets on all returned diagnostic strings via `redact_secrets`.
+  5. **Report & Verdicts (`VerificationReport`):** Emits `groundedness_score`, `citation_precision`, per-claim `claims` / `flagged_claims`, `latency_ms`, and `verdict` (`verified` at groundedness ≥ `0.75` with `0` contradictions, `needs_review` at ≥ `0.45` with `0` contradictions, otherwise `hallucination_risk`).
+
+```bash
+# Verify a generated answer against indexed Second Brain evidence and standing rules
+panyaforge rag verify \
+  --answer "PanyaForge caps SPDX nesting at 32 levels [1]." \
+  --query "SPDX license gate nesting limit" \
+  --top-k 6 --json
+```
+
+#### Thai, Unicode & BiDi Normalization Invariants (`src/preprocess/normalize.rs`, `src/corpus/license_gate.rs`, `src/rag/verifier.rs`)
+
+- **Strict Fixed-Point Idempotency:** Both `clean_text(x, do_unicode, do_thai)` (across all four boolean flag combinations) and `normalize_thai(x)` satisfy `f(f(x)) == f(x)` with `0` fixes on the second pass—verified across adversarial 10 KB Thai/BiDi/combining runs, nested code fences, ZWJ emoji sequences, and NFD/NFC inputs.
+- **Control & Invisible-Char Stripping Before Composition/Matching:** NUL/C0/DEL/C1 controls, ZWSP/ZWNJ/ZWJ/BOM (`U+200B..=U+200D`, `U+FEFF`), soft hyphens (`U+00AD`), and BiDi overrides/isolates (`U+200E..=U+200F`, `U+202A..=U+202E`, `U+2066..=U+2069`) are stripped *before* Unicode NFC composition (`e\0\u{0301}` and `e\u{200B}\u{0301}` compose to `é`) and before license-taint or standing-rule matching so stealth characters cannot split keywords.
+- **Code-Fence Isolation & Thai Mark Hygiene:** CommonMark fences (```` ``` ```` / `~~~` with 0–3 leading spaces) remain verbatim even when preceded by BOM/ZWSP on the opening line, while stray leading Thai combining marks after spaces/NBSP/ZWSP and repeated spaces before Mai-Yamok (`ๆ`) are normalized deterministically.

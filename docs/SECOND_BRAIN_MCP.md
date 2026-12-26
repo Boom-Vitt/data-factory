@@ -1,7 +1,7 @@
 # PanyaForge Universal Second Brain & MCP Guide
 
 > **คู่มือการใช้งาน Universal Second Brain ผ่าน Model Context Protocol (MCP) ครบวงจร (EN + TH)**  
-> One shared, local-first Second Brain for **all 12 AI coding & chat assistants** — with **36 MCP tools**, **12 static resources + 5 URI templates**, **8 bilingual prompts**, dual **stdio + Streamable HTTP (`/mcp`)** transports, automatic secret/PII redaction, and native **Thai + English** support.
+> One shared, local-first Second Brain for **all 12 AI coding & chat assistants** — with **60 MCP tools** (12 Core + 48 Second Brain), **27 static resources + 5 URI templates**, **19 bilingual prompts**, dual **stdio + Streamable HTTP (`/mcp`)** transports, **fail-closed scoped guest token isolation**, automatic secret/PII redaction, and native **Thai + English** support.
 
 ---
 
@@ -31,9 +31,9 @@ flowchart LR
     end
 
     subgraph Surface["MCP Surface"]
-        S1["36 Tools\n(12 Core + 24 Second Brain)"]
-        S2["12 Static Resources\n+ 5 URI Templates"]
-        S3["8 Bilingual Prompts"]
+        S1["60 Tools\n(12 Core + 48 Second Brain)"]
+        S2["27 Static Resources\n+ 5 URI Templates"]
+        S3["19 Bilingual Prompts"]
     end
 
     subgraph Brain["Local Second Brain Store (Redacted, Local-First)"]
@@ -232,7 +232,7 @@ Mounted over Axum 0.7 (`src/mcp_http.rs`), compatible with MCP **`2025-03-26`** 
 | `/mcp` | `GET` | Opens an SSE (`text/event-stream`) notification stream. Immediately sends `event: endpoint` (`/mcp`) and `event: ready` (with `protocolVersion` and `sessionId`), streams live broadcast `event: message` payloads (broadcast capacity `128`), and emits periodic `keep-alive` comments every **`15s`**. |
 | `/mcp` | `DELETE` | Terminates the session identified by `Mcp-Session-Id` (`204 No Content` when removed, `404 Not Found` if missing/unknown, `400 Bad Request` on invalid header syntax). |
 | `/mcp` | `OPTIONS` | CORS preflight (`204 No Content`) for validated localhost origins (`Allow-Methods: GET, POST, DELETE, OPTIONS`; `Allow-Headers: Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version`; `Expose-Headers: Mcp-Session-Id, MCP-Protocol-Version`). |
-| `/mcp/info` | `GET` | Live JSON discovery metadata & operational telemetry: `server`, `version`, `endpoint`, `transports` (`["streamable-http", "sse"]`), `supportedProtocolVersions` (`["2025-03-26", "2024-11-05"]`), `activeSessions`, `metrics` (`totalRequests`, `totalToolCalls`, `totalResourceReads`, `totalPromptGets`, `totalErrors`), and `capabilities` (`tools`, `resources`, `prompts`, `second_brain`, `hybrid_rag`, `graphrag`, `data_factory`). |
+| `/mcp/info` | `GET` | Live JSON discovery metadata & operational telemetry: `server`, `version`, `endpoint`, `transports` (`["streamable-http", "sse"]`), `supportedProtocolVersions` (`["2025-03-26", "2024-11-05"]`), `activeSessions`, `toolsCount` (`60`), `resourcesCount` (`27`), `promptsCount` (`19`), `auth_required`, `metrics` (`totalRequests`, `totalToolCalls`, `totalResourceReads`, `totalPromptGets`, `totalErrors`), and `capabilities` (`tools`, `resources`, `prompts`, `second_brain`, `hybrid_rag`, `graphrag`, `data_factory`, `scoped_guest_tokens`). |
 
 #### Security Guards & Session Lifecycle Caps
 
@@ -255,7 +255,7 @@ curl -i -s -X POST http://127.0.0.1:7860/mcp \
 
 ## 4. Complete Catalog of All 36 MCP Tools / รายการเครื่องมือ MCP ทั้ง 36 ตัว
 
-> **สรุปภาษาไทย:** PanyaForge เปิดให้เรียกใช้เครื่องมือ MCP ทั้งหมด **36 เครื่องมือ** แบ่งเป็น **12 เครื่องมือหลัก** (Data Factory, HuggingFace, Fine-Tuning & Deployment รวมถึงชื่อเดิม `factory_*` 3 ตัว) และ **24 เครื่องมือ Second Brain** (Explicit Memory, Hybrid RAG, Knowledge Graph / GraphRAG, Unified Search และ Brain-to-Factory Bridge) โดยเครื่องมือกลุ่ม Second Brain ทั้ง 24 ตัวคืนทั้ง `content` (ข้อความ) และ `structuredContent` (JSON) พร้อมคัดกรองความลับอัตโนมัติ
+> **สรุปภาษาไทย:** PanyaForge เปิดให้เรียกใช้เครื่องมือ MCP ทั้งหมด **60 เครื่องมือ** แบ่งเป็น **12 เครื่องมือหลัก** (Data Factory, HuggingFace, Fine-Tuning & Deployment รวมถึงชื่อเดิม `factory_*` 3 ตัว), **24 เครื่องมือ Second Brain พื้นฐาน** ด้านล่าง และ **24 เครื่องมือขั้นสูง / Beyond-Paper** ใน [Section 8](#8-phases-2538-beyond-paper-mcp-reference--ส่วนขยาย-beyond-paper-เฟส-2538) โดยเครื่องมือกลุ่ม Second Brain ทั้ง 48 ตัวคืนทั้ง `content` (ข้อความ) และ `structuredContent` (JSON) พร้อมคัดกรองความลับอัตโนมัติและบังคับขอบเขตโทเคนแขกแบบ fail-closed
 
 ### 4.1 Core Data Factory, HuggingFace, Fine-Tuning & Deployment (12 Tools)
 
@@ -331,7 +331,7 @@ Verified verbatim from `brain_tool_definitions()` in `src/mcp_brain.rs`:
 
 ## 5. 12 Static Resources + 5 URI Templates (`panyaforge://`) / รีซอร์สแบบอ่านตรง
 
-> **สรุปภาษาไทย:** นอกจากเครื่องมือ (Tools) แล้ว ผู้ช่วย AI สามารถแนบหรืออ่านสถานะสดจาก Second Brain ได้โดยตรงผ่าน `resources/list`, `resources/templates/list` และ `resources/read` ภายใต้สคีม `panyaforge://` รวม **12 Static Resources** และ **5 URI Templates**
+> **สรุปภาษาไทย:** นอกจากเครื่องมือ (Tools) แล้ว ผู้ช่วย AI สามารถแนบหรืออ่านสถานะสดจาก Second Brain ได้โดยตรงผ่าน `resources/list`, `resources/templates/list` และ `resources/read` ภายใต้สคีม `panyaforge://` รวม **27 Static Resources** และ **5 URI Templates** (12 รีซอร์สพื้นฐานด้านล่าง + 15 รีซอร์สขั้นสูง/Beyond-Paper ใน [Section 8.2](#82-beyond-paper-static-resources-27-static-resources--5-uri-templates-total))
 
 ### 5.1 12 Static Resources (`resources/list`)
 
@@ -373,7 +373,7 @@ Verified verbatim from `resource_templates_list()` in `src/mcp_resources.rs`:
 
 ## 6. 8 Bilingual MCP Prompts / พรอมต์พร้อมใช้ 2 ภาษา 8 ชุด
 
-> **สรุปภาษาไทย:** PanyaForge มีพรอมต์สำเร็จรูป **8 ชุด** (`prompts/list`, `prompts/get`) ที่ดึงข้อมูลจริงจาก Second Brain, Hybrid RAG, Knowledge Graph และฮาร์ดแวร์เครื่องมาประกอบให้อัตโนมัติ รองรับทั้งภาษาอังกฤษ (`en`) และภาษาไทย (`th`)
+> **สรุปภาษาไทย:** PanyaForge มีพรอมต์สำเร็จรูป **19 ชุด** (`prompts/list`, `prompts/get`) ที่ดึงข้อมูลจริงจาก Second Brain, Hybrid RAG, Knowledge Graph, Code Impact, Flywheel และฮาร์ดแวร์เครื่องมาประกอบให้อัตโนมัติ รองรับทั้งภาษาอังกฤษ (`en`) และภาษาไทย (`th`) (8 พรอมต์พื้นฐานด้านล่าง + 11 พรอมต์ขั้นสูง/Beyond-Paper ใน [Section 8.3](#83-beyond-paper-bilingual-prompts-19-prompts-total))
 
 Verified verbatim from `prompts_list()` in `src/mcp_prompts.rs`:
 
@@ -486,3 +486,90 @@ panyaforge brain restore --file ~/panyaforge-brain-backup.json
 - **Knowledge Graph / GraphRAG:** `panyaforge graph build|query|neighbors|path|communities|export|health|bridges|temporal|search`
 - **Fine-Tuning Bridge & Eval:** `panyaforge bridge export-dataset|export-all|export-mcp-sft|suite|eval|compare-modes`
 - **Legacy Migration & Core MCP Details:** See [MCP_AND_MIGRATION.md](MCP_AND_MIGRATION.md)
+
+---
+
+## 8. Phases 25–38 Beyond-Paper MCP Reference / ส่วนขยาย Beyond-Paper (เฟส 25–38)
+
+> **สรุปภาษาไทย:** เฟส 25–38 ขยายพื้นผิว MCP ของ PanyaForge จนครบ **60 เครื่องมือ**, **27 Static Resources (+ 5 URI Templates)** และ **19 พรอมต์ 2 ภาษา** เพิ่มความสามารถด้านการวิเคราะห์ผลกระทบโค้ดหลายภาษา (`panyaforge_code_impact`), การอธิบายเหตุผลเชิงสาเหตุ (`panyaforge_explain_why`), วงจรปรับปรุงตัวเองแบบปิด (`panyaforge_feedback_log` + `panyaforge_flywheel_run`), เบนช์มาร์ก 6 สถาปัตยกรรม (`panyaforge_run_benchmark`), ซิงก์ข้ามเครื่องด้วย CRDT/SHA-256 (`panyaforge_sync_bundle`), จัดงบโทเคนหลายชั้น 4K–128K (`panyaforge_budget_pack`), ตรวจสอบความถูกต้องระดับประโยคและอ้างอิง (`panyaforge_verify_answer`), ขุดเวิร์กโฟลว์ซ้ำและช่องว่างความรู้ (`panyaforge_brain_consolidate`) รวมถึงมาตรการแยกสิทธิ์ Guest Token แบบ fail-closed และรับประกันไม่เขียนดิสก์ในโหมด `ReadOnly` (เฟส 38)
+
+### Complete Surface Accounting (60 Tools / 27 Static Resources + 5 Templates / 19 Prompts)
+
+| MCP Primitive | Foundational (Sections 4–6) | Governance, Multi-Agent, Bi-Temporal & Agentic (Phases 13–24) | Beyond-Paper Additions (Phases 25–38) | Verified Total |
+|---|---:|---:|---:|---:|
+| **Tools** (`tools/list`) | 36 *(12 Core + 24 Brain)* | 16 *(incl. `panyaforge_brain_consolidate`, enriched in Phase 35)* | 8 | **60** |
+| **Static Resources** (`resources/list`) | 12 | 7 | 8 | **27** |
+| **URI Templates** (`resources/templates/list`) | 5 | — | — | **5** |
+| **Bilingual Prompts** (`prompts/list`) | 8 | 4 | 7 | **19** |
+
+### 8.1 New & Enriched Beyond-Paper MCP Tools
+
+Verified verbatim from `brain_tool_definitions()` in `src/mcp_brain.rs`:
+
+| # | Tool Name | Required Args | Key Optional Args, Actions & Defaults | Purpose (EN / TH) |
+|---|---|---|---|---|
+| 49 | `panyaforge_brain_consolidate` *(enriched)* | — | `action` (`consolidate` [default, admin-only] \| `mine_workflows` [read-only scoped] \| `detect_gaps` [read-only scoped]), `scope` / `namespace`, `commit` (`false`), `min_cluster_size` (`2..=20`, default `2`), `min_similarity` (`0.15..=0.95`, default `0.35`), `supersede_fragments` (`false`), `min_occurrences` (`1..=50`, default `2`), `limit` (`1..=100`, default `20`) | Sleep-time consolidation + Ebbinghaus retention (`consolidate`), recurring multi-session workflow & error-fix pattern mining (`mine_workflows`), and cross-session knowledge gap detection (`detect_gaps`). *(กลั่นความทรงจำ ขุดเวิร์กโฟลว์/วิธีแก้บั๊กที่เกิดซ้ำ และตรวจหาช่องว่างความรู้)* |
+| 53 | `panyaforge_code_impact` *(enriched)* | — *(action-specific: `target` for `blast_radius`, `changed_files` for `recommend_tests`, `from` + `to` for `trace`)* | `action` (`blast_radius` [default] \| `orphans` \| `hotspots` \| `recommend_tests` \| `trace` \| `build` [admin-only]), `target`, `repo_dir` (admin-only), `max_hops` (`1..=6`, default `3`), `limit` (`1..=200`, default `50`), `top_k` (`1..=100`, default `10`), `changed_files` (max `128`), `from`, `to` | Multi-language (Rust/Python/TS/JS/Go) code intelligence: pre-edit blast radius (callers, transitive files, tests, routes, MCP tools, risk), unreferenced `orphans`, architectural coupling `hotspots` + Tarjan circular dependency cycles, prioritized `recommend_tests` for PR diffs, and shortest symbol call-chain `trace`. *(วิเคราะห์ผลกระทบก่อนแก้โค้ด จุดคอขวด/วงจรพึ่งพา แนะนำเทสต์ขั้นต่ำ และไล่สายการเรียกฟังก์ชัน)* |
+| 54 | `panyaforge_explain_why` | `topic` | `scope` | Reconstruct causal decision lineage (`Problem -> Evidence -> Decision -> Rejected Alternatives -> Outcome/Superseded Status`) answering WHY an architecture or rule was chosen in EN + TH, strictly scoped for guests. *(สืบย้อนสายเหตุผลและทางเลือกที่ถูกปฏิเสธของการตัดสินใจเชิงสถาปัตยกรรม)* |
+| 55 | `panyaforge_feedback_log` | — *(for `action="log"`: `kind`, `query`)* | `action` (`log` [default, write] \| `list` [read-only]), `kind` (`low_confidence_miss` \| `user_correction` \| `wrong_citation` \| `positive_signal`), `query`, `namespace`, `expected_answer`, `bad_answer`, `correct_chunk_ids` (max `64`), `wrong_chunk_ids` (max `64`), `top_score`, `agent_id`, `note`, `limit` (`1..=200`, default `50`) | Log or inspect retrieval misses, user corrections, wrong citations, and positive signals to feed the self-improving flywheel (fail-closed scoped, secret-redacted). *(บันทึกและตรวจสอบฟีดแบ็กการค้นหาเพื่อป้อนเข้าวงจรปรับปรุงตัวเอง)* |
+| 56 | `panyaforge_flywheel_run` | — | `action` (`run` [default, master-only] \| `mine` [read-only unless `write_datasets=true && !dry_run`] \| `ledger` [read-only]), `namespace`, `max_eval_cases` (`1..=100`, default `16`), `min_gain_threshold` (`-1.0..=1.0`, default `-0.02`), `write_datasets` (default `true` for `run`, `false` for `mine`), `dry_run` (`false`), `limit` (`1..=200`, default `50`) | Execute the closed-loop self-improving flywheel: mine Hard-Negative triplets, Correction-DPO pairs, and Retrieval-SFT samples, run A/B non-regression gates, and inspect historical cycle ledgers. *(ขุดชุดข้อมูล Hard-Negative/DPO/SFT รันเกณฑ์ A/B non-regression และดูประวัติรอบฟลายวีล)* |
+| 57 | `panyaforge_run_benchmark` | — | `action` (`latest` [default, read-only] \| `run` [master-only]), `top_k` (`1..=20`, default `5`), `save_report` (`true`), `include_case_details` (`false`) | Run or read the reproducible 6-architecture Beyond-Paper benchmark comparing BM25, Dense Vector, Naive Hybrid RRF, Standard GraphRAG, HippoRAG PPR, and PanyaForge Full Stack across Multi-Hop, Bi-Temporal, Proximity/Thai, and Thematic tasks. *(รันหรืออ่านผลเบนช์มาร์ก 6 สถาปัตยกรรมแบบทำซ้ำได้)* |
+| 58 | `panyaforge_sync_bundle` | — *(for `verify`/`import`: `bundle`)* | `action` (`export` [default] \| `verify` \| `import` [write]), `namespace`, `since` (RFC 3339 delta cutoff), `include_memories` (`true`), `include_blackboard` (`true`), `include_skills` (`true`), `bundle`, `dry_run` (`false`) | Export, SHA-256 verify, or CRDT/LWW-merge signed, secret-redacted portable Second Brain delta bundles across machines (fail-closed scoped). *(ส่งออก ตรวจสอบลายเซ็น SHA-256 และผสานข้อมูลแบบ CRDT ข้ามเครื่อง)* |
+| 59 | `panyaforge_budget_pack` | `query` | `token_budget` (`256..=262144`, default `8192`; 4K–128K recommended), `namespace`, `code_target`, `profile` (`balanced` [default] \| `coding` \| `research` \| `compact`) | Adaptively pack Standing Rules, Blackboard, Causal Decisions, RAPTOR summaries, Code Impact, and MaxSim Evidence Chunks within an exact token budget (4K–128K). *(จัดสรรและแพ็กบริบทหลายชั้นตามงบโทเคน 4K–128K อย่างแม่นยำ)* |
+| 60 | `panyaforge_verify_answer` | `answer` | `query`, `namespace`, `passages` (`[{ index?, chunk_id?, title?, text }]`), `top_k` (`1..=20`, default `6`), `check_standing_rules` (`true`) | Deterministically verify atomic claims, inline `[n]` citation attribution, numeric/symbol fidelity, and standing-rule contradictions in a candidate answer (sub-millisecond, zero LLM calls, fail-closed scoped). *(ตรวจสอบความถูกต้องระดับประโยค อ้างอิง `[n]` ตัวเลข/สัญลักษณ์ และกฎประจำแบบไม่พึ่ง LLM)* |
+
+> **Phases 13–24 Governance, Multi-Agent, Bi-Temporal, Skills & Agentic Tools (Tools #37–#48, #50–#52):**  
+> Completing the 60-tool surface alongside the 36 foundational tools and the 9 tools above are: `panyaforge_brain_start`, `panyaforge_brain_learn`, `panyaforge_brain_review`, `panyaforge_brain_verify_quote`, `panyaforge_brain_exclude`, `panyaforge_token_manage`, `panyaforge_corpus_catalog`, `panyaforge_corpus_license_check`, `panyaforge_blackboard_post`, `panyaforge_blackboard_read`, `panyaforge_brain_watch_sync`, `panyaforge_graph_time_travel`, `panyaforge_brain_skills`, `panyaforge_rag_agentic`, and `panyaforge_raptor_query`.
+
+### 8.2 Beyond-Paper Static Resources (27 Static Resources + 5 URI Templates Total)
+
+Verified verbatim from `resources_list()` in `src/mcp_resources.rs` (all JSON payloads are secret-redacted, bounded to `256 KiB`, and fail-closed scoped for guest tokens):
+
+| # | URI | Name | MIME Type | Contents (EN / TH) |
+|---|---|---|---|---|
+| 19 | `panyaforge://brain/decisions` | Causal Decision-Lineage Timeline (ADRs) | `application/json` | Chronological architectural decision records with rationales, rejected alternatives, triggering problems, and active/superseded status. *(ไทม์ไลน์การตัดสินใจ ADR พร้อมเหตุผล ทางเลือกที่ปฏิเสธ และสถานะล่าสุด)* |
+| 20 | `panyaforge://brain/flywheel/ledger` | Self-Improving Flywheel Ledger | `application/json` | Closed-loop retrieval feedback counts and A/B flywheel improvement ledger. *(สรุปฟีดแบ็กและบันทึกผลการพัฒนาของวงจรฟลายวีล)* |
+| 21 | `panyaforge://brain/benchmark/latest` | Beyond-Paper 6-Architecture Benchmark Report | `application/json` | Latest reproducible 6-architecture benchmark comparing BM25, Dense Vector, Naive Hybrid RRF, GraphRAG, HippoRAG PPR, and PanyaForge Full Stack. *(รายงานผลเบนช์มาร์ก 6 สถาปัตยกรรมล่าสุด)* |
+| 22 | `panyaforge://brain/budget/profiles` | Adaptive Context Budget Profiles | `application/json` | Context window strata weight profiles (`balanced`, `coding`, `research`, `compact`) across 4K, 8K, 32K, and 128K token budgets. *(โปรไฟล์สัดส่วนงบโทเคนทั้ง 4 แบบสำหรับหน้าต่าง 4K–128K)* |
+| 23 | `panyaforge://brain/code/hotspots` | Code Coupling Hotspots & Circular Dependencies | `application/json` | Top-15 repository coupling hotspots ranked by fan-in/fan-out/routes and Tarjan circular dependency cycles. *(จุดคอขวดการผูกโยงโค้ด 15 อันดับแรกและวงจรพึ่งพาแบบวน)* |
+| 24 | `panyaforge://brain/guardrails/rules` | Active Groundedness & Standing-Rule Guardrails | `application/json` | Active scoped standing rules, migration constraints, and deterministic citation-verification thresholds used by `panyaforge_verify_answer`. *(กฎประจำที่ใช้งานอยู่และเกณฑ์ตรวจสอบอ้างอิงของ `panyaforge_verify_answer`)* |
+| 25 | `panyaforge://brain/workflows` | Mined Recurring Workflows & Error-Fix Patterns | `application/json` | Recurring multi-session agent workflows, repeated tool chains, and deterministic error-to-fix patterns mined across memories and sessions. *(เวิร์กโฟลว์ที่เกิดซ้ำและรูปแบบการแก้ข้อผิดพลาดข้ามเซสชัน)* |
+| 26 | `panyaforge://brain/gaps` | Cross-Session Knowledge Gaps & Missing Docs | `application/json` | Cross-session knowledge gaps, recurring unresolved questions, and under-documented topics across memories, documents, and sessions. *(ช่องว่างความรู้ คำถามที่ยังค้าง และเอกสารที่ขาดหายข้ามเซสชัน)* |
+
+> **Phases 13–24 Static Resources (#13–#18, #27):**  
+> Completing all **27 static resources** alongside the 12 foundational resources (Section 5.1) and the 8 Beyond-Paper resources above are: `panyaforge://brain/start`, `panyaforge://brain/drafts` *(admin/local only)*, `panyaforge://brain/blackboard`, `panyaforge://brain/contradictions`, `panyaforge://brain/skills`, `panyaforge://brain/raptor/summary`, and `panyaforge://corpus/catalog`. All **5 dynamic URI templates** in Section 5.2 remain active and fail-closed scoped.
+
+### 8.3 Beyond-Paper Bilingual Prompts (19 Prompts Total)
+
+Verified verbatim from `prompts_list()` in `src/mcp_prompts.rs` (all 19 prompts support English & Thai with automatic Thai detection and fail-closed guest scope enforcement):
+
+| # | Prompt Name | Arguments (`*` = required) | What It Pre-Hydrates (EN / TH) |
+|---|---|---|---|
+| 13 | `pre-edit-blast-radius` | `target*`, `lang` (`en`/`th`) | Pre-edit code blast-radius report (risk level, callers, transitive files, impacted tests, routes, MCP tools) paired with historical architectural decisions, rejected alternatives, and pitfalls. *(รายงานผลกระทบก่อนแก้โค้ดพร้อมประวัติการตัดสินใจและข้อควรระวัง)* |
+| 14 | `close-feedback-flywheel` | `namespace`, `language` (`en`/`th`) | Guides closing the self-improving retrieval loop: inspect misses, log corrections (`panyaforge_feedback_log`), mine Hard-Negative triplets / Correction-DPO pairs, and verify A/B non-regression (`panyaforge_flywheel_run`). *(คู่มือปิดลูปฟีดแบ็ก ขุดชุดข้อมูลฝึก และตรวจเกณฑ์ A/B non-regression)* |
+| 15 | `benchmark-beyond-paper` | `language` (`en`/`th`), `focus` (`multihop`/`temporal`/`proximity`/`thematic`) | Guides running and analyzing the reproducible 6-architecture Beyond-Paper benchmark (`panyaforge_run_benchmark`) with optional task-category focus. *(คู่มือรันและวิเคราะห์เบนช์มาร์ก 6 สถาปัตยกรรม)* |
+| 16 | `sync-brain-bundle` | `namespace`, `language` (`en`/`th`) | Guides exporting, SHA-256 verifying, dry-run diffing, and CRDT-merging a portable Second Brain delta bundle across machines using `panyaforge_sync_bundle`. *(คู่มือส่งออก ตรวจสอบ และผสานข้อมูล Second Brain ข้ามเครื่องอย่างปลอดภัย)* |
+| 17 | `pr-change-risk-and-tests` | `changed_files`, `language` (`en`/`th`) | Pre-PR checklist analyzing coupling hotspots, Tarjan circular dependencies, and minimal test selection via `panyaforge_code_impact` (`hotspots`, `recommend_tests`, `trace`). *(เช็กลิสต์ก่อนเปิด PR วิเคราะห์ความเสี่ยงการผูกโยงและเลือกเทสต์ขั้นต่ำ)* |
+| 18 | `verify-claims-and-citations` | `namespace`, `language` (`en`/`th`) | Guides deterministic claim-level groundedness, `[n]` citation attribution, and standing-rule verification via `panyaforge_verify_answer` before delivering an answer. *(คู่มือตรวจสอบความถูกต้องระดับประโยคและอ้างอิง `[n]` ก่อนตอบ)* |
+| 19 | `close-knowledge-gaps` | `namespace`, `language` (`en`/`th`) | Pre-hydrates `panyaforge://brain/gaps` and `panyaforge://brain/workflows` to help draft missing ADRs/docs and turn repeated command pipelines into reusable skills. *(สรุปช่องว่างความรู้และเวิร์กโฟลว์ซ้ำเพื่อร่างเอกสารและสร้างสกิลใช้ซ้ำ)* |
+
+> **Phases 13–24 Bilingual Prompts (#9–#12):**  
+> Completing all **19 prompts** alongside the 8 foundational prompts (Section 6) and the 7 Beyond-Paper prompts above are: `session-start-briefing`, `review-learned-rules`, `resolve-belief-contradictions`, and `sleep-consolidation-review`.
+
+### 8.4 Phase 38 Security: Fail-Closed Guest Token Isolation & Zero ReadOnly Disk-Write Guarantees
+
+Phase 38 hardens the entire **60-tool / 27-resource (+ 5-template) / 19-prompt** MCP surface across both stdio and Streamable HTTP (`Authorization: Bearer <token>`):
+
+1. **Fail-Closed Scope Enforcement Across Every Surface:**
+   - Guest tokens carry an explicit `scopes` allowlist and `permission` (`ReadOnly` default, or `ReadWrite`).
+   - Any guest token with an empty (`[]`) or whitespace-only (`["   "]`) scope allowlist — or any request targeting a namespace outside `allowed_scopes` — fails closed immediately with `forbidden` (JSON-RPC `-32603`) across **all 60 tools**, **all 27 static resources + 5 URI templates**, and **all 19 prompts**.
+   - Over Streamable HTTP (`/mcp`), sessions bind to the authenticated caller context; cross-token session hijacking (`POST`/`GET`/`DELETE`) is blocked, and invalid or revoked Bearer tokens return **`401 Unauthorized`** immediately.
+2. **Strict Admin-Only & ReadOnly Action Separation:**
+   - **Admin/Host-Only Block (all guests — `ReadOnly` and `ReadWrite`):** Blocks host-level core tools, `panyaforge_token_manage`, `panyaforge_brain_exclude`, `panyaforge_brain_learn`, `panyaforge_brain_review`, `panyaforge_brain_ingest`, `panyaforge_brain_watch_sync`, `panyaforge_graph_build`, `panyaforge_rag_index`, admin-only resources (`panyaforge://brain/drafts`, `panyaforge://brain/profile`, `panyaforge://brain/recent`), and admin-only sub-actions (`panyaforge_brain_consolidate` `action="consolidate"`, `panyaforge_brain_skills` `save=true`, `panyaforge_raptor_query` `action="build"`, `panyaforge_code_impact` `action="build"`, `panyaforge_flywheel_run` `action="run"` or `action="mine"` with `write_datasets=true && !dry_run`, and `panyaforge_run_benchmark` `action="run"`).
+   - **Mutating Block (`ReadOnly` guests):** Blocks `panyaforge_brain_remember`, `panyaforge_brain_remember_batch`, `panyaforge_brain_update`, `panyaforge_brain_forget`, `panyaforge_blackboard_post`, `panyaforge_blackboard_read` when `resolve_id` is provided, `panyaforge_bridge_export_dataset`, `panyaforge_bridge_export_mcp_sft`, `panyaforge_feedback_log` `action="log"`, and `panyaforge_sync_bundle` `action="import"`.
+3. **Zero `ReadOnly` Disk-Write Guarantee:**
+   - Read-only guest queries (`panyaforge_rag_query`, `panyaforge_rag_pack`, `panyaforge_graph_query`, `panyaforge_graph_neighbors`, `panyaforge_graph_path`, `panyaforge_graph_communities`, `panyaforge_graph_bridges`, `panyaforge_graph_time_travel`, `panyaforge_brain_consolidate` `mine_workflows`/`detect_gaps`, etc.) execute purely in memory when caches are absent and **never** lazily persist `bm25.json`, `vectors.json`, or `graph.json` to disk.
+   - `panyaforge_sync_bundle` with `action="import"` and `dry_run=true` computes CRDT/LWW merge previews with zero disk writes.
+4. **Hostile URI, BiDi Control & Secret-Redaction Hardening:**
+   - Resource URI validation rejects traversal (`..`, `%2e%2e`, double-encoded `%252e%252e`), NUL bytes (`\0`, `%00`, `%2500`), backslashes (`\`, `%5c`), line/paragraph control characters, empty segments, and URIs exceeding `2,048` bytes before routing.
+   - All 19 prompts strip Unicode BiDi control characters (`U+202A..U+202E`, `U+2066..U+2069`) before secret redaction so BiDi-split tokens cannot evade scrubbing, reject NUL bytes in prompt names and argument keys/values, and redact secrets across `content`, `structuredContent`, prompt descriptions, and error messages.

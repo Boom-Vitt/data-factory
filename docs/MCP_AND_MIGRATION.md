@@ -328,8 +328,69 @@ panyaforge install --all-clients
 
 ---
 
+## 5. Multi-Machine Sync Bundles, NoseKnows Interop & Dual-Stack CLI (Phases 24–38)
+
+> **สรุปภาษาไทย:** รองรับการซิงก์ Second Brain ข้ามเครื่อง (MacBook · Linux RTX · VPS) ด้วยชุดซิงก์ **SHA-256 CRDT Sync Bundle** แบบพกพา, การซิงก์ Markdown สองทางกับ **NoseKnows** (รวมถึงการส่งออกทักษะและเวิร์กโฟลว์เป็น `workflows/*.md`), และตัวเรียก **Rust-first Dual-Stack CLI (`panyaforge_cli.py`)** ที่ส่งต่อคำสั่ง Beyond-Paper ทั้ง 18 คำสั่งไปยังไบนารี Rust โดยตรง
+
+### 5.1 Signed Portable SHA-256 CRDT Sync Bundles (MacBook · Linux RTX · VPS)
+
+Synchronize Second Brain explicit memories, multi-agent blackboard entries, and mined procedural skill playbooks across **MacBook**, **Linux RTX** workstations, and remote **VPS** nodes — either **offline** (file transfer / sneakernet / Git / SCP) or **online** (over HTTP/MCP) — using tamper-evident, secret-redacted **Portable SHA-256 CRDT Sync Bundles** with fail-closed namespace scoping and atomic Last-Write-Wins (LWW) CRDT merging:
+
+```bash
+# 1. Export a signed, secret-redacted delta bundle on the source machine (e.g. MacBook)
+panyaforge brain sync-bundle --action export --file /tmp/panyaforge_sync.json \
+  --namespace ops --since 2026-01-01T00:00:00Z --json
+
+# 2. Verify format version & canonical SHA-256 digest on the target machine (Linux RTX / VPS)
+panyaforge brain sync-bundle --action verify --file /tmp/panyaforge_sync.json --json
+
+# 3. Preview CRDT/LWW merge counts without mutating local store files
+panyaforge brain sync-bundle --action import --file /tmp/panyaforge_sync.json --dry-run --json
+
+# 4. Apply atomic CRDT/LWW merge
+panyaforge brain sync-bundle --action import --file /tmp/panyaforge_sync.json --json
+```
+
+- **MCP Tool (`panyaforge_sync_bundle`):** Exposes the same `action: "export" | "verify" | "import"` workflow to any connected AI client, with optional `namespace`, `since` (RFC3339 incremental cutoff), `include_memories`, `include_blackboard`, `include_skills`, `bundle`, and `dry_run` parameters.
+- **HTTP Endpoints:** `POST /api/brain/sync-bundle/export` and `POST /api/brain/sync-bundle/import` enforce bearer/guest-token scopes (`ReadOnly` guest tokens are rejected on import). For remote VPS binding, scoped guest tokens, and multi-device deployment topology, see [VPS_AND_GUEST_TOKENS.md](VPS_AND_GUEST_TOKENS.md).
+
+### 5.2 Bidirectional NoseKnows Markdown Sync & `workflows/*.md` Export
+
+PanyaForge interoperates bidirectionally with plain-Markdown **NoseKnows** vaults (`<notes_dir>/<slug>.md` and `<notes_dir>/scopes/<scope>/<slug>.md`), with path-traversal/symlink protection, secret redaction by default, and atomic writes:
+
+```bash
+# Ingest NoseKnows Markdown notes incrementally into the PanyaForge Second Brain
+panyaforge brain ingest-noseknows --path /path/to/noseknows-home --json
+# (Pass --no-redact only when explicitly opting out of secret redaction)
+
+# Export PanyaForge memories (and optionally documents) back to NoseKnows Markdown
+panyaforge brain export-noseknows --out-dir /path/to/nk-export \
+  --scope engineering --include-docs --json
+```
+
+- **HTTP Endpoints:** `POST /api/brain/ingest-noseknows` and `POST /api/brain/export-noseknows` mirror the CLI commands for Web UI and remote automation.
+- **Procedural Skills & Recurring Workflows (`workflows/*.md`):** Mined procedural skill playbooks and recurring developer workflows export as NoseKnows-compatible YAML-frontmatter Markdown files under `<dest_dir>/workflows/*.md` (`export_skills_and_workflows_to_noseknows_md` in `src/brain/export_noseknows.rs`) with fail-closed scope isolation, secret redaction, collision-free filenames, and atomic writes.
+
+### 5.3 `panyaforge_cli.py` Rust-First Dual-Stack Forwarding (18 Beyond-Paper Commands)
+
+`panyaforge_cli.py` serves as the official Rust-first Python wrapper for scripts, crontabs, and stdio MCP configs — invoking the compiled Rust `panyaforge` binary directly with zero stdout pollution (auto-building via `cargo build --release` when needed and preserving `PANYAFORGE_*`, `DATA_FACTORY_*`, `NOSEKNOWS_*`, and `HF_TOKEN` environment variables), while `factory.py` remains available for upstream NoseKnows compatibility.
+
+All **18 Beyond-Paper Rust commands** (Rounds 3–4) are forwarded directly to the native `panyaforge` binary:
+
+| Command Group | Count | Forwarded Subcommands (`python3 panyaforge_cli.py <group> <subcommand>`) |
+|---|---:|---|
+| `brain` | **6** | `workflows`, `gaps`, `sync-bundle`, `watch`, `blackboard`, `consolidate` |
+| `rag` | **5** | `agentic`, `rerank`, `raptor`, `budget-pack`, `verify` |
+| `graph` | **4** | `code-impact`, `why`, `decisions`, `bitemporal` |
+| `bridge` | **3** | `feedback`, `flywheel`, `benchmark` |
+
+For VPS authentication, guest-token scope enforcement across these HTTP/MCP surfaces, and remote deployment guides, see [VPS_AND_GUEST_TOKENS.md](VPS_AND_GUEST_TOKENS.md).
+
+---
+
 ## Related Documentation
 
+- **[VPS_AND_GUEST_TOKENS.md](VPS_AND_GUEST_TOKENS.md)** — Remote VPS binding, bearer auth, fail-closed guest token scopes, and multi-device sync deployment
 - **[docs/SECOND_BRAIN_MCP.md](./SECOND_BRAIN_MCP.md)** — Deep-dive Universal Second Brain, Hybrid RAG, Knowledge Graph / GraphRAG, and Brain-to-Factory Bridge MCP guide
 - **[docs/ARCHITECTURE.md](./ARCHITECTURE.md)** — Pure-Rust architecture and module map
 - **[docs/FINETUNING_GUIDE.md](./FINETUNING_GUIDE.md)** — 15 fine-tuning paradigms and 9 training backends

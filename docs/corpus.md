@@ -21,3 +21,12 @@ python3 noseknows/factory.py scrape --staging-dir ~/noseknows-corpus
 # ส่งออกรายงานสิทธิ์ distillation และข้อมูลสังเคราะห์ของ open-weight model
 python3 noseknows/factory.py distillation
 ```
+
+## PanyaForge Rust Zero-Taint SPDX Gate
+
+นอกเหนือจาก Python Corpus Factory ด้านบน ฝั่ง **PanyaForge Rust** มีด่านตรวจ license แบบ Pure-Rust recursive-descent SPDX parser (`src/corpus/license_gate.rs`) เพื่อป้องกันข้อมูลที่ติดเงื่อนไขลิขสิทธิ์หลุดเข้าสู่ชุดข้อมูลฝึก:
+
+- **Batch & CLI Gate**: รัน `panyaforge corpus license-check` (และ `POST /api/corpus/license-check`) เพื่อตรวจ SPDX expression แบบเดี่ยวหรือแบบชุด (`evaluate_spdx_batch`) พร้อมคืนผลตัดสิน `LicenseDecision` แบบ zero-taint
+- **Bounded Recursion (`MAX_SPDX_DEPTH = 32`)**: จำกัดความลึกของวงเล็บ SPDX ไว้ที่ `MAX_SPDX_DEPTH = 32` เพื่อป้องกัน stack overflow และจัดการ expression ที่ซ้อนลึกเกินกำหนดหรือคลุมเครือแบบ fail-closed
+- **Studio Corpus Explorer**: สามารถสำรวจสถานะ corpus และรันตรวจ license บนหน้าเว็บได้โดยตรงผ่าน **Studio Corpus Explorer** (`POST /api/corpus/license-check` และ `POST /api/hf/license-check`)
+- **เอกสารอ้างอิงเพิ่มเติม**: ดูรายละเอียด pipeline การประมวลผลและ SPDX gate ใน [PRE_POST_PROCESSING.md](PRE_POST_PROCESSING.md) และการใช้งานร่วมกับ VPS / Studio auth ใน [VPS_AND_GUEST_TOKENS.md](VPS_AND_GUEST_TOKENS.md)
