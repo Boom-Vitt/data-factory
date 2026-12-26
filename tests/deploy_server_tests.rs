@@ -1492,18 +1492,18 @@ async fn e2e_server_mounts_capabilities_mcp_and_enforces_origin_guard() {
     assert_eq!(caps_json["mcp"]["streamable_http"].as_str(), Some("/mcp"));
     let tools_count = caps_json["mcp"]["tools_count"].as_u64().unwrap_or(0);
     assert!(
-        tools_count >= 59,
-        "expected mcp.tools_count >= 59, got {tools_count}"
+        tools_count >= 60,
+        "expected mcp.tools_count >= 60, got {tools_count}"
     );
     let resources_count = caps_json["mcp"]["resources_count"].as_u64().unwrap_or(0);
     assert!(
-        resources_count >= 24,
-        "expected mcp.resources_count >= 24, got {resources_count}"
+        resources_count >= 25,
+        "expected mcp.resources_count >= 25, got {resources_count}"
     );
     let prompts_count = caps_json["mcp"]["prompts_count"].as_u64().unwrap_or(0);
     assert!(
-        prompts_count >= 17,
-        "expected mcp.prompts_count >= 17, got {prompts_count}"
+        prompts_count >= 18,
+        "expected mcp.prompts_count >= 18, got {prompts_count}"
     );
     assert_eq!(
         caps_json["governance"]["scoped_guest_tokens"],
@@ -1589,6 +1589,11 @@ async fn e2e_server_mounts_capabilities_mcp_and_enforces_origin_guard() {
         caps_json["governance"]["repo_hotspots_and_test_recommender"],
         Value::Bool(true),
         "expected governance.repo_hotspots_and_test_recommender == true, got: {caps_json}"
+    );
+    assert_eq!(
+        caps_json["governance"]["claim_level_citation_verifier"],
+        Value::Bool(true),
+        "expected governance.claim_level_citation_verifier == true, got: {caps_json}"
     );
 
     // 2. GET /mcp/info -> 200 OK with server == "panyaforge"
@@ -4922,6 +4927,223 @@ async fn e2e_phase33_repo_hotspots_recommend_tests_and_trace_http() {
             "{label} POST /api/code/impact/trace must return 400 Bad Request"
         );
     }
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn e2e_phase34_verify_answer_http_route_and_guest_scoping() {
+    let tmp = tempdir().expect("create tempdir");
+    let paths = StorePaths::from_root(tmp.path().join("live-phase34-verify-answer-store"));
+    paths.ensure_dirs().expect("ensure store dirs");
+
+    // 1. Seed "work" and "personal" documents and standing rules sharing a common query anchor.
+    let docs_dir = tmp.path().join("phase34-seeded-docs");
+    fs::create_dir_all(&docs_dir).expect("create phase34 docs dir");
+
+    let work_doc = docs_dir.join("work_wal_policy.md");
+    fs::write(
+        &work_doc,
+        "# Work WAL Durability Policy\n\nQUARTERLY_WAL_VERIFICATION_POLICY WORK_P34_DOC_MARKER requires deterministic WAL checksum verification on every storage commit.\n",
+    )
+    .expect("write work_wal_policy.md");
+    ingest_single_path(&paths, &work_doc, "work", false).expect("ingest work doc");
+
+    let personal_doc = docs_dir.join("personal_vault_policy.md");
+    fs::write(
+        &personal_doc,
+        "# Personal Vault Recovery\n\nQUARTERLY_WAL_VERIFICATION_POLICY PERSONAL_P34_SECRET_DOC_MARKER stores private recovery codes offline.\n",
+    )
+    .expect("write personal_vault_policy.md");
+    ingest_single_path(&paths, &personal_doc, "personal", false).expect("ingest personal doc");
+
+    for (namespace, title, content) in [
+        (
+            "work",
+            "Work Verification Standing Rule",
+            "QUARTERLY_WAL_VERIFICATION_POLICY WORK_P34_RULE_MARKER always verify WAL checksums before storage release.",
+        ),
+        (
+            "personal",
+            "Personal Secret Standing Rule",
+            "QUARTERLY_WAL_VERIFICATION_POLICY PERSONAL_P34_SECRET_RULE_MARKER never disclose private vault recovery codes.",
+        ),
+    ] {
+        let mem = remember(
+            &paths,
+            RememberRequest {
+                content: content.to_string(),
+                title: Some(title.to_string()),
+                kind: Some(MemoryKind::Preference),
+                namespace: Some(namespace.to_string()),
+                pinned: true,
+                source_agent: Some("test".to_string()),
+                ..RememberRequest::default()
+            },
+        )
+        .expect("seed standing rule memory");
+        sync_memory_to_corpus(&paths, &mem).expect("sync standing rule to corpus");
+    }
+
+    index_brain(&paths).expect("build Hybrid RAG indexes for phase 34 store");
+
+    // 2. Mint a ReadOnly guest token scoped strictly to ["work"], and resolve optional Master
+    //    bearer token without mutating process-wide env across parallel tests.
+    let ro_token = create_guest_token(
+        &paths,
+        "work-readonly-p34-guest",
+        vec!["work".to_string()],
+        TokenPermission::ReadOnly,
+        Some(7),
+    )
+    .expect("create ReadOnly guest token scoped to work");
+    let ro_bearer = format!("Bearer {}", ro_token.plaintext_token);
+
+    let master_bearer =
+        panyaforge::brain::tokens::master_token_from_env().map(|tok| format!("Bearer {tok}"));
+    let apply_master = |req: reqwest::RequestBuilder| -> reqwest::RequestBuilder {
+        if let Some(auth) = master_bearer.as_deref() {
+            req.header("Authorization", auth)
+        } else {
+            req
+        }
+    };
+
+    // 3. Bind live Axum HTTP server on 127.0.0.1:0.
+    let (addr, listener, router) =
+        bind_server(paths, 0, Arc::new(panyaforge::ui::render_live_app))
+            .await
+            .expect("bind live Axum server on 127.0.0.1:0");
+
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("build loopback client");
+
+    let verify_payload = json!({
+        "answer": "QUARTERLY_WAL_VERIFICATION_POLICY requires deterministic WAL checksum verification on every storage commit [1].",
+        "query": "QUARTERLY_WAL_VERIFICATION_POLICY WAL checksum verification",
+    });
+
+    // 4. Master POST /api/rag/verify-answer -> 200 OK with { ok: true, report: { verdict, groundedness_score, ... } }.
+    let master_resp = apply_master(client.post(format!("{base}/api/rag/verify-answer")))
+        .json(&verify_payload)
+        .send()
+        .await
+        .expect("POST /api/rag/verify-answer as Master");
+    assert_eq!(
+        master_resp.status(),
+        StatusCode::OK,
+        "Master POST /api/rag/verify-answer must return 200 OK"
+    );
+    let master_json: Value = master_resp
+        .json()
+        .await
+        .expect("parse Master verify-answer JSON");
+    assert_eq!(master_json["ok"], Value::Bool(true));
+    let master_report = &master_json["report"];
+    assert!(
+        master_report.is_object(),
+        "Master verify-answer response missing report object: {master_json}"
+    );
+    let master_verdict = master_report["verdict"]
+        .as_str()
+        .expect("Master verify-answer report missing verdict string");
+    assert!(
+        !master_verdict.is_empty(),
+        "Master verify-answer report.verdict must be non-empty: {master_json}"
+    );
+    let master_score = master_report["groundedness_score"]
+        .as_f64()
+        .expect("Master verify-answer report missing groundedness_score number");
+    assert!(
+        (0.0..=1.0).contains(&master_score),
+        "Master verify-answer groundedness_score out of [0.0, 1.0]: {master_score} ({master_json})"
+    );
+
+    // 5. ReadOnly Guest (scopes: ["work"]) POST /api/rag/verify-answer -> 200 OK without leaking "personal" data.
+    let ro_resp = client
+        .post(format!("{base}/api/rag/verify-answer"))
+        .header("Authorization", &ro_bearer)
+        .json(&verify_payload)
+        .send()
+        .await
+        .expect("POST /api/rag/verify-answer as ReadOnly work guest");
+    assert_eq!(
+        ro_resp.status(),
+        StatusCode::OK,
+        "ReadOnly work guest POST /api/rag/verify-answer must return 200 OK"
+    );
+    let ro_json: Value = ro_resp
+        .json()
+        .await
+        .expect("parse ReadOnly guest verify-answer JSON");
+    assert_eq!(ro_json["ok"], Value::Bool(true));
+    let ro_report = &ro_json["report"];
+    assert!(
+        ro_report.is_object(),
+        "ReadOnly guest verify-answer response missing report object: {ro_json}"
+    );
+    let ro_verdict = ro_report["verdict"]
+        .as_str()
+        .expect("ReadOnly guest verify-answer report missing verdict string");
+    assert!(
+        !ro_verdict.is_empty(),
+        "ReadOnly guest verify-answer report.verdict must be non-empty: {ro_json}"
+    );
+    let ro_score = ro_report["groundedness_score"]
+        .as_f64()
+        .expect("ReadOnly guest verify-answer report missing groundedness_score number");
+    assert!(
+        (0.0..=1.0).contains(&ro_score),
+        "ReadOnly guest verify-answer groundedness_score out of [0.0, 1.0]: {ro_score} ({ro_json})"
+    );
+    let ro_serialized = ro_json.to_string();
+    assert!(
+        !ro_serialized.contains("PERSONAL_P34_SECRET")
+            && !ro_serialized.to_ascii_lowercase().contains("personal"),
+        "ReadOnly work guest verify-answer leaked personal data: {ro_serialized}"
+    );
+
+    // 6. Empty / whitespace-only answer -> 400 Bad Request.
+    for (label, bad_answer) in [("empty", ""), ("whitespace-only", "   ")] {
+        let bad_resp = apply_master(client.post(format!("{base}/api/rag/verify-answer")))
+            .json(&json!({
+                "answer": bad_answer,
+                "query": "QUARTERLY_WAL_VERIFICATION_POLICY",
+            }))
+            .send()
+            .await
+            .expect("POST /api/rag/verify-answer with empty answer");
+        assert_eq!(
+            bad_resp.status(),
+            StatusCode::BAD_REQUEST,
+            "{label} answer POST /api/rag/verify-answer must return 400 Bad Request"
+        );
+    }
+
+    // 7. Cross-scope namespace "personal" requested by ReadOnly "work" Guest -> 403 Forbidden.
+    let cross_scope_resp = client
+        .post(format!("{base}/api/rag/verify-answer"))
+        .header("Authorization", &ro_bearer)
+        .json(&json!({
+            "answer": "QUARTERLY_WAL_VERIFICATION_POLICY requires deterministic WAL checksum verification.",
+            "query": "QUARTERLY_WAL_VERIFICATION_POLICY",
+            "namespace": "personal",
+        }))
+        .send()
+        .await
+        .expect("POST /api/rag/verify-answer cross-scope as ReadOnly work guest");
+    assert_eq!(
+        cross_scope_resp.status(),
+        StatusCode::FORBIDDEN,
+        "ReadOnly work guest requesting cross-scope 'personal' on POST /api/rag/verify-answer must return 403 Forbidden"
+    );
 
     server_task.abort();
 }

@@ -1,6 +1,6 @@
 //! MCP Prompts support (`prompts/list`, `prompts/get`) for PanyaForge Second Brain & GraphRAG.
 //!
-//! Exposes 17 pre-hydrated slash-prompts so any connected AI client (Claude Code, Codex,
+//! Exposes 18 pre-hydrated slash-prompts so any connected AI client (Claude Code, Codex,
 //! Cursor, Antigravity, Gemini CLI) receives live local Second Brain memories, Hybrid RAG
 //! citations, Knowledge Graph reasoning subgraphs, hardware-aware fine-tuning plans,
 //! cross-AI project handoff briefings, daily Second Brain digests, instant error-grounded
@@ -10,8 +10,9 @@
 //! pre-edit code blast-radius + architectural decision ("why") checklists, closed-loop
 //! self-improving retrieval feedback flywheel workflows, reproducible 6-architecture
 //! Beyond-Paper benchmark analysis playbooks, portable cross-machine Second Brain
-//! sync bundle export/verify/CRDT-merge playbooks, and pre-PR change risk, coupling
-//! hotspot, circular-dependency, and minimal test selection playbooks.
+//! sync bundle export/verify/CRDT-merge playbooks, pre-PR change risk, coupling
+//! hotspot, circular-dependency, and minimal test selection playbooks, and deterministic
+//! claim-level groundedness + `[n]` citation verification playbooks.
 
 use crate::brain::learn::{export_drafts_review_markdown, list_pending_drafts, DraftKind};
 use crate::brain::start::{
@@ -66,6 +67,7 @@ const PROMPT_CLOSE_FEEDBACK_FLYWHEEL: &str = "close-feedback-flywheel";
 const PROMPT_BENCHMARK_BEYOND_PAPER: &str = "benchmark-beyond-paper";
 const PROMPT_SYNC_BRAIN_BUNDLE: &str = "sync-brain-bundle";
 const PROMPT_PR_CHANGE_RISK_AND_TESTS: &str = "pr-change-risk-and-tests";
+const PROMPT_VERIFY_CLAIMS_AND_CITATIONS: &str = "verify-claims-and-citations";
 
 const DEFAULT_BUDGET_TOKENS: usize = 2_048;
 const DEFAULT_COMPACT_PROMPT_TOKENS: usize = 600;
@@ -112,7 +114,7 @@ enum PromptLang {
     Th,
 }
 
-/// Return the MCP `prompts/list` payload advertising all 17 PanyaForge Second Brain &
+/// Return the MCP `prompts/list` payload advertising all 18 PanyaForge Second Brain &
 /// GraphRAG workflow prompts.
 pub fn prompts_list() -> Value {
     json!({
@@ -418,6 +420,22 @@ pub fn prompts_list() -> Value {
                         "required": false
                     }
                 ]
+            },
+            {
+                "name": PROMPT_VERIFY_CLAIMS_AND_CITATIONS,
+                "description": "Guide an AI agent to run deterministic claim-level groundedness and `[n]` citation verification (`panyaforge_verify_answer`) against scoped Second Brain evidence and standing rules before delivering an answer.",
+                "arguments": [
+                    {
+                        "name": "namespace",
+                        "description": "Optional namespace/scope filter for scoped Second Brain evidence and active standing rule checks",
+                        "required": false
+                    },
+                    {
+                        "name": "language",
+                        "description": "Prompt language: 'en' or 'th' (default: 'en', auto-detects Thai from namespace when omitted)",
+                        "required": false
+                    }
+                ]
             }
         ]
     })
@@ -515,8 +533,11 @@ pub fn get_prompt_scoped(
         PROMPT_PR_CHANGE_RISK_AND_TESTS => {
             build_pr_change_risk_and_tests(paths, args, allowed_scopes)
         }
+        PROMPT_VERIFY_CLAIMS_AND_CITATIONS => {
+            build_verify_claims_and_citations(paths, args, allowed_scopes)
+        }
         _ => Err(format!(
-            "unknown prompt '{name}'; available prompts: {PROMPT_SECOND_BRAIN_BRIEFING}, {PROMPT_GRAPHRAG_DEEP_DIVE}, {PROMPT_RAG_GROUNDED_ANSWER}, {PROMPT_FINETUNE_FROM_BRAIN}, {PROMPT_PROJECT_HANDOFF}, {PROMPT_DAILY_SECOND_BRAIN_DIGEST}, {PROMPT_DEBUG_WITH_BRAIN}, {PROMPT_OBSIDIAN_KNOWLEDGE_SYNTHESIS}, {PROMPT_SESSION_START_BRIEFING}, {PROMPT_REVIEW_LEARNED_RULES}, {PROMPT_RESOLVE_BELIEF_CONTRADICTIONS}, {PROMPT_SLEEP_CONSOLIDATION_REVIEW}, {PROMPT_PRE_EDIT_BLAST_RADIUS}, {PROMPT_CLOSE_FEEDBACK_FLYWHEEL}, {PROMPT_BENCHMARK_BEYOND_PAPER}, {PROMPT_SYNC_BRAIN_BUNDLE}, {PROMPT_PR_CHANGE_RISK_AND_TESTS}"
+            "unknown prompt '{name}'; available prompts: {PROMPT_SECOND_BRAIN_BRIEFING}, {PROMPT_GRAPHRAG_DEEP_DIVE}, {PROMPT_RAG_GROUNDED_ANSWER}, {PROMPT_FINETUNE_FROM_BRAIN}, {PROMPT_PROJECT_HANDOFF}, {PROMPT_DAILY_SECOND_BRAIN_DIGEST}, {PROMPT_DEBUG_WITH_BRAIN}, {PROMPT_OBSIDIAN_KNOWLEDGE_SYNTHESIS}, {PROMPT_SESSION_START_BRIEFING}, {PROMPT_REVIEW_LEARNED_RULES}, {PROMPT_RESOLVE_BELIEF_CONTRADICTIONS}, {PROMPT_SLEEP_CONSOLIDATION_REVIEW}, {PROMPT_PRE_EDIT_BLAST_RADIUS}, {PROMPT_CLOSE_FEEDBACK_FLYWHEEL}, {PROMPT_BENCHMARK_BEYOND_PAPER}, {PROMPT_SYNC_BRAIN_BUNDLE}, {PROMPT_PR_CHANGE_RISK_AND_TESTS}, {PROMPT_VERIFY_CLAIMS_AND_CITATIONS}"
         )),
     };
     res.map_err(|err| crate::redact::redact(&err))
@@ -7035,6 +7056,294 @@ fn render_pr_change_risk_and_tests(
     out
 }
 
+// ============================================================================
+// 18. verify-claims-and-citations
+// ============================================================================
+
+struct VerifyClaimsScopeStats {
+    active_standing_rules: usize,
+    active_memories: usize,
+    namespaces: BTreeSet<String>,
+}
+
+fn is_active_standing_rule(item: &MemoryItem) -> bool {
+    item.tags.iter().any(|tag| {
+        let trimmed = tag.trim();
+        trimmed.eq_ignore_ascii_case("standing_rule")
+            || trimmed.eq_ignore_ascii_case("standing-rule")
+    }) || (item.pinned
+        && matches!(
+            item.kind,
+            MemoryKind::Decision | MemoryKind::Preference | MemoryKind::Procedural
+        ))
+}
+
+fn build_verify_claims_and_citations(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    allowed_scopes: Option<&[String]>,
+) -> Result<Value, String> {
+    let namespace = optional_str_arg(args, "namespace")?;
+    let language_raw = match optional_str_arg(args, "language")? {
+        Some(v) => Some(v),
+        None => optional_str_arg(args, "lang")?,
+    };
+    let lang = match language_raw.as_deref() {
+        Some(raw) => parse_lang(Some(raw))?,
+        None if namespace.as_deref().is_some_and(contains_thai) => PromptLang::Th,
+        None => PromptLang::En,
+    };
+
+    let effective_scopes =
+        crate::brain::tokens::narrow_scopes(namespace.as_deref(), allowed_scopes)
+            .map_err(|e| format!("failed to validate claim verification prompt scope: {e}"))?;
+
+    let memories = list_active_memories_scoped(paths, effective_scopes.as_deref())
+        .map_err(|e| format!("failed to list active memories for claim verification: {e}"))?;
+
+    let active_standing_rules = memories
+        .iter()
+        .filter(|item| is_active_standing_rule(item))
+        .count();
+    let mut namespaces = BTreeSet::new();
+    for item in &memories {
+        let ns = item.namespace.trim();
+        if !ns.is_empty() {
+            namespaces.insert(ns.to_string());
+        }
+    }
+
+    let stats = VerifyClaimsScopeStats {
+        active_standing_rules,
+        active_memories: memories.len(),
+        namespaces,
+    };
+
+    let is_th = lang == PromptLang::Th;
+    let scope_label = if let Some(ns) = namespace.as_deref() {
+        ns.replace('`', "'")
+    } else if let Some(scopes) = effective_scopes.as_deref() {
+        scopes
+            .iter()
+            .map(|s| s.replace('`', "'"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    } else if is_th {
+        "ทุกเนมสเปซ".to_string()
+    } else {
+        "all namespaces".to_string()
+    };
+
+    let text = render_verify_claims_and_citations(
+        lang,
+        &scope_label,
+        allowed_scopes.is_some(),
+        &stats,
+    );
+
+    let description = match lang {
+        PromptLang::En => {
+            "Deterministic claim-level groundedness and [n] citation verification playbook using panyaforge_verify_answer against scoped Second Brain evidence and active standing rules"
+        }
+        PromptLang::Th => {
+            "คู่มือตรวจสอบความถูกต้องระดับข้อกล่าวอ้าง (claim-level groundedness) และการอ้างอิง [n] แบบเชิงกำหนดด้วย panyaforge_verify_answer เทียบกับหลักฐาน Second Brain และกฎประจำในขอบเขตสิทธิ์"
+        }
+    };
+
+    Ok(prompt_response(description, text))
+}
+
+fn render_verify_claims_and_citations(
+    lang: PromptLang,
+    scope_label: &str,
+    is_scoped_guest: bool,
+    stats: &VerifyClaimsScopeStats,
+) -> String {
+    let is_th = lang == PromptLang::Th;
+    let ns_list = if stats.namespaces.is_empty() {
+        if is_th {
+            "(ยังไม่มีรายการในขอบเขตนี้)".to_string()
+        } else {
+            "(none yet in this scope)".to_string()
+        }
+    } else {
+        stats
+            .namespaces
+            .iter()
+            .map(|ns| format!("`{}`", ns.replace('`', "'")))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    let mut out = String::with_capacity(3072);
+
+    if is_th {
+        let _ = writeln!(
+            out,
+            "# ตรวจสอบความถูกต้องระดับข้อกล่าวอ้างและการอ้างอิง [n] (Verify Claims & Citations · PanyaForge)"
+        );
+        let _ = writeln!(out, "- ขอบเขตเนมสเปซ (scope): `{scope_label}`");
+        if is_scoped_guest {
+            let _ = writeln!(
+                out,
+                "- มุมมองแขกแบบจำกัดขอบเขต: แสดงเฉพาะจำนวนกฎประจำและความทรงจำภายในสิทธิ์ที่ได้รับอนุญาต ไม่เปิดเผยกฎประจำหรือเนมสเปซนอกขอบเขต"
+            );
+        }
+
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "## 1. สถิติกฎประจำและหลักฐานสดในขอบเขต (Live Scoped Standing Rules Snapshot)"
+        );
+        let _ = writeln!(
+            out,
+            "- กฎประจำที่ยังใช้งานในขอบเขต (Active Standing Rules): **{}** รายการ",
+            stats.active_standing_rules
+        );
+        let _ = writeln!(
+            out,
+            "- ความทรงจำที่ยังใช้งานในขอบเขต (Active Memories): **{}** รายการ",
+            stats.active_memories
+        );
+        let _ = writeln!(out, "- เนมสเปซที่พบในขอบเขตนี้: {ns_list}");
+        if stats.active_standing_rules == 0 {
+            let _ = writeln!(out);
+            let _ = writeln!(
+                out,
+                "> ยังไม่พบกฎประจำที่ยังใช้งานในขอบเขต `{scope_label}` — ยังคงต้องรัน `panyaforge_verify_answer` เพื่อตรวจความถูกต้องของข้อกล่าวอ้างและเลขอ้างอิง `[n]` เทียบกับหลักฐานที่ค้นคืนมา"
+            );
+        }
+
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "## 2. เกณฑ์ตรวจสอบ Groundedness และเลขอ้างอิง `[n]` แบบเชิงกำหนด"
+        );
+        let _ = writeln!(
+            out,
+            "- **แตกข้อกล่าวอ้างระดับอะตอม (Atomic Claim Verification):** ตรวจสอบแต่ละประโยค/ข้อกล่าวอ้างเทียบกับหลักฐานเพื่อจำแนกสถานะ `Supported`, `Weak`, `Unsupported` หรือ `Contradicted`"
+        );
+        let _ = writeln!(
+            out,
+            "- **ความถูกต้องของเลขอ้างอิง `[n]` (Inline `[n]` Citation Integrity):** ทุกเลขอ้างอิง `[1]`, `[2]`, … ต้องชี้ไปยังชิ้นส่วนหลักฐานที่มีอยู่จริงในขอบเขต `{scope_label}` และสนับสนุนข้อกล่าวอ้างนั้นจริง ห้ามมีเลขอ้างอิงลอยหรืออ้างอิงผิดแหล่ง"
+        );
+        let _ = writeln!(
+            out,
+            "- **ความสอดคล้องกับกฎประจำ (Standing Rules Compliance):** เทียบคำตอบร่างกับกฎประจำที่ยังใช้งานทั้ง **{}** รายการในขอบเขตนี้ เพื่อให้แน่ใจว่าคำตอบไม่ขัดแย้งกับข้อตกลงหรือการตัดสินใจที่ปักหมุดไว้",
+            stats.active_standing_rules
+        );
+        let _ = writeln!(
+            out,
+            "- **ขอบเขตสิทธิ์แบบ Fail-Closed:** อนุญาตให้ดึงหลักฐานและอ้างอิงเฉพาะภายในขอบเขต `{scope_label}` เท่านั้น ห้ามอ้างอิงหรือเปิดเผยข้อมูลจากเนมสเปซนอกสิทธิ์"
+        );
+
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "## 3. รายการตรวจสอบก่อนส่งมอบคำตอบ (Pre-Delivery Verification Checklist)"
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **1. รวบรวมหลักฐานตามขอบเขต (`panyaforge_rag_query` / `panyaforge_brain_recall`):** ค้นคืนข้อความหลักฐานในขอบเขต `{scope_label}` พร้อมกำหนดเลข `[1]`, `[2]`, … ให้แต่ละแหล่งอย่างชัดเจน"
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **2. รันการตรวจแบบเชิงกำหนด (`panyaforge_verify_answer`):** ส่งคำตอบร่าง รายการหลักฐาน (หรือคำถาม) และ `namespace` ที่อยู่ในขอบเขตให้ `panyaforge_verify_answer` เพื่อตรวจคะแนน groundedness, สถานะแต่ละข้อกล่าวอ้าง, เลขอ้างอิง `[n]` และความขัดแย้งกับกฎประจำ"
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **3. แก้ไขข้อกล่าวอ้างที่ไม่มีหลักฐานหรือขัดแย้ง:** ปรับแก้ ตัดออก หรือระบุข้อจำกัดอย่างโปร่งใสสำหรับทุกข้อกล่าวอ้างที่ได้สถานะ `Unsupported`, `Weak`, `Contradicted` หรือมีเลขอ้างอิง `[n]` ไม่ตรงแหล่ง"
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **4. ส่งมอบคำตอบหลังผ่านเกณฑ์:** ส่งมอบคำตอบสุดท้ายเฉพาะเมื่อข้อกล่าวอ้างสำคัญมีหลักฐานรองรับครบ เลขอ้างอิง `[n]` ถูกต้องทุกจุด และสอดคล้องกับกฎประจำในขอบเขต (หรือแจ้งช่องว่างของหลักฐานอย่างตรงไปตรงมา)"
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "# Claim-Level Groundedness & [n] Citation Verification (PanyaForge)"
+        );
+        let _ = writeln!(out, "- Scope / namespace: `{scope_label}`");
+        if is_scoped_guest {
+            let _ = writeln!(
+                out,
+                "- Scoped guest view: strictly isolated to allowed namespaces; out-of-scope standing rules, memories, and namespaces are hidden."
+            );
+        }
+
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "## 1. Live Scoped Standing Rules & Evidence Snapshot"
+        );
+        let _ = writeln!(
+            out,
+            "- Active standing rules in scope: **{}**",
+            stats.active_standing_rules
+        );
+        let _ = writeln!(
+            out,
+            "- Active memories in scope: **{}**",
+            stats.active_memories
+        );
+        let _ = writeln!(out, "- Namespaces present in scope: {ns_list}");
+        if stats.active_standing_rules == 0 {
+            let _ = writeln!(out);
+            let _ = writeln!(
+                out,
+                "> No active standing rules found in scope `{scope_label}` yet — still run `panyaforge_verify_answer` to verify every atomic claim and `[n]` inline citation against retrieved evidence."
+            );
+        }
+
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "## 2. Deterministic Groundedness & `[n]` Citation Standards"
+        );
+        let _ = writeln!(
+            out,
+            "- **Atomic Claim Verification:** Decompose the draft answer into atomic claims and verify each against scoped passages (`Supported`, `Weak`, `Unsupported`, or `Contradicted`)."
+        );
+        let _ = writeln!(
+            out,
+            "- **Inline `[n]` Citation Integrity:** Confirm every `[1]`, `[2]`, … marker resolves to a real passage within `{scope_label}` and genuinely supports the citing claim—zero dangling, out-of-range, or misattributed citations."
+        );
+        let _ = writeln!(
+            out,
+            "- **Standing Rules Compliance:** Cross-check draft claims against all **{}** active standing rules in scope so the answer never contradicts pinned project decisions, preferences, or policies.",
+            stats.active_standing_rules
+        );
+        let _ = writeln!(
+            out,
+            "- **Fail-Closed Scope Isolation:** Restrict retrieval, standing-rule checks, and citations strictly to `{scope_label}`; never leak or cite out-of-scope namespaces."
+        );
+
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "## 3. Pre-Delivery Verification Checklist (`panyaforge_verify_answer`)"
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **1. Gather scoped evidence (`panyaforge_rag_query` / `panyaforge_brain_recall`):** retrieve supporting passages within `{scope_label}` and number them sequentially as `[1]`, `[2]`, …."
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **2. Run deterministic verification (`panyaforge_verify_answer`):** pass the draft answer, scoped `namespace`, and evidence passages (or query) to `panyaforge_verify_answer` to inspect claim verdicts, `[n]` citation accuracy, groundedness score, and standing-rule conflicts."
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **3. Repair flagged claims & citations:** ground, qualify, or remove any claim marked `Unsupported`, `Weak`, or `Contradicted`, and fix every dangling or misaligned `[n]` marker."
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **4. Deliver verified answer:** respond only after core claims are supported, all `[n]` citations match scoped sources, and no active standing rules are violated (or explicitly disclose remaining evidence gaps)."
+        );
+    }
+
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7256,12 +7565,12 @@ mod tests {
     }
 
     #[test]
-    fn test_prompts_list_returns_all_seventeen_prompts_with_schemas() {
+    fn test_prompts_list_returns_all_eighteen_prompts_with_schemas() {
         let payload = prompts_list();
         let prompts = payload["prompts"]
             .as_array()
             .expect("prompts_list must return {\"prompts\": [...]}");
-        assert_eq!(prompts.len(), 17);
+        assert_eq!(prompts.len(), 18);
 
         let names: Vec<&str> = prompts
             .iter()
@@ -7287,6 +7596,7 @@ mod tests {
                 "benchmark-beyond-paper",
                 "sync-brain-bundle",
                 "pr-change-risk-and-tests",
+                "verify-claims-and-citations",
             ]
         );
 
@@ -7371,6 +7681,11 @@ mod tests {
         assert_eq!(
             all_arg_names("pr-change-risk-and-tests"),
             vec!["changed_files", "language"]
+        );
+        assert!(required_args("verify-claims-and-citations").is_empty());
+        assert_eq!(
+            all_arg_names("verify-claims-and-citations"),
+            vec!["namespace", "language"]
         );
     }
 
@@ -7849,6 +8164,7 @@ mod tests {
         assert!(unknown.contains(PROMPT_BENCHMARK_BEYOND_PAPER));
         assert!(unknown.contains(PROMPT_SYNC_BRAIN_BUNDLE));
         assert!(unknown.contains(PROMPT_PR_CHANGE_RISK_AND_TESTS));
+        assert!(unknown.contains(PROMPT_VERIFY_CLAIMS_AND_CITATIONS));
     }
 
     #[test]
@@ -8152,6 +8468,30 @@ mod tests {
             "# วิเคราะห์ความเสี่ยงก่อนเปิด PR จุดเชื่อมโยงสูง และชุดทดสอบขั้นต่ำ (PR Change Risk & Tests · PanyaForge)"
         ));
         assert!(r17_th_text.contains("panyaforge_code_impact"));
+
+        let r18_en = get_prompt(
+            &paths,
+            PROMPT_VERIFY_CLAIMS_AND_CITATIONS,
+            &make_args(&[("language", json!("en"))]),
+        )
+        .unwrap();
+        let r18_en_text = extract_prompt_text(&r18_en);
+        assert!(
+            r18_en_text.contains("# Claim-Level Groundedness & [n] Citation Verification (PanyaForge)")
+        );
+        assert!(r18_en_text.contains("panyaforge_verify_answer"));
+
+        let r18_th = get_prompt(
+            &paths,
+            PROMPT_VERIFY_CLAIMS_AND_CITATIONS,
+            &make_args(&[("language", json!("th"))]),
+        )
+        .unwrap();
+        let r18_th_text = extract_prompt_text(&r18_th);
+        assert!(r18_th_text.contains(
+            "# ตรวจสอบความถูกต้องระดับข้อกล่าวอ้างและการอ้างอิง [n] (Verify Claims & Citations · PanyaForge)"
+        ));
+        assert!(r18_th_text.contains("panyaforge_verify_answer"));
     }
 
     fn write_test_drafts(paths: &StorePaths, drafts: &[LearningDraft]) {
@@ -10023,6 +10363,246 @@ mod tests {
             ),
             (
                 PROMPT_PR_CHANGE_RISK_AND_TESTS,
+                make_args(&[("language", json!("en\0"))]),
+            ),
+        ] {
+            let err = get_prompt(&paths, prompt_name, &args).unwrap_err();
+            assert!(err.contains("NUL"), "expected NUL rejection, got: {err}");
+        }
+    }
+
+    #[test]
+    fn test_verify_claims_and_citations_prompt_en_th_and_guest_scoping() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        assert_eq!(max_arg_bytes_for_key("namespace"), MAX_PROMPT_META_ARG_BYTES);
+        assert_eq!(max_arg_bytes_for_key("language"), MAX_PROMPT_META_ARG_BYTES);
+
+        // 1. Empty store EN & TH rendering
+        let empty_en =
+            get_prompt(&paths, PROMPT_VERIFY_CLAIMS_AND_CITATIONS, &Map::new()).unwrap();
+        let empty_en_text = extract_prompt_text(&empty_en);
+        assert!(empty_en_text.contains("PanyaForge Safety Notice"));
+        assert!(empty_en_text
+            .contains("# Claim-Level Groundedness & [n] Citation Verification (PanyaForge)"));
+        assert!(empty_en_text.contains("- Active standing rules in scope: **0**"));
+        assert!(empty_en_text.contains("- Active memories in scope: **0**"));
+        assert!(empty_en_text.contains("panyaforge_verify_answer"));
+        assert!(empty_en_text.contains("[n]"));
+
+        let empty_th = get_prompt(
+            &paths,
+            PROMPT_VERIFY_CLAIMS_AND_CITATIONS,
+            &make_args(&[("language", json!("th"))]),
+        )
+        .unwrap();
+        let empty_th_text = extract_prompt_text(&empty_th);
+        assert!(empty_th_text.contains("PanyaForge Safety Notice"));
+        assert!(empty_th_text.contains(
+            "# ตรวจสอบความถูกต้องระดับข้อกล่าวอ้างและการอ้างอิง [n] (Verify Claims & Citations · PanyaForge)"
+        ));
+        assert!(empty_th_text
+            .contains("- กฎประจำที่ยังใช้งานในขอบเขต (Active Standing Rules): **0** รายการ"));
+        assert!(empty_th_text.contains("panyaforge_verify_answer"));
+
+        // 2. Seed standing rules and non-rule memories across namespaces
+        remember(
+            &paths,
+            RememberRequest {
+                content: "Alpha standing rule: cite every factual claim with [n].".to_string(),
+                title: Some("Alpha citation standing rule".to_string()),
+                kind: Some(MemoryKind::ProjectFact),
+                namespace: Some("alpha".to_string()),
+                tags: vec!["standing_rule".to_string()],
+                source_agent: Some("claude-code".to_string()),
+                pinned: false,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+        remember(
+            &paths,
+            RememberRequest {
+                content: "Alpha pinned decision: fail closed on missing scope.".to_string(),
+                title: Some("Alpha fail-closed decision".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("alpha".to_string()),
+                tags: vec!["security".to_string()],
+                source_agent: Some("codex".to_string()),
+                pinned: true,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+        remember(
+            &paths,
+            RememberRequest {
+                content: "Alpha non-rule implementation note.".to_string(),
+                title: Some("Alpha note".to_string()),
+                kind: Some(MemoryKind::ProjectFact),
+                namespace: Some("alpha".to_string()),
+                tags: vec!["notes".to_string()],
+                source_agent: Some("codex".to_string()),
+                pinned: false,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+        remember(
+            &paths,
+            RememberRequest {
+                content: "Beta private standing rule: never expose beta rules to alpha."
+                    .to_string(),
+                title: Some("Beta secret rule".to_string()),
+                kind: Some(MemoryKind::Preference),
+                namespace: Some("beta".to_string()),
+                tags: vec!["standing-rule".to_string()],
+                source_agent: Some("codex".to_string()),
+                pinned: true,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+        remember(
+            &paths,
+            RememberRequest {
+                content: "กฎประจำภาษาไทย: ต้องตรวจสอบเลขอ้างอิง [n] ทุกครั้งก่อนส่งคำตอบ"
+                    .to_string(),
+                title: Some("กฎตรวจอ้างอิงภาษาไทย".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("โปรเจกต์-ไทย".to_string()),
+                tags: vec!["standing_rule".to_string()],
+                source_agent: Some("antigravity".to_string()),
+                pinned: true,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        // 3. Unscoped master EN view sees live totals across all namespaces (4 standing rules, 5 active memories)
+        let admin_en = get_prompt(
+            &paths,
+            PROMPT_VERIFY_CLAIMS_AND_CITATIONS,
+            &make_args(&[("language", json!("en"))]),
+        )
+        .unwrap();
+        let admin_en_text = extract_prompt_text(&admin_en);
+        assert!(!admin_en_text.contains("Scoped guest view"));
+        assert!(admin_en_text.contains("- Active standing rules in scope: **4**"));
+        assert!(admin_en_text.contains("- Active memories in scope: **5**"));
+        assert!(admin_en_text.contains("`alpha`"));
+        assert!(admin_en_text.contains("`beta`"));
+        assert!(admin_en_text.contains("`โปรเจกต์-ไทย`"));
+
+        // 4. Auto-detected TH view for Thai namespace + `lang` alias support
+        let auto_th = get_prompt(
+            &paths,
+            PROMPT_VERIFY_CLAIMS_AND_CITATIONS,
+            &make_args(&[("namespace", json!("โปรเจกต์-ไทย"))]),
+        )
+        .unwrap();
+        let auto_th_text = extract_prompt_text(&auto_th);
+        assert!(auto_th_text.contains(
+            "# ตรวจสอบความถูกต้องระดับข้อกล่าวอ้างและการอ้างอิง [n] (Verify Claims & Citations · PanyaForge)"
+        ));
+        assert!(auto_th_text
+            .contains("- กฎประจำที่ยังใช้งานในขอบเขต (Active Standing Rules): **1** รายการ"));
+        assert!(auto_th_text.contains("- ความทรงจำที่ยังใช้งานในขอบเขต (Active Memories): **1** รายการ"));
+        assert!(auto_th_text.contains("`โปรเจกต์-ไทย`"));
+        assert!(!auto_th_text.contains("`alpha`"));
+        assert!(!auto_th_text.contains("`beta`"));
+
+        let th_via_lang_alias = get_prompt(
+            &paths,
+            PROMPT_VERIFY_CLAIMS_AND_CITATIONS,
+            &make_args(&[("lang", json!("th"))]),
+        )
+        .unwrap();
+        assert!(extract_prompt_text(&th_via_lang_alias)
+            .contains("ตรวจสอบความถูกต้องระดับข้อกล่าวอ้าง"));
+
+        // 5. Scoped guest isolation (allowed_scopes = ["alpha"]) — never leaks out-of-scope rules or namespaces
+        let alpha_scopes = ["alpha".to_string()];
+        let guest_en = get_prompt_scoped(
+            &paths,
+            PROMPT_VERIFY_CLAIMS_AND_CITATIONS,
+            &make_args(&[("language", json!("en"))]),
+            Some(&alpha_scopes),
+        )
+        .unwrap();
+        let guest_en_text = extract_prompt_text(&guest_en);
+        assert!(guest_en_text.contains("Scoped guest view"));
+        assert!(guest_en_text.contains("- Active standing rules in scope: **2**"));
+        assert!(guest_en_text.contains("- Active memories in scope: **3**"));
+        assert!(guest_en_text.contains("`alpha`"));
+        assert!(!guest_en_text.contains("beta"));
+        assert!(!guest_en_text.contains("โปรเจกต์-ไทย"));
+
+        // Explicit in-scope namespace succeeds for guest in TH
+        let guest_th = get_prompt_scoped(
+            &paths,
+            PROMPT_VERIFY_CLAIMS_AND_CITATIONS,
+            &make_args(&[("namespace", json!("alpha")), ("language", json!("th"))]),
+            Some(&alpha_scopes),
+        )
+        .unwrap();
+        let guest_th_text = extract_prompt_text(&guest_th);
+        assert!(guest_th_text.contains("มุมมองแขกแบบจำกัดขอบเขต"));
+        assert!(guest_th_text
+            .contains("- กฎประจำที่ยังใช้งานในขอบเขต (Active Standing Rules): **2** รายการ"));
+        assert!(guest_th_text.contains("- ความทรงจำที่ยังใช้งานในขอบเขต (Active Memories): **3** รายการ"));
+        assert!(!guest_th_text.contains("beta"));
+
+        // Explicit out-of-scope namespace fails closed
+        let out_of_scope_err = get_prompt_scoped(
+            &paths,
+            PROMPT_VERIFY_CLAIMS_AND_CITATIONS,
+            &make_args(&[("namespace", json!("beta"))]),
+            Some(&alpha_scopes),
+        )
+        .unwrap_err();
+        assert!(
+            out_of_scope_err.to_ascii_lowercase().contains("forbidden")
+                || out_of_scope_err.to_ascii_lowercase().contains("scope"),
+            "expected fail-closed scope rejection, got: {out_of_scope_err}"
+        );
+
+        // Empty allowlist fails closed
+        let empty_scopes: &[String] = &[];
+        let empty_scope_err = get_prompt_scoped(
+            &paths,
+            PROMPT_VERIFY_CLAIMS_AND_CITATIONS,
+            &Map::new(),
+            Some(empty_scopes),
+        )
+        .unwrap_err();
+        assert!(
+            empty_scope_err.to_ascii_lowercase().contains("forbidden")
+                || empty_scope_err.to_ascii_lowercase().contains("scope"),
+            "expected fail-closed empty scope rejection, got: {empty_scope_err}"
+        );
+
+        // 6. Invalid language redaction & NUL rejection
+        let secret_tok = "sk-proj-verifyclaimspromptsecret1234567890abcd";
+        let bad_lang_err = get_prompt(
+            &paths,
+            PROMPT_VERIFY_CLAIMS_AND_CITATIONS,
+            &make_args(&[("language", json!(format!("xx-{secret_tok}")))]),
+        )
+        .unwrap_err();
+        assert!(bad_lang_err.contains("invalid 'lang'"));
+        assert!(!bad_lang_err.contains(secret_tok));
+
+        for (prompt_name, args) in [
+            ("verify-claims-and-citations\0bad", Map::new()),
+            (
+                PROMPT_VERIFY_CLAIMS_AND_CITATIONS,
+                make_args(&[("namespace", json!("alpha\0beta"))]),
+            ),
+            (
+                PROMPT_VERIFY_CLAIMS_AND_CITATIONS,
                 make_args(&[("language", json!("en\0"))]),
             ),
         ] {

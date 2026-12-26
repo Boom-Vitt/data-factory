@@ -17,6 +17,7 @@ use crate::config::{atomic_write, truncate_chars, StorePaths};
 use crate::rag::query_rag_scoped;
 use crate::rag::retriever::chunk_allowed_in_scopes;
 use crate::rag::tokenizer::tokenize;
+use crate::rag::verifier::ClaimStatus;
 use crate::redact::redact_secrets;
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Utc};
@@ -43,6 +44,8 @@ const FLYWHEEL_EVAL_TOP_K: usize = 5;
 const MINING_RAG_TOP_K: usize = 5;
 const REFERENCE_SNIPPET_CHARS: usize = 240;
 const ID_HEX_CHARS: usize = 12;
+const MAX_VERIFICATION_FEEDBACK_CLAIMS: usize = 5;
+const VERIFIER_AGENT_ID: &str = "citation_verifier";
 
 /// Category of retrieval feedback recorded by a user or connected agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -507,6 +510,79 @@ pub fn log_retrieval_feedback_scoped(
 
     append_jsonl_capped(&feedback_file(paths), &event, MAX_FEEDBACK_EVENTS)?;
     Ok(event)
+}
+
+/// Logs flagged claim-level verification failures back into the retrieval feedback flywheel
+/// with fail-closed namespace scoping and secret redaction.
+///
+/// Logs at most 5 actionable flagged claims per call (`MisattributedCitation`, `ContradictsRule`,
+/// `Unsupported`), skipping `Supported` and `PartiallySupported` claims.
+pub fn log_verification_failures_as_feedback(
+    paths: &StorePaths,
+    query: &str,
+    answer: &str,
+    report: &crate::rag::verifier::VerificationReport,
+    namespace: Option<&str>,
+    allowed_scopes: Option<&[String]>,
+) -> Result<usize> {
+    let _ = validate_and_redact_query(query)?;
+    let normalized_ns = validate_namespace(namespace)?;
+    let _ = narrow_scopes(Some(&normalized_ns), allowed_scopes)?;
+
+    let note = format!(
+        "verdict:{} groundedness:{:.3}",
+        report.verdict,
+        clamp_unit(report.groundedness_score)
+    );
+    let mut logged_count = 0;
+
+    for flagged in &report.flagged_claims {
+        if logged_count >= MAX_VERIFICATION_FEEDBACK_CLAIMS {
+            break;
+        }
+        let kind = match flagged.status {
+            ClaimStatus::MisattributedCitation => FeedbackKind::WrongCitation,
+            ClaimStatus::ContradictsRule => FeedbackKind::UserCorrection,
+            ClaimStatus::Unsupported => FeedbackKind::LowConfidenceMiss,
+            ClaimStatus::Supported | ClaimStatus::PartiallySupported => continue,
+        };
+
+        let bad_answer = if flagged.claim.trim().is_empty() {
+            (!answer.trim().is_empty()).then(|| answer.to_string())
+        } else {
+            Some(flagged.claim.clone())
+        };
+        let expected_answer = flagged
+            .suggested_fix
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                flagged
+                    .contradiction_detail
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+            });
+
+        log_retrieval_feedback_scoped(
+            paths,
+            LogFeedbackRequest {
+                kind,
+                query: query.to_string(),
+                namespace: Some(normalized_ns.clone()),
+                expected_answer,
+                correct_chunk_ids: Vec::new(),
+                wrong_chunk_ids: Vec::new(),
+                bad_answer,
+                top_score: None,
+                agent_id: Some(VERIFIER_AGENT_ID.to_string()),
+                note: Some(note.clone()),
+            },
+            allowed_scopes,
+        )?;
+        logged_count += 1;
+    }
+
+    Ok(logged_count)
 }
 
 /// Lists logged retrieval feedback events newest-first, optionally filtered by `namespace`
@@ -1621,5 +1697,208 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, "fb-valid0000001");
         assert!(list_flywheel_ledger(&paths, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_log_verification_failures_as_feedback_closes_flywheel_loop() {
+        use crate::rag::verifier::{ClaimVerification, VerificationReport};
+
+        fn make_claim(
+            claim_index: usize,
+            claim: &str,
+            status: ClaimStatus,
+            contradiction_detail: Option<&str>,
+            suggested_fix: Option<&str>,
+        ) -> ClaimVerification {
+            ClaimVerification {
+                claim_index,
+                claim: claim.to_string(),
+                cited_indices: vec![1],
+                status,
+                support_score: 0.2,
+                best_passage_index: Some(1),
+                mismatched_numbers_or_symbols: Vec::new(),
+                contradiction_detail: contradiction_detail.map(str::to_string),
+                suggested_fix: suggested_fix.map(str::to_string),
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let paths = test_paths(&dir);
+
+        let leaked_openai = "sk-proj-abcdefghijklmnopqrstuvwxyz123456";
+        let leaked_gh = "ghp_abcdefghijklmnopqrstuvwxyz1234567890";
+
+        let flagged_claims = vec![
+            make_claim(
+                0,
+                "Supported claim should be skipped.",
+                ClaimStatus::Supported,
+                None,
+                None,
+            ),
+            make_claim(
+                1,
+                "Partially supported claim should be skipped.",
+                ClaimStatus::PartiallySupported,
+                None,
+                None,
+            ),
+            make_claim(
+                2,
+                &format!("Rotate {leaked_openai} every 90 days [2]."),
+                ClaimStatus::MisattributedCitation,
+                Some("Passage [2] is about billing, not rotation."),
+                Some("Cite passage [1]: rotate keys every 30 days."),
+            ),
+            make_claim(
+                3,
+                "Production secrets may be committed to git [1].",
+                ClaimStatus::ContradictsRule,
+                Some(&format!("Never commit {leaked_gh} or any secret to git.")),
+                None,
+            ),
+            make_claim(
+                4,
+                "Vault tokens auto-renew indefinitely without MFA.",
+                ClaimStatus::Unsupported,
+                None,
+                None,
+            ),
+            make_claim(
+                5,
+                "Staging backups run weekly [3].",
+                ClaimStatus::MisattributedCitation,
+                None,
+                Some("Cite passage [1]: staging backups run daily."),
+            ),
+            make_claim(
+                6,
+                "Disable TLS verification in staging.",
+                ClaimStatus::ContradictsRule,
+                Some("TLS verification must remain enabled in all environments."),
+                None,
+            ),
+            make_claim(
+                7,
+                "Sixth actionable claim exceeds the per-call cap of five.",
+                ClaimStatus::Unsupported,
+                None,
+                None,
+            ),
+        ];
+
+        let report = VerificationReport {
+            groundedness_score: 0.25,
+            citation_precision: 0.333,
+            verdict: "ungrounded".to_string(),
+            total_claims: flagged_claims.len(),
+            supported_claims: 1,
+            partially_supported_claims: 1,
+            unsupported_claims: 2,
+            misattributed_claims: 2,
+            contradicted_claims: 2,
+            passages_used: 2,
+            claims: flagged_claims.clone(),
+            flagged_claims,
+            latency_ms: 3.5,
+        };
+
+        let empty_scopes: Vec<String> = Vec::new();
+        let work_scopes = vec!["work".to_string()];
+        let query = format!("How should we rotate {leaked_openai} in staging?");
+        let answer = "Full synthesized answer text.";
+
+        // Fail-closed scoping must reject empty allowlist and out-of-scope namespaces.
+        assert!(log_verification_failures_as_feedback(
+            &paths,
+            &query,
+            answer,
+            &report,
+            Some("work"),
+            Some(&empty_scopes),
+        )
+        .is_err());
+        assert!(log_verification_failures_as_feedback(
+            &paths,
+            &query,
+            answer,
+            &report,
+            Some("secret"),
+            Some(&work_scopes),
+        )
+        .is_err());
+
+        let logged = log_verification_failures_as_feedback(
+            &paths,
+            &query,
+            answer,
+            &report,
+            Some("WORK"),
+            Some(&work_scopes),
+        )
+        .unwrap();
+        assert_eq!(logged, 5);
+
+        let events =
+            list_retrieval_feedback_scoped(&paths, Some("work"), None, 10, Some(&work_scopes))
+                .unwrap();
+        assert_eq!(events.len(), 5);
+
+        // Oldest-to-newest order matches flagged_claims[2..=6].
+        let ordered: Vec<&RetrievalFeedbackEvent> = events.iter().rev().collect();
+        assert_eq!(ordered[0].kind, FeedbackKind::WrongCitation);
+        assert_eq!(
+            ordered[0].expected_answer.as_deref(),
+            Some("Cite passage [1]: rotate keys every 30 days.")
+        );
+        assert!(!ordered[0]
+            .bad_answer
+            .as_deref()
+            .unwrap()
+            .contains(leaked_openai));
+        assert!(ordered[0]
+            .bad_answer
+            .as_deref()
+            .unwrap()
+            .contains("[REDACTED]"));
+
+        assert_eq!(ordered[1].kind, FeedbackKind::UserCorrection);
+        assert!(!ordered[1]
+            .expected_answer
+            .as_deref()
+            .unwrap()
+            .contains(leaked_gh));
+        assert!(ordered[1]
+            .expected_answer
+            .as_deref()
+            .unwrap()
+            .contains("[REDACTED]"));
+
+        assert_eq!(ordered[2].kind, FeedbackKind::LowConfidenceMiss);
+        assert_eq!(ordered[2].expected_answer, None);
+        assert_eq!(ordered[3].kind, FeedbackKind::WrongCitation);
+        assert_eq!(ordered[4].kind, FeedbackKind::UserCorrection);
+
+        for ev in &events {
+            assert_eq!(ev.namespace, "work");
+            assert_eq!(ev.agent_id.as_deref(), Some("citation_verifier"));
+            assert_eq!(
+                ev.note.as_deref(),
+                Some("verdict:ungrounded groundedness:0.250")
+            );
+            assert!(!ev.query.contains(leaked_openai));
+        }
+
+        let raw_disk = fs::read_to_string(feedback_file(&paths)).unwrap();
+        assert!(!raw_disk.contains(leaked_openai));
+        assert!(!raw_disk.contains(leaked_gh));
+
+        // Verify logged failures feed directly into hard-negative / DPO / SFT flywheel mining.
+        let mined = mine_hard_negatives_scoped(&paths, Some("work"), false, Some(&work_scopes))
+            .unwrap();
+        assert_eq!(mined.feedback_scanned, 5);
+        assert!(mined.dpo_pairs.len() >= 4);
+        assert!(mined.sft_samples.len() >= 4);
     }
 }

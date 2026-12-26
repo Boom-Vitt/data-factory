@@ -196,6 +196,12 @@ pub fn resources_list() -> Value {
                 "mimeType": MIME_JSON
             },
             {
+                "uri": "panyaforge://brain/guardrails/rules",
+                "name": "Active Groundedness & Standing-Rule Guardrails",
+                "description": "Active scoped standing rules, migration constraints, and deterministic citation-verification thresholds used by panyaforge_verify_answer.",
+                "mimeType": MIME_JSON
+            },
+            {
                 "uri": "panyaforge://corpus/catalog",
                 "name": "Local Zero-Taint Corpus Catalog",
                 "description": "Summary of the local 500k+ zero-taint catalog/ corpus and pipeline tools",
@@ -314,6 +320,7 @@ fn read_resource_inner(
         "brain/benchmark/latest" => return read_benchmark_latest(paths, uri, allowed_scopes),
         "brain/budget/profiles" => return read_budget_profiles(uri, allowed_scopes),
         "brain/code/hotspots" => return read_code_hotspots(paths, uri, allowed_scopes),
+        "brain/guardrails/rules" => return read_guardrail_rules(paths, uri, allowed_scopes),
         "corpus/catalog" => return read_corpus_catalog(uri),
         "brain/profile" => {
             require_admin(auth)?;
@@ -823,6 +830,47 @@ fn read_code_hotspots(
         "uri": uri,
         "restricted": false,
         "report": report,
+    });
+    json_resource(uri, payload)
+}
+
+fn read_guardrail_rules(
+    paths: &StorePaths,
+    uri: &str,
+    allowed_scopes: Option<&[String]>,
+) -> std::result::Result<Value, String> {
+    let effective_scopes = crate::brain::tokens::narrow_scopes(None, allowed_scopes)
+        .map_err(|e| format!("failed to validate guardrail rules scopes: {e}"))?;
+    let scoped = effective_scopes.as_deref();
+    let active = crate::brain::memory::list_active_memories_scoped(paths, scoped)
+        .map_err(|e| format!("failed to load active guardrail rules: {e}"))?;
+
+    let filtered: Vec<_> = active
+        .into_iter()
+        .filter(|item| {
+            item.pinned
+                || item.kind == crate::brain::types::MemoryKind::Decision
+                || item.tags.iter().any(|tag| {
+                    let trimmed = tag.trim();
+                    trimmed.eq_ignore_ascii_case("standing_rule")
+                        || trimmed.eq_ignore_ascii_case("standing-rule")
+                        || trimmed.eq_ignore_ascii_case("standingrule")
+                })
+        })
+        .collect();
+
+    let budget = MAX_RESOURCE_TEXT_BYTES.saturating_sub(16 * 1024);
+    let (rules, _) = take_bounded_slice(&filtered, MAX_MEMORIES_PER_RESOURCE, budget);
+
+    let payload = json!({
+        "uri": uri,
+        "thresholds": {
+            "verified_min_groundedness": 0.75,
+            "needs_review_min_groundedness": 0.45,
+            "require_zero_contradictions": true
+        },
+        "rules_count": rules.len(),
+        "rules": &rules
     });
     json_resource(uri, payload)
 }
@@ -1735,7 +1783,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 24);
+        assert_eq!(resources.len(), 25);
 
         let expected_static = [
             ("panyaforge://brain/overview", MIME_JSON),
@@ -1761,6 +1809,7 @@ mod tests {
             ("panyaforge://brain/benchmark/latest", MIME_JSON),
             ("panyaforge://brain/budget/profiles", MIME_JSON),
             ("panyaforge://brain/code/hotspots", MIME_JSON),
+            ("panyaforge://brain/guardrails/rules", MIME_JSON),
             ("panyaforge://corpus/catalog", MIME_JSON),
         ];
         for (uri, mime) in expected_static {
@@ -2144,6 +2193,34 @@ mod tests {
             .as_array()
             .unwrap()
             .is_empty());
+
+        // 25. brain/guardrails/rules
+        let guardrails_res =
+            read_resource(&paths, "panyaforge://brain/guardrails/rules").unwrap();
+        let guardrails_json =
+            parse_json_content(&guardrails_res, "panyaforge://brain/guardrails/rules");
+        assert_eq!(
+            guardrails_json["uri"],
+            "panyaforge://brain/guardrails/rules"
+        );
+        assert_eq!(
+            guardrails_json["thresholds"]["verified_min_groundedness"],
+            0.75
+        );
+        assert_eq!(
+            guardrails_json["thresholds"]["needs_review_min_groundedness"],
+            0.45
+        );
+        assert_eq!(
+            guardrails_json["thresholds"]["require_zero_contradictions"],
+            true
+        );
+        assert_eq!(guardrails_json["rules_count"], 1);
+        let guardrail_rules = guardrails_json["rules"]
+            .as_array()
+            .expect("rules must be array");
+        assert_eq!(guardrail_rules.len(), 1);
+        assert_eq!(guardrail_rules[0]["title"], "Hybrid RAG default");
     }
 
     #[test]
@@ -2455,6 +2532,29 @@ mod tests {
             .as_array()
             .unwrap()
             .is_empty());
+
+        let guardrail_rules = parse_json_content(
+            &read_resource(&paths, "panyaforge://brain/guardrails/rules").unwrap(),
+            "panyaforge://brain/guardrails/rules",
+        );
+        assert_eq!(
+            guardrail_rules["uri"],
+            "panyaforge://brain/guardrails/rules"
+        );
+        assert_eq!(
+            guardrail_rules["thresholds"]["verified_min_groundedness"],
+            0.75
+        );
+        assert_eq!(
+            guardrail_rules["thresholds"]["needs_review_min_groundedness"],
+            0.45
+        );
+        assert_eq!(
+            guardrail_rules["thresholds"]["require_zero_contradictions"],
+            true
+        );
+        assert_eq!(guardrail_rules["rules_count"], 0);
+        assert!(guardrail_rules["rules"].as_array().unwrap().is_empty());
 
         let catalog = parse_json_content(
             &read_resource(&paths, "panyaforge://corpus/catalog").unwrap(),
@@ -3705,6 +3805,44 @@ mod tests {
             .is_empty());
         assert!(hotspots_guest.get("report").is_none());
 
+        // Scoped Guardrail Rules: Master sees both namespaces; guest ("work") sees only "work"
+        let guardrails_master = parse_json_content(
+            &read_resource_scoped(
+                &paths,
+                "panyaforge://brain/guardrails/rules",
+                &AuthContext::Master,
+            )
+            .unwrap(),
+            "panyaforge://brain/guardrails/rules",
+        );
+        assert_eq!(
+            guardrails_master["uri"],
+            "panyaforge://brain/guardrails/rules"
+        );
+        assert_eq!(guardrails_master["rules_count"], 2);
+        assert_eq!(guardrails_master["rules"].as_array().unwrap().len(), 2);
+
+        let guardrails_guest_res = read_resource_scoped(
+            &paths,
+            "panyaforge://brain/guardrails/rules",
+            &guest_work,
+        )
+        .unwrap();
+        let guardrails_guest_text = guardrails_guest_res["contents"][0]["text"].as_str().unwrap();
+        assert!(!guardrails_guest_text.contains("SECRET_ALPHA_999"));
+        assert!(!guardrails_guest_text.contains("Secret Standing Rule"));
+        let guardrails_guest = parse_json_content(
+            &guardrails_guest_res,
+            "panyaforge://brain/guardrails/rules",
+        );
+        assert_eq!(
+            guardrails_guest["uri"],
+            "panyaforge://brain/guardrails/rules"
+        );
+        assert_eq!(guardrails_guest["rules_count"], 1);
+        assert_eq!(guardrails_guest["rules"][0]["namespace"], "work");
+        assert_eq!(guardrails_guest["rules"][0]["title"], "Work Standing Rule");
+
         // 3. Scoped dynamic resources for guest ("work")
         let ns_ok = parse_json_content(
             &read_resource_scoped(&paths, "panyaforge://brain/memories/work", &guest_work).unwrap(),
@@ -3839,6 +3977,11 @@ mod tests {
         );
         assert!(
             read_resource_scoped(&paths, "panyaforge://brain/code/hotspots", &guest_empty)
+                .unwrap_err()
+                .contains("forbidden")
+        );
+        assert!(
+            read_resource_scoped(&paths, "panyaforge://brain/guardrails/rules", &guest_empty)
                 .unwrap_err()
                 .contains("forbidden")
         );
@@ -4862,7 +5005,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 24);
+        assert_eq!(resources.len(), 25);
         let entry = resources
             .iter()
             .find(|r| r["uri"] == uri)
@@ -4933,7 +5076,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 24);
+        assert_eq!(resources.len(), 25);
         let entry = resources
             .iter()
             .find(|r| r["uri"] == uri)
@@ -5050,7 +5193,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 24);
+        assert_eq!(resources.len(), 25);
         let entry = resources
             .iter()
             .find(|r| r["uri"] == uri)
@@ -5208,6 +5351,246 @@ mod tests {
 
         let guest_blank = AuthContext::Guest {
             token_id: "tok-p33-blank".to_string(),
+            label: "blank".to_string(),
+            scopes: vec!["   ".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let blank_err = read_resource_scoped(&paths, uri, &guest_blank).unwrap_err();
+        assert!(blank_err.contains("forbidden"), "unexpected err: {blank_err}");
+    }
+
+    #[test]
+    fn test_read_phase34_guardrail_rules_resource() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let uri = "panyaforge://brain/guardrails/rules";
+
+        // 1. Static resource catalog metadata
+        let list = resources_list();
+        let resources = list["resources"]
+            .as_array()
+            .expect("resources must be an array");
+        assert_eq!(resources.len(), 25);
+        let entry = resources
+            .iter()
+            .find(|r| r["uri"] == uri)
+            .expect("missing guardrail rules static resource");
+        assert_eq!(
+            entry["name"],
+            "Active Groundedness & Standing-Rule Guardrails"
+        );
+        assert_eq!(
+            entry["description"],
+            "Active scoped standing rules, migration constraints, and deterministic citation-verification thresholds used by panyaforge_verify_answer."
+        );
+        assert_eq!(entry["mimeType"], MIME_JSON);
+
+        // 2. Empty store returns thresholds and zero rules for local & master access
+        let empty_local = parse_json_content(&read_resource(&paths, uri).unwrap(), uri);
+        assert_eq!(empty_local["uri"], uri);
+        assert_eq!(
+            empty_local["thresholds"]["verified_min_groundedness"],
+            0.75
+        );
+        assert_eq!(
+            empty_local["thresholds"]["needs_review_min_groundedness"],
+            0.45
+        );
+        assert_eq!(
+            empty_local["thresholds"]["require_zero_contradictions"],
+            true
+        );
+        assert_eq!(empty_local["rules_count"], 0);
+        assert!(empty_local["rules"].as_array().unwrap().is_empty());
+
+        let empty_master = parse_json_content(
+            &read_resource_scoped(&paths, uri, &AuthContext::Master).unwrap(),
+            uri,
+        );
+        assert_eq!(empty_master["uri"], uri);
+        assert_eq!(empty_master["rules_count"], 0);
+        assert!(empty_master["rules"].as_array().unwrap().is_empty());
+
+        // 3. Seed mixed active memories across "work" and "secret" namespaces
+        brain::remember(
+            &paths,
+            RememberRequest {
+                content: "Always back up SQLite WAL before running schema migrations.".to_string(),
+                title: Some("Pinned Work Migration Guardrail".to_string()),
+                kind: Some(MemoryKind::Preference),
+                namespace: Some("work".to_string()),
+                tags: vec!["migration".to_string()],
+                source_agent: Some("claude-code".to_string()),
+                pinned: true,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        brain::remember(
+            &paths,
+            RememberRequest {
+                content: "Require inline citations on every factual claim in work reports."
+                    .to_string(),
+                title: Some("Tagged Standing Rule".to_string()),
+                kind: Some(MemoryKind::Semantic),
+                namespace: Some("work".to_string()),
+                tags: vec!["standing_rule".to_string()],
+                source_agent: Some("codex".to_string()),
+                pinned: false,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        brain::remember(
+            &paths,
+            RememberRequest {
+                content: "Adopt deterministic verifier thresholds across all RAG pipelines."
+                    .to_string(),
+                title: Some("Work ADR Decision".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("work".to_string()),
+                tags: vec!["adr".to_string()],
+                source_agent: Some("gemini".to_string()),
+                pinned: false,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        // Ordinary unpinned Semantic memory must be excluded from guardrail rules
+        brain::remember(
+            &paths,
+            RememberRequest {
+                content: "ORDINARY_WORK_NOTE_EXCLUDED casual meeting summary.".to_string(),
+                title: Some("Ordinary Work Note".to_string()),
+                kind: Some(MemoryKind::Semantic),
+                namespace: Some("work".to_string()),
+                tags: vec!["notes".to_string()],
+                source_agent: Some("codex".to_string()),
+                pinned: false,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        // Secret-namespace guardrail rule must never leak to a "work"-scoped guest
+        brain::remember(
+            &paths,
+            RememberRequest {
+                content: "SECRET_GUARDRAIL_999 private executive compliance constraint."
+                    .to_string(),
+                title: Some("Secret Guardrail Rule".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("secret".to_string()),
+                tags: vec!["standing_rule".to_string()],
+                source_agent: Some("claude-code".to_string()),
+                pinned: true,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        // Append an unredacted pinned MemoryItem on disk to verify read-time secret redaction
+        let openai_key = concat!("sk-", "projGuardrailSecretKey1234567890abcdef");
+        let leaked_rule = MemoryItem {
+            id: "mem-guardrail-secret-1".to_string(),
+            content: format!("Never expose API key {openai_key} in migration logs."),
+            title: "Redacted Pinned Rule".to_string(),
+            kind: MemoryKind::Semantic,
+            namespace: "work".to_string(),
+            tags: vec!["standing-rule".to_string()],
+            source_agent: "test".to_string(),
+            source_ref: None,
+            importance: 0.9,
+            pinned: true,
+            created_at: "2026-12-26T01:00:00Z".to_string(),
+            updated_at: "2026-12-26T01:00:00Z".to_string(),
+            last_accessed_at: None,
+            access_count: 0,
+            expires_at: None,
+            supersedes: None,
+            content_hash: "hash-guardrail-sec-1".to_string(),
+            metadata: BTreeMap::new(),
+        };
+        let mut raw_jsonl =
+            std::fs::read_to_string(brain::memory::memories_file(&paths)).unwrap_or_default();
+        raw_jsonl.push_str(&serde_json::to_string(&leaked_rule).unwrap());
+        raw_jsonl.push('\n');
+        atomic_write(&brain::memory::memories_file(&paths), raw_jsonl.as_bytes()).unwrap();
+
+        // 4. Local & master access see all 5 guardrail rules, exclude ordinary notes, and redact secrets
+        let local_res = read_resource(&paths, uri).unwrap();
+        let local_text = local_res["contents"][0]["text"].as_str().unwrap();
+        assert!(!local_text.contains("ORDINARY_WORK_NOTE_EXCLUDED"));
+        assert!(!local_text.contains(openai_key));
+        let local_json = parse_json_content(&local_res, uri);
+        assert_eq!(local_json["uri"], uri);
+        assert_eq!(
+            local_json["thresholds"]["verified_min_groundedness"],
+            0.75
+        );
+        assert_eq!(
+            local_json["thresholds"]["needs_review_min_groundedness"],
+            0.45
+        );
+        assert_eq!(
+            local_json["thresholds"]["require_zero_contradictions"],
+            true
+        );
+        assert_eq!(local_json["rules_count"], 5);
+        assert_eq!(local_json["rules"].as_array().unwrap().len(), 5);
+
+        let master_res = read_resource_scoped(&paths, uri, &AuthContext::Master).unwrap();
+        let master_json = parse_json_content(&master_res, uri);
+        assert_eq!(master_json["uri"], uri);
+        assert_eq!(master_json["rules_count"], 5);
+
+        // 5. Scoped guest sees only "work" guardrail rules with zero cross-scope leak (case-insensitive)
+        let guest_work = AuthContext::Guest {
+            token_id: "tok-p34-work".to_string(),
+            label: "work-only".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_res = read_resource_scoped(&paths, uri, &guest_work).unwrap();
+        let guest_text = guest_res["contents"][0]["text"].as_str().unwrap();
+        assert!(!guest_text.contains("SECRET_GUARDRAIL_999"));
+        assert!(!guest_text.contains("Secret Guardrail Rule"));
+        assert!(!guest_text.contains("ORDINARY_WORK_NOTE_EXCLUDED"));
+        assert!(!guest_text.contains(openai_key));
+        let guest_json = parse_json_content(&guest_res, uri);
+        assert_eq!(guest_json["uri"], uri);
+        assert_eq!(guest_json["rules_count"], 4);
+        let guest_rules = guest_json["rules"].as_array().unwrap();
+        assert_eq!(guest_rules.len(), 4);
+        assert!(guest_rules.iter().all(|r| r["namespace"] == "work"));
+
+        let guest_upper = AuthContext::Guest {
+            token_id: "tok-p34-work-upper".to_string(),
+            label: "work-upper".to_string(),
+            scopes: vec!["WORK".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let upper_json =
+            parse_json_content(&read_resource_scoped(&paths, uri, &guest_upper).unwrap(), uri);
+        assert_eq!(upper_json["rules_count"], 4);
+
+        // 6. Empty-scope and blank-scope guest tokens fail closed
+        let guest_empty = AuthContext::Guest {
+            token_id: "tok-p34-empty".to_string(),
+            label: "empty".to_string(),
+            scopes: Vec::new(),
+            permission: TokenPermission::ReadOnly,
+        };
+        let empty_err = read_resource_scoped(&paths, uri, &guest_empty).unwrap_err();
+        assert!(empty_err.contains("forbidden"), "unexpected err: {empty_err}");
+
+        let guest_blank = AuthContext::Guest {
+            token_id: "tok-p34-blank".to_string(),
             label: "blank".to_string(),
             scopes: vec!["   ".to_string()],
             permission: TokenPermission::ReadOnly,

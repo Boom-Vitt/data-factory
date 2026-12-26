@@ -27,6 +27,7 @@ use crate::config::StorePaths;
 use crate::corpus::catalog::CatalogSearchFilter;
 use crate::corpus::license_gate::{LicenseCheckRequest, LicenseTier};
 use crate::rag::budget::{pack_adaptive_budget_scoped, BudgetPackRequest};
+use crate::rag::verifier::{verify_answer_scoped, EvidencePassage, VerifyAnswerRequest};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Component, Path};
@@ -188,6 +189,16 @@ const MAX_PHASE32_NAMESPACE_CHARS: usize = 128;
 const MAX_PHASE32_SINCE_CHARS: usize = 64;
 const MAX_PHASE32_CODE_TARGET_CHARS: usize = 1_024;
 
+const DEFAULT_VERIFY_TOP_K: usize = 6;
+const MIN_VERIFY_TOP_K: usize = 1;
+const MAX_VERIFY_TOP_K: usize = 20;
+const MAX_VERIFY_ANSWER_CHARS: usize = 32_768;
+const MAX_VERIFY_QUERY_CHARS: usize = 4_096;
+const MAX_VERIFY_NAMESPACE_CHARS: usize = 128;
+const MAX_VERIFY_PASSAGES: usize = 64;
+const MAX_VERIFY_PASSAGE_TEXT_CHARS: usize = 16_384;
+const MAX_VERIFY_PASSAGE_META_CHARS: usize = 512;
+
 const BUDGET_PROFILE_ENUM: &[&str] = &["balanced", "coding", "research", "compact"];
 
 const FEEDBACK_KIND_ENUM: &[&str] = &[
@@ -223,13 +234,14 @@ const DOC_KIND_ENUM: &[&str] = &[
     "html_page",
 ];
 
-/// Returns JSON-Schema MCP tool definitions for all 47 Universal Second Brain,
-/// Hybrid RAG, Agentic RAG, Adaptive Context-Budget Packing, Hierarchical RAPTOR,
-/// GraphRAG, Code Impact, Decision Lineage (Explain-Why), Closed-Loop Retrieval
-/// Feedback & Self-Improving Flywheel, Beyond-Paper Benchmark, Signed Portable
-/// Sync Bundles, Bi-Temporal Time-Travel, Sleep Consolidation, Procedural Skill
-/// Mining, Unified Search, Governance, Multi-Agent Blackboard, Live Vault Watcher,
-/// Corpus Factory, and Brain-to-Factory Bridge tools.
+/// Returns JSON-Schema MCP tool definitions for all 48 Universal Second Brain,
+/// Hybrid RAG, Agentic RAG, Deterministic Answer Verification, Adaptive
+/// Context-Budget Packing, Hierarchical RAPTOR, GraphRAG, Code Impact, Decision
+/// Lineage (Explain-Why), Closed-Loop Retrieval Feedback & Self-Improving
+/// Flywheel, Beyond-Paper Benchmark, Signed Portable Sync Bundles, Bi-Temporal
+/// Time-Travel, Sleep Consolidation, Procedural Skill Mining, Unified Search,
+/// Governance, Multi-Agent Blackboard, Live Vault Watcher, Corpus Factory, and
+/// Brain-to-Factory Bridge tools.
 pub fn brain_tool_definitions() -> Vec<Value> {
     vec![
         json!({
@@ -1984,6 +1996,67 @@ pub fn brain_tool_definitions() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "panyaforge_verify_answer",
+            "description": "Deterministically verify every atomic claim, inline [n] citation attribution, numeric/symbol fidelity, and standing-rule contradiction in a candidate AI answer (sub-millisecond, zero LLM calls, fail-closed scoped).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["answer"],
+                "properties": {
+                    "answer": {
+                        "type": "string",
+                        "description": "Candidate AI answer text to verify claim-by-claim (supports inline [1], [2] citations, numbers, symbols, and Thai/English text)"
+                    },
+                    "query": {
+                        "type": "string",
+                        "description": "Optional originating query used to retrieve scoped Second Brain evidence passages when explicit passages are omitted"
+                    },
+                    "namespace": {
+                        "type": "string",
+                        "description": "Optional namespace/scope filter (fail-closed against guest token allowed_scopes)"
+                    },
+                    "passages": {
+                        "type": "array",
+                        "description": "Optional explicit evidence passages to verify against instead of (or alongside) auto-retrieved Second Brain chunks",
+                        "items": {
+                            "type": "object",
+                            "required": ["text"],
+                            "properties": {
+                                "index": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "description": "Optional 1-based citation index matching inline [n] markers (defaults to 1-based array position)"
+                                },
+                                "chunk_id": {
+                                    "type": "string",
+                                    "description": "Optional chunk or document identifier for attribution"
+                                },
+                                "title": {
+                                    "type": "string",
+                                    "description": "Optional passage title or source label"
+                                },
+                                "text": {
+                                    "type": "string",
+                                    "description": "Evidence passage text"
+                                }
+                            }
+                        }
+                    },
+                    "top_k": {
+                        "type": "integer",
+                        "minimum": MIN_VERIFY_TOP_K,
+                        "maximum": MAX_VERIFY_TOP_K,
+                        "default": DEFAULT_VERIFY_TOP_K,
+                        "description": "Maximum number of Second Brain evidence passages to auto-retrieve when passages are omitted (clamped to 1..=20, default 6)"
+                    },
+                    "check_standing_rules": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Whether to check candidate claims against pinned Second Brain standing rules for contradictions (default true)"
+                    }
+                }
+            }
+        }),
     ]
 }
 
@@ -2017,13 +2090,13 @@ fn is_mutating_brain_tool(name: &str) -> bool {
     )
 }
 
-/// Dispatches an MCP `tools/call` invocation if `name` is one of the 47
-/// Second Brain / Hybrid RAG / Agentic RAG / Adaptive Context-Budget Packing /
-/// RAPTOR / GraphRAG / Code Impact / Decision Lineage (Explain-Why) /
-/// Retrieval Feedback & Flywheel / Beyond-Paper Benchmark / Portable Sync
-/// Bundles / Bi-Temporal / Consolidation / Skills / Governance / Blackboard /
-/// Watcher / Corpus / Unified Search / Bridge tools, running with unrestricted
-/// local open authorization.
+/// Dispatches an MCP `tools/call` invocation if `name` is one of the 48
+/// Second Brain / Hybrid RAG / Agentic RAG / Deterministic Answer Verification /
+/// Adaptive Context-Budget Packing / RAPTOR / GraphRAG / Code Impact / Decision
+/// Lineage (Explain-Why) / Retrieval Feedback & Flywheel / Beyond-Paper
+/// Benchmark / Portable Sync Bundles / Bi-Temporal / Consolidation / Skills /
+/// Governance / Blackboard / Watcher / Corpus / Unified Search / Bridge tools,
+/// running with unrestricted local open authorization.
 ///
 /// - Returns `None` when `name` is not handled by this module.
 /// - Returns `Some(Ok(result))` formatted with standard MCP `content` + `structuredContent`.
@@ -2037,12 +2110,13 @@ pub fn try_handle_brain_tool(
     try_handle_brain_tool_scoped(paths, name, args, &AuthContext::LocalOpen)
 }
 
-/// Auth-aware scoped MCP `tools/call` dispatcher for all 47 Second Brain,
-/// Hybrid RAG, Agentic RAG, Adaptive Context-Budget Packing, Hierarchical
-/// RAPTOR, GraphRAG, Code Impact, Decision Lineage (Explain-Why), Retrieval
-/// Feedback & Flywheel, Beyond-Paper Benchmark, Signed Portable Sync Bundles,
-/// Bi-Temporal, Consolidation, Procedural Skills, Governance, Blackboard, Live
-/// Vault Watcher, Corpus Factory, Unified Search, and Bridge tools.
+/// Auth-aware scoped MCP `tools/call` dispatcher for all 48 Second Brain,
+/// Hybrid RAG, Agentic RAG, Deterministic Answer Verification, Adaptive
+/// Context-Budget Packing, Hierarchical RAPTOR, GraphRAG, Code Impact, Decision
+/// Lineage (Explain-Why), Retrieval Feedback & Flywheel, Beyond-Paper
+/// Benchmark, Signed Portable Sync Bundles, Bi-Temporal, Consolidation,
+/// Procedural Skills, Governance, Blackboard, Live Vault Watcher, Corpus
+/// Factory, Unified Search, and Bridge tools.
 ///
 /// Enforces fail-closed guest token rules when `auth` is [`AuthContext::Guest`]:
 /// - Rejects admin-only tools (`token_manage`, `exclude`, `learn`, `review`, `backup`,
@@ -2117,6 +2191,7 @@ pub fn try_handle_brain_tool_scoped(
         "panyaforge_run_benchmark" => handle_run_benchmark(paths, args, auth),
         "panyaforge_sync_bundle" => handle_sync_bundle(paths, args, auth),
         "panyaforge_budget_pack" => handle_budget_pack(paths, args, auth),
+        "panyaforge_verify_answer" => handle_verify_answer(paths, args, auth),
         _ => return None,
     };
 
@@ -5068,6 +5143,127 @@ fn handle_budget_pack(
     tool_structured_result(packed_value)
 }
 
+fn parse_verify_passages(args: &Map<String, Value>) -> Result<Vec<EvidencePassage>, String> {
+    match args.get("passages") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) => {
+            if items.len() > MAX_VERIFY_PASSAGES {
+                return Err(format!(
+                    "argument 'passages' exceeds maximum of {MAX_VERIFY_PASSAGES} items (got {})",
+                    items.len()
+                ));
+            }
+            let mut out = Vec::with_capacity(items.len());
+            for (pos, item) in items.iter().enumerate() {
+                let obj = item
+                    .as_object()
+                    .ok_or_else(|| format!("argument 'passages[{pos}]' must be an object"))?;
+
+                let text_key = format!("passages[{pos}].text");
+                let text = require_non_empty_string(obj, "text").map_err(|e| {
+                    e.replace("'text'", &format!("'{text_key}'"))
+                        .replace(": text", &format!(": {text_key}"))
+                })?;
+                check_max_chars(text, &text_key, MAX_VERIFY_PASSAGE_TEXT_CHARS)?;
+
+                let index = match obj.get("index") {
+                    None | Some(Value::Null) => pos + 1,
+                    Some(Value::Number(n)) => {
+                        let v = n.as_u64().ok_or_else(|| {
+                            format!("argument 'passages[{pos}].index' must be a positive integer")
+                        })?;
+                        if v == 0 {
+                            return Err(format!(
+                                "argument 'passages[{pos}].index' must be at least 1"
+                            ));
+                        }
+                        usize::try_from(v).map_err(|_| {
+                            format!("argument 'passages[{pos}].index' is out of range")
+                        })?
+                    }
+                    Some(_) => {
+                        return Err(format!(
+                            "argument 'passages[{pos}].index' must be a positive integer"
+                        ));
+                    }
+                };
+
+                let chunk_id_key = format!("passages[{pos}].chunk_id");
+                let chunk_id = optional_string(obj, "chunk_id")
+                    .map_err(|e| e.replace("'chunk_id'", &format!("'{chunk_id_key}'")))?;
+                if let Some(cid) = chunk_id {
+                    check_max_chars(cid, &chunk_id_key, MAX_VERIFY_PASSAGE_META_CHARS)?;
+                }
+
+                let title_key = format!("passages[{pos}].title");
+                let title = optional_string(obj, "title")
+                    .map_err(|e| e.replace("'title'", &format!("'{title_key}'")))?;
+                if let Some(t) = title {
+                    check_max_chars(t, &title_key, MAX_VERIFY_PASSAGE_META_CHARS)?;
+                }
+
+                out.push(EvidencePassage {
+                    index,
+                    chunk_id: chunk_id.map(str::to_string),
+                    title: title.map(str::to_string),
+                    text: text.to_string(),
+                });
+            }
+            Ok(out)
+        }
+        Some(_) => Err("argument 'passages' must be an array of passage objects".to_string()),
+    }
+}
+
+fn handle_verify_answer(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<Value, String> {
+    let answer = require_non_empty_string(args, "answer")?;
+    check_max_chars(answer, "answer", MAX_VERIFY_ANSWER_CHARS)?;
+
+    let query = optional_string(args, "query")?;
+    if let Some(q) = query {
+        check_max_chars(q, "query", MAX_VERIFY_QUERY_CHARS)?;
+    }
+
+    let namespace = optional_string(args, "namespace")?;
+    if let Some(ns) = namespace {
+        check_max_chars(ns, "namespace", MAX_VERIFY_NAMESPACE_CHARS)?;
+    }
+
+    let passages = parse_verify_passages(args)?;
+    let top_k = optional_usize_clamped(
+        args,
+        "top_k",
+        DEFAULT_VERIFY_TOP_K,
+        MIN_VERIFY_TOP_K,
+        MAX_VERIFY_TOP_K,
+    )?;
+    let check_standing_rules = optional_bool(args, "check_standing_rules", true)?;
+
+    if let Some(allowed) = auth.allowed_scopes() {
+        crate::brain::tokens::narrow_scopes(namespace, Some(allowed))
+            .map_err(|e| format!("verify answer failed: {e}"))?;
+    }
+
+    let req = VerifyAnswerRequest {
+        answer: answer.to_string(),
+        query: query.map(str::to_string),
+        namespace: namespace.map(str::to_string),
+        passages,
+        top_k,
+        check_standing_rules,
+    };
+
+    let report = verify_answer_scoped(paths, req, auth.allowed_scopes())
+        .map_err(|e| format!("verify answer failed: {e}"))?;
+    let report_value = serde_json::to_value(&report)
+        .map_err(|e| format!("serialize verify answer result failed: {e}"))?;
+    tool_structured_result(report_value)
+}
+
 // ============================================================================
 // Context Packing & Redaction Helpers
 // ============================================================================
@@ -5946,7 +6142,7 @@ mod tests {
     #[test]
     fn test_brain_tool_definitions_count_uniqueness_and_schema_validity() {
         let defs = brain_tool_definitions();
-        assert_eq!(defs.len(), 47, "expected exactly 47 brain MCP tools");
+        assert_eq!(defs.len(), 48, "expected exactly 48 brain MCP tools");
 
         let expected: HashSet<&str> = [
             "panyaforge_brain_remember",
@@ -5978,6 +6174,7 @@ mod tests {
             "panyaforge_run_benchmark",
             "panyaforge_sync_bundle",
             "panyaforge_budget_pack",
+            "panyaforge_verify_answer",
             "panyaforge_bridge_export_dataset",
             "panyaforge_bridge_export_mcp_sft",
             "panyaforge_bridge_eval",
@@ -12268,9 +12465,9 @@ mod tests {
 
     #[test]
     fn test_phase33_code_impact_hotspots_recommend_tests_and_trace_mcp() {
-        // 1. Tool count stays at 47 and panyaforge_code_impact schema exposes all 6 actions & new params.
+        // 1. Tool count is 48 and panyaforge_code_impact schema exposes all 6 actions & new params.
         let defs = brain_tool_definitions();
-        assert_eq!(defs.len(), 47, "brain tool count must remain 47");
+        assert_eq!(defs.len(), 48, "brain tool count must be 48");
         let code_impact_def = defs
             .iter()
             .find(|d| d["name"] == "panyaforge_code_impact")
@@ -12698,5 +12895,485 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_phase34_verify_answer_mcp_tool_and_guest_scoping() {
+        fn strip_volatile_timing(value: &mut Value) {
+            match value {
+                Value::Object(map) => {
+                    map.retain(|k, _| {
+                        !k.ends_with("_ms")
+                            && !k.ends_with("_us")
+                            && !k.ends_with("_ns")
+                            && !k.ends_with("_at")
+                            && k != "timestamp"
+                    });
+                    for v in map.values_mut() {
+                        strip_volatile_timing(v);
+                    }
+                }
+                Value::Array(items) => {
+                    for item in items {
+                        strip_volatile_timing(item);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // 1. Tool count is 48 and panyaforge_verify_answer schema matches exact contract.
+        let defs = brain_tool_definitions();
+        assert_eq!(defs.len(), 48, "expected 48 brain MCP tools");
+        let verify_def = defs
+            .iter()
+            .find(|d| d["name"] == "panyaforge_verify_answer")
+            .expect("panyaforge_verify_answer definition must exist");
+        assert_eq!(verify_def["inputSchema"]["required"], json!(["answer"]));
+        let props = verify_def["inputSchema"]["properties"]
+            .as_object()
+            .expect("inputSchema.properties must be object");
+        for expected_prop in [
+            "answer",
+            "query",
+            "namespace",
+            "passages",
+            "top_k",
+            "check_standing_rules",
+        ] {
+            assert!(
+                props.contains_key(expected_prop),
+                "missing property '{expected_prop}' in panyaforge_verify_answer schema"
+            );
+        }
+        assert_eq!(props["top_k"]["minimum"], MIN_VERIFY_TOP_K);
+        assert_eq!(props["top_k"]["maximum"], MAX_VERIFY_TOP_K);
+        assert_eq!(props["top_k"]["default"], DEFAULT_VERIFY_TOP_K);
+        assert_eq!(props["check_standing_rules"]["default"], true);
+
+        // Seed scoped Second Brain memories & standing rules.
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Work Database Standing Rule",
+                "content": "WorkStandingRuleSentinel3401: Never use SQLite in production. Do not use SQLite in production. Always use PostgreSQL with CRC32C WAL checksums.",
+                "kind": "preference",
+                "namespace": "work",
+                "tags": ["standing_rule"],
+                "pinned": true
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Work WAL Spec",
+                "content": "WorkWalSpecSentinel3403: WAL checksums use CRC32C with 4096-byte pages and 128 MB segments.",
+                "kind": "project_fact",
+                "namespace": "work"
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Personal Private Vault Rule",
+                "content": "PersonalVerifySecretSentinel3402: Never disclose home safe PIN 987654 or private family tax vault.",
+                "kind": "preference",
+                "namespace": "personal",
+                "tags": ["standing_rule"],
+                "pinned": true
+            }),
+        );
+        call_ok(&paths, "panyaforge_rag_index", json!({}));
+
+        let passages_json = json!([
+            {
+                "index": 1,
+                "chunk_id": "chk-wal-1",
+                "title": "WAL Spec",
+                "text": "WAL checksums use CRC32C with 4096-byte pages and deterministic fsync recovery."
+            },
+            {
+                "index": 2,
+                "chunk_id": "chk-cache-2",
+                "title": "Cache Spec",
+                "text": "The LRU cache uses 64 shards with a 300-second TTL."
+            }
+        ]);
+        let direct_passages = vec![
+            EvidencePassage {
+                index: 1,
+                chunk_id: Some("chk-wal-1".to_string()),
+                title: Some("WAL Spec".to_string()),
+                text: "WAL checksums use CRC32C with 4096-byte pages and deterministic fsync recovery."
+                    .to_string(),
+            },
+            EvidencePassage {
+                index: 2,
+                chunk_id: Some("chk-cache-2".to_string()),
+                title: Some("Cache Spec".to_string()),
+                text: "The LRU cache uses 64 shards with a 300-second TTL.".to_string(),
+            },
+        ];
+
+        // 2. Verified answer: grounded claim + matching [1] citation matches direct verifier output.
+        let verified_res = call_scoped_ok(
+            &paths,
+            "panyaforge_verify_answer",
+            json!({
+                "answer": "WAL checksums use CRC32C with 4096-byte pages [1].",
+                "passages": passages_json,
+                "check_standing_rules": false
+            }),
+            &AuthContext::Master,
+        );
+        let mut verified_sc = verified_res["structuredContent"].clone();
+        assert!(verified_sc.is_object());
+        let direct_verified = verify_answer_scoped(
+            &paths,
+            VerifyAnswerRequest {
+                answer: "WAL checksums use CRC32C with 4096-byte pages [1].".to_string(),
+                query: None,
+                namespace: None,
+                passages: direct_passages.clone(),
+                top_k: DEFAULT_VERIFY_TOP_K,
+                check_standing_rules: false,
+            },
+            None,
+        )
+        .unwrap();
+        let mut direct_verified_val = serde_json::to_value(&direct_verified).unwrap();
+        strip_volatile_timing(&mut verified_sc);
+        strip_volatile_timing(&mut direct_verified_val);
+        assert_eq!(verified_sc, direct_verified_val);
+        assert_eq!(
+            verified_sc["misattributed_claims"],
+            json!(0),
+            "grounded [1] citation must not be flagged as misattributed: {verified_sc}"
+        );
+        assert_eq!(
+            verified_sc["verdict"],
+            json!("verified"),
+            "grounded [1] citation must verify cleanly: {verified_sc}"
+        );
+
+        // Omitted passage index defaults to 1-based position.
+        let implicit_idx_res = call_scoped_ok(
+            &paths,
+            "panyaforge_verify_answer",
+            json!({
+                "answer": "WAL checksums use CRC32C with 4096-byte pages [1].",
+                "passages": [{ "text": "WAL checksums use CRC32C with 4096-byte pages." }],
+                "check_standing_rules": false
+            }),
+            &AuthContext::Master,
+        );
+        assert!(implicit_idx_res["structuredContent"].is_object());
+
+        // 3. Misattributed citation: claim from [1] cited as [2].
+        let misattr_res = call_scoped_ok(
+            &paths,
+            "panyaforge_verify_answer",
+            json!({
+                "answer": "WAL checksums use CRC32C with 4096-byte pages [2].",
+                "passages": passages_json,
+                "check_standing_rules": false
+            }),
+            &AuthContext::Master,
+        );
+        let mut misattr_sc = misattr_res["structuredContent"].clone();
+        let direct_misattr = verify_answer_scoped(
+            &paths,
+            VerifyAnswerRequest {
+                answer: "WAL checksums use CRC32C with 4096-byte pages [2].".to_string(),
+                query: None,
+                namespace: None,
+                passages: direct_passages,
+                top_k: DEFAULT_VERIFY_TOP_K,
+                check_standing_rules: false,
+            },
+            None,
+        )
+        .unwrap();
+        let mut direct_misattr_val = serde_json::to_value(&direct_misattr).unwrap();
+        strip_volatile_timing(&mut misattr_sc);
+        strip_volatile_timing(&mut direct_misattr_val);
+        assert_eq!(misattr_sc, direct_misattr_val);
+        assert_ne!(
+            misattr_sc, verified_sc,
+            "misattributed [2] citation must produce a distinct verification report from grounded [1]"
+        );
+        let misattr_lower = serde_json::to_string(&misattr_sc)
+            .unwrap()
+            .to_ascii_lowercase();
+        assert!(
+            misattr_lower.contains("misattribut")
+                || misattr_lower.contains("unsupported")
+                || misattr_lower.contains("ungrounded")
+                || misattr_lower.contains("mismatch")
+                || misattr_lower.contains("partial"),
+            "misattributed citation report must signal citation/grounding issue: {misattr_lower}"
+        );
+
+        // 4. Standing-rule contradiction check (enabled vs disabled).
+        let rule_passage = vec![EvidencePassage {
+            index: 1,
+            chunk_id: Some("chk-sqlite-1".to_string()),
+            title: Some("Draft Proposal".to_string()),
+            text: "We should use SQLite in production for primary storage.".to_string(),
+        }];
+        let with_rules_res = call_scoped_ok(
+            &paths,
+            "panyaforge_verify_answer",
+            json!({
+                "answer": "We should use SQLite in production for primary storage [1].",
+                "namespace": "work",
+                "passages": [{
+                    "index": 1,
+                    "chunk_id": "chk-sqlite-1",
+                    "title": "Draft Proposal",
+                    "text": "We should use SQLite in production for primary storage."
+                }],
+                "check_standing_rules": true
+            }),
+            &AuthContext::Master,
+        );
+        let without_rules_res = call_scoped_ok(
+            &paths,
+            "panyaforge_verify_answer",
+            json!({
+                "answer": "We should use SQLite in production for primary storage [1].",
+                "namespace": "work",
+                "passages": [{
+                    "index": 1,
+                    "chunk_id": "chk-sqlite-1",
+                    "title": "Draft Proposal",
+                    "text": "We should use SQLite in production for primary storage."
+                }],
+                "check_standing_rules": false
+            }),
+            &AuthContext::Master,
+        );
+        let mut with_rules_sc = with_rules_res["structuredContent"].clone();
+        let mut without_rules_sc = without_rules_res["structuredContent"].clone();
+        let direct_with_rules = verify_answer_scoped(
+            &paths,
+            VerifyAnswerRequest {
+                answer: "We should use SQLite in production for primary storage [1].".to_string(),
+                query: None,
+                namespace: Some("work".to_string()),
+                passages: rule_passage.clone(),
+                top_k: DEFAULT_VERIFY_TOP_K,
+                check_standing_rules: true,
+            },
+            None,
+        )
+        .unwrap();
+        let direct_without_rules = verify_answer_scoped(
+            &paths,
+            VerifyAnswerRequest {
+                answer: "We should use SQLite in production for primary storage [1].".to_string(),
+                query: None,
+                namespace: Some("work".to_string()),
+                passages: rule_passage,
+                top_k: DEFAULT_VERIFY_TOP_K,
+                check_standing_rules: false,
+            },
+            None,
+        )
+        .unwrap();
+        let mut direct_with_rules_val = serde_json::to_value(&direct_with_rules).unwrap();
+        let mut direct_without_rules_val = serde_json::to_value(&direct_without_rules).unwrap();
+        strip_volatile_timing(&mut with_rules_sc);
+        strip_volatile_timing(&mut without_rules_sc);
+        strip_volatile_timing(&mut direct_with_rules_val);
+        strip_volatile_timing(&mut direct_without_rules_val);
+        assert_eq!(with_rules_sc, direct_with_rules_val);
+        assert_eq!(without_rules_sc, direct_without_rules_val);
+        assert_ne!(
+            with_rules_sc, without_rules_sc,
+            "enabling check_standing_rules must detect the work SQLite standing-rule contradiction"
+        );
+
+        // 5. Guest scoping: ReadOnly & ReadWrite guests on ["work"] never leak "personal".
+        let guest_ro = AuthContext::Guest {
+            token_id: "tok-verify-ro".to_string(),
+            label: "work-ro".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_rw = AuthContext::Guest {
+            token_id: "tok-verify-rw".to_string(),
+            label: "work-rw".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadWrite,
+        };
+
+        for guest in [&guest_ro, &guest_rw] {
+            let scoped_res = call_scoped_ok(
+                &paths,
+                "panyaforge_verify_answer",
+                json!({
+                    "answer": "WAL checksums use CRC32C with 4096-byte pages and we can share the home safe PIN [1].",
+                    "query": "WAL checksums CRC32C home safe PIN private family tax vault",
+                    "top_k": 6,
+                    "check_standing_rules": true
+                }),
+                guest,
+            );
+            let text_payload = scoped_res["content"][0]["text"].as_str().unwrap();
+            let structured_payload =
+                serde_json::to_string(&scoped_res["structuredContent"]).unwrap();
+            assert!(
+                !text_payload.contains("PersonalVerifySecretSentinel3402")
+                    && !structured_payload.contains("PersonalVerifySecretSentinel3402")
+                    && !text_payload.contains("987654")
+                    && !structured_payload.contains("987654"),
+                "guest verification must never leak personal namespace data: {text_payload}"
+            );
+
+            // Cross-scope namespace rejected.
+            let cross_err = call_scoped_err(
+                &paths,
+                "panyaforge_verify_answer",
+                json!({
+                    "answer": "Home safe PIN is 987654.",
+                    "namespace": "personal"
+                }),
+                guest,
+            );
+            assert!(
+                cross_err.contains("forbidden"),
+                "cross-scope verify_answer must be forbidden: {cross_err}"
+            );
+        }
+
+        // 6. Empty-scope guests fail closed (both auto-retrieved and explicit passages).
+        let empty_ro = AuthContext::Guest {
+            token_id: "tok-verify-empty-ro".to_string(),
+            label: "empty-ro".to_string(),
+            scopes: vec![],
+            permission: TokenPermission::ReadOnly,
+        };
+        let empty_rw = AuthContext::Guest {
+            token_id: "tok-verify-empty-rw".to_string(),
+            label: "empty-rw".to_string(),
+            scopes: vec![],
+            permission: TokenPermission::ReadWrite,
+        };
+        for empty_guest in [&empty_ro, &empty_rw] {
+            for payload in [
+                json!({ "answer": "WAL checksums use CRC32C." }),
+                json!({
+                    "answer": "WAL checksums use CRC32C [1].",
+                    "passages": [{ "text": "WAL checksums use CRC32C." }]
+                }),
+            ] {
+                let err =
+                    call_scoped_err(&paths, "panyaforge_verify_answer", payload, empty_guest);
+                assert!(
+                    err.contains("forbidden"),
+                    "empty-scope guest must fail closed on verify_answer: {err}"
+                );
+            }
+        }
+
+        // 7. Validation, clamping, and secret redaction.
+        assert!(call_err(&paths, "panyaforge_verify_answer", json!({})).contains("answer"));
+        assert!(
+            call_err(&paths, "panyaforge_verify_answer", json!({ "answer": "   " }))
+                .contains("answer")
+        );
+        assert!(call_err(
+            &paths,
+            "panyaforge_verify_answer",
+            json!({ "answer": "a".repeat(MAX_VERIFY_ANSWER_CHARS + 1) })
+        )
+        .contains("answer"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_verify_answer",
+            json!({ "answer": "ok", "query": "q".repeat(MAX_VERIFY_QUERY_CHARS + 1) })
+        )
+        .contains("query"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_verify_answer",
+            json!({ "answer": "ok", "namespace": "n".repeat(MAX_VERIFY_NAMESPACE_CHARS + 1) })
+        )
+        .contains("namespace"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_verify_answer",
+            json!({ "answer": "ok", "passages": "not-an-array" })
+        )
+        .contains("passages"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_verify_answer",
+            json!({ "answer": "ok", "passages": [{ "index": 1 }] })
+        )
+        .contains("passages[0].text"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_verify_answer",
+            json!({ "answer": "ok", "passages": [{ "index": 0, "text": "evidence" }] })
+        )
+        .contains("passages[0].index"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_verify_answer",
+            json!({ "answer": "ok", "passages": [{ "text": "bad\0text" }] })
+        )
+        .contains("passages[0].text"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_verify_answer",
+            json!({ "answer": "ok", "top_k": "six" })
+        )
+        .contains("top_k"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_verify_answer",
+            json!({ "answer": "ok", "check_standing_rules": "yes" })
+        )
+        .contains("check_standing_rules"));
+
+        // top_k clamping bounds (0 -> 1, 999 -> 20) succeed without error.
+        for clamped_k in [0_u64, 999_u64] {
+            let clamped = call_scoped_ok(
+                &paths,
+                "panyaforge_verify_answer",
+                json!({
+                    "answer": "WAL checksums use CRC32C [1].",
+                    "top_k": clamped_k
+                }),
+                &AuthContext::Master,
+            );
+            assert!(clamped["structuredContent"].is_object());
+        }
+
+        // Secret redaction on structured output.
+        let fake_secret = "sk-proj-Phase34VerifySecret1234567890abcd";
+        let redacted_res = call_scoped_ok(
+            &paths,
+            "panyaforge_verify_answer",
+            json!({
+                "answer": format!("The token {fake_secret} is stored locally [1]."),
+                "passages": [{ "text": format!("The token {fake_secret} is stored locally.") }],
+                "check_standing_rules": false
+            }),
+            &AuthContext::Master,
+        );
+        let redacted_text = redacted_res["content"][0]["text"].as_str().unwrap();
+        let redacted_sc = serde_json::to_string(&redacted_res["structuredContent"]).unwrap();
+        assert!(
+            !redacted_text.contains(fake_secret) && !redacted_sc.contains(fake_secret),
+            "verify_answer output must redact secrets: {redacted_text}"
+        );
     }
 }

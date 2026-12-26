@@ -1347,7 +1347,7 @@ fn e2e_cli_mcp_config_and_doctor_second_brain_diagnostics() {
         );
     }
 
-    // 2. doctor --json (must report second_brain diagnostics and mcp_capabilities: tools >= 59, resources >= 24, prompts >= 17)
+    // 2. doctor --json (must report second_brain diagnostics and mcp_capabilities: tools >= 60, resources >= 25, prompts >= 18)
     let doctor_out = run_ok(&store, &["doctor", "--json"]);
     let doctor_json: Value =
         serde_json::from_str(&stdout_str(&doctor_out)).expect("doctor --json must be valid JSON");
@@ -1391,24 +1391,24 @@ fn e2e_cli_mcp_config_and_doctor_second_brain_diagnostics() {
         .and_then(Value::as_u64)
         .expect("doctor --json mcp_capabilities.tools missing");
     assert!(
-        tools_count >= 59,
-        "doctor --json expected mcp_capabilities.tools >= 59, got {tools_count}"
+        tools_count >= 60,
+        "doctor --json expected mcp_capabilities.tools >= 60, got {tools_count}"
     );
     let resources_count = mcp_caps
         .get("resources")
         .and_then(Value::as_u64)
         .expect("doctor --json mcp_capabilities.resources missing");
     assert!(
-        resources_count >= 24,
-        "doctor --json expected mcp_capabilities.resources >= 24, got {resources_count}: {doctor_json}"
+        resources_count >= 25,
+        "doctor --json expected mcp_capabilities.resources >= 25, got {resources_count}: {doctor_json}"
     );
     let prompts_count = mcp_caps
         .get("prompts")
         .and_then(Value::as_u64)
         .expect("doctor --json mcp_capabilities.prompts missing");
     assert!(
-        prompts_count >= 17,
-        "doctor --json expected mcp_capabilities.prompts >= 17, got {prompts_count}: {doctor_json}"
+        prompts_count >= 18,
+        "doctor --json expected mcp_capabilities.prompts >= 18, got {prompts_count}: {doctor_json}"
     );
     assert_eq!(
         mcp_caps.get("http_endpoint").and_then(Value::as_str),
@@ -2993,22 +2993,22 @@ fn e2e_cli_phase31_studio_v4_static_export_and_doctor() {
         mcp_caps
             .get("tools")
             .and_then(Value::as_u64)
-            .is_some_and(|n| n >= 59),
-        "doctor --json expected mcp_capabilities.tools >= 59: {doctor_json}"
+            .is_some_and(|n| n >= 60),
+        "doctor --json expected mcp_capabilities.tools >= 60: {doctor_json}"
     );
     assert!(
         mcp_caps
             .get("resources")
             .and_then(Value::as_u64)
-            .is_some_and(|n| n >= 24),
-        "doctor --json expected mcp_capabilities.resources >= 24: {doctor_json}"
+            .is_some_and(|n| n >= 25),
+        "doctor --json expected mcp_capabilities.resources >= 25: {doctor_json}"
     );
     assert!(
         mcp_caps
             .get("prompts")
             .and_then(Value::as_u64)
-            .is_some_and(|n| n >= 17),
-        "doctor --json expected mcp_capabilities.prompts >= 17: {doctor_json}"
+            .is_some_and(|n| n >= 18),
+        "doctor --json expected mcp_capabilities.prompts >= 18: {doctor_json}"
     );
     assert_eq!(
         mcp_caps.get("http_endpoint").and_then(Value::as_str),
@@ -3558,5 +3558,154 @@ fn test_ledger_core_and_service() {
     assert!(
         !found || !path.is_empty(),
         "graph code-impact --action trace --json expected non-empty path when found == true: {trace_json}"
+    );
+}
+
+#[test]
+fn e2e_cli_phase34_rag_verify_answer() {
+    let dir = tempdir().expect("create tempdir");
+    let store = dir.path().join("store");
+    let docs_dir = dir.path().join("docs");
+    fs::create_dir_all(&docs_dir).expect("create docs dir");
+
+    // 1. Seed a sample doc, ingest it, remember a standing rule, and index RAG.
+    fs::write(
+        docs_dir.join("api_guidelines.md"),
+        "# API Serialization Guidelines\n\n\
+         All PanyaForge API endpoints must serialize request and response payloads as JSON.\n\
+         Always use JSON for API serialization across all services.\n\
+         Never use LegacyXML; LegacyXML is deprecated and prohibited for API endpoints.\n",
+    )
+    .expect("write api_guidelines.md");
+
+    let docs_dir_str = docs_dir.to_string_lossy().into_owned();
+    let ingest_out = run_ok(
+        &store,
+        &["brain", "ingest", "--path", &docs_dir_str, "--json"],
+    );
+    let ingest_json: Value = serde_json::from_str(&stdout_str(&ingest_out))
+        .expect("brain ingest --path --json must be valid JSON");
+    assert!(
+        ingest_json["ingest"]["documents_total"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 1,
+        "brain ingest --json expected >= 1 ingested doc: {ingest_json}"
+    );
+
+    let remember_out = run_ok(
+        &store,
+        &[
+            "brain",
+            "remember",
+            "Never use LegacyXML; always use JSON.",
+            "--title",
+            "API Serialization Standing Rule",
+            "--kind",
+            "decision",
+            "--namespace",
+            "default",
+            "--tags",
+            "standing_rule,api",
+            "--pin",
+            "--json",
+        ],
+    );
+    let remember_json: Value = serde_json::from_str(&stdout_str(&remember_out))
+        .expect("brain remember --json must be valid JSON");
+    assert!(
+        remember_json["id"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()),
+        "brain remember --json missing non-empty id: {remember_json}"
+    );
+
+    let index_out = run_ok(&store, &["rag", "index", "--json"]);
+    let index_json: Value =
+        serde_json::from_str(&stdout_str(&index_out)).expect("rag index --json must be valid JSON");
+    assert!(
+        index_json["chunks_indexed"].as_u64().unwrap_or(0) >= 1,
+        "rag index --json expected chunks_indexed >= 1: {index_json}"
+    );
+
+    // 2. Verify a grounded answer aligned with the ingested doc and standing rule.
+    let ok_out = run_ok(
+        &store,
+        &[
+            "rag",
+            "verify",
+            "--answer",
+            "Always use JSON for API serialization.",
+            "--json",
+        ],
+    );
+    let ok_json: Value = serde_json::from_str(&stdout_str(&ok_out))
+        .expect("rag verify --json must be valid JSON");
+    let ok_root = ok_json
+        .get("report")
+        .or_else(|| ok_json.get("result"))
+        .unwrap_or(&ok_json);
+    let ok_verdict = ok_root
+        .get("verdict")
+        .or_else(|| ok_json.get("verdict"))
+        .and_then(Value::as_str)
+        .expect("rag verify --json missing string 'verdict'");
+    assert!(
+        !ok_verdict.trim().is_empty() && ok_verdict != "hallucination_risk",
+        "rag verify --json expected valid non-risk verdict, got '{ok_verdict}': {ok_json}"
+    );
+    let groundedness_score = ok_root
+        .get("groundedness_score")
+        .or_else(|| ok_json.get("groundedness_score"))
+        .and_then(Value::as_f64)
+        .expect("rag verify --json missing numeric 'groundedness_score'");
+    assert!(
+        (0.0..=1.0).contains(&groundedness_score),
+        "rag verify --json expected groundedness_score in 0.0..=1.0, got {groundedness_score}: {ok_json}"
+    );
+    let total_claims = ok_root
+        .get("total_claims")
+        .or_else(|| ok_json.get("total_claims"))
+        .and_then(Value::as_u64)
+        .expect("rag verify --json missing numeric 'total_claims'");
+    assert!(
+        total_claims >= 1,
+        "rag verify --json expected total_claims >= 1, got {total_claims}: {ok_json}"
+    );
+
+    // 3. Verify an answer that contradicts the standing rule.
+    let bad_out = run_ok(
+        &store,
+        &[
+            "rag",
+            "verify",
+            "--answer",
+            "Use LegacyXML for all endpoints.",
+            "--json",
+        ],
+    );
+    let bad_json: Value = serde_json::from_str(&stdout_str(&bad_out))
+        .expect("rag verify (contradicted) --json must be valid JSON");
+    let bad_root = bad_json
+        .get("report")
+        .or_else(|| bad_json.get("result"))
+        .unwrap_or(&bad_json);
+    let contradicted_claims = bad_root
+        .get("contradicted_claims")
+        .or_else(|| bad_json.get("contradicted_claims"))
+        .and_then(Value::as_u64)
+        .expect("rag verify (contradicted) --json missing numeric 'contradicted_claims'");
+    assert!(
+        contradicted_claims >= 1,
+        "rag verify (contradicted) --json expected contradicted_claims >= 1, got {contradicted_claims}: {bad_json}"
+    );
+    let bad_verdict = bad_root
+        .get("verdict")
+        .or_else(|| bad_json.get("verdict"))
+        .and_then(Value::as_str)
+        .expect("rag verify (contradicted) --json missing string 'verdict'");
+    assert_eq!(
+        bad_verdict, "hallucination_risk",
+        "rag verify (contradicted) --json expected verdict == 'hallucination_risk': {bad_json}"
     );
 }
