@@ -43,6 +43,7 @@ const DEFAULT_BUDGET_CONTEXT_TOKENS: usize = 8_192;
 const MIN_CONTEXT_BUDGET: usize = 128;
 const MAX_CONTEXT_BUDGET: usize = 32_000;
 const ARCHITECT_PREAMBLE_MAX_PERCENT: usize = 35;
+const ARCHITECT_CODE_HOTSPOTS_LIMIT: usize = 3;
 const MIN_PROXY_MAX_TOKENS: usize = 1;
 const MAX_PROXY_MAX_TOKENS: usize = 32_768;
 const MIN_TEMPERATURE: f32 = 0.0;
@@ -1599,6 +1600,94 @@ fn combine_architect_context(
     packed
 }
 
+fn format_architect_code_hotspots_summary(paths: &StorePaths) -> Option<String> {
+    let index = crate::graphrag::code_impact::load_code_impact(paths)
+        .ok()
+        .flatten()
+        .filter(|index| !index.files_indexed.is_empty())?;
+    let report =
+        crate::graphrag::code_impact::compute_repo_hotspots(&index, ARCHITECT_CODE_HOTSPOTS_LIMIT);
+    let hotspots: Vec<String> = report
+        .hotspots
+        .into_iter()
+        .take(ARCHITECT_CODE_HOTSPOTS_LIMIT)
+        .filter_map(|hotspot| {
+            let clean_file = strip_control_and_bidi(&hotspot.file).replace(['\n', '\t'], " ");
+            let file = clean_file.trim();
+            if file.is_empty() {
+                return None;
+            }
+            let clean_tier = strip_control_and_bidi(&hotspot.risk_tier).replace(['\n', '\t'], " ");
+            let tier = clean_tier.trim();
+            if tier.is_empty() {
+                Some(format!(
+                    "{file} (fan-in {}, fan-out {})",
+                    hotspot.fan_in, hotspot.fan_out
+                ))
+            } else {
+                Some(format!(
+                    "{file} (fan-in {}, fan-out {}, {tier})",
+                    hotspot.fan_in, hotspot.fan_out
+                ))
+            }
+        })
+        .collect();
+    let hotspots_text = if hotspots.is_empty() {
+        "none".to_string()
+    } else {
+        hotspots.join(", ")
+    };
+    Some(format!(
+        "### Repo Code Hotspots\nTop coupling hotspots: {hotspots_text} | Circular dependencies: {}",
+        report.circular_dependencies.len()
+    ))
+}
+
+fn append_architect_suffix(
+    mut packed: PackedContext,
+    suffix: &str,
+    max_context_tokens: usize,
+) -> PackedContext {
+    let suffix_trimmed = suffix.trim();
+    if suffix_trimmed.is_empty() || max_context_tokens == 0 {
+        return packed;
+    }
+
+    let body_trimmed = packed.text.trim();
+    let combined = if body_trimmed.is_empty() {
+        truncate_to_token_budget(suffix_trimmed, max_context_tokens)
+    } else {
+        let joined = format!("{body_trimmed}\n\n{suffix_trimmed}");
+        if estimate_tokens(&joined) <= max_context_tokens {
+            joined
+        } else {
+            let capped_suffix = truncate_to_token_budget(suffix_trimmed, max_context_tokens);
+            let suffix_tokens = estimate_tokens(&capped_suffix);
+            let remaining = max_context_tokens.saturating_sub(suffix_tokens.saturating_add(1));
+            let trimmed_body = truncate_to_token_budget(body_trimmed, remaining);
+            if trimmed_body.is_empty() {
+                capped_suffix
+            } else {
+                let fitted = format!("{trimmed_body}\n\n{capped_suffix}");
+                if estimate_tokens(&fitted) <= max_context_tokens {
+                    fitted
+                } else {
+                    truncate_to_token_budget(&fitted, max_context_tokens)
+                }
+            }
+        }
+    };
+
+    packed.token_estimate = if combined.is_empty() {
+        0
+    } else {
+        estimate_tokens(&combined)
+    };
+    packed.budget_tokens = max_context_tokens;
+    packed.text = combined;
+    packed
+}
+
 fn retrieve_packed_context(
     paths: &StorePaths,
     params: ProxyRetrievalParams,
@@ -1696,12 +1785,21 @@ fn retrieve_packed_context(
             if packed.text.trim().is_empty() && !resp.raptor_summaries.is_empty() {
                 packed.text = resp.raptor_summaries.join("\n\n");
             }
-            return Ok(combine_architect_context(
+            let combined = combine_architect_context(
                 &raw_preamble,
                 &capped_preamble,
                 packed,
                 max_context_tokens,
-            ));
+            );
+            let hotspots_summary = allowed_scopes
+                .is_none()
+                .then(|| format_architect_code_hotspots_summary(paths))
+                .flatten();
+            let final_packed = match hotspots_summary {
+                Some(summary) => append_architect_suffix(combined, &summary, max_context_tokens),
+                None => combined,
+            };
+            return Ok(final_packed);
         }
         ProxyRetrievalStrategy::Budget => {
             let budget_req = crate::rag::budget::BudgetPackRequest {
@@ -4894,6 +4992,181 @@ mod tests {
                 .unwrap();
         assert_eq!(override_resp["panyaforge_context"]["mode"], "bm25");
         assert_eq!(override_resp["panyaforge_context"]["retrieved_mode"], "bm25");
+    }
+
+    #[tokio::test]
+    async fn test_proxy_panyaforge_architect_hotspots_unscoped_only() {
+        let tmp = tempdir().unwrap();
+        let mut paths = seed_two_tenant_brain(tmp.path());
+        paths.legacy_mlx_models = None;
+        let alpha_scopes = ["alpha".to_string()];
+
+        let index = crate::graphrag::code_impact::CodeImpactIndex {
+            version: 1,
+            files_indexed: vec![
+                "src/core_hub.rs".to_string(),
+                "src/cycle_peer.rs".to_string(),
+                "src/api_gateway.rs".to_string(),
+                "src/caller_a.rs".to_string(),
+                "src/caller_b.rs".to_string(),
+            ],
+            edges: vec![
+                crate::graphrag::code_impact::CodeEdge {
+                    from_file: "src/caller_a.rs".to_string(),
+                    to_file: "src/core_hub.rs".to_string(),
+                    relation: "imports".to_string(),
+                    symbol_or_ref: "core_hub".to_string(),
+                },
+                crate::graphrag::code_impact::CodeEdge {
+                    from_file: "src/caller_b.rs".to_string(),
+                    to_file: "src/core_hub.rs".to_string(),
+                    relation: "imports".to_string(),
+                    symbol_or_ref: "core_hub".to_string(),
+                },
+                crate::graphrag::code_impact::CodeEdge {
+                    from_file: "src/cycle_peer.rs".to_string(),
+                    to_file: "src/core_hub.rs".to_string(),
+                    relation: "imports".to_string(),
+                    symbol_or_ref: "core_hub".to_string(),
+                },
+                crate::graphrag::code_impact::CodeEdge {
+                    from_file: "src/core_hub.rs".to_string(),
+                    to_file: "src/cycle_peer.rs".to_string(),
+                    relation: "imports".to_string(),
+                    symbol_or_ref: "cycle_peer".to_string(),
+                },
+                crate::graphrag::code_impact::CodeEdge {
+                    from_file: "src/caller_b.rs".to_string(),
+                    to_file: "src/api_gateway.rs".to_string(),
+                    relation: "imports".to_string(),
+                    symbol_or_ref: "api_gateway".to_string(),
+                },
+            ],
+            ..Default::default()
+        };
+        crate::graphrag::code_impact::save_code_impact(&paths, &index).unwrap();
+
+        let expected_report = crate::graphrag::code_impact::compute_repo_hotspots(
+            &index,
+            ARCHITECT_CODE_HOTSPOTS_LIMIT,
+        );
+        assert_eq!(expected_report.circular_dependencies.len(), 1);
+        assert!(!expected_report.hotspots.is_empty());
+
+        // 1. Unscoped (master) caller gets the concise top-3 hotspot & cycle summary.
+        let mut unscoped_req = make_scoped_dry_run_req(
+            "AlphaPhoenix ArgonTelemetry deployment operations",
+            RetrievalMode::Hybrid,
+            None,
+        );
+        unscoped_req.model = "panyaforge-architect".to_string();
+        let unscoped = handle_chat_completions_scoped(&paths, unscoped_req, None)
+            .await
+            .unwrap();
+        let unscoped_content = unscoped["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap();
+        let unscoped_system: String = unscoped["panyaforge_context"]["augmented_messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "system")
+            .filter_map(|m| m["content"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(
+            unscoped["panyaforge_context"]["token_estimate"]
+                .as_u64()
+                .unwrap_or(0)
+                <= 2_048
+        );
+        for text in [unscoped_content, unscoped_system.as_str()] {
+            assert!(
+                text.contains("### Repo Code Hotspots"),
+                "unscoped panyaforge-architect should include hotspot heading, got: {text}"
+            );
+            assert!(
+                text.contains("Top coupling hotspots:"),
+                "unscoped panyaforge-architect should include top hotspots line, got: {text}"
+            );
+            assert!(
+                text.contains("Circular dependencies: 1"),
+                "unscoped panyaforge-architect should include circular dependency count, got: {text}"
+            );
+            for hotspot in &expected_report.hotspots {
+                assert!(
+                    text.contains(&hotspot.file),
+                    "unscoped panyaforge-architect should list top hotspot {}, got: {text}",
+                    hotspot.file
+                );
+            }
+        }
+
+        // 2. Scoped guest caller MUST NOT see host repo hotspots or file paths.
+        let mut scoped_req = make_scoped_dry_run_req(
+            "AlphaPhoenix ArgonTelemetry deployment operations",
+            RetrievalMode::Hybrid,
+            None,
+        );
+        scoped_req.model = "panyaforge-architect".to_string();
+        let scoped =
+            handle_chat_completions_scoped(&paths, scoped_req, Some(alpha_scopes.as_slice()))
+                .await
+                .unwrap();
+        let scoped_content = scoped["choices"][0]["message"]["content"].as_str().unwrap();
+        let scoped_system: String = scoped["panyaforge_context"]["augmented_messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "system")
+            .filter_map(|m| m["content"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(
+            scoped_content.contains("AlphaPhoenix") || scoped_content.contains("ArgonTelemetry"),
+            "scoped panyaforge-architect should still return allowed alpha context, got: {scoped_content}"
+        );
+        for forbidden in [
+            "Repo Code Hotspots",
+            "Top coupling hotspots:",
+            "Circular dependencies:",
+            "src/core_hub.rs",
+            "src/cycle_peer.rs",
+            "src/api_gateway.rs",
+            "src/caller_a.rs",
+            "src/caller_b.rs",
+        ] {
+            assert!(
+                !scoped_content.contains(forbidden),
+                "scoped panyaforge-architect leaked host repo detail {forbidden} in content: {scoped_content}"
+            );
+            assert!(
+                !scoped_system.contains(forbidden),
+                "scoped panyaforge-architect leaked host repo detail {forbidden} in system prompt: {scoped_system}"
+            );
+        }
+
+        // 3. Empty code impact index omits hotspot summary even for unscoped callers.
+        let empty_index = crate::graphrag::code_impact::CodeImpactIndex::default();
+        crate::graphrag::code_impact::save_code_impact(&paths, &empty_index).unwrap();
+        let mut empty_idx_req = make_scoped_dry_run_req(
+            "AlphaPhoenix ArgonTelemetry deployment operations",
+            RetrievalMode::Hybrid,
+            None,
+        );
+        empty_idx_req.model = "panyaforge-architect".to_string();
+        let empty_idx_resp = handle_chat_completions_scoped(&paths, empty_idx_req, None)
+            .await
+            .unwrap();
+        let empty_idx_content = empty_idx_resp["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap();
+        assert!(
+            !empty_idx_content.contains("Repo Code Hotspots"),
+            "empty code impact index should omit hotspot summary, got: {empty_idx_content}"
+        );
     }
 
     #[tokio::test]

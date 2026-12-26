@@ -163,7 +163,7 @@ pub async fn localhost_origin_guard(req: Request, next: Next) -> Response {
     next.run(req).await
 }
 
-const READ_ONLY_POST_PATHS: [&str; 20] = [
+const READ_ONLY_POST_PATHS: [&str; 23] = [
     "/api/rag/query",
     "/api/rag/pack",
     "/api/rag/budget-pack",
@@ -174,6 +174,9 @@ const READ_ONLY_POST_PATHS: [&str; 20] = [
     "/api/graph/time-travel",
     "/api/graph/explain-why",
     "/api/code/impact/blast-radius",
+    "/api/code/impact/hotspots",
+    "/api/code/impact/recommend-tests",
+    "/api/code/impact/trace",
     "/api/brain/recall",
     "/api/brain/start",
     "/api/brain/verify-quote",
@@ -408,6 +411,7 @@ async fn capabilities_handler() -> Json<serde_json::Value> {
             "beyond_paper_benchmark": true,
             "studio_beyond_paper_workbench": true,
             "sync_bundle_and_budget_optimizer": true,
+            "repo_hotspots_and_test_recommender": true,
         },
     }))
 }
@@ -786,6 +790,10 @@ mod tests {
         assert_eq!(body["governance"]["beyond_paper_benchmark"], true);
         assert_eq!(body["governance"]["studio_beyond_paper_workbench"], true);
         assert_eq!(body["governance"]["sync_bundle_and_budget_optimizer"], true);
+        assert_eq!(
+            body["governance"]["repo_hotspots_and_test_recommender"],
+            true
+        );
 
         server.abort();
     }
@@ -811,6 +819,9 @@ mod tests {
             .route("/api/graph/time-travel", post(echo_auth_handler))
             .route("/api/graph/explain-why", post(echo_auth_handler))
             .route("/api/code/impact/blast-radius", post(echo_auth_handler))
+            .route("/api/code/impact/hotspots", post(echo_auth_handler))
+            .route("/api/code/impact/recommend-tests", post(echo_auth_handler))
+            .route("/api/code/impact/trace", post(echo_auth_handler))
             .route("/api/code/impact/build", post(echo_auth_handler))
             .route(
                 "/api/brain/remember",
@@ -1538,6 +1549,115 @@ mod tests {
             assert_eq!(
                 resp.status(),
                 expected_ro,
+                "read-only guest mismatch for POST {path}"
+            );
+        }
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_bearer_auth_middleware_code_impact_analysis_routes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = StorePaths::from_root(tmp.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let ro_created = crate::brain::tokens::create_guest_token(
+            &paths,
+            "code-impact-ro",
+            vec!["work".to_string()],
+            TokenPermission::ReadOnly,
+            Some(7),
+        )
+        .unwrap();
+        let rw_created = crate::brain::tokens::create_guest_token(
+            &paths,
+            "code-impact-rw",
+            vec!["work".to_string()],
+            TokenPermission::ReadWrite,
+            Some(7),
+        )
+        .unwrap();
+
+        let ro_ctx = AuthContext::Guest {
+            token_id: ro_created.record.id,
+            label: ro_created.record.label,
+            scopes: ro_created.record.scopes,
+            permission: TokenPermission::ReadOnly,
+        };
+        let rw_ctx = AuthContext::Guest {
+            token_id: rw_created.record.id,
+            label: rw_created.record.label,
+            scopes: rw_created.record.scopes,
+            permission: TokenPermission::ReadWrite,
+        };
+
+        for path in [
+            "/api/code/impact/hotspots",
+            "/api/code/impact/hotspots/",
+            "/api/code/impact/recommend-tests",
+            "/api/code/impact/recommend-tests/",
+            "/api/code/impact/trace",
+            "/api/code/impact/trace/",
+        ] {
+            for (role, ctx) in [
+                ("Master", &AuthContext::Master),
+                ("ReadWrite guest", &rw_ctx),
+                ("ReadOnly guest", &ro_ctx),
+            ] {
+                assert_eq!(
+                    check_route_authorization(ctx, &Method::POST, path).map_err(|err| err.status),
+                    Ok(()),
+                    "{role} policy mismatch for POST {path}"
+                );
+            }
+        }
+
+        let app = build_auth_test_router(paths);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+        let ro_auth = format!("Bearer {}", ro_created.plaintext_token);
+        let rw_auth = format!("Bearer {}", rw_created.plaintext_token);
+
+        for path in [
+            "/api/code/impact/hotspots",
+            "/api/code/impact/recommend-tests",
+            "/api/code/impact/trace",
+        ] {
+            let resp = client.post(format!("{base}{path}")).send().await.unwrap();
+            assert_eq!(
+                resp.status(),
+                reqwest::StatusCode::OK,
+                "master request mismatch for POST {path}"
+            );
+
+            let resp = client
+                .post(format!("{base}{path}"))
+                .header("Authorization", rw_auth.as_str())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                reqwest::StatusCode::OK,
+                "read-write guest mismatch for POST {path}"
+            );
+
+            let resp = client
+                .post(format!("{base}{path}"))
+                .header("Authorization", ro_auth.as_str())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                reqwest::StatusCode::OK,
                 "read-only guest mismatch for POST {path}"
             );
         }

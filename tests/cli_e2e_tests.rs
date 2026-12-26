@@ -1347,7 +1347,7 @@ fn e2e_cli_mcp_config_and_doctor_second_brain_diagnostics() {
         );
     }
 
-    // 2. doctor --json (must report second_brain diagnostics and mcp_capabilities: tools >= 59, resources >= 23, prompts >= 16)
+    // 2. doctor --json (must report second_brain diagnostics and mcp_capabilities: tools >= 59, resources >= 24, prompts >= 17)
     let doctor_out = run_ok(&store, &["doctor", "--json"]);
     let doctor_json: Value =
         serde_json::from_str(&stdout_str(&doctor_out)).expect("doctor --json must be valid JSON");
@@ -1399,16 +1399,16 @@ fn e2e_cli_mcp_config_and_doctor_second_brain_diagnostics() {
         .and_then(Value::as_u64)
         .expect("doctor --json mcp_capabilities.resources missing");
     assert!(
-        resources_count >= 23,
-        "doctor --json expected mcp_capabilities.resources >= 23, got {resources_count}: {doctor_json}"
+        resources_count >= 24,
+        "doctor --json expected mcp_capabilities.resources >= 24, got {resources_count}: {doctor_json}"
     );
     let prompts_count = mcp_caps
         .get("prompts")
         .and_then(Value::as_u64)
         .expect("doctor --json mcp_capabilities.prompts missing");
     assert!(
-        prompts_count >= 16,
-        "doctor --json expected mcp_capabilities.prompts >= 16, got {prompts_count}: {doctor_json}"
+        prompts_count >= 17,
+        "doctor --json expected mcp_capabilities.prompts >= 17, got {prompts_count}: {doctor_json}"
     );
     assert_eq!(
         mcp_caps.get("http_endpoint").and_then(Value::as_str),
@@ -3000,15 +3000,15 @@ fn e2e_cli_phase31_studio_v4_static_export_and_doctor() {
         mcp_caps
             .get("resources")
             .and_then(Value::as_u64)
-            .is_some_and(|n| n >= 23),
-        "doctor --json expected mcp_capabilities.resources >= 23: {doctor_json}"
+            .is_some_and(|n| n >= 24),
+        "doctor --json expected mcp_capabilities.resources >= 24: {doctor_json}"
     );
     assert!(
         mcp_caps
             .get("prompts")
             .and_then(Value::as_u64)
-            .is_some_and(|n| n >= 16),
-        "doctor --json expected mcp_capabilities.prompts >= 16: {doctor_json}"
+            .is_some_and(|n| n >= 17),
+        "doctor --json expected mcp_capabilities.prompts >= 17: {doctor_json}"
     );
     assert_eq!(
         mcp_caps.get("http_endpoint").and_then(Value::as_str),
@@ -3322,5 +3322,241 @@ fn e2e_cli_phase32_sync_bundle_and_budget_pack() {
     assert!(
         !packed_prompt.trim().is_empty(),
         "rag budget-pack --json expected non-empty 'packed_prompt': {budget_json}"
+    );
+}
+
+#[test]
+fn e2e_cli_phase33_repo_hotspots_recommend_tests_and_trace() {
+    let dir = tempdir().expect("create tempdir");
+    let store = dir.path().join("store");
+    let repo_dir = dir.path().join("mini_repo");
+    let src_dir = repo_dir.join("src");
+    let tests_dir = repo_dir.join("tests");
+    fs::create_dir_all(&src_dir).expect("create src dir");
+    fs::create_dir_all(&tests_dir).expect("create tests dir");
+
+    // 1. Seed a mini 4-file Rust repo (src/core.rs, src/service.rs, src/api.rs, tests/core_test.rs).
+    fs::write(
+        src_dir.join("core.rs"),
+        r#"pub struct LedgerEntry {
+    pub account: String,
+    pub amount: i64,
+}
+
+pub fn compute_ledger_checksum(entry: &LedgerEntry) -> u64 {
+    (entry.account.len() as u64) * 31 + entry.amount.unsigned_abs()
+}
+"#,
+    )
+    .expect("write src/core.rs");
+
+    fs::write(
+        src_dir.join("service.rs"),
+        r#"use crate::core;
+use crate::core::{compute_ledger_checksum, LedgerEntry};
+
+pub fn process_ledger_entry(account: &str, amount: i64) -> u64 {
+    let entry = LedgerEntry {
+        account: account.to_string(),
+        amount,
+    };
+    core::compute_ledger_checksum(&entry) + compute_ledger_checksum(&entry)
+}
+"#,
+    )
+    .expect("write src/service.rs");
+
+    fs::write(
+        src_dir.join("api.rs"),
+        r#"use crate::service;
+use crate::service::process_ledger_entry;
+
+pub fn handle_ledger_request(account: &str, amount: i64) -> u64 {
+    let primary = service::process_ledger_entry(account, amount);
+    primary + process_ledger_entry(account, amount)
+}
+"#,
+    )
+    .expect("write src/api.rs");
+
+    fs::write(
+        tests_dir.join("core_test.rs"),
+        r#"use crate::core::{compute_ledger_checksum, LedgerEntry};
+use crate::service::process_ledger_entry;
+
+#[test]
+fn test_ledger_core_and_service() {
+    let entry = LedgerEntry {
+        account: "treasury".to_string(),
+        amount: 42,
+    };
+    assert!(compute_ledger_checksum(&entry) > 0);
+    assert!(process_ledger_entry("treasury", 42) > 0);
+}
+"#,
+    )
+    .expect("write tests/core_test.rs");
+
+    // 2. Ingest the mini repo and build the code-impact index.
+    let repo_dir_str = repo_dir.to_string_lossy().into_owned();
+    let ingest_out = run_ok(
+        &store,
+        &["brain", "ingest", "--path", &repo_dir_str, "--json"],
+    );
+    let ingest_json: Value = serde_json::from_str(&stdout_str(&ingest_out))
+        .expect("brain ingest --path --json must be valid JSON");
+    assert!(
+        ingest_json["ingest"]["documents_total"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 4,
+        "brain ingest --json expected >= 4 ingested repo files: {ingest_json}"
+    );
+
+    let build_out = run_ok(
+        &store,
+        &[
+            "graph",
+            "code-impact",
+            "--action",
+            "build",
+            "--repo-dir",
+            &repo_dir_str,
+            "--json",
+        ],
+    );
+    let build_json: Value = serde_json::from_str(&stdout_str(&build_out))
+        .expect("graph code-impact --action build --json must be valid JSON");
+    let files_indexed = build_json
+        .get("files_indexed")
+        .or_else(|| {
+            build_json
+                .get("report")
+                .and_then(|v| v.get("files_indexed"))
+        })
+        .or_else(|| {
+            build_json
+                .get("index")
+                .and_then(|v| v.get("files_indexed"))
+        })
+        .or_else(|| {
+            build_json
+                .get("stats")
+                .and_then(|v| v.get("files_indexed"))
+        })
+        .and_then(|v| v.as_u64().or_else(|| v.as_array().map(|a| a.len() as u64)));
+    assert!(
+        files_indexed.is_some_and(|n| n >= 4),
+        "graph code-impact --action build --json expected files_indexed >= 4: {build_json}"
+    );
+
+    // 3. Run hotspots analysis and verify hotspots & circular_dependencies arrays.
+    let hotspots_out = run_ok(
+        &store,
+        &[
+            "graph",
+            "code-impact",
+            "--action",
+            "hotspots",
+            "--top-k",
+            "10",
+            "--json",
+        ],
+    );
+    let hotspots_json: Value = serde_json::from_str(&stdout_str(&hotspots_out))
+        .expect("graph code-impact --action hotspots --json must be valid JSON");
+    let hotspots_root = hotspots_json
+        .get("report")
+        .or_else(|| hotspots_json.get("result"))
+        .unwrap_or(&hotspots_json);
+    let hotspots = hotspots_root
+        .get("hotspots")
+        .or_else(|| hotspots_json.get("hotspots"))
+        .and_then(Value::as_array)
+        .expect("graph code-impact --action hotspots --json missing 'hotspots' array");
+    assert!(
+        !hotspots.is_empty(),
+        "graph code-impact --action hotspots --json expected non-empty hotspots: {hotspots_json}"
+    );
+    assert!(
+        hotspots_root
+            .get("circular_dependencies")
+            .or_else(|| hotspots_json.get("circular_dependencies"))
+            .is_some_and(Value::is_array),
+        "graph code-impact --action hotspots --json missing 'circular_dependencies' array: {hotspots_json}"
+    );
+
+    // 4. Run recommend-tests for src/core.rs and verify recommended_tests & suggested_commands arrays.
+    let rec_out = run_ok(
+        &store,
+        &[
+            "graph",
+            "code-impact",
+            "--action",
+            "recommend-tests",
+            "--files",
+            "src/core.rs",
+            "--json",
+        ],
+    );
+    let rec_json: Value = serde_json::from_str(&stdout_str(&rec_out))
+        .expect("graph code-impact --action recommend-tests --json must be valid JSON");
+    let rec_root = rec_json
+        .get("report")
+        .or_else(|| rec_json.get("result"))
+        .unwrap_or(&rec_json);
+    let recommended_tests = rec_root
+        .get("recommended_tests")
+        .or_else(|| rec_json.get("recommended_tests"))
+        .and_then(Value::as_array)
+        .expect(
+            "graph code-impact --action recommend-tests --json missing 'recommended_tests' array",
+        );
+    assert!(
+        !recommended_tests.is_empty(),
+        "graph code-impact --action recommend-tests --json expected non-empty recommended_tests: {rec_json}"
+    );
+    assert!(
+        rec_root
+            .get("suggested_commands")
+            .or_else(|| rec_json.get("suggested_commands"))
+            .is_some_and(Value::is_array),
+        "graph code-impact --action recommend-tests --json missing 'suggested_commands' array: {rec_json}"
+    );
+
+    // 5. Run trace from src/api.rs to src/core.rs and verify found boolean & path array.
+    let trace_out = run_ok(
+        &store,
+        &[
+            "graph",
+            "code-impact",
+            "--action",
+            "trace",
+            "--target",
+            "src/api.rs",
+            "--to",
+            "src/core.rs",
+            "--json",
+        ],
+    );
+    let trace_json: Value = serde_json::from_str(&stdout_str(&trace_out))
+        .expect("graph code-impact --action trace --json must be valid JSON");
+    let trace_root = trace_json
+        .get("report")
+        .or_else(|| trace_json.get("result"))
+        .unwrap_or(&trace_json);
+    let found = trace_root
+        .get("found")
+        .or_else(|| trace_json.get("found"))
+        .and_then(Value::as_bool)
+        .expect("graph code-impact --action trace --json missing boolean 'found'");
+    let path = trace_root
+        .get("path")
+        .or_else(|| trace_json.get("path"))
+        .and_then(Value::as_array)
+        .expect("graph code-impact --action trace --json missing 'path' array");
+    assert!(
+        !found || !path.is_empty(),
+        "graph code-impact --action trace --json expected non-empty path when found == true: {trace_json}"
     );
 }

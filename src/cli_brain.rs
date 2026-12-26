@@ -795,18 +795,27 @@ pub enum GraphCommand {
     },
     /// Build or query the multi-language Code Dependency & Blast-Radius Impact Graph
     CodeImpact {
-        /// Action: build, blast-radius, or orphans
+        /// Action: build, blast-radius, orphans, hotspots, recommend-tests, or trace
         #[arg(long, default_value = "blast-radius")]
         action: String,
         /// Optional local repository root to scan when --action build (defaults to ingested brain code docs)
         #[arg(long)]
         repo_dir: Option<String>,
-        /// Target file path or symbol name when --action blast-radius
+        /// Target file path or symbol name when --action blast-radius or source for --action trace
         #[arg(long)]
         target: Option<String>,
+        /// Comma-separated changed files when --action recommend-tests
+        #[arg(long)]
+        files: Option<String>,
+        /// Destination file or symbol when --action trace (with --target as source)
+        #[arg(long)]
+        to: Option<String>,
         /// Maximum dependency traversal hops (1..=6)
         #[arg(long, default_value_t = 3)]
         max_hops: usize,
+        /// Maximum hotspots to return when --action hotspots
+        #[arg(long, default_value_t = 20)]
+        top_k: usize,
         /// Maximum orphan symbols to list when --action orphans
         #[arg(long, default_value_t = 50)]
         limit: usize,
@@ -3448,7 +3457,10 @@ pub fn run_graph_command(paths: &StorePaths, cmd: GraphCommand) -> Result<()> {
             action,
             repo_dir,
             target,
+            files,
+            to,
             max_hops,
+            top_k,
             limit,
             json,
         } => {
@@ -3514,9 +3526,112 @@ pub fn run_graph_command(paths: &StorePaths, cmd: GraphCommand) -> Result<()> {
                     }
                     Ok(())
                 }
+                "hotspots" => {
+                    let index = crate::graphrag::load_code_impact(paths)?.unwrap_or_default();
+                    let report = crate::graphrag::code_impact::compute_repo_hotspots(&index, top_k);
+                    if json {
+                        return print_json(&report);
+                    }
+                    let value = serde_json::to_value(&report)?;
+                    println!("Repository code hotspots (top_k={top_k}):");
+                    print_value_summary(&value);
+                    Ok(())
+                }
+                "recommend-tests" | "recommend_tests" => {
+                    let mut changed = parse_csv_items(files.as_deref());
+                    if changed.is_empty() {
+                        changed.extend(
+                            target
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string),
+                        );
+                    }
+                    if changed.is_empty() {
+                        bail!(
+                            "--files (comma-separated) or --target is required when --action recommend-tests is used"
+                        );
+                    }
+                    let index = crate::graphrag::load_code_impact(paths)?.unwrap_or_default();
+                    let report = crate::graphrag::code_impact::recommend_tests_for_changed_files(
+                        &index, &changed, max_hops,
+                    );
+                    if json {
+                        return print_json(&report);
+                    }
+                    let value = serde_json::to_value(&report)?;
+                    println!(
+                        "Recommended tests for {} changed file(s) (max_hops={max_hops}):",
+                        changed.len()
+                    );
+                    print_value_summary(&value);
+                    if let Some(cmds) = value
+                        .get("suggested_commands")
+                        .and_then(serde_json::Value::as_array)
+                        .filter(|arr| !arr.is_empty())
+                    {
+                        println!("Suggested commands:");
+                        for cmd in cmds.iter().filter_map(serde_json::Value::as_str) {
+                            println!("  $ {cmd}");
+                        }
+                    }
+                    Ok(())
+                }
+                "trace" => {
+                    let Some(from) = target
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    else {
+                        bail!("--target (source file/symbol) is required when --action trace is used");
+                    };
+                    let Some(dest) = to
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    else {
+                        bail!("--to (destination file/symbol) is required when --action trace is used");
+                    };
+                    let index = crate::graphrag::load_code_impact(paths)?.unwrap_or_default();
+                    let report = crate::graphrag::code_impact::trace_symbol_call_chain(
+                        &index, from, dest, max_hops,
+                    );
+                    if json {
+                        return print_json(&report);
+                    }
+                    let value = serde_json::to_value(&report)?;
+                    println!(
+                        "Code call-chain trace from '{from}' to '{dest}' (max_hops={max_hops}):"
+                    );
+                    print_value_summary(&value);
+                    if let Some(path) = value
+                        .get("path")
+                        .or_else(|| value.get("shortest_path"))
+                        .and_then(serde_json::Value::as_array)
+                        .filter(|arr| !arr.is_empty())
+                    {
+                        let segments: Vec<String> = path
+                            .iter()
+                            .filter_map(|node| {
+                                node.as_str().map(str::to_string).or_else(|| {
+                                    node.get("file_path")
+                                        .or_else(|| node.get("symbol"))
+                                        .or_else(|| node.get("name"))
+                                        .and_then(serde_json::Value::as_str)
+                                        .map(str::to_string)
+                                })
+                            })
+                            .collect();
+                        if !segments.is_empty() {
+                            println!("Path: {}", segments.join(" -> "));
+                        }
+                    }
+                    Ok(())
+                }
                 other => {
                     bail!(
-                        "unsupported code-impact action '{other}'; expected one of: build, blast-radius, orphans"
+                        "unsupported code-impact action '{other}'; expected one of: build, blast-radius, orphans, hotspots, recommend-tests, trace"
                     )
                 }
             }
@@ -9537,7 +9652,10 @@ mod tests {
                         action,
                         repo_dir,
                         target,
+                        files,
+                        to,
                         max_hops,
+                        top_k,
                         limit,
                         json,
                     },
@@ -9545,7 +9663,10 @@ mod tests {
                 assert_eq!(action, "build");
                 assert_eq!(repo_dir.as_deref(), Some("/tmp/sample-repo"));
                 assert!(target.is_none());
+                assert!(files.is_none());
+                assert!(to.is_none());
                 assert_eq!(max_hops, 4);
+                assert_eq!(top_k, 20);
                 assert_eq!(limit, 25);
                 assert!(json);
             }
@@ -9567,7 +9688,10 @@ mod tests {
                         action,
                         repo_dir,
                         target,
+                        files,
+                        to,
                         max_hops,
+                        top_k,
                         limit,
                         json,
                     },
@@ -9575,7 +9699,10 @@ mod tests {
                 assert_eq!(action, "blast-radius");
                 assert!(repo_dir.is_none());
                 assert_eq!(target.as_deref(), Some("src/util.rs"));
+                assert!(files.is_none());
+                assert!(to.is_none());
                 assert_eq!(max_hops, 3);
+                assert_eq!(top_k, 20);
                 assert_eq!(limit, 50);
                 assert!(!json);
             }
@@ -9607,7 +9734,10 @@ mod tests {
                 action: "build".to_string(),
                 repo_dir: Some(repo_dir_str.clone()),
                 target: None,
+                files: None,
+                to: None,
                 max_hops: 3,
+                top_k: 20,
                 limit: 50,
                 json: false,
             },
@@ -9620,7 +9750,10 @@ mod tests {
                 action: "build".to_string(),
                 repo_dir: Some(repo_dir_str),
                 target: None,
+                files: None,
+                to: None,
                 max_hops: 3,
+                top_k: 20,
                 limit: 50,
                 json: true,
             },
@@ -9633,7 +9766,10 @@ mod tests {
                 action: "blast-radius".to_string(),
                 repo_dir: None,
                 target: Some("helper".to_string()),
+                files: None,
+                to: None,
                 max_hops: 3,
+                top_k: 20,
                 limit: 50,
                 json: false,
             },
@@ -9646,7 +9782,10 @@ mod tests {
                 action: "blast-radius".to_string(),
                 repo_dir: None,
                 target: Some("src/util.rs".to_string()),
+                files: None,
+                to: None,
                 max_hops: 2,
+                top_k: 20,
                 limit: 50,
                 json: true,
             },
@@ -9659,7 +9798,10 @@ mod tests {
                 action: "orphans".to_string(),
                 repo_dir: None,
                 target: None,
+                files: None,
+                to: None,
                 max_hops: 3,
+                top_k: 20,
                 limit: 20,
                 json: false,
             },
@@ -9672,7 +9814,10 @@ mod tests {
                 action: "orphans".to_string(),
                 repo_dir: None,
                 target: None,
+                files: None,
+                to: None,
                 max_hops: 3,
+                top_k: 20,
                 limit: 20,
                 json: true,
             },
@@ -9685,7 +9830,10 @@ mod tests {
                 action: "blast-radius".to_string(),
                 repo_dir: None,
                 target: None,
+                files: None,
+                to: None,
                 max_hops: 3,
+                top_k: 20,
                 limit: 50,
                 json: false,
             },
@@ -9698,12 +9846,337 @@ mod tests {
                 action: "invalid".to_string(),
                 repo_dir: None,
                 target: None,
+                files: None,
+                to: None,
                 max_hops: 3,
+                top_k: 20,
                 limit: 50,
                 json: false,
             },
         );
         assert!(bad_action_err.is_err());
+    }
+
+    #[test]
+    fn test_graph_code_impact_hotspots_recommend_tests_and_trace() {
+        TestCli::command().debug_assert();
+
+        let parsed_hotspots = TestCli::try_parse_from([
+            "panyaforge",
+            "graph",
+            "code-impact",
+            "--action",
+            "hotspots",
+            "--top-k",
+            "10",
+            "--json",
+        ])
+        .unwrap();
+        match parsed_hotspots.cmd {
+            TestRoot::Graph {
+                cmd:
+                    GraphCommand::CodeImpact {
+                        action,
+                        top_k,
+                        files,
+                        to,
+                        json,
+                        ..
+                    },
+            } => {
+                assert_eq!(action, "hotspots");
+                assert_eq!(top_k, 10);
+                assert!(files.is_none());
+                assert!(to.is_none());
+                assert!(json);
+            }
+            other => panic!("unexpected parsed graph code-impact hotspots: {other:?}"),
+        }
+
+        let parsed_recommend = TestCli::try_parse_from([
+            "panyaforge",
+            "graph",
+            "code-impact",
+            "--action",
+            "recommend-tests",
+            "--files",
+            "src/util.rs,src/lib.rs",
+            "--max-hops",
+            "4",
+        ])
+        .unwrap();
+        match parsed_recommend.cmd {
+            TestRoot::Graph {
+                cmd:
+                    GraphCommand::CodeImpact {
+                        action,
+                        files,
+                        max_hops,
+                        json,
+                        ..
+                    },
+            } => {
+                assert_eq!(action, "recommend-tests");
+                assert_eq!(files.as_deref(), Some("src/util.rs,src/lib.rs"));
+                assert_eq!(max_hops, 4);
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed graph code-impact recommend-tests: {other:?}"),
+        }
+
+        let parsed_trace = TestCli::try_parse_from([
+            "panyaforge",
+            "graph",
+            "code-impact",
+            "--action",
+            "trace",
+            "--target",
+            "src/lib.rs",
+            "--to",
+            "src/util.rs",
+            "--max-hops",
+            "5",
+            "--json",
+        ])
+        .unwrap();
+        match parsed_trace.cmd {
+            TestRoot::Graph {
+                cmd:
+                    GraphCommand::CodeImpact {
+                        action,
+                        target,
+                        to,
+                        max_hops,
+                        json,
+                        ..
+                    },
+            } => {
+                assert_eq!(action, "trace");
+                assert_eq!(target.as_deref(), Some("src/lib.rs"));
+                assert_eq!(to.as_deref(), Some("src/util.rs"));
+                assert_eq!(max_hops, 5);
+                assert!(json);
+            }
+            other => panic!("unexpected parsed graph code-impact trace: {other:?}"),
+        }
+
+        let dir = tempdir().unwrap();
+        let store_dir = dir.path().join("store");
+        let repo_dir = dir.path().join("repo");
+        let src_dir = repo_dir.join("src");
+        let tests_dir = repo_dir.join("tests");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&tests_dir).unwrap();
+        fs::write(
+            src_dir.join("util.rs"),
+            "pub fn helper() -> usize {\n    42\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            src_dir.join("lib.rs"),
+            "pub mod util;\nuse crate::util::helper;\n\npub fn entry() -> usize {\n    helper()\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            tests_dir.join("util_test.rs"),
+            "use crate::lib::entry;\n\n#[test]\nfn test_entry() {\n    assert_eq!(entry(), 42);\n}\n",
+        )
+        .unwrap();
+
+        let paths = StorePaths::from_root(store_dir);
+
+        // Hotspots should succeed on an unbuilt store (empty default index).
+        run_graph_command(
+            &paths,
+            GraphCommand::CodeImpact {
+                action: "hotspots".to_string(),
+                repo_dir: None,
+                target: None,
+                files: None,
+                to: None,
+                max_hops: 3,
+                top_k: 5,
+                limit: 50,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        // Build index from the fixture repo.
+        run_graph_command(
+            &paths,
+            GraphCommand::CodeImpact {
+                action: "build".to_string(),
+                repo_dir: Some(repo_dir.to_string_lossy().into_owned()),
+                target: None,
+                files: None,
+                to: None,
+                max_hops: 3,
+                top_k: 20,
+                limit: 50,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        // Hotspots (text + JSON)
+        run_graph_command(
+            &paths,
+            GraphCommand::CodeImpact {
+                action: "hotspots".to_string(),
+                repo_dir: None,
+                target: None,
+                files: None,
+                to: None,
+                max_hops: 3,
+                top_k: 10,
+                limit: 50,
+                json: false,
+            },
+        )
+        .unwrap();
+        run_graph_command(
+            &paths,
+            GraphCommand::CodeImpact {
+                action: "hotspots".to_string(),
+                repo_dir: None,
+                target: None,
+                files: None,
+                to: None,
+                max_hops: 3,
+                top_k: 10,
+                limit: 50,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        // Recommend-tests via --files (text + JSON) and recommend_tests alias via --target fallback
+        run_graph_command(
+            &paths,
+            GraphCommand::CodeImpact {
+                action: "recommend-tests".to_string(),
+                repo_dir: None,
+                target: None,
+                files: Some("src/util.rs, src/lib.rs".to_string()),
+                to: None,
+                max_hops: 3,
+                top_k: 20,
+                limit: 50,
+                json: false,
+            },
+        )
+        .unwrap();
+        run_graph_command(
+            &paths,
+            GraphCommand::CodeImpact {
+                action: "recommend-tests".to_string(),
+                repo_dir: None,
+                target: None,
+                files: Some("src/util.rs".to_string()),
+                to: None,
+                max_hops: 3,
+                top_k: 20,
+                limit: 50,
+                json: true,
+            },
+        )
+        .unwrap();
+        run_graph_command(
+            &paths,
+            GraphCommand::CodeImpact {
+                action: "recommend_tests".to_string(),
+                repo_dir: None,
+                target: Some("src/util.rs".to_string()),
+                files: None,
+                to: None,
+                max_hops: 3,
+                top_k: 20,
+                limit: 50,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        let missing_files_err = run_graph_command(
+            &paths,
+            GraphCommand::CodeImpact {
+                action: "recommend-tests".to_string(),
+                repo_dir: None,
+                target: None,
+                files: Some(" , ".to_string()),
+                to: None,
+                max_hops: 3,
+                top_k: 20,
+                limit: 50,
+                json: false,
+            },
+        );
+        assert!(missing_files_err.is_err());
+
+        // Trace (text + JSON) and required-arg validation
+        run_graph_command(
+            &paths,
+            GraphCommand::CodeImpact {
+                action: "trace".to_string(),
+                repo_dir: None,
+                target: Some("src/lib.rs".to_string()),
+                files: None,
+                to: Some("src/util.rs".to_string()),
+                max_hops: 4,
+                top_k: 20,
+                limit: 50,
+                json: false,
+            },
+        )
+        .unwrap();
+        run_graph_command(
+            &paths,
+            GraphCommand::CodeImpact {
+                action: "trace".to_string(),
+                repo_dir: None,
+                target: Some("entry".to_string()),
+                files: None,
+                to: Some("helper".to_string()),
+                max_hops: 4,
+                top_k: 20,
+                limit: 50,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        let trace_missing_from = run_graph_command(
+            &paths,
+            GraphCommand::CodeImpact {
+                action: "trace".to_string(),
+                repo_dir: None,
+                target: None,
+                files: None,
+                to: Some("src/util.rs".to_string()),
+                max_hops: 3,
+                top_k: 20,
+                limit: 50,
+                json: false,
+            },
+        );
+        assert!(trace_missing_from.is_err());
+
+        let trace_missing_to = run_graph_command(
+            &paths,
+            GraphCommand::CodeImpact {
+                action: "trace".to_string(),
+                repo_dir: None,
+                target: Some("src/lib.rs".to_string()),
+                files: None,
+                to: None,
+                max_hops: 3,
+                top_k: 20,
+                limit: 50,
+                json: false,
+            },
+        );
+        assert!(trace_missing_to.is_err());
     }
 
     #[test]

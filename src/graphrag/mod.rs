@@ -16,8 +16,10 @@ pub mod temporal;
 
 pub use code_impact::{
     build_code_impact_from_brain_docs, build_code_impact_from_dir, code_impact_path,
-    compute_blast_radius, find_orphan_symbols, load_code_impact, save_code_impact,
-    BlastRadiusReport, CodeEdge, CodeImpactIndex, CodeLanguage, CodeSymbol,
+    compute_blast_radius, compute_repo_hotspots, find_orphan_symbols, load_code_impact,
+    recommend_tests_for_changed_files, save_code_impact, trace_symbol_call_chain,
+    BlastRadiusReport, CallChainReport, CodeEdge, CodeImpactIndex, CodeLanguage, CodeSymbol,
+    DependencyCycle, FileHotspot, RecommendedTest, RepoHotspotsReport, TestSelectionReport,
 };
 pub use lineage::{
     build_decision_timeline_scoped, explain_why_scoped, DecisionRecord, LineageLink,

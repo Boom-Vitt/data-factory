@@ -15,7 +15,9 @@ use crate::brain::memory::list_active_memories;
 use crate::brain::tokens::narrow_scopes;
 use crate::brain::types::MemoryItem;
 use crate::config::StorePaths;
-use crate::graphrag::code_impact::{compute_blast_radius, load_code_impact};
+use crate::graphrag::code_impact::{
+    compute_blast_radius, load_code_impact, recommend_tests_for_changed_files,
+};
 use crate::graphrag::lineage::explain_why_scoped;
 use crate::rag::packer::estimate_bilingual_tokens;
 use crate::rag::planner::{retrieve_agentic_multihop, AgenticRagRequest};
@@ -780,6 +782,23 @@ fn collect_code_impact(
         parts.push(format!("MCP tools: {}", tools.join(", ")));
     }
 
+    let test_selection =
+        recommend_tests_for_changed_files(&index, &report.resolved_files, CODE_IMPACT_MAX_HOPS);
+    let suggested_commands: Vec<String> = test_selection
+        .suggested_commands
+        .iter()
+        .map(String::as_str)
+        .map(sanitize_inline)
+        .filter(|cmd| !cmd.is_empty())
+        .take(4)
+        .collect();
+    if !suggested_commands.is_empty() {
+        parts.push(format!(
+            "Suggested tests: {}",
+            suggested_commands.join("; ")
+        ));
+    }
+
     let files_label: Vec<&str> = report
         .resolved_files
         .iter()
@@ -1448,6 +1467,7 @@ mod tests {
             assert_eq!(unique.len(), res.citations.len());
             assert!(res.citations[0].starts_with("[1] "));
             assert!(res.packed_prompt.contains("[1]"));
+            assert!(res.packed_prompt.contains("Suggested tests:"));
         }
     }
 
@@ -1820,6 +1840,7 @@ mod tests {
         assert!(!guest_res.packed_prompt.contains("TOP_SECRET_OMEGA"));
         assert!(!guest_res.packed_prompt.contains("src/rag/budget.rs"));
         assert!(!guest_res.packed_prompt.contains("src/mcp_brain.rs"));
+        assert!(!guest_res.packed_prompt.contains("Suggested tests:"));
         for cite in &guest_res.citations {
             assert!(!cite.contains("TOP_SECRET_OMEGA"));
             assert!(!cite.contains("code_impact"));
@@ -1853,5 +1874,6 @@ mod tests {
         assert_eq!(master_code_impact.items_included, 1);
         assert!(master_code_impact.used_tokens > 0);
         assert!(master_res.packed_prompt.contains("src/mcp_brain.rs"));
+        assert!(master_res.packed_prompt.contains("Suggested tests:"));
     }
 }

@@ -51,6 +51,7 @@ const BLACKBOARD_RESOURCE_LIMIT: usize = 100;
 const DECISIONS_RESOURCE_LIMIT: usize = 100;
 const FLYWHEEL_LEDGER_RESOURCE_LIMIT: usize = 50;
 const FLYWHEEL_FEEDBACK_RESOURCE_LIMIT: usize = 200;
+const CODE_HOTSPOTS_LIMIT: usize = 15;
 
 /// Returns the MCP `resources/list` response listing all static `panyaforge://` resources.
 pub fn resources_list() -> Value {
@@ -189,6 +190,12 @@ pub fn resources_list() -> Value {
                 "mimeType": MIME_JSON
             },
             {
+                "uri": "panyaforge://brain/code/hotspots",
+                "name": "Code Coupling Hotspots & Circular Dependencies",
+                "description": "Top-15 repository coupling hotspots ranked by fan-in/fan-out/routes and Tarjan circular dependency cycles.",
+                "mimeType": MIME_JSON
+            },
+            {
                 "uri": "panyaforge://corpus/catalog",
                 "name": "Local Zero-Taint Corpus Catalog",
                 "description": "Summary of the local 500k+ zero-taint catalog/ corpus and pipeline tools",
@@ -306,6 +313,7 @@ fn read_resource_inner(
         "brain/flywheel/ledger" => return read_flywheel_ledger(paths, uri, allowed_scopes),
         "brain/benchmark/latest" => return read_benchmark_latest(paths, uri, allowed_scopes),
         "brain/budget/profiles" => return read_budget_profiles(uri, allowed_scopes),
+        "brain/code/hotspots" => return read_code_hotspots(paths, uri, allowed_scopes),
         "corpus/catalog" => return read_corpus_catalog(uri),
         "brain/profile" => {
             require_admin(auth)?;
@@ -784,6 +792,37 @@ fn read_budget_profiles(
         "uri": uri,
         "token_budgets": [4096, 8192, 32768, 128000],
         "profiles": profiles,
+    });
+    json_resource(uri, payload)
+}
+
+fn read_code_hotspots(
+    paths: &StorePaths,
+    uri: &str,
+    allowed_scopes: Option<&[String]>,
+) -> std::result::Result<Value, String> {
+    let _ = crate::brain::tokens::narrow_scopes(None, allowed_scopes)
+        .map_err(|e| format!("failed to validate code hotspots scopes: {e}"))?;
+
+    if allowed_scopes.is_some() {
+        let payload = json!({
+            "uri": uri,
+            "restricted": true,
+            "hotspots": [],
+            "circular_dependencies": [],
+        });
+        return json_resource(uri, payload);
+    }
+
+    let index = crate::graphrag::code_impact::load_code_impact(paths)
+        .map_err(|e| format!("failed to load code impact index: {e}"))?
+        .unwrap_or_default();
+    let report =
+        crate::graphrag::code_impact::compute_repo_hotspots(&index, CODE_HOTSPOTS_LIMIT);
+    let payload = json!({
+        "uri": uri,
+        "restricted": false,
+        "report": report,
     });
     json_resource(uri, payload)
 }
@@ -1696,7 +1735,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 23);
+        assert_eq!(resources.len(), 24);
 
         let expected_static = [
             ("panyaforge://brain/overview", MIME_JSON),
@@ -1721,6 +1760,7 @@ mod tests {
             ("panyaforge://brain/flywheel/ledger", MIME_JSON),
             ("panyaforge://brain/benchmark/latest", MIME_JSON),
             ("panyaforge://brain/budget/profiles", MIME_JSON),
+            ("panyaforge://brain/code/hotspots", MIME_JSON),
             ("panyaforge://corpus/catalog", MIME_JSON),
         ];
         for (uri, mime) in expected_static {
@@ -2087,6 +2127,23 @@ mod tests {
             json!([4096, 8192, 32768, 128000])
         );
         assert_eq!(budget_json["profiles"].as_array().unwrap().len(), 4);
+
+        // 24. brain/code/hotspots
+        let hotspots_res = read_resource(&paths, "panyaforge://brain/code/hotspots").unwrap();
+        let hotspots_json =
+            parse_json_content(&hotspots_res, "panyaforge://brain/code/hotspots");
+        assert_eq!(hotspots_json["uri"], "panyaforge://brain/code/hotspots");
+        assert_eq!(hotspots_json["restricted"], false);
+        assert_eq!(hotspots_json["report"]["total_files"], 0);
+        assert_eq!(hotspots_json["report"]["total_edges"], 0);
+        assert!(hotspots_json["report"]["hotspots"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert!(hotspots_json["report"]["circular_dependencies"]
+            .as_array()
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
@@ -2381,6 +2438,23 @@ mod tests {
             json!([4096, 8192, 32768, 128000])
         );
         assert_eq!(budget_profiles["profiles"].as_array().unwrap().len(), 4);
+
+        let code_hotspots = parse_json_content(
+            &read_resource(&paths, "panyaforge://brain/code/hotspots").unwrap(),
+            "panyaforge://brain/code/hotspots",
+        );
+        assert_eq!(code_hotspots["uri"], "panyaforge://brain/code/hotspots");
+        assert_eq!(code_hotspots["restricted"], false);
+        assert_eq!(code_hotspots["report"]["total_files"], 0);
+        assert_eq!(code_hotspots["report"]["total_edges"], 0);
+        assert!(code_hotspots["report"]["hotspots"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert!(code_hotspots["report"]["circular_dependencies"]
+            .as_array()
+            .unwrap()
+            .is_empty());
 
         let catalog = parse_json_content(
             &read_resource(&paths, "panyaforge://corpus/catalog").unwrap(),
@@ -3603,6 +3677,34 @@ mod tests {
         assert_eq!(budget_guest["uri"], "panyaforge://brain/budget/profiles");
         assert_eq!(budget_guest["profiles"].as_array().unwrap().len(), 4);
 
+        // Scoped Code Coupling Hotspots: Master gets report; scoped guest gets restricted empty payload
+        let hotspots_master = parse_json_content(
+            &read_resource_scoped(
+                &paths,
+                "panyaforge://brain/code/hotspots",
+                &AuthContext::Master,
+            )
+            .unwrap(),
+            "panyaforge://brain/code/hotspots",
+        );
+        assert_eq!(hotspots_master["uri"], "panyaforge://brain/code/hotspots");
+        assert_eq!(hotspots_master["restricted"], false);
+        assert!(hotspots_master["report"].is_object());
+
+        let hotspots_guest = parse_json_content(
+            &read_resource_scoped(&paths, "panyaforge://brain/code/hotspots", &guest_work)
+                .unwrap(),
+            "panyaforge://brain/code/hotspots",
+        );
+        assert_eq!(hotspots_guest["uri"], "panyaforge://brain/code/hotspots");
+        assert_eq!(hotspots_guest["restricted"], true);
+        assert!(hotspots_guest["hotspots"].as_array().unwrap().is_empty());
+        assert!(hotspots_guest["circular_dependencies"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert!(hotspots_guest.get("report").is_none());
+
         // 3. Scoped dynamic resources for guest ("work")
         let ns_ok = parse_json_content(
             &read_resource_scoped(&paths, "panyaforge://brain/memories/work", &guest_work).unwrap(),
@@ -3732,6 +3834,11 @@ mod tests {
         );
         assert!(
             read_resource_scoped(&paths, "panyaforge://brain/budget/profiles", &guest_empty)
+                .unwrap_err()
+                .contains("forbidden")
+        );
+        assert!(
+            read_resource_scoped(&paths, "panyaforge://brain/code/hotspots", &guest_empty)
                 .unwrap_err()
                 .contains("forbidden")
         );
@@ -4755,7 +4862,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 23);
+        assert_eq!(resources.len(), 24);
         let entry = resources
             .iter()
             .find(|r| r["uri"] == uri)
@@ -4826,7 +4933,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 23);
+        assert_eq!(resources.len(), 24);
         let entry = resources
             .iter()
             .find(|r| r["uri"] == uri)
@@ -4922,6 +5029,185 @@ mod tests {
 
         let guest_blank = AuthContext::Guest {
             token_id: "tok-p32-blank".to_string(),
+            label: "blank".to_string(),
+            scopes: vec!["   ".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let blank_err = read_resource_scoped(&paths, uri, &guest_blank).unwrap_err();
+        assert!(blank_err.contains("forbidden"), "unexpected err: {blank_err}");
+    }
+
+    #[test]
+    fn test_read_phase33_code_hotspots_resource() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let uri = "panyaforge://brain/code/hotspots";
+
+        // 1. Static resource catalog metadata
+        let list = resources_list();
+        let resources = list["resources"]
+            .as_array()
+            .expect("resources must be an array");
+        assert_eq!(resources.len(), 24);
+        let entry = resources
+            .iter()
+            .find(|r| r["uri"] == uri)
+            .expect("missing code hotspots static resource");
+        assert_eq!(
+            entry["name"],
+            "Code Coupling Hotspots & Circular Dependencies"
+        );
+        assert_eq!(
+            entry["description"],
+            "Top-15 repository coupling hotspots ranked by fan-in/fan-out/routes and Tarjan circular dependency cycles."
+        );
+        assert_eq!(entry["mimeType"], MIME_JSON);
+
+        // 2. Empty store (no code_impact.json) returns unrestricted empty report for local & master
+        let empty_local = parse_json_content(&read_resource(&paths, uri).unwrap(), uri);
+        assert_eq!(empty_local["uri"], uri);
+        assert_eq!(empty_local["restricted"], false);
+        assert_eq!(empty_local["report"]["total_files"], 0);
+        assert_eq!(empty_local["report"]["total_edges"], 0);
+        assert!(empty_local["report"]["hotspots"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert!(empty_local["report"]["circular_dependencies"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert!(empty_local["report"]["summary_en"].is_string());
+        assert!(empty_local["report"]["summary_th"].is_string());
+
+        let empty_master = parse_json_content(
+            &read_resource_scoped(&paths, uri, &AuthContext::Master).unwrap(),
+            uri,
+        );
+        assert_eq!(empty_master["uri"], uri);
+        assert_eq!(empty_master["restricted"], false);
+        assert_eq!(empty_master["report"]["total_files"], 0);
+        assert_eq!(empty_master["report"]["total_edges"], 0);
+
+        // 3. Seed a CodeImpactIndex with a hub file and a circular dependency cycle
+        let index = crate::graphrag::code_impact::CodeImpactIndex {
+            version: 1,
+            built_at: "2026-12-26T00:00:00Z".to_string(),
+            root_dir: Some("/repo/secret-host-topology".to_string()),
+            files_indexed: vec![
+                "src/core.rs".to_string(),
+                "src/alpha.rs".to_string(),
+                "src/beta.rs".to_string(),
+                "src/gamma.rs".to_string(),
+            ],
+            symbols: Vec::new(),
+            edges: vec![
+                crate::graphrag::code_impact::CodeEdge {
+                    from_file: "src/alpha.rs".to_string(),
+                    to_file: "src/core.rs".to_string(),
+                    relation: "imports".to_string(),
+                    symbol_or_ref: "core".to_string(),
+                },
+                crate::graphrag::code_impact::CodeEdge {
+                    from_file: "src/beta.rs".to_string(),
+                    to_file: "src/core.rs".to_string(),
+                    relation: "imports".to_string(),
+                    symbol_or_ref: "core".to_string(),
+                },
+                crate::graphrag::code_impact::CodeEdge {
+                    from_file: "src/gamma.rs".to_string(),
+                    to_file: "src/core.rs".to_string(),
+                    relation: "imports".to_string(),
+                    symbol_or_ref: "core".to_string(),
+                },
+                crate::graphrag::code_impact::CodeEdge {
+                    from_file: "src/alpha.rs".to_string(),
+                    to_file: "src/beta.rs".to_string(),
+                    relation: "imports".to_string(),
+                    symbol_or_ref: "beta".to_string(),
+                },
+                crate::graphrag::code_impact::CodeEdge {
+                    from_file: "src/beta.rs".to_string(),
+                    to_file: "src/alpha.rs".to_string(),
+                    relation: "imports".to_string(),
+                    symbol_or_ref: "alpha".to_string(),
+                },
+            ],
+            routes: vec![("/api/hot".to_string(), "src/core.rs".to_string())],
+            mcp_tools: vec![("hot_tool".to_string(), "src/core.rs".to_string())],
+        };
+        crate::graphrag::code_impact::save_code_impact(&paths, &index).unwrap();
+
+        let local_res = read_resource(&paths, uri).unwrap();
+        let local_text = local_res["contents"][0]["text"].as_str().unwrap();
+        assert!(local_text.contains("src/core.rs"));
+        let local_json = parse_json_content(&local_res, uri);
+        assert_eq!(local_json["uri"], uri);
+        assert_eq!(local_json["restricted"], false);
+        assert_eq!(local_json["report"]["total_files"], 4);
+        assert_eq!(local_json["report"]["total_edges"], 5);
+        assert!(!local_json["report"]["hotspots"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert!(!local_json["report"]["circular_dependencies"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert!(!local_json["report"]["summary_en"]
+            .as_str()
+            .unwrap_or_default()
+            .is_empty());
+        assert!(!local_json["report"]["summary_th"]
+            .as_str()
+            .unwrap_or_default()
+            .is_empty());
+
+        let master_res = read_resource_scoped(&paths, uri, &AuthContext::Master).unwrap();
+        let master_json = parse_json_content(&master_res, uri);
+        assert_eq!(master_json["uri"], uri);
+        assert_eq!(master_json["restricted"], false);
+        assert_eq!(master_json["report"]["total_files"], 4);
+        assert_eq!(master_json["report"]["total_edges"], 5);
+
+        // 4. Scoped guest token receives restricted empty response with zero repo topology leak
+        let guest_work = AuthContext::Guest {
+            token_id: "tok-p33-work".to_string(),
+            label: "work-only".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_res = read_resource_scoped(&paths, uri, &guest_work).unwrap();
+        let guest_text = guest_res["contents"][0]["text"].as_str().unwrap();
+        assert!(!guest_text.contains("src/core.rs"));
+        assert!(!guest_text.contains("src/alpha.rs"));
+        assert!(!guest_text.contains("src/beta.rs"));
+        assert!(!guest_text.contains("src/gamma.rs"));
+        assert!(!guest_text.contains("secret-host-topology"));
+        let guest_json = parse_json_content(&guest_res, uri);
+        assert_eq!(guest_json["uri"], uri);
+        assert_eq!(guest_json["restricted"], true);
+        assert!(guest_json["hotspots"].as_array().unwrap().is_empty());
+        assert!(guest_json["circular_dependencies"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert!(guest_json.get("report").is_none());
+
+        // 5. Empty-scope and invalid-scope guest tokens fail closed
+        let guest_empty = AuthContext::Guest {
+            token_id: "tok-p33-empty".to_string(),
+            label: "empty".to_string(),
+            scopes: Vec::new(),
+            permission: TokenPermission::ReadOnly,
+        };
+        let empty_err = read_resource_scoped(&paths, uri, &guest_empty).unwrap_err();
+        assert!(empty_err.contains("forbidden"), "unexpected err: {empty_err}");
+
+        let guest_blank = AuthContext::Guest {
+            token_id: "tok-p33-blank".to_string(),
             label: "blank".to_string(),
             scopes: vec!["   ".to_string()],
             permission: TokenPermission::ReadOnly,
