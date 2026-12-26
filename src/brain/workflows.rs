@@ -23,6 +23,7 @@ use anyhow::Result;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::OnceLock;
@@ -31,6 +32,8 @@ const DEFAULT_NAMESPACE: &str = "default";
 const ID_HEX_CHARS: usize = 12;
 const MIN_WORKFLOW_STEPS: usize = 2;
 const MAX_WORKFLOW_STEPS: usize = 4;
+const MAX_STEPS_PER_SOURCE: usize = 256;
+const MAX_CHAIN_KEYS: usize = 4096;
 const MAX_STEP_CHARS: usize = 96;
 const MAX_WORKFLOW_NAME_CHARS: usize = 80;
 const MAX_SAMPLE_SOURCES: usize = 5;
@@ -335,19 +338,31 @@ pub fn mine_recurring_workflows_scoped(
                 }
 
                 for (chain, count) in per_source_counts {
-                    let key = (ns_key.clone(), chain.clone());
-                    let acc = chain_map.entry(key).or_insert_with(|| ChainAccum {
-                        namespace: src.namespace.clone(),
-                        steps: chain,
-                        occurrences: 0,
-                        sources: Vec::new(),
-                        seen_sources: HashSet::new(),
-                    });
-                    acc.occurrences += count;
-                    if acc.sources.len() < MAX_SAMPLE_SOURCES
-                        && acc.seen_sources.insert(src.source_label.clone())
-                    {
-                        acc.sources.push(src.source_label.clone());
+                    let key = (ns_key.clone(), chain);
+                    let at_capacity = chain_map.len() >= MAX_CHAIN_KEYS;
+                    match chain_map.entry(key) {
+                        Entry::Occupied(mut entry) => {
+                            let acc = entry.get_mut();
+                            acc.occurrences += count;
+                            if acc.sources.len() < MAX_SAMPLE_SOURCES
+                                && acc.seen_sources.insert(src.source_label.clone())
+                            {
+                                acc.sources.push(src.source_label.clone());
+                            }
+                        }
+                        Entry::Vacant(entry) if !at_capacity => {
+                            let steps = entry.key().1.clone();
+                            let mut seen_sources = HashSet::new();
+                            seen_sources.insert(src.source_label.clone());
+                            entry.insert(ChainAccum {
+                                namespace: src.namespace.clone(),
+                                steps,
+                                occurrences: count,
+                                sources: vec![src.source_label.clone()],
+                                seen_sources,
+                            });
+                        }
+                        Entry::Vacant(_) => {}
                     }
                 }
             }
@@ -366,20 +381,33 @@ pub fn mine_recurring_workflows_scoped(
             }
 
             let key = (ns_key.clone(), norm_key);
-            let acc = error_fix_map.entry(key).or_insert_with(|| ErrorFixAccum {
-                namespace: src.namespace.clone(),
-                display_error: display_err.clone(),
-                fix_counts: BTreeMap::new(),
-                occurrences: 0,
-                sources: Vec::new(),
-                seen_sources: HashSet::new(),
-            });
-            acc.occurrences += 1;
-            *acc.fix_counts.entry(display_fix).or_insert(0) += 1;
-            if acc.sources.len() < MAX_SAMPLE_SOURCES
-                && acc.seen_sources.insert(src.source_label.clone())
-            {
-                acc.sources.push(src.source_label.clone());
+            let at_capacity = error_fix_map.len() >= MAX_CHAIN_KEYS;
+            match error_fix_map.entry(key) {
+                Entry::Occupied(mut entry) => {
+                    let acc = entry.get_mut();
+                    acc.occurrences += 1;
+                    *acc.fix_counts.entry(display_fix).or_insert(0) += 1;
+                    if acc.sources.len() < MAX_SAMPLE_SOURCES
+                        && acc.seen_sources.insert(src.source_label.clone())
+                    {
+                        acc.sources.push(src.source_label.clone());
+                    }
+                }
+                Entry::Vacant(entry) if !at_capacity => {
+                    let mut fix_counts = BTreeMap::new();
+                    fix_counts.insert(display_fix, 1);
+                    let mut seen_sources = HashSet::new();
+                    seen_sources.insert(src.source_label.clone());
+                    entry.insert(ErrorFixAccum {
+                        namespace: src.namespace.clone(),
+                        display_error: display_err,
+                        fix_counts,
+                        occurrences: 1,
+                        sources: vec![src.source_label.clone()],
+                        seen_sources,
+                    });
+                }
+                Entry::Vacant(_) => {}
             }
         }
     }
@@ -1119,6 +1147,9 @@ fn is_contiguous_subslice(haystack: &[String], needle: &[String]) -> bool {
 }
 
 fn push_step(out: &mut Vec<String>, step: String) {
+    if out.len() >= MAX_STEPS_PER_SOURCE {
+        return;
+    }
     let trimmed = step.trim();
     if trimmed.is_empty() {
         return;
@@ -1132,22 +1163,14 @@ fn push_step(out: &mut Vec<String>, step: String) {
 /// Extract normalized sequential developer command/workflow steps from redacted text.
 fn extract_normalized_steps(text: &str) -> Vec<String> {
     let mut steps: Vec<String> = Vec::new();
-    let lines: Vec<&str> = text.lines().collect();
+    // Lazily detect whether the source has >= 2 numbered lines so non-command prose
+    // steps are only emitted for multi-item sequences without scanning huge logs eagerly.
+    let mut has_multi_numbered: Option<bool> = None;
 
-    // Pre-pass: identify numbered lines so we only emit non-command numbered prose steps
-    // when they belong to a multi-item numbered sequence (len >= 2).
-    let numbered_body: Vec<Option<String>> = lines
-        .iter()
-        .map(|line| {
-            numbered_line_re()
-                .captures(line)
-                .and_then(|caps| caps.get(2))
-                .map(|body| body.as_str().trim().to_string())
-        })
-        .collect();
-    let total_numbered = numbered_body.iter().filter(|b| b.is_some()).count();
-
-    for (idx, raw_line) in lines.iter().enumerate() {
+    for raw_line in text.lines() {
+        if steps.len() >= MAX_STEPS_PER_SOURCE {
+            break;
+        }
         let line = raw_line.trim();
         if line.is_empty() || line.starts_with("```") {
             continue;
@@ -1168,13 +1191,23 @@ fn extract_normalized_steps(text: &str) -> Vec<String> {
         }
 
         // 2. Numbered step list items (`1. ...`, `Step 2: ...`)
-        if let Some(ref body) = numbered_body[idx] {
+        if let Some(body) = numbered_line_re()
+            .captures(raw_line)
+            .and_then(|caps| caps.get(2))
+            .map(|m| m.as_str().trim())
+        {
             let cmd_steps = extract_commands_from_line(body);
             if !cmd_steps.is_empty() {
                 for s in cmd_steps {
                     push_step(&mut steps, s);
                 }
-            } else if total_numbered >= 2 {
+            } else if *has_multi_numbered.get_or_insert_with(|| {
+                text.lines()
+                    .filter(|l| numbered_line_re().is_match(l))
+                    .take(2)
+                    .count()
+                    >= 2
+            }) {
                 if let Some(norm) = normalize_prose_step(body) {
                     push_step(&mut steps, norm);
                 }
@@ -1606,7 +1639,7 @@ fn extract_error_fix_pairs(text: &str) -> Vec<(String, String)> {
     let mut pairs: Vec<(String, String)> = Vec::new();
     let mut i = 0usize;
 
-    while i < lines.len() {
+    while i < lines.len() && pairs.len() < MAX_STEPS_PER_SOURCE {
         let line = lines[i];
         let Some((err_start, err_end)) = find_error_cue(line) else {
             i += 1;
@@ -2324,5 +2357,60 @@ mod tests {
         assert!(report.gaps[1].topic.contains("LegacyWorker"));
 
         assert!(!report.gaps.iter().any(|g| g.topic.contains("ModernService")));
+    }
+
+    #[test]
+    fn test_workflow_miner_handles_100kb_session_log_cleanly_and_bounded() {
+        use std::fmt::Write as _;
+
+        let (_dir, paths) = test_paths();
+        let mut transcript = String::with_capacity(112 * 1024);
+        let mut idx = 0usize;
+        while transcript.len() < 105 * 1024 {
+            let _ = writeln!(
+                transcript,
+                "[session #{idx:04}] กำลังตรวจสอบ build และรันชุดทดสอบ\n\
+                 $ cargo clippy --all-targets -- -D warnings\n\
+                 $ cargo test --lib\n\
+                 $ git commit -m \"checkpoint {idx:04}\"\n\
+                 error: transient lock timeout at worker.rs:{idx}:1 -> fixed by: retry with backoff"
+            );
+            idx += 1;
+        }
+        assert!(transcript.len() >= 100 * 1024);
+
+        let extracted = extract_normalized_steps(&transcript);
+        assert_eq!(extracted.len(), MAX_STEPS_PER_SOURCE);
+
+        write_chunks(
+            &paths,
+            &[make_chunk(
+                "huge_100kb",
+                "eng",
+                "huge_session.log",
+                &transcript,
+            )],
+        );
+
+        let report = mine_recurring_workflows_scoped(&paths, Some("eng"), 2, 10, None)
+            .expect("mine 100kb session log");
+        assert_eq!(report.scanned_chunks, 1);
+        assert!(!report.workflows.is_empty());
+        assert!(report.workflows.len() <= 10);
+
+        let wf = report
+            .workflows
+            .iter()
+            .find(|w| w.steps == vec!["cargo clippy", "cargo test", "git commit"])
+            .expect("expected recurring 3-step workflow from 100kb log");
+        assert_eq!(wf.occurrences, MAX_STEPS_PER_SOURCE / 3);
+        assert!(wf.occurrences >= 2 && wf.occurrences < idx);
+
+        let ef = report
+            .error_fix_patterns
+            .iter()
+            .find(|p| p.error_signature.contains("transient lock timeout"))
+            .expect("expected bounded recurring error-fix pattern from 100kb log");
+        assert_eq!(ef.occurrences, MAX_STEPS_PER_SOURCE);
     }
 }

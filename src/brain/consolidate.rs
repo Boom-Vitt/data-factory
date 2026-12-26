@@ -15,7 +15,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::path::PathBuf;
@@ -37,6 +37,9 @@ const MIN_SIMILARITY_CLAMP: f64 = 0.15;
 const MAX_SIMILARITY_CLAMP: f64 = 0.95;
 const DEFAULT_STALE_THRESHOLD: f64 = 0.25;
 const SKILL_CLUSTER_MIN_SIMILARITY: f64 = 0.25;
+const MAX_CONSOLIDATION_MEMORIES_PER_RUN: usize = 1_000;
+const MAX_CONSOLIDATION_MEMORIES_PER_NAMESPACE: usize = 500;
+const MAX_SIMILARITY_SAMPLE_MEMBERS: usize = 64;
 const MAX_CARD_TITLE_CHARS: usize = 80;
 const MAX_CARD_BULLETS: usize = 16;
 const MAX_CARD_BULLET_CHARS: usize = 320;
@@ -325,41 +328,79 @@ pub fn consolidate_memories_sleep(
         .filter(|score| score.stale_candidate)
         .count();
 
-    let mut by_namespace: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    let mut token_sets: Vec<HashSet<String>> = Vec::with_capacity(active.len());
+    let mut consolidated_sources_by_ns: HashMap<String, HashSet<&str>> = HashMap::new();
+    for item in &active {
+        if !is_already_consolidated(item) {
+            continue;
+        }
+        if let Some(raw_sources) = item.metadata.get("consolidated_from") {
+            let ns_key = normalize_namespace(&item.namespace).to_lowercase();
+            let entry = consolidated_sources_by_ns.entry(ns_key).or_default();
+            for src_id in raw_sources
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                entry.insert(src_id);
+            }
+        }
+    }
 
+    let mut by_namespace: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (idx, item) in active.iter().enumerate() {
-        let tokens = memory_token_set(item);
-        token_sets.push(tokens);
         if is_already_consolidated(item) {
             continue;
         }
         let ns_key = normalize_namespace(&item.namespace).to_lowercase();
+        if consolidated_sources_by_ns
+            .get(&ns_key)
+            .is_some_and(|sources| sources.contains(item.id.as_str()))
+        {
+            continue;
+        }
         by_namespace.entry(ns_key).or_default().push(idx);
     }
 
     let mut cards: Vec<ConsolidatedCard> = Vec::new();
     let mut cards_created = 0usize;
+    let mut remaining_run_budget = MAX_CONSOLIDATION_MEMORIES_PER_RUN;
 
-    for indices in by_namespace.values() {
+    for mut indices in by_namespace.into_values() {
         if indices.len() < min_cluster_size {
             continue;
         }
+        if remaining_run_budget < min_cluster_size {
+            break;
+        }
 
-        let mut sorted_indices = indices.clone();
-        sorted_indices.sort_by(|&a, &b| active[a].id.cmp(&active[b].id));
+        // Bound per-namespace and per-run clustering work deterministically on huge stores.
+        let ns_cap = remaining_run_budget.min(MAX_CONSOLIDATION_MEMORIES_PER_NAMESPACE);
+        if indices.len() > ns_cap {
+            indices.sort_by(|&a, &b| member_priority_cmp(&active[a], &active[b]));
+            indices.truncate(ns_cap);
+        }
+        remaining_run_budget = remaining_run_budget.saturating_sub(indices.len());
 
-        let components = connected_components(&sorted_indices, |a, b| {
-            jaccard_similarity(&token_sets[a], &token_sets[b]) >= min_similarity
-        });
+        indices.sort_by(|&a, &b| active[a].id.cmp(&active[b].id));
+        let ns_tokens: Vec<HashSet<String>> = indices
+            .iter()
+            .map(|&idx| memory_token_set(&active[idx]))
+            .collect();
 
-        for mut component in components {
-            if component.len() < min_cluster_size {
+        let components = jaccard_connected_components(&ns_tokens, min_similarity);
+
+        for mut local_component in components {
+            if local_component.len() < min_cluster_size {
                 continue;
             }
-            component.sort_by(|&a, &b| member_priority_cmp(&active[a], &active[b]));
-            let avg_similarity = average_pairwise_similarity(&component, &token_sets);
-            let members: Vec<&MemoryItem> = component.iter().map(|&idx| &active[idx]).collect();
+            local_component.sort_by(|&a, &b| {
+                member_priority_cmp(&active[indices[a]], &active[indices[b]])
+            });
+            let avg_similarity = average_pairwise_similarity(&local_component, &ns_tokens);
+            let members: Vec<&MemoryItem> = local_component
+                .iter()
+                .map(|&local_idx| &active[indices[local_idx]])
+                .collect();
             let mut card = synthesize_consolidated_card(&members, avg_similarity);
 
             if cfg.commit {
@@ -701,55 +742,151 @@ fn jaccard_similarity(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
     }
 }
 
+fn jaccard_meets_threshold(a: &HashSet<String>, b: &HashSet<String>, min_similarity: f64) -> bool {
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    let (small, large) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    // Exact upper bound: |A ∩ B| / |A ∪ B| <= |small| / |large|.
+    if (small.len() as f64 / large.len() as f64) < min_similarity {
+        return false;
+    }
+    jaccard_similarity(small, large) >= min_similarity
+}
+
+struct DisjointSet {
+    parent: Vec<usize>,
+    rank: Vec<u8>,
+}
+
+impl DisjointSet {
+    fn new(len: usize) -> Self {
+        Self {
+            parent: (0..len).collect(),
+            rank: vec![0; len],
+        }
+    }
+
+    fn find(&mut self, mut x: usize) -> usize {
+        while self.parent[x] != x {
+            self.parent[x] = self.parent[self.parent[x]];
+            x = self.parent[x];
+        }
+        x
+    }
+
+    fn union(&mut self, a: usize, b: usize) {
+        let root_a = self.find(a);
+        let root_b = self.find(b);
+        if root_a == root_b {
+            return;
+        }
+        match self.rank[root_a].cmp(&self.rank[root_b]) {
+            std::cmp::Ordering::Less => self.parent[root_a] = root_b,
+            std::cmp::Ordering::Greater => self.parent[root_b] = root_a,
+            std::cmp::Ordering::Equal => {
+                self.parent[root_b] = root_a;
+                self.rank[root_a] = self.rank[root_a].saturating_add(1);
+            }
+        }
+    }
+}
+
+fn collect_dsu_components(n: usize, dsu: &mut DisjointSet) -> Vec<Vec<usize>> {
+    let mut root_to_comp: HashMap<usize, usize> = HashMap::new();
+    let mut components: Vec<Vec<usize>> = Vec::new();
+    for local_idx in 0..n {
+        let root = dsu.find(local_idx);
+        let comp_idx = *root_to_comp.entry(root).or_insert_with(|| {
+            let idx = components.len();
+            components.push(Vec::new());
+            idx
+        });
+        components[comp_idx].push(local_idx);
+    }
+    components
+}
+
+fn jaccard_connected_components(
+    token_sets: &[HashSet<String>],
+    min_similarity: f64,
+) -> Vec<Vec<usize>> {
+    let n = token_sets.len();
+    if n == 0 {
+        return Vec::new();
+    }
+
+    let mut postings: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (local_idx, tokens) in token_sets.iter().enumerate() {
+        for tok in tokens {
+            postings.entry(tok.as_str()).or_default().push(local_idx);
+        }
+    }
+
+    let mut dsu = DisjointSet::new(n);
+    let mut seen_epoch = vec![0usize; n];
+
+    for (i, tokens_i) in token_sets.iter().enumerate() {
+        if tokens_i.is_empty() {
+            continue;
+        }
+        let epoch = i + 1;
+        for tok in tokens_i {
+            let Some(posting) = postings.get(tok.as_str()) else {
+                continue;
+            };
+            // `posting` is strictly ascending because `local_idx` was pushed in 0..n order.
+            for &j in posting.iter().rev() {
+                if j <= i {
+                    break;
+                }
+                if seen_epoch[j] == epoch {
+                    continue;
+                }
+                seen_epoch[j] = epoch;
+                if dsu.find(i) == dsu.find(j) {
+                    continue;
+                }
+                if jaccard_meets_threshold(tokens_i, &token_sets[j], min_similarity) {
+                    dsu.union(i, j);
+                }
+            }
+        }
+    }
+
+    collect_dsu_components(n, &mut dsu)
+}
+
 fn connected_components<F>(indices: &[usize], mut connected: F) -> Vec<Vec<usize>>
 where
     F: FnMut(usize, usize) -> bool,
 {
     let n = indices.len();
-    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for i in 0..n {
-        for j in (i + 1)..n {
-            if connected(indices[i], indices[j]) {
-                adj[i].push(j);
-                adj[j].push(i);
+    let mut dsu = DisjointSet::new(n);
+    for (i, &idx_i) in indices.iter().enumerate() {
+        for (offset, &idx_j) in indices[(i + 1)..].iter().enumerate() {
+            let j = i + 1 + offset;
+            if dsu.find(i) != dsu.find(j) && connected(idx_i, idx_j) {
+                dsu.union(i, j);
             }
         }
     }
 
-    let mut visited = vec![false; n];
-    let mut components = Vec::new();
-    let mut queue = VecDeque::new();
-
-    for start in 0..n {
-        if visited[start] {
-            continue;
-        }
-        visited[start] = true;
-        queue.push_back(start);
-        let mut comp = Vec::new();
-        while let Some(node) = queue.pop_front() {
-            comp.push(indices[node]);
-            for &next in &adj[node] {
-                if !visited[next] {
-                    visited[next] = true;
-                    queue.push_back(next);
-                }
-            }
-        }
-        components.push(comp);
-    }
-
-    components
+    collect_dsu_components(n, &mut dsu)
+        .into_iter()
+        .map(|comp| comp.into_iter().map(|local_idx| indices[local_idx]).collect())
+        .collect()
 }
 
 fn average_pairwise_similarity(component: &[usize], token_sets: &[HashSet<String>]) -> f64 {
     if component.len() < 2 {
         return 1.0;
     }
+    let sample = &component[..component.len().min(MAX_SIMILARITY_SAMPLE_MEMBERS)];
     let mut sum = 0.0;
     let mut pairs = 0usize;
-    for (pos_a, &idx_a) in component.iter().enumerate() {
-        for &idx_b in &component[(pos_a + 1)..] {
+    for (pos_a, &idx_a) in sample.iter().enumerate() {
+        for &idx_b in &sample[(pos_a + 1)..] {
             sum += jaccard_similarity(&token_sets[idx_a], &token_sets[idx_b]);
             pairs += 1;
         }
@@ -1299,6 +1436,7 @@ fn contains_ascii_word(haystack: &str, needle: &str) -> bool {
 mod tests {
     use super::*;
     use crate::brain::ingest::load_documents;
+    use crate::brain::memory::remember_many;
     use chrono::Duration;
     use tempfile::tempdir;
 
@@ -1771,5 +1909,167 @@ mod tests {
         let denied_err = consolidate_with_workflow_summary(&paths, None, Some(&empty_scopes))
             .expect_err("empty allowlist must fail closed");
         assert!(denied_err.to_string().contains("forbidden scope"));
+    }
+
+    #[test]
+    fn test_consolidate_sleep_scale_200_memories_multi_namespace_isolated() {
+        let dir = tempdir().expect("tempdir");
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        let namespaces = ["alpha", "beta", "gamma", "delta"];
+        let topics = [
+            (
+                "postgres",
+                "Postgres PgBouncer pooling",
+                "Optimize Postgres PgBouncer transaction pooling connection limits",
+            ),
+            (
+                "kubernetes",
+                "Kubernetes ingress routing",
+                "Configure Kubernetes ingress envoy canary traffic routing",
+            ),
+            (
+                "kafka",
+                "Kafka partition rebalance",
+                "Monitor Kafka broker partition consumer rebalance throughput",
+            ),
+            (
+                "redis",
+                "Redis sentinel eviction",
+                "Tune Redis sentinel eviction slab memory threshold",
+            ),
+            (
+                "terraform",
+                "Terraform backend locking",
+                "Verify Terraform workspace backend dynamodb state locking",
+            ),
+        ];
+        let variants = [
+            "amber", "bravo", "cedar", "drift", "ember", "frost", "grove", "haven", "ivory",
+            "juniper",
+        ];
+
+        let mut reqs = Vec::with_capacity(namespaces.len() * topics.len() * variants.len());
+        for ns in namespaces {
+            for (tag, title_prefix, body) in topics {
+                for (variant_idx, variant) in variants.iter().enumerate() {
+                    reqs.push(RememberRequest {
+                        title: Some(format!("{title_prefix} {variant}")),
+                        content: format!("{body} {variant} {ns}."),
+                        kind: Some(if variant_idx < 5 {
+                            MemoryKind::Episodic
+                        } else {
+                            MemoryKind::Semantic
+                        }),
+                        namespace: Some(ns.to_string()),
+                        tags: vec![tag.to_string()],
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        assert_eq!(reqs.len(), 200);
+
+        let seeded = remember_many(&paths, reqs).expect("seed 200 memories");
+        assert_eq!(seeded.len(), 200);
+        let id_to_ns: HashMap<String, String> = seeded
+            .iter()
+            .map(|m| (m.id.clone(), m.namespace.clone()))
+            .collect();
+
+        // 1) Dry-run across 200 memories is deterministic and preserves strict namespace isolation.
+        let dry_cfg = ConsolidationConfig::default();
+        let dry_1 = consolidate_memories_sleep(&paths, &dry_cfg).expect("dry run 1");
+        let dry_2 = consolidate_memories_sleep(&paths, &dry_cfg).expect("dry run 2");
+
+        assert!(dry_1.dry_run);
+        assert_eq!(dry_1.total_active_memories, 200);
+        assert_eq!(dry_1.clusters_found, 20);
+        assert_eq!(dry_1.cards_created, 0);
+        assert_eq!(dry_1.cards.len(), 20);
+        assert_eq!(dry_2.cards.len(), 20);
+        assert!(dry_1.cards.windows(2).all(|w| w[0].namespace <= w[1].namespace));
+
+        let mut ns_card_counts: BTreeMap<String, usize> = BTreeMap::new();
+        for (c1, c2) in dry_1.cards.iter().zip(dry_2.cards.iter()) {
+            assert_eq!(c1.namespace, c2.namespace);
+            assert_eq!(c1.title, c2.title);
+            assert_eq!(c1.source_memory_ids, c2.source_memory_ids);
+            assert_eq!(c1.content, c2.content);
+            assert_eq!(c1.source_memory_ids.len(), 10);
+            *ns_card_counts.entry(c1.namespace.clone()).or_insert(0) += 1;
+
+            for src_id in &c1.source_memory_ids {
+                assert_eq!(
+                    id_to_ns.get(src_id).map(String::as_str),
+                    Some(c1.namespace.as_str()),
+                    "cross-namespace source leakage detected"
+                );
+            }
+            for other_ns in namespaces {
+                if other_ns != c1.namespace {
+                    assert!(
+                        !c1.content.contains(other_ns),
+                        "card in {} leaked content from {}",
+                        c1.namespace,
+                        other_ns
+                    );
+                }
+            }
+        }
+        assert_eq!(ns_card_counts.len(), 4);
+        for ns in namespaces {
+            assert_eq!(ns_card_counts.get(ns), Some(&5));
+        }
+
+        // 2) Commit run consolidates all 20 clusters cleanly without cross-namespace contamination.
+        let commit_cfg = ConsolidationConfig {
+            commit: true,
+            supersede_fragments: true,
+            ..Default::default()
+        };
+        let commit_1 = consolidate_memories_sleep(&paths, &commit_cfg).expect("commit run 1");
+        assert!(!commit_1.dry_run);
+        assert_eq!(commit_1.total_active_memories, 200);
+        assert_eq!(commit_1.clusters_found, 20);
+        assert_eq!(commit_1.cards_created, 20);
+        assert_eq!(commit_1.cards.len(), 20);
+
+        for card in &commit_1.cards {
+            assert!(card.committed_memory_id.is_some());
+            assert_eq!(card.source_memory_ids.len(), 10);
+            for src_id in &card.source_memory_ids {
+                assert_eq!(
+                    id_to_ns.get(src_id).map(String::as_str),
+                    Some(card.namespace.as_str())
+                );
+            }
+            for other_ns in namespaces {
+                if other_ns != card.namespace {
+                    assert!(!card.content.contains(other_ns));
+                }
+            }
+        }
+
+        let active_after_1 = list_active_memories(&paths, None).expect("active after commit 1");
+        assert_eq!(active_after_1.len(), 200);
+        let consolidated_after_1 = active_after_1
+            .iter()
+            .filter(|m| is_already_consolidated(m))
+            .count();
+        assert_eq!(consolidated_after_1, 20);
+
+        // 3) Repeat commit run is strictly idempotent (zero new clusters or cards, unchanged active IDs).
+        let commit_2 = consolidate_memories_sleep(&paths, &commit_cfg).expect("commit run 2");
+        assert!(!commit_2.dry_run);
+        assert_eq!(commit_2.total_active_memories, 200);
+        assert_eq!(commit_2.clusters_found, 0);
+        assert_eq!(commit_2.cards_created, 0);
+        assert!(commit_2.cards.is_empty());
+
+        let active_after_2 = list_active_memories(&paths, None).expect("active after commit 2");
+        let ids_after_1: HashSet<&str> = active_after_1.iter().map(|m| m.id.as_str()).collect();
+        let ids_after_2: HashSet<&str> = active_after_2.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids_after_1, ids_after_2);
     }
 }

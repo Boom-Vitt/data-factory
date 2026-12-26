@@ -44,10 +44,13 @@ const HOP3_RRF_WEIGHT: f64 = 0.70;
 
 const PRF_INSPECT_TOP_HITS: usize = 4;
 const MAX_PRF_BRIDGE_TERMS: usize = 8;
+const MAX_PRF_CANDIDATES: usize = 512;
+const MAX_WIKILINKS_PER_HIT: usize = 32;
 const MAX_GRAPH_BRIDGE_TERMS: usize = 4;
 const MAX_BRIDGE_TERMS_PER_HOP_QUERY: usize = 4;
 const MAX_QUERY_KEYWORDS_IN_BRIDGE_QUERY: usize = 3;
 const MAX_TOTAL_BRIDGE_TERMS: usize = 12;
+const MAX_MERGED_CANDIDATES: usize = 128;
 const MAX_RAPTOR_SUMMARIES: usize = 2;
 const MAX_BRIDGE_TERM_CHARS: usize = 48;
 
@@ -227,6 +230,16 @@ fn sanitize_query(raw: &str) -> String {
         .filter(|c| !IGNORABLE_ZWSP.contains(c) && !c.is_control())
         .collect();
     stripped.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn canonical_query_key(query: &str) -> String {
+    let mut terms: Vec<String> = sanitize_query(query)
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .collect();
+    terms.sort_unstable();
+    terms.dedup();
+    terms.join(" ")
 }
 
 fn scope_matches_namespace(scope: &str, namespace: &str) -> bool {
@@ -576,7 +589,7 @@ fn is_noise_bridge_term(lower: &str) -> bool {
 fn extract_wikilinks(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut offset = 0usize;
-    while offset < text.len() {
+    while offset < text.len() && out.len() < MAX_WIKILINKS_PER_HIT {
         let Some(open_rel) = text[offset..].find("[[") else {
             break;
         };
@@ -676,6 +689,7 @@ fn add_bridge_candidate(
         return;
     }
 
+    let has_capacity = scores.len() < MAX_PRF_CANDIDATES;
     match scores.entry(lower) {
         Entry::Occupied(mut occupied) => {
             let entry = occupied.get_mut();
@@ -687,12 +701,14 @@ fn add_bridge_candidate(
             }
         }
         Entry::Vacant(vacant) => {
-            vacant.insert(BridgeCandidateScore {
-                display,
-                display_priority,
-                score: delta,
-                hit_mask: hit_bit,
-            });
+            if has_capacity {
+                vacant.insert(BridgeCandidateScore {
+                    display,
+                    display_priority,
+                    score: delta,
+                    hit_mask: hit_bit,
+                });
+            }
         }
     }
 }
@@ -835,7 +851,17 @@ pub fn extract_prf_bridge_terms(
             if tok.chars().any(is_thai_char) && tok.chars().count() < 4 {
                 continue;
             }
-            *local_tf.entry(tok).or_insert(0) += 1;
+            let has_capacity = local_tf.len() < MAX_PRF_CANDIDATES;
+            match local_tf.entry(tok) {
+                Entry::Occupied(mut occupied) => {
+                    *occupied.get_mut() += 1;
+                }
+                Entry::Vacant(vacant) => {
+                    if has_capacity {
+                        vacant.insert(1);
+                    }
+                }
+            }
         }
 
         for (tok, tf) in local_tf {
@@ -968,13 +994,33 @@ fn sanitize_positive(score: f64) -> f64 {
     }
 }
 
+fn prune_merged_candidates(merged: &mut HashMap<String, FusedCandidate>, max_pool: usize) {
+    if merged.len() <= max_pool {
+        return;
+    }
+    let mut ranked_ids: Vec<(String, f64, f64)> = merged
+        .iter()
+        .map(|(id, cand)| (id.clone(), cand.rrf_score, cand.max_raw_score))
+        .collect();
+    ranked_ids.sort_by(|a, b| {
+        b.1.total_cmp(&a.1)
+            .then_with(|| b.2.total_cmp(&a.2))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    for (evict_id, _, _) in ranked_ids.into_iter().skip(max_pool) {
+        merged.remove(&evict_id);
+    }
+}
+
 fn merge_hits_rrf(
     merged: &mut HashMap<String, FusedCandidate>,
     incoming_hits: Vec<RagHit>,
     hop_weight: f64,
+    max_incoming: usize,
+    max_pool: usize,
 ) -> usize {
-    let mut newly_added = 0usize;
-    for (idx, mut hit) in incoming_hits.into_iter().enumerate() {
+    let mut inserted_ids: Vec<String> = Vec::new();
+    for (idx, mut hit) in incoming_hits.into_iter().take(max_incoming).enumerate() {
         let rank_pos = idx + 1;
         let contribution = hop_weight / (RRF_K + rank_pos as f64);
         let raw_score = sanitize_positive(hit.score);
@@ -1004,7 +1050,7 @@ fn merge_hits_rrf(
                 }
             }
             Entry::Vacant(vacant) => {
-                newly_added += 1;
+                inserted_ids.push(vacant.key().clone());
                 vacant.insert(FusedCandidate {
                     hit,
                     rrf_score: contribution,
@@ -1013,7 +1059,11 @@ fn merge_hits_rrf(
             }
         }
     }
-    newly_added
+    prune_merged_candidates(merged, max_pool);
+    inserted_ids
+        .into_iter()
+        .filter(|id| merged.contains_key(id))
+        .count()
 }
 
 fn materialize_fused_hits(
@@ -1214,12 +1264,17 @@ pub fn retrieve_agentic_multihop(
     let mut all_bridge_terms: Vec<String> = Vec::new();
     let mut seen_bridge_lower: HashSet<String> = HashSet::new();
     let mut queried_bridge_lower: HashSet<String> = HashSet::new();
+    let mut visited_queries: HashSet<String> = HashSet::new();
 
     // -------------------------------------------------------------------------
     // Hop 1: Execute every decomposed SubQuery via fail-closed scoped Hybrid RAG
     // -------------------------------------------------------------------------
     let mut hop1_queries_executed: Vec<String> = Vec::with_capacity(sub_queries.len());
     for sq in &sub_queries {
+        let query_key = canonical_query_key(&sq.text);
+        if query_key.is_empty() || !visited_queries.insert(query_key) {
+            continue;
+        }
         let rag_req = RagQueryRequest {
             query: sq.text.clone(),
             mode: RetrievalMode::Hybrid,
@@ -1230,7 +1285,13 @@ pub fn retrieve_agentic_multihop(
         };
         let resp = query_rag_scoped(paths, &rag_req, allowed_scopes)?;
         hop1_queries_executed.push(sq.text.clone());
-        merge_hits_rrf(&mut merged, resp.hits, HOP1_RRF_WEIGHT);
+        merge_hits_rrf(
+            &mut merged,
+            resp.hits,
+            HOP1_RRF_WEIGHT,
+            per_query_top_k,
+            MAX_MERGED_CANDIDATES,
+        );
     }
 
     let hop1_ranked = materialize_fused_hits(&merged, per_query_top_k);
@@ -1300,7 +1361,8 @@ pub fn retrieve_agentic_multihop(
             }
 
             let bridge_query = build_bridge_query(&trimmed_query, &selected_bridges);
-            if bridge_query.is_empty() {
+            let bridge_query_key = canonical_query_key(&bridge_query);
+            if bridge_query_key.is_empty() || !visited_queries.insert(bridge_query_key) {
                 break;
             }
 
@@ -1313,21 +1375,30 @@ pub fn retrieve_agentic_multihop(
                 ..RagQueryRequest::default()
             };
             let resp = query_rag_scoped(paths, &rag_req, allowed_scopes)?;
-            let returned_count = resp.hits.len();
+            let returned_count = resp.hits.len().min(per_query_top_k);
             let hop_weight = if hop == 2 {
                 HOP2_RRF_WEIGHT
             } else {
                 HOP3_RRF_WEIGHT
             };
 
-            let mut new_hits_for_prf: Vec<RagHit> = Vec::new();
-            for hit in &resp.hits {
+            let mut new_hits_for_prf: Vec<RagHit> = Vec::with_capacity(PRF_INSPECT_TOP_HITS);
+            for hit in resp.hits.iter().take(per_query_top_k) {
                 if !merged.contains_key(&hit.chunk.id) {
                     new_hits_for_prf.push(hit.clone());
+                    if new_hits_for_prf.len() >= PRF_INSPECT_TOP_HITS {
+                        break;
+                    }
                 }
             }
 
-            let newly_added = merge_hits_rrf(&mut merged, resp.hits, hop_weight);
+            let newly_added = merge_hits_rrf(
+                &mut merged,
+                resp.hits,
+                hop_weight,
+                per_query_top_k,
+                MAX_MERGED_CANDIDATES,
+            );
             let raw_next_bridges =
                 extract_prf_bridge_terms(&trimmed_query, &new_hits_for_prf, MAX_PRF_BRIDGE_TERMS);
 
@@ -2251,5 +2322,164 @@ mod tests {
         .unwrap();
         assert!(!ok_resp.hits.is_empty());
         assert_eq!(read_feedback_entries(&feedback_path).len(), 2);
+    }
+
+    #[test]
+    fn test_agentic_planner_cyclic_bridge_terms_terminate_cleanly_within_max_hops() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        let docs = vec![
+            make_doc(
+                "doc-cycle-a",
+                "OrionAlpha Gateway",
+                "default",
+                "OrionAlpha handles ingress verification and delegates custody handoff to [[LyraBeta]] through orion_stage_one.",
+            ),
+            make_doc(
+                "doc-cycle-b",
+                "LyraBeta Relay",
+                "default",
+                "LyraBeta aggregates quorum signatures and forwards ledger proofs to [[VegaGamma]] through lyra_stage_two.",
+            ),
+            make_doc(
+                "doc-cycle-c",
+                "VegaGamma Validator",
+                "default",
+                "VegaGamma audits settlement checkpoints and loops attestation back to [[OrionAlpha]] through vega_stage_three.",
+            ),
+        ];
+        let chunks = vec![
+            make_chunk(
+                "chk-cycle-a",
+                "doc-cycle-a",
+                "OrionAlpha Gateway",
+                "default",
+                &docs[0].content,
+                &["cycle"],
+            ),
+            make_chunk(
+                "chk-cycle-b",
+                "doc-cycle-b",
+                "LyraBeta Relay",
+                "default",
+                &docs[1].content,
+                &["cycle"],
+            ),
+            make_chunk(
+                "chk-cycle-c",
+                "doc-cycle-c",
+                "VegaGamma Validator",
+                "default",
+                &docs[2].content,
+                &["cycle"],
+            ),
+        ];
+
+        write_docs_and_chunks(&paths, &docs, &chunks);
+        crate::rag::index_brain(&paths).unwrap();
+        crate::graphrag::build_graph_from_brain(&paths).unwrap();
+
+        // Request > MAX_HOPS (3) to verify strict 1..=3 clamping on a cyclic A -> B -> C -> A graph.
+        let req = AgenticRagRequest {
+            query: "OrionAlpha ingress verification".to_string(),
+            top_k: 10,
+            max_hops: 10,
+            namespace: None,
+            max_context_tokens: 2_048,
+            use_maxsim_rerank: true,
+            use_raptor_context: false,
+        };
+        let resp = retrieve_agentic_multihop(&paths, &req, None).unwrap();
+
+        assert!(
+            (2..=MAX_HOPS).contains(&resp.hops.len()),
+            "expected cyclic multi-hop execution in 2..=3 hops, got: {:?}",
+            resp.hops
+        );
+        for (idx, trace) in resp.hops.iter().enumerate() {
+            assert_eq!(trace.hop, idx + 1);
+            assert!((MIN_HOPS..=MAX_HOPS).contains(&trace.hop));
+        }
+
+        // Verify lower hop clamp (max_hops = 0 -> 1 hop).
+        let min_hop_req = AgenticRagRequest {
+            max_hops: 0,
+            ..req
+        };
+        let min_hop_resp = retrieve_agentic_multihop(&paths, &min_hop_req, None).unwrap();
+        assert_eq!(min_hop_resp.hops.len(), MIN_HOPS);
+        assert_eq!(min_hop_resp.hops[0].hop, 1);
+
+        // Verify no identical (or token-order-equivalent) query is ever re-executed across hops.
+        let mut executed_query_keys: HashSet<String> = HashSet::new();
+        for trace in &resp.hops {
+            for executed in &trace.queries_executed {
+                let key = canonical_query_key(executed);
+                assert!(
+                    executed_query_keys.insert(key),
+                    "duplicate query executed across hops: {executed:?} in {:?}",
+                    resp.hops
+                );
+            }
+        }
+        assert!(!executed_query_keys.is_empty());
+
+        // Verify hits are strictly deduplicated and cover the cyclic A -> B -> C chain.
+        let mut seen_chunk_ids: HashSet<&str> = HashSet::new();
+        for hit in &resp.hits {
+            assert!(
+                seen_chunk_ids.insert(hit.chunk.id.as_str()),
+                "duplicate chunk returned in hits: {}",
+                hit.chunk.id
+            );
+        }
+        assert!(
+            seen_chunk_ids.contains("chk-cycle-a")
+                && seen_chunk_ids.contains("chk-cycle-b")
+                && seen_chunk_ids.contains("chk-cycle-c"),
+            "expected all cyclic nodes A/B/C in deduplicated hits: {seen_chunk_ids:?}"
+        );
+
+        // Verify bridge terms stay bounded, deduplicated, and never re-emit the cyclic origin query term.
+        assert!(resp.bridge_terms.len() <= MAX_TOTAL_BRIDGE_TERMS);
+        let mut seen_bridges: HashSet<String> = HashSet::new();
+        for term in &resp.bridge_terms {
+            assert!(
+                seen_bridges.insert(term.to_lowercase()),
+                "duplicate bridge term discovered: {term:?} in {:?}",
+                resp.bridge_terms
+            );
+            assert!(
+                !term.eq_ignore_ascii_case("OrionAlpha"),
+                "cyclic back-reference OrionAlpha must not re-enter bridge_terms: {:?}",
+                resp.bridge_terms
+            );
+        }
+
+        // Verify candidate pool bound enforcement in RRF merge.
+        let mut pool: HashMap<String, FusedCandidate> = HashMap::new();
+        let overflow_hits: Vec<RagHit> = (0..160)
+            .map(|i| {
+                make_hit(
+                    i + 1,
+                    &format!("chk-pool-{i}"),
+                    "PoolDoc",
+                    "pool candidate body",
+                    &[],
+                    1.0 / (i as f64 + 1.0),
+                )
+            })
+            .collect();
+        let added = merge_hits_rrf(
+            &mut pool,
+            overflow_hits,
+            HOP1_RRF_WEIGHT,
+            160,
+            MAX_MERGED_CANDIDATES,
+        );
+        assert_eq!(pool.len(), MAX_MERGED_CANDIDATES);
+        assert_eq!(added, MAX_MERGED_CANDIDATES);
+        assert!(pool.contains_key("chk-pool-0"));
     }
 }

@@ -26,6 +26,7 @@ const DEFAULT_VERIFY_TOP_K: usize = 6;
 const MAX_VERIFY_TOP_K: usize = 20;
 const MAX_CITATION_INDEX: usize = 10_000;
 const MIN_CLAIM_NON_WS_CHARS: usize = 4;
+pub const MAX_CLAIMS_VERIFIED: usize = 200;
 
 const SUPPORTED_THRESHOLD: f64 = 0.50;
 const PARTIAL_THRESHOLD: f64 = 0.28;
@@ -154,6 +155,8 @@ struct PreparedPassage {
     effective_index: usize,
     tokens: HashSet<String>,
     thai_ngrams: HashSet<String>,
+    critical_numbers: HashSet<String>,
+    critical_symbols: HashSet<String>,
     lower_text: String,
 }
 
@@ -177,10 +180,22 @@ struct ForbiddenRule {
 /// `i.e.`). Strips markdown list/heading prefixes and drops trivial fragments
 /// with fewer than 4 non-whitespace characters.
 pub fn split_atomic_claims(answer: &str) -> Vec<String> {
+    split_atomic_claims_bounded(answer, usize::MAX)
+}
+
+fn split_atomic_claims_bounded(answer: &str, max_claims: usize) -> Vec<String> {
+    if max_claims == 0 {
+        return Vec::new();
+    }
+
     let mut claims = Vec::new();
     let mut in_fenced_code = false;
 
     for raw_line in answer.lines() {
+        if claims.len() >= max_claims {
+            break;
+        }
+
         let trimmed = raw_line.trim();
         if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
             in_fenced_code = !in_fenced_code;
@@ -200,7 +215,7 @@ pub fn split_atomic_claims(answer: &str) -> Vec<String> {
             continue;
         }
 
-        split_line_into_claims(cleaned, &mut claims);
+        split_line_into_claims(cleaned, &mut claims, max_claims);
     }
 
     claims
@@ -238,15 +253,16 @@ pub fn extract_inline_citations(text: &str) -> Vec<usize> {
     found.into_iter().collect()
 }
 
-/// Deterministically verifies every atomic claim in `answer` against supplied
-/// `passages` and `standing_rules` in sub-millisecond time with zero LLM calls.
+/// Deterministically verifies atomic claims (capped at [`MAX_CLAIMS_VERIFIED`])
+/// in `answer` against supplied `passages` and `standing_rules` in sub-millisecond
+/// time with zero LLM calls.
 pub fn verify_answer_against_passages(
     answer: &str,
     passages: &[EvidencePassage],
     standing_rules: &[String],
 ) -> VerificationReport {
     let started = Instant::now();
-    let raw_claims = split_atomic_claims(answer);
+    let raw_claims = split_atomic_claims_bounded(answer, MAX_CLAIMS_VERIFIED);
 
     if raw_claims.is_empty() {
         let verdict = if answer.trim().is_empty() {
@@ -614,92 +630,124 @@ fn strip_markdown_line_prefix(line: &str) -> &str {
     s
 }
 
-fn split_line_into_claims(line: &str, out: &mut Vec<String>) {
-    let chars: Vec<(usize, char)> = line.char_indices().collect();
-    let n = chars.len();
+fn split_line_into_claims(line: &str, out: &mut Vec<String>, max_claims: usize) {
+    if out.len() >= max_claims {
+        return;
+    }
+
     let mut start_byte = 0usize;
     let mut in_backtick = false;
-    let mut i = 0usize;
+    let mut left_has_thai = false;
+    let mut prev_ch: Option<char> = None;
+    let mut byte_idx = 0usize;
 
-    while i < n {
-        let (byte_idx, ch) = chars[i];
+    while byte_idx < line.len() {
+        let Some(ch) = line[byte_idx..].chars().next() else {
+            break;
+        };
+        let next_byte = byte_idx + ch.len_utf8();
+        let next_ch = line[next_byte..].chars().next();
+
+        if is_thai_char(ch) {
+            left_has_thai = true;
+        }
+
         if ch == '`' {
             in_backtick = !in_backtick;
-            i += 1;
+            prev_ch = Some(ch);
+            byte_idx = next_byte;
             continue;
         }
 
         if in_backtick {
-            i += 1;
+            prev_ch = Some(ch);
+            byte_idx = next_byte;
             continue;
         }
 
         // Fullwidth CJK/Thai sentence terminators.
         if matches!(ch, '。' | '！' | '？') {
-            let end_byte = byte_idx + ch.len_utf8();
-            push_if_nontrivial(out, &line[start_byte..end_byte]);
-            start_byte = end_byte;
-            i += 1;
+            push_if_nontrivial(out, &line[start_byte..next_byte]);
+            if out.len() >= max_claims {
+                return;
+            }
+            start_byte = next_byte;
+            left_has_thai = false;
+            prev_ch = Some(ch);
+            byte_idx = next_byte;
             continue;
         }
 
         // Semicolon boundary outside backticks (`; `).
-        if ch == ';' && i + 1 < n && chars[i + 1].1.is_whitespace() {
-            let end_byte = byte_idx;
-            push_if_nontrivial(out, &line[start_byte..end_byte]);
-            start_byte = byte_idx + 1;
-            i += 1;
+        if ch == ';' && next_ch.is_some_and(char::is_whitespace) {
+            push_if_nontrivial(out, &line[start_byte..byte_idx]);
+            if out.len() >= max_claims {
+                return;
+            }
+            start_byte = next_byte;
+            left_has_thai = false;
+            prev_ch = Some(ch);
+            byte_idx = next_byte;
             continue;
         }
 
         // Thai clause pause: two or more spaces separating Thai-containing clauses.
-        if ch == ' ' && i + 1 < n && chars[i + 1].1 == ' ' {
+        if ch == ' ' && next_ch == Some(' ') {
             let left = &line[start_byte..byte_idx];
-            let mut j = i + 1;
-            while j < n && chars[j].1 == ' ' {
-                j += 1;
+            let mut j_byte = next_byte;
+            while line.as_bytes().get(j_byte) == Some(&b' ') {
+                j_byte += 1;
             }
-            if j < n {
-                let right = &line[chars[j].0..];
-                if (contains_thai(left) || contains_thai(right))
-                    && non_ws_len(left) >= MIN_CLAIM_NON_WS_CHARS
-                    && non_ws_len(right) >= MIN_CLAIM_NON_WS_CHARS
+            if j_byte < line.len() {
+                let right = &line[j_byte..];
+                if (left_has_thai || contains_thai_prefix(right, 256))
+                    && has_min_non_ws_chars(left, MIN_CLAIM_NON_WS_CHARS)
+                    && has_min_non_ws_chars(right, MIN_CLAIM_NON_WS_CHARS)
                 {
                     push_if_nontrivial(out, left);
-                    start_byte = chars[j].0;
-                    i = j;
+                    if out.len() >= max_claims {
+                        return;
+                    }
+                    start_byte = j_byte;
+                    left_has_thai = false;
+                    prev_ch = Some(' ');
+                    byte_idx = j_byte;
                     continue;
                 }
             }
-            i = j;
+            prev_ch = Some(' ');
+            byte_idx = j_byte;
             continue;
         }
 
-        // Standard sentence boundary: `. `, `! `, `? ` (or followed by closing quote/bracket + space).
+        // Standard sentence boundary: `. `, `! `, `? `.
         if matches!(ch, '.' | '!' | '?') {
-            let next_is_ws = i + 1 < n && chars[i + 1].1.is_whitespace();
+            let next_is_ws = next_ch.is_some_and(char::is_whitespace);
             let is_decimal_or_version = ch == '.'
-                && i > 0
-                && i + 1 < n
-                && chars[i - 1].1.is_ascii_digit()
-                && chars[i + 1].1.is_ascii_digit();
+                && prev_ch.is_some_and(|c| c.is_ascii_digit())
+                && next_ch.is_some_and(|c| c.is_ascii_digit());
 
             if next_is_ws && !is_decimal_or_version {
-                let end_byte = byte_idx + ch.len_utf8();
-                let candidate = &line[start_byte..end_byte];
+                let candidate = &line[start_byte..next_byte];
                 if ch != '.' || !ends_with_abbreviation(candidate) {
                     push_if_nontrivial(out, candidate);
-                    start_byte = end_byte;
-                    i += 1;
+                    if out.len() >= max_claims {
+                        return;
+                    }
+                    start_byte = next_byte;
+                    left_has_thai = false;
+                    prev_ch = Some(ch);
+                    byte_idx = next_byte;
                     continue;
                 }
             }
         }
 
-        i += 1;
+        prev_ch = Some(ch);
+        byte_idx = next_byte;
     }
 
-    if start_byte < line.len() {
+    if out.len() < max_claims && start_byte < line.len() {
         push_if_nontrivial(out, &line[start_byte..]);
     }
 }
@@ -744,17 +792,17 @@ fn ends_with_abbreviation(segment: &str) -> bool {
 
 fn push_if_nontrivial(out: &mut Vec<String>, segment: &str) {
     let trimmed = segment.trim();
-    if non_ws_len(trimmed) >= MIN_CLAIM_NON_WS_CHARS {
+    if has_min_non_ws_chars(trimmed, MIN_CLAIM_NON_WS_CHARS) {
         out.push(trimmed.to_string());
     }
 }
 
-fn non_ws_len(s: &str) -> usize {
-    s.chars().filter(|c| !c.is_whitespace()).count()
+fn has_min_non_ws_chars(s: &str, min: usize) -> bool {
+    s.chars().filter(|c| !c.is_whitespace()).take(min).count() == min
 }
 
-fn contains_thai(s: &str) -> bool {
-    s.chars().any(is_thai_char)
+fn contains_thai_prefix(s: &str, max_chars: usize) -> bool {
+    s.chars().take(max_chars).any(is_thai_char)
 }
 
 fn is_thai_char(ch: char) -> bool {
@@ -1099,10 +1147,25 @@ fn prepare_passage(pos: usize, passage: &EvidencePassage) -> PreparedPassage {
         pos + 1
     };
 
+    let mut critical_numbers = HashSet::new();
+    let mut critical_symbols = HashSet::new();
+    for crit in extract_critical_tokens(&combined) {
+        match crit.kind {
+            CriticalKind::NumberOrVersion => {
+                critical_numbers.insert(crit.normalized);
+            }
+            CriticalKind::Identifier => {
+                critical_symbols.insert(crit.normalized);
+            }
+        }
+    }
+
     PreparedPassage {
         effective_index,
         tokens: extract_meaningful_tokens(&combined),
         thai_ngrams: extract_thai_trigrams(&combined),
+        critical_numbers,
+        critical_symbols,
         lower_text: combined.to_ascii_lowercase(),
     }
 }
@@ -1216,12 +1279,14 @@ fn has_ascii_stem_match(tok: &str, passage_tokens: &HashSet<String>) -> bool {
 
 fn passage_contains_critical(passage: &PreparedPassage, crit: &CriticalToken) -> bool {
     match crit.kind {
-        CriticalKind::NumberOrVersion => contains_at_digit_boundary(&passage.lower_text, &crit.normalized),
+        CriticalKind::NumberOrVersion => {
+            passage.critical_numbers.contains(&crit.normalized)
+                || contains_at_digit_boundary(&passage.lower_text, &crit.normalized)
+        }
         CriticalKind::Identifier => {
-            if passage.tokens.contains(&crit.normalized) {
-                return true;
-            }
-            contains_at_word_boundary(&passage.lower_text, &crit.normalized)
+            passage.critical_symbols.contains(&crit.normalized)
+                || passage.tokens.contains(&crit.normalized)
+                || contains_at_word_boundary(&passage.lower_text, &crit.normalized)
         }
     }
 }
@@ -1250,27 +1315,29 @@ fn contains_at_digit_boundary(haystack: &str, needle: &str) -> bool {
     false
 }
 
-fn contains_at_word_boundary(haystack: &str, needle: &str) -> bool {
-    !find_word_boundary_matches(haystack, needle).is_empty()
-}
-
-fn find_word_boundary_matches(haystack: &str, needle: &str) -> Vec<(usize, usize)> {
-    let mut matches = Vec::new();
+fn next_word_boundary_match(
+    haystack: &str,
+    needle: &str,
+    mut start: usize,
+) -> Option<(usize, usize)> {
     if needle.is_empty() {
-        return matches;
+        return None;
     }
     let needle_ascii_edges = (
-        needle.as_bytes().first().is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_'),
-        needle.as_bytes().last().is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_'),
+        needle
+            .as_bytes()
+            .first()
+            .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_'),
+        needle
+            .as_bytes()
+            .last()
+            .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_'),
     );
     let h_bytes = haystack.as_bytes();
     let n_len = needle.len();
-    let mut start = 0;
 
     while start < haystack.len() {
-        let Some(rel) = haystack[start..].find(needle) else {
-            break;
-        };
+        let rel = haystack[start..].find(needle)?;
         let idx = start + rel;
         let end = idx + n_len;
         let left_ok = !needle_ascii_edges.0
@@ -1281,7 +1348,7 @@ fn find_word_boundary_matches(haystack: &str, needle: &str) -> Vec<(usize, usize
             || !(h_bytes[end].is_ascii_alphanumeric() || h_bytes[end] == b'_');
 
         if left_ok && right_ok {
-            matches.push((idx, end));
+            return Some((idx, end));
         }
 
         start = idx + 1;
@@ -1290,6 +1357,23 @@ fn find_word_boundary_matches(haystack: &str, needle: &str) -> Vec<(usize, usize
         }
     }
 
+    None
+}
+
+fn contains_at_word_boundary(haystack: &str, needle: &str) -> bool {
+    next_word_boundary_match(haystack, needle, 0).is_some()
+}
+
+fn find_word_boundary_matches(haystack: &str, needle: &str) -> Vec<(usize, usize)> {
+    let mut matches = Vec::new();
+    let mut start = 0;
+    while let Some((idx, end)) = next_word_boundary_match(haystack, needle, start) {
+        matches.push((idx, end));
+        start = idx + 1;
+        while start < haystack.len() && !haystack.is_char_boundary(start) {
+            start += 1;
+        }
+    }
     matches
 }
 
@@ -2535,5 +2619,187 @@ We migrated from RocksDB to SQLite WAL for local persistence.
         assert!(req.passages.is_empty());
         assert!(req.query.is_none());
         assert!(req.namespace.is_none());
+    }
+
+    #[test]
+    fn test_verifier_50_claims_20_passages_subsecond_and_bounded() {
+        const TOPICS: [&str; 20] = [
+            "postgres",
+            "valkey",
+            "kafka",
+            "nginx",
+            "caddy",
+            "vault",
+            "consul",
+            "nomad",
+            "grafana",
+            "loki",
+            "tempo",
+            "minio",
+            "duckdb",
+            "sqlite",
+            "clickhouse",
+            "meilisearch",
+            "qdrant",
+            "nats",
+            "traefik",
+            "envoy",
+        ];
+
+        let passages: Vec<EvidencePassage> = TOPICS
+            .iter()
+            .enumerate()
+            .map(|(idx, topic)| {
+                let passage_idx = idx + 1;
+                let port = 5100 + passage_idx;
+                let minor = 10 + passage_idx;
+                make_passage(
+                    passage_idx,
+                    &format!("{topic} Spec {passage_idx}"),
+                    &format!(
+                        "Service {topic} runs handler_{topic} version 2.{minor} on port {port} with automated snapshots ระบบ{topic}ทำงานบนพอร์ต {port} พร้อมสำรองข้อมูลอัตโนมัติ"
+                    ),
+                )
+            })
+            .collect();
+
+        let mut claim_lines = Vec::with_capacity(50);
+
+        // 20 English supported claims with accurate citations [1]..=[20].
+        for (idx, topic) in TOPICS.iter().enumerate() {
+            let passage_idx = idx + 1;
+            let port = 5100 + passage_idx;
+            let minor = 10 + passage_idx;
+            claim_lines.push(format!(
+                "Service {topic} runs handler_{topic} version 2.{minor} on port {port} with automated snapshots [{passage_idx}]"
+            ));
+        }
+
+        // 20 Thai/bilingual supported claims with accurate citations [1]..=[20].
+        for (idx, topic) in TOPICS.iter().enumerate() {
+            let passage_idx = idx + 1;
+            let port = 5100 + passage_idx;
+            claim_lines.push(format!(
+                "ระบบ{topic}ทำงานบนพอร์ต {port} พร้อมสำรองข้อมูลอัตโนมัติ [{passage_idx}]"
+            ));
+        }
+
+        // 5 misattributed claims citing a different passage [11]..=[15].
+        for (idx, topic) in TOPICS.iter().take(5).enumerate() {
+            let passage_idx = idx + 1;
+            let wrong_idx = passage_idx + 10;
+            let port = 5100 + passage_idx;
+            let minor = 10 + passage_idx;
+            claim_lines.push(format!(
+                "Service {topic} runs handler_{topic} version 2.{minor} on port {port} with automated snapshots [{wrong_idx}]"
+            ));
+        }
+
+        // 5 unsupported bilingual claims with no matching evidence.
+        claim_lines.push(
+            "Quantum orbital telescope launched toward Neptune on channel 9801".to_string(),
+        );
+        claim_lines.push(
+            "ยานอวกาศสำรวจดาวพฤหัสบดีเดินทางถึงวงโคจรในปี 9802".to_string(),
+        );
+        claim_lines.push(
+            "Submarine volcanic expedition recorded magma pressure 9803".to_string(),
+        );
+        claim_lines.push(
+            "นักโบราณคดีขุดพบเหรียญทองคำโบราณจำนวน 9804 เหรียญ".to_string(),
+        );
+        claim_lines.push(
+            "Antarctic glacier icecore sample measured isotopic ratio 9805".to_string(),
+        );
+
+        assert_eq!(claim_lines.len(), 50);
+        let answer = claim_lines.join("\n");
+
+        let report1 = verify_answer_against_passages(&answer, &passages, &[]);
+        let report2 = verify_answer_against_passages(&answer, &passages, &[]);
+
+        assert_eq!(report1.total_claims, 50);
+        assert_eq!(report1.claims.len(), 50);
+        assert_eq!(report1.passages_used, 20);
+        assert_eq!(report1.supported_claims, 40);
+        assert_eq!(report1.partially_supported_claims, 0);
+        assert_eq!(report1.misattributed_claims, 5);
+        assert_eq!(report1.unsupported_claims, 5);
+        assert_eq!(report1.contradicted_claims, 0);
+        assert_eq!(
+            report1.supported_claims
+                + report1.partially_supported_claims
+                + report1.unsupported_claims
+                + report1.misattributed_claims
+                + report1.contradicted_claims,
+            report1.total_claims
+        );
+        assert_eq!(report1.flagged_claims.len(), 10);
+        assert_eq!(report1.verdict, "needs_review");
+        assert!((0.0..=1.0).contains(&report1.groundedness_score));
+        assert!((0.0..=1.0).contains(&report1.citation_precision));
+        assert!((report1.groundedness_score - 0.8).abs() < 1e-6);
+        assert!((report1.citation_precision - round4(40.0 / 45.0)).abs() < 1e-6);
+        assert!(
+            report1.latency_ms < 1000.0,
+            "expected sub-second verification, got {} ms",
+            report1.latency_ms
+        );
+        assert!(
+            report2.latency_ms < 1000.0,
+            "expected sub-second verification, got {} ms",
+            report2.latency_ms
+        );
+
+        // Deterministic across repeated runs and bounded per-claim scores.
+        assert_eq!(report1.verdict, report2.verdict);
+        assert_eq!(report1.total_claims, report2.total_claims);
+        assert_eq!(report1.supported_claims, report2.supported_claims);
+        assert_eq!(
+            report1.partially_supported_claims,
+            report2.partially_supported_claims
+        );
+        assert_eq!(report1.unsupported_claims, report2.unsupported_claims);
+        assert_eq!(report1.misattributed_claims, report2.misattributed_claims);
+        assert_eq!(report1.contradicted_claims, report2.contradicted_claims);
+        assert!((report1.groundedness_score - report2.groundedness_score).abs() < 1e-12);
+        assert!((report1.citation_precision - report2.citation_precision).abs() < 1e-12);
+
+        for (c1, c2) in report1.claims.iter().zip(&report2.claims) {
+            assert!(c1.support_score.is_finite());
+            assert!((0.0..=1.0).contains(&c1.support_score));
+            assert_eq!(c1.claim_index, c2.claim_index);
+            assert_eq!(c1.status, c2.status);
+            assert_eq!(c1.best_passage_index, c2.best_passage_index);
+            assert!((c1.support_score - c2.support_score).abs() < 1e-12);
+        }
+
+        // Verify claims cap (`MAX_CLAIMS_VERIFIED`) bounds oversized answers cleanly.
+        let huge_answer: String = (0..(MAX_CLAIMS_VERIFIED + 120))
+            .map(|i| {
+                let idx = i % TOPICS.len();
+                let topic = TOPICS[idx];
+                let passage_idx = idx + 1;
+                let port = 5100 + passage_idx;
+                let minor = 10 + passage_idx;
+                format!(
+                    "Service {topic} runs handler_{topic} version 2.{minor} on port {port} with automated snapshots [{passage_idx}]"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let capped = verify_answer_against_passages(&huge_answer, &passages, &[]);
+        assert_eq!(capped.total_claims, MAX_CLAIMS_VERIFIED);
+        assert_eq!(capped.claims.len(), MAX_CLAIMS_VERIFIED);
+        assert_eq!(capped.supported_claims, MAX_CLAIMS_VERIFIED);
+        assert!(capped.flagged_claims.is_empty());
+        assert_eq!(capped.verdict, "verified");
+        assert!((0.0..=1.0).contains(&capped.groundedness_score));
+        assert!((0.0..=1.0).contains(&capped.citation_precision));
+        assert!(
+            capped.latency_ms < 1000.0,
+            "expected bounded oversized answer to verify sub-second, got {} ms",
+            capped.latency_ms
+        );
     }
 }

@@ -290,18 +290,23 @@ fn save_watch_state(paths: &StorePaths, state: &WatchState) -> Result<()> {
 }
 
 struct ScanAccumulator<'a> {
-    paths: &'a StorePaths,
     prev_state: &'a WatchState,
+    excluded_folders: Vec<String>,
+    brain_dir: Option<PathBuf>,
     seen: BTreeSet<String>,
     next_files: BTreeMap<String, FileFingerprint>,
     delta: WatchDelta,
 }
 
 impl<'a> ScanAccumulator<'a> {
-    fn new(paths: &'a StorePaths, prev_state: &'a WatchState) -> Self {
+    fn new(paths: &StorePaths, prev_state: &'a WatchState) -> Self {
+        let excluded_folders =
+            crate::brain::exclude::list_excluded_folders(paths).unwrap_or_default();
+        let brain_dir = fs::canonicalize(&paths.brain).ok();
         Self {
-            paths,
             prev_state,
+            excluded_folders,
+            brain_dir,
             seen: BTreeSet::new(),
             next_files: BTreeMap::new(),
             delta: WatchDelta::default(),
@@ -314,6 +319,14 @@ impl<'a> ScanAccumulator<'a> {
 
     fn consider_file(&mut self, canon_file: &Path) -> Result<()> {
         if self.is_at_file_limit() {
+            return Ok(());
+        }
+        // Never self-watch persisted brain store artifacts (e.g. watch_state.json).
+        if self
+            .brain_dir
+            .as_deref()
+            .is_some_and(|dir| canon_file.starts_with(dir))
+        {
             return Ok(());
         }
         if !is_supported_watch_file(canon_file) {
@@ -336,7 +349,7 @@ impl<'a> ScanAccumulator<'a> {
             return Ok(());
         }
 
-        if crate::brain::exclude::is_path_excluded(self.paths, canon_file) {
+        if crate::brain::exclude::is_path_excluded_against(&self.excluded_folders, canon_file) {
             self.delta.excluded_skipped += 1;
             return Ok(());
         }
@@ -344,6 +357,7 @@ impl<'a> ScanAccumulator<'a> {
         let modified_ms = modified_epoch_ms(&meta);
         if let Some(prev) = self.prev_state.files.get(&path_str) {
             if prev.size_bytes == size_bytes
+                && modified_ms > 0
                 && prev.modified_epoch_ms == modified_ms
                 && !prev.content_hash.is_empty()
             {
@@ -997,5 +1011,140 @@ mod tests {
         let touched_fp = state_after_touch.files.values().next().unwrap();
         assert_eq!(touched_fp.content_hash, first_fp.content_hash);
         assert_ne!(touched_fp.modified_epoch_ms, first_fp.modified_epoch_ms);
+    }
+
+    #[test]
+    fn test_watcher_150_file_vault_steady_state_delta_and_deletes() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        let vault = dir.path().join("vault");
+        let excluded_dir = vault.join("private_excluded");
+        fs::create_dir_all(&excluded_dir).unwrap();
+
+        for topic in 0..5usize {
+            fs::create_dir_all(vault.join(format!("topic_{topic:02}"))).unwrap();
+        }
+
+        let mut note_paths = Vec::with_capacity(150);
+        for idx in 0..150usize {
+            let topic = idx % 5;
+            let note_path = vault
+                .join(format!("topic_{topic:02}"))
+                .join(format!("note_{idx:03}.md"));
+            fs::write(
+                &note_path,
+                format!(
+                    "# Vault Note {idx:03}\nTopic {topic:02} documents PanyaForge module {idx:03} for WatchEngine.\n"
+                ),
+            )
+            .unwrap();
+            note_paths.push(note_path);
+        }
+
+        // Populate an excluded subdirectory that must never be ingested.
+        for idx in 0..5usize {
+            let secret_path = excluded_dir.join(format!("secret_{idx:02}.md"));
+            fs::write(
+                &secret_path,
+                format!("# Excluded Secret {idx:02}\nDo not ingest private content.\n"),
+            )
+            .unwrap();
+        }
+        add_excluded_folder(&paths, &excluded_dir).unwrap();
+
+        let cfg = WatchConfig {
+            paths: vec![vault.to_string_lossy().into_owned()],
+            namespace: "vault-scale".to_string(),
+            interval_secs: 30,
+            redact_pii: true,
+            auto_patch_graph: true,
+            auto_patch_rag: true,
+        };
+
+        // 1. Initial sync ingests all 150 markdown files and skips the excluded subdir.
+        let initial = sync_watched_paths_once(&paths, &cfg).unwrap();
+        assert_eq!(initial.delta.added.len(), 150);
+        assert!(initial.delta.modified.is_empty());
+        assert!(initial.delta.removed.is_empty());
+        assert_eq!(initial.delta.unchanged, 0);
+        assert_eq!(initial.delta.excluded_skipped, 5);
+        assert_eq!(initial.docs_updated, 150);
+        assert_eq!(initial.docs_removed, 0);
+        assert!(initial.rag_chunks_synced >= 150);
+        assert_eq!(load_documents(&paths).unwrap().len(), 150);
+        let state_after_initial = load_watch_state(&paths).unwrap();
+        assert_eq!(state_after_initial.files.len(), 150);
+        assert!(
+            !state_after_initial
+                .files
+                .keys()
+                .any(|p| p.contains("private_excluded")),
+            "excluded subdir files must not be tracked in watch_state"
+        );
+
+        // 2. Second steady-state sync hits the fast (size, mtime) skip with zero work.
+        let steady = sync_watched_paths_once(&paths, &cfg).unwrap();
+        assert!(steady.delta.added.is_empty());
+        assert!(steady.delta.modified.is_empty());
+        assert!(steady.delta.removed.is_empty());
+        assert_eq!(steady.delta.unchanged, 150);
+        assert_eq!(steady.delta.excluded_skipped, 5);
+        assert_eq!(steady.docs_updated, 0);
+        assert_eq!(steady.docs_removed, 0);
+        assert_eq!(steady.rag_chunks_synced, 0);
+        assert_eq!(steady.graph_entities_total, 0);
+        assert_eq!(steady.graph_edges_total, 0);
+        assert_eq!(
+            load_watch_state(&paths).unwrap().files,
+            state_after_initial.files
+        );
+
+        // 3. Modify 5 files, delete 5 files, and add 3 new files.
+        for (idx, path) in note_paths.iter().enumerate().take(5) {
+            fs::write(
+                path,
+                format!(
+                    "# Vault Note {idx:03} Revised\nUpdated PanyaForge DeltaSync architecture notes for {idx:03}.\n"
+                ),
+            )
+            .unwrap();
+            bump_mtime(path, 5);
+        }
+        for path in &note_paths[5..10] {
+            fs::remove_file(path).unwrap();
+        }
+        for idx in 0..3usize {
+            let added_path = vault.join("topic_00").join(format!("added_{idx:02}.md"));
+            fs::write(
+                &added_path,
+                format!(
+                    "# Added Note {idx:02}\nBrand new PanyaForge incremental document {idx:02}.\n"
+                ),
+            )
+            .unwrap();
+        }
+
+        let mutated = sync_watched_paths_once(&paths, &cfg).unwrap();
+        assert_eq!(mutated.delta.added.len(), 3);
+        assert_eq!(mutated.delta.modified.len(), 5);
+        assert_eq!(mutated.delta.removed.len(), 5);
+        assert_eq!(mutated.delta.unchanged, 140);
+        assert_eq!(mutated.delta.excluded_skipped, 5);
+        assert_eq!(mutated.docs_updated, 8);
+        assert_eq!(mutated.docs_removed, 5);
+        assert!(mutated.rag_chunks_synced >= 148);
+        assert_eq!(load_documents(&paths).unwrap().len(), 148);
+        assert_eq!(load_watch_state(&paths).unwrap().files.len(), 148);
+
+        // 4. Subsequent steady-state pass settles cleanly at 148 unchanged files.
+        let settled = sync_watched_paths_once(&paths, &cfg).unwrap();
+        assert!(settled.delta.added.is_empty());
+        assert!(settled.delta.modified.is_empty());
+        assert!(settled.delta.removed.is_empty());
+        assert_eq!(settled.delta.unchanged, 148);
+        assert_eq!(settled.delta.excluded_skipped, 5);
+        assert_eq!(settled.docs_updated, 0);
+        assert_eq!(settled.docs_removed, 0);
+        assert_eq!(settled.rag_chunks_synced, 0);
     }
 }

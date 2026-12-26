@@ -1080,4 +1080,354 @@ mod tests {
         assert!(after_p6.iter().all(|e| e.id != "bb-active-000"));
         assert!(after_p6.iter().any(|e| e.id == "bb-active-001"));
     }
+
+    #[test]
+    fn test_blackboard_high_churn_300_posts_cap_and_prune_invariants() {
+        const SCOPES: [&str; 4] = ["ns-alpha", "ns-beta", "ns-gamma", "ns-delta"];
+        const KINDS: [BlackboardKind; 5] = [
+            BlackboardKind::Finding,
+            BlackboardKind::TaskClaim,
+            BlackboardKind::Warning,
+            BlackboardKind::Artifact,
+            BlackboardKind::Question,
+        ];
+        const TTLS: [Option<u32>; 7] = [
+            Some(0),
+            Some(1),
+            Some(30),
+            Some(240),
+            Some(1_440),
+            Some(999_999),
+            None,
+        ];
+        const SEED_EXPIRED: usize = 50;
+        const SEED_RESOLVED: usize = 40;
+        const SEED_ACTIVE: usize = 210;
+        const TOTAL_POSTS: usize = 300;
+        const EXPIRE_ACTIVE_PER_SCOPE: usize = 15;
+        const EXPIRE_RESOLVED_PER_SCOPE: usize = 10;
+
+        let dir = tempdir().unwrap();
+        let paths = test_paths(&dir);
+
+        // Pre-seed 300 entries (50 expired + 40 resolved + 210 active) across all 4 namespaces
+        // so that 300 additional posts cross MAX_BLACKBOARD_ENTRIES (500) and exercise Tier 1
+        // expired auto-pruning as well as Tier 2 resolved-first cap eviction.
+        let seed_now = Utc::now();
+        let future = (seed_now + Duration::try_hours(6).unwrap()).to_rfc3339();
+        let past = (seed_now - Duration::try_minutes(15).unwrap()).to_rfc3339();
+
+        let make_seed = |id: String, scope: &str, offset_secs: i64, resolved: bool, expires: &str| {
+            let ts = (seed_now - Duration::try_seconds(offset_secs).unwrap()).to_rfc3339();
+            BlackboardEntry {
+                id,
+                scope: scope.to_string(),
+                agent: "seed-agent".to_string(),
+                kind: BlackboardKind::Finding,
+                title: "Seeded baseline entry".to_string(),
+                content: "Pre-seeded baseline content for churn test".to_string(),
+                tags: vec!["seed".to_string()],
+                resolved,
+                resolved_by: resolved.then(|| "seed-reviewer".to_string()),
+                created_at: ts.clone(),
+                updated_at: ts,
+                expires_at: expires.to_string(),
+            }
+        };
+
+        let mut seed = Vec::with_capacity(SEED_EXPIRED + SEED_RESOLVED + SEED_ACTIVE);
+        for i in 0..SEED_EXPIRED {
+            let offset = 10_000 - i64::try_from(i).unwrap();
+            seed.push(make_seed(
+                format!("bb-seed-exp-{i:03}"),
+                SCOPES[i % SCOPES.len()],
+                offset,
+                false,
+                &past,
+            ));
+        }
+        for i in 0..SEED_RESOLVED {
+            let offset = 8_000 - i64::try_from(i).unwrap();
+            seed.push(make_seed(
+                format!("bb-seed-res-{i:03}"),
+                SCOPES[i % SCOPES.len()],
+                offset,
+                true,
+                &future,
+            ));
+        }
+        for i in 0..SEED_ACTIVE {
+            let offset = 6_000 - i64::try_from(i).unwrap();
+            seed.push(make_seed(
+                format!("bb-seed-act-{i:03}"),
+                SCOPES[i % SCOPES.len()],
+                offset,
+                false,
+                &future,
+            ));
+        }
+        save_entries(&paths, &seed).unwrap();
+
+        // High-churn phase: 300 posts across 4 namespaces with mixed TTLs, kinds, and resolutions.
+        let mut recent_active_ids = Vec::new();
+        for i in 0..TOTAL_POSTS {
+            let scope = SCOPES[i % SCOPES.len()];
+            let kind = KINDS[i % KINDS.len()];
+            let ttl_minutes = TTLS[i % TTLS.len()];
+
+            let entry = post_blackboard(
+                &paths,
+                BlackboardPostRequest {
+                    scope: Some(scope.to_string()),
+                    agent: Some(format!("agent-{}", i % 5)),
+                    kind: Some(kind),
+                    title: format!("Churn entry {i} in {scope}"),
+                    content: format!("High-churn payload #{i} for namespace {scope}"),
+                    tags: vec![scope.to_string(), format!("batch-{}", i / 50)],
+                    ttl_minutes,
+                },
+            )
+            .unwrap();
+
+            // Verify TTL clamping on every post.
+            let expected_ttl = ttl_minutes
+                .unwrap_or(DEFAULT_TTL_MINUTES)
+                .clamp(MIN_TTL_MINUTES, MAX_TTL_MINUTES);
+            let actual_delta = parse_timestamp(&entry.expires_at).unwrap()
+                - parse_timestamp(&entry.created_at).unwrap();
+            assert_eq!(
+                actual_delta,
+                Duration::try_minutes(i64::from(expected_ttl)).unwrap()
+            );
+
+            // Resolve one-third of posted entries (coprime to 4 scopes -> 25 per namespace).
+            if i % 3 == 1 {
+                let allowed = [scope.to_string()];
+                let resolved = resolve_blackboard_entry(
+                    &paths,
+                    &entry.id,
+                    Some("churn-resolver"),
+                    Some(&allowed),
+                )
+                .unwrap();
+                assert!(resolved.resolved);
+                assert_eq!(resolved.resolved_by.as_deref(), Some("churn-resolver"));
+            } else if i >= TOTAL_POSTS - 20 {
+                recent_active_ids.push(entry.id);
+            }
+
+            // Invariant: persisted store NEVER exceeds MAX_BLACKBOARD_ENTRIES after any post.
+            let on_disk = load_entries(&paths).unwrap();
+            assert!(
+                on_disk.len() <= MAX_BLACKBOARD_ENTRIES,
+                "store exceeded MAX_BLACKBOARD_ENTRIES ({MAX_BLACKBOARD_ENTRIES}) at post {i}: {}",
+                on_disk.len()
+            );
+        }
+
+        // Post-churn cap & eviction invariants.
+        let after_churn = load_entries(&paths).unwrap();
+        assert_eq!(after_churn.len(), MAX_BLACKBOARD_ENTRIES);
+
+        let unique_ids: HashSet<&str> = after_churn.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(unique_ids.len(), after_churn.len(), "duplicate IDs found");
+
+        // Tier 1 pruned all 50 pre-seeded expired entries; Tier 2 evicted all 40 pre-seeded
+        // resolved entries before touching recent active posts.
+        assert!(after_churn
+            .iter()
+            .all(|e| !e.id.starts_with("bb-seed-exp-")));
+        assert!(after_churn
+            .iter()
+            .all(|e| !e.id.starts_with("bb-seed-res-")));
+        for recent_id in &recent_active_ids {
+            assert!(
+                unique_ids.contains(recent_id.as_str()),
+                "recent active entry {recent_id} should not have been evicted"
+            );
+        }
+
+        // Expiry & prune phase: expire 15 active + 10 resolved entries per namespace (100 total).
+        let mut mutated = after_churn;
+        let expired_ts = (Utc::now() - Duration::try_minutes(5).unwrap()).to_rfc3339();
+        let mut expired_ids = HashSet::new();
+        for scope in SCOPES {
+            let mut expired_active = 0usize;
+            let mut expired_resolved = 0usize;
+            for entry in &mut mutated {
+                if entry.scope != scope {
+                    continue;
+                }
+                if !entry.resolved && expired_active < EXPIRE_ACTIVE_PER_SCOPE {
+                    entry.expires_at.clone_from(&expired_ts);
+                    expired_ids.insert(entry.id.clone());
+                    expired_active += 1;
+                } else if entry.resolved && expired_resolved < EXPIRE_RESOLVED_PER_SCOPE {
+                    entry.expires_at.clone_from(&expired_ts);
+                    expired_ids.insert(entry.id.clone());
+                    expired_resolved += 1;
+                }
+            }
+            assert_eq!(
+                expired_active, EXPIRE_ACTIVE_PER_SCOPE,
+                "expected {EXPIRE_ACTIVE_PER_SCOPE} active entries to expire in {scope}"
+            );
+            assert_eq!(
+                expired_resolved, EXPIRE_RESOLVED_PER_SCOPE,
+                "expected {EXPIRE_RESOLVED_PER_SCOPE} resolved entries to expire in {scope}"
+            );
+        }
+        let expected_expired =
+            (EXPIRE_ACTIVE_PER_SCOPE + EXPIRE_RESOLVED_PER_SCOPE) * SCOPES.len();
+        assert_eq!(expired_ids.len(), expected_expired);
+        save_entries(&paths, &mutated).unwrap();
+
+        // Before explicit prune, listings must automatically exclude every expired entry.
+        let visible_before_prune =
+            list_blackboard(&paths, None, true, MAX_BLACKBOARD_ENTRIES).unwrap();
+        assert_eq!(
+            visible_before_prune.len(),
+            MAX_BLACKBOARD_ENTRIES - expected_expired
+        );
+        assert!(visible_before_prune
+            .iter()
+            .all(|e| !expired_ids.contains(&e.id)));
+
+        // Explicit prune removes all expired entries atomically and is idempotent.
+        let pruned_count = prune_expired_blackboard(&paths).unwrap();
+        assert_eq!(pruned_count, expected_expired);
+        assert_eq!(prune_expired_blackboard(&paths).unwrap(), 0);
+
+        let after_prune = load_entries(&paths).unwrap();
+        assert_eq!(after_prune.len(), MAX_BLACKBOARD_ENTRIES - expected_expired);
+        let check_now = Utc::now();
+        assert!(after_prune
+            .iter()
+            .all(|e| !expired_ids.contains(&e.id) && !is_expired(e, check_now)));
+
+        // Scoped listing isolation: 100% isolation across every namespace.
+        for scope in SCOPES {
+            let allowed = [scope.to_string()];
+            let expected_all_count = after_prune.iter().filter(|e| e.scope == scope).count();
+            let expected_active_count = after_prune
+                .iter()
+                .filter(|e| e.scope == scope && !e.resolved)
+                .count();
+            assert!(
+                expected_active_count > 0,
+                "namespace {scope} should retain active entries after churn and prune"
+            );
+            assert!(
+                expected_all_count > expected_active_count,
+                "namespace {scope} should retain resolved entries after churn and prune"
+            );
+
+            let scoped_all =
+                list_blackboard_scoped(&paths, None, true, MAX_BLACKBOARD_ENTRIES, Some(&allowed))
+                    .unwrap();
+            assert_eq!(scoped_all.len(), expected_all_count);
+            assert!(scoped_all
+                .iter()
+                .all(|e| e.scope.eq_ignore_ascii_case(scope)));
+            for pair in scoped_all.windows(2) {
+                assert_ne!(
+                    entry_newest_first_cmp(&pair[0], &pair[1]),
+                    Ordering::Greater,
+                    "scoped listing must be sorted newest-first"
+                );
+            }
+
+            let scoped_active = list_blackboard_scoped(
+                &paths,
+                None,
+                false,
+                MAX_BLACKBOARD_ENTRIES,
+                Some(&allowed),
+            )
+            .unwrap();
+            assert_eq!(scoped_active.len(), expected_active_count);
+            assert!(scoped_active
+                .iter()
+                .all(|e| e.scope.eq_ignore_ascii_case(scope) && !e.resolved));
+
+            // Case-insensitive explicit scope request returns identical entries.
+            let upper_scope = scope.to_ascii_uppercase();
+            let explicit_upper = list_blackboard_scoped(
+                &paths,
+                Some(&upper_scope),
+                true,
+                MAX_BLACKBOARD_ENTRIES,
+                Some(&allowed),
+            )
+            .unwrap();
+            let all_ids: Vec<&str> = scoped_all.iter().map(|e| e.id.as_str()).collect();
+            let upper_ids: Vec<&str> = explicit_upper.iter().map(|e| e.id.as_str()).collect();
+            assert_eq!(all_ids, upper_ids);
+
+            // Cross-namespace listing and resolution must fail closed.
+            for other in SCOPES.into_iter().filter(|&s| s != scope) {
+                let err = list_blackboard_scoped(&paths, Some(other), true, 50, Some(&allowed))
+                    .unwrap_err();
+                assert!(
+                    err.to_string().contains("forbidden"),
+                    "expected forbidden error for {other} under {scope}, got: {err}"
+                );
+
+                if let Some(target) = after_prune
+                    .iter()
+                    .find(|e| e.scope == other && !e.resolved)
+                {
+                    let res_err = resolve_blackboard_entry(
+                        &paths,
+                        &target.id,
+                        Some("intruder"),
+                        Some(&allowed),
+                    )
+                    .unwrap_err();
+                    assert!(
+                        res_err
+                            .to_string()
+                            .contains("forbidden: blackboard entry outside allowed scopes"),
+                        "unexpected cross-scope resolve error: {res_err}"
+                    );
+                }
+            }
+        }
+
+        // Verify rejected cross-scope resolves never mutated persisted state.
+        let final_on_disk = load_entries(&paths).unwrap();
+        assert_eq!(final_on_disk.len(), after_prune.len());
+        assert_eq!(
+            final_on_disk.iter().filter(|e| e.resolved).count(),
+            after_prune.iter().filter(|e| e.resolved).count()
+        );
+
+        // Multi-scope allowlist returns exact union of allowed namespaces and rejects others.
+        let multi_allowed = ["ns-alpha".to_string(), "ns-gamma".to_string()];
+        let multi_list = list_blackboard_scoped(
+            &paths,
+            None,
+            true,
+            MAX_BLACKBOARD_ENTRIES,
+            Some(&multi_allowed),
+        )
+        .unwrap();
+        let expected_multi_count = after_prune
+            .iter()
+            .filter(|e| matches!(e.scope.as_str(), "ns-alpha" | "ns-gamma"))
+            .count();
+        assert_eq!(multi_list.len(), expected_multi_count);
+        assert!(multi_list
+            .iter()
+            .all(|e| matches!(e.scope.as_str(), "ns-alpha" | "ns-gamma")));
+        assert!(
+            list_blackboard_scoped(&paths, Some("ns-beta"), true, 50, Some(&multi_allowed))
+                .is_err()
+        );
+        assert!(
+            list_blackboard_scoped(&paths, Some("ns-delta"), true, 50, Some(&multi_allowed))
+                .is_err()
+        );
+        assert!(list_blackboard_scoped(&paths, None, true, 50, Some(&[])).is_err());
+    }
 }

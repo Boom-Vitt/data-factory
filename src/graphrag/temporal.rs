@@ -9,7 +9,7 @@
 use anyhow::{anyhow, bail, Result};
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::brain::types::{
     GraphClaim, GraphCommunity, GraphEdge, GraphEntity, KnowledgeGraphSnapshot,
@@ -304,19 +304,560 @@ struct DisputeCandidate {
     newer_target_name: String,
 }
 
-fn is_fact_valid_at(fact: &TemporalFact, as_of: DateTime<Utc>) -> bool {
-    if parse_fact_ts(&fact.valid_from).is_some_and(|vf| vf > as_of) {
+fn is_parsed_fact_valid_at(
+    valid_from: Option<DateTime<Utc>>,
+    valid_to: Option<DateTime<Utc>>,
+    as_of: DateTime<Utc>,
+) -> bool {
+    if valid_from.is_some_and(|vf| vf > as_of) {
         return false;
     }
-    if fact
-        .valid_to
-        .as_deref()
-        .and_then(parse_fact_ts)
-        .is_some_and(|vt| as_of >= vt)
-    {
+    if valid_to.is_some_and(|vt| as_of >= vt) {
         return false;
     }
     true
+}
+
+fn is_fact_valid_at(fact: &TemporalFact, as_of: DateTime<Utc>) -> bool {
+    is_parsed_fact_valid_at(
+        parse_fact_ts(&fact.valid_from),
+        fact.valid_to.as_deref().and_then(parse_fact_ts),
+        as_of,
+    )
+}
+
+#[derive(Default)]
+struct TimeBucket {
+    undated: Vec<usize>,
+    dated: Vec<(DateTime<Utc>, usize)>,
+}
+
+impl TimeBucket {
+    fn push(&mut self, idx: usize, ts: Option<DateTime<Utc>>) {
+        match ts {
+            Some(dt) => self.dated.push((dt, idx)),
+            None => self.undated.push(idx),
+        }
+    }
+
+    fn sort(&mut self) {
+        self.dated.sort_unstable();
+    }
+}
+
+struct ResolutionSink {
+    best_supersede: Vec<Option<SupersedeCandidate>>,
+    dispute_list: Vec<DisputeCandidate>,
+}
+
+impl ResolutionSink {
+    fn new(len: usize) -> Self {
+        let mut best_supersede = Vec::with_capacity(len);
+        best_supersede.resize_with(len, || None);
+        Self {
+            best_supersede,
+            dispute_list: Vec::new(),
+        }
+    }
+
+    fn consider_supersede(
+        &mut self,
+        metas: &[EdgeMeta<'_>],
+        older_idx: usize,
+        cand: SupersedeCandidate,
+    ) {
+        let replace = match &self.best_supersede[older_idx] {
+            None => true,
+            Some(cur) => {
+                let cand_meta = &metas[cand.newer_idx];
+                let cur_meta = &metas[cur.newer_idx];
+                (cand_meta.valid_from_ts, cand_meta.edge.id.as_str())
+                    < (cur_meta.valid_from_ts, cur_meta.edge.id.as_str())
+            }
+        };
+        if replace {
+            self.best_supersede[older_idx] = Some(cand);
+        }
+    }
+
+    fn push_dispute(&mut self, dispute: DisputeCandidate) {
+        self.dispute_list.push(dispute);
+    }
+}
+
+#[derive(Default)]
+struct AcNode {
+    next: Vec<(u8, usize)>,
+    fail: usize,
+    outputs: Vec<usize>,
+    dict_link: usize,
+}
+
+impl AcNode {
+    fn child(&self, b: u8) -> Option<usize> {
+        self.next
+            .binary_search_by_key(&b, |&(k, _)| k)
+            .ok()
+            .map(|pos| self.next[pos].1)
+    }
+
+    fn insert_child(&mut self, b: u8, next_state: usize) {
+        match self.next.binary_search_by_key(&b, |&(k, _)| k) {
+            Ok(pos) => self.next[pos].1 = next_state,
+            Err(pos) => self.next.insert(pos, (b, next_state)),
+        }
+    }
+}
+
+/// Compact byte-level Aho-Corasick automaton for matching entity target needles
+/// against evidence text in `O(|evidence| + matches)` time on high-degree hub subjects.
+struct NeedleAutomaton {
+    nodes: Vec<AcNode>,
+}
+
+impl NeedleAutomaton {
+    fn build(target_needles: &[&[String]]) -> Self {
+        let mut nodes = vec![AcNode::default()];
+        for (target_slot, needles) in target_needles.iter().enumerate() {
+            for needle in *needles {
+                if needle.is_empty() {
+                    continue;
+                }
+                let mut state = 0usize;
+                for &b in needle.as_bytes() {
+                    if let Some(next_state) = nodes[state].child(b) {
+                        state = next_state;
+                    } else {
+                        let next_state = nodes.len();
+                        nodes.push(AcNode::default());
+                        nodes[state].insert_child(b, next_state);
+                        state = next_state;
+                    }
+                }
+                if !nodes[state].outputs.contains(&target_slot) {
+                    nodes[state].outputs.push(target_slot);
+                }
+            }
+        }
+
+        let mut queue = VecDeque::new();
+        let root_children: Vec<(u8, usize)> = nodes[0].next.clone();
+        for (_, child) in root_children {
+            nodes[child].fail = 0;
+            nodes[child].dict_link = 0;
+            queue.push_back(child);
+        }
+
+        while let Some(u) = queue.pop_front() {
+            let children: Vec<(u8, usize)> = nodes[u].next.clone();
+            let u_fail = nodes[u].fail;
+            for (b, v) in children {
+                let mut f = u_fail;
+                while f != 0 && nodes[f].child(b).is_none() {
+                    f = nodes[f].fail;
+                }
+                let v_fail = nodes[f].child(b).unwrap_or(0);
+                nodes[v].fail = v_fail;
+                nodes[v].dict_link = if !nodes[v_fail].outputs.is_empty() {
+                    v_fail
+                } else {
+                    nodes[v_fail].dict_link
+                };
+                queue.push_back(v);
+            }
+        }
+
+        Self { nodes }
+    }
+
+    fn find_matching_targets(
+        &self,
+        haystack: &str,
+        matched: &mut Vec<usize>,
+        seen_stamp: &mut [usize],
+        stamp: usize,
+    ) {
+        matched.clear();
+        if haystack.is_empty() || self.nodes.len() <= 1 {
+            return;
+        }
+        let mut state = 0usize;
+        for &b in haystack.as_bytes() {
+            while state != 0 && self.nodes[state].child(b).is_none() {
+                state = self.nodes[state].fail;
+            }
+            state = self.nodes[state].child(b).unwrap_or(0);
+
+            let mut out_state = if !self.nodes[state].outputs.is_empty() {
+                state
+            } else {
+                self.nodes[state].dict_link
+            };
+            while out_state != 0 {
+                for &slot in &self.nodes[out_state].outputs {
+                    if seen_stamp[slot] != stamp {
+                        seen_stamp[slot] = stamp;
+                        matched.push(slot);
+                    }
+                }
+                out_state = self.nodes[out_state].dict_link;
+            }
+        }
+    }
+}
+
+struct RsTargetSummary<'a> {
+    undated_first_target: Option<&'a str>,
+    undated_has_two_targets: bool,
+    dated_first: Option<(DateTime<Utc>, &'a str)>,
+    dated_second_distinct: Option<DateTime<Utc>>,
+}
+
+impl<'a> RsTargetSummary<'a> {
+    fn from_bucket(bucket: &TimeBucket, metas: &[EdgeMeta<'a>]) -> Self {
+        let mut undated_first_target: Option<&'a str> = None;
+        let mut undated_has_two_targets = false;
+        for &idx in &bucket.undated {
+            let tid = metas[idx].edge.target_id.as_str();
+            match undated_first_target {
+                None => undated_first_target = Some(tid),
+                Some(first) if first != tid => {
+                    undated_has_two_targets = true;
+                    break;
+                }
+                Some(_) => {}
+            }
+        }
+
+        let mut dated_first: Option<(DateTime<Utc>, &'a str)> = None;
+        let mut dated_second_distinct: Option<DateTime<Utc>> = None;
+        for &(ts, idx) in &bucket.dated {
+            let tid = metas[idx].edge.target_id.as_str();
+            match dated_first {
+                None => dated_first = Some((ts, tid)),
+                Some((_, first_tid)) if first_tid != tid => {
+                    dated_second_distinct = Some(ts);
+                    break;
+                }
+                Some(_) => {}
+            }
+        }
+
+        Self {
+            undated_first_target,
+            undated_has_two_targets,
+            dated_first,
+            dated_second_distinct,
+        }
+    }
+
+    fn has_eligible_other_target(&self, b_target: &str, b_ts: Option<DateTime<Utc>>) -> bool {
+        if self.undated_has_two_targets
+            || self.undated_first_target.is_some_and(|t0| t0 != b_target)
+        {
+            return true;
+        }
+        if let Some((ts0, t0)) = self.dated_first {
+            if t0 != b_target {
+                return compare_edge_times(Some(ts0), b_ts) != TemporalOrder::APostdatesB;
+            }
+            if let Some(ts1) = self.dated_second_distinct {
+                return compare_edge_times(Some(ts1), b_ts) != TemporalOrder::APostdatesB;
+            }
+        }
+        false
+    }
+}
+
+fn apply_bucket_for_trigger(
+    bucket: &TimeBucket,
+    b: &EdgeMeta<'_>,
+    family: &'static str,
+    b_target_name: &str,
+    metas: &[EdgeMeta<'_>],
+    sink: &mut ResolutionSink,
+) -> bool {
+    let mut any_matched = false;
+
+    for &a_idx in &bucket.undated {
+        any_matched = true;
+        sink.push_dispute(DisputeCandidate {
+            older_idx: a_idx,
+            newer_idx: b.idx,
+            family,
+            newer_target_name: b_target_name.to_string(),
+        });
+    }
+
+    match b.valid_from_ts {
+        None => {
+            for &(_, a_idx) in &bucket.dated {
+                any_matched = true;
+                sink.push_dispute(DisputeCandidate {
+                    older_idx: a_idx,
+                    newer_idx: b.idx,
+                    family,
+                    newer_target_name: b_target_name.to_string(),
+                });
+            }
+        }
+        Some(tb) => {
+            let sup_end = bucket.dated.partition_point(|&(ta, _)| {
+                compare_edge_times(Some(ta), Some(tb)) == TemporalOrder::BPostdatesA
+            });
+            let disp_end = bucket.dated.partition_point(|&(ta, _)| {
+                compare_edge_times(Some(ta), Some(tb)) != TemporalOrder::APostdatesB
+            });
+            if disp_end > 0 {
+                any_matched = true;
+            }
+            for &(_, a_idx) in &bucket.dated[..sup_end] {
+                sink.consider_supersede(
+                    metas,
+                    a_idx,
+                    SupersedeCandidate {
+                        newer_idx: b.idx,
+                        family,
+                        newer_target_name: b_target_name.to_string(),
+                        valid_to: b.valid_from_str.clone(),
+                    },
+                );
+            }
+            for &(_, a_idx) in &bucket.dated[sup_end..disp_end] {
+                sink.push_dispute(DisputeCandidate {
+                    older_idx: a_idx,
+                    newer_idx: b.idx,
+                    family,
+                    newer_target_name: b_target_name.to_string(),
+                });
+            }
+        }
+    }
+
+    any_matched
+}
+
+fn emit_unnamed_disputes(
+    bucket: &TimeBucket,
+    b: &EdgeMeta<'_>,
+    family: &'static str,
+    b_target_name: &str,
+    metas: &[EdgeMeta<'_>],
+    sink: &mut ResolutionSink,
+) {
+    let b_target = b.edge.target_id.as_str();
+    for &a_idx in &bucket.undated {
+        if metas[a_idx].edge.target_id.as_str() == b_target {
+            continue;
+        }
+        sink.push_dispute(DisputeCandidate {
+            older_idx: a_idx,
+            newer_idx: b.idx,
+            family,
+            newer_target_name: b_target_name.to_string(),
+        });
+    }
+
+    let slice = match b.valid_from_ts {
+        None => bucket.dated.as_slice(),
+        Some(tb) => {
+            let sup_end = bucket.dated.partition_point(|&(ta, _)| {
+                compare_edge_times(Some(ta), Some(tb)) == TemporalOrder::BPostdatesA
+            });
+            let disp_end = bucket.dated.partition_point(|&(ta, _)| {
+                compare_edge_times(Some(ta), Some(tb)) != TemporalOrder::APostdatesB
+            });
+            &bucket.dated[sup_end..disp_end]
+        }
+    };
+
+    for &(_, a_idx) in slice {
+        if metas[a_idx].edge.target_id.as_str() == b_target {
+            continue;
+        }
+        sink.push_dispute(DisputeCandidate {
+            older_idx: a_idx,
+            newer_idx: b.idx,
+            family,
+            newer_target_name: b_target_name.to_string(),
+        });
+    }
+}
+
+fn resolve_unnamed_dated_supersedes(
+    bucket: &TimeBucket,
+    trigger_indices: &mut [usize],
+    family: &'static str,
+    metas: &[EdgeMeta<'_>],
+    facts: &[TemporalFact],
+    sink: &mut ResolutionSink,
+) {
+    if bucket.dated.is_empty() || trigger_indices.is_empty() {
+        return;
+    }
+
+    trigger_indices.sort_by(|&x, &y| {
+        metas[x]
+            .valid_from_ts
+            .cmp(&metas[y].valid_from_ts)
+            .then_with(|| metas[x].edge.id.cmp(&metas[y].edge.id))
+    });
+
+    // suffix_second[i] is the earliest index j > i with a different target_id than trigger_indices[i].
+    let mut suffix_second: Vec<Option<usize>> = vec![None; trigger_indices.len()];
+    for i in (0..trigger_indices.len().saturating_sub(1)).rev() {
+        if metas[trigger_indices[i + 1]].edge.target_id != metas[trigger_indices[i]].edge.target_id
+        {
+            suffix_second[i] = Some(i + 1);
+        } else {
+            suffix_second[i] = suffix_second[i + 1];
+        }
+    }
+
+    let mut ptr = 0usize;
+    for &(ta, a_idx) in &bucket.dated {
+        while ptr < trigger_indices.len()
+            && compare_edge_times(Some(ta), metas[trigger_indices[ptr]].valid_from_ts)
+                != TemporalOrder::BPostdatesA
+        {
+            ptr += 1;
+        }
+        if ptr >= trigger_indices.len() {
+            break;
+        }
+
+        let a_target = metas[a_idx].edge.target_id.as_str();
+        let winner_pos = if metas[trigger_indices[ptr]].edge.target_id.as_str() != a_target {
+            Some(ptr)
+        } else {
+            suffix_second[ptr]
+        };
+
+        if let Some(pos) = winner_pos {
+            let b_idx = trigger_indices[pos];
+            sink.consider_supersede(
+                metas,
+                a_idx,
+                SupersedeCandidate {
+                    newer_idx: b_idx,
+                    family,
+                    newer_target_name: facts[b_idx].target_name.clone(),
+                    valid_to: metas[b_idx].valid_from_str.clone(),
+                },
+            );
+        }
+    }
+}
+
+fn resolve_same_target_family(
+    bucket: &TimeBucket,
+    trigger_indices: &[usize],
+    family: &'static str,
+    metas: &[EdgeMeta<'_>],
+    facts: &[TemporalFact],
+    sink: &mut ResolutionSink,
+) {
+    if (bucket.undated.is_empty() && bucket.dated.is_empty()) || trigger_indices.is_empty() {
+        return;
+    }
+
+    let mut dated_triggers: Vec<usize> = Vec::new();
+    for &b_idx in trigger_indices {
+        let b = &metas[b_idx];
+        let b_target_name = &facts[b_idx].target_name;
+
+        for &a_idx in &bucket.undated {
+            sink.push_dispute(DisputeCandidate {
+                older_idx: a_idx,
+                newer_idx: b_idx,
+                family,
+                newer_target_name: b_target_name.clone(),
+            });
+        }
+
+        match b.valid_from_ts {
+            None => {
+                for &(_, a_idx) in &bucket.dated {
+                    sink.push_dispute(DisputeCandidate {
+                        older_idx: a_idx,
+                        newer_idx: b_idx,
+                        family,
+                        newer_target_name: b_target_name.clone(),
+                    });
+                }
+            }
+            Some(tb) => {
+                dated_triggers.push(b_idx);
+                let sup_end = bucket.dated.partition_point(|&(ta, _)| {
+                    compare_edge_times(Some(ta), Some(tb)) == TemporalOrder::BPostdatesA
+                });
+                let disp_end = bucket.dated.partition_point(|&(ta, _)| {
+                    compare_edge_times(Some(ta), Some(tb)) != TemporalOrder::APostdatesB
+                });
+                for &(_, a_idx) in &bucket.dated[sup_end..disp_end] {
+                    sink.push_dispute(DisputeCandidate {
+                        older_idx: a_idx,
+                        newer_idx: b_idx,
+                        family,
+                        newer_target_name: b_target_name.clone(),
+                    });
+                }
+            }
+        }
+    }
+
+    if bucket.dated.is_empty() || dated_triggers.is_empty() {
+        return;
+    }
+
+    dated_triggers.sort_by(|&x, &y| {
+        metas[x]
+            .valid_from_ts
+            .cmp(&metas[y].valid_from_ts)
+            .then_with(|| metas[x].edge.id.cmp(&metas[y].edge.id))
+    });
+
+    let mut ptr = 0usize;
+    for &(ta, a_idx) in &bucket.dated {
+        while ptr < dated_triggers.len()
+            && compare_edge_times(Some(ta), metas[dated_triggers[ptr]].valid_from_ts)
+                != TemporalOrder::BPostdatesA
+        {
+            ptr += 1;
+        }
+        if ptr >= dated_triggers.len() {
+            break;
+        }
+        let b_idx = dated_triggers[ptr];
+        sink.consider_supersede(
+            metas,
+            a_idx,
+            SupersedeCandidate {
+                newer_idx: b_idx,
+                family,
+                newer_target_name: facts[b_idx].target_name.clone(),
+                valid_to: metas[b_idx].valid_from_str.clone(),
+            },
+        );
+    }
+}
+
+#[derive(Default)]
+struct FamilyBuckets {
+    rs: TimeBucket,
+    own: TimeBucket,
+}
+
+#[derive(Default)]
+struct FamilyTriggers {
+    rs: Vec<usize>,
+    own: Vec<usize>,
+}
+
+struct Pass2Trigger {
+    b_idx: usize,
+    require_diff_source: bool,
+    new_target_name: String,
 }
 
 /// Analyze a knowledge graph snapshot along valid-time and transaction-time axes.
@@ -334,7 +875,7 @@ pub fn analyze_bitemporal_graph(snapshot: &KnowledgeGraphSnapshot) -> BiTemporal
     let mut metas: Vec<EdgeMeta<'_>> = Vec::with_capacity(snapshot.edges.len());
     let mut facts: Vec<TemporalFact> = Vec::with_capacity(snapshot.edges.len());
     let mut by_source: HashMap<&str, Vec<usize>> = HashMap::new();
-    let mut by_target: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut assertive_by_target: HashMap<&str, TimeBucket> = HashMap::new();
 
     for (idx, edge) in snapshot.edges.iter().enumerate() {
         let norm_rel = normalize_relation(&edge.relation);
@@ -378,7 +919,13 @@ pub fn analyze_bitemporal_graph(snapshot: &KnowledgeGraphSnapshot) -> BiTemporal
         });
 
         by_source.entry(edge.source_id.as_str()).or_default().push(idx);
-        by_target.entry(edge.target_id.as_str()).or_default().push(idx);
+        if is_assertive_relation(&norm_rel) && matches!(family, Some("runtime_stack" | "ownership"))
+        {
+            assertive_by_target
+                .entry(edge.target_id.as_str())
+                .or_default()
+                .push(idx, valid_from_ts);
+        }
 
         metas.push(EdgeMeta {
             idx,
@@ -393,11 +940,14 @@ pub fn analyze_bitemporal_graph(snapshot: &KnowledgeGraphSnapshot) -> BiTemporal
         });
     }
 
-    let mut supersede_map: HashMap<usize, Vec<SupersedeCandidate>> = HashMap::new();
-    let mut dispute_list: Vec<DisputeCandidate> = Vec::new();
+    let mut sink = ResolutionSink::new(metas.len());
+    let mut needles_cache: HashMap<&str, Vec<String>> = HashMap::new();
 
-    // Pass 1: Same-subject supersede and contradiction detection.
+    // Pass 1: Same-subject supersede and contradiction detection (`O(E log E)` per hub).
     for edges_of_subject in by_source.values() {
+        let mut pass1a_triggers: Vec<usize> = Vec::new();
+        let mut pass1b_triggers: HashMap<&str, FamilyTriggers> = HashMap::new();
+
         for &b_idx in edges_of_subject {
             let b = &metas[b_idx];
             let b_is_explicit = is_explicit_supersede_relation(&b.norm_rel);
@@ -410,216 +960,428 @@ pub fn analyze_bitemporal_graph(snapshot: &KnowledgeGraphSnapshot) -> BiTemporal
                 continue;
             }
 
-            let b_target_name = resolve_entity_name(&entities_by_id, &b.edge.target_id);
-
-            // 1a. Same subject, different target.
             if b_is_explicit || b_is_evidence_trigger {
-                let mut eligible: Vec<usize> = Vec::new();
-                for &a_idx in edges_of_subject {
-                    if a_idx == b_idx {
-                        continue;
+                pass1a_triggers.push(b_idx);
+            }
+
+            if b_is_deprecated || b.norm_rel == "REPLACED_BY" {
+                let entry = pass1b_triggers
+                    .entry(b.edge.target_id.as_str())
+                    .or_default();
+                entry.rs.push(b_idx);
+                entry.own.push(b_idx);
+            } else if b.has_self_negation_phrase {
+                match b.family {
+                    Some("runtime_stack") => {
+                        pass1b_triggers
+                            .entry(b.edge.target_id.as_str())
+                            .or_default()
+                            .rs
+                            .push(b_idx);
                     }
-                    let a = &metas[a_idx];
-                    if a.edge.target_id == b.edge.target_id {
-                        continue;
+                    Some("ownership") => {
+                        pass1b_triggers
+                            .entry(b.edge.target_id.as_str())
+                            .or_default()
+                            .own
+                            .push(b_idx);
                     }
-                    if !is_assertive_relation(&a.norm_rel) {
-                        continue;
-                    }
-                    let family_matches = if b_is_explicit {
-                        matches!(a.family, Some("runtime_stack" | "ownership"))
-                    } else {
-                        a.family == b.family
-                            && matches!(a.family, Some("runtime_stack" | "ownership"))
-                    };
-                    if !family_matches {
-                        continue;
-                    }
-                    if compare_edge_times(a.valid_from_ts, b.valid_from_ts)
-                        == TemporalOrder::APostdatesB
-                    {
-                        continue;
-                    }
-                    eligible.push(a_idx);
+                    _ => {}
                 }
+            }
+        }
 
-                // If B's evidence names specific sibling target(s), narrow to those targets
-                // so unrelated stack dependencies stay Active. Otherwise, if B belongs to
-                // `runtime_stack` and sibling `runtime_stack` candidates exist, keep `ownership`
-                // edges untouched.
-                let any_target_named = eligible.iter().any(|&a_idx| {
-                    let needles =
-                        entity_match_needles(&entities_by_id, &metas[a_idx].edge.target_id);
-                    evidence_mentions_entity(&b.evidence_lower, &needles)
+        if pass1a_triggers.is_empty() && pass1b_triggers.is_empty() {
+            continue;
+        }
+
+        // 1a. Same subject, different target.
+        if !pass1a_triggers.is_empty() {
+            let mut rs_bucket = TimeBucket::default();
+            let mut own_bucket = TimeBucket::default();
+            let mut targets: Vec<&str> = Vec::new();
+            let mut target_slot_by_id: HashMap<&str, usize> = HashMap::new();
+            let mut per_target_rs: Vec<TimeBucket> = Vec::new();
+            let mut per_target_own: Vec<TimeBucket> = Vec::new();
+
+            for &a_idx in edges_of_subject {
+                let a = &metas[a_idx];
+                if !is_assertive_relation(&a.norm_rel) {
+                    continue;
+                }
+                let family = match a.family {
+                    Some(f @ ("runtime_stack" | "ownership")) => f,
+                    _ => continue,
+                };
+                let tid = a.edge.target_id.as_str();
+                let slot = *target_slot_by_id.entry(tid).or_insert_with(|| {
+                    let s = targets.len();
+                    targets.push(tid);
+                    per_target_rs.push(TimeBucket::default());
+                    per_target_own.push(TimeBucket::default());
+                    s
                 });
-                let prefer_runtime_stack = !any_target_named
-                    && b.family == Some("runtime_stack")
-                    && eligible
-                        .iter()
-                        .any(|&a_idx| metas[a_idx].family == Some("runtime_stack"));
-
-                for a_idx in eligible {
-                    let a = &metas[a_idx];
-                    if any_target_named {
-                        let needles = entity_match_needles(&entities_by_id, &a.edge.target_id);
-                        if !evidence_mentions_entity(&b.evidence_lower, &needles) {
-                            continue;
-                        }
-                    } else if prefer_runtime_stack && a.family != Some("runtime_stack") {
-                        continue;
-                    }
-
-                    let family = a.family.unwrap_or("runtime_stack");
-                    match compare_edge_times(a.valid_from_ts, b.valid_from_ts) {
-                        TemporalOrder::BPostdatesA => {
-                            supersede_map.entry(a_idx).or_default().push(SupersedeCandidate {
-                                newer_idx: b_idx,
-                                family,
-                                newer_target_name: b_target_name.clone(),
-                                valid_to: b.valid_from_str.clone(),
-                            });
-                        }
-                        TemporalOrder::SimultaneousOrUndated => {
-                            dispute_list.push(DisputeCandidate {
-                                older_idx: a_idx,
-                                newer_idx: b_idx,
-                                family,
-                                newer_target_name: b_target_name.clone(),
-                            });
-                        }
-                        TemporalOrder::APostdatesB => {}
-                    }
+                if family == "runtime_stack" {
+                    rs_bucket.push(a_idx, a.valid_from_ts);
+                    per_target_rs[slot].push(a_idx, a.valid_from_ts);
+                } else {
+                    own_bucket.push(a_idx, a.valid_from_ts);
+                    per_target_own[slot].push(a_idx, a.valid_from_ts);
                 }
             }
 
-            // 1b. Same subject, same target explicit deprecation or negation.
-            let b_negates_same_target =
-                b_is_deprecated || b.norm_rel == "REPLACED_BY" || b.has_self_negation_phrase;
-            if b_negates_same_target {
-                for &a_idx in edges_of_subject {
-                    if a_idx == b_idx {
-                        continue;
-                    }
-                    let a = &metas[a_idx];
-                    if a.edge.target_id != b.edge.target_id {
-                        continue;
-                    }
-                    if !is_assertive_relation(&a.norm_rel) || a.has_self_negation_phrase {
-                        continue;
-                    }
-                    let compatible = b_is_deprecated
-                        || b.norm_rel == "REPLACED_BY"
-                        || (a.family == b.family
-                            && matches!(a.family, Some("runtime_stack" | "ownership")));
-                    if !compatible {
-                        continue;
-                    }
-                    let family = a.family.unwrap_or("status");
-                    match compare_edge_times(a.valid_from_ts, b.valid_from_ts) {
-                        TemporalOrder::BPostdatesA => {
-                            supersede_map.entry(a_idx).or_default().push(SupersedeCandidate {
-                                newer_idx: b_idx,
-                                family,
-                                newer_target_name: b_target_name.clone(),
-                                valid_to: b.valid_from_str.clone(),
-                            });
+            if !targets.is_empty() {
+                rs_bucket.sort();
+                own_bucket.sort();
+                for bucket in &mut per_target_rs {
+                    bucket.sort();
+                }
+                for bucket in &mut per_target_own {
+                    bucket.sort();
+                }
+
+                let rs_summary = RsTargetSummary::from_bucket(&rs_bucket, &metas);
+
+                for &tid in &targets {
+                    needles_cache
+                        .entry(tid)
+                        .or_insert_with(|| entity_match_needles(&entities_by_id, tid));
+                }
+
+                let target_needles: Vec<&[String]> = targets
+                    .iter()
+                    .map(|tid| needles_cache[tid].as_slice())
+                    .collect();
+                let automaton = if pass1a_triggers.len() > 1 && targets.len() > 8 {
+                    Some(NeedleAutomaton::build(&target_needles))
+                } else {
+                    None
+                };
+
+                let mut matched_slots: Vec<usize> = Vec::new();
+                let mut seen_stamp: Vec<usize> = vec![0; targets.len()];
+                let mut unnamed_rs_dated_triggers: Vec<usize> = Vec::new();
+                let mut unnamed_own_dated_triggers: Vec<usize> = Vec::new();
+
+                for (trigger_seq, &b_idx) in pass1a_triggers.iter().enumerate() {
+                    let b = &metas[b_idx];
+                    let b_is_explicit = is_explicit_supersede_relation(&b.norm_rel);
+                    let b_target_id = b.edge.target_id.as_str();
+                    let b_target_name = &facts[b_idx].target_name;
+
+                    let check_rs = b_is_explicit || b.family == Some("runtime_stack");
+                    let check_own = b_is_explicit || b.family == Some("ownership");
+
+                    if let Some(ac) = &automaton {
+                        ac.find_matching_targets(
+                            &b.evidence_lower,
+                            &mut matched_slots,
+                            &mut seen_stamp,
+                            trigger_seq + 1,
+                        );
+                    } else {
+                        matched_slots.clear();
+                        if !b.evidence_lower.is_empty() {
+                            for (slot, needles) in target_needles.iter().enumerate() {
+                                if evidence_mentions_entity(&b.evidence_lower, needles) {
+                                    matched_slots.push(slot);
+                                }
+                            }
                         }
-                        TemporalOrder::SimultaneousOrUndated => {
-                            dispute_list.push(DisputeCandidate {
-                                older_idx: a_idx,
-                                newer_idx: b_idx,
-                                family,
-                                newer_target_name: b_target_name.clone(),
-                            });
+                    }
+
+                    // If B's evidence names specific sibling target(s), narrow to those targets
+                    // so unrelated stack dependencies stay Active.
+                    let mut any_target_named = false;
+                    for &slot in &matched_slots {
+                        if targets[slot] == b_target_id {
+                            continue;
                         }
-                        TemporalOrder::APostdatesB => {}
+                        if check_rs
+                            && apply_bucket_for_trigger(
+                                &per_target_rs[slot],
+                                b,
+                                "runtime_stack",
+                                b_target_name,
+                                &metas,
+                                &mut sink,
+                            )
+                        {
+                            any_target_named = true;
+                        }
+                        if check_own
+                            && apply_bucket_for_trigger(
+                                &per_target_own[slot],
+                                b,
+                                "ownership",
+                                b_target_name,
+                                &metas,
+                                &mut sink,
+                            )
+                        {
+                            any_target_named = true;
+                        }
+                    }
+
+                    if any_target_named {
+                        continue;
+                    }
+
+                    // Otherwise, if B belongs to `runtime_stack` and sibling `runtime_stack`
+                    // candidates exist, keep `ownership` edges untouched.
+                    let prefer_runtime_stack = b.family == Some("runtime_stack")
+                        && rs_summary.has_eligible_other_target(b_target_id, b.valid_from_ts);
+                    let apply_rs = check_rs;
+                    let apply_own = check_own && !prefer_runtime_stack;
+
+                    if apply_rs {
+                        emit_unnamed_disputes(
+                            &rs_bucket,
+                            b,
+                            "runtime_stack",
+                            b_target_name,
+                            &metas,
+                            &mut sink,
+                        );
+                        if b.valid_from_ts.is_some() {
+                            unnamed_rs_dated_triggers.push(b_idx);
+                        }
+                    }
+                    if apply_own {
+                        emit_unnamed_disputes(
+                            &own_bucket,
+                            b,
+                            "ownership",
+                            b_target_name,
+                            &metas,
+                            &mut sink,
+                        );
+                        if b.valid_from_ts.is_some() {
+                            unnamed_own_dated_triggers.push(b_idx);
+                        }
                     }
                 }
+
+                resolve_unnamed_dated_supersedes(
+                    &rs_bucket,
+                    &mut unnamed_rs_dated_triggers,
+                    "runtime_stack",
+                    &metas,
+                    &facts,
+                    &mut sink,
+                );
+                resolve_unnamed_dated_supersedes(
+                    &own_bucket,
+                    &mut unnamed_own_dated_triggers,
+                    "ownership",
+                    &metas,
+                    &facts,
+                    &mut sink,
+                );
+            }
+        }
+
+        // 1b. Same subject, same target explicit deprecation or negation (`O(1)` target lookup).
+        if !pass1b_triggers.is_empty() {
+            let mut same_target_buckets: HashMap<&str, FamilyBuckets> = HashMap::new();
+            for &a_idx in edges_of_subject {
+                let a = &metas[a_idx];
+                if !is_assertive_relation(&a.norm_rel) || a.has_self_negation_phrase {
+                    continue;
+                }
+                let tid = a.edge.target_id.as_str();
+                if !pass1b_triggers.contains_key(tid) {
+                    continue;
+                }
+                let buckets = same_target_buckets.entry(tid).or_default();
+                match a.family {
+                    Some("runtime_stack") => buckets.rs.push(a_idx, a.valid_from_ts),
+                    Some("ownership") => buckets.own.push(a_idx, a.valid_from_ts),
+                    _ => {}
+                }
+            }
+
+            for (tid, mut buckets) in same_target_buckets {
+                let Some(triggers) = pass1b_triggers.get(tid) else {
+                    continue;
+                };
+                buckets.rs.sort();
+                buckets.own.sort();
+                resolve_same_target_family(
+                    &buckets.rs,
+                    &triggers.rs,
+                    "runtime_stack",
+                    &metas,
+                    &facts,
+                    &mut sink,
+                );
+                resolve_same_target_family(
+                    &buckets.own,
+                    &triggers.own,
+                    "ownership",
+                    &metas,
+                    &facts,
+                    &mut sink,
+                );
             }
         }
     }
 
-    // Pass 2: Indirect target replacement / deprecation:
+    // Pass 2: Indirect target replacement / deprecation (`O(E log E)` per hub target):
     //   (OldTarget, REPLACED_BY | DEPRECATED, NewTarget)
     //   (NewTarget, REPLACES | SUPERSEDES, OldTarget)
+    let mut pass2_by_old_target: HashMap<&str, Vec<Pass2Trigger>> = HashMap::new();
     for b in &metas {
-        let (old_target_id, new_target_name, require_diff_source) =
-            if b.norm_rel == "REPLACED_BY" || b.norm_rel == "DEPRECATED" {
-                (
-                    b.edge.source_id.as_str(),
-                    resolve_entity_name(&entities_by_id, &b.edge.target_id),
-                    false,
-                )
-            } else if b.norm_rel == "REPLACES" || b.norm_rel == "SUPERSEDES" {
-                (
-                    b.edge.target_id.as_str(),
-                    resolve_entity_name(&entities_by_id, &b.edge.source_id),
-                    true,
-                )
-            } else {
-                continue;
-            };
+        if b.norm_rel == "REPLACED_BY" || b.norm_rel == "DEPRECATED" {
+            let old_target_id = b.edge.source_id.as_str();
+            if assertive_by_target.contains_key(old_target_id) {
+                pass2_by_old_target
+                    .entry(old_target_id)
+                    .or_default()
+                    .push(Pass2Trigger {
+                        b_idx: b.idx,
+                        require_diff_source: false,
+                        new_target_name: facts[b.idx].target_name.clone(),
+                    });
+            }
+        } else if b.norm_rel == "REPLACES" || b.norm_rel == "SUPERSEDES" {
+            let old_target_id = b.edge.target_id.as_str();
+            if assertive_by_target.contains_key(old_target_id) {
+                pass2_by_old_target
+                    .entry(old_target_id)
+                    .or_default()
+                    .push(Pass2Trigger {
+                        b_idx: b.idx,
+                        require_diff_source: true,
+                        new_target_name: facts[b.idx].source_name.clone(),
+                    });
+            }
+        }
+    }
 
-        let Some(incoming) = by_target.get(old_target_id) else {
+    for (old_target_id, triggers) in pass2_by_old_target {
+        let Some(bucket) = assertive_by_target.get_mut(old_target_id) else {
             continue;
         };
+        bucket.sort();
 
-        for &a_idx in incoming {
-            if a_idx == b.idx {
-                continue;
-            }
-            let a = &metas[a_idx];
-            if require_diff_source && a.edge.source_id == b.edge.source_id {
-                continue;
-            }
-            if !is_assertive_relation(&a.norm_rel) {
-                continue;
-            }
-            if !matches!(a.family, Some("runtime_stack" | "ownership")) {
-                continue;
-            }
-            let family = a.family.unwrap_or("status");
-            match compare_edge_times(a.valid_from_ts, b.valid_from_ts) {
-                TemporalOrder::BPostdatesA => {
-                    supersede_map.entry(a_idx).or_default().push(SupersedeCandidate {
-                        newer_idx: b.idx,
-                        family,
-                        newer_target_name: new_target_name.clone(),
-                        valid_to: b.valid_from_str.clone(),
-                    });
+        let mut dated_trigger_slots: Vec<usize> = Vec::new();
+        for (slot, t) in triggers.iter().enumerate() {
+            let b = &metas[t.b_idx];
+            let b_source = b.edge.source_id.as_str();
+
+            for &a_idx in &bucket.undated {
+                if t.require_diff_source && metas[a_idx].edge.source_id.as_str() == b_source {
+                    continue;
                 }
-                TemporalOrder::SimultaneousOrUndated => {
-                    dispute_list.push(DisputeCandidate {
-                        older_idx: a_idx,
-                        newer_idx: b.idx,
-                        family,
-                        newer_target_name: new_target_name.clone(),
+                sink.push_dispute(DisputeCandidate {
+                    older_idx: a_idx,
+                    newer_idx: b.idx,
+                    family: metas[a_idx].family.unwrap_or("status"),
+                    newer_target_name: t.new_target_name.clone(),
+                });
+            }
+
+            let disp_slice = match b.valid_from_ts {
+                None => bucket.dated.as_slice(),
+                Some(tb) => {
+                    dated_trigger_slots.push(slot);
+                    let sup_end = bucket.dated.partition_point(|&(ta, _)| {
+                        compare_edge_times(Some(ta), Some(tb)) == TemporalOrder::BPostdatesA
                     });
+                    let disp_end = bucket.dated.partition_point(|&(ta, _)| {
+                        compare_edge_times(Some(ta), Some(tb)) != TemporalOrder::APostdatesB
+                    });
+                    &bucket.dated[sup_end..disp_end]
                 }
-                TemporalOrder::APostdatesB => {}
+            };
+
+            for &(_, a_idx) in disp_slice {
+                if t.require_diff_source && metas[a_idx].edge.source_id.as_str() == b_source {
+                    continue;
+                }
+                sink.push_dispute(DisputeCandidate {
+                    older_idx: a_idx,
+                    newer_idx: b.idx,
+                    family: metas[a_idx].family.unwrap_or("status"),
+                    newer_target_name: t.new_target_name.clone(),
+                });
+            }
+        }
+
+        if bucket.dated.is_empty() || dated_trigger_slots.is_empty() {
+            continue;
+        }
+
+        dated_trigger_slots.sort_by(|&x, &y| {
+            let bx = &metas[triggers[x].b_idx];
+            let by = &metas[triggers[y].b_idx];
+            bx.valid_from_ts
+                .cmp(&by.valid_from_ts)
+                .then_with(|| bx.edge.id.cmp(&by.edge.id))
+        });
+
+        let mut suffix_alt: Vec<Option<usize>> = vec![None; dated_trigger_slots.len()];
+        for i in (0..dated_trigger_slots.len().saturating_sub(1)).rev() {
+            let ti = &triggers[dated_trigger_slots[i]];
+            if !ti.require_diff_source {
+                continue;
+            }
+            let tn = &triggers[dated_trigger_slots[i + 1]];
+            if !tn.require_diff_source
+                || metas[tn.b_idx].edge.source_id != metas[ti.b_idx].edge.source_id
+            {
+                suffix_alt[i] = Some(i + 1);
+            } else {
+                suffix_alt[i] = suffix_alt[i + 1];
+            }
+        }
+
+        let mut ptr = 0usize;
+        for &(ta, a_idx) in &bucket.dated {
+            while ptr < dated_trigger_slots.len()
+                && compare_edge_times(
+                    Some(ta),
+                    metas[triggers[dated_trigger_slots[ptr]].b_idx].valid_from_ts,
+                ) != TemporalOrder::BPostdatesA
+            {
+                ptr += 1;
+            }
+            if ptr >= dated_trigger_slots.len() {
+                break;
+            }
+
+            let t0 = &triggers[dated_trigger_slots[ptr]];
+            let a_source = metas[a_idx].edge.source_id.as_str();
+            let winner = if !t0.require_diff_source
+                || metas[t0.b_idx].edge.source_id.as_str() != a_source
+            {
+                Some(t0)
+            } else {
+                suffix_alt[ptr].map(|alt_pos| &triggers[dated_trigger_slots[alt_pos]])
+            };
+
+            if let Some(win) = winner {
+                sink.consider_supersede(
+                    &metas,
+                    a_idx,
+                    SupersedeCandidate {
+                        newer_idx: win.b_idx,
+                        family: metas[a_idx].family.unwrap_or("status"),
+                        newer_target_name: win.new_target_name.clone(),
+                        valid_to: metas[win.b_idx].valid_from_str.clone(),
+                    },
+                );
             }
         }
     }
 
     let mut contradictions: Vec<BeliefContradiction> = Vec::new();
-    let mut seen_pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
+    let mut seen_pairs: HashSet<(usize, usize)> = HashSet::new();
 
     // Resolve supersede winners deterministically (earliest superseding edge wins).
-    let mut superseded_indices: Vec<usize> = supersede_map.keys().copied().collect();
-    superseded_indices.sort_unstable();
-
-    for older_idx in superseded_indices {
-        let Some(mut candidates) = supersede_map.remove(&older_idx) else {
-            continue;
-        };
-        candidates.sort_by(|x, y| {
-            metas[x.newer_idx]
-                .valid_from_ts
-                .cmp(&metas[y.newer_idx].valid_from_ts)
-                .then_with(|| metas[x.newer_idx].edge.id.cmp(&metas[y.newer_idx].edge.id))
-        });
-
-        let Some(winner) = candidates.into_iter().next() else {
+    for (older_idx, winner_opt) in sink.best_supersede.into_iter().enumerate() {
+        let Some(winner) = winner_opt else {
             continue;
         };
 
@@ -673,6 +1435,7 @@ pub fn analyze_bitemporal_graph(snapshot: &KnowledgeGraphSnapshot) -> BiTemporal
     }
 
     // Resolve simultaneous / within-24h disputes.
+    let mut dispute_list = sink.dispute_list;
     dispute_list.sort_by(|x, y| {
         metas[x.older_idx]
             .edge
@@ -881,8 +1644,10 @@ pub fn diff_beliefs_between(
     let mut still_active_count = 0usize;
 
     for fact in analysis.facts {
-        let valid_from_point = is_fact_valid_at(&fact, from_ts);
-        let valid_to_point = is_fact_valid_at(&fact, to_ts);
+        let valid_from_ts = parse_fact_ts(&fact.valid_from);
+        let valid_to_ts = fact.valid_to.as_deref().and_then(parse_fact_ts);
+        let valid_from_point = is_parsed_fact_valid_at(valid_from_ts, valid_to_ts, from_ts);
+        let valid_to_point = is_parsed_fact_valid_at(valid_from_ts, valid_to_ts, to_ts);
         match (valid_from_point, valid_to_point) {
             (false, true) => added_facts.push(fact),
             (true, false) => superseded_facts.push(fact),
@@ -1391,5 +2156,316 @@ mod tests {
         assert!(diff.added_facts.is_empty());
         assert!(diff.superseded_facts.is_empty());
         assert_eq!(diff.still_active_count, 2);
+    }
+
+    #[test]
+    fn test_bitemporal_scale_2000_edges_deterministic_and_fast() {
+        use std::time::{Duration, Instant};
+
+        let mut entities = Vec::with_capacity(1804);
+        let mut edges = Vec::with_capacity(2000);
+
+        // Part A: High-degree hub subject with 1,200 edges (400 superseded + 400 migration
+        // active + 200 steady active + 100 disputed pairs) to exercise hub O(E log E) paths.
+        entities.push(make_entity(
+            "hub",
+            "HubMonorepo",
+            EntityType::Project,
+            "2026-01-01T00:00:00Z",
+        ));
+
+        for i in 0..400usize {
+            let old_id = format!("legacy-{i:04}");
+            let new_id = format!("modern-{i:04}");
+            entities.push(make_entity(
+                &old_id,
+                &old_id,
+                EntityType::Tool,
+                "2026-01-01T00:00:00Z",
+            ));
+            entities.push(make_entity(
+                &new_id,
+                &new_id,
+                EntityType::Tool,
+                "2026-03-01T00:00:00Z",
+            ));
+
+            let old_ev = format!("HubMonorepo uses {old_id}.");
+            edges.push(make_edge(
+                &format!("e-hub-old-{i:04}"),
+                "hub",
+                &old_id,
+                "USES",
+                "2026-01-10T00:00:00Z",
+                &[old_ev.as_str()],
+            ));
+
+            let mig_ev = format!("HubMonorepo migrated from {old_id} to {new_id}.");
+            edges.push(make_edge(
+                &format!("e-hub-mig-{i:04}"),
+                "hub",
+                &new_id,
+                "MIGRATED_TO",
+                "2026-03-01T00:00:00Z",
+                &[mig_ev.as_str()],
+            ));
+        }
+
+        for i in 0..200usize {
+            let steady_id = format!("steady-{i:04}");
+            entities.push(make_entity(
+                &steady_id,
+                &steady_id,
+                EntityType::Tool,
+                "2026-01-01T00:00:00Z",
+            ));
+            let ev = format!("HubMonorepo uses {steady_id}.");
+            edges.push(make_edge(
+                &format!("e-hub-steady-{i:04}"),
+                "hub",
+                &steady_id,
+                "USES",
+                "2026-01-10T00:00:00Z",
+                &[ev.as_str()],
+            ));
+        }
+
+        for i in 0..100usize {
+            let disp_a = format!("hdisp-a-{i:04}");
+            let disp_b = format!("hdisp-b-{i:04}");
+            entities.push(make_entity(
+                &disp_a,
+                &disp_a,
+                EntityType::Tool,
+                "2026-02-15T10:00:00Z",
+            ));
+            entities.push(make_entity(
+                &disp_b,
+                &disp_b,
+                EntityType::Tool,
+                "2026-02-15T12:00:00Z",
+            ));
+            let ev_a = format!("HubMonorepo uses {disp_a}.");
+            edges.push(make_edge(
+                &format!("e-hub-disp-a-{i:04}"),
+                "hub",
+                &disp_a,
+                "USES",
+                "2026-02-15T10:00:00Z",
+                &[ev_a.as_str()],
+            ));
+            let ev_b = format!("HubMonorepo replaced {disp_a} with {disp_b}.");
+            edges.push(make_edge(
+                &format!("e-hub-disp-b-{i:04}"),
+                "hub",
+                &disp_b,
+                "MIGRATED_TO",
+                "2026-02-15T12:00:00Z",
+                &[ev_b.as_str()],
+            ));
+        }
+
+        // Part B: 800 multi-subject edges (300 indirect supersedes + 1 replacement edge +
+        // 299 steady active edges + 100 ownership disputed pairs).
+        entities.push(make_entity(
+            "shared-old-db",
+            "SharedOldDB",
+            EntityType::Tool,
+            "2026-01-01T00:00:00Z",
+        ));
+        entities.push(make_entity(
+            "shared-new-db",
+            "SharedNewDB",
+            EntityType::Tool,
+            "2026-03-10T00:00:00Z",
+        ));
+        entities.push(make_entity(
+            "shared-cache",
+            "SharedCache",
+            EntityType::Tool,
+            "2026-01-01T00:00:00Z",
+        ));
+        edges.push(make_edge(
+            "e-shared-db-repl",
+            "shared-old-db",
+            "shared-new-db",
+            "REPLACED_BY",
+            "2026-03-10T00:00:00Z",
+            &["SharedOldDB was replaced by SharedNewDB."],
+        ));
+
+        for i in 0..300usize {
+            let svc_id = format!("svc-{i:04}");
+            entities.push(make_entity(
+                &svc_id,
+                &svc_id,
+                EntityType::Project,
+                "2026-01-01T00:00:00Z",
+            ));
+            let ev_db = format!("{svc_id} uses SharedOldDB.");
+            edges.push(make_edge(
+                &format!("e-svc-db-{i:04}"),
+                &svc_id,
+                "shared-old-db",
+                "USES",
+                "2026-01-15T00:00:00Z",
+                &[ev_db.as_str()],
+            ));
+            if i < 299 {
+                let ev_cache = format!("{svc_id} uses SharedCache.");
+                edges.push(make_edge(
+                    &format!("e-svc-cache-{i:04}"),
+                    &svc_id,
+                    "shared-cache",
+                    "USES",
+                    "2026-01-15T00:00:00Z",
+                    &[ev_cache.as_str()],
+                ));
+            }
+        }
+
+        for i in 0..100usize {
+            let dsvc = format!("dsvc-{i:04}");
+            let team_a = format!("team-a-{i:04}");
+            let team_b = format!("team-b-{i:04}");
+            entities.push(make_entity(
+                &dsvc,
+                &dsvc,
+                EntityType::Project,
+                "2026-02-20T09:00:00Z",
+            ));
+            entities.push(make_entity(
+                &team_a,
+                &team_a,
+                EntityType::Organization,
+                "2026-02-20T09:00:00Z",
+            ));
+            entities.push(make_entity(
+                &team_b,
+                &team_b,
+                EntityType::Organization,
+                "2026-02-20T15:00:00Z",
+            ));
+            let ev_a = format!("{dsvc} is owned by {team_a}.");
+            edges.push(make_edge(
+                &format!("e-dsvc-own-a-{i:04}"),
+                &dsvc,
+                &team_a,
+                "OWNED_BY",
+                "2026-02-20T09:00:00Z",
+                &[ev_a.as_str()],
+            ));
+            let ev_b = format!("{team_a} no longer owns {dsvc}; replaced by {team_b}.");
+            edges.push(make_edge(
+                &format!("e-dsvc-own-b-{i:04}"),
+                &dsvc,
+                &team_b,
+                "OWNED_BY",
+                "2026-02-20T15:00:00Z",
+                &[ev_b.as_str()],
+            ));
+        }
+
+        assert_eq!(edges.len(), 2000);
+
+        let snapshot = KnowledgeGraphSnapshot {
+            version: 1,
+            built_at: "2026-04-01T00:00:00Z".to_string(),
+            entities,
+            edges,
+            claims: Vec::new(),
+            communities: Vec::new(),
+        };
+
+        let started = Instant::now();
+        let analysis_a = analyze_bitemporal_graph(&snapshot);
+        let analysis_b = analyze_bitemporal_graph(&snapshot);
+        let diff = diff_beliefs_between(&snapshot, "2026-02-01", "2026-04-01")
+            .expect("scale diff between dates");
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "2,000-edge analyze x2 + diff took {elapsed:?}, expected non-quadratic fast execution"
+        );
+
+        assert_eq!(analysis_a.total_facts, 2000);
+        assert_eq!(analysis_a.active_facts, 900);
+        assert_eq!(analysis_a.superseded_facts, 700);
+        assert_eq!(analysis_a.disputed_facts, 400);
+        assert_eq!(analysis_a.contradictions.len(), 900);
+        assert_eq!(
+            analysis_a
+                .contradictions
+                .iter()
+                .filter(|c| c.resolution == "superseded")
+                .count(),
+            700
+        );
+        assert_eq!(
+            analysis_a
+                .contradictions
+                .iter()
+                .filter(|c| c.resolution == "disputed")
+                .count(),
+            200
+        );
+
+        // Deterministic ordering and classification across repeated runs.
+        assert_eq!(analysis_a.facts.len(), analysis_b.facts.len());
+        for (fa, fb) in analysis_a.facts.iter().zip(analysis_b.facts.iter()) {
+            assert_eq!(fa.edge_id, fb.edge_id);
+            assert_eq!(fa.status, fb.status);
+            assert_eq!(fa.valid_to, fb.valid_to);
+            assert_eq!(fa.superseded_by_edge_id, fb.superseded_by_edge_id);
+        }
+        assert_eq!(
+            analysis_a.contradictions.len(),
+            analysis_b.contradictions.len()
+        );
+        for (ca, cb) in analysis_a
+            .contradictions
+            .iter()
+            .zip(analysis_b.contradictions.iter())
+        {
+            assert_eq!(ca.id, cb.id);
+            assert_eq!(ca.resolution, cb.resolution);
+            assert_eq!(ca.older_edge_id, cb.older_edge_id);
+            assert_eq!(ca.newer_edge_id, cb.newer_edge_id);
+        }
+
+        // Spot-check specific hub, indirect, and disputed outcomes.
+        let fact_map: HashMap<&str, &TemporalFact> = analysis_a
+            .facts
+            .iter()
+            .map(|f| (f.edge_id.as_str(), f))
+            .collect();
+        let hub_old = fact_map["e-hub-old-0042"];
+        assert_eq!(hub_old.status, FactStatus::Superseded);
+        assert_eq!(hub_old.valid_to.as_deref(), Some("2026-03-01T00:00:00Z"));
+        assert_eq!(
+            hub_old.superseded_by_edge_id.as_deref(),
+            Some("e-hub-mig-0042")
+        );
+        assert_eq!(fact_map["e-hub-mig-0042"].status, FactStatus::Active);
+        assert_eq!(fact_map["e-hub-steady-0042"].status, FactStatus::Active);
+        assert_eq!(fact_map["e-hub-disp-a-0042"].status, FactStatus::Disputed);
+        assert_eq!(fact_map["e-hub-disp-b-0042"].status, FactStatus::Disputed);
+        let svc_db = fact_map["e-svc-db-0150"];
+        assert_eq!(svc_db.status, FactStatus::Superseded);
+        assert_eq!(svc_db.valid_to.as_deref(), Some("2026-03-10T00:00:00Z"));
+        assert_eq!(
+            svc_db.superseded_by_edge_id.as_deref(),
+            Some("e-shared-db-repl")
+        );
+
+        // Diff counts between 2026-02-01 and 2026-04-01.
+        assert_eq!(diff.added_facts.len(), 801);
+        assert_eq!(diff.superseded_facts.len(), 700);
+        assert_eq!(diff.still_active_count, 499);
+        assert!(diff.summary_en.contains("801 fact(s) added"));
+        assert!(diff.summary_en.contains("700 fact(s) superseded"));
+        assert!(diff.summary_th.contains("เพิ่มข้อเท็จจริงใหม่ 801 รายการ"));
+        assert!(diff.summary_th.contains("ถูกแทนที่ 700 รายการ"));
     }
 }

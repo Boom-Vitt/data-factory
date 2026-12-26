@@ -1002,15 +1002,23 @@ fn truncate_to_token_budget(text: &str, max_tokens: usize) -> String {
         return String::new();
     }
 
+    // Reuse a single scratch buffer across O(log N) binary-search probes
+    // instead of reallocating per iteration on oversized inputs.
+    let mut candidate = String::new();
     let mut lo = 1usize;
     let mut hi = boundaries.len();
     let mut best = 0usize;
 
     while lo <= hi {
         let mid = lo + (hi - lo) / 2;
-        let candidate = format!("{}...", text[..boundaries[mid - 1]].trim_end());
+        let prefix = text[..boundaries[mid - 1]].trim_end();
+        candidate.clear();
+        candidate.push_str(prefix);
+        candidate.push_str("...");
         if estimate_bilingual_tokens(&candidate) <= max_tokens {
-            best = mid;
+            if !prefix.is_empty() {
+                best = mid;
+            }
             lo = mid + 1;
         } else if mid == 1 {
             break;
@@ -1029,9 +1037,11 @@ fn truncate_to_token_budget(text: &str, max_tokens: usize) -> String {
     hi = boundaries.len();
     while lo <= hi {
         let mid = lo + (hi - lo) / 2;
-        let candidate = text[..boundaries[mid - 1]].trim_end();
-        if estimate_bilingual_tokens(candidate) <= max_tokens {
-            best_plain = mid;
+        let prefix = text[..boundaries[mid - 1]].trim_end();
+        if estimate_bilingual_tokens(prefix) <= max_tokens {
+            if !prefix.is_empty() {
+                best_plain = mid;
+            }
             lo = mid + 1;
         } else if mid == 1 {
             break;
@@ -1875,5 +1885,125 @@ mod tests {
         assert!(master_code_impact.used_tokens > 0);
         assert!(master_res.packed_prompt.contains("src/mcp_brain.rs"));
         assert!(master_res.packed_prompt.contains("Suggested tests:"));
+    }
+
+    #[test]
+    fn test_budget_pack_oversized_100kb_thai_and_128k_window_fast_and_capped() {
+        use std::time::{Duration, Instant};
+
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let unit = "ระบบค้นหาความรู้ภาษาไทย PanyaForge adaptive budget telemetry น้ำใสไหลเย็นเห็นตัวปลา กี้ข้าว การ์ตูนและสถาปัตยกรรมฐานข้อมูล latency benchmark. ";
+        let oversized_chunk = unit.repeat(360);
+        assert!(
+            oversized_chunk.len() >= 100 * 1024,
+            "expected >= 100KB Thai+English fixture, got {} bytes",
+            oversized_chunk.len()
+        );
+
+        let docs = vec![make_doc(
+            "doc-100kb-th",
+            "คู่มือ PanyaForge 100KB Thai+English",
+            "default",
+            &oversized_chunk,
+        )];
+        let chunks = vec![make_chunk(
+            "chk-100kb-th",
+            "doc-100kb-th",
+            "คู่มือ PanyaForge 100KB Thai+English",
+            "default",
+            &oversized_chunk,
+        )];
+        write_docs_and_chunks(&paths, &docs, &chunks);
+        index_brain(&paths).unwrap();
+
+        // 1. Direct binary-search truncation on 100KB+ Thai+English text must stay fast,
+        // strictly capped at 512 tokens, valid UTF-8, and Thai combining-mark safe.
+        let direct_started = Instant::now();
+        let direct_512 = truncate_to_token_budget(&oversized_chunk, 512);
+        assert!(
+            direct_started.elapsed() < Duration::from_secs(2),
+            "truncate_to_token_budget(100KB, 512) was unexpectedly slow: {:?}",
+            direct_started.elapsed()
+        );
+        assert!(!direct_512.is_empty());
+        assert!(std::str::from_utf8(direct_512.as_bytes()).is_ok());
+        assert!(estimate_bilingual_tokens(&direct_512) <= 512);
+        let direct_body = direct_512.trim_end_matches("...");
+        assert!(oversized_chunk.starts_with(direct_body));
+        assert!(oversized_chunk.is_char_boundary(direct_body.len()));
+        if let Some(next_ch) = oversized_chunk[direct_body.len()..].chars().next() {
+            assert!(
+                !is_thai_combining_mark(next_ch),
+                "split Thai combining mark {next_ch:?} on 100KB input"
+            );
+        }
+
+        // 2. End-to-end tight 512-token cap on the 100KB Thai+English chunk.
+        let tight_started = Instant::now();
+        let tight = pack_adaptive_budget_scoped(
+            &paths,
+            BudgetPackRequest {
+                query: "ระบบค้นหาความรู้ภาษาไทย PanyaForge adaptive budget".to_string(),
+                token_budget: 512,
+                namespace: Some("default".to_string()),
+                code_target: None,
+                profile: Some("balanced".to_string()),
+            },
+            None,
+        )
+        .unwrap();
+        assert!(
+            tight_started.elapsed() < Duration::from_secs(10),
+            "pack_adaptive_budget_scoped(100KB, 512) was unexpectedly slow: {:?}",
+            tight_started.elapsed()
+        );
+        assert_eq!(tight.token_budget, 512);
+        assert!(tight.total_tokens_used > 0);
+        assert!(tight.total_tokens_used <= tight.token_budget);
+        assert_eq!(
+            tight.total_tokens_used,
+            estimate_bilingual_tokens(&tight.packed_prompt)
+        );
+        assert!(std::str::from_utf8(tight.packed_prompt.as_bytes()).is_ok());
+        assert!(tight.packed_prompt.contains("PanyaForge"));
+        assert!(tight.packed_prompt.contains("ภาษาไทย"));
+
+        // 3. End-to-end 128K-token window preserves the full 100KB Thai+English chunk safely.
+        let window_128k = 131_072usize;
+        let wide_started = Instant::now();
+        let wide = pack_adaptive_budget_scoped(
+            &paths,
+            BudgetPackRequest {
+                query: "ระบบค้นหาความรู้ภาษาไทย PanyaForge adaptive budget".to_string(),
+                token_budget: window_128k,
+                namespace: Some("default".to_string()),
+                code_target: None,
+                profile: Some("balanced".to_string()),
+            },
+            None,
+        )
+        .unwrap();
+        assert!(
+            wide_started.elapsed() < Duration::from_secs(10),
+            "pack_adaptive_budget_scoped(100KB, 128K) was unexpectedly slow: {:?}",
+            wide_started.elapsed()
+        );
+        assert_eq!(wide.token_budget, window_128k);
+        assert!(wide.total_tokens_used > tight.total_tokens_used);
+        assert!(wide.total_tokens_used <= wide.token_budget);
+        assert_eq!(
+            wide.total_tokens_used,
+            estimate_bilingual_tokens(&wide.packed_prompt)
+        );
+        assert!(std::str::from_utf8(wide.packed_prompt.as_bytes()).is_ok());
+        assert!(wide.packed_prompt.len() >= 100 * 1024);
+        assert!(wide.packed_prompt.contains("น้ำใสไหลเย็นเห็นตัวปลา"));
+
+        let direct_128k = truncate_to_token_budget(&oversized_chunk, window_128k);
+        assert_eq!(direct_128k, oversized_chunk);
+        assert!(estimate_bilingual_tokens(&direct_128k) <= window_128k);
     }
 }
