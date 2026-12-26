@@ -234,6 +234,12 @@ fn test_every_js_api_endpoint_exists_in_rust_server() {
         web_dir.display(),
         js_files.len()
     );
+    assert!(
+        js_files
+            .iter()
+            .any(|path| path.file_name().and_then(|n| n.to_str()) == Some("studio_beyond_paper.js")),
+        "expected web/studio_beyond_paper.js to be included in scanned frontend JS bundles"
+    );
 
     let static_api_re =
         Regex::new(r#"['"`](/api/[a-z0-9_/-]+)"#).expect("compile JS static API regex");
@@ -852,5 +858,169 @@ fn ui_contract_phase24_governance_corpus_and_round3_panels() {
         lower_html.matches("</style").count(),
         1,
         "rendered live app must have exactly 1 template </style tag (no raw style breakout)"
+    );
+}
+
+#[test]
+fn ui_contract_phase31_beyond_paper_workbench_and_svg_arena() {
+    let dir = tempdir().expect("create isolated tempdir");
+    let paths = StorePaths::from_root(dir.path().to_path_buf());
+    paths.ensure_dirs().expect("ensure store directories");
+
+    let web_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("web");
+
+    // 1. web/studio_beyond_paper.js exists, is non-empty, has zero raw </script or </style
+    //    substrings, and defines PF.beyondPaper
+    let studio_bp_path = web_dir.join("studio_beyond_paper.js");
+    assert!(
+        studio_bp_path.is_file(),
+        "expected {} to exist",
+        studio_bp_path.display()
+    );
+    let studio_bp_js = fs::read_to_string(&studio_bp_path)
+        .unwrap_or_else(|err| panic!("failed to read {}: {err}", studio_bp_path.display()));
+    assert!(
+        !studio_bp_js.trim().is_empty(),
+        "web/studio_beyond_paper.js must not be empty"
+    );
+
+    let studio_bp_lower = studio_bp_js.to_ascii_lowercase();
+    assert!(
+        !studio_bp_lower.contains("</script"),
+        "web/studio_beyond_paper.js must not contain raw </script tags"
+    );
+    assert!(
+        !studio_bp_lower.contains("</style"),
+        "web/studio_beyond_paper.js must not contain raw </style tags"
+    );
+    assert!(
+        studio_bp_js.contains("PF.beyondPaper"),
+        "web/studio_beyond_paper.js must define PF.beyondPaper"
+    );
+
+    // 2. Rendered live and static HTML bundle PF.beyondPaper, all Phase 31 workbench/panel IDs,
+    //    the SVG benchmark arena container, and preserve exact </script and </style counts
+    let live_html = render_live_app(&paths);
+    let static_path = write_static_dashboard(&paths).expect("write static dashboard");
+    let static_html = fs::read_to_string(&static_path).expect("read static dashboard HTML");
+
+    assert!(
+        live_html.contains("window.__PF_LIVE_MODE__ = true;"),
+        "render_live_app must render with live mode enabled"
+    );
+    assert!(
+        static_html.contains("window.__PF_LIVE_MODE__ = false;"),
+        "write_static_dashboard must render with live mode disabled"
+    );
+
+    for (mode, html) in [("live", &live_html), ("static", &static_html)] {
+        assert!(
+            html.contains(&studio_bp_js),
+            "{mode}: rendered HTML must bundle web/studio_beyond_paper.js cleanly"
+        );
+        assert!(
+            html.contains("PF.beyondPaper"),
+            "{mode}: rendered HTML missing PF.beyondPaper"
+        );
+
+        for element_id in [
+            "bp-workbench",
+            "bp-bitemporal-panel",
+            "bp-blackboard-panel",
+            "bp-consolidate-panel",
+            "bp-agentic-panel",
+            "bp-code-impact-panel",
+            "bp-benchmark-panel",
+            "bp-benchmark-chart",
+        ] {
+            let id_attr = format!("id=\"{element_id}\"");
+            assert!(
+                html.contains(&id_attr),
+                "{mode}: missing Phase 31 Beyond-Paper element {id_attr}"
+            );
+        }
+
+        let lower_html = html.to_ascii_lowercase();
+        assert_eq!(
+            lower_html.matches("</script").count(),
+            2,
+            "{mode}: rendered HTML must have exactly 2 template </script tags (no raw script breakout)"
+        );
+        assert_eq!(
+            lower_html.matches("</style").count(),
+            1,
+            "{mode}: rendered HTML must have exactly 1 template </style tag (no raw style breakout)"
+        );
+    }
+
+    // 3. All 36 Phase 31 bp.* i18n keys appear in both DICT.en and DICT.th in web/i18n.js
+    let required_bp_keys = [
+        "bp.title",
+        "bp.subtitle",
+        "bp.refresh_all",
+        "bp.bitemporal_title",
+        "bp.as_of_label",
+        "bp.btn_time_travel",
+        "bp.btn_bitemporal_audit",
+        "bp.btn_belief_diff",
+        "bp.blackboard_title",
+        "bp.bb_topic_placeholder",
+        "bp.bb_body_placeholder",
+        "bp.btn_bb_post",
+        "bp.btn_watch_sync",
+        "bp.consolidate_title",
+        "bp.btn_consolidate_dry",
+        "bp.btn_consolidate_run",
+        "bp.btn_load_skills",
+        "bp.agentic_title",
+        "bp.agentic_query_placeholder",
+        "bp.btn_agentic_run",
+        "bp.btn_raptor_build",
+        "bp.btn_raptor_query",
+        "bp.code_impact_title",
+        "bp.code_target_placeholder",
+        "bp.btn_code_build",
+        "bp.btn_code_blast",
+        "bp.btn_explain_why",
+        "bp.btn_decisions",
+        "bp.benchmark_title",
+        "bp.btn_bench_run",
+        "bp.btn_bench_latest",
+        "bp.btn_flywheel_run",
+        "bp.btn_flywheel_ledger",
+        "bp.status_ready",
+        "bp.status_loading",
+        "bp.empty_state",
+    ];
+    assert_eq!(
+        required_bp_keys.len(),
+        36,
+        "expected 36 Phase 31 bp.* i18n keys"
+    );
+
+    let i18n_js_path = web_dir.join("i18n.js");
+    let i18n_js = fs::read_to_string(&i18n_js_path)
+        .unwrap_or_else(|err| panic!("failed to read {}: {err}", i18n_js_path.display()));
+    let en_keys = parse_dict_keys(extract_dict_section(&i18n_js, "en"));
+    let th_keys = parse_dict_keys(extract_dict_section(&i18n_js, "th"));
+
+    let missing_en: Vec<&str> = required_bp_keys
+        .iter()
+        .copied()
+        .filter(|&key| !en_keys.contains(key))
+        .collect();
+    let missing_th: Vec<&str> = required_bp_keys
+        .iter()
+        .copied()
+        .filter(|&key| !th_keys.contains(key))
+        .collect();
+
+    assert!(
+        missing_en.is_empty(),
+        "Phase 31 bp.* keys missing from DICT.en in web/i18n.js: {missing_en:#?}"
+    );
+    assert!(
+        missing_th.is_empty(),
+        "Phase 31 bp.* keys missing from DICT.th in web/i18n.js: {missing_th:#?}"
     );
 }

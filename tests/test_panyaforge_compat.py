@@ -1131,6 +1131,65 @@ def _run_suite(tmp: Path) -> None:
     assert isinstance(bench_latest, dict), bench_latest
     assert bench_latest.get("has_report") is True, bench_latest
 
+    # ------------------------------------------------------------------
+    # 20. Phase 31 Studio UI v4 Beyond-Paper Workbench assets
+    # ------------------------------------------------------------------
+    bp_js_path = REPO_DIR / "web" / "studio_beyond_paper.js"
+    assert bp_js_path.is_file(), f"missing {bp_js_path}"
+    bp_js = bp_js_path.read_text(encoding="utf-8")
+    assert "PF.beyondPaper" in bp_js and re.search(r"\bPF\.beyondPaper\s*=", bp_js), (
+        "web/studio_beyond_paper.js must define PF.beyondPaper"
+    )
+    bp_js_lower = bp_js.lower()
+    assert "</script" not in bp_js_lower, (
+        "web/studio_beyond_paper.js must not contain literal '</script'"
+    )
+    assert "</style" not in bp_js_lower, (
+        "web/studio_beyond_paper.js must not contain literal '</style'"
+    )
+
+    index_html_path = REPO_DIR / "web" / "index.html"
+    assert index_html_path.is_file(), f"missing {index_html_path}"
+    index_html = index_html_path.read_text(encoding="utf-8")
+    assert "bp-workbench" in index_html, "web/index.html missing bp-workbench"
+    expected_bp_panels = (
+        "bp-bitemporal-panel",
+        "bp-blackboard-panel",
+        "bp-consolidate-panel",
+        "bp-agentic-panel",
+        "bp-code-impact-panel",
+        "bp-benchmark-panel",
+    )
+    missing_bp_panels = [
+        pid
+        for pid in expected_bp_panels
+        if f'id="{pid}"' not in index_html and f"id='{pid}'" not in index_html
+    ]
+    assert not missing_bp_panels, (
+        f"web/index.html missing Beyond-Paper panel IDs: {missing_bp_panels}"
+    )
+
+    i18n_path = REPO_DIR / "web" / "i18n.js"
+    assert i18n_path.is_file(), f"missing {i18n_path}"
+    i18n_js = i18n_path.read_text(encoding="utf-8")
+    en_match = re.search(r"(?m)^\s*en\s*:\s*\{", i18n_js)
+    th_match = re.search(r"(?m)^\s*th\s*:\s*\{", i18n_js)
+    assert en_match and th_match and en_match.end() < th_match.start(), (
+        "web/i18n.js must define both en and th dictionary blocks"
+    )
+    en_block = i18n_js[en_match.end() : th_match.start()]
+    dict_end = re.search(r"(?m)^\s*\}\s*;\s*$", i18n_js[th_match.end() :])
+    assert dict_end is not None, "web/i18n.js missing closing delimiter for DICT"
+    th_block = i18n_js[th_match.end() : th_match.end() + dict_end.start()]
+    bp_key_re = re.compile(r"""['"](bp\.[^'"]+)['"]\s*:""")
+    en_bp_keys = set(bp_key_re.findall(en_block))
+    th_bp_keys = set(bp_key_re.findall(th_block))
+    assert en_bp_keys, "web/i18n.js EN dictionary missing bp.* keys"
+    assert th_bp_keys, "web/i18n.js TH dictionary missing bp.* keys"
+    assert en_bp_keys == th_bp_keys, (
+        f"web/i18n.js bp.* keys mismatch between EN and TH: {sorted(en_bp_keys ^ th_bp_keys)}"
+    )
+
 
 if __name__ == "__main__":
     main()

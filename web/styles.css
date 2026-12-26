@@ -4587,3 +4587,363 @@ a.readiness-badge:focus-visible {
   }
 }
 
+/* ==========================================================================
+   Phase 31 — Studio UI v4: Beyond-Paper Workbench
+   ========================================================================== */
+
+.bp-workbench {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  color: var(--text, var(--ink));
+}
+
+.bp-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border, var(--line));
+}
+
+.bp-header h2,
+.bp-header h3 {
+  margin: 0;
+  font-family: var(--font-display);
+  letter-spacing: 0.02em;
+  color: var(--text, var(--ink));
+}
+
+.bp-header p {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--muted, var(--dim));
+}
+
+.bp-summary-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 10px 12px;
+  background: var(--surface, var(--card-alt));
+  border: 1px solid var(--border, var(--line));
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-sm);
+  backdrop-filter: blur(8px);
+  font-size: 12.5px;
+  color: var(--text, var(--ink));
+  font-variant-numeric: tabular-nums;
+}
+
+.bp-summary-bar:empty {
+  display: none;
+}
+
+.bp-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  align-items: start;
+}
+
+.bp-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px 16px;
+  background: var(--surface, var(--card));
+  border: 1px solid var(--border, var(--line));
+  border-top: 3px solid var(--accent);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+  backdrop-filter: blur(10px);
+  color: var(--text, var(--ink));
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.bp-card:hover {
+  border-color: var(--line-strong);
+  box-shadow: var(--shadow);
+}
+
+.bp-card h3,
+.bp-card h4 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text, var(--ink));
+}
+
+.bp-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.bp-controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.bp-controls-row > input,
+.bp-controls-row > select,
+.bp-controls-row > textarea {
+  flex: 1 1 150px;
+  min-width: 0;
+}
+
+.bp-output {
+  max-height: 380px;
+  overflow: auto;
+  padding: 10px 12px;
+  background: var(--card-alt);
+  border: 1px solid var(--border, var(--line));
+  border-radius: var(--radius-sm);
+  color: var(--text, var(--ink));
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+}
+
+.bp-output:is(pre),
+.bp-output pre {
+  margin: 0;
+  white-space: pre-wrap;
+  font-family: inherit;
+}
+
+.bp-output:empty {
+  display: none;
+}
+
+/* --- Benchmark Bar Chart ------------------------------------------------ */
+
+.bp-bar-chart {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-family: var(--font-body);
+}
+
+.bp-bar-row {
+  display: grid;
+  grid-template-columns: minmax(110px, 165px) 1fr auto;
+  align-items: center;
+  gap: 8px 10px;
+  font-size: 12px;
+  color: var(--text, var(--ink));
+  font-variant-numeric: tabular-nums;
+}
+
+.bp-bar-fill {
+  display: block;
+  height: 10px;
+  min-width: 3px;
+  max-width: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 220ms ease;
+}
+
+.bp-bar-winner {
+  background: var(--ok-soft);
+  border-color: var(--ok);
+  color: var(--vram-ok-ink);
+  font-weight: 700;
+}
+
+.bp-bar-row.bp-bar-winner {
+  padding: 5px 8px;
+  margin: -2px -8px;
+  border: 1px solid var(--ok);
+  border-radius: var(--radius-sm);
+}
+
+.bp-bar-fill.bp-bar-winner,
+.bp-bar-row.bp-bar-winner .bp-bar-fill {
+  background: linear-gradient(90deg, var(--ok), var(--hazard));
+  box-shadow: 0 0 10px var(--ok-soft);
+}
+
+/* --- Status Pills ------------------------------------------------------- */
+
+.bp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--surface, var(--card));
+  border: 1px solid var(--border, var(--line-strong));
+  color: var(--text, var(--ink));
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.bp-pill-ok {
+  background: var(--ok-soft);
+  border-color: var(--ok);
+  color: var(--vram-ok-ink);
+}
+
+.bp-pill-warn {
+  background: var(--warn-soft);
+  border-color: var(--warn);
+  color: var(--vram-tight-ink);
+}
+
+/* --- Lineage Timeline, Blast Rings & Bi-Temporal Diffs ------------------ */
+
+.bp-timeline {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 2px 0;
+  padding: 2px 0 2px 18px;
+  list-style: none;
+  border-left: 2px solid var(--border, var(--line-strong));
+  font-family: var(--font-body);
+}
+
+.bp-timeline > li,
+.bp-timeline > div {
+  position: relative;
+  padding: 8px 10px;
+  background: var(--surface, var(--card));
+  border: 1px solid var(--border, var(--line));
+  border-radius: var(--radius-sm);
+}
+
+.bp-timeline > li::before,
+.bp-timeline > div::before {
+  content: "";
+  position: absolute;
+  left: -24px;
+  top: 12px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--bg);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.bp-blast-ring {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  margin-bottom: 8px;
+  background: var(--surface, var(--card));
+  border: 1px solid var(--border, var(--line));
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-body);
+}
+
+.bp-blast-ring:first-child {
+  border-left-color: var(--bad);
+}
+
+.bp-blast-ring:nth-child(2) {
+  border-left-color: var(--warn);
+}
+
+.bp-blast-ring:last-child {
+  margin-bottom: 0;
+}
+
+.bp-diff-added {
+  padding: 3px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--ok-soft);
+  border-left: 3px solid var(--ok);
+  color: var(--vram-ok-ink);
+}
+
+.bp-diff-superseded {
+  padding: 3px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--bad-soft);
+  border-left: 3px solid var(--bad);
+  color: var(--vram-over-ink);
+  text-decoration: line-through;
+  opacity: 0.88;
+}
+
+/* --- Studio Dark-Glass Surface Tuning ----------------------------------- */
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .bp-card {
+    background: rgba(25, 30, 35, 0.84);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), var(--shadow-sm);
+  }
+
+  :root:not([data-theme="light"]) .bp-summary-bar {
+    background: rgba(33, 40, 47, 0.78);
+  }
+
+  :root:not([data-theme="light"]) .bp-output {
+    background: rgba(11, 14, 17, 0.86);
+  }
+}
+
+:root[data-theme="dark"] .bp-card,
+[data-theme="dark"] .bp-card {
+  background: rgba(25, 30, 35, 0.84);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), var(--shadow-sm);
+}
+
+:root[data-theme="dark"] .bp-summary-bar,
+[data-theme="dark"] .bp-summary-bar {
+  background: rgba(33, 40, 47, 0.78);
+}
+
+:root[data-theme="dark"] .bp-output,
+[data-theme="dark"] .bp-output {
+  background: rgba(11, 14, 17, 0.86);
+}
+
+/* --- Phase 31 Responsive & Reduced Motion ------------------------------- */
+
+@media (max-width: 980px) {
+  .bp-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .bp-bar-row {
+    grid-template-columns: 1fr auto;
+  }
+
+  .bp-bar-row .bp-bar-fill {
+    grid-column: 1 / -1;
+  }
+
+  .bp-card-actions {
+    justify-content: stretch;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bp-card,
+  .bp-bar-fill {
+    transition: none;
+  }
+}
+

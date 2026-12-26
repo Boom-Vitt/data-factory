@@ -404,6 +404,7 @@ async fn capabilities_handler() -> Json<serde_json::Value> {
             "causal_decision_lineage": true,
             "self_improving_flywheel": true,
             "beyond_paper_benchmark": true,
+            "studio_beyond_paper_workbench": true,
         },
     }))
 }
@@ -780,6 +781,7 @@ mod tests {
         assert_eq!(body["governance"]["causal_decision_lineage"], true);
         assert_eq!(body["governance"]["self_improving_flywheel"], true);
         assert_eq!(body["governance"]["beyond_paper_benchmark"], true);
+        assert_eq!(body["governance"]["studio_beyond_paper_workbench"], true);
 
         server.abort();
     }
@@ -839,6 +841,7 @@ mod tests {
             .route("/api/bridge/flywheel/run", post(echo_auth_handler))
             .route("/api/bridge/benchmark", post(echo_auth_handler))
             .route("/api/bridge/benchmark/latest", get(echo_auth_handler))
+            .route("/api/brain/beyond-paper/summary", get(echo_auth_handler))
             .layer(middleware::from_fn_with_state(
                 state,
                 bearer_auth_middleware,
@@ -1301,6 +1304,14 @@ mod tests {
             (Method::POST, "/api/bridge/benchmark", true, false, false),
             (Method::POST, "/api/bridge/benchmark/", true, false, false),
             (Method::GET, "/api/bridge/benchmark/latest", true, true, true),
+            (Method::GET, "/api/brain/beyond-paper/summary", true, true, true),
+            (
+                Method::GET,
+                "/api/brain/beyond-paper/summary/",
+                true,
+                true,
+                true,
+            ),
         ] {
             for (role, ctx, expect_ok) in [
                 ("Master", &AuthContext::Master, master_ok),
@@ -1343,6 +1354,13 @@ mod tests {
             (
                 reqwest::Method::GET,
                 "/api/bridge/benchmark/latest",
+                reqwest::StatusCode::OK,
+                reqwest::StatusCode::OK,
+                reqwest::StatusCode::OK,
+            ),
+            (
+                reqwest::Method::GET,
+                "/api/brain/beyond-paper/summary",
                 reqwest::StatusCode::OK,
                 reqwest::StatusCode::OK,
                 reqwest::StatusCode::OK,

@@ -236,6 +236,11 @@ where
             "/api/bridge/benchmark/latest",
             get(get_bridge_benchmark_latest),
         )
+        // Phase 31: Studio UI v4 Beyond-Paper Aggregated Summary
+        .route(
+            "/api/brain/beyond-paper/summary",
+            get(get_beyond_paper_summary),
+        )
         .route("/api/mcp/clients", get(get_mcp_clients))
         .route("/v1/models", get(get_v1_models))
         .route("/v1/chat/completions", post(post_v1_chat_completions))
@@ -2839,6 +2844,112 @@ async fn get_bridge_benchmark_latest(
         "ok": true,
         "has_report": report.is_some(),
         "report": report,
+    })))
+}
+
+// --- Phase 31 Handlers: Studio UI v4 Beyond-Paper Aggregated Summary --------
+
+async fn get_beyond_paper_summary(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    if allowed_scopes
+        .as_deref()
+        .is_some_and(|scopes| scopes.iter().all(|s| s.trim().is_empty()))
+    {
+        return Err(ApiError::forbidden(
+            "Forbidden: guest token has no allowed scopes",
+        ));
+    }
+    let is_guest = allowed_scopes.is_some();
+
+    let summary = run_blocking(move || {
+        let scopes_ref = allowed_scopes.as_deref();
+
+        let blackboard_open = crate::brain::blackboard::list_blackboard_scoped(
+            &paths,
+            None,
+            false,
+            200,
+            scopes_ref,
+        )
+        .map_err(classify_blackboard_error)?
+        .len();
+
+        let skills_count = crate::brain::consolidate::load_mined_skills(&paths, scopes_ref)
+            .map_err(classify_scoped_error)?
+            .len();
+
+        let raptor_stats = crate::rag::raptor::raptor_tree_summary_stats(&paths).map(
+            |(levels, summary_nodes, chunks_covered)| {
+                json!({
+                    "levels": levels,
+                    "summary_nodes": summary_nodes,
+                    "chunks_covered": chunks_covered,
+                })
+            },
+        );
+
+        let code_impact = if is_guest {
+            json!({
+                "files": 0,
+                "symbols": 0,
+                "edges": 0,
+                "restricted": true,
+            })
+        } else {
+            let (files, symbols, edges) = crate::brain::code_impact_counts(&paths);
+            json!({
+                "files": files,
+                "symbols": symbols,
+                "edges": edges,
+            })
+        };
+
+        let feedback_events = crate::bridge::flywheel::list_retrieval_feedback_scoped(
+            &paths,
+            None,
+            None,
+            200,
+            scopes_ref,
+        )
+        .map_err(classify_flywheel_error)?
+        .len();
+
+        let flywheel_cycles = crate::bridge::flywheel::list_flywheel_ledger_scoped(
+            &paths,
+            50,
+            scopes_ref,
+        )
+        .map_err(classify_flywheel_error)?
+        .len();
+
+        let latest_benchmark = crate::brain::latest_benchmark_summary(&paths).map(
+            |(winner, panyaforge_overall, gain_vs_hybrid)| {
+                json!({
+                    "winner": winner,
+                    "panyaforge_overall": panyaforge_overall,
+                    "gain_vs_hybrid": gain_vs_hybrid,
+                })
+            },
+        );
+
+        Ok(json!({
+            "blackboard_open": blackboard_open,
+            "skills_count": skills_count,
+            "raptor_stats": raptor_stats,
+            "code_impact": code_impact,
+            "feedback_events": feedback_events,
+            "flywheel_cycles": flywheel_cycles,
+            "latest_benchmark": latest_benchmark,
+        }))
+    })
+    .await?;
+
+    Ok(Json(json!({
+        "ok": true,
+        "summary": summary,
     })))
 }
 
@@ -8112,6 +8223,221 @@ mod tests {
             assert_eq!(latest["ok"], json!(true));
             assert_eq!(latest["has_report"], json!(true));
             assert!(latest["report"].is_object());
+        }
+    }
+
+    #[tokio::test]
+    async fn test_phase31_beyond_paper_summary_route_and_guest_scoping() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths.clone());
+
+        let master = Some(Extension(AuthContext::Master));
+        let local_open = Some(Extension(AuthContext::LocalOpen));
+        let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+        let alpha_rw = guest_auth(&["alpha"], TokenPermission::ReadWrite);
+        let empty_scope_ro = guest_auth(&[], TokenPermission::ReadOnly);
+        let blank_scope_rw = guest_auth(&["   "], TokenPermission::ReadWrite);
+
+        // Empty store baseline for Master.
+        let Json(empty_resp) = get_beyond_paper_summary(State(state.clone()), master.clone())
+            .await
+            .unwrap();
+        assert_eq!(empty_resp["ok"], json!(true));
+        assert_eq!(empty_resp["summary"]["blackboard_open"], json!(0));
+        assert_eq!(empty_resp["summary"]["skills_count"], json!(0));
+        assert!(empty_resp["summary"]["raptor_stats"].is_null());
+        assert_eq!(
+            empty_resp["summary"]["code_impact"],
+            json!({ "files": 0, "symbols": 0, "edges": 0 })
+        );
+        assert_eq!(empty_resp["summary"]["feedback_events"], json!(0));
+        assert_eq!(empty_resp["summary"]["flywheel_cycles"], json!(0));
+        assert!(empty_resp["summary"]["latest_benchmark"].is_null());
+
+        // Empty-scope and blank-scope guests fail closed with 403 Forbidden.
+        for guest in [empty_scope_ro, blank_scope_rw] {
+            let err = get_beyond_paper_summary(State(state.clone()), guest)
+                .await
+                .unwrap_err();
+            assert_eq!(err.status, StatusCode::FORBIDDEN);
+        }
+
+        // Seed blackboard entries across alpha (1 open + 1 resolved) and beta (2 open).
+        let _ = post_blackboard_entry(
+            State(state.clone()),
+            master.clone(),
+            Json(BlackboardPostRequest {
+                scope: Some("alpha".to_string()),
+                agent: Some("admin".to_string()),
+                kind: Some(crate::brain::BlackboardKind::Finding),
+                title: "Alpha Open Note".to_string(),
+                content: "Alpha open item".to_string(),
+                ..BlackboardPostRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        let Json(alpha_to_resolve) = post_blackboard_entry(
+            State(state.clone()),
+            master.clone(),
+            Json(BlackboardPostRequest {
+                scope: Some("alpha".to_string()),
+                agent: Some("admin".to_string()),
+                kind: Some(crate::brain::BlackboardKind::Finding),
+                title: "Alpha Resolved Note".to_string(),
+                content: "Will be resolved".to_string(),
+                ..BlackboardPostRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        let _ = post_resolve_blackboard(
+            State(state.clone()),
+            master.clone(),
+            Path(alpha_to_resolve.id),
+            Bytes::new(),
+        )
+        .await
+        .unwrap();
+
+        for idx in 1..=2 {
+            let _ = post_blackboard_entry(
+                State(state.clone()),
+                master.clone(),
+                Json(BlackboardPostRequest {
+                    scope: Some("beta".to_string()),
+                    agent: Some("admin".to_string()),
+                    kind: Some(crate::brain::BlackboardKind::Warning),
+                    title: format!("Beta Open Note {idx}"),
+                    content: format!("Secret beta item {idx}"),
+                    ..BlackboardPostRequest::default()
+                }),
+            )
+            .await
+            .unwrap();
+        }
+
+        // Seed mined skills across alpha (1) and beta (1).
+        crate::brain::consolidate::save_mined_skills(
+            &paths,
+            &[
+                crate::brain::consolidate::SkillPlaybook {
+                    id: "skill-alpha-1".to_string(),
+                    title: "Alpha Playbook".to_string(),
+                    scope: "alpha".to_string(),
+                    trigger_keywords: vec!["alpha".to_string()],
+                    steps: vec!["Run alpha check".to_string()],
+                    pitfalls: Vec::new(),
+                    evidence_memory_ids: Vec::new(),
+                    confidence: 0.9,
+                    updated_at: "2026-01-01T00:00:00Z".to_string(),
+                },
+                crate::brain::consolidate::SkillPlaybook {
+                    id: "skill-beta-1".to_string(),
+                    title: "Beta Playbook".to_string(),
+                    scope: "beta".to_string(),
+                    trigger_keywords: vec!["beta".to_string()],
+                    steps: vec!["Run beta check".to_string()],
+                    pitfalls: Vec::new(),
+                    evidence_memory_ids: Vec::new(),
+                    confidence: 0.9,
+                    updated_at: "2026-01-01T00:00:00Z".to_string(),
+                },
+            ],
+        )
+        .unwrap();
+
+        // Seed memories, retrieval feedback (1 alpha, 2 beta), and flywheel cycles (1 alpha, 1 beta).
+        for (ns, title, content) in [
+            ("alpha", "Alpha Mem", "Alpha summary verification rule."),
+            ("beta", "Beta Mem", "Beta secret verification rule."),
+        ] {
+            let _ = post_remember(
+                State(state.clone()),
+                Json(RememberRequest {
+                    title: Some(title.to_string()),
+                    content: content.to_string(),
+                    namespace: Some(ns.to_string()),
+                    ..RememberRequest::default()
+                }),
+            )
+            .await
+            .unwrap();
+        }
+        let _ = post_bridge_feedback(
+            State(state.clone()),
+            master.clone(),
+            Json(make_feedback_req(
+                FeedbackKind::UserCorrection,
+                "Alpha feedback query",
+                Some("alpha"),
+            )),
+        )
+        .await
+        .unwrap();
+        for idx in 1..=2 {
+            let _ = post_bridge_feedback(
+                State(state.clone()),
+                master.clone(),
+                Json(make_feedback_req(
+                    FeedbackKind::UserCorrection,
+                    &format!("Beta secret feedback query {idx}"),
+                    Some("beta"),
+                )),
+            )
+            .await
+            .unwrap();
+        }
+        let _ = post_bridge_flywheel_run(
+            State(state.clone()),
+            master.clone(),
+            Bytes::from_static(br#"{"namespace":"alpha","write_datasets":false,"dry_run":false}"#),
+        )
+        .await
+        .unwrap();
+        let _ = post_bridge_flywheel_run(
+            State(state.clone()),
+            master.clone(),
+            Bytes::from_static(br#"{"namespace":"beta","write_datasets":false,"dry_run":false}"#),
+        )
+        .await
+        .unwrap();
+
+        // Master and LocalOpen see full cross-namespace counts and unrestricted code_impact.
+        for caller in [master, local_open] {
+            let Json(resp) = get_beyond_paper_summary(State(state.clone()), caller)
+                .await
+                .unwrap();
+            assert_eq!(resp["ok"], json!(true));
+            let summary = &resp["summary"];
+            assert_eq!(summary["blackboard_open"], json!(3));
+            assert_eq!(summary["skills_count"], json!(2));
+            assert_eq!(summary["feedback_events"], json!(3));
+            assert_eq!(summary["flywheel_cycles"], json!(2));
+            assert_eq!(
+                summary["code_impact"],
+                json!({ "files": 0, "symbols": 0, "edges": 0 })
+            );
+            assert!(summary["code_impact"].get("restricted").is_none());
+        }
+
+        // Scoped alpha guests (ReadOnly and ReadWrite) see ONLY alpha counts and restricted code_impact.
+        for guest in [alpha_ro, alpha_rw] {
+            let Json(resp) = get_beyond_paper_summary(State(state.clone()), guest)
+                .await
+                .unwrap();
+            assert_eq!(resp["ok"], json!(true));
+            let summary = &resp["summary"];
+            assert_eq!(summary["blackboard_open"], json!(1));
+            assert_eq!(summary["skills_count"], json!(1));
+            assert_eq!(summary["feedback_events"], json!(1));
+            assert_eq!(summary["flywheel_cycles"], json!(1));
+            assert_eq!(
+                summary["code_impact"],
+                json!({ "files": 0, "symbols": 0, "edges": 0, "restricted": true })
+            );
         }
     }
 }
