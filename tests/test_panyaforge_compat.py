@@ -915,8 +915,8 @@ def _run_suite(tmp: Path) -> None:
     assert isinstance(r3_doc, dict), r3_doc
     mcp_caps = r3_doc.get("mcp_capabilities")
     assert isinstance(mcp_caps, dict), r3_doc
-    assert mcp_caps.get("tools") == 50, mcp_caps
-    assert mcp_caps.get("resources") == 18, mcp_caps
+    assert mcp_caps.get("tools") == 52, mcp_caps
+    assert mcp_caps.get("resources") == 19, mcp_caps
     assert mcp_caps.get("prompts") == 12, mcp_caps
     assert isinstance(r3_doc.get("governance"), dict), r3_doc
 
@@ -996,6 +996,24 @@ def _run_suite(tmp: Path) -> None:
     contradictions = run_json(["graph", "contradictions", "--json"], env)
     assert isinstance(contradictions, dict), contradictions
     assert isinstance(contradictions.get("contradictions"), list), contradictions
+
+    # ------------------------------------------------------------------
+    # 16. Phase 27 CLI additions
+    # ------------------------------------------------------------------
+    raptor_build = run_json(["rag", "raptor", "--action", "build", "--json"], env)
+    assert isinstance(raptor_build, dict), raptor_build
+    assert isinstance(raptor_build.get("nodes"), list), raptor_build
+
+    raptor_query = run_json(
+        ["rag", "raptor", "--action", "query", "--query", "test", "--json"], env
+    )
+    assert isinstance(raptor_query, dict), raptor_query
+    assert isinstance(raptor_query.get("hits"), list), raptor_query
+
+    agentic = run_json(["rag", "agentic", "test architecture", "--json"], env)
+    assert isinstance(agentic, dict), agentic
+    assert isinstance(agentic.get("sub_queries"), list), agentic
+    assert isinstance(agentic.get("hops"), list), agentic
 
 
 if __name__ == "__main__":

@@ -867,10 +867,11 @@ fn build_second_brain_readiness_from_parts(
 }
 
 const CORPUS_CATALOG_LARGE_THRESHOLD: u64 = 500_000;
+const RAPTOR_MIN_CHUNKS_THRESHOLD: usize = 10;
 
-/// Builds concise bilingual (EN + TH) Round 3 governance recommendations by inspecting
-/// pending self-learning drafts, folder exclusions, scoped guest tokens, and any local
-/// approved 500k+ corpus catalog.
+/// Builds concise bilingual (EN + TH) governance recommendations by inspecting
+/// pending self-learning drafts, folder exclusions, scoped guest tokens, any local
+/// approved 500k+ corpus catalog, and RAPTOR hierarchical summary tree readiness.
 pub fn build_governance_recommendations(paths: &StorePaths) -> Vec<serde_json::Value> {
     let pending_drafts = crate::brain::learn::list_pending_drafts(paths, None).unwrap_or_default();
     let excluded_folders = crate::brain::exclude::list_excluded_folders(paths).unwrap_or_default();
@@ -878,13 +879,17 @@ pub fn build_governance_recommendations(paths: &StorePaths) -> Vec<serde_json::V
     let catalog_summary = crate::corpus::catalog::resolve_catalog_dir(None)
         .and_then(|dir| crate::corpus::catalog::load_catalog_summary(&dir).ok())
         .filter(|summary| summary.available);
+    let chunks = crate::brain::ingest::load_chunks(paths).map_or(0, |v| v.len());
+    let (raptor_l1, raptor_l2) = crate::brain::raptor_summary_counts(paths);
 
-    build_governance_recommendations_from_parts(
+    let mut cards = build_governance_recommendations_from_parts(
         &pending_drafts,
         &excluded_folders,
         &guest_tokens,
         catalog_summary.as_ref(),
-    )
+    );
+    cards.push(build_raptor_governance_card(chunks, raptor_l1, raptor_l2));
+    cards
 }
 
 fn build_governance_recommendations_from_parts(
@@ -1020,6 +1025,68 @@ fn build_governance_recommendations_from_parts(
     }
 
     cards
+}
+
+fn build_raptor_governance_card(
+    chunks: usize,
+    raptor_l1: usize,
+    raptor_l2: usize,
+) -> serde_json::Value {
+    let min_chunks = RAPTOR_MIN_CHUNKS_THRESHOLD;
+    let (status, what_en, what_th, next_en, next_th) = if raptor_l1 > 0 || raptor_l2 > 0 {
+        (
+            "ready",
+            format!(
+                "RAPTOR hierarchical summary tree is active ({raptor_l1} L1 summary node(s), {raptor_l2} L2 summary node(s) across {chunks} chunk(s)), enabling multi-resolution retrieval for broad thematic queries."
+            ),
+            format!(
+                "โครงสร้างสรุปลำดับชั้น RAPTOR พร้อมใช้งานแล้ว (สรุประดับ L1 จำนวน {raptor_l1} โหนด และระดับ L2 จำนวน {raptor_l2} โหนด จากทั้งหมด {chunks} ชิ้นส่วน) ช่วยค้นหาคำถามภาพรวมแบบหลายระดับความละเอียดได้แม่นยำ"
+            ),
+            "Refresh summaries after new ingests with `panyaforge rag raptor --action build` or inspect tree health with `panyaforge rag raptor --action status`.",
+            "อัปเดตสรุปหลังนำเข้าเอกสารใหม่ด้วย `panyaforge rag raptor --action build` หรือตรวจสถานะโครงสร้างสรุปด้วย `panyaforge rag raptor --action status`",
+        )
+    } else if chunks >= min_chunks {
+        (
+            "prep",
+            format!(
+                "{chunks} Second Brain chunk(s) are ingested with no RAPTOR summary tree yet ({raptor_l1} L1, {raptor_l2} L2). Building L1/L2 summaries unlocks broad multi-resolution queries across topics."
+            ),
+            format!(
+                "นำเข้าชิ้นส่วนความรู้ใน Second Brain แล้ว {chunks} ชิ้นส่วน แต่ยังไม่ได้สร้างโครงสร้างสรุป RAPTOR (L1: {raptor_l1}, L2: {raptor_l2}) การสร้างสรุประดับ L1/L2 จะช่วยให้ตอบคำถามภาพรวมแบบหลายระดับความละเอียดได้ดีขึ้น"
+            ),
+            "Run `panyaforge rag raptor --action build` to construct L1/L2 hierarchical summaries for broad multi-resolution queries.",
+            "รัน `panyaforge rag raptor --action build` เพื่อสร้างสรุปลำดับชั้น L1/L2 สำหรับการค้นหาภาพรวมแบบหลายระดับความละเอียด",
+        )
+    } else {
+        (
+            "missing",
+            format!(
+                "Only {chunks} Second Brain chunk(s) are currently ingested ({raptor_l1} L1, {raptor_l2} L2 summaries). Ingest at least {min_chunks} chunks so RAPTOR can cluster related sections into L1/L2 summaries."
+            ),
+            format!(
+                "ขณะนี้มีชิ้นส่วนความรู้ใน Second Brain เพียง {chunks} ชิ้นส่วน (สรุป L1: {raptor_l1}, L2: {raptor_l2}) ควรนำเข้าอย่างน้อย {min_chunks} ชิ้นส่วนเพื่อให้ RAPTOR จัดกลุ่มและสรุประดับ L1/L2 ได้อย่างมีประสิทธิภาพ"
+            ),
+            "Ingest notes, docs, or codebases with `panyaforge brain ingest --path <DIR>`, then build the summary tree via `panyaforge rag raptor --action build`.",
+            "นำเข้าโน้ต เอกสาร หรือโค้ดด้วย `panyaforge brain ingest --path <DIR>` จากนั้นสร้างโครงสร้างสรุปด้วย `panyaforge rag raptor --action build`",
+        )
+    };
+
+    json!({
+        "id": "raptor_summary_tree",
+        "category": "governance",
+        "status": status,
+        "title_en": "RAPTOR Hierarchical Summary Tree",
+        "title_th": "โครงสร้างสรุปลำดับชั้น RAPTOR (Summary Tree)",
+        "what_en": what_en,
+        "what_th": what_th,
+        "next_en": next_en,
+        "next_th": next_th,
+        "metrics": {
+            "raptor_l1": raptor_l1,
+            "raptor_l2": raptor_l2,
+            "chunks": chunks,
+        },
+    })
 }
 
 #[cfg(test)]
@@ -1865,5 +1932,88 @@ mod tests {
             None,
         );
         assert!(cards_clean.is_empty());
+    }
+
+    #[test]
+    fn test_governance_recommendations_includes_raptor_summary_tree() {
+        use crate::brain::types::{BrainChunk, BrainDocKind};
+
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        // Empty store (< 10 chunks, 0 summaries) -> "missing"
+        let empty_cards = build_governance_recommendations(&paths);
+        assert_governance_cards_bilingual_and_clean(&empty_cards);
+        let missing_card = empty_cards
+            .iter()
+            .find(|c| c["id"].as_str() == Some("raptor_summary_tree"))
+            .expect("raptor_summary_tree card must be present on empty store");
+        assert_eq!(missing_card["status"].as_str(), Some("missing"));
+        assert_eq!(missing_card["metrics"]["raptor_l1"].as_u64(), Some(0));
+        assert_eq!(missing_card["metrics"]["raptor_l2"].as_u64(), Some(0));
+        assert_eq!(missing_card["metrics"]["chunks"].as_u64(), Some(0));
+
+        // 10+ ingested chunks with 0 summaries -> "prep" suggesting `panyaforge rag raptor --action build`
+        let mut chunks_jsonl = String::new();
+        for i in 0..12usize {
+            let text =
+                format!("PanyaForge RAPTOR test chunk {i} covering multi-resolution notes.");
+            let char_end = text.len();
+            let chunk = BrainChunk {
+                id: format!("chunk-raptor-{i}"),
+                doc_id: "doc-raptor-1".to_string(),
+                doc_title: "RAPTOR Test Notes".to_string(),
+                kind: BrainDocKind::Markdown,
+                namespace: "work".to_string(),
+                source: "local".to_string(),
+                source_path: None,
+                section: format!("Section {i}"),
+                chunk_index: i,
+                total_chunks: 12,
+                text,
+                token_estimate: 12,
+                char_start: 0,
+                char_end,
+                tags: vec!["raptor".to_string()],
+                created_at: "2026-12-26T12:00:00Z".to_string(),
+                content_hash: format!("hash-{i}"),
+            };
+            chunks_jsonl.push_str(&serde_json::to_string(&chunk).unwrap());
+            chunks_jsonl.push('\n');
+        }
+        fs::write(paths.brain.join("chunks.jsonl"), chunks_jsonl).unwrap();
+
+        let prep_cards = build_governance_recommendations(&paths);
+        assert_governance_cards_bilingual_and_clean(&prep_cards);
+        let prep_card = prep_cards
+            .iter()
+            .find(|c| c["id"].as_str() == Some("raptor_summary_tree"))
+            .expect("raptor_summary_tree card must be present when chunks >= 10");
+        assert_eq!(prep_card["status"].as_str(), Some("prep"));
+        assert_eq!(prep_card["metrics"]["raptor_l1"].as_u64(), Some(0));
+        assert_eq!(prep_card["metrics"]["raptor_l2"].as_u64(), Some(0));
+        assert_eq!(prep_card["metrics"]["chunks"].as_u64(), Some(12));
+        assert!(prep_card["next_en"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge rag raptor --action build"));
+        assert!(prep_card["next_th"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge rag raptor --action build"));
+
+        // Active L1 / L2 summaries -> "ready"
+        let ready_l1_card = build_raptor_governance_card(12, 3, 1);
+        let ready_l2_only_card = build_raptor_governance_card(12, 0, 1);
+        assert_governance_cards_bilingual_and_clean(std::slice::from_ref(&ready_l1_card));
+        assert_governance_cards_bilingual_and_clean(std::slice::from_ref(&ready_l2_only_card));
+        assert_eq!(ready_l1_card["status"].as_str(), Some("ready"));
+        assert_eq!(ready_l1_card["metrics"]["raptor_l1"].as_u64(), Some(3));
+        assert_eq!(ready_l1_card["metrics"]["raptor_l2"].as_u64(), Some(1));
+        assert_eq!(ready_l1_card["metrics"]["chunks"].as_u64(), Some(12));
+        assert_eq!(ready_l2_only_card["status"].as_str(), Some("ready"));
+        assert_eq!(ready_l2_only_card["metrics"]["raptor_l1"].as_u64(), Some(0));
+        assert_eq!(ready_l2_only_card["metrics"]["raptor_l2"].as_u64(), Some(1));
     }
 }

@@ -155,6 +155,12 @@ pub fn resources_list() -> Value {
                 "mimeType": MIME_JSON
             },
             {
+                "uri": "panyaforge://brain/raptor/summary",
+                "name": "Hierarchical RAPTOR Multi-Resolution Summary Pyramid",
+                "description": "Scoped Level-1 document summaries and Level-2 namespace cluster executive summaries of the Second Brain corpus.",
+                "mimeType": MIME_JSON
+            },
+            {
                 "uri": "panyaforge://corpus/catalog",
                 "name": "Local Zero-Taint Corpus Catalog",
                 "description": "Summary of the local 500k+ zero-taint catalog/ corpus and pipeline tools",
@@ -267,6 +273,7 @@ fn read_resource_inner(
         "brain/blackboard" => return read_blackboard(paths, uri, allowed_scopes),
         "brain/contradictions" => return read_contradictions(paths, uri, allowed_scopes),
         "brain/skills" => return read_skills(paths, uri, allowed_scopes),
+        "brain/raptor/summary" => return read_raptor_summary(paths, uri, allowed_scopes),
         "corpus/catalog" => return read_corpus_catalog(uri),
         "brain/profile" => {
             require_admin(auth)?;
@@ -590,6 +597,48 @@ fn read_skills(
         "count": count,
         "skills": skills
     });
+    json_resource(uri, payload)
+}
+
+fn read_raptor_summary(
+    paths: &StorePaths,
+    uri: &str,
+    allowed_scopes: Option<&[String]>,
+) -> std::result::Result<Value, String> {
+    let effective_scopes = crate::brain::tokens::narrow_scopes(None, allowed_scopes)
+        .map_err(|e| format!("failed to validate RAPTOR summary scopes: {e}"))?;
+
+    let mut tree = rag::load_raptor_tree(paths)
+        .map_err(|e| format!("failed to load RAPTOR summary tree: {e}"))?
+        .unwrap_or_default();
+
+    if let Some(scopes) = effective_scopes {
+        tree.nodes.retain(|node| {
+            let ns = node.namespace.trim();
+            !ns.is_empty()
+                && crate::brain::tokens::narrow_scopes(Some(ns), Some(scopes.as_slice())).is_ok()
+        });
+        tree.level1_count = tree
+            .nodes
+            .iter()
+            .filter(|n| n.level == rag::RaptorLevel::Document)
+            .count();
+        tree.level2_count = tree
+            .nodes
+            .iter()
+            .filter(|n| n.level == rag::RaptorLevel::Cluster)
+            .count();
+        let covered_chunks: HashSet<&str> = tree
+            .nodes
+            .iter()
+            .filter(|n| n.level == rag::RaptorLevel::Document)
+            .flat_map(|n| n.child_ids.iter().map(String::as_str))
+            .collect();
+        tree.total_chunks_covered = covered_chunks.len();
+    }
+
+    let payload = serde_json::to_value(&tree)
+        .map_err(|e| format!("failed to encode RAPTOR summary tree: {e}"))?;
     json_resource(uri, payload)
 }
 
@@ -1501,7 +1550,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 18);
+        assert_eq!(resources.len(), 19);
 
         let expected_static = [
             ("panyaforge://brain/overview", MIME_JSON),
@@ -1521,6 +1570,7 @@ mod tests {
             ("panyaforge://brain/blackboard", MIME_JSON),
             ("panyaforge://brain/contradictions", MIME_JSON),
             ("panyaforge://brain/skills", MIME_JSON),
+            ("panyaforge://brain/raptor/summary", MIME_JSON),
             ("panyaforge://corpus/catalog", MIME_JSON),
         ];
         for (uri, mime) in expected_static {
@@ -1798,6 +1848,59 @@ mod tests {
             .as_array()
             .expect("skills must be array");
         assert_eq!(skills_json["count"], skills_arr.len());
+
+        // 19. brain/raptor/summary (empty read must never write on disk)
+        let raptor_empty_res =
+            read_resource(&paths, "panyaforge://brain/raptor/summary").unwrap();
+        let raptor_empty_json =
+            parse_json_content(&raptor_empty_res, "panyaforge://brain/raptor/summary");
+        assert_eq!(raptor_empty_json["level1_count"], 0);
+        assert_eq!(raptor_empty_json["level2_count"], 0);
+        assert!(raptor_empty_json["nodes"].as_array().unwrap().is_empty());
+        assert!(!rag::raptor_tree_path(&paths).exists());
+
+        let seeded_tree = rag::RaptorTree {
+            version: 1,
+            built_at: "2026-12-26T18:00:00Z".to_string(),
+            total_chunks_covered: 2,
+            level1_count: 1,
+            level2_count: 1,
+            nodes: vec![
+                rag::RaptorNode {
+                    id: "raptor-l1-doc-en-1".to_string(),
+                    level: rag::RaptorLevel::Document,
+                    namespace: "work".to_string(),
+                    title: "PanyaForge Architecture Summary".to_string(),
+                    summary: "Hybrid BM25, vector retrieval, and GraphRAG architecture."
+                        .to_string(),
+                    keywords: vec!["panyaforge".to_string(), "graphrag".to_string()],
+                    child_ids: vec!["chk-rag-1".to_string(), "chk-rag-2".to_string()],
+                    source_doc_ids: vec!["doc-en-1".to_string()],
+                    token_estimate: 12,
+                    created_at: "2026-12-26T18:00:00Z".to_string(),
+                },
+                rag::RaptorNode {
+                    id: "raptor-l2-work".to_string(),
+                    level: rag::RaptorLevel::Cluster,
+                    namespace: "work".to_string(),
+                    title: "Work Namespace Executive Summary".to_string(),
+                    summary: "Overview of work architecture documents.".to_string(),
+                    keywords: vec!["work".to_string(), "architecture".to_string()],
+                    child_ids: vec!["raptor-l1-doc-en-1".to_string()],
+                    source_doc_ids: vec!["doc-en-1".to_string()],
+                    token_estimate: 8,
+                    created_at: "2026-12-26T18:00:00Z".to_string(),
+                },
+            ],
+        };
+        rag::save_raptor_tree(&paths, &seeded_tree).unwrap();
+        let raptor_res = read_resource(&paths, "panyaforge://brain/raptor/summary").unwrap();
+        let raptor_json = parse_json_content(&raptor_res, "panyaforge://brain/raptor/summary");
+        assert_eq!(raptor_json["version"], 1);
+        assert_eq!(raptor_json["total_chunks_covered"], 2);
+        assert_eq!(raptor_json["level1_count"], 1);
+        assert_eq!(raptor_json["level2_count"], 1);
+        assert_eq!(raptor_json["nodes"].as_array().unwrap().len(), 2);
     }
 
     #[test]
@@ -2047,6 +2150,15 @@ mod tests {
         );
         assert_eq!(skills["count"], 0);
         assert!(skills["skills"].as_array().unwrap().is_empty());
+
+        let raptor = parse_json_content(
+            &read_resource(&paths, "panyaforge://brain/raptor/summary").unwrap(),
+            "panyaforge://brain/raptor/summary",
+        );
+        assert_eq!(raptor["level1_count"], 0);
+        assert_eq!(raptor["level2_count"], 0);
+        assert!(raptor["nodes"].as_array().unwrap().is_empty());
+        assert!(!rag::raptor_tree_path(&paths).exists());
 
         let catalog = parse_json_content(
             &read_resource(&paths, "panyaforge://corpus/catalog").unwrap(),
@@ -3172,6 +3284,17 @@ mod tests {
         let skills_guest_arr = skills_guest["skills"].as_array().unwrap();
         assert_eq!(skills_guest["count"], skills_guest_arr.len());
 
+        // Scoped RAPTOR summary: Master & guest both allowed on empty store (never writes)
+        let raptor_guest = parse_json_content(
+            &read_resource_scoped(&paths, "panyaforge://brain/raptor/summary", &guest_work)
+                .unwrap(),
+            "panyaforge://brain/raptor/summary",
+        );
+        assert_eq!(raptor_guest["level1_count"], 0);
+        assert_eq!(raptor_guest["level2_count"], 0);
+        assert!(raptor_guest["nodes"].as_array().unwrap().is_empty());
+        assert!(!rag::raptor_tree_path(&paths).exists());
+
         // 3. Scoped dynamic resources for guest ("work")
         let ns_ok = parse_json_content(
             &read_resource_scoped(&paths, "panyaforge://brain/memories/work", &guest_work).unwrap(),
@@ -3271,6 +3394,11 @@ mod tests {
                 assert!(err.contains("forbidden"), "unexpected err: {err}");
             }
         }
+        assert!(
+            read_resource_scoped(&paths, "panyaforge://brain/raptor/summary", &guest_empty)
+                .unwrap_err()
+                .contains("forbidden")
+        );
     }
 
     #[test]
@@ -3628,5 +3756,185 @@ mod tests {
                 assert!(err.contains("forbidden"), "unexpected err: {err}");
             }
         }
+    }
+
+    #[test]
+    fn test_read_phase27_raptor_summary_guest_isolation() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let guest_work = AuthContext::Guest {
+            token_id: "tok-p27-work".to_string(),
+            label: "work-only".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_work_upper = AuthContext::Guest {
+            token_id: "tok-p27-work-upper".to_string(),
+            label: "work-upper".to_string(),
+            scopes: vec!["WORK".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_empty = AuthContext::Guest {
+            token_id: "tok-p27-empty".to_string(),
+            label: "empty".to_string(),
+            scopes: Vec::new(),
+            permission: TokenPermission::ReadOnly,
+        };
+
+        // 1. Before any RAPTOR tree is built: returns empty default and never writes on read
+        let master_empty = parse_json_content(
+            &read_resource_scoped(
+                &paths,
+                "panyaforge://brain/raptor/summary",
+                &AuthContext::Master,
+            )
+            .unwrap(),
+            "panyaforge://brain/raptor/summary",
+        );
+        assert_eq!(master_empty["level1_count"], 0);
+        assert_eq!(master_empty["level2_count"], 0);
+        assert!(master_empty["nodes"].as_array().unwrap().is_empty());
+        assert!(!rag::raptor_tree_path(&paths).exists());
+
+        let guest_empty_err =
+            read_resource_scoped(&paths, "panyaforge://brain/raptor/summary", &guest_empty)
+                .unwrap_err();
+        assert!(
+            guest_empty_err.contains("forbidden"),
+            "unexpected err: {guest_empty_err}"
+        );
+
+        // 2. Persist a multi-namespace RAPTOR pyramid with work, secret, and blank-namespace nodes
+        let tree = rag::RaptorTree {
+            version: 1,
+            built_at: "2026-12-26T18:30:00Z".to_string(),
+            total_chunks_covered: 5,
+            level1_count: 3,
+            level2_count: 2,
+            nodes: vec![
+                rag::RaptorNode {
+                    id: "raptor-l1-work-1".to_string(),
+                    level: rag::RaptorLevel::Document,
+                    namespace: "work".to_string(),
+                    title: "Work Service Design".to_string(),
+                    summary: "WORK_RAPTOR_DOC summary covering Rust MCP handlers.".to_string(),
+                    keywords: vec!["rust".to_string(), "mcp".to_string()],
+                    child_ids: vec!["chk-w-1".to_string(), "chk-w-2".to_string()],
+                    source_doc_ids: vec!["doc-w-1".to_string()],
+                    token_estimate: 10,
+                    created_at: "2026-12-26T18:30:00Z".to_string(),
+                },
+                rag::RaptorNode {
+                    id: "raptor-l2-work".to_string(),
+                    level: rag::RaptorLevel::Cluster,
+                    namespace: "work".to_string(),
+                    title: "Work Executive Cluster".to_string(),
+                    summary: "WORK_RAPTOR_CLUSTER executive summary.".to_string(),
+                    keywords: vec!["work".to_string()],
+                    child_ids: vec!["raptor-l1-work-1".to_string()],
+                    source_doc_ids: vec!["doc-w-1".to_string()],
+                    token_estimate: 8,
+                    created_at: "2026-12-26T18:30:00Z".to_string(),
+                },
+                rag::RaptorNode {
+                    id: "raptor-l1-secret-1".to_string(),
+                    level: rag::RaptorLevel::Document,
+                    namespace: "secret".to_string(),
+                    title: "Secret Vault Architecture".to_string(),
+                    summary: "SECRET_RAPTOR_999 confidential document summary.".to_string(),
+                    keywords: vec!["secret".to_string()],
+                    child_ids: vec![
+                        "chk-s-1".to_string(),
+                        "chk-s-2".to_string(),
+                        "chk-s-3".to_string(),
+                    ],
+                    source_doc_ids: vec!["doc-s-1".to_string()],
+                    token_estimate: 12,
+                    created_at: "2026-12-26T18:30:00Z".to_string(),
+                },
+                rag::RaptorNode {
+                    id: "raptor-l2-secret".to_string(),
+                    level: rag::RaptorLevel::Cluster,
+                    namespace: "secret".to_string(),
+                    title: "Secret Executive Cluster".to_string(),
+                    summary: "SECRET_RAPTOR_CLUSTER_999 executive summary.".to_string(),
+                    keywords: vec!["secret".to_string()],
+                    child_ids: vec!["raptor-l1-secret-1".to_string()],
+                    source_doc_ids: vec!["doc-s-1".to_string()],
+                    token_estimate: 9,
+                    created_at: "2026-12-26T18:30:00Z".to_string(),
+                },
+                rag::RaptorNode {
+                    id: "raptor-l1-unscoped".to_string(),
+                    level: rag::RaptorLevel::Document,
+                    namespace: String::new(),
+                    title: "Unscoped Node".to_string(),
+                    summary: "UNSCOPED_RAPTOR_LEAK must never be visible to guests.".to_string(),
+                    keywords: Vec::new(),
+                    child_ids: vec!["chk-u-1".to_string()],
+                    source_doc_ids: vec!["doc-u-1".to_string()],
+                    token_estimate: 8,
+                    created_at: "2026-12-26T18:30:00Z".to_string(),
+                },
+            ],
+        };
+        rag::save_raptor_tree(&paths, &tree).unwrap();
+
+        // Master sees full unfiltered pyramid
+        let master_res = read_resource_scoped(
+            &paths,
+            "panyaforge://brain/raptor/summary",
+            &AuthContext::Master,
+        )
+        .unwrap();
+        let master_json = parse_json_content(&master_res, "panyaforge://brain/raptor/summary");
+        assert_eq!(master_json["level1_count"], 3);
+        assert_eq!(master_json["level2_count"], 2);
+        assert_eq!(master_json["total_chunks_covered"], 5);
+        assert_eq!(master_json["nodes"].as_array().unwrap().len(), 5);
+
+        // Guest scoped to "work" sees ONLY work nodes and recomputed counts
+        let guest_res =
+            read_resource_scoped(&paths, "panyaforge://brain/raptor/summary", &guest_work)
+                .unwrap();
+        let guest_text = guest_res["contents"][0]["text"].as_str().unwrap();
+        assert!(guest_text.contains("WORK_RAPTOR_DOC"));
+        assert!(guest_text.contains("WORK_RAPTOR_CLUSTER"));
+        assert!(!guest_text.contains("SECRET_RAPTOR_999"));
+        assert!(!guest_text.contains("SECRET_RAPTOR_CLUSTER_999"));
+        assert!(!guest_text.contains("UNSCOPED_RAPTOR_LEAK"));
+        assert!(!guest_text.contains("raptor-l1-secret-1"));
+        assert!(!guest_text.contains("raptor-l2-secret"));
+        let guest_json = parse_json_content(&guest_res, "panyaforge://brain/raptor/summary");
+        assert_eq!(guest_json["level1_count"], 1);
+        assert_eq!(guest_json["level2_count"], 1);
+        assert_eq!(guest_json["total_chunks_covered"], 2);
+        let guest_nodes = guest_json["nodes"].as_array().unwrap();
+        assert_eq!(guest_nodes.len(), 2);
+        assert!(guest_nodes.iter().all(|n| n["namespace"] == "work"));
+
+        // Case-insensitive guest scope ("WORK") matches "work" and still isolates secret/unscoped
+        let upper_res = read_resource_scoped(
+            &paths,
+            "panyaforge://brain/raptor/summary",
+            &guest_work_upper,
+        )
+        .unwrap();
+        let upper_json = parse_json_content(&upper_res, "panyaforge://brain/raptor/summary");
+        assert_eq!(upper_json["level1_count"], 1);
+        assert_eq!(upper_json["level2_count"], 1);
+        assert_eq!(upper_json["total_chunks_covered"], 2);
+        assert_eq!(upper_json["nodes"].as_array().unwrap().len(), 2);
+
+        // Empty-scope guest still fails closed
+        let empty_err =
+            read_resource_scoped(&paths, "panyaforge://brain/raptor/summary", &guest_empty)
+                .unwrap_err();
+        assert!(
+            empty_err.contains("forbidden"),
+            "unexpected err: {empty_err}"
+        );
     }
 }

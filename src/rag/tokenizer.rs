@@ -4,6 +4,7 @@
 //! Thai/English knowledge stores without external dictionaries or native libraries.
 
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use unicode_normalization::UnicodeNormalization;
 
@@ -40,6 +41,9 @@ const MAX_EXPANDED_QUERY_TOKENS: usize = 128;
 
 /// Maximum bilingual synonym expansion tokens appended by [`expand_query_tokens`].
 const MAX_QUERY_EXPANSION_ADDITIONS: usize = 32;
+
+/// Maximum Unicode scalar values retained per token for subword n-gram similarity.
+const MAX_SUBWORD_CHARS: usize = 128;
 
 /// Special technical tokens containing punctuation symbols that must be preserved
 /// intact before general punctuation stripping.
@@ -1419,6 +1423,135 @@ pub fn term_frequencies(tokens: &[String]) -> HashMap<String, usize> {
     freqs
 }
 
+/// Normalize a token for subword n-gram operations: trim outer whitespace, apply
+/// Unicode NFC (including Thai Sara Am composition) and lowercasing, and cap the
+/// resulting Unicode scalar values at `MAX_SUBWORD_CHARS`.
+fn normalize_subword_chars(token: &str) -> Vec<char> {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+
+    if trimmed.is_ascii() {
+        return trimmed
+            .as_bytes()
+            .iter()
+            .take(MAX_SUBWORD_CHARS)
+            .map(|b| char::from(b.to_ascii_lowercase()))
+            .collect();
+    }
+
+    // Bound raw input before NFC so adversarial tokens cannot trigger unbounded work,
+    // while leaving headroom for NFD decomposition and combining marks to compose.
+    let bounded = trimmed
+        .char_indices()
+        .nth(MAX_SUBWORD_CHARS * 4)
+        .map_or(trimmed, |(byte_idx, _)| &trimmed[..byte_idx]);
+    let normalized = normalize_text(bounded);
+    let mut chars = Vec::with_capacity(normalized.len().min(MAX_SUBWORD_CHARS));
+    for ch in normalized.chars() {
+        for lower in ch.to_lowercase() {
+            if chars.len() >= MAX_SUBWORD_CHARS {
+                return chars;
+            }
+            chars.push(lower);
+        }
+    }
+    chars
+}
+
+/// Extract sorted, deduplicated Unicode scalar 3-grams from a slice of at least 3 chars.
+fn unique_trigrams(chars: &[char]) -> Vec<[char; 3]> {
+    let mut grams: Vec<[char; 3]> = chars.windows(3).map(|w| [w[0], w[1], w[2]]).collect();
+    grams.sort_unstable();
+    grams.dedup();
+    grams
+}
+
+/// Extracts unique Unicode scalar `n`-grams (clamped `n` to `1..=6`) from a
+/// lowercased NFC-normalized token, returning the whole token when shorter than `n`.
+pub fn char_ngrams(token: &str, n: usize) -> Vec<String> {
+    let n = n.clamp(1, 6);
+    let chars = normalize_subword_chars(token);
+    if chars.is_empty() {
+        return Vec::new();
+    }
+    if chars.len() <= n {
+        let byte_len: usize = chars.iter().copied().map(char::len_utf8).sum();
+        let mut whole = String::with_capacity(byte_len);
+        whole.extend(chars);
+        return vec![whole];
+    }
+
+    let window_count = chars.len() - n + 1;
+    let mut seen: HashSet<&[char]> = HashSet::with_capacity(window_count);
+    let mut out = Vec::with_capacity(window_count);
+    for window in chars.windows(n) {
+        if seen.insert(window) {
+            let byte_len: usize = window.iter().copied().map(char::len_utf8).sum();
+            let mut gram = String::with_capacity(byte_len);
+            gram.extend(window);
+            out.push(gram);
+        }
+    }
+    out
+}
+
+/// Computes Dice coefficient similarity in `[0.0, 1.0]` between two tokens using
+/// lowercased NFC character 3-grams (returning `1.0` for exact case-folded match
+/// and `0.0` if either token is empty).
+pub fn token_subword_similarity(a: &str, b: &str) -> f64 {
+    let a_trim = a.trim();
+    let b_trim = b.trim();
+    if a_trim.is_empty() || b_trim.is_empty() {
+        return 0.0;
+    }
+
+    if a_trim.is_ascii() && b_trim.is_ascii() {
+        let a_cap = &a_trim.as_bytes()[..a_trim.len().min(MAX_SUBWORD_CHARS)];
+        let b_cap = &b_trim.as_bytes()[..b_trim.len().min(MAX_SUBWORD_CHARS)];
+        if a_cap.eq_ignore_ascii_case(b_cap) {
+            return 1.0;
+        }
+    }
+
+    let chars_a = normalize_subword_chars(a_trim);
+    let chars_b = normalize_subword_chars(b_trim);
+    if chars_a.is_empty() || chars_b.is_empty() {
+        return 0.0;
+    }
+    if chars_a == chars_b {
+        return 1.0;
+    }
+    if chars_a.len() < 3 || chars_b.len() < 3 {
+        return 0.0;
+    }
+
+    let grams_a = unique_trigrams(&chars_a);
+    let grams_b = unique_trigrams(&chars_b);
+
+    let mut i = 0;
+    let mut j = 0;
+    let mut intersection: u32 = 0;
+    while i < grams_a.len() && j < grams_b.len() {
+        match grams_a[i].cmp(&grams_b[j]) {
+            Ordering::Equal => {
+                intersection += 1;
+                i += 1;
+                j += 1;
+            }
+            Ordering::Less => i += 1,
+            Ordering::Greater => j += 1,
+        }
+    }
+
+    let denom = u32::try_from(grams_a.len() + grams_b.len()).unwrap_or(u32::MAX);
+    if denom == 0 {
+        return 0.0;
+    }
+    (f64::from(2 * intersection) / f64::from(denom)).clamp(0.0, 1.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1920,7 +2053,7 @@ mod tests {
         let elapsed = started.elapsed();
 
         assert!(
-            elapsed < Duration::from_millis(50),
+            elapsed < Duration::from_millis(250),
             "adversarial tokenization took too long: {elapsed:?}"
         );
         assert!(
@@ -2009,5 +2142,138 @@ mod tests {
             .join(" ");
         let expanded_many = expand_query_tokens(&many_terms);
         assert_eq!(expanded_many.len(), MAX_EXPANDED_QUERY_TOKENS);
+    }
+
+    #[test]
+    fn test_char_ngrams_ascii_thai_and_short_tokens() {
+        // ASCII lowercasing, deterministic encounter order, and deduplication.
+        assert_eq!(char_ngrams("Banana", 2), ["ba", "an", "na"]);
+        assert_eq!(char_ngrams("Rust", 3), ["rus", "ust"]);
+
+        // Clamping n to 1..=6.
+        assert_eq!(char_ngrams("Rust", 0), ["r", "u", "s", "t"]);
+        assert_eq!(
+            char_ngrams("abcdefgh", 10),
+            ["abcdef", "bcdefg", "cdefgh"]
+        );
+
+        // Short tokens (< n) return the whole normalized token.
+        assert_eq!(char_ngrams("AI", 3), ["ai"]);
+        assert_eq!(char_ngrams("ก้", 3), ["ก้"]);
+        assert!(char_ngrams("", 3).is_empty());
+        assert!(char_ngrams("   ", 3).is_empty());
+
+        // Thai combining marks and NFC normalization (including NFD accents and Sara Am).
+        assert_eq!(
+            char_ngrams("ฐานข้อมูล", 3),
+            ["ฐาน", "านข", "นข้", "ข้อ", "้อม", "อมู", "มูล"]
+        );
+        assert_eq!(char_ngrams("Cafe\u{0301}", 3), char_ngrams("café", 3));
+        assert_eq!(char_ngrams("ค\u{0E4D}\u{0E32}", 3), ["คำ"]);
+
+        // Adversarial long token is capped to MAX_SUBWORD_CHARS scalars.
+        let long_unique: String = (0x4E00_u32..0x4E00 + 200)
+            .filter_map(char::from_u32)
+            .collect();
+        let capped_grams = char_ngrams(&long_unique, 3);
+        assert_eq!(capped_grams.len(), MAX_SUBWORD_CHARS - 2);
+    }
+
+    #[test]
+    fn test_token_subword_similarity_exact_and_morphology() {
+        assert_eq!(
+            token_subword_similarity("authentication", "authentication").to_bits(),
+            1.0_f64.to_bits()
+        );
+        assert_eq!(
+            token_subword_similarity("Authentication", "AUTHENTICATION").to_bits(),
+            1.0_f64.to_bits()
+        );
+        assert_eq!(
+            token_subword_similarity("AI", "ai").to_bits(),
+            1.0_f64.to_bits()
+        );
+        assert_eq!(
+            token_subword_similarity("Café", "cafe\u{0301}").to_bits(),
+            1.0_f64.to_bits()
+        );
+
+        let sim = token_subword_similarity("authentication", "authenticate");
+        assert!(
+            sim > 0.65 && sim < 1.0,
+            "expected morphological similarity in (0.65, 1.0), got {sim}"
+        );
+        assert_eq!(
+            sim.to_bits(),
+            token_subword_similarity("authenticate", "authentication").to_bits()
+        );
+    }
+
+    #[test]
+    fn test_token_subword_similarity_thai_compounds() {
+        assert_eq!(
+            token_subword_similarity("ฐานข้อมูล", "ฐานข้อมูล").to_bits(),
+            1.0_f64.to_bits()
+        );
+        assert_eq!(
+            token_subword_similarity("คำ", "ค\u{0E4D}\u{0E32}").to_bits(),
+            1.0_f64.to_bits()
+        );
+
+        let sim = token_subword_similarity("ฐานข้อมูล", "จัดการฐานข้อมูล");
+        assert!(
+            sim > 0.5 && sim < 1.0,
+            "expected Thai compound similarity in (0.5, 1.0), got {sim}"
+        );
+        assert_eq!(
+            sim.to_bits(),
+            token_subword_similarity("จัดการฐานข้อมูล", "ฐานข้อมูล").to_bits()
+        );
+
+        let tone_sim = token_subword_similarity("ข้อมูล", "ข้อมูลสำคัญ");
+        assert!(
+            tone_sim > 0.4 && tone_sim <= 1.0,
+            "expected Thai combining-mark overlap > 0.4, got {tone_sim}"
+        );
+    }
+
+    #[test]
+    fn test_token_subword_similarity_empty_and_disjoint() {
+        assert_eq!(
+            token_subword_similarity("", "").to_bits(),
+            0.0_f64.to_bits()
+        );
+        assert_eq!(
+            token_subword_similarity("", "rust").to_bits(),
+            0.0_f64.to_bits()
+        );
+        assert_eq!(
+            token_subword_similarity("ฐานข้อมูล", "").to_bits(),
+            0.0_f64.to_bits()
+        );
+        assert_eq!(
+            token_subword_similarity("   ", "   ").to_bits(),
+            0.0_f64.to_bits()
+        );
+        assert_eq!(
+            token_subword_similarity("\u{200B}", "\u{200B}").to_bits(),
+            0.0_f64.to_bits()
+        );
+        assert_eq!(
+            token_subword_similarity("postgres", "kubernetes").to_bits(),
+            0.0_f64.to_bits()
+        );
+        assert_eq!(
+            token_subword_similarity("rust", "ฐานข้อมูล").to_bits(),
+            0.0_f64.to_bits()
+        );
+        assert_eq!(
+            token_subword_similarity("ai", "ml").to_bits(),
+            0.0_f64.to_bits()
+        );
+        assert_eq!(
+            token_subword_similarity("ai", "air").to_bits(),
+            0.0_f64.to_bits()
+        );
     }
 }

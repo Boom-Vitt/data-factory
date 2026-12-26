@@ -181,6 +181,60 @@ pub fn pack_hits_with_graph_summary(
     }
 }
 
+/// Packs optional RAPTOR high-level summaries and discovered multi-hop bridge
+/// terms as a compact preamble before token-budgeted cited RAG passages (`[1]`, `[2]`, ...).
+pub fn pack_agentic_context(
+    hits: &[RagHit],
+    raptor_summaries: &[String],
+    bridge_terms: &[String],
+    budget_tokens: usize,
+) -> PackedContext {
+    if raptor_summaries.is_empty() && bridge_terms.is_empty() {
+        return pack_hits(hits, budget_tokens);
+    }
+
+    let mut preamble = String::new();
+
+    let mut wrote_bridge_header = false;
+    for term in bridge_terms {
+        let cleaned = normalize_whitespace(term);
+        if cleaned.is_empty() {
+            continue;
+        }
+        if wrote_bridge_header {
+            preamble.push_str(", ");
+        } else {
+            preamble.push_str("### Multi-Hop Bridge Terms\n");
+            wrote_bridge_header = true;
+        }
+        preamble.push_str(&cleaned);
+    }
+    if wrote_bridge_header {
+        preamble.push('\n');
+    }
+
+    let mut wrote_raptor_header = false;
+    for summary in raptor_summaries {
+        let cleaned = normalize_whitespace(summary);
+        if cleaned.is_empty() {
+            continue;
+        }
+        if !wrote_raptor_header {
+            preamble.push_str("### High-Level RAPTOR Context\n");
+            wrote_raptor_header = true;
+        }
+        preamble.push_str("- ");
+        preamble.push_str(&cleaned);
+        preamble.push('\n');
+    }
+
+    if preamble.is_empty() {
+        pack_hits(hits, budget_tokens)
+    } else {
+        pack_hits_with_graph_summary(hits, Some(&preamble), budget_tokens)
+    }
+}
+
 /// Packs ranked `RagHit` passages and an optional knowledge-graph preamble into an
 /// XML-delimited prompt block (`<panyaforge_second_brain_context>`) for MCP clients
 /// (Claude, GPT, Gemini, and open-weight models) within `budget_tokens`.
@@ -2576,5 +2630,209 @@ mod tests {
         assert!(!tight_footnotes.contains("**[Long"));
         assert!(!tight_footnotes.contains("\n#"));
         assert!(tight_footnotes.starts_with("**\\["));
+    }
+
+    #[test]
+    fn test_pack_agentic_context_includes_raptor_and_bridge_preamble_within_budget() {
+        let hits = [
+            make_hit(
+                1,
+                "ag-1",
+                "Hybrid Retrieval Architecture",
+                ("docs", "Pipeline"),
+                "Multi-hop retrieval expands follow-up queries using bridge entities.",
+                "h-ag-1",
+                0.93,
+            ),
+            make_hit(
+                2,
+                "ag-2",
+                "RAPTOR Tree Notes",
+                ("notes", "Summaries"),
+                "Cluster summaries capture high-level themes across long documents.",
+                "h-ag-2",
+                0.86,
+            ),
+        ];
+        let raptor_summaries = [
+            "High-level\x00 overview of multi-hop\u{202E} retrieval\nacross clusters.".to_string(),
+            "   \t\n".to_string(),
+            "Secondary cluster summary covering provenance guarantees.".to_string(),
+        ];
+        let bridge_terms = [
+            "HNSW index".to_string(),
+            "RAPTOR\u{202E}\x00 tree".to_string(),
+            "   ".to_string(),
+        ];
+
+        let packed = pack_agentic_context(&hits, &raptor_summaries, &bridge_terms, 512);
+        assert_eq!(packed.budget_tokens, 512);
+        assert_eq!(packed.token_estimate, estimate_tokens(&packed.text));
+        assert!(packed.token_estimate <= 512);
+        assert_eq!(packed.chunks_included, 2);
+        assert!(verify_packed_citations(&packed));
+        assert!(!packed.text.chars().any(is_dangerous_control_or_bidi));
+
+        assert!(
+            packed
+                .text
+                .contains("### Multi-Hop Bridge Terms\nHNSW index, RAPTOR tree\n")
+        );
+        assert!(packed.text.contains(
+            "### High-Level RAPTOR Context\n- High-level overview of multi-hop retrieval across clusters.\n- Secondary cluster summary covering provenance guarantees.\n"
+        ));
+
+        let bridge_pos = packed
+            .text
+            .find("### Multi-Hop Bridge Terms")
+            .expect("bridge terms section should be present");
+        let raptor_pos = packed
+            .text
+            .find("### High-Level RAPTOR Context")
+            .expect("raptor context section should be present");
+        let first_citation_pos = packed
+            .text
+            .find("[1] Hybrid Retrieval Architecture")
+            .expect("first cited passage should be present");
+        assert!(bridge_pos < raptor_pos);
+        assert!(raptor_pos < first_citation_pos);
+
+        // Tight budget still enforces the token budget and packs at least one cited passage.
+        let long_summaries = [
+            "Detailed hierarchical RAPTOR cluster overview covering retrieval architecture. "
+                .repeat(20),
+        ];
+        let tight = pack_agentic_context(&hits, &long_summaries, &bridge_terms, 128);
+        assert_eq!(tight.budget_tokens, 128);
+        assert_eq!(tight.token_estimate, estimate_tokens(&tight.text));
+        assert!(tight.token_estimate <= 128);
+        assert!(tight.chunks_included >= 1);
+        assert!(verify_packed_citations(&tight));
+    }
+
+    #[test]
+    fn test_pack_agentic_context_empty_preamble_matches_pack_hits() {
+        let hits = [
+            make_hit(
+                1,
+                "eq-1",
+                "System Design",
+                ("docs", "Core"),
+                "Deterministic packing preserves citation numbering.",
+                "h-eq-1",
+                0.92,
+            ),
+            make_hit(
+                2,
+                "eq-2",
+                "Storage Engine",
+                ("docs", "SQLite"),
+                "FTS5 indexes support fast BM25 keyword lookup.",
+                "h-eq-2",
+                0.84,
+            ),
+        ];
+
+        let baseline = pack_hits(&hits, 512);
+        let empty = pack_agentic_context(&hits, &[], &[], 512);
+        assert_eq!(empty.text, baseline.text);
+        assert_eq!(empty.token_estimate, baseline.token_estimate);
+        assert_eq!(empty.budget_tokens, baseline.budget_tokens);
+        assert_eq!(empty.chunks_included, baseline.chunks_included);
+        assert_eq!(empty.citations.len(), baseline.citations.len());
+        for (actual, expected) in empty.citations.iter().zip(baseline.citations.iter()) {
+            assert_eq!(actual.citation_id, expected.citation_id);
+            assert_eq!(actual.chunk_id, expected.chunk_id);
+            assert_eq!(actual.doc_id, expected.doc_id);
+            assert_eq!(actual.title, expected.title);
+            assert_eq!(actual.source, expected.source);
+            assert_eq!(actual.section, expected.section);
+            assert!((actual.score - expected.score).abs() < 1e-12);
+        }
+
+        // Inputs containing only whitespace or stripped control/bidi chars also delegate to pack_hits.
+        let blank_summaries = ["   \n\t ".to_string(), "\x00\u{202E}".to_string()];
+        let blank_terms = ["\u{2066}\u{2069}".to_string()];
+        let sanitized_empty = pack_agentic_context(&hits, &blank_summaries, &blank_terms, 512);
+        assert_eq!(sanitized_empty.text, baseline.text);
+        assert_eq!(sanitized_empty.token_estimate, baseline.token_estimate);
+        assert_eq!(sanitized_empty.chunks_included, baseline.chunks_included);
+    }
+
+    #[test]
+    fn test_pack_agentic_context_handles_thai_and_empty_hits() {
+        let thai_summaries = [
+            "สรุปภาพรวมระบบคลังความรู้ภาษาไทยและการค้นหาแบบหลายขั้นตอน\x00".to_string(),
+        ];
+        let thai_terms = [
+            "คลังความรู้".to_string(),
+            "น้ำใสไหลเย็น\u{202E}".to_string(),
+        ];
+        let thai_hit = make_hit(
+            1,
+            "th-ag-1",
+            "คู่มือระบบค้นหา",
+            ("คลังความรู้", "บทที่ ๑"),
+            "ระบบค้นหาแบบหลายขั้นตอนช่วยเชื่อมโยงเอกสารภาษาไทยได้อย่างแม่นยำ",
+            "h-th-ag-1",
+            0.94,
+        );
+
+        let packed = pack_agentic_context(
+            std::slice::from_ref(&thai_hit),
+            &thai_summaries,
+            &thai_terms,
+            512,
+        );
+        assert_eq!(packed.budget_tokens, 512);
+        assert_eq!(packed.token_estimate, estimate_tokens(&packed.text));
+        assert!(packed.token_estimate <= 512);
+        assert_eq!(packed.chunks_included, 1);
+        assert!(verify_packed_citations(&packed));
+        assert!(!packed.text.chars().any(is_dangerous_control_or_bidi));
+        assert!(
+            packed
+                .text
+                .contains("### Multi-Hop Bridge Terms\nคลังความรู้, น้ำใสไหลเย็น\n")
+        );
+        assert!(packed.text.contains(
+            "### High-Level RAPTOR Context\n- สรุปภาพรวมระบบคลังความรู้ภาษาไทยและการค้นหาแบบหลายขั้นตอน\n"
+        ));
+        assert!(
+            packed
+                .text
+                .contains("ระบบค้นหาแบบหลายขั้นตอนช่วยเชื่อมโยงเอกสารภาษาไทยได้อย่างแม่นยำ")
+        );
+
+        // Empty hits with Thai preamble still emit bounded preamble with zero citations.
+        let preamble_only = pack_agentic_context(&[], &thai_summaries, &thai_terms, 512);
+        assert_eq!(preamble_only.chunks_included, 0);
+        assert!(preamble_only.citations.is_empty());
+        assert!(verify_packed_citations(&preamble_only));
+        assert_eq!(
+            preamble_only.token_estimate,
+            estimate_tokens(&preamble_only.text)
+        );
+        assert!(preamble_only.token_estimate <= 512);
+        assert!(
+            preamble_only
+                .text
+                .contains("### Multi-Hop Bridge Terms\nคลังความรู้, น้ำใสไหลเย็น\n")
+        );
+        assert!(preamble_only.text.contains(
+            "### High-Level RAPTOR Context\n- สรุปภาพรวมระบบคลังความรู้ภาษาไทยและการค้นหาแบบหลายขั้นตอน\n"
+        ));
+
+        // Empty hits and empty preamble, plus zero budget, return empty context cleanly.
+        let empty = pack_agentic_context(&[], &[], &[], 512);
+        assert!(empty.text.is_empty());
+        assert_eq!(empty.chunks_included, 0);
+        assert_eq!(empty.token_estimate, 0);
+
+        let zero = pack_agentic_context(&[thai_hit], &thai_summaries, &thai_terms, 0);
+        assert!(zero.text.is_empty());
+        assert_eq!(zero.chunks_included, 0);
+        assert_eq!(zero.token_estimate, 0);
+        assert_eq!(zero.budget_tokens, 0);
     }
 }

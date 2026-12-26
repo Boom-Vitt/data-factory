@@ -7,8 +7,8 @@
 //! LLM URL against SSRF before forwarding.
 
 use crate::brain::types::{
-    BrainChunk, BrainProxyChatRequest, BrainProxyMessage, GraphQueryRequest, PackedContext,
-    RagQueryRequest, RetrievalMode,
+    BrainChunk, BrainProxyChatRequest, BrainProxyMessage, GraphQueryRequest, PackedCitation,
+    PackedContext, RagQueryRequest, RetrievalMode,
 };
 use crate::config::{truncate_chars, StorePaths};
 use crate::preprocess::quality::estimate_tokens;
@@ -702,6 +702,35 @@ fn normalize_citation_id(raw: &str) -> String {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProxyRetrievalStrategy {
+    Standard(RetrievalMode),
+    Agentic,
+    Raptor,
+}
+
+impl ProxyRetrievalStrategy {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Standard(mode) => mode.as_str(),
+            Self::Agentic => "agentic",
+            Self::Raptor => "raptor",
+        }
+    }
+}
+
+fn resolve_proxy_strategy(model: &str, requested_mode: RetrievalMode) -> ProxyRetrievalStrategy {
+    if requested_mode != RetrievalMode::Hybrid {
+        return ProxyRetrievalStrategy::Standard(requested_mode);
+    }
+
+    match model.trim().to_ascii_lowercase().as_str() {
+        "panyaforge-agentic" => ProxyRetrievalStrategy::Agentic,
+        "panyaforge-raptor" => ProxyRetrievalStrategy::Raptor,
+        _ => ProxyRetrievalStrategy::Standard(resolve_mode_from_model_alias(model, requested_mode)),
+    }
+}
+
 /// Resolve the effective [`RetrievalMode`] from an OpenAI `model` alias when
 /// `requested_mode` was left at its default [`RetrievalMode::Hybrid`].
 ///
@@ -793,11 +822,10 @@ pub async fn handle_chat_completions(
 /// - When `allowed_scopes` is `None`, delegates directly to
 ///   [`handle_chat_completions`].
 /// - When `allowed_scopes` is `Some(scopes)`, fails closed on empty/blank
-///   `scopes` or any `req.namespace` outside `scopes`, and routes RAG /
-///   GraphRAG context retrieval through
-///   [`crate::rag::retriever::retrieve_scoped`] and
-///   [`crate::graphrag::search::query_graph_scoped`] so cross-tenant context
-///   can never leak into the augmented LLM prompt.
+///   `scopes` or any `req.namespace` outside `scopes`, and routes RAG,
+///   GraphRAG, Agentic RAG (`panyaforge-agentic`), and RAPTOR
+///   (`panyaforge-raptor`) context retrieval through their scoped entry points
+///   so cross-tenant context can never leak into the augmented LLM prompt.
 pub async fn handle_chat_completions_scoped(
     paths: &StorePaths,
     req: BrainProxyChatRequest,
@@ -905,12 +933,12 @@ async fn handle_chat_completions_inner(
 
     let top_k = clamp_top_k(req.top_k);
     let max_context_tokens = clamp_max_context_tokens(req.max_context_tokens);
-    let mode = resolve_mode_from_model_alias(&req.model, req.retrieval_mode);
+    let strategy = resolve_proxy_strategy(&req.model, req.retrieval_mode);
     let paths_owned = paths.clone();
 
     let retrieval_params = ProxyRetrievalParams {
         query: query.clone(),
-        mode,
+        strategy,
         namespace: effective_namespace,
         top_k,
         max_context_tokens,
@@ -931,8 +959,8 @@ async fn handle_chat_completions_inner(
 
     let mut panyaforge_context = json!({
         "citations": &packed.citations,
-        "mode": mode.as_str(),
-        "retrieved_mode": mode.as_str(),
+        "mode": strategy.as_str(),
+        "retrieved_mode": strategy.as_str(),
         "retrieval_query": &query,
         "chunks_included": packed.chunks_included,
         "token_estimate": packed.token_estimate,
@@ -1144,7 +1172,7 @@ fn collapse_whitespace(text: &str) -> String {
 
 struct ProxyRetrievalParams {
     query: String,
-    mode: RetrievalMode,
+    strategy: ProxyRetrievalStrategy,
     namespace: Option<String>,
     top_k: usize,
     max_context_tokens: usize,
@@ -1183,18 +1211,142 @@ fn load_or_build_rag_indexes(
     Ok((bm25, vectors))
 }
 
+fn build_raptor_packed_context(
+    resp: crate::rag::RaptorQueryResponse,
+    max_context_tokens: usize,
+) -> PackedContext {
+    let mut citations = Vec::with_capacity(resp.hits.len());
+    for (idx, hit) in resp.hits.iter().enumerate() {
+        let rank = if hit.rank > 0 { hit.rank } else { idx + 1 };
+        let title = if hit.node.title.trim().is_empty() {
+            hit.node.id.clone()
+        } else {
+            hit.node.title.clone()
+        };
+        let doc_id = hit
+            .node
+            .source_doc_ids
+            .first()
+            .cloned()
+            .unwrap_or_else(|| hit.node.id.clone());
+        let source = if hit.node.namespace.trim().is_empty() {
+            "raptor".to_string()
+        } else {
+            format!("raptor:{}", hit.node.namespace.trim())
+        };
+        let section = hit
+            .node
+            .keywords
+            .iter()
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+            .take(3)
+            .collect::<Vec<_>>()
+            .join(", ");
+
+        citations.push(PackedCitation {
+            citation_id: format!("[{rank}]"),
+            chunk_id: hit.node.id.clone(),
+            doc_id,
+            title,
+            source,
+            section,
+            score: hit.score,
+        });
+    }
+
+    let text = if resp.summary_context.trim().is_empty() {
+        if resp.hits.is_empty() {
+            String::new()
+        } else {
+            let mut fallback = String::new();
+            for (idx, hit) in resp.hits.iter().enumerate() {
+                let rank = if hit.rank > 0 { hit.rank } else { idx + 1 };
+                let title = if hit.node.title.trim().is_empty() {
+                    hit.node.id.as_str()
+                } else {
+                    hit.node.title.as_str()
+                };
+                if !fallback.is_empty() {
+                    fallback.push_str("\n\n");
+                }
+                let _ = write!(fallback, "[{rank}] {title}\n{}", hit.node.summary.trim());
+            }
+            fallback
+        }
+    } else {
+        resp.summary_context
+    };
+
+    let token_estimate = if text.trim().is_empty() {
+        0
+    } else {
+        estimate_tokens(&text)
+    };
+
+    PackedContext {
+        text,
+        token_estimate,
+        budget_tokens: max_context_tokens,
+        chunks_included: citations.len(),
+        citations,
+    }
+}
+
 fn retrieve_packed_context(
     paths: &StorePaths,
     params: ProxyRetrievalParams,
 ) -> Result<PackedContext> {
     let ProxyRetrievalParams {
         query,
-        mode,
+        strategy,
         namespace,
         top_k,
         max_context_tokens,
         allowed_scopes,
     } = params;
+
+    let mode = match strategy {
+        ProxyRetrievalStrategy::Agentic => {
+            let agentic_req = crate::rag::AgenticRagRequest {
+                query,
+                top_k,
+                max_hops: 2,
+                namespace,
+                max_context_tokens,
+                use_maxsim_rerank: true,
+                use_raptor_context: true,
+            };
+            let resp = crate::rag::query_rag_agentic_scoped(
+                paths,
+                &agentic_req,
+                allowed_scopes.as_deref(),
+            )?;
+            let mut packed = resp.packed_context;
+            if packed.text.trim().is_empty() && !resp.raptor_summaries.is_empty() {
+                packed.text = resp.raptor_summaries.join("\n\n");
+                if packed.token_estimate == 0 {
+                    packed.token_estimate = estimate_tokens(&packed.text);
+                }
+                if packed.budget_tokens == 0 {
+                    packed.budget_tokens = max_context_tokens;
+                }
+            }
+            return Ok(packed);
+        }
+        ProxyRetrievalStrategy::Raptor => {
+            let resp = crate::rag::query_raptor_scoped(
+                paths,
+                &query,
+                top_k,
+                namespace.as_deref(),
+                allowed_scopes.as_deref(),
+            )?;
+            return Ok(build_raptor_packed_context(resp, max_context_tokens));
+        }
+        ProxyRetrievalStrategy::Standard(mode) => mode,
+    };
 
     let graph_mode = match mode {
         RetrievalMode::GraphLocal => Some("local"),
@@ -1459,6 +1611,16 @@ pub fn list_proxy_models(paths: &StorePaths) -> Value {
             "graph_global",
             "PanyaForge Knowledge Graph global community-summary GraphRAG proxy",
         ),
+        (
+            "panyaforge-agentic",
+            "agentic",
+            "PanyaForge Agentic multi-hop RAG proxy with MaxSim reranking and RAPTOR synthesis",
+        ),
+        (
+            "panyaforge-raptor",
+            "raptor",
+            "PanyaForge RAPTOR hierarchical multi-resolution summary retrieval proxy",
+        ),
     ];
 
     for (id, default_mode, description) in virtual_models {
@@ -1533,7 +1695,6 @@ pub fn list_proxy_models(paths: &StorePaths) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::brain::types::PackedCitation;
     use tempfile::tempdir;
 
     fn sample_packed_context() -> PackedContext {
@@ -1936,6 +2097,8 @@ mod tests {
         assert!(ids.contains(&"panyaforge-brain"));
         assert!(ids.contains(&"panyaforge-rag"));
         assert!(ids.contains(&"panyaforge-graphrag"));
+        assert!(ids.contains(&"panyaforge-agentic"));
+        assert!(ids.contains(&"panyaforge-raptor"));
         assert!(ids.contains(&"panyaforge-local-hash-256"));
         assert!(ids.contains(&"scb10x/typhoon2.1-gemma3-4b"));
         assert!(ids.contains(&"Qwen/Qwen2.5-7B-Instruct"));
@@ -2256,6 +2419,8 @@ mod tests {
         assert_eq!(find_mode("panyaforge-graphrag"), Some("graph_hybrid"));
         assert_eq!(find_mode("panyaforge-graph-local"), Some("graph_local"));
         assert_eq!(find_mode("panyaforge-graph-global"), Some("graph_global"));
+        assert_eq!(find_mode("panyaforge-agentic"), Some("agentic"));
+        assert_eq!(find_mode("panyaforge-raptor"), Some("raptor"));
 
         // Unmodified OpenAI SDK payloads omit `retrieval_mode` (defaulting to Hybrid).
         for (model, expected_mode) in [
@@ -3719,5 +3884,361 @@ mod tests {
                 "expected control/bidi model rejection for {bad_model:?}, got: {err}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn test_proxy_panyaforge_agentic_virtual_model_dry_run_and_scope_isolation() {
+        let tmp = tempdir().unwrap();
+        let mut paths = seed_two_tenant_brain(tmp.path());
+        paths.legacy_mlx_models = None;
+        let alpha_scopes = vec!["alpha".to_string()];
+
+        // 1. Advertised in /v1/models with kind=virtual_proxy and default_retrieval_mode=agentic.
+        let models = list_proxy_models(&paths);
+        let agentic_model = models["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == "panyaforge-agentic")
+            .expect("panyaforge-agentic must be advertised in /v1/models");
+        assert_eq!(agentic_model["panyaforge"]["kind"], "virtual_proxy");
+        assert_eq!(
+            agentic_model["panyaforge"]["default_retrieval_mode"],
+            "agentic"
+        );
+
+        // 2. Unrestricted dry-run routes through agentic multi-hop RAG and can reach beta.
+        let mut unrestricted_req =
+            make_scoped_dry_run_req("SecretBetaCipher BetaVault", RetrievalMode::Hybrid, None);
+        unrestricted_req.model = "panyaforge-agentic".to_string();
+        let unrestricted = handle_chat_completions_scoped(&paths, unrestricted_req, None)
+            .await
+            .unwrap();
+        assert_eq!(unrestricted["object"], "chat.completion");
+        assert_eq!(unrestricted["model"], "panyaforge-agentic");
+        assert_eq!(unrestricted["panyaforge_context"]["mode"], "agentic");
+        assert_eq!(
+            unrestricted["panyaforge_context"]["retrieved_mode"],
+            "agentic"
+        );
+        let unrestricted_content = unrestricted["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap();
+        assert!(
+            unrestricted_content.contains("SecretBetaCipher")
+                || unrestricted_content.contains("BetaVault"),
+            "unrestricted panyaforge-agentic should retrieve beta context, got: {unrestricted_content}"
+        );
+
+        // 3. Scoped guest (`Some(["alpha"])`) retrieves only alpha context and never leaks beta.
+        let mut scoped_req = make_scoped_dry_run_req(
+            "AlphaPhoenix ArgonTelemetry deployment operations",
+            RetrievalMode::Hybrid,
+            None,
+        );
+        scoped_req.model = "panyaforge-agentic".to_string();
+        let scoped =
+            handle_chat_completions_scoped(&paths, scoped_req, Some(alpha_scopes.as_slice()))
+                .await
+                .unwrap();
+        assert_eq!(scoped["object"], "chat.completion");
+        assert_eq!(scoped["model"], "panyaforge-agentic");
+        assert_eq!(scoped["panyaforge_context"]["mode"], "agentic");
+        assert_eq!(scoped["panyaforge_context"]["retrieved_mode"], "agentic");
+
+        let assistant_content = scoped["choices"][0]["message"]["content"].as_str().unwrap();
+        let citations_json = scoped["panyaforge_context"]["citations"].to_string();
+        let system_texts: String = scoped["panyaforge_context"]["augmented_messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "system")
+            .filter_map(|m| m["content"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(
+            assistant_content.contains("AlphaPhoenix")
+                || assistant_content.contains("ArgonTelemetry"),
+            "scoped panyaforge-agentic should inject allowed alpha context, got: {assistant_content}"
+        );
+        assert!(
+            system_texts.contains("AlphaPhoenix") || system_texts.contains("ArgonTelemetry"),
+            "scoped panyaforge-agentic should inject alpha context in system prompt, got: {system_texts}"
+        );
+        for secret in ["BetaHydra", "BetaVault", "SecretBetaCipher", "beta_secret"] {
+            assert!(
+                !assistant_content.contains(secret),
+                "panyaforge-agentic leaked {secret} in assistant content: {assistant_content}"
+            );
+            assert!(
+                !system_texts.contains(secret),
+                "panyaforge-agentic leaked {secret} in system prompt: {system_texts}"
+            );
+            assert!(
+                !citations_json.contains(secret),
+                "panyaforge-agentic leaked {secret} in citations: {citations_json}"
+            );
+        }
+
+        // 4. Direct cross-tenant probe with beta-only terms never leaks beta secrets.
+        let mut probe_req = make_scoped_dry_run_req("BetaHydra", RetrievalMode::Hybrid, None);
+        probe_req.model = "panyaforge-agentic".to_string();
+        let probe =
+            handle_chat_completions_scoped(&paths, probe_req, Some(alpha_scopes.as_slice()))
+                .await
+                .unwrap();
+        let probe_content = probe["choices"][0]["message"]["content"].as_str().unwrap();
+        let probe_citations = probe["panyaforge_context"]["citations"].to_string();
+        let probe_system: String = probe["panyaforge_context"]["augmented_messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "system")
+            .filter_map(|m| m["content"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        for secret in ["BetaVault", "SecretBetaCipher", "beta_secret"] {
+            assert!(
+                !probe_content.contains(secret),
+                "panyaforge-agentic probe leaked {secret} in content: {probe_content}"
+            );
+            assert!(
+                !probe_system.contains(secret),
+                "panyaforge-agentic probe leaked {secret} in system prompt: {probe_system}"
+            );
+            assert!(
+                !probe_citations.contains(secret),
+                "panyaforge-agentic probe leaked {secret} in citations: {probe_citations}"
+            );
+        }
+
+        // 5. Unauthorized explicit namespace and empty scopes fail closed.
+        let mut forbidden_req =
+            make_scoped_dry_run_req("deployment operations", RetrievalMode::Hybrid, Some("beta"));
+        forbidden_req.model = "panyaforge-agentic".to_string();
+        let forbidden_err =
+            handle_chat_completions_scoped(&paths, forbidden_req, Some(alpha_scopes.as_slice()))
+                .await
+                .unwrap_err()
+                .to_string();
+        assert!(
+            forbidden_err.contains("forbidden scope"),
+            "expected forbidden scope error, got: {forbidden_err}"
+        );
+
+        let mut empty_scope_req =
+            make_scoped_dry_run_req("AlphaPhoenix", RetrievalMode::Hybrid, None);
+        empty_scope_req.model = "panyaforge-agentic".to_string();
+        let empty_scopes: Vec<String> = Vec::new();
+        let empty_err =
+            handle_chat_completions_scoped(&paths, empty_scope_req, Some(empty_scopes.as_slice()))
+                .await
+                .unwrap_err()
+                .to_string();
+        assert!(
+            empty_err.contains("forbidden scope"),
+            "expected empty-scope failure, got: {empty_err}"
+        );
+
+        // 6. Explicit non-default retrieval_mode override is preserved.
+        let mut override_req =
+            make_scoped_dry_run_req("AlphaPhoenix", RetrievalMode::Bm25, Some("ALPHA"));
+        override_req.model = "panyaforge-agentic".to_string();
+        let override_resp =
+            handle_chat_completions_scoped(&paths, override_req, Some(alpha_scopes.as_slice()))
+                .await
+                .unwrap();
+        assert_eq!(override_resp["panyaforge_context"]["mode"], "bm25");
+        assert_eq!(override_resp["panyaforge_context"]["retrieved_mode"], "bm25");
+    }
+
+    #[tokio::test]
+    async fn test_proxy_panyaforge_raptor_virtual_model_dry_run_and_scope_isolation() {
+        let tmp = tempdir().unwrap();
+        let mut paths = seed_two_tenant_brain(tmp.path());
+        paths.legacy_mlx_models = None;
+        let alpha_scopes = vec!["alpha".to_string()];
+
+        // 1. Advertised in /v1/models with kind=virtual_proxy and default_retrieval_mode=raptor.
+        let models = list_proxy_models(&paths);
+        let raptor_model = models["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == "panyaforge-raptor")
+            .expect("panyaforge-raptor must be advertised in /v1/models");
+        assert_eq!(raptor_model["panyaforge"]["kind"], "virtual_proxy");
+        assert_eq!(
+            raptor_model["panyaforge"]["default_retrieval_mode"],
+            "raptor"
+        );
+
+        // 2. Unrestricted dry-run routes through RAPTOR hierarchical summary retrieval.
+        let mut unrestricted_req =
+            make_scoped_dry_run_req("SecretBetaCipher BetaVault", RetrievalMode::Hybrid, None);
+        unrestricted_req.model = "panyaforge-raptor".to_string();
+        let unrestricted = handle_chat_completions_scoped(&paths, unrestricted_req, None)
+            .await
+            .unwrap();
+        assert_eq!(unrestricted["object"], "chat.completion");
+        assert_eq!(unrestricted["model"], "panyaforge-raptor");
+        assert_eq!(unrestricted["choices"][0]["message"]["role"], "assistant");
+        assert_eq!(unrestricted["panyaforge_context"]["mode"], "raptor");
+        assert_eq!(
+            unrestricted["panyaforge_context"]["retrieved_mode"],
+            "raptor"
+        );
+        assert!(unrestricted["panyaforge_context"]["citations"].is_array());
+        assert!(unrestricted["panyaforge_context"]["augmented_messages"].is_array());
+
+        // 3. Scoped guest (`Some(["alpha"])`) never leaks beta summaries or citations.
+        let mut scoped_req = make_scoped_dry_run_req(
+            "AlphaPhoenix ArgonTelemetry deployment operations",
+            RetrievalMode::Hybrid,
+            None,
+        );
+        scoped_req.model = "panyaforge-raptor".to_string();
+        let scoped =
+            handle_chat_completions_scoped(&paths, scoped_req, Some(alpha_scopes.as_slice()))
+                .await
+                .unwrap();
+        assert_eq!(scoped["object"], "chat.completion");
+        assert_eq!(scoped["model"], "panyaforge-raptor");
+        assert_eq!(scoped["panyaforge_context"]["mode"], "raptor");
+        assert_eq!(scoped["panyaforge_context"]["retrieved_mode"], "raptor");
+
+        let assistant_content = scoped["choices"][0]["message"]["content"].as_str().unwrap();
+        let citations_json = scoped["panyaforge_context"]["citations"].to_string();
+        let system_texts: String = scoped["panyaforge_context"]["augmented_messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "system")
+            .filter_map(|m| m["content"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        for secret in ["BetaHydra", "BetaVault", "SecretBetaCipher", "beta_secret"] {
+            assert!(
+                !assistant_content.contains(secret),
+                "panyaforge-raptor leaked {secret} in assistant content: {assistant_content}"
+            );
+            assert!(
+                !system_texts.contains(secret),
+                "panyaforge-raptor leaked {secret} in system prompt: {system_texts}"
+            );
+            assert!(
+                !citations_json.contains(secret),
+                "panyaforge-raptor leaked {secret} in citations: {citations_json}"
+            );
+        }
+
+        if scoped["panyaforge_context"]["chunks_included"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0
+        {
+            assert!(
+                assistant_content.contains("AlphaPhoenix")
+                    || assistant_content.contains("AlphaCore")
+                    || assistant_content.contains("ArgonTelemetry")
+                    || assistant_content.contains("Alpha Runbook"),
+                "scoped panyaforge-raptor summary should reference alpha content, got: {assistant_content}"
+            );
+            assert!(
+                citations_json.contains("raptor"),
+                "panyaforge-raptor citations should record raptor source, got: {citations_json}"
+            );
+        }
+
+        // 4. Direct cross-tenant probe with beta-only terms never leaks beta secrets.
+        let mut probe_req = make_scoped_dry_run_req("BetaHydra", RetrievalMode::Hybrid, None);
+        probe_req.model = "panyaforge-raptor".to_string();
+        let probe =
+            handle_chat_completions_scoped(&paths, probe_req, Some(alpha_scopes.as_slice()))
+                .await
+                .unwrap();
+        let probe_content = probe["choices"][0]["message"]["content"].as_str().unwrap();
+        let probe_citations = probe["panyaforge_context"]["citations"].to_string();
+        let probe_system: String = probe["panyaforge_context"]["augmented_messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "system")
+            .filter_map(|m| m["content"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        for secret in ["BetaVault", "SecretBetaCipher", "beta_secret"] {
+            assert!(
+                !probe_content.contains(secret),
+                "panyaforge-raptor probe leaked {secret} in content: {probe_content}"
+            );
+            assert!(
+                !probe_system.contains(secret),
+                "panyaforge-raptor probe leaked {secret} in system prompt: {probe_system}"
+            );
+            assert!(
+                !probe_citations.contains(secret),
+                "panyaforge-raptor probe leaked {secret} in citations: {probe_citations}"
+            );
+        }
+
+        // 5. Explicit allowed namespace (case-insensitive) succeeds; unauthorized & empty scopes fail closed.
+        let mut explicit_ok_req =
+            make_scoped_dry_run_req("AlphaPhoenix", RetrievalMode::Hybrid, Some("ALPHA"));
+        explicit_ok_req.model = "panyaforge-raptor".to_string();
+        let explicit_ok = handle_chat_completions_scoped(
+            &paths,
+            explicit_ok_req,
+            Some(alpha_scopes.as_slice()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(explicit_ok["panyaforge_context"]["mode"], "raptor");
+        assert!(
+            !explicit_ok["choices"][0]["message"]["content"]
+                .as_str()
+                .unwrap()
+                .contains("SecretBetaCipher")
+        );
+
+        let mut forbidden_req =
+            make_scoped_dry_run_req("deployment operations", RetrievalMode::Hybrid, Some("beta"));
+        forbidden_req.model = "panyaforge-raptor".to_string();
+        let forbidden_err =
+            handle_chat_completions_scoped(&paths, forbidden_req, Some(alpha_scopes.as_slice()))
+                .await
+                .unwrap_err()
+                .to_string();
+        assert!(
+            forbidden_err.contains("forbidden scope"),
+            "expected forbidden scope error, got: {forbidden_err}"
+        );
+
+        let mut empty_scope_req =
+            make_scoped_dry_run_req("AlphaPhoenix", RetrievalMode::Hybrid, None);
+        empty_scope_req.model = "panyaforge-raptor".to_string();
+        let empty_scopes: Vec<String> = Vec::new();
+        let empty_err =
+            handle_chat_completions_scoped(&paths, empty_scope_req, Some(empty_scopes.as_slice()))
+                .await
+                .unwrap_err()
+                .to_string();
+        assert!(
+            empty_err.contains("forbidden scope"),
+            "expected empty-scope failure, got: {empty_err}"
+        );
+
+        // 6. Explicit non-default retrieval_mode override is preserved.
+        let mut override_req =
+            make_scoped_dry_run_req("AlphaPhoenix", RetrievalMode::Bm25, Some("ALPHA"));
+        override_req.model = "panyaforge-raptor".to_string();
+        let override_resp =
+            handle_chat_completions_scoped(&paths, override_req, Some(alpha_scopes.as_slice()))
+                .await
+                .unwrap();
+        assert_eq!(override_resp["panyaforge_context"]["mode"], "bm25");
+        assert_eq!(override_resp["panyaforge_context"]["retrieved_mode"], "bm25");
     }
 }

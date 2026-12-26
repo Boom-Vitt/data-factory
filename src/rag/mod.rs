@@ -2,13 +2,33 @@
 //!
 //! Coordinates BM25F lexical indexing ([`bm25`]), deterministic local / OpenAI-compatible
 //! dense vector indexing ([`vector`]), Thai/English/code tokenization ([`tokenizer`]),
-//! hybrid RRF + MMR retrieval ([`retriever`]), and token-budgeted context packing ([`packer`]).
+//! hybrid RRF + MMR retrieval ([`retriever`]), late-interaction reranking ([`reranker`]),
+//! multi-hop agentic planning ([`planner`]), hierarchical RAPTOR tree indexing ([`raptor`]),
+//! and token-budgeted context packing ([`packer`]).
 
 pub mod bm25;
 pub mod packer;
+pub mod planner;
+pub mod raptor;
+pub mod reranker;
 pub mod retriever;
 pub mod tokenizer;
 pub mod vector;
+
+pub use planner::{
+    decompose_query, extract_prf_bridge_terms, retrieve_agentic_multihop, AgenticRagRequest,
+    AgenticRagResponse, HopTrace, SubQuery,
+};
+pub use raptor::{
+    build_and_save_raptor_tree, build_raptor_tree, load_raptor_tree, query_raptor_tree_scoped,
+    raptor_tree_path, save_raptor_tree, RaptorHit, RaptorLevel, RaptorNode, RaptorQueryResponse,
+    RaptorTree,
+};
+pub use reranker::{
+    maxsim_token_score, proximity_span_score, rerank_hits_maxsim, RerankConfig, RerankResult,
+    RerankSignal,
+};
+pub use retriever::QueryIntent;
 
 use crate::brain::types::{
     BrainChunk, EmbeddingConfig, GraphQueryRequest, KnowledgeGraphSnapshot, RagHit, RagIndexStats,
@@ -18,7 +38,6 @@ use crate::config::{atomic_write, StorePaths};
 use anyhow::{Context, Result};
 use bm25::Bm25Index;
 use chrono::Utc;
-pub use retriever::QueryIntent;
 use std::collections::{hash_map::Entry, HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
@@ -281,6 +300,75 @@ pub fn similar_chunks_scoped(
         .collect();
 
     Ok(hits)
+}
+
+/// Queries the Second Brain Hybrid RAG store with fail-closed namespace scope
+/// enforcement and applies late-interaction MaxSim + proximity span reranking
+/// over a widened first-stage candidate pool.
+pub fn query_rag_reranked_scoped(
+    paths: &StorePaths,
+    req: &RagQueryRequest,
+    rerank_cfg: &RerankConfig,
+    allowed_scopes: Option<&[String]>,
+) -> Result<RerankResult> {
+    let mut widened = req.clone();
+    widened.top_k = req
+        .top_k
+        .max(rerank_cfg.top_k)
+        .saturating_mul(3)
+        .clamp(10, 60);
+    let resp = query_rag_scoped(paths, &widened, allowed_scopes)?;
+    Ok(reranker::rerank_hits_maxsim(
+        &req.query,
+        &resp.hits,
+        rerank_cfg,
+    ))
+}
+
+/// Executes multi-hop agentic RAG query decomposition, pseudo-relevance feedback
+/// bridging, and evidence aggregation with fail-closed namespace scope enforcement.
+pub fn query_rag_agentic_scoped(
+    paths: &StorePaths,
+    req: &AgenticRagRequest,
+    allowed_scopes: Option<&[String]>,
+) -> Result<AgenticRagResponse> {
+    planner::retrieve_agentic_multihop(paths, req, allowed_scopes)
+}
+
+/// Builds and atomically persists the hierarchical RAPTOR summary tree index
+/// from the Second Brain document and chunk corpus.
+pub fn build_raptor_index(paths: &StorePaths) -> Result<RaptorTree> {
+    raptor::build_and_save_raptor_tree(paths)
+}
+
+/// Queries the hierarchical RAPTOR summary tree with fail-closed namespace scope
+/// enforcement.
+///
+/// Loads the persisted tree via [`raptor::load_raptor_tree`]; if absent on disk
+/// and documents exist, builds the tree purely in memory via
+/// [`raptor::build_raptor_tree`] without writing to disk (safe for scoped guest
+/// reads), then delegates to [`raptor::query_raptor_tree_scoped`].
+pub fn query_raptor_scoped(
+    paths: &StorePaths,
+    query: &str,
+    top_k: usize,
+    namespace: Option<&str>,
+    allowed_scopes: Option<&[String]>,
+) -> Result<RaptorQueryResponse> {
+    validate_requested_namespace(namespace, allowed_scopes)?;
+    let tree = match raptor::load_raptor_tree(paths)? {
+        Some(existing) => existing,
+        None => {
+            let docs = crate::brain::ingest::load_documents(paths)?;
+            if docs.is_empty() {
+                RaptorTree::default()
+            } else {
+                let chunks = crate::brain::ingest::load_chunks(paths)?;
+                raptor::build_raptor_tree(&docs, &chunks)
+            }
+        }
+    };
+    raptor::query_raptor_tree_scoped(&tree, query, top_k, namespace, allowed_scopes)
 }
 
 /// Returns up to `limit` (clamped to `1..=200`) highest document-frequency terms

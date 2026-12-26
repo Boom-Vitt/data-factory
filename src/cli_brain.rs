@@ -533,6 +533,64 @@ pub enum RagCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Run multi-step agentic query decomposition, PRF multi-hop retrieval & MaxSim reranking
+    Agentic {
+        /// Complex or multi-hop search query (Thai or English)
+        query: String,
+        /// Maximum results (1..=50)
+        #[arg(long, default_value_t = 6)]
+        top_k: usize,
+        /// Maximum retrieval hops (1..=3)
+        #[arg(long, default_value_t = 2)]
+        max_hops: usize,
+        /// Optional namespace filter
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Context token budget
+        #[arg(long, default_value_t = 2048)]
+        budget: usize,
+        /// Disable RAPTOR macro summary context
+        #[arg(long)]
+        no_raptor: bool,
+        /// Emit JSON response
+        #[arg(long)]
+        json: bool,
+    },
+    /// Query Hybrid RAG and apply ColBERT-style late-interaction MaxSim + proximity reranking
+    Rerank {
+        /// Search query
+        query: String,
+        /// Maximum results
+        #[arg(long, default_value_t = 8)]
+        top_k: usize,
+        /// Optional namespace filter
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Late-interaction blend alpha (0.0..=1.0)
+        #[arg(long, default_value_t = 0.45)]
+        blend_alpha: f64,
+        /// Emit JSON response
+        #[arg(long)]
+        json: bool,
+    },
+    /// Build or query the hierarchical RAPTOR multi-resolution summary pyramid
+    Raptor {
+        /// Action: build or query
+        #[arg(long, default_value = "query")]
+        action: String,
+        /// Search query (required when --action query)
+        #[arg(long)]
+        query: Option<String>,
+        /// Maximum summary hits
+        #[arg(long, default_value_t = 6)]
+        top_k: usize,
+        /// Optional namespace filter
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Emit JSON response
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -2464,6 +2522,171 @@ pub async fn run_rag_command(paths: &StorePaths, cmd: RagCommand) -> Result<()> 
             }
             Ok(())
         }
+        RagCommand::Agentic {
+            query,
+            top_k,
+            max_hops,
+            namespace,
+            budget,
+            no_raptor,
+            json,
+        } => {
+            let req = crate::rag::AgenticRagRequest {
+                query,
+                top_k,
+                max_hops,
+                namespace,
+                max_context_tokens: budget,
+                use_raptor_context: !no_raptor,
+                ..crate::rag::AgenticRagRequest::default()
+            };
+            let resp = crate::rag::query_rag_agentic_scoped(paths, &req, None)?;
+            if json {
+                return print_json(&resp);
+            }
+            println!(
+                "Agentic RAG ({} hits, {} sub-queries, {} hops, confidence={:.3}, {} ms):",
+                resp.hits.len(),
+                resp.sub_queries.len(),
+                resp.hops.len(),
+                resp.confidence,
+                resp.elapsed_ms
+            );
+            if !resp.bridge_terms.is_empty() {
+                println!("Bridge terms: {}", resp.bridge_terms.join(", "));
+            }
+            if !resp.raptor_summaries.is_empty() {
+                println!("RAPTOR summaries: {}", resp.raptor_summaries.len());
+            }
+            if resp.hits.is_empty() {
+                println!("No matching chunks found.");
+                return Ok(());
+            }
+            print_rag_hits(&resp.hits);
+            println!(
+                "Packed context: {} chunks (~{}/{} tokens)",
+                resp.packed_context.chunks_included,
+                resp.packed_context.token_estimate,
+                resp.packed_context.budget_tokens
+            );
+            Ok(())
+        }
+        RagCommand::Rerank {
+            query,
+            top_k,
+            namespace,
+            blend_alpha,
+            json,
+        } => {
+            let rag_req = RagQueryRequest {
+                query,
+                mode: RetrievalMode::Hybrid,
+                top_k,
+                namespace,
+                ..RagQueryRequest::default()
+            };
+            let rerank_cfg = crate::rag::RerankConfig {
+                blend_alpha,
+                top_k,
+                ..crate::rag::RerankConfig::default()
+            };
+            let resp = crate::rag::query_rag_reranked_scoped(paths, &rag_req, &rerank_cfg, None)?;
+            if json {
+                return print_json(&resp);
+            }
+            println!(
+                "RAG rerank [MaxSim] ({} hits, {} signals in {} ms):",
+                resp.hits.len(),
+                resp.signals.len(),
+                resp.elapsed_ms
+            );
+            if resp.hits.is_empty() {
+                println!("No matching chunks found.");
+                return Ok(());
+            }
+            print_rag_hits(&resp.hits);
+            Ok(())
+        }
+        RagCommand::Raptor {
+            action,
+            query,
+            top_k,
+            namespace,
+            json,
+        } => {
+            let action_norm = action.trim().to_ascii_lowercase();
+            match action_norm.as_str() {
+                "build" => {
+                    let tree = crate::rag::build_raptor_index(paths)?;
+                    if json {
+                        return print_json(&tree);
+                    }
+                    println!(
+                        "RAPTOR index built (v{} at {}): {} nodes ({} level-1, {} level-2), covering {} chunks",
+                        tree.version,
+                        tree.built_at,
+                        tree.nodes.len(),
+                        tree.level1_count,
+                        tree.level2_count,
+                        tree.total_chunks_covered
+                    );
+                    Ok(())
+                }
+                "query" => {
+                    let Some(query_text) =
+                        query.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                    else {
+                        bail!("--query is required when --action query is used");
+                    };
+                    let resp = crate::rag::query_raptor_scoped(
+                        paths,
+                        query_text,
+                        top_k,
+                        namespace.as_deref(),
+                        None,
+                    )?;
+                    if json {
+                        return print_json(&resp);
+                    }
+                    println!(
+                        "RAPTOR query ({} hits from {} nodes in {} ms):",
+                        resp.hits.len(),
+                        resp.total_nodes_searched,
+                        resp.elapsed_ms
+                    );
+                    if resp.hits.is_empty() {
+                        println!("No matching RAPTOR summary nodes found.");
+                        return Ok(());
+                    }
+                    if !resp.summary_context.trim().is_empty() {
+                        println!("{}", resp.summary_context.trim());
+                    }
+                    Ok(())
+                }
+                other => {
+                    bail!("unsupported raptor action '{other}'; expected one of: build, query")
+                }
+            }
+        }
+    }
+}
+
+fn print_rag_hits(hits: &[crate::brain::types::RagHit]) {
+    for hit in hits {
+        println!(
+            "{} {} (score={:.4}, bm25={:.3}, vec={:.3}, ns={}, src={})",
+            hit.citation_id,
+            hit.chunk.doc_title,
+            hit.score,
+            hit.bm25_score,
+            hit.vector_score,
+            hit.chunk.namespace,
+            hit.chunk.source
+        );
+        if !hit.chunk.section.is_empty() {
+            println!("   Section: {}", hit.chunk.section);
+        }
+        println!("   {}", one_line_snippet(&hit.chunk.text, SNIPPET_MAX_CHARS));
     }
 }
 
@@ -8079,5 +8302,445 @@ mod tests {
             },
         )
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_rag_agentic_command_parse_and_execute() {
+        TestCli::command().debug_assert();
+
+        let parsed = TestCli::try_parse_from([
+            "panyaforge",
+            "rag",
+            "agentic",
+            "Compare BM25F and ColBERT MaxSim reranking",
+            "--top-k",
+            "4",
+            "--max-hops",
+            "3",
+            "--namespace",
+            "docs",
+            "--budget",
+            "1024",
+            "--no-raptor",
+            "--json",
+        ])
+        .unwrap();
+        match parsed.cmd {
+            TestRoot::Rag {
+                cmd:
+                    RagCommand::Agentic {
+                        query,
+                        top_k,
+                        max_hops,
+                        namespace,
+                        budget,
+                        no_raptor,
+                        json,
+                    },
+            } => {
+                assert_eq!(query, "Compare BM25F and ColBERT MaxSim reranking");
+                assert_eq!(top_k, 4);
+                assert_eq!(max_hops, 3);
+                assert_eq!(namespace.as_deref(), Some("docs"));
+                assert_eq!(budget, 1024);
+                assert!(no_raptor);
+                assert!(json);
+            }
+            other => panic!("unexpected parsed rag agentic: {other:?}"),
+        }
+
+        let parsed_defaults =
+            TestCli::try_parse_from(["panyaforge", "rag", "agentic", "Hybrid RAG"]).unwrap();
+        match parsed_defaults.cmd {
+            TestRoot::Rag {
+                cmd:
+                    RagCommand::Agentic {
+                        query,
+                        top_k,
+                        max_hops,
+                        namespace,
+                        budget,
+                        no_raptor,
+                        json,
+                    },
+            } => {
+                assert_eq!(query, "Hybrid RAG");
+                assert_eq!(top_k, 6);
+                assert_eq!(max_hops, 2);
+                assert!(namespace.is_none());
+                assert_eq!(budget, 2048);
+                assert!(!no_raptor);
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed rag agentic defaults: {other:?}"),
+        }
+
+        let dir = tempdir().unwrap();
+        let store_dir = dir.path().join("store");
+        let notes_dir = dir.path().join("notes");
+        fs::create_dir_all(&notes_dir).unwrap();
+        let paths = StorePaths::from_root(store_dir);
+
+        let note = seed_note(
+            &notes_dir,
+            "agentic_rag.md",
+            "# Agentic Retrieval\n\nBM25F lexical scoring bridges into ColBERT MaxSim reranking and RAPTOR summaries.",
+        );
+        run_brain_command(
+            &paths,
+            BrainCommand::Ingest {
+                path: vec![note],
+                namespace: "docs".to_string(),
+                no_sessions: true,
+                no_memories: true,
+                no_ocr_asr: true,
+                force: false,
+                skip_rag: true,
+                skip_graph: true,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        run_rag_command(
+            &paths,
+            RagCommand::Index {
+                provider: "local_hash".to_string(),
+                dim: 128,
+                endpoint: None,
+                model: None,
+                json: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        run_rag_command(
+            &paths,
+            RagCommand::Agentic {
+                query: "How does BM25F connect to MaxSim reranking?".to_string(),
+                top_k: 4,
+                max_hops: 2,
+                namespace: Some("docs".to_string()),
+                budget: 1024,
+                no_raptor: false,
+                json: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        run_rag_command(
+            &paths,
+            RagCommand::Agentic {
+                query: "BM25F MaxSim".to_string(),
+                top_k: 4,
+                max_hops: 1,
+                namespace: Some("docs".to_string()),
+                budget: 512,
+                no_raptor: true,
+                json: true,
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_rag_rerank_command_parse_and_execute() {
+        TestCli::command().debug_assert();
+
+        let parsed = TestCli::try_parse_from([
+            "panyaforge",
+            "rag",
+            "rerank",
+            "MaxSim proximity scoring",
+            "--top-k",
+            "5",
+            "--namespace",
+            "docs",
+            "--blend-alpha",
+            "0.65",
+            "--json",
+        ])
+        .unwrap();
+        match parsed.cmd {
+            TestRoot::Rag {
+                cmd:
+                    RagCommand::Rerank {
+                        query,
+                        top_k,
+                        namespace,
+                        blend_alpha,
+                        json,
+                    },
+            } => {
+                assert_eq!(query, "MaxSim proximity scoring");
+                assert_eq!(top_k, 5);
+                assert_eq!(namespace.as_deref(), Some("docs"));
+                assert!((blend_alpha - 0.65).abs() < 1e-9);
+                assert!(json);
+            }
+            other => panic!("unexpected parsed rag rerank: {other:?}"),
+        }
+
+        let parsed_defaults =
+            TestCli::try_parse_from(["panyaforge", "rag", "rerank", "BM25F"]).unwrap();
+        match parsed_defaults.cmd {
+            TestRoot::Rag {
+                cmd:
+                    RagCommand::Rerank {
+                        query,
+                        top_k,
+                        namespace,
+                        blend_alpha,
+                        json,
+                    },
+            } => {
+                assert_eq!(query, "BM25F");
+                assert_eq!(top_k, 8);
+                assert!(namespace.is_none());
+                assert!((blend_alpha - 0.45).abs() < 1e-9);
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed rag rerank defaults: {other:?}"),
+        }
+
+        let dir = tempdir().unwrap();
+        let store_dir = dir.path().join("store");
+        let notes_dir = dir.path().join("notes");
+        fs::create_dir_all(&notes_dir).unwrap();
+        let paths = StorePaths::from_root(store_dir);
+
+        let note = seed_note(
+            &notes_dir,
+            "rerank_guide.md",
+            "# ColBERT Late Interaction\n\nMaxSim token matching and proximity span scoring rerank Hybrid RAG candidates.",
+        );
+        run_brain_command(
+            &paths,
+            BrainCommand::Ingest {
+                path: vec![note],
+                namespace: "docs".to_string(),
+                no_sessions: true,
+                no_memories: true,
+                no_ocr_asr: true,
+                force: false,
+                skip_rag: true,
+                skip_graph: true,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        run_rag_command(
+            &paths,
+            RagCommand::Index {
+                provider: "local_hash".to_string(),
+                dim: 128,
+                endpoint: None,
+                model: None,
+                json: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        run_rag_command(
+            &paths,
+            RagCommand::Rerank {
+                query: "MaxSim proximity span".to_string(),
+                top_k: 4,
+                namespace: Some("docs".to_string()),
+                blend_alpha: 0.5,
+                json: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        run_rag_command(
+            &paths,
+            RagCommand::Rerank {
+                query: "ColBERT late interaction".to_string(),
+                top_k: 4,
+                namespace: Some("docs".to_string()),
+                blend_alpha: 0.45,
+                json: true,
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_rag_raptor_command_parse_and_execute() {
+        TestCli::command().debug_assert();
+
+        let parsed_build = TestCli::try_parse_from([
+            "panyaforge",
+            "rag",
+            "raptor",
+            "--action",
+            "build",
+            "--top-k",
+            "4",
+            "--namespace",
+            "docs",
+            "--json",
+        ])
+        .unwrap();
+        match parsed_build.cmd {
+            TestRoot::Rag {
+                cmd:
+                    RagCommand::Raptor {
+                        action,
+                        query,
+                        top_k,
+                        namespace,
+                        json,
+                    },
+            } => {
+                assert_eq!(action, "build");
+                assert!(query.is_none());
+                assert_eq!(top_k, 4);
+                assert_eq!(namespace.as_deref(), Some("docs"));
+                assert!(json);
+            }
+            other => panic!("unexpected parsed rag raptor build: {other:?}"),
+        }
+
+        let parsed_defaults = TestCli::try_parse_from([
+            "panyaforge",
+            "rag",
+            "raptor",
+            "--query",
+            "architecture overview",
+        ])
+        .unwrap();
+        match parsed_defaults.cmd {
+            TestRoot::Rag {
+                cmd:
+                    RagCommand::Raptor {
+                        action,
+                        query,
+                        top_k,
+                        namespace,
+                        json,
+                    },
+            } => {
+                assert_eq!(action, "query");
+                assert_eq!(query.as_deref(), Some("architecture overview"));
+                assert_eq!(top_k, 6);
+                assert!(namespace.is_none());
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed rag raptor defaults: {other:?}"),
+        }
+
+        let dir = tempdir().unwrap();
+        let store_dir = dir.path().join("store");
+        let notes_dir = dir.path().join("notes");
+        fs::create_dir_all(&notes_dir).unwrap();
+        let paths = StorePaths::from_root(store_dir);
+
+        let note = seed_note(
+            &notes_dir,
+            "raptor_pyramid.md",
+            "# RAPTOR Summary Pyramid\n\nHierarchical multi-resolution summaries group related chunks into level-1 and level-2 macro nodes.",
+        );
+        run_brain_command(
+            &paths,
+            BrainCommand::Ingest {
+                path: vec![note],
+                namespace: "docs".to_string(),
+                no_sessions: true,
+                no_memories: true,
+                no_ocr_asr: true,
+                force: false,
+                skip_rag: true,
+                skip_graph: true,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        run_rag_command(
+            &paths,
+            RagCommand::Raptor {
+                action: "build".to_string(),
+                query: None,
+                top_k: 6,
+                namespace: None,
+                json: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        run_rag_command(
+            &paths,
+            RagCommand::Raptor {
+                action: "build".to_string(),
+                query: None,
+                top_k: 6,
+                namespace: None,
+                json: true,
+            },
+        )
+        .await
+        .unwrap();
+
+        run_rag_command(
+            &paths,
+            RagCommand::Raptor {
+                action: "query".to_string(),
+                query: Some("multi-resolution macro summary".to_string()),
+                top_k: 4,
+                namespace: Some("docs".to_string()),
+                json: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        run_rag_command(
+            &paths,
+            RagCommand::Raptor {
+                action: "query".to_string(),
+                query: Some("RAPTOR pyramid".to_string()),
+                top_k: 4,
+                namespace: Some("docs".to_string()),
+                json: true,
+            },
+        )
+        .await
+        .unwrap();
+
+        let missing_query_err = run_rag_command(
+            &paths,
+            RagCommand::Raptor {
+                action: "query".to_string(),
+                query: None,
+                top_k: 4,
+                namespace: None,
+                json: false,
+            },
+        )
+        .await;
+        assert!(missing_query_err.is_err());
+
+        let bad_action_err = run_rag_command(
+            &paths,
+            RagCommand::Raptor {
+                action: "invalid".to_string(),
+                query: None,
+                top_k: 4,
+                namespace: None,
+                json: false,
+            },
+        )
+        .await;
+        assert!(bad_action_err.is_err());
     }
 }
