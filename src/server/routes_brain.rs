@@ -29,7 +29,10 @@ use crate::brain::{
 };
 use crate::config::StorePaths;
 use crate::graphrag::graph::{UiGraphEdge, UiGraphNode};
-use crate::graphrag::{BiTemporalAnalysis, GraphPatchReport, TemporalDiffReport};
+use crate::graphrag::{
+    BiTemporalAnalysis, BlastRadiusReport, CodeImpactIndex, GraphPatchReport, TemporalDiffReport,
+    WhyExplanation,
+};
 use crate::rag::{
     AgenticRagRequest, AgenticRagResponse, RaptorQueryResponse, RaptorTree, RerankConfig,
     RerankResult,
@@ -78,6 +81,10 @@ const MAX_GRAPH_PATCH_DOC_IDS: usize = 500;
 const MAX_WATCH_PATHS: usize = 64;
 const DEFAULT_BLACKBOARD_LIMIT: usize = 50;
 const DEFAULT_RAPTOR_TOP_K: usize = 6;
+const DEFAULT_BLAST_RADIUS_HOPS: usize = 3;
+const MAX_BLAST_RADIUS_HOPS: usize = 10;
+const MAX_CODE_TARGET_LEN: usize = 512;
+const DEFAULT_DECISIONS_LIMIT: usize = 50;
 
 #[derive(Clone)]
 struct BrainState(StorePaths);
@@ -193,6 +200,14 @@ where
         .route("/api/graph/belief-diff", get(get_graph_belief_diff))
         .route("/api/graph/export/mermaid", get(get_graph_export_mermaid))
         .route("/api/graph/export/graphml", get(get_graph_export_graphml))
+        // Phase 28: Code Impact Graph & Decision Lineage ("Why?")
+        .route("/api/code/impact/build", post(post_code_impact_build))
+        .route(
+            "/api/code/impact/blast-radius",
+            post(post_code_blast_radius),
+        )
+        .route("/api/graph/explain-why", post(post_graph_explain_why))
+        .route("/api/graph/decisions", get(get_graph_decisions))
         // Second Brain <-> Data Factory Bridge & OpenAI RAG Proxy
         .route("/api/bridge/export-dataset", post(post_bridge_export_dataset))
         .route("/api/bridge/export-all", post(post_bridge_export_all))
@@ -614,6 +629,34 @@ struct RaptorQueryRequest {
     top_k: Option<usize>,
     #[serde(default)]
     namespace: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct CodeImpactBuildRequest {
+    #[serde(default)]
+    repo_dir: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CodeBlastRadiusRequest {
+    target: String,
+    #[serde(default)]
+    max_hops: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GraphExplainWhyRequest {
+    topic: String,
+    #[serde(default)]
+    scope: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct GraphDecisionsQuery {
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
 }
 
 // --- Second Brain Vault Handlers --------------------------------------------
@@ -2342,6 +2385,114 @@ async fn get_graph_export_graphml(
     ))
 }
 
+// --- Phase 28 Handlers: Code Impact Graph & Decision Lineage ----------------
+
+async fn post_code_impact_build(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    body: Bytes,
+) -> Result<Json<CodeImpactIndex>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    let req: CodeImpactBuildRequest = parse_optional_json(&body)?;
+    let repo_path = validate_optional_repo_dir(req.repo_dir.as_deref())?;
+
+    let index = run_blocking(move || {
+        crate::graphrag::build_and_save_code_impact(&paths, repo_path.as_deref())
+            .map_err(classify_path_error)
+    })
+    .await?;
+    Ok(Json(index))
+}
+
+async fn post_code_blast_radius(
+    State(BrainState(paths)): State<BrainState>,
+    Json(body): Json<CodeBlastRadiusRequest>,
+) -> Result<Json<BlastRadiusReport>, ApiError> {
+    validate_no_nul(&body.target, "target")?;
+    if body.target.chars().any(char::is_control) {
+        return Err(ApiError::bad_request(
+            "target must not contain control characters",
+        ));
+    }
+    let target = body.target.trim().to_string();
+    if target.is_empty() {
+        return Err(ApiError::bad_request("target must not be empty"));
+    }
+    if target.chars().count() > MAX_CODE_TARGET_LEN {
+        return Err(ApiError::bad_request(format!(
+            "target exceeds maximum length of {MAX_CODE_TARGET_LEN} characters"
+        )));
+    }
+    let max_hops = body
+        .max_hops
+        .unwrap_or(DEFAULT_BLAST_RADIUS_HOPS)
+        .clamp(1, MAX_BLAST_RADIUS_HOPS);
+
+    let report = run_blocking(move || {
+        crate::graphrag::query_code_blast_radius(&paths, &target, max_hops)
+            .map_err(classify_path_error)
+    })
+    .await?;
+    Ok(Json(report))
+}
+
+async fn post_graph_explain_why(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Json(body): Json<GraphExplainWhyRequest>,
+) -> Result<Json<WhyExplanation>, ApiError> {
+    validate_no_nul(&body.topic, "topic")?;
+    let topic = body.topic.trim().to_string();
+    if topic.is_empty() {
+        return Err(ApiError::bad_request("topic must not be empty"));
+    }
+    let scope = validate_optional_no_nul(body.scope.as_deref(), "scope")?;
+    require_guest_scope_access(auth.as_ref(), scope.as_deref())?;
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+
+    let explanation = run_blocking(move || {
+        crate::graphrag::explain_decision_why_scoped(
+            &paths,
+            &topic,
+            scope.as_deref(),
+            allowed_scopes.as_deref(),
+        )
+        .map_err(classify_scoped_error)
+    })
+    .await?;
+    Ok(Json(explanation))
+}
+
+async fn get_graph_decisions(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Query(params): Query<GraphDecisionsQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let scope = validate_optional_no_nul(params.scope.as_deref(), "scope")?;
+    require_guest_scope_access(auth.as_ref(), scope.as_deref())?;
+    let limit = params
+        .limit
+        .unwrap_or(DEFAULT_DECISIONS_LIMIT)
+        .clamp(1, MAX_LIMIT);
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+
+    let decisions = run_blocking(move || {
+        crate::graphrag::list_decision_timeline_scoped(
+            &paths,
+            scope.as_deref(),
+            limit,
+            allowed_scopes.as_deref(),
+        )
+        .map_err(classify_scoped_error)
+    })
+    .await?;
+    let count = decisions.len();
+    Ok(Json(json!({
+        "count": count,
+        "decisions": decisions,
+    })))
+}
+
 // --- Bridge & OpenAI RAG Proxy Handlers -------------------------------------
 
 async fn post_bridge_export_dataset(
@@ -3119,6 +3270,39 @@ fn validate_export_out_dir(raw: &str) -> Result<String, ApiError> {
         ));
     }
     Ok(clean)
+}
+
+fn validate_optional_repo_dir(
+    raw: Option<&str>,
+) -> Result<Option<std::path::PathBuf>, ApiError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    validate_no_nul(raw, "repo_dir")?;
+    if raw.chars().any(char::is_control) {
+        return Err(ApiError::bad_request(
+            "repo_dir must not contain control characters",
+        ));
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > MAX_EXPORT_DIR_LEN {
+        return Err(ApiError::bad_request(format!(
+            "repo_dir exceeds maximum length of {MAX_EXPORT_DIR_LEN} characters"
+        )));
+    }
+    if std::path::Path::new(trimmed)
+        .components()
+        .any(|c| c == std::path::Component::ParentDir)
+        || trimmed.split(['/', '\\']).any(|segment| segment == "..")
+    {
+        return Err(ApiError::bad_request(
+            "repo_dir must not contain parent-directory traversal ('..')",
+        ));
+    }
+    Ok(Some(std::path::PathBuf::from(trimmed)))
 }
 
 fn validate_brain_start_request(req: &BrainStartRequest) -> Result<(), ApiError> {
@@ -6854,5 +7038,398 @@ mod tests {
                 StatusCode::BAD_REQUEST
             );
         }
+    }
+
+    #[tokio::test]
+    async fn test_phase28_code_impact_build_and_blast_radius() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths);
+
+        let repo_dir = dir.path().join("sample_repo");
+        let src_dir = repo_dir.join("src");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::write(src_dir.join("lib.rs"), "pub mod caller;\npub mod core;\n").unwrap();
+        std::fs::write(
+            src_dir.join("core.rs"),
+            "pub fn compute_blast_score(x: usize) -> usize {\n    x + 1\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            src_dir.join("caller.rs"),
+            "use crate::core::compute_blast_score;\n\npub fn handle_request() -> usize {\n    compute_blast_score(42)\n}\n",
+        )
+        .unwrap();
+
+        // POST /api/code/impact/build rejects both ReadOnly and ReadWrite guests with 403.
+        for perm in [TokenPermission::ReadOnly, TokenPermission::ReadWrite] {
+            let guest = guest_auth(&["alpha"], perm);
+            assert_eq!(
+                post_code_impact_build(State(state.clone()), guest, Bytes::new())
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::FORBIDDEN
+            );
+        }
+
+        // Invalid repo_dir (NUL, control chars, parent traversal, malformed JSON) returns 400.
+        for bad_body in [
+            Bytes::from_static(br#"{"repo_dir":"bad\u0000path"}"#),
+            Bytes::from_static(br#"{"repo_dir":"bad\npath"}"#),
+            Bytes::from_static(br#"{"repo_dir":"../escape"}"#),
+            Bytes::from_static(br#"{"repo_dir":"/tmp/../escape"}"#),
+            Bytes::from_static(b"{not-json"),
+        ] {
+            assert_eq!(
+                post_code_impact_build(State(state.clone()), None, bad_body)
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::BAD_REQUEST
+            );
+        }
+
+        // Admin build against sample_repo succeeds and indexes source files.
+        let build_body = Bytes::from(
+            serde_json::to_vec(&json!({
+                "repo_dir": repo_dir.to_string_lossy(),
+            }))
+            .unwrap(),
+        );
+        let Json(index) = post_code_impact_build(State(state.clone()), None, build_body)
+            .await
+            .unwrap();
+        assert!(index.version >= 1);
+        assert!(!index.built_at.is_empty());
+        assert!(!index.files_indexed.is_empty());
+        assert!(serde_json::to_value(&index).unwrap()["symbols"].is_array());
+
+        // POST /api/code/impact/blast-radius succeeds with default max_hops=3 and explicit hops.
+        let Json(default_report) = post_code_blast_radius(
+            State(state.clone()),
+            Json(CodeBlastRadiusRequest {
+                target: "compute_blast_score".to_string(),
+                max_hops: None,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(default_report.target, "compute_blast_score");
+        assert_eq!(default_report.max_hops, 3);
+        assert!(!default_report.risk_level.is_empty());
+        assert!(!default_report.summary_en.is_empty());
+        assert!(!default_report.summary_th.is_empty());
+
+        let Json(custom_report) = post_code_blast_radius(
+            State(state.clone()),
+            Json(CodeBlastRadiusRequest {
+                target: "src/core.rs".to_string(),
+                max_hops: Some(2),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(custom_report.target, "src/core.rs");
+        assert_eq!(custom_report.max_hops, 2);
+
+        // Empty, NUL, control-char, or oversized (>512 chars) target returns 400 Bad Request.
+        for bad_target in [
+            "   ".to_string(),
+            "bad\0target".to_string(),
+            "bad\ntarget".to_string(),
+            "a".repeat(MAX_CODE_TARGET_LEN + 1),
+        ] {
+            assert_eq!(
+                post_code_blast_radius(
+                    State(state.clone()),
+                    Json(CodeBlastRadiusRequest {
+                        target: bad_target,
+                        max_hops: None,
+                    }),
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::BAD_REQUEST
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_phase28_graph_explain_why_scoped() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths);
+
+        let _ = post_remember(
+            State(state.clone()),
+            Json(RememberRequest {
+                title: Some("Alpha Hybrid Search Decision".to_string()),
+                content: "Decided to use AlphaHybridSearch with BM25 and dense vectors because keyword search missed synonyms. Rejected external search cluster due to operational overhead.".to_string(),
+                kind: Some(crate::brain::types::MemoryKind::Decision),
+                namespace: Some("alpha".to_string()),
+                ..RememberRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        let _ = post_remember(
+            State(state.clone()),
+            Json(RememberRequest {
+                title: Some("Beta Secret Vault Decision".to_string()),
+                content: "Decided to isolate BetaSecretVault credentials in dedicated hardware modules because shared env files leaked tokens.".to_string(),
+                kind: Some(crate::brain::types::MemoryKind::Decision),
+                namespace: Some("beta".to_string()),
+                ..RememberRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        let _ = post_graph_build(State(state.clone())).await.unwrap();
+
+        // Admin explain-why succeeds across scopes.
+        let Json(admin_resp) = post_graph_explain_why(
+            State(state.clone()),
+            None,
+            Json(GraphExplainWhyRequest {
+                topic: "AlphaHybridSearch".to_string(),
+                scope: None,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(admin_resp.topic, "AlphaHybridSearch");
+        assert!(!admin_resp.answer_en.is_empty());
+        assert!(!admin_resp.answer_th.is_empty());
+        assert!(admin_resp.confidence.is_finite());
+
+        // ReadOnly guest scoped to "alpha" succeeds without leaking "beta".
+        let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+        let Json(guest_resp) = post_graph_explain_why(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Json(GraphExplainWhyRequest {
+                topic: "AlphaHybridSearch BetaSecretVault".to_string(),
+                scope: None,
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(guest_resp
+            .matched_decisions
+            .iter()
+            .all(|d| d.scope.eq_ignore_ascii_case("alpha")));
+        let serialized = serde_json::to_string(&guest_resp.matched_decisions).unwrap();
+        assert!(!serialized.contains("BetaSecretVault"));
+
+        // Explicit in-scope request succeeds for ReadOnly guest.
+        let Json(in_scope) = post_graph_explain_why(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Json(GraphExplainWhyRequest {
+                topic: "AlphaHybridSearch".to_string(),
+                scope: Some("alpha".to_string()),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(in_scope.topic, "AlphaHybridSearch");
+
+        // Explicit out-of-scope request returns 403 Forbidden.
+        assert_eq!(
+            post_graph_explain_why(
+                State(state.clone()),
+                alpha_ro,
+                Json(GraphExplainWhyRequest {
+                    topic: "BetaSecretVault".to_string(),
+                    scope: Some("beta".to_string()),
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+
+        // Empty topic or NUL bytes return 400 Bad Request.
+        for bad_req in [
+            GraphExplainWhyRequest {
+                topic: "   ".to_string(),
+                scope: None,
+            },
+            GraphExplainWhyRequest {
+                topic: "bad\0topic".to_string(),
+                scope: None,
+            },
+            GraphExplainWhyRequest {
+                topic: "AlphaHybridSearch".to_string(),
+                scope: Some("alpha\0bad".to_string()),
+            },
+        ] {
+            assert_eq!(
+                post_graph_explain_why(State(state.clone()), None, Json(bad_req))
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::BAD_REQUEST
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_phase28_graph_decisions_timeline_scoped() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths);
+
+        for (ns, title, content) in [
+            (
+                "alpha",
+                "Alpha Storage Decision",
+                "Decided to adopt append-only WAL storage for alpha crash recovery.",
+            ),
+            (
+                "alpha",
+                "Alpha Schema Decision",
+                "Decided to version all alpha API payloads for forward compatibility.",
+            ),
+            (
+                "beta",
+                "Beta Secret Decision",
+                "Decided to isolate BetaTopSecret keys in dedicated vault storage.",
+            ),
+        ] {
+            let _ = post_remember(
+                State(state.clone()),
+                Json(RememberRequest {
+                    title: Some(title.to_string()),
+                    content: content.to_string(),
+                    kind: Some(crate::brain::types::MemoryKind::Decision),
+                    namespace: Some(ns.to_string()),
+                    ..RememberRequest::default()
+                }),
+            )
+            .await
+            .unwrap();
+        }
+        let _ = post_graph_build(State(state.clone())).await.unwrap();
+
+        // Admin timeline returns decisions across scopes with matching count.
+        let Json(admin_payload) = get_graph_decisions(
+            State(state.clone()),
+            None,
+            Query(GraphDecisionsQuery {
+                scope: None,
+                limit: None,
+            }),
+        )
+        .await
+        .unwrap();
+        let admin_decisions = admin_payload["decisions"].as_array().unwrap();
+        assert_eq!(admin_payload["count"], json!(admin_decisions.len()));
+        assert!(!admin_decisions.is_empty());
+
+        // Limit is clamped to 1..=200 (0 clamps to 1; 999 clamps to 200 without 400).
+        let Json(clamped_low) = get_graph_decisions(
+            State(state.clone()),
+            None,
+            Query(GraphDecisionsQuery {
+                scope: None,
+                limit: Some(0),
+            }),
+        )
+        .await
+        .unwrap();
+        let low_decisions = clamped_low["decisions"].as_array().unwrap();
+        assert_eq!(clamped_low["count"], json!(low_decisions.len()));
+        assert!(low_decisions.len() <= 1);
+
+        let Json(clamped_high) = get_graph_decisions(
+            State(state.clone()),
+            None,
+            Query(GraphDecisionsQuery {
+                scope: None,
+                limit: Some(999),
+            }),
+        )
+        .await
+        .unwrap();
+        let high_decisions = clamped_high["decisions"].as_array().unwrap();
+        assert_eq!(clamped_high["count"], json!(high_decisions.len()));
+
+        // ReadOnly guest scoped to "alpha" only sees "alpha" decisions, never "beta".
+        let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+        let Json(guest_payload) = get_graph_decisions(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Query(GraphDecisionsQuery {
+                scope: None,
+                limit: Some(50),
+            }),
+        )
+        .await
+        .unwrap();
+        let guest_decisions = guest_payload["decisions"].as_array().unwrap();
+        assert_eq!(guest_payload["count"], json!(guest_decisions.len()));
+        assert!(guest_decisions.iter().all(|d| {
+            d["scope"]
+                .as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case("alpha"))
+        }));
+        assert!(!serde_json::to_string(&guest_payload)
+            .unwrap()
+            .contains("BetaTopSecret"));
+
+        // Explicit in-scope query succeeds for guest.
+        let Json(in_scope_payload) = get_graph_decisions(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Query(GraphDecisionsQuery {
+                scope: Some("alpha".to_string()),
+                limit: Some(10),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            in_scope_payload["count"],
+            json!(in_scope_payload["decisions"].as_array().unwrap().len())
+        );
+
+        // Explicit out-of-scope query returns 403 Forbidden.
+        assert_eq!(
+            get_graph_decisions(
+                State(state.clone()),
+                alpha_ro,
+                Query(GraphDecisionsQuery {
+                    scope: Some("beta".to_string()),
+                    limit: Some(10),
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+
+        // NUL byte in scope returns 400 Bad Request.
+        assert_eq!(
+            get_graph_decisions(
+                State(state),
+                None,
+                Query(GraphDecisionsQuery {
+                    scope: Some("alpha\0bad".to_string()),
+                    limit: None,
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::BAD_REQUEST
+        );
     }
 }

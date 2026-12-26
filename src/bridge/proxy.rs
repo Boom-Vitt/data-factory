@@ -41,6 +41,7 @@ const MAX_PROXY_TOP_K: usize = 50;
 const DEFAULT_CONTEXT_BUDGET: usize = 2_048;
 const MIN_CONTEXT_BUDGET: usize = 128;
 const MAX_CONTEXT_BUDGET: usize = 32_000;
+const ARCHITECT_PREAMBLE_MAX_PERCENT: usize = 35;
 const MIN_PROXY_MAX_TOKENS: usize = 1;
 const MAX_PROXY_MAX_TOKENS: usize = 32_768;
 const MIN_TEMPERATURE: f32 = 0.0;
@@ -707,6 +708,7 @@ enum ProxyRetrievalStrategy {
     Standard(RetrievalMode),
     Agentic,
     Raptor,
+    Architect,
 }
 
 impl ProxyRetrievalStrategy {
@@ -715,6 +717,7 @@ impl ProxyRetrievalStrategy {
             Self::Standard(mode) => mode.as_str(),
             Self::Agentic => "agentic",
             Self::Raptor => "raptor",
+            Self::Architect => "architect",
         }
     }
 }
@@ -727,6 +730,7 @@ fn resolve_proxy_strategy(model: &str, requested_mode: RetrievalMode) -> ProxyRe
     match model.trim().to_ascii_lowercase().as_str() {
         "panyaforge-agentic" => ProxyRetrievalStrategy::Agentic,
         "panyaforge-raptor" => ProxyRetrievalStrategy::Raptor,
+        "panyaforge-architect" => ProxyRetrievalStrategy::Architect,
         _ => ProxyRetrievalStrategy::Standard(resolve_mode_from_model_alias(model, requested_mode)),
     }
 }
@@ -823,9 +827,10 @@ pub async fn handle_chat_completions(
 ///   [`handle_chat_completions`].
 /// - When `allowed_scopes` is `Some(scopes)`, fails closed on empty/blank
 ///   `scopes` or any `req.namespace` outside `scopes`, and routes RAG,
-///   GraphRAG, Agentic RAG (`panyaforge-agentic`), and RAPTOR
-///   (`panyaforge-raptor`) context retrieval through their scoped entry points
-///   so cross-tenant context can never leak into the augmented LLM prompt.
+///   GraphRAG, Agentic RAG (`panyaforge-agentic`), RAPTOR
+///   (`panyaforge-raptor`), and Architect (`panyaforge-architect`) context
+///   retrieval through their scoped entry points so cross-tenant context can
+///   never leak into the augmented LLM prompt.
 pub async fn handle_chat_completions_scoped(
     paths: &StorePaths,
     req: BrainProxyChatRequest,
@@ -1294,6 +1299,177 @@ fn build_raptor_packed_context(
     }
 }
 
+fn clean_non_empty_items(items: &[String]) -> Vec<String> {
+    items
+        .iter()
+        .map(|item| strip_control_and_bidi(item).trim().to_string())
+        .filter(|item| !item.is_empty())
+        .collect()
+}
+
+fn format_causal_lineage_preamble(decisions: &[crate::graphrag::DecisionRecord]) -> String {
+    if decisions.is_empty() {
+        return String::new();
+    }
+
+    let mut out = String::from("### Causal Architecture Decisions (ADR Lineage)\n");
+    for decision in decisions {
+        let clean_id = strip_control_and_bidi(decision.id.trim());
+        let clean_title = strip_control_and_bidi(decision.title.trim());
+        let heading = if !clean_title.is_empty() {
+            clean_title.as_str()
+        } else if !clean_id.is_empty() {
+            clean_id.as_str()
+        } else {
+            "Untitled decision"
+        };
+        let clean_status = strip_control_and_bidi(decision.status.trim());
+        let clean_scope = strip_control_and_bidi(decision.scope.trim());
+
+        out.push_str("- ");
+        if !clean_id.is_empty() && clean_id != heading {
+            let _ = write!(out, "[{clean_id}] ");
+        }
+        out.push_str(heading);
+        if !clean_status.is_empty() {
+            let _ = write!(out, " ({clean_status})");
+        }
+        if !clean_scope.is_empty() {
+            let _ = write!(out, " [scope: {clean_scope}]");
+        }
+        if let Some(superseded_by) = decision.superseded_by.as_deref() {
+            let clean_sup = strip_control_and_bidi(superseded_by.trim());
+            if !clean_sup.is_empty() {
+                let _ = write!(out, " [superseded by: {clean_sup}]");
+            }
+        }
+        out.push('\n');
+
+        let clean_summary = strip_control_and_bidi(decision.summary.trim());
+        if !clean_summary.is_empty() {
+            let _ = writeln!(out, "  Summary: {clean_summary}");
+        }
+
+        let rationales = clean_non_empty_items(&decision.rationale);
+        if !rationales.is_empty() {
+            let _ = writeln!(out, "  Rationale: {}", rationales.join("; "));
+        }
+
+        let rejected = clean_non_empty_items(&decision.rejected_alternatives);
+        if !rejected.is_empty() {
+            let _ = writeln!(out, "  Rejected alternatives: {}", rejected.join("; "));
+        }
+
+        let problems = clean_non_empty_items(&decision.triggered_by_problems);
+        if !problems.is_empty() {
+            let _ = writeln!(out, "  Triggered by: {}", problems.join("; "));
+        }
+    }
+
+    out.trim_end().to_string()
+}
+
+fn truncate_to_token_budget(text: &str, max_tokens: usize) -> String {
+    let trimmed = text.trim();
+    if max_tokens == 0 || trimmed.is_empty() {
+        return String::new();
+    }
+    if estimate_tokens(trimmed) <= max_tokens {
+        return trimmed.to_string();
+    }
+
+    let mut boundaries: Vec<usize> = trimmed.char_indices().map(|(idx, _)| idx).collect();
+    boundaries.push(trimmed.len());
+
+    let mut lo = 0usize;
+    let mut hi = boundaries.len().saturating_sub(1);
+    let mut best = 0usize;
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        let candidate = trimmed[..boundaries[mid]].trim_end();
+        if estimate_tokens(candidate) <= max_tokens {
+            best = mid;
+            lo = mid + 1;
+        } else if mid == 0 {
+            break;
+        } else {
+            hi = mid - 1;
+        }
+    }
+
+    let mut end = boundaries[best];
+    if end < trimmed.len() {
+        let slice = &trimmed[..end];
+        if let Some(ws_pos) = slice.rfind(['\n', ' ']).filter(|&pos| pos >= end / 2) {
+            end = ws_pos;
+        }
+    }
+
+    let base = trimmed[..end].trim_end();
+    if base.is_empty() {
+        return String::new();
+    }
+
+    let with_ellipsis = format!("{base}...");
+    if estimate_tokens(&with_ellipsis) <= max_tokens {
+        with_ellipsis
+    } else {
+        base.to_string()
+    }
+}
+
+fn combine_architect_context(
+    raw_preamble: &str,
+    capped_preamble: &str,
+    mut packed: PackedContext,
+    max_context_tokens: usize,
+) -> PackedContext {
+    let raw_trimmed = raw_preamble.trim();
+    let capped_trimmed = capped_preamble.trim();
+    let body_trimmed = packed.text.trim();
+
+    let combined = match (raw_trimmed.is_empty(), body_trimmed.is_empty()) {
+        (true, true) => String::new(),
+        (true, false) => truncate_to_token_budget(body_trimmed, max_context_tokens),
+        (false, true) => truncate_to_token_budget(raw_trimmed, max_context_tokens),
+        (false, false) => {
+            let preamble = if capped_trimmed.is_empty() {
+                truncate_to_token_budget(raw_trimmed, max_context_tokens)
+            } else {
+                capped_trimmed.to_string()
+            };
+            let joined = format!("{preamble}\n\n{body_trimmed}");
+            if estimate_tokens(&joined) <= max_context_tokens {
+                joined
+            } else {
+                let preamble_tokens = estimate_tokens(&preamble);
+                let remaining =
+                    max_context_tokens.saturating_sub(preamble_tokens.saturating_add(1));
+                let trimmed_body = truncate_to_token_budget(body_trimmed, remaining);
+                if trimmed_body.is_empty() {
+                    truncate_to_token_budget(&preamble, max_context_tokens)
+                } else {
+                    let fitted = format!("{preamble}\n\n{trimmed_body}");
+                    if estimate_tokens(&fitted) <= max_context_tokens {
+                        fitted
+                    } else {
+                        truncate_to_token_budget(&fitted, max_context_tokens)
+                    }
+                }
+            }
+        }
+    };
+
+    packed.token_estimate = if combined.is_empty() {
+        0
+    } else {
+        estimate_tokens(&combined)
+    };
+    packed.budget_tokens = max_context_tokens;
+    packed.text = combined;
+    packed
+}
+
 fn retrieve_packed_context(
     paths: &StorePaths,
     params: ProxyRetrievalParams,
@@ -1344,6 +1520,59 @@ fn retrieve_packed_context(
                 allowed_scopes.as_deref(),
             )?;
             return Ok(build_raptor_packed_context(resp, max_context_tokens));
+        }
+        ProxyRetrievalStrategy::Architect => {
+            let why = crate::graphrag::explain_decision_why_scoped(
+                paths,
+                &query,
+                namespace.as_deref(),
+                allowed_scopes.as_deref(),
+            )?;
+            let raw_preamble = format_causal_lineage_preamble(&why.matched_decisions);
+            let preamble_cap = if max_context_tokens == 0 {
+                0
+            } else {
+                (max_context_tokens.saturating_mul(ARCHITECT_PREAMBLE_MAX_PERCENT) / 100)
+                    .clamp(1, max_context_tokens)
+            };
+            let capped_preamble = if raw_preamble.is_empty() {
+                String::new()
+            } else {
+                truncate_to_token_budget(&raw_preamble, preamble_cap)
+            };
+            let agentic_budget = if capped_preamble.is_empty() {
+                max_context_tokens
+            } else {
+                max_context_tokens
+                    .saturating_sub(estimate_tokens(&capped_preamble))
+                    .max(1)
+            };
+
+            let agentic_req = crate::rag::AgenticRagRequest {
+                query,
+                top_k,
+                max_hops: 2,
+                namespace,
+                max_context_tokens: agentic_budget,
+                use_maxsim_rerank: true,
+                use_raptor_context: true,
+            };
+            let resp = crate::rag::query_rag_agentic_scoped(
+                paths,
+                &agentic_req,
+                allowed_scopes.as_deref(),
+            )?;
+
+            let mut packed = resp.packed_context;
+            if packed.text.trim().is_empty() && !resp.raptor_summaries.is_empty() {
+                packed.text = resp.raptor_summaries.join("\n\n");
+            }
+            return Ok(combine_architect_context(
+                &raw_preamble,
+                &capped_preamble,
+                packed,
+                max_context_tokens,
+            ));
         }
         ProxyRetrievalStrategy::Standard(mode) => mode,
     };
@@ -1620,6 +1849,11 @@ pub fn list_proxy_models(paths: &StorePaths) -> Value {
             "panyaforge-raptor",
             "raptor",
             "PanyaForge RAPTOR hierarchical multi-resolution summary retrieval proxy",
+        ),
+        (
+            "panyaforge-architect",
+            "architect",
+            "PanyaForge Architect causal ADR decision lineage + Agentic multi-hop RAG proxy",
         ),
     ];
 
@@ -2099,6 +2333,7 @@ mod tests {
         assert!(ids.contains(&"panyaforge-graphrag"));
         assert!(ids.contains(&"panyaforge-agentic"));
         assert!(ids.contains(&"panyaforge-raptor"));
+        assert!(ids.contains(&"panyaforge-architect"));
         assert!(ids.contains(&"panyaforge-local-hash-256"));
         assert!(ids.contains(&"scb10x/typhoon2.1-gemma3-4b"));
         assert!(ids.contains(&"Qwen/Qwen2.5-7B-Instruct"));
@@ -2421,6 +2656,7 @@ mod tests {
         assert_eq!(find_mode("panyaforge-graph-global"), Some("graph_global"));
         assert_eq!(find_mode("panyaforge-agentic"), Some("agentic"));
         assert_eq!(find_mode("panyaforge-raptor"), Some("raptor"));
+        assert_eq!(find_mode("panyaforge-architect"), Some("architect"));
 
         // Unmodified OpenAI SDK payloads omit `retrieval_mode` (defaulting to Hybrid).
         for (model, expected_mode) in [
@@ -4234,6 +4470,273 @@ mod tests {
         let mut override_req =
             make_scoped_dry_run_req("AlphaPhoenix", RetrievalMode::Bm25, Some("ALPHA"));
         override_req.model = "panyaforge-raptor".to_string();
+        let override_resp =
+            handle_chat_completions_scoped(&paths, override_req, Some(alpha_scopes.as_slice()))
+                .await
+                .unwrap();
+        assert_eq!(override_resp["panyaforge_context"]["mode"], "bm25");
+        assert_eq!(override_resp["panyaforge_context"]["retrieved_mode"], "bm25");
+    }
+
+    #[tokio::test]
+    async fn test_proxy_panyaforge_architect_virtual_model_and_scope_isolation() {
+        let tmp = tempdir().unwrap();
+        let mut paths = seed_two_tenant_brain(tmp.path());
+        paths.legacy_mlx_models = None;
+        let alpha_scopes = vec!["alpha".to_string()];
+
+        // Seed causal ADR decision memories in both tenants to verify causal lineage
+        // prepending and strict cross-tenant isolation.
+        crate::brain::memory::remember(
+            &paths,
+            crate::brain::types::RememberRequest {
+                title: Some("ADR-001: Adopt AlphaPhoenix WAL Telemetry".to_string()),
+                content: "Decided to use AlphaPhoenix with ArgonTelemetry WAL pipeline because \
+                          AlphaCore requires deterministic durability. Rejected LegacyAlphaQueue \
+                          instead of WAL due to unbounded crash recovery lag."
+                    .to_string(),
+                kind: Some(crate::brain::types::MemoryKind::Decision),
+                namespace: Some("alpha".to_string()),
+                tags: vec!["adr".to_string(), "architecture".to_string()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        crate::brain::memory::remember(
+            &paths,
+            crate::brain::types::RememberRequest {
+                title: Some("ADR-999: SecretBetaCipher BetaVault Policy".to_string()),
+                content: "Decided to isolate BetaHydra keys inside BetaVault with SecretBetaCipher \
+                          because regulatory audits require hardware isolation. Rejected \
+                          LegacyBetaVault due to plaintext key rotation."
+                    .to_string(),
+                kind: Some(crate::brain::types::MemoryKind::Decision),
+                namespace: Some("beta".to_string()),
+                tags: vec!["adr".to_string(), "security".to_string()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // 1. Advertised in /v1/models with kind=virtual_proxy and default_retrieval_mode=architect.
+        let models = list_proxy_models(&paths);
+        let architect_model = models["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == "panyaforge-architect")
+            .expect("panyaforge-architect must be advertised in /v1/models");
+        assert_eq!(architect_model["panyaforge"]["kind"], "virtual_proxy");
+        assert_eq!(
+            architect_model["panyaforge"]["default_retrieval_mode"],
+            "architect"
+        );
+
+        // 2. Budget-combination helper stays strictly within budget while keeping preamble.
+        let synthetic_preamble = "### Causal Architecture Decisions (ADR Lineage)\n\
+            - [ADR-001] Adopt AlphaPhoenix WAL Telemetry (active)\n\
+              Rationale: deterministic durability\n\
+              Rejected alternatives: LegacyAlphaQueue";
+        let synthetic_packed = PackedContext {
+            text: "AlphaPhoenix telemetry details. ".repeat(80),
+            token_estimate: 500,
+            budget_tokens: 128,
+            chunks_included: 1,
+            citations: Vec::new(),
+        };
+        let capped = truncate_to_token_budget(synthetic_preamble, 44);
+        let combined = combine_architect_context(synthetic_preamble, &capped, synthetic_packed, 128);
+        assert!(combined.token_estimate <= 128);
+        assert_eq!(combined.budget_tokens, 128);
+        assert!(combined
+            .text
+            .contains("Causal Architecture Decisions (ADR Lineage)"));
+
+        // 3. Unrestricted dry-run routes through architect mode and can reach beta context.
+        let mut unrestricted_req =
+            make_scoped_dry_run_req("SecretBetaCipher BetaVault", RetrievalMode::Hybrid, None);
+        unrestricted_req.model = "panyaforge-architect".to_string();
+        let unrestricted = handle_chat_completions_scoped(&paths, unrestricted_req, None)
+            .await
+            .unwrap();
+        assert_eq!(unrestricted["object"], "chat.completion");
+        assert_eq!(unrestricted["model"], "panyaforge-architect");
+        assert_eq!(unrestricted["panyaforge_context"]["mode"], "architect");
+        assert_eq!(
+            unrestricted["panyaforge_context"]["retrieved_mode"],
+            "architect"
+        );
+        assert!(
+            unrestricted["panyaforge_context"]["token_estimate"]
+                .as_u64()
+                .unwrap_or(0)
+                <= 2_048
+        );
+        let unrestricted_content = unrestricted["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap();
+        assert!(
+            unrestricted_content.contains("SecretBetaCipher")
+                || unrestricted_content.contains("BetaVault"),
+            "unrestricted panyaforge-architect should retrieve beta context, got: {unrestricted_content}"
+        );
+
+        // 4. Scoped guest (`Some(["alpha"])`) retrieves only alpha context (+ causal ADR preamble
+        //    when alpha decisions match) and never leaks beta docs or beta ADR decisions.
+        let mut scoped_req = make_scoped_dry_run_req(
+            "Why did we choose AlphaPhoenix ArgonTelemetry deployment operations?",
+            RetrievalMode::Hybrid,
+            None,
+        );
+        scoped_req.model = "panyaforge-architect".to_string();
+        let scoped =
+            handle_chat_completions_scoped(&paths, scoped_req, Some(alpha_scopes.as_slice()))
+                .await
+                .unwrap();
+        assert_eq!(scoped["object"], "chat.completion");
+        assert_eq!(scoped["model"], "panyaforge-architect");
+        assert_eq!(scoped["panyaforge_context"]["mode"], "architect");
+        assert_eq!(scoped["panyaforge_context"]["retrieved_mode"], "architect");
+        assert!(
+            scoped["panyaforge_context"]["token_estimate"]
+                .as_u64()
+                .unwrap_or(0)
+                <= 2_048
+        );
+
+        let assistant_content = scoped["choices"][0]["message"]["content"].as_str().unwrap();
+        let citations_json = scoped["panyaforge_context"]["citations"].to_string();
+        let system_texts: String = scoped["panyaforge_context"]["augmented_messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "system")
+            .filter_map(|m| m["content"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(
+            assistant_content.contains("AlphaPhoenix")
+                || assistant_content.contains("ArgonTelemetry"),
+            "scoped panyaforge-architect should inject allowed alpha context, got: {assistant_content}"
+        );
+        assert!(
+            system_texts.contains("AlphaPhoenix") || system_texts.contains("ArgonTelemetry"),
+            "scoped panyaforge-architect should inject alpha context in system prompt, got: {system_texts}"
+        );
+
+        let why_alpha = crate::graphrag::explain_decision_why_scoped(
+            &paths,
+            "Why did we choose AlphaPhoenix ArgonTelemetry deployment operations?",
+            None,
+            Some(alpha_scopes.as_slice()),
+        )
+        .unwrap();
+        if !why_alpha.matched_decisions.is_empty() {
+            assert!(
+                assistant_content.contains("Causal Architecture Decisions (ADR Lineage)"),
+                "panyaforge-architect should prepend causal ADR lineage preamble, got: {assistant_content}"
+            );
+            assert!(
+                system_texts.contains("Causal Architecture Decisions (ADR Lineage)"),
+                "panyaforge-architect should include causal ADR lineage in system prompt, got: {system_texts}"
+            );
+        }
+
+        for secret in [
+            "BetaHydra",
+            "BetaVault",
+            "SecretBetaCipher",
+            "LegacyBetaVault",
+            "ADR-999",
+            "beta_secret",
+        ] {
+            assert!(
+                !assistant_content.contains(secret),
+                "panyaforge-architect leaked {secret} in assistant content: {assistant_content}"
+            );
+            assert!(
+                !system_texts.contains(secret),
+                "panyaforge-architect leaked {secret} in system prompt: {system_texts}"
+            );
+            assert!(
+                !citations_json.contains(secret),
+                "panyaforge-architect leaked {secret} in citations: {citations_json}"
+            );
+        }
+
+        // 5. Direct cross-tenant probe with beta-only terms never leaks beta secrets or beta ADRs.
+        let mut probe_req =
+            make_scoped_dry_run_req("Why BetaHydra SecretBetaCipher?", RetrievalMode::Hybrid, None);
+        probe_req.model = "panyaforge-architect".to_string();
+        let probe =
+            handle_chat_completions_scoped(&paths, probe_req, Some(alpha_scopes.as_slice()))
+                .await
+                .unwrap();
+        let probe_content = probe["choices"][0]["message"]["content"].as_str().unwrap();
+        let probe_citations = probe["panyaforge_context"]["citations"].to_string();
+        let probe_system: String = probe["panyaforge_context"]["augmented_messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "system")
+            .filter_map(|m| m["content"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        for secret in [
+            "BetaVault",
+            "SecretBetaCipher",
+            "LegacyBetaVault",
+            "ADR-999",
+            "beta_secret",
+        ] {
+            assert!(
+                !probe_content.contains(secret),
+                "panyaforge-architect probe leaked {secret} in content: {probe_content}"
+            );
+            assert!(
+                !probe_system.contains(secret),
+                "panyaforge-architect probe leaked {secret} in system prompt: {probe_system}"
+            );
+            assert!(
+                !probe_citations.contains(secret),
+                "panyaforge-architect probe leaked {secret} in citations: {probe_citations}"
+            );
+        }
+
+        // 6. Unauthorized explicit namespace and empty scopes fail closed.
+        let mut forbidden_req =
+            make_scoped_dry_run_req("deployment operations", RetrievalMode::Hybrid, Some("beta"));
+        forbidden_req.model = "panyaforge-architect".to_string();
+        let forbidden_err =
+            handle_chat_completions_scoped(&paths, forbidden_req, Some(alpha_scopes.as_slice()))
+                .await
+                .unwrap_err()
+                .to_string();
+        assert!(
+            forbidden_err.contains("forbidden scope"),
+            "expected forbidden scope error, got: {forbidden_err}"
+        );
+
+        let mut empty_scope_req =
+            make_scoped_dry_run_req("AlphaPhoenix", RetrievalMode::Hybrid, None);
+        empty_scope_req.model = "panyaforge-architect".to_string();
+        let empty_scopes: Vec<String> = Vec::new();
+        let empty_err =
+            handle_chat_completions_scoped(&paths, empty_scope_req, Some(empty_scopes.as_slice()))
+                .await
+                .unwrap_err()
+                .to_string();
+        assert!(
+            empty_err.contains("forbidden scope"),
+            "expected empty-scope failure, got: {empty_err}"
+        );
+
+        // 7. Explicit non-default retrieval_mode override is preserved.
+        let mut override_req =
+            make_scoped_dry_run_req("AlphaPhoenix", RetrievalMode::Bm25, Some("ALPHA"));
+        override_req.model = "panyaforge-architect".to_string();
         let override_resp =
             handle_chat_completions_scoped(&paths, override_req, Some(alpha_scopes.as_slice()))
                 .await

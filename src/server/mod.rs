@@ -163,7 +163,7 @@ pub async fn localhost_origin_guard(req: Request, next: Next) -> Response {
     next.run(req).await
 }
 
-const READ_ONLY_POST_PATHS: [&str; 16] = [
+const READ_ONLY_POST_PATHS: [&str; 18] = [
     "/api/rag/query",
     "/api/rag/pack",
     "/api/rag/agentic",
@@ -171,6 +171,8 @@ const READ_ONLY_POST_PATHS: [&str; 16] = [
     "/api/rag/raptor/query",
     "/api/graph/query",
     "/api/graph/time-travel",
+    "/api/graph/explain-why",
+    "/api/code/impact/blast-radius",
     "/api/brain/recall",
     "/api/brain/start",
     "/api/brain/verify-quote",
@@ -182,7 +184,7 @@ const READ_ONLY_POST_PATHS: [&str; 16] = [
     "/api/hf/license-check",
 ];
 
-const GUEST_ADMIN_PATH_PREFIXES: [&str; 7] = [
+const GUEST_ADMIN_PATH_PREFIXES: [&str; 8] = [
     "/api/brain/tokens",
     "/api/brain/exclude",
     "/api/brain/drafts",
@@ -190,6 +192,7 @@ const GUEST_ADMIN_PATH_PREFIXES: [&str; 7] = [
     "/api/graph/patch",
     "/api/brain/consolidate",
     "/api/rag/raptor/build",
+    "/api/code/impact/build",
 ];
 
 fn matches_path_prefix(path: &str, prefix: &str) -> bool {
@@ -276,7 +279,7 @@ pub async fn bearer_auth_middleware(
 
         if is_guest_admin_path(&path) {
             return ApiError::forbidden(
-                "Forbidden: guest tokens cannot access admin token, exclude, draft, watch, graph patch, consolidation, or RAPTOR build endpoints",
+                "Forbidden: guest tokens cannot access admin token, exclude, draft, watch, graph patch, consolidation, RAPTOR build, or code impact build endpoints",
             )
             .into_response();
         }
@@ -388,6 +391,8 @@ async fn capabilities_handler() -> Json<serde_json::Value> {
             "maxsim_reranker": true,
             "agentic_multihop_planner": true,
             "raptor_summary_tree": true,
+            "code_blast_radius": true,
+            "causal_decision_lineage": true,
         },
     }))
 }
@@ -760,6 +765,8 @@ mod tests {
         assert_eq!(body["governance"]["maxsim_reranker"], true);
         assert_eq!(body["governance"]["agentic_multihop_planner"], true);
         assert_eq!(body["governance"]["raptor_summary_tree"], true);
+        assert_eq!(body["governance"]["code_blast_radius"], true);
+        assert_eq!(body["governance"]["causal_decision_lineage"], true);
 
         server.abort();
     }
@@ -783,6 +790,9 @@ mod tests {
             .route("/api/rag/raptor/query", post(echo_auth_handler))
             .route("/api/rag/raptor/build", post(echo_auth_handler))
             .route("/api/graph/time-travel", post(echo_auth_handler))
+            .route("/api/graph/explain-why", post(echo_auth_handler))
+            .route("/api/code/impact/blast-radius", post(echo_auth_handler))
+            .route("/api/code/impact/build", post(echo_auth_handler))
             .route(
                 "/api/brain/remember",
                 post(echo_auth_handler).options(|| async { StatusCode::NO_CONTENT }),
@@ -961,6 +971,8 @@ mod tests {
             "/api/rag/rerank",
             "/api/rag/raptor/query",
             "/api/graph/time-travel",
+            "/api/graph/explain-why",
+            "/api/code/impact/blast-radius",
         ] {
             let resp = client
                 .post(format!("{base}{ro_post_path}"))
@@ -1031,7 +1043,7 @@ mod tests {
             );
         }
 
-        // Both ReadOnly and ReadWrite guests are blocked on admin token/exclude/drafts/watch/graph-patch/consolidate/raptor-build endpoints
+        // Both ReadOnly and ReadWrite guests are blocked on admin token/exclude/drafts/watch/graph-patch/consolidate/raptor-build/code-impact-build endpoints
         for auth in [ro_auth.as_str(), rw_auth.as_str()] {
             for admin_get_path in ["/api/brain/tokens", "/api/brain/watch"] {
                 let resp = client
@@ -1056,6 +1068,7 @@ mod tests {
                 "/api/graph/patch",
                 "/api/brain/consolidate",
                 "/api/rag/raptor/build",
+                "/api/code/impact/build",
             ] {
                 let resp = client
                     .post(format!("{base}{admin_path}"))

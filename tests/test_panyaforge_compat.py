@@ -915,9 +915,9 @@ def _run_suite(tmp: Path) -> None:
     assert isinstance(r3_doc, dict), r3_doc
     mcp_caps = r3_doc.get("mcp_capabilities")
     assert isinstance(mcp_caps, dict), r3_doc
-    assert mcp_caps.get("tools") == 52, mcp_caps
-    assert mcp_caps.get("resources") == 19, mcp_caps
-    assert mcp_caps.get("prompts") == 12, mcp_caps
+    assert mcp_caps.get("tools") == 54, mcp_caps
+    assert mcp_caps.get("resources") == 20, mcp_caps
+    assert mcp_caps.get("prompts") == 13, mcp_caps
     assert isinstance(r3_doc.get("governance"), dict), r3_doc
 
     brain_start = run_json(["brain", "start", "--json"], env)
@@ -1014,6 +1014,35 @@ def _run_suite(tmp: Path) -> None:
     assert isinstance(agentic, dict), agentic
     assert isinstance(agentic.get("sub_queries"), list), agentic
     assert isinstance(agentic.get("hops"), list), agentic
+
+    # ------------------------------------------------------------------
+    # 17. Phase 28 CLI additions
+    # ------------------------------------------------------------------
+    decisions = run_json(["graph", "decisions", "--json"], env)
+    if isinstance(decisions, dict):
+        assert isinstance(decisions.get("decisions"), list), decisions
+    else:
+        assert isinstance(decisions, list), decisions
+
+    why = run_json(["graph", "why", "architecture", "--json"], env)
+    assert isinstance(why, dict), why
+    assert "topic" in why, why
+    assert isinstance(why.get("causal_chain"), list), why
+
+    code_impact = run_json(
+        [
+            "graph",
+            "code-impact",
+            "--action",
+            "blast-radius",
+            "--target",
+            "main.rs",
+            "--json",
+        ],
+        env,
+    )
+    assert isinstance(code_impact, dict), code_impact
+    assert "risk_level" in code_impact, code_impact
 
 
 if __name__ == "__main__":

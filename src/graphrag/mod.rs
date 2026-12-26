@@ -5,13 +5,24 @@
 //! retrieval, entity neighborhood and shortest-path traversal, and
 //! Mermaid/GraphML exports.
 
+pub mod code_impact;
 pub mod community;
 pub mod extractor;
 pub mod graph;
+pub mod lineage;
 pub mod patch;
 pub mod search;
 pub mod temporal;
 
+pub use code_impact::{
+    build_code_impact_from_brain_docs, build_code_impact_from_dir, code_impact_path,
+    compute_blast_radius, find_orphan_symbols, load_code_impact, save_code_impact,
+    BlastRadiusReport, CodeEdge, CodeImpactIndex, CodeLanguage, CodeSymbol,
+};
+pub use lineage::{
+    build_decision_timeline_scoped, explain_why_scoped, DecisionRecord, LineageLink,
+    LineageNodeKind, WhyExplanation,
+};
 pub use patch::{patch_graph_for_changed_docs, patch_graph_snapshot, GraphPatchReport};
 pub use temporal::{
     analyze_bitemporal_graph, detect_contradictions, diff_beliefs_between,
@@ -339,6 +350,64 @@ pub fn graph_belief_diff_scoped(
 ) -> Result<TemporalDiffReport> {
     let snapshot = load_or_build_graph_scoped(paths, allowed_scopes)?;
     temporal::diff_beliefs_between(&snapshot, from_iso, to_iso)
+}
+
+/// Builds the code impact index from a local repository directory (honoring
+/// configured folder exclusions) when `repo_dir` is `Some`, or from ingested
+/// Second Brain documents when `None`, persists it atomically, and returns the
+/// built index.
+pub fn build_and_save_code_impact(
+    paths: &StorePaths,
+    repo_dir: Option<&std::path::Path>,
+) -> Result<CodeImpactIndex> {
+    let index = if let Some(dir) = repo_dir {
+        let excl = crate::brain::exclude::list_excluded_folders(paths).ok();
+        code_impact::build_code_impact_from_dir(dir, excl.as_deref())?
+    } else {
+        let docs = load_documents(paths)?;
+        code_impact::build_code_impact_from_brain_docs(&docs)
+    };
+    code_impact::save_code_impact(paths, &index)?;
+    Ok(index)
+}
+
+/// Computes the transitive blast radius for `target` up to `max_hops` hops.
+/// Loads the persisted code impact index when present; otherwise builds an
+/// in-memory index from Second Brain documents without writing to disk.
+pub fn query_code_blast_radius(
+    paths: &StorePaths,
+    target: &str,
+    max_hops: usize,
+) -> Result<BlastRadiusReport> {
+    let index = if let Some(existing) = code_impact::load_code_impact(paths)? {
+        existing
+    } else {
+        let docs = load_documents(paths)?;
+        code_impact::build_code_impact_from_brain_docs(&docs)
+    };
+    Ok(code_impact::compute_blast_radius(&index, target, max_hops))
+}
+
+/// Explains why a decision or architectural choice around `topic` was made by
+/// traversing scope-narrowed decision lineage records.
+pub fn explain_decision_why_scoped(
+    paths: &StorePaths,
+    topic: &str,
+    scope: Option<&str>,
+    allowed_scopes: Option<&[String]>,
+) -> Result<WhyExplanation> {
+    lineage::explain_why_scoped(paths, topic, scope, allowed_scopes)
+}
+
+/// Lists chronological decision lineage records filtered by optional `scope`
+/// and fail-closed `allowed_scopes`, capped at `limit`.
+pub fn list_decision_timeline_scoped(
+    paths: &StorePaths,
+    scope: Option<&str>,
+    limit: usize,
+    allowed_scopes: Option<&[String]>,
+) -> Result<Vec<DecisionRecord>> {
+    lineage::build_decision_timeline_scoped(paths, scope, limit, allowed_scopes)
 }
 
 #[cfg(test)]

@@ -11,6 +11,7 @@ use crate::brain::memory::{
 use crate::brain::types::{MemoryItem, MemoryKind};
 use crate::collect::{read_bounded_line, BoundedLineRead, MAX_JSONL_LINE_BYTES};
 use crate::config::{truncate_chars, StorePaths};
+use crate::graphrag::code_impact::{compute_blast_radius, load_code_impact, BlastRadiusReport};
 use crate::graphrag::{graph::load_graph, graph_bitemporal_report};
 use crate::preprocess::quality::estimate_tokens;
 use crate::rag::tokenizer::tokenize;
@@ -38,6 +39,9 @@ const COMPACT_DRIFT_TITLE_MAX_CHARS: usize = 48;
 const MAX_START_CHARS: usize = 12_000;
 const SKILL_TIP_TITLE_MAX_CHARS: usize = 80;
 const SKILL_TIP_DETAIL_MAX_CHARS: usize = 160;
+const CODE_BLAST_RADIUS_MAX_HOPS: usize = 3;
+const MAX_CODE_PATH_CANDIDATES: usize = 8;
+const CODE_IMPACT_EXTENSIONS: [&str; 6] = [".rs", ".py", ".ts", ".tsx", ".js", ".go"];
 
 /// Request payload for building a Second Brain session-start briefing.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -202,6 +206,10 @@ pub fn build_brain_start(
     if let Some(skill) = matched_skill.as_ref() {
         let tip = format_matched_skill_tip(skill, use_thai);
         append_section_within_budget(&mut rendered_markdown, &tip, MAX_START_CHARS);
+    }
+    if let Some(report) = select_code_blast_radius(paths, task_text) {
+        let hint = format_code_blast_radius_hint(&report, use_thai);
+        append_section_within_budget(&mut rendered_markdown, &hint, MAX_START_CHARS);
     }
 
     Ok(BrainStartBriefing {
@@ -670,6 +678,106 @@ fn format_matched_skill_tip(skill: &SkillPlaybook, use_thai: bool) -> String {
             format!("- Tip: {detail}")
         };
         format!("Matched Skill Playbook: {title} ({conf_pct})\n{second_line}")
+    }
+}
+
+fn has_supported_code_extension(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    CODE_IMPACT_EXTENSIONS.iter().any(|ext| {
+        lower.strip_suffix(ext).is_some_and(|prefix| {
+            let file_stem = prefix.rsplit('/').next().unwrap_or(prefix);
+            !file_stem.is_empty() && file_stem.chars().any(|ch| ch.is_ascii_alphanumeric())
+        })
+    })
+}
+
+fn extract_mentioned_code_paths(task_text: &str) -> Vec<String> {
+    if task_text.is_empty() {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+
+    for token in task_text.split(|ch: char| {
+        !(ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.' | '/' | '\\' | '@'))
+    }) {
+        if token.is_empty() || token.starts_with("//") || token.starts_with("\\\\") {
+            continue;
+        }
+        let normalized = token.trim_end_matches('.').replace('\\', "/");
+        let mut cleaned = normalized.as_str();
+        while let Some(rest) = cleaned.strip_prefix("./") {
+            cleaned = rest;
+        }
+        while !cleaned.starts_with("../") {
+            let Some(rest) = cleaned.strip_prefix('.') else {
+                break;
+            };
+            cleaned = rest;
+        }
+        if cleaned.is_empty() || !has_supported_code_extension(cleaned) {
+            continue;
+        }
+        let dedup_key = cleaned.to_ascii_lowercase();
+        if seen.insert(dedup_key) {
+            out.push(cleaned.to_string());
+            if out.len() >= MAX_CODE_PATH_CANDIDATES {
+                break;
+            }
+        }
+    }
+
+    out
+}
+
+fn select_code_blast_radius(paths: &StorePaths, task_text: &str) -> Option<BlastRadiusReport> {
+    let candidates = extract_mentioned_code_paths(task_text);
+    if candidates.is_empty() {
+        return None;
+    }
+    let index = load_code_impact(paths).ok().flatten()?;
+    for mentioned_path in &candidates {
+        let report = compute_blast_radius(&index, mentioned_path, CODE_BLAST_RADIUS_MAX_HOPS);
+        if !report.resolved_files.is_empty()
+            && (!report.direct_callers.is_empty() || !report.impacted_tests.is_empty())
+        {
+            return Some(report);
+        }
+    }
+    None
+}
+
+fn format_code_blast_radius_hint(report: &BlastRadiusReport, use_thai: bool) -> String {
+    let target_raw = sanitize_inline(&report.target);
+    let target = if target_raw.is_empty() {
+        report
+            .resolved_files
+            .first()
+            .map(String::as_str)
+            .map(sanitize_inline)
+            .unwrap_or_default()
+    } else {
+        target_raw
+    };
+    let risk_raw = sanitize_inline(&report.risk_level);
+    let risk = if risk_raw.is_empty() {
+        "low"
+    } else {
+        risk_raw.as_str()
+    };
+    let direct_callers = report.direct_callers.len();
+    let impacted_files = report.transitive_impacted_files.len();
+    let impacted_tests = report.impacted_tests.len();
+
+    if use_thai {
+        format!(
+            "⚡ ขอบเขตผลกระทบโค้ด ({target}): ความเสี่ยง {risk} — เรียกตรง {direct_callers} ไฟล์, กระทบ {impacted_files} ไฟล์, เทสต์ {impacted_tests} ไฟล์"
+        )
+    } else {
+        format!(
+            "⚡ Code Blast Radius ({target}): {risk} risk — {direct_callers} direct callers, {impacted_files} impacted files, {impacted_tests} tests."
+        )
     }
 }
 
@@ -2739,5 +2847,173 @@ mod tests {
         assert!(!unmatched
             .rendered_markdown
             .contains("Matched Skill Playbook"));
+    }
+
+    #[test]
+    fn test_brain_start_surfaces_code_blast_radius_hint_when_task_mentions_file() {
+        use crate::graphrag::code_impact::{save_code_impact, CodeEdge, CodeImpactIndex};
+
+        let dir = tempdir().expect("tempdir");
+        let paths = test_paths(&dir);
+
+        let index = CodeImpactIndex {
+            version: 1,
+            built_at: "2026-12-26T00:00:00Z".to_string(),
+            files_indexed: vec![
+                "src/auth/token.rs".to_string(),
+                "src/server.rs".to_string(),
+                "src/mcp_http.rs".to_string(),
+                "tests/auth_integration.rs".to_string(),
+            ],
+            edges: vec![
+                CodeEdge {
+                    from_file: "src/server.rs".to_string(),
+                    to_file: "src/auth/token.rs".to_string(),
+                    relation: "imports".to_string(),
+                    symbol_or_ref: "verify_token".to_string(),
+                },
+                CodeEdge {
+                    from_file: "src/mcp_http.rs".to_string(),
+                    to_file: "src/server.rs".to_string(),
+                    relation: "calls_symbol".to_string(),
+                    symbol_or_ref: "handle_request".to_string(),
+                },
+                CodeEdge {
+                    from_file: "tests/auth_integration.rs".to_string(),
+                    to_file: "src/auth/token.rs".to_string(),
+                    relation: "tests".to_string(),
+                    symbol_or_ref: "token".to_string(),
+                },
+            ],
+            ..Default::default()
+        };
+        save_code_impact(&paths, &index).expect("save code impact index");
+
+        let expected_report =
+            compute_blast_radius(&index, "src/auth/token.rs", CODE_BLAST_RADIUS_MAX_HOPS);
+        assert!(
+            !expected_report.resolved_files.is_empty(),
+            "expected fixture index to resolve src/auth/token.rs"
+        );
+        assert!(
+            !expected_report.direct_callers.is_empty()
+                || !expected_report.impacted_tests.is_empty(),
+            "expected fixture index to report callers or tests"
+        );
+
+        let target = &expected_report.target;
+        let risk = &expected_report.risk_level;
+        let direct_callers = expected_report.direct_callers.len();
+        let impacted_files = expected_report.transitive_impacted_files.len();
+        let impacted_tests = expected_report.impacted_tests.len();
+
+        let briefing_en = build_brain_start(
+            &paths,
+            &BrainStartRequest {
+                task: Some("Refactor token verification in `src/auth/token.rs:42`.".to_string()),
+                lang: Some("en".to_string()),
+                ..Default::default()
+            },
+        )
+        .expect("build EN briefing with code blast radius hint");
+
+        let expected_en = format!(
+            "⚡ Code Blast Radius ({target}): {risk} risk — {direct_callers} direct callers, {impacted_files} impacted files, {impacted_tests} tests."
+        );
+        assert!(
+            briefing_en.rendered_markdown.chars().count() <= MAX_START_CHARS,
+            "rendered_markdown must stay within MAX_START_CHARS budget"
+        );
+        assert!(
+            briefing_en.rendered_markdown.contains(&expected_en),
+            "expected EN blast radius hint `{expected_en}`, got: {}",
+            briefing_en.rendered_markdown
+        );
+        let en_hint_lines = briefing_en
+            .rendered_markdown
+            .lines()
+            .filter(|line| line.starts_with("⚡ Code Blast Radius ("))
+            .count();
+        assert_eq!(en_hint_lines, 1, "blast radius hint must be a single line");
+
+        let briefing_th = build_brain_start(
+            &paths,
+            &BrainStartRequest {
+                task: Some("แก้ไข src/auth/token.rs เพื่อเพิ่มการตรวจสิทธิ์".to_string()),
+                lang: Some("th".to_string()),
+                ..Default::default()
+            },
+        )
+        .expect("build TH briefing with code blast radius hint");
+
+        let expected_th = format!(
+            "⚡ ขอบเขตผลกระทบโค้ด ({target}): ความเสี่ยง {risk} — เรียกตรง {direct_callers} ไฟล์, กระทบ {impacted_files} ไฟล์, เทสต์ {impacted_tests} ไฟล์"
+        );
+        assert!(
+            briefing_th.rendered_markdown.contains(&expected_th),
+            "expected TH blast radius hint `{expected_th}`, got: {}",
+            briefing_th.rendered_markdown
+        );
+
+        let no_code_mention = build_brain_start(
+            &paths,
+            &BrainStartRequest {
+                task: Some("Update release notes and package.json".to_string()),
+                lang: Some("en".to_string()),
+                ..Default::default()
+            },
+        )
+        .expect("build briefing without source file mention");
+        assert!(
+            !no_code_mention
+                .rendered_markdown
+                .contains("⚡ Code Blast Radius"),
+            "non-source files like package.json must not trigger blast radius hint"
+        );
+    }
+
+    #[test]
+    fn test_brain_start_omits_blast_radius_hint_when_no_code_index_exists() {
+        let dir = tempdir().expect("tempdir");
+        let paths = test_paths(&dir);
+
+        let briefing_en = build_brain_start(
+            &paths,
+            &BrainStartRequest {
+                task: Some("Refactor src/brain/start.rs to trim allocations".to_string()),
+                lang: Some("en".to_string()),
+                ..Default::default()
+            },
+        )
+        .expect("build EN briefing without code index");
+        assert!(
+            !briefing_en
+                .rendered_markdown
+                .contains("⚡ Code Blast Radius"),
+            "must omit EN blast radius hint when no code impact index exists"
+        );
+
+        let briefing_th = build_brain_start(
+            &paths,
+            &BrainStartRequest {
+                task: Some("แก้ไข src/brain/start.rs เพื่อลดหน่วยความจำ".to_string()),
+                lang: Some("th".to_string()),
+                ..Default::default()
+            },
+        )
+        .expect("build TH briefing without code index");
+        assert!(
+            !briefing_th
+                .rendered_markdown
+                .contains("⚡ ขอบเขตผลกระทบโค้ด"),
+            "must omit TH blast radius hint when no code impact index exists"
+        );
+
+        assert!(
+            load_code_impact(&paths)
+                .expect("read code impact index")
+                .is_none(),
+            "build_brain_start must be strictly read-only and never build a code impact index on read"
+        );
     }
 }

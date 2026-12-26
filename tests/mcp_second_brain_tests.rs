@@ -1,6 +1,6 @@
 //! End-to-end integration tests for PanyaForge Universal Second Brain MCP server:
-//! 1. Full stdio MCP JSON-RPC 2.0 spec (52 tools, 19 static resources + 5 URI templates,
-//!    12 pre-hydrated prompts, and end-to-end stateful Second Brain / Hybrid RAG / GraphRAG / Bridge workflow).
+//! 1. Full stdio MCP JSON-RPC 2.0 spec (54 tools, 20 static resources + 5 URI templates,
+//!    13 pre-hydrated prompts, and end-to-end stateful Second Brain / Hybrid RAG / GraphRAG / Bridge workflow).
 //! 2. Streamable HTTP MCP transport (`/mcp`, `/mcp/info`, CORS origin checks, SSE content negotiation,
 //!    `Mcp-Session-Id` lifecycle, live SSE broadcasts, session teardown, and telemetry counters).
 //! 3. Universal 12-client MCP configuration generator and safe file-based installers for
@@ -126,7 +126,7 @@ fn extract_sse_data_json(raw_sse: &str) -> Value {
 }
 
 #[test]
-fn e2e_mcp_stdio_full_spec_52_tools_19_resources_12_prompts() {
+fn e2e_mcp_stdio_full_spec_54_tools_20_resources_13_prompts() {
     let tmp = tempdir().expect("create isolated tempdir");
     let paths = StorePaths::from_root(tmp.path().join("store"));
     paths.ensure_dirs().expect("ensure store directories");
@@ -174,12 +174,12 @@ fn e2e_mcp_stdio_full_spec_52_tools_19_resources_12_prompts() {
         "initialize instructions must not be empty"
     );
 
-    // 2. Verify tools/list advertises exactly 52 unique, schema-valid tools.
+    // 2. Verify tools/list advertises exactly 54 unique, schema-valid tools.
     let tools_res = rpc_ok(&paths, &mut opened_once, alloc_id(), "tools/list", json!({}));
     let tools = tools_res["tools"]
         .as_array()
         .expect("tools/list must return tools array");
-    assert_eq!(tools.len(), 52, "expected exactly 52 MCP tools");
+    assert_eq!(tools.len(), 54, "expected exactly 54 MCP tools");
 
     let mut tool_names = HashSet::with_capacity(tools.len());
     let mut watch_sync_uses_singular_path = false;
@@ -233,6 +233,8 @@ fn e2e_mcp_stdio_full_spec_52_tools_19_resources_12_prompts() {
         "panyaforge_graph_time_travel",
         "panyaforge_brain_consolidate",
         "panyaforge_brain_skills",
+        "panyaforge_code_impact",
+        "panyaforge_explain_why",
         "panyaforge_unified_search",
         "panyaforge_bridge_export_dataset",
         "panyaforge_bridge_compare_modes",
@@ -244,7 +246,7 @@ fn e2e_mcp_stdio_full_spec_52_tools_19_resources_12_prompts() {
         );
     }
 
-    // 3. Verify resources/list (19 static) and resources/templates/list (5 dynamic).
+    // 3. Verify resources/list (20 static) and resources/templates/list (5 dynamic).
     let res_list = rpc_ok(
         &paths,
         &mut opened_once,
@@ -257,8 +259,8 @@ fn e2e_mcp_stdio_full_spec_52_tools_19_resources_12_prompts() {
         .expect("resources/list must return resources array");
     assert_eq!(
         static_resources.len(),
-        19,
-        "expected exactly 19 static MCP resources"
+        20,
+        "expected exactly 20 static MCP resources"
     );
     let static_uris: Vec<&str> = static_resources
         .iter()
@@ -267,7 +269,7 @@ fn e2e_mcp_stdio_full_spec_52_tools_19_resources_12_prompts() {
     let static_uri_set: HashSet<&str> = static_uris.iter().copied().collect();
     assert_eq!(
         static_uri_set.len(),
-        19,
+        20,
         "static resource URIs must be unique"
     );
     for required_resource in [
@@ -277,6 +279,7 @@ fn e2e_mcp_stdio_full_spec_52_tools_19_resources_12_prompts() {
         "panyaforge://brain/contradictions",
         "panyaforge://brain/skills",
         "panyaforge://brain/raptor/summary",
+        "panyaforge://brain/decisions",
         "panyaforge://corpus/catalog",
     ] {
         assert!(
@@ -317,7 +320,7 @@ fn e2e_mcp_stdio_full_spec_52_tools_19_resources_12_prompts() {
         );
     }
 
-    // 4. Verify prompts/list advertises all 12 workflow prompts.
+    // 4. Verify prompts/list advertises all 13 workflow prompts.
     let prompts_res = rpc_ok(
         &paths,
         &mut opened_once,
@@ -328,7 +331,7 @@ fn e2e_mcp_stdio_full_spec_52_tools_19_resources_12_prompts() {
     let prompts = prompts_res["prompts"]
         .as_array()
         .expect("prompts/list must return prompts array");
-    assert_eq!(prompts.len(), 12, "expected exactly 12 MCP prompts");
+    assert_eq!(prompts.len(), 13, "expected exactly 13 MCP prompts");
     let prompt_names: HashSet<&str> = prompts
         .iter()
         .map(|p| p["name"].as_str().expect("prompt name string"))
@@ -346,6 +349,7 @@ fn e2e_mcp_stdio_full_spec_52_tools_19_resources_12_prompts() {
         "review-learned-rules",
         "resolve-belief-contradictions",
         "sleep-consolidation-review",
+        "pre-edit-blast-radius",
     ] {
         assert!(
             prompt_names.contains(expected_prompt),
@@ -1065,13 +1069,51 @@ fn e2e_mcp_stdio_full_spec_52_tools_19_resources_12_prompts() {
         );
     }
 
-    // 6. Read all 19 static resources and verify formats & live content.
+    // 5f. Exercise Phase 28 tools: code impact blast radius and architectural explain-why.
+    let code_impact = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_code_impact",
+        json!({ "action": "blast_radius", "target": "tokens.rs" }),
+    );
+    assert!(
+        code_impact.as_object().is_some_and(|obj| !obj.is_empty()),
+        "panyaforge_code_impact(blast_radius) must return a non-empty structured object: {code_impact}"
+    );
+    if let Some(action) = code_impact.get("action").and_then(Value::as_str) {
+        assert_eq!(
+            action, "blast_radius",
+            "panyaforge_code_impact(blast_radius) action mismatch: {code_impact}"
+        );
+    }
+
+    let explain_why = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_explain_why",
+        json!({ "topic": "Rust" }),
+    );
+    assert!(
+        explain_why.as_object().is_some_and(|obj| !obj.is_empty()),
+        "panyaforge_explain_why must return a non-empty structured object: {explain_why}"
+    );
+    if let Some(topic) = explain_why.get("topic").and_then(Value::as_str) {
+        assert!(
+            topic.eq_ignore_ascii_case("Rust"),
+            "panyaforge_explain_why topic mismatch: {explain_why}"
+        );
+    }
+
+    // 6. Read all 20 static resources and verify formats & live content.
     let mut graph_summary_json = Value::Null;
     let mut read_brain_start = false;
     let mut read_blackboard = false;
     let mut read_contradictions = false;
     let mut read_skills = false;
     let mut read_raptor_summary = false;
+    let mut read_decisions = false;
     for uri in &static_uris {
         let (mime, text) = read_resource_ok(&paths, &mut opened_once, alloc_id(), uri);
         match *uri {
@@ -1162,6 +1204,23 @@ fn e2e_mcp_stdio_full_spec_52_tools_19_resources_12_prompts() {
                     "panyaforge://brain/raptor/summary JSON payload must be object or array: {parsed}"
                 );
             }
+            "panyaforge://brain/decisions" => {
+                read_decisions = true;
+                assert!(
+                    mime == "application/json"
+                        || mime == "text/markdown"
+                        || mime == "text/plain",
+                    "unexpected mimeType for {uri}: {mime}"
+                );
+                if mime == "application/json" {
+                    let parsed: Value = serde_json::from_str(&text)
+                        .unwrap_or_else(|e| panic!("invalid JSON from resource {uri}: {e}"));
+                    assert!(
+                        parsed.is_object() || parsed.is_array(),
+                        "panyaforge://brain/decisions JSON payload must be object or array: {parsed}"
+                    );
+                }
+            }
             _ => {
                 assert_eq!(mime, "application/json", "unexpected mimeType for {uri}");
                 let parsed: Value = serde_json::from_str(&text)
@@ -1191,6 +1250,10 @@ fn e2e_mcp_stdio_full_spec_52_tools_19_resources_12_prompts() {
     assert!(
         read_raptor_summary,
         "expected panyaforge://brain/raptor/summary to be read among static resources"
+    );
+    assert!(
+        read_decisions,
+        "expected panyaforge://brain/decisions to be read among static resources"
     );
 
     // 7. Read all 5 dynamic URI templates with live IDs/keys from the populated store.
@@ -1410,6 +1473,38 @@ fn e2e_mcp_stdio_full_spec_52_tools_19_resources_12_prompts() {
     assert!(
         !consolidation_prompt_text.trim().is_empty(),
         "sleep-consolidation-review prompt text must not be empty"
+    );
+
+    let blast_radius_prompt = rpc_ok(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "prompts/get",
+        json!({
+            "name": "pre-edit-blast-radius",
+            "arguments": {
+                "target": "tokens.rs"
+            }
+        }),
+    );
+    assert!(
+        !blast_radius_prompt["description"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .is_empty(),
+        "pre-edit-blast-radius description must not be empty: {blast_radius_prompt}"
+    );
+    let blast_radius_prompt_text = blast_radius_prompt["messages"][0]["content"]["text"]
+        .as_str()
+        .expect("pre-edit-blast-radius prompt text");
+    assert!(
+        !blast_radius_prompt_text.trim().is_empty(),
+        "pre-edit-blast-radius prompt text must not be empty"
+    );
+    assert!(
+        blast_radius_prompt_text.contains("tokens.rs"),
+        "pre-edit-blast-radius prompt should reference target 'tokens.rs': {blast_radius_prompt_text}"
     );
 
     // 9. Finish stateful lifecycle with panyaforge_brain_forget and confirm deletion.

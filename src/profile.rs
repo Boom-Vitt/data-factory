@@ -871,7 +871,8 @@ const RAPTOR_MIN_CHUNKS_THRESHOLD: usize = 10;
 
 /// Builds concise bilingual (EN + TH) governance recommendations by inspecting
 /// pending self-learning drafts, folder exclusions, scoped guest tokens, any local
-/// approved 500k+ corpus catalog, and RAPTOR hierarchical summary tree readiness.
+/// approved 500k+ corpus catalog, RAPTOR hierarchical summary tree, and Code Impact
+/// Index readiness.
 pub fn build_governance_recommendations(paths: &StorePaths) -> Vec<serde_json::Value> {
     let pending_drafts = crate::brain::learn::list_pending_drafts(paths, None).unwrap_or_default();
     let excluded_folders = crate::brain::exclude::list_excluded_folders(paths).unwrap_or_default();
@@ -879,8 +880,10 @@ pub fn build_governance_recommendations(paths: &StorePaths) -> Vec<serde_json::V
     let catalog_summary = crate::corpus::catalog::resolve_catalog_dir(None)
         .and_then(|dir| crate::corpus::catalog::load_catalog_summary(&dir).ok())
         .filter(|summary| summary.available);
+    let docs_count = crate::brain::ingest::load_documents(paths).map_or(0, |v| v.len());
     let chunks = crate::brain::ingest::load_chunks(paths).map_or(0, |v| v.len());
     let (raptor_l1, raptor_l2) = crate::brain::raptor_summary_counts(paths);
+    let (code_files, code_symbols, code_edges) = crate::brain::code_impact_counts(paths);
 
     let mut cards = build_governance_recommendations_from_parts(
         &pending_drafts,
@@ -889,6 +892,12 @@ pub fn build_governance_recommendations(paths: &StorePaths) -> Vec<serde_json::V
         catalog_summary.as_ref(),
     );
     cards.push(build_raptor_governance_card(chunks, raptor_l1, raptor_l2));
+    cards.push(build_code_impact_governance_card(
+        docs_count,
+        code_files,
+        code_symbols,
+        code_edges,
+    ));
     cards
 }
 
@@ -1085,6 +1094,68 @@ fn build_raptor_governance_card(
             "raptor_l1": raptor_l1,
             "raptor_l2": raptor_l2,
             "chunks": chunks,
+        },
+    })
+}
+
+fn build_code_impact_governance_card(
+    docs_count: usize,
+    files: usize,
+    symbols: usize,
+    edges: usize,
+) -> serde_json::Value {
+    let (status, what_en, what_th, next_en, next_th) = if files > 0 {
+        (
+            "ready",
+            format!(
+                "Code Impact Index is active ({files} indexed file(s), {symbols} symbol(s), {edges} dependency/call edge(s)), enabling blast-radius analysis before refactoring."
+            ),
+            format!(
+                "ดัชนีวิเคราะห์ผลกระทบโค้ด (Code Impact Index) พร้อมใช้งานแล้ว (จัดทำดัชนีแล้ว {files} ไฟล์, {symbols} สัญลักษณ์, {edges} เส้นเชื่อมความสัมพันธ์) ช่วยประเมินผลกระทบก่อนปรับแก้โค้ดได้อย่างแม่นยำ"
+            ),
+            "Refresh after code changes with `panyaforge graph code-impact --action build --repo-dir .` or trace blast radius via `panyaforge graph code-impact --action impact --target <SYMBOL>`.",
+            "อัปเดตดัชนีหลังแก้ไขโค้ดด้วย `panyaforge graph code-impact --action build --repo-dir .` หรือวิเคราะห์ขอบเขตผลกระทบด้วย `panyaforge graph code-impact --action impact --target <SYMBOL>`",
+        )
+    } else if docs_count > 0 {
+        (
+            "prep",
+            format!(
+                "{docs_count} Second Brain document(s) are ingested, but no Code Impact Index is built yet ({files} file(s), {symbols} symbol(s), {edges} edge(s)). Building it maps symbol callers and file blast radius."
+            ),
+            format!(
+                "นำเข้าเอกสารใน Second Brain แล้ว {docs_count} รายการ แต่ยังไม่ได้สร้างดัชนีวิเคราะห์ผลกระทบโค้ด ({files} ไฟล์, {symbols} สัญลักษณ์, {edges} เส้นเชื่อม) การสร้างดัชนีจะช่วยติดตามผู้เรียกใช้และขอบเขตผลกระทบของโค้ด"
+            ),
+            "Run `panyaforge graph code-impact --action build --repo-dir .` to index repository files, symbols, and call/import edges for blast-radius analysis.",
+            "รัน `panyaforge graph code-impact --action build --repo-dir .` เพื่อสร้างดัชนีไฟล์ สัญลักษณ์ และความสัมพันธ์การเรียกใช้สำหรับวิเคราะห์ผลกระทบโค้ด",
+        )
+    } else {
+        (
+            "missing",
+            format!(
+                "No Code Impact Index or Second Brain documents are indexed yet ({files} file(s), {symbols} symbol(s), {edges} edge(s)). Indexing a repository enables symbol-level blast-radius and caller tracing."
+            ),
+            format!(
+                "ยังไม่มีดัชนีวิเคราะห์ผลกระทบโค้ดหรือเอกสารใน Second Brain ({files} ไฟล์, {symbols} สัญลักษณ์, {edges} เส้นเชื่อม) การสร้างดัชนีของรีโปจะช่วยติดตามความเชื่อมโยงและขอบเขตผลกระทบระดับสัญลักษณ์"
+            ),
+            "Run `panyaforge graph code-impact --action build --repo-dir .` to build the Code Impact Index directly from your repository.",
+            "รัน `panyaforge graph code-impact --action build --repo-dir .` เพื่อสร้างดัชนีวิเคราะห์ผลกระทบโค้ดจากรีโปของคุณโดยตรง",
+        )
+    };
+
+    json!({
+        "id": "code_impact_index",
+        "category": "governance",
+        "status": status,
+        "title_en": "Code Impact Index (Blast-Radius Graph)",
+        "title_th": "ดัชนีวิเคราะห์ผลกระทบโค้ด (Code Impact Index)",
+        "what_en": what_en,
+        "what_th": what_th,
+        "next_en": next_en,
+        "next_th": next_th,
+        "metrics": {
+            "code_files": files,
+            "code_symbols": symbols,
+            "code_edges": edges,
         },
     })
 }
@@ -2015,5 +2086,92 @@ mod tests {
         assert_eq!(ready_l2_only_card["status"].as_str(), Some("ready"));
         assert_eq!(ready_l2_only_card["metrics"]["raptor_l1"].as_u64(), Some(0));
         assert_eq!(ready_l2_only_card["metrics"]["raptor_l2"].as_u64(), Some(1));
+    }
+
+    #[test]
+    fn test_governance_recommendations_includes_code_impact_index() {
+        use crate::brain::types::{BrainDocKind, BrainDocument};
+        use std::collections::BTreeMap;
+
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        // Empty store (0 docs, 0 code files) -> "missing"
+        let empty_cards = build_governance_recommendations(&paths);
+        assert_governance_cards_bilingual_and_clean(&empty_cards);
+        let missing_card = empty_cards
+            .iter()
+            .find(|c| c["id"].as_str() == Some("code_impact_index"))
+            .expect("code_impact_index card must be present on empty store");
+        assert_eq!(missing_card["status"].as_str(), Some("missing"));
+        assert_eq!(missing_card["metrics"]["code_files"].as_u64(), Some(0));
+        assert_eq!(missing_card["metrics"]["code_symbols"].as_u64(), Some(0));
+        assert_eq!(missing_card["metrics"]["code_edges"].as_u64(), Some(0));
+        assert!(missing_card["next_en"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge graph code-impact --action build --repo-dir ."));
+        assert!(missing_card["next_th"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge graph code-impact --action build --repo-dir ."));
+
+        // Ingested docs with 0 indexed code files -> "prep"
+        let doc = BrainDocument {
+            id: "doc-code-impact-1".to_string(),
+            title: "Code Impact Test Doc".to_string(),
+            content: "fn alpha() { beta(); }".to_string(),
+            kind: BrainDocKind::CodeFile,
+            namespace: "work".to_string(),
+            source: "local".to_string(),
+            source_path: None,
+            tags: vec!["code".to_string()],
+            wikilinks: Vec::new(),
+            symbols: vec!["alpha".to_string(), "beta".to_string()],
+            created_at: "2026-12-26T12:00:00Z".to_string(),
+            updated_at: "2026-12-26T12:00:00Z".to_string(),
+            content_hash: "hash-code-impact-1".to_string(),
+            metadata: BTreeMap::new(),
+        };
+        fs::write(
+            paths.brain.join("documents.jsonl"),
+            format!("{}\n", serde_json::to_string(&doc).unwrap()),
+        )
+        .unwrap();
+
+        let prep_cards = build_governance_recommendations(&paths);
+        assert_governance_cards_bilingual_and_clean(&prep_cards);
+        let prep_card = prep_cards
+            .iter()
+            .find(|c| c["id"].as_str() == Some("code_impact_index"))
+            .expect("code_impact_index card must be present when docs exist");
+        assert_eq!(prep_card["status"].as_str(), Some("prep"));
+        assert_eq!(prep_card["metrics"]["code_files"].as_u64(), Some(0));
+        assert_eq!(prep_card["metrics"]["code_symbols"].as_u64(), Some(0));
+        assert_eq!(prep_card["metrics"]["code_edges"].as_u64(), Some(0));
+        assert!(prep_card["next_en"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge graph code-impact --action build --repo-dir ."));
+        assert!(prep_card["next_th"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge graph code-impact --action build --repo-dir ."));
+
+        // Indexed code files > 0 -> "ready" (with or without Brain documents)
+        let ready_card = build_code_impact_governance_card(1, 5, 24, 38);
+        let ready_no_docs_card = build_code_impact_governance_card(0, 2, 8, 12);
+        assert_governance_cards_bilingual_and_clean(std::slice::from_ref(&ready_card));
+        assert_governance_cards_bilingual_and_clean(std::slice::from_ref(&ready_no_docs_card));
+        assert_eq!(ready_card["id"].as_str(), Some("code_impact_index"));
+        assert_eq!(ready_card["status"].as_str(), Some("ready"));
+        assert_eq!(ready_card["metrics"]["code_files"].as_u64(), Some(5));
+        assert_eq!(ready_card["metrics"]["code_symbols"].as_u64(), Some(24));
+        assert_eq!(ready_card["metrics"]["code_edges"].as_u64(), Some(38));
+        assert_eq!(ready_no_docs_card["status"].as_str(), Some("ready"));
+        assert_eq!(ready_no_docs_card["metrics"]["code_files"].as_u64(), Some(2));
+        assert_eq!(ready_no_docs_card["metrics"]["code_symbols"].as_u64(), Some(8));
+        assert_eq!(ready_no_docs_card["metrics"]["code_edges"].as_u64(), Some(12));
     }
 }

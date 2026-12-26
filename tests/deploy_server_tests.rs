@@ -1492,18 +1492,18 @@ async fn e2e_server_mounts_capabilities_mcp_and_enforces_origin_guard() {
     assert_eq!(caps_json["mcp"]["streamable_http"].as_str(), Some("/mcp"));
     let tools_count = caps_json["mcp"]["tools_count"].as_u64().unwrap_or(0);
     assert!(
-        tools_count >= 52,
-        "expected mcp.tools_count >= 52, got {tools_count}"
+        tools_count >= 54,
+        "expected mcp.tools_count >= 54, got {tools_count}"
     );
     let resources_count = caps_json["mcp"]["resources_count"].as_u64().unwrap_or(0);
     assert!(
-        resources_count >= 19,
-        "expected mcp.resources_count >= 19, got {resources_count}"
+        resources_count >= 20,
+        "expected mcp.resources_count >= 20, got {resources_count}"
     );
     let prompts_count = caps_json["mcp"]["prompts_count"].as_u64().unwrap_or(0);
     assert!(
-        prompts_count >= 12,
-        "expected mcp.prompts_count >= 12, got {prompts_count}"
+        prompts_count >= 13,
+        "expected mcp.prompts_count >= 13, got {prompts_count}"
     );
     assert_eq!(
         caps_json["governance"]["scoped_guest_tokens"],
@@ -1554,6 +1554,16 @@ async fn e2e_server_mounts_capabilities_mcp_and_enforces_origin_guard() {
         caps_json["governance"]["raptor_summary_tree"],
         Value::Bool(true),
         "expected governance.raptor_summary_tree == true, got: {caps_json}"
+    );
+    assert_eq!(
+        caps_json["governance"]["code_blast_radius"],
+        Value::Bool(true),
+        "expected governance.code_blast_radius == true, got: {caps_json}"
+    );
+    assert_eq!(
+        caps_json["governance"]["causal_decision_lineage"],
+        Value::Bool(true),
+        "expected governance.causal_decision_lineage == true, got: {caps_json}"
     );
 
     // 2. GET /mcp/info -> 200 OK with server == "panyaforge"
@@ -2952,6 +2962,367 @@ async fn e2e_live_server_phase27_agentic_rerank_and_raptor_routes() {
         "POST /api/rag/raptor/query must return a JSON object, got: {ro_raptor_query_json}"
     );
     assert_no_beta_leakage("POST /api/rag/raptor/query", &ro_raptor_query_json);
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn e2e_live_server_phase28_code_impact_and_causal_lineage_routes() {
+    let tmp = tempdir().expect("create tempdir");
+    let paths = StorePaths::from_root(tmp.path().join("live-phase28-store"));
+    paths.ensure_dirs().expect("ensure store dirs");
+
+    // 1. Seed decision memories across both "alpha" and "beta" namespaces plus sample Rust code files.
+    let seeded_memories = [
+        RememberRequest {
+            content: "We chose DuckDB over SQLite for AlphaAnalyticsEngine because columnar OLAP scans improved panya_p28_probe latency ALPHA_P28_DECISION_MARKER."
+                .to_string(),
+            title: Some("Alpha DuckDB Analytics Decision".to_string()),
+            kind: Some(MemoryKind::Decision),
+            namespace: Some("alpha".to_string()),
+            tags: vec![
+                "alpha".to_string(),
+                "duckdb".to_string(),
+                "architecture".to_string(),
+            ],
+            source_agent: Some("test".to_string()),
+            ..RememberRequest::default()
+        },
+        RememberRequest {
+            content: "AlphaAuthGuard delegates session validation to auth.rs and DuckDB audit queries for ALPHA_P28_DECISION_MARKER compliance."
+                .to_string(),
+            title: Some("Alpha Auth Guard Decision".to_string()),
+            kind: Some(MemoryKind::Decision),
+            namespace: Some("alpha".to_string()),
+            tags: vec![
+                "alpha".to_string(),
+                "auth".to_string(),
+                "duckdb".to_string(),
+            ],
+            source_agent: Some("test".to_string()),
+            ..RememberRequest::default()
+        },
+        RememberRequest {
+            content: "BetaVaultLedger chose DuckDB inside isolated HSM enclaves for BetaHsmSigner panya_p28_probe keys BETA_P28_SECRET_DECISION_MARKER."
+                .to_string(),
+            title: Some("Beta Confidential DuckDB Decision".to_string()),
+            kind: Some(MemoryKind::Decision),
+            namespace: Some("beta".to_string()),
+            tags: vec![
+                "beta".to_string(),
+                "duckdb".to_string(),
+                "secret".to_string(),
+            ],
+            source_agent: Some("test".to_string()),
+            ..RememberRequest::default()
+        },
+        RememberRequest {
+            content: "BetaHsmSigner enforces strict dual-custody rotation for BetaVaultLedger BETA_P28_SECRET_DECISION_MARKER."
+                .to_string(),
+            title: Some("Beta HSM Custody Decision".to_string()),
+            kind: Some(MemoryKind::Decision),
+            namespace: Some("beta".to_string()),
+            tags: vec![
+                "beta".to_string(),
+                "hsm".to_string(),
+                "secret".to_string(),
+            ],
+            source_agent: Some("test".to_string()),
+            ..RememberRequest::default()
+        },
+    ];
+
+    for req in seeded_memories {
+        let mem = remember(&paths, req).expect("seed phase 28 decision memory");
+        sync_memory_to_corpus(&paths, &mem).expect("sync phase 28 memory to corpus");
+    }
+
+    let code_dir = tmp.path().join("phase28-code");
+    fs::create_dir_all(&code_dir).expect("create phase 28 code dir");
+
+    let alpha_auth = code_dir.join("auth.rs");
+    fs::write(
+        &alpha_auth,
+        "pub fn verify_alpha_token(token: &str) -> bool {\n    !token.is_empty()\n}\n",
+    )
+    .expect("write auth.rs");
+    ingest_single_path(&paths, &alpha_auth, "alpha", false).expect("ingest auth.rs");
+
+    let alpha_router = code_dir.join("router.rs");
+    fs::write(
+        &alpha_router,
+        "use crate::auth::verify_alpha_token;\n\npub fn dispatch_alpha(token: &str) -> bool {\n    verify_alpha_token(token)\n}\n",
+    )
+    .expect("write router.rs");
+    ingest_single_path(&paths, &alpha_router, "alpha", false).expect("ingest router.rs");
+
+    let beta_secret = code_dir.join("beta_vault.rs");
+    fs::write(
+        &beta_secret,
+        "pub fn sign_beta_secret() -> &'static str {\n    \"BETA_P28_SECRET_CODE_MARKER\"\n}\n",
+    )
+    .expect("write beta_vault.rs");
+    ingest_single_path(&paths, &beta_secret, "beta", false).expect("ingest beta_vault.rs");
+
+    index_brain(&paths).expect("build Hybrid RAG indexes for phase 28 store");
+
+    // 2. Mint ReadOnly and ReadWrite guest tokens scoped strictly to ["alpha"].
+    let ro_token = create_guest_token(
+        &paths,
+        "alpha-readonly-p28-guest",
+        vec!["alpha".to_string()],
+        TokenPermission::ReadOnly,
+        Some(7),
+    )
+    .expect("create ReadOnly guest token scoped to alpha");
+    let ro_bearer = format!("Bearer {}", ro_token.plaintext_token);
+
+    let rw_token = create_guest_token(
+        &paths,
+        "alpha-readwrite-p28-guest",
+        vec!["alpha".to_string()],
+        TokenPermission::ReadWrite,
+        Some(7),
+    )
+    .expect("create ReadWrite guest token scoped to alpha");
+    let rw_bearer = format!("Bearer {}", rw_token.plaintext_token);
+
+    // 3. Bind live Axum HTTP server on 127.0.0.1:0.
+    let (addr, listener, router) =
+        bind_server(paths, 0, Arc::new(panyaforge::ui::render_live_app))
+            .await
+            .expect("bind live Axum server on 127.0.0.1:0");
+
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("build loopback client");
+
+    // 4. POST /api/code/impact/build: 403 Forbidden for BOTH ReadOnly and ReadWrite guests,
+    //    200 OK for local admin.
+    let ro_impact_build_resp = client
+        .post(format!("{base}/api/code/impact/build"))
+        .header("Authorization", &ro_bearer)
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("POST /api/code/impact/build with ReadOnly guest bearer");
+    assert_eq!(
+        ro_impact_build_resp.status(),
+        StatusCode::FORBIDDEN,
+        "ReadOnly guest POST /api/code/impact/build must return 403 Forbidden"
+    );
+
+    let rw_impact_build_resp = client
+        .post(format!("{base}/api/code/impact/build"))
+        .header("Authorization", &rw_bearer)
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("POST /api/code/impact/build with ReadWrite guest bearer");
+    assert_eq!(
+        rw_impact_build_resp.status(),
+        StatusCode::FORBIDDEN,
+        "ReadWrite guest POST /api/code/impact/build must return 403 Forbidden"
+    );
+
+    let admin_impact_build_resp = client
+        .post(format!("{base}/api/code/impact/build"))
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("POST /api/code/impact/build as local admin");
+    assert_eq!(
+        admin_impact_build_resp.status(),
+        StatusCode::OK,
+        "local admin POST /api/code/impact/build must return 200 OK"
+    );
+    let admin_impact_build_json: Value = admin_impact_build_resp
+        .json()
+        .await
+        .expect("parse local admin POST /api/code/impact/build JSON");
+    assert!(
+        admin_impact_build_json.is_object(),
+        "POST /api/code/impact/build must return a JSON object, got: {admin_impact_build_json}"
+    );
+
+    // Build the knowledge graph as local admin so graph-backed causal queries also have full state.
+    let admin_graph_build_resp = client
+        .post(format!("{base}/api/graph/build"))
+        .send()
+        .await
+        .expect("POST /api/graph/build as local admin");
+    assert_eq!(
+        admin_graph_build_resp.status(),
+        StatusCode::OK,
+        "local admin POST /api/graph/build must return 200 OK"
+    );
+
+    let assert_no_beta_leakage = |route: &str, payload: &Value| {
+        let serialized = payload.to_string();
+        for forbidden in [
+            "BETA_P28_SECRET_DECISION_MARKER",
+            "BETA_P28_SECRET_CODE_MARKER",
+            "BetaVaultLedger",
+            "BetaHsmSigner",
+            "beta_vault.rs",
+        ] {
+            assert!(
+                !serialized.contains(forbidden),
+                "ReadOnly alpha guest {route} leaked beta marker '{forbidden}': {serialized}"
+            );
+        }
+        for key in [
+            "decisions",
+            "chain",
+            "lineage",
+            "evidence",
+            "nodes",
+            "results",
+            "hits",
+        ] {
+            if let Some(items) = payload.get(key).and_then(Value::as_array) {
+                for item in items {
+                    if let Some(ns) = item
+                        .get("namespace")
+                        .or_else(|| item.get("scope"))
+                        .and_then(Value::as_str)
+                    {
+                        assert_ne!(
+                            ns, "beta",
+                            "ReadOnly alpha guest {route} leaked beta namespace in '{key}': {item}"
+                        );
+                    }
+                    if let Some(ns_list) = item.get("namespaces").and_then(Value::as_array) {
+                        for ns in ns_list.iter().filter_map(Value::as_str) {
+                            assert_ne!(
+                                ns, "beta",
+                                "ReadOnly alpha guest {route} leaked beta namespace in '{key}.namespaces': {item}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    // 5. POST /api/code/impact/blast-radius returns 200 OK for ReadOnly guest.
+    let ro_blast_resp = client
+        .post(format!("{base}/api/code/impact/blast-radius"))
+        .header("Authorization", &ro_bearer)
+        .json(&json!({
+            "target": "auth.rs",
+            "max_hops": 3,
+        }))
+        .send()
+        .await
+        .expect("POST /api/code/impact/blast-radius with ReadOnly guest bearer");
+    assert_eq!(
+        ro_blast_resp.status(),
+        StatusCode::OK,
+        "ReadOnly alpha guest POST /api/code/impact/blast-radius must return 200 OK"
+    );
+    let ro_blast_json: Value = ro_blast_resp
+        .json()
+        .await
+        .expect("parse ReadOnly guest POST /api/code/impact/blast-radius JSON");
+    assert!(
+        ro_blast_json.is_object(),
+        "POST /api/code/impact/blast-radius must return a JSON object, got: {ro_blast_json}"
+    );
+    assert_no_beta_leakage("POST /api/code/impact/blast-radius", &ro_blast_json);
+
+    // 6. POST /api/graph/explain-why returns 200 OK for ReadOnly "alpha" guest with zero "beta" leakage
+    //    (both with omitted scope and with explicit "alpha" scope).
+    let ro_explain_default_resp = client
+        .post(format!("{base}/api/graph/explain-why"))
+        .header("Authorization", &ro_bearer)
+        .json(&json!({
+            "topic": "DuckDB",
+        }))
+        .send()
+        .await
+        .expect("POST /api/graph/explain-why (implicit scope) with ReadOnly guest bearer");
+    assert_eq!(
+        ro_explain_default_resp.status(),
+        StatusCode::OK,
+        "ReadOnly alpha guest POST /api/graph/explain-why must return 200 OK"
+    );
+    let ro_explain_default_json: Value = ro_explain_default_resp
+        .json()
+        .await
+        .expect("parse ReadOnly guest POST /api/graph/explain-why JSON");
+    assert!(
+        ro_explain_default_json.is_object(),
+        "POST /api/graph/explain-why must return a JSON object, got: {ro_explain_default_json}"
+    );
+    assert_no_beta_leakage("POST /api/graph/explain-why", &ro_explain_default_json);
+
+    let ro_explain_scoped_resp = client
+        .post(format!("{base}/api/graph/explain-why"))
+        .header("Authorization", &ro_bearer)
+        .json(&json!({
+            "topic": "DuckDB",
+            "scope": "alpha",
+        }))
+        .send()
+        .await
+        .expect("POST /api/graph/explain-why (scope=alpha) with ReadOnly guest bearer");
+    assert_eq!(
+        ro_explain_scoped_resp.status(),
+        StatusCode::OK,
+        "ReadOnly alpha guest POST /api/graph/explain-why (scope=alpha) must return 200 OK"
+    );
+    let ro_explain_scoped_json: Value = ro_explain_scoped_resp
+        .json()
+        .await
+        .expect("parse ReadOnly guest POST /api/graph/explain-why (scope=alpha) JSON");
+    assert!(
+        ro_explain_scoped_json.is_object(),
+        "POST /api/graph/explain-why (scope=alpha) must return a JSON object, got: {ro_explain_scoped_json}"
+    );
+    assert_no_beta_leakage(
+        "POST /api/graph/explain-why (scope=alpha)",
+        &ro_explain_scoped_json,
+    );
+
+    // 7. GET /api/graph/decisions returns 200 OK for ReadOnly "alpha" guest with zero "beta" leakage.
+    let ro_decisions_resp = client
+        .get(format!("{base}/api/graph/decisions"))
+        .header("Authorization", &ro_bearer)
+        .send()
+        .await
+        .expect("GET /api/graph/decisions with ReadOnly guest bearer");
+    assert_eq!(
+        ro_decisions_resp.status(),
+        StatusCode::OK,
+        "ReadOnly alpha guest GET /api/graph/decisions must return 200 OK"
+    );
+    let ro_decisions_json: Value = ro_decisions_resp
+        .json()
+        .await
+        .expect("parse ReadOnly guest GET /api/graph/decisions JSON");
+    assert!(
+        ro_decisions_json.is_object(),
+        "GET /api/graph/decisions must return a JSON object, got: {ro_decisions_json}"
+    );
+    let ro_decisions = ro_decisions_json
+        .get("decisions")
+        .and_then(Value::as_array)
+        .expect("GET /api/graph/decisions must include a decisions array");
+    if let Some(count) = ro_decisions_json.get("count").and_then(Value::as_u64) {
+        assert_eq!(
+            usize::try_from(count).expect("decision count fits in usize"),
+            ro_decisions.len(),
+            "GET /api/graph/decisions count must match decisions.len(): {ro_decisions_json}"
+        );
+    }
+    assert_no_beta_leakage("GET /api/graph/decisions", &ro_decisions_json);
 
     server_task.abort();
 }

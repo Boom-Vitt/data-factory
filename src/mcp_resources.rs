@@ -47,6 +47,7 @@ const ENTITY_SEED_LIMIT: usize = 5;
 const ENTITY_MAX_HOPS: usize = 2;
 const ENTITY_MAX_NODES: usize = 30;
 const BLACKBOARD_RESOURCE_LIMIT: usize = 100;
+const DECISIONS_RESOURCE_LIMIT: usize = 100;
 
 /// Returns the MCP `resources/list` response listing all static `panyaforge://` resources.
 pub fn resources_list() -> Value {
@@ -158,6 +159,12 @@ pub fn resources_list() -> Value {
                 "uri": "panyaforge://brain/raptor/summary",
                 "name": "Hierarchical RAPTOR Multi-Resolution Summary Pyramid",
                 "description": "Scoped Level-1 document summaries and Level-2 namespace cluster executive summaries of the Second Brain corpus.",
+                "mimeType": MIME_JSON
+            },
+            {
+                "uri": "panyaforge://brain/decisions",
+                "name": "Causal Decision-Lineage Timeline (ADRs)",
+                "description": "Chronological architectural decision records with rationales, rejected alternatives, triggering problems, and active/superseded status, strictly scoped for guest tokens.",
                 "mimeType": MIME_JSON
             },
             {
@@ -274,6 +281,7 @@ fn read_resource_inner(
         "brain/contradictions" => return read_contradictions(paths, uri, allowed_scopes),
         "brain/skills" => return read_skills(paths, uri, allowed_scopes),
         "brain/raptor/summary" => return read_raptor_summary(paths, uri, allowed_scopes),
+        "brain/decisions" => return read_decisions(paths, uri, allowed_scopes),
         "corpus/catalog" => return read_corpus_catalog(uri),
         "brain/profile" => {
             require_admin(auth)?;
@@ -639,6 +647,26 @@ fn read_raptor_summary(
 
     let payload = serde_json::to_value(&tree)
         .map_err(|e| format!("failed to encode RAPTOR summary tree: {e}"))?;
+    json_resource(uri, payload)
+}
+
+fn read_decisions(
+    paths: &StorePaths,
+    uri: &str,
+    allowed_scopes: Option<&[String]>,
+) -> std::result::Result<Value, String> {
+    let decisions = graphrag::list_decision_timeline_scoped(
+        paths,
+        None,
+        DECISIONS_RESOURCE_LIMIT,
+        allowed_scopes,
+    )
+    .map_err(|e| format!("failed to list causal decision timeline: {e}"))?;
+    let count = decisions.len();
+    let payload = json!({
+        "count": count,
+        "decisions": decisions
+    });
     json_resource(uri, payload)
 }
 
@@ -1550,7 +1578,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 19);
+        assert_eq!(resources.len(), 20);
 
         let expected_static = [
             ("panyaforge://brain/overview", MIME_JSON),
@@ -1571,6 +1599,7 @@ mod tests {
             ("panyaforge://brain/contradictions", MIME_JSON),
             ("panyaforge://brain/skills", MIME_JSON),
             ("panyaforge://brain/raptor/summary", MIME_JSON),
+            ("panyaforge://brain/decisions", MIME_JSON),
             ("panyaforge://corpus/catalog", MIME_JSON),
         ];
         for (uri, mime) in expected_static {
@@ -1901,6 +1930,14 @@ mod tests {
         assert_eq!(raptor_json["level1_count"], 1);
         assert_eq!(raptor_json["level2_count"], 1);
         assert_eq!(raptor_json["nodes"].as_array().unwrap().len(), 2);
+
+        // 20. brain/decisions
+        let decisions_res = read_resource(&paths, "panyaforge://brain/decisions").unwrap();
+        let decisions_json = parse_json_content(&decisions_res, "panyaforge://brain/decisions");
+        let decisions_arr = decisions_json["decisions"]
+            .as_array()
+            .expect("decisions must be array");
+        assert_eq!(decisions_json["count"], decisions_arr.len());
     }
 
     #[test]
@@ -2159,6 +2196,13 @@ mod tests {
         assert_eq!(raptor["level2_count"], 0);
         assert!(raptor["nodes"].as_array().unwrap().is_empty());
         assert!(!rag::raptor_tree_path(&paths).exists());
+
+        let decisions = parse_json_content(
+            &read_resource(&paths, "panyaforge://brain/decisions").unwrap(),
+            "panyaforge://brain/decisions",
+        );
+        assert_eq!(decisions["count"], 0);
+        assert!(decisions["decisions"].as_array().unwrap().is_empty());
 
         let catalog = parse_json_content(
             &read_resource(&paths, "panyaforge://corpus/catalog").unwrap(),
@@ -3295,6 +3339,25 @@ mod tests {
         assert!(raptor_guest["nodes"].as_array().unwrap().is_empty());
         assert!(!rag::raptor_tree_path(&paths).exists());
 
+        // Scoped causal decision-lineage timeline: Master & guest both allowed, guest isolated to "work"
+        let decisions_master = parse_json_content(
+            &read_resource_scoped(&paths, "panyaforge://brain/decisions", &AuthContext::Master)
+                .unwrap(),
+            "panyaforge://brain/decisions",
+        );
+        let decisions_master_arr = decisions_master["decisions"].as_array().unwrap();
+        assert_eq!(decisions_master["count"], decisions_master_arr.len());
+
+        let decisions_guest_res =
+            read_resource_scoped(&paths, "panyaforge://brain/decisions", &guest_work).unwrap();
+        let decisions_guest_text = decisions_guest_res["contents"][0]["text"].as_str().unwrap();
+        assert!(!decisions_guest_text.contains("SECRET_ALPHA_999"));
+        assert!(!decisions_guest_text.contains("Secret Standing Rule"));
+        let decisions_guest =
+            parse_json_content(&decisions_guest_res, "panyaforge://brain/decisions");
+        let decisions_guest_arr = decisions_guest["decisions"].as_array().unwrap();
+        assert_eq!(decisions_guest["count"], decisions_guest_arr.len());
+
         // 3. Scoped dynamic resources for guest ("work")
         let ns_ok = parse_json_content(
             &read_resource_scoped(&paths, "panyaforge://brain/memories/work", &guest_work).unwrap(),
@@ -3399,6 +3462,19 @@ mod tests {
                 .unwrap_err()
                 .contains("forbidden")
         );
+        match read_resource_scoped(&paths, "panyaforge://brain/decisions", &guest_empty) {
+            Ok(res) => {
+                let text = res["contents"][0]["text"].as_str().unwrap();
+                assert!(!text.contains("SECRET_ALPHA_999"));
+                assert!(!text.contains("Work Standing Rule"));
+                let json_val = parse_json_content(&res, "panyaforge://brain/decisions");
+                assert_eq!(json_val["count"], 0);
+                assert!(json_val["decisions"].as_array().unwrap().is_empty());
+            }
+            Err(err) => {
+                assert!(err.contains("forbidden"), "unexpected err: {err}");
+            }
+        }
     }
 
     #[test]
@@ -3936,5 +4012,247 @@ mod tests {
             empty_err.contains("forbidden"),
             "unexpected err: {empty_err}"
         );
+    }
+
+    #[test]
+    fn test_read_phase28_decisions_guest_isolation() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let openai_key = concat!("sk-", "projDecisionSecret1234567890abcdef");
+
+        // Seed chronological & superseded architectural decisions in "work" and "secret" namespaces
+        let work_v1 = brain::remember(
+            &paths,
+            RememberRequest {
+                content: format!(
+                    "WORK_ADR_V1: Chose SQLite over PostgreSQL because local zero-config deployment was needed; triggered by setup friction; rejected MongoDB. Ref {openai_key}."
+                ),
+                title: Some("WORK_ADR Initial SQLite Choice".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("work".to_string()),
+                tags: vec!["adr".to_string(), "database".to_string()],
+                source_agent: Some("claude-code".to_string()),
+                pinned: false,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        brain::remember(
+            &paths,
+            RememberRequest {
+                content: "WORK_ADR_V2: Migrated to PostgreSQL instead of SQLite because concurrent writes caused lock contention; rejected MySQL.".to_string(),
+                title: Some("WORK_ADR PostgreSQL Migration".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("work".to_string()),
+                tags: vec!["adr".to_string(), "database".to_string()],
+                source_agent: Some("codex".to_string()),
+                pinned: true,
+                supersedes: Some(work_v1.id),
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        let secret_v1 = brain::remember(
+            &paths,
+            RememberRequest {
+                content: "SECRET_DECISION_999: Chose HSM vault over local keystore because compliance required hardware isolation; rejected KMS.".to_string(),
+                title: Some("Secret ADR Vault Choice".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("secret".to_string()),
+                tags: vec!["adr".to_string(), "security".to_string()],
+                source_agent: Some("codex".to_string()),
+                pinned: true,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        brain::remember(
+            &paths,
+            RememberRequest {
+                content: "SECRET_DECISION_999: Upgraded to dual-custody HSM cluster instead of single HSM because failover SLA tightened; rejected software fallback.".to_string(),
+                title: Some("Secret ADR Dual Custody".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("secret".to_string()),
+                tags: vec!["adr".to_string(), "security".to_string()],
+                source_agent: Some("claude-code".to_string()),
+                pinned: true,
+                supersedes: Some(secret_v1.id),
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        // Also seed ADR documents & chunks in both namespaces
+        let docs = [
+            BrainDocument {
+                id: "doc-adr-work".to_string(),
+                title: "ADR-001: Work Storage Engine".to_string(),
+                content: "WORK_ADR_DOC: Decided to adopt PostgreSQL because write lock contention broke batch ingestion; rejected SQLite and MongoDB.".to_string(),
+                kind: BrainDocKind::Markdown,
+                namespace: "work".to_string(),
+                source: "file:md".to_string(),
+                source_path: Some("docs/adr-001.md".to_string()),
+                tags: vec!["adr".to_string()],
+                wikilinks: Vec::new(),
+                symbols: Vec::new(),
+                created_at: "2026-12-25T10:00:00Z".to_string(),
+                updated_at: "2026-12-26T08:00:00Z".to_string(),
+                content_hash: "hash-adr-work".to_string(),
+                metadata: BTreeMap::new(),
+            },
+            BrainDocument {
+                id: "doc-adr-secret".to_string(),
+                title: "ADR-002: Secret Vault Engine".to_string(),
+                content: "SECRET_DECISION_999: Decided to adopt dedicated HSM cluster because audit failed; rejected cloud KMS.".to_string(),
+                kind: BrainDocKind::Markdown,
+                namespace: "secret".to_string(),
+                source: "file:md".to_string(),
+                source_path: Some("docs/adr-002.md".to_string()),
+                tags: vec!["adr".to_string()],
+                wikilinks: Vec::new(),
+                symbols: Vec::new(),
+                created_at: "2026-12-25T10:00:00Z".to_string(),
+                updated_at: "2026-12-26T08:00:00Z".to_string(),
+                content_hash: "hash-adr-secret".to_string(),
+                metadata: BTreeMap::new(),
+            },
+        ];
+        let mut docs_jsonl = String::new();
+        for doc in &docs {
+            docs_jsonl.push_str(&serde_json::to_string(doc).unwrap());
+            docs_jsonl.push('\n');
+        }
+        atomic_write(&documents_file(&paths), docs_jsonl.as_bytes()).unwrap();
+
+        let chunks = [
+            BrainChunk {
+                id: "chk-adr-work".to_string(),
+                doc_id: "doc-adr-work".to_string(),
+                doc_title: "ADR-001: Work Storage Engine".to_string(),
+                kind: BrainDocKind::Markdown,
+                namespace: "work".to_string(),
+                source: "file:md".to_string(),
+                source_path: Some("docs/adr-001.md".to_string()),
+                section: "Decision".to_string(),
+                chunk_index: 0,
+                total_chunks: 1,
+                text: "WORK_ADR_DOC: Decided to adopt PostgreSQL because write lock contention broke batch ingestion; rejected SQLite and MongoDB.".to_string(),
+                token_estimate: 18,
+                char_start: 0,
+                char_end: 128,
+                tags: vec!["adr".to_string()],
+                created_at: "2026-12-25T10:00:00Z".to_string(),
+                content_hash: "chk-hash-adr-work".to_string(),
+            },
+            BrainChunk {
+                id: "chk-adr-secret".to_string(),
+                doc_id: "doc-adr-secret".to_string(),
+                doc_title: "ADR-002: Secret Vault Engine".to_string(),
+                kind: BrainDocKind::Markdown,
+                namespace: "secret".to_string(),
+                source: "file:md".to_string(),
+                source_path: Some("docs/adr-002.md".to_string()),
+                section: "Decision".to_string(),
+                chunk_index: 0,
+                total_chunks: 1,
+                text: "SECRET_DECISION_999: Decided to adopt dedicated HSM cluster because audit failed; rejected cloud KMS.".to_string(),
+                token_estimate: 16,
+                char_start: 0,
+                char_end: 102,
+                tags: vec!["adr".to_string()],
+                created_at: "2026-12-25T10:00:00Z".to_string(),
+                content_hash: "chk-hash-adr-secret".to_string(),
+            },
+        ];
+        let mut chunks_jsonl = String::new();
+        for chunk in &chunks {
+            chunks_jsonl.push_str(&serde_json::to_string(chunk).unwrap());
+            chunks_jsonl.push('\n');
+        }
+        atomic_write(&chunks_file(&paths), chunks_jsonl.as_bytes()).unwrap();
+
+        let guest_work = AuthContext::Guest {
+            token_id: "tok-p28-work".to_string(),
+            label: "work-only".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_work_upper = AuthContext::Guest {
+            token_id: "tok-p28-work-upper".to_string(),
+            label: "work-upper".to_string(),
+            scopes: vec!["WORK".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_empty = AuthContext::Guest {
+            token_id: "tok-p28-empty".to_string(),
+            label: "empty".to_string(),
+            scopes: Vec::new(),
+            permission: TokenPermission::ReadOnly,
+        };
+
+        // 1. Master sees full timeline with secrets redacted
+        let master_res = read_resource_scoped(
+            &paths,
+            "panyaforge://brain/decisions",
+            &AuthContext::Master,
+        )
+        .unwrap();
+        let master_text = master_res["contents"][0]["text"].as_str().unwrap();
+        assert!(!master_text.contains(openai_key));
+        let master_json = parse_json_content(&master_res, "panyaforge://brain/decisions");
+        let master_decisions = master_json["decisions"]
+            .as_array()
+            .expect("decisions must be array");
+        assert_eq!(master_json["count"], master_decisions.len());
+
+        // 2. Guest scoped to "work" must never see "secret" decisions or raw secrets
+        let guest_res =
+            read_resource_scoped(&paths, "panyaforge://brain/decisions", &guest_work).unwrap();
+        let guest_text = guest_res["contents"][0]["text"].as_str().unwrap();
+        assert!(!guest_text.contains(openai_key));
+        assert!(!guest_text.contains("SECRET_DECISION_999"));
+        assert!(!guest_text.contains("Secret ADR"));
+        assert!(!guest_text.contains("doc-adr-secret"));
+        assert!(!guest_text.contains("chk-adr-secret"));
+        let guest_json = parse_json_content(&guest_res, "panyaforge://brain/decisions");
+        let guest_decisions = guest_json["decisions"]
+            .as_array()
+            .expect("decisions must be array");
+        assert_eq!(guest_json["count"], guest_decisions.len());
+        assert!(guest_decisions.len() <= master_decisions.len());
+
+        // 3. Case-insensitive guest scope ("WORK") remains strictly isolated from "secret"
+        let upper_res =
+            read_resource_scoped(&paths, "panyaforge://brain/decisions", &guest_work_upper)
+                .unwrap();
+        let upper_text = upper_res["contents"][0]["text"].as_str().unwrap();
+        assert!(!upper_text.contains(openai_key));
+        assert!(!upper_text.contains("SECRET_DECISION_999"));
+        assert!(!upper_text.contains("Secret ADR"));
+        let upper_json = parse_json_content(&upper_res, "panyaforge://brain/decisions");
+        let upper_decisions = upper_json["decisions"]
+            .as_array()
+            .expect("decisions must be array");
+        assert_eq!(upper_json["count"], upper_decisions.len());
+
+        // 4. Empty-scope guest fails closed with no leaks
+        match read_resource_scoped(&paths, "panyaforge://brain/decisions", &guest_empty) {
+            Ok(res) => {
+                let text = res["contents"][0]["text"].as_str().unwrap();
+                assert!(!text.contains("WORK_ADR"));
+                assert!(!text.contains("SECRET_DECISION_999"));
+                let json_val = parse_json_content(&res, "panyaforge://brain/decisions");
+                assert_eq!(json_val["count"], 0);
+                assert!(json_val["decisions"].as_array().unwrap().is_empty());
+            }
+            Err(err) => {
+                assert!(err.contains("forbidden"), "unexpected err: {err}");
+            }
+        }
     }
 }

@@ -751,6 +751,50 @@ pub enum GraphCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Build or query the multi-language Code Dependency & Blast-Radius Impact Graph
+    CodeImpact {
+        /// Action: build, blast-radius, or orphans
+        #[arg(long, default_value = "blast-radius")]
+        action: String,
+        /// Optional local repository root to scan when --action build (defaults to ingested brain code docs)
+        #[arg(long)]
+        repo_dir: Option<String>,
+        /// Target file path or symbol name when --action blast-radius
+        #[arg(long)]
+        target: Option<String>,
+        /// Maximum dependency traversal hops (1..=6)
+        #[arg(long, default_value_t = 3)]
+        max_hops: usize,
+        /// Maximum orphan symbols to list when --action orphans
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        /// Emit JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Reconstruct causal decision lineage ("Why was X chosen?") with rationales and rejected alternatives
+    Why {
+        /// Decision topic, technology, or question
+        topic: String,
+        /// Optional scope/namespace filter
+        #[arg(long)]
+        scope: Option<String>,
+        /// Emit JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// List chronological architectural decision records (ADR timeline) with status and rationales
+    Decisions {
+        /// Optional scope/namespace filter
+        #[arg(long)]
+        scope: Option<String>,
+        /// Maximum decisions to return
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        /// Emit JSON output
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -3136,6 +3180,132 @@ pub fn run_graph_command(paths: &StorePaths, cmd: GraphCommand) -> Result<()> {
                     "   {}",
                     one_line_snippet(&item.explanation_en, SNIPPET_MAX_CHARS)
                 );
+            }
+            Ok(())
+        }
+        GraphCommand::CodeImpact {
+            action,
+            repo_dir,
+            target,
+            max_hops,
+            limit,
+            json,
+        } => {
+            let action_norm = action.trim().to_ascii_lowercase();
+            match action_norm.as_str() {
+                "build" => {
+                    let repo_path = repo_dir
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(Path::new);
+                    let index = crate::graphrag::build_and_save_code_impact(paths, repo_path)?;
+                    if json {
+                        return print_json(&index);
+                    }
+                    let value = serde_json::to_value(&index)?;
+                    println!("Code Impact index built:");
+                    print_value_summary(&value);
+                    Ok(())
+                }
+                "blast-radius" | "blast_radius" => {
+                    let Some(target_name) = target
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    else {
+                        bail!("--target is required when --action blast-radius is used");
+                    };
+                    let hops = max_hops.clamp(1, 6);
+                    let report = crate::graphrag::query_code_blast_radius(paths, target_name, hops)?;
+                    if json {
+                        return print_json(&report);
+                    }
+                    let value = serde_json::to_value(&report)?;
+                    println!("Code blast-radius report for '{target_name}' (max_hops={hops}):");
+                    print_value_summary(&value);
+                    Ok(())
+                }
+                "orphans" => {
+                    let index = if let Some(existing) = crate::graphrag::load_code_impact(paths)? {
+                        existing
+                    } else {
+                        let repo_path = repo_dir
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(Path::new);
+                        crate::graphrag::build_and_save_code_impact(paths, repo_path)?
+                    };
+                    let orphans = crate::graphrag::find_orphan_symbols(&index, limit);
+                    if json {
+                        return print_json(&orphans);
+                    }
+                    if orphans.is_empty() {
+                        println!("No orphan code symbols found.");
+                        return Ok(());
+                    }
+                    println!("Orphan code symbols ({}):", orphans.len());
+                    for (idx, sym) in orphans.iter().enumerate() {
+                        println!("{}.", idx + 1);
+                        let value = serde_json::to_value(sym)?;
+                        print_value_summary(&value);
+                    }
+                    Ok(())
+                }
+                other => {
+                    bail!(
+                        "unsupported code-impact action '{other}'; expected one of: build, blast-radius, orphans"
+                    )
+                }
+            }
+        }
+        GraphCommand::Why { topic, scope, json } => {
+            let trimmed_topic = topic.trim();
+            if trimmed_topic.is_empty() {
+                bail!("topic must not be empty");
+            }
+            let scope_filter = scope
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let explanation = crate::graphrag::explain_decision_why_scoped(
+                paths,
+                trimmed_topic,
+                scope_filter,
+                None,
+            )?;
+            if json {
+                return print_json(&explanation);
+            }
+            let value = serde_json::to_value(&explanation)?;
+            println!("Decision lineage for '{trimmed_topic}':");
+            print_value_summary(&value);
+            Ok(())
+        }
+        GraphCommand::Decisions { scope, limit, json } => {
+            let scope_filter = scope
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let decisions = crate::graphrag::list_decision_timeline_scoped(
+                paths,
+                scope_filter,
+                limit,
+                None,
+            )?;
+            if json {
+                return print_json(&decisions);
+            }
+            if decisions.is_empty() {
+                println!("No architectural decisions recorded yet.");
+                return Ok(());
+            }
+            println!("Architectural decision timeline ({}):", decisions.len());
+            for (idx, decision) in decisions.iter().enumerate() {
+                println!("{}.", idx + 1);
+                let value = serde_json::to_value(decision)?;
+                print_value_summary(&value);
             }
             Ok(())
         }
@@ -8742,5 +8912,396 @@ mod tests {
         )
         .await;
         assert!(bad_action_err.is_err());
+    }
+
+    #[test]
+    fn test_graph_code_impact_command_parse_and_execute() {
+        TestCli::command().debug_assert();
+
+        let parsed_build = TestCli::try_parse_from([
+            "panyaforge",
+            "graph",
+            "code-impact",
+            "--action",
+            "build",
+            "--repo-dir",
+            "/tmp/sample-repo",
+            "--max-hops",
+            "4",
+            "--limit",
+            "25",
+            "--json",
+        ])
+        .unwrap();
+        match parsed_build.cmd {
+            TestRoot::Graph {
+                cmd:
+                    GraphCommand::CodeImpact {
+                        action,
+                        repo_dir,
+                        target,
+                        max_hops,
+                        limit,
+                        json,
+                    },
+            } => {
+                assert_eq!(action, "build");
+                assert_eq!(repo_dir.as_deref(), Some("/tmp/sample-repo"));
+                assert!(target.is_none());
+                assert_eq!(max_hops, 4);
+                assert_eq!(limit, 25);
+                assert!(json);
+            }
+            other => panic!("unexpected parsed graph code-impact build: {other:?}"),
+        }
+
+        let parsed_defaults = TestCli::try_parse_from([
+            "panyaforge",
+            "graph",
+            "code-impact",
+            "--target",
+            "src/util.rs",
+        ])
+        .unwrap();
+        match parsed_defaults.cmd {
+            TestRoot::Graph {
+                cmd:
+                    GraphCommand::CodeImpact {
+                        action,
+                        repo_dir,
+                        target,
+                        max_hops,
+                        limit,
+                        json,
+                    },
+            } => {
+                assert_eq!(action, "blast-radius");
+                assert!(repo_dir.is_none());
+                assert_eq!(target.as_deref(), Some("src/util.rs"));
+                assert_eq!(max_hops, 3);
+                assert_eq!(limit, 50);
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed graph code-impact defaults: {other:?}"),
+        }
+
+        let dir = tempdir().unwrap();
+        let store_dir = dir.path().join("store");
+        let repo_dir = dir.path().join("repo");
+        let src_dir = repo_dir.join("src");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::write(
+            src_dir.join("util.rs"),
+            "pub fn helper() -> usize {\n    42\n}\n\npub fn unused_orphan() -> usize {\n    0\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            src_dir.join("lib.rs"),
+            "pub mod util;\nuse crate::util::helper;\n\npub fn entry() -> usize {\n    helper()\n}\n",
+        )
+        .unwrap();
+
+        let paths = StorePaths::from_root(store_dir);
+        let repo_dir_str = repo_dir.to_string_lossy().into_owned();
+
+        run_graph_command(
+            &paths,
+            GraphCommand::CodeImpact {
+                action: "build".to_string(),
+                repo_dir: Some(repo_dir_str.clone()),
+                target: None,
+                max_hops: 3,
+                limit: 50,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        run_graph_command(
+            &paths,
+            GraphCommand::CodeImpact {
+                action: "build".to_string(),
+                repo_dir: Some(repo_dir_str),
+                target: None,
+                max_hops: 3,
+                limit: 50,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        run_graph_command(
+            &paths,
+            GraphCommand::CodeImpact {
+                action: "blast-radius".to_string(),
+                repo_dir: None,
+                target: Some("helper".to_string()),
+                max_hops: 3,
+                limit: 50,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        run_graph_command(
+            &paths,
+            GraphCommand::CodeImpact {
+                action: "blast-radius".to_string(),
+                repo_dir: None,
+                target: Some("src/util.rs".to_string()),
+                max_hops: 2,
+                limit: 50,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        run_graph_command(
+            &paths,
+            GraphCommand::CodeImpact {
+                action: "orphans".to_string(),
+                repo_dir: None,
+                target: None,
+                max_hops: 3,
+                limit: 20,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        run_graph_command(
+            &paths,
+            GraphCommand::CodeImpact {
+                action: "orphans".to_string(),
+                repo_dir: None,
+                target: None,
+                max_hops: 3,
+                limit: 20,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        let missing_target_err = run_graph_command(
+            &paths,
+            GraphCommand::CodeImpact {
+                action: "blast-radius".to_string(),
+                repo_dir: None,
+                target: None,
+                max_hops: 3,
+                limit: 50,
+                json: false,
+            },
+        );
+        assert!(missing_target_err.is_err());
+
+        let bad_action_err = run_graph_command(
+            &paths,
+            GraphCommand::CodeImpact {
+                action: "invalid".to_string(),
+                repo_dir: None,
+                target: None,
+                max_hops: 3,
+                limit: 50,
+                json: false,
+            },
+        );
+        assert!(bad_action_err.is_err());
+    }
+
+    #[test]
+    fn test_graph_why_command_parse_and_execute() {
+        TestCli::command().debug_assert();
+
+        let parsed = TestCli::try_parse_from([
+            "panyaforge",
+            "graph",
+            "why",
+            "Rust",
+            "--scope",
+            "architecture",
+            "--json",
+        ])
+        .unwrap();
+        match parsed.cmd {
+            TestRoot::Graph {
+                cmd: GraphCommand::Why { topic, scope, json },
+            } => {
+                assert_eq!(topic, "Rust");
+                assert_eq!(scope.as_deref(), Some("architecture"));
+                assert!(json);
+            }
+            other => panic!("unexpected parsed graph why: {other:?}"),
+        }
+
+        let parsed_defaults =
+            TestCli::try_parse_from(["panyaforge", "graph", "why", "PostgreSQL"]).unwrap();
+        match parsed_defaults.cmd {
+            TestRoot::Graph {
+                cmd: GraphCommand::Why { topic, scope, json },
+            } => {
+                assert_eq!(topic, "PostgreSQL");
+                assert!(scope.is_none());
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed graph why defaults: {other:?}"),
+        }
+
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        brain::remember(
+            &paths,
+            RememberRequest {
+                content: "We chose Rust instead of Python for the indexing daemon because single-binary deployment and predictable latency outweighed rapid scripting."
+                    .to_string(),
+                title: Some("ADR-001: Choose Rust for Daemon".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("architecture".to_string()),
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+        brain::ingest_brain(&paths, &BrainIngestConfig::default()).unwrap();
+        run_graph_command(&paths, GraphCommand::Build { json: false }).unwrap();
+
+        run_graph_command(
+            &paths,
+            GraphCommand::Why {
+                topic: "Rust".to_string(),
+                scope: Some("architecture".to_string()),
+                json: false,
+            },
+        )
+        .unwrap();
+
+        run_graph_command(
+            &paths,
+            GraphCommand::Why {
+                topic: "Rust".to_string(),
+                scope: None,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        let empty_topic_err = run_graph_command(
+            &paths,
+            GraphCommand::Why {
+                topic: "   ".to_string(),
+                scope: None,
+                json: false,
+            },
+        );
+        assert!(empty_topic_err.is_err());
+    }
+
+    #[test]
+    fn test_graph_decisions_command_parse_and_execute() {
+        TestCli::command().debug_assert();
+
+        let parsed = TestCli::try_parse_from([
+            "panyaforge",
+            "graph",
+            "decisions",
+            "--scope",
+            "architecture",
+            "--limit",
+            "15",
+            "--json",
+        ])
+        .unwrap();
+        match parsed.cmd {
+            TestRoot::Graph {
+                cmd:
+                    GraphCommand::Decisions {
+                        scope,
+                        limit,
+                        json,
+                    },
+            } => {
+                assert_eq!(scope.as_deref(), Some("architecture"));
+                assert_eq!(limit, 15);
+                assert!(json);
+            }
+            other => panic!("unexpected parsed graph decisions: {other:?}"),
+        }
+
+        let parsed_defaults =
+            TestCli::try_parse_from(["panyaforge", "graph", "decisions"]).unwrap();
+        match parsed_defaults.cmd {
+            TestRoot::Graph {
+                cmd:
+                    GraphCommand::Decisions {
+                        scope,
+                        limit,
+                        json,
+                    },
+            } => {
+                assert!(scope.is_none());
+                assert_eq!(limit, 50);
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed graph decisions defaults: {other:?}"),
+        }
+
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+
+        run_graph_command(
+            &paths,
+            GraphCommand::Decisions {
+                scope: None,
+                limit: 50,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        brain::remember(
+            &paths,
+            RememberRequest {
+                content: "ADR-001: Selected local JSONL storage over an external database because zero-config portability is required."
+                    .to_string(),
+                title: Some("ADR-001 Local Storage".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("architecture".to_string()),
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+        brain::remember(
+            &paths,
+            RememberRequest {
+                content: "ADR-002: Adopted Hybrid BM25 + Vector RRF retrieval over vector-only search because exact code identifiers require lexical precision."
+                    .to_string(),
+                title: Some("ADR-002 Hybrid Retrieval".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("architecture".to_string()),
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+        brain::ingest_brain(&paths, &BrainIngestConfig::default()).unwrap();
+        run_graph_command(&paths, GraphCommand::Build { json: false }).unwrap();
+
+        run_graph_command(
+            &paths,
+            GraphCommand::Decisions {
+                scope: Some("architecture".to_string()),
+                limit: 10,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        run_graph_command(
+            &paths,
+            GraphCommand::Decisions {
+                scope: None,
+                limit: 50,
+                json: true,
+            },
+        )
+        .unwrap();
     }
 }
