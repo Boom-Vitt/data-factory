@@ -1,5 +1,5 @@
 //! End-to-end integration tests for PanyaForge Universal Second Brain MCP server:
-//! 1. Full stdio MCP JSON-RPC 2.0 spec (44 tools, 15 static resources + 5 URI templates,
+//! 1. Full stdio MCP JSON-RPC 2.0 spec (47 tools, 16 static resources + 5 URI templates,
 //!    10 pre-hydrated prompts, and end-to-end stateful Second Brain / Hybrid RAG / GraphRAG / Bridge workflow).
 //! 2. Streamable HTTP MCP transport (`/mcp`, `/mcp/info`, CORS origin checks, SSE content negotiation,
 //!    `Mcp-Session-Id` lifecycle, live SSE broadcasts, session teardown, and telemetry counters).
@@ -126,7 +126,7 @@ fn extract_sse_data_json(raw_sse: &str) -> Value {
 }
 
 #[test]
-fn e2e_mcp_stdio_full_spec_44_tools_15_resources_10_prompts() {
+fn e2e_mcp_stdio_full_spec_47_tools_16_resources_10_prompts() {
     let tmp = tempdir().expect("create isolated tempdir");
     let paths = StorePaths::from_root(tmp.path().join("store"));
     paths.ensure_dirs().expect("ensure store directories");
@@ -174,14 +174,15 @@ fn e2e_mcp_stdio_full_spec_44_tools_15_resources_10_prompts() {
         "initialize instructions must not be empty"
     );
 
-    // 2. Verify tools/list advertises exactly 44 unique, schema-valid tools.
+    // 2. Verify tools/list advertises exactly 47 unique, schema-valid tools.
     let tools_res = rpc_ok(&paths, &mut opened_once, alloc_id(), "tools/list", json!({}));
     let tools = tools_res["tools"]
         .as_array()
         .expect("tools/list must return tools array");
-    assert_eq!(tools.len(), 44, "expected exactly 44 MCP tools");
+    assert_eq!(tools.len(), 47, "expected exactly 47 MCP tools");
 
     let mut tool_names = HashSet::with_capacity(tools.len());
+    let mut watch_sync_uses_singular_path = false;
     for tool in tools {
         let name = tool["name"].as_str().expect("tool name string");
         assert!(tool_names.insert(name), "duplicate tool name: {name}");
@@ -197,6 +198,11 @@ fn e2e_mcp_stdio_full_spec_44_tools_15_resources_10_prompts() {
             tool["inputSchema"]["type"], "object",
             "tool '{name}' inputSchema.type must be object"
         );
+        if name == "panyaforge_brain_watch_sync" {
+            watch_sync_uses_singular_path = tool["inputSchema"]["properties"]
+                .as_object()
+                .is_some_and(|props| props.contains_key("path") && !props.contains_key("paths"));
+        }
     }
     for required_tool in [
         "panyaforge_log",
@@ -213,6 +219,9 @@ fn e2e_mcp_stdio_full_spec_44_tools_15_resources_10_prompts() {
         "panyaforge_token_manage",
         "panyaforge_corpus_catalog",
         "panyaforge_corpus_license_check",
+        "panyaforge_blackboard_post",
+        "panyaforge_blackboard_read",
+        "panyaforge_brain_watch_sync",
         "panyaforge_rag_query",
         "panyaforge_rag_pack",
         "panyaforge_rag_similar",
@@ -230,7 +239,7 @@ fn e2e_mcp_stdio_full_spec_44_tools_15_resources_10_prompts() {
         );
     }
 
-    // 3. Verify resources/list (15 static) and resources/templates/list (5 dynamic).
+    // 3. Verify resources/list (16 static) and resources/templates/list (5 dynamic).
     let res_list = rpc_ok(
         &paths,
         &mut opened_once,
@@ -243,18 +252,19 @@ fn e2e_mcp_stdio_full_spec_44_tools_15_resources_10_prompts() {
         .expect("resources/list must return resources array");
     assert_eq!(
         static_resources.len(),
-        15,
-        "expected exactly 15 static MCP resources"
+        16,
+        "expected exactly 16 static MCP resources"
     );
     let static_uris: Vec<&str> = static_resources
         .iter()
         .map(|r| r["uri"].as_str().expect("resource uri string"))
         .collect();
     let static_uri_set: HashSet<&str> = static_uris.iter().copied().collect();
-    assert_eq!(static_uri_set.len(), 15, "static resource URIs must be unique");
+    assert_eq!(static_uri_set.len(), 16, "static resource URIs must be unique");
     for required_resource in [
         "panyaforge://brain/start",
         "panyaforge://brain/drafts",
+        "panyaforge://brain/blackboard",
         "panyaforge://corpus/catalog",
     ] {
         assert!(
@@ -827,9 +837,110 @@ fn e2e_mcp_stdio_full_spec_44_tools_15_resources_10_prompts() {
     assert_eq!(tainted_decision["allowed_for_training"], false);
     assert_eq!(tainted_decision["distillation_taint_risk"], true);
 
-    // 6. Read all 15 static resources and verify formats & live content.
+    // 5c. Exercise Phase 25 tools: blackboard post/read and incremental watch sync.
+    let bb_title = "Claiming Phase 25 MCP integration verification";
+    let bb_posted = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_blackboard_post",
+        json!({
+            "kind": "task_claim",
+            "scope": "alpha",
+            "agent": "claude-code",
+            "title": bb_title,
+            "content": "Verifying shared multi-agent blackboard posting and reading over stdio MCP.",
+            "tags": ["phase25", "mcp"]
+        }),
+    );
+    let bb_entry = bb_posted.get("entry").unwrap_or(&bb_posted);
+    let bb_entry_id = bb_entry["id"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            panic!("panyaforge_blackboard_post missing non-empty entry id: {bb_posted}")
+        });
+    assert_eq!(
+        bb_entry["scope"].as_str(),
+        Some("alpha"),
+        "panyaforge_blackboard_post scope mismatch: {bb_posted}"
+    );
+    assert_eq!(
+        bb_entry["kind"].as_str(),
+        Some("task_claim"),
+        "panyaforge_blackboard_post kind mismatch: {bb_posted}"
+    );
+    assert_eq!(
+        bb_entry["title"].as_str(),
+        Some(bb_title),
+        "panyaforge_blackboard_post title mismatch: {bb_posted}"
+    );
+
+    let bb_read = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_blackboard_read",
+        json!({
+            "scope": "alpha",
+            "limit": 20
+        }),
+    );
+    let bb_entries = bb_read
+        .as_array()
+        .or_else(|| bb_read.get("entries").and_then(Value::as_array))
+        .or_else(|| bb_read.get("items").and_then(Value::as_array))
+        .or_else(|| bb_read.get("blackboard").and_then(Value::as_array))
+        .unwrap_or_else(|| panic!("panyaforge_blackboard_read missing entries array: {bb_read}"));
+    assert!(
+        bb_entries.iter().any(|entry| {
+            entry["id"].as_str() == Some(bb_entry_id)
+                && entry["title"].as_str() == Some(bb_title)
+                && entry["scope"].as_str() == Some("alpha")
+                && entry["kind"].as_str() == Some("task_claim")
+        }),
+        "panyaforge_blackboard_read missing posted entry '{bb_entry_id}': {bb_read}"
+    );
+
+    let watch_dir = tmp.path().join("watch_vault");
+    fs::create_dir_all(&watch_dir).expect("create watch_vault dir");
+    fs::write(
+        watch_dir.join("watch_sync_note.md"),
+        "# Live Watch Sync Note\n\n\
+         [[PanyaForge]] incremental watch sync patches [[Hybrid RAG]] and [[GraphRAG]] cleanly.\n",
+    )
+    .expect("write watch sync note");
+    let watch_sync_args = if watch_sync_uses_singular_path {
+        json!({
+            "path": watch_dir.to_string_lossy(),
+            "namespace": "alpha"
+        })
+    } else {
+        json!({
+            "paths": [watch_dir.to_string_lossy()],
+            "namespace": "alpha"
+        })
+    };
+    let watch_sync = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_brain_watch_sync",
+        watch_sync_args,
+    );
+    let watch_report = watch_sync
+        .get("report")
+        .or_else(|| watch_sync.get("sync_report"))
+        .unwrap_or(&watch_sync);
+    assert!(
+        watch_report["docs_updated"].as_u64().unwrap_or(0) >= 1,
+        "panyaforge_brain_watch_sync expected docs_updated >= 1: {watch_sync}"
+    );
+
+    // 6. Read all 16 static resources and verify formats & live content.
     let mut graph_summary_json = Value::Null;
     let mut read_brain_start = false;
+    let mut read_blackboard = false;
     for uri in &static_uris {
         let (mime, text) = read_resource_ok(&paths, &mut opened_once, alloc_id(), uri);
         match *uri {
@@ -869,6 +980,20 @@ fn e2e_mcp_stdio_full_spec_44_tools_15_resources_10_prompts() {
                     "panyaforge://brain/start should include briefing/scope content: {text}"
                 );
             }
+            "panyaforge://brain/blackboard" => {
+                read_blackboard = true;
+                assert_eq!(mime, "application/json", "unexpected mimeType for {uri}");
+                let parsed: Value = serde_json::from_str(&text)
+                    .unwrap_or_else(|e| panic!("invalid JSON from resource {uri}: {e}"));
+                assert!(
+                    parsed["count"].as_u64().unwrap_or(0) >= 1,
+                    "panyaforge://brain/blackboard expected count >= 1: {parsed}"
+                );
+                assert!(
+                    text.contains(bb_title),
+                    "panyaforge://brain/blackboard missing posted title '{bb_title}': {text}"
+                );
+            }
             _ => {
                 assert_eq!(mime, "application/json", "unexpected mimeType for {uri}");
                 let parsed: Value = serde_json::from_str(&text)
@@ -882,6 +1007,10 @@ fn e2e_mcp_stdio_full_spec_44_tools_15_resources_10_prompts() {
     assert!(
         read_brain_start,
         "expected panyaforge://brain/start to be read among static resources"
+    );
+    assert!(
+        read_blackboard,
+        "expected panyaforge://brain/blackboard to be read among static resources"
     );
 
     // 7. Read all 5 dynamic URI templates with live IDs/keys from the populated store.

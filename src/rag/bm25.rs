@@ -794,6 +794,127 @@ impl Bm25Index {
         self.avg_doc_len = compute_avg_doc_len(&self.doc_lengths);
     }
 
+    /// Incrementally removes `removed_chunk_ids` (plus any IDs superseded by `added_chunks`)
+    /// and appends `added_chunks` to the BM25F inverted index, compacting doc indices and
+    /// recomputing `avg_doc_len` without re-tokenizing untouched chunks.
+    /// Returns the total number of chunks removed + added.
+    pub fn upsert_chunks(
+        &mut self,
+        removed_chunk_ids: &HashSet<String>,
+        added_chunks: &[BrainChunk],
+    ) -> usize {
+        if removed_chunk_ids.is_empty() && added_chunks.is_empty() {
+            return 0;
+        }
+
+        let mut remove_ids: HashSet<&str> =
+            HashSet::with_capacity(removed_chunk_ids.len() + added_chunks.len());
+        remove_ids.extend(removed_chunk_ids.iter().map(String::as_str));
+
+        let mut last_added_index: HashMap<&str, usize> =
+            HashMap::with_capacity(added_chunks.len());
+        for (idx, chunk) in added_chunks.iter().enumerate() {
+            let id = chunk.id.as_str();
+            remove_ids.insert(id);
+            last_added_index.insert(id, idx);
+        }
+
+        let mut removed_count = 0usize;
+        if self
+            .chunk_ids
+            .iter()
+            .any(|id| remove_ids.contains(id.as_str()))
+        {
+            let old_count = self.chunk_ids.len();
+            let mut old_to_new: Vec<Option<usize>> = Vec::with_capacity(old_count);
+            let mut new_chunk_ids: Vec<String> = Vec::with_capacity(old_count);
+            let mut new_doc_lengths: Vec<f32> = Vec::with_capacity(old_count);
+
+            for (old_idx, chunk_id) in self.chunk_ids.drain(..).enumerate() {
+                let doc_len = self.doc_lengths.get(old_idx).copied().unwrap_or(0.0);
+                if remove_ids.contains(chunk_id.as_str()) {
+                    old_to_new.push(None);
+                    removed_count += 1;
+                } else {
+                    let new_idx = new_chunk_ids.len();
+                    old_to_new.push(Some(new_idx));
+                    new_chunk_ids.push(chunk_id);
+                    new_doc_lengths.push(doc_len);
+                }
+            }
+
+            self.chunk_ids = new_chunk_ids;
+            self.doc_lengths = new_doc_lengths;
+
+            self.postings.retain(|_, list| {
+                list.retain_mut(|(doc_idx, _)| {
+                    if let Some(new_idx) = old_to_new.get(*doc_idx).copied().flatten() {
+                        *doc_idx = new_idx;
+                        true
+                    } else {
+                        false
+                    }
+                });
+                !list.is_empty()
+            });
+        } else if added_chunks.is_empty() {
+            return 0;
+        }
+
+        let mut added_count = 0usize;
+        if !added_chunks.is_empty() {
+            if !self.k1.is_finite() || self.k1 <= 0.0 {
+                self.k1 = DEFAULT_K1;
+                if !self.b.is_finite() || !(0.0..=1.0).contains(&self.b) || self.b == 0.0 {
+                    self.b = DEFAULT_B;
+                }
+            } else if !self.b.is_finite() || !(0.0..=1.0).contains(&self.b) {
+                self.b = DEFAULT_B;
+            }
+
+            if self.doc_lengths.len() != self.chunk_ids.len() {
+                self.doc_lengths.resize(self.chunk_ids.len(), 0.0);
+            }
+
+            self.chunk_ids.reserve(last_added_index.len());
+            self.doc_lengths.reserve(last_added_index.len());
+
+            let mut term_weights: HashMap<String, f32> = HashMap::with_capacity(64);
+            for (idx, chunk) in added_chunks.iter().enumerate() {
+                if last_added_index.get(chunk.id.as_str()) != Some(&idx) {
+                    continue;
+                }
+
+                let doc_idx = self.chunk_ids.len();
+                self.chunk_ids.push(chunk.id.clone());
+
+                collect_chunk_term_weights(chunk, &mut term_weights);
+
+                let mut doc_len = 0.0_f64;
+                for (term, weighted_tf) in term_weights.drain() {
+                    if weighted_tf.is_finite() && weighted_tf > 0.0 {
+                        doc_len += f64::from(weighted_tf);
+                        self.postings
+                            .entry(term)
+                            .or_default()
+                            .push((doc_idx, weighted_tf));
+                    }
+                }
+
+                let doc_len_f32 = if doc_len.is_finite() && doc_len >= 0.0 {
+                    doc_len.min(f64::from(f32::MAX)) as f32
+                } else {
+                    0.0
+                };
+                self.doc_lengths.push(doc_len_f32);
+                added_count += 1;
+            }
+        }
+
+        self.avg_doc_len = compute_avg_doc_len(&self.doc_lengths);
+        removed_count + added_count
+    }
+
     /// Number of distinct indexed terms.
     pub fn vocab_size(&self) -> usize {
         self.postings.len()
@@ -1774,5 +1895,319 @@ mod tests {
             .expect("valid empty index should load");
         assert_eq!(empty.doc_count(), 0);
         assert!(empty.avg_doc_len().abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_bm25_upsert_chunks_matches_full_rebuild_scores() {
+        let c1 = make_chunk(
+            "c1",
+            "Rust Storage Engine",
+            "Snapshot Format",
+            &["rust", "storage"],
+            "atomic write durability for local inverted snapshots",
+        );
+        let c2 = make_chunk(
+            "c2",
+            "Legacy Flatfile Scanner",
+            "Deprecated Path",
+            &["legacy"],
+            "obsolete fullscan linear reader scheduled for removal",
+        );
+        let c3 = make_chunk(
+            "c3",
+            "Hybrid Ranking Draft",
+            "Scoring",
+            &["ranking", "bm25"],
+            "initial scoring notes before incremental batch upsert support",
+        );
+        let c4 = make_chunk(
+            "c4",
+            "Query Coverage Guide",
+            "BM25F Weights",
+            &["bm25", "search"],
+            "field weighted retrieval over title section tags and body text",
+        );
+
+        let mut idx = Bm25Index::build(&[c1, c2, c3, c4.clone()]);
+
+        let c1_updated = make_chunk(
+            "c1",
+            "Rust Storage Engine v2",
+            "Compaction",
+            &["rust", "compaction"],
+            "incremental posting compaction avoids retokenizing untouched chunks",
+        );
+        let c3_updated = make_chunk(
+            "c3",
+            "Hybrid Ranking Production",
+            "BM25F Coverage",
+            &["ranking", "search", "bm25"],
+            "batch upsert updates inverted postings and avg_doc_len accurately",
+        );
+        let c5 = make_chunk(
+            "c5",
+            "Photonics Hardware Notes",
+            "Calibration",
+            &["photonics", "hardware"],
+            "optical waveguide calibration and thermal drift telemetry",
+        );
+        let c6_v1 = make_chunk(
+            "c6",
+            "Stale Duplicate Draft",
+            "Ignored",
+            &["staleonly"],
+            "superseded duplicate chunk text that must not win",
+        );
+        let c6_v2 = make_chunk(
+            "c6",
+            "Final Deduplicated Entry",
+            "Active",
+            &["dedup", "search"],
+            "last occurrence wins when duplicate chunk ids appear in added batch",
+        );
+
+        let removed_ids = HashSet::from([
+            "c1".to_string(),
+            "c2".to_string(),
+            "nonexistent-chunk".to_string(),
+        ]);
+        let added = [
+            c1_updated.clone(),
+            c3_updated.clone(),
+            c5.clone(),
+            c6_v1,
+            c6_v2.clone(),
+        ];
+
+        // Removed: c1, c2, c3 (superseded) = 3; Added (deduped): c1, c3, c5, c6_v2 = 4.
+        let touched = idx.upsert_chunks(&removed_ids, &added);
+        assert_eq!(touched, 7);
+        assert!(idx.validate().is_ok());
+
+        // Full rebuild in a different chunk ordering must yield matching stats & scores.
+        let rebuilt = Bm25Index::build(&[c1_updated, c3_updated, c4, c5, c6_v2]);
+        assert_eq!(idx.doc_count(), rebuilt.doc_count());
+        assert_eq!(idx.vocab_size(), rebuilt.vocab_size());
+        assert!((idx.avg_doc_len() - rebuilt.avg_doc_len()).abs() < 1e-9);
+        assert_eq!(idx.top_terms(100), rebuilt.top_terms(100));
+
+        // Removed and superseded-duplicate terms must no longer match.
+        assert!(idx.search("obsolete fullscan", 5).is_empty());
+        assert!(idx.search("staleonly superseded", 5).is_empty());
+        assert!(!idx.postings.contains_key("obsolete"));
+        assert!(!idx.postings.contains_key("staleonly"));
+
+        for query in [
+            "rust",
+            "bm25",
+            "search",
+            "rust compaction",
+            "bm25 search coverage",
+            "photonics calibration",
+            "duplicate chunk ids",
+            "field weighted retrieval",
+        ] {
+            let incremental = idx.search(query, 10);
+            let fresh = rebuilt.search(query, 10);
+            assert_eq!(
+                incremental.len(),
+                fresh.len(),
+                "result count mismatch for query '{query}'"
+            );
+            for (got, expected) in incremental.iter().zip(fresh.iter()) {
+                assert_eq!(got.0, expected.0, "chunk_id mismatch for query '{query}'");
+                assert!(
+                    (got.1 - expected.1).abs() < 1e-9,
+                    "score mismatch for query '{query}' chunk '{}': got={} expected={}",
+                    got.0,
+                    got.1,
+                    expected.1
+                );
+                assert_eq!(
+                    got.2, expected.2,
+                    "matched_terms mismatch for query '{query}'"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_bm25_upsert_chunks_removes_empty_posting_terms() {
+        let c1 = make_chunk("c1", "", "", &[], "shared alphaonly zuluonly");
+        let c2 = make_chunk("c2", "", "", &[], "shared betaonly");
+        let c3 = make_chunk("c3", "", "", &[], "shared gammaonly");
+        let c4 = make_chunk("c4", "", "", &[], "shared deltaonly");
+
+        let mut idx = Bm25Index::build(&[c1, c2, c3]);
+        assert!(idx.postings.contains_key("alphaonly"));
+        assert!(idx.postings.contains_key("betaonly"));
+        assert!(idx.postings.contains_key("gammaonly"));
+
+        let removed = HashSet::from(["c1".to_string(), "c2".to_string()]);
+        let touched = idx.upsert_chunks(&removed, &[c4]);
+        assert_eq!(touched, 3);
+        assert!(idx.validate().is_ok());
+
+        assert!(!idx.postings.contains_key("alphaonly"));
+        assert!(!idx.postings.contains_key("zuluonly"));
+        assert!(!idx.postings.contains_key("betaonly"));
+        assert!(idx.postings.contains_key("gammaonly"));
+        assert!(idx.postings.contains_key("deltaonly"));
+        assert_eq!(idx.postings.get("shared").map(Vec::len), Some(2));
+        assert!(idx.postings.values().all(|list| !list.is_empty()));
+
+        // Replacing c3 removes its exclusive term from postings.
+        let c3_replaced = make_chunk("c3", "", "", &[], "shared epsilononly");
+        assert_eq!(idx.upsert_chunks(&HashSet::new(), &[c3_replaced]), 2);
+        assert!(!idx.postings.contains_key("gammaonly"));
+        assert!(idx.postings.contains_key("epsilononly"));
+        assert!(idx.postings.values().all(|list| !list.is_empty()));
+
+        // Removing every remaining chunk leaves postings completely empty.
+        let remove_all = HashSet::from(["c3".to_string(), "c4".to_string()]);
+        assert_eq!(idx.upsert_chunks(&remove_all, &[]), 2);
+        assert_eq!(idx.doc_count(), 0);
+        assert_eq!(idx.vocab_size(), 0);
+        assert!(idx.postings.is_empty());
+        assert!(idx.avg_doc_len().abs() < 1e-12);
+        assert!(idx.validate().is_ok());
+    }
+
+    #[test]
+    fn test_bm25_upsert_chunks_noop_and_empty_index() {
+        let mut empty_idx = Bm25Index::default();
+        assert_eq!(empty_idx.upsert_chunks(&HashSet::new(), &[]), 0);
+        assert_eq!(empty_idx.doc_count(), 0);
+        assert_eq!(empty_idx.vocab_size(), 0);
+        assert!(empty_idx.avg_doc_len().abs() < 1e-12);
+
+        let missing = HashSet::from(["missing-a".to_string(), "missing-b".to_string()]);
+        assert_eq!(empty_idx.upsert_chunks(&missing, &[]), 0);
+        assert_eq!(empty_idx.doc_count(), 0);
+        assert!(empty_idx.avg_doc_len().abs() < 1e-12);
+
+        // Inserting into Bm25Index::default() initializes k1/b defaults and matches build().
+        let c1 = make_chunk("c1", "Rust Core", "Memory", &["rust"], "ownership borrowing");
+        let c2 = make_chunk("c2", "BM25F", "Search", &["rag"], "inverted posting list");
+        let added = [c1.clone(), c2.clone()];
+        assert_eq!(empty_idx.upsert_chunks(&HashSet::new(), &added), 2);
+        assert!((empty_idx.k1 - DEFAULT_K1).abs() < 1e-12);
+        assert!((empty_idx.b - DEFAULT_B).abs() < 1e-12);
+        assert!(empty_idx.validate().is_ok());
+
+        let rebuilt = Bm25Index::build(&[c1, c2]);
+        assert_eq!(empty_idx.doc_count(), rebuilt.doc_count());
+        assert_eq!(empty_idx.vocab_size(), rebuilt.vocab_size());
+        assert!((empty_idx.avg_doc_len() - rebuilt.avg_doc_len()).abs() < 1e-9);
+        let hits_inc = empty_idx.search("rust ownership", 5);
+        let hits_ref = rebuilt.search("rust ownership", 5);
+        assert_eq!(hits_inc.len(), hits_ref.len());
+        assert_eq!(hits_inc[0].0, hits_ref[0].0);
+        assert!((hits_inc[0].1 - hits_ref[0].1).abs() < 1e-9);
+
+        // No-op calls on a populated index leave all state unchanged.
+        let before_count = empty_idx.doc_count();
+        let before_vocab = empty_idx.vocab_size();
+        let before_avg = empty_idx.avg_doc_len();
+        let before_top = empty_idx.top_terms(50);
+
+        assert_eq!(empty_idx.upsert_chunks(&HashSet::new(), &[]), 0);
+        assert_eq!(empty_idx.upsert_chunks(&missing, &[]), 0);
+        assert_eq!(empty_idx.doc_count(), before_count);
+        assert_eq!(empty_idx.vocab_size(), before_vocab);
+        assert!((empty_idx.avg_doc_len() - before_avg).abs() < 1e-12);
+        assert_eq!(empty_idx.top_terms(50), before_top);
+        assert!(empty_idx.validate().is_ok());
+    }
+
+    #[test]
+    fn test_bm25_upsert_chunks_thai_and_code_updates() {
+        let thai_keep = make_chunk(
+            "thai-keep",
+            "ระบบปัญญาประดิษฐ์และคลังความรู้",
+            "การค้นหาเอกสาร",
+            &["ภาษาไทย", "rag"],
+            "ระบบค้นหาเอกสารภาษาไทยสำหรับสมองที่สองขององค์กร",
+        );
+        let thai_remove = make_chunk(
+            "thai-remove",
+            "คู่มือการ์ดจอรุ่นเก่า",
+            "ฮาร์ดแวร์",
+            &["legacy"],
+            "ขั้นตอนการใช้งาน legacy_scanner สำหรับสแกนไฟล์แบบเดิม",
+        );
+        let mixed_update = make_chunk(
+            "mixed-code",
+            "BM25 Snapshot Loader",
+            "Bm25Index::load",
+            &["rust", "bm25"],
+            "StorePaths และ bm25_index_path โหลดดัชนีจากดิสก์",
+        );
+
+        let mut idx = Bm25Index::build(&[thai_keep.clone(), thai_remove, mixed_update]);
+
+        let mixed_updated = make_chunk(
+            "mixed-code",
+            "Incremental BM25F Upsert",
+            "Bm25Index::upsert_chunks",
+            &["rust", "ภาษาไทย", "bm25"],
+            "upsert_chunks อัปเดตดัชนีภาษาไทยและฐานข้อมูลเวกเตอร์ร่วมกับ StorePaths",
+        );
+        let code_new = make_chunk(
+            "code-new",
+            "กราฟความรู้และอัลกอริทึมค้นหา",
+            "Bm25Index::search",
+            &["rust", "กราฟความรู้"],
+            "การสืบค้นแบบไฮบริดด้วย bm25_index_path และ atomic_write สำหรับเอกสารภาษาไทย",
+        );
+
+        let removed = HashSet::from(["thai-remove".to_string()]);
+        let touched = idx.upsert_chunks(&removed, &[mixed_updated.clone(), code_new.clone()]);
+        // Removed: thai-remove + old mixed-code = 2; Added: mixed_updated + code_new = 2.
+        assert_eq!(touched, 4);
+        assert!(idx.validate().is_ok());
+
+        // Removed Thai and code-only terms are completely purged.
+        assert!(idx.search("legacy_scanner", 5).is_empty());
+        assert!(!idx.postings.contains_key("legacy_scanner"));
+        assert!(!idx.postings.contains_key("การ์ดจอ"));
+
+        let rebuilt = Bm25Index::build(&[thai_keep, mixed_updated, code_new]);
+        assert_eq!(idx.doc_count(), rebuilt.doc_count());
+        assert_eq!(idx.vocab_size(), rebuilt.vocab_size());
+        assert!((idx.avg_doc_len() - rebuilt.avg_doc_len()).abs() < 1e-9);
+        assert_eq!(idx.top_terms(100), rebuilt.top_terms(100));
+
+        for query in [
+            "ปัญญาประดิษฐ์ สมองที่สอง",
+            "upsert_chunks StorePaths",
+            "กราฟความรู้ bm25_index_path",
+            "ภาษาไทย ฐานข้อมูล เวกเตอร์",
+            "Bm25Index::search atomic_write",
+        ] {
+            let incremental = idx.search(query, 10);
+            let fresh = rebuilt.search(query, 10);
+            assert!(
+                !incremental.is_empty(),
+                "expected hits for bilingual/code query '{query}'"
+            );
+            assert_eq!(incremental.len(), fresh.len());
+            for (got, expected) in incremental.iter().zip(fresh.iter()) {
+                assert_eq!(got.0, expected.0, "chunk_id mismatch for query '{query}'");
+                assert!(
+                    (got.1 - expected.1).abs() < 1e-9,
+                    "score mismatch for query '{query}' chunk '{}': got={} expected={}",
+                    got.0,
+                    got.1,
+                    expected.1
+                );
+                assert_eq!(got.2, expected.2);
+            }
+        }
+
+        // Prefix suggestions reflect updated Thai and code vocabulary identically to rebuild.
+        assert_eq!(idx.suggest_terms("ปัญญา", 10), rebuilt.suggest_terms("ปัญญา", 10));
+        assert_eq!(idx.suggest_terms("upsert", 10), rebuilt.suggest_terms("upsert", 10));
+        assert!(idx.suggest_terms("legacy", 10).is_empty());
     }
 }

@@ -9,7 +9,7 @@ use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -784,6 +784,72 @@ impl VectorIndex {
         let text = chunk_embedding_text(chunk);
         let vec = embed_local_hash(&text, effective_dim);
         self.vectors.insert(chunk.id.clone(), vec);
+    }
+
+    /// Incrementally removes `removed_chunk_ids` (plus any IDs superseded by `added_chunks`)
+    /// and embeds/inserts `added_chunks` via `embed_local_hash` using the index's configured `dim`
+    /// (clamped to `MIN_DIM..=MAX_DIM`, defaulting to `DEFAULT_DIM` when `self.dim == 0`),
+    /// without re-embedding untouched chunks.
+    ///
+    /// Because `VectorIndex` stores canonical `f32` vectors in a `BTreeMap` and builds
+    /// `QuantizedVectorIndex` on demand via [`Self::to_quantized_i8`], quantized views remain
+    /// consistent automatically. Returns the total number of chunks removed + added.
+    pub fn upsert_local_chunks(
+        &mut self,
+        removed_chunk_ids: &HashSet<String>,
+        added_chunks: &[BrainChunk],
+    ) -> usize {
+        if removed_chunk_ids.is_empty() && added_chunks.is_empty() {
+            return 0;
+        }
+
+        let effective_dim = if self.dim > 0 {
+            self.dim.clamp(MIN_DIM, MAX_DIM)
+        } else {
+            self.vectors
+                .values()
+                .find(|vec| !vec.is_empty())
+                .map_or(DEFAULT_DIM, Vec::len)
+                .clamp(MIN_DIM, MAX_DIM)
+        };
+
+        let mut removed = 0_usize;
+        for chunk_id in removed_chunk_ids {
+            if self.vectors.remove(chunk_id).is_some() {
+                removed += 1;
+            }
+        }
+        for chunk in added_chunks {
+            if self.vectors.remove(&chunk.id).is_some() {
+                removed += 1;
+            }
+        }
+
+        if added_chunks.is_empty() {
+            return removed;
+        }
+
+        self.dim = effective_dim;
+        if self.provider.is_empty() {
+            self.provider = LOCAL_PROVIDER.to_string();
+        }
+
+        let entries: Vec<(String, Vec<f32>)> = added_chunks
+            .par_iter()
+            .map(|chunk| {
+                let text = chunk_embedding_text(chunk);
+                (chunk.id.clone(), embed_local_hash(&text, effective_dim))
+            })
+            .collect();
+
+        let mut added = 0_usize;
+        for (chunk_id, vec) in entries {
+            if self.vectors.insert(chunk_id, vec).is_none() {
+                added += 1;
+            }
+        }
+
+        removed + added
     }
 
     /// Remove a chunk's embedding vector from the index, returning `true` if
@@ -2071,8 +2137,6 @@ mod tests {
 
     #[test]
     fn test_quantized_vector_index_memory_and_recall_parity() {
-        use std::collections::HashSet;
-
         let chunks = vec![
             make_chunk(
                 "rag_1",
@@ -2349,5 +2413,299 @@ mod tests {
         let mut bad_vec = [f32::NAN, 1.0, f32::INFINITY];
         l2_normalize_in_place(&mut bad_vec);
         assert_eq!(bad_vec, [0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn test_vector_upsert_local_chunks_matches_full_build_cosine_scores() {
+        let c1 = make_chunk(
+            "c1",
+            "Rust Hybrid RAG",
+            "BM25 and dense vector cosine similarity in Rust",
+        );
+        let c2 = make_chunk(
+            "c2",
+            "Deprecated Legacy Guide",
+            "Old configuration steps to be removed from the corpus",
+        );
+        let c3_old = make_chunk(
+            "c3",
+            "MLX Notes",
+            "Initial draft notes for Apple Silicon training",
+        );
+        let c4 = make_chunk(
+            "c4",
+            "Thai Street Food",
+            "สูตรผัดกะเพราหมูสับไข่ดาวกรอบและพริกน้ำปลา",
+        );
+
+        let initial = [c1.clone(), c2, c3_old, c4.clone()];
+        let mut incremental = VectorIndex::build_local(&initial, 128);
+        let before_c1 = incremental.vector_for("c1").expect("c1 exists").to_vec();
+        let before_c4 = incremental.vector_for("c4").expect("c4 exists").to_vec();
+
+        let c3_new = make_chunk(
+            "c3",
+            "MLX LoRA Fine-Tuning",
+            "การ fine-tune โมเดลภาษาไทยด้วย LoRA บน Apple Silicon MLX",
+        );
+        let c5 = make_chunk(
+            "c5",
+            "Kubernetes Autoscaling",
+            "Horizontal pod autoscaler and helm deployment cluster guide",
+        );
+
+        let removed = HashSet::from(["c2".to_string(), "does-not-exist".to_string()]);
+        let added = [c3_new.clone(), c5.clone()];
+        let touched = incremental.upsert_local_chunks(&removed, &added);
+
+        // c2 removed (1) + c3 superseded (1) + c3_new added (1) + c5 added (1) = 4.
+        assert_eq!(touched, 4);
+        assert!(incremental.vector_for("c2").is_none());
+        assert_eq!(incremental.vector_for("c1"), Some(before_c1.as_slice()));
+        assert_eq!(incremental.vector_for("c4"), Some(before_c4.as_slice()));
+
+        let final_chunks = [c1, c3_new, c4, c5];
+        let full = VectorIndex::build_local(&final_chunks, 128);
+
+        assert_eq!(incremental.len(), full.len());
+        assert_eq!(incremental.dim(), full.dim());
+        assert_eq!(incremental.provider(), full.provider());
+        for chunk in &final_chunks {
+            assert_eq!(
+                incremental.vector_for(&chunk.id),
+                full.vector_for(&chunk.id)
+            );
+        }
+
+        let queries = [
+            "Rust hybrid vector cosine search",
+            "fine-tune โมเดลภาษาไทย LoRA MLX",
+            "kubernetes helm pod autoscaler",
+            "ผัดกะเพราหมูสับไข่ดาว",
+        ];
+        for query in queries {
+            let inc_hits = incremental.search_text_local(query, 10);
+            let full_hits = full.search_text_local(query, 10);
+            assert_eq!(inc_hits.len(), full_hits.len());
+            assert!(!inc_hits.is_empty());
+            for ((inc_id, inc_score), (full_id, full_score)) in
+                inc_hits.iter().zip(full_hits.iter())
+            {
+                assert_eq!(inc_id, full_id);
+                assert!(
+                    (inc_score - full_score).abs() < 1e-12,
+                    "score mismatch for query {query:?} chunk {inc_id}: {inc_score} vs {full_score}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_vector_upsert_local_chunks_replaces_existing_chunk_without_duplicates() {
+        let initial = [
+            make_chunk(
+                "c1",
+                "Old Topic",
+                "Original content about gardening and tomato plants",
+            ),
+            make_chunk("c2", "Rust RAG", "Dense embeddings and BM25 fusion in Rust"),
+        ];
+        let mut index = VectorIndex::build_local(&initial, 128);
+        let prev_c1 = index.vector_for("c1").expect("c1 exists").to_vec();
+
+        // Supersede c1 without listing it in removed_chunk_ids.
+        let c1_v2 = make_chunk(
+            "c1",
+            "Kubernetes Ops",
+            "Kubernetes pod autoscaling and helm deployment charts",
+        );
+        let touched = index.upsert_local_chunks(&HashSet::new(), std::slice::from_ref(&c1_v2));
+        assert_eq!(touched, 2);
+        assert_eq!(index.len(), 2);
+        assert_ne!(index.vector_for("c1"), Some(prev_c1.as_slice()));
+        let expected_v2 = embed_local_hash(&chunk_embedding_text(&c1_v2), 128);
+        assert_eq!(index.vector_for("c1"), Some(expected_v2.as_slice()));
+        assert_eq!(
+            index.search_text_local("kubernetes helm deployment", 1)[0].0,
+            "c1"
+        );
+
+        // Supersede c1 while ALSO listing c1 in removed_chunk_ids (no double removal count).
+        let c1_v3 = make_chunk(
+            "c1",
+            "PostgreSQL Indexing",
+            "B-tree and GIN index tuning for PostgreSQL queries",
+        );
+        let removed_c1 = HashSet::from(["c1".to_string()]);
+        let touched_again = index.upsert_local_chunks(&removed_c1, std::slice::from_ref(&c1_v3));
+        assert_eq!(touched_again, 2);
+        assert_eq!(index.len(), 2);
+        let expected_v3 = embed_local_hash(&chunk_embedding_text(&c1_v3), 128);
+        assert_eq!(index.vector_for("c1"), Some(expected_v3.as_slice()));
+
+        // Duplicate chunk IDs within the same added_chunks batch: last entry wins, no duplicates.
+        let c2_v2 = make_chunk("c2", "Draft", "Temporary draft text that gets superseded");
+        let c2_v3 = make_chunk(
+            "c2",
+            "Thai NLP",
+            "การตัดคำภาษาไทยและ character n-gram hashing",
+        );
+        let touched_dup = index.upsert_local_chunks(&HashSet::new(), &[c2_v2, c2_v3.clone()]);
+        assert_eq!(touched_dup, 2);
+        assert_eq!(index.len(), 2);
+        let expected_c2 = embed_local_hash(&chunk_embedding_text(&c2_v3), 128);
+        assert_eq!(index.vector_for("c2"), Some(expected_c2.as_slice()));
+
+        let q = index.to_quantized_i8();
+        assert_eq!(q.ids.len(), 2);
+        assert_eq!(q.vectors.len(), 2);
+        assert_eq!(q.ids, ["c1", "c2"]);
+    }
+
+    #[test]
+    fn test_vector_upsert_local_chunks_handles_empty_index_and_noop() {
+        let mut index = VectorIndex::default();
+
+        // Empty no-op and missing removals on an empty index.
+        assert_eq!(index.upsert_local_chunks(&HashSet::new(), &[]), 0);
+        assert!(index.is_empty());
+
+        let missing = HashSet::from(["missing-1".to_string(), "missing-2".to_string()]);
+        assert_eq!(index.upsert_local_chunks(&missing, &[]), 0);
+        assert!(index.is_empty());
+
+        // First upsert into default index initializes dim to DEFAULT_DIM and provider to LOCAL_PROVIDER.
+        let batch = [
+            make_chunk("c1", "Rust RAG", "Hybrid BM25 and dense vector retrieval"),
+            make_chunk("c2", "Thai Food", "ต้มยำกุ้งน้ำข้นใส่ตะไคร้ใบมะกรูด"),
+        ];
+        assert_eq!(index.upsert_local_chunks(&HashSet::new(), &batch), 2);
+        assert_eq!(index.dim(), DEFAULT_DIM);
+        assert_eq!(index.provider(), LOCAL_PROVIDER);
+        assert_eq!(index.len(), 2);
+        assert_eq!(index.vector_for("c1").map(<[f32]>::len), Some(DEFAULT_DIM));
+        assert_eq!(index.vector_for("c2").map(<[f32]>::len), Some(DEFAULT_DIM));
+
+        // No-op on a populated index preserves all entries.
+        let snap_c1 = index.vector_for("c1").expect("c1 exists").to_vec();
+        assert_eq!(index.upsert_local_chunks(&HashSet::new(), &[]), 0);
+        assert_eq!(index.len(), 2);
+        assert_eq!(index.vector_for("c1"), Some(snap_c1.as_slice()));
+
+        // Removal-only batch empties the index cleanly.
+        let remove_all = HashSet::from(["c1".to_string(), "c2".to_string()]);
+        assert_eq!(index.upsert_local_chunks(&remove_all, &[]), 2);
+        assert!(index.is_empty());
+        assert!(index.search_text_local("Rust RAG", 5).is_empty());
+
+        // Out-of-bounds dim values are clamped to MIN_DIM..=MAX_DIM and empty provider defaults.
+        let mut too_small = VectorIndex {
+            dim: 8,
+            provider: String::new(),
+            vectors: BTreeMap::new(),
+        };
+        assert_eq!(
+            too_small.upsert_local_chunks(&HashSet::new(), std::slice::from_ref(&batch[0])),
+            1
+        );
+        assert_eq!(too_small.dim(), MIN_DIM);
+        assert_eq!(too_small.provider(), LOCAL_PROVIDER);
+        assert_eq!(too_small.vector_for("c1").map(<[f32]>::len), Some(MIN_DIM));
+
+        let mut too_large = VectorIndex {
+            dim: 4096,
+            provider: String::new(),
+            vectors: BTreeMap::new(),
+        };
+        assert_eq!(
+            too_large.upsert_local_chunks(&HashSet::new(), std::slice::from_ref(&batch[0])),
+            1
+        );
+        assert_eq!(too_large.dim(), MAX_DIM);
+        assert_eq!(too_large.provider(), LOCAL_PROVIDER);
+        assert_eq!(too_large.vector_for("c1").map(<[f32]>::len), Some(MAX_DIM));
+    }
+
+    #[test]
+    fn test_vector_upsert_local_chunks_keeps_quantized_parity() {
+        let c1 = make_chunk(
+            "c1",
+            "Rust Vector Engine",
+            "Pure Rust int8 quantization and cosine similarity search",
+        );
+        let c2 = make_chunk(
+            "c2",
+            "Obsolete Doc",
+            "Stale documentation slated for incremental deletion",
+        );
+        let c3_old = make_chunk(
+            "c3",
+            "Old MLX Stub",
+            "Placeholder note before updating with Thai LoRA instructions",
+        );
+        let c4 = make_chunk(
+            "c4",
+            "Thai Recipe",
+            "แกงเขียวหวานไก่ใส่มะเขือเปราะและใบโหระพาหอมๆ",
+        );
+
+        let initial = [c1.clone(), c2, c3_old, c4.clone()];
+        let mut incremental = VectorIndex::build_local(&initial, 128);
+
+        let c3_new = make_chunk(
+            "c3",
+            "MLX Thai LoRA",
+            "คู่มือ fine-tune โมเดลภาษาไทยด้วย LoRA และ MLX บน Apple Silicon",
+        );
+        let c5 = make_chunk(
+            "c5",
+            "GraphRAG Entities",
+            "Knowledge graph entity extraction and community summaries",
+        );
+
+        let removed = HashSet::from(["c2".to_string()]);
+        let added = [c3_new.clone(), c5.clone()];
+        let touched = incremental.upsert_local_chunks(&removed, &added);
+        assert_eq!(touched, 4);
+
+        let final_chunks = [c1, c3_new, c4, c5];
+        let full = VectorIndex::build_local(&final_chunks, 128);
+
+        let q_inc = incremental.to_quantized_i8();
+        let q_full = full.to_quantized_i8();
+
+        assert_eq!(q_inc.dim, q_full.dim);
+        assert_eq!(q_inc.provider, q_full.provider);
+        assert_eq!(q_inc.ids.len(), q_inc.vectors.len());
+        assert_eq!(q_inc.ids, q_full.ids);
+        assert_eq!(q_inc.vectors, q_full.vectors);
+        assert!(!q_inc.ids.iter().any(|id| id == "c2"));
+
+        let queries = [
+            "Rust int8 quantization cosine search",
+            "fine-tune โมเดลภาษาไทย LoRA MLX",
+            "knowledge graph entity extraction",
+            "แกงเขียวหวานไก่ใบโหระพา",
+        ];
+        for query in queries {
+            let q_inc_hits = q_inc.search_text_local(query, 5);
+            let q_full_hits = q_full.search_text_local(query, 5);
+            let f32_hits = incremental.search_text_local(query, 5);
+
+            assert_eq!(q_inc_hits.len(), q_full_hits.len());
+            assert!(!q_inc_hits.is_empty());
+            assert_eq!(q_inc_hits[0].0, f32_hits[0].0);
+            assert!(
+                (q_inc_hits[0].1 - f32_hits[0].1).abs() < 0.03,
+                "quantized top-1 cosine diverged too far for {query:?}: q={} vs f32={}",
+                q_inc_hits[0].1,
+                f32_hits[0].1
+            );
+
+            for ((id_a, score_a), (id_b, score_b)) in q_inc_hits.iter().zip(q_full_hits.iter()) {
+                assert_eq!(id_a, id_b);
+                assert!((score_a - score_b).abs() < 1e-12);
+            }
+        }
     }
 }

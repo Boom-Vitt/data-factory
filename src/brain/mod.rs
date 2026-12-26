@@ -1,3 +1,4 @@
+pub mod blackboard;
 pub mod chunker;
 pub mod exclude;
 pub mod export_noseknows;
@@ -7,7 +8,13 @@ pub mod memory;
 pub mod start;
 pub mod tokens;
 pub mod types;
+pub mod watcher;
 
+pub use blackboard::{
+    blackboard_path, list_blackboard, list_blackboard_scoped, post_blackboard,
+    prune_expired_blackboard, resolve_blackboard_entry, BlackboardEntry, BlackboardKind,
+    BlackboardPostRequest,
+};
 pub use exclude::{
     add_excluded_folder, is_path_excluded, list_excluded_folders, purge_excluded_from_brain,
     remove_excluded_folder, ExcludePurgeReport,
@@ -35,6 +42,11 @@ pub use tokens::{
     authenticate_request, create_guest_token, extract_bearer_token, list_guest_tokens,
     narrow_scopes, revoke_guest_token, AuthContext, CreatedGuestToken, GuestTokenRecord,
     TokenPermission,
+};
+pub use watcher::{
+    load_watch_config, load_watch_state, save_watch_config, scan_watch_delta,
+    sync_watched_paths_once, watch_config_path, watch_state_path, FileFingerprint,
+    WatchConfig, WatchDelta, WatchState, WatchSyncReport,
 };
 
 use self::types::{

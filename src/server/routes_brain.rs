@@ -23,9 +23,13 @@ use crate::brain::types::{
     RagEvalReport, RagIndexStats, RagQueryRequest, RagQueryResponse, RecallQuery, RememberRequest,
     RetrievalMode,
 };
-use crate::brain::{NoseKnowsExportConfig, NoseKnowsExportReport};
+use crate::brain::{
+    BlackboardEntry, BlackboardPostRequest, NoseKnowsExportConfig, NoseKnowsExportReport,
+    WatchConfig, WatchState, WatchSyncReport,
+};
 use crate::config::StorePaths;
 use crate::graphrag::graph::{UiGraphEdge, UiGraphNode};
+use crate::graphrag::GraphPatchReport;
 
 use super::{ApiError, AppState};
 
@@ -66,6 +70,9 @@ const DEFAULT_COMPARE_MODES_CASES: usize = 12;
 const DEFAULT_RAG_HEALTH_TOP_TERMS: usize = 25;
 const DEFAULT_MCP_PORT: u16 = 7860;
 const DEFAULT_LEARN_LIMIT: usize = 50;
+const MAX_GRAPH_PATCH_DOC_IDS: usize = 500;
+const MAX_WATCH_PATHS: usize = 64;
+const DEFAULT_BLACKBOARD_LIMIT: usize = 50;
 
 #[derive(Clone)]
 struct BrainState(StorePaths);
@@ -140,6 +147,17 @@ where
         )
         .route("/api/brain/tokens/:id/revoke", post(post_revoke_guest_token))
         .route("/api/brain/tokens/:id/rotate", post(post_rotate_guest_token))
+        // Phase 25: Live Vault Watcher & Multi-Agent Blackboard
+        .route("/api/brain/watch", get(get_watch_config))
+        .route("/api/brain/watch/sync", post(post_watch_sync))
+        .route(
+            "/api/brain/blackboard",
+            get(get_blackboard).post(post_blackboard_entry),
+        )
+        .route(
+            "/api/brain/blackboard/:id/resolve",
+            post(post_resolve_blackboard),
+        )
         // Hybrid RAG
         .route("/api/rag/index", post(post_rag_index))
         .route("/api/rag/query", post(post_rag_query))
@@ -148,6 +166,7 @@ where
         .route("/api/rag/suggest", get(get_rag_suggest))
         // Knowledge Graph & GraphRAG
         .route("/api/graph/build", post(post_graph_build))
+        .route("/api/graph/patch", post(post_graph_patch))
         .route("/api/graph/snapshot", get(get_graph_snapshot))
         .route("/api/graph/query", post(post_graph_query))
         .route("/api/graph/search", get(get_graph_search))
@@ -476,6 +495,54 @@ struct CreateGuestTokenRequest {
 struct RotateGuestTokenRequest {
     #[serde(default)]
     base_url: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct GraphPatchRequest {
+    #[serde(default)]
+    changed_doc_ids: Vec<String>,
+    #[serde(default)]
+    removed_doc_ids: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct WatchConfigResponse {
+    config: WatchConfig,
+    state: WatchState,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct WatchSyncRequest {
+    #[serde(default)]
+    paths: Option<Vec<String>>,
+    #[serde(default)]
+    namespace: Option<String>,
+    #[serde(default)]
+    interval_secs: Option<u64>,
+    #[serde(default)]
+    redact_pii: Option<bool>,
+    #[serde(default)]
+    auto_patch_graph: Option<bool>,
+    #[serde(default)]
+    auto_patch_rag: Option<bool>,
+    #[serde(default)]
+    save_config: bool,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ListBlackboardQuery {
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    include_resolved: Option<bool>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ResolveBlackboardRequest {
+    #[serde(default)]
+    resolved_by: Option<String>,
 }
 
 // --- Second Brain Vault Handlers --------------------------------------------
@@ -1296,6 +1363,182 @@ async fn post_rotate_guest_token(
     })))
 }
 
+// --- Phase 25 Handlers: Live Vault Watcher & Multi-Agent Blackboard ---------
+
+async fn get_watch_config(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+) -> Result<Json<WatchConfigResponse>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+
+    let resp = run_blocking(move || {
+        let config = crate::brain::load_watch_config(&paths).map_err(ApiError::internal)?;
+        let state = crate::brain::load_watch_state(&paths).map_err(ApiError::internal)?;
+        Ok(WatchConfigResponse { config, state })
+    })
+    .await?;
+    Ok(Json(resp))
+}
+
+async fn post_watch_sync(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    body: Bytes,
+) -> Result<Json<WatchSyncReport>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    let req: WatchSyncRequest = parse_optional_json(&body)?;
+
+    let clean_paths = match req.paths {
+        Some(raw_paths) => {
+            if raw_paths.len() > MAX_WATCH_PATHS {
+                return Err(ApiError::bad_request(format!(
+                    "paths exceeds maximum of {MAX_WATCH_PATHS} entries (got {})",
+                    raw_paths.len()
+                )));
+            }
+            let mut validated = Vec::with_capacity(raw_paths.len());
+            for path in &raw_paths {
+                validated.push(validate_fs_path(path, "paths")?);
+            }
+            Some(validated)
+        }
+        None => None,
+    };
+
+    let clean_namespace = match req.namespace.as_deref() {
+        Some(raw_ns) => {
+            validate_no_nul(raw_ns, "namespace")?;
+            if raw_ns.chars().any(char::is_control) {
+                return Err(ApiError::bad_request(
+                    "namespace must not contain control characters",
+                ));
+            }
+            let trimmed = raw_ns.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        None => None,
+    };
+
+    let interval_secs = req.interval_secs;
+    let redact_pii = req.redact_pii;
+    let auto_patch_graph = req.auto_patch_graph;
+    let auto_patch_rag = req.auto_patch_rag;
+    let save_config = req.save_config;
+
+    let report = run_blocking(move || {
+        let mut cfg = crate::brain::load_watch_config(&paths).map_err(classify_watch_error)?;
+        if let Some(paths_override) = clean_paths {
+            cfg.paths = paths_override;
+        }
+        if let Some(ns) = clean_namespace {
+            cfg.namespace = ns;
+        }
+        if let Some(secs) = interval_secs.filter(|&s| s > 0) {
+            cfg.interval_secs = secs;
+        }
+        if let Some(redact) = redact_pii {
+            cfg.redact_pii = redact;
+        }
+        if let Some(patch_graph) = auto_patch_graph {
+            cfg.auto_patch_graph = patch_graph;
+        }
+        if let Some(patch_rag) = auto_patch_rag {
+            cfg.auto_patch_rag = patch_rag;
+        }
+        if save_config {
+            crate::brain::save_watch_config(&paths, &cfg).map_err(classify_watch_error)?;
+        }
+        crate::brain::sync_watched_paths_once(&paths, &cfg).map_err(classify_watch_error)
+    })
+    .await?;
+    Ok(Json(report))
+}
+
+async fn get_blackboard(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Query(params): Query<ListBlackboardQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let scope = validate_optional_no_nul(params.scope.as_deref(), "scope")?;
+    let include_resolved = params.include_resolved.unwrap_or(false);
+    let limit = validate_limit(params.limit.unwrap_or(DEFAULT_BLACKBOARD_LIMIT))?;
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+
+    let entries = run_blocking(move || {
+        crate::brain::list_blackboard_scoped(
+            &paths,
+            scope.as_deref(),
+            include_resolved,
+            limit,
+            allowed_scopes.as_deref(),
+        )
+        .map_err(classify_blackboard_error)
+    })
+    .await?;
+
+    let count = entries.len();
+    Ok(Json(json!({
+        "count": count,
+        "entries": entries,
+    })))
+}
+
+async fn post_blackboard_entry(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Json(req): Json<BlackboardPostRequest>,
+) -> Result<Json<BlackboardEntry>, ApiError> {
+    require_write_auth(auth.as_ref())?;
+    if let Some(Extension(ctx @ AuthContext::Guest { .. })) = auth.as_ref() {
+        let target_scope = req
+            .scope
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("default");
+        if !ctx.can_access_scope(target_scope) {
+            return Err(ApiError::forbidden(format!(
+                "Forbidden scope: '{target_scope}' is outside allowed token scopes"
+            )));
+        }
+    }
+
+    let entry = run_blocking(move || {
+        crate::brain::post_blackboard(&paths, req).map_err(classify_blackboard_error)
+    })
+    .await?;
+    Ok(Json(entry))
+}
+
+async fn post_resolve_blackboard(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Json<BlackboardEntry>, ApiError> {
+    require_write_auth(auth.as_ref())?;
+    let clean_id = validate_id(&id, "blackboard entry id")?;
+    let req: ResolveBlackboardRequest = parse_optional_json(&body)?;
+    let resolved_by = validate_optional_no_nul(req.resolved_by.as_deref(), "resolved_by")?;
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+
+    let entry = run_blocking(move || {
+        crate::brain::resolve_blackboard_entry(
+            &paths,
+            &clean_id,
+            resolved_by.as_deref(),
+            allowed_scopes.as_deref(),
+        )
+        .map_err(classify_blackboard_error)
+    })
+    .await?;
+    Ok(Json(entry))
+}
+
 // --- Hybrid RAG Handlers ----------------------------------------------------
 
 async fn post_rag_index(
@@ -1479,6 +1722,44 @@ async fn post_graph_build(
 ) -> Result<Json<GraphBuildReport>, ApiError> {
     let report = run_blocking(move || {
         crate::graphrag::build_graph_from_brain(&paths).map_err(ApiError::internal)
+    })
+    .await?;
+    Ok(Json(report))
+}
+
+async fn post_graph_patch(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    body: Bytes,
+) -> Result<Json<GraphPatchReport>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    let req: GraphPatchRequest = parse_optional_json(&body)?;
+    if req.changed_doc_ids.len() > MAX_GRAPH_PATCH_DOC_IDS {
+        return Err(ApiError::bad_request(format!(
+            "changed_doc_ids exceeds maximum of {MAX_GRAPH_PATCH_DOC_IDS} entries (got {})",
+            req.changed_doc_ids.len()
+        )));
+    }
+    if req.removed_doc_ids.len() > MAX_GRAPH_PATCH_DOC_IDS {
+        return Err(ApiError::bad_request(format!(
+            "removed_doc_ids exceeds maximum of {MAX_GRAPH_PATCH_DOC_IDS} entries (got {})",
+            req.removed_doc_ids.len()
+        )));
+    }
+    for doc_id in &req.changed_doc_ids {
+        validate_no_nul(doc_id, "changed_doc_ids")?;
+    }
+    for doc_id in &req.removed_doc_ids {
+        validate_no_nul(doc_id, "removed_doc_ids")?;
+    }
+
+    let report = run_blocking(move || {
+        crate::graphrag::patch_graph_incremental(
+            &paths,
+            &req.changed_doc_ids,
+            &req.removed_doc_ids,
+        )
+        .map_err(ApiError::internal)
     })
     .await?;
     Ok(Json(report))
@@ -2307,6 +2588,17 @@ fn require_admin_auth(auth: Option<&Extension<AuthContext>>) -> Result<(), ApiEr
     }
 }
 
+fn require_write_auth(auth: Option<&Extension<AuthContext>>) -> Result<(), ApiError> {
+    match auth {
+        Some(Extension(ctx @ AuthContext::Guest { .. })) if !ctx.can_write() => {
+            Err(ApiError::forbidden(
+                "Forbidden: read-only guest tokens cannot modify this resource",
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn is_forbidden_scope_error(lower: &str) -> bool {
     lower.contains("forbidden scope")
         || lower.contains("outside allowed")
@@ -2319,6 +2611,39 @@ fn classify_scoped_error(err: anyhow::Error) -> ApiError {
     let lower = msg.to_ascii_lowercase();
     if is_forbidden_scope_error(&lower) {
         ApiError::forbidden(msg)
+    } else {
+        ApiError::internal(msg)
+    }
+}
+
+fn classify_watch_error(err: anyhow::Error) -> ApiError {
+    let msg = format!("{err:#}");
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("must not")
+        || lower.contains("exceeds maximum")
+        || lower.contains("nul")
+        || lower.contains("control characters")
+    {
+        ApiError::bad_request(msg)
+    } else {
+        ApiError::internal(msg)
+    }
+}
+
+fn classify_blackboard_error(err: anyhow::Error) -> ApiError {
+    let msg = format!("{err:#}");
+    let lower = msg.to_ascii_lowercase();
+    if is_forbidden_scope_error(&lower) {
+        ApiError::forbidden(msg)
+    } else if lower.contains("not found") {
+        ApiError::not_found(msg)
+    } else if lower.contains("must not")
+        || lower.contains("exceeds maximum")
+        || lower.contains("invalid scope")
+        || lower.contains("out of range")
+        || lower.contains("overflows")
+    {
+        ApiError::bad_request(msg)
     } else {
         ApiError::internal(msg)
     }
@@ -4858,5 +5183,409 @@ mod tests {
             .unwrap_err();
             assert_eq!(err.status, StatusCode::FORBIDDEN);
         }
+    }
+
+    #[tokio::test]
+    async fn test_phase25_graph_patch_handler_validation_and_guest_rejection() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths);
+
+        let _ = post_remember(
+            State(state.clone()),
+            Json(RememberRequest {
+                title: Some("Alpha Service".to_string()),
+                content: "Rust Axum service connects PostgreSQL pool.".to_string(),
+                namespace: Some("alpha".to_string()),
+                ..RememberRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        let _ = post_graph_build(State(state.clone())).await.unwrap();
+
+        let Json(mem2) = post_remember(
+            State(state.clone()),
+            Json(RememberRequest {
+                title: Some("Cache Layer".to_string()),
+                content: "Redis Cluster caches GraphQL query outputs.".to_string(),
+                namespace: Some("alpha".to_string()),
+                ..RememberRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        let mem2_doc_id = format!("memdoc:{}", mem2.id);
+
+        // Incremental patch for newly added memory doc succeeds without full rebuild fallback.
+        let patch_body = Bytes::from(
+            serde_json::to_vec(&json!({
+                "changed_doc_ids": [&mem2_doc_id],
+                "removed_doc_ids": [],
+            }))
+            .unwrap(),
+        );
+        let Json(patch_report) = post_graph_patch(State(state.clone()), None, patch_body)
+            .await
+            .unwrap();
+        assert!(!patch_report.full_rebuild_fallback);
+        assert_eq!(patch_report.docs_patched, 1);
+        assert_eq!(patch_report.docs_removed, 0);
+
+        // Incremental removal succeeds cleanly.
+        let remove_body = Bytes::from(
+            serde_json::to_vec(&json!({
+                "removed_doc_ids": [&mem2_doc_id],
+            }))
+            .unwrap(),
+        );
+        let Json(remove_report) = post_graph_patch(State(state.clone()), None, remove_body)
+            .await
+            .unwrap();
+        assert!(!remove_report.full_rebuild_fallback);
+        assert_eq!(remove_report.docs_removed, 1);
+
+        // NUL bytes and >500 doc IDs return 400 Bad Request.
+        let nul_changed = Bytes::from(
+            serde_json::to_vec(&json!({ "changed_doc_ids": ["doc\0bad"] })).unwrap(),
+        );
+        assert_eq!(
+            post_graph_patch(State(state.clone()), None, nul_changed)
+                .await
+                .unwrap_err()
+                .status,
+            StatusCode::BAD_REQUEST
+        );
+
+        let nul_removed = Bytes::from(
+            serde_json::to_vec(&json!({ "removed_doc_ids": ["doc\0bad"] })).unwrap(),
+        );
+        assert_eq!(
+            post_graph_patch(State(state.clone()), None, nul_removed)
+                .await
+                .unwrap_err()
+                .status,
+            StatusCode::BAD_REQUEST
+        );
+
+        let oversized_ids: Vec<String> = (0..=MAX_GRAPH_PATCH_DOC_IDS)
+            .map(|i| format!("doc-{i}"))
+            .collect();
+        let too_many_changed = Bytes::from(
+            serde_json::to_vec(&json!({ "changed_doc_ids": &oversized_ids })).unwrap(),
+        );
+        assert_eq!(
+            post_graph_patch(State(state.clone()), None, too_many_changed)
+                .await
+                .unwrap_err()
+                .status,
+            StatusCode::BAD_REQUEST
+        );
+        let too_many_removed = Bytes::from(
+            serde_json::to_vec(&json!({ "removed_doc_ids": &oversized_ids })).unwrap(),
+        );
+        assert_eq!(
+            post_graph_patch(State(state.clone()), None, too_many_removed)
+                .await
+                .unwrap_err()
+                .status,
+            StatusCode::BAD_REQUEST
+        );
+
+        // Both ReadOnly and ReadWrite guests are rejected with 403 Forbidden.
+        for perm in [TokenPermission::ReadOnly, TokenPermission::ReadWrite] {
+            let guest = guest_auth(&["alpha"], perm);
+            let err = post_graph_patch(State(state.clone()), guest, Bytes::from_static(b"{}"))
+                .await
+                .unwrap_err();
+            assert_eq!(err.status, StatusCode::FORBIDDEN);
+        }
+    }
+
+    #[tokio::test]
+    async fn test_phase25_watch_config_and_sync_handlers_with_guards() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths);
+
+        let vault_dir = dir.path().join("vault");
+        std::fs::create_dir_all(&vault_dir).unwrap();
+        std::fs::write(
+            vault_dir.join("architecture.md"),
+            "# Vault Watch\n\nPanyaForge watcher syncs Rust notes incrementally.\n",
+        )
+        .unwrap();
+        let vault_str = vault_dir.display().to_string();
+
+        // Initial GET /api/brain/watch returns empty default config and state.
+        let Json(initial) = get_watch_config(State(state.clone()), None).await.unwrap();
+        assert!(initial.config.paths.is_empty());
+        assert!(initial.state.files.is_empty());
+
+        // First POST /api/brain/watch/sync with save_config=true persists config and ingests note.
+        let sync_body = Bytes::from(
+            serde_json::to_vec(&json!({
+                "paths": [&vault_str],
+                "namespace": "proj",
+                "redact_pii": true,
+                "auto_patch_graph": true,
+                "auto_patch_rag": true,
+                "save_config": true,
+            }))
+            .unwrap(),
+        );
+        let Json(first_report) = post_watch_sync(State(state.clone()), None, sync_body)
+            .await
+            .unwrap();
+        assert!(first_report.docs_updated >= 1);
+        assert_eq!(first_report.delta.added.len(), 1);
+
+        // GET /api/brain/watch reflects persisted config and tracked file fingerprint state.
+        let Json(saved) = get_watch_config(State(state.clone()), None).await.unwrap();
+        assert_eq!(saved.config.paths, [vault_str.as_str()]);
+        assert_eq!(saved.config.namespace, "proj");
+        assert_eq!(saved.state.files.len(), 1);
+
+        // Second POST /api/brain/watch/sync omitting paths loads saved config and is a no-op.
+        let Json(second_report) = post_watch_sync(State(state.clone()), None, Bytes::new())
+            .await
+            .unwrap();
+        assert_eq!(second_report.docs_updated, 0);
+        assert!(second_report.delta.added.is_empty());
+        assert!(second_report.delta.modified.is_empty());
+        assert_eq!(second_report.delta.unchanged, 1);
+
+        // NUL and control characters in paths return 400 Bad Request.
+        for bad_path in [format!("{vault_str}\0bad"), format!("{vault_str}\nbad")] {
+            let bad_body =
+                Bytes::from(serde_json::to_vec(&json!({ "paths": [bad_path] })).unwrap());
+            let err = post_watch_sync(State(state.clone()), None, bad_body)
+                .await
+                .unwrap_err();
+            assert_eq!(err.status, StatusCode::BAD_REQUEST);
+        }
+
+        // Guests (ReadOnly & ReadWrite) are rejected with 403 Forbidden on both watch endpoints.
+        for perm in [TokenPermission::ReadOnly, TokenPermission::ReadWrite] {
+            let guest = guest_auth(&["proj"], perm);
+            assert_eq!(
+                get_watch_config(State(state.clone()), guest.clone())
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                post_watch_sync(State(state.clone()), guest, Bytes::from_static(b"{}"))
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::FORBIDDEN
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_phase25_blackboard_scoped_crud_and_auth_guards() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths);
+
+        // Admin posts entries into both "alpha" and "beta" scopes.
+        let Json(alpha_admin) = post_blackboard_entry(
+            State(state.clone()),
+            None,
+            Json(BlackboardPostRequest {
+                scope: Some("alpha".to_string()),
+                agent: Some("admin".to_string()),
+                kind: Some(crate::brain::BlackboardKind::Finding),
+                title: "Alpha WAL".to_string(),
+                content: "Enable SQLite WAL mode on alpha.".to_string(),
+                ..BlackboardPostRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(alpha_admin.scope, "alpha");
+
+        let Json(beta_admin) = post_blackboard_entry(
+            State(state.clone()),
+            None,
+            Json(BlackboardPostRequest {
+                scope: Some("beta".to_string()),
+                agent: Some("admin".to_string()),
+                kind: Some(crate::brain::BlackboardKind::Warning),
+                title: "Beta Landmine".to_string(),
+                content: "Confidential beta deployment lock.".to_string(),
+                ..BlackboardPostRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(beta_admin.scope, "beta");
+
+        let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+        let alpha_rw = guest_auth(&["alpha"], TokenPermission::ReadWrite);
+
+        // ReadOnly alpha guest sees only alpha entries; requesting beta scope returns 403.
+        let Json(ro_list) = get_blackboard(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Query(ListBlackboardQuery::default()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(ro_list["count"], 1);
+        assert_eq!(ro_list["entries"][0]["id"], alpha_admin.id);
+
+        assert_eq!(
+            get_blackboard(
+                State(state.clone()),
+                alpha_ro.clone(),
+                Query(ListBlackboardQuery {
+                    scope: Some("beta".to_string()),
+                    include_resolved: None,
+                    limit: None,
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+
+        // ReadOnly guest cannot post or resolve entries (403).
+        assert_eq!(
+            post_blackboard_entry(
+                State(state.clone()),
+                alpha_ro.clone(),
+                Json(BlackboardPostRequest {
+                    scope: Some("alpha".to_string()),
+                    title: "Blocked RO Post".to_string(),
+                    content: "ReadOnly must be rejected.".to_string(),
+                    ..BlackboardPostRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            post_resolve_blackboard(
+                State(state.clone()),
+                alpha_ro,
+                Path(alpha_admin.id),
+                Bytes::new(),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+
+        // ReadWrite alpha guest cannot post to beta or omitted default scope (403).
+        for disallowed_scope in [Some("beta".to_string()), None] {
+            assert_eq!(
+                post_blackboard_entry(
+                    State(state.clone()),
+                    alpha_rw.clone(),
+                    Json(BlackboardPostRequest {
+                        scope: disallowed_scope,
+                        title: "Cross-scope write".to_string(),
+                        content: "Should be forbidden.".to_string(),
+                        ..BlackboardPostRequest::default()
+                    }),
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::FORBIDDEN
+            );
+        }
+
+        // ReadWrite alpha guest can post to alpha and resolve alpha entries, but not beta entries.
+        let Json(rw_posted) = post_blackboard_entry(
+            State(state.clone()),
+            alpha_rw.clone(),
+            Json(BlackboardPostRequest {
+                scope: Some("alpha".to_string()),
+                agent: Some("codex".to_string()),
+                title: "Alpha Follow-up".to_string(),
+                content: "Claimed WAL benchmark task.".to_string(),
+                ..BlackboardPostRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(rw_posted.scope, "alpha");
+
+        assert_eq!(
+            post_resolve_blackboard(
+                State(state.clone()),
+                alpha_rw.clone(),
+                Path(beta_admin.id),
+                Bytes::from_static(br#"{"resolved_by":"codex"}"#),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+
+        let Json(resolved) = post_resolve_blackboard(
+            State(state.clone()),
+            alpha_rw.clone(),
+            Path(rw_posted.id),
+            Bytes::from_static(br#"{"resolved_by":"codex"}"#),
+        )
+        .await
+        .unwrap();
+        assert!(resolved.resolved);
+        assert_eq!(resolved.resolved_by.as_deref(), Some("codex"));
+
+        // Unresolved listing hides resolved entry; include_resolved=true shows both alpha entries.
+        let Json(active_alpha) = get_blackboard(
+            State(state.clone()),
+            alpha_rw.clone(),
+            Query(ListBlackboardQuery {
+                scope: Some("alpha".to_string()),
+                include_resolved: Some(false),
+                limit: Some(10),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(active_alpha["count"], 1);
+
+        let Json(all_alpha) = get_blackboard(
+            State(state.clone()),
+            alpha_rw,
+            Query(ListBlackboardQuery {
+                scope: Some("alpha".to_string()),
+                include_resolved: Some(true),
+                limit: Some(10),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(all_alpha["count"], 2);
+
+        // Resolving a non-existent entry returns 404 Not Found.
+        assert_eq!(
+            post_resolve_blackboard(
+                State(state),
+                None,
+                Path("bb-missing-id".to_string()),
+                Bytes::new(),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::NOT_FOUND
+        );
     }
 }
