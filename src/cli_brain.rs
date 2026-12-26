@@ -437,6 +437,33 @@ pub enum BrainCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Run sleep-time active memory consolidation & Ebbinghaus retention audit (dry-run by default)
+    Consolidate {
+        /// Optional scope/namespace filter
+        #[arg(long)]
+        scope: Option<String>,
+        /// Persist distilled knowledge cards to Memory Vault (default is dry-run preview)
+        #[arg(long)]
+        commit: bool,
+        /// When committing, mark source fragments as superseded
+        #[arg(long)]
+        supersede_fragments: bool,
+        /// Emit JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Mine reusable procedural engineering playbooks/skills from past bug fixes and workflows
+    Skills {
+        /// Optional scope/namespace filter
+        #[arg(long)]
+        scope: Option<String>,
+        /// Persist mined skills to brain/skills.json
+        #[arg(long)]
+        save: bool,
+        /// Emit JSON output
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -634,6 +661,35 @@ pub enum GraphCommand {
         #[arg(long = "removed")]
         removed_ids: Vec<String>,
         /// Emit patch report as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Query the Bi-Temporal Knowledge Graph as of a specific historical date (YYYY-MM-DD or RFC3339)
+    TimeTravel {
+        /// Search query
+        query: String,
+        /// Optional point-in-time ISO date/timestamp (e.g. 2026-02-01; omit for current active beliefs)
+        #[arg(long)]
+        as_of: Option<String>,
+        /// Graph mode: local, global, or hybrid
+        #[arg(long, default_value = "hybrid")]
+        mode: String,
+        /// Optional scope/namespace filter
+        #[arg(long)]
+        scope: Option<String>,
+        /// Max results
+        #[arg(long, default_value_t = 8)]
+        top_k: usize,
+        /// Emit JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Analyze Bi-Temporal Knowledge Graph beliefs, superseded facts, and contradictions
+    Contradictions {
+        /// Optional scope/namespace filter
+        #[arg(long)]
+        scope: Option<String>,
+        /// Emit JSON output
         #[arg(long)]
         json: bool,
     },
@@ -2054,6 +2110,127 @@ pub fn run_brain_command(paths: &StorePaths, cmd: BrainCommand) -> Result<()> {
                 ),
             }
         }
+        BrainCommand::Consolidate {
+            scope,
+            commit,
+            supersede_fragments,
+            json,
+        } => {
+            let cfg = crate::brain::ConsolidationConfig {
+                scope,
+                commit,
+                supersede_fragments,
+                ..crate::brain::ConsolidationConfig::default()
+            };
+            let report = crate::brain::consolidate_memories_sleep(paths, &cfg)?;
+            if json {
+                return print_json(&report);
+            }
+            let mode_label = if report.dry_run { "dry-run" } else { "commit" };
+            println!(
+                "Sleep consolidation ({mode_label}): active_memories={}, clusters_found={}, cards_created={}, stale_candidates={}",
+                report.total_active_memories,
+                report.clusters_found,
+                report.cards_created,
+                report.stale_candidates_count
+            );
+            for (idx, card) in report.cards.iter().enumerate() {
+                let committed = card.committed_memory_id.as_deref().unwrap_or("preview");
+                println!(
+                    "{}. [{committed}] ({}, scope={}, sources={}, avg_sim={:.2}) {}",
+                    idx + 1,
+                    card.kind.as_str(),
+                    card.namespace,
+                    card.source_memory_ids.len(),
+                    card.avg_similarity,
+                    card.title
+                );
+                println!("   {}", one_line_snippet(&card.content, SNIPPET_MAX_CHARS));
+            }
+            let stale: Vec<&crate::brain::RetentionScore> = report
+                .retention_scores
+                .iter()
+                .filter(|item| item.stale_candidate)
+                .take(10)
+                .collect();
+            if !stale.is_empty() {
+                println!("\nStale memory candidates (top {}):", stale.len());
+                for item in stale {
+                    println!(
+                        "  - [{}] ({}, retention={:.2}, age={:.1}d) {}",
+                        item.memory_id,
+                        item.namespace,
+                        item.retention,
+                        item.age_days,
+                        item.title
+                    );
+                }
+            }
+            Ok(())
+        }
+        BrainCommand::Skills { scope, save, json } => {
+            let skills = crate::brain::mine_procedural_skills(paths, scope.as_deref(), None)?;
+            let saved_path = if save {
+                Some(crate::brain::save_mined_skills(paths, &skills)?)
+            } else {
+                None
+            };
+            if json {
+                return print_json(&json!({
+                    "scope": scope,
+                    "saved": save,
+                    "saved_path": saved_path.as_ref().map(|p| p.display().to_string()),
+                    "count": skills.len(),
+                    "skills": skills,
+                }));
+            }
+            if let Some(path) = &saved_path {
+                println!(
+                    "Saved {} procedural skill playbook(s) to {}",
+                    skills.len(),
+                    path.display()
+                );
+            }
+            if skills.is_empty() {
+                println!("No procedural skill playbooks mined.");
+                return Ok(());
+            }
+            println!("Mined procedural skill playbooks ({}):", skills.len());
+            for (idx, skill) in skills.iter().enumerate() {
+                println!(
+                    "{}. [{}] (scope={}, confidence={:.2}, evidence={}) {}",
+                    idx + 1,
+                    skill.id,
+                    skill.scope,
+                    skill.confidence,
+                    skill.evidence_memory_ids.len(),
+                    skill.title
+                );
+                if !skill.trigger_keywords.is_empty() {
+                    println!("   triggers: {}", skill.trigger_keywords.join(", "));
+                }
+                for (step_idx, step) in skill.steps.iter().take(5).enumerate() {
+                    println!(
+                        "   {}. {}",
+                        step_idx + 1,
+                        one_line_snippet(step, SNIPPET_MAX_CHARS)
+                    );
+                }
+                if !skill.pitfalls.is_empty() {
+                    println!(
+                        "   pitfalls: {}",
+                        skill
+                            .pitfalls
+                            .iter()
+                            .take(3)
+                            .map(|p| one_line_snippet(p, SNIPPET_MAX_CHARS))
+                            .collect::<Vec<_>>()
+                            .join(" | ")
+                    );
+                }
+            }
+            Ok(())
+        }
     }
 }
 
@@ -2639,6 +2816,104 @@ pub fn run_graph_command(paths: &StorePaths, cmd: GraphCommand) -> Result<()> {
                 report.claims_removed,
                 report.total_communities
             );
+            Ok(())
+        }
+        GraphCommand::TimeTravel {
+            query,
+            as_of,
+            mode,
+            scope,
+            top_k,
+            json,
+        } => {
+            let req = GraphQueryRequest {
+                query,
+                mode,
+                top_k,
+                namespace: scope,
+                ..GraphQueryRequest::default()
+            };
+            let resp =
+                crate::graphrag::query_graph_bitemporal(paths, &req, as_of.as_deref(), None)?;
+            if json {
+                return print_json(&resp);
+            }
+            let as_of_label = as_of
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("current active beliefs");
+            println!(
+                "Bi-Temporal GraphRAG query [{}] as_of={as_of_label} in {} ms: {} entities, {} edges, {} communities, {} supporting chunks",
+                resp.mode,
+                resp.elapsed_ms,
+                resp.matched_entities.len(),
+                resp.subgraph_edges.len(),
+                resp.matched_communities.len(),
+                resp.supporting_chunks.len()
+            );
+            if !resp.synthesis_en.trim().is_empty() {
+                println!("\n{}", resp.synthesis_en.trim());
+            }
+            if !resp.matched_entities.is_empty() {
+                let names = resp
+                    .matched_entities
+                    .iter()
+                    .take(10)
+                    .map(|e| format!("{} ({})", e.name, e.entity_type.as_str()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                println!("\nEntities: {names}");
+            }
+            if !resp.supporting_chunks.is_empty() {
+                println!(
+                    "Packed context: {} chunks (~{}/{} tokens)",
+                    resp.packed_context.chunks_included,
+                    resp.packed_context.token_estimate,
+                    resp.packed_context.budget_tokens
+                );
+            }
+            Ok(())
+        }
+        GraphCommand::Contradictions { scope, json } => {
+            let scope_slice: Option<Vec<String>> = scope
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| vec![s.to_string()]);
+            let report = crate::graphrag::graph_bitemporal_report(paths, scope_slice.as_deref())?;
+            if json {
+                return print_json(&report);
+            }
+            println!(
+                "Bi-Temporal belief analysis (analyzed_at={}): total_facts={}, active={}, superseded={}, disputed={}, contradictions={}",
+                report.analyzed_at,
+                report.total_facts,
+                report.active_facts,
+                report.superseded_facts,
+                report.disputed_facts,
+                report.contradictions.len()
+            );
+            if report.contradictions.is_empty() {
+                println!("No belief contradictions detected.");
+                return Ok(());
+            }
+            for (idx, item) in report.contradictions.iter().enumerate() {
+                println!(
+                    "{}. [{}] {} --[{}]--> {} vs {} ({})",
+                    idx + 1,
+                    item.id,
+                    item.subject_name,
+                    item.relation_family,
+                    item.older_target,
+                    item.newer_target,
+                    item.resolution
+                );
+                println!(
+                    "   {}",
+                    one_line_snippet(&item.explanation_en, SNIPPET_MAX_CHARS)
+                );
+            }
             Ok(())
         }
     }
@@ -7403,6 +7678,404 @@ mod tests {
                 doc_ids: vec![changed_id],
                 removed_ids: Vec::new(),
                 json: true,
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn test_graph_time_travel_and_contradictions_parse_and_execute() {
+        TestCli::command().debug_assert();
+
+        let parsed_tt = TestCli::try_parse_from([
+            "panyaforge",
+            "graph",
+            "time-travel",
+            "Postgres migration",
+            "--as-of",
+            "2026-02-01",
+            "--mode",
+            "local",
+            "--scope",
+            "ops",
+            "--top-k",
+            "5",
+            "--json",
+        ])
+        .unwrap();
+        match parsed_tt.cmd {
+            TestRoot::Graph {
+                cmd:
+                    GraphCommand::TimeTravel {
+                        query,
+                        as_of,
+                        mode,
+                        scope,
+                        top_k,
+                        json,
+                    },
+            } => {
+                assert_eq!(query, "Postgres migration");
+                assert_eq!(as_of.as_deref(), Some("2026-02-01"));
+                assert_eq!(mode, "local");
+                assert_eq!(scope.as_deref(), Some("ops"));
+                assert_eq!(top_k, 5);
+                assert!(json);
+            }
+            other => panic!("unexpected parsed graph time-travel: {other:?}"),
+        }
+
+        let parsed_tt_defaults =
+            TestCli::try_parse_from(["panyaforge", "graph", "time-travel", "Rust"]).unwrap();
+        match parsed_tt_defaults.cmd {
+            TestRoot::Graph {
+                cmd:
+                    GraphCommand::TimeTravel {
+                        query,
+                        as_of,
+                        mode,
+                        scope,
+                        top_k,
+                        json,
+                    },
+            } => {
+                assert_eq!(query, "Rust");
+                assert!(as_of.is_none());
+                assert_eq!(mode, "hybrid");
+                assert!(scope.is_none());
+                assert_eq!(top_k, 8);
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed graph time-travel defaults: {other:?}"),
+        }
+
+        let parsed_contra = TestCli::try_parse_from([
+            "panyaforge",
+            "graph",
+            "contradictions",
+            "--scope",
+            "ops",
+            "--json",
+        ])
+        .unwrap();
+        match parsed_contra.cmd {
+            TestRoot::Graph {
+                cmd: GraphCommand::Contradictions { scope, json },
+            } => {
+                assert_eq!(scope.as_deref(), Some("ops"));
+                assert!(json);
+            }
+            other => panic!("unexpected parsed graph contradictions: {other:?}"),
+        }
+
+        let parsed_contra_defaults =
+            TestCli::try_parse_from(["panyaforge", "graph", "contradictions"]).unwrap();
+        match parsed_contra_defaults.cmd {
+            TestRoot::Graph {
+                cmd: GraphCommand::Contradictions { scope, json },
+            } => {
+                assert!(scope.is_none());
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed graph contradictions defaults: {other:?}"),
+        }
+
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        brain::remember(
+            &paths,
+            RememberRequest {
+                content: "PanyaForge uses SQLite for primary event storage.".to_string(),
+                title: Some("Initial Storage".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("ops".to_string()),
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+        brain::remember(
+            &paths,
+            RememberRequest {
+                content: "PanyaForge migrated from SQLite and now uses Postgres for storage."
+                    .to_string(),
+                title: Some("Storage Migration".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("ops".to_string()),
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+        brain::ingest_brain(&paths, &BrainIngestConfig::default()).unwrap();
+        run_graph_command(&paths, GraphCommand::Build { json: false }).unwrap();
+
+        run_graph_command(
+            &paths,
+            GraphCommand::TimeTravel {
+                query: "Postgres".to_string(),
+                as_of: None,
+                mode: "hybrid".to_string(),
+                scope: Some("ops".to_string()),
+                top_k: 5,
+                json: false,
+            },
+        )
+        .unwrap();
+        run_graph_command(
+            &paths,
+            GraphCommand::TimeTravel {
+                query: "Postgres".to_string(),
+                as_of: Some("2099-12-31".to_string()),
+                mode: "local".to_string(),
+                scope: Some("ops".to_string()),
+                top_k: 5,
+                json: true,
+            },
+        )
+        .unwrap();
+        assert!(run_graph_command(
+            &paths,
+            GraphCommand::TimeTravel {
+                query: "Postgres".to_string(),
+                as_of: Some("not-a-valid-date".to_string()),
+                mode: "hybrid".to_string(),
+                scope: None,
+                top_k: 5,
+                json: false,
+            },
+        )
+        .is_err());
+
+        run_graph_command(
+            &paths,
+            GraphCommand::Contradictions {
+                scope: None,
+                json: false,
+            },
+        )
+        .unwrap();
+        run_graph_command(
+            &paths,
+            GraphCommand::Contradictions {
+                scope: Some("ops".to_string()),
+                json: true,
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn test_brain_consolidate_command_parse_and_execute() {
+        TestCli::command().debug_assert();
+
+        let parsed = TestCli::try_parse_from([
+            "panyaforge",
+            "brain",
+            "consolidate",
+            "--scope",
+            "ops",
+            "--commit",
+            "--supersede-fragments",
+            "--json",
+        ])
+        .unwrap();
+        match parsed.cmd {
+            TestRoot::Brain {
+                cmd:
+                    BrainCommand::Consolidate {
+                        scope,
+                        commit,
+                        supersede_fragments,
+                        json,
+                    },
+            } => {
+                assert_eq!(scope.as_deref(), Some("ops"));
+                assert!(commit);
+                assert!(supersede_fragments);
+                assert!(json);
+            }
+            other => panic!("unexpected parsed brain consolidate: {other:?}"),
+        }
+
+        let parsed_defaults =
+            TestCli::try_parse_from(["panyaforge", "brain", "consolidate"]).unwrap();
+        match parsed_defaults.cmd {
+            TestRoot::Brain {
+                cmd:
+                    BrainCommand::Consolidate {
+                        scope,
+                        commit,
+                        supersede_fragments,
+                        json,
+                    },
+            } => {
+                assert!(scope.is_none());
+                assert!(!commit);
+                assert!(!supersede_fragments);
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed brain consolidate defaults: {other:?}"),
+        }
+
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        brain::remember(
+            &paths,
+            RememberRequest {
+                content: "Fixed Postgres connection pool timeout on replica failover by enabling pool health checks and retry backoff."
+                    .to_string(),
+                title: Some("Postgres Pool Failover Timeout".to_string()),
+                kind: Some(MemoryKind::BugFix),
+                namespace: Some("ops".to_string()),
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+        brain::remember(
+            &paths,
+            RememberRequest {
+                content: "Postgres connection pool timeout during replica failover resolved with pool health checks and retry backoff."
+                    .to_string(),
+                title: Some("Postgres Pool Failover Retry".to_string()),
+                kind: Some(MemoryKind::BugFix),
+                namespace: Some("ops".to_string()),
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        run_brain_command(
+            &paths,
+            BrainCommand::Consolidate {
+                scope: Some("ops".to_string()),
+                commit: false,
+                supersede_fragments: false,
+                json: false,
+            },
+        )
+        .unwrap();
+        run_brain_command(
+            &paths,
+            BrainCommand::Consolidate {
+                scope: Some("ops".to_string()),
+                commit: false,
+                supersede_fragments: false,
+                json: true,
+            },
+        )
+        .unwrap();
+        let before_commit = brain::list_active_memories(&paths, Some("ops")).unwrap();
+        assert_eq!(before_commit.len(), 2);
+
+        run_brain_command(
+            &paths,
+            BrainCommand::Consolidate {
+                scope: Some("ops".to_string()),
+                commit: true,
+                supersede_fragments: false,
+                json: true,
+            },
+        )
+        .unwrap();
+        let after_commit = brain::list_active_memories(&paths, Some("ops")).unwrap();
+        assert!(after_commit.len() >= 3);
+    }
+
+    #[test]
+    fn test_brain_skills_command_parse_and_execute() {
+        TestCli::command().debug_assert();
+
+        let parsed = TestCli::try_parse_from([
+            "panyaforge",
+            "brain",
+            "skills",
+            "--scope",
+            "ops",
+            "--save",
+            "--json",
+        ])
+        .unwrap();
+        match parsed.cmd {
+            TestRoot::Brain {
+                cmd: BrainCommand::Skills { scope, save, json },
+            } => {
+                assert_eq!(scope.as_deref(), Some("ops"));
+                assert!(save);
+                assert!(json);
+            }
+            other => panic!("unexpected parsed brain skills: {other:?}"),
+        }
+
+        let parsed_defaults = TestCli::try_parse_from(["panyaforge", "brain", "skills"]).unwrap();
+        match parsed_defaults.cmd {
+            TestRoot::Brain {
+                cmd: BrainCommand::Skills { scope, save, json },
+            } => {
+                assert!(scope.is_none());
+                assert!(!save);
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed brain skills defaults: {other:?}"),
+        }
+
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        brain::remember(
+            &paths,
+            RememberRequest {
+                content: "Step 1: Verify Postgres replica health checks before failover. Always enable connection retry backoff. Avoid skipping timeout alerts."
+                    .to_string(),
+                title: Some("Postgres Failover Runbook".to_string()),
+                kind: Some(MemoryKind::Procedural),
+                namespace: Some("ops".to_string()),
+                tags: vec!["postgres".to_string(), "failover".to_string()],
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+        brain::remember(
+            &paths,
+            RememberRequest {
+                content: "Fixed Postgres failover pool exhaustion by ensuring retry backoff and connection health checks. Never leave idle pool connections unchecked."
+                    .to_string(),
+                title: Some("Postgres Pool Failover Fix".to_string()),
+                kind: Some(MemoryKind::BugFix),
+                namespace: Some("ops".to_string()),
+                tags: vec!["postgres".to_string(), "failover".to_string()],
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        run_brain_command(
+            &paths,
+            BrainCommand::Skills {
+                scope: Some("ops".to_string()),
+                save: false,
+                json: false,
+            },
+        )
+        .unwrap();
+        assert!(!brain::skills_file_path(&paths).exists());
+
+        run_brain_command(
+            &paths,
+            BrainCommand::Skills {
+                scope: Some("ops".to_string()),
+                save: true,
+                json: true,
+            },
+        )
+        .unwrap();
+        assert!(brain::skills_file_path(&paths).exists());
+        let saved = brain::load_mined_skills(&paths, None).unwrap();
+        assert!(!saved.is_empty());
+
+        run_brain_command(
+            &paths,
+            BrainCommand::Skills {
+                scope: None,
+                save: false,
+                json: false,
             },
         )
         .unwrap();

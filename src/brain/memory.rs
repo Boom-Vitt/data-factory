@@ -523,6 +523,41 @@ fn recall_inner(
     Ok(hits)
 }
 
+/// Increments `access_count` and updates `last_accessed_at` to `Utc::now()` for
+/// the given active memory IDs, reinforcing their Ebbinghaus retention stability.
+/// Returns the number of memories updated (no disk write when 0 matched).
+pub fn touch_memory_access(paths: &StorePaths, memory_ids: &[String]) -> Result<usize> {
+    let target_ids: HashSet<&str> = memory_ids
+        .iter()
+        .map(|id| id.trim())
+        .filter(|id| !id.is_empty())
+        .collect();
+    if target_ids.is_empty() {
+        return Ok(0);
+    }
+
+    let mut items = load_all_memories(paths)?;
+    if items.is_empty() {
+        return Ok(0);
+    }
+
+    let now_str = Utc::now().to_rfc3339();
+    let mut updated = 0usize;
+    for item in &mut items {
+        if target_ids.contains(item.id.as_str()) {
+            item.access_count = item.access_count.saturating_add(1);
+            item.last_accessed_at = Some(now_str.clone());
+            updated += 1;
+        }
+    }
+
+    if updated > 0 {
+        save_all_memories(paths, &items)?;
+    }
+
+    Ok(updated)
+}
+
 /// Remove a memory by ID. Returns `Ok(true)` if an item was deleted.
 pub fn forget(paths: &StorePaths, id: &str) -> Result<bool> {
     let target = id.trim();
@@ -5391,5 +5426,142 @@ mod tests {
         assert!(all_md.contains("Active alpha memory body"));
         assert!(all_md.contains("Active beta memory body"));
         assert!(all_md.contains("DO_NOT_LEAK"));
+    }
+
+    #[test]
+    fn test_touch_memory_access_increments_count_and_updates_timestamp() {
+        let (_dir, paths) = test_paths();
+
+        let m1 = remember(
+            &paths,
+            RememberRequest {
+                title: Some("Alpha memory".to_string()),
+                content: "Remember alpha Ebbinghaus reinforcement".to_string(),
+                namespace: Some("engineering".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let m2 = remember(
+            &paths,
+            RememberRequest {
+                title: Some("Beta memory".to_string()),
+                content: "Remember beta Ebbinghaus reinforcement".to_string(),
+                namespace: Some("engineering".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert_eq!(m1.access_count, 0);
+        assert!(m1.last_accessed_at.is_none());
+        assert_eq!(m2.access_count, 0);
+        assert!(m2.last_accessed_at.is_none());
+
+        // Duplicate, whitespace-padded, and empty IDs are deduplicated/ignored so m1 increments once.
+        let updated = touch_memory_access(
+            &paths,
+            &[
+                m1.id.clone(),
+                m1.id.clone(),
+                format!("  {}  ", m1.id),
+                String::new(),
+                "   ".to_string(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(updated, 1);
+
+        let reloaded = load_all_memories(&paths).unwrap();
+        let reloaded_m1 = reloaded.iter().find(|item| item.id == m1.id).unwrap();
+        let reloaded_m2 = reloaded.iter().find(|item| item.id == m2.id).unwrap();
+        assert_eq!(reloaded_m1.access_count, 1);
+        let first_ts = reloaded_m1
+            .last_accessed_at
+            .as_deref()
+            .expect("last_accessed_at should be set");
+        assert!(DateTime::parse_from_rfc3339(first_ts).is_ok());
+        assert_eq!(reloaded_m2.access_count, 0);
+        assert!(reloaded_m2.last_accessed_at.is_none());
+
+        // Touching both increments m1 to 2 and m2 to 1.
+        let updated_both = touch_memory_access(&paths, &[m1.id.clone(), m2.id.clone()]).unwrap();
+        assert_eq!(updated_both, 2);
+
+        let reloaded_after = load_all_memories(&paths).unwrap();
+        let final_m1 = reloaded_after.iter().find(|item| item.id == m1.id).unwrap();
+        let final_m2 = reloaded_after.iter().find(|item| item.id == m2.id).unwrap();
+        assert_eq!(final_m1.access_count, 2);
+        assert!(final_m1
+            .last_accessed_at
+            .as_deref()
+            .and_then(|ts| DateTime::parse_from_rfc3339(ts).ok())
+            .is_some());
+        assert_eq!(final_m2.access_count, 1);
+        assert!(final_m2
+            .last_accessed_at
+            .as_deref()
+            .and_then(|ts| DateTime::parse_from_rfc3339(ts).ok())
+            .is_some());
+    }
+
+    #[test]
+    fn test_touch_memory_access_noop_on_unknown_or_empty_ids() {
+        let (_dir, paths) = test_paths();
+
+        // On an empty store, empty/blank/unknown IDs return 0 and never create memories.jsonl.
+        assert_eq!(touch_memory_access(&paths, &[]).unwrap(), 0);
+        assert_eq!(
+            touch_memory_access(&paths, &[String::new(), "   ".to_string()]).unwrap(),
+            0
+        );
+        assert_eq!(
+            touch_memory_access(&paths, &["mem-nonexistent".to_string()]).unwrap(),
+            0
+        );
+        assert!(!memories_file(&paths).exists());
+
+        // Empty/blank IDs return Ok(0) with zero disk I/O (even if memories.jsonl is unreadable).
+        let (_bad_dir, bad_paths) = test_paths();
+        fs::create_dir_all(memories_file(&bad_paths)).unwrap();
+        assert_eq!(touch_memory_access(&bad_paths, &[]).unwrap(), 0);
+        assert_eq!(
+            touch_memory_access(&bad_paths, &[String::new(), "\t ".to_string()]).unwrap(),
+            0
+        );
+
+        // On a populated store, unknown or empty IDs leave memories.jsonl untouched.
+        let m1 = remember(
+            &paths,
+            RememberRequest {
+                title: Some("Untouched memory".to_string()),
+                content: "Should remain unchanged when unknown IDs are touched".to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let before_bytes = fs::read(memories_file(&paths)).unwrap();
+
+        assert_eq!(touch_memory_access(&paths, &[]).unwrap(), 0);
+        assert_eq!(
+            touch_memory_access(&paths, &[String::new(), "   ".to_string()]).unwrap(),
+            0
+        );
+        assert_eq!(
+            touch_memory_access(
+                &paths,
+                &["mem-unknown-1".to_string(), "mem-unknown-2".to_string()],
+            )
+            .unwrap(),
+            0
+        );
+
+        let after_bytes = fs::read(memories_file(&paths)).unwrap();
+        assert_eq!(before_bytes, after_bytes);
+
+        let reloaded = load_all_memories(&paths).unwrap();
+        let stored = reloaded.iter().find(|item| item.id == m1.id).unwrap();
+        assert_eq!(stored.access_count, 0);
+        assert!(stored.last_accessed_at.is_none());
     }
 }

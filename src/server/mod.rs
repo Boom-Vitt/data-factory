@@ -163,10 +163,11 @@ pub async fn localhost_origin_guard(req: Request, next: Next) -> Response {
     next.run(req).await
 }
 
-const READ_ONLY_POST_PATHS: [&str; 12] = [
+const READ_ONLY_POST_PATHS: [&str; 13] = [
     "/api/rag/query",
     "/api/rag/pack",
     "/api/graph/query",
+    "/api/graph/time-travel",
     "/api/brain/recall",
     "/api/brain/start",
     "/api/brain/verify-quote",
@@ -178,12 +179,13 @@ const READ_ONLY_POST_PATHS: [&str; 12] = [
     "/api/hf/license-check",
 ];
 
-const GUEST_ADMIN_PATH_PREFIXES: [&str; 5] = [
+const GUEST_ADMIN_PATH_PREFIXES: [&str; 6] = [
     "/api/brain/tokens",
     "/api/brain/exclude",
     "/api/brain/drafts",
     "/api/brain/watch",
     "/api/graph/patch",
+    "/api/brain/consolidate",
 ];
 
 fn matches_path_prefix(path: &str, prefix: &str) -> bool {
@@ -270,7 +272,7 @@ pub async fn bearer_auth_middleware(
 
         if is_guest_admin_path(&path) {
             return ApiError::forbidden(
-                "Forbidden: guest tokens cannot access admin token, exclude, draft, watch, or graph patch endpoints",
+                "Forbidden: guest tokens cannot access admin token, exclude, draft, watch, graph patch, or consolidation endpoints",
             )
             .into_response();
         }
@@ -376,6 +378,9 @@ async fn capabilities_handler() -> Json<serde_json::Value> {
             "incremental_graph_patch": true,
             "live_vault_watcher": true,
             "multi_agent_blackboard": true,
+            "bitemporal_belief_revision": true,
+            "sleep_consolidation": true,
+            "procedural_skill_mining": true,
         },
     }))
 }
@@ -742,6 +747,9 @@ mod tests {
         assert_eq!(body["governance"]["incremental_graph_patch"], true);
         assert_eq!(body["governance"]["live_vault_watcher"], true);
         assert_eq!(body["governance"]["multi_agent_blackboard"], true);
+        assert_eq!(body["governance"]["bitemporal_belief_revision"], true);
+        assert_eq!(body["governance"]["sleep_consolidation"], true);
+        assert_eq!(body["governance"]["procedural_skill_mining"], true);
 
         server.abort();
     }
@@ -760,6 +768,7 @@ mod tests {
             .route("/mcp", post(|| async { Json(json!({ "ok": true })) }))
             .route("/api/brain/overview", get(echo_auth_handler))
             .route("/api/rag/query", post(echo_auth_handler))
+            .route("/api/graph/time-travel", post(echo_auth_handler))
             .route(
                 "/api/brain/remember",
                 post(echo_auth_handler).options(|| async { StatusCode::NO_CONTENT }),
@@ -776,6 +785,7 @@ mod tests {
             )
             .route("/api/brain/watch/sync", post(echo_auth_handler))
             .route("/api/graph/patch", post(echo_auth_handler))
+            .route("/api/brain/consolidate", post(echo_auth_handler))
             .route(
                 "/api/brain/blackboard",
                 get(echo_auth_handler).post(echo_auth_handler),
@@ -930,14 +940,20 @@ mod tests {
         assert_eq!(body["auth"]["Guest"]["token_id"], ro_created.record.id);
         assert_eq!(body["auth"]["Guest"]["permission"], "read_only");
 
-        // ReadOnly guest is allowed on read-only POST query endpoints like /api/rag/query
-        let resp = client
-            .post(format!("{base}/api/rag/query"))
-            .header("Authorization", ro_auth.as_str())
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        // ReadOnly guest is allowed on read-only POST query endpoints like /api/rag/query and /api/graph/time-travel
+        for ro_post_path in ["/api/rag/query", "/api/graph/time-travel"] {
+            let resp = client
+                .post(format!("{base}{ro_post_path}"))
+                .header("Authorization", ro_auth.as_str())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                reqwest::StatusCode::OK,
+                "read-only guest must be allowed on {ro_post_path}"
+            );
+        }
 
         // ReadOnly guest is blocked on mutating write endpoints like /api/brain/remember
         let resp = client
@@ -995,7 +1011,7 @@ mod tests {
             );
         }
 
-        // Both ReadOnly and ReadWrite guests are blocked on admin token/exclude/drafts/watch/graph-patch endpoints
+        // Both ReadOnly and ReadWrite guests are blocked on admin token/exclude/drafts/watch/graph-patch/consolidate endpoints
         for auth in [ro_auth.as_str(), rw_auth.as_str()] {
             for admin_get_path in ["/api/brain/tokens", "/api/brain/watch"] {
                 let resp = client
@@ -1018,6 +1034,7 @@ mod tests {
                 "/api/brain/watch",
                 "/api/brain/watch/sync",
                 "/api/graph/patch",
+                "/api/brain/consolidate",
             ] {
                 let resp = client
                     .post(format!("{base}{admin_path}"))

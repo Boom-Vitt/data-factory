@@ -4,12 +4,14 @@
 //! combining scoped standing rules, the highest-value task-matched lesson, recent
 //! bug fixes, pending draft count, and MCP tool usage instructions.
 
+use crate::brain::consolidate::{mine_procedural_skills, SkillPlaybook};
 use crate::brain::memory::{
     find_potential_conflicts, list_active_memories, verify_quote_in_sources,
 };
 use crate::brain::types::{MemoryItem, MemoryKind};
 use crate::collect::{read_bounded_line, BoundedLineRead, MAX_JSONL_LINE_BYTES};
 use crate::config::{truncate_chars, StorePaths};
+use crate::graphrag::{graph::load_graph, graph_bitemporal_report};
 use crate::preprocess::quality::estimate_tokens;
 use crate::rag::tokenizer::tokenize;
 use crate::redact::redact;
@@ -33,6 +35,9 @@ const COMPACT_PROMPT_MIN_TOKENS: usize = 128;
 const COMPACT_PROMPT_MAX_TOKENS: usize = 2_000;
 const COMPACT_SCOPE_MAX_CHARS: usize = 64;
 const COMPACT_DRIFT_TITLE_MAX_CHARS: usize = 48;
+const MAX_START_CHARS: usize = 12_000;
+const SKILL_TIP_TITLE_MAX_CHARS: usize = 80;
+const SKILL_TIP_DETAIL_MAX_CHARS: usize = 160;
 
 /// Request payload for building a Second Brain session-start briefing.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -170,16 +175,34 @@ pub fn build_brain_start(
     .collect();
 
     let pending_drafts_count = count_pending_drafts(paths);
-    let conflicts_count = count_scoped_conflicts(paths, requested_scope, allowed_scopes.as_deref());
+    let graph_contradictions_count =
+        count_scoped_bitemporal_contradictions(paths, allowed_scopes.as_deref());
+    let conflicts_count = count_scoped_conflicts(paths, requested_scope, allowed_scopes.as_deref())
+        .saturating_add(graph_contradictions_count);
+    let matched_skill = select_matched_skill_playbook(
+        paths,
+        &effective_scope,
+        allowed_scopes.as_deref(),
+        task_text,
+        &task_tokens,
+    );
     let use_thai = should_render_thai(req);
     let instructions = build_instructions(&effective_scope, pending_drafts_count, use_thai);
-    let rendered_markdown = render_markdown(
+    let mut rendered_markdown = render_markdown(
         &standing_rules,
         top_lesson.as_ref(),
         &recent_bug_fixes,
         &instructions,
         use_thai,
     );
+    if graph_contradictions_count > 0 {
+        let notice = format_bitemporal_contradiction_notice(graph_contradictions_count, use_thai);
+        append_section_within_budget(&mut rendered_markdown, &notice, MAX_START_CHARS);
+    }
+    if let Some(skill) = matched_skill.as_ref() {
+        let tip = format_matched_skill_tip(skill, use_thai);
+        append_section_within_budget(&mut rendered_markdown, &tip, MAX_START_CHARS);
+    }
 
     Ok(BrainStartBriefing {
         scope: effective_scope,
@@ -486,6 +509,185 @@ fn count_scoped_conflicts(
 
     find_potential_conflicts(paths, None, DEFAULT_CONFLICT_THRESHOLD)
         .map_or(0, |conflicts| conflicts.len())
+}
+
+fn count_scoped_bitemporal_contradictions(
+    paths: &StorePaths,
+    allowed_scopes: Option<&[String]>,
+) -> usize {
+    if load_graph(paths).ok().flatten().is_none() {
+        return 0;
+    }
+    graph_bitemporal_report(paths, allowed_scopes)
+        .map_or(0, |analysis| analysis.contradictions.len())
+}
+
+fn sanitize_confidence(value: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+fn skill_lexical_overlap(task_tokens: &HashSet<String>, skill: &SkillPlaybook) -> usize {
+    if task_tokens.is_empty() {
+        return 0;
+    }
+    let mut combined = String::with_capacity(skill.title.len() + 128);
+    combined.push_str(&skill.title);
+    for kw in &skill.trigger_keywords {
+        combined.push(' ');
+        combined.push_str(kw);
+    }
+    for step in &skill.steps {
+        combined.push(' ');
+        combined.push_str(step);
+    }
+    for pitfall in &skill.pitfalls {
+        combined.push(' ');
+        combined.push_str(pitfall);
+    }
+    let skill_tokens: HashSet<String> = tokenize(&combined).into_iter().collect();
+    task_tokens
+        .iter()
+        .filter(|tok| skill_tokens.contains(*tok))
+        .count()
+}
+
+fn select_matched_skill_playbook(
+    paths: &StorePaths,
+    scope: &str,
+    allowed_scopes: Option<&[String]>,
+    task_text: &str,
+    task_tokens: &HashSet<String>,
+) -> Option<SkillPlaybook> {
+    let mut skills = mine_procedural_skills(paths, Some(scope), allowed_scopes).ok()?;
+    if skills.is_empty() {
+        return None;
+    }
+
+    if !task_text.is_empty() && !task_tokens.is_empty() {
+        let mut scored: Vec<(usize, SkillPlaybook)> = skills
+            .into_iter()
+            .filter_map(|skill| {
+                let overlap = skill_lexical_overlap(task_tokens, &skill);
+                (overlap > 0).then_some((overlap, skill))
+            })
+            .collect();
+        scored.sort_by(|(ov_a, a), (ov_b, b)| {
+            ov_b.cmp(ov_a)
+                .then_with(|| {
+                    sanitize_confidence(b.confidence).total_cmp(&sanitize_confidence(a.confidence))
+                })
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        return scored.into_iter().next().map(|(_, skill)| skill);
+    }
+
+    skills.sort_by(|a, b| {
+        sanitize_confidence(b.confidence)
+            .total_cmp(&sanitize_confidence(a.confidence))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    skills.into_iter().next()
+}
+
+fn format_bitemporal_contradiction_notice(count: usize, use_thai: bool) -> String {
+    if use_thai {
+        format!(
+            "⚠️ พบข้อขัดแย้งความเชื่อในกราฟความรู้ {count} รายการ — เรียกใช้ panyaforge_graph_time_travel เพื่อตรวจสอบและแก้ไข"
+        )
+    } else {
+        let noun = if count == 1 {
+            "contradiction"
+        } else {
+            "contradictions"
+        };
+        format!(
+            "⚠️ {count} belief {noun} detected in Knowledge Graph — call panyaforge_graph_time_travel to resolve"
+        )
+    }
+}
+
+fn format_matched_skill_tip(skill: &SkillPlaybook, use_thai: bool) -> String {
+    let raw_title = sanitize_inline(&skill.title);
+    let title = if raw_title.is_empty() {
+        "Procedural Playbook".to_string()
+    } else {
+        truncate_chars(&raw_title, SKILL_TIP_TITLE_MAX_CHARS)
+    };
+    let conf_pct = format!("{:.0}%", sanitize_confidence(skill.confidence) * 100.0);
+
+    let steps_preview: Vec<String> = skill
+        .steps
+        .iter()
+        .map(String::as_str)
+        .map(sanitize_inline)
+        .filter(|s| !s.is_empty())
+        .take(2)
+        .collect();
+    let detail_raw = if !steps_preview.is_empty() {
+        steps_preview.join(" -> ")
+    } else {
+        let pitfalls_preview: Vec<String> = skill
+            .pitfalls
+            .iter()
+            .map(String::as_str)
+            .map(sanitize_inline)
+            .filter(|p| !p.is_empty())
+            .take(2)
+            .collect();
+        if !pitfalls_preview.is_empty() {
+            pitfalls_preview.join("; ")
+        } else {
+            skill
+                .trigger_keywords
+                .iter()
+                .map(String::as_str)
+                .map(sanitize_inline)
+                .filter(|k| !k.is_empty())
+                .take(4)
+                .collect::<Vec<String>>()
+                .join(", ")
+        }
+    };
+    let detail = truncate_chars(&detail_raw, SKILL_TIP_DETAIL_MAX_CHARS);
+
+    if use_thai {
+        let second_line = if detail.is_empty() {
+            "- แนวทาง: ดูคู่มือฉบับเต็มผ่าน panyaforge://brain/skills".to_string()
+        } else {
+            format!("- แนวทาง: {detail}")
+        };
+        format!(
+            "Matched Skill Playbook (คู่มือทักษะที่ตรงกับงาน): {title} ({conf_pct})\n{second_line}"
+        )
+    } else {
+        let second_line = if detail.is_empty() {
+            "- Tip: review full playbook via panyaforge://brain/skills".to_string()
+        } else {
+            format!("- Tip: {detail}")
+        };
+        format!("Matched Skill Playbook: {title} ({conf_pct})\n{second_line}")
+    }
+}
+
+fn append_section_within_budget(out: &mut String, section: &str, max_chars: usize) {
+    let trimmed = section.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let sep = if out.is_empty() { "" } else { "\n\n" };
+    let needed = out
+        .chars()
+        .count()
+        .saturating_add(sep.len())
+        .saturating_add(trimmed.chars().count());
+    if needed <= max_chars {
+        out.push_str(sep);
+        out.push_str(trimmed);
+    }
 }
 
 fn derive_fallback_title(content: &str) -> String {
@@ -2085,5 +2287,457 @@ mod tests {
             max_tokens_used > 1_000,
             "expected substantial content under 2000-token cap, got {max_tokens_used}"
         );
+    }
+
+    fn write_test_chunks(paths: &StorePaths, chunks: &[crate::brain::types::BrainChunk]) {
+        let mut buf = String::new();
+        for chunk in chunks {
+            let line = serde_json::to_string(chunk).expect("serialize chunk");
+            buf.push_str(&line);
+            buf.push('\n');
+        }
+        fs::write(crate::brain::ingest::chunks_file(paths), buf).expect("write chunks.jsonl");
+    }
+
+    fn sample_chunk(
+        id: &str,
+        doc_id: &str,
+        namespace: &str,
+        text: &str,
+        created_at: &str,
+    ) -> crate::brain::types::BrainChunk {
+        crate::brain::types::BrainChunk {
+            id: id.to_string(),
+            doc_id: doc_id.to_string(),
+            doc_title: format!("Doc {doc_id}"),
+            kind: crate::brain::types::BrainDocKind::Markdown,
+            namespace: namespace.to_string(),
+            source: "markdown".to_string(),
+            source_path: Some(format!("docs/{doc_id}.md")),
+            section: String::new(),
+            chunk_index: 0,
+            total_chunks: 1,
+            text: text.to_string(),
+            token_estimate: 16,
+            char_start: 0,
+            char_end: text.len(),
+            tags: Vec::new(),
+            created_at: created_at.to_string(),
+            content_hash: format!("chunk-hash-{id}"),
+        }
+    }
+
+    fn sample_graph_entity(
+        id: &str,
+        name: &str,
+        entity_type: crate::brain::types::EntityType,
+        namespace: &str,
+        doc_ids: &[&str],
+        chunk_ids: &[&str],
+    ) -> crate::brain::types::GraphEntity {
+        crate::brain::types::GraphEntity {
+            id: id.to_string(),
+            name: name.to_string(),
+            canonical_key: format!("{}:{}", entity_type.as_str(), name.to_ascii_lowercase()),
+            entity_type,
+            aliases: Vec::new(),
+            description: format!("{name} in {namespace}"),
+            namespaces: vec![namespace.to_string()],
+            source_doc_ids: doc_ids.iter().copied().map(ToString::to_string).collect(),
+            source_chunk_ids: chunk_ids.iter().copied().map(ToString::to_string).collect(),
+            mention_count: 1,
+            degree: 1,
+            pagerank: 0.2,
+            community_id: None,
+            first_seen: "2026-01-01T00:00:00Z".to_string(),
+            last_seen: "2026-06-01T00:00:00Z".to_string(),
+        }
+    }
+
+    fn sample_graph_edge(
+        id: &str,
+        endpoints: (&str, &str),
+        relation: &str,
+        evidence: &str,
+        chunk_id: &str,
+        ts: &str,
+    ) -> crate::brain::types::GraphEdge {
+        crate::brain::types::GraphEdge {
+            id: id.to_string(),
+            source_id: endpoints.0.to_string(),
+            target_id: endpoints.1.to_string(),
+            relation: relation.to_string(),
+            weight: 2.0,
+            evidence: vec![evidence.to_string()],
+            source_chunk_ids: vec![chunk_id.to_string()],
+            first_seen: ts.to_string(),
+            last_seen: ts.to_string(),
+        }
+    }
+
+    #[test]
+    fn test_brain_start_surfaces_bitemporal_contradiction_notice_scoped() {
+        use crate::brain::types::{EntityType, KnowledgeGraphSnapshot};
+
+        let dir = tempdir().expect("tempdir");
+        let paths = test_paths(&dir);
+
+        write_test_chunks(
+            &paths,
+            &[
+                sample_chunk(
+                    "chunk-ops-1",
+                    "doc-ops-1",
+                    "ops",
+                    "OpsService uses MySQL for storage.",
+                    "2026-01-01T00:00:00Z",
+                ),
+                sample_chunk(
+                    "chunk-ops-2",
+                    "doc-ops-2",
+                    "ops",
+                    "OpsService migrated from MySQL to PostgreSQL.",
+                    "2026-06-01T00:00:00Z",
+                ),
+                sample_chunk(
+                    "chunk-priv-1",
+                    "doc-priv-1",
+                    "private-ops",
+                    "PrivateSvc uses Redis for pubsub.",
+                    "2026-01-01T00:00:00Z",
+                ),
+                sample_chunk(
+                    "chunk-priv-2",
+                    "doc-priv-2",
+                    "private-ops",
+                    "PrivateSvc migrated from Redis to NATS.",
+                    "2026-06-01T00:00:00Z",
+                ),
+            ],
+        );
+
+        let snapshot = KnowledgeGraphSnapshot {
+            version: 1,
+            built_at: "2026-06-01T00:00:00Z".to_string(),
+            entities: vec![
+                sample_graph_entity(
+                    "e-ops-svc",
+                    "OpsService",
+                    EntityType::Project,
+                    "ops",
+                    &["doc-ops-1", "doc-ops-2"],
+                    &["chunk-ops-1", "chunk-ops-2"],
+                ),
+                sample_graph_entity(
+                    "e-ops-mysql",
+                    "MySQL",
+                    EntityType::Tool,
+                    "ops",
+                    &["doc-ops-1"],
+                    &["chunk-ops-1"],
+                ),
+                sample_graph_entity(
+                    "e-ops-postgres",
+                    "PostgreSQL",
+                    EntityType::Tool,
+                    "ops",
+                    &["doc-ops-2"],
+                    &["chunk-ops-2"],
+                ),
+                sample_graph_entity(
+                    "e-priv-svc",
+                    "PrivateSvc",
+                    EntityType::Project,
+                    "private-ops",
+                    &["doc-priv-1", "doc-priv-2"],
+                    &["chunk-priv-1", "chunk-priv-2"],
+                ),
+                sample_graph_entity(
+                    "e-priv-redis",
+                    "Redis",
+                    EntityType::Tool,
+                    "private-ops",
+                    &["doc-priv-1"],
+                    &["chunk-priv-1"],
+                ),
+                sample_graph_entity(
+                    "e-priv-nats",
+                    "NATS",
+                    EntityType::Tool,
+                    "private-ops",
+                    &["doc-priv-2"],
+                    &["chunk-priv-2"],
+                ),
+            ],
+            edges: vec![
+                sample_graph_edge(
+                    "edge-ops-1",
+                    ("e-ops-svc", "e-ops-mysql"),
+                    "USES",
+                    "OpsService uses MySQL",
+                    "chunk-ops-1",
+                    "2026-01-01T00:00:00Z",
+                ),
+                sample_graph_edge(
+                    "edge-ops-2",
+                    ("e-ops-svc", "e-ops-postgres"),
+                    "MIGRATED_TO",
+                    "OpsService migrated from MySQL to PostgreSQL",
+                    "chunk-ops-2",
+                    "2026-06-01T00:00:00Z",
+                ),
+                sample_graph_edge(
+                    "edge-priv-1",
+                    ("e-priv-svc", "e-priv-redis"),
+                    "USES",
+                    "PrivateSvc uses Redis",
+                    "chunk-priv-1",
+                    "2026-01-01T00:00:00Z",
+                ),
+                sample_graph_edge(
+                    "edge-priv-2",
+                    ("e-priv-svc", "e-priv-nats"),
+                    "MIGRATED_TO",
+                    "PrivateSvc migrated from Redis to NATS",
+                    "chunk-priv-2",
+                    "2026-06-01T00:00:00Z",
+                ),
+            ],
+            claims: Vec::new(),
+            communities: Vec::new(),
+        };
+        crate::graphrag::graph::save_graph(&paths, &snapshot).expect("save test graph");
+
+        // Guest scoped to "ops" sees only the 1 contradiction in "ops" (English).
+        let ops_en = build_brain_start(
+            &paths,
+            &BrainStartRequest {
+                scope: Some("ops".to_string()),
+                allowed_scopes: Some(vec!["ops".to_string()]),
+                lang: Some("en".to_string()),
+                ..Default::default()
+            },
+        )
+        .expect("build ops en briefing");
+        assert_eq!(ops_en.conflicts_count, 1);
+        assert!(
+            ops_en.rendered_markdown.contains(
+                "⚠️ 1 belief contradiction detected in Knowledge Graph — call panyaforge_graph_time_travel to resolve"
+            ),
+            "expected English bi-temporal contradiction notice, got: {}",
+            ops_en.rendered_markdown
+        );
+
+        // Thai rendering surfaces Thai contradiction notice with tool hint.
+        let ops_th = build_brain_start(
+            &paths,
+            &BrainStartRequest {
+                scope: Some("ops".to_string()),
+                allowed_scopes: Some(vec!["ops".to_string()]),
+                lang: Some("th".to_string()),
+                ..Default::default()
+            },
+        )
+        .expect("build ops th briefing");
+        assert_eq!(ops_th.conflicts_count, 1);
+        assert!(ops_th.rendered_markdown.contains("⚠️"));
+        assert!(ops_th.rendered_markdown.contains("ข้อขัดแย้งความเชื่อ"));
+        assert!(ops_th
+            .rendered_markdown
+            .contains("panyaforge_graph_time_travel"));
+
+        // Unscoped admin sees contradictions from both namespaces (2 total).
+        let admin = build_brain_start(
+            &paths,
+            &BrainStartRequest {
+                lang: Some("en".to_string()),
+                ..Default::default()
+            },
+        )
+        .expect("build admin briefing");
+        assert_eq!(admin.conflicts_count, 2);
+        assert!(admin.rendered_markdown.contains(
+            "⚠️ 2 belief contradictions detected in Knowledge Graph — call panyaforge_graph_time_travel to resolve"
+        ));
+
+        // Clean guest scope sees zero contradictions and no contradiction notice.
+        let clean = build_brain_start(
+            &paths,
+            &BrainStartRequest {
+                scope: Some("clean-guest".to_string()),
+                allowed_scopes: Some(vec!["clean-guest".to_string()]),
+                lang: Some("en".to_string()),
+                ..Default::default()
+            },
+        )
+        .expect("build clean guest briefing");
+        assert_eq!(clean.conflicts_count, 0);
+        assert!(!clean
+            .rendered_markdown
+            .contains("panyaforge_graph_time_travel"));
+    }
+
+    #[test]
+    fn test_brain_start_includes_matched_skill_playbook_tip() {
+        let dir = tempdir().expect("tempdir");
+        let paths = test_paths(&dir);
+
+        // High-confidence 2-memory pinned procedural cluster on Docker caching in "ops".
+        remember(
+            &paths,
+            RememberRequest {
+                title: Some("Docker Cache Workflow".to_string()),
+                content: "Step 1: Copy Cargo.toml before src.\nStep 2: Enable buildkit cache mounts."
+                    .to_string(),
+                kind: Some(MemoryKind::Procedural),
+                namespace: Some("ops".to_string()),
+                tags: vec!["docker".to_string(), "build".to_string()],
+                importance: Some(0.95),
+                pinned: true,
+                ..Default::default()
+            },
+        )
+        .expect("remember docker workflow 1");
+
+        remember(
+            &paths,
+            RememberRequest {
+                title: Some("Docker Layer Hygiene".to_string()),
+                content: "Always pin base image digests. Avoid copying target directory into build context."
+                    .to_string(),
+                kind: Some(MemoryKind::Procedural),
+                namespace: Some("ops".to_string()),
+                tags: vec!["docker".to_string(), "build".to_string()],
+                importance: Some(0.85),
+                pinned: true,
+                ..Default::default()
+            },
+        )
+        .expect("remember docker workflow 2");
+
+        // Lower-confidence Postgres pool playbook in "ops".
+        remember(
+            &paths,
+            RememberRequest {
+                title: Some("Postgres Pool Recovery".to_string()),
+                content: "Step 1: Set max_connections=16 and idle_timeout=30s.\nAvoid unbounded connection bursts."
+                    .to_string(),
+                kind: Some(MemoryKind::BugFix),
+                namespace: Some("ops".to_string()),
+                tags: vec!["postgres".to_string()],
+                importance: Some(0.7),
+                pinned: false,
+                ..Default::default()
+            },
+        )
+        .expect("remember postgres playbook");
+
+        // Private playbook in another scope must never leak into "ops".
+        remember(
+            &paths,
+            RememberRequest {
+                title: Some("Private Secret Vault Playbook".to_string()),
+                content: "Step 1: Rotate private vault keys every quarter.".to_string(),
+                kind: Some(MemoryKind::Procedural),
+                namespace: Some("private-ops".to_string()),
+                tags: vec!["vault".to_string()],
+                importance: Some(0.99),
+                pinned: true,
+                ..Default::default()
+            },
+        )
+        .expect("remember private playbook");
+
+        // Task matching Postgres selects Postgres Pool Recovery over higher-confidence Docker playbook.
+        let matched = build_brain_start(
+            &paths,
+            &BrainStartRequest {
+                task: Some("investigate postgres pool connection timeout".to_string()),
+                scope: Some("ops".to_string()),
+                allowed_scopes: Some(vec!["ops".to_string()]),
+                lang: Some("en".to_string()),
+                ..Default::default()
+            },
+        )
+        .expect("build task-matched skill briefing");
+
+        assert!(
+            matched.rendered_markdown.chars().count() <= MAX_START_CHARS,
+            "rendered_markdown must stay within MAX_START_CHARS budget"
+        );
+        assert!(
+            matched
+                .rendered_markdown
+                .contains("Matched Skill Playbook: Postgres Pool Recovery"),
+            "expected task-matched skill playbook tip, got: {}",
+            matched.rendered_markdown
+        );
+        let tip_lines: Vec<&str> = matched
+            .rendered_markdown
+            .lines()
+            .skip_while(|line| !line.starts_with("Matched Skill Playbook:"))
+            .collect();
+        assert_eq!(
+            tip_lines.len(),
+            2,
+            "skill playbook tip must be a compact 2-line block, got: {tip_lines:?}"
+        );
+        assert!(tip_lines[1].starts_with("- Tip: "));
+        assert!(!matched
+            .rendered_markdown
+            .contains("Private Secret Vault Playbook"));
+
+        // No task falls back to the highest-confidence playbook in scope ("Docker Cache Workflow").
+        let fallback = build_brain_start(
+            &paths,
+            &BrainStartRequest {
+                task: None,
+                scope: Some("ops".to_string()),
+                allowed_scopes: Some(vec!["ops".to_string()]),
+                lang: Some("en".to_string()),
+                ..Default::default()
+            },
+        )
+        .expect("build confidence-fallback skill briefing");
+        assert!(
+            fallback
+                .rendered_markdown
+                .contains("Matched Skill Playbook: Docker Cache Workflow"),
+            "expected highest-confidence skill playbook fallback, got: {}",
+            fallback.rendered_markdown
+        );
+
+        // Thai lang renders Thai 2-line skill playbook tip.
+        let matched_th = build_brain_start(
+            &paths,
+            &BrainStartRequest {
+                task: Some("investigate postgres pool".to_string()),
+                scope: Some("ops".to_string()),
+                allowed_scopes: Some(vec!["ops".to_string()]),
+                lang: Some("th".to_string()),
+                ..Default::default()
+            },
+        )
+        .expect("build thai skill briefing");
+        assert!(matched_th
+            .rendered_markdown
+            .contains("Matched Skill Playbook (คู่มือทักษะที่ตรงกับงาน): Postgres Pool Recovery"));
+        assert!(matched_th.rendered_markdown.contains("- แนวทาง: "));
+
+        // Unrelated task emits no matched skill playbook tip.
+        let unmatched = build_brain_start(
+            &paths,
+            &BrainStartRequest {
+                task: Some("quantum astrophysics telemetry".to_string()),
+                scope: Some("ops".to_string()),
+                allowed_scopes: Some(vec!["ops".to_string()]),
+                lang: Some("en".to_string()),
+                ..Default::default()
+            },
+        )
+        .expect("build unmatched skill briefing");
+        assert!(!unmatched
+            .rendered_markdown
+            .contains("Matched Skill Playbook"));
     }
 }

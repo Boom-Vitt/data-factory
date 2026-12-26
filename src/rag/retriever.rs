@@ -1753,6 +1753,38 @@ fn empty_response(req: &RagQueryRequest, started: Instant) -> RagQueryResponse {
     }
 }
 
+const SUPERSEDED_PENALTY_FACTOR: f64 = 0.65;
+
+/// Applies a deterministic freshness demotion (`0.65x`) to RAG hits whose
+/// `chunk.doc_id` belongs to `superseded_doc_ids` (for example, documents backing
+/// superseded/deprecated bi-temporal facts), re-sorts hits descending by `score`,
+/// and renumbers `rank` (`1..=n`) and `citation_id` (`"[1]"..="[n]"`).
+pub fn apply_freshness_rerank(hits: &mut [RagHit], superseded_doc_ids: &HashSet<String>) {
+    if hits.is_empty() || superseded_doc_ids.is_empty() {
+        return;
+    }
+
+    for hit in hits.iter_mut() {
+        hit.score = sanitize_score(hit.score);
+        if superseded_doc_ids.contains(&hit.chunk.doc_id) {
+            hit.score *= SUPERSEDED_PENALTY_FACTOR;
+        }
+    }
+
+    hits.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| a.rank.cmp(&b.rank))
+            .then_with(|| a.chunk.id.cmp(&b.chunk.id))
+    });
+
+    for (idx, hit) in hits.iter_mut().enumerate() {
+        let rank = idx + 1;
+        hit.rank = rank;
+        hit.citation_id = format!("[{rank}]");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3799,5 +3831,166 @@ mod tests {
         );
         assert_eq!(direct.len(), 2);
         assert!(!direct[0].chunk.text.contains("CONFIDENTIAL_CLIENT_B_SIBLING"));
+    }
+
+    #[test]
+    fn test_apply_freshness_rerank_demotes_superseded_doc_and_renumbers_citations() {
+        let ts = "2026-12-20T00:00:00Z";
+        let old_chunk = make_chunk("old_arch", "Legacy Auth", "auth token flow v1", ts);
+        let new_chunk = make_chunk("new_arch", "Current Auth", "auth token flow v2", ts);
+        let mid_chunk = make_chunk("mid_doc", "Auth FAQ", "auth token rotation guide", ts);
+
+        let mut hits = [
+            make_hit(1, old_chunk, 0.90, 8.0, 0.9, 0.0, Vec::new()),
+            make_hit(2, new_chunk, 0.85, 7.5, 0.85, 0.0, Vec::new()),
+            make_hit(3, mid_chunk, 0.60, 5.0, 0.60, 0.0, Vec::new()),
+        ];
+        let superseded = HashSet::from(["doc-old_arch".to_string()]);
+
+        apply_freshness_rerank(&mut hits, &superseded);
+
+        assert_eq!(hits[0].chunk.id, "new_arch");
+        assert_eq!(hits[0].rank, 1);
+        assert_eq!(hits[0].citation_id, "[1]");
+        assert!((hits[0].score - 0.85).abs() < 1e-12);
+
+        assert_eq!(hits[1].chunk.id, "mid_doc");
+        assert_eq!(hits[1].rank, 2);
+        assert_eq!(hits[1].citation_id, "[2]");
+        assert!((hits[1].score - 0.60).abs() < 1e-12);
+
+        assert_eq!(hits[2].chunk.id, "old_arch");
+        assert_eq!(hits[2].rank, 3);
+        assert_eq!(hits[2].citation_id, "[3]");
+        assert!((hits[2].score - (0.90 * SUPERSEDED_PENALTY_FACTOR)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_apply_freshness_rerank_noop_when_no_superseded_ids() {
+        let ts = "2026-12-20T00:00:00Z";
+        let first = make_chunk("first", "Doc One", "alpha beta", ts);
+        let second = make_chunk("second", "Doc Two", "gamma delta", ts);
+
+        // Intentionally unsorted scores verify an early zero-cost no-op.
+        let mut hits = [
+            make_hit(1, first, 0.40, 4.0, 0.4, 0.0, Vec::new()),
+            make_hit(2, second, 0.90, 9.0, 0.9, 0.0, Vec::new()),
+        ];
+        let empty_superseded: HashSet<String> = HashSet::new();
+
+        apply_freshness_rerank(&mut hits, &empty_superseded);
+
+        assert_eq!(hits[0].chunk.id, "first");
+        assert_eq!(hits[0].rank, 1);
+        assert_eq!(hits[0].citation_id, "[1]");
+        assert!((hits[0].score - 0.40).abs() < 1e-12);
+
+        assert_eq!(hits[1].chunk.id, "second");
+        assert_eq!(hits[1].rank, 2);
+        assert_eq!(hits[1].citation_id, "[2]");
+        assert!((hits[1].score - 0.90).abs() < 1e-12);
+
+        let empty_hits: &mut [RagHit] = &mut [];
+        let non_empty_superseded = HashSet::from(["doc-first".to_string()]);
+        apply_freshness_rerank(empty_hits, &non_empty_superseded);
+        assert!(empty_hits.is_empty());
+    }
+
+    #[test]
+    fn test_apply_freshness_rerank_deterministic_tiebreak_and_non_finite_guard() {
+        let ts = "2026-12-20T00:00:00Z";
+        let mut hits = [
+            make_hit(
+                1,
+                make_chunk("nan_sup", "NaN Superseded", "broken score", ts),
+                f64::NAN,
+                0.0,
+                0.0,
+                0.0,
+                Vec::new(),
+            ),
+            make_hit(
+                2,
+                make_chunk("inf_cur", "Inf Current", "overflow score", ts),
+                f64::INFINITY,
+                0.0,
+                0.0,
+                0.0,
+                Vec::new(),
+            ),
+            make_hit(
+                4,
+                make_chunk("chunk_a", "Superseded Tie", "equal after penalty", ts),
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                Vec::new(),
+            ),
+            make_hit(
+                3,
+                make_chunk("chunk_z", "Current Tie", "equal score higher rank", ts),
+                0.65,
+                0.0,
+                0.0,
+                0.0,
+                Vec::new(),
+            ),
+            make_hit(
+                5,
+                make_chunk("id_b", "Same Rank B", "tie broken by chunk id", ts),
+                0.40,
+                0.0,
+                0.0,
+                0.0,
+                Vec::new(),
+            ),
+            make_hit(
+                5,
+                make_chunk("id_a", "Same Rank A", "tie broken by chunk id", ts),
+                0.40,
+                0.0,
+                0.0,
+                0.0,
+                Vec::new(),
+            ),
+            make_hit(
+                6,
+                make_chunk("neg_inf_cur", "Neg Inf Current", "underflow score", ts),
+                f64::NEG_INFINITY,
+                0.0,
+                0.0,
+                0.0,
+                Vec::new(),
+            ),
+        ];
+        let superseded = HashSet::from(["doc-nan_sup".to_string(), "doc-chunk_a".to_string()]);
+
+        apply_freshness_rerank(&mut hits, &superseded);
+
+        let expected_ids = [
+            "chunk_z",
+            "chunk_a",
+            "id_a",
+            "id_b",
+            "nan_sup",
+            "inf_cur",
+            "neg_inf_cur",
+        ];
+        for (idx, (hit, expected_id)) in hits.iter().zip(expected_ids.iter()).enumerate() {
+            let expected_rank = idx + 1;
+            assert_eq!(hit.chunk.id, *expected_id);
+            assert_eq!(hit.rank, expected_rank);
+            assert_eq!(hit.citation_id, format!("[{expected_rank}]"));
+            assert!(hit.score.is_finite());
+        }
+
+        assert!((hits[0].score - 0.65).abs() < 1e-12);
+        assert!((hits[1].score - 0.65).abs() < 1e-12);
+        assert!((hits[2].score - 0.40).abs() < 1e-12);
+        assert!((hits[3].score - 0.40).abs() < 1e-12);
+        assert!(hits[4].score.abs() < 1e-12);
+        assert!(hits[5].score.abs() < 1e-12);
+        assert!(hits[6].score.abs() < 1e-12);
     }
 }

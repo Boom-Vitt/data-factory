@@ -10,8 +10,14 @@ pub mod extractor;
 pub mod graph;
 pub mod patch;
 pub mod search;
+pub mod temporal;
 
 pub use patch::{patch_graph_for_changed_docs, patch_graph_snapshot, GraphPatchReport};
+pub use temporal::{
+    analyze_bitemporal_graph, detect_contradictions, diff_beliefs_between,
+    filter_snapshot_as_of, BeliefContradiction, BiTemporalAnalysis, FactStatus,
+    TemporalDiffReport, TemporalFact,
+};
 
 use crate::brain::ingest::{load_chunks, load_documents};
 use crate::brain::types::{
@@ -296,6 +302,43 @@ pub fn export_graph_mermaid_scoped(
 ) -> Result<String> {
     let snapshot = load_or_build_graph_scoped(paths, allowed_scopes)?;
     Ok(graph::export_mermaid(&snapshot, max_nodes))
+}
+
+/// Executes a bi-temporal, scope-narrowed GraphRAG query against the
+/// knowledge graph as of an optional RFC-3339 timestamp `as_of`, delegating
+/// time-travel filtering, fail-closed scope enforcement, and mode dispatch to
+/// [`search::query_graph_as_of`].
+pub fn query_graph_bitemporal(
+    paths: &StorePaths,
+    req: &GraphQueryRequest,
+    as_of: Option<&str>,
+    allowed_scopes: Option<&[String]>,
+) -> Result<GraphQueryResponse> {
+    let snapshot = load_or_build_graph(paths)?;
+    let chunks = load_chunks(paths)?;
+    search::query_graph_as_of(paths, &snapshot, &chunks, req, as_of, allowed_scopes)
+}
+
+/// Runs bi-temporal fact extraction, supersession tracking, and contradiction
+/// analysis over the scope-narrowed knowledge graph snapshot.
+pub fn graph_bitemporal_report(
+    paths: &StorePaths,
+    allowed_scopes: Option<&[String]>,
+) -> Result<BiTemporalAnalysis> {
+    let snapshot = load_or_build_graph_scoped(paths, allowed_scopes)?;
+    Ok(temporal::analyze_bitemporal_graph(&snapshot))
+}
+
+/// Computes the epistemic belief diff between `from_iso` and `to_iso` over the
+/// scope-narrowed knowledge graph snapshot.
+pub fn graph_belief_diff_scoped(
+    paths: &StorePaths,
+    from_iso: &str,
+    to_iso: &str,
+    allowed_scopes: Option<&[String]>,
+) -> Result<TemporalDiffReport> {
+    let snapshot = load_or_build_graph_scoped(paths, allowed_scopes)?;
+    temporal::diff_beliefs_between(&snapshot, from_iso, to_iso)
 }
 
 #[cfg(test)]
