@@ -19,6 +19,7 @@ const STUDIO_HF_JS: &str = include_str!("../web/studio_hf.js");
 const STUDIO_BRAIN_JS: &str = include_str!("../web/studio_brain.js");
 const STUDIO_DATA_JS: &str = include_str!("../web/studio_data.js");
 const STUDIO_TRAIN_DEPLOY_JS: &str = include_str!("../web/studio_train_deploy.js");
+const STUDIO_GOVERNANCE_JS: &str = include_str!("../web/studio_governance.js");
 
 const PAINTS: [&str; 8] = [
     "#2f7d6b", "#2b5fa8", "#a63f2b", "#6a5a9c", "#b07a1e", "#1f7f8c", "#8a3f6b", "#55626e",
@@ -999,6 +1000,7 @@ fn combined_scripts(wrapped_in_script_tag: bool) -> String {
         STUDIO_BRAIN_JS,
         STUDIO_DATA_JS,
         STUDIO_TRAIN_DEPLOY_JS,
+        STUDIO_GOVERNANCE_JS,
     ];
     if wrapped_in_script_tag {
         let mut out = String::new();
@@ -1992,5 +1994,56 @@ mod tests {
 
         // Verify all real embedded JS bundles have zero unescaped </script sequences
         assert!(!combined_scripts(true).to_ascii_lowercase().contains("</script"));
+    }
+
+    #[test]
+    fn test_render_live_app_bundles_governance_js_without_script_breakout() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let live = render_live_app(&paths);
+        assert!(
+            live.contains("PF.governance") || live.contains("studio_governance"),
+            "rendered live app must bundle web/studio_governance.js"
+        );
+        assert!(
+            live.contains(&sanitize_inline_script(STUDIO_GOVERNANCE_JS)),
+            "rendered live app must include sanitized STUDIO_GOVERNANCE_JS"
+        );
+
+        let live_lower = live.to_ascii_lowercase();
+        assert_eq!(live_lower.matches("</script").count(), 2);
+        assert!(!combined_scripts(true).to_ascii_lowercase().contains("</script"));
+
+        for token in [
+            "__STYLES__",
+            "__SCRIPTS__",
+            "__NOW__",
+            "__APP_VERSION__",
+            "__LIVE_MODE__",
+            "__SESSIONS__",
+            "__MESSAGES__",
+            "__PAIRS__",
+            "__NSOURCES__",
+            "__STORE__",
+            "__OCRLINE__",
+            "__SCENE__",
+            "__GW__",
+            "__GD__",
+            "__SH__",
+            "__FIT__",
+            "__RECS__",
+            "__MORE__",
+            "__SOURCES__",
+            "__RECENT__",
+        ] {
+            assert!(!live.contains(token), "unreplaced template token: {token}");
+        }
+
+        let static_path = write_static_dashboard(&paths).unwrap();
+        let static_html = fs::read_to_string(static_path).unwrap();
+        assert!(static_html.contains("PF.governance") || static_html.contains("studio_governance"));
+        assert_eq!(static_html.to_ascii_lowercase().matches("</script").count(), 2);
     }
 }

@@ -731,3 +731,126 @@ fn ui_contract_i18n_complete_en_th_parity_including_second_brain() {
         "data-i18n keys in web/index.html missing from DICT.th: {missing_th:#?}"
     );
 }
+
+#[test]
+fn ui_contract_phase24_governance_corpus_and_round3_panels() {
+    let dir = tempdir().expect("create isolated tempdir");
+    let paths = StorePaths::from_root(dir.path().to_path_buf());
+    paths.ensure_dirs().expect("ensure store directories");
+
+    let html = render_live_app(&paths);
+    assert!(
+        html.contains("window.__PF_LIVE_MODE__ = true;"),
+        "render_live_app must render with live mode enabled"
+    );
+
+    // 1. Governance Console DOM IDs
+    for element_id in [
+        "card-brain-governance",
+        "brain-start-task-input",
+        "btn-brain-start-preview",
+        "brain-gov-start-panel",
+        "btn-brain-learn-scan",
+        "btn-brain-learn-commit",
+        "brain-drafts-list",
+        "btn-brain-quote-audit",
+        "brain-quote-audit-panel",
+        "brain-exclude-input",
+        "btn-brain-exclude-add",
+        "btn-brain-exclude-purge",
+        "brain-exclude-list",
+        "brain-token-label",
+        "btn-brain-token-create",
+        "brain-tokens-list",
+        "brain-noseknows-path",
+        "btn-brain-ingest-noseknows",
+        "btn-brain-export-noseknows",
+    ] {
+        let id_attr = format!("id=\"{element_id}\"");
+        assert!(
+            html.contains(&id_attr),
+            "missing Phase 24 Governance Console element {id_attr}"
+        );
+    }
+
+    // 2. Corpus & License Gate DOM IDs
+    for element_id in [
+        "card-corpus-governance",
+        "corpus-overview-strip",
+        "corpus-search-query",
+        "btn-corpus-search",
+        "corpus-results-list",
+        "corpus-lic-dataset",
+        "corpus-lic-license",
+        "btn-corpus-lic-check",
+        "corpus-lic-result",
+    ] {
+        let id_attr = format!("id=\"{element_id}\"");
+        assert!(
+            html.contains(&id_attr),
+            "missing Phase 24 Corpus & License Gate element {id_attr}"
+        );
+    }
+
+    // 3. HF / Preprocess / Finetune / Explore Round 3 controls
+    for element_id in [
+        "btn-hf-license-check",
+        "hf-license-badge",
+        "btn-pp-turn-kinds",
+        "pp-turn-kinds-panel",
+        "btn-ft-governance-refresh",
+        "ft-governance-panel",
+        "media-attach-path",
+        "btn-media-attach-capture",
+        "media-attachments-list",
+    ] {
+        let id_attr = format!("id=\"{element_id}\"");
+        assert!(
+            html.contains(&id_attr),
+            "missing Phase 24 Round 3 control element {id_attr}"
+        );
+    }
+
+    // 4. web/studio_governance.js exists, is non-empty, has zero raw </script or </style
+    //    substrings, and is bundled cleanly inside render_live_app(&paths)
+    let studio_gov_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("web")
+        .join("studio_governance.js");
+    assert!(
+        studio_gov_path.is_file(),
+        "expected {} to exist",
+        studio_gov_path.display()
+    );
+    let studio_gov_js = fs::read_to_string(&studio_gov_path)
+        .unwrap_or_else(|err| panic!("failed to read {}: {err}", studio_gov_path.display()));
+    assert!(
+        !studio_gov_js.trim().is_empty(),
+        "web/studio_governance.js must not be empty"
+    );
+
+    let studio_gov_lower = studio_gov_js.to_ascii_lowercase();
+    assert!(
+        !studio_gov_lower.contains("</script"),
+        "web/studio_governance.js must not contain raw </script tags"
+    );
+    assert!(
+        !studio_gov_lower.contains("</style"),
+        "web/studio_governance.js must not contain raw </style tags"
+    );
+    assert!(
+        html.contains(&studio_gov_js),
+        "rendered live app must bundle web/studio_governance.js cleanly"
+    );
+
+    let lower_html = html.to_ascii_lowercase();
+    assert_eq!(
+        lower_html.matches("</script").count(),
+        2,
+        "rendered live app must have exactly 2 template </script tags (no raw script breakout)"
+    );
+    assert_eq!(
+        lower_html.matches("</style").count(),
+        1,
+        "rendered live app must have exactly 1 template </style tag (no raw style breakout)"
+    );
+}

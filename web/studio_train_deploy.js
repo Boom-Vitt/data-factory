@@ -345,6 +345,11 @@
     ftLastExport: null, // { mode: 'single' | 'all', data }
     ftExports: [],
     ftExportsLoaded: false,
+    ftGovernanceRecs: [],
+    ftGovernanceLoaded: false,
+    ftGovernanceLoading: false,
+    ftGovernanceError: null,
+    ftBrainRec: null,
     ftJobs: [],
     ftSelectedJobId: null,
     ftJobLogs: [],
@@ -1308,6 +1313,273 @@
       '<tbody>' +
       rowsHtml +
       '</tbody></table></div>';
+  }
+
+  // ---------------------------------------------------------------------------
+  // Fine-Tuning Governance Readiness & Second Brain License Governance
+  // (GET /api/finetune/governance & POST /api/finetune/recommend-from-brain)
+  // ---------------------------------------------------------------------------
+
+  function governanceStatusPillHtml(status) {
+    const s = String(status || '').trim().toLowerCase();
+    if (s === 'ready') {
+      return '<span class="pill pill-ok">' + esc(L('Ready', 'พร้อมใช้งาน')) + '</span>';
+    }
+    if (s === 'prep') {
+      return '<span class="pill pill-warn">' + esc(L('Review / Prep', 'รอตรวจสอบ')) + '</span>';
+    }
+    if (s === 'missing') {
+      return '<span class="pill pill-bad">' + esc(L('Action Needed', 'ต้องดำเนินการ')) + '</span>';
+    }
+    return '<span class="pill pill-dim">' + esc(status || L('Info', 'ข้อมูล')) + '</span>';
+  }
+
+  function renderLicenseGovernanceBadge(gov, rec) {
+    if (!gov || typeof gov !== 'object') return '';
+
+    const origin = String(gov.origin || 'local_second_brain');
+    const taintRisk = Boolean(gov.distillation_taint_risk);
+    const commercialSafe = Boolean(gov.commercial_safe_default);
+    const calloutCls = !taintRisk && commercialSafe ? 'callout callout-ok' : 'callout callout-warn';
+
+    const taintLabel = taintRisk
+      ? L('Distillation Taint Risk: true', 'ความเสี่ยงปนเปื้อนการกลั่น: true')
+      : L('Zero Taint (distillation_taint_risk: false)', 'ปลอดการปนเปื้อน (distillation_taint_risk: false)');
+    const commercialLabel = commercialSafe
+      ? L('Commercial-Safe Default: true', 'ปลอดภัยเชิงพาณิชย์เริ่มต้น: true')
+      : L('Commercial-Safe Default: false', 'ปลอดภัยเชิงพาณิชย์เริ่มต้น: false');
+
+    const cfg = rec && rec.recommended_config && typeof rec.recommended_config === 'object' ? rec.recommended_config : null;
+    const metaParts = [];
+    if (rec && rec.format) metaParts.push(L('Format', 'รูปแบบ') + ': ' + String(rec.format));
+    if (cfg && cfg.paradigm) metaParts.push(L('Paradigm', 'พาราไดม์') + ': ' + String(cfg.paradigm));
+    if (cfg && cfg.backend) metaParts.push(L('Backend', 'เอนจิน') + ': ' + String(cfg.backend));
+
+    return (
+      '<div class="' +
+      calloutCls +
+      '" data-ft-license-governance="true" style="margin-bottom:10px;padding:10px 12px;">' +
+      '<div class="card-head" style="margin-bottom:6px;gap:8px;flex-wrap:wrap;">' +
+      '<strong>' +
+      esc(L('Second Brain License Governance', 'ธรรมาภิบาลไลเซนส์ Second Brain')) +
+      '</strong>' +
+      '<div class="card-tags">' +
+      '<span class="mini-tag">' +
+      esc(L('Origin', 'แหล่งที่มา') + ': ' + origin) +
+      '</span>' +
+      '<span class="pill ' +
+      (taintRisk ? 'pill-bad' : 'pill-ok') +
+      '">' +
+      esc(taintLabel) +
+      '</span>' +
+      '<span class="pill ' +
+      (commercialSafe ? 'pill-ok' : 'pill-warn') +
+      '">' +
+      esc(commercialLabel) +
+      '</span>' +
+      '</div>' +
+      '</div>' +
+      (metaParts.length
+        ? '<div class="card-sub">' + esc(metaParts.join(' · ')) + '</div>'
+        : '') +
+      '</div>'
+    );
+  }
+
+  async function recommendFinetuneFromBrain(format) {
+    if (!isLiveMode()) return null;
+    const payload = format ? { format: String(format) } : { format: 'rag_sft' };
+    const data = await api('/api/finetune/recommend-from-brain', {
+      method: 'POST',
+      body: payload,
+    });
+    if (data && typeof data === 'object') {
+      state.ftBrainRec = data;
+      renderFinetuneGovernance();
+    }
+    return data;
+  }
+
+  async function refreshFinetuneGovernance(opts) {
+    const manual = Boolean(opts && opts.manual);
+    const panel = byId('ft-governance-panel');
+    if (!panel && !manual) return;
+
+    if (!isLiveMode()) {
+      state.ftGovernanceError = null;
+      renderFinetuneGovernance();
+      return;
+    }
+
+    if (state.ftGovernanceLoading) return;
+    state.ftGovernanceLoading = true;
+
+    const btn = byId('btn-ft-governance-refresh');
+    if (manual) {
+      setBusy(btn, true, L('Refreshing…', 'กำลังรีเฟรช…'));
+    }
+
+    try {
+      const [govRes, recRes] = await Promise.allSettled([
+        api('/api/finetune/governance'),
+        api('/api/finetune/recommend-from-brain', {
+          method: 'POST',
+          body: { format: 'rag_sft' },
+        }),
+      ]);
+
+      if (recRes.status === 'fulfilled' && recRes.value && typeof recRes.value === 'object') {
+        state.ftBrainRec = recRes.value;
+      }
+
+      if (govRes.status === 'fulfilled') {
+        const data = govRes.value;
+        const recs = Array.isArray(data)
+          ? data
+          : Array.isArray(data && data.recommendations)
+            ? data.recommendations
+            : [];
+        state.ftGovernanceRecs = recs;
+        state.ftGovernanceLoaded = true;
+        state.ftGovernanceError = null;
+      } else {
+        const err = govRes.reason;
+        state.ftGovernanceError = err && err.message ? String(err.message) : String(err || 'Unknown error');
+        if (manual) {
+          toast(
+            L('Could not load governance recommendations: ', 'โหลดคำแนะนำธรรมาภิบาลไม่สำเร็จ: ') +
+              state.ftGovernanceError,
+            'error'
+          );
+        }
+      }
+
+      renderFinetuneGovernance();
+    } finally {
+      state.ftGovernanceLoading = false;
+      if (manual) {
+        setBusy(btn, false);
+      }
+    }
+  }
+
+  function renderFinetuneGovernance() {
+    const panel = byId('ft-governance-panel');
+    if (!panel) return;
+
+    if (!isLiveMode()) {
+      panel.innerHTML =
+        '<p class="empty-state">' +
+        esc(
+          L(
+            'Static Mode — run panyaforge serve to inspect fine-tuning governance readiness.',
+            'โหมดรายงานนิ่ง — รัน panyaforge serve เพื่อตรวจสอบความพร้อมด้านธรรมาภิบาลการไฟน์จูน'
+          )
+        ) +
+        '</p>';
+      return;
+    }
+
+    const badgeHtml =
+      state.ftBrainRec && state.ftBrainRec.license_governance
+        ? renderLicenseGovernanceBadge(state.ftBrainRec.license_governance, state.ftBrainRec)
+        : '';
+
+    if (state.ftGovernanceError) {
+      panel.innerHTML =
+        badgeHtml +
+        '<div class="callout callout-warn">' +
+        esc(L('Could not load governance recommendations: ', 'โหลดคำแนะนำธรรมาภิบาลไม่สำเร็จ: ')) +
+        esc(state.ftGovernanceError) +
+        '</div>';
+      return;
+    }
+
+    if (!state.ftGovernanceLoaded && state.ftGovernanceRecs.length === 0) {
+      panel.innerHTML =
+        badgeHtml +
+        '<p class="empty-state">' +
+        esc(L('Checking governance readiness…', 'กำลังตรวจสอบความพร้อมด้านธรรมาภิบาล…')) +
+        '</p>';
+      return;
+    }
+
+    if (state.ftGovernanceRecs.length === 0) {
+      panel.innerHTML =
+        badgeHtml +
+        '<div class="callout callout-ok">' +
+        esc(
+          L(
+            'All governance checks look clean — no pending actions required.',
+            'ผ่านการตรวจธรรมาภิบาลครบถ้วน ไม่มีรายการค้างที่ต้องดำเนินการ'
+          )
+        ) +
+        '</div>';
+      return;
+    }
+
+    const lang = getLang();
+    const cardsHtml = state.ftGovernanceRecs
+      .map((item) => {
+        if (!item || typeof item !== 'object') return '';
+        const title =
+          lang === 'th'
+            ? item.title_th || item.title_en || item.title || item.id || L('Governance Item', 'รายการธรรมาภิบาล')
+            : item.title_en || item.title_th || item.title || item.id || L('Governance Item', 'รายการธรรมาภิบาล');
+        const what =
+          lang === 'th'
+            ? item.what_th || item.what_en || item.description || ''
+            : item.what_en || item.what_th || item.description || '';
+        const next =
+          lang === 'th'
+            ? item.next_th || item.next_en || item.action || ''
+            : item.next_en || item.next_th || item.action || '';
+        const category = item.category || 'governance';
+        const statusBadge = governanceStatusPillHtml(item.status);
+
+        const metricTags = [];
+        if (item.metrics && typeof item.metrics === 'object') {
+          Object.keys(item.metrics).forEach((key) => {
+            const val = item.metrics[key];
+            if (typeof val === 'number' || typeof val === 'boolean') {
+              metricTags.push('<span class="mini-tag">' + esc(key + ': ' + String(val)) + '</span>');
+            }
+          });
+        }
+
+        return (
+          '<div class="card" style="margin-bottom:10px;padding:12px 14px;">' +
+          '<div class="card-head" style="margin-bottom:6px;gap:8px;flex-wrap:wrap;">' +
+          '<div>' +
+          '<strong>' +
+          esc(title) +
+          '</strong>' +
+          (item.id ? ' <span class="mini-tag">' + esc(item.id) + '</span>' : '') +
+          '</div>' +
+          '<div class="card-tags">' +
+          '<span class="pill pill-accent">' +
+          esc(category) +
+          '</span>' +
+          statusBadge +
+          '</div>' +
+          '</div>' +
+          (what ? '<p class="card-desc" style="margin:4px 0 6px;">' + esc(what) + '</p>' : '') +
+          (next
+            ? '<div class="card-sub" style="margin-top:4px;"><strong>' +
+              esc(L('Next action:', 'ขั้นตอนถัดไป:')) +
+              '</strong> ' +
+              esc(next) +
+              '</div>'
+            : '') +
+          (metricTags.length
+            ? '<div class="card-tags" style="margin-top:8px;">' + metricTags.join(' ') + '</div>'
+            : '') +
+          '</div>'
+        );
+      })
+      .join('');
+
+    panel.innerHTML = badgeHtml + cardsHtml;
   }
 
   // ---------------------------------------------------------------------------
@@ -2767,6 +3039,10 @@
     }
   };
 
+  PF.renderLicenseGovernanceBadge = renderLicenseGovernanceBadge;
+  PF.recommendFinetuneFromBrain = recommendFinetuneFromBrain;
+  PF.refreshFinetuneGovernance = refreshFinetuneGovernance;
+
   // ---------------------------------------------------------------------------
   // Event Wiring & Initialization
   // ---------------------------------------------------------------------------
@@ -2892,6 +3168,11 @@
       btnFtLaunch.addEventListener('click', () => handleLaunchFinetuneJob());
     }
 
+    const btnFtGovRefresh = byId('btn-ft-governance-refresh');
+    if (btnFtGovRefresh) {
+      btnFtGovRefresh.addEventListener('click', () => refreshFinetuneGovernance({ manual: true }));
+    }
+
     // Tab 6: Select & button listeners
     const deployEngineSel = byId('deploy-engine-select');
     if (deployEngineSel) {
@@ -2927,6 +3208,7 @@
 
       if (canonical === 'tab-finetune') {
         if (state.ftParadigms.length === 0) loadParadigms();
+        if (!state.ftGovernanceLoaded && !state.ftGovernanceLoading) refreshFinetuneGovernance();
         refreshFinetuneExports();
         refreshFinetuneJobs();
       } else if (canonical === 'tab-deploy') {
@@ -2964,6 +3246,7 @@
       loadParadigms();
       loadDeployEngines();
       renderFinetuneExports();
+      renderFinetuneGovernance();
       renderDeploySaved();
       updateFinetuneJobsBadge();
       updateDeployServesBadge();
@@ -2977,6 +3260,7 @@
       loadParadigms();
       loadDeployEngines();
       refreshFinetuneExports();
+      refreshFinetuneGovernance();
       refreshFinetuneJobs();
       connectFinetuneSse();
       refreshDeploySaved();
@@ -3015,12 +3299,14 @@
 
     if (isLiveMode()) {
       refreshFinetuneExports();
+      refreshFinetuneGovernance();
       refreshFinetuneJobs();
       connectFinetuneSse();
       refreshDeploySaved();
       refreshDeployServes();
     } else {
       renderFinetuneExports();
+      renderFinetuneGovernance();
       renderDeploySaved();
     }
   }

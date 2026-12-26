@@ -12,14 +12,16 @@ use crate::config::{atomic_write, StorePaths};
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::env;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
+use unicode_normalization::UnicodeNormalization;
 
 const MAX_EXCLUDE_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_SYMLINK_FOLLOWS: usize = 40;
 
 /// Persisted exclusion list stored atomically at `<paths.brain>/exclude.json`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,10 +95,12 @@ pub fn list_excluded_entries(paths: &StorePaths) -> Result<Vec<ExcludeEntry>> {
 
 /// Add a folder to the exclusion list and persist atomically to `exclude.json`.
 ///
-/// Rejects empty/whitespace-only paths and paths containing NUL bytes. Resolves
-/// symlinks and macOS `/var` <-> `/private/var` aliases cleanly when the path or
-/// any ancestor exists on disk. Returns the updated sorted, deduplicated list.
+/// Rejects empty/whitespace-only paths and paths containing control characters
+/// (`\0`, `\r`, `\n`, and other C0/DEL/C1 control characters). Resolves symlinks
+/// and macOS `/var` <-> `/private/var` aliases cleanly when the path or any
+/// ancestor exists on disk. Returns the updated sorted, deduplicated list.
 pub fn add_excluded_folder(paths: &StorePaths, folder: &Path) -> Result<Vec<String>> {
+    validate_folder_input(folder)?;
     let normalized = normalize_folder_path(folder)?;
     let json_list = load_exclude_json(paths)?;
     let txt_folders = load_legacy_exclude_txt(paths)?;
@@ -125,6 +129,7 @@ pub fn add_excluded_folder(paths: &StorePaths, folder: &Path) -> Result<Vec<Stri
 /// present. Also cleans matching lines out of legacy `<paths.root>/exclude.txt` if
 /// present so removed entries do not reappear on subsequent reads.
 pub fn remove_excluded_folder(paths: &StorePaths, folder: &Path) -> Result<bool> {
+    validate_folder_input(folder)?;
     let normalized = normalize_folder_path(folder)?;
     let target_cmp = comparison_path(Path::new(&normalized));
 
@@ -190,7 +195,11 @@ pub fn is_path_excluded_against(excluded: &[String], candidate: &Path) -> bool {
     }
 
     for raw_excl in excluded {
-        let Ok(norm_excl) = normalize_folder_path(Path::new(raw_excl)) else {
+        let excl_path = Path::new(raw_excl);
+        if path_contains_control_chars(excl_path) {
+            continue;
+        }
+        let Ok(norm_excl) = normalize_folder_path(excl_path) else {
             continue;
         };
         let excl_cmp = comparison_path(Path::new(&norm_excl));
@@ -240,8 +249,9 @@ pub fn purge_excluded_everywhere(
         }
     }
 
-    let drafts_removed =
+    let mut drafts_removed =
         crate::brain::learn::prune_drafts_for_folder(paths, Path::new(&brain_report.folder))?;
+    drafts_removed += prune_remaining_excluded_drafts(paths, &brain_report.folder)?;
 
     Ok(DeepExcludePurgeReport {
         folder: brain_report.folder,
@@ -253,10 +263,46 @@ pub fn purge_excluded_everywhere(
     })
 }
 
+fn prune_remaining_excluded_drafts(paths: &StorePaths, normalized_folder: &str) -> Result<usize> {
+    let drafts = crate::brain::learn::list_pending_drafts(paths, None)?;
+    if drafts.is_empty() {
+        return Ok(0);
+    }
+
+    let target = [normalized_folder.to_string()];
+    let before = drafts.len();
+    let kept: Vec<_> = drafts
+        .into_iter()
+        .filter(|draft| {
+            let Some(raw_folder) = draft
+                .folder
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return true;
+            };
+            let Some(path) = extract_local_path_ref(raw_folder)
+                .or_else(|| (!raw_folder.contains("://")).then(|| PathBuf::from(raw_folder)))
+            else {
+                return true;
+            };
+            !is_path_excluded_against(&target, &path)
+        })
+        .collect();
+
+    let pruned = before - kept.len();
+    if pruned > 0 {
+        save_jsonl_atomic(&paths.brain.join("drafts.jsonl"), &kept)?;
+    }
+    Ok(pruned)
+}
+
 fn purge_excluded_from_brain_inner(
     paths: &StorePaths,
     folder: &Path,
 ) -> Result<(ExcludePurgeReport, BTreeSet<String>)> {
+    validate_folder_input(folder)?;
     let normalized_folder = normalize_folder_path(folder)?;
     let target = [normalized_folder.clone()];
 
@@ -386,7 +432,10 @@ fn load_legacy_exclude_txt(paths: &StorePaths) -> Result<Vec<String>> {
             line
         };
         let trimmed = cleaned.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.contains('\0') {
+        if trimmed.is_empty()
+            || trimmed.starts_with('#')
+            || path_contains_control_chars(Path::new(trimmed))
+        {
             continue;
         }
         if let Ok(norm) = normalize_folder_path(Path::new(trimmed)) {
@@ -416,7 +465,7 @@ fn remove_from_legacy_exclude_txt(paths: &StorePaths, target_cmp: &Path) -> Resu
             kept_lines.push(line);
             continue;
         }
-        let matches = !trimmed.contains('\0')
+        let matches = !path_contains_control_chars(Path::new(trimmed))
             && normalize_folder_path(Path::new(trimmed))
                 .is_ok_and(|norm| comparison_path(Path::new(&norm)) == target_cmp);
         if matches {
@@ -479,7 +528,11 @@ fn save_jsonl_atomic<T: Serialize>(path: &Path, items: &[T]) -> Result<()> {
 fn merge_dedup_sorted(primary: &[String], secondary: &[String]) -> Vec<String> {
     let mut by_key: BTreeMap<PathBuf, String> = BTreeMap::new();
     for raw in primary.iter().chain(secondary.iter()) {
-        if let Ok(norm) = normalize_folder_path(Path::new(raw)) {
+        let raw_path = Path::new(raw);
+        if path_contains_control_chars(raw_path) {
+            continue;
+        }
+        if let Ok(norm) = normalize_folder_path(raw_path) {
             let key = comparison_path(Path::new(&norm));
             by_key.entry(key).or_insert(norm);
         }
@@ -512,6 +565,38 @@ fn path_contains_nul(path: &Path) -> bool {
     }
 }
 
+fn path_contains_control_chars(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        if path
+            .as_os_str()
+            .as_bytes()
+            .iter()
+            .any(|&b| b < 0x20 || b == 0x7f)
+        {
+            return true;
+        }
+    }
+    path.as_os_str()
+        .to_string_lossy()
+        .chars()
+        .any(char::is_control)
+}
+
+fn validate_folder_input(folder: &Path) -> Result<()> {
+    if folder.as_os_str().is_empty() || folder.to_str().is_some_and(|s| s.trim().is_empty()) {
+        bail!("excluded folder path must not be empty");
+    }
+    if path_contains_nul(folder) {
+        bail!("excluded folder path must not contain NUL bytes");
+    }
+    if path_contains_control_chars(folder) {
+        bail!("excluded folder path must not contain control characters");
+    }
+    Ok(())
+}
+
 fn expand_tilde(path: &Path) -> PathBuf {
     let Some(s) = path.to_str() else {
         return path.to_path_buf();
@@ -522,7 +607,9 @@ fn expand_tilde(path: &Path) -> PathBuf {
     let Some(rest) = s.strip_prefix("~/").or_else(|| s.strip_prefix("~\\")) else {
         return path.to_path_buf();
     };
+    let rest = rest.trim_start_matches(['/', '\\']);
     match dirs::home_dir() {
+        Some(home) if rest.is_empty() => home,
         Some(home) => home.join(rest),
         None => path.to_path_buf(),
     }
@@ -558,9 +645,17 @@ fn normalize_folder_path(folder: &Path) -> Result<String> {
     Ok(as_str.to_string())
 }
 
-fn normalize_lexical(path: &Path) -> PathBuf {
+/// Normalize redundant `.`, repeated slashes `//`, trailing slashes, and safe
+/// `..` segments without turning relative paths into absolute paths or altering
+/// already-canonicalized paths.
+fn normalize_path_for_exclude(path: &Path) -> PathBuf {
+    let cleaned = strip_windows_verbatim(path.to_path_buf());
+    if cleaned.as_os_str().is_empty() {
+        return PathBuf::new();
+    }
+
     let mut out = PathBuf::new();
-    for comp in path.components() {
+    for comp in cleaned.components() {
         match comp {
             Component::Prefix(prefix) => out.push(prefix.as_os_str()),
             Component::RootDir => out.push(comp.as_os_str()),
@@ -577,23 +672,101 @@ fn normalize_lexical(path: &Path) -> PathBuf {
             Component::Normal(part) => out.push(part),
         }
     }
+
+    if out.as_os_str().is_empty() {
+        out.push(".");
+    }
+
     out
 }
 
-fn canonicalize_best_effort(abs: &Path) -> PathBuf {
-    if let Ok(canon) = fs::canonicalize(abs) {
-        return strip_windows_verbatim(canon);
+enum OwnedComponent {
+    Prefix(OsString),
+    RootDir,
+    CurDir,
+    ParentDir,
+    Normal(OsString),
+}
+
+impl From<Component<'_>> for OwnedComponent {
+    fn from(comp: Component<'_>) -> Self {
+        match comp {
+            Component::Prefix(prefix) => Self::Prefix(prefix.as_os_str().to_os_string()),
+            Component::RootDir => Self::RootDir,
+            Component::CurDir => Self::CurDir,
+            Component::ParentDir => Self::ParentDir,
+            Component::Normal(part) => Self::Normal(part.to_os_string()),
+        }
+    }
+}
+
+fn push_components_front(queue: &mut VecDeque<OwnedComponent>, path: &Path) {
+    for comp in path.components().rev() {
+        queue.push_front(OwnedComponent::from(comp));
+    }
+}
+
+/// Walk path components left-to-right, resolving symlinks (including nested chains,
+/// dangling symlinks, and symlinks followed by `..`) up to [`MAX_SYMLINK_FOLLOWS`].
+fn resolve_symlinks_and_lexical(abs: &Path) -> PathBuf {
+    let mut pending: VecDeque<OwnedComponent> =
+        abs.components().map(OwnedComponent::from).collect();
+    let mut resolved = PathBuf::new();
+    let mut symlinks_followed = 0usize;
+
+    while let Some(comp) = pending.pop_front() {
+        match comp {
+            OwnedComponent::Prefix(prefix) => resolved.push(prefix),
+            OwnedComponent::RootDir => resolved.push(Component::RootDir.as_os_str()),
+            OwnedComponent::CurDir => {}
+            OwnedComponent::ParentDir => {
+                if let Ok(canon) = fs::canonicalize(&resolved) {
+                    resolved = strip_windows_verbatim(canon);
+                }
+                let can_pop = matches!(
+                    resolved.components().next_back(),
+                    Some(Component::Normal(_))
+                );
+                if can_pop {
+                    resolved.pop();
+                } else if !resolved.has_root() {
+                    resolved.push(Component::ParentDir.as_os_str());
+                }
+            }
+            OwnedComponent::Normal(part) => {
+                resolved.push(part);
+                if symlinks_followed < MAX_SYMLINK_FOLLOWS
+                    && fs::symlink_metadata(&resolved)
+                        .is_ok_and(|meta| meta.file_type().is_symlink())
+                {
+                    let Ok(target) = fs::read_link(&resolved) else {
+                        continue;
+                    };
+                    let target = strip_windows_verbatim(target);
+                    symlinks_followed += 1;
+                    if target.is_absolute() {
+                        resolved.clear();
+                    } else {
+                        resolved.pop();
+                    }
+                    push_components_front(&mut pending, &target);
+                }
+            }
+        }
     }
 
-    let lexical = normalize_lexical(abs);
-    if let Ok(canon) = fs::canonicalize(&lexical) {
-        return strip_windows_verbatim(canon);
+    normalize_path_for_exclude(&resolved)
+}
+
+fn canonicalize_deepest_existing_ancestor(path: &Path) -> PathBuf {
+    if let Ok(canon) = fs::canonicalize(path) {
+        return normalize_path_for_exclude(&strip_windows_verbatim(canon));
     }
 
     // Canonicalize the deepest existing ancestor (e.g. resolving macOS /var -> /private/var
-    // or a symlinked parent folder) and re-append the remaining normalized components.
+    // or case-canonicalized parent folders) and re-append the remaining normalized components.
     let mut tail: Vec<&OsStr> = Vec::new();
-    let mut cur = lexical.as_path();
+    let mut cur = path;
     while let Some(parent) = cur.parent() {
         if let Some(name) = cur.file_name() {
             tail.push(name);
@@ -605,12 +778,21 @@ fn canonicalize_best_effort(abs: &Path) -> PathBuf {
             for part in tail.into_iter().rev() {
                 resolved.push(part);
             }
-            return resolved;
+            return normalize_path_for_exclude(&resolved);
         }
         cur = parent;
     }
 
-    lexical
+    normalize_path_for_exclude(path)
+}
+
+fn canonicalize_best_effort(abs: &Path) -> PathBuf {
+    if let Ok(canon) = fs::canonicalize(abs) {
+        return normalize_path_for_exclude(&strip_windows_verbatim(canon));
+    }
+
+    let resolved = resolve_symlinks_and_lexical(abs);
+    canonicalize_deepest_existing_ancestor(&resolved)
 }
 
 #[cfg(windows)]
@@ -631,34 +813,40 @@ fn strip_windows_verbatim(path: PathBuf) -> PathBuf {
     path
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn normalize_component_for_comparison(s: &str) -> String {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        s.to_lowercase().nfc().collect()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        s.nfc().collect()
+    }
+}
+
 fn comparison_path(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for comp in path.components() {
         match comp {
             Component::Normal(part) => {
                 if let Some(s) = part.to_str() {
-                    out.push(s.to_lowercase());
+                    out.push(normalize_component_for_comparison(s));
                 } else {
                     out.push(part);
                 }
             }
             Component::Prefix(prefix) => {
                 if let Some(s) = prefix.as_os_str().to_str() {
-                    out.push(s.to_lowercase());
+                    out.push(normalize_component_for_comparison(s));
                 } else {
                     out.push(prefix.as_os_str());
                 }
             }
+            Component::CurDir => {}
             other => out.push(other.as_os_str()),
         }
     }
     out
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn comparison_path(path: &Path) -> PathBuf {
-    path.to_path_buf()
 }
 
 fn extract_local_path_ref(raw: &str) -> Option<PathBuf> {
@@ -668,6 +856,10 @@ fn extract_local_path_ref(raw: &str) -> Option<PathBuf> {
     }
 
     let stripped = if let Some(rest) = trimmed.strip_prefix("file://") {
+        let rest = rest
+            .strip_prefix("localhost")
+            .filter(|r| r.starts_with('/'))
+            .unwrap_or(rest);
         // Strip leading slash before Windows drive letter (e.g. file:///C:/foo -> C:/foo).
         let bytes = rest.as_bytes();
         if bytes.len() >= 3
@@ -1347,5 +1539,540 @@ mod tests {
         assert_eq!(second.rag_chunks_evicted, 0);
         assert_eq!(second.drafts_removed, 0);
         assert_eq!(second.quoting_memories, report.quoting_memories);
+    }
+
+    #[test]
+    fn test_exclude_matches_unicode_nfd_vs_nfc_paths_on_macos() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        // Latin NFC (é = U+00E9) vs macOS NFD decomposed (e + U+0301).
+        let excluded_nfc = ["/work/caf\u{00e9}".to_string()];
+        assert!(is_path_excluded_against(
+            &excluded_nfc,
+            Path::new("/work/cafe\u{0301}/secret.md")
+        ));
+        assert!(!is_path_excluded_against(
+            &excluded_nfc,
+            Path::new("/work/cafe\u{0301}2/public.md")
+        ));
+
+        let excluded_nfd = ["/work/cafe\u{0301}".to_string()];
+        assert!(is_path_excluded_against(
+            &excluded_nfd,
+            Path::new("/work/caf\u{00e9}/notes.md")
+        ));
+
+        // Thai combining mark canonical ordering:
+        // U+0E38 (SARA U, ccc=103) + U+0E48 (MAI EK, ccc=107) vs reversed order.
+        let excluded_thai_nfc = ["/work/\u{0e17}\u{0e38}\u{0e48}\u{0e21}".to_string()];
+        assert!(is_path_excluded_against(
+            &excluded_thai_nfc,
+            Path::new("/work/\u{0e17}\u{0e48}\u{0e38}\u{0e21}/private.md")
+        ));
+        let excluded_thai_reordered = ["/work/\u{0e17}\u{0e48}\u{0e38}\u{0e21}".to_string()];
+        assert!(is_path_excluded_against(
+            &excluded_thai_reordered,
+            Path::new("/work/\u{0e17}\u{0e38}\u{0e48}\u{0e21}/private.md")
+        ));
+
+        // Case-insensitive + NFD/NFC combination on macOS/Windows.
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        {
+            let upper_nfd = ["/work/CAFE\u{0301}".to_string()];
+            assert!(is_path_excluded_against(
+                &upper_nfd,
+                Path::new("/work/caf\u{00e9}/secret.md")
+            ));
+        }
+
+        // On-disk round-trip: add NFC directory, match/dedup/remove with NFD form.
+        let on_disk_nfc = dir.path().join("caf\u{00e9}");
+        fs::create_dir_all(&on_disk_nfc).unwrap();
+
+        let after_add = add_excluded_folder(&paths, &on_disk_nfc).unwrap();
+        assert_eq!(after_add.len(), 1);
+
+        let nfd_dir = dir.path().join("cafe\u{0301}");
+        assert!(is_path_excluded(&paths, &nfd_dir.join("future/secret.md")));
+
+        // Re-adding via NFD form deduplicates cleanly.
+        let after_nfd_add = add_excluded_folder(&paths, &nfd_dir).unwrap();
+        assert_eq!(after_nfd_add.len(), 1);
+
+        // Removing via NFD form removes the NFC entry.
+        assert!(remove_excluded_folder(&paths, &nfd_dir).unwrap());
+        assert!(!is_path_excluded(&paths, &on_disk_nfc.join("secret.md")));
+    }
+
+    #[test]
+    fn test_exclude_rejects_control_chars_and_handles_redundant_slashes_dots() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        for bad in [
+            "/tmp/bad\rdir",
+            "/tmp/bad\ndir",
+            "/tmp/bad\r\ndir",
+            "/tmp/bad\0dir",
+            "/tmp/bad\x07dir",
+            "/tmp/bad\x1bdir",
+        ] {
+            let p = Path::new(bad);
+            assert!(
+                add_excluded_folder(&paths, p).is_err(),
+                "add_excluded_folder must reject {bad:?}"
+            );
+            assert!(
+                remove_excluded_folder(&paths, p).is_err(),
+                "remove_excluded_folder must reject {bad:?}"
+            );
+            assert!(
+                purge_excluded_from_brain(&paths, p).is_err(),
+                "purge_excluded_from_brain must reject {bad:?}"
+            );
+            assert!(
+                purge_excluded_everywhere(&paths, p).is_err(),
+                "purge_excluded_everywhere must reject {bad:?}"
+            );
+        }
+
+        // Lexical normalization must collapse redundant `.`, `//`, and trailing `/`
+        // without breaking relative or canonicalized paths.
+        assert_eq!(
+            normalize_path_for_exclude(Path::new("/work//app///./sub/./")),
+            PathBuf::from("/work/app/sub")
+        );
+        assert_eq!(
+            normalize_path_for_exclude(Path::new("///")),
+            PathBuf::from("/")
+        );
+        assert_eq!(
+            normalize_path_for_exclude(Path::new("//work//app/")),
+            PathBuf::from("/work/app")
+        );
+        assert_eq!(
+            normalize_path_for_exclude(Path::new("./rel//sub/./dir///")),
+            PathBuf::from("rel/sub/dir")
+        );
+        assert_eq!(
+            normalize_path_for_exclude(Path::new(".")),
+            PathBuf::from(".")
+        );
+        assert_eq!(
+            normalize_path_for_exclude(Path::new("././")),
+            PathBuf::from(".")
+        );
+        assert_eq!(
+            normalize_path_for_exclude(Path::new("a/..")),
+            PathBuf::from(".")
+        );
+        assert_eq!(
+            normalize_path_for_exclude(Path::new("../rel//a/./")),
+            PathBuf::from("../rel/a")
+        );
+
+        let secret = dir.path().join("vault-clean");
+        fs::create_dir_all(&secret).unwrap();
+        let canon_secret = fs::canonicalize(&secret).unwrap();
+        assert_eq!(normalize_path_for_exclude(&canon_secret), canon_secret);
+
+        // Add with redundant slashes/dots, match with another non-canonical spelling, and dedup.
+        let noisy_add = format!("{}//./", secret.display());
+        let added = add_excluded_folder(&paths, Path::new(&noisy_add)).unwrap();
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0], normalize_folder_path(&secret).unwrap());
+
+        let noisy_dup = format!("{}///./.", secret.display());
+        assert_eq!(
+            add_excluded_folder(&paths, Path::new(&noisy_dup)).unwrap(),
+            added
+        );
+
+        let noisy_candidate = format!("{}//./nested///file.md", secret.display());
+        assert!(is_path_excluded(&paths, Path::new(&noisy_candidate)));
+
+        // A filename containing a newline inside an excluded directory cannot bypass exclusion.
+        assert!(is_path_excluded(
+            &paths,
+            &secret.join("sneaky\nfilename.txt")
+        ));
+
+        let noisy_remove = format!("{}///", secret.display());
+        assert!(remove_excluded_folder(&paths, Path::new(&noisy_remove)).unwrap());
+        assert!(!is_path_excluded(&paths, Path::new(&noisy_candidate)));
+    }
+
+    #[test]
+    fn test_exclude_catches_nested_symlink_pointing_into_excluded_dir() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let excluded = dir.path().join("vault").join("secret");
+        let excluded_inner = excluded.join("inner");
+        let public_nested = dir.path().join("public").join("a").join("b");
+        let hop_dir = dir.path().join("public").join("c");
+        fs::create_dir_all(&excluded_inner).unwrap();
+        fs::create_dir_all(&public_nested).unwrap();
+        fs::create_dir_all(&hop_dir).unwrap();
+
+        let secret_file = excluded_inner.join("token.env");
+        fs::write(&secret_file, "API_KEY=secret").unwrap();
+        let public_file = public_nested.join("readme.md");
+        fs::write(&public_file, "public docs").unwrap();
+
+        add_excluded_folder(&paths, &excluded).unwrap();
+        assert!(is_path_excluded(&paths, &secret_file));
+        assert!(!is_path_excluded(&paths, &public_file));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            // Two-hop nested relative symlink chain: public/a/b/hop1 -> ../../c/hop2 -> ../../vault/secret/inner.
+            let hop2 = hop_dir.join("hop2");
+            symlink(Path::new("../../vault/secret/inner"), &hop2).unwrap();
+            let hop1 = public_nested.join("hop1");
+            symlink(Path::new("../../c/hop2"), &hop1).unwrap();
+
+            // Existing file reached through nested symlink chain.
+            assert!(is_path_excluded(&paths, &hop1.join("token.env")));
+
+            // Non-existent descendant reached through nested symlink chain.
+            assert!(is_path_excluded(
+                &paths,
+                &hop1.join("future").join("deep.md")
+            ));
+
+            // Symlink followed by `..` staying inside the excluded directory (non-existent target).
+            assert!(is_path_excluded(
+                &paths,
+                &hop1.join("..").join("other_sub").join("creds.json")
+            ));
+
+            // Dangling symlink inside public pointing to a not-yet-created path inside excluded.
+            let dangling = public_nested.join("dangling_secret");
+            symlink(
+                Path::new("../../../vault/secret/not_created_yet/keys.pem"),
+                &dangling,
+            )
+            .unwrap();
+            assert!(is_path_excluded(&paths, &dangling));
+            assert!(is_path_excluded(&paths, &dangling.join("child.txt")));
+
+            // Symlink loop in public must terminate safely without matching excluded.
+            let loop_a = public_nested.join("loop_a");
+            let loop_b = public_nested.join("loop_b");
+            symlink(&loop_b, &loop_a).unwrap();
+            symlink(&loop_a, &loop_b).unwrap();
+            assert!(!is_path_excluded(&paths, &loop_a));
+        }
+    }
+
+    #[test]
+    fn test_purge_excluded_everywhere_evicts_symlinked_and_non_canonical_paths() {
+        use crate::brain::learn::{list_pending_drafts, DraftKind, LearningDraft};
+        use crate::rag::bm25::Bm25Index;
+        use crate::rag::vector::VectorIndex;
+
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let secret = dir.path().join("vault-secret");
+        let secret_nested = secret.join("nested");
+        let sibling = dir.path().join("vault-secret2");
+        let public = dir.path().join("public");
+        fs::create_dir_all(&secret_nested).unwrap();
+        fs::create_dir_all(&sibling).unwrap();
+        fs::create_dir_all(&public).unwrap();
+
+        let secret_file = secret.join("keys.md");
+        fs::write(&secret_file, "top secret").unwrap();
+        let sibling_file = sibling.join("readme.md");
+        fs::write(&sibling_file, "public sibling").unwrap();
+
+        let non_canon_file = format!("{}//./keys.md", secret.display());
+        let non_canon_secret_folder = format!("{}//./", secret.display());
+        let non_canon_draft_folder = format!("{}//./nested///", secret.display());
+        let sibling_str = sibling.to_string_lossy().to_string();
+        let sibling_file_str = sibling_file.to_string_lossy().to_string();
+
+        #[cfg(unix)]
+        let (dir_link, file_link, dangling_link) = {
+            use std::os::unix::fs::symlink;
+            let dlink = public.join("secret_dir_link");
+            symlink(&secret, &dlink).unwrap();
+            let flink = public.join("secret_file_link.md");
+            symlink(&secret_file, &flink).unwrap();
+            let dangle = public.join("dangling_secret_sub");
+            symlink(secret.join("future_sub"), &dangle).unwrap();
+            (dlink, flink, dangle)
+        };
+
+        #[cfg(unix)]
+        let mem_source_ref = dir_link.join("keys.md").to_string_lossy().to_string();
+        #[cfg(not(unix))]
+        let mem_source_ref = non_canon_file.clone();
+
+        let quoting_mem = remember(
+            &paths,
+            RememberRequest {
+                content: "Keep rotation audit trail from symlinked secret doc".to_string(),
+                title: Some("Symlinked secret ref".to_string()),
+                source_ref: Some(mem_source_ref.clone()),
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+        let memdoc_id = format!("memdoc:{}", quoting_mem.id);
+
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut docs = vec![
+            make_doc(
+                "doc-non-canon",
+                BrainDocKind::Markdown,
+                Some(&non_canon_file),
+                None,
+            ),
+            make_doc(
+                "doc-sibling",
+                BrainDocKind::Markdown,
+                Some(&sibling_file_str),
+                None,
+            ),
+            make_doc(
+                &memdoc_id,
+                BrainDocKind::Memory,
+                Some(&mem_source_ref),
+                None,
+            ),
+        ];
+
+        let mut chunk_non_canon = make_chunk(
+            "chunk-non-canon",
+            "doc-non-canon",
+            BrainDocKind::Markdown,
+            Some(&non_canon_file),
+        );
+        chunk_non_canon.text = "evictnoncanon private key".to_string();
+
+        let mut chunk_sibling = make_chunk(
+            "chunk-sibling",
+            "doc-sibling",
+            BrainDocKind::Markdown,
+            Some(&sibling_file_str),
+        );
+        chunk_sibling.text = "keepsibling public notes".to_string();
+
+        let mut chunk_mem = make_chunk(
+            "chunk-mem-1",
+            &memdoc_id,
+            BrainDocKind::Memory,
+            Some(&mem_source_ref),
+        );
+        chunk_mem.text = "keepmemory explicit user note".to_string();
+
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut chunks = vec![chunk_non_canon, chunk_sibling, chunk_mem];
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut drafts = vec![
+            LearningDraft {
+                id: "draft-non-canon".to_string(),
+                key: "key-non-canon".to_string(),
+                kind: DraftKind::Rule,
+                title: "Non-canonical folder draft".to_string(),
+                content: "Secret draft with redundant slashes".to_string(),
+                scope: "vault-secret".to_string(),
+                source: "claude s1".to_string(),
+                quote: "Secret draft with redundant slashes".to_string(),
+                folder: Some(non_canon_draft_folder),
+                created_at: "2026-01-01T00:00:00Z".to_string(),
+            },
+            LearningDraft {
+                id: "draft-sibling".to_string(),
+                key: "key-sibling".to_string(),
+                kind: DraftKind::Rule,
+                title: "Sibling draft".to_string(),
+                content: "Keep sibling draft".to_string(),
+                scope: "vault-secret2".to_string(),
+                source: "claude s2".to_string(),
+                quote: "Keep sibling draft".to_string(),
+                folder: Some(sibling_str),
+                created_at: "2026-01-01T00:00:00Z".to_string(),
+            },
+            LearningDraft {
+                id: "draft-global".to_string(),
+                key: "key-global".to_string(),
+                kind: DraftKind::Lesson,
+                title: "Global draft".to_string(),
+                content: "Keep global draft".to_string(),
+                scope: "default".to_string(),
+                source: "claude s3".to_string(),
+                quote: "Keep global draft".to_string(),
+                folder: None,
+                created_at: "2026-01-01T00:00:00Z".to_string(),
+            },
+        ];
+
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut expected_docs_removed = 1usize;
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut expected_chunks_removed = 1usize;
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut expected_drafts_removed = 1usize;
+
+        #[cfg(unix)]
+        {
+            let dir_link_str = dir_link.to_string_lossy().to_string();
+            let dir_link_file_str = dir_link.join("keys.md").to_string_lossy().to_string();
+            let file_link_str = file_link.to_string_lossy().to_string();
+            let dangling_link_str = dangling_link.to_string_lossy().to_string();
+            let session_file_str = paths
+                .sessions
+                .join("claude/s_link.jsonl")
+                .to_string_lossy()
+                .to_string();
+
+            docs.push(make_doc(
+                "doc-dir-symlink",
+                BrainDocKind::Markdown,
+                Some(&dir_link_file_str),
+                None,
+            ));
+            docs.push(make_doc(
+                "doc-file-symlink",
+                BrainDocKind::Markdown,
+                Some(&file_link_str),
+                None,
+            ));
+            docs.push(make_doc(
+                "doc-session-symlink",
+                BrainDocKind::Session,
+                Some(&session_file_str),
+                Some(&dir_link_str),
+            ));
+
+            let mut chunk_dir_sym = make_chunk(
+                "chunk-dir-symlink",
+                "doc-dir-symlink",
+                BrainDocKind::Markdown,
+                Some(&dir_link_file_str),
+            );
+            chunk_dir_sym.text = "evictdirsym confidential payload".to_string();
+
+            let mut chunk_file_sym = make_chunk(
+                "chunk-file-symlink",
+                "doc-file-symlink",
+                BrainDocKind::Markdown,
+                Some(&file_link_str),
+            );
+            chunk_file_sym.text = "evictfilesym confidential token".to_string();
+
+            let mut chunk_sess_sym = make_chunk(
+                "chunk-session-symlink",
+                "doc-session-symlink",
+                BrainDocKind::Session,
+                Some(&session_file_str),
+            );
+            chunk_sess_sym.text = "evictsesssym confidential transcript".to_string();
+
+            chunks.push(chunk_dir_sym);
+            chunks.push(chunk_file_sym);
+            chunks.push(chunk_sess_sym);
+
+            drafts.push(LearningDraft {
+                id: "draft-dir-symlink".to_string(),
+                key: "key-dir-symlink".to_string(),
+                kind: DraftKind::Rule,
+                title: "Symlinked folder draft".to_string(),
+                content: "Draft recorded via symlink".to_string(),
+                scope: "vault-secret".to_string(),
+                source: "claude s4".to_string(),
+                quote: "Draft recorded via symlink".to_string(),
+                folder: Some(dir_link_str),
+                created_at: "2026-01-01T00:00:00Z".to_string(),
+            });
+            drafts.push(LearningDraft {
+                id: "draft-dangling-symlink".to_string(),
+                key: "key-dangling-symlink".to_string(),
+                kind: DraftKind::Lesson,
+                title: "Dangling symlink folder draft".to_string(),
+                content: "Draft recorded via dangling symlink".to_string(),
+                scope: "vault-secret".to_string(),
+                source: "claude s5".to_string(),
+                quote: "Draft recorded via dangling symlink".to_string(),
+                folder: Some(dangling_link_str),
+                created_at: "2026-01-01T00:00:00Z".to_string(),
+            });
+
+            expected_docs_removed += 3;
+            expected_chunks_removed += 3;
+            expected_drafts_removed += 2;
+        }
+
+        save_jsonl_atomic(&documents_file(&paths), &docs).unwrap();
+        save_jsonl_atomic(&chunks_file(&paths), &chunks).unwrap();
+        save_jsonl_atomic(&paths.brain.join("drafts.jsonl"), &drafts).unwrap();
+
+        let initial_stats = crate::rag::index_brain(&paths).unwrap();
+        assert_eq!(initial_stats.chunks_indexed, chunks.len());
+
+        let report =
+            purge_excluded_everywhere(&paths, Path::new(&non_canon_secret_folder)).unwrap();
+        assert_eq!(report.folder, normalize_folder_path(&secret).unwrap());
+        assert_eq!(report.docs_removed, expected_docs_removed);
+        assert_eq!(report.chunks_removed, expected_chunks_removed);
+        assert_eq!(report.rag_chunks_evicted, expected_chunks_removed);
+        assert_eq!(report.drafts_removed, expected_drafts_removed);
+        assert_eq!(report.quoting_memories.len(), 1);
+        assert!(report.quoting_memories[0].contains(&quoting_mem.id));
+
+        let remaining_docs = load_documents(&paths).unwrap();
+        let remaining_doc_ids: Vec<&str> = remaining_docs.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(remaining_doc_ids.len(), 2);
+        assert!(remaining_doc_ids.contains(&"doc-sibling"));
+        assert!(remaining_doc_ids.contains(&memdoc_id.as_str()));
+
+        let remaining_chunks = load_chunks(&paths).unwrap();
+        let remaining_chunk_ids: Vec<&str> =
+            remaining_chunks.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(remaining_chunk_ids.len(), 2);
+        assert!(remaining_chunk_ids.contains(&"chunk-sibling"));
+        assert!(remaining_chunk_ids.contains(&"chunk-mem-1"));
+
+        let bm25 = Bm25Index::load(&paths).unwrap().unwrap();
+        assert_eq!(bm25.doc_count(), 2);
+        assert!(bm25.search("evictnoncanon", 5).is_empty());
+        assert!(bm25.search("evictdirsym", 5).is_empty());
+        assert!(bm25.search("evictfilesym", 5).is_empty());
+        assert!(bm25.search("evictsesssym", 5).is_empty());
+        assert_eq!(bm25.search("keepsibling", 5).len(), 1);
+        assert_eq!(bm25.search("keepmemory", 5).len(), 1);
+
+        let vectors = VectorIndex::load(&paths).unwrap().unwrap();
+        assert_eq!(vectors.len(), 2);
+        assert!(vectors.vector_for("chunk-non-canon").is_none());
+        assert!(vectors.vector_for("chunk-dir-symlink").is_none());
+        assert!(vectors.vector_for("chunk-file-symlink").is_none());
+        assert!(vectors.vector_for("chunk-session-symlink").is_none());
+        assert!(vectors.vector_for("chunk-sibling").is_some());
+        assert!(vectors.vector_for("chunk-mem-1").is_some());
+
+        let refreshed_stats = crate::rag::load_stats(&paths).unwrap();
+        assert_eq!(refreshed_stats.chunks_indexed, 2);
+
+        let remaining_drafts = list_pending_drafts(&paths, None).unwrap();
+        let remaining_draft_ids: Vec<&str> =
+            remaining_drafts.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(remaining_draft_ids, ["draft-sibling", "draft-global"]);
+
+        // Explicit user memory referencing the excluded symlinked path is preserved.
+        let all_memories = load_all_memories(&paths).unwrap();
+        assert_eq!(all_memories.len(), 1);
+        assert_eq!(all_memories[0].id, quoting_mem.id);
     }
 }

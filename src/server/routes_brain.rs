@@ -23,6 +23,7 @@ use crate::brain::types::{
     RagEvalReport, RagIndexStats, RagQueryRequest, RagQueryResponse, RecallQuery, RememberRequest,
     RetrievalMode,
 };
+use crate::brain::{NoseKnowsExportConfig, NoseKnowsExportReport};
 use crate::config::StorePaths;
 use crate::graphrag::graph::{UiGraphEdge, UiGraphNode};
 
@@ -47,6 +48,7 @@ const DEFAULT_AUTO_EVAL_CASES: usize = 10;
 const MAX_EVAL_CASES: usize = 200;
 const MAX_ID_LEN: usize = 128;
 const MAX_TIMESTAMP_LEN: usize = 64;
+const MAX_EXPORT_DIR_LEN: usize = 1024;
 const MAX_EMBEDDING_DIM: usize = 2_048;
 const MAX_INGEST_PATHS: usize = 32;
 const MAX_INGEST_FILES: usize = 100_000;
@@ -131,6 +133,7 @@ where
                 .delete(delete_excluded_folder),
         )
         .route("/api/brain/ingest-noseknows", post(post_ingest_noseknows))
+        .route("/api/brain/export-noseknows", post(post_export_noseknows))
         .route(
             "/api/brain/tokens",
             get(get_guest_tokens).post(post_create_guest_token),
@@ -1105,6 +1108,32 @@ async fn post_ingest_noseknows(
             redact_pii,
         )
         .map_err(classify_path_error)
+    })
+    .await?;
+
+    Ok(Json(report))
+}
+
+async fn post_export_noseknows(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Json(mut cfg): Json<NoseKnowsExportConfig>,
+) -> Result<Json<NoseKnowsExportReport>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    cfg.out_dir = validate_export_out_dir(&cfg.out_dir)?;
+    let clean_scope = validate_optional_no_nul(cfg.scope.as_deref(), "scope")?;
+    if clean_scope
+        .as_deref()
+        .is_some_and(|scope| scope.chars().any(char::is_control))
+    {
+        return Err(ApiError::bad_request(
+            "scope must not contain control characters",
+        ));
+    }
+    cfg.scope = clean_scope;
+
+    let report = run_blocking(move || {
+        crate::brain::export_panyaforge_to_noseknows_md(&paths, &cfg).map_err(classify_path_error)
     })
     .await?;
 
@@ -2299,11 +2328,15 @@ fn classify_path_error(err: anyhow::Error) -> ApiError {
     let msg = format!("{err:#}");
     let lower = msg.to_ascii_lowercase();
     if lower.contains("must not be empty")
+        || lower.contains("must be non-empty")
         || lower.contains("nul byte")
+        || lower.contains("control characters")
+        || lower.contains("path traversal")
         || lower.contains("not valid utf-8")
         || lower.contains("does not exist")
         || lower.contains("not a directory")
         || lower.contains("refusing to ingest")
+        || lower.contains("refusing to export")
     {
         ApiError::bad_request(msg)
     } else {
@@ -2323,6 +2356,25 @@ fn validate_fs_path(raw: &str, field: &str) -> Result<String, ApiError> {
         return Err(ApiError::bad_request(format!("{field} must not be empty")));
     }
     Ok(trimmed.to_string())
+}
+
+fn validate_export_out_dir(raw: &str) -> Result<String, ApiError> {
+    let clean = validate_fs_path(raw, "out_dir")?;
+    if clean.chars().count() > MAX_EXPORT_DIR_LEN {
+        return Err(ApiError::bad_request(format!(
+            "out_dir exceeds maximum length of {MAX_EXPORT_DIR_LEN} characters"
+        )));
+    }
+    if std::path::Path::new(&clean)
+        .components()
+        .any(|c| c == std::path::Component::ParentDir)
+        || clean.split(['/', '\\']).any(|segment| segment == "..")
+    {
+        return Err(ApiError::bad_request(
+            "out_dir must not contain parent-directory traversal ('..')",
+        ));
+    }
+    Ok(clean)
 }
 
 fn validate_brain_start_request(req: &BrainStartRequest) -> Result<(), ApiError> {
@@ -4718,6 +4770,93 @@ mod tests {
                 .status,
                 StatusCode::FORBIDDEN
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_round3_export_noseknows_handler_and_guest_rejection() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths);
+
+        let _ = post_remember(
+            State(state.clone()),
+            Json(RememberRequest {
+                title: Some("Rust Architecture".to_string()),
+                content: "Use Axum handlers with spawn_blocking for disk IO.".to_string(),
+                namespace: Some("alpha".to_string()),
+                ..RememberRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+
+        let export_dir = tempdir().unwrap();
+        let out_dir_str = export_dir.path().display().to_string();
+
+        // Valid export in tempdir succeeds for local/admin auth.
+        let Json(report) = post_export_noseknows(
+            State(state.clone()),
+            None,
+            Json(NoseKnowsExportConfig {
+                out_dir: out_dir_str.clone(),
+                scope: Some("alpha".to_string()),
+                include_docs: false,
+                redact_secrets: true,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.memories_exported, 1);
+        assert_eq!(report.docs_exported, 0);
+        assert!(!report.out_dir.is_empty());
+        assert!(!report.notes_dir.is_empty());
+        assert!(!report.files_written.is_empty());
+        assert!(std::path::Path::new(&report.notes_dir).exists());
+
+        // Empty, traversal, NUL, control chars, and >1024 char out_dir return 400.
+        for bad_out_dir in [
+            String::new(),
+            "   ".to_string(),
+            format!("{out_dir_str}/../escape"),
+            "../escape".to_string(),
+            r"nested\..\escape".to_string(),
+            format!("{out_dir_str}\0bad"),
+            format!("{out_dir_str}\nbad"),
+            "a".repeat(MAX_EXPORT_DIR_LEN + 1),
+        ] {
+            let err = post_export_noseknows(
+                State(state.clone()),
+                None,
+                Json(NoseKnowsExportConfig {
+                    out_dir: bad_out_dir,
+                    scope: None,
+                    include_docs: false,
+                    redact_secrets: true,
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::BAD_REQUEST);
+        }
+
+        // Guest tokens (ReadOnly and ReadWrite) are rejected with 403 Forbidden.
+        for perm in [TokenPermission::ReadOnly, TokenPermission::ReadWrite] {
+            let guest = guest_auth(&["alpha"], perm);
+            let err = post_export_noseknows(
+                State(state.clone()),
+                guest,
+                Json(NoseKnowsExportConfig {
+                    out_dir: out_dir_str.clone(),
+                    scope: Some("alpha".to_string()),
+                    include_docs: true,
+                    redact_secrets: true,
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::FORBIDDEN);
         }
     }
 }

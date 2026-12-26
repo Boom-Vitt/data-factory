@@ -50,6 +50,7 @@
   let currentTheme = 'auto';
   let activeTabId = 'tab-factory';
   let lastOverview = null;
+  let lastCapabilities = null;
   let initialized = false;
   let isCollecting = false;
 
@@ -637,6 +638,14 @@
       } else {
         fitStage();
       }
+    } else if (resolved === 'tab-brain') {
+      try {
+        if (PF.governance && typeof PF.governance.refresh === 'function') {
+          PF.governance.refresh();
+        }
+      } catch (_err) {
+        // Ignore governance refresh failures during tab switch.
+      }
     }
 
     dispatchEvent('pf:tabchange', {
@@ -702,6 +711,34 @@
 
   // --- 5. Live Server Detection, Top-Bar Collect & Overview Refresher ------
 
+  function formatCapabilitiesTooltip(caps, isTh) {
+    if (!caps || typeof caps !== 'object') return '';
+    const mcp = caps.mcp && typeof caps.mcp === 'object' ? caps.mcp : null;
+    const gov = caps.governance && typeof caps.governance === 'object' ? caps.governance : null;
+    if (!mcp || !gov) return '';
+
+    const parts = [];
+    if (mcp.tools_count !== undefined && Number.isFinite(Number(mcp.tools_count))) {
+      parts.push(`${Math.round(Number(mcp.tools_count))} tools`);
+    }
+    if (mcp.resources_count !== undefined && Number.isFinite(Number(mcp.resources_count))) {
+      parts.push(`${Math.round(Number(mcp.resources_count))} resources`);
+    }
+    if (mcp.prompts_count !== undefined && Number.isFinite(Number(mcp.prompts_count))) {
+      parts.push(`${Math.round(Number(mcp.prompts_count))} prompts`);
+    }
+    if (parts.length === 0) return '';
+
+    if (gov.scoped_guest_tokens !== false) {
+      parts.push('Scoped Auth');
+    }
+
+    const base = isTh
+      ? 'เชื่อมต่อเซิร์ฟเวอร์ PanyaForge ในเครื่องแล้ว'
+      : 'Connected to local PanyaForge server';
+    return `${base} — MCP: ${parts.join(' · ')}`;
+  }
+
   function updateConnBadge() {
     const badge = document.getElementById('conn-badge');
     if (!badge) return;
@@ -720,21 +757,43 @@
     badge.textContent = isLive
       ? trKey('header.mode_live', 'Live Server')
       : trKey('header.mode_static', 'Static Snapshot');
+    const liveTitle =
+      (isLive && formatCapabilitiesTooltip(lastCapabilities, isTh)) ||
+      (isTh
+        ? 'เชื่อมต่อเซิร์ฟเวอร์ PanyaForge ในเครื่องแล้ว'
+        : 'Connected to local PanyaForge server');
     badge.setAttribute(
       'title',
       isLive
-        ? isTh
-          ? 'เชื่อมต่อเซิร์ฟเวอร์ PanyaForge ในเครื่องแล้ว'
-          : 'Connected to local PanyaForge server'
+        ? liveTitle
         : isTh
           ? 'โหมดภาพนิ่ง — รัน `panyaforge serve` เพื่อใช้งานแบบสด'
           : 'Static snapshot — run `panyaforge serve` for live controls'
     );
   }
 
+  async function loadCapabilities() {
+    try {
+      const caps = await requestJson('/api/capabilities', { method: 'GET' });
+      if (caps && typeof caps === 'object') {
+        lastCapabilities = caps;
+        PF.capabilities = caps;
+        if (PF.liveMode === true) {
+          updateConnBadge();
+        }
+      }
+      return caps;
+    } catch (_err) {
+      return null;
+    }
+  }
+
   function applyLiveMode(isLive, healthInfo) {
     const live = Boolean(isLive);
     PF.liveMode = live;
+    if (!live) {
+      lastCapabilities = null;
+    }
     if (document.documentElement) {
       document.documentElement.dataset.liveMode = live ? 'true' : 'false';
     }
@@ -798,6 +857,9 @@
       if (ok) {
         refreshOverview().catch(() => {
           // Keep server-rendered overview intact if initial live refresh fails.
+        });
+        loadCapabilities().catch(() => {
+          // Ignore optional capabilities fetch errors.
         });
       }
       return ok;
@@ -1233,6 +1295,16 @@
     formatRelativeTimes(document);
     initRecDelegation();
     initCollectButton();
+    try {
+      if (PF.brain && typeof PF.brain.init === 'function') PF.brain.init();
+    } catch (_err) {
+      // Ignore brain init failures.
+    }
+    try {
+      if (PF.governance && typeof PF.governance.init === 'function') PF.governance.init();
+    } catch (_err) {
+      // Ignore governance init failures.
+    }
     detectLiveServer();
   }
 

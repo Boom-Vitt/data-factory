@@ -468,6 +468,168 @@
         </div>
         <div id="mcp-clients-grid" class="mcp-clients-grid mt-sm" role="region" aria-label="Detected MCP AI clients"></div>
       </article>
+
+      <!-- Card 7: Second Brain Governance, Self-Learning & Scoped Auth -->
+      <article id="card-brain-governance" class="card">
+        <div class="card-head">
+          <h3 data-i18n="gov.title">Second Brain Governance, Self-Learning &amp; Scoped Auth</h3>
+        </div>
+        <p class="lead" data-i18n="gov.subtitle">Preview session startup context, manage self-learning drafts, run quote-before-assert audits, exclude paths, issue scoped bearer tokens, and sync NoseKnows vaults.</p>
+
+        <fieldset class="fieldset">
+          <legend data-i18n="gov.start_legend">Session Startup &amp; System Prompt</legend>
+          <div class="form-grid">
+            <div class="field field-wide">
+              <label for="brain-start-task-input" data-i18n="gov.start_task_label">Task / Goal</label>
+              <input type="text" id="brain-start-task-input" placeholder="e.g. Inspect RAG pipeline or prepare Thai SFT split" autocomplete="off">
+            </div>
+            <div class="field">
+              <label for="brain-start-scope-input" data-i18n="gov.start_scope_label">Scope / Namespace</label>
+              <input type="text" id="brain-start-scope-input" placeholder="default" autocomplete="off">
+            </div>
+          </div>
+          <div class="btn-row">
+            <button type="button" id="btn-brain-start-preview" class="btn btn-primary" data-live-only data-i18n="gov.btn_start_preview">Preview Startup Context</button>
+            <button type="button" id="btn-brain-copy-sysprompt" class="btn btn-secondary" data-live-only data-i18n="gov.btn_copy_system_prompt">Copy System Prompt</button>
+          </div>
+          <div id="brain-gov-start-panel" class="report-panel mt-sm" role="status" aria-live="polite"></div>
+        </fieldset>
+
+        <fieldset class="fieldset mt-sm">
+          <legend data-i18n="gov.learn_legend">Self-Learning Drafts &amp; Commit</legend>
+          <div class="btn-row">
+            <button type="button" id="btn-brain-learn-scan" class="btn btn-primary" data-live-only data-i18n="gov.btn_learn_scan">Scan for Learnings</button>
+            <button type="button" id="btn-brain-learn-commit" class="btn btn-secondary" data-live-only data-i18n="gov.btn_learn_commit">Commit Approved Drafts</button>
+            <button type="button" id="btn-brain-drafts-refresh" class="btn btn-secondary" data-live-only data-i18n="gov.btn_drafts_refresh">Refresh Drafts</button>
+          </div>
+          <div id="brain-learn-status" class="report-panel mt-sm" role="status" aria-live="polite"></div>
+          <div id="brain-drafts-list" class="report-panel mt-sm" role="region" aria-live="polite"></div>
+        </fieldset>
+
+        <fieldset class="fieldset mt-sm">
+          <legend data-i18n="gov.quote_legend">Quote-Before-Assert Audit</legend>
+          <div class="btn-row">
+            <button type="button" id="btn-brain-quote-audit" class="btn btn-secondary" data-live-only data-i18n="gov.btn_quote_audit">Run Quote Audit</button>
+          </div>
+          <div id="brain-quote-audit-panel" class="report-panel mt-sm" role="status" aria-live="polite"></div>
+        </fieldset>
+
+        <fieldset class="fieldset mt-sm">
+          <legend data-i18n="gov.exclude_legend">Exclude Paths &amp; Purge</legend>
+          <div class="form-grid">
+            <div class="field field-wide">
+              <label for="brain-exclude-input" data-i18n="gov.exclude_path_label">Path or Folder to Exclude</label>
+              <input type="text" id="brain-exclude-input" placeholder="/path/to/private/folder" autocomplete="off">
+            </div>
+          </div>
+          <div class="btn-row">
+            <button type="button" id="btn-brain-exclude-add" class="btn btn-primary" data-live-only data-i18n="gov.btn_exclude_add">Add Exclusion</button>
+            <button type="button" id="btn-brain-exclude-purge" class="btn btn-secondary" data-live-only data-i18n="gov.btn_exclude_purge">Purge Excluded Data</button>
+          </div>
+          <div id="brain-exclude-list" class="report-panel mt-sm" role="region" aria-live="polite"></div>
+        </fieldset>
+
+        <fieldset class="fieldset mt-sm">
+          <legend data-i18n="gov.tokens_legend">Scoped Bearer Tokens</legend>
+          <div class="form-grid">
+            <div class="field">
+              <label for="brain-token-label" data-i18n="gov.token_label_lbl">Token Label</label>
+              <input type="text" id="brain-token-label" placeholder="guest-reader" autocomplete="off">
+            </div>
+            <div class="field">
+              <label for="brain-token-scopes" data-i18n="gov.token_scopes_lbl">Scopes (comma-separated)</label>
+              <input type="text" id="brain-token-scopes" placeholder="default, project:docs" autocomplete="off">
+            </div>
+            <div class="field">
+              <label for="brain-token-ttl" data-i18n="gov.token_ttl_lbl">TTL (hours)</label>
+              <input type="number" id="brain-token-ttl" value="24" min="0" step="1">
+            </div>
+            <div class="field field-check">
+              <label class="check-item" for="brain-token-rw">
+                <input type="checkbox" id="brain-token-rw">
+                <span data-i18n="gov.token_rw_lbl">Read / Write Access</span>
+              </label>
+            </div>
+          </div>
+          <div class="btn-row">
+            <button type="button" id="btn-brain-token-create" class="btn btn-primary" data-live-only data-i18n="gov.btn_token_create">Create Scoped Token</button>
+          </div>
+          <div id="brain-token-created-box" class="report-panel mt-sm" role="status" aria-live="polite"></div>
+          <div id="brain-tokens-list" class="report-panel mt-sm" role="region" aria-live="polite"></div>
+        </fieldset>
+
+        <fieldset class="fieldset mt-sm">
+          <legend data-i18n="gov.nk_legend">NoseKnows Vault Sync</legend>
+          <div class="form-grid">
+            <div class="field field-wide">
+              <label for="brain-noseknows-path" data-i18n="gov.nk_path_label">NoseKnows Vault Path</label>
+              <input type="text" id="brain-noseknows-path" placeholder="/path/to/noseknows-vault" autocomplete="off">
+            </div>
+          </div>
+          <div class="btn-row">
+            <button type="button" id="btn-brain-ingest-noseknows" class="btn btn-primary" data-live-only data-i18n="gov.btn_nk_ingest">Ingest from NoseKnows</button>
+            <button type="button" id="btn-brain-export-noseknows" class="btn btn-secondary" data-live-only data-i18n="gov.btn_nk_export">Export to NoseKnows</button>
+          </div>
+          <div id="brain-noseknows-status" class="report-panel mt-sm" role="status" aria-live="polite"></div>
+        </fieldset>
+      </article>
+
+      <!-- Card 8: Zero-Taint Corpus Catalog & License Gate -->
+      <article id="card-corpus-governance" class="card">
+        <div class="card-head">
+          <h3 data-i18n="corpus.title">Zero-Taint Corpus Catalog &amp; License Gate</h3>
+        </div>
+        <p class="lead" data-i18n="corpus.subtitle">Search approved zero-taint datasets by category and license tier, and run license gate checks before training or RAG ingestion.</p>
+
+        <div id="corpus-overview-strip" class="brain-readiness-strip" role="status" aria-live="polite"></div>
+
+        <div class="form-grid mt-sm">
+          <div class="field field-wide">
+            <label for="corpus-search-query" data-i18n="corpus.query_label">Search Query</label>
+            <input type="search" id="corpus-search-query" placeholder="Thai, code, legal, medical…" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="corpus-search-category" data-i18n="corpus.category_label">Category</label>
+            <input type="text" id="corpus-search-category" placeholder="All categories" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="corpus-search-tier" data-i18n="corpus.tier_label">License Tier</label>
+            <input type="text" id="corpus-search-tier" placeholder="free_commercial, share_alike, rag_only…" autocomplete="off">
+          </div>
+        </div>
+        <div class="btn-row">
+          <button type="button" id="btn-corpus-search" class="btn btn-primary" data-live-only data-i18n="corpus.btn_search">Search Catalog</button>
+        </div>
+        <div id="corpus-results-list" class="report-panel mt-sm" role="region" aria-live="polite"></div>
+
+        <fieldset class="fieldset mt-sm">
+          <legend data-i18n="corpus.lic_legend">License Gate Pre-Check</legend>
+          <div class="form-grid">
+            <div class="field">
+              <label for="corpus-lic-dataset" data-i18n="corpus.lic_dataset_label">Dataset Name / Repo ID</label>
+              <input type="text" id="corpus-lic-dataset" placeholder="e.g. scb10x/typhoon-dataset" autocomplete="off">
+            </div>
+            <div class="field">
+              <label for="corpus-lic-license" data-i18n="corpus.lic_license_label">License Identifier</label>
+              <input type="text" id="corpus-lic-license" placeholder="apache-2.0, cc-by-sa-4.0, mit…" autocomplete="off">
+            </div>
+            <div class="field field-wide">
+              <label for="corpus-lic-notes" data-i18n="corpus.lic_notes_label">Provenance / Distillation Notes</label>
+              <input type="text" id="corpus-lic-notes" placeholder="Optional source or synthetic origin notes" autocomplete="off">
+            </div>
+            <div class="field field-check">
+              <label class="check-item" for="corpus-lic-rag-only">
+                <input type="checkbox" id="corpus-lic-rag-only">
+                <span data-i18n="corpus.lic_rag_only_label">RAG-Only Target (No Weight Fine-Tuning)</span>
+              </label>
+            </div>
+          </div>
+          <div class="btn-row">
+            <button type="button" id="btn-corpus-lic-check" class="btn btn-primary" data-live-only data-i18n="corpus.btn_lic_check">Check License Gate</button>
+          </div>
+          <div id="corpus-lic-result" class="report-panel mt-sm" role="status" aria-live="polite"></div>
+        </fieldset>
+      </article>
     </section>
 
     <!-- =================================================================== -->
@@ -516,7 +678,9 @@
         <div class="btn-row">
           <button type="button" id="btn-hf-direct-download" class="btn btn-primary btn-lg" data-live-only data-i18n="hf.btn_download">ดาวน์โหลดโมเดลจาก HuggingFace / Download from HuggingFace</button>
           <button type="button" id="btn-hf-inspect-files" class="btn btn-secondary" data-live-only data-i18n="hf.btn_inspect">Inspect Files</button>
+          <button type="button" id="btn-hf-license-check" class="btn btn-secondary" data-live-only data-i18n="hf.btn_license_check">Check License</button>
         </div>
+        <div id="hf-license-badge" class="report-panel mt-sm" role="status" aria-live="polite"></div>
       </article>
 
       <!-- File Inspector Panel (hidden until used) -->
@@ -740,6 +904,14 @@
           <p class="empty-state" data-i18n="pp.report_empty">Run pre-processing to see retention funnel, redactions, language breakdown, and split counts.</p>
         </div>
       </article>
+
+      <article class="card">
+        <div class="card-head">
+          <h3 data-i18n="pp.turn_kinds_title">Bilingual Turn Classifier Analytics</h3>
+          <button type="button" id="btn-pp-turn-kinds" class="btn btn-sm btn-secondary" data-live-only data-i18n="pp.btn_turn_kinds">Analyze Turn Kinds</button>
+        </div>
+        <div id="pp-turn-kinds-panel" class="report-panel"></div>
+      </article>
     </section>
 
     <!-- =================================================================== -->
@@ -752,6 +924,15 @@
       </div>
 
       <div id="ft-hw-banner" class="hw-banner" role="status" data-i18n="ft.hw_detecting">Detecting local GPUs, Apple Silicon, and installed Python training environments…</div>
+
+      <!-- Dataset & Governance Readiness -->
+      <article class="card">
+        <div class="card-head">
+          <h3 data-i18n="ft.governance_title">Dataset &amp; Governance Readiness</h3>
+          <button type="button" id="btn-ft-governance-refresh" class="btn btn-sm btn-secondary" data-live-only data-i18n="ft.btn_governance_refresh">Refresh Readiness</button>
+        </div>
+        <div id="ft-governance-panel" class="report-panel" role="status" aria-live="polite"></div>
+      </article>
 
       <!-- Paradigm Selector -->
       <article class="card">
@@ -1343,6 +1524,23 @@
           </div>
         </div>
         <div id="exp-ingest-status" class="report-panel" role="status" aria-live="polite"></div>
+      </article>
+
+      <!-- Pasted Attachments Vault -->
+      <article class="card">
+        <div class="card-head">
+          <h3 data-i18n="explore.attachments_title">Pasted Attachments Vault</h3>
+        </div>
+        <div class="form-grid">
+          <div class="field field-wide">
+            <label for="media-attach-path" data-i18n="explore.attach_path_label">Attachment File Path</label>
+            <div class="input-with-btn">
+              <input type="text" id="media-attach-path" placeholder="/path/to/screenshot.png or pasted-file.pdf" autocomplete="off">
+              <button type="button" id="btn-media-attach-capture" class="btn btn-secondary" data-live-only data-i18n="explore.btn_attach_capture">Capture Attachment</button>
+            </div>
+          </div>
+        </div>
+        <div id="media-attachments-list" class="report-panel mt-sm" role="region" aria-live="polite"></div>
       </article>
     </section>
   </main>

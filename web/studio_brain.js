@@ -194,6 +194,7 @@
     memoryNamespaces: [],
     memoryConflicts: null,
     editingMemoryId: null,
+    quoteVerification: Object.create(null),
     memorySeq: 0,
     memoryAbort: null,
     timeline: [],
@@ -612,7 +613,10 @@
       '.pfb-table tr.pfb-row-best td:first-child{box-shadow:inset 3px 0 0 var(--ok,#22c55e)}',
       '.pfb-best-pill{display:inline-flex;align-items:center;gap:3px;padding:1px 6px;border-radius:999px;background:var(--ok,#22c55e);color:#052e16;font-size:10.5px;font-weight:800;letter-spacing:.02em;margin-left:5px}',
       '.pfb-readiness-strip{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;padding:9px 12px;margin:10px 0 14px;border-radius:var(--radius-sm,6px);background:var(--card-alt,rgba(255,255,255,.03));border:1px solid var(--line,rgba(148,163,184,.24));font-size:12px}',
-      '.pfb-ready-summary{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;font-weight:600}',
+      '.pfb-ready-summary,.pfb-gov-summary{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;font-weight:600}',
+      '.pfb-quote-badge{font-family:var(--font-mono,monospace);font-size:11px;font-weight:700;letter-spacing:.02em}',
+      '.pfb-quote-badge.is-verified{border-color:rgba(34,197,94,.55);background:rgba(34,197,94,.14);color:var(--ok,#22c55e)}',
+      '.pfb-quote-badge.is-drift{border-color:rgba(245,158,11,.6);background:rgba(245,158,11,.14);color:var(--warn,#f59e0b)}',
       '.pfb-ready-count{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:999px;font-size:11.5px;font-weight:700;font-variant-numeric:tabular-nums;border:1px solid var(--line,rgba(148,163,184,.28))}',
       '.pfb-ready-count.is-ready{border-color:rgba(34,197,94,.5);background:rgba(34,197,94,.12);color:var(--ok,#22c55e)}',
       '.pfb-ready-count.is-prep{border-color:rgba(56,189,248,.5);background:rgba(56,189,248,.12);color:var(--accent,#38bdf8)}',
@@ -780,6 +784,31 @@
           esc(tr('Ready to ingest local notes, code, and AI sessions.', 'พร้อมนำเข้าบันทึก โค้ด และเซสชัน AI ในเครื่อง')) +
           '</span>';
     }
+
+    renderReadinessStrip();
+  }
+
+  function extractGovernanceCounters(ov) {
+    if (!ov || typeof ov !== 'object') return null;
+    const nested = ov.governance && typeof ov.governance === 'object' ? ov.governance : null;
+    const pick = (key) => {
+      if (nested && ownGet(nested, key) !== undefined && nested[key] !== null) {
+        return Number(nested[key]);
+      }
+      if (ownGet(ov, key) !== undefined && ov[key] !== null) {
+        return Number(ov[key]);
+      }
+      return null;
+    };
+    const pending = pick('pending_drafts_count');
+    const tokens = pick('active_guest_tokens_count');
+    const excluded = pick('excluded_folders_count');
+    if (pending === null && tokens === null && excluded === null) return null;
+    return {
+      pending_drafts_count: Number.isFinite(pending) && pending >= 0 ? pending : 0,
+      active_guest_tokens_count: Number.isFinite(tokens) && tokens >= 0 ? tokens : 0,
+      excluded_folders_count: Number.isFinite(excluded) && excluded >= 0 ? excluded : 0,
+    };
   }
 
   async function loadOverview() {
@@ -808,99 +837,136 @@
     const el = document.getElementById('brain-readiness-strip');
     if (!el) return;
     const data = state.readiness;
-    if (!isLiveMode() || !data || typeof data !== 'object') {
+    const gov = extractGovernanceCounters(state.overview);
+    if (!isLiveMode() || ((!data || typeof data !== 'object') && !gov)) {
       el.innerHTML = '';
       return;
     }
 
-    const summary = data.summary && typeof data.summary === 'object' ? data.summary : {};
-    const recs = Array.isArray(data.recommendations) ? data.recommendations : [];
-    const readyCount = Number(summary.ready_count || 0);
-    const prepCount = Number(summary.prep_count || 0);
-    const moreCount = Number(summary.more_count || 0);
+    let readinessHtml = '';
+    if (data && typeof data === 'object') {
+      const summary = data.summary && typeof data.summary === 'object' ? data.summary : {};
+      const recs = Array.isArray(data.recommendations) ? data.recommendations : [];
+      const readyCount = Number(summary.ready_count || 0);
+      const prepCount = Number(summary.prep_count || 0);
+      const moreCount = Number(summary.more_count || 0);
 
-    const countChips = [
-      '<span class="pfb-health-label">' + esc(tr('Readiness', 'ความพร้อม')) + '</span>',
-      '<span class="pfb-ready-count is-ready">' +
-        esc(fmtInt(readyCount)) +
-        ' ' +
-        esc(tr('Ready', 'พร้อม')) +
-        '</span>',
-      '<span class="pfb-ready-count is-prep">' +
-        esc(fmtInt(prepCount)) +
-        ' ' +
-        esc(tr('Prep', 'เตรียม')) +
-        '</span>',
-      '<span class="pfb-ready-count is-more">' +
-        esc(fmtInt(moreCount)) +
-        ' ' +
-        esc(tr('More', 'เพิ่ม')) +
-        '</span>',
-    ].join('');
+      const countChips = [
+        '<span class="pfb-health-label">' + esc(tr('Readiness', 'ความพร้อม')) + '</span>',
+        '<span class="pfb-ready-count is-ready">' +
+          esc(fmtInt(readyCount)) +
+          ' ' +
+          esc(tr('Ready', 'พร้อม')) +
+          '</span>',
+        '<span class="pfb-ready-count is-prep">' +
+          esc(fmtInt(prepCount)) +
+          ' ' +
+          esc(tr('Prep', 'เตรียม')) +
+          '</span>',
+        '<span class="pfb-ready-count is-more">' +
+          esc(fmtInt(moreCount)) +
+          ' ' +
+          esc(tr('More', 'เพิ่ม')) +
+          '</span>',
+      ].join('');
 
-    const pills = recs
-      .map((rec) => {
-        const id = String(rec.id || '');
-        const status = String(rec.status || 'missing').toLowerCase();
-        const statusClass =
-          status === 'ready' || status === 'prep' || status === 'more' ? status : 'missing';
-        const labelEntry = ownGet(READINESS_PILL_LABELS, id);
-        const shortLabel = labelEntry
-          ? isThai()
-            ? labelEntry.th
-            : labelEntry.en
-          : isThai()
+      const pills = recs
+        .map((rec) => {
+          const id = String(rec.id || '');
+          const status = String(rec.status || 'missing').toLowerCase();
+          const statusClass =
+            status === 'ready' || status === 'prep' || status === 'more' ? status : 'missing';
+          const labelEntry = ownGet(READINESS_PILL_LABELS, id);
+          const shortLabel = labelEntry
+            ? isThai()
+              ? labelEntry.th
+              : labelEntry.en
+            : isThai()
+              ? rec.title_th || rec.title_en || id
+              : rec.title_en || rec.title_th || id;
+          const fullTitle = isThai()
             ? rec.title_th || rec.title_en || id
             : rec.title_en || rec.title_th || id;
-        const fullTitle = isThai()
-          ? rec.title_th || rec.title_en || id
-          : rec.title_en || rec.title_th || id;
-        const nextHint = isThai()
-          ? rec.next_th || rec.next_en || ''
-          : rec.next_en || rec.next_th || '';
-        const have = Number(rec.have || 0);
-        const target = Number(rec.target || 0);
-        const ratioText = target > 0 ? fmtInt(have) + '/' + fmtInt(target) : fmtInt(have);
-        const tooltip =
-          fullTitle +
-          ' · ' +
-          readinessStatusLabel(status) +
-          ' (' +
-          ratioText +
-          ')' +
-          (nextHint ? ' — ' + nextHint : '');
-        const actionAttr =
-          id === 'mcp_hub'
-            ? ' data-readiness-mcp="1"'
-            : ' data-readiness-format="' + esc(rec.bridge_format || id) + '"';
-        return (
-          '<button type="button" class="pfb-ready-pill pfb-ready-status-' +
-          esc(statusClass) +
-          '"' +
-          actionAttr +
-          ' title="' +
-          esc(tooltip) +
-          '">' +
-          '<span class="pfb-chip-dot" aria-hidden="true"></span>' +
-          '<span>' +
-          esc(shortLabel) +
-          '</span>' +
-          '<small>' +
-          esc(readinessStatusLabel(status)) +
-          ' ' +
-          esc(ratioText) +
-          '</small>' +
-          '</button>'
-        );
-      })
-      .join('');
+          const nextHint = isThai()
+            ? rec.next_th || rec.next_en || ''
+            : rec.next_en || rec.next_th || '';
+          const have = Number(rec.have || 0);
+          const target = Number(rec.target || 0);
+          const ratioText = target > 0 ? fmtInt(have) + '/' + fmtInt(target) : fmtInt(have);
+          const tooltip =
+            fullTitle +
+            ' · ' +
+            readinessStatusLabel(status) +
+            ' (' +
+            ratioText +
+            ')' +
+            (nextHint ? ' — ' + nextHint : '');
+          const actionAttr =
+            id === 'mcp_hub'
+              ? ' data-readiness-mcp="1"'
+              : ' data-readiness-format="' + esc(rec.bridge_format || id) + '"';
+          return (
+            '<button type="button" class="pfb-ready-pill pfb-ready-status-' +
+            esc(statusClass) +
+            '"' +
+            actionAttr +
+            ' title="' +
+            esc(tooltip) +
+            '">' +
+            '<span class="pfb-chip-dot" aria-hidden="true"></span>' +
+            '<span>' +
+            esc(shortLabel) +
+            '</span>' +
+            '<small>' +
+            esc(readinessStatusLabel(status)) +
+            ' ' +
+            esc(ratioText) +
+            '</small>' +
+            '</button>'
+          );
+        })
+        .join('');
+
+      readinessHtml =
+        '<div class="pfb-ready-summary">' +
+        countChips +
+        '</div>' +
+        (pills ? '<span class="pfb-health-sep" aria-hidden="true"></span>' + pills : '');
+    }
+
+    const govHtml = gov
+      ? '<div class="pfb-gov-summary" data-gov-summary="1">' +
+        '<span class="pfb-ready-count pfb-gov-pill' +
+        (gov.pending_drafts_count > 0 ? ' is-more' : '') +
+        '" data-gov-counter="pending_drafts">' +
+        esc(tr('Pending Drafts', 'ฉบับร่างรอตรวจ')) +
+        ': ' +
+        esc(fmtInt(gov.pending_drafts_count)) +
+        '</span>' +
+        '<span class="pfb-ready-count pfb-gov-pill' +
+        (gov.active_guest_tokens_count > 0 ? ' is-prep' : '') +
+        '" data-gov-counter="active_guest_tokens">' +
+        esc(tr('Guest Tokens', 'โทเค็นแขก')) +
+        ': ' +
+        esc(fmtInt(gov.active_guest_tokens_count)) +
+        '</span>' +
+        '<span class="pfb-ready-count pfb-gov-pill' +
+        (gov.excluded_folders_count > 0 ? ' is-ready' : '') +
+        '" data-gov-counter="excluded_folders">' +
+        esc(tr('Excluded', 'โฟลเดอร์ยกเว้น')) +
+        ': ' +
+        esc(fmtInt(gov.excluded_folders_count)) +
+        '</span>' +
+        '</div>'
+      : '';
+
+    const sections = [];
+    if (readinessHtml) sections.push(readinessHtml);
+    if (govHtml) sections.push(govHtml);
 
     el.innerHTML =
       '<div class="pfb-readiness-strip" role="status" aria-live="polite">' +
-      '<div class="pfb-ready-summary">' +
-      countChips +
-      '</div>' +
-      (pills ? '<span class="pfb-health-sep" aria-hidden="true"></span>' + pills : '') +
+      sections.join('<span class="pfb-health-sep" aria-hidden="true"></span>') +
       '</div>';
   }
 
@@ -3456,6 +3522,29 @@
           if (!item || !item.id) return '';
           const tags = Array.isArray(item.tags) ? item.tags : [];
           const isEditing = state.editingMemoryId === item.id;
+          const rawQuote =
+            item.metadata && typeof item.metadata === 'object' ? ownGet(item.metadata, 'quote') : '';
+          const hasQuote = typeof rawQuote === 'string' && rawQuote.trim().length > 0;
+          const quoteVer = ownGet(state.quoteVerification, String(item.id));
+          let quoteBadgeHtml = '';
+          if (quoteVer && typeof quoteVer === 'object') {
+            const isVerified = Boolean(quoteVer.verified);
+            const badgeText = isVerified ? '[VERIFIED]' : '[DRIFT]';
+            const tipParts = [];
+            if (quoteVer.match_kind) tipParts.push(String(quoteVer.match_kind));
+            if (quoteVer.matched_source) tipParts.push(String(quoteVer.matched_source));
+            if (!isVerified && quoteVer.warning) tipParts.push(String(quoteVer.warning));
+            quoteBadgeHtml =
+              '<span class="pfb-chip pfb-quote-badge ' +
+              (isVerified ? 'is-verified' : 'is-drift') +
+              '" data-mem-quote-badge="' +
+              esc(item.id) +
+              '"' +
+              (tipParts.length ? ' title="' + esc(tipParts.join(' · ')) + '"' : '') +
+              '>' +
+              esc(badgeText) +
+              '</span>';
+          }
           const currentKind = String(item.kind || 'semantic');
           const kindList = MEMORY_KINDS.includes(currentKind)
             ? MEMORY_KINDS
@@ -3552,8 +3641,18 @@
             (score !== null && Number.isFinite(Number(score))
               ? '<span class="pfb-score-pill">' + esc(tr('score ', 'คะแนน ') + fmtFloat(score, 3)) + '</span>'
               : '') +
+            quoteBadgeHtml +
             '</div>' +
             '<div class="pfb-mem-actions">' +
+            (hasQuote
+              ? '<button type="button" class="btn btn-sm btn-secondary" data-mem-verify-quote="' +
+                esc(item.id) +
+                '" title="' +
+                esc(rawQuote.trim().slice(0, 180)) +
+                '">' +
+                esc(tr('Verify Quote', 'ตรวจคำอ้างอิง')) +
+                '</button>'
+              : '') +
             '<button type="button" class="btn btn-sm btn-secondary" data-mem-edit="' +
             esc(item.id) +
             '" aria-expanded="' +
@@ -3816,12 +3915,61 @@
       try {
         await apiJson('/api/brain/memories/' + encodeURIComponent(id), { method: 'DELETE' });
         if (state.editingMemoryId === id) state.editingMemoryId = null;
+        delete state.quoteVerification[String(id || '')];
         toast(tr('Memory forgotten.', 'ลบความจำออกจากคลังแล้ว'), 'success');
         await Promise.all([loadOverview(), loadReadiness(), loadMemories(), loadTimeline()]);
       } catch (err) {
         toast(tr('Delete memory failed: ', 'ลบความจำไม่สำเร็จ: ') + err.message, 'error');
       }
     });
+  }
+
+  async function verifyMemoryQuote(id, btn) {
+    if (!guardLiveMode()) return null;
+    const target = String(id || '').trim();
+    if (!target) return null;
+    return withBusyLock(
+      'brain-mem-verify-quote:' + target,
+      btn,
+      tr('Verifying…', 'กำลังตรวจสอบ…'),
+      async () => {
+        try {
+          const res = await apiJson('/api/brain/verify-quote', {
+            method: 'POST',
+            body: { memory_id: target },
+          });
+          state.quoteVerification[target] =
+            res && typeof res === 'object' ? res : { verified: false };
+          renderMemoriesList();
+          if (res && res.verified) {
+            const src = res.matched_source ? ' (' + String(res.matched_source) + ')' : '';
+            toast(
+              tr(
+                '[VERIFIED] Quote matches source' + src + '.',
+                '[VERIFIED] คำอ้างอิงตรงกับแหล่งที่มา' + src
+              ),
+              'success'
+            );
+          } else {
+            const warn = res && res.warning ? ': ' + String(res.warning) : '';
+            toast(
+              tr(
+                '[DRIFT] Quote could not be verified verbatim against current sources' + warn,
+                '[DRIFT] คำอ้างอิงไม่ตรงกับเอกสารต้นฉบับล่าสุด' + warn
+              ),
+              'warn'
+            );
+          }
+          return res;
+        } catch (err) {
+          toast(
+            tr('Quote verification failed: ', 'ตรวจสอบคำอ้างอิงไม่สำเร็จ: ') + errMsg(err),
+            'error'
+          );
+          return null;
+        }
+      }
+    );
   }
 
   function cancelMemoryEdit(restoreFocus) {
@@ -4901,6 +5049,29 @@
 
   // --- Tab Activation & Event Wiring ----------------------------------------
 
+  function refreshGovernance() {
+    try {
+      if (PF.governance && typeof PF.governance.refresh === 'function') PF.governance.refresh();
+    } catch (_err) {
+      // Governance module refresh is optional and non-fatal.
+    }
+  }
+
+  async function refresh() {
+    if (!isLiveMode()) {
+      renderOfflineNotice();
+      return null;
+    }
+    refreshGovernance();
+    return Promise.all([
+      loadOverview(),
+      loadReadiness(),
+      loadGraphSnapshot(),
+      loadMemories(),
+      loadTimeline(),
+    ]);
+  }
+
   async function onBrainTabOpened() {
     renderOfflineNotice();
     requestAnimationFrame(() => {
@@ -4909,6 +5080,8 @@
     });
 
     if (!isLiveMode()) return;
+
+    refreshGovernance();
 
     if (!state.loadedOnce) {
       state.loadedOnce = true;
@@ -4941,9 +5114,7 @@
     if (btnRefresh) {
       btnRefresh.addEventListener('click', () => {
         if (!guardLiveMode()) return;
-        withBusyLock('brain-refresh', btnRefresh, null, () =>
-          Promise.all([loadOverview(), loadReadiness(), loadGraphSnapshot(), loadMemories(), loadTimeline()])
-        );
+        withBusyLock('brain-refresh', btnRefresh, null, refresh);
       });
     }
 
@@ -5331,6 +5502,13 @@
           return;
         }
 
+        // Memory Verify Quote
+        const verifyQuoteId = target.getAttribute('data-mem-verify-quote');
+        if (verifyQuoteId) {
+          verifyMemoryQuote(verifyQuoteId, target);
+          return;
+        }
+
         // Memory Inline Edit toggle / save / cancel
         const editId = target.getAttribute('data-mem-edit');
         if (editId) {
@@ -5504,11 +5682,13 @@
       onBrainTabOpened();
     } else if (isLiveMode()) {
       loadOverview();
+      refreshGovernance();
     }
   }
 
   // Expose public hooks on window.PF
   PF.brain = {
+    refresh,
     loadOverview,
     loadReadiness,
     runBrainBackup,
@@ -5521,6 +5701,7 @@
     loadMemories,
     toggleEditMemory,
     saveMemoryEdit,
+    verifyMemoryQuote,
     exportMemoriesMarkdown,
     detectMemoryConflicts,
     loadTimeline,

@@ -14,10 +14,12 @@ use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration as StdDuration, Instant};
 use uuid::Uuid;
 
 const TOKENS_FILE_NAME: &str = "tokens.json";
@@ -28,11 +30,22 @@ const MAX_LABEL_CHARS: usize = 128;
 const MAX_SCOPES_PER_TOKEN: usize = 32;
 const MAX_SCOPE_CHARS: usize = 128;
 const MAX_TOKENS_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const AUTH_FAILURE_LIMIT: u32 = 20;
+const AUTH_FAILURE_WINDOW_SECS: u64 = 60;
+const AUTH_FAILURE_PREFIX_CHARS: usize = 12;
+const AUTH_FAILURE_MAX_BUCKETS: usize = 1_024;
 const MASTER_TOKEN_ENV_VARS: [&str; 3] = [
     "PANYAFORGE_TOKEN",
     "NOSEKNOWS_TOKEN",
     "DATA_FACTORY_TOKEN",
 ];
+
+struct AuthFailureBucket {
+    window_start: Instant,
+    failures: u32,
+}
+
+static AUTH_FAILURE_BUCKETS: OnceLock<Mutex<HashMap<String, AuthFailureBucket>>> = OnceLock::new();
 
 /// Minimum guest token TTL in days when an expiry is requested.
 pub const MIN_TTL_DAYS: u32 = 1;
@@ -118,13 +131,12 @@ impl AuthContext {
         let Some(allowed) = self.allowed_scopes() else {
             return true;
         };
-        let normalized = scope.trim();
-        if normalized.is_empty() {
+        let Ok(normalized) = validate_single_scope(scope) else {
             return false;
-        }
+        };
         allowed
             .iter()
-            .any(|candidate| candidate.eq_ignore_ascii_case(normalized))
+            .any(|candidate| candidate.eq_ignore_ascii_case(&normalized))
     }
 
     /// Returns `true` if this context is permitted to perform write operations.
@@ -166,7 +178,7 @@ pub fn create_guest_token(
     ttl_days: Option<u32>,
 ) -> Result<CreatedGuestToken> {
     let clean_label = validate_label(label)?;
-    let clean_scopes = validate_and_normalize_scopes(scopes)?;
+    let clean_scopes = validate_and_normalize_scopes(&scopes)?;
 
     let now = Utc::now();
     let expires_at = compute_expiry(now, ttl_days)?;
@@ -254,12 +266,10 @@ pub fn rotate_guest_token(paths: &StorePaths, id_or_label: &str) -> Result<Creat
         })
         .ok_or_else(|| anyhow!("no active guest token found matching {target:?}"))?;
 
-    if records[idx].scopes.is_empty() {
-        bail!("cannot rotate guest token with no valid scopes");
-    }
+    let scopes = validate_and_normalize_scopes(&records[idx].scopes)
+        .context("cannot rotate guest token with no valid scopes")?;
 
     let label = records[idx].label.clone();
-    let scopes = records[idx].scopes.clone();
     let permission = records[idx].permission;
     let expires_at = records[idx].expires_at.clone();
 
@@ -370,6 +380,14 @@ pub fn master_token_from_env() -> Option<String> {
     master_token_from_lookup(|key| std::env::var(key).ok())
 }
 
+/// Clear the in-memory per-token-prefix failed-authentication rate-limit table.
+///
+/// Intended for deterministic test isolation so brute-force tests do not leak state.
+pub fn clear_auth_rate_limit_for_tests() {
+    let mut map = lock_auth_failure_store();
+    map.clear();
+}
+
 /// Authenticate an HTTP / MCP request against the master token and persisted guest tokens.
 ///
 /// - When a master token is configured or `require_auth` is `true`, a valid `Bearer` token
@@ -401,7 +419,10 @@ pub fn narrow_scopes(
 ) -> Result<Option<Vec<String>>> {
     let trimmed_req = match requested {
         Some(raw) => {
-            if raw.chars().any(|ch| ch.is_control() || is_line_separator(ch)) {
+            if raw
+                .chars()
+                .any(|ch| ch == '\0' || ch.is_control() || is_line_separator(ch))
+            {
                 if allowed.is_some() {
                     bail!("forbidden scope: requested scope contains invalid control characters");
                 }
@@ -429,21 +450,103 @@ pub fn narrow_scopes(
             if allowed_scopes.is_empty() {
                 bail!("forbidden scope: guest token has no allowed scopes");
             }
+            let normalized_allowed = validate_and_normalize_scopes(allowed_scopes)
+                .map_err(|err| anyhow!("forbidden scope: {err}"))?;
             match trimmed_req {
-                None => Ok(Some(allowed_scopes.to_vec())),
+                None => Ok(Some(normalized_allowed)),
                 Some(req_scope) => {
-                    if let Some(canonical) = allowed_scopes
+                    let valid_req = validate_single_scope(req_scope)
+                        .map_err(|err| anyhow!("forbidden scope: {err}"))?;
+                    if let Some(canonical) = normalized_allowed
                         .iter()
-                        .find(|candidate| candidate.eq_ignore_ascii_case(req_scope))
+                        .find(|candidate| candidate.eq_ignore_ascii_case(&valid_req))
                     {
                         Ok(Some(vec![canonical.clone()]))
                     } else {
-                        bail!("forbidden scope: {req_scope:?} is outside token allowlist");
+                        bail!("forbidden scope: {valid_req:?} is outside token allowlist");
                     }
                 }
             }
         }
     }
+}
+
+fn auth_failure_store() -> &'static Mutex<HashMap<String, AuthFailureBucket>> {
+    AUTH_FAILURE_BUCKETS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn lock_auth_failure_store() -> MutexGuard<'static, HashMap<String, AuthFailureBucket>> {
+    auth_failure_store()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+fn auth_failure_bucket_key(presented_token: &str) -> String {
+    presented_token
+        .chars()
+        .take(AUTH_FAILURE_PREFIX_CHARS)
+        .collect()
+}
+
+fn is_auth_rate_limited(bucket_key: &str) -> bool {
+    let now = Instant::now();
+    let window = StdDuration::from_secs(AUTH_FAILURE_WINDOW_SECS);
+    let mut map = lock_auth_failure_store();
+    let Some((window_start, failures)) = map
+        .get(bucket_key)
+        .map(|entry| (entry.window_start, entry.failures))
+    else {
+        return false;
+    };
+    if now.saturating_duration_since(window_start) >= window {
+        map.remove(bucket_key);
+        return false;
+    }
+    failures >= AUTH_FAILURE_LIMIT
+}
+
+fn record_auth_failure(bucket_key: &str) {
+    let now = Instant::now();
+    let window = StdDuration::from_secs(AUTH_FAILURE_WINDOW_SECS);
+    let mut map = lock_auth_failure_store();
+
+    if let Some(entry) = map.get_mut(bucket_key) {
+        if now.saturating_duration_since(entry.window_start) >= window {
+            entry.window_start = now;
+            entry.failures = 1;
+        } else {
+            entry.failures = entry.failures.saturating_add(1);
+        }
+        return;
+    }
+
+    if map.len() >= AUTH_FAILURE_MAX_BUCKETS {
+        map.retain(|_, bucket| now.saturating_duration_since(bucket.window_start) < window);
+    }
+
+    let oldest_key = if map.len() >= AUTH_FAILURE_MAX_BUCKETS {
+        map.iter()
+            .min_by_key(|(_, bucket)| bucket.window_start)
+            .map(|(key, _)| key.clone())
+    } else {
+        None
+    };
+    if let Some(key) = oldest_key {
+        map.remove(&key);
+    }
+
+    map.insert(
+        bucket_key.to_string(),
+        AuthFailureBucket {
+            window_start: now,
+            failures: 1,
+        },
+    );
+}
+
+fn clear_auth_failure_bucket(bucket_key: &str) {
+    let mut map = lock_auth_failure_store();
+    map.remove(bucket_key);
 }
 
 fn authenticate_request_with_master(
@@ -467,8 +570,16 @@ fn authenticate_request_with_master(
         bail!("invalid Authorization header: expected Bearer token");
     };
 
+    let bucket_key = auth_failure_bucket_key(presented);
+    if is_auth_rate_limited(&bucket_key) {
+        bail!(
+            "authentication rate limit exceeded: too many failed attempts for token prefix; retry after {AUTH_FAILURE_WINDOW_SECS}s"
+        );
+    }
+
     if let Some(expected_master) = master {
         if constant_time_eq(presented.as_bytes(), expected_master.as_bytes()) {
+            clear_auth_failure_bucket(&bucket_key);
             return Ok(AuthContext::Master);
         }
     }
@@ -487,27 +598,37 @@ fn authenticate_request_with_master(
     }
 
     let Some(idx) = matched_idx else {
+        record_auth_failure(&bucket_key);
         bail!("invalid bearer token");
     };
 
     let now = Utc::now();
-    {
+    let validated_scopes = {
         let rec = &records[idx];
         if rec.revoked {
+            record_auth_failure(&bucket_key);
             bail!("guest token has been revoked");
         }
         if let Some(raw_expiry) = rec.expires_at.as_deref() {
             let Some(exp_dt) = parse_timestamp(raw_expiry) else {
+                record_auth_failure(&bucket_key);
                 bail!("guest token has invalid expiration timestamp");
             };
             if exp_dt <= now {
+                record_auth_failure(&bucket_key);
                 bail!("guest token has expired");
             }
         }
-        if rec.scopes.is_empty() {
-            bail!("guest token has no valid scopes");
+        match validate_and_normalize_scopes(&rec.scopes) {
+            Ok(scopes) => scopes,
+            Err(err) => {
+                record_auth_failure(&bucket_key);
+                bail!("guest token has no valid scopes: {err}");
+            }
         }
-    }
+    };
+
+    clear_auth_failure_bucket(&bucket_key);
 
     let ctx = {
         let rec = &mut records[idx];
@@ -515,7 +636,7 @@ fn authenticate_request_with_master(
         AuthContext::Guest {
             token_id: rec.id.clone(),
             label: rec.label.clone(),
-            scopes: rec.scopes.clone(),
+            scopes: validated_scopes,
             permission: rec.permission,
         }
     };
@@ -565,7 +686,7 @@ fn validate_label(label: &str) -> Result<String> {
 fn validate_single_scope(raw: &str) -> Result<String> {
     if raw
         .chars()
-        .any(|ch| ch.is_control() || is_line_separator(ch))
+        .any(|ch| ch == '\0' || ch.is_control() || is_line_separator(ch))
     {
         bail!("token scope must not contain NUL or control characters");
     }
@@ -582,7 +703,7 @@ fn validate_single_scope(raw: &str) -> Result<String> {
     Ok(trimmed.to_string())
 }
 
-fn validate_and_normalize_scopes(scopes: Vec<String>) -> Result<Vec<String>> {
+fn validate_and_normalize_scopes(scopes: &[String]) -> Result<Vec<String>> {
     if scopes.is_empty() {
         bail!("guest token must specify at least one scope");
     }
@@ -597,7 +718,7 @@ fn validate_and_normalize_scopes(scopes: Vec<String>) -> Result<Vec<String>> {
     let mut seen_lower = HashSet::with_capacity(scopes.len());
 
     for raw in scopes {
-        let valid = validate_single_scope(&raw)?;
+        let valid = validate_single_scope(raw)?;
         if seen_lower.insert(valid.to_ascii_lowercase()) {
             normalized.push(valid);
         }
@@ -1588,5 +1709,338 @@ mod tests {
             defaults["mcpServers"]["panyaforge"]["headers"]["Authorization"],
             "Bearer <YOUR_PANYAFORGE_TOKEN>"
         );
+    }
+
+    #[test]
+    fn test_token_scope_escape_and_invalid_scope_names_rejected() {
+        let (_dir, paths) = test_paths();
+        let oversized = "a".repeat(MAX_SCOPE_CHARS + 1);
+        let max_len_valid = "a".repeat(MAX_SCOPE_CHARS);
+
+        let invalid_scopes = [
+            "alpha\0beta",
+            "\0",
+            "alpha\nbeta",
+            "alpha\r\nbeta",
+            "alpha\tbeta",
+            "alpha\u{2028}beta",
+            "../beta",
+            "..",
+            ".",
+            "alpha/../beta",
+            "alpha/beta",
+            "alpha\\beta",
+            "",
+            "   ",
+            "\u{00a0}",
+            oversized.as_str(),
+        ];
+
+        for bad in invalid_scopes {
+            assert!(
+                create_guest_token(
+                    &paths,
+                    "Adversarial Scope",
+                    vec![bad.to_string()],
+                    TokenPermission::ReadOnly,
+                    None,
+                )
+                .is_err(),
+                "create_guest_token must reject invalid scope {bad:?}"
+            );
+
+            // Invalid allowlist entries must also be rejected fail-closed by narrow_scopes.
+            let bad_allowlist = [bad.to_string()];
+            assert!(
+                narrow_scopes(None, Some(&bad_allowlist)).is_err(),
+                "narrow_scopes must reject invalid allowlist scope {bad:?}"
+            );
+        }
+
+        // Non-blank invalid requested scopes must be rejected for both unrestricted and guest callers.
+        let guest_allowed = ["alpha".to_string()];
+        for bad_req in [
+            "alpha\0beta",
+            "alpha\nbeta",
+            "../beta",
+            "alpha/beta",
+            "alpha\\beta",
+            oversized.as_str(),
+        ] {
+            assert!(
+                narrow_scopes(Some(bad_req), None).is_err(),
+                "unrestricted narrow_scopes must reject {bad_req:?}"
+            );
+            let err = narrow_scopes(Some(bad_req), Some(&guest_allowed))
+                .expect_err("guest narrow_scopes must reject invalid requested scope");
+            assert!(
+                err.to_string().contains("forbidden scope"),
+                "expected forbidden scope error for {bad_req:?}, got: {err}"
+            );
+        }
+
+        // More than MAX_SCOPES_PER_TOKEN scopes must be rejected in both create and narrow.
+        let too_many: Vec<String> = (0..=MAX_SCOPES_PER_TOKEN)
+            .map(|i| format!("scope-{i}"))
+            .collect();
+        assert!(narrow_scopes(None, Some(too_many.as_slice())).is_err());
+        assert!(create_guest_token(
+            &paths,
+            "Too Many Scopes",
+            too_many,
+            TokenPermission::ReadOnly,
+            None,
+        )
+        .is_err());
+
+        // Exact boundaries (128 chars and 32 scopes) remain accepted.
+        let exact_max_scopes: Vec<String> = (0..MAX_SCOPES_PER_TOKEN)
+            .map(|i| {
+                if i == 0 {
+                    max_len_valid.clone()
+                } else {
+                    format!("scope-{i}")
+                }
+            })
+            .collect();
+        let created = create_guest_token(
+            &paths,
+            "Boundary Scopes",
+            exact_max_scopes,
+            TokenPermission::ReadOnly,
+            None,
+        )
+        .expect("exact max scope length and count should succeed");
+        assert_eq!(created.record.scopes.len(), MAX_SCOPES_PER_TOKEN);
+        assert_eq!(
+            narrow_scopes(Some(&max_len_valid), Some(created.record.scopes.as_slice()))
+                .expect("exact 128-char scope should narrow cleanly"),
+            Some(vec![max_len_valid])
+        );
+    }
+
+    #[test]
+    fn test_token_constant_time_and_prefix_collision_isolation() {
+        let (_dir, paths) = test_paths();
+
+        let tok_a = create_guest_token(
+            &paths,
+            "Prefix Token A",
+            vec!["alpha".to_string()],
+            TokenPermission::ReadOnly,
+            None,
+        )
+        .expect("create tok_a");
+        let tok_b = create_guest_token(
+            &paths,
+            "Prefix Token B",
+            vec!["beta".to_string()],
+            TokenPermission::ReadWrite,
+            None,
+        )
+        .expect("create tok_b");
+
+        // Construct a wrong token sharing the entire prefix up to the final hex nibble.
+        let mut wrong_same_prefix = tok_a.plaintext_token.clone();
+        let last_char = wrong_same_prefix.pop().expect("non-empty token");
+        let flipped_char = if last_char == '0' { '1' } else { '0' };
+        wrong_same_prefix.push(flipped_char);
+
+        assert_eq!(
+            auth_failure_bucket_key(&wrong_same_prefix),
+            auth_failure_bucket_key(&tok_a.plaintext_token)
+        );
+        assert_eq!(wrong_same_prefix.len(), tok_a.plaintext_token.len());
+        assert!(!constant_time_eq(
+            wrong_same_prefix.as_bytes(),
+            tok_a.plaintext_token.as_bytes()
+        ));
+        assert!(constant_time_eq(
+            tok_a.plaintext_token.as_bytes(),
+            tok_a.plaintext_token.as_bytes()
+        ));
+
+        // Wrong token sharing the same 12-char prefix fails cleanly.
+        let wrong_hdr = format!("Bearer {wrong_same_prefix}");
+        let wrong_err = authenticate_request_with_master(&paths, Some(&wrong_hdr), true, None)
+            .expect_err("wrong token sharing prefix must fail");
+        assert!(wrong_err.to_string().contains("invalid bearer token"));
+
+        // Truncated 12-char prefix alone also fails cleanly.
+        let prefix_only_hdr = format!("Bearer {}", auth_failure_bucket_key(&tok_a.plaintext_token));
+        let prefix_err =
+            authenticate_request_with_master(&paths, Some(&prefix_only_hdr), true, None)
+                .expect_err("prefix-only token must fail");
+        assert!(prefix_err.to_string().contains("invalid bearer token"));
+
+        // Valid token A and valid token B still authenticate to their own isolated contexts.
+        let valid_a_hdr = format!("Bearer {}", tok_a.plaintext_token);
+        let ctx_a = authenticate_request_with_master(&paths, Some(&valid_a_hdr), true, None)
+            .expect("valid tok_a must authenticate cleanly");
+        assert_eq!(
+            ctx_a,
+            AuthContext::Guest {
+                token_id: tok_a.record.id,
+                label: "Prefix Token A".to_string(),
+                scopes: vec!["alpha".to_string()],
+                permission: TokenPermission::ReadOnly,
+            }
+        );
+
+        let valid_b_hdr = format!("Bearer {}", tok_b.plaintext_token);
+        let ctx_b = authenticate_request_with_master(&paths, Some(&valid_b_hdr), true, None)
+            .expect("valid tok_b must authenticate cleanly");
+        assert_eq!(
+            ctx_b,
+            AuthContext::Guest {
+                token_id: tok_b.record.id,
+                label: "Prefix Token B".to_string(),
+                scopes: vec!["beta".to_string()],
+                permission: TokenPermission::ReadWrite,
+            }
+        );
+    }
+
+    #[test]
+    fn test_token_auth_brute_force_rate_limit_blocks_repeated_invalid_guesses() {
+        let (_dir, paths) = test_paths();
+
+        let valid_tok = create_guest_token(
+            &paths,
+            "Valid Unrelated Guest",
+            vec!["alpha".to_string()],
+            TokenPermission::ReadOnly,
+            None,
+        )
+        .expect("create valid token");
+
+        // Non-hex prefix cannot collide with CSPRNG `pf_tok_<64hex>` tokens from any test.
+        let brute_prefix = "pf_tok_zzzzz";
+        for attempt in 0..AUTH_FAILURE_LIMIT {
+            let guess_hdr = format!("Bearer {brute_prefix}_guess_{attempt:04}");
+            let err = authenticate_request_with_master(&paths, Some(&guess_hdr), true, None)
+                .expect_err("invalid brute-force guess must fail");
+            assert!(
+                !err.to_string().contains("rate limit"),
+                "attempt {} should fail auth before triggering rate limit, got: {err}",
+                attempt + 1
+            );
+        }
+
+        // The 21st attempt against the same 12-char prefix must be rejected by the rate limiter.
+        let blocked_hdr = format!("Bearer {brute_prefix}_guess_0020");
+        let blocked_err = authenticate_request_with_master(&paths, Some(&blocked_hdr), true, None)
+            .expect_err("21st bad attempt must trigger rate limit");
+        assert!(
+            blocked_err.to_string().contains("rate limit"),
+            "expected rate limit error on 21st attempt, got: {blocked_err}"
+        );
+
+        // An unrelated valid token must never be blocked by brute-force against another prefix.
+        let valid_hdr = format!("Bearer {}", valid_tok.plaintext_token);
+        let valid_ctx = authenticate_request_with_master(&paths, Some(&valid_hdr), true, None)
+            .expect("unrelated valid token must still pass");
+        assert_eq!(
+            valid_ctx,
+            AuthContext::Guest {
+                token_id: valid_tok.record.id,
+                label: "Valid Unrelated Guest".to_string(),
+                scopes: vec!["alpha".to_string()],
+                permission: TokenPermission::ReadOnly,
+            }
+        );
+
+        // Repeated valid master authentications never trip the failure rate limiter.
+        for _ in 0..=AUTH_FAILURE_LIMIT {
+            let master_ctx = authenticate_request_with_master(
+                &paths,
+                Some("Bearer master_valid_zzzz_secret"),
+                true,
+                Some("master_valid_zzzz_secret"),
+            )
+            .expect("valid master token must never be rate-limited");
+            assert_eq!(master_ctx, AuthContext::Master);
+        }
+
+        // Clearing the rate-limit table unblocks the previously throttled prefix cleanly.
+        clear_auth_rate_limit_for_tests();
+        let after_clear_err =
+            authenticate_request_with_master(&paths, Some(&blocked_hdr), true, None)
+                .expect_err("invalid token still fails after clearing rate limit");
+        assert!(
+            after_clear_err.to_string().contains("invalid bearer token"),
+            "expected normal auth failure after rate limit reset, got: {after_clear_err}"
+        );
+        clear_auth_rate_limit_for_tests();
+    }
+
+    #[test]
+    fn test_narrow_scopes_never_widens_guest_access_on_case_or_whitespace_tricks() {
+        let alpha_only = ["alpha".to_string()];
+        let beta_only = ["beta".to_string()];
+        let multi = ["alpha".to_string(), "beta".to_string()];
+
+        // Whitespace and case variants of an allowed scope canonicalize strictly inside the allowlist.
+        assert_eq!(
+            narrow_scopes(Some(" ALPHA "), Some(&alpha_only))
+                .expect("trimmed uppercase alpha matches allowed alpha"),
+            Some(vec!["alpha".to_string()])
+        );
+        assert_eq!(
+            narrow_scopes(Some("alpha"), Some(&alpha_only))
+                .expect("exact alpha matches allowed alpha"),
+            Some(vec!["alpha".to_string()])
+        );
+        assert_eq!(
+            narrow_scopes(Some(" ALPHA "), Some(&multi))
+                .expect("multi-scope guest narrows strictly to alpha"),
+            Some(vec!["alpha".to_string()])
+        );
+
+        // Empty or whitespace-only request NEVER widens a guest to unrestricted (`None`).
+        assert_eq!(
+            narrow_scopes(Some(""), Some(&alpha_only))
+                .expect("empty scope keeps guest pinned to allowlist"),
+            Some(vec!["alpha".to_string()])
+        );
+        assert_eq!(
+            narrow_scopes(Some("   "), Some(&beta_only))
+                .expect("whitespace scope keeps guest pinned to allowlist"),
+            Some(vec!["beta".to_string()])
+        );
+
+        // Wildcard `*` and cross-scope case/whitespace tricks are strictly rejected.
+        for forbidden in ["*", " * ", "ALPHA*", "beta", " BETA "] {
+            let err = narrow_scopes(Some(forbidden), Some(&alpha_only))
+                .expect_err("wildcard or out-of-scope request must fail");
+            assert!(
+                err.to_string().contains("forbidden scope"),
+                "expected forbidden scope for {forbidden:?}, got: {err}"
+            );
+        }
+        for cross in [" ALPHA ", "alpha", "*"] {
+            let err = narrow_scopes(Some(cross), Some(&beta_only))
+                .expect_err("cross-scope access must fail");
+            assert!(
+                err.to_string().contains("forbidden scope"),
+                "expected forbidden scope for {cross:?}, got: {err}"
+            );
+        }
+
+        // AuthContext::can_access_scope enforces the same strict scope hygiene.
+        let guest = AuthContext::Guest {
+            token_id: "tok-0123456789ab".to_string(),
+            label: "Alpha Guest".to_string(),
+            scopes: vec!["alpha".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        assert!(guest.can_access_scope(" ALPHA "));
+        assert!(guest.can_access_scope("alpha"));
+        assert!(!guest.can_access_scope("*"));
+        assert!(!guest.can_access_scope(""));
+        assert!(!guest.can_access_scope("   "));
+        assert!(!guest.can_access_scope("alpha\n"));
+        assert!(!guest.can_access_scope("alpha\0"));
+        assert!(!guest.can_access_scope("../alpha"));
     }
 }
