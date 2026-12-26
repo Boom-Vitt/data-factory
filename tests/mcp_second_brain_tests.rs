@@ -1,6 +1,6 @@
 //! End-to-end integration tests for PanyaForge Universal Second Brain MCP server:
-//! 1. Full stdio MCP JSON-RPC 2.0 spec (54 tools, 20 static resources + 5 URI templates,
-//!    13 pre-hydrated prompts, and end-to-end stateful Second Brain / Hybrid RAG / GraphRAG / Bridge workflow).
+//! 1. Full stdio MCP JSON-RPC 2.0 spec (56 tools, 21 static resources + 5 URI templates,
+//!    14 pre-hydrated prompts, and end-to-end stateful Second Brain / Hybrid RAG / GraphRAG / Bridge workflow).
 //! 2. Streamable HTTP MCP transport (`/mcp`, `/mcp/info`, CORS origin checks, SSE content negotiation,
 //!    `Mcp-Session-Id` lifecycle, live SSE broadcasts, session teardown, and telemetry counters).
 //! 3. Universal 12-client MCP configuration generator and safe file-based installers for
@@ -12,7 +12,7 @@ use panyaforge::mcp;
 use panyaforge::mcp_http::{
     mcp_router, McpHttpState, MCP_PROTOCOL_VERSION_HEADER, MCP_SESSION_ID_HEADER,
 };
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::fs;
@@ -125,8 +125,252 @@ fn extract_sse_data_json(raw_sse: &str) -> Value {
         .unwrap_or_else(|err| panic!("failed to parse SSE JSON payload ({err}): {data_line}"))
 }
 
+fn build_feedback_log_args(
+    schema: Option<&Value>,
+    first_chunk_id: &str,
+    second_chunk_id: Option<&str>,
+    first_doc_id: &str,
+) -> Value {
+    const THAI_EN_QUERY: &str =
+        "How does PanyaForge combine Hybrid RAG and GraphRAG in Rust? (สถาปัตยกรรม PanyaForge)";
+    const THAI_EN_CORRECTION: &str = "PanyaForge fuses BM25F + Vector RRF Hybrid RAG with Knowledge Graph GraphRAG in pure Rust over Axum Streamable HTTP MCP (สถาปัตยกรรม PanyaForge รองรับภาษาไทยและภาษาอังกฤษแบบ Local-First).";
+    const WRONG_ANSWER: &str =
+        "PanyaForge only runs cloud keyword search without local GraphRAG.";
+
+    let mut args = Map::new();
+    args.insert("action".to_string(), json!("log"));
+
+    let Some(props) = schema
+        .and_then(|s| s.get("properties"))
+        .and_then(Value::as_object)
+    else {
+        args.insert("query".to_string(), json!(THAI_EN_QUERY));
+        args.insert("kind".to_string(), json!("correction"));
+        args.insert("correction".to_string(), json!(THAI_EN_CORRECTION));
+        args.insert("scope".to_string(), json!("alpha"));
+        return Value::Object(args);
+    };
+
+    for (key, prop_schema) in props {
+        if key == "action" {
+            continue;
+        }
+        let prop_type = prop_schema
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let item_type = prop_schema
+            .get("items")
+            .and_then(|items| items.get("type"))
+            .and_then(Value::as_str);
+        let is_string_array = prop_type == "array" && matches!(item_type, None | Some("string"));
+
+        match key.as_str() {
+            "query" | "prompt" | "question" if prop_type == "string" => {
+                args.insert(key.clone(), json!(THAI_EN_QUERY));
+            }
+            "kind" | "feedback_kind" | "feedback_type" | "signal" | "verdict"
+                if prop_type == "string" =>
+            {
+                let chosen_kind = prop_schema
+                    .get("enum")
+                    .and_then(Value::as_array)
+                    .and_then(|variants| {
+                        variants
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .find(|v| v.to_ascii_lowercase().contains("correct"))
+                            .or_else(|| {
+                                variants.iter().filter_map(Value::as_str).find(|v| {
+                                    let lower = v.to_ascii_lowercase();
+                                    lower.contains("neg")
+                                        || lower.contains("wrong")
+                                        || lower.contains("down")
+                                })
+                            })
+                            .or_else(|| variants.first().and_then(Value::as_str))
+                    })
+                    .unwrap_or("correction");
+                args.insert(key.clone(), json!(chosen_kind));
+            }
+            "correction"
+            | "correct_answer"
+            | "corrected_answer"
+            | "expected_answer"
+            | "expected_response"
+            | "user_correction"
+            | "correction_text"
+            | "correction_note"
+            | "chosen"
+            | "chosen_answer"
+            | "chosen_response"
+            | "gold_answer"
+            | "preferred_answer"
+            | "note"
+            | "notes"
+            | "reason"
+            | "comment"
+            | "feedback"
+                if prop_type == "string" =>
+            {
+                args.insert(key.clone(), json!(THAI_EN_CORRECTION));
+            }
+            "wrong_answer"
+            | "incorrect_answer"
+            | "bad_answer"
+            | "rejected"
+            | "rejected_answer"
+            | "rejected_response"
+            | "original_answer"
+            | "original_response"
+            | "actual_answer"
+            | "model_answer"
+            | "model_response"
+            | "assistant_answer"
+            | "assistant_response"
+            | "retrieved_answer"
+            | "given_answer"
+            | "response"
+            | "answer"
+                if prop_type == "string" =>
+            {
+                args.insert(key.clone(), json!(WRONG_ANSWER));
+            }
+            "scope" | "namespace" if prop_type == "string" => {
+                args.insert(key.clone(), json!("alpha"));
+            }
+            "source_agent" | "agent" | "source" if prop_type == "string" => {
+                let chosen_source = prop_schema
+                    .get("enum")
+                    .and_then(Value::as_array)
+                    .and_then(|variants| {
+                        variants
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .find(|v| {
+                                v.eq_ignore_ascii_case("mcp")
+                                    || v.eq_ignore_ascii_case("claude-code")
+                            })
+                            .or_else(|| variants.first().and_then(Value::as_str))
+                    })
+                    .unwrap_or("claude-code");
+                args.insert(key.clone(), json!(chosen_source));
+            }
+            "mode" | "retrieval_mode" if prop_type == "string" => {
+                let chosen_mode = prop_schema
+                    .get("enum")
+                    .and_then(Value::as_array)
+                    .and_then(|variants| {
+                        variants
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .find(|v| v.eq_ignore_ascii_case("hybrid"))
+                            .or_else(|| variants.first().and_then(Value::as_str))
+                    })
+                    .unwrap_or("hybrid");
+                args.insert(key.clone(), json!(chosen_mode));
+            }
+            "retrieved_chunk_ids" | "cited_chunk_ids" | "chunk_ids" => {
+                if is_string_array {
+                    let mut ids = vec![first_chunk_id];
+                    if let Some(second) = second_chunk_id {
+                        ids.push(second);
+                    }
+                    args.insert(key.clone(), json!(ids));
+                } else if prop_type == "string" {
+                    args.insert(key.clone(), json!(first_chunk_id));
+                }
+            }
+            "positive_chunk_ids"
+            | "good_chunk_ids"
+            | "relevant_chunk_ids"
+            | "expected_chunk_ids"
+            | "chosen_chunk_ids"
+            | "helpful_chunk_ids" => {
+                if is_string_array {
+                    args.insert(key.clone(), json!([first_chunk_id]));
+                } else if prop_type == "string" {
+                    args.insert(key.clone(), json!(first_chunk_id));
+                }
+            }
+            "positive_chunk_id"
+            | "good_chunk_id"
+            | "relevant_chunk_id"
+            | "expected_chunk_id"
+            | "chosen_chunk_id"
+            | "chunk_id"
+                if prop_type == "string" =>
+            {
+                args.insert(key.clone(), json!(first_chunk_id));
+            }
+            "negative_chunk_ids"
+            | "bad_chunk_ids"
+            | "irrelevant_chunk_ids"
+            | "wrong_chunk_ids"
+            | "rejected_chunk_ids"
+            | "hard_negative_chunk_ids" => {
+                if let Some(second) = second_chunk_id {
+                    if is_string_array {
+                        args.insert(key.clone(), json!([second]));
+                    } else if prop_type == "string" {
+                        args.insert(key.clone(), json!(second));
+                    }
+                }
+            }
+            "negative_chunk_id"
+            | "bad_chunk_id"
+            | "irrelevant_chunk_id"
+            | "wrong_chunk_id"
+            | "rejected_chunk_id"
+                if prop_type == "string" =>
+            {
+                if let Some(second) = second_chunk_id {
+                    args.insert(key.clone(), json!(second));
+                }
+            }
+            "doc_id" | "document_id" if prop_type == "string" => {
+                args.insert(key.clone(), json!(first_doc_id));
+            }
+            "doc_ids" | "document_ids" if is_string_array => {
+                args.insert(key.clone(), json!([first_doc_id]));
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(required) = schema
+        .and_then(|s| s.get("required"))
+        .and_then(Value::as_array)
+    {
+        for req_key in required.iter().filter_map(Value::as_str) {
+            if args.contains_key(req_key) {
+                continue;
+            }
+            if let Some(prop_schema) = props.get(req_key) {
+                match prop_schema.get("type").and_then(Value::as_str) {
+                    Some("string") => {
+                        let val = prop_schema
+                            .get("enum")
+                            .and_then(Value::as_array)
+                            .and_then(|v| v.first())
+                            .and_then(Value::as_str)
+                            .unwrap_or(THAI_EN_CORRECTION);
+                        args.insert(req_key.to_string(), json!(val));
+                    }
+                    Some("array") => {
+                        args.insert(req_key.to_string(), json!([first_chunk_id]));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    Value::Object(args)
+}
+
 #[test]
-fn e2e_mcp_stdio_full_spec_54_tools_20_resources_13_prompts() {
+fn e2e_mcp_stdio_full_spec_56_tools_21_resources_14_prompts() {
     let tmp = tempdir().expect("create isolated tempdir");
     let paths = StorePaths::from_root(tmp.path().join("store"));
     paths.ensure_dirs().expect("ensure store directories");
@@ -174,15 +418,16 @@ fn e2e_mcp_stdio_full_spec_54_tools_20_resources_13_prompts() {
         "initialize instructions must not be empty"
     );
 
-    // 2. Verify tools/list advertises exactly 54 unique, schema-valid tools.
+    // 2. Verify tools/list advertises exactly 56 unique, schema-valid tools.
     let tools_res = rpc_ok(&paths, &mut opened_once, alloc_id(), "tools/list", json!({}));
     let tools = tools_res["tools"]
         .as_array()
         .expect("tools/list must return tools array");
-    assert_eq!(tools.len(), 54, "expected exactly 54 MCP tools");
+    assert_eq!(tools.len(), 56, "expected exactly 56 MCP tools");
 
     let mut tool_names = HashSet::with_capacity(tools.len());
     let mut watch_sync_uses_singular_path = false;
+    let mut feedback_log_schema: Option<Value> = None;
     for tool in tools {
         let name = tool["name"].as_str().expect("tool name string");
         assert!(tool_names.insert(name), "duplicate tool name: {name}");
@@ -202,6 +447,9 @@ fn e2e_mcp_stdio_full_spec_54_tools_20_resources_13_prompts() {
             watch_sync_uses_singular_path = tool["inputSchema"]["properties"]
                 .as_object()
                 .is_some_and(|props| props.contains_key("path") && !props.contains_key("paths"));
+        }
+        if name == "panyaforge_feedback_log" {
+            feedback_log_schema = Some(tool["inputSchema"].clone());
         }
     }
     for required_tool in [
@@ -235,6 +483,8 @@ fn e2e_mcp_stdio_full_spec_54_tools_20_resources_13_prompts() {
         "panyaforge_brain_skills",
         "panyaforge_code_impact",
         "panyaforge_explain_why",
+        "panyaforge_feedback_log",
+        "panyaforge_flywheel_run",
         "panyaforge_unified_search",
         "panyaforge_bridge_export_dataset",
         "panyaforge_bridge_compare_modes",
@@ -246,7 +496,7 @@ fn e2e_mcp_stdio_full_spec_54_tools_20_resources_13_prompts() {
         );
     }
 
-    // 3. Verify resources/list (20 static) and resources/templates/list (5 dynamic).
+    // 3. Verify resources/list (21 static) and resources/templates/list (5 dynamic).
     let res_list = rpc_ok(
         &paths,
         &mut opened_once,
@@ -259,8 +509,8 @@ fn e2e_mcp_stdio_full_spec_54_tools_20_resources_13_prompts() {
         .expect("resources/list must return resources array");
     assert_eq!(
         static_resources.len(),
-        20,
-        "expected exactly 20 static MCP resources"
+        21,
+        "expected exactly 21 static MCP resources"
     );
     let static_uris: Vec<&str> = static_resources
         .iter()
@@ -269,7 +519,7 @@ fn e2e_mcp_stdio_full_spec_54_tools_20_resources_13_prompts() {
     let static_uri_set: HashSet<&str> = static_uris.iter().copied().collect();
     assert_eq!(
         static_uri_set.len(),
-        20,
+        21,
         "static resource URIs must be unique"
     );
     for required_resource in [
@@ -280,6 +530,7 @@ fn e2e_mcp_stdio_full_spec_54_tools_20_resources_13_prompts() {
         "panyaforge://brain/skills",
         "panyaforge://brain/raptor/summary",
         "panyaforge://brain/decisions",
+        "panyaforge://brain/flywheel/ledger",
         "panyaforge://corpus/catalog",
     ] {
         assert!(
@@ -320,7 +571,7 @@ fn e2e_mcp_stdio_full_spec_54_tools_20_resources_13_prompts() {
         );
     }
 
-    // 4. Verify prompts/list advertises all 13 workflow prompts.
+    // 4. Verify prompts/list advertises all 14 workflow prompts.
     let prompts_res = rpc_ok(
         &paths,
         &mut opened_once,
@@ -331,11 +582,22 @@ fn e2e_mcp_stdio_full_spec_54_tools_20_resources_13_prompts() {
     let prompts = prompts_res["prompts"]
         .as_array()
         .expect("prompts/list must return prompts array");
-    assert_eq!(prompts.len(), 13, "expected exactly 13 MCP prompts");
+    assert_eq!(prompts.len(), 14, "expected exactly 14 MCP prompts");
     let prompt_names: HashSet<&str> = prompts
         .iter()
         .map(|p| p["name"].as_str().expect("prompt name string"))
         .collect();
+    let close_flywheel_required_args: Vec<String> = prompts
+        .iter()
+        .find(|p| p["name"].as_str() == Some("close-feedback-flywheel"))
+        .and_then(|p| p["arguments"].as_array())
+        .map(|args| {
+            args.iter()
+                .filter(|arg| arg["required"].as_bool() == Some(true))
+                .filter_map(|arg| arg["name"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
     for expected_prompt in [
         "second-brain-briefing",
         "graphrag-deep-dive",
@@ -350,6 +612,7 @@ fn e2e_mcp_stdio_full_spec_54_tools_20_resources_13_prompts() {
         "resolve-belief-contradictions",
         "sleep-consolidation-review",
         "pre-edit-blast-radius",
+        "close-feedback-flywheel",
     ] {
         assert!(
             prompt_names.contains(expected_prompt),
@@ -546,6 +809,10 @@ fn e2e_mcp_stdio_full_spec_54_tools_20_resources_13_prompts() {
         .as_str()
         .expect("first hit chunk id")
         .to_string();
+    let second_chunk_id = rag_hits
+        .get(1)
+        .and_then(|hit| hit["chunk"]["id"].as_str())
+        .map(str::to_string);
     let first_doc_id = rag_hits[0]["chunk"]["doc_id"]
         .as_str()
         .expect("first hit doc id")
@@ -1106,7 +1373,101 @@ fn e2e_mcp_stdio_full_spec_54_tools_20_resources_13_prompts() {
         );
     }
 
-    // 6. Read all 20 static resources and verify formats & live content.
+    // 5g. Exercise Phase 29 tools: closed-loop retrieval feedback log and flywheel cycle.
+    let feedback_log_args = build_feedback_log_args(
+        feedback_log_schema.as_ref(),
+        &first_chunk_id,
+        second_chunk_id.as_deref(),
+        &first_doc_id,
+    );
+    let feedback_logged = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_feedback_log",
+        feedback_log_args,
+    );
+    assert!(
+        feedback_logged.as_object().is_some_and(|obj| !obj.is_empty()),
+        "panyaforge_feedback_log(log) must return a non-empty structured object: {feedback_logged}"
+    );
+    if let Some(action) = feedback_logged.get("action").and_then(Value::as_str) {
+        assert_eq!(
+            action, "log",
+            "panyaforge_feedback_log(log) action mismatch: {feedback_logged}"
+        );
+    }
+    if let Some(logged) = feedback_logged
+        .get("logged")
+        .or_else(|| feedback_logged.get("saved"))
+        .and_then(Value::as_bool)
+    {
+        assert!(
+            logged,
+            "panyaforge_feedback_log(log) expected logged/saved=true: {feedback_logged}"
+        );
+    }
+
+    let feedback_listed = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_feedback_log",
+        json!({ "action": "list" }),
+    );
+    assert!(
+        feedback_listed.as_object().is_some_and(|obj| !obj.is_empty()) || feedback_listed.is_array(),
+        "panyaforge_feedback_log(list) must return structured feedback data: {feedback_listed}"
+    );
+    if let Some(action) = feedback_listed.get("action").and_then(Value::as_str) {
+        assert_eq!(
+            action, "list",
+            "panyaforge_feedback_log(list) action mismatch: {feedback_listed}"
+        );
+    }
+    let feedback_items = feedback_listed
+        .as_array()
+        .or_else(|| feedback_listed.get("events").and_then(Value::as_array))
+        .or_else(|| feedback_listed.get("feedback").and_then(Value::as_array))
+        .or_else(|| feedback_listed.get("items").and_then(Value::as_array))
+        .or_else(|| feedback_listed.get("entries").and_then(Value::as_array));
+    let feedback_list_count = feedback_listed
+        .get("count")
+        .or_else(|| feedback_listed.get("total"))
+        .or_else(|| feedback_listed.get("feedback_count"))
+        .and_then(Value::as_u64)
+        .or_else(|| feedback_items.map(|arr| arr.len() as u64))
+        .unwrap_or(0);
+    assert!(
+        feedback_list_count >= 1,
+        "panyaforge_feedback_log(list) expected at least 1 logged feedback event: {feedback_listed}"
+    );
+
+    let flywheel_run = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_flywheel_run",
+        json!({ "action": "run", "dry_run": false }),
+    );
+    assert!(
+        flywheel_run.as_object().is_some_and(|obj| !obj.is_empty()),
+        "panyaforge_flywheel_run(run) must return a non-empty structured object: {flywheel_run}"
+    );
+    if let Some(action) = flywheel_run.get("action").and_then(Value::as_str) {
+        assert_eq!(
+            action, "run",
+            "panyaforge_flywheel_run(run) action mismatch: {flywheel_run}"
+        );
+    }
+    if let Some(dry_run) = flywheel_run.get("dry_run").and_then(Value::as_bool) {
+        assert!(
+            !dry_run,
+            "panyaforge_flywheel_run(dry_run: false) expected dry_run=false: {flywheel_run}"
+        );
+    }
+
+    // 6. Read all 21 static resources and verify formats & live content.
     let mut graph_summary_json = Value::Null;
     let mut read_brain_start = false;
     let mut read_blackboard = false;
@@ -1114,6 +1475,7 @@ fn e2e_mcp_stdio_full_spec_54_tools_20_resources_13_prompts() {
     let mut read_skills = false;
     let mut read_raptor_summary = false;
     let mut read_decisions = false;
+    let mut read_flywheel_ledger = false;
     for uri in &static_uris {
         let (mime, text) = read_resource_ok(&paths, &mut opened_once, alloc_id(), uri);
         match *uri {
@@ -1221,6 +1583,20 @@ fn e2e_mcp_stdio_full_spec_54_tools_20_resources_13_prompts() {
                     );
                 }
             }
+            "panyaforge://brain/flywheel/ledger" => {
+                read_flywheel_ledger = true;
+                assert_eq!(mime, "application/json", "unexpected mimeType for {uri}");
+                let parsed: Value = serde_json::from_str(&text)
+                    .unwrap_or_else(|e| panic!("invalid JSON from resource {uri}: {e}"));
+                assert!(
+                    parsed["ledger_count"].as_u64().unwrap_or(0) >= 1,
+                    "panyaforge://brain/flywheel/ledger expected ledger_count >= 1: {parsed}"
+                );
+                assert!(
+                    parsed["feedback_count"].as_u64().unwrap_or(0) >= 1,
+                    "panyaforge://brain/flywheel/ledger expected feedback_count >= 1: {parsed}"
+                );
+            }
             _ => {
                 assert_eq!(mime, "application/json", "unexpected mimeType for {uri}");
                 let parsed: Value = serde_json::from_str(&text)
@@ -1254,6 +1630,10 @@ fn e2e_mcp_stdio_full_spec_54_tools_20_resources_13_prompts() {
     assert!(
         read_decisions,
         "expected panyaforge://brain/decisions to be read among static resources"
+    );
+    assert!(
+        read_flywheel_ledger,
+        "expected panyaforge://brain/flywheel/ledger to be read among static resources"
     );
 
     // 7. Read all 5 dynamic URI templates with live IDs/keys from the populated store.
@@ -1505,6 +1885,41 @@ fn e2e_mcp_stdio_full_spec_54_tools_20_resources_13_prompts() {
     assert!(
         blast_radius_prompt_text.contains("tokens.rs"),
         "pre-edit-blast-radius prompt should reference target 'tokens.rs': {blast_radius_prompt_text}"
+    );
+
+    let mut close_flywheel_args = Map::new();
+    for arg in &close_flywheel_required_args {
+        let val = match arg.as_str() {
+            "scope" | "namespace" => "alpha",
+            "lang" | "language" => "en",
+            _ => "PanyaForge",
+        };
+        close_flywheel_args.insert(arg.clone(), json!(val));
+    }
+    let flywheel_prompt = rpc_ok(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "prompts/get",
+        json!({
+            "name": "close-feedback-flywheel",
+            "arguments": Value::Object(close_flywheel_args)
+        }),
+    );
+    assert!(
+        !flywheel_prompt["description"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .is_empty(),
+        "close-feedback-flywheel description must not be empty: {flywheel_prompt}"
+    );
+    let flywheel_prompt_text = flywheel_prompt["messages"][0]["content"]["text"]
+        .as_str()
+        .expect("close-feedback-flywheel prompt text");
+    assert!(
+        !flywheel_prompt_text.trim().is_empty(),
+        "close-feedback-flywheel prompt text must not be empty"
     );
 
     // 9. Finish stateful lifecycle with panyaforge_brain_forget and confirm deletion.

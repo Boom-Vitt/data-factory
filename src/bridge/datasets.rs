@@ -207,6 +207,15 @@ pub fn export_all_brain_datasets(
     Ok(results)
 }
 
+/// Mine hard-negative triplets, correction DPO pairs, and retrieval SFT samples
+/// from logged retrieval feedback and write the resulting flywheel datasets to disk.
+pub fn export_flywheel_datasets(
+    paths: &StorePaths,
+    namespace: Option<&str>,
+) -> Result<crate::bridge::flywheel::MinedFlywheelData> {
+    crate::bridge::flywheel::mine_hard_negatives_from_feedback(paths, namespace, true)
+}
+
 /// Summary report and persisted manifest for the complete 6-track Second Brain
 /// fine-tuning dataset suite (all 5 [`BrainDatasetFormat`] tracks plus the
 /// agentic MCP `tool_calling` track).
@@ -217,6 +226,14 @@ pub struct FullSecondBrainSuiteReport {
     pub total_val_examples: usize,
     pub results: Vec<BrainDatasetExportResult>,
     pub manifest_path: String,
+    #[serde(default)]
+    pub flywheel_triplets_count: usize,
+    #[serde(default)]
+    pub flywheel_dpo_pairs_count: usize,
+    #[serde(default)]
+    pub flywheel_sft_samples_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flywheel_written_files: Vec<String>,
 }
 
 /// Export the complete 6-track Second Brain fine-tuning suite:
@@ -241,6 +258,21 @@ pub fn export_full_second_brain_suite(
         results.push(write_mcp_tool_calling_dataset(paths, prepared_mcp, None)?);
     }
 
+    let (
+        flywheel_triplets_count,
+        flywheel_dpo_pairs_count,
+        flywheel_sft_samples_count,
+        flywheel_written_files,
+    ) = match crate::bridge::flywheel::mine_hard_negatives_from_feedback(paths, None, true) {
+        Ok(mined) => (
+            mined.triplets.len(),
+            mined.dpo_pairs.len(),
+            mined.sft_samples.len(),
+            mined.written_files,
+        ),
+        Err(_) => (0, 0, 0, Vec::new()),
+    };
+
     let formats_exported = results.len();
     let total_train_examples = results.iter().map(|r| r.train_examples).sum();
     let total_val_examples = results.iter().map(|r| r.val_examples).sum();
@@ -253,6 +285,10 @@ pub fn export_full_second_brain_suite(
         total_val_examples,
         results,
         manifest_path: manifest_path.to_string_lossy().into_owned(),
+        flywheel_triplets_count,
+        flywheel_dpo_pairs_count,
+        flywheel_sft_samples_count,
+        flywheel_written_files,
     };
 
     let mut manifest_json = serde_json::to_value(&report)
@@ -6501,5 +6537,150 @@ mod tests {
             }),
             "unscoped synthesis should include 'secret' decisions"
         );
+    }
+
+    #[test]
+    fn test_export_flywheel_datasets_and_suite_integration() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        write_jsonl_items(
+            &crate::brain::ingest::chunks_file(&paths),
+            &sample_chunks_corpus(),
+        );
+
+        crate::bridge::flywheel::log_retrieval_feedback(
+            &paths,
+            crate::bridge::flywheel::LogFeedbackRequest {
+                kind: crate::bridge::flywheel::FeedbackKind::UserCorrection,
+                query: "How are state files persisted atomically in PanyaForge?".to_string(),
+                namespace: Some("work".to_string()),
+                expected_answer: Some(
+                    "State files are persisted with atomic_write using a unique temporary file in the same directory followed by rename."
+                        .to_string(),
+                ),
+                correct_chunk_ids: vec!["c1".to_string()],
+                wrong_chunk_ids: vec!["c2".to_string()],
+                bad_answer: Some(
+                    "State files are appended directly to disk without temporary files."
+                        .to_string(),
+                ),
+                top_score: Some(0.42),
+                agent_id: Some("test-agent".to_string()),
+                note: Some("User corrected atomic write behavior".to_string()),
+            },
+        )
+        .unwrap();
+
+        crate::bridge::flywheel::log_retrieval_feedback(
+            &paths,
+            crate::bridge::flywheel::LogFeedbackRequest {
+                kind: crate::bridge::flywheel::FeedbackKind::WrongCitation,
+                query: "What LoRA hyperparameters are recommended for MLX fine-tuning?".to_string(),
+                namespace: Some("work".to_string()),
+                expected_answer: Some(
+                    "Use rank 16, batch size 4, and cosine learning rate decay on 32GB unified memory."
+                        .to_string(),
+                ),
+                correct_chunk_ids: vec!["c4".to_string()],
+                wrong_chunk_ids: vec!["c5".to_string()],
+                bad_answer: Some(
+                    "Use a 1:16 pour over ratio at 92 degrees Celsius.".to_string(),
+                ),
+                top_score: Some(0.35),
+                agent_id: Some("test-agent".to_string()),
+                note: Some("Cited coffee chunk instead of MLX chunk".to_string()),
+            },
+        )
+        .unwrap();
+
+        crate::bridge::flywheel::log_retrieval_feedback(
+            &paths,
+            crate::bridge::flywheel::LogFeedbackRequest {
+                kind: crate::bridge::flywheel::FeedbackKind::PositiveSignal,
+                query: "How does the GraphRAG pipeline summarize entity clusters?".to_string(),
+                namespace: Some("work".to_string()),
+                expected_answer: Some(
+                    "GraphRAG clusters co-occurring entities into communities and synthesizes bilingual summaries for global queries."
+                        .to_string(),
+                ),
+                correct_chunk_ids: vec!["c6".to_string()],
+                wrong_chunk_ids: Vec::new(),
+                bad_answer: None,
+                top_score: Some(0.92),
+                agent_id: Some("test-agent".to_string()),
+                note: Some("Confirmed grounded retrieval".to_string()),
+            },
+        )
+        .unwrap();
+
+        let mined = export_flywheel_datasets(&paths, Some("work")).unwrap();
+        assert_eq!(mined.feedback_scanned, 3);
+        assert!(
+            !mined.triplets.is_empty(),
+            "expected hard-negative triplets from feedback with correct and wrong chunk IDs"
+        );
+        assert!(
+            !mined.dpo_pairs.is_empty(),
+            "expected DPO pairs from user correction feedback"
+        );
+        assert!(
+            !mined.sft_samples.is_empty(),
+            "expected retrieval SFT samples from logged feedback"
+        );
+        assert!(
+            !mined.written_files.is_empty(),
+            "export_flywheel_datasets should persist flywheel dataset files"
+        );
+        for file_path in &mined.written_files {
+            assert!(
+                Path::new(file_path).is_file(),
+                "expected flywheel dataset file to exist: {file_path}"
+            );
+        }
+
+        let suite =
+            export_full_second_brain_suite(&paths, Some("work".to_string()), 50).unwrap();
+        assert_eq!(suite.flywheel_triplets_count, mined.triplets.len());
+        assert_eq!(suite.flywheel_dpo_pairs_count, mined.dpo_pairs.len());
+        assert_eq!(suite.flywheel_sft_samples_count, mined.sft_samples.len());
+        assert_eq!(
+            suite.flywheel_written_files.len(),
+            mined.written_files.len()
+        );
+
+        let persisted: FullSecondBrainSuiteReport =
+            serde_json::from_str(&fs::read_to_string(&suite.manifest_path).unwrap()).unwrap();
+        assert_eq!(
+            persisted.flywheel_triplets_count,
+            suite.flywheel_triplets_count
+        );
+        assert_eq!(
+            persisted.flywheel_dpo_pairs_count,
+            suite.flywheel_dpo_pairs_count
+        );
+        assert_eq!(
+            persisted.flywheel_sft_samples_count,
+            suite.flywheel_sft_samples_count
+        );
+        assert_eq!(
+            persisted.flywheel_written_files,
+            suite.flywheel_written_files
+        );
+
+        // Backward compatibility: legacy manifests without flywheel_* fields still deserialize.
+        let legacy_json = json!({
+            "formats_exported": 0,
+            "total_train_examples": 0,
+            "total_val_examples": 0,
+            "results": [],
+            "manifest_path": "exports/second_brain_suite_manifest.json"
+        });
+        let legacy: FullSecondBrainSuiteReport = serde_json::from_value(legacy_json).unwrap();
+        assert_eq!(legacy.flywheel_triplets_count, 0);
+        assert_eq!(legacy.flywheel_dpo_pairs_count, 0);
+        assert_eq!(legacy.flywheel_sft_samples_count, 0);
+        assert!(legacy.flywheel_written_files.is_empty());
     }
 }

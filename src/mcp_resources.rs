@@ -6,6 +6,7 @@ use crate::brain;
 use crate::brain::start::BrainStartRequest;
 use crate::brain::tokens::AuthContext;
 use crate::brain::types::{GraphClaim, GraphCommunity, GraphEntity};
+use crate::bridge;
 use crate::config::StorePaths;
 use crate::corpus;
 use crate::graphrag::{self, graph};
@@ -48,6 +49,8 @@ const ENTITY_MAX_HOPS: usize = 2;
 const ENTITY_MAX_NODES: usize = 30;
 const BLACKBOARD_RESOURCE_LIMIT: usize = 100;
 const DECISIONS_RESOURCE_LIMIT: usize = 100;
+const FLYWHEEL_LEDGER_RESOURCE_LIMIT: usize = 50;
+const FLYWHEEL_FEEDBACK_RESOURCE_LIMIT: usize = 200;
 
 /// Returns the MCP `resources/list` response listing all static `panyaforge://` resources.
 pub fn resources_list() -> Value {
@@ -168,6 +171,12 @@ pub fn resources_list() -> Value {
                 "mimeType": MIME_JSON
             },
             {
+                "uri": "panyaforge://brain/flywheel/ledger",
+                "name": "Self-Improving Flywheel Ledger",
+                "description": "Closed-loop retrieval feedback counts and A/B flywheel improvement ledger (scoped fail-closed).",
+                "mimeType": MIME_JSON
+            },
+            {
                 "uri": "panyaforge://corpus/catalog",
                 "name": "Local Zero-Taint Corpus Catalog",
                 "description": "Summary of the local 500k+ zero-taint catalog/ corpus and pipeline tools",
@@ -282,6 +291,7 @@ fn read_resource_inner(
         "brain/skills" => return read_skills(paths, uri, allowed_scopes),
         "brain/raptor/summary" => return read_raptor_summary(paths, uri, allowed_scopes),
         "brain/decisions" => return read_decisions(paths, uri, allowed_scopes),
+        "brain/flywheel/ledger" => return read_flywheel_ledger(paths, uri, allowed_scopes),
         "corpus/catalog" => return read_corpus_catalog(uri),
         "brain/profile" => {
             require_admin(auth)?;
@@ -666,6 +676,35 @@ fn read_decisions(
     let payload = json!({
         "count": count,
         "decisions": decisions
+    });
+    json_resource(uri, payload)
+}
+
+fn read_flywheel_ledger(
+    paths: &StorePaths,
+    uri: &str,
+    allowed_scopes: Option<&[String]>,
+) -> std::result::Result<Value, String> {
+    let effective_scopes = crate::brain::tokens::narrow_scopes(None, allowed_scopes)
+        .map_err(|e| format!("failed to validate flywheel ledger scopes: {e}"))?;
+    let scoped = effective_scopes.as_deref();
+    let entries =
+        bridge::list_flywheel_ledger_scoped(paths, FLYWHEEL_LEDGER_RESOURCE_LIMIT, scoped)
+            .map_err(|e| format!("failed to list flywheel ledger: {e}"))?;
+    let feedback = bridge::list_retrieval_feedback_scoped(
+        paths,
+        None,
+        None,
+        FLYWHEEL_FEEDBACK_RESOURCE_LIMIT,
+        scoped,
+    )
+    .map_err(|e| format!("failed to list retrieval feedback: {e}"))?;
+    let payload = json!({
+        "uri": uri,
+        "feedback_count": feedback.len(),
+        "ledger_count": entries.len(),
+        "latest": entries.first(),
+        "entries": entries
     });
     json_resource(uri, payload)
 }
@@ -1578,7 +1617,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 20);
+        assert_eq!(resources.len(), 21);
 
         let expected_static = [
             ("panyaforge://brain/overview", MIME_JSON),
@@ -1600,6 +1639,7 @@ mod tests {
             ("panyaforge://brain/skills", MIME_JSON),
             ("panyaforge://brain/raptor/summary", MIME_JSON),
             ("panyaforge://brain/decisions", MIME_JSON),
+            ("panyaforge://brain/flywheel/ledger", MIME_JSON),
             ("panyaforge://corpus/catalog", MIME_JSON),
         ];
         for (uri, mime) in expected_static {
@@ -1938,6 +1978,16 @@ mod tests {
             .as_array()
             .expect("decisions must be array");
         assert_eq!(decisions_json["count"], decisions_arr.len());
+
+        // 21. brain/flywheel/ledger
+        let flywheel_res = read_resource(&paths, "panyaforge://brain/flywheel/ledger").unwrap();
+        let flywheel_json =
+            parse_json_content(&flywheel_res, "panyaforge://brain/flywheel/ledger");
+        assert_eq!(flywheel_json["uri"], "panyaforge://brain/flywheel/ledger");
+        assert_eq!(flywheel_json["feedback_count"], 0);
+        assert_eq!(flywheel_json["ledger_count"], 0);
+        assert!(flywheel_json["latest"].is_null());
+        assert!(flywheel_json["entries"].as_array().unwrap().is_empty());
     }
 
     #[test]
@@ -2203,6 +2253,16 @@ mod tests {
         );
         assert_eq!(decisions["count"], 0);
         assert!(decisions["decisions"].as_array().unwrap().is_empty());
+
+        let flywheel = parse_json_content(
+            &read_resource(&paths, "panyaforge://brain/flywheel/ledger").unwrap(),
+            "panyaforge://brain/flywheel/ledger",
+        );
+        assert_eq!(flywheel["uri"], "panyaforge://brain/flywheel/ledger");
+        assert_eq!(flywheel["feedback_count"], 0);
+        assert_eq!(flywheel["ledger_count"], 0);
+        assert!(flywheel["latest"].is_null());
+        assert!(flywheel["entries"].as_array().unwrap().is_empty());
 
         let catalog = parse_json_content(
             &read_resource(&paths, "panyaforge://corpus/catalog").unwrap(),
@@ -3358,6 +3418,29 @@ mod tests {
         let decisions_guest_arr = decisions_guest["decisions"].as_array().unwrap();
         assert_eq!(decisions_guest["count"], decisions_guest_arr.len());
 
+        // Scoped self-improving flywheel ledger: Master & guest both allowed on empty ledger
+        let flywheel_master = parse_json_content(
+            &read_resource_scoped(
+                &paths,
+                "panyaforge://brain/flywheel/ledger",
+                &AuthContext::Master,
+            )
+            .unwrap(),
+            "panyaforge://brain/flywheel/ledger",
+        );
+        assert_eq!(flywheel_master["uri"], "panyaforge://brain/flywheel/ledger");
+        assert_eq!(flywheel_master["ledger_count"], 0);
+        assert!(flywheel_master["entries"].as_array().unwrap().is_empty());
+
+        let flywheel_guest = parse_json_content(
+            &read_resource_scoped(&paths, "panyaforge://brain/flywheel/ledger", &guest_work)
+                .unwrap(),
+            "panyaforge://brain/flywheel/ledger",
+        );
+        assert_eq!(flywheel_guest["uri"], "panyaforge://brain/flywheel/ledger");
+        assert_eq!(flywheel_guest["ledger_count"], 0);
+        assert!(flywheel_guest["entries"].as_array().unwrap().is_empty());
+
         // 3. Scoped dynamic resources for guest ("work")
         let ns_ok = parse_json_content(
             &read_resource_scoped(&paths, "panyaforge://brain/memories/work", &guest_work).unwrap(),
@@ -3475,6 +3558,11 @@ mod tests {
                 assert!(err.contains("forbidden"), "unexpected err: {err}");
             }
         }
+        assert!(
+            read_resource_scoped(&paths, "panyaforge://brain/flywheel/ledger", &guest_empty)
+                .unwrap_err()
+                .contains("forbidden")
+        );
     }
 
     #[test]
@@ -4249,6 +4337,232 @@ mod tests {
                 let json_val = parse_json_content(&res, "panyaforge://brain/decisions");
                 assert_eq!(json_val["count"], 0);
                 assert!(json_val["decisions"].as_array().unwrap().is_empty());
+            }
+            Err(err) => {
+                assert!(err.contains("forbidden"), "unexpected err: {err}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_read_phase29_flywheel_ledger_guest_isolation() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let openai_key = "sk-proj-flywheelSecretLeak1234567890ABCD";
+
+        bridge::log_retrieval_feedback(
+            &paths,
+            bridge::LogFeedbackRequest {
+                kind: bridge::FeedbackKind::UserCorrection,
+                query: "WORK_FLYWHEEL_QUERY: how does hybrid reranking boost precision?"
+                    .to_string(),
+                namespace: Some("work".to_string()),
+                expected_answer: Some("WORK_EXPECTED_ANSWER".to_string()),
+                correct_chunk_ids: vec!["chk-work-good".to_string()],
+                wrong_chunk_ids: vec!["chk-work-bad".to_string()],
+                bad_answer: Some("wrong work answer".to_string()),
+                top_score: Some(0.35),
+                agent_id: Some("claude-code".to_string()),
+                note: Some("work namespace feedback".to_string()),
+            },
+        )
+        .unwrap();
+
+        bridge::log_retrieval_feedback(
+            &paths,
+            bridge::LogFeedbackRequest {
+                kind: bridge::FeedbackKind::UserCorrection,
+                query: "SECRET_FLYWHEEL_999: where is the private HSM seed?".to_string(),
+                namespace: Some("secret".to_string()),
+                expected_answer: Some(format!("SECRET_ANSWER_999 ref {openai_key}")),
+                correct_chunk_ids: vec!["chk-secret-good".to_string()],
+                wrong_chunk_ids: vec!["chk-secret-bad".to_string()],
+                bad_answer: Some("wrong secret answer".to_string()),
+                top_score: Some(0.12),
+                agent_id: Some("codex".to_string()),
+                note: Some("secret namespace feedback".to_string()),
+            },
+        )
+        .unwrap();
+
+        let ledger_entries = [
+            bridge::FlywheelLedgerEntry {
+                cycle_id: "cycle-work-1".to_string(),
+                timestamp: "2026-12-26T10:00:00Z".to_string(),
+                namespace: Some("work".to_string()),
+                feedback_count: 1,
+                triplets_mined: 2,
+                dpo_pairs_mined: 1,
+                sft_samples_mined: 1,
+                baseline_mode: "bm25".to_string(),
+                candidate_mode: "hybrid".to_string(),
+                baseline_overall_score: 0.72,
+                candidate_overall_score: 0.86,
+                score_delta: 0.14,
+                regression_gate_passed: true,
+                recommended_action: "WORK_LEDGER_ACTION: promote hybrid mode".to_string(),
+                dataset_files: vec!["flywheel_hard_negatives.jsonl".to_string()],
+                dry_run: false,
+            },
+            bridge::FlywheelLedgerEntry {
+                cycle_id: "cycle-secret-999".to_string(),
+                timestamp: "2026-12-26T11:00:00Z".to_string(),
+                namespace: Some("secret".to_string()),
+                feedback_count: 1,
+                triplets_mined: 3,
+                dpo_pairs_mined: 1,
+                sft_samples_mined: 2,
+                baseline_mode: "bm25".to_string(),
+                candidate_mode: "graph".to_string(),
+                baseline_overall_score: 0.65,
+                candidate_overall_score: 0.91,
+                score_delta: 0.26,
+                regression_gate_passed: true,
+                recommended_action: format!(
+                    "SECRET_LEDGER_999: rotate HSM vault key {openai_key}"
+                ),
+                dataset_files: vec!["secret_dataset.jsonl".to_string()],
+                dry_run: false,
+            },
+            bridge::FlywheelLedgerEntry {
+                cycle_id: "cycle-global-1".to_string(),
+                timestamp: "2026-12-26T09:00:00Z".to_string(),
+                namespace: None,
+                feedback_count: 2,
+                triplets_mined: 5,
+                dpo_pairs_mined: 2,
+                sft_samples_mined: 3,
+                baseline_mode: "bm25".to_string(),
+                candidate_mode: "hybrid".to_string(),
+                baseline_overall_score: 0.70,
+                candidate_overall_score: 0.80,
+                score_delta: 0.10,
+                regression_gate_passed: true,
+                recommended_action: "GLOBAL_LEDGER_ENTRY: unscoped cycle".to_string(),
+                dataset_files: Vec::new(),
+                dry_run: true,
+            },
+        ];
+        let mut ledger_jsonl = String::new();
+        for entry in &ledger_entries {
+            ledger_jsonl.push_str(&serde_json::to_string(entry).unwrap());
+            ledger_jsonl.push('\n');
+        }
+        atomic_write(
+            &paths.evals.join("flywheel_ledger.jsonl"),
+            ledger_jsonl.as_bytes(),
+        )
+        .unwrap();
+
+        let guest_work = AuthContext::Guest {
+            token_id: "tok-p29-work".to_string(),
+            label: "work-only".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_work_upper = AuthContext::Guest {
+            token_id: "tok-p29-work-upper".to_string(),
+            label: "work-upper".to_string(),
+            scopes: vec!["WORK".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_empty = AuthContext::Guest {
+            token_id: "tok-p29-empty".to_string(),
+            label: "empty".to_string(),
+            scopes: Vec::new(),
+            permission: TokenPermission::ReadOnly,
+        };
+
+        // 1. Master sees all feedback & ledger entries with secrets redacted
+        let master_res = read_resource_scoped(
+            &paths,
+            "panyaforge://brain/flywheel/ledger",
+            &AuthContext::Master,
+        )
+        .unwrap();
+        let master_text = master_res["contents"][0]["text"].as_str().unwrap();
+        assert!(!master_text.contains(openai_key));
+        let master_json =
+            parse_json_content(&master_res, "panyaforge://brain/flywheel/ledger");
+        assert_eq!(master_json["uri"], "panyaforge://brain/flywheel/ledger");
+        assert_eq!(master_json["feedback_count"], 2);
+        let master_entries = master_json["entries"]
+            .as_array()
+            .expect("entries must be array");
+        assert_eq!(master_json["ledger_count"], 3);
+        assert_eq!(master_entries.len(), 3);
+        assert_eq!(master_json["latest"]["cycle_id"], "cycle-secret-999");
+
+        // 2. Guest scoped to "work" sees only "work" feedback & ledger entry (never "secret" or unscoped)
+        let guest_res = read_resource_scoped(
+            &paths,
+            "panyaforge://brain/flywheel/ledger",
+            &guest_work,
+        )
+        .unwrap();
+        let guest_text = guest_res["contents"][0]["text"].as_str().unwrap();
+        assert!(!guest_text.contains(openai_key));
+        assert!(!guest_text.contains("SECRET_FLYWHEEL_999"));
+        assert!(!guest_text.contains("SECRET_ANSWER_999"));
+        assert!(!guest_text.contains("SECRET_LEDGER_999"));
+        assert!(!guest_text.contains("cycle-secret-999"));
+        assert!(!guest_text.contains("cycle-global-1"));
+        assert!(!guest_text.contains("GLOBAL_LEDGER_ENTRY"));
+        assert!(!guest_text.contains("chk-secret-good"));
+        let guest_json =
+            parse_json_content(&guest_res, "panyaforge://brain/flywheel/ledger");
+        assert_eq!(guest_json["uri"], "panyaforge://brain/flywheel/ledger");
+        assert_eq!(guest_json["feedback_count"], 1);
+        let guest_entries = guest_json["entries"]
+            .as_array()
+            .expect("entries must be array");
+        assert_eq!(guest_json["ledger_count"], 1);
+        assert_eq!(guest_entries.len(), 1);
+        assert_eq!(guest_json["latest"]["cycle_id"], "cycle-work-1");
+
+        // 3. Case-insensitive guest scope ("WORK") remains strictly isolated from "secret"
+        let upper_res = read_resource_scoped(
+            &paths,
+            "panyaforge://brain/flywheel/ledger",
+            &guest_work_upper,
+        )
+        .unwrap();
+        let upper_text = upper_res["contents"][0]["text"].as_str().unwrap();
+        assert!(!upper_text.contains(openai_key));
+        assert!(!upper_text.contains("SECRET_FLYWHEEL_999"));
+        assert!(!upper_text.contains("SECRET_LEDGER_999"));
+        assert!(!upper_text.contains("cycle-secret-999"));
+        assert!(!upper_text.contains("cycle-global-1"));
+        let upper_json =
+            parse_json_content(&upper_res, "panyaforge://brain/flywheel/ledger");
+        assert_eq!(upper_json["uri"], "panyaforge://brain/flywheel/ledger");
+        assert_eq!(upper_json["feedback_count"], 1);
+        let upper_entries = upper_json["entries"]
+            .as_array()
+            .expect("entries must be array");
+        assert_eq!(upper_json["ledger_count"], 1);
+        assert_eq!(upper_entries.len(), 1);
+        assert_eq!(upper_json["latest"]["cycle_id"], "cycle-work-1");
+
+        // 4. Empty-scope guest fails closed with no leaks
+        match read_resource_scoped(
+            &paths,
+            "panyaforge://brain/flywheel/ledger",
+            &guest_empty,
+        ) {
+            Ok(res) => {
+                let text = res["contents"][0]["text"].as_str().unwrap();
+                assert!(!text.contains("WORK_FLYWHEEL_QUERY"));
+                assert!(!text.contains("WORK_LEDGER_ACTION"));
+                assert!(!text.contains("SECRET_FLYWHEEL_999"));
+                assert!(!text.contains("SECRET_LEDGER_999"));
+                let json_val =
+                    parse_json_content(&res, "panyaforge://brain/flywheel/ledger");
+                assert_eq!(json_val["feedback_count"], 0);
+                assert_eq!(json_val["ledger_count"], 0);
+                assert!(json_val["entries"].as_array().unwrap().is_empty());
             }
             Err(err) => {
                 assert!(err.contains("forbidden"), "unexpected err: {err}");

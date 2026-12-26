@@ -1492,18 +1492,18 @@ async fn e2e_server_mounts_capabilities_mcp_and_enforces_origin_guard() {
     assert_eq!(caps_json["mcp"]["streamable_http"].as_str(), Some("/mcp"));
     let tools_count = caps_json["mcp"]["tools_count"].as_u64().unwrap_or(0);
     assert!(
-        tools_count >= 54,
-        "expected mcp.tools_count >= 54, got {tools_count}"
+        tools_count >= 56,
+        "expected mcp.tools_count >= 56, got {tools_count}"
     );
     let resources_count = caps_json["mcp"]["resources_count"].as_u64().unwrap_or(0);
     assert!(
-        resources_count >= 20,
-        "expected mcp.resources_count >= 20, got {resources_count}"
+        resources_count >= 21,
+        "expected mcp.resources_count >= 21, got {resources_count}"
     );
     let prompts_count = caps_json["mcp"]["prompts_count"].as_u64().unwrap_or(0);
     assert!(
-        prompts_count >= 13,
-        "expected mcp.prompts_count >= 13, got {prompts_count}"
+        prompts_count >= 14,
+        "expected mcp.prompts_count >= 14, got {prompts_count}"
     );
     assert_eq!(
         caps_json["governance"]["scoped_guest_tokens"],
@@ -1564,6 +1564,11 @@ async fn e2e_server_mounts_capabilities_mcp_and_enforces_origin_guard() {
         caps_json["governance"]["causal_decision_lineage"],
         Value::Bool(true),
         "expected governance.causal_decision_lineage == true, got: {caps_json}"
+    );
+    assert_eq!(
+        caps_json["governance"]["self_improving_flywheel"],
+        Value::Bool(true),
+        "expected governance.self_improving_flywheel == true, got: {caps_json}"
     );
 
     // 2. GET /mcp/info -> 200 OK with server == "panyaforge"
@@ -3323,6 +3328,492 @@ async fn e2e_live_server_phase28_code_impact_and_causal_lineage_routes() {
         );
     }
     assert_no_beta_leakage("GET /api/graph/decisions", &ro_decisions_json);
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn e2e_phase29_flywheel_http_routes_and_guest_scoping() {
+    let tmp = tempdir().expect("create tempdir");
+    let paths = StorePaths::from_root(tmp.path().join("live-phase29-flywheel-store"));
+    paths.ensure_dirs().expect("ensure store dirs");
+
+    // 1. Seed memories across "work" and "personal" namespaces and build Hybrid RAG indexes.
+    let seeded_memories = [
+        RememberRequest {
+            content: "Production canary deployments trigger automatic rollback whenever p99 latency exceeds 250ms or HTTP 5xx error rate crosses 1 percent WORK_P29_FLYWHEEL_MARKER."
+                .to_string(),
+            title: Some("Work Canary Rollback Policy".to_string()),
+            kind: Some(MemoryKind::Decision),
+            namespace: Some("work".to_string()),
+            tags: vec![
+                "work".to_string(),
+                "deployment".to_string(),
+                "flywheel".to_string(),
+            ],
+            source_agent: Some("test".to_string()),
+            ..RememberRequest::default()
+        },
+        RememberRequest {
+            content: "Personal hardware vault recovery codes rotate quarterly inside the private safe PERSONAL_P29_SECRET_MARKER."
+                .to_string(),
+            title: Some("Personal Vault Recovery Policy".to_string()),
+            kind: Some(MemoryKind::Decision),
+            namespace: Some("personal".to_string()),
+            tags: vec![
+                "personal".to_string(),
+                "vault".to_string(),
+                "secret".to_string(),
+            ],
+            source_agent: Some("test".to_string()),
+            ..RememberRequest::default()
+        },
+    ];
+
+    for req in seeded_memories {
+        let mem = remember(&paths, req).expect("seed phase 29 flywheel memory");
+        sync_memory_to_corpus(&paths, &mem).expect("sync phase 29 memory to corpus");
+    }
+    index_brain(&paths).expect("build Hybrid RAG indexes for phase 29 store");
+
+    // 2. Mint ReadWrite and ReadOnly guest tokens scoped strictly to ["work"], and resolve
+    //    optional Master bearer token (without mutating process-wide env across parallel tests).
+    let rw_token = create_guest_token(
+        &paths,
+        "work-readwrite-p29-guest",
+        vec!["work".to_string()],
+        TokenPermission::ReadWrite,
+        Some(7),
+    )
+    .expect("create ReadWrite guest token scoped to work");
+    let rw_bearer = format!("Bearer {}", rw_token.plaintext_token);
+
+    let ro_token = create_guest_token(
+        &paths,
+        "work-readonly-p29-guest",
+        vec!["work".to_string()],
+        TokenPermission::ReadOnly,
+        Some(7),
+    )
+    .expect("create ReadOnly guest token scoped to work");
+    let ro_bearer = format!("Bearer {}", ro_token.plaintext_token);
+
+    let master_bearer = panyaforge::brain::tokens::master_token_from_env()
+        .map(|tok| format!("Bearer {tok}"));
+    let apply_master = |req: reqwest::RequestBuilder| -> reqwest::RequestBuilder {
+        if let Some(auth) = master_bearer.as_deref() {
+            req.header("Authorization", auth)
+        } else {
+            req
+        }
+    };
+
+    // 3. Bind live Axum HTTP server on 127.0.0.1:0.
+    let (addr, listener, router) =
+        bind_server(paths, 0, Arc::new(panyaforge::ui::render_live_app))
+            .await
+            .expect("bind live Axum server on 127.0.0.1:0");
+
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("build loopback client");
+
+    // 4. POST /api/bridge/feedback:
+    //    - ReadWrite guest succeeds in "work".
+    //    - ReadWrite guest is rejected (403) in "personal".
+    //    - ReadOnly guest is rejected (403) even in "work".
+    //    - Master succeeds in "personal" so GET /api/bridge/feedback can verify scoping.
+    let rw_work_resp = client
+        .post(format!("{base}/api/bridge/feedback"))
+        .header("Authorization", &rw_bearer)
+        .json(&json!({
+            "kind": "user_correction",
+            "query": "When does production canary rollback trigger WORK_P29_FLYWHEEL_MARKER?",
+            "namespace": "work",
+            "expected_answer": "Automatic rollback triggers above 250ms p99 latency or 1 percent 5xx rate WORK_P29_FLYWHEEL_MARKER.",
+            "bad_answer": "Rollback is always manual.",
+            "note": "logged by readwrite work guest"
+        }))
+        .send()
+        .await
+        .expect("POST /api/bridge/feedback as ReadWrite guest in work");
+    assert_eq!(
+        rw_work_resp.status(),
+        StatusCode::OK,
+        "ReadWrite work guest POST /api/bridge/feedback in 'work' must return 200 OK"
+    );
+    let rw_work_json: Value = rw_work_resp
+        .json()
+        .await
+        .expect("parse ReadWrite guest POST /api/bridge/feedback JSON");
+    assert_eq!(rw_work_json["ok"], Value::Bool(true));
+    assert_eq!(
+        rw_work_json["event"]["namespace"].as_str(),
+        Some("work"),
+        "logged event namespace must be 'work': {rw_work_json}"
+    );
+    assert!(
+        rw_work_json["event"]["id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty()),
+        "logged event must include a non-empty id: {rw_work_json}"
+    );
+
+    let rw_personal_resp = client
+        .post(format!("{base}/api/bridge/feedback"))
+        .header("Authorization", &rw_bearer)
+        .json(&json!({
+            "kind": "user_correction",
+            "query": "How often do personal vault keys rotate?",
+            "namespace": "personal",
+            "expected_answer": "Quarterly.",
+        }))
+        .send()
+        .await
+        .expect("POST /api/bridge/feedback as ReadWrite guest in personal");
+    assert_eq!(
+        rw_personal_resp.status(),
+        StatusCode::FORBIDDEN,
+        "ReadWrite work guest POST /api/bridge/feedback in 'personal' must return 403 Forbidden"
+    );
+
+    let ro_work_resp = client
+        .post(format!("{base}/api/bridge/feedback"))
+        .header("Authorization", &ro_bearer)
+        .json(&json!({
+            "kind": "user_correction",
+            "query": "ReadOnly guest attempt in work",
+            "namespace": "work",
+        }))
+        .send()
+        .await
+        .expect("POST /api/bridge/feedback as ReadOnly guest in work");
+    assert_eq!(
+        ro_work_resp.status(),
+        StatusCode::FORBIDDEN,
+        "ReadOnly guest POST /api/bridge/feedback must return 403 Forbidden"
+    );
+
+    let master_personal_resp = apply_master(client.post(format!("{base}/api/bridge/feedback")))
+        .json(&json!({
+            "kind": "wrong_citation",
+            "query": "Where are personal recovery codes stored PERSONAL_P29_SECRET_MARKER?",
+            "namespace": "personal",
+            "expected_answer": "Inside the private safe PERSONAL_P29_SECRET_MARKER.",
+            "bad_answer": "Stored in public wiki.",
+        }))
+        .send()
+        .await
+        .expect("POST /api/bridge/feedback as Master in personal");
+    assert_eq!(
+        master_personal_resp.status(),
+        StatusCode::OK,
+        "Master POST /api/bridge/feedback in 'personal' must return 200 OK"
+    );
+    let master_personal_json: Value = master_personal_resp
+        .json()
+        .await
+        .expect("parse Master POST /api/bridge/feedback JSON");
+    assert_eq!(master_personal_json["ok"], Value::Bool(true));
+    assert_eq!(
+        master_personal_json["event"]["namespace"].as_str(),
+        Some("personal")
+    );
+
+    // 5. GET /api/bridge/feedback:
+    //    - Guests scoped to ["work"] only see "work" events (zero "personal" leakage).
+    //    - Master sees all events across both "work" and "personal".
+    for (role, bearer) in [("ReadOnly", &ro_bearer), ("ReadWrite", &rw_bearer)] {
+        let guest_fb_resp = client
+            .get(format!("{base}/api/bridge/feedback"))
+            .header("Authorization", bearer)
+            .send()
+            .await
+            .expect("GET /api/bridge/feedback as guest");
+        assert_eq!(
+            guest_fb_resp.status(),
+            StatusCode::OK,
+            "{role} guest GET /api/bridge/feedback must return 200 OK"
+        );
+        let guest_fb_json: Value = guest_fb_resp
+            .json()
+            .await
+            .expect("parse guest GET /api/bridge/feedback JSON");
+        assert_eq!(guest_fb_json["ok"], Value::Bool(true));
+        let events = guest_fb_json["events"]
+            .as_array()
+            .expect("GET /api/bridge/feedback must return events array");
+        let count = guest_fb_json["count"]
+            .as_u64()
+            .expect("GET /api/bridge/feedback must return count");
+        assert_eq!(
+            usize::try_from(count).expect("feedback count fits in usize"),
+            events.len(),
+            "{role} guest GET /api/bridge/feedback count must match events.len(): {guest_fb_json}"
+        );
+        assert!(
+            !events.is_empty(),
+            "{role} guest GET /api/bridge/feedback must return seeded 'work' event"
+        );
+        assert!(
+            events
+                .iter()
+                .all(|ev| ev["namespace"].as_str() == Some("work")),
+            "{role} guest GET /api/bridge/feedback leaked non-work event: {guest_fb_json}"
+        );
+        let serialized = guest_fb_json.to_string();
+        assert!(
+            !serialized.contains("PERSONAL_P29_SECRET_MARKER"),
+            "{role} guest GET /api/bridge/feedback leaked personal marker: {serialized}"
+        );
+
+        let guest_personal_fb_resp = client
+            .get(format!("{base}/api/bridge/feedback?namespace=personal"))
+            .header("Authorization", bearer)
+            .send()
+            .await
+            .expect("GET /api/bridge/feedback?namespace=personal as guest");
+        assert_eq!(
+            guest_personal_fb_resp.status(),
+            StatusCode::FORBIDDEN,
+            "{role} work guest GET /api/bridge/feedback?namespace=personal must return 403 Forbidden"
+        );
+    }
+
+    let master_fb_resp = apply_master(client.get(format!("{base}/api/bridge/feedback")))
+        .send()
+        .await
+        .expect("GET /api/bridge/feedback as Master");
+    assert_eq!(
+        master_fb_resp.status(),
+        StatusCode::OK,
+        "Master GET /api/bridge/feedback must return 200 OK"
+    );
+    let master_fb_json: Value = master_fb_resp
+        .json()
+        .await
+        .expect("parse Master GET /api/bridge/feedback JSON");
+    assert_eq!(master_fb_json["ok"], Value::Bool(true));
+    let master_events = master_fb_json["events"]
+        .as_array()
+        .expect("Master GET /api/bridge/feedback must return events array");
+    assert!(
+        master_events.len() >= 2,
+        "Master GET /api/bridge/feedback must include both work and personal events: {master_fb_json}"
+    );
+    assert!(
+        master_events
+            .iter()
+            .any(|ev| ev["namespace"].as_str() == Some("work")),
+        "Master GET /api/bridge/feedback missing 'work' event: {master_fb_json}"
+    );
+    assert!(
+        master_events
+            .iter()
+            .any(|ev| ev["namespace"].as_str() == Some("personal")),
+        "Master GET /api/bridge/feedback missing 'personal' event: {master_fb_json}"
+    );
+
+    // 6. POST /api/bridge/flywheel/run:
+    //    - Both ReadWrite and ReadOnly guests get 403 Forbidden.
+    //    - Master gets 200 OK with valid report.entry.cycle_id.
+    for (role, bearer) in [("ReadWrite", &rw_bearer), ("ReadOnly", &ro_bearer)] {
+        let guest_run_resp = client
+            .post(format!("{base}/api/bridge/flywheel/run"))
+            .header("Authorization", bearer)
+            .json(&json!({ "namespace": "work" }))
+            .send()
+            .await
+            .expect("POST /api/bridge/flywheel/run as guest");
+        assert_eq!(
+            guest_run_resp.status(),
+            StatusCode::FORBIDDEN,
+            "{role} guest POST /api/bridge/flywheel/run must return 403 Forbidden"
+        );
+    }
+
+    let run_work_resp = apply_master(client.post(format!("{base}/api/bridge/flywheel/run")))
+        .json(&json!({
+            "namespace": "work",
+            "write_datasets": false,
+            "dry_run": false,
+        }))
+        .send()
+        .await
+        .expect("POST /api/bridge/flywheel/run (work) as Master");
+    assert_eq!(
+        run_work_resp.status(),
+        StatusCode::OK,
+        "Master POST /api/bridge/flywheel/run (work) must return 200 OK"
+    );
+    let run_work_json: Value = run_work_resp
+        .json()
+        .await
+        .expect("parse Master POST /api/bridge/flywheel/run (work) JSON");
+    assert_eq!(run_work_json["ok"], Value::Bool(true));
+    let work_cycle_id = run_work_json["report"]["entry"]["cycle_id"]
+        .as_str()
+        .expect("POST /api/bridge/flywheel/run must return report.entry.cycle_id")
+        .to_string();
+    assert!(
+        !work_cycle_id.is_empty(),
+        "report.entry.cycle_id must be non-empty: {run_work_json}"
+    );
+
+    let run_personal_resp = apply_master(client.post(format!("{base}/api/bridge/flywheel/run")))
+        .json(&json!({
+            "namespace": "personal",
+            "write_datasets": false,
+            "dry_run": false,
+        }))
+        .send()
+        .await
+        .expect("POST /api/bridge/flywheel/run (personal) as Master");
+    assert_eq!(
+        run_personal_resp.status(),
+        StatusCode::OK,
+        "Master POST /api/bridge/flywheel/run (personal) must return 200 OK"
+    );
+    let run_personal_json: Value = run_personal_resp
+        .json()
+        .await
+        .expect("parse Master POST /api/bridge/flywheel/run (personal) JSON");
+    let personal_cycle_id = run_personal_json["report"]["entry"]["cycle_id"]
+        .as_str()
+        .expect("POST /api/bridge/flywheel/run (personal) must return report.entry.cycle_id")
+        .to_string();
+    assert!(!personal_cycle_id.is_empty());
+
+    let run_global_resp = apply_master(client.post(format!("{base}/api/bridge/flywheel/run")))
+        .json(&json!({
+            "write_datasets": false,
+            "dry_run": false,
+        }))
+        .send()
+        .await
+        .expect("POST /api/bridge/flywheel/run (global) as Master");
+    assert_eq!(
+        run_global_resp.status(),
+        StatusCode::OK,
+        "Master POST /api/bridge/flywheel/run (global) must return 200 OK"
+    );
+    let run_global_json: Value = run_global_resp
+        .json()
+        .await
+        .expect("parse Master POST /api/bridge/flywheel/run (global) JSON");
+    let global_cycle_id = run_global_json["report"]["entry"]["cycle_id"]
+        .as_str()
+        .expect("POST /api/bridge/flywheel/run (global) must return report.entry.cycle_id")
+        .to_string();
+    assert!(!global_cycle_id.is_empty());
+
+    // 7. GET /api/bridge/flywheel/ledger:
+    //    - Master gets 200 OK with count >= 1 (including work, personal, and global cycles).
+    //    - Guests get 200 OK scoped strictly to "work" without leaking "personal" or global cycles.
+    let master_ledger_resp = apply_master(client.get(format!("{base}/api/bridge/flywheel/ledger")))
+        .send()
+        .await
+        .expect("GET /api/bridge/flywheel/ledger as Master");
+    assert_eq!(
+        master_ledger_resp.status(),
+        StatusCode::OK,
+        "Master GET /api/bridge/flywheel/ledger must return 200 OK"
+    );
+    let master_ledger_json: Value = master_ledger_resp
+        .json()
+        .await
+        .expect("parse Master GET /api/bridge/flywheel/ledger JSON");
+    assert_eq!(master_ledger_json["ok"], Value::Bool(true));
+    let master_count = master_ledger_json["count"]
+        .as_u64()
+        .expect("GET /api/bridge/flywheel/ledger must return count");
+    assert!(
+        master_count >= 1,
+        "Master GET /api/bridge/flywheel/ledger expected count >= 1, got {master_ledger_json}"
+    );
+    let master_entries = master_ledger_json["entries"]
+        .as_array()
+        .expect("GET /api/bridge/flywheel/ledger must return entries array");
+    assert_eq!(
+        usize::try_from(master_count).expect("ledger count fits in usize"),
+        master_entries.len(),
+        "Master ledger count must match entries.len(): {master_ledger_json}"
+    );
+    for expected_id in [&work_cycle_id, &personal_cycle_id, &global_cycle_id] {
+        assert!(
+            master_entries
+                .iter()
+                .any(|entry| entry["cycle_id"].as_str() == Some(expected_id.as_str())),
+            "Master ledger missing expected cycle_id '{expected_id}': {master_ledger_json}"
+        );
+    }
+
+    for (role, bearer) in [("ReadOnly", &ro_bearer), ("ReadWrite", &rw_bearer)] {
+        let guest_ledger_resp = client
+            .get(format!("{base}/api/bridge/flywheel/ledger"))
+            .header("Authorization", bearer)
+            .send()
+            .await
+            .expect("GET /api/bridge/flywheel/ledger as guest");
+        assert_eq!(
+            guest_ledger_resp.status(),
+            StatusCode::OK,
+            "{role} guest GET /api/bridge/flywheel/ledger must return 200 OK"
+        );
+        let guest_ledger_json: Value = guest_ledger_resp
+            .json()
+            .await
+            .expect("parse guest GET /api/bridge/flywheel/ledger JSON");
+        assert_eq!(guest_ledger_json["ok"], Value::Bool(true));
+        let guest_count = guest_ledger_json["count"]
+            .as_u64()
+            .expect("guest GET /api/bridge/flywheel/ledger must return count");
+        let guest_entries = guest_ledger_json["entries"]
+            .as_array()
+            .expect("guest GET /api/bridge/flywheel/ledger must return entries array");
+        assert_eq!(
+            usize::try_from(guest_count).expect("guest ledger count fits in usize"),
+            guest_entries.len(),
+            "{role} guest ledger count must match entries.len(): {guest_ledger_json}"
+        );
+        assert!(
+            !guest_entries.is_empty(),
+            "{role} guest ledger must include in-scope 'work' cycle: {guest_ledger_json}"
+        );
+        assert!(
+            guest_entries.len() < master_entries.len(),
+            "{role} guest ledger must exclude out-of-scope and global cycles: {guest_ledger_json}"
+        );
+        assert!(
+            guest_entries
+                .iter()
+                .all(|entry| entry["namespace"].as_str() == Some("work")),
+            "{role} guest ledger leaked non-work namespace entry: {guest_ledger_json}"
+        );
+        assert!(
+            guest_entries
+                .iter()
+                .any(|entry| entry["cycle_id"].as_str() == Some(work_cycle_id.as_str())),
+            "{role} guest ledger missing work cycle '{work_cycle_id}': {guest_ledger_json}"
+        );
+        let serialized = guest_ledger_json.to_string();
+        for forbidden in [
+            "personal",
+            personal_cycle_id.as_str(),
+            global_cycle_id.as_str(),
+        ] {
+            assert!(
+                !serialized.contains(forbidden),
+                "{role} guest ledger leaked forbidden token '{forbidden}': {serialized}"
+            );
+        }
+    }
 
     server_task.abort();
 }

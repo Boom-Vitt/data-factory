@@ -1347,7 +1347,7 @@ fn e2e_cli_mcp_config_and_doctor_second_brain_diagnostics() {
         );
     }
 
-    // 2. doctor --json (must report second_brain diagnostics and mcp_capabilities: tools >= 54, resources >= 20, prompts >= 13)
+    // 2. doctor --json (must report second_brain diagnostics and mcp_capabilities: tools >= 56, resources >= 21, prompts >= 14)
     let doctor_out = run_ok(&store, &["doctor", "--json"]);
     let doctor_json: Value =
         serde_json::from_str(&stdout_str(&doctor_out)).expect("doctor --json must be valid JSON");
@@ -1391,24 +1391,24 @@ fn e2e_cli_mcp_config_and_doctor_second_brain_diagnostics() {
         .and_then(Value::as_u64)
         .expect("doctor --json mcp_capabilities.tools missing");
     assert!(
-        tools_count >= 54,
-        "doctor --json expected mcp_capabilities.tools >= 54, got {tools_count}"
+        tools_count >= 56,
+        "doctor --json expected mcp_capabilities.tools >= 56, got {tools_count}"
     );
     let resources_count = mcp_caps
         .get("resources")
         .and_then(Value::as_u64)
         .expect("doctor --json mcp_capabilities.resources missing");
     assert!(
-        resources_count >= 20,
-        "doctor --json expected mcp_capabilities.resources >= 20, got {resources_count}: {doctor_json}"
+        resources_count >= 21,
+        "doctor --json expected mcp_capabilities.resources >= 21, got {resources_count}: {doctor_json}"
     );
     let prompts_count = mcp_caps
         .get("prompts")
         .and_then(Value::as_u64)
         .expect("doctor --json mcp_capabilities.prompts missing");
     assert!(
-        prompts_count >= 13,
-        "doctor --json expected mcp_capabilities.prompts >= 13, got {prompts_count}: {doctor_json}"
+        prompts_count >= 14,
+        "doctor --json expected mcp_capabilities.prompts >= 14, got {prompts_count}: {doctor_json}"
     );
     assert_eq!(
         mcp_caps.get("http_endpoint").and_then(Value::as_str),
@@ -2590,5 +2590,183 @@ fn test_verify_token_and_login() {
     assert!(
         why_text.contains("redis") || why_text.contains("instead of"),
         "graph why --json expected rejected alternative in payload: {why_json}"
+    );
+}
+
+#[test]
+fn e2e_cli_phase29_bridge_feedback_and_flywheel() {
+    let dir = tempdir().expect("create tempdir");
+    let store = dir.path().join("store");
+    let notes_dir = dir.path().join("notes");
+    fs::create_dir_all(&notes_dir).expect("create temp notes dir");
+
+    // 1. Seed sample docs and ingest into an isolated tempdir() store.
+    fs::write(
+        notes_dir.join("deployment.md"),
+        "# Production Deployment Runbook\n\n\
+         Blue-green deployments cut over production traffic only after the canary health probe \
+         passes three consecutive checks on port 8443 with TLS 1.3 enabled.\n\n\
+         ## Rollback Policy\n\n\
+         Automatic rollback triggers whenever p99 latency exceeds 250ms or HTTP 5xx error rate \
+         crosses 1 percent over a two-minute sliding window.\n",
+    )
+    .expect("write deployment.md");
+    fs::write(
+        notes_dir.join("security.md"),
+        "# Service Authentication & Key Rotation\n\n\
+         Service-to-service API tokens are minted with Ed25519 signing keys and rotated every \
+         24 hours through the internal vault daemon.\n\n\
+         ## Audit Trail\n\n\
+         Every key rotation writes an immutable signed audit record with the key fingerprint, \
+         issuer identity, and UTC expiration timestamp.\n",
+    )
+    .expect("write security.md");
+
+    let notes_dir_str = notes_dir.to_string_lossy().into_owned();
+    let ingest_out = run_ok(
+        &store,
+        &[
+            "brain",
+            "ingest",
+            "--path",
+            &notes_dir_str,
+            "--namespace",
+            "work",
+            "--json",
+        ],
+    );
+    let ingest_json: Value = serde_json::from_str(&stdout_str(&ingest_out))
+        .expect("brain ingest --path --json must be valid JSON");
+    assert!(
+        ingest_json["ingest"]["documents_total"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 2,
+        "brain ingest --json expected >= 2 documents: {ingest_json}"
+    );
+
+    // 2. Log a retrieval feedback user_correction event in namespace "work".
+    let query = "What triggers automatic rollback in production deployment?";
+    let expected_answer =
+        "Automatic rollback triggers when p99 latency exceeds 250ms or HTTP 5xx rate crosses 1 percent.";
+    let bad_answer = "Rollback only happens manually after operator approval.";
+    let log_out = run_ok(
+        &store,
+        &[
+            "bridge",
+            "feedback",
+            "--action",
+            "log",
+            "--query",
+            query,
+            "--kind",
+            "user_correction",
+            "--expected-answer",
+            expected_answer,
+            "--bad-answer",
+            bad_answer,
+            "--namespace",
+            "work",
+            "--json",
+        ],
+    );
+    let log_json: Value = serde_json::from_str(&stdout_str(&log_out))
+        .expect("bridge feedback --action log --json must be valid JSON");
+    assert!(
+        log_json.is_object(),
+        "bridge feedback --action log --json must return a JSON object: {log_json}"
+    );
+
+    // 3. List feedback events in namespace "work" and assert the logged event appears.
+    let list_out = run_ok(
+        &store,
+        &[
+            "bridge",
+            "feedback",
+            "--action",
+            "list",
+            "--namespace",
+            "work",
+            "--json",
+        ],
+    );
+    let list_json: Value = serde_json::from_str(&stdout_str(&list_out))
+        .expect("bridge feedback --action list --json must be valid JSON");
+    let events_arr = list_json
+        .as_array()
+        .or_else(|| list_json.get("events").and_then(Value::as_array))
+        .or_else(|| list_json.get("feedback").and_then(Value::as_array))
+        .or_else(|| list_json.get("items").and_then(Value::as_array))
+        .or_else(|| list_json.get("entries").and_then(Value::as_array))
+        .expect("bridge feedback --action list --json must return an events array");
+    assert!(
+        !events_arr.is_empty(),
+        "bridge feedback --action list --json expected at least one logged event: {list_json}"
+    );
+    assert!(
+        events_arr.iter().any(|ev| {
+            ev.get("query").and_then(Value::as_str) == Some(query)
+                || ev.to_string().contains(query)
+        }),
+        "bridge feedback --action list --json expected logged query '{query}': {list_json}"
+    );
+
+    // 4. Mine hard negatives / DPO pairs from feedback and verify valid JSON.
+    let mine_out = run_ok(&store, &["bridge", "flywheel", "--action", "mine", "--json"]);
+    let mine_json: Value = serde_json::from_str(&stdout_str(&mine_out))
+        .expect("bridge flywheel --action mine --json must be valid JSON");
+    assert!(
+        mine_json.is_object() || mine_json.is_array(),
+        "bridge flywheel --action mine --json must return valid JSON value: {mine_json}"
+    );
+
+    // 5. Run a flywheel cycle and verify entry.cycle_id, baseline_eval, candidate_eval.
+    let run_out = run_ok(&store, &["bridge", "flywheel", "--action", "run", "--json"]);
+    let run_json: Value = serde_json::from_str(&stdout_str(&run_out))
+        .expect("bridge flywheel --action run --json must be valid JSON");
+    let run_root = run_json
+        .get("report")
+        .or_else(|| run_json.get("result"))
+        .unwrap_or(&run_json);
+    let cycle_id = run_root
+        .get("entry")
+        .and_then(|e| e.get("cycle_id"))
+        .and_then(Value::as_str)
+        .expect("bridge flywheel --action run --json missing 'entry.cycle_id' string");
+    assert!(
+        !cycle_id.is_empty(),
+        "bridge flywheel --action run --json expected non-empty entry.cycle_id: {run_json}"
+    );
+    assert!(
+        run_root.get("baseline_eval").is_some_and(Value::is_object),
+        "bridge flywheel --action run --json missing 'baseline_eval' object: {run_json}"
+    );
+    assert!(
+        run_root.get("candidate_eval").is_some_and(Value::is_object),
+        "bridge flywheel --action run --json missing 'candidate_eval' object: {run_json}"
+    );
+
+    // 6. Inspect the flywheel ledger and assert >= 1 ledger entry.
+    let ledger_out = run_ok(
+        &store,
+        &["bridge", "flywheel", "--action", "ledger", "--json"],
+    );
+    let ledger_json: Value = serde_json::from_str(&stdout_str(&ledger_out))
+        .expect("bridge flywheel --action ledger --json must be valid JSON");
+    let ledger_arr = ledger_json
+        .as_array()
+        .or_else(|| ledger_json.get("entries").and_then(Value::as_array))
+        .or_else(|| ledger_json.get("ledger").and_then(Value::as_array))
+        .or_else(|| ledger_json.get("items").and_then(Value::as_array))
+        .expect("bridge flywheel --action ledger --json must return a ledger entries array");
+    assert!(
+        !ledger_arr.is_empty(),
+        "bridge flywheel --action ledger --json expected >= 1 ledger entry: {ledger_json}"
+    );
+    assert!(
+        ledger_arr
+            .iter()
+            .any(|entry| entry.get("cycle_id").and_then(Value::as_str) == Some(cycle_id)),
+        "bridge flywheel --action ledger --json expected entry with cycle_id '{cycle_id}': {ledger_json}"
     );
 }

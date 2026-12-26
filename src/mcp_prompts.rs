@@ -1,13 +1,14 @@
 //! MCP Prompts support (`prompts/list`, `prompts/get`) for PanyaForge Second Brain & GraphRAG.
 //!
-//! Exposes 13 pre-hydrated slash-prompts so any connected AI client (Claude Code, Codex,
+//! Exposes 14 pre-hydrated slash-prompts so any connected AI client (Claude Code, Codex,
 //! Cursor, Antigravity, Gemini CLI) receives live local Second Brain memories, Hybrid RAG
 //! citations, Knowledge Graph reasoning subgraphs, hardware-aware fine-tuning plans,
 //! cross-AI project handoff briefings, daily Second Brain digests, instant error-grounded
 //! debugging contexts, Obsidian Markdown knowledge synthesis notes with Mermaid visuals,
 //! scoped session-start briefings with quote-drift checks, interactive learned-rule reviews,
 //! bi-temporal belief contradiction audits, dry-run sleep consolidation + skill reviews,
-//! and pre-edit code blast-radius + architectural decision ("why") checklists.
+//! pre-edit code blast-radius + architectural decision ("why") checklists, and closed-loop
+//! self-improving retrieval feedback flywheel workflows.
 
 use crate::brain::learn::{export_drafts_review_markdown, list_pending_drafts, DraftKind};
 use crate::brain::start::{
@@ -25,6 +26,10 @@ use crate::brain::{
     RetentionScore, SkillPlaybook,
 };
 use crate::bridge::datasets::recommended_paradigm;
+use crate::bridge::flywheel::{
+    list_flywheel_ledger_scoped, list_retrieval_feedback_scoped, FeedbackKind, FlywheelLedgerEntry,
+    RetrievalFeedbackEvent,
+};
 use crate::config::{truncate_chars, StorePaths};
 use crate::graphrag::graph::{export_subgraph_mermaid, load_graph};
 use crate::graphrag::{
@@ -51,6 +56,7 @@ const PROMPT_REVIEW_LEARNED_RULES: &str = "review-learned-rules";
 const PROMPT_RESOLVE_BELIEF_CONTRADICTIONS: &str = "resolve-belief-contradictions";
 const PROMPT_SLEEP_CONSOLIDATION_REVIEW: &str = "sleep-consolidation-review";
 const PROMPT_PRE_EDIT_BLAST_RADIUS: &str = "pre-edit-blast-radius";
+const PROMPT_CLOSE_FEEDBACK_FLYWHEEL: &str = "close-feedback-flywheel";
 
 const DEFAULT_BUDGET_TOKENS: usize = 2_048;
 const DEFAULT_COMPACT_PROMPT_TOKENS: usize = 600;
@@ -83,6 +89,10 @@ const MAX_MINED_SKILLS: usize = 10;
 const MAX_BLAST_ITEMS: usize = 20;
 const MAX_WHY_DECISIONS: usize = 10;
 const MAX_WHY_LINEAGE_LINKS: usize = 12;
+const MAX_FLYWHEEL_FEEDBACK_SUMMARY: usize = 200;
+const MAX_FLYWHEEL_FEEDBACK_DISPLAY: usize = 12;
+const MAX_FLYWHEEL_LEDGER_SUMMARY: usize = 50;
+const MAX_FLYWHEEL_LEDGER_DISPLAY: usize = 6;
 const SNIPPET_CHARS: usize = 220;
 const SHORT_SNIPPET_CHARS: usize = 140;
 
@@ -92,7 +102,7 @@ enum PromptLang {
     Th,
 }
 
-/// Return the MCP `prompts/list` payload advertising all 13 PanyaForge Second Brain &
+/// Return the MCP `prompts/list` payload advertising all 14 PanyaForge Second Brain &
 /// GraphRAG workflow prompts.
 pub fn prompts_list() -> Value {
     json!({
@@ -334,6 +344,22 @@ pub fn prompts_list() -> Value {
                         "required": false
                     }
                 ]
+            },
+            {
+                "name": PROMPT_CLOSE_FEEDBACK_FLYWHEEL,
+                "description": "Guide an AI agent through closing the self-improving retrieval feedback loop: inspect misses, log corrections (`panyaforge_feedback_log`), mine Hard-Negative triplets / Correction-DPO pairs, and verify A/B non-regression (`panyaforge_flywheel_run`).",
+                "arguments": [
+                    {
+                        "name": "namespace",
+                        "description": "Optional namespace/scope filter for retrieval feedback and flywheel ledger summary",
+                        "required": false
+                    },
+                    {
+                        "name": "language",
+                        "description": "Prompt language: 'en' or 'th' (default: 'en', auto-detects Thai from namespace when omitted)",
+                        "required": false
+                    }
+                ]
             }
         ]
     })
@@ -347,9 +373,8 @@ const MAX_PROMPT_META_ARG_BYTES: usize = 256;
 fn max_arg_bytes_for_key(key: &str) -> usize {
     match key {
         "error" => MAX_PROMPT_ERROR_ARG_BYTES,
-        "namespace" | "scope" | "lang" | "mode" | "dataset_format" | "window" | "target" => {
-            MAX_PROMPT_META_ARG_BYTES
-        }
+        "namespace" | "scope" | "lang" | "language" | "mode" | "dataset_format" | "window"
+        | "target" => MAX_PROMPT_META_ARG_BYTES,
         _ => MAX_PROMPT_TEXT_ARG_BYTES,
     }
 }
@@ -390,6 +415,16 @@ pub fn get_prompt(
     name: &str,
     args: &Map<String, Value>,
 ) -> std::result::Result<Value, String> {
+    get_prompt_scoped(paths, name, args, None)
+}
+
+/// Resolve an MCP `prompts/get` request with optional fail-closed guest `allowed_scopes`.
+pub fn get_prompt_scoped(
+    paths: &StorePaths,
+    name: &str,
+    args: &Map<String, Value>,
+    allowed_scopes: Option<&[String]>,
+) -> std::result::Result<Value, String> {
     if name.contains('\0') {
         return Err("prompt name must not contain NUL bytes".to_string());
     }
@@ -412,8 +447,11 @@ pub fn get_prompt(
         PROMPT_RESOLVE_BELIEF_CONTRADICTIONS => build_resolve_belief_contradictions(paths, args),
         PROMPT_SLEEP_CONSOLIDATION_REVIEW => build_sleep_consolidation_review(paths, args),
         PROMPT_PRE_EDIT_BLAST_RADIUS => build_pre_edit_blast_radius(paths, args),
+        PROMPT_CLOSE_FEEDBACK_FLYWHEEL => {
+            build_close_feedback_flywheel(paths, args, allowed_scopes)
+        }
         _ => Err(format!(
-            "unknown prompt '{name}'; available prompts: {PROMPT_SECOND_BRAIN_BRIEFING}, {PROMPT_GRAPHRAG_DEEP_DIVE}, {PROMPT_RAG_GROUNDED_ANSWER}, {PROMPT_FINETUNE_FROM_BRAIN}, {PROMPT_PROJECT_HANDOFF}, {PROMPT_DAILY_SECOND_BRAIN_DIGEST}, {PROMPT_DEBUG_WITH_BRAIN}, {PROMPT_OBSIDIAN_KNOWLEDGE_SYNTHESIS}, {PROMPT_SESSION_START_BRIEFING}, {PROMPT_REVIEW_LEARNED_RULES}, {PROMPT_RESOLVE_BELIEF_CONTRADICTIONS}, {PROMPT_SLEEP_CONSOLIDATION_REVIEW}, {PROMPT_PRE_EDIT_BLAST_RADIUS}"
+            "unknown prompt '{name}'; available prompts: {PROMPT_SECOND_BRAIN_BRIEFING}, {PROMPT_GRAPHRAG_DEEP_DIVE}, {PROMPT_RAG_GROUNDED_ANSWER}, {PROMPT_FINETUNE_FROM_BRAIN}, {PROMPT_PROJECT_HANDOFF}, {PROMPT_DAILY_SECOND_BRAIN_DIGEST}, {PROMPT_DEBUG_WITH_BRAIN}, {PROMPT_OBSIDIAN_KNOWLEDGE_SYNTHESIS}, {PROMPT_SESSION_START_BRIEFING}, {PROMPT_REVIEW_LEARNED_RULES}, {PROMPT_RESOLVE_BELIEF_CONTRADICTIONS}, {PROMPT_SLEEP_CONSOLIDATION_REVIEW}, {PROMPT_PRE_EDIT_BLAST_RADIUS}, {PROMPT_CLOSE_FEEDBACK_FLYWHEEL}"
         )),
     };
     res.map_err(|err| crate::redact::redact(&err))
@@ -5431,6 +5469,483 @@ fn build_pre_edit_blast_radius(
     Ok(prompt_response(description, out))
 }
 
+// ============================================================================
+// 14. close-feedback-flywheel
+// ============================================================================
+
+fn build_close_feedback_flywheel(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    allowed_scopes: Option<&[String]>,
+) -> Result<Value, String> {
+    let namespace = optional_str_arg(args, "namespace")?;
+    let language_raw = match optional_str_arg(args, "language")? {
+        Some(v) => Some(v),
+        None => optional_str_arg(args, "lang")?,
+    };
+    let lang = match language_raw.as_deref() {
+        Some(raw) => parse_lang(Some(raw))?,
+        None if namespace.as_deref().is_some_and(contains_thai) => PromptLang::Th,
+        None => PromptLang::En,
+    };
+
+    let effective_scopes =
+        crate::brain::tokens::narrow_scopes(namespace.as_deref(), allowed_scopes)
+            .map_err(|e| format!("failed to validate flywheel prompt scope: {e}"))?;
+    let feedback = list_retrieval_feedback_scoped(
+        paths,
+        namespace.as_deref(),
+        None,
+        MAX_FLYWHEEL_FEEDBACK_SUMMARY,
+        allowed_scopes,
+    )
+    .map_err(|e| format!("failed to list retrieval feedback: {e}"))?;
+    let ledger = list_flywheel_ledger_scoped(
+        paths,
+        MAX_FLYWHEEL_LEDGER_SUMMARY,
+        effective_scopes.as_deref(),
+    )
+    .map_err(|e| format!("failed to list flywheel ledger: {e}"))?;
+
+    let is_th = lang == PromptLang::Th;
+    let scope_label = if let Some(ref ns) = namespace {
+        ns.replace('`', "'")
+    } else if let Some(ref scopes) = effective_scopes {
+        scopes
+            .iter()
+            .map(|s| s.replace('`', "'"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    } else if is_th {
+        "ทุกเนมสเปซ".to_string()
+    } else {
+        "all namespaces".to_string()
+    };
+
+    let text = render_close_feedback_flywheel(
+        lang,
+        &scope_label,
+        allowed_scopes.is_some(),
+        &feedback,
+        &ledger,
+    );
+
+    let description = match lang {
+        PromptLang::En => {
+            "Closed-loop retrieval feedback flywheel playbook grounded in live scoped feedback signals and A/B regression ledger entries"
+        }
+        PromptLang::Th => {
+            "คู่มือปิดวงจรป้อนกลับการค้นหาแบบพัฒนาตนเอง (Feedback Flywheel) พร้อมสรุปสัญญาณฟีดแบ็กและผลทดสอบ A/B ล่าสุดตามขอบเขตสิทธิ์"
+        }
+    };
+
+    Ok(prompt_response(description, text))
+}
+
+fn render_close_feedback_flywheel(
+    lang: PromptLang,
+    scope_label: &str,
+    is_scoped_guest: bool,
+    feedback: &[RetrievalFeedbackEvent],
+    ledger: &[FlywheelLedgerEntry],
+) -> String {
+    let is_th = lang == PromptLang::Th;
+    let mut miss_count = 0usize;
+    let mut correction_count = 0usize;
+    let mut wrong_citation_count = 0usize;
+    let mut positive_count = 0usize;
+    for ev in feedback {
+        match ev.kind {
+            FeedbackKind::LowConfidenceMiss => miss_count += 1,
+            FeedbackKind::UserCorrection => correction_count += 1,
+            FeedbackKind::WrongCitation => wrong_citation_count += 1,
+            FeedbackKind::PositiveSignal => positive_count += 1,
+        }
+    }
+
+    let passed_cycles = ledger.iter().filter(|e| e.regression_gate_passed).count();
+    let blocked_cycles = ledger.len().saturating_sub(passed_cycles);
+    let dry_run_cycles = ledger.iter().filter(|e| e.dry_run).count();
+    let total_triplets: usize = ledger.iter().map(|e| e.triplets_mined).sum();
+    let total_dpo_pairs: usize = ledger.iter().map(|e| e.dpo_pairs_mined).sum();
+    let total_sft_samples: usize = ledger.iter().map(|e| e.sft_samples_mined).sum();
+
+    let mut out = String::with_capacity(3072);
+
+    if is_th {
+        let _ = writeln!(
+            out,
+            "# ปิดวงจรป้อนกลับการค้นหาแบบพัฒนาตนเอง (Close Feedback Flywheel · PanyaForge)"
+        );
+        let _ = writeln!(out, "- ขอบเขตเนมสเปซ (scope): `{scope_label}`");
+        if is_scoped_guest {
+            let _ = writeln!(
+                out,
+                "- มุมมองแขกแบบจำกัดขอบเขต: แยกข้อมูลเฉพาะเนมสเปซที่ได้รับอนุญาต ไม่แสดงข้อมูลข้ามขอบเขตหรือระดับระบบ (การรัน `panyaforge_flywheel_run` ต้องใช้สิทธิ์ผู้ดูแลระบบ)"
+            );
+        }
+        let _ = writeln!(
+            out,
+            "- สรุปสัญญาณฟีดแบ็กการค้นหา: ทั้งหมด **{}** รายการ (`low_confidence_miss`: **{miss_count}** · `user_correction`: **{correction_count}** · `wrong_citation`: **{wrong_citation_count}** · `positive_signal`: **{positive_count}**)",
+            feedback.len()
+        );
+        let _ = writeln!(
+            out,
+            "- สรุปบันทึก Flywheel Ledger: ทั้งหมด **{}** รอบ (ผ่านเกณฑ์ A/B **{passed_cycles}** · ถูกบล็อก **{blocked_cycles}** · dry-run **{dry_run_cycles}**) · ชุดข้อมูลที่ขุดสะสม: **{total_triplets}** Hard-Negative triplets · **{total_dpo_pairs}** Correction-DPO pairs · **{total_sft_samples}** Retrieval-SFT samples",
+            ledger.len()
+        );
+        if let Some(latest) = ledger.first() {
+            let gate = if latest.regression_gate_passed {
+                "PASS"
+            } else {
+                "BLOCKED"
+            };
+            let _ = writeln!(
+                out,
+                "> **รอบล่าสุด (`{}`):** `{}` ({:.3}) -> `{}` ({:.3}) | delta `{:+.4}` | เกณฑ์ A/B: **{gate}** | คำแนะนำ: `{}`",
+                latest.cycle_id.replace('`', "'"),
+                latest.baseline_mode.replace('`', "'"),
+                latest.baseline_overall_score,
+                latest.candidate_mode.replace('`', "'"),
+                latest.candidate_overall_score,
+                latest.score_delta,
+                latest.recommended_action.replace('`', "'")
+            );
+        }
+        if feedback.is_empty() && ledger.is_empty() {
+            let _ = writeln!(out);
+            let _ = writeln!(
+                out,
+                "> ยังไม่พบสัญญาณฟีดแบ็กหรือรอบ Flywheel ในขอบเขต `{scope_label}` — เริ่มต้นโดยบันทึกผลค้นหาที่พลาดหรือการแก้ไขด้วย `panyaforge_feedback_log` จากนั้นรัน `panyaforge_flywheel_run` แบบ `dry_run=true` เพื่อตรวจสอบผล A/B ก่อนสร้างชุดฝึก"
+            );
+        }
+    } else {
+        let _ = writeln!(
+            out,
+            "# Close Self-Improving Retrieval Feedback Flywheel (PanyaForge)"
+        );
+        let _ = writeln!(out, "- Scope / namespace: `{scope_label}`");
+        if is_scoped_guest {
+            let _ = writeln!(
+                out,
+                "- Scoped guest view: strictly isolated to allowed namespaces; cross-namespace and global records are hidden (running `panyaforge_flywheel_run` requires local/master admin access)."
+            );
+        }
+        let _ = writeln!(
+            out,
+            "- Live retrieval feedback signals: **{}** total (`low_confidence_miss`: **{miss_count}** · `user_correction`: **{correction_count}** · `wrong_citation`: **{wrong_citation_count}** · `positive_signal`: **{positive_count}**)",
+            feedback.len()
+        );
+        let _ = writeln!(
+            out,
+            "- Flywheel ledger summary: **{}** cycle(s) (**{passed_cycles}** A/B gate passed · **{blocked_cycles}** regression-blocked · **{dry_run_cycles}** dry-run) · cumulative mined: **{total_triplets}** Hard-Negative triplets · **{total_dpo_pairs}** Correction-DPO pairs · **{total_sft_samples}** Retrieval-SFT samples",
+            ledger.len()
+        );
+        if let Some(latest) = ledger.first() {
+            let gate = if latest.regression_gate_passed {
+                "PASS"
+            } else {
+                "BLOCKED"
+            };
+            let _ = writeln!(
+                out,
+                "> **Latest Cycle (`{}`):** `{}` ({:.3}) -> `{}` ({:.3}) | delta `{:+.4}` | A/B gate: **{gate}** | action: `{}`",
+                latest.cycle_id.replace('`', "'"),
+                latest.baseline_mode.replace('`', "'"),
+                latest.baseline_overall_score,
+                latest.candidate_mode.replace('`', "'"),
+                latest.candidate_overall_score,
+                latest.score_delta,
+                latest.recommended_action.replace('`', "'")
+            );
+        }
+        if feedback.is_empty() && ledger.is_empty() {
+            let _ = writeln!(out);
+            let _ = writeln!(
+                out,
+                "> No retrieval feedback events or flywheel cycles are recorded in scope `{scope_label}` yet. Log concrete retrieval misses or user corrections via `panyaforge_feedback_log`, then preview mining & A/B verification with `panyaforge_flywheel_run(dry_run=true)`."
+            );
+        }
+    }
+
+    // Section 1: Recent Retrieval Feedback Signals
+    let _ = writeln!(out);
+    if is_th {
+        let _ = writeln!(out, "## 1. สัญญาณฟีดแบ็กการค้นหาล่าสุด (Recent Retrieval Feedback)");
+    } else {
+        let _ = writeln!(out, "## 1. Recent Retrieval Feedback Signals");
+    }
+    if feedback.is_empty() {
+        if is_th {
+            let _ = writeln!(
+                out,
+                "_ยังไม่มีบันทึกฟีดแบ็กการค้นหาในขอบเขตนี้ — ใช้ `panyaforge_feedback_log` (action=`log`) เพื่อบันทึกคำค้นที่พลาดหรือคำตอบที่ถูกต้อง_"
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "_No retrieval feedback events logged in this scope yet — record misses and corrections via `panyaforge_feedback_log` (`action=\"log\"`)._"
+            );
+        }
+    } else {
+        for (idx, ev) in feedback
+            .iter()
+            .take(MAX_FLYWHEEL_FEEDBACK_DISPLAY)
+            .enumerate()
+        {
+            let mut meta = format!(
+                "id: `{}` · ns: `{}` · at: `{}`",
+                ev.id.replace('`', "'"),
+                ev.namespace.replace('`', "'"),
+                ev.timestamp.replace('`', "'")
+            );
+            if let Some(score) = ev.top_score {
+                let _ = write!(meta, " · top_score: `{score:.3}`");
+            }
+            if let Some(agent) = ev
+                .agent_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let _ = write!(meta, " · agent: `{}`", agent.replace('`', "'"));
+            }
+            let _ = writeln!(
+                out,
+                "{}. `[{}]` **{}** _({meta})_",
+                idx + 1,
+                ev.kind.as_str(),
+                compact_snippet(&ev.query, SNIPPET_CHARS)
+            );
+            if let Some(expected) = ev
+                .expected_answer
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if is_th {
+                    let _ = writeln!(
+                        out,
+                        "   - คำตอบที่คาดหวัง (Expected): {}",
+                        compact_snippet(expected, SNIPPET_CHARS)
+                    );
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "   - Expected answer: {}",
+                        compact_snippet(expected, SNIPPET_CHARS)
+                    );
+                }
+            }
+            if let Some(bad) = ev
+                .bad_answer
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if is_th {
+                    let _ = writeln!(
+                        out,
+                        "   - คำตอบที่ผิดพลาด (Rejected): {}",
+                        compact_snippet(bad, SHORT_SNIPPET_CHARS)
+                    );
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "   - Bad/rejected answer: {}",
+                        compact_snippet(bad, SHORT_SNIPPET_CHARS)
+                    );
+                }
+            }
+            if !ev.correct_chunk_ids.is_empty() || !ev.wrong_chunk_ids.is_empty() {
+                let good_ids = ev
+                    .correct_chunk_ids
+                    .iter()
+                    .take(5)
+                    .map(|id| id.replace('`', "'"))
+                    .collect::<Vec<_>>()
+                    .join("`, `");
+                let wrong_ids = ev
+                    .wrong_chunk_ids
+                    .iter()
+                    .take(5)
+                    .map(|id| id.replace('`', "'"))
+                    .collect::<Vec<_>>()
+                    .join("`, `");
+                let mut parts = Vec::new();
+                if !good_ids.is_empty() {
+                    parts.push(format!("correct_chunks: `{good_ids}`"));
+                }
+                if !wrong_ids.is_empty() {
+                    parts.push(format!("wrong_chunks: `{wrong_ids}`"));
+                }
+                let _ = writeln!(out, "   - Chunks: {}", parts.join(" · "));
+            }
+            if let Some(note) = ev
+                .note
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if is_th {
+                    let _ = writeln!(out, "   - หมายเหตุ: {}", compact_snippet(note, SHORT_SNIPPET_CHARS));
+                } else {
+                    let _ = writeln!(out, "   - Note: {}", compact_snippet(note, SHORT_SNIPPET_CHARS));
+                }
+            }
+        }
+        if feedback.len() > MAX_FLYWHEEL_FEEDBACK_DISPLAY {
+            let extra = feedback.len() - MAX_FLYWHEEL_FEEDBACK_DISPLAY;
+            if is_th {
+                let _ = writeln!(
+                    out,
+                    "_...และอีก {extra} รายการ (แสดงสูงสุด {MAX_FLYWHEEL_FEEDBACK_DISPLAY} รายการล่าสุด)_"
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "_...and {extra} more feedback event(s) omitted (showing newest {MAX_FLYWHEEL_FEEDBACK_DISPLAY})._"
+                );
+            }
+        }
+    }
+
+    // Section 2: Flywheel Cycle Ledger & A/B Regression History
+    let _ = writeln!(out);
+    if is_th {
+        let _ = writeln!(
+            out,
+            "## 2. บันทึกรอบการทำงาน Flywheel และประวัติการทดสอบ A/B (Flywheel Ledger)"
+        );
+    } else {
+        let _ = writeln!(out, "## 2. Flywheel Cycle Ledger & A/B Regression History");
+    }
+    if ledger.is_empty() {
+        if is_th {
+            let _ = writeln!(
+                out,
+                "_ยังไม่มีรอบ Flywheel ที่บันทึกไว้ในขอบเขตนี้ — รัน `panyaforge_flywheel_run` เพื่อขุด Hard-Negative triplets / Correction-DPO pairs และตรวจเกณฑ์ A/B non-regression_"
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "_No flywheel cycles recorded in this scope yet — run `panyaforge_flywheel_run` to mine Hard-Negative triplets / Correction-DPO pairs and verify A/B non-regression._"
+            );
+        }
+    } else {
+        for (idx, entry) in ledger
+            .iter()
+            .take(MAX_FLYWHEEL_LEDGER_DISPLAY)
+            .enumerate()
+        {
+            let gate_badge = if entry.regression_gate_passed {
+                "PASS"
+            } else {
+                "REGRESSION-BLOCKED"
+            };
+            let dry_tag = if entry.dry_run { " [DRY-RUN]" } else { "" };
+            let ns_label = entry
+                .namespace
+                .as_deref()
+                .map_or_else(|| "global".to_string(), |s| s.replace('`', "'"));
+            let _ = writeln!(
+                out,
+                "{}. **`{}`** [{gate_badge}]{dry_tag} _(ns: `{ns_label}` · at: `{}`)_",
+                idx + 1,
+                entry.cycle_id.replace('`', "'"),
+                entry.timestamp.replace('`', "'")
+            );
+            let _ = writeln!(
+                out,
+                "   - A/B eval: `{}` **{:.3}** -> `{}` **{:.3}** (delta `{:+.4}` · action: `{}`)",
+                entry.baseline_mode.replace('`', "'"),
+                entry.baseline_overall_score,
+                entry.candidate_mode.replace('`', "'"),
+                entry.candidate_overall_score,
+                entry.score_delta,
+                entry.recommended_action.replace('`', "'")
+            );
+            let _ = writeln!(
+                out,
+                "   - Mined from **{}** feedback event(s): **{}** Hard-Negative triplets · **{}** Correction-DPO pairs · **{}** Retrieval-SFT samples",
+                entry.feedback_count,
+                entry.triplets_mined,
+                entry.dpo_pairs_mined,
+                entry.sft_samples_mined
+            );
+            if !entry.dataset_files.is_empty() {
+                let files = entry
+                    .dataset_files
+                    .iter()
+                    .take(6)
+                    .map(|f| compact_snippet(f, 80).replace('`', "'"))
+                    .collect::<Vec<_>>()
+                    .join("`, `");
+                let _ = writeln!(out, "   - Exported datasets: `{files}`");
+            }
+        }
+        if ledger.len() > MAX_FLYWHEEL_LEDGER_DISPLAY {
+            let extra = ledger.len() - MAX_FLYWHEEL_LEDGER_DISPLAY;
+            if is_th {
+                let _ = writeln!(
+                    out,
+                    "_...และอีก {extra} รอบ (แสดงสูงสุด {MAX_FLYWHEEL_LEDGER_DISPLAY} รอบล่าสุด)_"
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "_...and {extra} more ledger cycle(s) omitted (showing newest {MAX_FLYWHEEL_LEDGER_DISPLAY})._"
+                );
+            }
+        }
+    }
+
+    // Section 3: Step-by-Step Closed-Loop Flywheel Playbook
+    let _ = writeln!(out);
+    if is_th {
+        let _ = writeln!(
+            out,
+            "## 3. ขั้นตอนการปิดวงจรป้อนกลับแบบครบวงจร (Closed-Loop Flywheel Playbook)"
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **1. ตรวจสอบผลค้นหาที่พลาดและการอ้างอิงที่ผิด:** ทบทวนสัญญาณ `low_confidence_miss` (**{miss_count}**), `wrong_citation` (**{wrong_citation_count}**) และ `user_correction` (**{correction_count}**) ด้านบน (หรือเรียก `panyaforge_feedback_log(action=\"list\")` และอ่าน resource `panyaforge://brain/flywheel/ledger`)"
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **2. บันทึกการแก้ไขอย่างมีโครงสร้าง (`panyaforge_feedback_log`):** สำหรับทุกคำตอบที่พลาดหรือคำอ้างอิงที่คลาดเคลื่อน ให้เรียก `panyaforge_feedback_log` ด้วย `action=\"log\"`, ระบุ `kind` (`low_confidence_miss` | `user_correction` | `wrong_citation` | `positive_signal`), `query`, `namespace`, `expected_answer`, `bad_answer`, `correct_chunk_ids` และ `wrong_chunk_ids` (ห้ามใส่ความลับหรือโทเคนดิบ)"
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **3. ขุดชุดข้อมูล Hard-Negative triplets และ Correction-DPO pairs:** เรียก `panyaforge_flywheel_run` ด้วย `dry_run=true` ก่อนเพื่อตรวจสอบจำนวน Hard-Negative triplets (`flywheel_hard_negatives.jsonl`), Correction-DPO pairs (`flywheel_correction_dpo.jsonl`) และ Retrieval-SFT samples (`flywheel_retrieval_sft.jsonl`) ที่ขุดได้โดยยังไม่เขียนไฟล์"
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **4. ยืนยันเกณฑ์ A/B non-regression (`panyaforge_flywheel_run`):** รัน `panyaforge_flywheel_run` เพื่อเปรียบเทียบ Hybrid RAG พื้นฐานกับ Agentic MaxSim-reranked retrieval — อนุมัตินำชุดข้อมูลไป fine-tune ต่อเฉพาะเมื่อ `regression_gate_passed=true` หากไม่ผ่านเกณฑ์ ให้ตรวจคำค้นที่คะแนนตก บันทึกการแก้ไขเพิ่มเติม แล้วทดสอบซ้ำก่อนโปรโมต"
+        );
+    } else {
+        let _ = writeln!(out, "## 3. Step-by-Step Closed-Loop Flywheel Playbook");
+        let _ = writeln!(
+            out,
+            "- [ ] **1. Inspect retrieval misses & wrong citations:** review the `{miss_count}` `low_confidence_miss`, `{wrong_citation_count}` `wrong_citation`, and `{correction_count}` `user_correction` signals above (or call `panyaforge_feedback_log(action=\"list\")` and inspect `panyaforge://brain/flywheel/ledger`)."
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **2. Log structured corrections (`panyaforge_feedback_log`):** for each confirmed miss or citation error, call `panyaforge_feedback_log` with `action=\"log\"`, `kind` (`low_confidence_miss` | `user_correction` | `wrong_citation` | `positive_signal`), `query`, `namespace`, `expected_answer`, `bad_answer`, `correct_chunk_ids`, and `wrong_chunk_ids` (never include raw secrets)."
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **3. Mine Hard-Negative triplets & Correction-DPO pairs:** run `panyaforge_flywheel_run` with `dry_run=true` first to preview mined contrastive Hard-Negative triplets (`flywheel_hard_negatives.jsonl`), Correction-DPO preference pairs (`flywheel_correction_dpo.jsonl`), and grounded Retrieval-SFT samples (`flywheel_retrieval_sft.jsonl`)."
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **4. Verify A/B non-regression gate (`panyaforge_flywheel_run`):** run `panyaforge_flywheel_run` to compare baseline Hybrid RAG against Agentic MaxSim-reranked retrieval; only promote exported datasets into LoRA/DPO fine-tuning when `regression_gate_passed=true`. If the gate is blocked, diagnose failing queries, log targeted corrections, and re-run before promoting."
+        );
+    }
+
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5652,12 +6167,12 @@ mod tests {
     }
 
     #[test]
-    fn test_prompts_list_returns_all_thirteen_prompts_with_schemas() {
+    fn test_prompts_list_returns_all_fourteen_prompts_with_schemas() {
         let payload = prompts_list();
         let prompts = payload["prompts"]
             .as_array()
             .expect("prompts_list must return {\"prompts\": [...]}");
-        assert_eq!(prompts.len(), 13);
+        assert_eq!(prompts.len(), 14);
 
         let names: Vec<&str> = prompts
             .iter()
@@ -5679,6 +6194,7 @@ mod tests {
                 "resolve-belief-contradictions",
                 "sleep-consolidation-review",
                 "pre-edit-blast-radius",
+                "close-feedback-flywheel",
             ]
         );
 
@@ -5743,6 +6259,11 @@ mod tests {
         assert_eq!(
             all_arg_names("pre-edit-blast-radius"),
             vec!["target", "lang"]
+        );
+        assert!(required_args("close-feedback-flywheel").is_empty());
+        assert_eq!(
+            all_arg_names("close-feedback-flywheel"),
+            vec!["namespace", "language"]
         );
     }
 
@@ -6217,6 +6738,7 @@ mod tests {
         assert!(unknown.contains(PROMPT_RESOLVE_BELIEF_CONTRADICTIONS));
         assert!(unknown.contains(PROMPT_SLEEP_CONSOLIDATION_REVIEW));
         assert!(unknown.contains(PROMPT_PRE_EDIT_BLAST_RADIUS));
+        assert!(unknown.contains(PROMPT_CLOSE_FEEDBACK_FLYWHEEL));
     }
 
     #[test]
@@ -6424,6 +6946,30 @@ mod tests {
         ));
         assert!(r13_th_text.contains("src/mcp_prompts.rs"));
         assert!(r13_th_text.contains("## 3. เช็กลิสต์วิศวกรรมก่อนแก้ไขโค้ด"));
+
+        let r14_en = get_prompt(
+            &paths,
+            PROMPT_CLOSE_FEEDBACK_FLYWHEEL,
+            &make_args(&[("language", json!("en"))]),
+        )
+        .unwrap();
+        let r14_en_text = extract_prompt_text(&r14_en);
+        assert!(r14_en_text.contains("# Close Self-Improving Retrieval Feedback Flywheel (PanyaForge)"));
+        assert!(r14_en_text.contains("panyaforge_feedback_log"));
+        assert!(r14_en_text.contains("panyaforge_flywheel_run"));
+
+        let r14_th = get_prompt(
+            &paths,
+            PROMPT_CLOSE_FEEDBACK_FLYWHEEL,
+            &make_args(&[("language", json!("th"))]),
+        )
+        .unwrap();
+        let r14_th_text = extract_prompt_text(&r14_th);
+        assert!(r14_th_text.contains(
+            "# ปิดวงจรป้อนกลับการค้นหาแบบพัฒนาตนเอง (Close Feedback Flywheel · PanyaForge)"
+        ));
+        assert!(r14_th_text.contains("panyaforge_feedback_log"));
+        assert!(r14_th_text.contains("panyaforge_flywheel_run"));
     }
 
     fn write_test_drafts(paths: &StorePaths, drafts: &[LearningDraft]) {
@@ -7335,6 +7881,251 @@ mod tests {
                     ("target", json!("src/mcp_prompts.rs")),
                     ("lang", json!("en\0")),
                 ]),
+            ),
+        ] {
+            let err = get_prompt(&paths, prompt_name, &args).unwrap_err();
+            assert!(err.contains("NUL"), "expected NUL rejection, got: {err}");
+        }
+    }
+
+    #[test]
+    fn test_close_feedback_flywheel_prompt_en_th_and_scoped_guest_isolation() {
+        use crate::bridge::flywheel::{
+            log_retrieval_feedback, run_flywheel_cycle, FlywheelRunConfig, LogFeedbackRequest,
+        };
+
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        assert_eq!(max_arg_bytes_for_key("language"), MAX_PROMPT_META_ARG_BYTES);
+
+        // 1. Empty store EN & TH rendering
+        let empty_en = get_prompt(&paths, PROMPT_CLOSE_FEEDBACK_FLYWHEEL, &Map::new()).unwrap();
+        let empty_en_text = extract_prompt_text(&empty_en);
+        assert!(empty_en_text.contains("PanyaForge Safety Notice"));
+        assert!(empty_en_text.contains("# Close Self-Improving Retrieval Feedback Flywheel (PanyaForge)"));
+        assert!(empty_en_text.contains("## 1. Recent Retrieval Feedback Signals"));
+        assert!(empty_en_text.contains("## 2. Flywheel Cycle Ledger & A/B Regression History"));
+        assert!(empty_en_text.contains("## 3. Step-by-Step Closed-Loop Flywheel Playbook"));
+        assert!(empty_en_text.contains("panyaforge_feedback_log"));
+        assert!(empty_en_text.contains("panyaforge_flywheel_run"));
+
+        let empty_th = get_prompt(
+            &paths,
+            PROMPT_CLOSE_FEEDBACK_FLYWHEEL,
+            &make_args(&[("language", json!("th"))]),
+        )
+        .unwrap();
+        let empty_th_text = extract_prompt_text(&empty_th);
+        assert!(empty_th_text.contains("PanyaForge Safety Notice"));
+        assert!(empty_th_text.contains(
+            "# ปิดวงจรป้อนกลับการค้นหาแบบพัฒนาตนเอง (Close Feedback Flywheel · PanyaForge)"
+        ));
+        assert!(empty_th_text.contains("## 1. สัญญาณฟีดแบ็กการค้นหาล่าสุด (Recent Retrieval Feedback)"));
+        assert!(empty_th_text.contains("## 3. ขั้นตอนการปิดวงจรป้อนกลับแบบครบวงจร (Closed-Loop Flywheel Playbook)"));
+
+        // 2. Seed feedback events across namespaces + Thai namespace + embedded secret
+        let secret_tok = "sk-proj-flywheelpromptsecret1234567890abcd";
+        log_retrieval_feedback(
+            &paths,
+            LogFeedbackRequest {
+                kind: FeedbackKind::UserCorrection,
+                query: "How does alpha atomic write work?".to_string(),
+                namespace: Some("alpha".to_string()),
+                expected_answer: Some(format!(
+                    "Alpha uses pure Rust atomic_write safely (never leak {secret_tok})."
+                )),
+                correct_chunk_ids: vec!["chunk-alpha-good".to_string()],
+                wrong_chunk_ids: vec!["chunk-alpha-bad".to_string()],
+                bad_answer: Some("Alpha overwrites files in place.".to_string()),
+                top_score: Some(0.31),
+                agent_id: Some("claude-code".to_string()),
+                note: Some("alpha retrieval miss note".to_string()),
+            },
+        )
+        .unwrap();
+
+        log_retrieval_feedback(
+            &paths,
+            LogFeedbackRequest {
+                kind: FeedbackKind::WrongCitation,
+                query: "Beta confidential billing formula".to_string(),
+                namespace: Some("beta".to_string()),
+                expected_answer: Some("Beta secret margin calculation.".to_string()),
+                correct_chunk_ids: vec!["chunk-beta-good".to_string()],
+                wrong_chunk_ids: vec!["chunk-beta-bad".to_string()],
+                bad_answer: Some("Beta wrong citation answer.".to_string()),
+                top_score: Some(0.22),
+                agent_id: Some("codex".to_string()),
+                note: Some("beta-only private note".to_string()),
+            },
+        )
+        .unwrap();
+
+        log_retrieval_feedback(
+            &paths,
+            LogFeedbackRequest {
+                kind: FeedbackKind::LowConfidenceMiss,
+                query: "การค้นหาภาษาไทยในโรงงานปัญญา".to_string(),
+                namespace: Some("โปรเจกต์-ไทย".to_string()),
+                expected_answer: Some("ใช้ Hybrid RAG ร่วมกับ GraphRAG".to_string()),
+                correct_chunk_ids: Vec::new(),
+                wrong_chunk_ids: Vec::new(),
+                bad_answer: None,
+                top_score: Some(0.18),
+                agent_id: Some("antigravity".to_string()),
+                note: None,
+            },
+        )
+        .unwrap();
+
+        // Run persisted flywheel cycles for alpha, beta, and global (namespace = None)
+        let alpha_cycle = run_flywheel_cycle(
+            &paths,
+            FlywheelRunConfig {
+                namespace: Some("alpha".to_string()),
+                max_eval_cases: 4,
+                write_datasets: false,
+                dry_run: false,
+                ..FlywheelRunConfig::default()
+            },
+        )
+        .unwrap();
+        let beta_cycle = run_flywheel_cycle(
+            &paths,
+            FlywheelRunConfig {
+                namespace: Some("beta".to_string()),
+                max_eval_cases: 4,
+                write_datasets: false,
+                dry_run: false,
+                ..FlywheelRunConfig::default()
+            },
+        )
+        .unwrap();
+        let global_cycle = run_flywheel_cycle(
+            &paths,
+            FlywheelRunConfig {
+                namespace: None,
+                max_eval_cases: 4,
+                write_datasets: false,
+                dry_run: false,
+                ..FlywheelRunConfig::default()
+            },
+        )
+        .unwrap();
+
+        // 3. Unscoped EN view sees all logged signals and ledger entries, with secrets redacted
+        let full_en = get_prompt(
+            &paths,
+            PROMPT_CLOSE_FEEDBACK_FLYWHEEL,
+            &make_args(&[("language", json!("en"))]),
+        )
+        .unwrap();
+        let full_en_text = extract_prompt_text(&full_en);
+        assert!(full_en_text.contains("How does alpha atomic write work?"));
+        assert!(full_en_text.contains("Beta confidential billing formula"));
+        assert!(full_en_text.contains(&alpha_cycle.entry.cycle_id));
+        assert!(full_en_text.contains(&beta_cycle.entry.cycle_id));
+        assert!(full_en_text.contains(&global_cycle.entry.cycle_id));
+        assert!(!full_en_text.contains(secret_tok));
+
+        // 4. Auto-detected TH view when Thai namespace is passed and language omitted
+        let auto_th = get_prompt(
+            &paths,
+            PROMPT_CLOSE_FEEDBACK_FLYWHEEL,
+            &make_args(&[("namespace", json!("โปรเจกต์-ไทย"))]),
+        )
+        .unwrap();
+        let auto_th_text = extract_prompt_text(&auto_th);
+        assert!(auto_th_text.contains(
+            "# ปิดวงจรป้อนกลับการค้นหาแบบพัฒนาตนเอง (Close Feedback Flywheel · PanyaForge)"
+        ));
+        assert!(auto_th_text.contains("การค้นหาภาษาไทยในโรงงานปัญญา"));
+        assert!(!auto_th_text.contains("Beta confidential billing formula"));
+
+        // 5. Scoped guest isolation (allowed_scopes = ["alpha"])
+        let alpha_scopes = ["alpha".to_string()];
+        let guest_res = get_prompt_scoped(
+            &paths,
+            PROMPT_CLOSE_FEEDBACK_FLYWHEEL,
+            &make_args(&[("language", json!("en"))]),
+            Some(&alpha_scopes),
+        )
+        .unwrap();
+        let guest_text = extract_prompt_text(&guest_res);
+        assert!(guest_text.contains("Scoped guest view"));
+        assert!(guest_text.contains("How does alpha atomic write work?"));
+        assert!(guest_text.contains("chunk-alpha-good"));
+        assert!(guest_text.contains(&alpha_cycle.entry.cycle_id));
+        // Must NOT leak beta feedback, beta ledger cycle, or global (namespace: None) ledger cycle
+        assert!(!guest_text.contains("Beta confidential billing formula"));
+        assert!(!guest_text.contains("beta-only private note"));
+        assert!(!guest_text.contains(&beta_cycle.entry.cycle_id));
+        assert!(!guest_text.contains(&global_cycle.entry.cycle_id));
+        assert!(!guest_text.contains(secret_tok));
+
+        // Explicit in-scope namespace succeeds for guest
+        let guest_alpha = get_prompt_scoped(
+            &paths,
+            PROMPT_CLOSE_FEEDBACK_FLYWHEEL,
+            &make_args(&[("namespace", json!("alpha")), ("language", json!("th"))]),
+            Some(&alpha_scopes),
+        )
+        .unwrap();
+        let guest_alpha_text = extract_prompt_text(&guest_alpha);
+        assert!(guest_alpha_text.contains("มุมมองแขกแบบจำกัดขอบเขต"));
+        assert!(guest_alpha_text.contains("How does alpha atomic write work?"));
+        assert!(!guest_alpha_text.contains("Beta confidential billing formula"));
+
+        // Explicit out-of-scope namespace fails closed
+        let out_of_scope_err = get_prompt_scoped(
+            &paths,
+            PROMPT_CLOSE_FEEDBACK_FLYWHEEL,
+            &make_args(&[("namespace", json!("beta"))]),
+            Some(&alpha_scopes),
+        )
+        .unwrap_err();
+        assert!(
+            out_of_scope_err.to_ascii_lowercase().contains("forbidden")
+                || out_of_scope_err.to_ascii_lowercase().contains("scope"),
+            "expected fail-closed scope rejection, got: {out_of_scope_err}"
+        );
+
+        // Empty allowlist fails closed
+        let empty_scopes: &[String] = &[];
+        let empty_scope_err = get_prompt_scoped(
+            &paths,
+            PROMPT_CLOSE_FEEDBACK_FLYWHEEL,
+            &Map::new(),
+            Some(empty_scopes),
+        )
+        .unwrap_err();
+        assert!(
+            empty_scope_err.to_ascii_lowercase().contains("forbidden")
+                || empty_scope_err.to_ascii_lowercase().contains("scope"),
+            "expected fail-closed empty scope rejection, got: {empty_scope_err}"
+        );
+
+        // 6. Argument validation, NUL rejection, and error redaction
+        let bad_lang_err = get_prompt(
+            &paths,
+            PROMPT_CLOSE_FEEDBACK_FLYWHEEL,
+            &make_args(&[("language", json!(format!("xx-{secret_tok}")))]),
+        )
+        .unwrap_err();
+        assert!(bad_lang_err.contains("invalid 'lang'"));
+        assert!(!bad_lang_err.contains(secret_tok));
+
+        for (prompt_name, args) in [
+            ("close-feedback-flywheel\0bad", Map::new()),
+            (
+                PROMPT_CLOSE_FEEDBACK_FLYWHEEL,
+                make_args(&[("namespace", json!("alpha\0beta"))]),
+            ),
+            (
+                PROMPT_CLOSE_FEEDBACK_FLYWHEEL,
+                make_args(&[("language", json!("en\0"))]),
             ),
         ] {
             let err = get_prompt(&paths, prompt_name, &args).unwrap_err();

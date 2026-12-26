@@ -249,6 +249,11 @@ pub fn code_impact_counts(paths: &StorePaths) -> (usize, usize, usize) {
     }
 }
 
+/// Returns `(feedback_events, ledger_cycles)` from the Phase 29 self-improving flywheel.
+pub fn flywheel_counts(paths: &StorePaths) -> (usize, usize) {
+    crate::bridge::flywheel::flywheel_counts(paths)
+}
+
 /// One-call end-to-end Second Brain refresh: ingest -> Hybrid RAG index ->
 /// Knowledge Graph / GraphRAG build -> overview snapshot.
 pub fn sync_second_brain(paths: &StorePaths, cfg: &BrainIngestConfig) -> Result<serde_json::Value> {
@@ -2195,5 +2200,49 @@ mod tests {
         // Unreadable / malformed JSON falls back to (0, 0, 0) cleanly.
         std::fs::write(paths.graph.join("code_impact.json"), b"{not valid json").unwrap();
         assert_eq!(code_impact_counts(&paths), (0, 0, 0));
+    }
+
+    #[test]
+    fn test_flywheel_counts_missing_and_populated() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        paths.ensure_dirs().unwrap();
+
+        // Missing flywheel JSONL stores return (0, 0) cleanly.
+        assert_eq!(flywheel_counts(&paths), (0, 0));
+
+        // Populated feedback log returns (>=1, 0).
+        crate::bridge::flywheel::log_retrieval_feedback(
+            &paths,
+            crate::bridge::flywheel::LogFeedbackRequest {
+                kind: crate::bridge::flywheel::FeedbackKind::UserCorrection,
+                query: "how does the flywheel improve retrieval?".to_string(),
+                namespace: None,
+                expected_answer: Some("It mines hard negatives from logged feedback.".to_string()),
+                correct_chunk_ids: vec!["chunk-1".to_string()],
+                wrong_chunk_ids: vec!["chunk-2".to_string()],
+                bad_answer: Some("Unrelated answer.".to_string()),
+                top_score: Some(0.42),
+                agent_id: None,
+                note: Some("unit test feedback".to_string()),
+            },
+        )
+        .unwrap();
+        let (feedback_events, ledger_cycles) = flywheel_counts(&paths);
+        assert!(feedback_events >= 1);
+        assert_eq!(ledger_cycles, 0);
+
+        // Corrupt JSONL lines in feedback and ledger logs are skipped safely.
+        std::fs::write(
+            paths.evals.join("retrieval_feedback.jsonl"),
+            "not-valid-json\n",
+        )
+        .unwrap();
+        std::fs::write(
+            paths.evals.join("flywheel_ledger.jsonl"),
+            "not-valid-json\n",
+        )
+        .unwrap();
+        assert_eq!(flywheel_counts(&paths), (0, 0));
     }
 }

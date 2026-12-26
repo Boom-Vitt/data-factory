@@ -892,6 +892,63 @@ pub enum BridgeCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Log or list Second Brain retrieval feedback events (misses, user corrections, wrong citations)
+    Feedback {
+        /// Feedback action: list or log
+        #[arg(long, default_value = "list")]
+        action: String,
+        /// User query associated with the retrieval event (required for --action log)
+        #[arg(long)]
+        query: Option<String>,
+        /// Feedback kind: low_confidence_miss, user_correction, wrong_citation, positive_signal
+        #[arg(long)]
+        kind: Option<String>,
+        /// Expected or corrected answer text
+        #[arg(long)]
+        expected_answer: Option<String>,
+        /// Incorrect or low-quality answer that was produced
+        #[arg(long)]
+        bad_answer: Option<String>,
+        /// Optional namespace filter or target namespace
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Comma-separated correct chunk IDs
+        #[arg(long)]
+        correct_chunks: Option<String>,
+        /// Comma-separated wrong chunk IDs
+        #[arg(long)]
+        wrong_chunks: Option<String>,
+        /// Optional freeform note
+        #[arg(long)]
+        note: Option<String>,
+        /// Maximum number of feedback events to list
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        /// Emit result as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run the closed-loop self-improving fine-tune flywheel (mine hard negatives, A/B eval, ledger)
+    Flywheel {
+        /// Flywheel action: run, mine, or ledger
+        #[arg(long, default_value = "run")]
+        action: String,
+        /// Optional namespace filter
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Maximum self-eval cases for A/B regression gate
+        #[arg(long, default_value_t = 16)]
+        max_eval_cases: usize,
+        /// Preview mined counts and A/B scores without writing datasets or ledger entries
+        #[arg(long)]
+        dry_run: bool,
+        /// Maximum ledger entries to return (used by --action ledger)
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// Emit result as JSON
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -3560,6 +3617,246 @@ pub fn run_bridge_command(paths: &StorePaths, cmd: BridgeCommand) -> Result<()> 
             println!("Manifest: {}", report.manifest_path);
             Ok(())
         }
+        BridgeCommand::Feedback {
+            action,
+            query,
+            kind,
+            expected_answer,
+            bad_answer,
+            namespace,
+            correct_chunks,
+            wrong_chunks,
+            note,
+            limit,
+            json,
+        } => {
+            let normalized_action = action.trim().to_ascii_lowercase();
+            match normalized_action.as_str() {
+                "log" => {
+                    let Some(query) = query
+                        .map(|q| q.trim().to_string())
+                        .filter(|q| !q.is_empty())
+                    else {
+                        bail!("--query is required for `bridge feedback --action log`");
+                    };
+                    let parsed_kind = match kind.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                    {
+                        Some(raw_kind) => bridge::FeedbackKind::parse_kind(raw_kind)?,
+                        None => bridge::FeedbackKind::UserCorrection,
+                    };
+                    let req = bridge::LogFeedbackRequest {
+                        kind: parsed_kind,
+                        query,
+                        namespace: namespace
+                            .map(|ns| ns.trim().to_string())
+                            .filter(|ns| !ns.is_empty()),
+                        expected_answer: expected_answer
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty()),
+                        correct_chunk_ids: parse_csv_items(correct_chunks.as_deref()),
+                        wrong_chunk_ids: parse_csv_items(wrong_chunks.as_deref()),
+                        bad_answer: bad_answer
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty()),
+                        top_score: None,
+                        agent_id: None,
+                        note: note
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty()),
+                    };
+                    let event = bridge::log_retrieval_feedback(paths, req)?;
+                    if json {
+                        return print_json(&event);
+                    }
+                    println!(
+                        "Logged retrieval feedback {} ({}, ns={}) — บันทึกฟีดแบ็กเรียบร้อย",
+                        event.id,
+                        event.kind.as_str(),
+                        event.namespace
+                    );
+                    println!(
+                        "Query:    {}",
+                        one_line_snippet(&event.query, SNIPPET_MAX_CHARS)
+                    );
+                    if !event.correct_chunk_ids.is_empty() || !event.wrong_chunk_ids.is_empty() {
+                        println!(
+                            "Chunks:   correct=[{}] wrong=[{}]",
+                            format_list_or_none(&event.correct_chunk_ids),
+                            format_list_or_none(&event.wrong_chunk_ids)
+                        );
+                    }
+                    if let Some(expected) = &event.expected_answer {
+                        println!(
+                            "Expected: {}",
+                            one_line_snippet(expected, SNIPPET_MAX_CHARS)
+                        );
+                    }
+                    if let Some(bad) = &event.bad_answer {
+                        println!("Bad:      {}", one_line_snippet(bad, SNIPPET_MAX_CHARS));
+                    }
+                    if let Some(note_text) = &event.note {
+                        println!(
+                            "Note:     {}",
+                            one_line_snippet(note_text, SNIPPET_MAX_CHARS)
+                        );
+                    }
+                    Ok(())
+                }
+                "list" => {
+                    let parsed_kind = match kind.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                    {
+                        Some(raw_kind) => Some(bridge::FeedbackKind::parse_kind(raw_kind)?),
+                        None => None,
+                    };
+                    let ns_filter = namespace
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let events =
+                        bridge::list_retrieval_feedback(paths, ns_filter, parsed_kind, limit)?;
+                    if json {
+                        return print_json(&events);
+                    }
+                    if events.is_empty() {
+                        println!(
+                            "No retrieval feedback events logged (ยังไม่มีรายการฟีดแบ็ก)."
+                        );
+                        return Ok(());
+                    }
+                    println!("Retrieval feedback events ({}):", events.len());
+                    for (idx, event) in events.iter().enumerate() {
+                        println!(
+                            "{}. [{}] ({}, ns={}, ts={}) {}",
+                            idx + 1,
+                            event.id,
+                            event.kind.as_str(),
+                            event.namespace,
+                            event.timestamp,
+                            one_line_snippet(&event.query, SNIPPET_MAX_CHARS)
+                        );
+                    }
+                    Ok(())
+                }
+                other => bail!("unknown feedback action '{other}'; expected one of: log, list"),
+            }
+        }
+        BridgeCommand::Flywheel {
+            action,
+            namespace,
+            max_eval_cases,
+            dry_run,
+            limit,
+            json,
+        } => {
+            let normalized_action = action.trim().to_ascii_lowercase();
+            let ns = namespace
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            match normalized_action.as_str() {
+                "run" => {
+                    let cfg = bridge::FlywheelRunConfig {
+                        namespace: ns,
+                        max_eval_cases,
+                        write_datasets: !dry_run,
+                        dry_run,
+                        ..bridge::FlywheelRunConfig::default()
+                    };
+                    let report = bridge::run_flywheel_cycle(paths, cfg)?;
+                    if json {
+                        return print_json(&report);
+                    }
+                    let gate_label = if report.entry.regression_gate_passed {
+                        "PASS"
+                    } else {
+                        "HOLD"
+                    };
+                    let dry_tag = if report.entry.dry_run {
+                        " [dry-run]"
+                    } else {
+                        ""
+                    };
+                    println!(
+                        "Flywheel cycle {} [gate={gate_label}]{dry_tag}: action={}",
+                        report.entry.cycle_id, report.entry.recommended_action
+                    );
+                    println!(
+                        "Mined:    feedback={}, triplets={}, dpo_pairs={}, sft_samples={}",
+                        report.entry.feedback_count,
+                        report.entry.triplets_mined,
+                        report.entry.dpo_pairs_mined,
+                        report.entry.sft_samples_mined
+                    );
+                    println!(
+                        "A/B Eval: {}={:.3} -> {}={:.3} (delta={:+.3})",
+                        report.entry.baseline_mode,
+                        report.entry.baseline_overall_score,
+                        report.entry.candidate_mode,
+                        report.entry.candidate_overall_score,
+                        report.entry.score_delta
+                    );
+                    if !report.entry.dataset_files.is_empty() {
+                        println!("Files:    {}", report.entry.dataset_files.join(", "));
+                    }
+                    Ok(())
+                }
+                "mine" => {
+                    let mined =
+                        bridge::mine_hard_negatives_from_feedback(paths, ns.as_deref(), !dry_run)?;
+                    if json {
+                        return print_json(&mined);
+                    }
+                    let dry_tag = if dry_run { " [dry-run]" } else { "" };
+                    println!(
+                        "Flywheel hard-negative mining{dry_tag}: scanned={} feedback -> triplets={}, dpo_pairs={}, sft_samples={}",
+                        mined.feedback_scanned,
+                        mined.triplets.len(),
+                        mined.dpo_pairs.len(),
+                        mined.sft_samples.len()
+                    );
+                    if !mined.written_files.is_empty() {
+                        println!("Files: {}", mined.written_files.join(", "));
+                    }
+                    Ok(())
+                }
+                "ledger" => {
+                    let entries = bridge::list_flywheel_ledger(paths, limit)?;
+                    if json {
+                        return print_json(&entries);
+                    }
+                    if entries.is_empty() {
+                        println!(
+                            "No flywheel ledger entries recorded yet (ยังไม่มีประวัติรอบ flywheel)."
+                        );
+                        return Ok(());
+                    }
+                    println!("Flywheel ledger ({} entries):", entries.len());
+                    for (idx, entry) in entries.iter().enumerate() {
+                        let gate = if entry.regression_gate_passed {
+                            "PASS"
+                        } else {
+                            "HOLD"
+                        };
+                        let ns_label = entry.namespace.as_deref().unwrap_or("all");
+                        println!(
+                            "{}. [{}] ({}, ns={}, gate={gate}, delta={:+.3}) action={} triplets={} dpo={} sft={}",
+                            idx + 1,
+                            entry.cycle_id,
+                            entry.timestamp,
+                            ns_label,
+                            entry.score_delta,
+                            entry.recommended_action,
+                            entry.triplets_mined,
+                            entry.dpo_pairs_mined,
+                            entry.sft_samples_mined
+                        );
+                    }
+                    Ok(())
+                }
+                other => {
+                    bail!("unknown flywheel action '{other}'; expected one of: run, mine, ledger")
+                }
+            }
+        }
     }
 }
 
@@ -3895,6 +4192,17 @@ fn format_list_or_none(items: &[String]) -> String {
     } else {
         items.join(", ")
     }
+}
+
+fn parse_csv_items(raw: Option<&str>) -> Vec<String> {
+    raw.map(|s| {
+        s.split(',')
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(str::to_string)
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 fn print_watch_sync_report(
@@ -9303,5 +9611,542 @@ mod tests {
             },
         )
         .unwrap();
+    }
+
+    #[test]
+    fn test_bridge_feedback_command_parse_and_execute() {
+        TestCli::command().debug_assert();
+
+        let parsed_defaults =
+            TestCli::try_parse_from(["panyaforge", "bridge", "feedback"]).unwrap();
+        match parsed_defaults.cmd {
+            TestRoot::Bridge {
+                cmd:
+                    BridgeCommand::Feedback {
+                        action,
+                        query,
+                        kind,
+                        expected_answer,
+                        bad_answer,
+                        namespace,
+                        correct_chunks,
+                        wrong_chunks,
+                        note,
+                        limit,
+                        json,
+                    },
+            } => {
+                assert_eq!(action, "list");
+                assert!(query.is_none());
+                assert!(kind.is_none());
+                assert!(expected_answer.is_none());
+                assert!(bad_answer.is_none());
+                assert!(namespace.is_none());
+                assert!(correct_chunks.is_none());
+                assert!(wrong_chunks.is_none());
+                assert!(note.is_none());
+                assert_eq!(limit, 50);
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed bridge feedback defaults: {other:?}"),
+        }
+
+        let parsed_log = TestCli::try_parse_from([
+            "panyaforge",
+            "bridge",
+            "feedback",
+            "--action",
+            "log",
+            "--query",
+            "how does rollback work?",
+            "--kind",
+            "wrong_citation",
+            "--expected-answer",
+            "Automatic rollback triggers when p99 > 250ms.",
+            "--bad-answer",
+            "Rollback is manual only.",
+            "--namespace",
+            "work",
+            "--correct-chunks",
+            "chunk-1, chunk-2",
+            "--wrong-chunks",
+            "chunk-9",
+            "--note",
+            "verified against runbook",
+            "--limit",
+            "25",
+            "--json",
+        ])
+        .unwrap();
+        match parsed_log.cmd {
+            TestRoot::Bridge {
+                cmd:
+                    BridgeCommand::Feedback {
+                        action,
+                        query,
+                        kind,
+                        expected_answer,
+                        bad_answer,
+                        namespace,
+                        correct_chunks,
+                        wrong_chunks,
+                        note,
+                        limit,
+                        json,
+                    },
+            } => {
+                assert_eq!(action, "log");
+                assert_eq!(query.as_deref(), Some("how does rollback work?"));
+                assert_eq!(kind.as_deref(), Some("wrong_citation"));
+                assert_eq!(
+                    expected_answer.as_deref(),
+                    Some("Automatic rollback triggers when p99 > 250ms.")
+                );
+                assert_eq!(bad_answer.as_deref(), Some("Rollback is manual only."));
+                assert_eq!(namespace.as_deref(), Some("work"));
+                assert_eq!(correct_chunks.as_deref(), Some("chunk-1, chunk-2"));
+                assert_eq!(wrong_chunks.as_deref(), Some("chunk-9"));
+                assert_eq!(note.as_deref(), Some("verified against runbook"));
+                assert_eq!(limit, 25);
+                assert!(json);
+            }
+            other => panic!("unexpected parsed bridge feedback log: {other:?}"),
+        }
+
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+
+        // Listing empty feedback store succeeds in text and JSON modes.
+        run_bridge_command(
+            &paths,
+            BridgeCommand::Feedback {
+                action: "list".to_string(),
+                query: None,
+                kind: None,
+                expected_answer: None,
+                bad_answer: None,
+                namespace: None,
+                correct_chunks: None,
+                wrong_chunks: None,
+                note: None,
+                limit: 50,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        run_bridge_command(
+            &paths,
+            BridgeCommand::Feedback {
+                action: "list".to_string(),
+                query: None,
+                kind: None,
+                expected_answer: None,
+                bad_answer: None,
+                namespace: None,
+                correct_chunks: None,
+                wrong_chunks: None,
+                note: None,
+                limit: 50,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        // Log default-kind (user_correction) event with comma-separated chunks.
+        run_bridge_command(
+            &paths,
+            BridgeCommand::Feedback {
+                action: "log".to_string(),
+                query: Some("how does rollback work?".to_string()),
+                kind: None,
+                expected_answer: Some("Automatic rollback triggers on p99 > 250ms.".to_string()),
+                bad_answer: Some("Rollback is manual.".to_string()),
+                namespace: Some("work".to_string()),
+                correct_chunks: Some("chunk-1, chunk-2 , ".to_string()),
+                wrong_chunks: Some("chunk-9".to_string()),
+                note: Some("from unit test".to_string()),
+                limit: 50,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        // Log explicit wrong_citation event in JSON mode.
+        run_bridge_command(
+            &paths,
+            BridgeCommand::Feedback {
+                action: "log".to_string(),
+                query: Some("which port runs the canary health probe?".to_string()),
+                kind: Some("wrong_citation".to_string()),
+                expected_answer: Some("Port 8443 with TLS 1.3.".to_string()),
+                bad_answer: None,
+                namespace: Some("work".to_string()),
+                correct_chunks: Some("chunk-3".to_string()),
+                wrong_chunks: Some("chunk-8".to_string()),
+                note: None,
+                limit: 50,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        // Verify both events are persisted and unfiltered list returns all kinds.
+        let all_work = bridge::list_retrieval_feedback(&paths, Some("work"), None, 50).unwrap();
+        assert_eq!(all_work.len(), 2);
+        assert!(all_work.iter().any(|ev| {
+            matches!(ev.kind, bridge::FeedbackKind::UserCorrection)
+                && ev.correct_chunk_ids == ["chunk-1", "chunk-2"]
+                && ev.wrong_chunk_ids == ["chunk-9"]
+        }));
+        assert!(all_work
+            .iter()
+            .any(|ev| matches!(ev.kind, bridge::FeedbackKind::WrongCitation)));
+
+        // List via CLI with and without kind filter.
+        run_bridge_command(
+            &paths,
+            BridgeCommand::Feedback {
+                action: "list".to_string(),
+                query: None,
+                kind: None,
+                expected_answer: None,
+                bad_answer: None,
+                namespace: Some("work".to_string()),
+                correct_chunks: None,
+                wrong_chunks: None,
+                note: None,
+                limit: 50,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        run_bridge_command(
+            &paths,
+            BridgeCommand::Feedback {
+                action: "list".to_string(),
+                query: None,
+                kind: Some("wrong_citation".to_string()),
+                expected_answer: None,
+                bad_answer: None,
+                namespace: Some("work".to_string()),
+                correct_chunks: None,
+                wrong_chunks: None,
+                note: None,
+                limit: 10,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        // Missing query on log fails.
+        assert!(run_bridge_command(
+            &paths,
+            BridgeCommand::Feedback {
+                action: "log".to_string(),
+                query: None,
+                kind: None,
+                expected_answer: None,
+                bad_answer: None,
+                namespace: None,
+                correct_chunks: None,
+                wrong_chunks: None,
+                note: None,
+                limit: 50,
+                json: false,
+            },
+        )
+        .is_err());
+
+        // Invalid kind fails.
+        assert!(run_bridge_command(
+            &paths,
+            BridgeCommand::Feedback {
+                action: "log".to_string(),
+                query: Some("test query".to_string()),
+                kind: Some("not_a_real_kind".to_string()),
+                expected_answer: None,
+                bad_answer: None,
+                namespace: None,
+                correct_chunks: None,
+                wrong_chunks: None,
+                note: None,
+                limit: 50,
+                json: false,
+            },
+        )
+        .is_err());
+
+        // Unknown action fails.
+        assert!(run_bridge_command(
+            &paths,
+            BridgeCommand::Feedback {
+                action: "delete".to_string(),
+                query: None,
+                kind: None,
+                expected_answer: None,
+                bad_answer: None,
+                namespace: None,
+                correct_chunks: None,
+                wrong_chunks: None,
+                note: None,
+                limit: 50,
+                json: false,
+            },
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn test_bridge_flywheel_command_parse_and_execute() {
+        TestCli::command().debug_assert();
+
+        let parsed_defaults =
+            TestCli::try_parse_from(["panyaforge", "bridge", "flywheel"]).unwrap();
+        match parsed_defaults.cmd {
+            TestRoot::Bridge {
+                cmd:
+                    BridgeCommand::Flywheel {
+                        action,
+                        namespace,
+                        max_eval_cases,
+                        dry_run,
+                        limit,
+                        json,
+                    },
+            } => {
+                assert_eq!(action, "run");
+                assert!(namespace.is_none());
+                assert_eq!(max_eval_cases, 16);
+                assert!(!dry_run);
+                assert_eq!(limit, 20);
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed bridge flywheel defaults: {other:?}"),
+        }
+
+        let parsed_mine = TestCli::try_parse_from([
+            "panyaforge",
+            "bridge",
+            "flywheel",
+            "--action",
+            "mine",
+            "--namespace",
+            "work",
+            "--max-eval-cases",
+            "8",
+            "--dry-run",
+            "--limit",
+            "5",
+            "--json",
+        ])
+        .unwrap();
+        match parsed_mine.cmd {
+            TestRoot::Bridge {
+                cmd:
+                    BridgeCommand::Flywheel {
+                        action,
+                        namespace,
+                        max_eval_cases,
+                        dry_run,
+                        limit,
+                        json,
+                    },
+            } => {
+                assert_eq!(action, "mine");
+                assert_eq!(namespace.as_deref(), Some("work"));
+                assert_eq!(max_eval_cases, 8);
+                assert!(dry_run);
+                assert_eq!(limit, 5);
+                assert!(json);
+            }
+            other => panic!("unexpected parsed bridge flywheel mine: {other:?}"),
+        }
+
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        brain::remember(
+            &paths,
+            RememberRequest {
+                content: "Canary deployments verify TLS 1.3 health probes on port 8443 before shifting production traffic."
+                    .to_string(),
+                title: Some("Canary Deployment Probe".to_string()),
+                kind: Some(MemoryKind::ProjectFact),
+                namespace: Some("work".to_string()),
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+        brain::remember(
+            &paths,
+            RememberRequest {
+                content: "Ed25519 service tokens rotate automatically every 24 hours via the vault daemon."
+                    .to_string(),
+                title: Some("Token Rotation Policy".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("work".to_string()),
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+        brain::ingest_brain(&paths, &BrainIngestConfig::default()).unwrap();
+        rag::index_brain(&paths).unwrap();
+
+        run_bridge_command(
+            &paths,
+            BridgeCommand::Feedback {
+                action: "log".to_string(),
+                query: Some("which port does the canary probe use?".to_string()),
+                kind: Some("user_correction".to_string()),
+                expected_answer: Some("Port 8443 with TLS 1.3.".to_string()),
+                bad_answer: Some("Port 8080 over HTTP.".to_string()),
+                namespace: Some("work".to_string()),
+                correct_chunks: None,
+                wrong_chunks: None,
+                note: None,
+                limit: 50,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        // Empty ledger listing succeeds in text and JSON modes.
+        run_bridge_command(
+            &paths,
+            BridgeCommand::Flywheel {
+                action: "ledger".to_string(),
+                namespace: None,
+                max_eval_cases: 16,
+                dry_run: false,
+                limit: 20,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        run_bridge_command(
+            &paths,
+            BridgeCommand::Flywheel {
+                action: "ledger".to_string(),
+                namespace: None,
+                max_eval_cases: 16,
+                dry_run: false,
+                limit: 20,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        // Mine hard negatives in dry-run text and live JSON modes.
+        run_bridge_command(
+            &paths,
+            BridgeCommand::Flywheel {
+                action: "mine".to_string(),
+                namespace: Some("work".to_string()),
+                max_eval_cases: 8,
+                dry_run: true,
+                limit: 20,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        run_bridge_command(
+            &paths,
+            BridgeCommand::Flywheel {
+                action: "mine".to_string(),
+                namespace: Some("work".to_string()),
+                max_eval_cases: 8,
+                dry_run: false,
+                limit: 20,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        // Run flywheel cycle in dry-run text, live text, and live JSON modes.
+        run_bridge_command(
+            &paths,
+            BridgeCommand::Flywheel {
+                action: "run".to_string(),
+                namespace: Some("work".to_string()),
+                max_eval_cases: 4,
+                dry_run: true,
+                limit: 20,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        run_bridge_command(
+            &paths,
+            BridgeCommand::Flywheel {
+                action: "run".to_string(),
+                namespace: Some("work".to_string()),
+                max_eval_cases: 4,
+                dry_run: false,
+                limit: 20,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        run_bridge_command(
+            &paths,
+            BridgeCommand::Flywheel {
+                action: "run".to_string(),
+                namespace: Some("work".to_string()),
+                max_eval_cases: 4,
+                dry_run: false,
+                limit: 20,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        // Ledger now contains at least one cycle and renders in text + JSON modes.
+        let ledger = bridge::list_flywheel_ledger(&paths, 10).unwrap();
+        assert!(!ledger.is_empty());
+
+        run_bridge_command(
+            &paths,
+            BridgeCommand::Flywheel {
+                action: "ledger".to_string(),
+                namespace: None,
+                max_eval_cases: 16,
+                dry_run: false,
+                limit: 10,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        run_bridge_command(
+            &paths,
+            BridgeCommand::Flywheel {
+                action: "ledger".to_string(),
+                namespace: None,
+                max_eval_cases: 16,
+                dry_run: false,
+                limit: 10,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        // Unknown flywheel action fails.
+        assert!(run_bridge_command(
+            &paths,
+            BridgeCommand::Flywheel {
+                action: "invalid".to_string(),
+                namespace: None,
+                max_eval_cases: 16,
+                dry_run: false,
+                limit: 20,
+                json: false,
+            },
+        )
+        .is_err());
     }
 }
