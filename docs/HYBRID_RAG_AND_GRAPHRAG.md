@@ -15,6 +15,7 @@
 4. [Pure-Rust Knowledge Graph & GraphRAG / กราฟความรู้และระบบ GraphRAG แบบ Pure-Rust](#4-pure-rust-knowledge-graph--graphrag--กราฟความรู้และระบบ-graphrag-แบบ-pure-rust)
 5. [CLI Reference & Examples / ตัวอย่างคำสั่ง CLI](#5-cli-reference--examples--ตัวอย่างคำสั่ง-cli)
 6. [HTTP API Reference & Examples / ตัวอย่างการใช้งาน HTTP API](#6-http-api-reference--examples--ตัวอย่างการใช้งาน-http-api)
+7. [Beyond-Paper Retrieval, Bi-Temporal Graph & Verification Stack (Phases 25-38)](#7-beyond-paper-retrieval-bi-temporal-graph--verification-stack-phases-25-38)
 
 ---
 
@@ -505,3 +506,96 @@ curl -sS "http://127.0.0.1:7860/api/graph/temporal?after=2026-01-01T00:00:00Z&be
 curl -sS "http://127.0.0.1:7860/api/graph/export/mermaid?max_nodes=60"
 curl -sS "http://127.0.0.1:7860/api/graph/export/graphml" -o graph.graphml
 ```
+
+---
+
+## 7. Beyond-Paper Retrieval, Bi-Temporal Graph & Verification Stack (Phases 25-38)
+
+Beyond the baseline Hybrid RAG and GraphRAG core documented in Sections 1–6, PanyaForge Phases 25–38 introduce a complete **Pure-Rust, zero-LLM retrieval, temporal belief-revision, budget-packing, code-intelligence, and claim-verification stack**. Every component below executes deterministically offline with native English + Thai + source-code support, fail-closed guest namespace scoping (`narrow_scopes`), and secret redaction (`redact_secrets`).
+
+For full system diagrams, mathematical formulations, and cross-phase governance details, see [BEYOND_PAPER_ARCHITECTURE.md](BEYOND_PAPER_ARCHITECTURE.md) (as well as [SECOND_BRAIN_MCP.md](SECOND_BRAIN_MCP.md) for MCP tool exposure and [BRAIN_TO_FINETUNE_BRIDGE.md](BRAIN_TO_FINETUNE_BRIDGE.md) for the closed-loop evaluation flywheel).
+
+### 7.1 Incremental Graph Patching (`src/graphrag/patch.rs`) & Bi-Temporal Graph (`src/graphrag/temporal.rs`)
+
+- **Incremental Graph Patching (`src/graphrag/patch.rs`)**:
+  - `patch_graph_snapshot` and `patch_graph_for_changed_docs` eliminate `O(N)` full-corpus graph rebuilds when a small subset of documents is added, edited, or deleted.
+  - Evicts stale entity, edge, and claim contributions belonging to affected `doc_id`s, re-extracts only changed documents via `extract_from_document_and_chunks`, merges canonical entity keys (`canonicalize_entity_key`), recomputes degrees and weighted PageRank (`20` iterations, damping `0.85`), and refreshes 2-level hierarchical communities (`20` iterations). Returns a structured `GraphPatchReport` and falls back to full rebuild automatically when snapshot invariants require it.
+  - HTTP endpoint: `POST /api/graph/patch`.
+- **Bi-Temporal Graph & Belief Revision (`src/graphrag/temporal.rs`)**:
+  - Models every knowledge graph edge across two independent temporal axes — **valid time** (`valid_from` / `valid_to`) and **transaction/record time** (`recorded_at`) — classifying facts into `FactStatus::{Active, Superseded, Disputed}` (`TemporalFact`, `BiTemporalAnalysis`) with zero LLM calls.
+  - **Hub-Safe `O(E log E)` Complexity + Aho-Corasick Acceleration**: Uses sorted `TimeBucket` indices across Pass 1 (same-subject superseding & contradiction detection) and Pass 2 (indirect target replacement/deprecation) so high-degree hub nodes scale in `O(E log E)` rather than quadratic time. When scanning multiple migration/negation triggers across many candidate targets (`pass1a_triggers.len() > 1 && targets.len() > 8`), builds a compact byte-level **Aho-Corasick** automaton to match target needles in linear scan time.
+  - Recognizes bilingual EN/TH migration and negation cues (`replaced`, `migrated from`, `switched from`, `deprecated`, `superseded`, `เปลี่ยนจาก`, `เปลี่ยนมาใช้`, `ย้ายจาก`, `เลิกใช้`, `แทนที่`, `ไม่ใช้แล้ว`). Conflicting assertions arriving within the `< 24h` dispute window (`DISPUTE_WINDOW_SECS = 86_400`) are surfaced as `Disputed` `BeliefContradiction` records with bilingual EN/TH explanations.
+  - **Time-Travel & Belief Diffing**: `filter_snapshot_as_of` (backed by flexible ISO-8601/RFC3339 `parse_temporal_ts`) reconstructs the exact graph state valid `as_of` any historical timestamp; `diff_beliefs_between` computes a `TemporalDiffReport` (`added_facts`, `superseded_facts`, `still_active_count`, EN/TH summaries) between two dates.
+  - HTTP endpoints: `GET /api/graph/bitemporal`, `POST /api/graph/time-travel`, `GET /api/graph/belief-diff`.
+
+### 7.2 ColBERT-Style MaxSim Reranker (`src/rag/reranker.rs`), 3-Level RAPTOR Pyramid (`src/rag/raptor.rs`) & Agentic Multi-Hop PRF Planner (`src/rag/planner.rs`)
+
+- **ColBERT-Style Late-Interaction MaxSim + Proximity-Span Reranker (`src/rag/reranker.rs`)**:
+  - Operates completely in-memory with zero external ML weights (`rerank_hits_maxsim`, `maxsim_token_score`, `proximity_span_score`, `explain_maxsim_score`) over EN, Thai, CJK, and source-code tokens.
+  - Evaluates token-level maximum similarity across up to `32` query tokens and `512` document tokens, combining exact/containment matching (`CONTAINMENT_WEIGHT = 0.85`), tight **proximity-span** co-occurrence (`PROXIMITY_MATCH_THRESHOLD = 0.80`), and title alignment (`DEFAULT_BLEND_ALPHA = 0.45`, `DEFAULT_PROXIMITY_WEIGHT = 0.20`, `DEFAULT_TITLE_WEIGHT = 0.15`).
+  - HTTP endpoint: `POST /api/rag/rerank`.
+- **3-Level RAPTOR Extractive Summary Pyramid (`src/rag/raptor.rs`)**:
+  - Builds and persists a deterministic, zero-LLM multi-resolution hierarchy at `<store>/rag/raptor_tree.json` (`build_raptor_tree`, `build_and_save_raptor_tree`, `query_raptor_tree_scoped`):
+    - **Level 0 (`Leaf`)**: References to underlying `BrainChunk` passages.
+    - **Level 1 (`Document`)**: Per-document extractive summaries (top `3` sentences, up to `600` chars, `6` keywords) ranked by corpus-wide TF-IDF sentence salience with a `1.25x` opening/heading boost while preserving reading order and UTF-8 / Thai combining-mark boundaries.
+    - **Level 2 (`Cluster`)**: Strictly per-namespace topic-cluster super-summaries (or a namespace executive summary when a namespace has `<= 3` documents), preventing cross-namespace leakage under guest token scoping (`narrow_scopes`).
+  - Collapsed-tree retrieval scores allowed Level-1 and Level-2 nodes via lexical overlap + 256-d `local_hash` cosine similarity with a `1.08x` boost for Level-2 cluster nodes on broad/overview EN & TH queries.
+  - HTTP endpoints: `POST /api/rag/raptor/build`, `POST /api/rag/raptor/query`.
+- **Agentic Multi-Hop PRF Planner (`src/rag/planner.rs`)**:
+  - `retrieve_agentic_multihop` and `retrieve_agentic_with_feedback` decompose comparative and conjunctive EN/TH queries (`decompose_query`, up to `4` sub-queries) and execute `1..=3` fail-closed scoped Hybrid RAG hops (default `2`) merged via hop-decayed Reciprocal Rank Fusion (`RRF_K = 60.0`; hop weights `1.0`, `0.85`, `0.70`).
+  - Between hops, `extract_prf_bridge_terms` harvests unseen **Pseudo-Relevance Feedback (PRF)** bridge terms from the top `4` hits — wikilinks, salient `CamelCase`/`snake_case` identifiers, high-frequency EN/TH concepts, and optional 1-hop scoped Knowledge Graph neighbors — then applies second-stage ColBERT-style MaxSim reranking, optionally attaches persisted RAPTOR macro summaries without writing on read, flags low-confidence misses (`detect_low_confidence_miss`), and packs cited evidence within budget.
+  - HTTP endpoint: `POST /api/rag/agentic`.
+
+### 7.3 Adaptive Context Budget Optimizer (`src/rag/budget.rs`)
+
+`pack_adaptive_budget_scoped` and `recommended_strata_weights` dynamically pack Second Brain context across **4K–128K** LLM windows (hard bounds `256..=262_144` tokens, default `8_192`) into **6 prioritized strata** using bilingual Thai/CJK/Latin token estimation (`estimate_bilingual_tokens`), fail-closed guest scope isolation (`narrow_scopes`), and secret redaction (`redact_secrets`):
+
+| Stratum | `balanced` | `coding` | `research` | `compact` | Role in Packed Prompt |
+|---|---:|---:|---:|---:|---|
+| `standing_rules` | `12%` | `9%` | `8%` | `18%` | Active standing rules & non-negotiable constraints |
+| `blackboard` | `10%` | `7%` | `5%` | `8%` | Active multi-agent blackboard coordination notes (up to `32`) |
+| `causal_decisions` | `15%` | `19%` | `14%` | `12%` | Decision-lineage `"Why?"` records & rejected alternatives |
+| `raptor_summaries` | `18%` | `7%` | `26%` | `8%` | Level-1/Level-2 RAPTOR macro summaries (up to `8`) |
+| `code_impact` | `10%` | `20%` | `5%` | `8%` | Blast-radius & recommended-test context (`<= 3` hops) |
+| `evidence_chunks` | `35%` | `38%` | `42%` | `46%` | Grounded multi-hop RAG evidence chunks + **100% unused-budget rollover** |
+
+- **Tight-Window Adaptation (`<= 4,096` tokens)**: Automatically trims `raptor_summaries` (by up to `0.06`, floored at `0.03`) and reallocates `40%` of the trimmed share to `standing_rules` and `60%` to `evidence_chunks`.
+- **100% Unused-Budget Rollover**: Every unspent token from `standing_rules`, `blackboard`, `causal_decisions`, `raptor_summaries`, and `code_impact` rolls straight into `evidence_chunks` so zero context window capacity is wasted. Returns deduplicated inline `[n]` citations and per-stratum `StratumAllocation` utilization telemetry (`BudgetPackedResult`).
+- HTTP endpoint: `POST /api/rag/budget-pack`.
+
+### 7.4 Deterministic Sub-Millisecond Claim-Level Citation Verifier (`src/rag/verifier.rs`)
+
+`verify_answer_scoped` and `verify_answer_against_passages` audit generated answers in **sub-millisecond Pure Rust with zero LLM calls** (`MAX_CLAIMS_VERIFIED = 200`, `MAX_PASSAGES_VERIFIED = 64`):
+
+- **Atomic Claim Decomposition & Groundedness Scoring**: `split_atomic_claims` segments English, Thai, and code answers into atomic claims (preserving abbreviations such as `e.g.`, `i.e.`, `etc.`, `vs.`). Each claim is scored against retrieved or caller-supplied `EvidencePassage`s using tokenized overlap, Thai character 3-gram recall, and exact number/version/identifier checks (`SUPPORTED_THRESHOLD = 0.50`, `PARTIAL_THRESHOLD = 0.28`; overall verdict thresholds `0.75` verified / `0.45` review).
+- **Inline Citation Attribution**: `extract_inline_citations` verifies every `[n]` marker against its cited passage (`CITATION_MIN_SUPPORT = 0.30`) and flags misattributions when another passage supports the claim by at least `CITATION_BETTER_MARGIN = 0.25`.
+- **EN/TH Standing-Rule Contradiction & BiDi/ZWSP Bypass Defense**: Cross-checks claims against active scoped standing rules and migration memories (`list_active_memories_scoped` + `narrow_scopes`) to catch affirmative policy violations in both English and Thai. Before matching and before emitting diagnostics, strips zero-width/invisible bypass characters (`U+200B..=U+200D` ZWSP/ZWNJ/ZWJ, `U+FEFF` BOM, `U+00AD` soft hyphen) and Unicode BiDi controls (`U+202A..=U+202E`, `U+2066..=U+2069`, `U+200E`, `U+200F`, `U+061C`) — defeating obfuscated contradictions (e.g., `Mongo\u{200B}DB` or `M\u{202E}ongoDB`) and preventing BiDi spoofing or secret leaks (`redact_secrets`) in returned `ClaimVerification` / `VerificationReport` strings.
+- HTTP endpoint: `POST /api/rag/verify-answer`.
+
+### 7.5 Code Blast-Radius, Iterative Tarjan SCC Cycles, Test Recommender & Causal Decision Lineage (`src/graphrag/code_impact.rs`, `src/graphrag/lineage.rs`)
+
+- **Multi-Language Code Impact Graph (`src/graphrag/code_impact.rs`)**:
+  - Zero-external-AST static analyzer persisted to `<store>/graph/code_impact.json` across **Rust** (`.rs`), **Python** (`.py`), **TypeScript/JavaScript** (`.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`), and **Go** (`.go`) (caps: `2,000` files, `2 MiB`/file, `100,000` edges, `32 MiB` index).
+  - **Blast-Radius & Call-Chain Tracing**: `compute_blast_radius` traverses downstream importers/callers across hops and attributes impacted HTTP routes and MCP tools; `trace_symbol_call_chain` traces symbol-level call paths; `find_orphan_symbols` identifies unreferenced symbols.
+  - **Iterative Tarjan SCC Cycle Detection**: `compute_repo_hotspots` ranks fan-in/fan-out coupling hotspots (`FileHotspot`) and detects circular dependency groups (`DependencyCycle`) using an **iterative Tarjan's Strongly Connected Components (SCC)** implementation — avoiding stack overflows even on deep `600+`-node dependency chains.
+  - **Impacted Test Recommender**: `recommend_tests_for_changed_files` maps changed source files through the reverse dependency graph to ranked `RecommendedTest` targets with ready-to-run language commands and reports uncovered files (`TestSelectionReport`).
+  - HTTP endpoints: `POST /api/code/impact/build`, `POST /api/code/impact/blast-radius`, `POST /api/code/impact/hotspots`, `POST /api/code/impact/recommend-tests`, `POST /api/code/impact/trace`.
+- **Causal Decision Lineage & Counterfactual `"Why?"` Provenance (`src/graphrag/lineage.rs`)**:
+  - `explain_why_scoped` and `build_decision_timeline_scoped` reconstruct *why* engineering choices were made in 100% Pure Rust (EN + TH, zero LLM).
+  - Joins explicit memories (`adr`, `decision`, `standing_rule`, `BugFix`), ingested ADR/architecture documents, and the bi-temporal Knowledge Graph to link triggering incidents, supporting rationale and verbatim quotes, rejected counterfactual alternatives, affected code files, and current `Active` / `Superseded` / `Disputed` status (`DecisionRecord`, `WhyExplanation`).
+  - HTTP endpoints: `POST /api/graph/explain-why`, `GET /api/graph/decisions`.
+
+### 7.6 Measured 6-Architecture Beyond-Paper Benchmark (`src/bridge/benchmark.rs`)
+
+PanyaForge ships a reproducible, zero-pollution benchmark harness (`run_beyond_paper_benchmark`, `POST /api/bridge/benchmark`, `GET /api/bridge/benchmark/latest`) that seeds an isolated temporary store with a bilingual EN + TH + Rust code corpus and evaluates **6 retrieval architectures** head-to-head across **16 cases in 4 categories** (`multihop_bridge`, `bitemporal_evolution`, `proximity_thai_compound`, `thematic_and_code_impact`):
+
+| Rank | Architecture | Measured Overall Score | Delta vs. PanyaForge Full-Stack |
+|---:|---|---:|---:|
+| **1** | **PanyaForge Full-Stack** (Hybrid + Bi-Temporal + MaxSim + RAPTOR + Multi-Hop PRF + Code Impact) | **0.932** | — |
+| 2 | **GraphRAG** (`GraphRAG Standard`) | **0.877** | `-0.055` |
+| 3 | **HippoRAG PPR** | **0.752** | `-0.180` |
+| 4 | **BM25** (`BM25 Plain`) | **0.724** | `-0.208` |
+| 5 | **Naive Hybrid RRF** | **0.644** | `-0.288` |
+| 6 | **Dense Vector** | **0.570** | `-0.362` |
+
+See [BEYOND_PAPER_ARCHITECTURE.md](BEYOND_PAPER_ARCHITECTURE.md) for the complete architectural breakdown, per-category benchmark analysis, and verification methodology.

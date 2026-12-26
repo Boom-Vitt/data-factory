@@ -406,3 +406,90 @@ panyaforge model-card \
 | `POST /api/postprocess/model-card` | Generate a bilingual HuggingFace Model Card (`README.md`) via HTTP |
 
 > **Tip / คำแนะนำ:** For a full curriculum, run **`sft_chatml`** on `rag_sft` + `memory_sft` (or `graph_sft`) first, follow up with **`dpo`** on `rag_dpo` to eliminate hallucinations, and optionally fine-tune your retriever with **`embeddings`** on `embedding_triplets` and an agent router with **`tool_calling`** on `mcp_tool_calling`. See [docs/BRAIN_TO_FINETUNE_BRIDGE.md](./BRAIN_TO_FINETUNE_BRIDGE.md) for architecture details and evaluation benchmarks.
+
+---
+
+## 5. Feeding Beyond-Paper Flywheel & Workflow SFT Datasets into Fine-Tuning (Phases 28–38)
+
+> **Bilingual Summary:** Beyond the 6 core Second Brain tracks, Phases 28–38 add **closed-loop retrieval flywheel datasets**, **Causal Decision-Lineage SFT**, and **Procedural Workflow & Error-Fix Skill SFT** — all secret-redacted, scope-isolated, and ready to feed straight into PanyaForge's 15-paradigm trainer alongside a mandatory **Zero-Taint SPDX pre-training gate**.
+>
+> **สรุปภาษาไทย:** นอกเหนือจาก 6 แทร็กหลักของ Second Brain แล้ว เฟส 28–38 เพิ่มชุดข้อมูลวงจรป้อนกลับ (**Flywheel**), **Causal Decision-Lineage SFT** และ **Workflow Skill SFT** ที่ผ่านการลบข้อมูลลับและแยกสิทธิ์แล้ว พร้อมเสียบเข้ากับระบบเทรน 15 รูปแบบได้ทันที ควบคู่กับด่านตรวจลิขสิทธิ์ **Zero-Taint SPDX (`corpus license-check`)** ก่อนเริ่มเทรนทุกครั้ง — อ่านสถาปัตยกรรมเต็มได้ที่ [BRAIN_TO_FINETUNE_BRIDGE.md](BRAIN_TO_FINETUNE_BRIDGE.md)
+
+### Plugging Phase 28–38 Datasets into the 15-Paradigm Trainer
+
+All exported files land atomically under `<store>/exports/` (generated via `panyaforge bridge flywheel --action run|mine` or bundled by `panyaforge bridge suite`):
+
+| Dataset / Synthesizer | File / Source | Schema Fields | Target 15-Paradigm Modes | What It Improves (EN / TH) |
+|---|---|---|---|---|
+| **Flywheel Hard Negatives** | `exports/flywheel_hard_negatives.jsonl` | `anchor`, `positive`, `hard_negative`, `positive_chunk_id`, `hard_negative_chunk_id`, `source_kind` | **`embeddings`** *(Embedding Contrastive)* | Sharpens dense retrievers (`BGE-M3` / `SEA-Embedding`) using real misses & wrong citations · ลดการดึงเอกสารใกล้เคียงแต่ผิดบริบท |
+| **Flywheel Correction DPO** | `exports/flywheel_correction_dpo.jsonl` | `prompt`, `chosen`, `rejected`, `source_kind` | **`dpo`**, **`orpo`**, **`simpo`** *(or unpaired binary `label: true/false` for **`kto`**)* | Turns user corrections & bad citations into direct preference alignment · แปลงการแก้คำตอบจริงเป็นคู่ปรับพฤติกรรมลดอาการมั่ว |
+| **Flywheel Retrieval SFT** | `exports/flywheel_retrieval_sft.jsonl` | `instruction`, `context`, `response`, `source_kind` | **`sft_alpaca`** / **`sft_chatml`** *(SFT)* | Reinforces grounded, evidence-backed answers on previously missed queries · ซ่อมช่องโหว่คำถามที่เคยตอบพลาดด้วยคำตอบที่มีหลักฐาน |
+| **Causal Decision-Lineage SFT** | `synthesize_decision_lineage_sft` (`source: "brain_decision_lineage_sft"`) | `messages[{role,content}]`, `decision_id`, `scope`, `status`, `superseded_by`, `related_files` | **`sft_chatml`** *(SFT; pairs with `dpo`/`orpo`)* | Teaches *why* ADRs were chosen (problem trigger → rationale → rejected alternatives → active/superseded, EN/TH) · สอนเหตุผลเบื้องหลังสถาปัตยกรรมและทางเลือกที่ตัดทิ้ง |
+| **Workflow & Error-Fix Skill SFT** | `exports/workflow_skill_sft.jsonl` *(emitted by `panyaforge bridge suite`)* | `messages[{role,content}]`, `track: "workflow_skill_sft"`, `kind: "workflow" \| "error_fix"`, `namespace` | **`sft_chatml`** *(SFT)* | Distills recurring multi-step procedures and verified error-fix playbooks · กลั่นขั้นตอนทำงานซ้ำและวิธีแก้บักที่พิสูจน์แล้วให้โมเดลทำตามได้ทันที |
+
+> **KTO Note:** When you only have partial/unpaired feedback logs (or want to weight `positive_signal` and `user_correction` separately without strict pairs), map `chosen` rows to `label: true` and `rejected` rows to `label: false` for the **`kto`** paradigm (`trl`, `llama_factory`, `axolotl`, `ms_swift`).
+
+### Live Readiness Telemetry: `beyond_paper_signals` in `POST /api/finetune/recommend-from-brain`
+
+`POST /api/finetune/recommend-from-brain` (`src/server/routes_train.rs`) enriches its hardware-tuned `recommended_config` response with `license_governance` and **`beyond_paper_signals`**, letting scripts and the Web UI see how much flywheel and workflow signal is ready before launching a run:
+
+```bash
+curl -sS -X POST http://127.0.0.1:7860/api/finetune/recommend-from-brain \
+  -H "Content-Type: application/json" \
+  -d '{"format":"rag_dpo"}' | jq '{format, license_governance, beyond_paper_signals}'
+```
+
+```json
+{
+  "format": "rag_dpo",
+  "license_governance": {
+    "origin": "local_second_brain",
+    "distillation_taint_risk": false,
+    "commercial_safe_default": true
+  },
+  "beyond_paper_signals": {
+    "flywheel_feedback_events": 42,
+    "flywheel_cycles": 3,
+    "mined_workflows": 7
+  }
+}
+```
+
+- `flywheel_feedback_events` — bounded count of retrieval misses, wrong citations, corrections, and positive signals in `evals/retrieval_feedback.jsonl`.
+- `flywheel_cycles` — completed A/B regression gate cycles recorded in `evals/flywheel_ledger.jsonl`.
+- `mined_workflows` — recurring workflows discovered from the Second Brain ready for `workflow_skill_sft.jsonl`.
+
+### Mandatory Zero-Taint SPDX Pre-Training Gate (`panyaforge corpus license-check`)
+
+Before mixing **any** external or HuggingFace corpus with your local Second Brain / Flywheel datasets for weight fine-tuning, run the Pure-Rust Zero-Taint SPDX license gate (`src/corpus/license_gate.rs`). It parses compound SPDX expressions (`AND` strictest wins, `OR` most permissive while failing closed on taint, `WITH` exceptions) and blocks distillation-tainted or weight-trap data from entering training weights:
+
+```bash
+# 1. Verify an external dataset's SPDX license before weight fine-tuning (exit/JSON check)
+panyaforge corpus license-check \
+  --dataset my-org/thai-tech-corpus \
+  --license "Apache-2.0 AND MIT" \
+  --json
+
+# 2. Example: check a ShareAlike or NonCommercial corpus (blocked for weights by default;
+#    pass --rag-only to evaluate retrieval-only safety, or explicit opt-in flags if legally permitted)
+panyaforge corpus license-check \
+  --dataset community/wiki-subset \
+  --license "CC-BY-SA-4.0" \
+  --rag-only \
+  --json
+
+# 3. Mine fresh Flywheel datasets (preview first with --dry-run) & export the full suite
+panyaforge bridge flywheel --action run --dry-run --json
+panyaforge bridge flywheel --action run --json
+panyaforge bridge suite --max-per-format 300 --json
+```
+
+| License Tier (`tier`) | Examples | `allowed_for_training` (Default) | Policy |
+|---|---|---|---|
+| `free_commercial` | `MIT`, `Apache-2.0`, `BSD-*`, `CC0-1.0`, `CC-BY-4.0`, `ISC`, `Unlicense` | `true` | Cleared for commercial weight fine-tuning and RAG |
+| `share_alike` | `CC-BY-SA-*`, `GPL-*`, `AGPL-*`, `LGPL-*`, `MPL-2.0`, `ODbL` | `false` *(RAG-only unless `--allow-share-alike`)* | Prevents accidental copyleft obligations on model weights |
+| `non_commercial` | `CC-BY-NC*`, `Llama-*`, `research-only`, `academic-only` | `false` *(blocked unless `--allow-non-commercial`)* | Prevents commercial license violations |
+| `rag_only` / `quarantined` | `gpt-4 generated`, `openai terms`, `claude output`, `no-distillation`, `do not train`, `cc-by-nd`, `proprietary` | **`false` (always fail-closed)** | Flags `distillation_taint_risk: true`; **never** permitted for commercial weight fine-tuning |
+
+> **Full Bridge & Flywheel Reference:** See [BRAIN_TO_FINETUNE_BRIDGE.md](BRAIN_TO_FINETUNE_BRIDGE.md) for the complete Second Brain dataset synthesis, Pure-Rust RAGAS evaluation, flywheel A/B regression gate, and OpenAI proxy architecture.
+

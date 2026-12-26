@@ -189,3 +189,11 @@ server ไม่รู้ว่า agent เปิดอยู่ในโฟล
 แต่ละ token อ่านและเขียนได้เฉพาะ scope ที่ระบุ โน้ตร่วมจะเห็นก็ต่อเมื่อใส่ `shared` ลบบรรทัดเมื่อไหร่ token นั้นใช้ไม่ได้ทันที ตั้งสิทธิ์ไฟล์เป็น `600` ด้วย ถ้ามี `tokens.txt` แต่ไม่มี token ของเจ้าของ server จะไม่ยอมเปิด
 
 ถ้าจะค้นตามความหมายบน server ให้รัน embedding model บน server ด้วย และเพิ่มตัวแปร `NOSEKNOWS_EMBED_` ทั้งสองตัวลงใน `/etc/noseknows.env` แล้วสั่ง `sudo systemctl restart noseknows` แบบ Docker ให้ใส่ใต้ `environment` ใน `docker-compose.yml` แล้วสั่ง `docker compose up -d` (ใน container `localhost` คือตัว container เอง ไม่ใช่ VPS) จากนั้นรัน `brain build` หนึ่งครั้ง ไม่อย่างนั้นการค้นจะยังไม่ใช้ vector: บน Ubuntu ใช้ `sudo -u brain env NOSEKNOWS_EMBED_URL=... NOSEKNOWS_EMBED_MODEL=... python3 /opt/noseknows/factory.py brain build` ส่วน Docker ใช้ `docker compose exec brain python factory.py brain build`
+
+## PanyaForge Rust VPS & Guest Tokens
+
+For deploying the **PanyaForge** Rust server on a VPS instead of the Python server above, see the dedicated guide in [VPS_AND_GUEST_TOKENS.md](VPS_AND_GUEST_TOKENS.md) and the container build in [Dockerfile.panyaforge](../Dockerfile.panyaforge).
+
+- **Fail-closed remote hosting**: Non-loopback binds are refused unless both `PANYAFORGE_TOKEN` (owner bearer token) and `PANYAFORGE_ALLOW_REMOTE_BIND=1` are set.
+- **Scoped guest tokens**: Issue per-client or per-team guest tokens restricted to specific scopes with either `ReadOnly` or `ReadWrite` permissions, keeping the owner token private.
+- **Container & TLS proxy**: Build with [Dockerfile.panyaforge](../Dockerfile.panyaforge) and terminate TLS in front of the server (e.g., Caddy or Traefik); full setup and token configuration steps are documented in [VPS_AND_GUEST_TOKENS.md](VPS_AND_GUEST_TOKENS.md).

@@ -143,3 +143,34 @@ panyaforge hf delete scb10x--typhoon2.1-gemma3-4b --yes
 ```
 
 > **Tip / เคล็ดลับ:** Pass `HF_TOKEN` via environment variable instead of `--token` on shared terminals so your token never appears in shell history or process listings.
+
+---
+
+## 5. Beyond-Paper Retrieval Role Badges (`maxsim_reranker` & `raptor_embedder`) & License Governance
+
+PanyaForge pairs local HuggingFace embedding/reranker discovery with retrieval-stage annotations and license-safety governance across the Rust backend and Studio UI v4.
+
+### `GET /api/hf/embeddings-catalog` & `beyond_paper_role`
+
+`GET /api/hf/embeddings-catalog` (`src/server/routes_hf.rs`) returns curated local RAG models from `brand::curated_embedding_models()` alongside a hardware-matched `hardware_recommendation` (`recommend_rag_embedding_tier`), and annotates every entry with a deterministic `beyond_paper_role`:
+
+| `beyond_paper_role` | Classification Rule (`beyond_paper_role_for_embedding_model`) | Curated Examples |
+|---|---|---|
+| `maxsim_reranker` | `pipeline_tag == "text-ranking"`, or `"reranker"` in `recommended_for` / `tags` | `BAAI/bge-reranker-v2-m3` (second-stage precision / MaxSim reranking) |
+| `raptor_embedder` | All other curated embedding models (`feature-extraction`) | `BAAI/bge-m3`, `intfloat/multilingual-e5-large`, `nomic-ai/nomic-embed-text-v1.5` (dense/hybrid retrieval & RAPTOR tree indexing) |
+
+In **Studio UI v4** (`web/studio_hf.js`):
+- `loadCatalog()` fetches `/api/hf/catalog` and `/api/hf/embeddings-catalog` in parallel, merges and deduplicates entries via `mergeCatalogModels()` while preserving `beyond_paper_role`, and enables the **Embeddings / RAG** category pill (`data-hf-cat="embeddings"`).
+- `renderBeyondPaperRoleBadge()` renders each model's `beyond_paper_role` as an `.hf-beyond-paper-badge` pill alongside the `RAG` badge on catalog cards.
+
+### License Governance & Badges
+
+Studio UI v4 and the Hub API enforce license visibility and distillation-taint checks before models or corpora enter training pipelines:
+
+- **Catalog Card License Pills**: `extractCatalogLicense()` reads `license`, `card_license`, or `license:*` tags, and `classifyLicenseBadgeClass()` maps them to semantic badges:
+  - `badge-free` — permissive commercial licenses (`MIT`, `Apache`, `BSD`, `CC0`, `CC-BY`, `ISC`, `Unlicense`)
+  - `badge-sharealike` — copyleft / share-alike (`CC-BY-SA`, `GPL`/`LGPL`/`AGPL`, `MPL`, `ODbL`)
+  - `badge-quarantined` — restricted or gated terms (`Non-Commercial`, `CC-BY-NC`/`ND`, `Research-Only`, `Llama`, `Gemma`, `OpenRAIL`, `Proprietary`, `no-distill`)
+  - `pill-dim` — unrecognized or missing license metadata
+- **On-Demand License Gate (`POST /api/hf/license-check`)**: validates `repo_id`, optional `card_license`, and `card_tags` (rejecting NUL/control characters and oversized inputs) and evaluates them via `check_hf_repo_license_safety()` (`src/corpus/license_gate.rs`).
+- **Studio UI v4 Governance Banner (`#hf-license-badge`)**: displays the `normalized_license`, `LicenseTier` (`free_commercial`, `share_alike`, `non_commercial`, `rag_only`, `quarantined`, `unknown`), explicit `allowed_for_training` and `allowed_for_rag` pills, bilingual rationale (`reason_en` / `reason_th`), and a high-visibility alert whenever `distillation_taint_risk` is flagged (e.g. ShareGPT or GPT-4 synthetic taint blocked from commercial weight training).

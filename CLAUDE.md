@@ -15,3 +15,12 @@ Rules that tests cannot see:
 - README.md and docs/ are in Thai, README.en.md in English. When behaviour changes, change them in the same commit.
 - A bug fix comes with the assertion that fails without it.
 - Work on a branch and open a pull request. Commit as the owner or Claude, with no other bot credited.
+
+## PanyaForge Rust Dual-Stack & Beyond-Paper Notes
+
+- Preserve upstream Python invariants: `0.1.0` version parity across `.claude-plugin/plugin.json`, `pyproject.toml`, and `factory.py`; `skills/second-brain/SKILL.md` `< 60` lines; valid Markdown links and anchors verified by `test_factory.py`.
+- Rust dual-stack surface covers 60 MCP tools, 27 static resources, and 19 prompts.
+
+Run the Rust verification gate alongside the Python suite:
+
+    node --check web/*.js && cargo clippy --all-targets -- -D warnings && cargo test --all-targets && python3 tests/test_panyaforge_compat.py
