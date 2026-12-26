@@ -1,0 +1,733 @@
+//! UI contract integration tests for PanyaForge.
+//!
+//! Verifies rendered HTML studio controls, frontend-to-backend API route parity,
+//! and XSS neutralization on populated Thai stores using isolated temp directories.
+
+use panyaforge::collect::save_session;
+use panyaforge::config::StorePaths;
+use panyaforge::types::{DeployEngine, FinetuneParadigm, MessageRecord};
+use panyaforge::ui::{html_escape, render_live_app, write_static_dashboard};
+use regex::Regex;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use tempfile::tempdir;
+
+fn extract_select_block<'a>(html: &'a str, select_id: &str) -> &'a str {
+    let marker = format!("<select id=\"{select_id}\">");
+    let start = html
+        .find(&marker)
+        .unwrap_or_else(|| panic!("missing select element {marker}"));
+    let rest = &html[start..];
+    let end = rest
+        .find("</select>")
+        .unwrap_or_else(|| panic!("unclosed select element {marker}"));
+    &rest[..end]
+}
+
+fn collect_files_with_ext(dir: &Path, ext: &str) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = fs::read_dir(dir)
+        .unwrap_or_else(|err| panic!("failed to read directory {}: {err}", dir.display()))
+        .map(|entry| entry.expect("read directory entry").path())
+        .filter(|path| path.is_file() && path.extension().and_then(|e| e.to_str()) == Some(ext))
+        .collect();
+    files.sort();
+    files
+}
+
+#[test]
+fn test_rendered_ui_contains_all_tabs_hf_controls_paradigms_and_deploy_engines() {
+    let dir = tempdir().expect("create isolated tempdir");
+    let paths = StorePaths::from_root(dir.path().to_path_buf());
+    paths.ensure_dirs().expect("ensure store directories");
+
+    let html = render_live_app(&paths);
+    assert!(
+        html.contains("window.__PF_LIVE_MODE__ = true;"),
+        "render_live_app must render with live mode enabled"
+    );
+
+    // 1. All 7 studio tab panels and tab triggers
+    for tab_id in [
+        "tab-factory",
+        "tab-hf",
+        "tab-preprocess",
+        "tab-finetune",
+        "tab-postprocess",
+        "tab-deploy",
+        "tab-explore",
+    ] {
+        let panel_attr = format!("id=\"{tab_id}\"");
+        let trigger_attr = format!("data-tab=\"{tab_id}\"");
+        assert!(
+            html.contains(&panel_attr),
+            "missing tab panel attribute {panel_attr}"
+        );
+        assert!(
+            html.contains(&trigger_attr),
+            "missing tab trigger attribute {trigger_attr}"
+        );
+    }
+
+    // 2. Tab count badges
+    for badge_id in ["badge-hf-active", "badge-ft-jobs", "badge-deploy-serves"] {
+        let badge_attr = format!("id=\"{badge_id}\"");
+        assert!(
+            html.contains(&badge_attr),
+            "missing tab count badge {badge_attr}"
+        );
+    }
+
+    // 3. HuggingFace Hub controls and direct download action buttons
+    for control_id in [
+        "hf-repo-input",
+        "btn-hf-direct-download",
+        "hf-catalog-filters",
+        "hf-downloads-list",
+        "hf-local-tbody",
+    ] {
+        let control_attr = format!("id=\"{control_id}\"");
+        assert!(
+            html.contains(&control_attr),
+            "missing HuggingFace Hub control {control_attr}"
+        );
+    }
+    assert!(
+        html.contains("data-hf-download="),
+        "missing data-hf-download action attribute in rendered UI"
+    );
+
+    // 4. All 15 FinetuneParadigm values (sft_chatml..speech_asr)
+    let paradigms = FinetuneParadigm::all();
+    assert_eq!(paradigms.len(), 15, "expected 15 FinetuneParadigm variants");
+    let paradigm_select = extract_select_block(&html, "ft-paradigm-select");
+    for paradigm in paradigms {
+        let val = paradigm.as_str();
+        let option_attr = format!("value=\"{val}\"");
+        assert!(
+            paradigm_select.contains(&option_attr),
+            "missing FinetuneParadigm option {option_attr} in #ft-paradigm-select"
+        );
+    }
+
+    // 5. All 9 DeployEngine values (vllm..openvino)
+    let engines = DeployEngine::all();
+    assert_eq!(engines.len(), 9, "expected 9 DeployEngine variants");
+    let engine_select = extract_select_block(&html, "deploy-engine-select");
+    for engine in engines {
+        let val = engine.as_str();
+        let option_attr = format!("value=\"{val}\"");
+        assert!(
+            engine_select.contains(&option_attr),
+            "missing DeployEngine option {option_attr} in #deploy-engine-select"
+        );
+    }
+
+    // 6. All 11 GPU / hardware profiles
+    let gpu_profiles = [
+        "auto",
+        "rtx_3060_12g",
+        "rtx_3090_24g",
+        "rtx_4070_12g",
+        "rtx_4090_24g",
+        "rtx_5090_32g",
+        "l40s_48g",
+        "h100_80g",
+        "apple_silicon",
+        "rocm",
+        "cpu",
+    ];
+    assert_eq!(gpu_profiles.len(), 11, "expected 11 GPU profile options");
+    let gpu_select = extract_select_block(&html, "deploy-gpu-profile");
+    for profile in gpu_profiles {
+        let option_attr = format!("value=\"{profile}\"");
+        assert!(
+            gpu_select.contains(&option_attr),
+            "missing GPU profile option {option_attr} in #deploy-gpu-profile"
+        );
+    }
+
+    // 7. Zero unreplaced __TOKEN__ server placeholders
+    for token in [
+        "__STYLES__",
+        "__SCRIPTS__",
+        "__NOW__",
+        "__APP_VERSION__",
+        "__LIVE_MODE__",
+        "__SESSIONS__",
+        "__MESSAGES__",
+        "__PAIRS__",
+        "__NSOURCES__",
+        "__STORE__",
+        "__OCRLINE__",
+        "__SCENE__",
+        "__GW__",
+        "__GD__",
+        "__SH__",
+        "__FIT__",
+        "__RECS__",
+        "__MORE__",
+        "__SOURCES__",
+        "__RECENT__",
+    ] {
+        assert!(
+            !html.contains(token),
+            "unreplaced server template placeholder found: {token}"
+        );
+    }
+
+    let token_re = Regex::new(r"__[A-Z][A-Z0-9_]*__").expect("compile placeholder regex");
+    let allowed_js_globals = ["__PF_LIVE_MODE__", "__PF_VERSION__"];
+    let store_str = paths.root.display().to_string();
+    let unexpected_tokens: BTreeSet<String> = token_re
+        .find_iter(&html)
+        .map(|m| m.as_str())
+        .filter(|&tok| !allowed_js_globals.contains(&tok) && !store_str.contains(tok))
+        .map(str::to_owned)
+        .collect();
+    assert!(
+        unexpected_tokens.is_empty(),
+        "unexpected unreplaced __TOKEN__ placeholders in rendered HTML: {unexpected_tokens:?}"
+    );
+}
+
+#[test]
+fn test_every_js_api_endpoint_exists_in_rust_server() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let server_dir = manifest_dir.join("src").join("server");
+    let web_dir = manifest_dir.join("web");
+
+    // 1. Collect all registered /api/... routes from src/server/*.rs
+    let route_re = Regex::new(r#"\.route\(\s*"(/api/[^"]+)""#).expect("compile server route regex");
+    let param_re = Regex::new(r":[A-Za-z0-9_]+").expect("compile route param regex");
+
+    let server_files = collect_files_with_ext(&server_dir, "rs");
+    assert!(
+        !server_files.is_empty(),
+        "expected Rust server source files in {}",
+        server_dir.display()
+    );
+
+    let mut server_routes = BTreeSet::new();
+    for file_path in &server_files {
+        let src = fs::read_to_string(file_path)
+            .unwrap_or_else(|err| panic!("failed to read {}: {err}", file_path.display()));
+        for cap in route_re.captures_iter(&src) {
+            server_routes.insert(cap[1].to_string());
+        }
+    }
+    assert!(
+        server_routes.contains("/api/health"),
+        "expected /api/health to be registered in Rust server routes"
+    );
+
+    let normalized_server_routes: BTreeSet<String> = server_routes
+        .iter()
+        .map(|route| param_re.replace_all(route, ":param").into_owned())
+        .collect();
+
+    // 2. Scan all web/*.js files for static API paths/prefixes and dynamic API URLs
+    let js_files = collect_files_with_ext(&web_dir, "js");
+    assert!(
+        js_files.len() >= 5,
+        "expected at least 5 frontend JS bundles in {}, found {}",
+        web_dir.display(),
+        js_files.len()
+    );
+
+    let static_api_re =
+        Regex::new(r#"['"`](/api/[a-z0-9_/-]+)"#).expect("compile JS static API regex");
+    let template_api_re = Regex::new(r"`(/api/[a-z0-9_/-]+/)\$\{[^}]+\}(/[a-z0-9_-]+)?")
+        .expect("compile JS template API regex");
+    let concat_api_re = Regex::new(
+        r#"['"](/api/[a-z0-9_/-]+/)['"]\s*\+\s*encodeURIComponent\([^)]+\)(?:\s*\+\s*['"](/[a-z0-9_-]+))?"#,
+    )
+    .expect("compile JS concat API regex");
+
+    let mut static_endpoints: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut dynamic_endpoints: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+
+    for file_path in &js_files {
+        let file_name = file_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("unknown")
+            .to_string();
+        let src = fs::read_to_string(file_path)
+            .unwrap_or_else(|err| panic!("failed to read {}: {err}", file_path.display()));
+
+        for cap in static_api_re.captures_iter(&src) {
+            static_endpoints
+                .entry(cap[1].to_string())
+                .or_default()
+                .insert(file_name.clone());
+        }
+        for cap in template_api_re.captures_iter(&src) {
+            let prefix = &cap[1];
+            let suffix = cap.get(2).map_or("", |m| m.as_str());
+            dynamic_endpoints
+                .entry(format!("{prefix}:param{suffix}"))
+                .or_default()
+                .insert(file_name.clone());
+        }
+        for cap in concat_api_re.captures_iter(&src) {
+            let prefix = &cap[1];
+            let suffix = cap.get(2).map_or("", |m| m.as_str());
+            dynamic_endpoints
+                .entry(format!("{prefix}:param{suffix}"))
+                .or_default()
+                .insert(file_name.clone());
+        }
+    }
+
+    assert!(
+        static_endpoints.len() >= 30,
+        "expected >= 30 unique frontend API paths/prefixes, found {}",
+        static_endpoints.len()
+    );
+    assert!(
+        dynamic_endpoints.len() >= 7,
+        "expected >= 7 unique parameterized frontend API routes, found {}",
+        dynamic_endpoints.len()
+    );
+
+    // 3. Every static API path or prefix referenced in web/*.js must match a Rust server route
+    let mut missing_static = Vec::new();
+    for (endpoint, sources) in &static_endpoints {
+        let matched = if endpoint.ends_with('/') {
+            server_routes.iter().any(|route| {
+                route
+                    .strip_prefix(endpoint.as_str())
+                    .is_some_and(|rest| rest.starts_with(':'))
+            })
+        } else {
+            server_routes.contains(endpoint)
+        };
+        if !matched {
+            missing_static.push(format!("{endpoint} (referenced in {sources:?})"));
+        }
+    }
+    assert!(
+        missing_static.is_empty(),
+        "frontend JS references unregistered API endpoints: {missing_static:#?}\nregistered routes: {server_routes:#?}"
+    );
+
+    // 4. Every parameterized JS route (template literal or string concat) must also exist
+    let mut missing_dynamic = Vec::new();
+    for (endpoint, sources) in &dynamic_endpoints {
+        if !normalized_server_routes.contains(endpoint) {
+            missing_dynamic.push(format!("{endpoint} (referenced in {sources:?})"));
+        }
+    }
+    assert!(
+        missing_dynamic.is_empty(),
+        "frontend JS references unregistered parameterized API routes: {missing_dynamic:#?}\nnormalized server routes: {normalized_server_routes:#?}"
+    );
+}
+
+#[test]
+fn test_rendered_ui_neutralizes_xss_on_populated_thai_store() {
+    let dir = tempdir().expect("create isolated tempdir");
+    let paths = StorePaths::from_root(dir.path().to_path_buf());
+    paths.ensure_dirs().expect("ensure store directories");
+
+    let xss_payload = "</script><img src=x onerror=alert(1)>";
+    let attr_xss_payload = "\" onmouseover=\"alert(1)";
+    let thai_prompt = format!("{xss_payload} สวัสดี ปัญญาฟอร์จ ช่วยสรุปข้อมูลภาษาไทย");
+    let thai_prompt_2 = format!("{attr_xss_payload} ทดสอบการป้องกัน XSS ในหน้าแดชบอร์ด");
+
+    let kept_1 = save_session(
+        &paths,
+        "claude-code",
+        "thai-xss-1",
+        vec![
+            MessageRecord {
+                source: "claude-code".to_string(),
+                session: "thai-xss-1".to_string(),
+                role: "user".to_string(),
+                text: thai_prompt,
+                ts: Some("2026-12-26T00:00:00Z".to_string()),
+                model: None,
+                cwd: None,
+                tool_calls: Vec::new(),
+            },
+            MessageRecord {
+                source: "claude-code".to_string(),
+                session: "thai-xss-1".to_string(),
+                role: "assistant".to_string(),
+                text: "รับทราบครับ ปัญญาฟอร์จพร้อมช่วยเตรียมชุดข้อมูลภาษาไทย".to_string(),
+                ts: Some("2026-12-26T00:00:01Z".to_string()),
+                model: Some("claude-sonnet".to_string()),
+                cwd: None,
+                tool_calls: Vec::new(),
+            },
+        ],
+    )
+    .expect("save first Thai XSS session");
+    assert_eq!(kept_1, 2);
+
+    let kept_2 = save_session(
+        &paths,
+        "codex",
+        "thai-xss-2",
+        vec![
+            MessageRecord {
+                source: "codex".to_string(),
+                session: "thai-xss-2".to_string(),
+                role: "user".to_string(),
+                text: thai_prompt_2,
+                ts: Some("2026-12-26T00:01:00Z".to_string()),
+                model: None,
+                cwd: None,
+                tool_calls: Vec::new(),
+            },
+            MessageRecord {
+                source: "codex".to_string(),
+                session: "thai-xss-2".to_string(),
+                role: "assistant".to_string(),
+                text: "ดำเนินการตรวจสอบความปลอดภัยเรียบร้อยแล้ว".to_string(),
+                ts: Some("2026-12-26T00:01:01Z".to_string()),
+                model: Some("gpt-5".to_string()),
+                cwd: None,
+                tool_calls: Vec::new(),
+            },
+        ],
+    )
+    .expect("save second Thai XSS session");
+    assert_eq!(kept_2, 2);
+
+    let live_html = render_live_app(&paths);
+    let static_path = write_static_dashboard(&paths).expect("write static dashboard");
+    assert_eq!(static_path, paths.index_html);
+    assert!(
+        static_path.is_file(),
+        "expected static dashboard file at {}",
+        static_path.display()
+    );
+    let static_html = fs::read_to_string(&static_path).expect("read static dashboard HTML");
+
+    assert!(
+        live_html.contains("window.__PF_LIVE_MODE__ = true;"),
+        "live HTML must set __PF_LIVE_MODE__ = true"
+    );
+    assert!(
+        static_html.contains("window.__PF_LIVE_MODE__ = false;"),
+        "static HTML must set __PF_LIVE_MODE__ = false"
+    );
+
+    let escaped_xss = html_escape(xss_payload);
+    let escaped_attr_xss = html_escape(attr_xss_payload);
+
+    for (mode, html) in [("live", &live_html), ("static", &static_html)] {
+        let lower = html.to_ascii_lowercase();
+
+        // Zero unescaped XSS payloads or script tag breakouts
+        assert!(
+            !html.contains(xss_payload),
+            "{mode}: raw </script><img ...> XSS payload leaked into HTML"
+        );
+        assert!(
+            !html.contains(attr_xss_payload),
+            "{mode}: raw attribute breakout XSS payload leaked into HTML"
+        );
+        assert!(
+            !lower.contains("<img"),
+            "{mode}: unescaped <img tag found in rendered HTML"
+        );
+        assert!(
+            !lower.contains("onmouseover=\""),
+            "{mode}: unescaped onmouseover attribute found in rendered HTML"
+        );
+        assert_eq!(
+            lower.matches("<script").count(),
+            2,
+            "{mode}: expected exactly 2 template <script> tags"
+        );
+        assert_eq!(
+            lower.matches("</script").count(),
+            2,
+            "{mode}: expected exactly 2 template </script> tags"
+        );
+
+        // Escaped payloads must appear in rendered recent-conversations table
+        assert!(
+            html.contains(&escaped_xss),
+            "{mode}: expected HTML-escaped script/img payload in rendered output"
+        );
+        assert!(
+            html.contains(&escaped_attr_xss),
+            "{mode}: expected HTML-escaped attribute payload in rendered output"
+        );
+
+        // Intact Thai branding and seeded Thai conversation text
+        assert!(
+            html.contains("ปัญญาฟอร์จ"),
+            "{mode}: missing intact Thai brand name ปัญญาฟอร์จ"
+        );
+        assert!(
+            html.contains("โรงงานปัญญา"),
+            "{mode}: missing intact Thai subtitle โรงงานปัญญา"
+        );
+        assert!(
+            html.contains("PanyaForge"),
+            "{mode}: missing PanyaForge brand name"
+        );
+        assert!(
+            html.contains("สวัสดี ปัญญาฟอร์จ ช่วยสรุปข้อมูลภาษาไทย"),
+            "{mode}: missing seeded Thai prompt text"
+        );
+        assert!(
+            html.contains("ทดสอบการป้องกัน XSS ในหน้าแดชบอร์ด"),
+            "{mode}: missing second seeded Thai prompt text"
+        );
+    }
+}
+
+fn extract_dict_section<'a>(i18n_js: &'a str, lang: &str) -> &'a str {
+    let dict_start = i18n_js
+        .find("const DICT = {")
+        .expect("missing `const DICT = {` in web/i18n.js");
+    let after_dict = &i18n_js[dict_start..];
+    let header_re =
+        Regex::new(&format!(r"(?m)^\s*{lang}:\s*\{{")).expect("compile DICT language regex");
+    let header_match = header_re
+        .find(after_dict)
+        .unwrap_or_else(|| panic!("missing `{lang}: {{` block inside DICT in web/i18n.js"));
+    let body = &after_dict[header_match.end()..];
+
+    let mut depth = 1usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut in_line_comment = false;
+    let mut escaped = false;
+    let mut prev_slash = false;
+
+    for (idx, ch) in body.char_indices() {
+        if in_line_comment {
+            if ch == '\n' {
+                in_line_comment = false;
+            }
+            continue;
+        }
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_single {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '\'' {
+                in_single = false;
+            }
+            continue;
+        }
+        if in_double {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+            continue;
+        }
+        if prev_slash {
+            prev_slash = false;
+            if ch == '/' {
+                in_line_comment = true;
+                continue;
+            }
+        }
+        match ch {
+            '/' => prev_slash = true,
+            '\'' => in_single = true,
+            '"' => in_double = true,
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &body[..idx];
+                }
+            }
+            _ => {}
+        }
+    }
+
+    panic!("unclosed `{lang}: {{` block inside DICT in web/i18n.js");
+}
+
+fn parse_dict_keys(section: &str) -> BTreeSet<String> {
+    let key_re = Regex::new(r#"^\s*(?:'([^']+)'|"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*))\s*:"#)
+        .expect("compile DICT key regex");
+    let mut keys = BTreeSet::new();
+    for line in section.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with("//") {
+            continue;
+        }
+        if let Some(key) = key_re
+            .captures(line)
+            .and_then(|cap| cap.get(1).or_else(|| cap.get(2)).or_else(|| cap.get(3)))
+        {
+            keys.insert(key.as_str().to_string());
+        }
+    }
+    keys
+}
+
+#[test]
+fn ui_contract_second_brain_tab_graph_canvas_and_3d_vault() {
+    let dir = tempdir().expect("create isolated tempdir");
+    let paths = StorePaths::from_root(dir.path().to_path_buf());
+    paths.ensure_dirs().expect("ensure store directories");
+
+    let html = render_live_app(&paths);
+    assert!(
+        html.contains("window.__PF_LIVE_MODE__ = true;"),
+        "render_live_app must render with live mode enabled"
+    );
+
+    // 1. Tab 8 Second Brain panel, trigger, badge, graph canvas, memory & bridge controls
+    assert!(
+        html.contains("data-tab=\"tab-brain\""),
+        "missing Second Brain tab trigger data-tab=\"tab-brain\""
+    );
+    for element_id in [
+        "tab-btn-brain",
+        "tab-brain",
+        "badge-brain-nodes",
+        "brain-graph-canvas",
+        "brain-readiness-strip",
+        "graph-entity-search",
+        "graph-health-bar",
+        "btn-brain-remember",
+        "btn-brain-backup",
+        "btn-brain-conflicts",
+        "btn-brain-export-md",
+        "btn-bridge-export-mcp",
+        "btn-bridge-compare-modes",
+        "mcp-clients-grid",
+    ] {
+        let id_attr = format!("id=\"{element_id}\"");
+        assert!(
+            html.contains(&id_attr),
+            "missing Second Brain UI element {id_attr}"
+        );
+    }
+
+    // 2. 3D scene renders Second Brain tag and all bay/vault cubes
+    assert!(
+        html.contains("Second Brain · MCP"),
+        "3D scene missing \"Second Brain · MCP\" label"
+    );
+    let cube_re = Regex::new(r#"class="cube\s+([^"]*)""#).expect("compile 3D cube class regex");
+    let cube_classes: Vec<&str> = cube_re
+        .captures_iter(&html)
+        .filter_map(|cap| cap.get(1).map(|m| m.as_str()))
+        .collect();
+    for required_bay in ["hf-dock", "serving-bay", "brain-vault", "brain-core"] {
+        assert!(
+            cube_classes
+                .iter()
+                .any(|classes| classes.split_whitespace().any(|tok| tok == required_bay)),
+            "3D scene missing cube element with class '{required_bay}'"
+        );
+    }
+
+    // 3. web/studio_brain.js is bundled cleanly with zero raw </script or </style tags
+    let studio_brain_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("web")
+        .join("studio_brain.js");
+    let studio_brain_js = fs::read_to_string(&studio_brain_path)
+        .unwrap_or_else(|err| panic!("failed to read {}: {err}", studio_brain_path.display()));
+    assert!(
+        !studio_brain_js.trim().is_empty(),
+        "web/studio_brain.js must not be empty"
+    );
+
+    let studio_brain_lower = studio_brain_js.to_ascii_lowercase();
+    assert!(
+        !studio_brain_lower.contains("</script"),
+        "web/studio_brain.js must not contain raw </script tags"
+    );
+    assert!(
+        !studio_brain_lower.contains("</style"),
+        "web/studio_brain.js must not contain raw </style tags"
+    );
+    assert!(
+        html.contains(&studio_brain_js),
+        "rendered live app must bundle web/studio_brain.js cleanly"
+    );
+
+    let lower_html = html.to_ascii_lowercase();
+    assert_eq!(
+        lower_html.matches("</script").count(),
+        2,
+        "rendered live app must have exactly 2 template </script tags (no raw script breakout)"
+    );
+    assert_eq!(
+        lower_html.matches("</style").count(),
+        1,
+        "rendered live app must have exactly 1 template </style tag (no raw style breakout)"
+    );
+}
+
+#[test]
+fn ui_contract_i18n_complete_en_th_parity_including_second_brain() {
+    let web_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("web");
+    let index_html_path = web_dir.join("index.html");
+    let i18n_js_path = web_dir.join("i18n.js");
+
+    let index_html = fs::read_to_string(&index_html_path)
+        .unwrap_or_else(|err| panic!("failed to read {}: {err}", index_html_path.display()));
+    let i18n_js = fs::read_to_string(&i18n_js_path)
+        .unwrap_or_else(|err| panic!("failed to read {}: {err}", i18n_js_path.display()));
+
+    let i18n_attr_re = Regex::new(r#"data-i18n="([^"]+)""#).expect("compile data-i18n regex");
+    let html_keys: BTreeSet<String> = i18n_attr_re
+        .captures_iter(&index_html)
+        .map(|cap| cap[1].to_string())
+        .collect();
+
+    assert!(
+        !html_keys.is_empty(),
+        "expected data-i18n attributes in web/index.html"
+    );
+    assert!(
+        html_keys.contains("tabs.brain"),
+        "expected tabs.brain data-i18n key in web/index.html"
+    );
+    assert!(
+        html_keys.iter().any(|key| key.starts_with("brain.")),
+        "expected brain.* data-i18n keys in web/index.html"
+    );
+
+    let en_keys = parse_dict_keys(extract_dict_section(&i18n_js, "en"));
+    let th_keys = parse_dict_keys(extract_dict_section(&i18n_js, "th"));
+    assert!(
+        !en_keys.is_empty(),
+        "expected non-empty DICT.en in web/i18n.js"
+    );
+    assert!(
+        !th_keys.is_empty(),
+        "expected non-empty DICT.th in web/i18n.js"
+    );
+
+    let missing_en: Vec<&str> = html_keys
+        .iter()
+        .filter(|key| !en_keys.contains(*key))
+        .map(String::as_str)
+        .collect();
+    let missing_th: Vec<&str> = html_keys
+        .iter()
+        .filter(|key| !th_keys.contains(*key))
+        .map(String::as_str)
+        .collect();
+
+    assert!(
+        missing_en.is_empty(),
+        "data-i18n keys in web/index.html missing from DICT.en: {missing_en:#?}"
+    );
+    assert!(
+        missing_th.is_empty(),
+        "data-i18n keys in web/index.html missing from DICT.th: {missing_th:#?}"
+    );
+}

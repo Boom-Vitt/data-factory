@@ -1,7 +1,28 @@
+# Rust build artifacts (Cargo.lock stays tracked for binary crates)
+/target
+**/*.rs.bk
+
+# Temp and partial files
+*.tmp
+*.part
+*.bak
+
+# Python caches and virtualenvs
 __pycache__/
 *.pyc
+*.pyo
+.pytest_cache/
+.venv/
+
+# OS and editor junk
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
 # conversation data never belongs in this repo
 train.jsonl
 sessions/
 .data-factory/
 .preview/
+

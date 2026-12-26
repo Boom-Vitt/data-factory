@@ -1,0 +1,3967 @@
+//! CLI subcommands and runners for PanyaForge Second Brain, Hybrid RAG,
+//! Knowledge Graph / GraphRAG, and Data Factory Bridge workflows.
+
+use crate::brain::types::{
+    BrainDatasetExportConfig, BrainDatasetFormat, BrainIngestConfig, EmbeddingConfig, EntityType,
+    GraphQueryRequest, MemoryKind, RagEvalCase, RagQueryRequest, RecallQuery, RememberRequest,
+    RetrievalMode,
+};
+use crate::config::{atomic_write, truncate_chars, StorePaths};
+use crate::{brain, bridge, graphrag, rag};
+use anyhow::{bail, Context, Result};
+use clap::Subcommand;
+use serde::Serialize;
+use serde_json::json;
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+
+const SNIPPET_MAX_CHARS: usize = 180;
+
+#[derive(Subcommand, Debug)]
+pub enum BrainCommand {
+    /// Save an explicit memory into the Second Brain vault
+    Remember {
+        /// Memory content to store
+        content: String,
+        /// Optional short title (auto-derived when omitted)
+        #[arg(long)]
+        title: Option<String>,
+        /// Memory kind: semantic, episodic, procedural, decision, preference, project_fact, bug_fix, bookmark
+        #[arg(long, default_value = "semantic")]
+        kind: String,
+        /// Memory namespace
+        #[arg(long, default_value = "default")]
+        namespace: String,
+        /// Optional tags (repeatable)
+        #[arg(long)]
+        tags: Vec<String>,
+        /// Optional source agent name (e.g. claude, codex, cursor)
+        #[arg(long)]
+        agent: Option<String>,
+        /// Optional importance score in [0.0, 1.0]
+        #[arg(long)]
+        importance: Option<f32>,
+        /// Pin this memory so it does not decay in recall ranking
+        #[arg(long)]
+        pin: bool,
+        /// Optional expiry TTL in days
+        #[arg(long)]
+        ttl_days: Option<u32>,
+        /// Emit result as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Recall explicit memories matching a query and optional metadata filters
+    Recall {
+        /// Search query (Thai, English, or code terms)
+        query: String,
+        /// Filter to a specific namespace
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Filter to a specific memory kind
+        #[arg(long)]
+        kind: Option<String>,
+        /// Maximum number of memories to return
+        #[arg(long, default_value_t = 10)]
+        top_k: usize,
+        /// Only return pinned memories
+        #[arg(long)]
+        pinned_only: bool,
+        /// Emit results as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Delete an explicit memory from the Second Brain vault by ID
+    Forget {
+        /// Memory ID (e.g. mem-...)
+        id: String,
+        /// Emit result as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Pin or unpin an explicit memory by ID
+    Pin {
+        /// Memory ID (e.g. mem-...)
+        id: String,
+        /// Unpin the memory instead of pinning it
+        #[arg(long)]
+        unpin: bool,
+        /// Emit result as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Ingest sessions, memories, OCR/ASR stores, and local folders into the Second Brain
+    Ingest {
+        /// Local file or directory paths to ingest (repeatable)
+        #[arg(long)]
+        path: Vec<String>,
+        /// Target namespace for ingested files
+        #[arg(long, default_value = "default")]
+        namespace: String,
+        /// Skip ingesting collected AI conversation sessions
+        #[arg(long)]
+        no_sessions: bool,
+        /// Skip ingesting explicit memories
+        #[arg(long)]
+        no_memories: bool,
+        /// Skip ingesting OCR/ASR datasets
+        #[arg(long)]
+        no_ocr_asr: bool,
+        /// Force re-chunking even when content hashes match
+        #[arg(long)]
+        force: bool,
+        /// Skip rebuilding the Hybrid RAG index after ingestion
+        #[arg(long)]
+        skip_rag: bool,
+        /// Skip rebuilding the Knowledge Graph after ingestion
+        #[arg(long)]
+        skip_graph: bool,
+        /// Emit report as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show the chronological Second Brain activity timeline
+    Timeline {
+        /// Optional namespace filter
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Maximum number of timeline entries to display
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// Emit timeline as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show Second Brain, Hybrid RAG, and Knowledge Graph status overview
+    Status {
+        /// Emit overview as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Synchronize Second Brain corpus, Hybrid RAG index, and Knowledge Graph in one step
+    Sync {
+        /// Local file or directory paths to sync (repeatable)
+        #[arg(long)]
+        path: Vec<String>,
+        /// Target namespace for synced files
+        #[arg(long, default_value = "default")]
+        namespace: String,
+        /// Force re-indexing even when content hashes match
+        #[arg(long)]
+        force: bool,
+        /// Emit sync report as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Prune ingested local-file documents whose source paths no longer exist on disk
+    Prune {
+        /// Emit prune result as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Detect near-duplicate or potentially conflicting memories
+    Conflicts {
+        /// Optional namespace filter
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Minimum Jaccard similarity threshold (0.25..=0.99)
+        #[arg(long, default_value_t = 0.55)]
+        threshold: f64,
+        /// Emit conflicts as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Export active memories as YAML-frontmatter Markdown
+    ExportMd {
+        /// Optional namespace filter
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Optional output file path (prints to stdout when omitted)
+        #[arg(long)]
+        out: Option<String>,
+    },
+    /// Export all Second Brain memories and documents into a portable JSON backup bundle
+    Backup {
+        /// Output file path for the backup bundle
+        #[arg(long)]
+        out: String,
+        /// Emit backup bundle as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Merge-restore a portable Second Brain JSON backup bundle
+    Restore {
+        /// Path to the backup bundle JSON file
+        #[arg(long)]
+        file: String,
+        /// Emit restore summary as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Update fields of an existing explicit memory by ID and sync it to the corpus
+    Update {
+        /// Memory ID (e.g. mem-...)
+        id: String,
+        /// Updated memory content
+        #[arg(long)]
+        content: Option<String>,
+        /// Updated short title
+        #[arg(long)]
+        title: Option<String>,
+        /// Updated memory kind: semantic, episodic, procedural, decision, preference, project_fact, bug_fix, bookmark
+        #[arg(long)]
+        kind: Option<String>,
+        /// Updated memory namespace
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Updated tags (repeatable)
+        #[arg(long)]
+        tags: Option<Vec<String>>,
+        /// Updated importance score in [0.0, 1.0]
+        #[arg(long)]
+        importance: Option<f32>,
+        /// Pin or unpin the memory (true or false)
+        #[arg(long)]
+        pin: Option<bool>,
+        /// Emit result as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// List active memory tags with their occurrence counts
+    Tags {
+        /// Optional namespace filter
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Emit tag counts as JSON
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum RagCommand {
+    /// Build or rebuild the Hybrid RAG (BM25F + vector) index from Second Brain chunks
+    Index {
+        /// Embedding provider: local_hash or openai_compat
+        #[arg(long, default_value = "local_hash")]
+        provider: String,
+        /// Embedding vector dimension
+        #[arg(long, default_value_t = 256)]
+        dim: usize,
+        /// Optional OpenAI-compatible embeddings endpoint URL
+        #[arg(long)]
+        endpoint: Option<String>,
+        /// Optional embedding model name
+        #[arg(long)]
+        model: Option<String>,
+        /// Emit index stats as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Query the Hybrid RAG index (BM25, vector, hybrid, or graph-backed modes)
+    Query {
+        /// Search query (Thai, English, or code terms)
+        query: String,
+        /// Retrieval mode: bm25, vector, hybrid, graph_local, graph_global, graph_hybrid
+        #[arg(long, default_value = "hybrid")]
+        mode: String,
+        /// Maximum number of chunks to return
+        #[arg(long, default_value_t = 8)]
+        top_k: usize,
+        /// Optional namespace filter
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Optional source filter
+        #[arg(long)]
+        source: Option<String>,
+        /// Maximum token budget for packed context
+        #[arg(long, default_value_t = 2048)]
+        budget: usize,
+        /// Print only the packed context text
+        #[arg(long)]
+        pack_only: bool,
+        /// Emit response as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Suggest indexed corpus terms matching an optional prefix
+    Suggest {
+        /// Optional term prefix to autocomplete (returns top terms when empty)
+        #[arg(default_value = "")]
+        prefix: String,
+        /// Maximum number of suggestions to return
+        #[arg(long, default_value_t = 15)]
+        limit: usize,
+        /// Emit suggestions as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect Hybrid RAG (BM25F + Vector) index health diagnostics
+    Health {
+        /// Maximum number of top corpus terms to include
+        #[arg(long, default_value_t = 15)]
+        top_terms: usize,
+        /// Emit health report as JSON
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum GraphCommand {
+    /// Build or rebuild the Knowledge Graph and detect communities from Second Brain chunks
+    Build {
+        /// Emit build report as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Query the Knowledge Graph (local, global, or hybrid/DRIFT GraphRAG)
+    Query {
+        /// Natural-language query
+        query: String,
+        /// GraphRAG mode: local, global, or hybrid (DRIFT)
+        #[arg(long, default_value = "hybrid")]
+        mode: String,
+        /// Maximum number of supporting chunks / entities
+        #[arg(long, default_value_t = 8)]
+        top_k: usize,
+        /// Maximum neighborhood hop depth
+        #[arg(long, default_value_t = 2)]
+        hops: usize,
+        /// Optional namespace filter
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Emit response as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect k-hop neighborhood around a named entity
+    Neighbors {
+        /// Entity name or partial match
+        entity: String,
+        /// Number of hops to traverse
+        #[arg(long, default_value_t = 2)]
+        hops: usize,
+        /// Maximum number of nodes to return
+        #[arg(long, default_value_t = 30)]
+        max_nodes: usize,
+        /// Emit subgraph as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Find the shortest path between two entities in the Knowledge Graph
+    Path {
+        /// Starting entity name
+        from: String,
+        /// Target entity name
+        to: String,
+        /// Maximum hop count to search
+        #[arg(long, default_value_t = 4)]
+        max_hops: usize,
+        /// Emit path result as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// List top detected communities ranked by importance
+    Communities {
+        /// Maximum number of communities to display
+        #[arg(long, default_value_t = 12)]
+        limit: usize,
+        /// Emit communities as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Export the Knowledge Graph as Mermaid flowchart or GraphML XML
+    Export {
+        /// Output format: mermaid or graphml
+        #[arg(long, default_value = "mermaid")]
+        format: String,
+        /// Maximum number of nodes for Mermaid export
+        #[arg(long, default_value_t = 60)]
+        max_nodes: usize,
+        /// Optional output file path (prints to stdout when omitted)
+        #[arg(long)]
+        out: Option<String>,
+    },
+    /// Inspect Knowledge Graph health diagnostics (connectivity, density, orphans, communities)
+    Health {
+        /// Emit health report as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Identify key bridge entities connecting two or more distinct communities
+    Bridges {
+        /// Maximum number of bridge entities to return
+        #[arg(long, default_value_t = 15)]
+        limit: usize,
+        /// Emit bridge entities as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Filter the Knowledge Graph to entities, edges, and claims within a time window
+    Temporal {
+        /// Optional RFC3339 lower bound timestamp (inclusive)
+        #[arg(long)]
+        after: Option<String>,
+        /// Optional RFC3339 upper bound timestamp (inclusive)
+        #[arg(long)]
+        before: Option<String>,
+        /// Emit filtered graph snapshot as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Search Knowledge Graph entities by name, alias, or description
+    Search {
+        /// Search query string
+        query: String,
+        /// Optional entity type filter: concept, project, file, symbol, tool, model, person, decision, bug, tag, organization, url
+        #[arg(long)]
+        entity_type: Option<String>,
+        /// Maximum number of entities to return
+        #[arg(long, default_value_t = 15)]
+        limit: usize,
+        /// Emit matching entities as JSON
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum BridgeCommand {
+    /// Export Second Brain knowledge into fine-tuning JSONL datasets
+    ExportDataset {
+        /// Dataset format: rag_sft, graph_sft, embedding_triplets, rag_dpo, memory_sft
+        #[arg(long, default_value = "rag_sft")]
+        format: String,
+        /// Optional namespace filter
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Maximum number of synthesized examples
+        #[arg(long, default_value_t = 500)]
+        max_examples: usize,
+        /// Validation split ratio
+        #[arg(long, default_value_t = 0.1)]
+        val_ratio: f64,
+        /// Omit abstention negative examples
+        #[arg(long)]
+        no_abstention: bool,
+        /// Optional output directory path
+        #[arg(long)]
+        out: Option<String>,
+        /// Emit export summary as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Export an all-in-one fine-tuning curriculum bundle across all Second Brain dataset formats
+    ExportAll {
+        /// Optional namespace filter
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Maximum number of synthesized examples per dataset format
+        #[arg(long, default_value_t = 300)]
+        max_per_format: usize,
+        /// Emit export bundle summary as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run RAGAS-inspired retrieval and grounding evaluation over self-eval or custom cases
+    Eval {
+        /// Retrieval mode: bm25, vector, hybrid, graph_local, graph_global, graph_hybrid
+        #[arg(long, default_value = "hybrid")]
+        mode: String,
+        /// Number of retrieved items per query (k)
+        #[arg(long, default_value_t = 5)]
+        top_k: usize,
+        /// Maximum auto-generated self-eval cases when --cases-file is omitted
+        #[arg(long, default_value_t = 20)]
+        max_cases: usize,
+        /// Optional JSON file containing Vec<RagEvalCase>
+        #[arg(long)]
+        cases_file: Option<String>,
+        /// Emit evaluation report as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Benchmark all 6 retrieval modes side-by-side and rank by composite score
+    CompareModes {
+        /// Number of retrieved items per query (k)
+        #[arg(long, default_value_t = 5)]
+        top_k: usize,
+        /// Maximum auto-generated self-eval cases
+        #[arg(long, default_value_t = 12)]
+        max_cases: usize,
+        /// Emit comparison report as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Export an agentic MCP tool-calling fine-tuning dataset grounded in the Second Brain
+    ExportMcpSft {
+        /// Optional namespace filter
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Maximum number of synthesized tool-calling examples
+        #[arg(long, default_value_t = 300)]
+        max_examples: usize,
+        /// Optional output directory path
+        #[arg(long)]
+        out: Option<String>,
+        /// Emit export summary as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Export the complete 6-track Second Brain fine-tuning suite (5 dataset formats + MCP tool-calling) with manifest
+    Suite {
+        /// Optional namespace filter
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Maximum number of synthesized examples per dataset format
+        #[arg(long, default_value_t = 300)]
+        max_per_format: usize,
+        /// Emit suite export report as JSON
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// Dispatch Second Brain CLI subcommands.
+pub fn run_brain_command(paths: &StorePaths, cmd: BrainCommand) -> Result<()> {
+    paths.ensure_dirs()?;
+
+    match cmd {
+        BrainCommand::Remember {
+            content,
+            title,
+            kind,
+            namespace,
+            tags,
+            agent,
+            importance,
+            pin,
+            ttl_days,
+            json,
+        } => {
+            if let Some(days) = ttl_days {
+                if days == 0 || days > brain::memory::MAX_TTL_DAYS {
+                    anyhow::bail!(
+                        "--ttl-days must be between 1 and {} (got {days})",
+                        brain::memory::MAX_TTL_DAYS
+                    );
+                }
+            }
+            let req = RememberRequest {
+                content,
+                title,
+                kind: Some(MemoryKind::parse_loose(&kind)),
+                namespace: Some(namespace),
+                tags,
+                source_agent: agent,
+                importance,
+                pinned: pin,
+                ttl_days,
+                ..RememberRequest::default()
+            };
+            let item = brain::remember(paths, req)?;
+            if json {
+                return print_json(&item);
+            }
+            let pin_tag = if item.pinned { " [pinned]" } else { "" };
+            println!(
+                "Saved memory {} ({}, ns={}, importance={:.2}){pin_tag}",
+                item.id,
+                item.kind.as_str(),
+                item.namespace,
+                item.importance
+            );
+            println!("Title: {}", item.title);
+            if !item.tags.is_empty() {
+                println!("Tags:  {}", item.tags.join(", "));
+            }
+            if let Some(exp) = &item.expires_at {
+                println!("Expires: {exp}");
+            }
+            Ok(())
+        }
+        BrainCommand::Recall {
+            query,
+            namespace,
+            kind,
+            top_k,
+            pinned_only,
+            json,
+        } => {
+            let req = RecallQuery {
+                query,
+                namespace,
+                kind: kind.as_deref().map(MemoryKind::parse_loose),
+                top_k,
+                pinned_only,
+                ..RecallQuery::default()
+            };
+            let hits = brain::recall(paths, &req)?;
+            if json {
+                return print_json(&hits);
+            }
+            if hits.is_empty() {
+                println!("No memories matched.");
+                return Ok(());
+            }
+            println!("Recalled {} memor(ies):", hits.len());
+            for (idx, hit) in hits.iter().enumerate() {
+                let pin_tag = if hit.item.pinned { " [pinned]" } else { "" };
+                println!(
+                    "{}. [{}] ({}, ns={}, score={:.3}){pin_tag} {}",
+                    idx + 1,
+                    hit.item.id,
+                    hit.item.kind.as_str(),
+                    hit.item.namespace,
+                    hit.score,
+                    hit.item.title
+                );
+                println!("   {}", one_line_snippet(&hit.item.content, SNIPPET_MAX_CHARS));
+            }
+            Ok(())
+        }
+        BrainCommand::Forget { id, json } => {
+            let deleted = brain::forget(paths, &id)?;
+            if json {
+                return print_json(&json!({
+                    "id": id,
+                    "deleted": deleted,
+                }));
+            }
+            if deleted {
+                println!("Forgot memory {id}.");
+            } else {
+                println!("Memory not found: {id}.");
+            }
+            Ok(())
+        }
+        BrainCommand::Pin { id, unpin, json } => {
+            let pinned = !unpin;
+            let updated = brain::set_pinned(paths, &id, pinned)?;
+            if json {
+                return print_json(&json!({
+                    "id": id,
+                    "found": updated.is_some(),
+                    "pinned": updated.as_ref().map(|m| m.pinned),
+                    "item": updated,
+                }));
+            }
+            match updated {
+                Some(item) => {
+                    let verb = if item.pinned { "Pinned" } else { "Unpinned" };
+                    println!("{verb} memory {} ({}).", item.id, item.title);
+                }
+                None => println!("Memory not found: {id}."),
+            }
+            Ok(())
+        }
+        BrainCommand::Ingest {
+            path,
+            namespace,
+            no_sessions,
+            no_memories,
+            no_ocr_asr,
+            force,
+            skip_rag,
+            skip_graph,
+            json,
+        } => {
+            let cfg = BrainIngestConfig {
+                namespace,
+                include_sessions: !no_sessions,
+                include_memories: !no_memories,
+                include_ocr_asr: !no_ocr_asr,
+                paths: path,
+                force_reindex: force,
+                ..BrainIngestConfig::default()
+            };
+            let ingest_report = brain::ingest_brain(paths, &cfg)?;
+            let rag_stats = if skip_rag {
+                None
+            } else {
+                Some(rag::index_brain(paths)?)
+            };
+            let graph_report = if skip_graph {
+                None
+            } else {
+                Some(graphrag::build_graph_from_brain(paths)?)
+            };
+
+            if json {
+                return print_json(&json!({
+                    "ingest": ingest_report,
+                    "rag": rag_stats,
+                    "graph": graph_report,
+                }));
+            }
+
+            println!(
+                "Brain ingest complete in {} ms: {} docs total (added={}, updated={}, unchanged={}), {} chunks",
+                ingest_report.elapsed_ms,
+                ingest_report.documents_total,
+                ingest_report.documents_added,
+                ingest_report.documents_updated,
+                ingest_report.documents_skipped_unchanged,
+                ingest_report.chunks_total
+            );
+            println!(
+                "Sources: sessions={}, memories={}, files={}, ocr_asr={}, pii_redactions={}",
+                ingest_report.sessions_ingested,
+                ingest_report.memories_ingested,
+                ingest_report.files_ingested,
+                ingest_report.ocr_asr_ingested,
+                ingest_report.pii_redactions
+            );
+            if !ingest_report.warnings.is_empty() {
+                println!("Warnings ({}):", ingest_report.warnings.len());
+                for warning in &ingest_report.warnings {
+                    println!("  - {warning}");
+                }
+            }
+            if let Some(stats) = rag_stats {
+                println!(
+                    "RAG index: {} chunks, {} terms, provider={} ({}d) in {} ms",
+                    stats.chunks_indexed,
+                    stats.vocab_size,
+                    stats.embedding_provider,
+                    stats.embedding_dim,
+                    stats.elapsed_ms
+                );
+            }
+            if let Some(graph) = graph_report {
+                println!(
+                    "GraphRAG:  {} entities, {} edges, {} claims, {} communities in {} ms",
+                    graph.entities_count,
+                    graph.edges_count,
+                    graph.claims_count,
+                    graph.communities_count,
+                    graph.elapsed_ms
+                );
+            }
+            Ok(())
+        }
+        BrainCommand::Timeline {
+            namespace,
+            limit,
+            json,
+        } => {
+            let entries = brain::build_timeline(paths, namespace.as_deref(), limit)?;
+            if json {
+                return print_json(&entries);
+            }
+            if entries.is_empty() {
+                println!("No timeline entries yet.");
+                return Ok(());
+            }
+            println!("Second Brain timeline ({} entries):", entries.len());
+            for entry in &entries {
+                println!(
+                    "- [{}] ({}, ns={}, src={}) {}",
+                    entry.timestamp, entry.entry_type, entry.namespace, entry.source, entry.title
+                );
+                if !entry.snippet.is_empty() {
+                    println!("  {}", one_line_snippet(&entry.snippet, SNIPPET_MAX_CHARS));
+                }
+            }
+            Ok(())
+        }
+        BrainCommand::Status { json } => {
+            let overview = brain::brain_overview(paths)?;
+            if json {
+                return print_json(&overview);
+            }
+            println!("Second Brain Status");
+            println!(
+                "Memories:    {} total ({} pinned)",
+                overview.memories_count, overview.pinned_memories
+            );
+            println!(
+                "Corpus:      {} documents, {} chunks",
+                overview.documents_count, overview.chunks_count
+            );
+            println!(
+                "Namespaces:  {}",
+                format_list_or_none(&overview.namespaces)
+            );
+            println!(
+                "Sources:     {}",
+                format_list_or_none(&overview.connected_sources)
+            );
+            let provider = if overview.rag_embedding_provider.is_empty() {
+                "unindexed"
+            } else {
+                overview.rag_embedding_provider.as_str()
+            };
+            println!(
+                "Hybrid RAG:  {} chunks indexed, {} terms, provider={provider} ({}d), last={}",
+                overview.rag_indexed_chunks,
+                overview.rag_vocab_size,
+                overview.rag_embedding_dim,
+                overview.last_indexed_at.as_deref().unwrap_or("never")
+            );
+            println!(
+                "GraphRAG:    {} entities, {} edges, {} communities, last={}",
+                overview.graph_entities,
+                overview.graph_edges,
+                overview.graph_communities,
+                overview.last_graph_built_at.as_deref().unwrap_or("never")
+            );
+            Ok(())
+        }
+        BrainCommand::Sync {
+            path,
+            namespace,
+            force,
+            json,
+        } => {
+            let cfg = BrainIngestConfig {
+                namespace,
+                paths: path,
+                force_reindex: force,
+                ..BrainIngestConfig::default()
+            };
+            let report = brain::sync_second_brain(paths, &cfg)?;
+            if json {
+                return print_json(&report);
+            }
+            println!("Second Brain sync complete:");
+            print_value_summary(&report);
+            Ok(())
+        }
+        BrainCommand::Prune { json } => {
+            let pruned = brain::ingest::prune_missing_file_docs(paths)?;
+            if json {
+                return print_json(&json!({
+                    "pruned_documents": pruned,
+                }));
+            }
+            println!("Pruned {pruned} missing local-file document(s) from Second Brain.");
+            Ok(())
+        }
+        BrainCommand::Conflicts {
+            namespace,
+            threshold,
+            json,
+        } => {
+            let conflicts =
+                brain::memory::find_potential_conflicts(paths, namespace.as_deref(), threshold)?;
+            if json {
+                return print_json(&conflicts);
+            }
+            if conflicts.is_empty() {
+                println!("No potential memory conflicts detected.");
+                return Ok(());
+            }
+            println!("Potential memory conflicts ({}):", conflicts.len());
+            for (idx, conflict) in conflicts.iter().enumerate() {
+                println!(
+                    "{}. [{}] {} <-> {} (similarity={:.3}): {}",
+                    idx + 1,
+                    conflict.namespace,
+                    conflict.id_a,
+                    conflict.id_b,
+                    conflict.similarity,
+                    conflict.reason
+                );
+            }
+            Ok(())
+        }
+        BrainCommand::ExportMd { namespace, out } => {
+            let markdown = brain::memory::export_memories_markdown(paths, namespace.as_deref())?;
+            if let Some(out_path) = out {
+                let target = Path::new(&out_path);
+                atomic_write(target, markdown.as_bytes()).with_context(|| {
+                    format!(
+                        "failed to write memory markdown export to {}",
+                        target.display()
+                    )
+                })?;
+                println!("Exported memories markdown to {}", target.display());
+            } else {
+                print!("{markdown}");
+            }
+            Ok(())
+        }
+        BrainCommand::Backup { out, json } => {
+            let bundle = brain::export_brain_bundle(paths, Path::new(&out))?;
+            if json {
+                return print_json(&bundle);
+            }
+            println!(
+                "Backed up Second Brain to {out} (version={}, memories={}, documents={}, exported_at={})",
+                bundle.version,
+                bundle.memories.len(),
+                bundle.documents.len(),
+                bundle.exported_at
+            );
+            Ok(())
+        }
+        BrainCommand::Restore { file, json } => {
+            let summary = brain::import_brain_bundle(paths, Path::new(&file))?;
+            if json {
+                return print_json(&summary);
+            }
+            println!("Restored Second Brain backup from {file}:");
+            print_value_summary(&summary);
+            Ok(())
+        }
+        BrainCommand::Update {
+            id,
+            content,
+            title,
+            kind,
+            namespace,
+            tags,
+            importance,
+            pin,
+            json,
+        } => {
+            let patch = brain::memory::UpdateMemoryRequest {
+                content,
+                title,
+                kind: kind.as_deref().map(MemoryKind::parse_loose),
+                namespace,
+                tags,
+                importance,
+                pinned: pin,
+            };
+            let updated = brain::memory::update_memory(paths, &id, patch)?;
+            let synced_chunk = updated
+                .as_ref()
+                .map(|item| brain::ingest::sync_memory_to_corpus(paths, item))
+                .transpose()?;
+            if json {
+                return print_json(&json!({
+                    "id": id,
+                    "found": updated.is_some(),
+                    "item": updated,
+                    "synced_chunk_id": synced_chunk.as_ref().map(|chunk| chunk.id.as_str()),
+                }));
+            }
+            match updated {
+                Some(item) => {
+                    let pin_tag = if item.pinned { " [pinned]" } else { "" };
+                    println!(
+                        "Updated memory {} ({}, ns={}, importance={:.2}){pin_tag}",
+                        item.id,
+                        item.kind.as_str(),
+                        item.namespace,
+                        item.importance
+                    );
+                    println!("Title: {}", item.title);
+                    if !item.tags.is_empty() {
+                        println!("Tags:  {}", item.tags.join(", "));
+                    }
+                    if let Some(chunk) = synced_chunk {
+                        println!("Synced corpus chunk: {}", chunk.id);
+                    }
+                }
+                None => println!("Memory not found: {id}."),
+            }
+            Ok(())
+        }
+        BrainCommand::Tags { namespace, json } => {
+            let tags = brain::memory::list_tags_with_counts(paths, namespace.as_deref())?;
+            if json {
+                let rows: Vec<serde_json::Value> = tags
+                    .iter()
+                    .map(|(tag, count)| {
+                        json!({
+                            "tag": tag,
+                            "count": count,
+                        })
+                    })
+                    .collect();
+                return print_json(&json!({
+                    "namespace": namespace,
+                    "count": rows.len(),
+                    "tags": rows,
+                }));
+            }
+            if tags.is_empty() {
+                match namespace.as_deref() {
+                    Some(ns) => println!("No active memory tags found in namespace '{ns}'."),
+                    None => println!("No active memory tags found."),
+                }
+                return Ok(());
+            }
+            match namespace.as_deref() {
+                Some(ns) => println!("Active memory tags in namespace '{ns}' ({}):", tags.len()),
+                None => println!("Active memory tags ({}):", tags.len()),
+            }
+            for (idx, (tag, count)) in tags.iter().enumerate() {
+                println!("{}. {tag} ({count})", idx + 1);
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Dispatch Hybrid RAG CLI subcommands.
+pub async fn run_rag_command(paths: &StorePaths, cmd: RagCommand) -> Result<()> {
+    paths.ensure_dirs()?;
+
+    match cmd {
+        RagCommand::Index {
+            provider,
+            dim,
+            endpoint,
+            model,
+            json,
+        } => {
+            let cfg = EmbeddingConfig {
+                provider,
+                dim,
+                endpoint_url: endpoint,
+                model,
+                api_key_env: None,
+            };
+            let stats = rag::index_brain_with_config(paths, &cfg).await?;
+            if json {
+                return print_json(&stats);
+            }
+            println!(
+                "RAG index built in {} ms: {} chunks, {} terms, avg_len={:.1}, provider={} ({}d)",
+                stats.elapsed_ms,
+                stats.chunks_indexed,
+                stats.vocab_size,
+                stats.avg_doc_len,
+                stats.embedding_provider,
+                stats.embedding_dim
+            );
+            Ok(())
+        }
+        RagCommand::Query {
+            query,
+            mode,
+            top_k,
+            namespace,
+            source,
+            budget,
+            pack_only,
+            json,
+        } => {
+            let req = RagQueryRequest {
+                query,
+                mode: RetrievalMode::parse_loose(&mode),
+                top_k,
+                namespace,
+                source,
+                max_context_tokens: budget,
+                ..RagQueryRequest::default()
+            };
+            let resp = rag::query_rag(paths, &req)?;
+            if json {
+                return print_json(&resp);
+            }
+            if pack_only {
+                println!("{}", resp.packed_context.text);
+                return Ok(());
+            }
+            println!(
+                "RAG query [{}] ({} hits from {} candidates in {} ms):",
+                resp.mode.as_str(),
+                resp.hits.len(),
+                resp.total_candidates,
+                resp.elapsed_ms
+            );
+            if resp.hits.is_empty() {
+                println!("No matching chunks found.");
+                return Ok(());
+            }
+            for hit in &resp.hits {
+                println!(
+                    "{} {} (score={:.4}, bm25={:.3}, vec={:.3}, ns={}, src={})",
+                    hit.citation_id,
+                    hit.chunk.doc_title,
+                    hit.score,
+                    hit.bm25_score,
+                    hit.vector_score,
+                    hit.chunk.namespace,
+                    hit.chunk.source
+                );
+                if !hit.chunk.section.is_empty() {
+                    println!("   Section: {}", hit.chunk.section);
+                }
+                println!("   {}", one_line_snippet(&hit.chunk.text, SNIPPET_MAX_CHARS));
+            }
+            println!(
+                "Packed context: {} chunks (~{}/{} tokens)",
+                resp.packed_context.chunks_included,
+                resp.packed_context.token_estimate,
+                resp.packed_context.budget_tokens
+            );
+            Ok(())
+        }
+        RagCommand::Suggest {
+            prefix,
+            limit,
+            json,
+        } => {
+            let suggestions = rag::suggest_corpus_terms(paths, &prefix, limit)?;
+            if json {
+                let rows: Vec<serde_json::Value> = suggestions
+                    .iter()
+                    .map(|(term, doc_freq)| {
+                        json!({
+                            "term": term,
+                            "doc_freq": doc_freq,
+                        })
+                    })
+                    .collect();
+                return print_json(&json!({
+                    "prefix": prefix,
+                    "limit": limit,
+                    "count": rows.len(),
+                    "suggestions": rows,
+                }));
+            }
+            if suggestions.is_empty() {
+                if prefix.trim().is_empty() {
+                    println!("No indexed corpus terms found.");
+                } else {
+                    println!("No corpus terms matching prefix '{prefix}'.");
+                }
+                return Ok(());
+            }
+            if prefix.trim().is_empty() {
+                println!("Top corpus terms ({}):", suggestions.len());
+            } else {
+                println!(
+                    "Corpus term suggestions for '{prefix}' ({}):",
+                    suggestions.len()
+                );
+            }
+            for (idx, (term, doc_freq)) in suggestions.iter().enumerate() {
+                println!("{}. {term} (df={doc_freq})", idx + 1);
+            }
+            Ok(())
+        }
+        RagCommand::Health { top_terms, json } => {
+            let bm25_loaded = rag::bm25::Bm25Index::load(paths)?;
+            let bm25_present = bm25_loaded.is_some();
+            let bm25 = bm25_loaded.unwrap_or_default();
+            let top_terms_list = bm25.top_terms(top_terms);
+
+            let vector_loaded = rag::vector::VectorIndex::load(paths)?;
+            let vector_present = vector_loaded.is_some();
+            let vector = vector_loaded.unwrap_or_default();
+            let vector_health = vector.health();
+
+            let stats = rag::load_stats(paths);
+
+            if json {
+                let top_terms_rows: Vec<serde_json::Value> = top_terms_list
+                    .iter()
+                    .map(|(term, doc_freq)| {
+                        json!({
+                            "term": term,
+                            "doc_freq": doc_freq,
+                        })
+                    })
+                    .collect();
+                return print_json(&json!({
+                    "bm25": {
+                        "present": bm25_present,
+                        "doc_count": bm25.doc_count(),
+                        "vocab_size": bm25.vocab_size(),
+                        "avg_doc_len": bm25.avg_doc_len(),
+                        "top_terms": top_terms_rows,
+                    },
+                    "vector": {
+                        "present": vector_present,
+                        "count": vector_health.count,
+                        "dim": vector_health.dim,
+                        "provider": vector_health.provider,
+                        "zero_vectors": vector_health.zero_vectors,
+                        "mean_l2_norm": vector_health.mean_l2_norm,
+                        "approx_ram_bytes": vector_health.approx_ram_bytes,
+                    },
+                    "stats": stats,
+                }));
+            }
+
+            println!("Hybrid RAG Health");
+            println!(
+                "BM25F:       present={bm25_present}, docs={}, vocab={}, avg_doc_len={:.2}",
+                bm25.doc_count(),
+                bm25.vocab_size(),
+                bm25.avg_doc_len()
+            );
+            let provider = if vector_health.provider.is_empty() {
+                "unindexed"
+            } else {
+                vector_health.provider.as_str()
+            };
+            println!(
+                "Vector:      present={vector_present}, count={}, dim={}, provider={provider}, zero_vectors={}, mean_l2_norm={:.4}, approx_ram_bytes={}",
+                vector_health.count,
+                vector_health.dim,
+                vector_health.zero_vectors,
+                vector_health.mean_l2_norm,
+                vector_health.approx_ram_bytes
+            );
+            if let Some(st) = stats {
+                println!(
+                    "Last Stats:  chunks={}, vocab={}, avg_doc_len={:.2}, provider={} ({}d), indexed_at={}, elapsed_ms={}",
+                    st.chunks_indexed,
+                    st.vocab_size,
+                    st.avg_doc_len,
+                    st.embedding_provider,
+                    st.embedding_dim,
+                    st.indexed_at,
+                    st.elapsed_ms
+                );
+            } else {
+                println!("Last Stats:  none");
+            }
+            if top_terms_list.is_empty() {
+                println!("Top Terms:   none");
+            } else {
+                let formatted = top_terms_list
+                    .iter()
+                    .map(|(term, df)| format!("{term} ({df})"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                println!("Top Terms ({}): {formatted}", top_terms_list.len());
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Dispatch Knowledge Graph & GraphRAG CLI subcommands.
+pub fn run_graph_command(paths: &StorePaths, cmd: GraphCommand) -> Result<()> {
+    paths.ensure_dirs()?;
+
+    match cmd {
+        GraphCommand::Build { json } => {
+            let report = graphrag::build_graph_from_brain(paths)?;
+            if json {
+                return print_json(&report);
+            }
+            println!(
+                "Knowledge graph built in {} ms: {} entities, {} edges, {} claims, {} communities (docs={}, chunks={})",
+                report.elapsed_ms,
+                report.entities_count,
+                report.edges_count,
+                report.claims_count,
+                report.communities_count,
+                report.docs_processed,
+                report.chunks_processed
+            );
+            Ok(())
+        }
+        GraphCommand::Query {
+            query,
+            mode,
+            top_k,
+            hops,
+            namespace,
+            json,
+        } => {
+            let req = GraphQueryRequest {
+                query,
+                mode,
+                top_k,
+                max_hops: hops,
+                namespace,
+                ..GraphQueryRequest::default()
+            };
+            let resp = graphrag::query_graphrag(paths, &req)?;
+            if json {
+                return print_json(&resp);
+            }
+            println!(
+                "GraphRAG query [{}] in {} ms: {} entities, {} edges, {} communities, {} supporting chunks",
+                resp.mode,
+                resp.elapsed_ms,
+                resp.matched_entities.len(),
+                resp.subgraph_edges.len(),
+                resp.matched_communities.len(),
+                resp.supporting_chunks.len()
+            );
+            if !resp.synthesis_en.trim().is_empty() {
+                println!("\n{}", resp.synthesis_en.trim());
+            }
+            if !resp.matched_entities.is_empty() {
+                let names = resp
+                    .matched_entities
+                    .iter()
+                    .take(10)
+                    .map(|e| format!("{} ({})", e.name, e.entity_type.as_str()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                println!("\nEntities: {names}");
+            }
+            if !resp.supporting_chunks.is_empty() {
+                println!(
+                    "Packed context: {} chunks (~{}/{} tokens)",
+                    resp.packed_context.chunks_included,
+                    resp.packed_context.token_estimate,
+                    resp.packed_context.budget_tokens
+                );
+            }
+            Ok(())
+        }
+        GraphCommand::Neighbors {
+            entity,
+            hops,
+            max_nodes,
+            json,
+        } => {
+            let (entities, edges) =
+                graphrag::get_entity_neighbors(paths, &entity, hops, max_nodes)?;
+            if json {
+                return print_json(&json!({
+                    "entity": entity,
+                    "hops": hops,
+                    "max_nodes": max_nodes,
+                    "entities": entities,
+                    "edges": edges,
+                }));
+            }
+            if entities.is_empty() {
+                println!("No matching entities found for '{entity}'.");
+                return Ok(());
+            }
+            let id_to_name: HashMap<&str, &str> = entities
+                .iter()
+                .map(|e| (e.id.as_str(), e.name.as_str()))
+                .collect();
+            println!(
+                "Neighborhood for '{entity}' (hops={hops}, nodes={}, edges={}):",
+                entities.len(),
+                edges.len()
+            );
+            for node in &entities {
+                println!(
+                    "  * {} [{}] (degree={}, pagerank={:.4})",
+                    node.name,
+                    node.entity_type.as_str(),
+                    node.degree,
+                    node.pagerank
+                );
+            }
+            for edge in &edges {
+                let src = id_to_name
+                    .get(edge.source_id.as_str())
+                    .copied()
+                    .unwrap_or(edge.source_id.as_str());
+                let dst = id_to_name
+                    .get(edge.target_id.as_str())
+                    .copied()
+                    .unwrap_or(edge.target_id.as_str());
+                println!("  - {src} --[{}]--> {dst} (w={:.2})", edge.relation, edge.weight);
+            }
+            Ok(())
+        }
+        GraphCommand::Path {
+            from,
+            to,
+            max_hops,
+            json,
+        } => {
+            let result = graphrag::find_entity_path(paths, &from, &to, max_hops)?;
+            if json {
+                return print_json(&result);
+            }
+            if !result.found {
+                println!("No path found between '{from}' and '{to}' within {max_hops} hops.");
+                if !result.explanation_en.trim().is_empty() {
+                    println!("{}", result.explanation_en.trim());
+                }
+                return Ok(());
+            }
+            let chain = result
+                .entities
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect::<Vec<_>>()
+                .join(" -> ");
+            println!("Path ({} hops): {chain}", result.hops);
+            if !result.explanation_en.trim().is_empty() {
+                println!("{}", result.explanation_en.trim());
+            }
+            Ok(())
+        }
+        GraphCommand::Communities { limit, json } => {
+            let communities = graphrag::list_communities(paths, limit)?;
+            if json {
+                return print_json(&communities);
+            }
+            if communities.is_empty() {
+                println!("No communities detected yet.");
+                return Ok(());
+            }
+            println!("Graph communities ({}):", communities.len());
+            for comm in &communities {
+                println!(
+                    "- #{} {} (entities={}, density={:.2}, rank={:.3})",
+                    comm.id,
+                    comm.title,
+                    comm.entity_ids.len(),
+                    comm.density,
+                    comm.rank_score
+                );
+                if !comm.top_entities.is_empty() {
+                    println!("  Top entities: {}", comm.top_entities.join(", "));
+                }
+                if !comm.summary_en.trim().is_empty() {
+                    println!("  {}", one_line_snippet(&comm.summary_en, SNIPPET_MAX_CHARS));
+                }
+            }
+            Ok(())
+        }
+        GraphCommand::Export {
+            format,
+            max_nodes,
+            out,
+        } => {
+            let normalized = format.trim().to_ascii_lowercase();
+            let rendered = match normalized.as_str() {
+                "mermaid" | "mmd" => graphrag::export_graph_mermaid(paths, max_nodes)?,
+                "graphml" | "xml" => graphrag::export_graph_graphml(paths)?,
+                other => {
+                    bail!(
+                        "unsupported graph export format '{other}'; expected 'mermaid' or 'graphml'"
+                    );
+                }
+            };
+            if let Some(out_path) = out {
+                let target = Path::new(&out_path);
+                atomic_write(target, rendered.as_bytes()).with_context(|| {
+                    format!("failed to write graph export to {}", target.display())
+                })?;
+                println!("Exported {normalized} graph to {}", target.display());
+            } else {
+                println!("{rendered}");
+            }
+            Ok(())
+        }
+        GraphCommand::Health { json } => {
+            let report = graphrag::graph_health(paths)?;
+            if json {
+                return print_json(&report);
+            }
+            println!("Knowledge Graph health:");
+            print_value_summary(&report);
+            Ok(())
+        }
+        GraphCommand::Bridges { limit, json } => {
+            let snapshot = graphrag::load_or_build_graph(paths)?;
+            let bridges = graphrag::graph::find_bridge_entities(&snapshot, limit);
+            if json {
+                return print_json(&bridges);
+            }
+            if bridges.is_empty() {
+                println!("No cross-community bridge entities found.");
+                return Ok(());
+            }
+            println!("Bridge entities ({}):", bridges.len());
+            for (idx, bridge) in bridges.iter().enumerate() {
+                let communities = bridge
+                    .connected_communities
+                    .iter()
+                    .map(|cid| format!("#{cid}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                println!(
+                    "{}. {} [{}] (score={:.3}, cross_weight={:.2}, communities={})",
+                    idx + 1,
+                    bridge.name,
+                    bridge.entity_type.as_str(),
+                    bridge.bridge_score,
+                    bridge.cross_edge_weight,
+                    communities
+                );
+            }
+            Ok(())
+        }
+        GraphCommand::Temporal {
+            after,
+            before,
+            json,
+        } => {
+            let snapshot = graphrag::load_or_build_graph(paths)?;
+            let filtered = graphrag::graph::filter_graph_by_time_range(
+                &snapshot,
+                after.as_deref(),
+                before.as_deref(),
+            );
+            if json {
+                return print_json(&filtered);
+            }
+            println!(
+                "Temporal graph window (after={}, before={}): {} entities, {} edges, {} claims, {} communities",
+                after.as_deref().unwrap_or("*"),
+                before.as_deref().unwrap_or("*"),
+                filtered.entities.len(),
+                filtered.edges.len(),
+                filtered.claims.len(),
+                filtered.communities.len()
+            );
+            for entity in filtered.entities.iter().take(15) {
+                println!(
+                    "  * {} [{}] (degree={}, pagerank={:.4}, seen={}..{})",
+                    entity.name,
+                    entity.entity_type.as_str(),
+                    entity.degree,
+                    entity.pagerank,
+                    entity.first_seen,
+                    entity.last_seen
+                );
+            }
+            Ok(())
+        }
+        GraphCommand::Search {
+            query,
+            entity_type,
+            limit,
+            json,
+        } => {
+            let parsed_type = entity_type
+                .as_deref()
+                .map(parse_entity_type)
+                .transpose()?
+                .flatten();
+            let entities = graphrag::search_graph_entities(paths, &query, parsed_type, limit)?;
+            if json {
+                return print_json(&entities);
+            }
+            if entities.is_empty() {
+                println!("No matching entities found for '{query}'.");
+                return Ok(());
+            }
+            println!("Graph entities matching '{query}' ({}):", entities.len());
+            for (idx, entity) in entities.iter().enumerate() {
+                println!(
+                    "{}. {} [{}] (degree={}, mentions={}, pagerank={:.4})",
+                    idx + 1,
+                    entity.name,
+                    entity.entity_type.as_str(),
+                    entity.degree,
+                    entity.mention_count,
+                    entity.pagerank
+                );
+                if !entity.description.trim().is_empty() {
+                    println!(
+                        "   {}",
+                        one_line_snippet(&entity.description, SNIPPET_MAX_CHARS)
+                    );
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Dispatch Second Brain <-> Data Factory Bridge CLI subcommands.
+pub fn run_bridge_command(paths: &StorePaths, cmd: BridgeCommand) -> Result<()> {
+    paths.ensure_dirs()?;
+
+    match cmd {
+        BridgeCommand::ExportDataset {
+            format,
+            namespace,
+            max_examples,
+            val_ratio,
+            no_abstention,
+            out,
+            json,
+        } => {
+            let cfg = BrainDatasetExportConfig {
+                format: BrainDatasetFormat::parse_loose(&format),
+                namespace,
+                max_examples,
+                val_ratio,
+                include_abstention_negatives: !no_abstention,
+                output_dir: out,
+            };
+            let result = bridge::export_brain_dataset(paths, &cfg)?;
+            if json {
+                return print_json(&result);
+            }
+            println!(
+                "Exported {} dataset (recommended paradigm: {})",
+                result.format.as_str(),
+                result.recommended_paradigm
+            );
+            println!(
+                "Train: {} examples -> {}",
+                result.train_examples, result.train_path
+            );
+            println!(
+                "Val:   {} examples -> {}",
+                result.val_examples, result.val_path
+            );
+            for note in &result.notes_en {
+                println!("Note:  {note}");
+            }
+            Ok(())
+        }
+        BridgeCommand::ExportAll {
+            namespace,
+            max_per_format,
+            json,
+        } => {
+            let results =
+                bridge::datasets::export_all_brain_datasets(paths, namespace, max_per_format)?;
+            if json {
+                return print_json(&results);
+            }
+            if results.is_empty() {
+                println!("No datasets exported (no eligible Second Brain content found).");
+                return Ok(());
+            }
+            println!("Exported {} Second Brain dataset(s):", results.len());
+            for result in &results {
+                println!(
+                    "- {} (paradigm: {}): train={} ({}), val={} ({})",
+                    result.format.as_str(),
+                    result.recommended_paradigm,
+                    result.train_examples,
+                    result.train_path,
+                    result.val_examples,
+                    result.val_path
+                );
+            }
+            Ok(())
+        }
+        BridgeCommand::Eval {
+            mode,
+            top_k,
+            max_cases,
+            cases_file,
+            json,
+        } => {
+            let retrieval_mode = RetrievalMode::parse_loose(&mode);
+            let cases: Vec<RagEvalCase> = match cases_file {
+                Some(file_path) => {
+                    let raw = fs::read_to_string(&file_path)
+                        .with_context(|| format!("failed to read eval cases file {file_path}"))?;
+                    serde_json::from_str(&raw).with_context(|| {
+                        format!("failed to parse RagEvalCase JSON list in {file_path}")
+                    })?
+                }
+                None => bridge::generate_self_eval_cases(paths, max_cases)?,
+            };
+            let report = bridge::evaluate_rag_cases(paths, &cases, retrieval_mode, top_k)?;
+            if json {
+                return print_json(&report);
+            }
+            println!(
+                "RAG Evaluation [{}] (top_k={}, cases={})",
+                report.mode.as_str(),
+                report.top_k,
+                report.total_cases
+            );
+            println!(
+                "Retrieval: Recall@k={:.3}, Precision@k={:.3}, MRR={:.3}, NDCG@k={:.3}",
+                report.mean_recall_at_k,
+                report.mean_precision_at_k,
+                report.mean_mrr,
+                report.mean_ndcg_at_k
+            );
+            println!(
+                "Grounding: Faithfulness={:.3}, Relevance={:.3}, Citation={:.3}, GraphCoverage={:.3}",
+                report.mean_faithfulness,
+                report.mean_answer_relevance,
+                report.mean_citation_accuracy,
+                report.mean_graph_entity_coverage
+            );
+            println!("Evaluated: {}", report.evaluated_at);
+            Ok(())
+        }
+        BridgeCommand::CompareModes {
+            top_k,
+            max_cases,
+            json,
+        } => {
+            let cases = bridge::generate_self_eval_cases(paths, max_cases)?;
+            let report = bridge::eval::compare_retrieval_modes(paths, &cases, top_k)?;
+            if json {
+                return print_json(&report);
+            }
+            let best = report
+                .get("best_mode")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("unknown");
+            let total_cases = report
+                .get("total_cases")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0);
+            let effective_k = report
+                .get("top_k")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0);
+            println!(
+                "Retrieval Mode Comparison (top_k={effective_k}, cases={total_cases}, best={best}):"
+            );
+            if let Some(modes) = report.get("modes").and_then(serde_json::Value::as_array) {
+                for (idx, row) in modes.iter().enumerate() {
+                    let mode_name = row
+                        .get("mode")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("unknown");
+                    let composite = row
+                        .get("composite_score")
+                        .and_then(serde_json::Value::as_f64)
+                        .unwrap_or(0.0);
+                    let ndcg = row
+                        .get("mean_ndcg_at_k")
+                        .and_then(serde_json::Value::as_f64)
+                        .unwrap_or(0.0);
+                    let mrr = row
+                        .get("mean_mrr")
+                        .and_then(serde_json::Value::as_f64)
+                        .unwrap_or(0.0);
+                    let recall = row
+                        .get("mean_recall_at_k")
+                        .and_then(serde_json::Value::as_f64)
+                        .unwrap_or(0.0);
+                    let faith = row
+                        .get("mean_faithfulness")
+                        .and_then(serde_json::Value::as_f64)
+                        .unwrap_or(0.0);
+                    println!(
+                        "{}. {mode_name:<12} composite={composite:.3} (NDCG@k={ndcg:.3}, MRR={mrr:.3}, Recall@k={recall:.3}, Faith={faith:.3})",
+                        idx + 1
+                    );
+                }
+            }
+            Ok(())
+        }
+        BridgeCommand::ExportMcpSft {
+            namespace,
+            max_examples,
+            out,
+            json,
+        } => {
+            let out_dir = out.as_deref().map(Path::new);
+            let result = bridge::datasets::export_mcp_tool_calling_dataset(
+                paths,
+                namespace.as_deref(),
+                max_examples,
+                out_dir,
+            )?;
+            if json {
+                return print_json(&result);
+            }
+            println!(
+                "Exported {} dataset (recommended paradigm: {})",
+                result.format.as_str(),
+                result.recommended_paradigm
+            );
+            println!(
+                "Train: {} examples -> {}",
+                result.train_examples, result.train_path
+            );
+            println!(
+                "Val:   {} examples -> {}",
+                result.val_examples, result.val_path
+            );
+            for note in &result.notes_en {
+                println!("Note:  {note}");
+            }
+            Ok(())
+        }
+        BridgeCommand::Suite {
+            namespace,
+            max_per_format,
+            json,
+        } => {
+            let report = bridge::datasets::export_full_second_brain_suite(
+                paths,
+                namespace,
+                max_per_format,
+            )?;
+            if json {
+                return print_json(&report);
+            }
+            if report.results.is_empty() {
+                println!(
+                    "No suite datasets exported (no eligible Second Brain content found). Manifest: {}",
+                    report.manifest_path
+                );
+                return Ok(());
+            }
+            println!(
+                "Exported full Second Brain suite: {} track(s), {} train / {} val examples",
+                report.formats_exported, report.total_train_examples, report.total_val_examples
+            );
+            for result in &report.results {
+                println!(
+                    "- {} (paradigm: {}): train={} ({}), val={} ({})",
+                    result.format.as_str(),
+                    result.recommended_paradigm,
+                    result.train_examples,
+                    result.train_path,
+                    result.val_examples,
+                    result.val_path
+                );
+            }
+            println!("Manifest: {}", report.manifest_path);
+            Ok(())
+        }
+    }
+}
+
+fn parse_entity_type(raw: &str) -> Result<Option<EntityType>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("all") {
+        return Ok(None);
+    }
+    let normalized = trimmed.to_ascii_lowercase().replace('-', "_");
+    let parsed = match normalized.as_str() {
+        "concept" => EntityType::Concept,
+        "project" => EntityType::Project,
+        "file" => EntityType::File,
+        "symbol" => EntityType::Symbol,
+        "tool" => EntityType::Tool,
+        "model" => EntityType::Model,
+        "person" => EntityType::Person,
+        "decision" => EntityType::Decision,
+        "bug" => EntityType::Bug,
+        "tag" => EntityType::Tag,
+        "organization" | "org" => EntityType::Organization,
+        "url" => EntityType::Url,
+        other => bail!(
+            "unsupported entity_type '{other}'; expected one of: concept, project, file, symbol, tool, model, person, decision, bug, tag, organization, url"
+        ),
+    };
+    Ok(Some(parsed))
+}
+
+fn print_json<T: Serialize>(value: &T) -> Result<()> {
+    println!("{}", serde_json::to_string_pretty(value)?);
+    Ok(())
+}
+
+fn print_value_summary(value: &serde_json::Value) {
+    if let Some(map) = value.as_object() {
+        if map.is_empty() {
+            println!("  (empty)");
+            return;
+        }
+        for (key, val) in map {
+            match val {
+                serde_json::Value::String(s) => println!("  {key}: {s}"),
+                serde_json::Value::Number(n) => println!("  {key}: {n}"),
+                serde_json::Value::Bool(b) => println!("  {key}: {b}"),
+                serde_json::Value::Null => println!("  {key}: null"),
+                serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
+                    if let Ok(compact) = serde_json::to_string(val) {
+                        println!("  {key}: {compact}");
+                    }
+                }
+            }
+        }
+    } else if let Ok(pretty) = serde_json::to_string_pretty(value) {
+        println!("{pretty}");
+    }
+}
+
+fn format_list_or_none(items: &[String]) -> String {
+    if items.is_empty() {
+        "none".to_string()
+    } else {
+        items.join(", ")
+    }
+}
+
+fn one_line_snippet(text: &str, max_chars: usize) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= max_chars {
+        return collapsed;
+    }
+    let prefix = truncate_chars(&collapsed, max_chars);
+    format!("{}…", prefix.trim_end())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::{CommandFactory, Parser};
+    use tempfile::tempdir;
+
+    #[derive(Parser, Debug)]
+    struct TestCli {
+        #[command(subcommand)]
+        cmd: TestRoot,
+    }
+
+    #[derive(Subcommand, Debug)]
+    enum TestRoot {
+        Brain {
+            #[command(subcommand)]
+            cmd: BrainCommand,
+        },
+        Rag {
+            #[command(subcommand)]
+            cmd: RagCommand,
+        },
+        Graph {
+            #[command(subcommand)]
+            cmd: GraphCommand,
+        },
+        Bridge {
+            #[command(subcommand)]
+            cmd: BridgeCommand,
+        },
+    }
+
+    fn seed_note(dir: &Path, filename: &str, body: &str) -> String {
+        let note_path = dir.join(filename);
+        fs::write(&note_path, body).unwrap();
+        note_path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn test_clap_subcommand_definitions_and_defaults() {
+        TestCli::command().debug_assert();
+
+        let parsed = TestCli::try_parse_from([
+            "panyaforge",
+            "brain",
+            "remember",
+            "Use hybrid BM25 + vector retrieval",
+            "--tags",
+            "rag",
+            "--tags",
+            "rust",
+            "--pin",
+        ])
+        .unwrap();
+        match parsed.cmd {
+            TestRoot::Brain {
+                cmd:
+                    BrainCommand::Remember {
+                        content,
+                        kind,
+                        namespace,
+                        tags,
+                        pin,
+                        json,
+                        ..
+                    },
+            } => {
+                assert_eq!(content, "Use hybrid BM25 + vector retrieval");
+                assert_eq!(kind, "semantic");
+                assert_eq!(namespace, "default");
+                assert_eq!(tags, vec!["rag", "rust"]);
+                assert!(pin);
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed command: {other:?}"),
+        }
+
+        let parsed_rag =
+            TestCli::try_parse_from(["panyaforge", "rag", "query", "GraphRAG"]).unwrap();
+        match parsed_rag.cmd {
+            TestRoot::Rag {
+                cmd:
+                    RagCommand::Query {
+                        query,
+                        mode,
+                        top_k,
+                        budget,
+                        pack_only,
+                        ..
+                    },
+            } => {
+                assert_eq!(query, "GraphRAG");
+                assert_eq!(mode, "hybrid");
+                assert_eq!(top_k, 8);
+                assert_eq!(budget, 2048);
+                assert!(!pack_only);
+            }
+            other => panic!("unexpected parsed rag command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_run_brain_command_end_to_end() {
+        let dir = tempdir().unwrap();
+        let store_dir = dir.path().join("store");
+        let notes_dir = dir.path().join("notes");
+        fs::create_dir_all(&notes_dir).unwrap();
+        let paths = StorePaths::from_root(store_dir);
+
+        run_brain_command(
+            &paths,
+            BrainCommand::Remember {
+                content: "PanyaForge uses Rust for Hybrid RAG and GraphRAG.".to_string(),
+                title: Some("PanyaForge Stack".to_string()),
+                kind: "decision".to_string(),
+                namespace: "engineering".to_string(),
+                tags: vec!["rust".to_string(), "rag".to_string()],
+                agent: Some("claude".to_string()),
+                importance: Some(0.9),
+                pin: false,
+                ttl_days: None,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        let memories = brain::load_all_memories(&paths).unwrap();
+        assert_eq!(memories.len(), 1);
+        let mem_id = memories[0].id.clone();
+        assert!(!memories[0].pinned);
+
+        run_brain_command(
+            &paths,
+            BrainCommand::Pin {
+                id: mem_id.clone(),
+                unpin: false,
+                json: true,
+            },
+        )
+        .unwrap();
+        assert!(brain::load_all_memories(&paths).unwrap()[0].pinned);
+
+        run_brain_command(
+            &paths,
+            BrainCommand::Pin {
+                id: mem_id.clone(),
+                unpin: true,
+                json: false,
+            },
+        )
+        .unwrap();
+        assert!(!brain::load_all_memories(&paths).unwrap()[0].pinned);
+
+        run_brain_command(
+            &paths,
+            BrainCommand::Recall {
+                query: "Hybrid RAG".to_string(),
+                namespace: Some("engineering".to_string()),
+                kind: Some("decision".to_string()),
+                top_k: 5,
+                pinned_only: false,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        let note = seed_note(
+            &notes_dir,
+            "architecture.md",
+            "# Architecture\n\nPanyaForge connects Second Brain memories with GraphRAG and vLLM.",
+        );
+        run_brain_command(
+            &paths,
+            BrainCommand::Ingest {
+                path: vec![note],
+                namespace: "engineering".to_string(),
+                no_sessions: true,
+                no_memories: false,
+                no_ocr_asr: true,
+                force: false,
+                skip_rag: false,
+                skip_graph: false,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        assert!(!brain::load_documents(&paths).unwrap().is_empty());
+        assert!(rag::load_stats(&paths).is_some());
+
+        run_brain_command(
+            &paths,
+            BrainCommand::Timeline {
+                namespace: Some("engineering".to_string()),
+                limit: 10,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        run_brain_command(&paths, BrainCommand::Status { json: false }).unwrap();
+        run_brain_command(&paths, BrainCommand::Status { json: true }).unwrap();
+
+        run_brain_command(
+            &paths,
+            BrainCommand::Forget {
+                id: mem_id,
+                json: true,
+            },
+        )
+        .unwrap();
+        assert!(brain::load_all_memories(&paths).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_run_rag_command_index_and_query() {
+        let dir = tempdir().unwrap();
+        let store_dir = dir.path().join("store");
+        let notes_dir = dir.path().join("notes");
+        fs::create_dir_all(&notes_dir).unwrap();
+        let paths = StorePaths::from_root(store_dir);
+
+        let note = seed_note(
+            &notes_dir,
+            "rag_guide.md",
+            "# Hybrid RAG Guide\n\nOkapi BM25F combined with local vector hashing and RRF fusion.",
+        );
+        run_brain_command(
+            &paths,
+            BrainCommand::Ingest {
+                path: vec![note],
+                namespace: "docs".to_string(),
+                no_sessions: true,
+                no_memories: true,
+                no_ocr_asr: true,
+                force: false,
+                skip_rag: true,
+                skip_graph: true,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        run_rag_command(
+            &paths,
+            RagCommand::Index {
+                provider: "local_hash".to_string(),
+                dim: 128,
+                endpoint: None,
+                model: None,
+                json: true,
+            },
+        )
+        .await
+        .unwrap();
+
+        let stats = rag::load_stats(&paths).expect("rag stats should exist");
+        assert_eq!(stats.embedding_dim, 128);
+        assert!(stats.chunks_indexed >= 1);
+
+        run_rag_command(
+            &paths,
+            RagCommand::Query {
+                query: "BM25F RRF fusion".to_string(),
+                mode: "hybrid".to_string(),
+                top_k: 4,
+                namespace: Some("docs".to_string()),
+                source: None,
+                budget: 512,
+                pack_only: false,
+                json: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        run_rag_command(
+            &paths,
+            RagCommand::Query {
+                query: "BM25F".to_string(),
+                mode: "bm25".to_string(),
+                top_k: 2,
+                namespace: None,
+                source: None,
+                budget: 256,
+                pack_only: true,
+                json: false,
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    #[test]
+    fn test_run_graph_command_end_to_end() {
+        let dir = tempdir().unwrap();
+        let store_dir = dir.path().join("store");
+        let notes_dir = dir.path().join("notes");
+        fs::create_dir_all(&notes_dir).unwrap();
+        let paths = StorePaths::from_root(store_dir);
+
+        let note = seed_note(
+            &notes_dir,
+            "graph_notes.md",
+            "# Knowledge Graph\n\nPanyaForge implements GraphRAG and serves models with vLLM.\nGraphRAG integrates with [[Second Brain]] and [[vLLM]].",
+        );
+        run_brain_command(
+            &paths,
+            BrainCommand::Ingest {
+                path: vec![note],
+                namespace: "default".to_string(),
+                no_sessions: true,
+                no_memories: true,
+                no_ocr_asr: true,
+                force: false,
+                skip_rag: true,
+                skip_graph: true,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        run_graph_command(&paths, GraphCommand::Build { json: false }).unwrap();
+        run_graph_command(
+            &paths,
+            GraphCommand::Query {
+                query: "PanyaForge GraphRAG vLLM".to_string(),
+                mode: "hybrid".to_string(),
+                top_k: 5,
+                hops: 2,
+                namespace: None,
+                json: false,
+            },
+        )
+        .unwrap();
+        run_graph_command(
+            &paths,
+            GraphCommand::Neighbors {
+                entity: "PanyaForge".to_string(),
+                hops: 2,
+                max_nodes: 20,
+                json: false,
+            },
+        )
+        .unwrap();
+        run_graph_command(
+            &paths,
+            GraphCommand::Path {
+                from: "PanyaForge".to_string(),
+                to: "vLLM".to_string(),
+                max_hops: 4,
+                json: false,
+            },
+        )
+        .unwrap();
+        run_graph_command(
+            &paths,
+            GraphCommand::Communities {
+                limit: 8,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        let mermaid_out = dir.path().join("exports/graph.mmd");
+        run_graph_command(
+            &paths,
+            GraphCommand::Export {
+                format: "mermaid".to_string(),
+                max_nodes: 40,
+                out: Some(mermaid_out.to_string_lossy().into_owned()),
+            },
+        )
+        .unwrap();
+        assert!(fs::read_to_string(&mermaid_out)
+            .unwrap()
+            .starts_with("flowchart LR"));
+
+        let graphml_out = dir.path().join("exports/graph.graphml");
+        run_graph_command(
+            &paths,
+            GraphCommand::Export {
+                format: "graphml".to_string(),
+                max_nodes: 40,
+                out: Some(graphml_out.to_string_lossy().into_owned()),
+            },
+        )
+        .unwrap();
+        assert!(fs::read_to_string(&graphml_out)
+            .unwrap()
+            .contains("<graphml"));
+
+        let bad_export = run_graph_command(
+            &paths,
+            GraphCommand::Export {
+                format: "dot".to_string(),
+                max_nodes: 10,
+                out: None,
+            },
+        );
+        assert!(bad_export.is_err());
+    }
+
+    #[test]
+    fn test_run_bridge_command_export_and_eval() {
+        let dir = tempdir().unwrap();
+        let store_dir = dir.path().join("store");
+        let notes_dir = dir.path().join("notes");
+        fs::create_dir_all(&notes_dir).unwrap();
+        let paths = StorePaths::from_root(store_dir);
+
+        let note = seed_note(
+            &notes_dir,
+            "deployment.md",
+            "# Local Serving\n\nPanyaForge supports MLX on Apple Silicon and vLLM on CUDA GPUs for local inference.",
+        );
+        run_brain_command(
+            &paths,
+            BrainCommand::Ingest {
+                path: vec![note],
+                namespace: "default".to_string(),
+                no_sessions: true,
+                no_memories: true,
+                no_ocr_asr: true,
+                force: false,
+                skip_rag: false,
+                skip_graph: true,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        let out_dir = dir.path().join("bridge_export");
+        run_bridge_command(
+            &paths,
+            BridgeCommand::ExportDataset {
+                format: "rag_sft".to_string(),
+                namespace: Some("default".to_string()),
+                max_examples: 20,
+                val_ratio: 0.2,
+                no_abstention: false,
+                out: Some(out_dir.to_string_lossy().into_owned()),
+                json: false,
+            },
+        )
+        .unwrap();
+        assert!(out_dir.join("train.jsonl").is_file());
+
+        run_bridge_command(
+            &paths,
+            BridgeCommand::Eval {
+                mode: "hybrid".to_string(),
+                top_k: 5,
+                max_cases: 5,
+                cases_file: None,
+                json: false,
+            },
+        )
+        .unwrap();
+        assert!(paths.evals.join("latest_rag_eval.json").is_file());
+
+        let custom_cases_path = dir.path().join("cases.json");
+        let cases = vec![RagEvalCase {
+            query: "MLX Apple Silicon vLLM".to_string(),
+            expected_doc_ids: Vec::new(),
+            expected_keywords: vec!["mlx".to_string(), "vllm".to_string()],
+            reference_answer: Some(
+                "PanyaForge supports MLX on Apple Silicon and vLLM on CUDA GPUs.".to_string(),
+            ),
+            candidate_answer: None,
+        }];
+        fs::write(
+            &custom_cases_path,
+            serde_json::to_string_pretty(&cases).unwrap(),
+        )
+        .unwrap();
+
+        run_bridge_command(
+            &paths,
+            BridgeCommand::Eval {
+                mode: "bm25".to_string(),
+                top_k: 3,
+                max_cases: 5,
+                cases_file: Some(custom_cases_path.to_string_lossy().into_owned()),
+                json: true,
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn test_clap_sync_prune_health_export_all_parsing() {
+        TestCli::command().debug_assert();
+
+        let parsed_sync = TestCli::try_parse_from([
+            "panyaforge",
+            "brain",
+            "sync",
+            "--path",
+            "/tmp/notes",
+            "--path",
+            "/tmp/docs",
+            "--force",
+        ])
+        .unwrap();
+        match parsed_sync.cmd {
+            TestRoot::Brain {
+                cmd:
+                    BrainCommand::Sync {
+                        path,
+                        namespace,
+                        force,
+                        json,
+                    },
+            } => {
+                assert_eq!(path, vec!["/tmp/notes", "/tmp/docs"]);
+                assert_eq!(namespace, "default");
+                assert!(force);
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed sync command: {other:?}"),
+        }
+
+        let parsed_prune =
+            TestCli::try_parse_from(["panyaforge", "brain", "prune", "--json"]).unwrap();
+        match parsed_prune.cmd {
+            TestRoot::Brain {
+                cmd: BrainCommand::Prune { json },
+            } => assert!(json),
+            other => panic!("unexpected parsed prune command: {other:?}"),
+        }
+
+        let parsed_health = TestCli::try_parse_from(["panyaforge", "graph", "health"]).unwrap();
+        match parsed_health.cmd {
+            TestRoot::Graph {
+                cmd: GraphCommand::Health { json },
+            } => assert!(!json),
+            other => panic!("unexpected parsed health command: {other:?}"),
+        }
+
+        let parsed_export_all =
+            TestCli::try_parse_from(["panyaforge", "bridge", "export-all"]).unwrap();
+        match parsed_export_all.cmd {
+            TestRoot::Bridge {
+                cmd:
+                    BridgeCommand::ExportAll {
+                        namespace,
+                        max_per_format,
+                        json,
+                    },
+            } => {
+                assert!(namespace.is_none());
+                assert_eq!(max_per_format, 300);
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed export-all command: {other:?}"),
+        }
+
+        let parsed_export_all_custom = TestCli::try_parse_from([
+            "panyaforge",
+            "bridge",
+            "export-all",
+            "--namespace",
+            "engineering",
+            "--max-per-format",
+            "120",
+            "--json",
+        ])
+        .unwrap();
+        match parsed_export_all_custom.cmd {
+            TestRoot::Bridge {
+                cmd:
+                    BridgeCommand::ExportAll {
+                        namespace,
+                        max_per_format,
+                        json,
+                    },
+            } => {
+                assert_eq!(namespace.as_deref(), Some("engineering"));
+                assert_eq!(max_per_format, 120);
+                assert!(json);
+            }
+            other => panic!("unexpected parsed custom export-all command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_run_brain_sync_and_prune_commands() {
+        let dir = tempdir().unwrap();
+        let store_dir = dir.path().join("store");
+        let notes_dir = dir.path().join("notes");
+        fs::create_dir_all(&notes_dir).unwrap();
+        let paths = StorePaths::from_root(store_dir);
+
+        let synced_note = seed_note(
+            &notes_dir,
+            "sync_overview.md",
+            "# Sync Overview\n\nPanyaForge synchronizes Second Brain documents, Hybrid RAG, and GraphRAG.",
+        );
+        let canon_note = fs::canonicalize(&synced_note)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        run_brain_command(
+            &paths,
+            BrainCommand::Sync {
+                path: vec![synced_note.clone()],
+                namespace: "engineering".to_string(),
+                force: false,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        assert!(brain::load_documents(&paths)
+            .unwrap()
+            .iter()
+            .any(|doc| doc.source_path.as_deref() == Some(canon_note.as_str())));
+
+        run_brain_command(
+            &paths,
+            BrainCommand::Sync {
+                path: vec![synced_note.clone()],
+                namespace: "engineering".to_string(),
+                force: true,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        fs::remove_file(&synced_note).unwrap();
+        run_brain_command(&paths, BrainCommand::Prune { json: false }).unwrap();
+        assert!(!brain::load_documents(&paths)
+            .unwrap()
+            .iter()
+            .any(|doc| doc.source_path.as_deref() == Some(canon_note.as_str())));
+
+        run_brain_command(&paths, BrainCommand::Prune { json: true }).unwrap();
+    }
+
+    #[test]
+    fn test_run_graph_health_and_bridge_export_all_commands() {
+        let dir = tempdir().unwrap();
+        let store_dir = dir.path().join("store");
+        let notes_dir = dir.path().join("notes");
+        fs::create_dir_all(&notes_dir).unwrap();
+        let paths = StorePaths::from_root(store_dir);
+
+        run_brain_command(
+            &paths,
+            BrainCommand::Remember {
+                content: "Always run hybrid RAG and GraphRAG health checks before exporting datasets."
+                    .to_string(),
+                title: Some("Dataset Export Rule".to_string()),
+                kind: "decision".to_string(),
+                namespace: "default".to_string(),
+                tags: vec!["rag".to_string(), "graph".to_string()],
+                agent: Some("codex".to_string()),
+                importance: Some(0.9),
+                pin: true,
+                ttl_days: None,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        let note = seed_note(
+            &notes_dir,
+            "bridge_graph.md",
+            "# Bridge & Graph\n\nPanyaForge connects [[Second Brain]] with [[GraphRAG]] and serves fine-tuned models on [[vLLM]] and [[MLX]].",
+        );
+        run_brain_command(
+            &paths,
+            BrainCommand::Ingest {
+                path: vec![note],
+                namespace: "default".to_string(),
+                no_sessions: true,
+                no_memories: false,
+                no_ocr_asr: true,
+                force: false,
+                skip_rag: false,
+                skip_graph: false,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        run_graph_command(&paths, GraphCommand::Health { json: false }).unwrap();
+        run_graph_command(&paths, GraphCommand::Health { json: true }).unwrap();
+
+        run_bridge_command(
+            &paths,
+            BridgeCommand::ExportAll {
+                namespace: Some("default".to_string()),
+                max_per_format: 50,
+                json: false,
+            },
+        )
+        .unwrap();
+        assert!(paths.exports.join("brain_rag_sft").join("train.jsonl").is_file());
+        assert!(paths
+            .exports
+            .join("brain_memory_sft")
+            .join("train.jsonl")
+            .is_file());
+
+        run_bridge_command(
+            &paths,
+            BridgeCommand::ExportAll {
+                namespace: None,
+                max_per_format: 50,
+                json: true,
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn test_clap_phase14_subcommands_parsing() {
+        TestCli::command().debug_assert();
+
+        let parsed_conflicts =
+            TestCli::try_parse_from(["panyaforge", "brain", "conflicts"]).unwrap();
+        match parsed_conflicts.cmd {
+            TestRoot::Brain {
+                cmd:
+                    BrainCommand::Conflicts {
+                        namespace,
+                        threshold,
+                        json,
+                    },
+            } => {
+                assert!(namespace.is_none());
+                assert!((threshold - 0.55).abs() < 1e-9);
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed conflicts command: {other:?}"),
+        }
+
+        let parsed_conflicts_custom = TestCli::try_parse_from([
+            "panyaforge",
+            "brain",
+            "conflicts",
+            "--namespace",
+            "engineering",
+            "--threshold",
+            "0.7",
+            "--json",
+        ])
+        .unwrap();
+        match parsed_conflicts_custom.cmd {
+            TestRoot::Brain {
+                cmd:
+                    BrainCommand::Conflicts {
+                        namespace,
+                        threshold,
+                        json,
+                    },
+            } => {
+                assert_eq!(namespace.as_deref(), Some("engineering"));
+                assert!((threshold - 0.7).abs() < 1e-9);
+                assert!(json);
+            }
+            other => panic!("unexpected parsed custom conflicts command: {other:?}"),
+        }
+
+        let parsed_export_md = TestCli::try_parse_from([
+            "panyaforge",
+            "brain",
+            "export-md",
+            "--namespace",
+            "engineering",
+            "--out",
+            "/tmp/memories.md",
+        ])
+        .unwrap();
+        match parsed_export_md.cmd {
+            TestRoot::Brain {
+                cmd: BrainCommand::ExportMd { namespace, out },
+            } => {
+                assert_eq!(namespace.as_deref(), Some("engineering"));
+                assert_eq!(out.as_deref(), Some("/tmp/memories.md"));
+            }
+            other => panic!("unexpected parsed export-md command: {other:?}"),
+        }
+
+        let parsed_backup = TestCli::try_parse_from([
+            "panyaforge",
+            "brain",
+            "backup",
+            "--out",
+            "/tmp/brain-backup.json",
+            "--json",
+        ])
+        .unwrap();
+        match parsed_backup.cmd {
+            TestRoot::Brain {
+                cmd: BrainCommand::Backup { out, json },
+            } => {
+                assert_eq!(out, "/tmp/brain-backup.json");
+                assert!(json);
+            }
+            other => panic!("unexpected parsed backup command: {other:?}"),
+        }
+
+        let parsed_restore = TestCli::try_parse_from([
+            "panyaforge",
+            "brain",
+            "restore",
+            "--file",
+            "/tmp/brain-backup.json",
+        ])
+        .unwrap();
+        match parsed_restore.cmd {
+            TestRoot::Brain {
+                cmd: BrainCommand::Restore { file, json },
+            } => {
+                assert_eq!(file, "/tmp/brain-backup.json");
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed restore command: {other:?}"),
+        }
+
+        let parsed_bridges = TestCli::try_parse_from(["panyaforge", "graph", "bridges"]).unwrap();
+        match parsed_bridges.cmd {
+            TestRoot::Graph {
+                cmd: GraphCommand::Bridges { limit, json },
+            } => {
+                assert_eq!(limit, 15);
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed bridges command: {other:?}"),
+        }
+
+        let parsed_temporal = TestCli::try_parse_from([
+            "panyaforge",
+            "graph",
+            "temporal",
+            "--after",
+            "2026-01-01T00:00:00Z",
+            "--before",
+            "2026-12-31T23:59:59Z",
+            "--json",
+        ])
+        .unwrap();
+        match parsed_temporal.cmd {
+            TestRoot::Graph {
+                cmd:
+                    GraphCommand::Temporal {
+                        after,
+                        before,
+                        json,
+                    },
+            } => {
+                assert_eq!(after.as_deref(), Some("2026-01-01T00:00:00Z"));
+                assert_eq!(before.as_deref(), Some("2026-12-31T23:59:59Z"));
+                assert!(json);
+            }
+            other => panic!("unexpected parsed temporal command: {other:?}"),
+        }
+
+        let parsed_compare =
+            TestCli::try_parse_from(["panyaforge", "bridge", "compare-modes"]).unwrap();
+        match parsed_compare.cmd {
+            TestRoot::Bridge {
+                cmd:
+                    BridgeCommand::CompareModes {
+                        top_k,
+                        max_cases,
+                        json,
+                    },
+            } => {
+                assert_eq!(top_k, 5);
+                assert_eq!(max_cases, 12);
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed compare-modes command: {other:?}"),
+        }
+
+        let parsed_mcp_sft = TestCli::try_parse_from([
+            "panyaforge",
+            "bridge",
+            "export-mcp-sft",
+            "--namespace",
+            "engineering",
+            "--max-examples",
+            "120",
+            "--out",
+            "/tmp/mcp-sft",
+            "--json",
+        ])
+        .unwrap();
+        match parsed_mcp_sft.cmd {
+            TestRoot::Bridge {
+                cmd:
+                    BridgeCommand::ExportMcpSft {
+                        namespace,
+                        max_examples,
+                        out,
+                        json,
+                    },
+            } => {
+                assert_eq!(namespace.as_deref(), Some("engineering"));
+                assert_eq!(max_examples, 120);
+                assert_eq!(out.as_deref(), Some("/tmp/mcp-sft"));
+                assert!(json);
+            }
+            other => panic!("unexpected parsed export-mcp-sft command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_run_brain_conflicts_export_md_backup_restore_commands() {
+        let dir = tempdir().unwrap();
+        let store_a = dir.path().join("store_a");
+        let store_b = dir.path().join("store_b");
+        let notes_dir = dir.path().join("notes");
+        fs::create_dir_all(&notes_dir).unwrap();
+        let paths_a = StorePaths::from_root(store_a);
+        let paths_b = StorePaths::from_root(store_b);
+
+        run_brain_command(
+            &paths_a,
+            BrainCommand::Remember {
+                content: "Always use hybrid BM25 retrieval for PanyaForge production search."
+                    .to_string(),
+                title: Some("Search Policy Positive".to_string()),
+                kind: "decision".to_string(),
+                namespace: "engineering".to_string(),
+                tags: vec!["rag".to_string()],
+                agent: Some("claude".to_string()),
+                importance: Some(0.9),
+                pin: true,
+                ttl_days: None,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        run_brain_command(
+            &paths_a,
+            BrainCommand::Remember {
+                content: "Never use hybrid BM25 retrieval for PanyaForge production search."
+                    .to_string(),
+                title: Some("Search Policy Negative".to_string()),
+                kind: "decision".to_string(),
+                namespace: "engineering".to_string(),
+                tags: vec!["rag".to_string()],
+                agent: Some("codex".to_string()),
+                importance: Some(0.85),
+                pin: false,
+                ttl_days: None,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        let note = seed_note(
+            &notes_dir,
+            "backup_note.md",
+            "# Backup Guide\n\nPanyaForge exports secret-redacted Second Brain bundles.",
+        );
+        run_brain_command(
+            &paths_a,
+            BrainCommand::Ingest {
+                path: vec![note],
+                namespace: "engineering".to_string(),
+                no_sessions: true,
+                no_memories: false,
+                no_ocr_asr: true,
+                force: false,
+                skip_rag: true,
+                skip_graph: true,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        run_brain_command(
+            &paths_a,
+            BrainCommand::Conflicts {
+                namespace: Some("engineering".to_string()),
+                threshold: 0.55,
+                json: false,
+            },
+        )
+        .unwrap();
+        run_brain_command(
+            &paths_a,
+            BrainCommand::Conflicts {
+                namespace: None,
+                threshold: 0.55,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        run_brain_command(
+            &paths_a,
+            BrainCommand::ExportMd {
+                namespace: Some("engineering".to_string()),
+                out: None,
+            },
+        )
+        .unwrap();
+
+        let md_out = dir.path().join("exports/memories.md");
+        run_brain_command(
+            &paths_a,
+            BrainCommand::ExportMd {
+                namespace: Some("engineering".to_string()),
+                out: Some(md_out.to_string_lossy().into_owned()),
+            },
+        )
+        .unwrap();
+        let exported_md = fs::read_to_string(&md_out).unwrap();
+        assert!(exported_md.starts_with("---"));
+        assert!(exported_md.contains("Search Policy Positive"));
+
+        let backup_out = dir.path().join("exports/brain_backup.json");
+        run_brain_command(
+            &paths_a,
+            BrainCommand::Backup {
+                out: backup_out.to_string_lossy().into_owned(),
+                json: false,
+            },
+        )
+        .unwrap();
+        assert!(backup_out.is_file());
+
+        run_brain_command(
+            &paths_a,
+            BrainCommand::Backup {
+                out: backup_out.to_string_lossy().into_owned(),
+                json: true,
+            },
+        )
+        .unwrap();
+
+        run_brain_command(
+            &paths_b,
+            BrainCommand::Restore {
+                file: backup_out.to_string_lossy().into_owned(),
+                json: false,
+            },
+        )
+        .unwrap();
+        assert!(brain::load_all_memories(&paths_b).unwrap().len() >= 2);
+        assert!(!brain::load_documents(&paths_b).unwrap().is_empty());
+
+        run_brain_command(
+            &paths_b,
+            BrainCommand::Restore {
+                file: backup_out.to_string_lossy().into_owned(),
+                json: true,
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn test_run_graph_bridges_and_temporal_commands() {
+        let dir = tempdir().unwrap();
+        let store_dir = dir.path().join("store");
+        let notes_dir = dir.path().join("notes");
+        fs::create_dir_all(&notes_dir).unwrap();
+        let paths = StorePaths::from_root(store_dir);
+
+        let note = seed_note(
+            &notes_dir,
+            "temporal_bridges.md",
+            "# Architecture\n\n[[PanyaForge]] connects [[Hybrid RAG]] with [[GraphRAG]] and deploys via [[vLLM]] and [[MLX]].",
+        );
+        run_brain_command(
+            &paths,
+            BrainCommand::Ingest {
+                path: vec![note],
+                namespace: "default".to_string(),
+                no_sessions: true,
+                no_memories: true,
+                no_ocr_asr: true,
+                force: false,
+                skip_rag: true,
+                skip_graph: false,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        run_graph_command(
+            &paths,
+            GraphCommand::Bridges {
+                limit: 15,
+                json: false,
+            },
+        )
+        .unwrap();
+        run_graph_command(
+            &paths,
+            GraphCommand::Bridges {
+                limit: 5,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        run_graph_command(
+            &paths,
+            GraphCommand::Temporal {
+                after: None,
+                before: None,
+                json: false,
+            },
+        )
+        .unwrap();
+        run_graph_command(
+            &paths,
+            GraphCommand::Temporal {
+                after: Some("2020-01-01T00:00:00Z".to_string()),
+                before: Some("2099-01-01T00:00:00Z".to_string()),
+                json: true,
+            },
+        )
+        .unwrap();
+        run_graph_command(
+            &paths,
+            GraphCommand::Temporal {
+                after: Some("2099-01-01T00:00:00Z".to_string()),
+                before: None,
+                json: false,
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn test_run_bridge_compare_modes_and_export_mcp_sft_commands() {
+        let dir = tempdir().unwrap();
+        let store_dir = dir.path().join("store");
+        let notes_dir = dir.path().join("notes");
+        fs::create_dir_all(&notes_dir).unwrap();
+        let paths = StorePaths::from_root(store_dir);
+
+        run_brain_command(
+            &paths,
+            BrainCommand::Remember {
+                content: "Prefer Rust for low-latency Second Brain retrieval and GraphRAG indexing."
+                    .to_string(),
+                title: Some("Rust Retrieval Preference".to_string()),
+                kind: "preference".to_string(),
+                namespace: "default".to_string(),
+                tags: vec!["rust".to_string(), "graphrag".to_string()],
+                agent: Some("claude".to_string()),
+                importance: Some(0.9),
+                pin: true,
+                ttl_days: None,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        let note = seed_note(
+            &notes_dir,
+            "mcp_bridge.md",
+            "# Agentic Retrieval\n\n[[PanyaForge]] integrates [[Second Brain]], [[Hybrid RAG]], and [[GraphRAG]] for local fine-tuning with [[MLX]] and [[vLLM]].",
+        );
+        run_brain_command(
+            &paths,
+            BrainCommand::Ingest {
+                path: vec![note],
+                namespace: "default".to_string(),
+                no_sessions: true,
+                no_memories: false,
+                no_ocr_asr: true,
+                force: false,
+                skip_rag: false,
+                skip_graph: false,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        run_bridge_command(
+            &paths,
+            BridgeCommand::CompareModes {
+                top_k: 5,
+                max_cases: 4,
+                json: false,
+            },
+        )
+        .unwrap();
+        run_bridge_command(
+            &paths,
+            BridgeCommand::CompareModes {
+                top_k: 3,
+                max_cases: 4,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        let custom_out = dir.path().join("mcp_sft_custom");
+        run_bridge_command(
+            &paths,
+            BridgeCommand::ExportMcpSft {
+                namespace: Some("default".to_string()),
+                max_examples: 50,
+                out: Some(custom_out.to_string_lossy().into_owned()),
+                json: false,
+            },
+        )
+        .unwrap();
+        assert!(custom_out.join("train.jsonl").is_file());
+        assert!(custom_out.join("val.jsonl").is_file());
+
+        run_bridge_command(
+            &paths,
+            BridgeCommand::ExportMcpSft {
+                namespace: None,
+                max_examples: 50,
+                out: None,
+                json: true,
+            },
+        )
+        .unwrap();
+        assert!(paths
+            .exports
+            .join("brain_mcp_tool_calling")
+            .join("train.jsonl")
+            .is_file());
+    }
+
+    #[test]
+    fn test_clap_phase16_subcommands_parsing_and_defaults() {
+        TestCli::command().debug_assert();
+
+        let parsed_update_default =
+            TestCli::try_parse_from(["panyaforge", "brain", "update", "mem-123"]).unwrap();
+        match parsed_update_default.cmd {
+            TestRoot::Brain {
+                cmd:
+                    BrainCommand::Update {
+                        id,
+                        content,
+                        title,
+                        kind,
+                        namespace,
+                        tags,
+                        importance,
+                        pin,
+                        json,
+                    },
+            } => {
+                assert_eq!(id, "mem-123");
+                assert!(content.is_none());
+                assert!(title.is_none());
+                assert!(kind.is_none());
+                assert!(namespace.is_none());
+                assert!(tags.is_none());
+                assert!(importance.is_none());
+                assert!(pin.is_none());
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed default update command: {other:?}"),
+        }
+
+        let parsed_update_custom = TestCli::try_parse_from([
+            "panyaforge",
+            "brain",
+            "update",
+            "mem-456",
+            "--content",
+            "Updated hybrid search strategy",
+            "--title",
+            "Search v2",
+            "--kind",
+            "decision",
+            "--namespace",
+            "engineering",
+            "--tags",
+            "rust",
+            "--tags",
+            "rag",
+            "--importance",
+            "0.95",
+            "--pin",
+            "true",
+            "--json",
+        ])
+        .unwrap();
+        match parsed_update_custom.cmd {
+            TestRoot::Brain {
+                cmd:
+                    BrainCommand::Update {
+                        id,
+                        content,
+                        title,
+                        kind,
+                        namespace,
+                        tags,
+                        importance,
+                        pin,
+                        json,
+                    },
+            } => {
+                assert_eq!(id, "mem-456");
+                assert_eq!(content.as_deref(), Some("Updated hybrid search strategy"));
+                assert_eq!(title.as_deref(), Some("Search v2"));
+                assert_eq!(kind.as_deref(), Some("decision"));
+                assert_eq!(namespace.as_deref(), Some("engineering"));
+                assert_eq!(tags, Some(vec!["rust".to_string(), "rag".to_string()]));
+                assert!((importance.unwrap() - 0.95).abs() < 1e-6);
+                assert_eq!(pin, Some(true));
+                assert!(json);
+            }
+            other => panic!("unexpected parsed custom update command: {other:?}"),
+        }
+
+        let parsed_suggest_default =
+            TestCli::try_parse_from(["panyaforge", "rag", "suggest"]).unwrap();
+        match parsed_suggest_default.cmd {
+            TestRoot::Rag {
+                cmd:
+                    RagCommand::Suggest {
+                        prefix,
+                        limit,
+                        json,
+                    },
+            } => {
+                assert_eq!(prefix, "");
+                assert_eq!(limit, 15);
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed default suggest command: {other:?}"),
+        }
+
+        let parsed_suggest_custom = TestCli::try_parse_from([
+            "panyaforge",
+            "rag",
+            "suggest",
+            "panya",
+            "--limit",
+            "5",
+            "--json",
+        ])
+        .unwrap();
+        match parsed_suggest_custom.cmd {
+            TestRoot::Rag {
+                cmd:
+                    RagCommand::Suggest {
+                        prefix,
+                        limit,
+                        json,
+                    },
+            } => {
+                assert_eq!(prefix, "panya");
+                assert_eq!(limit, 5);
+                assert!(json);
+            }
+            other => panic!("unexpected parsed custom suggest command: {other:?}"),
+        }
+
+        let parsed_search_default =
+            TestCli::try_parse_from(["panyaforge", "graph", "search", "PanyaForge"]).unwrap();
+        match parsed_search_default.cmd {
+            TestRoot::Graph {
+                cmd:
+                    GraphCommand::Search {
+                        query,
+                        entity_type,
+                        limit,
+                        json,
+                    },
+            } => {
+                assert_eq!(query, "PanyaForge");
+                assert!(entity_type.is_none());
+                assert_eq!(limit, 15);
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed default graph search command: {other:?}"),
+        }
+
+        let parsed_search_custom = TestCli::try_parse_from([
+            "panyaforge",
+            "graph",
+            "search",
+            "GraphRAG",
+            "--entity-type",
+            "concept",
+            "--limit",
+            "7",
+            "--json",
+        ])
+        .unwrap();
+        match parsed_search_custom.cmd {
+            TestRoot::Graph {
+                cmd:
+                    GraphCommand::Search {
+                        query,
+                        entity_type,
+                        limit,
+                        json,
+                    },
+            } => {
+                assert_eq!(query, "GraphRAG");
+                assert_eq!(entity_type.as_deref(), Some("concept"));
+                assert_eq!(limit, 7);
+                assert!(json);
+            }
+            other => panic!("unexpected parsed custom graph search command: {other:?}"),
+        }
+
+        let parsed_suite_default =
+            TestCli::try_parse_from(["panyaforge", "bridge", "suite"]).unwrap();
+        match parsed_suite_default.cmd {
+            TestRoot::Bridge {
+                cmd:
+                    BridgeCommand::Suite {
+                        namespace,
+                        max_per_format,
+                        json,
+                    },
+            } => {
+                assert!(namespace.is_none());
+                assert_eq!(max_per_format, 300);
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed default suite command: {other:?}"),
+        }
+
+        let parsed_suite_custom = TestCli::try_parse_from([
+            "panyaforge",
+            "bridge",
+            "suite",
+            "--namespace",
+            "engineering",
+            "--max-per-format",
+            "120",
+            "--json",
+        ])
+        .unwrap();
+        match parsed_suite_custom.cmd {
+            TestRoot::Bridge {
+                cmd:
+                    BridgeCommand::Suite {
+                        namespace,
+                        max_per_format,
+                        json,
+                    },
+            } => {
+                assert_eq!(namespace.as_deref(), Some("engineering"));
+                assert_eq!(max_per_format, 120);
+                assert!(json);
+            }
+            other => panic!("unexpected parsed custom suite command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_run_brain_update_command() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+
+        run_brain_command(
+            &paths,
+            BrainCommand::Remember {
+                content: "Initial retrieval configuration uses BM25 only.".to_string(),
+                title: Some("Retrieval v1".to_string()),
+                kind: "semantic".to_string(),
+                namespace: "default".to_string(),
+                tags: vec!["bm25".to_string()],
+                agent: Some("claude".to_string()),
+                importance: Some(0.5),
+                pin: false,
+                ttl_days: None,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        let mem_id = brain::load_all_memories(&paths).unwrap()[0].id.clone();
+
+        run_brain_command(
+            &paths,
+            BrainCommand::Update {
+                id: mem_id.clone(),
+                content: Some("Updated retrieval configuration uses Hybrid BM25F + Vector.".to_string()),
+                title: Some("Retrieval v2".to_string()),
+                kind: Some("decision".to_string()),
+                namespace: Some("engineering".to_string()),
+                tags: Some(vec!["hybrid".to_string(), "rag".to_string()]),
+                importance: Some(0.95),
+                pin: Some(true),
+                json: false,
+            },
+        )
+        .unwrap();
+
+        let updated = brain::load_all_memories(&paths).unwrap();
+        assert_eq!(updated.len(), 1);
+        assert_eq!(updated[0].title, "Retrieval v2");
+        assert_eq!(
+            updated[0].content,
+            "Updated retrieval configuration uses Hybrid BM25F + Vector."
+        );
+        assert_eq!(updated[0].kind, MemoryKind::Decision);
+        assert_eq!(updated[0].namespace, "engineering");
+        assert_eq!(updated[0].tags, vec!["hybrid", "rag"]);
+        assert!((updated[0].importance - 0.95).abs() < 1e-6);
+        assert!(updated[0].pinned);
+
+        let expected_doc_id = format!("memdoc:{mem_id}");
+        let docs = brain::load_documents(&paths).unwrap();
+        assert!(docs
+            .iter()
+            .any(|doc| doc.id == expected_doc_id && doc.title == "Retrieval v2"));
+        let chunks = brain::load_chunks(&paths).unwrap();
+        assert!(chunks
+            .iter()
+            .any(|chunk| chunk.doc_id == expected_doc_id && chunk.text.contains("Hybrid BM25F")));
+
+        run_brain_command(
+            &paths,
+            BrainCommand::Update {
+                id: mem_id,
+                content: None,
+                title: None,
+                kind: None,
+                namespace: None,
+                tags: None,
+                importance: None,
+                pin: Some(false),
+                json: true,
+            },
+        )
+        .unwrap();
+        assert!(!brain::load_all_memories(&paths).unwrap()[0].pinned);
+
+        run_brain_command(
+            &paths,
+            BrainCommand::Update {
+                id: "mem-nonexistent".to_string(),
+                content: Some("ignored".to_string()),
+                title: None,
+                kind: None,
+                namespace: None,
+                tags: None,
+                importance: None,
+                pin: None,
+                json: false,
+            },
+        )
+        .unwrap();
+        run_brain_command(
+            &paths,
+            BrainCommand::Update {
+                id: "mem-nonexistent".to_string(),
+                content: None,
+                title: None,
+                kind: None,
+                namespace: None,
+                tags: None,
+                importance: None,
+                pin: None,
+                json: true,
+            },
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_run_rag_suggest_command() {
+        let dir = tempdir().unwrap();
+        let store_dir = dir.path().join("store");
+        let notes_dir = dir.path().join("notes");
+        fs::create_dir_all(&notes_dir).unwrap();
+        let paths = StorePaths::from_root(store_dir);
+
+        let note = seed_note(
+            &notes_dir,
+            "suggest_terms.md",
+            "# PanyaForge Retrieval\n\nPanyaForge indexes panyagraph and panyacache tokens with BM25F.",
+        );
+        run_brain_command(
+            &paths,
+            BrainCommand::Ingest {
+                path: vec![note],
+                namespace: "default".to_string(),
+                no_sessions: true,
+                no_memories: true,
+                no_ocr_asr: true,
+                force: false,
+                skip_rag: false,
+                skip_graph: true,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        run_rag_command(
+            &paths,
+            RagCommand::Suggest {
+                prefix: String::new(),
+                limit: 15,
+                json: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        run_rag_command(
+            &paths,
+            RagCommand::Suggest {
+                prefix: "panya".to_string(),
+                limit: 10,
+                json: true,
+            },
+        )
+        .await
+        .unwrap();
+
+        run_rag_command(
+            &paths,
+            RagCommand::Suggest {
+                prefix: "zzzznonexistent".to_string(),
+                limit: 5,
+                json: false,
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    #[test]
+    fn test_run_graph_search_command() {
+        let dir = tempdir().unwrap();
+        let store_dir = dir.path().join("store");
+        let notes_dir = dir.path().join("notes");
+        fs::create_dir_all(&notes_dir).unwrap();
+        let paths = StorePaths::from_root(store_dir);
+
+        let note = seed_note(
+            &notes_dir,
+            "graph_search.md",
+            "# Knowledge Graph Search\n\n[[PanyaForge]] orchestrates [[GraphRAG]] and serves models via [[vLLM]].",
+        );
+        run_brain_command(
+            &paths,
+            BrainCommand::Ingest {
+                path: vec![note],
+                namespace: "default".to_string(),
+                no_sessions: true,
+                no_memories: true,
+                no_ocr_asr: true,
+                force: false,
+                skip_rag: true,
+                skip_graph: false,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        run_graph_command(
+            &paths,
+            GraphCommand::Search {
+                query: "PanyaForge".to_string(),
+                entity_type: None,
+                limit: 15,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        run_graph_command(
+            &paths,
+            GraphCommand::Search {
+                query: "GraphRAG".to_string(),
+                entity_type: Some("concept".to_string()),
+                limit: 10,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        run_graph_command(
+            &paths,
+            GraphCommand::Search {
+                query: "PanyaForge".to_string(),
+                entity_type: Some("all".to_string()),
+                limit: 5,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        run_graph_command(
+            &paths,
+            GraphCommand::Search {
+                query: "NonExistentEntityZzz999".to_string(),
+                entity_type: None,
+                limit: 5,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        let bad_type = run_graph_command(
+            &paths,
+            GraphCommand::Search {
+                query: "PanyaForge".to_string(),
+                entity_type: Some("not_a_valid_type".to_string()),
+                limit: 5,
+                json: false,
+            },
+        );
+        assert!(bad_type.is_err());
+    }
+
+    #[test]
+    fn test_run_bridge_suite_command() {
+        let dir = tempdir().unwrap();
+        let store_dir = dir.path().join("store");
+        let empty_store_dir = dir.path().join("empty_store");
+        let notes_dir = dir.path().join("notes");
+        fs::create_dir_all(&notes_dir).unwrap();
+        let paths = StorePaths::from_root(store_dir);
+        let empty_paths = StorePaths::from_root(empty_store_dir);
+
+        run_brain_command(
+            &paths,
+            BrainCommand::Remember {
+                content: "Prefer Rust for deterministic Second Brain indexing and export suites."
+                    .to_string(),
+                title: Some("Rust Export Suite".to_string()),
+                kind: "decision".to_string(),
+                namespace: "default".to_string(),
+                tags: vec!["rust".to_string(), "bridge".to_string()],
+                agent: Some("claude".to_string()),
+                importance: Some(0.9),
+                pin: true,
+                ttl_days: None,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        let note = seed_note(
+            &notes_dir,
+            "suite_bridge.md",
+            "# Fine-Tuning Suite\n\n[[PanyaForge]] exports [[Second Brain]], [[Hybrid RAG]], and [[GraphRAG]] tracks for [[MLX]] and [[vLLM]].",
+        );
+        run_brain_command(
+            &paths,
+            BrainCommand::Ingest {
+                path: vec![note],
+                namespace: "default".to_string(),
+                no_sessions: true,
+                no_memories: false,
+                no_ocr_asr: true,
+                force: false,
+                skip_rag: false,
+                skip_graph: false,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        run_bridge_command(
+            &paths,
+            BridgeCommand::Suite {
+                namespace: Some("default".to_string()),
+                max_per_format: 50,
+                json: false,
+            },
+        )
+        .unwrap();
+        assert!(paths
+            .exports
+            .join("second_brain_suite_manifest.json")
+            .is_file());
+
+        run_bridge_command(
+            &paths,
+            BridgeCommand::Suite {
+                namespace: None,
+                max_per_format: 50,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        run_bridge_command(
+            &empty_paths,
+            BridgeCommand::Suite {
+                namespace: None,
+                max_per_format: 50,
+                json: false,
+            },
+        )
+        .unwrap();
+        assert!(empty_paths
+            .exports
+            .join("second_brain_suite_manifest.json")
+            .is_file());
+    }
+
+    #[test]
+    fn test_clap_phase17_subcommands_parsing_and_defaults() {
+        TestCli::command().debug_assert();
+
+        let parsed_tags_default =
+            TestCli::try_parse_from(["panyaforge", "brain", "tags"]).unwrap();
+        match parsed_tags_default.cmd {
+            TestRoot::Brain {
+                cmd: BrainCommand::Tags { namespace, json },
+            } => {
+                assert!(namespace.is_none());
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed default brain tags command: {other:?}"),
+        }
+
+        let parsed_tags_custom = TestCli::try_parse_from([
+            "panyaforge",
+            "brain",
+            "tags",
+            "--namespace",
+            "engineering",
+            "--json",
+        ])
+        .unwrap();
+        match parsed_tags_custom.cmd {
+            TestRoot::Brain {
+                cmd: BrainCommand::Tags { namespace, json },
+            } => {
+                assert_eq!(namespace.as_deref(), Some("engineering"));
+                assert!(json);
+            }
+            other => panic!("unexpected parsed custom brain tags command: {other:?}"),
+        }
+
+        let parsed_health_default =
+            TestCli::try_parse_from(["panyaforge", "rag", "health"]).unwrap();
+        match parsed_health_default.cmd {
+            TestRoot::Rag {
+                cmd: RagCommand::Health { top_terms, json },
+            } => {
+                assert_eq!(top_terms, 15);
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed default rag health command: {other:?}"),
+        }
+
+        let parsed_health_custom = TestCli::try_parse_from([
+            "panyaforge",
+            "rag",
+            "health",
+            "--top-terms",
+            "25",
+            "--json",
+        ])
+        .unwrap();
+        match parsed_health_custom.cmd {
+            TestRoot::Rag {
+                cmd: RagCommand::Health { top_terms, json },
+            } => {
+                assert_eq!(top_terms, 25);
+                assert!(json);
+            }
+            other => panic!("unexpected parsed custom rag health command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_run_brain_tags_command() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+
+        run_brain_command(
+            &paths,
+            BrainCommand::Tags {
+                namespace: None,
+                json: false,
+            },
+        )
+        .unwrap();
+        run_brain_command(
+            &paths,
+            BrainCommand::Tags {
+                namespace: Some("engineering".to_string()),
+                json: true,
+            },
+        )
+        .unwrap();
+
+        run_brain_command(
+            &paths,
+            BrainCommand::Remember {
+                content: "Use Okapi BM25F with dense vector fusion for PanyaForge retrieval."
+                    .to_string(),
+                title: Some("Hybrid Retrieval".to_string()),
+                kind: "decision".to_string(),
+                namespace: "engineering".to_string(),
+                tags: vec!["rust".to_string(), "rag".to_string()],
+                agent: Some("claude".to_string()),
+                importance: Some(0.9),
+                pin: true,
+                ttl_days: None,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        run_brain_command(
+            &paths,
+            BrainCommand::Remember {
+                content: "Keep zero Clippy warnings across all Rust crates in PanyaForge."
+                    .to_string(),
+                title: Some("Rust Quality Gate".to_string()),
+                kind: "preference".to_string(),
+                namespace: "engineering".to_string(),
+                tags: vec!["rust".to_string()],
+                agent: Some("codex".to_string()),
+                importance: Some(0.85),
+                pin: false,
+                ttl_days: None,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        run_brain_command(
+            &paths,
+            BrainCommand::Remember {
+                content: "Run automated daily snapshots for production deployments.".to_string(),
+                title: Some("Daily Snapshots".to_string()),
+                kind: "procedural".to_string(),
+                namespace: "ops".to_string(),
+                tags: vec!["deploy".to_string()],
+                agent: Some("claude".to_string()),
+                importance: Some(0.8),
+                pin: false,
+                ttl_days: None,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        let eng_tags =
+            brain::memory::list_tags_with_counts(&paths, Some("engineering")).unwrap();
+        assert_eq!(eng_tags.len(), 2);
+        assert!(eng_tags.contains(&("rust".to_string(), 2)));
+        assert!(eng_tags.contains(&("rag".to_string(), 1)));
+
+        run_brain_command(
+            &paths,
+            BrainCommand::Tags {
+                namespace: None,
+                json: false,
+            },
+        )
+        .unwrap();
+        run_brain_command(
+            &paths,
+            BrainCommand::Tags {
+                namespace: Some("engineering".to_string()),
+                json: false,
+            },
+        )
+        .unwrap();
+        run_brain_command(
+            &paths,
+            BrainCommand::Tags {
+                namespace: Some("engineering".to_string()),
+                json: true,
+            },
+        )
+        .unwrap();
+        run_brain_command(
+            &paths,
+            BrainCommand::Tags {
+                namespace: Some("missing-ns".to_string()),
+                json: false,
+            },
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_run_rag_health_command() {
+        let dir = tempdir().unwrap();
+        let store_dir = dir.path().join("store");
+        let notes_dir = dir.path().join("notes");
+        fs::create_dir_all(&notes_dir).unwrap();
+        let paths = StorePaths::from_root(store_dir);
+
+        // Empty / unindexed store should succeed cleanly in both text and JSON modes.
+        run_rag_command(
+            &paths,
+            RagCommand::Health {
+                top_terms: 15,
+                json: false,
+            },
+        )
+        .await
+        .unwrap();
+        run_rag_command(
+            &paths,
+            RagCommand::Health {
+                top_terms: 15,
+                json: true,
+            },
+        )
+        .await
+        .unwrap();
+
+        let note = seed_note(
+            &notes_dir,
+            "rag_health.md",
+            "# Hybrid RAG Diagnostics\n\nPanyaForge combines BM25F inverted postings with local vector hashing and health telemetry.",
+        );
+        run_brain_command(
+            &paths,
+            BrainCommand::Ingest {
+                path: vec![note],
+                namespace: "default".to_string(),
+                no_sessions: true,
+                no_memories: true,
+                no_ocr_asr: true,
+                force: false,
+                skip_rag: false,
+                skip_graph: true,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        let bm25 = rag::bm25::Bm25Index::load(&paths)
+            .unwrap()
+            .expect("bm25 index should be persisted");
+        assert!(bm25.doc_count() >= 1);
+        assert!(bm25.vocab_size() >= 1);
+        assert!(bm25.avg_doc_len() > 0.0);
+
+        let vector = rag::vector::VectorIndex::load(&paths)
+            .unwrap()
+            .expect("vector index should be persisted");
+        let vec_health = vector.health();
+        assert!(vec_health.count >= 1);
+        assert!(vec_health.dim >= 32);
+        assert_eq!(vec_health.provider, "local_hash");
+        assert!(vec_health.mean_l2_norm > 0.0);
+        assert!(vec_health.approx_ram_bytes > 0);
+        assert!(rag::load_stats(&paths).is_some());
+
+        run_rag_command(
+            &paths,
+            RagCommand::Health {
+                top_terms: 15,
+                json: false,
+            },
+        )
+        .await
+        .unwrap();
+        run_rag_command(
+            &paths,
+            RagCommand::Health {
+                top_terms: 5,
+                json: true,
+            },
+        )
+        .await
+        .unwrap();
+        run_rag_command(
+            &paths,
+            RagCommand::Health {
+                top_terms: 0,
+                json: false,
+            },
+        )
+        .await
+        .unwrap();
+    }
+}

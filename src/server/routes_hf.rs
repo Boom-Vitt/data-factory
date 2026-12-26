@@ -1,0 +1,745 @@
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::sync::Arc;
+
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::{Stream, StreamExt as _};
+
+use super::{ApiError, AppState};
+use crate::brand;
+use crate::hardware;
+use crate::hf;
+use crate::types::{HfDownloadRequest, HfDownloadTask};
+
+const DEFAULT_SEARCH_LIMIT: usize = 15;
+const MIN_SEARCH_LIMIT: usize = 1;
+const MAX_SEARCH_LIMIT: usize = 50;
+const MAX_SEARCH_QUERY_CHARS: usize = 200;
+const MAX_SEARCH_FILTER_CHARS: usize = 100;
+
+#[derive(Debug, Deserialize)]
+struct SearchQuery {
+    q: Option<String>,
+    limit: Option<usize>,
+    filter: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FilesQuery {
+    repo_id: String,
+    revision: Option<String>,
+}
+
+pub fn router() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/api/hf/catalog", get(catalog))
+        .route("/api/hf/embeddings-catalog", get(embeddings_catalog))
+        .route("/api/hf/search", get(search_models))
+        .route("/api/hf/files", get(repo_files))
+        .route("/api/hf/download", post(start_download))
+        .route("/api/hf/downloads", get(list_downloads))
+        .route("/api/hf/downloads/stream", get(downloads_stream))
+        .route("/api/hf/downloads/:id", get(get_download_task))
+        .route("/api/hf/downloads/:id/cancel", post(cancel_download))
+        .route("/api/hf/local", get(local_models))
+        .route("/api/hf/local/:name", delete(delete_local))
+}
+
+/// Extract the optional `X-HF-Token` request header without ever logging it.
+fn extract_token_header(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("x-hf-token")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.contains('\0'))
+        .map(ToOwned::to_owned)
+}
+
+fn clamp_search_limit(limit: Option<usize>) -> usize {
+    limit
+        .unwrap_or(DEFAULT_SEARCH_LIMIT)
+        .clamp(MIN_SEARCH_LIMIT, MAX_SEARCH_LIMIT)
+}
+
+fn validate_search_query(raw: Option<&str>) -> Result<&str, ApiError> {
+    let query = raw.unwrap_or("");
+    if query.contains('\0') {
+        return Err(ApiError::bad_request(
+            "search query must not contain null bytes",
+        ));
+    }
+    if query.chars().count() > MAX_SEARCH_QUERY_CHARS {
+        return Err(ApiError::bad_request(format!(
+            "search query exceeds maximum length of {MAX_SEARCH_QUERY_CHARS} characters"
+        )));
+    }
+    Ok(query.trim())
+}
+
+fn validate_search_filter(raw: Option<&str>) -> Result<Option<&str>, ApiError> {
+    let Some(filter) = raw else {
+        return Ok(None);
+    };
+    if filter.contains('\0') {
+        return Err(ApiError::bad_request(
+            "search filter must not contain null bytes",
+        ));
+    }
+    if filter.chars().count() > MAX_SEARCH_FILTER_CHARS {
+        return Err(ApiError::bad_request(format!(
+            "search filter exceeds maximum length of {MAX_SEARCH_FILTER_CHARS} characters"
+        )));
+    }
+    let trimmed = filter.trim();
+    if trimmed.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(trimmed))
+    }
+}
+
+fn validate_repo_and_revision(
+    raw_repo_id: &str,
+    raw_revision: Option<&str>,
+) -> Result<(String, String), ApiError> {
+    if raw_repo_id.contains('\0') {
+        return Err(ApiError::bad_request(
+            "repo_id must not contain null bytes",
+        ));
+    }
+    let repo_id = raw_repo_id.trim().to_string();
+    if let Err(err) = hf::validate_repo_id(&repo_id) {
+        return Err(ApiError::bad_request(err.to_string()));
+    }
+
+    if raw_revision.is_some_and(|r| r.contains('\0')) {
+        return Err(ApiError::bad_request(
+            "revision must not contain null bytes",
+        ));
+    }
+    let revision = raw_revision
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("main")
+        .to_string();
+    if let Err(err) = hf::validate_revision(&revision) {
+        return Err(ApiError::bad_request(err.to_string()));
+    }
+
+    Ok((repo_id, revision))
+}
+
+fn validate_download_request(req: &mut HfDownloadRequest) -> Result<(), ApiError> {
+    let (repo_id, revision) = validate_repo_and_revision(&req.repo_id, Some(&req.revision))?;
+    if req.include_patterns.iter().any(|p| p.contains('\0')) {
+        return Err(ApiError::bad_request(
+            "include_patterns must not contain null bytes",
+        ));
+    }
+    if req.dest_subdir.as_deref().is_some_and(|s| s.contains('\0')) {
+        return Err(ApiError::bad_request(
+            "dest_subdir must not contain null bytes",
+        ));
+    }
+    if req.token.as_deref().is_some_and(|t| t.contains('\0')) {
+        return Err(ApiError::bad_request("token must not contain null bytes"));
+    }
+    req.repo_id = repo_id;
+    req.revision = revision;
+    Ok(())
+}
+
+fn validate_task_id(id: &str) -> Result<&str, ApiError> {
+    if id.contains('\0') {
+        return Err(ApiError::bad_request(
+            "download task id must not contain null bytes",
+        ));
+    }
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return Err(ApiError::bad_request("download task id must not be empty"));
+    }
+    Ok(trimmed)
+}
+
+fn validate_local_model_name(name: &str) -> Result<&str, ApiError> {
+    if name.contains('\0') {
+        return Err(ApiError::bad_request(
+            "model name must not contain null bytes",
+        ));
+    }
+    if name.trim().is_empty()
+        || name == "."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains("..")
+    {
+        return Err(ApiError::bad_request(format!("invalid model name: {name:?}")));
+    }
+    Ok(name)
+}
+
+async fn catalog(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
+    let paths = state.paths.clone();
+    let locals = tokio::task::spawn_blocking(move || hf::local::list_local_models(&paths))
+        .await
+        .map_err(|err| ApiError::internal(format!("failed to scan local models: {err}")))?;
+
+    // Preserve list_local_models priority (panyaforge > legacy_mlx > hf_cache).
+    let mut local_by_repo: HashMap<String, String> = HashMap::with_capacity(locals.len());
+    for local in locals {
+        local_by_repo
+            .entry(local.repo_id.to_ascii_lowercase())
+            .or_insert(local.path);
+    }
+
+    let curated = brand::curated_hf_models();
+    let mut models = Vec::with_capacity(curated.len());
+    for model in curated {
+        let local_path = local_by_repo.get(&model.id.to_ascii_lowercase()).cloned();
+        let mut value = serde_json::to_value(&model)
+            .map_err(|err| ApiError::internal(format!("failed to serialize catalog entry: {err}")))?;
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert("downloaded".to_string(), Value::Bool(local_path.is_some()));
+            obj.insert(
+                "local_path".to_string(),
+                local_path.map(Value::String).unwrap_or(Value::Null),
+            );
+        }
+        models.push(value);
+    }
+
+    Ok(Json(json!({ "models": models })))
+}
+
+async fn embeddings_catalog(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
+    let paths = state.paths.clone();
+    let hw = tokio::task::spawn_blocking(move || hardware::detect_hardware(&paths))
+        .await
+        .map_err(|err| ApiError::internal(format!("hardware detection failed: {err}")))?;
+
+    Ok(Json(json!({
+        "models": brand::curated_embedding_models(),
+        "hardware_recommendation": hardware::recommend_rag_embedding_tier(&hw),
+    })))
+}
+
+async fn search_models(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<SearchQuery>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let query = validate_search_query(params.q.as_deref())?;
+    let filter = validate_search_filter(params.filter.as_deref())?;
+    let limit = clamp_search_limit(params.limit);
+    let token = extract_token_header(&headers);
+
+    let models = state
+        .hf
+        .client()
+        .search_models(query, limit, filter, token.as_deref())
+        .await
+        .map_err(|err| ApiError::internal(format!("{err:#}")))?;
+
+    Ok(Json(json!({ "models": models })))
+}
+
+async fn repo_files(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<FilesQuery>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    let (repo_id, revision) =
+        validate_repo_and_revision(&params.repo_id, params.revision.as_deref())?;
+
+    let token = extract_token_header(&headers);
+    let files = state
+        .hf
+        .client()
+        .list_repo_files(&repo_id, &revision, token.as_deref())
+        .await
+        .map_err(|err| {
+            let msg = format!("{err:#}");
+            if msg.contains("was not found") {
+                ApiError::not_found(msg)
+            } else {
+                ApiError::internal(msg)
+            }
+        })?;
+
+    let total_bytes: u64 = files
+        .iter()
+        .map(|entry| entry.size)
+        .fold(0u64, u64::saturating_add);
+
+    Ok(Json(json!({
+        "repo_id": repo_id,
+        "revision": revision,
+        "files": files,
+        "total_bytes": total_bytes,
+    })))
+}
+
+async fn start_download(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(mut req): Json<HfDownloadRequest>,
+) -> Result<(StatusCode, Json<HfDownloadTask>), ApiError> {
+    validate_download_request(&mut req)?;
+
+    let has_body_token = req
+        .token
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    if !has_body_token {
+        req.token = extract_token_header(&headers);
+    }
+
+    let task = state
+        .hf
+        .start_download(&state.paths, req)
+        .map_err(|err| ApiError::bad_request(err.to_string()))?;
+
+    Ok((StatusCode::ACCEPTED, Json(task)))
+}
+
+async fn list_downloads(State(state): State<Arc<AppState>>) -> Json<Value> {
+    Json(json!({ "tasks": state.hf.list_tasks() }))
+}
+
+async fn get_download_task(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<HfDownloadTask>, ApiError> {
+    let task_id = validate_task_id(&id)?;
+    let task = state
+        .hf
+        .get_task(task_id)
+        .ok_or_else(|| ApiError::not_found(format!("download task '{task_id}' not found")))?;
+    Ok(Json(task))
+}
+
+async fn cancel_download(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let task_id = validate_task_id(&id)?;
+    let cancelled = state.hf.cancel_task(task_id);
+    Ok(Json(json!({ "id": task_id, "cancelled": cancelled })))
+}
+
+async fn downloads_stream(
+    State(state): State<Arc<AppState>>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let rx = state.hf.subscribe();
+    let stream = BroadcastStream::new(rx).filter_map(|item| match item {
+        Ok(task) => serde_json::to_string(&task)
+            .ok()
+            .map(|data| Ok(Event::default().data(data))),
+        Err(_) => None,
+    });
+
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+async fn local_models(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
+    let paths = state.paths.clone();
+    let models = tokio::task::spawn_blocking(move || hf::local::list_local_models(&paths))
+        .await
+        .map_err(|err| ApiError::internal(format!("failed to scan local models: {err}")))?;
+
+    Ok(Json(json!({ "models": models })))
+}
+
+async fn delete_local(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let target_name = validate_local_model_name(&name)?.to_string();
+    let paths = state.paths.clone();
+    let res = tokio::task::spawn_blocking(move || hf::local::delete_local_model(&paths, &target_name))
+        .await
+        .map_err(|err| ApiError::internal(format!("delete task panicked: {err}")))?;
+
+    res.map_err(|err| {
+        let msg = format!("{err:#}");
+        if msg.contains("model not found") {
+            ApiError::not_found(msg)
+        } else if msg.contains("invalid model name")
+            || msg.contains("refusing to delete")
+            || msg.contains("not a model directory")
+        {
+            ApiError::bad_request(msg)
+        } else {
+            ApiError::internal(msg)
+        }
+    })?;
+
+    Ok(Json(json!({ "deleted": name })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::StorePaths;
+    use axum::http::header::{HeaderName, HeaderValue};
+
+    #[test]
+    fn extract_token_header_handles_present_blank_and_invalid_values() {
+        let empty = HeaderMap::new();
+        assert_eq!(extract_token_header(&empty), None);
+
+        let mut trimmed = HeaderMap::new();
+        trimmed.insert(
+            HeaderName::from_static("x-hf-token"),
+            HeaderValue::from_static("  hf_test_token_123  "),
+        );
+        assert_eq!(
+            extract_token_header(&trimmed).as_deref(),
+            Some("hf_test_token_123")
+        );
+
+        let mut upper = HeaderMap::new();
+        upper.insert(
+            "X-HF-Token".parse::<HeaderName>().unwrap(),
+            HeaderValue::from_static("hf_case_insensitive"),
+        );
+        assert_eq!(
+            extract_token_header(&upper).as_deref(),
+            Some("hf_case_insensitive")
+        );
+
+        let mut blank = HeaderMap::new();
+        blank.insert(
+            HeaderName::from_static("x-hf-token"),
+            HeaderValue::from_static("   \t  "),
+        );
+        assert_eq!(extract_token_header(&blank), None);
+
+        let mut non_utf8 = HeaderMap::new();
+        non_utf8.insert(
+            HeaderName::from_static("x-hf-token"),
+            HeaderValue::from_bytes(b"\xff\xfe").unwrap(),
+        );
+        assert_eq!(extract_token_header(&non_utf8), None);
+    }
+
+    #[test]
+    fn clamp_search_limit_enforces_bounds_and_default() {
+        assert_eq!(clamp_search_limit(None), DEFAULT_SEARCH_LIMIT);
+        assert_eq!(clamp_search_limit(Some(0)), MIN_SEARCH_LIMIT);
+        assert_eq!(clamp_search_limit(Some(1)), 1);
+        assert_eq!(clamp_search_limit(Some(25)), 25);
+        assert_eq!(clamp_search_limit(Some(50)), MAX_SEARCH_LIMIT);
+        assert_eq!(clamp_search_limit(Some(51)), MAX_SEARCH_LIMIT);
+        assert_eq!(clamp_search_limit(Some(usize::MAX)), MAX_SEARCH_LIMIT);
+    }
+
+    #[test]
+    fn validate_search_query_accepts_valid_and_rejects_oversized_or_null() {
+        assert_eq!(validate_search_query(None).unwrap(), "");
+        assert_eq!(validate_search_query(Some("")).unwrap(), "");
+        assert_eq!(
+            validate_search_query(Some("  typhoon ภาษาไทย  ")).unwrap(),
+            "typhoon ภาษาไทย"
+        );
+
+        let max_ascii = "a".repeat(MAX_SEARCH_QUERY_CHARS);
+        assert_eq!(
+            validate_search_query(Some(&max_ascii)).unwrap(),
+            max_ascii.as_str()
+        );
+
+        let max_thai = "ก".repeat(MAX_SEARCH_QUERY_CHARS);
+        assert_eq!(
+            validate_search_query(Some(&max_thai)).unwrap(),
+            max_thai.as_str()
+        );
+
+        let over_ascii = "a".repeat(MAX_SEARCH_QUERY_CHARS + 1);
+        assert_eq!(
+            validate_search_query(Some(&over_ascii)).unwrap_err().status,
+            StatusCode::BAD_REQUEST
+        );
+
+        let over_thai = "ก".repeat(MAX_SEARCH_QUERY_CHARS + 1);
+        assert_eq!(
+            validate_search_query(Some(&over_thai)).unwrap_err().status,
+            StatusCode::BAD_REQUEST
+        );
+
+        assert_eq!(
+            validate_search_query(Some("qwen\0evil"))
+                .unwrap_err()
+                .status,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[test]
+    fn validate_search_filter_handles_valid_blank_and_invalid_values() {
+        assert_eq!(validate_search_filter(None).unwrap(), None);
+        assert_eq!(validate_search_filter(Some("   ")).unwrap(), None);
+        assert_eq!(validate_search_filter(Some(" gguf ")).unwrap(), Some("gguf"));
+
+        assert_eq!(
+            validate_search_filter(Some("gguf\0bad"))
+                .unwrap_err()
+                .status,
+            StatusCode::BAD_REQUEST
+        );
+
+        let over_filter = "f".repeat(MAX_SEARCH_FILTER_CHARS + 1);
+        assert_eq!(
+            validate_search_filter(Some(&over_filter))
+                .unwrap_err()
+                .status,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[test]
+    fn validate_repo_and_revision_accepts_valid_and_rejects_invalid() {
+        let (repo, rev) =
+            validate_repo_and_revision("  Qwen/Qwen2.5-7B-Instruct  ", None).unwrap();
+        assert_eq!(repo, "Qwen/Qwen2.5-7B-Instruct");
+        assert_eq!(rev, "main");
+
+        let (repo, rev) =
+            validate_repo_and_revision("scb10x/typhoon2.1-gemma3-4b", Some("   ")).unwrap();
+        assert_eq!(repo, "scb10x/typhoon2.1-gemma3-4b");
+        assert_eq!(rev, "main");
+
+        let (repo, rev) =
+            validate_repo_and_revision("scb10x/typhoon2.1-gemma3-4b", Some(" refs/pr/42 "))
+                .unwrap();
+        assert_eq!(repo, "scb10x/typhoon2.1-gemma3-4b");
+        assert_eq!(rev, "refs/pr/42");
+
+        for bad_repo in ["", "   ", "org/mod\0el", "../etc/passwd", "a/b/c", "org/bad name"] {
+            assert_eq!(
+                validate_repo_and_revision(bad_repo, Some("main"))
+                    .unwrap_err()
+                    .status,
+                StatusCode::BAD_REQUEST,
+                "expected repo_id {bad_repo:?} to be rejected"
+            );
+        }
+
+        for bad_rev in ["main\0", "../main", "refs/../main", "main branch", "main?x=1"] {
+            assert_eq!(
+                validate_repo_and_revision("Qwen/Qwen2.5-7B-Instruct", Some(bad_rev))
+                    .unwrap_err()
+                    .status,
+                StatusCode::BAD_REQUEST,
+                "expected revision {bad_rev:?} to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_download_request_rejects_null_bytes_and_normalizes_fields() {
+        let mut ok_req = HfDownloadRequest {
+            repo_id: " Qwen/Qwen2.5-7B-Instruct ".to_string(),
+            revision: "   ".to_string(),
+            include_patterns: vec!["*.gguf".to_string()],
+            token: Some("hf_ok".to_string()),
+            dest_subdir: Some("qwen-local".to_string()),
+        };
+        validate_download_request(&mut ok_req).unwrap();
+        assert_eq!(ok_req.repo_id, "Qwen/Qwen2.5-7B-Instruct");
+        assert_eq!(ok_req.revision, "main");
+
+        let mut bad_pattern = ok_req.clone();
+        bad_pattern.include_patterns = vec!["*.gguf\0".to_string()];
+        assert_eq!(
+            validate_download_request(&mut bad_pattern)
+                .unwrap_err()
+                .status,
+            StatusCode::BAD_REQUEST
+        );
+
+        let mut bad_subdir = ok_req.clone();
+        bad_subdir.dest_subdir = Some("dir\0name".to_string());
+        assert_eq!(
+            validate_download_request(&mut bad_subdir)
+                .unwrap_err()
+                .status,
+            StatusCode::BAD_REQUEST
+        );
+
+        let mut bad_token = ok_req.clone();
+        bad_token.token = Some("hf_bad\0tok".to_string());
+        assert_eq!(
+            validate_download_request(&mut bad_token)
+                .unwrap_err()
+                .status,
+            StatusCode::BAD_REQUEST
+        );
+
+        let mut bad_repo = ok_req;
+        bad_repo.repo_id = "../escape".to_string();
+        assert_eq!(
+            validate_download_request(&mut bad_repo).unwrap_err().status,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[test]
+    fn validate_task_id_and_local_model_name_reject_invalid_inputs() {
+        assert_eq!(validate_task_id("dl-1234abcd").unwrap(), "dl-1234abcd");
+        for bad_id in ["", "   ", "dl-\0bad"] {
+            assert_eq!(
+                validate_task_id(bad_id).unwrap_err().status,
+                StatusCode::BAD_REQUEST,
+                "expected task id {bad_id:?} to be rejected"
+            );
+        }
+
+        assert_eq!(
+            validate_local_model_name("Qwen--Qwen2.5-7B-Instruct").unwrap(),
+            "Qwen--Qwen2.5-7B-Instruct"
+        );
+        for bad_name in [
+            "",
+            "   ",
+            ".",
+            "..",
+            "../victim",
+            "sub/model",
+            "sub\\model",
+            "bad..name",
+            "model\0name",
+        ] {
+            assert_eq!(
+                validate_local_model_name(bad_name).unwrap_err().status,
+                StatusCode::BAD_REQUEST,
+                "expected local model name {bad_name:?} to be rejected"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn get_download_task_returns_400_on_invalid_id_and_404_on_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(StorePaths::from_root(
+            tmp.path().to_path_buf(),
+        )));
+
+        let bad_null = get_download_task(State(Arc::clone(&state)), Path("dl-\0x".to_string()))
+            .await
+            .unwrap_err();
+        assert_eq!(bad_null.status, StatusCode::BAD_REQUEST);
+
+        let bad_empty = get_download_task(State(Arc::clone(&state)), Path("   ".to_string()))
+            .await
+            .unwrap_err();
+        assert_eq!(bad_empty.status, StatusCode::BAD_REQUEST);
+
+        let missing = get_download_task(State(state), Path("dl-nonexistent".to_string()))
+            .await
+            .unwrap_err();
+        assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn get_embeddings_catalog_returns_all_four_models_and_hardware_recommendation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(StorePaths::from_root(
+            tmp.path().to_path_buf(),
+        )));
+        let app = router().with_state(state);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let resp = reqwest::Client::new()
+            .get(format!("http://{addr}/api/hf/embeddings-catalog"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+
+        let body: Value = resp.json().await.unwrap();
+        server.abort();
+
+        let models = body
+            .get("models")
+            .and_then(Value::as_array)
+            .expect("models array should be present");
+        assert_eq!(models.len(), 4);
+
+        let ids: Vec<&str> = models
+            .iter()
+            .filter_map(|m| m.get("id").and_then(Value::as_str))
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "BAAI/bge-m3",
+                "intfloat/multilingual-e5-large",
+                "BAAI/bge-reranker-v2-m3",
+                "nomic-ai/nomic-embed-text-v1.5",
+            ]
+        );
+        assert!(models.iter().any(|m| {
+            m.get("pipeline_tag").and_then(Value::as_str) == Some("text-ranking")
+        }));
+        assert!(models.iter().any(|m| {
+            m.get("pipeline_tag").and_then(Value::as_str) == Some("feature-extraction")
+        }));
+
+        let hw_rec = body
+            .get("hardware_recommendation")
+            .and_then(Value::as_object)
+            .expect("hardware_recommendation object should be present");
+        assert!(
+            hw_rec
+                .get("tier")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty()),
+            "hardware_recommendation.tier must be a non-empty string"
+        );
+        assert!(
+            hw_rec
+                .get("primary_model")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty()),
+            "hardware_recommendation.primary_model must be a non-empty string"
+        );
+        assert_eq!(
+            hw_rec.get("fallback_model").and_then(Value::as_str),
+            Some("local_hash")
+        );
+        assert!(
+            hw_rec
+                .get("recommended_dim")
+                .and_then(Value::as_u64)
+                .is_some_and(|d| d > 0),
+            "hardware_recommendation.recommended_dim must be positive"
+        );
+        assert!(
+            hw_rec
+                .get("notes_en")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty())
+        );
+        assert!(
+            hw_rec
+                .get("notes_th")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty())
+        );
+    }
+}

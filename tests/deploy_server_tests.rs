@@ -1,0 +1,1566 @@
+use panyaforge::config::{clean_name, safe_join, StorePaths};
+use panyaforge::deploy;
+use panyaforge::server::bind_server;
+use panyaforge::types::{
+    DeployArtifactPlan, DeployConfig, DeployEngine, EvalSample, FinetuneConfig, GpuDeviceInfo,
+    HardwareInfo, MessageRecord, PreprocessConfig,
+};
+use reqwest::StatusCode;
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+use tempfile::tempdir;
+
+fn make_rtx_4090_hw() -> HardwareInfo {
+    HardwareInfo {
+        os: "linux".to_string(),
+        arch: "x86_64".to_string(),
+        cpu_cores: 16,
+        system_ram_gb: 64.0,
+        is_apple_silicon: false,
+        has_nvidia_rtx: true,
+        has_amd_rocm: false,
+        gpus: vec![GpuDeviceInfo {
+            vendor: "nvidia".to_string(),
+            name: "NVIDIA GeForce RTX 4090".to_string(),
+            vram_gb: 24.0,
+            compute_capability: Some("8.9".to_string()),
+            driver_or_cuda: Some("550.54.15".to_string()),
+        }],
+        detected_python_envs: Vec::new(),
+        available_train_backends: vec!["unsloth".to_string(), "trl".to_string()],
+        available_serve_engines: vec![
+            "vllm".to_string(),
+            "sglang".to_string(),
+            "tensorrt_llm".to_string(),
+        ],
+        recommended_train_backend: "unsloth".to_string(),
+        recommended_serve_engine: "vllm".to_string(),
+    }
+}
+
+fn make_apple_silicon_hw() -> HardwareInfo {
+    HardwareInfo {
+        os: "macos".to_string(),
+        arch: "aarch64".to_string(),
+        cpu_cores: 14,
+        system_ram_gb: 64.0,
+        is_apple_silicon: true,
+        has_nvidia_rtx: false,
+        has_amd_rocm: false,
+        gpus: vec![GpuDeviceInfo {
+            vendor: "apple".to_string(),
+            name: "Apple M3 Max Unified GPU".to_string(),
+            vram_gb: 48.0,
+            compute_capability: Some("metal".to_string()),
+            driver_or_cuda: Some("Apple Metal / Unified Memory".to_string()),
+        }],
+        detected_python_envs: Vec::new(),
+        available_train_backends: vec!["mlx".to_string()],
+        available_serve_engines: vec![
+            "mlx".to_string(),
+            "llama_cpp".to_string(),
+            "ollama".to_string(),
+        ],
+        recommended_train_backend: "mlx".to_string(),
+        recommended_serve_engine: "mlx".to_string(),
+    }
+}
+
+fn make_amd_rocm_hw() -> HardwareInfo {
+    HardwareInfo {
+        os: "linux".to_string(),
+        arch: "x86_64".to_string(),
+        cpu_cores: 16,
+        system_ram_gb: 64.0,
+        is_apple_silicon: false,
+        has_nvidia_rtx: false,
+        has_amd_rocm: true,
+        gpus: vec![GpuDeviceInfo {
+            vendor: "amd".to_string(),
+            name: "AMD Radeon RX 7900 XTX".to_string(),
+            vram_gb: 24.0,
+            compute_capability: Some("rocm".to_string()),
+            driver_or_cuda: Some("ROCm 6.2".to_string()),
+        }],
+        detected_python_envs: Vec::new(),
+        available_train_backends: vec!["trl".to_string()],
+        available_serve_engines: vec!["vllm".to_string(), "sglang".to_string()],
+        recommended_train_backend: "trl".to_string(),
+        recommended_serve_engine: "vllm".to_string(),
+    }
+}
+
+fn make_intel_cpu_hw() -> HardwareInfo {
+    HardwareInfo {
+        os: "linux".to_string(),
+        arch: "x86_64".to_string(),
+        cpu_cores: 16,
+        system_ram_gb: 32.0,
+        is_apple_silicon: false,
+        has_nvidia_rtx: false,
+        has_amd_rocm: false,
+        gpus: Vec::new(),
+        detected_python_envs: Vec::new(),
+        available_train_backends: Vec::new(),
+        available_serve_engines: vec![
+            "llama_cpp".to_string(),
+            "ollama".to_string(),
+            "openvino".to_string(),
+            "onnx_genai".to_string(),
+        ],
+        recommended_train_backend: "trl".to_string(),
+        recommended_serve_engine: "llama_cpp".to_string(),
+    }
+}
+
+fn assert_saved_artifacts_on_disk(
+    paths: &StorePaths,
+    cfg: &DeployConfig,
+    plan: &DeployArtifactPlan,
+) {
+    assert_eq!(plan.engine, cfg.engine.as_str());
+    assert!(!plan.title.is_empty());
+    assert!(!plan.target_hardware.is_empty());
+    assert!(plan.estimated_vram_gb > 0.0);
+    assert!(!plan.serve_command.is_empty());
+    assert!(!plan.openai_endpoint.is_empty());
+    assert!(!plan.config_files.is_empty());
+    assert!(!plan.notes_en.is_empty());
+    assert!(!plan.notes_th.is_empty());
+
+    let saved_dir_str = plan
+        .saved_dir
+        .as_deref()
+        .expect("saved_dir must be populated when save_files=true");
+    let saved_dir = Path::new(saved_dir_str);
+    assert!(
+        saved_dir.is_dir(),
+        "saved deployment directory does not exist: {}",
+        saved_dir.display()
+    );
+
+    let expected_dir = paths.deployments.join(format!(
+        "{}-{}",
+        cfg.engine.as_str(),
+        clean_name(&cfg.served_model_name)
+    ));
+    assert_eq!(saved_dir, expected_dir);
+
+    for (rel_name, expected_content) in &plan.config_files {
+        let file_path = safe_join(saved_dir, rel_name).expect("valid relative artifact path");
+        assert!(
+            file_path.is_file(),
+            "expected saved config file missing on disk: {}",
+            file_path.display()
+        );
+        let on_disk = fs::read_to_string(&file_path).expect("read saved config file");
+        assert_eq!(
+            &on_disk,
+            expected_content,
+            "saved artifact content mismatch for {}",
+            file_path.display()
+        );
+    }
+}
+
+fn seed_sample_session(paths: &StorePaths) {
+    let dir = paths.sessions.join("claude-code");
+    fs::create_dir_all(&dir).expect("create session source dir");
+    let records = [
+        MessageRecord {
+            source: "claude-code".to_string(),
+            session: "sess-thai-rust-01".to_string(),
+            role: "user".to_string(),
+            text: "ช่วยอธิบายความแตกต่างระหว่าง vLLM กับ SGLang สำหรับรันบน RTX 4090 แบบกระชับหน่อยครับ"
+                .to_string(),
+            ts: Some("2026-12-26T04:00:00Z".to_string()),
+            model: Some("claude-sonnet".to_string()),
+            cwd: Some("/workspace/panyaforge".to_string()),
+            tool_calls: Vec::new(),
+        },
+        MessageRecord {
+            source: "claude-code".to_string(),
+            session: "sess-thai-rust-01".to_string(),
+            role: "assistant".to_string(),
+            text: "vLLM เด่นเรื่อง PagedAttention, continuous batching และรองรับ dynamic LoRA บน NVIDIA RTX และ AMD ROCm ส่วน SGLang เด่นเรื่อง RadixAttention สำหรับแคชพรอมป์ซ้ำและ structured JSON/tool-calling ที่ความหน่วงต่ำมากครับ"
+                .to_string(),
+            ts: Some("2026-12-26T04:00:05Z".to_string()),
+            model: Some("claude-sonnet".to_string()),
+            cwd: Some("/workspace/panyaforge".to_string()),
+            tool_calls: Vec::new(),
+        },
+        MessageRecord {
+            source: "claude-code".to_string(),
+            session: "sess-thai-rust-02".to_string(),
+            role: "user".to_string(),
+            text: "How does TensorRT-LLM FP8 compilation work on RTX 4090 Ada GPUs?".to_string(),
+            ts: Some("2026-12-26T04:01:00Z".to_string()),
+            model: Some("claude-sonnet".to_string()),
+            cwd: Some("/workspace/panyaforge".to_string()),
+            tool_calls: Vec::new(),
+        },
+        MessageRecord {
+            source: "claude-code".to_string(),
+            session: "sess-thai-rust-02".to_string(),
+            role: "assistant".to_string(),
+            text: "TensorRT-LLM quantizes weights with ModelOpt FP8, compiles an sm_89 engine with trtllm-build using paged KV cache, and serves an OpenAI-compatible API via trtllm-serve."
+                .to_string(),
+            ts: Some("2026-12-26T04:01:06Z".to_string()),
+            model: Some("claude-sonnet".to_string()),
+            cwd: Some("/workspace/panyaforge".to_string()),
+            tool_calls: Vec::new(),
+        },
+    ];
+
+    let mut body = String::new();
+    for rec in &records {
+        body.push_str(&serde_json::to_string(rec).unwrap());
+        body.push('\n');
+    }
+    fs::write(dir.join("sess-thai-rust.jsonl"), body).expect("write seeded session jsonl");
+}
+
+#[test]
+fn test_all_nine_deploy_engines_rtx_and_apple() {
+    let tmp = tempdir().expect("create tempdir");
+    let paths = StorePaths::from_root(tmp.path().join("panyaforge-deploy-test"));
+    paths.ensure_dirs().expect("ensure store dirs");
+
+    let rtx_hw = make_rtx_4090_hw();
+    let apple_hw = make_apple_silicon_hw();
+    let rocm_hw = make_amd_rocm_hw();
+    let cpu_hw = make_intel_cpu_hw();
+
+    let mut covered_engines: HashSet<DeployEngine> = HashSet::new();
+
+    // 1a. vLLM — RTX 4090 FP8 + LoRA + tool-calling
+    let vllm_4090_cfg = DeployConfig {
+        engine: DeployEngine::Vllm,
+        model_path: "Qwen/Qwen2.5-7B-Instruct".to_string(),
+        adapter_path: Some("/adapters/panya-thai-lora".to_string()),
+        served_model_name: "panya-vllm-4090".to_string(),
+        quantization: "auto".to_string(),
+        gpu_profile: "rtx_4090_24g".to_string(),
+        enable_lora: true,
+        enable_prefix_caching: true,
+        enable_tool_calling: true,
+        ..DeployConfig::default()
+    };
+    let vllm_4090 = deploy::plan_deployment(&paths, &vllm_4090_cfg, &rtx_hw, true)
+        .expect("vLLM RTX 4090 plan");
+    assert_saved_artifacts_on_disk(&paths, &vllm_4090_cfg, &vllm_4090);
+    assert!(vllm_4090.target_hardware.contains("RTX 4090"));
+    assert!(vllm_4090.serve_command.contains("vllm serve"));
+    assert!(vllm_4090.serve_command.contains("--quantization fp8"));
+    assert!(vllm_4090.serve_command.contains("--kv-cache-dtype fp8"));
+    assert!(vllm_4090.serve_command.contains("--enable-lora"));
+    assert!(vllm_4090.serve_command.contains("--lora-modules"));
+    assert!(vllm_4090.serve_command.contains("/adapters/panya-thai-lora"));
+    assert!(vllm_4090.serve_command.contains("--enable-auto-tool-choice"));
+    assert!(vllm_4090.serve_command.contains("--tool-call-parser hermes"));
+    assert!(vllm_4090.serve_command.contains("--enable-prefix-caching"));
+    let vllm_4090_docker = vllm_4090
+        .docker_command
+        .as_deref()
+        .expect("vLLM RTX 4090 docker command");
+    assert!(vllm_4090_docker.contains("vllm/vllm-openai"));
+    assert!(vllm_4090_docker.contains("--gpus all"));
+    assert!(vllm_4090.config_files.contains_key("serve_vllm.sh"));
+    assert!(vllm_4090.config_files.contains_key("docker-compose.vllm.yml"));
+    assert!(vllm_4090.config_files.contains_key("vllm_env.env"));
+    covered_engines.insert(DeployEngine::Vllm);
+
+    // 1b. vLLM — RTX 3060 12GB AWQ (Ampere sm_86)
+    let vllm_3060_cfg = DeployConfig {
+        engine: DeployEngine::Vllm,
+        model_path: "Qwen/Qwen2.5-7B-Instruct".to_string(),
+        served_model_name: "panya-vllm-3060".to_string(),
+        quantization: "auto".to_string(),
+        gpu_profile: "rtx_3060_12g".to_string(),
+        ..DeployConfig::default()
+    };
+    let vllm_3060 = deploy::plan_deployment(&paths, &vllm_3060_cfg, &rtx_hw, true)
+        .expect("vLLM RTX 3060 plan");
+    assert_saved_artifacts_on_disk(&paths, &vllm_3060_cfg, &vllm_3060);
+    assert!(vllm_3060.target_hardware.contains("RTX 3060"));
+    assert!(vllm_3060.serve_command.contains("--quantization awq"));
+    assert!(vllm_3060.serve_command.contains("--enforce-eager"));
+
+    // 1c. vLLM — AMD ROCm
+    let vllm_rocm_cfg = DeployConfig {
+        engine: DeployEngine::Vllm,
+        model_path: "Qwen/Qwen2.5-7B-Instruct".to_string(),
+        served_model_name: "panya-vllm-rocm".to_string(),
+        quantization: "auto".to_string(),
+        gpu_profile: "rocm".to_string(),
+        ..DeployConfig::default()
+    };
+    let vllm_rocm = deploy::plan_deployment(&paths, &vllm_rocm_cfg, &rocm_hw, true)
+        .expect("vLLM AMD ROCm plan");
+    assert_saved_artifacts_on_disk(&paths, &vllm_rocm_cfg, &vllm_rocm);
+    assert!(vllm_rocm.target_hardware.contains("ROCm"));
+    let rocm_docker = vllm_rocm
+        .docker_command
+        .as_deref()
+        .expect("vLLM ROCm docker command");
+    assert!(rocm_docker.contains("rocm/vllm"));
+    assert!(rocm_docker.contains("/dev/kfd"));
+    assert!(rocm_docker.contains("/dev/dri"));
+
+    // 2. SGLang — RTX 5090 FP8 RadixAttention + LoRA
+    let sglang_cfg = DeployConfig {
+        engine: DeployEngine::Sglang,
+        model_path: "Qwen/Qwen2.5-7B-Instruct".to_string(),
+        adapter_path: Some("/adapters/sglang-agent-lora".to_string()),
+        served_model_name: "panya-sglang-5090".to_string(),
+        quantization: "auto".to_string(),
+        port: 30000,
+        gpu_profile: "rtx_5090_32g".to_string(),
+        enable_lora: true,
+        enable_prefix_caching: true,
+        enable_tool_calling: true,
+        ..DeployConfig::default()
+    };
+    let sglang_plan = deploy::plan_deployment(&paths, &sglang_cfg, &rtx_hw, true)
+        .expect("SGLang RTX 5090 plan");
+    assert_saved_artifacts_on_disk(&paths, &sglang_cfg, &sglang_plan);
+    assert!(sglang_plan.title.contains("RadixAttention"));
+    assert!(sglang_plan.target_hardware.contains("RTX 5090"));
+    assert!(sglang_plan.serve_command.contains("sglang.launch_server"));
+    assert!(sglang_plan.serve_command.contains("--quantization fp8"));
+    assert!(sglang_plan.serve_command.contains("--kv-cache-dtype fp8_e5m2"));
+    assert!(sglang_plan.serve_command.contains("--lora-paths"));
+    assert!(sglang_plan
+        .serve_command
+        .contains("/adapters/sglang-agent-lora"));
+    assert!(sglang_plan.serve_command.contains("--tool-call-parser qwen25"));
+    assert!(!sglang_plan.serve_command.contains("--disable-radix-cache"));
+    assert!(sglang_plan
+        .docker_command
+        .as_deref()
+        .unwrap_or_default()
+        .contains("lmsysorg/sglang:latest"));
+    assert!(sglang_plan.config_files.contains_key("serve_sglang.sh"));
+    assert!(sglang_plan
+        .config_files
+        .contains_key("docker-compose.sglang.yml"));
+    covered_engines.insert(DeployEngine::Sglang);
+
+    // 3a. TensorRT-LLM — RTX 4090 Ada FP8 + trtllm-build + trtllm-serve
+    let trt_4090_cfg = DeployConfig {
+        engine: DeployEngine::TensorrtLlm,
+        model_path: "Qwen/Qwen2.5-7B-Instruct".to_string(),
+        served_model_name: "panya-trt-4090".to_string(),
+        quantization: "auto".to_string(),
+        gpu_profile: "rtx_4090_24g".to_string(),
+        ..DeployConfig::default()
+    };
+    let trt_4090 = deploy::plan_deployment(&paths, &trt_4090_cfg, &rtx_hw, true)
+        .expect("TensorRT-LLM RTX 4090 plan");
+    assert_saved_artifacts_on_disk(&paths, &trt_4090_cfg, &trt_4090);
+    assert!(trt_4090.target_hardware.contains("RTX 4090"));
+    assert!(trt_4090.target_hardware.contains("sm_89"));
+    assert_eq!(trt_4090.quantize_commands.len(), 2);
+    assert!(trt_4090.quantize_commands[0].contains("--qformat fp8"));
+    assert!(trt_4090.quantize_commands[0].contains("--kv_cache_dtype fp8"));
+    assert!(trt_4090.quantize_commands[1].contains("trtllm-build"));
+    assert!(trt_4090.serve_command.contains("trtllm-serve"));
+    assert!(trt_4090
+        .docker_command
+        .as_deref()
+        .unwrap_or_default()
+        .contains("nvcr.io/nvidia/tensorrt-llm/release:latest"));
+    assert!(trt_4090
+        .config_files
+        .contains_key("build_and_serve_trtllm.sh"));
+    assert!(trt_4090
+        .config_files
+        .contains_key("trtllm_extra_llm_api_options.yaml"));
+    assert!(trt_4090
+        .config_files
+        .contains_key("docker-compose.trtllm.yml"));
+    covered_engines.insert(DeployEngine::TensorrtLlm);
+
+    // 3b. TensorRT-LLM — RTX 3090 Ampere INT4-AWQ
+    let trt_3090_cfg = DeployConfig {
+        engine: DeployEngine::TensorrtLlm,
+        model_path: "Qwen/Qwen2.5-7B-Instruct".to_string(),
+        served_model_name: "panya-trt-3090".to_string(),
+        quantization: "auto".to_string(),
+        gpu_profile: "rtx_3090_24g".to_string(),
+        ..DeployConfig::default()
+    };
+    let trt_3090 = deploy::plan_deployment(&paths, &trt_3090_cfg, &rtx_hw, true)
+        .expect("TensorRT-LLM RTX 3090 plan");
+    assert_saved_artifacts_on_disk(&paths, &trt_3090_cfg, &trt_3090);
+    assert!(trt_3090.target_hardware.contains("RTX 3090"));
+    assert!(trt_3090.target_hardware.contains("sm_86"));
+    assert_eq!(trt_3090.quantize_commands.len(), 2);
+    assert!(trt_3090.quantize_commands[0].contains("--qformat int4_awq"));
+    assert!(!trt_3090.quantize_commands[0].contains("--qformat fp8"));
+    assert!(trt_3090.quantize_commands[1].contains("trtllm-build"));
+    assert!(trt_3090.serve_command.contains("trtllm-serve"));
+
+    // 4. MLX — Apple Silicon fuse/convert/server
+    let mlx_cfg = DeployConfig {
+        engine: DeployEngine::Mlx,
+        model_path: "mlx-community/Qwen2.5-7B-Instruct-4bit".to_string(),
+        adapter_path: Some("/adapters/apple-mlx-lora".to_string()),
+        served_model_name: "panya-mlx-apple".to_string(),
+        quantization: "4bit".to_string(),
+        port: 8080,
+        gpu_profile: "apple_silicon".to_string(),
+        enable_lora: true,
+        ..DeployConfig::default()
+    };
+    let mlx_plan = deploy::plan_deployment(&paths, &mlx_cfg, &apple_hw, true)
+        .expect("MLX Apple Silicon plan");
+    assert_saved_artifacts_on_disk(&paths, &mlx_cfg, &mlx_plan);
+    assert!(mlx_plan.target_hardware.contains("Apple M3 Max"));
+    assert!(mlx_plan
+        .quantize_commands
+        .iter()
+        .any(|c| c.contains("mlx_lm fuse") && c.contains("/adapters/apple-mlx-lora")));
+    assert!(mlx_plan
+        .quantize_commands
+        .iter()
+        .any(|c| c.contains("mlx_lm convert") && c.contains("--q-bits 4")));
+    assert!(mlx_plan.serve_command.contains("mlx_lm server"));
+    assert!(mlx_plan.serve_command.contains("--adapter-path"));
+    assert!(mlx_plan.docker_command.is_none());
+    assert!(mlx_plan.config_files.contains_key("mlx_server_config.json"));
+    assert!(mlx_plan.config_files.contains_key("serve_mlx.sh"));
+    covered_engines.insert(DeployEngine::Mlx);
+
+    // 5. llama.cpp — GGUF quantize + llama-server
+    let llamacpp_cfg = DeployConfig {
+        engine: DeployEngine::LlamaCpp,
+        model_path: "scb10x/typhoon2.1-gemma3-4b".to_string(),
+        served_model_name: "panya-gguf-4b".to_string(),
+        quantization: "q4_k_m".to_string(),
+        port: 8080,
+        gpu_profile: "apple_silicon".to_string(),
+        ..DeployConfig::default()
+    };
+    let llamacpp_plan = deploy::plan_deployment(&paths, &llamacpp_cfg, &apple_hw, true)
+        .expect("llama.cpp plan");
+    assert_saved_artifacts_on_disk(&paths, &llamacpp_cfg, &llamacpp_plan);
+    assert!(llamacpp_plan
+        .quantize_commands
+        .iter()
+        .any(|c| c.contains("convert_hf_to_gguf.py")));
+    assert!(llamacpp_plan
+        .quantize_commands
+        .iter()
+        .any(|c| c.contains("llama-quantize") && c.contains("Q4_K_M")));
+    assert!(llamacpp_plan.serve_command.contains("llama-server"));
+    assert!(llamacpp_plan.config_files.contains_key("run_llamacpp.sh"));
+    assert!(llamacpp_plan.config_files.contains_key("gguf_quant_guide.txt"));
+    covered_engines.insert(DeployEngine::LlamaCpp);
+
+    // 6. Ollama — generates real Modelfile + ollama create
+    let ollama_cfg = DeployConfig {
+        engine: DeployEngine::Ollama,
+        model_path: "scb10x/typhoon2.1-gemma3-4b".to_string(),
+        served_model_name: "panya-ollama-thai".to_string(),
+        quantization: "q4_k_m".to_string(),
+        port: 11434,
+        ..DeployConfig::default()
+    };
+    let ollama_plan = deploy::plan_deployment(&paths, &ollama_cfg, &apple_hw, true)
+        .expect("Ollama plan");
+    assert_saved_artifacts_on_disk(&paths, &ollama_cfg, &ollama_plan);
+    assert!(ollama_plan
+        .quantize_commands
+        .iter()
+        .any(|c| c.contains("ollama create") && c.contains("Modelfile")));
+    assert!(ollama_plan.serve_command.contains("ollama serve"));
+    let modelfile = ollama_plan
+        .config_files
+        .get("Modelfile")
+        .expect("Ollama plan must generate Modelfile");
+    assert!(modelfile.contains("FROM "));
+    assert!(modelfile.contains("PARAMETER num_ctx"));
+    assert!(modelfile.contains("SYSTEM"));
+    assert!(ollama_plan.config_files.contains_key("run_ollama.sh"));
+    covered_engines.insert(DeployEngine::Ollama);
+
+    // 7a. ExLlamaV2 — EXL2 4.0bpw + TabbyAPI on 24GB RTX 4090 (headroom -> Q6/Q8 KV cache)
+    let exl2_cfg = DeployConfig {
+        engine: DeployEngine::ExllamaV2,
+        model_path: "Qwen/Qwen2.5-14B-Instruct".to_string(),
+        served_model_name: "panya-exl2-14b".to_string(),
+        quantization: "exl2_4bpw".to_string(),
+        port: 5000,
+        gpu_profile: "rtx_4090_24g".to_string(),
+        ..DeployConfig::default()
+    };
+    let exl2_plan = deploy::plan_deployment(&paths, &exl2_cfg, &rtx_hw, true)
+        .expect("ExLlamaV2 plan");
+    assert_saved_artifacts_on_disk(&paths, &exl2_cfg, &exl2_plan);
+    assert!(exl2_plan
+        .quantize_commands
+        .iter()
+        .any(|c| c.contains("convert.py") && c.contains("-b 4.0")));
+    assert!(exl2_plan.serve_command.contains("tabbyapi_config.yml"));
+    assert!(exl2_plan
+        .docker_command
+        .as_deref()
+        .unwrap_or_default()
+        .contains("tabbyapi"));
+    let tabby_cfg = exl2_plan
+        .config_files
+        .get("tabbyapi_config.yml")
+        .expect("ExLlamaV2 must generate tabbyapi_config.yml");
+    assert!(
+        tabby_cfg.contains("cache_mode: Q8") || tabby_cfg.contains("cache_mode: Q6"),
+        "expected Q6/Q8 cache_mode on 24GB RTX 4090 with VRAM headroom, got:\n{tabby_cfg}"
+    );
+    assert!(exl2_plan.config_files.contains_key("run_exllamav2.sh"));
+    covered_engines.insert(DeployEngine::ExllamaV2);
+
+    // 7b. ExLlamaV2 — constrained VRAM (12GB RTX 3060 and 32B on 24GB RTX 4090 -> Q4 KV cache)
+    let exl2_12g_cfg = DeployConfig {
+        engine: DeployEngine::ExllamaV2,
+        model_path: "Qwen/Qwen2.5-14B-Instruct".to_string(),
+        served_model_name: "panya-exl2-14b-12g".to_string(),
+        quantization: "exl2_4bpw".to_string(),
+        port: 5000,
+        gpu_profile: "rtx_3060_12g".to_string(),
+        ..DeployConfig::default()
+    };
+    let exl2_12g_plan = deploy::plan_deployment(&paths, &exl2_12g_cfg, &rtx_hw, true)
+        .expect("ExLlamaV2 12GB RTX 3060 plan");
+    assert_saved_artifacts_on_disk(&paths, &exl2_12g_cfg, &exl2_12g_plan);
+    let tabby_12g_cfg = exl2_12g_plan
+        .config_files
+        .get("tabbyapi_config.yml")
+        .expect("ExLlamaV2 12GB must generate tabbyapi_config.yml");
+    assert!(
+        tabby_12g_cfg.contains("cache_mode: Q4"),
+        "expected Q4 cache_mode on 12GB RTX 3060, got:\n{tabby_12g_cfg}"
+    );
+
+    let exl2_32b_24g_cfg = DeployConfig {
+        engine: DeployEngine::ExllamaV2,
+        model_path: "Qwen/Qwen2.5-32B-Instruct".to_string(),
+        served_model_name: "panya-exl2-32b-24g".to_string(),
+        quantization: "exl2_4bpw".to_string(),
+        port: 5000,
+        gpu_profile: "rtx_4090_24g".to_string(),
+        ..DeployConfig::default()
+    };
+    let exl2_32b_24g_plan = deploy::plan_deployment(&paths, &exl2_32b_24g_cfg, &rtx_hw, true)
+        .expect("ExLlamaV2 32B on 24GB RTX 4090 plan");
+    assert_saved_artifacts_on_disk(&paths, &exl2_32b_24g_cfg, &exl2_32b_24g_plan);
+    let tabby_32b_cfg = exl2_32b_24g_plan
+        .config_files
+        .get("tabbyapi_config.yml")
+        .expect("ExLlamaV2 32B must generate tabbyapi_config.yml");
+    assert!(
+        tabby_32b_cfg.contains("cache_mode: Q4"),
+        "expected Q4 cache_mode for 32B on 24GB RTX 4090, got:\n{tabby_32b_cfg}"
+    );
+
+    // 8a. ONNX Runtime GenAI — DirectML INT4 builder
+    let onnx_dml_cfg = DeployConfig {
+        engine: DeployEngine::OnnxGenai,
+        model_path: "Qwen/Qwen2.5-7B-Instruct".to_string(),
+        served_model_name: "panya-onnx-dml".to_string(),
+        quantization: "int4".to_string(),
+        gpu_profile: "directml".to_string(),
+        ..DeployConfig::default()
+    };
+    let onnx_dml = deploy::plan_deployment(&paths, &onnx_dml_cfg, &cpu_hw, true)
+        .expect("ONNX GenAI DirectML plan");
+    assert_saved_artifacts_on_disk(&paths, &onnx_dml_cfg, &onnx_dml);
+    assert!(onnx_dml.target_hardware.contains("DirectML"));
+    assert!(onnx_dml
+        .quantize_commands
+        .iter()
+        .any(|c| c.contains("onnxruntime_genai.models.builder") && c.contains("-p int4 -e dml")));
+    assert!(onnx_dml.config_files.contains_key("onnx_genai_runner.py"));
+    assert!(onnx_dml.config_files.contains_key("onnx_genai_server.py"));
+    assert!(onnx_dml.docker_command.is_none());
+    covered_engines.insert(DeployEngine::OnnxGenai);
+
+    // 8b. ONNX Runtime GenAI — CUDA INT4 builder
+    let onnx_cuda_cfg = DeployConfig {
+        engine: DeployEngine::OnnxGenai,
+        model_path: "Qwen/Qwen2.5-7B-Instruct".to_string(),
+        served_model_name: "panya-onnx-cuda".to_string(),
+        quantization: "int4".to_string(),
+        gpu_profile: "rtx_4090_24g".to_string(),
+        ..DeployConfig::default()
+    };
+    let onnx_cuda = deploy::plan_deployment(&paths, &onnx_cuda_cfg, &rtx_hw, true)
+        .expect("ONNX GenAI CUDA plan");
+    assert_saved_artifacts_on_disk(&paths, &onnx_cuda_cfg, &onnx_cuda);
+    assert!(onnx_cuda
+        .quantize_commands
+        .iter()
+        .any(|c| c.contains("onnxruntime_genai.models.builder") && c.contains("-p int4 -e cuda")));
+    assert!(onnx_cuda
+        .docker_command
+        .as_deref()
+        .unwrap_or_default()
+        .contains("--gpus all"));
+
+    // 9. OpenVINO — INT4 export + OVMS
+    let openvino_cfg = DeployConfig {
+        engine: DeployEngine::OpenVino,
+        model_path: "Qwen/Qwen2.5-7B-Instruct".to_string(),
+        served_model_name: "panya-openvino-int4".to_string(),
+        quantization: "int4_ov".to_string(),
+        gpu_profile: "cpu".to_string(),
+        ..DeployConfig::default()
+    };
+    let openvino_plan = deploy::plan_deployment(&paths, &openvino_cfg, &cpu_hw, true)
+        .expect("OpenVINO plan");
+    assert_saved_artifacts_on_disk(&paths, &openvino_cfg, &openvino_plan);
+    assert!(openvino_plan
+        .quantize_commands
+        .iter()
+        .any(|c| c.contains("optimum-cli export openvino") && c.contains("--weight-format int4")));
+    assert!(openvino_plan.serve_command.contains("ovms"));
+    assert!(openvino_plan.serve_command.contains("ovms_config.json"));
+    assert!(openvino_plan.openai_endpoint.ends_with("/v3"));
+    assert!(openvino_plan.config_files.contains_key("ovms_config.json"));
+    assert!(openvino_plan.config_files.contains_key("graph.pbtxt"));
+    assert!(openvino_plan
+        .config_files
+        .contains_key("openvino_genai_server.py"));
+    covered_engines.insert(DeployEngine::OpenVino);
+
+    // Ensure every single one of the 9 engines was covered and persisted.
+    assert_eq!(covered_engines.len(), DeployEngine::all().len());
+    assert_eq!(covered_engines.len(), 9);
+}
+
+#[tokio::test]
+async fn test_live_axum_http_server_endpoints_and_csrf_guard() {
+    let tmp = tempdir().expect("create tempdir");
+    let paths = StorePaths::from_root(tmp.path().join("live-store"));
+    paths.ensure_dirs().expect("ensure store dirs");
+    seed_sample_session(&paths);
+
+    // Empty fake home directory for POST /api/collect so the test never scans host $HOME.
+    let fake_home = tmp.path().join("empty-home");
+    fs::create_dir_all(&fake_home).expect("create fake home");
+
+    let (addr, listener, router) =
+        bind_server(paths.clone(), 0, Arc::new(panyaforge::ui::render_live_app))
+            .await
+            .expect("bind live Axum server on 127.0.0.1:0");
+
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("build loopback client");
+
+    // 1. GET / — Live Studio HTML shell & markers
+    let html_resp = client.get(format!("{base}/")).send().await.unwrap();
+    assert_eq!(html_resp.status(), StatusCode::OK);
+    let html = html_resp.text().await.unwrap();
+    for marker in [
+        "PanyaForge",
+        "data-hf-download",
+        "tab-hf",
+        "tab-deploy",
+        "vLLM",
+        "SGLang",
+        "TensorRT",
+    ] {
+        assert!(
+            html.contains(marker),
+            "GET / HTML missing expected marker {marker:?}"
+        );
+    }
+
+    // 2. GET /api/health
+    let health_resp = client
+        .get(format!("{base}/api/health"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(health_resp.status(), StatusCode::OK);
+    let health: Value = health_resp.json().await.unwrap();
+    assert_eq!(health["ok"], Value::Bool(true));
+    assert_eq!(health["app"], Value::String("PanyaForge".to_string()));
+    assert!(health["version"].as_str().is_some_and(|v| !v.is_empty()));
+    assert_eq!(
+        health["store"].as_str(),
+        Some(paths.root.to_string_lossy().as_ref())
+    );
+
+    // 3. GET /api/overview
+    let overview_resp = client
+        .get(format!("{base}/api/overview"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(overview_resp.status(), StatusCode::OK);
+    let overview: Value = overview_resp.json().await.unwrap();
+    assert!(overview["total_sessions"].as_u64().unwrap_or(0) >= 1);
+    assert!(overview["total_messages"].as_u64().unwrap_or(0) >= 4);
+    assert!(overview["agents"].is_array());
+    assert!(overview["recent"].is_array());
+    assert!(overview["profile"].is_object());
+    assert!(overview["recommendations"].is_array());
+    assert!(overview["hardware"].is_object());
+
+    // 4. GET /api/hardware
+    let hw_resp = client
+        .get(format!("{base}/api/hardware"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(hw_resp.status(), StatusCode::OK);
+    let hw_json: Value = hw_resp.json().await.unwrap();
+    assert!(hw_json["os"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(hw_json["arch"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(hw_json["cpu_cores"].as_u64().unwrap_or(0) >= 1);
+    assert!(hw_json["system_ram_gb"].as_f64().unwrap_or(0.0) > 0.0);
+    assert!(hw_json["recommended_train_backend"].is_string());
+    assert!(hw_json["recommended_serve_engine"].is_string());
+
+    // 5. GET /api/finetune/paradigms — asserts all 15 paradigms
+    let paradigms_resp = client
+        .get(format!("{base}/api/finetune/paradigms"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(paradigms_resp.status(), StatusCode::OK);
+    let paradigms_json: Value = paradigms_resp.json().await.unwrap();
+    let paradigms = paradigms_json["paradigms"]
+        .as_array()
+        .expect("paradigms array");
+    assert_eq!(paradigms.len(), 15, "expected 15 fine-tuning paradigms");
+    assert!(paradigms_json["methods"].is_array());
+    assert!(paradigms_json["backends"].is_array());
+
+    // 6. GET /api/deploy/engines — asserts all 9 engines
+    let engines_resp = client
+        .get(format!("{base}/api/deploy/engines"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(engines_resp.status(), StatusCode::OK);
+    let engines_json: Value = engines_resp.json().await.unwrap();
+    let engines = engines_json["engines"].as_array().expect("engines array");
+    assert_eq!(engines.len(), 9, "expected 9 deployment engines");
+    assert!(engines_json["recommended_order"].is_array());
+    assert!(engines_json["gpu_profiles"].is_array());
+
+    // 7. GET /api/hf/catalog — asserts >= 15 curated models including AWQ and GGUF entries
+    let catalog_resp = client
+        .get(format!("{base}/api/hf/catalog"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(catalog_resp.status(), StatusCode::OK);
+    let catalog_json: Value = catalog_resp.json().await.unwrap();
+    let catalog_models = catalog_json["models"]
+        .as_array()
+        .expect("hf catalog models array");
+    assert!(
+        catalog_models.len() >= 15,
+        "expected >= 15 curated HF models, got {}",
+        catalog_models.len()
+    );
+    assert!(catalog_models[0]["id"].is_string());
+    assert!(catalog_models[0]["downloaded"].is_boolean());
+    assert!(
+        catalog_models.iter().any(|m| {
+            m["id"]
+                .as_str()
+                .map(|s| s.to_ascii_uppercase().contains("AWQ"))
+                .unwrap_or(false)
+        }),
+        "expected curated HF catalog to include an AWQ entry"
+    );
+    assert!(
+        catalog_models.iter().any(|m| {
+            m["id"]
+                .as_str()
+                .map(|s| s.to_ascii_uppercase().contains("GGUF"))
+                .unwrap_or(false)
+        }),
+        "expected curated HF catalog to include a GGUF entry"
+    );
+
+    // 8. GET /api/hf/local
+    let local_resp = client
+        .get(format!("{base}/api/hf/local"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(local_resp.status(), StatusCode::OK);
+    let local_json: Value = local_resp.json().await.unwrap();
+    assert!(local_json["models"].is_array());
+
+    // 9. POST /api/preprocess
+    let pre_cfg = PreprocessConfig {
+        min_chars: 5,
+        min_quality_score: 0.0,
+        ..PreprocessConfig::default()
+    };
+    let pre_resp = client
+        .post(format!("{base}/api/preprocess"))
+        .json(&pre_cfg)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pre_resp.status(), StatusCode::OK);
+    let pre_json: Value = pre_resp.json().await.unwrap();
+    assert!(pre_json["input_records"].as_u64().unwrap_or(0) >= 2);
+    assert!(pre_json["output_records"].as_u64().unwrap_or(0) >= 2);
+    assert!(pre_json["split_counts"].is_object());
+    assert!(pre_json["lang_counts"].is_object());
+
+    // 10. POST /api/deploy/plan for vllm, sglang, tensorrt_llm
+    for (engine_id, gpu_profile, expected_cmd_substr) in [
+        ("vllm", "rtx_4090_24g", "vllm serve"),
+        ("sglang", "rtx_5090_32g", "sglang.launch_server"),
+        ("tensorrt_llm", "rtx_4090_24g", "trtllm-serve"),
+    ] {
+        let plan_resp = client
+            .post(format!("{base}/api/deploy/plan"))
+            .json(&json!({
+                "engine": engine_id,
+                "model_path": "Qwen/Qwen2.5-7B-Instruct",
+                "served_model_name": format!("live-{engine_id}"),
+                "gpu_profile": gpu_profile,
+                "quantization": "auto",
+                "save_files": true,
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            plan_resp.status(),
+            StatusCode::OK,
+            "POST /api/deploy/plan failed for {engine_id}"
+        );
+        let plan_json: Value = plan_resp.json().await.unwrap();
+        assert_eq!(plan_json["engine"].as_str(), Some(engine_id));
+        assert!(plan_json["serve_command"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(expected_cmd_substr));
+        assert!(plan_json["config_files"]
+            .as_object()
+            .is_some_and(|m| !m.is_empty()));
+        let saved_dir = plan_json["saved_dir"]
+            .as_str()
+            .expect("saved_dir string in deploy plan response");
+        assert!(
+            Path::new(saved_dir).is_dir(),
+            "saved_dir from POST /api/deploy/plan does not exist: {saved_dir}"
+        );
+    }
+
+    // 11. POST /api/postprocess/preview-template for typhoon and chatml
+    let sample_messages = json!([
+        { "role": "system", "content": "คุณคือผู้ช่วย AI ของ PanyaForge" },
+        { "role": "user", "content": "สวัสดีครับ" },
+        { "role": "assistant", "content": "สวัสดีครับ ยินดีช่วยเหลือครับ" }
+    ]);
+
+    let typhoon_resp = client
+        .post(format!("{base}/api/postprocess/preview-template"))
+        .json(&json!({
+            "template": "typhoon",
+            "messages": sample_messages,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(typhoon_resp.status(), StatusCode::OK);
+    let typhoon_json: Value = typhoon_resp.json().await.unwrap();
+    assert_eq!(typhoon_json["template"].as_str(), Some("typhoon"));
+    let typhoon_rendered = typhoon_json["rendered"].as_str().unwrap_or_default();
+    assert!(typhoon_rendered.contains("<bos>"));
+    assert!(typhoon_rendered.contains("<start_of_turn>user"));
+    assert!(typhoon_rendered.contains("<start_of_turn>model"));
+    assert!(typhoon_rendered.contains("<end_of_turn>"));
+    assert!(typhoon_json["supported_templates"].is_array());
+
+    let chatml_resp = client
+        .post(format!("{base}/api/postprocess/preview-template"))
+        .json(&json!({
+            "template": "chatml",
+            "messages": sample_messages,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(chatml_resp.status(), StatusCode::OK);
+    let chatml_json: Value = chatml_resp.json().await.unwrap();
+    assert_eq!(chatml_json["template"].as_str(), Some("chatml"));
+    let chatml_rendered = chatml_json["rendered"].as_str().unwrap_or_default();
+    assert!(chatml_rendered.contains("<|im_start|>system"));
+    assert!(chatml_rendered.contains("<|im_start|>user"));
+    assert!(chatml_rendered.contains("<|im_start|>assistant"));
+    assert!(chatml_rendered.contains("<|im_end|>"));
+
+    // 12. POST /api/postprocess/eval
+    let eval_samples = vec![EvalSample {
+        prompt: "สรุปข้อดีของ vLLM".to_string(),
+        reference: "vLLM รองรับ PagedAttention และ continuous batching บนการ์ดจอ RTX".to_string(),
+        base_output: "vLLM คือโปรแกรมรันโมเดล".to_string(),
+        tuned_output: "vLLM รองรับ PagedAttention และ continuous batching บนการ์ดจอ RTX".to_string(),
+    }];
+    let eval_resp = client
+        .post(format!("{base}/api/postprocess/eval"))
+        .json(&json!({ "samples": eval_samples }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(eval_resp.status(), StatusCode::OK);
+    let eval_json: Value = eval_resp.json().await.unwrap();
+    assert_eq!(eval_json["total"].as_u64(), Some(1));
+    assert!(
+        eval_json["f1_tuned"].as_f64().unwrap_or(0.0)
+            >= eval_json["f1_base"].as_f64().unwrap_or(0.0)
+    );
+    assert!(
+        eval_json["rouge_l_tuned"].as_f64().unwrap_or(0.0)
+            >= eval_json["rouge_l_base"].as_f64().unwrap_or(0.0)
+    );
+    let diffs = eval_json["per_sample_diffs"]
+        .as_array()
+        .expect("per_sample_diffs array");
+    assert_eq!(diffs.len(), 1);
+    assert_eq!(diffs[0]["improved"], Value::Bool(true));
+
+    // 13. POST /api/finetune/jobs with dry_run: true -> HTTP 202 Accepted
+    let job_cfg = FinetuneConfig {
+        dry_run: true,
+        ..FinetuneConfig::default()
+    };
+    let job_resp = client
+        .post(format!("{base}/api/finetune/jobs"))
+        .json(&job_cfg)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        job_resp.status(),
+        StatusCode::ACCEPTED,
+        "POST /api/finetune/jobs with dry_run=true must return 202 Accepted"
+    );
+    let job_json: Value = job_resp.json().await.unwrap();
+    let job_id = job_json["id"]
+        .as_str()
+        .expect("finetune job id string")
+        .to_string();
+    assert!(job_id.starts_with("job-"));
+    assert_eq!(job_json["config"]["dry_run"], Value::Bool(true));
+    assert!(job_json["log_path"]
+        .as_str()
+        .is_some_and(|p| !p.is_empty()));
+
+    // Cleanly cancel the dry-run job if still active before tempdir cleanup.
+    let _ = client
+        .post(format!("{base}/api/finetune/jobs/{job_id}/cancel"))
+        .send()
+        .await;
+
+    // 14. CSRF / Origin Security Guard on POST /api/collect
+    let collect_body = json!({ "home": fake_home.to_string_lossy() });
+
+    for evil_origin in ["http://evil.example.com", "http://localhost.evil.com"] {
+        let evil_resp = client
+            .post(format!("{base}/api/collect"))
+            .header("Origin", evil_origin)
+            .json(&collect_body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            evil_resp.status(),
+            StatusCode::FORBIDDEN,
+            "POST /api/collect with Origin {evil_origin:?} must return 403 Forbidden"
+        );
+        let err_json: Value = evil_resp.json().await.unwrap();
+        assert!(err_json["error"].as_str().is_some_and(|s| !s.is_empty()));
+    }
+
+    let ok_resp = client
+        .post(format!("{base}/api/collect"))
+        .header("Origin", "http://127.0.0.1:7860")
+        .json(&collect_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        ok_resp.status(),
+        StatusCode::OK,
+        "POST /api/collect with Origin http://127.0.0.1:7860 must succeed"
+    );
+    let ok_json: Value = ok_resp.json().await.unwrap();
+    assert!(ok_json["stats"].is_array());
+    assert!(ok_json["profile"].is_object());
+
+    server_task.abort();
+}
+
+fn make_rtx_5090_hw() -> HardwareInfo {
+    HardwareInfo {
+        os: "linux".to_string(),
+        arch: "x86_64".to_string(),
+        cpu_cores: 16,
+        system_ram_gb: 64.0,
+        is_apple_silicon: false,
+        has_nvidia_rtx: true,
+        has_amd_rocm: false,
+        gpus: vec![GpuDeviceInfo {
+            vendor: "nvidia".to_string(),
+            name: "NVIDIA GeForce RTX 5090".to_string(),
+            vram_gb: 32.0,
+            compute_capability: Some("12.0".to_string()),
+            driver_or_cuda: Some("570.86".to_string()),
+        }],
+        detected_python_envs: Vec::new(),
+        available_train_backends: vec!["unsloth".to_string(), "trl".to_string()],
+        available_serve_engines: vec![
+            "vllm".to_string(),
+            "sglang".to_string(),
+            "tensorrt_llm".to_string(),
+        ],
+        recommended_train_backend: "unsloth".to_string(),
+        recommended_serve_engine: "vllm".to_string(),
+    }
+}
+
+#[test]
+fn test_rtx_blackwell_and_deepseek_reasoning_plans() {
+    let tmp = tempdir().expect("create tempdir");
+    let paths = StorePaths::from_root(tmp.path().join("panyaforge-blackwell-r1-test"));
+    paths.ensure_dirs().expect("ensure store dirs");
+
+    let rtx_5090_hw = make_rtx_5090_hw();
+    let rtx_4090_hw = make_rtx_4090_hw();
+
+    // 1. RTX 5090 Blackwell TensorRT-LLM (7B -> FP8 + trtllm_extra_llm_api_options.yaml)
+    let trt_5090_fp8_cfg = DeployConfig {
+        engine: DeployEngine::TensorrtLlm,
+        model_path: "Qwen/Qwen2.5-7B-Instruct".to_string(),
+        served_model_name: "panya-trt-5090-fp8".to_string(),
+        quantization: "auto".to_string(),
+        gpu_profile: "rtx_5090_32g".to_string(),
+        ..DeployConfig::default()
+    };
+    let trt_5090_fp8 = deploy::plan_deployment(&paths, &trt_5090_fp8_cfg, &rtx_5090_hw, true)
+        .expect("TensorRT-LLM RTX 5090 FP8 plan");
+    assert_saved_artifacts_on_disk(&paths, &trt_5090_fp8_cfg, &trt_5090_fp8);
+    assert!(trt_5090_fp8.target_hardware.contains("RTX 5090"));
+    assert!(trt_5090_fp8.target_hardware.contains("sm_120"));
+    assert!(trt_5090_fp8.title.contains("Blackwell"));
+    assert_eq!(trt_5090_fp8.quantize_commands.len(), 2);
+    assert!(trt_5090_fp8.quantize_commands[0].contains("--qformat fp8"));
+    assert!(trt_5090_fp8.quantize_commands[0].contains("--kv_cache_dtype fp8"));
+    assert!(trt_5090_fp8.notes_en.iter().any(|n| n.contains("nvfp4")));
+    let fp8_yaml = trt_5090_fp8
+        .config_files
+        .get("trtllm_extra_llm_api_options.yaml")
+        .expect("RTX 5090 FP8 plan must generate trtllm_extra_llm_api_options.yaml");
+    assert!(fp8_yaml.contains("free_gpu_memory_fraction:"));
+    assert!(fp8_yaml.contains("enable_block_reuse:"));
+
+    // 2. RTX 5090 Blackwell TensorRT-LLM (32B auto -> native NVFP4 + extra options YAML)
+    let trt_5090_nvfp4_cfg = DeployConfig {
+        engine: DeployEngine::TensorrtLlm,
+        model_path: "Qwen/Qwen2.5-32B-Instruct".to_string(),
+        served_model_name: "panya-trt-5090-nvfp4".to_string(),
+        quantization: "auto".to_string(),
+        gpu_profile: "rtx_5090_32g".to_string(),
+        ..DeployConfig::default()
+    };
+    let trt_5090_nvfp4 = deploy::plan_deployment(&paths, &trt_5090_nvfp4_cfg, &rtx_5090_hw, true)
+        .expect("TensorRT-LLM RTX 5090 NVFP4 plan");
+    assert_saved_artifacts_on_disk(&paths, &trt_5090_nvfp4_cfg, &trt_5090_nvfp4);
+    assert!(trt_5090_nvfp4.target_hardware.contains("RTX 5090"));
+    assert!(trt_5090_nvfp4.target_hardware.contains("sm_120"));
+    assert!(trt_5090_nvfp4.title.contains("Blackwell"));
+    assert!(trt_5090_nvfp4.title.contains("NVFP4"));
+    assert!(trt_5090_nvfp4.quantize_commands[0].contains("--qformat nvfp4"));
+    assert!(trt_5090_nvfp4
+        .config_files
+        .contains_key("trtllm_extra_llm_api_options.yaml"));
+
+    // 3. RTX 4090 Ada requesting nvfp4 -> safe fallback to int4_awq with bilingual warning
+    let trt_4090_nvfp4_cfg = DeployConfig {
+        engine: DeployEngine::TensorrtLlm,
+        model_path: "Qwen/Qwen2.5-7B-Instruct".to_string(),
+        served_model_name: "panya-trt-4090-nvfp4-fallback".to_string(),
+        quantization: "nvfp4".to_string(),
+        gpu_profile: "rtx_4090_24g".to_string(),
+        ..DeployConfig::default()
+    };
+    let trt_4090_nvfp4 = deploy::plan_deployment(&paths, &trt_4090_nvfp4_cfg, &rtx_4090_hw, true)
+        .expect("TensorRT-LLM RTX 4090 nvfp4 fallback plan");
+    assert_saved_artifacts_on_disk(&paths, &trt_4090_nvfp4_cfg, &trt_4090_nvfp4);
+    assert!(trt_4090_nvfp4.target_hardware.contains("RTX 4090"));
+    assert!(trt_4090_nvfp4.target_hardware.contains("sm_89"));
+    assert!(trt_4090_nvfp4.quantize_commands[0].contains("--qformat int4_awq"));
+    assert!(!trt_4090_nvfp4.quantize_commands[0].contains("--qformat nvfp4"));
+    assert!(
+        trt_4090_nvfp4
+            .notes_en
+            .iter()
+            .any(|n| n.contains("nvfp4") && n.contains("int4_awq") && n.contains("Blackwell")),
+        "expected English NVFP4->int4_awq fallback warning on RTX 4090, got: {:?}",
+        trt_4090_nvfp4.notes_en
+    );
+    assert!(
+        trt_4090_nvfp4
+            .notes_th
+            .iter()
+            .any(|n| n.contains("nvfp4") && n.contains("int4_awq")),
+        "expected Thai NVFP4->int4_awq fallback warning on RTX 4090, got: {:?}",
+        trt_4090_nvfp4.notes_th
+    );
+
+    // 4. DeepSeek-R1 reasoning parser flags on vLLM (--reasoning-parser deepseek_r1)
+    let vllm_r1_cfg = DeployConfig {
+        engine: DeployEngine::Vllm,
+        model_path: "deepseek-ai/DeepSeek-R1-Distill-Qwen-7B".to_string(),
+        served_model_name: "panya-vllm-deepseek-r1".to_string(),
+        quantization: "auto".to_string(),
+        gpu_profile: "rtx_5090_32g".to_string(),
+        ..DeployConfig::default()
+    };
+    let vllm_r1 = deploy::plan_deployment(&paths, &vllm_r1_cfg, &rtx_5090_hw, true)
+        .expect("vLLM DeepSeek-R1 plan");
+    assert_saved_artifacts_on_disk(&paths, &vllm_r1_cfg, &vllm_r1);
+    assert!(
+        vllm_r1
+            .serve_command
+            .contains("--reasoning-parser deepseek_r1"),
+        "expected vLLM serve command to include --reasoning-parser deepseek_r1, got: {}",
+        vllm_r1.serve_command
+    );
+    assert!(vllm_r1
+        .docker_command
+        .as_deref()
+        .unwrap_or_default()
+        .contains("--reasoning-parser deepseek_r1"));
+    assert!(vllm_r1
+        .notes_en
+        .iter()
+        .any(|n| n.contains("--reasoning-parser deepseek_r1")));
+
+    // 5. DeepSeek-R1 reasoning parser flags on SGLang (--reasoning-parser deepseek-r1)
+    let sglang_r1_cfg = DeployConfig {
+        engine: DeployEngine::Sglang,
+        model_path: "deepseek-ai/DeepSeek-R1-Distill-Qwen-7B".to_string(),
+        served_model_name: "panya-sglang-deepseek-r1".to_string(),
+        quantization: "auto".to_string(),
+        port: 30000,
+        gpu_profile: "rtx_5090_32g".to_string(),
+        ..DeployConfig::default()
+    };
+    let sglang_r1 = deploy::plan_deployment(&paths, &sglang_r1_cfg, &rtx_5090_hw, true)
+        .expect("SGLang DeepSeek-R1 plan");
+    assert_saved_artifacts_on_disk(&paths, &sglang_r1_cfg, &sglang_r1);
+    assert!(
+        sglang_r1
+            .serve_command
+            .contains("--reasoning-parser deepseek-r1"),
+        "expected SGLang serve command to include --reasoning-parser deepseek-r1, got: {}",
+        sglang_r1.serve_command
+    );
+    assert!(sglang_r1
+        .docker_command
+        .as_deref()
+        .unwrap_or_default()
+        .contains("--reasoning-parser deepseek-r1"));
+    assert!(sglang_r1
+        .notes_en
+        .iter()
+        .any(|n| n.contains("--reasoning-parser deepseek-r1")));
+}
+
+#[tokio::test]
+async fn test_live_server_validation_and_dry_run_serve_and_export_all() {
+    let tmp = tempdir().expect("create tempdir");
+    let paths = StorePaths::from_root(tmp.path().join("live-validation-store"));
+    paths.ensure_dirs().expect("ensure store dirs");
+    seed_sample_session(&paths);
+
+    let (addr, listener, router) =
+        bind_server(paths.clone(), 0, Arc::new(panyaforge::ui::render_live_app))
+            .await
+            .expect("bind live Axum server on 127.0.0.1:0");
+
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("build loopback client");
+
+    // 1. POST /api/deploy/plan with port=0 -> 400 Bad Request
+    let bad_port_resp = client
+        .post(format!("{base}/api/deploy/plan"))
+        .json(&json!({
+            "engine": "vllm",
+            "model_path": "Qwen/Qwen2.5-7B-Instruct",
+            "served_model_name": "invalid-port-model",
+            "port": 0,
+            "save_files": false,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        bad_port_resp.status(),
+        StatusCode::BAD_REQUEST,
+        "POST /api/deploy/plan with port=0 must return 400 Bad Request"
+    );
+    let bad_port_json: Value = bad_port_resp.json().await.unwrap();
+    assert!(bad_port_json["error"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty()));
+
+    // 2. POST /api/deploy/plan with gpu_memory_utilization=1.5 -> 400 Bad Request
+    let bad_gpu_util_resp = client
+        .post(format!("{base}/api/deploy/plan"))
+        .json(&json!({
+            "engine": "vllm",
+            "model_path": "Qwen/Qwen2.5-7B-Instruct",
+            "served_model_name": "invalid-gpu-util-model",
+            "gpu_memory_utilization": 1.5,
+            "save_files": false,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        bad_gpu_util_resp.status(),
+        StatusCode::BAD_REQUEST,
+        "POST /api/deploy/plan with gpu_memory_utilization=1.5 must return 400 Bad Request"
+    );
+    let bad_gpu_util_json: Value = bad_gpu_util_resp.json().await.unwrap();
+    assert!(bad_gpu_util_json["error"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty()));
+
+    // 3. POST /api/finetune/export with epochs=0 -> 400 Bad Request
+    let bad_epochs_cfg = FinetuneConfig {
+        epochs: 0,
+        ..FinetuneConfig::default()
+    };
+    let bad_epochs_resp = client
+        .post(format!("{base}/api/finetune/export"))
+        .json(&bad_epochs_cfg)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        bad_epochs_resp.status(),
+        StatusCode::BAD_REQUEST,
+        "POST /api/finetune/export with epochs=0 must return 400 Bad Request"
+    );
+    let bad_epochs_json: Value = bad_epochs_resp.json().await.unwrap();
+    assert!(bad_epochs_json["error"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty()));
+
+    // 4. POST /api/finetune/export with empty base_model -> 400 Bad Request
+    let empty_model_cfg = FinetuneConfig {
+        base_model: String::new(),
+        ..FinetuneConfig::default()
+    };
+    let empty_model_resp = client
+        .post(format!("{base}/api/finetune/export"))
+        .json(&empty_model_cfg)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        empty_model_resp.status(),
+        StatusCode::BAD_REQUEST,
+        "POST /api/finetune/export with empty base_model must return 400 Bad Request"
+    );
+    let empty_model_json: Value = empty_model_resp.json().await.unwrap();
+    assert!(empty_model_json["error"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty()));
+
+    // 5. Preprocess seeded session, then POST /api/finetune/export-all -> 200 OK with 15 results
+    let pre_cfg = PreprocessConfig {
+        min_chars: 5,
+        min_quality_score: 0.0,
+        ..PreprocessConfig::default()
+    };
+    let pre_resp = client
+        .post(format!("{base}/api/preprocess"))
+        .json(&pre_cfg)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pre_resp.status(), StatusCode::OK);
+
+    let export_all_resp = client
+        .post(format!("{base}/api/finetune/export-all"))
+        .json(&FinetuneConfig::default())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        export_all_resp.status(),
+        StatusCode::OK,
+        "POST /api/finetune/export-all must return 200 OK"
+    );
+    let export_all_json: Value = export_all_resp.json().await.unwrap();
+    let export_results = export_all_json["results"]
+        .as_array()
+        .expect("export-all response must contain results array");
+    assert_eq!(
+        export_results.len(),
+        15,
+        "POST /api/finetune/export-all must return 15 paradigm results"
+    );
+    let expected_paradigms: HashSet<String> = export_results
+        .iter()
+        .filter_map(|item| item["paradigm"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(expected_paradigms.len(), 15);
+
+    // 6. GET /api/finetune/exports -> 200 OK and lists all 15 exported paradigms
+    let exports_resp = client
+        .get(format!("{base}/api/finetune/exports"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        exports_resp.status(),
+        StatusCode::OK,
+        "GET /api/finetune/exports must return 200 OK"
+    );
+    let exports_json: Value = exports_resp.json().await.unwrap();
+    let exports_list = exports_json["exports"]
+        .as_array()
+        .expect("GET /api/finetune/exports must contain exports array");
+    assert_eq!(
+        exports_list.len(),
+        15,
+        "GET /api/finetune/exports must list all 15 exported paradigms"
+    );
+    let listed_paradigms: HashSet<String> = exports_list
+        .iter()
+        .filter_map(|item| item["paradigm"].as_str().map(str::to_string))
+        .collect();
+    assert_eq!(listed_paradigms, expected_paradigms);
+
+    // 7. Save a valid deployment plan, verify POST /api/deploy/serve dry_run=true -> 202 Accepted,
+    //    and verify GET /api/deploy/saved -> 200 OK listing the saved deployment bundle.
+    let saved_plan_resp = client
+        .post(format!("{base}/api/deploy/plan"))
+        .json(&json!({
+            "engine": "vllm",
+            "model_path": "Qwen/Qwen2.5-7B-Instruct",
+            "served_model_name": "saved-vllm-4090",
+            "gpu_profile": "rtx_4090_24g",
+            "quantization": "auto",
+            "save_files": true,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(saved_plan_resp.status(), StatusCode::OK);
+
+    let serve_resp = client
+        .post(format!("{base}/api/deploy/serve"))
+        .json(&json!({
+            "engine": "vllm",
+            "model_path": "Qwen/Qwen2.5-7B-Instruct",
+            "served_model_name": "dryrun-vllm-4090",
+            "host": "127.0.0.1",
+            "port": 18080,
+            "gpu_profile": "rtx_4090_24g",
+            "quantization": "auto",
+            "dry_run": true,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        serve_resp.status(),
+        StatusCode::ACCEPTED,
+        "POST /api/deploy/serve with dry_run=true must return 202 Accepted"
+    );
+    let serve_json: Value = serve_resp.json().await.unwrap();
+    let serve_id = serve_json["id"]
+        .as_str()
+        .expect("serve process id string")
+        .to_string();
+    assert!(!serve_id.is_empty());
+    assert_eq!(serve_json["engine"].as_str(), Some("vllm"));
+    assert_eq!(serve_json["port"].as_u64(), Some(18080));
+    assert!(serve_json["openai_url"]
+        .as_str()
+        .is_some_and(|u| u.contains("18080")));
+
+    let _ = client
+        .post(format!("{base}/api/deploy/serves/{serve_id}/stop"))
+        .send()
+        .await;
+
+    let saved_resp = client
+        .get(format!("{base}/api/deploy/saved"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        saved_resp.status(),
+        StatusCode::OK,
+        "GET /api/deploy/saved must return 200 OK"
+    );
+    let saved_json: Value = saved_resp.json().await.unwrap();
+    let saved_deployments = saved_json["deployments"]
+        .as_array()
+        .expect("GET /api/deploy/saved must contain deployments array");
+    assert!(
+        !saved_deployments.is_empty(),
+        "GET /api/deploy/saved must list persisted deployment bundles"
+    );
+    assert!(
+        saved_deployments
+            .iter()
+            .any(|item| item["name"].as_str() == Some("vllm-saved-vllm-4090")),
+        "GET /api/deploy/saved should include vllm-saved-vllm-4090, got: {saved_deployments:?}"
+    );
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn e2e_server_mounts_capabilities_mcp_and_enforces_origin_guard() {
+    let tmp = tempdir().expect("create tempdir");
+    let paths = StorePaths::from_root(tmp.path().join("live-capabilities-origin-store"));
+    paths.ensure_dirs().expect("ensure store dirs");
+
+    let (addr, listener, router) =
+        bind_server(paths, 0, Arc::new(panyaforge::ui::render_live_app))
+            .await
+            .expect("bind live Axum server on 127.0.0.1:0");
+
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("build loopback client");
+
+    // 1. GET /api/capabilities -> 200 OK with second_brain, MCP streamable HTTP path, and tools_count >= 36
+    let caps_resp = client
+        .get(format!("{base}/api/capabilities"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        caps_resp.status(),
+        StatusCode::OK,
+        "GET /api/capabilities must return 200 OK"
+    );
+    let caps_json: Value = caps_resp.json().await.unwrap();
+    assert_eq!(caps_json["second_brain"], Value::Bool(true));
+    assert_eq!(caps_json["mcp"]["streamable_http"].as_str(), Some("/mcp"));
+    let tools_count = caps_json["mcp"]["tools_count"].as_u64().unwrap_or(0);
+    assert!(
+        tools_count >= 36,
+        "expected mcp.tools_count >= 36, got {tools_count}"
+    );
+
+    // 2. GET /mcp/info -> 200 OK with server == "panyaforge"
+    let mcp_info_resp = client
+        .get(format!("{base}/mcp/info"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        mcp_info_resp.status(),
+        StatusCode::OK,
+        "GET /mcp/info must return 200 OK"
+    );
+    let mcp_info_json: Value = mcp_info_resp.json().await.unwrap();
+    assert_eq!(mcp_info_json["server"].as_str(), Some("panyaforge"));
+
+    // 3. GET /api/deploy/recommend-second-brain -> 200 OK with recommended_config and plan
+    let recommend_resp = client
+        .get(format!("{base}/api/deploy/recommend-second-brain"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        recommend_resp.status(),
+        StatusCode::OK,
+        "GET /api/deploy/recommend-second-brain must return 200 OK"
+    );
+    let recommend_json: Value = recommend_resp.json().await.unwrap();
+    assert!(
+        recommend_json["recommended_config"].is_object(),
+        "GET /api/deploy/recommend-second-brain must include recommended_config object"
+    );
+    assert!(
+        recommend_json["plan"].is_object(),
+        "GET /api/deploy/recommend-second-brain must include plan object"
+    );
+
+    // 4. Foreign Origin on POST /mcp and POST /v1/chat/completions -> 403 Forbidden
+    let foreign_origin = "https://evil.example.com";
+
+    let mcp_evil_resp = client
+        .post(format!("{base}/mcp"))
+        .header("Origin", foreign_origin)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {},
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        mcp_evil_resp.status(),
+        StatusCode::FORBIDDEN,
+        "POST /mcp with foreign Origin {foreign_origin:?} must return 403 Forbidden"
+    );
+
+    let chat_evil_resp = client
+        .post(format!("{base}/v1/chat/completions"))
+        .header("Origin", foreign_origin)
+        .json(&json!({
+            "model": "panyaforge-second-brain",
+            "messages": [{ "role": "user", "content": "hello" }],
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        chat_evil_resp.status(),
+        StatusCode::FORBIDDEN,
+        "POST /v1/chat/completions with foreign Origin {foreign_origin:?} must return 403 Forbidden"
+    );
+
+    server_task.abort();
+}

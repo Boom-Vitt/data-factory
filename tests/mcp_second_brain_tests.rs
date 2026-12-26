@@ -1,0 +1,1538 @@
+//! End-to-end integration tests for PanyaForge Universal Second Brain MCP server:
+//! 1. Full stdio MCP JSON-RPC 2.0 spec (36 tools, 12 static resources + 5 URI templates,
+//!    8 pre-hydrated prompts, and end-to-end stateful Second Brain / Hybrid RAG / GraphRAG / Bridge workflow).
+//! 2. Streamable HTTP MCP transport (`/mcp`, `/mcp/info`, CORS origin checks, SSE content negotiation,
+//!    `Mcp-Session-Id` lifecycle, live SSE broadcasts, session teardown, and telemetry counters).
+//! 3. Universal 12-client MCP configuration generator and safe file-based installers for
+//!    Cursor, Windsurf, Zed, and OpenCode inside isolated fake home directories.
+
+use panyaforge::config::StorePaths;
+use panyaforge::install::{generate_mcp_client_configs, install_extended_mcp_clients_in_home};
+use panyaforge::mcp;
+use panyaforge::mcp_http::{
+    mcp_router, McpHttpState, MCP_PROTOCOL_VERSION_HEADER, MCP_SESSION_ID_HEADER,
+};
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::Path;
+use std::time::Duration;
+use tempfile::{tempdir, TempDir};
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+
+fn rpc_ok(paths: &StorePaths, opened_once: &mut bool, id: u64, method: &str, params: Value) -> Value {
+    let mut on_show = |_open: bool| -> anyhow::Result<String> { Ok(String::new()) };
+    let req = json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": method,
+        "params": params
+    });
+    let reply = mcp::handle_request(paths, &req, opened_once, &mut on_show)
+        .unwrap_or_else(|| panic!("expected JSON-RPC response for method '{method}'"));
+    assert_eq!(reply["jsonrpc"], "2.0");
+    assert_eq!(reply["id"], id);
+    assert!(
+        reply.get("error").is_none(),
+        "unexpected JSON-RPC error for method '{method}': {reply}"
+    );
+    reply["result"].clone()
+}
+
+fn call_tool_structured(
+    paths: &StorePaths,
+    opened_once: &mut bool,
+    id: u64,
+    tool_name: &str,
+    arguments: Value,
+) -> Value {
+    let result = rpc_ok(
+        paths,
+        opened_once,
+        id,
+        "tools/call",
+        json!({
+            "name": tool_name,
+            "arguments": arguments
+        }),
+    );
+    let text = result["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("tool '{tool_name}' missing text content: {result}"));
+    assert!(
+        !text.is_empty(),
+        "tool '{tool_name}' returned empty text content"
+    );
+    let structured = result
+        .get("structuredContent")
+        .unwrap_or_else(|| panic!("tool '{tool_name}' missing structuredContent: {result}"));
+    assert!(
+        !structured.is_null(),
+        "tool '{tool_name}' structuredContent must not be null"
+    );
+    structured.clone()
+}
+
+fn read_resource_ok(paths: &StorePaths, opened_once: &mut bool, id: u64, uri: &str) -> (String, String) {
+    let result = rpc_ok(
+        paths,
+        opened_once,
+        id,
+        "resources/read",
+        json!({ "uri": uri }),
+    );
+    let contents = result["contents"]
+        .as_array()
+        .unwrap_or_else(|| panic!("resources/read for '{uri}' missing contents array: {result}"));
+    assert_eq!(
+        contents.len(),
+        1,
+        "expected single content item for resource '{uri}'"
+    );
+    assert_eq!(contents[0]["uri"], uri);
+    let mime = contents[0]["mimeType"]
+        .as_str()
+        .unwrap_or_else(|| panic!("resource '{uri}' missing mimeType"))
+        .to_string();
+    let text = contents[0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("resource '{uri}' missing text"))
+        .to_string();
+    assert!(!text.is_empty(), "resource '{uri}' text must not be empty");
+    (mime, text)
+}
+
+fn percent_encode_segment(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+fn extract_sse_data_json(raw_sse: &str) -> Value {
+    let data_line = raw_sse
+        .lines()
+        .find_map(|line| line.strip_prefix("data: "))
+        .unwrap_or_else(|| panic!("missing 'data: ' line in SSE response:\n{raw_sse}"));
+    serde_json::from_str(data_line)
+        .unwrap_or_else(|err| panic!("failed to parse SSE JSON payload ({err}): {data_line}"))
+}
+
+#[test]
+fn e2e_mcp_stdio_full_spec_36_tools_12_resources_8_prompts() {
+    let tmp = tempdir().expect("create isolated tempdir");
+    let paths = StorePaths::from_root(tmp.path().join("store"));
+    paths.ensure_dirs().expect("ensure store directories");
+
+    let mut opened_once = false;
+    let mut next_id = 1u64;
+    let mut alloc_id = || {
+        let id = next_id;
+        next_id += 1;
+        id
+    };
+
+    // Notifications (no id) must return None.
+    let mut on_show = |_open: bool| -> anyhow::Result<String> { Ok(String::new()) };
+    assert!(mcp::handle_request(
+        &paths,
+        &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+        &mut opened_once,
+        &mut on_show,
+    )
+    .is_none());
+
+    // 1. Initialize handshake (2025-03-26).
+    let init = rpc_ok(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "initialize",
+        json!({
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": { "name": "panyaforge-integration-test", "version": "1.0.0" }
+        }),
+    );
+    assert_eq!(init["protocolVersion"], "2025-03-26");
+    assert_eq!(init["serverInfo"]["name"], "panyaforge");
+    assert!(init["capabilities"]["tools"].is_object());
+    assert!(init["capabilities"]["resources"].is_object());
+    assert!(init["capabilities"]["prompts"].is_object());
+
+    // 2. Verify tools/list advertises exactly 36 unique, schema-valid tools.
+    let tools_res = rpc_ok(&paths, &mut opened_once, alloc_id(), "tools/list", json!({}));
+    let tools = tools_res["tools"]
+        .as_array()
+        .expect("tools/list must return tools array");
+    assert_eq!(tools.len(), 36, "expected exactly 36 MCP tools");
+
+    let mut tool_names = HashSet::with_capacity(tools.len());
+    for tool in tools {
+        let name = tool["name"].as_str().expect("tool name string");
+        assert!(tool_names.insert(name), "duplicate tool name: {name}");
+        assert!(
+            !tool["description"]
+                .as_str()
+                .expect("tool description string")
+                .trim()
+                .is_empty(),
+            "tool '{name}' must have a non-empty description"
+        );
+        assert_eq!(
+            tool["inputSchema"]["type"], "object",
+            "tool '{name}' inputSchema.type must be object"
+        );
+    }
+    for required_tool in [
+        "panyaforge_log",
+        "factory_log",
+        "panyaforge_brain_remember",
+        "panyaforge_brain_remember_batch",
+        "panyaforge_brain_update",
+        "panyaforge_brain_ingest",
+        "panyaforge_rag_query",
+        "panyaforge_rag_pack",
+        "panyaforge_rag_similar",
+        "panyaforge_graph_build",
+        "panyaforge_graph_query",
+        "panyaforge_graph_bridges",
+        "panyaforge_unified_search",
+        "panyaforge_bridge_export_dataset",
+        "panyaforge_bridge_compare_modes",
+        "panyaforge_brain_forget",
+    ] {
+        assert!(
+            tool_names.contains(required_tool),
+            "missing expected tool '{required_tool}'"
+        );
+    }
+
+    // 3. Verify resources/list (12 static) and resources/templates/list (5 dynamic).
+    let res_list = rpc_ok(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "resources/list",
+        json!({}),
+    );
+    let static_resources = res_list["resources"]
+        .as_array()
+        .expect("resources/list must return resources array");
+    assert_eq!(
+        static_resources.len(),
+        12,
+        "expected exactly 12 static MCP resources"
+    );
+    let static_uris: Vec<&str> = static_resources
+        .iter()
+        .map(|r| r["uri"].as_str().expect("resource uri string"))
+        .collect();
+    let static_uri_set: HashSet<&str> = static_uris.iter().copied().collect();
+    assert_eq!(static_uri_set.len(), 12, "static resource URIs must be unique");
+
+    let tmpl_list = rpc_ok(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "resources/templates/list",
+        json!({}),
+    );
+    let templates = tmpl_list["resourceTemplates"]
+        .as_array()
+        .expect("resources/templates/list must return resourceTemplates array");
+    assert_eq!(
+        templates.len(),
+        5,
+        "expected exactly 5 dynamic MCP resource templates"
+    );
+    let template_uris: HashSet<&str> = templates
+        .iter()
+        .map(|t| t["uriTemplate"].as_str().expect("uriTemplate string"))
+        .collect();
+    for expected_tmpl in [
+        "panyaforge://brain/memories/{namespace}",
+        "panyaforge://brain/entity/{key}",
+        "panyaforge://brain/document/{id}",
+        "panyaforge://brain/community/{id}",
+        "panyaforge://brain/similar/{chunk_id}",
+    ] {
+        assert!(
+            template_uris.contains(expected_tmpl),
+            "missing resource template '{expected_tmpl}'"
+        );
+    }
+
+    // 4. Verify prompts/list advertises all 8 workflow prompts.
+    let prompts_res = rpc_ok(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "prompts/list",
+        json!({}),
+    );
+    let prompts = prompts_res["prompts"]
+        .as_array()
+        .expect("prompts/list must return prompts array");
+    assert_eq!(prompts.len(), 8, "expected exactly 8 MCP prompts");
+    let prompt_names: HashSet<&str> = prompts
+        .iter()
+        .map(|p| p["name"].as_str().expect("prompt name string"))
+        .collect();
+    for expected_prompt in [
+        "second-brain-briefing",
+        "graphrag-deep-dive",
+        "rag-grounded-answer",
+        "finetune-from-brain",
+        "project-handoff",
+        "daily-second-brain-digest",
+        "debug-with-brain",
+        "obsidian-knowledge-synthesis",
+    ] {
+        assert!(
+            prompt_names.contains(expected_prompt),
+            "missing prompt '{expected_prompt}'"
+        );
+    }
+
+    // Seed a local session and small Obsidian-style vault so ingest, RAG, GraphRAG,
+    // unified_search, and dataset synthesis all operate over realistic Thai+English content.
+    let _log_res = rpc_ok(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "tools/call",
+        json!({
+            "name": "panyaforge_log",
+            "arguments": {
+                "source": "claude-code",
+                "prompt": "How does PanyaForge combine Hybrid RAG and GraphRAG in Rust?",
+                "response": "PanyaForge runs pure-Rust BM25F + Vector RRF Hybrid RAG together with Knowledge Graph GraphRAG served via Axum Streamable HTTP MCP."
+            }
+        }),
+    );
+
+    let vault_dir = tmp.path().join("vault");
+    fs::create_dir_all(&vault_dir).expect("create vault dir");
+    fs::write(
+        vault_dir.join("panyaforge_architecture.md"),
+        "# PanyaForge Second Brain Architecture\n\n\
+         [[PanyaForge]] uses [[Rust]] and [[Axum]] to serve [[Hybrid RAG]] and [[GraphRAG]] over MCP.\n\
+         [[Hybrid RAG]] fuses BM25F lexical search with dense vector embeddings using Reciprocal Rank Fusion.\n\
+         [[GraphRAG]] connects [[PanyaForge]] entities to [[Axum]] handlers and [[Obsidian]] knowledge notes.\n\
+         สถาปัตยกรรม PanyaForge รองรับภาษาไทยและภาษาอังกฤษแบบ Local-First โดยไม่ต้องพึ่งคลาวด์\n",
+    )
+    .expect("write architecture note");
+    fs::write(
+        vault_dir.join("mcp_transport_notes.md"),
+        "# Streamable HTTP MCP and Serving Notes\n\n\
+         [[Axum]] exposes `/mcp` for [[Claude Code]], [[Codex]], [[Cursor]], and [[Zed]].\n\
+         [[GraphRAG]] builds communities across [[Rust]], [[Axum]], [[Obsidian]], and [[vLLM]] serving plans.\n\
+         When local serving hits `ECONNREFUSED 127.0.0.1:7777`, restart `panyaforge serve` and check `/mcp/info`.\n",
+    )
+    .expect("write transport note");
+
+    // 5. Stateful workflow: remember -> update -> remember_batch -> ingest -> rag_query
+    //    -> rag_pack -> rag_similar -> graph_build -> graph_query -> graph_bridges
+    //    -> unified_search -> bridge_export_dataset -> bridge_compare_modes -> forget.
+    let fake_secret = "sk-proj-secretValue1234567890abcdef";
+    let remembered = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_brain_remember",
+        json!({
+            "title": "PanyaForge Rust MCP Decision",
+            "content": format!("PanyaForge uses Rust and Axum for Streamable HTTP MCP and redacts keys like {fake_secret}."),
+            "kind": "decision",
+            "namespace": "alpha",
+            "tags": ["rust", "mcp"],
+            "source_agent": "claude-code",
+            "importance": 0.9,
+            "pinned": true
+        }),
+    );
+    assert_eq!(remembered["saved"], true);
+    let memory_id = remembered["memory"]["id"]
+        .as_str()
+        .expect("remembered memory id")
+        .to_string();
+    let stored_content = remembered["memory"]["content"]
+        .as_str()
+        .expect("remembered memory content");
+    assert!(
+        !stored_content.contains(fake_secret),
+        "secret must be redacted from remembered memory"
+    );
+    assert!(stored_content.contains("[REDACTED]"));
+
+    let updated = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_brain_update",
+        json!({
+            "id": memory_id,
+            "title": "PanyaForge Rust + Axum MCP Architecture",
+            "content": "PanyaForge uses pure Rust, Axum, Hybrid RAG, and GraphRAG for local Second Brain MCP across all AI coding clients.",
+            "tags": ["rust", "axum", "mcp", "graphrag"],
+            "importance": 0.95,
+            "pinned": true
+        }),
+    );
+    assert_eq!(updated["updated"], true);
+    assert_eq!(
+        updated["memory"]["title"],
+        "PanyaForge Rust + Axum MCP Architecture"
+    );
+
+    let batch = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_brain_remember_batch",
+        json!({
+            "items": [
+                {
+                    "title": "Local MCP Port Connection Refused Fix",
+                    "content": "Resolved ECONNREFUSED 127.0.0.1:7777 by starting panyaforge serve and verifying GET /mcp/info telemetry.",
+                    "kind": "bug_fix",
+                    "namespace": "alpha",
+                    "tags": ["bug", "mcp", "axum"],
+                    "source_agent": "codex",
+                    "importance": 0.88,
+                    "pinned": true
+                },
+                {
+                    "title": "Thai Hybrid RAG Tokenization Fact",
+                    "content": "PanyaForge Hybrid RAG supports Thai and English tokenization with BM25F + Vector RRF and MMR diversity.",
+                    "kind": "project_fact",
+                    "namespace": "alpha",
+                    "tags": ["thai", "rag"],
+                    "source_agent": "gemini-cli",
+                    "importance": 0.85
+                },
+                {
+                    "title": "Obsidian Knowledge Synthesis Procedure",
+                    "content": "Run GraphRAG hybrid query and export Mermaid diagrams into Obsidian Markdown notes linked to PanyaForge.",
+                    "kind": "procedural",
+                    "namespace": "alpha",
+                    "tags": ["obsidian", "graphrag"],
+                    "source_agent": "cursor",
+                    "importance": 0.8
+                }
+            ]
+        }),
+    );
+    assert_eq!(batch["saved"], true);
+    assert_eq!(batch["count"], 3);
+
+    let ingested = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_brain_ingest",
+        json!({
+            "namespace": "alpha",
+            "include_sessions": true,
+            "include_memories": true,
+            "include_ocr_asr": false,
+            "paths": [vault_dir.to_string_lossy()],
+            "auto_index_rag": true,
+            "auto_build_graph": true
+        }),
+    );
+    assert!(
+        ingested["ingest"]["documents_total"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 4,
+        "expected ingested documents: {ingested}"
+    );
+    assert!(
+        ingested["rag_index"]["chunks_indexed"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 4,
+        "expected RAG chunks indexed: {ingested}"
+    );
+    assert!(
+        ingested["graph_build"]["entities_count"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0,
+        "expected Knowledge Graph entities after ingest: {ingested}"
+    );
+
+    let rag_query = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_rag_query",
+        json!({
+            "query": "PanyaForge Hybrid RAG GraphRAG Axum",
+            "mode": "hybrid",
+            "top_k": 5,
+            "max_context_tokens": 1024
+        }),
+    );
+    let rag_hits = rag_query["hits"]
+        .as_array()
+        .expect("rag_query hits array");
+    assert!(!rag_hits.is_empty(), "rag_query must return ranked hits");
+    let first_chunk_id = rag_hits[0]["chunk"]["id"]
+        .as_str()
+        .expect("first hit chunk id")
+        .to_string();
+    let first_doc_id = rag_hits[0]["chunk"]["doc_id"]
+        .as_str()
+        .expect("first hit doc id")
+        .to_string();
+
+    let rag_pack = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_rag_pack",
+        json!({
+            "query": "PanyaForge Hybrid RAG GraphRAG",
+            "max_context_tokens": 1024,
+            "include_graph": true,
+            "graph_mode": "hybrid"
+        }),
+    );
+    assert!(
+        rag_pack["packed_context"]["chunks_included"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0,
+        "rag_pack must include supporting chunks"
+    );
+    let mcp_xml = rag_pack["mcp_xml"]
+        .as_str()
+        .expect("rag_pack mcp_xml string");
+    assert!(
+        mcp_xml.contains("<panyaforge_second_brain_context"),
+        "rag_pack mcp_xml must wrap context safely: {mcp_xml}"
+    );
+
+    let rag_similar = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_rag_similar",
+        json!({
+            "chunk_id": first_chunk_id,
+            "top_k": 5,
+            "min_similarity": 0.0
+        }),
+    );
+    assert_eq!(rag_similar["chunk_id"], first_chunk_id);
+    let similar_arr = rag_similar["similar"]
+        .as_array()
+        .expect("rag_similar similar array");
+    assert_eq!(
+        rag_similar["count"].as_u64(),
+        Some(similar_arr.len() as u64)
+    );
+
+    let graph_build = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_graph_build",
+        json!({}),
+    );
+    assert!(
+        graph_build["entities_count"].as_u64().unwrap_or(0) > 0,
+        "graph_build must extract entities: {graph_build}"
+    );
+    assert!(
+        graph_build["chunks_processed"].as_u64().unwrap_or(0) > 0,
+        "graph_build must process chunks: {graph_build}"
+    );
+
+    let graph_query = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_graph_query",
+        json!({
+            "query": "PanyaForge GraphRAG Axum",
+            "mode": "hybrid",
+            "top_k": 8,
+            "max_hops": 2
+        }),
+    );
+    assert!(
+        !graph_query["synthesis_en"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .is_empty(),
+        "graph_query must provide English synthesis"
+    );
+    assert!(
+        !graph_query["synthesis_th"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .is_empty(),
+        "graph_query must provide Thai synthesis"
+    );
+    assert!(
+        graph_query["matched_entities"]
+            .as_array()
+            .is_some_and(|arr| !arr.is_empty())
+            || graph_query["supporting_chunks"]
+                .as_array()
+                .is_some_and(|arr| !arr.is_empty()),
+        "graph_query must match entities or supporting chunks: {graph_query}"
+    );
+
+    let graph_bridges = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_graph_bridges",
+        json!({
+            "limit": 10,
+            "seed_query": "PanyaForge"
+        }),
+    );
+    let bridges_arr = graph_bridges["bridges"]
+        .as_array()
+        .expect("graph_bridges bridges array");
+    assert_eq!(
+        graph_bridges["bridges_count"].as_u64(),
+        Some(bridges_arr.len() as u64)
+    );
+    assert!(graph_bridges["reasoning_chains"].is_array());
+
+    let unified = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_unified_search",
+        json!({
+            "query": "PanyaForge",
+            "limit": 10
+        }),
+    );
+    assert!(
+        unified["total_hits"].as_u64().unwrap_or(0) > 0,
+        "unified_search must return hits: {unified}"
+    );
+    assert!(
+        unified["sessions"]
+            .as_array()
+            .is_some_and(|arr| !arr.is_empty()),
+        "unified_search should match logged session"
+    );
+    assert!(
+        unified["memories"]
+            .as_array()
+            .is_some_and(|arr| !arr.is_empty()),
+        "unified_search should match memories"
+    );
+    assert!(
+        unified["rag_hits"]
+            .as_array()
+            .is_some_and(|arr| !arr.is_empty()),
+        "unified_search should match RAG chunks"
+    );
+
+    let export_dir = tmp.path().join("exported_rag_sft");
+    let exported = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_bridge_export_dataset",
+        json!({
+            "format": "rag_sft",
+            "max_examples": 20,
+            "val_ratio": 0.2,
+            "output_dir": export_dir.to_string_lossy()
+        }),
+    );
+    assert!(
+        exported["train_examples"].as_u64().unwrap_or(0) > 0,
+        "bridge_export_dataset must synthesize training examples: {exported}"
+    );
+    let train_path = exported["train_path"]
+        .as_str()
+        .expect("exported train_path string");
+    let val_path = exported["val_path"]
+        .as_str()
+        .expect("exported val_path string");
+    assert!(Path::new(train_path).is_file(), "train.jsonl must exist");
+    assert!(Path::new(val_path).is_file(), "val.jsonl must exist");
+
+    let compared = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_bridge_compare_modes",
+        json!({
+            "top_k": 5,
+            "max_cases": 5
+        }),
+    );
+    let compared_modes = compared["comparison"]["modes"]
+        .as_array()
+        .expect("bridge_compare_modes modes array");
+    assert_eq!(
+        compared_modes.len(),
+        6,
+        "expected all 6 retrieval modes compared"
+    );
+    assert!(
+        !compared["comparison"]["best_mode"]
+            .as_str()
+            .unwrap_or("")
+            .is_empty(),
+        "best_mode must be non-empty"
+    );
+    assert!(
+        !compared["diagnosed_mode"]
+            .as_str()
+            .unwrap_or("")
+            .is_empty(),
+        "diagnosed_mode must be non-empty"
+    );
+
+    // 6. Read all 12 static resources and verify formats & live content.
+    let mut graph_summary_json = Value::Null;
+    for uri in &static_uris {
+        let (mime, text) = read_resource_ok(&paths, &mut opened_once, alloc_id(), uri);
+        match *uri {
+            "panyaforge://brain/graph/mermaid" => {
+                assert_eq!(mime, "text/plain");
+                assert!(
+                    text.starts_with("flowchart LR"),
+                    "mermaid text should start with flowchart LR: {text}"
+                );
+            }
+            "panyaforge://brain/memories/markdown" => {
+                assert_eq!(mime, "text/markdown");
+                assert!(text.contains("PanyaForge"));
+            }
+            _ => {
+                assert_eq!(mime, "application/json", "unexpected mimeType for {uri}");
+                let parsed: Value = serde_json::from_str(&text)
+                    .unwrap_or_else(|e| panic!("invalid JSON from resource {uri}: {e}"));
+                if *uri == "panyaforge://brain/graph/summary" {
+                    graph_summary_json = parsed;
+                }
+            }
+        }
+    }
+
+    // 7. Read all 5 dynamic URI templates with live IDs/keys from the populated store.
+    let ns_uri = "panyaforge://brain/memories/alpha";
+    let (ns_mime, ns_text) = read_resource_ok(&paths, &mut opened_once, alloc_id(), ns_uri);
+    assert_eq!(ns_mime, "application/json");
+    let ns_json: Value = serde_json::from_str(&ns_text).expect("parse namespace memories JSON");
+    assert_eq!(ns_json["namespace"], "alpha");
+    assert!(ns_json["count"].as_u64().unwrap_or(0) >= 4);
+
+    let target_doc_id = if first_doc_id.contains('/') || first_doc_id.contains('\\') {
+        format!("memdoc:{memory_id}")
+    } else {
+        first_doc_id
+    };
+    let doc_uri = format!(
+        "panyaforge://brain/document/{}",
+        percent_encode_segment(&target_doc_id)
+    );
+    let (_, doc_text) = read_resource_ok(&paths, &mut opened_once, alloc_id(), &doc_uri);
+    let doc_json: Value = serde_json::from_str(&doc_text).expect("parse document JSON");
+    assert_eq!(doc_json["id"], target_doc_id);
+
+    let sim_uri = format!(
+        "panyaforge://brain/similar/{}",
+        percent_encode_segment(&first_chunk_id)
+    );
+    let (_, sim_text) = read_resource_ok(&paths, &mut opened_once, alloc_id(), &sim_uri);
+    let sim_json: Value = serde_json::from_str(&sim_text).expect("parse similar chunks JSON");
+    assert_eq!(sim_json["chunk_id"], first_chunk_id);
+    assert!(sim_json["similar"].is_array());
+
+    let top_entity_key = graph_summary_json["top_entities"]
+        .as_array()
+        .and_then(|arr| {
+            arr.iter()
+                .filter_map(|e| e["canonical_key"].as_str())
+                .find(|k| {
+                    !k.is_empty()
+                        && !k.starts_with('/')
+                        && !k.ends_with('/')
+                        && !k.contains("//")
+                        && !k.contains('\\')
+                        && !k.contains("..")
+                })
+        })
+        .unwrap_or("PanyaForge");
+    let entity_uri = format!(
+        "panyaforge://brain/entity/{}",
+        percent_encode_segment(top_entity_key)
+    );
+    let (_, entity_text) = read_resource_ok(&paths, &mut opened_once, alloc_id(), &entity_uri);
+    let entity_json: Value = serde_json::from_str(&entity_text).expect("parse entity JSON");
+    assert!(!entity_json["entity"].is_null());
+    assert!(entity_json["entities"]
+        .as_array()
+        .is_some_and(|arr| !arr.is_empty()));
+
+    let first_community_id = graph_summary_json["communities"][0]["id"]
+        .as_u64()
+        .expect("graph summary must contain at least one community");
+    let comm_uri = format!("panyaforge://brain/community/{first_community_id}");
+    let (_, comm_text) = read_resource_ok(&paths, &mut opened_once, alloc_id(), &comm_uri);
+    let comm_json: Value = serde_json::from_str(&comm_text).expect("parse community JSON");
+    assert_eq!(comm_json["id"], first_community_id);
+
+    // 8. Exercise prompts/get including obsidian-knowledge-synthesis and debug-with-brain.
+    let obsidian_prompt = rpc_ok(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "prompts/get",
+        json!({
+            "name": "obsidian-knowledge-synthesis",
+            "arguments": {
+                "topic": "PanyaForge GraphRAG",
+                "namespace": "alpha"
+            }
+        }),
+    );
+    assert!(!obsidian_prompt["description"]
+        .as_str()
+        .unwrap_or("")
+        .is_empty());
+    let obsidian_text = obsidian_prompt["messages"][0]["content"]["text"]
+        .as_str()
+        .expect("obsidian prompt text");
+    assert!(obsidian_text.contains("PanyaForge"));
+    assert!(
+        obsidian_text.contains("mermaid") || obsidian_text.contains("Mermaid"),
+        "obsidian-knowledge-synthesis prompt should include Mermaid guidance/diagram"
+    );
+
+    let debug_prompt = rpc_ok(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "prompts/get",
+        json!({
+            "name": "debug-with-brain",
+            "arguments": {
+                "error": "ECONNREFUSED 127.0.0.1:7777",
+                "namespace": "alpha"
+            }
+        }),
+    );
+    assert!(!debug_prompt["description"]
+        .as_str()
+        .unwrap_or("")
+        .is_empty());
+    let debug_text = debug_prompt["messages"][0]["content"]["text"]
+        .as_str()
+        .expect("debug prompt text");
+    assert!(debug_text.contains("ECONNREFUSED 127.0.0.1:7777"));
+    assert!(
+        debug_text.contains("panyaforge serve"),
+        "debug-with-brain should hydrate matching BugFix memory"
+    );
+
+    let briefing_th = rpc_ok(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "prompts/get",
+        json!({
+            "name": "second-brain-briefing",
+            "arguments": {
+                "namespace": "alpha",
+                "lang": "th"
+            }
+        }),
+    );
+    assert!(!briefing_th["messages"][0]["content"]["text"]
+        .as_str()
+        .unwrap_or("")
+        .is_empty());
+
+    // 9. Finish stateful lifecycle with panyaforge_brain_forget and confirm deletion.
+    let forgotten = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_brain_forget",
+        json!({ "id": memory_id }),
+    );
+    assert_eq!(forgotten["id"], memory_id);
+    assert_eq!(forgotten["deleted"], true);
+    assert_eq!(forgotten["corpus_removed"], true);
+
+    let forgotten_again = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_brain_forget",
+        json!({ "id": memory_id }),
+    );
+    assert_eq!(forgotten_again["deleted"], false);
+}
+
+struct EphemeralMcpServer {
+    base_url: String,
+    state: McpHttpState,
+    client: reqwest::Client,
+    handle: JoinHandle<()>,
+    _tmp: TempDir,
+}
+
+impl Drop for EphemeralMcpServer {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
+async fn spawn_mcp_http_server() -> EphemeralMcpServer {
+    let tmp = tempdir().expect("create tempdir for HTTP MCP test");
+    let paths = StorePaths::from_root(tmp.path().join("store"));
+    paths.ensure_dirs().expect("ensure store directories");
+    let state = McpHttpState::new(paths);
+    let app = mcp_router(state.clone());
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind ephemeral 127.0.0.1:0");
+    let addr = listener.local_addr().expect("local_addr");
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("build reqwest client");
+
+    EphemeralMcpServer {
+        base_url: format!("http://{addr}"),
+        state,
+        client,
+        handle,
+        _tmp: tmp,
+    }
+}
+
+#[tokio::test]
+async fn e2e_streamable_http_mcp_lifecycle_sse_cors_and_metrics() {
+    let srv = spawn_mcp_http_server().await;
+    let mcp_url = format!("{}/mcp", srv.base_url);
+    let info_url = format!("{}/mcp/info", srv.base_url);
+
+    // 1. Initial GET /mcp/info discovery metadata & zeroed counters.
+    let info0 = srv
+        .client
+        .get(&info_url)
+        .send()
+        .await
+        .expect("GET /mcp/info");
+    assert_eq!(info0.status(), reqwest::StatusCode::OK);
+    let info0_json: Value = info0.json().await.expect("parse initial /mcp/info JSON");
+    assert_eq!(info0_json["server"], "panyaforge");
+    assert_eq!(info0_json["endpoint"], "/mcp");
+    assert_eq!(info0_json["activeSessions"], 0);
+    assert_eq!(info0_json["metrics"]["totalRequests"], 0);
+    assert_eq!(info0_json["metrics"]["totalToolCalls"], 0);
+    assert_eq!(info0_json["metrics"]["totalResourceReads"], 0);
+    assert_eq!(info0_json["metrics"]["totalPromptGets"], 0);
+    assert_eq!(info0_json["metrics"]["totalErrors"], 0);
+
+    // 2. OPTIONS /mcp CORS preflight: localhost allowed (204) vs evil origin blocked (403).
+    let cors_ok = srv
+        .client
+        .request(reqwest::Method::OPTIONS, &mcp_url)
+        .header("Origin", "http://localhost:5173")
+        .send()
+        .await
+        .expect("OPTIONS /mcp localhost");
+    assert_eq!(cors_ok.status(), reqwest::StatusCode::NO_CONTENT);
+    assert_eq!(
+        cors_ok
+            .headers()
+            .get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
+        Some("http://localhost:5173")
+    );
+    let allow_methods = cors_ok
+        .headers()
+        .get("access-control-allow-methods")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(allow_methods.contains("POST") && allow_methods.contains("DELETE"));
+    let expose_headers = cors_ok
+        .headers()
+        .get("access-control-expose-headers")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(expose_headers.contains("Mcp-Session-Id"));
+
+    let cors_evil = srv
+        .client
+        .request(reqwest::Method::OPTIONS, &mcp_url)
+        .header("Origin", "https://evil.example.com")
+        .send()
+        .await
+        .expect("OPTIONS /mcp evil origin");
+    assert_eq!(cors_evil.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let post_evil = srv
+        .client
+        .post(&mcp_url)
+        .header("Origin", "https://evil.example.com")
+        .json(&json!({ "jsonrpc": "2.0", "id": 99, "method": "ping" }))
+        .send()
+        .await
+        .expect("POST /mcp evil origin");
+    assert_eq!(post_evil.status(), reqwest::StatusCode::FORBIDDEN);
+
+    // 3. POST /mcp initialize with Accept: text/event-stream -> SSE response + Mcp-Session-Id.
+    let init_resp = srv
+        .client
+        .post(&mcp_url)
+        .header("Origin", "http://127.0.0.1:3000")
+        .header("Accept", "text/event-stream")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": { "name": "http-e2e", "version": "1.0" }
+            }
+        }))
+        .send()
+        .await
+        .expect("POST /mcp initialize");
+    assert_eq!(init_resp.status(), reqwest::StatusCode::OK);
+    assert!(init_resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.contains("text/event-stream")));
+    assert_eq!(
+        init_resp
+            .headers()
+            .get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
+        Some("http://127.0.0.1:3000")
+    );
+    assert_eq!(
+        init_resp
+            .headers()
+            .get(MCP_PROTOCOL_VERSION_HEADER)
+            .and_then(|v| v.to_str().ok()),
+        Some("2025-03-26")
+    );
+    let session_id = init_resp
+        .headers()
+        .get(MCP_SESSION_ID_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .expect("initialize must return Mcp-Session-Id header")
+        .to_string();
+    assert!(!session_id.is_empty());
+
+    let init_sse_body = init_resp.text().await.expect("read initialize SSE body");
+    assert!(init_sse_body.contains("event: message"));
+    let init_rpc = extract_sse_data_json(&init_sse_body);
+    assert_eq!(init_rpc["id"], 1);
+    assert_eq!(init_rpc["result"]["protocolVersion"], "2025-03-26");
+    assert_eq!(init_rpc["result"]["serverInfo"]["name"], "panyaforge");
+
+    // 4. POST /mcp notifications/initialized -> 202 Accepted.
+    let notif_resp = srv
+        .client
+        .post(&mcp_url)
+        .header(MCP_SESSION_ID_HEADER, &session_id)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized"
+        }))
+        .send()
+        .await
+        .expect("POST notifications/initialized");
+    assert_eq!(notif_resp.status(), reqwest::StatusCode::ACCEPTED);
+    assert_eq!(
+        notif_resp
+            .headers()
+            .get(MCP_SESSION_ID_HEADER)
+            .and_then(|v| v.to_str().ok()),
+        Some(session_id.as_str())
+    );
+
+    // 5. POST /mcp tools/call (remember a memory over HTTP).
+    let tool_resp = srv
+        .client
+        .post(&mcp_url)
+        .header(MCP_SESSION_ID_HEADER, &session_id)
+        .header("Accept", "application/json")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "panyaforge_brain_remember",
+                "arguments": {
+                    "title": "Streamable HTTP Memory",
+                    "content": "PanyaForge Streamable HTTP MCP persists Second Brain memories across clients.",
+                    "namespace": "http_e2e",
+                    "kind": "project_fact",
+                    "pinned": true
+                }
+            }
+        }))
+        .send()
+        .await
+        .expect("POST tools/call");
+    assert_eq!(tool_resp.status(), reqwest::StatusCode::OK);
+    let tool_json: Value = tool_resp.json().await.expect("parse tools/call JSON");
+    assert_eq!(tool_json["result"]["structuredContent"]["saved"], true);
+
+    // 6. POST /mcp resources/read verifying the stored memory appears in panyaforge://brain/memories.
+    let res_resp = srv
+        .client
+        .post(&mcp_url)
+        .header(MCP_SESSION_ID_HEADER, &session_id)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "resources/read",
+            "params": {
+                "uri": "panyaforge://brain/memories"
+            }
+        }))
+        .send()
+        .await
+        .expect("POST resources/read");
+    assert_eq!(res_resp.status(), reqwest::StatusCode::OK);
+    let res_json: Value = res_resp.json().await.expect("parse resources/read JSON");
+    let memories_text = res_json["result"]["contents"][0]["text"]
+        .as_str()
+        .expect("memories resource text");
+    assert!(memories_text.contains("Streamable HTTP Memory"));
+
+    // 7. POST /mcp prompts/get.
+    let prompt_resp = srv
+        .client
+        .post(&mcp_url)
+        .header(MCP_SESSION_ID_HEADER, &session_id)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "prompts/get",
+            "params": {
+                "name": "second-brain-briefing",
+                "arguments": { "namespace": "http_e2e" }
+            }
+        }))
+        .send()
+        .await
+        .expect("POST prompts/get");
+    assert_eq!(prompt_resp.status(), reqwest::StatusCode::OK);
+    let prompt_json: Value = prompt_resp.json().await.expect("parse prompts/get JSON");
+    let prompt_text = prompt_json["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .expect("prompts/get text");
+    assert!(prompt_text.contains("Streamable HTTP Memory"));
+
+    // 8. GET /mcp SSE notification stream: endpoint + ready events + live broadcast message.
+    let mut sse_resp = srv
+        .client
+        .get(&mcp_url)
+        .header(MCP_SESSION_ID_HEADER, &session_id)
+        .send()
+        .await
+        .expect("GET /mcp SSE stream");
+    assert_eq!(sse_resp.status(), reqwest::StatusCode::OK);
+    assert!(sse_resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.contains("text/event-stream")));
+    assert_eq!(
+        sse_resp
+            .headers()
+            .get(MCP_SESSION_ID_HEADER)
+            .and_then(|v| v.to_str().ok()),
+        Some(session_id.as_str())
+    );
+
+    let mut initial_events = String::new();
+    for _ in 0..8 {
+        let maybe_chunk = tokio::time::timeout(Duration::from_secs(3), sse_resp.chunk())
+            .await
+            .expect("timed out waiting for initial SSE events")
+            .expect("read initial SSE chunk");
+        if let Some(bytes) = maybe_chunk {
+            initial_events.push_str(&String::from_utf8_lossy(&bytes));
+            if initial_events.contains("event: endpoint") && initial_events.contains("event: ready")
+            {
+                break;
+            }
+        }
+    }
+    assert!(
+        initial_events.contains("event: endpoint") && initial_events.contains("data: /mcp"),
+        "missing endpoint SSE event: {initial_events}"
+    );
+    assert!(
+        initial_events.contains("event: ready") && initial_events.contains(&session_id),
+        "missing ready SSE event with session ID: {initial_events}"
+    );
+
+    srv.state.notify(
+        json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/resources/list_changed"
+        })
+        .to_string(),
+    );
+
+    let mut live_events = String::new();
+    for _ in 0..8 {
+        let maybe_chunk = tokio::time::timeout(Duration::from_secs(3), sse_resp.chunk())
+            .await
+            .expect("timed out waiting for live SSE broadcast")
+            .expect("read live SSE chunk");
+        if let Some(bytes) = maybe_chunk {
+            live_events.push_str(&String::from_utf8_lossy(&bytes));
+            if live_events.contains("notifications/resources/list_changed") {
+                break;
+            }
+        }
+    }
+    assert!(
+        live_events.contains("event: message")
+            && live_events.contains("notifications/resources/list_changed"),
+        "missing live broadcast SSE event: {live_events}"
+    );
+    drop(sse_resp);
+
+    // 9. Verify /mcp/info telemetry counters while session is active.
+    let info_mid: Value = srv
+        .client
+        .get(&info_url)
+        .send()
+        .await
+        .expect("GET /mcp/info mid")
+        .json()
+        .await
+        .expect("parse mid /mcp/info JSON");
+    assert_eq!(info_mid["activeSessions"], 1);
+    assert_eq!(info_mid["metrics"]["totalRequests"], 4);
+    assert_eq!(info_mid["metrics"]["totalToolCalls"], 1);
+    assert_eq!(info_mid["metrics"]["totalResourceReads"], 1);
+    assert_eq!(info_mid["metrics"]["totalPromptGets"], 1);
+    assert_eq!(info_mid["metrics"]["totalErrors"], 0);
+
+    // 10. DELETE /mcp tears down the session cleanly (204), and follow-ups return 404.
+    let del_resp = srv
+        .client
+        .delete(&mcp_url)
+        .header(MCP_SESSION_ID_HEADER, &session_id)
+        .send()
+        .await
+        .expect("DELETE /mcp");
+    assert_eq!(del_resp.status(), reqwest::StatusCode::NO_CONTENT);
+
+    let stale_post = srv
+        .client
+        .post(&mcp_url)
+        .header(MCP_SESSION_ID_HEADER, &session_id)
+        .json(&json!({ "jsonrpc": "2.0", "id": 5, "method": "ping" }))
+        .send()
+        .await
+        .expect("POST /mcp after DELETE");
+    assert_eq!(stale_post.status(), reqwest::StatusCode::NOT_FOUND);
+
+    let stale_del = srv
+        .client
+        .delete(&mcp_url)
+        .header(MCP_SESSION_ID_HEADER, &session_id)
+        .send()
+        .await
+        .expect("second DELETE /mcp");
+    assert_eq!(stale_del.status(), reqwest::StatusCode::NOT_FOUND);
+
+    // 11. Final /mcp/info reflects 0 active sessions and incremented error count from stale POST.
+    let info_final: Value = srv
+        .client
+        .get(&info_url)
+        .send()
+        .await
+        .expect("GET /mcp/info final")
+        .json()
+        .await
+        .expect("parse final /mcp/info JSON");
+    assert_eq!(info_final["activeSessions"], 0);
+    assert_eq!(info_final["metrics"]["totalRequests"], 5);
+    assert_eq!(info_final["metrics"]["totalToolCalls"], 1);
+    assert_eq!(info_final["metrics"]["totalResourceReads"], 1);
+    assert_eq!(info_final["metrics"]["totalPromptGets"], 1);
+    assert_eq!(info_final["metrics"]["totalErrors"], 1);
+}
+
+#[test]
+fn e2e_universal_12_client_mcp_config_and_safe_installers() {
+    let bin_str = "/usr/local/bin/panyaforge";
+    let http_port = 7777u16;
+    let configs = generate_mcp_client_configs(bin_str, http_port);
+    assert_eq!(configs.len(), 12, "expected exactly 12 MCP client configs");
+
+    let expected_ids: HashSet<&str> = [
+        "claude_desktop",
+        "claude_code",
+        "codex",
+        "cursor",
+        "windsurf",
+        "antigravity",
+        "cline",
+        "roo_code",
+        "zed",
+        "vscode_copilot",
+        "gemini_cli",
+        "opencode",
+    ]
+    .into_iter()
+    .collect();
+
+    let mut seen_ids = HashSet::with_capacity(configs.len());
+    for cfg in &configs {
+        assert!(
+            seen_ids.insert(cfg.client_id.as_str()),
+            "duplicate client_id: {}",
+            cfg.client_id
+        );
+        assert!(
+            expected_ids.contains(cfg.client_id.as_str()),
+            "unexpected client_id: {}",
+            cfg.client_id
+        );
+        assert!(!cfg.name.trim().is_empty());
+        assert!(!cfg.transport.trim().is_empty());
+        assert!(!cfg.config_path_hint.trim().is_empty());
+        assert!(!cfg.notes_en.trim().is_empty());
+        assert!(!cfg.notes_th.trim().is_empty());
+        assert!(
+            cfg.snippet.contains(bin_str),
+            "snippet for '{}' must embed binary path: {}",
+            cfg.client_id,
+            cfg.snippet
+        );
+
+        match cfg.config_format.as_str() {
+            "json" => {
+                let parsed: Value = serde_json::from_str(&cfg.snippet).unwrap_or_else(|err| {
+                    panic!(
+                        "snippet for '{}' must be valid JSON ({err}): {}",
+                        cfg.client_id, cfg.snippet
+                    )
+                });
+                assert!(parsed.is_object());
+            }
+            "toml" => {
+                assert!(
+                    cfg.snippet.contains("[mcp_servers.panyaforge]"),
+                    "TOML snippet must define [mcp_servers.panyaforge]"
+                );
+            }
+            "cli" => {
+                assert!(cfg.snippet.contains("claude mcp add"));
+                assert!(cfg.snippet.contains("http://127.0.0.1:7777/mcp"));
+            }
+            other => panic!("unexpected config_format '{other}' for '{}'", cfg.client_id),
+        }
+
+        if cfg.client_id == "antigravity" {
+            assert_eq!(cfg.transport, "streamable_http");
+            assert!(cfg.snippet.contains("http://127.0.0.1:7777/mcp"));
+        }
+    }
+    assert_eq!(seen_ids.len(), expected_ids.len());
+
+    // Safe upserts in a populated fake home: preserve unrelated servers, extra keys, and .bak files.
+    let tmp = tempdir().expect("create tempdir for fake home");
+    let fake_home = tmp.path().join("home");
+    let fake_bin = tmp.path().join("bin").join("panyaforge");
+    let fake_bin_str = fake_bin.to_string_lossy().into_owned();
+
+    let cursor_cfg = fake_home.join(".cursor").join("mcp.json");
+    let windsurf_cfg = fake_home
+        .join(".codeium")
+        .join("windsurf")
+        .join("mcp_config.json");
+    let zed_cfg = fake_home.join(".config").join("zed").join("settings.json");
+    let opencode_cfg = fake_home
+        .join(".config")
+        .join("opencode")
+        .join("opencode.json");
+
+    for path in [&cursor_cfg, &windsurf_cfg, &zed_cfg, &opencode_cfg] {
+        fs::create_dir_all(path.parent().expect("config parent dir"))
+            .expect("create client config dir");
+    }
+
+    let orig_cursor = serde_json::to_string_pretty(&json!({
+        "editorTheme": "nord",
+        "mcpServers": {
+            "existing_cursor_srv": { "command": "/opt/cursor-mcp", "args": ["--serve"] }
+        }
+    }))
+    .expect("serialize cursor config");
+    let orig_windsurf = serde_json::to_string_pretty(&json!({
+        "cascadeMode": "fast",
+        "mcpServers": {
+            "existing_windsurf_srv": { "command": "/opt/windsurf-mcp", "args": [] }
+        }
+    }))
+    .expect("serialize windsurf config");
+    let orig_zed = serde_json::to_string_pretty(&json!({
+        "theme": "One Dark",
+        "context_servers": {
+            "existing_zed_srv": {
+                "command": { "path": "/opt/zed-mcp", "args": ["stdio"], "env": {} }
+            }
+        }
+    }))
+    .expect("serialize zed config");
+    let orig_opencode = serde_json::to_string_pretty(&json!({
+        "model": "local",
+        "mcp": {
+            "existing_opencode_srv": {
+                "type": "local",
+                "command": ["/opt/opencode-mcp"],
+                "enabled": true
+            }
+        }
+    }))
+    .expect("serialize opencode config");
+
+    fs::write(&cursor_cfg, &orig_cursor).expect("write cursor config");
+    fs::write(&windsurf_cfg, &orig_windsurf).expect("write windsurf config");
+    fs::write(&zed_cfg, &orig_zed).expect("write zed config");
+    fs::write(&opencode_cfg, &orig_opencode).expect("write opencode config");
+
+    let results =
+        install_extended_mcp_clients_in_home(&fake_home, &fake_bin).expect("run extended installer");
+    assert_eq!(results.len(), 4);
+    let ids: Vec<&str> = results.iter().map(|r| r.client_id.as_str()).collect();
+    assert_eq!(ids, ["cursor", "windsurf", "zed", "opencode"]);
+
+    let originals = [orig_cursor, orig_windsurf, orig_zed, orig_opencode];
+    for (res, orig) in results.iter().zip(&originals) {
+        assert!(res.installed, "{} should be installed", res.client_id);
+        assert!(res.updated, "{} should report updated=true", res.client_id);
+        let bak = res
+            .backup_path
+            .as_ref()
+            .unwrap_or_else(|| panic!("{} missing backup_path", res.client_id));
+        assert!(bak.is_file(), "{} backup file must exist", res.client_id);
+        assert_eq!(
+            fs::read_to_string(bak).expect("read backup file"),
+            *orig,
+            "{} backup must match original content verbatim",
+            res.client_id
+        );
+    }
+
+    let cursor_after: Value =
+        serde_json::from_str(&fs::read_to_string(&cursor_cfg).expect("read cursor"))
+            .expect("parse cursor");
+    assert_eq!(cursor_after["editorTheme"], "nord");
+    assert_eq!(
+        cursor_after["mcpServers"]["existing_cursor_srv"],
+        json!({ "command": "/opt/cursor-mcp", "args": ["--serve"] })
+    );
+    assert_eq!(
+        cursor_after["mcpServers"]["panyaforge"],
+        json!({ "command": fake_bin_str, "args": ["mcp"] })
+    );
+
+    let windsurf_after: Value =
+        serde_json::from_str(&fs::read_to_string(&windsurf_cfg).expect("read windsurf"))
+            .expect("parse windsurf");
+    assert_eq!(windsurf_after["cascadeMode"], "fast");
+    assert_eq!(
+        windsurf_after["mcpServers"]["existing_windsurf_srv"],
+        json!({ "command": "/opt/windsurf-mcp", "args": [] })
+    );
+    assert_eq!(
+        windsurf_after["mcpServers"]["panyaforge"],
+        json!({ "command": fake_bin_str, "args": ["mcp"] })
+    );
+
+    let zed_after: Value =
+        serde_json::from_str(&fs::read_to_string(&zed_cfg).expect("read zed")).expect("parse zed");
+    assert_eq!(zed_after["theme"], "One Dark");
+    assert_eq!(
+        zed_after["context_servers"]["existing_zed_srv"],
+        json!({ "command": { "path": "/opt/zed-mcp", "args": ["stdio"], "env": {} } })
+    );
+    assert_eq!(
+        zed_after["context_servers"]["panyaforge"],
+        json!({ "source": "custom", "command": fake_bin_str, "args": ["mcp"], "env": {} })
+    );
+
+    let opencode_after: Value =
+        serde_json::from_str(&fs::read_to_string(&opencode_cfg).expect("read opencode"))
+            .expect("parse opencode");
+    assert_eq!(opencode_after["model"], "local");
+    assert_eq!(
+        opencode_after["mcp"]["existing_opencode_srv"],
+        json!({ "type": "local", "command": ["/opt/opencode-mcp"], "enabled": true })
+    );
+    assert_eq!(
+        opencode_after["mcp"]["panyaforge"],
+        json!({ "type": "local", "command": [fake_bin_str, "mcp"], "enabled": true })
+    );
+
+    // Absent client directories must be cleanly skipped without creating stray files.
+    let sparse_tmp = tempdir().expect("create sparse fake home");
+    let sparse_home = sparse_tmp.path();
+    fs::create_dir_all(sparse_home.join(".cursor")).expect("create only .cursor dir");
+
+    let sparse_results = install_extended_mcp_clients_in_home(sparse_home, &fake_bin)
+        .expect("run installer on sparse home");
+    assert_eq!(sparse_results.len(), 4);
+    assert!(sparse_results[0].installed);
+    assert!(!sparse_results[0].updated);
+    assert!(sparse_results[0].backup_path.is_none());
+    assert!(sparse_home.join(".cursor").join("mcp.json").is_file());
+
+    for skipped in &sparse_results[1..] {
+        assert!(
+            !skipped.installed,
+            "{} should be skipped when directory is absent",
+            skipped.client_id
+        );
+        assert!(!skipped.updated);
+        assert!(skipped.backup_path.is_none());
+        assert!(
+            !skipped.config_path.exists(),
+            "{} must not create config file when skipped",
+            skipped.client_id
+        );
+    }
+}

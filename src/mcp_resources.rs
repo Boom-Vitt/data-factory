@@ -1,0 +1,2291 @@
+//! MCP Resources (`resources/list`, `resources/templates/list`, `resources/read`)
+//! exposing PanyaForge Second Brain, Hybrid RAG, Knowledge Graph & GraphRAG state
+//! through `panyaforge://` URIs.
+
+use crate::brain;
+use crate::brain::types::{GraphClaim, GraphCommunity, GraphEntity};
+use crate::config::StorePaths;
+use crate::graphrag::{self, graph};
+use crate::profile;
+use crate::rag;
+use crate::redact;
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::{BTreeSet, HashSet};
+
+const URI_SCHEME: &str = "panyaforge://";
+const MIME_JSON: &str = "application/json";
+const MIME_TEXT: &str = "text/plain";
+const MIME_MARKDOWN: &str = "text/markdown";
+
+const MAX_URI_BYTES: usize = 2048;
+const MAX_NESTED_PERCENT_CHECK_ROUNDS: usize = 4;
+const MAX_RESOURCE_TEXT_BYTES: usize = 256 * 1024;
+const MAX_MEMORIES_PER_RESOURCE: usize = 200;
+const MAX_CONFLICTS_PER_RESOURCE: usize = 100;
+const MAX_NAMESPACES_PER_RESOURCE: usize = 200;
+const MAX_ENTITY_EDGES: usize = 150;
+const MAX_ENTITY_CLAIMS: usize = 100;
+const MAX_COMMUNITY_ENTITY_IDS: usize = 500;
+const MAX_DOCUMENT_CONTENT_BYTES: usize = 200 * 1024;
+const TEXT_TRUNCATION_NOTICE: &str = "\n\n[Truncated to stay within MCP resource size limit]\n";
+
+const RECENT_TIMELINE_LIMIT: usize = 30;
+const SUMMARY_TOP_ENTITIES: usize = 25;
+const SUMMARY_TOP_COMMUNITIES: usize = 20;
+const MERMAID_MAX_NODES: usize = 40;
+const BRIDGE_ENTITIES_LIMIT: usize = 20;
+const MEMORY_CONFLICTS_THRESHOLD: f64 = 0.55;
+const SIMILAR_CHUNKS_TOP_K: usize = 8;
+const SIMILAR_CHUNKS_MIN_SIMILARITY: f64 = 0.05;
+const ENTITY_SEED_LIMIT: usize = 5;
+const ENTITY_MAX_HOPS: usize = 2;
+const ENTITY_MAX_NODES: usize = 30;
+
+/// Returns the MCP `resources/list` response listing all static `panyaforge://` resources.
+pub fn resources_list() -> Value {
+    json!({
+        "resources": [
+            {
+                "uri": "panyaforge://brain/overview",
+                "name": "Second Brain Overview",
+                "description": "Second Brain, RAG & GraphRAG live overview",
+                "mimeType": MIME_JSON
+            },
+            {
+                "uri": "panyaforge://brain/profile",
+                "name": "User Profile & Insights",
+                "description": "User profile & skill/workflow insights",
+                "mimeType": MIME_JSON
+            },
+            {
+                "uri": "panyaforge://brain/recent",
+                "name": "Recent Second Brain Timeline",
+                "description": "Latest 30 cross-AI memories & ingested documents timeline",
+                "mimeType": MIME_JSON
+            },
+            {
+                "uri": "panyaforge://brain/graph/summary",
+                "name": "Knowledge Graph Summary",
+                "description": "Top Knowledge Graph hub entities & community reports",
+                "mimeType": MIME_JSON
+            },
+            {
+                "uri": "panyaforge://brain/graph/mermaid",
+                "name": "Knowledge Graph Mermaid Diagram",
+                "description": "Mermaid diagram of Knowledge Graph top entities & relations",
+                "mimeType": MIME_TEXT
+            },
+            {
+                "uri": "panyaforge://brain/graph/health",
+                "name": "Knowledge Graph Health Metrics",
+                "description": "Knowledge Graph modularity, connected components, top hubs & bridges, and entity type breakdown",
+                "mimeType": MIME_JSON
+            },
+            {
+                "uri": "panyaforge://brain/graph/bridges",
+                "name": "Knowledge Graph Bridge Entities",
+                "description": "Top 20 cross-community bridge entities connecting distinct Knowledge Graph communities",
+                "mimeType": MIME_JSON
+            },
+            {
+                "uri": "panyaforge://brain/memories",
+                "name": "Active Explicit Memories",
+                "description": "All active explicit memories across namespaces",
+                "mimeType": MIME_JSON
+            },
+            {
+                "uri": "panyaforge://brain/memories/markdown",
+                "name": "Memory Vault Markdown Export",
+                "description": "Full Second Brain active memory vault rendered as clean YAML-frontmatter Markdown",
+                "mimeType": MIME_MARKDOWN
+            },
+            {
+                "uri": "panyaforge://brain/memory-stats",
+                "name": "Memory Vault Statistics",
+                "description": "Per-namespace active, pinned, superseded, and expired memory counts with breakdown by kind",
+                "mimeType": MIME_JSON
+            },
+            {
+                "uri": "panyaforge://brain/conflicts",
+                "name": "Memory Vault Conflicts",
+                "description": "Near-duplicate and potentially contradictory active memories detected across namespaces",
+                "mimeType": MIME_JSON
+            },
+            {
+                "uri": "panyaforge://brain/readiness",
+                "name": "Second Brain Training & MCP Readiness",
+                "description": "Second Brain & MCP readiness across rag_sft, graph_sft, embedding_triplets, memory_sft, and mcp_hub",
+                "mimeType": MIME_JSON
+            }
+        ]
+    })
+}
+
+/// Returns the MCP `resources/templates/list` response listing dynamic `panyaforge://` URI templates.
+pub fn resource_templates_list() -> Value {
+    json!({
+        "resourceTemplates": [
+            {
+                "uriTemplate": "panyaforge://brain/memories/{namespace}",
+                "name": "Memories by Namespace",
+                "description": "Explicit memories in a specific namespace",
+                "mimeType": MIME_JSON
+            },
+            {
+                "uriTemplate": "panyaforge://brain/entity/{key}",
+                "name": "Knowledge Graph Entity",
+                "description": "Entity neighborhood, edges, and linked claims",
+                "mimeType": MIME_JSON
+            },
+            {
+                "uriTemplate": "panyaforge://brain/document/{id}",
+                "name": "Second Brain Document",
+                "description": "Full Second Brain document by ID",
+                "mimeType": MIME_JSON
+            },
+            {
+                "uriTemplate": "panyaforge://brain/community/{id}",
+                "name": "Knowledge Graph Community Report",
+                "description": "Specific Knowledge Graph community report by numeric ID",
+                "mimeType": MIME_JSON
+            },
+            {
+                "uriTemplate": "panyaforge://brain/similar/{chunk_id}",
+                "name": "Semantically Similar Chunks",
+                "description": "Semantic backlinks (top 8 similar Second Brain chunks) for a chunk ID",
+                "mimeType": MIME_JSON
+            }
+        ]
+    })
+}
+
+/// Resolves and reads a `panyaforge://` MCP resource URI, returning the standard
+/// MCP `{"contents": [{"uri", "mimeType", "text"}]}` payload.
+pub fn read_resource(paths: &StorePaths, uri: &str) -> std::result::Result<Value, String> {
+    read_resource_inner(paths, uri).map_err(|e| redact::redact(&e))
+}
+
+fn read_resource_inner(paths: &StorePaths, uri: &str) -> std::result::Result<Value, String> {
+    if uri.is_empty() {
+        return Err("resource URI must not be empty".to_string());
+    }
+    if uri.len() > MAX_URI_BYTES {
+        return Err(format!(
+            "resource URI exceeds maximum allowed length of {MAX_URI_BYTES} bytes"
+        ));
+    }
+    if uri.chars().any(char::is_control) {
+        return Err("resource URI must not contain control characters".to_string());
+    }
+    if uri.contains('\\') {
+        return Err("resource URI must not contain backslashes".to_string());
+    }
+
+    let Some(path) = uri.strip_prefix(URI_SCHEME) else {
+        return Err(format!(
+            "unsupported resource URI scheme (expected {URI_SCHEME}): {uri}"
+        ));
+    };
+    if path.is_empty() {
+        return Err(format!("missing resource path in URI: {uri}"));
+    }
+    validate_path_segments(path)?;
+
+    match path {
+        "brain/overview" => return read_overview(paths, uri),
+        "brain/profile" => return read_profile(paths, uri),
+        "brain/recent" => return read_recent(paths, uri),
+        "brain/graph/summary" => return read_graph_summary(paths, uri),
+        "brain/graph/mermaid" => return read_graph_mermaid(paths, uri),
+        "brain/graph/health" => return read_graph_health(paths, uri),
+        "brain/graph/bridges" => return read_graph_bridges(paths, uri),
+        "brain/memories" => return read_all_memories(paths, uri),
+        "brain/memories/markdown" => return read_memories_markdown(paths, uri),
+        "brain/memory-stats" => return read_memory_stats(paths, uri),
+        "brain/conflicts" => return read_memory_conflicts(paths, uri),
+        "brain/readiness" => return read_readiness(paths, uri),
+        _ => {}
+    }
+
+    if let Some(raw_ns) = path.strip_prefix("brain/memories/") {
+        let namespace = decode_strict_segment(raw_ns, "namespace", false)?;
+        return read_memories_namespace(paths, uri, &namespace);
+    }
+    if let Some(raw_key) = path.strip_prefix("brain/entity/") {
+        let key = decode_strict_segment(raw_key, "entity key", true)?;
+        return read_entity(paths, uri, &key);
+    }
+    if let Some(raw_id) = path.strip_prefix("brain/document/") {
+        let id = decode_strict_segment(raw_id, "document id", false)?;
+        return read_document(paths, uri, &id);
+    }
+    if let Some(raw_id) = path.strip_prefix("brain/community/") {
+        let id_str = decode_strict_segment(raw_id, "community id", false)?;
+        let community_id = id_str
+            .parse::<usize>()
+            .map_err(|_| format!("invalid numeric community id: {id_str}"))?;
+        return read_community(paths, uri, community_id);
+    }
+    if let Some(raw_chunk_id) = path.strip_prefix("brain/similar/") {
+        let chunk_id = decode_strict_segment(raw_chunk_id, "chunk id", false)?;
+        return read_similar_chunks(paths, uri, &chunk_id);
+    }
+
+    Err(format!("unknown resource URI: {uri}"))
+}
+
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+fn redact_json_value(value: &mut Value) {
+    match value {
+        Value::String(s) => {
+            let (redacted, count) = redact::redact_secrets(s);
+            if count > 0 {
+                *s = redacted;
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                redact_json_value(item);
+            }
+        }
+        Value::Object(map) => {
+            let has_secret_key = map.keys().any(|k| redact::redact_secrets(k).1 > 0);
+            if has_secret_key {
+                let old = std::mem::take(map);
+                for (k, mut v) in old {
+                    redact_json_value(&mut v);
+                    map.insert(redact::redact(&k), v);
+                }
+            } else {
+                for val in map.values_mut() {
+                    redact_json_value(val);
+                }
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+fn shrink_json_value(value: &mut Value, max_str_bytes: usize, max_array_items: usize) {
+    match value {
+        Value::String(s) => {
+            if s.len() > max_str_bytes {
+                let prefix = truncate_utf8_bytes(s, max_str_bytes.saturating_sub(3));
+                *s = format!("{prefix}...");
+            }
+        }
+        Value::Array(items) => {
+            items.truncate(max_array_items);
+            for item in items {
+                shrink_json_value(item, max_str_bytes, max_array_items);
+            }
+        }
+        Value::Object(map) => {
+            for val in map.values_mut() {
+                shrink_json_value(val, max_str_bytes, max_array_items);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+fn take_bounded_slice<T: Serialize>(
+    items: &[T],
+    max_items: usize,
+    byte_budget: usize,
+) -> (Vec<&T>, bool) {
+    let mut selected = Vec::with_capacity(items.len().min(max_items));
+    let mut used_bytes = 0usize;
+    let mut truncated = items.len() > max_items;
+
+    for item in items.iter().take(max_items) {
+        let compact_len = serde_json::to_string(item).map_or(0, |s| s.len());
+        let estimated = compact_len
+            .saturating_add(compact_len / 3)
+            .saturating_add(32);
+        if !selected.is_empty() && used_bytes.saturating_add(estimated) > byte_budget {
+            truncated = true;
+            break;
+        }
+        used_bytes = used_bytes.saturating_add(estimated);
+        selected.push(item);
+    }
+
+    (selected, truncated)
+}
+
+fn json_resource(uri: &str, mut payload: Value) -> std::result::Result<Value, String> {
+    redact_json_value(&mut payload);
+    let pretty = serde_json::to_string_pretty(&payload)
+        .map_err(|e| format!("failed to serialize resource {uri}: {e}"))?;
+    let text = if pretty.len() <= MAX_RESOURCE_TEXT_BYTES {
+        pretty
+    } else {
+        let compact = serde_json::to_string(&payload)
+            .map_err(|e| format!("failed to serialize resource {uri}: {e}"))?;
+        if compact.len() <= MAX_RESOURCE_TEXT_BYTES {
+            compact
+        } else {
+            let mut bounded_text: Option<String> = None;
+            for (str_cap, arr_cap) in [(4096, 100), (1024, 25), (256, 10)] {
+                shrink_json_value(&mut payload, str_cap, arr_cap);
+                if let Some(obj) = payload.as_object_mut() {
+                    obj.insert("truncated".to_string(), Value::Bool(true));
+                }
+                let candidate = serde_json::to_string(&payload)
+                    .map_err(|e| format!("failed to serialize resource {uri}: {e}"))?;
+                if candidate.len() <= MAX_RESOURCE_TEXT_BYTES {
+                    bounded_text = Some(candidate);
+                    break;
+                }
+            }
+            if let Some(s) = bounded_text {
+                s
+            } else {
+                serde_json::to_string(&json!({
+                    "truncated": true,
+                    "error": "resource payload exceeded maximum allowed size",
+                    "max_bytes": MAX_RESOURCE_TEXT_BYTES
+                }))
+                .map_err(|e| format!("failed to serialize bounded fallback for {uri}: {e}"))?
+            }
+        }
+    };
+
+    Ok(json!({
+        "contents": [
+            {
+                "uri": uri,
+                "mimeType": MIME_JSON,
+                "text": text
+            }
+        ]
+    }))
+}
+
+fn text_resource(uri: &str, mime_type: &str, text: String) -> Value {
+    let redacted = redact::redact(&text);
+    let bounded = if redacted.len() > MAX_RESOURCE_TEXT_BYTES {
+        let budget = MAX_RESOURCE_TEXT_BYTES.saturating_sub(TEXT_TRUNCATION_NOTICE.len());
+        let slice = truncate_utf8_bytes(&redacted, budget);
+        let cut = slice
+            .rfind('\n')
+            .filter(|&pos| pos > budget / 2)
+            .unwrap_or(slice.len());
+        format!("{}{TEXT_TRUNCATION_NOTICE}", &slice[..cut])
+    } else {
+        redacted
+    };
+    json!({
+        "contents": [
+            {
+                "uri": uri,
+                "mimeType": mime_type,
+                "text": bounded
+            }
+        ]
+    })
+}
+
+fn read_overview(paths: &StorePaths, uri: &str) -> std::result::Result<Value, String> {
+    let overview = brain::brain_overview(paths)
+        .map_err(|e| format!("failed to compute Second Brain overview: {e}"))?;
+    let payload = serde_json::to_value(&overview)
+        .map_err(|e| format!("failed to encode Second Brain overview: {e}"))?;
+    json_resource(uri, payload)
+}
+
+fn read_profile(paths: &StorePaths, uri: &str) -> std::result::Result<Value, String> {
+    let stats = profile::load_or_compute_profile(paths)
+        .map_err(|e| format!("failed to load user profile: {e}"))?;
+    let recommendations = profile::build_recommendations(&stats);
+    let mut namespaces = brain::list_namespaces(paths)
+        .map_err(|e| format!("failed to list memory namespaces: {e}"))?;
+    namespaces.truncate(MAX_NAMESPACES_PER_RESOURCE);
+
+    let ready_count = recommendations
+        .iter()
+        .filter(|rec| rec.status == "ready")
+        .count();
+    let thai_prompt_ratio = if stats.asked > 0 {
+        stats.thai as f64 / stats.asked as f64
+    } else {
+        0.0
+    };
+    let tool_turn_ratio = if stats.total_pairs > 0 {
+        stats.tool_turns as f64 / stats.total_pairs as f64
+    } else {
+        0.0
+    };
+
+    let payload = json!({
+        "stats": &stats,
+        "insights": {
+            "total_sessions": stats.total_sessions,
+            "total_messages": stats.total_messages,
+            "total_pairs": stats.total_pairs,
+            "thai_prompt_ratio": thai_prompt_ratio,
+            "tool_turn_ratio": tool_turn_ratio,
+            "ready_recommendations_count": ready_count,
+            "memory_namespaces": &namespaces
+        },
+        "recommendations": &recommendations
+    });
+    json_resource(uri, payload)
+}
+
+fn read_recent(paths: &StorePaths, uri: &str) -> std::result::Result<Value, String> {
+    let entries = brain::build_timeline(paths, None, RECENT_TIMELINE_LIMIT)
+        .map_err(|e| format!("failed to build Second Brain timeline: {e}"))?;
+    let payload = json!({
+        "count": entries.len(),
+        "limit": RECENT_TIMELINE_LIMIT,
+        "entries": &entries
+    });
+    json_resource(uri, payload)
+}
+
+fn read_graph_summary(paths: &StorePaths, uri: &str) -> std::result::Result<Value, String> {
+    let snapshot = graphrag::load_or_build_graph(paths)
+        .map_err(|e| format!("failed to load knowledge graph: {e}"))?;
+
+    let mut top_entities: Vec<&GraphEntity> = snapshot.entities.iter().collect();
+    top_entities.sort_by(|a, b| {
+        b.pagerank
+            .total_cmp(&a.pagerank)
+            .then_with(|| b.degree.cmp(&a.degree))
+            .then_with(|| b.mention_count.cmp(&a.mention_count))
+            .then_with(|| a.canonical_key.cmp(&b.canonical_key))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    top_entities.truncate(SUMMARY_TOP_ENTITIES);
+
+    let mut communities: Vec<&GraphCommunity> = snapshot.communities.iter().collect();
+    communities.sort_by(|a, b| {
+        b.rank_score
+            .total_cmp(&a.rank_score)
+            .then_with(|| b.entity_ids.len().cmp(&a.entity_ids.len()))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    communities.truncate(SUMMARY_TOP_COMMUNITIES);
+
+    let payload = json!({
+        "built_at": &snapshot.built_at,
+        "entities_total": snapshot.entities.len(),
+        "edges_total": snapshot.edges.len(),
+        "claims_total": snapshot.claims.len(),
+        "communities_total": snapshot.communities.len(),
+        "top_entities": &top_entities,
+        "communities": &communities
+    });
+    json_resource(uri, payload)
+}
+
+fn read_graph_mermaid(paths: &StorePaths, uri: &str) -> std::result::Result<Value, String> {
+    let mermaid = graphrag::export_graph_mermaid(paths, MERMAID_MAX_NODES)
+        .map_err(|e| format!("failed to export knowledge graph Mermaid diagram: {e}"))?;
+    Ok(text_resource(uri, MIME_TEXT, mermaid))
+}
+
+fn read_graph_health(paths: &StorePaths, uri: &str) -> std::result::Result<Value, String> {
+    let snapshot = graphrag::load_or_build_graph(paths)
+        .map_err(|e| format!("failed to load knowledge graph: {e}"))?;
+    let payload = graphrag::community::graph_health_metrics(&snapshot);
+    json_resource(uri, payload)
+}
+
+fn read_graph_bridges(paths: &StorePaths, uri: &str) -> std::result::Result<Value, String> {
+    let snapshot = graphrag::load_or_build_graph(paths)
+        .map_err(|e| format!("failed to load knowledge graph: {e}"))?;
+    let bridges = graph::find_bridge_entities(&snapshot, BRIDGE_ENTITIES_LIMIT);
+    let payload = json!({
+        "built_at": &snapshot.built_at,
+        "limit": BRIDGE_ENTITIES_LIMIT,
+        "count": bridges.len(),
+        "bridges": &bridges
+    });
+    json_resource(uri, payload)
+}
+
+fn read_all_memories(paths: &StorePaths, uri: &str) -> std::result::Result<Value, String> {
+    let memories = brain::list_memories(paths, None, false)
+        .map_err(|e| format!("failed to list active memories: {e}"))?;
+    let total = memories.len();
+    let mut namespaces: Vec<String> = memories
+        .iter()
+        .map(|m| m.namespace.trim())
+        .filter(|ns| !ns.is_empty())
+        .map(str::to_string)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    namespaces.truncate(MAX_NAMESPACES_PER_RESOURCE);
+
+    let budget = MAX_RESOURCE_TEXT_BYTES.saturating_sub(16 * 1024);
+    let (bounded_memories, truncated) =
+        take_bounded_slice(&memories, MAX_MEMORIES_PER_RESOURCE, budget);
+
+    let payload = json!({
+        "count": bounded_memories.len(),
+        "total": total,
+        "limit": MAX_MEMORIES_PER_RESOURCE,
+        "truncated": truncated,
+        "namespaces": &namespaces,
+        "memories": &bounded_memories
+    });
+    json_resource(uri, payload)
+}
+
+fn read_memories_markdown(paths: &StorePaths, uri: &str) -> std::result::Result<Value, String> {
+    let markdown = brain::memory::export_memories_markdown(paths, None)
+        .map_err(|e| format!("failed to export memories as markdown: {e}"))?;
+    Ok(text_resource(uri, MIME_MARKDOWN, markdown))
+}
+
+fn read_memory_stats(paths: &StorePaths, uri: &str) -> std::result::Result<Value, String> {
+    let stats = brain::memory::memory_stats(paths)
+        .map_err(|e| format!("failed to compute memory vault stats: {e}"))?;
+    let total: usize = stats.iter().map(|s| s.total).sum();
+    let active: usize = stats.iter().map(|s| s.active).sum();
+    let pinned: usize = stats.iter().map(|s| s.pinned).sum();
+    let superseded: usize = stats.iter().map(|s| s.superseded).sum();
+    let expired: usize = stats.iter().map(|s| s.expired).sum();
+    let budget = MAX_RESOURCE_TEXT_BYTES.saturating_sub(16 * 1024);
+    let (bounded_stats, truncated) =
+        take_bounded_slice(&stats, MAX_NAMESPACES_PER_RESOURCE, budget);
+    let payload = json!({
+        "namespaces_count": stats.len(),
+        "total": total,
+        "active": active,
+        "pinned": pinned,
+        "superseded": superseded,
+        "expired": expired,
+        "truncated": truncated,
+        "namespaces": &bounded_stats
+    });
+    json_resource(uri, payload)
+}
+
+fn read_memory_conflicts(paths: &StorePaths, uri: &str) -> std::result::Result<Value, String> {
+    let conflicts =
+        brain::memory::find_potential_conflicts(paths, None, MEMORY_CONFLICTS_THRESHOLD)
+            .map_err(|e| format!("failed to detect memory conflicts: {e}"))?;
+    let total = conflicts.len();
+    let budget = MAX_RESOURCE_TEXT_BYTES.saturating_sub(16 * 1024);
+    let (bounded_conflicts, truncated) =
+        take_bounded_slice(&conflicts, MAX_CONFLICTS_PER_RESOURCE, budget);
+    let payload = json!({
+        "threshold": MEMORY_CONFLICTS_THRESHOLD,
+        "count": bounded_conflicts.len(),
+        "total": total,
+        "limit": MAX_CONFLICTS_PER_RESOURCE,
+        "truncated": truncated,
+        "conflicts": &bounded_conflicts
+    });
+    json_resource(uri, payload)
+}
+
+fn read_readiness(paths: &StorePaths, uri: &str) -> std::result::Result<Value, String> {
+    let stats = profile::load_or_compute_profile(paths)
+        .map_err(|e| format!("failed to load user profile: {e}"))?;
+    let payload = profile::build_second_brain_readiness(paths, &stats);
+    json_resource(uri, payload)
+}
+
+fn read_memories_namespace(
+    paths: &StorePaths,
+    uri: &str,
+    namespace: &str,
+) -> std::result::Result<Value, String> {
+    let memories = brain::list_memories(paths, Some(namespace), false)
+        .map_err(|e| format!("failed to list memories in namespace {namespace}: {e}"))?;
+    let total = memories.len();
+    let budget = MAX_RESOURCE_TEXT_BYTES.saturating_sub(16 * 1024);
+    let (bounded_memories, truncated) =
+        take_bounded_slice(&memories, MAX_MEMORIES_PER_RESOURCE, budget);
+    let payload = json!({
+        "namespace": namespace,
+        "count": bounded_memories.len(),
+        "total": total,
+        "limit": MAX_MEMORIES_PER_RESOURCE,
+        "truncated": truncated,
+        "memories": &bounded_memories
+    });
+    json_resource(uri, payload)
+}
+
+fn read_entity(paths: &StorePaths, uri: &str, key: &str) -> std::result::Result<Value, String> {
+    let snapshot = graphrag::load_or_build_graph(paths)
+        .map_err(|e| format!("failed to load knowledge graph: {e}"))?;
+    let seed_ids = graph::resolve_entity_ids(&snapshot, key, ENTITY_SEED_LIMIT);
+    if seed_ids.is_empty() {
+        return Err(format!("entity not found in knowledge graph: {key}"));
+    }
+
+    let primary_id = seed_ids[0].as_str();
+    let primary_entity = snapshot
+        .entities
+        .iter()
+        .find(|e| e.id == primary_id)
+        .cloned();
+    let (entities, mut edges) =
+        graph::extract_khop_subgraph(&snapshot, &seed_ids, ENTITY_MAX_HOPS, ENTITY_MAX_NODES);
+
+    let subgraph_ids: HashSet<&str> = entities.iter().map(|e| e.id.as_str()).collect();
+    let mut claims: Vec<&GraphClaim> = snapshot
+        .claims
+        .iter()
+        .filter(|c| subgraph_ids.contains(c.subject_id.as_str()))
+        .collect();
+    claims.sort_by(|a, b| {
+        let a_primary = a.subject_id == primary_id;
+        let b_primary = b.subject_id == primary_id;
+        b_primary
+            .cmp(&a_primary)
+            .then_with(|| b.confidence.total_cmp(&a.confidence))
+            .then_with(|| b.timestamp.cmp(&a.timestamp))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    let edges_total = edges.len();
+    let edges_truncated = edges_total > MAX_ENTITY_EDGES;
+    edges.truncate(MAX_ENTITY_EDGES);
+
+    let claims_total = claims.len();
+    let claims_truncated = claims_total > MAX_ENTITY_CLAIMS;
+    claims.truncate(MAX_ENTITY_CLAIMS);
+
+    let payload = json!({
+        "query": key,
+        "entity": &primary_entity,
+        "entities": &entities,
+        "edges": &edges,
+        "edges_total": edges_total,
+        "claims": &claims,
+        "claims_total": claims_total,
+        "truncated": edges_truncated || claims_truncated
+    });
+    json_resource(uri, payload)
+}
+
+fn read_document(paths: &StorePaths, uri: &str, id: &str) -> std::result::Result<Value, String> {
+    let docs = brain::load_documents(paths)
+        .map_err(|e| format!("failed to load Second Brain documents: {e}"))?;
+    let Some(mut doc) = docs.into_iter().find(|d| d.id == id) else {
+        return Err(format!("document not found: {id}"));
+    };
+    let original_content_bytes = doc.content.len();
+    let content_truncated = original_content_bytes > MAX_DOCUMENT_CONTENT_BYTES;
+    if content_truncated {
+        doc.content = format!(
+            "{}...",
+            truncate_utf8_bytes(&doc.content, MAX_DOCUMENT_CONTENT_BYTES)
+        );
+    }
+    let mut payload = serde_json::to_value(&doc)
+        .map_err(|e| format!("failed to encode document {id}: {e}"))?;
+    if let (true, Some(obj)) = (content_truncated, payload.as_object_mut()) {
+        obj.insert("content_truncated".to_string(), Value::Bool(true));
+        obj.insert(
+            "content_total_bytes".to_string(),
+            Value::from(original_content_bytes),
+        );
+    }
+    json_resource(uri, payload)
+}
+
+fn read_community(
+    paths: &StorePaths,
+    uri: &str,
+    community_id: usize,
+) -> std::result::Result<Value, String> {
+    let snapshot = graphrag::load_or_build_graph(paths)
+        .map_err(|e| format!("failed to load knowledge graph: {e}"))?;
+    let Some(mut community) = snapshot
+        .communities
+        .into_iter()
+        .find(|c| c.id == community_id)
+    else {
+        return Err(format!("community not found: {community_id}"));
+    };
+    let entity_ids_total = community.entity_ids.len();
+    let truncated = entity_ids_total > MAX_COMMUNITY_ENTITY_IDS;
+    if truncated {
+        community.entity_ids.truncate(MAX_COMMUNITY_ENTITY_IDS);
+    }
+    let mut payload = serde_json::to_value(&community)
+        .map_err(|e| format!("failed to encode community {community_id}: {e}"))?;
+    if let (true, Some(obj)) = (truncated, payload.as_object_mut()) {
+        obj.insert("truncated".to_string(), Value::Bool(true));
+        obj.insert(
+            "entity_ids_total".to_string(),
+            Value::from(entity_ids_total),
+        );
+    }
+    json_resource(uri, payload)
+}
+
+fn read_similar_chunks(
+    paths: &StorePaths,
+    uri: &str,
+    chunk_id: &str,
+) -> std::result::Result<Value, String> {
+    let matches = rag::similar_chunks(
+        paths,
+        chunk_id,
+        SIMILAR_CHUNKS_TOP_K,
+        SIMILAR_CHUNKS_MIN_SIMILARITY,
+    )
+    .map_err(|e| format!("failed to find similar chunks for {chunk_id}: {e}"))?;
+
+    let similar: Vec<Value> = matches
+        .into_iter()
+        .map(|(chunk, similarity)| {
+            json!({
+                "chunk": chunk,
+                "similarity": similarity,
+            })
+        })
+        .collect();
+
+    let payload = json!({
+        "chunk_id": chunk_id,
+        "top_k": SIMILAR_CHUNKS_TOP_K,
+        "min_similarity": SIMILAR_CHUNKS_MIN_SIMILARITY,
+        "count": similar.len(),
+        "similar": similar,
+    });
+    json_resource(uri, payload)
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn has_traversal_segment(s: &str) -> bool {
+    s.split('/').any(|seg| seg == "." || seg.contains(".."))
+}
+
+fn percent_decode(input: &str) -> std::result::Result<String, String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err("malformed percent-encoding in resource URI".to_string());
+            }
+            let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2])) else {
+                return Err("invalid hex escape in percent-encoded resource URI".to_string());
+            };
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out)
+        .map_err(|_| "invalid UTF-8 sequence in percent-encoded resource URI".to_string())
+}
+
+fn decode_nested_percent_once(input: &str) -> std::result::Result<Option<String>, String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut changed = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let pair = bytes
+                .get(i + 1)
+                .copied()
+                .and_then(hex_nibble)
+                .zip(bytes.get(i + 2).copied().and_then(hex_nibble));
+            if let Some((hi, lo)) = pair {
+                let byte = (hi << 4) | lo;
+                if byte.is_ascii_control() || byte == b'/' || byte == b'\\' {
+                    return Err("double-encoded unsafe character".to_string());
+                }
+                out.push(byte);
+                changed = true;
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    if !changed {
+        return Ok(None);
+    }
+    let next = String::from_utf8(out)
+        .map_err(|_| "double-encoded invalid UTF-8 sequence".to_string())?;
+    Ok(Some(next))
+}
+
+fn reject_nested_unsafe_escapes(decoded: &str, label: &str) -> std::result::Result<(), String> {
+    if !decoded.contains('%') {
+        return Ok(());
+    }
+    let mut current = decoded.to_string();
+    for _ in 0..MAX_NESTED_PERCENT_CHECK_ROUNDS {
+        match decode_nested_percent_once(&current) {
+            Ok(Some(next)) => {
+                if next.chars().any(char::is_control)
+                    || next.contains('\\')
+                    || next.contains('/')
+                    || has_traversal_segment(&next)
+                {
+                    return Err(format!(
+                        "double-encoded path traversal or unsafe sequence is not allowed in {label}"
+                    ));
+                }
+                current = next;
+                if !current.contains('%') {
+                    return Ok(());
+                }
+            }
+            Ok(None) => return Ok(()),
+            Err(_) => {
+                return Err(format!(
+                    "double-encoded path traversal or unsafe sequence is not allowed in {label}"
+                ));
+            }
+        }
+    }
+    if matches!(decode_nested_percent_once(&current), Ok(Some(_)) | Err(_)) {
+        return Err(format!(
+            "excessive nested percent-encoding is not allowed in {label}"
+        ));
+    }
+    Ok(())
+}
+
+fn validate_path_segments(path: &str) -> std::result::Result<(), String> {
+    if has_traversal_segment(path) {
+        return Err("path traversal is not allowed in resource URI".to_string());
+    }
+    for seg in path.split('/') {
+        if !seg.contains('%') {
+            continue;
+        }
+        let decoded = percent_decode(seg)?;
+        if decoded.chars().any(char::is_control) {
+            return Err("resource URI must not contain encoded control characters".to_string());
+        }
+        if decoded.contains('\\') || has_traversal_segment(&decoded) {
+            return Err("path traversal is not allowed in resource URI".to_string());
+        }
+        reject_nested_unsafe_escapes(&decoded, "resource URI")?;
+    }
+    Ok(())
+}
+
+fn decode_strict_segment(
+    raw: &str,
+    label: &str,
+    allow_inner_slash: bool,
+) -> std::result::Result<String, String> {
+    if raw.is_empty() {
+        return Err(format!("missing {label} in resource URI"));
+    }
+    if raw.contains('/') {
+        return Err(format!("unexpected path separator in {label}"));
+    }
+    let decoded = percent_decode(raw)?;
+    if decoded.trim().is_empty() {
+        return Err(format!("{label} must not be empty"));
+    }
+    if decoded.chars().any(char::is_control) {
+        return Err(format!("{label} must not contain control characters"));
+    }
+    if decoded.contains('\\') || has_traversal_segment(&decoded) {
+        return Err(format!("path traversal is not allowed in {label}"));
+    }
+    reject_nested_unsafe_escapes(&decoded, label)?;
+    if allow_inner_slash {
+        if decoded.starts_with('/') || decoded.ends_with('/') || decoded.contains("//") {
+            return Err(format!("invalid path separator in {label}"));
+        }
+    } else if decoded.contains('/') {
+        return Err(format!("path separator is not allowed in {label}"));
+    }
+    Ok(decoded)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::brain::ingest::{chunks_file, documents_file};
+    use crate::brain::types::{
+        BrainChunk, BrainDocKind, BrainDocument, EntityType, GraphEdge, KnowledgeGraphSnapshot,
+        MemoryItem, MemoryKind, RememberRequest,
+    };
+    use crate::config::atomic_write;
+    use std::collections::BTreeMap;
+    use std::fmt::Write as _;
+    use tempfile::tempdir;
+
+    fn percent_encode_utf8(s: &str) -> String {
+        let mut out = String::new();
+        for b in s.as_bytes() {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                out.push(*b as char);
+            } else {
+                let _ = write!(out, "%{b:02X}");
+            }
+        }
+        out
+    }
+
+    fn parse_json_content(res: &Value, expected_uri: &str) -> Value {
+        let contents = res["contents"].as_array().expect("contents must be array");
+        assert_eq!(contents.len(), 1);
+        assert_eq!(contents[0]["uri"], expected_uri);
+        assert_eq!(contents[0]["mimeType"], MIME_JSON);
+        let text = contents[0]["text"].as_str().expect("text must be string");
+        serde_json::from_str(text).expect("resource text must be valid JSON")
+    }
+
+    fn seed_test_store(paths: &StorePaths) {
+        paths.ensure_dirs().unwrap();
+
+        brain::remember(
+            paths,
+            RememberRequest {
+                content: "Always use pure-Rust hybrid BM25 + vector retrieval in PanyaForge."
+                    .to_string(),
+                title: Some("Hybrid RAG default".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("work".to_string()),
+                tags: vec!["rag".to_string(), "rust".to_string()],
+                source_agent: Some("claude-code".to_string()),
+                pinned: true,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        brain::remember(
+            paths,
+            RememberRequest {
+                content: "Personal Thai note: ใช้ PanyaForge เก็บความจำข้าม AI".to_string(),
+                title: Some("บันทึกส่วนตัว".to_string()),
+                kind: Some(MemoryKind::Preference),
+                namespace: Some("personal".to_string()),
+                tags: vec!["thai".to_string()],
+                source_agent: Some("codex".to_string()),
+                pinned: false,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        brain::remember(
+            paths,
+            RememberRequest {
+                content: "Space-separated namespace memory for percent-decoding verification."
+                    .to_string(),
+                title: Some("Spaced namespace".to_string()),
+                kind: Some(MemoryKind::ProjectFact),
+                namespace: Some("work space".to_string()),
+                source_agent: Some("gemini".to_string()),
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        let docs = vec![
+            BrainDocument {
+                id: "doc-en-1".to_string(),
+                title: "PanyaForge Architecture".to_string(),
+                content: "PanyaForge combines Second Brain memory, Hybrid RAG, and GraphRAG."
+                    .to_string(),
+                kind: BrainDocKind::Markdown,
+                namespace: "work".to_string(),
+                source: "file:md".to_string(),
+                source_path: Some("docs/architecture.md".to_string()),
+                tags: vec!["architecture".to_string()],
+                wikilinks: vec!["GraphRAG".to_string()],
+                symbols: Vec::new(),
+                created_at: "2026-12-25T10:00:00Z".to_string(),
+                updated_at: "2026-12-26T08:00:00Z".to_string(),
+                content_hash: "hash-en-1".to_string(),
+                metadata: BTreeMap::new(),
+            },
+            BrainDocument {
+                id: "doc-thai-1".to_string(),
+                title: "คู่มือโรงงานปัญญา".to_string(),
+                content: "โรงงานปัญญาช่วยจัดการความรู้และกราฟความรู้ภาษาไทย".to_string(),
+                kind: BrainDocKind::ObsidianNote,
+                namespace: "work".to_string(),
+                source: "file:obsidian".to_string(),
+                source_path: Some("vault/panya.md".to_string()),
+                tags: vec!["obsidian".to_string(), "thai".to_string()],
+                wikilinks: Vec::new(),
+                symbols: Vec::new(),
+                created_at: "2026-12-24T10:00:00Z".to_string(),
+                updated_at: "2026-12-25T09:00:00Z".to_string(),
+                content_hash: "hash-thai-1".to_string(),
+                metadata: BTreeMap::new(),
+            },
+        ];
+        let mut docs_jsonl = String::new();
+        for doc in &docs {
+            docs_jsonl.push_str(&serde_json::to_string(doc).unwrap());
+            docs_jsonl.push('\n');
+        }
+        atomic_write(&documents_file(paths), docs_jsonl.as_bytes()).unwrap();
+
+        let chunks = vec![
+            BrainChunk {
+                id: "chk-rag-1".to_string(),
+                doc_id: "doc-en-1".to_string(),
+                doc_title: "PanyaForge Architecture".to_string(),
+                kind: BrainDocKind::Markdown,
+                namespace: "work".to_string(),
+                source: "file:md".to_string(),
+                source_path: Some("docs/architecture.md".to_string()),
+                section: "Hybrid RAG".to_string(),
+                chunk_index: 0,
+                total_chunks: 2,
+                text: "Hybrid RAG retrieval combining BM25F lexical scoring and dense vector embeddings in Rust for PanyaForge.".to_string(),
+                token_estimate: 16,
+                char_start: 0,
+                char_end: 105,
+                tags: vec!["rag".to_string(), "rust".to_string()],
+                created_at: "2026-12-25T10:00:00Z".to_string(),
+                content_hash: "chk-hash-1".to_string(),
+            },
+            BrainChunk {
+                id: "chk-rag-2".to_string(),
+                doc_id: "doc-en-1".to_string(),
+                doc_title: "PanyaForge Architecture".to_string(),
+                kind: BrainDocKind::Markdown,
+                namespace: "work".to_string(),
+                source: "file:md".to_string(),
+                source_path: Some("docs/architecture.md".to_string()),
+                section: "Vector Search".to_string(),
+                chunk_index: 1,
+                total_chunks: 2,
+                text: "Dense vector embeddings and BM25F hybrid retrieval architecture implemented in Rust for PanyaForge.".to_string(),
+                token_estimate: 14,
+                char_start: 106,
+                char_end: 205,
+                tags: vec!["rag".to_string(), "vector".to_string()],
+                created_at: "2026-12-25T10:01:00Z".to_string(),
+                content_hash: "chk-hash-2".to_string(),
+            },
+            BrainChunk {
+                id: "chk-thai-1".to_string(),
+                doc_id: "doc-thai-1".to_string(),
+                doc_title: "คู่มือโรงงานปัญญา".to_string(),
+                kind: BrainDocKind::ObsidianNote,
+                namespace: "work".to_string(),
+                source: "file:obsidian".to_string(),
+                source_path: Some("vault/panya.md".to_string()),
+                section: "บทนำ".to_string(),
+                chunk_index: 0,
+                total_chunks: 1,
+                text: "สูตรอาหารไทยผัดไทยกุ้งสดเส้นจันท์ใส่น้ำมะขามเปียกถั่วงอกและกุยช่าย".to_string(),
+                token_estimate: 12,
+                char_start: 0,
+                char_end: 66,
+                tags: vec!["thai".to_string()],
+                created_at: "2026-12-24T10:00:00Z".to_string(),
+                content_hash: "chk-hash-3".to_string(),
+            },
+        ];
+        let mut chunks_jsonl = String::new();
+        for chunk in &chunks {
+            chunks_jsonl.push_str(&serde_json::to_string(chunk).unwrap());
+            chunks_jsonl.push('\n');
+        }
+        atomic_write(&chunks_file(paths), chunks_jsonl.as_bytes()).unwrap();
+
+        let snapshot = KnowledgeGraphSnapshot {
+            version: 1,
+            built_at: "2026-12-26T10:00:00Z".to_string(),
+            entities: vec![
+                GraphEntity {
+                    id: "ent-panya".to_string(),
+                    name: "PanyaForge".to_string(),
+                    canonical_key: "project:panyaforge".to_string(),
+                    entity_type: EntityType::Project,
+                    aliases: vec!["PF".to_string()],
+                    description: "Rust-powered Second Brain & Local AI Foundry".to_string(),
+                    namespaces: vec!["work".to_string()],
+                    source_doc_ids: vec!["doc-en-1".to_string()],
+                    source_chunk_ids: vec!["chunk-1".to_string()],
+                    mention_count: 5,
+                    degree: 2,
+                    pagerank: 0.45,
+                    community_id: Some(7),
+                    first_seen: "2026-12-24T00:00:00Z".to_string(),
+                    last_seen: "2026-12-26T10:00:00Z".to_string(),
+                },
+                GraphEntity {
+                    id: "ent-thai".to_string(),
+                    name: "โรงงานปัญญา".to_string(),
+                    canonical_key: "concept:โรงงานปัญญา".to_string(),
+                    entity_type: EntityType::Concept,
+                    aliases: vec!["ปัญญา".to_string()],
+                    description: "ชื่อภาษาไทยของระบบจัดการความรู้ PanyaForge".to_string(),
+                    namespaces: vec!["work".to_string()],
+                    source_doc_ids: vec!["doc-thai-1".to_string()],
+                    source_chunk_ids: vec!["chunk-2".to_string()],
+                    mention_count: 4,
+                    degree: 1,
+                    pagerank: 0.35,
+                    community_id: Some(7),
+                    first_seen: "2026-12-24T00:00:00Z".to_string(),
+                    last_seen: "2026-12-26T10:00:00Z".to_string(),
+                },
+                GraphEntity {
+                    id: "ent-model".to_string(),
+                    name: "scb10x/typhoon2.1-gemma3-4b".to_string(),
+                    canonical_key: "model:scb10x/typhoon2.1-gemma3-4b".to_string(),
+                    entity_type: EntityType::Model,
+                    aliases: vec!["Typhoon 2.1".to_string()],
+                    description: "Thai-capable local model".to_string(),
+                    namespaces: vec!["work".to_string()],
+                    source_doc_ids: vec!["doc-en-1".to_string()],
+                    source_chunk_ids: vec!["chunk-1".to_string()],
+                    mention_count: 2,
+                    degree: 1,
+                    pagerank: 0.20,
+                    community_id: Some(0),
+                    first_seen: "2026-12-25T00:00:00Z".to_string(),
+                    last_seen: "2026-12-26T10:00:00Z".to_string(),
+                },
+            ],
+            edges: vec![
+                GraphEdge {
+                    id: "edge-1".to_string(),
+                    source_id: "ent-panya".to_string(),
+                    target_id: "ent-thai".to_string(),
+                    relation: "localized_as".to_string(),
+                    weight: 3.0,
+                    evidence: vec!["PanyaForge is localized as โรงงานปัญญา".to_string()],
+                    source_chunk_ids: vec!["chunk-2".to_string()],
+                    first_seen: "2026-12-24T00:00:00Z".to_string(),
+                    last_seen: "2026-12-26T10:00:00Z".to_string(),
+                },
+                GraphEdge {
+                    id: "edge-2".to_string(),
+                    source_id: "ent-panya".to_string(),
+                    target_id: "ent-model".to_string(),
+                    relation: "serves".to_string(),
+                    weight: 2.0,
+                    evidence: vec!["PanyaForge serves scb10x/typhoon2.1-gemma3-4b".to_string()],
+                    source_chunk_ids: vec!["chunk-1".to_string()],
+                    first_seen: "2026-12-25T00:00:00Z".to_string(),
+                    last_seen: "2026-12-26T10:00:00Z".to_string(),
+                },
+            ],
+            claims: vec![
+                GraphClaim {
+                    id: "claim-en".to_string(),
+                    subject_id: "ent-panya".to_string(),
+                    predicate: "uses".to_string(),
+                    object_text: "Hybrid BM25 and GraphRAG".to_string(),
+                    confidence: 0.92,
+                    source_chunk_id: "chunk-1".to_string(),
+                    timestamp: "2026-12-26T08:00:00Z".to_string(),
+                },
+                GraphClaim {
+                    id: "claim-th".to_string(),
+                    subject_id: "ent-thai".to_string(),
+                    predicate: "รองรับ".to_string(),
+                    object_text: "กราฟความรู้ภาษาไทย".to_string(),
+                    confidence: 0.95,
+                    source_chunk_id: "chunk-2".to_string(),
+                    timestamp: "2026-12-26T09:00:00Z".to_string(),
+                },
+            ],
+            communities: vec![
+                GraphCommunity {
+                    id: 0,
+                    level: 0,
+                    title: "Local Thai Models".to_string(),
+                    summary_en: "Curated Thai models served locally.".to_string(),
+                    summary_th: "โมเดลภาษาไทยที่รันบนเครื่อง".to_string(),
+                    entity_ids: vec!["ent-model".to_string()],
+                    top_entities: vec!["scb10x/typhoon2.1-gemma3-4b".to_string()],
+                    top_relations: vec!["serves".to_string()],
+                    key_findings: vec!["Supports Thai inference".to_string()],
+                    density: 0.5,
+                    rank_score: 0.4,
+                },
+                GraphCommunity {
+                    id: 7,
+                    level: 0,
+                    title: "PanyaForge Core".to_string(),
+                    summary_en: "Core PanyaForge Second Brain & Thai branding.".to_string(),
+                    summary_th: "แกนหลักของระบบโรงงานปัญญา".to_string(),
+                    entity_ids: vec!["ent-panya".to_string(), "ent-thai".to_string()],
+                    top_entities: vec!["PanyaForge".to_string(), "โรงงานปัญญา".to_string()],
+                    top_relations: vec!["localized_as".to_string()],
+                    key_findings: vec!["Bilingual Thai/English Second Brain".to_string()],
+                    density: 1.0,
+                    rank_score: 0.9,
+                },
+            ],
+        };
+        graph::save_graph(paths, &snapshot).unwrap();
+    }
+
+    #[test]
+    fn test_resources_list_and_templates_list() {
+        let list = resources_list();
+        let resources = list["resources"]
+            .as_array()
+            .expect("resources must be an array");
+        assert_eq!(resources.len(), 12);
+
+        let expected_static = [
+            ("panyaforge://brain/overview", MIME_JSON),
+            ("panyaforge://brain/profile", MIME_JSON),
+            ("panyaforge://brain/recent", MIME_JSON),
+            ("panyaforge://brain/graph/summary", MIME_JSON),
+            ("panyaforge://brain/graph/mermaid", MIME_TEXT),
+            ("panyaforge://brain/graph/health", MIME_JSON),
+            ("panyaforge://brain/graph/bridges", MIME_JSON),
+            ("panyaforge://brain/memories", MIME_JSON),
+            ("panyaforge://brain/memories/markdown", MIME_MARKDOWN),
+            ("panyaforge://brain/memory-stats", MIME_JSON),
+            ("panyaforge://brain/conflicts", MIME_JSON),
+            ("panyaforge://brain/readiness", MIME_JSON),
+        ];
+        for (uri, mime) in expected_static {
+            let entry = resources
+                .iter()
+                .find(|r| r["uri"] == uri)
+                .unwrap_or_else(|| panic!("missing static resource {uri}"));
+            assert_eq!(entry["mimeType"], mime);
+            assert!(!entry["name"].as_str().unwrap_or_default().is_empty());
+            assert!(!entry["description"].as_str().unwrap_or_default().is_empty());
+        }
+
+        let templates_val = resource_templates_list();
+        let templates = templates_val["resourceTemplates"]
+            .as_array()
+            .expect("resourceTemplates must be an array");
+        assert_eq!(templates.len(), 5);
+
+        let expected_templates = [
+            "panyaforge://brain/memories/{namespace}",
+            "panyaforge://brain/entity/{key}",
+            "panyaforge://brain/document/{id}",
+            "panyaforge://brain/community/{id}",
+            "panyaforge://brain/similar/{chunk_id}",
+        ];
+        for tmpl in expected_templates {
+            let entry = templates
+                .iter()
+                .find(|t| t["uriTemplate"] == tmpl)
+                .unwrap_or_else(|| panic!("missing resource template {tmpl}"));
+            assert_eq!(entry["mimeType"], MIME_JSON);
+            assert!(!entry["name"].as_str().unwrap_or_default().is_empty());
+            assert!(!entry["description"].as_str().unwrap_or_default().is_empty());
+        }
+    }
+
+    #[test]
+    fn test_read_all_static_resources() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        seed_test_store(&paths);
+
+        // 1. overview
+        let overview_res = read_resource(&paths, "panyaforge://brain/overview").unwrap();
+        let overview = parse_json_content(&overview_res, "panyaforge://brain/overview");
+        assert_eq!(overview["memories_count"], 3);
+        assert_eq!(overview["pinned_memories"], 1);
+        assert_eq!(overview["documents_count"], 2);
+        assert_eq!(overview["graph_entities"], 3);
+        assert_eq!(overview["graph_edges"], 2);
+        assert_eq!(overview["graph_communities"], 2);
+
+        // 2. profile
+        let profile_res = read_resource(&paths, "panyaforge://brain/profile").unwrap();
+        let profile_json = parse_json_content(&profile_res, "panyaforge://brain/profile");
+        assert!(profile_json["stats"].is_object());
+        assert_eq!(profile_json["recommendations"].as_array().unwrap().len(), 11);
+        let ns_list = profile_json["insights"]["memory_namespaces"]
+            .as_array()
+            .unwrap();
+        assert!(ns_list.iter().any(|v| v == "work"));
+        assert!(ns_list.iter().any(|v| v == "personal"));
+
+        // 3. recent
+        let recent_res = read_resource(&paths, "panyaforge://brain/recent").unwrap();
+        let recent = parse_json_content(&recent_res, "panyaforge://brain/recent");
+        assert_eq!(recent["limit"], 30);
+        assert_eq!(recent["count"], 5);
+        assert_eq!(recent["entries"].as_array().unwrap().len(), 5);
+
+        // 4. graph/summary
+        let summary_res = read_resource(&paths, "panyaforge://brain/graph/summary").unwrap();
+        let summary = parse_json_content(&summary_res, "panyaforge://brain/graph/summary");
+        assert_eq!(summary["entities_total"], 3);
+        assert_eq!(summary["edges_total"], 2);
+        assert_eq!(summary["claims_total"], 2);
+        assert_eq!(summary["communities_total"], 2);
+        let top_entities = summary["top_entities"].as_array().unwrap();
+        assert_eq!(top_entities[0]["id"], "ent-panya");
+        assert_eq!(top_entities[1]["id"], "ent-thai");
+        let communities = summary["communities"].as_array().unwrap();
+        assert_eq!(communities[0]["id"], 7);
+        assert_eq!(communities[1]["id"], 0);
+
+        // 5. graph/mermaid
+        let mermaid_res = read_resource(&paths, "panyaforge://brain/graph/mermaid").unwrap();
+        let contents = mermaid_res["contents"].as_array().unwrap();
+        assert_eq!(contents.len(), 1);
+        assert_eq!(contents[0]["uri"], "panyaforge://brain/graph/mermaid");
+        assert_eq!(contents[0]["mimeType"], MIME_TEXT);
+        let mermaid_text = contents[0]["text"].as_str().unwrap();
+        assert!(mermaid_text.starts_with("flowchart LR"));
+        assert!(mermaid_text.contains("PanyaForge"));
+        assert!(mermaid_text.contains("localized_as"));
+
+        // 6. graph/health
+        let health_res = read_resource(&paths, "panyaforge://brain/graph/health").unwrap();
+        let health = parse_json_content(&health_res, "panyaforge://brain/graph/health");
+        assert_eq!(health["entities_count"], 3);
+        assert_eq!(health["edges_count"], 2);
+        assert_eq!(health["unique_edges_count"], 2);
+        assert_eq!(health["claims_count"], 2);
+        assert_eq!(health["communities_count"], 2);
+        assert_eq!(health["connected_components"], 1);
+        assert_eq!(health["isolated_entities"], 0);
+        let modularity = health["modularity"]
+            .as_f64()
+            .expect("modularity must be finite float");
+        assert!(modularity.is_finite() && (-1.0..=1.0).contains(&modularity));
+        let hubs = health["top_bridges_and_hubs"]
+            .as_array()
+            .expect("top_bridges_and_hubs must be array");
+        assert_eq!(hubs.len(), 3);
+        assert_eq!(hubs[0]["id"], "ent-panya");
+        assert_eq!(hubs[0]["role"], "bridge_hub");
+        assert_eq!(health["entity_type_breakdown"]["project"], 1);
+        assert_eq!(health["entity_type_breakdown"]["concept"], 1);
+        assert_eq!(health["entity_type_breakdown"]["model"], 1);
+
+        // 7. graph/bridges
+        let bridges_res = read_resource(&paths, "panyaforge://brain/graph/bridges").unwrap();
+        let bridges_json = parse_json_content(&bridges_res, "panyaforge://brain/graph/bridges");
+        assert_eq!(bridges_json["limit"], BRIDGE_ENTITIES_LIMIT);
+        assert_eq!(bridges_json["count"], 2);
+        let bridges = bridges_json["bridges"]
+            .as_array()
+            .expect("bridges must be array");
+        assert_eq!(bridges.len(), 2);
+        assert_eq!(bridges[0]["entity_id"], "ent-panya");
+        assert_eq!(bridges[0]["home_community"], 7);
+        assert_eq!(bridges[0]["connected_communities"], json!([0, 7]));
+        assert_eq!(bridges[1]["entity_id"], "ent-model");
+        assert_eq!(bridges[1]["home_community"], 0);
+
+        // 8. memories
+        let mem_res = read_resource(&paths, "panyaforge://brain/memories").unwrap();
+        let mem_json = parse_json_content(&mem_res, "panyaforge://brain/memories");
+        assert_eq!(mem_json["count"], 3);
+        assert_eq!(mem_json["memories"].as_array().unwrap().len(), 3);
+        assert_eq!(mem_json["namespaces"].as_array().unwrap().len(), 3);
+
+        // 9. memories/markdown (must resolve before dynamic memories/{namespace})
+        let md_res = read_resource(&paths, "panyaforge://brain/memories/markdown").unwrap();
+        let md_contents = md_res["contents"].as_array().unwrap();
+        assert_eq!(md_contents.len(), 1);
+        assert_eq!(md_contents[0]["uri"], "panyaforge://brain/memories/markdown");
+        assert_eq!(md_contents[0]["mimeType"], MIME_MARKDOWN);
+        let md_text = md_contents[0]["text"].as_str().unwrap();
+        assert!(md_text.starts_with("---\n"));
+        assert!(md_text.contains("total_active: 3"));
+        assert!(md_text.contains("# Second Brain Memory Vault"));
+        assert!(md_text.contains("Hybrid RAG default"));
+        assert!(md_text.contains("บันทึกส่วนตัว"));
+
+        // 10. memory-stats
+        let stats_res = read_resource(&paths, "panyaforge://brain/memory-stats").unwrap();
+        let stats_json = parse_json_content(&stats_res, "panyaforge://brain/memory-stats");
+        assert_eq!(stats_json["namespaces_count"], 3);
+        assert_eq!(stats_json["total"], 3);
+        assert_eq!(stats_json["active"], 3);
+        assert_eq!(stats_json["pinned"], 1);
+        assert_eq!(stats_json["superseded"], 0);
+        assert_eq!(stats_json["expired"], 0);
+        let ns_stats = stats_json["namespaces"]
+            .as_array()
+            .expect("namespaces must be array");
+        assert_eq!(ns_stats.len(), 3);
+        assert_eq!(ns_stats[0]["namespace"], "personal");
+        assert_eq!(ns_stats[0]["by_kind"]["preference"], 1);
+        assert_eq!(ns_stats[1]["namespace"], "work");
+        assert_eq!(ns_stats[1]["pinned"], 1);
+        assert_eq!(ns_stats[1]["by_kind"]["decision"], 1);
+        assert_eq!(ns_stats[2]["namespace"], "work space");
+        assert_eq!(ns_stats[2]["by_kind"]["project_fact"], 1);
+
+        // 11. conflicts (seeded memories are in distinct namespaces -> 0 conflicts)
+        let conflicts_res = read_resource(&paths, "panyaforge://brain/conflicts").unwrap();
+        let conflicts_json = parse_json_content(&conflicts_res, "panyaforge://brain/conflicts");
+        assert!(
+            (conflicts_json["threshold"].as_f64().unwrap() - MEMORY_CONFLICTS_THRESHOLD).abs()
+                < f64::EPSILON
+        );
+        assert_eq!(conflicts_json["count"], 0);
+        assert!(conflicts_json["conflicts"].as_array().unwrap().is_empty());
+
+        // 12. readiness
+        let readiness_res = read_resource(&paths, "panyaforge://brain/readiness").unwrap();
+        let readiness = parse_json_content(&readiness_res, "panyaforge://brain/readiness");
+        assert_eq!(readiness["summary"]["total"], 5);
+        assert_eq!(readiness["summary"]["overview"]["memories_count"], 3);
+        assert_eq!(readiness["summary"]["overview"]["documents_count"], 2);
+        assert_eq!(readiness["summary"]["overview"]["chunks_count"], 3);
+        assert_eq!(readiness["summary"]["overview"]["graph_entities"], 3);
+        assert_eq!(readiness["summary"]["overview"]["graph_edges"], 2);
+        assert_eq!(readiness["summary"]["overview"]["graph_communities"], 2);
+        let recs = readiness["recommendations"]
+            .as_array()
+            .expect("recommendations must be array");
+        assert_eq!(recs.len(), 5);
+        for track in [
+            "rag_sft",
+            "graph_sft",
+            "embedding_triplets",
+            "memory_sft",
+            "mcp_hub",
+        ] {
+            let item = recs
+                .iter()
+                .find(|r| r["id"] == track)
+                .unwrap_or_else(|| panic!("missing readiness track {track}"));
+            assert!(matches!(
+                item["status"].as_str(),
+                Some("ready" | "prep" | "more" | "missing")
+            ));
+            assert!(!item["next_en"].as_str().unwrap_or_default().is_empty());
+            assert!(!item["next_th"].as_str().unwrap_or_default().is_empty());
+        }
+    }
+
+    #[test]
+    fn test_read_dynamic_resources_and_thai_percent_encoded_entities() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        seed_test_store(&paths);
+
+        // 1. memories/{namespace}
+        let work_uri = "panyaforge://brain/memories/work";
+        let work_res = read_resource(&paths, work_uri).unwrap();
+        let work_json = parse_json_content(&work_res, work_uri);
+        assert_eq!(work_json["namespace"], "work");
+        assert_eq!(work_json["count"], 1);
+        assert_eq!(work_json["memories"][0]["title"], "Hybrid RAG default");
+
+        // Percent-encoded space in namespace
+        let spaced_uri = "panyaforge://brain/memories/work%20space";
+        let spaced_res = read_resource(&paths, spaced_uri).unwrap();
+        let spaced_json = parse_json_content(&spaced_res, spaced_uri);
+        assert_eq!(spaced_json["namespace"], "work space");
+        assert_eq!(spaced_json["count"], 1);
+
+        // 2. entity/{key} — ASCII entity
+        let ent_uri = "panyaforge://brain/entity/PanyaForge";
+        let ent_res = read_resource(&paths, ent_uri).unwrap();
+        let ent_json = parse_json_content(&ent_res, ent_uri);
+        assert_eq!(ent_json["query"], "PanyaForge");
+        assert_eq!(ent_json["entity"]["id"], "ent-panya");
+        assert!(ent_json["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["id"] == "ent-thai"));
+        assert!(!ent_json["edges"].as_array().unwrap().is_empty());
+        assert_eq!(ent_json["claims"][0]["id"], "claim-en");
+
+        // 3. entity/{key} — Thai percent-encoded alias ("ปัญญา")
+        let encoded_panya = "%E0%B8%9B%E0%B8%B1%E0%B8%8D%E0%B8%8D%E0%B8%B2";
+        assert_eq!(percent_encode_utf8("ปัญญา"), encoded_panya);
+        let thai_alias_uri = format!("panyaforge://brain/entity/{encoded_panya}");
+        let thai_alias_res = read_resource(&paths, &thai_alias_uri).unwrap();
+        let thai_alias_json = parse_json_content(&thai_alias_res, &thai_alias_uri);
+        assert_eq!(thai_alias_json["query"], "ปัญญา");
+        assert_eq!(thai_alias_json["entity"]["id"], "ent-thai");
+        assert_eq!(thai_alias_json["entity"]["name"], "โรงงานปัญญา");
+        assert_eq!(thai_alias_json["claims"][0]["id"], "claim-th");
+        assert!(thai_alias_json["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["relation"] == "localized_as"));
+
+        // 4. entity/{key} — Thai percent-encoded full canonical name ("โรงงานปัญญา")
+        let encoded_full_thai = percent_encode_utf8("โรงงานปัญญา");
+        let thai_full_uri = format!("panyaforge://brain/entity/{encoded_full_thai}");
+        let thai_full_res = read_resource(&paths, &thai_full_uri).unwrap();
+        let thai_full_json = parse_json_content(&thai_full_res, &thai_full_uri);
+        assert_eq!(thai_full_json["query"], "โรงงานปัญญา");
+        assert_eq!(thai_full_json["entity"]["id"], "ent-thai");
+
+        // 5. entity/{key} — percent-encoded slash for model identifier
+        let model_uri = "panyaforge://brain/entity/scb10x%2Ftyphoon2.1-gemma3-4b";
+        let model_res = read_resource(&paths, model_uri).unwrap();
+        let model_json = parse_json_content(&model_res, model_uri);
+        assert_eq!(model_json["query"], "scb10x/typhoon2.1-gemma3-4b");
+        assert_eq!(model_json["entity"]["id"], "ent-model");
+
+        // 6. document/{id}
+        let doc_uri = "panyaforge://brain/document/doc-thai-1";
+        let doc_res = read_resource(&paths, doc_uri).unwrap();
+        let doc_json = parse_json_content(&doc_res, doc_uri);
+        assert_eq!(doc_json["id"], "doc-thai-1");
+        assert_eq!(doc_json["title"], "คู่มือโรงงานปัญญา");
+
+        // 7. community/{id}
+        let comm_uri = "panyaforge://brain/community/7";
+        let comm_res = read_resource(&paths, comm_uri).unwrap();
+        let comm_json = parse_json_content(&comm_res, comm_uri);
+        assert_eq!(comm_json["id"], 7);
+        assert_eq!(comm_json["title"], "PanyaForge Core");
+        assert_eq!(comm_json["summary_th"], "แกนหลักของระบบโรงงานปัญญา");
+
+        // 8. similar/{chunk_id}
+        let sim_uri = "panyaforge://brain/similar/chk-rag-1";
+        let sim_res = read_resource(&paths, sim_uri).unwrap();
+        let sim_json = parse_json_content(&sim_res, sim_uri);
+        assert_eq!(sim_json["chunk_id"], "chk-rag-1");
+        assert_eq!(sim_json["top_k"], SIMILAR_CHUNKS_TOP_K);
+        assert!(
+            (sim_json["min_similarity"].as_f64().unwrap() - SIMILAR_CHUNKS_MIN_SIMILARITY).abs()
+                < f64::EPSILON
+        );
+        let sim_hits = sim_json["similar"]
+            .as_array()
+            .expect("similar must be array");
+        assert_eq!(sim_json["count"], sim_hits.len());
+        assert!(!sim_hits.is_empty());
+        assert_eq!(sim_hits[0]["chunk"]["id"], "chk-rag-2");
+        assert!(sim_hits[0]["similarity"].as_f64().unwrap() >= SIMILAR_CHUNKS_MIN_SIMILARITY);
+
+        // Percent-encoded chunk_id decodes cleanly
+        let sim_encoded_uri = "panyaforge://brain/similar/chk%2Drag%2D1";
+        let sim_encoded_res = read_resource(&paths, sim_encoded_uri).unwrap();
+        let sim_encoded_json = parse_json_content(&sim_encoded_res, sim_encoded_uri);
+        assert_eq!(sim_encoded_json["chunk_id"], "chk-rag-1");
+        assert_eq!(sim_encoded_json["similar"][0]["chunk"]["id"], "chk-rag-2");
+
+        // Unknown chunk_id returns empty backlinks cleanly
+        let sim_missing_uri = "panyaforge://brain/similar/chk-missing-999";
+        let sim_missing_res = read_resource(&paths, sim_missing_uri).unwrap();
+        let sim_missing_json = parse_json_content(&sim_missing_res, sim_missing_uri);
+        assert_eq!(sim_missing_json["chunk_id"], "chk-missing-999");
+        assert_eq!(sim_missing_json["count"], 0);
+        assert!(sim_missing_json["similar"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_read_empty_store_static_resources() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let overview = parse_json_content(
+            &read_resource(&paths, "panyaforge://brain/overview").unwrap(),
+            "panyaforge://brain/overview",
+        );
+        assert_eq!(overview["memories_count"], 0);
+        assert_eq!(overview["documents_count"], 0);
+        assert_eq!(overview["graph_entities"], 0);
+
+        let recent = parse_json_content(
+            &read_resource(&paths, "panyaforge://brain/recent").unwrap(),
+            "panyaforge://brain/recent",
+        );
+        assert_eq!(recent["count"], 0);
+
+        let memories = parse_json_content(
+            &read_resource(&paths, "panyaforge://brain/memories").unwrap(),
+            "panyaforge://brain/memories",
+        );
+        assert_eq!(memories["count"], 0);
+
+        let mermaid = read_resource(&paths, "panyaforge://brain/graph/mermaid").unwrap();
+        assert_eq!(mermaid["contents"][0]["mimeType"], MIME_TEXT);
+        assert!(mermaid["contents"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Empty Knowledge Graph"));
+
+        let health = parse_json_content(
+            &read_resource(&paths, "panyaforge://brain/graph/health").unwrap(),
+            "panyaforge://brain/graph/health",
+        );
+        assert_eq!(health["entities_count"], 0);
+        assert_eq!(health["edges_count"], 0);
+        assert_eq!(health["connected_components"], 0);
+        assert!(health["modularity"].as_f64().unwrap().abs() < f64::EPSILON);
+        assert!(health["top_bridges_and_hubs"].as_array().unwrap().is_empty());
+        assert!(health["entity_type_breakdown"]
+            .as_object()
+            .unwrap()
+            .is_empty());
+
+        let mem_stats = parse_json_content(
+            &read_resource(&paths, "panyaforge://brain/memory-stats").unwrap(),
+            "panyaforge://brain/memory-stats",
+        );
+        assert_eq!(mem_stats["namespaces_count"], 0);
+        assert_eq!(mem_stats["total"], 0);
+        assert_eq!(mem_stats["active"], 0);
+        assert_eq!(mem_stats["pinned"], 0);
+        assert_eq!(mem_stats["superseded"], 0);
+        assert_eq!(mem_stats["expired"], 0);
+        assert!(mem_stats["namespaces"].as_array().unwrap().is_empty());
+
+        let md = read_resource(&paths, "panyaforge://brain/memories/markdown").unwrap();
+        assert_eq!(md["contents"][0]["mimeType"], MIME_MARKDOWN);
+        let md_text = md["contents"][0]["text"].as_str().unwrap();
+        assert!(md_text.contains("total_active: 0"));
+        assert!(md_text.contains("_No active memories found._"));
+
+        let bridges = parse_json_content(
+            &read_resource(&paths, "panyaforge://brain/graph/bridges").unwrap(),
+            "panyaforge://brain/graph/bridges",
+        );
+        assert_eq!(bridges["count"], 0);
+        assert!(bridges["bridges"].as_array().unwrap().is_empty());
+
+        let conflicts = parse_json_content(
+            &read_resource(&paths, "panyaforge://brain/conflicts").unwrap(),
+            "panyaforge://brain/conflicts",
+        );
+        assert_eq!(conflicts["count"], 0);
+        assert!(conflicts["conflicts"].as_array().unwrap().is_empty());
+
+        let readiness = parse_json_content(
+            &read_resource(&paths, "panyaforge://brain/readiness").unwrap(),
+            "panyaforge://brain/readiness",
+        );
+        assert_eq!(readiness["summary"]["total"], 5);
+        assert_eq!(readiness["summary"]["missing_count"], 5);
+        assert_eq!(readiness["summary"]["ready_count"], 0);
+        assert_eq!(readiness["summary"]["overall_status"], "missing");
+        assert_eq!(readiness["recommendations"].as_array().unwrap().len(), 5);
+
+        let similar = parse_json_content(
+            &read_resource(&paths, "panyaforge://brain/similar/any-chunk").unwrap(),
+            "panyaforge://brain/similar/any-chunk",
+        );
+        assert_eq!(similar["chunk_id"], "any-chunk");
+        assert_eq!(similar["top_k"], SIMILAR_CHUNKS_TOP_K);
+        assert_eq!(similar["count"], 0);
+        assert!(similar["similar"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_read_memory_conflicts_and_namespace_routing() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let m_pos = brain::remember(
+            &paths,
+            RememberRequest {
+                content: "Always use pure-Rust hybrid BM25 vector retrieval in PanyaForge."
+                    .to_string(),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("arch".to_string()),
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        let m_neg = brain::remember(
+            &paths,
+            RememberRequest {
+                content: "Never use pure-Rust hybrid BM25 vector retrieval in PanyaForge."
+                    .to_string(),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("arch".to_string()),
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        brain::remember(
+            &paths,
+            RememberRequest {
+                content: "Default namespace baseline memory.".to_string(),
+                kind: Some(MemoryKind::ProjectFact),
+                namespace: Some("default".to_string()),
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        // Conflicts resource detects the contradictory pair in "arch"
+        let conflicts_res = read_resource(&paths, "panyaforge://brain/conflicts").unwrap();
+        let conflicts_json = parse_json_content(&conflicts_res, "panyaforge://brain/conflicts");
+        assert!(
+            (conflicts_json["threshold"].as_f64().unwrap() - MEMORY_CONFLICTS_THRESHOLD).abs()
+                < f64::EPSILON
+        );
+        assert_eq!(conflicts_json["count"], 1);
+        let pair = &conflicts_json["conflicts"][0];
+        assert_eq!(pair["namespace"], "arch");
+        assert!(
+            (pair["id_a"] == m_pos.id && pair["id_b"] == m_neg.id)
+                || (pair["id_a"] == m_neg.id && pair["id_b"] == m_pos.id)
+        );
+        assert!(pair["similarity"].as_f64().unwrap() >= MEMORY_CONFLICTS_THRESHOLD);
+        assert!(pair["reason"]
+            .as_str()
+            .unwrap()
+            .contains("high-priority contradiction"));
+
+        // Dynamic namespaces "default" and "arch" remain unaffected by static "memories/markdown"
+        let default_ns = parse_json_content(
+            &read_resource(&paths, "panyaforge://brain/memories/default").unwrap(),
+            "panyaforge://brain/memories/default",
+        );
+        assert_eq!(default_ns["namespace"], "default");
+        assert_eq!(default_ns["count"], 1);
+
+        let arch_ns = parse_json_content(
+            &read_resource(&paths, "panyaforge://brain/memories/arch").unwrap(),
+            "panyaforge://brain/memories/arch",
+        );
+        assert_eq!(arch_ns["namespace"], "arch");
+        assert_eq!(arch_ns["count"], 2);
+
+        let md = read_resource(&paths, "panyaforge://brain/memories/markdown").unwrap();
+        assert_eq!(md["contents"][0]["mimeType"], MIME_MARKDOWN);
+        assert!(md["contents"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("total_active: 3"));
+    }
+
+    #[test]
+    fn test_read_memory_stats_tracks_superseded_and_expired() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let v1 = brain::remember(
+            &paths,
+            RememberRequest {
+                content: "Initial storage architecture".to_string(),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("work".to_string()),
+                pinned: true,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        brain::remember(
+            &paths,
+            RememberRequest {
+                content: "Updated storage architecture".to_string(),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("work".to_string()),
+                supersedes: Some(v1.id),
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        let exp = brain::remember(
+            &paths,
+            RememberRequest {
+                content: "Short-lived sprint note".to_string(),
+                kind: Some(MemoryKind::Semantic),
+                namespace: Some("work".to_string()),
+                ttl_days: Some(0),
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        let mut items = brain::load_all_memories(&paths).unwrap();
+        for item in &mut items {
+            if item.id == exp.id {
+                item.expires_at = Some("2020-01-01T00:00:00Z".to_string());
+            }
+        }
+        let mut out = String::new();
+        for item in &items {
+            out.push_str(&serde_json::to_string(item).unwrap());
+            out.push('\n');
+        }
+        atomic_write(&brain::memory::memories_file(&paths), out.as_bytes()).unwrap();
+
+        let res = read_resource(&paths, "panyaforge://brain/memory-stats").unwrap();
+        let json = parse_json_content(&res, "panyaforge://brain/memory-stats");
+        assert_eq!(json["namespaces_count"], 1);
+        assert_eq!(json["total"], 3);
+        assert_eq!(json["active"], 1);
+        assert_eq!(json["pinned"], 1);
+        assert_eq!(json["superseded"], 1);
+        assert_eq!(json["expired"], 1);
+
+        let ns = &json["namespaces"][0];
+        assert_eq!(ns["namespace"], "work");
+        assert_eq!(ns["total"], 3);
+        assert_eq!(ns["active"], 1);
+        assert_eq!(ns["pinned"], 1);
+        assert_eq!(ns["superseded"], 1);
+        assert_eq!(ns["expired"], 1);
+        assert_eq!(ns["by_kind"]["decision"], 2);
+        assert_eq!(ns["by_kind"]["semantic"], 1);
+    }
+
+    #[test]
+    fn test_invalid_unknown_and_unsafe_uris() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        seed_test_store(&paths);
+
+        let invalid_cases = [
+            "",
+            "http://brain/overview",
+            "file:///etc/passwd",
+            "panyaforge://",
+            "panyaforge://brain/unknown",
+            "panyaforge://other/overview",
+            "panyaforge://brain/memories/",
+            "panyaforge://brain/entity/",
+            "panyaforge://brain/document/",
+            "panyaforge://brain/community/",
+            "panyaforge://brain/similar/",
+            "panyaforge://brain/similar/%20%20",
+            "panyaforge://brain/similar/a/b",
+            "panyaforge://brain/similar/a%2Fb",
+            "panyaforge://brain/similar/%2e%2e",
+            "panyaforge://brain/memories/%20%20",
+            "panyaforge://brain/memories/a/b",
+            "panyaforge://brain/entity/a/b",
+            "panyaforge://brain/document/../secret",
+            "panyaforge://brain/document/%2e%2e%2fsecret",
+            "panyaforge://brain/entity/%2e%2e",
+            "panyaforge://brain/entity/%2fetc%2fpasswd",
+            "panyaforge://brain/memories/a%2Fb",
+            "panyaforge://brain/entity/foo\\bar",
+            "panyaforge://brain/entity/foo%5cbar",
+            "panyaforge://brain/overview\n",
+            "panyaforge://brain/entity/foo%00bar",
+            "panyaforge://brain/memories/work%0A",
+            "panyaforge://brain/entity/%2",
+            "panyaforge://brain/entity/%ZZ",
+            "panyaforge://brain/entity/%FF%FE",
+            "panyaforge://brain/community/not-a-number",
+            "panyaforge://brain/community/-1",
+            "panyaforge://brain/entity/nonexistent-entity-xyz",
+            "panyaforge://brain/document/doc-missing-999",
+            "panyaforge://brain/community/999",
+        ];
+
+        for uri in invalid_cases {
+            let res = read_resource(&paths, uri);
+            assert!(res.is_err(), "expected error for invalid/unknown URI: {uri:?}");
+        }
+    }
+
+    #[test]
+    fn test_security_traversal_double_encoded_and_nul_uris_rejected() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        seed_test_store(&paths);
+
+        let hostile_uris = [
+            "panyaforge://brain/../secret",
+            "panyaforge://brain/./overview",
+            "panyaforge://brain/memories/..",
+            "panyaforge://brain/memories/.",
+            "panyaforge://brain/entity/..",
+            "panyaforge://brain/document/../etc/passwd",
+            "panyaforge://brain/document/%2e%2e%2fsecret",
+            "panyaforge://brain/document/%2E%2E%2Fsecret",
+            "panyaforge://brain/memories/%2e%2e",
+            "panyaforge://brain/memories/%2e",
+            "panyaforge://brain/memories/%2f",
+            "panyaforge://brain/memories/a%2fb",
+            "panyaforge://brain/memories/foo%5cbar",
+            "panyaforge://brain/entity/a%2f.%2fb",
+            "panyaforge://brain/entity/a%2f..%2fb",
+            "panyaforge://brain/entity/%2fetc%2fpasswd",
+            "panyaforge://brain/entity/foo%5cbar",
+            "panyaforge://brain/memories/%252e%252e",
+            "panyaforge://brain/memories/%252e%252e%252fetc%252fpasswd",
+            "panyaforge://brain/entity/%252e%252e",
+            "panyaforge://brain/entity/%252e%252e%252fsecret",
+            "panyaforge://brain/memories/%252f",
+            "panyaforge://brain/memories/%255c",
+            "panyaforge://brain/memories/%2500",
+            "panyaforge://brain/memories/%25252e%25252e",
+            "panyaforge://brain/memories/%252e",
+            "panyaforge://brain/%252e%252e/overview",
+            "panyaforge://brain/overview\0",
+            "panyaforge://brain/memories/work\0",
+            "panyaforge://brain/memories/work%00",
+            "panyaforge://brain/entity/foo%00bar",
+            "panyaforge://brain/overview%00",
+            "panyaforge://brain/memories/work%0D%0A",
+            "panyaforge://brain/memories/work%7F",
+            "panyaforge://brain/memories/work%C2%85",
+        ];
+
+        for uri in hostile_uris {
+            let Err(err) = read_resource(&paths, uri) else {
+                panic!("expected hostile URI to be rejected: {uri:?}");
+            };
+            assert!(
+                !err.is_empty(),
+                "error message must not be empty for hostile URI: {uri:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_security_invalid_utf8_percent_encoding_returns_clean_error() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        seed_test_store(&paths);
+
+        let invalid_utf8_uris = [
+            "panyaforge://brain/entity/%FF%FE",
+            "panyaforge://brain/memories/%FF%FE",
+            "panyaforge://brain/document/%80%81",
+            "panyaforge://brain/similar/%C0%AE%C0%AE",
+            "panyaforge://brain/memories/%C0%AF",
+            "panyaforge://brain/entity/%ED%A0%80",
+            "panyaforge://brain/entity/%E0%B8",
+            "panyaforge://brain/overview%FF%FE",
+        ];
+
+        for uri in invalid_utf8_uris {
+            let Err(err) = read_resource(&paths, uri) else {
+                panic!("expected invalid UTF-8 URI to error: {uri:?}");
+            };
+            assert!(
+                err.contains("UTF-8"),
+                "expected clean UTF-8 error for {uri:?}, got: {err}"
+            );
+        }
+
+        for malformed in [
+            "panyaforge://brain/memories/%",
+            "panyaforge://brain/memories/%2",
+            "panyaforge://brain/memories/%GG",
+        ] {
+            let Err(err) = read_resource(&paths, malformed) else {
+                panic!("expected malformed URI to error: {malformed:?}");
+            };
+            assert!(!err.is_empty());
+        }
+    }
+
+    #[test]
+    fn test_security_oversized_uri_rejected_and_boundary_allowed() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        seed_test_store(&paths);
+
+        let prefix = "panyaforge://brain/memories/";
+        let exact_len_uri = format!("{prefix}{}", "a".repeat(MAX_URI_BYTES - prefix.len()));
+        assert_eq!(exact_len_uri.len(), MAX_URI_BYTES);
+        let ok_res = read_resource(&paths, &exact_len_uri).unwrap();
+        let ok_json = parse_json_content(&ok_res, &exact_len_uri);
+        assert_eq!(ok_json["count"], 0);
+
+        let over_by_one = format!("{exact_len_uri}a");
+        assert_eq!(over_by_one.len(), MAX_URI_BYTES + 1);
+        let err_one = read_resource(&paths, &over_by_one).unwrap_err();
+        assert!(
+            err_one.contains("maximum allowed length"),
+            "unexpected error: {err_one}"
+        );
+
+        let huge_uri = format!("{prefix}{}", "x".repeat(10_000));
+        let err_huge = read_resource(&paths, &huge_uri).unwrap_err();
+        assert!(err_huge.contains("maximum allowed length"));
+        assert!(
+            err_huge.len() < 256,
+            "oversized URI error must not echo huge URI back"
+        );
+    }
+
+    #[test]
+    fn test_thai_percent_encoded_namespace_tags_entity_and_unknown_uri() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        seed_test_store(&paths);
+
+        brain::remember(
+            &paths,
+            RememberRequest {
+                content: "บันทึกงานวิจัยภาษาไทยสำหรับทดสอบการถอดรหัสเปอร์เซ็นต์".to_string(),
+                title: Some("สรุปกราฟความรู้".to_string()),
+                kind: Some(MemoryKind::ProjectFact),
+                namespace: Some("งานวิจัย ไทย".to_string()),
+                tags: vec!["ภาษาไทย".to_string(), "กราฟความรู้".to_string()],
+                source_agent: Some("claude-code".to_string()),
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        let encoded_upper = percent_encode_utf8("งานวิจัย ไทย");
+        let encoded_lower = encoded_upper.to_lowercase();
+        for encoded in [encoded_upper, encoded_lower] {
+            let uri = format!("panyaforge://brain/memories/{encoded}");
+            let res = read_resource(&paths, &uri).unwrap();
+            let json = parse_json_content(&res, &uri);
+            assert_eq!(json["namespace"], "งานวิจัย ไทย");
+            assert_eq!(json["count"], 1);
+            assert_eq!(json["total"], 1);
+            assert_eq!(json["truncated"], false);
+            assert_eq!(json["memories"][0]["title"], "สรุปกราฟความรู้");
+            assert_eq!(
+                json["memories"][0]["tags"],
+                json!(["ภาษาไทย", "กราฟความรู้"])
+            );
+        }
+
+        let thai_entity_lower = percent_encode_utf8("โรงงานปัญญา").to_lowercase();
+        let ent_uri = format!("panyaforge://brain/entity/{thai_entity_lower}");
+        let ent_res = read_resource(&paths, &ent_uri).unwrap();
+        let ent_json = parse_json_content(&ent_res, &ent_uri);
+        assert_eq!(ent_json["query"], "โรงงานปัญญา");
+        assert_eq!(ent_json["entity"]["id"], "ent-thai");
+
+        let unknown_thai = format!("panyaforge://brain/{}", percent_encode_utf8("ไม่มี"));
+        for unknown_uri in ["panyaforge://brain/does-not-exist", unknown_thai.as_str()] {
+            let err = read_resource(&paths, unknown_uri).unwrap_err();
+            assert!(
+                err.contains("unknown resource URI"),
+                "expected clean unknown URI error for {unknown_uri}, got: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_resource_payload_bounds_and_secret_redaction() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        // 1. Large memory vault (> MAX_MEMORIES_PER_RESOURCE) returns bounded, valid JSON & Markdown.
+        let total_bulk = MAX_MEMORIES_PER_RESOURCE + 25;
+        let mut bulk_jsonl = String::new();
+        for idx in 0..total_bulk {
+            let item = MemoryItem {
+                id: format!("mem-bulk-{idx:04}"),
+                content: format!(
+                    "Bulk memory #{idx} with bilingual Thai content โรงงานปัญญา {}",
+                    "x".repeat(120)
+                ),
+                title: format!("Bulk item {idx}"),
+                kind: MemoryKind::ProjectFact,
+                namespace: "bulk".to_string(),
+                tags: vec!["bulk".to_string()],
+                source_agent: "test".to_string(),
+                source_ref: None,
+                importance: 0.5,
+                pinned: idx == 0,
+                created_at: "2026-12-26T00:00:00Z".to_string(),
+                updated_at: "2026-12-26T00:00:00Z".to_string(),
+                last_accessed_at: None,
+                access_count: 0,
+                expires_at: None,
+                supersedes: None,
+                content_hash: format!("hash-{idx:04}"),
+                metadata: BTreeMap::new(),
+            };
+            bulk_jsonl.push_str(&serde_json::to_string(&item).unwrap());
+            bulk_jsonl.push('\n');
+        }
+        atomic_write(&brain::memory::memories_file(&paths), bulk_jsonl.as_bytes()).unwrap();
+
+        let all_res = read_resource(&paths, "panyaforge://brain/memories").unwrap();
+        let all_text = all_res["contents"][0]["text"].as_str().unwrap();
+        assert!(all_text.len() <= MAX_RESOURCE_TEXT_BYTES);
+        let all_json = parse_json_content(&all_res, "panyaforge://brain/memories");
+        assert_eq!(all_json["total"], total_bulk);
+        assert_eq!(all_json["truncated"], true);
+        let returned_count = usize::try_from(all_json["count"].as_u64().unwrap()).unwrap();
+        assert!(returned_count <= MAX_MEMORIES_PER_RESOURCE);
+        assert_eq!(all_json["memories"].as_array().unwrap().len(), returned_count);
+
+        let ns_res = read_resource(&paths, "panyaforge://brain/memories/bulk").unwrap();
+        let ns_text = ns_res["contents"][0]["text"].as_str().unwrap();
+        assert!(ns_text.len() <= MAX_RESOURCE_TEXT_BYTES);
+        let ns_json = parse_json_content(&ns_res, "panyaforge://brain/memories/bulk");
+        assert_eq!(ns_json["total"], total_bulk);
+        assert_eq!(ns_json["truncated"], true);
+
+        let md_res = read_resource(&paths, "panyaforge://brain/memories/markdown").unwrap();
+        let md_text = md_res["contents"][0]["text"].as_str().unwrap();
+        assert!(md_text.len() <= MAX_RESOURCE_TEXT_BYTES);
+
+        // 2. Oversized document with multi-byte Thai text truncates safely on a UTF-8 boundary.
+        let huge_content = "โรงงานปัญญา-".repeat(20_000);
+        let huge_content_len = huge_content.len();
+        let huge_doc = BrainDocument {
+            id: "doc-huge".to_string(),
+            title: "Huge Thai Document".to_string(),
+            content: huge_content,
+            kind: BrainDocKind::Markdown,
+            namespace: "bulk".to_string(),
+            source: "file:md".to_string(),
+            source_path: Some("docs/huge.md".to_string()),
+            tags: vec!["thai".to_string()],
+            wikilinks: Vec::new(),
+            symbols: Vec::new(),
+            created_at: "2026-12-26T00:00:00Z".to_string(),
+            updated_at: "2026-12-26T00:00:00Z".to_string(),
+            content_hash: "hash-huge".to_string(),
+            metadata: BTreeMap::new(),
+        };
+        let huge_doc_line = format!("{}\n", serde_json::to_string(&huge_doc).unwrap());
+        atomic_write(&documents_file(&paths), huge_doc_line.as_bytes()).unwrap();
+
+        let doc_res = read_resource(&paths, "panyaforge://brain/document/doc-huge").unwrap();
+        let doc_text = doc_res["contents"][0]["text"].as_str().unwrap();
+        assert!(doc_text.len() <= MAX_RESOURCE_TEXT_BYTES);
+        let doc_json = parse_json_content(&doc_res, "panyaforge://brain/document/doc-huge");
+        assert_eq!(doc_json["id"], "doc-huge");
+        assert_eq!(doc_json["content_truncated"], true);
+        assert_eq!(doc_json["content_total_bytes"], huge_content_len);
+
+        // 3. Accidental secrets in stored memories, docs, graph entities, markdown, mermaid, and errors are redacted.
+        let openai_key = concat!("sk-", "projTestSecretKey1234567890abcdef");
+        let gh_token = concat!("ghp_", "0123456789abcdefghijklmnopqrstuvwxyz");
+        let db_secret = concat!("postgres://admin:", "SuperSecretPass99", "@db.local/app");
+        let bearer_tok = concat!("Bearer ", "AbCdEfGhIjKlMnOpQrStUvWxYz012345");
+
+        let secret_mem = MemoryItem {
+            id: "mem-secret-1".to_string(),
+            content: format!("API key {openai_key} and token {gh_token}"),
+            title: "Leaked credentials note".to_string(),
+            kind: MemoryKind::Semantic,
+            namespace: "sec".to_string(),
+            tags: vec!["audit".to_string()],
+            source_agent: "test".to_string(),
+            source_ref: None,
+            importance: 0.9,
+            pinned: true,
+            created_at: "2026-12-26T01:00:00Z".to_string(),
+            updated_at: "2026-12-26T01:00:00Z".to_string(),
+            last_accessed_at: None,
+            access_count: 0,
+            expires_at: None,
+            supersedes: None,
+            content_hash: "hash-sec-1".to_string(),
+            metadata: BTreeMap::new(),
+        };
+        let sec_mem_line = format!("{}\n", serde_json::to_string(&secret_mem).unwrap());
+        atomic_write(&brain::memory::memories_file(&paths), sec_mem_line.as_bytes()).unwrap();
+
+        let secret_doc = BrainDocument {
+            id: "doc-secret".to_string(),
+            title: "DB Config".to_string(),
+            content: format!("DATABASE_URL={db_secret}"),
+            kind: BrainDocKind::Markdown,
+            namespace: "sec".to_string(),
+            source: "file:md".to_string(),
+            source_path: Some("docs/db.md".to_string()),
+            tags: Vec::new(),
+            wikilinks: Vec::new(),
+            symbols: Vec::new(),
+            created_at: "2026-12-26T01:00:00Z".to_string(),
+            updated_at: "2026-12-26T01:00:00Z".to_string(),
+            content_hash: "hash-doc-sec".to_string(),
+            metadata: BTreeMap::new(),
+        };
+        let sec_doc_line = format!("{}\n", serde_json::to_string(&secret_doc).unwrap());
+        atomic_write(&documents_file(&paths), sec_doc_line.as_bytes()).unwrap();
+
+        let sec_snapshot = KnowledgeGraphSnapshot {
+            version: 1,
+            built_at: "2026-12-26T01:00:00Z".to_string(),
+            entities: vec![GraphEntity {
+                id: "ent-sec".to_string(),
+                name: format!("SecretNode {gh_token}"),
+                canonical_key: "concept:secretnode".to_string(),
+                entity_type: EntityType::Concept,
+                aliases: vec!["SecretNode".to_string()],
+                description: format!("Auth header: {bearer_tok}"),
+                namespaces: vec!["sec".to_string()],
+                source_doc_ids: vec!["doc-secret".to_string()],
+                source_chunk_ids: Vec::new(),
+                mention_count: 1,
+                degree: 0,
+                pagerank: 1.0,
+                community_id: None,
+                first_seen: "2026-12-26T01:00:00Z".to_string(),
+                last_seen: "2026-12-26T01:00:00Z".to_string(),
+            }],
+            edges: Vec::new(),
+            claims: Vec::new(),
+            communities: Vec::new(),
+        };
+        graph::save_graph(&paths, &sec_snapshot).unwrap();
+
+        let mem_sec_res = read_resource(&paths, "panyaforge://brain/memories").unwrap();
+        let mem_sec_text = mem_sec_res["contents"][0]["text"].as_str().unwrap();
+        assert!(!mem_sec_text.contains(openai_key));
+        assert!(!mem_sec_text.contains(gh_token));
+        assert!(mem_sec_text.contains("[REDACTED]"));
+
+        let md_sec_res = read_resource(&paths, "panyaforge://brain/memories/markdown").unwrap();
+        let md_sec_text = md_sec_res["contents"][0]["text"].as_str().unwrap();
+        assert!(!md_sec_text.contains(openai_key));
+        assert!(!md_sec_text.contains(gh_token));
+        assert!(md_sec_text.contains("[REDACTED]"));
+
+        let doc_sec_res = read_resource(&paths, "panyaforge://brain/document/doc-secret").unwrap();
+        let doc_sec_text = doc_sec_res["contents"][0]["text"].as_str().unwrap();
+        assert!(!doc_sec_text.contains("SuperSecretPass99"));
+        assert!(doc_sec_text.contains("[REDACTED]"));
+
+        let ent_sec_res = read_resource(&paths, "panyaforge://brain/entity/SecretNode").unwrap();
+        let ent_sec_text = ent_sec_res["contents"][0]["text"].as_str().unwrap();
+        assert!(!ent_sec_text.contains("AbCdEfGhIjKlMnOpQrStUvWxYz012345"));
+        assert!(!ent_sec_text.contains(gh_token));
+        assert!(ent_sec_text.contains("[REDACTED]"));
+
+        let mermaid_sec_res = read_resource(&paths, "panyaforge://brain/graph/mermaid").unwrap();
+        let mermaid_sec_text = mermaid_sec_res["contents"][0]["text"].as_str().unwrap();
+        assert!(!mermaid_sec_text.contains(gh_token));
+        assert!(mermaid_sec_text.contains("[REDACTED]"));
+
+        let err_uri = format!("panyaforge://brain/entity/{openai_key}");
+        let err_msg = read_resource(&paths, &err_uri).unwrap_err();
+        assert!(!err_msg.contains(openai_key));
+        assert!(err_msg.contains("[REDACTED]"));
+    }
+}
