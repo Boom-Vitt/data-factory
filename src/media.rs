@@ -1,14 +1,24 @@
 use crate::config::{atomic_write, clean_name, StorePaths};
 use crate::types::{AsrRecord, MediaIndexStats, OcrRecord};
 use anyhow::{bail, Context, Result};
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 use walkdir::WalkDir;
 
 const AUDIO_EXTS: &[&str] = &["wav", "mp3", "m4a", "flac", "ogg", "opus", "aac", "webm"];
+
+const ALLOWED_ATTACHMENT_EXTS: &[&str] = &[
+    "png", "jpg", "jpeg", "webp", "gif", "pdf", "txt", "md", "csv", "json", "wav", "mp3", "m4a",
+    "ogg", "flac",
+];
+
+const MAX_ATTACHMENT_BYTES: u64 = 32 * 1024 * 1024;
 
 /// Split priority for holdout protection: `train` (0) < `val` (1) < `test` (2).
 ///
@@ -550,6 +560,308 @@ pub fn load_all_asr(paths: &StorePaths) -> Vec<AsrRecord> {
     merged.into_values().collect()
 }
 
+// --- Safe Pasted Image & File Attachment Capture -----------------------------
+
+/// Metadata record for a safely captured pasted image or file attachment.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AttachmentRecord {
+    pub id: String,
+    pub sha256: String,
+    pub filename: String,
+    pub extension: String,
+    pub mime_type: String,
+    pub size_bytes: u64,
+    pub source_session: String,
+    pub stored_path: String,
+    pub captured_at: String,
+}
+
+/// Check whether a file extension (with or without a leading `.`, case-insensitive)
+/// belongs to the safe attachment allowlist (images, documents, text, and audio).
+pub fn is_allowed_attachment_ext(ext: &str) -> bool {
+    let trimmed = ext.trim();
+    let norm = trimmed
+        .strip_prefix('.')
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase();
+    ALLOWED_ATTACHMENT_EXTS.contains(&norm.as_str())
+}
+
+fn mime_type_for_ext(ext: &str) -> &'static str {
+    match ext {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "pdf" => "application/pdf",
+        "txt" => "text/plain",
+        "md" => "text/markdown",
+        "csv" => "text/csv",
+        "json" => "application/json",
+        "wav" => "audio/wav",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "ogg" => "audio/ogg",
+        "flac" => "audio/flac",
+        _ => "application/octet-stream",
+    }
+}
+
+fn sanitize_attachment_field(raw: &str) -> String {
+    let mut cleaned = clean_name(raw);
+    while cleaned.contains("..") {
+        cleaned = cleaned.replace("..", ".");
+    }
+    let trimmed = cleaned.trim_matches(['.', '-']);
+    if trimmed.is_empty() {
+        "unknown".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Safely capture a pasted image or file attachment into `<paths.root>/attachments/`.
+///
+/// Enforces NUL-byte rejection, regular-file verification (refuses symlinks),
+/// extension allowlisting, a 32 MiB size ceiling, SHA-256 content-addressed
+/// deduplication (never overwriting an existing identical blob), and atomic
+/// metadata recording in `<paths.root>/attachments/index.jsonl`.
+pub fn capture_pasted_attachment(
+    paths: &StorePaths,
+    source_file: &Path,
+    source_session: &str,
+    max_bytes: u64,
+) -> Result<AttachmentRecord> {
+    if source_file.to_string_lossy().contains('\0') {
+        bail!("attachment source path contains NUL byte");
+    }
+    if source_session.contains('\0') {
+        bail!("attachment source session contains NUL byte");
+    }
+    if paths.root.to_string_lossy().contains('\0') {
+        bail!("store root path contains NUL byte");
+    }
+
+    let meta = fs::symlink_metadata(source_file).with_context(|| {
+        format!(
+            "failed to inspect attachment source {}",
+            source_file.display()
+        )
+    })?;
+    if meta.file_type().is_symlink() {
+        bail!(
+            "refusing symlink attachment source: {}",
+            source_file.display()
+        );
+    }
+    if !meta.file_type().is_file() {
+        bail!(
+            "attachment source is not a regular file: {}",
+            source_file.display()
+        );
+    }
+
+    let extension = source_file
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    if extension.is_empty() || !is_allowed_attachment_ext(&extension) {
+        bail!(
+            "disallowed attachment extension '{extension}' for {}",
+            source_file.display()
+        );
+    }
+
+    let effective_max = if max_bytes == 0 {
+        MAX_ATTACHMENT_BYTES
+    } else {
+        max_bytes.min(MAX_ATTACHMENT_BYTES)
+    };
+    if meta.len() > effective_max {
+        bail!(
+            "attachment {} exceeds size limit ({} bytes > {effective_max} bytes)",
+            source_file.display(),
+            meta.len()
+        );
+    }
+
+    let file = File::open(source_file)
+        .with_context(|| format!("failed to open attachment source {}", source_file.display()))?;
+    let open_meta = file
+        .metadata()
+        .with_context(|| format!("failed to stat attachment source {}", source_file.display()))?;
+    if !open_meta.file_type().is_file() {
+        bail!(
+            "attachment source is not a regular file: {}",
+            source_file.display()
+        );
+    }
+
+    let initial_cap = usize::try_from(open_meta.len().min(effective_max)).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(initial_cap);
+    file.take(effective_max.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("failed to read attachment source {}", source_file.display()))?;
+    let size_bytes = bytes.len() as u64;
+    if size_bytes > effective_max {
+        bail!(
+            "attachment {} exceeds size limit ({size_bytes} bytes > {effective_max} bytes)",
+            source_file.display()
+        );
+    }
+
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    let sha256 = hex::encode(hasher.finalize());
+    let sha256_prefix = &sha256[..16];
+
+    let attachments_dir = paths.root.join("attachments");
+    match fs::symlink_metadata(&attachments_dir) {
+        Ok(dir_meta) => {
+            if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+                bail!(
+                    "refusing non-directory attachments path: {}",
+                    attachments_dir.display()
+                );
+            }
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            fs::create_dir_all(&attachments_dir).with_context(|| {
+                format!(
+                    "failed to create attachments directory {}",
+                    attachments_dir.display()
+                )
+            })?;
+        }
+        Err(err) => {
+            return Err(err).with_context(|| {
+                format!(
+                    "failed to inspect attachments directory {}",
+                    attachments_dir.display()
+                )
+            });
+        }
+    }
+
+    let mut existing_records = list_captured_attachments(paths)?;
+    if let Some(existing) = existing_records.iter().find(|r| r.sha256 == sha256) {
+        let existing_path = Path::new(&existing.stored_path);
+        if let Ok(blob_meta) = fs::symlink_metadata(existing_path) {
+            if !blob_meta.file_type().is_symlink() && blob_meta.file_type().is_file() {
+                return Ok(existing.clone());
+            }
+        }
+    }
+
+    let stored_file = attachments_dir.join(format!("{sha256_prefix}.{extension}"));
+    match fs::symlink_metadata(&stored_file) {
+        Ok(blob_meta) => {
+            if blob_meta.file_type().is_symlink() || !blob_meta.file_type().is_file() {
+                bail!(
+                    "refusing non-regular existing attachment blob: {}",
+                    stored_file.display()
+                );
+            }
+            // Existing identical content-addressed blob — never overwrite.
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            atomic_write(&stored_file, &bytes)?;
+        }
+        Err(err) => {
+            return Err(err).with_context(|| {
+                format!(
+                    "failed to inspect existing attachment blob {}",
+                    stored_file.display()
+                )
+            });
+        }
+    }
+
+    let raw_filename = source_file
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("attachment");
+    let id = format!("att_{sha256_prefix}");
+    let mime_type = mime_type_for_ext(&extension).to_string();
+    let record = AttachmentRecord {
+        id,
+        sha256,
+        filename: sanitize_attachment_field(raw_filename),
+        extension,
+        mime_type,
+        size_bytes,
+        source_session: sanitize_attachment_field(source_session),
+        stored_path: stored_file.to_string_lossy().to_string(),
+        captured_at: Utc::now().to_rfc3339(),
+    };
+
+    if let Some(slot) = existing_records
+        .iter_mut()
+        .find(|r| r.sha256 == record.sha256)
+    {
+        *slot = record.clone();
+    } else {
+        existing_records.push(record.clone());
+    }
+
+    let mut index_buf = String::new();
+    for rec in &existing_records {
+        index_buf.push_str(&serde_json::to_string(rec)?);
+        index_buf.push('\n');
+    }
+    let index_path = attachments_dir.join("index.jsonl");
+    atomic_write(&index_path, index_buf.as_bytes())?;
+
+    Ok(record)
+}
+
+/// List all captured pasted attachments recorded in `<paths.root>/attachments/index.jsonl`.
+pub fn list_captured_attachments(paths: &StorePaths) -> Result<Vec<AttachmentRecord>> {
+    if paths.root.to_string_lossy().contains('\0') {
+        bail!("store root path contains NUL byte");
+    }
+    let index_path = paths.root.join("attachments").join("index.jsonl");
+    match fs::symlink_metadata(&index_path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                bail!(
+                    "refusing non-regular attachment index: {}",
+                    index_path.display()
+                );
+            }
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            return Ok(Vec::new());
+        }
+        Err(err) => {
+            return Err(err).with_context(|| {
+                format!(
+                    "failed to inspect attachment index {}",
+                    index_path.display()
+                )
+            });
+        }
+    }
+
+    let file = File::open(&index_path)
+        .with_context(|| format!("failed to open attachment index {}", index_path.display()))?;
+    let mut records = Vec::new();
+    for line in BufReader::new(file)
+        .lines()
+        .map_while(std::result::Result::ok)
+    {
+        let trimmed = trim_bom(&line);
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(rec) = serde_json::from_str::<AttachmentRecord>(trimmed) {
+            records.push(rec);
+        }
+    }
+    Ok(records)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -963,5 +1275,185 @@ mod tests {
             .unwrap();
         assert!(entry.duration_sec.is_none());
         assert!(entry.lang.is_none());
+    }
+
+    #[test]
+    fn test_is_allowed_attachment_ext() {
+        for ext in [
+            "png", ".png", "PNG", "jpg", "jpeg", "webp", "gif", "pdf", "txt", "md", ".MD", "csv",
+            "json", "wav", "mp3", "m4a", "ogg", "flac",
+        ] {
+            assert!(is_allowed_attachment_ext(ext), "expected allowed: {ext}");
+        }
+        for ext in [
+            "exe", ".exe", "sh", ".sh", "bat", "js", "html", "svg", "zip", "..png", "", "   ",
+        ] {
+            assert!(
+                !is_allowed_attachment_ext(ext),
+                "expected disallowed: {ext}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_capture_pasted_attachment_png_and_md_and_list() {
+        let tmp = tempdir().unwrap();
+        let paths = StorePaths::from_root(tmp.path().join("store"));
+        assert!(list_captured_attachments(&paths).unwrap().is_empty());
+
+        let png_src = tmp.path().join("screen shot (1).PNG");
+        let png_bytes: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRfake-png-payload";
+        fs::write(&png_src, png_bytes).unwrap();
+
+        let md_src = tmp.path().join("meeting..notes.md");
+        let md_bytes = "# สรุปประชุม\n- PanyaForge attachment test\n".as_bytes();
+        fs::write(&md_src, md_bytes).unwrap();
+
+        let png_rec =
+            capture_pasted_attachment(&paths, &png_src, "chat/session 01", 0).unwrap();
+        assert!(png_rec.id.starts_with("att_"));
+        assert_eq!(png_rec.sha256.len(), 64);
+        assert_eq!(png_rec.extension, "png");
+        assert_eq!(png_rec.mime_type, "image/png");
+        assert_eq!(png_rec.size_bytes, png_bytes.len() as u64);
+        assert_eq!(png_rec.source_session, "chat-session-01");
+        assert!(!png_rec.filename.contains(".."));
+        assert!(!png_rec.captured_at.is_empty());
+        assert_eq!(fs::read(&png_rec.stored_path).unwrap(), png_bytes);
+
+        let md_rec = capture_pasted_attachment(&paths, &md_src, "sess_md", 0).unwrap();
+        assert_eq!(md_rec.extension, "md");
+        assert_eq!(md_rec.mime_type, "text/markdown");
+        assert_eq!(md_rec.size_bytes, md_bytes.len() as u64);
+        assert_eq!(md_rec.filename, "meeting.notes.md");
+        assert_eq!(md_rec.source_session, "sess_md");
+        assert_eq!(fs::read(&md_rec.stored_path).unwrap(), md_bytes);
+
+        let listed = list_captured_attachments(&paths).unwrap();
+        assert_eq!(listed, vec![png_rec, md_rec]);
+    }
+
+    #[test]
+    fn test_capture_pasted_attachment_sha256_deduplication() {
+        let tmp = tempdir().unwrap();
+        let paths = StorePaths::from_root(tmp.path().join("store"));
+
+        let payload = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRidentical-image-bytes";
+        let first_src = tmp.path().join("first.png");
+        let dup_src = tmp.path().join("duplicate.png");
+        fs::write(&first_src, payload).unwrap();
+        fs::write(&dup_src, payload).unwrap();
+
+        let rec1 = capture_pasted_attachment(&paths, &first_src, "sess-1", 0).unwrap();
+        let blob_meta_before = fs::symlink_metadata(&rec1.stored_path).unwrap();
+
+        let rec2 = capture_pasted_attachment(&paths, &dup_src, "sess-2", 0).unwrap();
+        let blob_meta_after = fs::symlink_metadata(&rec2.stored_path).unwrap();
+
+        assert_eq!(rec1.sha256, rec2.sha256);
+        assert_eq!(rec1.stored_path, rec2.stored_path);
+        assert_eq!(rec1.id, rec2.id);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(blob_meta_before.ino(), blob_meta_after.ino());
+        }
+        #[cfg(not(unix))]
+        {
+            assert_eq!(blob_meta_before.len(), blob_meta_after.len());
+        }
+
+        let blob_count = fs::read_dir(paths.root.join("attachments"))
+            .unwrap()
+            .filter_map(std::result::Result::ok)
+            .filter(|entry| entry.file_name() != "index.jsonl")
+            .count();
+        assert_eq!(blob_count, 1);
+
+        let listed = list_captured_attachments(&paths).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].sha256, rec1.sha256);
+    }
+
+    #[test]
+    fn test_capture_pasted_attachment_rejects_disallowed_extensions() {
+        let tmp = tempdir().unwrap();
+        let paths = StorePaths::from_root(tmp.path().join("store"));
+
+        for name in ["payload.exe", "deploy.sh", "README"] {
+            let p = tmp.path().join(name);
+            fs::write(&p, b"not allowed").unwrap();
+            let err = capture_pasted_attachment(&paths, &p, "sess-bad-ext", 0)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("disallowed attachment extension"),
+                "unexpected error for {name}: {err}"
+            );
+        }
+        assert!(list_captured_attachments(&paths).unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_capture_pasted_attachment_rejects_oversized_file() {
+        let tmp = tempdir().unwrap();
+        let paths = StorePaths::from_root(tmp.path().join("store"));
+
+        let big_file = tmp.path().join("large.txt");
+        fs::write(&big_file, vec![b'a'; 2048]).unwrap();
+
+        let err = capture_pasted_attachment(&paths, &big_file, "sess-big", 1024)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("exceeds size limit"), "{err}");
+
+        let ok = capture_pasted_attachment(&paths, &big_file, "sess-big", 2048).unwrap();
+        assert_eq!(ok.size_bytes, 2048);
+    }
+
+    #[test]
+    fn test_capture_pasted_attachment_rejects_symlink_and_non_regular() {
+        let tmp = tempdir().unwrap();
+        let paths = StorePaths::from_root(tmp.path().join("store"));
+
+        let dir_as_file = tmp.path().join("folder.png");
+        fs::create_dir_all(&dir_as_file).unwrap();
+        let dir_err = capture_pasted_attachment(&paths, &dir_as_file, "sess-dir", 0)
+            .unwrap_err()
+            .to_string();
+        assert!(dir_err.contains("not a regular file"), "{dir_err}");
+
+        #[cfg(unix)]
+        {
+            let real_file = tmp.path().join("real.png");
+            fs::write(&real_file, b"\x89PNG\r\n\x1a\n").unwrap();
+            let sym_file = tmp.path().join("link.png");
+            std::os::unix::fs::symlink(&real_file, &sym_file).unwrap();
+
+            let sym_err = capture_pasted_attachment(&paths, &sym_file, "sess-sym", 0)
+                .unwrap_err()
+                .to_string();
+            assert!(sym_err.contains("symlink"), "{sym_err}");
+        }
+    }
+
+    #[test]
+    fn test_capture_pasted_attachment_rejects_nul_bytes() {
+        let tmp = tempdir().unwrap();
+        let paths = StorePaths::from_root(tmp.path().join("store"));
+
+        let bad_path = Path::new("bad\0name.png");
+        let path_err = capture_pasted_attachment(&paths, bad_path, "sess-ok", 0)
+            .unwrap_err()
+            .to_string();
+        assert!(path_err.contains("NUL byte"), "{path_err}");
+
+        let good_file = tmp.path().join("good.txt");
+        fs::write(&good_file, b"hello").unwrap();
+        let sess_err = capture_pasted_attachment(&paths, &good_file, "sess\0evil", 0)
+            .unwrap_err()
+            .to_string();
+        assert!(sess_err.contains("NUL byte"), "{sess_err}");
     }
 }

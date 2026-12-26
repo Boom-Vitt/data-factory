@@ -4,6 +4,7 @@
 //! aliases (`factory_log`, `factory_search`, `factory_show`) for full backward
 //! compatibility with existing Claude Code, Codex, and Gemini CLI integrations.
 
+use crate::brain::tokens::AuthContext;
 use crate::brand;
 use crate::collect;
 use crate::config::StorePaths;
@@ -27,10 +28,79 @@ const DEFAULT_PROTOCOL_VERSION: &str = "2025-06-18";
 const DEFAULT_SEARCH_LIMIT: usize = 20;
 const ERR_METHOD_NOT_FOUND: i64 = -32601;
 const ERR_INVALID_PARAMS: i64 = -32602;
+const ERR_INTERNAL_ERROR: i64 = -32603;
+
+const MCP_INITIALIZE_INSTRUCTIONS: &str = "PanyaForge Second Brain & Data Factory MCP server. Call `panyaforge_brain_start` at session start to load standing rules, recent context, and relevant lessons for the current task. Use `panyaforge_rag_query` or `panyaforge_graph_query` to search shared memory before making architectural changes, and persist durable decisions, preferences, or bug fixes via `panyaforge_brain_remember`.";
+
+const HOST_LEVEL_CORE_TOOLS: &[&str] = &[
+    "panyaforge_hf_download",
+    "panyaforge_train_start",
+    "panyaforge_deploy_start",
+    "panyaforge_collect",
+    "panyaforge_show",
+    "factory_show",
+];
+
+const MUTATING_CORE_TOOLS: &[&str] = &[
+    "factory_log",
+    "panyaforge_log",
+    "panyaforge_collect",
+    "panyaforge_hf_download",
+    "panyaforge_train_start",
+    "panyaforge_deploy_start",
+    "panyaforge_show",
+    "factory_show",
+    "panyaforge_preprocess",
+    "panyaforge_export",
+];
 
 enum RpcError {
     NotFound(String),
     InvalidOrRun(String),
+    Forbidden(String),
+}
+
+fn map_scoped_error(message: String) -> RpcError {
+    if message
+        .trim_start()
+        .as_bytes()
+        .get(..9)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"forbidden"))
+    {
+        RpcError::Forbidden(message)
+    } else {
+        RpcError::InvalidOrRun(message)
+    }
+}
+
+fn check_guest_core_tool_access(
+    tool_name: &str,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<(), RpcError> {
+    if !matches!(auth, AuthContext::Guest { .. }) {
+        return Ok(());
+    }
+
+    if HOST_LEVEL_CORE_TOOLS.contains(&tool_name) {
+        return Err(RpcError::Forbidden(format!(
+            "forbidden: guest token cannot invoke host-level tool '{tool_name}'"
+        )));
+    }
+
+    let is_mutating = MUTATING_CORE_TOOLS.contains(&tool_name)
+        || (tool_name == "panyaforge_deploy_plan"
+            && args
+                .get("save_files")
+                .and_then(Value::as_bool)
+                .unwrap_or(false));
+    if !auth.can_write() && is_mutating {
+        return Err(RpcError::Forbidden(format!(
+            "forbidden: read-only guest token cannot invoke mutating tool '{tool_name}'"
+        )));
+    }
+
+    Ok(())
 }
 
 fn log_tool_schema() -> Value {
@@ -538,6 +608,7 @@ fn handle_tool_call<F>(
     params: &Map<String, Value>,
     opened_once: &mut bool,
     on_show: &mut F,
+    auth: &AuthContext,
 ) -> Result<Value, RpcError>
 where
     F: FnMut(bool) -> Result<String>,
@@ -567,6 +638,8 @@ where
         }
     };
 
+    check_guest_core_tool_access(tool_name, args, auth)?;
+
     match tool_name {
         "panyaforge_log" | "factory_log" => {
             let source = require_non_empty_string(args, "source")?;
@@ -574,20 +647,79 @@ where
             let response = require_string(args, "response")?;
             let model = optional_string(args, "model")?;
 
+            if matches!(auth, AuthContext::Guest { .. }) && !auth.can_access_scope(source) {
+                return Err(RpcError::Forbidden(format!(
+                    "forbidden scope: source '{source}' is outside token allowlist"
+                )));
+            }
+
             let saved = collect::append_log(paths, source, prompt, response, model)
                 .map_err(|e| RpcError::InvalidOrRun(format!("log failed: {e}")))?;
-            let (_, show_msg) = refresh_dashboard(false, opened_once, on_show)?;
-            Ok(tool_text_result(format!(
-                "logged 2 messages to {}\n{}",
-                saved.display(),
-                show_msg
-            )))
+            if matches!(auth, AuthContext::Guest { .. }) {
+                Ok(tool_text_result(format!(
+                    "logged 2 messages for source {source}"
+                )))
+            } else {
+                let (_, show_msg) = refresh_dashboard(false, opened_once, on_show)?;
+                Ok(tool_text_result(format!(
+                    "logged 2 messages to {}\n{}",
+                    saved.display(),
+                    show_msg
+                )))
+            }
         }
 
         "panyaforge_search" | "factory_search" => {
             let query = require_string(args, "query")?;
             let limit = optional_usize(args, "limit", DEFAULT_SEARCH_LIMIT)?;
             let source_filter = optional_string(args, "source")?;
+
+            if let Some(allowed_scopes) = auth.allowed_scopes() {
+                let mut scoped =
+                    search::unified_search_scoped(paths, query, limit, Some(allowed_scopes))
+                        .map_err(|e| RpcError::InvalidOrRun(format!("search failed: {e}")))?;
+                if let Some(filter) = source_filter.map(str::trim).filter(|s| !s.is_empty()) {
+                    if let Some(sessions) =
+                        scoped.get_mut("sessions").and_then(Value::as_array_mut)
+                    {
+                        sessions.retain(|hit| {
+                            hit.get("source")
+                                .and_then(Value::as_str)
+                                .is_some_and(|src| src.eq_ignore_ascii_case(filter))
+                        });
+                    }
+                    let total_hits = scoped
+                        .get("sessions")
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len)
+                        + scoped
+                            .get("memories")
+                            .and_then(Value::as_array)
+                            .map_or(0, Vec::len)
+                        + scoped
+                            .get("rag_hits")
+                            .and_then(Value::as_array)
+                            .map_or(0, Vec::len)
+                        + scoped
+                            .get("graph_entities")
+                            .and_then(Value::as_array)
+                            .map_or(0, Vec::len);
+                    if let Some(obj) = scoped.as_object_mut() {
+                        obj.insert("total_hits".to_string(), json!(total_hits));
+                    }
+                }
+                let text = serde_json::to_string_pretty(&scoped)
+                    .map_err(|e| RpcError::InvalidOrRun(format!("serialize search failed: {e}")))?;
+                return Ok(json!({
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": text
+                        }
+                    ],
+                    "structuredContent": scoped
+                }));
+            }
 
             let hits = search::search_store(paths, query, source_filter, limit)
                 .map_err(|e| RpcError::InvalidOrRun(format!("search failed: {e}")))?;
@@ -773,8 +905,10 @@ where
         "panyaforge_local_models" => handle_local_models(paths),
 
         other => {
-            if let Some(res) = crate::mcp_brain::try_handle_brain_tool(paths, other, args) {
-                res.map_err(RpcError::InvalidOrRun)
+            if let Some(res) =
+                crate::mcp_brain::try_handle_brain_tool_scoped(paths, other, args, auth)
+            {
+                res.map_err(map_scoped_error)
             } else {
                 Err(RpcError::NotFound(format!("unknown tool {other}")))
             }
@@ -782,17 +916,39 @@ where
     }
 }
 
-/// Handle a single JSON-RPC 2.0 MCP request.
+/// Handle a single JSON-RPC 2.0 MCP request with unrestricted local-open access.
 ///
-/// Notifications (objects missing `"id"`, or non-object JSON values) return `None`.
-/// Standard requests return a complete JSON-RPC 2.0 response object containing either
-/// `"result"` or `"error"` (`-32601` for unknown methods/tools, `-32602` for invalid
-/// parameters or runtime errors).
+/// Delegates to [`handle_request_with_auth`] using [`AuthContext::LocalOpen`].
 pub fn handle_request<F>(
     paths: &StorePaths,
     req: &Value,
     opened_once: &mut bool,
     on_show: &mut F,
+) -> Option<Value>
+where
+    F: FnMut(bool) -> Result<String>,
+{
+    handle_request_with_auth(
+        paths,
+        req,
+        opened_once,
+        on_show,
+        &crate::brain::tokens::AuthContext::LocalOpen,
+    )
+}
+
+/// Handle a single JSON-RPC 2.0 MCP request under an explicit [`AuthContext`].
+///
+/// Notifications (objects missing `"id"`, or non-object JSON values) return `None`.
+/// Standard requests return a complete JSON-RPC 2.0 response object containing either
+/// `"result"` or `"error"` (`-32601` for unknown methods/tools, `-32602` for invalid
+/// parameters or runtime errors, `-32603` for forbidden guest/scope operations).
+pub fn handle_request_with_auth<F>(
+    paths: &StorePaths,
+    req: &Value,
+    opened_once: &mut bool,
+    on_show: &mut F,
+    auth: &crate::brain::tokens::AuthContext,
 ) -> Option<Value>
 where
     F: FnMut(bool) -> Result<String>,
@@ -832,17 +988,19 @@ where
                 "serverInfo": {
                     "name": brand::APP_SLUG,
                     "version": brand::VERSION
-                }
+                },
+                "instructions": MCP_INITIALIZE_INSTRUCTIONS
             }))
         }
         ("ping", Ok(_)) => Ok(json!({})),
         ("tools/list", Ok(_)) => Ok(json!({ "tools": tools_list() })),
-        ("tools/call", Ok(params)) => handle_tool_call(paths, params, opened_once, on_show),
+        ("tools/call", Ok(params)) => handle_tool_call(paths, params, opened_once, on_show, auth),
         ("resources/list", Ok(_)) => Ok(crate::mcp_resources::resources_list()),
         ("resources/templates/list", Ok(_)) => Ok(crate::mcp_resources::resource_templates_list()),
         ("resources/read", Ok(params)) => require_non_empty_string(params, "uri")
             .and_then(|uri| {
-                crate::mcp_resources::read_resource(paths, uri).map_err(RpcError::InvalidOrRun)
+                crate::mcp_resources::read_resource_scoped(paths, uri, auth)
+                    .map_err(map_scoped_error)
             }),
         ("prompts/list", Ok(_)) => Ok(crate::mcp_prompts::prompts_list()),
         ("prompts/get", Ok(params)) => require_non_empty_string(params, "name").and_then(|name| {
@@ -892,6 +1050,14 @@ where
             "id": id,
             "error": {
                 "code": ERR_INVALID_PARAMS,
+                "message": message
+            }
+        }),
+        Err(RpcError::Forbidden(message)) => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {
+                "code": ERR_INTERNAL_ERROR,
                 "message": message
             }
         }),
@@ -2719,5 +2885,367 @@ mod tests {
             .as_str()
             .is_some_and(|s| !s.trim().is_empty()));
         assert!(gq_sc["supporting_chunks"].is_array());
+    }
+
+    #[test]
+    fn test_initialize_includes_brain_start_instructions() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        let mut opened_once = false;
+        let mut show_calls = Vec::new();
+        let mut on_show = |open| dummy_show(&paths, &mut show_calls, open);
+
+        let guest = AuthContext::Guest {
+            token_id: "tok-init".to_string(),
+            label: "reader".to_string(),
+            scopes: vec!["alpha".to_string()],
+            permission: crate::brain::tokens::TokenPermission::ReadOnly,
+        };
+
+        for (id, auth) in [("init-local", &AuthContext::LocalOpen), ("init-guest", &guest)] {
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "initialize",
+                "params": { "protocolVersion": "2025-06-18" }
+            });
+            let res = handle_request_with_auth(&paths, &req, &mut opened_once, &mut on_show, auth)
+                .expect("initialize must reply");
+            assert!(res.get("error").is_none(), "initialize failed: {res}");
+            let instructions = res["result"]["instructions"]
+                .as_str()
+                .expect("initialize result must contain string instructions");
+            assert!(
+                instructions.contains("panyaforge_brain_start"),
+                "instructions must mention panyaforge_brain_start: {instructions}"
+            );
+            assert!(
+                instructions.contains("panyaforge_rag_query"),
+                "instructions must mention panyaforge_rag_query: {instructions}"
+            );
+            assert!(
+                instructions.contains("panyaforge_graph_query"),
+                "instructions must mention panyaforge_graph_query: {instructions}"
+            );
+            assert!(
+                instructions.contains("panyaforge_brain_remember"),
+                "instructions must mention panyaforge_brain_remember: {instructions}"
+            );
+        }
+        assert!(show_calls.is_empty());
+    }
+
+    #[test]
+    fn test_handle_request_with_auth_blocks_guest_mutating_and_host_level_tools() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        paths.ensure_dirs().unwrap();
+        let mut opened_once = false;
+        let mut show_calls = Vec::new();
+        let mut on_show = |open| dummy_show(&paths, &mut show_calls, open);
+
+        let ro_guest = AuthContext::Guest {
+            token_id: "tok-ro".to_string(),
+            label: "readonly-guest".to_string(),
+            scopes: vec!["alpha".to_string()],
+            permission: crate::brain::tokens::TokenPermission::ReadOnly,
+        };
+        let rw_guest = AuthContext::Guest {
+            token_id: "tok-rw".to_string(),
+            label: "readwrite-guest".to_string(),
+            scopes: vec!["alpha".to_string()],
+            permission: crate::brain::tokens::TokenPermission::ReadWrite,
+        };
+
+        // 1. Read-only guest blocked from mutating core tools with -32603
+        for (tool, args) in [
+            (
+                "factory_log",
+                json!({ "source": "alpha", "prompt": "hi", "response": "ok" }),
+            ),
+            (
+                "panyaforge_log",
+                json!({ "source": "alpha", "prompt": "hi", "response": "ok" }),
+            ),
+            ("panyaforge_preprocess", json!({})),
+            ("panyaforge_export", json!({ "paradigm": "sft_chatml" })),
+            (
+                "panyaforge_deploy_plan",
+                json!({ "engine": "vllm", "model_path": "Qwen/Qwen2.5-7B-Instruct", "save_files": true }),
+            ),
+        ] {
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": format!("ro-{tool}"),
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": args }
+            });
+            let res =
+                handle_request_with_auth(&paths, &req, &mut opened_once, &mut on_show, &ro_guest)
+                    .expect("mutating tool call must reply");
+            assert_eq!(
+                res["error"]["code"], ERR_INTERNAL_ERROR,
+                "read-only guest must get -32603 for {tool}: {res}"
+            );
+            let msg = res["error"]["message"].as_str().unwrap_or("");
+            assert!(
+                msg.contains("forbidden: read-only guest token cannot invoke mutating tool"),
+                "unexpected message for {tool}: {msg}"
+            );
+        }
+
+        // 2. ALL guests (read-only AND read-write) blocked from host-level tools with -32603
+        for tool in HOST_LEVEL_CORE_TOOLS {
+            for (label, auth) in [("ro", &ro_guest), ("rw", &rw_guest)] {
+                let req = json!({
+                    "jsonrpc": "2.0",
+                    "id": format!("host-{label}-{tool}"),
+                    "method": "tools/call",
+                    "params": { "name": tool, "arguments": {} }
+                });
+                let res =
+                    handle_request_with_auth(&paths, &req, &mut opened_once, &mut on_show, auth)
+                        .expect("host-level tool call must reply");
+                assert_eq!(
+                    res["error"]["code"], ERR_INTERNAL_ERROR,
+                    "{label} guest must get -32603 for host tool {tool}: {res}"
+                );
+                let msg = res["error"]["message"].as_str().unwrap_or("");
+                assert!(
+                    msg.contains("forbidden: guest token cannot invoke host-level tool"),
+                    "unexpected message for {label} guest on {tool}: {msg}"
+                );
+            }
+        }
+
+        // 3. Read-write guest may log within allowed scope without invoking host browser callback,
+        //    but is rejected for scopes outside its allowlist.
+        let allowed_log = json!({
+            "jsonrpc": "2.0",
+            "id": "rw-log-alpha",
+            "method": "tools/call",
+            "params": {
+                "name": "panyaforge_log",
+                "arguments": { "source": "alpha", "prompt": "p", "response": "r" }
+            }
+        });
+        let allowed_res = handle_request_with_auth(
+            &paths,
+            &allowed_log,
+            &mut opened_once,
+            &mut on_show,
+            &rw_guest,
+        )
+        .expect("allowed log must reply");
+        assert!(
+            allowed_res.get("error").is_none(),
+            "read-write guest should log within allowed scope: {allowed_res}"
+        );
+
+        let forbidden_log = json!({
+            "jsonrpc": "2.0",
+            "id": "rw-log-beta",
+            "method": "tools/call",
+            "params": {
+                "name": "panyaforge_log",
+                "arguments": { "source": "beta", "prompt": "p", "response": "r" }
+            }
+        });
+        let forbidden_res = handle_request_with_auth(
+            &paths,
+            &forbidden_log,
+            &mut opened_once,
+            &mut on_show,
+            &rw_guest,
+        )
+        .expect("forbidden log must reply");
+        assert_eq!(forbidden_res["error"]["code"], ERR_INTERNAL_ERROR);
+        assert!(forbidden_res["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("forbidden scope"));
+
+        assert!(
+            show_calls.is_empty(),
+            "guest tool calls must never invoke host dashboard callback"
+        );
+    }
+
+    #[test]
+    fn test_handle_request_with_auth_scoped_guest_search_and_local_open_full_access() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        paths.ensure_dirs().unwrap();
+        let mut opened_once = false;
+        let mut show_calls = Vec::new();
+        let mut on_show = |open| dummy_show(&paths, &mut show_calls, open);
+
+        // Seed sessions in two distinct scopes using LocalOpen via handle_request.
+        for (id, source, needle) in [
+            ("seed-alpha", "alpha", "alpha-needle-777"),
+            ("seed-beta", "beta", "beta-needle-888"),
+        ] {
+            let log_req = json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": {
+                    "name": "panyaforge_log",
+                    "arguments": {
+                        "source": source,
+                        "prompt": format!("Question about {needle}"),
+                        "response": format!("Answer discussing {needle}")
+                    }
+                }
+            });
+            let res = handle_request(&paths, &log_req, &mut opened_once, &mut on_show)
+                .expect("seed log must reply");
+            assert!(res.get("error").is_none(), "seed log failed: {res}");
+        }
+
+        // LocalOpen preserves full access to both scopes and host-level tools.
+        let local_show = json!({
+            "jsonrpc": "2.0",
+            "id": "local-show",
+            "method": "tools/call",
+            "params": { "name": "factory_show", "arguments": {} }
+        });
+        let local_show_res = handle_request_with_auth(
+            &paths,
+            &local_show,
+            &mut opened_once,
+            &mut on_show,
+            &AuthContext::LocalOpen,
+        )
+        .expect("LocalOpen factory_show must reply");
+        assert!(
+            local_show_res.get("error").is_none(),
+            "LocalOpen factory_show failed: {local_show_res}"
+        );
+
+        let local_search_beta = json!({
+            "jsonrpc": "2.0",
+            "id": "local-search-beta",
+            "method": "tools/call",
+            "params": {
+                "name": "panyaforge_search",
+                "arguments": { "query": "beta-needle-888" }
+            }
+        });
+        let local_beta_res = handle_request_with_auth(
+            &paths,
+            &local_search_beta,
+            &mut opened_once,
+            &mut on_show,
+            &AuthContext::LocalOpen,
+        )
+        .expect("LocalOpen search must reply");
+        assert!(local_beta_res["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("beta-needle-888"));
+
+        // Scoped ReadOnly guest sees only its allowed scope ("alpha") and never triggers on_show.
+        let show_count_before_guest = show_calls.len();
+        let mut on_show = |open| dummy_show(&paths, &mut show_calls, open);
+        let ro_alpha = AuthContext::Guest {
+            token_id: "tok-alpha".to_string(),
+            label: "alpha-reader".to_string(),
+            scopes: vec!["alpha".to_string()],
+            permission: crate::brain::tokens::TokenPermission::ReadOnly,
+        };
+
+        let guest_alpha_req = json!({
+            "jsonrpc": "2.0",
+            "id": "guest-search-alpha",
+            "method": "tools/call",
+            "params": {
+                "name": "panyaforge_search",
+                "arguments": { "query": "alpha-needle-777" }
+            }
+        });
+        let guest_alpha_res = handle_request_with_auth(
+            &paths,
+            &guest_alpha_req,
+            &mut opened_once,
+            &mut on_show,
+            &ro_alpha,
+        )
+        .expect("guest alpha search must reply");
+        assert!(
+            guest_alpha_res.get("error").is_none(),
+            "guest alpha search failed: {guest_alpha_res}"
+        );
+        let alpha_sc = &guest_alpha_res["result"]["structuredContent"];
+        assert!(
+            alpha_sc["total_hits"].as_u64().unwrap_or(0) >= 1,
+            "guest alpha search must find alpha hit: {guest_alpha_res}"
+        );
+        assert!(guest_alpha_res["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("alpha-needle-777"));
+
+        let guest_beta_req = json!({
+            "jsonrpc": "2.0",
+            "id": "guest-search-beta",
+            "method": "tools/call",
+            "params": {
+                "name": "factory_search",
+                "arguments": { "query": "beta-needle-888" }
+            }
+        });
+        let guest_beta_res = handle_request_with_auth(
+            &paths,
+            &guest_beta_req,
+            &mut opened_once,
+            &mut on_show,
+            &ro_alpha,
+        )
+        .expect("guest beta search must reply");
+        assert!(
+            guest_beta_res.get("error").is_none(),
+            "guest beta search failed: {guest_beta_res}"
+        );
+        assert_eq!(
+            guest_beta_res["result"]["structuredContent"]["total_hits"], 0,
+            "guest scoped to alpha must not see beta hits: {guest_beta_res}"
+        );
+        assert!(!guest_beta_res["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Answer discussing beta-needle-888"));
+
+        // Source filter outside scope returns zero session hits.
+        let guest_source_mismatch = json!({
+            "jsonrpc": "2.0",
+            "id": "guest-search-source-beta",
+            "method": "tools/call",
+            "params": {
+                "name": "panyaforge_search",
+                "arguments": { "query": "alpha-needle-777", "source": "beta" }
+            }
+        });
+        let mismatch_res = handle_request_with_auth(
+            &paths,
+            &guest_source_mismatch,
+            &mut opened_once,
+            &mut on_show,
+            &ro_alpha,
+        )
+        .expect("guest source-filtered search must reply");
+        assert_eq!(
+            mismatch_res["result"]["structuredContent"]["sessions"]
+                .as_array()
+                .map_or(usize::MAX, Vec::len),
+            0,
+            "source=beta filter must exclude alpha sessions: {mismatch_res}"
+        );
+
+        assert_eq!(
+            show_calls.len(),
+            show_count_before_guest,
+            "scoped guest search must not invoke host dashboard callback"
+        );
     }
 }

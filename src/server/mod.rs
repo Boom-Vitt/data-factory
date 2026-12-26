@@ -1,21 +1,23 @@
 pub mod routes_brain;
+pub mod routes_corpus;
 pub mod routes_data;
 pub mod routes_deploy;
 pub mod routes_hf;
 pub mod routes_train;
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{header, Method, StatusCode};
-use axum::middleware::Next;
+use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::json;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use tokio::net::TcpListener;
 
+use crate::brain::tokens::{AuthContext, TokenPermission};
 use crate::brand;
 use crate::config::StorePaths;
 use crate::deploy::runner::ServeManager;
@@ -161,6 +163,135 @@ pub async fn localhost_origin_guard(req: Request, next: Next) -> Response {
     next.run(req).await
 }
 
+const READ_ONLY_POST_PATHS: [&str; 12] = [
+    "/api/rag/query",
+    "/api/rag/pack",
+    "/api/graph/query",
+    "/api/brain/recall",
+    "/api/brain/start",
+    "/api/brain/verify-quote",
+    "/api/search/unified",
+    "/v1/chat/completions",
+    "/v1/embeddings",
+    "/api/corpus/license-check",
+    "/api/corpus/license-audit",
+    "/api/hf/license-check",
+];
+
+const GUEST_ADMIN_PATH_PREFIXES: [&str; 3] = [
+    "/api/brain/tokens",
+    "/api/brain/exclude",
+    "/api/brain/drafts",
+];
+
+fn matches_path_prefix(path: &str, prefix: &str) -> bool {
+    let normalized = path.trim_end_matches('/');
+    normalized == prefix
+        || normalized
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn is_guest_admin_path(path: &str) -> bool {
+    GUEST_ADMIN_PATH_PREFIXES
+        .iter()
+        .any(|prefix| matches_path_prefix(path, prefix))
+}
+
+fn is_read_only_post_endpoint(path: &str) -> bool {
+    let normalized = path.trim_end_matches('/');
+    READ_ONLY_POST_PATHS.contains(&normalized)
+}
+
+fn unauthorized_response(message: impl std::fmt::Display) -> Response {
+    let safe_message = crate::redact::redact(&message.to_string());
+    (
+        StatusCode::UNAUTHORIZED,
+        [(
+            header::WWW_AUTHENTICATE,
+            header::HeaderValue::from_static("Bearer"),
+        )],
+        Json(json!({ "error": safe_message })),
+    )
+        .into_response()
+}
+
+/// Scoped Bearer authentication & guest authorization middleware for HTTP API routes.
+///
+/// Exempts `GET /`, `GET /api/health`, `OPTIONS *`, and `/mcp` (which enforces its own
+/// Bearer authentication and JSON-RPC 2.0 error formatting inside `mcp_http`).
+pub async fn bearer_auth_middleware(
+    State(state): State<Arc<AppState>>,
+    mut req: Request,
+    next: Next,
+) -> Response {
+    let method = req.method().clone();
+    let path = req.uri().path().to_string();
+
+    if method == Method::OPTIONS
+        || path == "/mcp"
+        || (method == Method::GET && (path == "/" || path == "/api/health"))
+    {
+        return next.run(req).await;
+    }
+
+    let auth_result = {
+        let mut auth_headers = req.headers().get_all(header::AUTHORIZATION).iter();
+        match (auth_headers.next(), auth_headers.next()) {
+            (None, _) => crate::brain::tokens::authenticate_request(&state.paths, None, false),
+            (Some(_), Some(_)) => {
+                return unauthorized_response("multiple Authorization headers are not allowed");
+            }
+            (Some(val), None) => match val.to_str() {
+                Ok(raw) => {
+                    crate::brain::tokens::authenticate_request(&state.paths, Some(raw), false)
+                }
+                Err(_) => {
+                    return unauthorized_response("invalid Authorization header encoding");
+                }
+            },
+        }
+    };
+
+    let auth = match auth_result {
+        Ok(auth) => auth,
+        Err(err) => return unauthorized_response(format!("{err:#}")),
+    };
+
+    if let AuthContext::Guest {
+        token_id,
+        permission,
+        ..
+    } = &auth
+    {
+        let _ = crate::brain::tokens::record_token_usage(&state.paths, token_id);
+
+        if is_guest_admin_path(&path) {
+            return ApiError::forbidden(
+                "Forbidden: guest tokens cannot access admin token, exclude, or draft management endpoints",
+            )
+            .into_response();
+        }
+
+        let is_mutating = matches!(
+            method,
+            Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+        );
+        if *permission == TokenPermission::ReadOnly
+            && is_mutating
+            && !(method == Method::POST && is_read_only_post_endpoint(&path))
+        {
+            return ApiError::forbidden(
+                "Forbidden: read-only guest token cannot perform write or administrative operations",
+            )
+            .into_response();
+        }
+    }
+
+    req.extensions_mut().insert(auth);
+    next.run(req).await
+}
+
 /// Attaches defensive security response headers to every HTTP response.
 pub async fn security_headers_middleware(req: Request, next: Next) -> Response {
     let mut response = next.run(req).await;
@@ -196,6 +327,8 @@ async fn health_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::
     }))
 }
 
+/// Reports live server capabilities, dynamically reflecting the registered MCP catalog
+/// (Round 3: 44 tools, 15 resources, 10 prompts) and governance feature flags.
 async fn capabilities_handler() -> Json<serde_json::Value> {
     let tools_count = crate::mcp::tools_list().as_array().map_or(0, Vec::len);
     let resources_count = crate::mcp_resources::resources_list()
@@ -232,6 +365,13 @@ async fn capabilities_handler() -> Json<serde_json::Value> {
             "finetune_paradigms": crate::types::FinetuneParadigm::all().len(),
             "deploy_engines": crate::types::DeployEngine::all().len(),
         },
+        "governance": {
+            "scoped_guest_tokens": true,
+            "brain_start": true,
+            "brain_learn_review": true,
+            "folder_exclude": true,
+            "corpus_license_gate": true,
+        },
     }))
 }
 
@@ -253,20 +393,71 @@ pub fn build_router(state: Arc<AppState>, html_renderer: HtmlRenderer) -> Router
         .merge(routes_hf::router())
         .merge(routes_deploy::router())
         .merge(routes_brain::router())
-        .with_state(state)
+        .merge(routes_corpus::corpus_router())
+        .with_state(Arc::clone(&state))
         .merge(crate::mcp_http::mcp_router(mcp_state))
+        .layer(middleware::from_fn_with_state(
+            state,
+            bearer_auth_middleware,
+        ))
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
-        .layer(axum::middleware::from_fn(localhost_origin_guard))
-        .layer(axum::middleware::from_fn(security_headers_middleware))
+        .layer(middleware::from_fn(localhost_origin_guard))
+        .layer(middleware::from_fn(security_headers_middleware))
 }
 
-pub async fn bind_server(
+fn parse_bind_ip(host: &str) -> Result<IpAddr> {
+    let trimmed = host.trim();
+    if trimmed.eq_ignore_ascii_case("localhost") {
+        return Ok(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    }
+    trimmed.parse::<IpAddr>().with_context(|| {
+        format!(
+            "invalid bind host {host:?}: expected 'localhost' or an IP address (e.g. 127.0.0.1, ::1, 0.0.0.0)"
+        )
+    })
+}
+
+fn is_remote_bind_allowed_env() -> bool {
+    std::env::var("PANYAFORGE_ALLOW_REMOTE_BIND")
+        .ok()
+        .is_some_and(|val| {
+            let v = val.trim();
+            v == "1" || v.eq_ignore_ascii_case("true")
+        })
+}
+
+fn validate_remote_bind_guard(
+    ip: IpAddr,
+    allow_remote: bool,
+    has_master_token: bool,
+) -> Result<()> {
+    if !ip.is_loopback() && (!allow_remote || !has_master_token) {
+        bail!(
+            "Refusing to bind non-loopback host {ip}: remote/VPS bind requires both \
+             PANYAFORGE_ALLOW_REMOTE_BIND=1 (or true) and a master bearer token \
+             (PANYAFORGE_TOKEN, NOSEKNOWS_TOKEN, or DATA_FACTORY_TOKEN) / \
+             ปฏิเสธการเปิดรับการเชื่อมต่อจากภายนอก ({ip}): ต้องตั้งค่าทั้ง \
+             PANYAFORGE_ALLOW_REMOTE_BIND=1 (หรือ true) และตั้งค่า Master Bearer Token \
+             (PANYAFORGE_TOKEN, NOSEKNOWS_TOKEN หรือ DATA_FACTORY_TOKEN) ก่อนเพื่อความปลอดภัย"
+        );
+    }
+    Ok(())
+}
+
+pub async fn bind_server_host(
     paths: StorePaths,
+    host: &str,
     port: u16,
     html_renderer: HtmlRenderer,
 ) -> Result<(SocketAddr, TcpListener, Router)> {
+    let ip = parse_bind_ip(host)?;
+    validate_remote_bind_guard(
+        ip,
+        is_remote_bind_allowed_env(),
+        crate::brain::tokens::master_token_from_env().is_some(),
+    )?;
     paths.ensure_dirs()?;
-    let bind_addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let bind_addr = SocketAddr::new(ip, port);
     let listener = TcpListener::bind(bind_addr)
         .await
         .with_context(|| format!("failed to bind server on http://{bind_addr}"))?;
@@ -276,6 +467,14 @@ pub async fn bind_server(
     let state = Arc::new(AppState::new(paths));
     let router = build_router(state, html_renderer);
     Ok((local_addr, listener, router))
+}
+
+pub async fn bind_server(
+    paths: StorePaths,
+    port: u16,
+    html_renderer: HtmlRenderer,
+) -> Result<(SocketAddr, TcpListener, Router)> {
+    bind_server_host(paths, "127.0.0.1", port, html_renderer).await
 }
 
 pub async fn serve(
@@ -322,6 +521,7 @@ async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::extract::Extension;
     use axum::routing::post;
 
     #[test]
@@ -529,6 +729,286 @@ mod tests {
         assert_eq!(body["data_factory"]["finetune_paradigms"], 15);
         assert_eq!(body["data_factory"]["deploy_engines"], 9);
 
+        assert_eq!(body["governance"]["scoped_guest_tokens"], true);
+        assert_eq!(body["governance"]["brain_start"], true);
+        assert_eq!(body["governance"]["brain_learn_review"], true);
+        assert_eq!(body["governance"]["folder_exclude"], true);
+        assert_eq!(body["governance"]["corpus_license_gate"], true);
+
         server.abort();
+    }
+
+    async fn echo_auth_handler(
+        Extension(auth): Extension<AuthContext>,
+    ) -> Json<serde_json::Value> {
+        Json(json!({ "ok": true, "auth": auth }))
+    }
+
+    fn build_auth_test_router(paths: StorePaths) -> Router {
+        let state = Arc::new(AppState::new(paths));
+        Router::new()
+            .route("/", get(|| async { Html("ok") }))
+            .route("/api/health", get(|| async { Json(json!({ "ok": true })) }))
+            .route("/mcp", post(|| async { Json(json!({ "ok": true })) }))
+            .route("/api/brain/overview", get(echo_auth_handler))
+            .route("/api/rag/query", post(echo_auth_handler))
+            .route(
+                "/api/brain/remember",
+                post(echo_auth_handler).options(|| async { StatusCode::NO_CONTENT }),
+            )
+            .route(
+                "/api/brain/tokens",
+                get(echo_auth_handler).post(echo_auth_handler),
+            )
+            .route("/api/brain/exclude", post(echo_auth_handler))
+            .route("/api/brain/drafts", post(echo_auth_handler))
+            .layer(middleware::from_fn_with_state(
+                state,
+                bearer_auth_middleware,
+            ))
+    }
+
+    #[tokio::test]
+    async fn test_bearer_auth_middleware_allows_local_open_and_exempt_routes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = StorePaths::from_root(tmp.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let app = build_auth_test_router(paths);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        // Without env master token or Authorization header, LocalOpen is granted
+        let resp = client
+            .get(format!("{base}/api/brain/overview"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body["auth"], "LocalOpen");
+
+        // Exempt routes bypass bearer_auth_middleware even with an invalid Bearer token
+        for (method, path, expected) in [
+            (reqwest::Method::GET, "/", reqwest::StatusCode::OK),
+            (reqwest::Method::GET, "/api/health", reqwest::StatusCode::OK),
+            (reqwest::Method::POST, "/mcp", reqwest::StatusCode::OK),
+            (
+                reqwest::Method::OPTIONS,
+                "/api/brain/remember",
+                reqwest::StatusCode::NO_CONTENT,
+            ),
+        ] {
+            let resp = client
+                .request(method, format!("{base}{path}"))
+                .header("Authorization", "Bearer pf_tok_invalid_token_exempt_check")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                expected,
+                "exempt route {path} should not be blocked by bearer_auth_middleware"
+            );
+        }
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_bearer_auth_middleware_blocks_invalid_bearer_with_401() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = StorePaths::from_root(tmp.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let app = build_auth_test_router(paths);
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        for bad_header in [
+            "Bearer pf_tok_not_a_real_guest_token",
+            "Basic dXNlcjpwYXNz",
+        ] {
+            let resp = client
+                .get(format!("{base}/api/brain/overview"))
+                .header("Authorization", bad_header)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), reqwest::StatusCode::UNAUTHORIZED);
+            assert_eq!(
+                resp.headers()
+                    .get("www-authenticate")
+                    .and_then(|v| v.to_str().ok()),
+                Some("Bearer")
+            );
+            let body: serde_json::Value = resp.json().await.unwrap();
+            assert!(body["error"].as_str().is_some_and(|s| !s.is_empty()));
+        }
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_bearer_auth_middleware_guest_permissions_and_admin_blocks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = StorePaths::from_root(tmp.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let ro_created = crate::brain::tokens::create_guest_token(
+            &paths,
+            "readonly-tester",
+            vec!["work".to_string()],
+            TokenPermission::ReadOnly,
+            Some(7),
+        )
+        .unwrap();
+        let rw_created = crate::brain::tokens::create_guest_token(
+            &paths,
+            "readwrite-tester",
+            vec!["work".to_string()],
+            TokenPermission::ReadWrite,
+            Some(7),
+        )
+        .unwrap();
+
+        let app = build_auth_test_router(paths.clone());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+        let ro_auth = format!("Bearer {}", ro_created.plaintext_token);
+        let rw_auth = format!("Bearer {}", rw_created.plaintext_token);
+
+        // Valid ReadOnly guest token authenticates on GET and injects AuthContext::Guest
+        let resp = client
+            .get(format!("{base}/api/brain/overview"))
+            .header("Authorization", ro_auth.as_str())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body["auth"]["Guest"]["token_id"], ro_created.record.id);
+        assert_eq!(body["auth"]["Guest"]["permission"], "read_only");
+
+        // ReadOnly guest is allowed on read-only POST query endpoints like /api/rag/query
+        let resp = client
+            .post(format!("{base}/api/rag/query"))
+            .header("Authorization", ro_auth.as_str())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+
+        // ReadOnly guest is blocked on mutating write endpoints like /api/brain/remember
+        let resp = client
+            .post(format!("{base}/api/brain/remember"))
+            .header("Authorization", ro_auth.as_str())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::FORBIDDEN);
+
+        // ReadWrite guest is allowed on /api/brain/remember
+        let resp = client
+            .post(format!("{base}/api/brain/remember"))
+            .header("Authorization", rw_auth.as_str())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+
+        // Both ReadOnly and ReadWrite guests are blocked on admin token/exclude/drafts endpoints
+        for auth in [ro_auth.as_str(), rw_auth.as_str()] {
+            let resp = client
+                .get(format!("{base}/api/brain/tokens"))
+                .header("Authorization", auth)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), reqwest::StatusCode::FORBIDDEN);
+
+            for admin_path in ["/api/brain/tokens", "/api/brain/exclude", "/api/brain/drafts"] {
+                let resp = client
+                    .post(format!("{base}{admin_path}"))
+                    .header("Authorization", auth)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    resp.status(),
+                    reqwest::StatusCode::FORBIDDEN,
+                    "guest must be blocked on {admin_path}"
+                );
+            }
+        }
+
+        // Usage timestamp was recorded for authenticated guest token
+        let tokens = crate::brain::tokens::list_guest_tokens(&paths).unwrap();
+        let ro_rec = tokens
+            .iter()
+            .find(|rec| rec.id == ro_created.record.id)
+            .unwrap();
+        assert!(ro_rec.last_used_at.is_some());
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_bind_server_host_rejects_non_loopback_without_opt_in_and_token() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = StorePaths::from_root(tmp.path().to_path_buf());
+        let renderer: HtmlRenderer = Arc::new(|_| String::new());
+
+        // Non-loopback 0.0.0.0 fails closed when remote-bind opt-in & token are missing
+        let Err(err) = bind_server_host(paths.clone(), "0.0.0.0", 0, Arc::clone(&renderer)).await
+        else {
+            panic!("expected non-loopback bind without opt-in and token to fail");
+        };
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("PANYAFORGE_ALLOW_REMOTE_BIND") && msg.contains("PANYAFORGE_TOKEN"),
+            "unexpected error message: {msg}"
+        );
+
+        // Direct guard matrix verification (no env mutation required)
+        let any_v4: IpAddr = "0.0.0.0".parse().unwrap();
+        let loopback_v4: IpAddr = "127.0.0.1".parse().unwrap();
+        let loopback_v6: IpAddr = "::1".parse().unwrap();
+        assert!(validate_remote_bind_guard(any_v4, false, false).is_err());
+        assert!(validate_remote_bind_guard(any_v4, true, false).is_err());
+        assert!(validate_remote_bind_guard(any_v4, false, true).is_err());
+        assert!(validate_remote_bind_guard(any_v4, true, true).is_ok());
+        assert!(validate_remote_bind_guard(loopback_v4, false, false).is_ok());
+        assert!(validate_remote_bind_guard(loopback_v6, false, false).is_ok());
+
+        // "localhost" resolves to loopback 127.0.0.1 and binds cleanly
+        let (addr, _listener, _router) =
+            bind_server_host(paths.clone(), "localhost", 0, Arc::clone(&renderer))
+                .await
+                .unwrap();
+        assert!(addr.ip().is_loopback());
+
+        // Invalid host string returns a parse error
+        assert!(bind_server_host(paths, "not-a-valid-host", 0, renderer)
+            .await
+            .is_err());
     }
 }

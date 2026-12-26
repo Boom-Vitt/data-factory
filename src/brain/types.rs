@@ -302,7 +302,23 @@ pub struct BrainIngestReport {
     pub ocr_asr_ingested: usize,
     pub pii_redactions: usize,
     pub warnings: Vec<String>,
+    #[serde(default)]
+    pub unreadable_paths: Vec<String>,
     pub elapsed_ms: u64,
+}
+
+impl BrainIngestReport {
+    /// Record an unreadable source path while trimming blanks and avoiding duplicates.
+    pub fn record_unreadable_path(&mut self, path: impl Into<String>) {
+        let trimmed = path.into().trim().to_string();
+        if !trimmed.is_empty() && !self.unreadable_paths.contains(&trimmed) {
+            self.unreadable_paths.push(trimmed);
+        }
+    }
+
+    pub fn has_unreadable_paths(&self) -> bool {
+        !self.unreadable_paths.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -902,6 +918,214 @@ pub struct BrainProxyMessage {
     pub content: String,
 }
 
+// ============================================================================
+// Round 3: Scoped Query & Governance Helpers (Backward-Compatible)
+// ============================================================================
+
+/// Optional scope restriction applied to RAG or GraphRAG queries (e.g. guest-token ACLs).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct QueryScopeFilter {
+    /// When `Some`, only namespaces matching one of these scope names/prefixes are allowed.
+    /// `None` means unrestricted access.
+    #[serde(default)]
+    pub allowed_scopes: Option<Vec<String>>,
+}
+
+impl QueryScopeFilter {
+    pub fn unrestricted() -> Self {
+        Self {
+            allowed_scopes: None,
+        }
+    }
+
+    /// Build a restricted scope filter, trimming whitespace and deduplicating case-insensitively.
+    pub fn from_scopes<I, S>(scopes: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut normalized: Vec<String> = Vec::new();
+        for scope in scopes {
+            let trimmed = scope.as_ref().trim();
+            if !trimmed.is_empty()
+                && !normalized
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(trimmed))
+            {
+                normalized.push(trimmed.to_string());
+            }
+        }
+        Self {
+            allowed_scopes: Some(normalized),
+        }
+    }
+
+    pub fn is_restricted(&self) -> bool {
+        self.allowed_scopes.is_some()
+    }
+
+    /// Check whether `namespace` is permitted under this scope filter.
+    ///
+    /// Matches exact scope names (case-insensitive), `"*"` wildcard, or hierarchical
+    /// `<scope>:<subscope>` / `<scope>/<subscope>` prefixes without partial-word collisions.
+    pub fn allows_namespace(&self, namespace: &str) -> bool {
+        let Some(scopes) = &self.allowed_scopes else {
+            return true;
+        };
+        let ns = namespace.trim();
+        if ns.is_empty() {
+            return false;
+        }
+        let ns_lower = ns.to_ascii_lowercase();
+        scopes.iter().any(|raw| {
+            let scope = raw.trim();
+            if scope.is_empty() {
+                return false;
+            }
+            if scope == "*" {
+                return true;
+            }
+            let scope_lower = scope.to_ascii_lowercase();
+            ns_lower.strip_prefix(&scope_lower).is_some_and(|rest| {
+                rest.is_empty() || rest.starts_with(':') || rest.starts_with('/')
+            })
+        })
+    }
+}
+
+/// Backward-compatible Round 3 wrapper pairing [`RagQueryRequest`] with optional `allowed_scopes`.
+///
+/// Uses `#[serde(flatten)]` so JSON payloads carry `"allowed_scopes"` alongside standard RAG
+/// query fields without breaking existing `RagQueryRequest` struct literals.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ScopedRagQueryRequest {
+    #[serde(flatten)]
+    pub request: RagQueryRequest,
+    #[serde(default)]
+    pub allowed_scopes: Option<Vec<String>>,
+}
+
+impl ScopedRagQueryRequest {
+    pub fn from_request(request: RagQueryRequest) -> Self {
+        Self {
+            request,
+            allowed_scopes: None,
+        }
+    }
+
+    pub fn with_allowed_scopes(mut self, scopes: Vec<String>) -> Self {
+        self.allowed_scopes = Some(scopes);
+        self
+    }
+
+    pub fn scope_filter(&self) -> QueryScopeFilter {
+        match &self.allowed_scopes {
+            Some(scopes) => QueryScopeFilter::from_scopes(scopes),
+            None => QueryScopeFilter::unrestricted(),
+        }
+    }
+}
+
+impl RagQueryRequest {
+    pub fn with_allowed_scopes(
+        self,
+        allowed_scopes: Option<Vec<String>>,
+    ) -> ScopedRagQueryRequest {
+        ScopedRagQueryRequest {
+            request: self,
+            allowed_scopes,
+        }
+    }
+}
+
+/// Backward-compatible Round 3 wrapper pairing [`GraphQueryRequest`] with optional `allowed_scopes`.
+///
+/// Uses `#[serde(flatten)]` so JSON payloads carry `"allowed_scopes"` alongside standard GraphRAG
+/// query fields without breaking existing `GraphQueryRequest` struct literals.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ScopedGraphQueryRequest {
+    #[serde(flatten)]
+    pub request: GraphQueryRequest,
+    #[serde(default)]
+    pub allowed_scopes: Option<Vec<String>>,
+}
+
+impl ScopedGraphQueryRequest {
+    pub fn from_request(request: GraphQueryRequest) -> Self {
+        Self {
+            request,
+            allowed_scopes: None,
+        }
+    }
+
+    pub fn with_allowed_scopes(mut self, scopes: Vec<String>) -> Self {
+        self.allowed_scopes = Some(scopes);
+        self
+    }
+
+    pub fn scope_filter(&self) -> QueryScopeFilter {
+        match &self.allowed_scopes {
+            Some(scopes) => QueryScopeFilter::from_scopes(scopes),
+            None => QueryScopeFilter::unrestricted(),
+        }
+    }
+}
+
+impl GraphQueryRequest {
+    pub fn with_allowed_scopes(
+        self,
+        allowed_scopes: Option<Vec<String>>,
+    ) -> ScopedGraphQueryRequest {
+        ScopedGraphQueryRequest {
+            request: self,
+            allowed_scopes,
+        }
+    }
+}
+
+/// Round 3 governance and privacy counters paired with [`BrainOverview`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct BrainOverviewGovernance {
+    #[serde(default)]
+    pub excluded_folders_count: usize,
+    #[serde(default)]
+    pub pending_drafts_count: usize,
+    #[serde(default)]
+    pub active_guest_tokens_count: usize,
+}
+
+impl BrainOverviewGovernance {
+    pub fn has_active_controls(&self) -> bool {
+        self.excluded_folders_count > 0
+            || self.pending_drafts_count > 0
+            || self.active_guest_tokens_count > 0
+    }
+}
+
+/// Backward-compatible Round 3 view combining [`BrainOverview`] with [`BrainOverviewGovernance`].
+///
+/// Uses `#[serde(flatten)]` so JSON consumers see `excluded_folders_count`, `pending_drafts_count`,
+/// and `active_guest_tokens_count` at the top level without breaking `BrainOverview` struct literals.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BrainOverviewExtended {
+    #[serde(flatten)]
+    pub overview: BrainOverview,
+    #[serde(flatten)]
+    pub governance: BrainOverviewGovernance,
+}
+
+impl BrainOverview {
+    pub fn with_governance(
+        self,
+        governance: BrainOverviewGovernance,
+    ) -> BrainOverviewExtended {
+        BrainOverviewExtended {
+            overview: self,
+            governance,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1305,5 +1529,207 @@ mod tests {
         .unwrap();
         assert!((edge.weight - 1.0).abs() < f64::EPSILON);
         assert!(edge.evidence.is_empty());
+    }
+
+    #[test]
+    fn brain_ingest_report_unreadable_paths_serde_compat_and_helpers() {
+        let mut report = BrainIngestReport::default();
+        assert!(report.unreadable_paths.is_empty());
+        assert!(!report.has_unreadable_paths());
+
+        // Legacy payload without `unreadable_paths` must deserialize with an empty Vec.
+        let legacy_json = r#"{
+            "documents_total": 4,
+            "documents_added": 2,
+            "documents_updated": 1,
+            "documents_skipped_unchanged": 1,
+            "chunks_total": 10,
+            "sessions_ingested": 1,
+            "memories_ingested": 1,
+            "files_ingested": 2,
+            "ocr_asr_ingested": 0,
+            "pii_redactions": 0,
+            "warnings": ["minor"],
+            "elapsed_ms": 42
+        }"#;
+        let from_legacy: BrainIngestReport = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(from_legacy.documents_total, 4);
+        assert_eq!(from_legacy.warnings, ["minor"]);
+        assert!(from_legacy.unreadable_paths.is_empty());
+        assert!(!from_legacy.has_unreadable_paths());
+
+        report.record_unreadable_path("   ");
+        report.record_unreadable_path(" /secret/locked.md ");
+        report.record_unreadable_path("/secret/locked.md");
+        report.record_unreadable_path("/vault/corrupt.pdf");
+        assert!(report.has_unreadable_paths());
+        assert_eq!(
+            report.unreadable_paths,
+            ["/secret/locked.md", "/vault/corrupt.pdf"]
+        );
+
+        let serialized = serde_json::to_string(&report).unwrap();
+        let roundtrip: BrainIngestReport = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(roundtrip.unreadable_paths, report.unreadable_paths);
+        assert!(roundtrip.has_unreadable_paths());
+    }
+
+    #[test]
+    fn query_scope_filter_and_scoped_requests_serde_roundtrip() {
+        let unrestricted = QueryScopeFilter::default();
+        assert!(!unrestricted.is_restricted());
+        assert!(unrestricted.allows_namespace("default"));
+        assert!(unrestricted.allows_namespace("work/alpha"));
+
+        let from_empty: QueryScopeFilter = serde_json::from_str("{}").unwrap();
+        assert_eq!(from_empty, QueryScopeFilter::unrestricted());
+
+        let filter = QueryScopeFilter::from_scopes([" work ", "WORK", "", "docs/public"]);
+        assert!(filter.is_restricted());
+        assert_eq!(
+            filter.allowed_scopes,
+            Some(vec!["work".to_string(), "docs/public".to_string()])
+        );
+        assert!(filter.allows_namespace("work"));
+        assert!(filter.allows_namespace("Work:sprint-1"));
+        assert!(filter.allows_namespace("work/notes"));
+        assert!(filter.allows_namespace("docs/public/faq"));
+        assert!(!filter.allows_namespace("workspace"));
+        assert!(!filter.allows_namespace("personal"));
+        assert!(!filter.allows_namespace("   "));
+
+        let wildcard = QueryScopeFilter::from_scopes(["*"]);
+        assert!(wildcard.allows_namespace("anything"));
+        assert!(!wildcard.allows_namespace(""));
+
+        let deny_all = QueryScopeFilter::from_scopes(std::iter::empty::<&str>());
+        assert!(deny_all.is_restricted());
+        assert!(!deny_all.allows_namespace("default"));
+
+        let filter_json = serde_json::to_string(&filter).unwrap();
+        let filter_rt: QueryScopeFilter = serde_json::from_str(&filter_json).unwrap();
+        assert_eq!(filter_rt, filter);
+
+        // ScopedRagQueryRequest: requires `query`, defaults `allowed_scopes` to None.
+        assert!(serde_json::from_str::<ScopedRagQueryRequest>("{}").is_err());
+        let rag_minimal: ScopedRagQueryRequest =
+            serde_json::from_str(r#"{"query":"hybrid search"}"#).unwrap();
+        assert_eq!(rag_minimal.request.query, "hybrid search");
+        assert_eq!(rag_minimal.request.top_k, 10);
+        assert!(rag_minimal.allowed_scopes.is_none());
+        assert!(!rag_minimal.scope_filter().is_restricted());
+
+        let rag_scoped = RagQueryRequest {
+            query: "architecture".to_string(),
+            top_k: 5,
+            ..RagQueryRequest::default()
+        }
+        .with_allowed_scopes(Some(vec!["work".to_string(), "shared".to_string()]));
+        let rag_json = serde_json::to_string(&rag_scoped).unwrap();
+        let rag_val: serde_json::Value = serde_json::from_str(&rag_json).unwrap();
+        assert_eq!(rag_val["query"], "architecture");
+        assert_eq!(rag_val["top_k"], 5);
+        assert_eq!(rag_val["allowed_scopes"], serde_json::json!(["work", "shared"]));
+        let rag_rt: ScopedRagQueryRequest = serde_json::from_str(&rag_json).unwrap();
+        assert_eq!(rag_rt.request.query, "architecture");
+        assert_eq!(rag_rt.request.top_k, 5);
+        assert_eq!(
+            rag_rt.allowed_scopes,
+            Some(vec!["work".to_string(), "shared".to_string()])
+        );
+        assert!(rag_rt.scope_filter().allows_namespace("work:api"));
+        assert!(!rag_rt.scope_filter().allows_namespace("private"));
+
+        let rag_builder = ScopedRagQueryRequest::from_request(RagQueryRequest::default())
+            .with_allowed_scopes(vec!["team".to_string()]);
+        assert!(rag_builder.scope_filter().allows_namespace("team/core"));
+
+        // ScopedGraphQueryRequest: requires `query`, defaults `allowed_scopes` to None.
+        assert!(serde_json::from_str::<ScopedGraphQueryRequest>("{}").is_err());
+        let graph_minimal: ScopedGraphQueryRequest =
+            serde_json::from_str(r#"{"query":"entity graph"}"#).unwrap();
+        assert_eq!(graph_minimal.request.query, "entity graph");
+        assert_eq!(graph_minimal.request.mode, "hybrid");
+        assert_eq!(graph_minimal.request.max_hops, 2);
+        assert!(graph_minimal.allowed_scopes.is_none());
+        assert!(!graph_minimal.scope_filter().is_restricted());
+
+        let graph_scoped = GraphQueryRequest {
+            query: "service deps".to_string(),
+            mode: "local".to_string(),
+            max_hops: 3,
+            ..GraphQueryRequest::default()
+        }
+        .with_allowed_scopes(Some(vec!["eng".to_string()]));
+        let graph_json = serde_json::to_string(&graph_scoped).unwrap();
+        let graph_val: serde_json::Value = serde_json::from_str(&graph_json).unwrap();
+        assert_eq!(graph_val["query"], "service deps");
+        assert_eq!(graph_val["mode"], "local");
+        assert_eq!(graph_val["max_hops"], 3);
+        assert_eq!(graph_val["allowed_scopes"], serde_json::json!(["eng"]));
+        let graph_rt: ScopedGraphQueryRequest = serde_json::from_str(&graph_json).unwrap();
+        assert_eq!(graph_rt.request.query, "service deps");
+        assert_eq!(graph_rt.request.mode, "local");
+        assert_eq!(graph_rt.request.max_hops, 3);
+        assert_eq!(graph_rt.allowed_scopes, Some(vec!["eng".to_string()]));
+        assert!(graph_rt.scope_filter().allows_namespace("eng/backend"));
+        assert!(!graph_rt.scope_filter().allows_namespace("hr"));
+
+        let graph_builder = ScopedGraphQueryRequest::from_request(GraphQueryRequest::default())
+            .with_allowed_scopes(vec!["ops".to_string()]);
+        assert!(graph_builder.scope_filter().allows_namespace("ops"));
+    }
+
+    #[test]
+    fn brain_overview_governance_and_extended_serde_roundtrip() {
+        let gov_default = BrainOverviewGovernance::default();
+        assert_eq!(gov_default.excluded_folders_count, 0);
+        assert_eq!(gov_default.pending_drafts_count, 0);
+        assert_eq!(gov_default.active_guest_tokens_count, 0);
+        assert!(!gov_default.has_active_controls());
+
+        let gov_empty: BrainOverviewGovernance = serde_json::from_str("{}").unwrap();
+        assert_eq!(gov_empty, gov_default);
+
+        let gov_partial: BrainOverviewGovernance =
+            serde_json::from_str(r#"{"pending_drafts_count":3}"#).unwrap();
+        assert_eq!(gov_partial.excluded_folders_count, 0);
+        assert_eq!(gov_partial.pending_drafts_count, 3);
+        assert_eq!(gov_partial.active_guest_tokens_count, 0);
+        assert!(gov_partial.has_active_controls());
+
+        // Legacy BrainOverview JSON (without governance fields) deserializes into BrainOverviewExtended.
+        let base_overview = BrainOverview {
+            memories_count: 12,
+            documents_count: 5,
+            ..BrainOverview::default()
+        };
+        let legacy_overview_json = serde_json::to_string(&base_overview).unwrap();
+        let from_legacy: BrainOverviewExtended =
+            serde_json::from_str(&legacy_overview_json).unwrap();
+        assert_eq!(from_legacy.overview.memories_count, 12);
+        assert_eq!(from_legacy.overview.documents_count, 5);
+        assert_eq!(from_legacy.governance, BrainOverviewGovernance::default());
+
+        let extended = base_overview.with_governance(BrainOverviewGovernance {
+            excluded_folders_count: 2,
+            pending_drafts_count: 4,
+            active_guest_tokens_count: 1,
+        });
+        let serialized = serde_json::to_string(&extended).unwrap();
+        let val: serde_json::Value = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(val["memories_count"], 12);
+        assert_eq!(val["documents_count"], 5);
+        assert_eq!(val["excluded_folders_count"], 2);
+        assert_eq!(val["pending_drafts_count"], 4);
+        assert_eq!(val["active_guest_tokens_count"], 1);
+
+        let roundtrip: BrainOverviewExtended = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(roundtrip.overview.memories_count, 12);
+        assert_eq!(roundtrip.overview.documents_count, 5);
+        assert_eq!(roundtrip.governance.excluded_folders_count, 2);
+        assert_eq!(roundtrip.governance.pending_drafts_count, 4);
+        assert_eq!(roundtrip.governance.active_guest_tokens_count, 1);
+        assert!(roundtrip.governance.has_active_controls());
     }
 }

@@ -24,6 +24,7 @@ use regex::Regex;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -37,7 +38,9 @@ const BINARY_SNIFF_BYTES: usize = 1024;
 const MAX_GIT_PARENT_DEPTH: usize = 5;
 const MAX_GIT_HEAD_BYTES: u64 = 4096;
 const MAX_WALK_DEPTH: usize = 32;
+const NOSEKNOWS_MAX_WALK_DEPTH: usize = 8;
 const MAX_WALK_OPEN_FDS: usize = 64;
+const MAX_EXCLUDE_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_HARD_TEXT_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_JSONL_STORE_BYTES: u64 = 128 * 1024 * 1024;
 pub(crate) const MAX_JSONL_RECORDS: usize = 250_000;
@@ -154,6 +157,7 @@ struct IngestContext<'a> {
     namespace: &'a str,
     redact_pii: bool,
     now_iso: &'a str,
+    excluded_dirs: &'a [PathBuf],
     pii_redactions: &'a mut usize,
     warnings: &'a mut Vec<String>,
 }
@@ -437,6 +441,562 @@ pub fn ingest_single_path(
     ingest_brain(paths, &cfg)
 }
 
+struct NoseKnowsNoteCtx<'a> {
+    notes_root: &'a Path,
+    is_obsidian_vault: bool,
+    redact_pii: bool,
+    max_file_bytes: u64,
+    now_iso: &'a str,
+}
+
+/// Ingest a NoseKnows plain-Markdown notes directory (`<noseknows_home>/brain/notes`,
+/// or `noseknows_home` directly when it already contains `.md` files and no
+/// `brain/notes` subdirectory) into `documents.jsonl` and `chunks.jsonl`.
+///
+/// Maps each note's first-level subdirectory under `notes/` (or `scopes/<scope>/`)
+/// to `doc.namespace` (root `notes/*.md` files map to `"default"`), parses NoseKnows
+/// frontmatter (`kind`/`type`, `source`, `said`/`quote` preserved as `metadata["quote"]`,
+/// `replaces`/`supersedes`, `scope`), optionally redacts secrets/PII, respects
+/// `exclude.json`, and merges incrementally by content hash.
+pub fn ingest_noseknows_notes_dir(
+    paths: &StorePaths,
+    noseknows_home: &Path,
+    redact_pii: bool,
+) -> Result<BrainIngestReport> {
+    let started = Instant::now();
+    let notes_root = resolve_noseknows_notes_root(noseknows_home)?;
+
+    paths.ensure_dirs()?;
+
+    let now_iso = Utc::now().to_rfc3339();
+    let mut report = BrainIngestReport::default();
+    let excluded_dirs = load_excluded_dirs(paths, &mut report.warnings);
+    let brain_guard = brain_store_guard_dirs(paths);
+
+    let existing_docs = load_documents(paths)?;
+    let existing_chunks = load_chunks(paths)?;
+
+    let mut doc_map: BTreeMap<String, BrainDocument> = existing_docs
+        .into_iter()
+        .map(|doc| (doc.id.clone(), doc))
+        .collect();
+    let mut chunk_map: HashMap<String, Vec<BrainChunk>> = HashMap::new();
+    for chunk in existing_chunks {
+        chunk_map
+            .entry(chunk.doc_id.clone())
+            .or_default()
+            .push(chunk);
+    }
+
+    if !is_path_excluded(&notes_root, &excluded_dirs)
+        && !is_path_excluded(&notes_root, &brain_guard)
+    {
+        let note_ctx = NoseKnowsNoteCtx {
+            notes_root: &notes_root,
+            is_obsidian_vault: notes_root.join(".obsidian").is_dir(),
+            redact_pii,
+            max_file_bytes: BrainIngestConfig::default().max_file_bytes,
+            now_iso: &now_iso,
+        };
+
+        let excluded_ref = &excluded_dirs;
+        let brain_guard_ref = &brain_guard;
+        let walker = WalkDir::new(&notes_root)
+            .follow_links(false)
+            .max_depth(NOSEKNOWS_MAX_WALK_DEPTH)
+            .max_open(MAX_WALK_OPEN_FDS)
+            .sort_by_file_name()
+            .into_iter()
+            .filter_entry(move |entry| {
+                if entry.depth() == 0 {
+                    return true;
+                }
+                if is_hidden_file(entry.path()) {
+                    return false;
+                }
+                if entry.file_type().is_dir() && is_skipped_dir(entry.file_name()) {
+                    return false;
+                }
+                !is_path_excluded_exact(entry.path(), excluded_ref)
+                    && !is_path_excluded_exact(entry.path(), brain_guard_ref)
+            });
+
+        let mut depth_warned = false;
+        for entry_res in walker {
+            let entry = match entry_res {
+                Ok(e) => e,
+                Err(err) => {
+                    if let Some(err_path) = err.path() {
+                        let detail = err
+                            .io_error()
+                            .map_or_else(|| err.to_string(), ToString::to_string);
+                        report.warnings.push(format!(
+                            "unreadable: {}: {detail} (walk error)",
+                            err_path.display()
+                        ));
+                        report.record_unreadable_path(err_path.to_string_lossy());
+                    } else {
+                        report.warnings.push(format!("walk error: {err}"));
+                    }
+                    continue;
+                }
+            };
+
+            if entry.depth() == 0 {
+                continue;
+            }
+
+            if entry.path_is_symlink() {
+                report.warnings.push(format!(
+                    "skipped symlink in NoseKnows notes: {}",
+                    entry.path().display()
+                ));
+                continue;
+            }
+
+            if entry.file_type().is_dir() {
+                if entry.depth() >= NOSEKNOWS_MAX_WALK_DEPTH && !depth_warned {
+                    report.warnings.push(format!(
+                        "skipped directories exceeding max walk depth ({NOSEKNOWS_MAX_WALK_DEPTH}) under {}",
+                        notes_root.display()
+                    ));
+                    depth_warned = true;
+                }
+                continue;
+            }
+
+            if !entry.file_type().is_file() || !is_markdown_ext(entry.path()) {
+                continue;
+            }
+
+            let verified = match verify_within_base(&notes_root, entry.path()) {
+                Ok(p) => p,
+                Err(_) => {
+                    report.warnings.push(format!(
+                        "skipped path escaping NoseKnows notes root: {}",
+                        entry.path().display()
+                    ));
+                    continue;
+                }
+            };
+
+            if is_path_excluded_exact(&verified, &excluded_dirs)
+                || is_path_excluded_exact(&verified, &brain_guard)
+            {
+                continue;
+            }
+
+            let Some((mut doc, redactions)) =
+                ingest_noseknows_note_file(&verified, &note_ctx, &mut report)
+            else {
+                continue;
+            };
+
+            doc.content_hash = compute_doc_content_hash(&doc);
+            let doc_id = doc.id.clone();
+
+            let existing = doc_map.get(&doc_id);
+            let is_unchanged = existing
+                .is_some_and(|prev| prev.content_hash == doc.content_hash)
+                && chunk_map.contains_key(&doc_id);
+
+            if is_unchanged {
+                report.documents_skipped_unchanged += 1;
+                continue;
+            }
+
+            report.pii_redactions += redactions;
+            if existing.is_some() {
+                report.documents_updated += 1;
+            } else {
+                report.documents_added += 1;
+            }
+            report.files_ingested += 1;
+
+            let chunks = chunk_document(&doc, DEFAULT_CHUNK_TOKENS, DEFAULT_CHUNK_OVERLAP_TOKENS);
+            doc_map.insert(doc_id.clone(), doc);
+            chunk_map.insert(doc_id, chunks);
+        }
+    }
+
+    let final_docs: Vec<BrainDocument> = doc_map.values().cloned().collect();
+    let mut final_chunks: Vec<BrainChunk> = Vec::new();
+    for doc in &final_docs {
+        if let Some(chunks) = chunk_map.get(&doc.id) {
+            final_chunks.extend(chunks.iter().cloned());
+        }
+    }
+
+    save_jsonl_atomic(&documents_file(paths), &final_docs)?;
+    save_jsonl_atomic(&chunks_file(paths), &final_chunks)?;
+
+    report.documents_total = final_docs.len();
+    report.chunks_total = final_chunks.len();
+    report.elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+    Ok(report)
+}
+
+fn resolve_noseknows_notes_root(noseknows_home: &Path) -> Result<PathBuf> {
+    if path_contains_nul(noseknows_home) {
+        bail!("refusing to ingest NoseKnows path containing NUL byte");
+    }
+    let home_meta = fs::symlink_metadata(noseknows_home).with_context(|| {
+        format!(
+            "NoseKnows path does not exist or cannot be read: {}",
+            noseknows_home.display()
+        )
+    })?;
+    if home_meta.file_type().is_symlink() {
+        bail!(
+            "refusing to ingest symlink NoseKnows path: {}",
+            noseknows_home.display()
+        );
+    }
+    if !home_meta.is_dir() {
+        bail!(
+            "NoseKnows path is not a directory: {}",
+            noseknows_home.display()
+        );
+    }
+
+    let canon_home = fs::canonicalize(noseknows_home).with_context(|| {
+        format!(
+            "failed to canonicalize NoseKnows path: {}",
+            noseknows_home.display()
+        )
+    })?;
+
+    let brain_dir = canon_home.join("brain");
+    let notes_subdir = brain_dir.join("notes");
+    match fs::symlink_metadata(&brain_dir) {
+        Ok(brain_meta) => {
+            if brain_meta.file_type().is_symlink() {
+                bail!(
+                    "refusing to follow symlink brain directory: {}",
+                    brain_dir.display()
+                );
+            }
+            if brain_meta.is_dir() {
+                match fs::symlink_metadata(&notes_subdir) {
+                    Ok(notes_meta) => {
+                        if notes_meta.file_type().is_symlink() {
+                            bail!(
+                                "refusing to follow symlink notes directory: {}",
+                                notes_subdir.display()
+                            );
+                        }
+                        if !notes_meta.is_dir() {
+                            bail!(
+                                "NoseKnows notes path is not a directory: {}",
+                                notes_subdir.display()
+                            );
+                        }
+                        return verify_within_base(&canon_home, &notes_subdir).with_context(|| {
+                            format!(
+                                "NoseKnows notes directory escapes base: {}",
+                                notes_subdir.display()
+                            )
+                        });
+                    }
+                    Err(err) if err.kind() == ErrorKind::NotFound => {}
+                    Err(err) => {
+                        return Err(err).with_context(|| {
+                            format!(
+                                "failed to stat NoseKnows notes directory: {}",
+                                notes_subdir.display()
+                            )
+                        });
+                    }
+                }
+            }
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(err).with_context(|| {
+                format!(
+                    "failed to stat NoseKnows brain directory: {}",
+                    brain_dir.display()
+                )
+            });
+        }
+    }
+
+    if dir_contains_markdown_files(&canon_home, NOSEKNOWS_MAX_WALK_DEPTH) {
+        return Ok(canon_home);
+    }
+
+    bail!(
+        "NoseKnows notes directory not found at {} and no .md files found in {}",
+        notes_subdir.display(),
+        canon_home.display()
+    )
+}
+
+fn dir_contains_markdown_files(root: &Path, max_depth: usize) -> bool {
+    let walker = WalkDir::new(root)
+        .follow_links(false)
+        .max_depth(max_depth)
+        .max_open(MAX_WALK_OPEN_FDS)
+        .into_iter()
+        .filter_entry(|entry| {
+            entry.depth() == 0
+                || (!entry.path_is_symlink()
+                    && !is_hidden_file(entry.path())
+                    && !(entry.file_type().is_dir() && is_skipped_dir(entry.file_name())))
+        });
+
+    for entry in walker.flatten() {
+        if entry.depth() > 0
+            && !entry.path_is_symlink()
+            && entry.file_type().is_file()
+            && is_markdown_ext(entry.path())
+            && verify_within_base(root, entry.path()).is_ok()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_markdown_ext(path: &Path) -> bool {
+    path.extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+}
+
+fn noseknows_namespace_for_rel_path(rel_path: &Path) -> String {
+    let components: Vec<&str> = rel_path
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(s) => s.to_str().map(str::trim),
+            _ => None,
+        })
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    if components.len() <= 1 {
+        return "default".to_string();
+    }
+
+    // Support both `<notes>/<scope>/<note>.md` and NoseKnows's `<notes>/scopes/<scope>/<note>.md`.
+    let raw_scope = if components.len() >= 3 && components[0].eq_ignore_ascii_case("scopes") {
+        components[1]
+    } else {
+        components[0]
+    };
+    normalize_namespace(&strip_nul_bytes(raw_scope.to_string()))
+}
+
+fn trimmed_meta<'a>(map: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
+    map.get(key)
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn ingest_noseknows_note_file(
+    file_path: &Path,
+    ctx: &NoseKnowsNoteCtx<'_>,
+    report: &mut BrainIngestReport,
+) -> Option<(BrainDocument, usize)> {
+    let meta = match fs::symlink_metadata(file_path) {
+        Ok(m) => m,
+        Err(err) => {
+            report.warnings.push(format!(
+                "unreadable: {}: failed to stat: {err}",
+                file_path.display()
+            ));
+            report.record_unreadable_path(file_path.to_string_lossy());
+            return None;
+        }
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return None;
+    }
+
+    let raw_text = match read_text_file_safe(file_path, ctx.max_file_bytes) {
+        Ok(ReadFileOutcome::Text(text)) => text,
+        Ok(ReadFileOutcome::SkippedBinary) => {
+            report
+                .warnings
+                .push(format!("skipped binary file: {}", file_path.display()));
+            return None;
+        }
+        Ok(ReadFileOutcome::SkippedTooLarge(len)) => {
+            report.warnings.push(format!(
+                "skipped oversized file ({len} bytes > {}): {}",
+                ctx.max_file_bytes,
+                file_path.display()
+            ));
+            return None;
+        }
+        Ok(ReadFileOutcome::SkippedSymlink) => {
+            report
+                .warnings
+                .push(format!("skipped symlink file: {}", file_path.display()));
+            return None;
+        }
+        Err(err) => {
+            report.warnings.push(format!(
+                "unreadable: {}: failed to read: {err}",
+                file_path.display()
+            ));
+            report.record_unreadable_path(file_path.to_string_lossy());
+            return None;
+        }
+    };
+
+    if raw_text.trim().is_empty() {
+        return None;
+    }
+
+    let rel_path = file_path.strip_prefix(ctx.notes_root).ok()?;
+    let namespace = noseknows_namespace_for_rel_path(rel_path);
+    let rel_display = rel_path.to_string_lossy().replace('\\', "/");
+    let file_stem = file_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "note".to_string());
+
+    let fm = parse_markdown_frontmatter(&raw_text);
+    let body = raw_text[fm.body_offset..].trim();
+    if body.is_empty() {
+        return None;
+    }
+
+    let mut redactions = 0usize;
+    let (content, content_red) = maybe_redact(body, ctx.redact_pii);
+    redactions += content_red;
+    if content.trim().is_empty() {
+        return None;
+    }
+
+    let raw_title = fm
+        .title
+        .or_else(|| extract_markdown_h1(body))
+        .unwrap_or_else(|| file_stem.clone());
+    let (title, title_red) = maybe_redact(raw_title.trim(), ctx.redact_pii);
+    redactions += title_red;
+
+    let wikilinks = extract_wikilinks(&content);
+    let mut tags = fm.tags;
+    tags.extend(extract_hashtags(&content));
+    let has_md_tags = !tags.is_empty();
+    tags.push("noseknows".to_string());
+
+    let mut metadata = BTreeMap::new();
+    metadata.insert("relative_path".to_string(), rel_display);
+    metadata.insert("extension".to_string(), "md".to_string());
+    metadata.insert("noseknows_scope".to_string(), namespace.clone());
+
+    let mut redacted_fm: BTreeMap<String, String> = BTreeMap::new();
+    for (k, v) in fm.metadata {
+        let (red_v, n) = maybe_redact(&v, ctx.redact_pii);
+        redactions += n;
+        metadata.insert(format!("fm_{k}"), red_v.clone());
+        redacted_fm.insert(k, red_v);
+    }
+
+    if let Some(quote) =
+        trimmed_meta(&redacted_fm, "said").or_else(|| trimmed_meta(&redacted_fm, "quote"))
+    {
+        metadata.insert("quote".to_string(), quote.to_string());
+    }
+
+    if let Some(note_kind) =
+        trimmed_meta(&redacted_fm, "kind").or_else(|| trimmed_meta(&redacted_fm, "type"))
+    {
+        let norm_kind = note_kind.to_lowercase();
+        metadata.insert("kind".to_string(), norm_kind.clone());
+        metadata.insert("noseknows_kind".to_string(), norm_kind.clone());
+        tags.push(norm_kind);
+    }
+
+    if let Some(fm_source) = trimmed_meta(&redacted_fm, "source") {
+        metadata.insert("source".to_string(), fm_source.to_string());
+    }
+
+    if let Some(raw_replaces) =
+        trimmed_meta(&redacted_fm, "replaces").or_else(|| trimmed_meta(&redacted_fm, "supersedes"))
+    {
+        let parsed = dedup_preserve_order(parse_inline_yaml_values(raw_replaces));
+        let joined = if parsed.is_empty() {
+            raw_replaces.to_string()
+        } else {
+            parsed.join(", ")
+        };
+        metadata.insert("replaces".to_string(), joined);
+    }
+
+    if let Some(said_by) = trimmed_meta(&redacted_fm, "said_by") {
+        metadata.insert("said_by".to_string(), said_by.to_string());
+    }
+
+    let aliases = dedup_preserve_order(fm.aliases);
+    if !aliases.is_empty() {
+        metadata.insert("aliases".to_string(), aliases.join(", "));
+    }
+    let projects = dedup_preserve_order(fm.projects);
+    if !projects.is_empty() {
+        metadata.insert("project".to_string(), projects.join(", "));
+        for proj in &projects {
+            let norm = normalize_project_tag_name(proj);
+            if !norm.is_empty() {
+                tags.push(format!("project:{norm}"));
+            }
+        }
+    }
+    let related = dedup_preserve_order(fm.related);
+    if !related.is_empty() {
+        metadata.insert("related".to_string(), related.join(", "));
+    }
+    let depends_on = dedup_preserve_order(fm.depends_on);
+    if !depends_on.is_empty() {
+        metadata.insert("depends_on".to_string(), depends_on.join(", "));
+    }
+
+    let is_obsidian = ctx.is_obsidian_vault
+        || !wikilinks.is_empty()
+        || (fm.has_frontmatter && (fm.has_obsidian_keys || has_md_tags));
+    let kind = if is_obsidian {
+        tags.push("obsidian".to_string());
+        BrainDocKind::ObsidianNote
+    } else {
+        tags.push("markdown".to_string());
+        BrainDocKind::Markdown
+    };
+
+    let (file_created, file_updated) = file_timestamps(&meta, ctx.now_iso);
+    let created_at = fm
+        .created_at
+        .or_else(|| fm.date.clone())
+        .unwrap_or(file_created);
+    let updated_at = fm.updated_at.or(fm.date).unwrap_or(file_updated);
+    let canon_str = file_path.to_string_lossy().to_string();
+
+    Some((
+        BrainDocument {
+            id: stable_doc_id("noseknows", &canon_str),
+            title: if title.is_empty() { file_stem } else { title },
+            content,
+            kind,
+            namespace,
+            source: "file:noseknows".to_string(),
+            source_path: Some(canon_str),
+            tags: dedup_sorted_strings(tags),
+            wikilinks,
+            symbols: Vec::new(),
+            created_at,
+            updated_at,
+            content_hash: String::new(),
+            metadata,
+        },
+        redactions,
+    ))
+}
+
 /// Run universal Second Brain ingestion across configured sources with content-hash
 /// incremental sync and atomic persistence to `documents.jsonl` and `chunks.jsonl`.
 pub fn ingest_brain(paths: &StorePaths, cfg: &BrainIngestConfig) -> Result<BrainIngestReport> {
@@ -447,6 +1007,7 @@ pub fn ingest_brain(paths: &StorePaths, cfg: &BrainIngestConfig) -> Result<Brain
     let now_iso = Utc::now().to_rfc3339();
 
     let mut report = BrainIngestReport::default();
+    let excluded_dirs = load_excluded_dirs(paths, &mut report.warnings);
 
     let existing_docs = load_documents(paths)?;
     let existing_chunks = load_chunks(paths)?;
@@ -468,6 +1029,7 @@ pub fn ingest_brain(paths: &StorePaths, cfg: &BrainIngestConfig) -> Result<Brain
         namespace: &target_namespace,
         redact_pii: cfg.redact_pii,
         now_iso: &now_iso,
+        excluded_dirs: &excluded_dirs,
         pii_redactions: &mut report.pii_redactions,
         warnings: &mut report.warnings,
     };
@@ -492,7 +1054,7 @@ pub fn ingest_brain(paths: &StorePaths, cfg: &BrainIngestConfig) -> Result<Brain
     }
 
     if !cfg.paths.is_empty() {
-        collect_local_path_docs(cfg, &mut ctx, &mut candidates);
+        collect_local_path_docs(paths, cfg, &mut ctx, &mut candidates);
     }
 
     for mut candidate in candidates {
@@ -682,6 +1244,9 @@ fn collect_session_docs(
             continue;
         };
         for file_path in session_files {
+            if is_path_excluded(&file_path, ctx.excluded_dirs) {
+                continue;
+            }
             let Ok(fmeta) = fs::symlink_metadata(&file_path) else {
                 continue;
             };
@@ -694,6 +1259,18 @@ fn collect_session_docs(
 
             let records = read_jsonl_records(&file_path);
             if records.is_empty() {
+                continue;
+            }
+
+            if !ctx.excluded_dirs.is_empty()
+                && records.iter().any(|rec| {
+                    rec.cwd
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .is_some_and(|cwd| is_path_excluded(Path::new(cwd), ctx.excluded_dirs))
+                })
+            {
                 continue;
             }
 
@@ -1482,13 +2059,211 @@ struct LocalIngestScope<'a> {
     warn_unsupported: bool,
 }
 
+fn load_excluded_dirs(paths: &StorePaths, warnings: &mut Vec<String>) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+
+    let json_path = paths.brain.join("exclude.json");
+    if let Some(raw) = read_small_config_file(&json_path, warnings) {
+        let trimmed = raw.trim().trim_start_matches('\u{feff}').trim();
+        if !trimmed.is_empty() {
+            match serde_json::from_str::<serde_json::Value>(trimmed) {
+                Ok(val) => {
+                    for entry in parse_exclude_json_entries(&val) {
+                        push_excluded_dir(&entry, &mut seen, &mut out);
+                    }
+                }
+                Err(err) => {
+                    warnings.push(format!("failed to parse {}: {err}", json_path.display()));
+                }
+            }
+        }
+    }
+
+    let legacy_txt_path = paths.root.join("exclude.txt");
+    if let Some(raw) = read_small_config_file(&legacy_txt_path, warnings) {
+        let cleaned = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+        for line in cleaned.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            push_excluded_dir(trimmed, &mut seen, &mut out);
+        }
+    }
+
+    out
+}
+
+fn read_small_config_file(path: &Path, warnings: &mut Vec<String>) -> Option<String> {
+    if path_contains_nul(path) {
+        return None;
+    }
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(err) if err.kind() == ErrorKind::NotFound => return None,
+        Err(err) => {
+            warnings.push(format!("unreadable: {}: {err}", path.display()));
+            return None;
+        }
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return None;
+    }
+    if meta.len() > MAX_EXCLUDE_FILE_BYTES {
+        warnings.push(format!(
+            "skipped oversized exclude file ({} bytes > {}): {}",
+            meta.len(),
+            MAX_EXCLUDE_FILE_BYTES,
+            path.display()
+        ));
+        return None;
+    }
+    let file = match File::open(path) {
+        Ok(f) => f,
+        Err(err) if err.kind() == ErrorKind::NotFound => return None,
+        Err(err) => {
+            warnings.push(format!("unreadable: {}: {err}", path.display()));
+            return None;
+        }
+    };
+    let mut buf = Vec::new();
+    if let Err(err) = file
+        .take(MAX_EXCLUDE_FILE_BYTES.saturating_add(1))
+        .read_to_end(&mut buf)
+    {
+        warnings.push(format!("unreadable: {}: {err}", path.display()));
+        return None;
+    }
+    if buf.len() as u64 > MAX_EXCLUDE_FILE_BYTES || buf.contains(&0) {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn push_json_array_paths(arr: &[serde_json::Value], out: &mut Vec<String>) {
+    for item in arr {
+        if let Some(s) = item.as_str() {
+            out.push(s.to_string());
+        } else if let Some(s) = item.get("path").and_then(serde_json::Value::as_str) {
+            out.push(s.to_string());
+        }
+    }
+}
+
+fn parse_exclude_json_entries(val: &serde_json::Value) -> Vec<String> {
+    let mut entries = Vec::new();
+    if let Some(arr) = val.as_array() {
+        push_json_array_paths(arr, &mut entries);
+    } else if let Some(obj) = val.as_object() {
+        for key in ["folders", "paths", "excluded", "exclude"] {
+            if let Some(arr) = obj.get(key).and_then(serde_json::Value::as_array) {
+                push_json_array_paths(arr, &mut entries);
+            }
+        }
+    }
+    entries
+}
+
+fn expand_tilde_path(raw: &str) -> PathBuf {
+    let trimmed = raw.trim();
+    if trimmed == "~" {
+        return dirs::home_dir().unwrap_or_else(|| PathBuf::from(trimmed));
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+    {
+        return dirs::home_dir().map_or_else(|| PathBuf::from(trimmed), |h| h.join(rest));
+    }
+    PathBuf::from(trimmed)
+}
+
+fn push_excluded_dir(raw: &str, seen: &mut BTreeSet<PathBuf>, out: &mut Vec<PathBuf>) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return;
+    }
+    let path = expand_tilde_path(trimmed);
+    if path.as_os_str().is_empty() {
+        return;
+    }
+    if let Ok(canon) = fs::canonicalize(&path) {
+        if !canon.as_os_str().is_empty() && seen.insert(canon.clone()) {
+            out.push(canon);
+        }
+    }
+    if seen.insert(path.clone()) {
+        out.push(path);
+    }
+}
+
+fn path_matches_dir_prefix(candidate: &Path, dir: &Path) -> bool {
+    if dir.as_os_str().is_empty() || candidate.as_os_str().is_empty() {
+        return false;
+    }
+    if candidate.starts_with(dir) {
+        return true;
+    }
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        let cand_lower = PathBuf::from(candidate.to_string_lossy().to_lowercase());
+        let dir_lower = PathBuf::from(dir.to_string_lossy().to_lowercase());
+        if cand_lower.starts_with(dir_lower) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_path_excluded_exact(candidate: &Path, excluded_dirs: &[PathBuf]) -> bool {
+    if excluded_dirs.is_empty() || candidate.as_os_str().is_empty() {
+        return false;
+    }
+    excluded_dirs
+        .iter()
+        .any(|dir| path_matches_dir_prefix(candidate, dir))
+}
+
+fn is_path_excluded(candidate: &Path, excluded_dirs: &[PathBuf]) -> bool {
+    if is_path_excluded_exact(candidate, excluded_dirs) {
+        return true;
+    }
+    if excluded_dirs.is_empty() || candidate.as_os_str().is_empty() {
+        return false;
+    }
+    if let Ok(canon) = fs::canonicalize(candidate) {
+        return is_path_excluded_exact(&canon, excluded_dirs);
+    }
+    false
+}
+
+fn brain_store_guard_dirs(paths: &StorePaths) -> Vec<PathBuf> {
+    let mut dirs_vec = Vec::new();
+    let mut seen = BTreeSet::new();
+    if !paths.brain.as_os_str().is_empty() {
+        if let Ok(canon) = fs::canonicalize(&paths.brain) {
+            if seen.insert(canon.clone()) {
+                dirs_vec.push(canon);
+            }
+        }
+        if seen.insert(paths.brain.clone()) {
+            dirs_vec.push(paths.brain.clone());
+        }
+    }
+    dirs_vec
+}
+
 fn collect_local_path_docs(
+    paths: &StorePaths,
     cfg: &BrainIngestConfig,
     ctx: &mut IngestContext<'_>,
     out: &mut Vec<CandidateDoc>,
 ) {
     let mut files_processed = 0usize;
     let mut cap_warned = false;
+    let brain_guard = brain_store_guard_dirs(paths);
+    let excluded_dirs = ctx.excluded_dirs;
 
     for raw in &cfg.paths {
         let trimmed = raw.trim();
@@ -1511,11 +2286,22 @@ fn collect_local_path_docs(
         }
 
         let path = Path::new(trimmed);
+        if is_path_excluded(path, excluded_dirs) || is_path_excluded(path, &brain_guard) {
+            continue;
+        }
+
         let meta = match fs::symlink_metadata(path) {
             Ok(m) => m,
-            Err(err) => {
+            Err(err) if err.kind() == ErrorKind::NotFound => {
                 ctx.warnings
                     .push(format!("cannot access path {}: {err}", path.display()));
+                continue;
+            }
+            Err(err) => {
+                ctx.warnings.push(format!(
+                    "unreadable: {}: cannot access path: {err}",
+                    path.display()
+                ));
                 continue;
             }
         };
@@ -1527,11 +2313,21 @@ fn collect_local_path_docs(
         }
 
         if meta.is_file() {
-            let Ok(canon_file) = fs::canonicalize(path) else {
-                ctx.warnings
-                    .push(format!("failed to canonicalize file: {}", path.display()));
-                continue;
+            let canon_file = match fs::canonicalize(path) {
+                Ok(p) => p,
+                Err(err) => {
+                    ctx.warnings.push(format!(
+                        "unreadable: {}: failed to canonicalize file: {err}",
+                        path.display()
+                    ));
+                    continue;
+                }
             };
+            if is_path_excluded_exact(&canon_file, excluded_dirs)
+                || is_path_excluded_exact(&canon_file, &brain_guard)
+            {
+                continue;
+            }
             let in_obsidian = canon_file
                 .parent()
                 .is_some_and(|p| p.join(".obsidian").is_dir());
@@ -1558,13 +2354,21 @@ fn collect_local_path_docs(
             continue;
         }
 
-        let Ok(canon_root) = fs::canonicalize(path) else {
-            ctx.warnings.push(format!(
-                "failed to canonicalize directory: {}",
-                path.display()
-            ));
-            continue;
+        let canon_root = match fs::canonicalize(path) {
+            Ok(p) => p,
+            Err(err) => {
+                ctx.warnings.push(format!(
+                    "unreadable: {}: failed to canonicalize directory: {err}",
+                    path.display()
+                ));
+                continue;
+            }
         };
+        if is_path_excluded_exact(&canon_root, excluded_dirs)
+            || is_path_excluded_exact(&canon_root, &brain_guard)
+        {
+            continue;
+        }
         let is_obsidian_vault = canon_root.join(".obsidian").is_dir();
         let git_context = detect_git_repo_context(&canon_root);
         let scope = LocalIngestScope {
@@ -1575,13 +2379,18 @@ fn collect_local_path_docs(
             warn_unsupported: false,
         };
 
+        let brain_guard_ref = &brain_guard;
         let walker = WalkDir::new(&canon_root)
             .follow_links(false)
             .max_depth(MAX_WALK_DEPTH)
             .max_open(MAX_WALK_OPEN_FDS)
             .sort_by_file_name()
             .into_iter()
-            .filter_entry(should_descend_entry);
+            .filter_entry(move |entry| {
+                should_descend_entry(entry)
+                    && !is_path_excluded_exact(entry.path(), excluded_dirs)
+                    && !is_path_excluded_exact(entry.path(), brain_guard_ref)
+            });
 
         let mut depth_warned = false;
         for entry_res in walker {
@@ -1599,7 +2408,17 @@ fn collect_local_path_docs(
             let entry = match entry_res {
                 Ok(e) => e,
                 Err(err) => {
-                    ctx.warnings.push(format!("walk error: {err}"));
+                    if let Some(err_path) = err.path() {
+                        let detail = err
+                            .io_error()
+                            .map_or_else(|| err.to_string(), ToString::to_string);
+                        ctx.warnings.push(format!(
+                            "unreadable: {}: {detail} (walk error)",
+                            err_path.display()
+                        ));
+                    } else {
+                        ctx.warnings.push(format!("walk error: {err}"));
+                    }
                     continue;
                 }
             };
@@ -1630,6 +2449,12 @@ fn collect_local_path_docs(
                     continue;
                 }
             };
+
+            if is_path_excluded_exact(&verified, excluded_dirs)
+                || is_path_excluded_exact(&verified, &brain_guard)
+            {
+                continue;
+            }
 
             if let Some(doc) = ingest_local_file(&verified, &scope, ctx) {
                 files_processed += 1;
@@ -1662,7 +2487,7 @@ fn ingest_local_file(
         Ok(m) => m,
         Err(err) => {
             ctx.warnings.push(format!(
-                "failed to stat {}: {err}",
+                "unreadable: {}: failed to stat: {err}",
                 file_path.display()
             ));
             return None;
@@ -1691,8 +2516,10 @@ fn ingest_local_file(
             return None;
         }
         Err(err) => {
-            ctx.warnings
-                .push(format!("failed to read {}: {err}", file_path.display()));
+            ctx.warnings.push(format!(
+                "unreadable: {}: failed to read: {err}",
+                file_path.display()
+            ));
             return None;
         }
     };
@@ -2111,7 +2938,11 @@ fn parse_markdown_frontmatter(raw: &str) -> ParsedFrontmatter {
             continue;
         }
 
-        if let (Some(item), Some(list_kind)) = (trimmed.strip_prefix("- "), active_list) {
+        if let (Some(raw_item), Some(list_kind)) = (trimmed.strip_prefix("- "), active_list) {
+            let item = strip_yaml_inline_comment(raw_item);
+            if item.is_empty() {
+                continue;
+            }
             match list_kind {
                 ActiveYamlList::Tags => {
                     if out.tags.len() < MAX_FRONTMATTER_LIST_ITEMS {
@@ -2170,7 +3001,7 @@ fn parse_markdown_frontmatter(raw: &str) -> ParsedFrontmatter {
         if key.is_empty() || key.len() > MAX_FRONTMATTER_KEY_BYTES {
             continue;
         }
-        let val = raw_val.trim();
+        let val = strip_yaml_inline_comment(raw_val);
 
         match key.as_str() {
             "title" => {
@@ -2268,6 +3099,13 @@ fn parse_markdown_frontmatter(raw: &str) -> ParsedFrontmatter {
                         .extend(parse_inline_yaml_values(val).into_iter().take(rem));
                 }
             }
+            "said" | "quote" | "source" | "replaces" | "supersedes" => {
+                let cleaned = unquote_yaml_scalar(val);
+                if !cleaned.is_empty() && out.metadata.len() < MAX_FRONTMATTER_META_KEYS {
+                    out.metadata
+                        .insert(key, truncate_chars(&cleaned, MAX_FRONTMATTER_SCALAR_CHARS));
+                }
+            }
             _ => {
                 if !val.is_empty()
                     && val.len() <= 200
@@ -2325,7 +3163,10 @@ fn clean_yaml_value(s: &str) -> String {
         .strip_prefix("[[")
         .and_then(|rest| rest.strip_suffix("]]"))
     {
-        let without_alias = inner.split('|').next().unwrap_or(inner);
+        let without_alias = match inner.split_once('|') {
+            Some((before, _)) => before.strip_suffix('\\').unwrap_or(before),
+            None => inner,
+        };
         without_alias
             .split('#')
             .next()
@@ -2602,6 +3443,49 @@ fn format_delimited_for_rag(raw: &str, delimiter: char) -> (String, Vec<String>,
     (out, headers, row_count)
 }
 
+fn strip_yaml_inline_comment(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut prev: Option<char> = None;
+    let mut chars = trimmed.char_indices().peekable();
+
+    while let Some((idx, ch)) = chars.next() {
+        if let Some(q) = quote {
+            if q == '"' {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    quote = None;
+                }
+            } else if ch == '\'' {
+                if chars.peek().is_some_and(|&(_, next_ch)| next_ch == '\'') {
+                    chars.next();
+                } else {
+                    quote = None;
+                }
+            }
+            prev = Some(ch);
+            continue;
+        }
+
+        match ch {
+            '"' | '\'' if prev.is_none_or(|p| p.is_whitespace() || matches!(p, '[' | ',')) => {
+                quote = Some(ch);
+            }
+            '#' if prev.is_none_or(char::is_whitespace) => {
+                return trimmed[..idx].trim_end();
+            }
+            _ => {}
+        }
+        prev = Some(ch);
+    }
+
+    trimmed
+}
+
 fn unquote_yaml_scalar(s: &str) -> String {
     let trimmed = s.trim();
     if let Some(inner) = trimmed
@@ -2638,15 +3522,121 @@ fn parse_inline_yaml_list(val: &str) -> Vec<String> {
         .collect()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FenceLineAction {
+    Visible,
+    Skip,
+}
+
+fn parse_fence_prefix(trimmed_line: &str) -> Option<(char, usize, &str)> {
+    let fence_char = trimmed_line.chars().next()?;
+    if fence_char != '`' && fence_char != '~' {
+        return None;
+    }
+    let count = trimmed_line
+        .bytes()
+        .take_while(|&b| b == fence_char as u8)
+        .count();
+    if count < 3 {
+        return None;
+    }
+    Some((fence_char, count, &trimmed_line[count..]))
+}
+
+fn classify_fence_line(
+    trimmed_line: &str,
+    active_fence: &mut Option<(char, usize)>,
+) -> FenceLineAction {
+    if let Some((open_char, open_len)) = *active_fence {
+        if let Some((ch, count, rest)) = parse_fence_prefix(trimmed_line) {
+            if ch == open_char && count >= open_len && rest.trim().is_empty() {
+                *active_fence = None;
+            }
+        }
+        return FenceLineAction::Skip;
+    }
+
+    let Some((ch, count, rest)) = parse_fence_prefix(trimmed_line) else {
+        return FenceLineAction::Visible;
+    };
+
+    if ch == '`' {
+        // CommonMark §4.5: backtick fence info strings cannot contain backticks, so
+        // one-line forms like ```` ```[[fake]]``` ```` are inline code spans, not block openers.
+        if rest.contains('`') {
+            return FenceLineAction::Visible;
+        }
+        *active_fence = Some((ch, count));
+        return FenceLineAction::Skip;
+    }
+
+    // Self-contained one-line tilde fence (e.g. `~~~[[fake]]~~~`) does not open a multi-line block.
+    let rest_trimmed = rest.trim_end();
+    if rest_trimmed.len() >= count && rest_trimmed.bytes().rev().take(count).all(|b| b == b'~') {
+        return FenceLineAction::Skip;
+    }
+
+    *active_fence = Some((ch, count));
+    FenceLineAction::Skip
+}
+
+fn strip_inline_code_spans(line: &str) -> Cow<'_, str> {
+    if !line.contains('`') {
+        return Cow::Borrowed(line);
+    }
+
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        if bytes[i] == b'`' {
+            let run_start = i;
+            while i < bytes.len() && bytes[i] == b'`' {
+                i += 1;
+            }
+            let tick_count = i - run_start;
+
+            let mut j = i;
+            let mut closed_at = None;
+            while j < bytes.len() {
+                if bytes[j] == b'`' {
+                    let close_start = j;
+                    while j < bytes.len() && bytes[j] == b'`' {
+                        j += 1;
+                    }
+                    if j - close_start == tick_count {
+                        closed_at = Some(j);
+                        break;
+                    }
+                } else {
+                    j += 1;
+                }
+            }
+
+            if let Some(end) = closed_at {
+                out.push(' ');
+                i = end;
+            } else {
+                out.push_str(&line[run_start..i]);
+            }
+        } else {
+            let Some(ch) = line[i..].chars().next() else {
+                break;
+            };
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+
+    Cow::Owned(out)
+}
+
 fn extract_markdown_h1(body: &str) -> Option<String> {
-    let mut in_fence = false;
+    let mut active_fence: Option<(char, usize)> = None;
     for line in body.lines() {
         let trimmed = line.trim_start();
-        if is_fence_delimiter(trimmed) {
-            in_fence = !in_fence;
-            continue;
-        }
-        if in_fence {
+        if classify_fence_line(trimmed, &mut active_fence) == FenceLineAction::Skip {
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("# ") {
@@ -2659,19 +3649,11 @@ fn extract_markdown_h1(body: &str) -> Option<String> {
     None
 }
 
-fn is_fence_delimiter(trimmed_line: &str) -> bool {
-    trimmed_line.starts_with("```") || trimmed_line.starts_with("~~~")
-}
-
 fn strip_fenced_code_blocks(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut in_fence = false;
+    let mut active_fence: Option<(char, usize)> = None;
     for line in text.lines() {
-        if is_fence_delimiter(line.trim_start()) {
-            in_fence = !in_fence;
-            continue;
-        }
-        if !in_fence {
+        if classify_fence_line(line.trim_start(), &mut active_fence) == FenceLineAction::Visible {
             out.push_str(line);
             out.push('\n');
         }
@@ -2682,26 +3664,33 @@ fn strip_fenced_code_blocks(text: &str) -> String {
 fn extract_wikilinks(text: &str) -> Vec<String> {
     let visible = strip_fenced_code_blocks(text);
     let mut links = BTreeSet::new();
-    let mut cursor = visible.as_str();
 
-    while let Some(open) = cursor.find("[[") {
-        let after_open = &cursor[open + 2..];
-        let Some(close) = after_open.find("]]") else {
-            break;
-        };
-        let inner = &after_open[..close];
-        if !inner.contains('\n') && !inner.contains('[') {
-            let without_alias = inner.split('|').next().unwrap_or(inner);
-            let target = without_alias
-                .split('#')
-                .next()
-                .unwrap_or(without_alias)
-                .trim();
-            if !target.is_empty() {
-                links.insert(target.to_string());
+    for line in visible.lines() {
+        let clean_line = strip_inline_code_spans(line);
+        let mut cursor: &str = clean_line.as_ref();
+
+        while let Some(open) = cursor.find("[[") {
+            let after_open = &cursor[open + 2..];
+            let Some(close) = after_open.find("]]") else {
+                break;
+            };
+            let inner = &after_open[..close];
+            if !inner.contains('[') {
+                let without_alias = match inner.split_once('|') {
+                    Some((before, _)) => before.strip_suffix('\\').unwrap_or(before),
+                    None => inner,
+                };
+                let target = without_alias
+                    .split('#')
+                    .next()
+                    .unwrap_or(without_alias)
+                    .trim();
+                if !target.is_empty() {
+                    links.insert(target.to_string());
+                }
             }
+            cursor = &after_open[close + 2..];
         }
-        cursor = &after_open[close + 2..];
     }
 
     links.into_iter().collect()
@@ -2711,47 +3700,45 @@ fn extract_hashtags(text: &str) -> Vec<String> {
     let visible = strip_fenced_code_blocks(text);
     let mut tags = BTreeSet::new();
 
-    for line in visible.lines() {
-        let mut chars = line.char_indices().peekable();
+    for raw_line in visible.lines() {
+        let line = strip_inline_code_spans(raw_line);
+        let line_str: &str = line.as_ref();
+        let mut chars = line_str.char_indices().peekable();
         let mut prev: Option<char> = None;
-        let mut in_inline_code = false;
+        let mut prev_prev: Option<char> = None;
 
         while let Some((idx, ch)) = chars.next() {
-            if ch == '`' {
-                in_inline_code = !in_inline_code;
-                prev = Some(ch);
-                continue;
-            }
-            if in_inline_code {
-                prev = Some(ch);
-                continue;
-            }
-
+            let preceded_by_link_paren = prev == Some('(') && prev_prev == Some(']');
             if ch == '#'
+                && !preceded_by_link_paren
                 && prev
                     .is_none_or(|p| p.is_whitespace() || matches!(p, '(' | '[' | ',' | ';' | '{'))
                 && chars.peek().is_some_and(|&(_, next_ch)| next_ch.is_alphabetic())
             {
                 let start = idx + ch.len_utf8();
                 let mut end = start;
+                prev_prev = prev;
+                prev = Some(ch);
                 while let Some(&(n_idx, n_ch)) = chars.peek() {
                     if n_ch.is_alphanumeric()
                         || is_hashtag_combining_mark(n_ch)
                         || matches!(n_ch, '_' | '-' | '/')
                     {
                         end = n_idx + n_ch.len_utf8();
+                        prev_prev = prev;
                         prev = Some(n_ch);
                         chars.next();
                     } else {
                         break;
                     }
                 }
-                let tag = line[start..end].trim_end_matches(['/', '-', '_']);
+                let tag = line_str[start..end].trim_end_matches(['/', '-', '_']);
                 if !tag.is_empty() {
                     tags.insert(tag.to_lowercase());
                 }
                 continue;
             }
+            prev_prev = prev;
             prev = Some(ch);
         }
     }
@@ -5433,5 +6420,606 @@ tags:
         assert!(docs.iter().any(|d| d.content.contains("ใบเสร็จภาษาไทย")));
         assert!(docs.iter().any(|d| d.content.contains("ถอดเสียงภาษาไทย")));
         assert!(!docs.iter().any(|d| d.content.contains("should be skipped")));
+    }
+
+    #[test]
+    fn test_extract_wikilinks_tables_one_line_fences_and_inline_backticks() {
+        let md = "\
+| Topic | Reference |
+| --- | --- |
+| Architecture | [[Note\\|Alias]] |
+| Section | [[Guide#Overview\\|Display]] |
+| Spaced | [[Spaced Note \\| Label]] |
+| Thai | [[บันทึกภาษาไทย\\|ชื่อแสดง]] |
+
+Inline code `[[FakeInline]]` and ``[[FakeDoubleInline]]`` should be skipped, while [[AfterInline]] stays.
+
+```[[FakeOneLine]]```
+[[AfterOneLineFence]]
+
+```[[FakeSameLine]]``` followed by [[SameLineReal]]
+
+~~~[[FakeTildeOneLine]]~~~
+[[AfterTildeOneLine]]
+
+```rust
+let fake = \"[[FakeMultiLine]]\";
+```
+
+````markdown
+```
+[[FakeNestedFence]]
+```
+````
+
+~~~
+[[FakeTildeMultiLine]]
+~~~
+
+See [Jump](#anchor-heading) and #real-tag plus `[[StillFake]]`.
+";
+
+        let links = extract_wikilinks(md);
+        assert_eq!(
+            links,
+            vec![
+                "AfterInline".to_string(),
+                "AfterOneLineFence".to_string(),
+                "AfterTildeOneLine".to_string(),
+                "Guide".to_string(),
+                "Note".to_string(),
+                "SameLineReal".to_string(),
+                "Spaced Note".to_string(),
+                "บันทึกภาษาไทย".to_string(),
+            ]
+        );
+
+        let tags = extract_hashtags(md);
+        assert_eq!(tags, vec!["real-tag".to_string()]);
+    }
+
+    #[test]
+    fn test_parse_markdown_frontmatter_inline_comments_quoted_and_unquoted() {
+        let md = "\
+---
+title: My Note # draft note
+tags: [rust, thai] # core
+date: 2025-06-15 # published date
+type: rule # why this rule exists
+quoted_double: \"C# Guide\" # double-quoted hash
+quoted_single: '#hashtag' # single-quoted hash
+apostrophe: Bob's C# Guide # unquoted apostrophe and C#
+aliases: # block list comment
+  - First Alias # trailing list comment
+  - \"Alias #2\" # keep hash inside quotes
+related:
+  - \"[[Design Doc\\|Design]]\" # table-escaped pipe
+---
+Body text here.
+";
+        let fm = parse_markdown_frontmatter(md);
+        assert!(fm.has_frontmatter);
+        assert_eq!(fm.title.as_deref(), Some("My Note"));
+        assert_eq!(fm.tags, vec!["rust".to_string(), "thai".to_string()]);
+        assert_eq!(fm.date.as_deref(), Some("2025-06-15T00:00:00+00:00"));
+        assert_eq!(fm.metadata.get("type").map(String::as_str), Some("rule"));
+        assert_eq!(
+            fm.metadata.get("quoted_double").map(String::as_str),
+            Some("C# Guide")
+        );
+        assert_eq!(
+            fm.metadata.get("quoted_single").map(String::as_str),
+            Some("#hashtag")
+        );
+        assert_eq!(
+            fm.metadata.get("apostrophe").map(String::as_str),
+            Some("Bob's C# Guide")
+        );
+        assert_eq!(
+            fm.aliases,
+            vec!["First Alias".to_string(), "Alias #2".to_string()]
+        );
+        assert_eq!(fm.related, vec!["Design Doc".to_string()]);
+
+        let quoted_title_double = "---\ntitle: \"C# Guide\" # comment\n---\nBody\n";
+        assert_eq!(
+            parse_markdown_frontmatter(quoted_title_double)
+                .title
+                .as_deref(),
+            Some("C# Guide")
+        );
+
+        let quoted_title_single = "---\ntitle: '#hashtag' # comment\n---\nBody\n";
+        assert_eq!(
+            parse_markdown_frontmatter(quoted_title_single)
+                .title
+                .as_deref(),
+            Some("#hashtag")
+        );
+    }
+
+    #[test]
+    fn test_ingest_brain_enforces_exclude_json_and_legacy_exclude_txt() {
+        let (dir, paths) = test_paths();
+        let workspace = dir.path().join("workspace");
+        let excluded_dir = workspace.join("secret");
+        let sibling_dir = workspace.join("secret2");
+        let public_dir = workspace.join("public");
+        let legacy_excluded = dir.path().join("legacy_excluded");
+
+        fs::create_dir_all(&excluded_dir).unwrap();
+        fs::create_dir_all(&sibling_dir).unwrap();
+        fs::create_dir_all(&public_dir).unwrap();
+        fs::create_dir_all(&legacy_excluded).unwrap();
+
+        fs::write(excluded_dir.join("hidden.md"), "# Hidden\nShould be excluded.").unwrap();
+        fs::write(sibling_dir.join("sibling.md"), "# Sibling\nPrefix name must not be excluded.")
+            .unwrap();
+        fs::write(public_dir.join("ok.md"), "# Public\nReadable public note.").unwrap();
+        fs::write(
+            legacy_excluded.join("legacy.md"),
+            "# Legacy\nExcluded via legacy exclude.txt.",
+        )
+        .unwrap();
+
+        // Configure <paths.brain>/exclude.json and legacy <paths.root>/exclude.txt
+        fs::write(
+            paths.brain.join("exclude.json"),
+            serde_json::to_string(&[excluded_dir.to_string_lossy().into_owned()]).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            paths.root.join("exclude.txt"),
+            format!("# comment line\n{}\n", legacy_excluded.display()),
+        )
+        .unwrap();
+
+        // Add sessions: one inside excluded_dir (must be skipped) and one in sibling_dir (must be kept)
+        let claude_dir = paths.sessions.join("claude");
+        fs::create_dir_all(&claude_dir).unwrap();
+        let excluded_msg = MessageRecord {
+            source: "claude".to_string(),
+            session: "sess-excluded".to_string(),
+            role: "user".to_string(),
+            text: "Confidential discussion in excluded folder".to_string(),
+            ts: Some("2026-12-26T10:00:00Z".to_string()),
+            model: Some("claude-sonnet".to_string()),
+            cwd: Some(excluded_dir.join("sub").to_string_lossy().into_owned()),
+            tool_calls: Vec::new(),
+        };
+        let sibling_msg = MessageRecord {
+            source: "claude".to_string(),
+            session: "sess-sibling".to_string(),
+            role: "user".to_string(),
+            text: "Allowed discussion in sibling folder".to_string(),
+            ts: Some("2026-12-26T10:05:00Z".to_string()),
+            model: Some("claude-sonnet".to_string()),
+            cwd: Some(sibling_dir.join("sub").to_string_lossy().into_owned()),
+            tool_calls: Vec::new(),
+        };
+        fs::write(
+            claude_dir.join("sess-excluded.jsonl"),
+            format!("{}\n", serde_json::to_string(&excluded_msg).unwrap()),
+        )
+        .unwrap();
+        fs::write(
+            claude_dir.join("sess-sibling.jsonl"),
+            format!("{}\n", serde_json::to_string(&sibling_msg).unwrap()),
+        )
+        .unwrap();
+
+        let cfg = BrainIngestConfig {
+            namespace: "excl".to_string(),
+            include_sessions: true,
+            include_memories: false,
+            include_ocr_asr: false,
+            paths: vec![
+                workspace.to_string_lossy().into_owned(),
+                legacy_excluded.to_string_lossy().into_owned(),
+            ],
+            redact_pii: false,
+            ..BrainIngestConfig::default()
+        };
+
+        let report = ingest_brain(&paths, &cfg).unwrap();
+        assert_eq!(report.files_ingested, 2);
+        assert_eq!(report.sessions_ingested, 1);
+        assert_eq!(report.documents_total, 3);
+
+        let docs = load_documents(&paths).unwrap();
+        assert!(docs.iter().any(|d| d.title == "Sibling"));
+        assert!(docs.iter().any(|d| d.title == "Public"));
+        assert!(!docs.iter().any(|d| d.title == "Hidden"));
+        assert!(!docs.iter().any(|d| d.title == "Legacy"));
+        assert!(docs
+            .iter()
+            .any(|d| d.kind == BrainDocKind::Session && d.content.contains("Allowed discussion")));
+        assert!(!docs
+            .iter()
+            .any(|d| d.content.contains("Confidential discussion")));
+
+        // Verify object-form exclude.json (`{"folders": [...]}`) is also recognized
+        let (_dir2, paths2) = test_paths();
+        fs::write(
+            paths2.brain.join("exclude.json"),
+            serde_json::json!({
+                "folders": [excluded_dir.to_string_lossy().into_owned()]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut warnings = Vec::new();
+        let loaded = load_excluded_dirs(&paths2, &mut warnings);
+        assert!(warnings.is_empty());
+        assert!(is_path_excluded(&excluded_dir.join("nested.md"), &loaded));
+        assert!(!is_path_excluded(&sibling_dir.join("sibling.md"), &loaded));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_ingest_brain_emits_structured_unreadable_warnings() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (dir, paths) = test_paths();
+        let root = dir.path().join("perm_test");
+        fs::create_dir_all(&root).unwrap();
+
+        let ok_file = root.join("readable.md");
+        fs::write(&ok_file, "# Readable\nThis file can be read.").unwrap();
+
+        let blocked_file = root.join("blocked.md");
+        fs::write(&blocked_file, "# Blocked\nNo permission.").unwrap();
+        fs::set_permissions(&blocked_file, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let blocked_dir = root.join("blocked_dir");
+        fs::create_dir_all(&blocked_dir).unwrap();
+        fs::write(blocked_dir.join("nested.md"), "# Nested\nInside blocked dir.").unwrap();
+        fs::set_permissions(&blocked_dir, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let enforce_unreadable = File::open(&blocked_file).is_err();
+
+        let cfg = BrainIngestConfig {
+            namespace: "perm".to_string(),
+            include_sessions: false,
+            include_memories: false,
+            include_ocr_asr: false,
+            paths: vec![root.to_string_lossy().into_owned()],
+            redact_pii: false,
+            ..BrainIngestConfig::default()
+        };
+
+        let result = ingest_brain(&paths, &cfg);
+
+        let _ = fs::set_permissions(&blocked_file, fs::Permissions::from_mode(0o644));
+        let _ = fs::set_permissions(&blocked_dir, fs::Permissions::from_mode(0o755));
+
+        let report = result.unwrap();
+        let docs = load_documents(&paths).unwrap();
+        assert!(docs.iter().any(|d| d.title == "Readable"));
+
+        if enforce_unreadable {
+            assert_eq!(report.files_ingested, 1);
+            assert!(report
+                .warnings
+                .iter()
+                .any(|w| w.starts_with("unreadable: ") && w.contains("blocked.md")));
+            assert!(report
+                .warnings
+                .iter()
+                .any(|w| w.starts_with("unreadable: ") && w.contains("blocked_dir")));
+            assert!(!docs.iter().any(|d| d.title == "Blocked"));
+            assert!(!docs.iter().any(|d| d.title == "Nested"));
+        }
+    }
+
+    #[test]
+    fn test_ingest_noseknows_notes_dir_scopes_frontmatter_redaction_and_incremental() {
+        let (dir, paths) = test_paths();
+        let nk_home = dir.path().join(".noseknows");
+        let notes_dir = nk_home.join("brain").join("notes");
+        let client_a_dir = notes_dir.join("client_a");
+        let client_a_sub = client_a_dir.join("runbooks");
+        let thai_dir = notes_dir.join("thai_project");
+        let excluded_dir = notes_dir.join("excluded_client");
+        let hidden_dir = notes_dir.join(".trash");
+
+        fs::create_dir_all(&client_a_sub).unwrap();
+        fs::create_dir_all(&thai_dir).unwrap();
+        fs::create_dir_all(&excluded_dir).unwrap();
+        fs::create_dir_all(&hidden_dir).unwrap();
+
+        // Root global note -> namespace "default"
+        fs::write(
+            notes_dir.join("global_conventions.md"),
+            "\
+---
+title: Global Engineering Conventions
+kind: fact
+source: claude/sess-global.jsonl
+said: \"Always run atomic writes for JSONL stores\"
+---
+Keep local JSONL stores crash-safe and deterministic.
+",
+        )
+        .unwrap();
+
+        // Scoped note under client_a/ with kind: rule, said containing a secret, and body secret/email
+        let client_a_rule_path = client_a_dir.join("deploy_rule.md");
+        fs::write(
+            &client_a_rule_path,
+            "\
+---
+title: Client A Deploy Policy
+kind: rule
+source: claude/sess-client-a.jsonl
+said: \"Never deploy on Fridays using key sk-proj-abcdefghijklmnopqrstuvwxyz123456\"
+replaces: client_a/old_deploy.md
+scope: client_a
+---
+Do not ship Client A releases on Fridays.
+Token ghp_1234567890abcdefghijklmnopqrstuvwxyz12 and ops@client-a.example.com must never leak.
+",
+        )
+        .unwrap();
+
+        // Nested note under client_a/runbooks/ -> still maps to first-level scope "client_a"
+        fs::write(
+            client_a_sub.join("rollback.md"),
+            "# Rollback Checklist\nRun automated snapshot restore before redeploy.\n",
+        )
+        .unwrap();
+
+        // Scoped Thai note under thai_project/ with Thai frontmatter said quote & wikilink
+        fs::write(
+            thai_dir.join("thai_backup_rule.md"),
+            "\
+---
+title: กฎการสำรองข้อมูล
+kind: rule
+source: codex/sess-thai-01.jsonl
+said: \"ห้ามลบข้อมูลลูกค้าก่อนสำรองข้อมูลทุกครั้ง\"
+---
+ต้องสำรองฐานข้อมูลและตรวจสอบความถูกต้องของภาษาไทยเสมอ ดู [[Deployment Checklist]]
+",
+        )
+        .unwrap();
+
+        // Hidden file, hidden dir, non-.md file, and excluded directory (all must be skipped)
+        fs::write(notes_dir.join(".hidden_note.md"), "# Hidden\nDo not ingest.").unwrap();
+        fs::write(hidden_dir.join("deleted.md"), "# Deleted\nDo not ingest.").unwrap();
+        fs::write(client_a_dir.join("ignored.txt"), "Plain text ignored by NoseKnows ingest.")
+            .unwrap();
+        fs::write(
+            excluded_dir.join("private_secret.md"),
+            "# Excluded\nShould never enter corpus.",
+        )
+        .unwrap();
+
+        fs::write(
+            paths.brain.join("exclude.json"),
+            serde_json::to_string(&[excluded_dir.to_string_lossy().into_owned()]).unwrap(),
+        )
+        .unwrap();
+
+        // First call: ingests 4 valid .md notes with secret/PII redaction enabled
+        let first = ingest_noseknows_notes_dir(&paths, &nk_home, true).unwrap();
+        assert_eq!(first.documents_added, 4);
+        assert_eq!(first.documents_updated, 0);
+        assert_eq!(first.documents_skipped_unchanged, 0);
+        assert_eq!(first.files_ingested, 4);
+        assert_eq!(first.documents_total, 4);
+        assert!(first.chunks_total >= 4);
+        assert!(first.pii_redactions >= 3);
+
+        let docs = load_documents(&paths).unwrap();
+        assert_eq!(docs.len(), 4);
+
+        let global_doc = docs
+            .iter()
+            .find(|d| d.title == "Global Engineering Conventions")
+            .unwrap();
+        assert_eq!(global_doc.namespace, "default");
+        assert_eq!(
+            global_doc.metadata.get("quote").map(String::as_str),
+            Some("Always run atomic writes for JSONL stores")
+        );
+        assert_eq!(
+            global_doc.metadata.get("kind").map(String::as_str),
+            Some("fact")
+        );
+        assert_eq!(
+            global_doc.metadata.get("source").map(String::as_str),
+            Some("claude/sess-global.jsonl")
+        );
+
+        let client_doc = docs
+            .iter()
+            .find(|d| d.title == "Client A Deploy Policy")
+            .unwrap();
+        assert_eq!(client_doc.namespace, "client_a");
+        assert_eq!(
+            client_doc.metadata.get("kind").map(String::as_str),
+            Some("rule")
+        );
+        assert_eq!(
+            client_doc.metadata.get("replaces").map(String::as_str),
+            Some("client_a/old_deploy.md")
+        );
+        let client_quote = client_doc.metadata.get("quote").unwrap();
+        assert!(client_quote.contains("Never deploy on Fridays"));
+        assert!(client_quote.contains("[REDACTED]"));
+        assert!(!client_quote.contains("sk-proj-"));
+        assert!(!client_doc.content.contains("ghp_1234567890"));
+        assert!(!client_doc.content.contains("ops@client-a.example.com"));
+        assert!(client_doc.content.contains("[REDACTED]"));
+        assert!(client_doc.tags.iter().any(|t| t == "rule"));
+        assert!(client_doc.tags.iter().any(|t| t == "noseknows"));
+
+        let nested_doc = docs
+            .iter()
+            .find(|d| d.title == "Rollback Checklist")
+            .unwrap();
+        assert_eq!(nested_doc.namespace, "client_a");
+
+        let thai_doc = docs
+            .iter()
+            .find(|d| d.title == "กฎการสำรองข้อมูล")
+            .unwrap();
+        assert_eq!(thai_doc.namespace, "thai_project");
+        assert_eq!(
+            thai_doc.metadata.get("kind").map(String::as_str),
+            Some("rule")
+        );
+        assert_eq!(
+            thai_doc.metadata.get("quote").map(String::as_str),
+            Some("ห้ามลบข้อมูลลูกค้าก่อนสำรองข้อมูลทุกครั้ง")
+        );
+        assert_eq!(thai_doc.wikilinks, vec!["Deployment Checklist".to_string()]);
+
+        // Hidden, excluded, and non-md files must not appear
+        assert!(!docs.iter().any(|d| d.title == "Hidden"));
+        assert!(!docs.iter().any(|d| d.title == "Deleted"));
+        assert!(!docs.iter().any(|d| d.title == "Excluded"));
+        assert!(!docs.iter().any(|d| d.content.contains("Plain text ignored")));
+
+        // Chunks carry matching per-scope namespaces
+        let chunks = load_chunks(&paths).unwrap();
+        assert_eq!(chunks.len(), first.chunks_total);
+        assert!(chunks.iter().any(|c| c.namespace == "default"));
+        assert!(chunks.iter().any(|c| c.namespace == "client_a"));
+        assert!(chunks.iter().any(|c| c.namespace == "thai_project"));
+
+        // Second call with unchanged files: incremental skip for all 4 notes
+        let second = ingest_noseknows_notes_dir(&paths, &nk_home, true).unwrap();
+        assert_eq!(second.documents_added, 0);
+        assert_eq!(second.documents_updated, 0);
+        assert_eq!(second.files_ingested, 0);
+        assert_eq!(second.documents_skipped_unchanged, 4);
+        assert_eq!(second.documents_total, 4);
+        assert_eq!(second.chunks_total, first.chunks_total);
+
+        // Edit one note and re-ingest: only that note updates
+        fs::write(
+            &client_a_rule_path,
+            "\
+---
+title: Client A Deploy Policy
+kind: rule
+source: claude/sess-client-a.jsonl
+said: \"Never deploy on Fridays or holidays\"
+---
+Updated policy: no Friday or holiday deployments for Client A.
+",
+        )
+        .unwrap();
+        let third = ingest_noseknows_notes_dir(&paths, &nk_home, true).unwrap();
+        assert_eq!(third.documents_added, 0);
+        assert_eq!(third.documents_updated, 1);
+        assert_eq!(third.files_ingested, 1);
+        assert_eq!(third.documents_skipped_unchanged, 3);
+        assert_eq!(third.documents_total, 4);
+    }
+
+    #[test]
+    fn test_ingest_noseknows_notes_dir_direct_notes_dir_and_scopes_subdir() {
+        let (dir, paths) = test_paths();
+        let direct_notes = dir.path().join("direct_notes");
+        let scopes_beta = direct_notes.join("scopes").join("beta_team");
+        let direct_alpha = direct_notes.join("alpha_team");
+        fs::create_dir_all(&scopes_beta).unwrap();
+        fs::create_dir_all(&direct_alpha).unwrap();
+
+        fs::write(
+            direct_notes.join("root.md"),
+            "# Shared Root\nShared across scopes.\n",
+        )
+        .unwrap();
+        fs::write(
+            direct_alpha.join("alpha.md"),
+            "---\nkind: lesson\nsaid: \"Keep raw contact a@b.co when redaction is off\"\n---\nAlpha body for a@b.co\n",
+        )
+        .unwrap();
+        fs::write(
+            scopes_beta.join("beta.md"),
+            "---\ntype: rule\nquote: \"Always pin dependency versions\"\n---\nBeta scope rule.\n",
+        )
+        .unwrap();
+
+        // Direct notes directory (no brain/notes subdir) is accepted when it contains .md files
+        let report = ingest_noseknows_notes_dir(&paths, &direct_notes, false).unwrap();
+        assert_eq!(report.documents_added, 3);
+        assert_eq!(report.pii_redactions, 0);
+
+        let docs = load_documents(&paths).unwrap();
+        let root_doc = docs.iter().find(|d| d.title == "Shared Root").unwrap();
+        assert_eq!(root_doc.namespace, "default");
+
+        let alpha_doc = docs.iter().find(|d| d.namespace == "alpha_team").unwrap();
+        assert_eq!(
+            alpha_doc.metadata.get("quote").map(String::as_str),
+            Some("Keep raw contact a@b.co when redaction is off")
+        );
+        assert!(alpha_doc.content.contains("a@b.co"));
+
+        let beta_doc = docs.iter().find(|d| d.namespace == "beta_team").unwrap();
+        assert_eq!(
+            beta_doc.metadata.get("kind").map(String::as_str),
+            Some("rule")
+        );
+        assert_eq!(
+            beta_doc.metadata.get("quote").map(String::as_str),
+            Some("Always pin dependency versions")
+        );
+
+        // Empty directory with neither brain/notes nor .md files returns an error
+        let empty_dir = dir.path().join("empty_home");
+        fs::create_dir_all(&empty_dir).unwrap();
+        assert!(ingest_noseknows_notes_dir(&paths, &empty_dir, true).is_err());
+    }
+
+    #[test]
+    fn test_ingest_noseknows_notes_dir_rejects_nul_and_escaping_symlinks() {
+        let (dir, paths) = test_paths();
+
+        // Reject NUL byte in path
+        let nul_path = PathBuf::from(format!("{}\0evil", dir.path().display()));
+        assert!(ingest_noseknows_notes_dir(&paths, &nul_path, true).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            let outside_secret = dir.path().join("outside_secret.md");
+            fs::write(&outside_secret, "# Secret\nTop secret outside vault.").unwrap();
+
+            let nk_home = dir.path().join("nk_home");
+            let notes_dir = nk_home.join("brain").join("notes");
+            fs::create_dir_all(&notes_dir).unwrap();
+            fs::write(notes_dir.join("safe.md"), "# Safe Note\nAllowed content.").unwrap();
+            symlink(&outside_secret, notes_dir.join("escape.md")).unwrap();
+
+            // Symlink passed as noseknows_home is rejected
+            let home_link = dir.path().join("home_link");
+            symlink(&nk_home, &home_link).unwrap();
+            assert!(ingest_noseknows_notes_dir(&paths, &home_link, true).is_err());
+
+            // Escaping symlink for brain/notes is rejected
+            let evil_home = dir.path().join("evil_home");
+            fs::create_dir_all(evil_home.join("brain")).unwrap();
+            let external_dir = dir.path().join("external_notes");
+            fs::create_dir_all(&external_dir).unwrap();
+            fs::write(external_dir.join("leak.md"), "# Leak\nOutside notes.").unwrap();
+            symlink(&external_dir, evil_home.join("brain").join("notes")).unwrap();
+            assert!(ingest_noseknows_notes_dir(&paths, &evil_home, true).is_err());
+
+            // Escaping file symlink inside valid notes dir is skipped with warning
+            let report = ingest_noseknows_notes_dir(&paths, &nk_home, true).unwrap();
+            assert_eq!(report.documents_added, 1);
+            assert!(report.warnings.iter().any(|w| w.contains("skipped symlink")));
+            let docs = load_documents(&paths).unwrap();
+            assert_eq!(docs.len(), 1);
+            assert_eq!(docs[0].title, "Safe Note");
+            assert!(!docs.iter().any(|d| d.content.contains("Top secret")));
+        }
     }
 }

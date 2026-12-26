@@ -9,14 +9,19 @@
 
 use crate::brain::ingest::load_chunks;
 use crate::brain::types::{
-    BrainChunk, GraphClaim, GraphCommunity, GraphEntity, GraphQueryRequest, PackedContext,
-    RagEvalCase, RagEvalCaseScore, RagEvalReport, RagHit, RagQueryRequest, RetrievalMode,
+    BrainChunk, GraphClaim, GraphCommunity, GraphEntity, GraphQueryRequest,
+    KnowledgeGraphSnapshot, PackedContext, RagEvalCase, RagEvalCaseScore, RagEvalReport, RagHit,
+    RagQueryRequest, RetrievalMode,
 };
 use crate::config::{atomic_write, truncate_chars, StorePaths};
 use crate::graphrag::extractor::extract_query_entities;
-use crate::graphrag::query_graphrag;
+use crate::graphrag::search::query_graph_scoped;
+use crate::graphrag::{load_or_build_graph, query_graphrag};
+use crate::rag::bm25::Bm25Index;
 use crate::rag::query_rag;
+use crate::rag::retriever::{chunk_allowed_in_scopes, retrieve_scoped};
 use crate::rag::tokenizer::tokenize;
+use crate::rag::vector::VectorIndex;
 use anyhow::{Context, Result};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -30,6 +35,7 @@ const RAG_EVAL_HISTORY_FILE: &str = "rag_eval_history.jsonl";
 const MAX_RAG_EVAL_HISTORY: usize = 50;
 const MAX_EVAL_TOP_K: usize = 100;
 const MAX_SELF_EVAL_CASES: usize = 200;
+const SCOPED_LOCAL_EMBEDDING_DIM: usize = 256;
 const EVAL_DELTA_EPSILON: f64 = 0.005;
 const EVAL_SINGLE_METRIC_THRESHOLD: f64 = 0.02;
 const MAX_SELF_EVAL_TITLE_CHARS: usize = 80;
@@ -177,6 +183,129 @@ fn evaluate_rag_cases_report(
 
     for case in cases {
         let evidence = retrieve_for_case(paths, &case.query, mode, effective_k)?;
+        let query_entities = extract_query_entities(&case.query);
+        let score = score_case_retrieval(case, &evidence, &query_entities, effective_k);
+
+        sum_recall += score.recall_at_k;
+        sum_precision += score.precision_at_k;
+        sum_mrr += score.mrr;
+        sum_ndcg += score.ndcg_at_k;
+        sum_faithfulness += score.faithfulness;
+        sum_relevance += score.answer_relevance;
+        sum_citation += score.citation_accuracy;
+        sum_entity_cov += score.graph_entity_coverage;
+
+        scores.push(score);
+    }
+
+    let total_cases = scores.len();
+    let mean = |sum: f64| {
+        if total_cases == 0 {
+            0.0
+        } else {
+            clamp_unit(sum / total_cases as f64)
+        }
+    };
+
+    Ok(RagEvalReport {
+        mode,
+        top_k: effective_k,
+        total_cases,
+        mean_recall_at_k: mean(sum_recall),
+        mean_precision_at_k: mean(sum_precision),
+        mean_mrr: mean(sum_mrr),
+        mean_ndcg_at_k: mean(sum_ndcg),
+        mean_faithfulness: mean(sum_faithfulness),
+        mean_answer_relevance: mean(sum_relevance),
+        mean_citation_accuracy: mean(sum_citation),
+        mean_graph_entity_coverage: mean(sum_entity_cov),
+        cases: scores,
+        evaluated_at: Utc::now().to_rfc3339(),
+    })
+}
+
+struct ScopedEvalContext<'a> {
+    paths: &'a StorePaths,
+    scoped_chunks: &'a [BrainChunk],
+    scopes: &'a [String],
+    bm25: Option<&'a Bm25Index>,
+    vectors: Option<&'a VectorIndex>,
+    snapshot: Option<&'a KnowledgeGraphSnapshot>,
+}
+
+/// Evaluates `cases` strictly within `allowed_scopes` without mutating
+/// persisted global evaluation artifacts.
+///
+/// - When `allowed_scopes` is `None`, delegates directly to
+///   [`evaluate_rag_cases_report`].
+/// - When `allowed_scopes` is `Some(scopes)`, loads corpus chunks, filters them
+///   strictly via [`chunk_allowed_in_scopes`], runs per-case retrieval using
+///   [`retrieve_scoped`] (for BM25/Vector/Hybrid) or [`query_graph_scoped`]
+///   (for GraphRAG modes), and computes all 8 finite `[0.0, 1.0]` metrics
+///   strictly within `allowed_scopes`.
+pub fn evaluate_rag_cases_scoped(
+    paths: &StorePaths,
+    cases: &[RagEvalCase],
+    mode: RetrievalMode,
+    top_k: usize,
+    allowed_scopes: Option<&[String]>,
+) -> Result<RagEvalReport> {
+    let Some(scopes) = allowed_scopes else {
+        return evaluate_rag_cases_report(paths, cases, mode, top_k);
+    };
+
+    let effective_k = sanitize_top_k(top_k);
+    let all_chunks =
+        load_chunks(paths).context("failed to load Second Brain chunks for scoped eval")?;
+    let scoped_chunks: Vec<BrainChunk> = all_chunks
+        .into_iter()
+        .filter(|chunk| chunk_allowed_in_scopes(chunk, scopes))
+        .collect();
+
+    let (bm25, vectors, snapshot) = match mode {
+        RetrievalMode::Bm25 | RetrievalMode::Vector | RetrievalMode::Hybrid => {
+            let (bm25, vectors) = if scoped_chunks.is_empty() || cases.is_empty() {
+                (Bm25Index::default(), VectorIndex::default())
+            } else {
+                (
+                    Bm25Index::build(&scoped_chunks),
+                    VectorIndex::build_local(&scoped_chunks, SCOPED_LOCAL_EMBEDDING_DIM),
+                )
+            };
+            (Some(bm25), Some(vectors), None)
+        }
+        RetrievalMode::GraphLocal | RetrievalMode::GraphGlobal | RetrievalMode::GraphHybrid => {
+            let snapshot = if scoped_chunks.is_empty() || cases.is_empty() {
+                KnowledgeGraphSnapshot::default()
+            } else {
+                load_or_build_graph(paths)
+                    .context("failed to load knowledge graph for scoped eval")?
+            };
+            (None, None, Some(snapshot))
+        }
+    };
+
+    let ctx = ScopedEvalContext {
+        paths,
+        scoped_chunks: &scoped_chunks,
+        scopes,
+        bm25: bm25.as_ref(),
+        vectors: vectors.as_ref(),
+        snapshot: snapshot.as_ref(),
+    };
+
+    let mut scores = Vec::with_capacity(cases.len());
+    let mut sum_recall = 0.0;
+    let mut sum_precision = 0.0;
+    let mut sum_mrr = 0.0;
+    let mut sum_ndcg = 0.0;
+    let mut sum_faithfulness = 0.0;
+    let mut sum_relevance = 0.0;
+    let mut sum_citation = 0.0;
+    let mut sum_entity_cov = 0.0;
+
+    for case in cases {
+        let evidence = retrieve_for_case_scoped(&ctx, &case.query, mode, effective_k)?;
         let query_entities = extract_query_entities(&case.query);
         let score = score_case_retrieval(case, &evidence, &query_entities, effective_k);
 
@@ -871,6 +1000,90 @@ fn retrieve_for_case(
                 .with_context(|| format!("GraphRAG query failed for mode {}", mode.as_str()))?;
             resp.supporting_chunks.truncate(effective_k);
             let synthesis_text = if !resp.synthesis_en.trim().is_empty() {
+                Some(resp.synthesis_en)
+            } else if !resp.synthesis_th.trim().is_empty() {
+                Some(resp.synthesis_th)
+            } else {
+                None
+            };
+            Ok(RetrievedEvidence {
+                hits: resp.supporting_chunks,
+                packed_context: resp.packed_context,
+                matched_entities: resp.matched_entities,
+                matched_communities: resp.matched_communities,
+                claims: resp.claims,
+                synthesis_text,
+            })
+        }
+    }
+}
+
+fn retrieve_for_case_scoped(
+    ctx: &ScopedEvalContext<'_>,
+    query: &str,
+    mode: RetrievalMode,
+    top_k: usize,
+) -> Result<RetrievedEvidence> {
+    let effective_k = sanitize_top_k(top_k);
+    match mode {
+        RetrievalMode::Bm25 | RetrievalMode::Vector | RetrievalMode::Hybrid => {
+            let req = RagQueryRequest {
+                query: query.to_string(),
+                mode,
+                top_k: effective_k,
+                ..RagQueryRequest::default()
+            };
+            let empty_bm25 = Bm25Index::default();
+            let empty_vectors = VectorIndex::default();
+            let bm25 = ctx.bm25.unwrap_or(&empty_bm25);
+            let vectors = ctx.vectors.unwrap_or(&empty_vectors);
+            let mut resp =
+                retrieve_scoped(&req, ctx.scoped_chunks, bm25, vectors, Some(ctx.scopes))
+                    .with_context(|| {
+                        format!("Scoped RAG query failed for mode {}", mode.as_str())
+                    })?;
+            resp.hits.truncate(effective_k);
+            Ok(RetrievedEvidence {
+                hits: resp.hits,
+                packed_context: resp.packed_context,
+                matched_entities: Vec::new(),
+                matched_communities: Vec::new(),
+                claims: Vec::new(),
+                synthesis_text: None,
+            })
+        }
+        RetrievalMode::GraphLocal | RetrievalMode::GraphGlobal | RetrievalMode::GraphHybrid => {
+            let graph_mode = match mode {
+                RetrievalMode::GraphLocal => "local",
+                RetrievalMode::GraphGlobal => "global",
+                _ => "hybrid",
+            };
+            let req = GraphQueryRequest {
+                query: query.to_string(),
+                mode: graph_mode.to_string(),
+                top_k: effective_k,
+                ..GraphQueryRequest::default()
+            };
+            let empty_snapshot = KnowledgeGraphSnapshot::default();
+            let snapshot = ctx.snapshot.unwrap_or(&empty_snapshot);
+            let mut resp = query_graph_scoped(
+                ctx.paths,
+                snapshot,
+                ctx.scoped_chunks,
+                &req,
+                Some(ctx.scopes),
+            )
+            .with_context(|| {
+                format!("Scoped GraphRAG query failed for mode {}", mode.as_str())
+            })?;
+            resp.supporting_chunks.truncate(effective_k);
+            let has_evidence = !resp.supporting_chunks.is_empty()
+                || !resp.matched_entities.is_empty()
+                || !resp.matched_communities.is_empty()
+                || !resp.claims.is_empty();
+            let synthesis_text = if !has_evidence {
+                None
+            } else if !resp.synthesis_en.trim().is_empty() {
                 Some(resp.synthesis_en)
             } else if !resp.synthesis_th.trim().is_empty() {
                 Some(resp.synthesis_th)
@@ -2967,6 +3180,269 @@ mod tests {
         for d in diags {
             assert!(!d.message_en.contains("NaN") && !d.message_en.contains("inf"));
             assert!(!d.message_th.contains("NaN") && !d.message_th.contains("inf"));
+        }
+    }
+
+    fn assert_finite_unit_metrics(report: &RagEvalReport) {
+        for val in [
+            report.mean_recall_at_k,
+            report.mean_precision_at_k,
+            report.mean_mrr,
+            report.mean_ndcg_at_k,
+            report.mean_faithfulness,
+            report.mean_answer_relevance,
+            report.mean_citation_accuracy,
+            report.mean_graph_entity_coverage,
+        ] {
+            assert!(val.is_finite(), "mean metric must be finite, got {val}");
+            assert!(
+                (0.0..=1.0).contains(&val),
+                "mean metric must be in [0.0, 1.0], got {val}"
+            );
+            assert!(!val.is_sign_negative(), "mean metric must not be -0.0");
+        }
+        for score in &report.cases {
+            for val in [
+                score.recall_at_k,
+                score.precision_at_k,
+                score.mrr,
+                score.ndcg_at_k,
+                score.faithfulness,
+                score.answer_relevance,
+                score.citation_accuracy,
+                score.graph_entity_coverage,
+            ] {
+                assert!(val.is_finite(), "case metric must be finite, got {val}");
+                assert!(
+                    (0.0..=1.0).contains(&val),
+                    "case metric must be in [0.0, 1.0], got {val}"
+                );
+                assert!(!val.is_sign_negative(), "case metric must not be -0.0");
+            }
+        }
+    }
+
+    #[test]
+    fn test_evaluate_rag_cases_scoped_isolates_alpha_from_beta() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        paths.ensure_dirs().unwrap();
+
+        let alpha_dir = dir.path().join("alpha_notes");
+        let beta_dir = dir.path().join("beta_notes");
+        fs::create_dir_all(&alpha_dir).unwrap();
+        fs::create_dir_all(&beta_dir).unwrap();
+
+        fs::write(
+            alpha_dir.join("alpha_meridian.md"),
+            "# Alpha Meridian Architecture\n\n[[MeridianCore]] uses [[QuantumLattice]] and connects to [[DeterministicRRF]] for scoped retrieval pipelines.\n[[QuantumLattice]] depends on [[MeridianCore]] to verify grounded citations inside the alpha workspace.\n",
+        )
+        .unwrap();
+        fs::write(
+            beta_dir.join("beta_cobalt.md"),
+            "# Beta Cobalt Vault\n\n[[CobaltLedger]] uses [[VelvetCipher]] and connects to [[IsolatedVault]] for private settlement workflows.\n[[VelvetCipher]] depends on [[CobaltLedger]] to protect confidential records inside the beta workspace.\n",
+        )
+        .unwrap();
+
+        crate::brain::ingest::ingest_single_path(&paths, &alpha_dir, "alpha", false).unwrap();
+        crate::brain::ingest::ingest_single_path(&paths, &beta_dir, "beta", false).unwrap();
+        crate::graphrag::build_graph_from_brain(&paths).unwrap();
+
+        let all_chunks = load_chunks(&paths).unwrap();
+        let alpha_doc_id = all_chunks
+            .iter()
+            .find(|c| c.namespace == "alpha")
+            .expect("alpha chunk ingested")
+            .doc_id
+            .clone();
+        let beta_doc_id = all_chunks
+            .iter()
+            .find(|c| c.namespace == "beta")
+            .expect("beta chunk ingested")
+            .doc_id
+            .clone();
+
+        let alpha_case = RagEvalCase {
+            query: "MeridianCore QuantumLattice DeterministicRRF".to_string(),
+            expected_doc_ids: vec![alpha_doc_id],
+            expected_keywords: vec!["meridiancore".to_string(), "quantumlattice".to_string()],
+            reference_answer: Some(
+                "MeridianCore uses QuantumLattice and connects to DeterministicRRF.".to_string(),
+            ),
+            candidate_answer: None,
+        };
+        let beta_case = RagEvalCase {
+            query: "CobaltLedger VelvetCipher IsolatedVault".to_string(),
+            expected_doc_ids: vec![beta_doc_id],
+            expected_keywords: vec!["cobaltledger".to_string(), "velvetcipher".to_string()],
+            reference_answer: Some(
+                "CobaltLedger uses VelvetCipher and connects to IsolatedVault.".to_string(),
+            ),
+            candidate_answer: None,
+        };
+
+        let cases = [alpha_case, beta_case.clone()];
+        let alpha_scopes = ["alpha".to_string()];
+
+        for mode in ALL_RETRIEVAL_MODES {
+            let report =
+                evaluate_rag_cases_scoped(&paths, &cases, mode, 5, Some(alpha_scopes.as_slice()))
+                    .unwrap();
+            assert_eq!(report.mode, mode);
+            assert_eq!(report.top_k, 5);
+            assert_eq!(report.total_cases, 2);
+            assert_eq!(report.cases.len(), 2);
+            assert_finite_unit_metrics(&report);
+
+            let alpha_score = &report.cases[0];
+            let beta_score = &report.cases[1];
+
+            if matches!(
+                mode,
+                RetrievalMode::Bm25
+                    | RetrievalMode::Vector
+                    | RetrievalMode::Hybrid
+                    | RetrievalMode::GraphLocal
+                    | RetrievalMode::GraphHybrid
+            ) {
+                assert!(
+                    alpha_score.recall_at_k > 0.0,
+                    "expected alpha recall > 0.0 in mode {}",
+                    mode.as_str()
+                );
+                assert!(
+                    alpha_score.mrr > 0.0,
+                    "expected alpha MRR > 0.0 in mode {}",
+                    mode.as_str()
+                );
+            }
+
+            if matches!(mode, RetrievalMode::Bm25 | RetrievalMode::Hybrid) {
+                assert!((alpha_score.recall_at_k - 1.0).abs() < 1e-9);
+                assert!((alpha_score.mrr - 1.0).abs() < 1e-9);
+                assert!((alpha_score.ndcg_at_k - 1.0).abs() < 1e-9);
+            }
+
+            // Beta chunks must never match when scoped strictly to alpha.
+            assert_eq!(
+                beta_score.recall_at_k,
+                0.0,
+                "beta leaked recall in mode {}",
+                mode.as_str()
+            );
+            assert_eq!(
+                beta_score.precision_at_k,
+                0.0,
+                "beta leaked precision in mode {}",
+                mode.as_str()
+            );
+            assert_eq!(
+                beta_score.mrr,
+                0.0,
+                "beta leaked MRR in mode {}",
+                mode.as_str()
+            );
+            assert_eq!(
+                beta_score.ndcg_at_k,
+                0.0,
+                "beta leaked NDCG in mode {}",
+                mode.as_str()
+            );
+            assert_eq!(
+                beta_score.graph_entity_coverage,
+                0.0,
+                "beta leaked entity coverage in mode {}",
+                mode.as_str()
+            );
+
+            if mode == RetrievalMode::Bm25 {
+                assert_eq!(beta_score.faithfulness, 0.0);
+                assert_eq!(beta_score.citation_accuracy, 0.0);
+            }
+        }
+
+        // Unrestricted evaluation (allowed_scopes = None) delegates to evaluate_rag_cases_report
+        // and retrieves the beta document normally.
+        let unrestricted = evaluate_rag_cases_scoped(
+            &paths,
+            std::slice::from_ref(&beta_case),
+            RetrievalMode::Hybrid,
+            5,
+            None,
+        )
+        .unwrap();
+        assert_finite_unit_metrics(&unrestricted);
+        assert_eq!(unrestricted.total_cases, 1);
+        assert!((unrestricted.cases[0].recall_at_k - 1.0).abs() < 1e-9);
+        assert!((unrestricted.cases[0].mrr - 1.0).abs() < 1e-9);
+        assert!((unrestricted.cases[0].ndcg_at_k - 1.0).abs() < 1e-9);
+
+        // Scoped evaluation must not overwrite global persisted latest_rag_eval.json.
+        assert!(!paths.evals.join(LATEST_RAG_EVAL_FILE).exists());
+    }
+
+    #[test]
+    fn test_evaluate_rag_cases_scoped_empty_scopes_returns_finite_unit_metrics() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        paths.ensure_dirs().unwrap();
+
+        let alpha_dir = dir.path().join("alpha_only");
+        fs::create_dir_all(&alpha_dir).unwrap();
+        fs::write(
+            alpha_dir.join("alpha_doc.md"),
+            "# Alpha Only\n\nMeridianCore uses QuantumLattice for deterministic scoped retrieval.\n",
+        )
+        .unwrap();
+
+        crate::brain::ingest::ingest_single_path(&paths, &alpha_dir, "alpha", false).unwrap();
+        crate::graphrag::build_graph_from_brain(&paths).unwrap();
+
+        let alpha_doc_id = load_chunks(&paths)
+            .unwrap()
+            .into_iter()
+            .next()
+            .expect("ingested alpha chunk")
+            .doc_id;
+
+        let cases = [RagEvalCase {
+            query: "MeridianCore QuantumLattice".to_string(),
+            expected_doc_ids: vec![alpha_doc_id],
+            expected_keywords: vec!["meridiancore".to_string()],
+            reference_answer: Some("MeridianCore uses QuantumLattice.".to_string()),
+            candidate_answer: None,
+        }];
+
+        let empty_scopes: [String; 0] = [];
+        let blank_scopes = ["   ".to_string()];
+
+        for mode in ALL_RETRIEVAL_MODES {
+            for scopes in [empty_scopes.as_slice(), blank_scopes.as_slice()] {
+                let report =
+                    evaluate_rag_cases_scoped(&paths, &cases, mode, 5, Some(scopes)).unwrap();
+                assert_eq!(report.mode, mode);
+                assert_eq!(report.top_k, 5);
+                assert_eq!(report.total_cases, 1);
+                assert_eq!(report.cases.len(), 1);
+                assert_finite_unit_metrics(&report);
+
+                assert_eq!(report.mean_recall_at_k, 0.0);
+                assert_eq!(report.mean_precision_at_k, 0.0);
+                assert_eq!(report.mean_mrr, 0.0);
+                assert_eq!(report.mean_ndcg_at_k, 0.0);
+                assert_eq!(report.mean_faithfulness, 0.0);
+                assert_eq!(report.mean_answer_relevance, 0.0);
+                assert_eq!(report.mean_citation_accuracy, 0.0);
+                assert_eq!(report.mean_graph_entity_coverage, 0.0);
+            }
+
+            let empty_cases_report =
+                evaluate_rag_cases_scoped(&paths, &[], mode, 0, Some(empty_scopes.as_slice()))
+                    .unwrap();
+            assert_eq!(empty_cases_report.top_k, 1);
+            assert_eq!(empty_cases_report.total_cases, 0);
+            assert!(empty_cases_report.cases.is_empty());
+            assert_finite_unit_metrics(&empty_cases_report);
         }
     }
 }

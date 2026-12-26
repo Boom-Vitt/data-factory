@@ -11,12 +11,14 @@ pub mod tokenizer;
 pub mod vector;
 
 use crate::brain::types::{
-    BrainChunk, EmbeddingConfig, RagIndexStats, RagQueryRequest, RagQueryResponse,
+    BrainChunk, EmbeddingConfig, GraphQueryRequest, KnowledgeGraphSnapshot, RagHit, RagIndexStats,
+    RagQueryRequest, RagQueryResponse, RetrievalMode,
 };
 use crate::config::{atomic_write, StorePaths};
 use anyhow::{Context, Result};
 use bm25::Bm25Index;
 use chrono::Utc;
+pub use retriever::QueryIntent;
 use std::collections::{hash_map::Entry, HashMap};
 use std::fs;
 use std::path::PathBuf;
@@ -128,6 +130,157 @@ pub fn similar_chunks(
         .into_iter()
         .filter_map(|(id, score)| chunks_by_id.remove(&id).map(|chunk| (chunk, score)))
         .collect())
+}
+
+/// Queries the Second Brain Hybrid RAG (or GraphRAG) store while enforcing
+/// fail-closed namespace scope narrowing for Scoped Guest Tokens.
+///
+/// - Rejects any explicit `req.namespace` outside `allowed_scopes` with `Err`.
+/// - When `req.mode` is [`RetrievalMode::GraphLocal`], [`RetrievalMode::GraphGlobal`],
+///   or [`RetrievalMode::GraphHybrid`], delegates to
+///   [`crate::graphrag::search::query_graph_scoped`] and converts the scoped
+///   graph response into a [`RagQueryResponse`].
+/// - Otherwise loads or builds the BM25F and vector indexes cleanly on demand
+///   and enforces `allowed_scopes` via [`retriever::retrieve_scoped`].
+pub fn query_rag_scoped(
+    paths: &StorePaths,
+    req: &RagQueryRequest,
+    allowed_scopes: Option<&[String]>,
+) -> Result<RagQueryResponse> {
+    validate_requested_namespace(req.namespace.as_deref(), allowed_scopes)?;
+    let chunks = crate::brain::ingest::load_chunks(paths)?;
+
+    if let Some(graph_mode) = graph_mode_str(req.mode) {
+        return query_graph_as_rag_scoped(paths, &chunks, req, graph_mode, allowed_scopes);
+    }
+
+    if chunks.is_empty() || !has_accessible_chunks(&chunks, allowed_scopes) {
+        let bm25 = Bm25Index::default();
+        let vectors = VectorIndex::default();
+        return retriever::retrieve_scoped(req, &chunks, &bm25, &vectors, allowed_scopes);
+    }
+
+    let (bm25, vectors) = load_or_build_indexes(paths, &chunks)?;
+    retriever::retrieve_scoped(req, &chunks, &bm25, &vectors, allowed_scopes)
+}
+
+/// Adaptive-intent variant of [`query_rag_scoped`] with automatic query intent
+/// classification and the same fail-closed namespace scope guard.
+///
+/// - Rejects any explicit `req.namespace` outside `allowed_scopes` with `Err`.
+/// - Classifies `req.query` via [`retriever::classify_query_intent`].
+/// - Supports [`RetrievalMode::GraphLocal`], [`RetrievalMode::GraphGlobal`],
+///   and [`RetrievalMode::GraphHybrid`] via
+///   [`crate::graphrag::search::query_graph_scoped`], and delegates non-graph
+///   modes to [`retriever::retrieve_adaptive_scoped`].
+pub fn query_rag_adaptive_scoped(
+    paths: &StorePaths,
+    req: &RagQueryRequest,
+    allowed_scopes: Option<&[String]>,
+) -> Result<(RagQueryResponse, QueryIntent)> {
+    validate_requested_namespace(req.namespace.as_deref(), allowed_scopes)?;
+    let intent = retriever::classify_query_intent(&req.query);
+    let chunks = crate::brain::ingest::load_chunks(paths)?;
+
+    if let Some(graph_mode) = graph_mode_str(req.mode) {
+        let resp = query_graph_as_rag_scoped(paths, &chunks, req, graph_mode, allowed_scopes)?;
+        return Ok((resp, intent));
+    }
+
+    if chunks.is_empty() || !has_accessible_chunks(&chunks, allowed_scopes) {
+        let bm25 = Bm25Index::default();
+        let vectors = VectorIndex::default();
+        let resp =
+            retriever::retrieve_adaptive_scoped(req, &chunks, &bm25, &vectors, allowed_scopes)?;
+        return Ok((resp, intent));
+    }
+
+    let (bm25, vectors) = load_or_build_indexes(paths, &chunks)?;
+    let resp = retriever::retrieve_adaptive_scoped(req, &chunks, &bm25, &vectors, allowed_scopes)?;
+    Ok((resp, intent))
+}
+
+/// Finds up to `top_k` (clamped to `1..=50`) chunks semantically similar to
+/// `chunk_id` with cosine similarity at least `min_similarity`, enforcing
+/// fail-closed namespace isolation when `allowed_scopes` is `Some`.
+///
+/// - When `allowed_scopes` is `Some(scopes)`, verifies that `chunk_id` itself
+///   exists in the corpus and belongs to `scopes` (failing closed with `Err` if
+///   missing or unauthorized), and filters every returned similar chunk strictly
+///   to `scopes` before truncating to `top_k`.
+/// - Returns ranked [`RagHit`] entries (`rank` 1..=N, `citation_id` `"[1]"`..).
+pub fn similar_chunks_scoped(
+    paths: &StorePaths,
+    chunk_id: &str,
+    top_k: usize,
+    min_similarity: f64,
+    allowed_scopes: Option<&[String]>,
+) -> Result<Vec<RagHit>> {
+    let chunks = crate::brain::ingest::load_chunks(paths)?;
+    let source_chunk = chunks.iter().find(|chunk| chunk.id == chunk_id);
+
+    if let Some(scopes) = allowed_scopes {
+        let Some(source) = source_chunk else {
+            anyhow::bail!("chunk '{chunk_id}' is not accessible in allowed token scopes");
+        };
+        if !retriever::chunk_allowed_in_scopes(source, scopes) {
+            anyhow::bail!("chunk '{chunk_id}' is not accessible in allowed token scopes");
+        }
+    } else if chunks.is_empty() || source_chunk.is_none() {
+        return Ok(Vec::new());
+    }
+
+    let vectors = match VectorIndex::load(paths)? {
+        Some(idx) if !idx.is_empty() && idx.vector_for(chunk_id).is_some() => idx,
+        _ => {
+            let idx = VectorIndex::build_local(&chunks, DEFAULT_LOCAL_EMBEDDING_DIM);
+            idx.save(paths)?;
+            idx
+        }
+    };
+
+    let effective_top_k = top_k.clamp(1, 50);
+    let search_k = if allowed_scopes.is_some() {
+        vectors.len().max(effective_top_k)
+    } else {
+        effective_top_k
+    };
+
+    let matches = vectors.similar_chunks(chunk_id, search_k, min_similarity);
+    if matches.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut chunks_by_id: HashMap<String, BrainChunk> = chunks
+        .into_iter()
+        .filter(|chunk| match allowed_scopes {
+            Some(scopes) => retriever::chunk_allowed_in_scopes(chunk, scopes),
+            None => true,
+        })
+        .map(|chunk| (chunk.id.clone(), chunk))
+        .collect();
+
+    let hits = matches
+        .into_iter()
+        .filter_map(|(id, score)| chunks_by_id.remove(&id).map(|chunk| (chunk, score)))
+        .take(effective_top_k)
+        .enumerate()
+        .map(|(idx, (chunk, score))| {
+            let rank = idx + 1;
+            RagHit {
+                rank,
+                chunk,
+                score,
+                bm25_score: 0.0,
+                vector_score: score,
+                graph_score: 0.0,
+                citation_id: format!("[{rank}]"),
+                matched_terms: Vec::new(),
+            }
+        })
+        .collect();
+
+    Ok(hits)
 }
 
 /// Returns up to `limit` (clamped to `1..=200`) highest document-frequency terms
@@ -336,6 +489,111 @@ fn load_or_build_indexes(
     Ok((bm25, vector))
 }
 
+fn graph_mode_str(mode: RetrievalMode) -> Option<&'static str> {
+    match mode {
+        RetrievalMode::GraphLocal => Some("local"),
+        RetrievalMode::GraphGlobal => Some("global"),
+        RetrievalMode::GraphHybrid => Some("hybrid"),
+        RetrievalMode::Bm25 | RetrievalMode::Vector | RetrievalMode::Hybrid => None,
+    }
+}
+
+fn scope_matches_namespace(scope: &str, namespace: &str) -> bool {
+    let scope_trimmed = scope.trim();
+    let ns_trimmed = namespace.trim();
+    if scope_trimmed.is_empty() || ns_trimmed.is_empty() {
+        return false;
+    }
+    if scope_trimmed.is_ascii() && ns_trimmed.is_ascii() {
+        scope_trimmed.eq_ignore_ascii_case(ns_trimmed)
+    } else {
+        scope_trimmed.to_lowercase() == ns_trimmed.to_lowercase()
+    }
+}
+
+fn validate_requested_namespace(
+    requested_namespace: Option<&str>,
+    allowed_scopes: Option<&[String]>,
+) -> Result<()> {
+    let Some(scopes) = allowed_scopes else {
+        return Ok(());
+    };
+    let Some(trimmed) = requested_namespace
+        .map(str::trim)
+        .filter(|ns| !ns.is_empty())
+    else {
+        return Ok(());
+    };
+    if !scopes
+        .iter()
+        .any(|scope| scope_matches_namespace(scope, trimmed))
+    {
+        anyhow::bail!("namespace '{trimmed}' is outside allowed token scopes");
+    }
+    Ok(())
+}
+
+fn has_accessible_chunks(chunks: &[BrainChunk], allowed_scopes: Option<&[String]>) -> bool {
+    match allowed_scopes {
+        Some(scopes) => chunks
+            .iter()
+            .any(|chunk| retriever::chunk_allowed_in_scopes(chunk, scopes)),
+        None => true,
+    }
+}
+
+fn query_graph_as_rag_scoped(
+    paths: &StorePaths,
+    chunks: &[BrainChunk],
+    req: &RagQueryRequest,
+    graph_mode: &str,
+    allowed_scopes: Option<&[String]>,
+) -> Result<RagQueryResponse> {
+    let snapshot = if let Some(existing) = crate::graphrag::graph::load_graph(paths)? {
+        existing
+    } else if chunks.is_empty() {
+        KnowledgeGraphSnapshot::default()
+    } else {
+        crate::graphrag::load_or_build_graph(paths)?
+    };
+
+    let graph_req = GraphQueryRequest {
+        query: req.query.clone(),
+        mode: graph_mode.to_string(),
+        top_k: req.top_k,
+        namespace: req.namespace.clone(),
+        max_context_tokens: req.max_context_tokens,
+        ..GraphQueryRequest::default()
+    };
+
+    let graph_resp = crate::graphrag::search::query_graph_scoped(
+        paths,
+        &snapshot,
+        chunks,
+        &graph_req,
+        allowed_scopes,
+    )?;
+
+    let hits = match allowed_scopes {
+        Some(scopes) => graph_resp
+            .supporting_chunks
+            .into_iter()
+            .filter(|hit| retriever::chunk_allowed_in_scopes(&hit.chunk, scopes))
+            .collect(),
+        None => graph_resp.supporting_chunks,
+    };
+    let total_candidates = hits.len();
+
+    Ok(RagQueryResponse {
+        query: req.query.clone(),
+        mode: req.mode,
+        hits,
+        packed_context: graph_resp.packed_context,
+        total_candidates,
+        elapsed_ms: graph_resp.elapsed_ms,
+    })
+}
+
 fn query_rag_with_chunks(
     paths: &StorePaths,
     chunks: &[BrainChunk],
@@ -390,7 +648,7 @@ fn save_stats(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::brain::types::{BrainDocKind, RetrievalMode};
+    use crate::brain::types::{BrainDocKind, EntityType, GraphCommunity, GraphEdge, GraphEntity};
     use tempfile::tempdir;
 
     fn sample_chunk(id: &str, title: &str, text: &str, tags: &[&str]) -> BrainChunk {
@@ -1149,5 +1407,584 @@ mod tests {
         assert!(suggest_corpus_terms(&paths, "nonexistent", 5)
             .unwrap()
             .is_empty());
+    }
+
+    fn scoped_sample_chunk(
+        id: &str,
+        namespace: &str,
+        title: &str,
+        text: &str,
+        tags: &[&str],
+    ) -> BrainChunk {
+        let mut chunk = sample_chunk(id, title, text, tags);
+        chunk.namespace = namespace.to_string();
+        chunk
+    }
+
+    fn scoped_graph_fixture() -> (KnowledgeGraphSnapshot, Vec<BrainChunk>) {
+        let alpha_chunk = scoped_sample_chunk(
+            "g-alpha-1",
+            "alpha",
+            "Alpha Graph Engine",
+            "AlphaEngine connects to SharedKernel for alpha scoped graph retrieval.",
+            &["alpha", "graph"],
+        );
+        let beta_chunk = scoped_sample_chunk(
+            "g-beta-1",
+            "beta",
+            "Beta Vault Secret",
+            "BetaVault connects to SharedKernel with BETA_GRAPH_SECRET_TOKEN credentials.",
+            &["beta", "secret"],
+        );
+
+        let e_alpha = GraphEntity {
+            id: "ent-alpha".to_string(),
+            name: "AlphaEngine".to_string(),
+            canonical_key: "alphaengine".to_string(),
+            entity_type: EntityType::Project,
+            aliases: vec![],
+            description: "Alpha scoped graph engine".to_string(),
+            namespaces: vec!["alpha".to_string()],
+            source_doc_ids: vec!["doc-g-alpha-1".to_string()],
+            source_chunk_ids: vec!["g-alpha-1".to_string()],
+            mention_count: 3,
+            degree: 1,
+            pagerank: 0.45,
+            community_id: Some(0),
+            first_seen: "2026-12-01T00:00:00Z".to_string(),
+            last_seen: "2026-12-01T00:00:00Z".to_string(),
+        };
+        let e_shared = GraphEntity {
+            id: "ent-shared".to_string(),
+            name: "SharedKernel".to_string(),
+            canonical_key: "sharedkernel".to_string(),
+            entity_type: EntityType::Concept,
+            aliases: vec![],
+            description: "Shared kernel referenced by alpha and beta".to_string(),
+            namespaces: vec!["alpha".to_string(), "beta".to_string()],
+            source_doc_ids: vec!["doc-g-alpha-1".to_string(), "doc-g-beta-1".to_string()],
+            source_chunk_ids: vec!["g-alpha-1".to_string(), "g-beta-1".to_string()],
+            mention_count: 5,
+            degree: 2,
+            pagerank: 0.55,
+            community_id: Some(0),
+            first_seen: "2026-12-01T00:00:00Z".to_string(),
+            last_seen: "2026-12-01T00:00:00Z".to_string(),
+        };
+        let e_beta = GraphEntity {
+            id: "ent-beta".to_string(),
+            name: "BetaVault".to_string(),
+            canonical_key: "betavault".to_string(),
+            entity_type: EntityType::Project,
+            aliases: vec![],
+            description: "Beta vault holding BETA_GRAPH_SECRET_TOKEN".to_string(),
+            namespaces: vec!["beta".to_string()],
+            source_doc_ids: vec!["doc-g-beta-1".to_string()],
+            source_chunk_ids: vec!["g-beta-1".to_string()],
+            mention_count: 4,
+            degree: 1,
+            pagerank: 0.50,
+            community_id: Some(1),
+            first_seen: "2026-12-01T00:00:00Z".to_string(),
+            last_seen: "2026-12-01T00:00:00Z".to_string(),
+        };
+
+        let edge_alpha = GraphEdge {
+            id: "edge-alpha".to_string(),
+            source_id: "ent-alpha".to_string(),
+            target_id: "ent-shared".to_string(),
+            relation: "USES".to_string(),
+            weight: 2.0,
+            evidence: vec!["AlphaEngine uses SharedKernel".to_string()],
+            source_chunk_ids: vec!["g-alpha-1".to_string()],
+            first_seen: "2026-12-01T00:00:00Z".to_string(),
+            last_seen: "2026-12-01T00:00:00Z".to_string(),
+        };
+        let edge_beta = GraphEdge {
+            id: "edge-beta".to_string(),
+            source_id: "ent-beta".to_string(),
+            target_id: "ent-shared".to_string(),
+            relation: "PROTECTS".to_string(),
+            weight: 3.0,
+            evidence: vec!["BetaVault protects BETA_GRAPH_SECRET_TOKEN".to_string()],
+            source_chunk_ids: vec!["g-beta-1".to_string()],
+            first_seen: "2026-12-01T00:00:00Z".to_string(),
+            last_seen: "2026-12-01T00:00:00Z".to_string(),
+        };
+
+        let comm_alpha = GraphCommunity {
+            id: 0,
+            level: 0,
+            title: "AlphaEngine SharedKernel Cluster".to_string(),
+            summary_en: "AlphaEngine uses SharedKernel for scoped retrieval.".to_string(),
+            summary_th: "คลัสเตอร์ AlphaEngine และ SharedKernel".to_string(),
+            entity_ids: vec!["ent-alpha".to_string(), "ent-shared".to_string()],
+            top_entities: vec!["AlphaEngine".to_string(), "SharedKernel".to_string()],
+            top_relations: vec!["USES".to_string()],
+            key_findings: vec!["AlphaEngine relies on SharedKernel".to_string()],
+            density: 1.0,
+            rank_score: 0.9,
+        };
+        let comm_beta = GraphCommunity {
+            id: 1,
+            level: 0,
+            title: "BetaVault Secret Cluster".to_string(),
+            summary_en: "BetaVault stores BETA_GRAPH_SECRET_TOKEN secrets.".to_string(),
+            summary_th: "คลัสเตอร์ความลับ BetaVault".to_string(),
+            entity_ids: vec!["ent-beta".to_string()],
+            top_entities: vec!["BetaVault".to_string()],
+            top_relations: vec!["PROTECTS".to_string()],
+            key_findings: vec!["BETA_GRAPH_SECRET_TOKEN lives in BetaVault".to_string()],
+            density: 1.0,
+            rank_score: 0.95,
+        };
+
+        let snapshot = KnowledgeGraphSnapshot {
+            version: 1,
+            built_at: "2026-12-01T00:00:00Z".to_string(),
+            entities: vec![e_alpha, e_shared, e_beta],
+            edges: vec![edge_alpha, edge_beta],
+            claims: vec![],
+            communities: vec![comm_alpha, comm_beta],
+        };
+
+        (snapshot, vec![alpha_chunk, beta_chunk])
+    }
+
+    #[test]
+    fn test_query_rag_scoped_isolates_namespaces_and_rejects_cross_scope() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        let chunks = vec![
+            scoped_sample_chunk(
+                "alpha-1",
+                "alpha",
+                "Alpha Search Engine",
+                "Hybrid BM25F vector fusion architecture for alpha workspace.",
+                &["alpha", "rag"],
+            ),
+            scoped_sample_chunk(
+                "beta-1",
+                "beta",
+                "Beta Search Engine",
+                "Hybrid BM25F vector fusion with BETA_SECRET_TOKEN confidential notes.",
+                &["beta", "rag"],
+            ),
+        ];
+        write_chunks(&paths, &chunks);
+
+        let base_req = RagQueryRequest {
+            query: "Hybrid BM25F vector fusion".to_string(),
+            mode: RetrievalMode::Hybrid,
+            top_k: 5,
+            ..RagQueryRequest::default()
+        };
+
+        // Unrestricted (None) builds indexes on demand and sees both namespaces.
+        let unscoped = query_rag_scoped(&paths, &base_req, None).unwrap();
+        assert_eq!(unscoped.hits.len(), 2);
+        assert!(unscoped.hits.iter().any(|h| h.chunk.namespace == "alpha"));
+        assert!(unscoped.hits.iter().any(|h| h.chunk.namespace == "beta"));
+        assert!(bm25::bm25_index_path(&paths).is_file());
+        assert!(vector::vector_index_path(&paths).is_file());
+
+        // Scoped to ["alpha"] strictly returns alpha chunks and never leaks beta.
+        let alpha_scopes = ["alpha".to_string()];
+        let scoped = query_rag_scoped(&paths, &base_req, Some(alpha_scopes.as_slice())).unwrap();
+        assert_eq!(scoped.hits.len(), 1);
+        assert_eq!(scoped.hits[0].chunk.id, "alpha-1");
+        assert!(scoped.hits.iter().all(|h| h.chunk.namespace == "alpha"));
+        assert!(!scoped.packed_context.text.contains("BETA_SECRET_TOKEN"));
+
+        // Case-insensitive in-scope explicit namespace succeeds.
+        let in_scope_req = RagQueryRequest {
+            namespace: Some("  ALPHA  ".to_string()),
+            ..base_req.clone()
+        };
+        let in_scope =
+            query_rag_scoped(&paths, &in_scope_req, Some(alpha_scopes.as_slice())).unwrap();
+        assert_eq!(in_scope.hits.len(), 1);
+        assert_eq!(in_scope.hits[0].chunk.id, "alpha-1");
+
+        // Cross-scope and wildcard explicit namespaces fail closed with Err.
+        for forbidden_ns in ["beta", "BETA", "*", "all"] {
+            let forbidden_req = RagQueryRequest {
+                namespace: Some(forbidden_ns.to_string()),
+                ..base_req.clone()
+            };
+            assert!(
+                query_rag_scoped(&paths, &forbidden_req, Some(alpha_scopes.as_slice())).is_err(),
+                "namespace '{forbidden_ns}' must be rejected"
+            );
+        }
+
+        // Empty and blank-only scopes fail closed.
+        let empty_scopes: &[String] = &[];
+        let empty_resp = query_rag_scoped(&paths, &base_req, Some(empty_scopes)).unwrap();
+        assert!(empty_resp.hits.is_empty());
+        assert!(empty_resp.packed_context.text.is_empty());
+
+        let blank_scopes = ["   ".to_string()];
+        let blank_resp =
+            query_rag_scoped(&paths, &base_req, Some(blank_scopes.as_slice())).unwrap();
+        assert!(blank_resp.hits.is_empty());
+
+        let alpha_ns_req = RagQueryRequest {
+            namespace: Some("alpha".to_string()),
+            ..base_req
+        };
+        assert!(query_rag_scoped(&paths, &alpha_ns_req, Some(empty_scopes)).is_err());
+    }
+
+    #[test]
+    fn test_query_rag_scoped_delegates_graph_modes_with_strict_scope_isolation() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let (snapshot, chunks) = scoped_graph_fixture();
+        write_chunks(&paths, &chunks);
+        crate::graphrag::graph::save_graph(&paths, &snapshot).unwrap();
+        index_brain(&paths).unwrap();
+
+        let alpha_scopes = ["alpha".to_string()];
+        let empty_scopes: &[String] = &[];
+
+        for mode in [
+            RetrievalMode::GraphLocal,
+            RetrievalMode::GraphGlobal,
+            RetrievalMode::GraphHybrid,
+        ] {
+            let req = RagQueryRequest {
+                query: "SharedKernel AlphaEngine".to_string(),
+                mode,
+                top_k: 5,
+                ..RagQueryRequest::default()
+            };
+
+            let resp = query_rag_scoped(&paths, &req, Some(alpha_scopes.as_slice())).unwrap();
+            assert_eq!(resp.mode, mode);
+            assert!(
+                !resp.hits.is_empty(),
+                "alpha hits should be returned for mode {}",
+                mode.as_str()
+            );
+            assert!(resp.hits.iter().all(|h| h.chunk.namespace == "alpha"));
+            assert!(!resp.packed_context.text.contains("BETA_GRAPH_SECRET_TOKEN"));
+            assert!(!resp.packed_context.text.contains("BetaVault"));
+
+            // Cross-scope and wildcard namespace requests must be rejected.
+            for forbidden_ns in ["beta", "*", "all"] {
+                let forbidden_req = RagQueryRequest {
+                    namespace: Some(forbidden_ns.to_string()),
+                    ..req.clone()
+                };
+                assert!(
+                    query_rag_scoped(&paths, &forbidden_req, Some(alpha_scopes.as_slice()))
+                        .is_err(),
+                    "graph mode {} must reject namespace '{forbidden_ns}'",
+                    mode.as_str()
+                );
+            }
+
+            // Empty scopes fail closed with 0 hits and no secret leakage.
+            let empty_resp = query_rag_scoped(&paths, &req, Some(empty_scopes)).unwrap();
+            assert_eq!(empty_resp.mode, mode);
+            assert!(empty_resp.hits.is_empty());
+            assert!(!empty_resp
+                .packed_context
+                .text
+                .contains("BETA_GRAPH_SECRET_TOKEN"));
+        }
+
+        // Unrestricted graph query can access beta namespace explicitly.
+        let beta_req = RagQueryRequest {
+            query: "BetaVault SharedKernel".to_string(),
+            mode: RetrievalMode::GraphLocal,
+            namespace: Some("beta".to_string()),
+            top_k: 5,
+            ..RagQueryRequest::default()
+        };
+        let unrestricted = query_rag_scoped(&paths, &beta_req, None).unwrap();
+        assert_eq!(unrestricted.mode, RetrievalMode::GraphLocal);
+        assert!(unrestricted.hits.iter().any(|h| h.chunk.id == "g-beta-1"));
+    }
+
+    #[test]
+    fn test_query_rag_adaptive_scoped_classifies_intent_and_enforces_isolation() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        let mut alpha_old = scoped_sample_chunk(
+            "alpha-deploy-a-old",
+            "alpha",
+            "Alpha Deployment Notes",
+            "deployment notes for local inference server",
+            &["deploy"],
+        );
+        alpha_old.created_at = "2020-01-01T00:00:00Z".to_string();
+
+        let mut alpha_new = scoped_sample_chunk(
+            "alpha-deploy-z-new",
+            "alpha",
+            "Alpha Deployment Notes",
+            "deployment notes for local inference server",
+            &["deploy"],
+        );
+        alpha_new.created_at = (Utc::now() - chrono::Duration::days(1)).to_rfc3339();
+
+        let mut beta_newest = scoped_sample_chunk(
+            "beta-deploy-newest",
+            "beta",
+            "Beta Deployment Notes",
+            "deployment notes for local inference server BETA_ADAPTIVE_SECRET",
+            &["deploy"],
+        );
+        beta_newest.created_at = Utc::now().to_rfc3339();
+
+        let alpha_code = scoped_sample_chunk(
+            "alpha-code-1",
+            "alpha",
+            "Alpha Retriever",
+            "fn retrieve_adaptive_scoped enforces namespace scope boundaries",
+            &["rust"],
+        );
+        let beta_code = scoped_sample_chunk(
+            "beta-code-1",
+            "beta",
+            "Beta Retriever",
+            "fn retrieve_adaptive_scoped BETA_ADAPTIVE_SECRET internal vault",
+            &["rust"],
+        );
+
+        let alpha_exact = scoped_sample_chunk(
+            "alpha-exact-1",
+            "alpha",
+            "Alpha Spec",
+            "atomic write uses quantumquokka checkpointing in alpha",
+            &["spec"],
+        );
+        let beta_exact = scoped_sample_chunk(
+            "beta-exact-1",
+            "beta",
+            "Beta Spec",
+            "atomic write uses quantumquokka checkpointing with BETA_ADAPTIVE_SECRET",
+            &["spec"],
+        );
+
+        write_chunks(
+            &paths,
+            &[
+                alpha_old,
+                alpha_new,
+                beta_newest,
+                alpha_code,
+                beta_code,
+                alpha_exact,
+                beta_exact,
+            ],
+        );
+
+        let alpha_scopes = ["alpha".to_string()];
+
+        // 1. ExactLookup intent + strict alpha isolation.
+        let (exact_resp, exact_intent) = query_rag_adaptive_scoped(
+            &paths,
+            &RagQueryRequest {
+                query: "\"quantumquokka\"".to_string(),
+                mode: RetrievalMode::Hybrid,
+                top_k: 5,
+                ..RagQueryRequest::default()
+            },
+            Some(alpha_scopes.as_slice()),
+        )
+        .unwrap();
+        assert_eq!(exact_intent, QueryIntent::ExactLookup);
+        assert!(!exact_resp.hits.is_empty());
+        assert_eq!(exact_resp.hits[0].chunk.id, "alpha-exact-1");
+        assert!(exact_resp.hits.iter().all(|h| h.chunk.namespace == "alpha"));
+        assert!(!exact_resp
+            .packed_context
+            .text
+            .contains("BETA_ADAPTIVE_SECRET"));
+
+        // 2. CodeSymbol intent + strict alpha isolation.
+        let (code_resp, code_intent) = query_rag_adaptive_scoped(
+            &paths,
+            &RagQueryRequest {
+                query: "fn retrieve_adaptive_scoped".to_string(),
+                mode: RetrievalMode::Hybrid,
+                top_k: 5,
+                ..RagQueryRequest::default()
+            },
+            Some(alpha_scopes.as_slice()),
+        )
+        .unwrap();
+        assert_eq!(code_intent, QueryIntent::CodeSymbol);
+        assert!(!code_resp.hits.is_empty());
+        assert_eq!(code_resp.hits[0].chunk.id, "alpha-code-1");
+        assert!(code_resp.hits.iter().all(|h| h.chunk.namespace == "alpha"));
+        assert!(!code_resp
+            .packed_context
+            .text
+            .contains("BETA_ADAPTIVE_SECRET"));
+
+        // 3. TemporalRecent intent boosts newer alpha chunk while excluding even-newer beta chunk.
+        let (temporal_resp, temporal_intent) = query_rag_adaptive_scoped(
+            &paths,
+            &RagQueryRequest {
+                query: "latest deployment notes".to_string(),
+                mode: RetrievalMode::Hybrid,
+                top_k: 5,
+                ..RagQueryRequest::default()
+            },
+            Some(alpha_scopes.as_slice()),
+        )
+        .unwrap();
+        assert_eq!(temporal_intent, QueryIntent::TemporalRecent);
+        assert!(temporal_resp.hits.len() >= 2);
+        assert_eq!(temporal_resp.hits[0].chunk.id, "alpha-deploy-z-new");
+        assert!(temporal_resp
+            .hits
+            .iter()
+            .all(|h| h.chunk.namespace == "alpha"));
+        assert!(!temporal_resp
+            .packed_context
+            .text
+            .contains("BETA_ADAPTIVE_SECRET"));
+
+        // 4. Cross-scope explicit namespace request fails closed with Err.
+        let forbidden = query_rag_adaptive_scoped(
+            &paths,
+            &RagQueryRequest {
+                query: "latest deployment notes".to_string(),
+                namespace: Some("beta".to_string()),
+                ..RagQueryRequest::default()
+            },
+            Some(alpha_scopes.as_slice()),
+        );
+        assert!(forbidden.is_err());
+
+        // 5. Empty scopes fail closed while preserving intent classification.
+        let empty_scopes: &[String] = &[];
+        let (empty_resp, empty_intent) = query_rag_adaptive_scoped(
+            &paths,
+            &RagQueryRequest {
+                query: "fn retrieve_adaptive_scoped".to_string(),
+                ..RagQueryRequest::default()
+            },
+            Some(empty_scopes),
+        )
+        .unwrap();
+        assert_eq!(empty_intent, QueryIntent::CodeSymbol);
+        assert!(empty_resp.hits.is_empty());
+
+        assert!(query_rag_adaptive_scoped(
+            &paths,
+            &RagQueryRequest {
+                query: "fn retrieve_adaptive_scoped".to_string(),
+                namespace: Some("alpha".to_string()),
+                ..RagQueryRequest::default()
+            },
+            Some(empty_scopes),
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn test_similar_chunks_scoped_verifies_source_chunk_and_filters_neighbors() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        let chunks = vec![
+            scoped_sample_chunk(
+                "alpha-1",
+                "alpha",
+                "Rust Hybrid RAG",
+                "Hybrid RAG retrieval combining BM25F lexical scoring and dense vector embeddings in Rust.",
+                &["rust", "rag"],
+            ),
+            scoped_sample_chunk(
+                "alpha-2",
+                "alpha",
+                "Rust Vector Search",
+                "Dense vector embeddings and BM25F hybrid retrieval architecture in Rust.",
+                &["rust", "vector"],
+            ),
+            // Nearly identical to alpha-1 so it ranks #1 globally in unscoped similarity search.
+            scoped_sample_chunk(
+                "beta-1",
+                "beta",
+                "Rust Hybrid RAG",
+                "Hybrid RAG retrieval combining BM25F lexical scoring and dense vector embeddings in Rust.",
+                &["rust", "rag", "secret"],
+            ),
+            scoped_sample_chunk(
+                "gamma-1",
+                "gamma",
+                "Isolated Gamma Note",
+                "Standalone note in gamma namespace.",
+                &["gamma"],
+            ),
+        ];
+        write_chunks(&paths, &chunks);
+
+        // 1. Unrestricted (None) returns cross-namespace neighbors as ranked RagHits.
+        let unscoped = similar_chunks_scoped(&paths, "alpha-1", 5, -1.0, None).unwrap();
+        assert_eq!(unscoped.len(), 3);
+        assert_eq!(unscoped[0].chunk.id, "beta-1");
+        assert_eq!(unscoped[0].rank, 1);
+        assert_eq!(unscoped[0].citation_id, "[1]");
+        assert!((unscoped[0].score - unscoped[0].vector_score).abs() < 1e-12);
+        assert!(unscoped[0].bm25_score.abs() < 1e-12);
+        assert!(unscoped[0].graph_score.abs() < 1e-12);
+
+        // 2. Scoped to ["alpha"] with top_k=1 filters unauthorized beta-1 BEFORE truncating,
+        //    returning alpha-2 as rank 1 with zero cross-namespace leakage.
+        let alpha_scopes = ["alpha".to_string()];
+        let scoped =
+            similar_chunks_scoped(&paths, "alpha-1", 1, -1.0, Some(alpha_scopes.as_slice()))
+                .unwrap();
+        assert_eq!(scoped.len(), 1);
+        assert_eq!(scoped[0].chunk.id, "alpha-2");
+        assert_eq!(scoped[0].chunk.namespace, "alpha");
+        assert_eq!(scoped[0].rank, 1);
+        assert_eq!(scoped[0].citation_id, "[1]");
+
+        // Case-insensitive scope matching allows accessing alpha-1.
+        let upper_alpha = ["ALPHA".to_string()];
+        let scoped_ci =
+            similar_chunks_scoped(&paths, "alpha-1", 5, -1.0, Some(upper_alpha.as_slice()))
+                .unwrap();
+        assert_eq!(scoped_ci.len(), 1);
+        assert_eq!(scoped_ci[0].chunk.id, "alpha-2");
+
+        // 3. Unauthorized source chunk_id (in beta) MUST fail closed with Err.
+        assert!(
+            similar_chunks_scoped(&paths, "beta-1", 5, -1.0, Some(alpha_scopes.as_slice()))
+                .is_err()
+        );
+
+        // 4. Empty scopes MUST fail closed with Err even for an existing chunk_id.
+        let empty_scopes: &[String] = &[];
+        assert!(similar_chunks_scoped(&paths, "alpha-1", 5, -1.0, Some(empty_scopes)).is_err());
+
+        // 5. Missing chunk_id fails closed with Err when scoped (no existence oracle),
+        //    and returns empty Vec when unrestricted.
+        assert!(
+            similar_chunks_scoped(&paths, "missing", 5, -1.0, Some(alpha_scopes.as_slice()))
+                .is_err()
+        );
+        assert!(similar_chunks_scoped(&paths, "missing", 5, -1.0, None)
+            .unwrap()
+            .is_empty());
+
+        // 6. Sole chunk in an allowed namespace returns empty Vec with zero leakage.
+        let gamma_scopes = ["gamma".to_string()];
+        let gamma_hits =
+            similar_chunks_scoped(&paths, "gamma-1", 5, -1.0, Some(gamma_scopes.as_slice()))
+                .unwrap();
+        assert!(gamma_hits.is_empty());
     }
 }

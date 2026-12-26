@@ -10,8 +10,8 @@ use tokio::sync::broadcast::error::RecvError;
 
 use panyaforge::brand;
 use panyaforge::cli_brain::{
-    run_brain_command, run_bridge_command, run_graph_command, run_rag_command, BrainCommand,
-    BridgeCommand, GraphCommand, RagCommand,
+    handle_corpus_command, run_brain_command, run_bridge_command, run_graph_command,
+    run_rag_command, BrainCommand, BridgeCommand, CorpusCommand, GraphCommand, RagCommand,
 };
 use panyaforge::collect;
 use panyaforge::config::{self, StorePaths};
@@ -345,6 +345,9 @@ enum Commands {
 
     /// Launch the interactive PanyaForge local web UI and HTTP/SSE API server
     Serve {
+        /// HTTP server bind host (e.g. 127.0.0.1 for local-only, 0.0.0.0 for VPS/LAN)
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
         /// HTTP server port
         #[arg(long, default_value_t = 7860)]
         port: u16,
@@ -382,6 +385,12 @@ enum Commands {
     Bridge {
         #[command(subcommand)]
         command: BridgeCommand,
+    },
+
+    /// Inspect Thai/multilingual Corpus Factory catalog, zero-taint License Gate, and OCR Forge tools
+    Corpus {
+        #[command(subcommand)]
+        command: CorpusCommand,
     },
 
     /// Print copy-paste MCP connection snippets for 12 AI clients (Claude, Codex, Cursor, Windsurf, Antigravity, etc.)
@@ -698,7 +707,11 @@ async fn main() -> Result<()> {
             limit,
             source,
         } => cmd_search(&paths, &query, limit, source.as_deref()),
-        Commands::Serve { port, no_open } => cmd_serve(paths, port, no_open).await,
+        Commands::Serve {
+            host,
+            port,
+            no_open,
+        } => cmd_serve(paths, &host, port, no_open).await,
         Commands::Show { no_open } => {
             paths.ensure_dirs()?;
             let open_browser = !no_open && !StorePaths::should_suppress_browser_open();
@@ -710,6 +723,7 @@ async fn main() -> Result<()> {
         Commands::Rag { command } => run_rag_command(&paths, command).await,
         Commands::Graph { command } => run_graph_command(&paths, command),
         Commands::Bridge { command } => run_bridge_command(&paths, command),
+        Commands::Corpus { command } => handle_corpus_command(&paths, command),
         Commands::McpConfig { client, port, json } => cmd_mcp_config(client.as_deref(), port, json),
         Commands::Mcp => {
             paths.ensure_dirs()?;
@@ -1717,16 +1731,79 @@ async fn cmd_hf(paths: &StorePaths, sub: HfCommands) -> Result<()> {
     }
 }
 
-async fn cmd_serve(paths: StorePaths, port: u16, no_open: bool) -> Result<()> {
+async fn cmd_serve(paths: StorePaths, host: &str, port: u16, no_open: bool) -> Result<()> {
     paths.ensure_dirs()?;
-    let open_browser = !no_open && !StorePaths::should_suppress_browser_open();
-    server::serve(paths, port, open_browser, Arc::new(ui::render_live_app))
+    let store_display = paths.root.display().to_string();
+    let master_token_set = panyaforge::brain::tokens::master_token_from_env().is_some();
+    let active_guest_tokens = panyaforge::brain::tokens::active_guest_tokens_count(&paths);
+    let renderer: server::HtmlRenderer = Arc::new(ui::render_live_app);
+    let (addr, listener, router) = server::bind_server_host(paths, host, port, renderer)
         .await
         .with_context(|| {
             format!(
-                "failed to start PanyaForge web UI on port {port} (try `--port <PORT>` if the port is already in use)"
+                "failed to start PanyaForge web UI on {host}:{port} (try `--port <PORT>` if the port is already in use)"
             )
+        })?;
+
+    let browse_url = if addr.ip().is_unspecified() {
+        if addr.is_ipv6() {
+            format!("http://[::1]:{}", addr.port())
+        } else {
+            format!("http://127.0.0.1:{}", addr.port())
+        }
+    } else {
+        format!("http://{addr}")
+    };
+    let auth_enabled = master_token_set || !addr.ip().is_loopback();
+    let auth_status = if auth_enabled {
+        if active_guest_tokens > 0 {
+            format!(
+                "enabled (master_token={master_token_set}, {active_guest_tokens} active guest token(s))"
+            )
+        } else if master_token_set {
+            "enabled (master token configured)".to_string()
+        } else {
+            "enabled (non-loopback bind; set PANYAFORGE_TOKEN or create a guest token)".to_string()
+        }
+    } else if active_guest_tokens > 0 {
+        format!("local-open (loopback; {active_guest_tokens} active guest token(s) accepted)")
+    } else {
+        "local-open (loopback; set PANYAFORGE_TOKEN to require Bearer auth)".to_string()
+    };
+
+    println!(
+        "{} ({}) v{}",
+        brand::APP_NAME,
+        brand::APP_NAME_TH,
+        brand::VERSION
+    );
+    println!("  Bound address:             {addr}");
+    println!("  Local UI / หน้าควบคุมในเครื่อง: {browse_url}");
+    println!("  Streamable HTTP MCP:       {browse_url}/mcp (discovery: {browse_url}/mcp/info)");
+    println!("  OpenAI RAG/GraphRAG Proxy: {browse_url}/v1/chat/completions");
+    println!("  Bearer auth:               {auth_status}");
+    println!("  Store / ที่เก็บข้อมูล:          {store_display}");
+    println!("  Press Ctrl-C to stop / กด Ctrl-C เพื่อหยุดเซิร์ฟเวอร์");
+
+    let open_browser = !no_open && !StorePaths::should_suppress_browser_open();
+    if open_browser {
+        if let Err(err) = open::that_detached(&browse_url) {
+            eprintln!("note: could not auto-open browser ({err}); open {browse_url} manually");
+        }
+    }
+
+    axum::serve(listener, router)
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+            println!(
+                "\nShutting down {} / กำลังปิดเซิร์ฟเวอร์...",
+                brand::APP_NAME
+            );
         })
+        .await
+        .context("HTTP server exited with error")?;
+
+    Ok(())
 }
 
 fn cmd_search(
@@ -1761,6 +1838,13 @@ fn cmd_doctor(paths: &StorePaths, as_json: bool) -> Result<()> {
         .get("prompts")
         .and_then(serde_json::Value::as_array)
         .map_or(0, Vec::len);
+    let excluded_folders = panyaforge::brain::list_excluded_folders(paths).map_or(0, |v| v.len());
+    let pending_drafts = panyaforge::brain::list_pending_drafts(paths, None).map_or(0, |v| v.len());
+    let active_guest_tokens = panyaforge::brain::tokens::active_guest_tokens_count(paths);
+    let master_token_set = panyaforge::brain::tokens::master_token_from_env().is_some();
+    let corpus_catalog_available = panyaforge::corpus::resolve_catalog_dir(None)
+        .and_then(|dir| panyaforge::corpus::load_catalog_summary(&dir).ok())
+        .is_some_and(|summary| summary.available);
 
     let prof = if paths.profile_json.is_file()
         || paths.sessions.is_dir()
@@ -1819,6 +1903,13 @@ fn cmd_doctor(paths: &StorePaths, as_json: bool) -> Result<()> {
             "local_models_bytes": local_models_bytes,
             "profile": prof,
             "second_brain": brain,
+            "governance": {
+                "excluded_folders": excluded_folders,
+                "pending_drafts": pending_drafts,
+                "active_guest_tokens": active_guest_tokens,
+                "master_token_set": master_token_set,
+                "corpus_catalog_available": corpus_catalog_available,
+            },
         });
         println!("{}", serde_json::to_string_pretty(&payload)?);
         return Ok(());
@@ -1987,6 +2078,15 @@ fn cmd_doctor(paths: &StorePaths, as_json: bool) -> Result<()> {
         brain.graph_entities,
         brain.graph_edges,
         brain.graph_communities
+    );
+    println!(
+        "Governance:     {excluded_folders} excluded folders, {pending_drafts} pending drafts, {active_guest_tokens} active guest tokens, master_token={}, corpus_catalog={}",
+        if master_token_set { "set" } else { "unset" },
+        if corpus_catalog_available {
+            "available"
+        } else {
+            "unavailable"
+        }
     );
     Ok(())
 }
@@ -2257,9 +2357,111 @@ mod tests {
             Cli::try_parse_from(["panyaforge", "serve", "--port", "7860", "--no-open"])
                 .expect("serve --port 7860 --no-open should parse");
         match serve_cli.command {
-            Commands::Serve { port, no_open } => {
+            Commands::Serve {
+                host,
+                port,
+                no_open,
+            } => {
+                assert_eq!(host, "127.0.0.1");
                 assert_eq!(port, 7860);
                 assert!(no_open);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cli_parses_serve_custom_host_and_port() {
+        let serve_cli = Cli::try_parse_from([
+            "panyaforge",
+            "serve",
+            "--host",
+            "0.0.0.0",
+            "--port",
+            "8765",
+        ])
+        .expect("serve --host 0.0.0.0 --port 8765 should parse");
+        match serve_cli.command {
+            Commands::Serve {
+                host,
+                port,
+                no_open,
+            } => {
+                assert_eq!(host, "0.0.0.0");
+                assert_eq!(port, 8765);
+                assert!(!no_open);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cli_parses_corpus_overview_json() {
+        let corpus_cli = Cli::try_parse_from(["panyaforge", "corpus", "overview", "--json"])
+            .expect("corpus overview --json should parse");
+        match corpus_cli.command {
+            Commands::Corpus { command } => {
+                let dbg = format!("{command:?}");
+                assert!(
+                    dbg.to_ascii_lowercase().contains("overview"),
+                    "expected Overview subcommand, got: {dbg}"
+                );
+                assert!(
+                    dbg.contains("json: true"),
+                    "expected json: true in parsed command, got: {dbg}"
+                );
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cli_parses_brain_start_json() {
+        let start_cli = Cli::try_parse_from(["panyaforge", "brain", "start", "--json"])
+            .expect("brain start --json should parse");
+        match start_cli.command {
+            Commands::Brain { command } => {
+                let dbg = format!("{command:?}");
+                assert!(
+                    dbg.to_ascii_lowercase().contains("start"),
+                    "expected Start subcommand, got: {dbg}"
+                );
+                assert!(
+                    dbg.contains("json: true"),
+                    "expected json: true in parsed command, got: {dbg}"
+                );
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cli_parses_brain_token_list_json() {
+        let token_cli = Cli::try_parse_from([
+            "panyaforge",
+            "brain",
+            "token",
+            "--action",
+            "list",
+            "--json",
+        ])
+        .expect("brain token --action list --json should parse");
+        match token_cli.command {
+            Commands::Brain { command } => {
+                let dbg = format!("{command:?}");
+                let lower = dbg.to_ascii_lowercase();
+                assert!(
+                    lower.contains("token"),
+                    "expected Token subcommand, got: {dbg}"
+                );
+                assert!(
+                    lower.contains("list"),
+                    "expected list action in parsed command, got: {dbg}"
+                );
+                assert!(
+                    dbg.contains("json: true"),
+                    "expected json: true in parsed command, got: {dbg}"
+                );
             }
             other => panic!("unexpected command: {other:?}"),
         }

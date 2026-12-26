@@ -7,8 +7,8 @@
 //! LLM URL against SSRF before forwarding.
 
 use crate::brain::types::{
-    BrainProxyChatRequest, BrainProxyMessage, GraphQueryRequest, PackedContext, RagQueryRequest,
-    RetrievalMode,
+    BrainChunk, BrainProxyChatRequest, BrainProxyMessage, GraphQueryRequest, PackedContext,
+    RagQueryRequest, RetrievalMode,
 };
 use crate::config::{truncate_chars, StorePaths};
 use crate::preprocess::quality::estimate_tokens;
@@ -724,11 +724,95 @@ pub fn resolve_mode_from_model_alias(
     }
 }
 
+fn scope_matches_namespace(scope: &str, namespace: &str) -> bool {
+    let scope_trimmed = scope.trim();
+    let ns_trimmed = namespace.trim();
+    if scope_trimmed.is_empty() || ns_trimmed.is_empty() {
+        return false;
+    }
+    if scope_trimmed.is_ascii() && ns_trimmed.is_ascii() {
+        scope_trimmed.eq_ignore_ascii_case(ns_trimmed)
+    } else {
+        scope_trimmed.to_lowercase() == ns_trimmed.to_lowercase()
+    }
+}
+
+/// Validate and normalize `allowed_scopes` and an optional `requested_namespace`
+/// for scoped guest requests, failing closed on empty/blank scopes or any
+/// requested namespace outside the allowlist.
+fn validate_proxy_scopes(
+    requested_namespace: Option<&str>,
+    allowed_scopes: &[String],
+) -> Result<(Vec<String>, Option<String>)> {
+    let normalized_scopes: Vec<String> = allowed_scopes
+        .iter()
+        .filter(|s| !s.chars().any(|c| c.is_control() || is_bidi_control(c)))
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+
+    if normalized_scopes.is_empty() {
+        bail!("forbidden scope: guest token has no allowed scopes");
+    }
+
+    let trimmed_ns = requested_namespace
+        .map(str::trim)
+        .filter(|ns| !ns.is_empty());
+
+    let effective_namespace = match trimmed_ns {
+        None => None,
+        Some(ns) => {
+            if let Some(canonical) = normalized_scopes
+                .iter()
+                .find(|scope| scope_matches_namespace(scope, ns))
+            {
+                Some(canonical.clone())
+            } else {
+                let safe_ns = redact_error_text(ns);
+                bail!("forbidden scope: namespace {safe_ns:?} is outside allowed token scopes");
+            }
+        }
+    };
+
+    Ok((normalized_scopes, effective_namespace))
+}
+
 /// Handle an OpenAI-compatible `/v1/chat/completions` request augmented with
 /// PanyaForge Second Brain RAG or GraphRAG retrieval.
 pub async fn handle_chat_completions(
     paths: &StorePaths,
     req: BrainProxyChatRequest,
+) -> Result<Value> {
+    handle_chat_completions_inner(paths, req, None).await
+}
+
+/// Handle an OpenAI-compatible `/v1/chat/completions` request strictly scoped
+/// to `allowed_scopes` for multi-tenant guest Bearer tokens.
+///
+/// - When `allowed_scopes` is `None`, delegates directly to
+///   [`handle_chat_completions`].
+/// - When `allowed_scopes` is `Some(scopes)`, fails closed on empty/blank
+///   `scopes` or any `req.namespace` outside `scopes`, and routes RAG /
+///   GraphRAG context retrieval through
+///   [`crate::rag::retriever::retrieve_scoped`] and
+///   [`crate::graphrag::search::query_graph_scoped`] so cross-tenant context
+///   can never leak into the augmented LLM prompt.
+pub async fn handle_chat_completions_scoped(
+    paths: &StorePaths,
+    req: BrainProxyChatRequest,
+    allowed_scopes: Option<&[String]>,
+) -> Result<Value> {
+    let Some(scopes) = allowed_scopes else {
+        return handle_chat_completions(paths, req).await;
+    };
+    handle_chat_completions_inner(paths, req, Some(scopes)).await
+}
+
+async fn handle_chat_completions_inner(
+    paths: &StorePaths,
+    req: BrainProxyChatRequest,
+    allowed_scopes: Option<&[String]>,
 ) -> Result<Value> {
     let started = Instant::now();
     if req.model.contains('\0') {
@@ -755,6 +839,15 @@ pub async fn handle_chat_completions(
     {
         bail!("chat completions \"namespace\" must not contain control or bidi characters");
     }
+
+    let (effective_scopes, effective_namespace) = match allowed_scopes {
+        Some(scopes) => {
+            let (normalized, ns) = validate_proxy_scopes(req.namespace.as_deref(), scopes)?;
+            (Some(normalized), ns)
+        }
+        None => (None, req.namespace.clone()),
+    };
+
     if req.messages.is_empty() {
         bail!("chat completions request must contain at least one message");
     }
@@ -813,19 +906,18 @@ pub async fn handle_chat_completions(
     let top_k = clamp_top_k(req.top_k);
     let max_context_tokens = clamp_max_context_tokens(req.max_context_tokens);
     let mode = resolve_mode_from_model_alias(&req.model, req.retrieval_mode);
-    let namespace = req.namespace.clone();
     let paths_owned = paths.clone();
 
-    let query_for_retrieval = query.clone();
+    let retrieval_params = ProxyRetrievalParams {
+        query: query.clone(),
+        mode,
+        namespace: effective_namespace,
+        top_k,
+        max_context_tokens,
+        allowed_scopes: effective_scopes,
+    };
     let packed = tokio::task::spawn_blocking(move || {
-        retrieve_packed_context(
-            &paths_owned,
-            &query_for_retrieval,
-            mode,
-            namespace,
-            top_k,
-            max_context_tokens,
-        )
+        retrieve_packed_context(&paths_owned, retrieval_params)
     })
     .await
     .context("Second Brain retrieval worker failed")??;
@@ -1050,14 +1142,60 @@ fn collapse_whitespace(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn retrieve_packed_context(
-    paths: &StorePaths,
-    query: &str,
+struct ProxyRetrievalParams {
+    query: String,
     mode: RetrievalMode,
     namespace: Option<String>,
     top_k: usize,
     max_context_tokens: usize,
+    allowed_scopes: Option<Vec<String>>,
+}
+
+fn load_or_build_rag_indexes(
+    paths: &StorePaths,
+    chunks: &[BrainChunk],
+) -> Result<(crate::rag::bm25::Bm25Index, crate::rag::vector::VectorIndex)> {
+    if chunks.is_empty() {
+        return Ok((
+            crate::rag::bm25::Bm25Index::default(),
+            crate::rag::vector::VectorIndex::default(),
+        ));
+    }
+
+    let bm25 = match crate::rag::bm25::Bm25Index::load(paths)? {
+        Some(idx) if idx.doc_count() > 0 => idx,
+        _ => {
+            let idx = crate::rag::bm25::Bm25Index::build(chunks);
+            idx.save(paths)?;
+            idx
+        }
+    };
+
+    let vectors = match crate::rag::vector::VectorIndex::load(paths)? {
+        Some(idx) if !idx.is_empty() => idx,
+        _ => {
+            let idx = crate::rag::vector::VectorIndex::build_local(chunks, DEFAULT_EMBEDDING_DIM);
+            idx.save(paths)?;
+            idx
+        }
+    };
+
+    Ok((bm25, vectors))
+}
+
+fn retrieve_packed_context(
+    paths: &StorePaths,
+    params: ProxyRetrievalParams,
 ) -> Result<PackedContext> {
+    let ProxyRetrievalParams {
+        query,
+        mode,
+        namespace,
+        top_k,
+        max_context_tokens,
+        allowed_scopes,
+    } = params;
+
     let graph_mode = match mode {
         RetrievalMode::GraphLocal => Some("local"),
         RetrievalMode::GraphGlobal => Some("global"),
@@ -1067,14 +1205,26 @@ fn retrieve_packed_context(
 
     if let Some(graph_mode) = graph_mode {
         let graph_req = GraphQueryRequest {
-            query: query.to_string(),
+            query,
             mode: graph_mode.to_string(),
             top_k,
             namespace,
             max_context_tokens,
             ..GraphQueryRequest::default()
         };
-        let resp = crate::graphrag::query_graphrag(paths, &graph_req)?;
+        let resp = if let Some(scopes) = allowed_scopes.as_deref() {
+            let snapshot = crate::graphrag::load_or_build_graph(paths)?;
+            let chunks = crate::brain::ingest::load_chunks(paths)?;
+            crate::graphrag::search::query_graph_scoped(
+                paths,
+                &snapshot,
+                &chunks,
+                &graph_req,
+                Some(scopes),
+            )?
+        } else {
+            crate::graphrag::query_graphrag(paths, &graph_req)?
+        };
         let mut packed = resp.packed_context;
         if packed.text.trim().is_empty() && !resp.synthesis_en.trim().is_empty() {
             packed.text = resp.synthesis_en;
@@ -1085,14 +1235,20 @@ fn retrieve_packed_context(
         Ok(packed)
     } else {
         let rag_req = RagQueryRequest {
-            query: query.to_string(),
+            query,
             mode,
             top_k,
             namespace,
             max_context_tokens,
             ..RagQueryRequest::default()
         };
-        let resp = crate::rag::query_rag(paths, &rag_req)?;
+        let resp = if let Some(scopes) = allowed_scopes.as_deref() {
+            let chunks = crate::brain::ingest::load_chunks(paths)?;
+            let (bm25, vectors) = load_or_build_rag_indexes(paths, &chunks)?;
+            crate::rag::retriever::retrieve_scoped(&rag_req, &chunks, &bm25, &vectors, Some(scopes))?
+        } else {
+            crate::rag::query_rag(paths, &rag_req)?
+        };
         Ok(resp.packed_context)
     }
 }
@@ -1197,6 +1353,12 @@ pub fn handle_embeddings_request(_paths: &StorePaths, req: Value) -> Result<Valu
     let model = match obj.remove("model") {
         None | Some(Value::Null) => DEFAULT_EMBEDDING_MODEL.to_string(),
         Some(Value::String(s)) => {
+            if s.contains('\0') {
+                bail!("embeddings \"model\" must not contain NUL bytes");
+            }
+            if s.chars().any(|c| c.is_control() || is_bidi_control(c)) {
+                bail!("embeddings \"model\" must not contain control or bidi characters");
+            }
             let trimmed = s.trim();
             if trimmed.is_empty() {
                 DEFAULT_EMBEDDING_MODEL.to_string()
@@ -3225,5 +3387,337 @@ mod tests {
         assert!(!prefix.contains("Ancient turn"));
         assert!(prefix.chars().count() >= FOLLOWUP_PREV_CONTEXT_MAX_CHARS);
         assert!(prefix.chars().count() <= FOLLOWUP_PREV_CONTEXT_MAX_CHARS + 4);
+    }
+
+    fn seed_two_tenant_brain(root: &std::path::Path) -> StorePaths {
+        let paths = StorePaths::from_root(root.join("panyaforge"));
+        paths.ensure_dirs().unwrap();
+
+        let docs_dir = root.join("docs");
+        fs::create_dir_all(&docs_dir).unwrap();
+
+        let alpha_path = docs_dir.join("alpha_runbook.md");
+        fs::write(
+            &alpha_path,
+            "# Alpha Runbook\n\n\
+             AlphaPhoenix uses AlphaCore and ArgonTelemetry for alpha deployment operations.\n\
+             AlphaCore depends on ArgonTelemetry for alpha runbook telemetry checks.\n",
+        )
+        .unwrap();
+
+        let beta_path = docs_dir.join("beta_secret.md");
+        fs::write(
+            &beta_path,
+            "# Beta Secret Vault\n\n\
+             BetaHydra uses BetaVault and SecretBetaCipher for beta deployment operations.\n\
+             BetaVault depends on SecretBetaCipher for beta runbook telemetry checks.\n",
+        )
+        .unwrap();
+
+        crate::brain::ingest::ingest_brain(
+            &paths,
+            &crate::brain::types::BrainIngestConfig {
+                namespace: "alpha".to_string(),
+                include_sessions: false,
+                include_memories: false,
+                include_ocr_asr: false,
+                paths: vec![alpha_path.to_string_lossy().into_owned()],
+                ..crate::brain::types::BrainIngestConfig::default()
+            },
+        )
+        .unwrap();
+
+        crate::brain::ingest::ingest_brain(
+            &paths,
+            &crate::brain::types::BrainIngestConfig {
+                namespace: "beta".to_string(),
+                include_sessions: false,
+                include_memories: false,
+                include_ocr_asr: false,
+                paths: vec![beta_path.to_string_lossy().into_owned()],
+                ..crate::brain::types::BrainIngestConfig::default()
+            },
+        )
+        .unwrap();
+
+        crate::rag::index_brain(&paths).unwrap();
+        crate::graphrag::build_graph_from_brain(&paths).unwrap();
+        paths
+    }
+
+    fn make_scoped_dry_run_req(
+        prompt: &str,
+        mode: RetrievalMode,
+        namespace: Option<&str>,
+    ) -> BrainProxyChatRequest {
+        BrainProxyChatRequest {
+            model: "panyaforge-brain".to_string(),
+            messages: vec![BrainProxyMessage {
+                role: "user".to_string(),
+                content: prompt.to_string(),
+            }],
+            temperature: None,
+            max_tokens: None,
+            upstream_base_url: None,
+            retrieval_mode: mode,
+            namespace: namespace.map(str::to_string),
+            top_k: 6,
+            max_context_tokens: 2_048,
+            dry_run: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn test_handle_chat_completions_scoped_injects_only_allowed_scope_context() {
+        let tmp = tempdir().unwrap();
+        let paths = seed_two_tenant_brain(tmp.path());
+        let alpha_scopes = vec!["alpha".to_string()];
+
+        // 1. Unrestricted (`allowed_scopes: None`) delegates to `handle_chat_completions`
+        //    and CAN retrieve beta tenant context (proving beta is indexed).
+        for mode in [RetrievalMode::Hybrid, RetrievalMode::GraphHybrid] {
+            let unrestricted = handle_chat_completions_scoped(
+                &paths,
+                make_scoped_dry_run_req("SecretBetaCipher BetaVault", mode, None),
+                None,
+            )
+            .await
+            .unwrap();
+            let content = unrestricted["choices"][0]["message"]["content"]
+                .as_str()
+                .unwrap();
+            assert!(
+                content.contains("SecretBetaCipher") || content.contains("BetaVault"),
+                "unrestricted mode {mode:?} should retrieve beta context, got: {content}"
+            );
+        }
+
+        // 2. Scoped guest (`Some(["alpha"])`) with omitted namespace injects ONLY alpha
+        //    context across RAG and GraphRAG modes and never leaks beta secrets.
+        for mode in [
+            RetrievalMode::Hybrid,
+            RetrievalMode::Bm25,
+            RetrievalMode::Vector,
+            RetrievalMode::GraphHybrid,
+            RetrievalMode::GraphLocal,
+            RetrievalMode::GraphGlobal,
+        ] {
+            let resp = handle_chat_completions_scoped(
+                &paths,
+                make_scoped_dry_run_req("deployment operations telemetry", mode, None),
+                Some(alpha_scopes.as_slice()),
+            )
+            .await
+            .unwrap();
+
+            let assistant_content = resp["choices"][0]["message"]["content"]
+                .as_str()
+                .unwrap();
+            let citations_json = resp["panyaforge_context"]["citations"].to_string();
+            let system_texts: String = resp["panyaforge_context"]["augmented_messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|m| m["role"] == "system")
+                .filter_map(|m| m["content"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+
+            for secret in ["BetaHydra", "BetaVault", "SecretBetaCipher", "beta_secret"] {
+                assert!(
+                    !assistant_content.contains(secret),
+                    "mode {mode:?} leaked {secret} in assistant content: {assistant_content}"
+                );
+                assert!(
+                    !system_texts.contains(secret),
+                    "mode {mode:?} leaked {secret} in system prompt: {system_texts}"
+                );
+                assert!(
+                    !citations_json.contains(secret),
+                    "mode {mode:?} leaked {secret} in citations: {citations_json}"
+                );
+            }
+
+            if matches!(
+                mode,
+                RetrievalMode::Hybrid
+                    | RetrievalMode::Bm25
+                    | RetrievalMode::Vector
+                    | RetrievalMode::GraphHybrid
+            ) {
+                assert!(
+                    assistant_content.contains("AlphaPhoenix")
+                        || assistant_content.contains("ArgonTelemetry"),
+                    "mode {mode:?} should inject allowed alpha context, got: {assistant_content}"
+                );
+                assert!(
+                    system_texts.contains("AlphaPhoenix")
+                        || system_texts.contains("ArgonTelemetry"),
+                    "mode {mode:?} should inject allowed alpha context in system prompt, got: {system_texts}"
+                );
+            }
+
+            // Direct probe for beta-only entity must never leak unqueried beta secrets.
+            let probe = handle_chat_completions_scoped(
+                &paths,
+                make_scoped_dry_run_req("BetaHydra", mode, None),
+                Some(alpha_scopes.as_slice()),
+            )
+            .await
+            .unwrap();
+            let probe_content = probe["choices"][0]["message"]["content"]
+                .as_str()
+                .unwrap();
+            let probe_citations = probe["panyaforge_context"]["citations"].to_string();
+            let probe_system: String = probe["panyaforge_context"]["augmented_messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|m| m["role"] == "system")
+                .filter_map(|m| m["content"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            for secret in ["BetaVault", "SecretBetaCipher", "beta_secret"] {
+                assert!(
+                    !probe_content.contains(secret),
+                    "probe in mode {mode:?} leaked {secret} in content: {probe_content}"
+                );
+                assert!(
+                    !probe_system.contains(secret),
+                    "probe in mode {mode:?} leaked {secret} in system prompt: {probe_system}"
+                );
+                assert!(
+                    !probe_citations.contains(secret),
+                    "probe in mode {mode:?} leaked {secret} in citations: {probe_citations}"
+                );
+            }
+        }
+
+        // 3. Explicit allowed namespace (case-insensitive) succeeds and stays isolated.
+        let explicit_ok = handle_chat_completions_scoped(
+            &paths,
+            make_scoped_dry_run_req("AlphaPhoenix ArgonTelemetry", RetrievalMode::Hybrid, Some("ALPHA")),
+            Some(alpha_scopes.as_slice()),
+        )
+        .await
+        .unwrap();
+        let explicit_content = explicit_ok["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap();
+        assert!(explicit_content.contains("AlphaPhoenix"));
+        assert!(!explicit_content.contains("SecretBetaCipher"));
+    }
+
+    #[tokio::test]
+    async fn test_handle_chat_completions_scoped_rejects_cross_scope_and_empty_scopes() {
+        let tmp = tempdir().unwrap();
+        let paths = seed_two_tenant_brain(tmp.path());
+        let alpha_scopes = vec!["alpha".to_string()];
+
+        // Cross-scope and wildcard/default namespaces outside token allowlist are rejected.
+        for unauthorized_ns in ["beta", "default", "*", "all", "alpha-2"] {
+            for mode in [RetrievalMode::Hybrid, RetrievalMode::GraphHybrid] {
+                let err = handle_chat_completions_scoped(
+                    &paths,
+                    make_scoped_dry_run_req("deployment operations", mode, Some(unauthorized_ns)),
+                    Some(alpha_scopes.as_slice()),
+                )
+                .await
+                .unwrap_err()
+                .to_string();
+                assert!(
+                    err.contains("forbidden scope") || err.contains("outside"),
+                    "expected forbidden scope error for namespace {unauthorized_ns:?} ({mode:?}), got: {err}"
+                );
+            }
+        }
+
+        // Empty or blank/control-only `allowed_scopes` fails closed even when namespace is omitted.
+        let empty_scopes: Vec<String> = Vec::new();
+        let blank_scopes = vec!["".to_string(), "   ".to_string()];
+        let ctrl_scopes = vec!["\0".to_string(), "\u{202E}".to_string()];
+
+        for scopes in [&empty_scopes, &blank_scopes, &ctrl_scopes] {
+            for ns in [None, Some("alpha")] {
+                for mode in [RetrievalMode::Hybrid, RetrievalMode::GraphHybrid] {
+                    let err = handle_chat_completions_scoped(
+                        &paths,
+                        make_scoped_dry_run_req("AlphaPhoenix", mode, ns),
+                        Some(scopes.as_slice()),
+                    )
+                    .await
+                    .unwrap_err()
+                    .to_string();
+                    assert!(
+                        err.contains("forbidden scope") && err.contains("no allowed scopes"),
+                        "expected fail-closed empty scope error for {scopes:?} (ns={ns:?}, mode={mode:?}), got: {err}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_handle_embeddings_request_rejects_control_nul_and_bidi_model() {
+        let tmp = tempdir().unwrap();
+        let paths = StorePaths::from_root(tmp.path().join("panyaforge"));
+        paths.ensure_dirs().unwrap();
+
+        // Clean models (including blank/trimmed) still succeed.
+        for (model, expected) in [
+            ("panyaforge-local-hash-256", "panyaforge-local-hash-256"),
+            ("  custom-embed-v1  ", "custom-embed-v1"),
+            ("   ", "panyaforge-local-hash-256"),
+            ("", "panyaforge-local-hash-256"),
+        ] {
+            let resp = handle_embeddings_request(
+                &paths,
+                json!({ "input": "valid text", "model": model }),
+            )
+            .unwrap();
+            assert_eq!(resp["model"], expected);
+        }
+
+        // NUL byte in `model` is rejected.
+        let nul_err = handle_embeddings_request(
+            &paths,
+            json!({ "input": "valid text", "model": "panyaforge-embed\0injected" }),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(nul_err.contains("model"), "unexpected error: {nul_err}");
+        assert!(nul_err.contains("NUL"), "unexpected error: {nul_err}");
+
+        // ASCII control, C1 control, and Unicode bidi characters in `model` are rejected
+        // (including leading/trailing `\r`, `\n`, `\t` that `.trim()` would otherwise hide).
+        for bad_model in [
+            "embed\x07bell",
+            "embed\x1b[31m",
+            "embed\x7fdel",
+            "embed\nline",
+            "embed\r\nheader",
+            "embed\ttab",
+            "\n",
+            "\t",
+            "embed\u{0085}nel",
+            "embed\u{061C}alm",
+            "embed\u{200E}lrm",
+            "embed\u{200F}rlm",
+            "embed\u{202A}lre",
+            "embed\u{202E}rlo",
+            "embed\u{2066}lri",
+            "embed\u{2069}pdi",
+        ] {
+            let err = handle_embeddings_request(
+                &paths,
+                json!({ "input": "valid text", "model": bad_model }),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(
+                err.contains("model") && err.contains("control or bidi"),
+                "expected control/bidi model rejection for {bad_model:?}, got: {err}"
+            );
+        }
     }
 }

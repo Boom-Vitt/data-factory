@@ -1,22 +1,42 @@
 pub mod chunker;
+pub mod exclude;
 pub mod ingest;
+pub mod learn;
 pub mod memory;
+pub mod start;
+pub mod tokens;
 pub mod types;
 
+pub use exclude::{
+    add_excluded_folder, is_path_excluded, list_excluded_folders, purge_excluded_from_brain,
+    remove_excluded_folder, ExcludePurgeReport,
+};
 pub use ingest::{
     detect_git_repo_context, ingest_brain, ingest_single_path, load_chunks, load_documents,
     prune_missing_file_docs, remove_memory_from_corpus, sync_memory_to_corpus,
 };
+pub use learn::{
+    approve_draft, draft_from_corrections_local, list_pending_drafts, reject_draft,
+    scan_corrections, DraftKind, LearnScanReport, LearningDraft,
+};
 pub use memory::{
     export_memories_markdown, find_potential_conflicts, forget, list_active_memories,
-    list_memories, list_namespaces, load_all_memories, memory_history, memory_stats, recall,
-    remember, remember_many, set_pinned, update_memory, MemoryConflict, MemoryNamespaceStats,
-    UpdateMemoryRequest,
+    list_active_memories_scoped, list_memories, list_namespaces, load_all_memories,
+    memory_history, memory_stats, recall, recall_scoped, remember, remember_many, set_pinned,
+    update_memory, verify_memory_quote, verify_quote_in_sources, MemoryConflict,
+    MemoryNamespaceStats, QuoteVerificationResult, UpdateMemoryRequest,
+};
+pub use start::{build_brain_start, BrainStartBriefing, BrainStartRequest, StandingRuleItem};
+pub use tokens::{
+    authenticate_request, create_guest_token, extract_bearer_token, list_guest_tokens,
+    narrow_scopes, revoke_guest_token, AuthContext, CreatedGuestToken, GuestTokenRecord,
+    TokenPermission,
 };
 
 use self::types::{
-    BrainChunk, BrainDocKind, BrainDocument, BrainIngestConfig, BrainOverview, BrainTimelineEntry,
-    KnowledgeGraphSnapshot, MemoryItem, RagIndexStats, RememberRequest,
+    BrainChunk, BrainDocKind, BrainDocument, BrainIngestConfig, BrainOverview,
+    BrainOverviewExtended, BrainOverviewGovernance, BrainTimelineEntry, KnowledgeGraphSnapshot,
+    MemoryItem, RagIndexStats, RememberRequest,
 };
 use crate::config::{atomic_write, truncate_chars, StorePaths};
 use anyhow::{bail, Context, Result};
@@ -71,6 +91,121 @@ pub fn brain_overview(paths: &StorePaths) -> Result<BrainOverview> {
     Ok(build_overview_from_parts(
         &memories, &documents, &chunks, rag_stats, graph,
     ))
+}
+
+/// Aggregate high-level counts and status across Second Brain memories, documents,
+/// chunks, Hybrid RAG index stats, and Knowledge Graph snapshot counts, strictly
+/// scoped to `allowed_scopes` when `Some`.
+///
+/// - When `allowed_scopes` is `None`, delegates to [`brain_overview`].
+/// - When `allowed_scopes` is `Some(scopes)`, filters memories, documents, and chunks
+///   to namespaces matching `scopes` (case-insensitive; empty `scopes` yields zero counts)
+///   and scopes Knowledge Graph counts to entities, edges, and communities backed by
+///   allowed document IDs.
+pub fn brain_overview_scoped(
+    paths: &StorePaths,
+    allowed_scopes: Option<&[String]>,
+) -> Result<BrainOverview> {
+    let Some(scopes) = allowed_scopes else {
+        return brain_overview(paths);
+    };
+
+    let allowed: HashSet<String> = scopes
+        .iter()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    if allowed.is_empty() {
+        return Ok(BrainOverview::default());
+    }
+
+    let memories: Vec<MemoryItem> = load_all_memories(paths)?
+        .into_iter()
+        .filter(|m| namespace_in_scopes(&m.namespace, &allowed))
+        .collect();
+    let documents: Vec<BrainDocument> = load_documents(paths)?
+        .into_iter()
+        .filter(|d| namespace_in_scopes(&d.namespace, &allowed))
+        .collect();
+
+    let mut chunks = Vec::new();
+    let mut disallowed_chunk_ids = HashSet::new();
+    for chunk in load_chunks(paths)? {
+        if namespace_in_scopes(&chunk.namespace, &allowed) {
+            chunks.push(chunk);
+        } else {
+            disallowed_chunk_ids.insert(chunk.id);
+        }
+    }
+
+    let rag_stats = if chunks.is_empty() {
+        None
+    } else {
+        crate::rag::load_stats(paths).map(|mut stats| {
+            stats.chunks_indexed = stats.chunks_indexed.min(chunks.len());
+            stats
+        })
+    };
+
+    let allowed_doc_ids: HashSet<&str> = documents
+        .iter()
+        .map(|d| d.id.as_str())
+        .chain(chunks.iter().map(|c| c.doc_id.as_str()))
+        .collect();
+    let allowed_chunk_ids: HashSet<&str> = chunks.iter().map(|c| c.id.as_str()).collect();
+    let disallowed_chunk_refs: HashSet<&str> =
+        disallowed_chunk_ids.iter().map(String::as_str).collect();
+
+    let graph = crate::graphrag::graph::load_graph(paths)?.and_then(|snapshot| {
+        filter_graph_for_scopes(
+            snapshot,
+            &allowed,
+            &allowed_doc_ids,
+            &allowed_chunk_ids,
+            &disallowed_chunk_refs,
+        )
+    });
+
+    Ok(build_overview_from_parts(
+        &memories, &documents, &chunks, rag_stats, graph,
+    ))
+}
+
+/// Aggregate high-level counts and status across Second Brain memories, documents,
+/// chunks, Hybrid RAG index stats, Knowledge Graph snapshot counts, and Round 3
+/// governance counters (`excluded_folders_count`, `pending_drafts_count`,
+/// `active_guest_tokens_count`).
+///
+/// - When `allowed_scopes` is `None` (local/master admin): populates governance
+///   counts accurately across excluded folders, pending drafts, and active
+///   (non-revoked, non-expired) guest tokens.
+/// - When `allowed_scopes` is `Some(_)` (scoped guest token): zeroes all
+///   governance counts (`BrainOverviewGovernance::default()`) so guest callers
+///   cannot enumerate admin excluded folders, pending drafts, or other guest tokens.
+pub fn brain_overview_extended(
+    paths: &StorePaths,
+    allowed_scopes: Option<&[String]>,
+) -> Result<BrainOverviewExtended> {
+    let overview = brain_overview_scoped(paths, allowed_scopes)?;
+    let governance = if allowed_scopes.is_none() {
+        let excluded_folders_count = list_excluded_folders(paths)?.len();
+        let pending_drafts_count = list_pending_drafts(paths, None)?.len();
+        let now = Utc::now();
+        let active_guest_tokens_count = list_guest_tokens(paths)?
+            .into_iter()
+            .filter(|rec| is_guest_token_active(rec, now))
+            .count();
+        BrainOverviewGovernance {
+            excluded_folders_count,
+            pending_drafts_count,
+            active_guest_tokens_count,
+        }
+    } else {
+        BrainOverviewGovernance::default()
+    };
+
+    Ok(overview.with_governance(governance))
 }
 
 /// One-call end-to-end Second Brain refresh: ingest -> Hybrid RAG index ->
@@ -647,6 +782,101 @@ fn matches_namespace(item_ns: &str, filter: Option<&str>) -> bool {
     }
 }
 
+fn namespace_in_scopes(item_ns: &str, allowed: &HashSet<String>) -> bool {
+    let normalized = item_ns.trim().to_lowercase();
+    !normalized.is_empty() && allowed.contains(&normalized)
+}
+
+fn filter_graph_for_scopes(
+    snapshot: KnowledgeGraphSnapshot,
+    allowed_scopes: &HashSet<String>,
+    allowed_doc_ids: &HashSet<&str>,
+    allowed_chunk_ids: &HashSet<&str>,
+    disallowed_chunk_ids: &HashSet<&str>,
+) -> Option<KnowledgeGraphSnapshot> {
+    let entities: Vec<_> = snapshot
+        .entities
+        .into_iter()
+        .filter(|entity| {
+            if !entity.source_doc_ids.is_empty() {
+                entity
+                    .source_doc_ids
+                    .iter()
+                    .any(|doc_id| allowed_doc_ids.contains(doc_id.as_str()))
+            } else if !entity.source_chunk_ids.is_empty() {
+                entity
+                    .source_chunk_ids
+                    .iter()
+                    .any(|chunk_id| allowed_chunk_ids.contains(chunk_id.as_str()))
+            } else {
+                entity
+                    .namespaces
+                    .iter()
+                    .any(|ns| namespace_in_scopes(ns, allowed_scopes))
+            }
+        })
+        .collect();
+
+    if entities.is_empty() {
+        return None;
+    }
+
+    let (edges, claims, communities) = {
+        let allowed_entity_ids: HashSet<&str> = entities.iter().map(|e| e.id.as_str()).collect();
+
+        let edges = snapshot
+            .edges
+            .into_iter()
+            .filter(|edge| {
+                if !allowed_entity_ids.contains(edge.source_id.as_str())
+                    || !allowed_entity_ids.contains(edge.target_id.as_str())
+                {
+                    return false;
+                }
+                if edge.source_chunk_ids.is_empty()
+                    || edge
+                        .source_chunk_ids
+                        .iter()
+                        .any(|cid| allowed_chunk_ids.contains(cid.as_str()))
+                {
+                    return true;
+                }
+                !edge
+                    .source_chunk_ids
+                    .iter()
+                    .any(|cid| disallowed_chunk_ids.contains(cid.as_str()))
+            })
+            .collect::<Vec<_>>();
+
+        let claims = snapshot
+            .claims
+            .into_iter()
+            .filter(|claim| allowed_entity_ids.contains(claim.subject_id.as_str()))
+            .collect::<Vec<_>>();
+
+        let communities = snapshot
+            .communities
+            .into_iter()
+            .filter(|comm| {
+                comm.entity_ids
+                    .iter()
+                    .any(|id| allowed_entity_ids.contains(id.as_str()))
+            })
+            .collect::<Vec<_>>();
+
+        (edges, claims, communities)
+    };
+
+    Some(KnowledgeGraphSnapshot {
+        version: snapshot.version,
+        built_at: snapshot.built_at,
+        entities,
+        edges,
+        claims,
+        communities,
+    })
+}
+
 fn effective_timestamp<'a>(updated_at: &'a str, created_at: &'a str) -> &'a str {
     let updated = updated_at.trim();
     if !updated.is_empty() {
@@ -660,6 +890,15 @@ fn parse_timestamp(ts: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(ts.trim())
         .ok()
         .map(|dt| dt.with_timezone(&Utc))
+}
+
+fn is_guest_token_active(rec: &GuestTokenRecord, now: DateTime<Utc>) -> bool {
+    if rec.revoked || rec.scopes.is_empty() {
+        return false;
+    }
+    rec.expires_at
+        .as_deref()
+        .is_none_or(|raw| parse_timestamp(raw).is_some_and(|exp| exp > now))
 }
 
 fn compare_entries_newest_first(a: &BrainTimelineEntry, b: &BrainTimelineEntry) -> Ordering {
@@ -1411,5 +1650,468 @@ mod tests {
         assert_eq!(load_all_memories(&paths).unwrap().len(), 1);
         assert_eq!(load_documents(&paths).unwrap().len(), 1);
         assert_eq!(load_chunks(&paths).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_brain_overview_scoped_enforces_strict_namespace_isolation() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        paths.ensure_dirs().unwrap();
+
+        let memories = [
+            sample_memory(
+                "m-work-1",
+                "work",
+                "claude",
+                true,
+                "2026-12-26T01:00:00Z",
+                "",
+                "Work architecture decision.",
+            ),
+            sample_memory(
+                "m-work-2",
+                "work",
+                "codex",
+                false,
+                "2026-12-26T02:00:00Z",
+                "",
+                "Work follow-up note.",
+            ),
+            sample_memory(
+                "m-personal-1",
+                "personal",
+                "user",
+                true,
+                "2026-12-26T03:00:00Z",
+                "",
+                "Personal weekend checklist.",
+            ),
+            sample_memory(
+                "m-secret-1",
+                "secret",
+                "internal-bot",
+                true,
+                "2026-12-26T04:00:00Z",
+                "",
+                "Secret payroll notes.",
+            ),
+        ];
+        write_jsonl_atomic(&memory::memories_file(&paths), &memories).unwrap();
+
+        let docs = [
+            sample_doc(
+                "d-work-1",
+                BrainDocKind::ObsidianNote,
+                "work",
+                "obsidian",
+                "2026-12-26T01:00:00Z",
+                "",
+                "Work design doc",
+            ),
+            sample_doc(
+                "d-work-2",
+                BrainDocKind::CodeFile,
+                "work",
+                "local_code",
+                "2026-12-26T02:00:00Z",
+                "",
+                "fn work() {}",
+            ),
+            sample_doc(
+                "d-personal-1",
+                BrainDocKind::Markdown,
+                "personal",
+                "notes",
+                "2026-12-26T03:00:00Z",
+                "",
+                "Personal journal",
+            ),
+            sample_doc(
+                "d-secret-1",
+                BrainDocKind::Markdown,
+                "secret",
+                "vault",
+                "2026-12-26T04:00:00Z",
+                "",
+                "Confidential vault entry",
+            ),
+        ];
+        write_jsonl_atomic(&ingest::documents_file(&paths), &docs).unwrap();
+
+        let chunks = [
+            sample_chunk("c-work-1", "d-work-1", "work", "obsidian"),
+            sample_chunk("c-work-2", "d-work-2", "work", "local_code"),
+            sample_chunk("c-work-3", "d-work-2", "work", "local_code"),
+            sample_chunk("c-personal-1", "d-personal-1", "personal", "notes"),
+            sample_chunk("c-secret-1", "d-secret-1", "secret", "vault"),
+        ];
+        write_jsonl_atomic(&ingest::chunks_file(&paths), &chunks).unwrap();
+        crate::rag::index_brain(&paths).unwrap();
+
+        let make_entity = |id: &str,
+                           name: &str,
+                           ns: &[&str],
+                           doc_ids: &[&str],
+                           chunk_ids: &[&str],
+                           comm: usize| GraphEntity {
+            id: id.to_string(),
+            name: name.to_string(),
+            canonical_key: name.to_lowercase(),
+            entity_type: EntityType::Concept,
+            aliases: Vec::new(),
+            description: String::new(),
+            namespaces: ns.iter().copied().map(str::to_string).collect(),
+            source_doc_ids: doc_ids.iter().copied().map(str::to_string).collect(),
+            source_chunk_ids: chunk_ids.iter().copied().map(str::to_string).collect(),
+            mention_count: 1,
+            degree: 1,
+            pagerank: 0.25,
+            community_id: Some(comm),
+            first_seen: "2026-12-26T01:00:00Z".to_string(),
+            last_seen: "2026-12-26T06:00:00Z".to_string(),
+        };
+
+        let make_edge = |id: &str, src: &str, dst: &str, rel: &str, chunk_ids: &[&str]| GraphEdge {
+            id: id.to_string(),
+            source_id: src.to_string(),
+            target_id: dst.to_string(),
+            relation: rel.to_string(),
+            weight: 1.0,
+            evidence: Vec::new(),
+            source_chunk_ids: chunk_ids.iter().copied().map(str::to_string).collect(),
+            first_seen: "2026-12-26T01:00:00Z".to_string(),
+            last_seen: "2026-12-26T06:00:00Z".to_string(),
+        };
+
+        let make_comm = |id: usize, title: &str, entity_ids: &[&str]| GraphCommunity {
+            id,
+            level: 0,
+            title: title.to_string(),
+            summary_en: title.to_string(),
+            summary_th: title.to_string(),
+            entity_ids: entity_ids.iter().copied().map(str::to_string).collect(),
+            top_entities: Vec::new(),
+            top_relations: Vec::new(),
+            key_findings: Vec::new(),
+            density: 1.0,
+            rank_score: 1.0,
+        };
+
+        let graph = KnowledgeGraphSnapshot {
+            version: 1,
+            built_at: "2026-12-26T06:00:00Z".to_string(),
+            entities: vec![
+                make_entity(
+                    "e-work-1",
+                    "WorkCore",
+                    &["work"],
+                    &["d-work-1"],
+                    &["c-work-1"],
+                    0,
+                ),
+                make_entity(
+                    "e-shared",
+                    "SharedLib",
+                    &["work", "secret"],
+                    &["d-work-2", "d-secret-1"],
+                    &["c-work-2", "c-secret-1"],
+                    0,
+                ),
+                make_entity(
+                    "e-personal-1",
+                    "PersonalNote",
+                    &["personal"],
+                    &["d-personal-1"],
+                    &["c-personal-1"],
+                    1,
+                ),
+                make_entity(
+                    "e-secret-1",
+                    "SecretVault",
+                    &["secret"],
+                    &["d-secret-1"],
+                    &["c-secret-1"],
+                    2,
+                ),
+            ],
+            edges: vec![
+                make_edge("edge-work", "e-work-1", "e-shared", "uses", &["c-work-1"]),
+                make_edge(
+                    "edge-secret",
+                    "e-shared",
+                    "e-secret-1",
+                    "stores_in",
+                    &["c-secret-1"],
+                ),
+                make_edge(
+                    "edge-secret-only-between-work-nodes",
+                    "e-work-1",
+                    "e-shared",
+                    "secret_link",
+                    &["c-secret-1"],
+                ),
+            ],
+            claims: Vec::new(),
+            communities: vec![
+                make_comm(0, "Work Cluster", &["e-work-1", "e-shared"]),
+                make_comm(1, "Personal Cluster", &["e-personal-1"]),
+                make_comm(2, "Secret Cluster", &["e-secret-1"]),
+            ],
+        };
+        crate::graphrag::graph::save_graph(&paths, &graph).unwrap();
+
+        // None delegates to unscoped overview.
+        let full = brain_overview_scoped(&paths, None).unwrap();
+        assert_eq!(full.memories_count, 4);
+        assert_eq!(full.pinned_memories, 3);
+        assert_eq!(full.documents_count, 4);
+        assert_eq!(full.chunks_count, 5);
+        assert_eq!(full.namespaces, vec!["personal", "secret", "work"]);
+        assert_eq!(full.rag_indexed_chunks, 5);
+        assert_eq!(full.graph_entities, 4);
+        assert_eq!(full.graph_edges, 3);
+        assert_eq!(full.graph_communities, 3);
+
+        // Single scope (case-insensitive): strict counts and zero cross-namespace leakage.
+        let work_scopes = ["WORK".to_string()];
+        let work = brain_overview_scoped(&paths, Some(&work_scopes)).unwrap();
+        assert_eq!(work.memories_count, 2);
+        assert_eq!(work.pinned_memories, 1);
+        assert_eq!(work.documents_count, 2);
+        assert_eq!(work.chunks_count, 3);
+        assert_eq!(work.namespaces, vec!["work"]);
+        assert_eq!(
+            work.connected_sources,
+            vec!["claude", "codex", "local_code", "obsidian"]
+        );
+        assert_eq!(work.rag_indexed_chunks, 3);
+        assert_eq!(work.graph_entities, 2);
+        assert_eq!(work.graph_edges, 1);
+        assert_eq!(work.graph_communities, 1);
+        assert_eq!(
+            work.last_graph_built_at.as_deref(),
+            Some("2026-12-26T06:00:00Z")
+        );
+
+        // Personal scope: completely isolated from work & secret.
+        let personal_scopes = ["personal".to_string()];
+        let personal = brain_overview_scoped(&paths, Some(&personal_scopes)).unwrap();
+        assert_eq!(personal.memories_count, 1);
+        assert_eq!(personal.pinned_memories, 1);
+        assert_eq!(personal.documents_count, 1);
+        assert_eq!(personal.chunks_count, 1);
+        assert_eq!(personal.namespaces, vec!["personal"]);
+        assert_eq!(personal.connected_sources, vec!["notes", "user"]);
+        assert_eq!(personal.rag_indexed_chunks, 1);
+        assert_eq!(personal.graph_entities, 1);
+        assert_eq!(personal.graph_edges, 0);
+        assert_eq!(personal.graph_communities, 1);
+
+        // Multi-scope: combines only allowed namespaces, never leaks "secret".
+        let combined_scopes = ["work".to_string(), "Personal".to_string()];
+        let combined = brain_overview_scoped(&paths, Some(&combined_scopes)).unwrap();
+        assert_eq!(combined.memories_count, 3);
+        assert_eq!(combined.pinned_memories, 2);
+        assert_eq!(combined.documents_count, 3);
+        assert_eq!(combined.chunks_count, 4);
+        assert_eq!(combined.namespaces, vec!["personal", "work"]);
+        assert_eq!(combined.graph_entities, 3);
+        assert_eq!(combined.graph_edges, 1);
+        assert_eq!(combined.graph_communities, 2);
+
+        // Empty or whitespace-only scopes yield strictly zero counts and no metadata leakage.
+        let empty_slice: &[String] = &[];
+        let blank_scopes = ["   ".to_string()];
+        for empty_scopes in [empty_slice, &blank_scopes[..]] {
+            let empty = brain_overview_scoped(&paths, Some(empty_scopes)).unwrap();
+            assert_eq!(empty.memories_count, 0);
+            assert_eq!(empty.pinned_memories, 0);
+            assert_eq!(empty.documents_count, 0);
+            assert_eq!(empty.chunks_count, 0);
+            assert!(empty.namespaces.is_empty());
+            assert!(empty.connected_sources.is_empty());
+            assert_eq!(empty.rag_indexed_chunks, 0);
+            assert_eq!(empty.rag_vocab_size, 0);
+            assert_eq!(empty.graph_entities, 0);
+            assert_eq!(empty.graph_edges, 0);
+            assert_eq!(empty.graph_communities, 0);
+            assert!(empty.last_indexed_at.is_none());
+            assert!(empty.last_graph_built_at.is_none());
+        }
+
+        // Unmatched scope also yields strictly zero counts and no leakage.
+        let unknown_scopes = ["unmatched-scope".to_string()];
+        let unknown = brain_overview_scoped(&paths, Some(&unknown_scopes)).unwrap();
+        assert_eq!(unknown.memories_count, 0);
+        assert_eq!(unknown.documents_count, 0);
+        assert_eq!(unknown.chunks_count, 0);
+        assert!(unknown.namespaces.is_empty());
+        assert!(unknown.connected_sources.is_empty());
+        assert_eq!(unknown.rag_indexed_chunks, 0);
+        assert_eq!(unknown.graph_entities, 0);
+        assert_eq!(unknown.graph_edges, 0);
+        assert_eq!(unknown.graph_communities, 0);
+        assert!(unknown.last_indexed_at.is_none());
+        assert!(unknown.last_graph_built_at.is_none());
+    }
+
+    #[test]
+    fn test_brain_overview_extended_populates_admin_governance_and_zeroes_for_guests() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        paths.ensure_dirs().unwrap();
+
+        // Empty store starts with zeroed governance counters.
+        let empty_admin = brain_overview_extended(&paths, None).unwrap();
+        assert_eq!(empty_admin.overview.memories_count, 0);
+        assert_eq!(empty_admin.governance, BrainOverviewGovernance::default());
+        assert!(!empty_admin.governance.has_active_controls());
+
+        // Seed scoped memories across work + secret namespaces.
+        let memories = [
+            sample_memory(
+                "m-ext-work-1",
+                "work",
+                "claude",
+                true,
+                "2026-12-26T01:00:00Z",
+                "",
+                "Work deployment checklist.",
+            ),
+            sample_memory(
+                "m-ext-work-2",
+                "work",
+                "codex",
+                false,
+                "2026-12-26T02:00:00Z",
+                "",
+                "Work testing convention.",
+            ),
+            sample_memory(
+                "m-ext-secret-1",
+                "secret",
+                "user",
+                true,
+                "2026-12-26T03:00:00Z",
+                "",
+                "Private financial notes.",
+            ),
+        ];
+        write_jsonl_atomic(&memory::memories_file(&paths), &memories).unwrap();
+
+        // Configure 2 excluded folders.
+        let excl_a = dir.path().join("private-a");
+        let excl_b = dir.path().join("private-b");
+        std::fs::create_dir_all(&excl_a).unwrap();
+        std::fs::create_dir_all(&excl_b).unwrap();
+        add_excluded_folder(&paths, &excl_a).unwrap();
+        add_excluded_folder(&paths, &excl_b).unwrap();
+
+        // Seed 2 pending learning drafts.
+        let drafts = [
+            LearningDraft {
+                id: "draft-1".to_string(),
+                key: "key-1".to_string(),
+                kind: DraftKind::Rule,
+                title: "Always run tests".to_string(),
+                content: "Always run cargo test before merging.".to_string(),
+                scope: "work".to_string(),
+                source: "claude:session-1".to_string(),
+                quote: "Always run cargo test before merging.".to_string(),
+                folder: None,
+                created_at: "2026-12-26T01:00:00Z".to_string(),
+            },
+            LearningDraft {
+                id: "draft-2".to_string(),
+                key: "key-2".to_string(),
+                kind: DraftKind::Lesson,
+                title: "Prefer atomic writes".to_string(),
+                content: "Use atomic_write for JSONL stores.".to_string(),
+                scope: "secret".to_string(),
+                source: "codex:session-2".to_string(),
+                quote: "Use atomic_write for JSONL stores.".to_string(),
+                folder: None,
+                created_at: "2026-12-26T02:00:00Z".to_string(),
+            },
+        ];
+        write_jsonl_atomic(&paths.brain.join("drafts.jsonl"), &drafts).unwrap();
+
+        // Seed 4 guest tokens: 2 active (no TTL + future TTL), 1 revoked, 1 expired.
+        create_guest_token(
+            &paths,
+            "active-no-ttl",
+            vec!["work".to_string()],
+            TokenPermission::ReadOnly,
+            None,
+        )
+        .unwrap();
+        create_guest_token(
+            &paths,
+            "active-future-ttl",
+            vec!["work".to_string()],
+            TokenPermission::ReadWrite,
+            Some(30),
+        )
+        .unwrap();
+        let revoked_tok = create_guest_token(
+            &paths,
+            "revoked-guest",
+            vec!["work".to_string()],
+            TokenPermission::ReadOnly,
+            None,
+        )
+        .unwrap();
+        assert!(revoke_guest_token(&paths, &revoked_tok.record.id).unwrap());
+
+        let mut records = list_guest_tokens(&paths).unwrap();
+        records.push(GuestTokenRecord {
+            id: "tok-expired00001".to_string(),
+            label: "expired-guest".to_string(),
+            token_prefix: "pf_tok_exp".to_string(),
+            token_sha256: "0".repeat(64),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+            created_at: "2020-01-01T00:00:00Z".to_string(),
+            expires_at: Some("2020-01-02T00:00:00Z".to_string()),
+            revoked: false,
+            last_used_at: None,
+        });
+        atomic_write(
+            &tokens::tokens_file(&paths),
+            serde_json::to_string_pretty(&records).unwrap().as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(list_guest_tokens(&paths).unwrap().len(), 4);
+
+        // Local / master admin (`None`) sees accurate governance counts.
+        let admin = brain_overview_extended(&paths, None).unwrap();
+        assert_eq!(admin.overview.memories_count, 3);
+        assert_eq!(admin.governance.excluded_folders_count, 2);
+        assert_eq!(admin.governance.pending_drafts_count, 2);
+        assert_eq!(admin.governance.active_guest_tokens_count, 2);
+        assert!(admin.governance.has_active_controls());
+
+        let admin_json: serde_json::Value = serde_json::to_value(&admin).unwrap();
+        assert_eq!(admin_json["memories_count"], 3);
+        assert_eq!(admin_json["excluded_folders_count"], 2);
+        assert_eq!(admin_json["pending_drafts_count"], 2);
+        assert_eq!(admin_json["active_guest_tokens_count"], 2);
+
+        // Restricted guest token (`Some(scopes)`) gets scoped overview and strictly zeroed governance.
+        let guest_scopes = ["work".to_string()];
+        let guest = brain_overview_extended(&paths, Some(&guest_scopes)).unwrap();
+        assert_eq!(guest.overview.memories_count, 2);
+        assert_eq!(guest.overview.namespaces, ["work"]);
+        assert_eq!(guest.governance, BrainOverviewGovernance::default());
+        assert_eq!(guest.governance.excluded_folders_count, 0);
+        assert_eq!(guest.governance.pending_drafts_count, 0);
+        assert_eq!(guest.governance.active_guest_tokens_count, 0);
+        assert!(!guest.governance.has_active_controls());
+
+        // Empty guest scope list also gets strictly zeroed overview and governance.
+        let empty_scopes: &[String] = &[];
+        let empty_guest = brain_overview_extended(&paths, Some(empty_scopes)).unwrap();
+        assert_eq!(empty_guest.overview.memories_count, 0);
+        assert_eq!(empty_guest.governance, BrainOverviewGovernance::default());
     }
 }

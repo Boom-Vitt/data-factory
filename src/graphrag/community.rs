@@ -1,5 +1,5 @@
 use crate::brain::types::{
-    GraphClaim, GraphCommunity, GraphEdge, GraphEntity, KnowledgeGraphSnapshot,
+    BrainChunk, GraphClaim, GraphCommunity, GraphEdge, GraphEntity, KnowledgeGraphSnapshot,
 };
 use crate::rag::tokenizer::tokenize;
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,7 @@ const MAX_SUPER_CHILD_TITLES: usize = 4;
 const TOP_HEALTH_HUBS: usize = 5;
 const MAX_GROWING_HUBS: usize = 10;
 const MAX_COMMUNITY_KEYWORDS: usize = 50;
+const MAX_SCOPED_COMMUNITIES: usize = 100;
 const MAX_TOP_ENTITIES: usize = 8;
 const MAX_TOP_RELATIONS: usize = 6;
 const MAX_KEY_FINDINGS: usize = 6;
@@ -711,6 +712,54 @@ pub fn rank_communities_for_query(
         .take(limit)
         .map(|(idx, _)| communities[idx].clone())
         .collect()
+}
+
+fn finite_rank_score(value: f64) -> f64 {
+    if value.is_finite() {
+        value
+    } else {
+        f64::NEG_INFINITY
+    }
+}
+
+/// Summarize and rank communities strictly within `allowed_scopes` (fail-closed).
+///
+/// Returns an empty vector if `allowed_scopes` is empty or `top_k == 0`.
+/// Narrows `snapshot` via [`crate::graphrag::search::filter_snapshot_by_scopes`]
+/// so unauthorized entities, edges, claims, and cross-scope community summaries
+/// cannot leak. When `query` is non-empty, ranks the narrowed communities via
+/// [`rank_communities_for_query`]; otherwise sorts deterministically by finite
+/// `rank_score` descending then `id` ascending and truncates to `top_k.min(100)`.
+pub fn summarize_scoped_communities(
+    snapshot: &KnowledgeGraphSnapshot,
+    chunks: &[BrainChunk],
+    allowed_scopes: &[String],
+    query: Option<&str>,
+    top_k: usize,
+) -> Vec<GraphCommunity> {
+    if allowed_scopes.is_empty() || top_k == 0 {
+        return Vec::new();
+    }
+
+    let limit = top_k.min(MAX_SCOPED_COMMUNITIES);
+    let scoped =
+        crate::graphrag::search::filter_snapshot_by_scopes(snapshot, chunks, allowed_scopes);
+    if scoped.communities.is_empty() {
+        return Vec::new();
+    }
+
+    if let Some(q) = query.map(str::trim).filter(|q| !q.is_empty()) {
+        return rank_communities_for_query(&scoped.communities, q, limit);
+    }
+
+    let mut communities = scoped.communities;
+    communities.sort_by(|a, b| {
+        finite_rank_score(b.rank_score)
+            .total_cmp(&finite_rank_score(a.rank_score))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    communities.truncate(limit);
+    communities
 }
 
 /// Structural and topical evolution diff between two knowledge graph snapshots.
@@ -2045,7 +2094,7 @@ fn field_overlap_score(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::brain::types::EntityType;
+    use crate::brain::types::{BrainDocKind, EntityType};
 
     fn make_entity(id: &str, name: &str, pagerank: f64, degree: usize) -> GraphEntity {
         GraphEntity {
@@ -3275,5 +3324,418 @@ mod tests {
         // Community with only empty descriptions/names returns empty safely even for limit == 0.
         assert!(extract_community_keywords(&snap, 1, 0).is_empty());
         assert!(extract_community_keywords(&snap, 1, 10).is_empty());
+    }
+
+    fn make_scoped_chunk(id: &str, doc_id: &str, namespace: &str, text: &str) -> BrainChunk {
+        BrainChunk {
+            id: id.to_string(),
+            doc_id: doc_id.to_string(),
+            doc_title: format!("Doc {doc_id}"),
+            kind: BrainDocKind::Markdown,
+            namespace: namespace.to_string(),
+            source: format!("{namespace}/{doc_id}.md"),
+            source_path: None,
+            section: String::new(),
+            chunk_index: 0,
+            total_chunks: 1,
+            text: text.to_string(),
+            token_estimate: 16,
+            char_start: 0,
+            char_end: text.len(),
+            tags: Vec::new(),
+            created_at: "2026-12-26T00:00:00Z".to_string(),
+            content_hash: String::new(),
+        }
+    }
+
+    fn make_scoped_entity(
+        id: &str,
+        name: &str,
+        namespace: &str,
+        doc_id: &str,
+        chunk_id: &str,
+        pagerank: f64,
+    ) -> GraphEntity {
+        let mut entity = make_entity(id, name, pagerank, 2);
+        entity.namespaces = vec![namespace.to_string()];
+        entity.source_doc_ids = vec![doc_id.to_string()];
+        entity.source_chunk_ids = vec![chunk_id.to_string()];
+        entity
+    }
+
+    fn build_scoped_alpha_beta_fixture() -> (KnowledgeGraphSnapshot, Vec<BrainChunk>) {
+        let chunks = vec![
+            make_scoped_chunk(
+                "chunk-alpha-1",
+                "doc-alpha-1",
+                "alpha",
+                "AlphaRouter routes traffic to AlphaCache.",
+            ),
+            make_scoped_chunk(
+                "chunk-alpha-2",
+                "doc-alpha-2",
+                "alpha",
+                "AlphaCache speeds up alpha analytics.",
+            ),
+            make_scoped_chunk(
+                "chunk-beta-1",
+                "doc-beta-1",
+                "beta",
+                "BetaVault stores SecretLedger keys privately.",
+            ),
+        ];
+
+        let e_alpha_1 = make_scoped_entity(
+            "e-alpha-1",
+            "AlphaRouter",
+            "alpha",
+            "doc-alpha-1",
+            "chunk-alpha-1",
+            0.35,
+        );
+        let e_alpha_2 = make_scoped_entity(
+            "e-alpha-2",
+            "AlphaCache",
+            "alpha",
+            "doc-alpha-2",
+            "chunk-alpha-2",
+            0.25,
+        );
+        let mut e_beta = make_scoped_entity(
+            "e-beta-secret",
+            "BetaVault",
+            "beta",
+            "doc-beta-1",
+            "chunk-beta-1",
+            0.40,
+        );
+        e_beta.aliases = vec!["SecretLedger".to_string()];
+
+        let mut ed_alpha = make_edge("ed-alpha", "e-alpha-1", "e-alpha-2", "routes_to", 2.0);
+        ed_alpha.source_chunk_ids = vec!["chunk-alpha-1".to_string()];
+
+        let mut ed_cross = make_edge("ed-cross", "e-alpha-1", "e-beta-secret", "leaks_to", 2.0);
+        ed_cross.source_chunk_ids = vec!["chunk-beta-1".to_string()];
+
+        let mixed_comm = GraphCommunity {
+            id: 0,
+            level: 0,
+            title: "AlphaRouter & BetaVault".to_string(),
+            summary_en: "AlphaRouter connects to BetaVault in beta.".to_string(),
+            summary_th: "AlphaRouter เชื่อมต่อกับ BetaVault ใน beta".to_string(),
+            entity_ids: vec!["e-alpha-1".to_string(), "e-beta-secret".to_string()],
+            top_entities: vec!["AlphaRouter".to_string(), "BetaVault".to_string()],
+            top_relations: vec!["routes_to".to_string(), "leaks_to".to_string()],
+            key_findings: vec![
+                "AlphaRouter caches requests".to_string(),
+                "BetaVault stores SecretLedger keys".to_string(),
+            ],
+            density: 0.7,
+            rank_score: 0.70,
+        };
+
+        let beta_only_comm = GraphCommunity {
+            id: 1,
+            level: 0,
+            title: "BetaVault SecretLedger".to_string(),
+            summary_en: "Private BetaVault ledger.".to_string(),
+            summary_th: "คลังลับ BetaVault".to_string(),
+            entity_ids: vec!["e-beta-secret".to_string()],
+            top_entities: vec!["BetaVault".to_string()],
+            top_relations: vec!["protects".to_string()],
+            key_findings: vec!["SecretLedger belongs only to beta".to_string()],
+            density: 0.9,
+            rank_score: 0.99,
+        };
+
+        let alpha_only_comm = GraphCommunity {
+            id: 2,
+            level: 0,
+            title: "AlphaRouter & AlphaCache".to_string(),
+            summary_en: "AlphaRouter coordinates AlphaCache.".to_string(),
+            summary_th: "AlphaRouter ทำงานร่วมกับ AlphaCache".to_string(),
+            entity_ids: vec!["e-alpha-1".to_string(), "e-alpha-2".to_string()],
+            top_entities: vec!["AlphaRouter".to_string(), "AlphaCache".to_string()],
+            top_relations: vec!["routes_to".to_string()],
+            key_findings: vec!["AlphaRouter reduces latency via AlphaCache".to_string()],
+            density: 0.8,
+            rank_score: 0.85,
+        };
+
+        let snapshot = KnowledgeGraphSnapshot {
+            version: 1,
+            built_at: "2026-12-26T00:00:00Z".to_string(),
+            entities: vec![e_alpha_1, e_alpha_2, e_beta],
+            edges: vec![ed_alpha, ed_cross],
+            claims: Vec::new(),
+            communities: vec![mixed_comm, beta_only_comm, alpha_only_comm],
+        };
+
+        (snapshot, chunks)
+    }
+
+    #[test]
+    fn summarize_scoped_communities_blocks_cross_scope_entity_and_summary_leakage() {
+        let (snapshot, chunks) = build_scoped_alpha_beta_fixture();
+        let scopes = ["ALPHA".to_string()];
+
+        let unscoped_query = summarize_scoped_communities(&snapshot, &chunks, &scopes, None, 10);
+        let ids: Vec<usize> = unscoped_query.iter().map(|c| c.id).collect();
+        assert_eq!(ids, [2, 0]);
+
+        let secret_query = summarize_scoped_communities(
+            &snapshot,
+            &chunks,
+            &scopes,
+            Some("BetaVault SecretLedger"),
+            10,
+        );
+        assert_eq!(secret_query.len(), 2);
+
+        for list in [&unscoped_query, &secret_query] {
+            for comm in list {
+                assert_ne!(comm.id, 1, "beta-only community must never be returned");
+                assert!(comm.entity_ids.iter().all(|id| id != "e-beta-secret"));
+                assert!(comm.top_entities.iter().all(|name| name != "BetaVault"));
+                assert!(comm.top_relations.iter().all(|rel| rel != "leaks_to"));
+                for text in [&comm.title, &comm.summary_en, &comm.summary_th] {
+                    let lower = text.to_lowercase();
+                    assert!(!lower.contains("betavault"));
+                    assert!(!lower.contains("secretledger"));
+                    assert!(!lower.contains("beta"));
+                }
+                for finding in &comm.key_findings {
+                    let lower = finding.to_lowercase();
+                    assert!(!lower.contains("betavault"));
+                    assert!(!lower.contains("secretledger"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn summarize_scoped_communities_sorts_deterministically_and_caps_top_k() {
+        let chunks = [make_scoped_chunk(
+            "chunk-alpha-1",
+            "doc-alpha-1",
+            "alpha",
+            "Alpha community benchmark.",
+        )];
+        let entity = make_scoped_entity(
+            "e-alpha-1",
+            "AlphaNode",
+            "alpha",
+            "doc-alpha-1",
+            "chunk-alpha-1",
+            0.5,
+        );
+
+        let make_scored = |id: usize, rank_score: f64| -> GraphCommunity {
+            let mut comm = make_community(id, &format!("Alpha-{id}"), &["e-alpha-1"]);
+            comm.rank_score = rank_score;
+            comm
+        };
+
+        let snapshot = KnowledgeGraphSnapshot {
+            version: 1,
+            built_at: "2026-12-26T00:00:00Z".to_string(),
+            entities: vec![entity.clone()],
+            edges: Vec::new(),
+            claims: Vec::new(),
+            communities: vec![
+                make_scored(5, f64::NAN),
+                make_scored(4, f64::INFINITY),
+                make_scored(3, 0.8),
+                make_scored(1, 0.8),
+                make_scored(2, 0.95),
+                make_scored(6, 0.0),
+            ],
+        };
+
+        let scopes = ["alpha".to_string()];
+        let ordered = summarize_scoped_communities(&snapshot, &chunks, &scopes, None, 10);
+        let ordered_ids: Vec<usize> = ordered.iter().map(|c| c.id).collect();
+        assert_eq!(ordered_ids, [2, 1, 3, 6, 4, 5]);
+
+        let blank_query =
+            summarize_scoped_communities(&snapshot, &chunks, &scopes, Some("   "), 10);
+        let blank_ids: Vec<usize> = blank_query.iter().map(|c| c.id).collect();
+        assert_eq!(blank_ids, ordered_ids);
+
+        let truncated = summarize_scoped_communities(&snapshot, &chunks, &scopes, None, 3);
+        let truncated_ids: Vec<usize> = truncated.iter().map(|c| c.id).collect();
+        assert_eq!(truncated_ids, [2, 1, 3]);
+
+        // Verify top_k > 100 is capped at 100.
+        let many_communities: Vec<GraphCommunity> = (0..105_usize)
+            .map(|i| make_scored(i, (i as f64) / 100.0))
+            .collect();
+        let large_snapshot = KnowledgeGraphSnapshot {
+            version: 1,
+            built_at: "2026-12-26T00:00:00Z".to_string(),
+            entities: vec![entity],
+            edges: Vec::new(),
+            claims: Vec::new(),
+            communities: many_communities,
+        };
+        let capped = summarize_scoped_communities(&large_snapshot, &chunks, &scopes, None, 150);
+        assert_eq!(capped.len(), 100);
+        assert_eq!(capped[0].id, 104);
+        assert_eq!(capped[99].id, 5);
+    }
+
+    #[test]
+    fn summarize_scoped_communities_fails_closed_on_empty_scopes_and_zero_top_k() {
+        let (snapshot, chunks) = build_scoped_alpha_beta_fixture();
+        let alpha_scopes = ["alpha".to_string()];
+        let blank_scopes = [String::new(), "   ".to_string()];
+        let unknown_scopes = ["gamma".to_string()];
+
+        assert!(summarize_scoped_communities(&snapshot, &chunks, &[], None, 5).is_empty());
+        assert!(
+            summarize_scoped_communities(&snapshot, &chunks, &[], Some("AlphaRouter"), 5)
+                .is_empty()
+        );
+        assert!(summarize_scoped_communities(&snapshot, &chunks, &blank_scopes, None, 5).is_empty());
+        assert!(
+            summarize_scoped_communities(&snapshot, &chunks, &unknown_scopes, None, 5).is_empty()
+        );
+        assert!(summarize_scoped_communities(&snapshot, &chunks, &alpha_scopes, None, 0).is_empty());
+        assert!(summarize_scoped_communities(
+            &snapshot,
+            &chunks,
+            &alpha_scopes,
+            Some("AlphaRouter"),
+            0,
+        )
+        .is_empty());
+        assert!(summarize_scoped_communities(&snapshot, &[], &alpha_scopes, None, 5).is_empty());
+    }
+
+    #[test]
+    fn summarize_scoped_communities_ranks_thai_query_within_narrowed_scope() {
+        let chunks = [
+            make_scoped_chunk(
+                "chunk-th-alpha-1",
+                "doc-th-alpha-1",
+                "alpha",
+                "ระบบเซิร์ฟเวอร์ Rust Axum ประสิทธิภาพสูง",
+            ),
+            make_scoped_chunk(
+                "chunk-th-alpha-2",
+                "doc-th-alpha-2",
+                "alpha",
+                "กราฟความรู้และการค้นหาภาษาไทยสำหรับเอกสาร",
+            ),
+            make_scoped_chunk(
+                "chunk-th-beta-1",
+                "doc-th-beta-1",
+                "beta",
+                "ความลับเบต้า กราฟความรู้ภาษาไทยเฉพาะภายใน",
+            ),
+        ];
+
+        let e_srv = make_scoped_entity(
+            "e-th-srv",
+            "RustAxum",
+            "alpha",
+            "doc-th-alpha-1",
+            "chunk-th-alpha-1",
+            0.40,
+        );
+        let e_kg = make_scoped_entity(
+            "e-th-kg",
+            "กราฟความรู้",
+            "alpha",
+            "doc-th-alpha-2",
+            "chunk-th-alpha-2",
+            0.20,
+        );
+        let e_beta_th = make_scoped_entity(
+            "e-th-beta",
+            "ความลับเบต้า",
+            "beta",
+            "doc-th-beta-1",
+            "chunk-th-beta-1",
+            0.50,
+        );
+
+        let comm_srv = GraphCommunity {
+            id: 0,
+            level: 0,
+            title: "RustAxum Server".to_string(),
+            summary_en: "High-throughput Rust Axum HTTP server.".to_string(),
+            summary_th: "ระบบเซิร์ฟเวอร์ Rust Axum ประสิทธิภาพสูง".to_string(),
+            entity_ids: vec!["e-th-srv".to_string()],
+            top_entities: vec!["RustAxum".to_string()],
+            top_relations: Vec::new(),
+            key_findings: vec!["RustAxum handles concurrent API requests".to_string()],
+            density: 0.8,
+            rank_score: 0.90,
+        };
+
+        let comm_thai_kg = GraphCommunity {
+            id: 1,
+            level: 0,
+            title: "กราฟความรู้ภาษาไทย".to_string(),
+            summary_en: "Thai knowledge graph and bilingual retrieval.".to_string(),
+            summary_th: "ระบบกราฟความรู้และการค้นหาภาษาไทยในขอบเขต alpha".to_string(),
+            entity_ids: vec!["e-th-kg".to_string()],
+            top_entities: vec!["กราฟความรู้".to_string()],
+            top_relations: Vec::new(),
+            key_findings: vec!["กราฟความรู้ช่วยค้นหาเอกสารภาษาไทยได้แม่นยำ".to_string()],
+            density: 0.7,
+            rank_score: 0.40,
+        };
+
+        let comm_beta_secret = GraphCommunity {
+            id: 2,
+            level: 0,
+            title: "กราฟความรู้ภาษาไทย ความลับเบต้า".to_string(),
+            summary_en: "Private beta Thai knowledge graph.".to_string(),
+            summary_th: "ข้อมูลความลับเบต้าของกราฟความรู้ภาษาไทย".to_string(),
+            entity_ids: vec!["e-th-beta".to_string()],
+            top_entities: vec!["ความลับเบต้า".to_string()],
+            top_relations: Vec::new(),
+            key_findings: vec!["ความลับเบต้าห้ามรั่วไหลข้ามขอบเขต".to_string()],
+            density: 0.95,
+            rank_score: 0.99,
+        };
+
+        let snapshot = KnowledgeGraphSnapshot {
+            version: 1,
+            built_at: "2026-12-26T00:00:00Z".to_string(),
+            entities: vec![e_srv, e_kg, e_beta_th],
+            edges: Vec::new(),
+            claims: Vec::new(),
+            communities: vec![comm_srv, comm_thai_kg, comm_beta_secret],
+        };
+
+        let scopes = ["alpha".to_string()];
+        let ranked = summarize_scoped_communities(
+            &snapshot,
+            &chunks,
+            &scopes,
+            Some("กราฟความรู้ ภาษาไทย"),
+            2,
+        );
+        assert_eq!(ranked.len(), 2);
+        assert_eq!(ranked[0].id, 1);
+        assert_eq!(ranked[1].id, 0);
+        for comm in &ranked {
+            assert_ne!(comm.id, 2);
+            assert!(!comm.title.contains("ความลับเบต้า"));
+            assert!(!comm.summary_th.contains("ความลับเบต้า"));
+        }
+
+        let top_one = summarize_scoped_communities(
+            &snapshot,
+            &chunks,
+            &scopes,
+            Some("กราฟความรู้ ภาษาไทย"),
+            1,
+        );
+        assert_eq!(top_one.len(), 1);
+        assert_eq!(top_one[0].id, 1);
     }
 }

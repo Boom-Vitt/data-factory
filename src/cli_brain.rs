@@ -7,14 +7,14 @@ use crate::brain::types::{
     RetrievalMode,
 };
 use crate::config::{atomic_write, truncate_chars, StorePaths};
-use crate::{brain, bridge, graphrag, rag};
+use crate::{brain, bridge, corpus, graphrag, rag};
 use anyhow::{bail, Context, Result};
 use clap::Subcommand;
 use serde::Serialize;
 use serde_json::json;
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const SNIPPET_MAX_CHARS: usize = 180;
 
@@ -234,6 +234,131 @@ pub enum BrainCommand {
         #[arg(long)]
         namespace: Option<String>,
         /// Emit tag counts as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Build a scoped, injection-safe Second Brain session-start briefing
+    Start {
+        /// Optional current task description used to rank relevant lessons and bug fixes
+        #[arg(long)]
+        task: Option<String>,
+        /// Optional scope/namespace filter (defaults to "default")
+        #[arg(long)]
+        scope: Option<String>,
+        /// Optional output language ("en" or "th"; auto-detected from task if omitted)
+        #[arg(long)]
+        lang: Option<String>,
+        /// Maximum number of standing rules to include (clamped to 1..=30)
+        #[arg(long)]
+        max_rules: Option<usize>,
+        /// Optional token budget (128..=2000) to also render a compact system-prompt preamble
+        #[arg(long)]
+        compact_tokens: Option<usize>,
+        /// Emit briefing as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Scan collected sessions for user corrections and draft standing rules/lessons offline
+    Learn {
+        /// Maximum number of unseen correction candidates to scan
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// Persist drafted rules/lessons to brain/drafts.jsonl (default is dry-run)
+        #[arg(long)]
+        commit: bool,
+        /// Emit scan report as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Review pending learning drafts (list, approve, reject, export, clear)
+    Review {
+        /// Action: list, approve, reject, export, clear
+        #[arg(long, default_value = "list")]
+        action: String,
+        /// Draft ID (required for approve and reject)
+        #[arg(long)]
+        id: Option<String>,
+        /// Optional scope/namespace filter (for list, export, clear)
+        #[arg(long)]
+        scope: Option<String>,
+        /// Optional edited title when approving a draft
+        #[arg(long)]
+        title: Option<String>,
+        /// Optional edited content when approving a draft
+        #[arg(long)]
+        content: Option<String>,
+        /// Render Thai checklist when exporting drafts
+        #[arg(long)]
+        thai: bool,
+        /// Emit result as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Verify a verbatim quote or audit all memory quotes against Second Brain sources
+    VerifyQuote {
+        /// Memory ID whose stored quote/content should be verified
+        #[arg(long)]
+        memory_id: Option<String>,
+        /// Raw verbatim quote to verify directly against allowed sources
+        #[arg(long)]
+        quote: Option<String>,
+        /// Optional source hint (document ID, path, or session) when verifying a raw quote
+        #[arg(long)]
+        source: Option<String>,
+        /// Audit all active memories carrying a stored quote
+        #[arg(long)]
+        audit_all: bool,
+        /// Emit verification result as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Manage excluded folders (list, add, remove, or deep purge everywhere)
+    Exclude {
+        /// Folder path to add, remove, or purge (lists excluded folders when omitted)
+        folder: Option<String>,
+        /// Remove the folder from the exclusion list
+        #[arg(long)]
+        remove: bool,
+        /// Add the folder to the exclusion list and purge derived docs, chunks, RAG entries, and drafts
+        #[arg(long)]
+        purge: bool,
+        /// Emit result as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Manage scoped guest bearer tokens for remote/MCP access (list, create, revoke, rotate)
+    Token {
+        /// Action: list, create, revoke, rotate
+        #[arg(long, default_value = "list")]
+        action: String,
+        /// Human-readable token label (required for create; fallback target for revoke/rotate)
+        #[arg(long)]
+        label: Option<String>,
+        /// Allowed scope/namespace for a created token (repeatable)
+        #[arg(long)]
+        scope: Vec<String>,
+        /// Grant read-write permission instead of read-only when creating a token
+        #[arg(long)]
+        read_write: bool,
+        /// Optional expiry TTL in days (1..=3650) when creating a token
+        #[arg(long)]
+        ttl_days: Option<u32>,
+        /// Token ID (for revoke or rotate)
+        #[arg(long)]
+        id: Option<String>,
+        /// Emit result as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Import legacy NoseKnows plain-Markdown notes into the Second Brain corpus
+    IngestNoseknows {
+        /// Explicit NoseKnows directory path (defaults to ~/.noseknows when omitted)
+        #[arg(long)]
+        path: Option<String>,
+        /// Disable secret/PII redaction during NoseKnows ingestion
+        #[arg(long)]
+        no_redact: bool,
+        /// Emit ingestion report as JSON
         #[arg(long)]
         json: bool,
     },
@@ -519,6 +644,98 @@ pub enum BridgeCommand {
         #[arg(long, default_value_t = 300)]
         max_per_format: usize,
         /// Emit suite export report as JSON
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum CorpusCommand {
+    /// Inspect local Corpus Factory / Thai OCR Forge tools and catalog status overview
+    Overview {
+        /// Optional repository or catalog directory path (auto-detected when omitted)
+        #[arg(long)]
+        dir: Option<String>,
+        /// Emit overview as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Search approved zero-taint datasets in the corpus catalog
+    Catalog {
+        /// Optional Thai or English search query
+        #[arg(long)]
+        query: Option<String>,
+        /// Optional category filter (e.g. thai_ocr, coding, legal)
+        #[arg(long)]
+        category: Option<String>,
+        /// Optional license tier / bucket filter (e.g. free_commercial, free_sharealike)
+        #[arg(long)]
+        license_tier: Option<String>,
+        /// Optional minimum quality score filter
+        #[arg(long)]
+        min_quality: Option<f64>,
+        /// Maximum number of matching datasets to return (clamped to 1..=200)
+        #[arg(long, default_value_t = 25)]
+        limit: usize,
+        /// Optional repository or catalog directory path (auto-detected when omitted)
+        #[arg(long)]
+        dir: Option<String>,
+        /// Emit search results as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Evaluate a dataset license against PanyaForge's zero-taint distillation & training safety gate
+    LicenseCheck {
+        /// Dataset identifier or name
+        #[arg(long)]
+        dataset: String,
+        /// Raw license identifier (e.g. Apache-2.0, MIT, CC-BY-SA-4.0, CC-BY-NC-4.0)
+        #[arg(long)]
+        license: String,
+        /// Optional audit notes or provenance description
+        #[arg(long)]
+        notes: Option<String>,
+        /// Allow ShareAlike/copyleft datasets for weight fine-tuning
+        #[arg(long)]
+        allow_share_alike: bool,
+        /// Allow NonCommercial/research-only datasets
+        #[arg(long)]
+        allow_non_commercial: bool,
+        /// Evaluate for retrieval/RAG-only usage instead of weight fine-tuning
+        #[arg(long)]
+        rag_only: bool,
+        /// Emit license decision as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Build a safe execution plan (or dry-run preview) for upstream Python Corpus Factory tools
+    Plan {
+        /// Action: scrape, harvest, thai-ocr, distillation, catalog-sync, evolve
+        action: String,
+        /// Optional staging directory path passed to factory.py
+        #[arg(long)]
+        staging_dir: Option<String>,
+        /// Optional synthetic Thai OCR image count (1..=50000; used by thai-ocr)
+        #[arg(long)]
+        synth_count: Option<usize>,
+        /// Optional rows harvested per dataset (1..=10000; used by harvest)
+        #[arg(long)]
+        rows_per_dataset: Option<usize>,
+        /// Confirm outbound network execution (required for scrape, harvest, thai-ocr, evolve)
+        #[arg(long)]
+        yes: bool,
+        /// Emit execution plan as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Import staged Thai OCR JSONL manifests into the local PanyaForge OCR store
+    ImportOcr {
+        /// Staging directory containing OCR JSONL manifests
+        staging_dir: String,
+        /// Maximum number of deduplicated OCR rows to import (clamped to 1..=50000)
+        #[arg(long, default_value_t = 5000)]
+        max_rows: usize,
+        /// Emit import report as JSON
         #[arg(long)]
         json: bool,
     },
@@ -993,6 +1210,519 @@ pub fn run_brain_command(paths: &StorePaths, cmd: BrainCommand) -> Result<()> {
             }
             for (idx, (tag, count)) in tags.iter().enumerate() {
                 println!("{}. {tag} ({count})", idx + 1);
+            }
+            Ok(())
+        }
+        BrainCommand::Start {
+            task,
+            scope,
+            lang,
+            max_rules,
+            compact_tokens,
+            json,
+        } => {
+            let req = brain::start::BrainStartRequest {
+                task,
+                scope,
+                allowed_scopes: None,
+                lang,
+                max_rules,
+            };
+            let briefing = brain::start::build_brain_start(paths, &req)?;
+            let compact_prompt = compact_tokens
+                .map(|budget| brain::start::render_compact_system_prompt(&briefing, budget));
+            if json {
+                if let Some(prompt) = compact_prompt {
+                    let mut value = serde_json::to_value(&briefing)?;
+                    if let Some(obj) = value.as_object_mut() {
+                        obj.insert("compact_prompt".to_string(), json!(prompt));
+                    }
+                    return print_json(&value);
+                }
+                return print_json(&briefing);
+            }
+            if let Some(prompt) = compact_prompt {
+                println!("{prompt}");
+            } else {
+                println!("{}", briefing.rendered_markdown);
+            }
+            Ok(())
+        }
+        BrainCommand::Learn {
+            limit,
+            commit,
+            json,
+        } => {
+            let dry_run = !commit;
+            let report = brain::learn::draft_from_corrections_local(paths, limit, dry_run)?;
+            if json {
+                return print_json(&json!({
+                    "dry_run": dry_run,
+                    "total_candidates": report.total_candidates,
+                    "new_drafts_created": report.new_drafts_created,
+                    "pending_drafts_total": report.pending_drafts_total,
+                    "skipped_already_seen": report.skipped_already_seen,
+                    "candidates_preview": report.candidates_preview,
+                }));
+            }
+            let mode = if dry_run { "dry-run" } else { "commit" };
+            println!(
+                "Brain learn ({mode}): candidates={}, new_drafts={}, pending_total={}, skipped={}",
+                report.total_candidates,
+                report.new_drafts_created,
+                report.pending_drafts_total,
+                report.skipped_already_seen
+            );
+            for (idx, cand) in report.candidates_preview.iter().enumerate() {
+                println!(
+                    "{}. [{}] ({}) {}",
+                    idx + 1,
+                    cand.scope,
+                    cand.source,
+                    one_line_snippet(&cand.said, SNIPPET_MAX_CHARS)
+                );
+            }
+            if dry_run && report.total_candidates > 0 {
+                println!(
+                    "Dry-run mode: no drafts written. Re-run with --commit to persist pending drafts."
+                );
+            }
+            Ok(())
+        }
+        BrainCommand::Review {
+            action,
+            id,
+            scope,
+            title,
+            content,
+            thai,
+            json,
+        } => {
+            let normalized = action.trim().to_ascii_lowercase();
+            match normalized.as_str() {
+                "list" => {
+                    let drafts = brain::learn::list_pending_drafts(paths, scope.as_deref())?;
+                    if json {
+                        return print_json(&json!({
+                            "action": "list",
+                            "scope": scope,
+                            "count": drafts.len(),
+                            "drafts": drafts,
+                        }));
+                    }
+                    if drafts.is_empty() {
+                        match scope.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                            Some(ns) => println!("No pending learning drafts in scope '{ns}'."),
+                            None => println!("No pending learning drafts."),
+                        }
+                        return Ok(());
+                    }
+                    println!("Pending learning drafts ({}):", drafts.len());
+                    for (idx, draft) in drafts.iter().enumerate() {
+                        println!(
+                            "{}. [{}] ({}, scope={}) {}",
+                            idx + 1,
+                            draft.id,
+                            draft.kind.as_str(),
+                            draft.scope,
+                            draft.title
+                        );
+                        println!(
+                            "   {}",
+                            one_line_snippet(&draft.content, SNIPPET_MAX_CHARS)
+                        );
+                        println!(
+                            "   Quote: \"{}\"",
+                            one_line_snippet(&draft.quote, SNIPPET_MAX_CHARS)
+                        );
+                    }
+                    Ok(())
+                }
+                "approve" => {
+                    let Some(draft_id) = id.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                    else {
+                        bail!("--id is required for 'approve' action");
+                    };
+                    let saved = brain::learn::approve_draft(
+                        paths,
+                        draft_id,
+                        content.as_deref(),
+                        title.as_deref(),
+                    )?;
+                    if json {
+                        return print_json(&json!({
+                            "action": "approve",
+                            "draft_id": draft_id,
+                            "memory": saved,
+                        }));
+                    }
+                    println!(
+                        "Approved draft {draft_id} -> saved memory {} ({}, ns={}): {}",
+                        saved.id,
+                        saved.kind.as_str(),
+                        saved.namespace,
+                        saved.title
+                    );
+                    Ok(())
+                }
+                "reject" => {
+                    let Some(draft_id) = id.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                    else {
+                        bail!("--id is required for 'reject' action");
+                    };
+                    let rejected = brain::learn::reject_draft(paths, draft_id)?;
+                    if json {
+                        return print_json(&json!({
+                            "action": "reject",
+                            "draft_id": draft_id,
+                            "rejected": rejected,
+                        }));
+                    }
+                    if rejected {
+                        println!("Rejected draft {draft_id}.");
+                    } else {
+                        println!("Draft not found: {draft_id}.");
+                    }
+                    Ok(())
+                }
+                "export" => {
+                    let markdown =
+                        brain::learn::export_drafts_review_markdown(paths, scope.as_deref(), thai)?;
+                    if json {
+                        return print_json(&json!({
+                            "action": "export",
+                            "scope": scope,
+                            "thai": thai,
+                            "markdown": markdown,
+                        }));
+                    }
+                    print!("{markdown}");
+                    Ok(())
+                }
+                "clear" => {
+                    let removed = brain::learn::clear_pending_drafts(paths, scope.as_deref())?;
+                    if json {
+                        return print_json(&json!({
+                            "action": "clear",
+                            "scope": scope,
+                            "removed": removed,
+                        }));
+                    }
+                    println!("Cleared {removed} pending learning draft(s).");
+                    Ok(())
+                }
+                other => bail!(
+                    "unsupported review action '{other}'; expected one of: list, approve, reject, export, clear"
+                ),
+            }
+        }
+        BrainCommand::VerifyQuote {
+            memory_id,
+            quote,
+            source,
+            audit_all,
+            json,
+        } => {
+            if audit_all {
+                let summary = brain::memory::audit_all_memory_quotes(paths, None)?;
+                if json {
+                    return print_json(&summary);
+                }
+                println!(
+                    "Quote audit complete: checked={}, exact={}, normalized={}, drifted_or_missing={}",
+                    summary.total_checked,
+                    summary.verified_exact,
+                    summary.verified_normalized,
+                    summary.drifted_or_missing
+                );
+                for (mem_id, res) in &summary.results {
+                    let status = if res.verified { "OK" } else { "DRIFT" };
+                    println!(
+                        "- [{status}] {mem_id} ({}) source={}",
+                        res.match_kind,
+                        res.matched_source.as_deref().unwrap_or("none")
+                    );
+                    if let Some(warning) = &res.warning {
+                        println!("  Warning: {warning}");
+                    }
+                }
+                return Ok(());
+            }
+
+            if let Some(mem_id) = memory_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let result = brain::memory::verify_memory_quote(paths, mem_id, None)?;
+                if json {
+                    return print_json(&result);
+                }
+                print_quote_verification(&result);
+                return Ok(());
+            }
+
+            if let Some(raw_quote) = quote.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let result = brain::memory::verify_quote_in_sources(
+                    paths,
+                    raw_quote,
+                    source.as_deref(),
+                    None,
+                )?;
+                if json {
+                    return print_json(&result);
+                }
+                print_quote_verification(&result);
+                return Ok(());
+            }
+
+            bail!("specify --audit-all, --memory-id <ID>, or --quote <TEXT>");
+        }
+        BrainCommand::Exclude {
+            folder,
+            remove,
+            purge,
+            json,
+        } => {
+            if remove && purge {
+                bail!("--remove and --purge cannot be used together");
+            }
+            let folder_trimmed = folder.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            let Some(target_raw) = folder_trimmed else {
+                if remove || purge {
+                    bail!("a folder path is required with --remove or --purge");
+                }
+                let folders = brain::exclude::list_excluded_folders(paths)?;
+                if json {
+                    return print_json(&json!({
+                        "action": "list",
+                        "count": folders.len(),
+                        "folders": folders,
+                    }));
+                }
+                if folders.is_empty() {
+                    println!("No excluded folders configured.");
+                    return Ok(());
+                }
+                println!("Excluded folders ({}):", folders.len());
+                for (idx, entry) in folders.iter().enumerate() {
+                    println!("{}. {entry}", idx + 1);
+                }
+                return Ok(());
+            };
+
+            let target = Path::new(target_raw);
+            if remove {
+                let removed = brain::exclude::remove_excluded_folder(paths, target)?;
+                if json {
+                    return print_json(&json!({
+                        "action": "remove",
+                        "folder": target_raw,
+                        "removed": removed,
+                    }));
+                }
+                if removed {
+                    println!("Removed excluded folder: {target_raw}");
+                } else {
+                    println!("Excluded folder not found: {target_raw}");
+                }
+                Ok(())
+            } else if purge {
+                let report = brain::exclude::purge_excluded_everywhere(paths, target)?;
+                if json {
+                    return print_json(&report);
+                }
+                println!(
+                    "Excluded & purged {}: docs_removed={}, chunks_removed={}, rag_chunks_evicted={}, drafts_removed={}",
+                    report.folder,
+                    report.docs_removed,
+                    report.chunks_removed,
+                    report.rag_chunks_evicted,
+                    report.drafts_removed
+                );
+                if !report.quoting_memories.is_empty() {
+                    println!(
+                        "Preserved explicit memories quoting this folder ({}):",
+                        report.quoting_memories.len()
+                    );
+                    for mem in &report.quoting_memories {
+                        println!("  - {mem}");
+                    }
+                }
+                Ok(())
+            } else {
+                let folders = brain::exclude::add_excluded_folder(paths, target)?;
+                if json {
+                    return print_json(&json!({
+                        "action": "add",
+                        "folder": target_raw,
+                        "count": folders.len(),
+                        "folders": folders,
+                    }));
+                }
+                println!(
+                    "Added excluded folder: {target_raw} (total excluded: {})",
+                    folders.len()
+                );
+                Ok(())
+            }
+        }
+        BrainCommand::Token {
+            action,
+            label,
+            scope,
+            read_write,
+            ttl_days,
+            id,
+            json,
+        } => {
+            let normalized = action.trim().to_ascii_lowercase();
+            match normalized.as_str() {
+                "list" => {
+                    let tokens = brain::tokens::list_guest_tokens(paths)?;
+                    if json {
+                        return print_json(&json!({
+                            "action": "list",
+                            "count": tokens.len(),
+                            "tokens": tokens,
+                        }));
+                    }
+                    if tokens.is_empty() {
+                        println!("No guest tokens configured.");
+                        return Ok(());
+                    }
+                    println!("Guest tokens ({}):", tokens.len());
+                    for (idx, tok) in tokens.iter().enumerate() {
+                        let status = if tok.revoked { "revoked" } else { "active" };
+                        println!(
+                            "{}. [{}] {} ({}, {}, prefix={}, scopes=[{}], expires={})",
+                            idx + 1,
+                            tok.id,
+                            tok.label,
+                            status,
+                            token_permission_str(tok.permission),
+                            tok.token_prefix,
+                            tok.scopes.join(", "),
+                            tok.expires_at.as_deref().unwrap_or("never")
+                        );
+                    }
+                    Ok(())
+                }
+                "create" => {
+                    let Some(lbl) = label.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                    else {
+                        bail!("--label is required for 'create' action");
+                    };
+                    let permission = if read_write {
+                        brain::tokens::TokenPermission::ReadWrite
+                    } else {
+                        brain::tokens::TokenPermission::ReadOnly
+                    };
+                    let created =
+                        brain::tokens::create_guest_token(paths, lbl, scope, permission, ttl_days)?;
+                    if json {
+                        return print_json(&created);
+                    }
+                    println!(
+                        "Created guest token {} ({}, {}, scopes=[{}], expires={})",
+                        created.record.id,
+                        created.record.label,
+                        token_permission_str(created.record.permission),
+                        created.record.scopes.join(", "),
+                        created.record.expires_at.as_deref().unwrap_or("never")
+                    );
+                    println!("Token (shown once): {}", created.plaintext_token);
+                    Ok(())
+                }
+                "revoke" => {
+                    let target = id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| label.as_deref().map(str::trim).filter(|s| !s.is_empty()));
+                    let Some(id_or_label) = target else {
+                        bail!("--id (or --label) is required for 'revoke' action");
+                    };
+                    let revoked = brain::tokens::revoke_guest_token(paths, id_or_label)?;
+                    if json {
+                        return print_json(&json!({
+                            "action": "revoke",
+                            "target": id_or_label,
+                            "revoked": revoked,
+                        }));
+                    }
+                    if revoked {
+                        println!("Revoked guest token: {id_or_label}");
+                    } else {
+                        println!("No active guest token found matching: {id_or_label}");
+                    }
+                    Ok(())
+                }
+                "rotate" => {
+                    let target = id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| label.as_deref().map(str::trim).filter(|s| !s.is_empty()));
+                    let Some(id_or_label) = target else {
+                        bail!("--id (or --label) is required for 'rotate' action");
+                    };
+                    let rotated = brain::tokens::rotate_guest_token(paths, id_or_label)?;
+                    if json {
+                        return print_json(&rotated);
+                    }
+                    println!(
+                        "Rotated guest token -> new ID {} ({}, {}, scopes=[{}], expires={})",
+                        rotated.record.id,
+                        rotated.record.label,
+                        token_permission_str(rotated.record.permission),
+                        rotated.record.scopes.join(", "),
+                        rotated.record.expires_at.as_deref().unwrap_or("never")
+                    );
+                    println!("Token (shown once): {}", rotated.plaintext_token);
+                    Ok(())
+                }
+                other => bail!(
+                    "unsupported token action '{other}'; expected one of: list, create, revoke, rotate"
+                ),
+            }
+        }
+        BrainCommand::IngestNoseknows {
+            path,
+            no_redact,
+            json,
+        } => {
+            let target_dir = match path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(explicit) => PathBuf::from(explicit),
+                None => match StorePaths::noseknows_legacy_dir() {
+                    Some(legacy) => legacy,
+                    None => bail!(
+                        "could not determine home directory for default ~/.noseknows path; pass --path <DIR>"
+                    ),
+                },
+            };
+            let report =
+                brain::ingest::ingest_noseknows_notes_dir(paths, &target_dir, !no_redact)?;
+            if json {
+                return print_json(&report);
+            }
+            println!(
+                "NoseKnows ingest from {} complete in {} ms: {} docs total (added={}, updated={}, unchanged={}), {} chunks (files={}, pii_redactions={})",
+                target_dir.display(),
+                report.elapsed_ms,
+                report.documents_total,
+                report.documents_added,
+                report.documents_updated,
+                report.documents_skipped_unchanged,
+                report.chunks_total,
+                report.files_ingested,
+                report.pii_redactions
+            );
+            if !report.warnings.is_empty() {
+                println!("Warnings ({}):", report.warnings.len());
+                for warning in &report.warnings {
+                    println!("  - {warning}");
+                }
             }
             Ok(())
         }
@@ -1809,6 +2539,277 @@ pub fn run_bridge_command(paths: &StorePaths, cmd: BridgeCommand) -> Result<()> 
     }
 }
 
+/// Dispatch Corpus Factory, License Gate, and Thai OCR Forge CLI subcommands.
+pub fn handle_corpus_command(paths: &StorePaths, cmd: CorpusCommand) -> Result<()> {
+    paths.ensure_dirs()?;
+
+    match cmd {
+        CorpusCommand::Overview { dir, json } => {
+            let target = dir
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(Path::new);
+            let overview = corpus::corpus_overview(target);
+            if json {
+                return print_json(&overview);
+            }
+            let available = overview["available"].as_bool().unwrap_or(false);
+            let repo_dir = overview["repo_dir"].as_str().unwrap_or("");
+            let catalog_dir = overview["catalog_dir"].as_str().unwrap_or("");
+            let all_tools = overview["tools"]["all_present"].as_bool().unwrap_or(false);
+            let approved = overview["catalog"]["approved_sample_count"]
+                .as_u64()
+                .unwrap_or(0);
+            println!("Corpus Factory Overview");
+            println!("Available:        {available}");
+            println!("Repo Dir:         {repo_dir}");
+            println!("Catalog Dir:      {catalog_dir}");
+            println!("All Tools Ready:  {all_tools}");
+            println!("Approved Samples: {approved}");
+            Ok(())
+        }
+        CorpusCommand::Catalog {
+            query,
+            category,
+            license_tier,
+            min_quality,
+            limit,
+            dir,
+            json,
+        } => {
+            let filter = corpus::CatalogSearchFilter {
+                query,
+                category,
+                license_tier,
+                min_quality,
+                limit,
+            };
+            let (catalog_dir_str, available, entries) = match resolve_cli_catalog_dir(dir.as_deref())
+            {
+                Some(cat_dir) => {
+                    let found = corpus::search_approved_datasets(&cat_dir, &filter)?;
+                    (cat_dir.display().to_string(), true, found)
+                }
+                None => (
+                    dir.unwrap_or_else(|| "catalog".to_string()),
+                    false,
+                    Vec::new(),
+                ),
+            };
+            if json {
+                return print_json(&json!({
+                    "catalog_dir": catalog_dir_str,
+                    "available": available,
+                    "count": entries.len(),
+                    "datasets": entries,
+                }));
+            }
+            if !available {
+                println!("Corpus catalog directory not found: {catalog_dir_str}.");
+                return Ok(());
+            }
+            if entries.is_empty() {
+                println!("No approved datasets matched.");
+                return Ok(());
+            }
+            println!("Approved catalog datasets ({}):", entries.len());
+            for (idx, entry) in entries.iter().enumerate() {
+                let name = entry.display_name();
+                let cat = entry.category.as_deref().unwrap_or("uncategorized");
+                let tier = entry.effective_license_tier().unwrap_or("unknown");
+                let quality = entry
+                    .quality_score
+                    .map_or_else(|| "n/a".to_string(), |q| format!("{q:.2}"));
+                println!("{}. {name} (cat={cat}, tier={tier}, quality={quality})", idx + 1);
+                if let Some(url) = entry.url.as_deref().filter(|s| !s.trim().is_empty()) {
+                    println!("   URL: {url}");
+                }
+            }
+            Ok(())
+        }
+        CorpusCommand::LicenseCheck {
+            dataset,
+            license,
+            notes,
+            allow_share_alike,
+            allow_non_commercial,
+            rag_only,
+            json,
+        } => {
+            let req = corpus::LicenseCheckRequest {
+                dataset_name: dataset,
+                license,
+                notes,
+                allow_share_alike,
+                allow_non_commercial,
+                target_use: if rag_only {
+                    "rag_only".to_string()
+                } else {
+                    "finetune_weights".to_string()
+                },
+            };
+            let decision = corpus::evaluate_license_gate(&req);
+            if json {
+                return print_json(&decision);
+            }
+            println!(
+                "License Check: {} ({}) -> tier={}",
+                decision.dataset_name,
+                decision.normalized_license,
+                license_tier_str(decision.tier)
+            );
+            println!(
+                "Allowed: training={}, rag={}, distillation_taint_risk={}",
+                decision.allowed_for_training,
+                decision.allowed_for_rag,
+                decision.distillation_taint_risk
+            );
+            println!("EN: {}", decision.reason_en);
+            println!("TH: {}", decision.reason_th);
+            Ok(())
+        }
+        CorpusCommand::Plan {
+            action,
+            staging_dir,
+            synth_count,
+            rows_per_dataset,
+            yes,
+            json,
+        } => {
+            let parsed_action = parse_corpus_tool_action(&action)?;
+            let repo_dir = corpus::resolve_catalog_dir(None)
+                .and_then(|cat| cat.parent().map(Path::to_path_buf))
+                .filter(|p| !p.as_os_str().is_empty())
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_else(|| PathBuf::from("."));
+            let plan = corpus::build_corpus_run_plan(
+                &repo_dir,
+                parsed_action,
+                staging_dir.as_deref().map(Path::new),
+                synth_count,
+                rows_per_dataset,
+                yes,
+            )?;
+            if json {
+                return print_json(&plan);
+            }
+            println!(
+                "Corpus Plan: {} (working_dir={}, script_available={}, network={}, requires_yes={})",
+                plan.action.subcommand(),
+                plan.working_dir,
+                plan.script_available,
+                plan.requires_network,
+                plan.requires_explicit_yes
+            );
+            if plan.command.is_empty() {
+                println!("Command: (dry-run preview only; pass --yes to arm execution)");
+            } else {
+                println!("Command: {}", plan.command.join(" "));
+            }
+            println!("EN: {}", plan.notes_en);
+            println!("TH: {}", plan.notes_th);
+            Ok(())
+        }
+        CorpusCommand::ImportOcr {
+            staging_dir,
+            max_rows,
+            json,
+        } => {
+            let report = corpus::ocr_forge::import_staged_thai_ocr_into_store(
+                Path::new(&staging_dir),
+                paths,
+                max_rows,
+            )?;
+            if json {
+                return print_json(&report);
+            }
+            println!(
+                "Imported {} Thai OCR row(s) (skipped={}, train={}, val={}, test={})",
+                report.imported_rows,
+                report.skipped_rows,
+                report.train_rows,
+                report.val_rows,
+                report.test_rows
+            );
+            println!("Output: {}", report.output_file);
+            Ok(())
+        }
+    }
+}
+
+fn print_quote_verification(result: &brain::memory::QuoteVerificationResult) {
+    let status = if result.verified {
+        "VERIFIED"
+    } else {
+        "UNVERIFIED"
+    };
+    println!("Quote Verification [{status}] ({})", result.match_kind);
+    if !result.quote.is_empty() {
+        println!("Quote:  \"{}\"", one_line_snippet(&result.quote, SNIPPET_MAX_CHARS));
+    }
+    if let Some(source) = &result.matched_source {
+        println!("Source: {source}");
+    }
+    if let Some(doc_id) = &result.matched_doc_id {
+        println!("Doc ID: {doc_id}");
+    }
+    if let Some(snippet) = &result.snippet {
+        println!("Match:  {}", one_line_snippet(snippet, SNIPPET_MAX_CHARS));
+    }
+    if let Some(warning) = &result.warning {
+        println!("Note:   {warning}");
+    }
+}
+
+fn token_permission_str(permission: brain::tokens::TokenPermission) -> &'static str {
+    match permission {
+        brain::tokens::TokenPermission::ReadOnly => "read_only",
+        brain::tokens::TokenPermission::ReadWrite => "read_write",
+    }
+}
+
+fn license_tier_str(tier: corpus::LicenseTier) -> &'static str {
+    match tier {
+        corpus::LicenseTier::FreeCommercial => "free_commercial",
+        corpus::LicenseTier::ShareAlike => "share_alike",
+        corpus::LicenseTier::NonCommercial => "non_commercial",
+        corpus::LicenseTier::RagOnly => "rag_only",
+        corpus::LicenseTier::Quarantined => "quarantined",
+        corpus::LicenseTier::Unknown => "unknown",
+    }
+}
+
+fn parse_corpus_tool_action(raw: &str) -> Result<corpus::CorpusToolAction> {
+    let normalized = raw.trim().to_ascii_lowercase().replace('-', "_");
+    match normalized.as_str() {
+        "scrape" => Ok(corpus::CorpusToolAction::Scrape),
+        "harvest" => Ok(corpus::CorpusToolAction::Harvest),
+        "thai_ocr" | "thaiocr" => Ok(corpus::CorpusToolAction::ThaiOcr),
+        "distillation" | "distillation_audit" => Ok(corpus::CorpusToolAction::DistillationAudit),
+        "catalog_sync" | "catalogsync" => Ok(corpus::CorpusToolAction::CatalogSync),
+        "evolve" => Ok(corpus::CorpusToolAction::Evolve),
+        other => bail!(
+            "unsupported corpus plan action '{other}'; expected one of: scrape, harvest, thai-ocr, distillation, catalog-sync, evolve"
+        ),
+    }
+}
+
+fn resolve_cli_catalog_dir(dir: Option<&str>) -> Option<PathBuf> {
+    if let Some(raw) = dir.map(str::trim).filter(|s| !s.is_empty()) {
+        let p = Path::new(raw);
+        let nested = p.join("catalog");
+        if nested.is_dir() {
+            return Some(nested);
+        }
+        if p.is_dir() {
+            return Some(p.to_path_buf());
+        }
+        return None;
+    }
+    corpus::resolve_catalog_dir(None)
+}
+
 fn parse_entity_type(raw: &str) -> Result<Option<EntityType>> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("all") {
@@ -1910,6 +2911,10 @@ mod tests {
         Bridge {
             #[command(subcommand)]
             cmd: BridgeCommand,
+        },
+        Corpus {
+            #[command(subcommand)]
+            cmd: CorpusCommand,
         },
     }
 
@@ -3962,6 +4967,1419 @@ mod tests {
             },
         )
         .await
+        .unwrap();
+    }
+
+    #[test]
+    fn test_clap_phase23_brain_and_corpus_subcommands_parsing_and_defaults() {
+        TestCli::command().debug_assert();
+
+        // BrainCommand::Start
+        let parsed_start = TestCli::try_parse_from([
+            "panyaforge",
+            "brain",
+            "start",
+            "--task",
+            "fix RAG tokenizer",
+            "--scope",
+            "engineering",
+            "--lang",
+            "th",
+            "--max-rules",
+            "5",
+            "--compact-tokens",
+            "512",
+            "--json",
+        ])
+        .unwrap();
+        match parsed_start.cmd {
+            TestRoot::Brain {
+                cmd:
+                    BrainCommand::Start {
+                        task,
+                        scope,
+                        lang,
+                        max_rules,
+                        compact_tokens,
+                        json,
+                    },
+            } => {
+                assert_eq!(task.as_deref(), Some("fix RAG tokenizer"));
+                assert_eq!(scope.as_deref(), Some("engineering"));
+                assert_eq!(lang.as_deref(), Some("th"));
+                assert_eq!(max_rules, Some(5));
+                assert_eq!(compact_tokens, Some(512));
+                assert!(json);
+            }
+            other => panic!("unexpected parsed brain start: {other:?}"),
+        }
+
+        // BrainCommand::Learn defaults
+        let parsed_learn = TestCli::try_parse_from(["panyaforge", "brain", "learn"]).unwrap();
+        match parsed_learn.cmd {
+            TestRoot::Brain {
+                cmd:
+                    BrainCommand::Learn {
+                        limit,
+                        commit,
+                        json,
+                    },
+            } => {
+                assert_eq!(limit, 20);
+                assert!(!commit);
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed brain learn: {other:?}"),
+        }
+
+        // BrainCommand::Review defaults & custom
+        let parsed_review = TestCli::try_parse_from(["panyaforge", "brain", "review"]).unwrap();
+        match parsed_review.cmd {
+            TestRoot::Brain {
+                cmd:
+                    BrainCommand::Review {
+                        action,
+                        id,
+                        scope,
+                        title,
+                        content,
+                        thai,
+                        json,
+                    },
+            } => {
+                assert_eq!(action, "list");
+                assert!(id.is_none());
+                assert!(scope.is_none());
+                assert!(title.is_none());
+                assert!(content.is_none());
+                assert!(!thai);
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed brain review: {other:?}"),
+        }
+
+        // BrainCommand::VerifyQuote
+        let parsed_vq = TestCli::try_parse_from([
+            "panyaforge",
+            "brain",
+            "verify-quote",
+            "--audit-all",
+            "--json",
+        ])
+        .unwrap();
+        match parsed_vq.cmd {
+            TestRoot::Brain {
+                cmd:
+                    BrainCommand::VerifyQuote {
+                        memory_id,
+                        quote,
+                        source,
+                        audit_all,
+                        json,
+                    },
+            } => {
+                assert!(memory_id.is_none());
+                assert!(quote.is_none());
+                assert!(source.is_none());
+                assert!(audit_all);
+                assert!(json);
+            }
+            other => panic!("unexpected parsed brain verify-quote: {other:?}"),
+        }
+
+        // BrainCommand::Exclude
+        let parsed_excl = TestCli::try_parse_from([
+            "panyaforge",
+            "brain",
+            "exclude",
+            "/tmp/private",
+            "--purge",
+            "--json",
+        ])
+        .unwrap();
+        match parsed_excl.cmd {
+            TestRoot::Brain {
+                cmd:
+                    BrainCommand::Exclude {
+                        folder,
+                        remove,
+                        purge,
+                        json,
+                    },
+            } => {
+                assert_eq!(folder.as_deref(), Some("/tmp/private"));
+                assert!(!remove);
+                assert!(purge);
+                assert!(json);
+            }
+            other => panic!("unexpected parsed brain exclude: {other:?}"),
+        }
+
+        // BrainCommand::Token
+        let parsed_tok = TestCli::try_parse_from([
+            "panyaforge",
+            "brain",
+            "token",
+            "--action",
+            "create",
+            "--label",
+            "ci-bot",
+            "--scope",
+            "engineering",
+            "--scope",
+            "docs",
+            "--read-write",
+            "--ttl-days",
+            "30",
+            "--json",
+        ])
+        .unwrap();
+        match parsed_tok.cmd {
+            TestRoot::Brain {
+                cmd:
+                    BrainCommand::Token {
+                        action,
+                        label,
+                        scope,
+                        read_write,
+                        ttl_days,
+                        id,
+                        json,
+                    },
+            } => {
+                assert_eq!(action, "create");
+                assert_eq!(label.as_deref(), Some("ci-bot"));
+                assert_eq!(scope, vec!["engineering", "docs"]);
+                assert!(read_write);
+                assert_eq!(ttl_days, Some(30));
+                assert!(id.is_none());
+                assert!(json);
+            }
+            other => panic!("unexpected parsed brain token: {other:?}"),
+        }
+
+        // BrainCommand::IngestNoseknows
+        let parsed_nk = TestCli::try_parse_from([
+            "panyaforge",
+            "brain",
+            "ingest-noseknows",
+            "--path",
+            "/tmp/nk",
+            "--no-redact",
+            "--json",
+        ])
+        .unwrap();
+        match parsed_nk.cmd {
+            TestRoot::Brain {
+                cmd:
+                    BrainCommand::IngestNoseknows {
+                        path,
+                        no_redact,
+                        json,
+                    },
+            } => {
+                assert_eq!(path.as_deref(), Some("/tmp/nk"));
+                assert!(no_redact);
+                assert!(json);
+            }
+            other => panic!("unexpected parsed brain ingest-noseknows: {other:?}"),
+        }
+
+        // CorpusCommand::Overview, Catalog, LicenseCheck, Plan, ImportOcr
+        let parsed_ov =
+            TestCli::try_parse_from(["panyaforge", "corpus", "overview", "--json"]).unwrap();
+        assert!(matches!(
+            parsed_ov.cmd,
+            TestRoot::Corpus {
+                cmd: CorpusCommand::Overview {
+                    dir: None,
+                    json: true
+                }
+            }
+        ));
+
+        let parsed_cat = TestCli::try_parse_from(["panyaforge", "corpus", "catalog"]).unwrap();
+        match parsed_cat.cmd {
+            TestRoot::Corpus {
+                cmd:
+                    CorpusCommand::Catalog {
+                        query,
+                        category,
+                        license_tier,
+                        min_quality,
+                        limit,
+                        dir,
+                        json,
+                    },
+            } => {
+                assert!(query.is_none());
+                assert!(category.is_none());
+                assert!(license_tier.is_none());
+                assert!(min_quality.is_none());
+                assert_eq!(limit, 25);
+                assert!(dir.is_none());
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed corpus catalog: {other:?}"),
+        }
+
+        let parsed_lic = TestCli::try_parse_from([
+            "panyaforge",
+            "corpus",
+            "license-check",
+            "--dataset",
+            "typhoon-ocr",
+            "--license",
+            "Apache-2.0",
+            "--rag-only",
+            "--json",
+        ])
+        .unwrap();
+        match parsed_lic.cmd {
+            TestRoot::Corpus {
+                cmd:
+                    CorpusCommand::LicenseCheck {
+                        dataset,
+                        license,
+                        notes,
+                        allow_share_alike,
+                        allow_non_commercial,
+                        rag_only,
+                        json,
+                    },
+            } => {
+                assert_eq!(dataset, "typhoon-ocr");
+                assert_eq!(license, "Apache-2.0");
+                assert!(notes.is_none());
+                assert!(!allow_share_alike);
+                assert!(!allow_non_commercial);
+                assert!(rag_only);
+                assert!(json);
+            }
+            other => panic!("unexpected parsed corpus license-check: {other:?}"),
+        }
+
+        let parsed_plan = TestCli::try_parse_from([
+            "panyaforge",
+            "corpus",
+            "plan",
+            "thai-ocr",
+            "--synth-count",
+            "500",
+            "--yes",
+        ])
+        .unwrap();
+        match parsed_plan.cmd {
+            TestRoot::Corpus {
+                cmd:
+                    CorpusCommand::Plan {
+                        action,
+                        staging_dir,
+                        synth_count,
+                        rows_per_dataset,
+                        yes,
+                        json,
+                    },
+            } => {
+                assert_eq!(action, "thai-ocr");
+                assert!(staging_dir.is_none());
+                assert_eq!(synth_count, Some(500));
+                assert!(rows_per_dataset.is_none());
+                assert!(yes);
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed corpus plan: {other:?}"),
+        }
+
+        let parsed_ocr =
+            TestCli::try_parse_from(["panyaforge", "corpus", "import-ocr", "/tmp/ocr_staging"])
+                .unwrap();
+        match parsed_ocr.cmd {
+            TestRoot::Corpus {
+                cmd:
+                    CorpusCommand::ImportOcr {
+                        staging_dir,
+                        max_rows,
+                        json,
+                    },
+            } => {
+                assert_eq!(staging_dir, "/tmp/ocr_staging");
+                assert_eq!(max_rows, 5000);
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed corpus import-ocr: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_run_brain_start_command() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+
+        run_brain_command(
+            &paths,
+            BrainCommand::Remember {
+                content: "Always run clippy with -D warnings before merging Rust changes."
+                    .to_string(),
+                title: Some("Zero Clippy Warnings".to_string()),
+                kind: "decision".to_string(),
+                namespace: "engineering".to_string(),
+                tags: vec!["standing_rule".to_string()],
+                agent: Some("claude".to_string()),
+                importance: Some(0.95),
+                pin: true,
+                ttl_days: None,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        run_brain_command(
+            &paths,
+            BrainCommand::Remember {
+                content: "When tuning BM25F weights, verify Thai tokenization with unit tests."
+                    .to_string(),
+                title: Some("BM25F Tuning Lesson".to_string()),
+                kind: "procedural".to_string(),
+                namespace: "engineering".to_string(),
+                tags: vec!["lesson".to_string()],
+                agent: Some("claude".to_string()),
+                importance: Some(0.85),
+                pin: false,
+                ttl_days: None,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        // Standard markdown output
+        run_brain_command(
+            &paths,
+            BrainCommand::Start {
+                task: Some("tune BM25F Thai tokenizer".to_string()),
+                scope: Some("engineering".to_string()),
+                lang: Some("en".to_string()),
+                max_rules: Some(5),
+                compact_tokens: None,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        // Compact system prompt in text and JSON modes + Thai rendering
+        run_brain_command(
+            &paths,
+            BrainCommand::Start {
+                task: Some("ปรับแต่ง BM25F ภาษาไทย".to_string()),
+                scope: Some("engineering".to_string()),
+                lang: Some("th".to_string()),
+                max_rules: Some(5),
+                compact_tokens: Some(300),
+                json: false,
+            },
+        )
+        .unwrap();
+
+        run_brain_command(
+            &paths,
+            BrainCommand::Start {
+                task: Some("tune BM25F".to_string()),
+                scope: Some("engineering".to_string()),
+                lang: None,
+                max_rules: None,
+                compact_tokens: Some(400),
+                json: true,
+            },
+        )
+        .unwrap();
+
+        run_brain_command(
+            &paths,
+            BrainCommand::Start {
+                task: None,
+                scope: None,
+                lang: None,
+                max_rules: None,
+                compact_tokens: None,
+                json: true,
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn test_run_brain_learn_and_review_commands() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        paths.ensure_dirs().unwrap();
+
+        let claude_dir = paths.sessions.join("claude");
+        fs::create_dir_all(&claude_dir).unwrap();
+        let session_file = claude_dir.join("sess_learn.jsonl");
+        let lines = [
+            json!({
+                "source": "claude",
+                "session": "sess_learn",
+                "role": "assistant",
+                "text": "I pushed straight to main without running tests.",
+                "ts": "2026-12-26T01:00:00Z",
+                "cwd": "/tmp/panyaforge"
+            }),
+            json!({
+                "source": "claude",
+                "session": "sess_learn",
+                "role": "user",
+                "text": "No, never push straight to main; always run clippy first.",
+                "ts": "2026-12-26T01:01:00Z",
+                "cwd": "/tmp/panyaforge"
+            }),
+            json!({
+                "source": "claude",
+                "session": "sess_learn",
+                "role": "assistant",
+                "text": "I used unwrap on the JSON parser.",
+                "ts": "2026-12-26T01:02:00Z",
+                "cwd": "/tmp/panyaforge"
+            }),
+            json!({
+                "source": "claude",
+                "session": "sess_learn",
+                "role": "user",
+                "text": "Wrong, next time handle malformed JSON cleanly without panicking.",
+                "ts": "2026-12-26T01:03:00Z",
+                "cwd": "/tmp/panyaforge"
+            }),
+            json!({
+                "source": "claude",
+                "session": "sess_learn",
+                "role": "assistant",
+                "text": "I hardcoded the timeout to 1 second.",
+                "ts": "2026-12-26T01:04:00Z",
+                "cwd": "/tmp/panyaforge"
+            }),
+            json!({
+                "source": "claude",
+                "session": "sess_learn",
+                "role": "user",
+                "text": "Stop, instead of hardcoding 1s timeout use a configurable default.",
+                "ts": "2026-12-26T01:05:00Z",
+                "cwd": "/tmp/panyaforge"
+            }),
+        ];
+        let payload = lines
+            .iter()
+            .map(|v| serde_json::to_string(v).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        fs::write(&session_file, payload).unwrap();
+
+        // Dry-run by default: must not create drafts on disk.
+        run_brain_command(
+            &paths,
+            BrainCommand::Learn {
+                limit: 20,
+                commit: false,
+                json: false,
+            },
+        )
+        .unwrap();
+        assert!(brain::learn::list_pending_drafts(&paths, None)
+            .unwrap()
+            .is_empty());
+
+        run_brain_command(
+            &paths,
+            BrainCommand::Learn {
+                limit: 20,
+                commit: false,
+                json: true,
+            },
+        )
+        .unwrap();
+        assert!(brain::learn::list_pending_drafts(&paths, None)
+            .unwrap()
+            .is_empty());
+
+        // Commit writes pending drafts.
+        run_brain_command(
+            &paths,
+            BrainCommand::Learn {
+                limit: 20,
+                commit: true,
+                json: true,
+            },
+        )
+        .unwrap();
+        let drafts = brain::learn::list_pending_drafts(&paths, None).unwrap();
+        assert_eq!(drafts.len(), 3);
+
+        // Review list (text + json)
+        run_brain_command(
+            &paths,
+            BrainCommand::Review {
+                action: "list".to_string(),
+                id: None,
+                scope: None,
+                title: None,
+                content: None,
+                thai: false,
+                json: false,
+            },
+        )
+        .unwrap();
+        run_brain_command(
+            &paths,
+            BrainCommand::Review {
+                action: "list".to_string(),
+                id: None,
+                scope: Some(drafts[0].scope.clone()),
+                title: None,
+                content: None,
+                thai: false,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        // Review export (English + Thai + JSON)
+        run_brain_command(
+            &paths,
+            BrainCommand::Review {
+                action: "export".to_string(),
+                id: None,
+                scope: None,
+                title: None,
+                content: None,
+                thai: false,
+                json: false,
+            },
+        )
+        .unwrap();
+        run_brain_command(
+            &paths,
+            BrainCommand::Review {
+                action: "export".to_string(),
+                id: None,
+                scope: None,
+                title: None,
+                content: None,
+                thai: true,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        // Approve first draft with optional edited title
+        run_brain_command(
+            &paths,
+            BrainCommand::Review {
+                action: "approve".to_string(),
+                id: Some(drafts[0].id.clone()),
+                scope: None,
+                title: Some("Always Run Clippy".to_string()),
+                content: None,
+                thai: false,
+                json: true,
+            },
+        )
+        .unwrap();
+        let memories = brain::load_all_memories(&paths).unwrap();
+        assert_eq!(memories.len(), 1);
+        assert_eq!(memories[0].title, "Always Run Clippy");
+
+        // Reject second draft
+        run_brain_command(
+            &paths,
+            BrainCommand::Review {
+                action: "reject".to_string(),
+                id: Some(drafts[1].id.clone()),
+                scope: None,
+                title: None,
+                content: None,
+                thai: false,
+                json: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            brain::learn::list_pending_drafts(&paths, None)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Clear remaining drafts
+        run_brain_command(
+            &paths,
+            BrainCommand::Review {
+                action: "clear".to_string(),
+                id: None,
+                scope: None,
+                title: None,
+                content: None,
+                thai: false,
+                json: true,
+            },
+        )
+        .unwrap();
+        assert!(brain::learn::list_pending_drafts(&paths, None)
+            .unwrap()
+            .is_empty());
+
+        // Error paths: missing id on approve/reject and unsupported action
+        assert!(run_brain_command(
+            &paths,
+            BrainCommand::Review {
+                action: "approve".to_string(),
+                id: None,
+                scope: None,
+                title: None,
+                content: None,
+                thai: false,
+                json: false,
+            },
+        )
+        .is_err());
+        assert!(run_brain_command(
+            &paths,
+            BrainCommand::Review {
+                action: "reject".to_string(),
+                id: None,
+                scope: None,
+                title: None,
+                content: None,
+                thai: false,
+                json: false,
+            },
+        )
+        .is_err());
+        assert!(run_brain_command(
+            &paths,
+            BrainCommand::Review {
+                action: "unknown_action".to_string(),
+                id: None,
+                scope: None,
+                title: None,
+                content: None,
+                thai: false,
+                json: false,
+            },
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn test_run_brain_verify_quote_command() {
+        let dir = tempdir().unwrap();
+        let store_dir = dir.path().join("store");
+        let notes_dir = dir.path().join("notes");
+        fs::create_dir_all(&notes_dir).unwrap();
+        let paths = StorePaths::from_root(store_dir);
+
+        let verbatim_line = "PanyaForge stores all Second Brain data locally with zero cloud lock-in.";
+        let note = seed_note(
+            &notes_dir,
+            "privacy.md",
+            &format!("# Privacy Guarantee\n\n{verbatim_line}\n"),
+        );
+
+        run_brain_command(
+            &paths,
+            BrainCommand::Ingest {
+                path: vec![note.clone()],
+                namespace: "default".to_string(),
+                no_sessions: true,
+                no_memories: true,
+                no_ocr_asr: true,
+                force: false,
+                skip_rag: true,
+                skip_graph: true,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        let mut metadata = std::collections::BTreeMap::new();
+        metadata.insert("quote".to_string(), verbatim_line.to_string());
+        let saved = brain::remember(
+            &paths,
+            RememberRequest {
+                content: "Second Brain stays 100% local.".to_string(),
+                title: Some("Local-First Storage".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("default".to_string()),
+                source_ref: Some(note.clone()),
+                metadata,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        // Direct quote verification
+        run_brain_command(
+            &paths,
+            BrainCommand::VerifyQuote {
+                memory_id: None,
+                quote: Some(verbatim_line.to_string()),
+                source: Some(note),
+                audit_all: false,
+                json: false,
+            },
+        )
+        .unwrap();
+        run_brain_command(
+            &paths,
+            BrainCommand::VerifyQuote {
+                memory_id: None,
+                quote: Some(verbatim_line.to_string()),
+                source: None,
+                audit_all: false,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        // Memory ID quote verification
+        run_brain_command(
+            &paths,
+            BrainCommand::VerifyQuote {
+                memory_id: Some(saved.id),
+                quote: None,
+                source: None,
+                audit_all: false,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        // Audit all memory quotes
+        run_brain_command(
+            &paths,
+            BrainCommand::VerifyQuote {
+                memory_id: None,
+                quote: None,
+                source: None,
+                audit_all: true,
+                json: false,
+            },
+        )
+        .unwrap();
+        run_brain_command(
+            &paths,
+            BrainCommand::VerifyQuote {
+                memory_id: None,
+                quote: None,
+                source: None,
+                audit_all: true,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        // Error when none of --audit-all, --memory-id, or --quote are specified
+        assert!(run_brain_command(
+            &paths,
+            BrainCommand::VerifyQuote {
+                memory_id: None,
+                quote: None,
+                source: None,
+                audit_all: false,
+                json: false,
+            },
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn test_run_brain_exclude_command() {
+        let dir = tempdir().unwrap();
+        let store_dir = dir.path().join("store");
+        let secret_dir = dir.path().join("secret_notes");
+        fs::create_dir_all(&secret_dir).unwrap();
+        let paths = StorePaths::from_root(store_dir);
+
+        let secret_note = seed_note(
+            &secret_dir,
+            "confidential.md",
+            "# Confidential\n\nInternal roadmap details to exclude.",
+        );
+        run_brain_command(
+            &paths,
+            BrainCommand::Ingest {
+                path: vec![secret_note],
+                namespace: "default".to_string(),
+                no_sessions: true,
+                no_memories: true,
+                no_ocr_asr: true,
+                force: false,
+                skip_rag: false,
+                skip_graph: true,
+                json: false,
+            },
+        )
+        .unwrap();
+        assert!(!brain::load_documents(&paths).unwrap().is_empty());
+
+        // List empty
+        run_brain_command(
+            &paths,
+            BrainCommand::Exclude {
+                folder: None,
+                remove: false,
+                purge: false,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        let secret_dir_str = secret_dir.to_string_lossy().into_owned();
+
+        // Add excluded folder
+        run_brain_command(
+            &paths,
+            BrainCommand::Exclude {
+                folder: Some(secret_dir_str.clone()),
+                remove: false,
+                purge: false,
+                json: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            brain::exclude::list_excluded_folders(&paths).unwrap().len(),
+            1
+        );
+
+        // List non-empty
+        run_brain_command(
+            &paths,
+            BrainCommand::Exclude {
+                folder: None,
+                remove: false,
+                purge: false,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        // Deep purge everywhere
+        run_brain_command(
+            &paths,
+            BrainCommand::Exclude {
+                folder: Some(secret_dir_str.clone()),
+                remove: false,
+                purge: true,
+                json: false,
+            },
+        )
+        .unwrap();
+        assert!(brain::load_documents(&paths).unwrap().is_empty());
+
+        // Remove excluded folder
+        run_brain_command(
+            &paths,
+            BrainCommand::Exclude {
+                folder: Some(secret_dir_str.clone()),
+                remove: true,
+                purge: false,
+                json: true,
+            },
+        )
+        .unwrap();
+        assert!(brain::exclude::list_excluded_folders(&paths)
+            .unwrap()
+            .is_empty());
+
+        // Error paths
+        assert!(run_brain_command(
+            &paths,
+            BrainCommand::Exclude {
+                folder: Some(secret_dir_str),
+                remove: true,
+                purge: true,
+                json: false,
+            },
+        )
+        .is_err());
+        assert!(run_brain_command(
+            &paths,
+            BrainCommand::Exclude {
+                folder: None,
+                remove: true,
+                purge: false,
+                json: false,
+            },
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn test_run_brain_token_command() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+
+        // List empty
+        run_brain_command(
+            &paths,
+            BrainCommand::Token {
+                action: "list".to_string(),
+                label: None,
+                scope: Vec::new(),
+                read_write: false,
+                ttl_days: None,
+                id: None,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        // Create read-only scoped token
+        run_brain_command(
+            &paths,
+            BrainCommand::Token {
+                action: "create".to_string(),
+                label: Some("team-reader".to_string()),
+                scope: vec!["engineering".to_string()],
+                read_write: false,
+                ttl_days: Some(14),
+                id: None,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        let tokens = brain::tokens::list_guest_tokens(&paths).unwrap();
+        assert_eq!(tokens.len(), 1);
+        assert_eq!(tokens[0].label, "team-reader");
+        assert!(!tokens[0].revoked);
+        let first_id = tokens[0].id.clone();
+
+        // List populated (text + json)
+        run_brain_command(
+            &paths,
+            BrainCommand::Token {
+                action: "list".to_string(),
+                label: None,
+                scope: Vec::new(),
+                read_write: false,
+                ttl_days: None,
+                id: None,
+                json: false,
+            },
+        )
+        .unwrap();
+        run_brain_command(
+            &paths,
+            BrainCommand::Token {
+                action: "list".to_string(),
+                label: None,
+                scope: Vec::new(),
+                read_write: false,
+                ttl_days: None,
+                id: None,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        // Rotate by ID
+        run_brain_command(
+            &paths,
+            BrainCommand::Token {
+                action: "rotate".to_string(),
+                label: None,
+                scope: Vec::new(),
+                read_write: false,
+                ttl_days: None,
+                id: Some(first_id),
+                json: false,
+            },
+        )
+        .unwrap();
+
+        let after_rotate = brain::tokens::list_guest_tokens(&paths).unwrap();
+        assert_eq!(after_rotate.len(), 2);
+        let active_id = after_rotate
+            .iter()
+            .find(|t| !t.revoked)
+            .expect("rotated active token")
+            .id
+            .clone();
+
+        // Revoke rotated token by ID
+        run_brain_command(
+            &paths,
+            BrainCommand::Token {
+                action: "revoke".to_string(),
+                label: None,
+                scope: Vec::new(),
+                read_write: false,
+                ttl_days: None,
+                id: Some(active_id),
+                json: true,
+            },
+        )
+        .unwrap();
+
+        let after_revoke = brain::tokens::list_guest_tokens(&paths).unwrap();
+        assert!(after_revoke.iter().all(|t| t.revoked));
+
+        // Error paths
+        assert!(run_brain_command(
+            &paths,
+            BrainCommand::Token {
+                action: "create".to_string(),
+                label: None,
+                scope: vec!["default".to_string()],
+                read_write: false,
+                ttl_days: None,
+                id: None,
+                json: false,
+            },
+        )
+        .is_err());
+        assert!(run_brain_command(
+            &paths,
+            BrainCommand::Token {
+                action: "revoke".to_string(),
+                label: None,
+                scope: Vec::new(),
+                read_write: false,
+                ttl_days: None,
+                id: None,
+                json: false,
+            },
+        )
+        .is_err());
+        assert!(run_brain_command(
+            &paths,
+            BrainCommand::Token {
+                action: "bogus".to_string(),
+                label: None,
+                scope: Vec::new(),
+                read_write: false,
+                ttl_days: None,
+                id: None,
+                json: false,
+            },
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn test_run_brain_ingest_noseknows_command() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        let nk_home = dir.path().join("noseknows_home");
+        let nk_notes = nk_home.join("brain").join("notes").join("engineering");
+        fs::create_dir_all(&nk_notes).unwrap();
+
+        fs::write(
+            nk_notes.join("rust_rule.md"),
+            "---\nkind: rule\nsource: claude\nquote: Always run clippy before PR\n---\n# Rust Policy\n\nAlways run clippy before PR. Contact dev@example.com for help.\n",
+        )
+        .unwrap();
+
+        let nk_home_str = nk_home.to_string_lossy().into_owned();
+        run_brain_command(
+            &paths,
+            BrainCommand::IngestNoseknows {
+                path: Some(nk_home_str.clone()),
+                no_redact: false,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        let docs = brain::load_documents(&paths).unwrap();
+        assert_eq!(docs.len(), 1);
+        assert_eq!(docs[0].namespace, "engineering");
+
+        // Re-run in JSON mode with no_redact=true
+        run_brain_command(
+            &paths,
+            BrainCommand::IngestNoseknows {
+                path: Some(nk_home_str),
+                no_redact: true,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        // Missing directory fails cleanly
+        let missing = dir.path().join("does_not_exist").to_string_lossy().into_owned();
+        assert!(run_brain_command(
+            &paths,
+            BrainCommand::IngestNoseknows {
+                path: Some(missing),
+                no_redact: false,
+                json: false,
+            },
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn test_handle_corpus_overview_and_catalog_commands() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        let empty_repo = dir.path().join("empty_repo");
+        fs::create_dir_all(&empty_repo).unwrap();
+
+        // Empty repo degrades gracefully in both text and JSON modes
+        handle_corpus_command(
+            &paths,
+            CorpusCommand::Overview {
+                dir: Some(empty_repo.to_string_lossy().into_owned()),
+                json: false,
+            },
+        )
+        .unwrap();
+        handle_corpus_command(
+            &paths,
+            CorpusCommand::Overview {
+                dir: Some(empty_repo.to_string_lossy().into_owned()),
+                json: true,
+            },
+        )
+        .unwrap();
+
+        // Populated repo + catalog
+        let repo_dir = dir.path().join("corpus_repo");
+        let catalog_dir = repo_dir.join("catalog");
+        fs::create_dir_all(&catalog_dir).unwrap();
+        fs::write(
+            catalog_dir.join("STATS.json"),
+            r#"{"updated_at":"2026-12-26T00:00:00Z","total_unique_indexed":2}"#,
+        )
+        .unwrap();
+        fs::write(
+            catalog_dir.join("RECENT_APPROVED.jsonl"),
+            concat!(
+                r#"{"id":"ds-1","name":"Thai OCR Invoices","category":"thai_ocr","license":"Apache-2.0","license_tier":"free_commercial","quality_score":0.94,"url":"https://example.org/thai-ocr"}"#,
+                "\n",
+                r#"{"id":"ds-2","name":"Rust Code SFT","category":"coding","license":"MIT","license_tier":"free_commercial","quality_score":0.82}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+
+        let repo_str = repo_dir.to_string_lossy().into_owned();
+        handle_corpus_command(
+            &paths,
+            CorpusCommand::Overview {
+                dir: Some(repo_str.clone()),
+                json: false,
+            },
+        )
+        .unwrap();
+
+        handle_corpus_command(
+            &paths,
+            CorpusCommand::Catalog {
+                query: Some("Thai".to_string()),
+                category: Some("thai_ocr".to_string()),
+                license_tier: Some("free_commercial".to_string()),
+                min_quality: Some(0.9),
+                limit: 10,
+                dir: Some(repo_str.clone()),
+                json: false,
+            },
+        )
+        .unwrap();
+
+        handle_corpus_command(
+            &paths,
+            CorpusCommand::Catalog {
+                query: None,
+                category: None,
+                license_tier: None,
+                min_quality: None,
+                limit: 25,
+                dir: Some(repo_str),
+                json: true,
+            },
+        )
+        .unwrap();
+
+        // Non-existent explicit dir degrades cleanly
+        handle_corpus_command(
+            &paths,
+            CorpusCommand::Catalog {
+                query: None,
+                category: None,
+                license_tier: None,
+                min_quality: None,
+                limit: 25,
+                dir: Some(dir.path().join("missing_cat").to_string_lossy().into_owned()),
+                json: false,
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn test_handle_corpus_license_check_command() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+
+        // Permissive Apache-2.0
+        handle_corpus_command(
+            &paths,
+            CorpusCommand::LicenseCheck {
+                dataset: "scb10x/typhoon-ocr".to_string(),
+                license: "Apache-2.0".to_string(),
+                notes: None,
+                allow_share_alike: false,
+                allow_non_commercial: false,
+                rag_only: false,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        // ShareAlike with allow_share_alike + JSON
+        handle_corpus_command(
+            &paths,
+            CorpusCommand::LicenseCheck {
+                dataset: "wiki-th".to_string(),
+                license: "CC-BY-SA-4.0".to_string(),
+                notes: None,
+                allow_share_alike: true,
+                allow_non_commercial: false,
+                rag_only: false,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        // NonCommercial + rag_only
+        handle_corpus_command(
+            &paths,
+            CorpusCommand::LicenseCheck {
+                dataset: "research-corpus".to_string(),
+                license: "CC-BY-NC-4.0".to_string(),
+                notes: Some("academic research only".to_string()),
+                allow_share_alike: false,
+                allow_non_commercial: true,
+                rag_only: true,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        // Quarantined GPT-4 distillation taint
+        handle_corpus_command(
+            &paths,
+            CorpusCommand::LicenseCheck {
+                dataset: "tainted-ds".to_string(),
+                license: "MIT".to_string(),
+                notes: Some("Generated via GPT-4 API outputs".to_string()),
+                allow_share_alike: true,
+                allow_non_commercial: true,
+                rag_only: false,
+                json: true,
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn test_handle_corpus_plan_and_import_ocr_commands() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        let staging_dir = dir.path().join("ocr_staging");
+        fs::create_dir_all(&staging_dir).unwrap();
+        let staging_str = staging_dir.to_string_lossy().into_owned();
+
+        // Plan: outbound network action dry-run (yes=false) and armed (yes=true)
+        handle_corpus_command(
+            &paths,
+            CorpusCommand::Plan {
+                action: "thai-ocr".to_string(),
+                staging_dir: Some(staging_str.clone()),
+                synth_count: Some(250),
+                rows_per_dataset: None,
+                yes: false,
+                json: false,
+            },
+        )
+        .unwrap();
+        handle_corpus_command(
+            &paths,
+            CorpusCommand::Plan {
+                action: "harvest".to_string(),
+                staging_dir: Some(staging_str.clone()),
+                synth_count: None,
+                rows_per_dataset: Some(100),
+                yes: true,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        // Plan: local offline action
+        handle_corpus_command(
+            &paths,
+            CorpusCommand::Plan {
+                action: "distillation".to_string(),
+                staging_dir: None,
+                synth_count: None,
+                rows_per_dataset: None,
+                yes: false,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        // Plan: unsupported action errors cleanly
+        assert!(handle_corpus_command(
+            &paths,
+            CorpusCommand::Plan {
+                action: "invalid_action".to_string(),
+                staging_dir: None,
+                synth_count: None,
+                rows_per_dataset: None,
+                yes: false,
+                json: false,
+            },
+        )
+        .is_err());
+
+        // ImportOcr: seed valid staged JSONL manifests and import into store
+        fs::write(
+            staging_dir.join("thai_ocr.jsonl"),
+            concat!(
+                r#"{"image":"images/doc_001.png","text":"ใบเสร็จรับเงิน 1,250 บาท","split":"train","source":"cc0_synth"}"#,
+                "\n",
+                r#"{"image":"images/doc_002.png","text":"สำนักงานใหญ่ กรุงเทพมหานคร","split":"val","source":"cc0_synth"}"#,
+                "\n",
+                r#"{"image":"images/doc_003.png","text":"ทดสอบความแม่นยำ OCR","split":"test","source":"eval_holdout"}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+
+        handle_corpus_command(
+            &paths,
+            CorpusCommand::ImportOcr {
+                staging_dir: staging_str.clone(),
+                max_rows: 5000,
+                json: false,
+            },
+        )
+        .unwrap();
+        assert!(paths.ocr.join("ocr_forge_imported.jsonl").is_file());
+
+        handle_corpus_command(
+            &paths,
+            CorpusCommand::ImportOcr {
+                staging_dir: staging_str,
+                max_rows: 100,
+                json: true,
+            },
+        )
         .unwrap();
     }
 }

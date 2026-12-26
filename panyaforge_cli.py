@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""PanyaForge (ปัญญาฟอร์จ · โรงงานปัญญา) backward-compatibility CLI shim.
+"""PanyaForge (ปัญญาฟอร์จ · โรงงานปัญญา) official Python CLI wrapper.
 
-Forwards legacy `python3 factory.py ...` invocations (scripts, crontabs, and
-stdio MCP configs) directly to the compiled Rust `panyaforge` binary with zero
-overhead and zero stdout pollution.
+Invokes the compiled Rust `panyaforge` binary directly (for scripts, crontabs,
+and stdio MCP configs) with zero overhead and zero stdout pollution, while
+`factory.py` remains the upstream NoseKnows Python CLI.
 
 Environment variables preserved automatically:
-  DATA_FACTORY_HOME, DATA_FACTORY_NO_OPEN,
-  PANYAFORGE_HOME, PANYAFORGE_NO_OPEN, HF_TOKEN
+  DATA_FACTORY_HOME, DATA_FACTORY_NO_OPEN, DATA_FACTORY_TOKEN,
+  PANYAFORGE_HOME, PANYAFORGE_NO_OPEN, PANYAFORGE_TOKEN,
+  PANYAFORGE_ALLOW_REMOTE_BIND, PANYAFORGE_ALLOW_REMOTE_PROXY,
+  PANYAFORGE_ALLOW_REMOTE_EMBEDDINGS,
+  NOSEKNOWS_HOME, NOSEKNOWS_TOKEN, HF_TOKEN
 
 Discovery & build controls:
   PANYAFORGE_BIN           Explicit path to a `panyaforge` executable
@@ -27,8 +30,15 @@ EXE_SUFFIX = ".exe" if os.name == "nt" else ""
 PRESERVED_ENV_VARS = (
     "DATA_FACTORY_HOME",
     "DATA_FACTORY_NO_OPEN",
+    "DATA_FACTORY_TOKEN",
     "PANYAFORGE_HOME",
     "PANYAFORGE_NO_OPEN",
+    "PANYAFORGE_TOKEN",
+    "PANYAFORGE_ALLOW_REMOTE_BIND",
+    "PANYAFORGE_ALLOW_REMOTE_PROXY",
+    "PANYAFORGE_ALLOW_REMOTE_EMBEDDINGS",
+    "NOSEKNOWS_HOME",
+    "NOSEKNOWS_TOKEN",
     "HF_TOKEN",
 )
 
@@ -194,7 +204,7 @@ def autobuild_panyaforge(repo_dir: Optional[Path] = None) -> str:
         "[panyaforge] Binary not found; running `cargo build --release`... "
         "(ไม่พบไบนารี กำลังคอมไพล์ `panyaforge` แบบ release...)"
     )
-    # Redirect cargo stdout->stderr and detach stdin so `factory.py mcp` JSON-RPC stdio stays pure.
+    # Redirect cargo stdout->stderr and detach stdin so `panyaforge_cli.py mcp` JSON-RPC stdio stays pure.
     result = subprocess.run(
         [cargo, "build", "--release"],
         cwd=str(repo),
@@ -224,8 +234,8 @@ def exec_panyaforge(bin_path: str, args: Sequence[str]) -> NoReturn:
     """Hand off execution to `panyaforge` while preserving env, stdio, and exit code.
 
     Because argv[0] is the compiled `panyaforge` path, subcommands like
-    `factory.py install ...` (with or without `--tag`) register the compiled
-    `panyaforge` binary directly without relying on the Python shim.
+    `panyaforge_cli.py install ...` (with or without `--tag`) register the compiled
+    `panyaforge` binary directly without relying on the Python wrapper.
     """
     cmd = [bin_path, *args]
     sys.stdout.flush()

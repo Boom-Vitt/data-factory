@@ -1,6 +1,9 @@
+use crate::brain::learn::{DraftKind, LearningDraft};
+use crate::brain::tokens::GuestTokenRecord;
 use crate::brain::types::BrainOverview;
 use crate::collect::{extract_pairs, read_jsonl_records};
 use crate::config::{atomic_write, StorePaths};
+use crate::corpus::catalog::CorpusCatalogSummary;
 use crate::types::{ProfileStats, Recommendation};
 use anyhow::Result;
 use rayon::prelude::*;
@@ -863,6 +866,162 @@ fn build_second_brain_readiness_from_parts(
     })
 }
 
+const CORPUS_CATALOG_LARGE_THRESHOLD: u64 = 500_000;
+
+/// Builds concise bilingual (EN + TH) Round 3 governance recommendations by inspecting
+/// pending self-learning drafts, folder exclusions, scoped guest tokens, and any local
+/// approved 500k+ corpus catalog.
+pub fn build_governance_recommendations(paths: &StorePaths) -> Vec<serde_json::Value> {
+    let pending_drafts = crate::brain::learn::list_pending_drafts(paths, None).unwrap_or_default();
+    let excluded_folders = crate::brain::exclude::list_excluded_folders(paths).unwrap_or_default();
+    let guest_tokens = crate::brain::tokens::list_guest_tokens(paths).unwrap_or_default();
+    let catalog_summary = crate::corpus::catalog::resolve_catalog_dir(None)
+        .and_then(|dir| crate::corpus::catalog::load_catalog_summary(&dir).ok())
+        .filter(|summary| summary.available);
+
+    build_governance_recommendations_from_parts(
+        &pending_drafts,
+        &excluded_folders,
+        &guest_tokens,
+        catalog_summary.as_ref(),
+    )
+}
+
+fn build_governance_recommendations_from_parts(
+    pending_drafts: &[LearningDraft],
+    excluded_folders: &[String],
+    guest_tokens: &[GuestTokenRecord],
+    catalog_summary: Option<&CorpusCatalogSummary>,
+) -> Vec<serde_json::Value> {
+    let mut cards = Vec::new();
+    let excluded_count = excluded_folders.len();
+
+    if !pending_drafts.is_empty() {
+        let pending_count = pending_drafts.len();
+        let rule_count = pending_drafts
+            .iter()
+            .filter(|draft| draft.kind == DraftKind::Rule)
+            .count();
+        let lesson_count = pending_count.saturating_sub(rule_count);
+
+        cards.push(json!({
+            "id": "pending_learning_drafts",
+            "category": "governance",
+            "status": "prep",
+            "title_en": "Review Pending Self-Learning Drafts",
+            "title_th": "ตรวจสอบร่างกฎและบทเรียนที่รอการอนุมัติ",
+            "what_en": format!(
+                "{pending_count} pending rule/lesson draft(s) extracted from user corrections ({rule_count} rule(s), {lesson_count} lesson(s); {excluded_count} excluded folder(s) active). Drafts stay isolated from Recall/RAG until approved."
+            ),
+            "what_th": format!(
+                "มีร่างกฎและบทเรียนจากการแก้ไขของผู้ใช้รอตรวจสอบ {pending_count} รายการ (กฎ {rule_count} รายการ, บทเรียน {lesson_count} รายการ; ยกเว้นโฟลเดอร์ไว้ {excluded_count} แห่ง) ร่างเหล่านี้จะยังไม่เข้าสู่ Recall/RAG จนกว่าคุณจะอนุมัติ"
+            ),
+            "next_en": "Run `panyaforge brain review` to inspect verbatim quotes and approve or reject pending drafts into your Memory Vault.",
+            "next_th": "รัน `panyaforge brain review` เพื่อตรวจข้อความอ้างอิงจริงและเลือกอนุมัติหรือปฏิเสธร่างเข้าสู่ Memory Vault",
+            "metrics": {
+                "pending_drafts": pending_count,
+                "pending_rules": rule_count,
+                "pending_lessons": lesson_count,
+                "excluded_folders": excluded_count,
+            },
+        }));
+    }
+
+    let active_guest_tokens = guest_tokens.iter().filter(|tok| !tok.revoked).count();
+    if active_guest_tokens == 0 {
+        let total_guest_tokens = guest_tokens.len();
+        let revoked_guest_tokens = total_guest_tokens;
+
+        cards.push(json!({
+            "id": "scoped_guest_tokens",
+            "category": "governance",
+            "status": "missing",
+            "title_en": "Scoped Guest Tokens for Safe Team & VPS Sharing",
+            "title_th": "สร้าง Guest Token แบบจำกัดสิทธิ์เพื่อแชร์กับทีมและเอเจนต์ VPS อย่างปลอดภัย",
+            "what_en": format!(
+                "No active scoped guest tokens are configured ({total_guest_tokens} total recorded, {excluded_count} excluded folder(s) active). Scoped read-only or read-write tokens let teammates and VPS agents access specific namespaces without exposing your master token."
+            ),
+            "what_th": format!(
+                "ยังไม่มี Guest Token แบบจำกัดขอบเขตที่ใช้งานอยู่ (บันทึกไว้ทั้งหมด {total_guest_tokens} รายการ, ยกเว้นโฟลเดอร์ {excluded_count} แห่ง) โทเค็นแบบจำกัดสิทธิ์ช่วยให้ทีมและเอเจนต์บน VPS เข้าถึงเฉพาะเนมสเปซที่อนุญาตได้โดยไม่ต้องเปิดเผย Master Token"
+            ),
+            "next_en": "Create a namespace-scoped guest token with `panyaforge brain token create --label <NAME> --scope <NS> --read-only` before sharing `panyaforge serve` with team or VPS agents.",
+            "next_th": "สร้าง Guest Token แบบจำกัดเนมสเปซด้วย `panyaforge brain token create --label <NAME> --scope <NS> --read-only` ก่อนแชร์ `panyaforge serve` ให้ทีมหรือเอเจนต์ VPS",
+            "metrics": {
+                "active_guest_tokens": active_guest_tokens,
+                "total_guest_tokens": total_guest_tokens,
+                "revoked_guest_tokens": revoked_guest_tokens,
+                "excluded_folders": excluded_count,
+            },
+        }));
+    }
+
+    if let Some(summary) = catalog_summary.filter(|s| s.available) {
+        let bulk_rows = summary
+            .mega_stats
+            .as_ref()
+            .and_then(|v| v.get("bulk_harvested_dataset_rows"))
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        let free_commercial = summary
+            .mega_stats
+            .as_ref()
+            .and_then(|v| v.get("catalog_free_commercial"))
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        let free_sharealike = summary
+            .mega_stats
+            .as_ref()
+            .and_then(|v| v.get("catalog_free_sharealike"))
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+
+        let (what_en, what_th) = if bulk_rows >= CORPUS_CATALOG_LARGE_THRESHOLD {
+            (
+                format!(
+                    "Approved 500k+ upstream corpus catalog detected ({bulk_rows} harvested rows, {free_commercial} commercial-safe and {free_sharealike} share-alike datasets). Always verify license tiers before merging external rows into training runs."
+                ),
+                format!(
+                    "ตรวจพบแคตตาล็อกข้อมูลที่ผ่านการอนุมัติมากกว่า 500k+ แถว ({bulk_rows} แถว, ชุดข้อมูลเชิงพาณิชย์ {free_commercial} ชุด และ Share-Alike {free_sharealike} ชุด) ควรตรวจสิทธิ์ไลเซนส์ก่อนนำข้อมูลภายนอกไปฝึกโมเดลเสมอ"
+                ),
+            )
+        } else {
+            let approved_samples = summary.approved_sample_count;
+            let categories_count = summary.categories.len();
+            (
+                format!(
+                    "Upstream corpus catalog detected ({approved_samples} approved sample entries across {categories_count} categories). Run a license gate pre-check before ingesting external datasets into fine-tuning splits."
+                ),
+                format!(
+                    "ตรวจพบแคตตาล็อกข้อมูลภายนอก (ตัวอย่างที่อนุมัติแล้ว {approved_samples} รายการใน {categories_count} หมวดหมู่) ควรตรวจไลเซนส์ผ่าน License Gate ก่อนนำชุดข้อมูลภายนอกเข้าสู่รอบการฝึก"
+                ),
+            )
+        };
+
+        cards.push(json!({
+            "id": "corpus_catalog_license_gate",
+            "category": "governance",
+            "status": "ready",
+            "title_en": "Approved Corpus Catalog & Zero-Taint License Gate",
+            "title_th": "แคตตาล็อกชุดข้อมูลอนุมัติและตัวกรองไลเซนส์ (License Gate)",
+            "what_en": what_en,
+            "what_th": what_th,
+            "next_en": "Explore approved datasets with `panyaforge corpus catalog` and run a license gate pre-check before mixing external corpora into training jobs.",
+            "next_th": "สำรวจชุดข้อมูลที่อนุมัติแล้วด้วย `panyaforge corpus catalog` และตรวจผ่าน License Gate ล่วงหน้าก่อนนำคอร์ปัสภายนอกมารวมในงานฝึกโมเดล",
+            "metrics": {
+                "catalog_dir": &summary.catalog_dir,
+                "bulk_harvested_rows": bulk_rows,
+                "free_commercial_datasets": free_commercial,
+                "free_sharealike_datasets": free_sharealike,
+                "approved_sample_count": summary.approved_sample_count,
+                "categories_count": summary.categories.len(),
+                "license_tiers_count": summary.license_tiers.len(),
+            },
+        }));
+    }
+
+    cards
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1455,5 +1614,256 @@ mod tests {
         assert_eq!(prep_by_id["memory_sft"], "missing");
         assert_eq!(prep_by_id["mcp_hub"], "prep");
         assert_eq!(prep["summary"]["overall_status"].as_str(), Some("prep"));
+    }
+
+    fn assert_governance_cards_bilingual_and_clean(cards: &[serde_json::Value]) {
+        let serialized = serde_json::to_string(cards).expect("cards serialize to json");
+        assert!(
+            !serialized.contains("factory.py"),
+            "legacy factory.py reference found in governance cards: {serialized}"
+        );
+
+        let valid_statuses: HashSet<&str> = ["ready", "prep", "more", "missing"].into();
+        let mut seen_ids: HashSet<&str> = HashSet::new();
+
+        for card in cards {
+            let id = card["id"].as_str().expect("governance card id string");
+            assert!(seen_ids.insert(id), "duplicate card id: {id}");
+            assert_eq!(card["category"].as_str(), Some("governance"));
+
+            let status = card["status"].as_str().expect("status string");
+            assert!(
+                valid_statuses.contains(status),
+                "unexpected governance status {status} for {id}"
+            );
+
+            for field in ["title_en", "what_en", "next_en"] {
+                let text = card[field].as_str().unwrap_or("");
+                assert!(!text.is_empty(), "{field} must not be empty for {id}");
+                assert!(
+                    !text.contains("factory.py"),
+                    "legacy factory.py found in {field} for {id}"
+                );
+            }
+            for field in ["title_th", "what_th", "next_th"] {
+                let text = card[field].as_str().unwrap_or("");
+                assert!(has_thai(text), "{field} must contain Thai for {id}");
+                assert!(
+                    !text.contains("factory.py"),
+                    "legacy factory.py found in {field} for {id}"
+                );
+            }
+            assert!(
+                card["next_en"].as_str().unwrap().contains("panyaforge "),
+                "next_en must reference panyaforge CLI for {id}"
+            );
+            assert!(
+                card["next_th"].as_str().unwrap().contains("panyaforge "),
+                "next_th must reference panyaforge CLI for {id}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_build_governance_recommendations_empty_store() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let cards = build_governance_recommendations(&paths);
+        assert_governance_cards_bilingual_and_clean(&cards);
+
+        let by_id: HashMap<&str, &serde_json::Value> = cards
+            .iter()
+            .map(|c| (c["id"].as_str().unwrap(), c))
+            .collect();
+
+        assert!(
+            !by_id.contains_key("pending_learning_drafts"),
+            "empty store must not emit pending_learning_drafts card"
+        );
+        let guest_card = *by_id
+            .get("scoped_guest_tokens")
+            .expect("empty store should emit scoped_guest_tokens tip");
+        assert_eq!(guest_card["status"].as_str(), Some("missing"));
+        assert_eq!(guest_card["metrics"]["active_guest_tokens"].as_u64(), Some(0));
+        assert_eq!(guest_card["metrics"]["excluded_folders"].as_u64(), Some(0));
+
+        let has_local_catalog = crate::corpus::catalog::resolve_catalog_dir(None)
+            .and_then(|d| crate::corpus::catalog::load_catalog_summary(&d).ok())
+            .is_some_and(|s| s.available);
+        assert_eq!(
+            by_id.contains_key("corpus_catalog_license_gate"),
+            has_local_catalog,
+            "corpus_catalog_license_gate presence should match local catalog availability"
+        );
+        if let Some(&catalog_card) = by_id.get("corpus_catalog_license_gate") {
+            assert_eq!(catalog_card["status"].as_str(), Some("ready"));
+            assert!(catalog_card["next_en"]
+                .as_str()
+                .unwrap()
+                .contains("panyaforge corpus catalog"));
+            assert!(catalog_card["next_th"]
+                .as_str()
+                .unwrap()
+                .contains("panyaforge corpus catalog"));
+        }
+    }
+
+    #[test]
+    fn test_build_governance_recommendations_with_pending_drafts_and_tokens() {
+        use crate::brain::exclude::add_excluded_folder;
+        use crate::brain::tokens::{create_guest_token, TokenPermission};
+
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        paths.ensure_dirs().unwrap();
+
+        let secret_dir = dir.path().join("private-vault");
+        fs::create_dir_all(&secret_dir).unwrap();
+        add_excluded_folder(&paths, &secret_dir).unwrap();
+
+        let drafts = [
+            LearningDraft {
+                id: "draft-rule-1".to_string(),
+                key: "key-1".to_string(),
+                kind: DraftKind::Rule,
+                title: "Always cite local paths".to_string(),
+                content: "Always cite exact file paths in code reviews.".to_string(),
+                scope: "work".to_string(),
+                source: "claude".to_string(),
+                quote: "always cite exact file paths".to_string(),
+                folder: None,
+                created_at: "2026-12-26T12:00:00Z".to_string(),
+            },
+            LearningDraft {
+                id: "draft-lesson-1".to_string(),
+                key: "key-2".to_string(),
+                kind: DraftKind::Lesson,
+                title: "Check license gate first".to_string(),
+                content: "Verify dataset license tiers before merging corpora.".to_string(),
+                scope: "work".to_string(),
+                source: "codex".to_string(),
+                quote: "verify dataset license tiers first".to_string(),
+                folder: None,
+                created_at: "2026-12-26T12:05:00Z".to_string(),
+            },
+        ];
+        let mut drafts_jsonl = String::new();
+        for draft in &drafts {
+            drafts_jsonl.push_str(&serde_json::to_string(draft).unwrap());
+            drafts_jsonl.push('\n');
+        }
+        fs::write(paths.brain.join("drafts.jsonl"), drafts_jsonl).unwrap();
+
+        let cards = build_governance_recommendations(&paths);
+        assert_governance_cards_bilingual_and_clean(&cards);
+
+        let by_id: HashMap<&str, &serde_json::Value> = cards
+            .iter()
+            .map(|c| (c["id"].as_str().unwrap(), c))
+            .collect();
+
+        let drafts_card = *by_id
+            .get("pending_learning_drafts")
+            .expect("store with pending drafts should emit pending_learning_drafts card");
+        assert_eq!(drafts_card["status"].as_str(), Some("prep"));
+        assert_eq!(drafts_card["metrics"]["pending_drafts"].as_u64(), Some(2));
+        assert_eq!(drafts_card["metrics"]["pending_rules"].as_u64(), Some(1));
+        assert_eq!(drafts_card["metrics"]["pending_lessons"].as_u64(), Some(1));
+        assert_eq!(drafts_card["metrics"]["excluded_folders"].as_u64(), Some(1));
+        assert!(drafts_card["next_en"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge brain review"));
+        assert!(drafts_card["next_th"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge brain review"));
+
+        let guest_card = *by_id
+            .get("scoped_guest_tokens")
+            .expect("store without guest tokens should emit scoped_guest_tokens tip");
+        assert_eq!(guest_card["metrics"]["excluded_folders"].as_u64(), Some(1));
+
+        // Creating an active scoped guest token clears the zero-guest-tokens tip.
+        create_guest_token(
+            &paths,
+            "vps-reader",
+            vec!["work".to_string()],
+            TokenPermission::ReadOnly,
+            Some(30),
+        )
+        .unwrap();
+
+        let cards_after_token = build_governance_recommendations(&paths);
+        assert_governance_cards_bilingual_and_clean(&cards_after_token);
+        let ids_after_token: HashSet<&str> = cards_after_token
+            .iter()
+            .map(|c| c["id"].as_str().unwrap())
+            .collect();
+        assert!(ids_after_token.contains("pending_learning_drafts"));
+        assert!(!ids_after_token.contains("scoped_guest_tokens"));
+    }
+
+    #[test]
+    fn test_build_governance_recommendations_catalog_500k_and_clean_state() {
+        let catalog = CorpusCatalogSummary {
+            catalog_dir: "/tmp/catalog".to_string(),
+            available: true,
+            mega_stats: Some(json!({
+                "bulk_harvested_dataset_rows": 501_719,
+                "catalog_free_commercial": 3570,
+                "catalog_free_sharealike": 1266,
+            })),
+            approved_sample_count: 100,
+            ..Default::default()
+        };
+        let active_token = GuestTokenRecord {
+            id: "tok-000000000001".to_string(),
+            label: "team-agent".to_string(),
+            token_prefix: "pf_tok_abc".to_string(),
+            token_sha256: "0".repeat(64),
+            scopes: vec!["work".to_string()],
+            permission: crate::brain::tokens::TokenPermission::ReadOnly,
+            created_at: "2026-12-26T12:00:00Z".to_string(),
+            expires_at: None,
+            revoked: false,
+            last_used_at: None,
+        };
+
+        let cards_with_catalog = build_governance_recommendations_from_parts(
+            &[],
+            &[],
+            std::slice::from_ref(&active_token),
+            Some(&catalog),
+        );
+        assert_governance_cards_bilingual_and_clean(&cards_with_catalog);
+        assert_eq!(cards_with_catalog.len(), 1);
+        let cat_card = &cards_with_catalog[0];
+        assert_eq!(cat_card["id"].as_str(), Some("corpus_catalog_license_gate"));
+        assert_eq!(
+            cat_card["metrics"]["bulk_harvested_rows"].as_u64(),
+            Some(501_719)
+        );
+        assert!(cat_card["what_en"].as_str().unwrap().contains("500k+"));
+        assert!(cat_card["what_th"].as_str().unwrap().contains("500k+"));
+        assert!(cat_card["next_en"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge corpus catalog"));
+        assert!(cat_card["next_th"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge corpus catalog"));
+
+        // No pending drafts, active guest token configured, no catalog -> empty vec.
+        let cards_clean = build_governance_recommendations_from_parts(
+            &[],
+            &[],
+            std::slice::from_ref(&active_token),
+            None,
+        );
+        assert!(cards_clean.is_empty());
     }
 }

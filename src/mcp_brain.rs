@@ -7,12 +7,16 @@
 //! token-budgeted context, traverse knowledge graphs, synthesize fine-tuning
 //! datasets, and run RAG/GraphRAG evaluations.
 
+use crate::brain::start::BrainStartRequest;
+use crate::brain::tokens::{AuthContext, TokenPermission};
 use crate::brain::types::{
     BrainDatasetExportConfig, BrainDatasetFormat, BrainDocKind, BrainIngestConfig,
-    GraphQueryRequest, GraphQueryResponse, MemoryKind, RagEvalCase, RagHit, RagQueryRequest,
-    RecallQuery, RememberRequest, RetrievalMode,
+    GraphQueryRequest, GraphQueryResponse, KnowledgeGraphSnapshot, MemoryKind, RagEvalCase,
+    RagEvalReport, RagHit, RagQueryRequest, RecallQuery, RememberRequest, RetrievalMode,
 };
 use crate::config::StorePaths;
+use crate::corpus::catalog::CatalogSearchFilter;
+use crate::corpus::license_gate::{LicenseCheckRequest, LicenseTier};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Component, Path};
@@ -78,6 +82,21 @@ const MAX_MCP_SFT_MAX_EXAMPLES: usize = 2_000;
 const DEFAULT_ALPHA: f64 = 0.5;
 const DEFAULT_MMR_LAMBDA: f64 = 0.75;
 
+const MIN_START_MAX_RULES: usize = 1;
+const MAX_START_MAX_RULES: usize = 30;
+const DEFAULT_START_MAX_RULES: usize = 12;
+const MIN_COMPACT_PROMPT_TOKENS: usize = 128;
+const MAX_COMPACT_PROMPT_TOKENS: usize = 2_000;
+
+const DEFAULT_LEARN_LIMIT: usize = 50;
+const MAX_LEARN_LIMIT: usize = 200;
+
+const MAX_TOKEN_SCOPES: usize = 32;
+
+const DEFAULT_CATALOG_LIMIT: usize = 50;
+const MAX_CATALOG_LIMIT: usize = 200;
+const MAX_CATALOG_QUALITY: f64 = 100.0;
+
 const MEMORY_KIND_ENUM: &[&str] = &[
     "semantic",
     "episodic",
@@ -102,8 +121,9 @@ const DOC_KIND_ENUM: &[&str] = &[
     "html_page",
 ];
 
-/// Returns JSON-Schema MCP tool definitions for all 24 Universal Second Brain,
-/// Hybrid RAG, GraphRAG, Unified Search, and Brain-to-Factory Bridge tools.
+/// Returns JSON-Schema MCP tool definitions for all 32 Universal Second Brain,
+/// Hybrid RAG, GraphRAG, Unified Search, Governance, Corpus Factory, and
+/// Brain-to-Factory Bridge tools.
 pub fn brain_tool_definitions() -> Vec<Value> {
     vec![
         json!({
@@ -982,11 +1002,303 @@ pub fn brain_tool_definitions() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "panyaforge_brain_start",
+            "description": "Bootstrap an AI session with a concise, injection-safe bilingual (EN/TH) Second Brain briefing: scoped standing rules, highest-value task-matched lesson, recent bug fixes, quote-verification status, pending drafts count, conflicts count, MCP guidance, and optional token-budgeted compact_system_prompt.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "task": {
+                        "type": "string",
+                        "description": "Optional current task or question used to rank the best matching lesson and bug fixes (and auto-detect Thai vs English when lang is omitted)"
+                    },
+                    "scope": {
+                        "type": "string",
+                        "description": "Optional namespace / project scope to prioritize (e.g. default, panyaforge, work)"
+                    },
+                    "lang": {
+                        "type": "string",
+                        "description": "Optional output language ('en' or 'th'; auto-detected from task when omitted)"
+                    },
+                    "max_rules": {
+                        "type": "integer",
+                        "minimum": MIN_START_MAX_RULES,
+                        "maximum": MAX_START_MAX_RULES,
+                        "default": DEFAULT_START_MAX_RULES,
+                        "description": "Maximum number of standing rules to include (clamped to 1..=30)"
+                    },
+                    "compact_prompt_tokens": {
+                        "type": "integer",
+                        "minimum": MIN_COMPACT_PROMPT_TOKENS,
+                        "maximum": MAX_COMPACT_PROMPT_TOKENS,
+                        "description": "Optional token budget (128..=2000) to also render a tight injection-safe compact_system_prompt preamble"
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "panyaforge_brain_learn",
+            "description": "Admin-only 100%-offline local scan of collected AI conversation sessions for user corrections, drafting candidate standing rules and procedural lessons with verbatim quotes. Runs in dry-run preview mode by default (commit=false) and never sends data externally.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_LEARN_LIMIT,
+                        "default": DEFAULT_LEARN_LIMIT,
+                        "description": "Maximum unseen correction candidates to scan (clamped to 1..=200)"
+                    },
+                    "commit": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When false (default), runs a read-only dry-run preview. When true, writes new pending drafts to brain/drafts.jsonl for review."
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "panyaforge_brain_review",
+            "description": "Admin-only manager for pending self-learning rule and lesson drafts in brain/drafts.jsonl: list pending drafts, approve a draft into the Memory Vault (optionally editing title/content), reject a draft, export an EN/TH Markdown review checklist, or clear pending drafts.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "approve", "reject", "export_markdown", "clear"],
+                        "default": "list",
+                        "description": "Review operation: list, approve, reject, export_markdown, or clear"
+                    },
+                    "draft_id": {
+                        "type": "string",
+                        "description": "Pending draft ID (required for approve and reject)"
+                    },
+                    "scope": {
+                        "type": "string",
+                        "description": "Optional namespace/scope filter for list, export_markdown, or clear"
+                    },
+                    "edited_title": {
+                        "type": "string",
+                        "description": "Optional replacement title when approving a draft"
+                    },
+                    "edited_content": {
+                        "type": "string",
+                        "description": "Optional replacement content when approving a draft"
+                    },
+                    "thai": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Render export_markdown review checklist in Thai when true (default false = English)"
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "panyaforge_brain_verify_quote",
+            "description": "Verify a verbatim quote or stored memory citation against local Second Brain documents and collected session transcripts (with Thai NFC/Sara Am and whitespace normalization), or audit all quoted active memories within allowed scopes.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "memory_id": {
+                        "type": "string",
+                        "description": "ID of an explicit memory whose metadata.quote (or opening sentence) should be verified against local sources"
+                    },
+                    "quote": {
+                        "type": "string",
+                        "description": "Verbatim quote text to verify directly against local documents and sessions"
+                    },
+                    "source_hint": {
+                        "type": "string",
+                        "description": "Optional source path, document title, or session identifier to inspect first when verifying quote"
+                    },
+                    "audit_all": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When true, audit all active memories carrying metadata.quote within allowed scopes (capped at 200 items)"
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "panyaforge_brain_exclude",
+            "description": "Admin-only manager for excluded local folders skipped by collection, ingestion, and learning: list excluded folders, add or remove a folder, or deeply purge a folder's documents, chunks, RAG entries, and pending drafts while preserving explicit user memories.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "add", "remove", "purge"],
+                        "default": "list",
+                        "description": "Exclusion operation: list, add, remove, or purge"
+                    },
+                    "folder": {
+                        "type": "string",
+                        "description": "Local directory path to exclude, remove, or deeply purge (required for add, remove, and purge)"
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "panyaforge_token_manage",
+            "description": "Admin-only scoped guest Bearer token manager (list, create, revoke, rotate). Persists only SHA-256 digests with 0o600 permissions; returns plaintext pf_tok_... secrets once upon create or rotate.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list", "create", "revoke", "rotate"],
+                        "default": "list",
+                        "description": "Token management operation: list, create, revoke, or rotate"
+                    },
+                    "label": {
+                        "type": "string",
+                        "description": "Human-readable token label (required for create)"
+                    },
+                    "scopes": {
+                        "type": "array",
+                        "maxItems": MAX_TOKEN_SCOPES,
+                        "items": { "type": "string" },
+                        "description": "Namespace allowlist granted to the guest token (required for create; 1..=32 scopes)"
+                    },
+                    "permission": {
+                        "type": "string",
+                        "enum": ["read_only", "read_write"],
+                        "default": "read_only",
+                        "description": "Access level for created guest token: read_only (default) or read_write"
+                    },
+                    "ttl_days": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_TTL_DAYS,
+                        "description": "Optional token expiration in days (clamped to 1..=3650)"
+                    },
+                    "id_or_label": {
+                        "type": "string",
+                        "description": "Exact token ID (tok-...) or case-insensitive label to revoke or rotate (required for revoke and rotate)"
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "panyaforge_corpus_catalog",
+            "description": "Browse, search, or export an Obsidian/Second Brain Markdown snapshot of PanyaForge's upstream 500k+ zero-taint corpus catalog (STATS.json, MEGA_STATS.json, RECENT_APPROVED.jsonl, DISTILLATION_AUDIT.md).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["overview", "search", "export_markdown"],
+                        "default": "overview",
+                        "description": "Catalog operation: overview, search, or export_markdown"
+                    },
+                    "query": {
+                        "type": "string",
+                        "description": "Optional Thai or English search query across dataset name, title, category, license, tier, and notes"
+                    },
+                    "category": {
+                        "type": "string",
+                        "description": "Optional category filter (e.g. thai_ocr, thai_text, code)"
+                    },
+                    "license_tier": {
+                        "type": "string",
+                        "description": "Optional license tier / bucket filter (e.g. free_commercial, free_sharealike)"
+                    },
+                    "min_quality": {
+                        "type": "number",
+                        "minimum": 0.0,
+                        "maximum": MAX_CATALOG_QUALITY,
+                        "description": "Optional minimum dataset quality score filter in [0.0, 100.0]"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_CATALOG_LIMIT,
+                        "default": DEFAULT_CATALOG_LIMIT,
+                        "description": "Maximum matching datasets to return or export (clamped to 1..=200)"
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "panyaforge_corpus_license_check",
+            "description": "Run PanyaForge's Pure-Rust zero-taint License & Distillation Safety Gate before fine-tuning or dataset ingestion. Evaluates either a Hugging Face repo_id (+ optional card_tags/license) or an explicit dataset_name + license + notes and returns a bilingual EN/TH decision.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "dataset_name": {
+                        "type": "string",
+                        "description": "Dataset name to evaluate (required when repo_id is not provided)"
+                    },
+                    "license": {
+                        "type": "string",
+                        "description": "Raw license string (e.g. MIT, Apache-2.0, CC-BY-4.0, CC-BY-SA-4.0, CC-BY-NC-4.0, Llama-3)"
+                    },
+                    "notes": {
+                        "type": "string",
+                        "description": "Optional provenance notes or model card excerpt scanned for distillation taint or weight-trap markers"
+                    },
+                    "repo_id": {
+                        "type": "string",
+                        "description": "Optional Hugging Face repository ID (e.g. org/thai-corpus) evaluated with HF card_tags and distillation taint scanning"
+                    },
+                    "card_tags": {
+                        "type": "array",
+                        "maxItems": MAX_TAGS,
+                        "items": { "type": "string" },
+                        "description": "Optional Hugging Face dataset card tags (e.g. ['license:apache-2.0', 'language:th'])"
+                    },
+                    "allow_share_alike": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Permit ShareAlike / copyleft licenses for weight fine-tuning (default false = RAG-only)"
+                    },
+                    "allow_non_commercial": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Permit Non-Commercial / research-only licenses (default false)"
+                    },
+                    "target_use": {
+                        "type": "string",
+                        "enum": ["finetune_weights", "rag_only"],
+                        "default": "finetune_weights",
+                        "description": "Intended usage context: finetune_weights (default) or rag_only"
+                    }
+                }
+            }
+        }),
     ]
 }
 
-/// Dispatches an MCP `tools/call` invocation if `name` is one of the 24
-/// Second Brain / Hybrid RAG / GraphRAG / Unified Search / Bridge tools.
+fn is_admin_only_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "panyaforge_token_manage"
+            | "panyaforge_brain_exclude"
+            | "panyaforge_brain_learn"
+            | "panyaforge_brain_review"
+            | "panyaforge_brain_backup"
+            | "panyaforge_brain_ingest"
+            | "panyaforge_brain_sync"
+            | "panyaforge_graph_build"
+            | "panyaforge_rag_index"
+    )
+}
+
+fn is_mutating_brain_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "panyaforge_brain_remember"
+            | "panyaforge_brain_remember_batch"
+            | "panyaforge_brain_update"
+            | "panyaforge_brain_forget"
+            | "panyaforge_bridge_export_dataset"
+            | "panyaforge_bridge_export_mcp_sft"
+    )
+}
+
+/// Dispatches an MCP `tools/call` invocation if `name` is one of the 32
+/// Second Brain / Hybrid RAG / GraphRAG / Governance / Corpus / Unified Search / Bridge tools,
+/// running with unrestricted local open authorization.
 ///
 /// - Returns `None` when `name` is not handled by this module.
 /// - Returns `Some(Ok(result))` formatted with standard MCP `content` + `structuredContent`.
@@ -997,31 +1309,70 @@ pub fn try_handle_brain_tool(
     name: &str,
     args: &Map<String, Value>,
 ) -> Option<Result<Value, String>> {
+    try_handle_brain_tool_scoped(paths, name, args, &AuthContext::LocalOpen)
+}
+
+/// Auth-aware scoped MCP `tools/call` dispatcher for all 32 Second Brain,
+/// Hybrid RAG, GraphRAG, Governance, Corpus Factory, Unified Search, and Bridge tools.
+///
+/// Enforces fail-closed guest token rules when `auth` is [`AuthContext::Guest`]:
+/// - Rejects admin-only tools (`token_manage`, `exclude`, `learn`, `review`, `backup`,
+///   `ingest`, `sync`, `graph_build`, `rag_index`).
+/// - Rejects mutating tools for read-only guests (`!auth.can_write()`).
+/// - Validates target namespaces on write operations and narrows all read operations
+///   strictly to `auth.allowed_scopes()`.
+pub fn try_handle_brain_tool_scoped(
+    paths: &StorePaths,
+    name: &str,
+    args: &Map<String, Value>,
+    auth: &crate::brain::tokens::AuthContext,
+) -> Option<std::result::Result<Value, String>> {
+    if matches!(auth, AuthContext::Guest { .. }) {
+        if is_admin_only_tool(name) {
+            return Some(Err(
+                "forbidden: admin-only tool cannot be called with a guest token".to_string(),
+            ));
+        }
+        if !auth.can_write() && is_mutating_brain_tool(name) {
+            return Some(Err(
+                "forbidden: read-only guest token cannot modify brain data".to_string(),
+            ));
+        }
+    }
+
     let outcome = match name {
-        "panyaforge_brain_remember" => handle_brain_remember(paths, args),
-        "panyaforge_brain_remember_batch" => handle_brain_remember_batch(paths, args),
-        "panyaforge_brain_recall" => handle_brain_recall(paths, args),
-        "panyaforge_brain_forget" => handle_brain_forget(paths, args),
-        "panyaforge_brain_update" => handle_brain_update(paths, args),
+        "panyaforge_brain_remember" => handle_brain_remember(paths, args, auth),
+        "panyaforge_brain_remember_batch" => handle_brain_remember_batch(paths, args, auth),
+        "panyaforge_brain_recall" => handle_brain_recall(paths, args, auth),
+        "panyaforge_brain_forget" => handle_brain_forget(paths, args, auth),
+        "panyaforge_brain_update" => handle_brain_update(paths, args, auth),
         "panyaforge_brain_ingest" => handle_brain_ingest(paths, args),
-        "panyaforge_brain_timeline" => handle_brain_timeline(paths, args),
-        "panyaforge_brain_overview" => handle_brain_overview(paths),
-        "panyaforge_brain_conflicts" => handle_brain_conflicts(paths, args),
+        "panyaforge_brain_timeline" => handle_brain_timeline(paths, args, auth),
+        "panyaforge_brain_overview" => handle_brain_overview(paths, auth),
+        "panyaforge_brain_conflicts" => handle_brain_conflicts(paths, args, auth),
         "panyaforge_rag_index" => handle_rag_index(paths),
-        "panyaforge_rag_query" => handle_rag_query(paths, args),
-        "panyaforge_rag_pack" => handle_rag_pack(paths, args),
-        "panyaforge_rag_similar" => handle_rag_similar(paths, args),
+        "panyaforge_rag_query" => handle_rag_query(paths, args, auth),
+        "panyaforge_rag_pack" => handle_rag_pack(paths, args, auth),
+        "panyaforge_rag_similar" => handle_rag_similar(paths, args, auth),
         "panyaforge_graph_build" => handle_graph_build(paths),
-        "panyaforge_graph_query" => handle_graph_query(paths, args),
-        "panyaforge_graph_neighbors" => handle_graph_neighbors(paths, args),
-        "panyaforge_graph_path" => handle_graph_path(paths, args),
-        "panyaforge_graph_communities" => handle_graph_communities(paths, args),
-        "panyaforge_graph_bridges" => handle_graph_bridges(paths, args),
-        "panyaforge_bridge_export_dataset" => handle_bridge_export_dataset(paths, args),
-        "panyaforge_bridge_export_mcp_sft" => handle_bridge_export_mcp_sft(paths, args),
-        "panyaforge_bridge_eval" => handle_bridge_eval(paths, args),
-        "panyaforge_bridge_compare_modes" => handle_bridge_compare_modes(paths, args),
-        "panyaforge_unified_search" => handle_unified_search(paths, args),
+        "panyaforge_graph_query" => handle_graph_query(paths, args, auth),
+        "panyaforge_graph_neighbors" => handle_graph_neighbors(paths, args, auth),
+        "panyaforge_graph_path" => handle_graph_path(paths, args, auth),
+        "panyaforge_graph_communities" => handle_graph_communities(paths, args, auth),
+        "panyaforge_graph_bridges" => handle_graph_bridges(paths, args, auth),
+        "panyaforge_bridge_export_dataset" => handle_bridge_export_dataset(paths, args, auth),
+        "panyaforge_bridge_export_mcp_sft" => handle_bridge_export_mcp_sft(paths, args, auth),
+        "panyaforge_bridge_eval" => handle_bridge_eval(paths, args, auth),
+        "panyaforge_bridge_compare_modes" => handle_bridge_compare_modes(paths, args, auth),
+        "panyaforge_unified_search" => handle_unified_search(paths, args, auth),
+        "panyaforge_brain_start" => handle_brain_start(paths, args, auth),
+        "panyaforge_brain_learn" => handle_brain_learn(paths, args),
+        "panyaforge_brain_review" => handle_brain_review(paths, args),
+        "panyaforge_brain_verify_quote" => handle_brain_verify_quote(paths, args, auth),
+        "panyaforge_brain_exclude" => handle_brain_exclude(paths, args),
+        "panyaforge_token_manage" => handle_token_manage(paths, args),
+        "panyaforge_corpus_catalog" => handle_corpus_catalog(args),
+        "panyaforge_corpus_license_check" => handle_corpus_license_check(args),
         _ => return None,
     };
 
@@ -1093,8 +1444,168 @@ fn collect_memory_chunk_ids(paths: &StorePaths, memory_id: &str) -> Vec<String> 
     ids
 }
 
-fn handle_brain_remember(paths: &StorePaths, args: &Map<String, Value>) -> Result<Value, String> {
+fn validate_guest_write_namespace(
+    namespace: Option<&str>,
+    auth: &AuthContext,
+    context_label: &str,
+) -> Result<(), String> {
+    if !matches!(auth, AuthContext::Guest { .. }) {
+        return Ok(());
+    }
+    let Some(ns) = namespace.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Err(format!(
+            "forbidden: guest token must specify an allowed 'namespace' for {context_label}"
+        ));
+    };
+    if !auth.can_access_scope(ns) {
+        return Err(format!(
+            "forbidden: namespace '{}' is outside allowed token scopes",
+            crate::redact::redact(ns)
+        ));
+    }
+    Ok(())
+}
+
+fn load_scoped_graph_for_auth(
+    paths: &StorePaths,
+    allowed_scopes: Option<&[String]>,
+) -> Result<KnowledgeGraphSnapshot, String> {
+    let snapshot = crate::graphrag::load_or_build_graph(paths)
+        .map_err(|e| format!("failed to load knowledge graph: {e}"))?;
+    let Some(scopes) = allowed_scopes else {
+        return Ok(snapshot);
+    };
+    let chunks = crate::brain::ingest::load_chunks(paths)
+        .map_err(|e| format!("failed to load corpus chunks: {e}"))?;
+    Ok(crate::graphrag::search::filter_snapshot_by_scopes(
+        &snapshot, &chunks, scopes,
+    ))
+}
+
+fn generate_scoped_self_eval_cases(
+    paths: &StorePaths,
+    allowed_scopes: &[String],
+    max_cases: usize,
+) -> Result<Vec<RagEvalCase>, String> {
+    let chunks = crate::brain::ingest::load_chunks(paths)
+        .map_err(|e| format!("failed to load scoped chunks for self-eval: {e}"))?;
+    let mut seen_docs = HashSet::new();
+    let mut cases = Vec::new();
+    for chunk in chunks {
+        if !crate::rag::retriever::chunk_allowed_in_scopes(&chunk, allowed_scopes) {
+            continue;
+        }
+        if !seen_docs.insert(chunk.doc_id.clone()) {
+            continue;
+        }
+        let title = chunk.doc_title.trim();
+        let query = if !title.is_empty() {
+            title.to_string()
+        } else {
+            chunk
+                .text
+                .split_whitespace()
+                .take(8)
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        if query.trim().is_empty() {
+            continue;
+        }
+        let keywords: Vec<String> = crate::rag::tokenizer::tokenize(&query)
+            .into_iter()
+            .take(6)
+            .collect();
+        cases.push(RagEvalCase {
+            query,
+            expected_doc_ids: vec![chunk.doc_id],
+            expected_keywords: keywords,
+            reference_answer: None,
+            candidate_answer: None,
+        });
+        if cases.len() >= max_cases {
+            break;
+        }
+    }
+    Ok(cases)
+}
+
+const ALL_EVAL_MODES: [RetrievalMode; 6] = [
+    RetrievalMode::Bm25,
+    RetrievalMode::Vector,
+    RetrievalMode::Hybrid,
+    RetrievalMode::GraphLocal,
+    RetrievalMode::GraphGlobal,
+    RetrievalMode::GraphHybrid,
+];
+
+fn compare_retrieval_modes_scoped(
+    paths: &StorePaths,
+    cases: &[RagEvalCase],
+    top_k: usize,
+    allowed_scopes: &[String],
+) -> Result<(Value, RagEvalReport), String> {
+    let mut ranked: Vec<(usize, f64, RagEvalReport)> = Vec::with_capacity(ALL_EVAL_MODES.len());
+    for (order, mode) in ALL_EVAL_MODES.into_iter().enumerate() {
+        let report = crate::bridge::eval::evaluate_rag_cases_scoped(
+            paths,
+            cases,
+            mode,
+            top_k,
+            Some(allowed_scopes),
+        )
+        .map_err(|e| format!("bridge compare modes failed: {e}"))?;
+        let raw_score = 0.35 * report.mean_ndcg_at_k
+            + 0.25 * report.mean_mrr
+            + 0.20 * report.mean_recall_at_k
+            + 0.20 * report.mean_faithfulness;
+        let composite_score = if raw_score.is_finite() {
+            raw_score.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        ranked.push((order, composite_score, report));
+    }
+
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let best_report = ranked[0].2.clone();
+    let best_mode = best_report.mode.as_str();
+
+    let modes_json: Vec<Value> = ranked
+        .into_iter()
+        .map(|(_, composite_score, report)| {
+            json!({
+                "mode": report.mode.as_str(),
+                "composite_score": composite_score,
+                "mean_recall_at_k": report.mean_recall_at_k,
+                "mean_precision_at_k": report.mean_precision_at_k,
+                "mean_mrr": report.mean_mrr,
+                "mean_ndcg_at_k": report.mean_ndcg_at_k,
+                "mean_faithfulness": report.mean_faithfulness,
+                "mean_citation_accuracy": report.mean_citation_accuracy,
+                "mean_graph_entity_coverage": report.mean_graph_entity_coverage,
+            })
+        })
+        .collect();
+
+    let comparison = json!({
+        "top_k": top_k,
+        "total_cases": cases.len(),
+        "best_mode": best_mode,
+        "modes": modes_json,
+    });
+
+    Ok((comparison, best_report))
+}
+
+fn handle_brain_remember(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<Value, String> {
     let req = parse_remember_request(args)?;
+    validate_guest_write_namespace(req.namespace.as_deref(), auth, "remember")?;
     let item = crate::brain::remember(paths, req).map_err(|e| format!("remember failed: {e}"))?;
     let synced_chunk = crate::brain::ingest::sync_memory_to_corpus(paths, &item).ok();
     let corpus_synced = synced_chunk.is_some();
@@ -1115,6 +1626,7 @@ fn handle_brain_remember(paths: &StorePaths, args: &Map<String, Value>) -> Resul
 fn handle_brain_remember_batch(
     paths: &StorePaths,
     args: &Map<String, Value>,
+    auth: &AuthContext,
 ) -> Result<Value, String> {
     let raw_items = match args.get("items") {
         Some(Value::Array(items)) => items,
@@ -1139,6 +1651,11 @@ fn handle_brain_remember_batch(
         };
         let req = parse_remember_request(obj)
             .map_err(|e| format!("invalid memory item at items[{idx}]: {e}"))?;
+        validate_guest_write_namespace(
+            req.namespace.as_deref(),
+            auth,
+            &format!("items[{idx}]"),
+        )?;
         reqs.push(req);
     }
 
@@ -1151,7 +1668,11 @@ fn handle_brain_remember_batch(
     }))
 }
 
-fn handle_brain_recall(paths: &StorePaths, args: &Map<String, Value>) -> Result<Value, String> {
+fn handle_brain_recall(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<Value, String> {
     let query_text = optional_string(args, "query")?.unwrap_or("").to_string();
     let namespace = optional_string(args, "namespace")?.map(str::to_string);
     let kind = match optional_string(args, "kind")? {
@@ -1175,7 +1696,8 @@ fn handle_brain_recall(paths: &StorePaths, args: &Map<String, Value>) -> Result<
         include_expired,
     };
 
-    let hits = crate::brain::recall(paths, &query).map_err(|e| format!("recall failed: {e}"))?;
+    let hits = crate::brain::memory::recall_scoped(paths, &query, auth.allowed_scopes())
+        .map_err(|e| format!("recall failed: {e}"))?;
     tool_structured_result(json!({
         "query": query.query,
         "top_k": top_k,
@@ -1184,8 +1706,24 @@ fn handle_brain_recall(paths: &StorePaths, args: &Map<String, Value>) -> Result<
     }))
 }
 
-fn handle_brain_forget(paths: &StorePaths, args: &Map<String, Value>) -> Result<Value, String> {
+fn handle_brain_forget(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<Value, String> {
     let id = require_non_empty_string(args, "id")?;
+    if matches!(auth, AuthContext::Guest { .. }) {
+        let items = crate::brain::memory::load_all_memories(paths)
+            .map_err(|e| format!("forget scope check failed: {e}"))?;
+        if let Some(existing) = items.into_iter().find(|m| m.id == id) {
+            if !auth.can_access_scope(&existing.namespace) {
+                return Err(format!(
+                    "forbidden: memory '{id}' in namespace '{}' is outside allowed token scopes",
+                    crate::redact::redact(&existing.namespace)
+                ));
+            }
+        }
+    }
     let chunk_ids = collect_memory_chunk_ids(paths, id);
     let deleted = crate::brain::forget(paths, id).map_err(|e| format!("forget failed: {e}"))?;
     let mut corpus_removed = false;
@@ -1207,7 +1745,11 @@ fn handle_brain_forget(paths: &StorePaths, args: &Map<String, Value>) -> Result<
     }))
 }
 
-fn handle_brain_update(paths: &StorePaths, args: &Map<String, Value>) -> Result<Value, String> {
+fn handle_brain_update(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<Value, String> {
     let id = require_non_empty_string(args, "id")?;
 
     let content = match args.get("content") {
@@ -1252,6 +1794,22 @@ fn handle_brain_update(paths: &StorePaths, args: &Map<String, Value>) -> Result<
         Some(Value::Bool(b)) => Some(*b),
         Some(_) => return Err("argument 'pinned' must be a boolean".to_string()),
     };
+
+    if matches!(auth, AuthContext::Guest { .. }) {
+        if let Some(ref target_ns) = namespace {
+            validate_guest_write_namespace(Some(target_ns.as_str()), auth, "update")?;
+        }
+        let items = crate::brain::memory::load_all_memories(paths)
+            .map_err(|e| format!("update scope check failed: {e}"))?;
+        if let Some(existing) = items.into_iter().find(|m| m.id == id) {
+            if !auth.can_access_scope(&existing.namespace) {
+                return Err(format!(
+                    "forbidden: memory '{id}' in namespace '{}' is outside allowed token scopes",
+                    crate::redact::redact(&existing.namespace)
+                ));
+            }
+        }
+    }
 
     let old_chunk_ids = collect_memory_chunk_ids(paths, id);
 
@@ -1370,12 +1928,45 @@ fn handle_brain_ingest(paths: &StorePaths, args: &Map<String, Value>) -> Result<
     }))
 }
 
-fn handle_brain_timeline(paths: &StorePaths, args: &Map<String, Value>) -> Result<Value, String> {
+fn handle_brain_timeline(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<Value, String> {
     let namespace = optional_string(args, "namespace")?;
     let limit = optional_usize_clamped(args, "limit", DEFAULT_TIMELINE_LIMIT, 1, MAX_TIMELINE_LIMIT)?;
 
-    let entries = crate::brain::build_timeline(paths, namespace, limit)
-        .map_err(|e| format!("timeline failed: {e}"))?;
+    let entries = if let Some(allowed) = auth.allowed_scopes() {
+        let narrowed = crate::brain::tokens::narrow_scopes(namespace, Some(allowed))
+            .map_err(|e| format!("timeline failed: {e}"))?
+            .unwrap_or_default();
+        let mut seen_scopes = HashSet::new();
+        let mut seen_entries = HashSet::new();
+        let mut combined = Vec::new();
+        for scope in narrowed {
+            if !seen_scopes.insert(scope.to_ascii_lowercase()) {
+                continue;
+            }
+            let batch = crate::brain::build_timeline(paths, Some(&scope), limit)
+                .map_err(|e| format!("timeline failed: {e}"))?;
+            for entry in batch {
+                if seen_entries.insert((entry.entry_type.clone(), entry.id.clone())) {
+                    combined.push(entry);
+                }
+            }
+        }
+        combined.sort_by(|a, b| {
+            b.timestamp
+                .cmp(&a.timestamp)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        combined.truncate(limit);
+        combined
+    } else {
+        crate::brain::build_timeline(paths, namespace, limit)
+            .map_err(|e| format!("timeline failed: {e}"))?
+    };
+
     tool_structured_result(json!({
         "namespace": namespace,
         "limit": limit,
@@ -1384,15 +1975,19 @@ fn handle_brain_timeline(paths: &StorePaths, args: &Map<String, Value>) -> Resul
     }))
 }
 
-fn handle_brain_overview(paths: &StorePaths) -> Result<Value, String> {
-    let overview =
-        crate::brain::brain_overview(paths).map_err(|e| format!("brain overview failed: {e}"))?;
+fn handle_brain_overview(paths: &StorePaths, auth: &AuthContext) -> Result<Value, String> {
+    let overview = crate::brain::brain_overview_scoped(paths, auth.allowed_scopes())
+        .map_err(|e| format!("brain overview failed: {e}"))?;
     let value =
         serde_json::to_value(&overview).map_err(|e| format!("serialize overview failed: {e}"))?;
     tool_structured_result(value)
 }
 
-fn handle_brain_conflicts(paths: &StorePaths, args: &Map<String, Value>) -> Result<Value, String> {
+fn handle_brain_conflicts(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<Value, String> {
     let namespace = optional_string(args, "namespace")?;
     let threshold = optional_f64_clamped(
         args,
@@ -1402,8 +1997,28 @@ fn handle_brain_conflicts(paths: &StorePaths, args: &Map<String, Value>) -> Resu
         MAX_CONFLICT_THRESHOLD,
     )?;
 
-    let conflicts = crate::brain::memory::find_potential_conflicts(paths, namespace, threshold)
-        .map_err(|e| format!("brain conflicts failed: {e}"))?;
+    let conflicts = if let Some(allowed) = auth.allowed_scopes() {
+        let narrowed = crate::brain::tokens::narrow_scopes(namespace, Some(allowed))
+            .map_err(|e| format!("brain conflicts failed: {e}"))?
+            .unwrap_or_default();
+        let mut seen_scopes = HashSet::new();
+        let mut combined = Vec::new();
+        for scope in narrowed {
+            if !seen_scopes.insert(scope.to_ascii_lowercase()) {
+                continue;
+            }
+            let found =
+                crate::brain::memory::find_potential_conflicts(paths, Some(&scope), threshold)
+                    .map_err(|e| format!("brain conflicts failed: {e}"))?;
+            combined.extend(found);
+        }
+        combined.sort_by(|a, b| b.similarity.total_cmp(&a.similarity));
+        combined.truncate(50);
+        combined
+    } else {
+        crate::brain::memory::find_potential_conflicts(paths, namespace, threshold)
+            .map_err(|e| format!("brain conflicts failed: {e}"))?
+    };
 
     tool_structured_result(json!({
         "namespace": namespace,
@@ -1420,15 +2035,24 @@ fn handle_rag_index(paths: &StorePaths) -> Result<Value, String> {
     tool_structured_result(value)
 }
 
-fn handle_rag_query(paths: &StorePaths, args: &Map<String, Value>) -> Result<Value, String> {
+fn handle_rag_query(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<Value, String> {
     let req = parse_rag_query_request(args)?;
-    let resp = crate::rag::query_rag(paths, &req).map_err(|e| format!("rag query failed: {e}"))?;
+    let resp = crate::rag::query_rag_scoped(paths, &req, auth.allowed_scopes())
+        .map_err(|e| format!("rag query failed: {e}"))?;
     let value =
         serde_json::to_value(&resp).map_err(|e| format!("serialize rag query failed: {e}"))?;
     tool_structured_result(value)
 }
 
-fn handle_rag_pack(paths: &StorePaths, args: &Map<String, Value>) -> Result<Value, String> {
+fn handle_rag_pack(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<Value, String> {
     let query = require_non_empty_string(args, "query")?.to_string();
     let max_context_tokens = optional_usize_clamped(
         args,
@@ -1473,8 +2097,8 @@ fn handle_rag_pack(paths: &StorePaths, args: &Map<String, Value>) -> Result<Valu
         max_context_tokens,
         ..RagQueryRequest::default()
     };
-    let rag_resp =
-        crate::rag::query_rag(paths, &rag_req).map_err(|e| format!("rag pack query failed: {e}"))?;
+    let rag_resp = crate::rag::query_rag_scoped(paths, &rag_req, auth.allowed_scopes())
+        .map_err(|e| format!("rag pack query failed: {e}"))?;
 
     if !include_graph {
         let mcp_xml = crate::rag::packer::pack_for_mcp(&rag_resp.hits, None, max_context_tokens);
@@ -1498,8 +2122,9 @@ fn handle_rag_pack(paths: &StorePaths, args: &Map<String, Value>) -> Result<Valu
         namespace,
         max_context_tokens,
     };
-    let graph_resp = crate::graphrag::query_graphrag(paths, &graph_req)
-        .map_err(|e| format!("rag pack graph query failed: {e}"))?;
+    let graph_resp =
+        crate::graphrag::query_graph_scoped_from_store(paths, &graph_req, auth.allowed_scopes())
+            .map_err(|e| format!("rag pack graph query failed: {e}"))?;
 
     let graph_preamble = build_graph_preamble(&graph_resp);
     let merged_hits = merge_rag_and_graph_hits(rag_resp.hits, graph_resp.supporting_chunks);
@@ -1534,7 +2159,11 @@ fn handle_rag_pack(paths: &StorePaths, args: &Map<String, Value>) -> Result<Valu
     }))
 }
 
-fn handle_rag_similar(paths: &StorePaths, args: &Map<String, Value>) -> Result<Value, String> {
+fn handle_rag_similar(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<Value, String> {
     let chunk_id = require_non_empty_string(args, "chunk_id")?;
     let top_k = optional_usize_clamped(
         args,
@@ -1551,18 +2180,36 @@ fn handle_rag_similar(paths: &StorePaths, args: &Map<String, Value>) -> Result<V
         1.0,
     )?;
 
-    let matches = crate::rag::similar_chunks(paths, chunk_id, top_k, min_similarity)
+    let results: Vec<Value> = if let Some(scopes) = auth.allowed_scopes() {
+        let hits = crate::rag::similar_chunks_scoped(
+            paths,
+            chunk_id,
+            top_k,
+            min_similarity,
+            Some(scopes),
+        )
         .map_err(|e| format!("rag similar failed: {e}"))?;
-
-    let results: Vec<Value> = matches
-        .into_iter()
-        .map(|(chunk, similarity)| {
-            json!({
-                "chunk": chunk,
-                "similarity": similarity,
+        hits.into_iter()
+            .map(|hit| {
+                json!({
+                    "chunk": hit.chunk,
+                    "similarity": hit.score,
+                })
             })
-        })
-        .collect();
+            .collect()
+    } else {
+        let matches = crate::rag::similar_chunks(paths, chunk_id, top_k, min_similarity)
+            .map_err(|e| format!("rag similar failed: {e}"))?;
+        matches
+            .into_iter()
+            .map(|(chunk, similarity)| {
+                json!({
+                    "chunk": chunk,
+                    "similarity": similarity,
+                })
+            })
+            .collect()
+    };
 
     tool_structured_result(json!({
         "chunk_id": chunk_id,
@@ -1581,7 +2228,11 @@ fn handle_graph_build(paths: &StorePaths) -> Result<Value, String> {
     tool_structured_result(value)
 }
 
-fn handle_graph_query(paths: &StorePaths, args: &Map<String, Value>) -> Result<Value, String> {
+fn handle_graph_query(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<Value, String> {
     let query = require_non_empty_string(args, "query")?.to_string();
     let mode = match optional_string(args, "mode")? {
         Some(raw) => parse_graph_mode(raw)?.to_string(),
@@ -1613,14 +2264,18 @@ fn handle_graph_query(paths: &StorePaths, args: &Map<String, Value>) -> Result<V
         max_context_tokens,
     };
 
-    let resp = crate::graphrag::query_graphrag(paths, &req)
+    let resp = crate::graphrag::query_graph_scoped_from_store(paths, &req, auth.allowed_scopes())
         .map_err(|e| format!("graph query failed: {e}"))?;
     let value =
         serde_json::to_value(&resp).map_err(|e| format!("serialize graph query failed: {e}"))?;
     tool_structured_result(value)
 }
 
-fn handle_graph_neighbors(paths: &StorePaths, args: &Map<String, Value>) -> Result<Value, String> {
+fn handle_graph_neighbors(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<Value, String> {
     let entity = require_non_empty_string(args, "entity")?;
     let max_hops = optional_usize_clamped(
         args,
@@ -1637,9 +2292,19 @@ fn handle_graph_neighbors(paths: &StorePaths, args: &Map<String, Value>) -> Resu
         MAX_NEIGHBOR_MAX_NODES,
     )?;
 
-    let (entities, edges) =
+    let (entities, edges) = if let Some(scopes) = auth.allowed_scopes() {
+        let snapshot = load_scoped_graph_for_auth(paths, Some(scopes))?;
+        let seed_limit = max_nodes.clamp(1, 5);
+        let seed_ids = crate::graphrag::graph::resolve_entity_ids(&snapshot, entity, seed_limit);
+        if seed_ids.is_empty() {
+            (Vec::new(), Vec::new())
+        } else {
+            crate::graphrag::graph::extract_khop_subgraph(&snapshot, &seed_ids, max_hops, max_nodes)
+        }
+    } else {
         crate::graphrag::get_entity_neighbors(paths, entity, max_hops, max_nodes)
-            .map_err(|e| format!("graph neighbors failed: {e}"))?;
+            .map_err(|e| format!("graph neighbors failed: {e}"))?
+    };
 
     tool_structured_result(json!({
         "entity": entity,
@@ -1652,7 +2317,11 @@ fn handle_graph_neighbors(paths: &StorePaths, args: &Map<String, Value>) -> Resu
     }))
 }
 
-fn handle_graph_path(paths: &StorePaths, args: &Map<String, Value>) -> Result<Value, String> {
+fn handle_graph_path(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<Value, String> {
     let from = require_non_empty_string(args, "from")?;
     let to = require_non_empty_string(args, "to")?;
     let max_hops = optional_usize_clamped(
@@ -1663,8 +2332,13 @@ fn handle_graph_path(paths: &StorePaths, args: &Map<String, Value>) -> Result<Va
         MAX_MAX_HOPS,
     )?;
 
-    let result = crate::graphrag::find_entity_path(paths, from, to, max_hops)
-        .map_err(|e| format!("graph path failed: {e}"))?;
+    let result = if let Some(scopes) = auth.allowed_scopes() {
+        let snapshot = load_scoped_graph_for_auth(paths, Some(scopes))?;
+        crate::graphrag::graph::find_shortest_path(&snapshot, from, to, max_hops)
+    } else {
+        crate::graphrag::find_entity_path(paths, from, to, max_hops)
+            .map_err(|e| format!("graph path failed: {e}"))?
+    };
     let value =
         serde_json::to_value(&result).map_err(|e| format!("serialize graph path failed: {e}"))?;
     tool_structured_result(value)
@@ -1673,6 +2347,7 @@ fn handle_graph_path(paths: &StorePaths, args: &Map<String, Value>) -> Result<Va
 fn handle_graph_communities(
     paths: &StorePaths,
     args: &Map<String, Value>,
+    auth: &AuthContext,
 ) -> Result<Value, String> {
     let limit = optional_usize_clamped(
         args,
@@ -1682,8 +2357,20 @@ fn handle_graph_communities(
         MAX_COMMUNITIES_LIMIT,
     )?;
 
-    let communities = crate::graphrag::list_communities(paths, limit)
-        .map_err(|e| format!("graph communities failed: {e}"))?;
+    let communities = if let Some(scopes) = auth.allowed_scopes() {
+        let mut snapshot = load_scoped_graph_for_auth(paths, Some(scopes))?;
+        snapshot.communities.sort_by(|a, b| {
+            b.rank_score
+                .total_cmp(&a.rank_score)
+                .then_with(|| b.entity_ids.len().cmp(&a.entity_ids.len()))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        snapshot.communities.truncate(limit);
+        snapshot.communities
+    } else {
+        crate::graphrag::list_communities(paths, limit)
+            .map_err(|e| format!("graph communities failed: {e}"))?
+    };
     tool_structured_result(json!({
         "limit": limit,
         "count": communities.len(),
@@ -1691,13 +2378,16 @@ fn handle_graph_communities(
     }))
 }
 
-fn handle_graph_bridges(paths: &StorePaths, args: &Map<String, Value>) -> Result<Value, String> {
+fn handle_graph_bridges(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<Value, String> {
     let limit =
         optional_usize_clamped(args, "limit", DEFAULT_BRIDGES_LIMIT, 1, MAX_BRIDGES_LIMIT)?;
     let seed_query = optional_string(args, "seed_query")?;
 
-    let snapshot = crate::graphrag::load_or_build_graph(paths)
-        .map_err(|e| format!("graph bridges failed to load graph: {e}"))?;
+    let snapshot = load_scoped_graph_for_auth(paths, auth.allowed_scopes())?;
     let bridges = crate::graphrag::graph::find_bridge_entities(&snapshot, limit);
 
     let (seed_entity_ids, reasoning_chains) = match seed_query {
@@ -1728,6 +2418,7 @@ fn handle_graph_bridges(paths: &StorePaths, args: &Map<String, Value>) -> Result
 fn handle_bridge_export_dataset(
     paths: &StorePaths,
     args: &Map<String, Value>,
+    auth: &AuthContext,
 ) -> Result<Value, String> {
     let format = match optional_string(args, "format")? {
         Some(raw) => parse_dataset_format(raw)?,
@@ -1758,8 +2449,9 @@ fn handle_bridge_export_dataset(
         output_dir,
     };
 
-    let result = crate::bridge::export_brain_dataset(paths, &cfg)
-        .map_err(|e| format!("bridge dataset export failed: {e}"))?;
+    let result =
+        crate::bridge::datasets::export_brain_dataset_scoped(paths, &cfg, auth.allowed_scopes())
+            .map_err(|e| format!("bridge dataset export failed: {e}"))?;
     let value = serde_json::to_value(&result)
         .map_err(|e| format!("serialize bridge dataset export failed: {e}"))?;
     tool_structured_result(value)
@@ -1768,6 +2460,7 @@ fn handle_bridge_export_dataset(
 fn handle_bridge_export_mcp_sft(
     paths: &StorePaths,
     args: &Map<String, Value>,
+    auth: &AuthContext,
 ) -> Result<Value, String> {
     let namespace = optional_string(args, "namespace")?;
     let max_examples = optional_usize_clamped(
@@ -1782,9 +2475,27 @@ fn handle_bridge_export_mcp_sft(
         None => None,
     };
 
+    let scoped_namespace: Option<String> = if let Some(allowed) = auth.allowed_scopes() {
+        let narrowed = crate::brain::tokens::narrow_scopes(namespace, Some(allowed))
+            .map_err(|e| format!("bridge MCP SFT export failed: {e}"))?
+            .unwrap_or_default();
+        if narrowed.is_empty() {
+            return Err("forbidden: allowed_scopes is empty for MCP SFT export".to_string());
+        }
+        if narrowed.len() > 1 {
+            return Err(
+                "cross-scope MCP SFT export requires selecting a specific namespace from allowed_scopes"
+                    .to_string(),
+            );
+        }
+        Some(narrowed[0].clone())
+    } else {
+        namespace.map(str::to_string)
+    };
+
     let result = crate::bridge::datasets::export_mcp_tool_calling_dataset(
         paths,
-        namespace,
+        scoped_namespace.as_deref(),
         max_examples,
         output_dir.as_deref().map(Path::new),
     )
@@ -1794,7 +2505,11 @@ fn handle_bridge_export_mcp_sft(
     tool_structured_result(value)
 }
 
-fn handle_bridge_eval(paths: &StorePaths, args: &Map<String, Value>) -> Result<Value, String> {
+fn handle_bridge_eval(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<Value, String> {
     let mode = match optional_string(args, "mode")? {
         Some(raw) => parse_retrieval_mode(raw)?,
         None => RetrievalMode::Hybrid,
@@ -1830,8 +2545,12 @@ fn handle_bridge_eval(paths: &StorePaths, args: &Map<String, Value>) -> Result<V
             (parsed, false)
         }
         None | Some(Value::Null) | Some(Value::Array(_)) => {
-            let generated = crate::bridge::generate_self_eval_cases(paths, max_cases)
-                .map_err(|e| format!("failed to generate self-eval cases: {e}"))?;
+            let generated = if let Some(scopes) = auth.allowed_scopes() {
+                generate_scoped_self_eval_cases(paths, scopes, max_cases)?
+            } else {
+                crate::bridge::generate_self_eval_cases(paths, max_cases)
+                    .map_err(|e| format!("failed to generate self-eval cases: {e}"))?
+            };
             (generated, true)
         }
         Some(_) => {
@@ -1839,8 +2558,14 @@ fn handle_bridge_eval(paths: &StorePaths, args: &Map<String, Value>) -> Result<V
         }
     };
 
-    let report = crate::bridge::evaluate_rag_cases(paths, &cases, mode, top_k)
-        .map_err(|e| format!("bridge eval failed: {e}"))?;
+    let report = crate::bridge::eval::evaluate_rag_cases_scoped(
+        paths,
+        &cases,
+        mode,
+        top_k,
+        auth.allowed_scopes(),
+    )
+    .map_err(|e| format!("bridge eval failed: {e}"))?;
     tool_structured_result(json!({
         "used_self_eval": used_self_eval,
         "cases_evaluated": report.total_cases,
@@ -1851,6 +2576,7 @@ fn handle_bridge_eval(paths: &StorePaths, args: &Map<String, Value>) -> Result<V
 fn handle_bridge_compare_modes(
     paths: &StorePaths,
     args: &Map<String, Value>,
+    auth: &AuthContext,
 ) -> Result<Value, String> {
     let top_k = optional_usize_clamped(args, "top_k", DEFAULT_EVAL_TOP_K, MIN_TOP_K, MAX_TOP_K)?;
     let max_cases = optional_usize_clamped(
@@ -1861,18 +2587,26 @@ fn handle_bridge_compare_modes(
         MAX_COMPARE_MAX_CASES,
     )?;
 
-    let cases = crate::bridge::generate_self_eval_cases(paths, max_cases)
-        .map_err(|e| format!("failed to generate self-eval cases: {e}"))?;
-    let comparison = crate::bridge::eval::compare_retrieval_modes(paths, &cases, top_k)
-        .map_err(|e| format!("bridge compare modes failed: {e}"))?;
+    let (comparison, diagnosed_mode, best_report) = if let Some(scopes) = auth.allowed_scopes() {
+        let cases = generate_scoped_self_eval_cases(paths, scopes, max_cases)?;
+        let (comp, best) = compare_retrieval_modes_scoped(paths, &cases, top_k, scopes)?;
+        let mode = best.mode;
+        (comp, mode, best)
+    } else {
+        let cases = crate::bridge::generate_self_eval_cases(paths, max_cases)
+            .map_err(|e| format!("failed to generate self-eval cases: {e}"))?;
+        let comparison = crate::bridge::eval::compare_retrieval_modes(paths, &cases, top_k)
+            .map_err(|e| format!("bridge compare modes failed: {e}"))?;
+        let best_mode_str = comparison
+            .get("best_mode")
+            .and_then(Value::as_str)
+            .unwrap_or("hybrid");
+        let diagnosed_mode = parse_retrieval_mode(best_mode_str).unwrap_or(RetrievalMode::Hybrid);
+        let best_report = crate::bridge::evaluate_rag_cases(paths, &cases, diagnosed_mode, top_k)
+            .map_err(|e| format!("bridge compare modes diagnostic eval failed: {e}"))?;
+        (comparison, diagnosed_mode, best_report)
+    };
 
-    let best_mode_str = comparison
-        .get("best_mode")
-        .and_then(Value::as_str)
-        .unwrap_or("hybrid");
-    let diagnosed_mode = parse_retrieval_mode(best_mode_str).unwrap_or(RetrievalMode::Hybrid);
-    let best_report = crate::bridge::evaluate_rag_cases(paths, &cases, diagnosed_mode, top_k)
-        .map_err(|e| format!("bridge compare modes diagnostic eval failed: {e}"))?;
     let diagnostics = crate::bridge::eval::diagnose_eval_report(&best_report);
 
     tool_structured_result(json!({
@@ -1885,14 +2619,535 @@ fn handle_bridge_compare_modes(
     }))
 }
 
-fn handle_unified_search(paths: &StorePaths, args: &Map<String, Value>) -> Result<Value, String> {
+fn handle_unified_search(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<Value, String> {
     let query = require_non_empty_string(args, "query")?;
     let limit = optional_usize_clamped(args, "limit", DEFAULT_TOP_K, MIN_TOP_K, MAX_TOP_K)?;
 
-    let payload = crate::search::unified_search(paths, query, limit)
+    let payload = crate::search::unified_search_scoped(paths, query, limit, auth.allowed_scopes())
         .map_err(|e| format!("unified search failed: {e}"))?;
 
     tool_structured_result(payload)
+}
+
+// ============================================================================
+// Round 3 Tool Handlers (Start, Learn, Review, Verify, Exclude, Tokens, Corpus)
+// ============================================================================
+
+fn handle_brain_start(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<Value, String> {
+    let task = optional_string(args, "task")?.map(str::to_string);
+    let scope = optional_string(args, "scope")?.map(str::to_string);
+    let lang = optional_string(args, "lang")?.map(str::to_string);
+    let max_rules = optional_usize_clamped(
+        args,
+        "max_rules",
+        DEFAULT_START_MAX_RULES,
+        MIN_START_MAX_RULES,
+        MAX_START_MAX_RULES,
+    )?;
+    let compact_prompt_tokens = optional_opt_usize_clamped(
+        args,
+        "compact_prompt_tokens",
+        MIN_COMPACT_PROMPT_TOKENS,
+        MAX_COMPACT_PROMPT_TOKENS,
+    )?;
+
+    let req = BrainStartRequest {
+        task,
+        scope,
+        allowed_scopes: auth.allowed_scopes().map(<[String]>::to_vec),
+        lang,
+        max_rules: Some(max_rules),
+    };
+
+    let briefing = crate::brain::start::build_brain_start(paths, &req)
+        .map_err(|e| format!("brain start failed: {e}"))?;
+
+    let compact_system_prompt = compact_prompt_tokens.map(|budget| {
+        crate::brain::start::render_compact_system_prompt(&briefing, budget)
+    });
+
+    let mut value = serde_json::to_value(&briefing)
+        .map_err(|e| format!("serialize brain start briefing failed: {e}"))?;
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("max_rules".to_string(), json!(max_rules));
+        obj.insert(
+            "compact_system_prompt".to_string(),
+            compact_system_prompt.map_or(Value::Null, Value::String),
+        );
+        if let Some(budget) = compact_prompt_tokens {
+            obj.insert("compact_prompt_tokens".to_string(), json!(budget));
+        }
+    }
+    tool_structured_result(value)
+}
+
+fn handle_brain_learn(paths: &StorePaths, args: &Map<String, Value>) -> Result<Value, String> {
+    let limit = optional_usize_clamped(args, "limit", DEFAULT_LEARN_LIMIT, 1, MAX_LEARN_LIMIT)?;
+    let commit = optional_bool(args, "commit", false)?;
+    let dry_run = !commit;
+
+    let report = crate::brain::learn::draft_from_corrections_local(paths, limit, dry_run)
+        .map_err(|e| format!("brain learn failed: {e}"))?;
+
+    let mut value = serde_json::to_value(&report)
+        .map_err(|e| format!("serialize brain learn report failed: {e}"))?;
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("limit".to_string(), json!(limit));
+        obj.insert("commit".to_string(), json!(commit));
+        obj.insert("dry_run".to_string(), json!(dry_run));
+    }
+    tool_structured_result(value)
+}
+
+fn handle_brain_review(paths: &StorePaths, args: &Map<String, Value>) -> Result<Value, String> {
+    let action_raw = optional_string(args, "action")?.unwrap_or("list");
+    let _ = optional_string(args, "draft_id")?;
+    let scope = optional_string(args, "scope")?;
+    let edited_title = optional_string(args, "edited_title")?;
+    let edited_content = optional_string(args, "edited_content")?;
+    let thai = optional_bool(args, "thai", false)?;
+
+    match action_raw
+        .trim()
+        .to_ascii_lowercase()
+        .replace('-', "_")
+        .as_str()
+    {
+        "list" => {
+            let drafts = crate::brain::learn::list_pending_drafts(paths, scope)
+                .map_err(|e| format!("list pending drafts failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "list",
+                "scope": scope,
+                "count": drafts.len(),
+                "drafts": drafts,
+            }))
+        }
+        "approve" => {
+            let draft_id = require_non_empty_string(args, "draft_id")?;
+            let item = crate::brain::learn::approve_draft(
+                paths,
+                draft_id,
+                edited_content,
+                edited_title,
+            )
+            .map_err(|e| format!("approve draft failed: {e}"))?;
+            let synced_chunk = crate::brain::ingest::sync_memory_to_corpus(paths, &item).ok();
+            let corpus_synced = synced_chunk.is_some();
+            let rag_upserted = if crate::rag::bm25::bm25_index_path(paths).is_file() {
+                let chunk =
+                    synced_chunk.unwrap_or_else(|| crate::brain::chunker::chunk_memory(&item));
+                crate::rag::upsert_chunks_into_indexes(paths, &[chunk]).is_ok()
+            } else {
+                false
+            };
+            tool_structured_result(json!({
+                "action": "approve",
+                "approved": true,
+                "draft_id": draft_id,
+                "corpus_synced": corpus_synced,
+                "rag_upserted": rag_upserted,
+                "memory": item,
+            }))
+        }
+        "reject" => {
+            let draft_id = require_non_empty_string(args, "draft_id")?;
+            let rejected = crate::brain::learn::reject_draft(paths, draft_id)
+                .map_err(|e| format!("reject draft failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "reject",
+                "draft_id": draft_id,
+                "rejected": rejected,
+            }))
+        }
+        "export_markdown" => {
+            let markdown = crate::brain::learn::export_drafts_review_markdown(paths, scope, thai)
+                .map_err(|e| format!("export drafts markdown failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "export_markdown",
+                "scope": scope,
+                "thai": thai,
+                "markdown": markdown,
+            }))
+        }
+        "clear" => {
+            let cleared_count = crate::brain::learn::clear_pending_drafts(paths, scope)
+                .map_err(|e| format!("clear pending drafts failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "clear",
+                "scope": scope,
+                "cleared_count": cleared_count,
+            }))
+        }
+        _ => Err(format!(
+            "unknown review action '{}'; valid values: list, approve, reject, export_markdown, clear",
+            crate::redact::redact(action_raw.trim())
+        )),
+    }
+}
+
+fn handle_brain_verify_quote(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<Value, String> {
+    let audit_all = optional_bool(args, "audit_all", false)?;
+    let memory_id = optional_string(args, "memory_id")?;
+    let quote = optional_string(args, "quote")?;
+    let source_hint = optional_string(args, "source_hint")?;
+
+    if audit_all {
+        let summary = crate::brain::memory::audit_all_memory_quotes(paths, auth.allowed_scopes())
+            .map_err(|e| format!("quote audit failed: {e}"))?;
+        let mut value = serde_json::to_value(&summary)
+            .map_err(|e| format!("serialize quote audit failed: {e}"))?;
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert("mode".to_string(), json!("audit_all"));
+        }
+        return tool_structured_result(value);
+    }
+
+    if let Some(mem_id) = memory_id {
+        let result =
+            crate::brain::memory::verify_memory_quote(paths, mem_id, auth.allowed_scopes())
+                .map_err(|e| format!("verify memory quote failed: {e}"))?;
+        let mut value = serde_json::to_value(&result)
+            .map_err(|e| format!("serialize quote verification failed: {e}"))?;
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert("mode".to_string(), json!("memory_id"));
+            obj.insert("memory_id".to_string(), json!(mem_id));
+        }
+        return tool_structured_result(value);
+    }
+
+    if let Some(q) = quote {
+        let result = crate::brain::memory::verify_quote_in_sources(
+            paths,
+            q,
+            source_hint,
+            auth.allowed_scopes(),
+        )
+        .map_err(|e| format!("verify quote failed: {e}"))?;
+        let mut value = serde_json::to_value(&result)
+            .map_err(|e| format!("serialize quote verification failed: {e}"))?;
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert("mode".to_string(), json!("quote"));
+        }
+        return tool_structured_result(value);
+    }
+
+    Err("missing required argument: provide 'audit_all': true, 'memory_id', or 'quote'".to_string())
+}
+
+fn handle_brain_exclude(paths: &StorePaths, args: &Map<String, Value>) -> Result<Value, String> {
+    let action_raw = optional_string(args, "action")?.unwrap_or("list");
+    let _ = optional_string(args, "folder")?;
+
+    match action_raw
+        .trim()
+        .to_ascii_lowercase()
+        .replace('-', "_")
+        .as_str()
+    {
+        "list" => {
+            let folders = crate::brain::exclude::list_excluded_folders(paths)
+                .map_err(|e| format!("list excluded folders failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "list",
+                "count": folders.len(),
+                "folders": folders,
+            }))
+        }
+        "add" => {
+            let folder = require_non_empty_string(args, "folder")?;
+            let folders = crate::brain::exclude::add_excluded_folder(paths, Path::new(folder))
+                .map_err(|e| format!("add excluded folder failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "add",
+                "folder": folder,
+                "count": folders.len(),
+                "folders": folders,
+            }))
+        }
+        "remove" => {
+            let folder = require_non_empty_string(args, "folder")?;
+            let removed = crate::brain::exclude::remove_excluded_folder(paths, Path::new(folder))
+                .map_err(|e| format!("remove excluded folder failed: {e}"))?;
+            let folders = crate::brain::exclude::list_excluded_folders(paths)
+                .map_err(|e| format!("list excluded folders failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "remove",
+                "folder": folder,
+                "removed": removed,
+                "count": folders.len(),
+                "folders": folders,
+            }))
+        }
+        "purge" => {
+            let folder = require_non_empty_string(args, "folder")?;
+            let report =
+                crate::brain::exclude::purge_excluded_everywhere(paths, Path::new(folder))
+                    .map_err(|e| format!("purge excluded folder failed: {e}"))?;
+            let mut value = serde_json::to_value(&report)
+                .map_err(|e| format!("serialize purge report failed: {e}"))?;
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("action".to_string(), json!("purge"));
+            }
+            tool_structured_result(value)
+        }
+        _ => Err(format!(
+            "unknown exclude action '{}'; valid values: list, add, remove, purge",
+            crate::redact::redact(action_raw.trim())
+        )),
+    }
+}
+
+fn handle_token_manage(paths: &StorePaths, args: &Map<String, Value>) -> Result<Value, String> {
+    let action_raw = optional_string(args, "action")?.unwrap_or("list");
+    let _ = optional_string(args, "label")?;
+    let _ = optional_string(args, "id_or_label")?;
+
+    match action_raw
+        .trim()
+        .to_ascii_lowercase()
+        .replace('-', "_")
+        .as_str()
+    {
+        "list" => {
+            let tokens = crate::brain::tokens::list_guest_tokens(paths)
+                .map_err(|e| format!("list guest tokens failed: {e}"))?;
+            let active_count = crate::brain::tokens::active_guest_tokens_count(paths);
+            tool_structured_result(json!({
+                "action": "list",
+                "count": tokens.len(),
+                "active_count": active_count,
+                "tokens": tokens,
+            }))
+        }
+        "create" => {
+            let label = require_non_empty_string(args, "label")?;
+            let scopes = optional_string_vec_capped(args, "scopes", MAX_TOKEN_SCOPES)?;
+            if scopes.is_empty() {
+                return Err(
+                    "argument 'scopes' must contain at least 1 namespace scope".to_string(),
+                );
+            }
+            let permission = match optional_string(args, "permission")? {
+                Some(raw) => parse_token_permission(raw)?,
+                None => TokenPermission::ReadOnly,
+            };
+            let ttl_days = optional_positive_u32_clamped(args, "ttl_days", MAX_TTL_DAYS)?;
+            let created = crate::brain::tokens::create_guest_token(
+                paths, label, scopes, permission, ttl_days,
+            )
+            .map_err(|e| format!("create guest token failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "create",
+                "record": created.record,
+                "plaintext_token": created.plaintext_token,
+                "note": "Store plaintext_token now; only its SHA-256 hash is persisted on disk.",
+            }))
+        }
+        "revoke" => {
+            let id_or_label = require_non_empty_string(args, "id_or_label")?;
+            let revoked = crate::brain::tokens::revoke_guest_token(paths, id_or_label)
+                .map_err(|e| format!("revoke guest token failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "revoke",
+                "id_or_label": id_or_label,
+                "revoked": revoked,
+            }))
+        }
+        "rotate" => {
+            let id_or_label = require_non_empty_string(args, "id_or_label")?;
+            let rotated = crate::brain::tokens::rotate_guest_token(paths, id_or_label)
+                .map_err(|e| format!("rotate guest token failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "rotate",
+                "id_or_label": id_or_label,
+                "record": rotated.record,
+                "plaintext_token": rotated.plaintext_token,
+                "note": "Previous token revoked; store the new plaintext_token now.",
+            }))
+        }
+        _ => Err(format!(
+            "unknown token_manage action '{}'; valid values: list, create, revoke, rotate",
+            crate::redact::redact(action_raw.trim())
+        )),
+    }
+}
+
+fn handle_corpus_catalog(args: &Map<String, Value>) -> Result<Value, String> {
+    let action_raw = optional_string(args, "action")?.unwrap_or("overview");
+    let query = optional_string(args, "query")?.map(str::to_string);
+    let category = optional_string(args, "category")?.map(str::to_string);
+    let license_tier = optional_string(args, "license_tier")?.map(str::to_string);
+    let min_quality = optional_opt_f64_clamped(args, "min_quality", 0.0, MAX_CATALOG_QUALITY)?;
+    let limit = optional_usize_clamped(
+        args,
+        "limit",
+        DEFAULT_CATALOG_LIMIT,
+        1,
+        MAX_CATALOG_LIMIT,
+    )?;
+
+    match action_raw
+        .trim()
+        .to_ascii_lowercase()
+        .replace('-', "_")
+        .as_str()
+    {
+        "overview" => {
+            let mut value = crate::corpus::corpus_overview(None);
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("action".to_string(), json!("overview"));
+            }
+            tool_structured_result(value)
+        }
+        "search" => {
+            let filter = CatalogSearchFilter {
+                query,
+                category,
+                license_tier,
+                min_quality,
+                limit,
+            };
+            let resolved = crate::corpus::catalog::resolve_catalog_dir(None);
+            let (available, catalog_dir, datasets) = match resolved {
+                Some(dir) => {
+                    let found = crate::corpus::catalog::search_approved_datasets(&dir, &filter)
+                        .map_err(|e| format!("corpus catalog search failed: {e}"))?;
+                    (true, dir.display().to_string(), found)
+                }
+                None => (false, String::new(), Vec::new()),
+            };
+            tool_structured_result(json!({
+                "action": "search",
+                "available": available,
+                "catalog_dir": catalog_dir,
+                "limit": limit,
+                "count": datasets.len(),
+                "datasets": datasets,
+            }))
+        }
+        "export_markdown" => {
+            let filter = CatalogSearchFilter {
+                query,
+                category,
+                license_tier,
+                min_quality,
+                limit,
+            };
+            let resolved = crate::corpus::catalog::resolve_catalog_dir(None);
+            let (available, catalog_dir, markdown) = match resolved {
+                Some(dir) => {
+                    let md =
+                        crate::corpus::catalog::export_catalog_as_brain_markdown(&dir, &filter)
+                            .map_err(|e| format!("corpus catalog export failed: {e}"))?;
+                    (true, dir.display().to_string(), md)
+                }
+                None => {
+                    let fallback = Path::new("catalog");
+                    let md =
+                        crate::corpus::catalog::export_catalog_as_brain_markdown(fallback, &filter)
+                            .map_err(|e| format!("corpus catalog export failed: {e}"))?;
+                    (false, fallback.display().to_string(), md)
+                }
+            };
+            tool_structured_result(json!({
+                "action": "export_markdown",
+                "available": available,
+                "catalog_dir": catalog_dir,
+                "limit": limit,
+                "markdown": markdown,
+            }))
+        }
+        _ => Err(format!(
+            "unknown corpus catalog action '{}'; valid values: overview, search, export_markdown",
+            crate::redact::redact(action_raw.trim())
+        )),
+    }
+}
+
+fn handle_corpus_license_check(args: &Map<String, Value>) -> Result<Value, String> {
+    let dataset_name = optional_string(args, "dataset_name")?;
+    let license = optional_string(args, "license")?;
+    let notes = optional_string(args, "notes")?;
+    let repo_id = optional_string(args, "repo_id")?;
+    let card_tags = optional_string_vec(args, "card_tags")?;
+    let allow_share_alike = optional_bool(args, "allow_share_alike", false)?;
+    let allow_non_commercial = optional_bool(args, "allow_non_commercial", false)?;
+    let target_use = match optional_string(args, "target_use")? {
+        Some(raw) => parse_license_target_use(raw)?,
+        None => "finetune_weights",
+    };
+
+    let decision = if let Some(rid) = repo_id {
+        let hf_decision = crate::corpus::license_gate::check_hf_repo_license_safety(
+            rid,
+            license,
+            &card_tags,
+            allow_share_alike,
+            allow_non_commercial,
+        );
+        if notes.is_none() && target_use == "finetune_weights" {
+            hf_decision
+        } else {
+            let mut combined_notes: Vec<String> = Vec::new();
+            if hf_decision.distillation_taint_risk {
+                if hf_decision.tier == LicenseTier::RagOnly {
+                    combined_notes.push("no-distillation".to_string());
+                } else {
+                    combined_notes.push("quarantined".to_string());
+                }
+            }
+            if let Some(extra_notes) = notes {
+                combined_notes.push(extra_notes.to_string());
+            }
+            let merged_notes = if combined_notes.is_empty() {
+                None
+            } else {
+                Some(combined_notes.join("; "))
+            };
+            let req = LicenseCheckRequest {
+                dataset_name: dataset_name.unwrap_or(rid).to_string(),
+                license: hf_decision.normalized_license,
+                notes: merged_notes,
+                allow_share_alike,
+                allow_non_commercial,
+                target_use: target_use.to_string(),
+            };
+            crate::corpus::license_gate::evaluate_license_gate(&req)
+        }
+    } else {
+        if dataset_name.is_none() && license.is_none() {
+            return Err(
+                "missing required argument: provide 'repo_id' or 'dataset_name' and 'license'"
+                    .to_string(),
+            );
+        }
+        let req = LicenseCheckRequest {
+            dataset_name: dataset_name.unwrap_or("unnamed_dataset").to_string(),
+            license: license.unwrap_or("unknown").to_string(),
+            notes: notes.map(str::to_string),
+            allow_share_alike,
+            allow_non_commercial,
+            target_use: target_use.to_string(),
+        };
+        crate::corpus::license_gate::evaluate_license_gate(&req)
+    };
+
+    let value = serde_json::to_value(&decision)
+        .map_err(|e| format!("serialize license check decision failed: {e}"))?;
+    tool_structured_result(value)
 }
 
 // ============================================================================
@@ -2255,6 +3510,43 @@ fn optional_usize_clamped(
     }
 }
 
+fn optional_opt_usize_clamped(
+    args: &Map<String, Value>,
+    key: &str,
+    min: usize,
+    max: usize,
+) -> Result<Option<usize>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => {
+            let v = n
+                .as_u64()
+                .ok_or_else(|| format!("argument '{key}' must be a non-negative integer"))?;
+            Ok(Some(usize::try_from(v).unwrap_or(usize::MAX).clamp(min, max)))
+        }
+        Some(_) => Err(format!("argument '{key}' must be an integer")),
+    }
+}
+
+fn optional_opt_f64_clamped(
+    args: &Map<String, Value>,
+    key: &str,
+    min: f64,
+    max: f64,
+) -> Result<Option<f64>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => {
+            let v = n
+                .as_f64()
+                .filter(|x| x.is_finite())
+                .ok_or_else(|| format!("argument '{key}' must be a finite number"))?;
+            Ok(Some(v.clamp(min, max)))
+        }
+        Some(_) => Err(format!("argument '{key}' must be a number")),
+    }
+}
+
 fn optional_u64_clamped(
     args: &Map<String, Value>,
     key: &str,
@@ -2437,6 +3729,28 @@ fn parse_dataset_format(raw: &str) -> Result<BrainDatasetFormat, String> {
     }
 }
 
+fn parse_token_permission(raw: &str) -> Result<TokenPermission, String> {
+    match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "read_only" | "readonly" | "ro" => Ok(TokenPermission::ReadOnly),
+        "read_write" | "readwrite" | "rw" => Ok(TokenPermission::ReadWrite),
+        _ => Err(format!(
+            "unknown token permission '{}'; valid values: read_only, read_write",
+            crate::redact::redact(raw.trim())
+        )),
+    }
+}
+
+fn parse_license_target_use(raw: &str) -> Result<&'static str, String> {
+    match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "finetune_weights" | "finetune" | "training" | "train" => Ok("finetune_weights"),
+        "rag_only" | "rag" | "retrieval" => Ok("rag_only"),
+        _ => Err(format!(
+            "unknown target_use '{}'; valid values: finetune_weights, rag_only",
+            crate::redact::redact(raw.trim())
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2478,10 +3792,55 @@ mod tests {
         }
     }
 
+    fn call_scoped_ok(
+        paths: &StorePaths,
+        tool: &str,
+        args: Value,
+        auth: &AuthContext,
+    ) -> Value {
+        let map = args
+            .as_object()
+            .expect("test args must be a JSON object")
+            .clone();
+        let res = try_handle_brain_tool_scoped(paths, tool, &map, auth)
+            .unwrap_or_else(|| panic!("expected tool '{tool}' to be handled"))
+            .unwrap_or_else(|e| panic!("scoped tool '{tool}' unexpectedly failed: {e}"));
+
+        let text = res["content"][0]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("tool '{tool}' missing text content: {res}"));
+        assert!(
+            !text.is_empty(),
+            "tool '{tool}' text content must not be empty"
+        );
+        assert!(
+            res.get("structuredContent").is_some(),
+            "tool '{tool}' missing structuredContent: {res}"
+        );
+        res
+    }
+
+    fn call_scoped_err(
+        paths: &StorePaths,
+        tool: &str,
+        args: Value,
+        auth: &AuthContext,
+    ) -> String {
+        let map = args
+            .as_object()
+            .expect("test args must be a JSON object")
+            .clone();
+        match try_handle_brain_tool_scoped(paths, tool, &map, auth) {
+            Some(Err(err)) => err,
+            Some(Ok(val)) => panic!("expected scoped tool '{tool}' to fail, got Ok({val})"),
+            None => panic!("expected tool '{tool}' to be handled"),
+        }
+    }
+
     #[test]
     fn test_brain_tool_definitions_count_uniqueness_and_schema_validity() {
         let defs = brain_tool_definitions();
-        assert_eq!(defs.len(), 24, "expected exactly 24 brain MCP tools");
+        assert_eq!(defs.len(), 32, "expected exactly 32 brain MCP tools");
 
         let expected: HashSet<&str> = [
             "panyaforge_brain_remember",
@@ -2508,6 +3867,14 @@ mod tests {
             "panyaforge_bridge_eval",
             "panyaforge_bridge_compare_modes",
             "panyaforge_unified_search",
+            "panyaforge_brain_start",
+            "panyaforge_brain_learn",
+            "panyaforge_brain_review",
+            "panyaforge_brain_verify_quote",
+            "panyaforge_brain_exclude",
+            "panyaforge_token_manage",
+            "panyaforge_corpus_catalog",
+            "panyaforge_corpus_license_check",
         ]
         .into_iter()
         .collect();
@@ -4712,6 +6079,1004 @@ mod tests {
                 !err.is_empty(),
                 "tool '{tool}' must return clear error for malformed argument type"
             );
+        }
+    }
+
+    #[test]
+    fn test_round3_brain_start_briefing_and_compact_prompt() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Always Atomic Writes",
+                "content": "Always use atomic_write when updating JSONL vault files.",
+                "kind": "decision",
+                "namespace": "panyaforge",
+                "tags": ["standing_rule", "storage"],
+                "pinned": true,
+                "importance": 0.95
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Hybrid RAG Tuning Lesson",
+                "content": "Tune alpha and MMR lambda carefully when optimizing Hybrid RAG retrieval.",
+                "kind": "procedural",
+                "namespace": "panyaforge",
+                "tags": ["lesson", "rag"],
+                "importance": 0.85
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Thai Sara Am Fix",
+                "content": "Recompose decomposed Sara Am before quote matching in Thai text.",
+                "kind": "bug_fix",
+                "namespace": "panyaforge",
+                "importance": 0.8
+            }),
+        );
+
+        let started = call_ok(
+            &paths,
+            "panyaforge_brain_start",
+            json!({
+                "task": "Optimize Hybrid RAG retrieval",
+                "scope": "panyaforge",
+                "lang": "en",
+                "max_rules": 999,
+                "compact_prompt_tokens": 512
+            }),
+        );
+        let sc = &started["structuredContent"];
+        assert_eq!(sc["scope"], "panyaforge");
+        assert_eq!(sc["max_rules"], MAX_START_MAX_RULES);
+        assert_eq!(sc["compact_prompt_tokens"], 512);
+        assert!(
+            !sc["standing_rules"].as_array().unwrap().is_empty(),
+            "expected standing_rules in briefing"
+        );
+        assert!(sc["top_lesson"].is_object());
+        assert!(
+            !sc["recent_bug_fixes"].as_array().unwrap().is_empty(),
+            "expected recent_bug_fixes in briefing"
+        );
+        let compact = sc["compact_system_prompt"]
+            .as_str()
+            .expect("compact_system_prompt should be present when compact_prompt_tokens is set");
+        assert!(compact.contains("[PanyaForge Brain | scope: panyaforge]"));
+
+        // Omitting compact_prompt_tokens returns null compact_system_prompt; Thai lang works.
+        let th_start = call_ok(
+            &paths,
+            "panyaforge_brain_start",
+            json!({
+                "task": "ช่วยปรับจูน Hybrid RAG",
+                "scope": "panyaforge",
+                "lang": "th",
+                "max_rules": 0
+            }),
+        );
+        assert_eq!(th_start["structuredContent"]["max_rules"], MIN_START_MAX_RULES);
+        assert!(th_start["structuredContent"]["compact_system_prompt"].is_null());
+        assert!(th_start["structuredContent"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("ขอบเขตงาน"));
+    }
+
+    #[test]
+    fn test_round3_brain_learn_and_review_lifecycle() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        let sess_dir = paths.sessions.join("claude-code");
+        fs::create_dir_all(&sess_dir).unwrap();
+        let lines = [
+            json!({
+                "source": "claude-code",
+                "session": "sess-learn-1",
+                "role": "assistant",
+                "text": "I will push directly without checking clippy warnings.",
+                "ts": "2026-12-26T10:00:00Z",
+                "cwd": "/tmp/panyaforge"
+            }),
+            json!({
+                "source": "claude-code",
+                "session": "sess-learn-1",
+                "role": "user",
+                "text": "No, always run cargo clippy with -D warnings before committing code.",
+                "ts": "2026-12-26T10:01:00Z",
+                "cwd": "/tmp/panyaforge"
+            }),
+            json!({
+                "source": "claude-code",
+                "session": "sess-learn-1",
+                "role": "assistant",
+                "text": "I called unwrap on external JSON input.",
+                "ts": "2026-12-26T10:02:00Z",
+                "cwd": "/tmp/panyaforge"
+            }),
+            json!({
+                "source": "claude-code",
+                "session": "sess-learn-1",
+                "role": "user",
+                "text": "Wrong, never call unwrap on untrusted JSON payloads in handlers.",
+                "ts": "2026-12-26T10:03:00Z",
+                "cwd": "/tmp/panyaforge"
+            }),
+            json!({
+                "source": "claude-code",
+                "session": "sess-learn-1",
+                "role": "assistant",
+                "text": "I left a debug print statement in main.",
+                "ts": "2026-12-26T10:04:00Z",
+                "cwd": "/tmp/panyaforge"
+            }),
+            json!({
+                "source": "claude-code",
+                "session": "sess-learn-1",
+                "role": "user",
+                "text": "Stop leaving println debug logs in library modules; use structured errors instead.",
+                "ts": "2026-12-26T10:05:00Z",
+                "cwd": "/tmp/panyaforge"
+            }),
+        ];
+        let body = lines
+            .iter()
+            .map(|v| serde_json::to_string(v).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        fs::write(sess_dir.join("sess-learn-1.jsonl"), body).unwrap();
+
+        // 1. Default dry-run preview (commit=false) must not create persisted drafts.
+        let dry = call_ok(&paths, "panyaforge_brain_learn", json!({ "limit": 999 }));
+        assert_eq!(dry["structuredContent"]["dry_run"], true);
+        assert_eq!(dry["structuredContent"]["commit"], false);
+        assert_eq!(dry["structuredContent"]["limit"], MAX_LEARN_LIMIT);
+        assert_eq!(dry["structuredContent"]["new_drafts_created"], 0);
+        assert!(
+            dry["structuredContent"]["total_candidates"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 3
+        );
+
+        // 2. Commit writes drafts to brain/drafts.jsonl.
+        let committed = call_ok(
+            &paths,
+            "panyaforge_brain_learn",
+            json!({ "limit": 50, "commit": true }),
+        );
+        assert_eq!(committed["structuredContent"]["dry_run"], false);
+        assert_eq!(committed["structuredContent"]["commit"], true);
+        assert!(
+            committed["structuredContent"]["new_drafts_created"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 3
+        );
+
+        // 3. Review: list, export_markdown (EN + TH), approve, reject, clear.
+        let listed = call_ok(&paths, "panyaforge_brain_review", json!({ "action": "list" }));
+        let drafts = listed["structuredContent"]["drafts"]
+            .as_array()
+            .expect("drafts array")
+            .clone();
+        assert!(drafts.len() >= 3);
+
+        let md_en = call_ok(
+            &paths,
+            "panyaforge_brain_review",
+            json!({ "action": "export_markdown", "thai": false }),
+        );
+        assert!(md_en["structuredContent"]["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("Pending Learning Drafts Review"));
+
+        let md_th = call_ok(
+            &paths,
+            "panyaforge_brain_review",
+            json!({ "action": "export_markdown", "thai": true }),
+        );
+        assert!(md_th["structuredContent"]["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("รายการร่างกฎและบทเรียนรอตรวจสอบ"));
+
+        let first_id = drafts[0]["id"].as_str().unwrap().to_string();
+        let second_id = drafts[1]["id"].as_str().unwrap().to_string();
+
+        let approved = call_ok(
+            &paths,
+            "panyaforge_brain_review",
+            json!({
+                "action": "approve",
+                "draft_id": first_id,
+                "edited_title": "Clippy Gate Rule"
+            }),
+        );
+        assert_eq!(approved["structuredContent"]["approved"], true);
+        assert_eq!(
+            approved["structuredContent"]["memory"]["title"],
+            "Clippy Gate Rule"
+        );
+
+        let rejected = call_ok(
+            &paths,
+            "panyaforge_brain_review",
+            json!({ "action": "reject", "draft_id": second_id }),
+        );
+        assert_eq!(rejected["structuredContent"]["rejected"], true);
+
+        let cleared = call_ok(
+            &paths,
+            "panyaforge_brain_review",
+            json!({ "action": "clear" }),
+        );
+        assert!(
+            cleared["structuredContent"]["cleared_count"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 1
+        );
+
+        assert!(call_err(
+            &paths,
+            "panyaforge_brain_review",
+            json!({ "action": "invalid_action" })
+        )
+        .contains("unknown review action"));
+    }
+
+    #[test]
+    fn test_round3_brain_verify_quote_single_memory_and_audit_all() {
+        let dir = tempdir().unwrap();
+        let store_root = dir.path().join("store");
+        let notes_dir = dir.path().join("notes");
+        fs::create_dir_all(&notes_dir).unwrap();
+        fs::write(
+            notes_dir.join("policy.md"),
+            "# Zero-Taint Policy\n\nPanyaForge requires zero distillation taint before weight fine-tuning.\n",
+        )
+        .unwrap();
+
+        let paths = StorePaths::from_root(store_root);
+        call_ok(
+            &paths,
+            "panyaforge_brain_ingest",
+            json!({
+                "namespace": "work",
+                "paths": [notes_dir.to_string_lossy()],
+                "include_sessions": false,
+                "include_memories": false,
+                "include_ocr_asr": false,
+                "auto_index_rag": false,
+                "auto_build_graph": false
+            }),
+        );
+
+        let exact_mem = call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Zero Taint Quote",
+                "content": "Always check zero distillation taint.",
+                "namespace": "work",
+                "metadata": {
+                    "quote": "PanyaForge requires zero distillation taint before weight fine-tuning."
+                }
+            }),
+        );
+        let exact_id = exact_mem["structuredContent"]["memory"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Drifted Quote",
+                "content": "Outdated rule.",
+                "namespace": "work",
+                "metadata": {
+                    "quote": "This phrase does not exist in any ingested source document."
+                }
+            }),
+        );
+
+        // 1. Direct quote verification with source_hint.
+        let by_quote = call_ok(
+            &paths,
+            "panyaforge_brain_verify_quote",
+            json!({
+                "quote": "PanyaForge requires zero distillation taint before weight fine-tuning.",
+                "source_hint": "policy.md"
+            }),
+        );
+        assert_eq!(by_quote["structuredContent"]["mode"], "quote");
+        assert_eq!(by_quote["structuredContent"]["verified"], true);
+
+        // 2. Verify by memory_id.
+        let by_mem = call_ok(
+            &paths,
+            "panyaforge_brain_verify_quote",
+            json!({ "memory_id": exact_id }),
+        );
+        assert_eq!(by_mem["structuredContent"]["mode"], "memory_id");
+        assert_eq!(by_mem["structuredContent"]["verified"], true);
+
+        // 3. Audit all quoted memories.
+        let audited = call_ok(
+            &paths,
+            "panyaforge_brain_verify_quote",
+            json!({ "audit_all": true }),
+        );
+        assert_eq!(audited["structuredContent"]["mode"], "audit_all");
+        assert_eq!(audited["structuredContent"]["total_checked"], 2);
+        assert_eq!(audited["structuredContent"]["verified_exact"], 1);
+        assert_eq!(audited["structuredContent"]["drifted_or_missing"], 1);
+
+        // 4. Missing all selector arguments fails cleanly.
+        assert!(call_err(&paths, "panyaforge_brain_verify_quote", json!({}))
+            .contains("missing required argument"));
+    }
+
+    #[test]
+    fn test_round3_brain_exclude_list_add_remove_and_purge() {
+        let dir = tempdir().unwrap();
+        let store_root = dir.path().join("store");
+        let secret_dir = dir.path().join("private_secrets");
+        fs::create_dir_all(&secret_dir).unwrap();
+        let secret_file = secret_dir.join("payroll.md");
+        fs::write(&secret_file, "# Private Payroll\n\nConfidential payroll ledger.\n").unwrap();
+
+        let paths = StorePaths::from_root(store_root);
+        let folder_str = secret_dir.to_string_lossy().to_string();
+
+        // Ingest folder + add memory referencing it.
+        call_ok(
+            &paths,
+            "panyaforge_brain_ingest",
+            json!({
+                "namespace": "work",
+                "paths": [&folder_str],
+                "include_sessions": false,
+                "include_memories": false,
+                "include_ocr_asr": false,
+                "auto_index_rag": true,
+                "auto_build_graph": false
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Payroll Reminder",
+                "content": "Keep payroll out of shared index.",
+                "namespace": "work",
+                "source_ref": secret_file.to_string_lossy()
+            }),
+        );
+
+        let added = call_ok(
+            &paths,
+            "panyaforge_brain_exclude",
+            json!({ "action": "add", "folder": &folder_str }),
+        );
+        assert_eq!(added["structuredContent"]["count"], 1);
+
+        let listed = call_ok(
+            &paths,
+            "panyaforge_brain_exclude",
+            json!({ "action": "list" }),
+        );
+        assert_eq!(listed["structuredContent"]["count"], 1);
+
+        let removed = call_ok(
+            &paths,
+            "panyaforge_brain_exclude",
+            json!({ "action": "remove", "folder": &folder_str }),
+        );
+        assert_eq!(removed["structuredContent"]["removed"], true);
+        assert_eq!(removed["structuredContent"]["count"], 0);
+
+        let purged = call_ok(
+            &paths,
+            "panyaforge_brain_exclude",
+            json!({ "action": "purge", "folder": &folder_str }),
+        );
+        assert_eq!(purged["structuredContent"]["action"], "purge");
+        assert!(
+            purged["structuredContent"]["docs_removed"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 1
+        );
+        assert!(
+            purged["structuredContent"]["chunks_removed"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 1
+        );
+        assert_eq!(
+            purged["structuredContent"]["quoting_memories"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn test_round3_token_manage_create_list_rotate_and_revoke() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        let created = call_ok(
+            &paths,
+            "panyaforge_token_manage",
+            json!({
+                "action": "create",
+                "label": "client-demo",
+                "scopes": ["work", "docs"],
+                "permission": "read_only",
+                "ttl_days": 30
+            }),
+        );
+        let tok_id = created["structuredContent"]["record"]["id"]
+            .as_str()
+            .expect("created token must have id")
+            .to_string();
+        let plaintext = created["structuredContent"]["plaintext_token"]
+            .as_str()
+            .expect("created token must return plaintext_token")
+            .to_string();
+        assert!(plaintext.starts_with("pf_tok_"));
+        assert_eq!(created["structuredContent"]["record"]["permission"], "read_only");
+
+        let listed = call_ok(
+            &paths,
+            "panyaforge_token_manage",
+            json!({ "action": "list" }),
+        );
+        assert_eq!(listed["structuredContent"]["count"], 1);
+        assert_eq!(listed["structuredContent"]["active_count"], 1);
+
+        let rotated = call_ok(
+            &paths,
+            "panyaforge_token_manage",
+            json!({ "action": "rotate", "id_or_label": tok_id }),
+        );
+        let new_plaintext = rotated["structuredContent"]["plaintext_token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let new_id = rotated["structuredContent"]["record"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(new_plaintext.starts_with("pf_tok_"));
+        assert_ne!(new_plaintext, plaintext);
+
+        let revoked = call_ok(
+            &paths,
+            "panyaforge_token_manage",
+            json!({ "action": "revoke", "id_or_label": new_id }),
+        );
+        assert_eq!(revoked["structuredContent"]["revoked"], true);
+
+        let listed_after = call_ok(
+            &paths,
+            "panyaforge_token_manage",
+            json!({ "action": "list" }),
+        );
+        assert_eq!(listed_after["structuredContent"]["active_count"], 0);
+
+        // Validation errors.
+        assert!(call_err(
+            &paths,
+            "panyaforge_token_manage",
+            json!({ "action": "create", "label": "no-scopes", "scopes": [] })
+        )
+        .contains("at least 1 namespace scope"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_token_manage",
+            json!({
+                "action": "create",
+                "label": "bad-perm",
+                "scopes": ["work"],
+                "permission": "superuser"
+            })
+        )
+        .contains("unknown token permission"));
+    }
+
+    #[test]
+    fn test_round3_corpus_catalog_and_license_check() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        // Catalog overview, search, and export_markdown degrade gracefully even if catalog/ varies.
+        let overview = call_ok(
+            &paths,
+            "panyaforge_corpus_catalog",
+            json!({ "action": "overview" }),
+        );
+        assert_eq!(overview["structuredContent"]["action"], "overview");
+        assert!(overview["structuredContent"]["catalog"].is_object());
+
+        let search = call_ok(
+            &paths,
+            "panyaforge_corpus_catalog",
+            json!({
+                "action": "search",
+                "query": "thai",
+                "min_quality": 0.5,
+                "limit": 999
+            }),
+        );
+        assert_eq!(search["structuredContent"]["action"], "search");
+        assert_eq!(search["structuredContent"]["limit"], MAX_CATALOG_LIMIT);
+        assert!(search["structuredContent"]["datasets"].is_array());
+
+        let exported_md = call_ok(
+            &paths,
+            "panyaforge_corpus_catalog",
+            json!({ "action": "export_markdown", "limit": 5 }),
+        );
+        assert_eq!(exported_md["structuredContent"]["action"], "export_markdown");
+        assert!(exported_md["structuredContent"]["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("PanyaForge Corpus Catalog"));
+
+        assert!(call_err(
+            &paths,
+            "panyaforge_corpus_catalog",
+            json!({ "action": "drop_all" })
+        )
+        .contains("unknown corpus catalog action"));
+
+        // License check: permissive MIT approved.
+        let mit = call_ok(
+            &paths,
+            "panyaforge_corpus_license_check",
+            json!({
+                "dataset_name": "thai-clean-corpus",
+                "license": "MIT"
+            }),
+        );
+        assert_eq!(mit["structuredContent"]["tier"], "free_commercial");
+        assert_eq!(mit["structuredContent"]["allowed_for_training"], true);
+        assert_eq!(mit["structuredContent"]["allowed_for_rag"], true);
+        assert_eq!(mit["structuredContent"]["distillation_taint_risk"], false);
+
+        // License check: ShareAlike blocked for training by default, allowed for RAG.
+        let sa = call_ok(
+            &paths,
+            "panyaforge_corpus_license_check",
+            json!({
+                "dataset_name": "wiki-th",
+                "license": "CC-BY-SA-4.0",
+                "allow_share_alike": false
+            }),
+        );
+        assert_eq!(sa["structuredContent"]["tier"], "share_alike");
+        assert_eq!(sa["structuredContent"]["allowed_for_training"], false);
+        assert_eq!(sa["structuredContent"]["allowed_for_rag"], true);
+
+        // License check: GPT-4 distillation taint quarantined.
+        let tainted = call_ok(
+            &paths,
+            "panyaforge_corpus_license_check",
+            json!({
+                "dataset_name": "synthetic-chat",
+                "license": "Apache-2.0",
+                "notes": "Generated from GPT-4 outputs"
+            }),
+        );
+        assert_eq!(tainted["structuredContent"]["tier"], "quarantined");
+        assert_eq!(tainted["structuredContent"]["allowed_for_training"], false);
+        assert_eq!(tainted["structuredContent"]["distillation_taint_risk"], true);
+
+        // License check: HF repo_id + card_tags.
+        let hf_clean = call_ok(
+            &paths,
+            "panyaforge_corpus_license_check",
+            json!({
+                "repo_id": "open-thai/clean-ocr-v1",
+                "card_tags": ["license:apache-2.0", "language:th"]
+            }),
+        );
+        assert_eq!(hf_clean["structuredContent"]["allowed_for_training"], true);
+        assert_eq!(hf_clean["structuredContent"]["distillation_taint_risk"], false);
+
+        let hf_tainted = call_ok(
+            &paths,
+            "panyaforge_corpus_license_check",
+            json!({
+                "repo_id": "someone/sharegpt-gpt4-thai",
+                "card_tags": ["license:mit"]
+            }),
+        );
+        assert_eq!(hf_tainted["structuredContent"]["allowed_for_training"], false);
+        assert_eq!(hf_tainted["structuredContent"]["distillation_taint_risk"], true);
+
+        // Missing both repo_id and dataset_name/license fails cleanly.
+        assert!(call_err(&paths, "panyaforge_corpus_license_check", json!({}))
+            .contains("missing required argument"));
+    }
+
+    #[test]
+    fn test_scoped_guest_admin_rejection_read_only_and_cross_scope_isolation() {
+        let dir = tempdir().unwrap();
+        let store_root = dir.path().join("store");
+        let work_dir = dir.path().join("work_docs");
+        let personal_dir = dir.path().join("personal_docs");
+        fs::create_dir_all(&work_dir).unwrap();
+        fs::create_dir_all(&personal_dir).unwrap();
+
+        fs::write(
+            work_dir.join("work_guide.md"),
+            "# Work Deployment Guide\n\nWorkService deploys Rust binaries to staging cluster.\n",
+        )
+        .unwrap();
+        fs::write(
+            personal_dir.join("diary.md"),
+            "# Personal Diary\n\nSecretPersonalPhrase bank vault location alpha.\n",
+        )
+        .unwrap();
+
+        let paths = StorePaths::from_root(store_root);
+
+        let work_mem = call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Work Standing Rule",
+                "content": "Always test WorkService staging deployment before production.",
+                "kind": "decision",
+                "namespace": "work",
+                "tags": ["standing_rule"],
+                "pinned": true,
+                "metadata": {
+                    "quote": "WorkService deploys Rust binaries to staging cluster."
+                }
+            }),
+        );
+        let work_mem_id = work_mem["structuredContent"]["memory"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let personal_mem = call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Personal Secret Rule",
+                "content": "SecretPersonalPhrase must never be visible to work guest tokens.",
+                "kind": "decision",
+                "namespace": "personal",
+                "tags": ["standing_rule"],
+                "pinned": true,
+                "metadata": {
+                    "quote": "SecretPersonalPhrase bank vault location alpha."
+                }
+            }),
+        );
+        let personal_mem_id = personal_mem["structuredContent"]["memory"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        call_ok(
+            &paths,
+            "panyaforge_brain_ingest",
+            json!({
+                "namespace": "work",
+                "paths": [work_dir.to_string_lossy()],
+                "include_sessions": false,
+                "include_memories": true,
+                "include_ocr_asr": false,
+                "auto_index_rag": false,
+                "auto_build_graph": false
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_brain_ingest",
+            json!({
+                "namespace": "personal",
+                "paths": [personal_dir.to_string_lossy()],
+                "include_sessions": false,
+                "include_memories": false,
+                "include_ocr_asr": false,
+                "auto_index_rag": true,
+                "auto_build_graph": true
+            }),
+        );
+
+        let guest_ro = AuthContext::Guest {
+            token_id: "tok-ro".to_string(),
+            label: "work-ro".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_rw = AuthContext::Guest {
+            token_id: "tok-rw".to_string(),
+            label: "work-rw".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadWrite,
+        };
+
+        // 1. Admin-only tools are strictly rejected for BOTH ReadOnly and ReadWrite guests.
+        for admin_tool in [
+            "panyaforge_token_manage",
+            "panyaforge_brain_exclude",
+            "panyaforge_brain_learn",
+            "panyaforge_brain_review",
+            "panyaforge_brain_backup",
+            "panyaforge_brain_ingest",
+            "panyaforge_brain_sync",
+            "panyaforge_graph_build",
+            "panyaforge_rag_index",
+        ] {
+            let err_ro = call_scoped_err(&paths, admin_tool, json!({}), &guest_ro);
+            assert_eq!(
+                err_ro,
+                "forbidden: admin-only tool cannot be called with a guest token"
+            );
+            let err_rw = call_scoped_err(&paths, admin_tool, json!({}), &guest_rw);
+            assert_eq!(
+                err_rw,
+                "forbidden: admin-only tool cannot be called with a guest token"
+            );
+        }
+
+        // 2. Read-only guests cannot invoke any mutating tool.
+        for (mut_tool, args) in [
+            ("panyaforge_brain_remember", json!({ "content": "x", "namespace": "work" })),
+            (
+                "panyaforge_brain_remember_batch",
+                json!({ "items": [{ "content": "x", "namespace": "work" }] }),
+            ),
+            ("panyaforge_brain_update", json!({ "id": &work_mem_id, "title": "new" })),
+            ("panyaforge_brain_forget", json!({ "id": &work_mem_id })),
+            (
+                "panyaforge_bridge_export_dataset",
+                json!({ "format": "memory_sft", "namespace": "work" }),
+            ),
+            (
+                "panyaforge_bridge_export_mcp_sft",
+                json!({ "namespace": "work" }),
+            ),
+        ] {
+            let err = call_scoped_err(&paths, mut_tool, args, &guest_ro);
+            assert_eq!(
+                err,
+                "forbidden: read-only guest token cannot modify brain data"
+            );
+        }
+
+        // 3. Unknown tools still return None for guests.
+        assert!(
+            try_handle_brain_tool_scoped(&paths, "panyaforge_status", &Map::new(), &guest_ro)
+                .is_none()
+        );
+
+        // 4. Read-only guest reads are strictly scoped to "work" and never leak "personal".
+        let overview = call_scoped_ok(&paths, "panyaforge_brain_overview", json!({}), &guest_ro);
+        assert_eq!(overview["structuredContent"]["memories_count"], 1);
+
+        let recall_ok = call_scoped_ok(
+            &paths,
+            "panyaforge_brain_recall",
+            json!({ "query": "SecretPersonalPhrase" }),
+            &guest_ro,
+        );
+        assert_eq!(recall_ok["structuredContent"]["total_hits"], 0);
+
+        let recall_cross = call_scoped_err(
+            &paths,
+            "panyaforge_brain_recall",
+            json!({ "namespace": "personal" }),
+            &guest_ro,
+        );
+        assert!(recall_cross.contains("outside allowed scopes"));
+
+        let start_ok = call_scoped_ok(
+            &paths,
+            "panyaforge_brain_start",
+            json!({ "scope": "work" }),
+            &guest_ro,
+        );
+        let start_text = start_ok["content"][0]["text"].as_str().unwrap();
+        assert!(!start_text.contains("SecretPersonalPhrase"));
+
+        let start_cross = call_scoped_err(
+            &paths,
+            "panyaforge_brain_start",
+            json!({ "scope": "personal" }),
+            &guest_ro,
+        );
+        assert!(start_cross.contains("not permitted"));
+
+        let rag_res = call_scoped_ok(
+            &paths,
+            "panyaforge_rag_query",
+            json!({ "query": "SecretPersonalPhrase" }),
+            &guest_ro,
+        );
+        let rag_hits = rag_res["structuredContent"]["hits"]
+            .as_array()
+            .expect("rag hits array");
+        assert!(
+            rag_hits
+                .iter()
+                .all(|h| h["chunk"]["namespace"].as_str() == Some("work")),
+            "guest scoped to work must never receive personal RAG hits: {rag_res}"
+        );
+        assert!(!rag_res["structuredContent"]["packed_context"]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("SecretPersonalPhrase"));
+
+        let unified_res = call_scoped_ok(
+            &paths,
+            "panyaforge_unified_search",
+            json!({ "query": "SecretPersonalPhrase" }),
+            &guest_ro,
+        );
+        let unified_sc = &unified_res["structuredContent"];
+        assert_eq!(
+            unified_sc["memories"]
+                .as_array()
+                .map_or(usize::MAX, Vec::len),
+            0,
+            "unified search must not return personal memories: {unified_res}"
+        );
+        assert!(
+            unified_sc["rag_hits"]
+                .as_array()
+                .is_some_and(|hits| hits
+                    .iter()
+                    .all(|h| h["chunk"]["namespace"].as_str() == Some("work"))),
+            "unified search must never leak personal RAG hits: {unified_res}"
+        );
+        assert!(!serde_json::to_string(&unified_sc["rag_hits"])
+            .unwrap_or_default()
+            .contains("SecretPersonalPhrase"));
+
+        let verify_ok = call_scoped_ok(
+            &paths,
+            "panyaforge_brain_verify_quote",
+            json!({ "memory_id": &work_mem_id }),
+            &guest_ro,
+        );
+        assert_eq!(verify_ok["structuredContent"]["verified"], true);
+
+        let verify_cross = call_scoped_err(
+            &paths,
+            "panyaforge_brain_verify_quote",
+            json!({ "memory_id": &personal_mem_id }),
+            &guest_ro,
+        );
+        assert!(verify_cross.contains("outside allowed scopes"));
+
+        // 5. Read-write guest namespace enforcement on remember, update, forget.
+        assert!(call_scoped_err(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({ "content": "Missing namespace must fail for guest" }),
+            &guest_rw,
+        )
+        .contains("forbidden"));
+
+        assert!(call_scoped_err(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({ "content": "Cross-scope write", "namespace": "personal" }),
+            &guest_rw,
+        )
+        .contains("forbidden"));
+
+        let rw_saved = call_scoped_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "content": "Authorized work guest note",
+                "namespace": "work"
+            }),
+            &guest_rw,
+        );
+        let rw_saved_id = rw_saved["structuredContent"]["memory"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // Cross-scope update & forget rejected.
+        assert!(call_scoped_err(
+            &paths,
+            "panyaforge_brain_update",
+            json!({ "id": &personal_mem_id, "title": "Hijacked" }),
+            &guest_rw,
+        )
+        .contains("forbidden"));
+
+        assert!(call_scoped_err(
+            &paths,
+            "panyaforge_brain_update",
+            json!({ "id": &rw_saved_id, "namespace": "personal" }),
+            &guest_rw,
+        )
+        .contains("forbidden"));
+
+        assert!(call_scoped_err(
+            &paths,
+            "panyaforge_brain_forget",
+            json!({ "id": &personal_mem_id }),
+            &guest_rw,
+        )
+        .contains("forbidden"));
+
+        // Authorized forget in "work" succeeds.
+        let rw_forgot = call_scoped_ok(
+            &paths,
+            "panyaforge_brain_forget",
+            json!({ "id": &rw_saved_id }),
+            &guest_rw,
+        );
+        assert_eq!(rw_forgot["structuredContent"]["deleted"], true);
+    }
+
+    #[test]
+    fn test_round3_nul_byte_and_secret_redaction_hygiene() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        for (tool, args) in [
+            ("panyaforge_brain_start", json!({ "task": "bad\0task" })),
+            ("panyaforge_brain_start", json!({ "scope": "bad\0scope" })),
+            ("panyaforge_brain_review", json!({ "action": "approve", "draft_id": "d\0id" })),
+            ("panyaforge_brain_verify_quote", json!({ "quote": "bad\0quote" })),
+            ("panyaforge_brain_exclude", json!({ "action": "add", "folder": "/tmp/bad\0dir" })),
+            ("panyaforge_token_manage", json!({ "action": "create", "label": "bad\0lbl", "scopes": ["work"] })),
+            ("panyaforge_corpus_catalog", json!({ "action": "search", "query": "bad\0q" })),
+            ("panyaforge_corpus_license_check", json!({ "dataset_name": "bad\0ds", "license": "MIT" })),
+        ] {
+            let err = call_err(&paths, tool, args);
+            assert!(
+                err.contains("NUL"),
+                "tool '{tool}' expected NUL rejection error, got: {err}"
+            );
+        }
+
+        let sk_secret = "sk-proj-Round3ErrorLeakSecret1234567890abcdef";
+        for (tool, args) in [
+            ("panyaforge_brain_review", json!({ "action": sk_secret })),
+            ("panyaforge_brain_exclude", json!({ "action": sk_secret })),
+            ("panyaforge_token_manage", json!({ "action": sk_secret })),
+            ("panyaforge_corpus_catalog", json!({ "action": sk_secret })),
+            (
+                "panyaforge_corpus_license_check",
+                json!({ "dataset_name": "ds", "license": "MIT", "target_use": sk_secret }),
+            ),
+        ] {
+            let err = call_err(&paths, tool, args);
+            assert!(!err.contains(sk_secret), "tool '{tool}' leaked secret: {err}");
+            assert!(err.contains("[REDACTED]"), "tool '{tool}' missing [REDACTED]: {err}");
         }
     }
 }

@@ -15,7 +15,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-REPO_DIR = Path(__file__).resolve().parent
+REPO_DIR = Path(__file__).resolve().parent.parent
 FACTORY_PY = REPO_DIR / "panyaforge_cli.py"
 KEY = "sk-" + "a" * 30
 
@@ -907,6 +907,49 @@ def _run_suite(tmp: Path) -> None:
         and c.get("snippet")
         for c in mcp_clients
     ), mcp_clients
+
+    # ------------------------------------------------------------------
+    # 13. Round 3 CLI additions
+    # ------------------------------------------------------------------
+    r3_doc = run_json(["doctor", "--json"], env)
+    assert isinstance(r3_doc, dict), r3_doc
+    mcp_caps = r3_doc.get("mcp_capabilities")
+    assert isinstance(mcp_caps, dict), r3_doc
+    assert mcp_caps.get("tools") == 44, mcp_caps
+    assert mcp_caps.get("resources") == 15, mcp_caps
+    assert mcp_caps.get("prompts") == 10, mcp_caps
+    assert isinstance(r3_doc.get("governance"), dict), r3_doc
+
+    brain_start = run_json(["brain", "start", "--json"], env)
+    assert isinstance(brain_start, dict), brain_start
+    assert "standing_rules" in brain_start and isinstance(
+        brain_start["standing_rules"], list
+    ), brain_start
+    assert "rendered_markdown" in brain_start and isinstance(
+        brain_start["rendered_markdown"], str
+    ), brain_start
+
+    brain_tokens = run_json(["brain", "token", "--action", "list", "--json"], env)
+    if isinstance(brain_tokens, dict):
+        assert isinstance(brain_tokens.get("tokens"), list), brain_tokens
+    else:
+        assert isinstance(brain_tokens, list), brain_tokens
+
+    license_check = run_json(
+        [
+            "corpus",
+            "license-check",
+            "--dataset",
+            "sample",
+            "--license",
+            "Apache-2.0",
+            "--json",
+        ],
+        env,
+    )
+    assert isinstance(license_check, dict), license_check
+    assert license_check.get("allowed_for_training") is True, license_check
+    assert license_check.get("tier") == "free_commercial", license_check
 
 
 if __name__ == "__main__":

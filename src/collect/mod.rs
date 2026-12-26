@@ -157,7 +157,7 @@ pub fn save_session(
             text: redact(&m.text),
             ts: m.ts,
             model: m.model,
-            cwd: m.cwd,
+            cwd: non_empty_opt(m.cwd.as_deref()),
             tool_calls,
         });
     }
@@ -441,7 +441,183 @@ struct SourceSpec {
     session_id: SessionIdFn,
 }
 
-fn collect_source(paths: &StorePaths, spec: SourceSpec) -> CollectStats {
+fn expand_tilde_path(path: &Path) -> PathBuf {
+    let Some(raw) = path.to_str() else {
+        return path.to_path_buf();
+    };
+    let trimmed = raw.trim();
+    if trimmed == "~" {
+        return dirs::home_dir().unwrap_or_else(|| PathBuf::from(trimmed));
+    }
+    if let Some((home, rest)) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+        .and_then(|rest| dirs::home_dir().map(|home| (home, rest)))
+    {
+        return home.join(rest);
+    }
+    PathBuf::from(trimmed)
+}
+
+fn normalize_path_for_exclude(path: &Path) -> PathBuf {
+    let expanded = expand_tilde_path(path);
+    let mut normalized = PathBuf::new();
+    let mut has_root = false;
+    let mut normal_depth = 0usize;
+
+    for comp in expanded.components() {
+        match comp {
+            Component::Prefix(p) => {
+                if cfg!(any(target_os = "macos", target_os = "windows")) {
+                    normalized.push(p.as_os_str().to_string_lossy().to_lowercase());
+                } else {
+                    normalized.push(p.as_os_str());
+                }
+            }
+            Component::RootDir => {
+                normalized.push(comp.as_os_str());
+                has_root = true;
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if normal_depth > 0 {
+                    normalized.pop();
+                    normal_depth -= 1;
+                } else if !has_root {
+                    normalized.push(comp.as_os_str());
+                }
+            }
+            Component::Normal(seg) => {
+                if cfg!(any(target_os = "macos", target_os = "windows")) {
+                    normalized.push(seg.to_string_lossy().to_lowercase());
+                } else {
+                    normalized.push(seg);
+                }
+                normal_depth += 1;
+            }
+        }
+    }
+
+    // Normalize macOS /private/{var,tmp,etc} aliases so /var <-> /private/var match consistently.
+    for (private_prefix, canonical_prefix) in [
+        ("/private/var", "/var"),
+        ("/private/tmp", "/tmp"),
+        ("/private/etc", "/etc"),
+    ] {
+        if let Ok(rest) = normalized.strip_prefix(private_prefix) {
+            let canonical = Path::new(canonical_prefix);
+            return if rest.as_os_str().is_empty() {
+                canonical.to_path_buf()
+            } else {
+                canonical.join(rest)
+            };
+        }
+    }
+
+    normalized
+}
+
+fn push_excluded_folder(out: &mut Vec<PathBuf>, raw: &str) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let path = expand_tilde_path(Path::new(trimmed));
+    if !path.as_os_str().is_empty() && !out.contains(&path) {
+        out.push(path);
+    }
+}
+
+fn load_exclude_json_folders(path: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return;
+    };
+    let trimmed = raw.trim_start_matches('\u{feff}');
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+        return;
+    };
+    let Some(arr) = val.get("folders").and_then(serde_json::Value::as_array) else {
+        return;
+    };
+    for item in arr {
+        if let Some(s) = item.as_str() {
+            push_excluded_folder(out, s);
+        }
+    }
+}
+
+fn load_exclude_txt_folders(path: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return;
+    };
+    for line in raw.trim_start_matches('\u{feff}').lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        push_excluded_folder(out, trimmed);
+    }
+}
+
+/// Load excluded folder paths for collection from `<paths.brain>/exclude.json`
+/// (`{"folders": [...]}`) and `<paths.root>/exclude.txt` (newline-delimited).
+/// Missing or malformed files degrade gracefully to an empty list.
+pub fn load_excluded_folders_for_collect(paths: &StorePaths) -> Vec<PathBuf> {
+    let mut folders = Vec::new();
+    load_exclude_json_folders(&paths.brain.join("exclude.json"), &mut folders);
+    load_exclude_txt_folders(&paths.root.join("exclude.txt"), &mut folders);
+    folders
+}
+
+/// Return `true` when `cwd` is equal to or nested inside any folder in `excluded`.
+///
+/// Uses component-wise `Path::starts_with` after lexical normalization, macOS
+/// `/var` <-> `/private/var` canonicalization, and case-insensitive folding on
+/// macOS and Windows, so `/work/app` excludes `/work/app/sub` but not `/work/app2`.
+pub fn is_cwd_excluded(cwd: &str, excluded: &[PathBuf]) -> bool {
+    let trimmed = cwd.trim();
+    if trimmed.is_empty() || excluded.is_empty() {
+        return false;
+    }
+    let cwd_norm = normalize_path_for_exclude(Path::new(trimmed));
+    if cwd_norm.as_os_str().is_empty() {
+        return false;
+    }
+    excluded.iter().any(|folder| {
+        let ex_norm = normalize_path_for_exclude(folder);
+        !ex_norm.as_os_str().is_empty() && cwd_norm.starts_with(&ex_norm)
+    })
+}
+
+fn filter_excluded_messages(
+    msgs: Vec<MessageRecord>,
+    excluded: &[PathBuf],
+) -> Vec<MessageRecord> {
+    if excluded.is_empty() {
+        return msgs;
+    }
+
+    let mut active_cwd = msgs
+        .iter()
+        .find_map(|m| non_empty_opt(m.cwd.as_deref()));
+
+    let mut kept = Vec::with_capacity(msgs.len());
+    for msg in msgs {
+        if let Some(cwd) = non_empty_opt(msg.cwd.as_deref()) {
+            active_cwd = Some(cwd);
+        }
+        if active_cwd
+            .as_deref()
+            .is_some_and(|cwd| is_cwd_excluded(cwd, excluded))
+        {
+            continue;
+        }
+        kept.push(msg);
+    }
+    kept
+}
+
+fn collect_source(paths: &StorePaths, spec: SourceSpec, excluded: &[PathBuf]) -> CollectStats {
     let SourceSpec {
         name: source,
         mut files,
@@ -481,7 +657,10 @@ fn collect_source(paths: &StorePaths, spec: SourceSpec) -> CollectStats {
                 return (0usize, 0usize);
             }
 
-            let msgs = parser(src, &session);
+            let msgs = filter_excluded_messages(parser(src, &session), excluded);
+            if msgs.is_empty() {
+                return (0usize, 0usize);
+            }
             match save_session(paths, source, &session, msgs) {
                 Ok(n) if n > 0 => {
                     if let Some(src_mt) = src_mtime {
@@ -524,6 +703,7 @@ pub fn collect_all(paths: &StorePaths, home_override: Option<&Path>) -> Result<V
         .map(Path::to_path_buf)
         .or_else(dirs::home_dir)
         .unwrap_or_else(|| PathBuf::from("."));
+    let excluded = load_excluded_folders_for_collect(paths);
 
     let sources = [
         SourceSpec {
@@ -566,7 +746,7 @@ pub fn collect_all(paths: &StorePaths, home_override: Option<&Path>) -> Result<V
 
     Ok(sources
         .into_iter()
-        .map(|spec| collect_source(paths, spec))
+        .map(|spec| collect_source(paths, spec, &excluded))
         .collect())
 }
 
@@ -1344,6 +1524,7 @@ mod tests {
                 parser: claude::parse_claude_file,
                 session_id: session_id_from_stem,
             },
+            &[],
         );
         assert_eq!(direct_stats.sessions_found, 2);
         assert_eq!(direct_stats.sessions_updated, 1);
@@ -1448,5 +1629,339 @@ mod tests {
         let parsed2 = DateTime::parse_from_rfc3339(&ts2).unwrap();
         assert_eq!(parsed2.timestamp(), 1_700_000_900);
         assert!(ts2 > ts1);
+    }
+
+    #[test]
+    fn test_is_cwd_excluded_strict_prefix_macos_var_and_case_rules() {
+        let excluded = [
+            PathBuf::from("/work/app"),
+            PathBuf::from("/var/folders/demo/secret"),
+            PathBuf::from("/งาน/ลับ"),
+        ];
+
+        assert!(is_cwd_excluded("/work/app", &excluded));
+        assert!(is_cwd_excluded("/work/app/", &excluded));
+        assert!(is_cwd_excluded("/work/app/sub", &excluded));
+        assert!(is_cwd_excluded("/work/app/sub/deep", &excluded));
+        assert!(is_cwd_excluded("/work/app/./sub", &excluded));
+        assert!(is_cwd_excluded("/work/other/../app/sub", &excluded));
+
+        // Sibling folders sharing a string prefix must NOT be excluded.
+        assert!(!is_cwd_excluded("/work/app2", &excluded));
+        assert!(!is_cwd_excluded("/work/app2/sub", &excluded));
+        assert!(!is_cwd_excluded("/work/app-extra", &excluded));
+        assert!(!is_cwd_excluded("/work/app/../app2", &excluded));
+
+        // macOS /var <-> /private/var normalization in both directions.
+        assert!(is_cwd_excluded("/private/var/folders/demo/secret", &excluded));
+        assert!(is_cwd_excluded("/private/var/folders/demo/secret/nested", &excluded));
+        assert!(!is_cwd_excluded("/private/var/folders/demo/secret2", &excluded));
+        assert!(!is_cwd_excluded("/private/var2/folders/demo/secret", &excluded));
+        assert!(is_cwd_excluded(
+            "/var/folders/demo/priv/sub",
+            &[PathBuf::from("/private/var/folders/demo/priv")]
+        ));
+
+        // Case-insensitive matching on macOS/Windows; case-sensitive on other Unix targets.
+        let expected_case_match = cfg!(any(target_os = "macos", target_os = "windows"));
+        assert_eq!(
+            is_cwd_excluded("/Work/APP/Sub", &excluded),
+            expected_case_match
+        );
+        assert!(!is_cwd_excluded("/Work/APP2", &excluded));
+
+        // Unicode/Thai folder boundaries.
+        assert!(is_cwd_excluded("/งาน/ลับ/ย่อย", &excluded));
+        assert!(!is_cwd_excluded("/งาน/ลับ2", &excluded));
+
+        // Empty inputs or blank excluded entries never exclude anything.
+        assert!(!is_cwd_excluded("", &excluded));
+        assert!(!is_cwd_excluded("   ", &excluded));
+        assert!(!is_cwd_excluded("/work/app", &[]));
+        assert!(!is_cwd_excluded(
+            "/work/app",
+            &[PathBuf::from(""), PathBuf::from("   "), PathBuf::from(".")]
+        ));
+    }
+
+    #[test]
+    fn test_load_excluded_folders_for_collect_reads_json_and_txt_and_degrades_safely() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        paths.ensure_dirs().unwrap();
+
+        // Missing files degrade to empty list.
+        assert!(load_excluded_folders_for_collect(&paths).is_empty());
+
+        // Malformed exclude.json degrades safely to empty list.
+        fs::write(paths.brain.join("exclude.json"), "{not valid json").unwrap();
+        assert!(load_excluded_folders_for_collect(&paths).is_empty());
+
+        // Valid exclude.json + exclude.txt combine and deduplicate entries.
+        fs::write(
+            paths.brain.join("exclude.json"),
+            json!({
+                "folders": ["/work/app", "   ", "/work/secret", 42, null]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            paths.root.join("exclude.txt"),
+            "# comment line\n\n/work/app\n/work/from-txt\n",
+        )
+        .unwrap();
+
+        let loaded = load_excluded_folders_for_collect(&paths);
+        assert_eq!(
+            loaded,
+            vec![
+                PathBuf::from("/work/app"),
+                PathBuf::from("/work/secret"),
+                PathBuf::from("/work/from-txt"),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_collect_all_skips_excluded_folder_and_subfolder_but_keeps_sibling() {
+        let dir = tempdir().unwrap();
+        let fake_home = dir.path().join("home");
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        paths.ensure_dirs().unwrap();
+
+        fs::write(
+            paths.brain.join("exclude.json"),
+            json!({ "folders": ["/work/app"] }).to_string(),
+        )
+        .unwrap();
+        fs::write(paths.root.join("exclude.txt"), "/work/secret-txt\n").unwrap();
+
+        // Claude Code: exact excluded folder (assistant omits cwd, must still skip entire session).
+        let claude_dir = fake_home.join(".claude/projects/p1");
+        fs::create_dir_all(&claude_dir).unwrap();
+        fs::write(
+            claude_dir.join("excl-exact.jsonl"),
+            format!(
+                "{}\n{}\n",
+                json!({"type":"user","cwd":"/work/app","message":{"role":"user","content":"secret root"}}),
+                json!({"type":"assistant","message":{"role":"assistant","content":"secret reply"}}),
+            ),
+        )
+        .unwrap();
+
+        // Claude Code: nested subfolder inside excluded folder -> must skip.
+        fs::write(
+            claude_dir.join("excl-sub.jsonl"),
+            format!(
+                "{}\n{}\n",
+                json!({"type":"user","cwd":"/work/app/sub/deep","message":{"role":"user","content":"secret sub"}}),
+                json!({"type":"assistant","cwd":"/work/app/sub/deep","message":{"role":"assistant","content":"secret sub reply"}}),
+            ),
+        )
+        .unwrap();
+
+        // Claude Code: sibling /work/app2 -> must NOT skip, and preserves cwd.
+        fs::write(
+            claude_dir.join("keep-sibling.jsonl"),
+            format!(
+                "{}\n{}\n",
+                json!({"type":"user","cwd":"/work/app2","message":{"role":"user","content":"keep sibling"}}),
+                json!({"type":"assistant","cwd":"/work/app2","message":{"role":"assistant","content":"kept reply"}}),
+            ),
+        )
+        .unwrap();
+
+        // Codex: excluded via exclude.txt subfolder vs allowed folder.
+        let codex_dir = fake_home.join(".codex/sessions/2026/06");
+        fs::create_dir_all(&codex_dir).unwrap();
+        fs::write(
+            codex_dir.join("codex-excl.jsonl"),
+            format!(
+                "{}\n{}\n{}\n",
+                json!({"type":"session_meta","payload":{"cwd":"/work/secret-txt/nested"}}),
+                json!({"type":"response_item","payload":{"type":"message","role":"user","content":"hidden codex"}}),
+                json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":"hidden reply"}}),
+            ),
+        )
+        .unwrap();
+        fs::write(
+            codex_dir.join("codex-keep.jsonl"),
+            format!(
+                "{}\n{}\n{}\n",
+                json!({"type":"session_meta","payload":{"cwd":"/work/app2/service"}}),
+                json!({"type":"response_item","payload":{"type":"message","role":"user","content":"visible codex"}}),
+                json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":"visible reply"}}),
+            ),
+        )
+        .unwrap();
+
+        // OpenCode: excluded subfolder vs kept sibling.
+        let oc_dir = fake_home.join(".local/share/opencode/storage");
+        fs::create_dir_all(&oc_dir).unwrap();
+        fs::write(
+            oc_dir.join("oc-excl.json"),
+            json!({
+                "cwd": "/work/app/sub",
+                "messages": [
+                    {"role": "user", "content": "hidden oc"},
+                    {"role": "assistant", "content": "hidden oc reply"}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            oc_dir.join("oc-keep.json"),
+            json!({
+                "cwd": "/work/app2/ui",
+                "messages": [
+                    {"role": "user", "content": "keep oc"},
+                    {"role": "assistant", "content": "keep oc reply"}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        // Cursor: excluded folder vs kept sibling.
+        let cursor_dir = fake_home.join(".cursor/chats/w1");
+        fs::create_dir_all(&cursor_dir).unwrap();
+        fs::write(
+            cursor_dir.join("cur-excl.json"),
+            json!({
+                "cwd": "/work/app",
+                "conversation": [
+                    {"type": 1, "text": "hidden cursor"},
+                    {"type": 2, "text": "hidden cursor reply"}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            cursor_dir.join("cur-keep.json"),
+            json!({
+                "cwd": "/work/app2",
+                "conversation": [
+                    {"type": 1, "text": "keep cursor"},
+                    {"type": 2, "text": "keep cursor reply"}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let stats = collect_all(&paths, Some(&fake_home)).unwrap();
+        let by_src = |name: &str| -> CollectStats {
+            stats.iter().find(|s| s.source == name).unwrap().clone()
+        };
+
+        assert_eq!(by_src("claude-code").sessions_updated, 1);
+        assert_eq!(by_src("claude-code").messages_written, 2);
+        assert!(!paths.sessions.join("claude-code/excl-exact.jsonl").exists());
+        assert!(!paths.sessions.join("claude-code/excl-sub.jsonl").exists());
+        let claude_kept = paths.sessions.join("claude-code/keep-sibling.jsonl");
+        assert!(claude_kept.is_file());
+        let claude_recs = read_jsonl_records(&claude_kept);
+        assert_eq!(claude_recs.len(), 2);
+        assert_eq!(claude_recs[0].cwd.as_deref(), Some("/work/app2"));
+
+        assert_eq!(by_src("codex").sessions_updated, 1);
+        assert!(!paths.sessions.join("codex/codex-excl.jsonl").exists());
+        let codex_kept = paths.sessions.join("codex/codex-keep.jsonl");
+        assert!(codex_kept.is_file());
+        assert_eq!(
+            read_jsonl_records(&codex_kept)[0].cwd.as_deref(),
+            Some("/work/app2/service")
+        );
+
+        assert_eq!(by_src("opencode").sessions_updated, 1);
+        assert!(!paths.sessions.join("opencode/oc-excl.jsonl").exists());
+        let oc_kept = paths.sessions.join("opencode/oc-keep.jsonl");
+        assert!(oc_kept.is_file());
+        assert_eq!(
+            read_jsonl_records(&oc_kept)[0].cwd.as_deref(),
+            Some("/work/app2/ui")
+        );
+
+        assert_eq!(by_src("cursor").sessions_updated, 1);
+        assert!(!paths.sessions.join("cursor/cur-excl.jsonl").exists());
+        let cur_kept = paths.sessions.join("cursor/cur-keep.jsonl");
+        assert!(cur_kept.is_file());
+        assert_eq!(
+            read_jsonl_records(&cur_kept)[0].cwd.as_deref(),
+            Some("/work/app2")
+        );
+    }
+
+    #[test]
+    fn test_collect_all_empty_or_missing_exclude_json_keeps_default_collection() {
+        let dir = tempdir().unwrap();
+        let fake_home = dir.path().join("home");
+
+        let claude_dir = fake_home.join(".claude/projects/p1");
+        fs::create_dir_all(&claude_dir).unwrap();
+        fs::write(
+            claude_dir.join("s-app.jsonl"),
+            format!(
+                "{}\n{}\n",
+                json!({"type":"user","cwd":"/work/app","message":{"role":"user","content":"hello app"}}),
+                json!({"type":"assistant","cwd":"/work/app","message":{"role":"assistant","content":"hi app"}}),
+            ),
+        )
+        .unwrap();
+        fs::write(
+            claude_dir.join("s-app2.jsonl"),
+            format!(
+                "{}\n{}\n",
+                json!({"type":"user","cwd":"/work/app2","message":{"role":"user","content":"hello app2"}}),
+                json!({"type":"assistant","cwd":"/work/app2","message":{"role":"assistant","content":"hi app2"}}),
+            ),
+        )
+        .unwrap();
+
+        // 1. Missing exclude.json -> both sessions collected.
+        let paths_missing = StorePaths::from_root(dir.path().join("store-missing"));
+        paths_missing.ensure_dirs().unwrap();
+        let stats_missing = collect_all(&paths_missing, Some(&fake_home)).unwrap();
+        let claude_missing = stats_missing
+            .iter()
+            .find(|s| s.source == "claude-code")
+            .unwrap();
+        assert_eq!(claude_missing.sessions_updated, 2);
+        assert_eq!(claude_missing.messages_written, 4);
+        assert!(paths_missing.sessions.join("claude-code/s-app.jsonl").is_file());
+        assert!(paths_missing.sessions.join("claude-code/s-app2.jsonl").is_file());
+
+        // 2. Empty exclude.json (`{"folders": []}`) -> both sessions collected identically.
+        let paths_empty = StorePaths::from_root(dir.path().join("store-empty"));
+        paths_empty.ensure_dirs().unwrap();
+        fs::write(
+            paths_empty.brain.join("exclude.json"),
+            json!({ "folders": [] }).to_string(),
+        )
+        .unwrap();
+        let stats_empty = collect_all(&paths_empty, Some(&fake_home)).unwrap();
+        let claude_empty = stats_empty
+            .iter()
+            .find(|s| s.source == "claude-code")
+            .unwrap();
+        assert_eq!(claude_empty.sessions_updated, 2);
+        assert_eq!(claude_empty.messages_written, 4);
+        assert!(paths_empty.sessions.join("claude-code/s-app.jsonl").is_file());
+        assert!(paths_empty.sessions.join("claude-code/s-app2.jsonl").is_file());
+
+        // 3. Invalid exclude.json -> degrades safely and keeps default collection unchanged.
+        let paths_invalid = StorePaths::from_root(dir.path().join("store-invalid"));
+        paths_invalid.ensure_dirs().unwrap();
+        fs::write(paths_invalid.brain.join("exclude.json"), "{broken json").unwrap();
+        let stats_invalid = collect_all(&paths_invalid, Some(&fake_home)).unwrap();
+        let claude_invalid = stats_invalid
+            .iter()
+            .find(|s| s.source == "claude-code")
+            .unwrap();
+        assert_eq!(claude_invalid.sessions_updated, 2);
+        assert_eq!(claude_invalid.messages_written, 4);
     }
 }

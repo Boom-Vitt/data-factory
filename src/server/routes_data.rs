@@ -1,5 +1,5 @@
 use axum::body::Bytes;
-use axum::extract::{Query, State};
+use axum::extract::{Extension, Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -11,13 +11,14 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::brain::tokens::AuthContext;
 use crate::brain::types::BrainOverview;
 use crate::brand;
 use crate::collect;
 use crate::config::truncate_chars;
 use crate::hardware;
 use crate::import;
-use crate::media;
+use crate::media::{self, AttachmentRecord};
 use crate::postprocess;
 use crate::postprocess::eval;
 use crate::postprocess::modelcard::{self, CheckpointSummary};
@@ -46,10 +47,15 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/import", post(run_import))
         .route("/api/ocr", post(run_ocr))
         .route("/api/asr", post(run_asr))
+        .route(
+            "/api/media/attachments",
+            get(list_media_attachments).post(capture_media_attachment),
+        )
         .route("/api/search", get(run_search))
         .route("/api/search/unified", get(run_unified_search))
         .route("/api/preprocess", post(run_preprocess))
         .route("/api/preprocess/report", get(get_preprocess_report))
+        .route("/api/preprocess/turn-kinds", get(get_preprocess_turn_kinds))
         .route("/api/postprocess", post(run_postprocess))
         .route("/api/postprocess/report", get(get_postprocess_report))
         .route(
@@ -124,6 +130,21 @@ struct PathRequest {
 #[derive(Debug, Deserialize)]
 struct FolderRequest {
     folder: String,
+}
+
+#[derive(Debug, Serialize)]
+struct AttachmentsResponse {
+    attachments: Vec<AttachmentRecord>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CaptureAttachmentRequest {
+    #[serde(default)]
+    source_file: String,
+    #[serde(default)]
+    source_session: String,
+    #[serde(default)]
+    max_bytes: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -408,6 +429,39 @@ async fn run_asr(
     Ok(Json(stats))
 }
 
+async fn list_media_attachments(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
+) -> Result<Json<AttachmentsResponse>, ApiError> {
+    require_admin_or_local(auth.as_ref().map(|Extension(ctx)| ctx))?;
+
+    let paths = state.paths.clone();
+    let attachments = run_blocking(move || {
+        media::list_captured_attachments(&paths).map_err(ApiError::internal)
+    })
+    .await?;
+
+    Ok(Json(AttachmentsResponse { attachments }))
+}
+
+async fn capture_media_attachment(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
+    Json(req): Json<CaptureAttachmentRequest>,
+) -> Result<Json<AttachmentRecord>, ApiError> {
+    require_admin_or_local(auth.as_ref().map(|Extension(ctx)| ctx))?;
+    let (source_file, source_session, max_bytes) = validate_capture_attachment_request(&req)?;
+
+    let paths = state.paths.clone();
+    let record = run_blocking(move || {
+        media::capture_pasted_attachment(&paths, &source_file, &source_session, max_bytes)
+            .map_err(|err| ApiError::bad_request(err.to_string()))
+    })
+    .await?;
+
+    Ok(Json(record))
+}
+
 async fn run_search(
     State(state): State<Arc<AppState>>,
     Query(params): Query<SearchQuery>,
@@ -471,6 +525,21 @@ async fn get_preprocess_report(
         Some(r) => Ok(Json(serde_json::to_value(r).map_err(ApiError::internal)?)),
         None => Ok(Json(json!({ "report": null }))),
     }
+}
+
+async fn get_preprocess_turn_kinds(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
+) -> Result<Json<Value>, ApiError> {
+    require_admin_or_local(auth.as_ref().map(|Extension(ctx)| ctx))?;
+
+    let paths = state.paths.clone();
+    let payload = run_blocking(move || {
+        preprocess::analyze_store_turn_kinds(&paths).map_err(ApiError::internal)
+    })
+    .await?;
+
+    Ok(Json(payload))
 }
 
 async fn run_postprocess(
@@ -607,6 +676,51 @@ async fn inspect_checkpoint(
 }
 
 // --- Helpers ----------------------------------------------------------------
+
+fn require_admin_or_local(auth: Option<&AuthContext>) -> Result<(), ApiError> {
+    if matches!(auth, Some(AuthContext::Guest { .. })) {
+        return Err(ApiError::forbidden(
+            "guest tokens are not permitted to access this endpoint",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_capture_attachment_request(
+    req: &CaptureAttachmentRequest,
+) -> Result<(PathBuf, String, u64), ApiError> {
+    if req.source_file.contains('\0') {
+        return Err(ApiError::bad_request(
+            "source_file must not contain null bytes",
+        ));
+    }
+    if req.source_file.chars().any(char::is_control) {
+        return Err(ApiError::bad_request(
+            "source_file must not contain control characters",
+        ));
+    }
+    let trimmed_file = req.source_file.trim();
+    if trimmed_file.is_empty() {
+        return Err(ApiError::bad_request("source_file must not be empty"));
+    }
+
+    if req.source_session.contains('\0') {
+        return Err(ApiError::bad_request(
+            "source_session must not contain null bytes",
+        ));
+    }
+    if req.source_session.chars().any(char::is_control) {
+        return Err(ApiError::bad_request(
+            "source_session must not contain control characters",
+        ));
+    }
+
+    Ok((
+        expand_tilde(trimmed_file),
+        req.source_session.trim().to_string(),
+        req.max_bytes.unwrap_or(0),
+    ))
+}
 
 fn validate_required_path(raw: &str, field: &str) -> Result<PathBuf, ApiError> {
     if raw.contains('\0') {
@@ -1127,5 +1241,311 @@ mod tests {
         .unwrap();
         let capped_limit = capped["limit"].as_u64().unwrap();
         assert!((1..=MAX_SEARCH_LIMIT as u64).contains(&capped_limit));
+    }
+
+    #[tokio::test]
+    async fn test_get_preprocess_turn_kinds_handler() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = crate::config::StorePaths::from_root(dir.path().to_path_buf());
+        let state = Arc::new(AppState::new(paths.clone()));
+        let _app: Router = router().with_state(Arc::clone(&state));
+
+        let Json(empty) = get_preprocess_turn_kinds(State(Arc::clone(&state)), None)
+            .await
+            .unwrap();
+        assert_eq!(empty["total_user_turns"].as_u64(), Some(0));
+        assert!(empty["correction_ratio"].as_f64().unwrap().abs() <= f64::EPSILON);
+
+        let session_file = paths.sessions.join("claude").join("turn_kinds.jsonl");
+        fs::create_dir_all(session_file.parent().unwrap()).expect("create sessions dir");
+        fs::write(
+            &session_file,
+            concat!(
+                r#"{"source":"claude","session":"tk1","role":"user","text":"Explain how SHA-256 session splitting avoids leakage."}"#,
+                "\n",
+                r#"{"source":"claude","session":"tk1","role":"assistant","text":"No, wrong"}"#,
+                "\n",
+                r#"{"source":"claude","session":"tk1","role":"user","text":"No, that's wrong — keep the existing schema intact."}"#,
+                "\n"
+            ),
+        )
+        .expect("write session fixture");
+
+        for auth in [
+            None,
+            Some(Extension(AuthContext::LocalOpen)),
+            Some(Extension(AuthContext::Master)),
+        ] {
+            let Json(summary) = get_preprocess_turn_kinds(State(Arc::clone(&state)), auth)
+                .await
+                .unwrap();
+            assert_eq!(summary["total_user_turns"].as_u64(), Some(2));
+            assert_eq!(summary["by_kind"]["asked"].as_u64(), Some(1));
+            assert_eq!(summary["by_kind"]["correction"].as_u64(), Some(1));
+            let ratio = summary["correction_ratio"].as_f64().unwrap();
+            assert!((ratio - 0.5).abs() < 1e-9, "unexpected ratio: {ratio}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_media_attachments_capture_and_list_handlers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = crate::config::StorePaths::from_root(dir.path().join("store"));
+        let state = Arc::new(AppState::new(paths));
+        let _app: Router = router().with_state(Arc::clone(&state));
+
+        let Json(initial) = list_media_attachments(State(Arc::clone(&state)), None)
+            .await
+            .unwrap();
+        assert!(initial.attachments.is_empty());
+
+        let png_src = dir.path().join("capture.png");
+        let png_bytes: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRroute-test";
+        fs::write(&png_src, png_bytes).expect("write png fixture");
+
+        let Json(png_rec) = capture_media_attachment(
+            State(Arc::clone(&state)),
+            Some(Extension(AuthContext::LocalOpen)),
+            Json(CaptureAttachmentRequest {
+                source_file: png_src.to_string_lossy().into_owned(),
+                source_session: "sess-ui-01".to_string(),
+                max_bytes: None,
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(png_rec.id.starts_with("att_"));
+        assert_eq!(png_rec.extension, "png");
+        assert_eq!(png_rec.mime_type, "image/png");
+        assert_eq!(png_rec.size_bytes, png_bytes.len() as u64);
+        assert_eq!(png_rec.source_session, "sess-ui-01");
+        assert_eq!(fs::read(&png_rec.stored_path).unwrap(), png_bytes);
+
+        let md_src = dir.path().join("notes.md");
+        let md_bytes = b"# PanyaForge attachment route test\n";
+        fs::write(&md_src, md_bytes).expect("write md fixture");
+
+        let Json(md_rec) = capture_media_attachment(
+            State(Arc::clone(&state)),
+            Some(Extension(AuthContext::Master)),
+            Json(CaptureAttachmentRequest {
+                source_file: md_src.to_string_lossy().into_owned(),
+                source_session: "sess-ui-02".to_string(),
+                max_bytes: Some(4096),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(md_rec.extension, "md");
+        assert_eq!(md_rec.mime_type, "text/markdown");
+        assert_eq!(md_rec.size_bytes, md_bytes.len() as u64);
+
+        let Json(listed) = list_media_attachments(
+            State(Arc::clone(&state)),
+            Some(Extension(AuthContext::Master)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(listed.attachments, vec![png_rec, md_rec]);
+    }
+
+    #[tokio::test]
+    async fn test_capture_media_attachment_validation_errors() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = crate::config::StorePaths::from_root(dir.path().join("store"));
+        let state = Arc::new(AppState::new(paths));
+
+        // Empty / whitespace source_file
+        for bad_file in ["", "   "] {
+            let err = capture_media_attachment(
+                State(Arc::clone(&state)),
+                None,
+                Json(CaptureAttachmentRequest {
+                    source_file: bad_file.to_string(),
+                    source_session: "sess-1".to_string(),
+                    max_bytes: None,
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::BAD_REQUEST);
+            assert!(err.message.contains("must not be empty"), "{}", err.message);
+        }
+
+        // NUL and control characters in source_file and source_session
+        let valid_txt = dir.path().join("ok.txt");
+        fs::write(&valid_txt, b"hello attachment").expect("write txt fixture");
+
+        for (source_file, source_session, expected_substr) in [
+            ("/tmp/bad\0.png", "sess-ok", "null bytes"),
+            ("/tmp/bad\n.png", "sess-ok", "control characters"),
+            ("/tmp/bad\x1b.png", "sess-ok", "control characters"),
+            (
+                valid_txt.to_str().unwrap(),
+                "sess\0evil",
+                "null bytes",
+            ),
+            (
+                valid_txt.to_str().unwrap(),
+                "sess\r\nevil",
+                "control characters",
+            ),
+        ] {
+            let err = capture_media_attachment(
+                State(Arc::clone(&state)),
+                None,
+                Json(CaptureAttachmentRequest {
+                    source_file: source_file.to_string(),
+                    source_session: source_session.to_string(),
+                    max_bytes: None,
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::BAD_REQUEST);
+            assert!(
+                err.message.contains(expected_substr),
+                "expected {expected_substr:?} in {:?}",
+                err.message
+            );
+        }
+
+        // Missing file
+        let missing = dir.path().join("does-not-exist.png");
+        let err = capture_media_attachment(
+            State(Arc::clone(&state)),
+            None,
+            Json(CaptureAttachmentRequest {
+                source_file: missing.to_string_lossy().into_owned(),
+                source_session: "sess-missing".to_string(),
+                max_bytes: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.status, StatusCode::BAD_REQUEST);
+
+        // Disallowed extension
+        let bad_ext = dir.path().join("payload.exe");
+        fs::write(&bad_ext, b"MZ").expect("write bad ext fixture");
+        let err = capture_media_attachment(
+            State(Arc::clone(&state)),
+            None,
+            Json(CaptureAttachmentRequest {
+                source_file: bad_ext.to_string_lossy().into_owned(),
+                source_session: "sess-ext".to_string(),
+                max_bytes: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.status, StatusCode::BAD_REQUEST);
+        assert!(
+            err.message.contains("disallowed attachment extension"),
+            "{}",
+            err.message
+        );
+
+        // Oversized relative to max_bytes
+        let err = capture_media_attachment(
+            State(Arc::clone(&state)),
+            None,
+            Json(CaptureAttachmentRequest {
+                source_file: valid_txt.to_string_lossy().into_owned(),
+                source_session: "sess-oversize".to_string(),
+                max_bytes: Some(4),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.status, StatusCode::BAD_REQUEST);
+        assert!(err.message.contains("exceeds size limit"), "{}", err.message);
+
+        // Symlink rejection
+        #[cfg(unix)]
+        {
+            let sym_file = dir.path().join("link.txt");
+            std::os::unix::fs::symlink(&valid_txt, &sym_file).expect("create symlink");
+            let err = capture_media_attachment(
+                State(Arc::clone(&state)),
+                None,
+                Json(CaptureAttachmentRequest {
+                    source_file: sym_file.to_string_lossy().into_owned(),
+                    source_session: "sess-sym".to_string(),
+                    max_bytes: None,
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::BAD_REQUEST);
+            assert!(err.message.contains("symlink"), "{}", err.message);
+        }
+
+        // Nothing should have been persisted
+        let Json(listed) = list_media_attachments(State(state), None).await.unwrap();
+        assert!(listed.attachments.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_round3_data_endpoints_reject_guest_tokens() {
+        use crate::brain::tokens::TokenPermission;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = crate::config::StorePaths::from_root(dir.path().join("store"));
+        let state = Arc::new(AppState::new(paths));
+
+        let valid_txt = dir.path().join("guest_blocked.txt");
+        fs::write(&valid_txt, b"should never be captured by guest").expect("write fixture");
+
+        for permission in [TokenPermission::ReadOnly, TokenPermission::ReadWrite] {
+            let guest = || {
+                Some(Extension(AuthContext::Guest {
+                    token_id: "tok_guest_1".to_string(),
+                    label: "guest-demo".to_string(),
+                    scopes: vec!["default".to_string()],
+                    permission,
+                }))
+            };
+
+            let turn_err = get_preprocess_turn_kinds(State(Arc::clone(&state)), guest())
+                .await
+                .unwrap_err();
+            assert_eq!(turn_err.status, StatusCode::FORBIDDEN);
+
+            let list_err = list_media_attachments(State(Arc::clone(&state)), guest())
+                .await
+                .unwrap_err();
+            assert_eq!(list_err.status, StatusCode::FORBIDDEN);
+
+            let capture_err = capture_media_attachment(
+                State(Arc::clone(&state)),
+                guest(),
+                Json(CaptureAttachmentRequest {
+                    source_file: valid_txt.to_string_lossy().into_owned(),
+                    source_session: "sess-guest".to_string(),
+                    max_bytes: None,
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(capture_err.status, StatusCode::FORBIDDEN);
+
+            // Guest rejection must happen before input validation / filesystem checks
+            let bad_payload_err = capture_media_attachment(
+                State(Arc::clone(&state)),
+                guest(),
+                Json(CaptureAttachmentRequest {
+                    source_file: String::new(),
+                    source_session: "\0".to_string(),
+                    max_bytes: None,
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(bad_payload_err.status, StatusCode::FORBIDDEN);
+        }
+
+        let Json(listed) = list_media_attachments(State(state), None).await.unwrap();
+        assert!(listed.attachments.is_empty());
     }
 }

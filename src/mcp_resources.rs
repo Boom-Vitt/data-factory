@@ -3,8 +3,11 @@
 //! through `panyaforge://` URIs.
 
 use crate::brain;
+use crate::brain::start::BrainStartRequest;
+use crate::brain::tokens::AuthContext;
 use crate::brain::types::{GraphClaim, GraphCommunity, GraphEntity};
 use crate::config::StorePaths;
+use crate::corpus;
 use crate::graphrag::{self, graph};
 use crate::profile;
 use crate::rag;
@@ -22,6 +25,7 @@ const MAX_URI_BYTES: usize = 2048;
 const MAX_NESTED_PERCENT_CHECK_ROUNDS: usize = 4;
 const MAX_RESOURCE_TEXT_BYTES: usize = 256 * 1024;
 const MAX_MEMORIES_PER_RESOURCE: usize = 200;
+const MAX_DRAFTS_PER_RESOURCE: usize = 200;
 const MAX_CONFLICTS_PER_RESOURCE: usize = 100;
 const MAX_NAMESPACES_PER_RESOURCE: usize = 200;
 const MAX_ENTITY_EDGES: usize = 150;
@@ -29,11 +33,12 @@ const MAX_ENTITY_CLAIMS: usize = 100;
 const MAX_COMMUNITY_ENTITY_IDS: usize = 500;
 const MAX_DOCUMENT_CONTENT_BYTES: usize = 200 * 1024;
 const TEXT_TRUNCATION_NOTICE: &str = "\n\n[Truncated to stay within MCP resource size limit]\n";
+const ADMIN_ONLY_FORBIDDEN_MSG: &str = "forbidden: resource requires master or local access";
 
 const RECENT_TIMELINE_LIMIT: usize = 30;
 const SUMMARY_TOP_ENTITIES: usize = 25;
 const SUMMARY_TOP_COMMUNITIES: usize = 20;
-const MERMAID_MAX_NODES: usize = 40;
+const MERMAID_MAX_NODES: usize = 60;
 const BRIDGE_ENTITIES_LIMIT: usize = 20;
 const MEMORY_CONFLICTS_THRESHOLD: f64 = 0.55;
 const SIMILAR_CHUNKS_TOP_K: usize = 8;
@@ -117,6 +122,24 @@ pub fn resources_list() -> Value {
                 "name": "Second Brain Training & MCP Readiness",
                 "description": "Second Brain & MCP readiness across rag_sft, graph_sft, embedding_triplets, memory_sft, and mcp_hub",
                 "mimeType": MIME_JSON
+            },
+            {
+                "uri": "panyaforge://brain/start",
+                "name": "Session-Start Brain Briefing",
+                "description": "Current session-start briefing (standing rules, top lesson, recent bug fixes, quote drift status)",
+                "mimeType": MIME_JSON
+            },
+            {
+                "uri": "panyaforge://brain/drafts",
+                "name": "Pending Learning Drafts",
+                "description": "Pending brain learn rules and lessons drafts awaiting user review (admin/local only)",
+                "mimeType": MIME_JSON
+            },
+            {
+                "uri": "panyaforge://corpus/catalog",
+                "name": "Local Zero-Taint Corpus Catalog",
+                "description": "Summary of the local 500k+ zero-taint catalog/ corpus and pipeline tools",
+                "mimeType": MIME_JSON
             }
         ]
     })
@@ -160,13 +183,34 @@ pub fn resource_templates_list() -> Value {
     })
 }
 
-/// Resolves and reads a `panyaforge://` MCP resource URI, returning the standard
-/// MCP `{"contents": [{"uri", "mimeType", "text"}]}` payload.
+/// Resolves and reads a `panyaforge://` MCP resource URI under unrestricted local access,
+/// returning the standard MCP `{"contents": [{"uri", "mimeType", "text"}]}` payload.
 pub fn read_resource(paths: &StorePaths, uri: &str) -> std::result::Result<Value, String> {
-    read_resource_inner(paths, uri).map_err(|e| redact::redact(&e))
+    read_resource_scoped(paths, uri, &AuthContext::LocalOpen)
 }
 
-fn read_resource_inner(paths: &StorePaths, uri: &str) -> std::result::Result<Value, String> {
+/// Resolves and reads a `panyaforge://` MCP resource URI with auth-aware
+/// authorization and fail-closed namespace scope narrowing for guest tokens.
+pub fn read_resource_scoped(
+    paths: &StorePaths,
+    uri: &str,
+    auth: &crate::brain::tokens::AuthContext,
+) -> std::result::Result<Value, String> {
+    read_resource_inner(paths, uri, auth).map_err(|e| redact::redact(&e))
+}
+
+fn require_admin(auth: &AuthContext) -> std::result::Result<(), String> {
+    match auth {
+        AuthContext::LocalOpen | AuthContext::Master => Ok(()),
+        AuthContext::Guest { .. } => Err(ADMIN_ONLY_FORBIDDEN_MSG.to_string()),
+    }
+}
+
+fn read_resource_inner(
+    paths: &StorePaths,
+    uri: &str,
+    auth: &AuthContext,
+) -> std::result::Result<Value, String> {
     if uri.is_empty() {
         return Err("resource URI must not be empty".to_string());
     }
@@ -192,44 +236,81 @@ fn read_resource_inner(paths: &StorePaths, uri: &str) -> std::result::Result<Val
     }
     validate_path_segments(path)?;
 
+    let allowed_scopes = auth.allowed_scopes();
+
     match path {
-        "brain/overview" => return read_overview(paths, uri),
-        "brain/profile" => return read_profile(paths, uri),
-        "brain/recent" => return read_recent(paths, uri),
-        "brain/graph/summary" => return read_graph_summary(paths, uri),
-        "brain/graph/mermaid" => return read_graph_mermaid(paths, uri),
-        "brain/graph/health" => return read_graph_health(paths, uri),
-        "brain/graph/bridges" => return read_graph_bridges(paths, uri),
-        "brain/memories" => return read_all_memories(paths, uri),
-        "brain/memories/markdown" => return read_memories_markdown(paths, uri),
-        "brain/memory-stats" => return read_memory_stats(paths, uri),
-        "brain/conflicts" => return read_memory_conflicts(paths, uri),
-        "brain/readiness" => return read_readiness(paths, uri),
+        "brain/overview" => return read_overview(paths, uri, allowed_scopes),
+        "brain/start" => return read_brain_start(paths, uri, allowed_scopes),
+        "brain/drafts" => {
+            require_admin(auth)?;
+            return read_drafts(paths, uri);
+        }
+        "corpus/catalog" => return read_corpus_catalog(uri),
+        "brain/profile" => {
+            require_admin(auth)?;
+            return read_profile(paths, uri);
+        }
+        "brain/recent" => {
+            require_admin(auth)?;
+            return read_recent(paths, uri);
+        }
+        "brain/graph/summary" => {
+            require_admin(auth)?;
+            return read_graph_summary(paths, uri);
+        }
+        "brain/graph/mermaid" => return read_graph_mermaid(paths, uri, allowed_scopes),
+        "brain/graph/health" => {
+            require_admin(auth)?;
+            return read_graph_health(paths, uri);
+        }
+        "brain/graph/bridges" => {
+            require_admin(auth)?;
+            return read_graph_bridges(paths, uri);
+        }
+        "brain/memories" => return read_all_memories(paths, uri, allowed_scopes),
+        "brain/memories/markdown" => return read_memories_markdown(paths, uri, allowed_scopes),
+        "brain/memory-stats" => {
+            require_admin(auth)?;
+            return read_memory_stats(paths, uri);
+        }
+        "brain/conflicts" => {
+            require_admin(auth)?;
+            return read_memory_conflicts(paths, uri);
+        }
+        "brain/readiness" => {
+            require_admin(auth)?;
+            return read_readiness(paths, uri);
+        }
         _ => {}
     }
 
     if let Some(raw_ns) = path.strip_prefix("brain/memories/") {
         let namespace = decode_strict_segment(raw_ns, "namespace", false)?;
+        if !auth.can_access_scope(&namespace) {
+            return Err(format!(
+                "forbidden: namespace '{namespace}' is outside token scopes"
+            ));
+        }
         return read_memories_namespace(paths, uri, &namespace);
     }
     if let Some(raw_key) = path.strip_prefix("brain/entity/") {
         let key = decode_strict_segment(raw_key, "entity key", true)?;
-        return read_entity(paths, uri, &key);
+        return read_entity(paths, uri, &key, allowed_scopes);
     }
     if let Some(raw_id) = path.strip_prefix("brain/document/") {
         let id = decode_strict_segment(raw_id, "document id", false)?;
-        return read_document(paths, uri, &id);
+        return read_document(paths, uri, &id, auth);
     }
     if let Some(raw_id) = path.strip_prefix("brain/community/") {
         let id_str = decode_strict_segment(raw_id, "community id", false)?;
         let community_id = id_str
             .parse::<usize>()
             .map_err(|_| format!("invalid numeric community id: {id_str}"))?;
-        return read_community(paths, uri, community_id);
+        return read_community(paths, uri, community_id, allowed_scopes);
     }
     if let Some(raw_chunk_id) = path.strip_prefix("brain/similar/") {
         let chunk_id = decode_strict_segment(raw_chunk_id, "chunk id", false)?;
-        return read_similar_chunks(paths, uri, &chunk_id);
+        return read_similar_chunks(paths, uri, &chunk_id, allowed_scopes);
     }
 
     Err(format!("unknown resource URI: {uri}"))
@@ -398,11 +479,52 @@ fn text_resource(uri: &str, mime_type: &str, text: String) -> Value {
     })
 }
 
-fn read_overview(paths: &StorePaths, uri: &str) -> std::result::Result<Value, String> {
-    let overview = brain::brain_overview(paths)
+fn read_overview(
+    paths: &StorePaths,
+    uri: &str,
+    allowed_scopes: Option<&[String]>,
+) -> std::result::Result<Value, String> {
+    let overview = brain::brain_overview_scoped(paths, allowed_scopes)
         .map_err(|e| format!("failed to compute Second Brain overview: {e}"))?;
     let payload = serde_json::to_value(&overview)
         .map_err(|e| format!("failed to encode Second Brain overview: {e}"))?;
+    json_resource(uri, payload)
+}
+
+fn read_brain_start(
+    paths: &StorePaths,
+    uri: &str,
+    allowed_scopes: Option<&[String]>,
+) -> std::result::Result<Value, String> {
+    let req = BrainStartRequest {
+        allowed_scopes: allowed_scopes.map(<[String]>::to_vec),
+        ..BrainStartRequest::default()
+    };
+    let briefing = brain::start::build_brain_start(paths, &req)
+        .map_err(|e| format!("failed to build Second Brain session-start briefing: {e}"))?;
+    let payload = serde_json::to_value(&briefing)
+        .map_err(|e| format!("failed to encode Second Brain session-start briefing: {e}"))?;
+    json_resource(uri, payload)
+}
+
+fn read_drafts(paths: &StorePaths, uri: &str) -> std::result::Result<Value, String> {
+    let drafts = brain::learn::list_pending_drafts(paths, None)
+        .map_err(|e| format!("failed to list pending learning drafts: {e}"))?;
+    let total = drafts.len();
+    let budget = MAX_RESOURCE_TEXT_BYTES.saturating_sub(16 * 1024);
+    let (bounded_drafts, truncated) = take_bounded_slice(&drafts, MAX_DRAFTS_PER_RESOURCE, budget);
+    let payload = json!({
+        "count": bounded_drafts.len(),
+        "total": total,
+        "limit": MAX_DRAFTS_PER_RESOURCE,
+        "truncated": truncated,
+        "drafts": &bounded_drafts
+    });
+    json_resource(uri, payload)
+}
+
+fn read_corpus_catalog(uri: &str) -> std::result::Result<Value, String> {
+    let payload = corpus::corpus_overview(None);
     json_resource(uri, payload)
 }
 
@@ -492,9 +614,14 @@ fn read_graph_summary(paths: &StorePaths, uri: &str) -> std::result::Result<Valu
     json_resource(uri, payload)
 }
 
-fn read_graph_mermaid(paths: &StorePaths, uri: &str) -> std::result::Result<Value, String> {
-    let mermaid = graphrag::export_graph_mermaid(paths, MERMAID_MAX_NODES)
-        .map_err(|e| format!("failed to export knowledge graph Mermaid diagram: {e}"))?;
+fn read_graph_mermaid(
+    paths: &StorePaths,
+    uri: &str,
+    allowed_scopes: Option<&[String]>,
+) -> std::result::Result<Value, String> {
+    let mermaid =
+        graphrag::export_graph_mermaid_scoped(paths, MERMAID_MAX_NODES, allowed_scopes)
+            .map_err(|e| format!("failed to export knowledge graph Mermaid diagram: {e}"))?;
     Ok(text_resource(uri, MIME_TEXT, mermaid))
 }
 
@@ -518,8 +645,12 @@ fn read_graph_bridges(paths: &StorePaths, uri: &str) -> std::result::Result<Valu
     json_resource(uri, payload)
 }
 
-fn read_all_memories(paths: &StorePaths, uri: &str) -> std::result::Result<Value, String> {
-    let memories = brain::list_memories(paths, None, false)
+fn read_all_memories(
+    paths: &StorePaths,
+    uri: &str,
+    allowed_scopes: Option<&[String]>,
+) -> std::result::Result<Value, String> {
+    let memories = brain::list_active_memories_scoped(paths, allowed_scopes)
         .map_err(|e| format!("failed to list active memories: {e}"))?;
     let total = memories.len();
     let mut namespaces: Vec<String> = memories
@@ -547,8 +678,12 @@ fn read_all_memories(paths: &StorePaths, uri: &str) -> std::result::Result<Value
     json_resource(uri, payload)
 }
 
-fn read_memories_markdown(paths: &StorePaths, uri: &str) -> std::result::Result<Value, String> {
-    let markdown = brain::memory::export_memories_markdown(paths, None)
+fn read_memories_markdown(
+    paths: &StorePaths,
+    uri: &str,
+    allowed_scopes: Option<&[String]>,
+) -> std::result::Result<Value, String> {
+    let markdown = brain::memory::export_memories_markdown_scoped(paths, None, allowed_scopes)
         .map_err(|e| format!("failed to export memories as markdown: {e}"))?;
     Ok(text_resource(uri, MIME_MARKDOWN, markdown))
 }
@@ -625,9 +760,23 @@ fn read_memories_namespace(
     json_resource(uri, payload)
 }
 
-fn read_entity(paths: &StorePaths, uri: &str, key: &str) -> std::result::Result<Value, String> {
-    let snapshot = graphrag::load_or_build_graph(paths)
-        .map_err(|e| format!("failed to load knowledge graph: {e}"))?;
+fn read_entity(
+    paths: &StorePaths,
+    uri: &str,
+    key: &str,
+    allowed_scopes: Option<&[String]>,
+) -> std::result::Result<Value, String> {
+    let snapshot = if let Some(scopes) = allowed_scopes {
+        let Some(snapshot) = graphrag::load_graph_snapshot_scoped(paths, Some(scopes))
+            .map_err(|e| format!("failed to load scoped knowledge graph: {e}"))?
+        else {
+            return Err(format!("entity not found in knowledge graph: {key}"));
+        };
+        snapshot
+    } else {
+        graphrag::load_or_build_graph(paths)
+            .map_err(|e| format!("failed to load knowledge graph: {e}"))?
+    };
     let seed_ids = graph::resolve_entity_ids(&snapshot, key, ENTITY_SEED_LIMIT);
     if seed_ids.is_empty() {
         return Err(format!("entity not found in knowledge graph: {key}"));
@@ -679,12 +828,22 @@ fn read_entity(paths: &StorePaths, uri: &str, key: &str) -> std::result::Result<
     json_resource(uri, payload)
 }
 
-fn read_document(paths: &StorePaths, uri: &str, id: &str) -> std::result::Result<Value, String> {
+fn read_document(
+    paths: &StorePaths,
+    uri: &str,
+    id: &str,
+    auth: &AuthContext,
+) -> std::result::Result<Value, String> {
     let docs = brain::load_documents(paths)
         .map_err(|e| format!("failed to load Second Brain documents: {e}"))?;
     let Some(mut doc) = docs.into_iter().find(|d| d.id == id) else {
         return Err(format!("document not found: {id}"));
     };
+    if !auth.can_access_scope(&doc.namespace) {
+        return Err(format!(
+            "forbidden: document '{id}' is outside token scopes"
+        ));
+    }
     let original_content_bytes = doc.content.len();
     let content_truncated = original_content_bytes > MAX_DOCUMENT_CONTENT_BYTES;
     if content_truncated {
@@ -709,9 +868,19 @@ fn read_community(
     paths: &StorePaths,
     uri: &str,
     community_id: usize,
+    allowed_scopes: Option<&[String]>,
 ) -> std::result::Result<Value, String> {
-    let snapshot = graphrag::load_or_build_graph(paths)
-        .map_err(|e| format!("failed to load knowledge graph: {e}"))?;
+    let snapshot = if let Some(scopes) = allowed_scopes {
+        let Some(snapshot) = graphrag::load_graph_snapshot_scoped(paths, Some(scopes))
+            .map_err(|e| format!("failed to load scoped knowledge graph: {e}"))?
+        else {
+            return Err(format!("community not found: {community_id}"));
+        };
+        snapshot
+    } else {
+        graphrag::load_or_build_graph(paths)
+            .map_err(|e| format!("failed to load knowledge graph: {e}"))?
+    };
     let Some(mut community) = snapshot
         .communities
         .into_iter()
@@ -740,21 +909,23 @@ fn read_similar_chunks(
     paths: &StorePaths,
     uri: &str,
     chunk_id: &str,
+    allowed_scopes: Option<&[String]>,
 ) -> std::result::Result<Value, String> {
-    let matches = rag::similar_chunks(
+    let matches = rag::similar_chunks_scoped(
         paths,
         chunk_id,
         SIMILAR_CHUNKS_TOP_K,
         SIMILAR_CHUNKS_MIN_SIMILARITY,
+        allowed_scopes,
     )
     .map_err(|e| format!("failed to find similar chunks for {chunk_id}: {e}"))?;
 
     let similar: Vec<Value> = matches
         .into_iter()
-        .map(|(chunk, similarity)| {
+        .map(|hit| {
             json!({
-                "chunk": chunk,
-                "similarity": similarity,
+                "chunk": hit.chunk,
+                "similarity": hit.score,
             })
         })
         .collect();
@@ -933,6 +1104,8 @@ fn decode_strict_segment(
 mod tests {
     use super::*;
     use crate::brain::ingest::{chunks_file, documents_file};
+    use crate::brain::learn::{DraftKind, LearningDraft};
+    use crate::brain::tokens::TokenPermission;
     use crate::brain::types::{
         BrainChunk, BrainDocKind, BrainDocument, EntityType, GraphEdge, KnowledgeGraphSnapshot,
         MemoryItem, MemoryKind, RememberRequest,
@@ -1257,7 +1430,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 12);
+        assert_eq!(resources.len(), 15);
 
         let expected_static = [
             ("panyaforge://brain/overview", MIME_JSON),
@@ -1272,6 +1445,9 @@ mod tests {
             ("panyaforge://brain/memory-stats", MIME_JSON),
             ("panyaforge://brain/conflicts", MIME_JSON),
             ("panyaforge://brain/readiness", MIME_JSON),
+            ("panyaforge://brain/start", MIME_JSON),
+            ("panyaforge://brain/drafts", MIME_JSON),
+            ("panyaforge://corpus/catalog", MIME_JSON),
         ];
         for (uri, mime) in expected_static {
             let entry = resources
@@ -1488,6 +1664,27 @@ mod tests {
             assert!(!item["next_en"].as_str().unwrap_or_default().is_empty());
             assert!(!item["next_th"].as_str().unwrap_or_default().is_empty());
         }
+
+        // 13. brain/start
+        let start_res = read_resource(&paths, "panyaforge://brain/start").unwrap();
+        let start_json = parse_json_content(&start_res, "panyaforge://brain/start");
+        assert!(start_json["standing_rules"].is_array());
+        assert!(start_json["recent_bug_fixes"].is_array());
+        assert!(start_json["rendered_markdown"].is_string());
+
+        // 14. brain/drafts
+        let drafts_res = read_resource(&paths, "panyaforge://brain/drafts").unwrap();
+        let drafts_json = parse_json_content(&drafts_res, "panyaforge://brain/drafts");
+        assert_eq!(drafts_json["count"], 0);
+        assert_eq!(drafts_json["total"], 0);
+        assert!(drafts_json["drafts"].as_array().unwrap().is_empty());
+
+        // 15. corpus/catalog
+        let catalog_res = read_resource(&paths, "panyaforge://corpus/catalog").unwrap();
+        let catalog_json = parse_json_content(&catalog_res, "panyaforge://corpus/catalog");
+        assert!(catalog_json["available"].is_boolean());
+        assert!(catalog_json["tools"].is_object());
+        assert!(catalog_json["catalog"].is_object());
     }
 
     #[test]
@@ -1702,6 +1899,28 @@ mod tests {
         assert_eq!(similar["top_k"], SIMILAR_CHUNKS_TOP_K);
         assert_eq!(similar["count"], 0);
         assert!(similar["similar"].as_array().unwrap().is_empty());
+
+        let start = parse_json_content(
+            &read_resource(&paths, "panyaforge://brain/start").unwrap(),
+            "panyaforge://brain/start",
+        );
+        assert!(start["standing_rules"].as_array().unwrap().is_empty());
+        assert_eq!(start["pending_drafts_count"], 0);
+
+        let drafts = parse_json_content(
+            &read_resource(&paths, "panyaforge://brain/drafts").unwrap(),
+            "panyaforge://brain/drafts",
+        );
+        assert_eq!(drafts["count"], 0);
+        assert_eq!(drafts["total"], 0);
+        assert!(drafts["drafts"].as_array().unwrap().is_empty());
+
+        let catalog = parse_json_content(
+            &read_resource(&paths, "panyaforge://corpus/catalog").unwrap(),
+            "panyaforge://corpus/catalog",
+        );
+        assert!(catalog["available"].is_boolean());
+        assert!(catalog["catalog"].is_object());
     }
 
     #[test]
@@ -2287,5 +2506,507 @@ mod tests {
         let err_msg = read_resource(&paths, &err_uri).unwrap_err();
         assert!(!err_msg.contains(openai_key));
         assert!(err_msg.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn test_read_new_phase23_static_resources() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        brain::remember(
+            &paths,
+            RememberRequest {
+                content: "Always run clippy with -D warnings before merging Rust PRs.".to_string(),
+                title: Some("Clippy Standing Rule".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("work".to_string()),
+                tags: vec!["standing_rule".to_string(), "rust".to_string()],
+                source_agent: Some("claude-code".to_string()),
+                pinned: true,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        let openai_key = concat!("sk-", "projDraftSecretKey1234567890abcdef");
+        let draft = LearningDraft {
+            id: "draft-rule-1".to_string(),
+            key: "key-rule-1".to_string(),
+            kind: DraftKind::Rule,
+            title: "Never hardcode API keys".to_string(),
+            content: format!("Avoid storing {openai_key} in repository files."),
+            scope: "work".to_string(),
+            source: "claude-code:sess-1".to_string(),
+            quote: "Never hardcode API keys in code".to_string(),
+            folder: Some("/tmp/demo".to_string()),
+            created_at: "2026-12-26T12:00:00Z".to_string(),
+        };
+        let draft_jsonl = format!("{}\n", serde_json::to_string(&draft).unwrap());
+        atomic_write(&paths.drafts_file(), draft_jsonl.as_bytes()).unwrap();
+
+        // 1. panyaforge://brain/start
+        let start_res = read_resource(&paths, "panyaforge://brain/start").unwrap();
+        let start_json = parse_json_content(&start_res, "panyaforge://brain/start");
+        let rules = start_json["standing_rules"]
+            .as_array()
+            .expect("standing_rules must be array");
+        assert!(!rules.is_empty());
+        assert!(rules.iter().any(|r| r["title"] == "Clippy Standing Rule"));
+        assert_eq!(start_json["pending_drafts_count"], 1);
+        assert!(!start_json["rendered_markdown"]
+            .as_str()
+            .unwrap_or_default()
+            .is_empty());
+
+        // 2. panyaforge://brain/drafts (with secret redaction)
+        let drafts_res = read_resource(&paths, "panyaforge://brain/drafts").unwrap();
+        let drafts_text = drafts_res["contents"][0]["text"].as_str().unwrap();
+        assert!(!drafts_text.contains(openai_key));
+        assert!(drafts_text.contains("[REDACTED]"));
+        let drafts_json = parse_json_content(&drafts_res, "panyaforge://brain/drafts");
+        assert_eq!(drafts_json["count"], 1);
+        assert_eq!(drafts_json["total"], 1);
+        assert_eq!(drafts_json["truncated"], false);
+        assert_eq!(drafts_json["drafts"][0]["id"], "draft-rule-1");
+        assert_eq!(drafts_json["drafts"][0]["kind"], "rule");
+
+        // 3. panyaforge://corpus/catalog
+        let catalog_res = read_resource(&paths, "panyaforge://corpus/catalog").unwrap();
+        let catalog_json = parse_json_content(&catalog_res, "panyaforge://corpus/catalog");
+        assert!(catalog_json["available"].is_boolean());
+        assert!(catalog_json["catalog_dir"].is_string());
+        assert!(catalog_json["tools"].is_object());
+        assert!(catalog_json["catalog"].is_object());
+    }
+
+    #[test]
+    fn test_read_resource_scoped_guest_isolation_and_forbidden_admin() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        // Seed memories across two namespaces ("work" and "secret")
+        brain::remember(
+            &paths,
+            RememberRequest {
+                content: "Always enforce fail-closed scope filters in work services.".to_string(),
+                title: Some("Work Standing Rule".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("work".to_string()),
+                tags: vec!["standing_rule".to_string()],
+                source_agent: Some("claude-code".to_string()),
+                pinned: true,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        brain::remember(
+            &paths,
+            RememberRequest {
+                content: "SECRET_ALPHA_999 confidential roadmap rule.".to_string(),
+                title: Some("Secret Standing Rule".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("secret".to_string()),
+                tags: vec!["standing_rule".to_string()],
+                source_agent: Some("codex".to_string()),
+                pinned: true,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        // Seed pending draft (admin-only)
+        let draft = LearningDraft {
+            id: "draft-admin-1".to_string(),
+            key: "key-admin-1".to_string(),
+            kind: DraftKind::Lesson,
+            title: "Admin-only pending draft".to_string(),
+            content: "SECRET_DRAFT_ONLY content".to_string(),
+            scope: "work".to_string(),
+            source: "codex:sess-admin".to_string(),
+            quote: "Keep drafts admin-only".to_string(),
+            folder: None,
+            created_at: "2026-12-26T12:00:00Z".to_string(),
+        };
+        let draft_jsonl = format!("{}\n", serde_json::to_string(&draft).unwrap());
+        atomic_write(&paths.drafts_file(), draft_jsonl.as_bytes()).unwrap();
+
+        // Seed documents across "work" and "secret"
+        let docs = vec![
+            BrainDocument {
+                id: "doc-work-1".to_string(),
+                title: "Work Architecture".to_string(),
+                content: "WorkHub routes Hybrid RAG queries safely.".to_string(),
+                kind: BrainDocKind::Markdown,
+                namespace: "work".to_string(),
+                source: "file:md".to_string(),
+                source_path: Some("docs/work.md".to_string()),
+                tags: vec!["work".to_string()],
+                wikilinks: Vec::new(),
+                symbols: Vec::new(),
+                created_at: "2026-12-25T10:00:00Z".to_string(),
+                updated_at: "2026-12-26T08:00:00Z".to_string(),
+                content_hash: "hash-doc-work-1".to_string(),
+                metadata: BTreeMap::new(),
+            },
+            BrainDocument {
+                id: "doc-secret-1".to_string(),
+                title: "Secret Blueprint".to_string(),
+                content: "SECRET_ALPHA_999 SecretVault private blueprint.".to_string(),
+                kind: BrainDocKind::Markdown,
+                namespace: "secret".to_string(),
+                source: "file:md".to_string(),
+                source_path: Some("docs/secret.md".to_string()),
+                tags: vec!["secret".to_string()],
+                wikilinks: Vec::new(),
+                symbols: Vec::new(),
+                created_at: "2026-12-25T10:00:00Z".to_string(),
+                updated_at: "2026-12-26T08:00:00Z".to_string(),
+                content_hash: "hash-doc-secret-1".to_string(),
+                metadata: BTreeMap::new(),
+            },
+        ];
+        let mut docs_jsonl = String::new();
+        for doc in &docs {
+            docs_jsonl.push_str(&serde_json::to_string(doc).unwrap());
+            docs_jsonl.push('\n');
+        }
+        atomic_write(&documents_file(&paths), docs_jsonl.as_bytes()).unwrap();
+
+        // Seed chunks so work and secret chunks have overlapping vocabulary (tests similar_chunks scoping)
+        let chunks = vec![
+            BrainChunk {
+                id: "chk-work-1".to_string(),
+                doc_id: "doc-work-1".to_string(),
+                doc_title: "Work Architecture".to_string(),
+                kind: BrainDocKind::Markdown,
+                namespace: "work".to_string(),
+                source: "file:md".to_string(),
+                source_path: Some("docs/work.md".to_string()),
+                section: "Overview".to_string(),
+                chunk_index: 0,
+                total_chunks: 2,
+                text: "Hybrid Rust vector retrieval WorkHub routes queries safely.".to_string(),
+                token_estimate: 10,
+                char_start: 0,
+                char_end: 60,
+                tags: vec!["work".to_string()],
+                created_at: "2026-12-25T10:00:00Z".to_string(),
+                content_hash: "chk-hash-w1".to_string(),
+            },
+            BrainChunk {
+                id: "chk-work-2".to_string(),
+                doc_id: "doc-work-1".to_string(),
+                doc_title: "Work Architecture".to_string(),
+                kind: BrainDocKind::Markdown,
+                namespace: "work".to_string(),
+                source: "file:md".to_string(),
+                source_path: Some("docs/work.md".to_string()),
+                section: "Details".to_string(),
+                chunk_index: 1,
+                total_chunks: 2,
+                text: "Hybrid Rust vector retrieval WorkHub query routing details.".to_string(),
+                token_estimate: 10,
+                char_start: 61,
+                char_end: 120,
+                tags: vec!["work".to_string()],
+                created_at: "2026-12-25T10:01:00Z".to_string(),
+                content_hash: "chk-hash-w2".to_string(),
+            },
+            BrainChunk {
+                id: "chk-secret-1".to_string(),
+                doc_id: "doc-secret-1".to_string(),
+                doc_title: "Secret Blueprint".to_string(),
+                kind: BrainDocKind::Markdown,
+                namespace: "secret".to_string(),
+                source: "file:md".to_string(),
+                source_path: Some("docs/secret.md".to_string()),
+                section: "Confidential".to_string(),
+                chunk_index: 0,
+                total_chunks: 1,
+                text: "Hybrid Rust vector retrieval SecretVault SECRET_ALPHA_999 queries."
+                    .to_string(),
+                token_estimate: 10,
+                char_start: 0,
+                char_end: 66,
+                tags: vec!["secret".to_string()],
+                created_at: "2026-12-25T10:02:00Z".to_string(),
+                content_hash: "chk-hash-s1".to_string(),
+            },
+        ];
+        let mut chunks_jsonl = String::new();
+        for chunk in &chunks {
+            chunks_jsonl.push_str(&serde_json::to_string(chunk).unwrap());
+            chunks_jsonl.push('\n');
+        }
+        atomic_write(&chunks_file(&paths), chunks_jsonl.as_bytes()).unwrap();
+
+        // Seed Knowledge Graph snapshot with isolated work & secret communities
+        let snapshot = KnowledgeGraphSnapshot {
+            version: 1,
+            built_at: "2026-12-26T10:00:00Z".to_string(),
+            entities: vec![
+                GraphEntity {
+                    id: "ent-work-hub".to_string(),
+                    name: "WorkHub".to_string(),
+                    canonical_key: "project:workhub".to_string(),
+                    entity_type: EntityType::Project,
+                    aliases: vec!["WorkHub".to_string()],
+                    description: "Work namespace hub".to_string(),
+                    namespaces: vec!["work".to_string()],
+                    source_doc_ids: vec!["doc-work-1".to_string()],
+                    source_chunk_ids: vec!["chk-work-1".to_string()],
+                    mention_count: 3,
+                    degree: 1,
+                    pagerank: 0.5,
+                    community_id: Some(1),
+                    first_seen: "2026-12-25T00:00:00Z".to_string(),
+                    last_seen: "2026-12-26T10:00:00Z".to_string(),
+                },
+                GraphEntity {
+                    id: "ent-work-api".to_string(),
+                    name: "WorkAPI".to_string(),
+                    canonical_key: "service:workapi".to_string(),
+                    entity_type: EntityType::Tool,
+                    aliases: Vec::new(),
+                    description: "Work API service".to_string(),
+                    namespaces: vec!["work".to_string()],
+                    source_doc_ids: vec!["doc-work-1".to_string()],
+                    source_chunk_ids: vec!["chk-work-2".to_string()],
+                    mention_count: 2,
+                    degree: 1,
+                    pagerank: 0.3,
+                    community_id: Some(1),
+                    first_seen: "2026-12-25T00:00:00Z".to_string(),
+                    last_seen: "2026-12-26T10:00:00Z".to_string(),
+                },
+                GraphEntity {
+                    id: "ent-secret-vault".to_string(),
+                    name: "SecretVault".to_string(),
+                    canonical_key: "project:secretvault".to_string(),
+                    entity_type: EntityType::Project,
+                    aliases: vec!["SecretVault".to_string()],
+                    description: "SECRET_ALPHA_999 private vault".to_string(),
+                    namespaces: vec!["secret".to_string()],
+                    source_doc_ids: vec!["doc-secret-1".to_string()],
+                    source_chunk_ids: vec!["chk-secret-1".to_string()],
+                    mention_count: 4,
+                    degree: 0,
+                    pagerank: 0.2,
+                    community_id: Some(2),
+                    first_seen: "2026-12-25T00:00:00Z".to_string(),
+                    last_seen: "2026-12-26T10:00:00Z".to_string(),
+                },
+            ],
+            edges: vec![GraphEdge {
+                id: "edge-work-1".to_string(),
+                source_id: "ent-work-hub".to_string(),
+                target_id: "ent-work-api".to_string(),
+                relation: "routes_to".to_string(),
+                weight: 2.0,
+                evidence: vec!["WorkHub routes_to WorkAPI".to_string()],
+                source_chunk_ids: vec!["chk-work-1".to_string()],
+                first_seen: "2026-12-25T00:00:00Z".to_string(),
+                last_seen: "2026-12-26T10:00:00Z".to_string(),
+            }],
+            claims: vec![GraphClaim {
+                id: "claim-work-1".to_string(),
+                subject_id: "ent-work-hub".to_string(),
+                predicate: "routes".to_string(),
+                object_text: "Hybrid RAG queries".to_string(),
+                confidence: 0.9,
+                source_chunk_id: "chk-work-1".to_string(),
+                timestamp: "2026-12-26T08:00:00Z".to_string(),
+            }],
+            communities: vec![
+                GraphCommunity {
+                    id: 1,
+                    level: 0,
+                    title: "Work Cluster".to_string(),
+                    summary_en: "Work services and routing.".to_string(),
+                    summary_th: "กลุ่มงานหลัก".to_string(),
+                    entity_ids: vec!["ent-work-hub".to_string(), "ent-work-api".to_string()],
+                    top_entities: vec!["WorkHub".to_string(), "WorkAPI".to_string()],
+                    top_relations: vec!["routes_to".to_string()],
+                    key_findings: vec!["Scoped to work".to_string()],
+                    density: 1.0,
+                    rank_score: 0.9,
+                },
+                GraphCommunity {
+                    id: 2,
+                    level: 0,
+                    title: "Secret Cluster".to_string(),
+                    summary_en: "SECRET_ALPHA_999 private cluster.".to_string(),
+                    summary_th: "กลุ่มลับ".to_string(),
+                    entity_ids: vec!["ent-secret-vault".to_string()],
+                    top_entities: vec!["SecretVault".to_string()],
+                    top_relations: Vec::new(),
+                    key_findings: vec!["Confidential".to_string()],
+                    density: 0.5,
+                    rank_score: 0.8,
+                },
+            ],
+        };
+        graph::save_graph(&paths, &snapshot).unwrap();
+
+        let guest_work = AuthContext::Guest {
+            token_id: "tok-work-1".to_string(),
+            label: "work-reader".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_empty = AuthContext::Guest {
+            token_id: "tok-empty-1".to_string(),
+            label: "empty-reader".to_string(),
+            scopes: Vec::new(),
+            permission: TokenPermission::ReadOnly,
+        };
+
+        // 1. Master & LocalOpen can read admin-only resources
+        let admin_only_uris = [
+            "panyaforge://brain/drafts",
+            "panyaforge://brain/profile",
+            "panyaforge://brain/recent",
+            "panyaforge://brain/graph/summary",
+            "panyaforge://brain/graph/health",
+            "panyaforge://brain/graph/bridges",
+            "panyaforge://brain/memory-stats",
+            "panyaforge://brain/conflicts",
+            "panyaforge://brain/readiness",
+        ];
+        for uri in admin_only_uris {
+            assert!(
+                read_resource_scoped(&paths, uri, &AuthContext::Master).is_ok(),
+                "Master must be allowed to read {uri}"
+            );
+            let guest_err = read_resource_scoped(&paths, uri, &guest_work).unwrap_err();
+            assert!(
+                guest_err.contains("forbidden") && guest_err.contains("master or local access"),
+                "Guest must be forbidden from {uri}, got: {guest_err}"
+            );
+        }
+
+        // 2. Scoped static resources for guest ("work")
+        let overview = parse_json_content(
+            &read_resource_scoped(&paths, "panyaforge://brain/overview", &guest_work).unwrap(),
+            "panyaforge://brain/overview",
+        );
+        assert_eq!(overview["memories_count"], 1);
+        assert_eq!(overview["documents_count"], 1);
+        assert_eq!(overview["graph_entities"], 2);
+        assert_eq!(overview["graph_communities"], 1);
+
+        let start_res =
+            read_resource_scoped(&paths, "panyaforge://brain/start", &guest_work).unwrap();
+        let start_text = start_res["contents"][0]["text"].as_str().unwrap();
+        assert!(!start_text.contains("SECRET_ALPHA_999"));
+        let start_json = parse_json_content(&start_res, "panyaforge://brain/start");
+        let start_rules = start_json["standing_rules"].as_array().unwrap();
+        assert_eq!(start_rules.len(), 1);
+        assert_eq!(start_rules[0]["title"], "Work Standing Rule");
+
+        let mem_res =
+            read_resource_scoped(&paths, "panyaforge://brain/memories", &guest_work).unwrap();
+        let mem_text = mem_res["contents"][0]["text"].as_str().unwrap();
+        assert!(!mem_text.contains("SECRET_ALPHA_999"));
+        let mem_json = parse_json_content(&mem_res, "panyaforge://brain/memories");
+        assert_eq!(mem_json["count"], 1);
+        assert_eq!(mem_json["memories"][0]["namespace"], "work");
+
+        let md_res =
+            read_resource_scoped(&paths, "panyaforge://brain/memories/markdown", &guest_work)
+                .unwrap();
+        let md_text = md_res["contents"][0]["text"].as_str().unwrap();
+        assert!(md_text.contains("Work Standing Rule"));
+        assert!(!md_text.contains("SECRET_ALPHA_999"));
+
+        let mermaid_res =
+            read_resource_scoped(&paths, "panyaforge://brain/graph/mermaid", &guest_work).unwrap();
+        let mermaid_text = mermaid_res["contents"][0]["text"].as_str().unwrap();
+        assert!(mermaid_text.contains("WorkHub"));
+        assert!(!mermaid_text.contains("SecretVault"));
+
+        // Public corpus catalog summary is allowed for guest tokens
+        let catalog_res =
+            read_resource_scoped(&paths, "panyaforge://corpus/catalog", &guest_work).unwrap();
+        let catalog_json = parse_json_content(&catalog_res, "panyaforge://corpus/catalog");
+        assert!(catalog_json["available"].is_boolean());
+
+        // 3. Scoped dynamic resources for guest ("work")
+        let ns_ok = parse_json_content(
+            &read_resource_scoped(&paths, "panyaforge://brain/memories/work", &guest_work).unwrap(),
+            "panyaforge://brain/memories/work",
+        );
+        assert_eq!(ns_ok["count"], 1);
+        let ns_denied =
+            read_resource_scoped(&paths, "panyaforge://brain/memories/secret", &guest_work)
+                .unwrap_err();
+        assert!(ns_denied.contains("forbidden"), "unexpected err: {ns_denied}");
+
+        let doc_ok = parse_json_content(
+            &read_resource_scoped(&paths, "panyaforge://brain/document/doc-work-1", &guest_work)
+                .unwrap(),
+            "panyaforge://brain/document/doc-work-1",
+        );
+        assert_eq!(doc_ok["id"], "doc-work-1");
+        let doc_denied =
+            read_resource_scoped(&paths, "panyaforge://brain/document/doc-secret-1", &guest_work)
+                .unwrap_err();
+        assert!(doc_denied.contains("forbidden"), "unexpected err: {doc_denied}");
+
+        let ent_ok = parse_json_content(
+            &read_resource_scoped(&paths, "panyaforge://brain/entity/WorkHub", &guest_work)
+                .unwrap(),
+            "panyaforge://brain/entity/WorkHub",
+        );
+        assert_eq!(ent_ok["entity"]["id"], "ent-work-hub");
+        assert!(
+            read_resource_scoped(&paths, "panyaforge://brain/entity/SecretVault", &guest_work)
+                .is_err()
+        );
+
+        let comm_ok = parse_json_content(
+            &read_resource_scoped(&paths, "panyaforge://brain/community/1", &guest_work).unwrap(),
+            "panyaforge://brain/community/1",
+        );
+        assert_eq!(comm_ok["id"], 1);
+        assert!(
+            read_resource_scoped(&paths, "panyaforge://brain/community/2", &guest_work).is_err()
+        );
+
+        let sim_ok = parse_json_content(
+            &read_resource_scoped(&paths, "panyaforge://brain/similar/chk-work-1", &guest_work)
+                .unwrap(),
+            "panyaforge://brain/similar/chk-work-1",
+        );
+        let sim_hits = sim_ok["similar"].as_array().unwrap();
+        assert!(!sim_hits.is_empty());
+        assert!(sim_hits.iter().all(|h| h["chunk"]["namespace"] == "work"));
+        assert!(!sim_hits.iter().any(|h| h["chunk"]["id"] == "chk-secret-1"));
+        assert!(
+            read_resource_scoped(&paths, "panyaforge://brain/similar/chk-secret-1", &guest_work)
+                .is_err()
+        );
+
+        // 4. Fail-closed behavior for guest token with empty scopes
+        let empty_overview = parse_json_content(
+            &read_resource_scoped(&paths, "panyaforge://brain/overview", &guest_empty).unwrap(),
+            "panyaforge://brain/overview",
+        );
+        assert_eq!(empty_overview["memories_count"], 0);
+        assert_eq!(empty_overview["documents_count"], 0);
+        assert_eq!(empty_overview["graph_entities"], 0);
+        assert!(
+            read_resource_scoped(&paths, "panyaforge://brain/memories/work", &guest_empty)
+                .unwrap_err()
+                .contains("forbidden")
+        );
+        assert!(
+            read_resource_scoped(&paths, "panyaforge://brain/document/doc-work-1", &guest_empty)
+                .unwrap_err()
+                .contains("forbidden")
+        );
     }
 }

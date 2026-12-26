@@ -1,7 +1,9 @@
 //! Pure-Rust language detection, quality scoring, refusal/repetition filtering,
-//! and Thai-aware token estimation & UTF-8 safe chunking.
+//! bilingual user-turn intent classification, and Thai-aware token estimation
+//! & UTF-8 safe chunking.
 
-use std::collections::HashSet;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
 
 const CODE_MARKERS: [&str; 9] = [
     "fn ", "def ", "import ", "const ", "class ", "pub ", "->", "=>", "```",
@@ -750,6 +752,356 @@ fn split_line_utf8(line: &str, max_chunk_tokens: usize) -> Vec<String> {
     pieces
 }
 
+/// High-level request intent / turn category for a user message, aligned with
+/// upstream `factory.py`'s `kind()` classifier and extended for English + Thai.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UserTurnKind {
+    Asked,
+    Steer,
+    Correction,
+    AgentBrief,
+    ContextSummary,
+    ToolNoise,
+}
+
+impl UserTurnKind {
+    /// Returns the canonical `snake_case` label matching `serde` serialization.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Asked => "asked",
+            Self::Steer => "steer",
+            Self::Correction => "correction",
+            Self::AgentBrief => "agent_brief",
+            Self::ContextSummary => "context_summary",
+            Self::ToolNoise => "tool_noise",
+        }
+    }
+}
+
+const TOOL_NOISE_TAGS: &[&str] = &[
+    "<task-notification>",
+    "</task-notification>",
+    "<command-message>",
+    "</command-message>",
+    "<command-name>",
+    "<command-args>",
+    "<local-command-stdout>",
+    "<local-command-caveat>",
+    "<system-reminder>",
+    "<tool_result>",
+    "<tool-result>",
+    "<tool_use>",
+    "<tool-use>",
+    "<function_results>",
+];
+
+const TOOL_JSON_KEYS: &[&str] = &[
+    "\"tool_use_id\"",
+    "\"tool_call_id\"",
+    "\"tool_result\"",
+    "\"tool_use\"",
+    "\"tool_name\"",
+    "\"tool_calls\"",
+    "\"function_call\"",
+    "\"call_id\"",
+];
+
+const CONTEXT_SUMMARY_MARKERS: &[&str] = &[
+    "<context_summary>",
+    "</context_summary>",
+    "this session is being continued from a previous conversation",
+    "summary of previous conversation",
+    "continued from a previous session",
+    "เซสชันนี้ดำเนินการต่อจากการสนทนาก่อนหน้า",
+    "สรุปบริบทจากเซสชันก่อนหน้า",
+];
+
+const EN_CORRECTION_PHRASES: &[&str] = &[
+    "wrong",
+    "don't",
+    "dont",
+    "already said",
+    "never use",
+    "not what i asked",
+    "not what i meant",
+];
+
+const TH_CORRECTION_PHRASES: &[&str] = &[
+    "ไม่ใช่",
+    "บอกแล้ว",
+    "ห้าม",
+    "คราวหน้า",
+    "ลืมแล้ว",
+];
+
+const EN_STEER_PREFIXES: &[&str] = &[
+    "ok",
+    "okay",
+    "yes",
+    "yep",
+    "sure",
+    "continue",
+    "go ahead",
+    "go on",
+    "go for it",
+    "proceed",
+    "go",
+];
+
+const TH_STEER_PREFIXES: &[&str] = &[
+    "ทำต่อ",
+    "ใช่",
+    "โอเค",
+    "ลุยเลย",
+    "ตกลง",
+    "ไปต่อ",
+];
+
+fn starts_with_ascii_word(haystack: &str, word: &str) -> bool {
+    haystack
+        .strip_prefix(word)
+        .is_some_and(|rest| rest.is_empty() || !rest.as_bytes()[0].is_ascii_alphanumeric())
+}
+
+fn contains_ascii_phrase(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+
+    let bytes = haystack.as_bytes();
+    let needle_len = needle.len();
+    let mut search_from = 0;
+
+    while let Some(rel_idx) = haystack[search_from..].find(needle) {
+        let start = search_from + rel_idx;
+        let end = start + needle_len;
+
+        let left_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+        let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            return true;
+        }
+        let step = haystack[start..].chars().next().map_or(1, char::len_utf8);
+        search_from = start + step;
+    }
+
+    false
+}
+
+fn contains_thai_dont(text: &str) -> bool {
+    let needle = "อย่า";
+    let mut rest = text;
+    while let Some(idx) = rest.find(needle) {
+        let after = &rest[idx + needle.len()..];
+        // Exclude benign Thai words starting with "อย่าง" (e.g. "ตัวอย่าง", "อย่างไร", "อย่างละเอียด").
+        if !after.starts_with('ง') {
+            return true;
+        }
+        rest = after;
+    }
+    false
+}
+
+fn contains_thai_wrong(text: &str) -> bool {
+    let needle = "ผิด";
+    let mut offset = 0;
+    while let Some(rel_idx) = text[offset..].find(needle) {
+        let start = offset + rel_idx;
+        let before = &text[..start];
+        let after = &text[start + needle.len()..];
+        // Exclude benign Thai nouns "ข้อผิดพลาด" (error) and "รับผิดชอบ" (responsibility).
+        let is_error_noun = before.ends_with("ข้อ") && after.starts_with("พลาด");
+        let is_responsibility = before.ends_with("รับ") && after.starts_with("ชอบ");
+        if !is_error_noun && !is_responsibility {
+            return true;
+        }
+        offset = start + needle.len();
+    }
+    false
+}
+
+fn is_tool_json_wrapper(trimmed: &str, lower: &str) -> bool {
+    let is_json_container = (trimmed.starts_with('{') && trimmed.ends_with('}'))
+        || (trimmed.starts_with('[') && trimmed.ends_with(']'));
+    if !is_json_container {
+        return false;
+    }
+
+    if TOOL_JSON_KEYS.iter().any(|key| lower.contains(key)) {
+        return true;
+    }
+
+    let compact: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
+    compact.contains("\"type\":\"tool_result\"")
+        || compact.contains("\"type\":\"tool_use\"")
+        || compact.contains("\"role\":\"tool\"")
+}
+
+fn is_tool_noise(trimmed: &str, lower: &str) -> bool {
+    if trimmed.is_empty() {
+        return true;
+    }
+
+    if TOOL_NOISE_TAGS.iter().any(|tag| lower.contains(tag)) {
+        return true;
+    }
+
+    if lower.starts_with("<task-notification ")
+        || lower.starts_with("<command-message ")
+        || lower.starts_with("<tool_result ")
+        || lower.starts_with("<tool-result ")
+    {
+        return true;
+    }
+
+    is_tool_json_wrapper(trimmed, lower)
+}
+
+fn is_context_summary(lower: &str) -> bool {
+    if CONTEXT_SUMMARY_MARKERS
+        .iter()
+        .any(|marker| lower.contains(marker))
+    {
+        return true;
+    }
+
+    lower.starts_with("context summary:")
+        || lower.starts_with("# context summary")
+        || lower.starts_with("## context summary")
+        || lower.starts_with("สรุปการสนทนาก่อนหน้า")
+}
+
+fn is_agent_brief(trimmed: &str, char_count: usize) -> bool {
+    if char_count <= 1200 {
+        return false;
+    }
+
+    let has_strict_ownership = trimmed.contains("STRICT OWNERSHIP:")
+        || trimmed.lines().any(|line| {
+            line.trim_start()
+                .to_ascii_uppercase()
+                .starts_with("STRICT OWNERSHIP:")
+        });
+
+    let has_task_marker = trimmed.contains("TASK:")
+        || trimmed.lines().any(|line| {
+            let t = line.trim_start();
+            t.starts_with("Task:") || t.starts_with("ภารกิจ:")
+        });
+
+    let has_section_heading = trimmed
+        .lines()
+        .any(|line| line.trim_start().starts_with("## "));
+
+    has_strict_ownership || has_task_marker || has_section_heading
+}
+
+fn is_correction(lower: &str) -> bool {
+    let leading_no = (starts_with_ascii_word(lower, "no")
+        && !lower.starts_with("no problem")
+        && !lower.starts_with("no worries")
+        && !lower.starts_with("no thanks")
+        && !lower.starts_with("no need to apologize"))
+        || starts_with_ascii_word(lower, "nope");
+
+    if leading_no {
+        return true;
+    }
+
+    if EN_CORRECTION_PHRASES
+        .iter()
+        .any(|phrase| contains_ascii_phrase(lower, phrase))
+    {
+        return true;
+    }
+
+    TH_CORRECTION_PHRASES
+        .iter()
+        .any(|phrase| lower.contains(phrase))
+        || contains_thai_wrong(lower)
+        || contains_thai_dont(lower)
+}
+
+fn is_steer(trimmed: &str, lower: &str, char_count: usize) -> bool {
+    if char_count <= 30 {
+        return true;
+    }
+
+    if char_count > 160 || trimmed.contains('?') {
+        return false;
+    }
+
+    let en_match = EN_STEER_PREFIXES.iter().any(|&prefix| {
+        if prefix == "go" {
+            // Avoid classifying prose starting with the Go language name as steering.
+            lower == "go"
+                || lower.starts_with("go,")
+                || lower.starts_with("go!")
+                || lower.starts_with("go.")
+        } else {
+            starts_with_ascii_word(lower, prefix)
+        }
+    });
+    if en_match {
+        return true;
+    }
+
+    // Avoid classifying Thai yes/no questions (e.g. "ใช่ไหม...") as steering nudges.
+    if lower.starts_with("ใช่ไหม")
+        || lower.starts_with("ใช่มั้ย")
+        || lower.starts_with("ใช่หรือ")
+    {
+        return false;
+    }
+
+    TH_STEER_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+}
+
+/// Deterministically classifies a raw user turn into a [`UserTurnKind`] without
+/// any network or LLM calls, aligned with upstream `factory.py`'s `kind()`
+/// classifier and extended for English + Thai developer transcripts.
+pub fn classify_user_turn(text: &str) -> UserTurnKind {
+    let trimmed = text.trim();
+    let lower = normalize_for_refusal(trimmed);
+
+    if is_tool_noise(trimmed, &lower) {
+        return UserTurnKind::ToolNoise;
+    }
+
+    if is_context_summary(&lower) {
+        return UserTurnKind::ContextSummary;
+    }
+
+    let char_count = trimmed.chars().count();
+    if is_agent_brief(trimmed, char_count) {
+        return UserTurnKind::AgentBrief;
+    }
+
+    if is_correction(&lower) {
+        return UserTurnKind::Correction;
+    }
+
+    if is_steer(trimmed, &lower, char_count) {
+        return UserTurnKind::Steer;
+    }
+
+    UserTurnKind::Asked
+}
+
+/// Computes a deterministic `snake_case` distribution breakdown of [`UserTurnKind`]
+/// labels across `turns` for preprocessing reports.
+pub fn summarize_turn_kinds(turns: &[&str]) -> BTreeMap<String, usize> {
+    let mut counts = BTreeMap::new();
+    for turn in turns {
+        let kind = classify_user_turn(turn);
+        *counts.entry(kind.as_str().to_string()).or_insert(0) += 1;
+    }
+    counts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1225,5 +1577,302 @@ mod tests {
         }
         assert_eq!(score_pair("", ""), 0.0);
         assert_eq!(score_pair("non-empty prompt", ""), 0.0);
+    }
+
+    #[test]
+    fn classify_user_turn_detects_tool_noise_and_context_summary() {
+        // ToolNoise: harness tags, command wrappers, tool JSON payloads, and empty turns.
+        assert_eq!(
+            classify_user_turn("<task-notification>Worker P21-01 completed</task-notification>"),
+            UserTurnKind::ToolNoise
+        );
+        assert_eq!(
+            classify_user_turn("<task-notification>งานย่อยเสร็จสมบูรณ์แล้ว</task-notification>"),
+            UserTurnKind::ToolNoise
+        );
+        assert_eq!(
+            classify_user_turn("<command-message>compact</command-message>"),
+            UserTurnKind::ToolNoise
+        );
+        assert_eq!(
+            classify_user_turn("<system-reminder>Internal tool policy</system-reminder>"),
+            UserTurnKind::ToolNoise
+        );
+        assert_eq!(
+            classify_user_turn(
+                r#"{"type": "tool_result", "tool_use_id": "toolu_123", "content": "ok"}"#
+            ),
+            UserTurnKind::ToolNoise
+        );
+        assert_eq!(
+            classify_user_turn(
+                r#"[{"type":"tool_use","name":"read_file","input":{"path":"Cargo.toml"}}]"#
+            ),
+            UserTurnKind::ToolNoise
+        );
+        assert_eq!(classify_user_turn("   \n\t  "), UserTurnKind::ToolNoise);
+
+        // ContextSummary: English & Thai compaction / handoff summaries.
+        assert_eq!(
+            classify_user_turn(
+                "<CONTEXT_SUMMARY>\nUser is implementing Phase 21 quality classifiers.\n</CONTEXT_SUMMARY>"
+            ),
+            UserTurnKind::ContextSummary
+        );
+        assert_eq!(
+            classify_user_turn(
+                "<CONTEXT_SUMMARY>\nผู้ใช้กำลังพัฒนาโมดูลคัดกรองข้อมูลภาษาไทยใน PanyaForge\n</CONTEXT_SUMMARY>"
+            ),
+            UserTurnKind::ContextSummary
+        );
+        assert_eq!(
+            classify_user_turn(
+                "This session is being continued from a previous conversation that ran out of context. The summary below covers earlier edits."
+            ),
+            UserTurnKind::ContextSummary
+        );
+        assert_eq!(
+            classify_user_turn(
+                "เซสชันนี้ดำเนินการต่อจากการสนทนาก่อนหน้า โดยสรุปสถานะล่าสุดของการเตรียมชุดข้อมูลภาษาไทย"
+            ),
+            UserTurnKind::ContextSummary
+        );
+        assert_eq!(
+            classify_user_turn(
+                "สรุปบริบทจากเซสชันก่อนหน้า: เราได้ปรับปรุงตัวตัดคำและตัวตรวจจับข้อความปฏิเสธเรียบร้อยแล้ว"
+            ),
+            UserTurnKind::ContextSummary
+        );
+    }
+
+    #[test]
+    fn classify_user_turn_detects_agent_brief_in_english_and_thai() {
+        // Long (> 1,200 chars) English delegated brief with STRICT OWNERSHIP & TASK markers
+        // must classify as AgentBrief even when it contains correction words like "don't".
+        let en_brief = format!(
+            "STRICT OWNERSHIP: Edit ONLY src/preprocess/quality.rs.\n\n\
+             TASK:\n\
+             1. Don't modify any other module and never use network calls.\n\
+             2. Implement deterministic classification and tests.\n\n\
+             ## Acceptance Criteria\n{}",
+            "Ensure every edge case across multilingual transcripts is covered with deterministic Rust unit tests. "
+                .repeat(14)
+        );
+        assert!(en_brief.chars().count() > 1200);
+        assert_eq!(classify_user_turn(&en_brief), UserTurnKind::AgentBrief);
+
+        // Long (> 1,200 chars) Thai multi-section delegated brief with `## ` headings.
+        let th_brief = format!(
+            "## เป้าหมายของงาน\n\
+             พัฒนาตัวจำแนกประเภทคำสั่งผู้ใช้ภาษาไทยและภาษาอังกฤษแบบทำงานออฟไลน์ทั้งหมด\n\n\
+             ## ขอบเขตและข้อห้าม\n\
+             ห้ามแก้ไขไฟล์นอกเหนือจากที่กำหนด และอย่าเพิ่มไลบรารีภายนอกโดยไม่จำเป็น\n\n\
+             ## รายละเอียดเพิ่มเติม\n{}",
+            "ระบบต้องรองรับข้อความภาษาไทยที่มีวรรณยุกต์ซ้อนกันและการสลับภาษาไทยกับอังกฤษได้อย่างแม่นยำและคงเส้นคงวา "
+                .repeat(14)
+        );
+        assert!(th_brief.chars().count() > 1200);
+        assert_eq!(classify_user_turn(&th_brief), UserTurnKind::AgentBrief);
+
+        // Short prompt (<= 1,200 chars) with TASK: is not an AgentBrief.
+        let short_task = "TASK: Explain how Rust's BTreeMap orders keys compared to HashMap.";
+        assert!(short_task.chars().count() <= 1200);
+        assert_eq!(classify_user_turn(short_task), UserTurnKind::Asked);
+
+        // Long plain prose (> 1,200 chars) without brief markers stays Asked.
+        let long_prose = "Explain how to design a high-throughput Rust data preprocessing pipeline for Thai and English corpora with deterministic session splitting and SimHash deduplication. "
+            .repeat(10);
+        assert!(long_prose.chars().count() > 1200);
+        assert_eq!(classify_user_turn(&long_prose), UserTurnKind::Asked);
+    }
+
+    #[test]
+    fn classify_user_turn_detects_bilingual_corrections_without_false_positives() {
+        // English corrections.
+        assert_eq!(classify_user_turn("no"), UserTurnKind::Correction);
+        assert_eq!(
+            classify_user_turn("No, use BTreeMap instead of HashMap for deterministic keys."),
+            UserTurnKind::Correction
+        );
+        assert_eq!(
+            classify_user_turn("That's wrong, you edited the wrong module."),
+            UserTurnKind::Correction
+        );
+        assert_eq!(
+            classify_user_turn("Please don't touch Cargo.toml during this step."),
+            UserTurnKind::Correction
+        );
+        assert_eq!(
+            classify_user_turn("Don’t use regex when a simple slice check works."),
+            UserTurnKind::Correction
+        );
+        assert_eq!(
+            classify_user_turn("I already said to keep the classifier 100% offline."),
+            UserTurnKind::Correction
+        );
+        assert_eq!(
+            classify_user_turn("Never use unwrap() on untrusted user input in handlers."),
+            UserTurnKind::Correction
+        );
+
+        // Thai corrections.
+        assert_eq!(
+            classify_user_turn("ไม่ใช่ไฟล์นี้ครับ ต้องไปแก้ในโมดูล preprocess"),
+            UserTurnKind::Correction
+        );
+        assert_eq!(
+            classify_user_turn("บอกแล้วว่าให้เก็บ API เดิมไว้ครบทั้งหมด"),
+            UserTurnKind::Correction
+        );
+        assert_eq!(
+            classify_user_turn("คำตอบนี้ผิดครับ ค่า threshold ต้องเป็น 1200 ตัวอักษร"),
+            UserTurnKind::Correction
+        );
+        assert_eq!(
+            classify_user_turn("อย่าไปแก้ไขไฟล์อื่นที่อยู่นอกขอบเขตงาน"),
+            UserTurnKind::Correction
+        );
+        assert_eq!(
+            classify_user_turn("ห้ามใช้คำสั่งที่เรียกเครือข่ายภายนอกในส่วนนี้"),
+            UserTurnKind::Correction
+        );
+        assert_eq!(
+            classify_user_turn("คราวหน้าช่วยตรวจสอบขอบเขต UTF-8 ก่อนตัดข้อความด้วยนะ"),
+            UserTurnKind::Correction
+        );
+        assert_eq!(
+            classify_user_turn("ลืมแล้วเหรอว่าเราตกลงกันไว้ว่าจะใช้ Rust ล้วน"),
+            UserTurnKind::Correction
+        );
+
+        // False-positive guards: normal questions containing "no", "ตัวอย่าง", "อย่าง", "ข้อผิดพลาด", "รับผิดชอบ".
+        assert_eq!(
+            classify_user_turn("How do I handle a node with no children in a Rust binary tree?"),
+            UserTurnKind::Asked
+        );
+        assert_eq!(
+            classify_user_turn("ช่วยยกตัวอย่างการแก้ข้อผิดพลาดเวลาคอมไพล์ Rust ให้ดูหน่อยครับ"),
+            UserTurnKind::Asked
+        );
+        assert_eq!(
+            classify_user_turn(
+                "ช่วยอธิบายอย่างละเอียดว่าใครรับผิดชอบการจัดการหน่วยความจำใน Rust"
+            ),
+            UserTurnKind::Asked
+        );
+    }
+
+    #[test]
+    fn classify_user_turn_detects_steer_and_asked_in_english_and_thai() {
+        // Short steering nudges (<= 30 chars) in EN and TH.
+        for nudge in [
+            "ok",
+            "yes",
+            "continue",
+            "go",
+            "ทำต่อ",
+            "ใช่",
+            "โอเค",
+            "ลุยเลย",
+            "sounds good, thanks",
+        ] {
+            assert_eq!(
+                classify_user_turn(nudge),
+                UserTurnKind::Steer,
+                "expected Steer for {nudge:?}"
+            );
+        }
+
+        // Longer steering nudges (> 30 chars) beginning with EN/TH steering cues.
+        assert_eq!(
+            classify_user_turn(
+                "ok, please continue applying the same pattern to the remaining files"
+            ),
+            UserTurnKind::Steer
+        );
+        assert_eq!(
+            classify_user_turn("yes, go ahead and update the remaining preprocessing modules"),
+            UserTurnKind::Steer
+        );
+        assert_eq!(
+            classify_user_turn("โอเคครับ ทำต่อไปได้เลยตามแผนที่วางไว้ทั้งหมด"),
+            UserTurnKind::Steer
+        );
+        assert_eq!(
+            classify_user_turn("ลุยเลยครับ จัดการส่วนที่เหลือให้ครบทุกข้อเลย"),
+            UserTurnKind::Steer
+        );
+
+        // Normal Asked turns in EN and TH.
+        assert_eq!(
+            classify_user_turn(
+                "Explain how Rust's borrow checker prevents data races at compile time."
+            ),
+            UserTurnKind::Asked
+        );
+        assert_eq!(
+            classify_user_turn(
+                "Go is a statically typed language, explain how goroutines differ from OS threads."
+            ),
+            UserTurnKind::Asked
+        );
+        assert_eq!(
+            classify_user_turn(
+                "ช่วยอธิบายวิธีการปรับแต่ง vLLM และ CUDA KV cache สำหรับโมเดลภาษาไทยหน่อยครับ"
+            ),
+            UserTurnKind::Asked
+        );
+        assert_eq!(
+            classify_user_turn(
+                "ใช่ไหมครับว่า Rust ใช้ borrow checker แทน garbage collector ในการจัดการหน่วยความจำ"
+            ),
+            UserTurnKind::Asked
+        );
+    }
+
+    #[test]
+    fn summarize_turn_kinds_and_serde_snake_case_labels() {
+        assert!(summarize_turn_kinds(&[]).is_empty());
+
+        let long_brief = format!(
+            "STRICT OWNERSHIP: Edit only one file.\nTASK: Build classifier.\n{}",
+            "Detailed requirement block for delegated worker execution. ".repeat(24)
+        );
+        let turns = [
+            "<task-notification>done</task-notification>",
+            r#"{"tool_use_id":"t1","content":"ok"}"#,
+            "<CONTEXT_SUMMARY>Earlier work summary</CONTEXT_SUMMARY>",
+            &long_brief,
+            "No, use a deterministic classifier instead.",
+            "ไม่ใช่แบบนั้นครับ แก้ผิดจุดแล้ว",
+            "ok",
+            "ลุยเลย",
+            "Explain how SimHash deduplication works in Rust.",
+            "ช่วยอธิบายหลักการแบ่งข้อมูล train และ validation โดยไม่ให้ session รั่วไหลครับ",
+        ];
+
+        let summary = summarize_turn_kinds(&turns);
+        assert_eq!(summary.get("tool_noise").copied(), Some(2));
+        assert_eq!(summary.get("context_summary").copied(), Some(1));
+        assert_eq!(summary.get("agent_brief").copied(), Some(1));
+        assert_eq!(summary.get("correction").copied(), Some(2));
+        assert_eq!(summary.get("steer").copied(), Some(2));
+        assert_eq!(summary.get("asked").copied(), Some(2));
+        assert_eq!(summary.values().sum::<usize>(), turns.len());
+
+        // Verify serde rename_all = "snake_case" matches UserTurnKind::as_str().
+        for kind in [
+            UserTurnKind::Asked,
+            UserTurnKind::Steer,
+            UserTurnKind::Correction,
+            UserTurnKind::AgentBrief,
+            UserTurnKind::ContextSummary,
+            UserTurnKind::ToolNoise,
+        ] {
+            let serialized = serde_json::to_string(&kind).unwrap();
+            assert_eq!(serialized, format!("\"{}\"", kind.as_str()));
+            let roundtrip: UserTurnKind = serde_json::from_str(&serialized).unwrap();
+            assert_eq!(roundtrip, kind);
+        }
     }
 }
