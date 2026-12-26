@@ -57,6 +57,13 @@
       .replace(/'/g, '&#39;');
   }
 
+  function safeNum(v, fallback) {
+    const n = Number(v);
+    if (Number.isFinite(n)) return n;
+    const fb = Number(fallback);
+    return Number.isFinite(fb) ? fb : 0;
+  }
+
   function isThai() {
     if (typeof PF.getLang === 'function') {
       return String(PF.getLang()).toLowerCase().startsWith('th');
@@ -602,7 +609,7 @@
         '</div></div>';
 
       if (contextText) {
-        html += '<blockquote class="gov-quote">' + esc(contextText.slice(0, 1400)) + '</blockquote>';
+        html += '<blockquote class="gov-quote">' + esc(String(contextText).slice(0, 1400)) + '</blockquote>';
       }
 
       if (entities.length > 0) {
@@ -611,7 +618,7 @@
           entities
             .slice(0, 12)
             .map((e) => {
-              const label = typeof e === 'string' ? e : e.name || e.label || e.id || '';
+              const label = typeof e === 'string' ? e : (e && (e.name || e.label || e.id)) || '';
               return '<span class="badge">' + esc(label) + '</span>';
             })
             .join(' ') +
@@ -621,6 +628,7 @@
       if (edges.length > 0) {
         html += '<div style="margin-top:8px;">';
         edges.slice(0, 10).forEach((edge) => {
+          if (!edge || typeof edge !== 'object') return;
           const src = edge.source || edge.from || '';
           const rel = edge.relation || edge.predicate || edge.label || '->';
           const dst = edge.target || edge.to || '';
@@ -1123,6 +1131,7 @@
         '</div></div></div>';
 
       cards.slice(0, 12).forEach((card) => {
+        if (!card || typeof card !== 'object') return;
         const sources = Array.isArray(card.source_memory_ids) ? card.source_memory_ids.length : 0;
         html +=
           '<div class="gov-item">' +
@@ -1141,7 +1150,7 @@
           esc('sim ' + fmtNum(card.avg_similarity, 2)) +
           '</span>' +
           '</div></div>' +
-          (card.content ? '<div>' + esc(card.content.slice(0, 500)) + '</div>' : '') +
+          (card.content ? '<div>' + esc(String(card.content).slice(0, 500)) + '</div>' : '') +
           '</div>';
       });
 
@@ -1897,7 +1906,7 @@
           subQueries
             .slice(0, 6)
             .map((sq) => {
-              const text = typeof sq === 'string' ? sq : sq.query || sq.text || '';
+              const text = typeof sq === 'string' ? sq : (sq && (sq.query || sq.text)) || '';
               return '<code>' + esc(text) + '</code>';
             })
             .join(' · ') +
@@ -1919,6 +1928,7 @@
       }
 
       hits.slice(0, 8).forEach((h, idx) => {
+        if (!h || typeof h !== 'object') return;
         const title = h.title || h.source_path || h.doc_id || h.chunk_id || '#' + (idx + 1);
         const snippet = h.text || h.snippet || h.content || '';
         html +=
@@ -1933,7 +1943,7 @@
           esc(fmtNum(h.score, 3)) +
           '</span>' +
           '</div></div>' +
-          (snippet ? '<div>' + esc(snippet.slice(0, 360)) + '</div>' : '') +
+          (snippet ? '<div>' + esc(String(snippet).slice(0, 360)) + '</div>' : '') +
           '</div>';
       });
 
@@ -1992,10 +2002,11 @@
         '<span class="badge">' +
         esc(fmtInt(r.elapsed_ms) + ' ms') +
         '</span></div></div>' +
-        (r.summary_context ? '<blockquote class="gov-quote">' + esc(r.summary_context.slice(0, 1000)) + '</blockquote>' : '') +
+        (r.summary_context ? '<blockquote class="gov-quote">' + esc(String(r.summary_context).slice(0, 1000)) + '</blockquote>' : '') +
         '</div>';
 
       hits.slice(0, 8).forEach((hit) => {
+        if (!hit || typeof hit !== 'object') return;
         const node = hit.node || {};
         const terms = Array.isArray(hit.matched_terms) ? hit.matched_terms : [];
         html +=
@@ -2011,7 +2022,7 @@
           '<span class="badge-verified">' +
           esc(fmtNum(hit.score, 3)) +
           '</span></div></div>' +
-          (node.summary ? '<div>' + esc(node.summary.slice(0, 420)) + '</div>' : '') +
+          (node.summary ? '<div>' + esc(String(node.summary).slice(0, 420)) + '</div>' : '') +
           (terms.length
             ? '<div class="token-meta-row">' +
               terms.slice(0, 8).map((tm) => '<span class="badge">' + esc(tm) + '</span>').join(' ') +
@@ -3111,18 +3122,18 @@
       return;
     }
 
-    archs.sort((a, b) => (Number(b.overall_score) || 0) - (Number(a.overall_score) || 0));
+    archs.sort((a, b) => safeNum(b && b.overall_score, 0) - safeNum(a && a.overall_score, 0));
 
-    const width = 680;
-    const padX = 16;
-    const labelWidth = 176;
-    const valueWidth = 116;
-    const barTrackX = padX + labelWidth;
-    const barTrackW = width - barTrackX - valueWidth - padX;
-    const headerH = 54;
-    const rowH = 38;
-    const footerH = 30;
-    const height = headerH + archs.length * rowH + footerH;
+    const width = safeNum(680, 680);
+    const padX = safeNum(16, 16);
+    const labelWidth = safeNum(176, 176);
+    const valueWidth = safeNum(116, 116);
+    const barTrackX = safeNum(padX + labelWidth, 192);
+    const barTrackW = Math.max(40, safeNum(width - barTrackX - valueWidth - padX, 356));
+    const headerH = safeNum(54, 54);
+    const rowH = safeNum(38, 38);
+    const footerH = safeNum(30, 30);
+    const height = safeNum(headerH + archs.length * rowH + footerH, 120);
 
     const vsBm25 = fmtSignedPct(report.panyaforge_vs_bm25_gain);
     const vsHybrid = fmtSignedPct(report.panyaforge_vs_hybrid_gain);
@@ -3142,15 +3153,16 @@
 
     let rowsSvg = '';
     for (let i = 0; i < archs.length; i += 1) {
-      const a = archs[i] || {};
+      const a = archs[i] && typeof archs[i] === 'object' ? archs[i] : {};
       const archKey = String(a.architecture || '');
       const isFullStack = archKey === 'panyaforge_full_stack';
-      const score = Math.max(0, Math.min(1, Number(a.overall_score) || 0));
-      const barW = Math.max(4, Math.round(score * barTrackW));
-      const y = headerH + i * rowH;
-      const barY = y + 7;
-      const barH = 22;
-      const textY = y + 22;
+      const score = Math.max(0, Math.min(1, safeNum(a.overall_score, 0)));
+      const barW = safeNum(Math.max(4, Math.round(score * barTrackW)), 4);
+      const y = safeNum(headerH + i * rowH, headerH);
+      const barY = safeNum(y + 7, 0);
+      const barH = safeNum(22, 22);
+      const textY = safeNum(y + 22, 0);
+      const scoreX = safeNum(barTrackX + barTrackW + 10, 0);
       const label = (isFullStack ? '★ ' : '') + (a.label || archKey || 'arch');
       const scoreLabel = fmtNum(score, 3) + ' (' + fmtPct(score, 1) + ')';
 
@@ -3167,9 +3179,9 @@
       rowsSvg +=
         '<g>' +
         '<text x="' +
-        esc(String(padX)) +
+        safeNum(padX, 16) +
         '" y="' +
-        esc(String(textY)) +
+        safeNum(textY, 0) +
         '" fill="' +
         esc(labelColor) +
         '" font-size="12" font-weight="' +
@@ -3178,31 +3190,31 @@
         esc(label) +
         '</text>' +
         '<rect x="' +
-        esc(String(barTrackX)) +
+        safeNum(barTrackX, 0) +
         '" y="' +
-        esc(String(barY)) +
+        safeNum(barY, 0) +
         '" width="' +
-        esc(String(barTrackW)) +
+        safeNum(barTrackW, 0) +
         '" height="' +
-        esc(String(barH)) +
+        safeNum(barH, 22) +
         '" rx="6" fill="rgba(148,163,184,0.16)" />' +
         '<rect x="' +
-        esc(String(barTrackX)) +
+        safeNum(barTrackX, 0) +
         '" y="' +
-        esc(String(barY)) +
+        safeNum(barY, 0) +
         '" width="' +
-        esc(String(barW)) +
+        safeNum(barW, 4) +
         '" height="' +
-        esc(String(barH)) +
+        safeNum(barH, 22) +
         '" rx="6" fill="' +
         esc(fillRef) +
         '"' +
         strokeAttr +
         ' />' +
         '<text x="' +
-        esc(String(barTrackX + barTrackW + 10)) +
+        safeNum(scoreX, 0) +
         '" y="' +
-        esc(String(textY)) +
+        safeNum(textY, 0) +
         '" fill="' +
         esc(scoreColor) +
         '" font-size="12" font-weight="' +
@@ -3213,7 +3225,7 @@
         '</g>';
     }
 
-    const footerY = height - 10;
+    const footerY = safeNum(height - 10, 0);
     const footerText =
       tr('Cases', 'กรณีทดสอบ') +
       ': ' +
@@ -3229,9 +3241,9 @@
 
     host.innerHTML =
       '<svg viewBox="0 0 ' +
-      esc(String(width)) +
+      safeNum(width, 680) +
       ' ' +
-      esc(String(height)) +
+      safeNum(height, 120) +
       '" width="100%" role="img" aria-label="' +
       esc(chartTitle) +
       '" style="display:block;max-width:100%;height:auto;border-radius:10px;background:rgba(15,23,42,0.45);border:1px solid rgba(148,163,184,0.2);">' +
@@ -3251,20 +3263,20 @@
       '</linearGradient>' +
       '</defs>' +
       '<text x="' +
-      esc(String(padX)) +
+      safeNum(padX, 16) +
       '" y="22" fill="currentColor" font-size="13.5" font-weight="700" font-family="system-ui, -apple-system, sans-serif">' +
       esc(chartTitle) +
       '</text>' +
       '<text x="' +
-      esc(String(padX)) +
+      safeNum(padX, 16) +
       '" y="40" fill="#10b981" font-size="11.5" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">' +
       esc(subtitle) +
       '</text>' +
       rowsSvg +
       '<text x="' +
-      esc(String(padX)) +
+      safeNum(padX, 16) +
       '" y="' +
-      esc(String(footerY)) +
+      safeNum(footerY, 0) +
       '" fill="#94a3b8" font-size="10.5" font-family="system-ui, -apple-system, sans-serif">' +
       esc(footerText) +
       '</text>' +
@@ -3405,7 +3417,7 @@
         esc('Candidate: ' + fmtNum(entry.candidate_overall_score, 3)) +
         '</span>' +
         '<span class="' +
-        (Number(entry.score_delta) >= 0 ? 'badge-verified' : 'badge-quarantined') +
+        (safeNum(entry.score_delta, 0) >= 0 ? 'badge-verified' : 'badge-quarantined') +
         '">' +
         esc('Δ ' + fmtSignedPct(entry.score_delta)) +
         '</span>' +

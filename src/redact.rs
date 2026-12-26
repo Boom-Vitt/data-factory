@@ -8,8 +8,8 @@ fn secret_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(concat!(
-            r"(?s:-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----)",
-            r"|(?P<db_prefix>(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?)://[^:\s/@]*:)[^@\s/]+@",
+            r"(?s:-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----.*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----)",
+            r#"|(?-u:\b)(?P<db_prefix>(?i:postgres(?:ql)?|mysql|mariadb|mssql|mongodb|redis|rediss|amqps?)(?:\+[A-Za-z0-9._-]+)?://[^:\s/@"'`<>]*:)[^@\s/"'`<>]+@"#,
             r"|(?-u:\b)(?P<bearer>(?i:bearer)[ \t]+)[A-Za-z0-9._~+/-]{20,}=*",
             r"|(?-u:\b)sk-[A-Za-z0-9_-]{20,}",
             r"|(?-u:\b)(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}",
@@ -17,8 +17,9 @@ fn secret_regex() -> &'static Regex {
             r"|(?-u:\b)gh[pousr]_[A-Za-z0-9]{30,}",
             r"|(?-u:\b)github_pat_[A-Za-z0-9_]{30,}",
             r"|(?-u:\b)glpat-[A-Za-z0-9_-]{20,}",
-            r"|(?-u:\b)(?:AKIA|ASIA)[0-9A-Z]{16}",
+            r"|(?-u:\b)(?:AKIA|ASIA)[0-9A-Z]{16}(?-u:\b)",
             r"|(?-u:\b)xox[baprs]-[A-Za-z0-9-]{10,}",
+            r"|(?-u:\b)xapp-[0-9]-[A-Za-z0-9-]{20,}",
             r"|(?-u:\b)AIza[A-Za-z0-9_-]{35}",
             r"|(?-u:\b)hf_[A-Za-z0-9]{20,}",
             r"|(?-u:\b)gsk_[A-Za-z0-9]{40,}",
@@ -620,5 +621,148 @@ mod tests {
         assert!(!is_harness_chatter("  <p class=\"foo-bar\">text</p>"));
         assert!(!is_harness_chatter("Here is <system-reminder> inline"));
         assert!(!is_harness_chatter("สวัสดีครับ <span>ทดสอบ</span>"));
+    }
+
+    #[test]
+    fn test_phase38_redact_modern_ai_cloud_and_dsn_secrets_without_false_positives() {
+        let cases = [
+            // OpenAI & Anthropic
+            (
+                "OPENAI=sk-1234567890abcdefghij1234567890",
+                "OPENAI=[REDACTED]",
+            ),
+            (
+                "OPENAI_PROJ=sk-proj-abcdefghijklmnopqrstuvwxyz123456",
+                "OPENAI_PROJ=[REDACTED]",
+            ),
+            (
+                "OPENAI_LIVE=sk-live-abcdefghijklmnopqrstuvwxyz123456",
+                "OPENAI_LIVE=[REDACTED]",
+            ),
+            (
+                "ANTHROPIC=sk-ant-api03-abcdefghijklmnopqrstuvwxyz123456",
+                "ANTHROPIC=[REDACTED]",
+            ),
+            // GitHub & HuggingFace
+            (
+                "GH_PAT=ghp_1234567890abcdefghijklmnopqrstuvwxyz",
+                "GH_PAT=[REDACTED]",
+            ),
+            (
+                "GH_OAUTH=gho_abcdefghijklmnopqrstuvwxyz0123456789",
+                "GH_OAUTH=[REDACTED]",
+            ),
+            (
+                "GH_FINE=github_pat_11ABCDEFG_0123456789abcdefghijklmnopqrstuvwxyz",
+                "GH_FINE=[REDACTED]",
+            ),
+            (
+                "HF=hf_abcdefghijklmnopqrstuvwxyz123456",
+                "HF=[REDACTED]",
+            ),
+            // AWS, Google API, Slack
+            ("AWS=AKIAIOSFODNN7EXAMPLE", "AWS=[REDACTED]"),
+            ("AWS_STS=ASIAIOSFODNN7EXAMPLE", "AWS_STS=[REDACTED]"),
+            (
+                "GOOGLE=AIzaSyDaGmWKa4JsXZ-HjGw7ISLn_3namBGewQe",
+                "GOOGLE=[REDACTED]",
+            ),
+            (
+                "SLACK_BOT=xoxb-1234567890-abcdef123456",
+                "SLACK_BOT=[REDACTED]",
+            ),
+            (
+                "SLACK_USER=xoxp-1234567890-9876543210-abcdef123456",
+                "SLACK_USER=[REDACTED]",
+            ),
+            (
+                "SLACK_APP=xapp-1-A0123456789-1234567890123-abcdef0123456789",
+                "SLACK_APP=[REDACTED]",
+            ),
+            // Bearer tokens
+            (
+                "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload123456.sig123456",
+                "Authorization: Bearer [REDACTED]",
+            ),
+            (
+                "Authorization: bearer sk-proj-abcdefghijklmnopqrstuvwxyz123456",
+                "Authorization: bearer [REDACTED]",
+            ),
+            // DB connection URIs (including driver-qualified & empty-username Redis)
+            (
+                "postgres://user:s3cr3t@db.internal:5432/app",
+                "postgres://user:[REDACTED]@db.internal:5432/app",
+            ),
+            (
+                "postgresql+asyncpg://svc:pw1234@pg.local:5432/prod",
+                "postgresql+asyncpg://svc:[REDACTED]@pg.local:5432/prod",
+            ),
+            (
+                "mysql://root:pass99@db.local:3306/shop",
+                "mysql://root:[REDACTED]@db.local:3306/shop",
+            ),
+            (
+                "mysql+pymysql://root:pass99@db.local:3306/shop",
+                "mysql+pymysql://root:[REDACTED]@db.local:3306/shop",
+            ),
+            (
+                "mongodb+srv://atlas:clusterPw42@cluster0.mongodb.net/main",
+                "mongodb+srv://atlas:[REDACTED]@cluster0.mongodb.net/main",
+            ),
+            (
+                "redis://:r3d1sOnlyPass@cache.internal:6379/0",
+                "redis://:[REDACTED]@cache.internal:6379/0",
+            ),
+            // PEM Private Key blocks
+            (
+                "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjE=\n-----END OPENSSH PRIVATE KEY-----",
+                "[REDACTED]",
+            ),
+            (
+                "-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYBGTestKeyData\n-----END PGP PRIVATE KEY BLOCK-----",
+                "[REDACTED]",
+            ),
+        ];
+
+        for (input, expected) in cases {
+            assert_eq!(
+                redact_secrets(input),
+                (expected.to_string(), 1),
+                "unexpected redaction for input: {input}"
+            );
+        }
+
+        // Zero false positives on realistic Rust, Python, JSON, and Thai code/prose.
+        let rust_code = concat!(
+            "fn load_config() {\n",
+            "    let dsn = \"postgres://readonly@db.internal:5432/app\";\n",
+            "    let json = r#\"{\"db\":\"postgres://db.internal:5432\",\"owner\":\"ops@example.com\"}\"#;\n",
+            "    let header = \"-----BEGIN PRIVATE KEY-----\";\n",
+            "    let pubkey = \"-----BEGIN PUBLIC KEY-----\\nMIIBIjANBgkqhkiG9w0B\\n-----END PUBLIC KEY-----\";\n",
+            "    let hf_model_config_loader = \"meta-llama/Llama-3.1-8B\";\n",
+            "    let ghp_client_builder_options = \"AKIAIOSFODNN7EXAMPLEEXTRA\";\n",
+            "    let auth_hint = \"Bearer <token>\";\n",
+            "}\n",
+        );
+        assert_eq!(redact_secrets(rust_code), (rust_code.to_string(), 0));
+
+        let python_code = concat!(
+            "DSN = \"postgresql+asyncpg://reader@localhost:5432/app\"\n",
+            "PAIR = ('redis://cache.local:6379', 'admin@example.com')\n",
+            "def run(hf_cache_directory_override: str, sk_learn_pipeline_config: dict):\n",
+            "    return f\"Bearer {os.environ.get('API_TOKEN', 'short')}\"\n",
+        );
+        assert_eq!(redact_secrets(python_code), (python_code.to_string(), 0));
+
+        let thai_prose = concat!(
+            "ช่วยตรวจคอนฟิกฐานข้อมูล postgres://readonly@db.bangkok.local:5432/panya\n",
+            "และตัวอย่างเฮดเดอร์ Authorization: Bearer <ใส่โทเคนตรงนี้>\n",
+            "ใบรับรองสาธารณะ:\n",
+            "-----BEGIN CERTIFICATE-----\n",
+            "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A\n",
+            "-----END CERTIFICATE-----\n",
+            "ห้ามใช้ค่าสั้นอย่าง sk-short, hf_demo, gho_short, xoxb-short หรือ AIzaShort ครับ\n",
+        );
+        assert_eq!(redact_secrets(thai_prose), (thai_prose.to_string(), 0));
     }
 }

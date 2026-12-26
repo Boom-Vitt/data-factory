@@ -32,6 +32,12 @@ use uuid::Uuid;
 const SYNC_BUNDLE_FORMAT_VERSION: u32 = 1;
 const MAX_SYNC_BUNDLE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_BLACKBOARD_FILE_BYTES: u64 = 16 * 1024 * 1024;
+/// Maximum number of memories accepted in a single imported portable sync bundle.
+pub const MAX_BUNDLE_MEMORIES: usize = 50_000;
+/// Maximum number of blackboard entries accepted in a single imported portable sync bundle.
+pub const MAX_BUNDLE_BLACKBOARD: usize = 10_000;
+/// Maximum number of skill playbooks accepted in a single imported portable sync bundle.
+pub const MAX_BUNDLE_SKILLS: usize = 10_000;
 const MAX_NAMESPACE_CHARS: usize = 128;
 const MAX_NODE_NAME_CHARS: usize = 128;
 const ID_HEX_CHARS: usize = 12;
@@ -273,9 +279,12 @@ pub fn verify_sync_bundle_integrity(bundle: &PortableSyncBundle) -> Result<bool>
 
 /// Verify and merge a portable sync bundle into `paths` using CRDT / LWW-by-timestamp semantics.
 ///
+/// - Rejects bundles exceeding explicit DoS item-count bounds (`MAX_BUNDLE_MEMORIES`,
+///   `MAX_BUNDLE_BLACKBOARD`, `MAX_BUNDLE_SKILLS`) before verification or processing.
 /// - Rejects invalid `format_version` or SHA-256 mismatch.
 /// - Enforces fail-closed scope validation on every item before any disk mutation.
-/// - Redacts any secrets present in incoming records, reporting total replacements in
+/// - Redacts any secrets present in incoming records (including `memory.tags`,
+///   `memory.metadata`, and `skill.steps`), reporting total replacements in
 ///   [`SyncMergeReport::secrets_redacted`].
 /// - Merges memories by `id` or `(namespace, kind, title, content)` with LWW update when
 ///   `incoming.updated_at > existing.updated_at`, monotonically preserving `pinned` and any
@@ -289,6 +298,8 @@ pub fn import_sync_bundle(
     dry_run: bool,
     allowed_scopes: Option<&[String]>,
 ) -> Result<SyncMergeReport> {
+    validate_bundle_item_counts(bundle)?;
+
     if !verify_sync_bundle_integrity(bundle)? {
         bail!("sync bundle integrity check failed: sha256 mismatch");
     }
@@ -547,9 +558,28 @@ pub fn import_sync_bundle(
 
 /// Atomically serialize and write a portable sync bundle to `dest`.
 ///
-/// Rejects empty paths, NUL bytes, and parent-directory traversal (`..`) components.
+/// Rejects empty paths, NUL bytes, parent-directory traversal (`..`) components, and symlink
+/// destination paths.
 pub fn write_sync_bundle_file(bundle: &PortableSyncBundle, dest: &Path) -> Result<()> {
     validate_bundle_path(dest)?;
+    match std::fs::symlink_metadata(dest) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            bail!(
+                "refusing to write sync bundle to symlink destination: {}",
+                dest.display()
+            );
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(err).with_context(|| {
+                format!(
+                    "failed to inspect sync bundle destination {}",
+                    dest.display()
+                )
+            });
+        }
+    }
     let json =
         serde_json::to_string_pretty(bundle).context("failed to serialize portable sync bundle")?;
     atomic_write(dest, json.as_bytes())
@@ -559,7 +589,8 @@ pub fn write_sync_bundle_file(bundle: &PortableSyncBundle, dest: &Path) -> Resul
 /// Safely read (bounded to 32 MiB), parse, and integrity-verify a portable sync bundle from `src`.
 ///
 /// Rejects empty paths, NUL bytes, parent-directory traversal (`..`) components, files larger
-/// than 32 MiB, unsupported `format_version`, and SHA-256 mismatches.
+/// than 32 MiB, bundles exceeding item-count bounds, unsupported `format_version`, and SHA-256
+/// mismatches.
 pub fn read_sync_bundle_file(src: &Path) -> Result<PortableSyncBundle> {
     validate_bundle_path(src)?;
 
@@ -591,11 +622,35 @@ pub fn read_sync_bundle_file(src: &Path) -> Result<PortableSyncBundle> {
     let bundle: PortableSyncBundle = serde_json::from_slice(&buf)
         .with_context(|| format!("failed to parse sync bundle JSON from {}", src.display()))?;
 
+    validate_bundle_item_counts(&bundle)?;
+
     if !verify_sync_bundle_integrity(&bundle)? {
         bail!("sync bundle integrity check failed: sha256 mismatch");
     }
 
     Ok(bundle)
+}
+
+fn validate_bundle_item_counts(bundle: &PortableSyncBundle) -> Result<()> {
+    if bundle.memories.len() > MAX_BUNDLE_MEMORIES {
+        bail!(
+            "sync bundle memories count {} exceeds maximum allowed limit of {MAX_BUNDLE_MEMORIES}",
+            bundle.memories.len()
+        );
+    }
+    if bundle.blackboard.len() > MAX_BUNDLE_BLACKBOARD {
+        bail!(
+            "sync bundle blackboard count {} exceeds maximum allowed limit of {MAX_BUNDLE_BLACKBOARD}",
+            bundle.blackboard.len()
+        );
+    }
+    if bundle.skills.len() > MAX_BUNDLE_SKILLS {
+        bail!(
+            "sync bundle skills count {} exceeds maximum allowed limit of {MAX_BUNDLE_SKILLS}",
+            bundle.skills.len()
+        );
+    }
+    Ok(())
 }
 
 fn compute_bundle_sha256(
@@ -1823,5 +1878,245 @@ mod tests {
             TOTAL_RECORDS
         );
         assert_eq!(after_second.sha256, bundle_first.sha256);
+    }
+
+    #[test]
+    fn test_phase38_sync_bundle_rejects_symlink_write_oversize_and_redacts_tags_metadata() {
+        let now_str = Utc::now().to_rfc3339();
+        let future_str = (Utc::now() + Duration::hours(4)).to_rfc3339();
+
+        // 1. Reject symlink destination writes (both live and dangling symlinks).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            let sym_dir = tempdir().expect("symlink tempdir");
+            let target_path = sym_dir.path().join("victim.json");
+            std::fs::write(&target_path, "original-victim-content").expect("seed victim");
+
+            let live_link = sym_dir.path().join("bundle-link.json");
+            symlink(&target_path, &live_link).expect("create live symlink");
+
+            let dangling_link = sym_dir.path().join("dangling-link.json");
+            symlink(sym_dir.path().join("missing-target.json"), &dangling_link)
+                .expect("create dangling symlink");
+
+            let mut empty_bundle = PortableSyncBundle {
+                format_version: 1,
+                bundle_id: "sync-symlink-check".to_string(),
+                created_at: now_str.clone(),
+                source_node: "local".to_string(),
+                namespace_filter: None,
+                since: None,
+                sha256: String::new(),
+                memories: Vec::new(),
+                blackboard: Vec::new(),
+                skills: Vec::new(),
+            };
+            resign_bundle(&mut empty_bundle);
+
+            let err = write_sync_bundle_file(&empty_bundle, &live_link)
+                .expect_err("live symlink destination must be rejected");
+            assert!(err.to_string().contains("symlink"));
+            assert_eq!(
+                std::fs::read_to_string(&target_path).expect("read victim"),
+                "original-victim-content"
+            );
+
+            let dangling_err = write_sync_bundle_file(&empty_bundle, &dangling_link)
+                .expect_err("dangling symlink destination must be rejected");
+            assert!(dangling_err.to_string().contains("symlink"));
+        }
+
+        // 2. Reject oversize item counts before processing in import_sync_bundle.
+        let oversize_dst_dir = tempdir().expect("oversize dst tempdir");
+        let oversize_dst = test_paths(&oversize_dst_dir);
+
+        let sample_mem = MemoryItem {
+            id: "mem-bound".to_string(),
+            content: "Bounded memory".to_string(),
+            title: "Bound".to_string(),
+            kind: MemoryKind::Semantic,
+            namespace: "default".to_string(),
+            tags: Vec::new(),
+            source_agent: "tester".to_string(),
+            source_ref: None,
+            importance: 0.5,
+            pinned: false,
+            created_at: now_str.clone(),
+            updated_at: now_str.clone(),
+            last_accessed_at: None,
+            access_count: 0,
+            expires_at: None,
+            supersedes: None,
+            content_hash: sha256_hex("Bounded memory"),
+            metadata: BTreeMap::new(),
+        };
+        let oversize_mems = PortableSyncBundle {
+            format_version: 1,
+            bundle_id: "sync-over-mems".to_string(),
+            created_at: now_str.clone(),
+            source_node: "peer".to_string(),
+            namespace_filter: None,
+            since: None,
+            sha256: String::new(),
+            memories: vec![sample_mem; MAX_BUNDLE_MEMORIES + 1],
+            blackboard: Vec::new(),
+            skills: Vec::new(),
+        };
+        let mem_err = import_sync_bundle(&oversize_dst, &oversize_mems, false, None)
+            .expect_err("oversize memories must be rejected");
+        assert!(mem_err.to_string().contains("memories"));
+
+        let sample_bb = BlackboardEntry {
+            id: "bb-bound".to_string(),
+            scope: "default".to_string(),
+            agent: "tester".to_string(),
+            kind: BlackboardKind::Finding,
+            title: "Bound bb".to_string(),
+            content: "Bounded entry".to_string(),
+            tags: Vec::new(),
+            resolved: false,
+            resolved_by: None,
+            created_at: now_str.clone(),
+            updated_at: now_str.clone(),
+            expires_at: future_str,
+        };
+        let oversize_bb = PortableSyncBundle {
+            format_version: 1,
+            bundle_id: "sync-over-bb".to_string(),
+            created_at: now_str.clone(),
+            source_node: "peer".to_string(),
+            namespace_filter: None,
+            since: None,
+            sha256: String::new(),
+            memories: Vec::new(),
+            blackboard: vec![sample_bb; MAX_BUNDLE_BLACKBOARD + 1],
+            skills: Vec::new(),
+        };
+        let bb_err = import_sync_bundle(&oversize_dst, &oversize_bb, false, None)
+            .expect_err("oversize blackboard must be rejected");
+        assert!(bb_err.to_string().contains("blackboard"));
+
+        let sample_skill = make_skill("skill-bound", "default", "Bound Skill", &now_str);
+        let oversize_skills = PortableSyncBundle {
+            format_version: 1,
+            bundle_id: "sync-over-skills".to_string(),
+            created_at: now_str.clone(),
+            source_node: "peer".to_string(),
+            namespace_filter: None,
+            since: None,
+            sha256: String::new(),
+            memories: Vec::new(),
+            blackboard: Vec::new(),
+            skills: vec![sample_skill; MAX_BUNDLE_SKILLS + 1],
+        };
+        let skill_err = import_sync_bundle(&oversize_dst, &oversize_skills, false, None)
+            .expect_err("oversize skills must be rejected");
+        assert!(skill_err.to_string().contains("skills"));
+        assert!(!memories_file(&oversize_dst).exists());
+        assert!(!blackboard_path(&oversize_dst).exists());
+        assert!(!skills_file_path(&oversize_dst).exists());
+
+        // 3. Redact secrets in memory.tags, memory.metadata values, and skill.steps
+        //    on BOTH export and import (even when title and content contain no secrets).
+        let tag_secret = "sk-proj-tagsecret1234567890abcdefghij";
+        let meta_secret = "ghp_metasecret1234567890abcdefghijklmn";
+        let step_secret = "hf_stepsecret1234567890abcdefgh";
+
+        let mut raw_meta = BTreeMap::new();
+        raw_meta.insert("upstream_token".to_string(), format!("token={meta_secret}"));
+
+        let raw_mem = MemoryItem {
+            id: "mem-redact-fields".to_string(),
+            content: "Benign memory body without secrets".to_string(),
+            title: "Benign title".to_string(),
+            kind: MemoryKind::Semantic,
+            namespace: "default".to_string(),
+            tags: vec![format!("api-key:{tag_secret}")],
+            source_agent: "tester".to_string(),
+            source_ref: None,
+            importance: 0.7,
+            pinned: false,
+            created_at: now_str.clone(),
+            updated_at: now_str.clone(),
+            last_accessed_at: None,
+            access_count: 0,
+            expires_at: None,
+            supersedes: None,
+            content_hash: sha256_hex("Benign memory body without secrets"),
+            metadata: raw_meta,
+        };
+        let raw_skill = SkillPlaybook {
+            id: "skill-redact-steps".to_string(),
+            title: "Benign skill title".to_string(),
+            scope: "default".to_string(),
+            trigger_keywords: vec!["deploy".to_string()],
+            steps: vec![format!("Authenticate with {step_secret} before deploy")],
+            pitfalls: Vec::new(),
+            evidence_memory_ids: Vec::new(),
+            confidence: 0.85,
+            updated_at: now_str.clone(),
+        };
+
+        // 3a. Export redaction path.
+        let src_dir = tempdir().expect("src tempdir");
+        let src = test_paths(&src_dir);
+        save_memories_jsonl(&src, std::slice::from_ref(&raw_mem)).expect("seed raw memory");
+        save_mined_skills(&src, std::slice::from_ref(&raw_skill)).expect("seed raw skill");
+
+        let exported =
+            export_sync_bundle(&src, SyncBundleOptions::default(), None).expect("export bundle");
+        assert_eq!(exported.memories.len(), 1);
+        assert!(!exported.memories[0].tags[0].contains(tag_secret));
+        assert!(exported.memories[0].tags[0].contains("[REDACTED]"));
+        let exported_meta = exported.memories[0]
+            .metadata
+            .get("upstream_token")
+            .expect("exported metadata key");
+        assert!(!exported_meta.contains(meta_secret));
+        assert!(exported_meta.contains("[REDACTED]"));
+        assert_eq!(exported.skills.len(), 1);
+        assert!(!exported.skills[0].steps[0].contains(step_secret));
+        assert!(exported.skills[0].steps[0].contains("[REDACTED]"));
+
+        // 3b. Import redaction path (resigned bundle with unredacted tags, metadata, steps).
+        let mut crafted = PortableSyncBundle {
+            format_version: 1,
+            bundle_id: "sync-redact-import".to_string(),
+            created_at: now_str,
+            source_node: "untrusted-peer".to_string(),
+            namespace_filter: None,
+            since: None,
+            sha256: String::new(),
+            memories: vec![raw_mem],
+            blackboard: Vec::new(),
+            skills: vec![raw_skill],
+        };
+        resign_bundle(&mut crafted);
+
+        let import_dst_dir = tempdir().expect("import dst tempdir");
+        let import_dst = test_paths(&import_dst_dir);
+        let report =
+            import_sync_bundle(&import_dst, &crafted, false, None).expect("import crafted");
+        assert_eq!(report.memories_added, 1);
+        assert_eq!(report.skills_added, 1);
+        assert_eq!(report.secrets_redacted, 3);
+
+        let saved_mems = load_all_memories(&import_dst).expect("load saved memories");
+        assert_eq!(saved_mems.len(), 1);
+        assert!(!saved_mems[0].tags[0].contains(tag_secret));
+        assert!(saved_mems[0].tags[0].contains("[REDACTED]"));
+        let saved_meta = saved_mems[0]
+            .metadata
+            .get("upstream_token")
+            .expect("saved metadata key");
+        assert!(!saved_meta.contains(meta_secret));
+        assert!(saved_meta.contains("[REDACTED]"));
+
+        let saved_skills = load_mined_skills(&import_dst, None).expect("load saved skills");
+        assert_eq!(saved_skills.len(), 1);
+        assert!(!saved_skills[0].steps[0].contains(step_secret));
+        assert!(saved_skills[0].steps[0].contains("[REDACTED]"));
     }
 }

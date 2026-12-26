@@ -283,15 +283,28 @@ const OPEN_WEIGHT_CARVEOUT_PHRASES: &[&str] = &[
     "openai whisper",
 ];
 
-/// Return `true` if `ch` is a zero-width invisible character that could be used
-/// to split tokens and evade taint-marker detection.
-fn is_zero_width_char(ch: char) -> bool {
-    matches!(ch, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}')
+/// Return `true` if `ch` is an invisible zero-width, soft-hyphen, or BiDi
+/// control character that could be used to split tokens and evade taint-marker
+/// or license-keyword detection.
+fn is_stealth_control_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+    )
 }
 
-/// Strip zero-width invisible characters and normalize to Unicode NFC.
+/// Strip zero-width, soft-hyphen, and BiDi control characters and normalize to
+/// Unicode NFC.
 fn sanitize_unicode(input: &str) -> String {
-    let stripped: String = input.chars().filter(|&ch| !is_zero_width_char(ch)).collect();
+    let stripped: String = input
+        .chars()
+        .filter(|&ch| !is_stealth_control_char(ch))
+        .collect();
     stripped.nfc().collect()
 }
 
@@ -700,11 +713,16 @@ fn classify_with_exception(base: &str, exception: &str) -> (LicenseTier, bool) {
 struct SpdxParser<'a> {
     tokens: &'a [SpdxToken],
     pos: usize,
+    depth_exceeded: bool,
 }
 
 impl<'a> SpdxParser<'a> {
     fn new(tokens: &'a [SpdxToken]) -> Self {
-        Self { tokens, pos: 0 }
+        Self {
+            tokens,
+            pos: 0,
+            depth_exceeded: false,
+        }
     }
 
     fn peek(&self) -> Option<&'a SpdxToken> {
@@ -748,10 +766,15 @@ impl<'a> SpdxParser<'a> {
 
     fn parse_primary(&mut self, depth: usize) -> Option<(LicenseTier, bool)> {
         if depth > MAX_SPDX_DEPTH {
+            self.depth_exceeded = true;
             return None;
         }
         match self.bump()? {
             SpdxToken::LParen => {
+                if depth >= MAX_SPDX_DEPTH {
+                    self.depth_exceeded = true;
+                    return None;
+                }
                 let inner = self.parse_or(depth + 1)?;
                 if !matches!(self.bump(), Some(SpdxToken::RParen)) {
                     return None;
@@ -812,6 +835,16 @@ fn classify_license_expression(raw_license: &str) -> (LicenseTier, bool) {
                 }
             }
             return parsed;
+        }
+        if parser.depth_exceeded {
+            // Fail closed on excessive nesting depth without allowing fallback
+            // classification to admit training or RAG, while preserving hard
+            // distillation quarantine when taint markers are present.
+            let (fallback_tier, fallback_taint) = classify_single_license(trimmed);
+            if fallback_tier == LicenseTier::Quarantined {
+                return (LicenseTier::Quarantined, fallback_taint);
+            }
+            return (LicenseTier::Unknown, false);
         }
     }
 
@@ -2136,5 +2169,86 @@ mod tests {
         assert_eq!(decisions[5]["tier"].as_str(), Some("quarantined"));
         assert_eq!(decisions[5]["distillation_taint_risk"].as_bool(), Some(true));
         assert_eq!(decisions[5]["allowed_for_training"].as_bool(), Some(false));
+    }
+
+    #[test]
+    fn test_phase38_license_gate_survives_5000_nested_parens_and_bidi_taint() {
+        let open_5000 = "(".repeat(5_000);
+        let close_5000 = ")".repeat(5_000);
+
+        let nested_mit = format!("{open_5000}MIT{close_5000}");
+        let mit_dec = evaluate_license_gate(&make_req("deep-mit", &nested_mit));
+        assert_eq!(mit_dec.tier, LicenseTier::Unknown);
+        assert!(!mit_dec.allowed_for_training);
+        assert!(!mit_dec.allowed_for_rag);
+        assert!(!mit_dec.distillation_taint_risk);
+
+        // Even with allow_share_alike=true, depth overflow on GPL must fail closed to Unknown.
+        let nested_gpl = format!("{open_5000}GPL-3.0{close_5000}");
+        let mut gpl_req = make_req("deep-gpl", &nested_gpl);
+        gpl_req.allow_share_alike = true;
+        let gpl_dec = evaluate_license_gate(&gpl_req);
+        assert_eq!(gpl_dec.tier, LicenseTier::Unknown);
+        assert!(!gpl_dec.allowed_for_training);
+        assert!(!gpl_dec.allowed_for_rag);
+
+        let nested_empty = format!("{open_5000}{close_5000}");
+        let empty_dec = evaluate_license_gate(&make_req("deep-empty", &nested_empty));
+        assert_eq!(empty_dec.tier, LicenseTier::Unknown);
+        assert!(!empty_dec.allowed_for_training);
+        assert!(!empty_dec.allowed_for_rag);
+
+        // Exact boundary check at MAX_SPDX_DEPTH vs MAX_SPDX_DEPTH + 1.
+        let open_max = "(".repeat(MAX_SPDX_DEPTH);
+        let close_max = ")".repeat(MAX_SPDX_DEPTH);
+        let at_limit = format!("{open_max}MIT{close_max}");
+        let at_limit_dec = evaluate_license_gate(&make_req("at-limit", &at_limit));
+        assert_eq!(at_limit_dec.tier, LicenseTier::FreeCommercial);
+        assert!(at_limit_dec.allowed_for_training);
+
+        let over_limit = format!("({at_limit})");
+        let over_limit_dec = evaluate_license_gate(&make_req("over-limit", &over_limit));
+        assert_eq!(over_limit_dec.tier, LicenseTier::Unknown);
+        assert!(!over_limit_dec.allowed_for_training);
+        assert!(!over_limit_dec.allowed_for_rag);
+
+        // Soft hyphen (\u{00AD}) and BiDi controls (\u{202E}..=\u{2069}) must not evade taint.
+        let mut shy_notes_req = make_req("clean-ds", "MIT");
+        shy_notes_req.notes = Some("derived from sha\u{00AD}regpt dialogues".to_string());
+        shy_notes_req.allow_share_alike = true;
+        shy_notes_req.allow_non_commercial = true;
+        let shy_notes_dec = evaluate_license_gate(&shy_notes_req);
+        assert_eq!(shy_notes_dec.tier, LicenseTier::Quarantined);
+        assert!(shy_notes_dec.distillation_taint_risk);
+        assert!(!shy_notes_dec.allowed_for_training);
+        assert!(!shy_notes_dec.allowed_for_rag);
+
+        let shy_name_dec =
+            evaluate_license_gate(&make_req("org/sha\u{00AD}regpt-thai", "Apache-2.0"));
+        assert_eq!(shy_name_dec.tier, LicenseTier::Quarantined);
+        assert!(shy_name_dec.distillation_taint_risk);
+        assert!(!shy_name_dec.allowed_for_training);
+        assert!(!shy_name_dec.allowed_for_rag);
+
+        let mut bidi_taint_req = make_req("clean-ds", "MIT OR Apache-2.0");
+        bidi_taint_req.notes = Some("synthetic g\u{202E}pt-4 and \u{2066}sharegpt\u{2069}".to_string());
+        let bidi_taint_dec = evaluate_license_gate(&bidi_taint_req);
+        assert_eq!(bidi_taint_dec.tier, LicenseTier::Quarantined);
+        assert!(bidi_taint_dec.distillation_taint_risk);
+        assert!(!bidi_taint_dec.allowed_for_training);
+        assert!(!bidi_taint_dec.allowed_for_rag);
+
+        // BiDi override inside copyleft license identifier ("g\u{202E}pl") must still be caught.
+        let bidi_gpl_dec = evaluate_license_gate(&make_req("stealth-gpl", "g\u{202E}pl"));
+        assert_eq!(bidi_gpl_dec.normalized_license, "gpl");
+        assert_eq!(bidi_gpl_dec.tier, LicenseTier::ShareAlike);
+        assert!(!bidi_gpl_dec.allowed_for_training);
+        assert!(bidi_gpl_dec.allowed_for_rag);
+
+        let bidi_compound_dec =
+            evaluate_license_gate(&make_req("stealth-compound", "MIT AND g\u{202E}pl-3.0"));
+        assert_eq!(bidi_compound_dec.tier, LicenseTier::ShareAlike);
+        assert!(!bidi_compound_dec.allowed_for_training);
+        assert!(bidi_compound_dec.allowed_for_rag);
     }
 }

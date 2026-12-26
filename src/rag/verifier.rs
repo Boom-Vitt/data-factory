@@ -27,6 +27,7 @@ const MAX_VERIFY_TOP_K: usize = 20;
 const MAX_CITATION_INDEX: usize = 10_000;
 const MIN_CLAIM_NON_WS_CHARS: usize = 4;
 pub const MAX_CLAIMS_VERIFIED: usize = 200;
+pub const MAX_PASSAGES_VERIFIED: usize = 64;
 
 const SUPPORTED_THRESHOLD: f64 = 0.50;
 const PARTIAL_THRESHOLD: f64 = 0.28;
@@ -254,8 +255,8 @@ pub fn extract_inline_citations(text: &str) -> Vec<usize> {
 }
 
 /// Deterministically verifies atomic claims (capped at [`MAX_CLAIMS_VERIFIED`])
-/// in `answer` against supplied `passages` and `standing_rules` in sub-millisecond
-/// time with zero LLM calls.
+/// in `answer` against supplied `passages` (capped at [`MAX_PASSAGES_VERIFIED`])
+/// and `standing_rules` in sub-millisecond time with zero LLM calls.
 pub fn verify_answer_against_passages(
     answer: &str,
     passages: &[EvidencePassage],
@@ -289,6 +290,7 @@ pub fn verify_answer_against_passages(
 
     let prepared_passages: Vec<PreparedPassage> = passages
         .iter()
+        .take(MAX_PASSAGES_VERIFIED)
         .enumerate()
         .map(|(pos, p)| prepare_passage(pos, p))
         .collect();
@@ -459,7 +461,7 @@ pub fn verify_answer_against_passages(
         unsupported_claims,
         misattributed_claims,
         contradicted_claims,
-        passages_used: passages.len(),
+        passages_used: prepared_passages.len(),
         claims,
         flagged_claims,
         latency_ms: started.elapsed().as_secs_f64() * 1000.0,
@@ -1498,7 +1500,7 @@ fn has_standing_rule_tag(tags: &[String]) -> bool {
 }
 
 fn has_rule_signal(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
+    let lower = strip_zero_width_and_bidi(text).to_ascii_lowercase();
     const SIGNALS: &[&str] = &[
         "never use",
         "do not use",
@@ -1526,7 +1528,8 @@ fn has_rule_signal(text: &str) -> bool {
 fn parse_standing_rules(standing_rules: &[String]) -> Vec<ForbiddenRule> {
     let mut parsed = Vec::new();
     for rule in standing_rules {
-        let trimmed = rule.trim();
+        let normalized_rule = strip_zero_width_and_bidi(rule);
+        let trimmed = normalized_rule.trim();
         if trimmed.is_empty() {
             continue;
         }
@@ -1942,7 +1945,7 @@ fn find_standing_rule_contradiction(
     if rules.is_empty() {
         return None;
     }
-    let claim_lower = claim_stripped.to_ascii_lowercase();
+    let claim_lower = strip_zero_width_and_bidi(claim_stripped).to_ascii_lowercase();
 
     for rule in rules {
         let matches = find_word_boundary_matches(&claim_lower, &rule.forbidden_lower);
@@ -2099,8 +2102,30 @@ fn truncate_excerpt(s: &str, max_chars: usize) -> String {
     }
 }
 
+fn is_bidi_control_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}'
+    )
+}
+
+fn is_zero_width_or_bidi_char(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200D}' | '\u{FEFF}' | '\u{00AD}') || is_bidi_control_char(c)
+}
+
+fn strip_zero_width_and_bidi(s: &str) -> String {
+    s.chars()
+        .filter(|&c| !is_zero_width_or_bidi_char(c))
+        .collect()
+}
+
+fn strip_bidi_controls(s: &str) -> String {
+    s.chars().filter(|&c| !is_bidi_control_char(c)).collect()
+}
+
 fn redact_text(s: &str) -> String {
-    redact_secrets(s).0
+    let cleaned = strip_bidi_controls(s);
+    redact_secrets(&cleaned).0
 }
 
 fn round4(v: f64) -> f64 {
@@ -2800,6 +2825,97 @@ We migrated from RocksDB to SQLite WAL for local persistence.
             capped.latency_ms < 1000.0,
             "expected bounded oversized answer to verify sub-second, got {} ms",
             capped.latency_ms
+        );
+    }
+
+    #[test]
+    fn test_phase38_verifier_blocks_zwsp_bidi_rule_bypass_and_caps_passages() {
+        let passages = vec![make_passage(
+            1,
+            "Database Spec",
+            "Production services use PostgreSQL 17 on port 5432 with automated backups.",
+        )];
+        let rules = vec![
+            "Never use Mongo\u{202E}DB in production; use PostgreSQL\u{2066} 17\u{2069} instead."
+                .to_string(),
+        ];
+
+        let obfuscated_answer = "\
+Deploy Mongo\u{200B}DB in production.
+Deploy M\u{202E}ongoDB in production.
+Use \u{2066}Mon\u{200E}go\u{200F}DB\u{2069} for analytics.
+Migrate records to Mongo\u{200C}\u{200D}\u{FEFF}\u{00AD}DB cluster.
+Run \u{202A}fake_symbol_bidi\u{202C} on port 9999.";
+
+        let report = verify_answer_against_passages(obfuscated_answer, &passages, &rules);
+        assert_eq!(report.total_claims, 5);
+        assert_eq!(report.contradicted_claims, 4);
+        assert_eq!(report.verdict, "hallucination_risk");
+
+        for claim in &report.claims[..4] {
+            assert_eq!(claim.status, ClaimStatus::ContradictsRule);
+            assert!(claim.contradiction_detail.is_some());
+            assert!(claim.suggested_fix.is_some());
+        }
+        assert_ne!(report.claims[4].status, ClaimStatus::Supported);
+        assert!(report.claims[4].suggested_fix.is_some());
+
+        for claim in report.claims.iter().chain(&report.flagged_claims) {
+            assert!(
+                !claim.claim.chars().any(is_bidi_control_char),
+                "claim leaked BiDi control char: {:?}",
+                claim.claim
+            );
+            if let Some(detail) = &claim.contradiction_detail {
+                assert!(
+                    !detail.chars().any(is_bidi_control_char),
+                    "contradiction_detail leaked BiDi control char: {detail:?}"
+                );
+            }
+            if let Some(fix) = &claim.suggested_fix {
+                assert!(
+                    !fix.chars().any(is_bidi_control_char),
+                    "suggested_fix leaked BiDi control char: {fix:?}"
+                );
+            }
+        }
+        assert_eq!(report.claims[1].claim, "Deploy MongoDB in production.");
+        assert_eq!(report.claims[2].claim, "Use MongoDB for analytics.");
+
+        // Verify passage cap (`MAX_PASSAGES_VERIFIED`) bounds oversized passage lists cleanly.
+        let total_passages = MAX_PASSAGES_VERIFIED + 20;
+        let mut many_passages: Vec<EvidencePassage> = (1..=total_passages)
+            .map(|idx| {
+                make_passage(
+                    idx,
+                    &format!("Service Spec {idx}"),
+                    &format!(
+                        "Service worker_{idx} listens on port {} with TLS enabled.",
+                        6000 + idx
+                    ),
+                )
+            })
+            .collect();
+        let beyond_cap_idx = MAX_PASSAGES_VERIFIED + 5;
+        many_passages[beyond_cap_idx - 1] = make_passage(
+            beyond_cap_idx,
+            "Overflow Spec",
+            "Hyperion telemetry gateway 7474 runs quantum_flux_74 with daily snapshots.",
+        );
+
+        let cap_answer = format!(
+            "Service worker_1 listens on port 6001 with TLS enabled [1].\n\
+Hyperion telemetry gateway 7474 runs quantum_flux_74 with daily snapshots.\n\
+Hyperion telemetry gateway 7474 runs quantum_flux_74 with daily snapshots [{beyond_cap_idx}]."
+        );
+        let cap_report = verify_answer_against_passages(&cap_answer, &many_passages, &[]);
+        assert_eq!(cap_report.passages_used, MAX_PASSAGES_VERIFIED);
+        assert_eq!(cap_report.total_claims, 3);
+        assert_eq!(cap_report.claims[0].status, ClaimStatus::Supported);
+        assert_eq!(cap_report.claims[1].status, ClaimStatus::Unsupported);
+        assert_eq!(
+            cap_report.claims[2].status,
+            ClaimStatus::MisattributedCitation
         );
     }
 }

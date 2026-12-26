@@ -485,8 +485,15 @@ fn ensure_not_symlink_dir(path: &Path) -> Result<()> {
     }
 }
 
+fn is_bidi_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
 fn is_disallowed_path_char(ch: char) -> bool {
-    ch == '\0' || ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}')
+    ch == '\0' || ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}') || is_bidi_control(ch)
 }
 
 fn normalized_namespace(ns: &str) -> &str {
@@ -709,6 +716,9 @@ fn sanitize_scope(namespace: &str) -> Option<String> {
     let mut out = String::with_capacity(trimmed.len().min(MAX_SCOPE_BYTES));
     let mut prev_dash = false;
     for ch in trimmed.chars() {
+        if ch == '\0' || is_bidi_control(ch) {
+            continue;
+        }
         let allowed = ch.is_alphanumeric()
             || matches!(ch, '_' | '-')
             || ('\u{0E00}'..='\u{0E7F}').contains(&ch);
@@ -723,15 +733,20 @@ fn sanitize_scope(namespace: &str) -> Option<String> {
 
     let cleaned = out.trim_matches(|c: char| c == '-' || c == '.' || c.is_whitespace());
     let truncated = truncate_safe_segment(cleaned, MAX_SCOPE_CHARS, MAX_SCOPE_BYTES);
-    let final_scope = truncated
+    let mut final_scope = truncated
         .trim_matches(|c: char| c == '-' || c == '.' || c.is_whitespace())
         .to_string();
 
     if final_scope.is_empty() || final_scope == "." || final_scope == ".." {
-        Some("scoped".to_string())
-    } else {
-        Some(final_scope)
+        return Some("scoped".to_string());
     }
+    if is_windows_reserved_name(&final_scope) {
+        let prefixed = format!("scope-{final_scope}");
+        final_scope = truncate_safe_segment(&prefixed, MAX_SCOPE_CHARS, MAX_SCOPE_BYTES)
+            .trim_matches(|c: char| c == '-' || c == '.' || c.is_whitespace())
+            .to_string();
+    }
+    Some(final_scope)
 }
 
 fn sanitize_slug(raw: &str, fallback: &str) -> String {
@@ -749,6 +764,9 @@ fn sanitize_slug(raw: &str, fallback: &str) -> String {
 fn sanitize_slug_inner(raw: &str) -> String {
     let mut cleaned = String::with_capacity(raw.len().min(MAX_SLUG_BYTES));
     for ch in raw.chars() {
+        if ch == '\0' || is_bidi_control(ch) {
+            continue;
+        }
         if is_disallowed_path_char(ch)
             || matches!(
                 ch,
@@ -760,6 +778,8 @@ fn sanitize_slug_inner(raw: &str) -> String {
             cleaned.push(ch);
         }
     }
+
+    let had_leading_dot = cleaned.trim_start().starts_with('.');
 
     while cleaned.contains("..") {
         cleaned = cleaned.replace("..", " ");
@@ -776,8 +796,11 @@ fn sanitize_slug_inner(raw: &str) -> String {
         return String::new();
     }
 
-    if is_windows_reserved_name(&slug) {
-        slug.push_str(" note");
+    if had_leading_dot || is_windows_reserved_name(&slug) {
+        let prefixed = format!("note-{slug}");
+        slug = truncate_safe_segment(&prefixed, MAX_SLUG_CHARS, MAX_SLUG_BYTES)
+            .trim_matches(|c: char| c == ' ' || c == '.')
+            .to_string();
     }
 
     slug
@@ -832,7 +855,7 @@ fn truncate_safe_segment(s: &str, max_chars: usize, max_bytes: usize) -> String 
 }
 
 fn is_windows_reserved_name(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or(name);
+    let stem = name.split('.').next().unwrap_or(name).trim_end();
     let lower = stem.to_ascii_lowercase();
     matches!(
         lower.as_str(),
@@ -886,11 +909,34 @@ fn allocate_non_colliding_path(
 }
 
 fn single_line_text(s: &str) -> String {
-    let cleaned: String = s
-        .chars()
-        .map(|ch| if is_disallowed_path_char(ch) { ' ' } else { ch })
-        .collect();
+    let mut cleaned = String::with_capacity(s.len());
+    for ch in s.chars() {
+        if ch == '\0' || is_bidi_control(ch) {
+            continue;
+        }
+        if is_disallowed_path_char(ch) {
+            cleaned.push(' ');
+        } else {
+            cleaned.push(ch);
+        }
+    }
     cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn sanitize_yaml_quoted_scalar(s: &str) -> String {
+    let normalized = s.replace("\r\n", "\n");
+    let mut out = String::with_capacity(normalized.len());
+    for ch in normalized.chars() {
+        if matches!(ch, '\r' | '\u{2028}' | '\u{2029}') {
+            out.push(' ');
+        } else if ch != '\0'
+            && !is_bidi_control(ch)
+            && (!ch.is_control() || matches!(ch, '\n' | '\t'))
+        {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 fn derive_fallback_title(content: &str, default_label: &str) -> String {
@@ -925,33 +971,55 @@ fn clean_tags(raw_tags: &[String], redact_secrets: bool) -> Vec<String> {
 }
 
 fn needs_yaml_quoting(s: &str) -> bool {
-    if s.is_empty() {
+    if s.is_empty() || matches!(s, "..." | "---") {
         return true;
     }
     if s.chars().any(|ch| {
         ch.is_whitespace()
             || ch.is_control()
+            || is_bidi_control(ch)
             || matches!(
                 ch,
-                ':' | '#' | '"' | '\'' | ',' | '[' | ']' | '{' | '}' | '\\'
+                '\u{2028}'
+                    | '\u{2029}'
+                    | ':'
+                    | '#'
+                    | '"'
+                    | '\''
+                    | ','
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+                    | '\\'
             )
     }) {
         return true;
     }
     matches!(
         s.chars().next(),
-        Some('-' | '?' | '!' | '&' | '*' | '@' | '`' | '|' | '>' | '%')
+        Some('-' | '?' | '!' | '&' | '*' | '@' | '`' | '|' | '>' | '%' | '~')
     )
 }
 
 fn yaml_quote(s: &str) -> Result<String> {
-    serde_json::to_string(s).context("failed to YAML-quote string")
+    let sanitized = sanitize_yaml_quoted_scalar(s);
+    serde_json::to_string(&sanitized).context("failed to YAML-quote string")
 }
 
 fn format_yaml_tags(tags: &[String]) -> Result<String> {
-    let quote_all = tags.iter().map(String::as_str).any(needs_yaml_quoting);
-    let mut formatted = Vec::with_capacity(tags.len());
-    for tag in tags {
+    let sanitized: Vec<String> = tags
+        .iter()
+        .map(String::as_str)
+        .map(single_line_text)
+        .filter(|tag| !tag.is_empty())
+        .collect();
+    let quote_all = sanitized
+        .iter()
+        .map(String::as_str)
+        .any(needs_yaml_quoting);
+    let mut formatted = Vec::with_capacity(sanitized.len());
+    for tag in &sanitized {
         if quote_all {
             formatted.push(yaml_quote(tag)?);
         } else {
@@ -962,24 +1030,40 @@ fn format_yaml_tags(tags: &[String]) -> Result<String> {
 }
 
 fn render_noseknows_markdown(input: &NoteRenderInput<'_>) -> Result<String> {
+    let clean_type = single_line_text(input.note_type);
+    let safe_type = if clean_type.is_empty() {
+        "fact".to_string()
+    } else if needs_yaml_quoting(&clean_type) {
+        yaml_quote(&clean_type)?
+    } else {
+        clean_type
+    };
+    let clean_source = single_line_text(input.source);
+    let clean_created = single_line_text(input.created);
+    let clean_title = single_line_text(input.title);
+
     let mut out = String::new();
     out.push_str("---\n");
     out.push_str("type: ");
-    out.push_str(input.note_type);
+    out.push_str(&safe_type);
     out.push('\n');
 
     if !input.tags.is_empty() {
-        out.push_str("tags: ");
-        out.push_str(&format_yaml_tags(input.tags)?);
-        out.push('\n');
+        let rendered_tags = format_yaml_tags(input.tags)?;
+        if rendered_tags != "[]" {
+            out.push_str("tags: ");
+            out.push_str(&rendered_tags);
+            out.push('\n');
+        }
     }
 
     out.push_str("source: ");
-    out.push_str(&yaml_quote(input.source)?);
+    out.push_str(&yaml_quote(&clean_source)?);
     out.push('\n');
 
     if let Some(said) = input.said {
-        let trimmed = said.trim();
+        let sanitized_said = sanitize_yaml_quoted_scalar(said);
+        let trimmed = sanitized_said.trim();
         if !trimmed.is_empty() {
             out.push_str("said: ");
             out.push_str(&yaml_quote(trimmed)?);
@@ -988,11 +1072,11 @@ fn render_noseknows_markdown(input: &NoteRenderInput<'_>) -> Result<String> {
     }
 
     out.push_str("created: ");
-    out.push_str(&yaml_quote(input.created)?);
+    out.push_str(&yaml_quote(&clean_created)?);
     out.push('\n');
     out.push_str("---\n");
     out.push_str("# ");
-    out.push_str(input.title);
+    out.push_str(&clean_title);
     out.push_str("\n\n");
     out.push_str(input.content);
     out.push('\n');
@@ -1760,5 +1844,198 @@ mod tests {
                 "expected error for invalid dest_dir: {bad_dest:?}"
             );
         }
+    }
+
+    #[test]
+    fn test_phase38_noseknows_export_neutralizes_yaml_injection_bidi_and_reserved_names() {
+        // 1. Direct YAML frontmatter breakout, CR/LF/NUL, Unicode line separators, and BiDi controls.
+        let injected_tags = [
+            "clean".to_string(),
+            "evil\n---\nmalicious: true\r\n\0\u{202E}gpj".to_string(),
+            "line\u{2028}injected: 1\u{2029}end".to_string(),
+            "\u{202E}\0\r\n".to_string(),
+        ];
+        let rendered = render_noseknows_markdown(&NoteRenderInput {
+            note_type: "rule\n---\nmalicious: true\u{202E}",
+            title: "Legit Title\n---\nmalicious: true\r\n\0\u{202E}exe",
+            content: "Normal markdown body.",
+            tags: &injected_tags,
+            source: "panyaforge:mem-1\n---\nmalicious: true\r\0\u{202E}",
+            said: Some("quote\r\n---\nmalicious: true\0\u{202E}\u{2066}rtl\u{2069}"),
+            created: "2026-04-01T10:00:00Z\n---\nmalicious: true\r\0\u{202E}",
+        })
+        .unwrap();
+
+        assert_eq!(
+            rendered.lines().filter(|line| *line == "---").count(),
+            2,
+            "frontmatter must have exactly opening and closing delimiters:\n{rendered}"
+        );
+
+        let after_open = rendered
+            .strip_prefix("---\n")
+            .expect("frontmatter must start with ---");
+        let (frontmatter, body) = after_open
+            .split_once("\n---\n")
+            .expect("frontmatter must have closing delimiter");
+
+        assert!(!frontmatter.contains('\r'));
+        assert!(!frontmatter.contains('\0'));
+        assert!(!frontmatter.contains('\u{2028}'));
+        assert!(!frontmatter.contains('\u{2029}'));
+        assert!(!frontmatter.chars().any(is_bidi_control));
+
+        for line in frontmatter.lines() {
+            assert!(
+                !line.trim_start().starts_with("malicious:")
+                    && !line.trim_start().starts_with("injected:"),
+                "unexpected injected YAML key in frontmatter line: {line}"
+            );
+            assert!(
+                line.starts_with("type: ")
+                    || line.starts_with("tags: ")
+                    || line.starts_with("source: ")
+                    || line.starts_with("said: ")
+                    || line.starts_with("created: "),
+                "unexpected frontmatter line: {line}"
+            );
+        }
+
+        let tags_line = frontmatter
+            .lines()
+            .find(|line| line.starts_with("tags: "))
+            .expect("tags line present");
+        let parsed_tags: Vec<String> =
+            serde_json::from_str(tags_line.trim_start_matches("tags: ")).unwrap();
+        assert_eq!(
+            parsed_tags,
+            [
+                "clean",
+                "evil --- malicious: true gpj",
+                "line injected: 1 end",
+            ]
+        );
+
+        let said_line = frontmatter
+            .lines()
+            .find(|line| line.starts_with("said: "))
+            .expect("said line present");
+        let parsed_said: String =
+            serde_json::from_str(said_line.trim_start_matches("said: ")).unwrap();
+        assert!(!parsed_said.contains('\r'));
+        assert!(!parsed_said.contains('\0'));
+        assert!(!parsed_said.chars().any(is_bidi_control));
+        assert_eq!(parsed_said, "quote\n---\nmalicious: truertl");
+
+        let heading_line = body.lines().next().expect("heading line present");
+        assert!(heading_line.starts_with("# Legit Title"));
+        assert!(!heading_line.contains('\r'));
+        assert!(!heading_line.contains('\0'));
+        assert!(!heading_line.chars().any(is_bidi_control));
+
+        // 2. Windows reserved device stems (exact, mixed-case, dotted, spaced, BiDi-obfuscated)
+        //    and leading dots must be prefixed safely.
+        let reserved_cases = [
+            "CON",
+            "con",
+            "PRN",
+            "AUX",
+            "NUL",
+            "COM1",
+            "COM2",
+            "COM3",
+            "COM4",
+            "COM5",
+            "COM6",
+            "COM7",
+            "COM8",
+            "COM9",
+            "LPT1",
+            "LPT2",
+            "LPT3",
+            "LPT4",
+            "LPT5",
+            "LPT6",
+            "LPT7",
+            "LPT8",
+            "LPT9",
+            "CON.txt",
+            "nul.md",
+            "COM1 .backup",
+            "LPT9.tar.gz",
+            "C\u{202E}ON",
+            ".CON",
+        ];
+        for raw in reserved_cases {
+            let slug = sanitize_slug(raw, "fallback");
+            assert!(
+                !is_windows_reserved_name(&slug),
+                "slug remained a Windows reserved name for {raw:?}: {slug:?}"
+            );
+            assert!(
+                slug.starts_with("note-"),
+                "expected safe prefix for reserved stem {raw:?}, got {slug:?}"
+            );
+            assert!(!slug.starts_with('.'));
+            assert!(!slug.chars().any(is_bidi_control));
+            assert!(slug.chars().count() <= MAX_SLUG_CHARS);
+        }
+
+        assert_eq!(sanitize_slug(".htaccess", "fallback"), "note-htaccess");
+        assert_eq!(sanitize_slug("/.env", "fallback"), "note-env");
+        assert_eq!(sanitize_slug("\u{202E}.gitignore", "fallback"), "note-gitignore");
+        assert_eq!(sanitize_slug("..", "fallback"), "fallback");
+        assert_eq!(sanitize_slug("...", "fallback"), "fallback");
+        assert_eq!(sanitize_slug("..", ".."), "note");
+        assert_eq!(sanitize_slug("..", "CON"), "note-CON");
+        assert_eq!(sanitize_scope("CON").as_deref(), Some("scope-CON"));
+        assert_eq!(sanitize_scope("NUL").as_deref(), Some("scope-NUL"));
+
+        // 3. End-to-end export with hostile title, tags, quote, and reserved device stem.
+        let store_dir = tempdir().unwrap();
+        let export_dir = tempdir().unwrap();
+        let paths = test_paths(store_dir.path());
+
+        let mut meta = BTreeMap::new();
+        meta.insert(
+            "quote".to_string(),
+            "said\n---\nmalicious: true\u{202E}\0".to_string(),
+        );
+        remember(
+            &paths,
+            RememberRequest {
+                title: Some("CON.txt\n---\nmalicious: true\u{202E}".to_string()),
+                content: "Exported memory body.".to_string(),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("default".to_string()),
+                tags: vec!["ok".to_string(), "bad\n---\nmalicious: true\u{202E}".to_string()],
+                metadata: meta,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        let report = export_panyaforge_to_noseknows_md(
+            &paths,
+            &NoseKnowsExportConfig {
+                out_dir: export_dir.path().to_string_lossy().into_owned(),
+                ..NoseKnowsExportConfig::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(report.memories_exported, 1);
+        let written_path = PathBuf::from(&report.files_written[0]);
+        let file_name = written_path.file_name().unwrap().to_string_lossy();
+        assert!(file_name.starts_with("note-CON.txt"));
+        assert!(!is_windows_reserved_name(
+            file_name.strip_suffix(".md").unwrap_or(&file_name)
+        ));
+        assert!(!file_name.chars().any(is_bidi_control));
+
+        let exported_md = fs::read_to_string(&written_path).unwrap();
+        assert_eq!(exported_md.lines().filter(|line| *line == "---").count(), 2);
+        assert!(!exported_md.chars().any(is_bidi_control));
+        assert!(!exported_md.contains('\0'));
+        assert!(!exported_md.contains('\r'));
     }
 }

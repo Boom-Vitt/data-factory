@@ -17,9 +17,10 @@ use crate::brain::sync_bundle::{
 };
 use crate::brain::tokens::{AuthContext, TokenPermission};
 use crate::brain::types::{
-    BrainDatasetExportConfig, BrainDatasetFormat, BrainDocKind, BrainIngestConfig,
+    BrainChunk, BrainDatasetExportConfig, BrainDatasetFormat, BrainDocKind, BrainIngestConfig,
     GraphQueryRequest, GraphQueryResponse, KnowledgeGraphSnapshot, MemoryKind, RagEvalCase,
-    RagEvalReport, RagHit, RagQueryRequest, RecallQuery, RememberRequest, RetrievalMode,
+    RagEvalReport, RagHit, RagQueryRequest, RagQueryResponse, RecallQuery, RememberRequest,
+    RetrievalMode,
 };
 use crate::bridge::benchmark::BenchmarkConfig;
 use crate::bridge::flywheel::{FeedbackKind, FlywheelRunConfig, LogFeedbackRequest};
@@ -29,8 +30,11 @@ use crate::corpus::license_gate::{LicenseCheckRequest, LicenseTier};
 use crate::rag::budget::{pack_adaptive_budget_scoped, BudgetPackRequest};
 use crate::rag::verifier::{verify_answer_scoped, EvidencePassage, VerifyAnswerRequest};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path};
+
+const READ_ONLY_LOCAL_EMBEDDING_DIM: usize = 256;
+const READ_ONLY_COMMUNITY_ITERATIONS: usize = 20;
 
 const MIN_TOP_K: usize = 1;
 const MAX_TOP_K: usize = 50;
@@ -2119,6 +2123,166 @@ fn is_mutating_brain_tool(name: &str) -> bool {
     )
 }
 
+fn is_known_brain_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "panyaforge_brain_remember"
+            | "panyaforge_brain_remember_batch"
+            | "panyaforge_brain_recall"
+            | "panyaforge_brain_forget"
+            | "panyaforge_brain_update"
+            | "panyaforge_brain_ingest"
+            | "panyaforge_brain_timeline"
+            | "panyaforge_brain_overview"
+            | "panyaforge_brain_conflicts"
+            | "panyaforge_rag_index"
+            | "panyaforge_rag_query"
+            | "panyaforge_rag_pack"
+            | "panyaforge_rag_similar"
+            | "panyaforge_graph_build"
+            | "panyaforge_graph_query"
+            | "panyaforge_graph_neighbors"
+            | "panyaforge_graph_path"
+            | "panyaforge_graph_communities"
+            | "panyaforge_graph_bridges"
+            | "panyaforge_graph_time_travel"
+            | "panyaforge_bridge_export_dataset"
+            | "panyaforge_bridge_export_mcp_sft"
+            | "panyaforge_bridge_eval"
+            | "panyaforge_bridge_compare_modes"
+            | "panyaforge_unified_search"
+            | "panyaforge_brain_start"
+            | "panyaforge_brain_learn"
+            | "panyaforge_brain_review"
+            | "panyaforge_brain_verify_quote"
+            | "panyaforge_brain_exclude"
+            | "panyaforge_token_manage"
+            | "panyaforge_corpus_catalog"
+            | "panyaforge_corpus_license_check"
+            | "panyaforge_blackboard_post"
+            | "panyaforge_blackboard_read"
+            | "panyaforge_brain_watch_sync"
+            | "panyaforge_brain_consolidate"
+            | "panyaforge_brain_skills"
+            | "panyaforge_rag_agentic"
+            | "panyaforge_raptor_query"
+            | "panyaforge_code_impact"
+            | "panyaforge_explain_why"
+            | "panyaforge_feedback_log"
+            | "panyaforge_flywheel_run"
+            | "panyaforge_run_benchmark"
+            | "panyaforge_sync_bundle"
+            | "panyaforge_budget_pack"
+            | "panyaforge_verify_answer"
+    )
+}
+
+fn normalized_action_arg(args: &Map<String, Value>, default_action: &str) -> Option<String> {
+    match args.get("action") {
+        None | Some(Value::Null) => Some(default_action.to_string()),
+        Some(Value::String(s)) => {
+            if s.contains('\0') {
+                return None;
+            }
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Some(default_action.to_string())
+            } else {
+                Some(trimmed.to_ascii_lowercase().replace('-', "_"))
+            }
+        }
+        Some(_) => None,
+    }
+}
+
+fn guest_admin_only_action_error(name: &str, args: &Map<String, Value>) -> Option<&'static str> {
+    match name {
+        "panyaforge_brain_consolidate" => {
+            if normalized_action_arg(args, "consolidate").as_deref() == Some("consolidate") {
+                Some("forbidden: admin-only tool cannot be called with a guest token")
+            } else {
+                None
+            }
+        }
+        "panyaforge_brain_skills" => {
+            if args.get("save") == Some(&Value::Bool(true)) {
+                Some("forbidden: guest token cannot save mined skills (save: true is admin-only)")
+            } else {
+                None
+            }
+        }
+        "panyaforge_raptor_query" => {
+            if normalized_action_arg(args, "query").as_deref() == Some("build") {
+                Some("forbidden: admin-only action cannot be called with a guest token")
+            } else {
+                None
+            }
+        }
+        "panyaforge_code_impact" => {
+            if normalized_action_arg(args, "blast_radius").as_deref() == Some("build") {
+                Some("forbidden: admin-only action cannot be called with a guest token")
+            } else {
+                None
+            }
+        }
+        "panyaforge_flywheel_run" => match normalized_action_arg(args, "run").as_deref() {
+            Some("run") => Some("forbidden: admin-only action cannot be called with a guest token"),
+            Some("mine") => {
+                let write_datasets = args.get("write_datasets") == Some(&Value::Bool(true));
+                let dry_run = args.get("dry_run") == Some(&Value::Bool(true));
+                if write_datasets && !dry_run {
+                    Some("forbidden: admin-only action cannot be called with a guest token")
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        },
+        "panyaforge_run_benchmark" => {
+            if normalized_action_arg(args, "latest").as_deref() == Some("run") {
+                Some("forbidden: admin-only action cannot be called with a guest token")
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn is_mutating_brain_action(name: &str, args: &Map<String, Value>) -> bool {
+    match name {
+        "panyaforge_blackboard_read" => args
+            .get("resolve_id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| !id.contains('\0') && !id.trim().is_empty()),
+        "panyaforge_feedback_log" => normalized_action_arg(args, "log").as_deref() == Some("log"),
+        "panyaforge_sync_bundle" => {
+            normalized_action_arg(args, "export").as_deref() == Some("import")
+        }
+        _ => false,
+    }
+}
+
+fn check_guest_tool_access(
+    name: &str,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<(), String> {
+    let AuthContext::Guest { scopes, .. } = auth else {
+        return Ok(());
+    };
+    if let Some(admin_err) = guest_admin_only_action_error(name, args) {
+        return Err(admin_err.to_string());
+    }
+    if !auth.can_write() && (is_mutating_brain_tool(name) || is_mutating_brain_action(name, args)) {
+        return Err(
+            "forbidden: read-only guest token cannot modify brain data".to_string(),
+        );
+    }
+    crate::brain::tokens::narrow_scopes(None, Some(scopes)).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// Dispatches an MCP `tools/call` invocation if `name` is one of the 48
 /// Second Brain / Hybrid RAG / Agentic RAG / Deterministic Answer Verification /
 /// Adaptive Context-Budget Packing / RAPTOR / GraphRAG / Code Impact / Decision
@@ -2160,17 +2324,16 @@ pub fn try_handle_brain_tool_scoped(
     args: &Map<String, Value>,
     auth: &crate::brain::tokens::AuthContext,
 ) -> Option<std::result::Result<Value, String>> {
-    if matches!(auth, AuthContext::Guest { .. }) {
-        if is_admin_only_tool(name) {
-            return Some(Err(
-                "forbidden: admin-only tool cannot be called with a guest token".to_string(),
-            ));
-        }
-        if !auth.can_write() && is_mutating_brain_tool(name) {
-            return Some(Err(
-                "forbidden: read-only guest token cannot modify brain data".to_string(),
-            ));
-        }
+    if matches!(auth, AuthContext::Guest { .. }) && is_admin_only_tool(name) {
+        return Some(Err(
+            "forbidden: admin-only tool cannot be called with a guest token".to_string(),
+        ));
+    }
+    if !is_known_brain_tool(name) {
+        return None;
+    }
+    if let Err(err) = check_guest_tool_access(name, args, auth) {
+        return Some(Err(crate::redact::redact(&err)));
     }
 
     let outcome = match name {
@@ -2315,20 +2478,143 @@ fn validate_guest_write_namespace(
     Ok(())
 }
 
+fn load_graph_snapshot_in_memory(
+    paths: &StorePaths,
+) -> Result<(KnowledgeGraphSnapshot, Vec<BrainChunk>), String> {
+    let chunks = crate::brain::ingest::load_chunks(paths)
+        .map_err(|e| format!("failed to load corpus chunks: {e}"))?;
+    let snapshot = match crate::graphrag::graph::load_graph(paths)
+        .map_err(|e| format!("failed to load knowledge graph: {e}"))?
+    {
+        Some(existing) => existing,
+        None => {
+            let docs = crate::brain::ingest::load_documents(paths)
+                .map_err(|e| format!("failed to load brain documents: {e}"))?;
+            let mut built = crate::graphrag::graph::build_graph_snapshot(&docs, &chunks);
+            let _ = crate::graphrag::community::build_hierarchical_communities(
+                &mut built,
+                READ_ONLY_COMMUNITY_ITERATIONS,
+            );
+            built
+        }
+    };
+    Ok((snapshot, chunks))
+}
+
 fn load_scoped_graph_for_auth(
     paths: &StorePaths,
     allowed_scopes: Option<&[String]>,
 ) -> Result<KnowledgeGraphSnapshot, String> {
-    let snapshot = crate::graphrag::load_or_build_graph(paths)
-        .map_err(|e| format!("failed to load knowledge graph: {e}"))?;
     let Some(scopes) = allowed_scopes else {
-        return Ok(snapshot);
+        return crate::graphrag::load_or_build_graph(paths)
+            .map_err(|e| format!("failed to load knowledge graph: {e}"));
     };
-    let chunks = crate::brain::ingest::load_chunks(paths)
-        .map_err(|e| format!("failed to load corpus chunks: {e}"))?;
+    crate::brain::tokens::narrow_scopes(None, Some(scopes))
+        .map_err(|e| format!("failed to load knowledge graph: {e}"))?;
+    let (snapshot, chunks) = load_graph_snapshot_in_memory(paths)?;
     Ok(crate::graphrag::search::filter_snapshot_by_scopes(
         &snapshot, &chunks, scopes,
     ))
+}
+
+fn query_rag_scoped_in_memory(
+    paths: &StorePaths,
+    req: &RagQueryRequest,
+    allowed_scopes: Option<&[String]>,
+) -> Result<RagQueryResponse, String> {
+    crate::brain::tokens::narrow_scopes(req.namespace.as_deref(), allowed_scopes)
+        .map_err(|e| format!("rag query failed: {e}"))?;
+    let chunks = crate::brain::ingest::load_chunks(paths)
+        .map_err(|e| format!("rag query failed: {e}"))?;
+    let has_accessible = match allowed_scopes {
+        Some(scopes) => chunks
+            .iter()
+            .any(|chunk| crate::rag::retriever::chunk_allowed_in_scopes(chunk, scopes)),
+        None => !chunks.is_empty(),
+    };
+    if chunks.is_empty() || !has_accessible {
+        let bm25 = crate::rag::bm25::Bm25Index::default();
+        let vectors = crate::rag::vector::VectorIndex::default();
+        return crate::rag::retriever::retrieve_scoped(req, &chunks, &bm25, &vectors, allowed_scopes)
+            .map_err(|e| format!("rag query failed: {e}"));
+    }
+    let bm25 = match crate::rag::bm25::Bm25Index::load(paths)
+        .map_err(|e| format!("rag query failed: {e}"))?
+    {
+        Some(idx) if idx.doc_count() > 0 => idx,
+        _ => crate::rag::bm25::Bm25Index::build(&chunks),
+    };
+    let vectors = match crate::rag::vector::VectorIndex::load(paths)
+        .map_err(|e| format!("rag query failed: {e}"))?
+    {
+        Some(idx) if !idx.is_empty() => idx,
+        _ => crate::rag::vector::VectorIndex::build_local(&chunks, READ_ONLY_LOCAL_EMBEDDING_DIM),
+    };
+    crate::rag::retriever::retrieve_scoped(req, &chunks, &bm25, &vectors, allowed_scopes)
+        .map_err(|e| format!("rag query failed: {e}"))
+}
+
+fn similar_chunks_scoped_in_memory(
+    paths: &StorePaths,
+    chunk_id: &str,
+    top_k: usize,
+    min_similarity: f64,
+    scopes: &[String],
+) -> Result<Vec<RagHit>, String> {
+    crate::brain::tokens::narrow_scopes(None, Some(scopes))
+        .map_err(|e| format!("rag similar failed: {e}"))?;
+    let chunks = crate::brain::ingest::load_chunks(paths)
+        .map_err(|e| format!("rag similar failed: {e}"))?;
+    let source_chunk = chunks.iter().find(|chunk| chunk.id == chunk_id);
+    let Some(source) = source_chunk else {
+        return Err(format!(
+            "chunk '{}' is not accessible in allowed token scopes",
+            crate::redact::redact(chunk_id)
+        ));
+    };
+    if !crate::rag::retriever::chunk_allowed_in_scopes(source, scopes) {
+        return Err(format!(
+            "chunk '{}' is not accessible in allowed token scopes",
+            crate::redact::redact(chunk_id)
+        ));
+    }
+    let vectors = match crate::rag::vector::VectorIndex::load(paths)
+        .map_err(|e| format!("rag similar failed: {e}"))?
+    {
+        Some(idx) if !idx.is_empty() && idx.vector_for(chunk_id).is_some() => idx,
+        _ => crate::rag::vector::VectorIndex::build_local(&chunks, READ_ONLY_LOCAL_EMBEDDING_DIM),
+    };
+    let effective_top_k = top_k.clamp(MIN_TOP_K, MAX_TOP_K);
+    let search_k = vectors.len().max(effective_top_k);
+    let matches = vectors.similar_chunks(chunk_id, search_k, min_similarity);
+    if matches.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut chunks_by_id: HashMap<String, BrainChunk> = chunks
+        .into_iter()
+        .filter(|chunk| crate::rag::retriever::chunk_allowed_in_scopes(chunk, scopes))
+        .map(|chunk| (chunk.id.clone(), chunk))
+        .collect();
+    let hits = matches
+        .into_iter()
+        .filter_map(|(id, score)| chunks_by_id.remove(&id).map(|chunk| (chunk, score)))
+        .take(effective_top_k)
+        .enumerate()
+        .map(|(idx, (chunk, score))| {
+            let rank = idx + 1;
+            RagHit {
+                rank,
+                chunk,
+                score,
+                bm25_score: 0.0,
+                vector_score: score,
+                graph_score: 0.0,
+                citation_id: format!("[{rank}]"),
+                matched_terms: Vec::new(),
+            }
+        })
+        .collect();
+    Ok(hits)
 }
 
 fn generate_scoped_self_eval_cases(
@@ -2567,7 +2853,8 @@ fn handle_brain_forget(
         if let Some(existing) = items.into_iter().find(|m| m.id == id) {
             if !auth.can_access_scope(&existing.namespace) {
                 return Err(format!(
-                    "forbidden: memory '{id}' in namespace '{}' is outside allowed token scopes",
+                    "forbidden: memory '{}' in namespace '{}' is outside allowed token scopes",
+                    crate::redact::redact(id),
                     crate::redact::redact(&existing.namespace)
                 ));
             }
@@ -2653,7 +2940,8 @@ fn handle_brain_update(
         if let Some(existing) = items.into_iter().find(|m| m.id == id) {
             if !auth.can_access_scope(&existing.namespace) {
                 return Err(format!(
-                    "forbidden: memory '{id}' in namespace '{}' is outside allowed token scopes",
+                    "forbidden: memory '{}' in namespace '{}' is outside allowed token scopes",
+                    crate::redact::redact(id),
                     crate::redact::redact(&existing.namespace)
                 ));
             }
@@ -2890,8 +3178,12 @@ fn handle_rag_query(
     auth: &AuthContext,
 ) -> Result<Value, String> {
     let req = parse_rag_query_request(args)?;
-    let resp = crate::rag::query_rag_scoped(paths, &req, auth.allowed_scopes())
-        .map_err(|e| format!("rag query failed: {e}"))?;
+    let resp = if !auth.can_write() {
+        query_rag_scoped_in_memory(paths, &req, auth.allowed_scopes())?
+    } else {
+        crate::rag::query_rag_scoped(paths, &req, auth.allowed_scopes())
+            .map_err(|e| format!("rag query failed: {e}"))?
+    };
     let value =
         serde_json::to_value(&resp).map_err(|e| format!("serialize rag query failed: {e}"))?;
     tool_structured_result(value)
@@ -2946,8 +3238,13 @@ fn handle_rag_pack(
         max_context_tokens,
         ..RagQueryRequest::default()
     };
-    let rag_resp = crate::rag::query_rag_scoped(paths, &rag_req, auth.allowed_scopes())
-        .map_err(|e| format!("rag pack query failed: {e}"))?;
+    let rag_resp = if !auth.can_write() {
+        query_rag_scoped_in_memory(paths, &rag_req, auth.allowed_scopes())
+            .map_err(|e| format!("rag pack query failed: {e}"))?
+    } else {
+        crate::rag::query_rag_scoped(paths, &rag_req, auth.allowed_scopes())
+            .map_err(|e| format!("rag pack query failed: {e}"))?
+    };
 
     if !include_graph {
         let mcp_xml = crate::rag::packer::pack_for_mcp(&rag_resp.hits, None, max_context_tokens);
@@ -2971,9 +3268,20 @@ fn handle_rag_pack(
         namespace,
         max_context_tokens,
     };
-    let graph_resp =
+    let graph_resp = if auth.allowed_scopes().is_some() {
+        let (snapshot, chunks) = load_graph_snapshot_in_memory(paths)?;
+        crate::graphrag::search::query_graph_scoped(
+            paths,
+            &snapshot,
+            &chunks,
+            &graph_req,
+            auth.allowed_scopes(),
+        )
+        .map_err(|e| format!("rag pack graph query failed: {e}"))?
+    } else {
         crate::graphrag::query_graph_scoped_from_store(paths, &graph_req, auth.allowed_scopes())
-            .map_err(|e| format!("rag pack graph query failed: {e}"))?;
+            .map_err(|e| format!("rag pack graph query failed: {e}"))?
+    };
 
     let graph_preamble = build_graph_preamble(&graph_resp);
     let merged_hits = merge_rag_and_graph_hits(rag_resp.hits, graph_resp.supporting_chunks);
@@ -3030,14 +3338,12 @@ fn handle_rag_similar(
     )?;
 
     let results: Vec<Value> = if let Some(scopes) = auth.allowed_scopes() {
-        let hits = crate::rag::similar_chunks_scoped(
-            paths,
-            chunk_id,
-            top_k,
-            min_similarity,
-            Some(scopes),
-        )
-        .map_err(|e| format!("rag similar failed: {e}"))?;
+        let hits = if !auth.can_write() {
+            similar_chunks_scoped_in_memory(paths, chunk_id, top_k, min_similarity, scopes)?
+        } else {
+            crate::rag::similar_chunks_scoped(paths, chunk_id, top_k, min_similarity, Some(scopes))
+                .map_err(|e| format!("rag similar failed: {e}"))?
+        };
         hits.into_iter()
             .map(|hit| {
                 json!({
@@ -3113,8 +3419,20 @@ fn handle_graph_query(
         max_context_tokens,
     };
 
-    let resp = crate::graphrag::query_graph_scoped_from_store(paths, &req, auth.allowed_scopes())
-        .map_err(|e| format!("graph query failed: {e}"))?;
+    let resp = if auth.allowed_scopes().is_some() {
+        let (snapshot, chunks) = load_graph_snapshot_in_memory(paths)?;
+        crate::graphrag::search::query_graph_scoped(
+            paths,
+            &snapshot,
+            &chunks,
+            &req,
+            auth.allowed_scopes(),
+        )
+        .map_err(|e| format!("graph query failed: {e}"))?
+    } else {
+        crate::graphrag::query_graph_scoped_from_store(paths, &req, auth.allowed_scopes())
+            .map_err(|e| format!("graph query failed: {e}"))?
+    };
     let value =
         serde_json::to_value(&resp).map_err(|e| format!("serialize graph query failed: {e}"))?;
     tool_structured_result(value)
@@ -4243,13 +4561,21 @@ fn handle_graph_time_travel(
                 max_context_tokens: DEFAULT_CONTEXT_TOKENS,
             };
 
-            let resp = crate::graphrag::query_graph_bitemporal(
-                paths,
-                &req,
-                as_of,
-                auth.allowed_scopes(),
-            )
-            .map_err(|e| format!("graph time travel query failed: {e}"))?;
+            let resp = if auth.allowed_scopes().is_some() {
+                let (snapshot, chunks) = load_graph_snapshot_in_memory(paths)?;
+                crate::graphrag::search::query_graph_as_of(
+                    paths,
+                    &snapshot,
+                    &chunks,
+                    &req,
+                    as_of,
+                    auth.allowed_scopes(),
+                )
+                .map_err(|e| format!("graph time travel query failed: {e}"))?
+            } else {
+                crate::graphrag::query_graph_bitemporal(paths, &req, as_of, auth.allowed_scopes())
+                    .map_err(|e| format!("graph time travel query failed: {e}"))?
+            };
             let result_value = serde_json::to_value(&resp)
                 .map_err(|e| format!("serialize graph time travel query failed: {e}"))?;
             tool_structured_result(json!({
@@ -4260,9 +4586,13 @@ fn handle_graph_time_travel(
             }))
         }
         "contradictions" => {
-            let report =
+            let report = if auth.allowed_scopes().is_some() {
+                let snapshot = load_scoped_graph_for_auth(paths, scoped_allowlist.as_deref())?;
+                crate::graphrag::temporal::analyze_bitemporal_graph(&snapshot)
+            } else {
                 crate::graphrag::graph_bitemporal_report(paths, scoped_allowlist.as_deref())
-                    .map_err(|e| format!("graph bi-temporal report failed: {e}"))?;
+                    .map_err(|e| format!("graph bi-temporal report failed: {e}"))?
+            };
             let report_value = serde_json::to_value(&report)
                 .map_err(|e| format!("serialize graph bi-temporal report failed: {e}"))?;
             tool_structured_result(json!({
@@ -4277,13 +4607,19 @@ fn handle_graph_time_travel(
             let diff_to = require_non_empty_string(args, "diff_to")?;
             check_max_chars(diff_to, "diff_to", MAX_TIME_TRAVEL_TIMESTAMP_CHARS)?;
 
-            let diff = crate::graphrag::graph_belief_diff_scoped(
-                paths,
-                diff_from,
-                diff_to,
-                scoped_allowlist.as_deref(),
-            )
-            .map_err(|e| format!("graph belief diff failed: {e}"))?;
+            let diff = if auth.allowed_scopes().is_some() {
+                let snapshot = load_scoped_graph_for_auth(paths, scoped_allowlist.as_deref())?;
+                crate::graphrag::temporal::diff_beliefs_between(&snapshot, diff_from, diff_to)
+                    .map_err(|e| format!("graph belief diff failed: {e}"))?
+            } else {
+                crate::graphrag::graph_belief_diff_scoped(
+                    paths,
+                    diff_from,
+                    diff_to,
+                    scoped_allowlist.as_deref(),
+                )
+                .map_err(|e| format!("graph belief diff failed: {e}"))?
+            };
             let diff_value = serde_json::to_value(&diff)
                 .map_err(|e| format!("serialize graph belief diff failed: {e}"))?;
             tool_structured_result(json!({
@@ -13866,5 +14202,393 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_phase38_all_48_brain_tools_reject_empty_scope_and_redact_error_secrets() {
+        let defs = brain_tool_definitions();
+        assert_eq!(defs.len(), 48, "brain tool count must remain exactly 48");
+
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        let seeded = call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Work Auth Rule",
+                "content": "WorkService verifies bearer tokens in constant time.",
+                "kind": "decision",
+                "namespace": "work"
+            }),
+        );
+        let work_mem_id = seeded["structuredContent"]["memory"]["id"]
+            .as_str()
+            .expect("seeded memory id")
+            .to_string();
+
+        assert!(!crate::rag::bm25::bm25_index_path(&paths).exists());
+        assert!(!crate::rag::vector::vector_index_path(&paths).exists());
+        assert!(!crate::graphrag::graph::graph_file_path(&paths).exists());
+
+        // 1. Empty-scope and whitespace-only-scope guests fail closed across ALL 48 brain tools.
+        let empty_ro = AuthContext::Guest {
+            token_id: "tok-p38-empty-ro".to_string(),
+            label: "empty-ro".to_string(),
+            scopes: vec![],
+            permission: TokenPermission::ReadOnly,
+        };
+        let empty_rw = AuthContext::Guest {
+            token_id: "tok-p38-empty-rw".to_string(),
+            label: "empty-rw".to_string(),
+            scopes: vec![],
+            permission: TokenPermission::ReadWrite,
+        };
+        let blank_ro = AuthContext::Guest {
+            token_id: "tok-p38-blank-ro".to_string(),
+            label: "blank-ro".to_string(),
+            scopes: vec!["   ".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let blank_rw = AuthContext::Guest {
+            token_id: "tok-p38-blank-rw".to_string(),
+            label: "blank-rw".to_string(),
+            scopes: vec!["   ".to_string()],
+            permission: TokenPermission::ReadWrite,
+        };
+
+        for empty_guest in [&empty_ro, &empty_rw, &blank_ro, &blank_rw] {
+            for def in &defs {
+                let name = def["name"]
+                    .as_str()
+                    .expect("tool definition must have a string name");
+                let err = call_scoped_err(&paths, name, json!({}), empty_guest);
+                assert!(
+                    err.contains("forbidden"),
+                    "empty-scope guest must fail closed on '{name}', got: {err}"
+                );
+            }
+
+            // Explicit read/non-default actions on multi-action & corpus tools also fail closed.
+            for (tool, payload) in [
+                ("panyaforge_corpus_catalog", json!({ "action": "overview" })),
+                (
+                    "panyaforge_corpus_license_check",
+                    json!({ "dataset_name": "ds", "license": "MIT" }),
+                ),
+                (
+                    "panyaforge_brain_consolidate",
+                    json!({ "action": "mine_workflows" }),
+                ),
+                (
+                    "panyaforge_brain_consolidate",
+                    json!({ "action": "detect_gaps" }),
+                ),
+                (
+                    "panyaforge_raptor_query",
+                    json!({ "action": "query", "query": "WorkService" }),
+                ),
+                ("panyaforge_code_impact", json!({ "action": "hotspots" })),
+                ("panyaforge_code_impact", json!({ "action": "orphans" })),
+                ("panyaforge_feedback_log", json!({ "action": "list" })),
+                ("panyaforge_flywheel_run", json!({ "action": "mine" })),
+                ("panyaforge_flywheel_run", json!({ "action": "ledger" })),
+                ("panyaforge_run_benchmark", json!({ "action": "latest" })),
+                ("panyaforge_sync_bundle", json!({ "action": "export" })),
+                (
+                    "panyaforge_sync_bundle",
+                    json!({ "action": "verify", "bundle": {} }),
+                ),
+            ] {
+                let err = call_scoped_err(&paths, tool, payload, empty_guest);
+                assert!(
+                    err.contains("forbidden"),
+                    "empty-scope guest must fail closed on '{tool}' read action, got: {err}"
+                );
+            }
+
+            // Unknown tools continue returning None even for empty-scope guests.
+            assert!(
+                try_handle_brain_tool_scoped(&paths, "panyaforge_status", &Map::new(), empty_guest)
+                    .is_none()
+            );
+        }
+
+        // 2. Strict read-only & admin-only enforcement for scoped guests.
+        let guest_ro = AuthContext::Guest {
+            token_id: "tok-p38-ro".to_string(),
+            label: "work-ro".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_rw = AuthContext::Guest {
+            token_id: "tok-p38-rw".to_string(),
+            label: "work-rw".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadWrite,
+        };
+
+        for (tool, payload) in [
+            (
+                "panyaforge_brain_remember",
+                json!({ "content": "x", "namespace": "work" }),
+            ),
+            (
+                "panyaforge_brain_remember_batch",
+                json!({ "items": [{ "content": "x", "namespace": "work" }] }),
+            ),
+            (
+                "panyaforge_brain_update",
+                json!({ "id": &work_mem_id, "title": "updated" }),
+            ),
+            ("panyaforge_brain_forget", json!({ "id": &work_mem_id })),
+            (
+                "panyaforge_blackboard_post",
+                json!({ "title": "t", "content": "c", "scope": "work" }),
+            ),
+            (
+                "panyaforge_blackboard_read",
+                json!({ "resolve_id": "bb-1", "scope": "work" }),
+            ),
+            (
+                "panyaforge_bridge_export_dataset",
+                json!({ "format": "memory_sft", "namespace": "work" }),
+            ),
+            (
+                "panyaforge_bridge_export_mcp_sft",
+                json!({ "namespace": "work" }),
+            ),
+            (
+                "panyaforge_feedback_log",
+                json!({ "kind": "positive_signal", "query": "q", "namespace": "work" }),
+            ),
+            (
+                "panyaforge_feedback_log",
+                json!({ "action": "log", "kind": "positive_signal", "query": "q", "namespace": "work" }),
+            ),
+            (
+                "panyaforge_sync_bundle",
+                json!({ "action": "import", "bundle": {} }),
+            ),
+        ] {
+            let err = call_scoped_err(&paths, tool, payload, &guest_ro);
+            assert_eq!(
+                err, "forbidden: read-only guest token cannot modify brain data",
+                "ReadOnly guest must be blocked from mutating via '{tool}'"
+            );
+        }
+
+        for guest in [&guest_ro, &guest_rw] {
+            for (tool, payload) in [
+                ("panyaforge_token_manage", json!({ "action": "list" })),
+                (
+                    "panyaforge_brain_exclude",
+                    json!({ "action": "purge", "folder": "/tmp/x" }),
+                ),
+                ("panyaforge_brain_watch_sync", json!({})),
+                ("panyaforge_graph_build", json!({})),
+                ("panyaforge_rag_index", json!({})),
+                (
+                    "panyaforge_brain_consolidate",
+                    json!({ "action": "consolidate", "scope": "work" }),
+                ),
+                (
+                    "panyaforge_brain_skills",
+                    json!({ "scope": "work", "save": true }),
+                ),
+                ("panyaforge_raptor_query", json!({ "action": "build" })),
+                ("panyaforge_code_impact", json!({ "action": "build" })),
+                ("panyaforge_flywheel_run", json!({ "action": "run" })),
+                (
+                    "panyaforge_flywheel_run",
+                    json!({ "action": "mine", "write_datasets": true, "dry_run": false }),
+                ),
+                ("panyaforge_run_benchmark", json!({ "action": "run" })),
+            ] {
+                let err = call_scoped_err(&paths, tool, payload, guest);
+                assert!(
+                    err.contains("forbidden"),
+                    "admin-only action on '{tool}' must reject guest, got: {err}"
+                );
+            }
+        }
+
+        // ReadOnly guest queries must NOT mutate disk by persisting lazy RAG/Graph caches.
+        call_scoped_ok(
+            &paths,
+            "panyaforge_rag_query",
+            json!({ "query": "WorkService" }),
+            &guest_ro,
+        );
+        call_scoped_ok(
+            &paths,
+            "panyaforge_rag_pack",
+            json!({ "query": "WorkService", "include_graph": true, "graph_mode": "local" }),
+            &guest_ro,
+        );
+        call_scoped_ok(
+            &paths,
+            "panyaforge_graph_query",
+            json!({ "query": "WorkService", "mode": "local" }),
+            &guest_ro,
+        );
+        call_scoped_ok(
+            &paths,
+            "panyaforge_graph_neighbors",
+            json!({ "entity": "WorkService" }),
+            &guest_ro,
+        );
+        call_scoped_ok(
+            &paths,
+            "panyaforge_graph_path",
+            json!({ "from": "WorkService", "to": "Auth" }),
+            &guest_ro,
+        );
+        call_scoped_ok(
+            &paths,
+            "panyaforge_graph_communities",
+            json!({ "limit": 5 }),
+            &guest_ro,
+        );
+        call_scoped_ok(
+            &paths,
+            "panyaforge_graph_bridges",
+            json!({ "limit": 5 }),
+            &guest_ro,
+        );
+        call_scoped_ok(
+            &paths,
+            "panyaforge_graph_time_travel",
+            json!({ "action": "contradictions" }),
+            &guest_ro,
+        );
+        assert!(
+            !crate::rag::bm25::bm25_index_path(&paths).exists(),
+            "ReadOnly guest reads must not persist bm25.json"
+        );
+        assert!(
+            !crate::rag::vector::vector_index_path(&paths).exists(),
+            "ReadOnly guest reads must not persist vectors.json"
+        );
+        assert!(
+            !crate::graphrag::graph::graph_file_path(&paths).exists(),
+            "ReadOnly guest reads must not persist graph.json"
+        );
+
+        // 3. Fake secrets in invalid arguments are redacted in error messages & structuredContent.
+        let sk_secret = "sk-proj-Phase38AuditSecretLeak1234567890abcd";
+        let ghp_secret = "ghp_Phase38AuditTokenLeak1234567890abcdef12";
+
+        for (tool, payload) in [
+            ("panyaforge_brain_remember", json!({ "content": "x", "kind": sk_secret })),
+            ("panyaforge_brain_recall", json!({ "kind": sk_secret })),
+            ("panyaforge_brain_update", json!({ "id": "missing", "kind": sk_secret })),
+            ("panyaforge_rag_query", json!({ "query": "q", "mode": sk_secret })),
+            ("panyaforge_rag_pack", json!({ "query": "q", "graph_mode": ghp_secret })),
+            ("panyaforge_graph_query", json!({ "query": "q", "mode": sk_secret })),
+            ("panyaforge_bridge_export_dataset", json!({ "format": sk_secret })),
+            ("panyaforge_bridge_eval", json!({ "mode": sk_secret })),
+            ("panyaforge_brain_review", json!({ "action": sk_secret })),
+            ("panyaforge_brain_exclude", json!({ "action": sk_secret })),
+            ("panyaforge_token_manage", json!({ "action": sk_secret })),
+            (
+                "panyaforge_token_manage",
+                json!({ "action": "create", "label": "lbl", "scopes": ["work"], "permission": ghp_secret }),
+            ),
+            ("panyaforge_corpus_catalog", json!({ "action": sk_secret })),
+            (
+                "panyaforge_corpus_license_check",
+                json!({ "dataset_name": "ds", "license": "MIT", "target_use": sk_secret }),
+            ),
+            (
+                "panyaforge_blackboard_post",
+                json!({ "title": "t", "content": "c", "kind": sk_secret }),
+            ),
+            ("panyaforge_graph_time_travel", json!({ "action": sk_secret })),
+            ("panyaforge_brain_consolidate", json!({ "action": sk_secret })),
+            ("panyaforge_raptor_query", json!({ "action": sk_secret })),
+            ("panyaforge_code_impact", json!({ "action": sk_secret })),
+            ("panyaforge_feedback_log", json!({ "action": sk_secret })),
+            (
+                "panyaforge_feedback_log",
+                json!({ "action": "log", "kind": ghp_secret, "query": "q" }),
+            ),
+            ("panyaforge_flywheel_run", json!({ "action": sk_secret })),
+            ("panyaforge_run_benchmark", json!({ "action": sk_secret })),
+            ("panyaforge_sync_bundle", json!({ "action": sk_secret })),
+            (
+                "panyaforge_budget_pack",
+                json!({ "query": "q", "profile": sk_secret }),
+            ),
+        ] {
+            let err = call_err(&paths, tool, payload);
+            assert!(
+                !err.contains(sk_secret) && !err.contains(ghp_secret),
+                "tool '{tool}' leaked secret in error: {err}"
+            );
+            assert!(
+                err.contains("[REDACTED]"),
+                "tool '{tool}' error must contain [REDACTED]: {err}"
+            );
+        }
+
+        for (tool, payload, auth) in [
+            (
+                "panyaforge_brain_remember",
+                json!({ "content": "x", "namespace": sk_secret }),
+                &guest_rw,
+            ),
+            (
+                "panyaforge_rag_similar",
+                json!({ "chunk_id": sk_secret }),
+                &guest_ro,
+            ),
+            (
+                "panyaforge_explain_why",
+                json!({ "topic": "auth", "scope": sk_secret }),
+                &guest_ro,
+            ),
+            (
+                "panyaforge_verify_answer",
+                json!({ "answer": "WorkService uses constant time.", "namespace": sk_secret }),
+                &guest_ro,
+            ),
+            (
+                "panyaforge_rag_agentic",
+                json!({ "query": "WorkService", "namespace": sk_secret }),
+                &guest_ro,
+            ),
+            (
+                "panyaforge_brain_skills",
+                json!({ "scope": sk_secret }),
+                &guest_ro,
+            ),
+            (
+                "panyaforge_blackboard_read",
+                json!({ "scope": sk_secret }),
+                &guest_ro,
+            ),
+        ] {
+            let err = call_scoped_err(&paths, tool, payload, auth);
+            assert!(
+                !err.contains(sk_secret),
+                "scoped tool '{tool}' leaked secret in error: {err}"
+            );
+            assert!(
+                err.contains("[REDACTED]"),
+                "scoped tool '{tool}' error must contain [REDACTED]: {err}"
+            );
+        }
+
+        // Verify structuredContent and text content redact secrets on Ok responses.
+        let recall_res = call_ok(
+            &paths,
+            "panyaforge_brain_recall",
+            json!({ "query": format!("audit {sk_secret}") }),
+        );
+        let sc_json = serde_json::to_string(&recall_res["structuredContent"]).unwrap();
+        let text = recall_res["content"][0]["text"].as_str().unwrap();
+        assert!(!sc_json.contains(sk_secret) && sc_json.contains("[REDACTED]"));
+        assert!(!text.contains(sk_secret) && text.contains("[REDACTED]"));
     }
 }

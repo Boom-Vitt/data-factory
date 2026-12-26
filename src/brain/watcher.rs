@@ -317,8 +317,11 @@ impl<'a> ScanAccumulator<'a> {
         self.next_files.len() >= MAX_WATCH_FILES
     }
 
-    fn consider_file(&mut self, canon_file: &Path) -> Result<()> {
+    fn consider_file(&mut self, canon_file: &Path, root_canon: Option<&Path>) -> Result<()> {
         if self.is_at_file_limit() {
+            return Ok(());
+        }
+        if root_canon.is_some_and(|base| !canon_file.starts_with(base)) {
             return Ok(());
         }
         // Never self-watch persisted brain store artifacts (e.g. watch_state.json).
@@ -435,7 +438,7 @@ fn scan_watch_delta_with_state(
             let Ok(canon_file) = fs::canonicalize(root_path) else {
                 continue;
             };
-            acc.consider_file(&canon_file)?;
+            acc.consider_file(&canon_file, None)?;
             continue;
         }
 
@@ -447,29 +450,7 @@ fn scan_watch_delta_with_state(
             continue;
         };
 
-        let walker = WalkDir::new(&canon_root)
-            .follow_links(false)
-            .max_depth(MAX_WATCH_DEPTH)
-            .max_open(MAX_WATCH_OPEN_FDS)
-            .sort_by_file_name()
-            .into_iter()
-            .filter_entry(should_descend_entry);
-
-        for entry_res in walker {
-            if acc.is_at_file_limit() {
-                break;
-            }
-            let Ok(entry) = entry_res else {
-                continue;
-            };
-            if entry.path_is_symlink() || !entry.file_type().is_file() {
-                continue;
-            }
-            let Ok(verified) = verify_within_base(&canon_root, entry.path()) else {
-                continue;
-            };
-            acc.consider_file(&verified)?;
-        }
+        scan_watched_dir(&mut acc, &canon_root)?;
     }
 
     for old_path in prev_state.files.keys() {
@@ -487,6 +468,37 @@ fn scan_watch_delta_with_state(
         files: acc.next_files,
     };
     Ok((acc.delta, next_state))
+}
+
+fn scan_watched_dir(acc: &mut ScanAccumulator<'_>, root_canon: &Path) -> Result<()> {
+    let mut visited_dirs = BTreeSet::new();
+    visited_dirs.insert(root_canon.to_path_buf());
+
+    let walker = WalkDir::new(root_canon)
+        .follow_links(false)
+        .max_depth(MAX_WATCH_DEPTH)
+        .max_open(MAX_WATCH_OPEN_FDS)
+        .sort_by_file_name()
+        .into_iter()
+        .filter_entry(move |entry| should_descend_entry(entry, root_canon, &mut visited_dirs));
+
+    for entry_res in walker {
+        if acc.is_at_file_limit() {
+            break;
+        }
+        let Ok(entry) = entry_res else {
+            continue;
+        };
+        if entry.path_is_symlink() || !entry.file_type().is_file() {
+            continue;
+        }
+        let Ok(verified) = verify_within_base(root_canon, entry.path()) else {
+            continue;
+        };
+        acc.consider_file(&verified, Some(root_canon))?;
+    }
+
+    Ok(())
 }
 
 fn validate_watch_paths(raw_paths: &[String]) -> Result<Vec<String>> {
@@ -574,15 +586,32 @@ fn read_bounded_json<T: DeserializeOwned>(path: &Path, max_bytes: u64) -> Result
     Ok(Some(parsed))
 }
 
-fn should_descend_entry(entry: &walkdir::DirEntry) -> bool {
+fn should_descend_entry(
+    entry: &walkdir::DirEntry,
+    root_canon: &Path,
+    visited_dirs: &mut BTreeSet<PathBuf>,
+) -> bool {
     if entry.depth() == 0 {
         return true;
     }
     if entry.path_is_symlink() {
         return false;
     }
-    if entry.file_type().is_dir() {
-        return !is_skipped_dir(entry.file_name());
+    let Ok(meta) = fs::symlink_metadata(entry.path()) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() {
+        return false;
+    }
+    if meta.is_dir() {
+        if is_skipped_dir(entry.file_name()) {
+            return false;
+        }
+        let Ok(canon_dir) = verify_within_base(root_canon, entry.path()) else {
+            return false;
+        };
+        // Prevent symlink or mount cycles from revisiting an already-walked directory.
+        return visited_dirs.insert(canon_dir);
     }
     true
 }
@@ -681,6 +710,20 @@ fn compute_file_sha256(path: &Path, max_bytes: u64) -> Result<Option<String>> {
             return Err(err).with_context(|| format!("failed to open {}", path.display()));
         }
     };
+
+    let open_meta = file
+        .metadata()
+        .with_context(|| format!("failed to inspect open file {}", path.display()))?;
+    if !open_meta.is_file() || open_meta.len() > max_bytes {
+        return Ok(None);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if open_meta.dev() != meta.dev() || open_meta.ino() != meta.ino() {
+            return Ok(None);
+        }
+    }
 
     let mut hasher = Sha256::new();
     let mut buf = [0u8; HASH_BUF_BYTES];
@@ -1146,5 +1189,57 @@ mod tests {
         assert_eq!(settled.docs_updated, 0);
         assert_eq!(settled.docs_removed, 0);
         assert_eq!(settled.rag_chunks_synced, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_phase38_watcher_blocks_symlink_escaping_watched_root() {
+        let store_dir = tempdir().unwrap();
+        let vault_dir = tempdir().unwrap();
+        let outside_dir = tempdir().unwrap();
+
+        let paths = StorePaths::from_root(store_dir.path().join("store"));
+        let vault = vault_dir.path().join("vault");
+        let nested = vault.join("nested");
+        fs::create_dir_all(&nested).unwrap();
+
+        let external_secret = outside_dir.path().join("external_secret.md");
+        fs::write(
+            &external_secret,
+            "# Top Secret\nEXTERNAL_VAULT_ESCAPE_SECRET_TOKEN_9911\n",
+        )
+        .unwrap();
+
+        // File symlink inside watched vault pointing to an external secret in a sibling tempdir.
+        std::os::unix::fs::symlink(&external_secret, vault.join("escape_secret.md")).unwrap();
+        // Subdirectory symlink inside watched vault pointing to the sibling tempdir outside root.
+        std::os::unix::fs::symlink(outside_dir.path(), vault.join("escape_dir")).unwrap();
+        // Symlink cycles pointing back to the watched root must never loop infinitely.
+        std::os::unix::fs::symlink(&vault, vault.join("cycle_self")).unwrap();
+        std::os::unix::fs::symlink(&vault, nested.join("cycle_parent")).unwrap();
+
+        let cfg = WatchConfig {
+            paths: vec![vault.to_string_lossy().into_owned()],
+            ..WatchConfig::default()
+        };
+
+        let (delta, state) = scan_watch_delta(&paths, &cfg).unwrap();
+        assert!(delta.added.is_empty());
+        assert!(delta.modified.is_empty());
+        assert!(delta.removed.is_empty());
+        assert_eq!(delta.unchanged, 0);
+        assert!(state.files.is_empty());
+
+        let report = sync_watched_paths_once(&paths, &cfg).unwrap();
+        assert!(report.delta.added.is_empty());
+        assert!(report.delta.modified.is_empty());
+        assert!(report.delta.removed.is_empty());
+        assert_eq!(report.docs_updated, 0);
+        assert_eq!(report.docs_removed, 0);
+        assert_eq!(report.rag_chunks_synced, 0);
+        assert_eq!(report.graph_entities_total, 0);
+        assert_eq!(report.graph_edges_total, 0);
+        assert!(load_documents(&paths).unwrap().is_empty());
+        assert!(load_watch_state(&paths).unwrap().files.is_empty());
     }
 }

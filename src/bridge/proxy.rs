@@ -83,6 +83,36 @@ fn is_bidi_control(c: char) -> bool {
 }
 
 #[inline]
+fn is_forbidden_url_char(c: char) -> bool {
+    c.is_control() || is_bidi_control(c) || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
+#[inline]
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn has_percent_encoded_control(s: &str) -> bool {
+    s.as_bytes().windows(3).any(|w| {
+        if w[0] != b'%' {
+            return false;
+        }
+        let Some(hi) = hex_nibble(w[1]) else {
+            return false;
+        };
+        let Some(lo) = hex_nibble(w[2]) else {
+            return false;
+        };
+        ((hi << 4) | lo).is_ascii_control()
+    })
+}
+
+#[inline]
 fn is_unsafe_prompt_char(c: char) -> bool {
     match c {
         '\n' | '\t' => false,
@@ -248,15 +278,18 @@ fn looks_like_alternate_numeric_ipv4(host: &str) -> bool {
 ///   IPv4-mapped/embedded IPv6 (`::ffff:0:0/96`, NAT64), and known cloud metadata hostnames
 ///   even when `allow_remote` is `true`.
 pub fn validate_upstream_url(url: &str, allow_remote: bool) -> Result<String> {
+    if url.chars().any(is_forbidden_url_char) {
+        bail!("upstream base URL must not contain control, whitespace, or bidi characters");
+    }
     let trimmed = url.trim();
     if trimmed.is_empty() {
         bail!("upstream base URL cannot be empty");
     }
-    if trimmed
-        .chars()
-        .any(|c| c.is_control() || c.is_whitespace() || is_bidi_control(c))
-    {
+    if trimmed.chars().any(char::is_whitespace) {
         bail!("upstream base URL must not contain control, whitespace, or bidi characters");
+    }
+    if has_percent_encoded_control(trimmed) {
+        bail!("upstream base URL must not contain percent-encoded control characters");
     }
 
     let Some((raw_scheme, after_scheme)) = trimmed.split_once("://") else {
@@ -309,6 +342,10 @@ pub fn validate_upstream_url(url: &str, allow_remote: bool) -> Result<String> {
 
     if parsed.query().is_some() || parsed.fragment().is_some() {
         bail!("upstream base URL must not contain query parameters or fragments");
+    }
+
+    if parsed.port() == Some(0) {
+        bail!("upstream base URL port 0 is invalid");
     }
 
     let Some(parsed_host) = parsed.host_str() else {
@@ -391,13 +428,17 @@ fn validate_ipv6(v6: Ipv6Addr, allow_remote: bool) -> Result<()> {
         return Ok(());
     }
     // Block deprecated IPv4-compatible (::/96), IPv4-translated (::ffff:0:0:0/96),
-    // and NAT64 prefixes (64:ff9b::/96, 64:ff9b:1::/48).
+    // NAT64 (64:ff9b::/96, 64:ff9b:1::/48), 6to4 (2002::/16), Teredo (2001::/32),
+    // and discard-only (100::/64) prefixes.
     if segs[..6] == [0, 0, 0, 0, 0, 0]
         || segs[..6] == [0, 0, 0, 0, 0xffff, 0]
         || segs[..6] == [0x0064, 0xff9b, 0, 0, 0, 0]
         || segs[..3] == [0x0064, 0xff9b, 0x0001]
+        || segs[0] == 0x2002
+        || segs[..2] == [0x2001, 0x0000]
+        || segs[..4] == [0x0100, 0, 0, 0]
     {
-        bail!("upstream URL host {v6} is blocked (IPv4-embedded IPv6 address)");
+        bail!("upstream URL host {v6} is blocked (IPv4-embedded or transition IPv6 address)");
     }
     if v6.is_multicast() {
         bail!("upstream URL host {v6} is not a valid unicast target");
@@ -1001,14 +1042,13 @@ async fn handle_chat_completions_inner(
     let upstream_raw = req
         .upstream_base_url
         .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.trim().is_empty() || s.chars().any(is_forbidden_url_char));
 
     // Fail fast on invalid / SSRF upstream URLs before running retrieval.
     let (validated_endpoint, upstream_mode) = if req.dry_run {
         (None, "dry_run".to_string())
     } else if let Some(raw_url) = upstream_raw {
-        if raw_url.eq_ignore_ascii_case("auto") {
+        if raw_url.trim_matches(' ').eq_ignore_ascii_case("auto") {
             let paths_for_discover = paths.clone();
             let discovered = tokio::task::spawn_blocking(move || {
                 discover_local_upstream_url(&paths_for_discover)
@@ -5726,5 +5766,71 @@ mod tests {
             empty_scope.is_err(),
             "empty scope allowlist must be rejected"
         );
+    }
+
+    #[test]
+    fn test_phase38_validate_upstream_url_blocks_ssrf_metadata_userinfo_and_crlf() {
+        // Valid local inference URLs remain accepted in both local-only and remote-allowed modes.
+        for local in [
+            "http://127.0.0.1:11434",
+            "http://127.0.0.1:11434/v1",
+            "http://localhost:8000",
+            "http://localhost:8000/v1",
+            "http://[::1]:8000",
+            "http://[::1]:8000/v1",
+        ] {
+            assert_eq!(validate_upstream_url(local, false).unwrap(), local);
+            assert_eq!(validate_upstream_url(local, true).unwrap(), local);
+        }
+
+        // SSRF metadata endpoints, non-HTTP schemes, embedded credentials, IPv4-mapped/transition
+        // IPv6, unspecified addresses, port 0, and NUL/CRLF header injection MUST all be rejected.
+        for blocked in [
+            // Cloud metadata endpoints
+            "http://169.254.169.254",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[fd00:ec2::254]",
+            "http://[fd00:ec2::254]/latest/meta-data/",
+            "http://metadata.google.internal/computeMetadata/v1/",
+            "http://metadata.google.internal.",
+            "http://100.100.100.200/latest/meta-data/",
+            // Non-HTTP(S) schemes
+            "file:///etc/passwd",
+            "gopher://127.0.0.1:70/_GET",
+            "ftp://127.0.0.1:21/pub",
+            "javascript:alert(1)",
+            "javascript://127.0.0.1:8000/%0aalert(1)",
+            // Embedded credentials / userinfo
+            "http://user:pass@127.0.0.1:8000",
+            "http://user@localhost:8000",
+            "http://:secret@[::1]:8000",
+            "http://127.0.0.1:8000@169.254.169.254/",
+            // IPv4-mapped / transition IPv6, unspecified, and port 0
+            "http://[::ffff:169.254.169.254]",
+            "http://[::ffff:169.254.169.254]:80/latest/meta-data/",
+            "http://[2002:a9fe:a9fe::1]/latest/meta-data/",
+            "http://0.0.0.0:8000",
+            "http://[::]:8000",
+            "http://127.0.0.1:0/v1",
+            // NUL / CRLF / percent-encoded control header injection (including leading/trailing)
+            "http://127.0.0.1:8000/v1\r\nX-Injected: evil",
+            "http://127.0.0.1:8000/v1\r\n",
+            "\r\nhttp://127.0.0.1:8000/v1",
+            "http://127.0.0.1:8000/v1\n",
+            "http://127.0.0.1:8000/v1\0",
+            "http://127.0.0.1\0.evil.com:8000/v1",
+            "http://127.0.0.1:8000/v1%0d%0aX-Injected:%201",
+            "http://127.0.0.1:8000/v1%0D%0A",
+            "http://127.0.0.1:8000/v1%00",
+        ] {
+            assert!(
+                validate_upstream_url(blocked, false).is_err(),
+                "expected rejection (allow_remote=false) for {blocked:?}"
+            );
+            assert!(
+                validate_upstream_url(blocked, true).is_err(),
+                "expected rejection (allow_remote=true) for {blocked:?}"
+            );
+        }
     }
 }

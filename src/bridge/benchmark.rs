@@ -1041,6 +1041,7 @@ fn setup_isolated_benchmark_store(bench_paths: &StorePaths, corpus_dir: &Path) -
         ..BrainIngestConfig::default()
     };
     let ingest_report = ingest_brain(bench_paths, &ingest_cfg)?;
+    canonicalize_benchmark_corpus_ids(bench_paths, corpus_dir)?;
 
     // Build all PanyaForge retrieval indexes genuinely.
     let _ = index_brain(bench_paths)?;
@@ -1075,6 +1076,61 @@ fn setup_isolated_benchmark_store(bench_paths: &StorePaths, corpus_dir: &Path) -
             first_chunk_by_file_suffix,
         },
     ))
+}
+
+fn canonicalize_benchmark_corpus_ids(bench_paths: &StorePaths, corpus_dir: &Path) -> Result<()> {
+    let corpus_prefix = fs::canonicalize(corpus_dir).unwrap_or_else(|_| corpus_dir.to_path_buf());
+    let raw_prefix = corpus_dir.to_path_buf();
+
+    let rel_from_source = |src: Option<&str>| -> Option<String> {
+        let s = src?;
+        let p = Path::new(s);
+        let rel = p
+            .strip_prefix(&corpus_prefix)
+            .or_else(|_| p.strip_prefix(&raw_prefix))
+            .ok()?;
+        Some(rel.to_string_lossy().replace('\\', "/"))
+    };
+
+    let mut docs = load_documents(bench_paths)?;
+    let mut id_map: HashMap<String, (String, String)> = HashMap::with_capacity(docs.len());
+    for doc in &mut docs {
+        if let Some(rel) = rel_from_source(doc.source_path.as_deref()) {
+            let safe_key = rel.replace('/', "__");
+            let new_id = format!("benchdoc:{safe_key}");
+            let canonical_path = format!("benchmark/{rel}");
+            id_map.insert(doc.id.clone(), (new_id.clone(), canonical_path.clone()));
+            doc.id = new_id;
+            doc.source_path = Some(canonical_path);
+        }
+    }
+    docs.sort_by(|a, b| a.id.cmp(&b.id));
+
+    let mut chunks = load_chunks(bench_paths)?;
+    for chunk in &mut chunks {
+        if let Some((new_doc_id, canonical_path)) = id_map.get(&chunk.doc_id) {
+            chunk.doc_id = new_doc_id.clone();
+            chunk.id = format!("benchchk:{}:{}", new_doc_id.trim_start_matches("benchdoc:"), chunk.chunk_index);
+            chunk.source_path = Some(canonical_path.clone());
+        }
+    }
+    chunks.sort_by(|a, b| a.doc_id.cmp(&b.doc_id).then_with(|| a.chunk_index.cmp(&b.chunk_index)));
+
+    let mut docs_jsonl = String::new();
+    for doc in &docs {
+        docs_jsonl.push_str(&serde_json::to_string(doc)?);
+        docs_jsonl.push('\n');
+    }
+    atomic_write(&bench_paths.brain.join("documents.jsonl"), docs_jsonl.as_bytes())?;
+
+    let mut chunks_jsonl = String::new();
+    for chunk in &chunks {
+        chunks_jsonl.push_str(&serde_json::to_string(chunk)?);
+        chunks_jsonl.push('\n');
+    }
+    atomic_write(&bench_paths.brain.join("chunks.jsonl"), chunks_jsonl.as_bytes())?;
+
+    Ok(())
 }
 
 fn collect_superseded_doc_ids(

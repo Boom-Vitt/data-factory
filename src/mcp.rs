@@ -26,6 +26,8 @@ use std::io::{self, BufRead, Write};
 
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-06-18";
 const DEFAULT_SEARCH_LIMIT: usize = 20;
+const MAX_MCP_LINE_BYTES: usize = 2 * 1024 * 1024;
+const ERR_PARSE_ERROR: i64 = -32700;
 const ERR_METHOD_NOT_FOUND: i64 = -32601;
 const ERR_INVALID_PARAMS: i64 = -32602;
 const ERR_INTERNAL_ERROR: i64 = -32603;
@@ -79,6 +81,18 @@ fn map_scoped_error(message: String) -> RpcError {
     } else {
         RpcError::InvalidOrRun(message)
     }
+}
+
+fn format_rpc_error(id: Value, code: i64, message: &str) -> Value {
+    let (redacted_message, _) = crate::redact::redact_secrets(message);
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {
+            "code": code,
+            "message": redacted_message
+        }
+    })
 }
 
 fn check_guest_core_tool_access(
@@ -1022,6 +1036,11 @@ where
                     ));
                 }
             };
+            if let Some(allowed) = auth.allowed_scopes() {
+                let requested_ns = prompt_args.get("namespace").and_then(Value::as_str);
+                crate::brain::tokens::narrow_scopes(requested_ns, Some(allowed))
+                    .map_err(|err| map_scoped_error(err.to_string()))?;
+            }
             crate::mcp_prompts::get_prompt_scoped(paths, name, prompt_args, auth.allowed_scopes())
                 .map_err(map_scoped_error)
         }),
@@ -1046,30 +1065,9 @@ where
             "id": id,
             "result": result
         }),
-        Err(RpcError::NotFound(message)) => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "error": {
-                "code": ERR_METHOD_NOT_FOUND,
-                "message": message
-            }
-        }),
-        Err(RpcError::InvalidOrRun(message)) => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "error": {
-                "code": ERR_INVALID_PARAMS,
-                "message": message
-            }
-        }),
-        Err(RpcError::Forbidden(message)) => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "error": {
-                "code": ERR_INTERNAL_ERROR,
-                "message": message
-            }
-        }),
+        Err(RpcError::NotFound(message)) => format_rpc_error(id, ERR_METHOD_NOT_FOUND, &message),
+        Err(RpcError::InvalidOrRun(message)) => format_rpc_error(id, ERR_INVALID_PARAMS, &message),
+        Err(RpcError::Forbidden(message)) => format_rpc_error(id, ERR_INTERNAL_ERROR, &message),
     })
 }
 
@@ -1088,10 +1086,22 @@ where
     let mut raw_line = Vec::new();
 
     loop {
-        raw_line.clear();
-        let bytes_read = reader.read_until(b'\n', &mut raw_line)?;
-        if bytes_read == 0 {
-            break;
+        match collect::read_bounded_line(&mut reader, &mut raw_line, MAX_MCP_LINE_BYTES)? {
+            collect::BoundedLineRead::Eof => break,
+            collect::BoundedLineRead::TooLong => {
+                let reply = format_rpc_error(
+                    Value::Null,
+                    ERR_PARSE_ERROR,
+                    &format!(
+                        "Parse error: JSON-RPC line exceeds maximum size of {MAX_MCP_LINE_BYTES} bytes"
+                    ),
+                );
+                let encoded = serde_json::to_string(&reply)?;
+                writeln!(writer, "{encoded}")?;
+                writer.flush()?;
+                continue;
+            }
+            collect::BoundedLineRead::Line => {}
         }
 
         let line = String::from_utf8_lossy(&raw_line);
@@ -1117,8 +1127,9 @@ where
 
 /// Run the newline-delimited JSON-RPC 2.0 MCP server on `stdin` / `stdout`.
 ///
-/// Invalid JSON lines and notifications are skipped safely; every JSON-RPC reply
-/// is written as compact single-line JSON to `stdout` and flushed immediately.
+/// Invalid JSON lines and notifications are skipped safely; oversized lines exceeding
+/// `MAX_MCP_LINE_BYTES` are drained in bounded memory and receive a `-32700` parse error;
+/// every JSON-RPC reply is written as compact single-line JSON to `stdout` and flushed immediately.
 pub fn run_mcp_stdio<F>(paths: &StorePaths, on_show: F) -> Result<()>
 where
     F: FnMut(bool) -> Result<String>,
@@ -3260,5 +3271,314 @@ mod tests {
             show_count_before_guest,
             "scoped guest search must not invoke host dashboard callback"
         );
+    }
+
+    #[test]
+    fn test_phase38_mcp_jsonrpc_redacts_secrets_and_blocks_empty_scope_guest() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        paths.ensure_dirs().unwrap();
+        let mut opened_once = false;
+        let mut show_calls = Vec::new();
+        let mut on_show = |open| dummy_show(&paths, &mut show_calls, open);
+
+        let openai_key = "sk-proj-abcdefghijklmnopqrstuvwxyz123456";
+        let gh_token = "ghp_1234567890abcdefghijklmnopqrstuvwxyz";
+        let aws_key = "AKIAIOSFODNN7EXAMPLE";
+        let stripe_key = "sk_live_AbCdEfGh1234567890";
+
+        // Seed a pinned memory so prompt blocking proves no private content leaks.
+        let seed_req = json!({
+            "jsonrpc": "2.0",
+            "id": "p38-seed",
+            "method": "tools/call",
+            "params": {
+                "name": "panyaforge_brain_remember",
+                "arguments": {
+                    "content": "Confidential alpha deployment runbook marker-p38-secret",
+                    "title": "Alpha Secret Runbook",
+                    "kind": "decision",
+                    "namespace": "alpha",
+                    "pinned": true
+                }
+            }
+        });
+        let seed_res = handle_request(&paths, &seed_req, &mut opened_once, &mut on_show)
+            .expect("seed remember must reply");
+        assert!(seed_res.get("error").is_none(), "seed failed: {seed_res}");
+
+        let rw_alpha_guest = AuthContext::Guest {
+            token_id: "tok-rw-alpha".to_string(),
+            label: "rw-alpha".to_string(),
+            scopes: vec!["alpha".to_string()],
+            permission: crate::brain::tokens::TokenPermission::ReadWrite,
+        };
+
+        // 1. Secret redaction across NotFound (-32601), InvalidOrRun (-32602), and Forbidden (-32603).
+        let secret_cases: [(&str, Value, &AuthContext, i64, &str); 8] = [
+            (
+                "unknown_method",
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": "sec-method",
+                    "method": format!("bogus/{openai_key}")
+                }),
+                &AuthContext::LocalOpen,
+                ERR_METHOD_NOT_FOUND,
+                openai_key,
+            ),
+            (
+                "unknown_tool",
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": "sec-tool",
+                    "method": "tools/call",
+                    "params": {
+                        "name": format!("unknown-{gh_token}"),
+                        "arguments": {}
+                    }
+                }),
+                &AuthContext::LocalOpen,
+                ERR_METHOD_NOT_FOUND,
+                gh_token,
+            ),
+            (
+                "bad_deploy_engine",
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": "sec-engine",
+                    "method": "tools/call",
+                    "params": {
+                        "name": "panyaforge_deploy_plan",
+                        "arguments": {
+                            "engine": format!("bad-{aws_key}"),
+                            "model_path": "Qwen/Qwen2.5-7B-Instruct"
+                        }
+                    }
+                }),
+                &AuthContext::LocalOpen,
+                ERR_INVALID_PARAMS,
+                aws_key,
+            ),
+            (
+                "bad_export_paradigm",
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": "sec-paradigm",
+                    "method": "tools/call",
+                    "params": {
+                        "name": "panyaforge_export",
+                        "arguments": { "paradigm": openai_key }
+                    }
+                }),
+                &AuthContext::LocalOpen,
+                ERR_INVALID_PARAMS,
+                openai_key,
+            ),
+            (
+                "bad_resource_uri",
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": "sec-uri",
+                    "method": "resources/read",
+                    "params": { "uri": format!("panyaforge://brain/missing/{stripe_key}") }
+                }),
+                &AuthContext::LocalOpen,
+                ERR_INVALID_PARAMS,
+                stripe_key,
+            ),
+            (
+                "bad_prompt_name",
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": "sec-prompt",
+                    "method": "prompts/get",
+                    "params": {
+                        "name": format!("missing-{gh_token}"),
+                        "arguments": {}
+                    }
+                }),
+                &AuthContext::LocalOpen,
+                ERR_INVALID_PARAMS,
+                gh_token,
+            ),
+            (
+                "forbidden_log_source",
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": "sec-log-scope",
+                    "method": "tools/call",
+                    "params": {
+                        "name": "panyaforge_log",
+                        "arguments": {
+                            "source": openai_key,
+                            "prompt": "hi",
+                            "response": "ok"
+                        }
+                    }
+                }),
+                &rw_alpha_guest,
+                ERR_INTERNAL_ERROR,
+                openai_key,
+            ),
+            (
+                "forbidden_prompt_namespace",
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": "sec-prompt-ns",
+                    "method": "prompts/get",
+                    "params": {
+                        "name": "second-brain-briefing",
+                        "arguments": { "namespace": stripe_key }
+                    }
+                }),
+                &rw_alpha_guest,
+                ERR_INTERNAL_ERROR,
+                stripe_key,
+            ),
+        ];
+
+        for (label, req, auth, expected_code, raw_secret) in secret_cases {
+            let res = handle_request_with_auth(&paths, &req, &mut opened_once, &mut on_show, auth)
+                .unwrap_or_else(|| panic!("case '{label}' must reply"));
+            assert!(
+                res.get("result").is_none(),
+                "case '{label}' must return an error, got: {res}"
+            );
+            assert_eq!(
+                res["error"]["code"], expected_code,
+                "case '{label}' unexpected error code: {res}"
+            );
+            let msg = res["error"]["message"]
+                .as_str()
+                .expect("error message must be string");
+            assert!(
+                !msg.contains(raw_secret),
+                "case '{label}' echoed raw secret in JSON-RPC error: {msg}"
+            );
+            assert!(
+                msg.contains("[REDACTED]"),
+                "case '{label}' expected [REDACTED] marker in error message: {msg}"
+            );
+        }
+
+        // 2. Empty-scope and blank-scope Guest AuthContexts are blocked cleanly on prompts/get.
+        let empty_guest = AuthContext::Guest {
+            token_id: "tok-empty".to_string(),
+            label: "empty-guest".to_string(),
+            scopes: vec![],
+            permission: crate::brain::tokens::TokenPermission::ReadOnly,
+        };
+        let blank_guest = AuthContext::Guest {
+            token_id: "tok-blank".to_string(),
+            label: "blank-guest".to_string(),
+            scopes: vec!["   ".to_string()],
+            permission: crate::brain::tokens::TokenPermission::ReadWrite,
+        };
+
+        for (guest_label, guest_auth) in [("empty", &empty_guest), ("blank", &blank_guest)] {
+            for prompt_name in ["second-brain-briefing", "close-feedback-flywheel"] {
+                let req = json!({
+                    "jsonrpc": "2.0",
+                    "id": format!("guest-{guest_label}-{prompt_name}"),
+                    "method": "prompts/get",
+                    "params": {
+                        "name": prompt_name,
+                        "arguments": {}
+                    }
+                });
+                let res = handle_request_with_auth(
+                    &paths,
+                    &req,
+                    &mut opened_once,
+                    &mut on_show,
+                    guest_auth,
+                )
+                .expect("prompts/get must reply");
+                assert!(
+                    res.get("result").is_none(),
+                    "{guest_label} guest must not receive prompt result for {prompt_name}: {res}"
+                );
+                assert_eq!(
+                    res["error"]["code"], ERR_INTERNAL_ERROR,
+                    "{guest_label} guest must receive -32603 forbidden error for {prompt_name}: {res}"
+                );
+                let msg = res["error"]["message"].as_str().unwrap_or("");
+                assert!(
+                    msg.to_ascii_lowercase().contains("forbidden"),
+                    "{guest_label} guest error must mention forbidden for {prompt_name}: {msg}"
+                );
+                assert!(
+                    !res.to_string().contains("marker-p38-secret"),
+                    "{guest_label} guest response must not leak private memory: {res}"
+                );
+            }
+        }
+
+        // Valid scoped guest succeeds for in-scope namespace and is blocked for out-of-scope.
+        let allowed_prompt = json!({
+            "jsonrpc": "2.0",
+            "id": "guest-alpha-ok",
+            "method": "prompts/get",
+            "params": {
+                "name": "second-brain-briefing",
+                "arguments": { "namespace": "alpha", "lang": "en" }
+            }
+        });
+        let allowed_res = handle_request_with_auth(
+            &paths,
+            &allowed_prompt,
+            &mut opened_once,
+            &mut on_show,
+            &rw_alpha_guest,
+        )
+        .expect("in-scope guest prompts/get must reply");
+        assert!(
+            allowed_res.get("error").is_none(),
+            "in-scope guest prompts/get should succeed: {allowed_res}"
+        );
+
+        // 3. Oversized JSON-RPC line (> MAX_MCP_LINE_BYTES) is drained safely with -32700 error,
+        //    never echoes secrets, and preserves stream framing for subsequent requests.
+        let mut input = Vec::with_capacity(MAX_MCP_LINE_BYTES + 2048);
+        input.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"");
+        input.extend_from_slice(openai_key.as_bytes());
+        input.resize(MAX_MCP_LINE_BYTES + 1024, b'a');
+        input.push(b'\n');
+        input.extend_from_slice(
+            br#"{"jsonrpc":"2.0","id":"after-oversized","method":"ping"}"#,
+        );
+        input.push(b'\n');
+
+        let mut output = Vec::new();
+        run_mcp_io(&paths, Cursor::new(input.as_slice()), &mut output, |_| {
+            Ok("panyaforge page: index.html".to_string())
+        })
+        .unwrap();
+
+        let out_str = String::from_utf8(output).unwrap();
+        let replies: Vec<Value> = out_str
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(
+            replies.len(),
+            2,
+            "expected oversized parse error + subsequent ping reply, got: {out_str}"
+        );
+        assert_eq!(replies[0]["jsonrpc"], "2.0");
+        assert_eq!(replies[0]["id"], Value::Null);
+        assert_eq!(replies[0]["error"]["code"], ERR_PARSE_ERROR);
+        let over_msg = replies[0]["error"]["message"].as_str().unwrap_or("");
+        assert!(
+            over_msg.contains("exceeds maximum size"),
+            "unexpected oversized line error message: {over_msg}"
+        );
+        assert!(
+            !over_msg.contains(openai_key),
+            "oversized line error must not echo raw secret: {over_msg}"
+        );
+        assert_eq!(replies[1]["id"], "after-oversized");
+        assert_eq!(replies[1]["result"], json!({}));
     }
 }
