@@ -143,6 +143,18 @@ pub fn resources_list() -> Value {
                 "mimeType": MIME_JSON
             },
             {
+                "uri": "panyaforge://brain/contradictions",
+                "name": "Bi-Temporal Graph Contradictions & Superseded Beliefs",
+                "description": "Bi-temporal knowledge graph contradictions, invalidated facts, and superseded beliefs, automatically scoped for guest tokens",
+                "mimeType": MIME_JSON
+            },
+            {
+                "uri": "panyaforge://brain/skills",
+                "name": "Mined Procedural Engineering Playbooks & Skills",
+                "description": "Procedural engineering playbooks and reusable skills mined from Second Brain memories, automatically scoped for guest tokens",
+                "mimeType": MIME_JSON
+            },
+            {
                 "uri": "panyaforge://corpus/catalog",
                 "name": "Local Zero-Taint Corpus Catalog",
                 "description": "Summary of the local 500k+ zero-taint catalog/ corpus and pipeline tools",
@@ -253,6 +265,8 @@ fn read_resource_inner(
             return read_drafts(paths, uri);
         }
         "brain/blackboard" => return read_blackboard(paths, uri, allowed_scopes),
+        "brain/contradictions" => return read_contradictions(paths, uri, allowed_scopes),
+        "brain/skills" => return read_skills(paths, uri, allowed_scopes),
         "corpus/catalog" => return read_corpus_catalog(uri),
         "brain/profile" => {
             require_admin(auth)?;
@@ -548,6 +562,33 @@ fn read_blackboard(
     let payload = json!({
         "entries": entries,
         "count": count
+    });
+    json_resource(uri, payload)
+}
+
+fn read_contradictions(
+    paths: &StorePaths,
+    uri: &str,
+    allowed_scopes: Option<&[String]>,
+) -> std::result::Result<Value, String> {
+    let report = graphrag::graph_bitemporal_report(paths, allowed_scopes)
+        .map_err(|e| format!("failed to compute bi-temporal graph contradictions report: {e}"))?;
+    let payload = serde_json::to_value(&report)
+        .map_err(|e| format!("failed to encode bi-temporal graph contradictions report: {e}"))?;
+    json_resource(uri, payload)
+}
+
+fn read_skills(
+    paths: &StorePaths,
+    uri: &str,
+    allowed_scopes: Option<&[String]>,
+) -> std::result::Result<Value, String> {
+    let skills = brain::mine_procedural_skills(paths, None, allowed_scopes)
+        .map_err(|e| format!("failed to mine procedural skills: {e}"))?;
+    let count = skills.len();
+    let payload = json!({
+        "count": count,
+        "skills": skills
     });
     json_resource(uri, payload)
 }
@@ -1460,7 +1501,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 16);
+        assert_eq!(resources.len(), 18);
 
         let expected_static = [
             ("panyaforge://brain/overview", MIME_JSON),
@@ -1478,6 +1519,8 @@ mod tests {
             ("panyaforge://brain/start", MIME_JSON),
             ("panyaforge://brain/drafts", MIME_JSON),
             ("panyaforge://brain/blackboard", MIME_JSON),
+            ("panyaforge://brain/contradictions", MIME_JSON),
+            ("panyaforge://brain/skills", MIME_JSON),
             ("panyaforge://corpus/catalog", MIME_JSON),
         ];
         for (uri, mime) in expected_static {
@@ -1740,6 +1783,21 @@ mod tests {
         assert_eq!(bb_entries.len(), 1);
         assert_eq!(bb_entries[0]["scope"], "work");
         assert_eq!(bb_entries[0]["title"], "Active RAG tuning note");
+
+        // 17. brain/contradictions
+        let contradictions_res =
+            read_resource(&paths, "panyaforge://brain/contradictions").unwrap();
+        let contradictions_json =
+            parse_json_content(&contradictions_res, "panyaforge://brain/contradictions");
+        assert!(contradictions_json.is_object());
+
+        // 18. brain/skills
+        let skills_res = read_resource(&paths, "panyaforge://brain/skills").unwrap();
+        let skills_json = parse_json_content(&skills_res, "panyaforge://brain/skills");
+        let skills_arr = skills_json["skills"]
+            .as_array()
+            .expect("skills must be array");
+        assert_eq!(skills_json["count"], skills_arr.len());
     }
 
     #[test]
@@ -1976,6 +2034,19 @@ mod tests {
         );
         assert_eq!(blackboard["count"], 0);
         assert!(blackboard["entries"].as_array().unwrap().is_empty());
+
+        let contradictions = parse_json_content(
+            &read_resource(&paths, "panyaforge://brain/contradictions").unwrap(),
+            "panyaforge://brain/contradictions",
+        );
+        assert!(contradictions.is_object());
+
+        let skills = parse_json_content(
+            &read_resource(&paths, "panyaforge://brain/skills").unwrap(),
+            "panyaforge://brain/skills",
+        );
+        assert_eq!(skills["count"], 0);
+        assert!(skills["skills"].as_array().unwrap().is_empty());
 
         let catalog = parse_json_content(
             &read_resource(&paths, "panyaforge://corpus/catalog").unwrap(),
@@ -3060,6 +3131,47 @@ mod tests {
         assert_eq!(bb_guest_entries[0]["scope"], "work");
         assert_eq!(bb_guest_entries[0]["title"], "Work Blackboard Claim");
 
+        // Scoped bi-temporal contradictions: Master sees full graph; guest sees only "work"
+        let contra_master = parse_json_content(
+            &read_resource_scoped(
+                &paths,
+                "panyaforge://brain/contradictions",
+                &AuthContext::Master,
+            )
+            .unwrap(),
+            "panyaforge://brain/contradictions",
+        );
+        assert!(contra_master.is_object());
+
+        let contra_guest_res =
+            read_resource_scoped(&paths, "panyaforge://brain/contradictions", &guest_work)
+                .unwrap();
+        let contra_guest_text = contra_guest_res["contents"][0]["text"].as_str().unwrap();
+        assert!(!contra_guest_text.contains("SECRET_ALPHA_999"));
+        assert!(!contra_guest_text.contains("SecretVault"));
+        assert!(!contra_guest_text.contains("ent-secret-vault"));
+        let contra_guest =
+            parse_json_content(&contra_guest_res, "panyaforge://brain/contradictions");
+        assert!(contra_guest.is_object());
+
+        // Scoped mined procedural skills: Master and guest both allowed, guest isolated to "work"
+        let skills_master = parse_json_content(
+            &read_resource_scoped(&paths, "panyaforge://brain/skills", &AuthContext::Master)
+                .unwrap(),
+            "panyaforge://brain/skills",
+        );
+        let skills_master_arr = skills_master["skills"].as_array().unwrap();
+        assert_eq!(skills_master["count"], skills_master_arr.len());
+
+        let skills_guest_res =
+            read_resource_scoped(&paths, "panyaforge://brain/skills", &guest_work).unwrap();
+        let skills_guest_text = skills_guest_res["contents"][0]["text"].as_str().unwrap();
+        assert!(!skills_guest_text.contains("SECRET_ALPHA_999"));
+        assert!(!skills_guest_text.contains("Secret Standing Rule"));
+        let skills_guest = parse_json_content(&skills_guest_res, "panyaforge://brain/skills");
+        let skills_guest_arr = skills_guest["skills"].as_array().unwrap();
+        assert_eq!(skills_guest["count"], skills_guest_arr.len());
+
         // 3. Scoped dynamic resources for guest ("work")
         let ns_ok = parse_json_content(
             &read_resource_scoped(&paths, "panyaforge://brain/memories/work", &guest_work).unwrap(),
@@ -3139,5 +3251,382 @@ mod tests {
                 .unwrap_err()
                 .contains("forbidden")
         );
+        let empty_contra_res =
+            read_resource_scoped(&paths, "panyaforge://brain/contradictions", &guest_empty)
+                .unwrap();
+        let empty_contra_text = empty_contra_res["contents"][0]["text"].as_str().unwrap();
+        assert!(!empty_contra_text.contains("WorkHub"));
+        assert!(!empty_contra_text.contains("SecretVault"));
+        assert!(!empty_contra_text.contains("SECRET_ALPHA_999"));
+        match read_resource_scoped(&paths, "panyaforge://brain/skills", &guest_empty) {
+            Ok(res) => {
+                let text = res["contents"][0]["text"].as_str().unwrap();
+                assert!(!text.contains("SECRET_ALPHA_999"));
+                assert!(!text.contains("Work Standing Rule"));
+                let json_val = parse_json_content(&res, "panyaforge://brain/skills");
+                assert_eq!(json_val["count"], 0);
+                assert!(json_val["skills"].as_array().unwrap().is_empty());
+            }
+            Err(err) => {
+                assert!(err.contains("forbidden"), "unexpected err: {err}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_read_phase26_contradictions_and_skills_guest_isolation() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        // Seed procedural and bug-fix memories in "work" and "secret" namespaces
+        for (ns, prefix) in [("work", "WORK_PLAYBOOK"), ("secret", "SECRET_SKILL_999")] {
+            for (idx, (kind, title, content)) in [
+                (
+                    MemoryKind::Procedural,
+                    format!("{prefix} Deploy Checklist"),
+                    format!(
+                        "{prefix} step 1: run cargo clippy --all-targets -- -D warnings and verify zero warnings before deploying."
+                    ),
+                ),
+                (
+                    MemoryKind::BugFix,
+                    format!("{prefix} Migration Lock Fix"),
+                    format!(
+                        "{prefix} fix: always run cargo clippy --all-targets -- -D warnings and apply transactional lock timeout."
+                    ),
+                ),
+                (
+                    MemoryKind::Procedural,
+                    format!("{prefix} Rollback Playbook"),
+                    format!(
+                        "{prefix} rollback: run cargo clippy --all-targets -- -D warnings and restore last verified snapshot."
+                    ),
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                brain::remember(
+                    &paths,
+                    RememberRequest {
+                        content,
+                        title: Some(title),
+                        kind: Some(kind),
+                        namespace: Some(ns.to_string()),
+                        tags: vec![
+                            "rust".to_string(),
+                            "deploy".to_string(),
+                            format!("step-{idx}"),
+                        ],
+                        source_agent: Some("claude-code".to_string()),
+                        pinned: idx == 0,
+                        ..RememberRequest::default()
+                    },
+                )
+                .unwrap();
+            }
+        }
+
+        // Seed chunks and bi-temporal conflicting claims/edges across "work" and "secret"
+        let chunks = vec![
+            BrainChunk {
+                id: "chk-w-old".to_string(),
+                doc_id: "doc-w-1".to_string(),
+                doc_title: "Work DB Choice".to_string(),
+                kind: BrainDocKind::Markdown,
+                namespace: "work".to_string(),
+                source: "file:md".to_string(),
+                source_path: Some("docs/work-db.md".to_string()),
+                section: "Storage".to_string(),
+                chunk_index: 0,
+                total_chunks: 1,
+                text: "WorkService uses SQLite for local persistence.".to_string(),
+                token_estimate: 8,
+                char_start: 0,
+                char_end: 47,
+                tags: vec!["work".to_string()],
+                created_at: "2026-10-01T00:00:00Z".to_string(),
+                content_hash: "h-w-old".to_string(),
+            },
+            BrainChunk {
+                id: "chk-w-new".to_string(),
+                doc_id: "doc-w-2".to_string(),
+                doc_title: "Work DB Migration".to_string(),
+                kind: BrainDocKind::Markdown,
+                namespace: "work".to_string(),
+                source: "file:md".to_string(),
+                source_path: Some("docs/work-db-v2.md".to_string()),
+                section: "Storage".to_string(),
+                chunk_index: 0,
+                total_chunks: 1,
+                text: "WorkService uses PostgreSQL instead of SQLite.".to_string(),
+                token_estimate: 8,
+                char_start: 0,
+                char_end: 46,
+                tags: vec!["work".to_string()],
+                created_at: "2026-12-20T00:00:00Z".to_string(),
+                content_hash: "h-w-new".to_string(),
+            },
+            BrainChunk {
+                id: "chk-s-old".to_string(),
+                doc_id: "doc-s-1".to_string(),
+                doc_title: "Secret Vault Choice".to_string(),
+                kind: BrainDocKind::Markdown,
+                namespace: "secret".to_string(),
+                source: "file:md".to_string(),
+                source_path: Some("docs/secret-db.md".to_string()),
+                section: "Confidential".to_string(),
+                chunk_index: 0,
+                total_chunks: 1,
+                text: "SecretCore uses SECRET_CONTRADICTION_999 legacy key store.".to_string(),
+                token_estimate: 8,
+                char_start: 0,
+                char_end: 58,
+                tags: vec!["secret".to_string()],
+                created_at: "2026-10-01T00:00:00Z".to_string(),
+                content_hash: "h-s-old".to_string(),
+            },
+            BrainChunk {
+                id: "chk-s-new".to_string(),
+                doc_id: "doc-s-2".to_string(),
+                doc_title: "Secret Vault Upgrade".to_string(),
+                kind: BrainDocKind::Markdown,
+                namespace: "secret".to_string(),
+                source: "file:md".to_string(),
+                source_path: Some("docs/secret-db-v2.md".to_string()),
+                section: "Confidential".to_string(),
+                chunk_index: 0,
+                total_chunks: 1,
+                text: "SecretCore uses SECRET_CONTRADICTION_999 HSM vault.".to_string(),
+                token_estimate: 8,
+                char_start: 0,
+                char_end: 51,
+                tags: vec!["secret".to_string()],
+                created_at: "2026-12-20T00:00:00Z".to_string(),
+                content_hash: "h-s-new".to_string(),
+            },
+        ];
+        let mut chunks_jsonl = String::new();
+        for chunk in &chunks {
+            chunks_jsonl.push_str(&serde_json::to_string(chunk).unwrap());
+            chunks_jsonl.push('\n');
+        }
+        atomic_write(&chunks_file(&paths), chunks_jsonl.as_bytes()).unwrap();
+
+        let snapshot = KnowledgeGraphSnapshot {
+            version: 1,
+            built_at: "2026-12-26T10:00:00Z".to_string(),
+            entities: vec![
+                GraphEntity {
+                    id: "ent-w-svc".to_string(),
+                    name: "WorkService".to_string(),
+                    canonical_key: "project:workservice".to_string(),
+                    entity_type: EntityType::Project,
+                    aliases: Vec::new(),
+                    description: "Work backend service".to_string(),
+                    namespaces: vec!["work".to_string()],
+                    source_doc_ids: vec!["doc-w-1".to_string(), "doc-w-2".to_string()],
+                    source_chunk_ids: vec!["chk-w-old".to_string(), "chk-w-new".to_string()],
+                    mention_count: 4,
+                    degree: 2,
+                    pagerank: 0.4,
+                    community_id: Some(1),
+                    first_seen: "2026-10-01T00:00:00Z".to_string(),
+                    last_seen: "2026-12-20T00:00:00Z".to_string(),
+                },
+                GraphEntity {
+                    id: "ent-w-sqlite".to_string(),
+                    name: "SQLite".to_string(),
+                    canonical_key: "tool:sqlite".to_string(),
+                    entity_type: EntityType::Tool,
+                    aliases: Vec::new(),
+                    description: "Embedded SQL database".to_string(),
+                    namespaces: vec!["work".to_string()],
+                    source_doc_ids: vec!["doc-w-1".to_string()],
+                    source_chunk_ids: vec!["chk-w-old".to_string()],
+                    mention_count: 2,
+                    degree: 1,
+                    pagerank: 0.2,
+                    community_id: Some(1),
+                    first_seen: "2026-10-01T00:00:00Z".to_string(),
+                    last_seen: "2026-10-01T00:00:00Z".to_string(),
+                },
+                GraphEntity {
+                    id: "ent-w-pg".to_string(),
+                    name: "PostgreSQL".to_string(),
+                    canonical_key: "tool:postgresql".to_string(),
+                    entity_type: EntityType::Tool,
+                    aliases: Vec::new(),
+                    description: "Primary relational database".to_string(),
+                    namespaces: vec!["work".to_string()],
+                    source_doc_ids: vec!["doc-w-2".to_string()],
+                    source_chunk_ids: vec!["chk-w-new".to_string()],
+                    mention_count: 2,
+                    degree: 1,
+                    pagerank: 0.2,
+                    community_id: Some(1),
+                    first_seen: "2026-12-20T00:00:00Z".to_string(),
+                    last_seen: "2026-12-20T00:00:00Z".to_string(),
+                },
+                GraphEntity {
+                    id: "ent-s-core".to_string(),
+                    name: "SecretCore".to_string(),
+                    canonical_key: "project:secretcore".to_string(),
+                    entity_type: EntityType::Project,
+                    aliases: Vec::new(),
+                    description: "SECRET_CONTRADICTION_999 core".to_string(),
+                    namespaces: vec!["secret".to_string()],
+                    source_doc_ids: vec!["doc-s-1".to_string(), "doc-s-2".to_string()],
+                    source_chunk_ids: vec!["chk-s-old".to_string(), "chk-s-new".to_string()],
+                    mention_count: 4,
+                    degree: 0,
+                    pagerank: 0.2,
+                    community_id: Some(2),
+                    first_seen: "2026-10-01T00:00:00Z".to_string(),
+                    last_seen: "2026-12-20T00:00:00Z".to_string(),
+                },
+            ],
+            edges: vec![
+                GraphEdge {
+                    id: "edge-w-old".to_string(),
+                    source_id: "ent-w-svc".to_string(),
+                    target_id: "ent-w-sqlite".to_string(),
+                    relation: "uses".to_string(),
+                    weight: 1.0,
+                    evidence: vec!["WorkService uses SQLite".to_string()],
+                    source_chunk_ids: vec!["chk-w-old".to_string()],
+                    first_seen: "2026-10-01T00:00:00Z".to_string(),
+                    last_seen: "2026-10-01T00:00:00Z".to_string(),
+                },
+                GraphEdge {
+                    id: "edge-w-new".to_string(),
+                    source_id: "ent-w-svc".to_string(),
+                    target_id: "ent-w-pg".to_string(),
+                    relation: "uses".to_string(),
+                    weight: 2.0,
+                    evidence: vec!["WorkService uses PostgreSQL".to_string()],
+                    source_chunk_ids: vec!["chk-w-new".to_string()],
+                    first_seen: "2026-12-20T00:00:00Z".to_string(),
+                    last_seen: "2026-12-20T00:00:00Z".to_string(),
+                },
+            ],
+            claims: vec![
+                GraphClaim {
+                    id: "claim-w-old".to_string(),
+                    subject_id: "ent-w-svc".to_string(),
+                    predicate: "uses_database".to_string(),
+                    object_text: "SQLite".to_string(),
+                    confidence: 0.85,
+                    source_chunk_id: "chk-w-old".to_string(),
+                    timestamp: "2026-10-01T00:00:00Z".to_string(),
+                },
+                GraphClaim {
+                    id: "claim-w-new".to_string(),
+                    subject_id: "ent-w-svc".to_string(),
+                    predicate: "uses_database".to_string(),
+                    object_text: "PostgreSQL".to_string(),
+                    confidence: 0.95,
+                    source_chunk_id: "chk-w-new".to_string(),
+                    timestamp: "2026-12-20T00:00:00Z".to_string(),
+                },
+                GraphClaim {
+                    id: "claim-s-old".to_string(),
+                    subject_id: "ent-s-core".to_string(),
+                    predicate: "uses_keystore".to_string(),
+                    object_text: "SECRET_CONTRADICTION_999 legacy key store".to_string(),
+                    confidence: 0.85,
+                    source_chunk_id: "chk-s-old".to_string(),
+                    timestamp: "2026-10-01T00:00:00Z".to_string(),
+                },
+                GraphClaim {
+                    id: "claim-s-new".to_string(),
+                    subject_id: "ent-s-core".to_string(),
+                    predicate: "uses_keystore".to_string(),
+                    object_text: "SECRET_CONTRADICTION_999 HSM vault".to_string(),
+                    confidence: 0.95,
+                    source_chunk_id: "chk-s-new".to_string(),
+                    timestamp: "2026-12-20T00:00:00Z".to_string(),
+                },
+            ],
+            communities: Vec::new(),
+        };
+        graph::save_graph(&paths, &snapshot).unwrap();
+
+        let guest_work = AuthContext::Guest {
+            token_id: "tok-p26-work".to_string(),
+            label: "work-only".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_empty = AuthContext::Guest {
+            token_id: "tok-p26-empty".to_string(),
+            label: "empty".to_string(),
+            scopes: Vec::new(),
+            permission: TokenPermission::ReadOnly,
+        };
+
+        // 1. panyaforge://brain/contradictions — Master vs guest("work") vs guest([])
+        let master_contra_res = read_resource_scoped(
+            &paths,
+            "panyaforge://brain/contradictions",
+            &AuthContext::Master,
+        )
+        .unwrap();
+        let master_contra_json =
+            parse_json_content(&master_contra_res, "panyaforge://brain/contradictions");
+        assert!(master_contra_json.is_object());
+
+        let guest_contra_res =
+            read_resource_scoped(&paths, "panyaforge://brain/contradictions", &guest_work)
+                .unwrap();
+        let guest_contra_text = guest_contra_res["contents"][0]["text"].as_str().unwrap();
+        assert!(!guest_contra_text.contains("SECRET_CONTRADICTION_999"));
+        assert!(!guest_contra_text.contains("SecretCore"));
+        assert!(!guest_contra_text.contains("ent-s-core"));
+        assert!(!guest_contra_text.contains("claim-s-"));
+        let guest_contra_json =
+            parse_json_content(&guest_contra_res, "panyaforge://brain/contradictions");
+        assert!(guest_contra_json.is_object());
+
+        let empty_contra_res =
+            read_resource_scoped(&paths, "panyaforge://brain/contradictions", &guest_empty)
+                .unwrap();
+        let empty_contra_text = empty_contra_res["contents"][0]["text"].as_str().unwrap();
+        assert!(!empty_contra_text.contains("WorkService"));
+        assert!(!empty_contra_text.contains("SecretCore"));
+        assert!(!empty_contra_text.contains("SECRET_CONTRADICTION_999"));
+
+        // 2. panyaforge://brain/skills — Master vs guest("work") vs guest([])
+        let master_skills_res =
+            read_resource_scoped(&paths, "panyaforge://brain/skills", &AuthContext::Master)
+                .unwrap();
+        let master_skills_json =
+            parse_json_content(&master_skills_res, "panyaforge://brain/skills");
+        let master_skills = master_skills_json["skills"].as_array().unwrap();
+        assert_eq!(master_skills_json["count"], master_skills.len());
+
+        let guest_skills_res =
+            read_resource_scoped(&paths, "panyaforge://brain/skills", &guest_work).unwrap();
+        let guest_skills_text = guest_skills_res["contents"][0]["text"].as_str().unwrap();
+        assert!(!guest_skills_text.contains("SECRET_SKILL_999"));
+        let guest_skills_json =
+            parse_json_content(&guest_skills_res, "panyaforge://brain/skills");
+        let guest_skills = guest_skills_json["skills"].as_array().unwrap();
+        assert_eq!(guest_skills_json["count"], guest_skills.len());
+
+        match read_resource_scoped(&paths, "panyaforge://brain/skills", &guest_empty) {
+            Ok(res) => {
+                let text = res["contents"][0]["text"].as_str().unwrap();
+                assert!(!text.contains("WORK_PLAYBOOK"));
+                assert!(!text.contains("SECRET_SKILL_999"));
+                let json_val = parse_json_content(&res, "panyaforge://brain/skills");
+                assert_eq!(json_val["count"], 0);
+                assert!(json_val["skills"].as_array().unwrap().is_empty());
+            }
+            Err(err) => {
+                assert!(err.contains("forbidden"), "unexpected err: {err}");
+            }
+        }
     }
 }

@@ -7,7 +7,7 @@ use axum::extract::{Extension, FromRef, Path, Query, State};
 use axum::http::header::{self, HeaderName, HeaderValue};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -24,12 +24,12 @@ use crate::brain::types::{
     RetrievalMode,
 };
 use crate::brain::{
-    BlackboardEntry, BlackboardPostRequest, NoseKnowsExportConfig, NoseKnowsExportReport,
-    WatchConfig, WatchState, WatchSyncReport,
+    BlackboardEntry, BlackboardPostRequest, ConsolidationConfig, ConsolidationReport,
+    NoseKnowsExportConfig, NoseKnowsExportReport, WatchConfig, WatchState, WatchSyncReport,
 };
 use crate::config::StorePaths;
 use crate::graphrag::graph::{UiGraphEdge, UiGraphNode};
-use crate::graphrag::GraphPatchReport;
+use crate::graphrag::{BiTemporalAnalysis, GraphPatchReport, TemporalDiffReport};
 
 use super::{ApiError, AppState};
 
@@ -158,6 +158,9 @@ where
             "/api/brain/blackboard/:id/resolve",
             post(post_resolve_blackboard),
         )
+        // Phase 26: Sleep Consolidation & Procedural Skill Mining
+        .route("/api/brain/consolidate", post(post_brain_consolidate))
+        .route("/api/brain/skills", get(get_brain_skills))
         // Hybrid RAG
         .route("/api/rag/index", post(post_rag_index))
         .route("/api/rag/query", post(post_rag_query))
@@ -175,6 +178,9 @@ where
         .route("/api/graph/communities", get(get_graph_communities))
         .route("/api/graph/bridges", get(get_graph_bridges))
         .route("/api/graph/temporal", get(get_graph_temporal))
+        .route("/api/graph/bitemporal", get(get_graph_bitemporal))
+        .route("/api/graph/time-travel", post(post_graph_time_travel))
+        .route("/api/graph/belief-diff", get(get_graph_belief_diff))
         .route("/api/graph/export/mermaid", get(get_graph_export_mermaid))
         .route("/api/graph/export/graphml", get(get_graph_export_graphml))
         // Second Brain <-> Data Factory Bridge & OpenAI RAG Proxy
@@ -543,6 +549,37 @@ struct ListBlackboardQuery {
 struct ResolveBlackboardRequest {
     #[serde(default)]
     resolved_by: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GraphTimeTravelRequest {
+    query: String,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    as_of: Option<String>,
+    #[serde(default)]
+    top_k: Option<usize>,
+    #[serde(default)]
+    max_hops: Option<usize>,
+    #[serde(default)]
+    namespace: Option<String>,
+    #[serde(default)]
+    max_context_tokens: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GraphBeliefDiffQuery {
+    from: String,
+    to: String,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct BrainSkillsQuery {
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    save: Option<bool>,
 }
 
 // --- Second Brain Vault Handlers --------------------------------------------
@@ -1539,6 +1576,58 @@ async fn post_resolve_blackboard(
     Ok(Json(entry))
 }
 
+// --- Phase 26 Handlers: Sleep Consolidation & Procedural Skill Mining -------
+
+async fn post_brain_consolidate(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    body: Bytes,
+) -> Result<Json<ConsolidationReport>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    let mut cfg: ConsolidationConfig = parse_optional_json(&body)?;
+    cfg.scope = validate_optional_no_nul(cfg.scope.as_deref(), "scope")?;
+
+    let report = run_blocking(move || {
+        crate::brain::consolidate_memories_sleep(&paths, &cfg).map_err(classify_consolidate_error)
+    })
+    .await?;
+    Ok(Json(report))
+}
+
+async fn get_brain_skills(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Query(q): Query<BrainSkillsQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let save = q.save.unwrap_or(false);
+    if save {
+        require_admin_auth(auth.as_ref())?;
+    }
+    let scope = validate_optional_no_nul(q.scope.as_deref(), "scope")?;
+    require_guest_scope_access(auth.as_ref(), scope.as_deref())?;
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+
+    let skills = run_blocking(move || {
+        let skills = crate::brain::mine_procedural_skills(
+            &paths,
+            scope.as_deref(),
+            allowed_scopes.as_deref(),
+        )
+        .map_err(classify_scoped_error)?;
+        if save {
+            crate::brain::save_mined_skills(&paths, &skills).map_err(ApiError::internal)?;
+        }
+        Ok(skills)
+    })
+    .await?;
+
+    let count = skills.len();
+    Ok(Json(json!({
+        "count": count,
+        "skills": skills,
+    })))
+}
+
 // --- Hybrid RAG Handlers ----------------------------------------------------
 
 async fn post_rag_index(
@@ -1960,6 +2049,88 @@ async fn get_graph_temporal(
     .await?;
 
     Ok(Json(payload))
+}
+
+async fn get_graph_bitemporal(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+) -> Result<Json<BiTemporalAnalysis>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+
+    let analysis = run_blocking(move || {
+        crate::graphrag::graph_bitemporal_report(&paths, allowed_scopes.as_deref())
+            .map_err(classify_scoped_error)
+    })
+    .await?;
+    Ok(Json(analysis))
+}
+
+async fn post_graph_time_travel(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Json(body): Json<GraphTimeTravelRequest>,
+) -> Result<Json<GraphQueryResponse>, ApiError> {
+    validate_no_nul(&body.query, "query")?;
+    let trimmed_query = body.query.trim();
+    if trimmed_query.is_empty() {
+        return Err(ApiError::bad_request("query must not be empty"));
+    }
+    if let Some(mode) = body.mode.as_deref() {
+        validate_no_nul(mode, "mode")?;
+    }
+    let as_of = validate_optional_bitemporal_timestamp(body.as_of.as_deref(), "as_of")?;
+    let namespace = validate_optional_no_nul(body.namespace.as_deref(), "namespace")?;
+    require_guest_scope_access(auth.as_ref(), namespace.as_deref())?;
+
+    let defaults = GraphQueryRequest::default();
+    let mode = body
+        .mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or(defaults.mode, str::to_string);
+    let graph_req = GraphQueryRequest {
+        query: trimmed_query.to_string(),
+        mode,
+        top_k: body.top_k.unwrap_or(defaults.top_k),
+        max_hops: body.max_hops.unwrap_or(defaults.max_hops),
+        namespace,
+        max_context_tokens: body
+            .max_context_tokens
+            .unwrap_or(defaults.max_context_tokens),
+    };
+    validate_graph_query(&graph_req)?;
+
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+
+    let resp = run_blocking(move || {
+        crate::graphrag::query_graph_bitemporal(
+            &paths,
+            &graph_req,
+            as_of.as_deref(),
+            allowed_scopes.as_deref(),
+        )
+        .map_err(classify_bitemporal_error)
+    })
+    .await?;
+    Ok(Json(resp))
+}
+
+async fn get_graph_belief_diff(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Query(q): Query<GraphBeliefDiffQuery>,
+) -> Result<Json<TemporalDiffReport>, ApiError> {
+    let from = validate_required_bitemporal_timestamp(&q.from, "from")?;
+    let to = validate_required_bitemporal_timestamp(&q.to, "to")?;
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+
+    let diff = run_blocking(move || {
+        crate::graphrag::graph_belief_diff_scoped(&paths, &from, &to, allowed_scopes.as_deref())
+            .map_err(classify_bitemporal_error)
+    })
+    .await?;
+    Ok(Json(diff))
 }
 
 async fn get_graph_export_mermaid(
@@ -2596,6 +2767,82 @@ fn require_write_auth(auth: Option<&Extension<AuthContext>>) -> Result<(), ApiEr
             ))
         }
         _ => Ok(()),
+    }
+}
+
+fn require_guest_scope_access(
+    auth: Option<&Extension<AuthContext>>,
+    scope: Option<&str>,
+) -> Result<(), ApiError> {
+    let (Some(Extension(ctx @ AuthContext::Guest { .. })), Some(target_scope)) = (auth, scope)
+    else {
+        return Ok(());
+    };
+    if !ctx.can_access_scope(target_scope) {
+        return Err(ApiError::forbidden(format!(
+            "Forbidden scope: '{target_scope}' is outside allowed token scopes"
+        )));
+    }
+    Ok(())
+}
+
+fn is_valid_bitemporal_timestamp(ts: &str) -> bool {
+    parse_rfc3339(ts).is_some() || NaiveDate::parse_from_str(ts, "%Y-%m-%d").is_ok()
+}
+
+fn validate_optional_bitemporal_timestamp(
+    raw: Option<&str>,
+    field: &str,
+) -> Result<Option<String>, ApiError> {
+    let Some(ts) = validate_optional_timestamp(raw, field)? else {
+        return Ok(None);
+    };
+    if !is_valid_bitemporal_timestamp(&ts) {
+        return Err(ApiError::bad_request(format!(
+            "invalid {field} date/timestamp (expected RFC-3339 or YYYY-MM-DD): {ts}"
+        )));
+    }
+    Ok(Some(ts))
+}
+
+fn validate_required_bitemporal_timestamp(raw: &str, field: &str) -> Result<String, ApiError> {
+    let Some(ts) = validate_optional_bitemporal_timestamp(Some(raw), field)? else {
+        return Err(ApiError::bad_request(format!("{field} must not be empty")));
+    };
+    Ok(ts)
+}
+
+fn classify_bitemporal_error(err: anyhow::Error) -> ApiError {
+    let msg = format!("{err:#}");
+    let lower = msg.to_ascii_lowercase();
+    if is_forbidden_scope_error(&lower) {
+        ApiError::forbidden(msg)
+    } else if lower.contains("invalid")
+        || lower.contains("rfc3339")
+        || lower.contains("rfc-3339")
+        || lower.contains("timestamp")
+        || lower.contains("as_of")
+        || lower.contains("date")
+    {
+        ApiError::bad_request(msg)
+    } else {
+        ApiError::internal(msg)
+    }
+}
+
+fn classify_consolidate_error(err: anyhow::Error) -> ApiError {
+    let msg = format!("{err:#}");
+    let lower = msg.to_ascii_lowercase();
+    if is_forbidden_scope_error(&lower) {
+        ApiError::forbidden(msg)
+    } else if lower.contains("must not")
+        || lower.contains("invalid")
+        || lower.contains("out of range")
+        || lower.contains("exceeds maximum")
+    {
+        ApiError::bad_request(msg)
+    } else {
+        ApiError::internal(msg)
     }
 }
 
@@ -5586,6 +5833,399 @@ mod tests {
             .unwrap_err()
             .status,
             StatusCode::NOT_FOUND
+        );
+    }
+
+    #[tokio::test]
+    async fn test_phase26_bitemporal_time_travel_and_belief_diff_routes() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths);
+
+        let _ = post_remember(
+            State(state.clone()),
+            Json(RememberRequest {
+                title: Some("Alpha Database Choice".to_string()),
+                content: "AlphaService uses PostgreSQL for primary storage.".to_string(),
+                namespace: Some("alpha".to_string()),
+                ..RememberRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        let _ = post_remember(
+            State(state.clone()),
+            Json(RememberRequest {
+                title: Some("Beta Secret Engine".to_string()),
+                content: "BetaVault uses ConfidentialLedger exclusively.".to_string(),
+                namespace: Some("beta".to_string()),
+                ..RememberRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        let _ = post_graph_build(State(state.clone())).await.unwrap();
+
+        let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+
+        // 1. GET /api/graph/bitemporal succeeds for admin and ReadOnly scoped guest.
+        let Json(admin_bt) = get_graph_bitemporal(State(state.clone()), None)
+            .await
+            .unwrap();
+        let admin_bt_json = serde_json::to_value(&admin_bt).unwrap();
+        assert!(admin_bt_json["total_facts"].is_u64());
+        assert!(admin_bt_json["contradictions"].is_array());
+
+        let Json(guest_bt) = get_graph_bitemporal(State(state.clone()), alpha_ro.clone())
+            .await
+            .unwrap();
+        let guest_bt_json = serde_json::to_value(&guest_bt).unwrap();
+        assert!(guest_bt_json["contradictions"].is_array());
+
+        // 2. POST /api/graph/time-travel allows ReadOnly guests on allowed scope, rejects
+        //    disallowed namespace with 403, and rejects invalid query/NUL/date with 400.
+        let Json(tt_resp) = post_graph_time_travel(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Json(GraphTimeTravelRequest {
+                query: "PostgreSQL".to_string(),
+                mode: Some("hybrid".to_string()),
+                as_of: Some("2099-01-01T00:00:00Z".to_string()),
+                top_k: Some(5),
+                max_hops: Some(2),
+                namespace: Some("alpha".to_string()),
+                max_context_tokens: Some(1024),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(tt_resp.query, "PostgreSQL");
+
+        assert_eq!(
+            post_graph_time_travel(
+                State(state.clone()),
+                alpha_ro.clone(),
+                Json(GraphTimeTravelRequest {
+                    query: "BetaVault".to_string(),
+                    mode: None,
+                    as_of: Some("2099-01-01".to_string()),
+                    top_k: None,
+                    max_hops: None,
+                    namespace: Some("beta".to_string()),
+                    max_context_tokens: None,
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+
+        for bad_req in [
+            GraphTimeTravelRequest {
+                query: "   ".to_string(),
+                mode: None,
+                as_of: None,
+                top_k: None,
+                max_hops: None,
+                namespace: None,
+                max_context_tokens: None,
+            },
+            GraphTimeTravelRequest {
+                query: "bad\0query".to_string(),
+                mode: None,
+                as_of: None,
+                top_k: None,
+                max_hops: None,
+                namespace: None,
+                max_context_tokens: None,
+            },
+            GraphTimeTravelRequest {
+                query: "PostgreSQL".to_string(),
+                mode: None,
+                as_of: Some("2026-01-01\0bad".to_string()),
+                top_k: None,
+                max_hops: None,
+                namespace: None,
+                max_context_tokens: None,
+            },
+            GraphTimeTravelRequest {
+                query: "PostgreSQL".to_string(),
+                mode: None,
+                as_of: Some("not-a-date".to_string()),
+                top_k: None,
+                max_hops: None,
+                namespace: None,
+                max_context_tokens: None,
+            },
+            GraphTimeTravelRequest {
+                query: "PostgreSQL".to_string(),
+                mode: None,
+                as_of: None,
+                top_k: None,
+                max_hops: None,
+                namespace: Some("alpha\0bad".to_string()),
+                max_context_tokens: None,
+            },
+        ] {
+            assert_eq!(
+                post_graph_time_travel(State(state.clone()), None, Json(bad_req))
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::BAD_REQUEST
+            );
+        }
+
+        // 3. GET /api/graph/belief-diff succeeds for admin & scoped guest, rejects empty/NUL/bad dates.
+        let Json(admin_diff) = get_graph_belief_diff(
+            State(state.clone()),
+            None,
+            Query(GraphBeliefDiffQuery {
+                from: "2020-01-01T00:00:00Z".to_string(),
+                to: "2099-01-01T00:00:00Z".to_string(),
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(serde_json::to_value(&admin_diff).unwrap().is_object());
+
+        let Json(guest_diff) = get_graph_belief_diff(
+            State(state.clone()),
+            alpha_ro,
+            Query(GraphBeliefDiffQuery {
+                from: "2020-01-01".to_string(),
+                to: "2099-01-01".to_string(),
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(serde_json::to_value(&guest_diff).unwrap().is_object());
+
+        for (from, to) in [
+            ("", "2099-01-01"),
+            ("2020-01-01", "   "),
+            ("2020-01-01\0", "2099-01-01"),
+            ("2020-01-01", "2099-01-01\0"),
+            ("not-a-date", "2099-01-01"),
+            ("2020-01-01", "not-a-date"),
+        ] {
+            assert_eq!(
+                get_graph_belief_diff(
+                    State(state.clone()),
+                    None,
+                    Query(GraphBeliefDiffQuery {
+                        from: from.to_string(),
+                        to: to.to_string(),
+                    }),
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::BAD_REQUEST
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_phase26_consolidate_dry_run_and_guest_rejection() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths);
+
+        for (title, content) in [
+            (
+                "Postgres Pool Exhaustion",
+                "Fixed Postgres connection pool exhaustion by setting max_connections=16 and idle_timeout=30s.",
+            ),
+            (
+                "Postgres Pool Failover",
+                "Fixed Postgres connection pool timeout on replica failover with pool health checks and retry backoff.",
+            ),
+        ] {
+            let _ = post_remember(
+                State(state.clone()),
+                Json(RememberRequest {
+                    title: Some(title.to_string()),
+                    content: content.to_string(),
+                    kind: Some(crate::brain::types::MemoryKind::BugFix),
+                    namespace: Some("ops".to_string()),
+                    ..RememberRequest::default()
+                }),
+            )
+            .await
+            .unwrap();
+        }
+
+        // Default empty body runs dry-run (commit: false) for admin.
+        let Json(default_report) =
+            post_brain_consolidate(State(state.clone()), None, Bytes::new())
+                .await
+                .unwrap();
+        assert!(default_report.dry_run);
+        assert!(default_report.total_active_memories >= 2);
+
+        // Explicit scoped JSON body also defaults to dry-run.
+        let Json(scoped_report) = post_brain_consolidate(
+            State(state.clone()),
+            None,
+            Bytes::from_static(br#"{"scope":"ops"}"#),
+        )
+        .await
+        .unwrap();
+        assert!(scoped_report.dry_run);
+        assert_eq!(scoped_report.total_active_memories, 2);
+
+        // NUL byte in scope and malformed JSON return 400 Bad Request.
+        for bad_body in [
+            Bytes::from_static(br#"{"scope":"ops\u0000bad"}"#),
+            Bytes::from_static(b"{not-valid-json"),
+        ] {
+            assert_eq!(
+                post_brain_consolidate(State(state.clone()), None, bad_body)
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::BAD_REQUEST
+            );
+        }
+
+        // Both ReadOnly and ReadWrite guests are rejected with 403 Forbidden.
+        for perm in [TokenPermission::ReadOnly, TokenPermission::ReadWrite] {
+            let guest = guest_auth(&["ops"], perm);
+            assert_eq!(
+                post_brain_consolidate(State(state.clone()), guest, Bytes::new())
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::FORBIDDEN
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_phase26_skills_scoped_access_and_save_guard() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths.clone());
+
+        for (ns, title, content) in [
+            (
+                "alpha",
+                "Alpha Migration Playbook 1",
+                "Run sqlite backup then apply schema migration and verify WAL checksum.",
+            ),
+            (
+                "alpha",
+                "Alpha Migration Playbook 2",
+                "Run sqlite backup then verify schema migration rollback and WAL checksum.",
+            ),
+            (
+                "beta",
+                "Beta Secret Playbook 1",
+                "Rotate beta_secret_sentinel_xyz credential before deploying beta worker.",
+            ),
+            (
+                "beta",
+                "Beta Secret Playbook 2",
+                "Verify beta_secret_sentinel_xyz credential rotation on beta staging worker.",
+            ),
+        ] {
+            let _ = post_remember(
+                State(state.clone()),
+                Json(RememberRequest {
+                    title: Some(title.to_string()),
+                    content: content.to_string(),
+                    kind: Some(crate::brain::types::MemoryKind::BugFix),
+                    namespace: Some(ns.to_string()),
+                    ..RememberRequest::default()
+                }),
+            )
+            .await
+            .unwrap();
+        }
+
+        // Admin read + save=true succeeds and persists skills.json.
+        let Json(admin_payload) = get_brain_skills(
+            State(state.clone()),
+            None,
+            Query(BrainSkillsQuery {
+                scope: Some("alpha".to_string()),
+                save: Some(true),
+            }),
+        )
+        .await
+        .unwrap();
+        let admin_skills = admin_payload["skills"].as_array().expect("skills array");
+        assert_eq!(admin_payload["count"], admin_skills.len());
+        assert!(crate::brain::skills_file_path(&paths).is_file());
+
+        // ReadOnly alpha guest sees only alpha skills and never leaks beta content.
+        let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+        let Json(guest_payload) = get_brain_skills(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Query(BrainSkillsQuery::default()),
+        )
+        .await
+        .unwrap();
+        let guest_skills = guest_payload["skills"].as_array().expect("skills array");
+        assert_eq!(guest_payload["count"], guest_skills.len());
+        let guest_serialized = serde_json::to_string(&guest_payload).unwrap();
+        assert!(!guest_serialized.contains("beta_secret_sentinel_xyz"));
+
+        // Guest requesting disallowed scope returns 403 Forbidden.
+        assert_eq!(
+            get_brain_skills(
+                State(state.clone()),
+                alpha_ro,
+                Query(BrainSkillsQuery {
+                    scope: Some("beta".to_string()),
+                    save: None,
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+
+        // Both ReadOnly and ReadWrite guests are rejected with 403 when save=true.
+        for perm in [TokenPermission::ReadOnly, TokenPermission::ReadWrite] {
+            let guest = guest_auth(&["alpha"], perm);
+            assert_eq!(
+                get_brain_skills(
+                    State(state.clone()),
+                    guest,
+                    Query(BrainSkillsQuery {
+                        scope: Some("alpha".to_string()),
+                        save: Some(true),
+                    }),
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::FORBIDDEN
+            );
+        }
+
+        // NUL byte in scope returns 400 Bad Request.
+        assert_eq!(
+            get_brain_skills(
+                State(state),
+                None,
+                Query(BrainSkillsQuery {
+                    scope: Some("alpha\0bad".to_string()),
+                    save: None,
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::BAD_REQUEST
         );
     }
 }

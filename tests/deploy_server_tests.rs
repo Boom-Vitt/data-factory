@@ -1492,18 +1492,18 @@ async fn e2e_server_mounts_capabilities_mcp_and_enforces_origin_guard() {
     assert_eq!(caps_json["mcp"]["streamable_http"].as_str(), Some("/mcp"));
     let tools_count = caps_json["mcp"]["tools_count"].as_u64().unwrap_or(0);
     assert!(
-        tools_count >= 47,
-        "expected mcp.tools_count >= 47, got {tools_count}"
+        tools_count >= 50,
+        "expected mcp.tools_count >= 50, got {tools_count}"
     );
     let resources_count = caps_json["mcp"]["resources_count"].as_u64().unwrap_or(0);
     assert!(
-        resources_count >= 16,
-        "expected mcp.resources_count >= 16, got {resources_count}"
+        resources_count >= 18,
+        "expected mcp.resources_count >= 18, got {resources_count}"
     );
     let prompts_count = caps_json["mcp"]["prompts_count"].as_u64().unwrap_or(0);
     assert!(
-        prompts_count >= 10,
-        "expected mcp.prompts_count >= 10, got {prompts_count}"
+        prompts_count >= 12,
+        "expected mcp.prompts_count >= 12, got {prompts_count}"
     );
     assert_eq!(
         caps_json["governance"]["scoped_guest_tokens"],
@@ -1524,6 +1524,21 @@ async fn e2e_server_mounts_capabilities_mcp_and_enforces_origin_guard() {
         caps_json["governance"]["live_vault_watcher"],
         Value::Bool(true),
         "expected governance.live_vault_watcher == true, got: {caps_json}"
+    );
+    assert_eq!(
+        caps_json["governance"]["bitemporal_belief_revision"],
+        Value::Bool(true),
+        "expected governance.bitemporal_belief_revision == true, got: {caps_json}"
+    );
+    assert_eq!(
+        caps_json["governance"]["sleep_consolidation"],
+        Value::Bool(true),
+        "expected governance.sleep_consolidation == true, got: {caps_json}"
+    );
+    assert_eq!(
+        caps_json["governance"]["procedural_skill_mining"],
+        Value::Bool(true),
+        "expected governance.procedural_skill_mining == true, got: {caps_json}"
     );
 
     // 2. GET /mcp/info -> 200 OK with server == "panyaforge"
@@ -2279,6 +2294,331 @@ async fn e2e_live_server_blackboard_scoped_isolation_and_watch_sync() {
             .iter()
             .all(|entry| entry["scope"].as_str() == Some("alpha")),
         "ReadOnly alpha guest leaked non-alpha entry after write: {ro_list_after_json}"
+    );
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn e2e_live_server_phase26_bitemporal_time_travel_consolidate_and_skills() {
+    let tmp = tempdir().expect("create tempdir");
+    let paths = StorePaths::from_root(tmp.path().join("live-phase26-store"));
+    paths.ensure_dirs().expect("ensure store dirs");
+
+    // 1. Seed decision and procedural memories across both "alpha" and "beta" namespaces.
+    let seeded_requests = [
+        RememberRequest {
+            content: "AlphaPhotonEngine uses RustRuntime for distributed inference ALPHA_P26_MARKER."
+                .to_string(),
+            title: Some("Alpha Engine Decision".to_string()),
+            kind: Some(MemoryKind::Decision),
+            namespace: Some("alpha".to_string()),
+            tags: vec![
+                "alpha".to_string(),
+                "engine".to_string(),
+                "deploy".to_string(),
+            ],
+            source_agent: Some("test".to_string()),
+            ..RememberRequest::default()
+        },
+        RememberRequest {
+            content: "Step 1: run cargo test for AlphaPhotonEngine. Step 2: verify ALPHA_P26_SKILL_MARKER health probe before rollout."
+                .to_string(),
+            title: Some("Alpha Deployment Playbook".to_string()),
+            kind: Some(MemoryKind::Procedural),
+            namespace: Some("alpha".to_string()),
+            tags: vec![
+                "alpha".to_string(),
+                "deploy".to_string(),
+                "runbook".to_string(),
+            ],
+            source_agent: Some("test".to_string()),
+            ..RememberRequest::default()
+        },
+        RememberRequest {
+            content: "Always check ALPHA_P26_SKILL_MARKER canary metrics and rollback checklist after deploying AlphaPhotonEngine."
+                .to_string(),
+            title: Some("Alpha Rollback Checklist".to_string()),
+            kind: Some(MemoryKind::Procedural),
+            namespace: Some("alpha".to_string()),
+            tags: vec![
+                "alpha".to_string(),
+                "deploy".to_string(),
+                "runbook".to_string(),
+            ],
+            source_agent: Some("test".to_string()),
+            ..RememberRequest::default()
+        },
+        RememberRequest {
+            content: "BetaNebulaSecret uses PrivateHsmVault for restricted ledger keys BETA_P26_SECRET_MARKER."
+                .to_string(),
+            title: Some("Beta Private Engine Decision".to_string()),
+            kind: Some(MemoryKind::Decision),
+            namespace: Some("beta".to_string()),
+            tags: vec![
+                "beta".to_string(),
+                "engine".to_string(),
+                "deploy".to_string(),
+            ],
+            source_agent: Some("test".to_string()),
+            ..RememberRequest::default()
+        },
+        RememberRequest {
+            content: "Step 1: rotate BetaNebulaSecret keys. Step 2: audit BETA_P26_SECRET_SKILL_MARKER vault access logs."
+                .to_string(),
+            title: Some("Beta Secret Rotation Playbook".to_string()),
+            kind: Some(MemoryKind::Procedural),
+            namespace: Some("beta".to_string()),
+            tags: vec![
+                "beta".to_string(),
+                "deploy".to_string(),
+                "runbook".to_string(),
+            ],
+            source_agent: Some("test".to_string()),
+            ..RememberRequest::default()
+        },
+        RememberRequest {
+            content: "Always verify BETA_P26_SECRET_SKILL_MARKER HSM quorum before restarting BetaNebulaSecret."
+                .to_string(),
+            title: Some("Beta HSM Quorum Runbook".to_string()),
+            kind: Some(MemoryKind::Procedural),
+            namespace: Some("beta".to_string()),
+            tags: vec![
+                "beta".to_string(),
+                "deploy".to_string(),
+                "runbook".to_string(),
+            ],
+            source_agent: Some("test".to_string()),
+            ..RememberRequest::default()
+        },
+    ];
+
+    for req in seeded_requests {
+        let mem = remember(&paths, req).expect("seed phase 26 memory");
+        sync_memory_to_corpus(&paths, &mem).expect("sync phase 26 memory to corpus");
+    }
+    index_brain(&paths).expect("build Hybrid RAG indexes for phase 26 store");
+
+    // 2. Mint ReadOnly and ReadWrite guest tokens scoped strictly to ["alpha"].
+    let ro_token = create_guest_token(
+        &paths,
+        "alpha-readonly-p26-guest",
+        vec!["alpha".to_string()],
+        TokenPermission::ReadOnly,
+        Some(7),
+    )
+    .expect("create ReadOnly guest token scoped to alpha");
+    let ro_bearer = format!("Bearer {}", ro_token.plaintext_token);
+
+    let rw_token = create_guest_token(
+        &paths,
+        "alpha-readwrite-p26-guest",
+        vec!["alpha".to_string()],
+        TokenPermission::ReadWrite,
+        Some(7),
+    )
+    .expect("create ReadWrite guest token scoped to alpha");
+    let rw_bearer = format!("Bearer {}", rw_token.plaintext_token);
+
+    // 3. Bind live Axum HTTP server on 127.0.0.1:0.
+    let (addr, listener, router) =
+        bind_server(paths, 0, Arc::new(panyaforge::ui::render_live_app))
+            .await
+            .expect("bind live Axum server on 127.0.0.1:0");
+
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("build loopback client");
+
+    // 4. GET /api/graph/bitemporal returns 200 OK (for admin and scoped guest without beta leakage).
+    let admin_bitemporal_resp = client
+        .get(format!("{base}/api/graph/bitemporal"))
+        .send()
+        .await
+        .expect("GET /api/graph/bitemporal as local admin");
+    assert_eq!(
+        admin_bitemporal_resp.status(),
+        StatusCode::OK,
+        "GET /api/graph/bitemporal must return 200 OK"
+    );
+    let admin_bitemporal_json: Value = admin_bitemporal_resp
+        .json()
+        .await
+        .expect("parse admin GET /api/graph/bitemporal JSON");
+    assert!(
+        admin_bitemporal_json.is_object(),
+        "GET /api/graph/bitemporal must return a JSON object, got: {admin_bitemporal_json}"
+    );
+
+    let ro_bitemporal_resp = client
+        .get(format!("{base}/api/graph/bitemporal"))
+        .header("Authorization", &ro_bearer)
+        .send()
+        .await
+        .expect("GET /api/graph/bitemporal with ReadOnly guest bearer");
+    assert_eq!(
+        ro_bitemporal_resp.status(),
+        StatusCode::OK,
+        "ReadOnly alpha guest GET /api/graph/bitemporal must return 200 OK"
+    );
+    let ro_bitemporal_json: Value = ro_bitemporal_resp
+        .json()
+        .await
+        .expect("parse ReadOnly guest GET /api/graph/bitemporal JSON");
+    let ro_bitemporal_serialized = ro_bitemporal_json.to_string();
+    assert!(
+        !ro_bitemporal_serialized.contains("BETA_P26_SECRET_MARKER")
+            && !ro_bitemporal_serialized.contains("BetaNebulaSecret"),
+        "ReadOnly alpha guest GET /api/graph/bitemporal leaked beta content: {ro_bitemporal_serialized}"
+    );
+
+    // 5. POST /api/graph/time-travel returns 200 OK for ReadOnly guest token scoped to ["alpha"].
+    let ro_time_travel_resp = client
+        .post(format!("{base}/api/graph/time-travel"))
+        .header("Authorization", &ro_bearer)
+        .json(&json!({
+            "query": "AlphaPhotonEngine",
+            "as_of": "2026-12-31T23:59:59Z",
+            "mode": "hybrid",
+            "top_k": 10,
+        }))
+        .send()
+        .await
+        .expect("POST /api/graph/time-travel with ReadOnly guest bearer");
+    assert_eq!(
+        ro_time_travel_resp.status(),
+        StatusCode::OK,
+        "ReadOnly alpha guest POST /api/graph/time-travel must return 200 OK"
+    );
+    let ro_time_travel_json: Value = ro_time_travel_resp
+        .json()
+        .await
+        .expect("parse ReadOnly guest POST /api/graph/time-travel JSON");
+    assert!(
+        ro_time_travel_json.is_object(),
+        "POST /api/graph/time-travel must return a JSON object, got: {ro_time_travel_json}"
+    );
+    let ro_time_travel_serialized = ro_time_travel_json.to_string();
+    assert!(
+        !ro_time_travel_serialized.contains("BETA_P26_SECRET_MARKER")
+            && !ro_time_travel_serialized.contains("BetaNebulaSecret"),
+        "ReadOnly alpha guest POST /api/graph/time-travel leaked beta content: {ro_time_travel_serialized}"
+    );
+
+    // 6. POST /api/brain/consolidate returns 403 Forbidden for BOTH ReadOnly and ReadWrite guests,
+    //    and 200 OK (dry_run: true) for local admin.
+    let ro_consolidate_resp = client
+        .post(format!("{base}/api/brain/consolidate"))
+        .header("Authorization", &ro_bearer)
+        .json(&json!({ "dry_run": true }))
+        .send()
+        .await
+        .expect("POST /api/brain/consolidate with ReadOnly guest bearer");
+    assert_eq!(
+        ro_consolidate_resp.status(),
+        StatusCode::FORBIDDEN,
+        "ReadOnly guest POST /api/brain/consolidate must return 403 Forbidden"
+    );
+
+    let rw_consolidate_resp = client
+        .post(format!("{base}/api/brain/consolidate"))
+        .header("Authorization", &rw_bearer)
+        .json(&json!({ "dry_run": true }))
+        .send()
+        .await
+        .expect("POST /api/brain/consolidate with ReadWrite guest bearer");
+    assert_eq!(
+        rw_consolidate_resp.status(),
+        StatusCode::FORBIDDEN,
+        "ReadWrite guest POST /api/brain/consolidate must return 403 Forbidden"
+    );
+
+    let admin_consolidate_dry_resp = client
+        .post(format!("{base}/api/brain/consolidate"))
+        .json(&json!({ "dry_run": true }))
+        .send()
+        .await
+        .expect("POST /api/brain/consolidate (dry_run=true) as local admin");
+    assert_eq!(
+        admin_consolidate_dry_resp.status(),
+        StatusCode::OK,
+        "local admin POST /api/brain/consolidate (dry_run=true) must return 200 OK"
+    );
+    let admin_consolidate_dry_json: Value = admin_consolidate_dry_resp
+        .json()
+        .await
+        .expect("parse local admin POST /api/brain/consolidate (dry_run=true) JSON");
+    assert!(
+        admin_consolidate_dry_json.is_object(),
+        "POST /api/brain/consolidate must return a JSON object, got: {admin_consolidate_dry_json}"
+    );
+    if let Some(dry_run_val) = admin_consolidate_dry_json
+        .get("dry_run")
+        .and_then(Value::as_bool)
+    {
+        assert!(
+            dry_run_val,
+            "expected dry_run == true in dry-run consolidation report, got: {admin_consolidate_dry_json}"
+        );
+    }
+
+    // Commit sleep consolidation as local admin so mined skills from both alpha and beta are persisted.
+    let admin_consolidate_commit_resp = client
+        .post(format!("{base}/api/brain/consolidate"))
+        .json(&json!({ "dry_run": false }))
+        .send()
+        .await
+        .expect("POST /api/brain/consolidate (dry_run=false) as local admin");
+    assert_eq!(
+        admin_consolidate_commit_resp.status(),
+        StatusCode::OK,
+        "local admin POST /api/brain/consolidate (dry_run=false) must return 200 OK"
+    );
+
+    // 7. GET /api/brain/skills returns 200 OK for scoped guest with zero cross-scope leakage.
+    let ro_skills_resp = client
+        .get(format!("{base}/api/brain/skills"))
+        .header("Authorization", &ro_bearer)
+        .send()
+        .await
+        .expect("GET /api/brain/skills with ReadOnly guest bearer");
+    assert_eq!(
+        ro_skills_resp.status(),
+        StatusCode::OK,
+        "ReadOnly alpha guest GET /api/brain/skills must return 200 OK"
+    );
+    let ro_skills_json: Value = ro_skills_resp
+        .json()
+        .await
+        .expect("parse ReadOnly guest GET /api/brain/skills JSON");
+    let ro_skills = ro_skills_json
+        .as_array()
+        .or_else(|| ro_skills_json.get("skills").and_then(Value::as_array))
+        .expect("GET /api/brain/skills must return a skills array");
+    for skill in ro_skills {
+        if let Some(ns) = skill
+            .get("namespace")
+            .or_else(|| skill.get("scope"))
+            .and_then(Value::as_str)
+        {
+            assert_eq!(
+                ns, "alpha",
+                "ReadOnly alpha guest GET /api/brain/skills leaked non-alpha skill: {skill}"
+            );
+        }
+    }
+    let ro_skills_serialized = ro_skills_json.to_string();
+    assert!(
+        !ro_skills_serialized.contains("BETA_P26_SECRET_MARKER")
+            && !ro_skills_serialized.contains("BETA_P26_SECRET_SKILL_MARKER")
+            && !ro_skills_serialized.contains("BetaNebulaSecret"),
+        "ReadOnly alpha guest GET /api/brain/skills leaked beta content: {ro_skills_serialized}"
     );
 
     server_task.abort();

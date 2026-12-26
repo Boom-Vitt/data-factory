@@ -112,6 +112,17 @@ const MAX_WATCH_PATHS: usize = 64;
 const MAX_WATCH_PATH_BYTES: usize = 4_096;
 const MAX_WATCH_NAMESPACE_CHARS: usize = 128;
 
+const MAX_TIME_TRAVEL_QUERY_CHARS: usize = 4_096;
+const MAX_TIME_TRAVEL_TIMESTAMP_CHARS: usize = 64;
+const MAX_PHASE26_SCOPE_CHARS: usize = 128;
+
+const MIN_CONSOLIDATION_CLUSTER_SIZE: usize = 2;
+const MAX_CONSOLIDATION_CLUSTER_SIZE: usize = 20;
+const DEFAULT_CONSOLIDATION_CLUSTER_SIZE: usize = 2;
+const MIN_CONSOLIDATION_SIMILARITY: f64 = 0.15;
+const MAX_CONSOLIDATION_SIMILARITY: f64 = 0.95;
+const DEFAULT_CONSOLIDATION_SIMILARITY: f64 = 0.35;
+
 const BLACKBOARD_KIND_ENUM: &[&str] = &["finding", "task_claim", "warning", "artifact", "question"];
 
 const MEMORY_KIND_ENUM: &[&str] = &[
@@ -138,8 +149,9 @@ const DOC_KIND_ENUM: &[&str] = &[
     "html_page",
 ];
 
-/// Returns JSON-Schema MCP tool definitions for all 35 Universal Second Brain,
-/// Hybrid RAG, GraphRAG, Unified Search, Governance, Multi-Agent Blackboard,
+/// Returns JSON-Schema MCP tool definitions for all 38 Universal Second Brain,
+/// Hybrid RAG, GraphRAG, Bi-Temporal Time-Travel, Sleep Consolidation,
+/// Procedural Skill Mining, Unified Search, Governance, Multi-Agent Blackboard,
 /// Live Vault Watcher, Corpus Factory, and Brain-to-Factory Bridge tools.
 pub fn brain_tool_definitions() -> Vec<Value> {
     vec![
@@ -1401,6 +1413,109 @@ pub fn brain_tool_definitions() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "panyaforge_graph_time_travel",
+            "description": "Query PanyaForge's Bi-Temporal Knowledge Graph at a historical point in time (as_of), inspect active/superseded/disputed facts and contradictions, or diff how beliefs changed between diff_from and diff_to.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["query", "contradictions", "diff"],
+                        "default": "query",
+                        "description": "Bi-temporal operation: 'query' (historical point-in-time GraphRAG query), 'contradictions' (active/superseded/disputed facts and belief contradictions), or 'diff' (epistemic belief diff between diff_from and diff_to)"
+                    },
+                    "query": {
+                        "type": "string",
+                        "description": "Natural-language question for action='query' (required when action is 'query'; max 4096 chars)"
+                    },
+                    "as_of": {
+                        "type": "string",
+                        "description": "Optional ISO-8601 date or RFC-3339 timestamp (e.g. '2026-02-01' or '2026-02-01T00:00:00Z') for point-in-time query"
+                    },
+                    "diff_from": {
+                        "type": "string",
+                        "description": "Start ISO-8601 date or RFC-3339 timestamp for action='diff' (required when action is 'diff')"
+                    },
+                    "diff_to": {
+                        "type": "string",
+                        "description": "End ISO-8601 date or RFC-3339 timestamp for action='diff' (required when action is 'diff')"
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["local", "global", "hybrid"],
+                        "default": "hybrid",
+                        "description": "GraphRAG retrieval mode for action='query': local, global, or hybrid (default hybrid)"
+                    },
+                    "namespace": {
+                        "type": "string",
+                        "description": "Optional namespace/scope filter (max 128 chars; for guest tokens must be within allowed_scopes)"
+                    },
+                    "top_k": {
+                        "type": "integer",
+                        "minimum": MIN_TOP_K,
+                        "maximum": MAX_TOP_K,
+                        "default": DEFAULT_TOP_K,
+                        "description": "Maximum number of matched entities/chunks to return for action='query' (1..50, default 10)"
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "panyaforge_brain_consolidate",
+            "description": "Run sleep-time active memory consolidation and Ebbinghaus retention analysis, clustering fragmented memories into distilled knowledge cards with provenance (dry-run by default; set commit: true to persist). Admin/local only.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scope": {
+                        "type": "string",
+                        "description": "Optional namespace/scope to consolidate (defaults to all active namespaces; max 128 chars)"
+                    },
+                    "commit": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When true, persist distilled knowledge cards to memories.jsonl and sync to corpus; default false (dry-run)"
+                    },
+                    "min_cluster_size": {
+                        "type": "integer",
+                        "minimum": MIN_CONSOLIDATION_CLUSTER_SIZE,
+                        "maximum": MAX_CONSOLIDATION_CLUSTER_SIZE,
+                        "default": DEFAULT_CONSOLIDATION_CLUSTER_SIZE,
+                        "description": "Minimum number of related memories required to form a consolidated knowledge card (2..20, default 2)"
+                    },
+                    "min_similarity": {
+                        "type": "number",
+                        "minimum": MIN_CONSOLIDATION_SIMILARITY,
+                        "maximum": MAX_CONSOLIDATION_SIMILARITY,
+                        "default": DEFAULT_CONSOLIDATION_SIMILARITY,
+                        "description": "Minimum Jaccard token similarity threshold to cluster memory fragments (0.15..0.95, default 0.35)"
+                    },
+                    "supersede_fragments": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When commit is true, link each consolidated card to supersede its primary source fragment (default false)"
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "panyaforge_brain_skills",
+            "description": "Mine and retrieve reusable procedural engineering playbooks and skills (triggers, ordered steps, pitfalls, confidence) from past bug fixes, decisions, and workflows.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scope": {
+                        "type": "string",
+                        "description": "Optional namespace/scope filter (max 128 chars; for guest tokens must be within allowed_scopes)"
+                    },
+                    "save": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When true, persist mined playbooks to brain/skills.json (admin/local only; rejected for guest tokens; default false)"
+                    }
+                }
+            }
+        }),
     ]
 }
 
@@ -1415,6 +1530,7 @@ fn is_admin_only_tool(name: &str) -> bool {
             | "panyaforge_brain_ingest"
             | "panyaforge_brain_sync"
             | "panyaforge_brain_watch_sync"
+            | "panyaforge_brain_consolidate"
             | "panyaforge_graph_build"
             | "panyaforge_rag_index"
     )
@@ -1433,8 +1549,9 @@ fn is_mutating_brain_tool(name: &str) -> bool {
     )
 }
 
-/// Dispatches an MCP `tools/call` invocation if `name` is one of the 35
-/// Second Brain / Hybrid RAG / GraphRAG / Governance / Blackboard / Watcher / Corpus / Unified Search / Bridge tools,
+/// Dispatches an MCP `tools/call` invocation if `name` is one of the 38
+/// Second Brain / Hybrid RAG / GraphRAG / Bi-Temporal / Consolidation / Skills /
+/// Governance / Blackboard / Watcher / Corpus / Unified Search / Bridge tools,
 /// running with unrestricted local open authorization.
 ///
 /// - Returns `None` when `name` is not handled by this module.
@@ -1449,13 +1566,14 @@ pub fn try_handle_brain_tool(
     try_handle_brain_tool_scoped(paths, name, args, &AuthContext::LocalOpen)
 }
 
-/// Auth-aware scoped MCP `tools/call` dispatcher for all 35 Second Brain,
-/// Hybrid RAG, GraphRAG, Governance, Blackboard, Live Vault Watcher,
-/// Corpus Factory, Unified Search, and Bridge tools.
+/// Auth-aware scoped MCP `tools/call` dispatcher for all 38 Second Brain,
+/// Hybrid RAG, GraphRAG, Bi-Temporal, Consolidation, Procedural Skills,
+/// Governance, Blackboard, Live Vault Watcher, Corpus Factory, Unified Search,
+/// and Bridge tools.
 ///
 /// Enforces fail-closed guest token rules when `auth` is [`AuthContext::Guest`]:
 /// - Rejects admin-only tools (`token_manage`, `exclude`, `learn`, `review`, `backup`,
-///   `ingest`, `sync`, `watch_sync`, `graph_build`, `rag_index`).
+///   `ingest`, `sync`, `watch_sync`, `consolidate`, `graph_build`, `rag_index`).
 /// - Rejects mutating tools for read-only guests (`!auth.can_write()`).
 /// - Validates target namespaces on write operations and narrows all read operations
 ///   strictly to `auth.allowed_scopes()`.
@@ -1498,6 +1616,7 @@ pub fn try_handle_brain_tool_scoped(
         "panyaforge_graph_path" => handle_graph_path(paths, args, auth),
         "panyaforge_graph_communities" => handle_graph_communities(paths, args, auth),
         "panyaforge_graph_bridges" => handle_graph_bridges(paths, args, auth),
+        "panyaforge_graph_time_travel" => handle_graph_time_travel(paths, args, auth),
         "panyaforge_bridge_export_dataset" => handle_bridge_export_dataset(paths, args, auth),
         "panyaforge_bridge_export_mcp_sft" => handle_bridge_export_mcp_sft(paths, args, auth),
         "panyaforge_bridge_eval" => handle_bridge_eval(paths, args, auth),
@@ -1514,6 +1633,8 @@ pub fn try_handle_brain_tool_scoped(
         "panyaforge_blackboard_post" => handle_blackboard_post(paths, args, auth),
         "panyaforge_blackboard_read" => handle_blackboard_read(paths, args, auth),
         "panyaforge_brain_watch_sync" => handle_brain_watch_sync(paths, args),
+        "panyaforge_brain_consolidate" => handle_brain_consolidate(paths, args),
+        "panyaforge_brain_skills" => handle_brain_skills(paths, args, auth),
         _ => return None,
     };
 
@@ -3490,6 +3611,191 @@ fn handle_brain_watch_sync(paths: &StorePaths, args: &Map<String, Value>) -> Res
     }))
 }
 
+fn handle_graph_time_travel(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<Value, String> {
+    let action = match optional_string(args, "action")? {
+        Some(raw) => parse_time_travel_action(raw)?,
+        None => "query",
+    };
+    let namespace = optional_string(args, "namespace")?;
+    if let Some(ns) = namespace {
+        check_max_chars(ns, "namespace", MAX_PHASE26_SCOPE_CHARS)?;
+    }
+
+    let scoped_allowlist: Option<Vec<String>> = if let Some(allowed) = auth.allowed_scopes() {
+        crate::brain::tokens::narrow_scopes(namespace, Some(allowed))
+            .map_err(|e| format!("graph time travel failed: {e}"))?
+    } else {
+        namespace.map(|ns| vec![ns.to_string()])
+    };
+
+    match action {
+        "query" => {
+            let query = require_non_empty_string(args, "query")?;
+            check_max_chars(query, "query", MAX_TIME_TRAVEL_QUERY_CHARS)?;
+            let as_of = optional_string(args, "as_of")?;
+            if let Some(ts) = as_of {
+                check_max_chars(ts, "as_of", MAX_TIME_TRAVEL_TIMESTAMP_CHARS)?;
+            }
+            let mode = match optional_string(args, "mode")? {
+                Some(raw) => parse_graph_mode(raw)?.to_string(),
+                None => "hybrid".to_string(),
+            };
+            let top_k =
+                optional_usize_clamped(args, "top_k", DEFAULT_TOP_K, MIN_TOP_K, MAX_TOP_K)?;
+
+            let req = GraphQueryRequest {
+                query: query.to_string(),
+                mode,
+                top_k,
+                max_hops: DEFAULT_MAX_HOPS,
+                namespace: namespace.map(str::to_string),
+                max_context_tokens: DEFAULT_CONTEXT_TOKENS,
+            };
+
+            let resp = crate::graphrag::query_graph_bitemporal(
+                paths,
+                &req,
+                as_of,
+                auth.allowed_scopes(),
+            )
+            .map_err(|e| format!("graph time travel query failed: {e}"))?;
+            let result_value = serde_json::to_value(&resp)
+                .map_err(|e| format!("serialize graph time travel query failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "query",
+                "as_of": as_of,
+                "namespace": namespace,
+                "result": result_value,
+            }))
+        }
+        "contradictions" => {
+            let report =
+                crate::graphrag::graph_bitemporal_report(paths, scoped_allowlist.as_deref())
+                    .map_err(|e| format!("graph bi-temporal report failed: {e}"))?;
+            let report_value = serde_json::to_value(&report)
+                .map_err(|e| format!("serialize graph bi-temporal report failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "contradictions",
+                "namespace": namespace,
+                "report": report_value,
+            }))
+        }
+        "diff" => {
+            let diff_from = require_non_empty_string(args, "diff_from")?;
+            check_max_chars(diff_from, "diff_from", MAX_TIME_TRAVEL_TIMESTAMP_CHARS)?;
+            let diff_to = require_non_empty_string(args, "diff_to")?;
+            check_max_chars(diff_to, "diff_to", MAX_TIME_TRAVEL_TIMESTAMP_CHARS)?;
+
+            let diff = crate::graphrag::graph_belief_diff_scoped(
+                paths,
+                diff_from,
+                diff_to,
+                scoped_allowlist.as_deref(),
+            )
+            .map_err(|e| format!("graph belief diff failed: {e}"))?;
+            let diff_value = serde_json::to_value(&diff)
+                .map_err(|e| format!("serialize graph belief diff failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "diff",
+                "diff_from": diff_from,
+                "diff_to": diff_to,
+                "namespace": namespace,
+                "diff": diff_value,
+            }))
+        }
+        _ => Err(format!("unknown time-travel action '{action}'")),
+    }
+}
+
+fn handle_brain_consolidate(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+) -> Result<Value, String> {
+    let scope = optional_string(args, "scope")?;
+    if let Some(s) = scope {
+        check_max_chars(s, "scope", MAX_PHASE26_SCOPE_CHARS)?;
+    }
+    let commit = optional_bool(args, "commit", false)?;
+    let min_cluster_size = optional_usize_clamped(
+        args,
+        "min_cluster_size",
+        DEFAULT_CONSOLIDATION_CLUSTER_SIZE,
+        MIN_CONSOLIDATION_CLUSTER_SIZE,
+        MAX_CONSOLIDATION_CLUSTER_SIZE,
+    )?;
+    let min_similarity = optional_f64_clamped(
+        args,
+        "min_similarity",
+        DEFAULT_CONSOLIDATION_SIMILARITY,
+        MIN_CONSOLIDATION_SIMILARITY,
+        MAX_CONSOLIDATION_SIMILARITY,
+    )?;
+    let supersede_fragments = optional_bool(args, "supersede_fragments", false)?;
+
+    let cfg = crate::brain::ConsolidationConfig {
+        scope: scope.map(str::to_string),
+        commit,
+        min_cluster_size,
+        min_similarity,
+        supersede_fragments,
+        ..Default::default()
+    };
+
+    let report = crate::brain::consolidate_memories_sleep(paths, &cfg)
+        .map_err(|e| format!("brain consolidation failed: {e}"))?;
+    let value = serde_json::to_value(&report)
+        .map_err(|e| format!("serialize brain consolidation report failed: {e}"))?;
+    tool_structured_result(value)
+}
+
+fn handle_brain_skills(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<Value, String> {
+    let scope = optional_string(args, "scope")?;
+    if let Some(s) = scope {
+        check_max_chars(s, "scope", MAX_PHASE26_SCOPE_CHARS)?;
+    }
+    let save = optional_bool(args, "save", false)?;
+
+    if save && matches!(auth, AuthContext::Guest { .. }) {
+        return Err(
+            "forbidden: guest token cannot save mined skills (save: true is admin-only)".to_string(),
+        );
+    }
+
+    if let Some(allowed) = auth.allowed_scopes() {
+        crate::brain::tokens::narrow_scopes(scope, Some(allowed))
+            .map_err(|e| format!("brain skills failed: {e}"))?;
+    }
+
+    let skills = crate::brain::mine_procedural_skills(paths, scope, auth.allowed_scopes())
+        .map_err(|e| format!("brain skills mining failed: {e}"))?;
+
+    let saved_path = if save {
+        let path = crate::brain::save_mined_skills(paths, &skills)
+            .map_err(|e| format!("failed to save mined skills: {e}"))?;
+        Some(path.display().to_string())
+    } else {
+        None
+    };
+
+    let skills_value = serde_json::to_value(&skills)
+        .map_err(|e| format!("serialize mined skills failed: {e}"))?;
+    tool_structured_result(json!({
+        "scope": scope,
+        "saved": save,
+        "saved_path": saved_path,
+        "count": skills.len(),
+        "skills": skills_value,
+    }))
+}
+
 // ============================================================================
 // Context Packing & Redaction Helpers
 // ============================================================================
@@ -3641,6 +3947,15 @@ fn tool_structured_result(mut structured: Value) -> Result<Value, String> {
 fn reject_nul_bytes(value: &str, key: &str) -> Result<(), String> {
     if value.contains('\0') {
         return Err(format!("argument '{key}' must not contain NUL bytes"));
+    }
+    Ok(())
+}
+
+fn check_max_chars(value: &str, key: &str, max_chars: usize) -> Result<(), String> {
+    if value.chars().count() > max_chars {
+        return Err(format!(
+            "argument '{key}' exceeds maximum length of {max_chars} characters"
+        ));
     }
     Ok(())
 }
@@ -4110,6 +4425,18 @@ fn parse_blackboard_kind(raw: &str) -> Result<BlackboardKind, String> {
     }
 }
 
+fn parse_time_travel_action(raw: &str) -> Result<&'static str, String> {
+    match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "query" => Ok("query"),
+        "contradictions" => Ok("contradictions"),
+        "diff" => Ok("diff"),
+        _ => Err(format!(
+            "unknown time-travel action '{}'; valid values: query, contradictions, diff",
+            crate::redact::redact(raw.trim())
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4199,7 +4526,7 @@ mod tests {
     #[test]
     fn test_brain_tool_definitions_count_uniqueness_and_schema_validity() {
         let defs = brain_tool_definitions();
-        assert_eq!(defs.len(), 35, "expected exactly 35 brain MCP tools");
+        assert_eq!(defs.len(), 38, "expected exactly 38 brain MCP tools");
 
         let expected: HashSet<&str> = [
             "panyaforge_brain_remember",
@@ -4221,6 +4548,7 @@ mod tests {
             "panyaforge_graph_path",
             "panyaforge_graph_communities",
             "panyaforge_graph_bridges",
+            "panyaforge_graph_time_travel",
             "panyaforge_bridge_export_dataset",
             "panyaforge_bridge_export_mcp_sft",
             "panyaforge_bridge_eval",
@@ -4237,6 +4565,8 @@ mod tests {
             "panyaforge_blackboard_post",
             "panyaforge_blackboard_read",
             "panyaforge_brain_watch_sync",
+            "panyaforge_brain_consolidate",
+            "panyaforge_brain_skills",
         ]
         .into_iter()
         .collect();
@@ -7794,5 +8124,472 @@ mod tests {
                 .unwrap_or(0)
                 >= 1
         );
+    }
+
+    #[test]
+    fn test_phase26_graph_time_travel_mcp_tool() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        // Seed scoped memories in "work" and "personal", then build the Knowledge Graph.
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Primary DB Architecture",
+                "content": "PanyaForge uses PostgreSQL for analytics storage and Qdrant for embeddings.",
+                "kind": "decision",
+                "namespace": "work"
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Personal Diary Note",
+                "content": "PrivateHomeSecretEntity uses SQLite for personal budget notes.",
+                "kind": "semantic",
+                "namespace": "personal"
+            }),
+        );
+        call_ok(&paths, "panyaforge_graph_build", json!({}));
+
+        // 1. Default action ("query") with as_of, mode, top_k, and namespace.
+        let query_res = call_ok(
+            &paths,
+            "panyaforge_graph_time_travel",
+            json!({
+                "query": "PanyaForge PostgreSQL",
+                "as_of": "2099-01-01",
+                "mode": "hybrid",
+                "namespace": "work",
+                "top_k": 5
+            }),
+        );
+        assert_eq!(query_res["structuredContent"]["action"], "query");
+        assert_eq!(query_res["structuredContent"]["as_of"], "2099-01-01");
+        assert_eq!(query_res["structuredContent"]["namespace"], "work");
+        assert!(query_res["structuredContent"]["result"].is_object());
+
+        // 2. Contradictions report action.
+        let contradictions_res = call_ok(
+            &paths,
+            "panyaforge_graph_time_travel",
+            json!({
+                "action": "contradictions",
+                "namespace": "work"
+            }),
+        );
+        assert_eq!(
+            contradictions_res["structuredContent"]["action"],
+            "contradictions"
+        );
+        assert!(
+            contradictions_res["structuredContent"]["report"]["contradictions"].is_array()
+        );
+
+        // 3. Diff action between two timestamps.
+        let diff_res = call_ok(
+            &paths,
+            "panyaforge_graph_time_travel",
+            json!({
+                "action": "diff",
+                "diff_from": "2020-01-01T00:00:00Z",
+                "diff_to": "2099-01-01T00:00:00Z",
+                "namespace": "work"
+            }),
+        );
+        assert_eq!(diff_res["structuredContent"]["action"], "diff");
+        assert_eq!(
+            diff_res["structuredContent"]["diff"]["from_iso"],
+            "2020-01-01T00:00:00Z"
+        );
+        assert_eq!(
+            diff_res["structuredContent"]["diff"]["to_iso"],
+            "2099-01-01T00:00:00Z"
+        );
+
+        // 4. Validation, NUL bytes, max lengths, and error secret redaction.
+        assert!(call_err(&paths, "panyaforge_graph_time_travel", json!({})).contains("query"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_graph_time_travel",
+            json!({ "action": "diff", "diff_from": "2020-01-01" }),
+        )
+        .contains("diff_to"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_graph_time_travel",
+            json!({ "query": "bad\0query" }),
+        )
+        .contains("NUL"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_graph_time_travel",
+            json!({ "query": "ok", "as_of": "2026\0-01" }),
+        )
+        .contains("NUL"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_graph_time_travel",
+            json!({ "action": "contradictions", "namespace": "a".repeat(MAX_PHASE26_SCOPE_CHARS + 1) }),
+        )
+        .contains("maximum length"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_graph_time_travel",
+            json!({ "query": "ok", "as_of": "2".repeat(MAX_TIME_TRAVEL_TIMESTAMP_CHARS + 1) }),
+        )
+        .contains("maximum length"));
+
+        let fake_secret = "sk-proj-Phase26TimeTravelSecret1234567890abcd";
+        let bad_action_err = call_err(
+            &paths,
+            "panyaforge_graph_time_travel",
+            json!({ "action": fake_secret }),
+        );
+        assert!(
+            !bad_action_err.contains(fake_secret),
+            "error must redact secrets: {bad_action_err}"
+        );
+
+        // 5. Strict scoped guest auth: ReadOnly and ReadWrite guests allowed within allowed_scopes
+        //    and rejected when explicitly requesting an out-of-scope namespace.
+        let guest_ro = AuthContext::Guest {
+            token_id: "tok-tt-ro".to_string(),
+            label: "work-ro".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_rw = AuthContext::Guest {
+            token_id: "tok-tt-rw".to_string(),
+            label: "work-rw".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadWrite,
+        };
+
+        for guest in [&guest_ro, &guest_rw] {
+            let scoped_q = call_scoped_ok(
+                &paths,
+                "panyaforge_graph_time_travel",
+                json!({ "action": "query", "query": "PostgreSQL", "namespace": "work" }),
+                guest,
+            );
+            let text = scoped_q["content"][0]["text"].as_str().unwrap();
+            assert!(!text.contains("PrivateHomeSecretEntity"));
+
+            let scoped_c = call_scoped_ok(
+                &paths,
+                "panyaforge_graph_time_travel",
+                json!({ "action": "contradictions" }),
+                guest,
+            );
+            assert_eq!(scoped_c["structuredContent"]["action"], "contradictions");
+            assert!(!scoped_c["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("PrivateHomeSecretEntity"));
+
+            let scoped_d = call_scoped_ok(
+                &paths,
+                "panyaforge_graph_time_travel",
+                json!({
+                    "action": "diff",
+                    "diff_from": "2020-01-01",
+                    "diff_to": "2099-01-01"
+                }),
+                guest,
+            );
+            assert_eq!(scoped_d["structuredContent"]["action"], "diff");
+
+            // Explicit out-of-scope namespace must be rejected across all actions.
+            for args in [
+                json!({ "action": "query", "query": "SQLite", "namespace": "personal" }),
+                json!({ "action": "contradictions", "namespace": "personal" }),
+                json!({
+                    "action": "diff",
+                    "diff_from": "2020-01-01",
+                    "diff_to": "2099-01-01",
+                    "namespace": "personal"
+                }),
+            ] {
+                let err = call_scoped_err(&paths, "panyaforge_graph_time_travel", args, guest);
+                assert!(
+                    err.contains("forbidden"),
+                    "expected forbidden scope error, got: {err}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_phase26_brain_consolidate_mcp_tool_and_guest_block() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        // Seed two related bug-fix memories in "ops" so clustering forms a card.
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Fix Postgres Pool Exhaustion",
+                "content": "Postgres connection pool exhaustion during deploy fixed by setting max_connections=16 and idle_timeout=30s.",
+                "kind": "bug_fix",
+                "namespace": "ops"
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Fix Postgres Pool Failover Timeout",
+                "content": "Postgres connection pool timeout during replica failover fixed by enabling pool health checks and retry backoff.",
+                "kind": "bug_fix",
+                "namespace": "ops"
+            }),
+        );
+
+        // 1. Admin-only: BOTH ReadOnly and ReadWrite guests are strictly blocked.
+        let guest_ro = AuthContext::Guest {
+            token_id: "tok-cons-ro".to_string(),
+            label: "ops-ro".to_string(),
+            scopes: vec!["ops".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_rw = AuthContext::Guest {
+            token_id: "tok-cons-rw".to_string(),
+            label: "ops-rw".to_string(),
+            scopes: vec!["ops".to_string()],
+            permission: TokenPermission::ReadWrite,
+        };
+        for guest in [&guest_ro, &guest_rw] {
+            let err = call_scoped_err(
+                &paths,
+                "panyaforge_brain_consolidate",
+                json!({ "scope": "ops", "commit": false }),
+                guest,
+            );
+            assert_eq!(
+                err,
+                "forbidden: admin-only tool cannot be called with a guest token"
+            );
+        }
+
+        // 2. NUL byte, length, and type validation.
+        assert!(call_err(
+            &paths,
+            "panyaforge_brain_consolidate",
+            json!({ "scope": "ops\0bad" }),
+        )
+        .contains("NUL"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_brain_consolidate",
+            json!({ "scope": "s".repeat(MAX_PHASE26_SCOPE_CHARS + 1) }),
+        )
+        .contains("maximum length"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_brain_consolidate",
+            json!({ "commit": "yes" }),
+        )
+        .contains("boolean"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_brain_consolidate",
+            json!({ "min_cluster_size": -1 }),
+        )
+        .contains("non-negative integer"));
+
+        // 3. Dry-run by default (commit omitted / false): clusters detected, nothing committed.
+        let dry = call_ok(
+            &paths,
+            "panyaforge_brain_consolidate",
+            json!({
+                "scope": "ops",
+                "min_cluster_size": 2,
+                "min_similarity": 0.15
+            }),
+        );
+        assert_eq!(dry["structuredContent"]["dry_run"], true);
+        assert_eq!(dry["structuredContent"]["total_active_memories"], 2);
+        assert_eq!(dry["structuredContent"]["cards_created"], 0);
+        assert!(
+            dry["structuredContent"]["clusters_found"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 1
+        );
+
+        // 4. Commit mode persists consolidated knowledge cards.
+        let committed = call_ok(
+            &paths,
+            "panyaforge_brain_consolidate",
+            json!({
+                "scope": "ops",
+                "commit": true,
+                "min_cluster_size": 2,
+                "min_similarity": 0.15,
+                "supersede_fragments": true
+            }),
+        );
+        assert_eq!(committed["structuredContent"]["dry_run"], false);
+        assert!(
+            committed["structuredContent"]["cards_created"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 1
+        );
+        let cards = committed["structuredContent"]["cards"]
+            .as_array()
+            .expect("cards must be array");
+        assert!(cards
+            .iter()
+            .any(|c| c["committed_memory_id"].as_str().is_some_and(|s| !s.is_empty())));
+    }
+
+    #[test]
+    fn test_phase26_brain_skills_mcp_tool_and_scoping() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        // Seed procedural/bug_fix memories in "ops" and "personal".
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Deploy Rollback Playbook",
+                "content": "Step 1: Verify health endpoint. Step 2: Run rollback migration. Pitfall: never skip connection drain.",
+                "kind": "procedural",
+                "namespace": "ops",
+                "tags": ["deploy", "rollback"]
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Fix Deploy Health Check Timeout",
+                "content": "Fixed deploy rollback timeout by draining traffic before restarting workers. Avoid restarting without drain.",
+                "kind": "bug_fix",
+                "namespace": "ops",
+                "tags": ["deploy", "rollback"]
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Personal Backup Procedure",
+                "content": "SecretPersonalRunbookXYZ: Step 1: Mount home NAS drive. Step 2: Run rsync backup.",
+                "kind": "procedural",
+                "namespace": "personal",
+                "tags": ["backup"]
+            }),
+        );
+
+        // 1. Validation: NUL bytes, length, and bad types.
+        assert!(call_err(
+            &paths,
+            "panyaforge_brain_skills",
+            json!({ "scope": "ops\0bad" }),
+        )
+        .contains("NUL"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_brain_skills",
+            json!({ "scope": "x".repeat(MAX_PHASE26_SCOPE_CHARS + 1) }),
+        )
+        .contains("maximum length"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_brain_skills",
+            json!({ "save": "true" }),
+        )
+        .contains("boolean"));
+
+        // 2. Local admin can mine and save skills to disk.
+        let saved = call_ok(
+            &paths,
+            "panyaforge_brain_skills",
+            json!({ "scope": "ops", "save": true }),
+        );
+        assert_eq!(saved["structuredContent"]["saved"], true);
+        let saved_path = saved["structuredContent"]["saved_path"]
+            .as_str()
+            .expect("saved_path must be string");
+        assert!(
+            Path::new(saved_path).exists(),
+            "skills.json must be persisted at {saved_path}"
+        );
+        let ops_skills = saved["structuredContent"]["skills"]
+            .as_array()
+            .expect("skills must be array");
+        assert!(!ops_skills.is_empty(), "expected at least 1 mined ops skill");
+        assert!(ops_skills.iter().all(|s| s["scope"] == "ops"));
+
+        // 3. Guest scoping: ReadOnly & ReadWrite guests can read within allowed_scopes,
+        //    never see out-of-scope skills, and are rejected on save:true or out-of-scope scope.
+        let guest_ro = AuthContext::Guest {
+            token_id: "tok-sk-ro".to_string(),
+            label: "ops-ro".to_string(),
+            scopes: vec!["ops".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_rw = AuthContext::Guest {
+            token_id: "tok-sk-rw".to_string(),
+            label: "ops-rw".to_string(),
+            scopes: vec!["ops".to_string()],
+            permission: TokenPermission::ReadWrite,
+        };
+
+        for guest in [&guest_ro, &guest_rw] {
+            let ok_default = call_scoped_ok(&paths, "panyaforge_brain_skills", json!({}), guest);
+            assert_eq!(ok_default["structuredContent"]["saved"], false);
+            assert!(ok_default["structuredContent"]["saved_path"].is_null());
+            let text = ok_default["content"][0]["text"].as_str().unwrap();
+            assert!(!text.contains("SecretPersonalRunbookXYZ"));
+            let arr = ok_default["structuredContent"]["skills"]
+                .as_array()
+                .expect("skills must be array");
+            assert!(arr.iter().all(|s| s["scope"] == "ops"));
+
+            let ok_explicit = call_scoped_ok(
+                &paths,
+                "panyaforge_brain_skills",
+                json!({ "scope": "ops" }),
+                guest,
+            );
+            assert!(
+                ok_explicit["structuredContent"]["count"]
+                    .as_u64()
+                    .unwrap_or(0)
+                    >= 1
+            );
+
+            // save: true is strictly rejected for guests.
+            let save_err = call_scoped_err(
+                &paths,
+                "panyaforge_brain_skills",
+                json!({ "scope": "ops", "save": true }),
+                guest,
+            );
+            assert!(
+                save_err.contains("forbidden"),
+                "expected forbidden error for guest save:true, got: {save_err}"
+            );
+
+            // Out-of-scope explicit scope is strictly rejected for guests.
+            let scope_err = call_scoped_err(
+                &paths,
+                "panyaforge_brain_skills",
+                json!({ "scope": "personal" }),
+                guest,
+            );
+            assert!(
+                scope_err.contains("forbidden"),
+                "expected forbidden error for out-of-scope guest read, got: {scope_err}"
+            );
+        }
     }
 }

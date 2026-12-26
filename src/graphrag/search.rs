@@ -7,9 +7,11 @@ use crate::graphrag::community::rank_communities_for_query;
 use crate::graphrag::graph::{
     extract_khop_subgraph, personalized_pagerank, resolve_entity_ids,
 };
+use crate::graphrag::temporal::{analyze_bitemporal_graph, filter_snapshot_as_of, FactStatus};
 use crate::rag::packer::{pack_for_mcp, pack_hits_with_graph_summary};
 use crate::rag::query_rag;
 use crate::rag::tokenizer::{expand_query_tokens, tokenize};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -2005,7 +2007,7 @@ pub fn query_graph_hybrid(
     chunks: &[BrainChunk],
     req: &GraphQueryRequest,
 ) -> GraphQueryResponse {
-    query_graph_hybrid_inner(paths, snapshot, chunks, req, None)
+    query_graph_hybrid_inner(paths, snapshot, chunks, req, None, None)
 }
 
 fn query_graph_hybrid_inner(
@@ -2014,6 +2016,7 @@ fn query_graph_hybrid_inner(
     chunks: &[BrainChunk],
     req: &GraphQueryRequest,
     allowed_scopes_lower: Option<&HashSet<String>>,
+    as_of_cutoff: Option<DateTime<Utc>>,
 ) -> GraphQueryResponse {
     let started = Instant::now();
     let budget = effective_budget(req.max_context_tokens);
@@ -2070,7 +2073,14 @@ fn query_graph_hybrid_inner(
                 ..RagQueryRequest::default()
             };
             query_rag(paths, &rag_req)
-                .map(|resp| resp.hits)
+                .map(|resp| match as_of_cutoff {
+                    Some(cutoff) => resp
+                        .hits
+                        .into_iter()
+                        .filter(|hit| chunk_within_as_of(&hit.chunk, cutoff))
+                        .collect(),
+                    None => resp.hits,
+                })
                 .unwrap_or_default()
         }
         Some(allowed_lower) => {
@@ -2101,6 +2111,8 @@ fn query_graph_hybrid_inner(
                         for hit in resp.hits {
                             if scope_matches_any(&hit.chunk.namespace, allowed_lower)
                                 && allowed_chunk_ids.contains(hit.chunk.id.as_str())
+                                && as_of_cutoff
+                                    .is_none_or(|cutoff| chunk_within_as_of(&hit.chunk, cutoff))
                             {
                                 collected.push(hit);
                             }
@@ -2612,11 +2624,22 @@ pub fn query_graph_scoped(
     req: &GraphQueryRequest,
     allowed_scopes: Option<&[String]>,
 ) -> anyhow::Result<GraphQueryResponse> {
+    query_graph_scoped_inner(paths, snapshot, chunks, req, allowed_scopes, None)
+}
+
+fn query_graph_scoped_inner(
+    paths: &StorePaths,
+    snapshot: &KnowledgeGraphSnapshot,
+    chunks: &[BrainChunk],
+    req: &GraphQueryRequest,
+    allowed_scopes: Option<&[String]>,
+    as_of_cutoff: Option<DateTime<Utc>>,
+) -> anyhow::Result<GraphQueryResponse> {
     let Some(scopes) = allowed_scopes else {
         return Ok(match normalize_graph_mode(&req.mode) {
             "local" => query_graph_local(snapshot, chunks, req),
             "global" => query_graph_global(snapshot, chunks, req),
-            _ => query_graph_hybrid(paths, snapshot, chunks, req),
+            _ => query_graph_hybrid_inner(paths, snapshot, chunks, req, None, as_of_cutoff),
         });
     };
 
@@ -2652,10 +2675,126 @@ pub fn query_graph_scoped(
             &scoped_chunks,
             req,
             Some(&effective_lower),
+            as_of_cutoff,
         ),
     };
 
     Ok(response)
+}
+
+fn parse_rfc3339_utc(raw: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(raw)
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
+}
+
+fn parse_as_of_upper_bound_utc(raw: &str) -> Option<DateTime<Utc>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(dt) = parse_rfc3339_utc(trimmed) {
+        return Some(dt);
+    }
+    NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
+        .ok()
+        .and_then(|d| d.and_hms_opt(23, 59, 59))
+        .map(|ndt| ndt.and_utc())
+}
+
+fn parse_chunk_created_at_utc(raw: &str) -> Option<DateTime<Utc>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(dt) = parse_rfc3339_utc(trimmed) {
+        return Some(dt);
+    }
+    NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
+        .ok()
+        .and_then(|d| d.and_hms_opt(0, 0, 0))
+        .map(|ndt| ndt.and_utc())
+}
+
+fn chunk_within_as_of(chunk: &BrainChunk, as_of_dt: DateTime<Utc>) -> bool {
+    parse_chunk_created_at_utc(&chunk.created_at).is_none_or(|chunk_dt| chunk_dt <= as_of_dt)
+}
+
+/// Executes a GraphRAG query (local, global, or hybrid/drift) at an optional
+/// point-in-time `as_of` ISO date/timestamp while enforcing fail-closed scope
+/// narrowing for Scoped Guest Tokens.
+///
+/// - When `as_of` is `Some(ts)`, filters the snapshot via
+///   `crate::graphrag::temporal::filter_snapshot_as_of` before running scoped retrieval.
+/// - When `as_of` is `None`, suppresses edges marked `FactStatus::Superseded` by
+///   `crate::graphrag::temporal::analyze_bitemporal_graph` so current queries prioritize
+///   current truth over outdated superseded beliefs.
+pub fn query_graph_as_of(
+    paths: &StorePaths,
+    snapshot: &KnowledgeGraphSnapshot,
+    chunks: &[BrainChunk],
+    req: &GraphQueryRequest,
+    as_of: Option<&str>,
+    allowed_scopes: Option<&[String]>,
+) -> anyhow::Result<GraphQueryResponse> {
+    match as_of.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(ts) => {
+            let effective_snapshot = filter_snapshot_as_of(snapshot, ts)?;
+            let as_of_cutoff = parse_as_of_upper_bound_utc(ts);
+            if let Some(cutoff) = as_of_cutoff {
+                let effective_chunks: Vec<BrainChunk> = chunks
+                    .iter()
+                    .filter(|chunk| chunk_within_as_of(chunk, cutoff))
+                    .cloned()
+                    .collect();
+                query_graph_scoped_inner(
+                    paths,
+                    &effective_snapshot,
+                    &effective_chunks,
+                    req,
+                    allowed_scopes,
+                    Some(cutoff),
+                )
+            } else {
+                query_graph_scoped_inner(
+                    paths,
+                    &effective_snapshot,
+                    chunks,
+                    req,
+                    allowed_scopes,
+                    None,
+                )
+            }
+        }
+        None => {
+            let analysis = analyze_bitemporal_graph(snapshot);
+            let superseded_ids: HashSet<&str> = analysis
+                .facts
+                .iter()
+                .filter(|fact| matches!(fact.status, FactStatus::Superseded))
+                .map(|fact| fact.edge_id.as_str())
+                .collect();
+
+            if superseded_ids.is_empty() {
+                query_graph_scoped(paths, snapshot, chunks, req, allowed_scopes)
+            } else {
+                let effective_snapshot = KnowledgeGraphSnapshot {
+                    version: snapshot.version,
+                    built_at: snapshot.built_at.clone(),
+                    entities: snapshot.entities.clone(),
+                    edges: snapshot
+                        .edges
+                        .iter()
+                        .filter(|edge| !superseded_ids.contains(edge.id.as_str()))
+                        .cloned()
+                        .collect(),
+                    claims: snapshot.claims.clone(),
+                    communities: snapshot.communities.clone(),
+                };
+                query_graph_scoped(paths, &effective_snapshot, chunks, req, allowed_scopes)
+            }
+        }
+    }
 }
 
 fn saturated_ratio(count: usize, saturation: u32) -> f64 {
@@ -5085,5 +5224,546 @@ mod tests {
             .supporting_chunks
             .iter()
             .all(|h| h.chunk.namespace == "beta"));
+    }
+
+    fn bitemporal_graph_and_chunks() -> (KnowledgeGraphSnapshot, Vec<BrainChunk>) {
+        let mut c_jan = make_chunk(
+            "c-bt-jan",
+            "alpha",
+            "AlphaService Storage Q1",
+            "AlphaService uses LegacyPostgres for primary analytics storage and implements TelemetryApi.",
+        );
+        c_jan.created_at = "2026-01-10T00:00:00Z".to_string();
+
+        let mut c_jun = make_chunk(
+            "c-bt-jun",
+            "alpha",
+            "AlphaService Storage Q2 Migration",
+            "AlphaService migrated from LegacyPostgres and now uses ModernSqlite for primary analytics storage.",
+        );
+        c_jun.created_at = "2026-06-15T00:00:00Z".to_string();
+
+        let mut c_undated = make_chunk(
+            "c-bt-undated",
+            "alpha",
+            "AlphaService Core Architecture",
+            "AlphaService core architecture overview without timestamp metadata.",
+        );
+        c_undated.created_at = String::new();
+
+        let mut c_beta = make_chunk(
+            "c-bt-beta",
+            "beta",
+            "BetaVault Q1 Secret Note",
+            "BetaVault stores private beta credentials for AlphaService partners.",
+        );
+        c_beta.created_at = "2026-01-15T00:00:00Z".to_string();
+
+        let chunks = vec![c_jan, c_jun, c_undated, c_beta];
+
+        let mut e_alpha = make_entity(
+            "e-bt-alpha",
+            "AlphaService",
+            EntityType::Project,
+            "alpha",
+            &["c-bt-jan", "c-bt-jun", "c-bt-undated"],
+            0.55,
+            Some(0),
+        );
+        e_alpha.first_seen = "2026-01-10T00:00:00Z".to_string();
+        e_alpha.last_seen = "2026-06-15T00:00:00Z".to_string();
+
+        let mut e_old = make_entity(
+            "e-bt-old",
+            "LegacyPostgres",
+            EntityType::Tool,
+            "alpha",
+            &["c-bt-jan"],
+            0.40,
+            Some(0),
+        );
+        e_old.first_seen = "2026-01-10T00:00:00Z".to_string();
+        e_old.last_seen = "2026-01-10T00:00:00Z".to_string();
+
+        let mut e_new = make_entity(
+            "e-bt-new",
+            "ModernSqlite",
+            EntityType::Tool,
+            "alpha",
+            &["c-bt-jun"],
+            0.45,
+            Some(0),
+        );
+        e_new.first_seen = "2026-06-15T00:00:00Z".to_string();
+        e_new.last_seen = "2026-06-15T00:00:00Z".to_string();
+
+        let mut e_api = make_entity(
+            "e-bt-api",
+            "TelemetryApi",
+            EntityType::Symbol,
+            "alpha",
+            &["c-bt-jan"],
+            0.35,
+            Some(0),
+        );
+        e_api.first_seen = "2026-01-10T00:00:00Z".to_string();
+        e_api.last_seen = "2026-01-10T00:00:00Z".to_string();
+
+        let mut e_owner_a = make_entity(
+            "e-bt-owner-a",
+            "TeamAlpha",
+            EntityType::Organization,
+            "alpha",
+            &["c-bt-jun"],
+            0.30,
+            Some(0),
+        );
+        e_owner_a.first_seen = "2026-06-15T00:00:00Z".to_string();
+        e_owner_a.last_seen = "2026-06-15T00:00:00Z".to_string();
+
+        let mut e_owner_b = make_entity(
+            "e-bt-owner-b",
+            "TeamBeta",
+            EntityType::Organization,
+            "alpha",
+            &["c-bt-jun"],
+            0.30,
+            Some(0),
+        );
+        e_owner_b.first_seen = "2026-06-15T04:00:00Z".to_string();
+        e_owner_b.last_seen = "2026-06-15T04:00:00Z".to_string();
+
+        let mut e_beta = make_entity(
+            "e-bt-beta",
+            "BetaVault",
+            EntityType::Project,
+            "beta",
+            &["c-bt-beta"],
+            0.50,
+            Some(1),
+        );
+        e_beta.first_seen = "2026-01-15T00:00:00Z".to_string();
+        e_beta.last_seen = "2026-01-15T00:00:00Z".to_string();
+
+        let edges = vec![
+            GraphEdge {
+                id: "edge-bt-uses-old".to_string(),
+                source_id: "e-bt-alpha".to_string(),
+                target_id: "e-bt-old".to_string(),
+                relation: "USES".to_string(),
+                weight: 2.0,
+                evidence: vec![
+                    "AlphaService uses LegacyPostgres for primary analytics storage.".to_string(),
+                ],
+                source_chunk_ids: vec!["c-bt-jan".to_string()],
+                first_seen: "2026-01-10T00:00:00Z".to_string(),
+                last_seen: "2026-01-10T00:00:00Z".to_string(),
+            },
+            GraphEdge {
+                id: "edge-bt-uses-new".to_string(),
+                source_id: "e-bt-alpha".to_string(),
+                target_id: "e-bt-new".to_string(),
+                relation: "USES".to_string(),
+                weight: 2.2,
+                evidence: vec![
+                    "AlphaService migrated from LegacyPostgres and now uses ModernSqlite."
+                        .to_string(),
+                ],
+                source_chunk_ids: vec!["c-bt-jun".to_string()],
+                first_seen: "2026-06-15T00:00:00Z".to_string(),
+                last_seen: "2026-06-15T00:00:00Z".to_string(),
+            },
+            GraphEdge {
+                id: "edge-bt-active-api".to_string(),
+                source_id: "e-bt-alpha".to_string(),
+                target_id: "e-bt-api".to_string(),
+                relation: "IMPLEMENTS".to_string(),
+                weight: 1.8,
+                evidence: vec!["AlphaService implements TelemetryApi.".to_string()],
+                source_chunk_ids: vec!["c-bt-jan".to_string()],
+                first_seen: "2026-01-10T00:00:00Z".to_string(),
+                last_seen: "2026-01-10T00:00:00Z".to_string(),
+            },
+            GraphEdge {
+                id: "edge-bt-disputed-a".to_string(),
+                source_id: "e-bt-alpha".to_string(),
+                target_id: "e-bt-owner-a".to_string(),
+                relation: "OWNED_BY".to_string(),
+                weight: 1.5,
+                evidence: vec!["AlphaService is owned by TeamAlpha.".to_string()],
+                source_chunk_ids: vec!["c-bt-jun".to_string()],
+                first_seen: "2026-06-15T00:00:00Z".to_string(),
+                last_seen: "2026-06-15T00:00:00Z".to_string(),
+            },
+            GraphEdge {
+                id: "edge-bt-disputed-b".to_string(),
+                source_id: "e-bt-alpha".to_string(),
+                target_id: "e-bt-owner-b".to_string(),
+                relation: "OWNED_BY".to_string(),
+                weight: 1.5,
+                evidence: vec!["AlphaService is owned by TeamBeta instead of TeamAlpha.".to_string()],
+                source_chunk_ids: vec!["c-bt-jun".to_string()],
+                first_seen: "2026-06-15T04:00:00Z".to_string(),
+                last_seen: "2026-06-15T04:00:00Z".to_string(),
+            },
+            GraphEdge {
+                id: "edge-bt-beta-link".to_string(),
+                source_id: "e-bt-beta".to_string(),
+                target_id: "e-bt-alpha".to_string(),
+                relation: "USES".to_string(),
+                weight: 1.9,
+                evidence: vec!["BetaVault stores private beta credentials.".to_string()],
+                source_chunk_ids: vec!["c-bt-beta".to_string()],
+                first_seen: "2026-01-15T00:00:00Z".to_string(),
+                last_seen: "2026-01-15T00:00:00Z".to_string(),
+            },
+        ];
+
+        let claims = vec![
+            GraphClaim {
+                id: "cl-bt-jan".to_string(),
+                subject_id: "e-bt-alpha".to_string(),
+                predicate: "USES".to_string(),
+                object_text: "LegacyPostgres".to_string(),
+                confidence: 0.90,
+                source_chunk_id: "c-bt-jan".to_string(),
+                timestamp: "2026-01-10T00:00:00Z".to_string(),
+            },
+            GraphClaim {
+                id: "cl-bt-jun".to_string(),
+                subject_id: "e-bt-alpha".to_string(),
+                predicate: "USES".to_string(),
+                object_text: "ModernSqlite".to_string(),
+                confidence: 0.95,
+                source_chunk_id: "c-bt-jun".to_string(),
+                timestamp: "2026-06-15T00:00:00Z".to_string(),
+            },
+        ];
+
+        let communities = vec![
+            GraphCommunity {
+                id: 0,
+                level: 0,
+                title: "AlphaService Storage Stack".to_string(),
+                summary_en: "AlphaService analytics storage and telemetry API.".to_string(),
+                summary_th: "ระบบจัดเก็บข้อมูลและ TelemetryApi ของ AlphaService".to_string(),
+                entity_ids: vec![
+                    "e-bt-alpha".to_string(),
+                    "e-bt-old".to_string(),
+                    "e-bt-new".to_string(),
+                    "e-bt-api".to_string(),
+                    "e-bt-owner-a".to_string(),
+                    "e-bt-owner-b".to_string(),
+                ],
+                top_entities: vec![
+                    "AlphaService".to_string(),
+                    "LegacyPostgres".to_string(),
+                    "TelemetryApi".to_string(),
+                ],
+                top_relations: vec!["USES".to_string(), "IMPLEMENTS".to_string()],
+                key_findings: vec!["AlphaService evolved its storage backend".to_string()],
+                density: 0.75,
+                rank_score: 0.90,
+            },
+            GraphCommunity {
+                id: 1,
+                level: 0,
+                title: "BetaVault Private Cluster".to_string(),
+                summary_en: "BetaVault stores private beta credentials.".to_string(),
+                summary_th: "BetaVault จัดเก็บข้อมูลลับในเนมสเปซ beta".to_string(),
+                entity_ids: vec!["e-bt-beta".to_string()],
+                top_entities: vec!["BetaVault".to_string()],
+                top_relations: vec!["USES".to_string()],
+                key_findings: vec!["BetaVault credentials are private to beta".to_string()],
+                density: 0.80,
+                rank_score: 0.85,
+            },
+        ];
+
+        let snapshot = KnowledgeGraphSnapshot {
+            version: 1,
+            built_at: "2026-06-20T00:00:00Z".to_string(),
+            entities: vec![e_alpha, e_old, e_new, e_api, e_owner_a, e_owner_b, e_beta],
+            edges,
+            claims,
+            communities,
+        };
+
+        (snapshot, chunks)
+    }
+
+    #[test]
+    fn test_query_graph_as_of_returns_historical_vs_current_truth() {
+        let tmp = TempDir::new().expect("temp dir");
+        let paths = StorePaths::from_root(tmp.path().to_path_buf());
+        paths.ensure_dirs().expect("ensure dirs");
+
+        let (snapshot, chunks) = bitemporal_graph_and_chunks();
+        let jsonl = chunks
+            .iter()
+            .map(|chunk| serde_json::to_string(chunk).expect("serialize chunk"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(
+            crate::brain::ingest::chunks_file(&paths),
+            format!("{jsonl}\n"),
+        )
+        .expect("write chunks.jsonl");
+        crate::rag::index_brain(&paths).expect("index chunks");
+
+        for mode in ["local", "hybrid"] {
+            let req = GraphQueryRequest {
+                query: "AlphaService storage architecture".to_string(),
+                mode: mode.to_string(),
+                top_k: 10,
+                max_hops: 2,
+                namespace: Some("alpha".to_string()),
+                max_context_tokens: 2048,
+            };
+
+            let historical = query_graph_as_of(
+                &paths,
+                &snapshot,
+                &chunks,
+                &req,
+                Some("2026-03-01"),
+                None,
+            )
+            .expect("historical as_of query succeeds");
+
+            assert!(
+                historical
+                    .subgraph_edges
+                    .iter()
+                    .any(|e| e.id == "edge-bt-uses-old"),
+                "historical {mode} query should retain January USES edge"
+            );
+            assert!(
+                historical
+                    .subgraph_edges
+                    .iter()
+                    .all(|e| e.id != "edge-bt-uses-new"),
+                "historical {mode} query must exclude future June edge"
+            );
+            assert!(
+                historical
+                    .matched_entities
+                    .iter()
+                    .all(|e| e.id != "e-bt-new"),
+                "historical {mode} query must exclude future ModernSqlite entity"
+            );
+            assert!(
+                historical
+                    .supporting_chunks
+                    .iter()
+                    .all(|hit| hit.chunk.id != "c-bt-jun"),
+                "historical {mode} query must exclude future June chunk"
+            );
+            assert!(
+                historical
+                    .supporting_chunks
+                    .iter()
+                    .any(|hit| hit.chunk.id == "c-bt-undated"),
+                "historical {mode} query should safely keep undated chunks"
+            );
+
+            let current = query_graph_as_of(&paths, &snapshot, &chunks, &req, None, None)
+                .expect("current truth query succeeds");
+
+            assert!(
+                current
+                    .subgraph_edges
+                    .iter()
+                    .any(|e| e.id == "edge-bt-uses-new"),
+                "current {mode} query should return active June USES edge"
+            );
+            assert!(
+                current
+                    .subgraph_edges
+                    .iter()
+                    .all(|e| e.id != "edge-bt-uses-old"),
+                "current {mode} query should suppress superseded January edge"
+            );
+        }
+    }
+
+    #[test]
+    fn test_query_graph_as_of_none_suppresses_superseded_edges() {
+        let tmp = TempDir::new().expect("temp dir");
+        let paths = StorePaths::from_root(tmp.path().to_path_buf());
+        paths.ensure_dirs().expect("ensure dirs");
+
+        let (snapshot, chunks) = bitemporal_graph_and_chunks();
+        let analysis = analyze_bitemporal_graph(&snapshot);
+        assert!(
+            analysis
+                .facts
+                .iter()
+                .any(|f| f.edge_id == "edge-bt-uses-old"
+                    && matches!(f.status, FactStatus::Superseded)),
+            "fixture must produce a Superseded fact for edge-bt-uses-old"
+        );
+        assert!(
+            analysis
+                .facts
+                .iter()
+                .any(|f| f.edge_id == "edge-bt-disputed-a"
+                    && matches!(f.status, FactStatus::Disputed))
+                && analysis
+                    .facts
+                    .iter()
+                    .any(|f| f.edge_id == "edge-bt-disputed-b"
+                        && matches!(f.status, FactStatus::Disputed)),
+            "fixture must produce Disputed facts for concurrent ownership edges"
+        );
+
+        let req = GraphQueryRequest {
+            query: "AlphaService LegacyPostgres ModernSqlite TelemetryApi TeamAlpha TeamBeta"
+                .to_string(),
+            mode: "local".to_string(),
+            top_k: 10,
+            max_hops: 2,
+            namespace: Some("alpha".to_string()),
+            max_context_tokens: 2048,
+        };
+
+        for as_of in [None, Some(""), Some("   ")] {
+            let resp = query_graph_as_of(&paths, &snapshot, &chunks, &req, as_of, None)
+                .expect("current-truth query succeeds");
+
+            assert!(
+                resp.subgraph_edges
+                    .iter()
+                    .all(|e| e.id != "edge-bt-uses-old"),
+                "superseded edge must be suppressed for as_of={as_of:?}"
+            );
+            assert!(
+                resp.subgraph_edges
+                    .iter()
+                    .any(|e| e.id == "edge-bt-uses-new"),
+                "active replacement edge must remain for as_of={as_of:?}"
+            );
+            assert!(
+                resp.subgraph_edges
+                    .iter()
+                    .any(|e| e.id == "edge-bt-active-api"),
+                "unrelated active edge must remain for as_of={as_of:?}"
+            );
+            assert!(
+                resp.subgraph_edges
+                    .iter()
+                    .any(|e| e.id == "edge-bt-disputed-a")
+                    && resp
+                        .subgraph_edges
+                        .iter()
+                        .any(|e| e.id == "edge-bt-disputed-b"),
+                "disputed edges must remain for as_of={as_of:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_query_graph_as_of_enforces_guest_scopes_and_rejects_bad_date() {
+        let tmp = TempDir::new().expect("temp dir");
+        let paths = StorePaths::from_root(tmp.path().to_path_buf());
+        paths.ensure_dirs().expect("ensure dirs");
+
+        let (snapshot, chunks) = bitemporal_graph_and_chunks();
+        let jsonl = chunks
+            .iter()
+            .map(|chunk| serde_json::to_string(chunk).expect("serialize chunk"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(
+            crate::brain::ingest::chunks_file(&paths),
+            format!("{jsonl}\n"),
+        )
+        .expect("write chunks.jsonl");
+        crate::rag::index_brain(&paths).expect("index chunks");
+
+        let alpha_scopes = ["alpha".to_string()];
+
+        // 1. Scoped historical query isolates alpha AND enforces the as_of upper bound.
+        let scoped_req = GraphQueryRequest {
+            query: "AlphaService BetaVault ModernSqlite".to_string(),
+            mode: "hybrid".to_string(),
+            top_k: 10,
+            max_hops: 2,
+            namespace: None,
+            max_context_tokens: 2048,
+        };
+        let scoped_resp = query_graph_as_of(
+            &paths,
+            &snapshot,
+            &chunks,
+            &scoped_req,
+            Some("2026-03-01"),
+            Some(&alpha_scopes),
+        )
+        .expect("scoped as_of query succeeds");
+
+        assert!(scoped_resp
+            .matched_entities
+            .iter()
+            .all(|e| e.id != "e-bt-beta" && e.id != "e-bt-new"));
+        assert!(scoped_resp
+            .subgraph_edges
+            .iter()
+            .all(|e| e.id != "edge-bt-beta-link" && e.id != "edge-bt-uses-new"));
+        assert!(scoped_resp
+            .supporting_chunks
+            .iter()
+            .all(|hit| hit.chunk.namespace.eq_ignore_ascii_case("alpha")
+                && hit.chunk.id != "c-bt-jun"));
+        assert!(!scoped_resp.packed_context.text.contains("BetaVault"));
+        assert!(!scoped_resp.packed_context.text.contains("ModernSqlite"));
+
+        // 2. Unauthorized namespace fails closed even with a valid as_of date.
+        let forbidden_req = GraphQueryRequest {
+            query: "BetaVault".to_string(),
+            mode: "local".to_string(),
+            namespace: Some("beta".to_string()),
+            ..GraphQueryRequest::default()
+        };
+        assert!(query_graph_as_of(
+            &paths,
+            &snapshot,
+            &chunks,
+            &forbidden_req,
+            Some("2026-03-01"),
+            Some(&alpha_scopes),
+        )
+        .is_err());
+
+        // 3. Empty guest scopes fail closed to an empty response.
+        let empty_scopes: &[String] = &[];
+        let empty_resp = query_graph_as_of(
+            &paths,
+            &snapshot,
+            &chunks,
+            &scoped_req,
+            Some("2026-03-01"),
+            Some(empty_scopes),
+        )
+        .expect("empty scopes fail closed cleanly");
+        assert!(empty_resp.matched_entities.is_empty());
+        assert!(empty_resp.subgraph_edges.is_empty());
+        assert!(empty_resp.supporting_chunks.is_empty());
+
+        // 4. Malformed / NUL as_of dates are rejected with Err.
+        for bad_date in ["not-a-date", "2026-13-45", "2026-03-01\0"] {
+            assert!(
+                query_graph_as_of(
+                    &paths,
+                    &snapshot,
+                    &chunks,
+                    &scoped_req,
+                    Some(bad_date),
+                    Some(&alpha_scopes),
+                )
+                .is_err(),
+                "invalid as_of '{bad_date:?}' must be rejected"
+            );
+        }
     }
 }

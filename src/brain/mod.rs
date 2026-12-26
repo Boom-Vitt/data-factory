@@ -1,5 +1,6 @@
 pub mod blackboard;
 pub mod chunker;
+pub mod consolidate;
 pub mod exclude;
 pub mod export_noseknows;
 pub mod ingest;
@@ -14,6 +15,11 @@ pub use blackboard::{
     blackboard_path, list_blackboard, list_blackboard_scoped, post_blackboard,
     prune_expired_blackboard, resolve_blackboard_entry, BlackboardEntry, BlackboardKind,
     BlackboardPostRequest,
+};
+pub use consolidate::{
+    compute_memory_retention, consolidate_memories_sleep, load_mined_skills,
+    mine_procedural_skills, save_mined_skills, skills_file_path, ConsolidatedCard,
+    ConsolidationConfig, ConsolidationReport, RetentionScore, SkillPlaybook,
 };
 pub use exclude::{
     add_excluded_folder, is_path_excluded, list_excluded_folders, purge_excluded_from_brain,

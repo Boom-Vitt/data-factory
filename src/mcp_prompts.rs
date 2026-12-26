@@ -1,11 +1,12 @@
 //! MCP Prompts support (`prompts/list`, `prompts/get`) for PanyaForge Second Brain & GraphRAG.
 //!
-//! Exposes 10 pre-hydrated slash-prompts so any connected AI client (Claude Code, Codex,
+//! Exposes 12 pre-hydrated slash-prompts so any connected AI client (Claude Code, Codex,
 //! Cursor, Antigravity, Gemini CLI) receives live local Second Brain memories, Hybrid RAG
 //! citations, Knowledge Graph reasoning subgraphs, hardware-aware fine-tuning plans,
 //! cross-AI project handoff briefings, daily Second Brain digests, instant error-grounded
 //! debugging contexts, Obsidian Markdown knowledge synthesis notes with Mermaid visuals,
-//! scoped session-start briefings with quote-drift checks, and interactive learned-rule reviews.
+//! scoped session-start briefings with quote-drift checks, interactive learned-rule reviews,
+//! bi-temporal belief contradiction audits, and dry-run sleep consolidation + skill reviews.
 
 use crate::brain::learn::{export_drafts_review_markdown, list_pending_drafts, DraftKind};
 use crate::brain::start::{
@@ -18,12 +19,14 @@ use crate::brain::types::{
     MemoryKind, MemoryRecallHit, RagQueryRequest, RagQueryResponse, RecallQuery, RetrievalMode,
 };
 use crate::brain::{
-    brain_overview, build_timeline, list_memories, load_chunks, load_documents, recall,
+    brain_overview, build_timeline, consolidate_memories_sleep, list_memories, load_chunks,
+    load_documents, mine_procedural_skills, recall, ConsolidationConfig, ConsolidationReport,
+    RetentionScore, SkillPlaybook,
 };
 use crate::bridge::datasets::recommended_paradigm;
 use crate::config::{truncate_chars, StorePaths};
 use crate::graphrag::graph::{export_subgraph_mermaid, load_graph};
-use crate::graphrag::query_graphrag;
+use crate::graphrag::{graph_bitemporal_report, query_graphrag, FactStatus};
 use crate::hardware::detect_hardware;
 use crate::rag::query_rag;
 use crate::types::HardwareInfo;
@@ -41,6 +44,8 @@ const PROMPT_DEBUG_WITH_BRAIN: &str = "debug-with-brain";
 const PROMPT_OBSIDIAN_KNOWLEDGE_SYNTHESIS: &str = "obsidian-knowledge-synthesis";
 const PROMPT_SESSION_START_BRIEFING: &str = "session-start-briefing";
 const PROMPT_REVIEW_LEARNED_RULES: &str = "review-learned-rules";
+const PROMPT_RESOLVE_BELIEF_CONTRADICTIONS: &str = "resolve-belief-contradictions";
+const PROMPT_SLEEP_CONSOLIDATION_REVIEW: &str = "sleep-consolidation-review";
 
 const DEFAULT_BUDGET_TOKENS: usize = 2_048;
 const DEFAULT_COMPACT_PROMPT_TOKENS: usize = 600;
@@ -64,6 +69,11 @@ const MAX_DEBUG_BUG_MEMORIES: usize = 8;
 const MAX_DEBUG_DECISIONS: usize = 6;
 const MAX_DEBUG_RAG_HITS: usize = 8;
 const MAX_DEBUG_FILES: usize = 12;
+const MAX_BELIEF_CONTRADICTIONS: usize = 20;
+const MAX_SUPERSEDED_FACTS: usize = 20;
+const MAX_CONSOLIDATED_CARDS: usize = 12;
+const MAX_STALE_CANDIDATES: usize = 15;
+const MAX_MINED_SKILLS: usize = 10;
 const SNIPPET_CHARS: usize = 220;
 const SHORT_SNIPPET_CHARS: usize = 140;
 
@@ -73,7 +83,7 @@ enum PromptLang {
     Th,
 }
 
-/// Return the MCP `prompts/list` payload advertising all 10 PanyaForge Second Brain &
+/// Return the MCP `prompts/list` payload advertising all 12 PanyaForge Second Brain &
 /// GraphRAG workflow prompts.
 pub fn prompts_list() -> Value {
     json!({
@@ -267,6 +277,38 @@ pub fn prompts_list() -> Value {
                         "required": false
                     }
                 ]
+            },
+            {
+                "name": PROMPT_RESOLVE_BELIEF_CONTRADICTIONS,
+                "description": "Inspect bi-temporal Knowledge Graph contradictions and recently superseded facts so the user can review each conflict, preserve history, and confirm belief updates.",
+                "arguments": [
+                    {
+                        "name": "scope",
+                        "description": "Optional namespace/scope filter for bi-temporal belief analysis",
+                        "required": false
+                    },
+                    {
+                        "name": "lang",
+                        "description": "Prompt language: 'en' or 'th' (default: 'en', auto-detects Thai from scope when omitted)",
+                        "required": false
+                    }
+                ]
+            },
+            {
+                "name": PROMPT_SLEEP_CONSOLIDATION_REVIEW,
+                "description": "Run a dry-run sleep consolidation and procedural skill mining preview, presenting proposed distilled knowledge cards, stale decay candidates, and mined playbooks for user confirmation before committing.",
+                "arguments": [
+                    {
+                        "name": "scope",
+                        "description": "Optional namespace/scope filter for sleep consolidation and procedural skill mining",
+                        "required": false
+                    },
+                    {
+                        "name": "lang",
+                        "description": "Prompt language: 'en' or 'th' (default: 'en', auto-detects Thai from scope when omitted)",
+                        "required": false
+                    }
+                ]
             }
         ]
     })
@@ -280,7 +322,9 @@ const MAX_PROMPT_META_ARG_BYTES: usize = 256;
 fn max_arg_bytes_for_key(key: &str) -> usize {
     match key {
         "error" => MAX_PROMPT_ERROR_ARG_BYTES,
-        "namespace" | "lang" | "mode" | "dataset_format" | "window" => MAX_PROMPT_META_ARG_BYTES,
+        "namespace" | "scope" | "lang" | "mode" | "dataset_format" | "window" => {
+            MAX_PROMPT_META_ARG_BYTES
+        }
         _ => MAX_PROMPT_TEXT_ARG_BYTES,
     }
 }
@@ -340,8 +384,10 @@ pub fn get_prompt(
         PROMPT_OBSIDIAN_KNOWLEDGE_SYNTHESIS => build_obsidian_knowledge_synthesis(paths, args),
         PROMPT_SESSION_START_BRIEFING => build_session_start_briefing(paths, args),
         PROMPT_REVIEW_LEARNED_RULES => build_review_learned_rules(paths, args),
+        PROMPT_RESOLVE_BELIEF_CONTRADICTIONS => build_resolve_belief_contradictions(paths, args),
+        PROMPT_SLEEP_CONSOLIDATION_REVIEW => build_sleep_consolidation_review(paths, args),
         _ => Err(format!(
-            "unknown prompt '{name}'; available prompts: {PROMPT_SECOND_BRAIN_BRIEFING}, {PROMPT_GRAPHRAG_DEEP_DIVE}, {PROMPT_RAG_GROUNDED_ANSWER}, {PROMPT_FINETUNE_FROM_BRAIN}, {PROMPT_PROJECT_HANDOFF}, {PROMPT_DAILY_SECOND_BRAIN_DIGEST}, {PROMPT_DEBUG_WITH_BRAIN}, {PROMPT_OBSIDIAN_KNOWLEDGE_SYNTHESIS}, {PROMPT_SESSION_START_BRIEFING}, {PROMPT_REVIEW_LEARNED_RULES}"
+            "unknown prompt '{name}'; available prompts: {PROMPT_SECOND_BRAIN_BRIEFING}, {PROMPT_GRAPHRAG_DEEP_DIVE}, {PROMPT_RAG_GROUNDED_ANSWER}, {PROMPT_FINETUNE_FROM_BRAIN}, {PROMPT_PROJECT_HANDOFF}, {PROMPT_DAILY_SECOND_BRAIN_DIGEST}, {PROMPT_DEBUG_WITH_BRAIN}, {PROMPT_OBSIDIAN_KNOWLEDGE_SYNTHESIS}, {PROMPT_SESSION_START_BRIEFING}, {PROMPT_REVIEW_LEARNED_RULES}, {PROMPT_RESOLVE_BELIEF_CONTRADICTIONS}, {PROMPT_SLEEP_CONSOLIDATION_REVIEW}"
         )),
     };
     res.map_err(|err| crate::redact::redact(&err))
@@ -3992,6 +4038,745 @@ fn render_review_learned_rules(
     out
 }
 
+// ============================================================================
+// 11. resolve-belief-contradictions
+// ============================================================================
+
+fn build_resolve_belief_contradictions(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+) -> Result<Value, String> {
+    let scope = optional_str_arg(args, "scope")?;
+    let lang_raw = optional_str_arg(args, "lang")?;
+    let lang = match lang_raw.as_deref() {
+        Some(raw) => parse_lang(Some(raw))?,
+        None if scope.as_deref().is_some_and(contains_thai) => PromptLang::Th,
+        None => PromptLang::En,
+    };
+    let is_th = lang == PromptLang::Th;
+
+    let scope_slice: Option<&[String]> = scope.as_ref().map(std::slice::from_ref);
+    let analysis = graph_bitemporal_report(paths, scope_slice)
+        .map_err(|e| format!("failed to build bi-temporal belief report: {e}"))?;
+
+    let mut superseded_facts: Vec<_> = analysis
+        .facts
+        .iter()
+        .filter(|fact| {
+            fact.status == FactStatus::Superseded
+                || fact.superseded_by_edge_id.is_some()
+                || fact.valid_to.is_some()
+        })
+        .collect();
+    superseded_facts.sort_by(|a, b| {
+        b.valid_to
+            .as_deref()
+            .unwrap_or(&b.recorded_at)
+            .cmp(a.valid_to.as_deref().unwrap_or(&a.recorded_at))
+            .then_with(|| a.edge_id.cmp(&b.edge_id))
+    });
+
+    let scope_label = scope
+        .as_deref()
+        .unwrap_or(if is_th { "ทุกขอบเขต" } else { "all scopes" });
+    let mut out = String::with_capacity(2560);
+
+    if is_th {
+        let _ = writeln!(
+            out,
+            "# ตรวจสอบและคลี่คลายข้อขัดแย้งของความเชื่อแบบ Bi-Temporal (PanyaForge)"
+        );
+        let _ = writeln!(out, "- ขอบเขต (scope): `{scope_label}`");
+        let _ = writeln!(out, "- เวลาวิเคราะห์: `{}`", analysis.analyzed_at);
+        let _ = writeln!(
+            out,
+            "- ภาพรวมข้อเท็จจริง: ทั้งหมด **{}** · ใช้งานอยู่ **{}** · ถูกแทนที่แล้ว **{}** · มีข้อโต้แย้ง **{}** · ข้อขัดแย้งที่พบ **{}** คู่",
+            analysis.total_facts,
+            analysis.active_facts,
+            analysis.superseded_facts,
+            analysis.disputed_facts,
+            analysis.contradictions.len()
+        );
+        if analysis.total_facts == 0 && analysis.contradictions.is_empty() {
+            let _ = writeln!(out);
+            let _ = writeln!(
+                out,
+                "> ยังไม่พบข้อเท็จจริงหรือความสัมพันธ์แบบ Bi-Temporal ในขอบเขต `{scope_label}` — สามารถนำเข้าโน้ตและสร้างกราฟความรู้ก่อนแล้วจึงกลับมาตรวจสอบอีกครั้ง"
+            );
+        }
+    } else {
+        let _ = writeln!(
+            out,
+            "# Resolve Belief Contradictions & Bi-Temporal Audit (PanyaForge)"
+        );
+        let _ = writeln!(out, "- Scope: `{scope_label}`");
+        let _ = writeln!(out, "- Analyzed at: `{}`", analysis.analyzed_at);
+        let _ = writeln!(
+            out,
+            "- Fact snapshot: **{}** total · **{}** active · **{}** superseded · **{}** disputed · **{}** active contradictions",
+            analysis.total_facts,
+            analysis.active_facts,
+            analysis.superseded_facts,
+            analysis.disputed_facts,
+            analysis.contradictions.len()
+        );
+        if analysis.total_facts == 0 && analysis.contradictions.is_empty() {
+            let _ = writeln!(out);
+            let _ = writeln!(
+                out,
+                "> No bi-temporal graph facts or contradictions were found in scope `{scope_label}` yet. Ingest notes and build the Knowledge Graph before running a belief-revision audit."
+            );
+        }
+    }
+
+    let _ = writeln!(out);
+    if is_th {
+        let _ = writeln!(
+            out,
+            "## 1. ข้อขัดแย้งของความเชื่อที่ต้องตรวจสอบ (Active Contradictions)"
+        );
+    } else {
+        let _ = writeln!(out, "## 1. Active Belief Contradictions");
+    }
+    if analysis.contradictions.is_empty() {
+        if is_th {
+            let _ = writeln!(
+                out,
+                "_ไม่พบข้อขัดแย้งของความเชื่อในขอบเขต `{scope_label}` ในขณะนี้_"
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "_No active belief contradictions were detected in scope `{scope_label}`._"
+            );
+        }
+    } else {
+        for (idx, contradiction) in analysis
+            .contradictions
+            .iter()
+            .take(MAX_BELIEF_CONTRADICTIONS)
+            .enumerate()
+        {
+            let explanation = if is_th && !contradiction.explanation_th.trim().is_empty() {
+                compact_snippet(&contradiction.explanation_th, SNIPPET_CHARS)
+            } else {
+                compact_snippet(&contradiction.explanation_en, SNIPPET_CHARS)
+            };
+            if is_th {
+                let _ = writeln!(
+                    out,
+                    "{}. **{}** (`{}` · กลุ่มความสัมพันธ์: `{}` · แนวทางระบบ: `{}`)",
+                    idx + 1,
+                    compact_snippet(&contradiction.subject_name, 80),
+                    contradiction.id,
+                    contradiction.relation_family,
+                    contradiction.resolution
+                );
+                let _ = writeln!(
+                    out,
+                    "   - ความเชื่อเดิม: **{}** _(edge: `{}`)_",
+                    compact_snippet(&contradiction.older_target, 100),
+                    contradiction.older_edge_id
+                );
+                let _ = writeln!(
+                    out,
+                    "   - ความเชื่อใหม่: **{}** _(edge: `{}`)_",
+                    compact_snippet(&contradiction.newer_target, 100),
+                    contradiction.newer_edge_id
+                );
+                if !explanation.is_empty() {
+                    let _ = writeln!(out, "   - คำอธิบาย: {explanation}");
+                }
+            } else {
+                let _ = writeln!(
+                    out,
+                    "{}. **{}** (`{}` · relation family: `{}` · suggested resolution: `{}`)",
+                    idx + 1,
+                    compact_snippet(&contradiction.subject_name, 80),
+                    contradiction.id,
+                    contradiction.relation_family,
+                    contradiction.resolution
+                );
+                let _ = writeln!(
+                    out,
+                    "   - Older belief: **{}** _(edge: `{}`)_",
+                    compact_snippet(&contradiction.older_target, 100),
+                    contradiction.older_edge_id
+                );
+                let _ = writeln!(
+                    out,
+                    "   - Newer belief: **{}** _(edge: `{}`)_",
+                    compact_snippet(&contradiction.newer_target, 100),
+                    contradiction.newer_edge_id
+                );
+                if !explanation.is_empty() {
+                    let _ = writeln!(out, "   - Explanation: {explanation}");
+                }
+            }
+        }
+        if analysis.contradictions.len() > MAX_BELIEF_CONTRADICTIONS {
+            let extra = analysis.contradictions.len() - MAX_BELIEF_CONTRADICTIONS;
+            if is_th {
+                let _ = writeln!(
+                    out,
+                    "_...และอีก {extra} ข้อขัดแย้ง (จำกัดการแสดงผลไว้ที่ {MAX_BELIEF_CONTRADICTIONS} รายการแรก)_"
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "_...and {extra} more contradiction(s) omitted (showing first {MAX_BELIEF_CONTRADICTIONS})._"
+                );
+            }
+        }
+    }
+
+    let _ = writeln!(out);
+    if is_th {
+        let _ = writeln!(
+            out,
+            "## 2. ข้อเท็จจริงที่ถูกแทนที่ล่าสุด (Recently Superseded Facts)"
+        );
+    } else {
+        let _ = writeln!(out, "## 2. Recently Superseded Facts");
+    }
+    if superseded_facts.is_empty() {
+        if is_th {
+            let _ = writeln!(
+                out,
+                "_ยังไม่มีข้อเท็จจริงที่ถูกแทนที่ในขอบเขต `{scope_label}`_"
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "_No recently superseded facts recorded in scope `{scope_label}`._"
+            );
+        }
+    } else {
+        for fact in superseded_facts.iter().take(MAX_SUPERSEDED_FACTS) {
+            let valid_to = fact
+                .valid_to
+                .as_deref()
+                .unwrap_or(if is_th { "ถูกแทนที่" } else { "superseded" });
+            let mut line = format!(
+                "- **{}** —[`{}`]→ **{}** _(edge: `{}` · valid: `{}` → `{valid_to}` · conf: {:.2}",
+                compact_snippet(&fact.source_name, 70),
+                fact.relation,
+                compact_snippet(&fact.target_name, 70),
+                fact.edge_id,
+                fact.valid_from,
+                fact.confidence
+            );
+            if let Some(ref replaced_by) = fact.superseded_by_edge_id {
+                let _ = write!(line, " · superseded_by: `{replaced_by}`");
+            }
+            line.push_str(")_");
+            let _ = writeln!(out, "{line}");
+            if let Some(ev) = fact
+                .evidence
+                .iter()
+                .map(String::as_str)
+                .map(str::trim)
+                .find(|s| !s.is_empty())
+            {
+                let _ = writeln!(out, "  > \"{}\"", compact_snippet(ev, SHORT_SNIPPET_CHARS));
+            }
+        }
+        if superseded_facts.len() > MAX_SUPERSEDED_FACTS {
+            let extra = superseded_facts.len() - MAX_SUPERSEDED_FACTS;
+            if is_th {
+                let _ = writeln!(
+                    out,
+                    "_...และอีก {extra} ข้อเท็จจริงที่ถูกแทนที่ (แสดงสูงสุด {MAX_SUPERSEDED_FACTS} รายการ)_"
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "_...and {extra} more superseded fact(s) omitted (showing first {MAX_SUPERSEDED_FACTS})._"
+                );
+            }
+        }
+    }
+
+    let _ = writeln!(out);
+    if is_th {
+        let _ = writeln!(
+            out,
+            "## 3. ขั้นตอนการคลี่คลายข้อขัดแย้งกับผู้ใช้ (Belief Revision Protocol)"
+        );
+        let _ = writeln!(
+            out,
+            "1. พาผู้ใช้ตรวจสอบข้อขัดแย้งและข้อเท็จจริงที่ถูกแทนที่ทีละรายการ (หรือจัดกลุ่มตามหัวเรื่อง) โดยแสดงทั้งความเชื่อเดิม ความเชื่อใหม่ ช่วงเวลาที่ถูกต้อง (`valid_from` / `valid_to`) และหลักฐานอ้างอิง"
+        );
+        let _ = writeln!(
+            out,
+            "2. **ห้ามลบประวัติข้อเท็จจริงเก่าแบบเงียบๆ โดยเด็ดขาด (NEVER silently delete history!)** ระบบ Bi-Temporal ต้องเก็บประวัติเดิมไว้เพื่อการตรวจสอบย้อนหลังและ time-travel queries เสมอ"
+        );
+        let _ = writeln!(
+            out,
+            "3. ให้ผู้ใช้ตัดสินใจอย่างชัดเจนในแต่ละข้อขัดแย้ง: **ยืนยันการแทนที่ (Confirm superseding)** เพื่อให้ข้อเท็จจริงใหม่เป็นค่าปัจจุบันโดยเก็บประวัติเก่าไว้, **อัปเดตโน้ตหรือความทรงจำหลัก (Update authoritative note/memory)** ผ่าน `panyaforge_brain_remember` (ระบุ `supersedes` เมื่อแทนที่ความทรงจำเดิม) หรือแก้ไขโน้ตต้นฉบับ, หรือ **คงสถานะรอตรวจสอบ (Keep disputed)**"
+        );
+        let _ = writeln!(
+            out,
+            "4. ดำเนินการบันทึกหรือแก้ไขความทรงจำเฉพาะรายการที่ผู้ใช้ยืนยันชัดเจนเท่านั้น แล้วสรุปผลรายการที่ยืนยันการแทนที่ รายการที่อัปเดต และรายการที่ยังค้างอยู่เป็นภาษาไทยอย่างกระชับ"
+        );
+    } else {
+        let _ = writeln!(out, "## 3. Belief Revision Protocol");
+        let _ = writeln!(
+            out,
+            "1. Walk the user through each active contradiction and recently superseded fact (one item at a time or grouped by subject), showing both the older and newer beliefs, validity timestamps (`valid_from` / `valid_to`), and supporting evidence."
+        );
+        let _ = writeln!(
+            out,
+            "2. **NEVER silently delete history!** Preserve bi-temporal historical facts and superseded edges so past decisions remain auditable for time-travel queries."
+        );
+        let _ = writeln!(
+            out,
+            "3. For each conflict, ask the user to explicitly choose: **Confirm superseding** (accept the newer fact as authoritative while keeping the older fact archived as superseded), **Update the authoritative note or memory** (record the authoritative truth via `panyaforge_brain_remember` with `supersedes` when applicable, or edit the source note), or **Keep disputed / defer**."
+        );
+        let _ = writeln!(
+            out,
+            "4. Only write memory or note updates after explicit user confirmation, and finish with a concise summary of confirmed supersessions, updated authoritative memories, and remaining open conflicts."
+        );
+    }
+
+    let description = match lang {
+        PromptLang::En => {
+            "Bi-temporal belief contradiction audit listing active conflicts and recently superseded facts with a non-destructive user review protocol"
+        }
+        PromptLang::Th => {
+            "รายงานตรวจสอบข้อขัดแย้งของความเชื่อแบบ Bi-Temporal และข้อเท็จจริงที่ถูกแทนที่ล่าสุด พร้อมขั้นตอนการยืนยันร่วมกับผู้ใช้โดยไม่ลบประวัติเก่า"
+        }
+    };
+
+    Ok(prompt_response(description, out))
+}
+
+// ============================================================================
+// 12. sleep-consolidation-review
+// ============================================================================
+
+fn build_sleep_consolidation_review(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+) -> Result<Value, String> {
+    let scope = optional_str_arg(args, "scope")?;
+    let lang_raw = optional_str_arg(args, "lang")?;
+    let lang = match lang_raw.as_deref() {
+        Some(raw) => parse_lang(Some(raw))?,
+        None if scope.as_deref().is_some_and(contains_thai) => PromptLang::Th,
+        None => PromptLang::En,
+    };
+
+    let cfg = ConsolidationConfig {
+        scope: scope.clone(),
+        commit: false,
+        ..ConsolidationConfig::default()
+    };
+    let report = consolidate_memories_sleep(paths, &cfg)
+        .map_err(|e| format!("failed to run dry-run sleep consolidation: {e}"))?;
+
+    let scope_slice: Option<&[String]> = scope.as_ref().map(std::slice::from_ref);
+    let skills = mine_procedural_skills(paths, scope.as_deref(), scope_slice)
+        .map_err(|e| format!("failed to mine procedural skills: {e}"))?;
+
+    let text = render_sleep_consolidation_review(lang, scope.as_deref(), &report, &skills);
+
+    let description = match lang {
+        PromptLang::En => {
+            "Dry-run sleep consolidation and procedural skill mining review presenting proposed distilled knowledge cards, stale decay candidates, and playbooks before committing"
+        }
+        PromptLang::Th => {
+            "พรีวิวแบบ dry-run สำหรับการรวมความทรงจำ (Sleep Consolidation) และสกัดคู่มือทักษะ พร้อมการ์ดความรู้สังเคราะห์ รายการเริ่มเสื่อมตามเวลา และขั้นตอนยืนยันก่อนบันทึกจริง"
+        }
+    };
+
+    Ok(prompt_response(description, text))
+}
+
+fn render_sleep_consolidation_review(
+    lang: PromptLang,
+    scope: Option<&str>,
+    report: &ConsolidationReport,
+    skills: &[SkillPlaybook],
+) -> String {
+    let is_th = lang == PromptLang::Th;
+    let scope_label = scope.unwrap_or(if is_th { "ทุกขอบเขต" } else { "all scopes" });
+
+    let mut stale_candidates: Vec<&RetentionScore> = report
+        .retention_scores
+        .iter()
+        .filter(|score| score.stale_candidate)
+        .collect();
+    stale_candidates.sort_by(|a, b| {
+        a.retention
+            .total_cmp(&b.retention)
+            .then_with(|| b.age_days.total_cmp(&a.age_days))
+            .then_with(|| a.memory_id.cmp(&b.memory_id))
+    });
+
+    let is_empty = report.total_active_memories == 0
+        && report.cards.is_empty()
+        && stale_candidates.is_empty()
+        && skills.is_empty();
+    let mode_label = if report.dry_run { "dry-run" } else { "commit" };
+
+    let mut out = String::with_capacity(3072);
+
+    if is_th {
+        let _ = writeln!(
+            out,
+            "# ตรวจสอบแผนการรวมความทรงจำและสกัดทักษะ (Sleep Consolidation Review · PanyaForge)"
+        );
+        let _ = writeln!(out, "- ขอบเขต (scope): `{scope_label}`");
+        let _ = writeln!(
+            out,
+            "- โหมดการวิเคราะห์: `{mode_label}` (ยังไม่มีการแก้ไขคลังความทรงจำ) · สร้างเมื่อ `{}`",
+            report.generated_at
+        );
+        let _ = writeln!(
+            out,
+            "- ภาพรวม: ความทรงจำที่ใช้งานอยู่ **{}** · กลุ่มที่พบ **{}** · การ์ดความรู้ที่เสนอ **{}** · รายการเริ่มเสื่อม **{}** · คู่มือทักษะที่สกัดได้ **{}**",
+            report.total_active_memories,
+            report.clusters_found,
+            report.cards.len(),
+            report.stale_candidates_count,
+            skills.len()
+        );
+        if is_empty {
+            let _ = writeln!(out);
+            let _ = writeln!(
+                out,
+                "> ยังไม่มีความทรงจำที่ใช้งานอยู่ในขอบเขต `{scope_label}` สำหรับการรวมความทรงจำหรือสกัดทักษะ — สามารถเริ่มบันทึกความรู้ผ่าน `panyaforge_brain_remember` ก่อนแล้วจึงกลับมารันพรีวิวอีกครั้ง"
+            );
+        }
+    } else {
+        let _ = writeln!(
+            out,
+            "# Sleep Consolidation & Procedural Skill Review (PanyaForge)"
+        );
+        let _ = writeln!(out, "- Scope: `{scope_label}`");
+        let _ = writeln!(
+            out,
+            "- Preview mode: `{mode_label}` (no memories modified yet) · generated at `{}`",
+            report.generated_at
+        );
+        let _ = writeln!(
+            out,
+            "- Summary: **{}** active memories · **{}** clusters found · **{}** proposed cards · **{}** stale decay candidates · **{}** mined skill playbooks",
+            report.total_active_memories,
+            report.clusters_found,
+            report.cards.len(),
+            report.stale_candidates_count,
+            skills.len()
+        );
+        if is_empty {
+            let _ = writeln!(out);
+            let _ = writeln!(
+                out,
+                "> No active memories exist in scope `{scope_label}` to consolidate or mine yet. Save memories via `panyaforge_brain_remember` and revisit this dry-run review."
+            );
+        }
+    }
+
+    let _ = writeln!(out);
+    if is_th {
+        let _ = writeln!(
+            out,
+            "## 1. การ์ดความรู้สังเคราะห์ที่เสนอ (Proposed Distilled Knowledge Cards)"
+        );
+    } else {
+        let _ = writeln!(out, "## 1. Proposed Distilled Knowledge Cards");
+    }
+    if report.cards.is_empty() {
+        if is_th {
+            let _ = writeln!(
+                out,
+                "_ยังไม่มีกลุ่มความทรงจำที่เข้าเกณฑ์การรวมเป็นการ์ดความรู้ในขอบเขต `{scope_label}`_"
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "_No memory clusters met the consolidation threshold in scope `{scope_label}`._"
+            );
+        }
+    } else {
+        for (idx, card) in report.cards.iter().take(MAX_CONSOLIDATED_CARDS).enumerate() {
+            let title = if card.title.trim().is_empty() {
+                if is_th {
+                    "(ไม่มีชื่อการ์ด)"
+                } else {
+                    "(untitled card)"
+                }
+            } else {
+                card.title.trim()
+            };
+            let _ = writeln!(
+                out,
+                "{}. [{}] **{}** _(ns: `{}` · sources: {} · avg_sim: {:.2})_",
+                idx + 1,
+                card.kind.as_str(),
+                compact_snippet(title, 80),
+                card.namespace,
+                card.source_memory_ids.len(),
+                card.avg_similarity
+            );
+            if !card.tags.is_empty() {
+                let tags = card
+                    .tags
+                    .iter()
+                    .take(6)
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let _ = writeln!(out, "   - tags: `{tags}`");
+            }
+            if !card.source_memory_ids.is_empty() {
+                let mut ids = card
+                    .source_memory_ids
+                    .iter()
+                    .take(6)
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join("`, `");
+                if card.source_memory_ids.len() > 6 {
+                    let more = card.source_memory_ids.len() - 6;
+                    let _ = write!(ids, "` (+{more})");
+                } else {
+                    ids.push('`');
+                }
+                if is_th {
+                    let _ = writeln!(out, "   - ความทรงจำต้นทาง: `{ids}");
+                } else {
+                    let _ = writeln!(out, "   - Source memory IDs: `{ids}");
+                }
+            }
+            let snippet = compact_snippet(&card.content, SNIPPET_CHARS);
+            if !snippet.is_empty() {
+                let _ = writeln!(out, "   - {snippet}");
+            }
+        }
+        if report.cards.len() > MAX_CONSOLIDATED_CARDS {
+            let extra = report.cards.len() - MAX_CONSOLIDATED_CARDS;
+            if is_th {
+                let _ = writeln!(
+                    out,
+                    "_...และอีก {extra} การ์ดความรู้ (แสดงสูงสุด {MAX_CONSOLIDATED_CARDS} รายการ)_"
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "_...and {extra} more proposed card(s) omitted (showing first {MAX_CONSOLIDATED_CARDS})._"
+                );
+            }
+        }
+    }
+
+    let _ = writeln!(out);
+    if is_th {
+        let _ = writeln!(
+            out,
+            "## 2. ความทรงจำที่เริ่มเสื่อมตามเวลา (Stale Decay Candidates)"
+        );
+    } else {
+        let _ = writeln!(out, "## 2. Stale Decay Candidates");
+    }
+    if stale_candidates.is_empty() {
+        if is_th {
+            let _ = writeln!(
+                out,
+                "_ไม่พบความทรงจำที่ถูกจัดเป็นรายการเริ่มเสื่อมในขอบเขต `{scope_label}`_"
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "_No active memories are currently flagged as stale decay candidates in scope `{scope_label}`._"
+            );
+        }
+    } else {
+        for score in stale_candidates.iter().take(MAX_STALE_CANDIDATES) {
+            let pin_tag = if score.pinned { "[PINNED] " } else { "" };
+            let title = if score.title.trim().is_empty() {
+                score.memory_id.as_str()
+            } else {
+                score.title.trim()
+            };
+            if is_th {
+                let _ = writeln!(
+                    out,
+                    "- {pin_tag}[{}] **{}** _(id: `{}` · ns: `{}` · คงจำ: {:.0}% · อายุ: {:.1} วัน · เสถียรภาพ: {:.1} วัน)_",
+                    score.kind.as_str(),
+                    compact_snippet(title, 80),
+                    score.memory_id,
+                    score.namespace,
+                    score.retention * 100.0,
+                    score.age_days,
+                    score.stability_days
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "- {pin_tag}[{}] **{}** _(id: `{}` · ns: `{}` · retention: {:.0}% · age: {:.1}d · stability: {:.1}d)_",
+                    score.kind.as_str(),
+                    compact_snippet(title, 80),
+                    score.memory_id,
+                    score.namespace,
+                    score.retention * 100.0,
+                    score.age_days,
+                    score.stability_days
+                );
+            }
+        }
+        if stale_candidates.len() > MAX_STALE_CANDIDATES {
+            let extra = stale_candidates.len() - MAX_STALE_CANDIDATES;
+            if is_th {
+                let _ = writeln!(
+                    out,
+                    "_...และอีก {extra} รายการเริ่มเสื่อม (แสดงสูงสุด {MAX_STALE_CANDIDATES} รายการ)_"
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "_...and {extra} more stale candidate(s) omitted (showing first {MAX_STALE_CANDIDATES})._"
+                );
+            }
+        }
+    }
+
+    let _ = writeln!(out);
+    if is_th {
+        let _ = writeln!(
+            out,
+            "## 3. คู่มือขั้นตอนการทำงานที่สกัดได้ (Mined Procedural Skill Playbooks)"
+        );
+    } else {
+        let _ = writeln!(out, "## 3. Mined Procedural Skill Playbooks");
+    }
+    if skills.is_empty() {
+        if is_th {
+            let _ = writeln!(
+                out,
+                "_ยังไม่พบคู่มือขั้นตอนการทำงานที่เกิดซ้ำจนสกัดเป็น Skill Playbook ได้ในขอบเขต `{scope_label}`_"
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "_No recurring procedural skill playbooks were mined in scope `{scope_label}` yet._"
+            );
+        }
+    } else {
+        for (idx, skill) in skills.iter().take(MAX_MINED_SKILLS).enumerate() {
+            let _ = writeln!(
+                out,
+                "{}. **{}** _(id: `{}` · scope: `{}` · conf: {:.0}% · evidence: {} · updated: `{}`)_",
+                idx + 1,
+                compact_snippet(&skill.title, 80),
+                skill.id,
+                skill.scope,
+                skill.confidence * 100.0,
+                skill.evidence_memory_ids.len(),
+                skill.updated_at
+            );
+            if !skill.trigger_keywords.is_empty() {
+                let triggers = skill
+                    .trigger_keywords
+                    .iter()
+                    .take(8)
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join("`, `");
+                if is_th {
+                    let _ = writeln!(out, "   - คำกระตุ้น (triggers): `{triggers}`");
+                } else {
+                    let _ = writeln!(out, "   - Trigger keywords: `{triggers}`");
+                }
+            }
+            if !skill.steps.is_empty() {
+                if is_th {
+                    let _ = writeln!(out, "   - ขั้นตอนหลัก:");
+                } else {
+                    let _ = writeln!(out, "   - Steps:");
+                }
+                for (step_idx, step) in skill.steps.iter().take(5).enumerate() {
+                    let _ = writeln!(
+                        out,
+                        "     {}. {}",
+                        step_idx + 1,
+                        compact_snippet(step, SHORT_SNIPPET_CHARS)
+                    );
+                }
+            }
+            if !skill.pitfalls.is_empty() {
+                if is_th {
+                    let _ = writeln!(out, "   - ข้อควรระวัง (pitfalls):");
+                } else {
+                    let _ = writeln!(out, "   - Pitfalls:");
+                }
+                for pitfall in skill.pitfalls.iter().take(4) {
+                    let _ = writeln!(out, "     - {}", compact_snippet(pitfall, SHORT_SNIPPET_CHARS));
+                }
+            }
+        }
+        if skills.len() > MAX_MINED_SKILLS {
+            let extra = skills.len() - MAX_MINED_SKILLS;
+            if is_th {
+                let _ = writeln!(
+                    out,
+                    "_...และอีก {extra} คู่มือทักษะ (แสดงสูงสุด {MAX_MINED_SKILLS} รายการ)_"
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "_...and {extra} more mined playbook(s) omitted (showing first {MAX_MINED_SKILLS})._"
+                );
+            }
+        }
+    }
+
+    let _ = writeln!(out);
+    if is_th {
+        let _ = writeln!(
+            out,
+            "## 4. ขั้นตอนการยืนยันก่อนบันทึกจริง (User Confirmation Protocol)"
+        );
+        let _ = writeln!(
+            out,
+            "1. สรุปการ์ดความรู้สังเคราะห์ที่เสนอ รายการความทรงจำที่เริ่มเสื่อมตามเวลา และคู่มือทักษะที่สกัดได้ให้ผู้ใช้ตรวจสอบอย่างชัดเจน"
+        );
+        let _ = writeln!(
+            out,
+            "2. ให้ผู้ใช้ตรวจสอบและยืนยันว่า: (ก) การ์ดความรู้ใดควรบันทึกจริงและควรตั้ง `supersede_fragments` หรือไม่, (ข) รายการเริ่มเสื่อมใดควรปักหมุด/ทบทวนหรือเก็บเป็นประวัติ, และ (ค) คู่มือทักษะใดถูกต้องและควรเก็บไว้ใช้งาน"
+        );
+        let _ = writeln!(
+            out,
+            "3. **ห้ามเรียก `panyaforge_brain_consolidate(commit=true)` โดยไม่ได้รับการยืนยันอย่างชัดเจนจากผู้ใช้เด็ดขาด!** พรีวิวนี้รันในโหมด `dry-run` เท่านั้นและห้ามลบความทรงจำเดิมโดยพลการ"
+        );
+        let _ = writeln!(
+            out,
+            "4. เมื่อผู้ใช้ยืนยันชัดเจนแล้ว จึงเรียก `panyaforge_brain_consolidate(commit=true)` (ระบุ `scope` เดียวกันหากมีการกรอง) และรายงานรหัสการ์ดที่บันทึกสำเร็จอย่างกระชับเป็นภาษาไทย"
+        );
+    } else {
+        let _ = writeln!(out, "## 4. User Confirmation Protocol");
+        let _ = writeln!(
+            out,
+            "1. Present the proposed distilled knowledge cards, stale decay candidates, and mined procedural skill playbooks clearly for user review."
+        );
+        let _ = writeln!(
+            out,
+            "2. Ask the user to confirm: (a) which distilled cards should be committed and whether fragment memories should be superseded, (b) which stale candidates should be refreshed/pinned vs archived, and (c) which mined skill playbooks are accurate and worth keeping."
+        );
+        let _ = writeln!(
+            out,
+            "3. **NEVER call `panyaforge_brain_consolidate(commit=true)` without explicit user confirmation!** This preview ran in safe `dry-run` mode and must never silently delete or overwrite memories."
+        );
+        let _ = writeln!(
+            out,
+            "4. Only after explicit user approval, invoke `panyaforge_brain_consolidate(commit=true)` (preserving the reviewed `scope` if provided) and summarize the committed cards and remaining follow-ups concisely."
+        );
+    }
+
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4213,12 +4998,12 @@ mod tests {
     }
 
     #[test]
-    fn test_prompts_list_returns_all_ten_prompts_with_schemas() {
+    fn test_prompts_list_returns_all_twelve_prompts_with_schemas() {
         let payload = prompts_list();
         let prompts = payload["prompts"]
             .as_array()
             .expect("prompts_list must return {\"prompts\": [...]}");
-        assert_eq!(prompts.len(), 10);
+        assert_eq!(prompts.len(), 12);
 
         let names: Vec<&str> = prompts
             .iter()
@@ -4237,6 +5022,8 @@ mod tests {
                 "obsidian-knowledge-synthesis",
                 "session-start-briefing",
                 "review-learned-rules",
+                "resolve-belief-contradictions",
+                "sleep-consolidation-review",
             ]
         );
 
@@ -4286,6 +5073,16 @@ mod tests {
         assert_eq!(
             all_arg_names("review-learned-rules"),
             vec!["namespace", "lang"]
+        );
+        assert!(required_args("resolve-belief-contradictions").is_empty());
+        assert_eq!(
+            all_arg_names("resolve-belief-contradictions"),
+            vec!["scope", "lang"]
+        );
+        assert!(required_args("sleep-consolidation-review").is_empty());
+        assert_eq!(
+            all_arg_names("sleep-consolidation-review"),
+            vec!["scope", "lang"]
         );
     }
 
@@ -4756,6 +5553,8 @@ mod tests {
         assert!(unknown.contains(PROMPT_OBSIDIAN_KNOWLEDGE_SYNTHESIS));
         assert!(unknown.contains(PROMPT_SESSION_START_BRIEFING));
         assert!(unknown.contains(PROMPT_REVIEW_LEARNED_RULES));
+        assert!(unknown.contains(PROMPT_RESOLVE_BELIEF_CONTRADICTIONS));
+        assert!(unknown.contains(PROMPT_SLEEP_CONSOLIDATION_REVIEW));
     }
 
     #[test]
@@ -4905,6 +5704,40 @@ mod tests {
         assert!(r10_th_text.contains("# ตรวจสอบร่างกฎและบทเรียนที่เรียนรู้ (PanyaForge)"));
         assert!(r10_th_text.contains("ไม่มีร่างกฎหรือบทเรียนที่รอตรวจสอบ"));
         assert!(r10_th_text.contains("panyaforge_brain_review"));
+
+        let r11_en = get_prompt(&paths, PROMPT_RESOLVE_BELIEF_CONTRADICTIONS, &Map::new()).unwrap();
+        let r11_en_text = extract_prompt_text(&r11_en);
+        assert!(r11_en_text.contains("# Resolve Belief Contradictions & Bi-Temporal Audit (PanyaForge)"));
+        assert!(r11_en_text.contains("No active belief contradictions"));
+        assert!(r11_en_text.contains("NEVER silently delete history!"));
+
+        let r11_th = get_prompt(
+            &paths,
+            PROMPT_RESOLVE_BELIEF_CONTRADICTIONS,
+            &make_args(&[("lang", json!("th"))]),
+        )
+        .unwrap();
+        let r11_th_text = extract_prompt_text(&r11_th);
+        assert!(r11_th_text.contains("# ตรวจสอบและคลี่คลายข้อขัดแย้งของความเชื่อแบบ Bi-Temporal (PanyaForge)"));
+        assert!(r11_th_text.contains("ไม่พบข้อขัดแย้งของความเชื่อ"));
+        assert!(r11_th_text.contains("ห้ามลบประวัติข้อเท็จจริงเก่าแบบเงียบๆ"));
+
+        let r12_en = get_prompt(&paths, PROMPT_SLEEP_CONSOLIDATION_REVIEW, &Map::new()).unwrap();
+        let r12_en_text = extract_prompt_text(&r12_en);
+        assert!(r12_en_text.contains("# Sleep Consolidation & Procedural Skill Review (PanyaForge)"));
+        assert!(r12_en_text.contains("dry-run"));
+        assert!(r12_en_text.contains("panyaforge_brain_consolidate(commit=true)"));
+
+        let r12_th = get_prompt(
+            &paths,
+            PROMPT_SLEEP_CONSOLIDATION_REVIEW,
+            &make_args(&[("lang", json!("th"))]),
+        )
+        .unwrap();
+        let r12_th_text = extract_prompt_text(&r12_th);
+        assert!(r12_th_text.contains("# ตรวจสอบแผนการรวมความทรงจำและสกัดทักษะ (Sleep Consolidation Review · PanyaForge)"));
+        assert!(r12_th_text.contains("dry-run"));
+        assert!(r12_th_text.contains("panyaforge_brain_consolidate(commit=true)"));
     }
 
     fn write_test_drafts(paths: &StorePaths, drafts: &[LearningDraft]) {
@@ -5321,5 +6154,340 @@ mod tests {
         let review_sec_text = extract_prompt_text(&review_sec);
         assert!(review_sec_text.contains("[REDACTED]"));
         assert!(!review_sec_text.contains(secret_draft_tok));
+    }
+
+    #[test]
+    fn test_resolve_belief_contradictions_en_th_scope_and_safety() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        // 1. Empty store returns graceful EN & TH guidance with safety framing
+        let empty_en =
+            get_prompt(&paths, PROMPT_RESOLVE_BELIEF_CONTRADICTIONS, &Map::new()).unwrap();
+        let empty_en_text = extract_prompt_text(&empty_en);
+        assert!(empty_en_text.contains("PanyaForge Safety Notice"));
+        assert!(empty_en_text.contains("No bi-temporal graph facts or contradictions were found"));
+        assert!(empty_en_text.contains("NEVER silently delete history!"));
+
+        let empty_th = get_prompt(
+            &paths,
+            PROMPT_RESOLVE_BELIEF_CONTRADICTIONS,
+            &make_args(&[("lang", json!("th"))]),
+        )
+        .unwrap();
+        let empty_th_text = extract_prompt_text(&empty_th);
+        assert!(empty_th_text.contains("PanyaForge Safety Notice"));
+        assert!(empty_th_text.contains("ยังไม่พบข้อเท็จจริงหรือความสัมพันธ์แบบ Bi-Temporal"));
+        assert!(empty_th_text.contains("ห้ามลบประวัติข้อเท็จจริงเก่าแบบเงียบๆ"));
+
+        // 2. Seed a graph with competing bi-temporal edges + an embedded secret in evidence
+        let secret_token = "ghp_beliefsecret1234567890abcdefghijklmn";
+        let snapshot = KnowledgeGraphSnapshot {
+            version: 1,
+            built_at: "2026-12-26T12:00:00Z".to_string(),
+            entities: vec![
+                GraphEntity {
+                    id: "e-pf".to_string(),
+                    name: "PanyaForge".to_string(),
+                    canonical_key: "project:panyaforge".to_string(),
+                    entity_type: EntityType::Project,
+                    aliases: Vec::new(),
+                    description: "Local Second Brain".to_string(),
+                    namespaces: vec!["panyaforge".to_string(), "โปรเจกต์-ไทย".to_string()],
+                    source_doc_ids: vec!["doc-bt-1".to_string()],
+                    source_chunk_ids: vec!["chunk-bt-1".to_string()],
+                    mention_count: 4,
+                    degree: 2,
+                    pagerank: 0.5,
+                    community_id: Some(0),
+                    first_seen: "2026-01-01T00:00:00Z".to_string(),
+                    last_seen: "2026-12-26T12:00:00Z".to_string(),
+                },
+                GraphEntity {
+                    id: "e-sqlite".to_string(),
+                    name: "SQLite".to_string(),
+                    canonical_key: "tool:sqlite".to_string(),
+                    entity_type: EntityType::Tool,
+                    aliases: Vec::new(),
+                    description: "Legacy relational storage".to_string(),
+                    namespaces: vec!["panyaforge".to_string()],
+                    source_doc_ids: vec!["doc-bt-1".to_string()],
+                    source_chunk_ids: vec!["chunk-bt-1".to_string()],
+                    mention_count: 2,
+                    degree: 1,
+                    pagerank: 0.25,
+                    community_id: Some(0),
+                    first_seen: "2026-01-01T00:00:00Z".to_string(),
+                    last_seen: "2026-01-15T00:00:00Z".to_string(),
+                },
+                GraphEntity {
+                    id: "e-jsonl".to_string(),
+                    name: "AtomicJSONL".to_string(),
+                    canonical_key: "tool:atomicjsonl".to_string(),
+                    entity_type: EntityType::Tool,
+                    aliases: Vec::new(),
+                    description: "Pure Rust atomic JSONL persistence".to_string(),
+                    namespaces: vec!["panyaforge".to_string()],
+                    source_doc_ids: vec!["doc-bt-1".to_string()],
+                    source_chunk_ids: vec!["chunk-bt-1".to_string()],
+                    mention_count: 3,
+                    degree: 1,
+                    pagerank: 0.25,
+                    community_id: Some(0),
+                    first_seen: "2026-06-01T00:00:00Z".to_string(),
+                    last_seen: "2026-12-26T12:00:00Z".to_string(),
+                },
+            ],
+            edges: vec![
+                GraphEdge {
+                    id: "edge-bt-old".to_string(),
+                    source_id: "e-pf".to_string(),
+                    target_id: "e-sqlite".to_string(),
+                    relation: "uses".to_string(),
+                    weight: 1.0,
+                    evidence: vec![format!(
+                        "Early prototype used SQLite with token {secret_token}."
+                    )],
+                    source_chunk_ids: vec!["chunk-bt-1".to_string()],
+                    first_seen: "2026-01-01T00:00:00Z".to_string(),
+                    last_seen: "2026-01-15T00:00:00Z".to_string(),
+                },
+                GraphEdge {
+                    id: "edge-bt-new".to_string(),
+                    source_id: "e-pf".to_string(),
+                    target_id: "e-jsonl".to_string(),
+                    relation: "uses".to_string(),
+                    weight: 3.0,
+                    evidence: vec![
+                        "Production migrated from SQLite and replaced it with pure Rust AtomicJSONL."
+                            .to_string(),
+                    ],
+                    source_chunk_ids: vec!["chunk-bt-1".to_string()],
+                    first_seen: "2026-06-01T00:00:00Z".to_string(),
+                    last_seen: "2026-12-26T12:00:00Z".to_string(),
+                },
+            ],
+            claims: Vec::new(),
+            communities: Vec::new(),
+        };
+        save_graph(&paths, &snapshot).unwrap();
+
+        // Explicit EN (unscoped)
+        let en_res = get_prompt(
+            &paths,
+            PROMPT_RESOLVE_BELIEF_CONTRADICTIONS,
+            &make_args(&[("lang", json!("en"))]),
+        )
+        .unwrap();
+        let en_text = extract_prompt_text(&en_res);
+        assert!(en_text.contains("# Resolve Belief Contradictions & Bi-Temporal Audit (PanyaForge)"));
+        assert!(en_text.contains("**2** total"));
+        assert!(en_text.contains("SQLite"));
+        assert!(en_text.contains("AtomicJSONL"));
+        assert!(en_text.contains("edge-bt-old"));
+        assert!(en_text.contains("panyaforge_brain_remember"));
+        assert!(en_text.contains("NEVER silently delete history!"));
+        assert!(!en_text.contains(secret_token));
+
+        // Explicit TH with scope filter
+        let th_res = get_prompt(
+            &paths,
+            PROMPT_RESOLVE_BELIEF_CONTRADICTIONS,
+            &make_args(&[("scope", json!("panyaforge")), ("lang", json!("th"))]),
+        )
+        .unwrap();
+        let th_text = extract_prompt_text(&th_res);
+        assert!(th_text.contains("# ตรวจสอบและคลี่คลายข้อขัดแย้งของความเชื่อแบบ Bi-Temporal (PanyaForge)"));
+        assert!(th_text.contains("ขอบเขต (scope): `panyaforge`"));
+        assert!(th_text.contains("ห้ามลบประวัติข้อเท็จจริงเก่าแบบเงียบๆ"));
+
+        // Auto-detected Thai from Thai scope when lang is omitted
+        let auto_th = get_prompt(
+            &paths,
+            PROMPT_RESOLVE_BELIEF_CONTRADICTIONS,
+            &make_args(&[("scope", json!("โปรเจกต์-ไทย"))]),
+        )
+        .unwrap();
+        assert!(extract_prompt_text(&auto_th)
+            .contains("# ตรวจสอบและคลี่คลายข้อขัดแย้งของความเชื่อแบบ Bi-Temporal (PanyaForge)"));
+
+        // Secret redaction via prompt_response
+        let sec_res = get_prompt(
+            &paths,
+            PROMPT_RESOLVE_BELIEF_CONTRADICTIONS,
+            &make_args(&[("scope", json!(format!("audit-{secret_token}")))]),
+        )
+        .unwrap();
+        let sec_text = extract_prompt_text(&sec_res);
+        assert!(sec_text.contains("[REDACTED]"));
+        assert!(!sec_text.contains(secret_token));
+
+        // Invalid lang and NUL-byte rejections
+        assert!(get_prompt(
+            &paths,
+            PROMPT_RESOLVE_BELIEF_CONTRADICTIONS,
+            &make_args(&[("lang", json!("fr"))]),
+        )
+        .is_err());
+
+        for (prompt_name, args) in [
+            ("resolve-belief-contradictions\0bad", Map::new()),
+            (
+                PROMPT_RESOLVE_BELIEF_CONTRADICTIONS,
+                make_args(&[("scope", json!("ns\0bad"))]),
+            ),
+            (
+                PROMPT_RESOLVE_BELIEF_CONTRADICTIONS,
+                make_args(&[("lang", json!("en\0"))]),
+            ),
+        ] {
+            let err = get_prompt(&paths, prompt_name, &args).unwrap_err();
+            assert!(err.contains("NUL"), "expected NUL rejection, got: {err}");
+        }
+    }
+
+    #[test]
+    fn test_sleep_consolidation_review_en_th_dry_run_and_safety() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        // 1. Empty store returns graceful EN & TH dry-run preview with confirmation guardrail
+        let empty_en =
+            get_prompt(&paths, PROMPT_SLEEP_CONSOLIDATION_REVIEW, &Map::new()).unwrap();
+        let empty_en_text = extract_prompt_text(&empty_en);
+        assert!(empty_en_text.contains("PanyaForge Safety Notice"));
+        assert!(empty_en_text.contains("No active memories exist in scope"));
+        assert!(empty_en_text.contains("dry-run"));
+        assert!(empty_en_text.contains("panyaforge_brain_consolidate(commit=true)"));
+
+        let empty_th = get_prompt(
+            &paths,
+            PROMPT_SLEEP_CONSOLIDATION_REVIEW,
+            &make_args(&[("lang", json!("th"))]),
+        )
+        .unwrap();
+        let empty_th_text = extract_prompt_text(&empty_th);
+        assert!(empty_th_text.contains("PanyaForge Safety Notice"));
+        assert!(empty_th_text.contains("ยังไม่มีความทรงจำที่ใช้งานอยู่ในขอบเขต"));
+        assert!(empty_th_text.contains("panyaforge_brain_consolidate(commit=true)"));
+
+        // 2. Seed related memories (including procedural/bug-fix items + a secret token)
+        let secret_key = "sk-proj-sleepconsolidationsecret1234567890";
+        for (idx, body) in [
+            format!(
+                "Step 1: run atomic_write before persisting brain JSONL store. Never log {secret_key}."
+            ),
+            "Step 1: run atomic_write and verify JSONL integrity after saving Second Brain store."
+                .to_string(),
+            "Step 1: run atomic_write for Second Brain JSONL persistence; pitfall: avoid partial writes."
+                .to_string(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            remember(
+                &paths,
+                RememberRequest {
+                    content: body,
+                    title: Some(format!("Atomic JSONL persistence note #{idx}")),
+                    kind: Some(MemoryKind::Procedural),
+                    namespace: Some("panyaforge".to_string()),
+                    tags: vec!["rust".to_string(), "atomic_write".to_string()],
+                    source_agent: Some("codex".to_string()),
+                    pinned: false,
+                    ..RememberRequest::default()
+                },
+            )
+            .unwrap();
+        }
+
+        let before_count = list_memories(&paths, Some("panyaforge"), false)
+            .unwrap()
+            .len();
+        assert_eq!(before_count, 3);
+
+        // Explicit EN with scope filter
+        let en_res = get_prompt(
+            &paths,
+            PROMPT_SLEEP_CONSOLIDATION_REVIEW,
+            &make_args(&[("scope", json!("panyaforge")), ("lang", json!("en"))]),
+        )
+        .unwrap();
+        let en_text = extract_prompt_text(&en_res);
+        assert!(en_text.contains("# Sleep Consolidation & Procedural Skill Review (PanyaForge)"));
+        assert!(en_text.contains("Scope: `panyaforge`"));
+        assert!(en_text.contains("Preview mode: `dry-run`"));
+        assert!(en_text.contains("**3** active memories"));
+        assert!(en_text.contains("## 1. Proposed Distilled Knowledge Cards"));
+        assert!(en_text.contains("## 2. Stale Decay Candidates"));
+        assert!(en_text.contains("## 3. Mined Procedural Skill Playbooks"));
+        assert!(en_text.contains("NEVER call `panyaforge_brain_consolidate(commit=true)` without explicit user confirmation"));
+        assert!(!en_text.contains(secret_key));
+
+        // Verify dry-run never mutated stored memories
+        let after_count = list_memories(&paths, Some("panyaforge"), false)
+            .unwrap()
+            .len();
+        assert_eq!(after_count, before_count);
+
+        // Explicit TH
+        let th_res = get_prompt(
+            &paths,
+            PROMPT_SLEEP_CONSOLIDATION_REVIEW,
+            &make_args(&[("scope", json!("panyaforge")), ("lang", json!("th"))]),
+        )
+        .unwrap();
+        let th_text = extract_prompt_text(&th_res);
+        assert!(th_text.contains("# ตรวจสอบแผนการรวมความทรงจำและสกัดทักษะ (Sleep Consolidation Review · PanyaForge)"));
+        assert!(th_text.contains("ขอบเขต (scope): `panyaforge`"));
+        assert!(th_text.contains("ความทรงจำที่ใช้งานอยู่ **3**"));
+        assert!(th_text.contains("ห้ามเรียก `panyaforge_brain_consolidate(commit=true)` โดยไม่ได้รับการยืนยันอย่างชัดเจนจากผู้ใช้เด็ดขาด"));
+        assert!(!th_text.contains(secret_key));
+
+        // Auto-detected Thai from Thai scope when lang is omitted
+        let auto_th = get_prompt(
+            &paths,
+            PROMPT_SLEEP_CONSOLIDATION_REVIEW,
+            &make_args(&[("scope", json!("โปรเจกต์-ไทย"))]),
+        )
+        .unwrap();
+        assert!(extract_prompt_text(&auto_th)
+            .contains("# ตรวจสอบแผนการรวมความทรงจำและสกัดทักษะ (Sleep Consolidation Review · PanyaForge)"));
+
+        // Secret redaction via prompt_response
+        let sec_res = get_prompt(
+            &paths,
+            PROMPT_SLEEP_CONSOLIDATION_REVIEW,
+            &make_args(&[("scope", json!(format!("review-{secret_key}")))]),
+        )
+        .unwrap();
+        let sec_text = extract_prompt_text(&sec_res);
+        assert!(sec_text.contains("[REDACTED]"));
+        assert!(!sec_text.contains(secret_key));
+
+        // Invalid lang and NUL-byte rejections
+        assert!(get_prompt(
+            &paths,
+            PROMPT_SLEEP_CONSOLIDATION_REVIEW,
+            &make_args(&[("lang", json!("es"))]),
+        )
+        .is_err());
+
+        for (prompt_name, args) in [
+            ("sleep-consolidation-review\0bad", Map::new()),
+            (
+                PROMPT_SLEEP_CONSOLIDATION_REVIEW,
+                make_args(&[("scope", json!("ns\0bad"))]),
+            ),
+            (
+                PROMPT_SLEEP_CONSOLIDATION_REVIEW,
+                make_args(&[("lang", json!("th\0"))]),
+            ),
+        ] {
+            let err = get_prompt(&paths, prompt_name, &args).unwrap_err();
+            assert!(err.contains("NUL"), "expected NUL rejection, got: {err}");
+        }
     }
 }

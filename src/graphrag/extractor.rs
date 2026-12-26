@@ -60,6 +60,7 @@ const MAX_MILESTONES_PER_CHUNK: usize = 6;
 const MANIFEST_DEPENDS_ON_WEIGHT: f64 = 1.6;
 const STACKTRACE_ERROR_IN_WEIGHT: f64 = 1.4;
 const MILESTONE_EDGE_WEIGHT: f64 = 1.1;
+const TEMPORAL_EDGE_WEIGHT: f64 = 1.0;
 
 /// Known tools & frameworks sorted longest-first so compound names match before
 /// shorter substrings (e.g. `GraphRAG` before `RAG`).
@@ -212,6 +213,46 @@ const CAP_PHRASE_STOP_STARTERS: &[&str] = &[
     "fix", "fixed", "fixes", "error", "bug", "decision", "decided", "panic",
 ];
 
+const TEMPORAL_PREFIX_MODIFIERS_EN: &[&str] = &[
+    "the", "a", "an", "our", "its", "their", "my", "this", "that", "old", "legacy", "previous",
+    "prior", "former", "existing", "current", "original", "new", "newer", "modern", "native",
+    "local", "remote", "custom", "default", "primary", "main", "all", "both", "database", "db",
+    "engine", "model", "backend", "frontend", "server", "client", "service", "library",
+    "framework", "tool", "runtime", "store", "storage", "system", "stack", "layer", "module",
+    "crate", "package", "adapter", "driver", "api", "sdk", "cli", "ui",
+];
+
+const TEMPORAL_SUFFIX_MODIFIERS_EN: &[&str] = &[
+    "now", "also", "already", "fully", "completely", "effectively", "officially", "directly",
+    "largely", "mostly", "gradually", "eventually", "soon", "will", "shall", "has", "have",
+    "had", "can", "may", "might", "should", "would", "must", "database", "db", "engine", "model",
+    "backend", "frontend", "server", "client", "service", "library", "framework", "tool",
+    "runtime", "store", "storage", "system", "stack", "layer", "module", "crate", "package",
+    "adapter", "driver", "api", "sdk", "cli", "ui", "integration", "support", "plugin",
+    "version", "release", "old", "legacy", "new",
+];
+
+const TEMPORAL_MODIFIERS_TH: &[&str] = &[
+    "ฐานข้อมูล",
+    "เฟรมเวิร์ก",
+    "เซิร์ฟเวอร์",
+    "เครื่องมือ",
+    "ไลบรารี",
+    "การใช้งาน",
+    "เวอร์ชัน",
+    "โมเดล",
+    "ระบบ",
+    "การใช้",
+    "ฝั่ง",
+    "รุ่น",
+    "แบบ",
+    "เดิม",
+    "เก่า",
+    "ใหม่",
+    "ตัว",
+    "การ",
+];
+
 struct CompiledPatterns {
     wikilink: Regex,
     hashtag: Regex,
@@ -240,6 +281,16 @@ struct CompiledPatterns {
     backtick_ident: Regex,
     code_ident: Regex,
     query_token: Regex,
+    temporal_migrate_en: Regex,
+    temporal_migrate_th: Regex,
+    temporal_replace_with_en: Regex,
+    temporal_passive_replace_en: Regex,
+    temporal_supersede_en: Regex,
+    temporal_replace_th: Regex,
+    temporal_use_instead_th: Regex,
+    temporal_deprecated_en: Regex,
+    temporal_passive_deprecated_en: Regex,
+    temporal_deprecated_th: Regex,
 }
 
 fn patterns() -> &'static CompiledPatterns {
@@ -332,6 +383,46 @@ fn patterns() -> &'static CompiledPatterns {
                 r"[\u{0E01}-\u{0E3A}\u{0E40}-\u{0E4E}\u{0E50}-\u{0E59}]{2,}|[A-Za-z][A-Za-z0-9_\-\.]{2,}",
             )
             .expect("valid query_token regex"),
+            temporal_migrate_en: Regex::new(
+                r"(?i)\b(?:migrat(?:ed|es|ing)|switch(?:ed|es|ing)|mov(?:ed|es|ing))\s+from\s+([^\n,;!?]{1,100}?)\s+to\s+([^\n,;!?]{1,100})",
+            )
+            .expect("valid temporal_migrate_en regex"),
+            temporal_migrate_th: Regex::new(
+                r"(?:เปลี่ยนจาก\s*([^\n,;!?]{1,100}?)\s*(?:มา|ไป)?เป็น\s*([^\n,;!?]{1,100})|ย้ายจาก\s*([^\n,;!?]{1,100}?)\s*ไป(?:ยัง|ใช้|เป็น)?\s*([^\n,;!?]{1,100}))",
+            )
+            .expect("valid temporal_migrate_th regex"),
+            temporal_replace_with_en: Regex::new(
+                r"(?i)\breplac(?:ed|es|ing|e)\s+([^\n,;!?]{1,100}?)\s+with\s+([^\n,;!?]{1,100})",
+            )
+            .expect("valid temporal_replace_with_en regex"),
+            temporal_passive_replace_en: Regex::new(
+                r"(?i)\b(?:was|is|were|are|got|been)\s+(?:replaced|superseded)\s+by\s+([^\n,;!?]{1,100})",
+            )
+            .expect("valid temporal_passive_replace_en regex"),
+            temporal_supersede_en: Regex::new(
+                r"(?i)\b(?:replaces|replaced|supersedes|superseded)\s+([^\n,;!?]{1,100})",
+            )
+            .expect("valid temporal_supersede_en regex"),
+            temporal_replace_th: Regex::new(
+                r"แทนที่\s*([^\n,;!?]{1,100}?)\s*ด้วย\s*([^\n,;!?]{1,100})",
+            )
+            .expect("valid temporal_replace_th regex"),
+            temporal_use_instead_th: Regex::new(
+                r"ใช้\s*([^\n,;!?]{1,100}?)\s*แทน(?:ที่)?\s*([^\n,;!?]{1,100})",
+            )
+            .expect("valid temporal_use_instead_th regex"),
+            temporal_deprecated_en: Regex::new(
+                r"(?i)\b(?:deprecat(?:ed|es|ing|e)|no\s+longer\s+us(?:es|e|ing)|remov(?:ed|es|ing))\s+([^\n,;!?]{1,100})",
+            )
+            .expect("valid temporal_deprecated_en regex"),
+            temporal_passive_deprecated_en: Regex::new(
+                r"(?i)\b(?:is|was|are|were|been)\s+(?:deprecated|removed)\b",
+            )
+            .expect("valid temporal_passive_deprecated_en regex"),
+            temporal_deprecated_th: Regex::new(
+                r"(?:เลิกใช้|ยกเลิก(?:การใช้)?)\s*([^\n,;!?]{1,100})",
+            )
+            .expect("valid temporal_deprecated_th regex"),
         }
     })
 }
@@ -605,14 +696,17 @@ fn detect_verbal_relation(snippet: &str) -> Option<&'static str> {
         return Some("PREFERS");
     }
 
-    if lower.contains("เลือกใช้")
-        || lower.contains("ใช้งาน")
-        || lower.contains("ใช้")
-        || contains_ascii_word(&lower, "uses")
-        || contains_ascii_word(&lower, "used")
-        || contains_ascii_word(&lower, "using")
-        || contains_ascii_word(&lower, "use")
-        || contains_ascii_word(&lower, "powered by")
+    if !lower.contains("เลิกใช้")
+        && !lower.contains("ไม่ใช้")
+        && !contains_ascii_word(&lower, "no longer")
+        && (lower.contains("เลือกใช้")
+            || lower.contains("ใช้งาน")
+            || lower.contains("ใช้")
+            || contains_ascii_word(&lower, "uses")
+            || contains_ascii_word(&lower, "used")
+            || contains_ascii_word(&lower, "using")
+            || contains_ascii_word(&lower, "use")
+            || contains_ascii_word(&lower, "powered by"))
     {
         return Some("USES");
     }
@@ -625,6 +719,7 @@ fn relation_weight(relation: &str) -> f64 {
         "AUTHORED_BY" => 1.5,
         "ERROR_IN" => STACKTRACE_ERROR_IN_WEIGHT,
         "TARGET_MILESTONE" => MILESTONE_EDGE_WEIGHT,
+        "MIGRATED_TO" | "REPLACED_BY" | "SUPERSEDES" | "DEPRECATED" => TEMPORAL_EDGE_WEIGHT,
         "FIXES" | "LINKS_TO" | "DEFINED_IN" => 1.0,
         "DECIDED" | "DEPENDS_ON" | "IMPLEMENTS" => 0.95,
         "USES" | "PART_OF" => 0.9,
@@ -683,7 +778,7 @@ fn classify_metadata_target(target: &str) -> (&str, EntityType) {
 
 fn relation_claim_confidence(relation: &str) -> f64 {
     match relation {
-        "DECIDED" | "FIXES" => 0.9,
+        "DECIDED" | "FIXES" | "MIGRATED_TO" | "REPLACED_BY" | "SUPERSEDES" | "DEPRECATED" => 0.9,
         "PREFERS" | "DEPENDS_ON" | "IMPLEMENTS" | "TARGET_MILESTONE" => 0.85,
         "USES" => 0.8,
         _ => 0.75,
@@ -1584,6 +1679,507 @@ fn extract_sentence_relations(
     }
 }
 
+fn trim_temporal_delimiters(s: &str) -> &str {
+    s.trim_matches([
+        ' ', '\t', '"', '\'', '“', '”', '‘', '’', '「', '」', '『', '』', '`', '[', ']',
+    ])
+}
+
+fn is_clean_temporal_gap(gap: &str, en_allowlist: &[&str], allow_numeric: bool) -> bool {
+    let mut rest = trim_temporal_delimiters(gap);
+    if rest.is_empty() {
+        return true;
+    }
+    if rest.chars().count() > 28 {
+        return false;
+    }
+    if rest.contains([',', ';', '!', '?', ':', '(', ')', '/', '|']) {
+        return false;
+    }
+
+    if rest.chars().any(is_thai_char) {
+        for _ in 0..3 {
+            let mut matched = false;
+            for &kw in TEMPORAL_MODIFIERS_TH {
+                if let Some(after) = rest.strip_prefix(kw) {
+                    rest = trim_temporal_delimiters(after);
+                    matched = true;
+                    break;
+                }
+            }
+            if !matched || rest.is_empty() {
+                break;
+            }
+        }
+        if rest.is_empty() {
+            return true;
+        }
+        if rest.chars().any(is_thai_char) {
+            return false;
+        }
+    }
+
+    let mut words = 0usize;
+    for word in rest.split_whitespace() {
+        words += 1;
+        if words > 3 {
+            return false;
+        }
+        let clean = trim_temporal_delimiters(word);
+        if clean.is_empty() {
+            continue;
+        }
+        if allow_numeric && clean.chars().all(|c| c.is_ascii_digit() || c == '.') {
+            continue;
+        }
+        let lower = clean.to_ascii_lowercase();
+        if !en_allowlist.contains(&lower.as_str()) {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_temporal_entity_candidate(occ: &SpanOccurrence) -> bool {
+    !matches!(occ.entity_type, EntityType::Tag | EntityType::Url)
+}
+
+fn resolve_temporal_leading_entity<'a>(
+    sentence: &str,
+    occurrences: &'a [SpanOccurrence],
+    span_start: usize,
+    span_end: usize,
+    require_clean_tail: bool,
+) -> Option<&'a SpanOccurrence> {
+    let occ = occurrences.iter().find(|o| {
+        is_temporal_entity_candidate(o) && o.start >= span_start && o.end <= span_end
+    })?;
+    if !is_clean_temporal_gap(
+        &sentence[span_start..occ.start],
+        TEMPORAL_PREFIX_MODIFIERS_EN,
+        false,
+    ) {
+        return None;
+    }
+    if require_clean_tail
+        && !is_clean_temporal_gap(
+            &sentence[occ.end..span_end],
+            TEMPORAL_SUFFIX_MODIFIERS_EN,
+            true,
+        )
+    {
+        return None;
+    }
+    Some(occ)
+}
+
+fn resolve_temporal_preceding_entity<'a>(
+    sentence: &str,
+    occurrences: &'a [SpanOccurrence],
+    cue_start: usize,
+) -> Option<&'a SpanOccurrence> {
+    let occ = occurrences
+        .iter()
+        .rev()
+        .find(|o| is_temporal_entity_candidate(o) && o.end <= cue_start)?;
+    if !is_clean_temporal_gap(
+        &sentence[occ.end..cue_start],
+        TEMPORAL_SUFFIX_MODIFIERS_EN,
+        true,
+    ) {
+        return None;
+    }
+    Some(occ)
+}
+
+fn resolve_temporal_subject<'a>(
+    occurrences: &'a [SpanOccurrence],
+    cue_start: usize,
+    ctx: &ChunkContext<'a>,
+    exclude_keys: &[&str],
+) -> Option<&'a str> {
+    occurrences
+        .iter()
+        .rev()
+        .find(|o| {
+            is_temporal_entity_candidate(o)
+                && o.end <= cue_start
+                && !exclude_keys.contains(&o.key.as_str())
+        })
+        .map(|o| o.key.as_str())
+        .or_else(|| {
+            ctx.doc_anchor
+                .filter(|anchor| !exclude_keys.contains(anchor))
+        })
+}
+
+fn extract_temporal_relations(
+    sentence: &str,
+    occurrences: &[SpanOccurrence],
+    ctx: &ChunkContext<'_>,
+    acc: &mut Accumulator,
+    chunk_claim_count: &mut usize,
+) {
+    if occurrences.is_empty() {
+        return;
+    }
+
+    let p = patterns();
+    let has_ascii_alpha = sentence.bytes().any(|b| b.is_ascii_alphabetic());
+    let lower = has_ascii_alpha.then(|| sentence.to_ascii_lowercase());
+    let lower_str = lower.as_deref().unwrap_or("");
+
+    let emit_migration = |acc: &mut Accumulator,
+                          chunk_claim_count: &mut usize,
+                          cue_start: usize,
+                          x_span: (usize, usize),
+                          y_span: (usize, usize)| {
+        let Some(x_occ) =
+            resolve_temporal_leading_entity(sentence, occurrences, x_span.0, x_span.1, true)
+        else {
+            return;
+        };
+        let Some(y_occ) =
+            resolve_temporal_leading_entity(sentence, occurrences, y_span.0, y_span.1, false)
+        else {
+            return;
+        };
+        if x_occ.key == y_occ.key {
+            return;
+        }
+        let excluded = [x_occ.key.as_str(), y_occ.key.as_str()];
+        if let Some(subj) = resolve_temporal_subject(occurrences, cue_start, ctx, &excluded) {
+            acc.add_edge(
+                subj,
+                &y_occ.key,
+                "MIGRATED_TO",
+                relation_weight("MIGRATED_TO"),
+                sentence,
+            );
+            acc.add_claim(subj, "MIGRATED_TO", sentence, ctx, chunk_claim_count);
+        }
+        acc.add_edge(
+            &x_occ.key,
+            &y_occ.key,
+            "REPLACED_BY",
+            relation_weight("REPLACED_BY"),
+            sentence,
+        );
+        acc.add_claim(&x_occ.key, "REPLACED_BY", sentence, ctx, chunk_claim_count);
+    };
+
+    let emit_replace_pair =
+        |acc: &mut Accumulator, chunk_claim_count: &mut usize, x_key: &str, y_key: &str| {
+            if x_key == y_key {
+                return;
+            }
+            acc.add_edge(
+                x_key,
+                y_key,
+                "REPLACED_BY",
+                relation_weight("REPLACED_BY"),
+                sentence,
+            );
+            acc.add_edge(
+                y_key,
+                x_key,
+                "SUPERSEDES",
+                relation_weight("SUPERSEDES"),
+                sentence,
+            );
+            acc.add_claim(x_key, "REPLACED_BY", sentence, ctx, chunk_claim_count);
+            acc.add_claim(y_key, "SUPERSEDES", sentence, ctx, chunk_claim_count);
+        };
+
+    // 1. MIGRATED_TO (English): migrated/switched/moved from X to Y
+    if has_ascii_alpha
+        && lower_str.contains("from")
+        && (lower_str.contains("migrat")
+            || lower_str.contains("switch")
+            || lower_str.contains("mov"))
+    {
+        for cap in p.temporal_migrate_en.captures_iter(sentence) {
+            let (Some(full), Some(x_m), Some(y_m)) = (cap.get(0), cap.get(1), cap.get(2)) else {
+                continue;
+            };
+            emit_migration(
+                acc,
+                chunk_claim_count,
+                full.start(),
+                (x_m.start(), x_m.end()),
+                (y_m.start(), y_m.end()),
+            );
+        }
+    }
+
+    // 2. MIGRATED_TO (Thai): เปลี่ยนจาก X เป็น Y, ย้ายจาก X ไป Y
+    if sentence.contains("เปลี่ยนจาก") || sentence.contains("ย้ายจาก") {
+        for cap in p.temporal_migrate_th.captures_iter(sentence) {
+            let Some(full) = cap.get(0) else {
+                continue;
+            };
+            let pair = cap
+                .get(1)
+                .zip(cap.get(2))
+                .or_else(|| cap.get(3).zip(cap.get(4)));
+            let Some((x_m, y_m)) = pair else {
+                continue;
+            };
+            emit_migration(
+                acc,
+                chunk_claim_count,
+                full.start(),
+                (x_m.start(), x_m.end()),
+                (y_m.start(), y_m.end()),
+            );
+        }
+    }
+
+    // 3. REPLACED_BY / SUPERSEDES (English)
+    if has_ascii_alpha && (lower_str.contains("replac") || lower_str.contains("supersed")) {
+        let mut handled_replace_spans: Vec<(usize, usize)> = Vec::new();
+
+        // 3a. replaced X with Y
+        if lower_str.contains("replac") && lower_str.contains("with") {
+            for cap in p.temporal_replace_with_en.captures_iter(sentence) {
+                let (Some(full), Some(x_m), Some(y_m)) = (cap.get(0), cap.get(1), cap.get(2))
+                else {
+                    continue;
+                };
+                // Claim the `replaced X` prefix so active `Y replaced X` never misreads `replaced X with ...`.
+                handled_replace_spans.push((full.start(), x_m.end()));
+                let Some(x_occ) = resolve_temporal_leading_entity(
+                    sentence,
+                    occurrences,
+                    x_m.start(),
+                    x_m.end(),
+                    true,
+                ) else {
+                    continue;
+                };
+                let Some(y_occ) = resolve_temporal_leading_entity(
+                    sentence,
+                    occurrences,
+                    y_m.start(),
+                    y_m.end(),
+                    false,
+                ) else {
+                    continue;
+                };
+                handled_replace_spans.push((full.start(), y_occ.end));
+                emit_replace_pair(acc, chunk_claim_count, &x_occ.key, &y_occ.key);
+            }
+        }
+
+        // 3b. X was/is replaced/superseded by Y
+        if lower_str.contains("by") {
+            for cap in p.temporal_passive_replace_en.captures_iter(sentence) {
+                let (Some(full), Some(y_m)) = (cap.get(0), cap.get(1)) else {
+                    continue;
+                };
+                if spans_overlap(&handled_replace_spans, full.start(), y_m.start()) {
+                    continue;
+                }
+                handled_replace_spans.push((full.start(), y_m.start()));
+                let Some(x_occ) =
+                    resolve_temporal_preceding_entity(sentence, occurrences, full.start())
+                else {
+                    continue;
+                };
+                let Some(y_occ) = resolve_temporal_leading_entity(
+                    sentence,
+                    occurrences,
+                    y_m.start(),
+                    y_m.end(),
+                    false,
+                ) else {
+                    continue;
+                };
+                handled_replace_spans.push((full.start(), y_occ.end));
+                emit_replace_pair(acc, chunk_claim_count, &x_occ.key, &y_occ.key);
+            }
+        }
+
+        // 3c. Y replaces/supersedes X
+        for cap in p.temporal_supersede_en.captures_iter(sentence) {
+            let (Some(full), Some(x_m)) = (cap.get(0), cap.get(1)) else {
+                continue;
+            };
+            if spans_overlap(&handled_replace_spans, full.start(), x_m.start()) {
+                continue;
+            }
+            let Some(y_occ) =
+                resolve_temporal_preceding_entity(sentence, occurrences, full.start())
+            else {
+                continue;
+            };
+            let Some(x_occ) = resolve_temporal_leading_entity(
+                sentence,
+                occurrences,
+                x_m.start(),
+                x_m.end(),
+                false,
+            ) else {
+                continue;
+            };
+            emit_replace_pair(acc, chunk_claim_count, &x_occ.key, &y_occ.key);
+        }
+    }
+
+    // 4. REPLACED_BY / SUPERSEDES (Thai): แทนที่ X ด้วย Y, ใช้ Y แทน X
+    let mut handled_th_replace_spans: Vec<(usize, usize)> = Vec::new();
+    if sentence.contains("แทนที่") && sentence.contains("ด้วย") {
+        for cap in p.temporal_replace_th.captures_iter(sentence) {
+            let (Some(full), Some(x_m), Some(y_m)) = (cap.get(0), cap.get(1), cap.get(2)) else {
+                continue;
+            };
+            handled_th_replace_spans.push((full.start(), x_m.end()));
+            let Some(x_occ) = resolve_temporal_leading_entity(
+                sentence,
+                occurrences,
+                x_m.start(),
+                x_m.end(),
+                true,
+            ) else {
+                continue;
+            };
+            let Some(y_occ) = resolve_temporal_leading_entity(
+                sentence,
+                occurrences,
+                y_m.start(),
+                y_m.end(),
+                false,
+            ) else {
+                continue;
+            };
+            handled_th_replace_spans.push((full.start(), y_occ.end));
+            emit_replace_pair(acc, chunk_claim_count, &x_occ.key, &y_occ.key);
+        }
+    }
+    if sentence.contains("ใช้") && sentence.contains("แทน") {
+        for cap in p.temporal_use_instead_th.captures_iter(sentence) {
+            let (Some(full), Some(y_m), Some(x_m)) = (cap.get(0), cap.get(1), cap.get(2)) else {
+                continue;
+            };
+            if spans_overlap(&handled_th_replace_spans, full.start(), x_m.start()) {
+                continue;
+            }
+            let before_cue = &sentence[..full.start()];
+            if before_cue.ends_with("เลิก") || before_cue.ends_with("ไม่") {
+                continue;
+            }
+            let Some(y_occ) = resolve_temporal_leading_entity(
+                sentence,
+                occurrences,
+                y_m.start(),
+                y_m.end(),
+                true,
+            ) else {
+                continue;
+            };
+            let Some(x_occ) = resolve_temporal_leading_entity(
+                sentence,
+                occurrences,
+                x_m.start(),
+                x_m.end(),
+                false,
+            ) else {
+                continue;
+            };
+            emit_replace_pair(acc, chunk_claim_count, &x_occ.key, &y_occ.key);
+        }
+    }
+
+    // 5. DEPRECATED (English): deprecated X, no longer uses X, removed X, X is/was deprecated
+    if has_ascii_alpha
+        && (lower_str.contains("deprecat")
+            || lower_str.contains("no longer")
+            || lower_str.contains("remov"))
+    {
+        let mut handled_dep_spans: Vec<(usize, usize)> = Vec::new();
+        for cap in p.temporal_deprecated_en.captures_iter(sentence) {
+            let (Some(full), Some(x_m)) = (cap.get(0), cap.get(1)) else {
+                continue;
+            };
+            let Some(x_occ) = resolve_temporal_leading_entity(
+                sentence,
+                occurrences,
+                x_m.start(),
+                x_m.end(),
+                false,
+            ) else {
+                continue;
+            };
+            let Some(subj) =
+                resolve_temporal_subject(occurrences, full.start(), ctx, &[x_occ.key.as_str()])
+            else {
+                continue;
+            };
+            handled_dep_spans.push((full.start(), x_occ.end));
+            acc.add_edge(
+                subj,
+                &x_occ.key,
+                "DEPRECATED",
+                relation_weight("DEPRECATED"),
+                sentence,
+            );
+            acc.add_claim(subj, "DEPRECATED", sentence, ctx, chunk_claim_count);
+        }
+
+        for m in p.temporal_passive_deprecated_en.find_iter(sentence) {
+            if spans_overlap(&handled_dep_spans, m.start(), m.end()) {
+                continue;
+            }
+            let Some(x_occ) = resolve_temporal_preceding_entity(sentence, occurrences, m.start())
+            else {
+                continue;
+            };
+            let Some(subj) = ctx.doc_anchor.filter(|&a| a != x_occ.key) else {
+                continue;
+            };
+            acc.add_edge(
+                subj,
+                &x_occ.key,
+                "DEPRECATED",
+                relation_weight("DEPRECATED"),
+                sentence,
+            );
+            acc.add_claim(subj, "DEPRECATED", sentence, ctx, chunk_claim_count);
+        }
+    }
+
+    // 6. DEPRECATED (Thai): เลิกใช้ X, ยกเลิก X
+    if sentence.contains("เลิกใช้") || sentence.contains("ยกเลิก") {
+        for cap in p.temporal_deprecated_th.captures_iter(sentence) {
+            let (Some(full), Some(x_m)) = (cap.get(0), cap.get(1)) else {
+                continue;
+            };
+            let Some(x_occ) = resolve_temporal_leading_entity(
+                sentence,
+                occurrences,
+                x_m.start(),
+                x_m.end(),
+                false,
+            ) else {
+                continue;
+            };
+            let Some(subj) =
+                resolve_temporal_subject(occurrences, full.start(), ctx, &[x_occ.key.as_str()])
+            else {
+                continue;
+            };
+            acc.add_edge(
+                subj,
+                &x_occ.key,
+                "DEPRECATED",
+                relation_weight("DEPRECATED"),
+                sentence,
+            );
+            acc.add_claim(subj, "DEPRECATED", sentence, ctx, chunk_claim_count);
+        }
+    }
+}
+
 fn normalize_stacktrace_path(raw: &str) -> &str {
     let trimmed = raw.trim();
     trimmed.strip_prefix("./").unwrap_or(trimmed)
@@ -1770,6 +2366,7 @@ fn process_chunk_text(text: &str, ctx: &ChunkContext<'_>, acc: &mut Accumulator)
             chunk_entity_limit,
         );
         extract_sentence_relations(sentence, &occurrences, ctx, acc, &mut chunk_claim_count);
+        extract_temporal_relations(sentence, &occurrences, ctx, acc, &mut chunk_claim_count);
 
         if !sentence_milestones.is_empty()
             && (outcome.decision_key.is_some()
@@ -4089,5 +4686,163 @@ Fix: Prevent UTF-8 truncation panic before v0.2.0 release.";
             "edges should be bounded, got {}",
             out.edges.len()
         );
+    }
+
+    #[test]
+    fn test_extract_en_migration_and_replaced_by_relations() {
+        let text = "\
+PanyaForge migrated from PostgreSQL to SQLite for local storage.
+PanyaForge switched from Ollama to vLLM for batched inference.
+We moved from Next.js to React in the dashboard.
+PanyaForge replaced llama.cpp with SGLang.
+Axum replaces Tokio in the HTTP layer.
+Gemma-3 supersedes Gemma-2 for Thai generation.";
+        let doc = sample_doc("Stack Migration", BrainDocKind::Markdown, text);
+        let chunk = sample_chunk(&doc, "chunk_en_temporal", text);
+
+        let out = extract_from_document_and_chunks(&doc, &[&chunk]);
+
+        let has_edge = |src: &str, rel: &str, dst: &str| {
+            out.edges
+                .iter()
+                .any(|e| e.source_key == src && e.relation == rel && e.target_key == dst)
+        };
+
+        // MIGRATED_TO + REPLACED_BY
+        assert!(has_edge("panyaforge", "MIGRATED_TO", "sqlite"));
+        assert!(has_edge("postgresql", "REPLACED_BY", "sqlite"));
+        assert!(has_edge("panyaforge", "MIGRATED_TO", "vllm"));
+        assert!(has_edge("ollama", "REPLACED_BY", "vllm"));
+        assert!(has_edge("stack-migration", "MIGRATED_TO", "react"));
+        assert!(has_edge("next-js", "REPLACED_BY", "react"));
+
+        // replaced X with Y -> REPLACED_BY + SUPERSEDES (and subject must NOT supersede X)
+        assert!(has_edge("llama-cpp", "REPLACED_BY", "sglang"));
+        assert!(has_edge("sglang", "SUPERSEDES", "llama-cpp"));
+        assert!(!has_edge("panyaforge", "SUPERSEDES", "llama-cpp"));
+
+        // Y replaces X & Y supersedes X -> REPLACED_BY + SUPERSEDES
+        assert!(has_edge("tokio", "REPLACED_BY", "axum"));
+        assert!(has_edge("axum", "SUPERSEDES", "tokio"));
+        assert!(has_edge("gemma-2", "REPLACED_BY", "gemma-3"));
+        assert!(has_edge("gemma-3", "SUPERSEDES", "gemma-2"));
+
+        let mig_edge = out
+            .edges
+            .iter()
+            .find(|e| {
+                e.source_key == "panyaforge"
+                    && e.relation == "MIGRATED_TO"
+                    && e.target_key == "sqlite"
+            })
+            .expect("MIGRATED_TO edge");
+        assert!((mig_edge.weight - TEMPORAL_EDGE_WEIGHT).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_extract_thai_migration_and_supersedes_relations() {
+        let text = "\
+PanyaForge เปลี่ยนจาก Ollama เป็น vLLM สำหรับรันโมเดล
+ทีมย้ายจาก PostgreSQL ไป SQLite เพื่อลดภาระดูแล
+ระบบแทนที่ llama.cpp ด้วย SGLang
+ทีมใช้ Gemma-3 แทน Llama-3 สำหรับภาษาไทย
+ใช้MLXแทนPyTorch";
+        let doc = sample_doc("แผนวิวัฒนาการระบบ", BrainDocKind::Markdown, text);
+        let chunk = sample_chunk(&doc, "chunk_th_temporal", text);
+
+        let out = extract_from_document_and_chunks(&doc, &[&chunk]);
+
+        let has_edge = |src: &str, rel: &str, dst: &str| {
+            out.edges
+                .iter()
+                .any(|e| e.source_key == src && e.relation == rel && e.target_key == dst)
+        };
+
+        // Thai MIGRATED_TO + REPLACED_BY
+        assert!(has_edge("panyaforge", "MIGRATED_TO", "vllm"));
+        assert!(has_edge("ollama", "REPLACED_BY", "vllm"));
+        assert!(has_edge("แผนวิวัฒนาการระบบ", "MIGRATED_TO", "sqlite"));
+        assert!(has_edge("postgresql", "REPLACED_BY", "sqlite"));
+
+        // Thai แทนที่ X ด้วย Y
+        assert!(has_edge("llama-cpp", "REPLACED_BY", "sglang"));
+        assert!(has_edge("sglang", "SUPERSEDES", "llama-cpp"));
+
+        // Thai ใช้ Y แทน X (with and without spaces)
+        assert!(has_edge("llama-3", "REPLACED_BY", "gemma-3"));
+        assert!(has_edge("gemma-3", "SUPERSEDES", "llama-3"));
+        assert!(has_edge("pytorch", "REPLACED_BY", "mlx"));
+        assert!(has_edge("mlx", "SUPERSEDES", "pytorch"));
+    }
+
+    #[test]
+    fn test_extract_deprecated_en_and_thai_relations() {
+        let text = "\
+PanyaForge deprecated Ollama.
+PanyaForge no longer uses PostgreSQL.
+We removed Docker from local runs.
+PanyaForge เลิกใช้ llama.cpp แล้ว
+ทีมยกเลิก SQLite ในโหมดคลัสเตอร์";
+        let doc = sample_doc("Cleanup ADR", BrainDocKind::Markdown, text);
+        let chunk = sample_chunk(&doc, "chunk_deprecated", text);
+
+        let out = extract_from_document_and_chunks(&doc, &[&chunk]);
+
+        let has_edge = |src: &str, rel: &str, dst: &str| {
+            out.edges
+                .iter()
+                .any(|e| e.source_key == src && e.relation == rel && e.target_key == dst)
+        };
+
+        assert!(has_edge("panyaforge", "DEPRECATED", "ollama"));
+        assert!(has_edge("panyaforge", "DEPRECATED", "postgresql"));
+        assert!(has_edge("cleanup-adr", "DEPRECATED", "docker"));
+        assert!(has_edge("panyaforge", "DEPRECATED", "llama-cpp"));
+        assert!(has_edge("cleanup-adr", "DEPRECATED", "sqlite"));
+
+        // Negated usage cues must not emit contradictory USES edges.
+        assert!(!has_edge("panyaforge", "USES", "postgresql"));
+        assert!(!has_edge("panyaforge", "USES", "llama-cpp"));
+
+        // Unresolved subject (empty title, default namespace, no source_path, no subject entity)
+        // must not emit a DEPRECATED edge.
+        let mut orphan_doc = sample_doc("", BrainDocKind::PlainText, "deprecated Ollama.");
+        orphan_doc.namespace = "default".to_string();
+        let orphan_out = extract_from_document_and_chunks(&orphan_doc, &[]);
+        assert!(!orphan_out.edges.iter().any(|e| e.relation == "DEPRECATED"));
+    }
+
+    #[test]
+    fn test_temporal_patterns_no_false_positives_on_normal_prose() {
+        let text = "\
+PanyaForge uses Rust and depends on Tokio and Axum.
+PostgreSQL and SQLite are both supported for local storage.
+We copied data from PostgreSQL to SQLite for benchmarking.
+Avoid deprecated patterns when writing Rust.
+We removed temporary files before running Docker.
+We moved from Rust to support Python scripting.
+ทีมยกเลิกแผนเดิมเพื่อหันมาใช้ vLLM
+ระบบใช้ Ollama และ vLLM ร่วมกันในงานทดสอบ";
+        let doc = sample_doc("Normal Architecture Note", BrainDocKind::Markdown, text);
+        let chunk = sample_chunk(&doc, "chunk_normal_prose", text);
+
+        let out = extract_from_document_and_chunks(&doc, &[&chunk]);
+
+        for rel in ["MIGRATED_TO", "REPLACED_BY", "SUPERSEDES", "DEPRECATED"] {
+            assert!(
+                !out.edges.iter().any(|e| e.relation == rel),
+                "unexpected temporal relation {rel} extracted from normal prose: {:?}",
+                out.edges
+            );
+        }
+
+        // Standard verbal relations still work normally.
+        assert!(out.edges.iter().any(|e| {
+            e.source_key == "panyaforge" && e.target_key == "rust" && e.relation == "USES"
+        }));
+        assert!(out
+            .edges
+            .iter()
+            .any(|e| e.relation == "DEPENDS_ON" && e.target_key == "tokio"));
     }
 }

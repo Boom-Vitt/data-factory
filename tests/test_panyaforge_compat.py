@@ -915,9 +915,9 @@ def _run_suite(tmp: Path) -> None:
     assert isinstance(r3_doc, dict), r3_doc
     mcp_caps = r3_doc.get("mcp_capabilities")
     assert isinstance(mcp_caps, dict), r3_doc
-    assert mcp_caps.get("tools") == 47, mcp_caps
-    assert mcp_caps.get("resources") == 16, mcp_caps
-    assert mcp_caps.get("prompts") == 10, mcp_caps
+    assert mcp_caps.get("tools") == 50, mcp_caps
+    assert mcp_caps.get("resources") == 18, mcp_caps
+    assert mcp_caps.get("prompts") == 12, mcp_caps
     assert isinstance(r3_doc.get("governance"), dict), r3_doc
 
     brain_start = run_json(["brain", "start", "--json"], env)
@@ -978,6 +978,24 @@ def _run_suite(tmp: Path) -> None:
         assert isinstance(bb_entries, list) and len(bb_entries) >= 1, bb_list
     else:
         assert isinstance(bb_list, list) and len(bb_list) >= 1, bb_list
+
+    # ------------------------------------------------------------------
+    # 15. Phase 26 CLI additions
+    # ------------------------------------------------------------------
+    consolidate = run_json(["brain", "consolidate", "--json"], env)
+    assert isinstance(consolidate, dict), consolidate
+    assert consolidate.get("dry_run") is True, consolidate
+    assert "total_active_memories" in consolidate, consolidate
+
+    skills = run_json(["brain", "skills", "--json"], env)
+    if isinstance(skills, dict):
+        assert isinstance(skills.get("skills"), list), skills
+    else:
+        assert isinstance(skills, list), skills
+
+    contradictions = run_json(["graph", "contradictions", "--json"], env)
+    assert isinstance(contradictions, dict), contradictions
+    assert isinstance(contradictions.get("contradictions"), list), contradictions
 
 
 if __name__ == "__main__":

@@ -1347,7 +1347,7 @@ fn e2e_cli_mcp_config_and_doctor_second_brain_diagnostics() {
         );
     }
 
-    // 2. doctor --json (must report second_brain diagnostics and mcp_capabilities: tools >= 47, resources >= 16, prompts >= 10)
+    // 2. doctor --json (must report second_brain diagnostics and mcp_capabilities: tools >= 50, resources >= 18, prompts >= 12)
     let doctor_out = run_ok(&store, &["doctor", "--json"]);
     let doctor_json: Value =
         serde_json::from_str(&stdout_str(&doctor_out)).expect("doctor --json must be valid JSON");
@@ -1391,24 +1391,24 @@ fn e2e_cli_mcp_config_and_doctor_second_brain_diagnostics() {
         .and_then(Value::as_u64)
         .expect("doctor --json mcp_capabilities.tools missing");
     assert!(
-        tools_count >= 47,
-        "doctor --json expected mcp_capabilities.tools >= 47, got {tools_count}"
+        tools_count >= 50,
+        "doctor --json expected mcp_capabilities.tools >= 50, got {tools_count}"
     );
     let resources_count = mcp_caps
         .get("resources")
         .and_then(Value::as_u64)
         .expect("doctor --json mcp_capabilities.resources missing");
     assert!(
-        resources_count >= 16,
-        "doctor --json expected mcp_capabilities.resources >= 16, got {resources_count}: {doctor_json}"
+        resources_count >= 18,
+        "doctor --json expected mcp_capabilities.resources >= 18, got {resources_count}: {doctor_json}"
     );
     let prompts_count = mcp_caps
         .get("prompts")
         .and_then(Value::as_u64)
         .expect("doctor --json mcp_capabilities.prompts missing");
     assert!(
-        prompts_count >= 10,
-        "doctor --json expected mcp_capabilities.prompts >= 10, got {prompts_count}: {doctor_json}"
+        prompts_count >= 12,
+        "doctor --json expected mcp_capabilities.prompts >= 12, got {prompts_count}: {doctor_json}"
     );
     assert_eq!(
         mcp_caps.get("http_endpoint").and_then(Value::as_str),
@@ -2071,5 +2071,135 @@ fn e2e_cli_phase25_watch_incremental_patch_and_blackboard() {
     assert!(
         is_resolved,
         "brain blackboard --action resolve --json did not mark entry resolved: {bb_resolve_json}"
+    );
+}
+
+#[test]
+fn e2e_cli_phase26_bitemporal_consolidate_and_skills() {
+    let dir = tempdir().expect("create tempdir");
+    let store = dir.path().join("store");
+
+    // 1. Seed 2 related bug_fix memories in namespace "ops".
+    let mem1_out = run_ok(
+        &store,
+        &[
+            "brain",
+            "remember",
+            "Fixed Postgres connection pool exhaustion during deploy by setting max_connections=16 and idle_timeout=30s.",
+            "--title",
+            "Fix Postgres Pool Exhaustion",
+            "--kind",
+            "bug_fix",
+            "--namespace",
+            "ops",
+            "--json",
+        ],
+    );
+    let mem1_json: Value = serde_json::from_str(&stdout_str(&mem1_out))
+        .expect("brain remember #1 --json must be valid JSON");
+    assert!(
+        mem1_json["id"].as_str().is_some_and(|s| !s.is_empty()),
+        "brain remember #1 --json missing non-empty id: {mem1_json}"
+    );
+    assert_eq!(mem1_json["kind"], "bug_fix");
+    assert_eq!(mem1_json["namespace"], "ops");
+
+    let mem2_out = run_ok(
+        &store,
+        &[
+            "brain",
+            "remember",
+            "Fixed Postgres connection pool timeout on replica failover by enabling pool health checks and retry backoff.",
+            "--title",
+            "Fix Postgres Pool Failover Timeout",
+            "--kind",
+            "bug_fix",
+            "--namespace",
+            "ops",
+            "--json",
+        ],
+    );
+    let mem2_json: Value = serde_json::from_str(&stdout_str(&mem2_out))
+        .expect("brain remember #2 --json must be valid JSON");
+    assert!(
+        mem2_json["id"].as_str().is_some_and(|s| !s.is_empty()),
+        "brain remember #2 --json missing non-empty id: {mem2_json}"
+    );
+    assert_eq!(mem2_json["kind"], "bug_fix");
+    assert_eq!(mem2_json["namespace"], "ops");
+
+    // 2. brain consolidate --scope ops --json (defaults to dry_run == true)
+    let consolidate_out = run_ok(&store, &["brain", "consolidate", "--scope", "ops", "--json"]);
+    let consolidate_json: Value = serde_json::from_str(&stdout_str(&consolidate_out))
+        .expect("brain consolidate --scope ops --json must be valid JSON");
+    let consolidate_report = consolidate_json.get("report").unwrap_or(&consolidate_json);
+    let dry_run = consolidate_json
+        .get("dry_run")
+        .or_else(|| consolidate_report.get("dry_run"))
+        .and_then(Value::as_bool);
+    assert_eq!(
+        dry_run,
+        Some(true),
+        "brain consolidate --scope ops --json expected dry_run == true: {consolidate_json}"
+    );
+    let total_active_memories = consolidate_report
+        .get("total_active_memories")
+        .or_else(|| consolidate_json.get("total_active_memories"))
+        .and_then(Value::as_u64)
+        .expect("brain consolidate --scope ops --json missing numeric total_active_memories");
+    assert!(
+        total_active_memories >= 2,
+        "brain consolidate --scope ops --json expected total_active_memories >= 2, got {total_active_memories}: {consolidate_json}"
+    );
+
+    // 3. brain skills --scope ops --json (must return a valid JSON list or payload)
+    let skills_out = run_ok(&store, &["brain", "skills", "--scope", "ops", "--json"]);
+    let skills_json: Value = serde_json::from_str(&stdout_str(&skills_out))
+        .expect("brain skills --scope ops --json must be valid JSON");
+    assert!(
+        skills_json.is_array() || skills_json.is_object(),
+        "brain skills --scope ops --json must return a JSON list or object payload: {skills_json}"
+    );
+    if let Some(skills_field) = skills_json.get("skills") {
+        assert!(
+            skills_field.is_array(),
+            "brain skills --scope ops --json 'skills' field must be an array: {skills_json}"
+        );
+    }
+    if let Some(skills_arr) = skills_json
+        .as_array()
+        .or_else(|| skills_json.get("skills").and_then(Value::as_array))
+        .or_else(|| skills_json.get("items").and_then(Value::as_array))
+    {
+        for skill in skills_arr {
+            assert!(
+                skill.is_object(),
+                "brain skills --scope ops --json entries must be JSON objects: {skills_json}"
+            );
+        }
+    }
+
+    // 4. graph contradictions --json (must expose total_facts and contradictions keys)
+    let contradictions_out = run_ok(&store, &["graph", "contradictions", "--json"]);
+    let contradictions_json: Value = serde_json::from_str(&stdout_str(&contradictions_out))
+        .expect("graph contradictions --json must be valid JSON");
+    let contradictions_report = contradictions_json
+        .get("report")
+        .unwrap_or(&contradictions_json);
+    let total_facts = contradictions_report
+        .get("total_facts")
+        .or_else(|| contradictions_json.get("total_facts"))
+        .and_then(Value::as_u64);
+    assert!(
+        total_facts.is_some(),
+        "graph contradictions --json missing numeric 'total_facts': {contradictions_json}"
+    );
+    let contradictions_list = contradictions_report
+        .get("contradictions")
+        .or_else(|| contradictions_json.get("contradictions"))
+        .and_then(Value::as_array);
+    assert!(
+        contradictions_list.is_some(),
+        "graph contradictions --json missing 'contradictions' array: {contradictions_json}"
     );
 }

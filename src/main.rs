@@ -1,5 +1,5 @@
 use anyhow::{anyhow, bail, Context, Result};
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use serde_json::json;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -47,6 +47,197 @@ struct Cli {
     command: Commands,
 }
 
+#[derive(Args, Debug)]
+struct PreprocessArgs {
+    /// Disable exact-match deduplication
+    #[arg(long)]
+    no_dedup_exact: bool,
+    /// Disable SimHash near-duplicate deduplication
+    #[arg(long)]
+    no_dedup_near: bool,
+    /// Near-duplicate similarity threshold (0.0..=1.0)
+    #[arg(long, default_value_t = 0.90)]
+    near_threshold: f64,
+    /// Disable PII scrubbing
+    #[arg(long)]
+    no_pii: bool,
+    /// Disable Thai Unicode normalization
+    #[arg(long)]
+    no_thai_norm: bool,
+    /// Language filter: all, th, en, mixed, code
+    #[arg(long, default_value = "all")]
+    lang: String,
+    /// Minimum answer character count
+    #[arg(long, default_value_t = 10)]
+    min_chars: usize,
+    /// Maximum combined prompt+answer character count
+    #[arg(long, default_value_t = 32_000)]
+    max_chars: usize,
+    /// Minimum quality score (0.0..=1.0)
+    #[arg(long, default_value_t = 0.25)]
+    min_quality: f64,
+    /// Maximum tokens per chunk (0 disables chunking)
+    #[arg(long, default_value_t = 0)]
+    chunk_tokens: usize,
+    /// Train split ratio
+    #[arg(long, default_value_t = 0.85)]
+    train_ratio: f64,
+    /// Validation split ratio
+    #[arg(long, default_value_t = 0.10)]
+    val_ratio: f64,
+    /// Test split ratio
+    #[arg(long, default_value_t = 0.05)]
+    test_ratio: f64,
+    /// Deterministic split seed
+    #[arg(long, default_value_t = 42)]
+    seed: u64,
+    /// Emit report as JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct ExportArgs {
+    /// Paradigm to export (sft_chatml, dpo, grpo, ..., or "all" for all 15)
+    #[arg(long, default_value = "sft_chatml")]
+    paradigm: String,
+    /// Training backend (mlx, trl, unsloth, llama_factory, axolotl, torchtune, verl, deepspeed, ms_swift)
+    #[arg(long, default_value = "mlx")]
+    backend: String,
+    /// Adaptation method (lora, qlora, dora, full)
+    #[arg(long, default_value = "qlora")]
+    method: String,
+    /// Base model repository ID or local path
+    #[arg(long, default_value = "mlx-community/Qwen2.5-7B-Instruct-4bit")]
+    base_model: String,
+    /// Training epochs
+    #[arg(long, default_value_t = 3)]
+    epochs: u32,
+    /// Learning rate
+    #[arg(long, default_value_t = 2e-4)]
+    lr: f64,
+    /// Per-device batch size
+    #[arg(long, default_value_t = 2)]
+    batch_size: u32,
+    /// Maximum sequence length
+    #[arg(long, default_value_t = 4096)]
+    max_seq_len: u32,
+    /// LoRA rank r
+    #[arg(long, default_value_t = 16)]
+    lora_r: u32,
+    /// Emit export summary as JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct FinetuneArgs {
+    /// Fine-tuning paradigm
+    #[arg(long, default_value = "sft_chatml")]
+    paradigm: String,
+    /// Adaptation method (lora, qlora, dora, full)
+    #[arg(long, default_value = "qlora")]
+    method: String,
+    /// Training backend
+    #[arg(long, default_value = "mlx")]
+    backend: String,
+    /// Base model repository ID or local path
+    #[arg(long, default_value = "mlx-community/Qwen2.5-7B-Instruct-4bit")]
+    base_model: String,
+    /// Training epochs
+    #[arg(long, default_value_t = 3)]
+    epochs: u32,
+    /// Learning rate
+    #[arg(long, default_value_t = 2e-4)]
+    lr: f64,
+    /// Per-device batch size
+    #[arg(long, default_value_t = 2)]
+    batch_size: u32,
+    /// Gradient accumulation steps
+    #[arg(long, default_value_t = 4)]
+    grad_accum: u32,
+    /// Maximum sequence length
+    #[arg(long, default_value_t = 4096)]
+    max_seq_len: u32,
+    /// LoRA rank r
+    #[arg(long, default_value_t = 16)]
+    lora_r: u32,
+    /// Number of GPUs
+    #[arg(long, default_value_t = 1)]
+    num_gpus: u32,
+    /// Validate setup and print resolved launch command without training
+    #[arg(long)]
+    dry_run: bool,
+}
+
+#[derive(Args, Debug)]
+struct DeployArgs {
+    /// Serving engine: vllm, sglang, tensorrt_llm, mlx, llama_cpp, ollama, exllama_v2, onnx_genai, openvino
+    #[arg(long, default_value = "vllm")]
+    engine: String,
+    /// Model repo ID or local path
+    #[arg(long, default_value = "Qwen/Qwen2.5-7B-Instruct")]
+    model: String,
+    /// Optional LoRA adapter path
+    #[arg(long)]
+    adapter: Option<String>,
+    /// Served model name exposed on the OpenAI endpoint
+    #[arg(long, default_value = "panyaforge-model")]
+    name: String,
+    /// Target hardware profile (auto, rtx_4090_24g, rtx_5090_32g, apple_silicon, rocm, cpu, ...)
+    #[arg(long, default_value = "auto")]
+    gpu_profile: String,
+    /// Quantization format (auto, fp8, awq, gptq, q4_k_m, 4bit, exl2_4bpw, ...)
+    #[arg(long, default_value = "auto")]
+    quant: String,
+    /// Listening port
+    #[arg(long, default_value_t = 8000)]
+    port: u16,
+    /// Tensor parallel size
+    #[arg(long, default_value_t = 1)]
+    tp: u32,
+    /// Maximum context length
+    #[arg(long, default_value_t = 8192)]
+    max_len: u32,
+    /// Do not save generated deployment artifacts to disk
+    #[arg(long)]
+    no_save: bool,
+    /// List all 9 multi-platform serving engines and recommendations for detected hardware
+    #[arg(long)]
+    list_engines: bool,
+    /// Emit deployment plan as JSON
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct ServeModelArgs {
+    /// Serving engine: vllm, sglang, tensorrt_llm, mlx, llama_cpp, ollama, exllama_v2, onnx_genai, openvino
+    #[arg(long, default_value = "vllm")]
+    engine: String,
+    /// Model repo ID or local path
+    #[arg(long, default_value = "Qwen/Qwen2.5-7B-Instruct")]
+    model: String,
+    /// Optional LoRA adapter path
+    #[arg(long)]
+    adapter: Option<String>,
+    /// Listening port
+    #[arg(long, default_value_t = 8000)]
+    port: u16,
+    /// Bind host (loopback by default unless PANYAFORGE_ALLOW_REMOTE_BIND=1)
+    #[arg(long, default_value = "127.0.0.1")]
+    host: String,
+    /// Quantization format
+    #[arg(long, default_value = "auto")]
+    quant: String,
+    /// Target hardware profile
+    #[arg(long, default_value = "auto")]
+    gpu_profile: String,
+    /// Print resolved command without starting the model server
+    #[arg(long)]
+    dry_run: bool,
+}
+
 #[derive(Subcommand, Debug)]
 enum Commands {
     /// Collect local AI coding agent transcripts into the store and refresh dashboard
@@ -78,53 +269,7 @@ enum Commands {
     },
 
     /// Clean, normalize, redact, deduplicate, and split conversation pairs
-    Preprocess {
-        /// Disable exact-match deduplication
-        #[arg(long)]
-        no_dedup_exact: bool,
-        /// Disable SimHash near-duplicate deduplication
-        #[arg(long)]
-        no_dedup_near: bool,
-        /// Near-duplicate similarity threshold (0.0..=1.0)
-        #[arg(long, default_value_t = 0.90)]
-        near_threshold: f64,
-        /// Disable PII scrubbing
-        #[arg(long)]
-        no_pii: bool,
-        /// Disable Thai Unicode normalization
-        #[arg(long)]
-        no_thai_norm: bool,
-        /// Language filter: all, th, en, mixed, code
-        #[arg(long, default_value = "all")]
-        lang: String,
-        /// Minimum answer character count
-        #[arg(long, default_value_t = 10)]
-        min_chars: usize,
-        /// Maximum combined prompt+answer character count
-        #[arg(long, default_value_t = 32_000)]
-        max_chars: usize,
-        /// Minimum quality score (0.0..=1.0)
-        #[arg(long, default_value_t = 0.25)]
-        min_quality: f64,
-        /// Maximum tokens per chunk (0 disables chunking)
-        #[arg(long, default_value_t = 0)]
-        chunk_tokens: usize,
-        /// Train split ratio
-        #[arg(long, default_value_t = 0.85)]
-        train_ratio: f64,
-        /// Validation split ratio
-        #[arg(long, default_value_t = 0.10)]
-        val_ratio: f64,
-        /// Test split ratio
-        #[arg(long, default_value_t = 0.05)]
-        test_ratio: f64,
-        /// Deterministic split seed
-        #[arg(long, default_value_t = 42)]
-        seed: u64,
-        /// Emit report as JSON
-        #[arg(long)]
-        json: bool,
-    },
+    Preprocess(Box<PreprocessArgs>),
 
     /// Validate, repair, and deduplicate an exported JSONL training dataset
     Postprocess {
@@ -184,146 +329,16 @@ enum Commands {
     },
 
     /// Export training datasets, backend configs, and launch scripts
-    Export {
-        /// Paradigm to export (sft_chatml, dpo, grpo, ..., or "all" for all 15)
-        #[arg(long, default_value = "sft_chatml")]
-        paradigm: String,
-        /// Training backend (mlx, trl, unsloth, llama_factory, axolotl, torchtune, verl, deepspeed, ms_swift)
-        #[arg(long, default_value = "mlx")]
-        backend: String,
-        /// Adaptation method (lora, qlora, dora, full)
-        #[arg(long, default_value = "qlora")]
-        method: String,
-        /// Base model repository ID or local path
-        #[arg(long, default_value = "mlx-community/Qwen2.5-7B-Instruct-4bit")]
-        base_model: String,
-        /// Training epochs
-        #[arg(long, default_value_t = 3)]
-        epochs: u32,
-        /// Learning rate
-        #[arg(long, default_value_t = 2e-4)]
-        lr: f64,
-        /// Per-device batch size
-        #[arg(long, default_value_t = 2)]
-        batch_size: u32,
-        /// Maximum sequence length
-        #[arg(long, default_value_t = 4096)]
-        max_seq_len: u32,
-        /// LoRA rank r
-        #[arg(long, default_value_t = 16)]
-        lora_r: u32,
-        /// Emit export summary as JSON
-        #[arg(long)]
-        json: bool,
-    },
+    Export(Box<ExportArgs>),
 
     /// Launch and stream a local fine-tuning job
-    Finetune {
-        /// Fine-tuning paradigm
-        #[arg(long, default_value = "sft_chatml")]
-        paradigm: String,
-        /// Adaptation method (lora, qlora, dora, full)
-        #[arg(long, default_value = "qlora")]
-        method: String,
-        /// Training backend
-        #[arg(long, default_value = "mlx")]
-        backend: String,
-        /// Base model repository ID or local path
-        #[arg(long, default_value = "mlx-community/Qwen2.5-7B-Instruct-4bit")]
-        base_model: String,
-        /// Training epochs
-        #[arg(long, default_value_t = 3)]
-        epochs: u32,
-        /// Learning rate
-        #[arg(long, default_value_t = 2e-4)]
-        lr: f64,
-        /// Per-device batch size
-        #[arg(long, default_value_t = 2)]
-        batch_size: u32,
-        /// Gradient accumulation steps
-        #[arg(long, default_value_t = 4)]
-        grad_accum: u32,
-        /// Maximum sequence length
-        #[arg(long, default_value_t = 4096)]
-        max_seq_len: u32,
-        /// LoRA rank r
-        #[arg(long, default_value_t = 16)]
-        lora_r: u32,
-        /// Number of GPUs
-        #[arg(long, default_value_t = 1)]
-        num_gpus: u32,
-        /// Validate setup and print resolved launch command without training
-        #[arg(long)]
-        dry_run: bool,
-    },
+    Finetune(Box<FinetuneArgs>),
 
     /// Generate multi-platform quantization, serving, and Docker deployment plans
-    Deploy {
-        /// Serving engine: vllm, sglang, tensorrt_llm, mlx, llama_cpp, ollama, exllama_v2, onnx_genai, openvino
-        #[arg(long, default_value = "vllm")]
-        engine: String,
-        /// Model repo ID or local path
-        #[arg(long, default_value = "Qwen/Qwen2.5-7B-Instruct")]
-        model: String,
-        /// Optional LoRA adapter path
-        #[arg(long)]
-        adapter: Option<String>,
-        /// Served model name exposed on the OpenAI endpoint
-        #[arg(long, default_value = "panyaforge-model")]
-        name: String,
-        /// Target hardware profile (auto, rtx_4090_24g, rtx_5090_32g, apple_silicon, rocm, cpu, ...)
-        #[arg(long, default_value = "auto")]
-        gpu_profile: String,
-        /// Quantization format (auto, fp8, awq, gptq, q4_k_m, 4bit, exl2_4bpw, ...)
-        #[arg(long, default_value = "auto")]
-        quant: String,
-        /// Listening port
-        #[arg(long, default_value_t = 8000)]
-        port: u16,
-        /// Tensor parallel size
-        #[arg(long, default_value_t = 1)]
-        tp: u32,
-        /// Maximum context length
-        #[arg(long, default_value_t = 8192)]
-        max_len: u32,
-        /// Do not save generated deployment artifacts to disk
-        #[arg(long)]
-        no_save: bool,
-        /// List all 9 multi-platform serving engines and recommendations for detected hardware
-        #[arg(long)]
-        list_engines: bool,
-        /// Emit deployment plan as JSON
-        #[arg(long)]
-        json: bool,
-    },
+    Deploy(Box<DeployArgs>),
 
     /// Start a local OpenAI-compatible model server via the serve bridge
-    ServeModel {
-        /// Serving engine: vllm, sglang, tensorrt_llm, mlx, llama_cpp, ollama, exllama_v2, onnx_genai, openvino
-        #[arg(long, default_value = "vllm")]
-        engine: String,
-        /// Model repo ID or local path
-        #[arg(long, default_value = "Qwen/Qwen2.5-7B-Instruct")]
-        model: String,
-        /// Optional LoRA adapter path
-        #[arg(long)]
-        adapter: Option<String>,
-        /// Listening port
-        #[arg(long, default_value_t = 8000)]
-        port: u16,
-        /// Bind host (loopback by default unless PANYAFORGE_ALLOW_REMOTE_BIND=1)
-        #[arg(long, default_value = "127.0.0.1")]
-        host: String,
-        /// Quantization format
-        #[arg(long, default_value = "auto")]
-        quant: String,
-        /// Target hardware profile
-        #[arg(long, default_value = "auto")]
-        gpu_profile: String,
-        /// Print resolved command without starting the model server
-        #[arg(long)]
-        dry_run: bool,
-    },
+    ServeModel(Box<ServeModelArgs>),
 
     /// Browse, search, inspect, and download HuggingFace Hub models
     Hf {
@@ -366,31 +381,31 @@ enum Commands {
     /// Universal Second Brain memory vault & multi-source knowledge ingestion
     Brain {
         #[command(subcommand)]
-        command: BrainCommand,
+        command: Box<BrainCommand>,
     },
 
     /// Pure-Rust Hybrid RAG indexing & BM25 + Vector + RRF + MMR retrieval
     Rag {
         #[command(subcommand)]
-        command: RagCommand,
+        command: Box<RagCommand>,
     },
 
     /// Pure-Rust Knowledge Graph & GraphRAG (Local, Global, Hybrid/DRIFT, Paths, Communities)
     Graph {
         #[command(subcommand)]
-        command: GraphCommand,
+        command: Box<GraphCommand>,
     },
 
     /// Bridge Second Brain / RAG / GraphRAG into Fine-Tuning datasets & RAGAS-style evaluation
     Bridge {
         #[command(subcommand)]
-        command: BridgeCommand,
+        command: Box<BridgeCommand>,
     },
 
     /// Inspect Thai/multilingual Corpus Factory catalog, zero-taint License Gate, and OCR Forge tools
     Corpus {
         #[command(subcommand)]
-        command: CorpusCommand,
+        command: Box<CorpusCommand>,
     },
 
     /// Print copy-paste MCP connection snippets for 12 AI clients (Claude, Codex, Cursor, Windsurf, Antigravity, etc.)
@@ -517,23 +532,24 @@ async fn main() -> Result<()> {
         Commands::Import { file } => cmd_import(&paths, &file),
         Commands::Ocr { folder } => cmd_ocr(&paths, &folder),
         Commands::Asr { folder } => cmd_asr(&paths, &folder),
-        Commands::Preprocess {
-            no_dedup_exact,
-            no_dedup_near,
-            near_threshold,
-            no_pii,
-            no_thai_norm,
-            lang,
-            min_chars,
-            max_chars,
-            min_quality,
-            chunk_tokens,
-            train_ratio,
-            val_ratio,
-            test_ratio,
-            seed,
-            json,
-        } => {
+        Commands::Preprocess(args) => {
+            let PreprocessArgs {
+                no_dedup_exact,
+                no_dedup_near,
+                near_threshold,
+                no_pii,
+                no_thai_norm,
+                lang,
+                min_chars,
+                max_chars,
+                min_quality,
+                chunk_tokens,
+                train_ratio,
+                val_ratio,
+                test_ratio,
+                seed,
+                json,
+            } = *args;
             let cfg = PreprocessConfig {
                 dedup_exact: !no_dedup_exact,
                 dedup_near: !no_dedup_near,
@@ -589,44 +605,48 @@ async fn main() -> Result<()> {
             train_rows,
             out.as_deref(),
         ),
-        Commands::Export {
-            paradigm,
-            backend,
-            method,
-            base_model,
-            epochs,
-            lr,
-            batch_size,
-            max_seq_len,
-            lora_r,
-            json,
-        } => cmd_export(
-            &paths,
-            &paradigm,
-            &backend,
-            &method,
-            base_model,
-            epochs,
-            lr,
-            batch_size,
-            max_seq_len,
-            lora_r,
-            json,
-        ),
-        Commands::Finetune {
-            paradigm,
-            method,
-            backend,
-            base_model,
-            epochs,
-            lr,
-            batch_size,
-            grad_accum,
-            max_seq_len,
-            lora_r,
-            num_gpus,
-            dry_run,
-        } => {
+        Commands::Export(args) => {
+            let ExportArgs {
+                paradigm,
+                backend,
+                method,
+                base_model,
+                epochs,
+                lr,
+                batch_size,
+                max_seq_len,
+                lora_r,
+                json,
+            } = *args;
+            cmd_export(
+                &paths,
+                &paradigm,
+                &backend,
+                &method,
+                base_model,
+                epochs,
+                lr,
+                batch_size,
+                max_seq_len,
+                lora_r,
+                json,
+            )
+        }
+        Commands::Finetune(args) => {
+            let FinetuneArgs {
+                paradigm,
+                method,
+                backend,
+                base_model,
+                epochs,
+                lr,
+                batch_size,
+                grad_accum,
+                max_seq_len,
+                lora_r,
+                num_gpus,
+                dry_run,
+            } = *args;
             let method_enum = parse_method(&method)?;
             let cfg = FinetuneConfig {
                 paradigm: parse_paradigm(&paradigm)?,
@@ -647,20 +667,21 @@ async fn main() -> Result<()> {
             };
             cmd_finetune(&paths, cfg).await
         }
-        Commands::Deploy {
-            engine,
-            model,
-            adapter,
-            name,
-            gpu_profile,
-            quant,
-            port,
-            tp,
-            max_len,
-            no_save,
-            list_engines,
-            json,
-        } => {
+        Commands::Deploy(args) => {
+            let DeployArgs {
+                engine,
+                model,
+                adapter,
+                name,
+                gpu_profile,
+                quant,
+                port,
+                tp,
+                max_len,
+                no_save,
+                list_engines,
+                json,
+            } = *args;
             if list_engines {
                 cmd_deploy_list_engines(&paths, json)
             } else {
@@ -679,16 +700,17 @@ async fn main() -> Result<()> {
                 cmd_deploy(&paths, &cfg, !no_save, json)
             }
         }
-        Commands::ServeModel {
-            engine,
-            model,
-            adapter,
-            port,
-            host,
-            quant,
-            gpu_profile,
-            dry_run,
-        } => {
+        Commands::ServeModel(args) => {
+            let ServeModelArgs {
+                engine,
+                model,
+                adapter,
+                port,
+                host,
+                quant,
+                gpu_profile,
+                dry_run,
+            } = *args;
             let cfg = DeployConfig {
                 engine: parse_deploy_engine(&engine)?,
                 model_path: model,
@@ -719,11 +741,11 @@ async fn main() -> Result<()> {
             println!("{}", display_path(&path));
             Ok(())
         }
-        Commands::Brain { command } => run_brain_command(&paths, command),
-        Commands::Rag { command } => run_rag_command(&paths, command).await,
-        Commands::Graph { command } => run_graph_command(&paths, command),
-        Commands::Bridge { command } => run_bridge_command(&paths, command),
-        Commands::Corpus { command } => handle_corpus_command(&paths, command),
+        Commands::Brain { command } => run_brain_command(&paths, *command),
+        Commands::Rag { command } => run_rag_command(&paths, *command).await,
+        Commands::Graph { command } => run_graph_command(&paths, *command),
+        Commands::Bridge { command } => run_bridge_command(&paths, *command),
+        Commands::Corpus { command } => handle_corpus_command(&paths, *command),
         Commands::McpConfig { client, port, json } => cmd_mcp_config(client.as_deref(), port, json),
         Commands::Mcp => {
             paths.ensure_dirs()?;
@@ -2322,11 +2344,9 @@ mod tests {
         let cli = Cli::try_parse_from(["panyaforge", "deploy", "--list-engines"])
             .expect("deploy --list-engines should parse without --model");
         match cli.command {
-            Commands::Deploy {
-                list_engines, json, ..
-            } => {
-                assert!(list_engines);
-                assert!(!json);
+            Commands::Deploy(args) => {
+                assert!(args.list_engines);
+                assert!(!args.json);
             }
             other => panic!("unexpected command: {other:?}"),
         }
@@ -2334,11 +2354,9 @@ mod tests {
         let cli_json = Cli::try_parse_from(["panyaforge", "deploy", "--list-engines", "--json"])
             .expect("deploy --list-engines --json should parse");
         match cli_json.command {
-            Commands::Deploy {
-                list_engines, json, ..
-            } => {
-                assert!(list_engines);
-                assert!(json);
+            Commands::Deploy(args) => {
+                assert!(args.list_engines);
+                assert!(args.json);
             }
             other => panic!("unexpected command: {other:?}"),
         }
