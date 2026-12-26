@@ -19,6 +19,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use unicode_normalization::UnicodeNormalization;
 
 /// Classification tier assigned to a dataset by the license safety gate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -176,6 +177,11 @@ const HARD_QUARANTINE_PHRASES: &[&str] = &[
     "chatgpt",
     "sharegpt",
     "distilled from gpt",
+    "distilled from claude",
+    "synthetic gpt",
+    "wildchat gpt4",
+    "ultrachat gpt",
+    "lmsys chat 1m",
     "openai terms",
     "openai tos",
     "openai api",
@@ -195,6 +201,8 @@ const HARD_QUARANTINE_PHRASES: &[&str] = &[
     "anthropic aup",
     "anthropic batch",
     "anthropic claude",
+    "anthropic output",
+    "anthropic outputs",
     "google gemini",
     "gemini 1.5",
     "gemini 2.0",
@@ -275,6 +283,18 @@ const OPEN_WEIGHT_CARVEOUT_PHRASES: &[&str] = &[
     "openai whisper",
 ];
 
+/// Return `true` if `ch` is a zero-width invisible character that could be used
+/// to split tokens and evade taint-marker detection.
+fn is_zero_width_char(ch: char) -> bool {
+    matches!(ch, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}')
+}
+
+/// Strip zero-width invisible characters and normalize to Unicode NFC.
+fn sanitize_unicode(input: &str) -> String {
+    let stripped: String = input.chars().filter(|&ch| !is_zero_width_char(ch)).collect();
+    stripped.nfc().collect()
+}
+
 /// Strip an ASCII case-insensitive `"license:"` prefix if present.
 fn strip_license_prefix(raw: &str) -> Option<&str> {
     let trimmed = raw.trim();
@@ -290,12 +310,10 @@ fn strip_license_prefix(raw: &str) -> Option<&str> {
 
 /// Normalize a raw license identifier into a canonical lowercase string.
 fn normalize_license(raw: &str) -> String {
-    let mut trimmed = raw.trim();
-    while trimmed
-        .get(..8)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("license:"))
-    {
-        trimmed = trimmed[8..].trim();
+    let sanitized = sanitize_unicode(raw);
+    let mut trimmed = sanitized.trim();
+    while let Some(rest) = strip_license_prefix(trimmed) {
+        trimmed = rest;
     }
     if trimmed.is_empty() {
         return "unknown".to_string();
@@ -333,12 +351,14 @@ fn normalize_license(raw: &str) -> String {
     }
 }
 
-/// Convert text to lowercase with hyphens, underscores, slashes, and runs of
-/// whitespace collapsed into single spaces for boundary-aware phrase matching.
+/// Convert text to lowercase with zero-width characters stripped, Unicode NFC
+/// normalized, and hyphens, underscores, slashes, and whitespace collapsed into
+/// single spaces for boundary-aware phrase matching.
 fn to_spaced(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
+    let sanitized = sanitize_unicode(input);
+    let mut out = String::with_capacity(sanitized.len());
     let mut prev_space = true;
-    for ch in input.chars().flat_map(char::to_lowercase) {
+    for ch in sanitized.chars().flat_map(char::to_lowercase) {
         if ch.is_whitespace() || ch == '-' || ch == '_' || ch == '/' {
             if !prev_space {
                 out.push(' ');
@@ -445,15 +465,357 @@ fn is_versioned_prefix(value: &str, prefix: &str) -> bool {
 }
 
 fn is_free_commercial_license(norm_lic: &str) -> bool {
-    if FREE_COMMERCIAL_EXACT.contains(&norm_lic) {
+    let base = norm_lic.strip_suffix('+').unwrap_or(norm_lic);
+    if FREE_COMMERCIAL_EXACT.contains(&base) {
         return true;
     }
-    if norm_lic.contains("-or-") {
-        return norm_lic
+    if base.contains("-or-") {
+        return base
             .split("-or-")
-            .all(|part| FREE_COMMERCIAL_EXACT.contains(&part));
+            .all(|part| FREE_COMMERCIAL_EXACT.contains(&part.strip_suffix('+').unwrap_or(part)));
     }
     false
+}
+
+const MAX_SPDX_DEPTH: usize = 32;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SpdxToken {
+    LParen,
+    RParen,
+    And,
+    Or,
+    With,
+    Atom(String),
+}
+
+fn flush_spdx_atom(words: &mut Vec<String>, out: &mut Vec<SpdxToken>) {
+    if !words.is_empty() {
+        out.push(SpdxToken::Atom(words.join(" ")));
+        words.clear();
+    }
+}
+
+fn tokenize_spdx(input: &str) -> Vec<SpdxToken> {
+    let mut raw_pieces: Vec<String> = Vec::new();
+    let mut buf = String::new();
+
+    for ch in input.chars() {
+        if ch == '(' || ch == ')' {
+            if !buf.is_empty() {
+                raw_pieces.push(std::mem::take(&mut buf));
+            }
+            raw_pieces.push(ch.to_string());
+        } else if ch.is_whitespace() {
+            if !buf.is_empty() {
+                raw_pieces.push(std::mem::take(&mut buf));
+            }
+        } else {
+            buf.push(ch);
+        }
+    }
+    if !buf.is_empty() {
+        raw_pieces.push(buf);
+    }
+
+    let mut tokens: Vec<SpdxToken> = Vec::new();
+    let mut atom_words: Vec<String> = Vec::new();
+
+    for piece in raw_pieces {
+        if piece == "(" {
+            flush_spdx_atom(&mut atom_words, &mut tokens);
+            tokens.push(SpdxToken::LParen);
+        } else if piece == ")" {
+            flush_spdx_atom(&mut atom_words, &mut tokens);
+            tokens.push(SpdxToken::RParen);
+        } else if piece.eq_ignore_ascii_case("AND") {
+            flush_spdx_atom(&mut atom_words, &mut tokens);
+            tokens.push(SpdxToken::And);
+        } else if piece.eq_ignore_ascii_case("OR") {
+            flush_spdx_atom(&mut atom_words, &mut tokens);
+            tokens.push(SpdxToken::Or);
+        } else if piece.eq_ignore_ascii_case("WITH") {
+            flush_spdx_atom(&mut atom_words, &mut tokens);
+            tokens.push(SpdxToken::With);
+        } else {
+            atom_words.push(piece);
+        }
+    }
+    flush_spdx_atom(&mut atom_words, &mut tokens);
+
+    tokens
+}
+
+fn expr_restrictiveness_rank(tier: LicenseTier, taint: bool) -> u8 {
+    match (tier, taint) {
+        (LicenseTier::Quarantined, _) => 6,
+        (LicenseTier::RagOnly, true) => 5,
+        (LicenseTier::Unknown, _) => 4,
+        (LicenseTier::NonCommercial, _) => 3,
+        (LicenseTier::RagOnly, false) => 2,
+        (LicenseTier::ShareAlike, _) => 1,
+        (LicenseTier::FreeCommercial, _) => 0,
+    }
+}
+
+fn combine_and(lhs: (LicenseTier, bool), rhs: (LicenseTier, bool)) -> (LicenseTier, bool) {
+    let (lt, ltaint) = lhs;
+    let (rt, rtaint) = rhs;
+    let any_taint = ltaint || rtaint;
+
+    if lt == LicenseTier::Quarantined || rt == LicenseTier::Quarantined {
+        return (LicenseTier::Quarantined, true);
+    }
+
+    if any_taint
+        && (matches!(lt, LicenseTier::NonCommercial | LicenseTier::Unknown)
+            || matches!(rt, LicenseTier::NonCommercial | LicenseTier::Unknown))
+    {
+        return (LicenseTier::Quarantined, true);
+    }
+
+    if expr_restrictiveness_rank(rt, rtaint) > expr_restrictiveness_rank(lt, ltaint) {
+        (rt, any_taint)
+    } else {
+        (lt, any_taint)
+    }
+}
+
+fn combine_or(lhs: (LicenseTier, bool), rhs: (LicenseTier, bool)) -> (LicenseTier, bool) {
+    let (lt, ltaint) = lhs;
+    let (rt, rtaint) = rhs;
+    if expr_restrictiveness_rank(rt, rtaint) < expr_restrictiveness_rank(lt, ltaint) {
+        (rt, rtaint)
+    } else {
+        (lt, ltaint)
+    }
+}
+
+fn classify_single_license(raw_single: &str) -> (LicenseTier, bool) {
+    let norm_lic = normalize_license(raw_single);
+    let lic_spaced = to_spaced(raw_single);
+    let lic_lower: String = sanitize_unicode(raw_single)
+        .chars()
+        .flat_map(char::to_lowercase)
+        .collect();
+
+    let free_base = is_free_commercial_license(&norm_lic);
+    let share_alike_base = is_share_alike_license(&norm_lic, &lic_spaced);
+    let has_non_commercial = is_versioned_prefix(&norm_lic, "llama")
+        || is_versioned_prefix(&norm_lic, "gemma")
+        || contains_any_phrase(&lic_spaced, NON_COMMERCIAL_PHRASES)
+        || NON_COMMERCIAL_THAI_MARKERS
+            .iter()
+            .any(|&marker| lic_lower.contains(marker));
+
+    // 1. Hard quarantine: frontier proprietary teacher taint, weight-traps, proprietary works.
+    let quarantine_spaced = strip_open_weight_carveouts(&lic_spaced);
+    if contains_any_phrase(&quarantine_spaced, HARD_QUARANTINE_PHRASES)
+        || quarantine_spaced.contains("sharegpt")
+    {
+        return (LicenseTier::Quarantined, true);
+    }
+
+    // 2. No-derivative / no-distillation / do-not-train taint.
+    if contains_any_phrase(&lic_spaced, NO_TRAIN_OR_ND_PHRASES) {
+        if has_non_commercial {
+            return (LicenseTier::Quarantined, true);
+        }
+        let cc_by_nd_only =
+            contains_phrase(&lic_spaced, "cc by nd") && !contains_phrase(&lic_spaced, "cc by nc");
+        if free_base || share_alike_base || cc_by_nd_only {
+            return (LicenseTier::RagOnly, true);
+        }
+        return (LicenseTier::Quarantined, true);
+    }
+
+    // 3. Non-commercial / research-only / Llama restrictions.
+    if has_non_commercial {
+        return (LicenseTier::NonCommercial, false);
+    }
+
+    // 4. Explicit RAG-only / retrieval-only / eval-only restriction without taint.
+    if contains_any_phrase(&lic_spaced, EXPLICIT_RAG_ONLY_PHRASES) {
+        return (LicenseTier::RagOnly, false);
+    }
+
+    // 5. Copyleft / ShareAlike.
+    if share_alike_base {
+        return (LicenseTier::ShareAlike, false);
+    }
+
+    // 6. Permissive commercial-safe licenses.
+    if free_base {
+        return (LicenseTier::FreeCommercial, false);
+    }
+
+    // 7. Fail-closed on unknown or unverified licenses.
+    (LicenseTier::Unknown, false)
+}
+
+fn classify_with_exception(base: &str, exception: &str) -> (LicenseTier, bool) {
+    let (base_tier, base_taint) = classify_single_license(base);
+    let exc_sanitized = sanitize_unicode(exception);
+    let exc_spaced = to_spaced(&exc_sanitized);
+    let exc_lower: String = exc_sanitized
+        .chars()
+        .flat_map(char::to_lowercase)
+        .collect();
+
+    let exc_quarantine = strip_open_weight_carveouts(&exc_spaced);
+    if base_tier == LicenseTier::Quarantined
+        || contains_any_phrase(&exc_quarantine, HARD_QUARANTINE_PHRASES)
+        || exc_quarantine.contains("sharegpt")
+    {
+        return (LicenseTier::Quarantined, true);
+    }
+
+    let exc_non_commercial = contains_any_phrase(&exc_spaced, NON_COMMERCIAL_PHRASES)
+        || NON_COMMERCIAL_THAI_MARKERS
+            .iter()
+            .any(|&marker| exc_lower.contains(marker));
+
+    if contains_any_phrase(&exc_spaced, NO_TRAIN_OR_ND_PHRASES) || base_taint {
+        if exc_non_commercial
+            || matches!(base_tier, LicenseTier::NonCommercial | LicenseTier::Unknown)
+        {
+            return (LicenseTier::Quarantined, true);
+        }
+        return (LicenseTier::RagOnly, true);
+    }
+
+    if exc_non_commercial || base_tier == LicenseTier::NonCommercial {
+        return (LicenseTier::NonCommercial, false);
+    }
+
+    if base_tier == LicenseTier::RagOnly
+        || contains_any_phrase(&exc_spaced, EXPLICIT_RAG_ONLY_PHRASES)
+    {
+        return (LicenseTier::RagOnly, false);
+    }
+
+    (base_tier, false)
+}
+
+struct SpdxParser<'a> {
+    tokens: &'a [SpdxToken],
+    pos: usize,
+}
+
+impl<'a> SpdxParser<'a> {
+    fn new(tokens: &'a [SpdxToken]) -> Self {
+        Self { tokens, pos: 0 }
+    }
+
+    fn peek(&self) -> Option<&'a SpdxToken> {
+        self.tokens.get(self.pos)
+    }
+
+    fn bump(&mut self) -> Option<&'a SpdxToken> {
+        let tok = self.tokens.get(self.pos)?;
+        self.pos += 1;
+        Some(tok)
+    }
+
+    fn parse_full(&mut self) -> Option<(LicenseTier, bool)> {
+        let result = self.parse_or(0)?;
+        if self.peek().is_none() {
+            Some(result)
+        } else {
+            None
+        }
+    }
+
+    fn parse_or(&mut self, depth: usize) -> Option<(LicenseTier, bool)> {
+        let mut acc = self.parse_and(depth)?;
+        while matches!(self.peek(), Some(SpdxToken::Or)) {
+            self.bump();
+            let rhs = self.parse_and(depth)?;
+            acc = combine_or(acc, rhs);
+        }
+        Some(acc)
+    }
+
+    fn parse_and(&mut self, depth: usize) -> Option<(LicenseTier, bool)> {
+        let mut acc = self.parse_primary(depth)?;
+        while matches!(self.peek(), Some(SpdxToken::And)) {
+            self.bump();
+            let rhs = self.parse_primary(depth)?;
+            acc = combine_and(acc, rhs);
+        }
+        Some(acc)
+    }
+
+    fn parse_primary(&mut self, depth: usize) -> Option<(LicenseTier, bool)> {
+        if depth > MAX_SPDX_DEPTH {
+            return None;
+        }
+        match self.bump()? {
+            SpdxToken::LParen => {
+                let inner = self.parse_or(depth + 1)?;
+                if !matches!(self.bump(), Some(SpdxToken::RParen)) {
+                    return None;
+                }
+                Some(inner)
+            }
+            SpdxToken::Atom(base) => {
+                if matches!(self.peek(), Some(SpdxToken::With)) {
+                    self.bump();
+                    let SpdxToken::Atom(exception) = self.bump()? else {
+                        return None;
+                    };
+                    Some(classify_with_exception(base, exception))
+                } else {
+                    Some(classify_single_license(base))
+                }
+            }
+            SpdxToken::RParen | SpdxToken::And | SpdxToken::Or | SpdxToken::With => None,
+        }
+    }
+}
+
+fn classify_license_expression(raw_license: &str) -> (LicenseTier, bool) {
+    let sanitized = sanitize_unicode(raw_license);
+    let mut trimmed = sanitized.trim();
+    while let Some(rest) = strip_license_prefix(trimmed) {
+        trimmed = rest;
+    }
+    if trimmed.is_empty() {
+        return (LicenseTier::Unknown, false);
+    }
+
+    let tokens = tokenize_spdx(trimmed);
+    let has_compound_syntax = tokens.iter().any(|tok| {
+        matches!(
+            tok,
+            SpdxToken::And
+                | SpdxToken::Or
+                | SpdxToken::With
+                | SpdxToken::LParen
+                | SpdxToken::RParen
+        )
+    });
+
+    if has_compound_syntax {
+        let mut parser = SpdxParser::new(&tokens);
+        if let Some(parsed) = parser.parse_full() {
+            if parsed == (LicenseTier::Unknown, false) {
+                let all_atoms_unknown = tokens
+                    .iter()
+                    .filter_map(|tok| match tok {
+                        SpdxToken::Atom(atom) => Some(atom.as_str()),
+                        _ => None,
+                    })
+                    .all(|atom| classify_single_license(atom) == (LicenseTier::Unknown, false));
+                if all_atoms_unknown {
+                    return classify_single_license(trimmed);
+                }
+            }
+            return parsed;
+        }
+    }
+
+    classify_single_license(trimmed)
 }
 
 fn is_share_alike_license(norm_lic: &str, lic_spaced: &str) -> bool {
@@ -486,72 +848,65 @@ fn is_rag_only_target(target_use: &str) -> bool {
 /// 7. Everything else fails closed to `(Unknown, false)`
 pub fn classify_license(raw_license: &str, notes: Option<&str>) -> (LicenseTier, bool) {
     let norm_lic = normalize_license(raw_license);
-    let lic_spaced = to_spaced(raw_license);
-    let notes_spaced = notes.map(to_spaced).unwrap_or_default();
+    let (base_tier, base_taint) = classify_license_expression(raw_license);
 
-    let combined_spaced = if notes_spaced.is_empty() {
-        lic_spaced.clone()
-    } else {
-        format!("{lic_spaced} {notes_spaced}")
+    let Some(raw_notes) = notes.filter(|n| !n.trim().is_empty()) else {
+        return (base_tier, base_taint);
     };
 
-    let combined_lower: String = match notes {
-        Some(n) if !n.is_empty() => format!("{raw_license} {n}")
-            .chars()
-            .flat_map(char::to_lowercase)
-            .collect(),
-        _ => raw_license.chars().flat_map(char::to_lowercase).collect(),
-    };
+    let notes_sanitized = sanitize_unicode(raw_notes);
+    let notes_spaced = to_spaced(&notes_sanitized);
+    let notes_lower: String = notes_sanitized
+        .chars()
+        .flat_map(char::to_lowercase)
+        .collect();
 
-    let free_base = is_free_commercial_license(&norm_lic);
-    let share_alike_base = is_share_alike_license(&norm_lic, &lic_spaced);
-    let share_alike_notes = contains_any_phrase(&notes_spaced, SHARE_ALIKE_NOTES_PHRASES);
-
-    let has_non_commercial = is_versioned_prefix(&norm_lic, "llama")
-        || is_versioned_prefix(&norm_lic, "gemma")
-        || contains_any_phrase(&combined_spaced, NON_COMMERCIAL_PHRASES)
+    let notes_non_commercial = contains_any_phrase(&notes_spaced, NON_COMMERCIAL_PHRASES)
         || NON_COMMERCIAL_THAI_MARKERS
             .iter()
-            .any(|&marker| combined_lower.contains(marker));
+            .any(|&marker| notes_lower.contains(marker));
 
     // 1. Hard quarantine: frontier proprietary teacher taint, weight-traps, proprietary works.
-    let quarantine_spaced = strip_open_weight_carveouts(&combined_spaced);
-    if contains_any_phrase(&quarantine_spaced, HARD_QUARANTINE_PHRASES)
-        || quarantine_spaced.contains("sharegpt")
+    let notes_quarantine = strip_open_weight_carveouts(&notes_spaced);
+    if base_tier == LicenseTier::Quarantined
+        || contains_any_phrase(&notes_quarantine, HARD_QUARANTINE_PHRASES)
+        || notes_quarantine.contains("sharegpt")
     {
         return (LicenseTier::Quarantined, true);
     }
 
     // 2. No-derivative / no-distillation / do-not-train taint: NEVER allowed for weight training.
-    if contains_any_phrase(&combined_spaced, NO_TRAIN_OR_ND_PHRASES) {
-        if has_non_commercial {
+    let notes_no_train_or_nd = contains_any_phrase(&notes_spaced, NO_TRAIN_OR_ND_PHRASES);
+    if notes_no_train_or_nd || base_taint {
+        if notes_non_commercial
+            || matches!(base_tier, LicenseTier::NonCommercial | LicenseTier::Unknown)
+        {
             return (LicenseTier::Quarantined, true);
         }
-        let cc_by_nd_only =
-            contains_phrase(&lic_spaced, "cc by nd") && !contains_phrase(&lic_spaced, "cc by nc");
-        if free_base || share_alike_base || cc_by_nd_only {
-            return (LicenseTier::RagOnly, true);
-        }
-        return (LicenseTier::Quarantined, true);
+        return (LicenseTier::RagOnly, true);
     }
 
-    // 3. Non-commercial / research-only / Llama restrictions.
-    if has_non_commercial {
+    // 3. Non-commercial / research-only restrictions.
+    if notes_non_commercial || base_tier == LicenseTier::NonCommercial {
         return (LicenseTier::NonCommercial, false);
     }
 
     // 4. Explicit RAG-only / retrieval-only / eval-only restriction without taint.
-    if contains_any_phrase(&combined_spaced, EXPLICIT_RAG_ONLY_PHRASES) {
+    if base_tier == LicenseTier::RagOnly
+        || contains_any_phrase(&notes_spaced, EXPLICIT_RAG_ONLY_PHRASES)
+    {
         return (LicenseTier::RagOnly, false);
     }
 
     // 5. Copyleft / ShareAlike (strictest-wins over permissive wrappers).
-    if share_alike_base || share_alike_notes {
+    if base_tier == LicenseTier::ShareAlike
+        || contains_any_phrase(&notes_spaced, SHARE_ALIKE_NOTES_PHRASES)
+    {
         return (LicenseTier::ShareAlike, false);
     }
 
     // 6. Permissive commercial-safe licenses (including NVIDIA Open Model License via notes).
-    if free_base
+    if base_tier == LicenseTier::FreeCommercial
         || (is_unknown_placeholder(&norm_lic)
             && contains_phrase(&notes_spaced, "nvidia open model license"))
     {
@@ -565,7 +920,26 @@ pub fn classify_license(raw_license: &str, notes: Option<&str>) -> (LicenseTier,
 /// Evaluate a single dataset against PanyaForge's License & Distillation Safety Gate.
 pub fn evaluate_license_gate(req: &LicenseCheckRequest) -> LicenseDecision {
     let normalized_license = normalize_license(&req.license);
-    let (tier, distillation_taint_risk) = classify_license(&req.license, req.notes.as_deref());
+    let mut dataset_markers: Vec<&'static str> = Vec::new();
+    scan_text_for_distillation_markers(&req.dataset_name, &mut dataset_markers);
+
+    let effective_notes = if dataset_markers.is_empty() {
+        req.notes.clone()
+    } else {
+        let marker_note = format!(
+            "dataset_distillation_markers: {}",
+            dataset_markers.join(", ")
+        );
+        match req.notes.as_deref() {
+            Some(existing) if !existing.trim().is_empty() => {
+                Some(format!("{existing}; {marker_note}"))
+            }
+            _ => Some(marker_note),
+        }
+    };
+
+    let (tier, distillation_taint_risk) =
+        classify_license(&req.license, effective_notes.as_deref());
     let rag_target = is_rag_only_target(&req.target_use);
 
     let (allowed_for_training, allowed_for_rag) = match tier {
@@ -1457,5 +1831,227 @@ mod tests {
         assert!(!other_dec.allowed_for_training);
         assert!(!other_dec.allowed_for_rag);
         assert!(!other_dec.distillation_taint_risk);
+    }
+
+    #[test]
+    fn test_spdx_and_expressions_strictest_wins() {
+        let mut sa_req = make_req("mixed-code-ds", "MIT AND GPL-3.0");
+        let sa_dec = evaluate_license_gate(&sa_req);
+        assert_eq!(sa_dec.tier, LicenseTier::ShareAlike);
+        assert!(!sa_dec.allowed_for_training);
+        assert!(sa_dec.allowed_for_rag);
+        assert!(!sa_dec.distillation_taint_risk);
+
+        sa_req.allow_share_alike = true;
+        let sa_opt_in = evaluate_license_gate(&sa_req);
+        assert_eq!(sa_opt_in.tier, LicenseTier::ShareAlike);
+        assert!(sa_opt_in.allowed_for_training);
+
+        let nc_dec = evaluate_license_gate(&make_req("mixed-nc-ds", "Apache-2.0 AND CC-BY-NC-4.0"));
+        assert_eq!(nc_dec.tier, LicenseTier::NonCommercial);
+        assert!(!nc_dec.allowed_for_training);
+        assert!(!nc_dec.allowed_for_rag);
+        assert!(!nc_dec.distillation_taint_risk);
+
+        let mut prop_req = make_req("mixed-prop-ds", "MIT AND proprietary");
+        prop_req.allow_share_alike = true;
+        prop_req.allow_non_commercial = true;
+        let prop_dec = evaluate_license_gate(&prop_req);
+        assert_eq!(prop_dec.tier, LicenseTier::Quarantined);
+        assert!(prop_dec.distillation_taint_risk);
+        assert!(!prop_dec.allowed_for_training);
+        assert!(!prop_dec.allowed_for_rag);
+
+        // Parenthesized compound expression & fail-closed unknown clause.
+        let (paren_tier, paren_taint) = classify_license("(MIT OR Apache-2.0) AND GPL-3.0", None);
+        assert_eq!(paren_tier, LicenseTier::ShareAlike);
+        assert!(!paren_taint);
+
+        let (unk_tier, unk_taint) = classify_license("MIT AND custom-unverified-v1", None);
+        assert_eq!(unk_tier, LicenseTier::Unknown);
+        assert!(!unk_taint);
+
+        let (nc_nd_tier, nc_nd_taint) = classify_license("CC-BY-NC-4.0 AND CC-BY-ND-4.0", None);
+        assert_eq!(nc_nd_tier, LicenseTier::Quarantined);
+        assert!(nc_nd_taint);
+    }
+
+    #[test]
+    fn test_spdx_or_expressions_most_permissive_and_taint_fail_closed() {
+        let dual_free = evaluate_license_gate(&make_req("rust-crate-corpus", "MIT OR Apache-2.0"));
+        assert_eq!(dual_free.tier, LicenseTier::FreeCommercial);
+        assert!(dual_free.allowed_for_training);
+        assert!(dual_free.allowed_for_rag);
+        assert!(!dual_free.distillation_taint_risk);
+
+        let perm_or_gpl = evaluate_license_gate(&make_req("dual-gpl-corpus", "Apache-2.0 OR GPL-3.0"));
+        assert_eq!(perm_or_gpl.tier, LicenseTier::FreeCommercial);
+        assert!(perm_or_gpl.allowed_for_training);
+        assert!(perm_or_gpl.allowed_for_rag);
+        assert!(!perm_or_gpl.distillation_taint_risk);
+
+        let nc_or_sa = evaluate_license_gate(&make_req("dual-cc-corpus", "CC-BY-NC-4.0 OR CC-BY-SA-4.0"));
+        assert_eq!(nc_or_sa.tier, LicenseTier::ShareAlike);
+        assert!(!nc_or_sa.allowed_for_training);
+        assert!(nc_or_sa.allowed_for_rag);
+        assert!(!nc_or_sa.distillation_taint_risk);
+
+        let (prec_tier, prec_taint) =
+            classify_license("MIT OR (GPL-3.0 AND CC-BY-NC-4.0)", None);
+        assert_eq!(prec_tier, LicenseTier::FreeCommercial);
+        assert!(!prec_taint);
+
+        // Even under a permissive dual-license, taint in notes or dataset_name MUST fail closed.
+        let mut tainted_notes_req = make_req("dual-license-sft", "MIT OR Apache-2.0");
+        tainted_notes_req.notes = Some("Synthetic dialogues distilled-from-claude".to_string());
+        let tainted_notes_dec = evaluate_license_gate(&tainted_notes_req);
+        assert_eq!(tainted_notes_dec.tier, LicenseTier::Quarantined);
+        assert!(tainted_notes_dec.distillation_taint_risk);
+        assert!(!tainted_notes_dec.allowed_for_training);
+        assert!(!tainted_notes_dec.allowed_for_rag);
+
+        let tainted_name_dec =
+            evaluate_license_gate(&make_req("allenai/wildchat-gpt4", "Apache-2.0 OR GPL-3.0"));
+        assert_eq!(tainted_name_dec.tier, LicenseTier::Quarantined);
+        assert!(tainted_name_dec.distillation_taint_risk);
+        assert!(!tainted_name_dec.allowed_for_training);
+        assert!(!tainted_name_dec.allowed_for_rag);
+    }
+
+    #[test]
+    fn test_spdx_with_exception_suffixes() {
+        let llvm_dec =
+            evaluate_license_gate(&make_req("llvm-ir-corpus", "Apache-2.0 WITH LLVM-exception"));
+        assert_eq!(llvm_dec.tier, LicenseTier::FreeCommercial);
+        assert!(llvm_dec.allowed_for_training);
+        assert!(llvm_dec.allowed_for_rag);
+        assert!(!llvm_dec.distillation_taint_risk);
+
+        let classpath_dec = evaluate_license_gate(&make_req(
+            "openjdk-corpus",
+            "GPL-2.0-only WITH Classpath-exception-2.0",
+        ));
+        assert_eq!(classpath_dec.tier, LicenseTier::ShareAlike);
+        assert!(!classpath_dec.allowed_for_training);
+        assert!(classpath_dec.allowed_for_rag);
+        assert!(!classpath_dec.distillation_taint_risk);
+
+        let (or_with_tier, or_with_taint) =
+            classify_license("(Apache-2.0 WITH LLVM-exception) OR GPL-3.0", None);
+        assert_eq!(or_with_tier, LicenseTier::FreeCommercial);
+        assert!(!or_with_taint);
+
+        let (and_with_tier, and_with_taint) =
+            classify_license("(Apache-2.0 WITH LLVM-exception) AND CC-BY-NC-4.0", None);
+        assert_eq!(and_with_tier, LicenseTier::NonCommercial);
+        assert!(!and_with_taint);
+
+        // Restrictive exception suffix must not be silently bypassed.
+        let (nd_with_tier, nd_with_taint) =
+            classify_license("Apache-2.0 WITH no-distillation", None);
+        assert_eq!(nd_with_tier, LicenseTier::RagOnly);
+        assert!(nd_with_taint);
+    }
+
+    #[test]
+    fn test_zero_width_stealth_and_synthetic_taint_evasion_blocked() {
+        let stealth_notes_cases = [
+            ("MIT", "Generated by g\u{200B}pt-4 teacher"),
+            ("Apache-2.0", "Derived from share\u{200B}gpt conversations"),
+            ("MIT OR Apache-2.0", "\u{FEFF}distilled-from-\u{200C}claude outputs"),
+            ("CC-BY-4.0", "Cleaned anthro\u{200D}pic-output traces"),
+            ("MIT", "Synthetic QA from g\u{200C}emini-generated pipeline"),
+        ];
+
+        for (lic, stealth_note) in stealth_notes_cases {
+            let mut req = make_req("stealth-notes-ds", lic);
+            req.notes = Some(stealth_note.to_string());
+            req.allow_share_alike = true;
+            req.allow_non_commercial = true;
+            let dec = evaluate_license_gate(&req);
+            assert_eq!(
+                dec.tier,
+                LicenseTier::Quarantined,
+                "expected Quarantined for stealth note {stealth_note:?}"
+            );
+            assert!(dec.distillation_taint_risk);
+            assert!(!dec.allowed_for_training);
+            assert!(!dec.allowed_for_rag);
+        }
+
+        let synthetic_dataset_names = [
+            "org/share\u{200B}gpt-thai",
+            "org/g\u{200B}pt-4-instruct",
+            "org/gemini-generated-th",
+            "org/anthropic-output-sft",
+            "org/wildchat-gpt4",
+            "org/ultrachat-gpt-200k",
+            "lmsys/lmsys-chat-\u{200D}1m",
+            "org/thai-synthetic-gpt",
+            "org/distilled-from-gpt-v2",
+            "org/distilled-from-claude-v1",
+        ];
+
+        for name in synthetic_dataset_names {
+            let mut req = make_req(name, "MIT OR Apache-2.0");
+            req.allow_share_alike = true;
+            req.allow_non_commercial = true;
+            let dec = evaluate_license_gate(&req);
+            assert_eq!(
+                dec.tier,
+                LicenseTier::Quarantined,
+                "expected Quarantined for dataset_name {name:?}"
+            );
+            assert!(dec.distillation_taint_risk);
+            assert!(!dec.allowed_for_training);
+            assert!(!dec.allowed_for_rag);
+        }
+    }
+
+    #[test]
+    fn test_clean_thai_and_code_datasets_no_false_positives() {
+        let clean_cases = [
+            ("typhoon-ocr", "Apache-2.0", LicenseTier::FreeCommercial, true, true),
+            (
+                "open-thai-instruct-cc0",
+                "CC0-1.0",
+                LicenseTier::FreeCommercial,
+                true,
+                true,
+            ),
+            ("wikipedia-th", "CC-BY-SA-4.0", LicenseTier::ShareAlike, false, true),
+            (
+                "stack-v2-permissive",
+                "MIT OR Apache-2.0",
+                LicenseTier::FreeCommercial,
+                true,
+                true,
+            ),
+            (
+                "scb10x/typhoon-ocr",
+                "Apache-2.0 WITH LLVM-exception",
+                LicenseTier::FreeCommercial,
+                true,
+                true,
+            ),
+        ];
+
+        for (name, lic, expected_tier, expected_train, expected_rag) in clean_cases {
+            let dec = evaluate_license_gate(&make_req(name, lic));
+            assert_eq!(dec.tier, expected_tier, "unexpected tier for {name} ({lic})");
+            assert_eq!(
+                dec.allowed_for_training, expected_train,
+                "unexpected training allowance for {name}"
+            );
+            assert_eq!(
+                dec.allowed_for_rag, expected_rag,
+                "unexpected RAG allowance for {name}"
+            );
+            assert!(
+                !dec.distillation_taint_risk,
+                "false-positive taint for clean dataset {name}"
+            );
+            assert!(contains_thai(&dec.reason_th));
+        }
     }
 }

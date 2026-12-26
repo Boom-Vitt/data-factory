@@ -4,6 +4,7 @@
 
   const PF = (global.PF = global.PF || {});
   const STORAGE_KEY = 'panyaforge_lang';
+  const BEARER_STORAGE_KEY = 'panyaforge_bearer_token';
   const HTML_ESC_RE = /[&<>"']/g;
   const HTML_ESC_MAP = {
     '&': '&amp;',
@@ -110,6 +111,33 @@
     return el;
   }
 
+  /** Read optional Bearer token for remote/VPS sessions from sessionStorage safely. */
+  function getBearerToken() {
+    try {
+      if (typeof sessionStorage === 'undefined') return '';
+      const raw = sessionStorage.getItem(BEARER_STORAGE_KEY);
+      return typeof raw === 'string' ? raw.trim() : '';
+    } catch (_err) {
+      return '';
+    }
+  }
+
+  /** Store or clear optional Bearer token in sessionStorage safely (never logs the token). */
+  function setBearerToken(tok) {
+    const cleaned = tok === null || tok === undefined ? '' : String(tok).trim();
+    try {
+      if (typeof sessionStorage === 'undefined') return false;
+      if (cleaned) {
+        sessionStorage.setItem(BEARER_STORAGE_KEY, cleaned);
+      } else {
+        sessionStorage.removeItem(BEARER_STORAGE_KEY);
+      }
+      return true;
+    } catch (_err) {
+      return false;
+    }
+  }
+
   /**
    * Thin fetch wrapper for JSON APIs.
    * Parses JSON, supports custom headers (e.g. X-HF-Token), and throws a clean
@@ -120,6 +148,13 @@
     const headers = new Headers(options.headers || {});
     if (!headers.has('Accept')) {
       headers.set('Accept', 'application/json');
+    }
+    if (!headers.has('Authorization')) {
+      const rawTok = typeof PF.getBearerToken === 'function' ? PF.getBearerToken() : getBearerToken();
+      const token = typeof rawTok === 'string' ? rawTok.trim() : '';
+      if (token) {
+        headers.set('Authorization', 'Bearer ' + token);
+      }
     }
 
     if (
@@ -614,6 +649,7 @@
       'hf.local_col_path': 'Local Path',
       'hf.local_col_actions': 'Actions',
       'hf.local_empty': 'No local models scanned yet.',
+      'hf.btn_license_check': 'Check License',
 
       'pp.title': 'Pre-Processing Studio',
       'pp.lead': 'Clean, deduplicate, normalize Thai & Unicode text, scrub secrets/PII, filter quality, chunk long contexts, and create deterministic train/val/test splits.',
@@ -652,6 +688,8 @@
       'pp.btn_run': 'Run Pre-Processing Pipeline',
       'pp.report_title': 'Pre-Processing Report',
       'pp.report_empty': 'Run pre-processing to see retention funnel, redactions, language breakdown, and split counts.',
+      'pp.turn_kinds_title': 'Turn-Kind Distribution',
+      'pp.btn_turn_kinds': 'Analyze Turn Kinds',
 
       'ft.title': 'Fine-Tuning Studio',
       'ft.lead': 'Export datasets, generate runnable configs, and launch local training across all 15 paradigms, 4 adaptation methods, and 9 training backends.',
@@ -681,6 +719,8 @@
       'ft.jobs_title': 'Training Jobs & Live Logs',
       'ft.jobs_empty': 'No fine-tuning jobs launched yet.',
       'ft.logs_empty': 'Select a job to stream live training logs…',
+      'ft.governance_title': 'Governance & License Readiness',
+      'ft.btn_governance_refresh': 'Refresh Governance',
 
       'post.title': 'Post-Processing & Eval Lab',
       'post.lead': 'Validate and auto-repair exported JSONL datasets, preview chat templates, score base vs. fine-tuned outputs, and generate HuggingFace Model Cards.',
@@ -756,6 +796,9 @@
       'explore.btn_ocr': 'Index OCR Folder',
       'explore.asr_label': 'Index ASR Audio+Transcript Folder (for Whisper/Speech Training)',
       'explore.btn_asr': 'Index ASR Folder',
+      'explore.attachments_title': 'Captured Media Attachments',
+      'explore.attach_path_label': 'Local File Path to Capture',
+      'explore.btn_attach_capture': 'Capture Attachment',
 
       'brain.title': 'Second Brain & GraphRAG Studio',
       'brain.subtitle': 'Ingest documents & code, inspect your local Knowledge Graph, run Hybrid/GraphRAG retrieval, manage long-term memories, export RAG training datasets, and serve 9 AI clients via MCP.',
@@ -845,6 +888,48 @@
       'brain.rag_suggest_label': 'Top corpus terms',
       'brain.btn_send_to_brain': 'Sync to Second Brain',
       'brain.proxy_title': 'OpenAI-Compatible Second Brain RAG/GraphRAG Proxy',
+
+      // Phase 24: Governance & Corpus Catalog
+      'gov.title': 'Brain Governance, Privacy & Access Control',
+      'gov.subtitle': 'Preview session-start briefings, review auto-learned drafts, audit verbatim quotes, manage excluded folders, issue scoped guest tokens, and sync NoseKnows.',
+      'gov.start_legend': 'Session-Start Briefing (brain_start)',
+      'gov.start_task_label': 'Current Task / Goal',
+      'gov.start_scope_label': 'Namespace / Scope',
+      'gov.btn_start_preview': 'Preview Briefing',
+      'gov.btn_copy_system_prompt': 'Copy System Prompt',
+      'gov.learn_legend': 'Auto-Learn & Pending Drafts',
+      'gov.btn_learn_scan': 'Scan Sessions (Dry Run)',
+      'gov.btn_learn_commit': 'Scan & Queue Drafts',
+      'gov.btn_drafts_refresh': 'Refresh Drafts',
+      'gov.quote_legend': 'Verbatim Quote Verification & Audit',
+      'gov.btn_quote_audit': 'Run Quote Audit',
+      'gov.exclude_legend': 'Excluded Local Folders (Privacy & Purge)',
+      'gov.exclude_path_label': 'Local Folder Path to Exclude',
+      'gov.btn_exclude_add': 'Add Exclusion',
+      'gov.btn_exclude_purge': 'Exclude & Deep Purge',
+      'gov.tokens_legend': 'Scoped Guest Bearer Tokens',
+      'gov.token_label_lbl': 'Token Label',
+      'gov.token_scopes_lbl': 'Allowed Scopes (comma-separated)',
+      'gov.token_rw_lbl': 'Allow Write Access (Read/Write)',
+      'gov.token_ttl_lbl': 'TTL (days, 0 = no expiry)',
+      'gov.btn_token_create': 'Issue Guest Token',
+      'gov.nk_legend': 'NoseKnows Markdown Sync',
+      'gov.nk_path_label': 'NoseKnows Directory Path',
+      'gov.btn_nk_ingest': 'Ingest NoseKnows',
+      'gov.btn_nk_export': 'Export to Markdown',
+
+      'corpus.title': 'Corpus Catalog & License Gate',
+      'corpus.subtitle': 'Browse curated Thai and multilingual open datasets, filter by category or tier, and audit licenses before fine-tuning or RAG ingestion.',
+      'corpus.query_label': 'Search Datasets',
+      'corpus.category_label': 'Category',
+      'corpus.tier_label': 'Quality Tier',
+      'corpus.btn_search': 'Search Catalog',
+      'corpus.lic_legend': 'Dataset License Gate Check',
+      'corpus.lic_dataset_label': 'Dataset Name or Repo ID',
+      'corpus.lic_license_label': 'License Identifier (SPDX / Name)',
+      'corpus.lic_notes_label': 'License Notes / Terms (optional)',
+      'corpus.lic_rag_only_label': 'RAG-Only Usage (do not train model weights)',
+      'corpus.btn_lic_check': 'Check License',
 
       'footer.stored_in': 'Stored in',
     },
@@ -1277,6 +1362,7 @@
       'hf.local_col_path': 'พาธในเครื่อง',
       'hf.local_col_actions': 'จัดการ',
       'hf.local_empty': 'ยังไม่พบโมเดลในเครื่องที่สแกนไว้',
+      'hf.btn_license_check': 'ตรวจสอบไลเซนส์',
 
       'pp.title': 'สตูดิโอเตรียมข้อมูล (Pre-Processing)',
       'pp.lead': 'ทำความสะอาด ลบข้อมูลซ้ำ จัดมาตรฐานภาษาไทยและ Unicode ปิดบังคีย์ลับ/PII คัดคุณภาพ ตัดแบ่งบริบทยาว และแบ่งชุด Train/Val/Test แบบทำซ้ำผลได้',
@@ -1315,6 +1401,8 @@
       'pp.btn_run': 'รันไปป์ไลน์เตรียมข้อมูล',
       'pp.report_title': 'รายงานผลการเตรียมข้อมูล',
       'pp.report_empty': 'กดรันไปป์ไลน์เตรียมข้อมูลเพื่อดูสัดส่วนข้อมูลที่คงเหลือ จุดปิดบัง PII สัดส่วนภาษา และจำนวนแต่ละ Split',
+      'pp.turn_kinds_title': 'การกระจายประเภทเทิร์นบทสนทนา',
+      'pp.btn_turn_kinds': 'วิเคราะห์ประเภทเทิร์น',
 
       'ft.title': 'สตูดิโอไฟน์จูนโมเดล (Fine-Tuning)',
       'ft.lead': 'ส่งออกชุดข้อมูล สร้างคอนฟิกพร้อมรัน และเริ่มเทรนบนเครื่องได้ครบทั้ง 15 รูปแบบ 4 วิธีปรับจูน และ 9 เอนจินเทรน',
@@ -1344,6 +1432,8 @@
       'ft.jobs_title': 'งานเทรนและล็อกเรียลไทม์',
       'ft.jobs_empty': 'ยังไม่มีงานไฟน์จูนที่เริ่มทำงาน',
       'ft.logs_empty': 'เลือกงานเทรนเพื่อสตรีมล็อกแบบเรียลไทม์…',
+      'ft.governance_title': 'ความพร้อมด้านธรรมาภิบาลและไลเซนส์',
+      'ft.btn_governance_refresh': 'รีเฟรชธรรมาภิบาล',
 
       'post.title': 'แล็บตรวจซ่อมข้อมูลและประเมินผลโมเดล',
       'post.lead': 'ตรวจสอบและซ่อมไฟล์ JSONL ที่ส่งออกอัตโนมัติ พรีวิว Chat Template ให้คะแนนเทียบ Base กับโมเดลที่ไฟน์จูน และสร้าง HuggingFace Model Card',
@@ -1419,6 +1509,9 @@
       'explore.btn_ocr': 'ทำดัชนีโฟลเดอร์ OCR',
       'explore.asr_label': 'ทำดัชนีโฟลเดอร์เสียง+บทถอดความ ASR (สำหรับเทรน Whisper/Speech)',
       'explore.btn_asr': 'ทำดัชนีโฟลเดอร์ ASR',
+      'explore.attachments_title': 'ไฟล์แนบสื่อที่จัดเก็บไว้',
+      'explore.attach_path_label': 'พาธไฟล์ในเครื่องที่ต้องการจัดเก็บ',
+      'explore.btn_attach_capture': 'จัดเก็บไฟล์แนบ',
 
       'brain.title': 'สตูดิโอสมองที่สอง & GraphRAG',
       'brain.subtitle': 'นำเข้าเอกสารและโค้ด สำรวจ Knowledge Graph ในเครื่อง ทดสอบค้นหาแบบ Hybrid/GraphRAG จัดการความจำระยะยาว ส่งออกชุดข้อมูลเทรนโมเดล และเชื่อมต่อ 9 แพลตฟอร์ม AI ผ่าน MCP',
@@ -1508,6 +1601,48 @@
       'brain.rag_suggest_label': 'คำสำคัญในคลังข้อมูล',
       'brain.btn_send_to_brain': 'ซิงก์เข้าสมองที่สอง',
       'brain.proxy_title': 'พร็อกซี OpenAI-Compatible สำหรับสมองที่สอง (RAG/GraphRAG)',
+
+      // Phase 24: ธรรมาภิบาลและแคตตาล็อกคลังข้อมูล
+      'gov.title': 'ธรรมาภิบาลสมองที่สอง ความเป็นส่วนตัว และการควบคุมสิทธิ์',
+      'gov.subtitle': 'พรีวิวบรีฟเริ่มต้นเซสชัน ตรวจอนุมัติร่างความจำที่เรียนรู้ใหม่ ตรวจทานการอ้างอิงตรงตัว จัดการโฟลเดอร์ยกเว้น ออกโทเค็นผู้เยี่ยมชมแบบจำกัดขอบเขต และซิงก์ NoseKnows',
+      'gov.start_legend': 'บรีฟเริ่มต้นเซสชัน (brain_start)',
+      'gov.start_task_label': 'งานหรือเป้าหมายปัจจุบัน',
+      'gov.start_scope_label': 'เนมสเปซ / ขอบเขต',
+      'gov.btn_start_preview': 'พรีวิวบรีฟ',
+      'gov.btn_copy_system_prompt': 'คัดลอก System Prompt',
+      'gov.learn_legend': 'เรียนรู้อัตโนมัติและร่างความจำรออนุมัติ',
+      'gov.btn_learn_scan': 'สแกนบทสนทนา (ทดลอง)',
+      'gov.btn_learn_commit': 'สแกนและสร้างร่างรออนุมัติ',
+      'gov.btn_drafts_refresh': 'รีเฟรชรายการร่าง',
+      'gov.quote_legend': 'ตรวจสอบและตรวจทานการอ้างอิงตรงตัว',
+      'gov.btn_quote_audit': 'รันตรวจทานการอ้างอิง',
+      'gov.exclude_legend': 'โฟลเดอร์ที่ยกเว้นในเครื่อง (ความเป็นส่วนตัวและล้างข้อมูล)',
+      'gov.exclude_path_label': 'พาธโฟลเดอร์ในเครื่องที่ต้องการยกเว้น',
+      'gov.btn_exclude_add': 'เพิ่มการยกเว้น',
+      'gov.btn_exclude_purge': 'ยกเว้นและล้างข้อมูลเชิงลึก',
+      'gov.tokens_legend': 'โทเค็นผู้เยี่ยมชมแบบจำกัดขอบเขต (Bearer Tokens)',
+      'gov.token_label_lbl': 'ชื่อกำกับโทเค็น',
+      'gov.token_scopes_lbl': 'ขอบเขตที่อนุญาต (คั่นด้วยจุลภาค)',
+      'gov.token_rw_lbl': 'อนุญาตสิทธิ์เขียนข้อมูล (อ่าน/เขียน)',
+      'gov.token_ttl_lbl': 'อายุการใช้งาน (วัน, 0 = ไม่หมดอายุ)',
+      'gov.btn_token_create': 'ออกโทเค็นผู้เยี่ยมชม',
+      'gov.nk_legend': 'ซิงก์เอกสาร Markdown แบบ NoseKnows',
+      'gov.nk_path_label': 'พาธโฟลเดอร์ NoseKnows',
+      'gov.btn_nk_ingest': 'นำเข้า NoseKnows',
+      'gov.btn_nk_export': 'ส่งออกเป็น Markdown',
+
+      'corpus.title': 'แคตตาล็อกคลังข้อมูลและตัวตรวจสิทธิ์ไลเซนส์',
+      'corpus.subtitle': 'สำรวจชุดข้อมูลเปิดภาษาไทยและหลายภาษา กรองตามหมวดหมู่หรือระดับคุณภาพ และตรวจสิทธิ์ไลเซนส์ก่อนนำไปไฟน์จูนหรือทำ RAG',
+      'corpus.query_label': 'ค้นหาชุดข้อมูล',
+      'corpus.category_label': 'หมวดหมู่',
+      'corpus.tier_label': 'ระดับคุณภาพ (Tier)',
+      'corpus.btn_search': 'ค้นหาแคตตาล็อก',
+      'corpus.lic_legend': 'ตรวจสอบสิทธิ์ไลเซนส์ชุดข้อมูล',
+      'corpus.lic_dataset_label': 'ชื่อชุดข้อมูลหรือ Repository ID',
+      'corpus.lic_license_label': 'รหัสหรือชื่อไลเซนส์ (SPDX)',
+      'corpus.lic_notes_label': 'หมายเหตุหรือเงื่อนไขไลเซนส์ (ไม่บังคับ)',
+      'corpus.lic_rag_only_label': 'ใช้งานเฉพาะ RAG เท่านั้น (ไม่นำไปเทรนน้ำหนักโมเดล)',
+      'corpus.btn_lic_check': 'ตรวจสอบไลเซนส์',
 
       'footer.stored_in': 'จัดเก็บไว้ที่',
     },
@@ -1650,6 +1785,8 @@
     fmtBytes,
     fmtDuration,
     toast,
+    getBearerToken,
+    setBearerToken,
     api,
     getLang,
     setLang,

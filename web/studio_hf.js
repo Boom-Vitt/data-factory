@@ -60,6 +60,7 @@
     localRepoSet: new Set(),
     tasks: new Map(),
     inspected: null, // { repoId, revision, files, totalBytes }
+    licenseDecision: null,
     eventSource: null,
     sseReconnectTimer: null,
     pollTimer: null,
@@ -316,6 +317,16 @@
       .hf-dl-item:last-child{margin-bottom:0}
       .hf-error-banner{padding:8px 10px;border-radius:var(--radius-xs,6px);background:var(--bad-soft,rgba(220,38,38,.12));border:1px solid var(--bad,#dc2626);color:var(--ink);font-size:13px;line-height:1.4;word-break:break-word}
       .hf-error-hint{margin-top:4px;font-size:12px;color:var(--dim)}
+      .hf-license-banner{margin-top:10px;padding:10px 12px;border-radius:var(--radius-sm,8px);border:1px solid var(--line);background:var(--card-alt);display:flex;flex-direction:column;gap:8px;font-size:13px;line-height:1.45}
+      .hf-license-banner.is-free{border-color:var(--ok,#16a34a)}
+      .hf-license-banner.is-sharealike{border-color:var(--warn,#d97706)}
+      .hf-license-banner.is-quarantined{border-color:var(--bad,#dc2626)}
+      .hf-license-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px}
+      .hf-license-reason{margin:0;color:var(--ink);font-size:13px;line-height:1.45}
+      .hf-license-taint{padding:7px 10px;border-radius:var(--radius-xs,6px);background:var(--bad-soft,rgba(220,38,38,.12));border:1px solid var(--bad,#dc2626);color:var(--ink);font-size:12px;font-weight:600;line-height:1.4}
+      :where(.badge-free){background:var(--ok-soft,rgba(22,163,74,.14));color:var(--ok,#16a34a);border:1px solid var(--ok,#16a34a)}
+      :where(.badge-sharealike){background:var(--warn-soft,rgba(217,119,6,.14));color:var(--warn,#d97706);border:1px solid var(--warn,#d97706)}
+      :where(.badge-quarantined){background:var(--bad-soft,rgba(220,38,38,.14));color:var(--bad,#dc2626);border:1px solid var(--bad,#dc2626)}
       .hf-files-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px}
       .hf-mono-wrap{font-family:var(--font-mono,monospace);overflow-wrap:anywhere;word-break:break-word}
       .hf-copy-btn.is-copied{color:var(--ok,#16a34a);border-color:var(--ok,#16a34a)}
@@ -683,6 +694,223 @@
     `;
   }
 
+  function getLicenseTierMeta(tier) {
+    switch (String(tier || '').trim().toLowerCase()) {
+      case 'free_commercial':
+        return {
+          cls: 'badge-free',
+          bannerCls: 'is-free',
+          label: tr('ใช้เชิงพาณิชย์ได้ฟรี', 'Free Commercial'),
+        };
+      case 'share_alike':
+        return {
+          cls: 'badge-sharealike',
+          bannerCls: 'is-sharealike',
+          label: tr('ShareAlike', 'ShareAlike'),
+        };
+      case 'non_commercial':
+        return {
+          cls: 'badge-quarantined',
+          bannerCls: 'is-quarantined',
+          label: tr('ห้ามใช้เชิงพาณิชย์', 'Non-Commercial'),
+        };
+      case 'rag_only':
+        return {
+          cls: 'badge-quarantined',
+          bannerCls: 'is-quarantined',
+          label: tr('RAG เท่านั้น', 'RAG Only'),
+        };
+      case 'quarantined':
+        return {
+          cls: 'badge-quarantined',
+          bannerCls: 'is-quarantined',
+          label: tr('กักกัน (Quarantined)', 'Quarantined'),
+        };
+      default:
+        return {
+          cls: 'pill-dim',
+          bannerCls: 'is-unknown',
+          label: tr('ไม่ทราบสิทธิ์การใช้งาน', 'Unknown'),
+        };
+    }
+  }
+
+  function extractCatalogLicense(model) {
+    if (!model || typeof model !== 'object') return '';
+    const direct = String(model.license || model.card_license || '').trim();
+    if (direct) return direct;
+    if (Array.isArray(model.tags)) {
+      for (const tag of model.tags) {
+        const s = String(tag || '').trim();
+        if (/^license:/i.test(s)) {
+          const val = s.slice(8).trim();
+          if (val) return val;
+        }
+      }
+    }
+    return '';
+  }
+
+  function classifyLicenseBadgeClass(licenseStr) {
+    const s = String(licenseStr || '').trim().toLowerCase();
+    if (!s) return 'pill-dim';
+    if (
+      /non[-_\s]?commercial|\bcc[-_\s]?by[-_\s]?nc\b|\bcc[-_\s]?by[-_\s]?nd\b|research[-_\s]?only|llama|gemma|openrail|rail[-_\s]?m|proprietary|quarantin|no[-_\s]?distill/.test(
+        s
+      )
+    ) {
+      return 'badge-quarantined';
+    }
+    if (/\bcc[-_\s]?by[-_\s]?sa\b|\b(a|l)?gpl\b|\bmpl\b|\bodbl\b|\beupl\b|\bepl\b/.test(s)) {
+      return 'badge-sharealike';
+    }
+    if (
+      /\bmit\b|\bapache\b|\bbsd\b|\bcc0\b|\bcc[-_\s]?by\b|unlicense|\bisc\b|public[-_\s]?domain|\bodc[-_\s]?by\b|\bpddl\b|\bzlib\b|\bwtfpl\b/.test(
+        s
+      )
+    ) {
+      return 'badge-free';
+    }
+    return 'pill-dim';
+  }
+
+  function renderLicenseBadge() {
+    const badgeEl = document.getElementById('hf-license-badge');
+    const decision = state.licenseDecision;
+    if (!badgeEl || !decision) return;
+
+    badgeEl.hidden = false;
+    badgeEl.classList.remove('hidden', 'd-none');
+    badgeEl.style.display = '';
+
+    const tierMeta = getLicenseTierMeta(decision.tier);
+    const taintRisk = decision.distillation_taint_risk === true;
+    const bannerCls = taintRisk ? 'is-quarantined' : tierMeta.bannerCls;
+    const normalizedLicense = String(decision.normalized_license || 'unknown').trim() || 'unknown';
+    const repoLabel = String(decision.dataset_name || '').trim();
+    const allowTrain = decision.allowed_for_training === true;
+    const allowRag = decision.allowed_for_rag === true;
+    const reason = isThai()
+      ? decision.reason_th || decision.reason_en || ''
+      : decision.reason_en || decision.reason_th || '';
+
+    const taintHtml = taintRisk
+      ? `<div class="hf-license-taint" role="alert">⚠ ${esc(
+          tr(
+            'คำเตือน Distillation Taint: พบสัญญาณข้อมูลสังเคราะห์หรือข้อห้ามการกลั่นโมเดล — ไม่อนุญาตให้นำไปเทรนน้ำหนักเชิงพาณิชย์',
+            'Distillation Taint Risk: Detected synthetic or no-distillation restriction — blocked from commercial weight training.'
+          )
+        )}</div>`
+      : '';
+
+    badgeEl.innerHTML = `
+      <div class="hf-license-banner ${esc(bannerCls)}" role="status">
+        <div class="hf-license-head">
+          <div class="hf-pills-row">
+            ${repoLabel ? `<strong class="hf-mono-wrap">${esc(repoLabel)}</strong>` : ''}
+            <span class="pill pill-dim hf-pill-xs">${esc(tr('ลิขสิทธิ์', 'License'))}: ${esc(normalizedLicense)}</span>
+            <span class="pill ${esc(tierMeta.cls)} hf-pill-xs">${esc(tierMeta.label)}</span>
+          </div>
+          <div class="hf-pills-row">
+            <span class="pill ${allowTrain ? 'pill-ok' : 'pill-bad'} hf-pill-xs">${
+              allowTrain
+                ? `✓ ${esc(tr('อนุญาตเทรน', 'Training Allowed'))}`
+                : `✕ ${esc(tr('ห้ามเทรน', 'Training Blocked'))}`
+            }</span>
+            <span class="pill ${allowRag ? 'pill-ok' : 'pill-bad'} hf-pill-xs">${
+              allowRag
+                ? `✓ ${esc(tr('อนุญาต RAG', 'RAG Allowed'))}`
+                : `✕ ${esc(tr('ห้าม RAG', 'RAG Blocked'))}`
+            }</span>
+          </div>
+        </div>
+        ${taintHtml}
+        ${reason ? `<p class="hf-license-reason">${esc(reason)}</p>` : ''}
+      </div>
+    `;
+  }
+
+  async function checkLicense(repoIdOverride, triggerEl) {
+    const repoInput = document.getElementById('hf-repo-input');
+    const repoId = String(
+      repoIdOverride != null ? repoIdOverride : (repoInput && repoInput.value) || ''
+    ).trim();
+
+    if (!repoId) {
+      toast(
+        tr(
+          'กรุณาระบุ Repo ID ก่อนตรวจสอบ License',
+          'Please enter a Repo ID before checking license'
+        ),
+        'error'
+      );
+      if (repoInput) repoInput.focus();
+      return null;
+    }
+
+    if (!isLiveMode()) {
+      toast(
+        tr(
+          'รัน "panyaforge serve" เพื่อตรวจสอบสิทธิ์การใช้งานโมเดล',
+          'Run "panyaforge serve" to check model license safety'
+        ),
+        'warning'
+      );
+      return null;
+    }
+
+    if (repoInput) repoInput.value = repoId;
+
+    const badgeEl = document.getElementById('hf-license-badge');
+    if (badgeEl) {
+      badgeEl.hidden = false;
+      badgeEl.classList.remove('hidden', 'd-none');
+      badgeEl.style.display = '';
+      badgeEl.innerHTML = `<p class="empty-state">${esc(
+        tr(`กำลังตรวจสอบสิทธิ์การใช้งานของ ${repoId}...`, `Checking license safety for ${repoId}...`)
+      )}</p>`;
+    }
+
+    if (triggerEl) {
+      triggerEl.disabled = true;
+      if (typeof triggerEl.setAttribute === 'function') {
+        triggerEl.setAttribute('aria-busy', 'true');
+      }
+    }
+
+    try {
+      const payload = { repo_id: repoId };
+      const decision =
+        typeof PF.api === 'function'
+          ? await PF.api('/api/hf/license-check', { method: 'POST', body: payload })
+          : await api('/api/hf/license-check', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload),
+            });
+      state.licenseDecision = decision;
+      renderLicenseBadge();
+      return decision;
+    } catch (err) {
+      const msg = extractErrorMessage(err);
+      state.licenseDecision = null;
+      if (badgeEl) {
+        badgeEl.innerHTML = `<div class="hf-error-banner">${esc(msg)}</div>`;
+      }
+      toast(tr(`ตรวจสอบ License ไม่สำเร็จ: ${msg}`, `License check failed: ${msg}`), 'error');
+      return null;
+    } finally {
+      if (triggerEl) {
+        if (typeof triggerEl.removeAttribute === 'function') {
+          triggerEl.removeAttribute('aria-busy');
+        }
+        const liveOnly =
+          typeof triggerEl.hasAttribute === 'function' && triggerEl.hasAttribute('data-live-only');
+        triggerEl.disabled = liveOnly ? !isLiveMode() : false;
+      }
+    }
+  }
+
   // --- 2. Live HuggingFace Hub Search --------------------------------------
 
   async function runSearch() {
@@ -1047,6 +1275,12 @@
         const dlPill = downloaded
           ? `<span class="pill pill-ok hf-pill-xs">✓ ${esc(tr('ดาวน์โหลดแล้ว', 'Downloaded'))}</span>`
           : '';
+        const licenseStr = extractCatalogLicense(m);
+        const licensePill = licenseStr
+          ? `<span class="pill ${esc(classifyLicenseBadgeClass(licenseStr))} hf-pill-xs" title="${esc(
+              tr('ลิขสิทธิ์', 'License')
+            )}: ${esc(licenseStr)}">⚖ ${esc(licenseStr)}</span>`
+          : '';
         const enginesHtml = renderEnginePills(m.engines || [], false);
 
         return `
@@ -1059,6 +1293,7 @@
               ${ragPill}
               ${sizePill}
               ${pipeline}
+              ${licensePill}
             </div>
             ${desc ? `<p class="hf-desc">${esc(desc)}</p>` : ''}
             ${enginesHtml ? `<div class="hf-pills-row">${enginesHtml}</div>` : ''}
@@ -1791,6 +2026,11 @@
     const inspectBtn = document.getElementById('btn-hf-inspect-files');
     if (inspectBtn) inspectBtn.addEventListener('click', () => inspectFiles());
 
+    const licenseCheckBtn = document.getElementById('btn-hf-license-check');
+    if (licenseCheckBtn) {
+      licenseCheckBtn.addEventListener('click', () => checkLicense(null, licenseCheckBtn));
+    }
+
     const searchBtn = document.getElementById('btn-hf-search');
     if (searchBtn) searchBtn.addEventListener('click', runSearch);
 
@@ -1876,6 +2116,7 @@
       renderDownloads();
       renderLocalModels();
       renderInspectedFiles();
+      renderLicenseBadge();
       updateActiveDownloadBadge();
       updateLocalSummary();
     };
@@ -1926,6 +2167,7 @@
   PF.openDownload = openDownload;
   PF.startHfDownload = startDownload;
   PF.inspectHfFiles = inspectFiles;
+  PF.checkHfLicense = checkLicense;
   PF.refreshHfLocal = loadLocalModels;
   PF.refreshHfCatalog = loadCatalog;
   PF.refreshHfDownloads = () => loadDownloads(false);

@@ -362,6 +362,24 @@ pub enum BrainCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Export PanyaForge Second Brain memories/docs as NoseKnows & Obsidian-compatible Markdown notes
+    ExportNoseknows {
+        /// Output directory for NoseKnows notes (writes into <out_dir>/notes)
+        #[arg(long)]
+        out_dir: String,
+        /// Optional scope/namespace filter
+        #[arg(long)]
+        scope: Option<String>,
+        /// Also export ingested non-memory documents
+        #[arg(long)]
+        include_docs: bool,
+        /// Disable secret redaction during export
+        #[arg(long)]
+        no_redact: bool,
+        /// Emit export report as JSON
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -1724,6 +1742,35 @@ pub fn run_brain_command(paths: &StorePaths, cmd: BrainCommand) -> Result<()> {
                     println!("  - {warning}");
                 }
             }
+            Ok(())
+        }
+        BrainCommand::ExportNoseknows {
+            out_dir,
+            scope,
+            include_docs,
+            no_redact,
+            json,
+        } => {
+            let report = brain::export_panyaforge_to_noseknows_md(
+                paths,
+                &brain::NoseKnowsExportConfig {
+                    out_dir,
+                    scope,
+                    include_docs,
+                    redact_secrets: !no_redact,
+                },
+            )?;
+            if json {
+                return print_json(&report);
+            }
+            println!(
+                "NoseKnows export complete -> {} (memories={}, docs={}, files_written={}, skipped={})",
+                report.notes_dir,
+                report.memories_exported,
+                report.docs_exported,
+                report.files_written.len(),
+                report.skipped
+            );
             Ok(())
         }
     }
@@ -6118,6 +6165,135 @@ mod tests {
             },
         )
         .is_err());
+    }
+
+    #[test]
+    fn test_run_brain_export_noseknows_command() {
+        let parsed = TestCli::try_parse_from([
+            "panyaforge",
+            "brain",
+            "export-noseknows",
+            "--out-dir",
+            "/tmp/nk-export",
+            "--scope",
+            "engineering",
+            "--include-docs",
+            "--no-redact",
+            "--json",
+        ])
+        .unwrap();
+        match parsed.cmd {
+            TestRoot::Brain {
+                cmd:
+                    BrainCommand::ExportNoseknows {
+                        out_dir,
+                        scope,
+                        include_docs,
+                        no_redact,
+                        json,
+                    },
+            } => {
+                assert_eq!(out_dir, "/tmp/nk-export");
+                assert_eq!(scope.as_deref(), Some("engineering"));
+                assert!(include_docs);
+                assert!(no_redact);
+                assert!(json);
+            }
+            other => panic!("unexpected parsed brain export-noseknows: {other:?}"),
+        }
+
+        let parsed_defaults = TestCli::try_parse_from([
+            "panyaforge",
+            "brain",
+            "export-noseknows",
+            "--out-dir",
+            "/tmp/nk-default",
+        ])
+        .unwrap();
+        match parsed_defaults.cmd {
+            TestRoot::Brain {
+                cmd:
+                    BrainCommand::ExportNoseknows {
+                        out_dir,
+                        scope,
+                        include_docs,
+                        no_redact,
+                        json,
+                    },
+            } => {
+                assert_eq!(out_dir, "/tmp/nk-default");
+                assert!(scope.is_none());
+                assert!(!include_docs);
+                assert!(!no_redact);
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed brain export-noseknows defaults: {other:?}"),
+        }
+
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        brain::remember(
+            &paths,
+            RememberRequest {
+                content: "Always run clippy before merging Rust changes.".to_string(),
+                title: Some("Clippy Policy".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("engineering".to_string()),
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        let export_dir = dir.path().join("nk_export");
+        let export_dir_str = export_dir.to_string_lossy().into_owned();
+        run_brain_command(
+            &paths,
+            BrainCommand::ExportNoseknows {
+                out_dir: export_dir_str,
+                scope: Some("engineering".to_string()),
+                include_docs: false,
+                no_redact: false,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        let notes_dir = export_dir.join("notes");
+        assert!(
+            notes_dir.is_dir(),
+            "expected exported notes directory at {}",
+            notes_dir.display()
+        );
+        let mut stack = vec![notes_dir];
+        let mut md_count = 0usize;
+        while let Some(current) = stack.pop() {
+            for entry in fs::read_dir(current).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+                {
+                    md_count += 1;
+                }
+            }
+        }
+        assert!(md_count >= 1, "expected at least one exported markdown note");
+
+        let export_dir_json = dir.path().join("nk_export_json");
+        run_brain_command(
+            &paths,
+            BrainCommand::ExportNoseknows {
+                out_dir: export_dir_json.to_string_lossy().into_owned(),
+                scope: None,
+                include_docs: true,
+                no_redact: true,
+                json: true,
+            },
+        )
+        .unwrap();
     }
 
     #[test]

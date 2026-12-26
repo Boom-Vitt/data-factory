@@ -27,6 +27,19 @@
     other: { en: 'Other', th: 'อื่นๆ (other)', color: '#64748b' },
   };
 
+  const TURN_KIND_META = {
+    asked: { en: 'Asked / User Request (asked)', th: 'คำถาม / คำขอผู้ใช้ (asked)', color: '#3b82f6' },
+    user_request: { en: 'User Request (user_request)', th: 'คำขอผู้ใช้ (user_request)', color: '#3b82f6' },
+    steer: { en: 'Short Steer (steer)', th: 'สั่งปรับทิศทางสั้น (steer)', color: '#14b8a6' },
+    short_steer: { en: 'Short Steer (short_steer)', th: 'สั่งปรับทิศทางสั้น (short_steer)', color: '#14b8a6' },
+    correction: { en: 'Correction (correction)', th: 'แก้ไข / ทักท้วง (correction)', color: '#ef4444' },
+    agent_brief: { en: 'Agent Brief (agent_brief)', th: 'สรุปงานเอเจนต์ (agent_brief)', color: '#a855f7' },
+    agent_to_agent: { en: 'Agent-to-Agent (agent_to_agent)', th: 'เอเจนต์คุยกัน (agent_to_agent)', color: '#ec4899' },
+    context_summary: { en: 'Context Summary (context_summary)', th: 'สรุปบริบท (context_summary)', color: '#f59e0b' },
+    ocr_call: { en: 'OCR Call (ocr_call)', th: 'เรียกใช้ OCR (ocr_call)', color: '#10b981' },
+    tool_noise: { en: 'Tool Noise (tool_noise)', th: 'สัญญาณรบกวนเครื่องมือ (tool_noise)', color: '#64748b' },
+  };
+
   const CONTROL_TOKENS_ESC = [
     '&lt;|im_start|&gt;',
     '&lt;|im_end|&gt;',
@@ -55,6 +68,8 @@
     initialized: false,
     preprocessReport: null,
     preprocessLoading: false,
+    turnKinds: null,
+    turnKindsLoading: false,
     postprocessReport: null,
     postprocessLoading: false,
     templatePreview: null,
@@ -62,6 +77,8 @@
     searchQuery: '',
     searchHits: null,
     ingestResult: null, // { kind: 'import' | 'ocr' | 'asr', stats }
+    attachments: null,
+    attachmentsLoading: false,
     brainSyncBusy: false,
   };
 
@@ -162,6 +179,15 @@
     const v = Number(n);
     if (!Number.isFinite(v)) return '0';
     return v.toFixed(digits === undefined ? 2 : digits);
+  }
+
+  function fmtBytes(bytes) {
+    const n = Number(bytes);
+    if (!Number.isFinite(n) || n <= 0) return '0 B';
+    if (n < 1024) return Math.round(n) + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    if (n < 1024 * 1024 * 1024) return (n / (1024 * 1024)).toFixed(2) + ' MB';
+    return (n / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
   }
 
   function fmtTime(iso) {
@@ -328,7 +354,17 @@
       '.pfd-brain-shortcut{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;background:var(--card-alt);border:1px solid var(--line);border-radius:var(--radius-sm)}',
       '.pfd-brain-shortcut-note{font-size:13px;color:var(--dim)}',
       '.pfd-inline-err{background:var(--bad-soft);border:1px solid var(--bad);color:var(--bad);border-radius:var(--radius-sm);padding:10px 12px;font-size:13.5px}',
-      '@media (max-width:640px){.pfd-funnel-row{grid-template-columns:1fr}.pfd-bar-item{grid-template-columns:96px minmax(0,1fr) 72px}}',
+      '.pfd-tk-row{display:grid;grid-template-columns:190px minmax(0,1fr) 112px;gap:10px;align-items:center;font-size:13px}',
+      '.pfd-tk-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.turn-kind-bar{height:12px;background:var(--line);border-radius:var(--radius-xs);overflow:hidden;position:relative}',
+      '.turn-kind-bar-fill{height:100%;border-radius:var(--radius-xs);transition:width .25s ease}',
+      '.pfd-att-list{display:flex;flex-direction:column;gap:8px;margin-top:8px}',
+      '.pfd-att-item{background:var(--card-alt);border:1px solid var(--line);border-radius:var(--radius-sm);padding:10px 12px;display:flex;flex-direction:column;gap:6px}',
+      '.pfd-att-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}',
+      '.pfd-att-name{font-weight:700;font-size:13.5px;color:var(--ink);word-break:break-word}',
+      '.pfd-att-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:12px;color:var(--dim)}',
+      '.pfd-att-path{font-family:var(--font-mono);font-size:12px;background:var(--inline-code-bg);padding:2px 6px;border-radius:var(--radius-xs);word-break:break-all;display:inline-block}',
+      '@media (max-width:640px){.pfd-funnel-row,.pfd-tk-row{grid-template-columns:1fr}.pfd-bar-item{grid-template-columns:96px minmax(0,1fr) 72px}}',
     ].join('');
     document.head.appendChild(style);
   }
@@ -671,6 +707,156 @@
     } catch (err) {
       toast(tr('Pre-processing failed: ', 'เตรียมข้อมูลไม่สำเร็จ: ') + errMsg(err), 'error');
     } finally {
+      setBusy(btn, false);
+    }
+  }
+
+  function renderTurnKinds(data) {
+    const panel = document.getElementById('pp-turn-kinds-panel');
+    if (!panel) return;
+
+    if (!data || typeof data !== 'object') {
+      panel.innerHTML =
+        '<p class="empty-state">' +
+        esc(
+          tr(
+            'Click "Analyze Turn Kinds" to inspect the bilingual user turn distribution across collected sessions.',
+            'กดปุ่มวิเคราะห์ประเภทเทิร์นเพื่อดูสัดส่วนคำขอของผู้ใช้ (ไทย/อังกฤษ) จากเซสชันที่เก็บไว้'
+          )
+        ) +
+        '</p>';
+      return;
+    }
+
+    const byKindObj =
+      (data.by_kind && typeof data.by_kind === 'object' && data.by_kind) ||
+      (data.counts && typeof data.counts === 'object' && data.counts) ||
+      {};
+    const entries = Object.entries(byKindObj)
+      .map(([kind, cnt]) => [String(kind), Math.max(0, Number(cnt) || 0)])
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+
+    const sumFromEntries = entries.reduce((acc, [, cnt]) => acc + cnt, 0);
+    const totalTurns = Math.max(
+      0,
+      Number(
+        data.total_user_turns != null
+          ? data.total_user_turns
+          : data.total_turns != null
+            ? data.total_turns
+            : sumFromEntries
+      ) || 0
+    );
+    const denom = totalTurns > 0 ? totalTurns : sumFromEntries;
+    const correctionRatio = Number.isFinite(Number(data.correction_ratio))
+      ? Math.max(0, Math.min(1, Number(data.correction_ratio)))
+      : denom > 0
+        ? (Number(byKindObj.correction) || 0) / denom
+        : 0;
+    const correctionCls =
+      correctionRatio >= 0.35 ? 'pfd-kpi-bad' : correctionRatio >= 0.15 ? 'pfd-kpi-warn' : 'pfd-kpi-ok';
+
+    const barsHtml = entries.length
+      ? '<div class="pfd-bar-list">' +
+        entries
+          .map(([kind, cnt]) => {
+            const meta = TURN_KIND_META[kind] || { en: kind, th: kind, color: 'var(--accent)' };
+            const label = isThai() ? meta.th : meta.en;
+            const pct = denom > 0 ? (cnt / denom) * 100 : 0;
+            const widthPct = cnt > 0 ? Math.max(2, Math.min(100, pct)) : 0;
+            return (
+              '<div class="pfd-tk-row">' +
+              '<span class="pfd-tk-label" title="' + esc(label) + '">' + esc(label) + '</span>' +
+              '<div class="turn-kind-bar" role="progressbar" aria-label="' +
+              esc(label) +
+              '" aria-valuenow="' +
+              esc(pct.toFixed(1)) +
+              '" aria-valuemin="0" aria-valuemax="100">' +
+              '<div class="turn-kind-bar-fill" style="width:' +
+              esc(widthPct.toFixed(1)) +
+              '%;background:' +
+              esc(meta.color) +
+              '"></div>' +
+              '</div>' +
+              '<span class="pfd-funnel-num">' +
+              esc(fmtInt(cnt)) +
+              ' <small>(' +
+              esc(pct.toFixed(1)) +
+              '%)</small></span>' +
+              '</div>'
+            );
+          })
+          .join('') +
+        '</div>'
+      : '<p class="empty-state">' +
+        esc(tr('No turn classifications returned.', 'ไม่พบข้อมูลการจำแนกประเภทเทิร์น')) +
+        '</p>';
+
+    const emptyHint =
+      totalTurns === 0
+        ? '<p class="empty-state">' +
+          esc(
+            tr(
+              '0 user turns found in local sessions. Collect or import sessions first to view turn kind analytics.',
+              'ยังไม่พบข้อความผู้ใช้ในเซสชันบนเครื่อง กรุณาเก็บหรือนำเข้าเซสชันก่อนดูการวิเคราะห์ประเภทเทิร์น'
+            )
+          ) +
+          '</p>'
+        : '';
+
+    panel.innerHTML =
+      '<div class="pfd-stack">' +
+      '<div class="pfd-kpi-row">' +
+      '<div class="pfd-kpi"><div class="pfd-kpi-label">' +
+      esc(tr('Total User Turns', 'จำนวนเทิร์นผู้ใช้ทั้งหมด')) +
+      '</div><div class="pfd-kpi-val">' +
+      esc(fmtInt(totalTurns)) +
+      '</div></div>' +
+      '<div class="pfd-kpi ' +
+      correctionCls +
+      '"><div class="pfd-kpi-label">' +
+      esc(tr('Correction Ratio', 'สัดส่วนการแก้ไข/ทักท้วง')) +
+      '</div><div class="pfd-kpi-val">' +
+      esc(fmtPct(correctionRatio)) +
+      '</div></div>' +
+      '<div class="pfd-kpi"><div class="pfd-kpi-label">' +
+      esc(tr('Turn Categories', 'จำนวนหมวดหมู่เทิร์น')) +
+      '</div><div class="pfd-kpi-val">' +
+      esc(fmtInt(entries.length)) +
+      '</div></div>' +
+      '</div>' +
+      emptyHint +
+      '<div class="pfd-box">' +
+      '<h4 class="pfd-subhead">' +
+      esc(tr('Bilingual Turn Kind Distribution', 'การกระจายตัวของประเภทเทิร์น (ไทย/อังกฤษ)')) +
+      '</h4>' +
+      barsHtml +
+      '</div>' +
+      '</div>';
+  }
+
+  async function loadTurnKindsAnalytics(evt) {
+    if (evt && typeof evt.preventDefault === 'function') evt.preventDefault();
+    if (!guardLiveMode()) return;
+    if (state.turnKindsLoading) return;
+
+    state.turnKindsLoading = true;
+    const btn = document.getElementById('btn-pp-turn-kinds');
+    setBusy(btn, true, tr('Analyzing…', 'กำลังวิเคราะห์…'));
+    try {
+      const data = await (typeof PF.api === 'function'
+        ? PF.api('/api/preprocess/turn-kinds')
+        : api('/api/preprocess/turn-kinds'));
+      state.turnKinds = data;
+      renderTurnKinds(data);
+    } catch (err) {
+      const msg =
+        tr('Turn kind analysis failed: ', 'วิเคราะห์ประเภทเทิร์นไม่สำเร็จ: ') + errMsg(err);
+      toast(msg, 'error');
+      const panel = document.getElementById('pp-turn-kinds-panel');
+      if (panel) panel.innerHTML = '<div class="pfd-inline-err">' + esc(msg) + '</div>';
+    } finally {
+      state.turnKindsLoading = false;
       setBusy(btn, false);
     }
   }
@@ -1473,6 +1659,154 @@
     }
   }
 
+  function renderMediaAttachments(list) {
+    const box = document.getElementById('media-attachments-list');
+    if (!box) return;
+
+    const attachments = Array.isArray(list) ? list : [];
+    if (attachments.length === 0) {
+      box.innerHTML =
+        '<p class="empty-state">' +
+        esc(
+          tr(
+            'No captured attachments yet. Paste a local image, document, or audio file path above to save it in the vault.',
+            'ยังไม่มีไฟล์แนบที่บันทึกไว้ วางพาธไฟล์ภาพ เอกสาร หรือเสียงด้านบนเพื่อเก็บเข้าคลัง'
+          )
+        ) +
+        '</p>';
+      return;
+    }
+
+    const header =
+      '<div class="pfd-meta-row">' +
+      '<span class="pill pill-accent">' +
+      esc(
+        tr(
+          fmtInt(attachments.length) + ' captured attachments',
+          'ไฟล์แนบที่บันทึกไว้ ' + fmtInt(attachments.length) + ' รายการ'
+        )
+      ) +
+      '</span>' +
+      '</div>';
+
+    const itemsHtml = attachments
+      .map((att) => {
+        const filename = String((att && (att.filename || att.id)) || 'attachment');
+        const mime = String((att && att.mime_type) || '');
+        const ext = String((att && att.extension) || '');
+        const sizeStr = fmtBytes(att && att.size_bytes);
+        const shaFull = String((att && att.sha256) || '').trim();
+        const shaPrefix = shaFull ? shaFull.slice(0, 12) : '—';
+        const storedPath = String((att && att.stored_path) || '');
+        const capturedAt = att && att.captured_at ? fmtTime(att.captured_at) : '';
+        const sourceSession = String((att && att.source_session) || '').trim();
+
+        return (
+          '<article class="pfd-att-item">' +
+          '<div class="pfd-att-head">' +
+          '<span class="pfd-att-name">' + esc(filename) + '</span>' +
+          '<div class="pfd-att-meta">' +
+          (mime ? '<span class="pill pill-accent">' + esc(mime) + '</span>' : '') +
+          (ext ? '<span class="pill pill-dim">.' + esc(ext) + '</span>' : '') +
+          '<span class="pill pill-ok">' + esc(sizeStr) + '</span>' +
+          '</div>' +
+          '</div>' +
+          '<div class="pfd-att-meta">' +
+          '<span>' +
+          esc(tr('SHA-256:', 'แฮช SHA-256:')) +
+          ' <code title="' + esc(shaFull) + '">' + esc(shaPrefix) + '</code></span>' +
+          (sourceSession
+            ? '<span>' + esc(tr('Session:', 'เซสชัน:')) + ' <code>' + esc(sourceSession) + '</code></span>'
+            : '') +
+          (capturedAt ? '<span>' + esc(capturedAt) + '</span>' : '') +
+          '</div>' +
+          (storedPath
+            ? '<div class="pfd-att-meta"><span>' +
+              esc(tr('Captured path:', 'พาธที่บันทึก:')) +
+              '</span> <code class="pfd-att-path">' + esc(storedPath) + '</code></div>'
+            : '') +
+          '</article>'
+        );
+      })
+      .join('');
+
+    box.innerHTML = header + '<div class="pfd-att-list">' + itemsHtml + '</div>';
+  }
+
+  async function loadMediaAttachments(silent) {
+    if (!isLiveMode()) return;
+    if (silent && state.attachmentsLoading) return;
+    state.attachmentsLoading = true;
+    try {
+      const data = await (typeof PF.api === 'function'
+        ? PF.api('/api/media/attachments')
+        : api('/api/media/attachments'));
+      const list =
+        data && Array.isArray(data.attachments)
+          ? data.attachments
+          : Array.isArray(data)
+            ? data
+            : [];
+      state.attachments = list;
+      renderMediaAttachments(list);
+    } catch (err) {
+      if (!silent) {
+        const msg =
+          tr('Failed to load attachments: ', 'โหลดรายการไฟล์แนบไม่สำเร็จ: ') + errMsg(err);
+        toast(msg, 'error');
+        const box = document.getElementById('media-attachments-list');
+        if (box) box.innerHTML = '<div class="pfd-inline-err">' + esc(msg) + '</div>';
+      }
+    } finally {
+      state.attachmentsLoading = false;
+    }
+  }
+
+  async function captureMediaAttachment(evt) {
+    if (evt && typeof evt.preventDefault === 'function') evt.preventDefault();
+    if (!guardLiveMode()) return;
+
+    const inputEl = document.getElementById('media-attach-path');
+    const sourceFile = inputEl ? String(inputEl.value == null ? '' : inputEl.value).trim() : '';
+    if (!sourceFile) {
+      toast(
+        tr('Enter a local file path to capture.', 'กรุณาระบุพาธไฟล์บนเครื่องที่ต้องการบันทึก'),
+        'error'
+      );
+      if (inputEl) inputEl.focus();
+      return;
+    }
+
+    const btn = document.getElementById('btn-media-attach-capture');
+    setBusy(btn, true, tr('Capturing…', 'กำลังบันทึก…'));
+    try {
+      const opts = {
+        method: 'POST',
+        body: { source_file: sourceFile },
+      };
+      const record = await (typeof PF.api === 'function'
+        ? PF.api('/api/media/attachments', opts)
+        : api('/api/media/attachments', opts));
+      const capturedName = (record && record.filename) || sourceFile;
+      toast(
+        tr(
+          'Captured attachment: ' + capturedName,
+          'บันทึกไฟล์แนบเข้าคลังสำเร็จ: ' + capturedName
+        ),
+        'success'
+      );
+      if (inputEl) inputEl.value = '';
+      await loadMediaAttachments(false);
+    } catch (err) {
+      toast(
+        tr('Failed to capture attachment: ', 'บันทึกไฟล์แนบไม่สำเร็จ: ') + errMsg(err),
+        'error'
+      );
+    } finally {
+      setBusy(btn, false);
+    }
+  }
+
   // --- Tab Activation & Event Wiring ----------------------------------------
 
   function onTabOpened(tabId) {
@@ -1485,6 +1819,9 @@
         renderEvalReport(null);
       }
       loadPostprocessReport(true);
+    } else if (tabId === 'tab-explore') {
+      if (state.attachments === null) renderMediaAttachments([]);
+      loadMediaAttachments(true);
     }
   }
 
@@ -1497,6 +1834,10 @@
     const ppBtn = document.getElementById('btn-run-preprocess');
     if (ppBtn) {
       ppBtn.addEventListener('click', runPreprocess);
+    }
+    const ppTurnKindsBtn = document.getElementById('btn-pp-turn-kinds');
+    if (ppTurnKindsBtn) {
+      ppTurnKindsBtn.addEventListener('click', loadTurnKindsAnalytics);
     }
     Object.keys(PREPROCESS_PRESETS).forEach((presetKey) => {
       const presetBtn = document.getElementById(PREPROCESS_PRESETS[presetKey].btnId);
@@ -1595,6 +1936,20 @@
       });
     }
 
+    const mediaAttachBtn = document.getElementById('btn-media-attach-capture');
+    if (mediaAttachBtn) {
+      mediaAttachBtn.addEventListener('click', captureMediaAttachment);
+    }
+    const mediaAttachInput = document.getElementById('media-attach-path');
+    if (mediaAttachInput) {
+      mediaAttachInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          captureMediaAttachment();
+        }
+      });
+    }
+
     const expIngestStatus = document.getElementById('exp-ingest-status');
     if (expIngestStatus) {
       expIngestStatus.addEventListener('click', (evt) => {
@@ -1614,6 +1969,8 @@
     if (tabPreBtn) tabPreBtn.addEventListener('click', () => onTabOpened('tab-preprocess'));
     const tabPostBtn = document.getElementById('tab-btn-postprocess');
     if (tabPostBtn) tabPostBtn.addEventListener('click', () => onTabOpened('tab-postprocess'));
+    const tabExpBtn = document.getElementById('tab-btn-explore');
+    if (tabExpBtn) tabExpBtn.addEventListener('click', () => onTabOpened('tab-explore'));
 
     const handleTabEvent = (evt) => {
       const detail = evt && evt.detail;
@@ -1631,11 +1988,13 @@
     if (typeof PF.onTab === 'function') {
       PF.onTab('tab-preprocess', () => onTabOpened('tab-preprocess'));
       PF.onTab('tab-postprocess', () => onTabOpened('tab-postprocess'));
+      PF.onTab('tab-explore', () => onTabOpened('tab-explore'));
     }
 
     // Re-render dynamic views cleanly when language toggles
     const handleLangChange = () => {
       renderPreprocessReport(state.preprocessReport);
+      if (state.turnKinds) renderTurnKinds(state.turnKinds);
       if (state.postprocessReport) renderPostprocessReport(state.postprocessReport);
       if (state.templatePreview) renderTemplatePreview(state.templatePreview);
       const evalPanel = document.getElementById('eval-report-panel');
@@ -1644,6 +2003,7 @@
       }
       if (state.searchHits !== null) renderSearchResults(state.searchQuery, state.searchHits);
       if (state.ingestResult) renderIngestStatus(state.ingestResult);
+      if (state.attachments !== null) renderMediaAttachments(state.attachments);
     };
     window.addEventListener('pf:langchange', handleLangChange);
     document.addEventListener('pf:langchange', handleLangChange);
@@ -1653,8 +2013,10 @@
       if (!isLiveMode()) return;
       const preTab = document.getElementById('tab-preprocess');
       const postTab = document.getElementById('tab-postprocess');
+      const expTab = document.getElementById('tab-explore');
       if (preTab && preTab.classList.contains('active')) loadPreprocessReport(true);
       if (postTab && postTab.classList.contains('active')) loadPostprocessReport(true);
+      if (expTab && expTab.classList.contains('active')) loadMediaAttachments(true);
     };
     window.addEventListener('pf:livemode', handleLiveChange);
     window.addEventListener('pf:livechange', handleLiveChange);
@@ -1678,18 +2040,25 @@
     if (postTab && postTab.classList.contains('active')) {
       loadPostprocessReport(true);
     }
+    const expTab = document.getElementById('tab-explore');
+    if ((expTab && expTab.classList.contains('active')) || document.getElementById('media-attachments-list')) {
+      loadMediaAttachments(true);
+    }
   }
 
   // Expose public hooks on window.PF
   PF.applyPreprocessPreset = applyPreprocessPreset;
   PF.loadPreprocessReport = loadPreprocessReport;
   PF.runPreprocess = runPreprocess;
+  PF.loadTurnKinds = loadTurnKindsAnalytics;
   PF.loadPostprocessReport = loadPostprocessReport;
   PF.runPostprocess = runPostprocess;
   PF.previewChatTemplate = runPreviewTemplate;
   PF.runEval = runEval;
   PF.generateModelCard = runGenerateModelCard;
   PF.runExploreSearch = runExploreSearch;
+  PF.loadMediaAttachments = loadMediaAttachments;
+  PF.captureMediaAttachment = captureMediaAttachment;
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init);

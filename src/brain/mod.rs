@@ -1,5 +1,6 @@
 pub mod chunker;
 pub mod exclude;
+pub mod export_noseknows;
 pub mod ingest;
 pub mod learn;
 pub mod memory;
@@ -10,6 +11,9 @@ pub mod types;
 pub use exclude::{
     add_excluded_folder, is_path_excluded, list_excluded_folders, purge_excluded_from_brain,
     remove_excluded_folder, ExcludePurgeReport,
+};
+pub use export_noseknows::{
+    export_panyaforge_to_noseknows_md, NoseKnowsExportConfig, NoseKnowsExportReport,
 };
 pub use ingest::{
     detect_git_repo_context, ingest_brain, ingest_single_path, load_chunks, load_documents,
