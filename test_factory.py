@@ -1,913 +1,396 @@
-"""End-to-end CLI test suite for PanyaForge via `python3 factory.py ...`.
-
-Run: python3 test_factory.py
-Uses an isolated temp store (`PANYAFORGE_HOME` / `DATA_FACTORY_HOME`), a fake
-home directory, and `DATA_FACTORY_NO_OPEN=1` / `PANYAFORGE_NO_OPEN=1`; never
-touches real `~/.data-factory` or `~/.panyaforge`.
-"""
-import json
-import os
-import re
-import shutil
-import subprocess
-import sys
-import tempfile
-import zipfile
+"""Run: python test_factory.py  (uses a temp store and a fake home; touches nothing real).
+Runs in CI."""
+import base64, json, os, re, subprocess, sys, tempfile, zipfile
 from pathlib import Path
 
-REPO_DIR = Path(__file__).resolve().parent
-FACTORY_PY = REPO_DIR / "factory.py"
+tmp = Path(tempfile.mkdtemp())
+os.environ["NOSEKNOWS_HOME"] = str(tmp / "store")
+os.environ["NOSEKNOWS_NO_OPEN"] = "1"  # never pop a browser from the test
+import factory as f
+
 KEY = "sk-" + "a" * 30
+PNG, JPG, SHOT = (base64.b64encode(b).decode() for b in (b"pasted png", b"pasted jpg", b"tool screenshot"))
 
 
-def write_jsonl(path: Path, rows, trailing: str = "not json\n") -> None:
+def write(path, rows):
     path.parent.mkdir(parents=True, exist_ok=True)
-    body = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
-    path.write_text(body + trailing, encoding="utf-8")
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows) + "not json\n", encoding="utf-8")
 
 
-def read_jsonl(path: Path):
-    rows = []
-    with open(path, encoding="utf-8", errors="replace") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(obj, dict):
-                rows.append(obj)
-    return rows
+home = tmp / "home"
+write(home / ".claude/projects/p/s1.jsonl", [
+    {"type": "user", "timestamp": "t1", "cwd": "/w", "message": {"role": "user", "content": f"hi {KEY}"}},
+    {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": "x"}]}},
+    {"type": "user", "message": {"role": "user", "content": "<task-notification>done</task-notification>"}},
+    {"type": "user", "isMeta": True, "message": {"role": "user", "content": "injected"}},
+    {"type": "assistant", "message": {"role": "assistant", "model": "m", "content": [
+        {"type": "thinking", "thinking": "hm"}, {"type": "text", "text": "hello"}]}},
+    {"type": "api-request-blob", "message": {"role": "user", "content": "noise"}},
+])
+write(home / ".codex/sessions/2026/01/01/r1.jsonl", [
+    {"type": "session_meta", "payload": {"cwd": "/c"}},
+    {"type": "response_item", "payload": {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "sys"}]}},
+    {"type": "response_item", "timestamp": "t", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "q"}]}},
+    {"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "a"}]}},
+])
+write(home / ".gemini/tmp/x/chats/g1.jsonl", [
+    {"sessionId": "g"}, {"type": "user", "content": [{"text": "gq"}]}, {"type": "gemini", "content": "ga"}])
+write(home / ".gemini/tmp/proj/chats/g2.jsonl", [{"type": "user", "content": [{"text": "gq2"}]}])
+(home / ".gemini/tmp/proj/.project_root").write_text("/g/proj", encoding="utf-8")  # current versions name the folder here
+write(home / ".gemini/antigravity/brain/B1/.system_generated/logs/transcript_full.jsonl", [
+    {"source": "SYSTEM", "content": "sys"}, {"source": "USER_EXPLICIT", "content": "aq"}, {"source": "MODEL", "content": "aa"}])
+# pasted images: stored once by content, even when pasted twice; what a tool read is not stored
+image = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": PNG}}
+write(home / ".claude/projects/p/s2.jsonl", [
+    {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "look at this"}, image]}},
+    {"type": "user", "message": {"role": "user", "content": [image]}},
+    {"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": [
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": SHOT}}]}]}},
+    {"type": "user", "message": {"role": "user", "content": [
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "not base64 !!"}}]}},
+])
+write(home / ".codex/sessions/2026/01/01/r2.jsonl", [
+    {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [
+        {"type": "input_text", "text": "see"}, {"type": "input_image", "image_url": f"data:image/jpeg;base64,{JPG}"}]}},
+])
+
+f.collect(home)
 
 
-def build_base_env(store: Path) -> dict:
-    iso_home = store / "_isolated_home"
-    iso_home.mkdir(parents=True, exist_ok=True)
-    env = os.environ.copy()
-    env["PANYAFORGE_HOME"] = str(store)
-    env["DATA_FACTORY_HOME"] = str(store)
-    env["PANYAFORGE_NO_OPEN"] = "1"
-    env["DATA_FACTORY_NO_OPEN"] = "1"
-    env["HOME"] = str(iso_home)
-    env["USERPROFILE"] = str(iso_home)
-    env["HF_HOME"] = str(iso_home / "hf")
-    env["XDG_CONFIG_HOME"] = str(iso_home / ".config")
-    return env
+def read(rel):
+    return list(f.lines(f.SESSIONS / rel))
 
 
-def run_cli(args, env, stdin_text=None, check=True):
-    res = subprocess.run(
-        [sys.executable, str(FACTORY_PY), *args],
-        env=env,
-        input=stdin_text,
-        capture_output=True,
-        text=True,
-    )
-    if check and res.returncode != 0:
-        raise AssertionError(
-            f"CLI failed ({res.returncode}): factory.py {' '.join(args)}\n"
-            f"--- stdout ---\n{res.stdout}\n--- stderr ---\n{res.stderr}"
-        )
-    return res
+c = read("claude-code/s1.jsonl")
+assert [(r["role"], r["text"]) for r in c] == [("user", "hi [REDACTED]"), ("assistant", "hello")], c
+assert c[0]["cwd"] == "/w" and c[1]["model"] == "m"
+x = read("codex/r1.jsonl")
+assert [(r["role"], r["text"], r["cwd"]) for r in x] == [("user", "q", "/c"), ("assistant", "a", "/c")], x
+assert [r["text"] for r in read("gemini/g1.jsonl")] == ["gq", "ga"]
+assert [r["cwd"] for r in read("gemini/g1.jsonl") + read("gemini/g2.jsonl")] == [None, None, "/g/proj"], "exclude and scopes need the folder"
+assert [r["text"] for r in read("antigravity/B1.jsonl")] == ["aq", "aa"]
+
+s2 = read("claude-code/s2.jsonl")
+assert [r["text"] for r in s2] == ["look at this", ""] and s2[0]["media"] == s2[1]["media"], s2
+stored = sorted(p.name[-4:] for p in f.MEDIA.glob("*/*"))
+assert stored == [".jpg", ".png"], stored
+assert (f.MEDIA / s2[0]["media"][0]).read_bytes() == b"pasted png"
+assert read("codex/r2.jsonl")[0]["media"][0].endswith(".jpg") and "media" not in c[0]
+
+# unchanged sources are skipped on the next run
+before = (f.SESSIONS / "codex/r1.jsonl").stat().st_mtime_ns
+f.collect(home)
+assert (f.SESSIONS / "codex/r1.jsonl").stat().st_mtime_ns == before
+
+# a store written by an older version is re-read once, even though nothing looks changed
+(f.STORE / "version").unlink()
+(f.SESSIONS / "codex/r1.jsonl").write_text("", encoding="utf-8")
+os.utime(f.SESSIONS / "codex/r1.jsonl", ns=(before, before))
+f.collect(home)
+assert len(read("codex/r1.jsonl")) == 2 and (f.STORE / "version").read_text(encoding="utf-8") == f.VERSION
+
+# web exports: ChatGPT (zip) and Claude.ai (json)
+z = tmp / "chatgpt.zip"
+with zipfile.ZipFile(z, "w") as zf:
+    zf.writestr("conversations.json", json.dumps([{"id": "c1", "mapping": {
+        "b": {"message": {"author": {"role": "assistant"}, "create_time": 2, "content": {"parts": ["A"]}}},
+        "a": {"message": {"author": {"role": "user"}, "create_time": 1, "content": {"parts": ["Q", {"img": 1}]}}},
+        "root": {"message": None}}}]))
+f.import_export(z)
+assert [(r["role"], r["text"]) for r in read("chatgpt/c1.jsonl")] == [("user", "Q"), ("assistant", "A")]
+j = tmp / "conversations.json"
+j.write_text(json.dumps([{"uuid": "u1", "chat_messages": [
+    {"sender": "human", "text": "cq"}, {"sender": "assistant", "text": "ca"}]}]), encoding="utf-8")
+f.import_export(j)
+assert [(r["role"], r["text"]) for r in read("claude-chat/u1.jsonl")] == [("user", "cq"), ("assistant", "ca")]
+
+# turns -> training pairs
+assert list(f.pairs([{"role": "user", "text": "lost"}, {"role": "user", "text": "q"},
+                     {"role": "assistant", "text": "a1"}, {"role": "assistant", "text": "a2"},
+                     {"role": "user", "text": "unanswered"}])) == [("q", "a1\n\na2")]
+f.export()
+assert not list(f.lines(f.STORE / "train.jsonl")), "every prompt so far is a short steer, which is not training data"
+
+# MCP round trip, including a hostile source name and a secret
+reqs = [
+    {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+    {"jsonrpc": "2.0", "method": "notifications/initialized"},
+    {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+    {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "factory_log", "arguments": {
+        "source": "../../Grok", "prompt": "needle question <script>alert(1)</script>", "response": f"answer {KEY}"}}},
+    {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "factory_search", "arguments": {"query": "NEEDLE"}}},
+    {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "factory_log", "arguments": {}}},
+    {"jsonrpc": "2.0", "id": 6, "method": "nope"},
+    {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "factory_show"}},
+]
+out = subprocess.run([sys.executable, str(Path(f.__file__).resolve()), "mcp"], capture_output=True, text=True,
+                     input="".join(json.dumps(r) + "\n" for r in reqs) + "garbage\n", check=True).stdout
+r = {m["id"]: m for m in map(json.loads, out.splitlines())}
+assert len(r) == 7 and r[1]["result"]["serverInfo"]["name"] == "noseknows"
+assert {t["name"] for t in r[2]["result"]["tools"]} == {"factory_log", "factory_search", "factory_show", "brain_save", "brain_search", "brain_start", "brain_graph"}
+assert "needle question" in r[4]["result"]["content"][0]["text"]
+assert r[5]["error"]["code"] == -32602 and r[6]["error"]["code"] == -32601
+logged = list((f.SESSIONS / "grok").glob("mcp-*.jsonl"))
+assert len(logged) == 1 and KEY not in logged[0].read_text(encoding="utf-8"), "source must stay inside the store, secrets redacted"
+assert not [p for p in tmp.rglob("*.jsonl") if f.STORE not in p.parents and home not in p.parents]
+
+# the factory page: rebuilt by collect and by every tool call, prompt text escaped
+page = (f.STORE / "index.html").read_text(encoding="utf-8")
+assert "index.html" in r[7]["result"]["content"][0]["text"]
+assert "Claude Code" in page and "Grok" in page and not re.search(r"__[A-Z]+__", page), "every placeholder filled"
+assert "&lt;script&gt;alert(1)" in page and "<script>alert" not in page
+assert page.count('class="rec ') == 9 and "Gemma 4" in page and "Claude Code" in page
+prof = json.loads((f.STORE / "profile.json").read_text(encoding="utf-8"))
+assert prof["asked"] == 0 and prof["steer"] >= 4, prof  # every fixture prompt is a short one
+assert "import export.zip" not in page and "factory_log" not in page, "tips only for agents not yet collected"
+assert page.count('class="rider"') == 3 * 7 + 3, "three crates per agent belt plus the outbound belt"
+
+# export: requests you typed go to train.jsonl, agent briefs to their own file; noise and duplicates are dropped
+LONG = "please explain in detail how the conveyor belt scheduler decides which crate goes first"
 
 
-def run_json(args, env):
-    res = run_cli(args, env)
+def turn(prompt, cwd=None, media=()):
+    return [("user", prompt, None, None, cwd, list(media)), ("assistant", "an answer", None, None, cwd)]
+
+
+f.save("codex", "typed", turn(LONG) + turn("done?")
+       + turn("This session is being continued from a previous conversation that ran out of context. Summary follows.")
+       + turn("Another Claude session sent a message: <teammate-message> idle notification from a worker </teammate-message>"))
+f.save("codex", "typed2", turn(LONG.upper() + "  "))  # the same request again: a duplicate
+f.save("claude-code", "agent-7", turn("Investigate the failing importer and report every root cause you can confirm"))
+f.export()
+train = list(f.lines(f.STORE / "train.jsonl"))
+briefs = list(f.lines(f.STORE / "train_briefs.jsonl"))
+assert [(x["kind"], x["messages"][0]["content"]) for x in train] == [("asked", LONG)], train
+assert [x["kind"] for x in briefs] == ["brief"] and briefs[0]["source"] == "claude-code", briefs
+
+# labelling: a dry run sends nothing; --yes sends, keeps only well-formed labels, and they reach train.jsonl
+LONG2 = "write a short note to the night shift about the broken sorter on line four and what to check"
+f.save("codex", "typed3", turn(LONG2))
+f.export()
+fake, sent = tmp / "fake_labeller.py", tmp / "sent.txt"
+fake.write_text("""import json, pathlib, sys
+text = sys.stdin.read()
+pathlib.Path(sys.argv[1]).write_text(text, encoding="utf-8")
+rows = [{"n": 1, "task": "explaining", "difficulty": "easy", "language": "english", "quality": "good"},
+        {"n": 2, "task": "world domination", "difficulty": "easy", "language": "english", "quality": "good"},
+        {"n": 99, "task": "coding", "difficulty": "easy", "language": "english", "quality": "good"}]
+print("Sure, here are the labels:\\n" + json.dumps(rows[: text.count("### Example ") + 1]) + "\\nDone.")
+""", encoding="utf-8")
+agent = [sys.executable, str(fake), str(sent)]
+f.label(command=agent)
+assert not sent.exists() and not (f.STORE / "labels.jsonl").exists(), "without yes, nothing is sent or written"
+f.label(command=agent, yes=True)
+asked = sent.read_text(encoding="utf-8")
+assert LONG in asked and LONG2 in asked and "### Example 2" in asked and "an answer" in asked
+by_prompt = {x["messages"][0]["content"]: x.get("labels") for x in f.lines(f.STORE / "train.jsonl")}
+assert by_prompt == {LONG: {"task": "explaining", "difficulty": "easy", "language": "english", "quality": "good"},
+                     LONG2: None}, by_prompt
+f.label(command=agent, yes=True)  # a second run sends only what is still unlabelled
+asked = sent.read_text(encoding="utf-8")
+assert LONG2 in asked and LONG not in asked and "### Example 2" not in asked
+sent.unlink()
+f.label(command=agent, yes=True, limit=0)
+assert not sent.exists() and f.parse_labels("no json here", 3) == {} and f.parse_labels("[1, 2", 3) == {}
+
+# exclude: removes what is stored from that folder, blocks re-collection, leaves a sibling folder alone
+app, sibling = tmp / "work" / "app", tmp / "work" / "app2"
+secret_pic, shared_pic = (("image/png", base64.b64encode(b).decode()) for b in (b"client diagram", b"pasted png"))
+f.save("codex", "inside", turn("q", str(app / "sub"), [secret_pic, shared_pic]))
+f.save("codex", "sibling", turn("q", str(sibling)))
+assert len(list(f.MEDIA.glob("*/*"))) == 3
+f.exclude(str(app))
+assert not (f.SESSIONS / "codex/inside.jsonl").exists() and (f.SESSIONS / "codex/sibling.jsonl").exists()
+left = sorted(p.read_bytes() for p in f.MEDIA.glob("*/*"))
+assert left == [b"pasted jpg", b"pasted png"], "its own image is deleted; one another conversation still uses is kept"
+assert f.save("codex", "inside", turn("q", str(app / "sub"), [secret_pic])) == 0 and len(list(f.MEDIA.glob("*/*"))) == 2
+assert f.save("codex", "inside", turn("q", str(app / "sub"))) == 0 and not (f.SESSIONS / "codex/inside.jsonl").exists()
+assert f.save("codex", "inside", turn("q", str(app.resolve() / "x"))) == 0, "the resolved form of the folder is excluded too"
+assert f.save("codex", "nofolder", turn("q")) == 2, "records without a folder are never excluded"
+f.exclude(str(app), remove=True)
+assert f.excluded() == [] and f.save("codex", "inside", turn("q", str(app / "sub"))) == 2
+
+# OCR pairs: indexed by path, test beats train on overlap, missing images and prediction files ignored
+ds = tmp / "ocrset"
+for name in ("a.jpg", "b.jpg", "sub/c.jpg", "raw/z.jpg"):
+    (ds / name).parent.mkdir(parents=True, exist_ok=True)
+    (ds / name).write_bytes(b"img")
+write(ds / "train_manifest.jsonl", [{"image": "a.jpg", "text": "ก"}, {"image": str(ds / "b.jpg"), "text": "ข", "source": "s"},
+                                    {"image": "gone.jpg", "text": "x"}, {"image": "a.jpg", "text": ""}])
+write(ds / "eval/test_set/manifest.jsonl", [{"image": "../../b.jpg", "text": "ข"}])
+write(ds / "sub/val.jsonl", [{"image": "c.jpg", "text": "ค"}])
+write(ds / "preds/model.jsonl", [{"id": 1, "pred": "x"}])
+write(ds / "raw/dump.jsonl", [{"image": "z.jpg", "text": "z"}])
+f.add_ocr(ds)
+got = {Path(r["image"]).name: r["split"] for r in f.lines(f.STORE / "ocr/ocrset.jsonl")}
+assert got == {"a.jpg": "train", "b.jpg": "test", "c.jpg": "val"}, got
+prof = json.loads((f.STORE / "profile.json").read_text(encoding="utf-8"))
+assert (prof["ocr_pairs"], prof["ocr_test"]) == (2, 1), prof
+assert "2 of 2,000 examples" in (f.STORE / "index.html").read_text(encoding="utf-8")
+
+# install: registers with the CLIs it finds, merges into the desktop config without losing other servers
+fake = tmp / "fakehome"
+bindir = tmp / "bin"
+bindir.mkdir()
+for exe in ("claude", "codex"):  # no gemini: must be reported as not installed
+    if os.name == "nt":
+        (bindir / f"{exe}.cmd").write_text('@echo %~n0 %*>> "%USERPROFILE%\\calls.log"\r\n', encoding="utf-8")
+    else:
+        (bindir / exe).write_text('#!/bin/sh\necho "$(basename "$0") $@" >> "$HOME/calls.log"\n', encoding="utf-8")
+        (bindir / exe).chmod(0o755)
+desk = [fake / "Library/Application Support/Claude", fake / ".config/Claude"]
+for d in desk:
+    d.mkdir(parents=True)
+    (d / "claude_desktop_config.json").write_text(
+        json.dumps({"mcpServers": {"other": {"command": "x"}, "data-factory": {"command": "old"}}, "preferences": {"a": 1}}), encoding="utf-8")
+# a bare environment: the real claude/codex/gemini on this machine must not be reachable
+system = [os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")] if os.name == "nt" else ["/usr/bin", "/bin"]
+env = {k: v for k, v in os.environ.items() if k.upper() in ("SYSTEMROOT", "COMSPEC", "PATHEXT", "TEMP", "TMP")}
+env.update(HOME=str(fake), USERPROFILE=str(fake), APPDATA=str(fake / ".config"), PATH=os.pathsep.join([str(bindir), *system]))
+script = str(Path(f.__file__).resolve())
+out = subprocess.run([sys.executable, script, "install"], capture_output=True, text=True, env=env, check=True).stdout
+calls = (fake / "calls.log").read_text(encoding="utf-8")
+assert "claude mcp add --scope user noseknows --" in calls and "codex mcp add noseknows --" in calls, calls
+assert calls.count(script + " mcp") == 2 and "Gemini CLI      not installed" in out, out
+cfg = next(d for d in desk if (d / "claude_desktop_config.json.bak").exists()) / "claude_desktop_config.json"
+merged = json.loads(cfg.read_text(encoding="utf-8"))
+assert set(merged["mcpServers"]) == {"other", "noseknows"} and merged["preferences"] == {"a": 1}, merged
+assert merged["mcpServers"]["noseknows"]["args"] == [script, "mcp"]
+assert "claude mcp remove data-factory" in calls and "codex mcp remove data-factory" in calls, "the entry under the old name goes"
+# a store and settings made under the old name are found; once there is a new store, that one wins
+where = lambda **e: subprocess.run([sys.executable, "-c", "import factory; print(factory.STORE)"], capture_output=True, text=True,
+                                   env={**env, **e}, cwd=Path(script).parent, check=True).stdout.strip()
+assert where() == str(fake / ".noseknows")
+(fake / ".data-factory").mkdir()
+assert where() == str(fake / ".data-factory") and where(DATA_FACTORY_HOME="/old") == str(Path("/old"))
+(fake / ".noseknows").mkdir()  # only settings in it: the notes are still in the old store
+assert where() == str(fake / ".data-factory")
+(fake / ".noseknows/brain").mkdir()
+assert where() == str(fake / ".noseknows") and where(DATA_FACTORY_HOME="/old", NOSEKNOWS_HOME="/new") == str(Path("/new"))
+cfg.write_text("{ broken", encoding="utf-8")  # an unreadable config must be left alone
+out = subprocess.run([sys.executable, script, "install", "desktop"], capture_output=True, text=True, env=env, check=True).stdout
+assert "config left untouched" in out and cfg.read_text(encoding="utf-8") == "{ broken" and "Codex" not in out, out
+
+# --- search: words in any order, Thai too, one client's conversations never shown for another
+ZA = os.path.abspath("/work/za")  # with a drive letter on Windows, as an agent there records it
+f.save("codex", "za", [("user", "How did we fix the Supabase auth redirect bug?", "2026-12-01T00:00:00Z", None, ZA),
+                       ("assistant", "The URL was missing from the allow list. แก้ที่หน้าตั้งค่า", "2026-12-01T00:01:00Z", "m", ZA)])
+(f.STORE / "scopes.txt").write_text(f"{ZA} = za\n", encoding="utf-8")
+assert len(f.search("redirect Supabase", scope="za")) == 1 and len(f.search("หน้าตั้งค่า", scope="za")) == 1
+assert f.search("zebra Supabase redirect", scope="za"), "falls back to any of the words"
+other = "\n".join(f.search("redirect Supabase", scope="yo"))
+assert "matches in za" in other and "allow list" not in other and "auth" not in other, other
+import brain
+brain.save("Redirect fix", "Check the allow list first.", scope="za", source="codex za", said="missing from the allow list")
+assert "from codex za, said by the ai" in brain.search("allow list", scope="za")
+assert f.heard("codex za", "Supabase auth redirect") == "user"
+for bad in ({"source": "codex za", "said": "words nobody said"}, {"source": "codex nope", "said": "allow list"},
+            {"source": "codex za"}, {"source": "../../x y", "said": "a"}, {"source": "codex za", "said": "allow list", "remote": True}):
     try:
-        return json.loads(res.stdout)
-    except ValueError as exc:
-        raise AssertionError(
-            f"Expected JSON from factory.py {' '.join(args)}: {exc}\n"
-            f"--- stdout ---\n{res.stdout}\n--- stderr ---\n{res.stderr}"
-        ) from exc
+        brain.save("Refused", "text", **bad)
+        raise SystemExit(f"accepted {bad}")
+    except ValueError:
+        pass
+assert b"supabase" in (f.STORE / "sessions.db").read_bytes()
+# scopes.txt as people really write it: saved by Notepad, pointing at a link, in another case, for a session that moves on
+real = tmp / "real" / "zc"
+real.mkdir(parents=True)
+try:
+    os.symlink(real, tmp / "zc", target_is_directory=True)
+except OSError:  # Windows without developer mode cannot make symlinks
+    os.rename(real, tmp / "zc")
+    real = tmp / "zc"
+f.save("codex", "zc", [("user", "quokka budget is secret", "", None, str(real)), ("assistant", "quokka noted", "", "m", str(tmp))])
+(f.STORE / "scopes.txt").write_text(f"{tmp / 'zc'} = ZC\n{ZA} = za\n", encoding="utf-8-sig")
+assert f.scope_here(str(real)) == f.scope_here(str(tmp / "zc" / "api")) == "zc"
+assert "quokka" not in " ".join(f.search("quokka", scope="za")) and len(f.search("quokka", scope="Zc")) == 2
+(f.STORE / "scopes.txt").write_text(f"/w/a = a\n/w/a/app = app\n{ZA} = za\n", encoding="utf-8")
+f.save("codex", "two", [("user", "numbat one", "", None, "/w/a"), ("user", "numbat two", "", None, "/w/a/app"), ("user", "numbat three", "", None, "/tmp")])
+assert [len(f.search("numbat", scope=s)) for s in ("a", "app")] == [2, 3], "each scope finds its own part, and a line about the rest"
+assert "three" not in " ".join(f.search("numbat", scope="a")) and "one" not in " ".join(f.search("numbat", scope="app"))
+real_platform, sys.platform = sys.platform, "darwin"
+assert f.is_excluded("/Work/Acme/api", [Path("/work/acme")]) and not f.is_excluded("/work/acme2", [Path("/work/acme")])
+sys.platform = real_platform
+assert f.search("สินค้า") == [] and f.save("codex", "zd", [("user", "กินยาแล้ว ซื้อยา", "", None, None)]) and len(f.search("ยา")) == 1
+assert f.save("codex", "ze", [("user", "half an emoji \ud83d here", "", None, None)]) == 1, "one odd character must not stop collect"
+(f.STORE / "sessions.db").write_bytes(b"damaged " * 500)
+assert f.search("redirect Supabase", scope="za"), "a damaged index is rebuilt"
+whole = (f.STORE / "sessions.db").read_bytes()
+for act in (lambda: f.search("redirect Supabase", scope="za"), lambda: f.forget_index() or True):
+    (f.STORE / "sessions.db").write_bytes(whole[:8192] + b"x" * (len(whole) - 8192))  # damaged further in
+    assert act()
 
+# what an agent logs belongs to the folder it works in: the client's scope applies, and an excluded folder is not stored
+call = lambda name, **a: f.handle("tools/call", {"name": name, "arguments": a})["content"][0]["text"]
+(tmp / "zf").mkdir()
+(tmp / "zg").mkdir()
+(f.STORE / "scopes.txt").write_text(f"{tmp / 'zf'} = zf\n{ZA} = za\n", encoding="utf-8")
+for folder, animal in (("zf", "okapi"), ("zg", "tapir")):
+    os.environ["CLAUDE_PROJECT_DIR"] = str(tmp / folder)
+    call("factory_log", source="grok", prompt=f"{animal} launch code", response="noted")
+assert "tapir launch" in call("factory_search", query="tapir") and "okapi launch" not in call("factory_search", query="okapi")
+assert "okapi launch" in call("factory_search", query="okapi", scope="zf")
+f.exclude(str(tmp / "zf"))
+assert not f.search("okapi", scope="zf") and f.search("tapir"), "only what was logged from that folder goes"
+os.environ["CLAUDE_PROJECT_DIR"] = str(tmp / "zf")
+assert "not saved" in call("factory_log", source="grok", prompt="okapi again", response="noted") and not f.search("okapi", scope="zf")
+del os.environ["CLAUDE_PROJECT_DIR"]
+f.exclude(str(tmp / "zf"), remove=True)
 
-def main() -> None:
-    tmp = Path(tempfile.mkdtemp(prefix="panyaforge-test-")).resolve()
-    try:
-        _run_suite(tmp)
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-    print("ok")
+# --- brain learn: corrections only, nothing sent without --yes, invented quotes dropped, you approve each note
+import io, contextlib, learn
+f.save("codex", "zb", [("user", "Write the caption for the clip please, short and in Thai language for the page", "", None, ZA),
+                       ("assistant", "Here is an English caption.", "", "m", ZA),
+                       ("user", "ไม่ใช่ บอกแล้วว่าแคปชั่นต้องเป็นภาษาไทยเสมอ", "", None, ZA), ("assistant", "Sorry.", "", "m", ZA),
+                       ("user", "thanks, looks great now", "", None, ZA)])
+assert [c["scope"] for c in learn.corrections()] == ["za"], learn.corrections()
+f.save("codex", "a newer one", [("assistant", "Done.", "", "m", None), ("user", "No, that is the wrong file", "", None, None)])
+os.utime(f.SESSIONS / "codex/zb.jsonl", (1, 1))
+assert [c["source"] for c in learn.corrections()] == ["codex zb", "codex a newer one"], "oldest first, whatever the names: learn sends the newest"
+(f.SESSIONS / "codex/a-newer-one.jsonl").unlink()
+fake_agent = tmp / "agent.py"
+fake_agent.write_text("""import json, pathlib, sys
+pathlib.Path(sys.argv[1]).write_text(sys.stdin.buffer.read().decode("utf-8"), encoding="utf-8")
+d = {"n": 1, "type": "rule", "title": "Captions in Thai", "content": "Captions are always in Thai."}
+sys.stdout.buffer.write(json.dumps([{**d, "quote": sys.argv[2]}]).encode())""", encoding="utf-8")
+got, cmd = tmp / "asked.txt", lambda quote: [sys.executable, str(fake_agent), str(tmp / "asked.txt"), quote]
+with contextlib.redirect_stdout(io.StringIO()) as said:
+    learn.learn(command=cmd("x"))
+assert "Nothing was sent" in said.getvalue() and not got.exists()
+with contextlib.redirect_stdout(io.StringIO()):
+    learn.learn(yes=True, command=cmd("words the user never said"))
+assert "ต้องเป็นภาษาไทย" in got.read_text(encoding="utf-8") and not learn.prune() and not learn.corrections()
+learn.SEEN.unlink()
+with contextlib.redirect_stdout(io.StringIO()):
+    learn.learn(yes=True, command=cmd("ต้องเป็นภาษาไทยเสมอ"))
+assert len(learn.prune()) == 1 and "Captions" not in brain.start("caption", "za"), "a draft is not a rule yet"
+with contextlib.redirect_stdout(io.StringIO()):
+    learn.review(lambda _: "s")
+    assert len(learn.prune()) == 1
+    learn.review(lambda _: "y")
+assert not learn.prune() and "RULE Captions are always in Thai." in brain.start("", "za") and "Captions" not in brain.start()
+learn.write([{"title": "t", "content": "c", "kind": "rule", "scope": "za", "source": "codex zb", "said": "บอกแล้ว"}])
+(f.STORE / "sessions.db").write_bytes(b"damaged " * 500)
+with contextlib.redirect_stdout(io.StringIO()) as said:
+    f.exclude(ZA)
+assert "still quotes a removed conversation" in said.getvalue() and "Redirect fix.md" in said.getvalue()
+assert not learn.DRAFTS.read_text(encoding="utf-8"), "exclude drops drafts made from that folder"
+assert b"supabase" not in (f.STORE / "sessions.db").read_bytes() and not f.search("redirect Supabase", scope="za"), "excluded text leaves the index too"
 
+# every link in the docs lands on a file, and on a heading that is there
+md = {p: p.read_text(encoding="utf-8") for g in ("*.md", "docs/*.md") for p in Path(script).parent.glob(g)}
+slug = lambda h: re.sub(r"[^\w\- \u0e00-\u0e7f]", "", h.strip().lower()).replace(" ", "-")
+heads = {p.resolve(): {slug(h) for h in re.findall(r"^#+ (.+)$", re.sub(r"^```.*?^```", "", t, flags=re.M | re.S), re.M)} for p, t in md.items()}
+for p, t in md.items():
+    for link in re.findall(r"\]\(([^)\s]+)\)|src=\"([^\"]+)\"", re.sub(r"^```.*?^```|`[^`\n]*`", "", t, flags=re.M | re.S)):
+        to, _, part = "".join(link).partition("#")
+        if "://" not in to:
+            there = (p.parent / to).resolve() if to else p.resolve()
+            assert there.exists() and (not part or part in heads[there]), f"{p.name}: broken link {''.join(link)}"
+# one version number, wherever it is written
+versions = [json.loads((Path(script).parent / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))["version"],
+            re.search(r'^version = "(.+)"', (Path(script).parent / "pyproject.toml").read_text(encoding="utf-8"), re.M)[1],
+            f.handle("initialize", {})["serverInfo"]["version"]]
+assert len(set(versions)) == 1, versions
 
-def _run_suite(tmp: Path) -> None:
-    store = tmp / "store"
-    sessions = store / "sessions"
-    home = tmp / "home"
-    env = build_base_env(store)
-
-    # ------------------------------------------------------------------
-    # 1. collect --home <fake_home>
-    # ------------------------------------------------------------------
-    # Legacy backward-compatibility fixtures + Thai normalization / PII / GRPO fixtures
-    write_jsonl(
-        home / ".claude/projects/p/s1.jsonl",
-        [
-            {
-                "type": "user",
-                "timestamp": "t1",
-                "cwd": "/w",
-                "message": {"role": "user", "content": f"hi {KEY}"},
-            },
-            {
-                "type": "user",
-                "message": {"role": "user", "content": [{"type": "tool_result", "content": "x"}]},
-            },
-            {
-                "type": "user",
-                "message": {"role": "user", "content": "<task-notification>done</task-notification>"},
-            },
-            {
-                "type": "user",
-                "isMeta": True,
-                "message": {"role": "user", "content": "injected"},
-            },
-            {
-                "type": "assistant",
-                "message": {
-                    "role": "assistant",
-                    "model": "m",
-                    "content": [
-                        {"type": "thinking", "thinking": "hm"},
-                        {"type": "text", "text": "hello"},
-                    ],
-                },
-            },
-            {"type": "api-request-blob", "message": {"role": "user", "content": "noise"}},
-        ],
-    )
-    write_jsonl(
-        home / ".claude/projects/p/s2_thai.jsonl",
-        [
-            {
-                "type": "user",
-                "timestamp": "2026-12-20T10:00:00Z",
-                "cwd": "/workspace/thai",
-                "message": {
-                    "role": "user",
-                    "content": (
-                        "ช่วยอธิบายหลักการทำงานของ QLoRA และการจัดการ VRAM บนการ์ดจอ RTX "
-                        f"พร้อมส่งรายงานไปที่ thai.admin@example.co.th ด้วยคีย์ {KEY}"
-                    ),
-                },
-            },
-            {
-                "type": "assistant",
-                "timestamp": "2026-12-20T10:00:05Z",
-                "message": {
-                    "role": "assistant",
-                    "model": "claude-sonnet-4-5",
-                    "content": [
-                        {
-                            "type": "text",
-                            "text": (
-                                "QLoRA บีบอัดโมเดลฐานเป็น 4-bit NF4 แล้วฝึกอะแดปเตอร์ LoRA "
-                                "ทำให้ผลลัพธ์\u0E40\u0E40ม่นยำและช่วยลดน\u0E33\u0E49หนักของหน่วยความจำ VRAM "
-                                "บนการ์ดจอ RTX ได้มากกว่าครึ่ง ติดต่อผู้ดูแลได้ที่ thai.admin@example.co.th "
-                                "หรือโทร 081-234-5678 เพื่อรับสคริปต์ตั้งค่าเพิ่มเติมครับ"
-                            ),
-                        }
-                    ],
-                },
-            },
-            {
-                "type": "user",
-                "timestamp": "2026-12-20T10:01:00Z",
-                "cwd": "/workspace/thai",
-                "message": {
-                    "role": "user",
-                    "content": "Calculate 17 * 24 and return the exact integer.",
-                },
-            },
-            {
-                "type": "assistant",
-                "timestamp": "2026-12-20T10:01:02Z",
-                "message": {
-                    "role": "assistant",
-                    "model": "claude-sonnet-4-5",
-                    "content": [
-                        {
-                            "type": "text",
-                            "text": "To compute 17 * 24 step by step: 17 * 20 = 340 and 17 * 4 = 68, so the exact integer answer is 408.",
-                        }
-                    ],
-                },
-            },
-        ],
-    )
-    write_jsonl(
-        home / ".codex/sessions/2026/01/01/r1.jsonl",
-        [
-            {"type": "session_meta", "payload": {"cwd": "/c"}},
-            {
-                "type": "response_item",
-                "payload": {
-                    "type": "message",
-                    "role": "developer",
-                    "content": [{"type": "input_text", "text": "sys"}],
-                },
-            },
-            {
-                "type": "response_item",
-                "timestamp": "t",
-                "payload": {
-                    "type": "message",
-                    "role": "user",
-                    "content": [{"type": "input_text", "text": "q"}],
-                },
-            },
-            {
-                "type": "response_item",
-                "payload": {
-                    "type": "message",
-                    "role": "assistant",
-                    "content": [{"type": "output_text", "text": "a"}],
-                },
-            },
-        ],
-    )
-    write_jsonl(
-        home / ".codex/sessions/2026/01/02/r2_rust.jsonl",
-        [
-            {"type": "session_meta", "payload": {"cwd": "/repo/rust", "model": "gpt-5-codex"}},
-            {
-                "type": "response_item",
-                "timestamp": "2026-12-21T08:00:00Z",
-                "payload": {
-                    "type": "message",
-                    "role": "user",
-                    "content": [
-                        {
-                            "type": "input_text",
-                            "text": "Explain how the Rust borrow checker prevents mutable aliasing bugs at compile time.",
-                        }
-                    ],
-                },
-            },
-            {
-                "type": "response_item",
-                "timestamp": "2026-12-21T08:00:04Z",
-                "payload": {
-                    "type": "message",
-                    "role": "assistant",
-                    "content": [
-                        {
-                            "type": "output_text",
-                            "text": (
-                                "The Rust borrow checker enforces aliasing XOR mutability across every reference lifetime:\n\n"
-                                "- Multiple shared immutable references (`&T`) may coexist safely.\n"
-                                "- Only one exclusive mutable reference (`&mut T`) may exist at a time, eliminating data races before compilation finishes."
-                            ),
-                        }
-                    ],
-                },
-            },
-        ],
-    )
-    write_jsonl(
-        home / ".gemini/tmp/x/chats/g1.jsonl",
-        [
-            {"sessionId": "g"},
-            {"type": "user", "content": [{"text": "gq"}]},
-            {"type": "gemini", "content": "ga"},
-        ],
-    )
-    write_jsonl(
-        home / ".gemini/antigravity/brain/B1/.system_generated/logs/transcript_full.jsonl",
-        [
-            {"source": "SYSTEM", "content": "sys"},
-            {"source": "USER_EXPLICIT", "content": "aq"},
-            {"source": "MODEL", "content": "aa"},
-        ],
-    )
-
-    run_cli(["collect", "--home", str(home)], env)
-
-    c1 = read_jsonl(sessions / "claude-code/s1.jsonl")
-    assert [(r["role"], r["text"]) for r in c1] == [
-        ("user", "hi [REDACTED]"),
-        ("assistant", "hello"),
-    ], c1
-    assert c1[0]["cwd"] == "/w" and c1[0]["ts"] == "t1" and c1[1]["model"] == "m", c1
-
-    c2 = read_jsonl(sessions / "claude-code/s2_thai.jsonl")
-    assert len(c2) == 4 and "QLoRA" in c2[0]["text"] and "ช่วยอธิบาย" in c2[0]["text"], c2
-    assert KEY not in json.dumps(c2) and "[REDACTED]" in c2[0]["text"], c2
-
-    x1 = read_jsonl(sessions / "codex/r1.jsonl")
-    assert [(r["role"], r["text"], r["cwd"]) for r in x1] == [
-        ("user", "q", "/c"),
-        ("assistant", "a", "/c"),
-    ], x1
-    assert [r["text"] for r in read_jsonl(sessions / "gemini/g1.jsonl")] == ["gq", "ga"]
-    assert [r["text"] for r in read_jsonl(sessions / "antigravity/B1.jsonl")] == ["aq", "aa"]
-
-    # Unchanged sources must be skipped on the next incremental collect run (mtime preserved)
-    before_mtime = (sessions / "codex/r1.jsonl").stat().st_mtime_ns
-    run_cli(["collect", "--home", str(home)], env)
-    assert (sessions / "codex/r1.jsonl").stat().st_mtime_ns == before_mtime
-
-    # ------------------------------------------------------------------
-    # 2. import ChatGPT .zip and Claude.ai .json
-    # ------------------------------------------------------------------
-    shared_prompt = "How should I prevent train/test leakage when splitting conversational datasets?"
-    chatgpt_zip = tmp / "chatgpt.zip"
-    with zipfile.ZipFile(chatgpt_zip, "w") as zf:
-        zf.writestr(
-            "conversations.json",
-            json.dumps(
-                [
-                    {
-                        "id": "c1",
-                        "mapping": {
-                            "b": {
-                                "message": {
-                                    "author": {"role": "assistant"},
-                                    "create_time": 2,
-                                    "content": {"parts": ["A"]},
-                                }
-                            },
-                            "a": {
-                                "message": {
-                                    "author": {"role": "user"},
-                                    "create_time": 1,
-                                    "content": {"parts": ["Q", {"img": 1}]},
-                                }
-                            },
-                            "root": {"message": None},
-                        },
-                    },
-                    {
-                        "id": "c2",
-                        "mapping": {
-                            "u": {
-                                "message": {
-                                    "author": {"role": "user"},
-                                    "create_time": 10,
-                                    "content": {"parts": [shared_prompt]},
-                                }
-                            },
-                            "a": {
-                                "message": {
-                                    "author": {"role": "assistant"},
-                                    "create_time": 20,
-                                    "content": {
-                                        "parts": [
-                                            "Group every turn by session identifier using a deterministic hash before assigning train, val, and test splits so no multi-turn conversation ever appears in both training and evaluation."
-                                        ]
-                                    },
-                                }
-                            },
-                        },
-                    },
-                ],
-                ensure_ascii=False,
-            ),
-        )
-    run_cli(["import", str(chatgpt_zip)], env)
-    assert [(r["role"], r["text"]) for r in read_jsonl(sessions / "chatgpt/c1.jsonl")] == [
-        ("user", "Q"),
-        ("assistant", "A"),
-    ]
-    assert len(read_jsonl(sessions / "chatgpt/c2.jsonl")) == 2
-
-    claude_json = tmp / "conversations.json"
-    claude_json.write_text(
-        json.dumps(
-            [
-                {
-                    "uuid": "u1",
-                    "chat_messages": [
-                        {"sender": "human", "text": "cq"},
-                        {"sender": "assistant", "text": "ca"},
-                    ],
-                },
-                {
-                    "uuid": "u2",
-                    "chat_messages": [
-                        {"sender": "human", "text": shared_prompt},
-                        {
-                            "sender": "assistant",
-                            "text": "Split randomly by line after shuffling.",
-                        },
-                    ],
-                },
-            ],
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
-    run_cli(["import", str(claude_json)], env)
-    assert [(r["role"], r["text"]) for r in read_jsonl(sessions / "claude-chat/u1.jsonl")] == [
-        ("user", "cq"),
-        ("assistant", "ca"),
-    ]
-    assert len(read_jsonl(sessions / "claude-chat/u2.jsonl")) == 2
-
-    # ------------------------------------------------------------------
-    # 3. ocr folder with train/val/test overlap
-    # ------------------------------------------------------------------
-    ds = tmp / "ocrset"
-    for name in ("a.jpg", "b.jpg", "sub/c.jpg", "raw/z.jpg"):
-        (ds / name).parent.mkdir(parents=True, exist_ok=True)
-        (ds / name).write_bytes(b"img")
-    write_jsonl(
-        ds / "train_manifest.jsonl",
-        [
-            {"image": "a.jpg", "text": "ก"},
-            {"image": str(ds / "b.jpg"), "text": "ข", "source": "s"},
-            {"image": "gone.jpg", "text": "x"},
-            {"image": "a.jpg", "text": ""},
-        ],
-    )
-    write_jsonl(ds / "eval/test_set/manifest.jsonl", [{"image": "../../b.jpg", "text": "ข"}])
-    write_jsonl(ds / "sub/val.jsonl", [{"image": "c.jpg", "text": "ค"}])
-    write_jsonl(ds / "preds/model.jsonl", [{"id": 1, "pred": "x"}])
-    write_jsonl(ds / "raw/dump.jsonl", [{"image": "z.jpg", "text": "z"}])
-    write_jsonl(ds / "ignored_raw.jsonl", [{"image": "a.jpg", "text": "should-ignore"}])
-
-    run_cli(["ocr", str(ds)], env)
-    ocr_rows = read_jsonl(store / "ocr/ocrset.jsonl")
-    got_splits = {Path(r["image"]).name: r["split"] for r in ocr_rows}
-    assert got_splits == {"a.jpg": "train", "b.jpg": "test", "c.jpg": "val"}, got_splits
-    prof = json.loads((store / "profile.json").read_text(encoding="utf-8"))
-    assert (prof["ocr_pairs"], prof["ocr_test"]) == (2, 1), prof
-
-    # 3b. asr folder with train/val/test overlap + sidecar .txt
-    asr_ds = tmp / "asrset"
-    for name in ("clip_a.wav", "clip_b.flac", "val/clip_c.mp3"):
-        (asr_ds / name).parent.mkdir(parents=True, exist_ok=True)
-        (asr_ds / name).write_bytes(b"audio")
-    (asr_ds / "clip_a.txt").write_text("สวัสดีครับ\n", encoding="utf-8")
-    write_jsonl(
-        asr_ds / "train_manifest.jsonl",
-        [
-            {"audio": "clip_b.flac", "text": "ทดสอบเสียง"},
-            {"audio": "missing.wav", "text": "skip"},
-        ],
-    )
-    write_jsonl(
-        asr_ds / "eval/test_set/manifest.jsonl",
-        [{"audio": "../../clip_b.flac", "text": "ทดสอบเสียง"}],
-    )
-    write_jsonl(
-        asr_ds / "val/val.jsonl",
-        [{"audio": "clip_c.mp3", "text": "เสียงตรวจสอบ"}],
-    )
-
-    run_cli(["asr", str(asr_ds)], env)
-    asr_rows = read_jsonl(store / "asr/asrset.jsonl")
-    got_asr_splits = {Path(r["audio"]).name: r["split"] for r in asr_rows}
-    assert got_asr_splits == {
-        "clip_a.wav": "train",
-        "clip_b.flac": "test",
-        "clip_c.mp3": "val",
-    }, got_asr_splits
-    prof = json.loads((store / "profile.json").read_text(encoding="utf-8"))
-    assert (prof["asr_pairs"], prof["asr_test"]) == (2, 1), prof
-
-    # ------------------------------------------------------------------
-    # 4. preprocess --json
-    # ------------------------------------------------------------------
-    prep = run_json(["preprocess", "--json"], env)
-    assert prep["input_records"] >= 4, prep
-    assert prep["output_records"] >= 1, prep
-    assert prep["thai_normalizations"] >= 1, prep
-    assert prep["pii_redactions"] >= 1, prep
-    assert isinstance(prep.get("split_counts"), dict), prep
-    assert sum(prep["split_counts"].values()) == prep["output_records"], prep
-
-    proc_train = store / "processed/train.jsonl"
-    proc_all = store / "processed/all_clean.jsonl"
-    assert proc_train.is_file() and proc_train.stat().st_size > 0
-    assert (store / "reports/preprocess_report.json").is_file()
-    all_clean_text = proc_all.read_text(encoding="utf-8")
-    assert "แม่นยำ" in all_clean_text and "น้ำหนัก" in all_clean_text, all_clean_text
-    assert "[EMAIL]" in all_clean_text and "thai.admin@example.co.th" not in all_clean_text
-    assert KEY not in all_clean_text
-
-    # ------------------------------------------------------------------
-    # 5. export --paradigm ... --json
-    # ------------------------------------------------------------------
-    for paradigm in ("sft_chatml", "dpo", "grpo", "vision_ocr", "speech_asr"):
-        exp = run_json(["export", "--paradigm", paradigm, "--json"], env)
-        assert exp["paradigm"] == paradigm, exp
-        for key in ("train_path", "val_path", "test_path", "config_path", "script_path"):
-            p = Path(exp[key])
-            assert p.is_file(), f"missing {key} for {paradigm}: {p}"
-
-        total_exported = exp["train_count"] + exp["val_count"] + exp["test_count"]
-        if paradigm == "sft_chatml":
-            assert exp["train_count"] >= 1, exp
-            legacy_train = store / "train.jsonl"
-            assert legacy_train.is_file(), "legacy train.jsonl must be written for sft_chatml"
-            legacy_rows = read_jsonl(legacy_train)
-            assert len(legacy_rows) == total_exported and len(legacy_rows) >= 1, legacy_rows
-            assert all("messages" in row and len(row["messages"]) >= 2 for row in legacy_rows)
-        elif paradigm == "dpo":
-            assert total_exported >= 1, exp
-            dpo_rows = (
-                read_jsonl(Path(exp["train_path"]))
-                + read_jsonl(Path(exp["val_path"]))
-                + read_jsonl(Path(exp["test_path"]))
-            )
-            assert len(dpo_rows) == total_exported and all(
-                r.get("prompt") and r.get("chosen") and r.get("rejected") and r["chosen"] != r["rejected"]
-                for r in dpo_rows
-            ), dpo_rows
-        elif paradigm == "grpo":
-            assert total_exported >= 1, exp
-            grpo_rows = (
-                read_jsonl(Path(exp["train_path"]))
-                + read_jsonl(Path(exp["val_path"]))
-                + read_jsonl(Path(exp["test_path"]))
-            )
-            assert len(grpo_rows) == total_exported and all(
-                r.get("prompt") and r.get("ground_truth") and r.get("verifier")
-                for r in grpo_rows
-            ), grpo_rows
-        elif paradigm == "vision_ocr":
-            assert (exp["train_count"], exp["val_count"], exp["test_count"]) == (1, 1, 1), exp
-            train_ocr_txt = Path(exp["train_path"]).read_text(encoding="utf-8")
-            test_ocr_txt = Path(exp["test_path"]).read_text(encoding="utf-8")
-            assert "b.jpg" in test_ocr_txt and "b.jpg" not in train_ocr_txt
-        elif paradigm == "speech_asr":
-            assert (exp["train_count"], exp["val_count"], exp["test_count"]) == (1, 1, 1), exp
-            train_asr_txt = Path(exp["train_path"]).read_text(encoding="utf-8")
-            test_asr_txt = Path(exp["test_path"]).read_text(encoding="utf-8")
-            assert "clip_b.flac" in test_asr_txt and "clip_b.flac" not in train_asr_txt
-
-    # ------------------------------------------------------------------
-    # 6. postprocess --paradigm sft_chatml --json
-    # ------------------------------------------------------------------
-    post = run_json(["postprocess", "--paradigm", "sft_chatml", "--json"], env)
-    assert post["input_rows"] >= 1 and post["valid_rows"] >= 1, post
-    assert post["valid_rows"] <= post["input_rows"], post
-    post_out = Path(post["output_path"])
-    assert post_out.is_file() and len(read_jsonl(post_out)) == post["valid_rows"], post
-    assert (store / "reports/postprocess_report.json").is_file()
-
-    # ------------------------------------------------------------------
-    # 7. deploy --list-engines --json & --engine ... --json (RTX + Apple Silicon)
-    # ------------------------------------------------------------------
-    engines = run_json(["deploy", "--list-engines", "--json"], env)
-    assert isinstance(engines, list), engines
-    expected_engines = {
-        "vllm",
-        "sglang",
-        "tensorrt_llm",
-        "mlx",
-        "llama_cpp",
-        "ollama",
-        "exllama_v2",
-        "onnx_genai",
-        "openvino",
-    }
-    engine_ids = {e["id"] for e in engines}
-    assert engine_ids == expected_engines and len(engines) == 9, engines
-
-    deploy_cases = [
-        ("vllm", "Qwen/Qwen2.5-7B-Instruct", "rtx_4090_24g"),
-        ("sglang", "Qwen/Qwen2.5-7B-Instruct", "rtx_4090_24g"),
-        ("tensorrt_llm", "Qwen/Qwen2.5-7B-Instruct", "rtx_4090_24g"),
-        ("mlx", "mlx-community/Qwen2.5-7B-Instruct-4bit", "apple_silicon"),
-    ]
-    for engine, model, gpu_profile in deploy_cases:
-        plan = run_json(
-            [
-                "deploy",
-                "--engine",
-                engine,
-                "--model",
-                model,
-                "--gpu-profile",
-                gpu_profile,
-                "--json",
-            ],
-            env,
-        )
-        assert plan["engine"] == engine, plan
-        assert plan["estimated_vram_gb"] > 0, plan
-        assert plan["serve_command"].strip(), plan
-        assert "http" in plan["openai_endpoint"], plan
-        assert isinstance(plan["config_files"], dict) and len(plan["config_files"]) >= 1, plan
-        if engine in ("vllm", "sglang", "tensorrt_llm"):
-            assert plan.get("docker_command"), f"expected docker_command for {engine}: {plan}"
-            assert "4090" in plan["target_hardware"] or "RTX" in plan["target_hardware"], plan
-        else:
-            assert "mlx_lm" in plan["serve_command"], plan
-            assert len(plan.get("quantize_commands") or []) >= 1, plan
-            assert "Apple" in plan["target_hardware"] or "MLX" in plan["title"], plan
-
-    # ------------------------------------------------------------------
-    # 7b. hf catalog --json & hf local --json
-    # ------------------------------------------------------------------
-    catalog = run_json(["hf", "catalog", "--json"], env)
-    assert isinstance(catalog, list) and len(catalog) >= 15, (
-        f"expected >= 15 curated models, got {len(catalog)}"
-    )
-    catalog_ids = [m["id"].lower() for m in catalog]
-    for marker in ("typhoon", "awq", "mlx", "gguf"):
-        assert any(marker in mid for mid in catalog_ids), (
-            f"hf catalog missing {marker} entry: {catalog_ids}"
-        )
-    local_models = run_json(["hf", "local", "--json"], env)
-    assert isinstance(local_models, list), local_models
-
-    # ------------------------------------------------------------------
-    # 8. mcp stdio JSON-RPC round-trip
-    # ------------------------------------------------------------------
-    reqs = [
-        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
-        {"jsonrpc": "2.0", "method": "notifications/initialized"},
-        {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
-        {
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "tools/call",
-            "params": {
-                "name": "factory_log",
-                "arguments": {
-                    "source": "../../Grok",
-                    "prompt": "needle question <script>alert(1)</script>",
-                    "response": f"answer {KEY}",
-                },
-            },
-        },
-        {
-            "jsonrpc": "2.0",
-            "id": 4,
-            "method": "tools/call",
-            "params": {"name": "factory_search", "arguments": {"query": "NEEDLE"}},
-        },
-        {
-            "jsonrpc": "2.0",
-            "id": 5,
-            "method": "tools/call",
-            "params": {"name": "factory_show", "arguments": {}},
-        },
-        {
-            "jsonrpc": "2.0",
-            "id": 6,
-            "method": "tools/call",
-            "params": {"name": "panyaforge_status", "arguments": {}},
-        },
-        {
-            "jsonrpc": "2.0",
-            "id": 7,
-            "method": "tools/call",
-            "params": {
-                "name": "panyaforge_deploy_plan",
-                "arguments": {
-                    "engine": "vllm",
-                    "model_path": "Qwen/Qwen2.5-7B-Instruct",
-                    "gpu_profile": "rtx_4090_24g",
-                },
-            },
-        },
-        {
-            "jsonrpc": "2.0",
-            "id": 8,
-            "method": "tools/call",
-            "params": {"name": "factory_log", "arguments": {}},
-        },
-        {"jsonrpc": "2.0", "id": 9, "method": "nope"},
-    ]
-    mcp_in = "".join(json.dumps(req) + "\n" for req in reqs) + "garbage\n"
-    mcp_res = run_cli(["mcp"], env, stdin_text=mcp_in)
-    replies = {m["id"]: m for m in map(json.loads, mcp_res.stdout.splitlines()) if "id" in m}
-    assert len(replies) == 9, replies
-    assert replies[1]["result"]["serverInfo"]["name"] == "panyaforge", replies[1]
-
-    tool_names = {t["name"] for t in replies[2]["result"]["tools"]}
-    expected_tools = {
-        "factory_log",
-        "factory_search",
-        "factory_show",
-        "panyaforge_status",
-        "panyaforge_deploy_plan",
-    }
-    assert expected_tools.issubset(tool_names), tool_names
-
-    assert "result" in replies[3], replies[3]
-    assert "needle question" in replies[4]["result"]["content"][0]["text"], replies[4]
-    assert "index.html" in replies[5]["result"]["content"][0]["text"], replies[5]
-
-    status_payload = json.loads(replies[6]["result"]["content"][0]["text"])
-    assert status_payload["store"]["total_sessions"] >= 1, status_payload
-    assert "hardware" in status_payload, status_payload
-
-    mcp_deploy = json.loads(replies[7]["result"]["content"][0]["text"])
-    assert mcp_deploy["engine"] == "vllm" and mcp_deploy["serve_command"], mcp_deploy
-
-    assert replies[8]["error"]["code"] == -32602, replies[8]
-    assert replies[9]["error"]["code"] == -32601, replies[9]
-
-    # Traversal guard & secret redaction check
-    logged = list((sessions / "grok").glob("mcp-*.jsonl"))
-    assert len(logged) == 1, logged
-    assert KEY not in logged[0].read_text(encoding="utf-8"), "secret must be redacted in MCP log"
-    allowed_roots = (store, home, ds, asr_ds)
-    escaped = [
-        p
-        for p in tmp.rglob("*.jsonl")
-        if not any(root in p.parents for root in allowed_roots)
-    ]
-    assert not escaped, f"hostile source escaped store: {escaped}"
-
-    # XSS escaping in index.html rebuilt by MCP tool calls
-    mcp_page = (store / "index.html").read_text(encoding="utf-8")
-    assert "&lt;script&gt;alert(1)" in mcp_page and "<script>alert(1)" not in mcp_page
-
-    # ------------------------------------------------------------------
-    # 9. show --no-open
-    # ------------------------------------------------------------------
-    run_cli(["show", "--no-open"], env)
-    page = (store / "index.html").read_text(encoding="utf-8")
-    assert "PanyaForge" in page, "index.html must contain PanyaForge branding"
-    assert "ปัญญาฟอร์จ" in page, "index.html must contain Thai brand text (ปัญญาฟอร์จ)"
-    expected_tabs = (
-        "tab-factory",
-        "tab-brain",
-        "tab-hf",
-        "tab-preprocess",
-        "tab-finetune",
-        "tab-postprocess",
-        "tab-deploy",
-        "tab-explore",
-    )
-    missing_tabs = [tab for tab in expected_tabs if f'id="{tab}"' not in page]
-    assert not missing_tabs, f"index.html missing studio tab panels: {missing_tabs}"
-    assert 'id="brain-graph-canvas"' in page, (
-        "index.html missing Second Brain knowledge graph canvas (brain-graph-canvas)"
-    )
-    assert "Second Brain · MCP" in page, (
-        "index.html missing Second Brain · MCP 3D floor bay label"
-    )
-    for ctrl in ('id="hf-repo-input"', 'id="btn-hf-direct-download"', "data-hf-download"):
-        assert ctrl in page, f"index.html missing HuggingFace download control: {ctrl}"
-    assert "&lt;script&gt;alert(1)" in page and "<script>alert(1)" not in page
-    assert "Claude Code" in page and "Grok" in page
-    server_template_tokens = (
-        "__STYLES__",
-        "__SCRIPTS__",
-        "__NOW__",
-        "__APP_VERSION__",
-        "__LIVE_MODE__",
-        "__SESSIONS__",
-        "__MESSAGES__",
-        "__PAIRS__",
-        "__NSOURCES__",
-        "__STORE__",
-        "__OCRLINE__",
-        "__SCENE__",
-        "__GW__",
-        "__GD__",
-        "__SH__",
-        "__FIT__",
-        "__RECS__",
-        "__MORE__",
-        "__SOURCES__",
-        "__RECENT__",
-    )
-    unreplaced_server = [tok for tok in server_template_tokens if tok in page]
-    assert not unreplaced_server, (
-        f"unreplaced server template tokens in index.html: {unreplaced_server}"
-    )
-    # Also catch any other unreplaced __TOKEN__ while ignoring intentional JS window.__PF_* globals
-    unreplaced = [
-        tok
-        for tok in re.findall(r"__[A-Za-z0-9_]+__", page)
-        if not tok.startswith("__PF_")
-    ]
-    assert not unreplaced, f"unreplaced template tokens in index.html: {unreplaced}"
-
-    # ------------------------------------------------------------------
-    # 10. install on fake HOME & fake bin/claude, bin/codex (missing gemini)
-    # ------------------------------------------------------------------
-    fake_home = tmp / "fakehome"
-    bindir = tmp / "bin"
-    bindir.mkdir(parents=True)
-    for exe in ("claude", "codex"):  # intentionally omit gemini
-        exe_path = bindir / exe
-        exe_path.write_text('#!/bin/sh\necho "${0##*/} $@" >> "$HOME/calls.log"\n', encoding="utf-8")
-        exe_path.chmod(0o755)
-
-    desk_dirs = [
-        fake_home / "Library/Application Support/Claude",
-        fake_home / ".config/Claude",
-    ]
-    original_cfg = {"mcpServers": {"other": {"command": "x"}}, "preferences": {"a": 1}}
-    for d in desk_dirs:
-        d.mkdir(parents=True)
-        (d / "claude_desktop_config.json").write_text(json.dumps(original_cfg), encoding="utf-8")
-
-    install_env = {
-        "HOME": str(fake_home),
-        "PATH": f"{bindir}:/usr/bin:/bin",
-        "APPDATA": str(fake_home / ".config"),
-        "PANYAFORGE_HOME": str(store),
-        "DATA_FACTORY_HOME": str(store),
-        "PANYAFORGE_NO_OPEN": "1",
-        "DATA_FACTORY_NO_OPEN": "1",
-    }
-    for passthrough in ("PANYAFORGE_BIN", "PANYAFORGE_NO_AUTOBUILD"):
-        if passthrough in os.environ:
-            install_env[passthrough] = os.environ[passthrough]
-
-    install_out = run_cli(["install"], install_env).stdout
-    calls = (fake_home / "calls.log").read_text(encoding="utf-8")
-    assert "claude mcp add --scope user " in calls and "codex mcp add " in calls, calls
-    assert calls.count(" mcp") >= 2, calls
-    assert "Gemini CLI" in install_out and "not installed" in install_out, install_out
-
-    bak_dirs = [d for d in desk_dirs if (d / "claude_desktop_config.json.bak").exists()]
-    assert len(bak_dirs) == 1, f"expected .bak creation in Claude Desktop config dir: {install_out}"
-    cfg_path = bak_dirs[0] / "claude_desktop_config.json"
-    merged = json.loads(cfg_path.read_text(encoding="utf-8"))
-    servers = merged["mcpServers"]
-    assert "other" in servers and len(servers) == 2, merged
-    assert merged["preferences"] == {"a": 1}, merged
-    added_key = next(k for k in servers if k != "other")
-    assert added_key in ("panyaforge", "data-factory"), merged
-    assert servers[added_key]["args"][-1] == "mcp", merged
-
-    # Broken JSON config must be left untouched
-    cfg_path.write_text("{ broken", encoding="utf-8")
-    broken_out = run_cli(["install", "desktop"], install_env).stdout
-    assert "config left untouched" in broken_out, broken_out
-    assert cfg_path.read_text(encoding="utf-8") == "{ broken"
-    assert "Codex" not in broken_out, broken_out
-
-    # ------------------------------------------------------------------
-    # 11. doctor --json
-    # ------------------------------------------------------------------
-    doc = run_json(["doctor", "--json"], env)
-    assert isinstance(doc, dict), doc
-    doc_dump = json.dumps(doc)
-    assert "hardware" in doc and isinstance(doc["hardware"], dict), doc
-    assert doc["hardware"].get("os") and doc["hardware"].get("arch"), doc["hardware"]
-    assert doc["hardware"].get("cpu_cores", 0) >= 1, doc["hardware"]
-    assert str(store) in doc_dump, f"doctor --json missing store path {store}: {doc}"
-
-    # ------------------------------------------------------------------
-    # 12. brain status --json & mcp-config --json
-    # ------------------------------------------------------------------
-    brain_status = run_json(["brain", "status", "--json"], env)
-    assert isinstance(brain_status, dict), brain_status
-    for count_key in (
-        "memories_count",
-        "pinned_memories",
-        "documents_count",
-        "chunks_count",
-        "rag_indexed_chunks",
-        "rag_vocab_size",
-        "rag_embedding_dim",
-        "graph_entities",
-        "graph_edges",
-        "graph_communities",
-    ):
-        val = brain_status.get(count_key)
-        assert isinstance(val, int) and not isinstance(val, bool) and val >= 0, (
-            f"brain status --json invalid {count_key}: {brain_status}"
-        )
-    assert isinstance(brain_status.get("namespaces"), list), brain_status
-    assert isinstance(brain_status.get("connected_sources"), list), brain_status
-    assert isinstance(brain_status.get("rag_embedding_provider"), str), brain_status
-
-    mcp_clients = run_json(["mcp-config", "--json"], env)
-    assert isinstance(mcp_clients, list), mcp_clients
-    expected_mcp_clients = {
-        "claude_desktop",
-        "claude_code",
-        "codex",
-        "cursor",
-        "windsurf",
-        "antigravity",
-        "cline",
-        "roo_code",
-        "zed",
-        "vscode_copilot",
-        "gemini_cli",
-        "opencode",
-    }
-    got_client_ids = {c.get("client_id") for c in mcp_clients if isinstance(c, dict)}
-    assert len(mcp_clients) == 12 and got_client_ids == expected_mcp_clients, (
-        f"mcp-config --json expected 12 AI clients {sorted(expected_mcp_clients)}, "
-        f"got {len(mcp_clients)}: {sorted(str(x) for x in got_client_ids)}"
-    )
-    assert all(
-        isinstance(c, dict)
-        and c.get("name")
-        and c.get("transport")
-        and c.get("config_path_hint")
-        and c.get("snippet")
-        for c in mcp_clients
-    ), mcp_clients
-
-
-if __name__ == "__main__":
-    main()
+print("ok")

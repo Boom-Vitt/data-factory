@@ -1,0 +1,14 @@
+{
+  "name": "noseknows",
+  "owner": {
+    "name": "Boom-Vitt"
+  },
+  "description": "noseknows from Boom-Vitt/noseknows: a local Second Brain with GraphRAG search, as a Claude Code plugin.",
+  "plugins": [
+    {
+      "name": "noseknows",
+      "source": "./",
+      "description": "Notes as .md files, GraphRAG search and the noseknows MCP server."
+    }
+  ]
+}
