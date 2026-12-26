@@ -1492,18 +1492,18 @@ async fn e2e_server_mounts_capabilities_mcp_and_enforces_origin_guard() {
     assert_eq!(caps_json["mcp"]["streamable_http"].as_str(), Some("/mcp"));
     let tools_count = caps_json["mcp"]["tools_count"].as_u64().unwrap_or(0);
     assert!(
-        tools_count >= 57,
-        "expected mcp.tools_count >= 57, got {tools_count}"
+        tools_count >= 59,
+        "expected mcp.tools_count >= 59, got {tools_count}"
     );
     let resources_count = caps_json["mcp"]["resources_count"].as_u64().unwrap_or(0);
     assert!(
-        resources_count >= 22,
-        "expected mcp.resources_count >= 22, got {resources_count}"
+        resources_count >= 23,
+        "expected mcp.resources_count >= 23, got {resources_count}"
     );
     let prompts_count = caps_json["mcp"]["prompts_count"].as_u64().unwrap_or(0);
     assert!(
-        prompts_count >= 15,
-        "expected mcp.prompts_count >= 15, got {prompts_count}"
+        prompts_count >= 16,
+        "expected mcp.prompts_count >= 16, got {prompts_count}"
     );
     assert_eq!(
         caps_json["governance"]["scoped_guest_tokens"],
@@ -1579,6 +1579,11 @@ async fn e2e_server_mounts_capabilities_mcp_and_enforces_origin_guard() {
         caps_json["governance"]["studio_beyond_paper_workbench"],
         Value::Bool(true),
         "expected governance.studio_beyond_paper_workbench == true, got: {caps_json}"
+    );
+    assert_eq!(
+        caps_json["governance"]["sync_bundle_and_budget_optimizer"],
+        Value::Bool(true),
+        "expected governance.sync_bundle_and_budget_optimizer == true, got: {caps_json}"
     );
 
     // 2. GET /mcp/info -> 200 OK with server == "panyaforge"
@@ -4267,6 +4272,393 @@ async fn e2e_phase31_beyond_paper_summary_and_studio_v4_html() {
         !guest_serialized.contains("PERSONAL_P31_SECRET")
             && !guest_serialized.to_ascii_lowercase().contains("personal"),
         "ReadOnly work guest summary leaked personal data: {guest_serialized}"
+    );
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn e2e_phase32_sync_bundle_and_budget_pack_http() {
+    let tmp = tempdir().expect("create tempdir");
+    let paths = StorePaths::from_root(tmp.path().join("live-phase32-sync-budget-store"));
+    paths.ensure_dirs().expect("ensure store dirs");
+
+    // 1. Mint ReadWrite and ReadOnly guest tokens scoped strictly to ["work"], and resolve
+    //    optional Master bearer token without mutating process-wide env across parallel tests.
+    let rw_token = create_guest_token(
+        &paths,
+        "work-readwrite-p32-guest",
+        vec!["work".to_string()],
+        TokenPermission::ReadWrite,
+        Some(7),
+    )
+    .expect("create ReadWrite guest token scoped to work");
+    let rw_bearer = format!("Bearer {}", rw_token.plaintext_token);
+
+    let ro_token = create_guest_token(
+        &paths,
+        "work-readonly-p32-guest",
+        vec!["work".to_string()],
+        TokenPermission::ReadOnly,
+        Some(7),
+    )
+    .expect("create ReadOnly guest token scoped to work");
+    let ro_bearer = format!("Bearer {}", ro_token.plaintext_token);
+
+    let master_bearer =
+        panyaforge::brain::tokens::master_token_from_env().map(|tok| format!("Bearer {tok}"));
+    let apply_master = |req: reqwest::RequestBuilder| -> reqwest::RequestBuilder {
+        if let Some(auth) = master_bearer.as_deref() {
+            req.header("Authorization", auth)
+        } else {
+            req
+        }
+    };
+
+    // 2. Bind live Axum HTTP server on 127.0.0.1:0.
+    let (addr, listener, router) =
+        bind_server(paths, 0, Arc::new(panyaforge::ui::render_live_app))
+            .await
+            .expect("bind live Axum server on 127.0.0.1:0");
+
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("build loopback client");
+
+    // 3. Seed memories and blackboard entries across "work" and "personal" scopes as Master,
+    //    sharing a common search term so budget-pack hits both namespaces unless guest-scoped.
+    for (namespace, title, content, pinned) in [
+        (
+            "work",
+            "Work Sync Budget Protocol",
+            "QUARTERLY_ROLLBACK_PROTOCOL WORK_P32_MARKER enforce deterministic verification and token budgets.",
+            true,
+        ),
+        (
+            "personal",
+            "Personal Secret Protocol",
+            "QUARTERLY_ROLLBACK_PROTOCOL PERSONAL_P32_SECRET_MARKER private personal vault recovery notes.",
+            false,
+        ),
+    ] {
+        let mem_resp = apply_master(client.post(format!("{base}/api/brain/remember")))
+            .json(&json!({
+                "title": title,
+                "content": content,
+                "namespace": namespace,
+                "pinned": pinned,
+            }))
+            .send()
+            .await
+            .expect("POST /api/brain/remember as Master");
+        assert!(
+            matches!(mem_resp.status(), StatusCode::OK | StatusCode::CREATED),
+            "Master POST /api/brain/remember ({namespace}) must succeed, got {}",
+            mem_resp.status()
+        );
+    }
+
+    for (scope, title, content) in [
+        (
+            "work",
+            "Work Sync Handoff",
+            "WORK_P32_BB_MARKER quarterly rollback sync checklist.",
+        ),
+        (
+            "personal",
+            "Personal Secret Handoff",
+            "PERSONAL_P32_SECRET_BB_MARKER private personal handoff note.",
+        ),
+    ] {
+        let bb_resp = apply_master(client.post(format!("{base}/api/brain/blackboard")))
+            .json(&json!({
+                "title": title,
+                "content": content,
+                "scope": scope,
+                "agent": "local-admin",
+            }))
+            .send()
+            .await
+            .expect("POST /api/brain/blackboard as Master");
+        assert!(
+            matches!(bb_resp.status(), StatusCode::OK | StatusCode::CREATED),
+            "Master POST /api/brain/blackboard ({scope}) must succeed, got {}",
+            bb_resp.status()
+        );
+    }
+
+    let index_resp = apply_master(client.post(format!("{base}/api/rag/index")))
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("POST /api/rag/index as Master");
+    assert_eq!(
+        index_resp.status(),
+        StatusCode::OK,
+        "Master POST /api/rag/index must return 200 OK"
+    );
+
+    // 4. POST /api/brain/sync-bundle/export:
+    //    - Master receives 200 OK with valid 64-hex bundle.sha256 containing both work & personal items.
+    //    - ReadOnly Guest (scopes: ["work"]) receives 200 OK with valid bundle.sha256 and ONLY "work" items.
+    let master_export_resp =
+        apply_master(client.post(format!("{base}/api/brain/sync-bundle/export")))
+            .json(&json!({}))
+            .send()
+            .await
+            .expect("POST /api/brain/sync-bundle/export as Master");
+    assert_eq!(
+        master_export_resp.status(),
+        StatusCode::OK,
+        "Master POST /api/brain/sync-bundle/export must return 200 OK"
+    );
+    let master_export_json: Value = master_export_resp
+        .json()
+        .await
+        .expect("parse Master sync-bundle export JSON");
+    assert_eq!(master_export_json["ok"], Value::Bool(true));
+    let master_bundle = &master_export_json["bundle"];
+    assert!(
+        master_bundle.is_object(),
+        "Master sync-bundle export missing bundle object: {master_export_json}"
+    );
+    let master_sha = master_bundle["sha256"]
+        .as_str()
+        .expect("Master sync-bundle missing bundle.sha256 string");
+    assert!(
+        master_sha.len() == 64 && master_sha.bytes().all(|b| b.is_ascii_hexdigit()),
+        "Master bundle.sha256 must be a valid 64-char hex digest, got {master_sha:?}"
+    );
+    let master_bundle_raw = master_bundle.to_string();
+    assert!(
+        master_bundle_raw.contains("WORK_P32_MARKER")
+            && master_bundle_raw.contains("PERSONAL_P32_SECRET_MARKER"),
+        "Master exported bundle must include both work and personal records: {master_bundle_raw}"
+    );
+
+    let ro_export_resp = client
+        .post(format!("{base}/api/brain/sync-bundle/export"))
+        .header("Authorization", &ro_bearer)
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("POST /api/brain/sync-bundle/export as ReadOnly guest");
+    assert_eq!(
+        ro_export_resp.status(),
+        StatusCode::OK,
+        "ReadOnly guest POST /api/brain/sync-bundle/export must return 200 OK"
+    );
+    let ro_export_json: Value = ro_export_resp
+        .json()
+        .await
+        .expect("parse ReadOnly guest sync-bundle export JSON");
+    assert_eq!(ro_export_json["ok"], Value::Bool(true));
+    let guest_bundle = &ro_export_json["bundle"];
+    assert!(
+        guest_bundle.is_object(),
+        "ReadOnly guest sync-bundle export missing bundle object: {ro_export_json}"
+    );
+    let guest_sha = guest_bundle["sha256"]
+        .as_str()
+        .expect("ReadOnly guest sync-bundle missing bundle.sha256 string");
+    assert!(
+        guest_sha.len() == 64 && guest_sha.bytes().all(|b| b.is_ascii_hexdigit()),
+        "ReadOnly guest bundle.sha256 must be a valid 64-char hex digest, got {guest_sha:?}"
+    );
+    let guest_memories = guest_bundle["memories"]
+        .as_array()
+        .expect("ReadOnly guest bundle must include memories array");
+    assert!(
+        !guest_memories.is_empty()
+            && guest_memories
+                .iter()
+                .all(|m| m["namespace"].as_str() == Some("work")),
+        "ReadOnly guest bundle memories must only contain 'work' items: {guest_bundle}"
+    );
+    let guest_bundle_raw = guest_bundle.to_string();
+    assert!(
+        guest_bundle_raw.contains("WORK_P32_MARKER")
+            && !guest_bundle_raw.contains("PERSONAL_P32_SECRET")
+            && !guest_bundle_raw.to_ascii_lowercase().contains("personal"),
+        "ReadOnly guest exported bundle leaked personal data: {guest_bundle_raw}"
+    );
+
+    // 5. POST /api/brain/sync-bundle/import:
+    //    - ReadOnly Guest -> 403 Forbidden.
+    //    - Master & ReadWrite Guest -> 200 OK with valid report.
+    //    - Tampered sha256 -> 400 Bad Request.
+    let ro_import_resp = client
+        .post(format!("{base}/api/brain/sync-bundle/import"))
+        .header("Authorization", &ro_bearer)
+        .json(&json!({
+            "bundle": guest_bundle,
+            "dry_run": false,
+        }))
+        .send()
+        .await
+        .expect("POST /api/brain/sync-bundle/import as ReadOnly guest");
+    assert_eq!(
+        ro_import_resp.status(),
+        StatusCode::FORBIDDEN,
+        "ReadOnly guest POST /api/brain/sync-bundle/import must return 403 Forbidden"
+    );
+
+    let master_import_resp =
+        apply_master(client.post(format!("{base}/api/brain/sync-bundle/import")))
+            .json(&json!({
+                "bundle": master_bundle,
+                "dry_run": false,
+            }))
+            .send()
+            .await
+            .expect("POST /api/brain/sync-bundle/import as Master");
+    assert_eq!(
+        master_import_resp.status(),
+        StatusCode::OK,
+        "Master POST /api/brain/sync-bundle/import must return 200 OK"
+    );
+    let master_import_json: Value = master_import_resp
+        .json()
+        .await
+        .expect("parse Master sync-bundle import JSON");
+    assert_eq!(master_import_json["ok"], Value::Bool(true));
+    assert!(
+        master_import_json["report"].is_object(),
+        "Master import response missing report object: {master_import_json}"
+    );
+    assert_eq!(
+        master_import_json["report"]["verified_sha256"],
+        Value::Bool(true),
+        "Master import report expected verified_sha256 == true: {master_import_json}"
+    );
+    assert_eq!(
+        master_import_json["report"]["dry_run"],
+        Value::Bool(false),
+        "Master import report expected dry_run == false: {master_import_json}"
+    );
+
+    let rw_import_resp = client
+        .post(format!("{base}/api/brain/sync-bundle/import"))
+        .header("Authorization", &rw_bearer)
+        .json(&json!({
+            "bundle": guest_bundle,
+            "dry_run": false,
+        }))
+        .send()
+        .await
+        .expect("POST /api/brain/sync-bundle/import as ReadWrite guest");
+    assert_eq!(
+        rw_import_resp.status(),
+        StatusCode::OK,
+        "ReadWrite work guest POST /api/brain/sync-bundle/import must return 200 OK"
+    );
+    let rw_import_json: Value = rw_import_resp
+        .json()
+        .await
+        .expect("parse ReadWrite guest sync-bundle import JSON");
+    assert_eq!(rw_import_json["ok"], Value::Bool(true));
+    assert!(
+        rw_import_json["report"].is_object(),
+        "ReadWrite guest import response missing report object: {rw_import_json}"
+    );
+    assert_eq!(
+        rw_import_json["report"]["verified_sha256"],
+        Value::Bool(true),
+        "ReadWrite guest import report expected verified_sha256 == true: {rw_import_json}"
+    );
+
+    let mut tampered_bundle = master_bundle.clone();
+    let flipped_first = if master_sha.starts_with('0') {
+        '1'
+    } else {
+        '0'
+    };
+    let tampered_sha = format!("{flipped_first}{}", &master_sha[1..]);
+    tampered_bundle["sha256"] = Value::String(tampered_sha);
+    let tampered_import_resp =
+        apply_master(client.post(format!("{base}/api/brain/sync-bundle/import")))
+            .json(&json!({
+                "bundle": tampered_bundle,
+                "dry_run": false,
+            }))
+            .send()
+            .await
+            .expect("POST /api/brain/sync-bundle/import with tampered sha256");
+    assert_eq!(
+        tampered_import_resp.status(),
+        StatusCode::BAD_REQUEST,
+        "Tampered bundle sha256 POST /api/brain/sync-bundle/import must return 400 Bad Request"
+    );
+
+    // 6. POST /api/rag/budget-pack:
+    //    - Master & ReadOnly Guest get 200 OK with result.total_tokens_used <= 4096.
+    //    - ReadOnly Guest (scopes: ["work"]) has zero "personal" leakage.
+    let budget_payload = json!({
+        "query": "QUARTERLY_ROLLBACK_PROTOCOL",
+        "token_budget": 4096,
+        "profile": "balanced",
+    });
+
+    let master_budget_resp = apply_master(client.post(format!("{base}/api/rag/budget-pack")))
+        .json(&budget_payload)
+        .send()
+        .await
+        .expect("POST /api/rag/budget-pack as Master");
+    assert_eq!(
+        master_budget_resp.status(),
+        StatusCode::OK,
+        "Master POST /api/rag/budget-pack must return 200 OK"
+    );
+    let master_budget_json: Value = master_budget_resp
+        .json()
+        .await
+        .expect("parse Master budget-pack JSON");
+    assert_eq!(master_budget_json["ok"], Value::Bool(true));
+    let master_tokens_used = master_budget_json["result"]["total_tokens_used"]
+        .as_u64()
+        .expect("Master budget-pack missing result.total_tokens_used");
+    assert!(
+        master_tokens_used <= 4096,
+        "Master budget-pack expected result.total_tokens_used <= 4096, got {master_tokens_used}: {master_budget_json}"
+    );
+
+    let ro_budget_resp = client
+        .post(format!("{base}/api/rag/budget-pack"))
+        .header("Authorization", &ro_bearer)
+        .json(&budget_payload)
+        .send()
+        .await
+        .expect("POST /api/rag/budget-pack as ReadOnly guest");
+    assert_eq!(
+        ro_budget_resp.status(),
+        StatusCode::OK,
+        "ReadOnly guest POST /api/rag/budget-pack must return 200 OK"
+    );
+    let ro_budget_json: Value = ro_budget_resp
+        .json()
+        .await
+        .expect("parse ReadOnly guest budget-pack JSON");
+    assert_eq!(ro_budget_json["ok"], Value::Bool(true));
+    let guest_tokens_used = ro_budget_json["result"]["total_tokens_used"]
+        .as_u64()
+        .expect("ReadOnly guest budget-pack missing result.total_tokens_used");
+    assert!(
+        guest_tokens_used <= 4096,
+        "ReadOnly guest budget-pack expected result.total_tokens_used <= 4096, got {guest_tokens_used}: {ro_budget_json}"
+    );
+    let guest_budget_serialized = ro_budget_json.to_string();
+    assert!(
+        !guest_budget_serialized.contains("PERSONAL_P32_SECRET")
+            && !guest_budget_serialized
+                .to_ascii_lowercase()
+                .contains("personal"),
+        "ReadOnly work guest budget-pack leaked personal data: {guest_budget_serialized}"
     );
 
     server_task.abort();

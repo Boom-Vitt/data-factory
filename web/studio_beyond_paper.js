@@ -2531,6 +2531,22 @@
     }
   }
 
+  async function exportSyncBundle(opts) {
+    const body = opts && typeof opts === 'object' ? opts : {};
+    return apiJson('/api/brain/sync-bundle/export', {
+      method: 'POST',
+      body,
+    });
+  }
+
+  async function runBudgetPack(opts) {
+    const body = opts && typeof opts === 'object' ? opts : {};
+    return apiJson('/api/rag/budget-pack', {
+      method: 'POST',
+      body,
+    });
+  }
+
   PF.beyondPaper = {
     init,
     refresh,
@@ -2554,6 +2570,8 @@
     loadLatestBenchmark,
     runFlywheel,
     loadFlywheelLedger,
+    exportSyncBundle,
+    runBudgetPack,
   };
 
   if (typeof document !== 'undefined') {

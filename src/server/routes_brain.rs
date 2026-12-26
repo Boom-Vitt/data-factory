@@ -14,6 +14,10 @@ use serde_json::{json, Value};
 use crate::brain::learn::LearnScanReport;
 use crate::brain::memory::{QuoteAuditSummary, QuoteVerificationResult, UpdateMemoryRequest};
 use crate::brain::start::{BrainStartBriefing, BrainStartRequest};
+use crate::brain::sync_bundle::{
+    export_sync_bundle, import_sync_bundle, PortableSyncBundle, SyncBundleOptions,
+    SyncMergeReport,
+};
 use crate::brain::tokens::{AuthContext, TokenPermission};
 use crate::brain::types::{
     BrainChunk, BrainDatasetExportConfig, BrainDatasetExportResult, BrainDocKind, BrainDocument,
@@ -35,6 +39,7 @@ use crate::graphrag::{
     BiTemporalAnalysis, BlastRadiusReport, CodeImpactIndex, GraphPatchReport, TemporalDiffReport,
     WhyExplanation,
 };
+use crate::rag::budget::{pack_adaptive_budget_scoped, BudgetPackRequest, BudgetPackedResult};
 use crate::rag::{
     AgenticRagRequest, AgenticRagResponse, RaptorQueryResponse, RaptorTree, RerankConfig,
     RerankResult,
@@ -241,6 +246,16 @@ where
             "/api/brain/beyond-paper/summary",
             get(get_beyond_paper_summary),
         )
+        // Phase 32: Portable Sync Bundles & Adaptive Context-Budget Packer
+        .route(
+            "/api/brain/sync-bundle/export",
+            post(post_sync_bundle_export),
+        )
+        .route(
+            "/api/brain/sync-bundle/import",
+            post(post_sync_bundle_import),
+        )
+        .route("/api/rag/budget-pack", post(post_rag_budget_pack))
         .route("/api/mcp/clients", get(get_mcp_clients))
         .route("/v1/models", get(get_v1_models))
         .route("/v1/chat/completions", post(post_v1_chat_completions))
@@ -700,6 +715,13 @@ struct BridgeFeedbackQuery {
 struct BridgeFlywheelLedgerQuery {
     #[serde(default)]
     limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct SyncBundleImportRequest {
+    bundle: PortableSyncBundle,
+    #[serde(default)]
+    dry_run: bool,
 }
 
 // --- Second Brain Vault Handlers --------------------------------------------
@@ -2953,6 +2975,86 @@ async fn get_beyond_paper_summary(
     })))
 }
 
+// --- Phase 32 Handlers: Portable Sync Bundles & Adaptive Budget Packer ------
+
+fn ensure_non_empty_guest_scopes(allowed_scopes: Option<&[String]>) -> Result<(), ApiError> {
+    if allowed_scopes.is_some_and(|scopes| scopes.iter().all(|s| s.trim().is_empty())) {
+        return Err(ApiError::forbidden(
+            "Forbidden: guest token has no allowed scopes",
+        ));
+    }
+    Ok(())
+}
+
+async fn post_sync_bundle_export(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let opts: SyncBundleOptions = parse_optional_json(&body)?;
+
+    let bundle: PortableSyncBundle = run_blocking(move || {
+        let scopes_ref = allowed_scopes.as_deref();
+        export_sync_bundle(&paths, opts, scopes_ref).map_err(classify_sync_bundle_error)
+    })
+    .await?;
+
+    Ok(Json(json!({
+        "ok": true,
+        "bundle": bundle,
+    })))
+}
+
+async fn post_sync_bundle_import(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Json(payload): Json<SyncBundleImportRequest>,
+) -> Result<Json<Value>, ApiError> {
+    require_write_auth(auth.as_ref())?;
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+
+    let report: SyncMergeReport = run_blocking(move || {
+        let scopes_ref = allowed_scopes.as_deref();
+        import_sync_bundle(&paths, &payload.bundle, payload.dry_run, scopes_ref)
+            .map_err(classify_sync_bundle_error)
+    })
+    .await?;
+
+    Ok(Json(json!({
+        "ok": true,
+        "report": report,
+    })))
+}
+
+async fn post_rag_budget_pack(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Json(mut req): Json<BudgetPackRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    validate_no_nul(&req.query, "query")?;
+    let trimmed_query = req.query.trim();
+    if trimmed_query.is_empty() {
+        return Err(ApiError::bad_request("query must not be empty"));
+    }
+    req.query = trimmed_query.to_string();
+
+    let result: BudgetPackedResult = run_blocking(move || {
+        let scopes_ref = allowed_scopes.as_deref();
+        pack_adaptive_budget_scoped(&paths, req, scopes_ref).map_err(classify_budget_pack_error)
+    })
+    .await?;
+
+    Ok(Json(json!({
+        "ok": true,
+        "result": result,
+    })))
+}
+
 async fn get_mcp_clients(Query(params): Query<McpClientsQuery>) -> Result<Json<Value>, ApiError> {
     let port = params.port.unwrap_or(DEFAULT_MCP_PORT);
     if port == 0 {
@@ -3522,6 +3624,52 @@ fn classify_scoped_error(err: anyhow::Error) -> ApiError {
     let lower = msg.to_ascii_lowercase();
     if is_forbidden_scope_error(&lower) {
         ApiError::forbidden(msg)
+    } else {
+        ApiError::internal(msg)
+    }
+}
+
+fn classify_sync_bundle_error(err: anyhow::Error) -> ApiError {
+    let msg = format!("{err:#}");
+    let lower = msg.to_ascii_lowercase();
+    if is_forbidden_scope_error(&lower) || lower.contains("forbidden") {
+        ApiError::forbidden(msg)
+    } else if lower.contains("sha256 mismatch")
+        || lower.contains("sha-256 mismatch")
+        || lower.contains("checksum")
+        || lower.contains("digest")
+        || lower.contains("integrity")
+        || lower.contains("tamper")
+        || lower.contains("unsupported schema")
+        || lower.contains("unsupported version")
+        || lower.contains("must not")
+        || lower.contains("invalid")
+        || lower.contains("exceeds maximum")
+        || lower.contains("out of range")
+        || lower.contains("nul")
+        || lower.contains("control characters")
+        || lower.contains("empty")
+    {
+        ApiError::bad_request(msg)
+    } else {
+        ApiError::internal(msg)
+    }
+}
+
+fn classify_budget_pack_error(err: anyhow::Error) -> ApiError {
+    let msg = format!("{err:#}");
+    let lower = msg.to_ascii_lowercase();
+    if is_forbidden_scope_error(&lower) || lower.contains("forbidden") {
+        ApiError::forbidden(msg)
+    } else if lower.contains("must not")
+        || lower.contains("invalid")
+        || lower.contains("exceeds maximum")
+        || lower.contains("out of range")
+        || lower.contains("nul")
+        || lower.contains("control characters")
+        || lower.contains("empty")
+    {
+        ApiError::bad_request(msg)
     } else {
         ApiError::internal(msg)
     }
@@ -8438,6 +8586,343 @@ mod tests {
                 summary["code_impact"],
                 json!({ "files": 0, "symbols": 0, "edges": 0, "restricted": true })
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_phase32_sync_bundle_export_and_import_routes() {
+        let src_dir = tempdir().unwrap();
+        let src_paths = StorePaths::from_root(src_dir.path().to_path_buf());
+        src_paths.ensure_dirs().unwrap();
+        let src_state = BrainState(src_paths);
+
+        let dst_dir = tempdir().unwrap();
+        let dst_paths = StorePaths::from_root(dst_dir.path().to_path_buf());
+        dst_paths.ensure_dirs().unwrap();
+        let dst_state = BrainState(dst_paths.clone());
+
+        let guest_dst_dir = tempdir().unwrap();
+        let guest_dst_paths = StorePaths::from_root(guest_dst_dir.path().to_path_buf());
+        guest_dst_paths.ensure_dirs().unwrap();
+        let guest_dst_state = BrainState(guest_dst_paths.clone());
+
+        let master = Some(Extension(AuthContext::Master));
+        let alpha_rw = guest_auth(&["alpha"], TokenPermission::ReadWrite);
+        let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+        let empty_scope_ro = guest_auth(&[], TokenPermission::ReadOnly);
+        let blank_scope_rw = guest_auth(&["   "], TokenPermission::ReadWrite);
+
+        for (ns, title, content) in [
+            (
+                "alpha",
+                "Alpha Sync Rule",
+                "AlphaSyncSecretMarker must stay inside alpha sync bundles.",
+            ),
+            (
+                "beta",
+                "Beta Sync Rule",
+                "BetaSyncSecretMarker must never leak to alpha guests.",
+            ),
+        ] {
+            let _ = post_remember(
+                State(src_state.clone()),
+                Json(RememberRequest {
+                    title: Some(title.to_string()),
+                    content: content.to_string(),
+                    namespace: Some(ns.to_string()),
+                    ..RememberRequest::default()
+                }),
+            )
+            .await
+            .unwrap();
+        }
+
+        // Empty-scope and blank-scope guests fail closed on export with 403.
+        for guest in [empty_scope_ro.clone(), blank_scope_rw.clone()] {
+            let err = post_sync_bundle_export(State(src_state.clone()), guest, Bytes::new())
+                .await
+                .unwrap_err();
+            assert_eq!(err.status, StatusCode::FORBIDDEN);
+        }
+
+        // Malformed JSON body on export returns 400 Bad Request.
+        let bad_json_err = post_sync_bundle_export(
+            State(src_state.clone()),
+            master.clone(),
+            Bytes::from_static(b"{not-json"),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(bad_json_err.status, StatusCode::BAD_REQUEST);
+
+        // Master exports full bundle containing both alpha and beta items.
+        let Json(master_export) =
+            post_sync_bundle_export(State(src_state.clone()), master.clone(), Bytes::new())
+                .await
+                .unwrap();
+        assert_eq!(master_export["ok"], json!(true));
+        assert!(master_export["bundle"].is_object());
+        let master_bundle_raw = serde_json::to_string(&master_export["bundle"]).unwrap();
+        assert!(master_bundle_raw.contains("AlphaSyncSecretMarker"));
+        assert!(master_bundle_raw.contains("BetaSyncSecretMarker"));
+
+        // ReadOnly and ReadWrite guests scoped to "alpha" export only "alpha" items.
+        let mut alpha_bundle_opt = None;
+        for guest in [alpha_ro.clone(), alpha_rw.clone()] {
+            let Json(guest_export) =
+                post_sync_bundle_export(State(src_state.clone()), guest, Bytes::new())
+                    .await
+                    .unwrap();
+            assert_eq!(guest_export["ok"], json!(true));
+            assert!(guest_export["bundle"].is_object());
+            let raw = serde_json::to_string(&guest_export["bundle"]).unwrap();
+            assert!(raw.contains("AlphaSyncSecretMarker"));
+            assert!(!raw.contains("BetaSyncSecretMarker"));
+            alpha_bundle_opt = Some(guest_export["bundle"].clone());
+        }
+        let alpha_bundle_val = alpha_bundle_opt.unwrap();
+
+        // Cross-scope export request by an "alpha" guest for "beta" is rejected with 403.
+        let cross_export_err = post_sync_bundle_export(
+            State(src_state),
+            alpha_ro.clone(),
+            Bytes::from_static(
+                br#"{"scope":"beta","scopes":["beta"],"namespace":"beta","namespaces":["beta"]}"#,
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(cross_export_err.status, StatusCode::FORBIDDEN);
+
+        let parse_bundle = |val: &Value| -> PortableSyncBundle {
+            serde_json::from_value(val.clone()).unwrap()
+        };
+
+        // ReadOnly guest is rejected with 403 Forbidden on POST /api/brain/sync-bundle/import.
+        let ro_import_err = post_sync_bundle_import(
+            State(guest_dst_state.clone()),
+            alpha_ro,
+            Json(SyncBundleImportRequest {
+                bundle: parse_bundle(&alpha_bundle_val),
+                dry_run: false,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(ro_import_err.status, StatusCode::FORBIDDEN);
+
+        // Empty-scope and blank-scope guests fail closed with 403 on import.
+        for guest in [empty_scope_ro, blank_scope_rw] {
+            let err = post_sync_bundle_import(
+                State(guest_dst_state.clone()),
+                guest,
+                Json(SyncBundleImportRequest {
+                    bundle: parse_bundle(&alpha_bundle_val),
+                    dry_run: false,
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::FORBIDDEN);
+        }
+
+        // Cross-scope import: "alpha" ReadWrite guest importing Master's bundle (containing "beta")
+        // is rejected with 403 Forbidden.
+        let cross_import_err = post_sync_bundle_import(
+            State(guest_dst_state.clone()),
+            alpha_rw.clone(),
+            Json(SyncBundleImportRequest {
+                bundle: parse_bundle(&master_export["bundle"]),
+                dry_run: false,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(cross_import_err.status, StatusCode::FORBIDDEN);
+
+        // Tampered SHA-256 payload returns 400 Bad Request even for Master.
+        let tampered_raw =
+            master_bundle_raw.replace("AlphaSyncSecretMarker", "TamperedSyncPayload");
+        let tampered_bundle: PortableSyncBundle = serde_json::from_str(&tampered_raw).unwrap();
+        let tamper_err = post_sync_bundle_import(
+            State(dst_state.clone()),
+            master.clone(),
+            Json(SyncBundleImportRequest {
+                bundle: tampered_bundle,
+                dry_run: false,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(tamper_err.status, StatusCode::BAD_REQUEST);
+
+        // Master dry-run import succeeds (200) without mutating destination store.
+        let Json(dry_resp) = post_sync_bundle_import(
+            State(dst_state.clone()),
+            master.clone(),
+            Json(SyncBundleImportRequest {
+                bundle: parse_bundle(&master_export["bundle"]),
+                dry_run: true,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(dry_resp["ok"], json!(true));
+        assert!(dry_resp["report"].is_object());
+        assert!(crate::brain::list_active_memories(&dst_paths, None)
+            .unwrap()
+            .is_empty());
+
+        // Master commit import (with dry_run omitted -> defaults to false) persists both scopes.
+        let default_payload: SyncBundleImportRequest =
+            serde_json::from_value(json!({ "bundle": master_export["bundle"] })).unwrap();
+        assert!(!default_payload.dry_run);
+        let Json(commit_resp) =
+            post_sync_bundle_import(State(dst_state), master, Json(default_payload))
+                .await
+                .unwrap();
+        assert_eq!(commit_resp["ok"], json!(true));
+        assert!(commit_resp["report"].is_object());
+        let imported_all = crate::brain::list_active_memories(&dst_paths, None).unwrap();
+        let imported_all_serialized = serde_json::to_string(&imported_all).unwrap();
+        assert!(imported_all_serialized.contains("AlphaSyncSecretMarker"));
+        assert!(imported_all_serialized.contains("BetaSyncSecretMarker"));
+
+        // ReadWrite guest imports in-scope "alpha" bundle cleanly into guest destination store.
+        let Json(guest_import_resp) = post_sync_bundle_import(
+            State(guest_dst_state),
+            alpha_rw,
+            Json(SyncBundleImportRequest {
+                bundle: parse_bundle(&alpha_bundle_val),
+                dry_run: false,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(guest_import_resp["ok"], json!(true));
+        assert!(guest_import_resp["report"].is_object());
+        let guest_imported = crate::brain::list_active_memories(&guest_dst_paths, None).unwrap();
+        let guest_imported_serialized = serde_json::to_string(&guest_imported).unwrap();
+        assert!(guest_imported_serialized.contains("AlphaSyncSecretMarker"));
+        assert!(!guest_imported_serialized.contains("BetaSyncSecretMarker"));
+    }
+
+    #[tokio::test]
+    async fn test_phase32_rag_budget_pack_route_and_scoping() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths);
+
+        let master = Some(Extension(AuthContext::Master));
+        let alpha_rw = guest_auth(&["alpha"], TokenPermission::ReadWrite);
+        let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+        let empty_scope_ro = guest_auth(&[], TokenPermission::ReadOnly);
+        let blank_scope_rw = guest_auth(&["   "], TokenPermission::ReadWrite);
+
+        for (ns, title, content) in [
+            (
+                "alpha",
+                "Alpha Budget Policy",
+                "AlphaBudgetMarker keeps WAL verification tokens compact in context packing.",
+            ),
+            (
+                "beta",
+                "Beta Budget Secret",
+                "BetaBudgetSecretMarker must never appear in alpha guest packed contexts.",
+            ),
+        ] {
+            let _ = post_remember(
+                State(state.clone()),
+                Json(RememberRequest {
+                    title: Some(title.to_string()),
+                    content: content.to_string(),
+                    namespace: Some(ns.to_string()),
+                    ..RememberRequest::default()
+                }),
+            )
+            .await
+            .unwrap();
+        }
+        let _ = post_rag_index(State(state.clone()), Bytes::new())
+            .await
+            .unwrap();
+
+        let make_req = |val: Value| -> BudgetPackRequest { serde_json::from_value(val).unwrap() };
+
+        // Empty query and NUL-byte query return 400 Bad Request.
+        for bad_query in ["", "   ", "alpha\0beta"] {
+            let err = post_rag_budget_pack(
+                State(state.clone()),
+                master.clone(),
+                Json(make_req(json!({ "query": bad_query }))),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::BAD_REQUEST);
+        }
+
+        // Empty-scope and blank-scope guests fail closed with 403 Forbidden.
+        for guest in [empty_scope_ro, blank_scope_rw] {
+            let err = post_rag_budget_pack(
+                State(state.clone()),
+                guest,
+                Json(make_req(json!({ "query": "AlphaBudgetMarker" }))),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::FORBIDDEN);
+        }
+
+        // Master succeeds with 200 and gets packed result across namespaces.
+        let Json(master_resp) = post_rag_budget_pack(
+            State(state.clone()),
+            master,
+            Json(make_req(
+                json!({ "query": "AlphaBudgetMarker BetaBudgetSecretMarker" }),
+            )),
+        )
+        .await
+        .unwrap();
+        assert_eq!(master_resp["ok"], json!(true));
+        assert!(master_resp["result"].is_object());
+
+        // ReadOnly and ReadWrite guests scoped to "alpha" succeed without leaking "beta".
+        for guest in [alpha_ro.clone(), alpha_rw.clone()] {
+            let Json(guest_resp) = post_rag_budget_pack(
+                State(state.clone()),
+                guest,
+                Json(make_req(
+                    json!({ "query": "AlphaBudgetMarker BetaBudgetSecretMarker" }),
+                )),
+            )
+            .await
+            .unwrap();
+            assert_eq!(guest_resp["ok"], json!(true));
+            assert!(guest_resp["result"].is_object());
+            let packed_prompt = guest_resp["result"]["packed_prompt"]
+                .as_str()
+                .unwrap_or_default();
+            let citations_json =
+                serde_json::to_string(&guest_resp["result"]["citations"]).unwrap();
+            assert!(!packed_prompt.contains("BetaBudgetSecretMarker"));
+            assert!(!citations_json.contains("BetaBudgetSecretMarker"));
+        }
+
+        // Cross-scope budget-pack request for "beta" by "alpha" guests returns 403 Forbidden.
+        for guest in [alpha_ro, alpha_rw] {
+            let err = post_rag_budget_pack(
+                State(state.clone()),
+                guest,
+                Json(make_req(json!({
+                    "query": "BetaBudgetSecretMarker",
+                    "namespace": "beta",
+                    "scope": "beta",
+                }))),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::FORBIDDEN);
         }
     }
 }

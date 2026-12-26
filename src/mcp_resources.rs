@@ -183,6 +183,12 @@ pub fn resources_list() -> Value {
                 "mimeType": MIME_JSON
             },
             {
+                "uri": "panyaforge://brain/budget/profiles",
+                "name": "Adaptive Context Budget Profiles",
+                "description": "Context window strata weight profiles (balanced, coding, research, compact) across 4K, 8K, 32K, and 128K token budgets.",
+                "mimeType": MIME_JSON
+            },
+            {
                 "uri": "panyaforge://corpus/catalog",
                 "name": "Local Zero-Taint Corpus Catalog",
                 "description": "Summary of the local 500k+ zero-taint catalog/ corpus and pipeline tools",
@@ -299,6 +305,7 @@ fn read_resource_inner(
         "brain/decisions" => return read_decisions(paths, uri, allowed_scopes),
         "brain/flywheel/ledger" => return read_flywheel_ledger(paths, uri, allowed_scopes),
         "brain/benchmark/latest" => return read_benchmark_latest(paths, uri, allowed_scopes),
+        "brain/budget/profiles" => return read_budget_profiles(uri, allowed_scopes),
         "corpus/catalog" => return read_corpus_catalog(uri),
         "brain/profile" => {
             require_admin(auth)?;
@@ -729,6 +736,54 @@ fn read_benchmark_latest(
         "uri": uri,
         "has_report": report.is_some(),
         "report": report
+    });
+    json_resource(uri, payload)
+}
+
+fn read_budget_profiles(
+    uri: &str,
+    allowed_scopes: Option<&[String]>,
+) -> std::result::Result<Value, String> {
+    let _ = crate::brain::tokens::narrow_scopes(None, allowed_scopes)
+        .map_err(|e| format!("failed to validate budget profile scopes: {e}"))?;
+
+    let profile_names = ["balanced", "coding", "research", "compact"];
+    let budget_tiers: [(&str, usize); 4] = [
+        ("4k", 4096),
+        ("8k", 8192),
+        ("32k", 32768),
+        ("128k", 128000),
+    ];
+
+    let profiles: Vec<Value> = profile_names
+        .into_iter()
+        .map(|profile| {
+            let budgets: Vec<Value> = budget_tiers
+                .into_iter()
+                .map(|(label, token_budget)| {
+                    let strata_weights: serde_json::Map<String, Value> =
+                        crate::rag::budget::recommended_strata_weights(profile, token_budget)
+                            .into_iter()
+                            .map(|(name, weight)| (name.to_string(), json!(weight)))
+                            .collect();
+                    json!({
+                        "label": label,
+                        "token_budget": token_budget,
+                        "strata_weights": strata_weights,
+                    })
+                })
+                .collect();
+            json!({
+                "profile": profile,
+                "budgets": budgets,
+            })
+        })
+        .collect();
+
+    let payload = json!({
+        "uri": uri,
+        "token_budgets": [4096, 8192, 32768, 128000],
+        "profiles": profiles,
     });
     json_resource(uri, payload)
 }
@@ -1641,7 +1696,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 22);
+        assert_eq!(resources.len(), 23);
 
         let expected_static = [
             ("panyaforge://brain/overview", MIME_JSON),
@@ -1665,6 +1720,7 @@ mod tests {
             ("panyaforge://brain/decisions", MIME_JSON),
             ("panyaforge://brain/flywheel/ledger", MIME_JSON),
             ("panyaforge://brain/benchmark/latest", MIME_JSON),
+            ("panyaforge://brain/budget/profiles", MIME_JSON),
             ("panyaforge://corpus/catalog", MIME_JSON),
         ];
         for (uri, mime) in expected_static {
@@ -2020,6 +2076,17 @@ mod tests {
         assert_eq!(bench_json["uri"], "panyaforge://brain/benchmark/latest");
         assert_eq!(bench_json["has_report"], false);
         assert!(bench_json["report"].is_null());
+
+        // 23. brain/budget/profiles
+        let budget_res = read_resource(&paths, "panyaforge://brain/budget/profiles").unwrap();
+        let budget_json =
+            parse_json_content(&budget_res, "panyaforge://brain/budget/profiles");
+        assert_eq!(budget_json["uri"], "panyaforge://brain/budget/profiles");
+        assert_eq!(
+            budget_json["token_budgets"],
+            json!([4096, 8192, 32768, 128000])
+        );
+        assert_eq!(budget_json["profiles"].as_array().unwrap().len(), 4);
     }
 
     #[test]
@@ -2303,6 +2370,17 @@ mod tests {
         assert_eq!(benchmark["uri"], "panyaforge://brain/benchmark/latest");
         assert_eq!(benchmark["has_report"], false);
         assert!(benchmark["report"].is_null());
+
+        let budget_profiles = parse_json_content(
+            &read_resource(&paths, "panyaforge://brain/budget/profiles").unwrap(),
+            "panyaforge://brain/budget/profiles",
+        );
+        assert_eq!(budget_profiles["uri"], "panyaforge://brain/budget/profiles");
+        assert_eq!(
+            budget_profiles["token_budgets"],
+            json!([4096, 8192, 32768, 128000])
+        );
+        assert_eq!(budget_profiles["profiles"].as_array().unwrap().len(), 4);
 
         let catalog = parse_json_content(
             &read_resource(&paths, "panyaforge://corpus/catalog").unwrap(),
@@ -3504,6 +3582,27 @@ mod tests {
         assert_eq!(bench_guest["has_report"], false);
         assert!(bench_guest["report"].is_null());
 
+        // Scoped Adaptive Context Budget Profiles: Master & scoped guest allowed
+        let budget_master = parse_json_content(
+            &read_resource_scoped(
+                &paths,
+                "panyaforge://brain/budget/profiles",
+                &AuthContext::Master,
+            )
+            .unwrap(),
+            "panyaforge://brain/budget/profiles",
+        );
+        assert_eq!(budget_master["uri"], "panyaforge://brain/budget/profiles");
+        assert_eq!(budget_master["profiles"].as_array().unwrap().len(), 4);
+
+        let budget_guest = parse_json_content(
+            &read_resource_scoped(&paths, "panyaforge://brain/budget/profiles", &guest_work)
+                .unwrap(),
+            "panyaforge://brain/budget/profiles",
+        );
+        assert_eq!(budget_guest["uri"], "panyaforge://brain/budget/profiles");
+        assert_eq!(budget_guest["profiles"].as_array().unwrap().len(), 4);
+
         // 3. Scoped dynamic resources for guest ("work")
         let ns_ok = parse_json_content(
             &read_resource_scoped(&paths, "panyaforge://brain/memories/work", &guest_work).unwrap(),
@@ -3628,6 +3727,11 @@ mod tests {
         );
         assert!(
             read_resource_scoped(&paths, "panyaforge://brain/benchmark/latest", &guest_empty)
+                .unwrap_err()
+                .contains("forbidden")
+        );
+        assert!(
+            read_resource_scoped(&paths, "panyaforge://brain/budget/profiles", &guest_empty)
                 .unwrap_err()
                 .contains("forbidden")
         );
@@ -4651,7 +4755,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 22);
+        assert_eq!(resources.len(), 23);
         let entry = resources
             .iter()
             .find(|r| r["uri"] == uri)
@@ -4701,6 +4805,123 @@ mod tests {
 
         let guest_blank = AuthContext::Guest {
             token_id: "tok-p30-blank".to_string(),
+            label: "blank".to_string(),
+            scopes: vec!["   ".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let blank_err = read_resource_scoped(&paths, uri, &guest_blank).unwrap_err();
+        assert!(blank_err.contains("forbidden"), "unexpected err: {blank_err}");
+    }
+
+    #[test]
+    fn test_read_phase32_budget_profiles_resource() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let uri = "panyaforge://brain/budget/profiles";
+
+        // 1. Static resource catalog metadata
+        let list = resources_list();
+        let resources = list["resources"]
+            .as_array()
+            .expect("resources must be an array");
+        assert_eq!(resources.len(), 23);
+        let entry = resources
+            .iter()
+            .find(|r| r["uri"] == uri)
+            .expect("missing budget profiles static resource");
+        assert_eq!(entry["name"], "Adaptive Context Budget Profiles");
+        assert_eq!(
+            entry["description"],
+            "Context window strata weight profiles (balanced, coding, research, compact) across 4K, 8K, 32K, and 128K token budgets."
+        );
+        assert_eq!(entry["mimeType"], MIME_JSON);
+
+        // 2. Local & master access return all 4 profiles across 4K/8K/32K/128K token budgets
+        let local_res = read_resource(&paths, uri).unwrap();
+        let local_json = parse_json_content(&local_res, uri);
+        assert_eq!(local_json["uri"], uri);
+        assert_eq!(
+            local_json["token_budgets"],
+            json!([4096, 8192, 32768, 128000])
+        );
+        let profiles = local_json["profiles"]
+            .as_array()
+            .expect("profiles must be an array");
+        assert_eq!(profiles.len(), 4);
+
+        let expected_profiles = ["balanced", "coding", "research", "compact"];
+        let expected_tiers: [(&str, usize); 4] = [
+            ("4k", 4096),
+            ("8k", 8192),
+            ("32k", 32768),
+            ("128k", 128000),
+        ];
+
+        for (p_idx, profile_name) in expected_profiles.into_iter().enumerate() {
+            let profile_obj = &profiles[p_idx];
+            assert_eq!(profile_obj["profile"], profile_name);
+            let budgets = profile_obj["budgets"]
+                .as_array()
+                .expect("budgets must be an array");
+            assert_eq!(budgets.len(), 4);
+
+            for (b_idx, (label, token_budget)) in expected_tiers.into_iter().enumerate() {
+                let budget_obj = &budgets[b_idx];
+                assert_eq!(budget_obj["label"], label);
+                assert_eq!(budget_obj["token_budget"], token_budget);
+
+                let strata = budget_obj["strata_weights"]
+                    .as_object()
+                    .expect("strata_weights must be a JSON object");
+                let expected_weights =
+                    crate::rag::budget::recommended_strata_weights(profile_name, token_budget);
+                assert!(!expected_weights.is_empty());
+                assert_eq!(strata.len(), expected_weights.len());
+                for (name, expected_weight) in expected_weights {
+                    let actual = strata
+                        .get(name)
+                        .and_then(Value::as_f64)
+                        .unwrap_or_else(|| panic!("missing weight for stratum {name}"));
+                    assert!(actual.is_finite() && actual >= 0.0);
+                    assert!(
+                        (actual - expected_weight).abs() < 1e-12,
+                        "weight mismatch for {profile_name}/{token_budget}/{name}: {actual} vs {expected_weight}"
+                    );
+                }
+            }
+        }
+
+        let master_res = read_resource_scoped(&paths, uri, &AuthContext::Master).unwrap();
+        let master_json = parse_json_content(&master_res, uri);
+        assert_eq!(master_json["uri"], uri);
+        assert_eq!(master_json["profiles"].as_array().unwrap().len(), 4);
+
+        // 3. Valid scoped guest succeeds
+        let guest_work = AuthContext::Guest {
+            token_id: "tok-p32-work".to_string(),
+            label: "work-only".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_res = read_resource_scoped(&paths, uri, &guest_work).unwrap();
+        let guest_json = parse_json_content(&guest_res, uri);
+        assert_eq!(guest_json["uri"], uri);
+        assert_eq!(guest_json["profiles"].as_array().unwrap().len(), 4);
+
+        // 4. Empty-scope and invalid-scope guest tokens fail closed
+        let guest_empty = AuthContext::Guest {
+            token_id: "tok-p32-empty".to_string(),
+            label: "empty".to_string(),
+            scopes: Vec::new(),
+            permission: TokenPermission::ReadOnly,
+        };
+        let empty_err = read_resource_scoped(&paths, uri, &guest_empty).unwrap_err();
+        assert!(empty_err.contains("forbidden"), "unexpected err: {empty_err}");
+
+        let guest_blank = AuthContext::Guest {
+            token_id: "tok-p32-blank".to_string(),
             label: "blank".to_string(),
             scopes: vec!["   ".to_string()],
             permission: TokenPermission::ReadOnly,

@@ -464,6 +464,27 @@ pub enum BrainCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Export, verify, or CRDT-merge a signed portable Second Brain sync bundle
+    SyncBundle {
+        /// Action: export, verify, or import
+        #[arg(long, default_value = "export")]
+        action: String,
+        /// Path to sync bundle JSON file (output path for export, required input for verify/import)
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// Optional namespace filter when exporting
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Optional RFC3339 timestamp filter when exporting incremental updates
+        #[arg(long)]
+        since: Option<String>,
+        /// Preview CRDT merge changes without persisting (for import)
+        #[arg(long)]
+        dry_run: bool,
+        /// Emit JSON output
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -587,6 +608,27 @@ pub enum RagCommand {
         /// Optional namespace filter
         #[arg(long)]
         namespace: Option<String>,
+        /// Emit JSON response
+        #[arg(long)]
+        json: bool,
+    },
+    /// Pack multi-stratum Second Brain context optimally within a target token budget
+    BudgetPack {
+        /// Search query to pack context for
+        #[arg(long)]
+        query: String,
+        /// Target token budget
+        #[arg(long, default_value_t = 8192)]
+        budget: usize,
+        /// Optional namespace filter
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Optional code symbol or file path for blast-radius context
+        #[arg(long)]
+        code_target: Option<String>,
+        /// Optional budget profile (e.g. balanced, coding, research, compact)
+        #[arg(long)]
+        profile: Option<String>,
         /// Emit JSON response
         #[arg(long)]
         json: bool,
@@ -2411,6 +2453,112 @@ pub fn run_brain_command(paths: &StorePaths, cmd: BrainCommand) -> Result<()> {
             }
             Ok(())
         }
+        BrainCommand::SyncBundle {
+            action,
+            file,
+            namespace,
+            since,
+            dry_run,
+            json,
+        } => {
+            use crate::brain::sync_bundle::{
+                export_sync_bundle, import_sync_bundle, read_sync_bundle_file,
+                verify_sync_bundle_integrity, write_sync_bundle_file, SyncBundleOptions,
+            };
+
+            let action_norm = action.trim().to_ascii_lowercase();
+            match action_norm.as_str() {
+                "export" => {
+                    let bundle = export_sync_bundle(
+                        paths,
+                        SyncBundleOptions {
+                            namespace,
+                            since,
+                            ..Default::default()
+                        },
+                        None,
+                    )?;
+                    if let Some(path) = file.as_ref() {
+                        write_sync_bundle_file(&bundle, path)?;
+                    }
+                    if json {
+                        return print_json(&bundle);
+                    }
+                    let value = serde_json::to_value(&bundle)?;
+                    if let Some(path) = file.as_ref() {
+                        println!("Exported Second Brain sync bundle to {}:", path.display());
+                    } else {
+                        println!("Exported Second Brain sync bundle:");
+                    }
+                    print_value_summary(&value);
+                    Ok(())
+                }
+                "verify" => {
+                    let Some(path) = file.as_ref().filter(|p| !p.as_os_str().is_empty()) else {
+                        bail!("--file is required when --action verify is used");
+                    };
+                    let bundle = read_sync_bundle_file(path)?;
+                    let valid = verify_sync_bundle_integrity(&bundle)?;
+                    let value = serde_json::to_value(&bundle)?;
+                    let bundle_id = value
+                        .get("bundle_id")
+                        .or_else(|| value.get("manifest").and_then(|m| m.get("bundle_id")))
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("");
+                    let sha256 = value
+                        .get("sha256")
+                        .or_else(|| value.get("content_sha256"))
+                        .or_else(|| value.get("integrity_sha256"))
+                        .or_else(|| value.get("checksum_sha256"))
+                        .or_else(|| value.get("payload_sha256"))
+                        .or_else(|| value.get("manifest").and_then(|m| m.get("sha256")))
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("");
+                    if json {
+                        return print_json(&json!({
+                            "valid": valid,
+                            "bundle_id": bundle_id,
+                            "sha256": sha256,
+                        }));
+                    }
+                    println!(
+                        "Sync bundle verification ({}): valid={}, bundle_id={}, sha256={}",
+                        path.display(),
+                        valid,
+                        if bundle_id.is_empty() {
+                            "unknown"
+                        } else {
+                            bundle_id
+                        },
+                        if sha256.is_empty() { "unknown" } else { sha256 },
+                    );
+                    Ok(())
+                }
+                "import" => {
+                    let Some(path) = file.as_ref().filter(|p| !p.as_os_str().is_empty()) else {
+                        bail!("--file is required when --action import is used");
+                    };
+                    let bundle = read_sync_bundle_file(path)?;
+                    let report = import_sync_bundle(paths, &bundle, dry_run, None)?;
+                    if json {
+                        return print_json(&report);
+                    }
+                    let value = serde_json::to_value(&report)?;
+                    println!(
+                        "Sync bundle import {}({}):",
+                        if dry_run { "[dry-run] " } else { "" },
+                        path.display()
+                    );
+                    print_value_summary(&value);
+                    Ok(())
+                }
+                other => {
+                    bail!(
+                        "unsupported sync-bundle action '{other}'; expected one of: export, verify, import"
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -2789,6 +2937,41 @@ pub async fn run_rag_command(paths: &StorePaths, cmd: RagCommand) -> Result<()> 
                     bail!("unsupported raptor action '{other}'; expected one of: build, query")
                 }
             }
+        }
+        RagCommand::BudgetPack {
+            query,
+            budget,
+            namespace,
+            code_target,
+            profile,
+            json,
+        } => {
+            use crate::rag::budget::{pack_adaptive_budget_scoped, BudgetPackRequest};
+
+            let resp = pack_adaptive_budget_scoped(
+                paths,
+                BudgetPackRequest {
+                    query,
+                    token_budget: budget,
+                    namespace,
+                    code_target,
+                    profile,
+                },
+                None,
+            )?;
+            if json {
+                return print_json(&resp);
+            }
+            let mut summary_val = serde_json::to_value(&resp)?;
+            if let Some(obj) = summary_val.as_object_mut() {
+                obj.remove("packed_prompt");
+            }
+            println!("Adaptive budget pack summary:");
+            print_value_summary(&summary_val);
+            if !resp.packed_prompt.trim().is_empty() {
+                println!("\n{}", resp.packed_prompt.trim());
+            }
+            Ok(())
         }
     }
 }
@@ -10466,5 +10649,427 @@ mod tests {
             },
         )
         .is_err());
+    }
+
+    #[test]
+    fn test_brain_sync_bundle_command_parse_and_execute() {
+        TestCli::command().debug_assert();
+
+        let parsed = TestCli::try_parse_from([
+            "panyaforge",
+            "brain",
+            "sync-bundle",
+            "--action",
+            "import",
+            "--file",
+            "/tmp/panyaforge_sync.json",
+            "--namespace",
+            "ops",
+            "--since",
+            "2026-01-01T00:00:00Z",
+            "--dry-run",
+            "--json",
+        ])
+        .unwrap();
+        match parsed.cmd {
+            TestRoot::Brain {
+                cmd:
+                    BrainCommand::SyncBundle {
+                        action,
+                        file,
+                        namespace,
+                        since,
+                        dry_run,
+                        json,
+                    },
+            } => {
+                assert_eq!(action, "import");
+                assert_eq!(file, Some(PathBuf::from("/tmp/panyaforge_sync.json")));
+                assert_eq!(namespace.as_deref(), Some("ops"));
+                assert_eq!(since.as_deref(), Some("2026-01-01T00:00:00Z"));
+                assert!(dry_run);
+                assert!(json);
+            }
+            other => panic!("unexpected parsed brain sync-bundle: {other:?}"),
+        }
+
+        let parsed_defaults =
+            TestCli::try_parse_from(["panyaforge", "brain", "sync-bundle"]).unwrap();
+        match parsed_defaults.cmd {
+            TestRoot::Brain {
+                cmd:
+                    BrainCommand::SyncBundle {
+                        action,
+                        file,
+                        namespace,
+                        since,
+                        dry_run,
+                        json,
+                    },
+            } => {
+                assert_eq!(action, "export");
+                assert!(file.is_none());
+                assert!(namespace.is_none());
+                assert!(since.is_none());
+                assert!(!dry_run);
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed brain sync-bundle defaults: {other:?}"),
+        }
+
+        let dir = tempdir().unwrap();
+        let src_paths = StorePaths::from_root(dir.path().join("src_store"));
+        let dst_paths = StorePaths::from_root(dir.path().join("dst_store"));
+        let bundle_path = dir.path().join("bundle.json");
+
+        brain::remember(
+            &src_paths,
+            RememberRequest {
+                content: "Always run CRDT integrity verification before importing a sync bundle."
+                    .to_string(),
+                title: Some("Sync Bundle Rule".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("ops".to_string()),
+                tags: vec!["sync".to_string()],
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        // Export without --file (text and JSON).
+        run_brain_command(
+            &src_paths,
+            BrainCommand::SyncBundle {
+                action: "export".to_string(),
+                file: None,
+                namespace: Some("ops".to_string()),
+                since: None,
+                dry_run: false,
+                json: false,
+            },
+        )
+        .unwrap();
+        run_brain_command(
+            &src_paths,
+            BrainCommand::SyncBundle {
+                action: "export".to_string(),
+                file: None,
+                namespace: Some("ops".to_string()),
+                since: None,
+                dry_run: false,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        // Export to file (text and JSON).
+        run_brain_command(
+            &src_paths,
+            BrainCommand::SyncBundle {
+                action: "export".to_string(),
+                file: Some(bundle_path.clone()),
+                namespace: Some("ops".to_string()),
+                since: None,
+                dry_run: false,
+                json: false,
+            },
+        )
+        .unwrap();
+        assert!(bundle_path.exists());
+
+        run_brain_command(
+            &src_paths,
+            BrainCommand::SyncBundle {
+                action: "export".to_string(),
+                file: Some(bundle_path.clone()),
+                namespace: Some("ops".to_string()),
+                since: None,
+                dry_run: false,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        // Verify exported bundle (text and JSON).
+        run_brain_command(
+            &dst_paths,
+            BrainCommand::SyncBundle {
+                action: "verify".to_string(),
+                file: Some(bundle_path.clone()),
+                namespace: None,
+                since: None,
+                dry_run: false,
+                json: false,
+            },
+        )
+        .unwrap();
+        run_brain_command(
+            &dst_paths,
+            BrainCommand::SyncBundle {
+                action: "verify".to_string(),
+                file: Some(bundle_path.clone()),
+                namespace: None,
+                since: None,
+                dry_run: false,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        // Import dry-run does not persist into target store.
+        run_brain_command(
+            &dst_paths,
+            BrainCommand::SyncBundle {
+                action: "import".to_string(),
+                file: Some(bundle_path.clone()),
+                namespace: None,
+                since: None,
+                dry_run: true,
+                json: false,
+            },
+        )
+        .unwrap();
+        assert!(brain::list_active_memories(&dst_paths, Some("ops"))
+            .unwrap()
+            .is_empty());
+
+        // Import commit persists into target store (text and JSON).
+        run_brain_command(
+            &dst_paths,
+            BrainCommand::SyncBundle {
+                action: "import".to_string(),
+                file: Some(bundle_path.clone()),
+                namespace: None,
+                since: None,
+                dry_run: false,
+                json: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            brain::list_active_memories(&dst_paths, Some("ops"))
+                .unwrap()
+                .len(),
+            1
+        );
+        run_brain_command(
+            &dst_paths,
+            BrainCommand::SyncBundle {
+                action: "import".to_string(),
+                file: Some(bundle_path),
+                namespace: None,
+                since: None,
+                dry_run: false,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        // Missing --file for verify/import and invalid action fail.
+        assert!(run_brain_command(
+            &dst_paths,
+            BrainCommand::SyncBundle {
+                action: "verify".to_string(),
+                file: None,
+                namespace: None,
+                since: None,
+                dry_run: false,
+                json: false,
+            },
+        )
+        .is_err());
+        assert!(run_brain_command(
+            &dst_paths,
+            BrainCommand::SyncBundle {
+                action: "import".to_string(),
+                file: None,
+                namespace: None,
+                since: None,
+                dry_run: false,
+                json: false,
+            },
+        )
+        .is_err());
+        assert!(run_brain_command(
+            &dst_paths,
+            BrainCommand::SyncBundle {
+                action: "invalid".to_string(),
+                file: None,
+                namespace: None,
+                since: None,
+                dry_run: false,
+                json: false,
+            },
+        )
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn test_rag_budget_pack_command_parse_and_execute() {
+        TestCli::command().debug_assert();
+
+        let parsed = TestCli::try_parse_from([
+            "panyaforge",
+            "rag",
+            "budget-pack",
+            "--query",
+            "adaptive context packing",
+            "--budget",
+            "4096",
+            "--namespace",
+            "docs",
+            "--code-target",
+            "src/rag/budget.rs",
+            "--profile",
+            "coding",
+            "--json",
+        ])
+        .unwrap();
+        match parsed.cmd {
+            TestRoot::Rag {
+                cmd:
+                    RagCommand::BudgetPack {
+                        query,
+                        budget,
+                        namespace,
+                        code_target,
+                        profile,
+                        json,
+                    },
+            } => {
+                assert_eq!(query, "adaptive context packing");
+                assert_eq!(budget, 4096);
+                assert_eq!(namespace.as_deref(), Some("docs"));
+                assert_eq!(code_target.as_deref(), Some("src/rag/budget.rs"));
+                assert_eq!(profile.as_deref(), Some("coding"));
+                assert!(json);
+            }
+            other => panic!("unexpected parsed rag budget-pack: {other:?}"),
+        }
+
+        let parsed_defaults = TestCli::try_parse_from([
+            "panyaforge",
+            "rag",
+            "budget-pack",
+            "--query",
+            "multi-stratum context",
+        ])
+        .unwrap();
+        match parsed_defaults.cmd {
+            TestRoot::Rag {
+                cmd:
+                    RagCommand::BudgetPack {
+                        query,
+                        budget,
+                        namespace,
+                        code_target,
+                        profile,
+                        json,
+                    },
+            } => {
+                assert_eq!(query, "multi-stratum context");
+                assert_eq!(budget, 8192);
+                assert!(namespace.is_none());
+                assert!(code_target.is_none());
+                assert!(profile.is_none());
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed rag budget-pack defaults: {other:?}"),
+        }
+
+        let dir = tempdir().unwrap();
+        let store_dir = dir.path().join("store");
+        let notes_dir = dir.path().join("notes");
+        fs::create_dir_all(&notes_dir).unwrap();
+        let paths = StorePaths::from_root(store_dir);
+
+        let note = seed_note(
+            &notes_dir,
+            "budget_pack.md",
+            "# Adaptive Budget Packing\n\nAllocates token budgets across standing rules, RAG chunks, RAPTOR summaries, and code impact strata.",
+        );
+        run_brain_command(
+            &paths,
+            BrainCommand::Ingest {
+                path: vec![note],
+                namespace: "docs".to_string(),
+                no_sessions: true,
+                no_memories: true,
+                no_ocr_asr: true,
+                force: false,
+                skip_rag: true,
+                skip_graph: true,
+                json: false,
+            },
+        )
+        .unwrap();
+        brain::remember(
+            &paths,
+            RememberRequest {
+                content: "Prefer compact or coding profiles when packing tight token budgets."
+                    .to_string(),
+                title: Some("Budget Profile Guidance".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("docs".to_string()),
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+        run_rag_command(
+            &paths,
+            RagCommand::Index {
+                provider: "local_hash".to_string(),
+                dim: 128,
+                endpoint: None,
+                model: None,
+                json: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        run_rag_command(
+            &paths,
+            RagCommand::BudgetPack {
+                query: "How does adaptive budget packing allocate strata?".to_string(),
+                budget: 2048,
+                namespace: Some("docs".to_string()),
+                code_target: None,
+                profile: Some("balanced".to_string()),
+                json: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        run_rag_command(
+            &paths,
+            RagCommand::BudgetPack {
+                query: "adaptive budget coding profile".to_string(),
+                budget: 4096,
+                namespace: Some("docs".to_string()),
+                code_target: Some("budget".to_string()),
+                profile: Some("coding".to_string()),
+                json: true,
+            },
+        )
+        .await
+        .unwrap();
+
+        // Empty store gracefully executes with defaults.
+        let empty_paths = StorePaths::from_root(dir.path().join("empty_store"));
+        run_rag_command(
+            &empty_paths,
+            RagCommand::BudgetPack {
+                query: "empty store query".to_string(),
+                budget: 8192,
+                namespace: None,
+                code_target: None,
+                profile: None,
+                json: false,
+            },
+        )
+        .await
+        .unwrap();
     }
 }

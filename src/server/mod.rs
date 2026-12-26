@@ -163,9 +163,10 @@ pub async fn localhost_origin_guard(req: Request, next: Next) -> Response {
     next.run(req).await
 }
 
-const READ_ONLY_POST_PATHS: [&str; 18] = [
+const READ_ONLY_POST_PATHS: [&str; 20] = [
     "/api/rag/query",
     "/api/rag/pack",
+    "/api/rag/budget-pack",
     "/api/rag/agentic",
     "/api/rag/rerank",
     "/api/rag/raptor/query",
@@ -176,6 +177,7 @@ const READ_ONLY_POST_PATHS: [&str; 18] = [
     "/api/brain/recall",
     "/api/brain/start",
     "/api/brain/verify-quote",
+    "/api/brain/sync-bundle/export",
     "/api/search/unified",
     "/v1/chat/completions",
     "/v1/embeddings",
@@ -405,6 +407,7 @@ async fn capabilities_handler() -> Json<serde_json::Value> {
             "self_improving_flywheel": true,
             "beyond_paper_benchmark": true,
             "studio_beyond_paper_workbench": true,
+            "sync_bundle_and_budget_optimizer": true,
         },
     }))
 }
@@ -782,6 +785,7 @@ mod tests {
         assert_eq!(body["governance"]["self_improving_flywheel"], true);
         assert_eq!(body["governance"]["beyond_paper_benchmark"], true);
         assert_eq!(body["governance"]["studio_beyond_paper_workbench"], true);
+        assert_eq!(body["governance"]["sync_bundle_and_budget_optimizer"], true);
 
         server.abort();
     }
@@ -842,6 +846,9 @@ mod tests {
             .route("/api/bridge/benchmark", post(echo_auth_handler))
             .route("/api/bridge/benchmark/latest", get(echo_auth_handler))
             .route("/api/brain/beyond-paper/summary", get(echo_auth_handler))
+            .route("/api/rag/budget-pack", post(echo_auth_handler))
+            .route("/api/brain/sync-bundle/export", post(echo_auth_handler))
+            .route("/api/brain/sync-bundle/import", post(echo_auth_handler))
             .layer(middleware::from_fn_with_state(
                 state,
                 bearer_auth_middleware,
@@ -1401,6 +1408,137 @@ mod tests {
                 resp.status(),
                 expected_ro,
                 "read-only guest mismatch for {method} {path}"
+            );
+        }
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_bearer_auth_middleware_sync_bundle_and_budget_pack_routes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = StorePaths::from_root(tmp.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let ro_created = crate::brain::tokens::create_guest_token(
+            &paths,
+            "sync-budget-ro",
+            vec!["work".to_string()],
+            TokenPermission::ReadOnly,
+            Some(7),
+        )
+        .unwrap();
+        let rw_created = crate::brain::tokens::create_guest_token(
+            &paths,
+            "sync-budget-rw",
+            vec!["work".to_string()],
+            TokenPermission::ReadWrite,
+            Some(7),
+        )
+        .unwrap();
+
+        let ro_ctx = AuthContext::Guest {
+            token_id: ro_created.record.id,
+            label: ro_created.record.label,
+            scopes: ro_created.record.scopes,
+            permission: TokenPermission::ReadOnly,
+        };
+        let rw_ctx = AuthContext::Guest {
+            token_id: rw_created.record.id,
+            label: rw_created.record.label,
+            scopes: rw_created.record.scopes,
+            permission: TokenPermission::ReadWrite,
+        };
+
+        for (path, master_ok, rw_ok, ro_ok) in [
+            ("/api/brain/sync-bundle/export", true, true, true),
+            ("/api/brain/sync-bundle/export/", true, true, true),
+            ("/api/rag/budget-pack", true, true, true),
+            ("/api/rag/budget-pack/", true, true, true),
+            ("/api/brain/sync-bundle/import", true, true, false),
+            ("/api/brain/sync-bundle/import/", true, true, false),
+        ] {
+            for (role, ctx, expect_ok) in [
+                ("Master", &AuthContext::Master, master_ok),
+                ("ReadWrite guest", &rw_ctx, rw_ok),
+                ("ReadOnly guest", &ro_ctx, ro_ok),
+            ] {
+                let expected = if expect_ok {
+                    Ok(())
+                } else {
+                    Err(StatusCode::FORBIDDEN)
+                };
+                assert_eq!(
+                    check_route_authorization(ctx, &Method::POST, path).map_err(|err| err.status),
+                    expected,
+                    "{role} policy mismatch for POST {path}"
+                );
+            }
+        }
+
+        let app = build_auth_test_router(paths);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+        let ro_auth = format!("Bearer {}", ro_created.plaintext_token);
+        let rw_auth = format!("Bearer {}", rw_created.plaintext_token);
+
+        let cases = [
+            (
+                "/api/brain/sync-bundle/export",
+                reqwest::StatusCode::OK,
+                reqwest::StatusCode::OK,
+                reqwest::StatusCode::OK,
+            ),
+            (
+                "/api/rag/budget-pack",
+                reqwest::StatusCode::OK,
+                reqwest::StatusCode::OK,
+                reqwest::StatusCode::OK,
+            ),
+            (
+                "/api/brain/sync-bundle/import",
+                reqwest::StatusCode::OK,
+                reqwest::StatusCode::OK,
+                reqwest::StatusCode::FORBIDDEN,
+            ),
+        ];
+
+        for (path, expected_master, expected_rw, expected_ro) in cases {
+            let resp = client.post(format!("{base}{path}")).send().await.unwrap();
+            assert_eq!(
+                resp.status(),
+                expected_master,
+                "master request mismatch for POST {path}"
+            );
+
+            let resp = client
+                .post(format!("{base}{path}"))
+                .header("Authorization", rw_auth.as_str())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                expected_rw,
+                "read-write guest mismatch for POST {path}"
+            );
+
+            let resp = client
+                .post(format!("{base}{path}"))
+                .header("Authorization", ro_auth.as_str())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                expected_ro,
+                "read-only guest mismatch for POST {path}"
             );
         }
 

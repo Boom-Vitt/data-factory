@@ -872,8 +872,8 @@ const RAPTOR_MIN_CHUNKS_THRESHOLD: usize = 10;
 /// Builds concise bilingual (EN + TH) governance recommendations by inspecting
 /// pending self-learning drafts, folder exclusions, scoped guest tokens, any local
 /// approved 500k+ corpus catalog, RAPTOR hierarchical summary tree, Code Impact
-/// Index, Closed-Loop Retrieval Flywheel readiness, and Beyond-Paper 6-architecture
-/// benchmark baseline.
+/// Index, Closed-Loop Retrieval Flywheel readiness, Beyond-Paper 6-architecture
+/// benchmark baseline, and Portable Brain Sync readiness.
 pub fn build_governance_recommendations(paths: &StorePaths) -> Vec<serde_json::Value> {
     let pending_drafts = crate::brain::learn::list_pending_drafts(paths, None).unwrap_or_default();
     let excluded_folders = crate::brain::exclude::list_excluded_folders(paths).unwrap_or_default();
@@ -887,6 +887,13 @@ pub fn build_governance_recommendations(paths: &StorePaths) -> Vec<serde_json::V
     let (code_files, code_symbols, code_edges) = crate::brain::code_impact_counts(paths);
     let (feedback_events, flywheel_cycles) = crate::brain::flywheel_counts(paths);
     let benchmark_summary = crate::brain::latest_benchmark_summary(paths);
+    let memories_count =
+        crate::brain::memory::list_active_memories(paths, None).map_or(0, |v| v.len());
+    let blackboard_count =
+        crate::brain::blackboard::list_blackboard(paths, None, true, usize::MAX)
+            .map_or(0, |v| v.len());
+    let skills_count =
+        crate::brain::consolidate::load_mined_skills(paths, None).map_or(0, |v| v.len());
 
     let mut cards = build_governance_recommendations_from_parts(
         &pending_drafts,
@@ -906,6 +913,11 @@ pub fn build_governance_recommendations(paths: &StorePaths) -> Vec<serde_json::V
         flywheel_cycles,
     ));
     cards.push(build_benchmark_governance_card(benchmark_summary));
+    cards.push(build_portable_sync_governance_card(
+        memories_count,
+        blackboard_count,
+        skills_count,
+    ));
     cards
 }
 
@@ -1274,6 +1286,55 @@ fn build_benchmark_governance_card(
         "next_en": next_en,
         "next_th": next_th,
         "metrics": metrics,
+    })
+}
+
+fn build_portable_sync_governance_card(
+    memories_count: usize,
+    blackboard_count: usize,
+    skills_count: usize,
+) -> serde_json::Value {
+    let total_syncable = memories_count
+        .saturating_add(blackboard_count)
+        .saturating_add(skills_count);
+    let (status, what_en, what_th, next_en, next_th) = if total_syncable > 0 {
+        (
+            "ready",
+            format!(
+                "Portable Brain Sync is ready with {total_syncable} syncable item(s) ({memories_count} active memory item(s), {blackboard_count} blackboard entry/entries, {skills_count} mined skill(s)) for verifiable delta sync bundle export across machines."
+            ),
+            format!(
+                "ระบบซิงก์สมองแบบพกพาพร้อมใช้งานแล้ว โดยมีรายการที่ซิงก์ได้ {total_syncable} รายการ (ความจำที่ใช้งานอยู่ {memories_count} รายการ, กระดานร่วม {blackboard_count} รายการ, ทักษะที่สกัดไว้ {skills_count} รายการ) สามารถส่งออกเป็นชุดซิงก์ส่วนต่างที่ตรวจสอบความถูกต้องข้ามเครื่องได้"
+            ),
+            "Export or merge a portable delta bundle with `panyaforge brain sync-bundle` or call MCP `panyaforge_sync_bundle` to synchronize memories, blackboard entries, and skills across devices.",
+            "ส่งออกหรือผสานชุดซิงก์ส่วนต่างแบบพกพาด้วย `panyaforge brain sync-bundle` หรือเรียก MCP `panyaforge_sync_bundle` เพื่อซิงก์ความจำ กระดานร่วม และทักษะข้ามอุปกรณ์",
+        )
+    } else {
+        (
+            "recommended",
+            "No active memories, blackboard entries, or mined skills are stored yet (0 syncable items). Adding memories, blackboard notes, or procedural skills enables meaningful portable delta sync bundles across machines.".to_string(),
+            "ยังไม่มีความจำที่ใช้งานอยู่ รายการกระดานร่วม หรือทักษะที่สกัดไว้ (0 รายการที่ซิงก์ได้) การบันทึกความจำ กระดานร่วม หรือทักษะจะช่วยให้ส่งออกชุดซิงก์ส่วนต่างข้ามเครื่องได้อย่างสมบูรณ์".to_string(),
+            "Save memories or blackboard notes first, then run `panyaforge brain sync-bundle` or call MCP `panyaforge_sync_bundle` to export or import portable delta bundles.",
+            "บันทึกความจำหรือกระดานร่วมก่อน จากนั้นรัน `panyaforge brain sync-bundle` หรือเรียก MCP `panyaforge_sync_bundle` เพื่อส่งออกหรือนำเข้าชุดซิงก์ส่วนต่างแบบพกพา",
+        )
+    };
+
+    json!({
+        "id": "portable_sync_ready",
+        "category": "governance",
+        "status": status,
+        "title_en": "Portable Brain Sync Readiness",
+        "title_th": "ความพร้อมการซิงก์สมองแบบพกพา (Portable Brain Sync)",
+        "what_en": what_en,
+        "what_th": what_th,
+        "next_en": next_en,
+        "next_th": next_th,
+        "metrics": {
+            "memories": memories_count,
+            "blackboard_entries": blackboard_count,
+            "skills": skills_count,
+            "syncable_items": total_syncable,
+        },
     })
 }
 
@@ -2461,5 +2522,128 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("panyaforge_run_benchmark"));
+    }
+
+    #[test]
+    fn test_governance_recommendations_includes_portable_sync_ready() {
+        use crate::brain::blackboard::{post_blackboard, BlackboardKind, BlackboardPostRequest};
+        use crate::brain::consolidate::{save_mined_skills, SkillPlaybook};
+        use crate::brain::memory::remember;
+        use crate::brain::types::{MemoryKind, RememberRequest};
+
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        // Empty store (0 memories, 0 blackboard entries, 0 skills) -> "recommended"
+        let empty_cards = build_governance_recommendations(&paths);
+        assert_governance_cards_bilingual_and_clean(&empty_cards);
+        let recommended_card = empty_cards
+            .iter()
+            .find(|c| c["id"].as_str() == Some("portable_sync_ready"))
+            .expect("portable_sync_ready card must be present on empty store");
+        assert_eq!(recommended_card["status"].as_str(), Some("recommended"));
+        assert_eq!(recommended_card["metrics"]["memories"].as_u64(), Some(0));
+        assert_eq!(
+            recommended_card["metrics"]["blackboard_entries"].as_u64(),
+            Some(0)
+        );
+        assert_eq!(recommended_card["metrics"]["skills"].as_u64(), Some(0));
+        assert_eq!(
+            recommended_card["metrics"]["syncable_items"].as_u64(),
+            Some(0)
+        );
+        assert!(recommended_card["next_en"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge brain sync-bundle"));
+        assert!(recommended_card["next_en"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge_sync_bundle"));
+        assert!(recommended_card["next_th"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge brain sync-bundle"));
+        assert!(recommended_card["next_th"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge_sync_bundle"));
+
+        // Seed 1 active memory, 1 blackboard entry, and 1 mined skill -> "ready"
+        remember(
+            &paths,
+            RememberRequest {
+                content: "Always export verifiable portable sync bundles before machine handover."
+                    .to_string(),
+                title: Some("Portable Sync Rule".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("work".to_string()),
+                tags: vec!["sync".to_string()],
+                source_agent: Some("codex".to_string()),
+                pinned: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        post_blackboard(
+            &paths,
+            BlackboardPostRequest {
+                scope: Some("work".to_string()),
+                agent: Some("claude".to_string()),
+                kind: Some(BlackboardKind::Finding),
+                title: "Sync checkpoint".to_string(),
+                content: "Verified delta sync bundle schema across machines.".to_string(),
+                tags: vec!["sync".to_string()],
+                ttl_minutes: Some(60),
+            },
+        )
+        .unwrap();
+        save_mined_skills(
+            &paths,
+            &[SkillPlaybook {
+                id: "skill-sync-1".to_string(),
+                title: "Export Delta Sync Bundle".to_string(),
+                scope: "work".to_string(),
+                trigger_keywords: vec!["sync".to_string(), "bundle".to_string()],
+                steps: vec!["Run panyaforge brain sync-bundle export".to_string()],
+                pitfalls: vec!["Avoid merging bundles with invalid checksums".to_string()],
+                evidence_memory_ids: vec![],
+                confidence: 0.9,
+                updated_at: "2026-12-26T20:00:00Z".to_string(),
+            }],
+        )
+        .unwrap();
+
+        let ready_cards = build_governance_recommendations(&paths);
+        assert_governance_cards_bilingual_and_clean(&ready_cards);
+        let ready_card = ready_cards
+            .iter()
+            .find(|c| c["id"].as_str() == Some("portable_sync_ready"))
+            .expect("portable_sync_ready card must be present on populated store");
+        assert_eq!(ready_card["status"].as_str(), Some("ready"));
+        assert_eq!(ready_card["metrics"]["memories"].as_u64(), Some(1));
+        assert_eq!(
+            ready_card["metrics"]["blackboard_entries"].as_u64(),
+            Some(1)
+        );
+        assert_eq!(ready_card["metrics"]["skills"].as_u64(), Some(1));
+        assert_eq!(ready_card["metrics"]["syncable_items"].as_u64(), Some(3));
+        assert!(ready_card["next_en"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge brain sync-bundle"));
+        assert!(ready_card["next_en"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge_sync_bundle"));
+        assert!(ready_card["next_th"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge brain sync-bundle"));
+        assert!(ready_card["next_th"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge_sync_bundle"));
     }
 }

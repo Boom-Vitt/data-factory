@@ -1,6 +1,6 @@
 //! End-to-end integration tests for PanyaForge Universal Second Brain MCP server:
-//! 1. Full stdio MCP JSON-RPC 2.0 spec (57 tools, 22 static resources + 5 URI templates,
-//!    15 pre-hydrated prompts, and end-to-end stateful Second Brain / Hybrid RAG / GraphRAG / Bridge workflow).
+//! 1. Full stdio MCP JSON-RPC 2.0 spec (59 tools, 23 static resources + 5 URI templates,
+//!    16 pre-hydrated prompts, and end-to-end stateful Second Brain / Hybrid RAG / GraphRAG / Bridge workflow).
 //! 2. Streamable HTTP MCP transport (`/mcp`, `/mcp/info`, CORS origin checks, SSE content negotiation,
 //!    `Mcp-Session-Id` lifecycle, live SSE broadcasts, session teardown, and telemetry counters).
 //! 3. Universal 12-client MCP configuration generator and safe file-based installers for
@@ -370,7 +370,7 @@ fn build_feedback_log_args(
 }
 
 #[test]
-fn e2e_mcp_stdio_full_spec_57_tools_22_resources_15_prompts() {
+fn e2e_mcp_stdio_full_spec_59_tools_23_resources_16_prompts() {
     let tmp = tempdir().expect("create isolated tempdir");
     let paths = StorePaths::from_root(tmp.path().join("store"));
     paths.ensure_dirs().expect("ensure store directories");
@@ -418,12 +418,12 @@ fn e2e_mcp_stdio_full_spec_57_tools_22_resources_15_prompts() {
         "initialize instructions must not be empty"
     );
 
-    // 2. Verify tools/list advertises exactly 57 unique, schema-valid tools.
+    // 2. Verify tools/list advertises exactly 59 unique, schema-valid tools.
     let tools_res = rpc_ok(&paths, &mut opened_once, alloc_id(), "tools/list", json!({}));
     let tools = tools_res["tools"]
         .as_array()
         .expect("tools/list must return tools array");
-    assert_eq!(tools.len(), 57, "expected exactly 57 MCP tools");
+    assert_eq!(tools.len(), 59, "expected exactly 59 MCP tools");
 
     let mut tool_names = HashSet::with_capacity(tools.len());
     let mut watch_sync_uses_singular_path = false;
@@ -486,6 +486,8 @@ fn e2e_mcp_stdio_full_spec_57_tools_22_resources_15_prompts() {
         "panyaforge_feedback_log",
         "panyaforge_flywheel_run",
         "panyaforge_run_benchmark",
+        "panyaforge_sync_bundle",
+        "panyaforge_budget_pack",
         "panyaforge_unified_search",
         "panyaforge_bridge_export_dataset",
         "panyaforge_bridge_compare_modes",
@@ -497,7 +499,7 @@ fn e2e_mcp_stdio_full_spec_57_tools_22_resources_15_prompts() {
         );
     }
 
-    // 3. Verify resources/list (22 static) and resources/templates/list (5 dynamic).
+    // 3. Verify resources/list (23 static) and resources/templates/list (5 dynamic).
     let res_list = rpc_ok(
         &paths,
         &mut opened_once,
@@ -510,8 +512,8 @@ fn e2e_mcp_stdio_full_spec_57_tools_22_resources_15_prompts() {
         .expect("resources/list must return resources array");
     assert_eq!(
         static_resources.len(),
-        22,
-        "expected exactly 22 static MCP resources"
+        23,
+        "expected exactly 23 static MCP resources"
     );
     let static_uris: Vec<&str> = static_resources
         .iter()
@@ -520,7 +522,7 @@ fn e2e_mcp_stdio_full_spec_57_tools_22_resources_15_prompts() {
     let static_uri_set: HashSet<&str> = static_uris.iter().copied().collect();
     assert_eq!(
         static_uri_set.len(),
-        22,
+        23,
         "static resource URIs must be unique"
     );
     for required_resource in [
@@ -533,6 +535,7 @@ fn e2e_mcp_stdio_full_spec_57_tools_22_resources_15_prompts() {
         "panyaforge://brain/decisions",
         "panyaforge://brain/flywheel/ledger",
         "panyaforge://brain/benchmark/latest",
+        "panyaforge://brain/budget/profiles",
         "panyaforge://corpus/catalog",
     ] {
         assert!(
@@ -573,7 +576,7 @@ fn e2e_mcp_stdio_full_spec_57_tools_22_resources_15_prompts() {
         );
     }
 
-    // 4. Verify prompts/list advertises all 15 workflow prompts.
+    // 4. Verify prompts/list advertises all 16 workflow prompts.
     let prompts_res = rpc_ok(
         &paths,
         &mut opened_once,
@@ -584,7 +587,7 @@ fn e2e_mcp_stdio_full_spec_57_tools_22_resources_15_prompts() {
     let prompts = prompts_res["prompts"]
         .as_array()
         .expect("prompts/list must return prompts array");
-    assert_eq!(prompts.len(), 15, "expected exactly 15 MCP prompts");
+    assert_eq!(prompts.len(), 16, "expected exactly 16 MCP prompts");
     let prompt_names: HashSet<&str> = prompts
         .iter()
         .map(|p| p["name"].as_str().expect("prompt name string"))
@@ -611,6 +614,17 @@ fn e2e_mcp_stdio_full_spec_57_tools_22_resources_15_prompts() {
                 .collect()
         })
         .unwrap_or_default();
+    let sync_bundle_prompt_required_args: Vec<String> = prompts
+        .iter()
+        .find(|p| p["name"].as_str() == Some("sync-brain-bundle"))
+        .and_then(|p| p["arguments"].as_array())
+        .map(|args| {
+            args.iter()
+                .filter(|arg| arg["required"].as_bool() == Some(true))
+                .filter_map(|arg| arg["name"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
     for expected_prompt in [
         "second-brain-briefing",
         "graphrag-deep-dive",
@@ -627,6 +641,7 @@ fn e2e_mcp_stdio_full_spec_57_tools_22_resources_15_prompts() {
         "pre-edit-blast-radius",
         "close-feedback-flywheel",
         "benchmark-beyond-paper",
+        "sync-brain-bundle",
     ] {
         assert!(
             prompt_names.contains(expected_prompt),
@@ -1515,7 +1530,81 @@ fn e2e_mcp_stdio_full_spec_57_tools_22_resources_15_prompts() {
         "panyaforge_run_benchmark(run) expected exactly 6 architectures: {benchmark_run}"
     );
 
-    // 6. Read all 22 static resources and verify formats & live content.
+    // 5i. Exercise Phase 32 tools: portable sync bundle export & adaptive budget packing.
+    let sync_export = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_sync_bundle",
+        json!({ "action": "export" }),
+    );
+    assert!(
+        sync_export.as_object().is_some_and(|obj| !obj.is_empty()),
+        "panyaforge_sync_bundle(export) must return a non-empty structured object: {sync_export}"
+    );
+    if let Some(action) = sync_export.get("action").and_then(Value::as_str) {
+        assert_eq!(
+            action, "export",
+            "panyaforge_sync_bundle(export) action mismatch: {sync_export}"
+        );
+    }
+    let sync_bundle = sync_export.get("bundle").unwrap_or(&sync_export);
+    let format_version = sync_bundle
+        .get("format_version")
+        .or_else(|| sync_export.get("format_version"))
+        .and_then(Value::as_u64);
+    assert_eq!(
+        format_version,
+        Some(1),
+        "panyaforge_sync_bundle(export) expected format_version == 1: {sync_export}"
+    );
+    let sync_sha256 = sync_bundle
+        .get("sha256")
+        .or_else(|| sync_export.get("sha256"))
+        .or_else(|| sync_bundle.get("integrity_sha256"))
+        .or_else(|| sync_export.get("integrity_sha256"))
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| {
+            panic!("panyaforge_sync_bundle(export) missing sha256 string: {sync_export}")
+        });
+    assert!(
+        sync_sha256.len() == 64 && sync_sha256.as_bytes().iter().all(u8::is_ascii_hexdigit),
+        "panyaforge_sync_bundle(export) expected 64-char hex sha256, got '{sync_sha256}': {sync_export}"
+    );
+
+    let budget_pack = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_budget_pack",
+        json!({
+            "query": "architecture",
+            "token_budget": 4096,
+            "profile": "balanced"
+        }),
+    );
+    assert!(
+        budget_pack.as_object().is_some_and(|obj| !obj.is_empty()),
+        "panyaforge_budget_pack must return a non-empty structured object: {budget_pack}"
+    );
+    let budget_result = budget_pack
+        .get("packed")
+        .or_else(|| budget_pack.get("result"))
+        .or_else(|| budget_pack.get("pack"))
+        .unwrap_or(&budget_pack);
+    let total_tokens_used = budget_result
+        .get("total_tokens_used")
+        .or_else(|| budget_pack.get("total_tokens_used"))
+        .and_then(Value::as_u64)
+        .unwrap_or_else(|| {
+            panic!("panyaforge_budget_pack missing total_tokens_used integer: {budget_pack}")
+        });
+    assert!(
+        total_tokens_used <= 4096,
+        "panyaforge_budget_pack expected total_tokens_used <= 4096, got {total_tokens_used}: {budget_pack}"
+    );
+
+    // 6. Read all 23 static resources and verify formats & live content.
     let mut graph_summary_json = Value::Null;
     let mut read_brain_start = false;
     let mut read_blackboard = false;
@@ -1525,6 +1614,7 @@ fn e2e_mcp_stdio_full_spec_57_tools_22_resources_15_prompts() {
     let mut read_decisions = false;
     let mut read_flywheel_ledger = false;
     let mut read_benchmark_latest = false;
+    let mut read_budget_profiles = false;
     for uri in &static_uris {
         let (mime, text) = read_resource_ok(&paths, &mut opened_once, alloc_id(), uri);
         match *uri {
@@ -1656,6 +1746,27 @@ fn e2e_mcp_stdio_full_spec_57_tools_22_resources_15_prompts() {
                     "panyaforge://brain/benchmark/latest expected has_report=true: {parsed}"
                 );
             }
+            "panyaforge://brain/budget/profiles" => {
+                read_budget_profiles = true;
+                assert_eq!(mime, "application/json", "unexpected mimeType for {uri}");
+                let parsed: Value = serde_json::from_str(&text)
+                    .unwrap_or_else(|e| panic!("invalid JSON from resource {uri}: {e}"));
+                assert!(
+                    parsed.is_object() || parsed.is_array(),
+                    "panyaforge://brain/budget/profiles JSON payload must be object or array: {parsed}"
+                );
+                if let Some(obj) = parsed.as_object() {
+                    assert!(
+                        !obj.is_empty(),
+                        "panyaforge://brain/budget/profiles JSON object must not be empty: {parsed}"
+                    );
+                } else if let Some(arr) = parsed.as_array() {
+                    assert!(
+                        !arr.is_empty(),
+                        "panyaforge://brain/budget/profiles JSON array must not be empty: {parsed}"
+                    );
+                }
+            }
             _ => {
                 assert_eq!(mime, "application/json", "unexpected mimeType for {uri}");
                 let parsed: Value = serde_json::from_str(&text)
@@ -1697,6 +1808,10 @@ fn e2e_mcp_stdio_full_spec_57_tools_22_resources_15_prompts() {
     assert!(
         read_benchmark_latest,
         "expected panyaforge://brain/benchmark/latest to be read among static resources"
+    );
+    assert!(
+        read_budget_profiles,
+        "expected panyaforge://brain/budget/profiles to be read among static resources"
     );
 
     // 7. Read all 5 dynamic URI templates with live IDs/keys from the populated store.
@@ -2019,6 +2134,42 @@ fn e2e_mcp_stdio_full_spec_57_tools_22_resources_15_prompts() {
     assert!(
         !benchmark_prompt_text.trim().is_empty(),
         "benchmark-beyond-paper prompt text must not be empty"
+    );
+
+    let mut sync_bundle_prompt_args = Map::new();
+    for arg in &sync_bundle_prompt_required_args {
+        let val = match arg.as_str() {
+            "scope" | "namespace" => "alpha",
+            "lang" | "language" => "en",
+            "action" | "mode" => "export",
+            _ => "PanyaForge",
+        };
+        sync_bundle_prompt_args.insert(arg.clone(), json!(val));
+    }
+    let sync_bundle_prompt = rpc_ok(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "prompts/get",
+        json!({
+            "name": "sync-brain-bundle",
+            "arguments": Value::Object(sync_bundle_prompt_args)
+        }),
+    );
+    assert!(
+        !sync_bundle_prompt["description"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .is_empty(),
+        "sync-brain-bundle description must not be empty: {sync_bundle_prompt}"
+    );
+    let sync_bundle_prompt_text = sync_bundle_prompt["messages"][0]["content"]["text"]
+        .as_str()
+        .expect("sync-brain-bundle prompt text");
+    assert!(
+        !sync_bundle_prompt_text.trim().is_empty(),
+        "sync-brain-bundle prompt text must not be empty"
     );
 
     // 9. Finish stateful lifecycle with panyaforge_brain_forget and confirm deletion.
