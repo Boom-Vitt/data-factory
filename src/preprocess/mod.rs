@@ -15,6 +15,7 @@ use anyhow::Result;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -461,6 +462,56 @@ pub fn load_latest_report(paths: &StorePaths) -> Option<PreprocessReport> {
     let path = paths.reports.join("preprocess_report.json");
     let raw = fs::read_to_string(&path).ok()?;
     serde_json::from_str(&raw).ok()
+}
+
+/// Classifies collected user messages across `paths.sessions/*/*.jsonl` via
+/// [`quality::classify_user_turn`] and returns a deterministic JSON summary
+/// (`total_user_turns`, `by_kind` distribution map, and `correction_ratio` in `[0.0, 1.0]`).
+pub fn analyze_store_turn_kinds(paths: &StorePaths) -> Result<serde_json::Value> {
+    let mut session_files = list_session_files(paths);
+    session_files.sort();
+
+    let mut by_kind: BTreeMap<&'static str, usize> = BTreeMap::from([
+        (quality::UserTurnKind::Asked.as_str(), 0),
+        (quality::UserTurnKind::Steer.as_str(), 0),
+        (quality::UserTurnKind::Correction.as_str(), 0),
+        (quality::UserTurnKind::AgentBrief.as_str(), 0),
+        (quality::UserTurnKind::ContextSummary.as_str(), 0),
+        (quality::UserTurnKind::ToolNoise.as_str(), 0),
+    ]);
+    let mut total_user_turns = 0usize;
+
+    for file in &session_files {
+        for rec in read_jsonl_records(file) {
+            if !rec.role.eq_ignore_ascii_case("user") {
+                continue;
+            }
+            let kind = quality::classify_user_turn(&rec.text);
+            *by_kind.entry(kind.as_str()).or_insert(0) += 1;
+            total_user_turns += 1;
+        }
+    }
+
+    let corrections = by_kind
+        .get(quality::UserTurnKind::Correction.as_str())
+        .copied()
+        .unwrap_or(0);
+    let correction_ratio = if total_user_turns > 0 {
+        let ratio = (corrections as f64) / (total_user_turns as f64);
+        if ratio.is_finite() {
+            ratio.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
+
+    Ok(serde_json::json!({
+        "total_user_turns": total_user_turns,
+        "by_kind": by_kind,
+        "correction_ratio": correction_ratio,
+    }))
 }
 
 #[cfg(test)]
@@ -1222,5 +1273,175 @@ mod tests {
         );
         let total_tool_calls: usize = all.iter().map(|p| p.tool_calls.len()).sum();
         assert_eq!(total_tool_calls, 2);
+    }
+
+    #[test]
+    fn analyze_store_turn_kinds_empty_store_returns_zero_distribution() {
+        let tmp = tempdir().unwrap();
+        let paths = StorePaths::from_root(tmp.path().to_path_buf());
+
+        let summary = analyze_store_turn_kinds(&paths).unwrap();
+        assert_eq!(summary["total_user_turns"].as_u64(), Some(0));
+
+        let ratio = summary["correction_ratio"].as_f64().unwrap();
+        assert!(ratio.is_finite());
+        assert!((0.0..=1.0).contains(&ratio));
+        assert!(ratio.abs() <= f64::EPSILON);
+
+        let by_kind = summary["by_kind"].as_object().unwrap();
+        assert_eq!(by_kind.len(), 6);
+        for key in [
+            "asked",
+            "steer",
+            "correction",
+            "agent_brief",
+            "context_summary",
+            "tool_noise",
+        ] {
+            assert_eq!(by_kind.get(key).and_then(serde_json::Value::as_u64), Some(0));
+        }
+
+        // Empty or malformed-only session JSONL still returns clean zeros.
+        paths.ensure_dirs().unwrap();
+        let source_dir = paths.sessions.join("claude-code");
+        fs::create_dir_all(&source_dir).unwrap();
+        fs::write(source_dir.join("malformed.jsonl"), "\n{not-valid-json\n").unwrap();
+
+        let summary_after = analyze_store_turn_kinds(&paths).unwrap();
+        assert_eq!(summary_after["total_user_turns"].as_u64(), Some(0));
+        let ratio_after = summary_after["correction_ratio"].as_f64().unwrap();
+        assert!(ratio_after.is_finite() && ratio_after.abs() <= f64::EPSILON);
+    }
+
+    #[test]
+    fn analyze_store_turn_kinds_classifies_bilingual_sessions_accurately() {
+        let tmp = tempdir().unwrap();
+        let paths = StorePaths::from_root(tmp.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let en_session = [
+            make_msg(
+                "claude-code",
+                "sess-en",
+                "user",
+                "Explain how SHA-256 session splitting prevents leakage across train and validation sets.",
+                vec![],
+            ),
+            make_msg("claude-code", "sess-en", "assistant", "No, wrong, ok", vec![]),
+            make_msg(
+                "claude-code",
+                "sess-en",
+                "user",
+                "No, that's wrong — don't modify existing PreprocessReport fields.",
+                vec![],
+            ),
+            make_msg(
+                "claude-code",
+                "sess-en",
+                "user",
+                "ok, go ahead and add the unit tests",
+                vec![],
+            ),
+            make_msg(
+                "claude-code",
+                "sess-en",
+                "user",
+                "<task-notification>Subagent completed verification.</task-notification>",
+                vec![],
+            ),
+            make_msg(
+                "claude-code",
+                "sess-en",
+                "user",
+                "<context_summary>Earlier session summary for handoff.</context_summary>",
+                vec![],
+            ),
+            make_msg(
+                "claude-code",
+                "sess-en",
+                "system",
+                "<system-reminder>ignored system role</system-reminder>",
+                vec![],
+            ),
+        ];
+
+        let agent_brief = format!(
+            "STRICT OWNERSHIP: Edit only one module.\nTASK: Implement bilingual diagnostics.\n{}",
+            "Detailed technical specification paragraph for delegated worker execution. ".repeat(20)
+        );
+        let th_session = [
+            make_msg(
+                "codex",
+                "sess-th",
+                "user",
+                "ช่วยอธิบายวิธีการคัดกรองและทำความสะอาดชุดข้อมูลภาษาไทยก่อนนำไปฝึกโมเดลหน่อยครับ",
+                vec![],
+            ),
+            make_msg("codex", "sess-th", "assistant", "ไม่ใช่ครับ", vec![]),
+            make_msg(
+                "codex",
+                "sess-th",
+                "user",
+                "ไม่ใช่ไฟล์นี้ครับ บอกแล้วว่าอย่าแก้ไขไฟล์อื่นนอกขอบเขตงาน",
+                vec![],
+            ),
+            make_msg("codex", "sess-th", "user", "ลุยเลยครับ", vec![]),
+            make_msg(
+                "codex",
+                "sess-th",
+                "user",
+                r#"{"tool_use_id":"call_42","type":"tool_result","content":"ok"}"#,
+                vec![],
+            ),
+            make_msg("codex", "sess-th", "user", &agent_brief, vec![]),
+        ];
+
+        write_session_records(&paths, "claude-code", "sess-en.jsonl", &en_session);
+        write_session_records(&paths, "codex", "sess-th.jsonl", &th_session);
+
+        // Append a corrupt JSONL line to verify safe skipping alongside valid turns.
+        let th_path = paths.sessions.join("codex").join("sess-th.jsonl");
+        let mut raw = fs::read_to_string(&th_path).unwrap();
+        raw.push_str("{corrupt_json_line\n");
+        fs::write(&th_path, raw).unwrap();
+
+        let summary = analyze_store_turn_kinds(&paths).unwrap();
+        assert_eq!(summary["total_user_turns"].as_u64(), Some(10));
+
+        let by_kind = summary["by_kind"].as_object().unwrap();
+        assert_eq!(by_kind.len(), 6);
+        assert_eq!(by_kind.get("asked").and_then(serde_json::Value::as_u64), Some(2));
+        assert_eq!(by_kind.get("steer").and_then(serde_json::Value::as_u64), Some(2));
+        assert_eq!(
+            by_kind.get("correction").and_then(serde_json::Value::as_u64),
+            Some(2)
+        );
+        assert_eq!(
+            by_kind.get("tool_noise").and_then(serde_json::Value::as_u64),
+            Some(2)
+        );
+        assert_eq!(
+            by_kind
+                .get("context_summary")
+                .and_then(serde_json::Value::as_u64),
+            Some(1)
+        );
+        assert_eq!(
+            by_kind
+                .get("agent_brief")
+                .and_then(serde_json::Value::as_u64),
+            Some(1)
+        );
+
+        let kind_sum: u64 = by_kind
+            .values()
+            .filter_map(serde_json::Value::as_u64)
+            .sum();
+        assert_eq!(kind_sum, 10);
+
+        let ratio = summary["correction_ratio"].as_f64().unwrap();
+        assert!(ratio.is_finite());
+        assert!((0.0..=1.0).contains(&ratio));
+        assert!((ratio - 0.2).abs() <= 1e-12);
     }
 }

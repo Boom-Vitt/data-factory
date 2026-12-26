@@ -14,6 +14,7 @@ use tokio_stream::{Stream, StreamExt as _};
 
 use super::{ApiError, AppState};
 use crate::brand;
+use crate::corpus::license_gate::{check_hf_repo_license_safety, LicenseDecision};
 use crate::hardware;
 use crate::hf;
 use crate::types::{HfDownloadRequest, HfDownloadTask};
@@ -23,6 +24,10 @@ const MIN_SEARCH_LIMIT: usize = 1;
 const MAX_SEARCH_LIMIT: usize = 50;
 const MAX_SEARCH_QUERY_CHARS: usize = 200;
 const MAX_SEARCH_FILTER_CHARS: usize = 100;
+const MAX_LICENSE_REPO_ID_CHARS: usize = 200;
+const MAX_LICENSE_NAME_CHARS: usize = 200;
+const MAX_LICENSE_CARD_TAGS: usize = 64;
+const MAX_LICENSE_CARD_TAG_CHARS: usize = 128;
 
 #[derive(Debug, Deserialize)]
 struct SearchQuery {
@@ -37,12 +42,25 @@ struct FilesQuery {
     revision: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct HfLicenseCheckRequest {
+    repo_id: String,
+    card_license: Option<String>,
+    #[serde(default)]
+    card_tags: Vec<String>,
+    #[serde(default)]
+    allow_share_alike: bool,
+    #[serde(default)]
+    allow_non_commercial: bool,
+}
+
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/hf/catalog", get(catalog))
         .route("/api/hf/embeddings-catalog", get(embeddings_catalog))
         .route("/api/hf/search", get(search_models))
         .route("/api/hf/files", get(repo_files))
+        .route("/api/hf/license-check", post(license_check))
         .route("/api/hf/download", post(start_download))
         .route("/api/hf/downloads", get(list_downloads))
         .route("/api/hf/downloads/stream", get(downloads_stream))
@@ -184,6 +202,67 @@ fn validate_local_model_name(name: &str) -> Result<&str, ApiError> {
         return Err(ApiError::bad_request(format!("invalid model name: {name:?}")));
     }
     Ok(name)
+}
+
+fn validate_license_check_request(
+    req: &HfLicenseCheckRequest,
+) -> Result<(&str, Option<&str>), ApiError> {
+    if req.repo_id.chars().any(char::is_control) {
+        return Err(ApiError::bad_request(
+            "repo_id must not contain NUL or control characters",
+        ));
+    }
+    if req.repo_id.chars().count() > MAX_LICENSE_REPO_ID_CHARS {
+        return Err(ApiError::bad_request(format!(
+            "repo_id exceeds maximum length of {MAX_LICENSE_REPO_ID_CHARS} characters"
+        )));
+    }
+    let repo_id = req.repo_id.trim();
+    if repo_id.is_empty() {
+        return Err(ApiError::bad_request("repo_id must not be empty"));
+    }
+
+    let card_license = match req.card_license.as_deref() {
+        Some(raw) => {
+            if raw.chars().any(char::is_control) {
+                return Err(ApiError::bad_request(
+                    "card_license must not contain NUL or control characters",
+                ));
+            }
+            if raw.chars().count() > MAX_LICENSE_NAME_CHARS {
+                return Err(ApiError::bad_request(format!(
+                    "card_license exceeds maximum length of {MAX_LICENSE_NAME_CHARS} characters"
+                )));
+            }
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            }
+        }
+        None => None,
+    };
+
+    if req.card_tags.len() > MAX_LICENSE_CARD_TAGS {
+        return Err(ApiError::bad_request(format!(
+            "card_tags exceeds maximum count of {MAX_LICENSE_CARD_TAGS}"
+        )));
+    }
+    for tag in &req.card_tags {
+        if tag.chars().any(char::is_control) {
+            return Err(ApiError::bad_request(
+                "card_tags entries must not contain NUL or control characters",
+            ));
+        }
+        if tag.chars().count() > MAX_LICENSE_CARD_TAG_CHARS {
+            return Err(ApiError::bad_request(format!(
+                "card_tags entry exceeds maximum length of {MAX_LICENSE_CARD_TAG_CHARS} characters"
+            )));
+        }
+    }
+
+    Ok((repo_id, card_license))
 }
 
 async fn catalog(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
@@ -386,10 +465,25 @@ async fn delete_local(
     Ok(Json(json!({ "deleted": name })))
 }
 
+async fn license_check(
+    Json(req): Json<HfLicenseCheckRequest>,
+) -> Result<Json<LicenseDecision>, ApiError> {
+    let (repo_id, card_license) = validate_license_check_request(&req)?;
+    let decision = check_hf_repo_license_safety(
+        repo_id,
+        card_license,
+        &req.card_tags,
+        req.allow_share_alike,
+        req.allow_non_commercial,
+    );
+    Ok(Json(decision))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::StorePaths;
+    use crate::corpus::license_gate::LicenseTier;
     use axum::http::header::{HeaderName, HeaderValue};
 
     #[test]
@@ -741,5 +835,167 @@ mod tests {
                 .and_then(Value::as_str)
                 .is_some_and(|s| !s.is_empty())
         );
+    }
+
+    async fn spawn_hf_test_server() -> (
+        tempfile::TempDir,
+        std::net::SocketAddr,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(StorePaths::from_root(
+            tmp.path().to_path_buf(),
+        )));
+        let app = router().with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (tmp, addr, server)
+    }
+
+    #[tokio::test]
+    async fn post_hf_license_check_allows_clean_mit_and_apache_repos() {
+        let (_tmp, addr, server) = spawn_hf_test_server().await;
+        let client = reqwest::Client::new();
+        let url = format!("http://{addr}/api/hf/license-check");
+
+        let mit_resp = client
+            .post(&url)
+            .json(&json!({
+                "repo_id": "pythainlp/thai-clean-mit",
+                "card_license": "mit",
+                "card_tags": ["license:mit", "language:th"],
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(mit_resp.status(), reqwest::StatusCode::OK);
+        let mit_dec: LicenseDecision = mit_resp.json().await.unwrap();
+        assert_eq!(mit_dec.dataset_name, "pythainlp/thai-clean-mit");
+        assert_eq!(mit_dec.normalized_license, "mit");
+        assert_eq!(mit_dec.tier, LicenseTier::FreeCommercial);
+        assert!(mit_dec.allowed_for_training);
+        assert!(mit_dec.allowed_for_rag);
+        assert!(!mit_dec.distillation_taint_risk);
+
+        let apache_resp = client
+            .post(&url)
+            .json(&json!({
+                "repo_id": "scb10x/thai-open-corpus",
+                "card_tags": ["license:apache-2.0", "task_categories:text-generation"],
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(apache_resp.status(), reqwest::StatusCode::OK);
+        let apache_dec: LicenseDecision = apache_resp.json().await.unwrap();
+        assert_eq!(apache_dec.dataset_name, "scb10x/thai-open-corpus");
+        assert_eq!(apache_dec.normalized_license, "apache-2.0");
+        assert_eq!(apache_dec.tier, LicenseTier::FreeCommercial);
+        assert!(apache_dec.allowed_for_training);
+        assert!(apache_dec.allowed_for_rag);
+        assert!(!apache_dec.distillation_taint_risk);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn post_hf_license_check_blocks_sharegpt_and_gpt4_distillation_taint() {
+        let (_tmp, addr, server) = spawn_hf_test_server().await;
+        let client = reqwest::Client::new();
+        let url = format!("http://{addr}/api/hf/license-check");
+
+        let sharegpt_resp = client
+            .post(&url)
+            .json(&json!({
+                "repo_id": "anon/ShareGPT_Vicuna_unfiltered",
+                "card_license": "apache-2.0",
+                "card_tags": ["license:apache-2.0"],
+                "allow_share_alike": true,
+                "allow_non_commercial": true,
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(sharegpt_resp.status(), reqwest::StatusCode::OK);
+        let sharegpt_dec: LicenseDecision = sharegpt_resp.json().await.unwrap();
+        assert_eq!(sharegpt_dec.tier, LicenseTier::Quarantined);
+        assert!(sharegpt_dec.distillation_taint_risk);
+        assert!(!sharegpt_dec.allowed_for_training);
+        assert!(!sharegpt_dec.allowed_for_rag);
+
+        let gpt4_resp = client
+            .post(&url)
+            .json(&json!({
+                "repo_id": "org/thai-instructions",
+                "card_license": "mit",
+                "card_tags": ["license:mit", "gpt-4"],
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(gpt4_resp.status(), reqwest::StatusCode::OK);
+        let gpt4_dec: LicenseDecision = gpt4_resp.json().await.unwrap();
+        assert_eq!(gpt4_dec.tier, LicenseTier::Quarantined);
+        assert!(gpt4_dec.distillation_taint_risk);
+        assert!(!gpt4_dec.allowed_for_training);
+        assert!(!gpt4_dec.allowed_for_rag);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn post_hf_license_check_rejects_nul_control_and_oversized_inputs() {
+        let (_tmp, addr, server) = spawn_hf_test_server().await;
+        let client = reqwest::Client::new();
+        let url = format!("http://{addr}/api/hf/license-check");
+
+        let oversized_repo = "a".repeat(MAX_LICENSE_REPO_ID_CHARS + 1);
+        let oversized_license = "l".repeat(MAX_LICENSE_NAME_CHARS + 1);
+        let oversized_tag = "t".repeat(MAX_LICENSE_CARD_TAG_CHARS + 1);
+        let too_many_tags = vec!["language:th".to_string(); MAX_LICENSE_CARD_TAGS + 1];
+
+        let bad_payloads = [
+            json!({ "repo_id": "   " }),
+            json!({ "repo_id": "org/bad\0repo", "card_license": "mit" }),
+            json!({ "repo_id": "org/bad\nrepo", "card_license": "mit" }),
+            json!({ "repo_id": oversized_repo, "card_license": "mit" }),
+            json!({ "repo_id": "org/clean", "card_license": "mit\0" }),
+            json!({ "repo_id": "org/clean", "card_license": "mit\r" }),
+            json!({ "repo_id": "org/clean", "card_license": oversized_license }),
+            json!({ "repo_id": "org/clean", "card_tags": ["license:mit\0"] }),
+            json!({ "repo_id": "org/clean", "card_tags": ["license:mit\n"] }),
+            json!({ "repo_id": "org/clean", "card_tags": [oversized_tag] }),
+            json!({ "repo_id": "org/clean", "card_tags": too_many_tags }),
+        ];
+
+        for payload in &bad_payloads {
+            let resp = client.post(&url).json(payload).send().await.unwrap();
+            assert_eq!(
+                resp.status(),
+                reqwest::StatusCode::BAD_REQUEST,
+                "expected 400 Bad Request for payload: {payload}"
+            );
+        }
+
+        // Exact upper bounds should succeed with 200 OK.
+        let max_repo = "r".repeat(MAX_LICENSE_REPO_ID_CHARS);
+        let max_license = "l".repeat(MAX_LICENSE_NAME_CHARS);
+        let max_tags = vec!["t".repeat(MAX_LICENSE_CARD_TAG_CHARS); MAX_LICENSE_CARD_TAGS];
+        let boundary_resp = client
+            .post(&url)
+            .json(&json!({
+                "repo_id": max_repo,
+                "card_license": max_license,
+                "card_tags": max_tags,
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(boundary_resp.status(), reqwest::StatusCode::OK);
+
+        server.abort();
     }
 }

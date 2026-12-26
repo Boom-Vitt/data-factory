@@ -1347,7 +1347,7 @@ fn e2e_cli_mcp_config_and_doctor_second_brain_diagnostics() {
         );
     }
 
-    // 2. doctor --json (must report second_brain diagnostics and mcp_capabilities.tools >= 36)
+    // 2. doctor --json (must report second_brain diagnostics and mcp_capabilities: tools >= 44, resources >= 15, prompts >= 10)
     let doctor_out = run_ok(&store, &["doctor", "--json"]);
     let doctor_json: Value =
         serde_json::from_str(&stdout_str(&doctor_out)).expect("doctor --json must be valid JSON");
@@ -1391,28 +1391,503 @@ fn e2e_cli_mcp_config_and_doctor_second_brain_diagnostics() {
         .and_then(Value::as_u64)
         .expect("doctor --json mcp_capabilities.tools missing");
     assert!(
-        tools_count >= 36,
-        "doctor --json expected mcp_capabilities.tools >= 36, got {tools_count}"
+        tools_count >= 44,
+        "doctor --json expected mcp_capabilities.tools >= 44, got {tools_count}"
     );
+    let resources_count = mcp_caps
+        .get("resources")
+        .and_then(Value::as_u64)
+        .expect("doctor --json mcp_capabilities.resources missing");
     assert!(
-        mcp_caps
-            .get("resources")
-            .and_then(Value::as_u64)
-            .unwrap_or(0)
-            >= 1,
-        "doctor --json expected mcp_capabilities.resources >= 1: {doctor_json}"
+        resources_count >= 15,
+        "doctor --json expected mcp_capabilities.resources >= 15, got {resources_count}: {doctor_json}"
     );
+    let prompts_count = mcp_caps
+        .get("prompts")
+        .and_then(Value::as_u64)
+        .expect("doctor --json mcp_capabilities.prompts missing");
     assert!(
-        mcp_caps
-            .get("prompts")
-            .and_then(Value::as_u64)
-            .unwrap_or(0)
-            >= 1,
-        "doctor --json expected mcp_capabilities.prompts >= 1: {doctor_json}"
+        prompts_count >= 10,
+        "doctor --json expected mcp_capabilities.prompts >= 10, got {prompts_count}: {doctor_json}"
     );
     assert_eq!(
         mcp_caps.get("http_endpoint").and_then(Value::as_str),
         Some("/mcp"),
         "doctor --json expected mcp_capabilities.http_endpoint == '/mcp'"
+    );
+}
+
+fn extract_excluded_paths(val: &Value) -> Vec<String> {
+    let slice = val
+        .as_array()
+        .or_else(|| val.get("folders").and_then(Value::as_array))
+        .or_else(|| val.get("excluded").and_then(Value::as_array))
+        .or_else(|| val.get("excluded_folders").and_then(Value::as_array))
+        .or_else(|| val.get("entries").and_then(Value::as_array));
+    let Some(items) = slice else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            item.as_str()
+                .or_else(|| item.get("path").and_then(Value::as_str))
+                .map(ToString::to_string)
+        })
+        .collect()
+}
+
+fn extract_token_records(val: &Value) -> &[Value] {
+    val.as_array()
+        .or_else(|| val.get("tokens").and_then(Value::as_array))
+        .or_else(|| val.get("records").and_then(Value::as_array))
+        .map(Vec::as_slice)
+        .expect("brain token --action list --json must return a token array")
+}
+
+fn run_token_target_action(store: &Path, action: &str, token_id: &str, label: &str) -> Output {
+    let by_id = panyaforge_cmd(store)
+        .args(["brain", "token", "--action", action, "--id", token_id, "--json"])
+        .output()
+        .unwrap_or_else(|e| panic!("failed to execute brain token --action {action}: {e}"));
+    if by_id.status.success() {
+        return by_id;
+    }
+
+    let by_label = panyaforge_cmd(store)
+        .args(["brain", "token", "--action", action, "--label", label, "--json"])
+        .output()
+        .unwrap_or_else(|e| panic!("failed to execute brain token --action {action}: {e}"));
+    assert!(
+        by_label.status.success(),
+        "brain token --action {action} failed with both --id and --label\n--id stderr:\n{}\n--label stdout:\n{}\n--label stderr:\n{}",
+        stderr_str(&by_id),
+        stdout_str(&by_label),
+        stderr_str(&by_label)
+    );
+    by_label
+}
+
+#[test]
+fn e2e_cli_round3_start_learn_review_exclude_tokens_and_corpus() {
+    let dir = tempdir().expect("create tempdir");
+    let store = dir.path().join("store");
+    let alpha_dir = dir.path().join("alpha");
+    let secret_dir = dir.path().join("private_secrets");
+    fs::create_dir_all(&alpha_dir).expect("create temp alpha dir");
+    fs::create_dir_all(&secret_dir).expect("create temp secret dir");
+
+    // Seed a collected session containing a user correction so `brain learn` has a real candidate.
+    let session_dir = store.join("sessions").join("claude");
+    fs::create_dir_all(&session_dir).expect("create temp sessions dir");
+    let alpha_cwd = alpha_dir.to_string_lossy().into_owned();
+    let session_jsonl = format!(
+        "{}\n{}\n",
+        json!({
+            "source": "claude",
+            "session": "round3-session",
+            "role": "assistant",
+            "text": "I skipped running clippy before committing.",
+            "ts": "2026-12-20T10:00:00Z",
+            "cwd": alpha_cwd,
+        }),
+        json!({
+            "source": "claude",
+            "session": "round3-session",
+            "role": "user",
+            "text": "No, always run cargo clippy with -D warnings before merging.",
+            "ts": "2026-12-20T10:01:00Z",
+            "cwd": alpha_cwd,
+        })
+    );
+    fs::write(session_dir.join("round3-session.jsonl"), session_jsonl)
+        .expect("write seeded correction session");
+
+    // 1. brain remember (pinned decision rule so `brain start` surfaces it)
+    let remember_out = run_ok(
+        &store,
+        &[
+            "brain",
+            "remember",
+            "Always verify verbatim quotes against source files before citing.",
+            "--title",
+            "Verify Quotes Rule",
+            "--kind",
+            "decision",
+            "--namespace",
+            "alpha",
+            "--pin",
+            "--json",
+        ],
+    );
+    let remember_json: Value = serde_json::from_str(&stdout_str(&remember_out))
+        .expect("brain remember --json must be valid JSON");
+    assert!(
+        remember_json["id"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()),
+        "brain remember --json missing non-empty id: {remember_json}"
+    );
+    assert_eq!(remember_json["title"], "Verify Quotes Rule");
+    assert_eq!(remember_json["namespace"], "alpha");
+    assert_eq!(remember_json["pinned"], true);
+
+    // 2. brain start --json
+    let start_out = run_ok(&store, &["brain", "start", "--json"]);
+    let start_json: Value = serde_json::from_str(&stdout_str(&start_out))
+        .expect("brain start --json must be valid JSON");
+    assert!(
+        start_json["scope"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()),
+        "brain start --json missing non-empty scope: {start_json}"
+    );
+    let standing_rules = start_json["standing_rules"]
+        .as_array()
+        .expect("brain start --json missing standing_rules array");
+    assert!(
+        standing_rules
+            .iter()
+            .any(|rule| rule["title"].as_str() == Some("Verify Quotes Rule")),
+        "brain start --json standing_rules missing pinned decision memory: {start_json}"
+    );
+    assert_eq!(
+        start_json["pending_drafts_count"].as_u64(),
+        Some(0),
+        "brain start --json expected 0 pending drafts before learn --commit: {start_json}"
+    );
+    assert!(
+        start_json["instructions"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()),
+        "brain start --json missing instructions: {start_json}"
+    );
+    assert!(
+        start_json["rendered_markdown"]
+            .as_str()
+            .is_some_and(|s| s.contains("Verify Quotes Rule")),
+        "brain start --json rendered_markdown missing standing rule: {start_json}"
+    );
+
+    // 3a. brain learn --json (dry-run: detects candidate without persisting drafts)
+    let learn_dry_out = run_ok(&store, &["brain", "learn", "--json"]);
+    let learn_dry_json: Value = serde_json::from_str(&stdout_str(&learn_dry_out))
+        .expect("brain learn --json must be valid JSON");
+    let learn_dry_report = learn_dry_json.get("report").unwrap_or(&learn_dry_json);
+    assert!(
+        learn_dry_report["total_candidates"]
+            .as_u64()
+            .is_some_and(|n| n >= 1),
+        "brain learn --json expected total_candidates >= 1: {learn_dry_json}"
+    );
+    assert_eq!(
+        learn_dry_report["new_drafts_created"].as_u64(),
+        Some(0),
+        "brain learn --json dry-run must not create drafts: {learn_dry_json}"
+    );
+    assert_eq!(
+        learn_dry_report["pending_drafts_total"].as_u64(),
+        Some(0),
+        "brain learn --json dry-run expected 0 pending drafts: {learn_dry_json}"
+    );
+
+    // 3b. brain learn --commit --json (persists pending draft)
+    let learn_commit_out = run_ok(&store, &["brain", "learn", "--commit", "--json"]);
+    let learn_commit_json: Value = serde_json::from_str(&stdout_str(&learn_commit_out))
+        .expect("brain learn --commit --json must be valid JSON");
+    let learn_commit_report = learn_commit_json
+        .get("report")
+        .unwrap_or(&learn_commit_json);
+    assert!(
+        learn_commit_report["total_candidates"]
+            .as_u64()
+            .is_some_and(|n| n >= 1),
+        "brain learn --commit --json expected total_candidates >= 1: {learn_commit_json}"
+    );
+    assert!(
+        learn_commit_report["new_drafts_created"]
+            .as_u64()
+            .is_some_and(|n| n >= 1),
+        "brain learn --commit --json expected new_drafts_created >= 1: {learn_commit_json}"
+    );
+    assert!(
+        learn_commit_report["pending_drafts_total"]
+            .as_u64()
+            .is_some_and(|n| n >= 1),
+        "brain learn --commit --json expected pending_drafts_total >= 1: {learn_commit_json}"
+    );
+
+    // 4. brain review --action list --json
+    let review_out = run_ok(&store, &["brain", "review", "--action", "list", "--json"]);
+    let review_json: Value = serde_json::from_str(&stdout_str(&review_out))
+        .expect("brain review --action list --json must be valid JSON");
+    let review_drafts = review_json
+        .as_array()
+        .or_else(|| review_json.get("drafts").and_then(Value::as_array))
+        .or_else(|| review_json.get("pending").and_then(Value::as_array))
+        .expect("brain review --action list --json must return drafts array");
+    assert!(
+        !review_drafts.is_empty(),
+        "brain review --action list --json expected pending draft after learn --commit: {review_json}"
+    );
+    assert!(
+        review_drafts[0]["id"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()),
+        "brain review --action list --json draft missing id: {review_json}"
+    );
+    assert!(
+        review_drafts[0]["quote"]
+            .as_str()
+            .is_some_and(|q| q.contains("clippy")),
+        "brain review --action list --json draft quote mismatch: {review_json}"
+    );
+
+    // 5. brain verify-quote --audit-all --json
+    let verify_out = run_ok(&store, &["brain", "verify-quote", "--audit-all", "--json"]);
+    let verify_json: Value = serde_json::from_str(&stdout_str(&verify_out))
+        .expect("brain verify-quote --audit-all --json must be valid JSON");
+    let audit = verify_json
+        .get("audit")
+        .or_else(|| verify_json.get("summary"))
+        .unwrap_or(&verify_json);
+    let total_checked = audit["total_checked"]
+        .as_u64()
+        .expect("verify-quote --audit-all --json missing total_checked");
+    let verified_exact = audit["verified_exact"]
+        .as_u64()
+        .expect("verify-quote --audit-all --json missing verified_exact");
+    let verified_normalized = audit["verified_normalized"]
+        .as_u64()
+        .expect("verify-quote --audit-all --json missing verified_normalized");
+    let drifted_or_missing = audit["drifted_or_missing"]
+        .as_u64()
+        .expect("verify-quote --audit-all --json missing drifted_or_missing");
+    let audit_results = audit["results"]
+        .as_array()
+        .expect("verify-quote --audit-all --json missing results array");
+    assert_eq!(
+        verified_exact + verified_normalized + drifted_or_missing,
+        total_checked,
+        "verify-quote --audit-all --json bucket totals must equal total_checked: {verify_json}"
+    );
+    assert_eq!(
+        u64::try_from(audit_results.len()).expect("results len fits u64"),
+        total_checked,
+        "verify-quote --audit-all --json results length must match total_checked: {verify_json}"
+    );
+
+    // 6. brain exclude <folder> --json + brain exclude --json + brain exclude <folder> --remove --json
+    let secret_dir_str = secret_dir.to_string_lossy().into_owned();
+    let exclude_add_out = run_ok(&store, &["brain", "exclude", &secret_dir_str, "--json"]);
+    let exclude_add_json: Value = serde_json::from_str(&stdout_str(&exclude_add_out))
+        .expect("brain exclude <folder> --json must be valid JSON");
+    assert!(
+        exclude_add_json.is_object() || exclude_add_json.is_array(),
+        "brain exclude <folder> --json must be JSON object or array: {exclude_add_json}"
+    );
+
+    let exclude_list_out = run_ok(&store, &["brain", "exclude", "--json"]);
+    let exclude_list_json: Value = serde_json::from_str(&stdout_str(&exclude_list_out))
+        .expect("brain exclude --json must be valid JSON");
+    let excluded_after_add = extract_excluded_paths(&exclude_list_json);
+    assert!(
+        excluded_after_add
+            .iter()
+            .any(|p| p.ends_with("private_secrets")),
+        "brain exclude --json missing added private_secrets folder: {exclude_list_json}"
+    );
+
+    let exclude_rm_out = run_ok(
+        &store,
+        &["brain", "exclude", &secret_dir_str, "--remove", "--json"],
+    );
+    let exclude_rm_json: Value = serde_json::from_str(&stdout_str(&exclude_rm_out))
+        .expect("brain exclude <folder> --remove --json must be valid JSON");
+    if let Some(removed) = exclude_rm_json.get("removed").and_then(Value::as_bool) {
+        assert!(
+            removed,
+            "brain exclude <folder> --remove --json expected removed=true: {exclude_rm_json}"
+        );
+    }
+
+    let exclude_after_rm_out = run_ok(&store, &["brain", "exclude", "--json"]);
+    let exclude_after_rm_json: Value = serde_json::from_str(&stdout_str(&exclude_after_rm_out))
+        .expect("brain exclude --json after remove must be valid JSON");
+    let excluded_after_rm = extract_excluded_paths(&exclude_after_rm_json);
+    assert!(
+        !excluded_after_rm
+            .iter()
+            .any(|p| p.ends_with("private_secrets")),
+        "brain exclude --json still contains removed private_secrets folder: {exclude_after_rm_json}"
+    );
+
+    // 7. brain token --action create/list/rotate/revoke --json
+    let tok_create_out = run_ok(
+        &store,
+        &[
+            "brain",
+            "token",
+            "--action",
+            "create",
+            "--label",
+            "bot",
+            "--scope",
+            "alpha",
+            "--json",
+        ],
+    );
+    let tok_create_json: Value = serde_json::from_str(&stdout_str(&tok_create_out))
+        .expect("brain token --action create --json must be valid JSON");
+    let created_rec = tok_create_json.get("record").unwrap_or(&tok_create_json);
+    let token_id = created_rec["id"]
+        .as_str()
+        .expect("brain token create --json missing record id");
+    assert!(!token_id.is_empty(), "created token id must not be empty");
+    assert_eq!(created_rec["label"].as_str(), Some("bot"));
+    assert!(
+        created_rec["scopes"]
+            .as_array()
+            .is_some_and(|scopes| scopes.iter().any(|s| s.as_str() == Some("alpha"))),
+        "brain token create --json missing scope 'alpha': {tok_create_json}"
+    );
+    let created_secret = tok_create_json
+        .get("plaintext_token")
+        .or_else(|| tok_create_json.get("token"))
+        .and_then(Value::as_str)
+        .expect("brain token create --json missing plaintext_token");
+    assert!(
+        created_secret.starts_with("pf_tok_"),
+        "brain token create --json expected pf_tok_ prefix: {tok_create_json}"
+    );
+
+    let tok_list_out = run_ok(&store, &["brain", "token", "--action", "list", "--json"]);
+    let tok_list_json: Value = serde_json::from_str(&stdout_str(&tok_list_out))
+        .expect("brain token --action list --json must be valid JSON");
+    let tok_records = extract_token_records(&tok_list_json);
+    assert!(
+        tok_records.iter().any(|rec| {
+            rec["id"].as_str() == Some(token_id)
+                && rec["label"].as_str() == Some("bot")
+                && rec["revoked"].as_bool() == Some(false)
+        }),
+        "brain token --action list --json missing active token '{token_id}': {tok_list_json}"
+    );
+
+    let tok_rotate_out = run_token_target_action(&store, "rotate", token_id, "bot");
+    let tok_rotate_json: Value = serde_json::from_str(&stdout_str(&tok_rotate_out))
+        .expect("brain token --action rotate --json must be valid JSON");
+    let rotated_rec = tok_rotate_json.get("record").unwrap_or(&tok_rotate_json);
+    let rotated_id = rotated_rec["id"]
+        .as_str()
+        .expect("brain token rotate --json missing rotated record id");
+    let rotated_secret = tok_rotate_json
+        .get("plaintext_token")
+        .or_else(|| tok_rotate_json.get("token"))
+        .and_then(Value::as_str)
+        .expect("brain token rotate --json missing rotated plaintext_token");
+    assert_ne!(
+        rotated_id, token_id,
+        "rotated token id must differ from original token id: {tok_rotate_json}"
+    );
+    assert_ne!(
+        rotated_secret, created_secret,
+        "rotated plaintext_token must differ from original secret"
+    );
+    assert!(
+        rotated_secret.starts_with("pf_tok_"),
+        "rotated plaintext_token expected pf_tok_ prefix"
+    );
+    assert_eq!(rotated_rec["label"].as_str(), Some("bot"));
+
+    let tok_revoke_out = run_token_target_action(&store, "revoke", rotated_id, "bot");
+    let tok_revoke_json: Value = serde_json::from_str(&stdout_str(&tok_revoke_out))
+        .expect("brain token --action revoke --json must be valid JSON");
+    if let Some(revoked) = tok_revoke_json.get("revoked").and_then(Value::as_bool) {
+        assert!(
+            revoked,
+            "brain token --action revoke --json expected revoked=true: {tok_revoke_json}"
+        );
+    }
+
+    let tok_list_after_out = run_ok(&store, &["brain", "token", "--action", "list", "--json"]);
+    let tok_list_after_json: Value = serde_json::from_str(&stdout_str(&tok_list_after_out))
+        .expect("brain token --action list --json after revoke must be valid JSON");
+    let tok_records_after = extract_token_records(&tok_list_after_json);
+    assert!(
+        tok_records_after.iter().any(|rec| {
+            rec["id"].as_str() == Some(rotated_id)
+                && rec["revoked"].as_bool() == Some(true)
+        }),
+        "brain token --action list --json expected rotated token '{rotated_id}' revoked=true: {tok_list_after_json}"
+    );
+    assert!(
+        tok_records_after
+            .iter()
+            .filter(|rec| rec["label"].as_str() == Some("bot"))
+            .all(|rec| rec["revoked"].as_bool() == Some(true)),
+        "brain token --action list --json still has an active 'bot' token after revoke: {tok_list_after_json}"
+    );
+
+    // 8. corpus license-check --dataset foo --license MIT --json + corpus overview --json
+    let license_out = run_ok(
+        &store,
+        &[
+            "corpus",
+            "license-check",
+            "--dataset",
+            "foo",
+            "--license",
+            "MIT",
+            "--json",
+        ],
+    );
+    let license_json: Value = serde_json::from_str(&stdout_str(&license_out))
+        .expect("corpus license-check --json must be valid JSON");
+    let decision = license_json.get("decision").unwrap_or(&license_json);
+    assert_eq!(decision["dataset_name"].as_str(), Some("foo"));
+    assert_eq!(decision["tier"].as_str(), Some("free_commercial"));
+    assert_eq!(decision["allowed_for_training"].as_bool(), Some(true));
+    assert_eq!(decision["allowed_for_rag"].as_bool(), Some(true));
+    assert_eq!(decision["distillation_taint_risk"].as_bool(), Some(false));
+    assert!(
+        decision["reason_en"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()),
+        "corpus license-check --json missing reason_en: {license_json}"
+    );
+    assert!(
+        decision["reason_th"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()),
+        "corpus license-check --json missing reason_th: {license_json}"
+    );
+
+    let overview_out = run_ok(&store, &["corpus", "overview", "--json"]);
+    let overview_json: Value = serde_json::from_str(&stdout_str(&overview_out))
+        .expect("corpus overview --json must be valid JSON");
+    assert!(
+        overview_json["available"].is_boolean(),
+        "corpus overview --json missing boolean 'available': {overview_json}"
+    );
+    assert!(
+        overview_json["repo_dir"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()),
+        "corpus overview --json missing non-empty 'repo_dir': {overview_json}"
+    );
+    assert!(
+        overview_json["catalog_dir"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()),
+        "corpus overview --json missing non-empty 'catalog_dir': {overview_json}"
+    );
+    assert!(
+        overview_json["tools"].is_object(),
+        "corpus overview --json missing 'tools' object: {overview_json}"
+    );
+    assert!(
+        overview_json["catalog"].is_object() && overview_json["catalog"]["available"].is_boolean(),
+        "corpus overview --json missing 'catalog.available' boolean: {overview_json}"
     );
 }

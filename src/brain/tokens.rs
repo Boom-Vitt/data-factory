@@ -1,0 +1,1592 @@
+//! Security-hardened Scoped Guest Token & VPS Bearer Auth Engine (`<store>/brain/tokens.json`).
+//!
+//! Provides constant-time bearer authentication for PanyaForge's `/mcp` and HTTP APIs:
+//! - Optional master bearer token resolved from `PANYAFORGE_TOKEN`, `NOSEKNOWS_TOKEN`,
+//!   or `DATA_FACTORY_TOKEN`.
+//! - Scoped guest tokens (`pf_tok_<64hex>`, 256-bit CSPRNG material from two `Uuid::new_v4()`
+//!   values) with `read_only` or `read_write` permissions, namespace allowlists, optional TTL,
+//!   and explicit revocation.
+//! - Plaintext secrets are returned once upon creation and never persisted; `tokens.json` stores
+//!   only SHA-256 hashes and a short display prefix with `0o600` permissions on Unix.
+
+use crate::config::{atomic_write, StorePaths};
+use anyhow::{anyhow, bail, Context, Result};
+use chrono::{DateTime, Duration, Utc};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+
+const TOKENS_FILE_NAME: &str = "tokens.json";
+const TOKEN_SECRET_PREFIX: &str = "pf_tok_";
+const TOKEN_DISPLAY_PREFIX_CHARS: usize = 10;
+const TOKEN_ID_HEX_CHARS: usize = 12;
+const MAX_LABEL_CHARS: usize = 128;
+const MAX_SCOPES_PER_TOKEN: usize = 32;
+const MAX_SCOPE_CHARS: usize = 128;
+const MAX_TOKENS_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const MASTER_TOKEN_ENV_VARS: [&str; 3] = [
+    "PANYAFORGE_TOKEN",
+    "NOSEKNOWS_TOKEN",
+    "DATA_FACTORY_TOKEN",
+];
+
+/// Minimum guest token TTL in days when an expiry is requested.
+pub const MIN_TTL_DAYS: u32 = 1;
+/// Maximum guest token TTL in days (10 years), preventing `chrono` timestamp overflow.
+pub const MAX_TTL_DAYS: u32 = 3_650;
+
+/// Permission level granted to a scoped guest token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TokenPermission {
+    #[default]
+    ReadOnly,
+    ReadWrite,
+}
+
+/// Persisted metadata for a guest token stored in `<store>/brain/tokens.json`.
+///
+/// Never stores the raw plaintext secret; only a 10-character display prefix
+/// and the 64-character lowercase hex SHA-256 digest are saved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuestTokenRecord {
+    pub id: String,
+    pub label: String,
+    pub token_prefix: String,
+    pub token_sha256: String,
+    pub scopes: Vec<String>,
+    #[serde(default)]
+    pub permission: TokenPermission,
+    pub created_at: String,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default)]
+    pub revoked: bool,
+    #[serde(default)]
+    pub last_used_at: Option<String>,
+}
+
+/// Result returned once when creating a new guest token.
+///
+/// The `plaintext_token` is never persisted to disk and cannot be recovered later.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreatedGuestToken {
+    pub record: GuestTokenRecord,
+    pub plaintext_token: String,
+}
+
+/// Resolved authentication and authorization context for an incoming request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AuthContext {
+    LocalOpen,
+    Master,
+    Guest {
+        token_id: String,
+        label: String,
+        scopes: Vec<String>,
+        permission: TokenPermission,
+    },
+}
+
+impl AuthContext {
+    /// Returns `true` if this context is restricted to read-only operations.
+    pub fn is_read_only(&self) -> bool {
+        matches!(
+            self,
+            Self::Guest {
+                permission: TokenPermission::ReadOnly,
+                ..
+            }
+        )
+    }
+
+    /// Returns `None` for unrestricted contexts (`LocalOpen` / `Master`), or
+    /// `Some(&scopes)` for a scoped `Guest` token.
+    pub fn allowed_scopes(&self) -> Option<&[String]> {
+        match self {
+            Self::LocalOpen | Self::Master => None,
+            Self::Guest { scopes, .. } => Some(scopes.as_slice()),
+        }
+    }
+
+    /// Returns `true` if this context is allowed to access `scope`.
+    pub fn can_access_scope(&self, scope: &str) -> bool {
+        let Some(allowed) = self.allowed_scopes() else {
+            return true;
+        };
+        let normalized = scope.trim();
+        if normalized.is_empty() {
+            return false;
+        }
+        allowed
+            .iter()
+            .any(|candidate| candidate.eq_ignore_ascii_case(normalized))
+    }
+
+    /// Returns `true` if this context is permitted to perform write operations.
+    pub fn can_write(&self) -> bool {
+        !self.is_read_only()
+    }
+}
+
+/// Canonical storage path for persisted guest token records (`<store>/brain/tokens.json`).
+pub fn tokens_file(paths: &StorePaths) -> PathBuf {
+    paths.brain.join(TOKENS_FILE_NAME)
+}
+
+/// Constant-time byte-slice comparison resistant to timing side channels.
+///
+/// Folds both length mismatch and per-byte XOR differences across `a.len().max(b.len())`
+/// iterations through `std::hint::black_box` without early returns.
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    let mut diff: usize = a.len() ^ b.len();
+    let max_len = a.len().max(b.len());
+    for i in 0..max_len {
+        let ba = a.get(i).copied().unwrap_or(0);
+        let bb = b.get(i).copied().unwrap_or(0);
+        diff |= usize::from(std::hint::black_box(ba ^ bb));
+    }
+    std::hint::black_box(diff) == 0
+}
+
+/// Create and persist a new scoped guest token.
+///
+/// Generates a 256-bit random token (`pf_tok_` + 64 lowercase hex chars), stores only its
+/// SHA-256 digest atomically in `<store>/brain/tokens.json` with `0o600` Unix permissions,
+/// and returns the plaintext token once inside [`CreatedGuestToken`].
+pub fn create_guest_token(
+    paths: &StorePaths,
+    label: &str,
+    scopes: Vec<String>,
+    permission: TokenPermission,
+    ttl_days: Option<u32>,
+) -> Result<CreatedGuestToken> {
+    let clean_label = validate_label(label)?;
+    let clean_scopes = validate_and_normalize_scopes(scopes)?;
+
+    let now = Utc::now();
+    let expires_at = compute_expiry(now, ttl_days)?;
+
+    let mut records = load_token_records(paths)?;
+    let created = mint_guest_token(
+        &records,
+        clean_label,
+        clean_scopes,
+        permission,
+        now,
+        expires_at,
+    );
+
+    records.push(created.record.clone());
+    save_token_records(paths, &records)?;
+
+    Ok(created)
+}
+
+/// List all persisted guest token records (hashed metadata only; never plaintext secrets).
+pub fn list_guest_tokens(paths: &StorePaths) -> Result<Vec<GuestTokenRecord>> {
+    load_token_records(paths)
+}
+
+/// Return the number of active (non-revoked, non-expired) guest tokens.
+///
+/// Returns `0` when `<store>/brain/tokens.json` is missing, unreadable, or corrupt.
+pub fn active_guest_tokens_count(paths: &StorePaths) -> usize {
+    let Ok(records) = load_token_records(paths) else {
+        return 0;
+    };
+    let now = Utc::now();
+    records
+        .iter()
+        .filter(|rec| is_record_active(rec, now))
+        .count()
+}
+
+/// Update `last_used_at` on the matching non-revoked guest token record atomically.
+///
+/// Writes `<store>/brain/tokens.json` only when a matching non-revoked token is found,
+/// returning `Ok(true)` on update and `Ok(false)` if missing or already revoked.
+pub fn record_token_usage(paths: &StorePaths, token_id: &str) -> Result<bool> {
+    let target = token_id.trim();
+    if target.is_empty() {
+        return Ok(false);
+    }
+
+    let mut records = load_token_records(paths)?;
+    let Some(rec) = records
+        .iter_mut()
+        .find(|rec| rec.id == target && !rec.revoked)
+    else {
+        return Ok(false);
+    };
+
+    rec.last_used_at = Some(Utc::now().to_rfc3339());
+    save_token_records(paths, &records)?;
+    Ok(true)
+}
+
+/// Rotate an active guest token by exact ID (`tok-...`) or case-insensitive label.
+///
+/// Marks the existing active record `revoked = true`, mints a brand-new 256-bit CSPRNG
+/// `pf_tok_...` token with the same label, scopes, permission, and preserved remaining
+/// `expires_at`, writes `<store>/brain/tokens.json` atomically with `0o600` permissions,
+/// and returns the newly minted [`CreatedGuestToken`].
+pub fn rotate_guest_token(paths: &StorePaths, id_or_label: &str) -> Result<CreatedGuestToken> {
+    let target = id_or_label.trim();
+    if target.is_empty() {
+        bail!("token id or label must not be empty");
+    }
+
+    let mut records = load_token_records(paths)?;
+    let now = Utc::now();
+
+    let idx = records
+        .iter()
+        .position(|rec| rec.id == target && is_record_active(rec, now))
+        .or_else(|| {
+            records.iter().position(|rec| {
+                rec.label.eq_ignore_ascii_case(target) && is_record_active(rec, now)
+            })
+        })
+        .ok_or_else(|| anyhow!("no active guest token found matching {target:?}"))?;
+
+    if records[idx].scopes.is_empty() {
+        bail!("cannot rotate guest token with no valid scopes");
+    }
+
+    let label = records[idx].label.clone();
+    let scopes = records[idx].scopes.clone();
+    let permission = records[idx].permission;
+    let expires_at = records[idx].expires_at.clone();
+
+    let created = mint_guest_token(&records, label, scopes, permission, now, expires_at);
+    records[idx].revoked = true;
+    records.push(created.record.clone());
+    save_token_records(paths, &records)?;
+
+    Ok(created)
+}
+
+/// Build a ready-to-paste Streamable HTTP MCP client config JSON snippet for remote VPS access.
+///
+/// Normalizes `base_url` so it targets `/mcp` and formats `headers.Authorization` as
+/// `"Bearer <token>"`. Never reads or embeds real secrets from the environment unless
+/// explicitly passed in `token_placeholder`.
+pub fn format_vps_client_snippet(base_url: &str, token_placeholder: &str) -> serde_json::Value {
+    let trimmed_base = base_url.trim().trim_end_matches('/');
+    let endpoint = if trimmed_base.is_empty() {
+        "https://your-vps.example.com/mcp".to_string()
+    } else if trimmed_base.ends_with("/mcp") {
+        trimmed_base.to_string()
+    } else {
+        format!("{trimmed_base}/mcp")
+    };
+
+    let token = match token_placeholder.trim() {
+        "" => "<YOUR_PANYAFORGE_TOKEN>",
+        val => val,
+    };
+
+    serde_json::json!({
+        "mcpServers": {
+            "panyaforge": {
+                "type": "http",
+                "url": endpoint,
+                "headers": {
+                    "Authorization": format!("Bearer {token}")
+                }
+            }
+        }
+    })
+}
+
+/// Revoke an active guest token by exact ID (`tok-...`) or case-insensitive label.
+///
+/// Returns `Ok(true)` if at least one non-revoked token was revoked, or `Ok(false)` if no
+/// matching active token was found.
+pub fn revoke_guest_token(paths: &StorePaths, id_or_label: &str) -> Result<bool> {
+    let target = id_or_label.trim();
+    if target.is_empty() {
+        return Ok(false);
+    }
+
+    let mut records = load_token_records(paths)?;
+    if records.is_empty() {
+        return Ok(false);
+    }
+
+    let match_by_id = records.iter().any(|rec| rec.id == target);
+    let mut changed = false;
+
+    for rec in &mut records {
+        let is_match = if match_by_id {
+            rec.id == target
+        } else {
+            rec.label.eq_ignore_ascii_case(target)
+        };
+        if is_match && !rec.revoked {
+            rec.revoked = true;
+            changed = true;
+        }
+    }
+
+    if changed {
+        save_token_records(paths, &records)?;
+    }
+
+    Ok(changed)
+}
+
+/// Extract a Bearer credential from an HTTP `Authorization` header.
+///
+/// Matches the `Bearer` scheme ASCII case-insensitively (`Bearer`, `bearer`, `bEaReR`, etc.)
+/// followed by horizontal ASCII whitespace, and rejects empty tokens or tokens containing
+/// whitespace or control characters.
+pub fn extract_bearer_token(auth_header: Option<&str>) -> Option<&str> {
+    let header = auth_header?.trim();
+    let bytes = header.as_bytes();
+    if bytes.len() < 7 || !bytes[..6].eq_ignore_ascii_case(b"bearer") {
+        return None;
+    }
+    // Index 6 is guaranteed a UTF-8 char boundary because `bytes[..6]` matched ASCII "bearer".
+    let rest = &header[6..];
+    if !rest.starts_with([' ', '\t']) {
+        return None;
+    }
+    let token = rest.trim();
+    if token.is_empty() || token.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
+        return None;
+    }
+    Some(token)
+}
+
+/// Resolve the configured master bearer token from the environment, checking
+/// `PANYAFORGE_TOKEN`, then `NOSEKNOWS_TOKEN`, then `DATA_FACTORY_TOKEN`.
+pub fn master_token_from_env() -> Option<String> {
+    master_token_from_lookup(|key| std::env::var(key).ok())
+}
+
+/// Authenticate an HTTP / MCP request against the master token and persisted guest tokens.
+///
+/// - When a master token is configured or `require_auth` is `true`, a valid `Bearer` token
+///   is required; master token is checked first in constant time, followed by a constant-time
+///   SHA-256 scan over persisted guest tokens (rejecting revoked or expired tokens).
+/// - When no master token is configured and `require_auth` is `false`, an absent/empty
+///   `Authorization` header resolves to [`AuthContext::LocalOpen`], while a provided
+///   `Authorization` header is still authenticated so guest tokens work on localhost.
+pub fn authenticate_request(
+    paths: &StorePaths,
+    auth_header: Option<&str>,
+    require_auth: bool,
+) -> Result<AuthContext> {
+    let master_token = master_token_from_env();
+    authenticate_request_with_master(paths, auth_header, require_auth, master_token.as_deref())
+}
+
+/// Narrow an optional requested scope against an optional guest allowlist.
+///
+/// - For unrestricted callers (`allowed == None`), returns `Ok(None)` when `requested` is
+///   omitted or empty, or `Ok(Some(vec![scope]))` after validating `requested`.
+/// - For scoped guests (`allowed == Some(scopes)`), returns `Ok(Some(scopes.to_vec()))` when
+///   `requested` is omitted or empty, returns `Ok(Some(vec![canonical]))` when `requested`
+///   matches an allowed scope (ASCII case-insensitively), and returns `Err("forbidden scope...")`
+///   when `requested` falls outside `allowed` or `allowed` is empty.
+pub fn narrow_scopes(
+    requested: Option<&str>,
+    allowed: Option<&[String]>,
+) -> Result<Option<Vec<String>>> {
+    let trimmed_req = match requested {
+        Some(raw) => {
+            if raw.chars().any(|ch| ch.is_control() || is_line_separator(ch)) {
+                if allowed.is_some() {
+                    bail!("forbidden scope: requested scope contains invalid control characters");
+                }
+                bail!("invalid scope: must not contain NUL or control characters");
+            }
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            }
+        }
+        None => None,
+    };
+
+    match allowed {
+        None => match trimmed_req {
+            None => Ok(None),
+            Some(scope) => {
+                let valid = validate_single_scope(scope)?;
+                Ok(Some(vec![valid]))
+            }
+        },
+        Some(allowed_scopes) => {
+            if allowed_scopes.is_empty() {
+                bail!("forbidden scope: guest token has no allowed scopes");
+            }
+            match trimmed_req {
+                None => Ok(Some(allowed_scopes.to_vec())),
+                Some(req_scope) => {
+                    if let Some(canonical) = allowed_scopes
+                        .iter()
+                        .find(|candidate| candidate.eq_ignore_ascii_case(req_scope))
+                    {
+                        Ok(Some(vec![canonical.clone()]))
+                    } else {
+                        bail!("forbidden scope: {req_scope:?} is outside token allowlist");
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn authenticate_request_with_master(
+    paths: &StorePaths,
+    auth_header: Option<&str>,
+    require_auth: bool,
+    master_token: Option<&str>,
+) -> Result<AuthContext> {
+    let master = master_token.map(str::trim).filter(|s| !s.is_empty());
+    let auth_required = master.is_some() || require_auth;
+
+    let raw_header = auth_header.map(str::trim).filter(|s| !s.is_empty());
+    let Some(header_val) = raw_header else {
+        if auth_required {
+            bail!("authentication required: missing Authorization Bearer token");
+        }
+        return Ok(AuthContext::LocalOpen);
+    };
+
+    let Some(presented) = extract_bearer_token(Some(header_val)) else {
+        bail!("invalid Authorization header: expected Bearer token");
+    };
+
+    if let Some(expected_master) = master {
+        if constant_time_eq(presented.as_bytes(), expected_master.as_bytes()) {
+            return Ok(AuthContext::Master);
+        }
+    }
+
+    let presented_sha256 = sha256_hex(presented);
+    let mut records = load_token_records(paths)?;
+
+    // Scan all stored hashes without short-circuiting so match position does not leak via timing.
+    let mut matched_idx: Option<usize> = None;
+    for (idx, rec) in records.iter().enumerate() {
+        if constant_time_eq(rec.token_sha256.as_bytes(), presented_sha256.as_bytes())
+            && matched_idx.is_none()
+        {
+            matched_idx = Some(idx);
+        }
+    }
+
+    let Some(idx) = matched_idx else {
+        bail!("invalid bearer token");
+    };
+
+    let now = Utc::now();
+    {
+        let rec = &records[idx];
+        if rec.revoked {
+            bail!("guest token has been revoked");
+        }
+        if let Some(raw_expiry) = rec.expires_at.as_deref() {
+            let Some(exp_dt) = parse_timestamp(raw_expiry) else {
+                bail!("guest token has invalid expiration timestamp");
+            };
+            if exp_dt <= now {
+                bail!("guest token has expired");
+            }
+        }
+        if rec.scopes.is_empty() {
+            bail!("guest token has no valid scopes");
+        }
+    }
+
+    let ctx = {
+        let rec = &mut records[idx];
+        rec.last_used_at = Some(now.to_rfc3339());
+        AuthContext::Guest {
+            token_id: rec.id.clone(),
+            label: rec.label.clone(),
+            scopes: rec.scopes.clone(),
+            permission: rec.permission,
+        }
+    };
+
+    // Best-effort persistence of `last_used_at` so read-only mounts never break valid auth.
+    let _ = save_token_records(paths, &records);
+
+    Ok(ctx)
+}
+
+fn master_token_from_lookup<F>(lookup: F) -> Option<String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    for key in MASTER_TOKEN_ENV_VARS {
+        if let Some(val) = lookup(key) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn is_line_separator(ch: char) -> bool {
+    matches!(ch, '\u{2028}' | '\u{2029}')
+}
+
+fn validate_label(label: &str) -> Result<String> {
+    if label
+        .chars()
+        .any(|ch| ch.is_control() || is_line_separator(ch))
+    {
+        bail!("token label must not contain NUL or control characters");
+    }
+    let trimmed = label.trim();
+    if trimmed.is_empty() {
+        bail!("token label must not be empty");
+    }
+    if trimmed.chars().count() > MAX_LABEL_CHARS {
+        bail!("token label exceeds maximum length of {MAX_LABEL_CHARS} characters");
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_single_scope(raw: &str) -> Result<String> {
+    if raw
+        .chars()
+        .any(|ch| ch.is_control() || is_line_separator(ch))
+    {
+        bail!("token scope must not contain NUL or control characters");
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("token scope must not be empty");
+    }
+    if trimmed.chars().count() > MAX_SCOPE_CHARS {
+        bail!("token scope exceeds maximum length of {MAX_SCOPE_CHARS} characters");
+    }
+    if trimmed == "." || trimmed.contains("..") || trimmed.contains('/') || trimmed.contains('\\') {
+        bail!("token scope must not contain path separators or traversal segments");
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_and_normalize_scopes(scopes: Vec<String>) -> Result<Vec<String>> {
+    if scopes.is_empty() {
+        bail!("guest token must specify at least one scope");
+    }
+    if scopes.len() > MAX_SCOPES_PER_TOKEN {
+        bail!(
+            "guest token cannot have more than {MAX_SCOPES_PER_TOKEN} scopes (got {})",
+            scopes.len()
+        );
+    }
+
+    let mut normalized = Vec::with_capacity(scopes.len());
+    let mut seen_lower = HashSet::with_capacity(scopes.len());
+
+    for raw in scopes {
+        let valid = validate_single_scope(&raw)?;
+        if seen_lower.insert(valid.to_ascii_lowercase()) {
+            normalized.push(valid);
+        }
+    }
+
+    if normalized.is_empty() {
+        bail!("guest token must specify at least one valid scope");
+    }
+    Ok(normalized)
+}
+
+fn compute_expiry(now: DateTime<Utc>, ttl_days: Option<u32>) -> Result<Option<String>> {
+    let Some(days) = ttl_days else {
+        return Ok(None);
+    };
+    if !(MIN_TTL_DAYS..=MAX_TTL_DAYS).contains(&days) {
+        bail!("ttl_days must be between {MIN_TTL_DAYS} and {MAX_TTL_DAYS}, got {days}");
+    }
+    let duration = Duration::try_days(i64::from(days))
+        .ok_or_else(|| anyhow!("ttl_days {days} is out of range"))?;
+    let expiry = now
+        .checked_add_signed(duration)
+        .ok_or_else(|| anyhow!("ttl_days {days} overflows timestamp range"))?;
+    Ok(Some(expiry.to_rfc3339()))
+}
+
+fn mint_guest_token(
+    existing: &[GuestTokenRecord],
+    label: String,
+    scopes: Vec<String>,
+    permission: TokenPermission,
+    now: DateTime<Utc>,
+    expires_at: Option<String>,
+) -> CreatedGuestToken {
+    let plaintext_token = generate_plaintext_token();
+    let token_prefix: String = plaintext_token
+        .chars()
+        .take(TOKEN_DISPLAY_PREFIX_CHARS)
+        .collect();
+    let token_sha256 = sha256_hex(&plaintext_token);
+    let id = generate_unique_token_id(existing);
+
+    let record = GuestTokenRecord {
+        id,
+        label,
+        token_prefix,
+        token_sha256,
+        scopes,
+        permission,
+        created_at: now.to_rfc3339(),
+        expires_at,
+        revoked: false,
+        last_used_at: None,
+    };
+
+    CreatedGuestToken {
+        record,
+        plaintext_token,
+    }
+}
+
+fn is_record_active(rec: &GuestTokenRecord, now: DateTime<Utc>) -> bool {
+    if rec.revoked {
+        return false;
+    }
+    if let Some(raw_expiry) = rec.expires_at.as_deref() {
+        return parse_timestamp(raw_expiry).is_some_and(|exp_dt| exp_dt > now);
+    }
+    true
+}
+
+fn generate_plaintext_token() -> String {
+    let mut bytes = [0u8; 32];
+    bytes[..16].copy_from_slice(Uuid::new_v4().as_bytes());
+    bytes[16..].copy_from_slice(Uuid::new_v4().as_bytes());
+    format!("{TOKEN_SECRET_PREFIX}{}", hex::encode(bytes))
+}
+
+fn generate_unique_token_id(existing: &[GuestTokenRecord]) -> String {
+    loop {
+        let raw = Uuid::new_v4().simple().to_string();
+        let candidate = format!("tok-{}", &raw[..TOKEN_ID_HEX_CHARS]);
+        if !existing.iter().any(|rec| rec.id == candidate) {
+            return candidate;
+        }
+    }
+}
+
+fn sha256_hex(input: &str) -> String {
+    hex::encode(Sha256::digest(input.as_bytes()))
+}
+
+fn parse_timestamp(ts: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(ts.trim())
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
+}
+
+fn load_token_records(paths: &StorePaths) -> Result<Vec<GuestTokenRecord>> {
+    let path = tokens_file(paths);
+    let meta = match std::fs::metadata(&path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => {
+            return Err(err)
+                .with_context(|| format!("failed to inspect guest token store {}", path.display()));
+        }
+    };
+
+    if !meta.is_file() {
+        bail!("guest token store is not a regular file: {}", path.display());
+    }
+    if meta.len() > MAX_TOKENS_FILE_BYTES {
+        bail!(
+            "guest token store {} exceeds maximum allowed size of {MAX_TOKENS_FILE_BYTES} bytes",
+            path.display()
+        );
+    }
+
+    let file = File::open(&path)
+        .with_context(|| format!("failed to open guest token store {}", path.display()))?;
+    let mut buf = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+    file.take(MAX_TOKENS_FILE_BYTES.saturating_add(1))
+        .read_to_end(&mut buf)
+        .with_context(|| format!("failed to read guest token store {}", path.display()))?;
+    if buf.len() as u64 > MAX_TOKENS_FILE_BYTES {
+        bail!(
+            "guest token store {} exceeds maximum allowed size of {MAX_TOKENS_FILE_BYTES} bytes",
+            path.display()
+        );
+    }
+
+    let records: Vec<GuestTokenRecord> = serde_json::from_slice(&buf)
+        .with_context(|| format!("failed to parse guest token store {}", path.display()))?;
+    Ok(records)
+}
+
+fn save_token_records(paths: &StorePaths, records: &[GuestTokenRecord]) -> Result<()> {
+    let path = tokens_file(paths);
+    let json =
+        serde_json::to_string_pretty(records).context("failed to serialize guest token store")?;
+    atomic_write(&path, json.as_bytes())
+        .with_context(|| format!("failed to persist guest token store {}", path.display()))?;
+    set_restrictive_permissions(&path)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn set_restrictive_permissions(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let perms = std::fs::Permissions::from_mode(0o600);
+    std::fs::set_permissions(path, perms)
+        .with_context(|| format!("failed to set 0600 permissions on {}", path.display()))
+}
+
+#[cfg(not(unix))]
+fn set_restrictive_permissions(_path: &Path) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn test_paths() -> (tempfile::TempDir, StorePaths) {
+        let dir = tempdir().expect("create tempdir");
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        (dir, paths)
+    }
+
+    #[test]
+    fn test_constant_time_eq() {
+        assert!(constant_time_eq(b"", b""));
+        assert!(constant_time_eq(b"pf_tok_deadbeef", b"pf_tok_deadbeef"));
+        assert!(!constant_time_eq(b"pf_tok_deadbeef", b"pf_tok_deadbeee"));
+        assert!(!constant_time_eq(b"abc", b"abc\0"));
+        assert!(!constant_time_eq(b"abc\0", b"abc"));
+        assert!(!constant_time_eq(b"short", b"much_longer_secret"));
+        assert!(!constant_time_eq(b"", b"\0"));
+    }
+
+    #[test]
+    fn test_extract_bearer_token_any_case_and_validation() {
+        assert_eq!(
+            extract_bearer_token(Some("Bearer pf_tok_abc123")),
+            Some("pf_tok_abc123")
+        );
+        assert_eq!(
+            extract_bearer_token(Some("bearer pf_tok_abc123")),
+            Some("pf_tok_abc123")
+        );
+        assert_eq!(
+            extract_bearer_token(Some("BEARER pf_tok_abc123")),
+            Some("pf_tok_abc123")
+        );
+        assert_eq!(
+            extract_bearer_token(Some("  bEaReR   pf_tok_abc123  ")),
+            Some("pf_tok_abc123")
+        );
+        assert_eq!(
+            extract_bearer_token(Some("BeArEr\tsecret-token")),
+            Some("secret-token")
+        );
+
+        assert_eq!(extract_bearer_token(None), None);
+        assert_eq!(extract_bearer_token(Some("")), None);
+        assert_eq!(extract_bearer_token(Some("Bearer")), None);
+        assert_eq!(extract_bearer_token(Some("Bearer   ")), None);
+        assert_eq!(extract_bearer_token(Some("BearerNoSpace")), None);
+        assert_eq!(extract_bearer_token(Some("Basic dXNlcjpwYXNz")), None);
+        assert_eq!(extract_bearer_token(Some("Bearer tok with space")), None);
+        assert_eq!(
+            extract_bearer_token(Some("Bearer tok\r\nX-Injected: 1")),
+            None
+        );
+        assert_eq!(extract_bearer_token(Some("Bearer tok\0nul")), None);
+        // Non-ASCII multi-byte header must never panic on slicing.
+        assert_eq!(extract_bearer_token(Some("ภาษาไทย token")), None);
+    }
+
+    #[test]
+    fn test_token_permission_serde_and_default() {
+        assert_eq!(TokenPermission::default(), TokenPermission::ReadOnly);
+        assert_eq!(
+            serde_json::to_string(&TokenPermission::ReadOnly).unwrap(),
+            "\"read_only\""
+        );
+        assert_eq!(
+            serde_json::to_string(&TokenPermission::ReadWrite).unwrap(),
+            "\"read_write\""
+        );
+        let parsed_ro: TokenPermission = serde_json::from_str("\"read_only\"").unwrap();
+        let parsed_rw: TokenPermission = serde_json::from_str("\"read_write\"").unwrap();
+        assert_eq!(parsed_ro, TokenPermission::ReadOnly);
+        assert_eq!(parsed_rw, TokenPermission::ReadWrite);
+    }
+
+    #[test]
+    fn test_auth_context_helpers() {
+        let local = AuthContext::LocalOpen;
+        assert!(!local.is_read_only());
+        assert!(local.can_write());
+        assert_eq!(local.allowed_scopes(), None);
+        assert!(local.can_access_scope("anything"));
+
+        let master = AuthContext::Master;
+        assert!(!master.is_read_only());
+        assert!(master.can_write());
+        assert_eq!(master.allowed_scopes(), None);
+        assert!(master.can_access_scope("secrets"));
+
+        let guest_ro = AuthContext::Guest {
+            token_id: "tok-0123456789ab".to_string(),
+            label: "Reader".to_string(),
+            scopes: vec!["work".to_string(), "docs".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        assert!(guest_ro.is_read_only());
+        assert!(!guest_ro.can_write());
+        assert_eq!(
+            guest_ro.allowed_scopes(),
+            Some(&["work".to_string(), "docs".to_string()][..])
+        );
+        assert!(guest_ro.can_access_scope("work"));
+        assert!(guest_ro.can_access_scope("  DOCS  "));
+        assert!(!guest_ro.can_access_scope("private"));
+        assert!(!guest_ro.can_access_scope(""));
+
+        let guest_rw = AuthContext::Guest {
+            token_id: "tok-fedcba987654".to_string(),
+            label: "Writer".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadWrite,
+        };
+        assert!(!guest_rw.is_read_only());
+        assert!(guest_rw.can_write());
+        assert!(guest_rw.can_access_scope("work"));
+        assert!(!guest_rw.can_access_scope("docs"));
+    }
+
+    #[test]
+    fn test_create_guest_token_csprng_and_no_plaintext_on_disk() {
+        let (_dir, paths) = test_paths();
+
+        let first = create_guest_token(
+            &paths,
+            "CI Reader",
+            vec!["work".to_string(), "docs".to_string()],
+            TokenPermission::ReadOnly,
+            Some(30),
+        )
+        .expect("create first token");
+
+        let second = create_guest_token(
+            &paths,
+            "Partner Agent",
+            vec!["work".to_string()],
+            TokenPermission::ReadWrite,
+            None,
+        )
+        .expect("create second token");
+
+        // Plaintext tokens are CSPRNG-unique, prefixed with `pf_tok_` + 64 lowercase hex chars.
+        assert_ne!(first.plaintext_token, second.plaintext_token);
+        assert_ne!(first.record.id, second.record.id);
+        assert!(first.plaintext_token.starts_with(TOKEN_SECRET_PREFIX));
+        assert_eq!(first.plaintext_token.len(), TOKEN_SECRET_PREFIX.len() + 64);
+        assert!(first.plaintext_token[TOKEN_SECRET_PREFIX.len()..]
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+
+        // Record metadata integrity.
+        assert!(first.record.id.starts_with("tok-"));
+        assert_eq!(first.record.id.len(), 4 + TOKEN_ID_HEX_CHARS);
+        assert_eq!(first.record.token_prefix.len(), TOKEN_DISPLAY_PREFIX_CHARS);
+        assert!(first.plaintext_token.starts_with(&first.record.token_prefix));
+        assert_eq!(first.record.token_sha256.len(), 64);
+        assert_eq!(
+            first.record.token_sha256,
+            sha256_hex(&first.plaintext_token)
+        );
+        assert!(first.record.expires_at.is_some());
+        assert!(second.record.expires_at.is_none());
+        assert!(!first.record.revoked);
+
+        // Plaintext secret must NEVER appear on disk in `tokens.json`.
+        let store_path = tokens_file(&paths);
+        let raw_on_disk = std::fs::read_to_string(&store_path).expect("read tokens.json");
+        assert!(!raw_on_disk.contains(&first.plaintext_token));
+        assert!(!raw_on_disk.contains(&second.plaintext_token));
+        assert!(raw_on_disk.contains(&first.record.token_sha256));
+        assert!(raw_on_disk.contains(&second.record.token_sha256));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&store_path)
+                .expect("stat tokens.json")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let listed = list_guest_tokens(&paths).expect("list tokens");
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].id, first.record.id);
+        assert_eq!(listed[1].id, second.record.id);
+    }
+
+    #[test]
+    fn test_create_guest_token_validation_and_normalization() {
+        let (_dir, paths) = test_paths();
+
+        // Label validation.
+        assert!(create_guest_token(
+            &paths,
+            "   ",
+            vec!["work".to_string()],
+            TokenPermission::ReadOnly,
+            None
+        )
+        .is_err());
+        assert!(create_guest_token(
+            &paths,
+            &"a".repeat(MAX_LABEL_CHARS + 1),
+            vec!["work".to_string()],
+            TokenPermission::ReadOnly,
+            None
+        )
+        .is_err());
+        assert!(create_guest_token(
+            &paths,
+            "bad\0label",
+            vec!["work".to_string()],
+            TokenPermission::ReadOnly,
+            None
+        )
+        .is_err());
+        assert!(create_guest_token(
+            &paths,
+            "bad\nlabel",
+            vec!["work".to_string()],
+            TokenPermission::ReadOnly,
+            None
+        )
+        .is_err());
+
+        // Scopes validation.
+        assert!(create_guest_token(&paths, "ok", vec![], TokenPermission::ReadOnly, None).is_err());
+        let too_many: Vec<String> = (0..=MAX_SCOPES_PER_TOKEN)
+            .map(|i| format!("scope-{i}"))
+            .collect();
+        assert!(
+            create_guest_token(&paths, "ok", too_many, TokenPermission::ReadOnly, None).is_err()
+        );
+        for bad_scope in [
+            "",
+            "   ",
+            ".",
+            "..",
+            "a..b",
+            "a/b",
+            "a\\b",
+            "scope\0nul",
+            "scope\tctrl",
+        ] {
+            assert!(
+                create_guest_token(
+                    &paths,
+                    "ok",
+                    vec![bad_scope.to_string()],
+                    TokenPermission::ReadOnly,
+                    None
+                )
+                .is_err(),
+                "expected scope {bad_scope:?} to be rejected"
+            );
+        }
+
+        // TTL validation.
+        assert!(create_guest_token(
+            &paths,
+            "ok",
+            vec!["work".to_string()],
+            TokenPermission::ReadOnly,
+            Some(0)
+        )
+        .is_err());
+        assert!(create_guest_token(
+            &paths,
+            "ok",
+            vec!["work".to_string()],
+            TokenPermission::ReadOnly,
+            Some(MAX_TTL_DAYS + 1)
+        )
+        .is_err());
+
+        // Valid edge TTLs and scope deduplication/trimming.
+        let created = create_guest_token(
+            &paths,
+            "  Trimmed Label  ",
+            vec![
+                "  work  ".to_string(),
+                "WORK".to_string(),
+                "research".to_string(),
+            ],
+            TokenPermission::ReadOnly,
+            Some(MAX_TTL_DAYS),
+        )
+        .expect("valid token with max ttl");
+        assert_eq!(created.record.label, "Trimmed Label");
+        assert_eq!(created.record.scopes, vec!["work", "research"]);
+        assert!(created.record.expires_at.is_some());
+    }
+
+    #[test]
+    fn test_master_token_env_precedence() {
+        let none = master_token_from_lookup(|_| None);
+        assert_eq!(none, None);
+
+        let fallback = master_token_from_lookup(|key| match key {
+            "PANYAFORGE_TOKEN" => Some("   ".to_string()),
+            "NOSEKNOWS_TOKEN" => Some("  nk-secret  ".to_string()),
+            "DATA_FACTORY_TOKEN" => Some("df-secret".to_string()),
+            _ => None,
+        });
+        assert_eq!(fallback.as_deref(), Some("nk-secret"));
+
+        let primary = master_token_from_lookup(|key| match key {
+            "PANYAFORGE_TOKEN" => Some("pf-secret".to_string()),
+            "NOSEKNOWS_TOKEN" => Some("nk-secret".to_string()),
+            "DATA_FACTORY_TOKEN" => Some("df-secret".to_string()),
+            _ => None,
+        });
+        assert_eq!(primary.as_deref(), Some("pf-secret"));
+
+        let legacy = master_token_from_lookup(|key| match key {
+            "DATA_FACTORY_TOKEN" => Some("df-secret".to_string()),
+            _ => None,
+        });
+        assert_eq!(legacy.as_deref(), Some("df-secret"));
+    }
+
+    #[test]
+    fn test_authenticate_master_vs_guest_read_only_and_read_write() {
+        let (_dir, paths) = test_paths();
+
+        let ro = create_guest_token(
+            &paths,
+            "RO Guest",
+            vec!["docs".to_string()],
+            TokenPermission::ReadOnly,
+            Some(7),
+        )
+        .expect("create ro token");
+        let rw = create_guest_token(
+            &paths,
+            "RW Guest",
+            vec!["work".to_string(), "docs".to_string()],
+            TokenPermission::ReadWrite,
+            None,
+        )
+        .expect("create rw token");
+
+        // Localhost open mode when no master token and !require_auth and no header.
+        let open_ctx = authenticate_request_with_master(&paths, None, false, None)
+            .expect("local open auth");
+        assert_eq!(open_ctx, AuthContext::LocalOpen);
+
+        // Guest token still authenticates on localhost when Bearer header IS supplied.
+        let ro_header = format!("bEaReR {}", ro.plaintext_token);
+        let local_guest =
+            authenticate_request_with_master(&paths, Some(&ro_header), false, None)
+                .expect("guest auth on localhost");
+        assert_eq!(
+            local_guest,
+            AuthContext::Guest {
+                token_id: ro.record.id.clone(),
+                label: "RO Guest".to_string(),
+                scopes: vec!["docs".to_string()],
+                permission: TokenPermission::ReadOnly,
+            }
+        );
+        assert!(local_guest.is_read_only());
+        assert!(!local_guest.can_write());
+
+        // `last_used_at` should now be recorded for the used token.
+        let after_use = list_guest_tokens(&paths).expect("list after use");
+        let ro_persisted = after_use
+            .iter()
+            .find(|r| r.id == ro.record.id)
+            .expect("ro token persisted");
+        assert!(ro_persisted.last_used_at.is_some());
+
+        // Master token configured -> missing header rejected, master succeeds, guest RW succeeds.
+        assert!(authenticate_request_with_master(&paths, None, false, Some("master-key")).is_err());
+        assert!(authenticate_request_with_master(&paths, None, true, None).is_err());
+        assert!(authenticate_request_with_master(
+            &paths,
+            Some("Bearer wrong-token"),
+            false,
+            Some("master-key")
+        )
+        .is_err());
+
+        let master_ctx = authenticate_request_with_master(
+            &paths,
+            Some("bearer master-key"),
+            true,
+            Some("master-key"),
+        )
+        .expect("master auth");
+        assert_eq!(master_ctx, AuthContext::Master);
+        assert!(master_ctx.can_write());
+        assert_eq!(master_ctx.allowed_scopes(), None);
+
+        let rw_header = format!("Bearer {}", rw.plaintext_token);
+        let rw_ctx = authenticate_request_with_master(
+            &paths,
+            Some(&rw_header),
+            true,
+            Some("master-key"),
+        )
+        .expect("rw guest auth");
+        assert_eq!(
+            rw_ctx,
+            AuthContext::Guest {
+                token_id: rw.record.id,
+                label: "RW Guest".to_string(),
+                scopes: vec!["work".to_string(), "docs".to_string()],
+                permission: TokenPermission::ReadWrite,
+            }
+        );
+        assert!(!rw_ctx.is_read_only());
+        assert!(rw_ctx.can_write());
+    }
+
+    #[test]
+    fn test_authenticate_rejects_revoked_token_by_id_and_label() {
+        let (_dir, paths) = test_paths();
+
+        let tok_a = create_guest_token(
+            &paths,
+            "Token Alpha",
+            vec!["work".to_string()],
+            TokenPermission::ReadOnly,
+            None,
+        )
+        .expect("create tok_a");
+        let tok_b = create_guest_token(
+            &paths,
+            "Token Beta",
+            vec!["work".to_string()],
+            TokenPermission::ReadWrite,
+            None,
+        )
+        .expect("create tok_b");
+
+        assert!(revoke_guest_token(&paths, &tok_a.record.id).expect("revoke by id"));
+        assert!(!revoke_guest_token(&paths, &tok_a.record.id).expect("second revoke idempotent"));
+        assert!(revoke_guest_token(&paths, "token beta").expect("revoke by label"));
+        assert!(!revoke_guest_token(&paths, "does-not-exist").expect("unknown revoke"));
+
+        let header_a = format!("Bearer {}", tok_a.plaintext_token);
+        let err_a = authenticate_request_with_master(&paths, Some(&header_a), true, None)
+            .expect_err("revoked tok_a rejected");
+        assert!(err_a.to_string().contains("revoked"));
+
+        let header_b = format!("Bearer {}", tok_b.plaintext_token);
+        let err_b = authenticate_request_with_master(&paths, Some(&header_b), true, None)
+            .expect_err("revoked tok_b rejected");
+        assert!(err_b.to_string().contains("revoked"));
+    }
+
+    #[test]
+    fn test_authenticate_rejects_expired_and_invalid_expiry_tokens() {
+        let (_dir, paths) = test_paths();
+
+        let expired_tok = create_guest_token(
+            &paths,
+            "Expired Guest",
+            vec!["work".to_string()],
+            TokenPermission::ReadOnly,
+            Some(1),
+        )
+        .expect("create expired candidate");
+
+        let corrupt_tok = create_guest_token(
+            &paths,
+            "Corrupt Expiry Guest",
+            vec!["work".to_string()],
+            TokenPermission::ReadOnly,
+            Some(1),
+        )
+        .expect("create corrupt candidate");
+
+        let active_tok = create_guest_token(
+            &paths,
+            "Active Guest",
+            vec!["work".to_string()],
+            TokenPermission::ReadOnly,
+            Some(5),
+        )
+        .expect("create active token");
+
+        // Mutate persisted records to simulate past expiration and corrupted timestamp.
+        let mut records = list_guest_tokens(&paths).expect("load records");
+        for rec in &mut records {
+            if rec.id == expired_tok.record.id {
+                rec.expires_at = Some((Utc::now() - Duration::minutes(5)).to_rfc3339());
+            } else if rec.id == corrupt_tok.record.id {
+                rec.expires_at = Some("not-a-valid-rfc3339".to_string());
+            }
+        }
+        save_token_records(&paths, &records).expect("save mutated records");
+
+        let expired_hdr = format!("Bearer {}", expired_tok.plaintext_token);
+        let exp_err = authenticate_request_with_master(&paths, Some(&expired_hdr), true, None)
+            .expect_err("expired token rejected");
+        assert!(exp_err.to_string().contains("expired"));
+
+        let corrupt_hdr = format!("Bearer {}", corrupt_tok.plaintext_token);
+        let corrupt_err = authenticate_request_with_master(&paths, Some(&corrupt_hdr), true, None)
+            .expect_err("corrupt expiry fails closed");
+        assert!(corrupt_err.to_string().contains("expiration"));
+
+        let active_hdr = format!("Bearer {}", active_tok.plaintext_token);
+        let ok = authenticate_request_with_master(&paths, Some(&active_hdr), true, None)
+            .expect("active future token succeeds");
+        assert!(matches!(ok, AuthContext::Guest { .. }));
+    }
+
+    #[test]
+    fn test_narrow_scopes_and_cross_scope_rejection() {
+        let allowed = ["work".to_string(), "docs".to_string()];
+
+        // Unrestricted caller (`allowed == None`).
+        assert_eq!(narrow_scopes(None, None).expect("unrestricted none"), None);
+        assert_eq!(
+            narrow_scopes(Some("   "), None).expect("unrestricted blank"),
+            None
+        );
+        assert_eq!(
+            narrow_scopes(Some("finance"), None).expect("unrestricted requested"),
+            Some(vec!["finance".to_string()])
+        );
+        assert!(narrow_scopes(Some("../escape"), None).is_err());
+
+        // Scoped guest omitting scope -> narrowed to full allowlist.
+        assert_eq!(
+            narrow_scopes(None, Some(&allowed)).expect("guest omitted scope"),
+            Some(vec!["work".to_string(), "docs".to_string()])
+        );
+        assert_eq!(
+            narrow_scopes(Some("  "), Some(&allowed)).expect("guest blank scope"),
+            Some(vec!["work".to_string(), "docs".to_string()])
+        );
+
+        // Scoped guest requesting an allowed scope (exact and case-insensitive).
+        assert_eq!(
+            narrow_scopes(Some("docs"), Some(&allowed)).expect("guest exact allowed"),
+            Some(vec!["docs".to_string()])
+        );
+        assert_eq!(
+            narrow_scopes(Some("  WORK "), Some(&allowed)).expect("guest case-insensitive allowed"),
+            Some(vec!["work".to_string()])
+        );
+
+        // Scoped guest requesting a scope outside allowlist -> forbidden.
+        let err = narrow_scopes(Some("private"), Some(&allowed))
+            .expect_err("cross-scope access must fail");
+        assert!(err.to_string().contains("forbidden scope"));
+
+        // Empty allowlist always fails closed.
+        let empty: [String; 0] = [];
+        let empty_err =
+            narrow_scopes(None, Some(&empty)).expect_err("empty allowlist must fail closed");
+        assert!(empty_err.to_string().contains("forbidden scope"));
+    }
+
+    #[test]
+    fn test_active_guest_tokens_count_excludes_revoked_expired_and_corrupt() {
+        let (_dir, paths) = test_paths();
+
+        // Missing tokens.json returns 0.
+        assert_eq!(active_guest_tokens_count(&paths), 0);
+
+        let _active_no_exp = create_guest_token(
+            &paths,
+            "Active Forever",
+            vec!["work".to_string()],
+            TokenPermission::ReadOnly,
+            None,
+        )
+        .expect("create active no expiry");
+        let _active_future = create_guest_token(
+            &paths,
+            "Active Future",
+            vec!["docs".to_string()],
+            TokenPermission::ReadWrite,
+            Some(10),
+        )
+        .expect("create active future");
+        let to_revoke = create_guest_token(
+            &paths,
+            "Revoked Guest",
+            vec!["work".to_string()],
+            TokenPermission::ReadOnly,
+            None,
+        )
+        .expect("create revoked candidate");
+        let to_expire = create_guest_token(
+            &paths,
+            "Expired Guest",
+            vec!["work".to_string()],
+            TokenPermission::ReadOnly,
+            Some(1),
+        )
+        .expect("create expired candidate");
+        let to_corrupt_exp = create_guest_token(
+            &paths,
+            "Corrupt Expiry",
+            vec!["work".to_string()],
+            TokenPermission::ReadOnly,
+            Some(1),
+        )
+        .expect("create corrupt expiry candidate");
+
+        assert!(revoke_guest_token(&paths, &to_revoke.record.id).expect("revoke token"));
+
+        let mut records = list_guest_tokens(&paths).expect("load records");
+        for rec in &mut records {
+            if rec.id == to_expire.record.id {
+                rec.expires_at = Some((Utc::now() - Duration::minutes(10)).to_rfc3339());
+            } else if rec.id == to_corrupt_exp.record.id {
+                rec.expires_at = Some("not-a-timestamp".to_string());
+            }
+        }
+        save_token_records(&paths, &records).expect("save mutated records");
+
+        // Only the 2 non-revoked, non-expired tokens count as active.
+        assert_eq!(active_guest_tokens_count(&paths), 2);
+
+        // Corrupt tokens.json returns 0 safely.
+        std::fs::write(tokens_file(&paths), b"{corrupt json").expect("write corrupt tokens.json");
+        assert_eq!(active_guest_tokens_count(&paths), 0);
+    }
+
+    #[test]
+    fn test_record_token_usage_updates_only_non_revoked_tokens() {
+        let (_dir, paths) = test_paths();
+
+        // Missing store or empty token_id returns Ok(false) without creating tokens.json.
+        assert!(!record_token_usage(&paths, "tok-doesnotexist").expect("missing store"));
+        assert!(!record_token_usage(&paths, "   ").expect("blank id"));
+        assert!(!tokens_file(&paths).exists());
+
+        let active = create_guest_token(
+            &paths,
+            "Usage Active",
+            vec!["work".to_string()],
+            TokenPermission::ReadOnly,
+            None,
+        )
+        .expect("create active token");
+        let revoked = create_guest_token(
+            &paths,
+            "Usage Revoked",
+            vec!["work".to_string()],
+            TokenPermission::ReadOnly,
+            None,
+        )
+        .expect("create revoked token");
+
+        assert!(active.record.last_used_at.is_none());
+        assert!(record_token_usage(&paths, &active.record.id).expect("record active usage"));
+
+        let after_active = list_guest_tokens(&paths).expect("list after active usage");
+        let active_rec = after_active
+            .iter()
+            .find(|r| r.id == active.record.id)
+            .expect("active record exists");
+        let ts = active_rec
+            .last_used_at
+            .as_deref()
+            .expect("last_used_at populated");
+        assert!(parse_timestamp(ts).is_some());
+
+        // Revoked and unknown tokens must return Ok(false) without rewriting tokens.json.
+        assert!(revoke_guest_token(&paths, &revoked.record.id).expect("revoke token"));
+        let before_raw = std::fs::read_to_string(tokens_file(&paths)).expect("read tokens.json");
+
+        assert!(!record_token_usage(&paths, &revoked.record.id).expect("revoked usage ignored"));
+        assert!(!record_token_usage(&paths, "tok-unknown00000").expect("unknown usage ignored"));
+
+        let after_raw = std::fs::read_to_string(tokens_file(&paths)).expect("re-read tokens.json");
+        assert_eq!(before_raw, after_raw);
+    }
+
+    #[test]
+    fn test_rotate_guest_token_revokes_old_and_preserves_scopes_and_expiry() {
+        let (_dir, paths) = test_paths();
+
+        let original = create_guest_token(
+            &paths,
+            "VPS Sync",
+            vec!["work".to_string(), "docs".to_string()],
+            TokenPermission::ReadWrite,
+            Some(14),
+        )
+        .expect("create original token");
+
+        // Rotate by exact token ID.
+        let rotated_1 = rotate_guest_token(&paths, &original.record.id).expect("rotate by id");
+        assert_ne!(rotated_1.record.id, original.record.id);
+        assert_ne!(rotated_1.plaintext_token, original.plaintext_token);
+        assert_ne!(rotated_1.record.token_sha256, original.record.token_sha256);
+        assert!(rotated_1.plaintext_token.starts_with(TOKEN_SECRET_PREFIX));
+        assert_eq!(
+            rotated_1.plaintext_token.len(),
+            TOKEN_SECRET_PREFIX.len() + 64
+        );
+        assert_eq!(rotated_1.record.label, "VPS Sync");
+        assert_eq!(
+            rotated_1.record.scopes,
+            vec!["work".to_string(), "docs".to_string()]
+        );
+        assert_eq!(rotated_1.record.permission, TokenPermission::ReadWrite);
+        assert_eq!(rotated_1.record.expires_at, original.record.expires_at);
+        assert!(!rotated_1.record.revoked);
+        assert!(rotated_1.record.last_used_at.is_none());
+        assert_eq!(active_guest_tokens_count(&paths), 1);
+
+        // Old token is rejected as revoked; new token authenticates with identical scopes.
+        let old_hdr = format!("Bearer {}", original.plaintext_token);
+        let old_err = authenticate_request_with_master(&paths, Some(&old_hdr), true, None)
+            .expect_err("old rotated token must be rejected");
+        assert!(old_err.to_string().contains("revoked"));
+
+        let new_hdr = format!("Bearer {}", rotated_1.plaintext_token);
+        let new_ctx = authenticate_request_with_master(&paths, Some(&new_hdr), true, None)
+            .expect("new rotated token must authenticate");
+        assert_eq!(
+            new_ctx,
+            AuthContext::Guest {
+                token_id: rotated_1.record.id.clone(),
+                label: "VPS Sync".to_string(),
+                scopes: vec!["work".to_string(), "docs".to_string()],
+                permission: TokenPermission::ReadWrite,
+            }
+        );
+
+        // Plaintext secrets never appear on disk and file permissions stay 0o600 on Unix.
+        let store_path = tokens_file(&paths);
+        let raw_on_disk = std::fs::read_to_string(&store_path).expect("read tokens.json");
+        assert!(!raw_on_disk.contains(&original.plaintext_token));
+        assert!(!raw_on_disk.contains(&rotated_1.plaintext_token));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&store_path)
+                .expect("stat tokens.json")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // Rotating again by case-insensitive label skips the revoked original and rotates rotated_1.
+        let rotated_2 = rotate_guest_token(&paths, "vps sync").expect("rotate by label");
+        assert_ne!(rotated_2.record.id, rotated_1.record.id);
+        assert_eq!(rotated_2.record.expires_at, original.record.expires_at);
+        assert_eq!(active_guest_tokens_count(&paths), 1);
+
+        let r1_hdr = format!("Bearer {}", rotated_1.plaintext_token);
+        assert!(authenticate_request_with_master(&paths, Some(&r1_hdr), true, None).is_err());
+
+        let r2_hdr = format!("Bearer {}", rotated_2.plaintext_token);
+        let r2_ctx = authenticate_request_with_master(&paths, Some(&r2_hdr), true, None)
+            .expect("second rotated token authenticates");
+        assert_eq!(
+            r2_ctx,
+            AuthContext::Guest {
+                token_id: rotated_2.record.id,
+                label: "VPS Sync".to_string(),
+                scopes: vec!["work".to_string(), "docs".to_string()],
+                permission: TokenPermission::ReadWrite,
+            }
+        );
+
+        // Rotating revoked, expired, unknown, or blank targets fails cleanly.
+        assert!(rotate_guest_token(&paths, &original.record.id).is_err());
+        assert!(rotate_guest_token(&paths, "unknown-label").is_err());
+        assert!(rotate_guest_token(&paths, "   ").is_err());
+
+        let expired = create_guest_token(
+            &paths,
+            "Expired Rotate",
+            vec!["work".to_string()],
+            TokenPermission::ReadOnly,
+            Some(1),
+        )
+        .expect("create expired candidate");
+        let mut records = list_guest_tokens(&paths).expect("load records");
+        for rec in &mut records {
+            if rec.id == expired.record.id {
+                rec.expires_at = Some((Utc::now() - Duration::minutes(5)).to_rfc3339());
+            }
+        }
+        save_token_records(&paths, &records).expect("save expired record");
+        assert!(rotate_guest_token(&paths, &expired.record.id).is_err());
+    }
+
+    #[test]
+    fn test_format_vps_client_snippet() {
+        let basic = format_vps_client_snippet("https://brain.example.com/", "<YOUR_TOKEN>");
+        assert_eq!(basic["mcpServers"]["panyaforge"]["type"], "http");
+        assert_eq!(
+            basic["mcpServers"]["panyaforge"]["url"],
+            "https://brain.example.com/mcp"
+        );
+        assert_eq!(
+            basic["mcpServers"]["panyaforge"]["headers"]["Authorization"],
+            "Bearer <YOUR_TOKEN>"
+        );
+
+        // Existing /mcp suffix is not duplicated.
+        let with_mcp =
+            format_vps_client_snippet("  https://brain.example.com:8443/mcp/  ", "pf_tok_demo");
+        assert_eq!(
+            with_mcp["mcpServers"]["panyaforge"]["url"],
+            "https://brain.example.com:8443/mcp"
+        );
+        assert_eq!(
+            with_mcp["mcpServers"]["panyaforge"]["headers"]["Authorization"],
+            "Bearer pf_tok_demo"
+        );
+
+        // Blank inputs fall back to safe non-secret placeholders.
+        let defaults = format_vps_client_snippet("   ", "   ");
+        assert_eq!(
+            defaults["mcpServers"]["panyaforge"]["url"],
+            "https://your-vps.example.com/mcp"
+        );
+        assert_eq!(
+            defaults["mcpServers"]["panyaforge"]["headers"]["Authorization"],
+            "Bearer <YOUR_PANYAFORGE_TOKEN>"
+        );
+    }
+}

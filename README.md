@@ -294,6 +294,8 @@ python3 test_factory.py
 
 ## Privacy & Security · ความเป็นส่วนตัวและความปลอดภัย
 
+### ความเป็นส่วนตัว
+
 - **Local-first by design:** Your store lives outside this repository (`~/.data-factory`, configurable via `DATA_FACTORY_HOME`) and is never uploaded.
 - **Loopback & SSRF defense:** `panyaforge serve` binds to `127.0.0.1` with strict localhost `Origin` / CSRF guards, security headers (`nosniff`, `DENY`, `no-referrer`), and SSRF validation on upstream OpenAI proxy URLs.
 - **Defense in depth:** Common secret shapes (API keys, bearer tokens, JWTs, private keys) and configurable PII patterns are scrubbed across ingest, Second Brain exports, MCP resources, and dataset synthesis. Always audit sensitive corpora before publishing trained weights.

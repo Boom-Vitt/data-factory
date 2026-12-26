@@ -212,10 +212,83 @@ pub fn search_graph_entities(
     Ok(graph::search_entities(&snapshot, query, entity_type, limit))
 }
 
+fn load_or_build_graph_scoped(
+    paths: &StorePaths,
+    allowed_scopes: Option<&[String]>,
+) -> Result<KnowledgeGraphSnapshot> {
+    let snapshot = load_or_build_graph(paths)?;
+    let Some(scopes) = allowed_scopes else {
+        return Ok(snapshot);
+    };
+    let chunks = load_chunks(paths)?;
+    Ok(search::filter_snapshot_by_scopes(&snapshot, &chunks, scopes))
+}
+
+/// Loads the persisted knowledge graph snapshot if present and, when
+/// `allowed_scopes` is `Some`, narrows it fail-closed via
+/// [`search::filter_snapshot_by_scopes`] using corpus chunks.
+pub fn load_graph_snapshot_scoped(
+    paths: &StorePaths,
+    allowed_scopes: Option<&[String]>,
+) -> Result<Option<KnowledgeGraphSnapshot>> {
+    let Some(snapshot) = graph::load_graph(paths)? else {
+        return Ok(None);
+    };
+    let Some(scopes) = allowed_scopes else {
+        return Ok(Some(snapshot));
+    };
+    let chunks = load_chunks(paths)?;
+    Ok(Some(search::filter_snapshot_by_scopes(
+        &snapshot, &chunks, scopes,
+    )))
+}
+
+/// Executes a scope-narrowed GraphRAG query against the knowledge graph store,
+/// delegating fail-closed scope enforcement and mode dispatch to
+/// [`search::query_graph_scoped`].
+pub fn query_graph_scoped_from_store(
+    paths: &StorePaths,
+    req: &GraphQueryRequest,
+    allowed_scopes: Option<&[String]>,
+) -> Result<GraphQueryResponse> {
+    let snapshot = load_or_build_graph(paths)?;
+    let chunks = load_chunks(paths)?;
+    search::query_graph_scoped(paths, &snapshot, &chunks, req, allowed_scopes)
+}
+
+/// Searches knowledge graph entities matching `query` with an optional
+/// `entity_type` filter strictly inside the scope-narrowed snapshot when
+/// `allowed_scopes` is `Some`.
+pub fn search_graph_entities_scoped(
+    paths: &StorePaths,
+    query: &str,
+    entity_type: Option<EntityType>,
+    limit: usize,
+    allowed_scopes: Option<&[String]>,
+) -> Result<Vec<GraphEntity>> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let snapshot = load_or_build_graph_scoped(paths, allowed_scopes)?;
+    Ok(graph::search_entities(&snapshot, query, entity_type, limit))
+}
+
+/// Exports up to `max_nodes` entities and their induced edges as a Mermaid
+/// flowchart diagram strictly from the scope-narrowed snapshot when
+/// `allowed_scopes` is `Some`.
+pub fn export_graph_mermaid_scoped(
+    paths: &StorePaths,
+    max_nodes: usize,
+    allowed_scopes: Option<&[String]>,
+) -> Result<String> {
+    let snapshot = load_or_build_graph_scoped(paths, allowed_scopes)?;
+    Ok(graph::export_mermaid(&snapshot, max_nodes))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::brain::types::GraphClaim;
+    use crate::brain::types::{BrainChunk, BrainDocKind, GraphClaim};
     use tempfile::tempdir;
 
     fn sample_entity(
@@ -668,5 +741,464 @@ mod tests {
         let missing =
             search_graph_entities(&paths, "NonExistentEntityZzz999", None, 10).unwrap();
         assert!(missing.is_empty());
+    }
+
+    fn sample_scoped_chunk(id: &str, doc_id: &str, namespace: &str, text: &str) -> BrainChunk {
+        BrainChunk {
+            id: id.to_string(),
+            doc_id: doc_id.to_string(),
+            doc_title: format!("{namespace} doc"),
+            kind: BrainDocKind::Markdown,
+            namespace: namespace.to_string(),
+            source: "unit-test".to_string(),
+            source_path: None,
+            section: "overview".to_string(),
+            chunk_index: 0,
+            total_chunks: 1,
+            text: text.to_string(),
+            token_estimate: 16,
+            char_start: 0,
+            char_end: text.len(),
+            tags: Vec::new(),
+            created_at: "2026-01-02T00:00:00Z".to_string(),
+            content_hash: format!("hash-{id}"),
+        }
+    }
+
+    fn write_test_chunks(paths: &StorePaths, chunks: &[BrainChunk]) {
+        paths.ensure_dirs().unwrap();
+        let mut lines = String::new();
+        for chunk in chunks {
+            lines.push_str(&serde_json::to_string(chunk).unwrap());
+            lines.push('\n');
+        }
+        std::fs::write(crate::brain::ingest::chunks_file(paths), lines).unwrap();
+    }
+
+    fn seed_multi_scope_store(paths: &StorePaths) {
+        let chunks = [
+            sample_scoped_chunk(
+                "chunk-alpha-1",
+                "doc-alpha-1",
+                "alpha",
+                "AlphaGateway routes traffic to SharedRouter for team alpha.",
+            ),
+            sample_scoped_chunk(
+                "chunk-beta-1",
+                "doc-beta-1",
+                "beta",
+                "BetaVault protects SecretKeyBeta and connects to SharedRouter.",
+            ),
+        ];
+        write_test_chunks(paths, &chunks);
+
+        let mut e_alpha = sample_entity("e-alpha", "AlphaGateway", EntityType::Project, 0.35, 2);
+        e_alpha.namespaces = vec!["alpha".to_string()];
+        e_alpha.source_doc_ids = vec!["doc-alpha-1".to_string()];
+        e_alpha.source_chunk_ids = vec!["chunk-alpha-1".to_string()];
+
+        let mut e_shared = sample_entity("e-shared", "SharedRouter", EntityType::Tool, 0.30, 2);
+        e_shared.namespaces = vec!["alpha".to_string(), "beta".to_string()];
+        e_shared.source_doc_ids = vec!["doc-alpha-1".to_string(), "doc-beta-1".to_string()];
+        e_shared.source_chunk_ids = vec!["chunk-alpha-1".to_string(), "chunk-beta-1".to_string()];
+
+        let mut e_beta = sample_entity("e-beta", "BetaVault", EntityType::Project, 0.25, 2);
+        e_beta.namespaces = vec!["beta".to_string()];
+        e_beta.source_doc_ids = vec!["doc-beta-1".to_string()];
+        e_beta.source_chunk_ids = vec!["chunk-beta-1".to_string()];
+
+        let mut e_secret =
+            sample_entity("e-secret", "SecretKeyBeta", EntityType::Concept, 0.10, 1);
+        e_secret.namespaces = vec!["beta".to_string()];
+        e_secret.source_doc_ids = vec!["doc-beta-1".to_string()];
+        e_secret.source_chunk_ids = vec!["chunk-beta-1".to_string()];
+
+        let mut edge_alpha = sample_edge("edge-alpha", "e-alpha", "e-shared", "routes_to");
+        edge_alpha.source_chunk_ids = vec!["chunk-alpha-1".to_string()];
+
+        let mut edge_beta = sample_edge("edge-beta", "e-beta", "e-shared", "connects_to");
+        edge_beta.source_chunk_ids = vec!["chunk-beta-1".to_string()];
+
+        let mut edge_secret = sample_edge("edge-secret", "e-beta", "e-secret", "protects");
+        edge_secret.source_chunk_ids = vec!["chunk-beta-1".to_string()];
+
+        let mut edge_cross = sample_edge("edge-cross", "e-alpha", "e-beta", "leaks_across");
+        edge_cross.source_chunk_ids =
+            vec!["chunk-alpha-1".to_string(), "chunk-beta-1".to_string()];
+
+        let mut snapshot = KnowledgeGraphSnapshot {
+            version: 1,
+            built_at: "2026-01-02T00:00:00Z".to_string(),
+            entities: vec![e_alpha, e_shared, e_beta, e_secret],
+            edges: vec![edge_alpha, edge_beta, edge_secret, edge_cross],
+            claims: vec![
+                GraphClaim {
+                    id: "claim-alpha".to_string(),
+                    subject_id: "e-alpha".to_string(),
+                    predicate: "routes".to_string(),
+                    object_text: "AlphaGateway routes to SharedRouter".to_string(),
+                    confidence: 0.9,
+                    source_chunk_id: "chunk-alpha-1".to_string(),
+                    timestamp: "2026-01-02T00:00:00Z".to_string(),
+                },
+                GraphClaim {
+                    id: "claim-beta".to_string(),
+                    subject_id: "e-beta".to_string(),
+                    predicate: "protects".to_string(),
+                    object_text: "BetaVault protects SecretKeyBeta".to_string(),
+                    confidence: 0.9,
+                    source_chunk_id: "chunk-beta-1".to_string(),
+                    timestamp: "2026-01-02T00:00:00Z".to_string(),
+                },
+            ],
+            communities: Vec::new(),
+        };
+        community::detect_and_summarize_communities(&mut snapshot, DEFAULT_COMMUNITY_ITERATIONS);
+        graph::save_graph(paths, &snapshot).unwrap();
+    }
+
+    #[test]
+    fn test_load_graph_snapshot_scoped_prevents_cross_scope_leakage() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        let alpha_scope = ["alpha".to_string()];
+        let empty_scopes: &[String] = &[];
+        let unknown_scope = ["nonexistent".to_string()];
+
+        assert!(load_graph_snapshot_scoped(&paths, None).unwrap().is_none());
+        assert!(load_graph_snapshot_scoped(&paths, Some(alpha_scope.as_slice()))
+            .unwrap()
+            .is_none());
+
+        seed_multi_scope_store(&paths);
+
+        let full = load_graph_snapshot_scoped(&paths, None).unwrap().unwrap();
+        assert_eq!(full.entities.len(), 4);
+        assert_eq!(full.edges.len(), 4);
+        assert_eq!(full.claims.len(), 2);
+
+        let scoped = load_graph_snapshot_scoped(&paths, Some(alpha_scope.as_slice()))
+            .unwrap()
+            .unwrap();
+        let entity_ids: Vec<&str> = scoped.entities.iter().map(|e| e.id.as_str()).collect();
+        assert!(entity_ids.contains(&"e-alpha"));
+        assert!(entity_ids.contains(&"e-shared"));
+        assert!(!entity_ids.contains(&"e-beta"));
+        assert!(!entity_ids.contains(&"e-secret"));
+
+        let shared = scoped
+            .entities
+            .iter()
+            .find(|e| e.id == "e-shared")
+            .unwrap();
+        assert_eq!(shared.namespaces, ["alpha"]);
+        assert_eq!(shared.source_doc_ids, ["doc-alpha-1"]);
+        assert_eq!(shared.source_chunk_ids, ["chunk-alpha-1"]);
+
+        assert_eq!(scoped.edges.len(), 1);
+        assert_eq!(scoped.edges[0].id, "edge-alpha");
+        assert_eq!(scoped.claims.len(), 1);
+        assert_eq!(scoped.claims[0].id, "claim-alpha");
+
+        for comm in &scoped.communities {
+            assert!(!comm.entity_ids.iter().any(|id| id == "e-beta" || id == "e-secret"));
+            assert!(!comm.title.contains("BetaVault"));
+            assert!(!comm.title.contains("SecretKeyBeta"));
+            assert!(!comm.summary_en.contains("BetaVault"));
+            assert!(!comm.summary_en.contains("SecretKeyBeta"));
+            assert!(!comm.summary_th.contains("BetaVault"));
+            assert!(!comm.summary_th.contains("SecretKeyBeta"));
+        }
+
+        let denied_empty = load_graph_snapshot_scoped(&paths, Some(empty_scopes))
+            .unwrap()
+            .unwrap();
+        assert!(denied_empty.entities.is_empty());
+        assert!(denied_empty.edges.is_empty());
+        assert!(denied_empty.claims.is_empty());
+        assert!(denied_empty.communities.is_empty());
+
+        let denied_unknown =
+            load_graph_snapshot_scoped(&paths, Some(unknown_scope.as_slice()))
+                .unwrap()
+                .unwrap();
+        assert!(denied_unknown.entities.is_empty());
+        assert!(denied_unknown.edges.is_empty());
+        assert!(denied_unknown.claims.is_empty());
+        assert!(denied_unknown.communities.is_empty());
+    }
+
+    #[test]
+    fn test_query_graph_scoped_from_store_enforces_scopes_and_rejects_unauthorized_namespace() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        seed_multi_scope_store(&paths);
+
+        let alpha_scope = ["alpha".to_string()];
+        let empty_scopes: &[String] = &[];
+
+        for mode in ["local", "global", "hybrid"] {
+            let req = GraphQueryRequest {
+                query: "AlphaGateway SharedRouter".to_string(),
+                mode: mode.to_string(),
+                top_k: 5,
+                max_hops: 2,
+                namespace: None,
+                max_context_tokens: 1024,
+            };
+            let resp =
+                query_graph_scoped_from_store(&paths, &req, Some(alpha_scope.as_slice())).unwrap();
+            assert!(resp
+                .matched_entities
+                .iter()
+                .all(|e| e.id != "e-beta" && e.id != "e-secret"));
+            assert!(resp.subgraph_edges.iter().all(|edge| {
+                edge.id != "edge-beta" && edge.id != "edge-secret" && edge.id != "edge-cross"
+            }));
+            assert!(resp.claims.iter().all(|c| c.id != "claim-beta"));
+            assert!(resp
+                .supporting_chunks
+                .iter()
+                .all(|hit| hit.chunk.namespace.eq_ignore_ascii_case("alpha")));
+            assert!(!resp.packed_context.text.contains("BetaVault"));
+            assert!(!resp.packed_context.text.contains("SecretKeyBeta"));
+            assert!(!resp.synthesis_en.contains("BetaVault"));
+            assert!(!resp.synthesis_en.contains("SecretKeyBeta"));
+        }
+
+        let probe_beta_local = GraphQueryRequest {
+            query: "BetaVault SecretKeyBeta".to_string(),
+            mode: "local".to_string(),
+            top_k: 5,
+            max_hops: 2,
+            namespace: None,
+            max_context_tokens: 1024,
+        };
+        let probe_resp = query_graph_scoped_from_store(
+            &paths,
+            &probe_beta_local,
+            Some(alpha_scope.as_slice()),
+        )
+        .unwrap();
+        assert!(probe_resp.matched_entities.is_empty());
+        assert!(probe_resp.subgraph_edges.is_empty());
+        assert!(probe_resp.claims.is_empty());
+        assert!(probe_resp.supporting_chunks.is_empty());
+        assert!(!probe_resp.packed_context.text.contains("BetaVault"));
+        assert!(!probe_resp.packed_context.text.contains("SecretKeyBeta"));
+
+        // Case-insensitive authorized namespace request succeeds cleanly.
+        let authorized_ns_req = GraphQueryRequest {
+            query: "AlphaGateway".to_string(),
+            mode: "local".to_string(),
+            top_k: 5,
+            max_hops: 2,
+            namespace: Some("ALPHA".to_string()),
+            max_context_tokens: 1024,
+        };
+        let authorized_resp = query_graph_scoped_from_store(
+            &paths,
+            &authorized_ns_req,
+            Some(alpha_scope.as_slice()),
+        )
+        .unwrap();
+        assert!(authorized_resp
+            .matched_entities
+            .iter()
+            .any(|e| e.id == "e-alpha"));
+        assert!(authorized_resp
+            .matched_entities
+            .iter()
+            .all(|e| e.id != "e-beta" && e.id != "e-secret"));
+
+        // Explicit unauthorized or wildcard namespaces are rejected fail-closed.
+        for bad_ns in ["beta", "*", "all"] {
+            let bad_req = GraphQueryRequest {
+                query: "BetaVault".to_string(),
+                mode: "hybrid".to_string(),
+                top_k: 5,
+                max_hops: 2,
+                namespace: Some(bad_ns.to_string()),
+                max_context_tokens: 1024,
+            };
+            let err = query_graph_scoped_from_store(&paths, &bad_req, Some(alpha_scope.as_slice()))
+                .unwrap_err();
+            assert!(
+                err.to_string().contains("outside allowed token scopes"),
+                "expected scope rejection for namespace '{bad_ns}', got: {err}"
+            );
+        }
+
+        // Empty allowed_scopes yields empty results without namespace and rejects explicit namespace.
+        let empty_scope_req = GraphQueryRequest {
+            query: "AlphaGateway".to_string(),
+            mode: "hybrid".to_string(),
+            top_k: 5,
+            max_hops: 2,
+            namespace: None,
+            max_context_tokens: 1024,
+        };
+        let empty_resp =
+            query_graph_scoped_from_store(&paths, &empty_scope_req, Some(empty_scopes)).unwrap();
+        assert!(empty_resp.matched_entities.is_empty());
+        assert!(empty_resp.subgraph_edges.is_empty());
+        assert!(empty_resp.matched_communities.is_empty());
+        assert!(empty_resp.claims.is_empty());
+        assert!(empty_resp.supporting_chunks.is_empty());
+
+        let empty_with_ns_err =
+            query_graph_scoped_from_store(&paths, &authorized_ns_req, Some(empty_scopes))
+                .unwrap_err();
+        assert!(empty_with_ns_err
+            .to_string()
+            .contains("outside allowed token scopes"));
+
+        // Unscoped query (`None`) retains full access across namespaces.
+        let unscoped_resp =
+            query_graph_scoped_from_store(&paths, &probe_beta_local, None).unwrap();
+        assert!(unscoped_resp
+            .matched_entities
+            .iter()
+            .any(|e| e.id == "e-beta"));
+    }
+
+    #[test]
+    fn test_search_graph_entities_scoped_prevents_cross_scope_leakage() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        seed_multi_scope_store(&paths);
+
+        let alpha_scope = ["alpha".to_string()];
+        let empty_scopes: &[String] = &[];
+        let unknown_scope = ["unauthorized".to_string()];
+
+        let unscoped = search_graph_entities_scoped(&paths, "BetaVault", None, 10, None).unwrap();
+        assert!(unscoped.iter().any(|e| e.id == "e-beta"));
+
+        assert!(search_graph_entities_scoped(
+            &paths,
+            "BetaVault",
+            None,
+            10,
+            Some(alpha_scope.as_slice()),
+        )
+        .unwrap()
+        .is_empty());
+        assert!(search_graph_entities_scoped(
+            &paths,
+            "SecretKeyBeta",
+            None,
+            10,
+            Some(alpha_scope.as_slice()),
+        )
+        .unwrap()
+        .is_empty());
+
+        // Blank query returns top-PageRank entities strictly inside the narrowed snapshot.
+        let all_alpha =
+            search_graph_entities_scoped(&paths, "", None, 10, Some(alpha_scope.as_slice()))
+                .unwrap();
+        assert_eq!(all_alpha.len(), 2);
+        assert!(all_alpha.iter().any(|e| e.id == "e-alpha"));
+        assert!(all_alpha.iter().any(|e| e.id == "e-shared"));
+        assert!(all_alpha.iter().all(|e| e.namespaces == ["alpha"]));
+
+        // Entity type filter and limit == 0 continue working inside the scoped snapshot.
+        let alpha_projects = search_graph_entities_scoped(
+            &paths,
+            "AlphaGateway",
+            Some(EntityType::Project),
+            10,
+            Some(alpha_scope.as_slice()),
+        )
+        .unwrap();
+        assert_eq!(alpha_projects.len(), 1);
+        assert_eq!(alpha_projects[0].id, "e-alpha");
+
+        assert!(search_graph_entities_scoped(
+            &paths,
+            "AlphaGateway",
+            Some(EntityType::Tool),
+            10,
+            Some(alpha_scope.as_slice()),
+        )
+        .unwrap()
+        .is_empty());
+
+        assert!(search_graph_entities_scoped(
+            &paths,
+            "AlphaGateway",
+            None,
+            0,
+            Some(alpha_scope.as_slice()),
+        )
+        .unwrap()
+        .is_empty());
+
+        // Empty or unauthorized scopes fail closed with no entities returned.
+        assert!(search_graph_entities_scoped(&paths, "", None, 10, Some(empty_scopes))
+            .unwrap()
+            .is_empty());
+        assert!(search_graph_entities_scoped(
+            &paths,
+            "",
+            None,
+            10,
+            Some(unknown_scope.as_slice()),
+        )
+        .unwrap()
+        .is_empty());
+    }
+
+    #[test]
+    fn test_export_graph_mermaid_scoped_prevents_cross_scope_leakage() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        seed_multi_scope_store(&paths);
+
+        let alpha_scope = ["alpha".to_string()];
+        let beta_scope = ["beta".to_string()];
+        let empty_scopes: &[String] = &[];
+        let unknown_scope = ["unauthorized".to_string()];
+
+        let full = export_graph_mermaid_scoped(&paths, 20, None).unwrap();
+        assert!(full.starts_with("flowchart LR"));
+        assert!(full.contains("AlphaGateway"));
+        assert!(full.contains("BetaVault"));
+        assert!(full.contains("SecretKeyBeta"));
+
+        let alpha_mermaid =
+            export_graph_mermaid_scoped(&paths, 20, Some(alpha_scope.as_slice())).unwrap();
+        assert!(alpha_mermaid.starts_with("flowchart LR"));
+        assert!(alpha_mermaid.contains("AlphaGateway"));
+        assert!(alpha_mermaid.contains("SharedRouter"));
+        assert!(alpha_mermaid.contains("routes_to"));
+        assert!(!alpha_mermaid.contains("BetaVault"));
+        assert!(!alpha_mermaid.contains("SecretKeyBeta"));
+        assert!(!alpha_mermaid.contains("connects_to"));
+        assert!(!alpha_mermaid.contains("protects"));
+        assert!(!alpha_mermaid.contains("leaks_across"));
+
+        let beta_mermaid =
+            export_graph_mermaid_scoped(&paths, 20, Some(beta_scope.as_slice())).unwrap();
+        assert!(beta_mermaid.starts_with("flowchart LR"));
+        assert!(beta_mermaid.contains("BetaVault"));
+        assert!(beta_mermaid.contains("SecretKeyBeta"));
+        assert!(beta_mermaid.contains("SharedRouter"));
+        assert!(beta_mermaid.contains("connects_to"));
+        assert!(beta_mermaid.contains("protects"));
+        assert!(!beta_mermaid.contains("AlphaGateway"));
+        assert!(!beta_mermaid.contains("routes_to"));
+        assert!(!beta_mermaid.contains("leaks_across"));
+
+        for denied in [empty_scopes, unknown_scope.as_slice()] {
+            let empty_mermaid = export_graph_mermaid_scoped(&paths, 20, Some(denied)).unwrap();
+            assert!(empty_mermaid.starts_with("flowchart LR"));
+            assert!(empty_mermaid.contains("Empty Knowledge Graph"));
+            assert!(!empty_mermaid.contains("AlphaGateway"));
+            assert!(!empty_mermaid.contains("SharedRouter"));
+            assert!(!empty_mermaid.contains("BetaVault"));
+            assert!(!empty_mermaid.contains("SecretKeyBeta"));
+        }
     }
 }

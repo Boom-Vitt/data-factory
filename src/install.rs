@@ -737,6 +737,303 @@ pub fn generate_mcp_client_configs(bin_path: &str, http_port: u16) -> Vec<McpCli
     ]
 }
 
+const DEFAULT_VPS_TOKEN_PLACEHOLDER: &str = "<YOUR_PANYAFORGE_TOKEN>";
+const VPS_TOKEN_NOTE_EN: &str = "Use a scoped guest token (read-only or limited scopes, revocable anytime) when sharing with collaborators or external agents; reserve the master token strictly for your own admin devices.";
+const VPS_TOKEN_NOTE_TH: &str = "ควรใช้ scoped guest token (จำกัดสิทธิ์/อ่านอย่างเดียวและเพิกถอนได้ตลอดเวลา) เมื่อแชร์ให้ทีมหรือเอเจนต์ภายนอก และเก็บ master token ไว้ใช้เฉพาะอุปกรณ์แอดมินของคุณเองเท่านั้น";
+
+fn normalize_vps_mcp_url(base_url: &str) -> Result<String> {
+    let validated = validate_mcp_url(base_url)?;
+    if validated.contains(['?', '#']) {
+        bail!("invalid base_url: must not contain query string or fragment");
+    }
+    let trimmed = validated.trim_end_matches('/');
+    let after_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .unwrap_or_default();
+    let path = after_scheme.split_once('/').map_or("", |(_, p)| p);
+    let normalized = if path == "mcp" || path.ends_with("/mcp") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}/mcp")
+    };
+    validate_mcp_url(&normalized)?;
+    Ok(normalized)
+}
+
+fn validate_vps_token_placeholder(raw: &str) -> Result<&str> {
+    if raw.contains('\0') {
+        bail!("invalid token_placeholder: must not contain NUL bytes");
+    }
+    if raw.chars().any(char::is_control) {
+        bail!("invalid token_placeholder: must not contain control characters or newlines");
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(DEFAULT_VPS_TOKEN_PLACEHOLDER);
+    }
+    Ok(trimmed)
+}
+
+/// Generate copy-paste-ready remote Streamable HTTP `/mcp` configurations with
+/// `Authorization: Bearer <token>` headers for HTTP-capable AI clients
+/// connecting to a remote/VPS PanyaForge instance.
+pub fn generate_vps_mcp_client_configs(
+    base_url: &str,
+    token_placeholder: &str,
+) -> Result<Vec<McpClientConfig>> {
+    let mcp_url_owned = normalize_vps_mcp_url(base_url)?;
+    let mcp_url = mcp_url_owned.as_str();
+    let token = validate_vps_token_placeholder(token_placeholder)?;
+    let bearer_header_owned = format!("Bearer {token}");
+    let bearer_header = bearer_header_owned.as_str();
+    let auth_header_cli = shell_quote(&format!("Authorization: {bearer_header}"));
+    let quoted_url = shell_quote(mcp_url);
+
+    let claude_code_snippet = format!(
+        "claude mcp add --transport http panyaforge {quoted_url} --header {auth_header_cli}"
+    );
+
+    let codex_snippet = format!(
+        "[mcp_servers.panyaforge]\n\
+         url = {}\n\n\
+         [mcp_servers.panyaforge.http_headers]\n\
+         Authorization = {}",
+        toml_basic_string(mcp_url),
+        toml_basic_string(bearer_header)
+    );
+
+    let cursor_snippet = pretty_json(&json!({
+        "mcpServers": {
+            "panyaforge": {
+                "url": mcp_url,
+                "headers": {
+                    "Authorization": bearer_header
+                }
+            }
+        }
+    }));
+
+    let server_url_snippet = pretty_json(&json!({
+        "mcpServers": {
+            "panyaforge": {
+                "serverUrl": mcp_url,
+                "headers": {
+                    "Authorization": bearer_header
+                }
+            }
+        }
+    }));
+
+    let cline_snippet = pretty_json(&json!({
+        "mcpServers": {
+            "panyaforge": {
+                "type": "streamableHttp",
+                "url": mcp_url,
+                "headers": {
+                    "Authorization": bearer_header
+                },
+                "disabled": false,
+                "autoApprove": []
+            }
+        }
+    }));
+
+    let roo_code_snippet = pretty_json(&json!({
+        "mcpServers": {
+            "panyaforge": {
+                "type": "streamable-http",
+                "url": mcp_url,
+                "headers": {
+                    "Authorization": bearer_header
+                },
+                "disabled": false,
+                "alwaysAllow": []
+            }
+        }
+    }));
+
+    let vscode_copilot_snippet = pretty_json(&json!({
+        "servers": {
+            "panyaforge": {
+                "type": "http",
+                "url": mcp_url,
+                "headers": {
+                    "Authorization": bearer_header
+                }
+            }
+        }
+    }));
+
+    let gemini_cli_snippet = pretty_json(&json!({
+        "mcpServers": {
+            "panyaforge": {
+                "httpUrl": mcp_url,
+                "headers": {
+                    "Authorization": bearer_header
+                }
+            }
+        }
+    }));
+
+    let opencode_snippet = pretty_json(&json!({
+        "$schema": "https://opencode.ai/config.json",
+        "mcp": {
+            "panyaforge": {
+                "type": "remote",
+                "url": mcp_url,
+                "headers": {
+                    "Authorization": bearer_header
+                },
+                "enabled": true
+            }
+        }
+    }));
+
+    Ok(vec![
+        McpClientConfig {
+            client_id: "claude_code".to_string(),
+            name: "Claude Code".to_string(),
+            transport: "streamable_http".to_string(),
+            config_path_hint: "CLI command (saved to ~/.claude.json)".to_string(),
+            config_format: "cli".to_string(),
+            snippet: claude_code_snippet,
+            notes_en: format!(
+                "Run this command in your terminal (add --scope user to enable globally) to connect over remote Streamable HTTP. {VPS_TOKEN_NOTE_EN}"
+            ),
+            notes_th: format!(
+                "รันคำสั่งนี้ในเทอร์มินัล (เติม --scope user เพื่อใช้ได้ทุกโปรเจกต์) เพื่อเชื่อมต่อผ่าน Streamable HTTP ระยะไกล {VPS_TOKEN_NOTE_TH}"
+            ),
+        },
+        McpClientConfig {
+            client_id: "codex".to_string(),
+            name: "OpenAI Codex CLI".to_string(),
+            transport: "streamable_http".to_string(),
+            config_path_hint: "~/.codex/config.toml".to_string(),
+            config_format: "toml".to_string(),
+            snippet: codex_snippet,
+            notes_en: format!(
+                "Append to ~/.codex/config.toml, then start a new Codex session. {VPS_TOKEN_NOTE_EN}"
+            ),
+            notes_th: format!(
+                "เพิ่มต่อท้ายไฟล์ ~/.codex/config.toml แล้วเริ่มเซสชัน Codex ใหม่ {VPS_TOKEN_NOTE_TH}"
+            ),
+        },
+        McpClientConfig {
+            client_id: "cursor".to_string(),
+            name: "Cursor".to_string(),
+            transport: "streamable_http".to_string(),
+            config_path_hint: "~/.cursor/mcp.json".to_string(),
+            config_format: "json".to_string(),
+            snippet: cursor_snippet,
+            notes_en: format!(
+                "Merge into ~/.cursor/mcp.json (global) or .cursor/mcp.json (workspace), then reload MCP servers in Cursor Settings. {VPS_TOKEN_NOTE_EN}"
+            ),
+            notes_th: format!(
+                "รวมลงใน ~/.cursor/mcp.json (ทั้งเครื่อง) หรือ .cursor/mcp.json (เฉพาะโปรเจกต์) แล้วรีโหลดเซิร์ฟเวอร์ MCP ใน Cursor Settings {VPS_TOKEN_NOTE_TH}"
+            ),
+        },
+        McpClientConfig {
+            client_id: "windsurf".to_string(),
+            name: "Windsurf".to_string(),
+            transport: "streamable_http".to_string(),
+            config_path_hint: "~/.codeium/windsurf/mcp_config.json".to_string(),
+            config_format: "json".to_string(),
+            snippet: server_url_snippet.clone(),
+            notes_en: format!(
+                "Merge into ~/.codeium/windsurf/mcp_config.json, then click Refresh in Windsurf Cascade MCP settings. {VPS_TOKEN_NOTE_EN}"
+            ),
+            notes_th: format!(
+                "รวมลงใน ~/.codeium/windsurf/mcp_config.json แล้วกด Refresh ในการตั้งค่า MCP ของ Windsurf Cascade {VPS_TOKEN_NOTE_TH}"
+            ),
+        },
+        McpClientConfig {
+            client_id: "antigravity".to_string(),
+            name: "Google Antigravity".to_string(),
+            transport: "streamable_http".to_string(),
+            config_path_hint: "~/.gemini/antigravity/mcp_config.json".to_string(),
+            config_format: "json".to_string(),
+            snippet: server_url_snippet,
+            notes_en: format!(
+                "Merge into ~/.gemini/antigravity/mcp_config.json to connect Antigravity to your remote PanyaForge `/mcp` endpoint. {VPS_TOKEN_NOTE_EN}"
+            ),
+            notes_th: format!(
+                "รวมลงใน ~/.gemini/antigravity/mcp_config.json เพื่อเชื่อมต่อ Antigravity ไปยัง `/mcp` ของ PanyaForge ระยะไกล {VPS_TOKEN_NOTE_TH}"
+            ),
+        },
+        McpClientConfig {
+            client_id: "cline".to_string(),
+            name: "Cline".to_string(),
+            transport: "streamable_http".to_string(),
+            config_path_hint: "cline_mcp_settings.json (VS Code Cline MCP Servers -> Configure MCP Servers)".to_string(),
+            config_format: "json".to_string(),
+            snippet: cline_snippet,
+            notes_en: format!(
+                "Open Cline -> MCP Servers -> Configure MCP Servers to edit cline_mcp_settings.json and merge panyaforge under mcpServers. {VPS_TOKEN_NOTE_EN}"
+            ),
+            notes_th: format!(
+                "เปิด Cline -> MCP Servers -> Configure MCP Servers เพื่อแก้ไข cline_mcp_settings.json แล้วรวม panyaforge ภายใต้ mcpServers {VPS_TOKEN_NOTE_TH}"
+            ),
+        },
+        McpClientConfig {
+            client_id: "roo_code".to_string(),
+            name: "Roo Code".to_string(),
+            transport: "streamable_http".to_string(),
+            config_path_hint: "mcp_settings.json (VS Code Roo Code MCP Servers -> Edit Global MCP)".to_string(),
+            config_format: "json".to_string(),
+            snippet: roo_code_snippet,
+            notes_en: format!(
+                "Open Roo Code -> MCP Servers -> Edit Global MCP to merge panyaforge into mcp_settings.json. {VPS_TOKEN_NOTE_EN}"
+            ),
+            notes_th: format!(
+                "เปิด Roo Code -> MCP Servers -> Edit Global MCP แล้วรวม panyaforge ลงใน mcp_settings.json {VPS_TOKEN_NOTE_TH}"
+            ),
+        },
+        McpClientConfig {
+            client_id: "vscode_copilot".to_string(),
+            name: "VS Code Copilot".to_string(),
+            transport: "streamable_http".to_string(),
+            config_path_hint: ".vscode/mcp.json".to_string(),
+            config_format: "json".to_string(),
+            snippet: vscode_copilot_snippet,
+            notes_en: format!(
+                "Save to .vscode/mcp.json in your workspace (or User mcp.json), then start panyaforge in Copilot Agent mode. {VPS_TOKEN_NOTE_EN}"
+            ),
+            notes_th: format!(
+                "บันทึกไว้ที่ .vscode/mcp.json ในโปรเจกต์ (หรือ mcp.json ระดับผู้ใช้) แล้วกดเริ่ม panyaforge ในโหมด Copilot Agent {VPS_TOKEN_NOTE_TH}"
+            ),
+        },
+        McpClientConfig {
+            client_id: "gemini_cli".to_string(),
+            name: "Gemini CLI".to_string(),
+            transport: "streamable_http".to_string(),
+            config_path_hint: "~/.gemini/settings.json".to_string(),
+            config_format: "json".to_string(),
+            snippet: gemini_cli_snippet,
+            notes_en: format!(
+                "Merge into ~/.gemini/settings.json under mcpServers, then restart Gemini CLI. {VPS_TOKEN_NOTE_EN}"
+            ),
+            notes_th: format!(
+                "รวมลงใน ~/.gemini/settings.json ภายใต้ mcpServers แล้วเปิด Gemini CLI ใหม่ {VPS_TOKEN_NOTE_TH}"
+            ),
+        },
+        McpClientConfig {
+            client_id: "opencode".to_string(),
+            name: "OpenCode".to_string(),
+            transport: "streamable_http".to_string(),
+            config_path_hint: "opencode.json (project) | ~/.config/opencode/opencode.json (global)".to_string(),
+            config_format: "json".to_string(),
+            snippet: opencode_snippet,
+            notes_en: format!(
+                "Merge mcp.panyaforge into opencode.json in your project root or ~/.config/opencode/opencode.json, then restart OpenCode. {VPS_TOKEN_NOTE_EN}"
+            ),
+            notes_th: format!(
+                "รวม mcp.panyaforge ลงใน opencode.json ของโปรเจกต์หรือ ~/.config/opencode/opencode.json แล้วเปิด OpenCode ใหม่ {VPS_TOKEN_NOTE_TH}"
+            ),
+        },
+    ])
+}
+
 /// Safely upsert PanyaForge into Cursor's `~/.cursor/mcp.json` under `home`.
 ///
 /// Modifies the file only when `~/.cursor` already exists, preserving all other
@@ -2781,6 +3078,333 @@ mod tests {
                 }
                 other => panic!("unexpected format: {other}"),
             }
+        }
+    }
+
+    #[test]
+    fn test_generate_vps_mcp_client_configs_all_10_clients_valid_and_bearer_headers() {
+        let configs =
+            generate_vps_mcp_client_configs("https://brain.example.com", "pf_guest_demo_123")
+                .unwrap();
+
+        assert_eq!(configs.len(), 10);
+
+        let expected_ids = [
+            "claude_code",
+            "codex",
+            "cursor",
+            "windsurf",
+            "antigravity",
+            "cline",
+            "roo_code",
+            "vscode_copilot",
+            "gemini_cli",
+            "opencode",
+        ];
+        let actual_ids: Vec<&str> = configs.iter().map(|c| c.client_id.as_str()).collect();
+        assert_eq!(actual_ids, expected_ids);
+
+        let expected_url = "https://brain.example.com/mcp";
+        let expected_bearer = "Bearer pf_guest_demo_123";
+
+        for cfg in &configs {
+            assert!(!cfg.name.is_empty(), "empty name for {}", cfg.client_id);
+            assert_eq!(
+                cfg.transport, "streamable_http",
+                "unexpected transport for {}",
+                cfg.client_id
+            );
+            assert!(
+                matches!(cfg.config_format.as_str(), "json" | "toml" | "cli"),
+                "unexpected format {} for {}",
+                cfg.config_format,
+                cfg.client_id
+            );
+            assert!(!cfg.config_path_hint.is_empty());
+            assert!(!cfg.snippet.is_empty());
+            assert!(
+                cfg.notes_en.contains("scoped guest token")
+                    && cfg.notes_en.contains("master token"),
+                "missing token guidance in notes_en for {}: {}",
+                cfg.client_id,
+                cfg.notes_en
+            );
+            assert!(
+                cfg.notes_th.contains("scoped guest token")
+                    && cfg.notes_th.contains("master token"),
+                "missing token guidance in notes_th for {}: {}",
+                cfg.client_id,
+                cfg.notes_th
+            );
+
+            // Verify Serialize / Deserialize round-trip.
+            let encoded = serde_json::to_string(cfg).unwrap();
+            let decoded: McpClientConfig = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(&decoded, cfg);
+
+            match cfg.config_format.as_str() {
+                "json" => {
+                    let parsed: Value = serde_json::from_str(&cfg.snippet).unwrap_or_else(|e| {
+                        panic!(
+                            "invalid JSON snippet for {}: {e}\n{}",
+                            cfg.client_id, cfg.snippet
+                        )
+                    });
+                    match cfg.client_id.as_str() {
+                        "cursor" => {
+                            assert_eq!(parsed["mcpServers"]["panyaforge"]["url"], expected_url);
+                            assert_eq!(
+                                parsed["mcpServers"]["panyaforge"]["headers"]["Authorization"],
+                                expected_bearer
+                            );
+                        }
+                        "windsurf" | "antigravity" => {
+                            assert_eq!(
+                                parsed["mcpServers"]["panyaforge"]["serverUrl"],
+                                expected_url
+                            );
+                            assert_eq!(
+                                parsed["mcpServers"]["panyaforge"]["headers"]["Authorization"],
+                                expected_bearer
+                            );
+                        }
+                        "cline" => {
+                            assert_eq!(
+                                parsed["mcpServers"]["panyaforge"]["type"],
+                                "streamableHttp"
+                            );
+                            assert_eq!(parsed["mcpServers"]["panyaforge"]["url"], expected_url);
+                            assert_eq!(
+                                parsed["mcpServers"]["panyaforge"]["headers"]["Authorization"],
+                                expected_bearer
+                            );
+                            assert_eq!(
+                                parsed["mcpServers"]["panyaforge"]["disabled"],
+                                json!(false)
+                            );
+                            assert_eq!(
+                                parsed["mcpServers"]["panyaforge"]["autoApprove"],
+                                json!([])
+                            );
+                        }
+                        "roo_code" => {
+                            assert_eq!(
+                                parsed["mcpServers"]["panyaforge"]["type"],
+                                "streamable-http"
+                            );
+                            assert_eq!(parsed["mcpServers"]["panyaforge"]["url"], expected_url);
+                            assert_eq!(
+                                parsed["mcpServers"]["panyaforge"]["headers"]["Authorization"],
+                                expected_bearer
+                            );
+                            assert_eq!(
+                                parsed["mcpServers"]["panyaforge"]["disabled"],
+                                json!(false)
+                            );
+                            assert_eq!(
+                                parsed["mcpServers"]["panyaforge"]["alwaysAllow"],
+                                json!([])
+                            );
+                        }
+                        "vscode_copilot" => {
+                            assert_eq!(parsed["servers"]["panyaforge"]["type"], "http");
+                            assert_eq!(parsed["servers"]["panyaforge"]["url"], expected_url);
+                            assert_eq!(
+                                parsed["servers"]["panyaforge"]["headers"]["Authorization"],
+                                expected_bearer
+                            );
+                        }
+                        "gemini_cli" => {
+                            assert_eq!(
+                                parsed["mcpServers"]["panyaforge"]["httpUrl"],
+                                expected_url
+                            );
+                            assert_eq!(
+                                parsed["mcpServers"]["panyaforge"]["headers"]["Authorization"],
+                                expected_bearer
+                            );
+                        }
+                        "opencode" => {
+                            assert_eq!(parsed["mcp"]["panyaforge"]["type"], "remote");
+                            assert_eq!(parsed["mcp"]["panyaforge"]["url"], expected_url);
+                            assert_eq!(
+                                parsed["mcp"]["panyaforge"]["headers"]["Authorization"],
+                                expected_bearer
+                            );
+                            assert_eq!(parsed["mcp"]["panyaforge"]["enabled"], json!(true));
+                        }
+                        other => panic!("unexpected JSON client: {other}"),
+                    }
+                }
+                "toml" => {
+                    assert_eq!(cfg.client_id, "codex");
+                    let tables = parse_simple_toml(&cfg.snippet).unwrap_or_else(|e| {
+                        panic!("invalid TOML snippet for codex: {e}\n{}", cfg.snippet)
+                    });
+                    let server = tables
+                        .get("mcp_servers.panyaforge")
+                        .expect("missing [mcp_servers.panyaforge]");
+                    assert_eq!(
+                        server.get("url"),
+                        Some(&TomlVal::Str(expected_url.to_string()))
+                    );
+                    let headers = tables
+                        .get("mcp_servers.panyaforge.http_headers")
+                        .expect("missing [mcp_servers.panyaforge.http_headers]");
+                    assert_eq!(
+                        headers.get("Authorization"),
+                        Some(&TomlVal::Str(expected_bearer.to_string()))
+                    );
+                }
+                "cli" => {
+                    assert_eq!(cfg.client_id, "claude_code");
+                    assert_eq!(
+                        cfg.snippet,
+                        format!(
+                            "claude mcp add --transport http panyaforge {expected_url} --header 'Authorization: {expected_bearer}'"
+                        )
+                    );
+                }
+                other => panic!("unexpected format: {other}"),
+            }
+        }
+    }
+
+    #[test]
+    fn test_generate_vps_mcp_client_configs_normalizes_mcp_url_and_defaults_blank_token() {
+        let cases = [
+            ("https://brain.example.com", "https://brain.example.com/mcp"),
+            (
+                "https://brain.example.com/",
+                "https://brain.example.com/mcp",
+            ),
+            (
+                "https://brain.example.com///",
+                "https://brain.example.com/mcp",
+            ),
+            (
+                "https://brain.example.com/mcp",
+                "https://brain.example.com/mcp",
+            ),
+            (
+                "https://brain.example.com/mcp/",
+                "https://brain.example.com/mcp",
+            ),
+            (
+                "https://brain.example.com/team",
+                "https://brain.example.com/team/mcp",
+            ),
+            (
+                "https://brain.example.com/team/mcp/",
+                "https://brain.example.com/team/mcp",
+            ),
+            (
+                "https://brain.example.com/mcp2",
+                "https://brain.example.com/mcp2/mcp",
+            ),
+            ("http://mcp", "http://mcp/mcp"),
+            (
+                "http://100.64.0.10:8765/",
+                "http://100.64.0.10:8765/mcp",
+            ),
+        ];
+
+        let expected_default_bearer = "Bearer <YOUR_PANYAFORGE_TOKEN>";
+        for (raw_url, expected_url) in cases {
+            for blank_token in ["", "   "] {
+                let configs = generate_vps_mcp_client_configs(raw_url, blank_token).unwrap();
+                assert_eq!(configs.len(), 10);
+
+                let cursor = configs.iter().find(|c| c.client_id == "cursor").unwrap();
+                let parsed: Value = serde_json::from_str(&cursor.snippet).unwrap();
+                assert_eq!(
+                    parsed["mcpServers"]["panyaforge"]["url"], expected_url,
+                    "url mismatch for {raw_url}"
+                );
+                assert_eq!(
+                    parsed["mcpServers"]["panyaforge"]["headers"]["Authorization"],
+                    expected_default_bearer
+                );
+
+                let claude = configs
+                    .iter()
+                    .find(|c| c.client_id == "claude_code")
+                    .unwrap();
+                assert!(claude.snippet.contains(expected_url));
+                assert!(
+                    claude
+                        .snippet
+                        .contains("'Authorization: Bearer <YOUR_PANYAFORGE_TOKEN>'")
+                );
+            }
+        }
+
+        // Verify special quotes in token_placeholder are safely escaped in JSON, TOML, and CLI.
+        let special_token = "tok'with\"quote";
+        let special_bearer = format!("Bearer {special_token}");
+        let configs =
+            generate_vps_mcp_client_configs("https://brain.example.com", special_token).unwrap();
+        for cfg in &configs {
+            match cfg.config_format.as_str() {
+                "json" => {
+                    let parsed: Value = serde_json::from_str(&cfg.snippet).unwrap();
+                    assert!(parsed.is_object());
+                }
+                "toml" => {
+                    let tables = parse_simple_toml(&cfg.snippet).unwrap();
+                    let headers = tables.get("mcp_servers.panyaforge.http_headers").unwrap();
+                    assert_eq!(
+                        headers.get("Authorization"),
+                        Some(&TomlVal::Str(special_bearer.clone()))
+                    );
+                }
+                "cli" => {
+                    assert!(cfg.snippet.contains("'Authorization: Bearer tok'\\''with\"quote'"));
+                }
+                other => panic!("unexpected format: {other}"),
+            }
+        }
+    }
+
+    #[test]
+    fn test_generate_vps_mcp_client_configs_rejects_invalid_urls_and_injection() {
+        for bad_url in [
+            "",
+            "   ",
+            "brain.example.com",
+            "ftp://brain.example.com",
+            "javascript:alert(1)",
+            "https://",
+            "https:///mcp",
+            "https://brain.example.com/mcp with space",
+            "https://brain.example.com\0evil",
+            "https://brain.example.com\nrm -rf /",
+            "https://brain.example.com\r\nX-Injected: 1",
+            "https://brain.example.com\t/mcp",
+            "https://brain.example.com\x1b[31m",
+            "https://brain.example.com?token=leak",
+            "https://brain.example.com#frag",
+        ] {
+            assert!(
+                generate_vps_mcp_client_configs(bad_url, "pf_guest_ok").is_err(),
+                "expected invalid URL to be rejected: {bad_url:?}"
+            );
+        }
+
+        for bad_token in [
+            "tok\0evil",
+            "tok\nX-Injected: 1",
+            "tok\r\nX-Injected: 1",
+            "\n",
+            "\r\n",
+            "tok\tevil",
+            "tok\x1b[31m",
+            "tok\x7fevil",
+        ] {
+            assert!(
+                generate_vps_mcp_client_configs("https://brain.example.com", bad_token).is_err(),
+                "expected invalid token_placeholder to be rejected: {bad_token:?}"
+            );
         }
     }
 

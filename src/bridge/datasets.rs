@@ -114,6 +114,67 @@ pub fn export_brain_dataset(
     write_dataset_export(paths, cfg, rows, format_notes)
 }
 
+/// Synthesize, schema-validate, and atomically export a fine-tuning dataset from
+/// the local Second Brain store while enforcing strict namespace scope narrowing
+/// for Scoped Guest Tokens.
+///
+/// - When `allowed_scopes` is `None`, delegates directly to [`export_brain_dataset`].
+/// - When `allowed_scopes` is `Some(scopes)`:
+///   - Rejects empty or whitespace-only `scopes`.
+///   - Rejects any explicit `cfg.namespace` outside `scopes` (case-insensitive).
+///   - When `cfg.namespace` is `None` (or whitespace-only), defaults to the sole
+///     permitted scope if `scopes` resolves to a single namespace, or refuses
+///     unbounded cross-scope export when multiple scopes exist unless a permitted
+///     namespace is explicitly selected.
+pub fn export_brain_dataset_scoped(
+    paths: &StorePaths,
+    cfg: &BrainDatasetExportConfig,
+    allowed_scopes: Option<&[String]>,
+) -> Result<BrainDatasetExportResult> {
+    let Some(scopes) = allowed_scopes else {
+        return export_brain_dataset(paths, cfg);
+    };
+
+    let mut permitted_scopes: Vec<String> = Vec::new();
+    let mut seen_lower: HashSet<String> = HashSet::new();
+    for raw in scopes {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if seen_lower.insert(trimmed.to_ascii_lowercase()) {
+            permitted_scopes.push(trimmed.to_string());
+        }
+    }
+
+    if permitted_scopes.is_empty() {
+        bail!("cannot export brain dataset: allowed_scopes is empty");
+    }
+
+    let selected_namespace = match normalized_namespace(cfg.namespace.as_deref()) {
+        Some(requested) => {
+            if permitted_scopes
+                .iter()
+                .any(|scope| scope.eq_ignore_ascii_case(&requested))
+            {
+                requested
+            } else {
+                bail!("requested namespace '{requested}' is outside allowed token scopes");
+            }
+        }
+        None if permitted_scopes.len() == 1 => permitted_scopes.swap_remove(0),
+        None => {
+            bail!(
+                "cross-scope dataset export requires selecting a specific namespace from allowed_scopes"
+            );
+        }
+    };
+
+    let mut scoped_cfg = cfg.clone();
+    scoped_cfg.namespace = Some(selected_namespace);
+    export_brain_dataset(paths, &scoped_cfg)
+}
+
 /// Export an all-in-one fine-tuning curriculum bundle across all 5 Second Brain dataset formats
 /// (`RagSft`, `GraphSft`, `EmbeddingTriplets`, `RagDpo`, `MemorySft`), skipping any format
 /// that yields 0 valid examples without aborting the remaining exports.
@@ -194,8 +255,21 @@ pub fn export_full_second_brain_suite(
         manifest_path: manifest_path.to_string_lossy().into_owned(),
     };
 
-    let manifest_bytes = serde_json::to_vec_pretty(&report)
+    let mut manifest_json = serde_json::to_value(&report)
         .context("failed to serialize FullSecondBrainSuiteReport")?;
+    if let Value::Object(map) = &mut manifest_json {
+        map.insert(
+            "license_governance".to_string(),
+            json!({
+                "origin": "local_second_brain",
+                "distillation_taint_risk": false,
+                "pii_redaction_applied": true,
+            }),
+        );
+    }
+
+    let manifest_bytes = serde_json::to_vec_pretty(&manifest_json)
+        .context("failed to serialize FullSecondBrainSuiteReport manifest")?;
     atomic_write(&manifest_path, &manifest_bytes).with_context(|| {
         format!(
             "failed to write Second Brain suite manifest to {}",
@@ -5800,6 +5874,183 @@ mod tests {
         assert!(
             saw_thai_anywhere,
             "expected Thai UTF-8 text to be preserved across exported JSONL datasets"
+        );
+    }
+
+    #[test]
+    fn test_export_brain_dataset_scoped_enforces_namespace_isolation() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        write_jsonl_items(
+            &crate::brain::ingest::chunks_file(&paths),
+            &sample_chunks_corpus(),
+        );
+        write_jsonl_items(
+            &crate::brain::memory::memories_file(&paths),
+            &sample_memories(),
+        );
+
+        let base_cfg = BrainDatasetExportConfig {
+            format: BrainDatasetFormat::RagSft,
+            namespace: None,
+            max_examples: 50,
+            val_ratio: 0.2,
+            include_abstention_negatives: false,
+            output_dir: None,
+        };
+
+        // 1. Empty or whitespace-only allowed_scopes must fail closed.
+        let empty_scopes: &[String] = &[];
+        assert!(export_brain_dataset_scoped(&paths, &base_cfg, Some(empty_scopes)).is_err());
+
+        let blank_scopes = ["   ".to_string(), "".to_string()];
+        assert!(
+            export_brain_dataset_scoped(&paths, &base_cfg, Some(blank_scopes.as_slice())).is_err()
+        );
+
+        // 2. Explicit cross-scope or wildcard namespace must be rejected.
+        let work_scopes = ["work".to_string()];
+        let personal_cfg = BrainDatasetExportConfig {
+            namespace: Some("personal".to_string()),
+            ..base_cfg.clone()
+        };
+        assert!(
+            export_brain_dataset_scoped(&paths, &personal_cfg, Some(work_scopes.as_slice()))
+                .is_err()
+        );
+
+        let wildcard_cfg = BrainDatasetExportConfig {
+            namespace: Some("*".to_string()),
+            ..base_cfg.clone()
+        };
+        assert!(
+            export_brain_dataset_scoped(&paths, &wildcard_cfg, Some(work_scopes.as_slice()))
+                .is_err()
+        );
+
+        // 3. Multi-scope token with namespace = None refuses unbounded cross-scope export.
+        let multi_scopes = ["work".to_string(), "personal".to_string()];
+        assert!(
+            export_brain_dataset_scoped(&paths, &base_cfg, Some(multi_scopes.as_slice())).is_err()
+        );
+
+        // 4. Single-scope token with namespace = None defaults to scopes[0] and isolates data.
+        let single_res =
+            export_brain_dataset_scoped(&paths, &base_cfg, Some(work_scopes.as_slice())).unwrap();
+        assert!(single_res.train_examples + single_res.val_examples > 0);
+        let mut single_rows = read_jsonl_values(&single_res.train_path);
+        single_rows.extend(read_jsonl_values(&single_res.val_path));
+        for row in &single_rows {
+            assert_eq!(row["namespace"].as_str(), Some("work"));
+            let serialized = serde_json::to_string(row).unwrap();
+            assert!(
+                !serialized.contains("Sweet basil"),
+                "unauthorized 'personal' namespace content leaked into scoped export"
+            );
+        }
+
+        // 5. Multi-scope token succeeds when an explicit permitted namespace is chosen (case-insensitive).
+        let explicit_work_cfg = BrainDatasetExportConfig {
+            namespace: Some("WORK".to_string()),
+            ..base_cfg.clone()
+        };
+        let multi_res = export_brain_dataset_scoped(
+            &paths,
+            &explicit_work_cfg,
+            Some(multi_scopes.as_slice()),
+        )
+        .unwrap();
+        assert!(multi_res.train_examples + multi_res.val_examples > 0);
+        let mut multi_rows = read_jsonl_values(&multi_res.train_path);
+        multi_rows.extend(read_jsonl_values(&multi_res.val_path));
+        for row in &multi_rows {
+            assert_eq!(row["namespace"].as_str(), Some("work"));
+            let serialized = serde_json::to_string(row).unwrap();
+            assert!(!serialized.contains("Sweet basil"));
+        }
+
+        // 6. None allowed_scopes delegates directly to unscoped export_brain_dataset.
+        let unscoped_res = export_brain_dataset_scoped(&paths, &base_cfg, None).unwrap();
+        let mut unscoped_rows = read_jsonl_values(&unscoped_res.train_path);
+        unscoped_rows.extend(read_jsonl_values(&unscoped_res.val_path));
+        assert!(
+            unscoped_rows
+                .iter()
+                .any(|row| row["namespace"].as_str() == Some("personal")),
+            "unscoped export should include chunks from all namespaces"
+        );
+    }
+
+    #[test]
+    fn test_export_full_second_brain_suite_manifest_includes_license_governance() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        write_jsonl_items(
+            &crate::brain::ingest::chunks_file(&paths),
+            &sample_chunks_corpus(),
+        );
+        crate::graphrag::graph::save_graph(&paths, &sample_graph()).unwrap();
+        write_jsonl_items(
+            &crate::brain::memory::memories_file(&paths),
+            &sample_memories(),
+        );
+
+        let report =
+            export_full_second_brain_suite(&paths, Some("work".to_string()), 50).unwrap();
+        let manifest_raw = fs::read_to_string(&report.manifest_path).unwrap();
+        let manifest_val: Value = serde_json::from_str(&manifest_raw).unwrap();
+
+        assert_eq!(
+            manifest_val["license_governance"],
+            json!({
+                "origin": "local_second_brain",
+                "distillation_taint_risk": false,
+                "pii_redaction_applied": true,
+            })
+        );
+
+        // Existing manifest keys remain intact and FullSecondBrainSuiteReport still deserializes.
+        assert_eq!(
+            manifest_val["formats_exported"].as_u64(),
+            Some(report.formats_exported as u64)
+        );
+        assert_eq!(
+            manifest_val["total_train_examples"].as_u64(),
+            Some(report.total_train_examples as u64)
+        );
+        assert_eq!(
+            manifest_val["total_val_examples"].as_u64(),
+            Some(report.total_val_examples as u64)
+        );
+        assert_eq!(
+            manifest_val["manifest_path"].as_str(),
+            Some(report.manifest_path.as_str())
+        );
+        assert!(manifest_val["results"].is_array());
+
+        let persisted: FullSecondBrainSuiteReport = serde_json::from_str(&manifest_raw).unwrap();
+        assert_eq!(persisted.formats_exported, report.formats_exported);
+        assert_eq!(persisted.total_train_examples, report.total_train_examples);
+        assert_eq!(persisted.total_val_examples, report.total_val_examples);
+
+        // Empty store manifest also carries the license_governance block.
+        let empty_dir = tempdir().unwrap();
+        let empty_paths = StorePaths::from_root(empty_dir.path().to_path_buf());
+        let empty_report = export_full_second_brain_suite(&empty_paths, None, 25).unwrap();
+        let empty_manifest: Value =
+            serde_json::from_str(&fs::read_to_string(&empty_report.manifest_path).unwrap())
+                .unwrap();
+        assert_eq!(
+            empty_manifest["license_governance"],
+            json!({
+                "origin": "local_second_brain",
+                "distillation_taint_risk": false,
+                "pii_redaction_applied": true,
+            })
         );
     }
 }

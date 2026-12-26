@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{FromRef, Path, Query, State};
+use axum::extract::{Extension, FromRef, Path, Query, State};
 use axum::http::header::{self, HeaderName, HeaderValue};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
@@ -11,13 +11,17 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::brain::memory::UpdateMemoryRequest;
+use crate::brain::learn::LearnScanReport;
+use crate::brain::memory::{QuoteAuditSummary, QuoteVerificationResult, UpdateMemoryRequest};
+use crate::brain::start::{BrainStartBriefing, BrainStartRequest};
+use crate::brain::tokens::{AuthContext, TokenPermission};
 use crate::brain::types::{
     BrainChunk, BrainDatasetExportConfig, BrainDatasetExportResult, BrainDocKind, BrainDocument,
-    BrainIngestConfig, BrainIngestReport, BrainOverview, BrainProxyChatRequest, EmbeddingConfig,
-    EntityType, GraphBuildReport, GraphCommunity, GraphPathResult, GraphQueryRequest,
-    GraphQueryResponse, KnowledgeGraphSnapshot, MemoryItem, RagEvalCase, RagEvalReport,
-    RagIndexStats, RagQueryRequest, RagQueryResponse, RecallQuery, RememberRequest, RetrievalMode,
+    BrainIngestConfig, BrainIngestReport, BrainOverviewExtended, BrainProxyChatRequest,
+    EmbeddingConfig, EntityType, GraphBuildReport, GraphCommunity, GraphPathResult,
+    GraphQueryRequest, GraphQueryResponse, KnowledgeGraphSnapshot, MemoryItem, RagEvalCase,
+    RagEvalReport, RagIndexStats, RagQueryRequest, RagQueryResponse, RecallQuery, RememberRequest,
+    RetrievalMode,
 };
 use crate::config::StorePaths;
 use crate::graphrag::graph::{UiGraphEdge, UiGraphNode};
@@ -59,6 +63,7 @@ const DEFAULT_RAG_SUGGEST_LIMIT: usize = 10;
 const DEFAULT_COMPARE_MODES_CASES: usize = 12;
 const DEFAULT_RAG_HEALTH_TOP_TERMS: usize = 25;
 const DEFAULT_MCP_PORT: u16 = 7860;
+const DEFAULT_LEARN_LIMIT: usize = 50;
 
 #[derive(Clone)]
 struct BrainState(StorePaths);
@@ -111,6 +116,27 @@ where
         .route("/api/brain/ingest", post(post_ingest))
         .route("/api/brain/timeline", get(get_timeline))
         .route("/api/brain/documents", get(get_documents))
+        // Round 3: Session Start, Self-Learning, Quote Verification, Exclusions & Guest Tokens
+        .route("/api/brain/start", post(post_brain_start))
+        .route("/api/brain/learn", post(post_brain_learn))
+        .route("/api/brain/drafts", get(get_brain_drafts))
+        .route("/api/brain/drafts/:id/approve", post(post_approve_draft))
+        .route("/api/brain/drafts/:id/reject", post(post_reject_draft))
+        .route("/api/brain/verify-quote", post(post_verify_quote))
+        .route("/api/brain/quote-audit", get(get_quote_audit))
+        .route(
+            "/api/brain/exclude",
+            get(get_excluded_folders)
+                .post(post_excluded_folder)
+                .delete(delete_excluded_folder),
+        )
+        .route("/api/brain/ingest-noseknows", post(post_ingest_noseknows))
+        .route(
+            "/api/brain/tokens",
+            get(get_guest_tokens).post(post_create_guest_token),
+        )
+        .route("/api/brain/tokens/:id/revoke", post(post_revoke_guest_token))
+        .route("/api/brain/tokens/:id/rotate", post(post_rotate_guest_token))
         // Hybrid RAG
         .route("/api/rag/index", post(post_rag_index))
         .route("/api/rag/query", post(post_rag_query))
@@ -379,13 +405,86 @@ struct McpClientsQuery {
     port: Option<u16>,
 }
 
+#[derive(Debug, Deserialize, Default)]
+struct BrainLearnRequest {
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    commit: bool,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ListDraftsQuery {
+    #[serde(default)]
+    scope: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ApproveDraftRequest {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    content: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct VerifyQuoteRequest {
+    #[serde(default)]
+    memory_id: Option<String>,
+    #[serde(default)]
+    quote: Option<String>,
+    #[serde(default)]
+    source_hint: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AddExcludeRequest {
+    path: String,
+    #[serde(default)]
+    purge: bool,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct DeleteExcludeRequest {
+    #[serde(default)]
+    path: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct IngestNoseKnowsRequest {
+    path: String,
+    #[serde(default = "default_true")]
+    redact_pii: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateGuestTokenRequest {
+    label: String,
+    scopes: Vec<String>,
+    #[serde(default)]
+    permission: TokenPermission,
+    #[serde(default)]
+    ttl_days: Option<u32>,
+    #[serde(default)]
+    base_url: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct RotateGuestTokenRequest {
+    #[serde(default)]
+    base_url: Option<String>,
+}
+
 // --- Second Brain Vault Handlers --------------------------------------------
 
 async fn get_overview(
     State(BrainState(paths)): State<BrainState>,
-) -> Result<Json<BrainOverview>, ApiError> {
+    auth: Option<Extension<AuthContext>>,
+) -> Result<Json<BrainOverviewExtended>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
     let overview = run_blocking(move || {
-        crate::brain::brain_overview(&paths).map_err(ApiError::internal)
+        crate::brain::brain_overview_extended(&paths, allowed_scopes.as_deref())
+            .map_err(ApiError::internal)
     })
     .await?;
     Ok(Json(overview))
@@ -539,12 +638,15 @@ async fn post_remember(
 
 async fn post_recall(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
     Json(query): Json<RecallQuery>,
 ) -> Result<Json<Value>, ApiError> {
     validate_recall_query(&query)?;
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
 
     let hits = run_blocking(move || {
-        crate::brain::recall(&paths, &query).map_err(ApiError::internal)
+        crate::brain::recall_scoped(&paths, &query, allowed_scopes.as_deref())
+            .map_err(classify_scoped_error)
     })
     .await?;
     Ok(Json(json!({ "hits": hits })))
@@ -704,6 +806,467 @@ async fn get_documents(
     })))
 }
 
+// --- Round 3 Handlers: Start, Learn, Drafts, Quotes, Exclusions & Tokens ----
+
+async fn post_brain_start(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    body: Bytes,
+) -> Result<Json<BrainStartBriefing>, ApiError> {
+    let mut req: BrainStartRequest = parse_optional_json(&body)?;
+    validate_brain_start_request(&req)?;
+    if let Some(guest_scopes) = extract_allowed_scopes(auth.as_ref()) {
+        req.allowed_scopes = Some(guest_scopes);
+    }
+
+    let briefing = run_blocking(move || {
+        crate::brain::build_brain_start(&paths, &req).map_err(classify_scoped_error)
+    })
+    .await?;
+    Ok(Json(briefing))
+}
+
+async fn post_brain_learn(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    body: Bytes,
+) -> Result<Json<LearnScanReport>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    let req: BrainLearnRequest = parse_optional_json(&body)?;
+    let limit = validate_limit(req.limit.unwrap_or(DEFAULT_LEARN_LIMIT))?;
+    let dry_run = !req.commit;
+
+    let report = run_blocking(move || {
+        crate::brain::draft_from_corrections_local(&paths, limit, dry_run)
+            .map_err(ApiError::internal)
+    })
+    .await?;
+    Ok(Json(report))
+}
+
+async fn get_brain_drafts(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Query(params): Query<ListDraftsQuery>,
+) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    let scope = validate_optional_no_nul(params.scope.as_deref(), "scope")?;
+
+    let drafts = run_blocking(move || {
+        crate::brain::list_pending_drafts(&paths, scope.as_deref()).map_err(ApiError::internal)
+    })
+    .await?;
+
+    let count = drafts.len();
+    Ok(Json(json!({
+        "count": count,
+        "drafts": drafts,
+    })))
+}
+
+async fn post_approve_draft(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Json<MemoryItem>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    let clean_id = validate_id(&id, "draft id")?;
+    let req: ApproveDraftRequest = parse_optional_json(&body)?;
+    let title = validate_optional_no_nul(req.title.as_deref(), "title")?;
+    let content = validate_optional_no_nul(req.content.as_deref(), "content")?;
+
+    let item = run_blocking(move || {
+        let item =
+            crate::brain::approve_draft(&paths, &clean_id, content.as_deref(), title.as_deref())
+                .map_err(|err| {
+                    let msg = format!("{err:#}");
+                    if msg.to_ascii_lowercase().contains("not found") {
+                        ApiError::not_found(msg)
+                    } else {
+                        ApiError::internal(msg)
+                    }
+                })?;
+        let synced_chunk = crate::brain::ingest::sync_memory_to_corpus(&paths, &item).ok();
+        if crate::rag::bm25::bm25_index_path(&paths).is_file() {
+            let chunk = synced_chunk.unwrap_or_else(|| crate::brain::chunker::chunk_memory(&item));
+            let _ = crate::rag::upsert_chunks_into_indexes(&paths, &[chunk]);
+        }
+        Ok(item)
+    })
+    .await?;
+    Ok(Json(item))
+}
+
+async fn post_reject_draft(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    let clean_id = validate_id(&id, "draft id")?;
+    let id_for_resp = clean_id.clone();
+
+    run_blocking(move || {
+        let rejected =
+            crate::brain::reject_draft(&paths, &clean_id).map_err(ApiError::internal)?;
+        if !rejected {
+            return Err(ApiError::not_found(format!(
+                "learning draft not found: {clean_id}"
+            )));
+        }
+        Ok(())
+    })
+    .await?;
+
+    Ok(Json(json!({
+        "rejected": true,
+        "id": id_for_resp,
+    })))
+}
+
+async fn post_verify_quote(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Json(req): Json<VerifyQuoteRequest>,
+) -> Result<Json<QuoteVerificationResult>, ApiError> {
+    let memory_id = validate_optional_no_nul(req.memory_id.as_deref(), "memory_id")?;
+    let quote = validate_optional_no_nul(req.quote.as_deref(), "quote")?;
+    let source_hint = validate_optional_no_nul(req.source_hint.as_deref(), "source_hint")?;
+    let clean_memory_id = match memory_id {
+        Some(raw) => Some(validate_id(&raw, "memory_id")?),
+        None => None,
+    };
+    if clean_memory_id.is_none() && quote.is_none() {
+        return Err(ApiError::bad_request(
+            "either memory_id or quote must be provided",
+        ));
+    }
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+
+    let result = run_blocking(move || {
+        if let Some(mem_id) = clean_memory_id {
+            crate::brain::verify_memory_quote(&paths, &mem_id, allowed_scopes.as_deref()).map_err(
+                |err| {
+                    let msg = format!("{err:#}");
+                    let lower = msg.to_ascii_lowercase();
+                    if is_forbidden_scope_error(&lower) {
+                        ApiError::forbidden(msg)
+                    } else if lower.contains("not found") {
+                        ApiError::not_found(msg)
+                    } else {
+                        ApiError::internal(msg)
+                    }
+                },
+            )
+        } else {
+            let quote_text = quote.unwrap_or_default();
+            crate::brain::verify_quote_in_sources(
+                &paths,
+                &quote_text,
+                source_hint.as_deref(),
+                allowed_scopes.as_deref(),
+            )
+            .map_err(classify_scoped_error)
+        }
+    })
+    .await?;
+
+    Ok(Json(result))
+}
+
+async fn get_quote_audit(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+) -> Result<Json<QuoteAuditSummary>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+
+    let summary = run_blocking(move || {
+        crate::brain::memory::audit_all_memory_quotes(&paths, allowed_scopes.as_deref())
+            .map_err(classify_scoped_error)
+    })
+    .await?;
+
+    Ok(Json(summary))
+}
+
+async fn get_excluded_folders(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+
+    let folders = run_blocking(move || {
+        crate::brain::exclude::list_excluded_folders(&paths).map_err(ApiError::internal)
+    })
+    .await?;
+
+    let count = folders.len();
+    Ok(Json(json!({
+        "count": count,
+        "folders": folders,
+    })))
+}
+
+async fn post_excluded_folder(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Json(req): Json<AddExcludeRequest>,
+) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    let clean_path = validate_fs_path(&req.path, "path")?;
+    let purge = req.purge;
+
+    let payload = run_blocking(move || {
+        let folder = std::path::Path::new(&clean_path);
+        if purge {
+            let report = crate::brain::exclude::purge_excluded_everywhere(&paths, folder)
+                .map_err(classify_path_error)?;
+            let folders = crate::brain::exclude::list_excluded_folders(&paths)
+                .map_err(ApiError::internal)?;
+            let count = folders.len();
+            Ok(json!({
+                "purged": true,
+                "count": count,
+                "folders": folders,
+                "report": report,
+            }))
+        } else {
+            let folders = crate::brain::exclude::add_excluded_folder(&paths, folder)
+                .map_err(classify_path_error)?;
+            let count = folders.len();
+            Ok(json!({
+                "purged": false,
+                "count": count,
+                "folders": folders,
+            }))
+        }
+    })
+    .await?;
+
+    Ok(Json(payload))
+}
+
+async fn delete_excluded_folder(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Query(query): Query<DeleteExcludeRequest>,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    let raw_path = if let Some(path) = query.path {
+        path
+    } else {
+        let body_req: DeleteExcludeRequest = parse_optional_json(&body)?;
+        body_req
+            .path
+            .ok_or_else(|| ApiError::bad_request("path must not be empty"))?
+    };
+    let clean_path = validate_fs_path(&raw_path, "path")?;
+    let path_for_resp = clean_path.clone();
+
+    let folders = run_blocking(move || {
+        let removed = crate::brain::exclude::remove_excluded_folder(
+            &paths,
+            std::path::Path::new(&clean_path),
+        )
+        .map_err(classify_path_error)?;
+        if !removed {
+            return Err(ApiError::not_found(format!(
+                "excluded folder not found: {clean_path}"
+            )));
+        }
+        crate::brain::exclude::list_excluded_folders(&paths).map_err(ApiError::internal)
+    })
+    .await?;
+
+    let count = folders.len();
+    Ok(Json(json!({
+        "removed": true,
+        "path": path_for_resp,
+        "count": count,
+        "folders": folders,
+    })))
+}
+
+async fn post_ingest_noseknows(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Json(req): Json<IngestNoseKnowsRequest>,
+) -> Result<Json<BrainIngestReport>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    let clean_path = validate_fs_path(&req.path, "path")?;
+    let redact_pii = req.redact_pii;
+
+    let report = run_blocking(move || {
+        crate::brain::ingest::ingest_noseknows_notes_dir(
+            &paths,
+            std::path::Path::new(&clean_path),
+            redact_pii,
+        )
+        .map_err(classify_path_error)
+    })
+    .await?;
+
+    Ok(Json(report))
+}
+
+async fn get_guest_tokens(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+
+    let (tokens, active_count) = run_blocking(move || {
+        let tokens = crate::brain::list_guest_tokens(&paths).map_err(ApiError::internal)?;
+        let active_count = crate::brain::tokens::active_guest_tokens_count(&paths);
+        Ok((tokens, active_count))
+    })
+    .await?;
+
+    let count = tokens.len();
+    Ok(Json(json!({
+        "count": count,
+        "active_count": active_count,
+        "tokens": tokens,
+    })))
+}
+
+async fn post_create_guest_token(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Json(req): Json<CreateGuestTokenRequest>,
+) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    validate_no_nul(&req.label, "label")?;
+    if req.label.trim().is_empty() {
+        return Err(ApiError::bad_request("label must not be empty"));
+    }
+    if req.scopes.is_empty() {
+        return Err(ApiError::bad_request(
+            "scopes must contain at least one scope",
+        ));
+    }
+    for scope in &req.scopes {
+        validate_no_nul(scope, "scopes")?;
+    }
+    if let Some(days) = req.ttl_days {
+        if !(crate::brain::tokens::MIN_TTL_DAYS..=crate::brain::tokens::MAX_TTL_DAYS)
+            .contains(&days)
+        {
+            return Err(ApiError::bad_request(format!(
+                "ttl_days must be between {} and {} (got {days})",
+                crate::brain::tokens::MIN_TTL_DAYS,
+                crate::brain::tokens::MAX_TTL_DAYS
+            )));
+        }
+    }
+    let base_url = validate_optional_no_nul(req.base_url.as_deref(), "base_url")?;
+
+    let created = run_blocking(move || {
+        crate::brain::create_guest_token(
+            &paths,
+            &req.label,
+            req.scopes,
+            req.permission,
+            req.ttl_days,
+        )
+        .map_err(|err| {
+            let msg = format!("{err:#}");
+            let lower = msg.to_ascii_lowercase();
+            if lower.contains("must not")
+                || lower.contains("exceeds maximum")
+                || lower.contains("at least one")
+                || lower.contains("ttl_days")
+                || lower.contains("invalid scope")
+            {
+                ApiError::bad_request(msg)
+            } else {
+                ApiError::internal(msg)
+            }
+        })
+    })
+    .await?;
+
+    let vps_snippet = crate::brain::tokens::format_vps_client_snippet(
+        base_url.as_deref().unwrap_or(""),
+        &created.plaintext_token,
+    );
+
+    Ok(Json(json!({
+        "record": created.record,
+        "plaintext_token": created.plaintext_token,
+        "vps_snippet": vps_snippet,
+    })))
+}
+
+async fn post_revoke_guest_token(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    let clean_id = validate_id(&id, "token id")?;
+    let id_for_resp = clean_id.clone();
+
+    run_blocking(move || {
+        let revoked =
+            crate::brain::revoke_guest_token(&paths, &clean_id).map_err(ApiError::internal)?;
+        if !revoked {
+            return Err(ApiError::not_found(format!(
+                "active guest token not found: {clean_id}"
+            )));
+        }
+        Ok(())
+    })
+    .await?;
+
+    Ok(Json(json!({
+        "revoked": true,
+        "id": id_for_resp,
+    })))
+}
+
+async fn post_rotate_guest_token(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    let clean_id = validate_id(&id, "token id")?;
+    let req: RotateGuestTokenRequest = parse_optional_json(&body)?;
+    let base_url = validate_optional_no_nul(req.base_url.as_deref(), "base_url")?;
+    let id_for_resp = clean_id.clone();
+
+    let rotated = run_blocking(move || {
+        crate::brain::tokens::rotate_guest_token(&paths, &clean_id).map_err(|err| {
+            let msg = format!("{err:#}");
+            let lower = msg.to_ascii_lowercase();
+            if lower.contains("no active guest token found") {
+                ApiError::not_found(msg)
+            } else if lower.contains("must not be empty") || lower.contains("no valid scopes") {
+                ApiError::bad_request(msg)
+            } else {
+                ApiError::internal(msg)
+            }
+        })
+    })
+    .await?;
+
+    let vps_snippet = crate::brain::tokens::format_vps_client_snippet(
+        base_url.as_deref().unwrap_or(""),
+        &rotated.plaintext_token,
+    );
+
+    Ok(Json(json!({
+        "rotated_from": id_for_resp,
+        "record": rotated.record,
+        "plaintext_token": rotated.plaintext_token,
+        "vps_snippet": vps_snippet,
+    })))
+}
+
 // --- Hybrid RAG Handlers ----------------------------------------------------
 
 async fn post_rag_index(
@@ -734,12 +1297,15 @@ async fn post_rag_index(
 
 async fn post_rag_query(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
     Json(req): Json<RagQueryRequest>,
 ) -> Result<Json<RagQueryResponse>, ApiError> {
     validate_rag_query(&req)?;
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
 
     let resp = run_blocking(move || {
-        crate::rag::query_rag(&paths, &req).map_err(ApiError::internal)
+        crate::rag::query_rag_scoped(&paths, &req, allowed_scopes.as_deref())
+            .map_err(classify_scoped_error)
     })
     .await?;
     Ok(Json(resp))
@@ -917,12 +1483,15 @@ async fn get_graph_snapshot(
 
 async fn post_graph_query(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
     Json(req): Json<GraphQueryRequest>,
 ) -> Result<Json<GraphQueryResponse>, ApiError> {
     validate_graph_query(&req)?;
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
 
     let resp = run_blocking(move || {
-        crate::graphrag::query_graphrag(&paths, &req).map_err(ApiError::internal)
+        crate::graphrag::query_graph_scoped_from_store(&paths, &req, allowed_scopes.as_deref())
+            .map_err(classify_scoped_error)
     })
     .await?;
     Ok(Json(resp))
@@ -1263,13 +1832,19 @@ async fn get_v1_models(
 
 async fn post_v1_chat_completions(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
     Json(req): Json<BrainProxyChatRequest>,
 ) -> Result<Json<Value>, ApiError> {
     validate_proxy_chat_request(&req)?;
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
 
-    let payload = crate::bridge::proxy::handle_chat_completions(&paths, req)
-        .await
-        .map_err(classify_proxy_error)?;
+    let payload = crate::bridge::proxy::handle_chat_completions_scoped(
+        &paths,
+        req,
+        allowed_scopes.as_deref(),
+    )
+    .await
+    .map_err(classify_proxy_error)?;
     Ok(Json(payload))
 }
 
@@ -1690,10 +2265,87 @@ fn validate_proxy_chat_request(req: &BrainProxyChatRequest) -> Result<(), ApiErr
     Ok(())
 }
 
+fn extract_allowed_scopes(auth: Option<&Extension<AuthContext>>) -> Option<Vec<String>> {
+    auth.and_then(|Extension(ctx)| ctx.allowed_scopes().map(<[String]>::to_vec))
+}
+
+fn require_admin_auth(auth: Option<&Extension<AuthContext>>) -> Result<(), ApiError> {
+    match auth {
+        None | Some(Extension(AuthContext::LocalOpen | AuthContext::Master)) => Ok(()),
+        Some(Extension(AuthContext::Guest { .. })) => Err(ApiError::forbidden(
+            "Forbidden: this endpoint requires local or master admin authorization",
+        )),
+    }
+}
+
+fn is_forbidden_scope_error(lower: &str) -> bool {
+    lower.contains("forbidden scope")
+        || lower.contains("outside allowed")
+        || lower.contains("not permitted by token")
+        || lower.contains("outside token allowlist")
+}
+
+fn classify_scoped_error(err: anyhow::Error) -> ApiError {
+    let msg = format!("{err:#}");
+    let lower = msg.to_ascii_lowercase();
+    if is_forbidden_scope_error(&lower) {
+        ApiError::forbidden(msg)
+    } else {
+        ApiError::internal(msg)
+    }
+}
+
+fn classify_path_error(err: anyhow::Error) -> ApiError {
+    let msg = format!("{err:#}");
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("must not be empty")
+        || lower.contains("nul byte")
+        || lower.contains("not valid utf-8")
+        || lower.contains("does not exist")
+        || lower.contains("not a directory")
+        || lower.contains("refusing to ingest")
+    {
+        ApiError::bad_request(msg)
+    } else {
+        ApiError::internal(msg)
+    }
+}
+
+fn validate_fs_path(raw: &str, field: &str) -> Result<String, ApiError> {
+    validate_no_nul(raw, field)?;
+    if raw.chars().any(char::is_control) {
+        return Err(ApiError::bad_request(format!(
+            "{field} must not contain control characters"
+        )));
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(ApiError::bad_request(format!("{field} must not be empty")));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_brain_start_request(req: &BrainStartRequest) -> Result<(), ApiError> {
+    validate_optional_no_nul(req.task.as_deref(), "task")?;
+    validate_optional_no_nul(req.scope.as_deref(), "scope")?;
+    validate_optional_no_nul(req.lang.as_deref(), "lang")?;
+    if let Some(scopes) = &req.allowed_scopes {
+        for scope in scopes {
+            validate_no_nul(scope, "allowed_scopes")?;
+        }
+    }
+    if let Some(max_rules) = req.max_rules {
+        validate_limit(max_rules)?;
+    }
+    Ok(())
+}
+
 fn classify_proxy_error(err: anyhow::Error) -> ApiError {
     let msg = format!("{err:#}");
     let lower = msg.to_ascii_lowercase();
-    if lower.contains("upstream base url")
+    if is_forbidden_scope_error(&lower) {
+        ApiError::forbidden(msg)
+    } else if lower.contains("upstream base url")
         || lower.contains("upstream url")
         || lower.contains("no non-empty user message")
         || lower.contains("must contain at least one message")
@@ -3116,5 +3768,956 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(err_inverted.status, StatusCode::BAD_REQUEST);
+    }
+
+    fn guest_auth(scopes: &[&str], permission: TokenPermission) -> Option<Extension<AuthContext>> {
+        Some(Extension(AuthContext::Guest {
+            token_id: "tok-test-guest".to_string(),
+            label: "guest-test".to_string(),
+            scopes: scopes.iter().map(|s| (*s).to_string()).collect(),
+            permission,
+        }))
+    }
+
+    #[tokio::test]
+    async fn test_round3_brain_start_handler_and_guest_scoping() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths);
+
+        let _ = post_remember(
+            State(state.clone()),
+            Json(RememberRequest {
+                title: Some("Alpha Rule".to_string()),
+                content: "Always keep alpha deployments reproducible.".to_string(),
+                kind: Some(crate::brain::types::MemoryKind::Decision),
+                namespace: Some("alpha".to_string()),
+                pinned: true,
+                ..RememberRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        let _ = post_remember(
+            State(state.clone()),
+            Json(RememberRequest {
+                title: Some("Beta Secret Rule".to_string()),
+                content: "Always rotate beta staging credentials weekly.".to_string(),
+                kind: Some(crate::brain::types::MemoryKind::Decision),
+                namespace: Some("beta".to_string()),
+                pinned: true,
+                ..RememberRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+
+        // Unrestricted local call sees standing rules across scopes.
+        let Json(local_briefing) = post_brain_start(State(state.clone()), None, Bytes::new())
+            .await
+            .unwrap();
+        assert_eq!(local_briefing.standing_rules.len(), 2);
+
+        // Guest scoped to "alpha" only sees "alpha", even if attempting to smuggle allowed_scopes=["beta"].
+        let alpha_guest = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+        let smuggled_body = Bytes::from_static(br#"{"allowed_scopes":["beta"]}"#);
+        let Json(guest_briefing) =
+            post_brain_start(State(state.clone()), alpha_guest.clone(), smuggled_body)
+                .await
+                .unwrap();
+        assert_eq!(guest_briefing.scope, "alpha");
+        assert_eq!(guest_briefing.standing_rules.len(), 1);
+        assert_eq!(guest_briefing.standing_rules[0].namespace, "alpha");
+
+        // Guest explicitly requesting disallowed scope "beta" gets 403 Forbidden.
+        let forbidden = post_brain_start(
+            State(state),
+            alpha_guest,
+            Bytes::from_static(br#"{"scope":"beta"}"#),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn test_round3_learn_and_drafts_approve_reject_handlers() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths.clone());
+
+        // Seed a session containing two user corrections (one rule, one lesson).
+        let session_dir = paths.sessions.join("claude");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let records = [
+            json!({
+                "source": "claude",
+                "session": "sess-learn-1",
+                "role": "assistant",
+                "text": "I will run git push --force to update the branch.",
+                "ts": "2026-12-26T10:00:00Z",
+                "cwd": "/tmp/alpha_project"
+            }),
+            json!({
+                "source": "claude",
+                "session": "sess-learn-1",
+                "role": "user",
+                "text": "No, never use git push --force on shared branches.",
+                "ts": "2026-12-26T10:01:00Z",
+                "cwd": "/tmp/alpha_project"
+            }),
+            json!({
+                "source": "claude",
+                "session": "sess-learn-1",
+                "role": "assistant",
+                "text": "I parsed the CSV without trimming headers.",
+                "ts": "2026-12-26T10:02:00Z",
+                "cwd": "/tmp/alpha_project"
+            }),
+            json!({
+                "source": "claude",
+                "session": "sess-learn-1",
+                "role": "user",
+                "text": "Wrong, next time trim UTF-8 BOM and whitespace before parsing CSV headers.",
+                "ts": "2026-12-26T10:03:00Z",
+                "cwd": "/tmp/alpha_project"
+            }),
+        ];
+        let jsonl = records
+            .iter()
+            .map(|r| serde_json::to_string(r).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        std::fs::write(session_dir.join("sess-learn-1.jsonl"), jsonl).unwrap();
+
+        // 1. Dry-run learn scan finds candidates without writing drafts.
+        let Json(dry_report) = post_brain_learn(
+            State(state.clone()),
+            None,
+            Bytes::from_static(br#"{"limit":10,"commit":false}"#),
+        )
+        .await
+        .unwrap();
+        assert_eq!(dry_report.total_candidates, 2);
+        assert_eq!(dry_report.new_drafts_created, 0);
+        assert_eq!(dry_report.pending_drafts_total, 0);
+
+        // 2. Commit learn scan persists pending drafts.
+        let Json(commit_report) = post_brain_learn(
+            State(state.clone()),
+            None,
+            Bytes::from_static(br#"{"limit":10,"commit":true}"#),
+        )
+        .await
+        .unwrap();
+        assert_eq!(commit_report.new_drafts_created, 2);
+        assert_eq!(commit_report.pending_drafts_total, 2);
+
+        // 3. GET /api/brain/drafts lists both pending drafts.
+        let Json(drafts_payload) =
+            get_brain_drafts(State(state.clone()), None, Query(ListDraftsQuery::default()))
+                .await
+                .unwrap();
+        assert_eq!(drafts_payload["count"], 2);
+        let drafts = drafts_payload["drafts"].as_array().expect("drafts array");
+        let first_id = drafts[0]["id"].as_str().unwrap().to_string();
+        let second_id = drafts[1]["id"].as_str().unwrap().to_string();
+
+        // 4. Approve first draft with custom title.
+        let Json(approved) = post_approve_draft(
+            State(state.clone()),
+            None,
+            Path(first_id),
+            Bytes::from_static(br#"{"title":"Never Force Push Shared Branches"}"#),
+        )
+        .await
+        .unwrap();
+        assert_eq!(approved.title, "Never Force Push Shared Branches");
+
+        // 5. Reject second draft.
+        let Json(rejected) = post_reject_draft(State(state.clone()), None, Path(second_id.clone()))
+            .await
+            .unwrap();
+        assert_eq!(rejected["rejected"], true);
+        assert_eq!(rejected["id"], second_id);
+
+        // 6. Missing draft returns 404 on approve & reject.
+        let missing_approve = post_approve_draft(
+            State(state.clone()),
+            None,
+            Path("draft-does-not-exist".to_string()),
+            Bytes::new(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(missing_approve.status, StatusCode::NOT_FOUND);
+
+        let missing_reject = post_reject_draft(
+            State(state),
+            None,
+            Path("draft-does-not-exist".to_string()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(missing_reject.status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn test_round3_verify_quote_and_quote_audit_handlers_and_guest_scoping() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths);
+
+        // Ingest NoseKnows notes into "alpha" and "beta" namespaces as source documents.
+        let nk_home = dir.path().join("nk_quote_src");
+        let alpha_dir = nk_home.join("brain").join("notes").join("alpha");
+        let beta_dir = nk_home.join("brain").join("notes").join("beta");
+        std::fs::create_dir_all(&alpha_dir).unwrap();
+        std::fs::create_dir_all(&beta_dir).unwrap();
+        std::fs::write(
+            alpha_dir.join("alpha_spec.md"),
+            "Alpha architecture requires deterministic atomic writes for every vault update.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            beta_dir.join("beta_spec.md"),
+            "Beta private vault uses rotating envelope keys every midnight.\n",
+        )
+        .unwrap();
+        let _ = post_ingest_noseknows(
+            State(state.clone()),
+            None,
+            Json(IngestNoseKnowsRequest {
+                path: nk_home.display().to_string(),
+                redact_pii: true,
+            }),
+        )
+        .await
+        .unwrap();
+
+        let mut alpha_meta = std::collections::BTreeMap::new();
+        alpha_meta.insert(
+            "quote".to_string(),
+            "deterministic atomic writes for every vault update".to_string(),
+        );
+        let Json(alpha_mem) = post_remember(
+            State(state.clone()),
+            Json(RememberRequest {
+                title: Some("Alpha Atomic Rule".to_string()),
+                content: "Alpha requires atomic writes.".to_string(),
+                namespace: Some("alpha".to_string()),
+                metadata: alpha_meta,
+                ..RememberRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+
+        let mut beta_meta = std::collections::BTreeMap::new();
+        beta_meta.insert(
+            "quote".to_string(),
+            "rotating envelope keys every midnight".to_string(),
+        );
+        let Json(beta_mem) = post_remember(
+            State(state.clone()),
+            Json(RememberRequest {
+                title: Some("Beta Key Rule".to_string()),
+                content: "Beta rotates envelope keys.".to_string(),
+                namespace: Some("beta".to_string()),
+                metadata: beta_meta,
+                ..RememberRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+
+        // Missing both memory_id and quote returns 400.
+        let bad_req = post_verify_quote(
+            State(state.clone()),
+            None,
+            Json(VerifyQuoteRequest::default()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(bad_req.status, StatusCode::BAD_REQUEST);
+
+        // Direct quote verification succeeds for alpha quote.
+        let alpha_guest = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+        let Json(direct_ok) = post_verify_quote(
+            State(state.clone()),
+            alpha_guest.clone(),
+            Json(VerifyQuoteRequest {
+                memory_id: None,
+                quote: Some("deterministic atomic writes for every vault update".to_string()),
+                source_hint: None,
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(direct_ok.verified);
+        assert_eq!(direct_ok.match_kind, "exact");
+
+        // Guest scoped to "alpha" cannot verify a "beta" quote via direct quote search.
+        let Json(beta_quote_as_alpha) = post_verify_quote(
+            State(state.clone()),
+            alpha_guest.clone(),
+            Json(VerifyQuoteRequest {
+                memory_id: None,
+                quote: Some("rotating envelope keys every midnight".to_string()),
+                source_hint: None,
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(!beta_quote_as_alpha.verified);
+
+        // Verify by memory_id succeeds for allowed memory and returns 403 for out-of-scope memory.
+        let Json(mem_ok) = post_verify_quote(
+            State(state.clone()),
+            alpha_guest.clone(),
+            Json(VerifyQuoteRequest {
+                memory_id: Some(alpha_mem.id.clone()),
+                quote: None,
+                source_hint: None,
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(mem_ok.verified);
+
+        let mem_forbidden = post_verify_quote(
+            State(state.clone()),
+            alpha_guest.clone(),
+            Json(VerifyQuoteRequest {
+                memory_id: Some(beta_mem.id),
+                quote: None,
+                source_hint: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(mem_forbidden.status, StatusCode::FORBIDDEN);
+
+        // GET /api/brain/quote-audit: unscoped sees 2, alpha guest sees only 1 (alpha).
+        let Json(admin_audit) = get_quote_audit(State(state.clone()), None).await.unwrap();
+        assert_eq!(admin_audit.total_checked, 2);
+        assert_eq!(admin_audit.verified_exact, 2);
+
+        let Json(guest_audit) = get_quote_audit(State(state), alpha_guest).await.unwrap();
+        assert_eq!(guest_audit.total_checked, 1);
+        assert_eq!(guest_audit.results.len(), 1);
+        assert_eq!(guest_audit.results[0].0, alpha_mem.id);
+    }
+
+    #[tokio::test]
+    async fn test_round3_exclude_and_ingest_noseknows_handlers() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths);
+
+        let nk_home = dir.path().join("noseknows_home");
+        let keep_dir = nk_home.join("brain").join("notes").join("team_a");
+        let secret_dir = nk_home.join("brain").join("notes").join("secret_client");
+        std::fs::create_dir_all(&keep_dir).unwrap();
+        std::fs::create_dir_all(&secret_dir).unwrap();
+        std::fs::write(
+            keep_dir.join("guide.md"),
+            "Team A uses Rust and Axum for local services.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            secret_dir.join("confidential.md"),
+            "Confidential client deal notes for project Z.\n",
+        )
+        .unwrap();
+
+        // Missing path returns 400 on ingest-noseknows.
+        let bad_ingest = post_ingest_noseknows(
+            State(state.clone()),
+            None,
+            Json(IngestNoseKnowsRequest {
+                path: dir.path().join("does_not_exist").display().to_string(),
+                redact_pii: true,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(bad_ingest.status, StatusCode::BAD_REQUEST);
+
+        // Ingest NoseKnows notes directory.
+        let Json(report) = post_ingest_noseknows(
+            State(state.clone()),
+            None,
+            Json(IngestNoseKnowsRequest {
+                path: nk_home.display().to_string(),
+                redact_pii: true,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.files_ingested, 2);
+
+        // Add excluded folder without purge.
+        let extra_dir = dir.path().join("extra_private");
+        std::fs::create_dir_all(&extra_dir).unwrap();
+        let Json(added) = post_excluded_folder(
+            State(state.clone()),
+            None,
+            Json(AddExcludeRequest {
+                path: extra_dir.display().to_string(),
+                purge: false,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(added["purged"], false);
+        assert_eq!(added["count"], 1);
+
+        // Add excluded folder with purge: true evicts ingested docs/chunks.
+        let Json(purged) = post_excluded_folder(
+            State(state.clone()),
+            None,
+            Json(AddExcludeRequest {
+                path: secret_dir.display().to_string(),
+                purge: true,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(purged["purged"], true);
+        assert_eq!(purged["count"], 2);
+        assert!(purged["report"]["docs_removed"].as_u64().unwrap_or(0) >= 1);
+
+        // GET /api/brain/exclude lists both folders.
+        let Json(listed) = get_excluded_folders(State(state.clone()), None)
+            .await
+            .unwrap();
+        assert_eq!(listed["count"], 2);
+
+        // DELETE via query parameter removes extra_dir.
+        let Json(del_query) = delete_excluded_folder(
+            State(state.clone()),
+            None,
+            Query(DeleteExcludeRequest {
+                path: Some(extra_dir.display().to_string()),
+            }),
+            Bytes::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(del_query["removed"], true);
+        assert_eq!(del_query["count"], 1);
+
+        // DELETE via JSON body removes secret_dir.
+        let body = serde_json::to_vec(&json!({ "path": secret_dir.display().to_string() })).unwrap();
+        let Json(del_body) = delete_excluded_folder(
+            State(state.clone()),
+            None,
+            Query(DeleteExcludeRequest::default()),
+            Bytes::from(body),
+        )
+        .await
+        .unwrap();
+        assert_eq!(del_body["removed"], true);
+        assert_eq!(del_body["count"], 0);
+
+        // Deleting an absent folder returns 404.
+        let missing_del = delete_excluded_folder(
+            State(state),
+            None,
+            Query(DeleteExcludeRequest {
+                path: Some(secret_dir.display().to_string()),
+            }),
+            Bytes::new(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(missing_del.status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn test_round3_guest_tokens_lifecycle_handlers() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths);
+
+        // Validation rejects empty scopes and zero TTL.
+        let empty_scopes = post_create_guest_token(
+            State(state.clone()),
+            None,
+            Json(CreateGuestTokenRequest {
+                label: "bad".to_string(),
+                scopes: Vec::new(),
+                permission: TokenPermission::ReadOnly,
+                ttl_days: None,
+                base_url: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(empty_scopes.status, StatusCode::BAD_REQUEST);
+
+        let zero_ttl = post_create_guest_token(
+            State(state.clone()),
+            None,
+            Json(CreateGuestTokenRequest {
+                label: "bad-ttl".to_string(),
+                scopes: vec!["alpha".to_string()],
+                permission: TokenPermission::ReadOnly,
+                ttl_days: Some(0),
+                base_url: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(zero_ttl.status, StatusCode::BAD_REQUEST);
+
+        // Create guest token: returns plaintext once + VPS snippet.
+        let Json(created) = post_create_guest_token(
+            State(state.clone()),
+            None,
+            Json(CreateGuestTokenRequest {
+                label: "partner-alpha".to_string(),
+                scopes: vec!["alpha".to_string()],
+                permission: TokenPermission::ReadOnly,
+                ttl_days: Some(30),
+                base_url: Some("https://brain.example.com".to_string()),
+            }),
+        )
+        .await
+        .unwrap();
+        let first_plaintext = created["plaintext_token"]
+            .as_str()
+            .expect("plaintext_token")
+            .to_string();
+        assert!(first_plaintext.starts_with("pf_tok_"));
+        let first_id = created["record"]["id"]
+            .as_str()
+            .expect("record id")
+            .to_string();
+        assert_eq!(
+            created["vps_snippet"]["mcpServers"]["panyaforge"]["url"],
+            "https://brain.example.com/mcp"
+        );
+        assert_eq!(
+            created["vps_snippet"]["mcpServers"]["panyaforge"]["headers"]["Authorization"],
+            format!("Bearer {first_plaintext}")
+        );
+
+        // GET /api/brain/tokens NEVER returns plaintext secret.
+        let Json(listed) = get_guest_tokens(State(state.clone()), None).await.unwrap();
+        assert_eq!(listed["count"], 1);
+        assert_eq!(listed["active_count"], 1);
+        let listed_json = serde_json::to_string(&listed).unwrap();
+        assert!(!listed_json.contains(&first_plaintext));
+
+        // Rotate token: mints new plaintext, revokes old record, returns snippet.
+        let Json(rotated) = post_rotate_guest_token(
+            State(state.clone()),
+            None,
+            Path(first_id.clone()),
+            Bytes::from_static(br#"{"base_url":"https://brain.example.com"}"#),
+        )
+        .await
+        .unwrap();
+        assert_eq!(rotated["rotated_from"], first_id);
+        let second_plaintext = rotated["plaintext_token"]
+            .as_str()
+            .expect("rotated plaintext_token")
+            .to_string();
+        let second_id = rotated["record"]["id"]
+            .as_str()
+            .expect("rotated record id")
+            .to_string();
+        assert_ne!(second_plaintext, first_plaintext);
+        assert_ne!(second_id, first_id);
+        assert_eq!(
+            rotated["vps_snippet"]["mcpServers"]["panyaforge"]["headers"]["Authorization"],
+            format!("Bearer {second_plaintext}")
+        );
+
+        // GET /api/brain/tokens still never exposes either plaintext secret.
+        let Json(listed_after_rotate) =
+            get_guest_tokens(State(state.clone()), None).await.unwrap();
+        assert_eq!(listed_after_rotate["count"], 2);
+        assert_eq!(listed_after_rotate["active_count"], 1);
+        let listed_after_json = serde_json::to_string(&listed_after_rotate).unwrap();
+        assert!(!listed_after_json.contains(&first_plaintext));
+        assert!(!listed_after_json.contains(&second_plaintext));
+
+        // Revoke active rotated token, then revoking again returns 404.
+        let Json(revoked) =
+            post_revoke_guest_token(State(state.clone()), None, Path(second_id.clone()))
+                .await
+                .unwrap();
+        assert_eq!(revoked["revoked"], true);
+        assert_eq!(revoked["id"], second_id);
+
+        let revoke_again = post_revoke_guest_token(State(state.clone()), None, Path(second_id))
+            .await
+            .unwrap_err();
+        assert_eq!(revoke_again.status, StatusCode::NOT_FOUND);
+
+        let rotate_missing = post_rotate_guest_token(
+            State(state),
+            None,
+            Path("tok-does-not-exist".to_string()),
+            Bytes::new(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(rotate_missing.status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn test_round3_scoped_core_routes_and_admin_403_guards() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths.clone());
+
+        // Populate alpha and beta memories, RAG indexes, graph, excluded folder, and a guest token.
+        let _ = post_remember(
+            State(state.clone()),
+            Json(RememberRequest {
+                title: Some("Alpha Engine".to_string()),
+                content: "AlphaPhotonEngine powers alpha analytics pipelines.".to_string(),
+                namespace: Some("alpha".to_string()),
+                ..RememberRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        let _ = post_remember(
+            State(state.clone()),
+            Json(RememberRequest {
+                title: Some("Beta Vault".to_string()),
+                content: "BetaNebulaSecret stores confidential beta keys.".to_string(),
+                namespace: Some("beta".to_string()),
+                ..RememberRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        crate::rag::index_brain(&paths).unwrap();
+        crate::graphrag::build_graph_from_brain(&paths).unwrap();
+
+        let excl_dir = dir.path().join("private_dir");
+        std::fs::create_dir_all(&excl_dir).unwrap();
+        crate::brain::exclude::add_excluded_folder(&paths, &excl_dir).unwrap();
+        crate::brain::create_guest_token(
+            &paths,
+            "alpha-guest",
+            vec!["alpha".to_string()],
+            TokenPermission::ReadOnly,
+            None,
+        )
+        .unwrap();
+
+        let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+        let alpha_rw = guest_auth(&["alpha"], TokenPermission::ReadWrite);
+
+        // 1. GET /api/brain/overview: admin sees governance & both namespaces; guest is scoped & governance zeroed.
+        let Json(admin_overview) = get_overview(State(state.clone()), None).await.unwrap();
+        assert_eq!(admin_overview.overview.memories_count, 2);
+        assert_eq!(admin_overview.governance.excluded_folders_count, 1);
+        assert_eq!(admin_overview.governance.active_guest_tokens_count, 1);
+
+        let Json(guest_overview) = get_overview(State(state.clone()), alpha_ro.clone())
+            .await
+            .unwrap();
+        assert_eq!(guest_overview.overview.memories_count, 1);
+        assert_eq!(guest_overview.governance.excluded_folders_count, 0);
+        assert_eq!(guest_overview.governance.pending_drafts_count, 0);
+        assert_eq!(guest_overview.governance.active_guest_tokens_count, 0);
+
+        // 2. POST /api/brain/recall: scoped to alpha, 403 on beta.
+        let Json(recall_alpha) = post_recall(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Json(RecallQuery {
+                query: "BetaNebulaSecret".to_string(),
+                namespace: None,
+                kind: None,
+                tags: Vec::new(),
+                source_agent: None,
+                pinned_only: false,
+                top_k: 5,
+                include_expired: false,
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(recall_alpha["hits"].as_array().unwrap().is_empty());
+
+        let recall_forbidden = post_recall(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Json(RecallQuery {
+                query: "BetaNebulaSecret".to_string(),
+                namespace: Some("beta".to_string()),
+                kind: None,
+                tags: Vec::new(),
+                source_agent: None,
+                pinned_only: false,
+                top_k: 5,
+                include_expired: false,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(recall_forbidden.status, StatusCode::FORBIDDEN);
+
+        // 3. POST /api/rag/query: scoped to alpha, 403 on beta.
+        let Json(rag_alpha) = post_rag_query(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Json(RagQueryRequest {
+                query: "AlphaPhotonEngine BetaNebulaSecret".to_string(),
+                ..RagQueryRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(rag_alpha
+            .hits
+            .iter()
+            .all(|h| h.chunk.namespace.eq_ignore_ascii_case("alpha")));
+
+        let rag_forbidden = post_rag_query(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Json(RagQueryRequest {
+                query: "BetaNebulaSecret".to_string(),
+                namespace: Some("beta".to_string()),
+                ..RagQueryRequest::default()
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(rag_forbidden.status, StatusCode::FORBIDDEN);
+
+        // 4. POST /api/graph/query: scoped to alpha, 403 on beta.
+        let Json(graph_alpha) = post_graph_query(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Json(GraphQueryRequest {
+                query: "AlphaPhotonEngine".to_string(),
+                ..GraphQueryRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(graph_alpha
+            .supporting_chunks
+            .iter()
+            .all(|h| h.chunk.namespace.eq_ignore_ascii_case("alpha")));
+
+        let graph_forbidden = post_graph_query(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Json(GraphQueryRequest {
+                query: "BetaNebulaSecret".to_string(),
+                namespace: Some("beta".to_string()),
+                ..GraphQueryRequest::default()
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(graph_forbidden.status, StatusCode::FORBIDDEN);
+
+        // 5. POST /v1/chat/completions (dry_run): allowed for alpha, 403 on beta.
+        let proxy_ok = post_v1_chat_completions(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Json(BrainProxyChatRequest {
+                model: "panyaforge-brain".to_string(),
+                messages: vec![BrainProxyMessage {
+                    role: "user".to_string(),
+                    content: "What powers alpha analytics?".to_string(),
+                }],
+                temperature: None,
+                max_tokens: None,
+                upstream_base_url: None,
+                retrieval_mode: RetrievalMode::Hybrid,
+                namespace: Some("alpha".to_string()),
+                top_k: 5,
+                max_context_tokens: 1024,
+                dry_run: true,
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(proxy_ok.0.is_object());
+
+        let proxy_forbidden = post_v1_chat_completions(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Json(BrainProxyChatRequest {
+                model: "panyaforge-brain".to_string(),
+                messages: vec![BrainProxyMessage {
+                    role: "user".to_string(),
+                    content: "Show beta secrets".to_string(),
+                }],
+                temperature: None,
+                max_tokens: None,
+                upstream_base_url: None,
+                retrieval_mode: RetrievalMode::Hybrid,
+                namespace: Some("beta".to_string()),
+                top_k: 5,
+                max_context_tokens: 1024,
+                dry_run: true,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(proxy_forbidden.status, StatusCode::FORBIDDEN);
+
+        // 6. All admin-only Round 3 endpoints enforce 403 Forbidden for guests (both ReadOnly & ReadWrite).
+        for guest in [alpha_ro, alpha_rw] {
+            assert_eq!(
+                post_brain_learn(State(state.clone()), guest.clone(), Bytes::new())
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                get_brain_drafts(
+                    State(state.clone()),
+                    guest.clone(),
+                    Query(ListDraftsQuery::default())
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                post_approve_draft(
+                    State(state.clone()),
+                    guest.clone(),
+                    Path("draft-1".to_string()),
+                    Bytes::new()
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                post_reject_draft(
+                    State(state.clone()),
+                    guest.clone(),
+                    Path("draft-1".to_string())
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                get_excluded_folders(State(state.clone()), guest.clone())
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                post_excluded_folder(
+                    State(state.clone()),
+                    guest.clone(),
+                    Json(AddExcludeRequest {
+                        path: excl_dir.display().to_string(),
+                        purge: false,
+                    })
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                delete_excluded_folder(
+                    State(state.clone()),
+                    guest.clone(),
+                    Query(DeleteExcludeRequest {
+                        path: Some(excl_dir.display().to_string()),
+                    }),
+                    Bytes::new()
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                post_ingest_noseknows(
+                    State(state.clone()),
+                    guest.clone(),
+                    Json(IngestNoseKnowsRequest {
+                        path: excl_dir.display().to_string(),
+                        redact_pii: true,
+                    })
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                get_guest_tokens(State(state.clone()), guest.clone())
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                post_create_guest_token(
+                    State(state.clone()),
+                    guest.clone(),
+                    Json(CreateGuestTokenRequest {
+                        label: "illegal".to_string(),
+                        scopes: vec!["alpha".to_string()],
+                        permission: TokenPermission::ReadOnly,
+                        ttl_days: None,
+                        base_url: None,
+                    })
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                post_revoke_guest_token(
+                    State(state.clone()),
+                    guest.clone(),
+                    Path("tok-1".to_string())
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                post_rotate_guest_token(
+                    State(state.clone()),
+                    guest,
+                    Path("tok-1".to_string()),
+                    Bytes::new()
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::FORBIDDEN
+            );
+        }
     }
 }

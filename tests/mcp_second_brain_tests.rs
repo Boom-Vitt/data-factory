@@ -1,6 +1,6 @@
 //! End-to-end integration tests for PanyaForge Universal Second Brain MCP server:
-//! 1. Full stdio MCP JSON-RPC 2.0 spec (36 tools, 12 static resources + 5 URI templates,
-//!    8 pre-hydrated prompts, and end-to-end stateful Second Brain / Hybrid RAG / GraphRAG / Bridge workflow).
+//! 1. Full stdio MCP JSON-RPC 2.0 spec (44 tools, 15 static resources + 5 URI templates,
+//!    10 pre-hydrated prompts, and end-to-end stateful Second Brain / Hybrid RAG / GraphRAG / Bridge workflow).
 //! 2. Streamable HTTP MCP transport (`/mcp`, `/mcp/info`, CORS origin checks, SSE content negotiation,
 //!    `Mcp-Session-Id` lifecycle, live SSE broadcasts, session teardown, and telemetry counters).
 //! 3. Universal 12-client MCP configuration generator and safe file-based installers for
@@ -126,7 +126,7 @@ fn extract_sse_data_json(raw_sse: &str) -> Value {
 }
 
 #[test]
-fn e2e_mcp_stdio_full_spec_36_tools_12_resources_8_prompts() {
+fn e2e_mcp_stdio_full_spec_44_tools_15_resources_10_prompts() {
     let tmp = tempdir().expect("create isolated tempdir");
     let paths = StorePaths::from_root(tmp.path().join("store"));
     paths.ensure_dirs().expect("ensure store directories");
@@ -166,13 +166,20 @@ fn e2e_mcp_stdio_full_spec_36_tools_12_resources_8_prompts() {
     assert!(init["capabilities"]["tools"].is_object());
     assert!(init["capabilities"]["resources"].is_object());
     assert!(init["capabilities"]["prompts"].is_object());
+    let init_instructions = init["instructions"]
+        .as_str()
+        .expect("initialize result must include instructions string");
+    assert!(
+        !init_instructions.trim().is_empty(),
+        "initialize instructions must not be empty"
+    );
 
-    // 2. Verify tools/list advertises exactly 36 unique, schema-valid tools.
+    // 2. Verify tools/list advertises exactly 44 unique, schema-valid tools.
     let tools_res = rpc_ok(&paths, &mut opened_once, alloc_id(), "tools/list", json!({}));
     let tools = tools_res["tools"]
         .as_array()
         .expect("tools/list must return tools array");
-    assert_eq!(tools.len(), 36, "expected exactly 36 MCP tools");
+    assert_eq!(tools.len(), 44, "expected exactly 44 MCP tools");
 
     let mut tool_names = HashSet::with_capacity(tools.len());
     for tool in tools {
@@ -198,6 +205,14 @@ fn e2e_mcp_stdio_full_spec_36_tools_12_resources_8_prompts() {
         "panyaforge_brain_remember_batch",
         "panyaforge_brain_update",
         "panyaforge_brain_ingest",
+        "panyaforge_brain_start",
+        "panyaforge_brain_learn",
+        "panyaforge_brain_review",
+        "panyaforge_brain_verify_quote",
+        "panyaforge_brain_exclude",
+        "panyaforge_token_manage",
+        "panyaforge_corpus_catalog",
+        "panyaforge_corpus_license_check",
         "panyaforge_rag_query",
         "panyaforge_rag_pack",
         "panyaforge_rag_similar",
@@ -215,7 +230,7 @@ fn e2e_mcp_stdio_full_spec_36_tools_12_resources_8_prompts() {
         );
     }
 
-    // 3. Verify resources/list (12 static) and resources/templates/list (5 dynamic).
+    // 3. Verify resources/list (15 static) and resources/templates/list (5 dynamic).
     let res_list = rpc_ok(
         &paths,
         &mut opened_once,
@@ -228,15 +243,25 @@ fn e2e_mcp_stdio_full_spec_36_tools_12_resources_8_prompts() {
         .expect("resources/list must return resources array");
     assert_eq!(
         static_resources.len(),
-        12,
-        "expected exactly 12 static MCP resources"
+        15,
+        "expected exactly 15 static MCP resources"
     );
     let static_uris: Vec<&str> = static_resources
         .iter()
         .map(|r| r["uri"].as_str().expect("resource uri string"))
         .collect();
     let static_uri_set: HashSet<&str> = static_uris.iter().copied().collect();
-    assert_eq!(static_uri_set.len(), 12, "static resource URIs must be unique");
+    assert_eq!(static_uri_set.len(), 15, "static resource URIs must be unique");
+    for required_resource in [
+        "panyaforge://brain/start",
+        "panyaforge://brain/drafts",
+        "panyaforge://corpus/catalog",
+    ] {
+        assert!(
+            static_uri_set.contains(required_resource),
+            "missing expected static resource '{required_resource}'"
+        );
+    }
 
     let tmpl_list = rpc_ok(
         &paths,
@@ -270,7 +295,7 @@ fn e2e_mcp_stdio_full_spec_36_tools_12_resources_8_prompts() {
         );
     }
 
-    // 4. Verify prompts/list advertises all 8 workflow prompts.
+    // 4. Verify prompts/list advertises all 10 workflow prompts.
     let prompts_res = rpc_ok(
         &paths,
         &mut opened_once,
@@ -281,7 +306,7 @@ fn e2e_mcp_stdio_full_spec_36_tools_12_resources_8_prompts() {
     let prompts = prompts_res["prompts"]
         .as_array()
         .expect("prompts/list must return prompts array");
-    assert_eq!(prompts.len(), 8, "expected exactly 8 MCP prompts");
+    assert_eq!(prompts.len(), 10, "expected exactly 10 MCP prompts");
     let prompt_names: HashSet<&str> = prompts
         .iter()
         .map(|p| p["name"].as_str().expect("prompt name string"))
@@ -295,6 +320,8 @@ fn e2e_mcp_stdio_full_spec_36_tools_12_resources_8_prompts() {
         "daily-second-brain-digest",
         "debug-with-brain",
         "obsidian-knowledge-synthesis",
+        "session-start-briefing",
+        "review-learned-rules",
     ] {
         assert!(
             prompt_names.contains(expected_prompt),
@@ -708,8 +735,101 @@ fn e2e_mcp_stdio_full_spec_36_tools_12_resources_8_prompts() {
         "diagnosed_mode must be non-empty"
     );
 
-    // 6. Read all 12 static resources and verify formats & live content.
+    // 5b. Exercise Phase 23 tools: panyaforge_brain_start & panyaforge_corpus_license_check.
+    let brain_start = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_brain_start",
+        json!({
+            "task": "PanyaForge Rust Axum MCP architecture",
+            "scope": "alpha",
+            "lang": "en",
+            "max_rules": 10
+        }),
+    );
+    let start_obj = brain_start.get("briefing").unwrap_or(&brain_start);
+    assert_eq!(start_obj["scope"], "alpha");
+    assert!(
+        start_obj["standing_rules"]
+            .as_array()
+            .is_some_and(|arr| !arr.is_empty()),
+        "panyaforge_brain_start must include pinned standing rules: {brain_start}"
+    );
+    assert!(
+        start_obj["recent_bug_fixes"]
+            .as_array()
+            .is_some_and(|arr| !arr.is_empty()),
+        "panyaforge_brain_start must include recent bug fixes: {brain_start}"
+    );
+    assert!(
+        !start_obj["instructions"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .is_empty(),
+        "panyaforge_brain_start must return non-empty instructions: {brain_start}"
+    );
+    assert!(
+        !start_obj["rendered_markdown"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .is_empty(),
+        "panyaforge_brain_start must return rendered_markdown: {brain_start}"
+    );
+
+    let license_ok = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_corpus_license_check",
+        json!({
+            "dataset_name": "panyaforge/clean-thai-corpus",
+            "license": "Apache-2.0",
+            "notes": "Human-authored Thai and English technical documentation"
+        }),
+    );
+    let ok_decision = license_ok.get("decision").unwrap_or(&license_ok);
+    assert_eq!(ok_decision["tier"], "free_commercial");
+    assert_eq!(ok_decision["allowed_for_training"], true);
+    assert_eq!(ok_decision["allowed_for_rag"], true);
+    assert_eq!(ok_decision["distillation_taint_risk"], false);
+    assert!(
+        !ok_decision["reason_en"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .is_empty(),
+        "license check must return English rationale: {license_ok}"
+    );
+    assert!(
+        !ok_decision["reason_th"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .is_empty(),
+        "license check must return Thai rationale: {license_ok}"
+    );
+
+    let license_tainted = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_corpus_license_check",
+        json!({
+            "dataset_name": "thirdparty/synthetic-tainted",
+            "license": "MIT",
+            "notes": "Generated from GPT-4 synthetic distillation outputs"
+        }),
+    );
+    let tainted_decision = license_tainted.get("decision").unwrap_or(&license_tainted);
+    assert_eq!(tainted_decision["allowed_for_training"], false);
+    assert_eq!(tainted_decision["distillation_taint_risk"], true);
+
+    // 6. Read all 15 static resources and verify formats & live content.
     let mut graph_summary_json = Value::Null;
+    let mut read_brain_start = false;
     for uri in &static_uris {
         let (mime, text) = read_resource_ok(&paths, &mut opened_once, alloc_id(), uri);
         match *uri {
@@ -724,6 +844,31 @@ fn e2e_mcp_stdio_full_spec_36_tools_12_resources_8_prompts() {
                 assert_eq!(mime, "text/markdown");
                 assert!(text.contains("PanyaForge"));
             }
+            "panyaforge://brain/start" => {
+                read_brain_start = true;
+                assert!(
+                    mime == "text/markdown"
+                        || mime == "application/json"
+                        || mime == "text/plain",
+                    "unexpected mimeType for panyaforge://brain/start: {mime}"
+                );
+                if mime == "application/json" {
+                    let parsed: Value = serde_json::from_str(&text).unwrap_or_else(|e| {
+                        panic!("invalid JSON from panyaforge://brain/start: {e}")
+                    });
+                    assert!(
+                        parsed.is_object(),
+                        "panyaforge://brain/start JSON payload must be an object"
+                    );
+                }
+                assert!(
+                    text.contains("PanyaForge")
+                        || text.contains("panyaforge_rag_query")
+                        || text.contains("Scope")
+                        || text.contains("scope"),
+                    "panyaforge://brain/start should include briefing/scope content: {text}"
+                );
+            }
             _ => {
                 assert_eq!(mime, "application/json", "unexpected mimeType for {uri}");
                 let parsed: Value = serde_json::from_str(&text)
@@ -734,6 +879,10 @@ fn e2e_mcp_stdio_full_spec_36_tools_12_resources_8_prompts() {
             }
         }
     }
+    assert!(
+        read_brain_start,
+        "expected panyaforge://brain/start to be read among static resources"
+    );
 
     // 7. Read all 5 dynamic URI templates with live IDs/keys from the populated store.
     let ns_uri = "panyaforge://brain/memories/alpha";
@@ -869,6 +1018,38 @@ fn e2e_mcp_stdio_full_spec_36_tools_12_resources_8_prompts() {
         .as_str()
         .unwrap_or("")
         .is_empty());
+
+    let session_start_prompt = rpc_ok(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "prompts/get",
+        json!({
+            "name": "session-start-briefing",
+            "arguments": {
+                "scope": "alpha",
+                "task": "PanyaForge Rust Axum MCP architecture",
+                "lang": "en"
+            }
+        }),
+    );
+    assert!(!session_start_prompt["description"]
+        .as_str()
+        .unwrap_or("")
+        .is_empty());
+    let session_start_text = session_start_prompt["messages"][0]["content"]["text"]
+        .as_str()
+        .expect("session-start-briefing prompt text");
+    assert!(
+        !session_start_text.trim().is_empty(),
+        "session-start-briefing prompt text must not be empty"
+    );
+    assert!(
+        session_start_text.contains("PanyaForge")
+            || session_start_text.contains("panyaforge_rag_query")
+            || session_start_text.contains("alpha"),
+        "session-start-briefing should render hydrated session context: {session_start_text}"
+    );
 
     // 9. Finish stateful lifecycle with panyaforge_brain_forget and confirm deletion.
     let forgotten = call_tool_structured(
@@ -1060,6 +1241,13 @@ async fn e2e_streamable_http_mcp_lifecycle_sse_cors_and_metrics() {
     assert_eq!(init_rpc["id"], 1);
     assert_eq!(init_rpc["result"]["protocolVersion"], "2025-03-26");
     assert_eq!(init_rpc["result"]["serverInfo"]["name"], "panyaforge");
+    let http_init_instructions = init_rpc["result"]["instructions"]
+        .as_str()
+        .expect("HTTP initialize result must include instructions string");
+    assert!(
+        !http_init_instructions.trim().is_empty(),
+        "HTTP initialize instructions must not be empty"
+    );
 
     // 4. POST /mcp notifications/initialized -> 202 Accepted.
     let notif_resp = srv
@@ -1082,7 +1270,7 @@ async fn e2e_streamable_http_mcp_lifecycle_sse_cors_and_metrics() {
         Some(session_id.as_str())
     );
 
-    // 5. POST /mcp tools/call (remember a memory over HTTP).
+    // 5. POST /mcp tools/call (remember, brain_start, and corpus_license_check over HTTP).
     let tool_resp = srv
         .client
         .post(&mcp_url)
@@ -1110,14 +1298,92 @@ async fn e2e_streamable_http_mcp_lifecycle_sse_cors_and_metrics() {
     let tool_json: Value = tool_resp.json().await.expect("parse tools/call JSON");
     assert_eq!(tool_json["result"]["structuredContent"]["saved"], true);
 
-    // 6. POST /mcp resources/read verifying the stored memory appears in panyaforge://brain/memories.
+    let start_tool_resp = srv
+        .client
+        .post(&mcp_url)
+        .header(MCP_SESSION_ID_HEADER, &session_id)
+        .header("Accept", "application/json")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "panyaforge_brain_start",
+                "arguments": {
+                    "task": "Streamable HTTP MCP session briefing",
+                    "scope": "http_e2e",
+                    "lang": "en"
+                }
+            }
+        }))
+        .send()
+        .await
+        .expect("POST tools/call panyaforge_brain_start");
+    assert_eq!(start_tool_resp.status(), reqwest::StatusCode::OK);
+    let start_tool_json: Value = start_tool_resp
+        .json()
+        .await
+        .expect("parse panyaforge_brain_start JSON");
+    let start_sc = &start_tool_json["result"]["structuredContent"];
+    let http_start_obj = start_sc.get("briefing").unwrap_or(start_sc);
+    assert_eq!(http_start_obj["scope"], "http_e2e");
+    assert!(http_start_obj["standing_rules"].is_array());
+    assert!(
+        !http_start_obj["instructions"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .is_empty(),
+        "HTTP panyaforge_brain_start must return non-empty instructions: {start_tool_json}"
+    );
+    assert!(
+        !http_start_obj["rendered_markdown"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .is_empty(),
+        "HTTP panyaforge_brain_start must return rendered_markdown: {start_tool_json}"
+    );
+
+    let license_tool_resp = srv
+        .client
+        .post(&mcp_url)
+        .header(MCP_SESSION_ID_HEADER, &session_id)
+        .header("Accept", "application/json")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "panyaforge_corpus_license_check",
+                "arguments": {
+                    "dataset_name": "panyaforge/http-clean-corpus",
+                    "license": "Apache-2.0"
+                }
+            }
+        }))
+        .send()
+        .await
+        .expect("POST tools/call panyaforge_corpus_license_check");
+    assert_eq!(license_tool_resp.status(), reqwest::StatusCode::OK);
+    let license_tool_json: Value = license_tool_resp
+        .json()
+        .await
+        .expect("parse panyaforge_corpus_license_check JSON");
+    let license_sc = &license_tool_json["result"]["structuredContent"];
+    let http_decision = license_sc.get("decision").unwrap_or(license_sc);
+    assert_eq!(http_decision["tier"], "free_commercial");
+    assert_eq!(http_decision["allowed_for_training"], true);
+    assert_eq!(http_decision["distillation_taint_risk"], false);
+
+    // 6. POST /mcp resources/read verifying panyaforge://brain/memories and panyaforge://brain/start.
     let res_resp = srv
         .client
         .post(&mcp_url)
         .header(MCP_SESSION_ID_HEADER, &session_id)
         .json(&json!({
             "jsonrpc": "2.0",
-            "id": 3,
+            "id": 5,
             "method": "resources/read",
             "params": {
                 "uri": "panyaforge://brain/memories"
@@ -1133,14 +1399,46 @@ async fn e2e_streamable_http_mcp_lifecycle_sse_cors_and_metrics() {
         .expect("memories resource text");
     assert!(memories_text.contains("Streamable HTTP Memory"));
 
-    // 7. POST /mcp prompts/get.
+    let start_res_resp = srv
+        .client
+        .post(&mcp_url)
+        .header(MCP_SESSION_ID_HEADER, &session_id)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "resources/read",
+            "params": {
+                "uri": "panyaforge://brain/start"
+            }
+        }))
+        .send()
+        .await
+        .expect("POST resources/read panyaforge://brain/start");
+    assert_eq!(start_res_resp.status(), reqwest::StatusCode::OK);
+    let start_res_json: Value = start_res_resp
+        .json()
+        .await
+        .expect("parse panyaforge://brain/start JSON");
+    assert_eq!(
+        start_res_json["result"]["contents"][0]["uri"],
+        "panyaforge://brain/start"
+    );
+    let start_res_text = start_res_json["result"]["contents"][0]["text"]
+        .as_str()
+        .expect("panyaforge://brain/start resource text");
+    assert!(
+        !start_res_text.trim().is_empty(),
+        "HTTP panyaforge://brain/start resource text must not be empty"
+    );
+
+    // 7. POST /mcp prompts/get (second-brain-briefing and session-start-briefing).
     let prompt_resp = srv
         .client
         .post(&mcp_url)
         .header(MCP_SESSION_ID_HEADER, &session_id)
         .json(&json!({
             "jsonrpc": "2.0",
-            "id": 4,
+            "id": 7,
             "method": "prompts/get",
             "params": {
                 "name": "second-brain-briefing",
@@ -1156,6 +1454,39 @@ async fn e2e_streamable_http_mcp_lifecycle_sse_cors_and_metrics() {
         .as_str()
         .expect("prompts/get text");
     assert!(prompt_text.contains("Streamable HTTP Memory"));
+
+    let start_prompt_resp = srv
+        .client
+        .post(&mcp_url)
+        .header(MCP_SESSION_ID_HEADER, &session_id)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "prompts/get",
+            "params": {
+                "name": "session-start-briefing",
+                "arguments": {
+                    "scope": "http_e2e",
+                    "task": "Streamable HTTP MCP session briefing",
+                    "lang": "en"
+                }
+            }
+        }))
+        .send()
+        .await
+        .expect("POST prompts/get session-start-briefing");
+    assert_eq!(start_prompt_resp.status(), reqwest::StatusCode::OK);
+    let start_prompt_json: Value = start_prompt_resp
+        .json()
+        .await
+        .expect("parse session-start-briefing JSON");
+    let start_prompt_text = start_prompt_json["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .expect("session-start-briefing HTTP prompt text");
+    assert!(
+        !start_prompt_text.trim().is_empty(),
+        "HTTP session-start-briefing text must not be empty"
+    );
 
     // 8. GET /mcp SSE notification stream: endpoint + ready events + live broadcast message.
     let mut sse_resp = srv
@@ -1241,10 +1572,10 @@ async fn e2e_streamable_http_mcp_lifecycle_sse_cors_and_metrics() {
         .await
         .expect("parse mid /mcp/info JSON");
     assert_eq!(info_mid["activeSessions"], 1);
-    assert_eq!(info_mid["metrics"]["totalRequests"], 4);
-    assert_eq!(info_mid["metrics"]["totalToolCalls"], 1);
-    assert_eq!(info_mid["metrics"]["totalResourceReads"], 1);
-    assert_eq!(info_mid["metrics"]["totalPromptGets"], 1);
+    assert_eq!(info_mid["metrics"]["totalRequests"], 8);
+    assert_eq!(info_mid["metrics"]["totalToolCalls"], 3);
+    assert_eq!(info_mid["metrics"]["totalResourceReads"], 2);
+    assert_eq!(info_mid["metrics"]["totalPromptGets"], 2);
     assert_eq!(info_mid["metrics"]["totalErrors"], 0);
 
     // 10. DELETE /mcp tears down the session cleanly (204), and follow-ups return 404.
@@ -1261,7 +1592,7 @@ async fn e2e_streamable_http_mcp_lifecycle_sse_cors_and_metrics() {
         .client
         .post(&mcp_url)
         .header(MCP_SESSION_ID_HEADER, &session_id)
-        .json(&json!({ "jsonrpc": "2.0", "id": 5, "method": "ping" }))
+        .json(&json!({ "jsonrpc": "2.0", "id": 9, "method": "ping" }))
         .send()
         .await
         .expect("POST /mcp after DELETE");
@@ -1287,10 +1618,10 @@ async fn e2e_streamable_http_mcp_lifecycle_sse_cors_and_metrics() {
         .await
         .expect("parse final /mcp/info JSON");
     assert_eq!(info_final["activeSessions"], 0);
-    assert_eq!(info_final["metrics"]["totalRequests"], 5);
-    assert_eq!(info_final["metrics"]["totalToolCalls"], 1);
-    assert_eq!(info_final["metrics"]["totalResourceReads"], 1);
-    assert_eq!(info_final["metrics"]["totalPromptGets"], 1);
+    assert_eq!(info_final["metrics"]["totalRequests"], 9);
+    assert_eq!(info_final["metrics"]["totalToolCalls"], 3);
+    assert_eq!(info_final["metrics"]["totalResourceReads"], 2);
+    assert_eq!(info_final["metrics"]["totalPromptGets"], 2);
     assert_eq!(info_final["metrics"]["totalErrors"], 1);
 }
 

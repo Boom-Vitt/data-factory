@@ -4,6 +4,7 @@ pub mod bridge;
 pub mod cli_brain;
 pub mod collect;
 pub mod config;
+pub mod corpus;
 pub mod deploy;
 pub mod finetune;
 pub mod graphrag;

@@ -2005,6 +2005,16 @@ pub fn query_graph_hybrid(
     chunks: &[BrainChunk],
     req: &GraphQueryRequest,
 ) -> GraphQueryResponse {
+    query_graph_hybrid_inner(paths, snapshot, chunks, req, None)
+}
+
+fn query_graph_hybrid_inner(
+    paths: &StorePaths,
+    snapshot: &KnowledgeGraphSnapshot,
+    chunks: &[BrainChunk],
+    req: &GraphQueryRequest,
+    allowed_scopes_lower: Option<&HashSet<String>>,
+) -> GraphQueryResponse {
     let started = Instant::now();
     let budget = effective_budget(req.max_context_tokens);
 
@@ -2046,20 +2056,65 @@ pub fn query_graph_hybrid(
     // 2) Global Community summaries
     let global_resp = query_graph_global(snapshot, chunks, &sub_req);
 
-    // 3) Hybrid RAG retrieval (gracefully degrades to empty if index is absent)
-    let rag_req = RagQueryRequest {
-        query: req.query.clone(),
-        mode: RetrievalMode::Hybrid,
-        top_k: candidate_k,
-        namespace: req.namespace.clone(),
-        max_context_tokens: budget,
-        ..RagQueryRequest::default()
+    // 3) Hybrid RAG retrieval (gracefully degrades to empty if index is absent).
+    // When scoped, query strictly within authorized namespaces and verify every
+    // returned hit against both allowed scopes and authorized chunk IDs.
+    let rag_hits = match allowed_scopes_lower {
+        None => {
+            let rag_req = RagQueryRequest {
+                query: req.query.clone(),
+                mode: RetrievalMode::Hybrid,
+                top_k: candidate_k,
+                namespace: req.namespace.clone(),
+                max_context_tokens: budget,
+                ..RagQueryRequest::default()
+            };
+            query_rag(paths, &rag_req)
+                .map(|resp| resp.hits)
+                .unwrap_or_default()
+        }
+        Some(allowed_lower) => {
+            if allowed_lower.is_empty() || chunks.is_empty() {
+                Vec::new()
+            } else {
+                let allowed_chunk_ids: HashSet<&str> =
+                    chunks.iter().map(|c| c.id.as_str()).collect();
+                let mut query_namespaces: Vec<String> = chunks
+                    .iter()
+                    .filter(|c| scope_matches_any(&c.namespace, allowed_lower))
+                    .map(|c| c.namespace.clone())
+                    .collect();
+                query_namespaces.sort();
+                query_namespaces.dedup();
+
+                let mut collected = Vec::new();
+                for scope_ns in query_namespaces {
+                    let rag_req = RagQueryRequest {
+                        query: req.query.clone(),
+                        mode: RetrievalMode::Hybrid,
+                        top_k: candidate_k,
+                        namespace: Some(scope_ns),
+                        max_context_tokens: budget,
+                        ..RagQueryRequest::default()
+                    };
+                    if let Ok(resp) = query_rag(paths, &rag_req) {
+                        for hit in resp.hits {
+                            if scope_matches_any(&hit.chunk.namespace, allowed_lower)
+                                && allowed_chunk_ids.contains(hit.chunk.id.as_str())
+                            {
+                                collected.push(hit);
+                            }
+                        }
+                    }
+                }
+                collected
+            }
+        }
     };
-    let rag_resp = query_rag(paths, &rag_req).unwrap_or_default();
 
     // Fuse and deduplicate chunks using `rag_score + 0.4 * graph_score`.
     let supporting_chunks = fuse_hybrid_chunks(
-        &rag_resp.hits,
+        &rag_hits,
         &local_resp.supporting_chunks,
         &global_resp.supporting_chunks,
         top_k,
@@ -2138,6 +2193,469 @@ pub fn query_graph_hybrid(
         packed_context,
         elapsed_ms: elapsed_ms_u64(started),
     }
+}
+
+fn normalize_graph_mode(mode: &str) -> &'static str {
+    match mode.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "local" | "graph_local" => "local",
+        "global" | "graph_global" => "global",
+        _ => "hybrid",
+    }
+}
+
+fn normalize_allowed_scopes(allowed_scopes: &[String]) -> HashSet<String> {
+    allowed_scopes
+        .iter()
+        .map(|scope| scope.trim().to_lowercase())
+        .filter(|scope| !scope.is_empty())
+        .collect()
+}
+
+fn scope_matches_any(namespace: &str, allowed_lower: &HashSet<String>) -> bool {
+    let trimmed = namespace.trim();
+    !trimmed.is_empty() && allowed_lower.contains(&trimmed.to_lowercase())
+}
+
+fn text_mentions_term(text_lower: &str, term_lower: &str) -> bool {
+    if text_lower.is_empty() || term_lower.is_empty() {
+        return false;
+    }
+    if term_lower.is_ascii() && term_lower.len() < 3 {
+        let mut search_start = 0;
+        while let Some(rel_pos) = text_lower[search_start..].find(term_lower) {
+            let start = search_start + rel_pos;
+            let end = start + term_lower.len();
+            let before_ok = !text_lower[..start]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphanumeric);
+            let after_ok = !text_lower[end..]
+                .chars()
+                .next()
+                .is_some_and(char::is_alphanumeric);
+            if before_ok && after_ok {
+                return true;
+            }
+            search_start = end;
+        }
+        return false;
+    }
+    text_lower.contains(term_lower)
+}
+
+fn text_mentions_any_term(text: &str, blocked_terms: &[String]) -> bool {
+    if text.is_empty() || blocked_terms.is_empty() {
+        return false;
+    }
+    let lower = text.to_lowercase();
+    blocked_terms
+        .iter()
+        .any(|term| text_mentions_term(&lower, term))
+}
+
+/// Narrows a [`KnowledgeGraphSnapshot`] strictly to the namespaces permitted by
+/// `allowed_scopes` (case-insensitive, fail-closed).
+///
+/// An empty `allowed_scopes` slice yields an empty snapshot. Only entities whose
+/// `source_doc_ids` intersect documents present in authorized `chunks` are retained
+/// (with unauthorized `source_doc_ids`, `source_chunk_ids`, and `namespaces` stripped),
+/// followed by edges, claims, and communities restricted strictly to retained
+/// entities and authorized chunk/document provenance.
+pub fn filter_snapshot_by_scopes(
+    snapshot: &KnowledgeGraphSnapshot,
+    chunks: &[BrainChunk],
+    allowed_scopes: &[String],
+) -> KnowledgeGraphSnapshot {
+    let empty_snapshot = || KnowledgeGraphSnapshot {
+        version: snapshot.version,
+        built_at: snapshot.built_at.clone(),
+        entities: Vec::new(),
+        edges: Vec::new(),
+        claims: Vec::new(),
+        communities: Vec::new(),
+    };
+
+    let allowed_lower = normalize_allowed_scopes(allowed_scopes);
+    if allowed_lower.is_empty() {
+        return empty_snapshot();
+    }
+
+    let mut allowed_doc_ids: HashSet<&str> = HashSet::new();
+    let mut allowed_chunk_ids: HashSet<&str> = HashSet::new();
+    let mut doc_namespaces: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut allowed_chunk_texts_lower: HashMap<&str, String> = HashMap::new();
+
+    for chunk in chunks {
+        if !scope_matches_any(&chunk.namespace, &allowed_lower) {
+            continue;
+        }
+        if !chunk.doc_id.is_empty() {
+            allowed_doc_ids.insert(chunk.doc_id.as_str());
+            let ns_list = doc_namespaces.entry(chunk.doc_id.as_str()).or_default();
+            if !ns_list
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(&chunk.namespace))
+            {
+                ns_list.push(chunk.namespace.as_str());
+            }
+        }
+        if !chunk.id.is_empty() {
+            allowed_chunk_ids.insert(chunk.id.as_str());
+            allowed_chunk_texts_lower
+                .entry(chunk.id.as_str())
+                .or_insert_with(|| chunk.text.to_lowercase());
+        }
+    }
+
+    if allowed_doc_ids.is_empty() {
+        return empty_snapshot();
+    }
+
+    let original_entities_by_id: HashMap<&str, &GraphEntity> = snapshot
+        .entities
+        .iter()
+        .map(|entity| (entity.id.as_str(), entity))
+        .collect();
+
+    let mut retained_entities: Vec<GraphEntity> = Vec::new();
+    let mut retained_entity_ids: HashSet<String> = HashSet::new();
+    let mut mixed_entity_ids: HashSet<String> = HashSet::new();
+
+    for entity in &snapshot.entities {
+        let filtered_docs: Vec<String> = entity
+            .source_doc_ids
+            .iter()
+            .filter(|doc_id| allowed_doc_ids.contains(doc_id.as_str()))
+            .cloned()
+            .collect();
+        if filtered_docs.is_empty() {
+            continue;
+        }
+
+        let filtered_chunks: Vec<String> = entity
+            .source_chunk_ids
+            .iter()
+            .filter(|chunk_id| allowed_chunk_ids.contains(chunk_id.as_str()))
+            .cloned()
+            .collect();
+
+        let mut filtered_namespaces: Vec<String> = entity
+            .namespaces
+            .iter()
+            .filter(|ns| scope_matches_any(ns, &allowed_lower))
+            .cloned()
+            .collect();
+        if filtered_namespaces.is_empty() {
+            for doc_id in &filtered_docs {
+                if let Some(ns_list) = doc_namespaces.get(doc_id.as_str()) {
+                    for ns in ns_list {
+                        if !filtered_namespaces
+                            .iter()
+                            .any(|existing| existing.eq_ignore_ascii_case(ns))
+                        {
+                            filtered_namespaces.push((*ns).to_string());
+                        }
+                    }
+                }
+            }
+        }
+
+        let had_unauthorized_provenance = filtered_docs.len() < entity.source_doc_ids.len()
+            || filtered_chunks.len() < entity.source_chunk_ids.len()
+            || entity
+                .namespaces
+                .iter()
+                .any(|ns| !scope_matches_any(ns, &allowed_lower));
+        if had_unauthorized_provenance {
+            mixed_entity_ids.insert(entity.id.clone());
+        }
+
+        let mut cloned = entity.clone();
+        cloned.source_doc_ids = filtered_docs;
+        cloned.source_chunk_ids = filtered_chunks;
+        cloned.namespaces = filtered_namespaces;
+
+        retained_entity_ids.insert(cloned.id.clone());
+        retained_entities.push(cloned);
+    }
+
+    if retained_entities.is_empty() {
+        return empty_snapshot();
+    }
+
+    let mut retained_edges: Vec<GraphEdge> = Vec::new();
+    for edge in &snapshot.edges {
+        if !retained_entity_ids.contains(&edge.source_id)
+            || !retained_entity_ids.contains(&edge.target_id)
+        {
+            continue;
+        }
+
+        let mut cloned = edge.clone();
+        if !edge.source_chunk_ids.is_empty() {
+            let filtered_chunks: Vec<String> = edge
+                .source_chunk_ids
+                .iter()
+                .filter(|chunk_id| allowed_chunk_ids.contains(chunk_id.as_str()))
+                .cloned()
+                .collect();
+            if filtered_chunks.is_empty() {
+                continue;
+            }
+            let had_unauthorized_chunks = filtered_chunks.len() < edge.source_chunk_ids.len();
+            if had_unauthorized_chunks {
+                cloned.evidence.retain(|snippet| {
+                    let snippet_lower = snippet.trim().to_lowercase();
+                    !snippet_lower.is_empty()
+                        && filtered_chunks.iter().any(|cid| {
+                            allowed_chunk_texts_lower
+                                .get(cid.as_str())
+                                .is_some_and(|text| text.contains(&snippet_lower))
+                        })
+                });
+            }
+            cloned.source_chunk_ids = filtered_chunks;
+        }
+        retained_edges.push(cloned);
+    }
+
+    let retained_claims: Vec<GraphClaim> = snapshot
+        .claims
+        .iter()
+        .filter(|claim| {
+            if !retained_entity_ids.contains(&claim.subject_id) {
+                return false;
+            }
+            if claim.source_chunk_id.is_empty() {
+                !mixed_entity_ids.contains(&claim.subject_id)
+            } else {
+                allowed_chunk_ids.contains(claim.source_chunk_id.as_str())
+            }
+        })
+        .cloned()
+        .collect();
+
+    let retained_entities_by_id: HashMap<&str, &GraphEntity> = retained_entities
+        .iter()
+        .map(|entity| (entity.id.as_str(), entity))
+        .collect();
+
+    let mut retained_communities: Vec<GraphCommunity> = Vec::new();
+    for community in &snapshot.communities {
+        let filtered_entity_ids: Vec<String> = community
+            .entity_ids
+            .iter()
+            .filter(|eid| retained_entity_ids.contains(eid.as_str()))
+            .cloned()
+            .collect();
+        if filtered_entity_ids.is_empty() {
+            continue;
+        }
+
+        let mut cloned = community.clone();
+        let had_unauthorized_entities = filtered_entity_ids.len() < community.entity_ids.len();
+        cloned.entity_ids = filtered_entity_ids;
+
+        if had_unauthorized_entities {
+            let member_set: HashSet<&str> =
+                cloned.entity_ids.iter().map(String::as_str).collect();
+
+            let mut allowed_names_lower: HashSet<String> = HashSet::new();
+            let mut member_entities: Vec<&GraphEntity> = Vec::new();
+            for eid in &cloned.entity_ids {
+                if let Some(&entity) = retained_entities_by_id.get(eid.as_str()) {
+                    member_entities.push(entity);
+                    let name_lower = entity.name.trim().to_lowercase();
+                    if !name_lower.is_empty() {
+                        allowed_names_lower.insert(name_lower);
+                    }
+                    for alias in &entity.aliases {
+                        let alias_lower = alias.trim().to_lowercase();
+                        if !alias_lower.is_empty() {
+                            allowed_names_lower.insert(alias_lower);
+                        }
+                    }
+                }
+            }
+
+            cloned.top_entities.retain(|name| {
+                let lower = name.trim().to_lowercase();
+                !lower.is_empty() && allowed_names_lower.contains(&lower)
+            });
+            if cloned.top_entities.is_empty() {
+                member_entities.sort_by(|a, b| {
+                    sanitize_non_negative(b.pagerank)
+                        .total_cmp(&sanitize_non_negative(a.pagerank))
+                        .then_with(|| b.mention_count.cmp(&a.mention_count))
+                        .then_with(|| a.id.cmp(&b.id))
+                });
+                cloned.top_entities = member_entities
+                    .iter()
+                    .take(6)
+                    .map(|entity| entity.name.clone())
+                    .collect();
+            }
+
+            let allowed_relations: HashSet<&str> = retained_edges
+                .iter()
+                .filter(|edge| {
+                    member_set.contains(edge.source_id.as_str())
+                        && member_set.contains(edge.target_id.as_str())
+                })
+                .map(|edge| edge.relation.as_str())
+                .collect();
+            cloned
+                .top_relations
+                .retain(|rel| allowed_relations.contains(rel.as_str()));
+
+            let mut blocked_terms_set: HashSet<String> = HashSet::new();
+            for raw_eid in &community.entity_ids {
+                if retained_entity_ids.contains(raw_eid) {
+                    continue;
+                }
+                let Some(&dropped) = original_entities_by_id.get(raw_eid.as_str()) else {
+                    continue;
+                };
+                let name_lower = dropped.name.trim().to_lowercase();
+                if !name_lower.is_empty() {
+                    blocked_terms_set.insert(name_lower);
+                }
+                for alias in &dropped.aliases {
+                    let alias_lower = alias.trim().to_lowercase();
+                    if !alias_lower.is_empty() {
+                        blocked_terms_set.insert(alias_lower);
+                    }
+                }
+                for ns in &dropped.namespaces {
+                    if !scope_matches_any(ns, &allowed_lower) {
+                        let ns_lower = ns.trim().to_lowercase();
+                        if !ns_lower.is_empty() {
+                            blocked_terms_set.insert(ns_lower);
+                        }
+                    }
+                }
+            }
+            let blocked_terms: Vec<String> = blocked_terms_set.into_iter().collect();
+
+            cloned
+                .key_findings
+                .retain(|finding| !text_mentions_any_term(finding, &blocked_terms));
+
+            let hubs_label = cloned.top_entities.join(", ");
+            if text_mentions_any_term(&cloned.title, &blocked_terms) {
+                cloned.title = if cloned.top_entities.is_empty() {
+                    format!("Scoped Community {}", cloned.id)
+                } else {
+                    cloned
+                        .top_entities
+                        .iter()
+                        .take(3)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(" & ")
+                };
+            }
+            if text_mentions_any_term(&cloned.summary_en, &blocked_terms) {
+                cloned.summary_en = if hubs_label.is_empty() {
+                    format!("Scoped community {}.", cloned.id)
+                } else {
+                    format!("Scoped community covering {hubs_label}.")
+                };
+            }
+            if text_mentions_any_term(&cloned.summary_th, &blocked_terms) {
+                cloned.summary_th = if hubs_label.is_empty() {
+                    format!("กลุ่มความรู้ในขอบเขตที่ {}", cloned.id)
+                } else {
+                    format!("กลุ่มความรู้ในขอบเขตที่ครอบคลุม {hubs_label}")
+                };
+            }
+        }
+
+        retained_communities.push(cloned);
+    }
+
+    let retained_community_ids: HashSet<usize> =
+        retained_communities.iter().map(|c| c.id).collect();
+    for entity in &mut retained_entities {
+        if entity
+            .community_id
+            .is_some_and(|cid| !retained_community_ids.contains(&cid))
+        {
+            entity.community_id = None;
+        }
+    }
+
+    KnowledgeGraphSnapshot {
+        version: snapshot.version,
+        built_at: snapshot.built_at.clone(),
+        entities: retained_entities,
+        edges: retained_edges,
+        claims: retained_claims,
+        communities: retained_communities,
+    }
+}
+
+/// Scope-narrowed GraphRAG query dispatcher for scoped guest tokens.
+///
+/// - When `allowed_scopes` is `None`, dispatches directly to
+///   [`query_graph_local`], [`query_graph_global`], or [`query_graph_hybrid`].
+/// - When `allowed_scopes` is `Some(scopes)`, fails closed:
+///   1. Rejects any explicit `req.namespace` outside `scopes` with an `Err`.
+///   2. Narrows `snapshot` via [`filter_snapshot_by_scopes`] and `chunks` to the
+///      permitted scopes (empty `scopes` yields an empty subgraph and empty results).
+///   3. Dispatches cleanly to `local`, `global`, or `hybrid` on the narrowed
+///      subgraph and chunks only.
+pub fn query_graph_scoped(
+    paths: &StorePaths,
+    snapshot: &KnowledgeGraphSnapshot,
+    chunks: &[BrainChunk],
+    req: &GraphQueryRequest,
+    allowed_scopes: Option<&[String]>,
+) -> anyhow::Result<GraphQueryResponse> {
+    let Some(scopes) = allowed_scopes else {
+        return Ok(match normalize_graph_mode(&req.mode) {
+            "local" => query_graph_local(snapshot, chunks, req),
+            "global" => query_graph_global(snapshot, chunks, req),
+            _ => query_graph_hybrid(paths, snapshot, chunks, req),
+        });
+    };
+
+    let allowed_lower = normalize_allowed_scopes(scopes);
+    let requested_ns = req
+        .namespace
+        .as_deref()
+        .map(str::trim)
+        .filter(|ns| !ns.is_empty());
+
+    let effective_scopes: Vec<String> = match requested_ns {
+        Some(ns) if scope_matches_any(ns, &allowed_lower) => vec![ns.to_string()],
+        Some(ns) => anyhow::bail!(
+            "requested namespace '{ns}' is outside allowed token scopes"
+        ),
+        None => scopes.to_vec(),
+    };
+
+    let effective_lower = normalize_allowed_scopes(&effective_scopes);
+    let scoped_snapshot = filter_snapshot_by_scopes(snapshot, chunks, &effective_scopes);
+    let scoped_chunks: Vec<BrainChunk> = chunks
+        .iter()
+        .filter(|chunk| scope_matches_any(&chunk.namespace, &effective_lower))
+        .cloned()
+        .collect();
+
+    let response = match normalize_graph_mode(&req.mode) {
+        "local" => query_graph_local(&scoped_snapshot, &scoped_chunks, req),
+        "global" => query_graph_global(&scoped_snapshot, &scoped_chunks, req),
+        _ => query_graph_hybrid_inner(
+            paths,
+            &scoped_snapshot,
+            &scoped_chunks,
+            req,
+            Some(&effective_lower),
+        ),
+    };
+
+    Ok(response)
 }
 
 fn saturated_ratio(count: usize, saturation: u32) -> f64 {
@@ -4019,5 +4537,553 @@ mod tests {
                 u32::from(ch)
             );
         }
+    }
+
+    fn scoped_alpha_beta_graph_and_chunks() -> (KnowledgeGraphSnapshot, Vec<BrainChunk>) {
+        let chunks = vec![
+            make_chunk(
+                "c-alpha-1",
+                "alpha",
+                "Alpha Engine Spec",
+                "AlphaEngine connects to SharedConcept for fast analytics.",
+            ),
+            make_chunk(
+                "c-alpha-2",
+                "alpha",
+                "Alpha Worker Spec",
+                "AlphaWorker reads SharedConcept telemetry metrics.",
+            ),
+            make_chunk(
+                "c-beta-1",
+                "beta",
+                "Beta Vault Secrets",
+                "BetaVault stores secret keys via SharedConcept.",
+            ),
+            make_chunk(
+                "c-beta-2",
+                "beta",
+                "Beta Secret Ledger",
+                "BetaSecret integrates directly with BetaVault.",
+            ),
+        ];
+
+        let mut shared = make_entity(
+            "e-shared",
+            "SharedConcept",
+            EntityType::Concept,
+            "alpha",
+            &["c-alpha-1", "c-alpha-2", "c-beta-1"],
+            0.55,
+            Some(0),
+        );
+        shared.namespaces = vec!["alpha".to_string(), "beta".to_string()];
+
+        let entities = vec![
+            make_entity(
+                "e-alpha-engine",
+                "AlphaEngine",
+                EntityType::Project,
+                "alpha",
+                &["c-alpha-1"],
+                0.45,
+                Some(0),
+            ),
+            make_entity(
+                "e-alpha-worker",
+                "AlphaWorker",
+                EntityType::Tool,
+                "alpha",
+                &["c-alpha-2"],
+                0.35,
+                Some(0),
+            ),
+            shared,
+            make_entity(
+                "e-beta-vault",
+                "BetaVault",
+                EntityType::Project,
+                "beta",
+                &["c-beta-1", "c-beta-2"],
+                0.50,
+                Some(1),
+            ),
+            make_entity(
+                "e-beta-secret",
+                "BetaSecret",
+                EntityType::Concept,
+                "beta",
+                &["c-beta-2"],
+                0.40,
+                Some(1),
+            ),
+        ];
+
+        let edges = vec![
+            GraphEdge {
+                id: "edge-alpha-1".to_string(),
+                source_id: "e-alpha-engine".to_string(),
+                target_id: "e-shared".to_string(),
+                relation: "connects_to".to_string(),
+                weight: 2.0,
+                evidence: vec!["AlphaEngine connects to SharedConcept".to_string()],
+                source_chunk_ids: vec!["c-alpha-1".to_string()],
+                first_seen: "2026-12-26T00:00:00Z".to_string(),
+                last_seen: "2026-12-26T00:00:00Z".to_string(),
+            },
+            GraphEdge {
+                id: "edge-alpha-2".to_string(),
+                source_id: "e-alpha-worker".to_string(),
+                target_id: "e-shared".to_string(),
+                relation: "reads".to_string(),
+                weight: 1.8,
+                evidence: vec!["AlphaWorker reads SharedConcept".to_string()],
+                source_chunk_ids: vec!["c-alpha-2".to_string()],
+                first_seen: "2026-12-26T00:00:00Z".to_string(),
+                last_seen: "2026-12-26T00:00:00Z".to_string(),
+            },
+            GraphEdge {
+                id: "edge-shared-to-beta".to_string(),
+                source_id: "e-shared".to_string(),
+                target_id: "e-beta-vault".to_string(),
+                relation: "bridges_to".to_string(),
+                weight: 2.5,
+                evidence: vec!["BetaVault stores secret keys via SharedConcept".to_string()],
+                source_chunk_ids: vec!["c-beta-1".to_string()],
+                first_seen: "2026-12-26T00:00:00Z".to_string(),
+                last_seen: "2026-12-26T00:00:00Z".to_string(),
+            },
+            GraphEdge {
+                id: "edge-beta-internal".to_string(),
+                source_id: "e-beta-vault".to_string(),
+                target_id: "e-beta-secret".to_string(),
+                relation: "protects".to_string(),
+                weight: 2.2,
+                evidence: vec!["BetaSecret integrates directly with BetaVault".to_string()],
+                source_chunk_ids: vec!["c-beta-2".to_string()],
+                first_seen: "2026-12-26T00:00:00Z".to_string(),
+                last_seen: "2026-12-26T00:00:00Z".to_string(),
+            },
+            GraphEdge {
+                id: "edge-alpha-beta-chunk-only".to_string(),
+                source_id: "e-alpha-engine".to_string(),
+                target_id: "e-shared".to_string(),
+                relation: "beta_only_rel".to_string(),
+                weight: 1.5,
+                evidence: vec!["BetaVault secret relation".to_string()],
+                source_chunk_ids: vec!["c-beta-1".to_string()],
+                first_seen: "2026-12-26T00:00:00Z".to_string(),
+                last_seen: "2026-12-26T00:00:00Z".to_string(),
+            },
+            GraphEdge {
+                id: "edge-mixed-provenance".to_string(),
+                source_id: "e-shared".to_string(),
+                target_id: "e-alpha-worker".to_string(),
+                relation: "feeds".to_string(),
+                weight: 1.6,
+                evidence: vec![
+                    "AlphaWorker reads SharedConcept telemetry metrics.".to_string(),
+                    "BetaVault stores secret keys via SharedConcept.".to_string(),
+                ],
+                source_chunk_ids: vec!["c-alpha-2".to_string(), "c-beta-1".to_string()],
+                first_seen: "2026-12-26T00:00:00Z".to_string(),
+                last_seen: "2026-12-26T00:00:00Z".to_string(),
+            },
+        ];
+
+        let claims = vec![
+            GraphClaim {
+                id: "cl-alpha".to_string(),
+                subject_id: "e-alpha-engine".to_string(),
+                predicate: "uses".to_string(),
+                object_text: "SharedConcept for fast analytics".to_string(),
+                confidence: 0.92,
+                source_chunk_id: "c-alpha-1".to_string(),
+                timestamp: "2026-12-26T00:00:00Z".to_string(),
+            },
+            GraphClaim {
+                id: "cl-shared-alpha".to_string(),
+                subject_id: "e-shared".to_string(),
+                predicate: "supports".to_string(),
+                object_text: "AlphaWorker telemetry metrics".to_string(),
+                confidence: 0.88,
+                source_chunk_id: "c-alpha-2".to_string(),
+                timestamp: "2026-12-26T00:00:00Z".to_string(),
+            },
+            GraphClaim {
+                id: "cl-shared-beta".to_string(),
+                subject_id: "e-shared".to_string(),
+                predicate: "backs".to_string(),
+                object_text: "BetaVault secret keys".to_string(),
+                confidence: 0.95,
+                source_chunk_id: "c-beta-1".to_string(),
+                timestamp: "2026-12-26T00:00:00Z".to_string(),
+            },
+            GraphClaim {
+                id: "cl-beta".to_string(),
+                subject_id: "e-beta-vault".to_string(),
+                predicate: "guards".to_string(),
+                object_text: "BetaSecret credentials".to_string(),
+                confidence: 0.96,
+                source_chunk_id: "c-beta-2".to_string(),
+                timestamp: "2026-12-26T00:00:00Z".to_string(),
+            },
+        ];
+
+        let communities = vec![
+            GraphCommunity {
+                id: 0,
+                level: 0,
+                title: "SharedConcept & BetaVault Cluster".to_string(),
+                summary_en: "AlphaEngine and BetaVault share SharedConcept.".to_string(),
+                summary_th: "AlphaEngine และ BetaVault ใช้ SharedConcept ร่วมกัน".to_string(),
+                entity_ids: vec![
+                    "e-alpha-engine".to_string(),
+                    "e-alpha-worker".to_string(),
+                    "e-shared".to_string(),
+                    "e-beta-vault".to_string(),
+                ],
+                top_entities: vec![
+                    "SharedConcept".to_string(),
+                    "AlphaEngine".to_string(),
+                    "BetaVault".to_string(),
+                ],
+                top_relations: vec![
+                    "connects_to".to_string(),
+                    "bridges_to".to_string(),
+                ],
+                key_findings: vec![
+                    "AlphaEngine connects to SharedConcept".to_string(),
+                    "BetaVault stores secret keys".to_string(),
+                ],
+                density: 0.75,
+                rank_score: 0.95,
+            },
+            GraphCommunity {
+                id: 1,
+                level: 0,
+                title: "BetaVault Secret Ledger".to_string(),
+                summary_en: "BetaVault protects BetaSecret in beta namespace.".to_string(),
+                summary_th: "BetaVault ปกป้อง BetaSecret ในเนมสเปซ beta".to_string(),
+                entity_ids: vec![
+                    "e-beta-vault".to_string(),
+                    "e-beta-secret".to_string(),
+                ],
+                top_entities: vec!["BetaVault".to_string(), "BetaSecret".to_string()],
+                top_relations: vec!["protects".to_string()],
+                key_findings: vec!["BetaSecret is private to beta".to_string()],
+                density: 0.9,
+                rank_score: 0.98,
+            },
+            GraphCommunity {
+                id: 2,
+                level: 0,
+                title: "Alpha Analytics Pipeline".to_string(),
+                summary_en: "AlphaEngine and AlphaWorker run analytics.".to_string(),
+                summary_th: "AlphaEngine และ AlphaWorker รันการวิเคราะห์".to_string(),
+                entity_ids: vec![
+                    "e-alpha-engine".to_string(),
+                    "e-alpha-worker".to_string(),
+                ],
+                top_entities: vec!["AlphaEngine".to_string(), "AlphaWorker".to_string()],
+                top_relations: vec!["connects_to".to_string()],
+                key_findings: vec!["Alpha pipeline processes analytics".to_string()],
+                density: 0.7,
+                rank_score: 0.80,
+            },
+        ];
+
+        let snapshot = KnowledgeGraphSnapshot {
+            version: 1,
+            built_at: "2026-12-26T00:00:00Z".to_string(),
+            entities,
+            edges,
+            claims,
+            communities,
+        };
+
+        (snapshot, chunks)
+    }
+
+    #[test]
+    fn filter_snapshot_by_scopes_isolates_alpha_and_strips_shared_beta_provenance() {
+        let (snapshot, chunks) = scoped_alpha_beta_graph_and_chunks();
+        let filtered = filter_snapshot_by_scopes(&snapshot, &chunks, &["ALPHA".to_string()]);
+
+        let entity_ids: HashSet<&str> = filtered.entities.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(entity_ids.len(), 3);
+        assert!(entity_ids.contains("e-alpha-engine"));
+        assert!(entity_ids.contains("e-alpha-worker"));
+        assert!(entity_ids.contains("e-shared"));
+        assert!(!entity_ids.contains("e-beta-vault"));
+        assert!(!entity_ids.contains("e-beta-secret"));
+
+        let shared = filtered
+            .entities
+            .iter()
+            .find(|e| e.id == "e-shared")
+            .expect("shared entity retained for alpha");
+        assert_eq!(shared.source_doc_ids, ["doc-c-alpha-1", "doc-c-alpha-2"]);
+        assert_eq!(shared.source_chunk_ids, ["c-alpha-1", "c-alpha-2"]);
+        assert_eq!(shared.namespaces, ["alpha"]);
+
+        let edge_ids: HashSet<&str> = filtered.edges.iter().map(|e| e.id.as_str()).collect();
+        assert!(edge_ids.contains("edge-alpha-1"));
+        assert!(edge_ids.contains("edge-alpha-2"));
+        assert!(edge_ids.contains("edge-mixed-provenance"));
+        assert!(!edge_ids.contains("edge-shared-to-beta"));
+        assert!(!edge_ids.contains("edge-beta-internal"));
+        assert!(!edge_ids.contains("edge-alpha-beta-chunk-only"));
+
+        let mixed_edge = filtered
+            .edges
+            .iter()
+            .find(|e| e.id == "edge-mixed-provenance")
+            .expect("mixed edge retained with alpha provenance");
+        assert_eq!(mixed_edge.source_chunk_ids, ["c-alpha-2"]);
+        assert!(mixed_edge
+            .evidence
+            .iter()
+            .all(|ev| !ev.contains("BetaVault")));
+
+        let claim_ids: HashSet<&str> = filtered.claims.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(claim_ids.len(), 2);
+        assert!(claim_ids.contains("cl-alpha"));
+        assert!(claim_ids.contains("cl-shared-alpha"));
+        assert!(!claim_ids.contains("cl-shared-beta"));
+        assert!(!claim_ids.contains("cl-beta"));
+
+        let comm_ids: HashSet<usize> = filtered.communities.iter().map(|c| c.id).collect();
+        assert!(comm_ids.contains(&0));
+        assert!(comm_ids.contains(&2));
+        assert!(!comm_ids.contains(&1));
+
+        let mixed_comm = filtered
+            .communities
+            .iter()
+            .find(|c| c.id == 0)
+            .expect("mixed community retained with beta stripped");
+        assert!(!mixed_comm.entity_ids.iter().any(|id| id == "e-beta-vault"));
+        assert!(!mixed_comm.top_entities.iter().any(|n| n == "BetaVault"));
+        assert!(!mixed_comm.top_relations.iter().any(|r| r == "bridges_to"));
+        assert!(!mixed_comm.title.contains("BetaVault"));
+        assert!(!mixed_comm.summary_en.contains("BetaVault"));
+        assert!(!mixed_comm.summary_th.contains("BetaVault"));
+        assert!(mixed_comm
+            .key_findings
+            .iter()
+            .all(|f| !f.contains("BetaVault")));
+    }
+
+    #[test]
+    fn filter_snapshot_by_scopes_empty_and_unknown_scopes_fail_closed() {
+        let (snapshot, chunks) = scoped_alpha_beta_graph_and_chunks();
+        let blank_scopes = [String::new(), "   ".to_string()];
+        let gamma_scopes = ["gamma".to_string()];
+
+        for scopes in [&[][..], &blank_scopes[..], &gamma_scopes[..]] {
+            let filtered = filter_snapshot_by_scopes(&snapshot, &chunks, scopes);
+            assert_eq!(filtered.version, snapshot.version);
+            assert_eq!(filtered.built_at, snapshot.built_at);
+            assert!(filtered.entities.is_empty());
+            assert!(filtered.edges.is_empty());
+            assert!(filtered.claims.is_empty());
+            assert!(filtered.communities.is_empty());
+        }
+    }
+
+    #[test]
+    fn query_graph_scoped_isolates_alpha_across_local_global_and_hybrid_modes() {
+        let tmp = TempDir::new().expect("temp dir");
+        let paths = StorePaths::from_root(tmp.path().to_path_buf());
+        paths.ensure_dirs().expect("ensure dirs");
+
+        let (snapshot, chunks) = scoped_alpha_beta_graph_and_chunks();
+        let jsonl = chunks
+            .iter()
+            .map(|chunk| serde_json::to_string(chunk).expect("serialize chunk"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(
+            crate::brain::ingest::chunks_file(&paths),
+            format!("{jsonl}\n"),
+        )
+        .expect("write chunks.jsonl");
+        crate::rag::index_brain(&paths).expect("index chunks");
+
+        let alpha_scopes = ["alpha".to_string()];
+
+        for mode in ["local", "global", "hybrid"] {
+            for namespace in [None, Some("ALPHA".to_string())] {
+                let req = GraphQueryRequest {
+                    query: "SharedConcept AlphaEngine".to_string(),
+                    mode: mode.to_string(),
+                    top_k: 10,
+                    max_hops: 3,
+                    namespace: namespace.clone(),
+                    max_context_tokens: 2048,
+                };
+
+                let resp = query_graph_scoped(
+                    &paths,
+                    &snapshot,
+                    &chunks,
+                    &req,
+                    Some(&alpha_scopes),
+                )
+                .expect("scoped query succeeds");
+
+                assert_eq!(resp.mode, mode);
+                assert!(
+                    !resp.matched_entities.is_empty(),
+                    "alpha entities should be returned in {mode} mode"
+                );
+                assert!(resp.matched_entities.iter().all(|e| {
+                    e.id != "e-beta-vault"
+                        && e.id != "e-beta-secret"
+                        && e.source_doc_ids.iter().all(|d| !d.contains("beta"))
+                        && e.source_chunk_ids.iter().all(|c| !c.contains("beta"))
+                        && e.namespaces.iter().all(|n| n.eq_ignore_ascii_case("alpha"))
+                }));
+                assert!(resp.subgraph_edges.iter().all(|edge| {
+                    edge.id != "edge-shared-to-beta"
+                        && edge.id != "edge-beta-internal"
+                        && edge.id != "edge-alpha-beta-chunk-only"
+                        && edge.source_id != "e-beta-vault"
+                        && edge.target_id != "e-beta-vault"
+                }));
+                assert!(resp.claims.iter().all(|claim| {
+                    claim.id != "cl-beta"
+                        && claim.id != "cl-shared-beta"
+                        && !claim.object_text.contains("BetaVault")
+                        && !claim.object_text.contains("BetaSecret")
+                }));
+                assert!(resp.matched_communities.iter().all(|comm| {
+                    comm.id != 1
+                        && comm.entity_ids.iter().all(|id| !id.contains("beta"))
+                        && comm.top_entities.iter().all(|name| !name.contains("Beta"))
+                }));
+                assert!(resp
+                    .supporting_chunks
+                    .iter()
+                    .all(|hit| hit.chunk.namespace.eq_ignore_ascii_case("alpha")));
+                assert!(!resp.packed_context.text.contains("BetaVault"));
+                assert!(!resp.packed_context.text.contains("BetaSecret"));
+                assert!(!resp.synthesis_en.contains("BetaVault"));
+                assert!(!resp.synthesis_en.contains("BetaSecret"));
+                assert!(!resp.synthesis_th.contains("BetaVault"));
+                assert!(!resp.synthesis_th.contains("BetaSecret"));
+
+                // Direct probe for beta-only entities/chunks must also return zero beta data.
+                let beta_probe = GraphQueryRequest {
+                    query: "BetaVault BetaSecret".to_string(),
+                    mode: mode.to_string(),
+                    top_k: 10,
+                    max_hops: 3,
+                    namespace,
+                    max_context_tokens: 2048,
+                };
+                let probe_resp = query_graph_scoped(
+                    &paths,
+                    &snapshot,
+                    &chunks,
+                    &beta_probe,
+                    Some(&alpha_scopes),
+                )
+                .expect("scoped beta probe fails closed without leaking");
+                assert!(probe_resp.matched_entities.iter().all(|e| {
+                    e.id != "e-beta-vault" && e.id != "e-beta-secret"
+                }));
+                assert!(probe_resp
+                    .supporting_chunks
+                    .iter()
+                    .all(|hit| hit.chunk.namespace.eq_ignore_ascii_case("alpha")));
+                assert!(!probe_resp.packed_context.text.contains("BetaVault"));
+                assert!(!probe_resp.packed_context.text.contains("BetaSecret"));
+            }
+        }
+    }
+
+    #[test]
+    fn query_graph_scoped_rejects_unauthorized_and_wildcard_namespaces() {
+        let tmp = TempDir::new().expect("temp dir");
+        let paths = StorePaths::from_root(tmp.path().to_path_buf());
+        paths.ensure_dirs().expect("ensure dirs");
+
+        let (snapshot, chunks) = scoped_alpha_beta_graph_and_chunks();
+        let alpha_scopes = ["alpha".to_string()];
+
+        for forbidden_ns in ["beta", "BETA", "*", "all", "ALL"] {
+            let req = GraphQueryRequest {
+                query: "SharedConcept".to_string(),
+                mode: "hybrid".to_string(),
+                top_k: 5,
+                max_hops: 2,
+                namespace: Some(forbidden_ns.to_string()),
+                max_context_tokens: 1024,
+            };
+            let err = query_graph_scoped(&paths, &snapshot, &chunks, &req, Some(&alpha_scopes))
+                .expect_err("unauthorized namespace must fail closed");
+            assert!(err.to_string().contains(forbidden_ns));
+        }
+
+        let empty_scopes: &[String] = &[];
+        let alpha_req = GraphQueryRequest {
+            query: "AlphaEngine".to_string(),
+            mode: "local".to_string(),
+            namespace: Some("alpha".to_string()),
+            ..GraphQueryRequest::default()
+        };
+        assert!(
+            query_graph_scoped(&paths, &snapshot, &chunks, &alpha_req, Some(empty_scopes))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn query_graph_scoped_empty_scopes_fail_closed_and_none_scopes_unrestricted() {
+        let tmp = TempDir::new().expect("temp dir");
+        let paths = StorePaths::from_root(tmp.path().to_path_buf());
+        paths.ensure_dirs().expect("ensure dirs");
+
+        let (snapshot, chunks) = scoped_alpha_beta_graph_and_chunks();
+        let empty_scopes: &[String] = &[];
+
+        for mode in ["local", "global", "hybrid"] {
+            let req = GraphQueryRequest {
+                query: "SharedConcept AlphaEngine BetaVault".to_string(),
+                mode: mode.to_string(),
+                top_k: 10,
+                max_hops: 2,
+                namespace: None,
+                max_context_tokens: 1024,
+            };
+            let resp = query_graph_scoped(&paths, &snapshot, &chunks, &req, Some(empty_scopes))
+                .expect("empty scope returns empty response cleanly");
+            assert_eq!(resp.mode, mode);
+            assert!(resp.matched_entities.is_empty());
+            assert!(resp.subgraph_edges.is_empty());
+            assert!(resp.matched_communities.is_empty());
+            assert!(resp.claims.is_empty());
+            assert!(resp.supporting_chunks.is_empty());
+        }
+
+        let beta_req = GraphQueryRequest {
+            query: "BetaVault BetaSecret".to_string(),
+            mode: "local".to_string(),
+            top_k: 5,
+            max_hops: 2,
+            namespace: Some("beta".to_string()),
+            max_context_tokens: 1024,
+        };
+        let unrestricted = query_graph_scoped(&paths, &snapshot, &chunks, &beta_req, None)
+            .expect("unrestricted query dispatches normally");
+        assert!(unrestricted
+            .matched_entities
+            .iter()
+            .any(|e| e.id == "e-beta-vault"));
+        assert!(unrestricted
+            .supporting_chunks
+            .iter()
+            .all(|h| h.chunk.namespace == "beta"));
     }
 }

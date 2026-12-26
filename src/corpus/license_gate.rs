@@ -1,0 +1,1461 @@
+//! Pure-Rust License & Distillation Safety Gate for PanyaForge.
+//!
+//! Enforces PanyaForge's zero-taint corpus policy before fine-tuning or dataset
+//! export, aligning with `catalog/DISTILLATION_AUDIT.md` and `corpus_factory.py`:
+//! - Permissive commercial-safe licenses (`MIT`, `Apache-2.0`, `BSD-*`, `CC0-1.0`,
+//!   `CC-BY-4.0/3.0`, `Unlicense`, `ISC`, `Public Domain`, `ODC-BY`, etc.) are
+//!   approved for commercial weight fine-tuning and RAG.
+//! - Copyleft / ShareAlike licenses (`CC-BY-SA-*`, `GPL-*`, `AGPL-*`, `LGPL-*`,
+//!   `MPL-2.0`, `ODbL`) are held for RAG-only by default and require explicit
+//!   `allow_share_alike = true` for fine-tuning.
+//! - Non-Commercial / research-only licenses (`CC-BY-NC*`, `Llama-*`,
+//!   `non-commercial`, `research-only`, `academic-only`) are blocked unless
+//!   `allow_non_commercial = true`.
+//! - Distillation taint / weight-trap markers (`gpt-4 generated`, `openai terms`,
+//!   `claude output`, `no-distillation`, `do not train`, `no-derivative`,
+//!   `cc-by-nd`, `weight-trap`, `proprietary`) ALWAYS flag
+//!   `distillation_taint_risk = true`, downgrade to `RagOnly` or `Quarantined`,
+//!   and NEVER allow commercial weight fine-tuning.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+/// Classification tier assigned to a dataset by the license safety gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LicenseTier {
+    FreeCommercial,
+    ShareAlike,
+    NonCommercial,
+    RagOnly,
+    Quarantined,
+    Unknown,
+}
+
+fn default_target_use() -> String {
+    "finetune_weights".to_string()
+}
+
+/// Input request for evaluating a single dataset against the license gate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LicenseCheckRequest {
+    pub dataset_name: String,
+    pub license: String,
+    #[serde(default)]
+    pub notes: Option<String>,
+    #[serde(default)]
+    pub allow_share_alike: bool,
+    #[serde(default)]
+    pub allow_non_commercial: bool,
+    /// Intended usage: `"finetune_weights"` or `"rag_only"`.
+    #[serde(default = "default_target_use")]
+    pub target_use: String,
+}
+
+/// Bilingual decision returned by [`evaluate_license_gate`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LicenseDecision {
+    pub dataset_name: String,
+    pub normalized_license: String,
+    pub tier: LicenseTier,
+    pub allowed_for_training: bool,
+    pub allowed_for_rag: bool,
+    pub distillation_taint_risk: bool,
+    pub reason_en: String,
+    pub reason_th: String,
+}
+
+const FREE_COMMERCIAL_EXACT: &[&str] = &[
+    "mit",
+    "mit-0",
+    "mit-license",
+    "apache-2.0",
+    "apache-2",
+    "apache2",
+    "apache-license-2.0",
+    "bsd",
+    "bsd-2",
+    "bsd-3",
+    "bsd-2-clause",
+    "bsd-3-clause",
+    "0bsd",
+    "cc0",
+    "cc0-1.0",
+    "cc0-1.0-universal",
+    "unlicense",
+    "the-unlicense",
+    "isc",
+    "cc-by",
+    "cc-by-2.0",
+    "cc-by-2.5",
+    "cc-by-3.0",
+    "cc-by-4.0",
+    "public-domain",
+    "public-domain-dedication",
+    "odc-by",
+    "odc-by-1.0",
+    "pddl",
+    "odc-pddl",
+    "odc-pddl-1.0",
+    "wtfpl",
+    "zlib",
+    "upl-1.0",
+    "bsl-1.0",
+    "cdla-permissive-1.0",
+    "cdla-permissive-2.0",
+    "nvidia-open-model-license",
+    "arxiv-cc-by-4.0",
+    "drl-1.0",
+    "drl-1.1",
+    "drul-1.0",
+];
+
+const SHARE_ALIKE_EXACT: &[&str] = &[
+    "cc-by-sa",
+    "cc-by-sa-2.0",
+    "cc-by-sa-2.5",
+    "cc-by-sa-3.0",
+    "cc-by-sa-4.0",
+    "odbl",
+    "odc-odbl",
+    "odc-odbl-1.0",
+    "mpl-2.0",
+    "mpl-1.1",
+    "gpl",
+    "agpl",
+    "lgpl",
+    "eupl-1.2",
+    "epl-2.0",
+    "epl-1.0",
+    "cdla-sharing-1.0",
+    "artistic-2.0",
+    "arxiv-nonexclusive-1.0",
+];
+
+const SHARE_ALIKE_PREFIXES: &[&str] = &[
+    "cc-by-sa-",
+    "gpl-",
+    "agpl-",
+    "lgpl-",
+    "mpl-",
+    "odbl-",
+    "eupl-",
+];
+
+const SHARE_ALIKE_LICENSE_PHRASES: &[&str] = &[
+    "cc by sa",
+    "gpl",
+    "agpl",
+    "lgpl",
+    "mpl 2.0",
+    "odbl",
+    "odc odbl",
+];
+
+const SHARE_ALIKE_NOTES_PHRASES: &[&str] = &[
+    "cc by sa",
+    "gpl 2",
+    "gpl 3",
+    "agpl",
+    "lgpl",
+    "odbl",
+    "odc odbl",
+];
+
+const HARD_QUARANTINE_PHRASES: &[&str] = &[
+    "weight trap",
+    "proprietary",
+    "all rights reserved",
+    "gpt 4",
+    "gpt4",
+    "gpt 4o",
+    "gpt4o",
+    "gpt 5",
+    "gpt5",
+    "gpt 3.5",
+    "chatgpt",
+    "sharegpt",
+    "distilled from gpt",
+    "openai terms",
+    "openai tos",
+    "openai api",
+    "azure openai",
+    "openai codex",
+    "openai o1",
+    "openai chatgpt",
+    "claude output",
+    "claude outputs",
+    "claude generated",
+    "claude sonnet",
+    "claude opus",
+    "claude haiku",
+    "claude code",
+    "claude 3",
+    "claude 4",
+    "anthropic aup",
+    "anthropic batch",
+    "anthropic claude",
+    "google gemini",
+    "gemini 1.5",
+    "gemini 2.0",
+    "gemini 2.5",
+    "gemini 3",
+    "gemini flash",
+    "gemini pro",
+    "gemini generated",
+    "grok build",
+    "grok 4",
+    "grok generated",
+    "forbids distillation",
+    "prohibits distillation",
+    "forbid distillation",
+    "quarantine",
+    "quarantined",
+    "private dataset",
+    "repository is private",
+];
+
+const NO_TRAIN_OR_ND_PHRASES: &[&str] = &[
+    "no distillation",
+    "do not train",
+    "not training data",
+    "never appear in training",
+    "exclude from training",
+    "no derivative",
+    "no derivatives",
+    "cc by nd",
+    "cc by nc nd",
+];
+
+const NON_COMMERCIAL_PHRASES: &[&str] = &[
+    "cc by nc",
+    "cc by sa nc",
+    "non commercial",
+    "noncommercial",
+    "research only",
+    "academic only",
+    "educational only",
+    "llama 2",
+    "llama 3",
+    "llama 4",
+    "llama community",
+    "llama license",
+    "rail m",
+    "openrail",
+    "research nc",
+    "gemma terms",
+    "gemma tou",
+    "busl",
+    "sspl",
+    "commons clause",
+    "for educational and research purposes only",
+    "for non commercial",
+    "commercial license required",
+];
+
+const NON_COMMERCIAL_THAI_MARKERS: &[&str] = &[
+    "ห้ามใช้ในเชิงพาณิชย์",
+    "ไม่อนุญาตให้ใช้เชิงพาณิชย์",
+    "ไม่ใช้ในเชิงพาณิชย์",
+    "เพื่อการศึกษาเท่านั้น",
+];
+
+const EXPLICIT_RAG_ONLY_PHRASES: &[&str] = &[
+    "rag only",
+    "retrieval only",
+    "eval only",
+    "evaluation only",
+];
+
+const OPEN_WEIGHT_CARVEOUT_PHRASES: &[&str] = &[
+    "distilled from openai gpt oss",
+    "distilled from gpt oss",
+    "openai gpt oss",
+    "gpt oss",
+    "openai whisper",
+];
+
+/// Strip an ASCII case-insensitive `"license:"` prefix if present.
+fn strip_license_prefix(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    if trimmed
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("license:"))
+    {
+        Some(trimmed[8..].trim())
+    } else {
+        None
+    }
+}
+
+/// Normalize a raw license identifier into a canonical lowercase string.
+fn normalize_license(raw: &str) -> String {
+    let mut trimmed = raw.trim();
+    while trimmed
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("license:"))
+    {
+        trimmed = trimmed[8..].trim();
+    }
+    if trimmed.is_empty() {
+        return "unknown".to_string();
+    }
+
+    let lower: String = trimmed.chars().flat_map(char::to_lowercase).collect();
+    let is_composite = lower.contains('/')
+        || lower.contains('(')
+        || lower.contains(')')
+        || lower.contains(',')
+        || lower.contains(';')
+        || lower.contains('+');
+
+    let mut out = String::with_capacity(lower.len());
+    let mut prev_sep = true;
+    for ch in lower.chars() {
+        if ch.is_whitespace() || (!is_composite && ch == '-') {
+            if !prev_sep {
+                out.push(if is_composite { ' ' } else { '-' });
+                prev_sep = true;
+            }
+        } else {
+            out.push(ch);
+            prev_sep = false;
+        }
+    }
+
+    while out.ends_with(['-', ' ']) {
+        out.pop();
+    }
+    if out.is_empty() {
+        "unknown".to_string()
+    } else {
+        out
+    }
+}
+
+/// Convert text to lowercase with hyphens, underscores, slashes, and runs of
+/// whitespace collapsed into single spaces for boundary-aware phrase matching.
+fn to_spaced(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut prev_space = true;
+    for ch in input.chars().flat_map(char::to_lowercase) {
+        if ch.is_whitespace() || ch == '-' || ch == '_' || ch == '/' {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            prev_space = false;
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+/// Match `phrase` inside `haystack` on ASCII alphanumeric word boundaries.
+fn contains_phrase(haystack: &str, phrase: &str) -> bool {
+    if phrase.is_empty() || haystack.len() < phrase.len() {
+        return false;
+    }
+    let mut offset = 0;
+    while let Some(rel) = haystack[offset..].find(phrase) {
+        let start = offset + rel;
+        let end = start + phrase.len();
+        let left_ok = !matches!(
+            haystack[..start].chars().next_back(),
+            Some(c) if c.is_ascii_alphanumeric()
+        );
+        let right_ok = !matches!(
+            haystack[end..].chars().next(),
+            Some(c) if c.is_ascii_alphanumeric()
+        );
+        if left_ok && right_ok {
+            return true;
+        }
+        let step = haystack[start..].chars().next().map_or(1, char::len_utf8);
+        offset = start + step;
+    }
+    false
+}
+
+fn contains_any_phrase(haystack: &str, phrases: &[&str]) -> bool {
+    phrases.iter().any(|&p| contains_phrase(haystack, p))
+}
+
+/// Remove all ASCII word-boundary occurrences of `phrase` from `haystack`,
+/// preserving spacing between surrounding tokens.
+fn remove_phrase(haystack: &str, phrase: &str) -> String {
+    if phrase.is_empty() || haystack.len() < phrase.len() {
+        return haystack.to_string();
+    }
+    let mut out = String::with_capacity(haystack.len());
+    let mut cursor = 0;
+    while cursor < haystack.len() {
+        if let Some(rel) = haystack[cursor..].find(phrase) {
+            let start = cursor + rel;
+            let end = start + phrase.len();
+            let left_ok = !matches!(
+                haystack[..start].chars().next_back(),
+                Some(c) if c.is_ascii_alphanumeric()
+            );
+            let right_ok = !matches!(
+                haystack[end..].chars().next(),
+                Some(c) if c.is_ascii_alphanumeric()
+            );
+            if left_ok && right_ok {
+                out.push_str(&haystack[cursor..start]);
+                if !out.ends_with(' ') && !out.is_empty() {
+                    out.push(' ');
+                }
+                cursor = end;
+                continue;
+            }
+            let step = haystack[start..].chars().next().map_or(1, char::len_utf8);
+            let next_pos = start + step;
+            out.push_str(&haystack[cursor..next_pos]);
+            cursor = next_pos;
+        } else {
+            out.push_str(&haystack[cursor..]);
+            break;
+        }
+    }
+    out
+}
+
+/// Remove known open-weight teacher model carve-outs (e.g. `openai/gpt-oss-*`,
+/// `openai/whisper-*`) from spaced lowercase text before distillation taint matching.
+fn strip_open_weight_carveouts(spaced: &str) -> String {
+    let mut cleaned = spaced.to_string();
+    for &carveout in OPEN_WEIGHT_CARVEOUT_PHRASES {
+        if contains_phrase(&cleaned, carveout) {
+            cleaned = remove_phrase(&cleaned, carveout);
+        }
+    }
+    cleaned
+}
+
+fn is_versioned_prefix(value: &str, prefix: &str) -> bool {
+    value == prefix
+        || value.strip_prefix(prefix).is_some_and(|rest| {
+            rest.starts_with('-') || rest.as_bytes().first().is_some_and(u8::is_ascii_digit)
+        })
+}
+
+fn is_free_commercial_license(norm_lic: &str) -> bool {
+    if FREE_COMMERCIAL_EXACT.contains(&norm_lic) {
+        return true;
+    }
+    if norm_lic.contains("-or-") {
+        return norm_lic
+            .split("-or-")
+            .all(|part| FREE_COMMERCIAL_EXACT.contains(&part));
+    }
+    false
+}
+
+fn is_share_alike_license(norm_lic: &str, lic_spaced: &str) -> bool {
+    SHARE_ALIKE_EXACT.contains(&norm_lic)
+        || SHARE_ALIKE_PREFIXES.iter().any(|&p| norm_lic.starts_with(p))
+        || contains_any_phrase(lic_spaced, SHARE_ALIKE_LICENSE_PHRASES)
+}
+
+fn is_unknown_placeholder(norm_lic: &str) -> bool {
+    matches!(
+        norm_lic,
+        "unknown" | "none" | "noassertion" | "other" | "custom"
+    )
+}
+
+fn is_rag_only_target(target_use: &str) -> bool {
+    target_use.trim().eq_ignore_ascii_case("rag_only")
+}
+
+/// Classify a raw license string and optional audit notes into `(tier, distillation_taint_risk)`.
+///
+/// Strictest-wins precedence is enforced:
+/// 1. Hard quarantine / proprietary-teacher / weight-trap markers -> `(Quarantined, true)`
+/// 2. No-derivative / no-distillation / do-not-train markers -> `(RagOnly, true)` on
+///    commercial-verbatim bases (permissive, ShareAlike, or `CC-BY-ND`), else `(Quarantined, true)`
+/// 3. Non-commercial / research-only / `Llama-*` restrictions -> `(NonCommercial, false)`
+/// 4. Explicit RAG-only / eval-only markers -> `(RagOnly, false)`
+/// 5. ShareAlike / copyleft licenses -> `(ShareAlike, false)`
+/// 6. Permissive commercial licenses -> `(FreeCommercial, false)`
+/// 7. Everything else fails closed to `(Unknown, false)`
+pub fn classify_license(raw_license: &str, notes: Option<&str>) -> (LicenseTier, bool) {
+    let norm_lic = normalize_license(raw_license);
+    let lic_spaced = to_spaced(raw_license);
+    let notes_spaced = notes.map(to_spaced).unwrap_or_default();
+
+    let combined_spaced = if notes_spaced.is_empty() {
+        lic_spaced.clone()
+    } else {
+        format!("{lic_spaced} {notes_spaced}")
+    };
+
+    let combined_lower: String = match notes {
+        Some(n) if !n.is_empty() => format!("{raw_license} {n}")
+            .chars()
+            .flat_map(char::to_lowercase)
+            .collect(),
+        _ => raw_license.chars().flat_map(char::to_lowercase).collect(),
+    };
+
+    let free_base = is_free_commercial_license(&norm_lic);
+    let share_alike_base = is_share_alike_license(&norm_lic, &lic_spaced);
+    let share_alike_notes = contains_any_phrase(&notes_spaced, SHARE_ALIKE_NOTES_PHRASES);
+
+    let has_non_commercial = is_versioned_prefix(&norm_lic, "llama")
+        || is_versioned_prefix(&norm_lic, "gemma")
+        || contains_any_phrase(&combined_spaced, NON_COMMERCIAL_PHRASES)
+        || NON_COMMERCIAL_THAI_MARKERS
+            .iter()
+            .any(|&marker| combined_lower.contains(marker));
+
+    // 1. Hard quarantine: frontier proprietary teacher taint, weight-traps, proprietary works.
+    let quarantine_spaced = strip_open_weight_carveouts(&combined_spaced);
+    if contains_any_phrase(&quarantine_spaced, HARD_QUARANTINE_PHRASES)
+        || quarantine_spaced.contains("sharegpt")
+    {
+        return (LicenseTier::Quarantined, true);
+    }
+
+    // 2. No-derivative / no-distillation / do-not-train taint: NEVER allowed for weight training.
+    if contains_any_phrase(&combined_spaced, NO_TRAIN_OR_ND_PHRASES) {
+        if has_non_commercial {
+            return (LicenseTier::Quarantined, true);
+        }
+        let cc_by_nd_only =
+            contains_phrase(&lic_spaced, "cc by nd") && !contains_phrase(&lic_spaced, "cc by nc");
+        if free_base || share_alike_base || cc_by_nd_only {
+            return (LicenseTier::RagOnly, true);
+        }
+        return (LicenseTier::Quarantined, true);
+    }
+
+    // 3. Non-commercial / research-only / Llama restrictions.
+    if has_non_commercial {
+        return (LicenseTier::NonCommercial, false);
+    }
+
+    // 4. Explicit RAG-only / retrieval-only / eval-only restriction without taint.
+    if contains_any_phrase(&combined_spaced, EXPLICIT_RAG_ONLY_PHRASES) {
+        return (LicenseTier::RagOnly, false);
+    }
+
+    // 5. Copyleft / ShareAlike (strictest-wins over permissive wrappers).
+    if share_alike_base || share_alike_notes {
+        return (LicenseTier::ShareAlike, false);
+    }
+
+    // 6. Permissive commercial-safe licenses (including NVIDIA Open Model License via notes).
+    if free_base
+        || (is_unknown_placeholder(&norm_lic)
+            && contains_phrase(&notes_spaced, "nvidia open model license"))
+    {
+        return (LicenseTier::FreeCommercial, false);
+    }
+
+    // 7. Fail-closed on unknown or unverified licenses.
+    (LicenseTier::Unknown, false)
+}
+
+/// Evaluate a single dataset against PanyaForge's License & Distillation Safety Gate.
+pub fn evaluate_license_gate(req: &LicenseCheckRequest) -> LicenseDecision {
+    let normalized_license = normalize_license(&req.license);
+    let (tier, distillation_taint_risk) = classify_license(&req.license, req.notes.as_deref());
+    let rag_target = is_rag_only_target(&req.target_use);
+
+    let (allowed_for_training, allowed_for_rag) = match tier {
+        LicenseTier::FreeCommercial => (!distillation_taint_risk, true),
+        LicenseTier::ShareAlike => (req.allow_share_alike && !distillation_taint_risk, true),
+        LicenseTier::NonCommercial => (
+            req.allow_non_commercial && !distillation_taint_risk,
+            req.allow_non_commercial,
+        ),
+        LicenseTier::RagOnly => (false, true),
+        LicenseTier::Quarantined | LicenseTier::Unknown => (false, false),
+    };
+
+    let (reason_en, reason_th) = build_bilingual_reasons(
+        tier,
+        &normalized_license,
+        distillation_taint_risk,
+        allowed_for_training,
+        rag_target,
+    );
+
+    LicenseDecision {
+        dataset_name: req.dataset_name.clone(),
+        normalized_license,
+        tier,
+        allowed_for_training,
+        allowed_for_rag,
+        distillation_taint_risk,
+        reason_en,
+        reason_th,
+    }
+}
+
+fn build_bilingual_reasons(
+    tier: LicenseTier,
+    normalized_license: &str,
+    distillation_taint_risk: bool,
+    allowed_for_training: bool,
+    rag_target: bool,
+) -> (String, String) {
+    match tier {
+        LicenseTier::FreeCommercial => {
+            if rag_target {
+                (
+                    format!(
+                        "Approved for RAG-only retrieval (and commercial-safe for fine-tuning) under permissive license '{normalized_license}' with zero distillation taint detected."
+                    ),
+                    format!(
+                        "อนุญาตสำหรับการใช้งานแบบ RAG (และปลอดภัยสำหรับการฝึกโมเดลเชิงพาณิชย์) ภายใต้สัญญาอนุญาตเสรี '{normalized_license}' โดยไม่พบความเสี่ยงการปนเปื้อนจากการกลั่นโมเดล"
+                    ),
+                )
+            } else {
+                (
+                    format!(
+                        "Approved for commercial weight fine-tuning and RAG under permissive license '{normalized_license}' with zero distillation taint detected."
+                    ),
+                    format!(
+                        "อนุญาตสำหรับการฝึกน้ำหนักโมเดลเชิงพาณิชย์และ RAG ภายใต้สัญญาอนุญาตเสรี '{normalized_license}' โดยไม่พบความเสี่ยงการปนเปื้อนจากการกลั่นโมเดล"
+                    ),
+                )
+            }
+        }
+        LicenseTier::ShareAlike => {
+            if allowed_for_training {
+                (
+                    format!(
+                        "Approved for training and RAG because allow_share_alike=true for ShareAlike/copyleft license '{normalized_license}'; ensure derivative weights comply with ShareAlike terms."
+                    ),
+                    format!(
+                        "อนุญาตสำหรับการฝึกโมเดลและ RAG เนื่องจากเปิดใช้ allow_share_alike=true สำหรับสัญญาอนุญาตแบบ ShareAlike/copyleft '{normalized_license}' โปรดตรวจสอบให้แน่ใจว่าน้ำหนักโมเดลที่ดัดแปลงเป็นไปตามเงื่อนไข ShareAlike"
+                    ),
+                )
+            } else if rag_target {
+                (
+                    format!(
+                        "Approved for RAG-only retrieval: ShareAlike/copyleft license '{normalized_license}' is permitted for retrieval without merging into weights; fine-tuning remains blocked unless allow_share_alike=true."
+                    ),
+                    format!(
+                        "อนุญาตสำหรับการใช้งานแบบ RAG เท่านั้น: สัญญาอนุญาตแบบ ShareAlike/copyleft '{normalized_license}' สามารถใช้ค้นคืนข้อมูลได้โดยไม่รวมเข้ากับน้ำหนักโมเดล แต่ยังบล็อกการฝึกน้ำหนักโมเดลเว้นแต่จะเปิด allow_share_alike=true"
+                    ),
+                )
+            } else {
+                (
+                    format!(
+                        "Blocked for commercial weight fine-tuning: ShareAlike/copyleft license '{normalized_license}' requires derivative disclosure; hold for RAG-only or set allow_share_alike=true."
+                    ),
+                    format!(
+                        "บล็อกการฝึกน้ำหนักโมเดลเชิงพาณิชย์: สัญญาอนุญาตแบบ ShareAlike/copyleft '{normalized_license}' มีเงื่อนไขต้องเปิดเผยงานดัดแปลงในสัญญาเดียวกัน แนะนำให้เก็บไว้ใช้เฉพาะ RAG หรือตั้งค่า allow_share_alike=true"
+                    ),
+                )
+            }
+        }
+        LicenseTier::NonCommercial => {
+            if allowed_for_training {
+                (
+                    format!(
+                        "Approved for non-commercial use because allow_non_commercial=true for restricted license '{normalized_license}'; do NOT deploy trained weights commercially."
+                    ),
+                    format!(
+                        "อนุญาตสำหรับการใช้งานที่ไม่ใช่เชิงพาณิชย์เนื่องจากเปิดใช้ allow_non_commercial=true สำหรับสัญญาอนุญาต '{normalized_license}' ห้ามนำน้ำหนักโมเดลไปใช้เชิงพาณิชย์"
+                    ),
+                )
+            } else {
+                (
+                    format!(
+                        "Blocked: non-commercial or research-only license '{normalized_license}' forbids commercial training and RAG unless allow_non_commercial=true."
+                    ),
+                    format!(
+                        "บล็อกการใช้งาน: สัญญาอนุญาตแบบห้ามใช้เชิงพาณิชย์หรือเพื่อการวิจัยเท่านั้น '{normalized_license}' ไม่อนุญาตให้ฝึกโมเดลหรือใช้ใน RAG เชิงพาณิชย์ เว้นแต่จะเปิด allow_non_commercial=true"
+                    ),
+                )
+            }
+        }
+        LicenseTier::RagOnly => {
+            if distillation_taint_risk {
+                if rag_target {
+                    (
+                        format!(
+                            "Approved for RAG-only retrieval: distillation or no-derivative restriction detected on '{normalized_license}'; strictly blocked from model weight fine-tuning."
+                        ),
+                        format!(
+                            "อนุญาตสำหรับการใช้งานแบบ RAG เท่านั้น: พบข้อจำกัดห้ามกลั่นโมเดลหรือห้ามดัดแปลงใน '{normalized_license}' ห้ามนำไปใช้ฝึกน้ำหนักโมเดลโดยเด็ดขาด"
+                        ),
+                    )
+                } else {
+                    (
+                        format!(
+                            "Blocked for weight fine-tuning (downgraded to RAG-only): distillation or no-derivative taint detected on '{normalized_license}'; verbatim RAG retrieval remains allowed."
+                        ),
+                        format!(
+                            "บล็อกการฝึกน้ำหนักโมเดล (ลดระดับเป็น RAG เท่านั้น): พบข้อจำกัดห้ามกลั่นโมเดลหรือห้ามดัดแปลงใน '{normalized_license}' แต่ยังสามารถใช้ค้นคืนข้อมูลแบบ RAG ได้"
+                        ),
+                    )
+                }
+            } else {
+                (
+                    format!(
+                        "Held as RAG-only: '{normalized_license}' is restricted to retrieval/evaluation and blocked from model weight fine-tuning."
+                    ),
+                    format!(
+                        "จำกัดไว้ใช้เฉพาะ RAG เท่านั้น: '{normalized_license}' อนุญาตเฉพาะการค้นคืนหรือประเมินผล และไม่อนุญาตให้ใช้ฝึกน้ำหนักโมเดล"
+                    ),
+                )
+            }
+        }
+        LicenseTier::Quarantined => (
+            format!(
+                "Quarantined: distillation taint, weight-trap, or proprietary restriction detected for '{normalized_license}'; strictly blocked for both commercial weight fine-tuning and RAG."
+            ),
+            format!(
+                "กักกันข้อมูล (Quarantined): พบความเสี่ยงการปนเปื้อนจากการกลั่นโมเดล (distillation taint), กับดักน้ำหนักโมเดล (weight-trap) หรือข้อจำกัดทรัพย์สินเฉพาะใน '{normalized_license}' ห้ามใช้ทั้งการฝึกน้ำหนักโมเดลและ RAG"
+            ),
+        ),
+        LicenseTier::Unknown => (
+            format!(
+                "Blocked (fail-closed): license '{normalized_license}' is unknown or unverified; audit upstream license terms before training or RAG ingestion."
+            ),
+            format!(
+                "บล็อกการใช้งาน (fail-closed): ไม่ทราบหรือไม่สามารถยืนยันสัญญาอนุญาต '{normalized_license}' โปรดตรวจสอบเงื่อนไขต้นทางก่อนนำไปฝึกโมเดลหรือนำเข้า RAG"
+            ),
+        ),
+    }
+}
+
+/// Run a batch license audit across multiple datasets and summarize outcomes.
+///
+/// Returns a JSON object containing mutually exclusive counts (`passed`, `blocked`,
+/// `rag_only`, `quarantined`), dataset name lists per bucket, `total`,
+/// `distillation_taint_flagged`, and full per-item `decisions`.
+pub fn audit_dataset_licenses(requests: &[LicenseCheckRequest]) -> Value {
+    let mut decisions = Vec::with_capacity(requests.len());
+    let mut passed: usize = 0;
+    let mut blocked: usize = 0;
+    let mut rag_only: usize = 0;
+    let mut quarantined: usize = 0;
+    let mut taint_flagged: usize = 0;
+
+    let mut passed_datasets = Vec::new();
+    let mut blocked_datasets = Vec::new();
+    let mut rag_only_datasets = Vec::new();
+    let mut quarantined_datasets = Vec::new();
+
+    for req in requests {
+        let decision = evaluate_license_gate(req);
+        if decision.distillation_taint_risk {
+            taint_flagged += 1;
+        }
+
+        if decision.tier == LicenseTier::Quarantined {
+            quarantined += 1;
+            quarantined_datasets.push(decision.dataset_name.clone());
+        } else if decision.allowed_for_training {
+            passed += 1;
+            passed_datasets.push(decision.dataset_name.clone());
+        } else if decision.allowed_for_rag {
+            rag_only += 1;
+            rag_only_datasets.push(decision.dataset_name.clone());
+        } else {
+            blocked += 1;
+            blocked_datasets.push(decision.dataset_name.clone());
+        }
+
+        decisions.push(decision);
+    }
+
+    json!({
+        "total": requests.len(),
+        "passed": passed,
+        "blocked": blocked,
+        "rag_only": rag_only,
+        "quarantined": quarantined,
+        "distillation_taint_flagged": taint_flagged,
+        "passed_datasets": passed_datasets,
+        "blocked_datasets": blocked_datasets,
+        "rag_only_datasets": rag_only_datasets,
+        "quarantined_datasets": quarantined_datasets,
+        "decisions": decisions,
+    })
+}
+
+fn tier_strictness_rank(tier: LicenseTier, taint: bool) -> u8 {
+    match (tier, taint) {
+        (LicenseTier::Quarantined, _) => 6,
+        (LicenseTier::RagOnly, true) => 5,
+        (LicenseTier::NonCommercial, _) => 4,
+        (LicenseTier::RagOnly, false) => 3,
+        (LicenseTier::ShareAlike, _) => 2,
+        (LicenseTier::Unknown, _) => 1,
+        (LicenseTier::FreeCommercial, _) => 0,
+    }
+}
+
+fn resolve_hf_license(card_license: Option<&str>, card_tags: &[String]) -> String {
+    let mut concrete: Vec<String> = Vec::new();
+    let mut placeholders: Vec<String> = Vec::new();
+
+    let mut push_candidate = |raw: &str| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let norm = normalize_license(trimmed);
+        if is_unknown_placeholder(&norm) {
+            if !placeholders.contains(&norm) {
+                placeholders.push(norm);
+            }
+        } else if !concrete
+            .iter()
+            .any(|existing| normalize_license(existing) == norm)
+        {
+            concrete.push(trimmed.to_string());
+        }
+    };
+
+    if let Some(lic) = card_license {
+        push_candidate(lic);
+    }
+    for tag in card_tags {
+        if let Some(lic) = strip_license_prefix(tag) {
+            push_candidate(lic);
+        }
+    }
+
+    let mut iter = concrete.into_iter();
+    let Some(mut best_license) = iter.next() else {
+        return placeholders
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| "unknown".to_string());
+    };
+    let (best_tier, best_taint) = classify_license(&best_license, None);
+    let mut best_rank = tier_strictness_rank(best_tier, best_taint);
+
+    for candidate in iter {
+        let (tier, taint) = classify_license(&candidate, None);
+        let rank = tier_strictness_rank(tier, taint);
+        if rank > best_rank {
+            best_rank = rank;
+            best_license = candidate;
+        }
+    }
+
+    best_license
+}
+
+fn scan_text_for_distillation_markers(text: &str, found: &mut Vec<&'static str>) {
+    let spaced = to_spaced(text);
+    if spaced.is_empty() {
+        return;
+    }
+    let cleaned = strip_open_weight_carveouts(&spaced);
+
+    if cleaned.contains("sharegpt") && !found.contains(&"sharegpt") {
+        found.push("sharegpt");
+    }
+    for &phrase in HARD_QUARANTINE_PHRASES {
+        if contains_phrase(&cleaned, phrase) && !found.contains(&phrase) {
+            found.push(phrase);
+        }
+    }
+    for &phrase in NO_TRAIN_OR_ND_PHRASES {
+        if contains_phrase(&cleaned, phrase) && !found.contains(&phrase) {
+            found.push(phrase);
+        }
+    }
+}
+
+/// Evaluate a Hugging Face repository's license and distillation safety before
+/// fine-tuning or dataset download.
+///
+/// Extracts license hints from `card_license` and `license:*` tags in `card_tags`
+/// (`license:mit`, `license:apache-2.0`, `license:cc-by-4.0`, `license:cc-by-sa-4.0`,
+/// `license:cc-by-nc-4.0`, `license:llama3`, `license:gemma`, `license:other`, etc.),
+/// scans `repo_id` and non-license `card_tags` for distillation markers (`gpt-4`,
+/// `gpt4`, `sharegpt`, `distilled-from-gpt`, `claude-3`, `no-distillation`, etc.)
+/// while preserving open-weight teacher carve-outs (`openai/gpt-oss-*`,
+/// `openai/whisper-*`), and delegates through [`evaluate_license_gate`] to return
+/// a consistent bilingual EN/TH [`LicenseDecision`].
+pub fn check_hf_repo_license_safety(
+    repo_id: &str,
+    card_license: Option<&str>,
+    card_tags: &[String],
+    allow_share_alike: bool,
+    allow_non_commercial: bool,
+) -> LicenseDecision {
+    let license = resolve_hf_license(card_license, card_tags);
+
+    let mut markers: Vec<&'static str> = Vec::new();
+    scan_text_for_distillation_markers(repo_id, &mut markers);
+    for tag in card_tags {
+        if strip_license_prefix(tag).is_none() {
+            scan_text_for_distillation_markers(tag, &mut markers);
+        }
+    }
+
+    let notes = if markers.is_empty() {
+        None
+    } else {
+        Some(format!("hf_distillation_markers: {}", markers.join(", ")))
+    };
+
+    let req = LicenseCheckRequest {
+        dataset_name: repo_id.to_string(),
+        license,
+        notes,
+        allow_share_alike,
+        allow_non_commercial,
+        target_use: default_target_use(),
+    };
+
+    evaluate_license_gate(&req)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_req(dataset_name: &str, license: &str) -> LicenseCheckRequest {
+        LicenseCheckRequest {
+            dataset_name: dataset_name.to_string(),
+            license: license.to_string(),
+            notes: None,
+            allow_share_alike: false,
+            allow_non_commercial: false,
+            target_use: "finetune_weights".to_string(),
+        }
+    }
+
+    fn contains_thai(text: &str) -> bool {
+        text.chars().any(|c| ('\u{0E00}'..='\u{0E7F}').contains(&c))
+    }
+
+    #[test]
+    fn test_free_commercial_licenses_approved() {
+        let licenses = [
+            "MIT",
+            "Apache-2.0",
+            "BSD-2-Clause",
+            "BSD-3-Clause",
+            "CC0-1.0",
+            "Unlicense",
+            "ISC",
+            "CC-BY-4.0",
+            "CC-BY-3.0",
+            "Public Domain",
+            "ODC-BY",
+            "NVIDIA Open Model License",
+        ];
+
+        for lic in licenses {
+            let (tier, taint) = classify_license(lic, None);
+            assert_eq!(tier, LicenseTier::FreeCommercial, "expected FreeCommercial for {lic}");
+            assert!(!taint, "unexpected taint for {lic}");
+
+            let decision = evaluate_license_gate(&make_req("clean-ds", lic));
+            assert_eq!(decision.tier, LicenseTier::FreeCommercial);
+            assert!(decision.allowed_for_training);
+            assert!(decision.allowed_for_rag);
+            assert!(!decision.distillation_taint_risk);
+        }
+    }
+
+    #[test]
+    fn test_share_alike_gating_default_and_opt_in() {
+        let licenses = [
+            "CC-BY-SA-4.0",
+            "CC-BY-SA-3.0",
+            "GPL-3.0",
+            "GPL-2.0-only",
+            "AGPL-3.0-or-later",
+            "LGPL-2.1",
+            "MPL-2.0",
+            "ODbL",
+        ];
+
+        for lic in licenses {
+            let mut req = make_req("copyleft-ds", lic);
+            let default_dec = evaluate_license_gate(&req);
+            assert_eq!(default_dec.tier, LicenseTier::ShareAlike, "expected ShareAlike for {lic}");
+            assert!(!default_dec.allowed_for_training, "ShareAlike should block training by default for {lic}");
+            assert!(default_dec.allowed_for_rag, "ShareAlike should allow RAG for {lic}");
+            assert!(!default_dec.distillation_taint_risk);
+
+            req.allow_share_alike = true;
+            let opt_in_dec = evaluate_license_gate(&req);
+            assert_eq!(opt_in_dec.tier, LicenseTier::ShareAlike);
+            assert!(opt_in_dec.allowed_for_training);
+            assert!(opt_in_dec.allowed_for_rag);
+        }
+    }
+
+    #[test]
+    fn test_non_commercial_blocking_unless_allowed() {
+        let licenses = [
+            "CC-BY-NC-4.0",
+            "CC-BY-NC-SA-4.0",
+            "Llama-3.1-Community-License",
+            "non-commercial",
+            "research-only",
+            "academic-only",
+        ];
+
+        for lic in licenses {
+            let mut req = make_req("nc-ds", lic);
+            let blocked_dec = evaluate_license_gate(&req);
+            assert_eq!(blocked_dec.tier, LicenseTier::NonCommercial, "expected NonCommercial for {lic}");
+            assert!(!blocked_dec.allowed_for_training);
+            assert!(!blocked_dec.allowed_for_rag);
+            assert!(!blocked_dec.distillation_taint_risk);
+
+            req.allow_non_commercial = true;
+            let allowed_dec = evaluate_license_gate(&req);
+            assert_eq!(allowed_dec.tier, LicenseTier::NonCommercial);
+            assert!(allowed_dec.allowed_for_training);
+            assert!(allowed_dec.allowed_for_rag);
+        }
+    }
+
+    #[test]
+    fn test_distillation_weight_trap_quarantine() {
+        let cases = [
+            ("MIT", Some("Synthetic QA pairs are gpt-4 generated")),
+            ("Apache-2.0", Some("Subject to OpenAI terms for outputs")),
+            ("CC-BY-4.0", Some("Contains claude output trajectories")),
+            ("MIT", Some("Known weight-trap dataset from upstream audit")),
+            ("Proprietary", None),
+            ("Apache-2.0", Some("Internal proprietary corpus")),
+        ];
+
+        for (lic, notes) in cases {
+            let req = LicenseCheckRequest {
+                dataset_name: "tainted-ds".to_string(),
+                license: lic.to_string(),
+                notes: notes.map(str::to_string),
+                // Even if caller opts into ShareAlike and NonCommercial, tainted data MUST stay blocked.
+                allow_share_alike: true,
+                allow_non_commercial: true,
+                target_use: "finetune_weights".to_string(),
+            };
+            let decision = evaluate_license_gate(&req);
+            assert_eq!(decision.tier, LicenseTier::Quarantined, "expected Quarantined for ({lic}, {notes:?})");
+            assert!(decision.distillation_taint_risk);
+            assert!(!decision.allowed_for_training);
+            assert!(!decision.allowed_for_rag);
+        }
+    }
+
+    #[test]
+    fn test_no_derivative_and_no_distillation_downgrade_to_rag_only() {
+        let rag_downgrades = [
+            ("CC-BY-ND-4.0", None),
+            ("CC-BY-4.0", Some("Upstream card adds no-derivative restriction")),
+            ("MIT", Some("Dataset carries no-distillation clause")),
+            ("Apache-2.0", Some("Card states: do not train on model weights")),
+        ];
+
+        for (lic, notes) in rag_downgrades {
+            let mut req = make_req("nd-or-notrain", lic);
+            req.notes = notes.map(str::to_string);
+            let decision = evaluate_license_gate(&req);
+            assert_eq!(decision.tier, LicenseTier::RagOnly, "expected RagOnly for ({lic}, {notes:?})");
+            assert!(decision.distillation_taint_risk);
+            assert!(!decision.allowed_for_training);
+            assert!(decision.allowed_for_rag);
+        }
+
+        // Combined NC + ND or Unknown + do-not-train escalates to Quarantined.
+        let (nc_nd_tier, nc_nd_taint) = classify_license("CC-BY-NC-ND-4.0", None);
+        assert_eq!(nc_nd_tier, LicenseTier::Quarantined);
+        assert!(nc_nd_taint);
+
+        let (unk_taint_tier, unk_taint) = classify_license("Unknown", Some("do not train"));
+        assert_eq!(unk_taint_tier, LicenseTier::Quarantined);
+        assert!(unk_taint);
+    }
+
+    #[test]
+    fn test_rag_only_target_allowance() {
+        let mut sa_rag = make_req("thai-wiki-qa", "CC-BY-SA-4.0");
+        sa_rag.target_use = "rag_only".to_string();
+        let sa_dec = evaluate_license_gate(&sa_rag);
+        assert_eq!(sa_dec.tier, LicenseTier::ShareAlike);
+        assert!(!sa_dec.allowed_for_training);
+        assert!(sa_dec.allowed_for_rag);
+        assert!(sa_dec.reason_en.contains("RAG-only"));
+
+        let mut nd_rag = make_req("nd-kb", "CC-BY-ND-4.0");
+        nd_rag.target_use = "rag_only".to_string();
+        let nd_dec = evaluate_license_gate(&nd_rag);
+        assert_eq!(nd_dec.tier, LicenseTier::RagOnly);
+        assert!(!nd_dec.allowed_for_training);
+        assert!(nd_dec.allowed_for_rag);
+        assert!(nd_dec.distillation_taint_risk);
+
+        // Non-commercial remains blocked for commercial RAG unless explicitly opted in.
+        let mut nc_rag = make_req("nc-kb", "CC-BY-NC-4.0");
+        nc_rag.target_use = "rag_only".to_string();
+        let nc_dec = evaluate_license_gate(&nc_rag);
+        assert!(!nc_dec.allowed_for_rag);
+        assert!(!nc_dec.allowed_for_training);
+
+        // Hard-quarantined frontier distillation taint stays blocked even for rag_only.
+        let mut q_rag = make_req("gpt4-kb", "MIT");
+        q_rag.notes = Some("gpt-4 generated answers".to_string());
+        q_rag.target_use = "rag_only".to_string();
+        let q_dec = evaluate_license_gate(&q_rag);
+        assert_eq!(q_dec.tier, LicenseTier::Quarantined);
+        assert!(!q_dec.allowed_for_rag);
+        assert!(!q_dec.allowed_for_training);
+    }
+
+    #[test]
+    fn test_unknown_license_fails_closed() {
+        for raw in ["", "   ", "unknown", "NOASSERTION", "custom-mystery-v1"] {
+            let decision = evaluate_license_gate(&make_req("mystery-ds", raw));
+            assert_eq!(decision.tier, LicenseTier::Unknown, "expected Unknown for {raw:?}");
+            assert!(!decision.allowed_for_training);
+            assert!(!decision.allowed_for_rag);
+            assert!(!decision.distillation_taint_risk);
+        }
+    }
+
+    #[test]
+    fn test_bilingual_en_th_reasons_and_serde_snake_case() {
+        let samples = [
+            make_req("ds-free", "MIT"),
+            make_req("ds-sa", "CC-BY-SA-4.0"),
+            make_req("ds-nc", "CC-BY-NC-4.0"),
+            make_req("ds-rag", "CC-BY-ND-4.0"),
+            LicenseCheckRequest {
+                dataset_name: "ds-q".to_string(),
+                license: "Apache-2.0".to_string(),
+                notes: Some("weight-trap".to_string()),
+                allow_share_alike: false,
+                allow_non_commercial: false,
+                target_use: "finetune_weights".to_string(),
+            },
+            make_req("ds-unk", ""),
+        ];
+
+        let expected_serde = [
+            "\"free_commercial\"",
+            "\"share_alike\"",
+            "\"non_commercial\"",
+            "\"rag_only\"",
+            "\"quarantined\"",
+            "\"unknown\"",
+        ];
+
+        for (req, expected_json) in samples.iter().zip(expected_serde) {
+            let dec = evaluate_license_gate(req);
+            assert!(!dec.reason_en.is_empty());
+            assert!(!dec.reason_th.is_empty());
+            assert!(contains_thai(&dec.reason_th), "missing Thai text in {}", dec.reason_th);
+            let serialized = serde_json::to_string(&dec.tier).expect("serialize LicenseTier");
+            assert_eq!(serialized, expected_json);
+        }
+    }
+
+    #[test]
+    fn test_batch_audit_dataset_licenses() {
+        let mut req_tainted = make_req("tainted-sft", "MIT");
+        req_tainted.notes = Some("claude output traces".to_string());
+
+        let requests = [
+            make_req("clean-mit", "MIT"),
+            make_req("clean-apache", "Apache-2.0"),
+            make_req("wiki-sa", "CC-BY-SA-4.0"),
+            make_req("nd-docs", "CC-BY-ND-4.0"),
+            make_req("nc-research", "CC-BY-NC-4.0"),
+            make_req("unverified-ds", ""),
+            req_tainted,
+        ];
+
+        let report = audit_dataset_licenses(&requests);
+        assert_eq!(report["total"].as_u64(), Some(7));
+        assert_eq!(report["passed"].as_u64(), Some(2));
+        assert_eq!(report["rag_only"].as_u64(), Some(2));
+        assert_eq!(report["blocked"].as_u64(), Some(2));
+        assert_eq!(report["quarantined"].as_u64(), Some(1));
+        assert_eq!(report["distillation_taint_flagged"].as_u64(), Some(2));
+        assert_eq!(
+            report["decisions"].as_array().map(Vec::len),
+            Some(7)
+        );
+    }
+
+    #[test]
+    fn test_no_false_positives_on_open_teachers() {
+        let mut req = make_req("open-synth", "Apache-2.0");
+        req.notes = Some(
+            "Generated with openai/gpt-oss-20b (Apache-2.0) and openai/whisper-large-v3-turbo (MIT)"
+                .to_string(),
+        );
+        let dec = evaluate_license_gate(&req);
+        assert_eq!(dec.tier, LicenseTier::FreeCommercial);
+        assert!(!dec.distillation_taint_risk);
+        assert!(dec.allowed_for_training);
+        assert!(dec.allowed_for_rag);
+    }
+
+    #[test]
+    fn test_hf_repo_clean_mit_and_apache_approved() {
+        let mit_tags = ["license:mit".to_string(), "language:th".to_string()];
+        let mit_dec = check_hf_repo_license_safety(
+            "pythainlp/thai-clean-mit",
+            Some("mit"),
+            &mit_tags,
+            false,
+            false,
+        );
+        assert_eq!(mit_dec.dataset_name, "pythainlp/thai-clean-mit");
+        assert_eq!(mit_dec.normalized_license, "mit");
+        assert_eq!(mit_dec.tier, LicenseTier::FreeCommercial);
+        assert!(mit_dec.allowed_for_training);
+        assert!(mit_dec.allowed_for_rag);
+        assert!(!mit_dec.distillation_taint_risk);
+        assert!(!mit_dec.reason_en.is_empty());
+        assert!(contains_thai(&mit_dec.reason_th));
+
+        let apache_tags = [
+            "license:apache-2.0".to_string(),
+            "task_categories:text-generation".to_string(),
+        ];
+        let apache_dec = check_hf_repo_license_safety(
+            "scb10x/thai-open-corpus",
+            None,
+            &apache_tags,
+            false,
+            false,
+        );
+        assert_eq!(apache_dec.normalized_license, "apache-2.0");
+        assert_eq!(apache_dec.tier, LicenseTier::FreeCommercial);
+        assert!(apache_dec.allowed_for_training);
+        assert!(apache_dec.allowed_for_rag);
+        assert!(!apache_dec.distillation_taint_risk);
+
+        let cc_by_tags = ["license:cc-by-4.0".to_string()];
+        let cc_by_dec = check_hf_repo_license_safety(
+            "nectec/thai-cc-by",
+            None,
+            &cc_by_tags,
+            false,
+            false,
+        );
+        assert_eq!(cc_by_dec.tier, LicenseTier::FreeCommercial);
+        assert!(cc_by_dec.allowed_for_training);
+    }
+
+    #[test]
+    fn test_hf_repo_sharegpt_and_gpt4_distillation_taint_blocked() {
+        let sharegpt_dec = check_hf_repo_license_safety(
+            "anon/ShareGPT_Vicuna_unfiltered",
+            Some("apache-2.0"),
+            &["license:apache-2.0".to_string()],
+            true,
+            true,
+        );
+        assert_eq!(sharegpt_dec.tier, LicenseTier::Quarantined);
+        assert!(sharegpt_dec.distillation_taint_risk);
+        assert!(!sharegpt_dec.allowed_for_training);
+        assert!(!sharegpt_dec.allowed_for_rag);
+        assert!(contains_thai(&sharegpt_dec.reason_th));
+
+        let gpt4_tag_dec = check_hf_repo_license_safety(
+            "org/thai-instructions",
+            Some("mit"),
+            &["license:mit".to_string(), "gpt-4".to_string()],
+            false,
+            false,
+        );
+        assert_eq!(gpt4_tag_dec.tier, LicenseTier::Quarantined);
+        assert!(gpt4_tag_dec.distillation_taint_risk);
+        assert!(!gpt4_tag_dec.allowed_for_training);
+        assert!(!gpt4_tag_dec.allowed_for_rag);
+
+        let gpt4_repo_dec = check_hf_repo_license_safety(
+            "org/thai-gpt4-synthetic",
+            Some("mit"),
+            &[],
+            false,
+            false,
+        );
+        assert_eq!(gpt4_repo_dec.tier, LicenseTier::Quarantined);
+        assert!(gpt4_repo_dec.distillation_taint_risk);
+        assert!(!gpt4_repo_dec.allowed_for_training);
+
+        let distilled_dec = check_hf_repo_license_safety(
+            "org/thai-qa",
+            Some("apache-2.0"),
+            &["distilled-from-gpt".to_string()],
+            false,
+            false,
+        );
+        assert_eq!(distilled_dec.tier, LicenseTier::Quarantined);
+        assert!(distilled_dec.distillation_taint_risk);
+        assert!(!distilled_dec.allowed_for_training);
+
+        let claude_dec = check_hf_repo_license_safety(
+            "org/thai-sft",
+            Some("mit"),
+            &["claude-3".to_string()],
+            false,
+            false,
+        );
+        assert_eq!(claude_dec.tier, LicenseTier::Quarantined);
+        assert!(claude_dec.distillation_taint_risk);
+        assert!(!claude_dec.allowed_for_training);
+
+        let no_distill_dec = check_hf_repo_license_safety(
+            "org/thai-reference",
+            Some("apache-2.0"),
+            &["license:apache-2.0".to_string(), "no-distillation".to_string()],
+            false,
+            false,
+        );
+        assert_eq!(no_distill_dec.tier, LicenseTier::RagOnly);
+        assert!(no_distill_dec.distillation_taint_risk);
+        assert!(!no_distill_dec.allowed_for_training);
+        assert!(no_distill_dec.allowed_for_rag);
+    }
+
+    #[test]
+    fn test_hf_repo_cc_by_nc_and_restricted_tags_blocked() {
+        let nc_tags = ["license:cc-by-nc-4.0".to_string(), "language:th".to_string()];
+        let nc_dec = check_hf_repo_license_safety(
+            "org/academic-thai-corpus",
+            None,
+            &nc_tags,
+            false,
+            false,
+        );
+        assert_eq!(nc_dec.normalized_license, "cc-by-nc-4.0");
+        assert_eq!(nc_dec.tier, LicenseTier::NonCommercial);
+        assert!(!nc_dec.allowed_for_training);
+        assert!(!nc_dec.allowed_for_rag);
+        assert!(!nc_dec.distillation_taint_risk);
+        assert!(contains_thai(&nc_dec.reason_th));
+
+        // Strictest-wins: NC tag overrides permissive card_license.
+        let strict_dec = check_hf_repo_license_safety(
+            "org/mixed-license-ds",
+            Some("mit"),
+            &nc_tags,
+            false,
+            false,
+        );
+        assert_eq!(strict_dec.tier, LicenseTier::NonCommercial);
+        assert!(!strict_dec.allowed_for_training);
+
+        // Llama3 and Gemma license tags are classified as NonCommercial.
+        for tag in ["license:llama3", "license:gemma"] {
+            let dec = check_hf_repo_license_safety(
+                "org/model-derivatives",
+                None,
+                &[tag.to_string()],
+                false,
+                false,
+            );
+            assert_eq!(dec.tier, LicenseTier::NonCommercial, "expected NonCommercial for {tag}");
+            assert!(!dec.allowed_for_training);
+            assert!(!dec.allowed_for_rag);
+        }
+
+        // ShareAlike tag holds for RAG-only by default and allows training on opt-in.
+        let sa_tags = ["license:cc-by-sa-4.0".to_string()];
+        let sa_default = check_hf_repo_license_safety(
+            "org/thai-wiki-dump",
+            None,
+            &sa_tags,
+            false,
+            false,
+        );
+        assert_eq!(sa_default.tier, LicenseTier::ShareAlike);
+        assert!(!sa_default.allowed_for_training);
+        assert!(sa_default.allowed_for_rag);
+
+        let sa_opt_in = check_hf_repo_license_safety(
+            "org/thai-wiki-dump",
+            None,
+            &sa_tags,
+            true,
+            false,
+        );
+        assert_eq!(sa_opt_in.tier, LicenseTier::ShareAlike);
+        assert!(sa_opt_in.allowed_for_training);
+    }
+
+    #[test]
+    fn test_hf_repo_open_weight_teacher_carveout_whisper_and_gpt_oss() {
+        let whisper_dec = check_hf_repo_license_safety(
+            "openai/whisper-large-v3",
+            Some("apache-2.0"),
+            &[
+                "license:apache-2.0".to_string(),
+                "automatic-speech-recognition".to_string(),
+                "openai".to_string(),
+            ],
+            false,
+            false,
+        );
+        assert_eq!(whisper_dec.dataset_name, "openai/whisper-large-v3");
+        assert_eq!(whisper_dec.tier, LicenseTier::FreeCommercial);
+        assert!(whisper_dec.allowed_for_training);
+        assert!(whisper_dec.allowed_for_rag);
+        assert!(!whisper_dec.distillation_taint_risk);
+
+        let gpt_oss_dec = check_hf_repo_license_safety(
+            "openai/gpt-oss-20b",
+            Some("apache-2.0"),
+            &[
+                "license:apache-2.0".to_string(),
+                "distilled-from-gpt-oss-20b".to_string(),
+            ],
+            false,
+            false,
+        );
+        assert_eq!(gpt_oss_dec.tier, LicenseTier::FreeCommercial);
+        assert!(gpt_oss_dec.allowed_for_training);
+        assert!(gpt_oss_dec.allowed_for_rag);
+        assert!(!gpt_oss_dec.distillation_taint_risk);
+    }
+
+    #[test]
+    fn test_hf_repo_unknown_and_other_license_fails_closed() {
+        let missing_dec = check_hf_repo_license_safety(
+            "org/unlicensed-thai-dataset",
+            None,
+            &["language:th".to_string()],
+            true,
+            true,
+        );
+        assert_eq!(missing_dec.normalized_license, "unknown");
+        assert_eq!(missing_dec.tier, LicenseTier::Unknown);
+        assert!(!missing_dec.allowed_for_training);
+        assert!(!missing_dec.allowed_for_rag);
+        assert!(!missing_dec.distillation_taint_risk);
+        assert!(contains_thai(&missing_dec.reason_th));
+
+        let other_dec = check_hf_repo_license_safety(
+            "org/custom-terms-dataset",
+            None,
+            &["license:other".to_string()],
+            true,
+            true,
+        );
+        assert_eq!(other_dec.normalized_license, "other");
+        assert_eq!(other_dec.tier, LicenseTier::Unknown);
+        assert!(!other_dec.allowed_for_training);
+        assert!(!other_dec.allowed_for_rag);
+        assert!(!other_dec.distillation_taint_risk);
+    }
+}

@@ -4,8 +4,13 @@
 //! SHA-256 content-hash deduplication per namespace, TTL expiry, pinning,
 //! supersede metadata, and UTF-8-safe Thai + English recall ranking.
 
-use super::types::{MemoryItem, MemoryKind, MemoryRecallHit, RecallQuery, RememberRequest};
-use crate::collect::{read_bounded_line, BoundedLineRead, MAX_JSONL_LINE_BYTES};
+use super::types::{
+    BrainDocKind, BrainDocument, MemoryItem, MemoryKind, MemoryRecallHit, RecallQuery,
+    RememberRequest,
+};
+use crate::collect::{
+    read_bounded_line, read_jsonl_records, BoundedLineRead, MAX_JSONL_LINE_BYTES,
+};
 use crate::config::{atomic_write, truncate_chars, StorePaths};
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Duration, Utc};
@@ -13,10 +18,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::BufReader;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 /// Per-namespace summary statistics for the explicit Second Brain memory vault.
@@ -54,10 +61,38 @@ pub struct UpdateMemoryRequest {
     pub pinned: Option<bool>,
 }
 
+/// Result of verifying a quoted claim against ingested Second Brain documents
+/// and collected session transcripts.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct QuoteVerificationResult {
+    pub verified: bool,
+    pub match_kind: String,
+    pub quote: String,
+    pub matched_doc_id: Option<String>,
+    pub matched_source: Option<String>,
+    pub snippet: Option<String>,
+    pub warning: Option<String>,
+}
+
+/// Aggregated citation-verification audit across active explicit memories
+/// carrying a non-empty `metadata["quote"]` value.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct QuoteAuditSummary {
+    pub total_checked: usize,
+    pub verified_exact: usize,
+    pub verified_normalized: usize,
+    pub drifted_or_missing: usize,
+    pub results: Vec<(String, QuoteVerificationResult)>,
+}
+
 const DEFAULT_NAMESPACE: &str = "default";
 const DEFAULT_SOURCE_AGENT: &str = "user";
 const DEFAULT_IMPORTANCE: f32 = 0.7;
 const DERIVED_TITLE_MAX_CHARS: usize = 80;
+const QUOTE_SNIPPET_MAX_CHARS: usize = 200;
+const QUOTE_REDACT_MARGIN_CHARS: usize = 400;
+const MAX_QUOTE_AUDIT_ITEMS: usize = 200;
+const MAX_SESSION_QUOTE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_MEMORY_CONTENT_BYTES: usize = 64 * 1024;
 const MAX_TAGS_PER_MEMORY: usize = 64;
 const MAX_TAG_CHARS: usize = 128;
@@ -352,6 +387,36 @@ fn apply_remember_request(
 /// (pinned memories never decay). Updates `access_count` and `last_accessed_at`
 /// for returned hits when persistence succeeds cleanly.
 pub fn recall(paths: &StorePaths, query: &RecallQuery) -> Result<Vec<MemoryRecallHit>> {
+    recall_inner(paths, query, None)
+}
+
+/// Recall memories strictly narrowed to `allowed_scopes`.
+///
+/// When `allowed_scopes` is `Some`, any explicit `query.namespace` outside the
+/// allowed set is rejected with an error, and candidate memories are filtered to
+/// `allowed_scopes` before ranking, `top_k` truncation, and access-count updates.
+pub fn recall_scoped(
+    paths: &StorePaths,
+    query: &RecallQuery,
+    allowed_scopes: Option<&[String]>,
+) -> Result<Vec<MemoryRecallHit>> {
+    recall_inner(paths, query, allowed_scopes)
+}
+
+fn recall_inner(
+    paths: &StorePaths,
+    query: &RecallQuery,
+    allowed_scopes: Option<&[String]>,
+) -> Result<Vec<MemoryRecallHit>> {
+    let ns_filter = query
+        .namespace
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(ns) = ns_filter.filter(|ns| !scope_allows_namespace(allowed_scopes, ns)) {
+        bail!("namespace '{ns}' is outside allowed scopes");
+    }
+
     let items = load_all_memories(paths)?;
     if items.is_empty() {
         return Ok(Vec::new());
@@ -359,11 +424,6 @@ pub fn recall(paths: &StorePaths, query: &RecallQuery) -> Result<Vec<MemoryRecal
 
     let now = Utc::now();
     let now_str = now.to_rfc3339();
-    let ns_filter = query
-        .namespace
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
     let agent_filter = query
         .source_agent
         .as_deref()
@@ -380,6 +440,9 @@ pub fn recall(paths: &StorePaths, query: &RecallQuery) -> Result<Vec<MemoryRecal
     let mut scored: Vec<(usize, f64, Vec<String>)> = Vec::new();
 
     for (idx, item) in items.iter().enumerate() {
+        if !scope_allows_namespace(allowed_scopes, &item.namespace) {
+            continue;
+        }
         if !query.include_expired && is_expired(item, now) {
             continue;
         }
@@ -620,6 +683,19 @@ pub fn list_active_memories(
     Ok(filtered)
 }
 
+/// List currently active memories (excluding expired and superseded items)
+/// strictly filtered to `allowed_scopes`, ordered by pinned first, then most recently updated.
+pub fn list_active_memories_scoped(
+    paths: &StorePaths,
+    allowed_scopes: Option<&[String]>,
+) -> Result<Vec<MemoryItem>> {
+    let mut active = list_active_memories(paths, None)?;
+    if allowed_scopes.is_some() {
+        active.retain(|item| scope_allows_namespace(allowed_scopes, &item.namespace));
+    }
+    Ok(active)
+}
+
 /// Walk the `supersedes` chain starting from `id` (newest to oldest).
 /// Tracks visited IDs in a `HashSet` so malformed or cyclic chains always terminate.
 pub fn memory_history(paths: &StorePaths, id: &str) -> Result<Vec<MemoryItem>> {
@@ -853,8 +929,31 @@ pub fn export_memories_markdown(
     paths: &StorePaths,
     namespace: Option<&str>,
 ) -> Result<String> {
-    let active = list_active_memories(paths, namespace)?;
+    export_memories_markdown_scoped(paths, namespace, None)
+}
+
+/// Export active (non-expired, non-superseded) memories strictly narrowed to
+/// `allowed_scopes`, grouped by namespace and `MemoryKind` (pinned first), into
+/// clean YAML-frontmatter Markdown with full YAML/Markdown injection safety.
+///
+/// When `allowed_scopes` is `Some`:
+/// - Any explicit non-empty `namespace` outside `allowed_scopes` is rejected with an error.
+/// - When `namespace` is `None` (or blank), exported memories are strictly filtered to
+///   `allowed_scopes` (an empty allowlist fails closed and exports zero memories).
+pub fn export_memories_markdown_scoped(
+    paths: &StorePaths,
+    namespace: Option<&str>,
+    allowed_scopes: Option<&[String]>,
+) -> Result<String> {
     let ns_filter = namespace.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(ns) = ns_filter.filter(|ns| !scope_allows_namespace(allowed_scopes, ns)) {
+        bail!("namespace '{ns}' is outside allowed scopes");
+    }
+
+    let mut active = list_active_memories(paths, ns_filter)?;
+    if allowed_scopes.is_some() {
+        active.retain(|item| scope_allows_namespace(allowed_scopes, &item.namespace));
+    }
     let exported_at = Utc::now().to_rfc3339();
 
     let mut by_namespace: BTreeMap<String, Vec<MemoryItem>> = BTreeMap::new();
@@ -1763,6 +1862,766 @@ fn score_lexical(
     let lexical =
         token_overlap * 4.0 + exact_boost + title_ratio * 1.5 + title_exact_bonus + tag_ratio;
     (lexical, matched_terms)
+}
+
+/// Verify whether `quote` appears verbatim or after normalization (collapsed whitespace,
+/// Unicode NFC, Thai Sara Am recomposition, and case-folding) in allowed Second Brain
+/// source documents or collected session transcripts.
+pub fn verify_quote_in_sources(
+    paths: &StorePaths,
+    quote: &str,
+    source_hint: Option<&str>,
+    allowed_scopes: Option<&[String]>,
+) -> Result<QuoteVerificationResult> {
+    let trimmed_quote = quote.trim();
+    let norm_quote = normalize_for_quote(trimmed_quote);
+    if trimmed_quote.is_empty() || norm_quote.is_empty() {
+        return Ok(QuoteVerificationResult {
+            verified: false,
+            match_kind: "no_quote".to_string(),
+            quote: String::new(),
+            matched_doc_id: None,
+            matched_source: None,
+            snippet: None,
+            warning: Some("no quote provided for verification".to_string()),
+        });
+    }
+
+    let redacted_quote = crate::redact::redact(trimmed_quote);
+    let hint = source_hint.map(str::trim).filter(|s| !s.is_empty());
+    let hint_lower = hint.map(str::to_lowercase);
+
+    let all_docs = crate::brain::ingest::load_documents(paths)?;
+    let scoped_docs: Vec<&BrainDocument> = all_docs
+        .iter()
+        .filter(|doc| {
+            doc.kind != BrainDocKind::Memory
+                && scope_allows_namespace(allowed_scopes, &doc.namespace)
+        })
+        .collect();
+
+    let (hinted_docs, other_docs): (Vec<&BrainDocument>, Vec<&BrainDocument>) =
+        if let Some(hl) = hint_lower.as_deref() {
+            scoped_docs
+                .into_iter()
+                .partition(|doc| doc_matches_hint(doc, hl))
+        } else {
+            (Vec::new(), scoped_docs)
+        };
+
+    let hint_points_to_session = hint_lower
+        .as_deref()
+        .is_some_and(session_hint_looks_like_session);
+
+    // 1. Check hinted documents first.
+    if let Some(found) = match_quote_in_docs(&hinted_docs, trimmed_quote, &norm_quote) {
+        return Ok(found.into_result(redacted_quote, None));
+    }
+
+    // 2. If `source_hint` points to a session, check hinted session transcripts
+    //    before falling back to unhinted documents.
+    let mut cached_sessions: Option<Vec<SessionFileCandidate>> = None;
+    if hint_points_to_session {
+        let sessions = cached_sessions
+            .get_or_insert_with(|| collect_scoped_session_candidates(paths, allowed_scopes));
+        if let Some(hl) = hint_lower.as_deref() {
+            let hinted_sessions: Vec<&SessionFileCandidate> = sessions
+                .iter()
+                .filter(|cand| session_file_matches_hint(cand, hl))
+                .collect();
+            if let Some(found) =
+                match_quote_in_sessions(&hinted_sessions, trimmed_quote, &norm_quote)
+            {
+                return Ok(found.into_result(redacted_quote, None));
+            }
+        }
+    }
+
+    // 3. Check remaining allowed documents.
+    if let Some(found) = match_quote_in_docs(&other_docs, trimmed_quote, &norm_quote) {
+        let warning = hint.map(|h| {
+            format!(
+                "quote not found in hinted source '{}', verified in '{}'",
+                crate::redact::redact(h),
+                found.source
+            )
+        });
+        return Ok(found.into_result(redacted_quote, warning));
+    }
+
+    // 4. Fallback to collected session transcripts under `paths.sessions/*/*.jsonl`.
+    let sessions = cached_sessions
+        .get_or_insert_with(|| collect_scoped_session_candidates(paths, allowed_scopes));
+    let (hinted_sessions, other_sessions): (
+        Vec<&SessionFileCandidate>,
+        Vec<&SessionFileCandidate>,
+    ) = if let Some(hl) = hint_lower.as_deref() {
+        sessions
+            .iter()
+            .partition(|cand| session_file_matches_hint(cand, hl))
+    } else {
+        (Vec::new(), sessions.iter().collect())
+    };
+
+    if let Some(found) = (!hint_points_to_session)
+        .then(|| match_quote_in_sessions(&hinted_sessions, trimmed_quote, &norm_quote))
+        .flatten()
+    {
+        return Ok(found.into_result(redacted_quote, None));
+    }
+    if let Some(found) = match_quote_in_sessions(&other_sessions, trimmed_quote, &norm_quote) {
+        let warning = hint.map(|h| {
+            format!(
+                "quote not found in hinted source '{}', verified in '{}'",
+                crate::redact::redact(h),
+                found.source
+            )
+        });
+        return Ok(found.into_result(redacted_quote, warning));
+    }
+
+    Ok(QuoteVerificationResult {
+        verified: false,
+        match_kind: "not_found".to_string(),
+        quote: redacted_quote,
+        matched_doc_id: None,
+        matched_source: None,
+        snippet: None,
+        warning: Some(match hint {
+            Some(h) => format!(
+                "quote not found in hinted source '{}' or any allowed source documents/sessions",
+                crate::redact::redact(h)
+            ),
+            None => "quote not found in any allowed source documents or sessions".to_string(),
+        }),
+    })
+}
+
+/// Verify a stored memory's citation against allowed Second Brain sources.
+///
+/// Looks up `memory_id` (enforcing `allowed_scopes`), pulls `metadata["quote"]`
+/// when present or falls back to the first sentence of `memory.content`, and
+/// verifies it via `verify_quote_in_sources` using `memory.source_ref`.
+pub fn verify_memory_quote(
+    paths: &StorePaths,
+    memory_id: &str,
+    allowed_scopes: Option<&[String]>,
+) -> Result<QuoteVerificationResult> {
+    let target = memory_id.trim();
+    if target.is_empty() {
+        bail!("memory_id must not be empty");
+    }
+
+    let items = load_all_memories(paths)?;
+    let Some(item) = items.into_iter().find(|m| m.id == target) else {
+        bail!("memory '{target}' not found");
+    };
+
+    if !scope_allows_namespace(allowed_scopes, &item.namespace) {
+        bail!(
+            "memory '{target}' in namespace '{}' is outside allowed scopes",
+            item.namespace
+        );
+    }
+
+    let quote = item
+        .metadata
+        .get("quote")
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| extract_first_sentence(&item.content));
+
+    verify_quote_in_sources(paths, quote, item.source_ref.as_deref(), allowed_scopes)
+}
+
+/// Audit citations across active memories within `allowed_scopes` that carry a
+/// non-empty `metadata["quote"]` value (capped at 200 items).
+///
+/// Each candidate quote is verified via [`verify_quote_in_sources`] under the
+/// same `allowed_scopes` and aggregated into exact, normalized, and
+/// drifted/missing totals.
+pub fn audit_all_memory_quotes(
+    paths: &StorePaths,
+    allowed_scopes: Option<&[String]>,
+) -> Result<QuoteAuditSummary> {
+    let active = list_active_memories_scoped(paths, allowed_scopes)?;
+    let mut summary = QuoteAuditSummary::default();
+
+    for item in active {
+        let Some(quote) = item
+            .metadata
+            .get("quote")
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+
+        if summary.total_checked >= MAX_QUOTE_AUDIT_ITEMS {
+            break;
+        }
+
+        let result = verify_quote_in_sources(
+            paths,
+            quote,
+            item.source_ref.as_deref(),
+            allowed_scopes,
+        )?;
+
+        summary.total_checked += 1;
+        if result.verified {
+            match result.match_kind.as_str() {
+                "exact" => summary.verified_exact += 1,
+                "normalized" => summary.verified_normalized += 1,
+                _ => summary.drifted_or_missing += 1,
+            }
+        } else {
+            summary.drifted_or_missing += 1;
+        }
+
+        summary.results.push((item.id, result));
+    }
+
+    Ok(summary)
+}
+
+fn scope_allows_namespace(allowed_scopes: Option<&[String]>, namespace: &str) -> bool {
+    let Some(scopes) = allowed_scopes else {
+        return true;
+    };
+    let ns = namespace.trim();
+    scopes.iter().any(|scope| {
+        let trimmed = scope.trim();
+        !trimmed.is_empty() && trimmed.eq_ignore_ascii_case(ns)
+    })
+}
+
+#[inline]
+fn is_thai_tone_mark(ch: char) -> bool {
+    matches!(ch, '\u{0E48}' | '\u{0E49}' | '\u{0E4A}' | '\u{0E4B}')
+}
+
+/// Compose Thai decomposed Sara Am sequences (`\u{0E4D}\u{0E32}` -> `\u{0E33}`,
+/// and `\u{0E4D}<tone>\u{0E32}` -> `<tone>\u{0E33}`) since Unicode NFC treats
+/// Sara Am decomposition as compatibility-only.
+fn normalize_thai_sara_am(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars();
+
+    while let Some(ch) = chars.next() {
+        if ch == '\u{0E4D}' {
+            let rest = chars.as_str();
+            if let Some(after_aa) = rest.strip_prefix('\u{0E32}') {
+                out.push('\u{0E33}');
+                chars = after_aa.chars();
+                continue;
+            }
+            let mut look = rest.chars();
+            match (look.next(), look.next()) {
+                (Some(tone), Some('\u{0E32}')) if is_thai_tone_mark(tone) => {
+                    out.push(tone);
+                    out.push('\u{0E33}');
+                    chars = look;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        out.push(ch);
+    }
+
+    out
+}
+
+/// Canonicalize text for quote matching while preserving original letter casing:
+/// strips ignorable zero-width chars, applies Unicode NFC, recomposes Thai Sara Am,
+/// and collapses whitespace runs into single ASCII spaces.
+fn canonicalize_quote_text(text: &str) -> String {
+    let stripped: Cow<'_, str> = if text.contains(IGNORABLE_ZW_CHARS) {
+        Cow::Owned(
+            text.chars()
+                .filter(|ch| !IGNORABLE_ZW_CHARS.contains(ch))
+                .collect(),
+        )
+    } else {
+        Cow::Borrowed(text)
+    };
+    let nfc: String = stripped.nfc().collect();
+    let composed = if nfc.contains('\u{0E4D}') {
+        normalize_thai_sara_am(&nfc)
+    } else {
+        nfc
+    };
+
+    let mut out = String::with_capacity(composed.len());
+    let mut prev_ws = true;
+    for ch in composed.chars() {
+        if ch.is_whitespace() {
+            if !prev_ws {
+                out.push(' ');
+                prev_ws = true;
+            }
+        } else {
+            out.push(ch);
+            prev_ws = false;
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+fn normalize_for_quote(text: &str) -> String {
+    canonicalize_quote_text(text).to_lowercase()
+}
+
+fn fold_case_with_byte_map(canonical: &str) -> (String, Vec<usize>) {
+    let mut folded = String::with_capacity(canonical.len());
+    let mut map = Vec::with_capacity(canonical.len());
+    for (orig_byte, ch) in canonical.char_indices() {
+        for lc in ch.to_lowercase() {
+            let start = folded.len();
+            folded.push(lc);
+            let added = folded.len() - start;
+            map.resize(map.len() + added, orig_byte);
+        }
+    }
+    (folded, map)
+}
+
+fn floor_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+fn ceil_char_boundary(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx < s.len() && !s.is_char_boundary(idx) {
+        idx += 1;
+    }
+    idx
+}
+
+fn step_back_chars(s: &str, byte_pos: usize, count: usize) -> (usize, usize) {
+    if count == 0 || byte_pos == 0 {
+        return (byte_pos, 0);
+    }
+    let mut taken = 0usize;
+    let mut start = byte_pos;
+    for (idx, _) in s[..byte_pos].char_indices().rev() {
+        start = idx;
+        taken += 1;
+        if taken >= count {
+            break;
+        }
+    }
+    (start, taken)
+}
+
+fn step_forward_chars(s: &str, byte_pos: usize, count: usize) -> (usize, usize) {
+    if count == 0 || byte_pos >= s.len() {
+        return (byte_pos, 0);
+    }
+    let mut taken = 0usize;
+    let mut end = byte_pos;
+    for (rel_idx, ch) in s[byte_pos..].char_indices() {
+        end = byte_pos + rel_idx + ch.len_utf8();
+        taken += 1;
+        if taken >= count {
+            break;
+        }
+    }
+    (end, taken)
+}
+
+fn extract_window_snippet(
+    text: &str,
+    match_start: usize,
+    match_end: usize,
+    max_chars: usize,
+) -> String {
+    let start = floor_char_boundary(text, match_start);
+    let end = ceil_char_boundary(text, match_end.max(start));
+    let budget = max_chars.max(1);
+
+    let match_chars = text[start..end].chars().count();
+    let (win_start, win_end) = if match_chars >= budget {
+        let (capped_end, _) = step_forward_chars(text, start, budget);
+        (start, capped_end)
+    } else {
+        let remaining = budget - match_chars;
+        let before_budget = remaining / 2;
+        let after_budget = remaining - before_budget;
+
+        let (mut ws, before_taken) = step_back_chars(text, start, before_budget);
+        let extra_after = before_budget.saturating_sub(before_taken);
+        let (we, after_taken) = step_forward_chars(text, end, after_budget + extra_after);
+        let extra_before = (after_budget + extra_after).saturating_sub(after_taken);
+        if extra_before > 0 && ws > 0 {
+            let (shifted, _) = step_back_chars(text, ws, extra_before);
+            ws = shifted;
+        }
+        (ws, we)
+    };
+
+    let raw = sanitize_single_line(&text[win_start..win_end]);
+    let redacted = crate::redact::redact(&raw);
+    let mut snippet = String::with_capacity(redacted.len() + 6);
+    if win_start > 0 {
+        snippet.push_str("...");
+    }
+    snippet.push_str(&redacted);
+    if win_end < text.len() {
+        snippet.push_str("...");
+    }
+    snippet
+}
+
+fn extract_redacted_exact_snippet(
+    text: &str,
+    match_start: usize,
+    match_end: usize,
+    exact_quote: &str,
+) -> String {
+    // Redact a wider margin first so secrets touching the ~200-char boundary are never half-sliced.
+    let (wide_start, _) = step_back_chars(text, match_start, QUOTE_REDACT_MARGIN_CHARS);
+    let (wide_end, _) = step_forward_chars(text, match_end, QUOTE_REDACT_MARGIN_CHARS);
+    let wide_redacted = crate::redact::redact(&text[wide_start..wide_end]);
+    let snippet = if let Some(rel_start) = wide_redacted.find(exact_quote) {
+        extract_window_snippet(
+            &wide_redacted,
+            rel_start,
+            rel_start + exact_quote.len(),
+            QUOTE_SNIPPET_MAX_CHARS,
+        )
+    } else {
+        extract_window_snippet(text, match_start, match_end, QUOTE_SNIPPET_MAX_CHARS)
+    };
+
+    let mut out = String::with_capacity(snippet.len() + 6);
+    if wide_start > 0 && !snippet.starts_with("...") {
+        out.push_str("...");
+    }
+    out.push_str(&snippet);
+    if wide_end < text.len() && !snippet.ends_with("...") {
+        out.push_str("...");
+    }
+    out
+}
+
+fn find_normalized_span_in_canonical(canonical: &str, norm_quote: &str) -> Option<(usize, usize)> {
+    let (folded, byte_map) = fold_case_with_byte_map(canonical);
+    let folded_start = folded.find(norm_quote)?;
+    let folded_end = folded_start + norm_quote.len();
+    if folded_end <= folded_start || folded_end > byte_map.len() {
+        return None;
+    }
+    let orig_start = byte_map[folded_start];
+    let last_char_start = byte_map[folded_end - 1];
+    let orig_end = canonical[last_char_start..]
+        .chars()
+        .next()
+        .map_or(last_char_start, |ch| last_char_start + ch.len_utf8());
+    Some((orig_start, orig_end))
+}
+
+fn extract_redacted_normalized_snippet(text: &str, norm_quote: &str) -> String {
+    let canonical = canonicalize_quote_text(text);
+    let redacted_canon = crate::redact::redact(&canonical);
+    if let Some((start, end)) = find_normalized_span_in_canonical(&redacted_canon, norm_quote) {
+        return extract_window_snippet(&redacted_canon, start, end, QUOTE_SNIPPET_MAX_CHARS);
+    }
+    if let Some((start, end)) = find_normalized_span_in_canonical(&canonical, norm_quote) {
+        return extract_window_snippet(&canonical, start, end, QUOTE_SNIPPET_MAX_CHARS);
+    }
+    extract_window_snippet(&redacted_canon, 0, 0, QUOTE_SNIPPET_MAX_CHARS)
+}
+
+fn extract_first_sentence(content: &str) -> &str {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return "";
+    }
+    let mut iter = trimmed.char_indices().peekable();
+    while let Some((idx, ch)) = iter.next() {
+        if ch == '\n' || ch == '\r' {
+            return trimmed[..idx].trim();
+        }
+        if matches!(ch, '。' | '！' | '？') {
+            return trimmed[..idx + ch.len_utf8()].trim();
+        }
+        if matches!(ch, '.' | '!' | '?') {
+            let at_boundary = match iter.peek() {
+                None => true,
+                Some(&(_, next_ch)) => next_ch.is_whitespace(),
+            };
+            if at_boundary {
+                return trimmed[..idx + ch.len_utf8()].trim();
+            }
+        }
+    }
+    trimmed
+}
+
+struct QuoteSourceMatch {
+    match_kind: &'static str,
+    doc_id: String,
+    source: String,
+    snippet: String,
+}
+
+impl QuoteSourceMatch {
+    fn into_result(self, quote: String, warning: Option<String>) -> QuoteVerificationResult {
+        QuoteVerificationResult {
+            verified: true,
+            match_kind: self.match_kind.to_string(),
+            quote,
+            matched_doc_id: Some(self.doc_id),
+            matched_source: Some(self.source),
+            snippet: Some(self.snippet),
+            warning,
+        }
+    }
+}
+
+struct SessionFileCandidate {
+    source_name: String,
+    stem: String,
+    rel_display: String,
+    path: PathBuf,
+}
+
+fn doc_matches_hint(doc: &BrainDocument, hint_lower: &str) -> bool {
+    doc.id.to_lowercase().contains(hint_lower)
+        || doc.source.to_lowercase().contains(hint_lower)
+        || doc
+            .source_path
+            .as_deref()
+            .is_some_and(|p| p.to_lowercase().contains(hint_lower))
+        || doc.title.to_lowercase().contains(hint_lower)
+}
+
+fn doc_source_label(doc: &BrainDocument) -> String {
+    let raw = doc
+        .source_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let src = doc.source.trim();
+            (!src.is_empty()).then_some(src)
+        })
+        .or_else(|| {
+            let title = doc.title.trim();
+            (!title.is_empty()).then_some(title)
+        })
+        .unwrap_or(doc.id.as_str());
+    crate::redact::redact(raw)
+}
+
+fn session_hint_looks_like_session(hint_lower: &str) -> bool {
+    hint_lower.contains("session")
+        || hint_lower.ends_with(".jsonl")
+        || hint_lower.contains("/sessions/")
+}
+
+fn session_file_matches_hint(cand: &SessionFileCandidate, hint_lower: &str) -> bool {
+    let doc_id_lower = format!("session:{}/{}", cand.source_name, cand.stem).to_lowercase();
+    let rel_lower = cand.rel_display.to_lowercase();
+    let stem_lower = cand.stem.to_lowercase();
+    let source_lower = cand.source_name.to_lowercase();
+    doc_id_lower.contains(hint_lower)
+        || hint_lower.contains(&doc_id_lower)
+        || rel_lower.contains(hint_lower)
+        || hint_lower.contains(&rel_lower)
+        || stem_lower == hint_lower
+        || source_lower == hint_lower
+}
+
+fn read_sorted_dir_entries(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .collect();
+    paths.sort();
+    Ok(paths)
+}
+
+fn collect_scoped_session_candidates(
+    paths: &StorePaths,
+    allowed_scopes: Option<&[String]>,
+) -> Vec<SessionFileCandidate> {
+    if !paths.sessions.is_dir() {
+        return Vec::new();
+    }
+    let Ok(source_entries) = read_sorted_dir_entries(&paths.sessions) else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    for source_dir in source_entries {
+        let Ok(meta) = std::fs::symlink_metadata(&source_dir) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            continue;
+        }
+        let Some(source_name) = source_dir.file_name().and_then(OsStr::to_str) else {
+            continue;
+        };
+        if source_name.starts_with('.') {
+            continue;
+        }
+        if !scope_allows_namespace(allowed_scopes, DEFAULT_NAMESPACE)
+            && !scope_allows_namespace(allowed_scopes, source_name)
+        {
+            continue;
+        }
+
+        let Ok(file_entries) = read_sorted_dir_entries(&source_dir) else {
+            continue;
+        };
+        for file_path in file_entries {
+            let Ok(fmeta) = std::fs::symlink_metadata(&file_path) else {
+                continue;
+            };
+            if fmeta.file_type().is_symlink() || !fmeta.is_file() {
+                continue;
+            }
+            let is_jsonl = file_path
+                .extension()
+                .and_then(OsStr::to_str)
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl"));
+            let is_hidden = file_path
+                .file_name()
+                .and_then(OsStr::to_str)
+                .is_some_and(|name| name.starts_with('.'));
+            if !is_jsonl || is_hidden {
+                continue;
+            }
+            let Some(stem) = file_path.file_stem().and_then(OsStr::to_str) else {
+                continue;
+            };
+            let rel_display = format!("{source_name}/{stem}.jsonl");
+            out.push(SessionFileCandidate {
+                source_name: source_name.to_string(),
+                stem: stem.to_string(),
+                rel_display,
+                path: file_path,
+            });
+        }
+    }
+    out
+}
+
+fn load_session_transcript_text(path: &Path) -> String {
+    let records = read_jsonl_records(path);
+    let mut joined = String::new();
+    for rec in records {
+        let trimmed = rec.text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !joined.is_empty() {
+            joined.push('\n');
+        }
+        let remaining = MAX_SESSION_QUOTE_BYTES.saturating_sub(joined.len());
+        if remaining == 0 {
+            break;
+        }
+        if trimmed.len() <= remaining {
+            joined.push_str(trimmed);
+        } else {
+            let boundary = floor_char_boundary(trimmed, remaining);
+            joined.push_str(&trimmed[..boundary]);
+            break;
+        }
+    }
+    joined
+}
+
+fn match_quote_in_docs(
+    docs: &[&BrainDocument],
+    exact_quote: &str,
+    norm_quote: &str,
+) -> Option<QuoteSourceMatch> {
+    for doc in docs {
+        if let Some(byte_start) = doc.content.find(exact_quote) {
+            let snippet = extract_redacted_exact_snippet(
+                &doc.content,
+                byte_start,
+                byte_start + exact_quote.len(),
+                exact_quote,
+            );
+            return Some(QuoteSourceMatch {
+                match_kind: "exact",
+                doc_id: doc.id.clone(),
+                source: doc_source_label(doc),
+                snippet,
+            });
+        }
+    }
+
+    for doc in docs {
+        let norm_content = normalize_for_quote(&doc.content);
+        if norm_content.contains(norm_quote) {
+            let snippet = extract_redacted_normalized_snippet(&doc.content, norm_quote);
+            return Some(QuoteSourceMatch {
+                match_kind: "normalized",
+                doc_id: doc.id.clone(),
+                source: doc_source_label(doc),
+                snippet,
+            });
+        }
+    }
+
+    None
+}
+
+fn match_quote_in_sessions(
+    candidates: &[&SessionFileCandidate],
+    exact_quote: &str,
+    norm_quote: &str,
+) -> Option<QuoteSourceMatch> {
+    let mut first_normalized: Option<QuoteSourceMatch> = None;
+
+    for &cand in candidates {
+        let text = load_session_transcript_text(&cand.path);
+        if text.is_empty() {
+            continue;
+        }
+        if let Some(byte_start) = text.find(exact_quote) {
+            let snippet = extract_redacted_exact_snippet(
+                &text,
+                byte_start,
+                byte_start + exact_quote.len(),
+                exact_quote,
+            );
+            return Some(QuoteSourceMatch {
+                match_kind: "exact",
+                doc_id: format!("session:{}/{}", cand.source_name, cand.stem),
+                source: crate::redact::redact(&format!("sessions/{}", cand.rel_display)),
+                snippet,
+            });
+        }
+        if first_normalized.is_none() && normalize_for_quote(&text).contains(norm_quote) {
+            let snippet = extract_redacted_normalized_snippet(&text, norm_quote);
+            first_normalized = Some(QuoteSourceMatch {
+                match_kind: "normalized",
+                doc_id: format!("session:{}/{}", cand.source_name, cand.stem),
+                source: crate::redact::redact(&format!("sessions/{}", cand.rel_display)),
+                snippet,
+            });
+        }
+    }
+
+    first_normalized
 }
 
 #[cfg(test)]
@@ -3775,5 +4634,762 @@ mod tests {
         assert_eq!(after_forget.len(), 1);
         assert_eq!(after_forget[0].id, m2.id);
         assert_eq!(after_forget[0].content, m2.content);
+    }
+
+    fn write_test_documents(paths: &StorePaths, docs: &[BrainDocument]) {
+        fs::create_dir_all(&paths.brain).unwrap();
+        let mut out = String::new();
+        for doc in docs {
+            out.push_str(&serde_json::to_string(doc).unwrap());
+            out.push('\n');
+        }
+        fs::write(crate::brain::ingest::documents_file(paths), out).unwrap();
+    }
+
+    fn sample_doc(
+        id: &str,
+        title: &str,
+        content: &str,
+        kind: BrainDocKind,
+        namespace: &str,
+        source_path: Option<&str>,
+    ) -> BrainDocument {
+        BrainDocument {
+            id: id.to_string(),
+            title: title.to_string(),
+            content: content.to_string(),
+            kind,
+            namespace: namespace.to_string(),
+            source: kind.as_str().to_string(),
+            source_path: source_path.map(str::to_string),
+            tags: Vec::new(),
+            wikilinks: Vec::new(),
+            symbols: Vec::new(),
+            created_at: Utc::now().to_rfc3339(),
+            updated_at: Utc::now().to_rfc3339(),
+            content_hash: sha256_hex(content),
+            metadata: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn test_verify_quote_exact_match_in_documents_and_snippet_redaction() {
+        let (_dir, paths) = test_paths();
+        let secret = "sk-testSecretToken1234567890abcdef";
+        let docs = vec![
+            sample_doc(
+                "doc-primary",
+                "Architecture Spec",
+                &format!(
+                    "Header notes with api_key={secret} before the rule. \
+                     Always use atomic writes for JSONL vault durability. \
+                     Trailing notes after the rule."
+                ),
+                BrainDocKind::Markdown,
+                "eng",
+                Some("docs/architecture.md"),
+            ),
+            sample_doc(
+                "doc-secondary",
+                "Runbook",
+                "Runbook note: Always use atomic writes for JSONL vault durability.",
+                BrainDocKind::Markdown,
+                "eng",
+                Some("docs/runbook.md"),
+            ),
+        ];
+        write_test_documents(&paths, &docs);
+
+        let res = verify_quote_in_sources(
+            &paths,
+            "Always use atomic writes for JSONL vault durability.",
+            Some("docs/runbook.md"),
+            None,
+        )
+        .unwrap();
+        assert!(res.verified);
+        assert_eq!(res.match_kind, "exact");
+        assert_eq!(res.matched_doc_id.as_deref(), Some("doc-secondary"));
+        assert_eq!(res.matched_source.as_deref(), Some("docs/runbook.md"));
+        assert!(res.warning.is_none());
+        assert!(res
+            .snippet
+            .as_deref()
+            .is_some_and(|s| s.contains("atomic writes")));
+
+        // Verify adjacent secret in doc-primary is redacted in the extracted snippet.
+        let res_primary = verify_quote_in_sources(
+            &paths,
+            "Always use atomic writes for JSONL vault durability.",
+            Some("docs/architecture.md"),
+            None,
+        )
+        .unwrap();
+        assert!(res_primary.verified);
+        assert_eq!(res_primary.match_kind, "exact");
+        assert_eq!(res_primary.matched_doc_id.as_deref(), Some("doc-primary"));
+        let snippet = res_primary.snippet.as_deref().unwrap();
+        assert!(snippet.contains("atomic writes"));
+        assert!(!snippet.contains(secret));
+        assert!(snippet.contains("[REDACTED]"));
+
+        // Hinted source mismatch falls back to another allowed doc with a warning.
+        let res_fallback = verify_quote_in_sources(
+            &paths,
+            "Trailing notes after the rule.",
+            Some("docs/runbook.md"),
+            None,
+        )
+        .unwrap();
+        assert!(res_fallback.verified);
+        assert_eq!(res_fallback.match_kind, "exact");
+        assert_eq!(res_fallback.matched_doc_id.as_deref(), Some("doc-primary"));
+        assert!(res_fallback
+            .warning
+            .as_deref()
+            .is_some_and(|w| w.contains("docs/runbook.md")));
+    }
+
+    #[test]
+    fn test_verify_quote_normalized_whitespace_nfc_and_thai_sara_am() {
+        let (_dir, paths) = test_paths();
+        // Document uses decomposed Thai Sara Am (`\u{0E4D}\u{0E32}` and `\u{0E4D}\u{0E49}\u{0E32}`),
+        // NFD Latin (`Cafe\u{0301}`), mixed case, and irregular whitespace/newlines.
+        let doc_text = "บันทึกโครงการ:\n\n  ระบบความจ\u{0E4D}\u{0E32}  และ  น\u{0E4D}\u{0E49}\u{0E32}หนัก\tของโมเดล\n\
+                        CAFE\u{0301}   Pipeline\tDesign   for  Local AI";
+        let docs = vec![sample_doc(
+            "doc-thai-nfc",
+            "Thai Normalization Note",
+            doc_text,
+            BrainDocKind::ObsidianNote,
+            "thai",
+            Some("notes/thai-spec.md"),
+        )];
+        write_test_documents(&paths, &docs);
+
+        // Canonical composed Thai quote matches decomposed Sara Am + collapsed whitespace.
+        let thai_res = verify_quote_in_sources(
+            &paths,
+            "ระบบความจำ และ น้ำหนัก ของโมเดล",
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(thai_res.verified);
+        assert_eq!(thai_res.match_kind, "normalized");
+        assert_eq!(thai_res.matched_doc_id.as_deref(), Some("doc-thai-nfc"));
+        let thai_snippet = thai_res.snippet.as_deref().unwrap();
+        assert!(thai_snippet.contains("ระบบความจำ"));
+        assert!(thai_snippet.contains("น้ำหนัก"));
+
+        // NFD/NFC + case-folded + collapsed-whitespace Latin quote.
+        let nfc_res = verify_quote_in_sources(
+            &paths,
+            "café pipeline design for local ai",
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(nfc_res.verified);
+        assert_eq!(nfc_res.match_kind, "normalized");
+        assert_eq!(nfc_res.matched_doc_id.as_deref(), Some("doc-thai-nfc"));
+        assert!(nfc_res
+            .snippet
+            .as_deref()
+            .is_some_and(|s| s.contains("Pipeline Design")));
+    }
+
+    #[test]
+    fn test_verify_quote_missing_hallucinated_and_no_quote() {
+        let (_dir, paths) = test_paths();
+        let docs = vec![
+            sample_doc(
+                "doc-real",
+                "Real Spec",
+                "Production runs on Rust 1.80 with Axum 0.7.",
+                BrainDocKind::Markdown,
+                "eng",
+                Some("docs/real.md"),
+            ),
+            // Memory mirror docs must not allow circular self-verification of hallucinated claims.
+            sample_doc(
+                "memdoc:mem-hallucinated",
+                "Hallucinated Mirror",
+                "Production runs on Quantum COBOL 99.",
+                BrainDocKind::Memory,
+                "eng",
+                None,
+            ),
+        ];
+        write_test_documents(&paths, &docs);
+
+        for empty in ["", "   \n\t  ", "\u{200B}\u{FEFF} "] {
+            let res = verify_quote_in_sources(&paths, empty, None, None).unwrap();
+            assert!(!res.verified);
+            assert_eq!(res.match_kind, "no_quote");
+            assert!(res.matched_doc_id.is_none());
+            assert!(res.snippet.is_none());
+            assert!(res.warning.is_some());
+        }
+
+        let hallucinated = verify_quote_in_sources(
+            &paths,
+            "Production runs on Quantum COBOL 99.",
+            Some("docs/real.md"),
+            None,
+        )
+        .unwrap();
+        assert!(!hallucinated.verified);
+        assert_eq!(hallucinated.match_kind, "not_found");
+        assert!(hallucinated.matched_doc_id.is_none());
+        assert!(hallucinated.matched_source.is_none());
+        assert!(hallucinated.snippet.is_none());
+        assert!(hallucinated.warning.is_some());
+    }
+
+    #[test]
+    fn test_verify_quote_session_fallback_and_verify_memory_quote() {
+        let (_dir, paths) = test_paths();
+        let session_dir = paths.sessions.join("claude");
+        fs::create_dir_all(&session_dir).unwrap();
+        let rec = crate::types::MessageRecord {
+            source: "claude".to_string(),
+            session: "conv-42".to_string(),
+            role: "assistant".to_string(),
+            text: "Agreed: pin WAL checkpoints to 64MB on NVMe nodes.".to_string(),
+            ts: Some(Utc::now().to_rfc3339()),
+            model: Some("claude-sonnet".to_string()),
+            cwd: None,
+            tool_calls: Vec::new(),
+        };
+        fs::write(
+            session_dir.join("conv-42.jsonl"),
+            format!("{}\n", serde_json::to_string(&rec).unwrap()),
+        )
+        .unwrap();
+
+        let docs = vec![sample_doc(
+            "doc-fallback",
+            "Storage Policy",
+            "Always redact API tokens before writing memories. Follow-up details here.",
+            BrainDocKind::Markdown,
+            "ops",
+            Some("docs/storage.md"),
+        )];
+        write_test_documents(&paths, &docs);
+
+        // Memory with explicit metadata["quote"] pointing to a session transcript.
+        let mut meta = BTreeMap::new();
+        meta.insert(
+            "quote".to_string(),
+            "pin WAL checkpoints to 64MB on NVMe nodes.".to_string(),
+        );
+        let mem_session = remember(
+            &paths,
+            RememberRequest {
+                content: "NVMe WAL checkpoint setting".to_string(),
+                namespace: Some("default".to_string()),
+                source_ref: Some("claude/conv-42.jsonl".to_string()),
+                metadata: meta,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let v_session = verify_memory_quote(&paths, &mem_session.id, None).unwrap();
+        assert!(v_session.verified);
+        assert_eq!(v_session.match_kind, "exact");
+        assert_eq!(
+            v_session.matched_doc_id.as_deref(),
+            Some("session:claude/conv-42")
+        );
+        assert_eq!(
+            v_session.matched_source.as_deref(),
+            Some("sessions/claude/conv-42.jsonl")
+        );
+
+        // Memory without explicit metadata["quote"] falls back to first sentence of content.
+        let mem_sentence = remember(
+            &paths,
+            RememberRequest {
+                content: "Always redact API tokens before writing memories. Extra unquoted commentary."
+                    .to_string(),
+                namespace: Some("ops".to_string()),
+                source_ref: Some("docs/storage.md".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let ops_scope = vec!["ops".to_string()];
+        let v_sentence = verify_memory_quote(&paths, &mem_sentence.id, Some(&ops_scope)).unwrap();
+        assert!(v_sentence.verified);
+        assert_eq!(v_sentence.match_kind, "exact");
+        assert_eq!(v_sentence.matched_doc_id.as_deref(), Some("doc-fallback"));
+
+        // Scope enforcement rejects verifying a memory outside allowed_scopes.
+        let other_scope = vec!["other".to_string()];
+        assert!(verify_memory_quote(&paths, &mem_sentence.id, Some(&other_scope)).is_err());
+        assert!(verify_memory_quote(&paths, "nonexistent-id", None).is_err());
+        assert!(verify_memory_quote(&paths, "   ", None).is_err());
+    }
+
+    #[test]
+    fn test_recall_scoped_and_list_active_memories_scoped_isolation() {
+        let (_dir, paths) = test_paths();
+
+        // Seed a high-scoring pinned memory in `secret` that shares keywords with `alpha` and `beta`.
+        let secret_mem = remember(
+            &paths,
+            RememberRequest {
+                title: Some("Deployment token rotation".to_string()),
+                content: "Deployment token rotation policy for production cluster".to_string(),
+                namespace: Some("secret".to_string()),
+                importance: Some(1.0),
+                pinned: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let alpha_mem = remember(
+            &paths,
+            RememberRequest {
+                title: Some("Deployment checklist".to_string()),
+                content: "Deployment token rotation checklist for alpha service".to_string(),
+                namespace: Some("alpha".to_string()),
+                importance: Some(0.5),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let beta_mem = remember(
+            &paths,
+            RememberRequest {
+                title: Some("Beta deployment".to_string()),
+                content: "Deployment token rotation steps for beta service".to_string(),
+                namespace: Some("beta".to_string()),
+                importance: Some(0.6),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // Supersede an older alpha item so we also verify list_active_memories_scoped excludes it.
+        let old_alpha = remember(
+            &paths,
+            RememberRequest {
+                content: "Deprecated alpha note".to_string(),
+                namespace: Some("alpha".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let new_alpha = remember(
+            &paths,
+            RememberRequest {
+                content: "Current alpha note".to_string(),
+                namespace: Some("alpha".to_string()),
+                supersedes: Some(old_alpha.id.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let alpha_only = vec!["alpha".to_string()];
+        let alpha_beta = vec!["alpha".to_string(), "beta".to_string()];
+
+        // 1. top_k=1 with namespace=None must filter BEFORE truncating so pinned `secret` cannot
+        //    leak or displace `alpha_mem`.
+        let hits = recall_scoped(
+            &paths,
+            &RecallQuery {
+                query: "Deployment token rotation".to_string(),
+                namespace: None,
+                top_k: 1,
+                ..Default::default()
+            },
+            Some(&alpha_only),
+        )
+        .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].item.id, alpha_mem.id);
+        assert_eq!(hits[0].item.namespace, "alpha");
+
+        // Ensure out-of-scope secret memory did not get its access_count incremented.
+        let stored_secret = load_all_memories(&paths)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.id == secret_mem.id)
+            .unwrap();
+        assert_eq!(stored_secret.access_count, 0);
+
+        // 2. Explicitly requesting a namespace outside allowed_scopes is rejected.
+        let err = recall_scoped(
+            &paths,
+            &RecallQuery {
+                query: "Deployment".to_string(),
+                namespace: Some("secret".to_string()),
+                top_k: 5,
+                ..Default::default()
+            },
+            Some(&alpha_beta),
+        );
+        assert!(err.is_err());
+
+        // 3. Empty allowlist fails closed.
+        let empty_scopes: Vec<String> = Vec::new();
+        let empty_hits = recall_scoped(
+            &paths,
+            &RecallQuery {
+                query: "Deployment".to_string(),
+                namespace: None,
+                top_k: 5,
+                ..Default::default()
+            },
+            Some(&empty_scopes),
+        )
+        .unwrap();
+        assert!(empty_hits.is_empty());
+        assert!(recall_scoped(
+            &paths,
+            &RecallQuery {
+                query: "Deployment".to_string(),
+                namespace: Some("alpha".to_string()),
+                top_k: 5,
+                ..Default::default()
+            },
+            Some(&empty_scopes),
+        )
+        .is_err());
+
+        // 4. list_active_memories_scoped enforces allowed_scopes and excludes superseded items.
+        let active_alpha = list_active_memories_scoped(&paths, Some(&alpha_only)).unwrap();
+        let active_alpha_ids: HashSet<&str> =
+            active_alpha.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(active_alpha.len(), 2);
+        assert!(active_alpha_ids.contains(alpha_mem.id.as_str()));
+        assert!(active_alpha_ids.contains(new_alpha.id.as_str()));
+        assert!(!active_alpha_ids.contains(old_alpha.id.as_str()));
+        assert!(!active_alpha_ids.contains(secret_mem.id.as_str()));
+        assert!(!active_alpha_ids.contains(beta_mem.id.as_str()));
+
+        let active_ab = list_active_memories_scoped(&paths, Some(&alpha_beta)).unwrap();
+        assert_eq!(active_ab.len(), 3);
+        assert!(active_ab.iter().all(|m| m.namespace != "secret"));
+
+        assert!(list_active_memories_scoped(&paths, Some(&empty_scopes))
+            .unwrap()
+            .is_empty());
+        assert_eq!(list_active_memories_scoped(&paths, None).unwrap().len(), 4);
+
+        // 5. verify_quote_in_sources also enforces allowed_scopes across documents.
+        let docs = vec![sample_doc(
+            "doc-secret",
+            "Classified",
+            "Top secret launch code alpha-99.",
+            BrainDocKind::Markdown,
+            "secret",
+            Some("docs/secret.md"),
+        )];
+        write_test_documents(&paths, &docs);
+        let blocked_quote = verify_quote_in_sources(
+            &paths,
+            "Top secret launch code alpha-99.",
+            None,
+            Some(&alpha_only),
+        )
+        .unwrap();
+        assert!(!blocked_quote.verified);
+        assert_eq!(blocked_quote.match_kind, "not_found");
+
+        let allowed_secret = vec!["secret".to_string()];
+        let verified_quote = verify_quote_in_sources(
+            &paths,
+            "Top secret launch code alpha-99.",
+            None,
+            Some(&allowed_secret),
+        )
+        .unwrap();
+        assert!(verified_quote.verified);
+        assert_eq!(verified_quote.match_kind, "exact");
+    }
+
+    #[test]
+    fn test_audit_all_memory_quotes_verified_drifted_and_scoped() {
+        let (_dir, paths) = test_paths();
+
+        let docs = vec![
+            sample_doc(
+                "doc-alpha",
+                "Alpha Spec",
+                "Exact citation for alpha pipeline. Normalized   spacing  check for alpha.",
+                BrainDocKind::Markdown,
+                "alpha",
+                Some("docs/alpha.md"),
+            ),
+            sample_doc(
+                "doc-secret",
+                "Secret Spec",
+                "Classified secret quote omega-77.",
+                BrainDocKind::Markdown,
+                "secret",
+                Some("docs/secret.md"),
+            ),
+        ];
+        write_test_documents(&paths, &docs);
+
+        let with_quote = |q: &str| {
+            let mut m = BTreeMap::new();
+            m.insert("quote".to_string(), q.to_string());
+            m
+        };
+
+        // 1. Exact match in alpha.
+        let mem_exact = remember(
+            &paths,
+            RememberRequest {
+                content: "Alpha exact citation note".to_string(),
+                namespace: Some("alpha".to_string()),
+                source_ref: Some("docs/alpha.md".to_string()),
+                metadata: with_quote("Exact citation for alpha pipeline."),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // 2. Normalized match in alpha (case + collapsed whitespace).
+        let mem_norm = remember(
+            &paths,
+            RememberRequest {
+                content: "Alpha normalized citation note".to_string(),
+                namespace: Some("alpha".to_string()),
+                source_ref: Some("docs/alpha.md".to_string()),
+                metadata: with_quote("normalized spacing check for alpha."),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // 3. Drifted / hallucinated quote in alpha.
+        let mem_drifted = remember(
+            &paths,
+            RememberRequest {
+                content: "Alpha drifted citation note".to_string(),
+                namespace: Some("alpha".to_string()),
+                source_ref: Some("docs/alpha.md".to_string()),
+                metadata: with_quote("This claim was never written in any source."),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // 4. Cross-scope citation in alpha referencing a secret-namespace doc.
+        let mem_cross_scope = remember(
+            &paths,
+            RememberRequest {
+                content: "Alpha cross-scope citation attempt".to_string(),
+                namespace: Some("alpha".to_string()),
+                source_ref: Some("docs/secret.md".to_string()),
+                metadata: with_quote("Classified secret quote omega-77."),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // 5. Memories that must be skipped (no quote, blank quote, superseded).
+        remember(
+            &paths,
+            RememberRequest {
+                content: "Alpha note without quote metadata".to_string(),
+                namespace: Some("alpha".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        remember(
+            &paths,
+            RememberRequest {
+                content: "Alpha note with blank quote metadata".to_string(),
+                namespace: Some("alpha".to_string()),
+                metadata: with_quote("   \t\n "),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let old_quoted = remember(
+            &paths,
+            RememberRequest {
+                content: "Superseded alpha quoted note".to_string(),
+                namespace: Some("alpha".to_string()),
+                metadata: with_quote("Exact citation for alpha pipeline."),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        remember(
+            &paths,
+            RememberRequest {
+                content: "Replacement alpha note without quote".to_string(),
+                namespace: Some("alpha".to_string()),
+                supersedes: Some(old_quoted.id.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // 6. Out-of-scope secret memory with a valid quote in secret doc.
+        let mem_secret = remember(
+            &paths,
+            RememberRequest {
+                content: "Secret launch note".to_string(),
+                namespace: Some("secret".to_string()),
+                source_ref: Some("docs/secret.md".to_string()),
+                metadata: with_quote("Classified secret quote omega-77."),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // Scoped to ["alpha"]: secret memory excluded AND secret doc unreachable.
+        let alpha_scope = vec!["alpha".to_string()];
+        let scoped = audit_all_memory_quotes(&paths, Some(&alpha_scope)).unwrap();
+        assert_eq!(scoped.total_checked, 4);
+        assert_eq!(scoped.verified_exact, 1);
+        assert_eq!(scoped.verified_normalized, 1);
+        assert_eq!(scoped.drifted_or_missing, 2);
+        assert_eq!(scoped.results.len(), 4);
+
+        let by_id: HashMap<&str, &QuoteVerificationResult> = scoped
+            .results
+            .iter()
+            .map(|(id, res)| (id.as_str(), res))
+            .collect();
+        assert_eq!(by_id.get(mem_exact.id.as_str()).unwrap().match_kind, "exact");
+        assert_eq!(
+            by_id.get(mem_norm.id.as_str()).unwrap().match_kind,
+            "normalized"
+        );
+        assert!(!by_id.get(mem_drifted.id.as_str()).unwrap().verified);
+        assert!(!by_id.get(mem_cross_scope.id.as_str()).unwrap().verified);
+        assert!(!by_id.contains_key(mem_secret.id.as_str()));
+        assert!(!by_id.contains_key(old_quoted.id.as_str()));
+
+        // Verify serde round-trip of QuoteAuditSummary.
+        let encoded = serde_json::to_string(&scoped).unwrap();
+        let decoded: QuoteAuditSummary = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.total_checked, scoped.total_checked);
+        assert_eq!(decoded.verified_exact, scoped.verified_exact);
+        assert_eq!(decoded.verified_normalized, scoped.verified_normalized);
+        assert_eq!(decoded.drifted_or_missing, scoped.drifted_or_missing);
+        assert_eq!(decoded.results.len(), scoped.results.len());
+
+        // Unscoped (None): all 5 active quoted memories checked and secret doc visible.
+        let unscoped = audit_all_memory_quotes(&paths, None).unwrap();
+        assert_eq!(unscoped.total_checked, 5);
+        assert_eq!(unscoped.verified_exact, 3);
+        assert_eq!(unscoped.verified_normalized, 1);
+        assert_eq!(unscoped.drifted_or_missing, 1);
+        assert_eq!(unscoped.results.len(), 5);
+
+        // Empty allowlist fails closed.
+        let empty_scopes: Vec<String> = Vec::new();
+        let empty = audit_all_memory_quotes(&paths, Some(&empty_scopes)).unwrap();
+        assert_eq!(empty.total_checked, 0);
+        assert_eq!(empty.verified_exact, 0);
+        assert_eq!(empty.verified_normalized, 0);
+        assert_eq!(empty.drifted_or_missing, 0);
+        assert!(empty.results.is_empty());
+    }
+
+    #[test]
+    fn test_export_memories_markdown_scoped_isolation_and_rejection() {
+        let (_dir, paths) = test_paths();
+
+        let old_alpha = remember(
+            &paths,
+            RememberRequest {
+                title: Some("Old alpha record".to_string()),
+                content: "Superseded alpha body should not export".to_string(),
+                namespace: Some("alpha".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        remember(
+            &paths,
+            RememberRequest {
+                title: Some("Alpha\n---\nevil: true".to_string()),
+                content: "Active alpha memory body".to_string(),
+                namespace: Some("alpha".to_string()),
+                supersedes: Some(old_alpha.id),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        remember(
+            &paths,
+            RememberRequest {
+                title: Some("Beta guide".to_string()),
+                content: "Active beta memory body".to_string(),
+                namespace: Some("beta".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        remember(
+            &paths,
+            RememberRequest {
+                title: Some("Secret vault key".to_string()),
+                content: "Top secret payload DO_NOT_LEAK".to_string(),
+                namespace: Some("secret".to_string()),
+                pinned: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let alpha_only = vec!["alpha".to_string()];
+        let alpha_beta = vec!["alpha".to_string(), "beta".to_string()];
+        let empty_scopes: Vec<String> = Vec::new();
+
+        // 1. Cross-scope explicit namespace request is rejected.
+        let err =
+            export_memories_markdown_scoped(&paths, Some("secret"), Some(&alpha_beta)).unwrap_err();
+        assert!(err.to_string().contains("outside allowed scopes"));
+        assert!(export_memories_markdown_scoped(&paths, Some("alpha"), Some(&empty_scopes))
+            .is_err());
+
+        // 2. Empty allowlist with namespace=None fails closed (exports zero memories).
+        let empty_md = export_memories_markdown_scoped(&paths, None, Some(&empty_scopes)).unwrap();
+        assert!(empty_md.contains("total_active: 0"));
+        assert!(empty_md.contains("_No active memories found._"));
+        assert!(!empty_md.contains("Active alpha memory body"));
+        assert!(!empty_md.contains("DO_NOT_LEAK"));
+
+        // 3. Isolated export with namespace=None strictly filters to allowed_scopes
+        //    and preserves YAML/Markdown injection safety.
+        let alpha_md = export_memories_markdown_scoped(&paths, None, Some(&alpha_only)).unwrap();
+        assert!(alpha_md.contains("total_active: 1"));
+        assert!(alpha_md.contains("namespaces:\n  - \"alpha\"\n"));
+        assert!(alpha_md.contains("Active alpha memory body"));
+        assert!(!alpha_md.contains("Superseded alpha body"));
+        assert!(!alpha_md.contains("Active beta memory body"));
+        assert!(!alpha_md.contains("DO_NOT_LEAK"));
+        assert!(!alpha_md.contains("## Namespace: `secret`"));
+        assert!(!alpha_md.contains("\n---\nevil: true"));
+
+        // 4. Explicit allowed namespace (case-insensitive) exports only that namespace.
+        let beta_md =
+            export_memories_markdown_scoped(&paths, Some("BETA"), Some(&alpha_beta)).unwrap();
+        assert!(beta_md.contains("total_active: 1"));
+        assert!(beta_md.contains("Active beta memory body"));
+        assert!(!beta_md.contains("Active alpha memory body"));
+        assert!(!beta_md.contains("DO_NOT_LEAK"));
+
+        // 5. Unscoped export (None) includes all active namespaces.
+        let all_md = export_memories_markdown_scoped(&paths, None, None).unwrap();
+        assert!(all_md.contains("total_active: 3"));
+        assert!(all_md.contains("Active alpha memory body"));
+        assert!(all_md.contains("Active beta memory body"));
+        assert!(all_md.contains("DO_NOT_LEAK"));
     }
 }

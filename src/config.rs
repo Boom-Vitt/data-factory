@@ -27,12 +27,14 @@ pub struct StorePaths {
 }
 
 impl StorePaths {
-    /// Resolve store root preserving backward compatibility with ~/.data-factory:
+    /// Resolve store root preserving backward compatibility with ~/.data-factory and ~/.noseknows:
     /// 1. PANYAFORGE_HOME
     /// 2. DATA_FACTORY_HOME
-    /// 3. ~/.panyaforge (if exists)
-    /// 4. ~/.data-factory (if exists)
-    /// 5. ~/.panyaforge (default for fresh installs)
+    /// 3. NOSEKNOWS_HOME
+    /// 4. ~/.panyaforge (if exists)
+    /// 5. ~/.data-factory (if exists)
+    /// 6. ~/.noseknows (if exists)
+    /// 7. ~/.panyaforge (default for fresh installs)
     pub fn resolve() -> Self {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
         Self::resolve_with_home(&home)
@@ -41,26 +43,35 @@ impl StorePaths {
     pub fn resolve_with_home(home: &Path) -> Self {
         let panya_env = env::var("PANYAFORGE_HOME").ok();
         let legacy_env = env::var("DATA_FACTORY_HOME").ok();
-        Self::resolve_with_env(home, panya_env.as_deref(), legacy_env.as_deref())
+        let noseknows_env = env::var("NOSEKNOWS_HOME").ok();
+        Self::resolve_with_env(
+            home,
+            panya_env.as_deref(),
+            legacy_env.as_deref(),
+            noseknows_env.as_deref(),
+        )
     }
 
     fn resolve_with_env(
         home: &Path,
         panya_env: Option<&str>,
         legacy_env: Option<&str>,
+        noseknows_env: Option<&str>,
     ) -> Self {
         let legacy_dir = home.join(".data-factory");
+        let noseknows_dir = home.join(".noseknows");
         let new_dir = home.join(".panyaforge");
 
         let panya_env = panya_env.map(str::trim).filter(|v| !v.is_empty());
         let legacy_env = legacy_env.map(str::trim).filter(|v| !v.is_empty());
+        let noseknows_env = noseknows_env.map(str::trim).filter(|v| !v.is_empty());
 
         let (root, using_legacy) = if let Some(v) = panya_env {
             (PathBuf::from(v), false)
-        } else if let Some(v) = legacy_env {
+        } else if let Some(v) = legacy_env.or(noseknows_env) {
             (PathBuf::from(v), true)
         } else {
-            Self::resolve_default_root(&new_dir, &legacy_dir)
+            Self::resolve_default_root(&new_dir, &legacy_dir, &noseknows_dir)
         };
 
         let mut paths = Self::from_root(root);
@@ -72,11 +83,17 @@ impl StorePaths {
         paths
     }
 
-    fn resolve_default_root(new_dir: &Path, legacy_dir: &Path) -> (PathBuf, bool) {
+    fn resolve_default_root(
+        new_dir: &Path,
+        legacy_dir: &Path,
+        noseknows_dir: &Path,
+    ) -> (PathBuf, bool) {
         if new_dir.exists() {
             (new_dir.to_path_buf(), false)
         } else if legacy_dir.exists() {
             (legacy_dir.to_path_buf(), true)
+        } else if noseknows_dir.exists() {
+            (noseknows_dir.to_path_buf(), true)
         } else {
             (new_dir.to_path_buf(), false)
         }
@@ -134,6 +151,26 @@ impl StorePaths {
                 .with_context(|| format!("failed to create directory {}", dir.display()))?;
         }
         Ok(())
+    }
+
+    pub fn exclude_file(&self) -> PathBuf {
+        self.brain.join("exclude.json")
+    }
+
+    pub fn tokens_file(&self) -> PathBuf {
+        self.brain.join("tokens.json")
+    }
+
+    pub fn drafts_file(&self) -> PathBuf {
+        self.brain.join("drafts.jsonl")
+    }
+
+    pub fn learned_file(&self) -> PathBuf {
+        self.brain.join("learned.txt")
+    }
+
+    pub fn noseknows_legacy_dir() -> Option<PathBuf> {
+        dirs::home_dir().map(|h| h.join(".noseknows"))
     }
 
     pub fn should_suppress_browser_open() -> bool {
@@ -396,7 +433,11 @@ mod tests {
         let dir = tempdir().unwrap();
         let legacy = dir.path().join(".data-factory");
         fs::create_dir_all(&legacy).unwrap();
-        let resolved = StorePaths::resolve_default_root(&dir.path().join(".panyaforge"), &legacy);
+        let resolved = StorePaths::resolve_default_root(
+            &dir.path().join(".panyaforge"),
+            &legacy,
+            &dir.path().join(".noseknows"),
+        );
         assert_eq!(resolved, (legacy, true));
 
         let target = dir.path().join("sub/test.json");
@@ -477,31 +518,118 @@ mod tests {
         let home = dir.path();
 
         for blank in ["", "   ", "\t\n "] {
-            let paths = StorePaths::resolve_with_env(home, Some(blank), None);
+            let paths = StorePaths::resolve_with_env(home, Some(blank), None, None);
             assert_eq!(paths.root, home.join(".panyaforge"));
             assert!(!paths.using_legacy_store);
         }
 
         let legacy_override = home.join("custom-legacy");
         let legacy_override_str = legacy_override.to_str().unwrap();
-        let paths = StorePaths::resolve_with_env(home, Some("  \t "), Some(legacy_override_str));
+        let paths =
+            StorePaths::resolve_with_env(home, Some("  \t "), Some(legacy_override_str), None);
         assert_eq!(paths.root, legacy_override);
         assert!(paths.using_legacy_store);
 
         let legacy_home = home.join(".data-factory");
         fs::create_dir_all(&legacy_home).unwrap();
-        let paths = StorePaths::resolve_with_env(home, Some("   "), Some(" \n "));
+        let paths = StorePaths::resolve_with_env(home, Some("   "), Some(" \n "), None);
         assert_eq!(paths.root, legacy_home);
         assert!(paths.using_legacy_store);
 
         let panya_override = home.join("custom-panya");
         let padded = format!("  {} \n", panya_override.display());
-        let paths =
-            StorePaths::resolve_with_env(home, Some(padded.as_str()), Some(legacy_override_str));
+        let paths = StorePaths::resolve_with_env(
+            home,
+            Some(padded.as_str()),
+            Some(legacy_override_str),
+            None,
+        );
         assert_eq!(paths.root, panya_override);
         assert!(!paths.using_legacy_store);
 
         let resolved = StorePaths::resolve_with_home(home);
         assert!(!resolved.root.as_os_str().is_empty());
+    }
+
+    #[test]
+    fn test_resolve_with_env_noseknows_precedence() {
+        let dir = tempdir().unwrap();
+        let home = dir.path();
+        let panya_env_dir = home.join("env-panya");
+        let legacy_env_dir = home.join("env-data-factory");
+        let noseknows_env_dir = home.join("env-noseknows");
+        let panya_env_str = panya_env_dir.to_str().unwrap();
+        let legacy_env_str = legacy_env_dir.to_str().unwrap();
+        let noseknows_env_str = noseknows_env_dir.to_str().unwrap();
+
+        // Fresh home with blank NOSEKNOWS_HOME falls back to ~/.panyaforge.
+        let paths = StorePaths::resolve_with_env(home, None, None, Some("  \t\n "));
+        assert_eq!(paths.root, home.join(".panyaforge"));
+        assert!(!paths.using_legacy_store);
+
+        // NOSEKNOWS_HOME is used when higher-priority env vars are unset or blank.
+        let padded_nk = format!("  {} \n", noseknows_env_dir.display());
+        let paths =
+            StorePaths::resolve_with_env(home, Some(" "), Some("\t"), Some(padded_nk.as_str()));
+        assert_eq!(paths.root, noseknows_env_dir);
+        assert!(paths.using_legacy_store);
+
+        // DATA_FACTORY_HOME beats NOSEKNOWS_HOME.
+        let paths =
+            StorePaths::resolve_with_env(home, None, Some(legacy_env_str), Some(noseknows_env_str));
+        assert_eq!(paths.root, legacy_env_dir);
+        assert!(paths.using_legacy_store);
+
+        // PANYAFORGE_HOME beats both DATA_FACTORY_HOME and NOSEKNOWS_HOME.
+        let paths = StorePaths::resolve_with_env(
+            home,
+            Some(panya_env_str),
+            Some(legacy_env_str),
+            Some(noseknows_env_str),
+        );
+        assert_eq!(paths.root, panya_env_dir);
+        assert!(!paths.using_legacy_store);
+
+        // Directory fallback: ~/.noseknows when neither ~/.panyaforge nor ~/.data-factory exists.
+        let noseknows_home = home.join(".noseknows");
+        fs::create_dir_all(&noseknows_home).unwrap();
+        let paths = StorePaths::resolve_with_env(home, None, None, None);
+        assert_eq!(paths.root, noseknows_home);
+        assert!(paths.using_legacy_store);
+
+        // Directory fallback: ~/.data-factory beats ~/.noseknows.
+        let legacy_home = home.join(".data-factory");
+        fs::create_dir_all(&legacy_home).unwrap();
+        let paths = StorePaths::resolve_with_env(home, None, None, None);
+        assert_eq!(paths.root, legacy_home);
+        assert!(paths.using_legacy_store);
+
+        // Directory fallback: ~/.panyaforge beats both ~/.data-factory and ~/.noseknows.
+        let panya_home = home.join(".panyaforge");
+        fs::create_dir_all(&panya_home).unwrap();
+        let paths = StorePaths::resolve_with_env(home, None, None, None);
+        assert_eq!(paths.root, panya_home);
+        assert!(!paths.using_legacy_store);
+
+        // Explicit NOSEKNOWS_HOME still takes precedence over existing ~/.panyaforge directory.
+        let paths = StorePaths::resolve_with_env(home, None, None, Some(noseknows_env_str));
+        assert_eq!(paths.root, noseknows_env_dir);
+        assert!(paths.using_legacy_store);
+    }
+
+    #[test]
+    fn test_store_paths_round3_helpers() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("store");
+        let paths = StorePaths::from_root(root.clone());
+
+        assert_eq!(paths.exclude_file(), root.join("brain").join("exclude.json"));
+        assert_eq!(paths.tokens_file(), root.join("brain").join("tokens.json"));
+        assert_eq!(paths.drafts_file(), root.join("brain").join("drafts.jsonl"));
+        assert_eq!(paths.learned_file(), root.join("brain").join("learned.txt"));
+        assert_eq!(
+            StorePaths::noseknows_legacy_dir(),
+            dirs::home_dir().map(|h| h.join(".noseknows"))
+        );
     }
 }

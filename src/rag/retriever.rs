@@ -305,6 +305,103 @@ pub fn retrieve_adaptive(
     (response, intent)
 }
 
+/// Returns `true` when `chunk.namespace` matches any entry in `allowed_scopes`
+/// case-insensitively (after trimming surrounding whitespace).
+///
+/// Fail-closed: an empty `allowed_scopes` slice, an empty chunk namespace, or
+/// blank scope entries never grant access.
+pub fn chunk_allowed_in_scopes(chunk: &BrainChunk, allowed_scopes: &[String]) -> bool {
+    let chunk_ns = chunk.namespace.trim();
+    if chunk_ns.is_empty() || allowed_scopes.is_empty() {
+        return false;
+    }
+    allowed_scopes
+        .iter()
+        .any(|scope| scope_matches_namespace(scope, chunk_ns))
+}
+
+/// Retrieves ranked chunks while enforcing strict namespace scope narrowing for
+/// Scoped Guest Tokens.
+///
+/// - When `allowed_scopes` is `None`, delegates directly to [`retrieve_hybrid`].
+/// - When `allowed_scopes` is `Some(scopes)`, rejects any explicit
+///   `query.namespace` outside `scopes` and filters `chunks` via
+///   [`chunk_allowed_in_scopes`] before retrieval, sibling stitching, and
+///   context packing so unauthorized chunks can never leak.
+pub fn retrieve_scoped(
+    query: &RagQueryRequest,
+    chunks: &[BrainChunk],
+    bm25: &Bm25Index,
+    vectors: &VectorIndex,
+    allowed_scopes: Option<&[String]>,
+) -> anyhow::Result<RagQueryResponse> {
+    let Some(scopes) = allowed_scopes else {
+        return Ok(retrieve_hybrid(chunks, bm25, vectors, query));
+    };
+
+    let scoped_chunks = narrow_chunks_for_scopes(query, chunks, scopes)?;
+    Ok(retrieve_hybrid(&scoped_chunks, bm25, vectors, query))
+}
+
+/// Adaptive-intent variant of [`retrieve_scoped`] with the same fail-closed
+/// namespace scope guard.
+///
+/// - When `allowed_scopes` is `None`, delegates directly to [`retrieve_adaptive`].
+/// - When `allowed_scopes` is `Some(scopes)`, rejects any explicit
+///   `query.namespace` outside `scopes` and filters `chunks` via
+///   [`chunk_allowed_in_scopes`] before adaptive retrieval, sibling stitching,
+///   and context packing.
+pub fn retrieve_adaptive_scoped(
+    query: &RagQueryRequest,
+    chunks: &[BrainChunk],
+    bm25: &Bm25Index,
+    vectors: &VectorIndex,
+    allowed_scopes: Option<&[String]>,
+) -> anyhow::Result<RagQueryResponse> {
+    let Some(scopes) = allowed_scopes else {
+        return Ok(retrieve_adaptive(chunks, bm25, vectors, query).0);
+    };
+
+    let scoped_chunks = narrow_chunks_for_scopes(query, chunks, scopes)?;
+    Ok(retrieve_adaptive(&scoped_chunks, bm25, vectors, query).0)
+}
+
+fn scope_matches_namespace(scope: &str, namespace: &str) -> bool {
+    let scope_trimmed = scope.trim();
+    let ns_trimmed = namespace.trim();
+    if scope_trimmed.is_empty() || ns_trimmed.is_empty() {
+        return false;
+    }
+    if scope_trimmed.is_ascii() && ns_trimmed.is_ascii() {
+        scope_trimmed.eq_ignore_ascii_case(ns_trimmed)
+    } else {
+        scope_trimmed.to_lowercase() == ns_trimmed.to_lowercase()
+    }
+}
+
+fn narrow_chunks_for_scopes(
+    query: &RagQueryRequest,
+    chunks: &[BrainChunk],
+    scopes: &[String],
+) -> anyhow::Result<Vec<BrainChunk>> {
+    if let Some(req_ns) = query.namespace.as_deref() {
+        let trimmed = req_ns.trim();
+        if !trimmed.is_empty()
+            && !scopes
+                .iter()
+                .any(|scope| scope_matches_namespace(scope, trimmed))
+        {
+            anyhow::bail!("namespace '{trimmed}' is outside token scope");
+        }
+    }
+
+    Ok(chunks
+        .iter()
+        .filter(|chunk| chunk_allowed_in_scopes(chunk, scopes))
+        .cloned()
+        .collect())
+}
+
 /// Build focused, Thai/UTF-8-safe preview snippets `(chunk_id, snippet)` for
 /// every [`RagHit`], centered on its highest-density `matched_terms` window.
 pub fn build_hit_snippets(hits: &[RagHit], max_chars: usize) -> Vec<(String, String)> {
@@ -1489,7 +1586,15 @@ fn hydrate_from_corpus(chunk: &mut BrainChunk, lookup: &HashMap<&str, &BrainChun
 }
 
 fn can_stitch(a: &StitchedEntry, b: &StitchedEntry) -> bool {
-    if a.hit.chunk.doc_id.is_empty() || a.hit.chunk.doc_id != b.hit.chunk.doc_id {
+    if a.hit.chunk.doc_id.is_empty()
+        || a.hit.chunk.doc_id != b.hit.chunk.doc_id
+        || !a
+            .hit
+            .chunk
+            .namespace
+            .trim()
+            .eq_ignore_ascii_case(b.hit.chunk.namespace.trim())
+    {
         return false;
     }
     let is_adjacent = a.end_index.checked_add(1) == Some(b.start_index)
@@ -3354,5 +3459,345 @@ mod tests {
         assert_eq!(edge_stitched[1].chunk.id, "z_max");
         assert!(edge_stitched[1].score.is_finite());
         assert!(edge_stitched[1].bm25_score.is_finite());
+    }
+
+    #[test]
+    fn test_chunk_allowed_in_scopes_case_insensitive_and_fail_closed() {
+        let ts = "2026-12-20T00:00:00Z";
+        let mut chunk_a = make_chunk("ca", "Client A", "alpha notes", ts);
+        chunk_a.namespace = "client_a".to_string();
+
+        let mut chunk_upper = make_chunk("cu", "Client A Upper", "alpha notes", ts);
+        chunk_upper.namespace = "  CLIENT_A  ".to_string();
+
+        let mut chunk_b = make_chunk("cb", "Client B", "beta notes", ts);
+        chunk_b.namespace = "client_b".to_string();
+
+        let mut chunk_empty_ns = make_chunk("ce", "Empty NS", "orphan notes", ts);
+        chunk_empty_ns.namespace = "   ".to_string();
+
+        // Empty scopes always deny (fail-closed).
+        assert!(!chunk_allowed_in_scopes(&chunk_a, &[]));
+        assert!(!chunk_allowed_in_scopes(&chunk_empty_ns, &[]));
+
+        // Blank scope entries never match anything (including empty namespaces).
+        let blank_scopes = [String::new(), "   ".to_string()];
+        assert!(!chunk_allowed_in_scopes(&chunk_a, &blank_scopes));
+        assert!(!chunk_allowed_in_scopes(&chunk_empty_ns, &blank_scopes));
+
+        // Case-insensitive and trimmed matching against valid scopes.
+        let scopes = [" Client_A ".to_string(), "shared".to_string()];
+        assert!(chunk_allowed_in_scopes(&chunk_a, &scopes));
+        assert!(chunk_allowed_in_scopes(&chunk_upper, &scopes));
+        assert!(!chunk_allowed_in_scopes(&chunk_b, &scopes));
+        assert!(!chunk_allowed_in_scopes(&chunk_empty_ns, &scopes));
+    }
+
+    #[test]
+    fn test_retrieve_scoped_isolates_guest_token_and_rejects_out_of_scope_namespace() {
+        let ts = "2026-12-20T00:00:00Z";
+        let mut a1 = make_chunk(
+            "a1",
+            "Client A Runbook",
+            "deployment runbook for client alpha service",
+            ts,
+        );
+        a1.namespace = "client_a".to_string();
+
+        let mut a2 = make_chunk(
+            "a2",
+            "Client A Checklist",
+            "deployment runbook verification steps for alpha",
+            ts,
+        );
+        a2.namespace = "client_a".to_string();
+
+        // Higher lexical density in client_b so unscoped retrieval ranks it first.
+        let mut b1 = make_chunk(
+            "b1",
+            "Client B Deployment Runbook",
+            "CLIENT_B_SECRET deployment runbook deployment runbook deployment runbook",
+            ts,
+        );
+        b1.namespace = "client_b".to_string();
+
+        let mut b2 = make_chunk(
+            "b2",
+            "Client B Notes",
+            "CLIENT_B_SECRET secondary deployment runbook",
+            ts,
+        );
+        b2.namespace = "client_b".to_string();
+
+        let chunks = [a1, a2, b1, b2];
+        let bm25 = Bm25Index::build(&chunks);
+        let vectors = VectorIndex::build_local(&chunks, 64);
+        let guest_scopes = ["client_a".to_string()];
+
+        let base_req = RagQueryRequest {
+            query: "deployment runbook".to_string(),
+            mode: RetrievalMode::Hybrid,
+            top_k: 10,
+            namespace: None,
+            mmr_lambda: 1.0,
+            recency_boost: false,
+            ..RagQueryRequest::default()
+        };
+
+        // 1. Unscoped (`None`) delegates directly and sees both namespaces.
+        let unscoped = retrieve_scoped(&base_req, &chunks, &bm25, &vectors, None)
+            .expect("unscoped retrieve_scoped should succeed");
+        assert!(unscoped.hits.iter().any(|h| h.chunk.namespace == "client_a"));
+        assert!(unscoped.hits.iter().any(|h| h.chunk.namespace == "client_b"));
+
+        let unscoped_adaptive =
+            retrieve_adaptive_scoped(&base_req, &chunks, &bm25, &vectors, None)
+                .expect("unscoped retrieve_adaptive_scoped should succeed");
+        assert!(unscoped_adaptive
+            .hits
+            .iter()
+            .any(|h| h.chunk.namespace == "client_b"));
+
+        // 2. Guest token with `["client_a"]` ONLY retrieves `client_a` chunks and never leaks `client_b`.
+        let scoped = retrieve_scoped(
+            &base_req,
+            &chunks,
+            &bm25,
+            &vectors,
+            Some(guest_scopes.as_slice()),
+        )
+        .expect("scoped retrieve_scoped should succeed");
+        assert_eq!(scoped.hits.len(), 2);
+        assert_eq!(scoped.total_candidates, 2);
+        assert!(scoped.hits.iter().all(|h| h.chunk.namespace == "client_a"));
+        assert!(!scoped.packed_context.text.contains("CLIENT_B_SECRET"));
+
+        let scoped_adaptive = retrieve_adaptive_scoped(
+            &base_req,
+            &chunks,
+            &bm25,
+            &vectors,
+            Some(guest_scopes.as_slice()),
+        )
+        .expect("scoped retrieve_adaptive_scoped should succeed");
+        assert_eq!(scoped_adaptive.hits.len(), 2);
+        assert!(scoped_adaptive
+            .hits
+            .iter()
+            .all(|h| h.chunk.namespace == "client_a"));
+        assert!(!scoped_adaptive
+            .packed_context
+            .text
+            .contains("CLIENT_B_SECRET"));
+
+        // 3. Requesting an allowed namespace with different casing/whitespace succeeds.
+        let allowed_ns_req = RagQueryRequest {
+            namespace: Some("  CLIENT_A  ".to_string()),
+            ..base_req.clone()
+        };
+        let allowed_resp = retrieve_scoped(
+            &allowed_ns_req,
+            &chunks,
+            &bm25,
+            &vectors,
+            Some(guest_scopes.as_slice()),
+        )
+        .expect("in-scope namespace request should succeed");
+        assert_eq!(allowed_resp.hits.len(), 2);
+        assert!(allowed_resp
+            .hits
+            .iter()
+            .all(|h| h.chunk.namespace == "client_a"));
+
+        // 4. Requesting `namespace: Some("client_b")` returns Err on both APIs.
+        let forbidden_req = RagQueryRequest {
+            namespace: Some("client_b".to_string()),
+            ..base_req
+        };
+        let err = retrieve_scoped(
+            &forbidden_req,
+            &chunks,
+            &bm25,
+            &vectors,
+            Some(guest_scopes.as_slice()),
+        )
+        .expect_err("out-of-scope namespace must be rejected");
+        assert!(
+            err.to_string()
+                .contains("namespace 'client_b' is outside token scope"),
+            "unexpected error: {err}"
+        );
+
+        let adaptive_err = retrieve_adaptive_scoped(
+            &forbidden_req,
+            &chunks,
+            &bm25,
+            &vectors,
+            Some(guest_scopes.as_slice()),
+        )
+        .expect_err("adaptive out-of-scope namespace must be rejected");
+        assert!(
+            adaptive_err
+                .to_string()
+                .contains("namespace 'client_b' is outside token scope"),
+            "unexpected error: {adaptive_err}"
+        );
+    }
+
+    #[test]
+    fn test_retrieve_scoped_empty_scopes_fail_closed() {
+        let ts = "2026-12-20T00:00:00Z";
+        let mut c1 = make_chunk("c1", "Client A", "hybrid search architecture", ts);
+        c1.namespace = "client_a".to_string();
+        let c2 = make_chunk("c2", "Default Doc", "hybrid search architecture", ts);
+        let chunks = [c1, c2];
+        let bm25 = Bm25Index::build(&chunks);
+        let vectors = VectorIndex::build_local(&chunks, 64);
+
+        let req = RagQueryRequest {
+            query: "hybrid search architecture".to_string(),
+            mode: RetrievalMode::Hybrid,
+            top_k: 5,
+            namespace: None,
+            mmr_lambda: 1.0,
+            recency_boost: false,
+            ..RagQueryRequest::default()
+        };
+
+        // Empty `allowed_scopes: Some(&[])` returns 0 hits (fail-closed).
+        let scoped = retrieve_scoped(&req, &chunks, &bm25, &vectors, Some(&[]))
+            .expect("empty scopes with no explicit namespace should return empty response");
+        assert!(scoped.hits.is_empty());
+        assert_eq!(scoped.total_candidates, 0);
+        assert_eq!(scoped.packed_context.chunks_included, 0);
+        assert!(scoped.packed_context.text.is_empty());
+
+        let adaptive = retrieve_adaptive_scoped(&req, &chunks, &bm25, &vectors, Some(&[]))
+            .expect("adaptive empty scopes with no explicit namespace should return empty response");
+        assert!(adaptive.hits.is_empty());
+        assert_eq!(adaptive.total_candidates, 0);
+        assert_eq!(adaptive.packed_context.chunks_included, 0);
+        assert!(adaptive.packed_context.text.is_empty());
+
+        // Blank scopes also deny everything.
+        let blank_scopes = ["   ".to_string()];
+        let blank_resp =
+            retrieve_scoped(&req, &chunks, &bm25, &vectors, Some(blank_scopes.as_slice()))
+                .expect("blank scopes should fail closed");
+        assert!(blank_resp.hits.is_empty());
+
+        // Explicit namespace with empty scopes returns Err.
+        let ns_req = RagQueryRequest {
+            namespace: Some("client_a".to_string()),
+            ..req
+        };
+        assert!(retrieve_scoped(&ns_req, &chunks, &bm25, &vectors, Some(&[])).is_err());
+        assert!(retrieve_adaptive_scoped(&ns_req, &chunks, &bm25, &vectors, Some(&[])).is_err());
+    }
+
+    #[test]
+    fn test_retrieve_scoped_sibling_stitching_never_pulls_unauthorized_chunks() {
+        let ts = "2026-12-20T00:00:00Z";
+
+        // Adversarial/mixed-namespace shared doc_id where unauthorized chunk sits at chunk_index = 1.
+        let mut s0 = make_chunk("s0", "Shared Doc", "alpha rollout checklist step zero", ts);
+        s0.doc_id = "shared-doc".to_string();
+        s0.namespace = "client_a".to_string();
+        s0.chunk_index = 0;
+        s0.total_chunks = 3;
+        s0.token_estimate = 100;
+
+        let mut s1 = make_chunk(
+            "s1",
+            "Shared Doc",
+            "CONFIDENTIAL_CLIENT_B_SIBLING alpha rollout checklist step one",
+            ts,
+        );
+        s1.doc_id = "shared-doc".to_string();
+        s1.namespace = "client_b".to_string();
+        s1.chunk_index = 1;
+        s1.total_chunks = 3;
+        s1.token_estimate = 100;
+
+        let mut s2 = make_chunk("s2", "Shared Doc", "alpha rollout checklist step two", ts);
+        s2.doc_id = "shared-doc".to_string();
+        s2.namespace = "client_a".to_string();
+        s2.chunk_index = 2;
+        s2.total_chunks = 3;
+        s2.token_estimate = 100;
+
+        // Authorized consecutive siblings within client_a should still stitch normally.
+        let mut a0 = make_chunk("a0", "Client A Guide", "alpha rollout guide part one", ts);
+        a0.doc_id = "client-a-doc".to_string();
+        a0.namespace = "client_a".to_string();
+        a0.chunk_index = 0;
+        a0.total_chunks = 2;
+        a0.token_estimate = 100;
+
+        let mut a1 = make_chunk("a1", "Client A Guide", "alpha rollout guide part two", ts);
+        a1.doc_id = "client-a-doc".to_string();
+        a1.namespace = "client_a".to_string();
+        a1.chunk_index = 1;
+        a1.total_chunks = 2;
+        a1.token_estimate = 100;
+
+        let chunks = [s0.clone(), s1.clone(), s2, a0, a1];
+        let bm25 = Bm25Index::build(&chunks);
+        let vectors = VectorIndex::build_local(&chunks, 64);
+        let scopes = ["client_a".to_string()];
+
+        let req = RagQueryRequest {
+            query: "alpha rollout".to_string(),
+            mode: RetrievalMode::Hybrid,
+            top_k: 10,
+            namespace: None,
+            mmr_lambda: 1.0,
+            recency_boost: false,
+            ..RagQueryRequest::default()
+        };
+
+        for resp in [
+            retrieve_scoped(&req, &chunks, &bm25, &vectors, Some(scopes.as_slice()))
+                .expect("retrieve_scoped should succeed"),
+            retrieve_adaptive_scoped(&req, &chunks, &bm25, &vectors, Some(scopes.as_slice()))
+                .expect("retrieve_adaptive_scoped should succeed"),
+        ] {
+            assert_eq!(resp.hits.len(), 3);
+            assert!(resp.hits.iter().all(|h| h.chunk.namespace == "client_a"));
+            assert!(resp
+                .hits
+                .iter()
+                .all(|h| !h.chunk.text.contains("CONFIDENTIAL_CLIENT_B_SIBLING")));
+            assert!(!resp
+                .packed_context
+                .text
+                .contains("CONFIDENTIAL_CLIENT_B_SIBLING"));
+
+            let stitched_a = resp
+                .hits
+                .iter()
+                .find(|h| h.chunk.doc_id == "client-a-doc")
+                .expect("authorized client_a siblings should be present");
+            assert!(stitched_a.chunk.text.contains("part one"));
+            assert!(stitched_a.chunk.text.contains("part two"));
+
+            let shared_hits: Vec<&RagHit> = resp
+                .hits
+                .iter()
+                .filter(|h| h.chunk.doc_id == "shared-doc")
+                .collect();
+            assert_eq!(shared_hits.len(), 2);
+        }
+
+        // Defense-in-depth: even direct stitch_adjacent_hits refuses cross-namespace merges.
+        let direct = stitch_adjacent_hits(
+            vec![
+                make_hit(1, s0, 0.95, 9.0, 0.9, 0.0, vec!["alpha".to_string()]),
+                make_hit(2, s1, 0.90, 8.5, 0.85, 0.0, vec!["alpha".to_string()]),
+            ],
+            &chunks,
+        );
+        assert_eq!(direct.len(), 2);
+        assert!(!direct[0].chunk.text.contains("CONFIDENTIAL_CLIENT_B_SIBLING"));
     }
 }

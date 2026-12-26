@@ -22,6 +22,7 @@ const DEFAULT_LOG_TAIL: usize = 200;
 const MAX_LOG_TAIL: usize = 2000;
 const MIN_MAX_SEQ_LEN: u32 = 64;
 const MAX_JOB_ID_LEN: usize = 128;
+const MAX_GOVERNANCE_RECOMMENDATIONS: usize = 32;
 
 const METHODS: &[&str] = &["lora", "qlora", "dora", "full"];
 const BACKENDS: &[&str] = &[
@@ -51,6 +52,7 @@ pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/hardware", get(get_hardware))
         .route("/api/finetune/paradigms", get(get_paradigms))
+        .route("/api/finetune/governance", get(get_governance))
         .route("/api/finetune/brain-formats", get(get_brain_formats))
         .route(
             "/api/finetune/recommend-from-brain",
@@ -161,6 +163,20 @@ async fn get_paradigms(State(state): State<Arc<AppState>>) -> Result<Json<Value>
     })))
 }
 
+async fn get_governance(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
+    let paths = state.paths.clone();
+    let mut recommendations = tokio::task::spawn_blocking(move || {
+        crate::profile::build_governance_recommendations(&paths)
+    })
+    .await
+    .map_err(|e| ApiError::internal(format!("governance recommendations failed: {e}")))?;
+    recommendations.truncate(MAX_GOVERNANCE_RECOMMENDATIONS);
+
+    Ok(Json(json!({
+        "recommendations": recommendations,
+    })))
+}
+
 fn format_hardware_summary(hw: &HardwareInfo) -> String {
     let gpu_desc = if hw.gpus.is_empty() {
         if hw.is_apple_silicon {
@@ -215,6 +231,11 @@ async fn recommend_from_brain(
         "format": format.as_str(),
         "recommended_config": cfg,
         "hardware_summary": hardware_summary,
+        "license_governance": {
+            "origin": "local_second_brain",
+            "distillation_taint_risk": false,
+            "commercial_safe_default": true,
+        },
     })))
 }
 
@@ -663,5 +684,95 @@ mod tests {
                 .unwrap_err();
             assert_eq!(err.status, StatusCode::BAD_REQUEST);
         }
+    }
+
+    #[tokio::test]
+    async fn test_get_governance_route_returns_recommendations_array() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = crate::config::StorePaths::from_root(tmp.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = Arc::new(AppState::new(paths));
+        let app = router().with_state(state);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let resp = reqwest::Client::new()
+            .get(format!("http://{addr}/api/finetune/governance"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+
+        let body: Value = resp.json().await.unwrap();
+        server.abort();
+
+        let recs = body
+            .get("recommendations")
+            .and_then(Value::as_array)
+            .expect("recommendations must be a JSON array");
+        assert!(recs.len() <= MAX_GOVERNANCE_RECOMMENDATIONS);
+        for entry in recs {
+            let obj = entry
+                .as_object()
+                .expect("each governance recommendation must be a JSON object");
+            assert!(obj
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty()));
+            assert!(obj
+                .get("category")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty()));
+        }
+        assert!(
+            recs.iter().any(|entry| {
+                entry.get("id").and_then(Value::as_str) == Some("scoped_guest_tokens")
+            }),
+            "empty store should include scoped_guest_tokens governance recommendation"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_recommend_from_brain_includes_license_governance() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(crate::config::StorePaths::from_root(
+            tmp.path().to_path_buf(),
+        )));
+        let app = router().with_state(state);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let resp = reqwest::Client::new()
+            .post(format!("http://{addr}/api/finetune/recommend-from-brain"))
+            .json(&json!({ "format": "rag_sft" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+
+        let body: Value = resp.json().await.unwrap();
+        server.abort();
+
+        assert_eq!(body["format"], "rag_sft");
+        assert!(body["recommended_config"].is_object());
+        assert!(body["hardware_summary"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty()));
+        assert_eq!(
+            body["license_governance"],
+            json!({
+                "origin": "local_second_brain",
+                "distillation_taint_risk": false,
+                "commercial_safe_default": true,
+            })
+        );
     }
 }

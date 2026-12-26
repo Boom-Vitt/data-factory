@@ -13,6 +13,7 @@ use walkdir::WalkDir;
 const SNIPPET_BEFORE_CHARS: usize = 80;
 const SNIPPET_AFTER_CHARS: usize = 200;
 const MAX_UNIFIED_SEARCH_LIMIT: usize = 100;
+const DEFAULT_LOCAL_EMBEDDING_DIM: usize = 256;
 const IGNORABLE_ZWSP: [char; 2] = ['\u{200B}', '\u{FEFF}'];
 
 #[inline]
@@ -35,6 +36,7 @@ fn normalize_for_match(text: &str) -> String {
 struct SessionFile {
     path: PathBuf,
     dir_source: Option<String>,
+    parent_dir: Option<String>,
     file_stem: String,
     mtime_nanos: u128,
 }
@@ -50,6 +52,8 @@ struct RawSearchRecord {
     text: String,
     #[serde(default)]
     ts: Option<String>,
+    #[serde(default)]
+    cwd: Option<String>,
 }
 
 struct ScoredHit {
@@ -109,6 +113,20 @@ pub fn search_store(
     source_filter: Option<&str>,
     limit: usize,
 ) -> Result<Vec<SearchHit>> {
+    search_store_with_scopes(paths, query, source_filter, None, limit)
+}
+
+fn search_store_with_scopes(
+    paths: &StorePaths,
+    query: &str,
+    source_filter: Option<&str>,
+    allowed_scopes_lower: Option<&[String]>,
+    limit: usize,
+) -> Result<Vec<SearchHit>> {
+    if allowed_scopes_lower.is_some_and(<[String]>::is_empty) {
+        return Ok(Vec::new());
+    }
+
     let normalized_query = normalize_for_match(query);
     let query_lower = normalized_query.trim();
     if query_lower.is_empty() || !paths.sessions.is_dir() {
@@ -143,6 +161,7 @@ pub fn search_store(
                 &normalized_phrase,
                 &tokens,
                 filter_lower.as_deref(),
+                allowed_scopes_lower,
             )
         })
         .collect();
@@ -232,6 +251,190 @@ pub fn unified_search(
     }))
 }
 
+/// Run a unified search strictly narrowed to `allowed_scopes` across the classic
+/// conversation transcript store, Second Brain explicit memories, Hybrid RAG
+/// chunks, and GraphRAG entities.
+///
+/// - When `allowed_scopes` is `None`, delegates directly to [`unified_search`].
+/// - When `allowed_scopes` is `Some(scopes)`, fails closed on empty/blank scopes
+///   and restricts every store strictly to `scopes` (case-insensitive).
+pub fn unified_search_scoped(
+    paths: &StorePaths,
+    query: &str,
+    limit: usize,
+    allowed_scopes: Option<&[String]>,
+) -> Result<serde_json::Value> {
+    let Some(scopes) = allowed_scopes else {
+        return unified_search(paths, query, limit);
+    };
+
+    let cap = limit.clamp(1, MAX_UNIFIED_SEARCH_LIMIT);
+    let normalized_scopes = normalize_allowed_scopes(scopes);
+    let normalized_query = normalize_for_match(query);
+    if normalized_scopes.is_empty() || normalized_query.trim().is_empty() {
+        return Ok(serde_json::json!({
+            "query": query,
+            "limit": cap,
+            "total_hits": 0,
+            "sessions": [],
+            "memories": [],
+            "rag_hits": [],
+            "graph_entities": [],
+            "packed_context": PackedContext::default(),
+            "scopes": scopes,
+        }));
+    }
+
+    let sessions = search_store_with_scopes(
+        paths,
+        query,
+        None,
+        Some(normalized_scopes.as_slice()),
+        cap,
+    )
+    .unwrap_or_default();
+
+    let recall_req = RecallQuery {
+        query: query.to_string(),
+        top_k: cap,
+        ..RecallQuery::default()
+    };
+    let memories =
+        crate::brain::memory::recall_scoped(paths, &recall_req, Some(scopes)).unwrap_or_default();
+
+    let chunks = crate::brain::ingest::load_chunks(paths).unwrap_or_default();
+    let has_scoped_chunks = chunks
+        .iter()
+        .any(|chunk| crate::rag::retriever::chunk_allowed_in_scopes(chunk, scopes));
+
+    let rag_req = RagQueryRequest {
+        query: query.to_string(),
+        top_k: cap,
+        ..RagQueryRequest::default()
+    };
+    let (rag_hits, packed_context) = if has_scoped_chunks {
+        let bm25 = match crate::rag::bm25::Bm25Index::load(paths) {
+            Ok(Some(idx)) if idx.doc_count() > 0 => idx,
+            _ => crate::rag::bm25::Bm25Index::build(&chunks),
+        };
+        let vectors = match crate::rag::vector::VectorIndex::load(paths) {
+            Ok(Some(idx)) if !idx.is_empty() => idx,
+            _ => crate::rag::vector::VectorIndex::build_local(&chunks, DEFAULT_LOCAL_EMBEDDING_DIM),
+        };
+        match crate::rag::retriever::retrieve_scoped(&rag_req, &chunks, &bm25, &vectors, Some(scopes))
+        {
+            Ok(resp) => (resp.hits, resp.packed_context),
+            Err(_) => (Vec::new(), PackedContext::default()),
+        }
+    } else {
+        (Vec::new(), PackedContext::default())
+    };
+
+    let graph_entities = if has_scoped_chunks {
+        match crate::graphrag::load_or_build_graph(paths) {
+            Ok(snapshot) => {
+                let scoped_snapshot =
+                    crate::graphrag::search::filter_snapshot_by_scopes(&snapshot, &chunks, scopes);
+                crate::graphrag::graph::search_entities(&scoped_snapshot, query, None, cap)
+            }
+            Err(_) => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
+
+    let total_hits = sessions.len() + memories.len() + rag_hits.len() + graph_entities.len();
+
+    Ok(serde_json::json!({
+        "query": query,
+        "limit": cap,
+        "total_hits": total_hits,
+        "sessions": sessions,
+        "memories": memories,
+        "rag_hits": rag_hits,
+        "graph_entities": graph_entities,
+        "packed_context": packed_context,
+        "scopes": scopes,
+    }))
+}
+
+fn normalize_allowed_scopes(scopes: &[String]) -> Vec<String> {
+    scopes
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+fn scope_matches_any(candidate: &str, normalized_scopes: &[String]) -> bool {
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() || normalized_scopes.is_empty() {
+        return false;
+    }
+    if trimmed.is_ascii() {
+        normalized_scopes
+            .iter()
+            .any(|scope| scope.is_ascii() && scope.eq_ignore_ascii_case(trimmed))
+    } else {
+        let lower = trimmed.to_lowercase();
+        normalized_scopes
+            .iter()
+            .any(|scope| scope.as_str() == lower)
+    }
+}
+
+fn path_basename(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let normalized = trimmed.replace('\\', "/");
+    Path::new(&normalized)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn session_hit_matches_scopes(
+    entry: &SessionFile,
+    explicit_source: Option<&str>,
+    effective_cwd: Option<&str>,
+    normalized_scopes: &[String],
+) -> bool {
+    if normalized_scopes.is_empty() {
+        return false;
+    }
+
+    if explicit_source.is_some_and(|src| scope_matches_any(src, normalized_scopes)) {
+        return true;
+    }
+    if entry
+        .dir_source
+        .as_deref()
+        .is_some_and(|dir| scope_matches_any(dir, normalized_scopes))
+    {
+        return true;
+    }
+    if entry
+        .parent_dir
+        .as_deref()
+        .is_some_and(|dir| scope_matches_any(dir, normalized_scopes))
+    {
+        return true;
+    }
+    if effective_cwd
+        .and_then(path_basename)
+        .is_some_and(|base| scope_matches_any(&base, normalized_scopes))
+    {
+        return true;
+    }
+
+    false
+}
+
 fn collect_session_files(sessions_dir: &Path, filter_lower: Option<&str>) -> Vec<SessionFile> {
     let mut files = Vec::new();
     for entry in WalkDir::new(sessions_dir).into_iter().flatten() {
@@ -247,16 +450,21 @@ fn collect_session_files(sessions_dir: &Path, filter_lower: Option<&str>) -> Vec
             continue;
         }
 
-        let dir_source = path
-            .strip_prefix(sessions_dir)
-            .ok()
-            .and_then(|rel| {
-                let mut comps = rel.components();
-                let first = comps.next()?;
-                // Only treat the first component as source dir when the file sits inside a subdirectory.
-                comps.next()?;
-                first.as_os_str().to_str().map(str::to_string)
-            });
+        let rel = path.strip_prefix(sessions_dir).ok();
+        let dir_source = rel.and_then(|rel_path| {
+            let mut comps = rel_path.components();
+            let first = comps.next()?;
+            // Only treat the first component as source dir when the file sits inside a subdirectory.
+            comps.next()?;
+            first.as_os_str().to_str().map(str::to_string)
+        });
+        let parent_dir = rel.and_then(|rel_path| {
+            rel_path
+                .parent()
+                .and_then(Path::file_name)
+                .and_then(|s| s.to_str())
+                .map(str::to_string)
+        });
 
         if let (Some(filter), Some(dir_src)) = (filter_lower, dir_source.as_deref()) {
             if dir_src.to_lowercase() != filter {
@@ -279,6 +487,7 @@ fn collect_session_files(sessions_dir: &Path, filter_lower: Option<&str>) -> Vec
         files.push(SessionFile {
             path: path.to_path_buf(),
             dir_source,
+            parent_dir,
             file_stem,
             mtime_nanos,
         });
@@ -292,6 +501,7 @@ fn scan_session_file(
     normalized_phrase: &str,
     tokens: &[String],
     filter_lower: Option<&str>,
+    allowed_scopes_lower: Option<&[String]>,
 ) -> Vec<ScoredHit> {
     let file = match fs::File::open(&entry.path) {
         Ok(f) => f,
@@ -302,6 +512,8 @@ fn scan_session_file(
     let mut raw_line = Vec::new();
     let mut hits = Vec::new();
     let mut line_idx = 0usize;
+    let mut last_session: Option<String> = None;
+    let mut last_cwd: Option<String> = None;
 
     loop {
         raw_line.clear();
@@ -322,6 +534,41 @@ fn scan_session_file(
                     Ok(r) => r,
                     Err(_) => continue,
                 };
+
+                let session = record
+                    .session
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| entry.file_stem.clone());
+
+                if last_session.as_deref() != Some(session.as_str()) {
+                    last_session = Some(session.clone());
+                    last_cwd = None;
+                }
+                if let Some(cwd) = record
+                    .cwd
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    last_cwd = Some(cwd.to_string());
+                }
+
+                let explicit_source = record
+                    .source
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+
+                if allowed_scopes_lower.is_some_and(|scopes| {
+                    !session_hit_matches_scopes(
+                        entry,
+                        explicit_source,
+                        last_cwd.as_deref(),
+                        scopes,
+                    )
+                }) {
+                    continue;
+                }
 
                 let source = record
                     .source
@@ -345,10 +592,6 @@ fn scan_session_file(
                         SNIPPET_BEFORE_CHARS,
                         SNIPPET_AFTER_CHARS,
                     );
-                    let session = record
-                        .session
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| entry.file_stem.clone());
                     let role = record
                         .role
                         .filter(|s| !s.is_empty())
@@ -934,5 +1177,323 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("โรงงานปัญญา"));
+    }
+
+    fn seed_alpha_beta_unified_store(dir: &Path) -> StorePaths {
+        use crate::brain::types::RememberRequest;
+
+        let paths = StorePaths::from_root(dir.to_path_buf());
+
+        // 1. Sessions: folder-scoped, cwd-scoped, source-scoped, plus unscoped & orphan
+        write_jsonl(
+            &paths.sessions.join("alpha/alpha_folder.jsonl"),
+            &[
+                r#"{"source":"claude","session":"alpha-folder","role":"user","text":"PanyaForge AlphaBeacon folder session","ts":"2026-12-01T00:00:00Z"}"#,
+            ],
+        );
+        write_jsonl(
+            &paths.sessions.join("claude/alpha_cwd.jsonl"),
+            &[
+                r#"{"source":"claude","session":"alpha-cwd","role":"user","text":"PanyaForge AlphaBeacon cwd session","cwd":"/Users/dev/alpha","ts":"2026-12-01T00:01:00Z"}"#,
+                r#"{"source":"claude","session":"alpha-cwd","role":"assistant","text":"PanyaForge AlphaBeacon follow-up reply","ts":"2026-12-01T00:02:00Z"}"#,
+            ],
+        );
+        write_jsonl(
+            &paths.sessions.join("beta/beta_folder.jsonl"),
+            &[
+                r#"{"source":"beta","session":"beta-folder","role":"user","text":"PanyaForge BetaVault folder session","ts":"2026-12-01T00:03:00Z"}"#,
+            ],
+        );
+        write_jsonl(
+            &paths.sessions.join("claude/beta_cwd.jsonl"),
+            &[
+                r#"{"source":"claude","session":"beta-cwd","role":"user","text":"PanyaForge BetaVault cwd session","cwd":"/Users/dev/beta","ts":"2026-12-01T00:04:00Z"}"#,
+            ],
+        );
+        write_jsonl(
+            &paths.sessions.join("claude/unscoped.jsonl"),
+            &[
+                r#"{"source":"claude","session":"unscoped-claude","role":"user","text":"PanyaForge UnscopedMarker claude session","ts":"2026-12-01T00:05:00Z"}"#,
+            ],
+        );
+        write_jsonl(
+            &paths.sessions.join("orphan.jsonl"),
+            &[
+                r#"{"session":"orphan-session","role":"user","text":"PanyaForge OrphanMarker session without scope","ts":"2026-12-01T00:06:00Z"}"#,
+            ],
+        );
+
+        // 2. Explicit Second Brain memories in alpha vs beta
+        crate::brain::memory::remember(
+            &paths,
+            RememberRequest {
+                title: Some("PanyaForge AlphaBeacon Memory".to_string()),
+                content: "PanyaForge AlphaBeacon memory runs on Rust and Tokio.".to_string(),
+                namespace: Some("alpha".to_string()),
+                tags: vec!["alpha".to_string()],
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+        crate::brain::memory::remember(
+            &paths,
+            RememberRequest {
+                title: Some("PanyaForge BetaVault Memory".to_string()),
+                content: "PanyaForge BetaVault secret memory runs on Docker.".to_string(),
+                namespace: Some("beta".to_string()),
+                tags: vec!["beta".to_string()],
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        // 3 & 4. Hybrid RAG + GraphRAG documents in alpha vs beta
+        let notes_dir = dir.join("scoped_notes");
+        fs::create_dir_all(&notes_dir).unwrap();
+        let alpha_note = notes_dir.join("alpha_guide.md");
+        fs::write(
+            &alpha_note,
+            "# PanyaForge AlphaBeacon Architecture\n\n\
+             PanyaForge integrates with Rust and Tokio to power the AlphaBeacon pipeline.\n",
+        )
+        .unwrap();
+        let beta_note = notes_dir.join("beta_guide.md");
+        fs::write(
+            &beta_note,
+            "# PanyaForge BetaVault Architecture\n\n\
+             PanyaForge integrates with Docker and PostgreSQL to power the BetaVault pipeline.\n",
+        )
+        .unwrap();
+
+        crate::brain::ingest::ingest_single_path(&paths, &alpha_note, "alpha", false).unwrap();
+        crate::brain::ingest::ingest_single_path(&paths, &beta_note, "beta", false).unwrap();
+        crate::rag::index_brain(&paths).unwrap();
+        crate::graphrag::build_graph_from_brain(&paths).unwrap();
+
+        paths
+    }
+
+    #[test]
+    fn test_unified_search_scoped_isolates_alpha_and_beta_across_all_four_stores() {
+        let dir = tempdir().unwrap();
+        let paths = seed_alpha_beta_unified_store(dir.path());
+
+        // Case-insensitive alpha scope isolates all 4 stores strictly to alpha
+        let alpha_scopes = vec!["ALPHA".to_string()];
+        let alpha =
+            unified_search_scoped(&paths, "PanyaForge", 10, Some(alpha_scopes.as_slice())).unwrap();
+        assert_eq!(alpha["query"], "PanyaForge");
+        assert_eq!(alpha["limit"], 10);
+        assert_eq!(alpha["scopes"], serde_json::json!(["ALPHA"]));
+
+        let alpha_sessions = alpha["sessions"].as_array().unwrap();
+        let alpha_memories = alpha["memories"].as_array().unwrap();
+        let alpha_rag = alpha["rag_hits"].as_array().unwrap();
+        let alpha_graph = alpha["graph_entities"].as_array().unwrap();
+
+        assert_eq!(alpha_sessions.len(), 3);
+        let alpha_session_ids: Vec<&str> = alpha_sessions
+            .iter()
+            .map(|hit| hit["session"].as_str().unwrap())
+            .collect();
+        assert!(alpha_session_ids.contains(&"alpha-folder"));
+        assert!(alpha_session_ids.contains(&"alpha-cwd"));
+        assert!(!alpha_session_ids.contains(&"beta-folder"));
+        assert!(!alpha_session_ids.contains(&"beta-cwd"));
+        assert!(!alpha_session_ids.contains(&"unscoped-claude"));
+        assert!(!alpha_session_ids.contains(&"orphan-session"));
+        assert!(alpha_sessions.iter().all(|hit| {
+            let snippet = hit["snippet"].as_str().unwrap();
+            !snippet.contains("BetaVault")
+                && !snippet.contains("UnscopedMarker")
+                && !snippet.contains("OrphanMarker")
+        }));
+
+        assert!(!alpha_memories.is_empty());
+        assert!(alpha_memories
+            .iter()
+            .all(|hit| hit["item"]["namespace"] == "alpha"));
+        assert!(alpha_memories
+            .iter()
+            .all(|hit| !hit["item"]["content"].as_str().unwrap().contains("BetaVault")));
+
+        assert!(!alpha_rag.is_empty());
+        assert!(alpha_rag
+            .iter()
+            .all(|hit| hit["chunk"]["namespace"] == "alpha"));
+        let alpha_packed = alpha["packed_context"]["text"].as_str().unwrap();
+        assert!(alpha_packed.contains("AlphaBeacon"));
+        assert!(!alpha_packed.contains("BetaVault"));
+
+        assert!(!alpha_graph.is_empty());
+        assert!(alpha_graph.iter().all(|entity| {
+            let namespaces = entity["namespaces"].as_array().unwrap();
+            !namespaces.is_empty() && namespaces.iter().all(|ns| ns == "alpha")
+        }));
+        assert!(alpha_graph
+            .iter()
+            .all(|entity| entity["name"] != "Docker" && entity["name"] != "PostgreSQL"));
+
+        assert_eq!(
+            alpha["total_hits"],
+            alpha_sessions.len() + alpha_memories.len() + alpha_rag.len() + alpha_graph.len()
+        );
+
+        // Alpha scope must never leak beta data when querying beta-exclusive terms
+        let alpha_beta_probe =
+            unified_search_scoped(&paths, "BetaVault", 10, Some(alpha_scopes.as_slice())).unwrap();
+        assert!(alpha_beta_probe["sessions"].as_array().unwrap().is_empty());
+        assert!(alpha_beta_probe["memories"].as_array().unwrap().is_empty());
+        assert!(alpha_beta_probe["graph_entities"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert!(alpha_beta_probe["rag_hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|hit| hit["chunk"]["namespace"] == "alpha"));
+        assert!(!alpha_beta_probe["packed_context"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("BetaVault"));
+
+        let alpha_docker_probe =
+            unified_search_scoped(&paths, "Docker", 10, Some(alpha_scopes.as_slice())).unwrap();
+        assert!(alpha_docker_probe["sessions"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert!(alpha_docker_probe["memories"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert!(alpha_docker_probe["graph_entities"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert!(alpha_docker_probe["rag_hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|hit| hit["chunk"]["namespace"] == "alpha"));
+        assert!(!alpha_docker_probe["packed_context"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Docker"));
+
+        // Beta scope isolates all 4 stores strictly to beta
+        let beta_scopes = vec!["beta".to_string()];
+        let beta =
+            unified_search_scoped(&paths, "PanyaForge", 10, Some(beta_scopes.as_slice())).unwrap();
+        assert_eq!(beta["scopes"], serde_json::json!(["beta"]));
+
+        let beta_sessions = beta["sessions"].as_array().unwrap();
+        let beta_memories = beta["memories"].as_array().unwrap();
+        let beta_rag = beta["rag_hits"].as_array().unwrap();
+        let beta_graph = beta["graph_entities"].as_array().unwrap();
+
+        assert_eq!(beta_sessions.len(), 2);
+        let beta_session_ids: Vec<&str> = beta_sessions
+            .iter()
+            .map(|hit| hit["session"].as_str().unwrap())
+            .collect();
+        assert!(beta_session_ids.contains(&"beta-folder"));
+        assert!(beta_session_ids.contains(&"beta-cwd"));
+        assert!(!beta_session_ids.contains(&"alpha-folder"));
+        assert!(!beta_session_ids.contains(&"alpha-cwd"));
+        assert!(!beta_session_ids.contains(&"unscoped-claude"));
+        assert!(!beta_session_ids.contains(&"orphan-session"));
+
+        assert!(!beta_memories.is_empty());
+        assert!(beta_memories
+            .iter()
+            .all(|hit| hit["item"]["namespace"] == "beta"));
+        assert!(beta_memories
+            .iter()
+            .all(|hit| !hit["item"]["content"]
+                .as_str()
+                .unwrap()
+                .contains("AlphaBeacon")));
+
+        assert!(!beta_rag.is_empty());
+        assert!(beta_rag
+            .iter()
+            .all(|hit| hit["chunk"]["namespace"] == "beta"));
+        let beta_packed = beta["packed_context"]["text"].as_str().unwrap();
+        assert!(beta_packed.contains("BetaVault"));
+        assert!(!beta_packed.contains("AlphaBeacon"));
+
+        assert!(!beta_graph.is_empty());
+        assert!(beta_graph.iter().all(|entity| {
+            let namespaces = entity["namespaces"].as_array().unwrap();
+            !namespaces.is_empty() && namespaces.iter().all(|ns| ns == "beta")
+        }));
+        assert!(beta_graph
+            .iter()
+            .all(|entity| entity["name"] != "Rust" && entity["name"] != "Tokio"));
+
+        assert_eq!(
+            beta["total_hits"],
+            beta_sessions.len() + beta_memories.len() + beta_rag.len() + beta_graph.len()
+        );
+
+        // `None` allowed_scopes delegates directly to `unified_search`
+        let unscoped = unified_search_scoped(&paths, "PanyaForge", 10, None).unwrap();
+        assert!(unscoped.get("scopes").is_none());
+        let unscoped_sessions = unscoped["sessions"].as_array().unwrap();
+        let unscoped_memories = unscoped["memories"].as_array().unwrap();
+        assert!(unscoped_sessions.len() > alpha_sessions.len());
+        assert!(unscoped_memories.len() >= 2);
+    }
+
+    #[test]
+    fn test_unified_search_scoped_fails_closed_on_empty_and_unknown_scopes() {
+        let dir = tempdir().unwrap();
+        let paths = seed_alpha_beta_unified_store(dir.path());
+
+        let empty_scopes: Vec<String> = Vec::new();
+        let empty =
+            unified_search_scoped(&paths, "PanyaForge", 10, Some(empty_scopes.as_slice())).unwrap();
+        assert_eq!(empty["query"], "PanyaForge");
+        assert_eq!(empty["limit"], 10);
+        assert_eq!(empty["total_hits"], 0);
+        assert_eq!(empty["scopes"], serde_json::json!([]));
+        assert!(empty["sessions"].as_array().unwrap().is_empty());
+        assert!(empty["memories"].as_array().unwrap().is_empty());
+        assert!(empty["rag_hits"].as_array().unwrap().is_empty());
+        assert!(empty["graph_entities"].as_array().unwrap().is_empty());
+        assert_eq!(empty["packed_context"]["chunks_included"], 0);
+        assert_eq!(empty["packed_context"]["text"], "");
+
+        let blank_scopes = vec![String::new(), "   \t ".to_string()];
+        let blank =
+            unified_search_scoped(&paths, "PanyaForge", 0, Some(blank_scopes.as_slice())).unwrap();
+        assert_eq!(blank["limit"], 1);
+        assert_eq!(blank["total_hits"], 0);
+        assert!(blank["sessions"].as_array().unwrap().is_empty());
+        assert!(blank["memories"].as_array().unwrap().is_empty());
+        assert!(blank["rag_hits"].as_array().unwrap().is_empty());
+        assert!(blank["graph_entities"].as_array().unwrap().is_empty());
+
+        let unknown_scopes = vec!["gamma".to_string()];
+        let unknown =
+            unified_search_scoped(&paths, "PanyaForge", 10, Some(unknown_scopes.as_slice()))
+                .unwrap();
+        assert_eq!(unknown["total_hits"], 0);
+        assert_eq!(unknown["scopes"], serde_json::json!(["gamma"]));
+        assert!(unknown["sessions"].as_array().unwrap().is_empty());
+        assert!(unknown["memories"].as_array().unwrap().is_empty());
+        assert!(unknown["rag_hits"].as_array().unwrap().is_empty());
+        assert!(unknown["graph_entities"].as_array().unwrap().is_empty());
+        assert_eq!(unknown["packed_context"]["chunks_included"], 0);
+
+        let alpha_scopes = vec!["alpha".to_string()];
+        let blank_query =
+            unified_search_scoped(&paths, " \u{200B}\u{FEFF} ", 5, Some(alpha_scopes.as_slice()))
+                .unwrap();
+        assert_eq!(blank_query["total_hits"], 0);
+        assert_eq!(blank_query["scopes"], serde_json::json!(["alpha"]));
+        assert!(blank_query["sessions"].as_array().unwrap().is_empty());
     }
 }

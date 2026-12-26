@@ -2,7 +2,7 @@
 //!
 //! Exposes `/mcp` and `/mcp/info` over Axum 0.7 supporting:
 //! - `POST /mcp`: JSON-RPC 2.0 single and batch requests (up to 32), delegated to
-//!   [`crate::mcp::handle_request`] on Tokio's blocking pool with non-interactive browser handling.
+//!   [`crate::mcp::handle_request_with_auth`] on Tokio's blocking pool with non-interactive browser handling.
 //!   Defaults to `application/json` and streams `text/event-stream` when requested via `Accept`.
 //! - `GET /mcp`: Server-Sent Events (`text/event-stream`) notification stream with initial
 //!   `endpoint` / `ready` events and periodic keep-alive comments.
@@ -10,8 +10,9 @@
 //! - `OPTIONS /mcp`: CORS preflight for validated localhost origins.
 //! - `GET /mcp/info`: JSON discovery metadata, active session count, and live operational metrics.
 //!
-//! Enforces strict localhost / missing `Origin` validation on all `/mcp` methods to prevent
-//! DNS rebinding and cross-origin CSRF from untrusted browser origins.
+//! Enforces strict localhost / missing `Origin` validation and optional Scoped Bearer Auth
+//! (`Authorization: Bearer ...`) on all `/mcp` methods to prevent DNS rebinding, cross-origin
+//! CSRF, and cross-token session hijacking while keeping localhost open mode backward compatible.
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -33,6 +34,9 @@ use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt as _;
 use uuid::Uuid;
 
+use crate::brain::tokens::{
+    authenticate_request, master_token_from_env, record_token_usage, AuthContext,
+};
 use crate::config::StorePaths;
 use crate::server::is_allowed_localhost_origin;
 
@@ -44,7 +48,8 @@ pub const MCP_PROTOCOL_VERSION_HEADER: &str = "mcp-protocol-version";
 
 const DEFAULT_HTTP_PROTOCOL_VERSION: &str = "2025-03-26";
 const CORS_ALLOW_METHODS: &str = "GET, POST, DELETE, OPTIONS";
-const CORS_ALLOW_HEADERS: &str = "Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version";
+const CORS_ALLOW_HEADERS: &str =
+    "Content-Type, Accept, Authorization, Mcp-Session-Id, MCP-Protocol-Version";
 const CORS_EXPOSE_HEADERS: &str = "Mcp-Session-Id, MCP-Protocol-Version";
 const MAX_SESSIONS: usize = 256;
 const SESSION_IDLE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -58,6 +63,7 @@ const ERR_PARSE_ERROR: i64 = -32700;
 const ERR_INVALID_REQUEST: i64 = -32600;
 const ERR_INVALID_PARAMS: i64 = -32602;
 const ERR_INTERNAL_ERROR: i64 = -32603;
+const ERR_UNAUTHORIZED: i64 = -32001;
 
 static SESSION_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -71,6 +77,24 @@ struct McpSession {
     last_seen: Instant,
     last_seq: u64,
     opened_once: bool,
+    auth: AuthContext,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SessionLookup {
+    Found {
+        protocol_version: String,
+        opened_once: bool,
+    },
+    NotFound,
+    AuthMismatch,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionRemoval {
+    Removed,
+    NotFound,
+    AuthMismatch,
 }
 
 /// Shared state for the Streamable HTTP MCP transport.
@@ -151,7 +175,12 @@ impl McpHttpState {
         Self::evict_expired_in_map(&mut sessions, Instant::now(), max_idle)
     }
 
-    async fn create_session(&self, protocol_version: String, opened_once: bool) -> String {
+    async fn create_session(
+        &self,
+        protocol_version: String,
+        opened_once: bool,
+        auth: AuthContext,
+    ) -> String {
         let session_id = Uuid::new_v4().to_string();
         let now = Instant::now();
         let seq = next_session_seq();
@@ -178,12 +207,13 @@ impl McpHttpState {
                 last_seen: now,
                 last_seq: seq,
                 opened_once,
+                auth,
             },
         );
         session_id
     }
 
-    async fn touch_session(&self, session_id: &str) -> Option<(String, bool)> {
+    async fn touch_session(&self, session_id: &str, auth: &AuthContext) -> SessionLookup {
         let mut sessions = self.sessions.write().await;
         let now = Instant::now();
         if sessions
@@ -191,26 +221,53 @@ impl McpHttpState {
             .is_some_and(|s| now.saturating_duration_since(s.last_seen) >= SESSION_IDLE_TTL)
         {
             sessions.remove(session_id);
-            return None;
+            return SessionLookup::NotFound;
         }
-        let session = sessions.get_mut(session_id)?;
+        let Some(session) = sessions.get_mut(session_id) else {
+            return SessionLookup::NotFound;
+        };
+        if session.auth != *auth {
+            return SessionLookup::AuthMismatch;
+        }
         session.last_seen = now;
         session.last_seq = next_session_seq();
-        Some((session.protocol_version.clone(), session.opened_once))
-    }
-
-    async fn update_session_opened(&self, session_id: &str, opened_once: bool) {
-        let mut sessions = self.sessions.write().await;
-        if let Some(session) = sessions.get_mut(session_id) {
-            session.opened_once = opened_once;
-            session.last_seen = Instant::now();
-            session.last_seq = next_session_seq();
+        SessionLookup::Found {
+            protocol_version: session.protocol_version.clone(),
+            opened_once: session.opened_once,
         }
     }
 
-    async fn remove_session(&self, session_id: &str) -> bool {
+    async fn update_session_opened(
+        &self,
+        session_id: &str,
+        opened_once: bool,
+        auth: &AuthContext,
+    ) {
         let mut sessions = self.sessions.write().await;
-        sessions.remove(session_id).is_some()
+        if let Some(session) = sessions.get_mut(session_id) {
+            if session.auth == *auth {
+                session.opened_once = opened_once;
+                session.last_seen = Instant::now();
+                session.last_seq = next_session_seq();
+            }
+        }
+    }
+
+    async fn remove_session(&self, session_id: &str, auth: &AuthContext) -> SessionRemoval {
+        let mut sessions = self.sessions.write().await;
+        let now = Instant::now();
+        let Some(session) = sessions.get(session_id) else {
+            return SessionRemoval::NotFound;
+        };
+        if now.saturating_duration_since(session.last_seen) >= SESSION_IDLE_TTL {
+            sessions.remove(session_id);
+            return SessionRemoval::NotFound;
+        }
+        if session.auth != *auth {
+            return SessionRemoval::AuthMismatch;
+        }
+        sessions.remove(session_id);
+        SessionRemoval::Removed
     }
 
     async fn active_session_count(&self) -> usize {
@@ -462,6 +519,79 @@ fn jsonrpc_error_response(
     resp
 }
 
+fn unauthorized_response(message: impl Into<String>, protocol_version: &str) -> Response {
+    let redacted = crate::redact::redact(&message.into());
+    let mut resp = (
+        StatusCode::UNAUTHORIZED,
+        Json(jsonrpc_error_value(Value::Null, ERR_UNAUTHORIZED, redacted)),
+    )
+        .into_response();
+    resp.headers_mut()
+        .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+    attach_mcp_headers(&mut resp, None, protocol_version);
+    resp
+}
+
+fn session_auth_mismatch_response(protocol_version: &str) -> Response {
+    jsonrpc_error_response(
+        StatusCode::FORBIDDEN,
+        ERR_UNAUTHORIZED,
+        "Forbidden: MCP session is bound to a different authentication context",
+        None,
+        protocol_version,
+    )
+}
+
+async fn authenticate_http_request(
+    paths: &StorePaths,
+    headers: &HeaderMap,
+    protocol_version: &str,
+) -> Result<AuthContext, Response> {
+    let mut auth_values = headers.get_all(header::AUTHORIZATION).iter();
+    let auth_header = match auth_values.next() {
+        None => None,
+        Some(raw) => {
+            if auth_values.next().is_some() {
+                return Err(unauthorized_response(
+                    "Unauthorized: multiple Authorization headers are not allowed",
+                    protocol_version,
+                ));
+            }
+            match raw.to_str() {
+                Ok(s) => Some(s.to_string()),
+                Err(_) => {
+                    return Err(unauthorized_response(
+                        "Unauthorized: Authorization header must be valid ASCII",
+                        protocol_version,
+                    ));
+                }
+            }
+        }
+    };
+
+    let paths_clone = paths.clone();
+    let auth_res = tokio::task::spawn_blocking(move || {
+        let auth = authenticate_request(&paths_clone, auth_header.as_deref(), false)?;
+        if let AuthContext::Guest { token_id, .. } = &auth {
+            let _ = record_token_usage(&paths_clone, token_id);
+        }
+        Ok::<AuthContext, anyhow::Error>(auth)
+    })
+    .await;
+
+    match auth_res {
+        Ok(Ok(auth)) => Ok(auth),
+        Ok(Err(err)) => Err(unauthorized_response(
+            format!("Unauthorized: {err}"),
+            protocol_version,
+        )),
+        Err(_) => Err(unauthorized_response(
+            "Unauthorized: authentication check failed",
+            protocol_version,
+        )),
+    }
+}
+
 fn is_initialize_request(val: &Value) -> bool {
     val.as_object().is_some_and(|obj| {
         obj.contains_key("id") && obj.get("method").and_then(Value::as_str) == Some("initialize")
@@ -530,6 +660,17 @@ async fn handle_mcp_info(State(state): State<McpHttpState>, headers: HeaderMap) 
 
     let active_sessions = state.active_session_count().await;
     let metrics = state.metrics_json();
+    let tools_count = crate::mcp::tools_list().as_array().map_or(0, Vec::len);
+    let resources_count = crate::mcp_resources::resources_list()
+        .get("resources")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let prompts_count = crate::mcp_prompts::prompts_list()
+        .get("prompts")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let auth_required = master_token_from_env().is_some();
+
     let mut resp = (
         StatusCode::OK,
         Json(json!({
@@ -539,6 +680,10 @@ async fn handle_mcp_info(State(state): State<McpHttpState>, headers: HeaderMap) 
             "transports": ["streamable-http", "sse"],
             "supportedProtocolVersions": ["2025-03-26", "2024-11-05"],
             "activeSessions": active_sessions,
+            "toolsCount": tools_count,
+            "resourcesCount": resources_count,
+            "promptsCount": prompts_count,
+            "auth_required": auth_required,
             "metrics": metrics,
             "capabilities": [
                 "tools",
@@ -547,7 +692,8 @@ async fn handle_mcp_info(State(state): State<McpHttpState>, headers: HeaderMap) 
                 "second_brain",
                 "hybrid_rag",
                 "graphrag",
-                "data_factory"
+                "data_factory",
+                "scoped_guest_tokens"
             ]
         })),
     )
@@ -593,6 +739,14 @@ async fn handle_mcp_post_inner(
         .ok()
         .flatten()
         .unwrap_or_else(|| DEFAULT_HTTP_PROTOCOL_VERSION.to_string());
+
+    let auth = match authenticate_http_request(&state.paths, &headers, &header_proto).await {
+        Ok(ctx) => ctx,
+        Err(resp) => {
+            state.record_call(None, true);
+            return resp;
+        }
+    };
 
     let incoming_session_id = match parse_session_id(&headers) {
         Ok(sid) => sid,
@@ -698,10 +852,17 @@ async fn handle_mcp_post_inner(
 
     let (validated_session_id, mut protocol_version, mut opened_once) =
         if let Some(ref sid) = incoming_session_id {
-            match state.touch_session(sid).await {
-                Some((sess_proto, sess_opened)) => (Some(sid.clone()), sess_proto, sess_opened),
-                None if has_initialize => (None, header_proto, false),
-                None => {
+            match state.touch_session(sid, &auth).await {
+                SessionLookup::Found {
+                    protocol_version: sess_proto,
+                    opened_once: sess_opened,
+                } => (Some(sid.clone()), sess_proto, sess_opened),
+                SessionLookup::AuthMismatch => {
+                    state.record_call(None, true);
+                    return session_auth_mismatch_response(&header_proto);
+                }
+                SessionLookup::NotFound if has_initialize => (None, header_proto, false),
+                SessionLookup::NotFound => {
                     state.record_call(None, true);
                     return jsonrpc_error_response(
                         StatusCode::NOT_FOUND,
@@ -717,6 +878,7 @@ async fn handle_mcp_post_inner(
         };
 
     let blocking_state = state.clone();
+    let request_auth = auth.clone();
     let blocking = tokio::task::spawn_blocking(move || {
         let mut responses = Vec::with_capacity(items.len());
         let mut initialized_ok = false;
@@ -783,11 +945,12 @@ async fn handle_mcp_post_inner(
                 continue;
             }
 
-            if let Some(resp) = crate::mcp::handle_request(
+            if let Some(resp) = crate::mcp::handle_request_with_auth(
                 &blocking_state.paths,
                 item,
                 &mut opened_once,
                 &mut on_show,
+                &request_auth,
             ) {
                 let is_error = resp.get("error").is_some_and(|e| !e.is_null());
                 blocking_state.record_call(method, is_error);
@@ -833,12 +996,12 @@ async fn handle_mcp_post_inner(
     let response_session_id = if has_initialize && initialized_ok {
         Some(
             state
-                .create_session(protocol_version.clone(), updated_opened_once)
+                .create_session(protocol_version.clone(), updated_opened_once, auth)
                 .await,
         )
     } else if let Some(sid) = validated_session_id {
         state
-            .update_session_opened(&sid, updated_opened_once)
+            .update_session_opened(&sid, updated_opened_once, &auth)
             .await;
         Some(sid)
     } else {
@@ -883,6 +1046,11 @@ async fn handle_mcp_get_inner(state: McpHttpState, headers: HeaderMap) -> Respon
         .flatten()
         .unwrap_or_else(|| DEFAULT_HTTP_PROTOCOL_VERSION.to_string());
 
+    let auth = match authenticate_http_request(&state.paths, &headers, &header_proto).await {
+        Ok(ctx) => ctx,
+        Err(resp) => return resp,
+    };
+
     let incoming_session_id = match parse_session_id(&headers) {
         Ok(sid) => sid,
         Err(err) => {
@@ -897,9 +1065,15 @@ async fn handle_mcp_get_inner(state: McpHttpState, headers: HeaderMap) -> Respon
     };
 
     let (session_id, effective_proto) = if let Some(sid) = incoming_session_id {
-        match state.touch_session(&sid).await {
-            Some((sess_proto, _)) => (Some(sid), sess_proto),
-            None => {
+        match state.touch_session(&sid, &auth).await {
+            SessionLookup::Found {
+                protocol_version: sess_proto,
+                ..
+            } => (Some(sid), sess_proto),
+            SessionLookup::AuthMismatch => {
+                return session_auth_mismatch_response(&header_proto);
+            }
+            SessionLookup::NotFound => {
                 return jsonrpc_error_response(
                     StatusCode::NOT_FOUND,
                     ERR_INVALID_REQUEST,
@@ -951,19 +1125,28 @@ async fn handle_mcp_delete(State(state): State<McpHttpState>, headers: HeaderMap
         Err(resp) => return resp,
     };
 
+    let mut resp = handle_mcp_delete_inner(state, headers).await;
+    attach_cors_headers(&mut resp, allowed_origin.as_ref(), false);
+    resp
+}
+
+async fn handle_mcp_delete_inner(state: McpHttpState, headers: HeaderMap) -> Response {
     let header_proto = parse_header_token(&headers, MCP_PROTOCOL_VERSION_HEADER)
         .ok()
         .flatten()
         .unwrap_or_else(|| DEFAULT_HTTP_PROTOCOL_VERSION.to_string());
 
-    let mut resp = match parse_session_id(&headers) {
-        Ok(Some(session_id)) => {
-            if state.remove_session(&session_id).await {
-                StatusCode::NO_CONTENT.into_response()
-            } else {
-                StatusCode::NOT_FOUND.into_response()
-            }
-        }
+    let auth = match authenticate_http_request(&state.paths, &headers, &header_proto).await {
+        Ok(ctx) => ctx,
+        Err(resp) => return resp,
+    };
+
+    match parse_session_id(&headers) {
+        Ok(Some(session_id)) => match state.remove_session(&session_id, &auth).await {
+            SessionRemoval::Removed => StatusCode::NO_CONTENT.into_response(),
+            SessionRemoval::NotFound => StatusCode::NOT_FOUND.into_response(),
+            SessionRemoval::AuthMismatch => session_auth_mismatch_response(&header_proto),
+        },
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(err) => jsonrpc_error_response(
             StatusCode::BAD_REQUEST,
@@ -972,9 +1155,7 @@ async fn handle_mcp_delete(State(state): State<McpHttpState>, headers: HeaderMap
             None,
             &header_proto,
         ),
-    };
-    attach_cors_headers(&mut resp, allowed_origin.as_ref(), false);
-    resp
+    }
 }
 
 #[cfg(test)]
@@ -1499,7 +1680,11 @@ mod tests {
 
         let mut ids = Vec::with_capacity(MAX_SESSIONS + 4);
         for _ in 0..(MAX_SESSIONS + 4) {
-            ids.push(state.create_session("2025-03-26".to_string(), false).await);
+            ids.push(
+                state
+                    .create_session("2025-03-26".to_string(), false, AuthContext::LocalOpen)
+                    .await,
+            );
         }
 
         let sessions = state.sessions.read().await;
@@ -1545,6 +1730,25 @@ mod tests {
         );
         assert_eq!(info["activeSessions"], 0);
         assert_eq!(
+            info["toolsCount"],
+            crate::mcp::tools_list().as_array().map_or(0, Vec::len)
+        );
+        assert_eq!(
+            info["resourcesCount"],
+            crate::mcp_resources::resources_list()
+                .get("resources")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len)
+        );
+        assert_eq!(
+            info["promptsCount"],
+            crate::mcp_prompts::prompts_list()
+                .get("prompts")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len)
+        );
+        assert_eq!(info["auth_required"], master_token_from_env().is_some());
+        assert_eq!(
             info["capabilities"],
             json!([
                 "tools",
@@ -1553,7 +1757,8 @@ mod tests {
                 "second_brain",
                 "hybrid_rag",
                 "graphrag",
-                "data_factory"
+                "data_factory",
+                "scoped_guest_tokens"
             ])
         );
 
@@ -1659,7 +1864,7 @@ mod tests {
                 .headers()
                 .get("access-control-allow-headers")
                 .and_then(|v| v.to_str().ok()),
-            Some("Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version")
+            Some("Content-Type, Accept, Authorization, Mcp-Session-Id, MCP-Protocol-Version")
         );
         assert_eq!(
             ok_preflight
@@ -2117,8 +2322,12 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let state = McpHttpState::new(StorePaths::from_root(tmp.path().to_path_buf()));
 
-        let s1 = state.create_session("2025-03-26".to_string(), false).await;
-        let s2 = state.create_session("2025-03-26".to_string(), false).await;
+        let s1 = state
+            .create_session("2025-03-26".to_string(), false, AuthContext::LocalOpen)
+            .await;
+        let s2 = state
+            .create_session("2025-03-26".to_string(), false, AuthContext::LocalOpen)
+            .await;
         assert_eq!(state.active_session_count().await, 2);
 
         // Fresh sessions are retained under the default 24-hour TTL.
@@ -2128,22 +2337,38 @@ mod tests {
         // Zero max_idle evicts all existing sessions.
         assert_eq!(state.evict_expired_sessions(Duration::ZERO).await, 2);
         assert_eq!(state.active_session_count().await, 0);
-        assert!(state.touch_session(&s1).await.is_none());
-        assert!(state.touch_session(&s2).await.is_none());
+        assert_eq!(
+            state.touch_session(&s1, &AuthContext::LocalOpen).await,
+            SessionLookup::NotFound
+        );
+        assert_eq!(
+            state.touch_session(&s2, &AuthContext::LocalOpen).await,
+            SessionLookup::NotFound
+        );
         assert_eq!(state.evict_expired_sessions(Duration::ZERO).await, 0);
 
         // Opportunistic eviction during create_session removes idle sessions past SESSION_IDLE_TTL.
-        let stale = state.create_session("2025-03-26".to_string(), false).await;
+        let stale = state
+            .create_session("2025-03-26".to_string(), false, AuthContext::LocalOpen)
+            .await;
         if let Some(expired_at) =
             Instant::now().checked_sub(SESSION_IDLE_TTL + Duration::from_secs(1))
         {
             if let Some(sess) = state.sessions.write().await.get_mut(&stale) {
                 sess.last_seen = expired_at;
             }
-            let fresh = state.create_session("2025-03-26".to_string(), false).await;
+            let fresh = state
+                .create_session("2025-03-26".to_string(), false, AuthContext::LocalOpen)
+                .await;
             assert_eq!(state.active_session_count().await, 1);
-            assert!(state.touch_session(&stale).await.is_none());
-            assert!(state.touch_session(&fresh).await.is_some());
+            assert_eq!(
+                state.touch_session(&stale, &AuthContext::LocalOpen).await,
+                SessionLookup::NotFound
+            );
+            assert!(matches!(
+                state.touch_session(&fresh, &AuthContext::LocalOpen).await,
+                SessionLookup::Found { .. }
+            ));
         }
     }
 
@@ -2394,13 +2619,22 @@ mod tests {
 
         let mut ids = Vec::with_capacity(MAX_SESSIONS);
         for _ in 0..MAX_SESSIONS {
-            ids.push(state.create_session("2025-03-26".to_string(), false).await);
+            ids.push(
+                state
+                    .create_session("2025-03-26".to_string(), false, AuthContext::LocalOpen)
+                    .await,
+            );
         }
         assert_eq!(state.active_session_count().await, MAX_SESSIONS);
 
         // Touch the oldest session so it becomes most recently used; next insert must evict ids[1].
-        assert!(state.touch_session(&ids[0]).await.is_some());
-        let newest = state.create_session("2025-03-26".to_string(), false).await;
+        assert!(matches!(
+            state.touch_session(&ids[0], &AuthContext::LocalOpen).await,
+            SessionLookup::Found { .. }
+        ));
+        let newest = state
+            .create_session("2025-03-26".to_string(), false, AuthContext::LocalOpen)
+            .await;
 
         {
             let sessions = state.sessions.read().await;
@@ -2423,7 +2657,9 @@ mod tests {
             if let Some(sess) = state.sessions.write().await.get_mut(&ids[10]) {
                 sess.last_seen = expired_at;
             }
-            let after_ttl = state.create_session("2025-03-26".to_string(), false).await;
+            let after_ttl = state
+                .create_session("2025-03-26".to_string(), false, AuthContext::LocalOpen)
+                .await;
             let sessions = state.sessions.read().await;
             assert_eq!(sessions.len(), MAX_SESSIONS);
             assert!(
@@ -2720,5 +2956,489 @@ mod tests {
 
         let multi_info = handle_mcp_info(State(srv.state.clone()), multi_origin).await;
         assert_eq!(multi_info.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn test_localhost_open_mode_without_auth_header() {
+        let srv = spawn_test_server().await;
+
+        // Without any master env token or Authorization header, POST/GET/DELETE /mcp work
+        // identically in localhost open mode and bind AuthContext::LocalOpen to the session.
+        let init_resp = srv
+            .client
+            .post(format!("{}/mcp", srv.base_url))
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "protocolVersion": "2025-03-26" }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(init_resp.status(), reqwest::StatusCode::OK);
+        let session_id = init_resp
+            .headers()
+            .get(MCP_SESSION_ID_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .expect("Mcp-Session-Id header")
+            .to_string();
+
+        {
+            let sessions = srv.state.sessions.read().await;
+            let session = sessions.get(&session_id).expect("stored session");
+            assert_eq!(session.auth, AuthContext::LocalOpen);
+        }
+
+        let ping_resp = srv
+            .client
+            .post(format!("{}/mcp", srv.base_url))
+            .header(MCP_SESSION_ID_HEADER, &session_id)
+            .json(&json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ping_resp.status(), reqwest::StatusCode::OK);
+        let ping_body: Value = ping_resp.json().await.unwrap();
+        assert!(ping_body["error"].is_null());
+
+        let del_resp = srv
+            .client
+            .delete(format!("{}/mcp", srv.base_url))
+            .header(MCP_SESSION_ID_HEADER, &session_id)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(del_resp.status(), reqwest::StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn test_guest_bearer_token_authenticates_scopes_post_mcp_and_blocks_hijack() {
+        use crate::brain::tokens::{create_guest_token, list_guest_tokens, TokenPermission};
+        use crate::brain::types::RememberRequest;
+
+        let srv = spawn_test_server().await;
+
+        // Seed memories in two distinct namespaces so scope isolation is observable.
+        crate::brain::remember(
+            &srv.state.paths,
+            RememberRequest {
+                content: "guest-scope-needle-allowed architecture note".to_string(),
+                title: Some("Allowed Namespace Fact".to_string()),
+                namespace: Some("allowed-ns".to_string()),
+                ..RememberRequest::default()
+            },
+        )
+        .expect("remember allowed-ns");
+        crate::brain::remember(
+            &srv.state.paths,
+            RememberRequest {
+                content: "guest-scope-needle-secret confidential note".to_string(),
+                title: Some("Secret Namespace Fact".to_string()),
+                namespace: Some("secret-ns".to_string()),
+                ..RememberRequest::default()
+            },
+        )
+        .expect("remember secret-ns");
+
+        let guest_ro = create_guest_token(
+            &srv.state.paths,
+            "mcp-http-ro-guest",
+            vec!["allowed-ns".to_string()],
+            TokenPermission::ReadOnly,
+            Some(7),
+        )
+        .expect("create guest_ro");
+        let guest_other = create_guest_token(
+            &srv.state.paths,
+            "mcp-http-other-guest",
+            vec!["other-ns".to_string()],
+            TokenPermission::ReadOnly,
+            Some(7),
+        )
+        .expect("create guest_other");
+
+        let ro_auth_header = format!("Bearer {}", guest_ro.plaintext_token);
+        let other_auth_header = format!("Bearer {}", guest_other.plaintext_token);
+
+        // 1. Initialize session with valid guest Bearer token.
+        let init_resp = srv
+            .client
+            .post(format!("{}/mcp", srv.base_url))
+            .header(reqwest::header::AUTHORIZATION, &ro_auth_header)
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "protocolVersion": "2025-03-26" }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(init_resp.status(), reqwest::StatusCode::OK);
+        let session_id = init_resp
+            .headers()
+            .get(MCP_SESSION_ID_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .expect("Mcp-Session-Id header")
+            .to_string();
+
+        // Session must bind the authenticated Guest context and record token usage.
+        {
+            let sessions = srv.state.sessions.read().await;
+            let session = sessions.get(&session_id).expect("stored guest session");
+            assert_eq!(
+                session.auth,
+                AuthContext::Guest {
+                    token_id: guest_ro.record.id.clone(),
+                    label: guest_ro.record.label.clone(),
+                    scopes: guest_ro.record.scopes.clone(),
+                    permission: TokenPermission::ReadOnly,
+                }
+            );
+        }
+        let stored_tokens = list_guest_tokens(&srv.state.paths).expect("list_guest_tokens");
+        let used_rec = stored_tokens
+            .iter()
+            .find(|r| r.id == guest_ro.record.id)
+            .expect("guest_ro record");
+        assert!(
+            used_rec.last_used_at.is_some(),
+            "record_token_usage should update last_used_at"
+        );
+
+        // 2. Scoped recall via POST /mcp returns only memories within the token's allowed scope.
+        let recall_resp = srv
+            .client
+            .post(format!("{}/mcp", srv.base_url))
+            .header(reqwest::header::AUTHORIZATION, &ro_auth_header)
+            .header(MCP_SESSION_ID_HEADER, &session_id)
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "panyaforge_brain_recall",
+                    "arguments": { "query": "guest-scope-needle", "top_k": 10 }
+                }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(recall_resp.status(), reqwest::StatusCode::OK);
+        let recall_body: Value = recall_resp.json().await.unwrap();
+        assert!(recall_body["error"].is_null(), "recall failed: {recall_body}");
+        let recall_text = recall_body["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            recall_text.contains("guest-scope-needle-allowed"),
+            "expected allowed-ns memory in scoped recall: {recall_text}"
+        );
+        assert!(
+            !recall_text.contains("guest-scope-needle-secret"),
+            "secret-ns memory must not leak to allowed-ns guest token: {recall_text}"
+        );
+
+        // 3. Read-only guest token cannot execute a write tool over POST /mcp.
+        let write_resp = srv
+            .client
+            .post(format!("{}/mcp", srv.base_url))
+            .header(reqwest::header::AUTHORIZATION, &ro_auth_header)
+            .header(MCP_SESSION_ID_HEADER, &session_id)
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "panyaforge_brain_remember",
+                    "arguments": {
+                        "content": "unauthorized write from read-only guest",
+                        "namespace": "allowed-ns"
+                    }
+                }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(write_resp.status(), reqwest::StatusCode::OK);
+        let write_body: Value = write_resp.json().await.unwrap();
+        let write_denied = write_body.get("error").is_some_and(|e| !e.is_null())
+            || write_body["result"]["isError"].as_bool() == Some(true);
+        assert!(
+            write_denied,
+            "read-only guest token must not be allowed to write: {write_body}"
+        );
+
+        // 4. Another guest token or unauthenticated caller cannot hijack or delete the session.
+        let hijack_post = srv
+            .client
+            .post(format!("{}/mcp", srv.base_url))
+            .header(reqwest::header::AUTHORIZATION, &other_auth_header)
+            .header(MCP_SESSION_ID_HEADER, &session_id)
+            .json(&json!({ "jsonrpc": "2.0", "id": 4, "method": "ping" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(hijack_post.status(), reqwest::StatusCode::FORBIDDEN);
+        let hijack_post_body: Value = hijack_post.json().await.unwrap();
+        assert_eq!(hijack_post_body["error"]["code"], ERR_UNAUTHORIZED);
+
+        let hijack_open_post = srv
+            .client
+            .post(format!("{}/mcp", srv.base_url))
+            .header(MCP_SESSION_ID_HEADER, &session_id)
+            .json(&json!({ "jsonrpc": "2.0", "id": 5, "method": "ping" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(hijack_open_post.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let hijack_get = srv
+            .client
+            .get(format!("{}/mcp", srv.base_url))
+            .header(reqwest::header::AUTHORIZATION, &other_auth_header)
+            .header(MCP_SESSION_ID_HEADER, &session_id)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(hijack_get.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let hijack_del = srv
+            .client
+            .delete(format!("{}/mcp", srv.base_url))
+            .header(reqwest::header::AUTHORIZATION, &other_auth_header)
+            .header(MCP_SESSION_ID_HEADER, &session_id)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(hijack_del.status(), reqwest::StatusCode::FORBIDDEN);
+        assert_eq!(srv.state.active_session_count().await, 1);
+
+        // 5. Original guest token can open GET /mcp SSE and terminate its own session via DELETE /mcp.
+        let ok_get = srv
+            .client
+            .get(format!("{}/mcp", srv.base_url))
+            .header(reqwest::header::AUTHORIZATION, &ro_auth_header)
+            .header(MCP_SESSION_ID_HEADER, &session_id)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_get.status(), reqwest::StatusCode::OK);
+        drop(ok_get);
+
+        let ok_del = srv
+            .client
+            .delete(format!("{}/mcp", srv.base_url))
+            .header(reqwest::header::AUTHORIZATION, &ro_auth_header)
+            .header(MCP_SESSION_ID_HEADER, &session_id)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_del.status(), reqwest::StatusCode::NO_CONTENT);
+        assert_eq!(srv.state.active_session_count().await, 0);
+    }
+
+    #[tokio::test]
+    async fn test_invalid_and_revoked_bearer_tokens_return_401_unauthorized() {
+        use crate::brain::tokens::{create_guest_token, revoke_guest_token, TokenPermission};
+
+        let srv = spawn_test_server().await;
+        let fake_token =
+            "pf_tok_0000000000000000000000000000000000000000000000000000000000000000";
+
+        // 1. Invalid bearer token and non-Bearer scheme -> 401 across POST, GET, DELETE.
+        for bad_auth in [format!("Bearer {fake_token}"), "Basic dXNlcjpwYXNz".to_string()] {
+            let post_resp = srv
+                .client
+                .post(format!("{}/mcp", srv.base_url))
+                .header(reqwest::header::AUTHORIZATION, &bad_auth)
+                .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(post_resp.status(), reqwest::StatusCode::UNAUTHORIZED);
+            assert_eq!(
+                post_resp
+                    .headers()
+                    .get(reqwest::header::WWW_AUTHENTICATE)
+                    .and_then(|v| v.to_str().ok()),
+                Some("Bearer")
+            );
+            let post_body: Value = post_resp.json().await.unwrap();
+            assert_eq!(post_body["error"]["code"], ERR_UNAUTHORIZED);
+            let post_msg = post_body["error"]["message"].as_str().unwrap_or_default();
+            assert!(
+                !post_msg.contains(fake_token),
+                "401 error message must not leak bearer secret: {post_msg}"
+            );
+
+            let get_resp = srv
+                .client
+                .get(format!("{}/mcp", srv.base_url))
+                .header(reqwest::header::AUTHORIZATION, &bad_auth)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(get_resp.status(), reqwest::StatusCode::UNAUTHORIZED);
+            assert_eq!(
+                get_resp
+                    .headers()
+                    .get(reqwest::header::WWW_AUTHENTICATE)
+                    .and_then(|v| v.to_str().ok()),
+                Some("Bearer")
+            );
+
+            let del_resp = srv
+                .client
+                .delete(format!("{}/mcp", srv.base_url))
+                .header(reqwest::header::AUTHORIZATION, &bad_auth)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(del_resp.status(), reqwest::StatusCode::UNAUTHORIZED);
+            assert_eq!(
+                del_resp
+                    .headers()
+                    .get(reqwest::header::WWW_AUTHENTICATE)
+                    .and_then(|v| v.to_str().ok()),
+                Some("Bearer")
+            );
+        }
+
+        // 2. Duplicate and non-ASCII Authorization headers -> 401 Unauthorized.
+        let mut dup_auth = HeaderMap::new();
+        dup_auth.append(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer pf_tok_first"),
+        );
+        dup_auth.append(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer pf_tok_second"),
+        );
+        let dup_resp = handle_mcp_post(
+            State(srv.state.clone()),
+            dup_auth,
+            Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#),
+        )
+        .await;
+        assert_eq!(dup_resp.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            dup_resp
+                .headers()
+                .get(header::WWW_AUTHENTICATE)
+                .and_then(|v| v.to_str().ok()),
+            Some("Bearer")
+        );
+
+        let mut non_ascii_auth = HeaderMap::new();
+        non_ascii_auth.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_bytes(b"Bearer bad\xfftoken").unwrap(),
+        );
+        let non_ascii_resp = handle_mcp_get(State(srv.state.clone()), non_ascii_auth).await;
+        assert_eq!(non_ascii_resp.status(), StatusCode::UNAUTHORIZED);
+
+        // 3. Revoked guest token is rejected immediately with 401 even for an active session.
+        let created = create_guest_token(
+            &srv.state.paths,
+            "revoke-me-http",
+            vec!["default".to_string()],
+            TokenPermission::ReadOnly,
+            Some(7),
+        )
+        .expect("create guest token");
+        let auth_val = format!("Bearer {}", created.plaintext_token);
+
+        let init_resp = srv
+            .client
+            .post(format!("{}/mcp", srv.base_url))
+            .header(reqwest::header::AUTHORIZATION, &auth_val)
+            .json(&json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "protocolVersion": "2025-03-26" }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(init_resp.status(), reqwest::StatusCode::OK);
+        let session_id = init_resp
+            .headers()
+            .get(MCP_SESSION_ID_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .expect("Mcp-Session-Id header")
+            .to_string();
+
+        assert!(revoke_guest_token(&srv.state.paths, &created.record.id).expect("revoke"));
+
+        let post_revoked = srv
+            .client
+            .post(format!("{}/mcp", srv.base_url))
+            .header(reqwest::header::AUTHORIZATION, &auth_val)
+            .header(MCP_SESSION_ID_HEADER, &session_id)
+            .json(&json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(post_revoked.status(), reqwest::StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            post_revoked
+                .headers()
+                .get(reqwest::header::WWW_AUTHENTICATE)
+                .and_then(|v| v.to_str().ok()),
+            Some("Bearer")
+        );
+        let revoked_body: Value = post_revoked.json().await.unwrap();
+        assert_eq!(revoked_body["error"]["code"], ERR_UNAUTHORIZED);
+
+        let get_revoked = srv
+            .client
+            .get(format!("{}/mcp", srv.base_url))
+            .header(reqwest::header::AUTHORIZATION, &auth_val)
+            .header(MCP_SESSION_ID_HEADER, &session_id)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(get_revoked.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        let del_revoked = srv
+            .client
+            .delete(format!("{}/mcp", srv.base_url))
+            .header(reqwest::header::AUTHORIZATION, &auth_val)
+            .header(MCP_SESSION_ID_HEADER, &session_id)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(del_revoked.status(), reqwest::StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn test_options_preflight_includes_authorization_in_allow_headers() {
+        let srv = spawn_test_server().await;
+
+        for maybe_origin in [Some("http://localhost:5173"), None] {
+            let mut req = srv
+                .client
+                .request(reqwest::Method::OPTIONS, format!("{}/mcp", srv.base_url));
+            if let Some(origin) = maybe_origin {
+                req = req.header("Origin", origin);
+            }
+            let resp = req.send().await.unwrap();
+            assert_eq!(resp.status(), reqwest::StatusCode::NO_CONTENT);
+            let allow_headers = resp
+                .headers()
+                .get("access-control-allow-headers")
+                .and_then(|v| v.to_str().ok())
+                .expect("Access-Control-Allow-Headers header");
+            assert!(
+                allow_headers
+                    .split(',')
+                    .map(str::trim)
+                    .any(|h| h == "Authorization"),
+                "expected Authorization in Access-Control-Allow-Headers, got: {allow_headers}"
+            );
+        }
     }
 }

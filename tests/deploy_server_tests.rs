@@ -1,5 +1,11 @@
+use panyaforge::brain::types::{MemoryKind, RememberRequest};
+use panyaforge::brain::{
+    create_guest_token, ingest_single_path, remember, sync_memory_to_corpus, TokenPermission,
+};
 use panyaforge::config::{clean_name, safe_join, StorePaths};
+use panyaforge::corpus::license_gate::{LicenseCheckRequest, LicenseDecision, LicenseTier};
 use panyaforge::deploy;
+use panyaforge::rag::index_brain;
 use panyaforge::server::bind_server;
 use panyaforge::types::{
     DeployArtifactPlan, DeployConfig, DeployEngine, EvalSample, FinetuneConfig, GpuDeviceInfo,
@@ -1470,7 +1476,7 @@ async fn e2e_server_mounts_capabilities_mcp_and_enforces_origin_guard() {
         .build()
         .expect("build loopback client");
 
-    // 1. GET /api/capabilities -> 200 OK with second_brain, MCP streamable HTTP path, and tools_count >= 36
+    // 1. GET /api/capabilities -> 200 OK with second_brain, MCP counts, and governance flags
     let caps_resp = client
         .get(format!("{base}/api/capabilities"))
         .send()
@@ -1486,8 +1492,23 @@ async fn e2e_server_mounts_capabilities_mcp_and_enforces_origin_guard() {
     assert_eq!(caps_json["mcp"]["streamable_http"].as_str(), Some("/mcp"));
     let tools_count = caps_json["mcp"]["tools_count"].as_u64().unwrap_or(0);
     assert!(
-        tools_count >= 36,
-        "expected mcp.tools_count >= 36, got {tools_count}"
+        tools_count >= 44,
+        "expected mcp.tools_count >= 44, got {tools_count}"
+    );
+    let resources_count = caps_json["mcp"]["resources_count"].as_u64().unwrap_or(0);
+    assert!(
+        resources_count >= 15,
+        "expected mcp.resources_count >= 15, got {resources_count}"
+    );
+    let prompts_count = caps_json["mcp"]["prompts_count"].as_u64().unwrap_or(0);
+    assert!(
+        prompts_count >= 10,
+        "expected mcp.prompts_count >= 10, got {prompts_count}"
+    );
+    assert_eq!(
+        caps_json["governance"]["scoped_guest_tokens"],
+        Value::Bool(true),
+        "expected governance.scoped_guest_tokens == true, got: {caps_json}"
     );
 
     // 2. GET /mcp/info -> 200 OK with server == "panyaforge"
@@ -1561,6 +1582,405 @@ async fn e2e_server_mounts_capabilities_mcp_and_enforces_origin_guard() {
         StatusCode::FORBIDDEN,
         "POST /v1/chat/completions with foreign Origin {foreign_origin:?} must return 403 Forbidden"
     );
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn e2e_live_server_scoped_guest_bearer_auth_and_corpus_routes() {
+    let tmp = tempdir().expect("create tempdir");
+    let paths = StorePaths::from_root(tmp.path().join("live-scoped-guest-corpus-store"));
+    paths.ensure_dirs().expect("ensure store dirs");
+
+    // 1. Seed explicit memories and markdown documents in both "alpha" and "beta" namespaces.
+    let alpha_mem = remember(
+        &paths,
+        RememberRequest {
+            content:
+                "Alpha namespace architecture decision panya_scope_probe ALPHA_ONLY_MARKER_MEM."
+                    .to_string(),
+            title: Some("Alpha Scope Architecture Memory".to_string()),
+            kind: Some(MemoryKind::Decision),
+            namespace: Some("alpha".to_string()),
+            tags: vec!["alpha".to_string(), "probe".to_string()],
+            source_agent: Some("test".to_string()),
+            ..RememberRequest::default()
+        },
+    )
+    .expect("seed alpha memory");
+    sync_memory_to_corpus(&paths, &alpha_mem).expect("sync alpha memory to corpus");
+
+    let beta_mem = remember(
+        &paths,
+        RememberRequest {
+            content:
+                "Beta confidential architecture decision panya_scope_probe BETA_RESTRICTED_MARKER_MEM."
+                    .to_string(),
+            title: Some("Beta Confidential Memory".to_string()),
+            kind: Some(MemoryKind::Decision),
+            namespace: Some("beta".to_string()),
+            tags: vec!["beta".to_string(), "probe".to_string()],
+            source_agent: Some("test".to_string()),
+            ..RememberRequest::default()
+        },
+    )
+    .expect("seed beta memory");
+    sync_memory_to_corpus(&paths, &beta_mem).expect("sync beta memory to corpus");
+
+    let docs_dir = tmp.path().join("seeded-docs");
+    fs::create_dir_all(&docs_dir).expect("create seeded docs dir");
+
+    let alpha_doc_path = docs_dir.join("alpha_guide.md");
+    fs::write(
+        &alpha_doc_path,
+        "# Alpha Guide\n\nShared query anchor panya_scope_probe with ALPHA_ONLY_MARKER_DOC deployment guide.\n",
+    )
+    .expect("write alpha_guide.md");
+    ingest_single_path(&paths, &alpha_doc_path, "alpha", false)
+        .expect("ingest alpha markdown doc");
+
+    let beta_doc_path = docs_dir.join("beta_confidential.md");
+    fs::write(
+        &beta_doc_path,
+        "# Beta Confidential Runbook\n\nShared query anchor panya_scope_probe with BETA_RESTRICTED_MARKER_DOC private notes.\n",
+    )
+    .expect("write beta_confidential.md");
+    ingest_single_path(&paths, &beta_doc_path, "beta", false)
+        .expect("ingest beta markdown doc");
+
+    index_brain(&paths).expect("build Hybrid RAG indexes for seeded scopes");
+
+    // 2. Mint a ReadOnly guest token scoped strictly to ["alpha"].
+    let guest_token = create_guest_token(
+        &paths,
+        "alpha-readonly-guest",
+        vec!["alpha".to_string()],
+        TokenPermission::ReadOnly,
+        Some(7),
+    )
+    .expect("create read-only guest token scoped to alpha");
+    let guest_bearer = format!("Bearer {}", guest_token.plaintext_token);
+    let invalid_bearer =
+        "Bearer pf_tok_invalid_000000000000000000000000000000000000000000000000000000";
+
+    // 3. Bind live Axum HTTP server on 127.0.0.1:0.
+    let (addr, listener, router) =
+        bind_server(paths, 0, Arc::new(panyaforge::ui::render_live_app))
+            .await
+            .expect("bind live Axum server on 127.0.0.1:0");
+
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("build loopback client");
+
+    // 4. Invalid Bearer token -> 401 Unauthorized on /api/brain/overview and /mcp.
+    let invalid_overview_resp = client
+        .get(format!("{base}/api/brain/overview"))
+        .header("Authorization", invalid_bearer)
+        .send()
+        .await
+        .expect("GET /api/brain/overview with invalid bearer");
+    assert_eq!(
+        invalid_overview_resp.status(),
+        StatusCode::UNAUTHORIZED,
+        "GET /api/brain/overview with invalid Bearer token must return 401 Unauthorized"
+    );
+
+    let invalid_mcp_resp = client
+        .post(format!("{base}/mcp"))
+        .header("Authorization", invalid_bearer)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {},
+        }))
+        .send()
+        .await
+        .expect("POST /mcp with invalid bearer");
+    assert_eq!(
+        invalid_mcp_resp.status(),
+        StatusCode::UNAUTHORIZED,
+        "POST /mcp with invalid Bearer token must return 401 Unauthorized"
+    );
+
+    // 5. Valid ReadOnly guest Bearer token on GET /api/brain/overview -> 200 OK with ONLY "alpha" counts.
+    let overview_resp = client
+        .get(format!("{base}/api/brain/overview"))
+        .header("Authorization", &guest_bearer)
+        .send()
+        .await
+        .expect("GET /api/brain/overview with guest bearer");
+    assert_eq!(
+        overview_resp.status(),
+        StatusCode::OK,
+        "GET /api/brain/overview with valid ReadOnly guest Bearer token must return 200 OK"
+    );
+    let overview_json: Value = overview_resp.json().await.expect("parse overview JSON");
+    assert_eq!(
+        overview_json["memories_count"].as_u64(),
+        Some(1),
+        "guest overview must count only alpha memory, got: {overview_json}"
+    );
+    assert_eq!(
+        overview_json["documents_count"].as_u64(),
+        Some(2),
+        "guest overview must count only alpha documents (1 memory doc + 1 markdown doc), got: {overview_json}"
+    );
+    assert!(
+        overview_json["chunks_count"].as_u64().unwrap_or(0) >= 2,
+        "guest overview must count alpha chunks, got: {overview_json}"
+    );
+    let namespaces: Vec<&str> = overview_json["namespaces"]
+        .as_array()
+        .expect("overview namespaces array")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(
+        namespaces,
+        vec!["alpha"],
+        "guest overview must expose only the 'alpha' namespace, got: {namespaces:?}"
+    );
+    if let Some(active_tokens) = overview_json
+        .get("active_guest_tokens_count")
+        .and_then(Value::as_u64)
+    {
+        assert_eq!(
+            active_tokens, 0,
+            "guest overview must zero governance token counters"
+        );
+    }
+
+    // 6. Valid ReadOnly guest Bearer token on POST /api/rag/query -> 200 OK, ONLY "alpha" hits, zero "beta" leakage.
+    let rag_resp = client
+        .post(format!("{base}/api/rag/query"))
+        .header("Authorization", &guest_bearer)
+        .json(&json!({
+            "query": "panya_scope_probe",
+            "mode": "hybrid",
+            "top_k": 10,
+        }))
+        .send()
+        .await
+        .expect("POST /api/rag/query with guest bearer");
+    assert_eq!(
+        rag_resp.status(),
+        StatusCode::OK,
+        "POST /api/rag/query with valid ReadOnly guest Bearer token must return 200 OK"
+    );
+    let rag_json: Value = rag_resp.json().await.expect("parse RAG query JSON");
+    let hits = rag_json["hits"].as_array().expect("RAG hits array");
+    assert!(
+        !hits.is_empty(),
+        "expected at least one alpha RAG hit for panya_scope_probe, got: {rag_json}"
+    );
+    for hit in hits {
+        assert_eq!(
+            hit["chunk"]["namespace"].as_str(),
+            Some("alpha"),
+            "guest RAG query leaked non-alpha chunk: {hit}"
+        );
+        let chunk_text = hit["chunk"]["text"].as_str().unwrap_or_default();
+        assert!(
+            !chunk_text.contains("BETA_RESTRICTED_MARKER_MEM")
+                && !chunk_text.contains("BETA_RESTRICTED_MARKER_DOC"),
+            "guest RAG hit text leaked beta content: {chunk_text}"
+        );
+    }
+    let packed_text = rag_json["packed_context"]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        packed_text.contains("ALPHA_ONLY_MARKER_MEM")
+            || packed_text.contains("ALPHA_ONLY_MARKER_DOC"),
+        "guest RAG packed_context should include alpha content, got: {packed_text}"
+    );
+    assert!(
+        !packed_text.contains("BETA_RESTRICTED_MARKER_MEM")
+            && !packed_text.contains("BETA_RESTRICTED_MARKER_DOC"),
+        "guest RAG packed_context leaked beta content: {packed_text}"
+    );
+
+    // 7. Valid ReadOnly guest Bearer token -> 403 Forbidden on POST /api/brain/remember and GET /api/brain/tokens.
+    let remember_resp = client
+        .post(format!("{base}/api/brain/remember"))
+        .header("Authorization", &guest_bearer)
+        .json(&json!({
+            "title": "Forbidden Guest Write",
+            "content": "ReadOnly guest token must be rejected on write endpoints.",
+            "namespace": "alpha",
+        }))
+        .send()
+        .await
+        .expect("POST /api/brain/remember with ReadOnly guest bearer");
+    assert_eq!(
+        remember_resp.status(),
+        StatusCode::FORBIDDEN,
+        "POST /api/brain/remember with ReadOnly guest Bearer token must return 403 Forbidden"
+    );
+
+    let tokens_resp = client
+        .get(format!("{base}/api/brain/tokens"))
+        .header("Authorization", &guest_bearer)
+        .send()
+        .await
+        .expect("GET /api/brain/tokens with ReadOnly guest bearer");
+    assert_eq!(
+        tokens_resp.status(),
+        StatusCode::FORBIDDEN,
+        "GET /api/brain/tokens with ReadOnly guest Bearer token must return 403 Forbidden"
+    );
+
+    // 8. POST /api/corpus/license-check returns accurate LicenseDecision verdicts.
+    let corpus_clean_resp = client
+        .post(format!("{base}/api/corpus/license-check"))
+        .json(&LicenseCheckRequest {
+            dataset_name: "panya/thai-open-wiki".to_string(),
+            license: "Apache-2.0".to_string(),
+            notes: None,
+            allow_share_alike: false,
+            allow_non_commercial: false,
+            target_use: "finetune_weights".to_string(),
+        })
+        .send()
+        .await
+        .expect("POST /api/corpus/license-check clean");
+    assert_eq!(
+        corpus_clean_resp.status(),
+        StatusCode::OK,
+        "POST /api/corpus/license-check (Apache-2.0) must return 200 OK"
+    );
+    let corpus_clean: LicenseDecision = corpus_clean_resp
+        .json()
+        .await
+        .expect("parse clean corpus LicenseDecision");
+    assert_eq!(corpus_clean.dataset_name, "panya/thai-open-wiki");
+    assert_eq!(corpus_clean.normalized_license, "apache-2.0");
+    assert_eq!(corpus_clean.tier, LicenseTier::FreeCommercial);
+    assert!(corpus_clean.allowed_for_training);
+    assert!(corpus_clean.allowed_for_rag);
+    assert!(!corpus_clean.distillation_taint_risk);
+    assert!(!corpus_clean.reason_en.is_empty());
+    assert!(!corpus_clean.reason_th.is_empty());
+
+    let corpus_tainted_resp = client
+        .post(format!("{base}/api/corpus/license-check"))
+        .json(&LicenseCheckRequest {
+            dataset_name: "synthetic/sharegpt-gpt4-corpus".to_string(),
+            license: "MIT".to_string(),
+            notes: Some("distilled from gpt-4 outputs under openai terms".to_string()),
+            allow_share_alike: false,
+            allow_non_commercial: false,
+            target_use: "finetune_weights".to_string(),
+        })
+        .send()
+        .await
+        .expect("POST /api/corpus/license-check tainted");
+    assert_eq!(
+        corpus_tainted_resp.status(),
+        StatusCode::OK,
+        "POST /api/corpus/license-check (tainted) must return 200 OK"
+    );
+    let corpus_tainted: LicenseDecision = corpus_tainted_resp
+        .json()
+        .await
+        .expect("parse tainted corpus LicenseDecision");
+    assert_eq!(corpus_tainted.tier, LicenseTier::Quarantined);
+    assert!(!corpus_tainted.allowed_for_training);
+    assert!(!corpus_tainted.allowed_for_rag);
+    assert!(corpus_tainted.distillation_taint_risk);
+    assert!(!corpus_tainted.reason_en.is_empty());
+    assert!(!corpus_tainted.reason_th.is_empty());
+
+    let corpus_sa_resp = client
+        .post(format!("{base}/api/corpus/license-check"))
+        .json(&LicenseCheckRequest {
+            dataset_name: "panya/thai-wikipedia-sa".to_string(),
+            license: "CC-BY-SA-4.0".to_string(),
+            notes: None,
+            allow_share_alike: false,
+            allow_non_commercial: false,
+            target_use: "finetune_weights".to_string(),
+        })
+        .send()
+        .await
+        .expect("POST /api/corpus/license-check share-alike");
+    assert_eq!(corpus_sa_resp.status(), StatusCode::OK);
+    let corpus_sa: LicenseDecision = corpus_sa_resp
+        .json()
+        .await
+        .expect("parse share-alike corpus LicenseDecision");
+    assert_eq!(corpus_sa.tier, LicenseTier::ShareAlike);
+    assert!(!corpus_sa.allowed_for_training);
+    assert!(corpus_sa.allowed_for_rag);
+    assert!(!corpus_sa.distillation_taint_risk);
+
+    // 9. POST /api/hf/license-check returns accurate LicenseDecision verdicts.
+    let hf_clean_resp = client
+        .post(format!("{base}/api/hf/license-check"))
+        .json(&json!({
+            "repo_id": "scb10x/typhoon2.1-gemma3-4b",
+            "card_license": "apache-2.0",
+            "card_tags": ["license:apache-2.0", "language:th"],
+            "allow_share_alike": false,
+            "allow_non_commercial": false,
+        }))
+        .send()
+        .await
+        .expect("POST /api/hf/license-check clean");
+    assert_eq!(
+        hf_clean_resp.status(),
+        StatusCode::OK,
+        "POST /api/hf/license-check (Apache-2.0) must return 200 OK"
+    );
+    let hf_clean: LicenseDecision = hf_clean_resp
+        .json()
+        .await
+        .expect("parse clean HF LicenseDecision");
+    assert_eq!(hf_clean.dataset_name, "scb10x/typhoon2.1-gemma3-4b");
+    assert_eq!(hf_clean.normalized_license, "apache-2.0");
+    assert_eq!(hf_clean.tier, LicenseTier::FreeCommercial);
+    assert!(hf_clean.allowed_for_training);
+    assert!(hf_clean.allowed_for_rag);
+    assert!(!hf_clean.distillation_taint_risk);
+    assert!(!hf_clean.reason_en.is_empty());
+    assert!(!hf_clean.reason_th.is_empty());
+
+    let hf_tainted_resp = client
+        .post(format!("{base}/api/hf/license-check"))
+        .json(&json!({
+            "repo_id": "community/thai-sharegpt-gpt4",
+            "card_license": "mit",
+            "card_tags": ["license:mit", "gpt-4"],
+            "allow_share_alike": true,
+            "allow_non_commercial": true,
+        }))
+        .send()
+        .await
+        .expect("POST /api/hf/license-check tainted");
+    assert_eq!(
+        hf_tainted_resp.status(),
+        StatusCode::OK,
+        "POST /api/hf/license-check (tainted) must return 200 OK"
+    );
+    let hf_tainted: LicenseDecision = hf_tainted_resp
+        .json()
+        .await
+        .expect("parse tainted HF LicenseDecision");
+    assert_eq!(hf_tainted.dataset_name, "community/thai-sharegpt-gpt4");
+    assert_eq!(hf_tainted.tier, LicenseTier::Quarantined);
+    assert!(!hf_tainted.allowed_for_training);
+    assert!(!hf_tainted.allowed_for_rag);
+    assert!(hf_tainted.distillation_taint_risk);
+    assert!(!hf_tainted.reason_en.is_empty());
+    assert!(!hf_tainted.reason_th.is_empty());
 
     server_task.abort();
 }
