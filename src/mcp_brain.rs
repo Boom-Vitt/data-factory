@@ -134,6 +134,17 @@ const DEFAULT_RAPTOR_TOP_K: usize = 6;
 const MAX_PHASE27_QUERY_CHARS: usize = 4_096;
 const MAX_PHASE27_NAMESPACE_CHARS: usize = 128;
 
+const MIN_CODE_IMPACT_MAX_HOPS: usize = 1;
+const MAX_CODE_IMPACT_MAX_HOPS: usize = 6;
+const DEFAULT_CODE_IMPACT_MAX_HOPS: usize = 3;
+const MIN_CODE_IMPACT_LIMIT: usize = 1;
+const MAX_CODE_IMPACT_LIMIT: usize = 200;
+const DEFAULT_CODE_IMPACT_LIMIT: usize = 50;
+const MAX_PHASE28_TARGET_CHARS: usize = 1_024;
+const MAX_PHASE28_REPO_DIR_BYTES: usize = 4_096;
+const MAX_PHASE28_TOPIC_CHARS: usize = 4_096;
+const MAX_PHASE28_SCOPE_CHARS: usize = 128;
+
 const BLACKBOARD_KIND_ENUM: &[&str] = &["finding", "task_claim", "warning", "artifact", "question"];
 
 const MEMORY_KIND_ENUM: &[&str] = &[
@@ -160,11 +171,11 @@ const DOC_KIND_ENUM: &[&str] = &[
     "html_page",
 ];
 
-/// Returns JSON-Schema MCP tool definitions for all 40 Universal Second Brain,
-/// Hybrid RAG, Agentic RAG, Hierarchical RAPTOR, GraphRAG, Bi-Temporal Time-Travel,
-/// Sleep Consolidation, Procedural Skill Mining, Unified Search, Governance,
-/// Multi-Agent Blackboard, Live Vault Watcher, Corpus Factory, and Brain-to-Factory
-/// Bridge tools.
+/// Returns JSON-Schema MCP tool definitions for all 42 Universal Second Brain,
+/// Hybrid RAG, Agentic RAG, Hierarchical RAPTOR, GraphRAG, Code Impact,
+/// Decision Lineage (Explain-Why), Bi-Temporal Time-Travel, Sleep Consolidation,
+/// Procedural Skill Mining, Unified Search, Governance, Multi-Agent Blackboard,
+/// Live Vault Watcher, Corpus Factory, and Brain-to-Factory Bridge tools.
 pub fn brain_tool_definitions() -> Vec<Value> {
     vec![
         json!({
@@ -1607,6 +1618,61 @@ pub fn brain_tool_definitions() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "panyaforge_code_impact",
+            "description": "Analyze multi-language (Rust/Python/TS/JS/Go) code dependencies and pre-edit blast radius (direct callers, transitive impacted files, impacted tests, routes, MCP tools, risk level) or find orphan symbols before refactoring.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["blast_radius", "orphans", "build"],
+                        "default": "blast_radius",
+                        "description": "Code impact operation: 'blast_radius' (default; compute pre-edit blast radius for target symbol/file), 'orphans' (list unreferenced orphan symbols before refactoring), or 'build' (admin-only; scan repository and persist code impact index)"
+                    },
+                    "target": {
+                        "type": "string",
+                        "description": "Target symbol name or file path for action='blast_radius' (required when action is 'blast_radius'; max 1024 chars)"
+                    },
+                    "repo_dir": {
+                        "type": "string",
+                        "description": "Optional repository root directory for action='build' (admin-only; must not contain '..' path traversal or NUL bytes; max 4096 bytes)"
+                    },
+                    "max_hops": {
+                        "type": "integer",
+                        "minimum": MIN_CODE_IMPACT_MAX_HOPS,
+                        "maximum": MAX_CODE_IMPACT_MAX_HOPS,
+                        "default": DEFAULT_CODE_IMPACT_MAX_HOPS,
+                        "description": "Maximum transitive caller/dependency hops for action='blast_radius' (clamped to 1..=6, default 3)"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": MIN_CODE_IMPACT_LIMIT,
+                        "maximum": MAX_CODE_IMPACT_LIMIT,
+                        "default": DEFAULT_CODE_IMPACT_LIMIT,
+                        "description": "Maximum orphan symbols to return for action='orphans' (clamped to 1..=200, default 50)"
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "panyaforge_explain_why",
+            "description": "Reconstruct causal decision lineage (Problem -> Evidence -> Decision -> Rejected Alternatives -> Outcome/Superseded Status) answering WHY an architecture or rule was chosen (EN + TH, strictly scoped for guest tokens).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["topic"],
+                "properties": {
+                    "topic": {
+                        "type": "string",
+                        "description": "Architecture choice, rule, module, or question to trace causal decision lineage for (supports English and Thai; max 4096 chars)"
+                    },
+                    "scope": {
+                        "type": "string",
+                        "description": "Optional namespace/scope filter (max 128 chars; for guest tokens must be within allowed_scopes)"
+                    }
+                }
+            }
+        }),
     ]
 }
 
@@ -1640,10 +1706,11 @@ fn is_mutating_brain_tool(name: &str) -> bool {
     )
 }
 
-/// Dispatches an MCP `tools/call` invocation if `name` is one of the 40
-/// Second Brain / Hybrid RAG / Agentic RAG / RAPTOR / GraphRAG / Bi-Temporal /
-/// Consolidation / Skills / Governance / Blackboard / Watcher / Corpus /
-/// Unified Search / Bridge tools, running with unrestricted local open authorization.
+/// Dispatches an MCP `tools/call` invocation if `name` is one of the 42
+/// Second Brain / Hybrid RAG / Agentic RAG / RAPTOR / GraphRAG / Code Impact /
+/// Decision Lineage (Explain-Why) / Bi-Temporal / Consolidation / Skills /
+/// Governance / Blackboard / Watcher / Corpus / Unified Search / Bridge tools,
+/// running with unrestricted local open authorization.
 ///
 /// - Returns `None` when `name` is not handled by this module.
 /// - Returns `Some(Ok(result))` formatted with standard MCP `content` + `structuredContent`.
@@ -1657,10 +1724,11 @@ pub fn try_handle_brain_tool(
     try_handle_brain_tool_scoped(paths, name, args, &AuthContext::LocalOpen)
 }
 
-/// Auth-aware scoped MCP `tools/call` dispatcher for all 40 Second Brain,
-/// Hybrid RAG, Agentic RAG, Hierarchical RAPTOR, GraphRAG, Bi-Temporal,
-/// Consolidation, Procedural Skills, Governance, Blackboard, Live Vault Watcher,
-/// Corpus Factory, Unified Search, and Bridge tools.
+/// Auth-aware scoped MCP `tools/call` dispatcher for all 42 Second Brain,
+/// Hybrid RAG, Agentic RAG, Hierarchical RAPTOR, GraphRAG, Code Impact,
+/// Decision Lineage (Explain-Why), Bi-Temporal, Consolidation, Procedural Skills,
+/// Governance, Blackboard, Live Vault Watcher, Corpus Factory, Unified Search,
+/// and Bridge tools.
 ///
 /// Enforces fail-closed guest token rules when `auth` is [`AuthContext::Guest`]:
 /// - Rejects admin-only tools (`token_manage`, `exclude`, `learn`, `review`, `backup`,
@@ -1728,6 +1796,8 @@ pub fn try_handle_brain_tool_scoped(
         "panyaforge_brain_skills" => handle_brain_skills(paths, args, auth),
         "panyaforge_rag_agentic" => handle_rag_agentic(paths, args, auth),
         "panyaforge_raptor_query" => handle_raptor_query(paths, args, auth),
+        "panyaforge_code_impact" => handle_code_impact(paths, args, auth),
+        "panyaforge_explain_why" => handle_explain_why(paths, args, auth),
         _ => return None,
     };
 
@@ -4004,6 +4074,115 @@ fn handle_raptor_query(
     }
 }
 
+fn handle_code_impact(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<Value, String> {
+    let action = match optional_string(args, "action")? {
+        Some(raw) => parse_code_impact_action(raw)?,
+        None => "blast_radius",
+    };
+
+    match action {
+        "build" => {
+            if matches!(auth, AuthContext::Guest { .. }) {
+                return Err(
+                    "forbidden: admin-only action cannot be called with a guest token".to_string(),
+                );
+            }
+            let validated_repo_dir = match optional_string(args, "repo_dir")? {
+                Some(raw) => Some(validate_repo_dir(raw)?),
+                None => None,
+            };
+            let repo_path = validated_repo_dir.as_deref().map(Path::new);
+            let index = crate::graphrag::build_and_save_code_impact(paths, repo_path)
+                .map_err(|e| format!("code impact build failed: {e}"))?;
+            let index_value = serde_json::to_value(&index)
+                .map_err(|e| format!("serialize code impact index failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "build",
+                "repo_dir": validated_repo_dir,
+                "index": index_value,
+            }))
+        }
+        "blast_radius" => {
+            let target = require_non_empty_string(args, "target")?;
+            check_max_chars(target, "target", MAX_PHASE28_TARGET_CHARS)?;
+            let max_hops = optional_usize_clamped(
+                args,
+                "max_hops",
+                DEFAULT_CODE_IMPACT_MAX_HOPS,
+                MIN_CODE_IMPACT_MAX_HOPS,
+                MAX_CODE_IMPACT_MAX_HOPS,
+            )?;
+            let report = crate::graphrag::query_code_blast_radius(paths, target, max_hops)
+                .map_err(|e| format!("code blast radius query failed: {e}"))?;
+            let report_value = serde_json::to_value(&report)
+                .map_err(|e| format!("serialize code blast radius report failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "blast_radius",
+                "target": target,
+                "max_hops": max_hops,
+                "report": report_value,
+            }))
+        }
+        "orphans" => {
+            let limit = optional_usize_clamped(
+                args,
+                "limit",
+                DEFAULT_CODE_IMPACT_LIMIT,
+                MIN_CODE_IMPACT_LIMIT,
+                MAX_CODE_IMPACT_LIMIT,
+            )?;
+            let index_opt = crate::graphrag::load_code_impact(paths)
+                .map_err(|e| format!("code impact index load failed: {e}"))?;
+            let (indexed, orphans) = match index_opt {
+                Some(index) => {
+                    let found = crate::graphrag::find_orphan_symbols(&index, limit);
+                    (true, found)
+                }
+                None => (false, Vec::new()),
+            };
+            let orphans_value = serde_json::to_value(&orphans)
+                .map_err(|e| format!("serialize orphan symbols failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "orphans",
+                "indexed": indexed,
+                "limit": limit,
+                "count": orphans.len(),
+                "orphans": orphans_value,
+            }))
+        }
+        _ => Err(format!("unknown code impact action '{action}'")),
+    }
+}
+
+fn handle_explain_why(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<Value, String> {
+    let topic = require_non_empty_string(args, "topic")?;
+    check_max_chars(topic, "topic", MAX_PHASE28_TOPIC_CHARS)?;
+    let scope = optional_string(args, "scope")?;
+    if let Some(s) = scope {
+        check_max_chars(s, "scope", MAX_PHASE28_SCOPE_CHARS)?;
+    }
+
+    if let Some(allowed) = auth.allowed_scopes() {
+        crate::brain::tokens::narrow_scopes(scope, Some(allowed))
+            .map_err(|e| format!("explain why failed: {e}"))?;
+    }
+
+    let explanation =
+        crate::graphrag::explain_decision_why_scoped(paths, topic, scope, auth.allowed_scopes())
+            .map_err(|e| format!("explain why failed: {e}"))?;
+    let value = serde_json::to_value(&explanation)
+        .map_err(|e| format!("serialize why explanation failed: {e}"))?;
+    tool_structured_result(value)
+}
+
 // ============================================================================
 // Context Packing & Redaction Helpers
 // ============================================================================
@@ -4501,6 +4680,22 @@ fn validate_output_dir(raw: &str) -> Result<String, String> {
     Ok(raw.to_string())
 }
 
+fn validate_repo_dir(raw: &str) -> Result<String, String> {
+    reject_nul_bytes(raw, "repo_dir")?;
+    if raw.len() > MAX_PHASE28_REPO_DIR_BYTES {
+        return Err(format!(
+            "argument 'repo_dir' exceeds maximum length of {MAX_PHASE28_REPO_DIR_BYTES} bytes"
+        ));
+    }
+    if Path::new(raw)
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err("argument 'repo_dir' must not contain '..' path traversal".to_string());
+    }
+    Ok(raw.to_string())
+}
+
 fn parse_memory_kind(raw: &str) -> Result<MemoryKind, String> {
     match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
         "semantic" => Ok(MemoryKind::Semantic),
@@ -4656,6 +4851,18 @@ fn parse_raptor_action(raw: &str) -> Result<&'static str, String> {
     }
 }
 
+fn parse_code_impact_action(raw: &str) -> Result<&'static str, String> {
+    match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "blast_radius" => Ok("blast_radius"),
+        "orphans" => Ok("orphans"),
+        "build" => Ok("build"),
+        _ => Err(format!(
+            "unknown code impact action '{}'; valid values: blast_radius, orphans, build",
+            crate::redact::redact(raw.trim())
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4745,7 +4952,7 @@ mod tests {
     #[test]
     fn test_brain_tool_definitions_count_uniqueness_and_schema_validity() {
         let defs = brain_tool_definitions();
-        assert_eq!(defs.len(), 40, "expected exactly 40 brain MCP tools");
+        assert_eq!(defs.len(), 42, "expected exactly 42 brain MCP tools");
 
         let expected: HashSet<&str> = [
             "panyaforge_brain_remember",
@@ -4770,6 +4977,8 @@ mod tests {
             "panyaforge_graph_communities",
             "panyaforge_graph_bridges",
             "panyaforge_graph_time_travel",
+            "panyaforge_code_impact",
+            "panyaforge_explain_why",
             "panyaforge_bridge_export_dataset",
             "panyaforge_bridge_export_mcp_sft",
             "panyaforge_bridge_eval",
@@ -9234,6 +9443,429 @@ mod tests {
             assert!(
                 cross_err.contains("forbidden"),
                 "expected forbidden scope error, got: {cross_err}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_phase28_code_impact_mcp_tool_and_guest_build_block() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        let repo_dir = dir.path().join("sample_repo");
+        fs::create_dir_all(repo_dir.join("src")).unwrap();
+        fs::write(
+            repo_dir.join("src/lib.rs"),
+            "pub fn core_helper() -> i32 { 42 }\n\
+             pub fn caller_fn() -> i32 { core_helper() }\n\
+             pub fn orphan_dead_fn() -> i32 { 0 }\n\
+             #[cfg(test)]\n\
+             mod tests {\n\
+                 use super::*;\n\
+                 #[test]\n\
+                 fn test_caller_fn() { assert_eq!(caller_fn(), 42); }\n\
+             }\n",
+        )
+        .unwrap();
+        let repo_dir_str = repo_dir.to_string_lossy().to_string();
+
+        // 1. Orphans before build returns cleanly without failing or writing to disk.
+        let empty_orphans = call_ok(
+            &paths,
+            "panyaforge_code_impact",
+            json!({ "action": "orphans" }),
+        );
+        let empty_sc = &empty_orphans["structuredContent"];
+        assert_eq!(empty_sc["action"], "orphans");
+        assert_eq!(empty_sc["indexed"], false);
+        assert_eq!(empty_sc["count"], 0);
+        assert_eq!(empty_sc["orphans"], json!([]));
+
+        // 2. Admin/local action="build" scans repo_dir and persists the code impact index.
+        let built = call_ok(
+            &paths,
+            "panyaforge_code_impact",
+            json!({
+                "action": "build",
+                "repo_dir": repo_dir_str
+            }),
+        );
+        let built_sc = &built["structuredContent"];
+        assert_eq!(built_sc["action"], "build");
+        assert_eq!(built_sc["repo_dir"], repo_dir_str);
+        assert!(built_sc["index"].is_object());
+
+        // 3. Default action ("blast_radius") computes pre-edit blast radius and clamps max_hops.
+        let blast = call_ok(
+            &paths,
+            "panyaforge_code_impact",
+            json!({
+                "target": "core_helper",
+                "max_hops": 3
+            }),
+        );
+        let blast_sc = &blast["structuredContent"];
+        assert_eq!(blast_sc["action"], "blast_radius");
+        assert_eq!(blast_sc["target"], "core_helper");
+        assert_eq!(blast_sc["max_hops"], 3);
+        assert!(blast_sc["report"].is_object());
+
+        let clamped_high = call_ok(
+            &paths,
+            "panyaforge_code_impact",
+            json!({
+                "action": "blast_radius",
+                "target": "core_helper",
+                "max_hops": 99
+            }),
+        );
+        assert_eq!(
+            clamped_high["structuredContent"]["max_hops"],
+            MAX_CODE_IMPACT_MAX_HOPS
+        );
+
+        let clamped_low = call_ok(
+            &paths,
+            "panyaforge_code_impact",
+            json!({
+                "action": "blast_radius",
+                "target": "core_helper",
+                "max_hops": 0
+            }),
+        );
+        assert_eq!(
+            clamped_low["structuredContent"]["max_hops"],
+            MIN_CODE_IMPACT_MAX_HOPS
+        );
+
+        // 4. action="orphans" returns orphan symbols after build and clamps limit.
+        let orphans = call_ok(
+            &paths,
+            "panyaforge_code_impact",
+            json!({
+                "action": "orphans",
+                "limit": 25
+            }),
+        );
+        let orphans_sc = &orphans["structuredContent"];
+        assert_eq!(orphans_sc["action"], "orphans");
+        assert_eq!(orphans_sc["indexed"], true);
+        assert_eq!(orphans_sc["limit"], 25);
+        let orphans_arr = orphans_sc["orphans"].as_array().unwrap();
+        assert_eq!(
+            orphans_sc["count"].as_u64(),
+            u64::try_from(orphans_arr.len()).ok()
+        );
+
+        // 5. Validation: missing/blank target, NUL bytes, max lengths, path traversal, bad types, redaction.
+        assert!(call_err(&paths, "panyaforge_code_impact", json!({})).contains("target"));
+        assert!(
+            call_err(&paths, "panyaforge_code_impact", json!({ "target": "   " }))
+                .contains("target")
+        );
+        assert!(call_err(
+            &paths,
+            "panyaforge_code_impact",
+            json!({ "target": "bad\0sym" }),
+        )
+        .contains("NUL"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_code_impact",
+            json!({ "action": "build\0" }),
+        )
+        .contains("NUL"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_code_impact",
+            json!({ "action": "build", "repo_dir": "/tmp/bad\0repo" }),
+        )
+        .contains("NUL"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_code_impact",
+            json!({ "action": "build", "repo_dir": "../escape" }),
+        )
+        .contains(".."));
+        assert!(call_err(
+            &paths,
+            "panyaforge_code_impact",
+            json!({ "action": "build", "repo_dir": "src/../../escape" }),
+        )
+        .contains(".."));
+        assert!(call_err(
+            &paths,
+            "panyaforge_code_impact",
+            json!({ "target": "t".repeat(MAX_PHASE28_TARGET_CHARS + 1) }),
+        )
+        .contains("maximum length"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_code_impact",
+            json!({
+                "action": "build",
+                "repo_dir": "a".repeat(MAX_PHASE28_REPO_DIR_BYTES + 1)
+            }),
+        )
+        .contains("maximum length"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_code_impact",
+            json!({ "target": "core_helper", "max_hops": -1 }),
+        )
+        .contains("non-negative integer"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_code_impact",
+            json!({ "target": "core_helper", "max_hops": "3" }),
+        )
+        .contains("integer"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_code_impact",
+            json!({ "action": "orphans", "limit": -5 }),
+        )
+        .contains("non-negative integer"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_code_impact",
+            json!({ "action": "build", "repo_dir": 123 }),
+        )
+        .contains("string"));
+
+        let fake_secret = "sk-proj-Phase28CodeImpactSecret1234567890abcd";
+        let bad_action_err = call_err(
+            &paths,
+            "panyaforge_code_impact",
+            json!({ "action": fake_secret }),
+        );
+        assert!(
+            !bad_action_err.contains(fake_secret),
+            "error must redact secrets: {bad_action_err}"
+        );
+
+        // 6. Auth: action="build" blocked for ALL guests; "blast_radius" and "orphans" are read-only safe.
+        let guest_ro = AuthContext::Guest {
+            token_id: "tok-impact-ro".to_string(),
+            label: "work-ro".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_rw = AuthContext::Guest {
+            token_id: "tok-impact-rw".to_string(),
+            label: "work-rw".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadWrite,
+        };
+
+        for guest in [&guest_ro, &guest_rw] {
+            let build_err = call_scoped_err(
+                &paths,
+                "panyaforge_code_impact",
+                json!({ "action": "build" }),
+                guest,
+            );
+            assert_eq!(
+                build_err,
+                "forbidden: admin-only action cannot be called with a guest token"
+            );
+
+            let build_with_dir_err = call_scoped_err(
+                &paths,
+                "panyaforge_code_impact",
+                json!({ "action": "build", "repo_dir": repo_dir_str }),
+                guest,
+            );
+            assert_eq!(
+                build_with_dir_err,
+                "forbidden: admin-only action cannot be called with a guest token"
+            );
+
+            let guest_blast = call_scoped_ok(
+                &paths,
+                "panyaforge_code_impact",
+                json!({ "target": "core_helper", "max_hops": 2 }),
+                guest,
+            );
+            assert_eq!(guest_blast["structuredContent"]["action"], "blast_radius");
+            assert!(guest_blast["structuredContent"]["report"].is_object());
+
+            let guest_orphans = call_scoped_ok(
+                &paths,
+                "panyaforge_code_impact",
+                json!({ "action": "orphans", "limit": 10 }),
+                guest,
+            );
+            assert_eq!(guest_orphans["structuredContent"]["action"], "orphans");
+            assert_eq!(guest_orphans["structuredContent"]["indexed"], true);
+            assert!(guest_orphans["structuredContent"]["orphans"].is_array());
+        }
+    }
+
+    #[test]
+    fn test_phase28_explain_why_mcp_tool_and_scoping() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        // Seed causal decision evidence in "work" and confidential records in "personal".
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "ADR: JSONL + Local Index over External DB",
+                "content": "Problem: External database servers broke offline local CLI usage. Decision: Use append-only JSONL + local indexes instead of MongoDB. Rejected: MongoDB due to daemon overhead.",
+                "kind": "decision",
+                "namespace": "work",
+                "tags": ["architecture", "storage"]
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Storage Benchmark Evidence",
+                "content": "Local JSONL and hybrid index achieved sub-10ms offline recall with zero background daemon dependencies.",
+                "kind": "project_fact",
+                "namespace": "work",
+                "tags": ["storage", "benchmark"]
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Personal Estate Decision",
+                "content": "PrivatePersonalWhySentinel774: Decided to store personal estate documents in an encrypted hardware safe.",
+                "kind": "decision",
+                "namespace": "personal",
+                "tags": ["private"]
+            }),
+        );
+        call_ok(&paths, "panyaforge_graph_build", json!({}));
+
+        // 1. Local/admin invocation with explicit scope (English) and default scope (Thai).
+        let en_res = call_ok(
+            &paths,
+            "panyaforge_explain_why",
+            json!({
+                "topic": "Why did we choose append-only JSONL instead of MongoDB?",
+                "scope": "work"
+            }),
+        );
+        assert!(en_res["structuredContent"].is_object());
+        assert!(!en_res["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("PrivatePersonalWhySentinel774"));
+
+        let th_res = call_ok(
+            &paths,
+            "panyaforge_explain_why",
+            json!({
+                "topic": "ทำไมถึงเลือกใช้ JSONL แทน MongoDB"
+            }),
+        );
+        assert!(th_res["structuredContent"].is_object());
+
+        // 2. Validation: missing/blank topic, NUL bytes, max lengths, bad types.
+        assert!(call_err(&paths, "panyaforge_explain_why", json!({})).contains("topic"));
+        assert!(
+            call_err(&paths, "panyaforge_explain_why", json!({ "topic": "   " })).contains("topic")
+        );
+        assert!(call_err(
+            &paths,
+            "panyaforge_explain_why",
+            json!({ "topic": "why\0jsonl" }),
+        )
+        .contains("NUL"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_explain_why",
+            json!({ "topic": "why jsonl", "scope": "work\0" }),
+        )
+        .contains("NUL"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_explain_why",
+            json!({ "topic": "q".repeat(MAX_PHASE28_TOPIC_CHARS + 1) }),
+        )
+        .contains("maximum length"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_explain_why",
+            json!({
+                "topic": "why jsonl",
+                "scope": "s".repeat(MAX_PHASE28_SCOPE_CHARS + 1)
+            }),
+        )
+        .contains("maximum length"));
+        assert!(call_err(&paths, "panyaforge_explain_why", json!({ "topic": 123 }))
+            .contains("string"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_explain_why",
+            json!({ "topic": "why jsonl", "scope": [] }),
+        )
+        .contains("string"));
+
+        // 3. Scoped guest auth: ReadOnly & ReadWrite guests allowed strictly within allowed_scopes,
+        //    never leak personal decisions, reject out-of-scope explicit scope, and redact secrets.
+        let guest_ro = AuthContext::Guest {
+            token_id: "tok-why-ro".to_string(),
+            label: "work-ro".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_rw = AuthContext::Guest {
+            token_id: "tok-why-rw".to_string(),
+            label: "work-rw".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadWrite,
+        };
+
+        for guest in [&guest_ro, &guest_rw] {
+            let scoped_default = call_scoped_ok(
+                &paths,
+                "panyaforge_explain_why",
+                json!({ "topic": "estate documents hardware safe JSONL MongoDB" }),
+                guest,
+            );
+            assert!(scoped_default["structuredContent"].is_object());
+            let default_text = scoped_default["content"][0]["text"].as_str().unwrap();
+            assert!(!default_text.contains("PrivatePersonalWhySentinel774"));
+
+            let scoped_explicit = call_scoped_ok(
+                &paths,
+                "panyaforge_explain_why",
+                json!({ "topic": "JSONL storage decision", "scope": "work" }),
+                guest,
+            );
+            assert!(scoped_explicit["structuredContent"].is_object());
+            assert!(!scoped_explicit["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("PrivatePersonalWhySentinel774"));
+
+            let cross_err = call_scoped_err(
+                &paths,
+                "panyaforge_explain_why",
+                json!({ "topic": "estate documents", "scope": "personal" }),
+                guest,
+            );
+            assert!(
+                cross_err.contains("forbidden"),
+                "expected forbidden scope error, got: {cross_err}"
+            );
+
+            let fake_secret = "sk-proj-Phase28ExplainWhySecret1234567890abcd";
+            let secret_err = call_scoped_err(
+                &paths,
+                "panyaforge_explain_why",
+                json!({ "topic": "test", "scope": fake_secret }),
+                guest,
+            );
+            assert!(
+                !secret_err.contains(fake_secret),
+                "error must redact secrets: {secret_err}"
             );
         }
     }

@@ -1,12 +1,13 @@
 //! MCP Prompts support (`prompts/list`, `prompts/get`) for PanyaForge Second Brain & GraphRAG.
 //!
-//! Exposes 12 pre-hydrated slash-prompts so any connected AI client (Claude Code, Codex,
+//! Exposes 13 pre-hydrated slash-prompts so any connected AI client (Claude Code, Codex,
 //! Cursor, Antigravity, Gemini CLI) receives live local Second Brain memories, Hybrid RAG
 //! citations, Knowledge Graph reasoning subgraphs, hardware-aware fine-tuning plans,
 //! cross-AI project handoff briefings, daily Second Brain digests, instant error-grounded
 //! debugging contexts, Obsidian Markdown knowledge synthesis notes with Mermaid visuals,
 //! scoped session-start briefings with quote-drift checks, interactive learned-rule reviews,
-//! bi-temporal belief contradiction audits, and dry-run sleep consolidation + skill reviews.
+//! bi-temporal belief contradiction audits, dry-run sleep consolidation + skill reviews,
+//! and pre-edit code blast-radius + architectural decision ("why") checklists.
 
 use crate::brain::learn::{export_drafts_review_markdown, list_pending_drafts, DraftKind};
 use crate::brain::start::{
@@ -26,7 +27,10 @@ use crate::brain::{
 use crate::bridge::datasets::recommended_paradigm;
 use crate::config::{truncate_chars, StorePaths};
 use crate::graphrag::graph::{export_subgraph_mermaid, load_graph};
-use crate::graphrag::{graph_bitemporal_report, query_graphrag, FactStatus};
+use crate::graphrag::{
+    explain_decision_why_scoped, graph_bitemporal_report, query_code_blast_radius, query_graphrag,
+    FactStatus,
+};
 use crate::hardware::detect_hardware;
 use crate::rag::query_rag;
 use crate::types::HardwareInfo;
@@ -46,6 +50,7 @@ const PROMPT_SESSION_START_BRIEFING: &str = "session-start-briefing";
 const PROMPT_REVIEW_LEARNED_RULES: &str = "review-learned-rules";
 const PROMPT_RESOLVE_BELIEF_CONTRADICTIONS: &str = "resolve-belief-contradictions";
 const PROMPT_SLEEP_CONSOLIDATION_REVIEW: &str = "sleep-consolidation-review";
+const PROMPT_PRE_EDIT_BLAST_RADIUS: &str = "pre-edit-blast-radius";
 
 const DEFAULT_BUDGET_TOKENS: usize = 2_048;
 const DEFAULT_COMPACT_PROMPT_TOKENS: usize = 600;
@@ -54,6 +59,7 @@ const MAX_BUDGET_TOKENS: usize = 32_768;
 const DEFAULT_DIGEST_LIMIT: usize = 15;
 const MIN_DIGEST_LIMIT: usize = 1;
 const MAX_DIGEST_LIMIT: usize = 50;
+const DEFAULT_BLAST_RADIUS_HOPS: usize = 3;
 
 const MAX_PINNED_BRIEFING: usize = 12;
 const MAX_TOPIC_HITS: usize = 6;
@@ -74,6 +80,9 @@ const MAX_SUPERSEDED_FACTS: usize = 20;
 const MAX_CONSOLIDATED_CARDS: usize = 12;
 const MAX_STALE_CANDIDATES: usize = 15;
 const MAX_MINED_SKILLS: usize = 10;
+const MAX_BLAST_ITEMS: usize = 20;
+const MAX_WHY_DECISIONS: usize = 10;
+const MAX_WHY_LINEAGE_LINKS: usize = 12;
 const SNIPPET_CHARS: usize = 220;
 const SHORT_SNIPPET_CHARS: usize = 140;
 
@@ -83,7 +92,7 @@ enum PromptLang {
     Th,
 }
 
-/// Return the MCP `prompts/list` payload advertising all 12 PanyaForge Second Brain &
+/// Return the MCP `prompts/list` payload advertising all 13 PanyaForge Second Brain &
 /// GraphRAG workflow prompts.
 pub fn prompts_list() -> Value {
     json!({
@@ -309,6 +318,22 @@ pub fn prompts_list() -> Value {
                         "required": false
                     }
                 ]
+            },
+            {
+                "name": PROMPT_PRE_EDIT_BLAST_RADIUS,
+                "description": "Compute a pre-edit code blast-radius report (risk level, direct callers, transitive files, impacted tests, HTTP routes, MCP tools) paired with historical architectural decisions, rejected alternatives, and pitfalls to avoid.",
+                "arguments": [
+                    {
+                        "name": "target",
+                        "description": "File path or symbol name about to be edited (e.g. 'src/mcp_prompts.rs' or 'query_graphrag')",
+                        "required": true
+                    },
+                    {
+                        "name": "lang",
+                        "description": "Prompt language: 'en' or 'th' (default: 'en', auto-detects Thai from target when omitted)",
+                        "required": false
+                    }
+                ]
             }
         ]
     })
@@ -322,7 +347,7 @@ const MAX_PROMPT_META_ARG_BYTES: usize = 256;
 fn max_arg_bytes_for_key(key: &str) -> usize {
     match key {
         "error" => MAX_PROMPT_ERROR_ARG_BYTES,
-        "namespace" | "scope" | "lang" | "mode" | "dataset_format" | "window" => {
+        "namespace" | "scope" | "lang" | "mode" | "dataset_format" | "window" | "target" => {
             MAX_PROMPT_META_ARG_BYTES
         }
         _ => MAX_PROMPT_TEXT_ARG_BYTES,
@@ -386,8 +411,9 @@ pub fn get_prompt(
         PROMPT_REVIEW_LEARNED_RULES => build_review_learned_rules(paths, args),
         PROMPT_RESOLVE_BELIEF_CONTRADICTIONS => build_resolve_belief_contradictions(paths, args),
         PROMPT_SLEEP_CONSOLIDATION_REVIEW => build_sleep_consolidation_review(paths, args),
+        PROMPT_PRE_EDIT_BLAST_RADIUS => build_pre_edit_blast_radius(paths, args),
         _ => Err(format!(
-            "unknown prompt '{name}'; available prompts: {PROMPT_SECOND_BRAIN_BRIEFING}, {PROMPT_GRAPHRAG_DEEP_DIVE}, {PROMPT_RAG_GROUNDED_ANSWER}, {PROMPT_FINETUNE_FROM_BRAIN}, {PROMPT_PROJECT_HANDOFF}, {PROMPT_DAILY_SECOND_BRAIN_DIGEST}, {PROMPT_DEBUG_WITH_BRAIN}, {PROMPT_OBSIDIAN_KNOWLEDGE_SYNTHESIS}, {PROMPT_SESSION_START_BRIEFING}, {PROMPT_REVIEW_LEARNED_RULES}, {PROMPT_RESOLVE_BELIEF_CONTRADICTIONS}, {PROMPT_SLEEP_CONSOLIDATION_REVIEW}"
+            "unknown prompt '{name}'; available prompts: {PROMPT_SECOND_BRAIN_BRIEFING}, {PROMPT_GRAPHRAG_DEEP_DIVE}, {PROMPT_RAG_GROUNDED_ANSWER}, {PROMPT_FINETUNE_FROM_BRAIN}, {PROMPT_PROJECT_HANDOFF}, {PROMPT_DAILY_SECOND_BRAIN_DIGEST}, {PROMPT_DEBUG_WITH_BRAIN}, {PROMPT_OBSIDIAN_KNOWLEDGE_SYNTHESIS}, {PROMPT_SESSION_START_BRIEFING}, {PROMPT_REVIEW_LEARNED_RULES}, {PROMPT_RESOLVE_BELIEF_CONTRADICTIONS}, {PROMPT_SLEEP_CONSOLIDATION_REVIEW}, {PROMPT_PRE_EDIT_BLAST_RADIUS}"
         )),
     };
     res.map_err(|err| crate::redact::redact(&err))
@@ -4777,6 +4803,634 @@ fn render_sleep_consolidation_review(
     out
 }
 
+// ============================================================================
+// 13. pre-edit-blast-radius
+// ============================================================================
+
+fn write_bounded_code_list(
+    out: &mut String,
+    items: &[String],
+    limit: usize,
+    checkbox: bool,
+    empty_msg: &str,
+    is_th: bool,
+) {
+    if items.is_empty() {
+        let _ = writeln!(out, "_{empty_msg}_");
+        return;
+    }
+    let prefix = if checkbox { "- [ ] " } else { "- " };
+    for item in items.iter().take(limit) {
+        let cleaned = compact_snippet(item, SHORT_SNIPPET_CHARS).replace('`', "'");
+        let _ = writeln!(out, "{prefix}`{cleaned}`");
+    }
+    if items.len() > limit {
+        let extra = items.len() - limit;
+        if is_th {
+            let _ = writeln!(
+                out,
+                "_...และอีก {extra} รายการ (แสดงสูงสุด {limit} รายการแรก)_"
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "_...and {extra} more item(s) omitted (showing first {limit})._"
+            );
+        }
+    }
+}
+
+fn build_pre_edit_blast_radius(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+) -> Result<Value, String> {
+    let target = required_str_arg(args, "target")?;
+    let lang_raw = optional_str_arg(args, "lang")?;
+    let lang = match lang_raw.as_deref() {
+        Some(raw) => parse_lang(Some(raw))?,
+        None if contains_thai(&target) => PromptLang::Th,
+        None => PromptLang::En,
+    };
+    let is_th = lang == PromptLang::Th;
+
+    let blast = query_code_blast_radius(paths, &target, DEFAULT_BLAST_RADIUS_HOPS)
+        .map_err(|e| format!("failed to compute code blast radius for '{target}': {e}"))?;
+    let why = explain_decision_why_scoped(paths, &target, None, None)
+        .map_err(|e| format!("failed to explain historical decisions for '{target}': {e}"))?;
+
+    let target_display = if blast.target.trim().is_empty() {
+        target.as_str()
+    } else {
+        blast.target.trim()
+    }
+    .replace('`', "'");
+
+    let risk_badge = if blast.risk_level.trim().is_empty() {
+        "UNKNOWN".to_string()
+    } else {
+        blast.risk_level.trim().to_ascii_uppercase()
+    };
+
+    let blast_summary = if is_th && !blast.summary_th.trim().is_empty() {
+        blast.summary_th.trim()
+    } else if !blast.summary_en.trim().is_empty() {
+        blast.summary_en.trim()
+    } else {
+        blast.summary_th.trim()
+    };
+
+    let why_answer = if is_th && !why.answer_th.trim().is_empty() {
+        why.answer_th.trim()
+    } else if !why.answer_en.trim().is_empty() {
+        why.answer_en.trim()
+    } else {
+        why.answer_th.trim()
+    };
+
+    let confidence_pct = why.confidence.clamp(0.0, 1.0) * 100.0;
+    let has_blast_signals = !blast.resolved_files.is_empty()
+        || !blast.resolved_symbols.is_empty()
+        || !blast.direct_callers.is_empty()
+        || !blast.transitive_impacted_files.is_empty()
+        || !blast.impacted_tests.is_empty()
+        || !blast.impacted_routes.is_empty()
+        || !blast.impacted_mcp_tools.is_empty();
+    let has_why_signals = !why.matched_decisions.is_empty() || !why.causal_chain.is_empty();
+
+    let mut out = String::with_capacity(3072);
+
+    if is_th {
+        let _ = writeln!(
+            out,
+            "# รายการตรวจสอบผลกระทบก่อนแก้ไขโค้ดและการตัดสินใจทางสถาปัตยกรรม (Pre-Edit Blast Radius · PanyaForge)"
+        );
+        let _ = writeln!(
+            out,
+            "- เป้าหมายที่จะแก้ไข (target): `{target_display}` (ระยะตรวจสอบสูงสุด: `{}` hops)",
+            blast.max_hops
+        );
+        let _ = writeln!(out, "- ระดับความเสี่ยง (risk level): **{risk_badge}**");
+        let _ = writeln!(
+            out,
+            "- สรุปขอบเขตผลกระทบ: ไฟล์ที่จับคู่ **{}** · สัญลักษณ์ **{}** · ผู้เรียกใช้งานโดยตรง **{}** · ไฟล์ที่ได้รับผลกระทบต่อเนื่อง **{}** · ชุดทดสอบ **{}** · HTTP routes **{}** · เครื่องมือ MCP **{}**",
+            blast.resolved_files.len(),
+            blast.resolved_symbols.len(),
+            blast.direct_callers.len(),
+            blast.transitive_impacted_files.len(),
+            blast.impacted_tests.len(),
+            blast.impacted_routes.len(),
+            blast.impacted_mcp_tools.len()
+        );
+        let _ = writeln!(
+            out,
+            "- สายการตัดสินใจ (Decision Lineage): การตัดสินใจที่เกี่ยวข้อง **{}** รายการ (ใช้งานอยู่ **{}** · ถูกแทนที่แล้ว **{}**) · ห่วงโซ่เหตุผล **{}** ขั้น · ความเชื่อมั่น **{confidence_pct:.0}%**",
+            why.matched_decisions.len(),
+            why.active_count,
+            why.superseded_count,
+            why.causal_chain.len()
+        );
+        if !blast_summary.is_empty() {
+            let _ = writeln!(out);
+            let _ = writeln!(out, "> **สรุป Blast Radius:** {}", compact_snippet(blast_summary, SNIPPET_CHARS));
+        }
+        if !why_answer.is_empty() {
+            let _ = writeln!(out, "> **สรุปเหตุผลการตัดสินใจ (Why):** {}", compact_snippet(why_answer, SNIPPET_CHARS));
+        }
+        if !has_blast_signals && !has_why_signals {
+            let _ = writeln!(out);
+            let _ = writeln!(
+                out,
+                "> ยังไม่พบข้อมูลกราฟโค้ดหรือประวัติการตัดสินใจสำหรับ `{target_display}` ในคลัง Second Brain — ให้ตรวจสอบผู้เรียกใช้งานด้วย `rg` ก่อนแก้ไข และบันทึกเหตุผลการตัดสินใจผ่าน `panyaforge_brain_remember` เมื่อแก้ไขเสร็จ"
+            );
+        }
+    } else {
+        let _ = writeln!(
+            out,
+            "# Pre-Edit Blast Radius & Decision Checklist (PanyaForge)"
+        );
+        let _ = writeln!(
+            out,
+            "- Target to edit: `{target_display}` (max hops: `{}`)",
+            blast.max_hops
+        );
+        let _ = writeln!(out, "- Risk level: **{risk_badge}**");
+        let _ = writeln!(
+            out,
+            "- Blast-radius counts: **{}** resolved files · **{}** resolved symbols · **{}** direct callers · **{}** transitive impacted files · **{}** impacted tests · **{}** HTTP routes · **{}** MCP tools",
+            blast.resolved_files.len(),
+            blast.resolved_symbols.len(),
+            blast.direct_callers.len(),
+            blast.transitive_impacted_files.len(),
+            blast.impacted_tests.len(),
+            blast.impacted_routes.len(),
+            blast.impacted_mcp_tools.len()
+        );
+        let _ = writeln!(
+            out,
+            "- Decision lineage: **{}** matched decisions (**{}** active · **{}** superseded) · **{}** causal chain links · confidence **{confidence_pct:.0}%**",
+            why.matched_decisions.len(),
+            why.active_count,
+            why.superseded_count,
+            why.causal_chain.len()
+        );
+        if !blast_summary.is_empty() {
+            let _ = writeln!(out);
+            let _ = writeln!(
+                out,
+                "> **Blast Radius Summary:** {}",
+                compact_snippet(blast_summary, SNIPPET_CHARS)
+            );
+        }
+        if !why_answer.is_empty() {
+            let _ = writeln!(
+                out,
+                "> **Architectural Why Summary:** {}",
+                compact_snippet(why_answer, SNIPPET_CHARS)
+            );
+        }
+        if !has_blast_signals && !has_why_signals {
+            let _ = writeln!(out);
+            let _ = writeln!(
+                out,
+                "> No code-graph impact edges or historical decisions were found for `{target_display}` yet. Verify callers directly via `rg` before editing and record durable decisions via `panyaforge_brain_remember`."
+            );
+        }
+    }
+
+    // Section 1: Code Blast Radius
+    let _ = writeln!(out);
+    if is_th {
+        let _ = writeln!(out, "## 1. ขอบเขตผลกระทบของโค้ด (Code Blast Radius)");
+        let _ = writeln!(out, "### ไฟล์และสัญลักษณ์ที่จับคู่ได้ (Resolved Target)");
+    } else {
+        let _ = writeln!(out, "## 1. Code Blast Radius Analysis");
+        let _ = writeln!(out, "### Resolved Files & Symbols");
+    }
+    if blast.resolved_files.is_empty() && blast.resolved_symbols.is_empty() {
+        if is_th {
+            let _ = writeln!(
+                out,
+                "_ยังไม่พบไฟล์หรือสัญลักษณ์ที่ตรงกับ `{target_display}` ในกราฟโค้ด_"
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "_No files or symbols matched `{target_display}` in the code graph yet._"
+            );
+        }
+    } else {
+        if !blast.resolved_files.is_empty() {
+            if is_th {
+                let _ = writeln!(out, "**ไฟล์:**");
+            } else {
+                let _ = writeln!(out, "**Files:**");
+            }
+            write_bounded_code_list(&mut out, &blast.resolved_files, MAX_BLAST_ITEMS, false, "", is_th);
+        }
+        if !blast.resolved_symbols.is_empty() {
+            if is_th {
+                let _ = writeln!(out, "**สัญลักษณ์:**");
+            } else {
+                let _ = writeln!(out, "**Symbols:**");
+            }
+            write_bounded_code_list(&mut out, &blast.resolved_symbols, MAX_BLAST_ITEMS, false, "", is_th);
+        }
+    }
+
+    let _ = writeln!(out);
+    if is_th {
+        let _ = writeln!(out, "### ผู้เรียกใช้งานโดยตรง (Direct Callers)");
+        write_bounded_code_list(
+            &mut out,
+            &blast.direct_callers,
+            MAX_BLAST_ITEMS,
+            false,
+            "ไม่พบผู้เรียกใช้งานโดยตรงในกราฟโค้ด",
+            true,
+        );
+    } else {
+        let _ = writeln!(out, "### Direct Callers");
+        write_bounded_code_list(
+            &mut out,
+            &blast.direct_callers,
+            MAX_BLAST_ITEMS,
+            false,
+            "No direct callers recorded in the code graph.",
+            false,
+        );
+    }
+
+    let _ = writeln!(out);
+    if is_th {
+        let _ = writeln!(
+            out,
+            "### ไฟล์ที่ได้รับผลกระทบต่อเนื่อง (Transitive Impacted Files)"
+        );
+        write_bounded_code_list(
+            &mut out,
+            &blast.transitive_impacted_files,
+            MAX_BLAST_ITEMS,
+            false,
+            "ไม่พบไฟล์ที่ได้รับผลกระทบต่อเนื่องภายในระยะ hops ที่กำหนด",
+            true,
+        );
+    } else {
+        let _ = writeln!(out, "### Transitive Impacted Files");
+        write_bounded_code_list(
+            &mut out,
+            &blast.transitive_impacted_files,
+            MAX_BLAST_ITEMS,
+            false,
+            "No transitive impacted files detected within max hops.",
+            false,
+        );
+    }
+
+    let _ = writeln!(out);
+    if is_th {
+        let _ = writeln!(out, "### ชุดทดสอบที่ต้องรัน (Impacted Tests to Run)");
+        write_bounded_code_list(
+            &mut out,
+            &blast.impacted_tests,
+            MAX_BLAST_ITEMS,
+            true,
+            "ไม่พบชุดทดสอบที่เชื่อมโยงโดยตรง — ให้รันชุดทดสอบของโมดูลที่เกี่ยวข้องและเพิ่ม regression test",
+            true,
+        );
+    } else {
+        let _ = writeln!(out, "### Impacted Tests to Run");
+        write_bounded_code_list(
+            &mut out,
+            &blast.impacted_tests,
+            MAX_BLAST_ITEMS,
+            true,
+            "No directly linked test targets found — run the owning module test suite and add a targeted regression test.",
+            false,
+        );
+    }
+
+    let _ = writeln!(out);
+    if is_th {
+        let _ = writeln!(
+            out,
+            "### ช่องทางภายนอกที่ได้รับผลกระทบ (Impacted HTTP Routes & MCP Tools)"
+        );
+        let _ = writeln!(out, "**HTTP Routes:**");
+        write_bounded_code_list(
+            &mut out,
+            &blast.impacted_routes,
+            MAX_BLAST_ITEMS,
+            false,
+            "ไม่พบ HTTP route ที่ได้รับผลกระทบ",
+            true,
+        );
+        let _ = writeln!(out, "**MCP Tools:**");
+        write_bounded_code_list(
+            &mut out,
+            &blast.impacted_mcp_tools,
+            MAX_BLAST_ITEMS,
+            false,
+            "ไม่พบเครื่องมือ MCP ที่ได้รับผลกระทบ",
+            true,
+        );
+    } else {
+        let _ = writeln!(out, "### Impacted HTTP Routes & MCP Tools");
+        let _ = writeln!(out, "**HTTP Routes:**");
+        write_bounded_code_list(
+            &mut out,
+            &blast.impacted_routes,
+            MAX_BLAST_ITEMS,
+            false,
+            "No impacted HTTP routes detected.",
+            false,
+        );
+        let _ = writeln!(out, "**MCP Tools:**");
+        write_bounded_code_list(
+            &mut out,
+            &blast.impacted_mcp_tools,
+            MAX_BLAST_ITEMS,
+            false,
+            "No impacted MCP tools detected.",
+            false,
+        );
+    }
+
+    // Section 2: Historical ADR Rationales, Rejected Alternatives & Pitfalls
+    let _ = writeln!(out);
+    if is_th {
+        let _ = writeln!(
+            out,
+            "## 2. ประวัติการตัดสินใจทางสถาปัตยกรรม ทางเลือกที่เคยปฏิเสธ และข้อควรระวัง (ADR & Pitfalls)"
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "## 2. Historical ADR Rationales, Rejected Alternatives & Pitfalls to Avoid"
+        );
+    }
+    if why.matched_decisions.is_empty() {
+        if is_th {
+            let _ = writeln!(
+                out,
+                "_ยังไม่พบประวัติการตัดสินใจ (ADR) ที่เชื่อมโยงกับ `{target_display}` ในคลัง_"
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "_No historical architectural decisions (ADRs) matched `{target_display}` yet._"
+            );
+        }
+    } else {
+        for (idx, dec) in why
+            .matched_decisions
+            .iter()
+            .take(MAX_WHY_DECISIONS)
+            .enumerate()
+        {
+            let title = if dec.title.trim().is_empty() {
+                dec.id.as_str()
+            } else {
+                dec.title.trim()
+            };
+            let status_label = if dec.status.trim().is_empty() {
+                "active"
+            } else {
+                dec.status.trim()
+            };
+            let mut header = format!(
+                "{}. **{}** _(id: `{}` · status: `{status_label}` · scope: `{}` · at: `{}`",
+                idx + 1,
+                compact_snippet(title, 90),
+                dec.id,
+                dec.scope,
+                dec.timestamp
+            );
+            if let Some(replaced_by) = dec
+                .superseded_by
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let _ = write!(header, " · superseded_by: `{replaced_by}`");
+            }
+            header.push_str(")_");
+            let _ = writeln!(out, "{header}");
+
+            let summary = compact_snippet(&dec.summary, SNIPPET_CHARS);
+            if !summary.is_empty() {
+                if is_th {
+                    let _ = writeln!(out, "   - สรุป: {summary}");
+                } else {
+                    let _ = writeln!(out, "   - Summary: {summary}");
+                }
+            }
+            if !dec.rationale.is_empty() {
+                if is_th {
+                    let _ = writeln!(out, "   - เหตุผลเบื้องหลัง (Rationales):");
+                } else {
+                    let _ = writeln!(out, "   - Rationales:");
+                }
+                for reason in dec.rationale.iter().take(6) {
+                    let s = compact_snippet(reason, SHORT_SNIPPET_CHARS);
+                    if !s.is_empty() {
+                        let _ = writeln!(out, "     - {s}");
+                    }
+                }
+            }
+            if !dec.rejected_alternatives.is_empty() {
+                if is_th {
+                    let _ = writeln!(
+                        out,
+                        "   - ทางเลือกที่เคยปฏิเสธ (ห้ามนำกลับมาใช้ซ้ำโดยไม่มีเหตุผลใหม่):"
+                    );
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "   - Rejected Alternatives (Do NOT re-introduce without new evidence):"
+                    );
+                }
+                for alt in dec.rejected_alternatives.iter().take(6) {
+                    let s = compact_snippet(alt, SHORT_SNIPPET_CHARS);
+                    if !s.is_empty() {
+                        let _ = writeln!(out, "     - {s}");
+                    }
+                }
+            }
+            if !dec.triggered_by_problems.is_empty() {
+                if is_th {
+                    let _ = writeln!(
+                        out,
+                        "   - ปัญหา/กับดักในอดีตที่ต้องหลีกเลี่ยง (Pitfalls to Avoid):"
+                    );
+                } else {
+                    let _ = writeln!(out, "   - Past Problems & Pitfalls to Avoid:");
+                }
+                for problem in dec.triggered_by_problems.iter().take(6) {
+                    let s = compact_snippet(problem, SHORT_SNIPPET_CHARS);
+                    if !s.is_empty() {
+                        let _ = writeln!(out, "     - {s}");
+                    }
+                }
+            }
+            if !dec.related_files.is_empty() {
+                let files = dec
+                    .related_files
+                    .iter()
+                    .take(8)
+                    .map(|f| compact_snippet(f, 80).replace('`', "'"))
+                    .collect::<Vec<_>>()
+                    .join("`, `");
+                if is_th {
+                    let _ = writeln!(out, "   - ไฟล์ที่เกี่ยวข้อง: `{files}`");
+                } else {
+                    let _ = writeln!(out, "   - Related files: `{files}`");
+                }
+            }
+            if let Some(quote) = dec
+                .quote
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let _ = writeln!(out, "   - Quote: \"{}\"", compact_snippet(quote, SHORT_SNIPPET_CHARS));
+            }
+        }
+        if why.matched_decisions.len() > MAX_WHY_DECISIONS {
+            let extra = why.matched_decisions.len() - MAX_WHY_DECISIONS;
+            if is_th {
+                let _ = writeln!(
+                    out,
+                    "_...และอีก {extra} การตัดสินใจ (แสดงสูงสุด {MAX_WHY_DECISIONS} รายการแรก)_"
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "_...and {extra} more decision(s) omitted (showing first {MAX_WHY_DECISIONS})._"
+                );
+            }
+        }
+    }
+
+    if !why.causal_chain.is_empty() {
+        let _ = writeln!(out);
+        if is_th {
+            let _ = writeln!(out, "### ห่วงโซ่สาเหตุและการสืบสายการตัดสินใจ (Causal Chain)");
+        } else {
+            let _ = writeln!(out, "### Decision Causal Chain");
+        }
+        for (idx, link) in why
+            .causal_chain
+            .iter()
+            .take(MAX_WHY_LINEAGE_LINKS)
+            .enumerate()
+        {
+            let detail = compact_snippet(&link.detail, SHORT_SNIPPET_CHARS);
+            let detail_suffix = if detail.is_empty() {
+                String::new()
+            } else {
+                format!(" — {detail}")
+            };
+            let _ = writeln!(
+                out,
+                "{}. [{:?}] **{}**{detail_suffix} _(source: `{}` · at: `{}`)_",
+                idx + 1,
+                link.kind,
+                compact_snippet(&link.label, 80),
+                link.source_id,
+                link.timestamp
+            );
+        }
+        if why.causal_chain.len() > MAX_WHY_LINEAGE_LINKS {
+            let extra = why.causal_chain.len() - MAX_WHY_LINEAGE_LINKS;
+            if is_th {
+                let _ = writeln!(
+                    out,
+                    "_...และอีก {extra} ขั้นในห่วงโซ่ (แสดงสูงสุด {MAX_WHY_LINEAGE_LINKS} รายการ)_"
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "_...and {extra} more causal chain link(s) omitted (showing first {MAX_WHY_LINEAGE_LINKS})._"
+                );
+            }
+        }
+    }
+
+    // Section 3: Concrete Pre-Edit Engineering Checklist
+    let _ = writeln!(out);
+    if is_th {
+        let _ = writeln!(
+            out,
+            "## 3. เช็กลิสต์วิศวกรรมก่อนแก้ไขโค้ด (Concrete Pre-Edit Engineering Checklist)"
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **1. ตรวจขอบเขตผลกระทบและระดับความเสี่ยง (`{risk_badge}`):** ตรวจทานผู้เรียกใช้งานโดยตรง **{}** รายการ และไฟล์ที่ได้รับผลกระทบต่อเนื่อง **{}** ไฟล์ ก่อนเปลี่ยน signature, ชนิดข้อมูล หรือพฤติกรรม error",
+            blast.direct_callers.len(),
+            blast.transitive_impacted_files.len()
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **2. ปกป้องสัญญาเชื่อมต่อภายนอก (API & MCP Contracts):** ตรวจสอบ HTTP routes ที่ได้รับผลกระทบ **{}** เส้นทาง และเครื่องมือ MCP **{}** รายการ เพื่อรักษาความเข้ากันได้ย้อนหลังและความถูกต้องของ schema",
+            blast.impacted_routes.len(),
+            blast.impacted_mcp_tools.len()
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **3. ยึดถือ ADR และหลีกเลี่ยงกับดักเดิม:** ทบทวนการตัดสินใจทางสถาปัตยกรรม **{}** รายการข้างต้น ห้ามนำทางเลือกที่เคยปฏิเสธกลับมาใช้โดยไม่มีเหตุผลใหม่ และป้องกันปัญหาในอดีตไม่ให้เกิดซ้ำ",
+            why.matched_decisions.len()
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **4. รันชุดทดสอบที่ได้รับผลกระทบทั้งหมด:** รันชุดทดสอบ **{}** รายการที่ระบุไว้ด้านบนพร้อม regression test สำหรับการแก้ไขใหม่ และตรวจสอบว่าไม่มีคำเตือนหรือการถดถอย",
+            blast.impacted_tests.len()
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **5. บันทึกการตัดสินใจหรือข้อควรระวังใหม่:** หากการแก้ไขนี้เปลี่ยนแนวทางสถาปัตยกรรมหรือค้นพบกับดักใหม่ ให้บันทึกกลับเข้า Second Brain ด้วย `panyaforge_brain_remember` (ระบุ `supersedes` เมื่อแทนที่การตัดสินใจเดิม และห้ามลบประวัติเก่า)"
+        );
+    } else {
+        let _ = writeln!(out, "## 3. Concrete Pre-Edit Engineering Checklist");
+        let _ = writeln!(
+            out,
+            "- [ ] **1. Verify blast-radius scope & risk level (`{risk_badge}`):** inspect all **{}** direct caller(s) and **{}** transitive impacted file(s) before changing any signature, invariant, or error behavior.",
+            blast.direct_callers.len(),
+            blast.transitive_impacted_files.len()
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **2. Protect external contracts (HTTP & MCP):** audit **{}** impacted HTTP route(s) and **{}** impacted MCP tool(s) for backward compatibility, schema stability, and error handling.",
+            blast.impacted_routes.len(),
+            blast.impacted_mcp_tools.len()
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **3. Honor historical ADRs & avoid rejected alternatives:** review all **{}** matched architectural decision(s) above, do not re-introduce previously rejected alternatives, and guard against past triggered problems/pitfalls.",
+            why.matched_decisions.len()
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **4. Run impacted tests & verification:** execute all **{}** impacted test target(s) listed above plus targeted regression tests for this change and confirm zero warnings or regressions.",
+            blast.impacted_tests.len()
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **5. Record new decisions or pitfalls:** if this edit alters an architectural trade-off or uncovers a new pitfall, persist it via `panyaforge_brain_remember` (using `supersedes` when replacing an older decision; never silently delete history)."
+        );
+    }
+
+    let description = match lang {
+        PromptLang::En => {
+            "Pre-edit code blast-radius checklist combining risk level, callers, transitive impacted files, impacted tests, HTTP routes, MCP tools, and historical ADR rationales/pitfalls"
+        }
+        PromptLang::Th => {
+            "เช็กลิสต์ตรวจสอบผลกระทบก่อนแก้ไขโค้ด รวมระดับความเสี่ยง ผู้เรียกใช้งาน ไฟล์และชุดทดสอบที่ได้รับผลกระทบ HTTP routes เครื่องมือ MCP พร้อมประวัติการตัดสินใจและข้อควรระวัง"
+        }
+    };
+
+    Ok(prompt_response(description, out))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4998,12 +5652,12 @@ mod tests {
     }
 
     #[test]
-    fn test_prompts_list_returns_all_twelve_prompts_with_schemas() {
+    fn test_prompts_list_returns_all_thirteen_prompts_with_schemas() {
         let payload = prompts_list();
         let prompts = payload["prompts"]
             .as_array()
             .expect("prompts_list must return {\"prompts\": [...]}");
-        assert_eq!(prompts.len(), 12);
+        assert_eq!(prompts.len(), 13);
 
         let names: Vec<&str> = prompts
             .iter()
@@ -5024,6 +5678,7 @@ mod tests {
                 "review-learned-rules",
                 "resolve-belief-contradictions",
                 "sleep-consolidation-review",
+                "pre-edit-blast-radius",
             ]
         );
 
@@ -5083,6 +5738,11 @@ mod tests {
         assert_eq!(
             all_arg_names("sleep-consolidation-review"),
             vec!["scope", "lang"]
+        );
+        assert_eq!(required_args("pre-edit-blast-radius"), vec!["target"]);
+        assert_eq!(
+            all_arg_names("pre-edit-blast-radius"),
+            vec!["target", "lang"]
         );
     }
 
@@ -5520,6 +6180,7 @@ mod tests {
             (PROMPT_PROJECT_HANDOFF, "namespace"),
             (PROMPT_DEBUG_WITH_BRAIN, "error"),
             (PROMPT_OBSIDIAN_KNOWLEDGE_SYNTHESIS, "topic"),
+            (PROMPT_PRE_EDIT_BLAST_RADIUS, "target"),
         ] {
             let err_missing = get_prompt(&paths, prompt_name, &Map::new()).unwrap_err();
             assert!(
@@ -5555,6 +6216,7 @@ mod tests {
         assert!(unknown.contains(PROMPT_REVIEW_LEARNED_RULES));
         assert!(unknown.contains(PROMPT_RESOLVE_BELIEF_CONTRADICTIONS));
         assert!(unknown.contains(PROMPT_SLEEP_CONSOLIDATION_REVIEW));
+        assert!(unknown.contains(PROMPT_PRE_EDIT_BLAST_RADIUS));
     }
 
     #[test]
@@ -5738,6 +6400,30 @@ mod tests {
         assert!(r12_th_text.contains("# ตรวจสอบแผนการรวมความทรงจำและสกัดทักษะ (Sleep Consolidation Review · PanyaForge)"));
         assert!(r12_th_text.contains("dry-run"));
         assert!(r12_th_text.contains("panyaforge_brain_consolidate(commit=true)"));
+
+        let r13_en = get_prompt(
+            &paths,
+            PROMPT_PRE_EDIT_BLAST_RADIUS,
+            &make_args(&[("target", json!("src/mcp_prompts.rs")), ("lang", json!("en"))]),
+        )
+        .unwrap();
+        let r13_en_text = extract_prompt_text(&r13_en);
+        assert!(r13_en_text.contains("# Pre-Edit Blast Radius & Decision Checklist (PanyaForge)"));
+        assert!(r13_en_text.contains("src/mcp_prompts.rs"));
+        assert!(r13_en_text.contains("## 3. Concrete Pre-Edit Engineering Checklist"));
+
+        let r13_th = get_prompt(
+            &paths,
+            PROMPT_PRE_EDIT_BLAST_RADIUS,
+            &make_args(&[("target", json!("src/mcp_prompts.rs")), ("lang", json!("th"))]),
+        )
+        .unwrap();
+        let r13_th_text = extract_prompt_text(&r13_th);
+        assert!(r13_th_text.contains(
+            "# รายการตรวจสอบผลกระทบก่อนแก้ไขโค้ดและการตัดสินใจทางสถาปัตยกรรม (Pre-Edit Blast Radius · PanyaForge)"
+        ));
+        assert!(r13_th_text.contains("src/mcp_prompts.rs"));
+        assert!(r13_th_text.contains("## 3. เช็กลิสต์วิศวกรรมก่อนแก้ไขโค้ด"));
     }
 
     fn write_test_drafts(paths: &StorePaths, drafts: &[LearningDraft]) {
@@ -6484,6 +7170,171 @@ mod tests {
             (
                 PROMPT_SLEEP_CONSOLIDATION_REVIEW,
                 make_args(&[("lang", json!("th\0"))]),
+            ),
+        ] {
+            let err = get_prompt(&paths, prompt_name, &args).unwrap_err();
+            assert!(err.contains("NUL"), "expected NUL rejection, got: {err}");
+        }
+    }
+
+    #[test]
+    fn test_pre_edit_blast_radius_prompt_en_th_and_safety() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        // 0. Verify max_arg_bytes_for_key enforces bounded meta limit on "target"
+        assert_eq!(max_arg_bytes_for_key("target"), MAX_PROMPT_META_ARG_BYTES);
+
+        // 1. Empty store returns graceful EN & TH checklists with untrusted-data framing
+        let empty_en = get_prompt(
+            &paths,
+            PROMPT_PRE_EDIT_BLAST_RADIUS,
+            &make_args(&[("target", json!("src/mcp_prompts.rs")), ("lang", json!("en"))]),
+        )
+        .unwrap();
+        let empty_en_text = extract_prompt_text(&empty_en);
+        assert!(empty_en_text.contains("PanyaForge Safety Notice"));
+        assert!(empty_en_text.contains("# Pre-Edit Blast Radius & Decision Checklist (PanyaForge)"));
+        assert!(empty_en_text.contains("`src/mcp_prompts.rs`"));
+        assert!(empty_en_text.contains("Risk level:"));
+        assert!(empty_en_text.contains("### Direct Callers"));
+        assert!(empty_en_text.contains("### Transitive Impacted Files"));
+        assert!(empty_en_text.contains("### Impacted Tests to Run"));
+        assert!(empty_en_text.contains("### Impacted HTTP Routes & MCP Tools"));
+        assert!(empty_en_text.contains(
+            "## 2. Historical ADR Rationales, Rejected Alternatives & Pitfalls to Avoid"
+        ));
+        assert!(empty_en_text.contains("## 3. Concrete Pre-Edit Engineering Checklist"));
+        assert!(empty_en_text.contains("- [ ] **1."));
+        assert!(empty_en_text.contains("panyaforge_brain_remember"));
+
+        let empty_th = get_prompt(
+            &paths,
+            PROMPT_PRE_EDIT_BLAST_RADIUS,
+            &make_args(&[("target", json!("src/mcp_prompts.rs")), ("lang", json!("th"))]),
+        )
+        .unwrap();
+        let empty_th_text = extract_prompt_text(&empty_th);
+        assert!(empty_th_text.contains("PanyaForge Safety Notice"));
+        assert!(empty_th_text.contains(
+            "# รายการตรวจสอบผลกระทบก่อนแก้ไขโค้ดและการตัดสินใจทางสถาปัตยกรรม (Pre-Edit Blast Radius · PanyaForge)"
+        ));
+        assert!(empty_th_text.contains("ระดับความเสี่ยง (risk level):"));
+        assert!(empty_th_text.contains("### ผู้เรียกใช้งานโดยตรง (Direct Callers)"));
+        assert!(empty_th_text.contains("### ไฟล์ที่ได้รับผลกระทบต่อเนื่อง (Transitive Impacted Files)"));
+        assert!(empty_th_text.contains("### ชุดทดสอบที่ต้องรัน (Impacted Tests to Run)"));
+        assert!(empty_th_text.contains(
+            "### ช่องทางภายนอกที่ได้รับผลกระทบ (Impacted HTTP Routes & MCP Tools)"
+        ));
+        assert!(empty_th_text.contains("## 3. เช็กลิสต์วิศวกรรมก่อนแก้ไขโค้ด"));
+
+        // 2. Seed rich store + architectural decision & pitfall with an embedded secret
+        seed_rich_store(&paths);
+        let secret_mem_key = "sk-proj-blastradiussecret1234567890abcdef";
+        let secret_target_tok = "ghp_blastsecret1234567890abcdefghijklmn";
+
+        remember(
+            &paths,
+            RememberRequest {
+                content: format!(
+                    "Chose atomic JSONL persistence in src/mcp_prompts.rs instead of SQLite because pure Rust zero-CGO builds avoid cross-compile pitfalls. Never log {secret_mem_key}."
+                ),
+                title: Some("ADR: Pure Rust atomic persistence for mcp_prompts".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("panyaforge".to_string()),
+                tags: vec!["adr".to_string(), "mcp_prompts".to_string()],
+                source_agent: Some("codex".to_string()),
+                pinned: true,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        let seeded_en = get_prompt(
+            &paths,
+            PROMPT_PRE_EDIT_BLAST_RADIUS,
+            &make_args(&[("target", json!("src/mcp_prompts.rs")), ("lang", json!("en"))]),
+        )
+        .unwrap();
+        let seeded_en_text = extract_prompt_text(&seeded_en);
+        assert!(seeded_en_text.contains("PanyaForge Safety Notice"));
+        assert!(seeded_en_text.contains("# Pre-Edit Blast Radius & Decision Checklist (PanyaForge)"));
+        assert!(seeded_en_text.contains("`src/mcp_prompts.rs`"));
+        assert!(!seeded_en_text.contains(secret_mem_key));
+
+        // Auto-detect Thai when lang is omitted and target contains Thai text
+        let auto_th = get_prompt(
+            &paths,
+            PROMPT_PRE_EDIT_BLAST_RADIUS,
+            &make_args(&[("target", json!("โรงงานปัญญา/mcp_prompts.rs"))]),
+        )
+        .unwrap();
+        assert!(extract_prompt_text(&auto_th).contains(
+            "# รายการตรวจสอบผลกระทบก่อนแก้ไขโค้ดและการตัดสินใจทางสถาปัตยกรรม (Pre-Edit Blast Radius · PanyaForge)"
+        ));
+
+        // 3. Secret redaction via prompt_response on target argument and stored memories
+        let sec_res = get_prompt(
+            &paths,
+            PROMPT_PRE_EDIT_BLAST_RADIUS,
+            &make_args(&[
+                ("target", json!(format!("src/{secret_target_tok}.rs"))),
+                ("lang", json!("en")),
+            ]),
+        )
+        .unwrap();
+        let sec_text = extract_prompt_text(&sec_res);
+        assert!(sec_text.contains("[REDACTED]"));
+        assert!(!sec_text.contains(secret_target_tok));
+        assert!(!sec_text.contains(secret_mem_key));
+
+        // 4. Required arg, length cap, invalid lang, and NUL-byte rejections
+        for bad_args in [
+            Map::new(),
+            make_args(&[("target", json!("   "))]),
+            make_args(&[("target", json!(123))]),
+        ] {
+            let err = get_prompt(&paths, PROMPT_PRE_EDIT_BLAST_RADIUS, &bad_args).unwrap_err();
+            assert!(err.contains("target"), "expected target error, got: {err}");
+        }
+
+        let oversized_target = "a".repeat(MAX_PROMPT_META_ARG_BYTES + 1);
+        let oversized_err = get_prompt(
+            &paths,
+            PROMPT_PRE_EDIT_BLAST_RADIUS,
+            &make_args(&[("target", json!(oversized_target))]),
+        )
+        .unwrap_err();
+        assert!(
+            oversized_err.contains("exceeds maximum length"),
+            "expected length cap error, got: {oversized_err}"
+        );
+
+        let bad_lang_err = get_prompt(
+            &paths,
+            PROMPT_PRE_EDIT_BLAST_RADIUS,
+            &make_args(&[
+                ("target", json!("src/mcp_prompts.rs")),
+                ("lang", json!(format!("bad-{secret_target_tok}"))),
+            ]),
+        )
+        .unwrap_err();
+        assert!(bad_lang_err.contains("invalid 'lang'"));
+        assert!(!bad_lang_err.contains(secret_target_tok));
+
+        for (prompt_name, args) in [
+            ("pre-edit-blast-radius\0bad", Map::new()),
+            (
+                PROMPT_PRE_EDIT_BLAST_RADIUS,
+                make_args(&[("target", json!("src/mcp\0prompts.rs"))]),
+            ),
+            (
+                PROMPT_PRE_EDIT_BLAST_RADIUS,
+                make_args(&[
+                    ("target", json!("src/mcp_prompts.rs")),
+                    ("lang", json!("en\0")),
+                ]),
             ),
         ] {
             let err = get_prompt(&paths, prompt_name, &args).unwrap_err();

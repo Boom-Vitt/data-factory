@@ -4144,6 +4144,232 @@ fn synthesize_mcp_remember_bucket(
 }
 
 // ============================================================================
+// 7. Causal Decision-Lineage SFT Synthesizer (`sft_chatml`)
+// ============================================================================
+
+const DECISION_LINEAGE_SYSTEM_PROMPT_EN: &str = "You are an architectural Second Brain assistant trained on the team's causal decision lineage. Explain WHY technical decisions were made, what problems triggered them, which alternatives were rejected, which files are affected, and whether a decision is still active or has been superseded.";
+const DECISION_LINEAGE_SYSTEM_PROMPT_TH: &str = "คุณคือผู้ช่วย Second Brain ด้านสถาปัตยกรรมที่เรียนรู้สายเหตุและผลของการตัดสินใจของทีม โปรดอธิบายเหตุผลเบื้องหลังการตัดสินใจ ปัญหาที่เป็นจุดเริ่มต้น ทางเลือกที่ถูกปฏิเสธ ไฟล์ที่เกี่ยวข้อง และสถานะว่าการตัดสินใจยังใช้งานอยู่หรือถูกแทนที่แล้วอย่างชัดเจน";
+
+fn clean_decision_list(items: &[String], max_chars: usize) -> Vec<String> {
+    items
+        .iter()
+        .map(|item| clean_passage(item, max_chars))
+        .filter(|item| !item.is_empty())
+        .collect()
+}
+
+fn format_bullet_section(heading: &str, items: &[String]) -> String {
+    let mut block = String::from(heading);
+    for item in items {
+        let _ = write!(block, "\n- {item}");
+    }
+    block
+}
+
+/// Synthesizes ChatML SFT training records from PanyaForge's causal decision
+/// lineage (`DecisionRecord`s), teaching a fine-tuned model WHY architectural
+/// decisions were made, what problems triggered them, what alternatives were
+/// rejected, and whether a decision was later superseded — strictly scoped for guests.
+pub fn synthesize_decision_lineage_sft(
+    paths: &StorePaths,
+    max_examples: usize,
+    allowed_scopes: Option<&[String]>,
+) -> Result<Vec<Value>> {
+    let limit = max_examples.clamp(1, 1000);
+    let decisions =
+        crate::graphrag::list_decision_timeline_scoped(paths, None, limit, allowed_scopes)?;
+    if max_examples == 0 || decisions.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let pp_cfg = PostprocessConfig {
+        paradigm: FinetuneParadigm::SftChatml,
+        ..PostprocessConfig::default()
+    };
+
+    let mut records = Vec::with_capacity(decisions.len().min(limit));
+
+    for decision in decisions.into_iter().take(limit) {
+        let summary = clean_passage(&decision.summary, ANSWER_MAX_CHARS);
+        let rationale = clean_decision_list(&decision.rationale, ANSWER_MAX_CHARS);
+        if summary.is_empty() && rationale.is_empty() {
+            continue;
+        }
+
+        let thai = decision.title.chars().any(is_thai_char)
+            || decision.summary.chars().any(is_thai_char);
+
+        let raw_title = clean_passage(&decision.title, 160);
+        let topic = if !raw_title.is_empty() {
+            raw_title
+        } else if !summary.is_empty() {
+            truncate_chars(&summary, 80)
+        } else if let Some(first_rationale) = rationale.first() {
+            truncate_chars(first_rationale, 80)
+        } else {
+            continue;
+        };
+
+        let decision_id = sanitize_and_redact_str(decision.id.trim());
+        let scope = {
+            let cleaned = sanitize_and_redact_str(decision.scope.trim());
+            if cleaned.is_empty() {
+                "default".to_string()
+            } else {
+                cleaned
+            }
+        };
+        let timestamp = sanitize_and_redact_str(decision.timestamp.trim());
+        let triggered_by = clean_decision_list(&decision.triggered_by_problems, 300);
+        let rejected = clean_decision_list(&decision.rejected_alternatives, 300);
+        let related_files = clean_decision_list(&decision.related_files, 240);
+        let superseded_by = decision
+            .superseded_by
+            .as_deref()
+            .map(|s| sanitize_and_redact_str(s.trim()))
+            .filter(|s| !s.is_empty());
+        let quote = decision
+            .quote
+            .as_deref()
+            .map(|s| clean_passage(s, 300))
+            .filter(|s| !s.is_empty());
+
+        let normalized_status = decision.status.trim().to_ascii_lowercase();
+        let status_code = if normalized_status == "superseded" || superseded_by.is_some() {
+            "superseded"
+        } else if normalized_status == "disputed" {
+            "disputed"
+        } else {
+            "active"
+        };
+
+        let system_prompt = if thai {
+            DECISION_LINEAGE_SYSTEM_PROMPT_TH
+        } else {
+            DECISION_LINEAGE_SYSTEM_PROMPT_EN
+        };
+
+        let user_prompt = if thai {
+            if scope == "default" {
+                format!(
+                    "ทำไมทีมจึงตัดสินใจด้านสถาปัตยกรรมเรื่อง \"{topic}\"? กรุณาอธิบายสรุปการตัดสินใจ เหตุผล ทางเลือกที่ถูกปฏิเสธ ไฟล์ที่เกี่ยวข้อง และสถานะว่ายังใช้งานอยู่หรือถูกแทนที่แล้ว"
+                )
+            } else {
+                format!(
+                    "ทำไมทีมจึงตัดสินใจด้านสถาปัตยกรรมเรื่อง \"{topic}\" (ขอบเขต: {scope})? กรุณาอธิบายสรุปการตัดสินใจ เหตุผล ทางเลือกที่ถูกปฏิเสธ ไฟล์ที่เกี่ยวข้อง และสถานะว่ายังใช้งานอยู่หรือถูกแทนที่แล้ว"
+                )
+            }
+        } else if scope == "default" {
+            format!(
+                "Why did the team make the architectural decision \"{topic}\"? Explain the decision summary, rationale, rejected alternatives, related files, and whether it is still active or superseded."
+            )
+        } else {
+            format!(
+                "Why did the team make the architectural decision \"{topic}\" (scope: {scope})? Explain the decision summary, rationale, rejected alternatives, related files, and whether it is still active or superseded."
+            )
+        };
+
+        let status_text = if thai {
+            match (status_code, superseded_by.as_deref()) {
+                ("superseded", Some(by)) => format!("ถูกแทนที่แล้ว (แทนที่โดย {by})"),
+                ("superseded", None) => "ถูกแทนที่แล้ว".to_string(),
+                ("disputed", _) => "ยังมีข้อโต้แย้ง (disputed)".to_string(),
+                _ => "ยังใช้งานอยู่ (active)".to_string(),
+            }
+        } else {
+            match (status_code, superseded_by.as_deref()) {
+                ("superseded", Some(by)) => format!("Superseded (replaced by {by})"),
+                ("superseded", None) => "Superseded".to_string(),
+                ("disputed", _) => "Disputed".to_string(),
+                _ => "Active".to_string(),
+            }
+        };
+
+        let mut sections: Vec<String> = Vec::new();
+        let display_summary = if summary.is_empty() {
+            topic.as_str()
+        } else {
+            summary.as_str()
+        };
+        if thai {
+            sections.push(format!("สรุปการตัดสินใจ: {display_summary}"));
+            if timestamp.is_empty() {
+                sections.push(format!("สถานะ: {status_text}"));
+            } else {
+                sections.push(format!("สถานะ: {status_text} (บันทึกเมื่อ {timestamp})"));
+            }
+            if !triggered_by.is_empty() {
+                sections.push(format_bullet_section(
+                    "ปัญหาที่เป็นจุดเริ่มต้น:",
+                    &triggered_by,
+                ));
+            }
+            if !rationale.is_empty() {
+                sections.push(format_bullet_section("เหตุผลประกอบ:", &rationale));
+            }
+            if !rejected.is_empty() {
+                sections.push(format_bullet_section("ทางเลือกที่ถูกปฏิเสธ:", &rejected));
+            }
+            if !related_files.is_empty() {
+                sections.push(format!("ไฟล์ที่เกี่ยวข้อง: {}", related_files.join(", ")));
+            }
+            if let Some(q) = &quote {
+                sections.push(format!("ข้อความอ้างอิง: \"{q}\""));
+            }
+        } else {
+            sections.push(format!("Decision: {display_summary}"));
+            if timestamp.is_empty() {
+                sections.push(format!("Status: {status_text}"));
+            } else {
+                sections.push(format!("Status: {status_text} (recorded {timestamp})"));
+            }
+            if !triggered_by.is_empty() {
+                sections.push(format_bullet_section("Triggered by:", &triggered_by));
+            }
+            if !rationale.is_empty() {
+                sections.push(format_bullet_section("Rationale:", &rationale));
+            }
+            if !rejected.is_empty() {
+                sections.push(format_bullet_section("Rejected alternatives:", &rejected));
+            }
+            if !related_files.is_empty() {
+                sections.push(format!("Related files: {}", related_files.join(", ")));
+            }
+            if let Some(q) = &quote {
+                sections.push(format!("Evidence quote: \"{q}\""));
+            }
+        }
+
+        let assistant_answer = crate::redact::redact(&sections.join("\n"));
+
+        let mut record = json!({
+            "messages": [
+                { "role": "system", "content": system_prompt },
+                { "role": "user", "content": user_prompt },
+                { "role": "assistant", "content": assistant_answer }
+            ],
+            "source": "brain_decision_lineage_sft",
+            "decision_id": decision_id,
+            "scope": scope,
+            "status": status_code,
+            "language": if thai { "th" } else { "en" },
+            "timestamp": timestamp,
+            "superseded_by": superseded_by,
+            "related_files": related_files
+        });
+
+        sanitize_and_redact_value(&mut record);
+        let outcome = validate_and_repair_record(record, &pp_cfg);
+        if let Some(mut clean_record) = outcome.record {
+            sanitize_and_redact_value(&mut clean_record);
+            records.push(clean_record);
+        }
+    }
+
+    Ok(records)
+}
+
+// ============================================================================
 // Unit Tests
 // ============================================================================
 
@@ -6051,6 +6277,229 @@ mod tests {
                 "distillation_taint_risk": false,
                 "pii_redaction_applied": true,
             })
+        );
+    }
+
+    #[test]
+    fn test_synthesize_decision_lineage_sft_en_and_thai_valid_chatml() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let old_en = crate::brain::memory::remember(
+            &paths,
+            crate::brain::types::RememberRequest {
+                title: Some("JSON Graph Snapshot Store".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("work".to_string()),
+                content: "Decided to store graph snapshots in plain JSON files instead of PostgreSQL because local offline startup needed zero external services in src/graphrag/graph.rs.".to_string(),
+                source_ref: Some("src/graphrag/graph.rs".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        crate::brain::memory::remember(
+            &paths,
+            crate::brain::types::RememberRequest {
+                title: Some("Atomic Write Snapshot Engine".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("work".to_string()),
+                content: "Decided to use atomic temp-file writes instead of direct overwrites because partial writes corrupted snapshots in src/bridge/datasets.rs (never leak sk-decisionlineage1234567890abcdef).".to_string(),
+                source_ref: Some("src/bridge/datasets.rs".to_string()),
+                supersedes: Some(old_en.id),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        crate::brain::memory::remember(
+            &paths,
+            crate::brain::types::RememberRequest {
+                title: Some("สถาปัตยกรรมระบบตัดคำภาษาไทย".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("work".to_string()),
+                content: "ตัดสินใจใช้ตัวตัดคำภาษาไทยแบบ Pure Rust แทนที่จะใช้บริการ Python เพราะลดความหน่วงและทำงานออฟไลน์ได้ในไฟล์ src/rag/tokenizer.rs".to_string(),
+                source_ref: Some("src/rag/tokenizer.rs".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let records = synthesize_decision_lineage_sft(&paths, 50, None).unwrap();
+        assert!(
+            records.len() >= 2,
+            "expected English and Thai decision-lineage ChatML records, got {}",
+            records.len()
+        );
+
+        let pp_cfg = PostprocessConfig {
+            paradigm: FinetuneParadigm::SftChatml,
+            ..PostprocessConfig::default()
+        };
+
+        let mut saw_en = false;
+        let mut saw_th = false;
+        let mut saw_superseded = false;
+
+        for rec in &records {
+            assert_value_strings_clean(rec);
+            assert!(
+                validate_and_repair_record(rec.clone(), &pp_cfg)
+                    .record
+                    .is_some(),
+                "synthesized decision-lineage record must pass SftChatml validation: {rec}"
+            );
+            assert_eq!(
+                rec["source"].as_str(),
+                Some("brain_decision_lineage_sft")
+            );
+
+            let serialized = serde_json::to_string(rec).unwrap();
+            assert!(
+                !serialized.contains("sk-decisionlineage1234567890abcdef"),
+                "raw secret must be redacted from decision-lineage SFT output"
+            );
+
+            let msgs = rec["messages"].as_array().unwrap();
+            assert_eq!(msgs.len(), 3);
+            assert_eq!(msgs[0]["role"].as_str(), Some("system"));
+            assert_eq!(msgs[1]["role"].as_str(), Some("user"));
+            assert_eq!(msgs[2]["role"].as_str(), Some("assistant"));
+
+            let system = msgs[0]["content"].as_str().unwrap();
+            let user = msgs[1]["content"].as_str().unwrap();
+            let assistant = msgs[2]["content"].as_str().unwrap();
+            assert!(!system.trim().is_empty());
+            assert!(!user.trim().is_empty());
+            assert!(!assistant.trim().is_empty());
+
+            match rec["language"].as_str() {
+                Some("en") => {
+                    assert!(assistant.contains("Decision:"));
+                    assert!(assistant.contains("Status:"));
+                    saw_en = true;
+                }
+                Some("th") => {
+                    assert!(system.chars().any(is_thai_char));
+                    assert!(user.chars().any(is_thai_char));
+                    assert!(assistant.contains("สรุปการตัดสินใจ:"));
+                    assert!(assistant.contains("สถานะ:"));
+                    saw_th = true;
+                }
+                other => panic!("unexpected language metadata: {other:?}"),
+            }
+
+            if rec["status"].as_str() == Some("superseded") {
+                assert!(
+                    assistant.contains("Superseded") || assistant.contains("ถูกแทนที่แล้ว"),
+                    "superseded record must state its superseded status in assistant content"
+                );
+                saw_superseded = true;
+            }
+        }
+
+        assert!(saw_en, "expected at least one English decision ChatML record");
+        assert!(saw_th, "expected at least one Thai decision ChatML record");
+        assert!(
+            saw_superseded,
+            "expected superseded decision record in causal lineage output"
+        );
+        assert!(
+            synthesize_decision_lineage_sft(&paths, 0, None)
+                .unwrap()
+                .is_empty(),
+            "max_examples=0 should yield zero records"
+        );
+    }
+
+    #[test]
+    fn test_synthesize_decision_lineage_sft_enforces_guest_scope_isolation() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        crate::brain::memory::remember(
+            &paths,
+            crate::brain::types::RememberRequest {
+                title: Some("Bounded Cache Eviction".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("work".to_string()),
+                content: "Decided to use a bounded LRU cache instead of an unbounded HashMap because memory grew during large ingest runs in src/rag/bm25.rs.".to_string(),
+                source_ref: Some("src/rag/bm25.rs".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        crate::brain::memory::remember(
+            &paths,
+            crate::brain::types::RememberRequest {
+                title: Some("Confidential Payroll Formula".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("secret".to_string()),
+                content: "Decided to keep executive compensation formulas private instead of publishing internally because of strict NDA compliance.".to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let work_scopes = ["work".to_string()];
+        let work_rows =
+            synthesize_decision_lineage_sft(&paths, 50, Some(work_scopes.as_slice())).unwrap();
+        assert!(
+            !work_rows.is_empty(),
+            "guest with 'work' scope should receive work decision-lineage records"
+        );
+        for row in &work_rows {
+            assert!(
+                row["scope"]
+                    .as_str()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("work")),
+                "unexpected scope leaked into guest export: {row}"
+            );
+            let serialized = serde_json::to_string(row).unwrap();
+            assert!(
+                !serialized.contains("Confidential Payroll Formula")
+                    && !serialized.contains("executive compensation"),
+                "unauthorized 'secret' decision leaked into 'work'-scoped SFT output"
+            );
+        }
+
+        let empty_scopes: &[String] = &[];
+        if let Ok(rows) = synthesize_decision_lineage_sft(&paths, 50, Some(empty_scopes)) {
+            assert!(
+                rows.is_empty(),
+                "empty allowed_scopes must fail closed with zero records"
+            );
+        }
+
+        let guest_scopes = ["guest-only".to_string()];
+        if let Ok(rows) =
+            synthesize_decision_lineage_sft(&paths, 50, Some(guest_scopes.as_slice()))
+        {
+            assert!(
+                rows.is_empty(),
+                "unrelated guest scope must not leak 'work' or 'secret' decisions"
+            );
+        }
+
+        let all_rows = synthesize_decision_lineage_sft(&paths, 50, None).unwrap();
+        assert!(
+            all_rows.iter().any(|r| {
+                r["scope"]
+                    .as_str()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("work"))
+            }),
+            "unscoped synthesis should include 'work' decisions"
+        );
+        assert!(
+            all_rows.iter().any(|r| {
+                r["scope"]
+                    .as_str()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("secret"))
+            }),
+            "unscoped synthesis should include 'secret' decisions"
         );
     }
 }

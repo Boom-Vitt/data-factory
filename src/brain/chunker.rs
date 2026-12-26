@@ -8,7 +8,7 @@
 use super::types::{BrainChunk, BrainDocKind, BrainDocument, MemoryItem};
 use crate::preprocess::quality::estimate_tokens;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Default maximum tokens per chunk.
 pub const DEFAULT_CHUNK_TOKENS: usize = 384;
@@ -2158,6 +2158,243 @@ fn is_go_major_version_segment(seg: &str) -> bool {
         .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
 }
 
+const MAX_SYMBOL_SCAN_LINES: usize = 5_000;
+const MAX_DEFINED_SYMBOLS: usize = 64;
+
+#[derive(Clone, Copy)]
+enum SymbolLang {
+    Rust,
+    Python,
+    JsTs,
+    Go,
+}
+
+/// Extracts up to 64 unique top-level symbol names (`fn`, `struct`, `enum`,
+/// `trait`, `def`, `class`, `function`, `interface`, `func`, `type`) defined
+/// in a source file, supporting Rust, Python, TypeScript/JavaScript, and Go.
+pub fn extract_code_defined_symbols(content: &str, ext: &str) -> Vec<String> {
+    if content.trim().is_empty() {
+        return Vec::new();
+    }
+
+    let norm_ext = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    let lang = match norm_ext.as_str() {
+        "rs" => SymbolLang::Rust,
+        "py" => SymbolLang::Python,
+        "ts" | "tsx" | "js" | "jsx" | "mjs" => SymbolLang::JsTs,
+        "go" => SymbolLang::Go,
+        _ => return Vec::new(),
+    };
+
+    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut in_block_comment = false;
+    let mut in_triple_double = false;
+    let mut in_triple_single = false;
+
+    for line in content.lines().take(MAX_SYMBOL_SCAN_LINES) {
+        let trimmed = line.trim();
+
+        match lang {
+            SymbolLang::Python => {
+                if in_triple_double {
+                    if trimmed.matches("\"\"\"").count() % 2 == 1 {
+                        in_triple_double = false;
+                    }
+                    continue;
+                }
+                if in_triple_single {
+                    if trimmed.matches("'''").count() % 2 == 1 {
+                        in_triple_single = false;
+                    }
+                    continue;
+                }
+                if trimmed.is_empty() || trimmed.starts_with('#') {
+                    continue;
+                }
+                if trimmed.starts_with("\"\"\"") {
+                    if trimmed.matches("\"\"\"").count() % 2 == 1 {
+                        in_triple_double = true;
+                    }
+                    continue;
+                }
+                if trimmed.starts_with("'''") {
+                    if trimmed.matches("'''").count() % 2 == 1 {
+                        in_triple_single = true;
+                    }
+                    continue;
+                }
+            }
+            SymbolLang::Rust | SymbolLang::JsTs | SymbolLang::Go => {
+                if in_block_comment {
+                    if trimmed.contains("*/") {
+                        in_block_comment = false;
+                    }
+                    continue;
+                }
+                if trimmed.is_empty() || trimmed.starts_with("//") {
+                    continue;
+                }
+                if let Some(after_open) = trimmed.strip_prefix("/*") {
+                    if !after_open.contains("*/") {
+                        in_block_comment = true;
+                    }
+                    continue;
+                }
+            }
+        }
+
+        if line.starts_with(char::is_whitespace) {
+            continue;
+        }
+
+        let symbol = match lang {
+            SymbolLang::Rust => extract_rust_symbol(line),
+            SymbolLang::Python => extract_python_symbol(line),
+            SymbolLang::JsTs => extract_jsts_symbol(line),
+            SymbolLang::Go => extract_go_symbol(line),
+        };
+
+        let Some(name) = symbol else {
+            continue;
+        };
+        if seen.insert(name) {
+            out.push(name.to_string());
+            if out.len() >= MAX_DEFINED_SYMBOLS {
+                break;
+            }
+        }
+    }
+
+    out
+}
+
+fn strip_keyword<'a>(s: &'a str, kw: &str) -> Option<&'a str> {
+    let rest = s.strip_prefix(kw)?;
+    let first = rest.chars().next()?;
+    if first.is_whitespace() {
+        Some(rest.trim_start())
+    } else {
+        None
+    }
+}
+
+fn extract_ident(s: &str) -> Option<&str> {
+    let trimmed = s.trim_start();
+    let end = trimmed
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(trimmed.len());
+    let ident = &trimmed[..end];
+    is_valid_ident(ident).then_some(ident)
+}
+
+fn extract_rust_symbol(line: &str) -> Option<&str> {
+    let mut s = strip_rust_visibility(line);
+
+    loop {
+        if let Some(rest) = ["const", "async", "unsafe"]
+            .into_iter()
+            .find_map(|kw| strip_keyword(s, kw))
+        {
+            s = rest;
+        } else if let Some(rest) = strip_keyword(s, "extern") {
+            if let Some(after_quote) = rest.strip_prefix('"') {
+                let end = after_quote.find('"')?;
+                s = after_quote[end + 1..].trim_start();
+            } else {
+                s = rest;
+            }
+        } else {
+            break;
+        }
+    }
+
+    for kw in ["fn", "struct", "enum", "trait", "type"] {
+        if let Some(rest) = strip_keyword(s, kw) {
+            let ident_start = rest.strip_prefix("r#").unwrap_or(rest);
+            return extract_ident(ident_start);
+        }
+    }
+    None
+}
+
+fn extract_python_symbol(line: &str) -> Option<&str> {
+    let s = strip_keyword(line, "async").unwrap_or(line);
+    if let Some(rest) = strip_keyword(s, "def") {
+        return extract_ident(rest);
+    }
+    if let Some(rest) = strip_keyword(line, "class") {
+        return extract_ident(rest);
+    }
+    None
+}
+
+fn extract_jsts_symbol(line: &str) -> Option<&str> {
+    let mut s = line;
+    while let Some(rest) = ["export", "default", "declare", "abstract", "async"]
+        .into_iter()
+        .find_map(|kw| strip_keyword(s, kw))
+    {
+        s = rest;
+    }
+
+    if let Some(after_fn) = s.strip_prefix("function") {
+        let is_fn_decl = after_fn
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_whitespace() || c == '*');
+        if !is_fn_decl {
+            return None;
+        }
+        let rest = after_fn.trim_start().trim_start_matches('*').trim_start();
+        return extract_ident(rest);
+    }
+
+    for kw in ["class", "interface", "type", "enum"] {
+        if let Some(rest) = strip_keyword(s, kw) {
+            return extract_ident(rest);
+        }
+    }
+
+    if let Some(rest) = strip_keyword(s, "const").and_then(|r| strip_keyword(r, "enum")) {
+        return extract_ident(rest);
+    }
+
+    None
+}
+
+fn extract_go_symbol(line: &str) -> Option<&str> {
+    if let Some(rest) = strip_keyword(line, "func") {
+        let after_receiver = if rest.starts_with('(') {
+            let mut depth = 0usize;
+            let mut close_idx = None;
+            for (idx, ch) in rest.char_indices() {
+                match ch {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            close_idx = Some(idx);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let idx = close_idx?;
+            rest[idx + 1..].trim_start()
+        } else {
+            rest
+        };
+        return extract_ident(after_receiver);
+    }
+    if let Some(rest) = strip_keyword(line, "type") {
+        return extract_ident(rest);
+    }
+    None
+}
+
 fn chunk_code(content: &str, max_tokens: usize, overlap_tokens: usize) -> Vec<RawSpan> {
     let Some((full_start, full_end)) = trim_byte_span(content, 0, content.len()) else {
         return Vec::new();
@@ -4267,5 +4504,209 @@ pub fn validate_config(cfg: &SearchConfig) -> Result<()> {
             assert_eq!(&stacked[bs..be], ch.text);
             assert_eq!(ch.content_hash, sha256_hex(&ch.text));
         }
+    }
+
+    #[test]
+    fn test_extract_code_defined_symbols_rust_python_ts_go() {
+        let rust_code = r#"
+use std::collections::HashMap;
+
+pub const MAX_ITEMS: usize = 10;
+
+pub struct SearchConfig {
+    pub limit: usize,
+}
+
+impl SearchConfig {
+    pub fn nested_method(&self) {}
+}
+
+pub(crate) enum IndexMode {
+    Fast,
+}
+
+pub unsafe trait Ranker {
+    fn trait_method(&self);
+}
+
+pub type DocId = String;
+
+pub async fn index_docs() {}
+pub const fn default_limit() -> usize { 10 }
+extern "C" fn ffi_callback() {}
+fn private_helper() {}
+"#;
+        assert_eq!(
+            extract_code_defined_symbols(rust_code, ".rs"),
+            [
+                "SearchConfig",
+                "IndexMode",
+                "Ranker",
+                "DocId",
+                "index_docs",
+                "default_limit",
+                "ffi_callback",
+                "private_helper",
+            ]
+        );
+
+        let py_code = r"
+class Pipeline:
+    def run_step(self):
+        pass
+
+async def fetch_batch(urls):
+    return urls
+
+def summarize(items):
+    def inner():
+        pass
+    return items
+";
+        assert_eq!(
+            extract_code_defined_symbols(py_code, "PY"),
+            ["Pipeline", "fetch_batch", "summarize"]
+        );
+
+        let ts_code = r"
+export interface QueryOptions {
+    limit: number;
+}
+export type ChunkId = string;
+export enum Role { Admin }
+export const enum Flags { Fast = 1 }
+export abstract class BaseRepo {}
+export default async function handleRequest() {}
+export function* streamItems() {}
+declare function nativeInit(): void;
+export default function () {}
+const type = 42;
+function localHelper() {}
+";
+        for ext in [".ts", "tsx", ".JS", "jsx", ".mjs"] {
+            assert_eq!(
+                extract_code_defined_symbols(ts_code, ext),
+                [
+                    "QueryOptions",
+                    "ChunkId",
+                    "Role",
+                    "Flags",
+                    "BaseRepo",
+                    "handleRequest",
+                    "streamItems",
+                    "nativeInit",
+                    "localHelper",
+                ]
+            );
+        }
+
+        let go_code = r"
+package server
+
+type Server struct {
+    addr string
+}
+
+type Store interface {
+    Get(id string) string
+}
+
+type UserID = string
+
+func NewServer() *Server { return nil }
+func (s *Server) Handle() error { return nil }
+func Map[T any](items []T) []T { return items }
+";
+        assert_eq!(
+            extract_code_defined_symbols(go_code, ".GO"),
+            ["Server", "Store", "UserID", "NewServer", "Handle", "Map"]
+        );
+    }
+
+    #[test]
+    fn test_extract_code_defined_symbols_skips_comments_and_deduplicates() {
+        let rust_code = r"
+// fn line_commented() {}
+/// pub struct DocCommented;
+/* fn inline_block_commented() {} */
+/*
+pub fn multiline_block_commented() {}
+enum AlsoCommented {}
+*/
+pub fn alpha() {}
+struct Beta;
+pub fn alpha() {}
+enum Gamma {}
+struct Beta;
+";
+        assert_eq!(
+            extract_code_defined_symbols(rust_code, "rs"),
+            ["alpha", "Beta", "Gamma"]
+        );
+
+        let py_code = r#"
+# def hash_commented():
+"""
+def triple_double_commented():
+    pass
+"""
+'''
+class TripleSingleCommented:
+    pass
+'''
+def first():
+    pass
+class Second:
+    pass
+def first():
+    pass
+"#;
+        assert_eq!(
+            extract_code_defined_symbols(py_code, ".py"),
+            ["first", "Second"]
+        );
+
+        let many: String = (0..80)
+            .map(|i| format!("pub fn sym_{i}() {{}}\n"))
+            .collect();
+        let capped = extract_code_defined_symbols(&many, "rs");
+        assert_eq!(capped.len(), 64);
+        assert_eq!(capped.first().map(String::as_str), Some("sym_0"));
+        assert_eq!(capped.last().map(String::as_str), Some("sym_63"));
+
+        let at_line_cap = format!("{}pub fn at_limit() {{}}\n", "\n".repeat(4_999));
+        assert_eq!(extract_code_defined_symbols(&at_line_cap, ".rs"), ["at_limit"]);
+
+        let beyond_line_cap = format!("{}pub fn after_limit() {{}}\n", "\n".repeat(5_000));
+        assert!(extract_code_defined_symbols(&beyond_line_cap, ".rs").is_empty());
+    }
+
+    #[test]
+    fn test_extract_code_defined_symbols_unknown_ext_and_empty_safe() {
+        for ext in ["", ".", ".rs", "py", ".ts", ".go"] {
+            assert!(extract_code_defined_symbols("", ext).is_empty());
+            assert!(extract_code_defined_symbols("   \n\t\r\n", ext).is_empty());
+            assert!(extract_code_defined_symbols("\u{feff}", ext).is_empty());
+        }
+
+        let sample = "pub fn valid_rust() {}\ndef valid_py():\nfunction validJs() {}\nfunc validGo() {}\n";
+        for ext in ["", ".", "md", ".txt", "json", ".cpp", "TOML"] {
+            assert!(extract_code_defined_symbols(sample, ext).is_empty());
+        }
+
+        assert_eq!(
+            extract_code_defined_symbols("\u{feff}pub fn bom_fn() {}\n", "  ..Rs  "),
+            ["bom_fn"]
+        );
+
+        // Malformed / adversarial UTF-8 inputs remain panic-free.
+        let malformed_rust = "pub(unclosed fn a() {}\nextern \"C fn b() {}\nfn ทดสอบ() {}\n/* unclosed\n";
+        assert!(extract_code_defined_symbols(malformed_rust, "rs").is_empty());
+
+        let malformed_go = "func (unclosed\nfunc (🔥) ValidAfterEmoji() {}\nfunc () {}\n";
+        assert_eq!(
+            extract_code_defined_symbols(malformed_go, "go"),
+            ["ValidAfterEmoji"]
+        );
     }
 }

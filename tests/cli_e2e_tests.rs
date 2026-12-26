@@ -1347,7 +1347,7 @@ fn e2e_cli_mcp_config_and_doctor_second_brain_diagnostics() {
         );
     }
 
-    // 2. doctor --json (must report second_brain diagnostics and mcp_capabilities: tools >= 52, resources >= 19, prompts >= 12)
+    // 2. doctor --json (must report second_brain diagnostics and mcp_capabilities: tools >= 54, resources >= 20, prompts >= 13)
     let doctor_out = run_ok(&store, &["doctor", "--json"]);
     let doctor_json: Value =
         serde_json::from_str(&stdout_str(&doctor_out)).expect("doctor --json must be valid JSON");
@@ -1391,24 +1391,24 @@ fn e2e_cli_mcp_config_and_doctor_second_brain_diagnostics() {
         .and_then(Value::as_u64)
         .expect("doctor --json mcp_capabilities.tools missing");
     assert!(
-        tools_count >= 52,
-        "doctor --json expected mcp_capabilities.tools >= 52, got {tools_count}"
+        tools_count >= 54,
+        "doctor --json expected mcp_capabilities.tools >= 54, got {tools_count}"
     );
     let resources_count = mcp_caps
         .get("resources")
         .and_then(Value::as_u64)
         .expect("doctor --json mcp_capabilities.resources missing");
     assert!(
-        resources_count >= 19,
-        "doctor --json expected mcp_capabilities.resources >= 19, got {resources_count}: {doctor_json}"
+        resources_count >= 20,
+        "doctor --json expected mcp_capabilities.resources >= 20, got {resources_count}: {doctor_json}"
     );
     let prompts_count = mcp_caps
         .get("prompts")
         .and_then(Value::as_u64)
         .expect("doctor --json mcp_capabilities.prompts missing");
     assert!(
-        prompts_count >= 12,
-        "doctor --json expected mcp_capabilities.prompts >= 12, got {prompts_count}: {doctor_json}"
+        prompts_count >= 13,
+        "doctor --json expected mcp_capabilities.prompts >= 13, got {prompts_count}: {doctor_json}"
     );
     assert_eq!(
         mcp_caps.get("http_endpoint").and_then(Value::as_str),
@@ -2366,5 +2366,229 @@ fn e2e_cli_phase27_agentic_rerank_and_raptor() {
     assert!(
         hops.is_some(),
         "rag agentic --json missing 'hops' array: {agentic_json}"
+    );
+}
+
+#[test]
+fn e2e_cli_phase28_code_impact_why_and_decisions() {
+    let dir = tempdir().expect("create tempdir");
+    let store = dir.path().join("store");
+    let repo_dir = dir.path().join("sample_repo");
+    let src_dir = repo_dir.join("src");
+    let tests_dir = repo_dir.join("tests");
+    fs::create_dir_all(&src_dir).expect("create temp src dir");
+    fs::create_dir_all(&tests_dir).expect("create temp tests dir");
+
+    // 1. Seed a small temp Rust project (src/auth.rs, src/api.rs, tests/auth_test.rs).
+    fs::write(
+        src_dir.join("auth.rs"),
+        r#"pub struct AuthToken {
+    pub value: String,
+}
+
+impl AuthToken {
+    pub fn new(value: &str) -> Self {
+        Self {
+            value: value.to_string(),
+        }
+    }
+}
+
+pub fn verify_token(token: &AuthToken) -> bool {
+    !token.value.is_empty() && token.value.starts_with("tok_")
+}
+"#,
+    )
+    .expect("write src/auth.rs");
+
+    fs::write(
+        src_dir.join("api.rs"),
+        "use crate::auth;
+use crate::auth::verify_token;
+
+pub fn handle_login(user: &str, raw_token: &str) -> bool {
+    let token = auth::AuthToken::new(raw_token);
+    !user.is_empty() && verify_token(&token)
+}
+",
+    )
+    .expect("write src/api.rs");
+
+    fs::write(
+        tests_dir.join("auth_test.rs"),
+        r#"use crate::api::handle_login;
+use crate::auth;
+use crate::auth::verify_token;
+
+#[test]
+fn test_verify_token_and_login() {
+    let token = auth::AuthToken::new("tok_valid");
+    assert!(verify_token(&token));
+    assert!(handle_login("alice", "tok_valid"));
+}
+"#,
+    )
+    .expect("write tests/auth_test.rs");
+
+    // 2. Build the code-impact index and verify files_indexed >= 3.
+    let repo_dir_str = repo_dir.to_string_lossy().into_owned();
+    let build_out = run_ok(
+        &store,
+        &[
+            "graph",
+            "code-impact",
+            "--action",
+            "build",
+            "--repo-dir",
+            &repo_dir_str,
+            "--json",
+        ],
+    );
+    let build_json: Value = serde_json::from_str(&stdout_str(&build_out))
+        .expect("graph code-impact --action build --json must be valid JSON");
+    let files_indexed = build_json
+        .get("files_indexed")
+        .or_else(|| {
+            build_json
+                .get("report")
+                .and_then(|v| v.get("files_indexed"))
+        })
+        .or_else(|| {
+            build_json
+                .get("index")
+                .and_then(|v| v.get("files_indexed"))
+        })
+        .or_else(|| {
+            build_json
+                .get("stats")
+                .and_then(|v| v.get("files_indexed"))
+        })
+        .and_then(|v| v.as_u64().or_else(|| v.as_array().map(|a| a.len() as u64)));
+    assert!(
+        files_indexed.is_some_and(|n| n >= 3),
+        "graph code-impact --action build --json expected files_indexed >= 3: {build_json}"
+    );
+
+    // 3. Query blast-radius for auth.rs and verify direct_callers & impacted_tests are non-empty.
+    let blast_out = run_ok(
+        &store,
+        &[
+            "graph",
+            "code-impact",
+            "--action",
+            "blast-radius",
+            "--target",
+            "auth.rs",
+            "--json",
+        ],
+    );
+    let blast_json: Value = serde_json::from_str(&stdout_str(&blast_out))
+        .expect("graph code-impact --action blast-radius --json must be valid JSON");
+    let blast_root = blast_json
+        .get("report")
+        .or_else(|| blast_json.get("result"))
+        .or_else(|| blast_json.get("blast_radius"))
+        .unwrap_or(&blast_json);
+    let direct_callers = blast_root
+        .get("direct_callers")
+        .or_else(|| blast_json.get("direct_callers"))
+        .and_then(Value::as_array)
+        .expect("graph code-impact --action blast-radius --json missing 'direct_callers' array");
+    let impacted_tests = blast_root
+        .get("impacted_tests")
+        .or_else(|| blast_json.get("impacted_tests"))
+        .and_then(Value::as_array)
+        .expect("graph code-impact --action blast-radius --json missing 'impacted_tests' array");
+    assert!(
+        !direct_callers.is_empty(),
+        "graph code-impact --action blast-radius --json expected non-empty direct_callers: {blast_json}"
+    );
+    assert!(
+        !impacted_tests.is_empty(),
+        "graph code-impact --action blast-radius --json expected non-empty impacted_tests: {blast_json}"
+    );
+
+    // 4. Seed a decision memory with explicit rationale ("because...") and rejected alternative ("instead of...").
+    let remember_out = run_ok(
+        &store,
+        &[
+            "brain",
+            "remember",
+            "We chose PostgreSQL for session storage instead of Redis because it guarantees ACID durability and simplifies transactional rollbacks.",
+            "--title",
+            "Choose PostgreSQL over Redis for Sessions",
+            "--kind",
+            "decision",
+            "--namespace",
+            "arch",
+            "--tags",
+            "postgresql,sessions,architecture",
+            "--json",
+        ],
+    );
+    let remember_json: Value = serde_json::from_str(&stdout_str(&remember_out))
+        .expect("brain remember decision --json must be valid JSON");
+    assert!(
+        remember_json["id"].as_str().is_some_and(|s| !s.is_empty()),
+        "brain remember decision --json missing non-empty id: {remember_json}"
+    );
+    assert_eq!(remember_json["kind"], "decision");
+
+    // 5. Run graph decisions --json and verify the seeded decision is present.
+    let decisions_out = run_ok(&store, &["graph", "decisions", "--json"]);
+    let decisions_json: Value = serde_json::from_str(&stdout_str(&decisions_out))
+        .expect("graph decisions --json must be valid JSON");
+    let decisions_root = decisions_json
+        .get("report")
+        .or_else(|| decisions_json.get("result"))
+        .unwrap_or(&decisions_json);
+    let decisions_arr = decisions_root
+        .as_array()
+        .or_else(|| decisions_root.get("decisions").and_then(Value::as_array))
+        .or_else(|| decisions_root.get("records").and_then(Value::as_array))
+        .or_else(|| decisions_root.get("items").and_then(Value::as_array))
+        .expect("graph decisions --json must return a decisions array");
+    assert!(
+        !decisions_arr.is_empty(),
+        "graph decisions --json expected at least one decision: {decisions_json}"
+    );
+    assert!(
+        decisions_arr.iter().all(Value::is_object),
+        "graph decisions --json entries must be JSON objects: {decisions_json}"
+    );
+    let decisions_text = decisions_json.to_string().to_lowercase();
+    assert!(
+        decisions_text.contains("postgresql"),
+        "graph decisions --json expected seeded PostgreSQL decision: {decisions_json}"
+    );
+    assert!(
+        decisions_text.contains("acid") || decisions_text.contains("because"),
+        "graph decisions --json expected rationale in payload: {decisions_json}"
+    );
+    assert!(
+        decisions_text.contains("redis") || decisions_text.contains("instead of"),
+        "graph decisions --json expected rejected alternative in payload: {decisions_json}"
+    );
+
+    // 6. Run graph why "PostgreSQL" --json and verify grounded rationale & rejected alternative.
+    let why_out = run_ok(&store, &["graph", "why", "PostgreSQL", "--json"]);
+    let why_json: Value = serde_json::from_str(&stdout_str(&why_out))
+        .expect("graph why --json must be valid JSON");
+    assert!(
+        why_json.is_object(),
+        "graph why --json must return a JSON object: {why_json}"
+    );
+    let why_text = why_json.to_string().to_lowercase();
+    assert!(
+        why_text.contains("postgresql"),
+        "graph why --json expected topic 'PostgreSQL' in payload: {why_json}"
+    );
+    assert!(
+        why_text.contains("acid") || why_text.contains("because"),
+        "graph why --json expected rationale in payload: {why_json}"
+    );
+    assert!(
+        why_text.contains("redis") || why_text.contains("instead of"),
+        "graph why --json expected rejected alternative in payload: {why_json}"
     );
 }

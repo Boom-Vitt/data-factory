@@ -239,6 +239,16 @@ pub fn raptor_summary_counts(paths: &StorePaths) -> (usize, usize) {
     }
 }
 
+/// Returns `(files_count, symbols_count, edges_count)` from the persisted
+/// multi-language code dependency & blast-radius graph (`graph/code_impact.json`),
+/// returning `(0, 0, 0)` cleanly if absent or unreadable.
+pub fn code_impact_counts(paths: &StorePaths) -> (usize, usize, usize) {
+    match crate::graphrag::code_impact::load_code_impact(paths) {
+        Ok(Some(idx)) => (idx.files_indexed.len(), idx.symbols.len(), idx.edges.len()),
+        _ => (0, 0, 0),
+    }
+}
+
 /// One-call end-to-end Second Brain refresh: ingest -> Hybrid RAG index ->
 /// Knowledge Graph / GraphRAG build -> overview snapshot.
 pub fn sync_second_brain(paths: &StorePaths, cfg: &BrainIngestConfig) -> Result<serde_json::Value> {
@@ -2163,5 +2173,27 @@ mod tests {
         };
         crate::rag::raptor::save_raptor_tree(&paths, &tree).unwrap();
         assert_eq!(raptor_summary_counts(&paths), (3, 1));
+    }
+
+    #[test]
+    fn test_code_impact_counts_missing_and_populated() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        paths.ensure_dirs().unwrap();
+
+        // Missing persisted code impact graph returns (0, 0, 0) cleanly.
+        assert_eq!(code_impact_counts(&paths), (0, 0, 0));
+
+        // Persisted code impact graph returns its stored (files, symbols, edges) counts.
+        let index = crate::graphrag::code_impact::CodeImpactIndex {
+            files_indexed: vec!["src/main.rs".to_string(), "src/lib.rs".to_string()],
+            ..Default::default()
+        };
+        crate::graphrag::code_impact::save_code_impact(&paths, &index).unwrap();
+        assert_eq!(code_impact_counts(&paths), (2, 0, 0));
+
+        // Unreadable / malformed JSON falls back to (0, 0, 0) cleanly.
+        std::fs::write(paths.graph.join("code_impact.json"), b"{not valid json").unwrap();
+        assert_eq!(code_impact_counts(&paths), (0, 0, 0));
     }
 }
