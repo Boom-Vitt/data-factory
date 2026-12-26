@@ -8,6 +8,29 @@ pub const TAGLINE_EN: &str =
 pub const TAGLINE_TH: &str =
     "สมองที่สอง AI ในเครื่อง Hybrid RAG โรงงานข้อมูล ปั้นโมเดล และรัน AI ครบวงจร";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const BEYOND_PAPER_EDITION: &str = "Beyond-Paper Studio v4 (Phases 1-40)";
+pub const BEYOND_PAPER_PILLARS: &[&str] = &[
+    "bi_temporal_graphrag",
+    "colbert_maxsim_reranker",
+    "raptor_pyramid",
+    "agentic_multihop_planner",
+    "code_blast_radius_and_tarjan_cycles",
+    "causal_decision_lineage",
+    "self_improving_feedback_flywheel",
+    "six_arch_benchmark_harness",
+    "crdt_sync_bundle",
+    "adaptive_context_budget",
+    "claim_level_citation_verifier",
+    "workflow_miner_and_gap_detector",
+];
+
+pub fn beyond_paper_feature_summary() -> serde_json::Value {
+    serde_json::json!({
+        "edition": BEYOND_PAPER_EDITION,
+        "pillar_count": BEYOND_PAPER_PILLARS.len(),
+        "pillars": BEYOND_PAPER_PILLARS,
+    })
+}
 
 pub fn agent_display_name(source: &str) -> String {
     match source.trim().to_ascii_lowercase().as_str() {
@@ -503,5 +526,25 @@ mod tests {
                 "missing expected embedding/reranker model: {expected_id}"
             );
         }
+    }
+
+    #[test]
+    fn beyond_paper_feature_summary_matches_metadata() {
+        let summary = beyond_paper_feature_summary();
+        assert_eq!(summary["edition"].as_str(), Some(BEYOND_PAPER_EDITION));
+        assert_eq!(
+            summary["pillar_count"],
+            serde_json::json!(BEYOND_PAPER_PILLARS.len())
+        );
+        assert_eq!(BEYOND_PAPER_PILLARS.len(), 12);
+
+        let pillars = summary["pillars"]
+            .as_array()
+            .expect("pillars must be a JSON array");
+        let actual_pillars: Vec<&str> = pillars
+            .iter()
+            .map(|v| v.as_str().expect("each pillar must be a JSON string"))
+            .collect();
+        assert_eq!(actual_pillars.as_slice(), BEYOND_PAPER_PILLARS);
     }
 }

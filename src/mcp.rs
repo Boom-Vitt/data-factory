@@ -30,7 +30,15 @@ const ERR_METHOD_NOT_FOUND: i64 = -32601;
 const ERR_INVALID_PARAMS: i64 = -32602;
 const ERR_INTERNAL_ERROR: i64 = -32603;
 
-const MCP_INITIALIZE_INSTRUCTIONS: &str = "PanyaForge Second Brain & Data Factory MCP server. Call `panyaforge_brain_start` at session start to load standing rules, recent context, and relevant lessons for the current task. Use `panyaforge_rag_query` or `panyaforge_graph_query` to search shared memory before making architectural changes, and persist durable decisions, preferences, or bug fixes via `panyaforge_brain_remember`.";
+const MCP_INITIALIZE_INSTRUCTIONS: &str = concat!(
+    "PanyaForge Beyond-Paper Second Brain & Data Factory MCP server (60 tools, 27 resources, 19 prompts). ",
+    "Call `panyaforge_brain_start` at session start to load standing rules, recent context, and relevant lessons for the current task. ",
+    "Search shared memory with `panyaforge_rag_query` or `panyaforge_graph_query`, pack token-bounded evidence with `panyaforge_budget_pack`, ",
+    "and persist durable decisions, preferences, or bug fixes via `panyaforge_brain_remember`. ",
+    "For verification, code intelligence, sync, and continuous improvement, use `panyaforge_verify_answer`, `panyaforge_code_impact`, ",
+    "`panyaforge_explain_why`, `panyaforge_sync_bundle`, `panyaforge_run_benchmark`, and `panyaforge_flywheel_run`. ",
+    "Read `panyaforge://brain/gaps` for open knowledge gaps and `panyaforge://brain/workflows` for guided workflows and prompt entrypoints."
+);
 
 const HOST_LEVEL_CORE_TOOLS: &[&str] = &[
     "panyaforge_hf_download",
@@ -2916,22 +2924,26 @@ mod tests {
             let instructions = res["result"]["instructions"]
                 .as_str()
                 .expect("initialize result must contain string instructions");
-            assert!(
-                instructions.contains("panyaforge_brain_start"),
-                "instructions must mention panyaforge_brain_start: {instructions}"
-            );
-            assert!(
-                instructions.contains("panyaforge_rag_query"),
-                "instructions must mention panyaforge_rag_query: {instructions}"
-            );
-            assert!(
-                instructions.contains("panyaforge_graph_query"),
-                "instructions must mention panyaforge_graph_query: {instructions}"
-            );
-            assert!(
-                instructions.contains("panyaforge_brain_remember"),
-                "instructions must mention panyaforge_brain_remember: {instructions}"
-            );
+            for expected in [
+                "panyaforge_brain_start",
+                "panyaforge_rag_query",
+                "panyaforge_graph_query",
+                "panyaforge_brain_remember",
+                "panyaforge_verify_answer",
+                "panyaforge_budget_pack",
+                "panyaforge_sync_bundle",
+                "panyaforge_code_impact",
+                "panyaforge_explain_why",
+                "panyaforge_run_benchmark",
+                "panyaforge_flywheel_run",
+                "panyaforge://brain/gaps",
+                "panyaforge://brain/workflows",
+            ] {
+                assert!(
+                    instructions.contains(expected),
+                    "instructions must mention {expected}: {instructions}"
+                );
+            }
         }
         assert!(show_calls.is_empty());
     }

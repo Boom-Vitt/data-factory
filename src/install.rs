@@ -516,8 +516,8 @@ fn shell_quote(raw: &str) -> String {
     }
 }
 
-const BEYOND_PAPER_TOOLS_NOTE_EN: &str = "Beyond-Paper MCP tools available once connected: `panyaforge_code_impact`, `panyaforge_explain_why`, `panyaforge_feedback_log`, `panyaforge_flywheel_run`, and `panyaforge_run_benchmark`.";
-const BEYOND_PAPER_TOOLS_NOTE_TH: &str = "เครื่องมือ MCP กลุ่ม Beyond-Paper ที่พร้อมใช้งานหลังเชื่อมต่อ: `panyaforge_code_impact`, `panyaforge_explain_why`, `panyaforge_feedback_log`, `panyaforge_flywheel_run` และ `panyaforge_run_benchmark`";
+const BEYOND_PAPER_TOOLS_NOTE_EN: &str = "Beyond-Paper MCP tools available once connected: `panyaforge_code_impact`, `panyaforge_explain_why`, `panyaforge_feedback_log`, `panyaforge_flywheel_run`, `panyaforge_run_benchmark`, `panyaforge_verify_answer`, `panyaforge_budget_pack`, and `panyaforge_sync_bundle`; resources: `panyaforge://brain/gaps` and `panyaforge://brain/workflows`.";
+const BEYOND_PAPER_TOOLS_NOTE_TH: &str = "เครื่องมือ MCP กลุ่ม Beyond-Paper ที่พร้อมใช้งานหลังเชื่อมต่อ: `panyaforge_code_impact`, `panyaforge_explain_why`, `panyaforge_feedback_log`, `panyaforge_flywheel_run`, `panyaforge_run_benchmark`, `panyaforge_verify_answer`, `panyaforge_budget_pack` และ `panyaforge_sync_bundle`; ทรัพยากร: `panyaforge://brain/gaps` และ `panyaforge://brain/workflows`";
 
 /// Generate accurate, copy-paste-ready MCP connection snippets for 12 AI clients
 /// so any tool can connect to PanyaForge Second Brain + Data Factory in one step.
@@ -4413,12 +4413,17 @@ mod tests {
 
     #[test]
     fn test_generated_client_guidance_mentions_beyond_paper_mcp_tools() {
-        const EXPECTED_TOOLS: [&str; 5] = [
+        const EXPECTED_ENTRIES: [&str; 10] = [
             "panyaforge_code_impact",
             "panyaforge_explain_why",
             "panyaforge_feedback_log",
             "panyaforge_flywheel_run",
             "panyaforge_run_benchmark",
+            "panyaforge_verify_answer",
+            "panyaforge_budget_pack",
+            "panyaforge_sync_bundle",
+            "panyaforge://brain/gaps",
+            "panyaforge://brain/workflows",
         ];
 
         let local_configs = generate_mcp_client_configs("/usr/local/bin/panyaforge", 8765);
@@ -4430,17 +4435,17 @@ mod tests {
         assert_eq!(vps_configs.len(), 10);
 
         for cfg in local_configs.iter().chain(vps_configs.iter()) {
-            for tool in EXPECTED_TOOLS {
+            for entry in EXPECTED_ENTRIES {
                 assert!(
-                    cfg.notes_en.contains(tool),
-                    "notes_en for {} ({}) missing Beyond-Paper tool {tool}: {}",
+                    cfg.notes_en.contains(entry),
+                    "notes_en for {} ({}) missing Beyond-Paper entry {entry}: {}",
                     cfg.client_id,
                     cfg.transport,
                     cfg.notes_en
                 );
                 assert!(
-                    cfg.notes_th.contains(tool),
-                    "notes_th for {} ({}) missing Beyond-Paper tool {tool}: {}",
+                    cfg.notes_th.contains(entry),
+                    "notes_th for {} ({}) missing Beyond-Paper entry {entry}: {}",
                     cfg.client_id,
                     cfg.transport,
                     cfg.notes_th

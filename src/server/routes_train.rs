@@ -218,11 +218,20 @@ async fn recommend_from_brain(
     let format = req.format.unwrap_or_default();
 
     let paths = state.paths.clone();
-    let (cfg, hardware_summary) = tokio::task::spawn_blocking(move || {
+    let (cfg, hardware_summary, beyond_paper_signals) = tokio::task::spawn_blocking(move || {
         let hw = hardware::detect_hardware(&paths);
         let cfg = finetune::recommend_finetune_from_brain_dataset(format, &hw);
         let summary = format_hardware_summary(&hw);
-        (cfg, summary)
+        let (flywheel_feedback_events, flywheel_cycles) = crate::brain::flywheel_counts(&paths);
+        let mined_workflows =
+            crate::brain::workflows::mine_recurring_workflows_scoped(&paths, None, 2, 20, None)
+                .map_or(0, |r| r.workflows.len());
+        let beyond_paper_signals = json!({
+            "flywheel_feedback_events": flywheel_feedback_events,
+            "flywheel_cycles": flywheel_cycles,
+            "mined_workflows": mined_workflows,
+        });
+        (cfg, summary, beyond_paper_signals)
     })
     .await
     .map_err(|e| ApiError::internal(format!("hardware detection failed: {e}")))?;
@@ -236,6 +245,7 @@ async fn recommend_from_brain(
             "distillation_taint_risk": false,
             "commercial_safe_default": true,
         },
+        "beyond_paper_signals": beyond_paper_signals,
     })))
 }
 
@@ -773,6 +783,41 @@ mod tests {
                 "distillation_taint_risk": false,
                 "commercial_safe_default": true,
             })
+        );
+    }
+
+    #[tokio::test]
+    async fn test_recommend_from_brain_includes_beyond_paper_signals() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(crate::config::StorePaths::from_root(
+            tmp.path().to_path_buf(),
+        )));
+
+        let Json(body) = recommend_from_brain(
+            State(state),
+            Bytes::from_static(br#"{"format": "rag_sft"}"#),
+        )
+        .await
+        .unwrap();
+
+        let signals = body
+            .get("beyond_paper_signals")
+            .and_then(Value::as_object)
+            .expect("beyond_paper_signals must be a JSON object");
+        assert_eq!(signals.len(), 3);
+        assert_eq!(
+            signals
+                .get("flywheel_feedback_events")
+                .and_then(Value::as_u64),
+            Some(0)
+        );
+        assert_eq!(
+            signals.get("flywheel_cycles").and_then(Value::as_u64),
+            Some(0)
+        );
+        assert_eq!(
+            signals.get("mined_workflows").and_then(Value::as_u64),
+            Some(0)
         );
     }
 }

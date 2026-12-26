@@ -1293,6 +1293,45 @@ pub fn check_hf_repo_license_safety(
     evaluate_license_gate(&req)
 }
 
+/// Evaluate a batch of `(dataset_name, spdx_expression)` manifest entries against
+/// the zero-taint SPDX license gate and return a deterministic summary JSON.
+///
+/// Each entry is checked strictly for commercial weight fine-tuning
+/// (`allow_share_alike = false`, `allow_non_commercial = false`) via
+/// [`evaluate_license_gate`], applying the recursive-descent SPDX parser,
+/// distillation taint checks, and non-commercial/copyleft blocking.
+pub fn evaluate_spdx_batch(entries: &[(&str, &str)]) -> serde_json::Value {
+    let mut decisions = Vec::with_capacity(entries.len());
+    let mut allowed_count: usize = 0;
+    let mut blocked_count: usize = 0;
+
+    for &(dataset_name, spdx_expression) in entries {
+        let req = LicenseCheckRequest {
+            dataset_name: dataset_name.to_string(),
+            license: spdx_expression.to_string(),
+            notes: None,
+            allow_share_alike: false,
+            allow_non_commercial: false,
+            target_use: default_target_use(),
+        };
+        let decision = evaluate_license_gate(&req);
+        if decision.allowed_for_training && !decision.distillation_taint_risk {
+            allowed_count += 1;
+        } else {
+            blocked_count += 1;
+        }
+        decisions.push(decision);
+    }
+
+    json!({
+        "total": entries.len(),
+        "allowed_count": allowed_count,
+        "blocked_count": blocked_count,
+        "zero_taint_passed": blocked_count == 0,
+        "decisions": decisions,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2053,5 +2092,49 @@ mod tests {
             );
             assert!(contains_thai(&dec.reason_th));
         }
+    }
+
+    #[test]
+    fn test_evaluate_spdx_batch_clean_vs_tainted() {
+        let clean_batch = [
+            ("typhoon-open-corpus", "Apache-2.0"),
+            ("thai-mit-qa", "MIT"),
+            ("rust-dual-corpus", "MIT OR Apache-2.0"),
+        ];
+        let clean_report = evaluate_spdx_batch(&clean_batch);
+        assert_eq!(clean_report["total"].as_u64(), Some(3));
+        assert_eq!(clean_report["allowed_count"].as_u64(), Some(3));
+        assert_eq!(clean_report["blocked_count"].as_u64(), Some(0));
+        assert_eq!(clean_report["zero_taint_passed"].as_bool(), Some(true));
+        assert_eq!(clean_report["decisions"].as_array().map(Vec::len), Some(3));
+
+        let mixed_batch = [
+            ("clean-apache", "Apache-2.0"),
+            ("clean-mit", "MIT"),
+            ("copyleft-code", "GPL-3.0"),
+            ("academic-nc", "CC-BY-NC-4.0"),
+            ("compound-gpl", "MIT AND GPL-3.0"),
+            ("org/sharegpt-thai", "MIT OR Apache-2.0"),
+        ];
+        let mixed_report = evaluate_spdx_batch(&mixed_batch);
+        assert_eq!(mixed_report["total"].as_u64(), Some(6));
+        assert_eq!(mixed_report["allowed_count"].as_u64(), Some(2));
+        assert_eq!(mixed_report["blocked_count"].as_u64(), Some(4));
+        assert_eq!(mixed_report["zero_taint_passed"].as_bool(), Some(false));
+
+        let decisions = mixed_report["decisions"]
+            .as_array()
+            .expect("decisions should be a JSON array");
+        assert_eq!(decisions.len(), 6);
+        assert_eq!(decisions[0]["allowed_for_training"].as_bool(), Some(true));
+        assert_eq!(decisions[2]["tier"].as_str(), Some("share_alike"));
+        assert_eq!(decisions[2]["allowed_for_training"].as_bool(), Some(false));
+        assert_eq!(decisions[3]["tier"].as_str(), Some("non_commercial"));
+        assert_eq!(decisions[3]["allowed_for_training"].as_bool(), Some(false));
+        assert_eq!(decisions[4]["tier"].as_str(), Some("share_alike"));
+        assert_eq!(decisions[4]["allowed_for_training"].as_bool(), Some(false));
+        assert_eq!(decisions[5]["tier"].as_str(), Some("quarantined"));
+        assert_eq!(decisions[5]["distillation_taint_risk"].as_bool(), Some(true));
+        assert_eq!(decisions[5]["allowed_for_training"].as_bool(), Some(false));
     }
 }

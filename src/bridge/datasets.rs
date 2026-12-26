@@ -234,6 +234,8 @@ pub struct FullSecondBrainSuiteReport {
     pub flywheel_sft_samples_count: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flywheel_written_files: Vec<String>,
+    #[serde(default)]
+    pub workflow_skill_sft_count: usize,
 }
 
 /// Export the complete 6-track Second Brain fine-tuning suite:
@@ -273,6 +275,15 @@ pub fn export_full_second_brain_suite(
         Err(_) => (0, 0, 0, Vec::new()),
     };
 
+    let workflow_skill_rows = synthesize_workflow_skill_sft(paths, None).unwrap_or_default();
+    let workflow_skill_sft_count = if workflow_skill_rows.is_empty() {
+        0
+    } else {
+        let workflow_skill_path = paths.exports.join("workflow_skill_sft.jsonl");
+        write_jsonl_atomic(&workflow_skill_path, &workflow_skill_rows)?;
+        workflow_skill_rows.len()
+    };
+
     let formats_exported = results.len();
     let total_train_examples = results.iter().map(|r| r.train_examples).sum();
     let total_val_examples = results.iter().map(|r| r.val_examples).sum();
@@ -289,6 +300,7 @@ pub fn export_full_second_brain_suite(
         flywheel_dpo_pairs_count,
         flywheel_sft_samples_count,
         flywheel_written_files,
+        workflow_skill_sft_count,
     };
 
     let mut manifest_json = serde_json::to_value(&report)
@@ -6800,6 +6812,24 @@ mod tests {
             );
         }
 
+        for run in 1..=3 {
+            crate::brain::memory::remember(
+                &paths,
+                crate::brain::types::RememberRequest {
+                    title: Some("Release Deployment Workflow".to_string()),
+                    content: format!(
+                        "1. Run cargo test across the workspace\n2. Build release binary\n3. Verify /health endpoint before cutover (run {run})."
+                    ),
+                    kind: Some(MemoryKind::Procedural),
+                    namespace: Some("ops".to_string()),
+                    tags: vec!["deploy".to_string(), "release".to_string()],
+                    pinned: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+
         let suite =
             export_full_second_brain_suite(&paths, Some("work".to_string()), 50).unwrap();
         assert_eq!(suite.flywheel_triplets_count, mined.triplets.len());
@@ -6808,6 +6838,19 @@ mod tests {
         assert_eq!(
             suite.flywheel_written_files.len(),
             mined.written_files.len()
+        );
+        assert!(
+            suite.workflow_skill_sft_count >= 1,
+            "expected populated workflow suite to export workflow_skill_sft records"
+        );
+        let workflow_skill_path = paths.exports.join("workflow_skill_sft.jsonl");
+        assert!(
+            workflow_skill_path.is_file(),
+            "expected workflow_skill_sft.jsonl to be written"
+        );
+        assert_eq!(
+            read_jsonl_values(&workflow_skill_path.to_string_lossy()).len(),
+            suite.workflow_skill_sft_count
         );
 
         let persisted: FullSecondBrainSuiteReport =
@@ -6828,8 +6871,12 @@ mod tests {
             persisted.flywheel_written_files,
             suite.flywheel_written_files
         );
+        assert_eq!(
+            persisted.workflow_skill_sft_count,
+            suite.workflow_skill_sft_count
+        );
 
-        // Backward compatibility: legacy manifests without flywheel_* fields still deserialize.
+        // Backward compatibility: legacy manifests without flywheel_* or workflow_skill_sft_count fields still deserialize.
         let legacy_json = json!({
             "formats_exported": 0,
             "total_train_examples": 0,
@@ -6842,6 +6889,7 @@ mod tests {
         assert_eq!(legacy.flywheel_dpo_pairs_count, 0);
         assert_eq!(legacy.flywheel_sft_samples_count, 0);
         assert!(legacy.flywheel_written_files.is_empty());
+        assert_eq!(legacy.workflow_skill_sft_count, 0);
     }
 
     #[test]

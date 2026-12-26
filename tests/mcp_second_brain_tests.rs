@@ -530,6 +530,18 @@ fn e2e_mcp_stdio_full_spec_60_tools_27_resources_19_prompts() {
         !init_instructions.trim().is_empty(),
         "initialize instructions must not be empty"
     );
+    for capability in [
+        "panyaforge_verify_answer",
+        "panyaforge_budget_pack",
+        "panyaforge_sync_bundle",
+        "panyaforge_code_impact",
+        "panyaforge_run_benchmark",
+    ] {
+        assert!(
+            init_instructions.contains(capability),
+            "initialize instructions must mention '{capability}': {init_instructions}"
+        );
+    }
 
     // 2. Verify tools/list advertises exactly 60 unique, schema-valid tools.
     let tools_res = rpc_ok(&paths, &mut opened_once, alloc_id(), "tools/list", json!({}));

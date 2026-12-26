@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use panyaforge::brain::consolidate::{save_mined_skills, SkillPlaybook};
 use panyaforge::brain::ingest::{
     ingest_brain, ingest_noseknows_notes_dir, load_chunks, load_documents,
 };
@@ -740,6 +741,261 @@ fn e2e_noseknows_python_brain_indexes_panyaforge_exported_notes() {
     );
 
     // 5. Confirm isolation: fake_home was not polluted with default home stores.
+    assert!(!fake_home.join(".noseknows").exists());
+    assert!(!fake_home.join(".panyaforge").exists());
+    assert!(!fake_home.join(".data-factory").exists());
+}
+
+#[test]
+fn e2e_skills_and_workflows_export_to_noseknows_md_and_python_fts5_search() {
+    let tmp = tempdir().expect("create isolated tempdir");
+    let paths = StorePaths::from_root(tmp.path().join("store_skills_workflows"));
+    paths
+        .ensure_dirs()
+        .expect("ensure store_skills_workflows directories");
+
+    let embedded_secret = "sk-live-1234567890abcdef1234567890";
+    let skill_marker = "CobaltRunbookSkill2026";
+    let skill_thai = "คู่มือตรวจสอบโค้ดรัสต์อัตโนมัติ";
+
+    // 1a. Seed recurring `cargo clippy -> cargo test` runbooks so workflow mining extracts the chain.
+    for (idx, suffix) in [
+        ("01", "Always verify zero warnings before merging."),
+        ("02", "Verify lint and unit test suites locally."),
+        (
+            "03",
+            "Never paste token sk-live-1234567890abcdef1234567890 into release logs.",
+        ),
+    ] {
+        remember(
+            &paths,
+            RememberRequest {
+                content: format!("Runbook: cargo clippy -> cargo test\n{suffix}"),
+                title: Some(format!("Rust Pre-Commit Runbook {idx}")),
+                kind: Some(MemoryKind::Procedural),
+                namespace: Some("default".to_string()),
+                tags: vec![
+                    "rust".to_string(),
+                    "runbook".to_string(),
+                    "workflow".to_string(),
+                ],
+                source_agent: Some("claude-code".to_string()),
+                source_ref: Some(format!("sess-runbook-{idx}")),
+                importance: Some(0.85),
+                ..RememberRequest::default()
+            },
+        )
+        .expect("seed recurring cargo clippy -> cargo test runbook");
+    }
+
+    // 1b. Seed a mined procedural skill containing an embedded live-style secret to prove redaction.
+    save_mined_skills(
+        &paths,
+        &[SkillPlaybook {
+            id: "skill_cobalt_runbook_01".to_string(),
+            title: format!("{skill_marker} Rust Lint And Test Playbook"),
+            scope: "default".to_string(),
+            trigger_keywords: vec![
+                "clippy".to_string(),
+                "cargo".to_string(),
+                skill_marker.to_string(),
+            ],
+            steps: vec![
+                format!(
+                    "{skill_marker}: {skill_thai} — run cargo clippy --all-targets -- -D warnings then cargo test"
+                ),
+                format!(
+                    "Never embed live API credentials like {embedded_secret} inside exported playbooks"
+                ),
+            ],
+            pitfalls: vec![format!(
+                "Leaking secret {embedded_secret} into NoseKnows markdown notes breaks offline hygiene"
+            )],
+            evidence_memory_ids: vec![
+                "mem-runbook-01".to_string(),
+                "mem-runbook-02".to_string(),
+            ],
+            confidence: 0.92,
+            updated_at: "2026-04-10T00:00:00Z".to_string(),
+        }],
+    )
+    .expect("persist mined procedural skill with embedded secret");
+
+    // 2. Export mined skills & recurring workflows into `<tmp>/nk_home/brain/notes`.
+    let nk_home = tmp.path().join("nk_home");
+    let nk_brain_dir = nk_home.join("brain");
+    let export_dir = nk_brain_dir.join("notes");
+    let fake_home = tmp.path().join("fake_home");
+    fs::create_dir_all(&fake_home).expect("create fake_home dir");
+    fs::create_dir_all(&export_dir).expect("create NoseKnows notes export dir");
+
+    let written_count =
+        panyaforge::brain::export_noseknows::export_skills_and_workflows_to_noseknows_md(
+            &paths,
+            &export_dir,
+            None,
+        )
+        .expect("export mined skills and recurring workflows to NoseKnows markdown");
+
+    // 3. Verify >= 1 `.md` file written (both skill + workflow), valid YAML frontmatter, and zero secret leaks.
+    assert!(
+        written_count >= 2,
+        "expected >= 2 exported .md files (skill + workflow), got {written_count}"
+    );
+    let exported_files = collect_md_files(&export_dir);
+    assert!(
+        !exported_files.is_empty(),
+        "expected >= 1 exported .md file under {}, found 0",
+        export_dir.display()
+    );
+    assert_eq!(
+        exported_files.len(),
+        written_count,
+        "disk .md count must match export_skills_and_workflows_to_noseknows_md return count"
+    );
+
+    let mut combined_exported = String::new();
+    let mut saw_skill_type = false;
+    let mut saw_workflow_type = false;
+    for file_path in &exported_files {
+        let path_str = file_path.to_string_lossy();
+        assert!(
+            !path_str.contains(embedded_secret) && !path_str.contains("sk-live-"),
+            "secret leaked into exported filename: {path_str}"
+        );
+
+        let raw = fs::read_to_string(file_path)
+            .unwrap_or_else(|err| panic!("failed to read exported {}: {err}", file_path.display()));
+        assert!(
+            !raw.contains(embedded_secret) && !raw.contains("sk-live-"),
+            "secret leaked into exported note {}:\n{raw}",
+            file_path.display()
+        );
+
+        let (fm, body) = parse_frontmatter_block(&raw, file_path);
+        assert!(
+            !body.trim().is_empty(),
+            "exported note {} must have non-empty body",
+            file_path.display()
+        );
+
+        match frontmatter_value(fm, "type").as_deref() {
+            Some("skill") => saw_skill_type = true,
+            Some("workflow") => saw_workflow_type = true,
+            _ => {}
+        }
+
+        combined_exported.push_str(&raw);
+        combined_exported.push('\n');
+    }
+
+    assert!(
+        saw_skill_type,
+        "expected an exported note with `type: skill` frontmatter:\n{combined_exported}"
+    );
+    assert!(
+        saw_workflow_type,
+        "expected an exported note with `type: workflow` frontmatter:\n{combined_exported}"
+    );
+    assert!(
+        combined_exported.contains("[REDACTED]"),
+        "expected embedded secret to be replaced with [REDACTED]:\n{combined_exported}"
+    );
+
+    assert!(
+        combined_exported.contains("cargo clippy") && combined_exported.contains("cargo test"),
+        "expected exported markdown to include mined `cargo clippy -> cargo test` workflow:\n{combined_exported}"
+    );
+    assert!(
+        combined_exported.contains(skill_marker),
+        "expected exported markdown to include mined skill marker `{skill_marker}`:\n{combined_exported}"
+    );
+
+    if !python3_available() {
+        eprintln!(
+            "skipping NoseKnows Python brain.py skills/workflows interop assertions: python3 not available"
+        );
+        return;
+    }
+
+    // 4. Build live NoseKnows Python FTS5/Graph SQLite index from exported notes.
+    let build_out = run_factory_py(&nk_home, &fake_home, &["brain", "build"]);
+    let build_stdout = String::from_utf8_lossy(&build_out.stdout);
+    let build_stderr = String::from_utf8_lossy(&build_out.stderr);
+    assert!(
+        build_out.status.success(),
+        "python3 factory.py brain build failed (status={:?})\nstdout:\n{build_stdout}\nstderr:\n{build_stderr}",
+        build_out.status.code()
+    );
+    assert!(
+        nk_brain_dir.join("index.db").is_file(),
+        "expected NoseKnows SQLite FTS5/Graph index at {}",
+        nk_brain_dir.join("index.db").display()
+    );
+    assert!(
+        build_stdout.contains("Indexed ") && !build_stdout.contains("Indexed 0 notes"),
+        "expected NoseKnows brain build to index exported skills/workflows, got:\n{build_stdout}"
+    );
+
+    // 5. Verify live Python FTS5 search retrieves the Rust-mined `cargo clippy -> cargo test` workflow.
+    let search_wf = run_factory_py(&nk_home, &fake_home, &["brain", "search", "cargo clippy"]);
+    let search_wf_stdout = String::from_utf8_lossy(&search_wf.stdout);
+    let search_wf_stderr = String::from_utf8_lossy(&search_wf.stderr);
+    assert!(
+        search_wf.status.success(),
+        "python3 factory.py brain search (workflow) failed (status={:?})\nstdout:\n{search_wf_stdout}\nstderr:\n{search_wf_stderr}",
+        search_wf.status.code()
+    );
+    assert!(
+        !search_wf_stdout.contains("no matches"),
+        "expected NoseKnows Python FTS5 search to find exported workflow, got:\n{search_wf_stdout}"
+    );
+    assert!(
+        search_wf_stdout.contains("cargo clippy") && search_wf_stdout.contains("cargo test"),
+        "expected Python FTS5 workflow search to return both `cargo clippy` and `cargo test`:\n{search_wf_stdout}"
+    );
+    assert!(
+        !search_wf_stdout.contains(embedded_secret) && !search_wf_stdout.contains("sk-live-"),
+        "secret must never appear in Python FTS5 workflow search output:\n{search_wf_stdout}"
+    );
+
+    // 6. Verify live Python FTS5 search retrieves the Rust-mined skill playbook (English + Thai).
+    let search_skill = run_factory_py(&nk_home, &fake_home, &["brain", "search", skill_marker]);
+    let search_skill_stdout = String::from_utf8_lossy(&search_skill.stdout);
+    let search_skill_stderr = String::from_utf8_lossy(&search_skill.stderr);
+    assert!(
+        search_skill.status.success(),
+        "python3 factory.py brain search (skill) failed (status={:?})\nstdout:\n{search_skill_stdout}\nstderr:\n{search_skill_stderr}",
+        search_skill.status.code()
+    );
+    assert!(
+        !search_skill_stdout.contains("no matches"),
+        "expected NoseKnows Python FTS5 search to find exported skill, got:\n{search_skill_stdout}"
+    );
+    assert!(
+        search_skill_stdout.contains(skill_marker) && search_skill_stdout.contains(skill_thai),
+        "expected Python FTS5 skill search to return both `{skill_marker}` and Thai phrase:\n{search_skill_stdout}"
+    );
+    assert!(
+        !search_skill_stdout.contains(embedded_secret) && !search_skill_stdout.contains("sk-live-"),
+        "secret must never appear in Python FTS5 skill search output:\n{search_skill_stdout}"
+    );
+
+    // 7. Verify Thai FTS5 3-gram retrieval on the exported skill note.
+    let search_th = run_factory_py(&nk_home, &fake_home, &["brain", "search", skill_thai]);
+    let search_th_stdout = String::from_utf8_lossy(&search_th.stdout);
+    let search_th_stderr = String::from_utf8_lossy(&search_th.stderr);
+    assert!(
+        search_th.status.success(),
+        "python3 factory.py brain search (Thai skill) failed (status={:?})\nstdout:\n{search_th_stdout}\nstderr:\n{search_th_stderr}",
+        search_th.status.code()
+    );
+    assert!(
+        search_th_stdout.contains(skill_marker),
+        "expected Thai FTS5 query to retrieve exported mined skill `{skill_marker}`:\n{search_th_stdout}"
+    );
+
+    // 8. Confirm isolation: fake_home was not polluted with default home stores.
     assert!(!fake_home.join(".noseknows").exists());
     assert!(!fake_home.join(".panyaforge").exists());
     assert!(!fake_home.join(".data-factory").exists());

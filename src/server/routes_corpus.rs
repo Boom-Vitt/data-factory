@@ -300,7 +300,11 @@ fn resolve_repo_dir() -> PathBuf {
 
 async fn corpus_overview_for(repo_or_catalog_dir: Option<PathBuf>) -> Result<Value, ApiError> {
     tokio::task::spawn_blocking(move || {
-        crate::corpus::corpus_overview(repo_or_catalog_dir.as_deref())
+        let mut overview = crate::corpus::corpus_overview(repo_or_catalog_dir.as_deref());
+        if let Some(obj) = overview.as_object_mut() {
+            obj.insert("zero_taint_batch_gate".to_string(), json!(true));
+        }
+        overview
     })
     .await
     .map_err(|err| ApiError::internal(format!("worker task failed: {err}")))
@@ -1035,6 +1039,104 @@ mod tests {
         assert!(md_json["markdown"]
             .as_str()
             .is_some_and(|s| s.contains("# PanyaForge Corpus Catalog")));
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_corpus_overview_and_license_check_endpoint_parity() {
+        let store_tmp = tempfile::tempdir().expect("create store tempdir");
+        let state = Arc::new(AppState::new(StorePaths::from_root(
+            store_tmp.path().to_path_buf(),
+        )));
+        let app = corpus_router().with_state(state);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind loopback listener");
+        let addr = listener.local_addr().expect("local addr");
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("build reqwest client");
+
+        let overview_resp = client
+            .get(format!("http://{addr}/api/corpus/overview"))
+            .send()
+            .await
+            .expect("GET /api/corpus/overview");
+        assert_eq!(overview_resp.status(), reqwest::StatusCode::OK);
+        let http_overview: Value = overview_resp.json().await.expect("overview json");
+        let Json(direct_overview) = get_corpus_overview()
+            .await
+            .expect("direct get_corpus_overview");
+
+        assert_eq!(http_overview["zero_taint_batch_gate"], json!(true));
+        assert_eq!(direct_overview["zero_taint_batch_gate"], json!(true));
+        for key in [
+            "available",
+            "repo_dir",
+            "catalog_dir",
+            "tools",
+            "catalog",
+            "zero_taint_batch_gate",
+        ] {
+            assert!(
+                http_overview.get(key).is_some(),
+                "missing overview key {key}"
+            );
+            assert_eq!(
+                http_overview[key], direct_overview[key],
+                "overview parity mismatch on {key}"
+            );
+        }
+
+        let degraded = corpus_overview_for(Some(store_tmp.path().to_path_buf()))
+            .await
+            .expect("degraded overview");
+        assert_eq!(degraded["available"], json!(false));
+        assert_eq!(degraded["zero_taint_batch_gate"], json!(true));
+
+        let clean_req = sample_license_req("thai-clean-parity", "MIT", None);
+        let tainted_req = sample_license_req(
+            "thai-tainted-parity",
+            "MIT",
+            Some("Generated from GPT-4 outputs"),
+        );
+
+        for req in [&clean_req, &tainted_req] {
+            let http_resp = client
+                .post(format!("http://{addr}/api/corpus/license-check"))
+                .json(req)
+                .send()
+                .await
+                .expect("POST /api/corpus/license-check");
+            assert_eq!(http_resp.status(), reqwest::StatusCode::OK);
+            let http_decision: LicenseDecision =
+                http_resp.json().await.expect("license-check decision json");
+
+            let Json(direct_decision) = post_corpus_license_check(Json(req.clone()))
+                .await
+                .expect("direct post_corpus_license_check");
+            assert_eq!(http_decision, direct_decision);
+        }
+
+        let audit_resp = client
+            .post(format!("http://{addr}/api/corpus/license-audit"))
+            .json(&json!({ "requests": [clean_req, tainted_req] }))
+            .send()
+            .await
+            .expect("POST /api/corpus/license-audit");
+        assert_eq!(audit_resp.status(), reqwest::StatusCode::OK);
+        let audit_json: Value = audit_resp.json().await.expect("license-audit json");
+        assert_eq!(audit_json["total"], json!(2));
+        assert_eq!(audit_json["passed"], json!(1));
+        assert_eq!(audit_json["quarantined"], json!(1));
+        assert_eq!(audit_json["distillation_taint_flagged"], json!(1));
 
         server.abort();
     }

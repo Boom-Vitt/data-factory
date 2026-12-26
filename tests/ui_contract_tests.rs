@@ -898,8 +898,8 @@ fn ui_contract_phase31_beyond_paper_workbench_and_svg_arena() {
         "web/studio_beyond_paper.js must define PF.beyondPaper"
     );
 
-    // 2. Rendered live and static HTML bundle PF.beyondPaper, all Phase 31 workbench/panel IDs,
-    //    the SVG benchmark arena container, and preserve exact </script and </style counts
+    // 2. Rendered live and static HTML bundle PF.beyondPaper, all Phase 31-35 workbench/panel/button
+    //    IDs, the SVG benchmark arena container, and preserve exact </script and </style counts
     let live_html = render_live_app(&paths);
     let static_path = write_static_dashboard(&paths).expect("write static dashboard");
     let static_html = fs::read_to_string(&static_path).expect("read static dashboard HTML");
@@ -932,11 +932,15 @@ fn ui_contract_phase31_beyond_paper_workbench_and_svg_arena() {
             "bp-code-impact-panel",
             "bp-benchmark-panel",
             "bp-benchmark-chart",
+            "bp-code-hotspots-btn",
+            "bp-verify-answer-btn",
+            "bp-workflows-btn",
+            "bp-gaps-btn",
         ] {
             let id_attr = format!("id=\"{element_id}\"");
             assert!(
                 html.contains(&id_attr),
-                "{mode}: missing Phase 31 Beyond-Paper element {id_attr}"
+                "{mode}: missing Phase 31-35 Beyond-Paper element {id_attr}"
             );
         }
 
@@ -953,7 +957,7 @@ fn ui_contract_phase31_beyond_paper_workbench_and_svg_arena() {
         );
     }
 
-    // 3. All 36 Phase 31 bp.* i18n keys appear in both DICT.en and DICT.th in web/i18n.js
+    // 3. All 40 Phase 31-35 bp.* i18n keys appear in both DICT.en and DICT.th in web/i18n.js
     let required_bp_keys = [
         "bp.title",
         "bp.subtitle",
@@ -972,15 +976,19 @@ fn ui_contract_phase31_beyond_paper_workbench_and_svg_arena() {
         "bp.btn_consolidate_dry",
         "bp.btn_consolidate_run",
         "bp.btn_load_skills",
+        "bp.btn_workflows",
+        "bp.btn_gaps",
         "bp.agentic_title",
         "bp.agentic_query_placeholder",
         "bp.btn_agentic_run",
         "bp.btn_raptor_build",
         "bp.btn_raptor_query",
+        "bp.btn_verify_answer",
         "bp.code_impact_title",
         "bp.code_target_placeholder",
         "bp.btn_code_build",
         "bp.btn_code_blast",
+        "bp.btn_code_hotspots",
         "bp.btn_explain_why",
         "bp.btn_decisions",
         "bp.benchmark_title",
@@ -994,8 +1002,8 @@ fn ui_contract_phase31_beyond_paper_workbench_and_svg_arena() {
     ];
     assert_eq!(
         required_bp_keys.len(),
-        36,
-        "expected 36 Phase 31 bp.* i18n keys"
+        40,
+        "expected 40 Phase 31-35 bp.* i18n keys"
     );
 
     let i18n_js_path = web_dir.join("i18n.js");
@@ -1017,10 +1025,10 @@ fn ui_contract_phase31_beyond_paper_workbench_and_svg_arena() {
 
     assert!(
         missing_en.is_empty(),
-        "Phase 31 bp.* keys missing from DICT.en in web/i18n.js: {missing_en:#?}"
+        "Phase 31-35 bp.* keys missing from DICT.en in web/i18n.js: {missing_en:#?}"
     );
     assert!(
         missing_th.is_empty(),
-        "Phase 31 bp.* keys missing from DICT.th in web/i18n.js: {missing_th:#?}"
+        "Phase 31-35 bp.* keys missing from DICT.th in web/i18n.js: {missing_th:#?}"
     );
 }

@@ -1314,6 +1314,38 @@ def _run_suite(tmp: Path) -> None:
     else:
         assert isinstance(gaps_resp, list), gaps_resp
 
+    # ------------------------------------------------------------------
+    # 25. Phase 36 CLI help, doctor beyond_paper summary & compact skill
+    # ------------------------------------------------------------------
+    help_res = run_cli(["--help"], env)
+    assert help_res.returncode == 0, help_res
+    help_out = f"{help_res.stdout}\n{help_res.stderr}"
+    for subcmd in ("brain", "rag", "graph", "bridge"):
+        assert re.search(rf"\b{subcmd}\b", help_out, re.IGNORECASE), (
+            f"panyaforge_cli.py --help missing {subcmd!r}: {help_out}"
+        )
+
+    bp_doc = run_json(["doctor", "--json"], env)
+    assert isinstance(bp_doc, dict), bp_doc
+    beyond_paper = bp_doc.get("beyond_paper")
+    assert isinstance(beyond_paper, dict), bp_doc
+    edition = beyond_paper.get("edition")
+    assert isinstance(edition, str) and bool(edition.strip()), beyond_paper
+    for num_key in ("workflows_mined", "knowledge_gaps"):
+        val = beyond_paper.get(num_key)
+        assert (
+            isinstance(val, (int, float))
+            and not isinstance(val, bool)
+            and val >= 0
+        ), f"doctor --json beyond_paper.{num_key} must be non-negative numeric: {beyond_paper}"
+
+    second_brain_skill = REPO_DIR / "skills" / "second-brain" / "SKILL.md"
+    assert second_brain_skill.is_file(), f"missing {second_brain_skill}"
+    skill_lines = second_brain_skill.read_text(encoding="utf-8").splitlines()
+    assert 0 < len(skill_lines) < 60, (
+        f"skills/second-brain/SKILL.md must have < 60 lines, got {len(skill_lines)}"
+    )
+
 
 if __name__ == "__main__":
     main()
