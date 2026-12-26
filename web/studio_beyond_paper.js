@@ -27,7 +27,8 @@
     agenticResp: null,
     raptorTree: null,
     raptorQueryResp: null,
-    agenticMode: null, // 'agentic' | 'raptor-build' | 'raptor-query'
+    verifyReport: null,
+    agenticMode: null, // 'agentic' | 'raptor-build' | 'raptor-query' | 'verify-answer'
     codeImpactIndex: null,
     blastRadius: null,
     codeHotspots: null,
@@ -1309,6 +1310,47 @@
 
   // --- Panel 4: Agentic Multi-Hop & RAPTOR ----------------------------------
 
+  function verifyStatusBadgeHtml(value) {
+    const s = String(value || '').toLowerCase();
+    let cls = 'badge';
+    if (s === 'verified' || s === 'supported') {
+      cls = 'badge-verified';
+    } else if (
+      s === 'needs_review' ||
+      s === 'partially_supported' ||
+      s === 'weak' ||
+      s === 'unverified'
+    ) {
+      cls = 'badge-drift';
+    } else if (
+      s === 'hallucination_risk' ||
+      s === 'contradicted' ||
+      s === 'unsupported' ||
+      s === 'hallucinated' ||
+      s === 'refuted'
+    ) {
+      cls = 'badge-quarantined';
+    }
+    return '<span class="' + cls + '">' + esc(value || 'unknown') + '</span>';
+  }
+
+  function getLastAgenticSnippet() {
+    const r = state.agenticResp;
+    if (!r || typeof r !== 'object') return '';
+    if (r.packed_context && typeof r.packed_context.text === 'string' && r.packed_context.text.trim()) {
+      return r.packed_context.text.trim();
+    }
+    if (typeof r.packed_context === 'string' && r.packed_context.trim()) {
+      return r.packed_context.trim();
+    }
+    if (Array.isArray(r.hits) && r.hits.length > 0) {
+      const h = r.hits[0] || {};
+      const snippet = h.text || h.snippet || h.content || '';
+      if (typeof snippet === 'string' && snippet.trim()) return snippet.trim();
+    }
+    return '';
+  }
+
   function renderAgenticPanel() {
     const out = byId('bp-agentic-out');
     if (!out) return;
@@ -1482,6 +1524,88 @@
           '</div>';
       });
       out.innerHTML = html;
+      return;
+    }
+
+    if (state.agenticMode === 'verify-answer' && state.verifyReport) {
+      const r = state.verifyReport;
+      const claims = Array.isArray(r.claims) ? r.claims : [];
+      const verdict = r.verdict || r.overall_verdict || 'needs_review';
+      const overallScore =
+        r.grounding_score != null
+          ? r.grounding_score
+          : r.overall_support_score != null
+            ? r.overall_support_score
+            : r.support_score;
+
+      let html =
+        '<div class="gov-item">' +
+        '<div class="gov-item-head">' +
+        '<strong>' +
+        esc(tr('Answer Citation Verification', 'การตรวจสอบการอ้างอิงคำตอบ')) +
+        '</strong>' +
+        '<div class="token-meta-row">' +
+        verifyStatusBadgeHtml(verdict) +
+        (overallScore != null
+          ? '<span class="badge">' +
+            esc(tr('Grounding', 'ความสอดคล้อง') + ': ' + fmtPct(overallScore, 1)) +
+            '</span>'
+          : '') +
+        '<span class="badge">' +
+        esc(fmtInt(claims.length) + ' ' + tr('claims', 'ข้ออ้าง')) +
+        '</span>' +
+        (r.elapsed_ms != null
+          ? '<span class="badge">' + esc(fmtInt(r.elapsed_ms) + ' ms') + '</span>'
+          : '') +
+        '</div></div>' +
+        (r.summary ? '<div>' + esc(r.summary) + '</div>' : '') +
+        '</div>';
+
+      if (claims.length === 0) {
+        html +=
+          '<div class="gov-item"><div class="token-meta-row"><span>' +
+          esc(tr('No atomic claims extracted from the answer.', 'ไม่พบข้ออ้างย่อยที่แยกได้จากคำตอบ')) +
+          '</span></div></div>';
+      } else {
+        claims.forEach((c, idx) => {
+          const claimText = c.claim || c.text || c.statement || '#' + (idx + 1);
+          html +=
+            '<div class="gov-item">' +
+            '<div class="gov-item-head">' +
+            '<strong>' +
+            esc((idx + 1) + '. ' + claimText) +
+            '</strong>' +
+            '<div class="token-meta-row">' +
+            verifyStatusBadgeHtml(c.status || 'unverified') +
+            (c.support_score != null
+              ? '<span class="badge">' +
+                esc(tr('Support', 'สนับสนุน') + ': ' + fmtPct(c.support_score, 1)) +
+                '</span>'
+              : '') +
+            '</div></div>' +
+            (c.contradiction_detail
+              ? '<div class="token-meta-row" style="margin-top:4px;">' +
+                '<span class="badge-quarantined">' +
+                esc(tr('Contradiction', 'ข้อขัดแย้ง')) +
+                '</span> ' +
+                '<span>' +
+                esc(c.contradiction_detail) +
+                '</span></div>'
+              : '') +
+            (c.suggested_fix
+              ? '<div class="token-meta-row" style="margin-top:4px;">' +
+                '<span class="badge-drift">' +
+                esc(tr('Suggested fix', 'คำแนะนำแก้ไข')) +
+                '</span> ' +
+                '<span>' +
+                esc(c.suggested_fix) +
+                '</span></div>'
+              : '') +
+            '</div>';
+        });
+      }
+
+      out.innerHTML = html;
     }
   }
 
@@ -1525,7 +1649,7 @@
           return null;
         }
       },
-      [byId('bp-raptor-build-btn'), byId('bp-raptor-query-btn')]
+      [byId('bp-raptor-build-btn'), byId('bp-raptor-query-btn'), byId('bp-verify-answer-btn')]
     );
   }
 
@@ -1553,7 +1677,7 @@
           return null;
         }
       },
-      [byId('bp-agentic-run-btn'), byId('bp-raptor-query-btn')]
+      [byId('bp-agentic-run-btn'), byId('bp-raptor-query-btn'), byId('bp-verify-answer-btn')]
     );
   }
 
@@ -1588,7 +1712,77 @@
           return null;
         }
       },
-      [byId('bp-agentic-run-btn'), byId('bp-raptor-build-btn')]
+      [byId('bp-agentic-run-btn'), byId('bp-raptor-build-btn'), byId('bp-verify-answer-btn')]
+    );
+  }
+
+  async function verifyAnswer(answer, query) {
+    if (!guardLiveMode()) return null;
+    let answerText = '';
+    let queryText = '';
+    if (answer && typeof answer === 'object') {
+      answerText = answer.answer != null ? String(answer.answer).trim() : '';
+      queryText = answer.query != null ? String(answer.query).trim() : '';
+    } else {
+      answerText = answer != null ? String(answer).trim() : '';
+      queryText = query != null ? String(query).trim() : '';
+    }
+
+    if (!answerText) {
+      const inputText = readInput('bp-agentic-query');
+      const lastSnippet = getLastAgenticSnippet();
+      const lastQuery =
+        state.agenticResp && typeof state.agenticResp.query === 'string'
+          ? state.agenticResp.query.trim()
+          : '';
+      if (lastSnippet && (!inputText || inputText === lastQuery)) {
+        answerText = lastSnippet;
+        if (!queryText) queryText = inputText || lastQuery;
+      } else if (inputText) {
+        answerText = inputText;
+        if (!queryText) queryText = lastQuery || inputText;
+      }
+    }
+
+    if (!answerText) {
+      toast(
+        tr(
+          'Enter an answer or run an Agentic query before verifying citations.',
+          'กรุณากรอกคำตอบหรือรันการค้นหา Agentic ก่อนตรวจสอบการอ้างอิง'
+        ),
+        'warn'
+      );
+      const el = byId('bp-agentic-query');
+      if (el) el.focus();
+      return null;
+    }
+
+    const btn = byId('bp-verify-answer-btn');
+    return withBusyLock(
+      'bp-verify-answer',
+      btn,
+      tr('Verifying…', 'กำลังตรวจสอบ…'),
+      async () => {
+        try {
+          const payload = { answer: answerText, query: queryText };
+          const resp = await apiJson('/api/rag/verify-answer', {
+            method: 'POST',
+            body: payload,
+          });
+          state.verifyReport = resp;
+          state.agenticMode = 'verify-answer';
+          renderAgenticPanel();
+          return resp;
+        } catch (err) {
+          renderPanelError(
+            byId('bp-agentic-out'),
+            err,
+            tr('Verify Citations', 'ตรวจสอบการอ้างอิงคำตอบ')
+          );
+          return null;
+        }
+      },
+      [byId('bp-agentic-run-btn'), byId('bp-raptor-build-btn'), byId('bp-raptor-query-btn')]
     );
   }
 
@@ -2965,6 +3159,7 @@
     bindClick('bp-agentic-run-btn', () => runAgentic());
     bindClick('bp-raptor-build-btn', () => buildRaptor());
     bindClick('bp-raptor-query-btn', () => queryRaptor());
+    bindClick('bp-verify-answer-btn', () => verifyAnswer());
     bindEnter('bp-agentic-query', () => runAgentic());
 
     // Panel 5: Code Impact & Decision Lineage
@@ -3076,6 +3271,7 @@
     runAgentic,
     buildRaptor,
     queryRaptor,
+    verifyAnswer,
     buildCodeImpact,
     runBlastRadius,
     loadCodeHotspots,

@@ -902,6 +902,41 @@ pub fn maybe_log_proxy_low_confidence(
     crate::bridge::flywheel::log_retrieval_feedback_scoped(paths, req, allowed_scopes).is_ok()
 }
 
+/// Verifies a proxy candidate answer against retrieved `RagHit` passages using
+/// the scoped claim-level citation verifier.
+pub fn verify_proxy_response_scoped(
+    paths: &StorePaths,
+    query: &str,
+    candidate_answer: &str,
+    hits: &[crate::brain::types::RagHit],
+    namespace: Option<&str>,
+    allowed_scopes: Option<&[String]>,
+) -> Result<crate::rag::verifier::VerificationReport> {
+    let passages: Vec<crate::rag::verifier::EvidencePassage> = hits
+        .iter()
+        .enumerate()
+        .map(|(i, h)| crate::rag::verifier::EvidencePassage {
+            index: i + 1,
+            chunk_id: Some(h.chunk.id.clone()),
+            title: Some(h.chunk.doc_title.clone()),
+            text: h.chunk.text.clone(),
+        })
+        .collect();
+
+    crate::rag::verifier::verify_answer_scoped(
+        paths,
+        crate::rag::verifier::VerifyAnswerRequest {
+            answer: candidate_answer.to_string(),
+            query: Some(query.to_string()),
+            namespace: namespace.map(str::to_string),
+            passages,
+            top_k: hits.len().clamp(1, 20),
+            check_standing_rules: true,
+        },
+        allowed_scopes,
+    )
+}
+
 async fn handle_chat_completions_inner(
     paths: &StorePaths,
     req: BrainProxyChatRequest,
@@ -5584,5 +5619,112 @@ mod tests {
         )
         .unwrap();
         assert!(beta_events.is_empty());
+    }
+
+    #[test]
+    fn test_verify_proxy_response_scoped_detects_hallucination_and_respects_scopes() {
+        let tmp = tempdir().unwrap();
+        let paths = StorePaths::from_root(tmp.path().join("panyaforge"));
+        paths.ensure_dirs().unwrap();
+
+        let alpha_scopes = ["alpha".to_string()];
+        let empty_scopes: &[String] = &[];
+
+        let mut rust_hit = make_test_rag_hit("chunk-rust", 1, 0.92, "alpha");
+        rust_hit.chunk.doc_title = "Rust Memory Safety".to_string();
+        rust_hit.chunk.text = "Rust enforces memory safety at compile time through ownership rules, borrowing checks, and strict lifetimes without requiring a garbage collector.".to_string();
+
+        let mut sqlite_hit = make_test_rag_hit("chunk-sqlite", 2, 0.88, "alpha");
+        sqlite_hit.chunk.doc_title = "SQLite WAL Storage".to_string();
+        sqlite_hit.chunk.text = "SQLite write-ahead logging stores database mutations sequentially in a separate WAL file so concurrent readers never block writers.".to_string();
+
+        let hits = [rust_hit, sqlite_hit];
+        let query = "How do Rust memory safety and SQLite WAL work?";
+
+        let grounded_answer = "Rust enforces memory safety at compile time through ownership rules, borrowing checks, and strict lifetimes without requiring a garbage collector [1]. SQLite write-ahead logging stores database mutations sequentially in a separate WAL file so concurrent readers never block writers [2].";
+        let hallucinated_answer = "Quantum dinosaurs launch volcanic satellites toward Neptune every Tuesday afternoon [9].";
+
+        // Authorized scoped verification passes and distinguishes grounded from hallucinated answers.
+        let grounded_report = verify_proxy_response_scoped(
+            &paths,
+            query,
+            grounded_answer,
+            &hits,
+            Some("alpha"),
+            Some(alpha_scopes.as_slice()),
+        )
+        .unwrap();
+        let hallucinated_report = verify_proxy_response_scoped(
+            &paths,
+            query,
+            hallucinated_answer,
+            &hits,
+            Some("alpha"),
+            Some(alpha_scopes.as_slice()),
+        )
+        .unwrap();
+
+        for score in [
+            grounded_report.groundedness_score,
+            grounded_report.citation_precision,
+            hallucinated_report.groundedness_score,
+            hallucinated_report.citation_precision,
+        ] {
+            assert!(score.is_finite(), "score must be finite, got {score}");
+            assert!(
+                (0.0..=1.0).contains(&score),
+                "score must be in [0.0, 1.0], got {score}"
+            );
+        }
+
+        assert!(
+            grounded_report.groundedness_score > 0.7,
+            "expected grounded score > 0.7, got {}",
+            grounded_report.groundedness_score
+        );
+        assert!(
+            grounded_report.citation_precision > 0.7,
+            "expected grounded citation precision > 0.7, got {}",
+            grounded_report.citation_precision
+        );
+        assert!(
+            grounded_report.groundedness_score > hallucinated_report.groundedness_score,
+            "expected grounded score ({}) > hallucinated score ({})",
+            grounded_report.groundedness_score,
+            hallucinated_report.groundedness_score
+        );
+        assert!(
+            grounded_report.citation_precision > hallucinated_report.citation_precision,
+            "expected grounded citation precision ({}) > hallucinated citation precision ({})",
+            grounded_report.citation_precision,
+            hallucinated_report.citation_precision
+        );
+
+        // Out-of-scope namespace and empty scope allowlist fail closed.
+        let cross_tenant = verify_proxy_response_scoped(
+            &paths,
+            query,
+            grounded_answer,
+            &hits,
+            Some("beta"),
+            Some(alpha_scopes.as_slice()),
+        );
+        assert!(
+            cross_tenant.is_err(),
+            "out-of-scope namespace must be rejected"
+        );
+
+        let empty_scope = verify_proxy_response_scoped(
+            &paths,
+            query,
+            grounded_answer,
+            &hits,
+            Some("alpha"),
+            Some(empty_scopes),
+        );
+        assert!(
+            empty_scope.is_err(),
+            "empty scope allowlist must be rejected"
+        );
     }
 }

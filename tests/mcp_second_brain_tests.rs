@@ -1,6 +1,6 @@
 //! End-to-end integration tests for PanyaForge Universal Second Brain MCP server:
-//! 1. Full stdio MCP JSON-RPC 2.0 spec (59 tools, 24 static resources + 5 URI templates,
-//!    17 pre-hydrated prompts, and end-to-end stateful Second Brain / Hybrid RAG / GraphRAG / Bridge workflow).
+//! 1. Full stdio MCP JSON-RPC 2.0 spec (60 tools, 25 static resources + 5 URI templates,
+//!    18 pre-hydrated prompts, and end-to-end stateful Second Brain / Hybrid RAG / GraphRAG / Bridge workflow).
 //! 2. Streamable HTTP MCP transport (`/mcp`, `/mcp/info`, CORS origin checks, SSE content negotiation,
 //!    `Mcp-Session-Id` lifecycle, live SSE broadcasts, session teardown, and telemetry counters).
 //! 3. Universal 12-client MCP configuration generator and safe file-based installers for
@@ -369,8 +369,121 @@ fn build_feedback_log_args(
     Value::Object(args)
 }
 
+fn build_verify_answer_args(schema: Option<&Value>) -> Value {
+    const GROUNDED_ANSWER: &str = "PanyaForge uses pure Rust and Axum to serve Hybrid RAG and GraphRAG over Streamable HTTP MCP [1]. Hybrid RAG fuses BM25F lexical search with dense vector embeddings using Reciprocal Rank Fusion [1].";
+    const EVIDENCE_TEXT: &str = "PanyaForge uses pure Rust and Axum to serve Hybrid RAG and GraphRAG over Streamable HTTP MCP. Hybrid RAG fuses BM25F lexical search with dense vector embeddings using Reciprocal Rank Fusion.";
+    const EVIDENCE_SOURCE: &str = "panyaforge_architecture.md";
+    const EVIDENCE_TITLE: &str = "PanyaForge Architecture";
+    const SAMPLE_QUERY: &str = "How does PanyaForge serve Hybrid RAG and GraphRAG?";
+
+    let passage_item_schema = schema
+        .and_then(|s| s.get("properties"))
+        .and_then(|p| p.get("passages"))
+        .and_then(|p| p.get("items"));
+
+    let passage_val = if passage_item_schema
+        .and_then(|i| i.get("type"))
+        .and_then(Value::as_str)
+        == Some("string")
+    {
+        json!(EVIDENCE_TEXT)
+    } else if let Some(item_props) = passage_item_schema
+        .and_then(|i| i.get("properties"))
+        .and_then(Value::as_object)
+    {
+        let mut obj = Map::new();
+        for (key, prop_schema) in item_props {
+            let allows_string = match prop_schema.get("type") {
+                None => true,
+                Some(Value::String(t)) => t == "string",
+                Some(Value::Array(arr)) => arr.iter().any(|v| v.as_str() == Some("string")),
+                _ => false,
+            };
+            let allows_number = match prop_schema.get("type") {
+                Some(Value::String(t)) => matches!(t.as_str(), "number" | "integer"),
+                Some(Value::Array(arr)) => arr
+                    .iter()
+                    .any(|v| matches!(v.as_str(), Some("number" | "integer"))),
+                _ => false,
+            };
+            match key.as_str() {
+                "id" | "chunk_id" | "passage_id" | "citation_id" if allows_string => {
+                    obj.insert(key.clone(), json!("1"));
+                }
+                "text" | "content" | "body" | "excerpt" if allows_string => {
+                    obj.insert(key.clone(), json!(EVIDENCE_TEXT));
+                }
+                "source" | "source_path" | "doc_id" | "document_id" if allows_string => {
+                    obj.insert(key.clone(), json!(EVIDENCE_SOURCE));
+                }
+                "title" if allows_string => {
+                    obj.insert(key.clone(), json!(EVIDENCE_TITLE));
+                }
+                "score" if allows_number => {
+                    obj.insert(key.clone(), json!(1.0));
+                }
+                _ => {}
+            }
+        }
+        if obj.is_empty() {
+            json!({
+                "id": "1",
+                "text": EVIDENCE_TEXT,
+                "source": EVIDENCE_SOURCE,
+                "title": EVIDENCE_TITLE
+            })
+        } else {
+            Value::Object(obj)
+        }
+    } else {
+        json!({
+            "id": "1",
+            "text": EVIDENCE_TEXT,
+            "source": EVIDENCE_SOURCE,
+            "title": EVIDENCE_TITLE
+        })
+    };
+
+    let mut args = Map::new();
+    args.insert("answer".to_string(), json!(GROUNDED_ANSWER));
+    args.insert("passages".to_string(), json!([passage_val]));
+
+    if let Some(props) = schema
+        .and_then(|s| s.get("properties"))
+        .and_then(Value::as_object)
+    {
+        if props.contains_key("query") {
+            args.insert("query".to_string(), json!(SAMPLE_QUERY));
+        }
+        if let Some(required) = schema
+            .and_then(|s| s.get("required"))
+            .and_then(Value::as_array)
+        {
+            for req_key in required.iter().filter_map(Value::as_str) {
+                if args.contains_key(req_key) {
+                    continue;
+                }
+                if let Some(prop_schema) = props
+                    .get(req_key)
+                    .filter(|ps| ps.get("type").and_then(Value::as_str) == Some("string"))
+                {
+                    let val = prop_schema
+                        .get("enum")
+                        .and_then(Value::as_array)
+                        .and_then(|v| v.first())
+                        .and_then(Value::as_str)
+                        .unwrap_or("alpha");
+                    args.insert(req_key.to_string(), json!(val));
+                }
+            }
+        }
+    }
+
+    Value::Object(args)
+}
+
 #[test]
-fn e2e_mcp_stdio_full_spec_59_tools_24_resources_17_prompts() {
+fn e2e_mcp_stdio_full_spec_60_tools_25_resources_18_prompts() {
     let tmp = tempdir().expect("create isolated tempdir");
     let paths = StorePaths::from_root(tmp.path().join("store"));
     paths.ensure_dirs().expect("ensure store directories");
@@ -418,16 +531,17 @@ fn e2e_mcp_stdio_full_spec_59_tools_24_resources_17_prompts() {
         "initialize instructions must not be empty"
     );
 
-    // 2. Verify tools/list advertises exactly 59 unique, schema-valid tools.
+    // 2. Verify tools/list advertises exactly 60 unique, schema-valid tools.
     let tools_res = rpc_ok(&paths, &mut opened_once, alloc_id(), "tools/list", json!({}));
     let tools = tools_res["tools"]
         .as_array()
         .expect("tools/list must return tools array");
-    assert_eq!(tools.len(), 59, "expected exactly 59 MCP tools");
+    assert_eq!(tools.len(), 60, "expected exactly 60 MCP tools");
 
     let mut tool_names = HashSet::with_capacity(tools.len());
     let mut watch_sync_uses_singular_path = false;
     let mut feedback_log_schema: Option<Value> = None;
+    let mut verify_answer_schema: Option<Value> = None;
     for tool in tools {
         let name = tool["name"].as_str().expect("tool name string");
         assert!(tool_names.insert(name), "duplicate tool name: {name}");
@@ -450,6 +564,9 @@ fn e2e_mcp_stdio_full_spec_59_tools_24_resources_17_prompts() {
         }
         if name == "panyaforge_feedback_log" {
             feedback_log_schema = Some(tool["inputSchema"].clone());
+        }
+        if name == "panyaforge_verify_answer" {
+            verify_answer_schema = Some(tool["inputSchema"].clone());
         }
     }
     for required_tool in [
@@ -488,6 +605,7 @@ fn e2e_mcp_stdio_full_spec_59_tools_24_resources_17_prompts() {
         "panyaforge_run_benchmark",
         "panyaforge_sync_bundle",
         "panyaforge_budget_pack",
+        "panyaforge_verify_answer",
         "panyaforge_unified_search",
         "panyaforge_bridge_export_dataset",
         "panyaforge_bridge_compare_modes",
@@ -499,7 +617,7 @@ fn e2e_mcp_stdio_full_spec_59_tools_24_resources_17_prompts() {
         );
     }
 
-    // 3. Verify resources/list (24 static) and resources/templates/list (5 dynamic).
+    // 3. Verify resources/list (25 static) and resources/templates/list (5 dynamic).
     let res_list = rpc_ok(
         &paths,
         &mut opened_once,
@@ -512,8 +630,8 @@ fn e2e_mcp_stdio_full_spec_59_tools_24_resources_17_prompts() {
         .expect("resources/list must return resources array");
     assert_eq!(
         static_resources.len(),
-        24,
-        "expected exactly 24 static MCP resources"
+        25,
+        "expected exactly 25 static MCP resources"
     );
     let static_uris: Vec<&str> = static_resources
         .iter()
@@ -522,7 +640,7 @@ fn e2e_mcp_stdio_full_spec_59_tools_24_resources_17_prompts() {
     let static_uri_set: HashSet<&str> = static_uris.iter().copied().collect();
     assert_eq!(
         static_uri_set.len(),
-        24,
+        25,
         "static resource URIs must be unique"
     );
     for required_resource in [
@@ -537,6 +655,7 @@ fn e2e_mcp_stdio_full_spec_59_tools_24_resources_17_prompts() {
         "panyaforge://brain/benchmark/latest",
         "panyaforge://brain/budget/profiles",
         "panyaforge://brain/code/hotspots",
+        "panyaforge://brain/guardrails/rules",
         "panyaforge://corpus/catalog",
     ] {
         assert!(
@@ -577,7 +696,7 @@ fn e2e_mcp_stdio_full_spec_59_tools_24_resources_17_prompts() {
         );
     }
 
-    // 4. Verify prompts/list advertises all 17 workflow prompts.
+    // 4. Verify prompts/list advertises all 18 workflow prompts.
     let prompts_res = rpc_ok(
         &paths,
         &mut opened_once,
@@ -588,7 +707,7 @@ fn e2e_mcp_stdio_full_spec_59_tools_24_resources_17_prompts() {
     let prompts = prompts_res["prompts"]
         .as_array()
         .expect("prompts/list must return prompts array");
-    assert_eq!(prompts.len(), 17, "expected exactly 17 MCP prompts");
+    assert_eq!(prompts.len(), 18, "expected exactly 18 MCP prompts");
     let prompt_names: HashSet<&str> = prompts
         .iter()
         .map(|p| p["name"].as_str().expect("prompt name string"))
@@ -637,6 +756,17 @@ fn e2e_mcp_stdio_full_spec_59_tools_24_resources_17_prompts() {
                 .collect()
         })
         .unwrap_or_default();
+    let verify_claims_prompt_required_args: Vec<String> = prompts
+        .iter()
+        .find(|p| p["name"].as_str() == Some("verify-claims-and-citations"))
+        .and_then(|p| p["arguments"].as_array())
+        .map(|args| {
+            args.iter()
+                .filter(|arg| arg["required"].as_bool() == Some(true))
+                .filter_map(|arg| arg["name"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
     for expected_prompt in [
         "second-brain-briefing",
         "graphrag-deep-dive",
@@ -655,6 +785,7 @@ fn e2e_mcp_stdio_full_spec_59_tools_24_resources_17_prompts() {
         "benchmark-beyond-paper",
         "sync-brain-bundle",
         "pr-change-risk-and-tests",
+        "verify-claims-and-citations",
     ] {
         assert!(
             prompt_names.contains(expected_prompt),
@@ -1681,7 +1812,47 @@ fn e2e_mcp_stdio_full_spec_59_tools_24_resources_17_prompts() {
         );
     }
 
-    // 6. Read all 24 static resources and verify formats & live content.
+    // 5k. Exercise Phase 34 tool: claim-level answer and citation verification.
+    let verify_answer = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_verify_answer",
+        build_verify_answer_args(verify_answer_schema.as_ref()),
+    );
+    assert!(
+        verify_answer.as_object().is_some_and(|obj| !obj.is_empty()),
+        "panyaforge_verify_answer must return a non-empty structured object: {verify_answer}"
+    );
+    let verify_report = verify_answer
+        .get("report")
+        .or_else(|| verify_answer.get("verification"))
+        .or_else(|| verify_answer.get("result"))
+        .unwrap_or(&verify_answer);
+    let verdict = verify_report
+        .get("verdict")
+        .or_else(|| verify_answer.get("verdict"))
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| {
+            panic!("panyaforge_verify_answer missing verdict string: {verify_answer}")
+        });
+    assert_eq!(
+        verdict, "verified",
+        "panyaforge_verify_answer expected verdict == \"verified\": {verify_answer}"
+    );
+    let groundedness_score = verify_report
+        .get("groundedness_score")
+        .or_else(|| verify_answer.get("groundedness_score"))
+        .and_then(Value::as_f64)
+        .unwrap_or_else(|| {
+            panic!("panyaforge_verify_answer missing groundedness_score number: {verify_answer}")
+        });
+    assert!(
+        groundedness_score >= 0.75,
+        "panyaforge_verify_answer expected groundedness_score >= 0.75, got {groundedness_score}: {verify_answer}"
+    );
+
+    // 6. Read all 25 static resources and verify formats & live content.
     let mut graph_summary_json = Value::Null;
     let mut read_brain_start = false;
     let mut read_blackboard = false;
@@ -1693,6 +1864,7 @@ fn e2e_mcp_stdio_full_spec_59_tools_24_resources_17_prompts() {
     let mut read_benchmark_latest = false;
     let mut read_budget_profiles = false;
     let mut read_code_hotspots = false;
+    let mut read_guardrails_rules = false;
     for uri in &static_uris {
         let (mime, text) = read_resource_ok(&paths, &mut opened_once, alloc_id(), uri);
         match *uri {
@@ -1867,6 +2039,27 @@ fn e2e_mcp_stdio_full_spec_59_tools_24_resources_17_prompts() {
                     }
                 }
             }
+            "panyaforge://brain/guardrails/rules" => {
+                read_guardrails_rules = true;
+                assert_eq!(mime, "application/json", "unexpected mimeType for {uri}");
+                let parsed: Value = serde_json::from_str(&text)
+                    .unwrap_or_else(|e| panic!("invalid JSON from resource {uri}: {e}"));
+                assert!(
+                    parsed.is_object() || parsed.is_array(),
+                    "panyaforge://brain/guardrails/rules JSON payload must be object or array: {parsed}"
+                );
+                if let Some(obj) = parsed.as_object() {
+                    assert!(
+                        !obj.is_empty(),
+                        "panyaforge://brain/guardrails/rules JSON object must not be empty: {parsed}"
+                    );
+                } else if let Some(arr) = parsed.as_array() {
+                    assert!(
+                        !arr.is_empty(),
+                        "panyaforge://brain/guardrails/rules JSON array must not be empty: {parsed}"
+                    );
+                }
+            }
             _ => {
                 assert_eq!(mime, "application/json", "unexpected mimeType for {uri}");
                 let parsed: Value = serde_json::from_str(&text)
@@ -1916,6 +2109,10 @@ fn e2e_mcp_stdio_full_spec_59_tools_24_resources_17_prompts() {
     assert!(
         read_code_hotspots,
         "expected panyaforge://brain/code/hotspots to be read among static resources"
+    );
+    assert!(
+        read_guardrails_rules,
+        "expected panyaforge://brain/guardrails/rules to be read among static resources"
     );
 
     // 7. Read all 5 dynamic URI templates with live IDs/keys from the populated store.
@@ -2310,6 +2507,42 @@ fn e2e_mcp_stdio_full_spec_59_tools_24_resources_17_prompts() {
     assert!(
         !pr_change_risk_prompt_text.trim().is_empty(),
         "pr-change-risk-and-tests prompt text must not be empty"
+    );
+
+    let mut verify_claims_prompt_args = Map::new();
+    for arg in &verify_claims_prompt_required_args {
+        let val = match arg.as_str() {
+            "scope" | "namespace" => "alpha",
+            "lang" | "language" => "en",
+            "query" | "question" => "How does PanyaForge serve Hybrid RAG and GraphRAG?",
+            _ => "PanyaForge uses pure Rust and Axum to serve Hybrid RAG and GraphRAG over MCP.",
+        };
+        verify_claims_prompt_args.insert(arg.clone(), json!(val));
+    }
+    let verify_claims_prompt = rpc_ok(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "prompts/get",
+        json!({
+            "name": "verify-claims-and-citations",
+            "arguments": Value::Object(verify_claims_prompt_args)
+        }),
+    );
+    assert!(
+        !verify_claims_prompt["description"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .is_empty(),
+        "verify-claims-and-citations description must not be empty: {verify_claims_prompt}"
+    );
+    let verify_claims_prompt_text = verify_claims_prompt["messages"][0]["content"]["text"]
+        .as_str()
+        .expect("verify-claims-and-citations prompt text");
+    assert!(
+        !verify_claims_prompt_text.trim().is_empty(),
+        "verify-claims-and-citations prompt text must not be empty"
     );
 
     // 9. Finish stateful lifecycle with panyaforge_brain_forget and confirm deletion.

@@ -40,6 +40,7 @@ use crate::graphrag::{
     WhyExplanation,
 };
 use crate::rag::budget::{pack_adaptive_budget_scoped, BudgetPackRequest, BudgetPackedResult};
+use crate::rag::verifier::{verify_answer_scoped, VerifyAnswerRequest};
 use crate::rag::{
     AgenticRagRequest, AgenticRagResponse, RaptorQueryResponse, RaptorTree, RerankConfig,
     RerankResult,
@@ -99,6 +100,8 @@ const DEFAULT_FEEDBACK_LIMIT: usize = 50;
 const MAX_FEEDBACK_LIMIT: usize = 500;
 const DEFAULT_FLYWHEEL_LEDGER_LIMIT: usize = 20;
 const MAX_FLYWHEEL_LEDGER_LIMIT: usize = 200;
+const MAX_VERIFY_ANSWER_LEN: usize = 64 * 1024;
+const MAX_VERIFY_PASSAGES: usize = 50;
 
 #[derive(Clone)]
 struct BrainState(StorePaths);
@@ -266,6 +269,8 @@ where
             post(post_sync_bundle_import),
         )
         .route("/api/rag/budget-pack", post(post_rag_budget_pack))
+        // Phase 34: RAG Answer Groundedness & Claim Verifier
+        .route("/api/rag/verify-answer", post(post_rag_verify_answer))
         .route("/api/mcp/clients", get(get_mcp_clients))
         .route("/v1/models", get(get_v1_models))
         .route("/v1/chat/completions", post(post_v1_chat_completions))
@@ -3207,6 +3212,45 @@ async fn post_rag_budget_pack(
     })))
 }
 
+async fn post_rag_verify_answer(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Json(mut req): Json<VerifyAnswerRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    validate_no_nul(&req.answer, "answer")?;
+    if req.answer.len() > MAX_VERIFY_ANSWER_LEN {
+        return Err(ApiError::bad_request(format!(
+            "answer exceeds maximum length of {MAX_VERIFY_ANSWER_LEN} bytes"
+        )));
+    }
+    let trimmed_answer = req.answer.trim();
+    if trimmed_answer.is_empty() {
+        return Err(ApiError::bad_request("answer must not be empty"));
+    }
+    req.answer = trimmed_answer.to_string();
+    req.query = validate_optional_no_nul(req.query.as_deref(), "query")?;
+    req.namespace = validate_optional_no_nul(req.namespace.as_deref(), "namespace")?;
+    if req.passages.len() > MAX_VERIFY_PASSAGES {
+        return Err(ApiError::bad_request(format!(
+            "passages exceeds maximum of {MAX_VERIFY_PASSAGES} items"
+        )));
+    }
+    require_guest_scope_access(auth.as_ref(), req.namespace.as_deref())?;
+
+    let report = run_blocking(move || {
+        let scopes_ref = allowed_scopes.as_deref();
+        verify_answer_scoped(&paths, req, scopes_ref).map_err(classify_verify_answer_error)
+    })
+    .await?;
+
+    Ok(Json(json!({
+        "ok": true,
+        "report": report,
+    })))
+}
+
 async fn get_mcp_clients(Query(params): Query<McpClientsQuery>) -> Result<Json<Value>, ApiError> {
     let port = params.port.unwrap_or(DEFAULT_MCP_PORT);
     if port == 0 {
@@ -3816,6 +3860,31 @@ fn classify_budget_pack_error(err: anyhow::Error) -> ApiError {
     } else if lower.contains("must not")
         || lower.contains("invalid")
         || lower.contains("exceeds maximum")
+        || lower.contains("out of range")
+        || lower.contains("nul")
+        || lower.contains("control characters")
+        || lower.contains("empty")
+    {
+        ApiError::bad_request(msg)
+    } else {
+        ApiError::internal(msg)
+    }
+}
+
+fn classify_verify_answer_error(err: anyhow::Error) -> ApiError {
+    let msg = format!("{err:#}");
+    let lower = msg.to_ascii_lowercase();
+    if is_forbidden_scope_error(&lower)
+        || lower.contains("forbidden")
+        || lower.contains("not allowed")
+        || lower.contains("unauthorized scope")
+    {
+        ApiError::forbidden(msg)
+    } else if lower.contains("must not")
+        || lower.contains("invalid")
+        || lower.contains("exceeds maximum")
+        || lower.contains("too long")
+        || lower.contains("too many")
         || lower.contains("out of range")
         || lower.contains("nul")
         || lower.contains("control characters")
@@ -9356,6 +9425,139 @@ mod tests {
             assert_eq!(resp["ok"], json!(true));
             assert!(resp["report"].is_object());
             assert!(!resp["report"].as_object().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn test_phase34_rag_verify_answer_route_and_scoping() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths);
+
+        for (ns, title, content) in [
+            (
+                "alpha",
+                "Alpha Durability Policy",
+                "AlphaVerifyMarker uses WAL checksums for durable writes.",
+            ),
+            (
+                "beta",
+                "Beta Vault Secret",
+                "WAL checksums also protect BetaSecretVaultToken991 in beta.",
+            ),
+        ] {
+            let _ = post_remember(
+                State(state.clone()),
+                Json(RememberRequest {
+                    title: Some(title.to_string()),
+                    content: content.to_string(),
+                    namespace: Some(ns.to_string()),
+                    ..RememberRequest::default()
+                }),
+            )
+            .await
+            .unwrap();
+        }
+        let _ = post_rag_index(State(state.clone()), Bytes::new())
+            .await
+            .unwrap();
+
+        // Empty, whitespace, NUL-byte, and oversized answers return 400 Bad Request.
+        let oversized = "a".repeat(MAX_VERIFY_ANSWER_LEN + 1);
+        for bad_answer in ["", "   ", "alpha\0beta", oversized.as_str()] {
+            let err = post_rag_verify_answer(
+                State(state.clone()),
+                Some(Extension(AuthContext::Master)),
+                Json(VerifyAnswerRequest {
+                    answer: bad_answer.to_string(),
+                    ..VerifyAnswerRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::BAD_REQUEST);
+        }
+
+        // Empty-scope and blank-scope guests fail closed with 403 Forbidden.
+        for guest in [
+            guest_auth(&[], TokenPermission::ReadOnly),
+            guest_auth(&["   "], TokenPermission::ReadWrite),
+        ] {
+            let err = post_rag_verify_answer(
+                State(state.clone()),
+                guest,
+                Json(VerifyAnswerRequest {
+                    answer: "WAL checksums ensure durable writes.".to_string(),
+                    ..VerifyAnswerRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::FORBIDDEN);
+        }
+
+        // Master and LocalOpen succeed with 200 and return a verification report.
+        for auth in [
+            Some(Extension(AuthContext::Master)),
+            Some(Extension(AuthContext::LocalOpen)),
+        ] {
+            let Json(resp) = post_rag_verify_answer(
+                State(state.clone()),
+                auth,
+                Json(VerifyAnswerRequest {
+                    answer: "AlphaVerifyMarker uses WAL checksums for durable writes.".to_string(),
+                    query: Some("WAL checksums".to_string()),
+                    ..VerifyAnswerRequest::default()
+                }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(resp["ok"], json!(true));
+            assert!(resp["report"].is_object());
+            assert!(!resp["report"].as_object().unwrap().is_empty());
+        }
+
+        // ReadOnly and ReadWrite guests scoped to "alpha" succeed without leaking "beta".
+        for guest in [
+            guest_auth(&["alpha"], TokenPermission::ReadOnly),
+            guest_auth(&["alpha"], TokenPermission::ReadWrite),
+        ] {
+            let Json(guest_resp) = post_rag_verify_answer(
+                State(state.clone()),
+                guest,
+                Json(VerifyAnswerRequest {
+                    answer: "WAL checksums ensure durable writes.".to_string(),
+                    query: Some("WAL checksums".to_string()),
+                    ..VerifyAnswerRequest::default()
+                }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(guest_resp["ok"], json!(true));
+            assert!(guest_resp["report"].is_object());
+            assert!(!guest_resp["report"].as_object().unwrap().is_empty());
+            let report_json = serde_json::to_string(&guest_resp["report"]).unwrap();
+            assert!(!report_json.contains("BetaSecretVaultToken991"));
+        }
+
+        // Cross-scope namespace request for "beta" by "alpha" guests returns 403 Forbidden.
+        for guest in [
+            guest_auth(&["alpha"], TokenPermission::ReadOnly),
+            guest_auth(&["alpha"], TokenPermission::ReadWrite),
+        ] {
+            let err = post_rag_verify_answer(
+                State(state.clone()),
+                guest,
+                Json(VerifyAnswerRequest {
+                    answer: "WAL checksums ensure durable writes.".to_string(),
+                    namespace: Some("beta".to_string()),
+                    ..VerifyAnswerRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::FORBIDDEN);
         }
     }
 }

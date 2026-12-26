@@ -873,7 +873,8 @@ const RAPTOR_MIN_CHUNKS_THRESHOLD: usize = 10;
 /// pending self-learning drafts, folder exclusions, scoped guest tokens, any local
 /// approved 500k+ corpus catalog, RAPTOR hierarchical summary tree, Code Impact
 /// Index, Closed-Loop Retrieval Flywheel readiness, Beyond-Paper 6-architecture
-/// benchmark baseline, and Portable Brain Sync readiness.
+/// benchmark baseline, Portable Brain Sync readiness, and Hallucination Guardrail
+/// verification readiness.
 pub fn build_governance_recommendations(paths: &StorePaths) -> Vec<serde_json::Value> {
     let pending_drafts = crate::brain::learn::list_pending_drafts(paths, None).unwrap_or_default();
     let excluded_folders = crate::brain::exclude::list_excluded_folders(paths).unwrap_or_default();
@@ -899,8 +900,13 @@ pub fn build_governance_recommendations(paths: &StorePaths) -> Vec<serde_json::V
     };
     let (feedback_events, flywheel_cycles) = crate::brain::flywheel_counts(paths);
     let benchmark_summary = crate::brain::latest_benchmark_summary(paths);
-    let memories_count =
-        crate::brain::memory::list_active_memories(paths, None).map_or(0, |v| v.len());
+    let active_memories =
+        crate::brain::memory::list_active_memories(paths, None).unwrap_or_default();
+    let memories_count = active_memories.len();
+    let standing_rules_count = active_memories
+        .iter()
+        .filter(|item| is_standing_rule_or_decision(item))
+        .count();
     let blackboard_count =
         crate::brain::blackboard::list_blackboard(paths, None, true, usize::MAX)
             .map_or(0, |v| v.len());
@@ -931,6 +937,10 @@ pub fn build_governance_recommendations(paths: &StorePaths) -> Vec<serde_json::V
         memories_count,
         blackboard_count,
         skills_count,
+    ));
+    cards.push(build_hallucination_guardrail_governance_card(
+        standing_rules_count,
+        chunks,
     ));
     cards
 }
@@ -1352,6 +1362,66 @@ fn build_portable_sync_governance_card(
             "blackboard_entries": blackboard_count,
             "skills": skills_count,
             "syncable_items": total_syncable,
+        },
+    })
+}
+
+fn is_standing_rule_or_decision(item: &crate::brain::types::MemoryItem) -> bool {
+    let has_rule_tag = item.tags.iter().any(|tag| {
+        let trimmed = tag.trim();
+        trimmed.eq_ignore_ascii_case("standing_rule")
+            || trimmed.eq_ignore_ascii_case("standing-rule")
+    });
+    has_rule_tag
+        || item.kind == crate::brain::types::MemoryKind::Decision
+        || (item.pinned
+            && matches!(
+                item.kind,
+                crate::brain::types::MemoryKind::Preference
+                    | crate::brain::types::MemoryKind::Procedural
+            ))
+}
+
+fn build_hallucination_guardrail_governance_card(
+    standing_rules_count: usize,
+    indexed_chunks: usize,
+) -> serde_json::Value {
+    let (status, what_en, what_th, next_en, next_th) =
+        if standing_rules_count > 0 || indexed_chunks > 0 {
+            (
+                "ready",
+                format!(
+                    "Deterministic Hallucination Guardrail is ready with {standing_rules_count} active standing rule/decision item(s) and {indexed_chunks} indexed brain chunk(s) to ground citation and rule verification."
+                ),
+                format!(
+                    "ระบบป้องกันการแต่งข้อมูล (Hallucination Guardrail) แบบกำหนดผลได้พร้อมใช้งานแล้ว โดยมีกฎ/การตัดสินใจที่ใช้งานอยู่ {standing_rules_count} รายการ และชิ้นส่วนความรู้ในดัชนี {indexed_chunks} ชิ้นส่วนสำหรับตรวจสอบการอ้างอิงและกฎอย่างมีหลักฐานรองรับ"
+                ),
+                "Verify drafted answers against grounded citations and standing rules with `panyaforge rag verify` or call MCP `panyaforge_verify_answer` before shipping critical responses.",
+                "ตรวจสอบคำตอบร่างเทียบกับหลักฐานอ้างอิงและกฎประจำด้วย `panyaforge rag verify` หรือเรียก MCP `panyaforge_verify_answer` ก่อนส่งมอบคำตอบสำคัญ",
+            )
+        } else {
+            (
+                "recommended",
+                "No active standing rules/decisions or indexed brain chunks are stored yet (0 standing rules/decisions, 0 indexed chunks). Adding standing rules or ingesting documents gives deterministic citation & rule verification grounded evidence.".to_string(),
+                "ยังไม่มีกฎ/การตัดสินใจที่ใช้งานอยู่หรือชิ้นส่วนความรู้ในดัชนี (กฎ/การตัดสินใจ 0 รายการ, ชิ้นส่วนความรู้ 0 ชิ้นส่วน) การบันทึกกฎประจำหรือนำเข้าเอกสารจะช่วยให้ระบบตรวจสอบการอ้างอิงและกฎมีหลักฐานรองรับอย่างชัดเจน".to_string(),
+                "Add standing rules or ingest documents first, then run `panyaforge rag verify` or call MCP `panyaforge_verify_answer` to verify answer citations and rule compliance.",
+                "บันทึกกฎประจำหรือนำเข้าเอกสารก่อน จากนั้นรัน `panyaforge rag verify` หรือเรียก MCP `panyaforge_verify_answer` เพื่อตรวจสอบการอ้างอิงและการปฏิบัติตามกฎของคำตอบ",
+            )
+        };
+
+    json!({
+        "id": "hallucination_guardrail",
+        "category": "governance",
+        "status": status,
+        "title_en": "Hallucination Guardrail & Citation Verification",
+        "title_th": "ระบบป้องกันการแต่งข้อมูลและตรวจสอบการอ้างอิง (Hallucination Guardrail)",
+        "what_en": what_en,
+        "what_th": what_th,
+        "next_en": next_en,
+        "next_th": next_th,
+        "metrics": {
+            "standing_rules_count": standing_rules_count,
+            "indexed_chunks": indexed_chunks,
         },
     })
 }
@@ -2759,5 +2829,171 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("panyaforge_sync_bundle"));
+    }
+
+    #[test]
+    fn test_governance_recommendations_includes_hallucination_guardrail() {
+        use crate::brain::memory::remember;
+        use crate::brain::types::{BrainChunk, BrainDocKind, MemoryKind, RememberRequest};
+
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        // Empty store (0 standing rules/decisions, 0 indexed chunks) -> "recommended"
+        let empty_cards = build_governance_recommendations(&paths);
+        assert_governance_cards_bilingual_and_clean(&empty_cards);
+        let recommended_card = empty_cards
+            .iter()
+            .find(|c| c["id"].as_str() == Some("hallucination_guardrail"))
+            .expect("hallucination_guardrail card must be present on empty store");
+        assert_eq!(recommended_card["status"].as_str(), Some("recommended"));
+        assert_eq!(
+            recommended_card["metrics"]["standing_rules_count"].as_u64(),
+            Some(0)
+        );
+        assert_eq!(
+            recommended_card["metrics"]["indexed_chunks"].as_u64(),
+            Some(0)
+        );
+        assert!(recommended_card["next_en"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge rag verify"));
+        assert!(recommended_card["next_en"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge_verify_answer"));
+        assert!(recommended_card["next_th"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge rag verify"));
+        assert!(recommended_card["next_th"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge_verify_answer"));
+
+        // Non-rule Semantic memory alone must keep status "recommended"
+        remember(
+            &paths,
+            RememberRequest {
+                content: "Meeting note about weekly sprint cadence.".to_string(),
+                title: Some("Sprint Note".to_string()),
+                kind: Some(MemoryKind::Semantic),
+                namespace: Some("work".to_string()),
+                tags: vec!["notes".to_string()],
+                source_agent: Some("codex".to_string()),
+                pinned: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let semantic_only_cards = build_governance_recommendations(&paths);
+        let semantic_only_card = semantic_only_cards
+            .iter()
+            .find(|c| c["id"].as_str() == Some("hallucination_guardrail"))
+            .expect("hallucination_guardrail card must remain present");
+        assert_eq!(semantic_only_card["status"].as_str(), Some("recommended"));
+        assert_eq!(
+            semantic_only_card["metrics"]["standing_rules_count"].as_u64(),
+            Some(0)
+        );
+        assert_eq!(
+            semantic_only_card["metrics"]["indexed_chunks"].as_u64(),
+            Some(0)
+        );
+
+        // Seed 1 active standing rule/decision -> "ready"
+        remember(
+            &paths,
+            RememberRequest {
+                content: "Always cite verified chunk IDs and obey standing rules before shipping."
+                    .to_string(),
+                title: Some("Citation Verification Rule".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("work".to_string()),
+                tags: vec!["standing_rule".to_string()],
+                source_agent: Some("codex".to_string()),
+                pinned: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let rule_ready_cards = build_governance_recommendations(&paths);
+        assert_governance_cards_bilingual_and_clean(&rule_ready_cards);
+        let rule_ready_card = rule_ready_cards
+            .iter()
+            .find(|c| c["id"].as_str() == Some("hallucination_guardrail"))
+            .expect("hallucination_guardrail card must be present with standing rule");
+        assert_eq!(rule_ready_card["status"].as_str(), Some("ready"));
+        assert_eq!(
+            rule_ready_card["metrics"]["standing_rules_count"].as_u64(),
+            Some(1)
+        );
+        assert_eq!(
+            rule_ready_card["metrics"]["indexed_chunks"].as_u64(),
+            Some(0)
+        );
+        assert!(rule_ready_card["next_en"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge rag verify"));
+        assert!(rule_ready_card["next_en"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge_verify_answer"));
+        assert!(rule_ready_card["next_th"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge rag verify"));
+        assert!(rule_ready_card["next_th"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge_verify_answer"));
+
+        // Separate store with indexed brain chunks only (0 standing rules, 1 chunk) -> "ready"
+        let chunk_dir = tempdir().unwrap();
+        let chunk_paths = StorePaths::from_root(chunk_dir.path().to_path_buf());
+        chunk_paths.ensure_dirs().unwrap();
+        let text = "PanyaForge deterministic verification grounds claims in indexed chunks.";
+        let chunk = BrainChunk {
+            id: "chunk-guardrail-1".to_string(),
+            doc_id: "doc-guardrail-1".to_string(),
+            doc_title: "Guardrail Evidence".to_string(),
+            kind: BrainDocKind::Markdown,
+            namespace: "work".to_string(),
+            source: "local".to_string(),
+            source_path: None,
+            section: "Overview".to_string(),
+            chunk_index: 0,
+            total_chunks: 1,
+            text: text.to_string(),
+            token_estimate: 10,
+            char_start: 0,
+            char_end: text.len(),
+            tags: vec!["guardrail".to_string()],
+            created_at: "2026-12-26T20:00:00Z".to_string(),
+            content_hash: "hash-guardrail-1".to_string(),
+        };
+        let mut chunk_line = serde_json::to_string(&chunk).unwrap();
+        chunk_line.push('\n');
+        fs::write(chunk_paths.brain.join("chunks.jsonl"), chunk_line).unwrap();
+
+        let chunk_ready_cards = build_governance_recommendations(&chunk_paths);
+        assert_governance_cards_bilingual_and_clean(&chunk_ready_cards);
+        let chunk_ready_card = chunk_ready_cards
+            .iter()
+            .find(|c| c["id"].as_str() == Some("hallucination_guardrail"))
+            .expect("hallucination_guardrail card must be present with indexed chunks");
+        assert_eq!(chunk_ready_card["status"].as_str(), Some("ready"));
+        assert_eq!(
+            chunk_ready_card["metrics"]["standing_rules_count"].as_u64(),
+            Some(0)
+        );
+        assert_eq!(
+            chunk_ready_card["metrics"]["indexed_chunks"].as_u64(),
+            Some(1)
+        );
     }
 }

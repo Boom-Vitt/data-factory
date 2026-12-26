@@ -633,6 +633,27 @@ pub enum RagCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Deterministically verify every claim, inline [n] citation, and standing-rule constraint in a candidate answer
+    Verify {
+        /// Candidate answer text to verify against indexed evidence and standing rules
+        #[arg(long)]
+        answer: String,
+        /// Optional query used to retrieve evidence passages when none are provided
+        #[arg(long)]
+        query: Option<String>,
+        /// Optional namespace filter for evidence retrieval and standing rules
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Maximum number of evidence passages to retrieve (clamped to 1..=20)
+        #[arg(long, default_value_t = 6)]
+        top_k: usize,
+        /// Skip checking standing-rule constraints
+        #[arg(long)]
+        no_rules: bool,
+        /// Emit JSON response
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -2981,6 +3002,151 @@ pub async fn run_rag_command(paths: &StorePaths, cmd: RagCommand) -> Result<()> 
                 println!("\n{}", resp.packed_prompt.trim());
             }
             Ok(())
+        }
+        RagCommand::Verify {
+            answer,
+            query,
+            namespace,
+            top_k,
+            no_rules,
+            json,
+        } => {
+            use crate::rag::verifier::{verify_answer_scoped, VerifyAnswerRequest};
+
+            let report = verify_answer_scoped(
+                paths,
+                VerifyAnswerRequest {
+                    answer,
+                    query,
+                    namespace,
+                    passages: Vec::new(),
+                    top_k: top_k.clamp(1, 20),
+                    check_standing_rules: !no_rules,
+                },
+                None,
+            )?;
+            if json {
+                return print_json(&report);
+            }
+            let report_val = serde_json::to_value(&report)?;
+            print_verification_report(&report_val);
+            Ok(())
+        }
+    }
+}
+
+fn print_verification_report(report_val: &serde_json::Value) {
+    let verdict = report_val
+        .get("verdict")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("unknown");
+    let groundedness = report_val
+        .get("groundedness_score")
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or(0.0);
+    let citation_precision = report_val
+        .get("citation_precision")
+        .and_then(serde_json::Value::as_f64)
+        .map_or_else(|| "n/a".to_string(), |v| format!("{v:.3}"));
+    let total_claims = report_val
+        .get("total_claims")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let supported_claims = report_val
+        .get("supported_claims")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let partial_claims = report_val
+        .get("partially_supported_claims")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let unsupported_claims = report_val
+        .get("unsupported_claims")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let misattributed_claims = report_val
+        .get("misattributed_claims")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let contradicted_claims = report_val
+        .get("contradicted_claims")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let passages_used = report_val.get("passages_used").map_or(0, |v| {
+        v.as_u64()
+            .or_else(|| v.as_array().and_then(|arr| u64::try_from(arr.len()).ok()))
+            .unwrap_or(0)
+    });
+    let latency_ms = report_val
+        .get("latency_ms")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+
+    println!(
+        "Answer Verification (ผลการตรวจสอบความน่าเชื่อถือ): verdict={verdict} | groundedness={groundedness:.3} | citation_precision={citation_precision} | passages={passages_used} | {latency_ms} ms"
+    );
+    println!(
+        "Claims (สรุปข้ออ้าง): total={total_claims} (supported={supported_claims}, partial={partial_claims}, unsupported={unsupported_claims}, misattributed={misattributed_claims}, contradicted={contradicted_claims})"
+    );
+
+    let empty: &[serde_json::Value] = &[];
+    let flagged = report_val
+        .get("flagged_claims")
+        .and_then(serde_json::Value::as_array)
+        .map_or(empty, Vec::as_slice);
+    if flagged.is_empty() {
+        println!("Flagged claims (ข้ออ้างที่ถูกเตือน): none (ไม่พบข้ออ้างที่ต้องตรวจสอบ)");
+    } else {
+        println!("Flagged claims (ข้ออ้างที่ถูกเตือน — {}):", flagged.len());
+        for (idx, item) in flagged.iter().enumerate() {
+            if let Some(text) = item.as_str() {
+                println!(
+                    "  {}. {}",
+                    idx + 1,
+                    one_line_snippet(text, SNIPPET_MAX_CHARS)
+                );
+            } else if let Some(obj) = item.as_object() {
+                let status = obj
+                    .get("status")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("flagged");
+                let claim_text = obj
+                    .get("claim")
+                    .or_else(|| obj.get("text"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                let reason = obj
+                    .get("reason")
+                    .or_else(|| obj.get("rationale"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                if !claim_text.is_empty() && !reason.is_empty() {
+                    println!(
+                        "  {}. [{status}] {} — {}",
+                        idx + 1,
+                        one_line_snippet(claim_text, SNIPPET_MAX_CHARS),
+                        one_line_snippet(reason, SNIPPET_MAX_CHARS)
+                    );
+                } else if !claim_text.is_empty() {
+                    println!(
+                        "  {}. [{status}] {}",
+                        idx + 1,
+                        one_line_snippet(claim_text, SNIPPET_MAX_CHARS)
+                    );
+                } else if let Ok(compact) = serde_json::to_string(item) {
+                    println!(
+                        "  {}. {}",
+                        idx + 1,
+                        one_line_snippet(&compact, SNIPPET_MAX_CHARS)
+                    );
+                }
+            } else if let Ok(compact) = serde_json::to_string(item) {
+                println!(
+                    "  {}. {}",
+                    idx + 1,
+                    one_line_snippet(&compact, SNIPPET_MAX_CHARS)
+                );
+            }
         }
     }
 }
@@ -11539,6 +11705,180 @@ mod tests {
                 namespace: None,
                 code_target: None,
                 profile: None,
+                json: false,
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_rag_verify_command_parse_and_execute() {
+        TestCli::command().debug_assert();
+
+        let parsed = TestCli::try_parse_from([
+            "panyaforge",
+            "rag",
+            "verify",
+            "--answer",
+            "Hybrid RAG combines BM25F and dense vector retrieval [1].",
+            "--query",
+            "how does hybrid rag retrieve chunks",
+            "--namespace",
+            "docs",
+            "--top-k",
+            "8",
+            "--no-rules",
+            "--json",
+        ])
+        .unwrap();
+        match parsed.cmd {
+            TestRoot::Rag {
+                cmd:
+                    RagCommand::Verify {
+                        answer,
+                        query,
+                        namespace,
+                        top_k,
+                        no_rules,
+                        json,
+                    },
+            } => {
+                assert_eq!(
+                    answer,
+                    "Hybrid RAG combines BM25F and dense vector retrieval [1]."
+                );
+                assert_eq!(
+                    query.as_deref(),
+                    Some("how does hybrid rag retrieve chunks")
+                );
+                assert_eq!(namespace.as_deref(), Some("docs"));
+                assert_eq!(top_k, 8);
+                assert!(no_rules);
+                assert!(json);
+            }
+            other => panic!("unexpected parsed rag verify: {other:?}"),
+        }
+
+        let parsed_defaults = TestCli::try_parse_from([
+            "panyaforge",
+            "rag",
+            "verify",
+            "--answer",
+            "Standing rules enforce local-first storage.",
+        ])
+        .unwrap();
+        match parsed_defaults.cmd {
+            TestRoot::Rag {
+                cmd:
+                    RagCommand::Verify {
+                        answer,
+                        query,
+                        namespace,
+                        top_k,
+                        no_rules,
+                        json,
+                    },
+            } => {
+                assert_eq!(answer, "Standing rules enforce local-first storage.");
+                assert!(query.is_none());
+                assert!(namespace.is_none());
+                assert_eq!(top_k, 6);
+                assert!(!no_rules);
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed rag verify defaults: {other:?}"),
+        }
+
+        let dir = tempdir().unwrap();
+        let store_dir = dir.path().join("store");
+        let notes_dir = dir.path().join("notes");
+        fs::create_dir_all(&notes_dir).unwrap();
+        let paths = StorePaths::from_root(store_dir);
+
+        let note = seed_note(
+            &notes_dir,
+            "hybrid_rag.md",
+            "# Hybrid RAG\n\nPanyaForge combines BM25F lexical search with dense vector search and verifies inline citations.",
+        );
+        run_brain_command(
+            &paths,
+            BrainCommand::Ingest {
+                path: vec![note],
+                namespace: "docs".to_string(),
+                no_sessions: true,
+                no_memories: true,
+                no_ocr_asr: true,
+                force: false,
+                skip_rag: true,
+                skip_graph: true,
+                json: false,
+            },
+        )
+        .unwrap();
+        brain::remember(
+            &paths,
+            RememberRequest {
+                content: "Always keep Second Brain storage 100% local-first.".to_string(),
+                title: Some("Local-First Standing Rule".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("docs".to_string()),
+                pinned: true,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+        run_rag_command(
+            &paths,
+            RagCommand::Index {
+                provider: "local_hash".to_string(),
+                dim: 128,
+                endpoint: None,
+                model: None,
+                json: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        run_rag_command(
+            &paths,
+            RagCommand::Verify {
+                answer: "PanyaForge combines BM25F lexical search with dense vector search [1]. It also uploads private keys to cloud buckets.".to_string(),
+                query: Some("How does PanyaForge Hybrid RAG work?".to_string()),
+                namespace: Some("docs".to_string()),
+                top_k: 6,
+                no_rules: false,
+                json: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        run_rag_command(
+            &paths,
+            RagCommand::Verify {
+                answer: "PanyaForge verifies inline citations [1].".to_string(),
+                query: Some("citation verification".to_string()),
+                namespace: Some("docs".to_string()),
+                top_k: 99,
+                no_rules: true,
+                json: true,
+            },
+        )
+        .await
+        .unwrap();
+
+        // Empty store gracefully executes with clamped top_k.
+        let empty_paths = StorePaths::from_root(dir.path().join("empty_store"));
+        run_rag_command(
+            &empty_paths,
+            RagCommand::Verify {
+                answer: "No indexed evidence exists in this empty store.".to_string(),
+                query: None,
+                namespace: None,
+                top_k: 0,
+                no_rules: false,
                 json: false,
             },
         )

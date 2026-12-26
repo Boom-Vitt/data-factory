@@ -1173,6 +1173,31 @@ pub fn generate_feedback_eval_cases(
     Ok(cases)
 }
 
+/// Scores a candidate answer's groundedness and citation precision against
+/// retrieved [`RagHit`] passages using the deterministic claim verifier.
+///
+/// Maps `hits` to 1-based [`crate::rag::verifier::EvidencePassage`] entries,
+/// runs [`crate::rag::verifier::verify_answer_against_passages`], and returns
+/// `(groundedness_score, citation_precision)` clamped to `[0.0, 1.0]`.
+pub fn score_candidate_answer_groundedness(answer: &str, hits: &[RagHit]) -> (f64, f64) {
+    let passages: Vec<crate::rag::verifier::EvidencePassage> = hits
+        .iter()
+        .enumerate()
+        .map(|(idx, hit)| crate::rag::verifier::EvidencePassage {
+            index: idx + 1,
+            chunk_id: (!hit.chunk.id.trim().is_empty()).then(|| hit.chunk.id.clone()),
+            title: (!hit.chunk.doc_title.trim().is_empty()).then(|| hit.chunk.doc_title.clone()),
+            text: hit.chunk.text.clone(),
+        })
+        .collect();
+
+    let report = crate::rag::verifier::verify_answer_against_passages(answer, &passages, &[]);
+    (
+        clamp_unit(report.groundedness_score),
+        clamp_unit(report.citation_precision),
+    )
+}
+
 fn extract_salient_keywords(text: &str, max_keywords: usize) -> Vec<String> {
     if max_keywords == 0 {
         return Vec::new();
@@ -4284,5 +4309,84 @@ mod tests {
         let clamped_min = compare_all_seven_modes_summary(&paths, 0).unwrap();
         assert_eq!(clamped_min["case_count"].as_u64(), Some(1));
         assert_eq!(clamped_min["modes"].as_array().unwrap().len(), 7);
+    }
+
+    #[test]
+    fn test_score_candidate_answer_groundedness_faithful_vs_misattributed() {
+        let hits = [
+            make_hit(
+                1,
+                make_chunk(
+                    "doc-rust",
+                    "Rust Memory Safety",
+                    "Rust enforces memory safety at compile time through ownership rules, borrowing checks, and strict lifetimes without requiring a garbage collector.",
+                    0,
+                ),
+            ),
+            make_hit(
+                2,
+                make_chunk(
+                    "doc-sqlite",
+                    "SQLite WAL Storage",
+                    "SQLite write-ahead logging stores database mutations sequentially in a separate WAL file so concurrent readers never block writers.",
+                    0,
+                ),
+            ),
+        ];
+
+        let faithful_answer = "Rust enforces memory safety at compile time through ownership rules, borrowing checks, and strict lifetimes without requiring a garbage collector [1]. SQLite write-ahead logging stores database mutations sequentially in a separate WAL file so concurrent readers never block writers [2].";
+        let misattributed_answer = "Rust enforces memory safety at compile time through ownership rules, borrowing checks, and strict lifetimes without requiring a garbage collector [2]. SQLite write-ahead logging stores database mutations sequentially in a separate WAL file so concurrent readers never block writers [1].";
+        let ungrounded_answer =
+            "Quantum dinosaurs launch volcanic satellites toward Neptune every Tuesday afternoon [9].";
+
+        let (faithful_grounded, faithful_citation) =
+            score_candidate_answer_groundedness(faithful_answer, &hits);
+        let (misattributed_grounded, misattributed_citation) =
+            score_candidate_answer_groundedness(misattributed_answer, &hits);
+        let (ungrounded_grounded, ungrounded_citation) =
+            score_candidate_answer_groundedness(ungrounded_answer, &hits);
+        let (empty_grounded, empty_citation) = score_candidate_answer_groundedness("", &[]);
+
+        for score in [
+            faithful_grounded,
+            faithful_citation,
+            misattributed_grounded,
+            misattributed_citation,
+            ungrounded_grounded,
+            ungrounded_citation,
+            empty_grounded,
+            empty_citation,
+        ] {
+            assert!(score.is_finite(), "score must be finite, got {score}");
+            assert!(
+                (0.0..=1.0).contains(&score),
+                "score must be in [0.0, 1.0], got {score}"
+            );
+        }
+
+        assert!(
+            faithful_grounded > 0.7,
+            "expected faithful groundedness > 0.7, got {faithful_grounded}"
+        );
+        assert!(
+            faithful_citation > 0.7,
+            "expected faithful citation precision > 0.7, got {faithful_citation}"
+        );
+        assert!(
+            faithful_citation > misattributed_citation,
+            "expected faithful citation precision ({faithful_citation}) > misattributed ({misattributed_citation})"
+        );
+        assert!(
+            faithful_grounded >= misattributed_grounded,
+            "expected faithful groundedness ({faithful_grounded}) >= misattributed ({misattributed_grounded})"
+        );
+        assert!(
+            faithful_grounded > ungrounded_grounded,
+            "expected faithful groundedness ({faithful_grounded}) > ungrounded ({ungrounded_grounded})"
+        );
+        assert!(
+            faithful_citation > ungrounded_citation,
+            "expected faithful citation precision ({faithful_citation}) > ungrounded ({ungrounded_citation})"
+        );
     }
 }

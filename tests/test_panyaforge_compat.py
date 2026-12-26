@@ -696,23 +696,26 @@ def _run_suite(tmp: Path) -> None:
         "panyaforge_run_benchmark",
         "panyaforge_sync_bundle",
         "panyaforge_budget_pack",
+        "panyaforge_verify_answer",
     }
-    assert len(tool_names) == 59, f"expected 59 MCP tools, got {len(tool_names)}"
+    assert len(tool_names) == 60, f"expected 60 MCP tools, got {len(tool_names)}"
     assert expected_tools.issubset(tool_names), tool_names
 
     resource_uris = {r["uri"] for r in replies[10]["result"]["resources"]}
-    assert len(resource_uris) == 24, f"expected 24 MCP resources, got {len(resource_uris)}"
+    assert len(resource_uris) == 25, f"expected 25 MCP resources, got {len(resource_uris)}"
     assert "panyaforge://brain/flywheel/ledger" in resource_uris, resource_uris
     assert "panyaforge://brain/benchmark/latest" in resource_uris, resource_uris
     assert "panyaforge://brain/budget/profiles" in resource_uris, resource_uris
     assert "panyaforge://brain/code/hotspots" in resource_uris, resource_uris
+    assert "panyaforge://brain/guardrails/rules" in resource_uris, resource_uris
 
     prompt_names = {p["name"] for p in replies[11]["result"]["prompts"]}
-    assert len(prompt_names) == 17, f"expected 17 MCP prompts, got {len(prompt_names)}"
+    assert len(prompt_names) == 18, f"expected 18 MCP prompts, got {len(prompt_names)}"
     assert "close-feedback-flywheel" in prompt_names, prompt_names
     assert "benchmark-beyond-paper" in prompt_names, prompt_names
     assert "sync-brain-bundle" in prompt_names, prompt_names
     assert "pr-change-risk-and-tests" in prompt_names, prompt_names
+    assert "verify-claims-and-citations" in prompt_names, prompt_names
 
     assert "result" in replies[3], replies[3]
     assert "needle question" in replies[4]["result"]["content"][0]["text"], replies[4]
@@ -937,9 +940,9 @@ def _run_suite(tmp: Path) -> None:
     assert isinstance(r3_doc, dict), r3_doc
     mcp_caps = r3_doc.get("mcp_capabilities")
     assert isinstance(mcp_caps, dict), r3_doc
-    assert mcp_caps.get("tools") == 59, mcp_caps
-    assert mcp_caps.get("resources") == 24, mcp_caps
-    assert mcp_caps.get("prompts") == 17, mcp_caps
+    assert mcp_caps.get("tools") == 60, mcp_caps
+    assert mcp_caps.get("resources") == 25, mcp_caps
+    assert mcp_caps.get("prompts") == 18, mcp_caps
     assert isinstance(r3_doc.get("governance"), dict), r3_doc
 
     brain_start = run_json(["brain", "start", "--json"], env)
@@ -1258,6 +1261,30 @@ def _run_suite(tmp: Path) -> None:
     assert isinstance(
         code_hotspots.get("circular_dependencies"), list
     ), code_hotspots
+
+    # ------------------------------------------------------------------
+    # 23. Phase 34 CLI additions (answer claim verification & citation guardrails)
+    # ------------------------------------------------------------------
+    verify_resp = run_json(
+        ["rag", "verify", "--answer", "Rust workspace verified.", "--json"],
+        env,
+    )
+    assert isinstance(verify_resp, dict), verify_resp
+    verify_report = (
+        verify_resp["report"]
+        if isinstance(verify_resp.get("report"), dict)
+        else verify_resp["result"]
+        if isinstance(verify_resp.get("result"), dict)
+        else verify_resp
+    )
+    verdict = verify_report.get("verdict")
+    assert isinstance(verdict, str) and bool(verdict.strip()), verify_resp
+    groundedness_score = verify_report.get("groundedness_score")
+    assert (
+        isinstance(groundedness_score, (int, float))
+        and not isinstance(groundedness_score, bool)
+        and 0.0 <= groundedness_score <= 1.0
+    ), verify_resp
 
 
 if __name__ == "__main__":

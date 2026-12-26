@@ -15,6 +15,7 @@ pub mod reranker;
 pub mod retriever;
 pub mod tokenizer;
 pub mod vector;
+pub mod verifier;
 
 pub use budget::{
     pack_adaptive_budget_scoped, recommended_strata_weights, BudgetPackRequest,
@@ -34,6 +35,11 @@ pub use reranker::{
     RerankSignal,
 };
 pub use retriever::QueryIntent;
+pub use verifier::{
+    extract_inline_citations, split_atomic_claims, verify_answer_against_passages,
+    verify_answer_scoped, ClaimStatus, ClaimVerification, EvidencePassage, VerificationReport,
+    VerifyAnswerRequest,
+};
 
 use crate::brain::types::{
     BrainChunk, EmbeddingConfig, GraphQueryRequest, KnowledgeGraphSnapshot, RagHit, RagIndexStats,
