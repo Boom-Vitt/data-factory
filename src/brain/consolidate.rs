@@ -557,6 +557,38 @@ pub fn load_mined_skills(
     Ok(skills)
 }
 
+/// Build a unified, scope-isolated summary combining persisted mined procedural skills,
+/// recurring workflows, and detected knowledge gaps.
+pub fn consolidate_with_workflow_summary(
+    paths: &StorePaths,
+    namespace: Option<&str>,
+    allowed_scopes: Option<&[String]>,
+) -> Result<serde_json::Value> {
+    let effective_scopes = crate::brain::tokens::narrow_scopes(namespace, allowed_scopes)?;
+    let skills = load_mined_skills(paths, effective_scopes.as_deref())?;
+    let workflows = crate::brain::workflows::mine_recurring_workflows_scoped(
+        paths,
+        namespace,
+        2,
+        10,
+        allowed_scopes,
+    )?;
+    let gaps = crate::brain::workflows::detect_knowledge_gaps_scoped(
+        paths,
+        namespace,
+        10,
+        allowed_scopes,
+    )?;
+
+    let skills_count = skills.len();
+    Ok(serde_json::json!({
+        "skills_count": skills_count,
+        "skills": skills,
+        "workflows": workflows,
+        "gaps": gaps,
+    }))
+}
+
 fn sanitize_f64(value: f64, default: f64, min: f64, max: f64) -> f64 {
     if value.is_finite() {
         value.clamp(min, max)
@@ -1657,5 +1689,87 @@ mod tests {
         assert!(load_mined_skills(&paths, None)
             .expect("empty load")
             .is_empty());
+    }
+
+    #[test]
+    fn test_consolidate_with_workflow_summary_scoped_and_empty_safe() {
+        let dir = tempdir().expect("tempdir");
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        // Empty store returns well-formed summary with zero skills.
+        let empty =
+            consolidate_with_workflow_summary(&paths, None, None).expect("empty summary");
+        assert_eq!(empty["skills_count"].as_u64(), Some(0));
+        assert_eq!(empty["skills"].as_array().map(Vec::len), Some(0));
+        assert!(empty["workflows"].is_object());
+        assert!(empty["gaps"].is_object());
+
+        // Seed two isolated namespaces and persist mined skills.
+        remember(
+            &paths,
+            RememberRequest {
+                title: Some("Alpha Deploy Playbook".to_string()),
+                content: "1. Run alpha lint checks.\nNever skip alpha smoke tests.".to_string(),
+                kind: Some(MemoryKind::Procedural),
+                namespace: Some("alpha".to_string()),
+                tags: vec!["deploy".to_string()],
+                ..Default::default()
+            },
+        )
+        .expect("remember alpha");
+
+        remember(
+            &paths,
+            RememberRequest {
+                title: Some("Beta Secret Playbook".to_string()),
+                content: "1. Rotate beta-only-secret-key quarterly.\nNever log beta-only-secret-key."
+                    .to_string(),
+                kind: Some(MemoryKind::Procedural),
+                namespace: Some("beta".to_string()),
+                tags: vec!["security".to_string()],
+                ..Default::default()
+            },
+        )
+        .expect("remember beta");
+
+        let all_skills = mine_procedural_skills(&paths, None, None).expect("mine all");
+        assert_eq!(all_skills.len(), 2);
+        save_mined_skills(&paths, &all_skills).expect("save all");
+
+        // Namespace filter without token allowlist narrows skills to requested scope.
+        let alpha_ns =
+            consolidate_with_workflow_summary(&paths, Some("alpha"), None).expect("alpha ns");
+        assert_eq!(alpha_ns["skills_count"].as_u64(), Some(1));
+        assert_eq!(alpha_ns["skills"][0]["scope"].as_str(), Some("alpha"));
+        assert!(!alpha_ns.to_string().contains("beta-only-secret-key"));
+
+        // Token allowlist enforces scope isolation.
+        let alpha_only = ["alpha".to_string()];
+        let alpha_scoped = consolidate_with_workflow_summary(&paths, None, Some(&alpha_only))
+            .expect("alpha scoped");
+        assert_eq!(alpha_scoped["skills_count"].as_u64(), Some(1));
+        assert_eq!(alpha_scoped["skills"][0]["scope"].as_str(), Some("alpha"));
+        assert!(alpha_scoped["workflows"].is_object());
+        assert!(alpha_scoped["gaps"].is_object());
+        assert!(!alpha_scoped.to_string().contains("beta-only-secret-key"));
+
+        // Explicit matching namespace + allowlist succeeds.
+        let alpha_exact =
+            consolidate_with_workflow_summary(&paths, Some("alpha"), Some(&alpha_only))
+                .expect("alpha exact");
+        assert_eq!(alpha_exact["skills_count"].as_u64(), Some(1));
+        assert_eq!(alpha_exact["skills"][0]["scope"].as_str(), Some("alpha"));
+
+        // Forbidden namespace fails closed via narrow_scopes.
+        let forbidden_err =
+            consolidate_with_workflow_summary(&paths, Some("beta"), Some(&alpha_only))
+                .expect_err("forbidden scope must fail closed");
+        assert!(forbidden_err.to_string().contains("forbidden scope"));
+
+        // Empty allowlist fails closed via narrow_scopes.
+        let empty_scopes: [String; 0] = [];
+        let denied_err = consolidate_with_workflow_summary(&paths, None, Some(&empty_scopes))
+            .expect_err("empty allowlist must fail closed");
+        assert!(denied_err.to_string().contains("forbidden scope"));
     }
 }

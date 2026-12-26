@@ -485,6 +485,33 @@ pub enum BrainCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Mine recurring developer command workflows and error-to-fix playbooks (zero LLM calls)
+    Workflows {
+        /// Optional namespace filter
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Minimum occurrence count for a recurring workflow
+        #[arg(long, default_value_t = 2)]
+        min_occurrences: usize,
+        /// Maximum number of workflows/playbooks to return
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// Emit report as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Detect actionable cross-session knowledge gaps (retrieval misses, undocumented hotspots, disputed beliefs)
+    Gaps {
+        /// Optional namespace filter
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Maximum number of knowledge gaps to return
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+        /// Emit report as JSON
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -2588,6 +2615,66 @@ pub fn run_brain_command(paths: &StorePaths, cmd: BrainCommand) -> Result<()> {
                     )
                 }
             }
+        }
+        BrainCommand::Workflows {
+            namespace,
+            min_occurrences,
+            limit,
+            json,
+        } => {
+            let ns_filter = namespace
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let report = brain::workflows::mine_recurring_workflows_scoped(
+                paths,
+                ns_filter,
+                min_occurrences,
+                limit,
+                None,
+            )?;
+            if json {
+                return print_json(&report);
+            }
+            let value = serde_json::to_value(&report)?;
+            match ns_filter {
+                Some(ns) => println!(
+                    "Recurring developer workflows (namespace='{ns}', min_occurrences={min_occurrences}, limit={limit}):"
+                ),
+                None => println!(
+                    "Recurring developer workflows (min_occurrences={min_occurrences}, limit={limit}):"
+                ),
+            }
+            print_value_summary(&value);
+            Ok(())
+        }
+        BrainCommand::Gaps {
+            namespace,
+            limit,
+            json,
+        } => {
+            let ns_filter = namespace
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let report = brain::workflows::detect_knowledge_gaps_scoped(
+                paths,
+                ns_filter,
+                limit,
+                None,
+            )?;
+            if json {
+                return print_json(&report);
+            }
+            let value = serde_json::to_value(&report)?;
+            match ns_filter {
+                Some(ns) => println!(
+                    "Cross-session knowledge gaps (namespace='{ns}', limit={limit}):"
+                ),
+                None => println!("Cross-session knowledge gaps (limit={limit}):"),
+            }
+            print_value_summary(&value);
+            Ok(())
         }
     }
 }
@@ -11883,6 +11970,190 @@ mod tests {
             },
         )
         .await
+        .unwrap();
+    }
+
+    #[test]
+    fn test_brain_workflows_and_gaps_commands_parse_and_execute() {
+        TestCli::command().debug_assert();
+
+        // Parse `brain workflows` with explicit flags.
+        let parsed_wf = TestCli::try_parse_from([
+            "panyaforge",
+            "brain",
+            "workflows",
+            "--namespace",
+            "ops",
+            "--min-occurrences",
+            "3",
+            "--limit",
+            "15",
+            "--json",
+        ])
+        .unwrap();
+        match parsed_wf.cmd {
+            TestRoot::Brain {
+                cmd:
+                    BrainCommand::Workflows {
+                        namespace,
+                        min_occurrences,
+                        limit,
+                        json,
+                    },
+            } => {
+                assert_eq!(namespace.as_deref(), Some("ops"));
+                assert_eq!(min_occurrences, 3);
+                assert_eq!(limit, 15);
+                assert!(json);
+            }
+            other => panic!("unexpected parsed brain workflows: {other:?}"),
+        }
+
+        // Parse `brain workflows` defaults.
+        let parsed_wf_defaults =
+            TestCli::try_parse_from(["panyaforge", "brain", "workflows"]).unwrap();
+        match parsed_wf_defaults.cmd {
+            TestRoot::Brain {
+                cmd:
+                    BrainCommand::Workflows {
+                        namespace,
+                        min_occurrences,
+                        limit,
+                        json,
+                    },
+            } => {
+                assert!(namespace.is_none());
+                assert_eq!(min_occurrences, 2);
+                assert_eq!(limit, 20);
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed brain workflows defaults: {other:?}"),
+        }
+
+        // Parse `brain gaps` with explicit flags.
+        let parsed_gaps = TestCli::try_parse_from([
+            "panyaforge",
+            "brain",
+            "gaps",
+            "--namespace",
+            "ops",
+            "--limit",
+            "5",
+            "--json",
+        ])
+        .unwrap();
+        match parsed_gaps.cmd {
+            TestRoot::Brain {
+                cmd:
+                    BrainCommand::Gaps {
+                        namespace,
+                        limit,
+                        json,
+                    },
+            } => {
+                assert_eq!(namespace.as_deref(), Some("ops"));
+                assert_eq!(limit, 5);
+                assert!(json);
+            }
+            other => panic!("unexpected parsed brain gaps: {other:?}"),
+        }
+
+        // Parse `brain gaps` defaults.
+        let parsed_gaps_defaults =
+            TestCli::try_parse_from(["panyaforge", "brain", "gaps"]).unwrap();
+        match parsed_gaps_defaults.cmd {
+            TestRoot::Brain {
+                cmd:
+                    BrainCommand::Gaps {
+                        namespace,
+                        limit,
+                        json,
+                    },
+            } => {
+                assert!(namespace.is_none());
+                assert_eq!(limit, 10);
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed brain gaps defaults: {other:?}"),
+        }
+
+        // Execute both commands against a seeded store (text and JSON).
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        brain::remember(
+            &paths,
+            RememberRequest {
+                content: "Run cargo test --lib then cargo clippy --all-targets after editing cli_brain.rs."
+                    .to_string(),
+                title: Some("Rust Verification Workflow".to_string()),
+                kind: Some(MemoryKind::Procedural),
+                namespace: Some("ops".to_string()),
+                tags: vec!["workflow".to_string()],
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        run_brain_command(
+            &paths,
+            BrainCommand::Workflows {
+                namespace: Some("ops".to_string()),
+                min_occurrences: 2,
+                limit: 20,
+                json: false,
+            },
+        )
+        .unwrap();
+        run_brain_command(
+            &paths,
+            BrainCommand::Workflows {
+                namespace: Some("ops".to_string()),
+                min_occurrences: 1,
+                limit: 10,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        run_brain_command(
+            &paths,
+            BrainCommand::Gaps {
+                namespace: Some("ops".to_string()),
+                limit: 10,
+                json: false,
+            },
+        )
+        .unwrap();
+        run_brain_command(
+            &paths,
+            BrainCommand::Gaps {
+                namespace: Some("ops".to_string()),
+                limit: 5,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        // Execute both commands against an empty store with no namespace filter.
+        let empty_paths = StorePaths::from_root(dir.path().join("empty_store"));
+        run_brain_command(
+            &empty_paths,
+            BrainCommand::Workflows {
+                namespace: None,
+                min_occurrences: 2,
+                limit: 20,
+                json: false,
+            },
+        )
+        .unwrap();
+        run_brain_command(
+            &empty_paths,
+            BrainCommand::Gaps {
+                namespace: None,
+                limit: 10,
+                json: false,
+            },
+        )
         .unwrap();
     }
 }

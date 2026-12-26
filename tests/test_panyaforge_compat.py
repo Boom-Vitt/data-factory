@@ -702,20 +702,23 @@ def _run_suite(tmp: Path) -> None:
     assert expected_tools.issubset(tool_names), tool_names
 
     resource_uris = {r["uri"] for r in replies[10]["result"]["resources"]}
-    assert len(resource_uris) == 25, f"expected 25 MCP resources, got {len(resource_uris)}"
+    assert len(resource_uris) == 27, f"expected 27 MCP resources, got {len(resource_uris)}"
     assert "panyaforge://brain/flywheel/ledger" in resource_uris, resource_uris
     assert "panyaforge://brain/benchmark/latest" in resource_uris, resource_uris
     assert "panyaforge://brain/budget/profiles" in resource_uris, resource_uris
     assert "panyaforge://brain/code/hotspots" in resource_uris, resource_uris
     assert "panyaforge://brain/guardrails/rules" in resource_uris, resource_uris
+    assert "panyaforge://brain/workflows" in resource_uris, resource_uris
+    assert "panyaforge://brain/gaps" in resource_uris, resource_uris
 
     prompt_names = {p["name"] for p in replies[11]["result"]["prompts"]}
-    assert len(prompt_names) == 18, f"expected 18 MCP prompts, got {len(prompt_names)}"
+    assert len(prompt_names) == 19, f"expected 19 MCP prompts, got {len(prompt_names)}"
     assert "close-feedback-flywheel" in prompt_names, prompt_names
     assert "benchmark-beyond-paper" in prompt_names, prompt_names
     assert "sync-brain-bundle" in prompt_names, prompt_names
     assert "pr-change-risk-and-tests" in prompt_names, prompt_names
     assert "verify-claims-and-citations" in prompt_names, prompt_names
+    assert "close-knowledge-gaps" in prompt_names, prompt_names
 
     assert "result" in replies[3], replies[3]
     assert "needle question" in replies[4]["result"]["content"][0]["text"], replies[4]
@@ -941,8 +944,8 @@ def _run_suite(tmp: Path) -> None:
     mcp_caps = r3_doc.get("mcp_capabilities")
     assert isinstance(mcp_caps, dict), r3_doc
     assert mcp_caps.get("tools") == 60, mcp_caps
-    assert mcp_caps.get("resources") == 25, mcp_caps
-    assert mcp_caps.get("prompts") == 18, mcp_caps
+    assert mcp_caps.get("resources") == 27, mcp_caps
+    assert mcp_caps.get("prompts") == 19, mcp_caps
     assert isinstance(r3_doc.get("governance"), dict), r3_doc
 
     brain_start = run_json(["brain", "start", "--json"], env)
@@ -1285,6 +1288,31 @@ def _run_suite(tmp: Path) -> None:
         and not isinstance(groundedness_score, bool)
         and 0.0 <= groundedness_score <= 1.0
     ), verify_resp
+
+    # ------------------------------------------------------------------
+    # 24. Phase 35 CLI additions (workflows & knowledge gaps)
+    # ------------------------------------------------------------------
+    workflows_resp = run_json(["brain", "workflows", "--json"], env)
+    if isinstance(workflows_resp, dict):
+        workflows_obj = (
+            workflows_resp["report"]
+            if isinstance(workflows_resp.get("report"), dict)
+            else workflows_resp
+        )
+        assert isinstance(workflows_obj.get("workflows"), list), workflows_resp
+    else:
+        assert isinstance(workflows_resp, list), workflows_resp
+
+    gaps_resp = run_json(["brain", "gaps", "--json"], env)
+    if isinstance(gaps_resp, dict):
+        gaps_obj = (
+            gaps_resp["report"]
+            if isinstance(gaps_resp.get("report"), dict)
+            else gaps_resp
+        )
+        assert isinstance(gaps_obj.get("gaps"), list), gaps_resp
+    else:
+        assert isinstance(gaps_resp, list), gaps_resp
 
 
 if __name__ == "__main__":

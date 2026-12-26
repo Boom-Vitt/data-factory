@@ -130,6 +130,12 @@ const DEFAULT_CONSOLIDATION_CLUSTER_SIZE: usize = 2;
 const MIN_CONSOLIDATION_SIMILARITY: f64 = 0.15;
 const MAX_CONSOLIDATION_SIMILARITY: f64 = 0.95;
 const DEFAULT_CONSOLIDATION_SIMILARITY: f64 = 0.35;
+const MIN_WORKFLOW_MIN_OCCURRENCES: usize = 1;
+const MAX_WORKFLOW_MIN_OCCURRENCES: usize = 50;
+const DEFAULT_WORKFLOW_MIN_OCCURRENCES: usize = 2;
+const MIN_WORKFLOW_LIMIT: usize = 1;
+const MAX_WORKFLOW_LIMIT: usize = 100;
+const DEFAULT_WORKFLOW_LIMIT: usize = 20;
 
 const DEFAULT_AGENTIC_TOP_K: usize = 6;
 const MIN_AGENTIC_MAX_HOPS: usize = 1;
@@ -1552,37 +1558,61 @@ pub fn brain_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "panyaforge_brain_consolidate",
-            "description": "Run sleep-time active memory consolidation and Ebbinghaus retention analysis, clustering fragmented memories into distilled knowledge cards with provenance (dry-run by default; set commit: true to persist). Admin/local only.",
+            "description": "Run sleep-time active memory consolidation and Ebbinghaus retention analysis (action: \"consolidate\", default; admin/local only, dry-run by default), mine recurring workflows and error-fix patterns (action: \"mine_workflows\"; read-only scoped), or detect knowledge gaps (action: \"detect_gaps\"; read-only scoped).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["consolidate", "mine_workflows", "detect_gaps"],
+                        "default": "consolidate",
+                        "description": "Operation to perform: 'consolidate' (default; admin/local only), 'mine_workflows' (read-only scoped recurring workflow & error-fix mining), or 'detect_gaps' (read-only scoped knowledge gap detection)"
+                    },
                     "scope": {
                         "type": "string",
-                        "description": "Optional namespace/scope to consolidate (defaults to all active namespaces; max 128 chars)"
+                        "description": "Optional namespace/scope filter (defaults to all active namespaces; max 128 chars; for guest tokens on 'mine_workflows'/'detect_gaps' must be within allowed_scopes)"
+                    },
+                    "namespace": {
+                        "type": "string",
+                        "description": "Optional namespace/scope alias for 'scope' (max 128 chars; for guest tokens on 'mine_workflows'/'detect_gaps' must be within allowed_scopes)"
                     },
                     "commit": {
                         "type": "boolean",
                         "default": false,
-                        "description": "When true, persist distilled knowledge cards to memories.jsonl and sync to corpus; default false (dry-run)"
+                        "description": "For action='consolidate': when true, persist distilled knowledge cards to memories.jsonl and sync to corpus; default false (dry-run)"
                     },
                     "min_cluster_size": {
                         "type": "integer",
                         "minimum": MIN_CONSOLIDATION_CLUSTER_SIZE,
                         "maximum": MAX_CONSOLIDATION_CLUSTER_SIZE,
                         "default": DEFAULT_CONSOLIDATION_CLUSTER_SIZE,
-                        "description": "Minimum number of related memories required to form a consolidated knowledge card (2..20, default 2)"
+                        "description": "For action='consolidate': minimum number of related memories required to form a consolidated knowledge card (2..20, default 2)"
                     },
                     "min_similarity": {
                         "type": "number",
                         "minimum": MIN_CONSOLIDATION_SIMILARITY,
                         "maximum": MAX_CONSOLIDATION_SIMILARITY,
                         "default": DEFAULT_CONSOLIDATION_SIMILARITY,
-                        "description": "Minimum Jaccard token similarity threshold to cluster memory fragments (0.15..0.95, default 0.35)"
+                        "description": "For action='consolidate': minimum Jaccard token similarity threshold to cluster memory fragments (0.15..0.95, default 0.35)"
                     },
                     "supersede_fragments": {
                         "type": "boolean",
                         "default": false,
-                        "description": "When commit is true, link each consolidated card to supersede its primary source fragment (default false)"
+                        "description": "For action='consolidate': when commit is true, link each consolidated card to supersede its primary source fragment (default false)"
+                    },
+                    "min_occurrences": {
+                        "type": "integer",
+                        "minimum": MIN_WORKFLOW_MIN_OCCURRENCES,
+                        "maximum": MAX_WORKFLOW_MIN_OCCURRENCES,
+                        "default": DEFAULT_WORKFLOW_MIN_OCCURRENCES,
+                        "description": "For action='mine_workflows': minimum number of occurrences required to emit a recurring workflow or error-fix pattern (clamped to 1..=50, default 2)"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": MIN_WORKFLOW_LIMIT,
+                        "maximum": MAX_WORKFLOW_LIMIT,
+                        "default": DEFAULT_WORKFLOW_LIMIT,
+                        "description": "For action='mine_workflows' or 'detect_gaps': maximum number of recurring workflows or knowledge gaps to return (clamped to 1..=100, default 20)"
                     }
                 }
             }
@@ -2071,7 +2101,6 @@ fn is_admin_only_tool(name: &str) -> bool {
             | "panyaforge_brain_ingest"
             | "panyaforge_brain_sync"
             | "panyaforge_brain_watch_sync"
-            | "panyaforge_brain_consolidate"
             | "panyaforge_graph_build"
             | "panyaforge_rag_index"
     )
@@ -2120,7 +2149,8 @@ pub fn try_handle_brain_tool(
 ///
 /// Enforces fail-closed guest token rules when `auth` is [`AuthContext::Guest`]:
 /// - Rejects admin-only tools (`token_manage`, `exclude`, `learn`, `review`, `backup`,
-///   `ingest`, `sync`, `watch_sync`, `consolidate`, `graph_build`, `rag_index`).
+///   `ingest`, `sync`, `watch_sync`, `graph_build`, `rag_index`) and admin-only actions
+///   (such as `panyaforge_brain_consolidate` `action='consolidate'`).
 /// - Rejects mutating tools for read-only guests (`!auth.can_write()`).
 /// - Validates target namespaces on write operations and narrows all read operations
 ///   strictly to `auth.allowed_scopes()`.
@@ -2180,7 +2210,7 @@ pub fn try_handle_brain_tool_scoped(
         "panyaforge_blackboard_post" => handle_blackboard_post(paths, args, auth),
         "panyaforge_blackboard_read" => handle_blackboard_read(paths, args, auth),
         "panyaforge_brain_watch_sync" => handle_brain_watch_sync(paths, args),
-        "panyaforge_brain_consolidate" => handle_brain_consolidate(paths, args),
+        "panyaforge_brain_consolidate" => handle_brain_consolidate(paths, args, auth),
         "panyaforge_brain_skills" => handle_brain_skills(paths, args, auth),
         "panyaforge_rag_agentic" => handle_rag_agentic(paths, args, auth),
         "panyaforge_raptor_query" => handle_raptor_query(paths, args, auth),
@@ -4271,42 +4301,140 @@ fn handle_graph_time_travel(
 fn handle_brain_consolidate(
     paths: &StorePaths,
     args: &Map<String, Value>,
+    auth: &AuthContext,
 ) -> Result<Value, String> {
+    let action = match optional_string(args, "action")? {
+        Some(raw) => parse_consolidate_action(raw)?,
+        None => "consolidate",
+    };
+
+    if action == "consolidate" && matches!(auth, AuthContext::Guest { .. }) {
+        return Err("forbidden: admin-only tool cannot be called with a guest token".to_string());
+    }
+
     let scope = optional_string(args, "scope")?;
     if let Some(s) = scope {
         check_max_chars(s, "scope", MAX_PHASE26_SCOPE_CHARS)?;
     }
-    let commit = optional_bool(args, "commit", false)?;
-    let min_cluster_size = optional_usize_clamped(
-        args,
-        "min_cluster_size",
-        DEFAULT_CONSOLIDATION_CLUSTER_SIZE,
-        MIN_CONSOLIDATION_CLUSTER_SIZE,
-        MAX_CONSOLIDATION_CLUSTER_SIZE,
-    )?;
-    let min_similarity = optional_f64_clamped(
-        args,
-        "min_similarity",
-        DEFAULT_CONSOLIDATION_SIMILARITY,
-        MIN_CONSOLIDATION_SIMILARITY,
-        MAX_CONSOLIDATION_SIMILARITY,
-    )?;
-    let supersede_fragments = optional_bool(args, "supersede_fragments", false)?;
-
-    let cfg = crate::brain::ConsolidationConfig {
-        scope: scope.map(str::to_string),
-        commit,
-        min_cluster_size,
-        min_similarity,
-        supersede_fragments,
-        ..Default::default()
+    let namespace_arg = optional_string(args, "namespace")?;
+    if let Some(ns) = namespace_arg {
+        check_max_chars(ns, "namespace", MAX_PHASE26_SCOPE_CHARS)?;
+    }
+    let effective_scope = match (scope, namespace_arg) {
+        (Some(s), Some(ns)) if s != ns => {
+            return Err(
+                "conflicting arguments: 'scope' and 'namespace' must match when both are provided"
+                    .to_string(),
+            );
+        }
+        (Some(s), _) => Some(s),
+        (None, Some(ns)) => Some(ns),
+        (None, None) => None,
     };
 
-    let report = crate::brain::consolidate_memories_sleep(paths, &cfg)
-        .map_err(|e| format!("brain consolidation failed: {e}"))?;
-    let value = serde_json::to_value(&report)
-        .map_err(|e| format!("serialize brain consolidation report failed: {e}"))?;
-    tool_structured_result(value)
+    match action {
+        "consolidate" => {
+            let commit = optional_bool(args, "commit", false)?;
+            let min_cluster_size = optional_usize_clamped(
+                args,
+                "min_cluster_size",
+                DEFAULT_CONSOLIDATION_CLUSTER_SIZE,
+                MIN_CONSOLIDATION_CLUSTER_SIZE,
+                MAX_CONSOLIDATION_CLUSTER_SIZE,
+            )?;
+            let min_similarity = optional_f64_clamped(
+                args,
+                "min_similarity",
+                DEFAULT_CONSOLIDATION_SIMILARITY,
+                MIN_CONSOLIDATION_SIMILARITY,
+                MAX_CONSOLIDATION_SIMILARITY,
+            )?;
+            let supersede_fragments = optional_bool(args, "supersede_fragments", false)?;
+
+            let cfg = crate::brain::ConsolidationConfig {
+                scope: effective_scope.map(str::to_string),
+                commit,
+                min_cluster_size,
+                min_similarity,
+                supersede_fragments,
+                ..Default::default()
+            };
+
+            let report = crate::brain::consolidate_memories_sleep(paths, &cfg)
+                .map_err(|e| format!("brain consolidation failed: {e}"))?;
+            let value = serde_json::to_value(&report)
+                .map_err(|e| format!("serialize brain consolidation report failed: {e}"))?;
+            tool_structured_result(value)
+        }
+        "mine_workflows" => {
+            let min_occurrences = optional_usize_clamped(
+                args,
+                "min_occurrences",
+                DEFAULT_WORKFLOW_MIN_OCCURRENCES,
+                MIN_WORKFLOW_MIN_OCCURRENCES,
+                MAX_WORKFLOW_MIN_OCCURRENCES,
+            )?;
+            let limit = optional_usize_clamped(
+                args,
+                "limit",
+                DEFAULT_WORKFLOW_LIMIT,
+                MIN_WORKFLOW_LIMIT,
+                MAX_WORKFLOW_LIMIT,
+            )?;
+
+            if let Some(allowed) = auth.allowed_scopes() {
+                crate::brain::tokens::narrow_scopes(effective_scope, Some(allowed))
+                    .map_err(|e| format!("workflow mining failed: {e}"))?;
+            }
+
+            let report = crate::brain::workflows::mine_recurring_workflows_scoped(
+                paths,
+                effective_scope,
+                min_occurrences,
+                limit,
+                auth.allowed_scopes(),
+            )
+            .map_err(|e| format!("workflow mining failed: {e}"))?;
+            let mut value = serde_json::to_value(&report)
+                .map_err(|e| format!("serialize workflow mining report failed: {e}"))?;
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("action".to_string(), json!("mine_workflows"));
+                obj.insert("min_occurrences".to_string(), json!(min_occurrences));
+                obj.insert("limit".to_string(), json!(limit));
+            }
+            tool_structured_result(value)
+        }
+        "detect_gaps" => {
+            let limit = optional_usize_clamped(
+                args,
+                "limit",
+                DEFAULT_WORKFLOW_LIMIT,
+                MIN_WORKFLOW_LIMIT,
+                MAX_WORKFLOW_LIMIT,
+            )?;
+
+            if let Some(allowed) = auth.allowed_scopes() {
+                crate::brain::tokens::narrow_scopes(effective_scope, Some(allowed))
+                    .map_err(|e| format!("knowledge gap detection failed: {e}"))?;
+            }
+
+            let report = crate::brain::workflows::detect_knowledge_gaps_scoped(
+                paths,
+                effective_scope,
+                limit,
+                auth.allowed_scopes(),
+            )
+            .map_err(|e| format!("knowledge gap detection failed: {e}"))?;
+            let mut value = serde_json::to_value(&report)
+                .map_err(|e| format!("serialize knowledge gap report failed: {e}"))?;
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("action".to_string(), json!("detect_gaps"));
+                obj.insert("limit".to_string(), json!(limit));
+            }
+            tool_structured_result(value)
+        }
+        _ => Err(format!("unknown brain consolidate action '{action}'")),
+    }
 }
 
 fn handle_brain_skills(
@@ -5942,6 +6070,18 @@ fn parse_blackboard_kind(raw: &str) -> Result<BlackboardKind, String> {
         "question" => Ok(BlackboardKind::Question),
         _ => Err(format!(
             "unknown blackboard kind '{}'; valid values: finding, task_claim, warning, artifact, question",
+            crate::redact::redact(raw.trim())
+        )),
+    }
+}
+
+fn parse_consolidate_action(raw: &str) -> Result<&'static str, String> {
+    match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "consolidate" => Ok("consolidate"),
+        "mine_workflows" => Ok("mine_workflows"),
+        "detect_gaps" => Ok("detect_gaps"),
+        _ => Err(format!(
+            "unknown brain consolidate action '{}'; valid values: consolidate, mine_workflows, detect_gaps",
             crate::redact::redact(raw.trim())
         )),
     }
@@ -13375,5 +13515,356 @@ mod tests {
             !redacted_text.contains(fake_secret) && !redacted_sc.contains(fake_secret),
             "verify_answer output must redact secrets: {redacted_text}"
         );
+    }
+
+    #[test]
+    fn test_phase35_consolidate_brain_workflows_and_gaps_actions_and_scoping() {
+        fn strip_volatile_timing(value: &mut Value) {
+            match value {
+                Value::Object(map) => {
+                    map.retain(|k, _| {
+                        !k.ends_with("_ms")
+                            && !k.ends_with("_us")
+                            && !k.ends_with("_ns")
+                            && !k.ends_with("_at")
+                            && k != "timestamp"
+                    });
+                    for v in map.values_mut() {
+                        strip_volatile_timing(v);
+                    }
+                }
+                Value::Array(items) => {
+                    for item in items {
+                        strip_volatile_timing(item);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // 1. Tool count remains 48 and panyaforge_brain_consolidate schema exposes new actions + bounds.
+        let defs = brain_tool_definitions();
+        assert_eq!(defs.len(), 48, "expected exactly 48 brain MCP tools");
+        let cons_def = defs
+            .iter()
+            .find(|d| d["name"] == "panyaforge_brain_consolidate")
+            .expect("panyaforge_brain_consolidate definition must exist");
+        let props = cons_def["inputSchema"]["properties"]
+            .as_object()
+            .expect("inputSchema.properties must be object");
+        for expected_prop in [
+            "action",
+            "scope",
+            "namespace",
+            "commit",
+            "min_cluster_size",
+            "min_similarity",
+            "supersede_fragments",
+            "min_occurrences",
+            "limit",
+        ] {
+            assert!(
+                props.contains_key(expected_prop),
+                "missing property '{expected_prop}' in panyaforge_brain_consolidate schema"
+            );
+        }
+        assert_eq!(props["action"]["default"], json!("consolidate"));
+        let action_enum = props["action"]["enum"]
+            .as_array()
+            .expect("action.enum must be an array");
+        assert!(action_enum.contains(&json!("consolidate")));
+        assert!(action_enum.contains(&json!("mine_workflows")));
+        assert!(action_enum.contains(&json!("detect_gaps")));
+        assert_eq!(props["min_occurrences"]["minimum"], MIN_WORKFLOW_MIN_OCCURRENCES);
+        assert_eq!(props["min_occurrences"]["maximum"], MAX_WORKFLOW_MIN_OCCURRENCES);
+        assert_eq!(props["min_occurrences"]["default"], DEFAULT_WORKFLOW_MIN_OCCURRENCES);
+        assert_eq!(props["limit"]["minimum"], MIN_WORKFLOW_LIMIT);
+        assert_eq!(props["limit"]["maximum"], MAX_WORKFLOW_LIMIT);
+        assert_eq!(props["limit"]["default"], DEFAULT_WORKFLOW_LIMIT);
+
+        // Seed scoped memories in "work" and "personal".
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        for idx in 1..=3 {
+            call_ok(
+                &paths,
+                "panyaforge_brain_remember",
+                json!({
+                    "title": format!("Work Deploy Checklist Run {idx}"),
+                    "content": "Step 1: Run cargo test. Step 2: Build release binary. Step 3: Verify health endpoint. Error: Postgres pool timeout fixed by raising max_connections.",
+                    "kind": "bug_fix",
+                    "namespace": "work",
+                    "tags": ["deploy", "postgres"]
+                }),
+            );
+        }
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Personal Vault Recovery",
+                "content": "PersonalWorkflowSecretSentinel3506: Step 1: Unlock private family safe. Step 2: Rotate personal backup key.",
+                "kind": "procedural",
+                "namespace": "personal",
+                "tags": ["private"]
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Personal Vault Recovery Check",
+                "content": "PersonalWorkflowSecretSentinel3506: Step 1: Unlock private family safe. Step 2: Verify personal backup key.",
+                "kind": "procedural",
+                "namespace": "personal",
+                "tags": ["private"]
+            }),
+        );
+
+        // 2. Master execution of both new actions matches direct crate::brain::workflows reports.
+        let wf_res = call_scoped_ok(
+            &paths,
+            "panyaforge_brain_consolidate",
+            json!({ "action": "mine_workflows" }),
+            &AuthContext::Master,
+        );
+        let mut wf_sc = wf_res["structuredContent"].clone();
+        assert_eq!(wf_sc["action"], json!("mine_workflows"));
+        assert_eq!(wf_sc["min_occurrences"], json!(DEFAULT_WORKFLOW_MIN_OCCURRENCES));
+        assert_eq!(wf_sc["limit"], json!(DEFAULT_WORKFLOW_LIMIT));
+        let direct_wf = crate::brain::workflows::mine_recurring_workflows_scoped(
+            &paths,
+            None,
+            DEFAULT_WORKFLOW_MIN_OCCURRENCES,
+            DEFAULT_WORKFLOW_LIMIT,
+            None,
+        )
+        .unwrap();
+        let mut direct_wf_val = serde_json::to_value(&direct_wf).unwrap();
+        strip_volatile_timing(&mut wf_sc);
+        strip_volatile_timing(&mut direct_wf_val);
+        if let Some(direct_obj) = direct_wf_val.as_object() {
+            for (key, expected_val) in direct_obj {
+                assert_eq!(
+                    wf_sc.get(key),
+                    Some(expected_val),
+                    "mine_workflows field '{key}' must match direct report"
+                );
+            }
+        }
+
+        let gaps_res = call_scoped_ok(
+            &paths,
+            "panyaforge_brain_consolidate",
+            json!({ "action": "detect_gaps" }),
+            &AuthContext::Master,
+        );
+        let mut gaps_sc = gaps_res["structuredContent"].clone();
+        assert_eq!(gaps_sc["action"], json!("detect_gaps"));
+        assert_eq!(gaps_sc["limit"], json!(DEFAULT_WORKFLOW_LIMIT));
+        let direct_gaps = crate::brain::workflows::detect_knowledge_gaps_scoped(
+            &paths,
+            None,
+            DEFAULT_WORKFLOW_LIMIT,
+            None,
+        )
+        .unwrap();
+        let mut direct_gaps_val = serde_json::to_value(&direct_gaps).unwrap();
+        strip_volatile_timing(&mut gaps_sc);
+        strip_volatile_timing(&mut direct_gaps_val);
+        if let Some(direct_obj) = direct_gaps_val.as_object() {
+            for (key, expected_val) in direct_obj {
+                assert_eq!(
+                    gaps_sc.get(key),
+                    Some(expected_val),
+                    "detect_gaps field '{key}' must match direct report"
+                );
+            }
+        }
+
+        // 3. Parameter clamping (min_occurrences: 1..=50, limit: 1..=100) and input validation.
+        let wf_low = call_scoped_ok(
+            &paths,
+            "panyaforge_brain_consolidate",
+            json!({
+                "action": "mine_workflows",
+                "min_occurrences": 0,
+                "limit": 0
+            }),
+            &AuthContext::Master,
+        );
+        assert_eq!(wf_low["structuredContent"]["min_occurrences"], json!(1));
+        assert_eq!(wf_low["structuredContent"]["limit"], json!(1));
+
+        let wf_high = call_scoped_ok(
+            &paths,
+            "panyaforge_brain_consolidate",
+            json!({
+                "action": "mine_workflows",
+                "min_occurrences": 999,
+                "limit": 999
+            }),
+            &AuthContext::Master,
+        );
+        assert_eq!(wf_high["structuredContent"]["min_occurrences"], json!(50));
+        assert_eq!(wf_high["structuredContent"]["limit"], json!(100));
+
+        let gaps_low = call_scoped_ok(
+            &paths,
+            "panyaforge_brain_consolidate",
+            json!({
+                "action": "detect_gaps",
+                "limit": 0
+            }),
+            &AuthContext::Master,
+        );
+        assert_eq!(gaps_low["structuredContent"]["limit"], json!(1));
+
+        let gaps_high = call_scoped_ok(
+            &paths,
+            "panyaforge_brain_consolidate",
+            json!({
+                "action": "detect_gaps",
+                "limit": 999
+            }),
+            &AuthContext::Master,
+        );
+        assert_eq!(gaps_high["structuredContent"]["limit"], json!(100));
+
+        assert!(call_err(
+            &paths,
+            "panyaforge_brain_consolidate",
+            json!({ "action": "unknown_action" }),
+        )
+        .contains("unknown brain consolidate action"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_brain_consolidate",
+            json!({ "action": "mine_workflows", "min_occurrences": -1 }),
+        )
+        .contains("min_occurrences"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_brain_consolidate",
+            json!({ "action": "mine_workflows", "min_occurrences": "two" }),
+        )
+        .contains("min_occurrences"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_brain_consolidate",
+            json!({ "action": "detect_gaps", "limit": -5 }),
+        )
+        .contains("limit"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_brain_consolidate",
+            json!({ "action": "detect_gaps", "limit": "twenty" }),
+        )
+        .contains("limit"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_brain_consolidate",
+            json!({
+                "action": "mine_workflows",
+                "scope": "work",
+                "namespace": "personal"
+            }),
+        )
+        .contains("conflicting arguments"));
+
+        // 4. ReadOnly & ReadWrite guest access within allowed_scopes, never leaking "personal".
+        let guest_ro = AuthContext::Guest {
+            token_id: "tok-p35-ro".to_string(),
+            label: "work-ro".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_rw = AuthContext::Guest {
+            token_id: "tok-p35-rw".to_string(),
+            label: "work-rw".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadWrite,
+        };
+
+        for guest in [&guest_ro, &guest_rw] {
+            for payload in [
+                json!({ "action": "mine_workflows" }),
+                json!({ "action": "mine_workflows", "scope": "work", "min_occurrences": 1, "limit": 10 }),
+                json!({ "action": "mine_workflows", "namespace": "work", "min_occurrences": 1, "limit": 10 }),
+                json!({ "action": "detect_gaps" }),
+                json!({ "action": "detect_gaps", "scope": "work", "limit": 10 }),
+                json!({ "action": "detect_gaps", "namespace": "work", "limit": 10 }),
+            ] {
+                let res = call_scoped_ok(&paths, "panyaforge_brain_consolidate", payload, guest);
+                let text = res["content"][0]["text"].as_str().unwrap();
+                let sc_str = serde_json::to_string(&res["structuredContent"]).unwrap();
+                assert!(
+                    !text.contains("PersonalWorkflowSecretSentinel3506")
+                        && !sc_str.contains("PersonalWorkflowSecretSentinel3506"),
+                    "scoped guest consolidation read action must never leak personal data: {text}"
+                );
+            }
+
+            // Admin-only default "consolidate" action remains strictly blocked for guests.
+            for admin_payload in [
+                json!({ "scope": "work" }),
+                json!({ "action": "consolidate", "scope": "work" }),
+            ] {
+                let err =
+                    call_scoped_err(&paths, "panyaforge_brain_consolidate", admin_payload, guest);
+                assert_eq!(
+                    err,
+                    "forbidden: admin-only tool cannot be called with a guest token"
+                );
+            }
+
+            // 5. Cross-scope requests are rejected for both new actions.
+            for cross_payload in [
+                json!({ "action": "mine_workflows", "scope": "personal" }),
+                json!({ "action": "mine_workflows", "namespace": "personal" }),
+                json!({ "action": "detect_gaps", "scope": "personal" }),
+                json!({ "action": "detect_gaps", "namespace": "personal" }),
+            ] {
+                let err =
+                    call_scoped_err(&paths, "panyaforge_brain_consolidate", cross_payload, guest);
+                assert!(
+                    err.contains("forbidden"),
+                    "cross-scope consolidate read action must be forbidden: {err}"
+                );
+            }
+        }
+
+        // 6. Fail-closed empty guest scopes for both ReadOnly and ReadWrite guests.
+        let empty_ro = AuthContext::Guest {
+            token_id: "tok-p35-empty-ro".to_string(),
+            label: "empty-ro".to_string(),
+            scopes: vec![],
+            permission: TokenPermission::ReadOnly,
+        };
+        let empty_rw = AuthContext::Guest {
+            token_id: "tok-p35-empty-rw".to_string(),
+            label: "empty-rw".to_string(),
+            scopes: vec![],
+            permission: TokenPermission::ReadWrite,
+        };
+        for empty_guest in [&empty_ro, &empty_rw] {
+            for payload in [
+                json!({ "action": "mine_workflows" }),
+                json!({ "action": "mine_workflows", "scope": "work" }),
+                json!({ "action": "detect_gaps" }),
+                json!({ "action": "detect_gaps", "scope": "work" }),
+            ] {
+                let err = call_scoped_err(
+                    &paths,
+                    "panyaforge_brain_consolidate",
+                    payload,
+                    empty_guest,
+                );
+                assert!(
+                    err.contains("forbidden"),
+                    "empty-scope guest must fail closed on consolidate read actions: {err}"
+                );
+            }
+        }
     }
 }

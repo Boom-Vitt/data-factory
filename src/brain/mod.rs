@@ -11,6 +11,7 @@ pub mod sync_bundle;
 pub mod tokens;
 pub mod types;
 pub mod watcher;
+pub mod workflows;
 
 pub use blackboard::{
     blackboard_path, list_blackboard, list_blackboard_scoped, post_blackboard,
@@ -58,6 +59,10 @@ pub use watcher::{
     load_watch_config, load_watch_state, save_watch_config, scan_watch_delta,
     sync_watched_paths_once, watch_config_path, watch_state_path, FileFingerprint,
     WatchConfig, WatchDelta, WatchState, WatchSyncReport,
+};
+pub use workflows::{
+    detect_knowledge_gaps_scoped, mine_recurring_workflows_scoped, GapCategory, KnowledgeGap,
+    KnowledgeGapReport, MinedWorkflow, RecurringErrorFix, WorkflowMiningReport,
 };
 
 use self::types::{

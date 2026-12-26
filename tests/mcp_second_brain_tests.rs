@@ -1,6 +1,6 @@
 //! End-to-end integration tests for PanyaForge Universal Second Brain MCP server:
-//! 1. Full stdio MCP JSON-RPC 2.0 spec (60 tools, 25 static resources + 5 URI templates,
-//!    18 pre-hydrated prompts, and end-to-end stateful Second Brain / Hybrid RAG / GraphRAG / Bridge workflow).
+//! 1. Full stdio MCP JSON-RPC 2.0 spec (60 tools, 27 static resources + 5 URI templates,
+//!    19 pre-hydrated prompts, and end-to-end stateful Second Brain / Hybrid RAG / GraphRAG / Bridge workflow).
 //! 2. Streamable HTTP MCP transport (`/mcp`, `/mcp/info`, CORS origin checks, SSE content negotiation,
 //!    `Mcp-Session-Id` lifecycle, live SSE broadcasts, session teardown, and telemetry counters).
 //! 3. Universal 12-client MCP configuration generator and safe file-based installers for
@@ -483,7 +483,7 @@ fn build_verify_answer_args(schema: Option<&Value>) -> Value {
 }
 
 #[test]
-fn e2e_mcp_stdio_full_spec_60_tools_25_resources_18_prompts() {
+fn e2e_mcp_stdio_full_spec_60_tools_27_resources_19_prompts() {
     let tmp = tempdir().expect("create isolated tempdir");
     let paths = StorePaths::from_root(tmp.path().join("store"));
     paths.ensure_dirs().expect("ensure store directories");
@@ -617,7 +617,7 @@ fn e2e_mcp_stdio_full_spec_60_tools_25_resources_18_prompts() {
         );
     }
 
-    // 3. Verify resources/list (25 static) and resources/templates/list (5 dynamic).
+    // 3. Verify resources/list (27 static) and resources/templates/list (5 dynamic).
     let res_list = rpc_ok(
         &paths,
         &mut opened_once,
@@ -630,8 +630,8 @@ fn e2e_mcp_stdio_full_spec_60_tools_25_resources_18_prompts() {
         .expect("resources/list must return resources array");
     assert_eq!(
         static_resources.len(),
-        25,
-        "expected exactly 25 static MCP resources"
+        27,
+        "expected exactly 27 static MCP resources"
     );
     let static_uris: Vec<&str> = static_resources
         .iter()
@@ -640,7 +640,7 @@ fn e2e_mcp_stdio_full_spec_60_tools_25_resources_18_prompts() {
     let static_uri_set: HashSet<&str> = static_uris.iter().copied().collect();
     assert_eq!(
         static_uri_set.len(),
-        25,
+        27,
         "static resource URIs must be unique"
     );
     for required_resource in [
@@ -656,6 +656,8 @@ fn e2e_mcp_stdio_full_spec_60_tools_25_resources_18_prompts() {
         "panyaforge://brain/budget/profiles",
         "panyaforge://brain/code/hotspots",
         "panyaforge://brain/guardrails/rules",
+        "panyaforge://brain/workflows",
+        "panyaforge://brain/gaps",
         "panyaforge://corpus/catalog",
     ] {
         assert!(
@@ -696,7 +698,7 @@ fn e2e_mcp_stdio_full_spec_60_tools_25_resources_18_prompts() {
         );
     }
 
-    // 4. Verify prompts/list advertises all 18 workflow prompts.
+    // 4. Verify prompts/list advertises all 19 workflow prompts.
     let prompts_res = rpc_ok(
         &paths,
         &mut opened_once,
@@ -707,7 +709,7 @@ fn e2e_mcp_stdio_full_spec_60_tools_25_resources_18_prompts() {
     let prompts = prompts_res["prompts"]
         .as_array()
         .expect("prompts/list must return prompts array");
-    assert_eq!(prompts.len(), 18, "expected exactly 18 MCP prompts");
+    assert_eq!(prompts.len(), 19, "expected exactly 19 MCP prompts");
     let prompt_names: HashSet<&str> = prompts
         .iter()
         .map(|p| p["name"].as_str().expect("prompt name string"))
@@ -767,6 +769,17 @@ fn e2e_mcp_stdio_full_spec_60_tools_25_resources_18_prompts() {
                 .collect()
         })
         .unwrap_or_default();
+    let close_gaps_prompt_required_args: Vec<String> = prompts
+        .iter()
+        .find(|p| p["name"].as_str() == Some("close-knowledge-gaps"))
+        .and_then(|p| p["arguments"].as_array())
+        .map(|args| {
+            args.iter()
+                .filter(|arg| arg["required"].as_bool() == Some(true))
+                .filter_map(|arg| arg["name"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
     for expected_prompt in [
         "second-brain-briefing",
         "graphrag-deep-dive",
@@ -786,6 +799,7 @@ fn e2e_mcp_stdio_full_spec_60_tools_25_resources_18_prompts() {
         "sync-brain-bundle",
         "pr-change-risk-and-tests",
         "verify-claims-and-citations",
+        "close-knowledge-gaps",
     ] {
         assert!(
             prompt_names.contains(expected_prompt),
@@ -1852,7 +1866,79 @@ fn e2e_mcp_stdio_full_spec_60_tools_25_resources_18_prompts() {
         "panyaforge_verify_answer expected groundedness_score >= 0.75, got {groundedness_score}: {verify_answer}"
     );
 
-    // 6. Read all 25 static resources and verify formats & live content.
+    // 5l. Exercise Phase 35 consolidation actions: recurring workflow mining & knowledge gap detection.
+    let consolidate_tool_name = if tool_names.contains("panyaforge_consolidate_brain") {
+        "panyaforge_consolidate_brain"
+    } else {
+        "panyaforge_brain_consolidate"
+    };
+    let mined_workflows = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        consolidate_tool_name,
+        json!({ "action": "mine_workflows" }),
+    );
+    assert!(
+        mined_workflows
+            .as_object()
+            .is_some_and(|obj| !obj.is_empty()),
+        "{consolidate_tool_name}(mine_workflows) must return a non-empty structured object: {mined_workflows}"
+    );
+    if let Some(action) = mined_workflows.get("action").and_then(Value::as_str) {
+        assert_eq!(
+            action, "mine_workflows",
+            "{consolidate_tool_name}(mine_workflows) action mismatch: {mined_workflows}"
+        );
+    }
+    if let Some(workflows) = mined_workflows
+        .get("workflows")
+        .or_else(|| {
+            mined_workflows
+                .get("report")
+                .and_then(|r| r.get("workflows"))
+        })
+        .or_else(|| {
+            mined_workflows
+                .get("result")
+                .and_then(|r| r.get("workflows"))
+        })
+    {
+        assert!(
+            workflows.is_array(),
+            "{consolidate_tool_name}(mine_workflows) workflows field must be an array: {mined_workflows}"
+        );
+    }
+
+    let detected_gaps = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        consolidate_tool_name,
+        json!({ "action": "detect_gaps" }),
+    );
+    assert!(
+        detected_gaps.as_object().is_some_and(|obj| !obj.is_empty()),
+        "{consolidate_tool_name}(detect_gaps) must return a non-empty structured object: {detected_gaps}"
+    );
+    if let Some(action) = detected_gaps.get("action").and_then(Value::as_str) {
+        assert_eq!(
+            action, "detect_gaps",
+            "{consolidate_tool_name}(detect_gaps) action mismatch: {detected_gaps}"
+        );
+    }
+    if let Some(gaps) = detected_gaps
+        .get("gaps")
+        .or_else(|| detected_gaps.get("report").and_then(|r| r.get("gaps")))
+        .or_else(|| detected_gaps.get("result").and_then(|r| r.get("gaps")))
+    {
+        assert!(
+            gaps.is_array(),
+            "{consolidate_tool_name}(detect_gaps) gaps field must be an array: {detected_gaps}"
+        );
+    }
+
+    // 6. Read all 27 static resources and verify formats & live content.
     let mut graph_summary_json = Value::Null;
     let mut read_brain_start = false;
     let mut read_blackboard = false;
@@ -1865,6 +1951,8 @@ fn e2e_mcp_stdio_full_spec_60_tools_25_resources_18_prompts() {
     let mut read_budget_profiles = false;
     let mut read_code_hotspots = false;
     let mut read_guardrails_rules = false;
+    let mut read_workflows = false;
+    let mut read_gaps = false;
     for uri in &static_uris {
         let (mime, text) = read_resource_ok(&paths, &mut opened_once, alloc_id(), uri);
         match *uri {
@@ -2060,6 +2148,38 @@ fn e2e_mcp_stdio_full_spec_60_tools_25_resources_18_prompts() {
                     );
                 }
             }
+            "panyaforge://brain/workflows" => {
+                read_workflows = true;
+                assert_eq!(mime, "application/json", "unexpected mimeType for {uri}");
+                let parsed: Value = serde_json::from_str(&text)
+                    .unwrap_or_else(|e| panic!("invalid JSON from resource {uri}: {e}"));
+                assert!(
+                    parsed.is_object() || parsed.is_array(),
+                    "panyaforge://brain/workflows JSON payload must be object or array: {parsed}"
+                );
+                if let Some(obj) = parsed.as_object() {
+                    assert!(
+                        !obj.is_empty(),
+                        "panyaforge://brain/workflows JSON object must not be empty: {parsed}"
+                    );
+                }
+            }
+            "panyaforge://brain/gaps" => {
+                read_gaps = true;
+                assert_eq!(mime, "application/json", "unexpected mimeType for {uri}");
+                let parsed: Value = serde_json::from_str(&text)
+                    .unwrap_or_else(|e| panic!("invalid JSON from resource {uri}: {e}"));
+                assert!(
+                    parsed.is_object() || parsed.is_array(),
+                    "panyaforge://brain/gaps JSON payload must be object or array: {parsed}"
+                );
+                if let Some(obj) = parsed.as_object() {
+                    assert!(
+                        !obj.is_empty(),
+                        "panyaforge://brain/gaps JSON object must not be empty: {parsed}"
+                    );
+                }
+            }
             _ => {
                 assert_eq!(mime, "application/json", "unexpected mimeType for {uri}");
                 let parsed: Value = serde_json::from_str(&text)
@@ -2113,6 +2233,14 @@ fn e2e_mcp_stdio_full_spec_60_tools_25_resources_18_prompts() {
     assert!(
         read_guardrails_rules,
         "expected panyaforge://brain/guardrails/rules to be read among static resources"
+    );
+    assert!(
+        read_workflows,
+        "expected panyaforge://brain/workflows to be read among static resources"
+    );
+    assert!(
+        read_gaps,
+        "expected panyaforge://brain/gaps to be read among static resources"
     );
 
     // 7. Read all 5 dynamic URI templates with live IDs/keys from the populated store.
@@ -2543,6 +2671,42 @@ fn e2e_mcp_stdio_full_spec_60_tools_25_resources_18_prompts() {
     assert!(
         !verify_claims_prompt_text.trim().is_empty(),
         "verify-claims-and-citations prompt text must not be empty"
+    );
+
+    let mut close_gaps_prompt_args = Map::new();
+    for arg in &close_gaps_prompt_required_args {
+        let val = match arg.as_str() {
+            "scope" | "namespace" => "alpha",
+            "lang" | "language" => "en",
+            "top_k" | "limit" => "5",
+            _ => "PanyaForge",
+        };
+        close_gaps_prompt_args.insert(arg.clone(), json!(val));
+    }
+    let close_gaps_prompt = rpc_ok(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "prompts/get",
+        json!({
+            "name": "close-knowledge-gaps",
+            "arguments": Value::Object(close_gaps_prompt_args)
+        }),
+    );
+    assert!(
+        !close_gaps_prompt["description"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .is_empty(),
+        "close-knowledge-gaps description must not be empty: {close_gaps_prompt}"
+    );
+    let close_gaps_prompt_text = close_gaps_prompt["messages"][0]["content"]["text"]
+        .as_str()
+        .expect("close-knowledge-gaps prompt text");
+    assert!(
+        !close_gaps_prompt_text.trim().is_empty(),
+        "close-knowledge-gaps prompt text must not be empty"
     );
 
     // 9. Finish stateful lifecycle with panyaforge_brain_forget and confirm deletion.

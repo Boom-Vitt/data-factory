@@ -4406,6 +4406,166 @@ pub fn synthesize_decision_lineage_sft(
 }
 
 // ============================================================================
+// 8. Procedural Workflow & Error-Fix Skill SFT Synthesizer (`sft_chatml`)
+// ============================================================================
+
+fn redact_workflow_text(input: &str) -> String {
+    let normalized: Cow<'_, str> = if input.contains('\0') || input.contains('\r') {
+        Cow::Owned(
+            input
+                .replace('\0', "")
+                .replace("\r\n", "\n")
+                .replace('\r', "\n"),
+        )
+    } else {
+        Cow::Borrowed(input)
+    };
+    crate::redact::redact_secrets(normalized.trim()).0
+}
+
+fn format_numbered_workflow_steps(steps: &[String]) -> String {
+    steps
+        .iter()
+        .enumerate()
+        .map(|(idx, step)| {
+            let step_num = idx + 1;
+            format!("{step_num}. {step}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Synthesizes procedural ChatML SFT training records from recurring workflows
+/// and recurring error-fix patterns mined from the Second Brain.
+///
+/// All emitted text is redacted via [`crate::redact::redact_secrets`].
+pub fn synthesize_workflow_skill_sft(
+    paths: &StorePaths,
+    namespace: Option<&str>,
+) -> Result<Vec<serde_json::Value>> {
+    let report =
+        crate::brain::workflows::mine_recurring_workflows_scoped(paths, namespace, 2, 50, None)?;
+    if report.workflows.is_empty() && report.error_fix_patterns.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let pp_cfg = PostprocessConfig {
+        paradigm: FinetuneParadigm::SftChatml,
+        ..PostprocessConfig::default()
+    };
+
+    let mut records =
+        Vec::with_capacity(report.workflows.len() + report.error_fix_patterns.len());
+
+    for wf in &report.workflows {
+        let wf_name = redact_workflow_text(&wf.name);
+        let wf_ns_raw = redact_workflow_text(&wf.namespace);
+        let wf_ns = if wf_ns_raw.is_empty() {
+            "default".to_string()
+        } else {
+            wf_ns_raw
+        };
+        let steps: Vec<String> = wf
+            .steps
+            .iter()
+            .map(String::as_str)
+            .map(redact_workflow_text)
+            .filter(|step| !step.is_empty())
+            .collect();
+        let skill_md = redact_workflow_text(&wf.suggested_skill_markdown);
+
+        if skill_md.is_empty() && steps.is_empty() {
+            continue;
+        }
+
+        let user_prompt_raw = if wf_name.is_empty() {
+            format!(
+                "How do I execute this recurring workflow in namespace `{wf_ns}`? Provide the step-by-step procedure and skill instructions."
+            )
+        } else {
+            format!(
+                "How do I execute the recurring \"{wf_name}\" workflow in namespace `{wf_ns}`? Provide the step-by-step procedure and skill instructions."
+            )
+        };
+
+        let assistant_answer_raw = if skill_md.is_empty() {
+            let numbered = format_numbered_workflow_steps(&steps);
+            if wf_name.is_empty() {
+                format!("Follow these recurring workflow steps:\n{numbered}")
+            } else {
+                format!("Follow these steps for \"{wf_name}\":\n{numbered}")
+            }
+        } else if steps.is_empty() || steps.iter().any(|step| skill_md.contains(step.as_str())) {
+            skill_md
+        } else {
+            let numbered = format_numbered_workflow_steps(&steps);
+            format!("{skill_md}\n\nSteps:\n{numbered}")
+        };
+
+        let (user_content, _) = crate::redact::redact_secrets(&user_prompt_raw);
+        let (assistant_content, _) = crate::redact::redact_secrets(&assistant_answer_raw);
+
+        let record = json!({
+            "messages": [
+                { "role": "user", "content": user_content },
+                { "role": "assistant", "content": assistant_content }
+            ],
+            "track": "workflow_skill_sft",
+            "namespace": wf_ns,
+            "kind": "workflow"
+        });
+
+        let outcome = validate_and_repair_record(record, &pp_cfg);
+        if let Some(mut clean_record) = outcome.record {
+            sanitize_and_redact_value(&mut clean_record);
+            records.push(clean_record);
+        }
+    }
+
+    for pattern in &report.error_fix_patterns {
+        let error_sig = redact_workflow_text(&pattern.error_signature);
+        let fix_summary = redact_workflow_text(&pattern.fix_summary);
+        if error_sig.is_empty() || fix_summary.is_empty() {
+            continue;
+        }
+
+        let pat_ns_raw = redact_workflow_text(&pattern.namespace);
+        let pat_ns = if pat_ns_raw.is_empty() {
+            "default".to_string()
+        } else {
+            pat_ns_raw
+        };
+
+        let user_prompt_raw = format!(
+            "How do I troubleshoot and fix the recurring error \"{error_sig}\" in namespace `{pat_ns}`?"
+        );
+        let assistant_answer_raw =
+            format!("Recurring error: {error_sig}\n\nVerified fix:\n{fix_summary}");
+
+        let (user_content, _) = crate::redact::redact_secrets(&user_prompt_raw);
+        let (assistant_content, _) = crate::redact::redact_secrets(&assistant_answer_raw);
+
+        let record = json!({
+            "messages": [
+                { "role": "user", "content": user_content },
+                { "role": "assistant", "content": assistant_content }
+            ],
+            "track": "workflow_skill_sft",
+            "namespace": pat_ns,
+            "kind": "error_fix"
+        });
+
+        let outcome = validate_and_repair_record(record, &pp_cfg);
+        if let Some(mut clean_record) = outcome.record {
+            sanitize_and_redact_value(&mut clean_record);
+            records.push(clean_record);
+        }
+    }
+
+    Ok(records)
+}
+
+// ============================================================================
 // Unit Tests
 // ============================================================================
 
@@ -6682,5 +6842,99 @@ mod tests {
         assert_eq!(legacy.flywheel_dpo_pairs_count, 0);
         assert_eq!(legacy.flywheel_sft_samples_count, 0);
         assert!(legacy.flywheel_written_files.is_empty());
+    }
+
+    #[test]
+    fn test_synthesize_workflow_skill_sft_empty_and_populated() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let empty = synthesize_workflow_skill_sft(&paths, None).unwrap();
+        assert!(empty.is_empty());
+
+        for run in 1..=3 {
+            crate::brain::memory::remember(
+                &paths,
+                crate::brain::types::RememberRequest {
+                    title: Some("Release Deployment Workflow".to_string()),
+                    content: format!(
+                        "1. Run cargo test across the workspace\n2. Build release binary\n3. Verify /health endpoint before cutover (run {run})."
+                    ),
+                    kind: Some(MemoryKind::Procedural),
+                    namespace: Some("ops".to_string()),
+                    tags: vec!["deploy".to_string(), "release".to_string()],
+                    pinned: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+
+        for incident in 1..=3 {
+            crate::brain::memory::remember(
+                &paths,
+                crate::brain::types::RememberRequest {
+                    title: Some("Postgres Connection Pool Timeout".to_string()),
+                    content: format!(
+                        "Error: postgres connection pool timeout\nFix: set max_connections=32 and idle_timeout=30s (incident {incident})."
+                    ),
+                    kind: Some(MemoryKind::BugFix),
+                    namespace: Some("ops".to_string()),
+                    tags: vec!["postgres".to_string(), "timeout".to_string()],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+
+        let rows = synthesize_workflow_skill_sft(&paths, Some("ops")).unwrap();
+        assert!(
+            !rows.is_empty(),
+            "expected synthesized workflow/error-fix SFT records from recurring memories"
+        );
+
+        for row in &rows {
+            assert_eq!(
+                row.get("track").and_then(Value::as_str),
+                Some("workflow_skill_sft")
+            );
+            assert_eq!(row.get("namespace").and_then(Value::as_str), Some("ops"));
+
+            let messages = row
+                .get("messages")
+                .and_then(Value::as_array)
+                .expect("messages array");
+            assert_eq!(messages.len(), 2);
+            assert_eq!(messages[0].get("role").and_then(Value::as_str), Some("user"));
+            assert_eq!(
+                messages[1].get("role").and_then(Value::as_str),
+                Some("assistant")
+            );
+            assert!(
+                !messages[0]
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .is_empty()
+            );
+            assert!(
+                !messages[1]
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .is_empty()
+            );
+        }
+
+        let other = synthesize_workflow_skill_sft(&paths, Some("unpopulated-ns")).unwrap();
+        assert!(other.is_empty());
+
+        let redacted =
+            redact_workflow_text("Use token sk-1234567890abcdefghijklmnop when deploying");
+        assert!(!redacted.contains("sk-1234567890abcdefghijklmnop"));
+        assert!(redacted.contains("[REDACTED]"));
     }
 }

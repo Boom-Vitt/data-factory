@@ -27,6 +27,7 @@ use crate::brain::types::{
     RagEvalReport, RagIndexStats, RagQueryRequest, RagQueryResponse, RecallQuery, RememberRequest,
     RetrievalMode,
 };
+use crate::brain::workflows::{detect_knowledge_gaps_scoped, mine_recurring_workflows_scoped};
 use crate::brain::{
     BlackboardEntry, BlackboardPostRequest, ConsolidationConfig, ConsolidationReport,
     NoseKnowsExportConfig, NoseKnowsExportReport, WatchConfig, WatchState, WatchSyncReport,
@@ -102,6 +103,12 @@ const DEFAULT_FLYWHEEL_LEDGER_LIMIT: usize = 20;
 const MAX_FLYWHEEL_LEDGER_LIMIT: usize = 200;
 const MAX_VERIFY_ANSWER_LEN: usize = 64 * 1024;
 const MAX_VERIFY_PASSAGES: usize = 50;
+const DEFAULT_WORKFLOWS_MIN_OCCURRENCES: usize = 2;
+const MAX_WORKFLOWS_MIN_OCCURRENCES: usize = 50;
+const DEFAULT_WORKFLOWS_LIMIT: usize = 20;
+const MAX_WORKFLOWS_LIMIT: usize = 100;
+const DEFAULT_KNOWLEDGE_GAPS_LIMIT: usize = 10;
+const MAX_KNOWLEDGE_GAPS_LIMIT: usize = 100;
 
 #[derive(Clone)]
 struct BrainState(StorePaths);
@@ -271,6 +278,9 @@ where
         .route("/api/rag/budget-pack", post(post_rag_budget_pack))
         // Phase 34: RAG Answer Groundedness & Claim Verifier
         .route("/api/rag/verify-answer", post(post_rag_verify_answer))
+        // Phase 35: Recurring Workflow Mining & Knowledge Gap Detection
+        .route("/api/brain/workflows", get(get_brain_workflows))
+        .route("/api/brain/knowledge-gaps", get(get_brain_knowledge_gaps))
         .route("/api/mcp/clients", get(get_mcp_clients))
         .route("/v1/models", get(get_v1_models))
         .route("/v1/chat/completions", post(post_v1_chat_completions))
@@ -758,6 +768,24 @@ struct SyncBundleImportRequest {
     bundle: PortableSyncBundle,
     #[serde(default)]
     dry_run: bool,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct BrainWorkflowsQuery {
+    #[serde(default)]
+    namespace: Option<String>,
+    #[serde(default)]
+    min_occurrences: Option<usize>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct BrainKnowledgeGapsQuery {
+    #[serde(default)]
+    namespace: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
 }
 
 // --- Second Brain Vault Handlers --------------------------------------------
@@ -3251,6 +3279,64 @@ async fn post_rag_verify_answer(
     })))
 }
 
+async fn get_brain_workflows(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Query(params): Query<BrainWorkflowsQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let ns = validate_optional_namespace(params.namespace.as_deref())?;
+    require_guest_scope_access(auth.as_ref(), ns.as_deref())?;
+    let min_occurrences = params
+        .min_occurrences
+        .unwrap_or(DEFAULT_WORKFLOWS_MIN_OCCURRENCES)
+        .clamp(1, MAX_WORKFLOWS_MIN_OCCURRENCES);
+    let limit = params
+        .limit
+        .unwrap_or(DEFAULT_WORKFLOWS_LIMIT)
+        .clamp(1, MAX_WORKFLOWS_LIMIT);
+
+    let report = run_blocking(move || {
+        let scopes_ref = allowed_scopes.as_deref();
+        mine_recurring_workflows_scoped(&paths, ns.as_deref(), min_occurrences, limit, scopes_ref)
+            .map_err(classify_workflows_error)
+    })
+    .await?;
+
+    Ok(Json(json!({
+        "ok": true,
+        "report": report,
+    })))
+}
+
+async fn get_brain_knowledge_gaps(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Query(params): Query<BrainKnowledgeGapsQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let ns = validate_optional_namespace(params.namespace.as_deref())?;
+    require_guest_scope_access(auth.as_ref(), ns.as_deref())?;
+    let limit = params
+        .limit
+        .unwrap_or(DEFAULT_KNOWLEDGE_GAPS_LIMIT)
+        .clamp(1, MAX_KNOWLEDGE_GAPS_LIMIT);
+
+    let report = run_blocking(move || {
+        let scopes_ref = allowed_scopes.as_deref();
+        detect_knowledge_gaps_scoped(&paths, ns.as_deref(), limit, scopes_ref)
+            .map_err(classify_workflows_error)
+    })
+    .await?;
+
+    Ok(Json(json!({
+        "ok": true,
+        "report": report,
+    })))
+}
+
 async fn get_mcp_clients(Query(params): Query<McpClientsQuery>) -> Result<Json<Value>, ApiError> {
     let port = params.port.unwrap_or(DEFAULT_MCP_PORT);
     if port == 0 {
@@ -3352,6 +3438,24 @@ fn validate_optional_no_nul(raw: Option<&str>, field: &str) -> Result<Option<Str
         return Ok(None);
     };
     validate_no_nul(value, field)?;
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(trimmed.to_string()))
+    }
+}
+
+fn validate_optional_namespace(raw: Option<&str>) -> Result<Option<String>, ApiError> {
+    let Some(value) = raw else {
+        return Ok(None);
+    };
+    validate_no_nul(value, "namespace")?;
+    if value.chars().any(char::is_control) {
+        return Err(ApiError::bad_request(
+            "namespace must not contain control characters",
+        ));
+    }
     let trimmed = value.trim();
     if trimmed.is_empty() {
         Ok(None)
@@ -3889,6 +3993,28 @@ fn classify_verify_answer_error(err: anyhow::Error) -> ApiError {
         || lower.contains("nul")
         || lower.contains("control characters")
         || lower.contains("empty")
+    {
+        ApiError::bad_request(msg)
+    } else {
+        ApiError::internal(msg)
+    }
+}
+
+fn classify_workflows_error(err: anyhow::Error) -> ApiError {
+    let msg = format!("{err:#}");
+    let lower = msg.to_ascii_lowercase();
+    if is_forbidden_scope_error(&lower)
+        || lower.contains("forbidden")
+        || lower.contains("not allowed")
+        || lower.contains("unauthorized scope")
+    {
+        ApiError::forbidden(msg)
+    } else if lower.contains("must not")
+        || lower.contains("invalid")
+        || lower.contains("exceeds maximum")
+        || lower.contains("out of range")
+        || lower.contains("nul")
+        || lower.contains("control characters")
     {
         ApiError::bad_request(msg)
     } else {
@@ -9558,6 +9684,266 @@ mod tests {
             .await
             .unwrap_err();
             assert_eq!(err.status, StatusCode::FORBIDDEN);
+        }
+    }
+
+    #[tokio::test]
+    async fn test_phase35_brain_workflows_route_and_scoping() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths);
+
+        for (ns, title, content) in [
+            (
+                "alpha",
+                "Alpha Release Workflow Run 1",
+                "Step 1: run cargo test. Step 2: run clippy. Step 3: publish alpha release tag.",
+            ),
+            (
+                "alpha",
+                "Alpha Release Workflow Run 2",
+                "Step 1: run cargo test. Step 2: run clippy. Step 3: publish alpha release tag.",
+            ),
+            (
+                "beta",
+                "Beta Secret Workflow Run 1",
+                "BetaSecretWorkflowToken991 rotate keys then restart beta gateway.",
+            ),
+            (
+                "beta",
+                "Beta Secret Workflow Run 2",
+                "BetaSecretWorkflowToken991 rotate keys then restart beta gateway.",
+            ),
+        ] {
+            let _ = post_remember(
+                State(state.clone()),
+                Json(RememberRequest {
+                    title: Some(title.to_string()),
+                    content: content.to_string(),
+                    namespace: Some(ns.to_string()),
+                    ..RememberRequest::default()
+                }),
+            )
+            .await
+            .unwrap();
+        }
+
+        // Master and LocalOpen succeed with 200 and clamp min_occurrences/limit safely.
+        for (auth, query) in [
+            (
+                Some(Extension(AuthContext::Master)),
+                BrainWorkflowsQuery::default(),
+            ),
+            (
+                Some(Extension(AuthContext::LocalOpen)),
+                BrainWorkflowsQuery {
+                    namespace: Some("alpha".to_string()),
+                    min_occurrences: Some(0),
+                    limit: Some(500),
+                },
+            ),
+        ] {
+            let Json(resp) = get_brain_workflows(State(state.clone()), auth, Query(query))
+                .await
+                .unwrap();
+            assert_eq!(resp["ok"], json!(true));
+            assert!(resp["report"].is_object());
+            assert!(!resp["report"].as_object().unwrap().is_empty());
+        }
+
+        // ReadOnly guest scoped to "alpha" succeeds without leaking "beta" data.
+        let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+        for query in [
+            BrainWorkflowsQuery::default(),
+            BrainWorkflowsQuery {
+                namespace: Some("alpha".to_string()),
+                min_occurrences: Some(2),
+                limit: Some(20),
+            },
+        ] {
+            let Json(guest_resp) =
+                get_brain_workflows(State(state.clone()), alpha_ro.clone(), Query(query))
+                    .await
+                    .unwrap();
+            assert_eq!(guest_resp["ok"], json!(true));
+            assert!(guest_resp["report"].is_object());
+            assert!(!guest_resp["report"].as_object().unwrap().is_empty());
+            let report_json = serde_json::to_string(&guest_resp["report"]).unwrap();
+            assert!(!report_json.contains("BetaSecretWorkflowToken991"));
+        }
+
+        // Cross-scope namespace request for "beta" by "alpha" guests returns 403 Forbidden.
+        for guest in [
+            guest_auth(&["alpha"], TokenPermission::ReadOnly),
+            guest_auth(&["alpha"], TokenPermission::ReadWrite),
+        ] {
+            let err = get_brain_workflows(
+                State(state.clone()),
+                guest,
+                Query(BrainWorkflowsQuery {
+                    namespace: Some("beta".to_string()),
+                    min_occurrences: None,
+                    limit: None,
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::FORBIDDEN);
+        }
+
+        // Empty-scope and blank-scope guests fail closed with 403 Forbidden.
+        for guest in [
+            guest_auth(&[], TokenPermission::ReadOnly),
+            guest_auth(&["   "], TokenPermission::ReadWrite),
+        ] {
+            let err = get_brain_workflows(
+                State(state.clone()),
+                guest,
+                Query(BrainWorkflowsQuery::default()),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::FORBIDDEN);
+        }
+
+        // NUL or control characters in namespace return 400 Bad Request.
+        for bad_ns in ["alpha\0bad", "alpha\nbad"] {
+            let err = get_brain_workflows(
+                State(state.clone()),
+                Some(Extension(AuthContext::Master)),
+                Query(BrainWorkflowsQuery {
+                    namespace: Some(bad_ns.to_string()),
+                    min_occurrences: None,
+                    limit: None,
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::BAD_REQUEST);
+        }
+    }
+
+    #[tokio::test]
+    async fn test_phase35_brain_knowledge_gaps_route_and_scoping() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths);
+
+        for (ns, title, content) in [
+            (
+                "alpha",
+                "Alpha Cache Architecture",
+                "AlphaCacheShard handles eviction retries and fallback paths.",
+            ),
+            (
+                "beta",
+                "Beta Secret Vault Note",
+                "BetaSecretGapToken991 stores confidential beta credentials.",
+            ),
+        ] {
+            let _ = post_remember(
+                State(state.clone()),
+                Json(RememberRequest {
+                    title: Some(title.to_string()),
+                    content: content.to_string(),
+                    namespace: Some(ns.to_string()),
+                    ..RememberRequest::default()
+                }),
+            )
+            .await
+            .unwrap();
+        }
+
+        // Master and LocalOpen succeed with 200 and clamp limit safely.
+        for (auth, query) in [
+            (
+                Some(Extension(AuthContext::Master)),
+                BrainKnowledgeGapsQuery::default(),
+            ),
+            (
+                Some(Extension(AuthContext::LocalOpen)),
+                BrainKnowledgeGapsQuery {
+                    namespace: Some("alpha".to_string()),
+                    limit: Some(500),
+                },
+            ),
+        ] {
+            let Json(resp) = get_brain_knowledge_gaps(State(state.clone()), auth, Query(query))
+                .await
+                .unwrap();
+            assert_eq!(resp["ok"], json!(true));
+            assert!(resp["report"].is_object());
+            assert!(!resp["report"].as_object().unwrap().is_empty());
+        }
+
+        // ReadOnly guest scoped to "alpha" succeeds without leaking "beta" data.
+        let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+        for query in [
+            BrainKnowledgeGapsQuery::default(),
+            BrainKnowledgeGapsQuery {
+                namespace: Some("alpha".to_string()),
+                limit: Some(0),
+            },
+        ] {
+            let Json(guest_resp) =
+                get_brain_knowledge_gaps(State(state.clone()), alpha_ro.clone(), Query(query))
+                    .await
+                    .unwrap();
+            assert_eq!(guest_resp["ok"], json!(true));
+            assert!(guest_resp["report"].is_object());
+            assert!(!guest_resp["report"].as_object().unwrap().is_empty());
+            let report_json = serde_json::to_string(&guest_resp["report"]).unwrap();
+            assert!(!report_json.contains("BetaSecretGapToken991"));
+        }
+
+        // Cross-scope namespace request for "beta" by "alpha" guests returns 403 Forbidden.
+        for guest in [
+            guest_auth(&["alpha"], TokenPermission::ReadOnly),
+            guest_auth(&["alpha"], TokenPermission::ReadWrite),
+        ] {
+            let err = get_brain_knowledge_gaps(
+                State(state.clone()),
+                guest,
+                Query(BrainKnowledgeGapsQuery {
+                    namespace: Some("beta".to_string()),
+                    limit: None,
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::FORBIDDEN);
+        }
+
+        // Empty-scope and blank-scope guests fail closed with 403 Forbidden.
+        for guest in [
+            guest_auth(&[], TokenPermission::ReadOnly),
+            guest_auth(&["   "], TokenPermission::ReadWrite),
+        ] {
+            let err = get_brain_knowledge_gaps(
+                State(state.clone()),
+                guest,
+                Query(BrainKnowledgeGapsQuery::default()),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::FORBIDDEN);
+        }
+
+        // NUL or control characters in namespace return 400 Bad Request.
+        for bad_ns in ["alpha\0bad", "alpha\nbad"] {
+            let err = get_brain_knowledge_gaps(
+                State(state.clone()),
+                Some(Extension(AuthContext::Master)),
+                Query(BrainKnowledgeGapsQuery {
+                    namespace: Some(bad_ns.to_string()),
+                    limit: None,
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::BAD_REQUEST);
         }
     }
 }
