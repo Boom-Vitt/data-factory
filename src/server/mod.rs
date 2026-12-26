@@ -202,23 +202,45 @@ const GUEST_ADMIN_PATH_PREFIXES: [&str; 9] = [
     "/api/bridge/flywheel/run",
 ];
 
-fn matches_path_prefix(path: &str, prefix: &str) -> bool {
-    let normalized = path.trim_end_matches('/');
-    normalized == prefix
-        || normalized
+fn normalize_route_path(path: &str) -> String {
+    let mut collapsed = String::with_capacity(path.len());
+    let mut prev_slash = false;
+    for ch in path.chars() {
+        if ch == '/' {
+            if !prev_slash {
+                collapsed.push('/');
+                prev_slash = true;
+            }
+        } else {
+            collapsed.push(ch);
+            prev_slash = false;
+        }
+    }
+    let trimmed = collapsed.trim_end_matches('/');
+    if trimmed.is_empty() && collapsed.starts_with('/') {
+        "/".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn matches_path_prefix(normalized_path: &str, prefix: &str) -> bool {
+    normalized_path == prefix
+        || normalized_path
             .strip_prefix(prefix)
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
 fn is_guest_admin_path(path: &str) -> bool {
+    let normalized = normalize_route_path(path).to_ascii_lowercase();
     GUEST_ADMIN_PATH_PREFIXES
         .iter()
-        .any(|prefix| matches_path_prefix(path, prefix))
+        .any(|prefix| matches_path_prefix(&normalized, prefix))
 }
 
 fn is_read_only_post_endpoint(path: &str) -> bool {
-    let normalized = path.trim_end_matches('/');
-    READ_ONLY_POST_PATHS.contains(&normalized)
+    let normalized = normalize_route_path(path);
+    READ_ONLY_POST_PATHS.contains(&normalized.as_str())
 }
 
 fn check_route_authorization(
@@ -227,8 +249,9 @@ fn check_route_authorization(
     path: &str,
 ) -> std::result::Result<(), ApiError> {
     if let AuthContext::Guest { permission, .. } = auth {
-        if is_guest_admin_path(path)
-            || (*method == Method::POST && path.trim_end_matches('/') == "/api/bridge/benchmark")
+        let normalized = normalize_route_path(path);
+        if is_guest_admin_path(&normalized)
+            || (*method == Method::POST && normalized.eq_ignore_ascii_case("/api/bridge/benchmark"))
         {
             return Err(ApiError::forbidden(
                 "Forbidden: guest tokens cannot access admin token, exclude, draft, watch, graph patch, consolidation, RAPTOR build, code impact build, flywheel run, or benchmark run endpoints",
@@ -241,7 +264,7 @@ fn check_route_authorization(
         );
         if *permission == TokenPermission::ReadOnly
             && is_mutating
-            && !(*method == Method::POST && is_read_only_post_endpoint(path))
+            && !(*method == Method::POST && is_read_only_post_endpoint(&normalized))
         {
             return Err(ApiError::forbidden(
                 "Forbidden: read-only guest token cannot perform write or administrative operations",
@@ -249,6 +272,54 @@ fn check_route_authorization(
         }
     }
     Ok(())
+}
+
+fn validate_authorization_header(raw: &str) -> std::result::Result<&str, &'static str> {
+    if raw.chars().any(|ch| ch.is_control() && ch != '\t') {
+        return Err("invalid Authorization header: control characters are not allowed");
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("invalid Authorization header: empty value");
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.len() < 6 || !bytes[..6].eq_ignore_ascii_case(b"bearer") {
+        return Err("invalid Authorization header: expected Bearer scheme");
+    }
+    let rest = &trimmed[6..];
+    if rest.is_empty() {
+        return Err("invalid Authorization header: empty Bearer token");
+    }
+    if !rest.starts_with([' ', '\t']) {
+        return Err("invalid Authorization header: expected Bearer scheme");
+    }
+    let token = rest.trim();
+    if token.is_empty() {
+        return Err("invalid Authorization header: empty Bearer token");
+    }
+    if token
+        .chars()
+        .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return Err("invalid Authorization header: Bearer token contains invalid characters");
+    }
+    Ok(trimmed)
+}
+
+fn validate_authorization_header_value(
+    val: &header::HeaderValue,
+) -> std::result::Result<&str, &'static str> {
+    if val
+        .as_bytes()
+        .iter()
+        .any(|&b| b.is_ascii_control() && b != b'\t')
+    {
+        return Err("invalid Authorization header: control characters are not allowed");
+    }
+    let raw = val
+        .to_str()
+        .map_err(|_| "invalid Authorization header encoding")?;
+    validate_authorization_header(raw)
 }
 
 fn unauthorized_response(message: impl std::fmt::Display) -> Response {
@@ -283,21 +354,30 @@ pub async fn bearer_auth_middleware(
         return next.run(req).await;
     }
 
-    let auth_result = {
+    let (has_auth_header, auth_result) = {
         let mut auth_headers = req.headers().get_all(header::AUTHORIZATION).iter();
         match (auth_headers.next(), auth_headers.next()) {
-            (None, _) => crate::brain::tokens::authenticate_request(&state.paths, None, false),
+            (None, _) => (
+                false,
+                crate::brain::tokens::authenticate_request(&state.paths, None, false),
+            ),
             (Some(_), Some(_)) => {
                 return unauthorized_response("multiple Authorization headers are not allowed");
             }
-            (Some(val), None) => match val.to_str() {
-                Ok(raw) => {
-                    crate::brain::tokens::authenticate_request(&state.paths, Some(raw), false)
-                }
-                Err(_) => {
-                    return unauthorized_response("invalid Authorization header encoding");
-                }
-            },
+            (Some(val), None) => {
+                let validated = match validate_authorization_header_value(val) {
+                    Ok(validated) => validated,
+                    Err(msg) => return unauthorized_response(msg),
+                };
+                (
+                    true,
+                    crate::brain::tokens::authenticate_request(
+                        &state.paths,
+                        Some(validated),
+                        false,
+                    ),
+                )
+            }
         }
     };
 
@@ -305,6 +385,10 @@ pub async fn bearer_auth_middleware(
         Ok(auth) => auth,
         Err(err) => return unauthorized_response(format!("{err:#}")),
     };
+
+    if has_auth_header && matches!(auth, AuthContext::LocalOpen) {
+        return unauthorized_response("invalid Authorization header");
+    }
 
     if let AuthContext::Guest { token_id, .. } = &auth {
         let _ = crate::brain::tokens::record_token_usage(&state.paths, token_id);
@@ -1916,5 +2000,246 @@ mod tests {
         assert!(bind_server_host(paths, "not-a-valid-host", 0, renderer)
             .await
             .is_err());
+    }
+
+    fn assert_security_headers(headers: &reqwest::header::HeaderMap, label: &str) {
+        assert_eq!(
+            headers
+                .get("x-content-type-options")
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff"),
+            "missing x-content-type-options on {label}"
+        );
+        assert_eq!(
+            headers.get("x-frame-options").and_then(|v| v.to_str().ok()),
+            Some("DENY"),
+            "missing x-frame-options on {label}"
+        );
+        assert_eq!(
+            headers.get("referrer-policy").and_then(|v| v.to_str().ok()),
+            Some("no-referrer"),
+            "missing referrer-policy on {label}"
+        );
+        let csp = headers
+            .get("content-security-policy")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(
+            csp.contains("default-src 'self'") && csp.contains("frame-ancestors 'none'"),
+            "unexpected content-security-policy on {label}: {csp:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_security_path_normalization_and_malformed_bearer_rejection() {
+        // 1. Path normalization collapses consecutive slashes and trims trailing slashes
+        assert_eq!(
+            normalize_route_path("//api/bridge/flywheel/run"),
+            "/api/bridge/flywheel/run"
+        );
+        assert_eq!(
+            normalize_route_path("///api//bridge///flywheel//run///"),
+            "/api/bridge/flywheel/run"
+        );
+        assert_eq!(
+            normalize_route_path("//api/bridge/benchmark"),
+            "/api/bridge/benchmark"
+        );
+        assert_eq!(
+            normalize_route_path("/api//bridge///benchmark///"),
+            "/api/bridge/benchmark"
+        );
+        assert_eq!(normalize_route_path("///"), "/");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = StorePaths::from_root(tmp.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let ro_created = crate::brain::tokens::create_guest_token(
+            &paths,
+            "sec-norm-ro",
+            vec!["work".to_string()],
+            TokenPermission::ReadOnly,
+            Some(7),
+        )
+        .unwrap();
+        let rw_created = crate::brain::tokens::create_guest_token(
+            &paths,
+            "sec-norm-rw",
+            vec!["work".to_string()],
+            TokenPermission::ReadWrite,
+            Some(7),
+        )
+        .unwrap();
+
+        let ro_ctx = AuthContext::Guest {
+            token_id: ro_created.record.id,
+            label: ro_created.record.label,
+            scopes: ro_created.record.scopes,
+            permission: TokenPermission::ReadOnly,
+        };
+        let rw_ctx = AuthContext::Guest {
+            token_id: rw_created.record.id,
+            label: rw_created.record.label,
+            scopes: rw_created.record.scopes,
+            permission: TokenPermission::ReadWrite,
+        };
+
+        // 2. Direct authorization checks block double-slash, trailing-slash, and case bypasses
+        for (method, path) in [
+            (Method::POST, "//api/bridge/flywheel/run"),
+            (Method::POST, "///api//bridge///flywheel//run///"),
+            (Method::POST, "/API/Bridge/Flywheel/Run"),
+            (Method::GET, "//API/Bridge/Flywheel/Run/extra//"),
+            (Method::POST, "//api/bridge/benchmark"),
+            (Method::POST, "///api//bridge///benchmark///"),
+            (Method::POST, "/API/Bridge/Benchmark//"),
+            (Method::GET, "//api/brain/tokens"),
+            (Method::POST, "//API//Brain/Tokens//123//"),
+        ] {
+            assert_eq!(
+                check_route_authorization(&AuthContext::Master, &method, path)
+                    .map_err(|err| err.status),
+                Ok(()),
+                "Master should be allowed for {method} {path}"
+            );
+            for (role, ctx) in [("ReadWrite guest", &rw_ctx), ("ReadOnly guest", &ro_ctx)] {
+                assert_eq!(
+                    check_route_authorization(ctx, &method, path).map_err(|err| err.status),
+                    Err(StatusCode::FORBIDDEN),
+                    "{role} must be blocked on normalized admin path {method} {path}"
+                );
+            }
+        }
+
+        // Read-only POST allowlist still works on normalized lowercase paths, fails closed on case changes
+        assert_eq!(
+            check_route_authorization(&ro_ctx, &Method::POST, "//api/rag/query///")
+                .map_err(|err| err.status),
+            Ok(())
+        );
+        assert_eq!(
+            check_route_authorization(&ro_ctx, &Method::POST, "/API/rag/query")
+                .map_err(|err| err.status),
+            Err(StatusCode::FORBIDDEN)
+        );
+        assert_eq!(
+            check_route_authorization(&ro_ctx, &Method::GET, "//api/bridge/benchmark/latest")
+                .map_err(|err| err.status),
+            Ok(())
+        );
+
+        // 3. Direct malformed Authorization header checks (empty, Bearer-only, NUL/control, bad scheme)
+        for bad in [
+            "",
+            "   ",
+            "\t",
+            "Bearer",
+            "Bearer ",
+            "Bearer   \t",
+            "Bearer tok\0en",
+            "\0Bearer tok",
+            "Bearer\0tok",
+            "Bearer tok\r\nen",
+            "Bearer tok\x01en",
+            "Bearer tok\x7fen",
+            "Bearer tok\ten",
+            "Bearer tok en",
+            "Basic dXNlcjpwYXNz",
+            "Token pf_tok_abc",
+            "BearerNoSpace",
+            "pf_tok_without_scheme",
+        ] {
+            assert!(
+                validate_authorization_header(bad).is_err(),
+                "expected malformed Authorization header {bad:?} to be rejected"
+            );
+        }
+        assert!(validate_authorization_header("Bearer pf_tok_valid").is_ok());
+        assert!(validate_authorization_header("bearer\tpf_tok_valid").is_ok());
+        assert!(validate_authorization_header_value(
+            &header::HeaderValue::from_bytes(b"Bearer bad\xfftok").unwrap()
+        )
+        .is_err());
+
+        // 4. Live HTTP tests via bind_server (bearer_auth_middleware + security_headers_middleware)
+        let renderer: HtmlRenderer = Arc::new(|_| String::new());
+        let (addr, listener, app) = bind_server(paths, 0, renderer).await.unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        // Malformed / empty Authorization headers must return 401 cleanly (never LocalOpen) + security headers
+        for bad_header in [
+            "",
+            "   ",
+            "Bearer",
+            "Bearer ",
+            "Bearer   \t",
+            "Bearer tok\ten",
+            "Bearer tok en",
+            "Basic dXNlcjpwYXNz",
+            "Token pf_tok_abc",
+            "pf_tok_without_scheme",
+        ] {
+            let resp = client
+                .get(format!("{base}/api/brain/overview"))
+                .header("Authorization", bad_header)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                reqwest::StatusCode::UNAUTHORIZED,
+                "expected 401 for malformed Authorization header {bad_header:?}"
+            );
+            assert_eq!(
+                resp.headers()
+                    .get("www-authenticate")
+                    .and_then(|v| v.to_str().ok()),
+                Some("Bearer"),
+                "expected WWW-Authenticate: Bearer for {bad_header:?}"
+            );
+            assert_security_headers(resp.headers(), &format!("401 ({bad_header:?})"));
+        }
+
+        // Guest tokens hitting double-slash / case-varied admin paths must receive 403 + security headers
+        let ro_auth = format!("Bearer {}", ro_created.plaintext_token);
+        let rw_auth = format!("Bearer {}", rw_created.plaintext_token);
+        for path in [
+            "//api/bridge/flywheel/run",
+            "//api/bridge/benchmark",
+            "/API/Bridge/Flywheel/Run/",
+            "/API/Bridge/Benchmark//",
+        ] {
+            for (role, auth_header) in [("ReadWrite", rw_auth.as_str()), ("ReadOnly", ro_auth.as_str())] {
+                let resp = client
+                    .post(format!("{base}{path}"))
+                    .header("Authorization", auth_header)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    resp.status(),
+                    reqwest::StatusCode::FORBIDDEN,
+                    "{role} guest must receive 403 for POST {path}"
+                );
+                assert_security_headers(resp.headers(), &format!("403 {role} POST {path}"));
+            }
+        }
+
+        // Exempt health endpoint also carries all defensive security headers
+        let health_resp = client
+            .get(format!("{base}/api/health"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(health_resp.status(), reqwest::StatusCode::OK);
+        assert_security_headers(health_resp.headers(), "200 GET /api/health");
+
+        server.abort();
     }
 }

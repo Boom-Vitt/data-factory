@@ -3,10 +3,13 @@
 //! Verifies rendered HTML studio controls, frontend-to-backend API route parity,
 //! and XSS neutralization on populated Thai stores using isolated temp directories.
 
+use panyaforge::brain::types::{MemoryKind, RememberRequest};
+use panyaforge::brain::{post_blackboard, remember, BlackboardKind, BlackboardPostRequest};
+use panyaforge::bridge::{log_retrieval_feedback, FeedbackKind, LogFeedbackRequest};
 use panyaforge::collect::save_session;
 use panyaforge::config::StorePaths;
 use panyaforge::types::{DeployEngine, FinetuneParadigm, MessageRecord};
-use panyaforge::ui::{html_escape, render_live_app, write_static_dashboard};
+use panyaforge::ui::{html_escape, js_string_escape, render_live_app, write_static_dashboard};
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -1031,4 +1034,273 @@ fn ui_contract_phase31_beyond_paper_workbench_and_svg_arena() {
         missing_th.is_empty(),
         "Phase 31-35 bp.* keys missing from DICT.th in web/i18n.js: {missing_th:#?}"
     );
+}
+
+fn extract_script_blocks(html: &str) -> Vec<&str> {
+    let lower = html.to_ascii_lowercase();
+    let mut blocks = Vec::new();
+    let mut cursor = 0;
+
+    while let Some(rel_open) = lower[cursor..].find("<script") {
+        let open_start = cursor + rel_open;
+        let Some(rel_tag_end) = lower[open_start..].find('>') else {
+            break;
+        };
+        let body_start = open_start + rel_tag_end + 1;
+        let Some(rel_close) = lower[body_start..].find("</script") else {
+            blocks.push(&html[body_start..]);
+            break;
+        };
+        let body_end = body_start + rel_close;
+        blocks.push(&html[body_start..body_end]);
+        let after_close = body_end + "</script".len();
+        cursor = lower[after_close..]
+            .find('>')
+            .map_or(html.len(), |rel| after_close + rel + 1);
+    }
+
+    blocks
+}
+
+#[test]
+fn ui_contract_phase38_xss_script_breakout_and_u2028_neutralization() {
+    let dir = tempdir().expect("create isolated tempdir");
+    let paths = StorePaths::from_root(dir.path().to_path_buf());
+    paths.ensure_dirs().expect("ensure store directories");
+
+    let script_breakout = "</script><img src=x onerror=alert(1)>";
+    let raw_img_tag = "<img src=x onerror=alert(1)>";
+    let html_comment = "<!--";
+    let js_uri = "javascript:alert(1)";
+    let line_seps = "line\u{2028}sep\u{2029}end";
+    let thai_bidi = "สวัสดี ปัญญาฟอร์จ \u{202E}ทดสอบความปลอดภัย";
+    let combined_hostile =
+        format!("{script_breakout} {html_comment} {js_uri} {line_seps} {thai_bidi}");
+
+    // 1. Seed hostile payloads across sessions
+    let kept_1 = save_session(
+        &paths,
+        "claude-code",
+        "p38-xss-breakout",
+        vec![
+            MessageRecord {
+                source: "claude-code".to_string(),
+                session: "p38-xss-breakout".to_string(),
+                role: "user".to_string(),
+                text: format!("{script_breakout} {html_comment} {thai_bidi}"),
+                ts: Some("2026-12-26T22:00:00Z".to_string()),
+                model: None,
+                cwd: None,
+                tool_calls: Vec::new(),
+            },
+            MessageRecord {
+                source: "claude-code".to_string(),
+                session: "p38-xss-breakout".to_string(),
+                role: "assistant".to_string(),
+                text: format!("{js_uri} {line_seps} รับทราบครับ"),
+                ts: Some("2026-12-26T22:00:01Z".to_string()),
+                model: Some("claude-sonnet".to_string()),
+                cwd: None,
+                tool_calls: Vec::new(),
+            },
+        ],
+    )
+    .expect("save hostile XSS breakout session");
+    assert_eq!(kept_1, 2);
+
+    let kept_2 = save_session(
+        &paths,
+        "codex",
+        "p38-xss-u2028-bidi",
+        vec![
+            MessageRecord {
+                source: "codex".to_string(),
+                session: "p38-xss-u2028-bidi".to_string(),
+                role: "user".to_string(),
+                text: format!("{js_uri} {line_seps} {thai_bidi}"),
+                ts: Some("2026-12-26T22:01:00Z".to_string()),
+                model: None,
+                cwd: None,
+                tool_calls: Vec::new(),
+            },
+            MessageRecord {
+                source: "codex".to_string(),
+                session: "p38-xss-u2028-bidi".to_string(),
+                role: "assistant".to_string(),
+                text: format!("{script_breakout} {html_comment}"),
+                ts: Some("2026-12-26T22:01:01Z".to_string()),
+                model: Some("gpt-5".to_string()),
+                cwd: None,
+                tool_calls: Vec::new(),
+            },
+        ],
+    )
+    .expect("save hostile U+2028/BiDi session");
+    assert_eq!(kept_2, 2);
+
+    // 2. Seed hostile payloads into Second Brain memories
+    let memory = remember(
+        &paths,
+        RememberRequest {
+            content: combined_hostile.clone(),
+            title: Some(format!("Memory {script_breakout} {html_comment}")),
+            kind: Some(MemoryKind::ProjectFact),
+            namespace: Some("p38-sec".to_string()),
+            tags: vec!["phase38".to_string(), "xss-guard".to_string()],
+            source_agent: Some("claude-code".to_string()),
+            source_ref: Some(js_uri.to_string()),
+            importance: Some(0.9),
+            pinned: true,
+            ..RememberRequest::default()
+        },
+    )
+    .expect("seed hostile memory");
+    assert!(!memory.id.is_empty());
+
+    // 3. Seed hostile payloads into multi-agent blackboard
+    let bb_entry = post_blackboard(
+        &paths,
+        BlackboardPostRequest {
+            scope: Some("p38-sec".to_string()),
+            agent: Some("codex".to_string()),
+            kind: Some(BlackboardKind::Warning),
+            title: format!("Blackboard {script_breakout} {html_comment}"),
+            content: combined_hostile.clone(),
+            tags: vec!["phase38".to_string(), "security".to_string()],
+            ttl_minutes: Some(60),
+        },
+    )
+    .expect("seed hostile blackboard entry");
+    assert!(!bb_entry.id.is_empty());
+
+    // 4. Seed hostile payloads into retrieval feedback flywheel
+    let fb_event = log_retrieval_feedback(
+        &paths,
+        LogFeedbackRequest {
+            kind: FeedbackKind::UserCorrection,
+            query: format!("{script_breakout} {html_comment} {thai_bidi}"),
+            namespace: Some("p38-sec".to_string()),
+            expected_answer: Some(format!("{js_uri} {line_seps}")),
+            correct_chunk_ids: vec!["chunk-p38-ok".to_string()],
+            wrong_chunk_ids: vec!["chunk-p38-bad".to_string()],
+            bad_answer: Some(format!("{script_breakout} {line_seps}")),
+            top_score: Some(0.42),
+            agent_id: Some("claude-code".to_string()),
+            note: Some(format!("{html_comment} {js_uri} {thai_bidi}")),
+        },
+    )
+    .expect("seed hostile retrieval feedback event");
+    assert!(!fb_event.id.is_empty());
+
+    // Verify JS string escaper neutralizes script breakout and U+2028/U+2029 directly
+    let escaped_js = js_string_escape(&combined_hostile);
+    assert!(
+        !escaped_js.to_ascii_lowercase().contains("</script"),
+        "js_string_escape must neutralize </script breakout"
+    );
+    assert!(
+        !escaped_js.contains('\u{2028}') && !escaped_js.contains('\u{2029}'),
+        "js_string_escape must escape U+2028 and U+2029 line/paragraph separators"
+    );
+    assert!(
+        escaped_js.contains("\\u2028") && escaped_js.contains("\\u2029"),
+        "js_string_escape must emit \\u2028 and \\u2029 escape sequences"
+    );
+
+    // 5. Render both live and static HTML
+    let live_html = render_live_app(&paths);
+    let static_path = write_static_dashboard(&paths).expect("write static dashboard");
+    assert_eq!(static_path, paths.index_html);
+    let static_html = fs::read_to_string(&static_path).expect("read static dashboard HTML");
+
+    assert!(
+        live_html.contains("window.__PF_LIVE_MODE__ = true;"),
+        "live HTML must set __PF_LIVE_MODE__ = true"
+    );
+    assert!(
+        static_html.contains("window.__PF_LIVE_MODE__ = false;"),
+        "static HTML must set __PF_LIVE_MODE__ = false"
+    );
+
+    let escaped_breakout = html_escape(script_breakout);
+    let escaped_comment = html_escape(html_comment);
+
+    for (mode, html) in [("live", &live_html), ("static", &static_html)] {
+        let lower = html.to_ascii_lowercase();
+
+        assert_eq!(
+            lower.matches("</script").count(),
+            2,
+            "{mode}: rendered HTML must have exact </script count == 2"
+        );
+        assert_eq!(
+            lower.matches("</style").count(),
+            1,
+            "{mode}: rendered HTML must have exact </style count == 1"
+        );
+        assert!(
+            !lower.contains(raw_img_tag),
+            "{mode}: raw <img src=x onerror=alert(1)> leaked into rendered HTML"
+        );
+        assert!(
+            !html.contains(script_breakout),
+            "{mode}: raw </script><img ...> breakout payload leaked into rendered HTML"
+        );
+        assert!(
+            !html.contains(&format!("{html_comment} {thai_bidi}")),
+            "{mode}: raw hostile HTML comment payload leaked unescaped"
+        );
+        assert!(
+            !lower.contains("href=\"javascript:alert(1)")
+                && !lower.contains("href='javascript:alert(1)"),
+            "{mode}: executable javascript: URI attribute leaked into rendered HTML"
+        );
+        assert!(
+            html.contains(&escaped_breakout),
+            "{mode}: expected HTML-escaped script breakout payload in rendered output"
+        );
+        assert!(
+            html.contains(&escaped_comment),
+            "{mode}: expected HTML-escaped comment opener in rendered output"
+        );
+
+        let script_blocks = extract_script_blocks(html);
+        assert_eq!(
+            script_blocks.len(),
+            2,
+            "{mode}: expected exactly 2 <script> blocks"
+        );
+        for (idx, block) in script_blocks.iter().enumerate() {
+            assert!(
+                !block.contains('\u{2028}'),
+                "{mode}: raw U+2028 line separator found inside <script> block #{idx}"
+            );
+            assert!(
+                !block.contains('\u{2029}'),
+                "{mode}: raw U+2029 paragraph separator found inside <script> block #{idx}"
+            );
+            assert!(
+                !block.to_ascii_lowercase().contains("</script"),
+                "{mode}: raw </script sequence found inside <script> block #{idx}"
+            );
+        }
+    }
+
+    // 6. Verify ZERO raw </script across all web/*.js files
+    let web_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("web");
+    let js_files = collect_files_with_ext(&web_dir, "js");
+    assert!(
+        !js_files.is_empty(),
+        "expected frontend JS files in {}",
+        web_dir.display()
+    );
+    for js_path in &js_files {
+        let js_src = fs::read_to_string(js_path)
+            .unwrap_or_else(|err| panic!("failed to read {}: {err}", js_path.display()));
+        assert!(
+            !js_src.to_ascii_lowercase().contains("</script"),
+            "{} must not contain raw </script",
+            js_path.display()
+        );
+    }
 }

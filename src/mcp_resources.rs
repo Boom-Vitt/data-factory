@@ -300,7 +300,7 @@ fn read_resource_inner(
             "resource URI exceeds maximum allowed length of {MAX_URI_BYTES} bytes"
         ));
     }
-    if uri.chars().any(char::is_control) {
+    if uri.chars().any(is_disallowed_uri_control) {
         return Err("resource URI must not contain control characters".to_string());
     }
     if uri.contains('\\') {
@@ -317,7 +317,9 @@ fn read_resource_inner(
     }
     validate_path_segments(path)?;
 
-    let allowed_scopes = auth.allowed_scopes();
+    let validated_scopes = crate::brain::tokens::narrow_scopes(None, auth.allowed_scopes())
+        .map_err(|e| format!("failed to validate resource scopes: {e}"))?;
+    let allowed_scopes = validated_scopes.as_deref();
 
     match path {
         "brain/overview" => return read_overview(paths, uri, allowed_scopes),
@@ -1370,6 +1372,10 @@ fn hex_nibble(byte: u8) -> Option<u8> {
     }
 }
 
+fn is_disallowed_uri_control(ch: char) -> bool {
+    ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}')
+}
+
 fn has_traversal_segment(s: &str) -> bool {
     s.split('/').any(|seg| seg == "." || seg.contains(".."))
 }
@@ -1439,7 +1445,7 @@ fn reject_nested_unsafe_escapes(decoded: &str, label: &str) -> std::result::Resu
     for _ in 0..MAX_NESTED_PERCENT_CHECK_ROUNDS {
         match decode_nested_percent_once(&current) {
             Ok(Some(next)) => {
-                if next.chars().any(char::is_control)
+                if next.chars().any(is_disallowed_uri_control)
                     || next.contains('\\')
                     || next.contains('/')
                     || has_traversal_segment(&next)
@@ -1470,6 +1476,9 @@ fn reject_nested_unsafe_escapes(decoded: &str, label: &str) -> std::result::Resu
 }
 
 fn validate_path_segments(path: &str) -> std::result::Result<(), String> {
+    if path.starts_with('/') || path.contains("//") {
+        return Err("invalid empty path segment in resource URI".to_string());
+    }
     if has_traversal_segment(path) {
         return Err("path traversal is not allowed in resource URI".to_string());
     }
@@ -1478,7 +1487,7 @@ fn validate_path_segments(path: &str) -> std::result::Result<(), String> {
             continue;
         }
         let decoded = percent_decode(seg)?;
-        if decoded.chars().any(char::is_control) {
+        if decoded.chars().any(is_disallowed_uri_control) {
             return Err("resource URI must not contain encoded control characters".to_string());
         }
         if decoded.contains('\\') || has_traversal_segment(&decoded) {
@@ -1504,7 +1513,7 @@ fn decode_strict_segment(
     if decoded.trim().is_empty() {
         return Err(format!("{label} must not be empty"));
     }
-    if decoded.chars().any(char::is_control) {
+    if decoded.chars().any(is_disallowed_uri_control) {
         return Err(format!("{label} must not contain control characters"));
     }
     if decoded.contains('\\') || has_traversal_segment(&decoded) {
@@ -4048,13 +4057,11 @@ mod tests {
         );
 
         // 4. Fail-closed behavior for guest token with empty scopes
-        let empty_overview = parse_json_content(
-            &read_resource_scoped(&paths, "panyaforge://brain/overview", &guest_empty).unwrap(),
-            "panyaforge://brain/overview",
+        assert!(
+            read_resource_scoped(&paths, "panyaforge://brain/overview", &guest_empty)
+                .unwrap_err()
+                .contains("forbidden")
         );
-        assert_eq!(empty_overview["memories_count"], 0);
-        assert_eq!(empty_overview["documents_count"], 0);
-        assert_eq!(empty_overview["graph_entities"], 0);
         assert!(
             read_resource_scoped(&paths, "panyaforge://brain/memories/work", &guest_empty)
                 .unwrap_err()
@@ -4070,13 +4077,11 @@ mod tests {
                 .unwrap_err()
                 .contains("forbidden")
         );
-        let empty_contra_res =
+        assert!(
             read_resource_scoped(&paths, "panyaforge://brain/contradictions", &guest_empty)
-                .unwrap();
-        let empty_contra_text = empty_contra_res["contents"][0]["text"].as_str().unwrap();
-        assert!(!empty_contra_text.contains("WorkHub"));
-        assert!(!empty_contra_text.contains("SecretVault"));
-        assert!(!empty_contra_text.contains("SECRET_ALPHA_999"));
+                .unwrap_err()
+                .contains("forbidden")
+        );
         match read_resource_scoped(&paths, "panyaforge://brain/skills", &guest_empty) {
             Ok(res) => {
                 let text = res["contents"][0]["text"].as_str().unwrap();
@@ -4461,13 +4466,13 @@ mod tests {
             parse_json_content(&guest_contra_res, "panyaforge://brain/contradictions");
         assert!(guest_contra_json.is_object());
 
-        let empty_contra_res =
+        let empty_contra_err =
             read_resource_scoped(&paths, "panyaforge://brain/contradictions", &guest_empty)
-                .unwrap();
-        let empty_contra_text = empty_contra_res["contents"][0]["text"].as_str().unwrap();
-        assert!(!empty_contra_text.contains("WorkService"));
-        assert!(!empty_contra_text.contains("SecretCore"));
-        assert!(!empty_contra_text.contains("SECRET_CONTRADICTION_999"));
+                .unwrap_err();
+        assert!(
+            empty_contra_err.contains("forbidden"),
+            "unexpected err: {empty_contra_err}"
+        );
 
         // 2. panyaforge://brain/skills — Master vs guest("work") vs guest([])
         let master_skills_res =
@@ -5943,6 +5948,160 @@ mod tests {
                 blank_err.contains("forbidden"),
                 "expected forbidden for blank scopes on {uri}, got: {blank_err}"
             );
+        }
+    }
+
+    #[test]
+    fn test_phase38_uri_traversal_injection_and_all_27_resources_fail_closed() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        seed_test_store(&paths);
+
+        let fake_secret = concat!("sk-", "projPhase38UriSecretKey1234567890abcd");
+        let oversized_uri = format!(
+            "panyaforge://brain/memories/{fake_secret}{}",
+            "a".repeat(MAX_URI_BYTES)
+        );
+        assert!(oversized_uri.len() > MAX_URI_BYTES);
+
+        let exact_over_one = format!(
+            "panyaforge://brain/memories/{}",
+            "z".repeat(MAX_URI_BYTES + 1 - "panyaforge://brain/memories/".len())
+        );
+        assert_eq!(exact_over_one.len(), MAX_URI_BYTES + 1);
+
+        let secret_scheme_uri = format!("https://evil.example/{fake_secret}");
+        let secret_unknown_uri = format!("panyaforge://brain/unknown/{fake_secret}");
+        let secret_traversal_uri =
+            format!("panyaforge://brain/../../etc/passwd/{fake_secret}");
+        let secret_nul_uri = format!("panyaforge://brain/overview\0{fake_secret}");
+        let secret_backslash_uri = format!("panyaforge://brain/memories/work\\{fake_secret}");
+
+        // 1. Traversal, percent-encoded/double-encoded traversal, NUL, control chars,
+        //    backslashes, empty segments, and oversized URIs are rejected before routing
+        //    with secret-redacted errors across all auth contexts.
+        let hostile_uris = [
+            "panyaforge://brain/../../etc/passwd",
+            "panyaforge://brain/memories/../../etc/passwd",
+            "panyaforge://brain/%2e%2e/%2e%2e/etc/passwd",
+            "panyaforge://brain/memories/%2e%2e",
+            "panyaforge://brain/document/%2e%2e%2fetc%2fpasswd",
+            "panyaforge://brain/entity/%252e%252e%252fetc%252fpasswd",
+            "panyaforge:///etc/passwd",
+            "panyaforge://brain//overview",
+            "panyaforge://brain/overview\0",
+            "panyaforge://brain/memories/work%00",
+            "panyaforge://brain/memories/work%2500",
+            "panyaforge://brain/overview\r\n",
+            "panyaforge://brain/memories/work\u{2028}",
+            "panyaforge://brain/memories/work%E2%80%A8",
+            "panyaforge://brain/..\\..\\etc\\passwd",
+            "panyaforge://brain/memories/work%5csecret",
+            exact_over_one.as_str(),
+            oversized_uri.as_str(),
+            secret_scheme_uri.as_str(),
+            secret_unknown_uri.as_str(),
+            secret_traversal_uri.as_str(),
+            secret_nul_uri.as_str(),
+            secret_backslash_uri.as_str(),
+        ];
+
+        let guest_empty = AuthContext::Guest {
+            token_id: "tok-p38-empty".to_string(),
+            label: "empty-scopes".to_string(),
+            scopes: Vec::new(),
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_blank = AuthContext::Guest {
+            token_id: "tok-p38-blank".to_string(),
+            label: "blank-scopes".to_string(),
+            scopes: vec!["   ".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+
+        for auth in [&AuthContext::LocalOpen, &AuthContext::Master, &guest_empty] {
+            for uri in hostile_uris {
+                let Err(err) = read_resource_scoped(&paths, uri, auth) else {
+                    panic!("hostile URI must be rejected: {uri:?}");
+                };
+                assert!(!err.is_empty(), "error must be non-empty for {uri:?}");
+                assert!(
+                    !err.contains(fake_secret),
+                    "error leaked raw secret for {uri:?}: {err}"
+                );
+            }
+        }
+
+        // Error messages that echo rejected URIs must still redact embedded secrets
+        for redacted_uri in [secret_scheme_uri.as_str(), secret_unknown_uri.as_str()] {
+            let err = read_resource_scoped(&paths, redacted_uri, &AuthContext::LocalOpen)
+                .unwrap_err();
+            assert!(!err.contains(fake_secret), "raw secret leaked: {err}");
+            assert!(
+                err.contains("[REDACTED]"),
+                "expected [REDACTED] marker in error for {redacted_uri}, got: {err}"
+            );
+        }
+
+        // Oversized error must specifically reject length without echoing payload
+        let over_err = read_resource_scoped(&paths, &oversized_uri, &AuthContext::LocalOpen)
+            .unwrap_err();
+        assert!(
+            over_err.contains("maximum allowed length"),
+            "unexpected oversized error: {over_err}"
+        );
+        assert!(over_err.len() < 256, "oversized error too long: {over_err}");
+
+        // 2. ALL 27 static resources must fail closed cleanly on empty-scope & blank-scope guests
+        let list = resources_list();
+        let resources = list["resources"]
+            .as_array()
+            .expect("resources must be an array");
+        assert_eq!(resources.len(), 27, "expected exactly 27 static resources");
+
+        for entry in resources {
+            let uri = entry["uri"]
+                .as_str()
+                .expect("resource entry must have string uri");
+            for (label, guest) in [("empty", &guest_empty), ("blank", &guest_blank)] {
+                let Err(err) = read_resource_scoped(&paths, uri, guest) else {
+                    panic!("static resource {uri} must reject {label}-scope guest");
+                };
+                assert!(
+                    err.contains("forbidden"),
+                    "expected forbidden error for {label}-scope guest on {uri}, got: {err}"
+                );
+                assert!(
+                    !err.contains(fake_secret),
+                    "error leaked secret on {uri}: {err}"
+                );
+            }
+        }
+
+        // 3. ALL 5 dynamic URI templates must also fail closed on empty-scope & blank-scope guests
+        let templates_val = resource_templates_list();
+        let templates = templates_val["resourceTemplates"]
+            .as_array()
+            .expect("resourceTemplates must be an array");
+        assert_eq!(templates.len(), 5, "expected exactly 5 resource templates");
+
+        let template_instances = [
+            "panyaforge://brain/memories/work",
+            "panyaforge://brain/entity/PanyaForge",
+            "panyaforge://brain/document/doc-en-1",
+            "panyaforge://brain/community/7",
+            "panyaforge://brain/similar/chk-rag-1",
+        ];
+        for uri in template_instances {
+            for (label, guest) in [("empty", &guest_empty), ("blank", &guest_blank)] {
+                let Err(err) = read_resource_scoped(&paths, uri, guest) else {
+                    panic!("template resource {uri} must reject {label}-scope guest");
+                };
+                assert!(
+                    err.contains("forbidden"),
+                    "expected forbidden error for {label}-scope guest on {uri}, got: {err}"
+                );
+            }
         }
     }
 }

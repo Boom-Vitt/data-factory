@@ -407,12 +407,16 @@ pub fn pack_adaptive_budget_scoped(
     // Fail-closed namespace / guest-token scope resolution.
     let effective_scopes = narrow_scopes(req.namespace.as_deref(), allowed_scopes)?;
 
-    if req
-        .code_target
-        .as_deref()
-        .is_some_and(|target| target.contains('\0'))
-    {
-        bail!("code_target must not contain NUL bytes");
+    if let Some(target) = req.code_target.as_deref() {
+        if target.contains('\0') {
+            bail!("code_target must not contain NUL bytes");
+        }
+        if target.chars().any(char::is_control) {
+            bail!("code_target must not contain control characters");
+        }
+        if target.contains("..") {
+            bail!("code_target must not contain path traversal");
+        }
     }
 
     let token_budget = req.token_budget.clamp(MIN_BUDGET_TOKENS, MAX_BUDGET_TOKENS);
@@ -911,6 +915,14 @@ fn effective_timestamp(item: &MemoryItem) -> &str {
     }
 }
 
+#[inline]
+fn is_bidi_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
 fn sanitize_inline(raw: &str) -> String {
     let cleaned: String = raw
         .chars()
@@ -921,7 +933,12 @@ fn sanitize_inline(raw: &str) -> String {
                 ch
             }
         })
-        .filter(|&ch| ch != '\0' && !ch.is_control() && !matches!(ch, '\u{2028}' | '\u{2029}'))
+        .filter(|&ch| {
+            ch != '\0'
+                && !ch.is_control()
+                && !matches!(ch, '\u{2028}' | '\u{2029}')
+                && !is_bidi_control(ch)
+        })
         .collect();
     cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -931,7 +948,10 @@ fn sanitize_multiline(raw: &str) -> String {
         .chars()
         .filter(|&ch| {
             matches!(ch, '\n' | '\t')
-                || (ch != '\0' && !ch.is_control() && !matches!(ch, '\u{2028}' | '\u{2029}'))
+                || (ch != '\0'
+                    && !ch.is_control()
+                    && !matches!(ch, '\u{2028}' | '\u{2029}')
+                    && !is_bidi_control(ch))
         })
         .collect();
     cleaned.trim().to_string()
@@ -2005,5 +2025,129 @@ mod tests {
         let direct_128k = truncate_to_token_budget(&oversized_chunk, window_128k);
         assert_eq!(direct_128k, oversized_chunk);
         assert!(estimate_bilingual_tokens(&direct_128k) <= window_128k);
+    }
+
+    #[test]
+    fn test_phase38_budget_pack_rejects_code_target_traversal_and_strips_bidi() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        // 1. Reject code_target containing path traversal ("..") or control characters.
+        for bad_target in [
+            "../etc/passwd",
+            "src/../../secret.rs",
+            "..",
+            "src\\..\\secret.rs",
+            "src/rag/budget.rs\0",
+            "src/rag/budget.rs\nwhoami",
+            "src/rag/budget.rs\r\n",
+            "src/rag/budget.rs\tfoo",
+            "src/rag/budget.rs\x1b[31m",
+            "src/rag/budget.rs\x7f",
+        ] {
+            let err = pack_adaptive_budget_scoped(
+                &paths,
+                BudgetPackRequest {
+                    query: "budget validation".to_string(),
+                    code_target: Some(bad_target.to_string()),
+                    ..BudgetPackRequest::default()
+                },
+                None,
+            )
+            .unwrap_err();
+            assert!(
+                !err.to_string().is_empty(),
+                "expected error for malicious code_target {bad_target:?}"
+            );
+        }
+
+        // 2. Direct BiDi control character stripping across all Trojan Source code points.
+        let bidi_chars = [
+            '\u{200E}', '\u{200F}', '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}',
+            '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+        ];
+        let spoofed_inline = "safe\u{202E}txt.exe\u{202C} \u{2066}hidden\u{2069}\u{200E}\u{200F}\u{202A}\u{202B}\u{202D}\u{2067}\u{2068}ok";
+        let cleaned_inline = sanitize_inline(spoofed_inline);
+        assert_eq!(cleaned_inline, "safetxt.exe hiddenok");
+        for ch in bidi_chars {
+            assert!(
+                !cleaned_inline.contains(ch),
+                "BiDi char {ch:?} survived sanitize_inline"
+            );
+        }
+
+        let spoofed_multi = "line1\u{202E}spoof\u{202C}\nline2\u{2066}iso\u{2069}\u{200F}";
+        let cleaned_multi = sanitize_multiline(spoofed_multi);
+        assert_eq!(cleaned_multi, "line1spoof\nline2iso");
+        for ch in bidi_chars {
+            assert!(
+                !cleaned_multi.contains(ch),
+                "BiDi char {ch:?} survived sanitize_multiline"
+            );
+        }
+
+        // 3. End-to-end packing strips BiDi controls from rules, titles, evidence, and citations.
+        remember(
+            &paths,
+            RememberRequest {
+                content: "BidiGuard rule:\u{202E}gnp.elif\u{202C} enforce\u{2066}policy\u{2069}."
+                    .to_string(),
+                title: Some("BidiGuard\u{200F} Title\u{202A}".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("default".to_string()),
+                tags: vec!["standing_rule".to_string()],
+                pinned: true,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        let doc_content =
+            "BidiGuard evidence:\u{202E}spoofed\u{202C} \u{2067}isolated\u{2069}\u{200E} payload.";
+        let docs = vec![make_doc(
+            "doc-bidi",
+            "BidiGuard\u{202E} Doc",
+            "default",
+            doc_content,
+        )];
+        let chunks = vec![make_chunk(
+            "chk-bidi",
+            "doc-bidi",
+            "BidiGuard\u{202E} Doc",
+            "default",
+            doc_content,
+        )];
+        write_docs_and_chunks(&paths, &docs, &chunks);
+        index_brain(&paths).unwrap();
+
+        let res = pack_adaptive_budget_scoped(
+            &paths,
+            BudgetPackRequest {
+                query: "BidiGuard evidence policy".to_string(),
+                token_budget: 2_048,
+                namespace: Some("default".to_string()),
+                code_target: None,
+                profile: Some("balanced".to_string()),
+            },
+            None,
+        )
+        .unwrap();
+
+        assert!(res.packed_prompt.contains("BidiGuard"));
+        assert!(res.packed_prompt.contains("enforcepolicy."));
+        assert!(res.packed_prompt.contains("isolated payload."));
+        for ch in bidi_chars {
+            assert!(
+                !res.packed_prompt.contains(ch),
+                "packed_prompt must strip BiDi char {ch:?}"
+            );
+            for cite in &res.citations {
+                assert!(
+                    !cite.contains(ch),
+                    "citation must strip BiDi char {ch:?}"
+                );
+            }
+        }
     }
 }

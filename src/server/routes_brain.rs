@@ -109,6 +109,20 @@ const DEFAULT_WORKFLOWS_LIMIT: usize = 20;
 const MAX_WORKFLOWS_LIMIT: usize = 100;
 const DEFAULT_KNOWLEDGE_GAPS_LIMIT: usize = 10;
 const MAX_KNOWLEDGE_GAPS_LIMIT: usize = 100;
+const MAX_NAMESPACE_LEN: usize = 128;
+const MAX_QUERY_LEN: usize = 16 * 1024;
+const MAX_SHORT_TEXT_LEN: usize = 256;
+const MAX_TITLE_LEN: usize = 1024;
+const MAX_CONTENT_LEN: usize = 256 * 1024;
+const MAX_PASSAGE_TEXT_LEN: usize = 64 * 1024;
+const MAX_FEEDBACK_CHUNK_IDS: usize = 100;
+const MAX_TAGS: usize = 64;
+const MAX_GUEST_SCOPES: usize = 64;
+const MAX_PROXY_MESSAGES: usize = 256;
+const MAX_EVAL_ITEMS_PER_CASE: usize = 100;
+const MAX_SYNC_BUNDLE_MEMORIES: usize = 10_000;
+const MAX_SYNC_BUNDLE_BLACKBOARD: usize = 2_000;
+const MAX_SYNC_BUNDLE_SKILLS: usize = 2_000;
 
 #[derive(Clone)]
 struct BrainState(StorePaths);
@@ -795,9 +809,10 @@ async fn get_overview(
     auth: Option<Extension<AuthContext>>,
 ) -> Result<Json<BrainOverviewExtended>, ApiError> {
     let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
     let overview = run_blocking(move || {
         crate::brain::brain_overview_extended(&paths, allowed_scopes.as_deref())
-            .map_err(ApiError::internal)
+            .map_err(internal_error)
     })
     .await?;
     Ok(Json(overview))
@@ -807,7 +822,7 @@ async fn get_brain_readiness(
     State(BrainState(paths)): State<BrainState>,
 ) -> Result<Json<Value>, ApiError> {
     let readiness = run_blocking(move || {
-        let stats = crate::profile::load_or_compute_profile(&paths).map_err(ApiError::internal)?;
+        let stats = crate::profile::load_or_compute_profile(&paths).map_err(internal_error)?;
         Ok(crate::profile::build_second_brain_readiness(&paths, &stats))
     })
     .await?;
@@ -818,13 +833,13 @@ async fn get_memories(
     State(BrainState(paths)): State<BrainState>,
     Query(params): Query<ListMemoriesQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let namespace = validate_optional_no_nul(params.namespace.as_deref(), "namespace")?;
+    let namespace = validate_optional_namespace(params.namespace.as_deref())?;
     let include_expired = params.include_expired.unwrap_or(false);
 
     let (memories, namespaces) = run_blocking(move || {
         let memories = crate::brain::list_memories(&paths, namespace.as_deref(), include_expired)
-            .map_err(ApiError::internal)?;
-        let namespaces = crate::brain::list_namespaces(&paths).map_err(ApiError::internal)?;
+            .map_err(internal_error)?;
+        let namespaces = crate::brain::list_namespaces(&paths).map_err(internal_error)?;
         Ok((memories, namespaces))
     })
     .await?;
@@ -839,7 +854,7 @@ async fn get_memory_stats(
     State(BrainState(paths)): State<BrainState>,
 ) -> Result<Json<Value>, ApiError> {
     let stats = run_blocking(move || {
-        crate::brain::memory::memory_stats(&paths).map_err(ApiError::internal)
+        crate::brain::memory::memory_stats(&paths).map_err(internal_error)
     })
     .await?;
 
@@ -863,11 +878,11 @@ async fn get_memories_markdown(
     State(BrainState(paths)): State<BrainState>,
     Query(params): Query<MemoriesMarkdownQuery>,
 ) -> Result<([(HeaderName, HeaderValue); 1], String), ApiError> {
-    let namespace = validate_optional_no_nul(params.namespace.as_deref(), "namespace")?;
+    let namespace = validate_optional_namespace(params.namespace.as_deref())?;
 
     let markdown = run_blocking(move || {
         crate::brain::memory::export_memories_markdown(&paths, namespace.as_deref())
-            .map_err(ApiError::internal)
+            .map_err(internal_error)
     })
     .await?;
 
@@ -884,7 +899,7 @@ async fn get_brain_conflicts(
     State(BrainState(paths)): State<BrainState>,
     Query(params): Query<MemoryConflictsQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let namespace = validate_optional_no_nul(params.namespace.as_deref(), "namespace")?;
+    let namespace = validate_optional_namespace(params.namespace.as_deref())?;
     let threshold = params.threshold.unwrap_or(DEFAULT_CONFLICT_THRESHOLD);
     if !threshold.is_finite() || !(0.0..=1.0).contains(&threshold) {
         return Err(ApiError::bad_request(
@@ -894,7 +909,7 @@ async fn get_brain_conflicts(
 
     let conflicts = run_blocking(move || {
         crate::brain::memory::find_potential_conflicts(&paths, namespace.as_deref(), threshold)
-            .map_err(ApiError::internal)
+            .map_err(internal_error)
     })
     .await?;
 
@@ -915,7 +930,7 @@ async fn post_brain_backup(
             .exports
             .join(format!("panyaforge_brain_backup_{ts}.json"));
         let bundle =
-            crate::brain::export_brain_bundle(&paths, &out_path).map_err(ApiError::internal)?;
+            crate::brain::export_brain_bundle(&paths, &out_path).map_err(internal_error)?;
         Ok((out_path, bundle))
     })
     .await?;
@@ -937,7 +952,7 @@ async fn post_remember(
 
     let item = run_blocking(move || {
         let item = crate::brain::remember(&paths, req)
-            .map_err(|err| ApiError::bad_request(err.to_string()))?;
+            .map_err(|err| ApiError::bad_request(sanitize_error_message(&err.to_string())))?;
         let synced_chunk = crate::brain::ingest::sync_memory_to_corpus(&paths, &item).ok();
         if crate::rag::bm25::bm25_index_path(&paths).is_file() {
             let chunk = synced_chunk.unwrap_or_else(|| crate::brain::chunker::chunk_memory(&item));
@@ -954,8 +969,9 @@ async fn post_recall(
     auth: Option<Extension<AuthContext>>,
     Json(query): Json<RecallQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    validate_recall_query(&query)?;
     let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    validate_recall_query(&query)?;
 
     let hits = run_blocking(move || {
         crate::brain::recall_scoped(&paths, &query, allowed_scopes.as_deref())
@@ -975,8 +991,8 @@ async fn post_pin_memory(
 
     let item = run_blocking(move || {
         crate::brain::set_pinned(&paths, &clean_id, pinned)
-            .map_err(ApiError::internal)?
-            .ok_or_else(|| ApiError::not_found(format!("memory not found: {clean_id}")))
+            .map_err(internal_error)?
+            .ok_or_else(|| ApiError::not_found("memory not found"))
     })
     .await?;
     Ok(Json(item))
@@ -994,14 +1010,14 @@ async fn patch_memory(
         let old_chunk_ids = collect_memory_chunk_ids(&paths, &clean_id);
         let updated = crate::brain::memory::update_memory(&paths, &clean_id, patch)
             .map_err(|err| {
-                let msg = err.to_string();
+                let msg = sanitize_error_message(&err.to_string());
                 if msg.to_ascii_lowercase().contains("must not be empty") {
                     ApiError::bad_request(msg)
                 } else {
                     ApiError::internal(msg)
                 }
             })?
-            .ok_or_else(|| ApiError::not_found(format!("memory not found: {clean_id}")))?;
+            .ok_or_else(|| ApiError::not_found("memory not found"))?;
 
         let synced_chunk = crate::brain::ingest::sync_memory_to_corpus(&paths, &updated).ok();
         let new_chunk =
@@ -1029,9 +1045,9 @@ async fn delete_memory(
 
     run_blocking(move || {
         let chunk_ids = collect_memory_chunk_ids(&paths, &clean_id);
-        let deleted = crate::brain::forget(&paths, &clean_id).map_err(ApiError::internal)?;
+        let deleted = crate::brain::forget(&paths, &clean_id).map_err(internal_error)?;
         if !deleted {
-            return Err(ApiError::not_found(format!("memory not found: {clean_id}")));
+            return Err(ApiError::not_found("memory not found"));
         }
         let _ = crate::brain::ingest::remove_memory_from_corpus(&paths, &clean_id);
         for chunk_id in chunk_ids {
@@ -1056,14 +1072,14 @@ async fn post_ingest(
 
     let resp = run_blocking(move || {
         let report =
-            crate::brain::ingest_brain(&paths, &req.config).map_err(ApiError::internal)?;
+            crate::brain::ingest_brain(&paths, &req.config).map_err(internal_error)?;
         let rag_stats = if req.auto_index_rag {
-            Some(crate::rag::index_brain(&paths).map_err(ApiError::internal)?)
+            Some(crate::rag::index_brain(&paths).map_err(internal_error)?)
         } else {
             None
         };
         let graph_report = if req.auto_build_graph {
-            Some(crate::graphrag::build_graph_from_brain(&paths).map_err(ApiError::internal)?)
+            Some(crate::graphrag::build_graph_from_brain(&paths).map_err(internal_error)?)
         } else {
             None
         };
@@ -1082,12 +1098,12 @@ async fn get_timeline(
     State(BrainState(paths)): State<BrainState>,
     Query(params): Query<TimelineQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let namespace = validate_optional_no_nul(params.namespace.as_deref(), "namespace")?;
+    let namespace = validate_optional_namespace(params.namespace.as_deref())?;
     let limit = validate_limit(params.limit.unwrap_or(DEFAULT_TIMELINE_LIMIT))?;
 
     let entries = run_blocking(move || {
         crate::brain::build_timeline(&paths, namespace.as_deref(), limit)
-            .map_err(ApiError::internal)
+            .map_err(internal_error)
     })
     .await?;
 
@@ -1098,11 +1114,11 @@ async fn get_documents(
     State(BrainState(paths)): State<BrainState>,
     Query(params): Query<DocumentsQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let namespace = validate_optional_no_nul(params.namespace.as_deref(), "namespace")?;
+    let namespace = validate_optional_namespace(params.namespace.as_deref())?;
     let limit = validate_limit(params.limit.unwrap_or(DEFAULT_DOCUMENTS_LIMIT))?;
 
     let (documents, total) = run_blocking(move || {
-        let mut docs = crate::brain::load_documents(&paths).map_err(ApiError::internal)?;
+        let mut docs = crate::brain::load_documents(&paths).map_err(internal_error)?;
         if let Some(ns) = namespace.as_deref() {
             docs.retain(|doc| doc.namespace.trim().eq_ignore_ascii_case(ns));
         }
@@ -1126,9 +1142,11 @@ async fn post_brain_start(
     auth: Option<Extension<AuthContext>>,
     body: Bytes,
 ) -> Result<Json<BrainStartBriefing>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
     let mut req: BrainStartRequest = parse_optional_json(&body)?;
     validate_brain_start_request(&req)?;
-    if let Some(guest_scopes) = extract_allowed_scopes(auth.as_ref()) {
+    if let Some(guest_scopes) = allowed_scopes {
         req.allowed_scopes = Some(guest_scopes);
     }
 
@@ -1151,7 +1169,7 @@ async fn post_brain_learn(
 
     let report = run_blocking(move || {
         crate::brain::draft_from_corrections_local(&paths, limit, dry_run)
-            .map_err(ApiError::internal)
+            .map_err(internal_error)
     })
     .await?;
     Ok(Json(report))
@@ -1163,10 +1181,10 @@ async fn get_brain_drafts(
     Query(params): Query<ListDraftsQuery>,
 ) -> Result<Json<Value>, ApiError> {
     require_admin_auth(auth.as_ref())?;
-    let scope = validate_optional_no_nul(params.scope.as_deref(), "scope")?;
+    let scope = validate_optional_namespace_field(params.scope.as_deref(), "scope")?;
 
     let drafts = run_blocking(move || {
-        crate::brain::list_pending_drafts(&paths, scope.as_deref()).map_err(ApiError::internal)
+        crate::brain::list_pending_drafts(&paths, scope.as_deref()).map_err(internal_error)
     })
     .await?;
 
@@ -1186,14 +1204,14 @@ async fn post_approve_draft(
     require_admin_auth(auth.as_ref())?;
     let clean_id = validate_id(&id, "draft id")?;
     let req: ApproveDraftRequest = parse_optional_json(&body)?;
-    let title = validate_optional_no_nul(req.title.as_deref(), "title")?;
-    let content = validate_optional_no_nul(req.content.as_deref(), "content")?;
+    let title = validate_optional_text_field(req.title.as_deref(), MAX_TITLE_LEN, "title")?;
+    let content = validate_optional_text_field(req.content.as_deref(), MAX_CONTENT_LEN, "content")?;
 
     let item = run_blocking(move || {
         let item =
             crate::brain::approve_draft(&paths, &clean_id, content.as_deref(), title.as_deref())
                 .map_err(|err| {
-                    let msg = format!("{err:#}");
+                    let msg = sanitize_error_message(&format!("{err:#}"));
                     if msg.to_ascii_lowercase().contains("not found") {
                         ApiError::not_found(msg)
                     } else {
@@ -1222,11 +1240,9 @@ async fn post_reject_draft(
 
     run_blocking(move || {
         let rejected =
-            crate::brain::reject_draft(&paths, &clean_id).map_err(ApiError::internal)?;
+            crate::brain::reject_draft(&paths, &clean_id).map_err(internal_error)?;
         if !rejected {
-            return Err(ApiError::not_found(format!(
-                "learning draft not found: {clean_id}"
-            )));
+            return Err(ApiError::not_found("learning draft not found"));
         }
         Ok(())
     })
@@ -1243,9 +1259,16 @@ async fn post_verify_quote(
     auth: Option<Extension<AuthContext>>,
     Json(req): Json<VerifyQuoteRequest>,
 ) -> Result<Json<QuoteVerificationResult>, ApiError> {
-    let memory_id = validate_optional_no_nul(req.memory_id.as_deref(), "memory_id")?;
-    let quote = validate_optional_no_nul(req.quote.as_deref(), "quote")?;
-    let source_hint = validate_optional_no_nul(req.source_hint.as_deref(), "source_hint")?;
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let memory_id =
+        validate_optional_single_line_field(req.memory_id.as_deref(), MAX_ID_LEN, "memory_id")?;
+    let quote = validate_optional_text_field(req.quote.as_deref(), MAX_QUERY_LEN, "quote")?;
+    let source_hint = validate_optional_single_line_field(
+        req.source_hint.as_deref(),
+        MAX_EXPORT_DIR_LEN,
+        "source_hint",
+    )?;
     let clean_memory_id = match memory_id {
         Some(raw) => Some(validate_id(&raw, "memory_id")?),
         None => None,
@@ -1255,13 +1278,12 @@ async fn post_verify_quote(
             "either memory_id or quote must be provided",
         ));
     }
-    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
 
     let result = run_blocking(move || {
         if let Some(mem_id) = clean_memory_id {
             crate::brain::verify_memory_quote(&paths, &mem_id, allowed_scopes.as_deref()).map_err(
                 |err| {
-                    let msg = format!("{err:#}");
+                    let msg = sanitize_error_message(&format!("{err:#}"));
                     let lower = msg.to_ascii_lowercase();
                     if is_forbidden_scope_error(&lower) {
                         ApiError::forbidden(msg)
@@ -1293,6 +1315,7 @@ async fn get_quote_audit(
     auth: Option<Extension<AuthContext>>,
 ) -> Result<Json<QuoteAuditSummary>, ApiError> {
     let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
 
     let summary = run_blocking(move || {
         crate::brain::memory::audit_all_memory_quotes(&paths, allowed_scopes.as_deref())
@@ -1310,7 +1333,7 @@ async fn get_excluded_folders(
     require_admin_auth(auth.as_ref())?;
 
     let folders = run_blocking(move || {
-        crate::brain::exclude::list_excluded_folders(&paths).map_err(ApiError::internal)
+        crate::brain::exclude::list_excluded_folders(&paths).map_err(internal_error)
     })
     .await?;
 
@@ -1336,7 +1359,7 @@ async fn post_excluded_folder(
             let report = crate::brain::exclude::purge_excluded_everywhere(&paths, folder)
                 .map_err(classify_path_error)?;
             let folders = crate::brain::exclude::list_excluded_folders(&paths)
-                .map_err(ApiError::internal)?;
+                .map_err(internal_error)?;
             let count = folders.len();
             Ok(json!({
                 "purged": true,
@@ -1385,11 +1408,9 @@ async fn delete_excluded_folder(
         )
         .map_err(classify_path_error)?;
         if !removed {
-            return Err(ApiError::not_found(format!(
-                "excluded folder not found: {clean_path}"
-            )));
+            return Err(ApiError::not_found("excluded folder not found"));
         }
-        crate::brain::exclude::list_excluded_folders(&paths).map_err(ApiError::internal)
+        crate::brain::exclude::list_excluded_folders(&paths).map_err(internal_error)
     })
     .await?;
 
@@ -1431,16 +1452,7 @@ async fn post_export_noseknows(
 ) -> Result<Json<NoseKnowsExportReport>, ApiError> {
     require_admin_auth(auth.as_ref())?;
     cfg.out_dir = validate_export_out_dir(&cfg.out_dir)?;
-    let clean_scope = validate_optional_no_nul(cfg.scope.as_deref(), "scope")?;
-    if clean_scope
-        .as_deref()
-        .is_some_and(|scope| scope.chars().any(char::is_control))
-    {
-        return Err(ApiError::bad_request(
-            "scope must not contain control characters",
-        ));
-    }
-    cfg.scope = clean_scope;
+    cfg.scope = validate_optional_namespace_field(cfg.scope.as_deref(), "scope")?;
 
     let report = run_blocking(move || {
         crate::brain::export_panyaforge_to_noseknows_md(&paths, &cfg).map_err(classify_path_error)
@@ -1457,7 +1469,7 @@ async fn get_guest_tokens(
     require_admin_auth(auth.as_ref())?;
 
     let (tokens, active_count) = run_blocking(move || {
-        let tokens = crate::brain::list_guest_tokens(&paths).map_err(ApiError::internal)?;
+        let tokens = crate::brain::list_guest_tokens(&paths).map_err(internal_error)?;
         let active_count = crate::brain::tokens::active_guest_tokens_count(&paths);
         Ok((tokens, active_count))
     })
@@ -1477,7 +1489,7 @@ async fn post_create_guest_token(
     Json(req): Json<CreateGuestTokenRequest>,
 ) -> Result<Json<Value>, ApiError> {
     require_admin_auth(auth.as_ref())?;
-    validate_no_nul(&req.label, "label")?;
+    validate_single_line_field(&req.label, MAX_SHORT_TEXT_LEN, "label")?;
     if req.label.trim().is_empty() {
         return Err(ApiError::bad_request("label must not be empty"));
     }
@@ -1486,8 +1498,18 @@ async fn post_create_guest_token(
             "scopes must contain at least one scope",
         ));
     }
+    if req.scopes.len() > MAX_GUEST_SCOPES {
+        return Err(ApiError::bad_request(format!(
+            "scopes exceeds maximum of {MAX_GUEST_SCOPES} entries"
+        )));
+    }
     for scope in &req.scopes {
-        validate_no_nul(scope, "scopes")?;
+        validate_single_line_field(scope, MAX_NAMESPACE_LEN * 4, "scopes")?;
+        if scope.trim().chars().count() > MAX_NAMESPACE_LEN {
+            return Err(ApiError::bad_request(format!(
+                "scopes entry exceeds maximum length of {MAX_NAMESPACE_LEN} characters"
+            )));
+        }
     }
     if let Some(days) = req.ttl_days {
         if !(crate::brain::tokens::MIN_TTL_DAYS..=crate::brain::tokens::MAX_TTL_DAYS)
@@ -1500,7 +1522,11 @@ async fn post_create_guest_token(
             )));
         }
     }
-    let base_url = validate_optional_no_nul(req.base_url.as_deref(), "base_url")?;
+    let base_url = validate_optional_single_line_field(
+        req.base_url.as_deref(),
+        MAX_EXPORT_DIR_LEN,
+        "base_url",
+    )?;
 
     let created = run_blocking(move || {
         crate::brain::create_guest_token(
@@ -1511,7 +1537,7 @@ async fn post_create_guest_token(
             req.ttl_days,
         )
         .map_err(|err| {
-            let msg = format!("{err:#}");
+            let msg = sanitize_error_message(&format!("{err:#}"));
             let lower = msg.to_ascii_lowercase();
             if lower.contains("must not")
                 || lower.contains("exceeds maximum")
@@ -1550,11 +1576,9 @@ async fn post_revoke_guest_token(
 
     run_blocking(move || {
         let revoked =
-            crate::brain::revoke_guest_token(&paths, &clean_id).map_err(ApiError::internal)?;
+            crate::brain::revoke_guest_token(&paths, &clean_id).map_err(internal_error)?;
         if !revoked {
-            return Err(ApiError::not_found(format!(
-                "active guest token not found: {clean_id}"
-            )));
+            return Err(ApiError::not_found("active guest token not found"));
         }
         Ok(())
     })
@@ -1575,12 +1599,16 @@ async fn post_rotate_guest_token(
     require_admin_auth(auth.as_ref())?;
     let clean_id = validate_id(&id, "token id")?;
     let req: RotateGuestTokenRequest = parse_optional_json(&body)?;
-    let base_url = validate_optional_no_nul(req.base_url.as_deref(), "base_url")?;
+    let base_url = validate_optional_single_line_field(
+        req.base_url.as_deref(),
+        MAX_EXPORT_DIR_LEN,
+        "base_url",
+    )?;
     let id_for_resp = clean_id.clone();
 
     let rotated = run_blocking(move || {
         crate::brain::tokens::rotate_guest_token(&paths, &clean_id).map_err(|err| {
-            let msg = format!("{err:#}");
+            let msg = sanitize_error_message(&format!("{err:#}"));
             let lower = msg.to_ascii_lowercase();
             if lower.contains("no active guest token found") {
                 ApiError::not_found(msg)
@@ -1615,8 +1643,8 @@ async fn get_watch_config(
     require_admin_auth(auth.as_ref())?;
 
     let resp = run_blocking(move || {
-        let config = crate::brain::load_watch_config(&paths).map_err(ApiError::internal)?;
-        let state = crate::brain::load_watch_state(&paths).map_err(ApiError::internal)?;
+        let config = crate::brain::load_watch_config(&paths).map_err(internal_error)?;
+        let state = crate::brain::load_watch_state(&paths).map_err(internal_error)?;
         Ok(WatchConfigResponse { config, state })
     })
     .await?;
@@ -1648,23 +1676,7 @@ async fn post_watch_sync(
         None => None,
     };
 
-    let clean_namespace = match req.namespace.as_deref() {
-        Some(raw_ns) => {
-            validate_no_nul(raw_ns, "namespace")?;
-            if raw_ns.chars().any(char::is_control) {
-                return Err(ApiError::bad_request(
-                    "namespace must not contain control characters",
-                ));
-            }
-            let trimmed = raw_ns.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed.to_string())
-            }
-        }
-        None => None,
-    };
+    let clean_namespace = validate_optional_namespace(req.namespace.as_deref())?;
 
     let interval_secs = req.interval_secs;
     let redact_pii = req.redact_pii;
@@ -1706,10 +1718,11 @@ async fn get_blackboard(
     auth: Option<Extension<AuthContext>>,
     Query(params): Query<ListBlackboardQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let scope = validate_optional_no_nul(params.scope.as_deref(), "scope")?;
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let scope = validate_optional_namespace_field(params.scope.as_deref(), "scope")?;
     let include_resolved = params.include_resolved.unwrap_or(false);
     let limit = validate_limit(params.limit.unwrap_or(DEFAULT_BLACKBOARD_LIMIT))?;
-    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
 
     let entries = run_blocking(move || {
         crate::brain::list_blackboard_scoped(
@@ -1736,18 +1749,27 @@ async fn post_blackboard_entry(
     Json(req): Json<BlackboardPostRequest>,
 ) -> Result<Json<BlackboardEntry>, ApiError> {
     require_write_auth(auth.as_ref())?;
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let clean_scope = validate_optional_namespace_field(req.scope.as_deref(), "scope")?;
     if let Some(Extension(ctx @ AuthContext::Guest { .. })) = auth.as_ref() {
-        let target_scope = req
-            .scope
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("default");
+        let target_scope = clean_scope.as_deref().unwrap_or("default");
         if !ctx.can_access_scope(target_scope) {
-            return Err(ApiError::forbidden(format!(
-                "Forbidden scope: '{target_scope}' is outside allowed token scopes"
-            )));
+            return Err(ApiError::forbidden(
+                "Forbidden scope: requested scope is outside allowed token scopes",
+            ));
         }
+    }
+    validate_optional_single_line_field(req.agent.as_deref(), MAX_SHORT_TEXT_LEN, "agent")?;
+    validate_text_field(&req.title, MAX_TITLE_LEN, "title")?;
+    validate_text_field(&req.content, MAX_CONTENT_LEN, "content")?;
+    if req.tags.len() > MAX_TAGS {
+        return Err(ApiError::bad_request(format!(
+            "tags exceeds maximum of {MAX_TAGS} entries"
+        )));
+    }
+    for tag in &req.tags {
+        validate_single_line_field(tag, MAX_SHORT_TEXT_LEN, "tags")?;
     }
 
     let entry = run_blocking(move || {
@@ -1764,10 +1786,15 @@ async fn post_resolve_blackboard(
     body: Bytes,
 ) -> Result<Json<BlackboardEntry>, ApiError> {
     require_write_auth(auth.as_ref())?;
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
     let clean_id = validate_id(&id, "blackboard entry id")?;
     let req: ResolveBlackboardRequest = parse_optional_json(&body)?;
-    let resolved_by = validate_optional_no_nul(req.resolved_by.as_deref(), "resolved_by")?;
-    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    let resolved_by = validate_optional_single_line_field(
+        req.resolved_by.as_deref(),
+        MAX_SHORT_TEXT_LEN,
+        "resolved_by",
+    )?;
 
     let entry = run_blocking(move || {
         crate::brain::resolve_blackboard_entry(
@@ -1791,7 +1818,7 @@ async fn post_brain_consolidate(
 ) -> Result<Json<ConsolidationReport>, ApiError> {
     require_admin_auth(auth.as_ref())?;
     let mut cfg: ConsolidationConfig = parse_optional_json(&body)?;
-    cfg.scope = validate_optional_no_nul(cfg.scope.as_deref(), "scope")?;
+    cfg.scope = validate_optional_namespace_field(cfg.scope.as_deref(), "scope")?;
 
     let report = run_blocking(move || {
         crate::brain::consolidate_memories_sleep(&paths, &cfg).map_err(classify_consolidate_error)
@@ -1809,9 +1836,10 @@ async fn get_brain_skills(
     if save {
         require_admin_auth(auth.as_ref())?;
     }
-    let scope = validate_optional_no_nul(q.scope.as_deref(), "scope")?;
-    require_guest_scope_access(auth.as_ref(), scope.as_deref())?;
     let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let scope = validate_optional_namespace_field(q.scope.as_deref(), "scope")?;
+    require_guest_scope_access(auth.as_ref(), scope.as_deref())?;
 
     let skills = run_blocking(move || {
         let skills = crate::brain::mine_procedural_skills(
@@ -1821,7 +1849,7 @@ async fn get_brain_skills(
         )
         .map_err(classify_scoped_error)?;
         if save {
-            crate::brain::save_mined_skills(&paths, &skills).map_err(ApiError::internal)?;
+            crate::brain::save_mined_skills(&paths, &skills).map_err(internal_error)?;
         }
         Ok(skills)
     })
@@ -1846,18 +1874,16 @@ async fn post_rag_index(
         let is_default_local =
             cfg.provider.trim().eq_ignore_ascii_case("local_hash") && cfg.dim == 256;
         let stats = if is_default_local {
-            run_blocking(move || crate::rag::index_brain(&paths).map_err(ApiError::internal))
-                .await?
+            run_blocking(move || crate::rag::index_brain(&paths).map_err(internal_error)).await?
         } else {
             crate::rag::index_brain_with_config(&paths, &cfg)
                 .await
-                .map_err(ApiError::internal)?
+                .map_err(internal_error)?
         };
         Ok(Json(stats))
     } else {
         let stats =
-            run_blocking(move || crate::rag::index_brain(&paths).map_err(ApiError::internal))
-                .await?;
+            run_blocking(move || crate::rag::index_brain(&paths).map_err(internal_error)).await?;
         Ok(Json(stats))
     }
 }
@@ -1867,8 +1893,9 @@ async fn post_rag_query(
     auth: Option<Extension<AuthContext>>,
     Json(req): Json<RagQueryRequest>,
 ) -> Result<Json<RagQueryResponse>, ApiError> {
-    validate_rag_query(&req)?;
     let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    validate_rag_query(&req)?;
 
     let resp = run_blocking(move || {
         crate::rag::query_rag_scoped(&paths, &req, allowed_scopes.as_deref())
@@ -1894,15 +1921,15 @@ async fn get_rag_similar(
 
     let id_for_resp = clean_id.clone();
     let hits = run_blocking(move || {
-        let chunks = crate::brain::load_chunks(&paths).map_err(ApiError::internal)?;
+        let chunks = crate::brain::load_chunks(&paths).map_err(internal_error)?;
         let chunk_map: HashMap<&str, &BrainChunk> =
             chunks.iter().map(|c| (c.id.as_str(), c)).collect();
         if !chunk_map.contains_key(clean_id.as_str()) {
-            return Err(ApiError::not_found(format!("chunk not found: {clean_id}")));
+            return Err(ApiError::not_found("chunk not found"));
         }
 
         let vector_index = match crate::rag::vector::VectorIndex::load(&paths)
-            .map_err(ApiError::internal)?
+            .map_err(internal_error)?
         {
             Some(idx) if !idx.is_empty() && idx.vector_for(&clean_id).is_some() => idx,
             _ => {
@@ -1941,8 +1968,8 @@ async fn get_rag_health(
     State(BrainState(paths)): State<BrainState>,
 ) -> Result<Json<Value>, ApiError> {
     let payload = run_blocking(move || {
-        let bm25 = crate::rag::bm25::Bm25Index::load(&paths).map_err(ApiError::internal)?;
-        let vector = crate::rag::vector::VectorIndex::load(&paths).map_err(ApiError::internal)?;
+        let bm25 = crate::rag::bm25::Bm25Index::load(&paths).map_err(internal_error)?;
+        let vector = crate::rag::vector::VectorIndex::load(&paths).map_err(internal_error)?;
         let stats = crate::rag::load_stats(&paths);
 
         let bm25_loaded = bm25.is_some();
@@ -1984,13 +2011,13 @@ async fn get_rag_suggest(
     State(BrainState(paths)): State<BrainState>,
     Query(params): Query<RagSuggestQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    validate_no_nul(&params.prefix, "prefix")?;
+    validate_single_line_field(&params.prefix, MAX_SHORT_TEXT_LEN, "prefix")?;
     let prefix = params.prefix.trim().to_string();
     let limit = validate_limit(params.limit.unwrap_or(DEFAULT_RAG_SUGGEST_LIMIT))?;
     let prefix_for_resp = prefix.clone();
 
     let suggestions = run_blocking(move || {
-        let bm25 = crate::rag::bm25::Bm25Index::load(&paths).map_err(ApiError::internal)?;
+        let bm25 = crate::rag::bm25::Bm25Index::load(&paths).map_err(internal_error)?;
         let items: Vec<Value> = bm25
             .as_ref()
             .map_or_else(Vec::new, |idx| idx.suggest_terms(&prefix, limit))
@@ -2017,13 +2044,10 @@ async fn post_rag_agentic(
     auth: Option<Extension<AuthContext>>,
     Json(mut req): Json<AgenticRagRequest>,
 ) -> Result<Json<AgenticRagResponse>, ApiError> {
-    validate_no_nul(&req.query, "query")?;
-    let trimmed_query = req.query.trim();
-    if trimmed_query.is_empty() {
-        return Err(ApiError::bad_request("query must not be empty"));
-    }
-    req.query = trimmed_query.to_string();
-    req.namespace = validate_optional_no_nul(req.namespace.as_deref(), "namespace")?;
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    req.query = validate_required_query(&req.query, "query")?;
+    req.namespace = validate_optional_namespace(req.namespace.as_deref())?;
     if req.top_k > MAX_TOP_K {
         return Err(ApiError::bad_request(format!(
             "top_k must be at most {MAX_TOP_K} (got {})",
@@ -2031,7 +2055,6 @@ async fn post_rag_agentic(
         )));
     }
     require_guest_scope_access(auth.as_ref(), req.namespace.as_deref())?;
-    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
 
     let resp = run_blocking(move || {
         crate::rag::query_rag_agentic_scoped(&paths, &req, allowed_scopes.as_deref())
@@ -2046,13 +2069,11 @@ async fn post_rag_rerank(
     auth: Option<Extension<AuthContext>>,
     Json(body): Json<RagRerankRequest>,
 ) -> Result<Json<RerankResult>, ApiError> {
-    validate_no_nul(&body.query, "query")?;
-    let trimmed_query = body.query.trim();
-    if trimmed_query.is_empty() {
-        return Err(ApiError::bad_request("query must not be empty"));
-    }
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let clean_query = validate_required_query(&body.query, "query")?;
     let top_k = validate_top_k(body.top_k.unwrap_or(DEFAULT_TOP_K))?;
-    let namespace = validate_optional_no_nul(body.namespace.as_deref(), "namespace")?;
+    let namespace = validate_optional_namespace(body.namespace.as_deref())?;
     if body
         .blend_alpha
         .is_some_and(|a| !a.is_finite() || !(0.0..=1.0).contains(&a))
@@ -2080,7 +2101,7 @@ async fn post_rag_rerank(
     require_guest_scope_access(auth.as_ref(), namespace.as_deref())?;
 
     let rag_req = RagQueryRequest {
-        query: trimmed_query.to_string(),
+        query: clean_query,
         top_k,
         namespace,
         ..RagQueryRequest::default()
@@ -2092,7 +2113,6 @@ async fn post_rag_rerank(
         title_weight: body.title_weight.unwrap_or(default_cfg.title_weight),
         top_k,
     };
-    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
 
     let result = run_blocking(move || {
         crate::rag::query_rag_reranked_scoped(
@@ -2114,7 +2134,7 @@ async fn post_raptor_build(
     require_admin_auth(auth.as_ref())?;
 
     let tree =
-        run_blocking(move || crate::rag::build_raptor_index(&paths).map_err(ApiError::internal))
+        run_blocking(move || crate::rag::build_raptor_index(&paths).map_err(internal_error))
             .await?;
     Ok(Json(tree))
 }
@@ -2124,15 +2144,12 @@ async fn post_raptor_query(
     auth: Option<Extension<AuthContext>>,
     Json(body): Json<RaptorQueryRequest>,
 ) -> Result<Json<RaptorQueryResponse>, ApiError> {
-    validate_no_nul(&body.query, "query")?;
-    let query = body.query.trim().to_string();
-    if query.is_empty() {
-        return Err(ApiError::bad_request("query must not be empty"));
-    }
-    let top_k = validate_top_k(body.top_k.unwrap_or(DEFAULT_RAPTOR_TOP_K))?;
-    let namespace = validate_optional_no_nul(body.namespace.as_deref(), "namespace")?;
-    require_guest_scope_access(auth.as_ref(), namespace.as_deref())?;
     let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let query = validate_required_query(&body.query, "query")?;
+    let top_k = validate_top_k(body.top_k.unwrap_or(DEFAULT_RAPTOR_TOP_K))?;
+    let namespace = validate_optional_namespace(body.namespace.as_deref())?;
+    require_guest_scope_access(auth.as_ref(), namespace.as_deref())?;
 
     let resp = run_blocking(move || {
         crate::rag::query_raptor_scoped(
@@ -2154,7 +2171,7 @@ async fn post_graph_build(
     State(BrainState(paths)): State<BrainState>,
 ) -> Result<Json<GraphBuildReport>, ApiError> {
     let report = run_blocking(move || {
-        crate::graphrag::build_graph_from_brain(&paths).map_err(ApiError::internal)
+        crate::graphrag::build_graph_from_brain(&paths).map_err(internal_error)
     })
     .await?;
     Ok(Json(report))
@@ -2180,10 +2197,10 @@ async fn post_graph_patch(
         )));
     }
     for doc_id in &req.changed_doc_ids {
-        validate_no_nul(doc_id, "changed_doc_ids")?;
+        validate_single_line_field(doc_id, MAX_EXPORT_DIR_LEN, "changed_doc_ids")?;
     }
     for doc_id in &req.removed_doc_ids {
-        validate_no_nul(doc_id, "removed_doc_ids")?;
+        validate_single_line_field(doc_id, MAX_EXPORT_DIR_LEN, "removed_doc_ids")?;
     }
 
     let report = run_blocking(move || {
@@ -2192,7 +2209,7 @@ async fn post_graph_patch(
             &req.changed_doc_ids,
             &req.removed_doc_ids,
         )
-        .map_err(ApiError::internal)
+        .map_err(internal_error)
     })
     .await?;
     Ok(Json(report))
@@ -2211,7 +2228,7 @@ async fn get_graph_snapshot(
 
     let resp = run_blocking(move || {
         let snapshot =
-            crate::graphrag::load_or_build_graph(&paths).map_err(ApiError::internal)?;
+            crate::graphrag::load_or_build_graph(&paths).map_err(internal_error)?;
         Ok(build_graph_snapshot_response(
             &snapshot,
             max_nodes,
@@ -2229,8 +2246,9 @@ async fn post_graph_query(
     auth: Option<Extension<AuthContext>>,
     Json(req): Json<GraphQueryRequest>,
 ) -> Result<Json<GraphQueryResponse>, ApiError> {
-    validate_graph_query(&req)?;
     let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    validate_graph_query(&req)?;
 
     let resp = run_blocking(move || {
         crate::graphrag::query_graph_scoped_from_store(&paths, &req, allowed_scopes.as_deref())
@@ -2244,7 +2262,7 @@ async fn get_graph_search(
     State(BrainState(paths)): State<BrainState>,
     Query(params): Query<GraphSearchQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    validate_no_nul(&params.q, "q")?;
+    validate_text_field(&params.q, MAX_QUERY_LEN, "q")?;
     let query = params.q.trim().to_string();
     let entity_type = match params.entity_type.as_deref() {
         Some(raw) => parse_entity_type(raw)?,
@@ -2256,7 +2274,7 @@ async fn get_graph_search(
 
     let entities = run_blocking(move || {
         crate::graphrag::search_graph_entities(&paths, &query, entity_type, limit)
-            .map_err(ApiError::internal)
+            .map_err(internal_error)
     })
     .await?;
 
@@ -2274,7 +2292,7 @@ async fn get_graph_neighbors(
     State(BrainState(paths)): State<BrainState>,
     Query(params): Query<GraphNeighborsQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    validate_no_nul(&params.entity, "entity")?;
+    validate_single_line_field(&params.entity, MAX_SHORT_TEXT_LEN, "entity")?;
     let entity = params.entity.trim().to_string();
     if entity.is_empty() {
         return Err(ApiError::bad_request("entity must not be empty"));
@@ -2284,7 +2302,7 @@ async fn get_graph_neighbors(
 
     let (entities, edges) = run_blocking(move || {
         crate::graphrag::get_entity_neighbors(&paths, &entity, max_hops, max_nodes)
-            .map_err(ApiError::internal)
+            .map_err(internal_error)
     })
     .await?;
 
@@ -2298,8 +2316,8 @@ async fn get_graph_path(
     State(BrainState(paths)): State<BrainState>,
     Query(params): Query<GraphPathQuery>,
 ) -> Result<Json<GraphPathResult>, ApiError> {
-    validate_no_nul(&params.from, "from")?;
-    validate_no_nul(&params.to, "to")?;
+    validate_single_line_field(&params.from, MAX_SHORT_TEXT_LEN, "from")?;
+    validate_single_line_field(&params.to, MAX_SHORT_TEXT_LEN, "to")?;
     let from = params.from.trim().to_string();
     let to = params.to.trim().to_string();
     if from.is_empty() {
@@ -2311,7 +2329,7 @@ async fn get_graph_path(
     let max_hops = validate_max_hops(params.max_hops.unwrap_or(DEFAULT_HOPS))?;
 
     let result = run_blocking(move || {
-        crate::graphrag::find_entity_path(&paths, &from, &to, max_hops).map_err(ApiError::internal)
+        crate::graphrag::find_entity_path(&paths, &from, &to, max_hops).map_err(internal_error)
     })
     .await?;
 
@@ -2325,7 +2343,7 @@ async fn get_graph_communities(
     let limit = validate_limit(params.limit.unwrap_or(DEFAULT_COMMUNITIES_LIMIT))?;
 
     let communities = run_blocking(move || {
-        crate::graphrag::list_communities(&paths, limit).map_err(ApiError::internal)
+        crate::graphrag::list_communities(&paths, limit).map_err(internal_error)
     })
     .await?;
 
@@ -2340,7 +2358,7 @@ async fn get_graph_bridges(
 
     let (built_at, bridges) = run_blocking(move || {
         let snapshot =
-            crate::graphrag::load_or_build_graph(&paths).map_err(ApiError::internal)?;
+            crate::graphrag::load_or_build_graph(&paths).map_err(internal_error)?;
         let bridges = crate::graphrag::graph::find_bridge_entities(&snapshot, limit);
         Ok((snapshot.built_at, bridges))
     })
@@ -2365,7 +2383,7 @@ async fn get_graph_temporal(
 
     let payload = run_blocking(move || {
         let snapshot =
-            crate::graphrag::load_or_build_graph(&paths).map_err(ApiError::internal)?;
+            crate::graphrag::load_or_build_graph(&paths).map_err(internal_error)?;
         let filtered = crate::graphrag::graph::filter_graph_by_time_range(
             &snapshot,
             after.as_deref(),
@@ -2400,6 +2418,7 @@ async fn get_graph_bitemporal(
     auth: Option<Extension<AuthContext>>,
 ) -> Result<Json<BiTemporalAnalysis>, ApiError> {
     let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
 
     let analysis = run_blocking(move || {
         crate::graphrag::graph_bitemporal_report(&paths, allowed_scopes.as_deref())
@@ -2414,27 +2433,19 @@ async fn post_graph_time_travel(
     auth: Option<Extension<AuthContext>>,
     Json(body): Json<GraphTimeTravelRequest>,
 ) -> Result<Json<GraphQueryResponse>, ApiError> {
-    validate_no_nul(&body.query, "query")?;
-    let trimmed_query = body.query.trim();
-    if trimmed_query.is_empty() {
-        return Err(ApiError::bad_request("query must not be empty"));
-    }
-    if let Some(mode) = body.mode.as_deref() {
-        validate_no_nul(mode, "mode")?;
-    }
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let clean_query = validate_required_query(&body.query, "query")?;
+    let clean_mode =
+        validate_optional_single_line_field(body.mode.as_deref(), MAX_SHORT_TEXT_LEN, "mode")?;
     let as_of = validate_optional_bitemporal_timestamp(body.as_of.as_deref(), "as_of")?;
-    let namespace = validate_optional_no_nul(body.namespace.as_deref(), "namespace")?;
+    let namespace = validate_optional_namespace(body.namespace.as_deref())?;
     require_guest_scope_access(auth.as_ref(), namespace.as_deref())?;
 
     let defaults = GraphQueryRequest::default();
-    let mode = body
-        .mode
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map_or(defaults.mode, str::to_string);
+    let mode = clean_mode.unwrap_or(defaults.mode);
     let graph_req = GraphQueryRequest {
-        query: trimmed_query.to_string(),
+        query: clean_query,
         mode,
         top_k: body.top_k.unwrap_or(defaults.top_k),
         max_hops: body.max_hops.unwrap_or(defaults.max_hops),
@@ -2444,8 +2455,6 @@ async fn post_graph_time_travel(
             .unwrap_or(defaults.max_context_tokens),
     };
     validate_graph_query(&graph_req)?;
-
-    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
 
     let resp = run_blocking(move || {
         crate::graphrag::query_graph_bitemporal(
@@ -2465,9 +2474,10 @@ async fn get_graph_belief_diff(
     auth: Option<Extension<AuthContext>>,
     Query(q): Query<GraphBeliefDiffQuery>,
 ) -> Result<Json<TemporalDiffReport>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
     let from = validate_required_bitemporal_timestamp(&q.from, "from")?;
     let to = validate_required_bitemporal_timestamp(&q.to, "to")?;
-    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
 
     let diff = run_blocking(move || {
         crate::graphrag::graph_belief_diff_scoped(&paths, &from, &to, allowed_scopes.as_deref())
@@ -2484,7 +2494,7 @@ async fn get_graph_export_mermaid(
     let max_nodes = validate_max_nodes(params.max_nodes.unwrap_or(DEFAULT_MERMAID_MAX_NODES))?;
 
     let diagram = run_blocking(move || {
-        crate::graphrag::export_graph_mermaid(&paths, max_nodes).map_err(ApiError::internal)
+        crate::graphrag::export_graph_mermaid(&paths, max_nodes).map_err(internal_error)
     })
     .await?;
 
@@ -2501,7 +2511,7 @@ async fn get_graph_export_graphml(
     State(BrainState(paths)): State<BrainState>,
 ) -> Result<([(HeaderName, HeaderValue); 1], String), ApiError> {
     let xml = run_blocking(move || {
-        crate::graphrag::export_graph_graphml(&paths).map_err(ApiError::internal)
+        crate::graphrag::export_graph_graphml(&paths).map_err(internal_error)
     })
     .await?;
 
@@ -2537,21 +2547,7 @@ async fn post_code_blast_radius(
     State(BrainState(paths)): State<BrainState>,
     Json(body): Json<CodeBlastRadiusRequest>,
 ) -> Result<Json<BlastRadiusReport>, ApiError> {
-    validate_no_nul(&body.target, "target")?;
-    if body.target.chars().any(char::is_control) {
-        return Err(ApiError::bad_request(
-            "target must not contain control characters",
-        ));
-    }
-    let target = body.target.trim().to_string();
-    if target.is_empty() {
-        return Err(ApiError::bad_request("target must not be empty"));
-    }
-    if target.chars().count() > MAX_CODE_TARGET_LEN {
-        return Err(ApiError::bad_request(format!(
-            "target exceeds maximum length of {MAX_CODE_TARGET_LEN} characters"
-        )));
-    }
+    let target = validate_code_impact_target(&body.target, "target")?;
     let max_hops = body
         .max_hops
         .unwrap_or(DEFAULT_BLAST_RADIUS_HOPS)
@@ -2691,14 +2687,11 @@ async fn post_graph_explain_why(
     auth: Option<Extension<AuthContext>>,
     Json(body): Json<GraphExplainWhyRequest>,
 ) -> Result<Json<WhyExplanation>, ApiError> {
-    validate_no_nul(&body.topic, "topic")?;
-    let topic = body.topic.trim().to_string();
-    if topic.is_empty() {
-        return Err(ApiError::bad_request("topic must not be empty"));
-    }
-    let scope = validate_optional_no_nul(body.scope.as_deref(), "scope")?;
-    require_guest_scope_access(auth.as_ref(), scope.as_deref())?;
     let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let topic = validate_required_query(&body.topic, "topic")?;
+    let scope = validate_optional_namespace_field(body.scope.as_deref(), "scope")?;
+    require_guest_scope_access(auth.as_ref(), scope.as_deref())?;
 
     let explanation = run_blocking(move || {
         crate::graphrag::explain_decision_why_scoped(
@@ -2718,13 +2711,14 @@ async fn get_graph_decisions(
     auth: Option<Extension<AuthContext>>,
     Query(params): Query<GraphDecisionsQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let scope = validate_optional_no_nul(params.scope.as_deref(), "scope")?;
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let scope = validate_optional_namespace_field(params.scope.as_deref(), "scope")?;
     require_guest_scope_access(auth.as_ref(), scope.as_deref())?;
     let limit = params
         .limit
         .unwrap_or(DEFAULT_DECISIONS_LIMIT)
         .clamp(1, MAX_LIMIT);
-    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
 
     let decisions = run_blocking(move || {
         crate::graphrag::list_decision_timeline_scoped(
@@ -2753,7 +2747,7 @@ async fn post_bridge_export_dataset(
     validate_dataset_export_config(&cfg)?;
 
     let result = run_blocking(move || {
-        crate::bridge::export_brain_dataset(&paths, &cfg).map_err(ApiError::internal)
+        crate::bridge::export_brain_dataset(&paths, &cfg).map_err(internal_error)
     })
     .await?;
     Ok(Json(result))
@@ -2764,7 +2758,7 @@ async fn post_bridge_export_all(
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
     let req: BridgeExportAllRequest = parse_optional_json(&body)?;
-    let namespace = validate_optional_no_nul(req.namespace.as_deref(), "namespace")?;
+    let namespace = validate_optional_namespace(req.namespace.as_deref())?;
     let max_examples_per_format = req
         .max_examples_per_format
         .unwrap_or(DEFAULT_EXPORT_ALL_MAX_EXAMPLES);
@@ -2780,7 +2774,7 @@ async fn post_bridge_export_all(
             namespace,
             max_examples_per_format,
         )
-        .map_err(ApiError::internal)
+        .map_err(internal_error)
     })
     .await?;
 
@@ -2800,7 +2794,7 @@ async fn post_bridge_export_mcp_sft(
     body: Bytes,
 ) -> Result<Json<BrainDatasetExportResult>, ApiError> {
     let req: BridgeExportMcpSftRequest = parse_optional_json(&body)?;
-    let namespace = validate_optional_no_nul(req.namespace.as_deref(), "namespace")?;
+    let namespace = validate_optional_namespace(req.namespace.as_deref())?;
     let max_examples = req.max_examples.unwrap_or(DEFAULT_MCP_SFT_MAX_EXAMPLES);
     if max_examples > MAX_EXPORT_EXAMPLES {
         return Err(ApiError::bad_request(format!(
@@ -2815,7 +2809,7 @@ async fn post_bridge_export_mcp_sft(
             max_examples,
             None,
         )
-        .map_err(ApiError::internal)
+        .map_err(internal_error)
     })
     .await?;
 
@@ -2832,12 +2826,12 @@ async fn post_bridge_eval(
     let report = run_blocking(move || {
         let cases = if req.cases.is_empty() {
             crate::bridge::generate_self_eval_cases(&paths, req.max_auto_cases)
-                .map_err(ApiError::internal)?
+                .map_err(internal_error)?
         } else {
             req.cases
         };
         crate::bridge::evaluate_rag_cases(&paths, &cases, req.mode, req.top_k)
-            .map_err(ApiError::internal)
+            .map_err(internal_error)
     })
     .await?;
     Ok(Json(report))
@@ -2853,9 +2847,9 @@ async fn post_bridge_compare_modes(
 
     let report = run_blocking(move || {
         let cases = crate::bridge::generate_self_eval_cases(&paths, max_cases)
-            .map_err(ApiError::internal)?;
+            .map_err(internal_error)?;
         crate::bridge::eval::compare_retrieval_modes(&paths, &cases, top_k)
-            .map_err(ApiError::internal)
+            .map_err(internal_error)
     })
     .await?;
 
@@ -2870,39 +2864,46 @@ async fn post_bridge_feedback(
     Json(req): Json<LogFeedbackRequest>,
 ) -> Result<Json<Value>, ApiError> {
     require_write_auth(auth.as_ref())?;
-    validate_optional_no_nul(req.namespace.as_deref(), "namespace")?;
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let clean_namespace = validate_optional_namespace(req.namespace.as_deref())?;
     if let Some(Extension(ctx @ AuthContext::Guest { .. })) = auth.as_ref() {
-        let target_scope = req
-            .namespace
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("default");
+        let target_scope = clean_namespace.as_deref().unwrap_or("default");
         if !ctx.can_access_scope(target_scope) {
-            return Err(ApiError::forbidden(format!(
-                "Forbidden scope: '{target_scope}' is outside allowed token scopes"
-            )));
+            return Err(ApiError::forbidden(
+                "Forbidden scope: requested scope is outside allowed token scopes",
+            ));
         }
     }
-    validate_no_nul(&req.query, "query")?;
-    if req.query.trim().is_empty() {
-        return Err(ApiError::bad_request("query must not be empty"));
+    validate_required_query(&req.query, "query")?;
+    validate_optional_text_field(
+        req.expected_answer.as_deref(),
+        MAX_CONTENT_LEN,
+        "expected_answer",
+    )?;
+    validate_optional_text_field(req.bad_answer.as_deref(), MAX_CONTENT_LEN, "bad_answer")?;
+    validate_optional_single_line_field(req.agent_id.as_deref(), MAX_SHORT_TEXT_LEN, "agent_id")?;
+    validate_optional_text_field(req.note.as_deref(), MAX_CONTENT_LEN, "note")?;
+    if req.correct_chunk_ids.len() > MAX_FEEDBACK_CHUNK_IDS {
+        return Err(ApiError::bad_request(format!(
+            "correct_chunk_ids exceeds maximum of {MAX_FEEDBACK_CHUNK_IDS} entries"
+        )));
     }
-    validate_optional_no_nul(req.expected_answer.as_deref(), "expected_answer")?;
-    validate_optional_no_nul(req.bad_answer.as_deref(), "bad_answer")?;
-    validate_optional_no_nul(req.agent_id.as_deref(), "agent_id")?;
-    validate_optional_no_nul(req.note.as_deref(), "note")?;
+    if req.wrong_chunk_ids.len() > MAX_FEEDBACK_CHUNK_IDS {
+        return Err(ApiError::bad_request(format!(
+            "wrong_chunk_ids exceeds maximum of {MAX_FEEDBACK_CHUNK_IDS} entries"
+        )));
+    }
     for id in &req.correct_chunk_ids {
-        validate_no_nul(id, "correct_chunk_ids")?;
+        validate_single_line_field(id, MAX_ID_LEN, "correct_chunk_ids")?;
     }
     for id in &req.wrong_chunk_ids {
-        validate_no_nul(id, "wrong_chunk_ids")?;
+        validate_single_line_field(id, MAX_ID_LEN, "wrong_chunk_ids")?;
     }
     if req.top_score.is_some_and(|s| !s.is_finite()) {
         return Err(ApiError::bad_request("top_score must be a finite number"));
     }
 
-    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
     let event = run_blocking(move || {
         crate::bridge::flywheel::log_retrieval_feedback_scoped(
             &paths,
@@ -2923,20 +2924,26 @@ async fn get_bridge_feedback(
     auth: Option<Extension<AuthContext>>,
     Query(params): Query<BridgeFeedbackQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let namespace = validate_optional_no_nul(params.namespace.as_deref(), "namespace")?;
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let namespace = validate_optional_namespace(params.namespace.as_deref())?;
     require_guest_scope_access(auth.as_ref(), namespace.as_deref())?;
-    let parsed_kind = match validate_optional_no_nul(params.kind.as_deref(), "kind")? {
-        Some(raw) => Some(
-            FeedbackKind::parse_kind(&raw)
-                .map_err(|err| ApiError::bad_request(format!("{err:#}")))?,
-        ),
+    let parsed_kind = match validate_optional_single_line_field(
+        params.kind.as_deref(),
+        MAX_SHORT_TEXT_LEN,
+        "kind",
+    )? {
+        Some(raw) => Some(FeedbackKind::parse_kind(&raw).map_err(|_| {
+            ApiError::bad_request(
+                "invalid feedback kind (expected low_confidence_miss, user_correction, wrong_citation, or positive_signal)",
+            )
+        })?),
         None => None,
     };
     let limit = params
         .limit
         .unwrap_or(DEFAULT_FEEDBACK_LIMIT)
         .clamp(1, MAX_FEEDBACK_LIMIT);
-    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
 
     let events = run_blocking(move || {
         crate::bridge::flywheel::list_retrieval_feedback_scoped(
@@ -2964,7 +2971,7 @@ async fn post_bridge_flywheel_run(
 ) -> Result<Json<Value>, ApiError> {
     require_admin_auth(auth.as_ref())?;
     let cfg: FlywheelRunConfig = parse_optional_json(&body)?;
-    validate_optional_no_nul(cfg.namespace.as_deref(), "namespace")?;
+    validate_optional_namespace(cfg.namespace.as_deref())?;
     if !cfg.min_gain_threshold.is_finite() {
         return Err(ApiError::bad_request(
             "min_gain_threshold must be a finite number",
@@ -2987,11 +2994,12 @@ async fn get_bridge_flywheel_ledger(
     auth: Option<Extension<AuthContext>>,
     Query(params): Query<BridgeFlywheelLedgerQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
     let limit = params
         .limit
         .unwrap_or(DEFAULT_FLYWHEEL_LEDGER_LIMIT)
         .clamp(1, MAX_FLYWHEEL_LEDGER_LIMIT);
-    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
 
     let entries = run_blocking(move || {
         crate::bridge::flywheel::list_flywheel_ledger_scoped(
@@ -3022,7 +3030,7 @@ async fn post_bridge_benchmark(
 
     let report = run_blocking(move || {
         crate::bridge::benchmark::run_beyond_paper_benchmark(&paths, cfg)
-            .map_err(ApiError::internal)
+            .map_err(internal_error)
     })
     .await?;
     Ok(Json(json!({
@@ -3035,16 +3043,11 @@ async fn get_bridge_benchmark_latest(
     State(BrainState(paths)): State<BrainState>,
     auth: Option<Extension<AuthContext>>,
 ) -> Result<Json<Value>, ApiError> {
-    if extract_allowed_scopes(auth.as_ref())
-        .is_some_and(|scopes| scopes.iter().all(|s| s.trim().is_empty()))
-    {
-        return Err(ApiError::forbidden(
-            "Forbidden: guest token has no allowed scopes",
-        ));
-    }
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
 
     let report = run_blocking(move || {
-        crate::bridge::benchmark::load_latest_benchmark(&paths).map_err(ApiError::internal)
+        crate::bridge::benchmark::load_latest_benchmark(&paths).map_err(internal_error)
     })
     .await?;
     Ok(Json(json!({
@@ -3061,14 +3064,7 @@ async fn get_beyond_paper_summary(
     auth: Option<Extension<AuthContext>>,
 ) -> Result<Json<Value>, ApiError> {
     let allowed_scopes = extract_allowed_scopes(auth.as_ref());
-    if allowed_scopes
-        .as_deref()
-        .is_some_and(|scopes| scopes.iter().all(|s| s.trim().is_empty()))
-    {
-        return Err(ApiError::forbidden(
-            "Forbidden: guest token has no allowed scopes",
-        ));
-    }
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
     let is_guest = allowed_scopes.is_some();
 
     let summary = run_blocking(move || {
@@ -3178,7 +3174,10 @@ async fn post_sync_bundle_export(
 ) -> Result<Json<Value>, ApiError> {
     let allowed_scopes = extract_allowed_scopes(auth.as_ref());
     ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
-    let opts: SyncBundleOptions = parse_optional_json(&body)?;
+    let mut opts: SyncBundleOptions = parse_optional_json(&body)?;
+    opts.namespace = validate_optional_namespace(opts.namespace.as_deref())?;
+    opts.since = validate_optional_rfc3339(opts.since.as_deref(), "since")?;
+    require_guest_scope_access(auth.as_ref(), opts.namespace.as_deref())?;
 
     let bundle: PortableSyncBundle = run_blocking(move || {
         let scopes_ref = allowed_scopes.as_deref();
@@ -3200,6 +3199,7 @@ async fn post_sync_bundle_import(
     require_write_auth(auth.as_ref())?;
     let allowed_scopes = extract_allowed_scopes(auth.as_ref());
     ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    validate_sync_bundle_import(&payload.bundle)?;
 
     let report: SyncMergeReport = run_blocking(move || {
         let scopes_ref = allowed_scopes.as_deref();
@@ -3221,12 +3221,15 @@ async fn post_rag_budget_pack(
 ) -> Result<Json<Value>, ApiError> {
     let allowed_scopes = extract_allowed_scopes(auth.as_ref());
     ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
-    validate_no_nul(&req.query, "query")?;
-    let trimmed_query = req.query.trim();
-    if trimmed_query.is_empty() {
-        return Err(ApiError::bad_request("query must not be empty"));
-    }
-    req.query = trimmed_query.to_string();
+    req.query = validate_required_query(&req.query, "query")?;
+    req.namespace = validate_optional_namespace(req.namespace.as_deref())?;
+    req.code_target = validate_optional_code_target(req.code_target.as_deref(), "code_target")?;
+    req.profile = validate_optional_single_line_field(
+        req.profile.as_deref(),
+        MAX_SHORT_TEXT_LEN,
+        "profile",
+    )?;
+    require_guest_scope_access(auth.as_ref(), req.namespace.as_deref())?;
 
     let result: BudgetPackedResult = run_blocking(move || {
         let scopes_ref = allowed_scopes.as_deref();
@@ -3247,23 +3250,27 @@ async fn post_rag_verify_answer(
 ) -> Result<Json<Value>, ApiError> {
     let allowed_scopes = extract_allowed_scopes(auth.as_ref());
     ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
-    validate_no_nul(&req.answer, "answer")?;
-    if req.answer.len() > MAX_VERIFY_ANSWER_LEN {
-        return Err(ApiError::bad_request(format!(
-            "answer exceeds maximum length of {MAX_VERIFY_ANSWER_LEN} bytes"
-        )));
-    }
+    validate_text_field(&req.answer, MAX_VERIFY_ANSWER_LEN, "answer")?;
     let trimmed_answer = req.answer.trim();
     if trimmed_answer.is_empty() {
         return Err(ApiError::bad_request("answer must not be empty"));
     }
     req.answer = trimmed_answer.to_string();
-    req.query = validate_optional_no_nul(req.query.as_deref(), "query")?;
-    req.namespace = validate_optional_no_nul(req.namespace.as_deref(), "namespace")?;
+    req.query = validate_optional_text_field(req.query.as_deref(), MAX_QUERY_LEN, "query")?;
+    req.namespace = validate_optional_namespace(req.namespace.as_deref())?;
     if req.passages.len() > MAX_VERIFY_PASSAGES {
         return Err(ApiError::bad_request(format!(
             "passages exceeds maximum of {MAX_VERIFY_PASSAGES} items"
         )));
+    }
+    for passage in &req.passages {
+        validate_text_field(&passage.text, MAX_PASSAGE_TEXT_LEN, "passages[].text")?;
+        validate_optional_text_field(passage.title.as_deref(), MAX_TITLE_LEN, "passages[].title")?;
+        validate_optional_single_line_field(
+            passage.chunk_id.as_deref(),
+            MAX_SHORT_TEXT_LEN,
+            "passages[].chunk_id",
+        )?;
     }
     require_guest_scope_access(auth.as_ref(), req.namespace.as_deref())?;
 
@@ -3364,8 +3371,9 @@ async fn post_v1_chat_completions(
     auth: Option<Extension<AuthContext>>,
     Json(req): Json<BrainProxyChatRequest>,
 ) -> Result<Json<Value>, ApiError> {
-    validate_proxy_chat_request(&req)?;
     let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    validate_proxy_chat_request(&req)?;
 
     let payload = crate::bridge::proxy::handle_chat_completions_scoped(
         &paths,
@@ -3383,13 +3391,59 @@ async fn post_v1_embeddings(
 ) -> Result<Json<Value>, ApiError> {
     let payload = run_blocking(move || {
         crate::bridge::proxy::handle_embeddings_request(&paths, body)
-            .map_err(|err| ApiError::bad_request(format!("{err:#}")))
+            .map_err(|err| ApiError::bad_request(sanitize_error_message(&format!("{err:#}"))))
     })
     .await?;
     Ok(Json(payload))
 }
 
 // --- Validation & Helper Functions ------------------------------------------
+
+fn sanitize_error_message(raw: &str) -> String {
+    let redacted = crate::redact::redact(raw);
+    scrub_short_secret_tokens(&redacted)
+}
+
+fn scrub_short_secret_tokens(input: &str) -> String {
+    const PREFIXES: &[&str] = &[
+        "sk-live-",
+        "sk-test-",
+        "sk-proj-",
+        "sk_live_",
+        "sk_test_",
+        "rk_live_",
+        "rk_test_",
+    ];
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while !rest.is_empty() {
+        let next_hit = PREFIXES
+            .iter()
+            .filter_map(|prefix| rest.find(prefix).map(|pos| (pos, *prefix)))
+            .min_by_key(|(pos, _)| *pos);
+        let Some((pos, prefix)) = next_hit else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..pos]);
+        let after_prefix = &rest[pos + prefix.len()..];
+        let token_tail_len = after_prefix
+            .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-')))
+            .unwrap_or(after_prefix.len());
+        if token_tail_len > 0 {
+            out.push_str("[REDACTED]");
+            rest = &after_prefix[token_tail_len..];
+        } else {
+            out.push_str(prefix);
+            rest = after_prefix;
+        }
+    }
+    out
+}
+
+fn internal_error(err: impl std::fmt::Display) -> ApiError {
+    ApiError::internal(sanitize_error_message(&err.to_string()))
+}
 
 async fn run_blocking<F, T>(f: F) -> Result<T, ApiError>
 where
@@ -3398,7 +3452,7 @@ where
 {
     tokio::task::spawn_blocking(f)
         .await
-        .map_err(|err| ApiError::internal(format!("worker task failed: {err}")))?
+        .map_err(|err| internal_error(format!("worker task failed: {err}")))?
 }
 
 fn parse_optional_json<T>(body: &[u8]) -> Result<T, ApiError>
@@ -3409,7 +3463,7 @@ where
         return Ok(T::default());
     }
     serde_json::from_slice(body)
-        .map_err(|err| ApiError::bad_request(format!("invalid JSON body: {err}")))
+        .map_err(|err| ApiError::bad_request(sanitize_error_message(&format!("invalid JSON body: {err}"))))
 }
 
 fn parse_optional_json_opt<T>(body: &[u8]) -> Result<Option<T>, ApiError>
@@ -3421,7 +3475,7 @@ where
     }
     serde_json::from_slice(body)
         .map(Some)
-        .map_err(|err| ApiError::bad_request(format!("invalid JSON body: {err}")))
+        .map_err(|err| ApiError::bad_request(sanitize_error_message(&format!("invalid JSON body: {err}"))))
 }
 
 fn validate_no_nul(raw: &str, field: &str) -> Result<(), ApiError> {
@@ -3433,11 +3487,33 @@ fn validate_no_nul(raw: &str, field: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn validate_optional_no_nul(raw: Option<&str>, field: &str) -> Result<Option<String>, ApiError> {
+fn validate_text_field(raw: &str, max_bytes: usize, field: &str) -> Result<(), ApiError> {
+    validate_no_nul(raw, field)?;
+    if raw
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return Err(ApiError::bad_request(format!(
+            "{field} must not contain control characters"
+        )));
+    }
+    if raw.len() > max_bytes {
+        return Err(ApiError::bad_request(format!(
+            "{field} exceeds maximum length of {max_bytes} bytes"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_optional_text_field(
+    raw: Option<&str>,
+    max_bytes: usize,
+    field: &str,
+) -> Result<Option<String>, ApiError> {
     let Some(value) = raw else {
         return Ok(None);
     };
-    validate_no_nul(value, field)?;
+    validate_text_field(value, max_bytes, field)?;
     let trimmed = value.trim();
     if trimmed.is_empty() {
         Ok(None)
@@ -3446,22 +3522,160 @@ fn validate_optional_no_nul(raw: Option<&str>, field: &str) -> Result<Option<Str
     }
 }
 
-fn validate_optional_namespace(raw: Option<&str>) -> Result<Option<String>, ApiError> {
+fn validate_single_line_field(raw: &str, max_bytes: usize, field: &str) -> Result<(), ApiError> {
+    validate_no_nul(raw, field)?;
+    if raw.chars().any(char::is_control) {
+        return Err(ApiError::bad_request(format!(
+            "{field} must not contain control characters"
+        )));
+    }
+    if raw.len() > max_bytes {
+        return Err(ApiError::bad_request(format!(
+            "{field} exceeds maximum length of {max_bytes} bytes"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_optional_single_line_field(
+    raw: Option<&str>,
+    max_bytes: usize,
+    field: &str,
+) -> Result<Option<String>, ApiError> {
     let Some(value) = raw else {
         return Ok(None);
     };
-    validate_no_nul(value, "namespace")?;
-    if value.chars().any(char::is_control) {
-        return Err(ApiError::bad_request(
-            "namespace must not contain control characters",
-        ));
-    }
+    validate_single_line_field(value, max_bytes, field)?;
     let trimmed = value.trim();
     if trimmed.is_empty() {
         Ok(None)
     } else {
         Ok(Some(trimmed.to_string()))
     }
+}
+
+fn validate_optional_namespace_field(
+    raw: Option<&str>,
+    field: &str,
+) -> Result<Option<String>, ApiError> {
+    let Some(value) = raw else {
+        return Ok(None);
+    };
+    validate_no_nul(value, field)?;
+    if value.chars().any(char::is_control) {
+        return Err(ApiError::bad_request(format!(
+            "{field} must not contain control characters"
+        )));
+    }
+    if value.len() > MAX_NAMESPACE_LEN * 4 {
+        return Err(ApiError::bad_request(format!(
+            "{field} exceeds maximum length of {MAX_NAMESPACE_LEN} characters"
+        )));
+    }
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > MAX_NAMESPACE_LEN {
+        return Err(ApiError::bad_request(format!(
+            "{field} exceeds maximum length of {MAX_NAMESPACE_LEN} characters"
+        )));
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+fn validate_optional_namespace(raw: Option<&str>) -> Result<Option<String>, ApiError> {
+    validate_optional_namespace_field(raw, "namespace")
+}
+
+fn validate_required_query(raw: &str, field: &str) -> Result<String, ApiError> {
+    validate_text_field(raw, MAX_QUERY_LEN, field)?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(ApiError::bad_request(format!("{field} must not be empty")));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_optional_code_target(
+    raw: Option<&str>,
+    field: &str,
+) -> Result<Option<String>, ApiError> {
+    let Some(value) = raw else {
+        return Ok(None);
+    };
+    validate_no_nul(value, field)?;
+    if value.chars().any(char::is_control) {
+        return Err(ApiError::bad_request(format!(
+            "{field} must not contain control characters"
+        )));
+    }
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > MAX_CODE_TARGET_LEN {
+        return Err(ApiError::bad_request(format!(
+            "{field} exceeds maximum length of {MAX_CODE_TARGET_LEN} characters"
+        )));
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+fn validate_optional_rfc3339(raw: Option<&str>, field: &str) -> Result<Option<String>, ApiError> {
+    let Some(ts) = validate_optional_timestamp(raw, field)? else {
+        return Ok(None);
+    };
+    if parse_rfc3339(&ts).is_none() {
+        return Err(ApiError::bad_request(format!(
+            "invalid {field} timestamp (expected RFC-3339)"
+        )));
+    }
+    Ok(Some(ts))
+}
+
+fn validate_sync_bundle_import(bundle: &PortableSyncBundle) -> Result<(), ApiError> {
+    validate_single_line_field(&bundle.bundle_id, MAX_ID_LEN, "bundle.bundle_id")?;
+    validate_single_line_field(&bundle.created_at, MAX_TIMESTAMP_LEN, "bundle.created_at")?;
+    validate_single_line_field(&bundle.source_node, MAX_SHORT_TEXT_LEN, "bundle.source_node")?;
+    validate_single_line_field(&bundle.sha256, MAX_ID_LEN, "bundle.sha256")?;
+    validate_optional_namespace_field(bundle.namespace_filter.as_deref(), "bundle.namespace_filter")?;
+    validate_optional_rfc3339(bundle.since.as_deref(), "bundle.since")?;
+
+    if bundle.memories.len() > MAX_SYNC_BUNDLE_MEMORIES {
+        return Err(ApiError::bad_request(format!(
+            "bundle.memories exceeds maximum of {MAX_SYNC_BUNDLE_MEMORIES} entries"
+        )));
+    }
+    if bundle.blackboard.len() > MAX_SYNC_BUNDLE_BLACKBOARD {
+        return Err(ApiError::bad_request(format!(
+            "bundle.blackboard exceeds maximum of {MAX_SYNC_BUNDLE_BLACKBOARD} entries"
+        )));
+    }
+    if bundle.skills.len() > MAX_SYNC_BUNDLE_SKILLS {
+        return Err(ApiError::bad_request(format!(
+            "bundle.skills exceeds maximum of {MAX_SYNC_BUNDLE_SKILLS} entries"
+        )));
+    }
+
+    for mem in &bundle.memories {
+        validate_single_line_field(&mem.id, MAX_ID_LEN, "bundle.memories[].id")?;
+        validate_optional_namespace_field(Some(&mem.namespace), "bundle.memories[].namespace")?;
+        validate_text_field(&mem.title, MAX_TITLE_LEN, "bundle.memories[].title")?;
+        validate_text_field(&mem.content, MAX_CONTENT_LEN, "bundle.memories[].content")?;
+    }
+    for entry in &bundle.blackboard {
+        validate_single_line_field(&entry.id, MAX_ID_LEN, "bundle.blackboard[].id")?;
+        validate_optional_namespace_field(Some(&entry.scope), "bundle.blackboard[].scope")?;
+        validate_text_field(&entry.title, MAX_TITLE_LEN, "bundle.blackboard[].title")?;
+        validate_text_field(&entry.content, MAX_CONTENT_LEN, "bundle.blackboard[].content")?;
+    }
+    for skill in &bundle.skills {
+        validate_single_line_field(&skill.id, MAX_ID_LEN, "bundle.skills[].id")?;
+        validate_optional_namespace_field(Some(&skill.scope), "bundle.skills[].scope")?;
+        validate_text_field(&skill.title, MAX_TITLE_LEN, "bundle.skills[].title")?;
+    }
+    Ok(())
 }
 
 fn validate_id(raw: &str, field: &str) -> Result<String, ApiError> {
@@ -3520,19 +3734,27 @@ fn validate_limit(limit: usize) -> Result<usize, ApiError> {
 }
 
 fn validate_remember_request(req: &RememberRequest) -> Result<(), ApiError> {
-    validate_no_nul(&req.content, "content")?;
+    validate_text_field(&req.content, MAX_CONTENT_LEN, "content")?;
     if req.content.trim().is_empty() {
         return Err(ApiError::bad_request("content must not be empty"));
     }
-    validate_optional_no_nul(req.title.as_deref(), "title")?;
-    validate_optional_no_nul(req.namespace.as_deref(), "namespace")?;
-    validate_optional_no_nul(req.source_agent.as_deref(), "source_agent")?;
-    validate_optional_no_nul(req.source_ref.as_deref(), "source_ref")?;
+    validate_optional_text_field(req.title.as_deref(), MAX_TITLE_LEN, "title")?;
+    validate_optional_namespace(req.namespace.as_deref())?;
+    validate_optional_single_line_field(
+        req.source_agent.as_deref(),
+        MAX_SHORT_TEXT_LEN,
+        "source_agent",
+    )?;
+    validate_optional_single_line_field(
+        req.source_ref.as_deref(),
+        MAX_EXPORT_DIR_LEN,
+        "source_ref",
+    )?;
     if let Some(supersedes) = req.supersedes.as_deref() {
         if !supersedes.trim().is_empty() {
             validate_id(supersedes, "supersedes")?;
         } else {
-            validate_no_nul(supersedes, "supersedes")?;
+            validate_single_line_field(supersedes, MAX_ID_LEN, "supersedes")?;
         }
     }
     if req.importance.is_some_and(|v| !v.is_finite()) {
@@ -3545,36 +3767,46 @@ fn validate_remember_request(req: &RememberRequest) -> Result<(), ApiError> {
             )));
         }
     }
+    if req.tags.len() > MAX_TAGS {
+        return Err(ApiError::bad_request(format!(
+            "tags exceeds maximum of {MAX_TAGS} entries"
+        )));
+    }
     if req.metadata.len() > MAX_METADATA_ENTRIES {
         return Err(ApiError::bad_request(format!(
             "metadata exceeds maximum of {MAX_METADATA_ENTRIES} entries"
         )));
     }
     for tag in &req.tags {
-        validate_no_nul(tag, "tags")?;
+        validate_single_line_field(tag, MAX_SHORT_TEXT_LEN, "tags")?;
     }
     for (k, v) in &req.metadata {
-        validate_no_nul(k, "metadata key")?;
-        validate_no_nul(v, "metadata value")?;
+        validate_single_line_field(k, MAX_SHORT_TEXT_LEN, "metadata key")?;
+        validate_text_field(v, MAX_QUERY_LEN, "metadata value")?;
     }
     Ok(())
 }
 
 fn validate_update_memory_request(patch: &UpdateMemoryRequest) -> Result<(), ApiError> {
     if let Some(content) = patch.content.as_deref() {
-        validate_no_nul(content, "content")?;
+        validate_text_field(content, MAX_CONTENT_LEN, "content")?;
         if content.trim().is_empty() {
             return Err(ApiError::bad_request("content must not be empty"));
         }
     }
-    validate_optional_no_nul(patch.title.as_deref(), "title")?;
-    validate_optional_no_nul(patch.namespace.as_deref(), "namespace")?;
+    validate_optional_text_field(patch.title.as_deref(), MAX_TITLE_LEN, "title")?;
+    validate_optional_namespace(patch.namespace.as_deref())?;
     if patch.importance.is_some_and(|v| !v.is_finite()) {
         return Err(ApiError::bad_request("importance must be a finite number"));
     }
     if let Some(tags) = &patch.tags {
+        if tags.len() > MAX_TAGS {
+            return Err(ApiError::bad_request(format!(
+                "tags exceeds maximum of {MAX_TAGS} entries"
+            )));
+        }
         for tag in tags {
-            validate_no_nul(tag, "tags")?;
+            validate_single_line_field(tag, MAX_SHORT_TEXT_LEN, "tags")?;
         }
     }
     Ok(())
@@ -3602,11 +3834,20 @@ fn collect_memory_chunk_ids(paths: &StorePaths, memory_id: &str) -> Vec<String> 
 }
 
 fn validate_recall_query(query: &RecallQuery) -> Result<(), ApiError> {
-    validate_no_nul(&query.query, "query")?;
-    validate_optional_no_nul(query.namespace.as_deref(), "namespace")?;
-    validate_optional_no_nul(query.source_agent.as_deref(), "source_agent")?;
+    validate_text_field(&query.query, MAX_QUERY_LEN, "query")?;
+    validate_optional_namespace(query.namespace.as_deref())?;
+    validate_optional_single_line_field(
+        query.source_agent.as_deref(),
+        MAX_SHORT_TEXT_LEN,
+        "source_agent",
+    )?;
+    if query.tags.len() > MAX_TAGS {
+        return Err(ApiError::bad_request(format!(
+            "tags exceeds maximum of {MAX_TAGS} entries"
+        )));
+    }
     for tag in &query.tags {
-        validate_no_nul(tag, "tags")?;
+        validate_single_line_field(tag, MAX_SHORT_TEXT_LEN, "tags")?;
     }
     validate_top_k(query.top_k)?;
     Ok(())
@@ -3659,7 +3900,7 @@ fn validate_temporal_bounds(
 }
 
 fn validate_ingest_config(cfg: &BrainIngestConfig) -> Result<(), ApiError> {
-    validate_no_nul(&cfg.namespace, "namespace")?;
+    validate_optional_namespace(Some(&cfg.namespace))?;
     if cfg.paths.len() > MAX_INGEST_PATHS {
         return Err(ApiError::bad_request(format!(
             "paths exceeds maximum of {MAX_INGEST_PATHS} entries (got {})",
@@ -3676,6 +3917,11 @@ fn validate_ingest_config(cfg: &BrainIngestConfig) -> Result<(), ApiError> {
         if path.trim().is_empty() {
             return Err(ApiError::bad_request("paths entries must not be empty"));
         }
+        if path.trim().chars().count() > MAX_EXPORT_DIR_LEN {
+            return Err(ApiError::bad_request(format!(
+                "paths entries exceed maximum length of {MAX_EXPORT_DIR_LEN} characters"
+            )));
+        }
     }
     if cfg.max_files > MAX_INGEST_FILES {
         return Err(ApiError::bad_request(format!(
@@ -3691,10 +3937,18 @@ fn validate_ingest_config(cfg: &BrainIngestConfig) -> Result<(), ApiError> {
 }
 
 fn validate_embedding_config(cfg: &EmbeddingConfig) -> Result<(), ApiError> {
-    validate_no_nul(&cfg.provider, "provider")?;
-    validate_optional_no_nul(cfg.endpoint_url.as_deref(), "endpoint_url")?;
-    validate_optional_no_nul(cfg.model.as_deref(), "model")?;
-    validate_optional_no_nul(cfg.api_key_env.as_deref(), "api_key_env")?;
+    validate_single_line_field(&cfg.provider, MAX_SHORT_TEXT_LEN, "provider")?;
+    validate_optional_single_line_field(
+        cfg.endpoint_url.as_deref(),
+        MAX_EXPORT_DIR_LEN,
+        "endpoint_url",
+    )?;
+    validate_optional_single_line_field(cfg.model.as_deref(), MAX_SHORT_TEXT_LEN, "model")?;
+    validate_optional_single_line_field(
+        cfg.api_key_env.as_deref(),
+        MAX_SHORT_TEXT_LEN,
+        "api_key_env",
+    )?;
     if cfg.dim == 0 || cfg.dim > MAX_EMBEDDING_DIM {
         return Err(ApiError::bad_request(format!(
             "dim must be between 1 and {MAX_EMBEDDING_DIM} (got {})",
@@ -3705,17 +3959,19 @@ fn validate_embedding_config(cfg: &EmbeddingConfig) -> Result<(), ApiError> {
 }
 
 fn validate_rag_query(req: &RagQueryRequest) -> Result<(), ApiError> {
-    validate_no_nul(&req.query, "query")?;
-    if req.query.trim().is_empty() {
-        return Err(ApiError::bad_request("query must not be empty"));
-    }
+    validate_required_query(&req.query, "query")?;
     validate_top_k(req.top_k)?;
-    validate_optional_no_nul(req.namespace.as_deref(), "namespace")?;
-    validate_optional_no_nul(req.source.as_deref(), "source")?;
-    validate_optional_no_nul(req.after.as_deref(), "after")?;
-    validate_optional_no_nul(req.before.as_deref(), "before")?;
+    validate_optional_namespace(req.namespace.as_deref())?;
+    validate_optional_single_line_field(req.source.as_deref(), MAX_EXPORT_DIR_LEN, "source")?;
+    validate_optional_timestamp(req.after.as_deref(), "after")?;
+    validate_optional_timestamp(req.before.as_deref(), "before")?;
+    if req.tags.len() > MAX_TAGS {
+        return Err(ApiError::bad_request(format!(
+            "tags exceeds maximum of {MAX_TAGS} entries"
+        )));
+    }
     for tag in &req.tags {
-        validate_no_nul(tag, "tags")?;
+        validate_single_line_field(tag, MAX_SHORT_TEXT_LEN, "tags")?;
     }
     if !req.alpha.is_finite() || !(0.0..=1.0).contains(&req.alpha) {
         return Err(ApiError::bad_request(
@@ -3731,20 +3987,21 @@ fn validate_rag_query(req: &RagQueryRequest) -> Result<(), ApiError> {
 }
 
 fn validate_graph_query(req: &GraphQueryRequest) -> Result<(), ApiError> {
-    validate_no_nul(&req.query, "query")?;
-    if req.query.trim().is_empty() {
-        return Err(ApiError::bad_request("query must not be empty"));
-    }
-    validate_no_nul(&req.mode, "mode")?;
+    validate_required_query(&req.query, "query")?;
+    validate_single_line_field(&req.mode, MAX_SHORT_TEXT_LEN, "mode")?;
     validate_top_k(req.top_k)?;
     validate_max_hops(req.max_hops)?;
-    validate_optional_no_nul(req.namespace.as_deref(), "namespace")?;
+    validate_optional_namespace(req.namespace.as_deref())?;
     Ok(())
 }
 
 fn validate_dataset_export_config(cfg: &BrainDatasetExportConfig) -> Result<(), ApiError> {
-    validate_optional_no_nul(cfg.namespace.as_deref(), "namespace")?;
-    validate_optional_no_nul(cfg.output_dir.as_deref(), "output_dir")?;
+    validate_optional_namespace(cfg.namespace.as_deref())?;
+    validate_optional_single_line_field(
+        cfg.output_dir.as_deref(),
+        MAX_EXPORT_DIR_LEN,
+        "output_dir",
+    )?;
     if cfg.max_examples > MAX_EXPORT_EXAMPLES {
         return Err(ApiError::bad_request(format!(
             "max_examples exceeds maximum of {MAX_EXPORT_EXAMPLES}"
@@ -3770,27 +4027,46 @@ fn validate_bridge_eval_request(req: &BridgeEvalRequest) -> Result<(), ApiError>
             )));
         }
         for case in &req.cases {
-            validate_no_nul(&case.query, "cases[].query")?;
-            if case.query.trim().is_empty() {
-                return Err(ApiError::bad_request("cases[].query must not be empty"));
+            validate_required_query(&case.query, "cases[].query")?;
+            if case.expected_doc_ids.len() > MAX_EVAL_ITEMS_PER_CASE {
+                return Err(ApiError::bad_request(format!(
+                    "cases[].expected_doc_ids exceeds maximum of {MAX_EVAL_ITEMS_PER_CASE} entries"
+                )));
+            }
+            if case.expected_keywords.len() > MAX_EVAL_ITEMS_PER_CASE {
+                return Err(ApiError::bad_request(format!(
+                    "cases[].expected_keywords exceeds maximum of {MAX_EVAL_ITEMS_PER_CASE} entries"
+                )));
             }
             for doc_id in &case.expected_doc_ids {
-                validate_no_nul(doc_id, "cases[].expected_doc_ids")?;
+                validate_single_line_field(doc_id, MAX_EXPORT_DIR_LEN, "cases[].expected_doc_ids")?;
             }
             for kw in &case.expected_keywords {
-                validate_no_nul(kw, "cases[].expected_keywords")?;
+                validate_single_line_field(kw, MAX_SHORT_TEXT_LEN, "cases[].expected_keywords")?;
             }
-            validate_optional_no_nul(case.reference_answer.as_deref(), "cases[].reference_answer")?;
-            validate_optional_no_nul(case.candidate_answer.as_deref(), "cases[].candidate_answer")?;
+            validate_optional_text_field(
+                case.reference_answer.as_deref(),
+                MAX_CONTENT_LEN,
+                "cases[].reference_answer",
+            )?;
+            validate_optional_text_field(
+                case.candidate_answer.as_deref(),
+                MAX_CONTENT_LEN,
+                "cases[].candidate_answer",
+            )?;
         }
     }
     Ok(())
 }
 
 fn validate_proxy_chat_request(req: &BrainProxyChatRequest) -> Result<(), ApiError> {
-    validate_no_nul(&req.model, "model")?;
-    validate_optional_no_nul(req.namespace.as_deref(), "namespace")?;
-    validate_optional_no_nul(req.upstream_base_url.as_deref(), "upstream_base_url")?;
+    validate_single_line_field(&req.model, MAX_SHORT_TEXT_LEN, "model")?;
+    validate_optional_namespace(req.namespace.as_deref())?;
+    validate_optional_single_line_field(
+        req.upstream_base_url.as_deref(),
+        MAX_EXPORT_DIR_LEN,
+        "upstream_base_url",
+    )?;
     if req.top_k > MAX_TOP_K {
         return Err(ApiError::bad_request(format!(
             "top_k must be at most {MAX_TOP_K} (got {})",
@@ -3802,9 +4078,14 @@ fn validate_proxy_chat_request(req: &BrainProxyChatRequest) -> Result<(), ApiErr
             "messages must contain at least one message",
         ));
     }
+    if req.messages.len() > MAX_PROXY_MESSAGES {
+        return Err(ApiError::bad_request(format!(
+            "messages exceeds maximum of {MAX_PROXY_MESSAGES} entries"
+        )));
+    }
     for msg in &req.messages {
-        validate_no_nul(&msg.role, "messages[].role")?;
-        validate_no_nul(&msg.content, "messages[].content")?;
+        validate_single_line_field(&msg.role, MAX_SHORT_TEXT_LEN, "messages[].role")?;
+        validate_text_field(&msg.content, MAX_CONTENT_LEN, "messages[].content")?;
     }
     if req.temperature.is_some_and(|t| !t.is_finite()) {
         return Err(ApiError::bad_request("temperature must be a finite number"));
@@ -3845,9 +4126,9 @@ fn require_guest_scope_access(
         return Ok(());
     };
     if !ctx.can_access_scope(target_scope) {
-        return Err(ApiError::forbidden(format!(
-            "Forbidden scope: '{target_scope}' is outside allowed token scopes"
-        )));
+        return Err(ApiError::forbidden(
+            "Forbidden scope: requested scope is outside allowed token scopes",
+        ));
     }
     Ok(())
 }
@@ -3865,7 +4146,7 @@ fn validate_optional_bitemporal_timestamp(
     };
     if !is_valid_bitemporal_timestamp(&ts) {
         return Err(ApiError::bad_request(format!(
-            "invalid {field} date/timestamp (expected RFC-3339 or YYYY-MM-DD): {ts}"
+            "invalid {field} date/timestamp (expected RFC-3339 or YYYY-MM-DD)"
         )));
     }
     Ok(Some(ts))
@@ -3879,7 +4160,7 @@ fn validate_required_bitemporal_timestamp(raw: &str, field: &str) -> Result<Stri
 }
 
 fn classify_bitemporal_error(err: anyhow::Error) -> ApiError {
-    let msg = format!("{err:#}");
+    let msg = sanitize_error_message(&format!("{err:#}"));
     let lower = msg.to_ascii_lowercase();
     if is_forbidden_scope_error(&lower) {
         ApiError::forbidden(msg)
@@ -3897,7 +4178,7 @@ fn classify_bitemporal_error(err: anyhow::Error) -> ApiError {
 }
 
 fn classify_consolidate_error(err: anyhow::Error) -> ApiError {
-    let msg = format!("{err:#}");
+    let msg = sanitize_error_message(&format!("{err:#}"));
     let lower = msg.to_ascii_lowercase();
     if is_forbidden_scope_error(&lower) {
         ApiError::forbidden(msg)
@@ -3920,7 +4201,7 @@ fn is_forbidden_scope_error(lower: &str) -> bool {
 }
 
 fn classify_scoped_error(err: anyhow::Error) -> ApiError {
-    let msg = format!("{err:#}");
+    let msg = sanitize_error_message(&format!("{err:#}"));
     let lower = msg.to_ascii_lowercase();
     if is_forbidden_scope_error(&lower) {
         ApiError::forbidden(msg)
@@ -3930,7 +4211,7 @@ fn classify_scoped_error(err: anyhow::Error) -> ApiError {
 }
 
 fn classify_sync_bundle_error(err: anyhow::Error) -> ApiError {
-    let msg = format!("{err:#}");
+    let msg = sanitize_error_message(&format!("{err:#}"));
     let lower = msg.to_ascii_lowercase();
     if is_forbidden_scope_error(&lower) || lower.contains("forbidden") {
         ApiError::forbidden(msg)
@@ -3957,7 +4238,7 @@ fn classify_sync_bundle_error(err: anyhow::Error) -> ApiError {
 }
 
 fn classify_budget_pack_error(err: anyhow::Error) -> ApiError {
-    let msg = format!("{err:#}");
+    let msg = sanitize_error_message(&format!("{err:#}"));
     let lower = msg.to_ascii_lowercase();
     if is_forbidden_scope_error(&lower) || lower.contains("forbidden") {
         ApiError::forbidden(msg)
@@ -3976,7 +4257,7 @@ fn classify_budget_pack_error(err: anyhow::Error) -> ApiError {
 }
 
 fn classify_verify_answer_error(err: anyhow::Error) -> ApiError {
-    let msg = format!("{err:#}");
+    let msg = sanitize_error_message(&format!("{err:#}"));
     let lower = msg.to_ascii_lowercase();
     if is_forbidden_scope_error(&lower)
         || lower.contains("forbidden")
@@ -4001,7 +4282,7 @@ fn classify_verify_answer_error(err: anyhow::Error) -> ApiError {
 }
 
 fn classify_workflows_error(err: anyhow::Error) -> ApiError {
-    let msg = format!("{err:#}");
+    let msg = sanitize_error_message(&format!("{err:#}"));
     let lower = msg.to_ascii_lowercase();
     if is_forbidden_scope_error(&lower)
         || lower.contains("forbidden")
@@ -4023,7 +4304,7 @@ fn classify_workflows_error(err: anyhow::Error) -> ApiError {
 }
 
 fn classify_flywheel_error(err: anyhow::Error) -> ApiError {
-    let msg = format!("{err:#}");
+    let msg = sanitize_error_message(&format!("{err:#}"));
     let lower = msg.to_ascii_lowercase();
     if is_forbidden_scope_error(&lower) {
         ApiError::forbidden(msg)
@@ -4042,7 +4323,7 @@ fn classify_flywheel_error(err: anyhow::Error) -> ApiError {
 }
 
 fn classify_watch_error(err: anyhow::Error) -> ApiError {
-    let msg = format!("{err:#}");
+    let msg = sanitize_error_message(&format!("{err:#}"));
     let lower = msg.to_ascii_lowercase();
     if lower.contains("must not")
         || lower.contains("exceeds maximum")
@@ -4056,7 +4337,7 @@ fn classify_watch_error(err: anyhow::Error) -> ApiError {
 }
 
 fn classify_blackboard_error(err: anyhow::Error) -> ApiError {
-    let msg = format!("{err:#}");
+    let msg = sanitize_error_message(&format!("{err:#}"));
     let lower = msg.to_ascii_lowercase();
     if is_forbidden_scope_error(&lower) {
         ApiError::forbidden(msg)
@@ -4075,7 +4356,7 @@ fn classify_blackboard_error(err: anyhow::Error) -> ApiError {
 }
 
 fn classify_path_error(err: anyhow::Error) -> ApiError {
-    let msg = format!("{err:#}");
+    let msg = sanitize_error_message(&format!("{err:#}"));
     let lower = msg.to_ascii_lowercase();
     if lower.contains("must not be empty")
         || lower.contains("must be non-empty")
@@ -4105,16 +4386,16 @@ fn validate_fs_path(raw: &str, field: &str) -> Result<String, ApiError> {
     if trimmed.is_empty() {
         return Err(ApiError::bad_request(format!("{field} must not be empty")));
     }
+    if trimmed.chars().count() > MAX_EXPORT_DIR_LEN {
+        return Err(ApiError::bad_request(format!(
+            "{field} exceeds maximum length of {MAX_EXPORT_DIR_LEN} characters"
+        )));
+    }
     Ok(trimmed.to_string())
 }
 
 fn validate_export_out_dir(raw: &str) -> Result<String, ApiError> {
     let clean = validate_fs_path(raw, "out_dir")?;
-    if clean.chars().count() > MAX_EXPORT_DIR_LEN {
-        return Err(ApiError::bad_request(format!(
-            "out_dir exceeds maximum length of {MAX_EXPORT_DIR_LEN} characters"
-        )));
-    }
     if std::path::Path::new(&clean)
         .components()
         .any(|c| c == std::path::Component::ParentDir)
@@ -4161,12 +4442,17 @@ fn validate_optional_repo_dir(
 }
 
 fn validate_brain_start_request(req: &BrainStartRequest) -> Result<(), ApiError> {
-    validate_optional_no_nul(req.task.as_deref(), "task")?;
-    validate_optional_no_nul(req.scope.as_deref(), "scope")?;
-    validate_optional_no_nul(req.lang.as_deref(), "lang")?;
+    validate_optional_text_field(req.task.as_deref(), MAX_QUERY_LEN, "task")?;
+    validate_optional_namespace_field(req.scope.as_deref(), "scope")?;
+    validate_optional_single_line_field(req.lang.as_deref(), MAX_SHORT_TEXT_LEN, "lang")?;
     if let Some(scopes) = &req.allowed_scopes {
+        if scopes.len() > MAX_GUEST_SCOPES {
+            return Err(ApiError::bad_request(format!(
+                "allowed_scopes exceeds maximum of {MAX_GUEST_SCOPES} entries"
+            )));
+        }
         for scope in scopes {
-            validate_no_nul(scope, "allowed_scopes")?;
+            validate_optional_namespace_field(Some(scope), "allowed_scopes")?;
         }
     }
     if let Some(max_rules) = req.max_rules {
@@ -4176,7 +4462,7 @@ fn validate_brain_start_request(req: &BrainStartRequest) -> Result<(), ApiError>
 }
 
 fn classify_proxy_error(err: anyhow::Error) -> ApiError {
-    let msg = format!("{err:#}");
+    let msg = sanitize_error_message(&format!("{err:#}"));
     let lower = msg.to_ascii_lowercase();
     if is_forbidden_scope_error(&lower) {
         ApiError::forbidden(msg)
@@ -4192,7 +4478,7 @@ fn classify_proxy_error(err: anyhow::Error) -> ApiError {
 }
 
 fn parse_entity_type(raw: &str) -> Result<Option<EntityType>, ApiError> {
-    validate_no_nul(raw, "entity_type")?;
+    validate_single_line_field(raw, MAX_SHORT_TEXT_LEN, "entity_type")?;
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("all") {
         return Ok(None);
@@ -4212,9 +4498,7 @@ fn parse_entity_type(raw: &str) -> Result<Option<EntityType>, ApiError> {
         "organization" | "org" => EntityType::Organization,
         "url" => EntityType::Url,
         _ => {
-            return Err(ApiError::bad_request(format!(
-                "unsupported entity_type: {trimmed}"
-            )));
+            return Err(ApiError::bad_request("unsupported entity_type"));
         }
     };
     Ok(Some(parsed))
@@ -9945,5 +10229,547 @@ mod tests {
             .unwrap_err();
             assert_eq!(err.status, StatusCode::BAD_REQUEST);
         }
+    }
+
+    #[tokio::test]
+    async fn test_phase38_adversarial_inputs_and_error_redaction_across_brain_routes() {
+        use axum::response::IntoResponse;
+
+        async fn assert_rejected_without_leaking_secrets(
+            err: ApiError,
+            expected_status: StatusCode,
+            secrets: &[&str],
+        ) {
+            assert_eq!(err.status, expected_status);
+            for secret in secrets {
+                assert!(
+                    !err.message.contains(secret),
+                    "ApiError.message leaked secret: {}",
+                    err.message
+                );
+            }
+            let resp = err.into_response();
+            assert_eq!(resp.status(), expected_status);
+            let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let raw_json = String::from_utf8_lossy(&body);
+            let parsed: Value = serde_json::from_slice(&body).unwrap();
+            assert!(parsed["error"].as_str().is_some_and(|s| !s.is_empty()));
+            for secret in secrets {
+                assert!(
+                    !raw_json.contains(secret),
+                    "HTTP error JSON leaked secret: {raw_json}"
+                );
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths);
+        let master = Some(Extension(AuthContext::Master));
+
+        // Seed one memory + export one valid bundle to build adversarial bundle mutations.
+        let Json(seed_mem) = post_remember(
+            State(state.clone()),
+            Json(RememberRequest {
+                title: Some("Alpha Seed".to_string()),
+                content: "Alpha seed memory for Phase 38 security test.".to_string(),
+                namespace: Some("alpha".to_string()),
+                ..RememberRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        let Json(exported_val) =
+            post_sync_bundle_export(State(state.clone()), master.clone(), Bytes::new())
+                .await
+                .unwrap();
+        let base_bundle: PortableSyncBundle =
+            serde_json::from_value(exported_val["bundle"].clone()).unwrap();
+
+        let fake_long_secret = "sk-live-secret99887766554433221100";
+        let fake_short_secret = "sk-live-short99";
+        let secrets = [fake_long_secret, fake_short_secret];
+        let oversized_query = "q".repeat(MAX_QUERY_LEN + 1);
+        let oversized_ns = "n".repeat(MAX_NAMESPACE_LEN + 1);
+        let oversized_target = "t".repeat(MAX_CODE_TARGET_LEN + 1);
+
+        // 1. Fake `sk-live-...` secrets in invalid params return 400 and are NEVER echoed raw.
+        for secret in secrets {
+            let err = get_bridge_feedback(
+                State(state.clone()),
+                master.clone(),
+                Query(BridgeFeedbackQuery {
+                    namespace: None,
+                    kind: Some(secret.to_string()),
+                    limit: None,
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_rejected_without_leaking_secrets(err, StatusCode::BAD_REQUEST, &secrets).await;
+
+            let err = get_graph_snapshot(
+                State(state.clone()),
+                Query(GraphSnapshotQuery {
+                    entity_type: Some(secret.to_string()),
+                    ..GraphSnapshotQuery::default()
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_rejected_without_leaking_secrets(err, StatusCode::BAD_REQUEST, &secrets).await;
+
+            let err = get_graph_belief_diff(
+                State(state.clone()),
+                master.clone(),
+                Query(GraphBeliefDiffQuery {
+                    from: secret.to_string(),
+                    to: "2026-01-01".to_string(),
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_rejected_without_leaking_secrets(err, StatusCode::BAD_REQUEST, &secrets).await;
+
+            let err = post_graph_time_travel(
+                State(state.clone()),
+                master.clone(),
+                Json(GraphTimeTravelRequest {
+                    query: "WAL durability".to_string(),
+                    mode: None,
+                    as_of: Some(secret.to_string()),
+                    top_k: None,
+                    max_hops: None,
+                    namespace: None,
+                    max_context_tokens: None,
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_rejected_without_leaking_secrets(err, StatusCode::BAD_REQUEST, &secrets).await;
+
+            let err = post_sync_bundle_export(
+                State(state.clone()),
+                master.clone(),
+                Bytes::from(serde_json::to_vec(&json!({ "since": secret })).unwrap()),
+            )
+            .await
+            .unwrap_err();
+            assert_rejected_without_leaking_secrets(err, StatusCode::BAD_REQUEST, &secrets).await;
+
+            // Malformed JSON carrying a fake secret must also redact the error body.
+            let err = post_sync_bundle_export(
+                State(state.clone()),
+                master.clone(),
+                Bytes::from(format!(r#"{{"include_memories":"{secret}"}}"#)),
+            )
+            .await
+            .unwrap_err();
+            assert_rejected_without_leaking_secrets(err, StatusCode::BAD_REQUEST, &secrets).await;
+
+            // Nonexistent repo_dir containing a fake secret must not echo raw secret.
+            let missing_repo = dir.path().join(format!("missing_{secret}"));
+            let err = post_code_impact_build(
+                State(state.clone()),
+                master.clone(),
+                Bytes::from(
+                    serde_json::to_vec(&json!({ "repo_dir": missing_repo.to_string_lossy() }))
+                        .unwrap(),
+                ),
+            )
+            .await
+            .unwrap_err();
+            assert_rejected_without_leaking_secrets(err, StatusCode::BAD_REQUEST, &secrets).await;
+        }
+
+        // 2. NUL bytes, control chars, and oversized queries/strings/arrays -> 400 without leaking secrets.
+        // post_rag_verify_answer
+        for bad_req in [
+            VerifyAnswerRequest {
+                answer: format!("ok\0{fake_long_secret}"),
+                ..VerifyAnswerRequest::default()
+            },
+            VerifyAnswerRequest {
+                answer: "Valid answer.".to_string(),
+                query: Some(oversized_query.clone()),
+                ..VerifyAnswerRequest::default()
+            },
+            VerifyAnswerRequest {
+                answer: "Valid answer.".to_string(),
+                query: Some(format!("bad\x1b{fake_short_secret}")),
+                ..VerifyAnswerRequest::default()
+            },
+            VerifyAnswerRequest {
+                answer: "Valid answer.".to_string(),
+                namespace: Some(oversized_ns.clone()),
+                ..VerifyAnswerRequest::default()
+            },
+            VerifyAnswerRequest {
+                answer: "Valid answer.".to_string(),
+                passages: vec![crate::rag::verifier::EvidencePassage {
+                    index: 1,
+                    chunk_id: Some(format!("chk\0{fake_long_secret}")),
+                    title: None,
+                    text: "Evidence text.".to_string(),
+                }],
+                ..VerifyAnswerRequest::default()
+            },
+            VerifyAnswerRequest {
+                answer: "Valid answer.".to_string(),
+                passages: vec![crate::rag::verifier::EvidencePassage {
+                    index: 1,
+                    chunk_id: None,
+                    title: None,
+                    text: "p".repeat(MAX_PASSAGE_TEXT_LEN + 1),
+                }],
+                ..VerifyAnswerRequest::default()
+            },
+        ] {
+            let err = post_rag_verify_answer(State(state.clone()), master.clone(), Json(bad_req))
+                .await
+                .unwrap_err();
+            assert_rejected_without_leaking_secrets(err, StatusCode::BAD_REQUEST, &secrets).await;
+        }
+
+        // post_rag_budget_pack
+        for bad_req in [
+            BudgetPackRequest {
+                query: format!("query\0{fake_long_secret}"),
+                ..BudgetPackRequest::default()
+            },
+            BudgetPackRequest {
+                query: oversized_query.clone(),
+                ..BudgetPackRequest::default()
+            },
+            BudgetPackRequest {
+                query: "WAL query".to_string(),
+                namespace: Some(oversized_ns.clone()),
+                ..BudgetPackRequest::default()
+            },
+            BudgetPackRequest {
+                query: "WAL query".to_string(),
+                code_target: Some(format!("src/lib.rs\n{fake_short_secret}")),
+                ..BudgetPackRequest::default()
+            },
+            BudgetPackRequest {
+                query: "WAL query".to_string(),
+                code_target: Some(oversized_target.clone()),
+                ..BudgetPackRequest::default()
+            },
+            BudgetPackRequest {
+                query: "WAL query".to_string(),
+                profile: Some(format!("coding\x1b{fake_long_secret}")),
+                ..BudgetPackRequest::default()
+            },
+        ] {
+            let err = post_rag_budget_pack(State(state.clone()), master.clone(), Json(bad_req))
+                .await
+                .unwrap_err();
+            assert_rejected_without_leaking_secrets(err, StatusCode::BAD_REQUEST, &secrets).await;
+        }
+
+        // post_sync_bundle_import (NUL/control, invalid since, oversized memories array)
+        let mut nul_bundle = base_bundle.clone();
+        nul_bundle.bundle_id = format!("sync\0{fake_long_secret}");
+        let mut bad_since_bundle = base_bundle.clone();
+        bad_since_bundle.since = Some(fake_long_secret.to_string());
+        let mut huge_bundle = base_bundle;
+        huge_bundle.memories = vec![seed_mem; MAX_SYNC_BUNDLE_MEMORIES + 1];
+        for bad_bundle in [nul_bundle, bad_since_bundle, huge_bundle] {
+            let err = post_sync_bundle_import(
+                State(state.clone()),
+                master.clone(),
+                Json(SyncBundleImportRequest {
+                    bundle: bad_bundle,
+                    dry_run: true,
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_rejected_without_leaking_secrets(err, StatusCode::BAD_REQUEST, &secrets).await;
+        }
+
+        // get_brain_workflows & get_brain_knowledge_gaps (oversized and NUL+secret namespace)
+        for bad_ns in [oversized_ns.clone(), format!("alpha\0{fake_long_secret}")] {
+            let wf_err = get_brain_workflows(
+                State(state.clone()),
+                master.clone(),
+                Query(BrainWorkflowsQuery {
+                    namespace: Some(bad_ns.clone()),
+                    min_occurrences: None,
+                    limit: None,
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_rejected_without_leaking_secrets(wf_err, StatusCode::BAD_REQUEST, &secrets)
+                .await;
+
+            let gap_err = get_brain_knowledge_gaps(
+                State(state.clone()),
+                master.clone(),
+                Query(BrainKnowledgeGapsQuery {
+                    namespace: Some(bad_ns),
+                    limit: None,
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_rejected_without_leaking_secrets(gap_err, StatusCode::BAD_REQUEST, &secrets)
+                .await;
+        }
+
+        // post_bridge_feedback (oversized query, oversized chunk_ids array, control-char agent_id)
+        let mut huge_chunk_ids_req =
+            make_feedback_req(FeedbackKind::WrongCitation, "WAL query", Some("alpha"));
+        huge_chunk_ids_req.correct_chunk_ids = (0..=MAX_FEEDBACK_CHUNK_IDS)
+            .map(|i| format!("chunk-{i}"))
+            .collect();
+        let mut ctrl_agent_req =
+            make_feedback_req(FeedbackKind::UserCorrection, "WAL query", Some("alpha"));
+        ctrl_agent_req.agent_id = Some(format!("agent\n{fake_short_secret}"));
+        for bad_req in [
+            make_feedback_req(
+                FeedbackKind::UserCorrection,
+                &oversized_query,
+                Some("alpha"),
+            ),
+            make_feedback_req(
+                FeedbackKind::UserCorrection,
+                "WAL query",
+                Some(&oversized_ns),
+            ),
+            huge_chunk_ids_req,
+            ctrl_agent_req,
+        ] {
+            let err = post_bridge_feedback(State(state.clone()), master.clone(), Json(bad_req))
+                .await
+                .unwrap_err();
+            assert_rejected_without_leaking_secrets(err, StatusCode::BAD_REQUEST, &secrets).await;
+        }
+
+        // post_code_blast_radius, post_code_impact_recommend_tests, post_code_impact_trace
+        let err = post_code_blast_radius(
+            State(state.clone()),
+            Json(CodeBlastRadiusRequest {
+                target: format!("src/core.rs\0{fake_long_secret}"),
+                max_hops: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_rejected_without_leaking_secrets(err, StatusCode::BAD_REQUEST, &secrets).await;
+
+        let err = post_code_impact_recommend_tests(
+            State(state.clone()),
+            master.clone(),
+            Json(CodeImpactRecommendTestsRequest {
+                changed_files: vec![format!("src/core.rs\x1b{fake_short_secret}")],
+                max_hops: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_rejected_without_leaking_secrets(err, StatusCode::BAD_REQUEST, &secrets).await;
+
+        let err = post_code_impact_trace(
+            State(state.clone()),
+            master.clone(),
+            Json(CodeImpactTraceRequest {
+                from: format!("fn_a\0{fake_long_secret}"),
+                to: oversized_target,
+                max_hops: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_rejected_without_leaking_secrets(err, StatusCode::BAD_REQUEST, &secrets).await;
+
+        // post_graph_explain_why (oversized topic)
+        let err = post_graph_explain_why(
+            State(state.clone()),
+            master,
+            Json(GraphExplainWhyRequest {
+                topic: oversized_query,
+                scope: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_rejected_without_leaking_secrets(err, StatusCode::BAD_REQUEST, &secrets).await;
+
+        // 3. Consistent fail-closed `ensure_non_empty_guest_scopes` (403) + no secret echo on 403.
+        for empty_guest in [
+            guest_auth(&[], TokenPermission::ReadOnly),
+            guest_auth(&["   "], TokenPermission::ReadWrite),
+        ] {
+            assert_eq!(
+                get_overview(State(state.clone()), empty_guest.clone())
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                post_recall(
+                    State(state.clone()),
+                    empty_guest.clone(),
+                    Json(RecallQuery {
+                        query: "alpha".to_string(),
+                        namespace: None,
+                        kind: None,
+                        tags: Vec::new(),
+                        source_agent: None,
+                        pinned_only: false,
+                        top_k: 5,
+                        include_expired: false,
+                    }),
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                post_rag_query(
+                    State(state.clone()),
+                    empty_guest.clone(),
+                    Json(RagQueryRequest {
+                        query: "alpha".to_string(),
+                        ..RagQueryRequest::default()
+                    }),
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                post_rag_agentic(
+                    State(state.clone()),
+                    empty_guest.clone(),
+                    Json(AgenticRagRequest {
+                        query: "alpha".to_string(),
+                        ..AgenticRagRequest::default()
+                    }),
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                post_rag_rerank(
+                    State(state.clone()),
+                    empty_guest.clone(),
+                    Json(RagRerankRequest {
+                        query: "alpha".to_string(),
+                        top_k: None,
+                        namespace: None,
+                        blend_alpha: None,
+                        proximity_weight: None,
+                        title_weight: None,
+                    }),
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                post_raptor_query(
+                    State(state.clone()),
+                    empty_guest.clone(),
+                    Json(RaptorQueryRequest {
+                        query: "alpha".to_string(),
+                        top_k: None,
+                        namespace: None,
+                    }),
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                post_graph_query(
+                    State(state.clone()),
+                    empty_guest.clone(),
+                    Json(GraphQueryRequest {
+                        query: "alpha".to_string(),
+                        ..GraphQueryRequest::default()
+                    }),
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                post_graph_explain_why(
+                    State(state.clone()),
+                    empty_guest.clone(),
+                    Json(GraphExplainWhyRequest {
+                        topic: "alpha".to_string(),
+                        scope: None,
+                    }),
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                get_graph_decisions(
+                    State(state.clone()),
+                    empty_guest.clone(),
+                    Query(GraphDecisionsQuery::default()),
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                get_bridge_feedback(
+                    State(state.clone()),
+                    empty_guest.clone(),
+                    Query(BridgeFeedbackQuery::default()),
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                get_bridge_flywheel_ledger(
+                    State(state.clone()),
+                    empty_guest,
+                    Query(BridgeFlywheelLedgerQuery::default()),
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::FORBIDDEN
+            );
+        }
+
+        // Forbidden cross-scope request containing a fake secret as namespace never echoes it.
+        let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+        let err = get_brain_workflows(
+            State(state),
+            alpha_ro,
+            Query(BrainWorkflowsQuery {
+                namespace: Some(fake_long_secret.to_string()),
+                min_occurrences: None,
+                limit: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_rejected_without_leaking_secrets(err, StatusCode::FORBIDDEN, &secrets).await;
     }
 }

@@ -21,6 +21,7 @@ use std::path::{Component, Path, PathBuf};
 use unicode_normalization::UnicodeNormalization;
 
 const MAX_EXCLUDE_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_AUX_PURGE_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_SYMLINK_FOLLOWS: usize = 40;
 
 /// Persisted exclusion list stored atomically at `<paths.brain>/exclude.json`.
@@ -96,7 +97,8 @@ pub fn list_excluded_entries(paths: &StorePaths) -> Result<Vec<ExcludeEntry>> {
 /// Add a folder to the exclusion list and persist atomically to `exclude.json`.
 ///
 /// Rejects empty/whitespace-only paths and paths containing control characters
-/// (`\0`, `\r`, `\n`, and other C0/DEL/C1 control characters). Resolves symlinks
+/// (`\0`, `\r`, `\n`, and other C0/DEL/C1 control characters) or Unicode
+/// bidirectional override/isolate controls. Resolves symlinks
 /// and macOS `/var` <-> `/private/var` aliases cleanly when the path or any
 /// ancestor exists on disk. Returns the updated sorted, deduplicated list.
 pub fn add_excluded_folder(paths: &StorePaths, folder: &Path) -> Result<Vec<String>> {
@@ -230,6 +232,9 @@ pub fn purge_excluded_from_brain(paths: &StorePaths, folder: &Path) -> Result<Ex
 /// - `documents.jsonl` and `chunks.jsonl`
 /// - persisted BM25F and dense vector RAG indexes (plus `stats.json`)
 /// - pending learning drafts in `drafts.jsonl`
+/// - matching records in `evals/retrieval_feedback.jsonl` and `brain/blackboard.json`
+///   that reference evicted chunk IDs or paths inside `folder` (without altering the
+///   existing [`DeepExcludePurgeReport`] count fields)
 ///
 /// Preserves user-authored explicit memories in `memories.jsonl` (and their
 /// `memdoc:` mirrors), returning any memories whose `source_ref` points inside
@@ -253,6 +258,9 @@ pub fn purge_excluded_everywhere(
         crate::brain::learn::prune_drafts_for_folder(paths, Path::new(&brain_report.folder))?;
     drafts_removed += prune_remaining_excluded_drafts(paths, &brain_report.folder)?;
 
+    prune_excluded_retrieval_feedback(paths, &brain_report.folder, &removed_chunk_ids)?;
+    prune_excluded_blackboard_entries(paths, &brain_report.folder)?;
+
     Ok(DeepExcludePurgeReport {
         folder: brain_report.folder,
         docs_removed: brain_report.docs_removed,
@@ -261,6 +269,253 @@ pub fn purge_excluded_everywhere(
         drafts_removed,
         quoting_memories: brain_report.quoting_memories,
     })
+}
+
+fn candidate_path_matches_excluded(raw: &str, target: &[String]) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    extract_local_path_ref(trimmed).is_some_and(|path| is_path_excluded_against(target, &path))
+}
+
+fn text_references_excluded_folder(text: &str, target: &[String]) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || target.is_empty() {
+        return false;
+    }
+
+    if candidate_path_matches_excluded(trimmed, target) {
+        return true;
+    }
+
+    for quote in ['"', '\'', '`'] {
+        if trimmed.contains(quote)
+            && trimmed
+                .split(quote)
+                .skip(1)
+                .step_by(2)
+                .any(|segment| candidate_path_matches_excluded(segment, target))
+        {
+            return true;
+        }
+    }
+
+    let trim_lead = |ch: char| {
+        is_bidi_control(ch) || matches!(ch, '"' | '\'' | '`' | '(' | '[' | '{' | '<')
+    };
+    let trim_trail = |ch: char| {
+        is_bidi_control(ch)
+            || matches!(ch, '"' | '\'' | '`' | ')' | ']' | '}' | '>' | ',' | ';' | ':')
+    };
+
+    for token in trimmed.split_whitespace() {
+        let cleaned = token.trim_start_matches(trim_lead).trim_end_matches(trim_trail);
+        if cleaned.is_empty() {
+            continue;
+        }
+
+        let check_candidate = |cand: &str| -> bool {
+            let cand = cand.trim_start_matches(trim_lead).trim_end_matches(trim_trail);
+            candidate_path_matches_excluded(cand, target)
+                || cand
+                    .strip_suffix('.')
+                    .is_some_and(|without_dot| candidate_path_matches_excluded(without_dot, target))
+        };
+
+        if check_candidate(cleaned) {
+            return true;
+        }
+
+        if cleaned
+            .find("file://")
+            .is_some_and(|pos| pos > 0 && check_candidate(&cleaned[pos..]))
+        {
+            return true;
+        }
+
+        if !cleaned.contains("://") {
+            if cleaned
+                .split_once('=')
+                .is_some_and(|(_, rhs)| check_candidate(rhs))
+            {
+                return true;
+            }
+            if cleaned.split_once(':').is_some_and(|(lhs, rhs)| {
+                let is_windows_drive = lhs.len() == 1 && lhs.as_bytes()[0].is_ascii_alphabetic();
+                !is_windows_drive && check_candidate(rhs)
+            }) {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+fn json_value_references_excluded(
+    value: &serde_json::Value,
+    target: &[String],
+    removed_chunk_ids: Option<&BTreeSet<String>>,
+    text_fields: &[&str],
+    list_fields: &[&str],
+) -> bool {
+    let Some(obj) = value.as_object() else {
+        return false;
+    };
+
+    if let Some(removed_ids) = removed_chunk_ids.filter(|ids| !ids.is_empty()) {
+        for field in ["correct_chunk_ids", "wrong_chunk_ids"] {
+            let references_removed_chunk = obj
+                .get(field)
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|arr| {
+                    arr.iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .any(|id| removed_ids.contains(id))
+                });
+            if references_removed_chunk {
+                return true;
+            }
+        }
+    }
+
+    for &field in text_fields {
+        let matches_text = obj
+            .get(field)
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|s| text_references_excluded_folder(s, target));
+        if matches_text {
+            return true;
+        }
+    }
+
+    for &field in list_fields {
+        let matches_list = obj
+            .get(field)
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|arr| {
+                arr.iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .any(|s| text_references_excluded_folder(s, target))
+            });
+        if matches_list {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn prune_excluded_retrieval_feedback(
+    paths: &StorePaths,
+    normalized_folder: &str,
+    removed_chunk_ids: &BTreeSet<String>,
+) -> Result<()> {
+    let path = paths.evals.join("retrieval_feedback.jsonl");
+    let Some(raw) = read_optional_bounded_string(&path, MAX_AUX_PURGE_FILE_BYTES)? else {
+        return Ok(());
+    };
+    if raw.trim().is_empty() {
+        return Ok(());
+    }
+
+    const FEEDBACK_TEXT_FIELDS: &[&str] = &[
+        "note",
+        "source",
+        "source_path",
+        "content",
+        "query",
+        "expected_answer",
+        "bad_answer",
+    ];
+    let target = [normalized_folder.to_string()];
+    let mut kept_lines: Vec<&str> = Vec::new();
+    let mut removed = 0usize;
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<serde_json::Value>(trimmed) {
+            Ok(val)
+                if json_value_references_excluded(
+                    &val,
+                    &target,
+                    Some(removed_chunk_ids),
+                    FEEDBACK_TEXT_FIELDS,
+                    &[],
+                ) =>
+            {
+                removed += 1;
+            }
+            _ => kept_lines.push(line),
+        }
+    }
+
+    if removed > 0 {
+        let mut buf = kept_lines.join("\n");
+        if !buf.is_empty() {
+            buf.push('\n');
+        }
+        atomic_write(&path, buf.as_bytes()).with_context(|| {
+            format!(
+                "failed to update retrieval feedback store {}",
+                path.display()
+            )
+        })?;
+    }
+
+    Ok(())
+}
+
+fn prune_excluded_blackboard_entries(paths: &StorePaths, normalized_folder: &str) -> Result<()> {
+    let path = paths.brain.join("blackboard.json");
+    let Some(raw) = read_optional_bounded_string(&path, MAX_AUX_PURGE_FILE_BYTES)? else {
+        return Ok(());
+    };
+    if raw.trim().is_empty() {
+        return Ok(());
+    }
+
+    let Ok(entries) = serde_json::from_str::<Vec<serde_json::Value>>(&raw) else {
+        return Ok(());
+    };
+
+    const BLACKBOARD_TEXT_FIELDS: &[&str] = &[
+        "title",
+        "content",
+        "note",
+        "source",
+        "source_path",
+        "scope",
+    ];
+    const BLACKBOARD_LIST_FIELDS: &[&str] = &["tags"];
+
+    let target = [normalized_folder.to_string()];
+    let before = entries.len();
+    let kept: Vec<serde_json::Value> = entries
+        .into_iter()
+        .filter(|entry| {
+            !json_value_references_excluded(
+                entry,
+                &target,
+                None,
+                BLACKBOARD_TEXT_FIELDS,
+                BLACKBOARD_LIST_FIELDS,
+            )
+        })
+        .collect();
+
+    if kept.len() < before {
+        let json = serde_json::to_string_pretty(&kept)
+            .context("failed to serialize pruned blackboard store")?;
+        atomic_write(&path, json.as_bytes())
+            .with_context(|| format!("failed to update blackboard store {}", path.display()))?;
+    }
+
+    Ok(())
 }
 
 fn prune_remaining_excluded_drafts(paths: &StorePaths, normalized_folder: &str) -> Result<usize> {
@@ -565,6 +820,17 @@ fn path_contains_nul(path: &Path) -> bool {
     }
 }
 
+fn is_bidi_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{061C}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+    )
+}
+
 fn path_contains_control_chars(path: &Path) -> bool {
     #[cfg(unix)]
     {
@@ -581,7 +847,7 @@ fn path_contains_control_chars(path: &Path) -> bool {
     path.as_os_str()
         .to_string_lossy()
         .chars()
-        .any(char::is_control)
+        .any(|ch| ch.is_control() || is_bidi_control(ch))
 }
 
 fn validate_folder_input(folder: &Path) -> Result<()> {
@@ -592,7 +858,7 @@ fn validate_folder_input(folder: &Path) -> Result<()> {
         bail!("excluded folder path must not contain NUL bytes");
     }
     if path_contains_control_chars(folder) {
-        bail!("excluded folder path must not contain control characters");
+        bail!("excluded folder path must not contain control characters or Unicode bidi overrides");
     }
     Ok(())
 }
@@ -850,7 +1116,9 @@ fn comparison_path(path: &Path) -> PathBuf {
 }
 
 fn extract_local_path_ref(raw: &str) -> Option<PathBuf> {
-    let trimmed = raw.trim();
+    let trimmed = raw
+        .trim()
+        .trim_matches(|ch: char| ch.is_whitespace() || is_bidi_control(ch));
     if trimmed.is_empty() || trimmed.contains('\0') {
         return None;
     }
@@ -2074,5 +2342,513 @@ mod tests {
         let all_memories = load_all_memories(&paths).unwrap();
         assert_eq!(all_memories.len(), 1);
         assert_eq!(all_memories[0].id, quoting_mem.id);
+    }
+
+    #[test]
+    fn test_phase38_exclude_handles_dangling_symlink_into_excluded_dir_and_bidi() {
+        use crate::brain::learn::{list_pending_drafts, DraftKind, LearningDraft};
+        use crate::rag::bm25::Bm25Index;
+        use crate::rag::vector::VectorIndex;
+        use serde_json::json;
+
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        // 1. BiDi override/isolate/mark characters must be rejected in exclusion inputs.
+        for bad in [
+            "/tmp/bad\u{202E}dir",
+            "/tmp/bad\u{2066}dir\u{2069}",
+            "/tmp/bad\u{200E}dir",
+            "/tmp/bad\u{200F}dir",
+            "/tmp/bad\u{061C}dir",
+        ] {
+            let p = Path::new(bad);
+            for err in [
+                add_excluded_folder(&paths, p).unwrap_err(),
+                remove_excluded_folder(&paths, p).unwrap_err(),
+                purge_excluded_from_brain(&paths, p).unwrap_err(),
+                purge_excluded_everywhere(&paths, p).unwrap_err(),
+            ] {
+                assert!(
+                    err.to_string().contains("control characters"),
+                    "unexpected error for {bad:?}: {err}"
+                );
+            }
+        }
+
+        let secret = dir.path().join("vault-secret");
+        let sibling = dir.path().join("vault-secret2");
+        let public = dir.path().join("public");
+        fs::create_dir_all(&secret).unwrap();
+        fs::create_dir_all(&sibling).unwrap();
+        fs::create_dir_all(&public).unwrap();
+
+        let secret_file = secret.join("keys.md");
+        fs::write(&secret_file, "top secret").unwrap();
+        let sibling_file = sibling.join("readme.md");
+        fs::write(&sibling_file, "public sibling").unwrap();
+
+        let secret_file_str = secret_file.to_string_lossy().to_string();
+        let sibling_str = sibling.to_string_lossy().to_string();
+        let sibling_file_str = sibling_file.to_string_lossy().to_string();
+        let bidi_wrapped_secret_file = format!("\u{202E}{}\u{202C}", secret_file.display());
+        let bidi_inner_secret_file = secret.join("report\u{202E}fdp.txt");
+        let bidi_inner_secret_str = bidi_inner_secret_file.to_string_lossy().to_string();
+
+        #[cfg(unix)]
+        let (dangling_rel, dangling_abs, dangling_sibling, loop_a) = {
+            use std::os::unix::fs::symlink;
+            let rel = public.join("dangling_into_secret.md");
+            symlink(Path::new("../vault-secret/missing_sub/keys.md"), &rel).unwrap();
+            let abs = public.join("dangling_abs_secret.md");
+            symlink(secret.join("ghost/creds.env"), &abs).unwrap();
+            let sib = public.join("dangling_into_sibling.md");
+            symlink(Path::new("../vault-secret2/missing_sub/readme.md"), &sib).unwrap();
+            let la = public.join("broken_loop_a");
+            let lb = public.join("broken_loop_b");
+            symlink(&lb, &la).unwrap();
+            symlink(&la, &lb).unwrap();
+
+            assert!(fs::canonicalize(&rel).is_err());
+            assert!(fs::canonicalize(&abs).is_err());
+            assert!(fs::canonicalize(&sib).is_err());
+            assert!(fs::canonicalize(&la).is_err());
+            (rel, abs, sib, la)
+        };
+
+        let quoting_mem = remember(
+            &paths,
+            RememberRequest {
+                content: "Keep explicit rotation reminder".to_string(),
+                title: Some("Explicit secret ref".to_string()),
+                source_ref: Some(secret_file_str.clone()),
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+        let memdoc_id = format!("memdoc:{}", quoting_mem.id);
+
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut docs = vec![
+            make_doc(
+                "doc-bidi-wrapped",
+                BrainDocKind::Markdown,
+                Some(&bidi_wrapped_secret_file),
+                None,
+            ),
+            make_doc(
+                "doc-bidi-inner",
+                BrainDocKind::Markdown,
+                Some(&bidi_inner_secret_str),
+                None,
+            ),
+            make_doc(
+                "doc-sibling",
+                BrainDocKind::Markdown,
+                Some(&sibling_file_str),
+                None,
+            ),
+            make_doc(
+                &memdoc_id,
+                BrainDocKind::Memory,
+                Some(&secret_file_str),
+                None,
+            ),
+        ];
+
+        let mut chunk_bidi_wrapped = make_chunk(
+            "chunk-bidi-wrapped",
+            "doc-bidi-wrapped",
+            BrainDocKind::Markdown,
+            Some(&bidi_wrapped_secret_file),
+        );
+        chunk_bidi_wrapped.text = "evictbidiwrapped confidential token".to_string();
+
+        let mut chunk_bidi_inner = make_chunk(
+            "chunk-bidi-inner",
+            "doc-bidi-inner",
+            BrainDocKind::Markdown,
+            Some(&bidi_inner_secret_str),
+        );
+        chunk_bidi_inner.text = "evictbidiinner confidential token".to_string();
+
+        let mut chunk_sibling = make_chunk(
+            "chunk-sibling",
+            "doc-sibling",
+            BrainDocKind::Markdown,
+            Some(&sibling_file_str),
+        );
+        chunk_sibling.text = "keepsibling public notes".to_string();
+
+        let mut chunk_mem = make_chunk(
+            "chunk-mem-1",
+            &memdoc_id,
+            BrainDocKind::Memory,
+            Some(&secret_file_str),
+        );
+        chunk_mem.text = "keepmemory explicit user note".to_string();
+
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut chunks = vec![
+            chunk_bidi_wrapped,
+            chunk_bidi_inner,
+            chunk_sibling,
+            chunk_mem,
+        ];
+
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut drafts = vec![
+            LearningDraft {
+                id: "draft-bidi-wrapped".to_string(),
+                key: "key-bidi-wrapped".to_string(),
+                kind: DraftKind::Rule,
+                title: "BiDi wrapped secret draft".to_string(),
+                content: "Secret draft wrapped in BiDi isolates".to_string(),
+                scope: "vault-secret".to_string(),
+                source: "claude s1".to_string(),
+                quote: "Secret draft wrapped in BiDi isolates".to_string(),
+                folder: Some(format!("\u{2066}{}\u{2069}", secret.display())),
+                created_at: "2026-01-01T00:00:00Z".to_string(),
+            },
+            LearningDraft {
+                id: "draft-sibling".to_string(),
+                key: "key-sibling".to_string(),
+                kind: DraftKind::Rule,
+                title: "Sibling draft".to_string(),
+                content: "Keep sibling draft".to_string(),
+                scope: "vault-secret2".to_string(),
+                source: "claude s2".to_string(),
+                quote: "Keep sibling draft".to_string(),
+                folder: Some(sibling_str),
+                created_at: "2026-01-01T00:00:00Z".to_string(),
+            },
+        ];
+
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut feedback_records = vec![
+            json!({
+                "id": "fb-note-secret",
+                "timestamp": "2026-01-01T00:00:00Z",
+                "kind": "wrong_citation",
+                "query": "where are keys",
+                "namespace": "default",
+                "note": format!("leaked from {secret_file_str}")
+            }),
+            json!({
+                "id": "fb-chunk-ref",
+                "timestamp": "2026-01-01T00:00:00Z",
+                "kind": "wrong_citation",
+                "query": "rotation policy",
+                "namespace": "default",
+                "wrong_chunk_ids": ["chunk-bidi-wrapped"],
+                "note": "evicted chunk ref"
+            }),
+            json!({
+                "id": "fb-bidi-note",
+                "timestamp": "2026-01-01T00:00:00Z",
+                "kind": "user_correction",
+                "query": "check source",
+                "namespace": "default",
+                "note": format!("source: {bidi_wrapped_secret_file}")
+            }),
+            json!({
+                "id": "fb-sibling",
+                "timestamp": "2026-01-01T00:00:00Z",
+                "kind": "positive_signal",
+                "query": "public docs",
+                "namespace": "default",
+                "note": format!("reference {sibling_file_str}")
+            }),
+        ];
+
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut blackboard_entries = vec![
+            json!({
+                "id": "bb-content-secret",
+                "scope": "default",
+                "agent": "codex",
+                "kind": "finding",
+                "title": "Secret key location",
+                "content": format!("Found keys at {secret_file_str}."),
+                "tags": ["audit"],
+                "resolved": false,
+                "created_at": "2026-01-01T00:00:00Z",
+                "updated_at": "2026-01-01T00:00:00Z",
+                "expires_at": "2099-01-01T00:00:00Z"
+            }),
+            json!({
+                "id": "bb-bidi-secret",
+                "scope": "default",
+                "agent": "codex",
+                "kind": "warning",
+                "title": "BiDi ref",
+                "content": format!("Check \u{2066}{secret_file_str}\u{2069} now"),
+                "tags": ["security"],
+                "resolved": false,
+                "created_at": "2026-01-01T00:00:00Z",
+                "updated_at": "2026-01-01T00:00:00Z",
+                "expires_at": "2099-01-01T00:00:00Z"
+            }),
+            json!({
+                "id": "bb-sibling",
+                "scope": "default",
+                "agent": "codex",
+                "kind": "finding",
+                "title": "Sibling docs",
+                "content": format!("Safe docs at {sibling_file_str}"),
+                "tags": ["docs"],
+                "resolved": false,
+                "created_at": "2026-01-01T00:00:00Z",
+                "updated_at": "2026-01-01T00:00:00Z",
+                "expires_at": "2099-01-01T00:00:00Z"
+            }),
+        ];
+
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut expected_docs_removed = 2usize;
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut expected_chunks_removed = 2usize;
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut expected_drafts_removed = 1usize;
+
+        #[cfg(unix)]
+        {
+            let dangling_rel_str = dangling_rel.to_string_lossy().to_string();
+            let dangling_abs_str = dangling_abs.to_string_lossy().to_string();
+            let dangling_sib_str = dangling_sibling.to_string_lossy().to_string();
+
+            docs.push(make_doc(
+                "doc-dangling-rel",
+                BrainDocKind::Markdown,
+                Some(&dangling_rel_str),
+                None,
+            ));
+            docs.push(make_doc(
+                "doc-dangling-abs",
+                BrainDocKind::Markdown,
+                Some(&dangling_abs_str),
+                None,
+            ));
+            docs.push(make_doc(
+                "doc-dangling-sibling",
+                BrainDocKind::Markdown,
+                Some(&dangling_sib_str),
+                None,
+            ));
+
+            let mut chunk_dangling_rel = make_chunk(
+                "chunk-dangling-rel",
+                "doc-dangling-rel",
+                BrainDocKind::Markdown,
+                Some(&dangling_rel_str),
+            );
+            chunk_dangling_rel.text = "evictdanglingrel confidential token".to_string();
+
+            let mut chunk_dangling_abs = make_chunk(
+                "chunk-dangling-abs",
+                "doc-dangling-abs",
+                BrainDocKind::Markdown,
+                Some(&dangling_abs_str),
+            );
+            chunk_dangling_abs.text = "evictdanglingabs confidential token".to_string();
+
+            let mut chunk_dangling_sib = make_chunk(
+                "chunk-dangling-sibling",
+                "doc-dangling-sibling",
+                BrainDocKind::Markdown,
+                Some(&dangling_sib_str),
+            );
+            chunk_dangling_sib.text = "keepdanglingsibling public notes".to_string();
+
+            chunks.push(chunk_dangling_rel);
+            chunks.push(chunk_dangling_abs);
+            chunks.push(chunk_dangling_sib);
+
+            drafts.push(LearningDraft {
+                id: "draft-dangling-rel".to_string(),
+                key: "key-dangling-rel".to_string(),
+                kind: DraftKind::Lesson,
+                title: "Dangling secret draft".to_string(),
+                content: "Draft via dangling symlink into excluded folder".to_string(),
+                scope: "vault-secret".to_string(),
+                source: "claude s3".to_string(),
+                quote: "Draft via dangling symlink into excluded folder".to_string(),
+                folder: Some(dangling_rel_str.clone()),
+                created_at: "2026-01-01T00:00:00Z".to_string(),
+            });
+            drafts.push(LearningDraft {
+                id: "draft-dangling-sibling".to_string(),
+                key: "key-dangling-sibling".to_string(),
+                kind: DraftKind::Lesson,
+                title: "Dangling sibling draft".to_string(),
+                content: "Draft via dangling symlink into sibling folder".to_string(),
+                scope: "vault-secret2".to_string(),
+                source: "claude s4".to_string(),
+                quote: "Draft via dangling symlink into sibling folder".to_string(),
+                folder: Some(dangling_sib_str.clone()),
+                created_at: "2026-01-01T00:00:00Z".to_string(),
+            });
+
+            feedback_records.push(json!({
+                "id": "fb-dangling-secret",
+                "timestamp": "2026-01-01T00:00:00Z",
+                "kind": "low_confidence_miss",
+                "query": "dangling key ref",
+                "namespace": "default",
+                "note": format!("see {dangling_rel_str}")
+            }));
+            feedback_records.push(json!({
+                "id": "fb-dangling-sibling",
+                "timestamp": "2026-01-01T00:00:00Z",
+                "kind": "positive_signal",
+                "query": "dangling sibling ref",
+                "namespace": "default",
+                "note": format!("see {dangling_sib_str}")
+            }));
+
+            blackboard_entries.push(json!({
+                "id": "bb-dangling-secret",
+                "scope": "default",
+                "agent": "codex",
+                "kind": "artifact",
+                "title": "Dangling secret link",
+                "content": format!("Inspect {dangling_abs_str}"),
+                "tags": ["symlink"],
+                "resolved": false,
+                "created_at": "2026-01-01T00:00:00Z",
+                "updated_at": "2026-01-01T00:00:00Z",
+                "expires_at": "2099-01-01T00:00:00Z"
+            }));
+            blackboard_entries.push(json!({
+                "id": "bb-dangling-sibling",
+                "scope": "default",
+                "agent": "codex",
+                "kind": "artifact",
+                "title": "Dangling sibling link",
+                "content": format!("Inspect {dangling_sib_str}"),
+                "tags": ["symlink"],
+                "resolved": false,
+                "created_at": "2026-01-01T00:00:00Z",
+                "updated_at": "2026-01-01T00:00:00Z",
+                "expires_at": "2099-01-01T00:00:00Z"
+            }));
+
+            expected_docs_removed += 2;
+            expected_chunks_removed += 2;
+            expected_drafts_removed += 1;
+        }
+
+        save_jsonl_atomic(&documents_file(&paths), &docs).unwrap();
+        save_jsonl_atomic(&chunks_file(&paths), &chunks).unwrap();
+        save_jsonl_atomic(&paths.brain.join("drafts.jsonl"), &drafts).unwrap();
+        save_jsonl_atomic(
+            &paths.evals.join("retrieval_feedback.jsonl"),
+            &feedback_records,
+        )
+        .unwrap();
+        fs::write(
+            paths.brain.join("blackboard.json"),
+            serde_json::to_string_pretty(&blackboard_entries).unwrap(),
+        )
+        .unwrap();
+
+        let initial_stats = crate::rag::index_brain(&paths).unwrap();
+        assert_eq!(initial_stats.chunks_indexed, chunks.len());
+
+        // 2. Purge excluded folder everywhere and verify existing purge counts stay exact.
+        let report = purge_excluded_everywhere(&paths, &secret).unwrap();
+        assert_eq!(report.folder, normalize_folder_path(&secret).unwrap());
+        assert_eq!(report.docs_removed, expected_docs_removed);
+        assert_eq!(report.chunks_removed, expected_chunks_removed);
+        assert_eq!(report.rag_chunks_evicted, expected_chunks_removed);
+        assert_eq!(report.drafts_removed, expected_drafts_removed);
+        assert_eq!(report.quoting_memories.len(), 1);
+        assert!(report.quoting_memories[0].contains(&quoting_mem.id));
+
+        // Filename with BiDi override inside excluded folder cannot bypass exclusion.
+        assert!(is_path_excluded(&paths, &bidi_inner_secret_file));
+
+        #[cfg(unix)]
+        {
+            assert!(is_path_excluded(&paths, &dangling_rel));
+            assert!(is_path_excluded(&paths, &dangling_rel.join("child.txt")));
+            assert!(is_path_excluded(&paths, &dangling_abs));
+            assert!(!is_path_excluded(&paths, &dangling_sibling));
+            assert!(!is_path_excluded(&paths, &loop_a));
+        }
+
+        // Verify RAG indexes evicted all excluded/dangling/BiDi chunks.
+        let bm25 = Bm25Index::load(&paths).unwrap().unwrap();
+        assert!(bm25.search("evictbidiwrapped", 5).is_empty());
+        assert!(bm25.search("evictbidiinner", 5).is_empty());
+        assert!(bm25.search("evictdanglingrel", 5).is_empty());
+        assert!(bm25.search("evictdanglingabs", 5).is_empty());
+        assert_eq!(bm25.search("keepsibling", 5).len(), 1);
+        assert_eq!(bm25.search("keepmemory", 5).len(), 1);
+
+        let vectors = VectorIndex::load(&paths).unwrap().unwrap();
+        assert!(vectors.vector_for("chunk-bidi-wrapped").is_none());
+        assert!(vectors.vector_for("chunk-bidi-inner").is_none());
+        assert!(vectors.vector_for("chunk-dangling-rel").is_none());
+        assert!(vectors.vector_for("chunk-dangling-abs").is_none());
+        assert!(vectors.vector_for("chunk-sibling").is_some());
+        assert!(vectors.vector_for("chunk-mem-1").is_some());
+        #[cfg(unix)]
+        {
+            assert_eq!(bm25.search("keepdanglingsibling", 5).len(), 1);
+            assert!(vectors.vector_for("chunk-dangling-sibling").is_some());
+        }
+
+        // Verify drafts pruned excluded dangling/BiDi entries while preserving sibling drafts.
+        let remaining_draft_ids: Vec<String> = list_pending_drafts(&paths, None)
+            .unwrap()
+            .into_iter()
+            .map(|d| d.id)
+            .collect();
+        #[cfg(unix)]
+        assert_eq!(
+            remaining_draft_ids,
+            ["draft-sibling", "draft-dangling-sibling"]
+        );
+        #[cfg(not(unix))]
+        assert_eq!(remaining_draft_ids, ["draft-sibling"]);
+
+        // Verify retrieval_feedback.jsonl pruned excluded/dangling/BiDi/evicted-chunk records.
+        let fb_raw = fs::read_to_string(paths.evals.join("retrieval_feedback.jsonl")).unwrap();
+        let remaining_fb_ids: Vec<String> = fb_raw
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                serde_json::from_str::<serde_json::Value>(line).unwrap()["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect();
+        #[cfg(unix)]
+        assert_eq!(remaining_fb_ids, ["fb-sibling", "fb-dangling-sibling"]);
+        #[cfg(not(unix))]
+        assert_eq!(remaining_fb_ids, ["fb-sibling"]);
+
+        // Verify blackboard.json pruned excluded/dangling/BiDi entries while keeping sibling entries.
+        let bb_raw = fs::read_to_string(paths.brain.join("blackboard.json")).unwrap();
+        let remaining_bb: Vec<serde_json::Value> = serde_json::from_str(&bb_raw).unwrap();
+        let remaining_bb_ids: Vec<&str> = remaining_bb
+            .iter()
+            .map(|entry| entry["id"].as_str().unwrap())
+            .collect();
+        #[cfg(unix)]
+        assert_eq!(remaining_bb_ids, ["bb-sibling", "bb-dangling-sibling"]);
+        #[cfg(not(unix))]
+        assert_eq!(remaining_bb_ids, ["bb-sibling"]);
+
+        // Second invocation is idempotent and preserves sibling records + explicit memory.
+        let second = purge_excluded_everywhere(&paths, &secret).unwrap();
+        assert_eq!(second.docs_removed, 0);
+        assert_eq!(second.chunks_removed, 0);
+        assert_eq!(second.rag_chunks_evicted, 0);
+        assert_eq!(second.drafts_removed, 0);
+        assert_eq!(second.quoting_memories, report.quoting_memories);
     }
 }

@@ -78,6 +78,25 @@ pub fn js_string_escape(s: &str) -> String {
     out
 }
 
+/// Escape a serialized JSON string for safe embedding inside an HTML `<script>` element.
+/// Neutralizes `<` (`\u003c`), `>` (`\u003e`), `&` (`\u0026`), and Unicode line/paragraph
+/// separators (`\u{2028}` -> `\u2028`, `\u{2029}` -> `\u2029`) while preserving valid JSON
+/// that parses back to the identical value.
+pub fn escape_json_for_script(json: &str) -> String {
+    let mut out = String::with_capacity(json.len());
+    for ch in json.chars() {
+        match ch {
+            '<' => out.push_str("\\u003c"),
+            '>' => out.push_str("\\u003e"),
+            '&' => out.push_str("\\u0026"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 /// Neutralize any case-insensitive `</tag` sequence inside an embedded raw-text HTML
 /// element (`<script>` or `<style>`) by escaping `/` as `\/`, preventing premature tag
 /// breakout by the HTML parser.
@@ -106,7 +125,12 @@ fn escape_closing_tag(content: &str, needle_lower: &[u8]) -> String {
 }
 
 fn sanitize_inline_script(js: &str) -> String {
-    escape_closing_tag(js, b"</script")
+    let no_script_close = escape_closing_tag(js, b"</script");
+    escape_closing_tag(&no_script_close, b"</style")
+        .replace("<!--", "\\u003c!--")
+        .replace("-->", "--\\u003e")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
 }
 
 fn format_num(n: usize) -> String {
@@ -2066,5 +2090,87 @@ mod tests {
         let static_lower = static_html.to_ascii_lowercase();
         assert_eq!(static_lower.matches("</script").count(), 2);
         assert_eq!(static_lower.matches("</style").count(), 1);
+    }
+
+    #[test]
+    fn test_phase38_ui_neutralizes_u2028_u2029_html_comments_and_script_breakout() {
+        let payload = serde_json::json!({
+            "line_sep": "before\u{2028}after",
+            "para_sep": "before\u{2029}after",
+            "comments": "<!-- hidden --> <!--> <!---->",
+            "breakout": "</script></SCRIPT></ScRiPt></style></STYLE><script>alert(1)&x</script>",
+        });
+        let raw_json = serde_json::to_string(&payload).unwrap();
+        let safe_json = escape_json_for_script(&raw_json);
+        let safe_json_lower = safe_json.to_ascii_lowercase();
+
+        assert!(!safe_json.contains('\u{2028}'));
+        assert!(!safe_json.contains('\u{2029}'));
+        assert!(!safe_json.contains('<'));
+        assert!(!safe_json.contains('>'));
+        assert!(!safe_json.contains('&'));
+        assert!(!safe_json.contains("<!--"));
+        assert!(!safe_json.contains("-->"));
+        assert!(!safe_json_lower.contains("</script"));
+        assert!(!safe_json_lower.contains("</style"));
+        assert!(safe_json.contains("\\u2028"));
+        assert!(safe_json.contains("\\u2029"));
+        assert!(safe_json.contains("\\u003c"));
+        assert!(safe_json.contains("\\u003e"));
+        assert!(safe_json.contains("\\u0026"));
+
+        let roundtrip: serde_json::Value = serde_json::from_str(&safe_json).unwrap();
+        assert_eq!(roundtrip, payload);
+
+        let embedded = render_template(
+            "<script>window.__DATA__ = __DATA__;</script>",
+            &[("__DATA__", &safe_json)],
+            &[],
+        );
+        let embedded_lower = embedded.to_ascii_lowercase();
+        assert_eq!(embedded_lower.matches("<script").count(), 1);
+        assert_eq!(embedded_lower.matches("</script").count(), 1);
+        assert!(!embedded.contains('\u{2028}'));
+        assert!(!embedded.contains('\u{2029}'));
+        assert!(!embedded.contains("<!--"));
+        assert!(!embedded.contains("-->"));
+
+        let raw_script = "const s = \"a\u{2028}b\u{2029}c<!-- --> <!--> </script></SCRIPT></style></STYLE>\";";
+        let safe_script = sanitize_inline_script(raw_script);
+        let safe_script_lower = safe_script.to_ascii_lowercase();
+        assert!(!safe_script.contains('\u{2028}'));
+        assert!(!safe_script.contains('\u{2029}'));
+        assert!(!safe_script.contains("<!--"));
+        assert!(!safe_script.contains("-->"));
+        assert!(!safe_script_lower.contains("</script"));
+        assert!(!safe_script_lower.contains("</style"));
+        assert!(safe_script.contains("\\u2028"));
+        assert!(safe_script.contains("\\u2029"));
+        assert!(safe_script.contains("\\u003c!--"));
+        assert!(safe_script.contains("--\\u003e"));
+        assert!(safe_script.contains("<\\/script>"));
+        assert!(safe_script.contains("<\\/SCRIPT>"));
+        assert!(safe_script.contains("<\\/style>"));
+        assert!(safe_script.contains("<\\/STYLE>"));
+
+        let js_escaped = js_string_escape("x\u{2028}\u{2029}<!-- --> </script></STYLE>");
+        let js_escaped_lower = js_escaped.to_ascii_lowercase();
+        assert!(!js_escaped.contains('\u{2028}'));
+        assert!(!js_escaped.contains('\u{2029}'));
+        assert!(!js_escaped.contains('<'));
+        assert!(!js_escaped.contains('>'));
+        assert!(!js_escaped_lower.contains("</script"));
+        assert!(!js_escaped_lower.contains("</style"));
+        assert!(js_escaped.contains("\\u2028"));
+        assert!(js_escaped.contains("\\u2029"));
+        assert!(js_escaped.contains("\\u003c"));
+        assert!(js_escaped.contains("\\u003e"));
+
+        let html_escaped = html_escape("<!-- comment --> </script></style>");
+        let html_escaped_lower = html_escaped.to_ascii_lowercase();
+        assert!(!html_escaped.contains("<!--"));
+        assert!(!html_escaped.contains("-->"));
+        assert!(!html_escaped_lower.contains("</script"));
+        assert!(!html_escaped_lower.contains("</style"));
     }
 }

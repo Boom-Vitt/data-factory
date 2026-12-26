@@ -419,14 +419,15 @@ pub fn narrow_scopes(
 ) -> Result<Option<Vec<String>>> {
     let trimmed_req = match requested {
         Some(raw) => {
-            if raw
-                .chars()
-                .any(|ch| ch == '\0' || ch.is_control() || is_line_separator(ch))
-            {
+            if raw.chars().any(is_disallowed_scope_char) {
                 if allowed.is_some() {
-                    bail!("forbidden scope: requested scope contains invalid control characters");
+                    bail!(
+                        "forbidden scope: requested scope contains invalid control, zero-width, or BiDi characters"
+                    );
                 }
-                bail!("invalid scope: must not contain NUL or control characters");
+                bail!(
+                    "invalid scope: must not contain NUL, control, zero-width, or BiDi characters"
+                );
             }
             let trimmed = raw.trim();
             if trimmed.is_empty() {
@@ -666,6 +667,25 @@ fn is_line_separator(ch: char) -> bool {
     matches!(ch, '\u{2028}' | '\u{2029}')
 }
 
+fn is_zero_width_or_bidi(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
+}
+
+fn is_disallowed_scope_char(ch: char) -> bool {
+    ch == '\0' || ch.is_control() || is_line_separator(ch) || is_zero_width_or_bidi(ch)
+}
+
 fn validate_label(label: &str) -> Result<String> {
     if label
         .chars()
@@ -684,11 +704,8 @@ fn validate_label(label: &str) -> Result<String> {
 }
 
 fn validate_single_scope(raw: &str) -> Result<String> {
-    if raw
-        .chars()
-        .any(|ch| ch == '\0' || ch.is_control() || is_line_separator(ch))
-    {
-        bail!("token scope must not contain NUL or control characters");
+    if raw.chars().any(is_disallowed_scope_char) {
+        bail!("token scope must not contain NUL, control, zero-width, or BiDi characters");
     }
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -696,6 +713,9 @@ fn validate_single_scope(raw: &str) -> Result<String> {
     }
     if trimmed.chars().count() > MAX_SCOPE_CHARS {
         bail!("token scope exceeds maximum length of {MAX_SCOPE_CHARS} characters");
+    }
+    if trimmed.contains(['*', '?']) {
+        bail!("token scope must not contain wildcard characters");
     }
     if trimmed == "." || trimmed.contains("..") || trimmed.contains('/') || trimmed.contains('\\') {
         bail!("token scope must not contain path separators or traversal segments");
@@ -2042,5 +2062,213 @@ mod tests {
         assert!(!guest.can_access_scope("alpha\n"));
         assert!(!guest.can_access_scope("alpha\0"));
         assert!(!guest.can_access_scope("../alpha"));
+    }
+
+    #[test]
+    fn test_phase38_narrow_scopes_rejects_wildcard_bidi_nul_and_traversal() {
+        let (_dir, paths) = test_paths();
+        let allowed = [
+            "work".to_string(),
+            "งานวิจัย".to_string(),
+            "โครงการ-Alpha".to_string(),
+        ];
+
+        let spoofed_scopes = [
+            // Unicode zero-width / invisible spoofing chars
+            "work\u{200B}",
+            "\u{200B}work",
+            "work\u{200C}",
+            "work\u{200D}",
+            "work\u{FEFF}",
+            "work\u{2060}",
+            "work\u{00AD}",
+            "work\u{034F}",
+            "work\u{180E}",
+            "\u{200B}",
+            "  \u{200B}  ",
+            "งานวิจัย\u{200B}",
+            // Unicode BiDi override / isolate / mark chars
+            "work\u{202E}",
+            "\u{202E}krow",
+            "work\u{202A}",
+            "work\u{202C}",
+            "work\u{202D}",
+            "work\u{2066}personal\u{2069}",
+            "work\u{200E}",
+            "work\u{200F}",
+            "work\u{061C}",
+            "งานวิจัย\u{202E}",
+            // NUL bytes, C0/DEL/C1 controls, and Unicode line/paragraph separators
+            "work\0",
+            "\0",
+            "work\0personal",
+            "work\n",
+            "work\r\n",
+            "work\t",
+            " \t ",
+            "work\x1b",
+            "work\x7f",
+            "work\u{0085}",
+            "work\u{2028}",
+            "work\u{2029}",
+            // Wildcard injection
+            "*",
+            " * ",
+            "**",
+            "work*",
+            "*work",
+            "?",
+            "work?",
+            "งานวิจัย*",
+            // Path separators and traversal segments
+            "../personal",
+            "..\\personal",
+            "..",
+            ".",
+            "./work",
+            ".\\work",
+            "work/personal",
+            "work\\personal",
+            "/etc/passwd",
+            "../งานวิจัย",
+        ];
+
+        for bad in spoofed_scopes {
+            assert!(
+                narrow_scopes(Some(bad), None).is_err(),
+                "unrestricted narrow_scopes must reject spoofed scope {bad:?}"
+            );
+
+            let guest_err = narrow_scopes(Some(bad), Some(&allowed))
+                .expect_err("guest narrow_scopes must reject spoofed scope");
+            assert!(
+                guest_err.to_string().contains("forbidden scope"),
+                "expected forbidden scope for {bad:?}, got: {guest_err}"
+            );
+
+            let poisoned_allowlist = [bad.to_string()];
+            let allowlist_err = narrow_scopes(None, Some(&poisoned_allowlist))
+                .expect_err("poisoned allowlist must fail closed");
+            assert!(
+                allowlist_err.to_string().contains("forbidden scope"),
+                "expected forbidden scope for poisoned allowlist {bad:?}, got: {allowlist_err}"
+            );
+
+            assert!(
+                create_guest_token(
+                    &paths,
+                    "Spoofed Scope Token",
+                    vec![bad.to_string()],
+                    TokenPermission::ReadOnly,
+                    None,
+                )
+                .is_err(),
+                "create_guest_token must reject spoofed scope {bad:?}"
+            );
+        }
+
+        // Empty and whitespace-only allowlists (including mixed valid + blank) fail closed.
+        let whitespace_allowlists: &[&[&str]] = &[
+            &[],
+            &[""],
+            &["   "],
+            &["\u{00A0}"],
+            &["\u{3000}"],
+            &["\t"],
+            &["\u{200B}"],
+            &["work", "   "],
+            &["work", "\u{00A0}"],
+        ];
+        for raw_list in whitespace_allowlists {
+            let owned: Vec<String> = raw_list.iter().copied().map(str::to_owned).collect();
+            let err_none = narrow_scopes(None, Some(owned.as_slice()))
+                .expect_err("empty/whitespace allowlist must fail closed on None request");
+            assert!(
+                err_none.to_string().contains("forbidden scope"),
+                "expected forbidden scope for allowlist {raw_list:?}, got: {err_none}"
+            );
+            let err_req = narrow_scopes(Some("work"), Some(owned.as_slice()))
+                .expect_err("empty/whitespace allowlist must fail closed on explicit request");
+            assert!(
+                err_req.to_string().contains("forbidden scope"),
+                "expected forbidden scope for allowlist {raw_list:?}, got: {err_req}"
+            );
+        }
+
+        // AuthContext::can_access_scope also rejects every spoofing vector fail-closed.
+        let guest = AuthContext::Guest {
+            token_id: "tok-phase38test00".to_string(),
+            label: "Phase38 Guest".to_string(),
+            scopes: allowed.to_vec(),
+            permission: TokenPermission::ReadOnly,
+        };
+        for bad in [
+            "*",
+            "work\u{200B}",
+            "work\u{202E}",
+            "work\0",
+            "../personal",
+            "งานวิจัย\u{200B}",
+        ] {
+            assert!(
+                !guest.can_access_scope(bad),
+                "can_access_scope must reject {bad:?}"
+            );
+        }
+
+        // Valid ASCII case-insensitive and Thai scope matching remains intact.
+        assert_eq!(
+            narrow_scopes(Some("WORK"), Some(&allowed)).expect("uppercase ASCII matches"),
+            Some(vec!["work".to_string()])
+        );
+        assert_eq!(
+            narrow_scopes(Some("  WoRk  "), Some(&allowed)).expect("trimmed mixed-case matches"),
+            Some(vec!["work".to_string()])
+        );
+        assert_eq!(
+            narrow_scopes(Some("งานวิจัย"), Some(&allowed)).expect("exact Thai scope matches"),
+            Some(vec!["งานวิจัย".to_string()])
+        );
+        assert_eq!(
+            narrow_scopes(Some("  งานวิจัย  "), Some(&allowed))
+                .expect("trimmed Thai scope matches"),
+            Some(vec!["งานวิจัย".to_string()])
+        );
+        assert_eq!(
+            narrow_scopes(Some("โครงการ-alpha"), Some(&allowed))
+                .expect("mixed Thai + lowercase ASCII matches canonical casing"),
+            Some(vec!["โครงการ-Alpha".to_string()])
+        );
+        assert_eq!(
+            narrow_scopes(Some("โครงการ-ALPHA"), Some(&allowed))
+                .expect("mixed Thai + uppercase ASCII matches canonical casing"),
+            Some(vec!["โครงการ-Alpha".to_string()])
+        );
+        assert_eq!(
+            narrow_scopes(None, Some(&allowed)).expect("omitted request keeps guest allowlist"),
+            Some(allowed.to_vec())
+        );
+        assert_eq!(
+            narrow_scopes(Some("   "), Some(&allowed))
+                .expect("plain space request keeps guest allowlist"),
+            Some(allowed.to_vec())
+        );
+        assert_eq!(
+            narrow_scopes(Some("งานวิจัย"), None).expect("unrestricted Thai scope passes"),
+            Some(vec!["งานวิจัย".to_string()])
+        );
+        assert_eq!(
+            narrow_scopes(Some("  โครงการ-Alpha  "), None)
+                .expect("unrestricted trimmed Thai+ASCII scope passes"),
+            Some(vec!["โครงการ-Alpha".to_string()])
+        );
+        assert!(guest.can_access_scope("WORK"));
+        assert!(guest.can_access_scope("  งานวิจัย  "));
+        assert!(guest.can_access_scope("โครงการ-alpha"));
+
+        // Out-of-allowlist Thai scope still fails closed.
+        let cross_thai = narrow_scopes(Some("ส่วนตัว"), Some(&allowed))
+            .expect_err("out-of-allowlist Thai scope must be rejected");
+        assert!(cross_thai.to_string().contains("forbidden scope"));
     }
 }
