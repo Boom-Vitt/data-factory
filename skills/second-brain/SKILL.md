@@ -1,11 +1,11 @@
 ---
 name: second-brain
-description: Use the user's Second Brain via NoseKnows MCP (brain_start, brain_search, brain_save, brain_graph) and PanyaForge Rust MCP (panyaforge_brain_start, panyaforge_rag_query, panyaforge_graph_query, panyaforge_brain_remember, panyaforge_brain_verify_quote, panyaforge_brain_learn, panyaforge_brain_review, panyaforge_corpus_license_check). Search before answering about the user's projects or decisions; save durable rules, lessons, and fixes.
+description: Use the user's Second Brain via NoseKnows MCP (brain_start, brain_search, brain_save, brain_graph) and PanyaForge Rust MCP (panyaforge_brain_start, panyaforge_rag_query, panyaforge_graph_query, panyaforge_brain_remember, panyaforge_brain_verify_quote, panyaforge_brain_learn, panyaforge_brain_review, panyaforge_corpus_license_check, plus Beyond-Paper code impact, causal why, answer verification, budget packing, sync, benchmark, and flywheel tools). Search before answering about the user's projects or decisions; save durable rules, lessons, and fixes.
 ---
 
 # Second Brain
 
-Two local MCP toolsets may be available: **NoseKnows (`brain_*`)** for plain `.md` vault notes in `~/.noseknows/brain/notes`, and **PanyaForge (`panyaforge_*`)** for the Rust Memory Vault, Hybrid RAG, GraphRAG, quote verification, offline learning drafts, and corpus license safety gate. Use whichever prefix is connected (prefer `panyaforge_*` for Hybrid RAG/GraphRAG/governance and `brain_*` for Markdown vault notes when both exist).
+Two local MCP toolsets may be available: **NoseKnows (`brain_*`)** for plain `.md` vault notes in `~/.noseknows/brain/notes`, and **PanyaForge (`panyaforge_*`)** for the Rust Memory Vault, Hybrid RAG, GraphRAG, Beyond-Paper intelligence, quote/answer verification, offline learning drafts, and corpus license safety gate. Use whichever prefix is connected (prefer `panyaforge_*` for Hybrid RAG/GraphRAG/Beyond-Paper/governance and `brain_*` for Markdown vault notes when both exist).
 
 ## Start with the rules
 
@@ -29,6 +29,13 @@ Save when asked ("remember", "note this", "save this") or after a durable decisi
 
 - **NoseKnows (`brain_save`)**: `title` (reuse exact `[[Title]]` for links; duplicates append ` 2`), `content` (Markdown in the user's words), `entities`, `relations` (`{"source", "relation", "target"}`), `tags`, `scope` (omit for folder scope; `""` for shared), `type` (`rule`/`lesson`), and `supersedes` (old note path).
 - **PanyaForge (`panyaforge_brain_remember`)**: `content` (SHA-256 deduped, auto-redacted), `title`, `kind` (`semantic`, `episodic`, `procedural`, `decision`, `preference`, `project_fact`, `bug_fix`, `bookmark`), `namespace`, `pinned` (`true` for durable rules), `tags`, `source_agent`, `source_ref`, `importance` (`0.0`–`1.0`), `ttl_days`, `supersedes`, `metadata`.
+
+## Beyond-Paper MCP capabilities
+
+- **Code & causal reasoning**: `panyaforge_code_impact` (pre-edit blast radius, callers, hotspots/cycles, impacted tests, call chains) and `panyaforge_explain_why` (causal `Problem -> Evidence -> Decision -> Rejected -> Outcome` lineage, EN/TH).
+- **Packing & answer verification**: `panyaforge_budget_pack` (adaptive 4K–128K token packing of rules, blackboard, decisions, RAPTOR, impact, and evidence) and `panyaforge_verify_answer` (deterministic zero-LLM claim, `[n]` citation, numeric/symbol, and standing-rule check).
+- **Sync, benchmark & flywheel**: `panyaforge_sync_bundle` (signed SHA-256 export/verify/CRDT-merge delta bundles), `panyaforge_run_benchmark` (6-architecture Beyond-Paper retrieval benchmark), and `panyaforge_flywheel_run` (`run`/`mine`/`ledger` self-improving loop + A/B regression gate).
+- **Mined resources**: read `panyaforge://brain/gaps` (recurring unresolved questions and under-documented topics) and `panyaforge://brain/workflows` (mined multi-session tool chains and error-to-fix patterns).
 
 ## Learn, review, and license-check
 

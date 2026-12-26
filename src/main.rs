@@ -1845,6 +1845,35 @@ fn cmd_search(
     Ok(())
 }
 
+fn doctor_beyond_paper_json(paths: &StorePaths) -> serde_json::Value {
+    let (code_files, code_symbols, code_edges) = panyaforge::brain::code_impact_counts(paths);
+    let (fb_events, fw_cycles) = panyaforge::brain::flywheel_counts(paths);
+    let (bench_winner, bench_score) = panyaforge::brain::latest_benchmark_summary(paths).map_or(
+        (None, None),
+        |(winner, score, _)| (Some(winner), Some(score)),
+    );
+    let workflows_mined =
+        panyaforge::brain::workflows::mine_recurring_workflows_scoped(paths, None, 2, 20, None)
+            .map_or(0, |r| r.workflows.len());
+    let (total_gaps, high_sev) =
+        panyaforge::brain::workflows::detect_knowledge_gaps_scoped(paths, None, 20, None)
+            .map_or((0, 0), |r| (r.total_gaps, r.high_severity_count));
+
+    json!({
+        "edition": brand::BEYOND_PAPER_EDITION,
+        "code_impact_files": code_files,
+        "code_impact_symbols": code_symbols,
+        "code_impact_edges": code_edges,
+        "flywheel_feedback_events": fb_events,
+        "flywheel_cycles": fw_cycles,
+        "latest_benchmark_winner": bench_winner,
+        "latest_benchmark_score": bench_score,
+        "workflows_mined": workflows_mined,
+        "knowledge_gaps": total_gaps,
+        "high_severity_gaps": high_sev,
+    })
+}
+
 fn cmd_doctor(paths: &StorePaths, as_json: bool) -> Result<()> {
     let hw = hardware::detect_hardware(paths);
     let local_models = list_local_models(paths);
@@ -1932,6 +1961,7 @@ fn cmd_doctor(paths: &StorePaths, as_json: bool) -> Result<()> {
                 "master_token_set": master_token_set,
                 "corpus_catalog_available": corpus_catalog_available,
             },
+            "beyond_paper": doctor_beyond_paper_json(paths),
         });
         println!("{}", serde_json::to_string_pretty(&payload)?);
         return Ok(());
@@ -2516,5 +2546,24 @@ mod tests {
             }
             other => panic!("unexpected command: {other:?}"),
         }
+    }
+
+    #[test]
+    fn doctor_beyond_paper_json_reports_edition_and_zero_counters_on_empty_store() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        let bp = doctor_beyond_paper_json(&paths);
+
+        assert_eq!(bp["edition"], json!(brand::BEYOND_PAPER_EDITION));
+        assert_eq!(bp["code_impact_files"], json!(0));
+        assert_eq!(bp["code_impact_symbols"], json!(0));
+        assert_eq!(bp["code_impact_edges"], json!(0));
+        assert_eq!(bp["flywheel_feedback_events"], json!(0));
+        assert_eq!(bp["flywheel_cycles"], json!(0));
+        assert!(bp["latest_benchmark_winner"].is_null());
+        assert!(bp["latest_benchmark_score"].is_null());
+        assert_eq!(bp["workflows_mined"], json!(0));
+        assert_eq!(bp["knowledge_gaps"], json!(0));
+        assert_eq!(bp["high_severity_gaps"], json!(0));
     }
 }

@@ -811,6 +811,8 @@ where
     candidates.sort_by(|a, b| {
         b.score
             .total_cmp(&a.score)
+            .then_with(|| a.chunk.doc_title.cmp(&b.chunk.doc_title))
+            .then_with(|| a.chunk.chunk_index.cmp(&b.chunk.chunk_index))
             .then_with(|| a.chunk.id.cmp(&b.chunk.id))
     });
 

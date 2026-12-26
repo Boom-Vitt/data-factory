@@ -29,6 +29,7 @@ use crate::rag::{index_brain, query_rag_scoped, retrieve_agentic_multihop, Agent
 use anyhow::{Context, Result};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs::{self, File};
@@ -1485,6 +1486,20 @@ fn clamp_unit(v: f64) -> f64 {
 }
 
 #[inline]
+fn round3(v: f64) -> f64 {
+    if v.is_finite() {
+        let r = (v * 1_000.0).round() / 1_000.0;
+        if r == 0.0 {
+            0.0
+        } else {
+            r
+        }
+    } else {
+        0.0
+    }
+}
+
+#[inline]
 fn round4(v: f64) -> f64 {
     if v.is_finite() {
         let r = (v * 10_000.0).round() / 10_000.0;
@@ -2046,6 +2061,43 @@ pub fn render_benchmark_markdown(report: &BeyondPaperBenchmarkReport) -> String 
     out
 }
 
+/// Computes a deterministic lowercase SHA-256 hex digest over the reproducible
+/// fields of a [`BeyondPaperBenchmarkReport`] (`corpus_docs`, `total_cases`,
+/// `top_k`, `winner`, and architectures sorted by `architecture.as_str()` with
+/// quality scores rounded to 3 decimal places), excluding volatile fields such
+/// as `benchmark_id`, `timestamp`, and latencies.
+pub fn verify_benchmark_determinism_fingerprint(report: &BeyondPaperBenchmarkReport) -> String {
+    let mut sorted_archs: Vec<&ArchitectureMetrics> = report.architectures.iter().collect();
+    sorted_archs.sort_by_key(|m| m.architecture.as_str());
+
+    let mut payload = String::new();
+    let _ = writeln!(
+        payload,
+        "corpus_docs={}|total_cases={}|top_k={}|winner={}",
+        report.corpus_docs, report.total_cases, report.top_k, report.winner
+    );
+    for arch in sorted_archs {
+        let _ = writeln!(
+            payload,
+            "arch={}|overall={:.3}|recall={:.3}|mrr={:.3}|ndcg={:.3}|multihop={:.3}|temporal={:.3}|proximity={:.3}|thematic={:.3}|faithfulness={:.3}",
+            arch.architecture.as_str(),
+            round3(arch.overall_score),
+            round3(arch.recall_at_5),
+            round3(arch.mrr),
+            round3(arch.ndcg_at_5),
+            round3(arch.multihop_accuracy),
+            round3(arch.temporal_freshness_accuracy),
+            round3(arch.proximity_precision),
+            round3(arch.thematic_coverage),
+            round3(arch.faithfulness),
+        );
+    }
+
+    let mut hasher = Sha256::new();
+    hasher.update(payload.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
 /// Loads `latest_benchmark.json` and returns a concise status tuple
 /// `(winner, panyaforge_overall_score, panyaforge_vs_hybrid_gain)`,
 /// or `None` if the file is missing or corrupt.
@@ -2180,5 +2232,38 @@ mod tests {
         assert_eq!(cfg.top_k, 5);
         assert!(cfg.save_report);
         assert!(!cfg.include_case_details);
+    }
+
+    #[test]
+    fn beyond_paper_benchmark_determinism_fingerprint_matches_across_independent_runs() {
+        let temp_a = tempfile::tempdir().expect("tempdir a");
+        let paths_a = StorePaths::from_root(temp_a.path().join("store"));
+        paths_a.ensure_dirs().expect("ensure dirs a");
+
+        let temp_b = tempfile::tempdir().expect("tempdir b");
+        let paths_b = StorePaths::from_root(temp_b.path().join("store"));
+        paths_b.ensure_dirs().expect("ensure dirs b");
+
+        let cfg = BenchmarkConfig {
+            top_k: 5,
+            save_report: false,
+            include_case_details: false,
+        };
+
+        let report_a =
+            run_beyond_paper_benchmark(&paths_a, cfg.clone()).expect("first benchmark run");
+        let report_b =
+            run_beyond_paper_benchmark(&paths_b, cfg).expect("second benchmark run");
+
+        assert_ne!(report_a.benchmark_id, report_b.benchmark_id);
+
+        let fp_a = verify_benchmark_determinism_fingerprint(&report_a);
+        let fp_b = verify_benchmark_determinism_fingerprint(&report_b);
+
+        assert_eq!(fp_a.len(), 64);
+        assert!(fp_a
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+        assert_eq!(fp_a, fp_b);
     }
 }

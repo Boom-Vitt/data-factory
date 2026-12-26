@@ -3042,6 +3042,30 @@ fn e2e_cli_phase31_studio_v4_static_export_and_doctor() {
         );
     }
 
+    let beyond_paper = doctor_json["beyond_paper"]
+        .as_object()
+        .expect("doctor --json missing 'beyond_paper' object");
+    assert!(
+        beyond_paper
+            .get("edition")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty()),
+        "doctor --json missing non-empty beyond_paper.edition: {doctor_json}"
+    );
+    for num_field in [
+        "code_impact_files",
+        "flywheel_feedback_events",
+        "flywheel_cycles",
+        "workflows_mined",
+        "knowledge_gaps",
+        "high_severity_gaps",
+    ] {
+        assert!(
+            beyond_paper.get(num_field).is_some_and(Value::is_number),
+            "doctor --json beyond_paper.{num_field} expected number: {doctor_json}"
+        );
+    }
+
     if let Some(recs) = doctor_json
         .get("governance_recommendations")
         .and_then(Value::as_array)

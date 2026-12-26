@@ -45,6 +45,9 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: "1"
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -59,9 +62,15 @@ jobs:
       - name: Check web JS syntax
         shell: bash
         run: |
+          set -euo pipefail
+          shopt -s nullglob
+          test -f web/studio_beyond_paper.js
+          count=0
           for f in web/*.js; do
             node --check "$f"
+            count=$((count + 1))
           done
+          test "$count" -ge 8
       - name: Rust clippy
         run: cargo clippy --all-targets -- -D warnings
       - name: Rust tests

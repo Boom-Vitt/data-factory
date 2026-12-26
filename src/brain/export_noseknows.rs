@@ -6,14 +6,19 @@
 //! Output files are 100% compatible with both upstream NoseKnows (`brain.py`)
 //! and PanyaForge's NoseKnows importer (`ingest_noseknows_notes_dir`).
 
+use crate::brain::consolidate::{load_mined_skills, SkillPlaybook};
 use crate::brain::ingest::load_documents;
 use crate::brain::memory::list_active_memories;
+use crate::brain::tokens::narrow_scopes;
 use crate::brain::types::{BrainDocKind, BrainDocument, MemoryItem, MemoryKind};
+use crate::brain::workflows::{mine_recurring_workflows_scoped, MinedWorkflow};
 use crate::config::{atomic_write, StorePaths};
+use crate::redact::redact_secrets;
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
@@ -139,6 +144,291 @@ pub fn export_panyaforge_to_noseknows_md(
     }
 
     Ok(report)
+}
+
+/// Export scoped mined procedural skills and recurring workflows into
+/// NoseKnows-compatible YAML-frontmatter Markdown files under
+/// `<dest_dir>/workflows/` with path traversal protection, fail-closed scope
+/// isolation, secret redaction, collision-free filenames, and atomic writes.
+pub fn export_skills_and_workflows_to_noseknows_md(
+    paths: &StorePaths,
+    dest_dir: &Path,
+    allowed_scopes: Option<&[String]>,
+) -> Result<usize> {
+    let workflows_dir = resolve_workflows_dir(dest_dir)?;
+    let effective_scopes = narrow_scopes(None, allowed_scopes)?;
+    let effective_slice = effective_scopes.as_deref();
+
+    let skills = load_mined_skills(paths, effective_slice)?;
+    let workflow_report = mine_recurring_workflows_scoped(paths, None, 2, 50, effective_slice)?;
+
+    fs::create_dir_all(&workflows_dir).with_context(|| {
+        format!(
+            "failed to create NoseKnows workflows directory {}",
+            workflows_dir.display()
+        )
+    })?;
+
+    let mut reserved_lower: HashSet<String> = HashSet::new();
+    let mut written = 0usize;
+    let now_iso = Utc::now().to_rfc3339();
+
+    for skill in &skills {
+        export_mined_skill(&workflows_dir, skill, &now_iso, &mut reserved_lower)?;
+        written += 1;
+    }
+
+    for workflow in &workflow_report.workflows {
+        export_mined_workflow(&workflows_dir, workflow, &now_iso, &mut reserved_lower)?;
+        written += 1;
+    }
+
+    Ok(written)
+}
+
+fn resolve_workflows_dir(dest_dir: &Path) -> Result<PathBuf> {
+    let raw = dest_dir.to_string_lossy();
+    if raw.chars().any(is_disallowed_path_char) {
+        bail!("dest_dir must not contain NUL or control characters");
+    }
+    if raw.trim().is_empty() {
+        bail!("dest_dir must be non-empty");
+    }
+
+    for comp in dest_dir.components() {
+        if matches!(comp, Component::ParentDir) {
+            bail!("dest_dir must not contain path traversal ('..')");
+        }
+    }
+
+    ensure_not_symlink_dir(dest_dir)?;
+    let workflows_dir = dest_dir.join("workflows");
+    ensure_not_symlink_dir(&workflows_dir)?;
+    Ok(workflows_dir)
+}
+
+fn redact_secret_text(text: &str) -> String {
+    redact_secrets(text).0
+}
+
+fn sanitize_confidence(confidence: f64) -> f64 {
+    if confidence.is_finite() {
+        confidence.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+fn export_mined_skill(
+    workflows_dir: &Path,
+    skill: &SkillPlaybook,
+    fallback_timestamp: &str,
+    reserved_lower: &mut HashSet<String>,
+) -> Result<()> {
+    let clean_id = single_line_text(&redact_secret_text(skill.id.trim()));
+    let trimmed_title = skill.title.trim();
+    let title = if trimmed_title.is_empty() {
+        String::new()
+    } else {
+        single_line_text(&redact_secret_text(trimmed_title))
+    };
+    let final_title = if !title.is_empty() {
+        title
+    } else if !clean_id.is_empty() {
+        format!("Skill {clean_id}")
+    } else {
+        "Mined Skill".to_string()
+    };
+
+    let scope = single_line_text(&redact_secret_text(normalized_namespace(&skill.scope)));
+    let clean_scope = if scope.is_empty() {
+        "default".to_string()
+    } else {
+        scope
+    };
+
+    let mut raw_tags = Vec::with_capacity(skill.trigger_keywords.len() + 2);
+    raw_tags.push("skill".to_string());
+    raw_tags.push(format!("scope:{clean_scope}"));
+    raw_tags.extend(skill.trigger_keywords.iter().cloned());
+    let tags = clean_tags(&raw_tags, true);
+
+    let source = if clean_id.is_empty() {
+        "panyaforge:skill".to_string()
+    } else {
+        format!("panyaforge:skill:{clean_id}")
+    };
+
+    let created = resolve_timestamp(&redact_secret_text(&skill.updated_at), fallback_timestamp);
+    let confidence = sanitize_confidence(skill.confidence);
+
+    let mut body = String::new();
+    let _ = writeln!(body, "Scope: {clean_scope} | Confidence: {confidence:.2}");
+
+    let steps: Vec<String> = skill
+        .steps
+        .iter()
+        .map(|s| redact_secret_text(s.trim()))
+        .filter(|s| !s.trim().is_empty())
+        .collect();
+    if !steps.is_empty() {
+        body.push_str("\n## Steps\n");
+        for (idx, step) in steps.iter().enumerate() {
+            let _ = writeln!(body, "{}. {step}", idx + 1);
+        }
+    }
+
+    let pitfalls: Vec<String> = skill
+        .pitfalls
+        .iter()
+        .map(|p| redact_secret_text(p.trim()))
+        .filter(|p| !p.trim().is_empty())
+        .collect();
+    if !pitfalls.is_empty() {
+        body.push_str("\n## Pitfalls\n");
+        for pitfall in &pitfalls {
+            let _ = writeln!(body, "- {pitfall}");
+        }
+    }
+
+    let evidence: Vec<String> = skill
+        .evidence_memory_ids
+        .iter()
+        .map(|id| single_line_text(&redact_secret_text(id.trim())))
+        .filter(|id| !id.is_empty())
+        .collect();
+    if !evidence.is_empty() {
+        body.push_str("\n## Evidence\n");
+        for mem_id in &evidence {
+            let _ = writeln!(body, "- {mem_id}");
+        }
+    }
+
+    let redacted_body = redact_secret_text(body.trim());
+    let fallback_slug = if clean_id.is_empty() {
+        "skill"
+    } else {
+        clean_id.as_str()
+    };
+    let slug = sanitize_slug(&final_title, fallback_slug);
+    let target_path = allocate_non_colliding_path(workflows_dir, &slug, reserved_lower);
+
+    let markdown = render_noseknows_markdown(&NoteRenderInput {
+        note_type: "skill",
+        title: &final_title,
+        content: redacted_body.trim(),
+        tags: &tags,
+        source: &source,
+        said: None,
+        created: &created,
+    })?;
+
+    atomic_write(&target_path, markdown.as_bytes()).with_context(|| {
+        format!(
+            "failed to write NoseKnows skill note {}",
+            target_path.display()
+        )
+    })
+}
+
+fn export_mined_workflow(
+    workflows_dir: &Path,
+    workflow: &MinedWorkflow,
+    created: &str,
+    reserved_lower: &mut HashSet<String>,
+) -> Result<()> {
+    let clean_id = single_line_text(&redact_secret_text(workflow.id.trim()));
+    let trimmed_name = workflow.name.trim();
+    let title = if trimmed_name.is_empty() {
+        String::new()
+    } else {
+        single_line_text(&redact_secret_text(trimmed_name))
+    };
+    let final_title = if !title.is_empty() {
+        title
+    } else if !clean_id.is_empty() {
+        format!("Workflow {clean_id}")
+    } else {
+        "Recurring Workflow".to_string()
+    };
+
+    let scope = single_line_text(&redact_secret_text(normalized_namespace(
+        &workflow.namespace,
+    )));
+    let clean_scope = if scope.is_empty() {
+        "default".to_string()
+    } else {
+        scope
+    };
+
+    let raw_tags = ["workflow".to_string(), format!("scope:{clean_scope}")];
+    let tags = clean_tags(&raw_tags, true);
+
+    let source = if clean_id.is_empty() {
+        "panyaforge:workflow".to_string()
+    } else {
+        format!("panyaforge:workflow:{clean_id}")
+    };
+
+    let confidence = sanitize_confidence(workflow.confidence);
+    let mut body = String::new();
+    let _ = writeln!(
+        body,
+        "Scope: {clean_scope} | Occurrences: {} | Confidence: {confidence:.2}",
+        workflow.occurrences
+    );
+
+    let steps: Vec<String> = workflow
+        .steps
+        .iter()
+        .map(|s| redact_secret_text(s.trim()))
+        .filter(|s| !s.trim().is_empty())
+        .collect();
+    if !steps.is_empty() {
+        body.push_str("\n## Steps\n");
+        for (idx, step) in steps.iter().enumerate() {
+            let _ = writeln!(body, "{}. `{step}`", idx + 1);
+        }
+    }
+
+    let sources: Vec<String> = workflow
+        .sample_sources
+        .iter()
+        .map(|s| single_line_text(&redact_secret_text(s.trim())))
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !sources.is_empty() {
+        body.push_str("\n## Sample Sources\n");
+        for src in &sources {
+            let _ = writeln!(body, "- {src}");
+        }
+    }
+
+    let redacted_body = redact_secret_text(body.trim());
+    let fallback_slug = if clean_id.is_empty() {
+        "workflow"
+    } else {
+        clean_id.as_str()
+    };
+    let slug = sanitize_slug(&final_title, fallback_slug);
+    let target_path = allocate_non_colliding_path(workflows_dir, &slug, reserved_lower);
+
+    let markdown = render_noseknows_markdown(&NoteRenderInput {
+        note_type: "workflow",
+        title: &final_title,
+        content: redacted_body.trim(),
+        tags: &tags,
+        source: &source,
+        said: None,
+        created,
+    })?;
+
+    atomic_write(&target_path, markdown.as_bytes()).with_context(|| {
+        format!(
+            "failed to write NoseKnows workflow note {}",
+            target_path.display()
+        )
+    })
 }
 
 fn resolve_export_dirs(raw_out_dir: &str) -> Result<(PathBuf, PathBuf)> {
@@ -1296,5 +1586,179 @@ mod tests {
         let parsed_said: String =
             serde_json::from_str(said_line.trim_start_matches("said: ")).unwrap();
         assert_eq!(parsed_said, "Quote: #1 \"double\" 'single'\nsecond line");
+    }
+
+    #[test]
+    fn test_export_skills_and_workflows_to_noseknows_md_redacts_and_scopes() {
+        use crate::brain::consolidate::save_mined_skills;
+
+        let store_dir = tempdir().unwrap();
+        let export_dir = tempdir().unwrap();
+        let paths = test_paths(store_dir.path());
+
+        let api_secret = "sk-1234567890abcdefghij12345";
+        let gh_secret = "ghp_1234567890abcdefghijklmnopqrstuvwxyz1234";
+
+        let skills = [
+            SkillPlaybook {
+                id: "skill_alpha_01".to_string(),
+                title: format!("Deploy Checklist {api_secret}"),
+                scope: "team-alpha".to_string(),
+                trigger_keywords: vec!["deploy".to_string(), format!("key-{api_secret}")],
+                steps: vec![
+                    format!("Export token {api_secret} before running migrations"),
+                    "Run cargo test --lib".to_string(),
+                ],
+                pitfalls: vec![format!("Never log {api_secret} to stdout")],
+                evidence_memory_ids: vec!["mem-alpha-1".to_string()],
+                confidence: 0.85,
+                updated_at: "2026-04-10T10:00:00Z".to_string(),
+            },
+            SkillPlaybook {
+                id: "skill_beta_01".to_string(),
+                title: "Beta Secret Runbook".to_string(),
+                scope: "team-beta".to_string(),
+                trigger_keywords: vec!["beta".to_string()],
+                steps: vec!["Only for beta team".to_string()],
+                pitfalls: Vec::new(),
+                evidence_memory_ids: vec!["mem-beta-1".to_string()],
+                confidence: 0.9,
+                updated_at: "2026-04-10T10:00:00Z".to_string(),
+            },
+        ];
+        save_mined_skills(&paths, &skills).unwrap();
+
+        remember(
+            &paths,
+            RememberRequest {
+                title: Some("Alpha CI Run 1".to_string()),
+                content: format!(
+                    "$ cargo clippy --all-targets\n$ cargo test --lib\n# token {gh_secret}"
+                ),
+                kind: Some(MemoryKind::Procedural),
+                namespace: Some("team-alpha".to_string()),
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+        remember(
+            &paths,
+            RememberRequest {
+                title: Some("Alpha CI Run 2".to_string()),
+                content: "$ cargo clippy && cargo test\n# clean alpha run".to_string(),
+                kind: Some(MemoryKind::Procedural),
+                namespace: Some("team-alpha".to_string()),
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+        remember(
+            &paths,
+            RememberRequest {
+                title: Some("Beta CI Run 1".to_string()),
+                content: "$ npm ci\n$ npm test\n# beta run 1".to_string(),
+                kind: Some(MemoryKind::Procedural),
+                namespace: Some("team-beta".to_string()),
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+        remember(
+            &paths,
+            RememberRequest {
+                title: Some("Beta CI Run 2".to_string()),
+                content: "$ npm ci && npm test\n# beta run 2".to_string(),
+                kind: Some(MemoryKind::Procedural),
+                namespace: Some("team-beta".to_string()),
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        let allowed = ["team-alpha".to_string()];
+        let written = export_skills_and_workflows_to_noseknows_md(
+            &paths,
+            export_dir.path(),
+            Some(&allowed),
+        )
+        .unwrap();
+        assert_eq!(written, 2);
+
+        let workflows_dir = export_dir.path().join("workflows");
+        assert!(workflows_dir.is_dir());
+
+        let md_files: Vec<PathBuf> = fs::read_dir(&workflows_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|p| p.extension().and_then(|ext| ext.to_str()) == Some("md"))
+            .collect();
+        assert_eq!(md_files.len(), written);
+
+        let mut saw_skill = false;
+        let mut saw_workflow = false;
+        for path in &md_files {
+            let name = path.file_name().unwrap().to_string_lossy();
+            assert!(!name.contains(api_secret));
+            assert!(!name.contains(gh_secret));
+
+            let body = fs::read_to_string(path).unwrap();
+            assert!(body.starts_with("---\n"));
+            assert!(!body.contains(api_secret));
+            assert!(!body.contains(gh_secret));
+            assert!(!body.contains("team-beta"));
+            assert!(!body.contains("Beta Secret Runbook"));
+            assert!(!body.contains("npm ci"));
+
+            if body.contains("type: skill\n") {
+                saw_skill = true;
+                assert!(body.contains("source: \"panyaforge:skill:skill_alpha_01\"\n"));
+                assert!(body.contains("[REDACTED]"));
+                assert!(body.contains("## Steps\n"));
+                assert!(body.contains("## Pitfalls\n"));
+            } else if body.contains("type: workflow\n") {
+                saw_workflow = true;
+                assert!(body.contains("source: \"panyaforge:workflow:"));
+                assert!(body.contains("cargo clippy"));
+                assert!(body.contains("cargo test"));
+            }
+        }
+        assert!(saw_skill, "expected scoped skill markdown file");
+        assert!(saw_workflow, "expected scoped workflow markdown file");
+
+        // Second export into the same directory must be collision-safe (never overwrite).
+        let second_written = export_skills_and_workflows_to_noseknows_md(
+            &paths,
+            export_dir.path(),
+            Some(&allowed),
+        )
+        .unwrap();
+        assert_eq!(second_written, 2);
+        let total_md = fs::read_dir(&workflows_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.path().extension().and_then(|ext| ext.to_str()) == Some("md"))
+            .count();
+        assert_eq!(total_md, 4);
+
+        // Fail-closed: empty allowed_scopes, path traversal, and NUL/control paths must fail.
+        assert!(
+            export_skills_and_workflows_to_noseknows_md(&paths, export_dir.path(), Some(&[]))
+                .is_err()
+        );
+        for bad_dest in [
+            Path::new(""),
+            Path::new("   "),
+            Path::new("../escape"),
+            Path::new("/tmp/safe/../escape"),
+            Path::new("/tmp/bad\0dir"),
+            Path::new("/tmp/bad\ndir"),
+        ] {
+            assert!(
+                export_skills_and_workflows_to_noseknows_md(&paths, bad_dest, Some(&allowed))
+                    .is_err(),
+                "expected error for invalid dest_dir: {bad_dest:?}"
+            );
+        }
     }
 }
