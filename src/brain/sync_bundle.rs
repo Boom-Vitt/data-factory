@@ -153,7 +153,9 @@ pub fn export_sync_bundle(
                 continue;
             }
             let (mut redacted, _) = redact_memory_item(item);
+            redacted.id = redacted.id.trim().to_string();
             redacted.namespace = normalize_namespace(&redacted.namespace);
+            redacted.supersedes = normalize_opt_nonempty(redacted.supersedes.as_deref());
             loaded.push(redacted);
         }
         loaded.sort_by(|a, b| a.id.cmp(&b.id));
@@ -176,6 +178,7 @@ pub fn export_sync_bundle(
                 continue;
             }
             let (mut redacted, _) = redact_blackboard_entry(entry);
+            redacted.id = redacted.id.trim().to_string();
             redacted.scope = normalize_namespace(&redacted.scope);
             loaded.push(redacted);
         }
@@ -192,6 +195,7 @@ pub fn export_sync_bundle(
                 continue;
             }
             let (mut redacted, _) = redact_skill_playbook(skill);
+            redacted.id = redacted.id.trim().to_string();
             redacted.scope = normalize_namespace(&redacted.scope);
             loaded.push(redacted);
         }
@@ -201,16 +205,20 @@ pub fn export_sync_bundle(
         Vec::new()
     };
 
-    // Sanitize any non-finite floats so canonical JSON always round-trips cleanly.
+    // Sanitize and clamp floats so canonical JSON always round-trips cleanly.
     for mem in &mut memories {
-        if !mem.importance.is_finite() {
-            mem.importance = 0.7;
-        }
+        mem.importance = if mem.importance.is_finite() {
+            mem.importance.clamp(0.0, 1.0)
+        } else {
+            0.7
+        };
     }
     for skill in &mut skills {
-        if !skill.confidence.is_finite() {
-            skill.confidence = 0.5;
-        }
+        skill.confidence = if skill.confidence.is_finite() {
+            skill.confidence.clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
     }
 
     let sha256 = compute_bundle_sha256(
@@ -360,15 +368,17 @@ pub fn import_sync_bundle(
         }
         inc.supersedes = normalize_opt_nonempty(inc.supersedes.as_deref());
 
-        let matched_idx = existing_memories.iter().position(|ex| {
-            if !inc.id.is_empty() && ex.id == inc.id {
-                return true;
-            }
-            normalize_namespace(&ex.namespace).eq_ignore_ascii_case(&inc.namespace)
-                && ex.kind == inc.kind
-                && ex.title == inc.title
-                && ex.content == inc.content
-        });
+        let matched_idx = (!inc.id.is_empty())
+            .then(|| existing_memories.iter().position(|ex| ex.id == inc.id))
+            .flatten()
+            .or_else(|| {
+                existing_memories.iter().position(|ex| {
+                    normalize_namespace(&ex.namespace).eq_ignore_ascii_case(&inc.namespace)
+                        && ex.kind == inc.kind
+                        && ex.title == inc.title
+                        && ex.content == inc.content
+                })
+            });
 
         if let Some(idx) = matched_idx {
             let existing = &mut existing_memories[idx];
@@ -407,7 +417,15 @@ pub fn import_sync_bundle(
                 };
                 existing.pinned = preserved_pinned;
                 existing.created_at = preserved_created_at;
-                existing.updated_at = inc.updated_at;
+                existing.updated_at = if inc.updated_at.trim().is_empty() {
+                    if inc.created_at.trim().is_empty() {
+                        now_str.clone()
+                    } else {
+                        inc.created_at
+                    }
+                } else {
+                    inc.updated_at
+                };
                 existing.last_accessed_at = preserved_last_accessed_at;
                 existing.access_count = preserved_access_count;
                 existing.expires_at = inc.expires_at;
@@ -1581,5 +1599,229 @@ mod tests {
         assert_eq!(saved_skills.len(), 1);
         assert!(!saved_skills[0].steps[0].contains(leaked_hf));
         assert!(saved_skills[0].steps[0].contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn test_sync_bundle_scale_300_memories_100_blackboard_50_skills_roundtrip() {
+        const MEMORY_COUNT: usize = 300;
+        const BLACKBOARD_COUNT: usize = 100;
+        const SKILL_COUNT: usize = 50;
+        const TOTAL_RECORDS: usize = MEMORY_COUNT + BLACKBOARD_COUNT + SKILL_COUNT;
+        const NAMESPACES: [&str; 3] = ["alpha", "beta", "gamma"];
+        const MEMORY_KINDS: [MemoryKind; 8] = [
+            MemoryKind::Semantic,
+            MemoryKind::Episodic,
+            MemoryKind::Procedural,
+            MemoryKind::Decision,
+            MemoryKind::Preference,
+            MemoryKind::ProjectFact,
+            MemoryKind::BugFix,
+            MemoryKind::Bookmark,
+        ];
+        const BB_KINDS: [BlackboardKind; 5] = [
+            BlackboardKind::Finding,
+            BlackboardKind::TaskClaim,
+            BlackboardKind::Warning,
+            BlackboardKind::Artifact,
+            BlackboardKind::Question,
+        ];
+        const IMPORTANCE_STEPS: [f32; 5] = [0.5, 0.6, 0.7, 0.8, 0.9];
+        const CONFIDENCE_STEPS: [f64; 4] = [0.6, 0.7, 0.8, 0.9];
+
+        let src_dir = tempdir().expect("src tempdir");
+        let src = test_paths(&src_dir);
+
+        let base_time = Utc::now() - Duration::hours(2);
+        let future_expiry = (Utc::now() + Duration::hours(8)).to_rfc3339();
+
+        // Seed 300 memories, 100 blackboard entries, and 50 skills across 3 namespaces
+        // in reverse ID order to exercise deterministic canonical sorting on export.
+        let mut memories = Vec::with_capacity(MEMORY_COUNT);
+        for i in (0..MEMORY_COUNT).rev() {
+            let ns = NAMESPACES[i % NAMESPACES.len()];
+            let ts = (base_time
+                + Duration::seconds(i64::try_from(i).expect("memory index fits i64")))
+            .to_rfc3339();
+            let content =
+                format!("Scale memory payload {i:04} in namespace {ns} for portable sync");
+            let mut metadata = BTreeMap::new();
+            metadata.insert("index".to_string(), format!("{i:04}"));
+            metadata.insert("namespace".to_string(), ns.to_string());
+            memories.push(MemoryItem {
+                id: format!("mem-scale-{i:04}"),
+                content_hash: sha256_hex(&content),
+                content,
+                title: format!("Scale Memory #{i:03}"),
+                kind: MEMORY_KINDS[i % MEMORY_KINDS.len()],
+                namespace: ns.to_string(),
+                tags: vec!["scale".to_string(), ns.to_string()],
+                source_agent: "scale-test".to_string(),
+                source_ref: Some(format!("session-{:02}", i % 20)),
+                importance: IMPORTANCE_STEPS[i % IMPORTANCE_STEPS.len()],
+                pinned: i % 15 == 0,
+                created_at: ts.clone(),
+                updated_at: ts,
+                last_accessed_at: None,
+                access_count: u64::try_from(i % 7).expect("access count fits u64"),
+                expires_at: None,
+                supersedes: (i > 0 && i % 30 == 0).then(|| format!("mem-scale-{:04}", i - 1)),
+                metadata,
+            });
+        }
+        save_memories_jsonl(&src, &memories).expect("seed 300 memories");
+
+        let mut blackboard = Vec::with_capacity(BLACKBOARD_COUNT);
+        for i in (0..BLACKBOARD_COUNT).rev() {
+            let ns = NAMESPACES[i % NAMESPACES.len()];
+            let ts = (base_time
+                + Duration::seconds(i64::try_from(i).expect("blackboard index fits i64")))
+            .to_rfc3339();
+            let resolved = i % 5 == 0;
+            blackboard.push(BlackboardEntry {
+                id: format!("bb-scale-{i:04}"),
+                scope: ns.to_string(),
+                agent: format!("agent-{}", i % 4),
+                kind: BB_KINDS[i % BB_KINDS.len()],
+                title: format!("Scale Blackboard #{i:03}"),
+                content: format!("Shared blackboard note {i:04} in scope {ns}"),
+                tags: vec!["scale-bb".to_string(), ns.to_string()],
+                resolved,
+                resolved_by: resolved.then(|| "scale-verifier".to_string()),
+                created_at: ts.clone(),
+                updated_at: ts,
+                expires_at: future_expiry.clone(),
+            });
+        }
+        save_raw_blackboard_entries(&src, &blackboard).expect("seed 100 blackboard entries");
+
+        let mut skills = Vec::with_capacity(SKILL_COUNT);
+        for i in (0..SKILL_COUNT).rev() {
+            let ns = NAMESPACES[i % NAMESPACES.len()];
+            let ts = (base_time
+                + Duration::seconds(i64::try_from(i).expect("skill index fits i64")))
+            .to_rfc3339();
+            skills.push(SkillPlaybook {
+                id: format!("skill-scale-{i:04}"),
+                title: format!("Scale Skill Playbook #{i:03}"),
+                scope: ns.to_string(),
+                trigger_keywords: vec!["scale".to_string(), ns.to_string()],
+                steps: vec![
+                    format!("Step 1: validate bundle {i:03}"),
+                    format!("Step 2: verify scope {ns}"),
+                ],
+                pitfalls: vec![format!("Pitfall {i:03}: avoid unverified payload")],
+                evidence_memory_ids: vec![format!("mem-scale-{i:04}")],
+                confidence: CONFIDENCE_STEPS[i % CONFIDENCE_STEPS.len()],
+                updated_at: ts,
+            });
+        }
+        save_mined_skills(&src, &skills).expect("seed 50 skills");
+
+        // Export twice and verify deterministic canonical SHA-256 + integrity.
+        let bundle_first =
+            export_sync_bundle(&src, SyncBundleOptions::default(), None).expect("export first");
+        let bundle_second =
+            export_sync_bundle(&src, SyncBundleOptions::default(), None).expect("export second");
+
+        assert_eq!(bundle_first.format_version, 1);
+        assert_eq!(bundle_first.memories.len(), MEMORY_COUNT);
+        assert_eq!(bundle_first.blackboard.len(), BLACKBOARD_COUNT);
+        assert_eq!(bundle_first.skills.len(), SKILL_COUNT);
+        assert_eq!(
+            bundle_first.memories.len()
+                + bundle_first.blackboard.len()
+                + bundle_first.skills.len(),
+            TOTAL_RECORDS
+        );
+        assert_eq!(bundle_first.sha256.len(), 64);
+        assert_eq!(bundle_first.sha256, bundle_second.sha256);
+        assert!(verify_sync_bundle_integrity(&bundle_first).expect("verify exported bundle"));
+
+        // Verify file write/read roundtrip preserves SHA-256 and all 450 records.
+        let bundle_path = src_dir.path().join("scale-450.sync.json");
+        write_sync_bundle_file(&bundle_first, &bundle_path).expect("write scale bundle");
+        let loaded_bundle = read_sync_bundle_file(&bundle_path).expect("read scale bundle");
+        assert_eq!(loaded_bundle.sha256, bundle_first.sha256);
+        assert_eq!(
+            loaded_bundle.memories.len()
+                + loaded_bundle.blackboard.len()
+                + loaded_bundle.skills.len(),
+            TOTAL_RECORDS
+        );
+
+        // First import into a fresh store: all 450 records added, 0 skipped.
+        let dst_dir = tempdir().expect("dst tempdir");
+        let dst = test_paths(&dst_dir);
+        let first_import =
+            import_sync_bundle(&dst, &loaded_bundle, false, None).expect("first import");
+        assert!(first_import.verified_sha256);
+        assert!(!first_import.dry_run);
+        assert_eq!(first_import.memories_added, MEMORY_COUNT);
+        assert_eq!(first_import.memories_updated_lww, 0);
+        assert_eq!(first_import.memories_skipped_stale_or_dup, 0);
+        assert_eq!(first_import.blackboard_added, BLACKBOARD_COUNT);
+        assert_eq!(first_import.blackboard_skipped, 0);
+        assert_eq!(first_import.skills_added, SKILL_COUNT);
+        assert_eq!(first_import.skills_skipped, 0);
+        assert_eq!(first_import.secrets_redacted, 0);
+
+        // Verify exact stored counts and per-namespace distribution across all 3 namespaces.
+        let dst_memories = load_all_memories(&dst).expect("load dst memories");
+        let dst_blackboard =
+            list_blackboard(&dst, None, true, MAX_BLACKBOARD_ENTRIES).expect("load dst blackboard");
+        let dst_skills = load_mined_skills(&dst, None).expect("load dst skills");
+        assert_eq!(dst_memories.len(), MEMORY_COUNT);
+        assert_eq!(dst_blackboard.len(), BLACKBOARD_COUNT);
+        assert_eq!(dst_skills.len(), SKILL_COUNT);
+
+        for (ns_idx, ns) in NAMESPACES.iter().enumerate() {
+            let expected_mems = (0..MEMORY_COUNT).filter(|i| i % 3 == ns_idx).count();
+            let expected_bb = (0..BLACKBOARD_COUNT).filter(|i| i % 3 == ns_idx).count();
+            let expected_skills = (0..SKILL_COUNT).filter(|i| i % 3 == ns_idx).count();
+            assert_eq!(
+                dst_memories.iter().filter(|m| m.namespace == *ns).count(),
+                expected_mems
+            );
+            assert_eq!(
+                dst_blackboard.iter().filter(|b| b.scope == *ns).count(),
+                expected_bb
+            );
+            assert_eq!(
+                dst_skills.iter().filter(|s| s.scope == *ns).count(),
+                expected_skills
+            );
+        }
+
+        // Re-export from fresh store must yield identical deterministic SHA-256.
+        let reexported =
+            export_sync_bundle(&dst, SyncBundleOptions::default(), None).expect("reexport dst");
+        assert!(verify_sync_bundle_integrity(&reexported).expect("verify reexported bundle"));
+        assert_eq!(reexported.sha256, bundle_first.sha256);
+
+        // Second import into same store must be 100% idempotent: 0 added, all 450 skipped.
+        let second_import =
+            import_sync_bundle(&dst, &loaded_bundle, false, None).expect("second import");
+        assert!(second_import.verified_sha256);
+        assert!(!second_import.dry_run);
+        assert_eq!(second_import.memories_added, 0);
+        assert_eq!(second_import.memories_updated_lww, 0);
+        assert_eq!(second_import.memories_skipped_stale_or_dup, MEMORY_COUNT);
+        assert_eq!(second_import.blackboard_added, 0);
+        assert_eq!(second_import.blackboard_skipped, BLACKBOARD_COUNT);
+        assert_eq!(second_import.skills_added, 0);
+        assert_eq!(second_import.skills_skipped, SKILL_COUNT);
+        assert_eq!(second_import.secrets_redacted, 0);
+
+        // Post-reimport store remains unchanged with identical canonical SHA-256.
+        let after_second = export_sync_bundle(&dst, SyncBundleOptions::default(), None)
+            .expect("export after second import");
+        assert!(verify_sync_bundle_integrity(&after_second).expect("verify after second import"));
+        assert_eq!(
+            after_second.memories.len()
+                + after_second.blackboard.len()
+                + after_second.skills.len(),
+            TOTAL_RECORDS
+        );
+        assert_eq!(after_second.sha256, bundle_first.sha256);
     }
 }

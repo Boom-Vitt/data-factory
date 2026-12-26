@@ -2398,3 +2398,498 @@ fn test_adversarial_thai_utf8_zwsp_sara_am_and_injection_across_second_brain() {
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_concurrent_beyond_paper_endpoints_under_load() {
+    const WORKERS: usize = 12;
+    const TOKEN_BUDGET: u64 = 2048;
+
+    let tmp = tempdir().expect("create tempdir for concurrent beyond-paper load test");
+    let paths = StorePaths::from_root(tmp.path().join("store"));
+    paths.ensure_dirs().expect("ensure store dirs");
+
+    // 1. Seed bilingual documents (English + Thai + recurring workflow steps).
+    let notes_dir = tmp.path().join("notes");
+    fs::create_dir_all(&notes_dir).expect("create notes dir");
+    fs::write(
+        notes_dir.join("beyond_paper_rag.md"),
+        "# PanyaForge Beyond-Paper Architecture\n\n\
+         PanyaForge Agentic RAG performs multi-hop decomposition, MaxSim reranking, \
+         and adaptive budget packing across knowledge strata.\n\
+         WAL checksum verification runs deterministically on every storage commit, \
+         and portable sync bundles sign exported memories and blackboard entries with SHA-256.\n",
+    )
+    .expect("write beyond_paper_rag.md");
+    fs::write(
+        notes_dir.join("thai_beyond_paper.md"),
+        "# สมองที่สองภาษาไทยและการค้นหาหลายขั้นตอน\n\n\
+         ระบบสมองที่สองภาษาไทยของปัญญาฟอร์จรองรับการค้นหาหลายขั้นตอนแบบ Agentic RAG \
+         การแพ็กบริบทตามงบโทเคน และการตรวจสอบคำตอบพร้อมอ้างอิงหลักฐานอย่างแม่นยำ\n",
+    )
+    .expect("write thai_beyond_paper.md");
+    fs::write(
+        notes_dir.join("workflow_runbook.md"),
+        "# Deployment & Recovery Workflow\n\n\
+         1. Run WAL checksum verification on the local store\n\
+         2. Rebuild the Second Brain index and verify citations\n\
+         3. Export signed portable sync bundle\n\n\
+         Error: stale lock file detected\n\
+         Fix: remove stale lock and rerun WAL checksum verification\n",
+    )
+    .expect("write workflow_runbook.md");
+
+    // 2. Seed bilingual memories.
+    remember_many(
+        &paths,
+        vec![
+            RememberRequest {
+                content: "PanyaForge Agentic RAG enforces WAL checksum verification and adaptive budget packing.".to_string(),
+                title: Some("Beyond-Paper Groundedness Policy".to_string()),
+                kind: Some(MemoryKind::ProjectFact),
+                namespace: Some("default".to_string()),
+                tags: vec!["beyond-paper".to_string(), "rag".to_string()],
+                ..RememberRequest::default()
+            },
+            RememberRequest {
+                content: "ระบบสมองที่สองภาษาไทยรองรับการค้นหาหลายขั้นตอนและการตรวจสอบคำตอบพร้อมอ้างอิง".to_string(),
+                title: Some("นโยบายสมองที่สองภาษาไทย".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("default".to_string()),
+                tags: vec!["ภาษาไทย".to_string(), "verifier".to_string()],
+                ..RememberRequest::default()
+            },
+            RememberRequest {
+                content: "1. Run WAL checksum verification on the local store\n2. Rebuild the Second Brain index and verify citations\n3. Export signed portable sync bundle".to_string(),
+                title: Some("Standard Recovery Procedure".to_string()),
+                kind: Some(MemoryKind::Procedural),
+                namespace: Some("default".to_string()),
+                tags: vec!["workflow".to_string(), "sync-bundle".to_string()],
+                ..RememberRequest::default()
+            },
+        ],
+    )
+    .expect("seed bilingual memories for beyond-paper load test");
+
+    brain::sync_second_brain(
+        &paths,
+        &BrainIngestConfig {
+            namespace: "default".to_string(),
+            include_sessions: false,
+            include_memories: true,
+            include_ocr_asr: false,
+            paths: vec![notes_dir.to_string_lossy().to_string()],
+            ..BrainIngestConfig::default()
+        },
+    )
+    .expect("sync second brain before beyond-paper load test");
+
+    // 3. Seed bilingual blackboard entries.
+    brain::post_blackboard(
+        &paths,
+        brain::BlackboardPostRequest {
+            scope: Some("default".to_string()),
+            agent: Some("stress-seeder-en".to_string()),
+            kind: Some(brain::BlackboardKind::Finding),
+            title: "Beyond-Paper Verification Baseline".to_string(),
+            content: "Agentic RAG, adaptive budget packing, and WAL checksum verification are active.".to_string(),
+            tags: vec!["beyond-paper".to_string(), "rag".to_string()],
+            ttl_minutes: Some(240),
+        },
+    )
+    .expect("seed english blackboard entry");
+    brain::post_blackboard(
+        &paths,
+        brain::BlackboardPostRequest {
+            scope: Some("default".to_string()),
+            agent: Some("stress-seeder-th".to_string()),
+            kind: Some(brain::BlackboardKind::Warning),
+            title: "บันทึกกระดานดำภาษาไทย".to_string(),
+            content: "ตรวจสอบคำตอบภาษาไทยและอ้างอิงหลักฐานจากสมองที่สองก่อนส่งมอบทุกครั้ง".to_string(),
+            tags: vec!["ภาษาไทย".to_string(), "blackboard".to_string()],
+            ttl_minutes: Some(240),
+        },
+    )
+    .expect("seed thai blackboard entry");
+
+    // 4. Seed bilingual retrieval feedback events.
+    panyaforge::bridge::flywheel::log_retrieval_feedback(
+        &paths,
+        panyaforge::bridge::flywheel::LogFeedbackRequest {
+            kind: panyaforge::bridge::flywheel::FeedbackKind::UserCorrection,
+            query: "How does PanyaForge verify WAL checksums during storage commits?".to_string(),
+            namespace: Some("default".to_string()),
+            expected_answer: Some(
+                "WAL checksum verification runs deterministically on every storage commit."
+                    .to_string(),
+            ),
+            correct_chunk_ids: Vec::new(),
+            wrong_chunk_ids: Vec::new(),
+            bad_answer: Some("Checksums are skipped.".to_string()),
+            top_score: Some(0.31),
+            agent_id: Some("stress-seeder-en".to_string()),
+            note: Some("Seeded correction for beyond-paper load test".to_string()),
+        },
+    )
+    .expect("seed english retrieval feedback");
+    panyaforge::bridge::flywheel::log_retrieval_feedback(
+        &paths,
+        panyaforge::bridge::flywheel::LogFeedbackRequest {
+            kind: panyaforge::bridge::flywheel::FeedbackKind::LowConfidenceMiss,
+            query: "สมองที่สองภาษาไทยจัดการค้นหาหลายขั้นตอนและการตรวจสอบคำตอบอย่างไร".to_string(),
+            namespace: Some("default".to_string()),
+            expected_answer: Some(
+                "ระบบใช้ Agentic RAG และจัดงบโทเคนแบบปรับตัวพร้อมตรวจสอบหลักฐานอ้างอิง".to_string(),
+            ),
+            correct_chunk_ids: Vec::new(),
+            wrong_chunk_ids: Vec::new(),
+            bad_answer: None,
+            top_score: Some(0.19),
+            agent_id: Some("stress-seeder-th".to_string()),
+            note: Some("Seeded Thai retrieval miss".to_string()),
+        },
+    )
+    .expect("seed thai retrieval feedback");
+
+    let expected_overview = brain::brain_overview(&paths).expect("baseline brain overview");
+    assert!(expected_overview.memories_count >= 3);
+    assert!(expected_overview.documents_count >= 3);
+    assert!(expected_overview.rag_indexed_chunks > 0);
+
+    // 5. Boot live Axum server on ephemeral loopback port.
+    let app_state = Arc::new(AppState::new(paths));
+    let router = build_router(app_state, Arc::new(render_live_app));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback beyond-paper test server");
+    let addr = listener.local_addr().expect("read bound local addr");
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let base_url = format!("http://{addr}");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .expect("build loopback reqwest client");
+    let barrier = Arc::new(tokio::sync::Barrier::new(WORKERS));
+
+    // 6. Spawn 12 concurrent tasks firing requests simultaneously across all 7 endpoints.
+    let mut handles = Vec::with_capacity(WORKERS);
+    for worker_id in 0..WORKERS {
+        let client = client.clone();
+        let base_url = base_url.clone();
+        let barrier = Arc::clone(&barrier);
+
+        handles.push(tokio::spawn(async move {
+            let (query_text, verify_answer_text) = if worker_id % 2 == 0 {
+                (
+                    "PanyaForge Agentic RAG WAL checksum verification adaptive budget",
+                    "PanyaForge Agentic RAG enforces WAL checksum verification and adaptive budget packing [1].",
+                )
+            } else {
+                (
+                    "สมองที่สองภาษาไทย ค้นหาหลายขั้นตอน ตรวจสอบคำตอบ",
+                    "ระบบสมองที่สองภาษาไทยรองรับการค้นหาหลายขั้นตอนและการตรวจสอบคำตอบพร้อมอ้างอิง [1]",
+                )
+            };
+
+            // Release all 12 tasks simultaneously so every endpoint experiences concurrent contention.
+            barrier.wait().await;
+
+            for step in 0..7 {
+                match (worker_id + step) % 7 {
+                    0 => {
+                        let resp = client
+                            .get(format!("{base_url}/api/brain/beyond-paper/summary"))
+                            .send()
+                            .await
+                            .expect("GET /api/brain/beyond-paper/summary");
+                        assert_eq!(
+                            resp.status(),
+                            reqwest::StatusCode::OK,
+                            "worker {worker_id}: GET /api/brain/beyond-paper/summary must return 200 OK"
+                        );
+                        let body: Value = resp
+                            .json()
+                            .await
+                            .expect("parse beyond-paper/summary JSON");
+                        assert_eq!(body["ok"], Value::Bool(true), "summary body: {body}");
+                        let summary = body["summary"]
+                            .as_object()
+                            .expect("beyond-paper summary object");
+                        assert_eq!(
+                            summary.get("blackboard_open").and_then(Value::as_u64),
+                            Some(2),
+                            "worker {worker_id}: expected 2 open blackboard entries: {body}"
+                        );
+                        assert_eq!(
+                            summary.get("feedback_events").and_then(Value::as_u64),
+                            Some(2),
+                            "worker {worker_id}: expected 2 feedback events: {body}"
+                        );
+                        assert!(
+                            summary.contains_key("skills_count")
+                                && summary.contains_key("code_impact")
+                                && summary.contains_key("flywheel_cycles"),
+                            "worker {worker_id}: summary missing expected keys: {body}"
+                        );
+                    }
+                    1 => {
+                        let resp = client
+                            .post(format!("{base_url}/api/rag/agentic"))
+                            .json(&json!({
+                                "query": query_text,
+                                "top_k": 5,
+                                "max_hops": 2,
+                            }))
+                            .send()
+                            .await
+                            .expect("POST /api/rag/agentic");
+                        assert_eq!(
+                            resp.status(),
+                            reqwest::StatusCode::OK,
+                            "worker {worker_id}: POST /api/rag/agentic must return 200 OK"
+                        );
+                        let body: Value = resp.json().await.expect("parse /api/rag/agentic JSON");
+                        assert!(body.is_object(), "agentic response must be JSON object: {body}");
+                        assert!(
+                            !body["hits"]
+                                .as_array()
+                                .expect("agentic hits array")
+                                .is_empty(),
+                            "worker {worker_id}: expected non-empty agentic RAG hits: {body}"
+                        );
+                        assert!(
+                            !body["hops"]
+                                .as_array()
+                                .expect("agentic hops array")
+                                .is_empty(),
+                            "worker {worker_id}: expected non-empty agentic RAG hops: {body}"
+                        );
+                        assert!(
+                            !body["packed_context"]["text"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .is_empty(),
+                            "worker {worker_id}: expected non-empty agentic packed_context: {body}"
+                        );
+                    }
+                    2 => {
+                        let resp = client
+                            .post(format!("{base_url}/api/rag/budget-pack"))
+                            .json(&json!({
+                                "query": query_text,
+                                "token_budget": TOKEN_BUDGET,
+                                "profile": "balanced",
+                            }))
+                            .send()
+                            .await
+                            .expect("POST /api/rag/budget-pack");
+                        assert_eq!(
+                            resp.status(),
+                            reqwest::StatusCode::OK,
+                            "worker {worker_id}: POST /api/rag/budget-pack must return 200 OK"
+                        );
+                        let body: Value = resp
+                            .json()
+                            .await
+                            .expect("parse /api/rag/budget-pack JSON");
+                        assert_eq!(body["ok"], Value::Bool(true), "budget-pack body: {body}");
+                        let used = body["result"]["total_tokens_used"]
+                            .as_u64()
+                            .expect("budget-pack result.total_tokens_used");
+                        assert!(
+                            used <= TOKEN_BUDGET,
+                            "worker {worker_id}: total_tokens_used ({used}) exceeded budget ({TOKEN_BUDGET})"
+                        );
+                        assert_eq!(
+                            body["result"]["token_budget"].as_u64(),
+                            Some(TOKEN_BUDGET),
+                            "worker {worker_id}: unexpected budget-pack token_budget: {body}"
+                        );
+                    }
+                    3 => {
+                        let resp = client
+                            .post(format!("{base_url}/api/rag/verify-answer"))
+                            .json(&json!({
+                                "answer": verify_answer_text,
+                                "query": query_text,
+                            }))
+                            .send()
+                            .await
+                            .expect("POST /api/rag/verify-answer");
+                        assert_eq!(
+                            resp.status(),
+                            reqwest::StatusCode::OK,
+                            "worker {worker_id}: POST /api/rag/verify-answer must return 200 OK"
+                        );
+                        let body: Value = resp
+                            .json()
+                            .await
+                            .expect("parse /api/rag/verify-answer JSON");
+                        assert_eq!(body["ok"], Value::Bool(true), "verify-answer body: {body}");
+                        let report = &body["report"];
+                        assert!(
+                            report.is_object(),
+                            "worker {worker_id}: verify-answer missing report object: {body}"
+                        );
+                        assert!(
+                            !report["verdict"].as_str().unwrap_or_default().is_empty(),
+                            "worker {worker_id}: verify-answer verdict must be non-empty: {body}"
+                        );
+                        let score = report["groundedness_score"]
+                            .as_f64()
+                            .expect("verify-answer groundedness_score");
+                        assert!(
+                            (0.0..=1.0).contains(&score),
+                            "worker {worker_id}: groundedness_score ({score}) out of [0.0, 1.0]"
+                        );
+                    }
+                    4 => {
+                        let resp = client
+                            .get(format!("{base_url}/api/brain/workflows"))
+                            .send()
+                            .await
+                            .expect("GET /api/brain/workflows");
+                        assert_eq!(
+                            resp.status(),
+                            reqwest::StatusCode::OK,
+                            "worker {worker_id}: GET /api/brain/workflows must return 200 OK"
+                        );
+                        let body: Value = resp
+                            .json()
+                            .await
+                            .expect("parse /api/brain/workflows JSON");
+                        assert_eq!(body["ok"], Value::Bool(true), "workflows body: {body}");
+                        let report = &body["report"];
+                        assert!(
+                            report["workflows"].is_array()
+                                && report["error_fix_patterns"].is_array(),
+                            "worker {worker_id}: workflows report missing arrays: {body}"
+                        );
+                        assert!(
+                            !report["summary_en"].as_str().unwrap_or_default().is_empty()
+                                && !report["summary_th"].as_str().unwrap_or_default().is_empty(),
+                            "worker {worker_id}: workflows report missing bilingual summaries: {body}"
+                        );
+                    }
+                    5 => {
+                        let resp = client
+                            .get(format!("{base_url}/api/brain/knowledge-gaps"))
+                            .send()
+                            .await
+                            .expect("GET /api/brain/knowledge-gaps");
+                        assert_eq!(
+                            resp.status(),
+                            reqwest::StatusCode::OK,
+                            "worker {worker_id}: GET /api/brain/knowledge-gaps must return 200 OK"
+                        );
+                        let body: Value = resp
+                            .json()
+                            .await
+                            .expect("parse /api/brain/knowledge-gaps JSON");
+                        assert_eq!(body["ok"], Value::Bool(true), "knowledge-gaps body: {body}");
+                        let report = &body["report"];
+                        let total_gaps = report["total_gaps"]
+                            .as_u64()
+                            .expect("knowledge-gaps report.total_gaps");
+                        let gaps = report["gaps"]
+                            .as_array()
+                            .expect("knowledge-gaps report.gaps array");
+                        assert!(
+                            usize::try_from(total_gaps).expect("total_gaps fits in usize")
+                                >= gaps.len(),
+                            "worker {worker_id}: total_gaps ({total_gaps}) < gaps.len() ({})",
+                            gaps.len()
+                        );
+                        assert!(
+                            !report["summary_en"].as_str().unwrap_or_default().is_empty()
+                                && !report["summary_th"].as_str().unwrap_or_default().is_empty(),
+                            "worker {worker_id}: knowledge-gaps report missing bilingual summaries: {body}"
+                        );
+                    }
+                    6 => {
+                        let resp = client
+                            .post(format!("{base_url}/api/brain/sync-bundle/export"))
+                            .json(&json!({}))
+                            .send()
+                            .await
+                            .expect("POST /api/brain/sync-bundle/export");
+                        assert_eq!(
+                            resp.status(),
+                            reqwest::StatusCode::OK,
+                            "worker {worker_id}: POST /api/brain/sync-bundle/export must return 200 OK"
+                        );
+                        let body: Value = resp
+                            .json()
+                            .await
+                            .expect("parse /api/brain/sync-bundle/export JSON");
+                        assert_eq!(body["ok"], Value::Bool(true), "sync-bundle body: {body}");
+                        let bundle = &body["bundle"];
+                        let sha = bundle["sha256"]
+                            .as_str()
+                            .expect("sync-bundle export bundle.sha256");
+                        assert!(
+                            sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()),
+                            "worker {worker_id}: invalid 64-hex bundle sha256: {sha:?}"
+                        );
+                        assert!(
+                            bundle["memories"]
+                                .as_array()
+                                .expect("sync-bundle memories array")
+                                .len()
+                                >= 3,
+                            "worker {worker_id}: expected >= 3 exported memories: {body}"
+                        );
+                        assert!(
+                            bundle["blackboard"]
+                                .as_array()
+                                .expect("sync-bundle blackboard array")
+                                .len()
+                                >= 2,
+                            "worker {worker_id}: expected >= 2 exported blackboard entries: {body}"
+                        );
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        }));
+    }
+
+    let join_all_res = tokio::time::timeout(Duration::from_secs(45), async {
+        for handle in handles {
+            handle
+                .await
+                .expect("concurrent beyond-paper worker task panicked under load");
+        }
+    })
+    .await;
+    assert!(
+        join_all_res.is_ok(),
+        "12 concurrent Beyond-Paper endpoint tasks timed out (possible deadlock)"
+    );
+
+    // Final sanity check confirming server responsiveness and consistent summary counts after load.
+    let final_summary_resp = client
+        .get(format!("{base_url}/api/brain/beyond-paper/summary"))
+        .send()
+        .await
+        .expect("final GET /api/brain/beyond-paper/summary");
+    assert_eq!(final_summary_resp.status(), reqwest::StatusCode::OK);
+    let final_summary: Value = final_summary_resp
+        .json()
+        .await
+        .expect("parse final beyond-paper summary JSON");
+    assert_eq!(final_summary["ok"], Value::Bool(true));
+    assert_eq!(
+        final_summary["summary"]["blackboard_open"].as_u64(),
+        Some(2)
+    );
+    assert_eq!(
+        final_summary["summary"]["feedback_events"].as_u64(),
+        Some(2)
+    );
+
+    server.abort();
+}

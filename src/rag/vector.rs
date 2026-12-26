@@ -2708,4 +2708,378 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn test_vector_scale_1000_chunks_int8_quantized_upsert_and_evict_parity() {
+        let domains = [
+            (
+                "Rust Hybrid RAG",
+                "ระบบค้นหาข้อมูลแบบ Hybrid RAG ผสมผสาน BM25 และ dense vector embeddings ในภาษา Rust สำหรับคลังความรู้",
+            ),
+            (
+                "MLX Apple Silicon LoRA",
+                "คู่มือ fine-tune โมเดลภาษาไทยด้วย MLX LoRA และ QLoRA บนเครื่อง Mac Apple Silicon unified memory",
+            ),
+            (
+                "Thai Culinary Guide",
+                "สูตรอาหารไทยต้นตำรับ ต้มยำกุ้งน้ำข้น ผัดกะเพราหมูสับไข่ดาวกรอบ ใบมะกรูด ตะไคร้ และพริกขี้หนู",
+            ),
+            (
+                "Kubernetes DevOps",
+                "การจัดการคลัสเตอร์ Kubernetes pod autoscaling rolling deployment Helm charts และ Prometheus observability",
+            ),
+            (
+                "Thai Tax & Finance",
+                "คู่มือภาษีมูลค่าเพิ่ม VAT 7% งบการเงิน งบดุล กระแสเงินสด และวางแผนบัญชีนิติบุคคลในประเทศไทย",
+            ),
+        ];
+
+        let mut initial_chunks = Vec::with_capacity(1_000);
+        for i in 0..1_000_usize {
+            let id = format!("chunk-{i:04}");
+            let (domain_title, domain_body) = domains[i % domains.len()];
+            let extra = match i {
+                0 => " anchor_untouched_rust_rag_0000 คลังความรู้หลักระบบเวกเตอร์ไม่เปลี่ยนแปลง",
+                120 => " evicted_sentinel_omega_0120 เอกสารเก่าที่ถูกถอดถอนถาวร",
+                247 => " evicted_sentinel_sigma_0247 บันทึกโบราณที่ถูกลบออกแล้ว",
+                350 => " legacy_before_update_0350 เนื้อหาเวอร์ชันเดิมก่อนปรับปรุง",
+                399 => " legacy_single_update_0399 บันทึกเดิมก่อนแทนที่ด้วยข้อมูลใหม่",
+                700..=704 => " oceanographic_sonar_reef ปะการังน้ำลึกและโซนาร์สำรวจสมุทรศาสตร์",
+                _ => "",
+            };
+            let title = format!("{domain_title} #{i:04}");
+            let text = format!("{domain_body} section-{} record-{i:04}{extra}", i / 25);
+            initial_chunks.push(make_chunk(&id, &title, &text));
+        }
+
+        let mut incremental = VectorIndex::build_local(&initial_chunks, 256);
+        assert_eq!(incremental.len(), 1_000);
+        assert_eq!(incremental.dim(), 256);
+        assert_eq!(incremental.provider(), LOCAL_PROVIDER);
+
+        let initial_health = incremental.health();
+        assert_eq!(initial_health.count, 1_000);
+        assert_eq!(initial_health.zero_vectors, 0);
+        assert!(initial_health.mean_l2_norm.is_finite());
+        assert!((initial_health.mean_l2_norm - 1.0).abs() < 1e-4);
+
+        // Snapshot untouched and pre-update vectors for post-mutation verification.
+        let snap_0000 = incremental
+            .vector_for("chunk-0000")
+            .expect("chunk-0000 exists")
+            .to_vec();
+        let snap_0500 = incremental
+            .vector_for("chunk-0500")
+            .expect("chunk-0500 exists")
+            .to_vec();
+        let snap_0999 = incremental
+            .vector_for("chunk-0999")
+            .expect("chunk-0999 exists")
+            .to_vec();
+        let prev_0350 = incremental
+            .vector_for("chunk-0350")
+            .expect("chunk-0350 exists")
+            .to_vec();
+        let prev_0399 = incremental
+            .vector_for("chunk-0399")
+            .expect("chunk-0399 exists")
+            .to_vec();
+
+        // Evict 150 chunks (145 via upsert_local_chunks + 5 via remove_chunk),
+        // update 100 chunks in-place (99 via upsert_local_chunks + 1 via upsert_local),
+        // and add 150 brand-new bilingual chunks (final size stays 1,000).
+        let evicted_ids: HashSet<String> = (100..250_usize)
+            .map(|i| format!("chunk-{i:04}"))
+            .collect();
+        let mut bulk_removed: HashSet<String> = (100..245_usize)
+            .map(|i| format!("chunk-{i:04}"))
+            .collect();
+        bulk_removed.insert("chunk-nonexistent-a".to_string());
+        bulk_removed.insert("chunk-nonexistent-b".to_string());
+
+        let mut bulk_upserted = Vec::with_capacity(249);
+        for i in 300..399_usize {
+            let id = format!("chunk-{i:04}");
+            let (title, text) = if i == 350 {
+                (
+                    "Updated Quantum Vector Pipeline #0350".to_string(),
+                    "quantum_updated_beacon_alpha ระบบค้นหาควอนตัมเวกเตอร์อัปเดตใหม่ล่าสุดสำหรับองค์กร enterprise semantic indexing"
+                        .to_string(),
+                )
+            } else {
+                let (domain_title, domain_body) = domains[(i + 2) % domains.len()];
+                (
+                    format!("Updated {domain_title} #{i:04}"),
+                    format!(
+                        "{domain_body} revised_v2 อัปเดตเนื้อหาใหม่รอบที่สอง batch-{} record-{i:04}",
+                        i / 20
+                    ),
+                )
+            };
+            bulk_upserted.push(make_chunk(&id, &title, &text));
+        }
+
+        for i in 1_000..1_150_usize {
+            let id = format!("chunk-{i:04}");
+            let (title, text) = if i == 1_042 {
+                (
+                    "Fresh Bilingual Foundry Guide #1042".to_string(),
+                    "panyaforge_fresh_beacon_zeta สถาปัตยกรรมโรงงานปัญญาสำหรับการค้นหาเวกเตอร์แบบ Int8 quantization"
+                        .to_string(),
+                )
+            } else {
+                let (domain_title, domain_body) = domains[i % domains.len()];
+                let cluster_tag = if (1_100..=1_104).contains(&i) {
+                    " solar_microgrid_inverter ระบบไมโครกริดพลังงานแสงอาทิตย์และอินเวอร์เตอร์"
+                } else {
+                    ""
+                };
+                (
+                    format!("New {domain_title} #{i:04}"),
+                    format!(
+                        "{domain_body} fresh_ingest ข้อมูลนำเข้าใหม่ batch-{} record-{i:04}{cluster_tag}",
+                        i / 25
+                    ),
+                )
+            };
+            bulk_upserted.push(make_chunk(&id, &title, &text));
+        }
+
+        let touched = incremental.upsert_local_chunks(&bulk_removed, &bulk_upserted);
+        // 145 bulk removals + 99 superseded + 249 inserted (99 updated + 150 new) = 493.
+        assert_eq!(touched, 493);
+
+        for i in 245..250_usize {
+            let id = format!("chunk-{i:04}");
+            assert!(incremental.remove_chunk(&id));
+            assert!(!incremental.remove_chunk(&id));
+        }
+
+        let updated_399 = make_chunk(
+            "chunk-0399",
+            "Updated Single GraphRAG Sync #0399",
+            "single_upsert_beacon_delta ระบบซิงค์กราฟความรู้ภาษาไทยเวอร์ชันใหม่บน Rust vector engine",
+        );
+        incremental.upsert_local(&updated_399);
+
+        assert_eq!(incremental.len(), 1_000);
+        assert_eq!(incremental.dim(), 256);
+        assert_eq!(incremental.provider(), LOCAL_PROVIDER);
+
+        // Untouched chunks must remain bit-for-bit identical; updated chunks must change.
+        assert_eq!(incremental.vector_for("chunk-0000"), Some(snap_0000.as_slice()));
+        assert_eq!(incremental.vector_for("chunk-0500"), Some(snap_0500.as_slice()));
+        assert_eq!(incremental.vector_for("chunk-0999"), Some(snap_0999.as_slice()));
+        assert_ne!(incremental.vector_for("chunk-0350"), Some(prev_0350.as_slice()));
+        assert_ne!(incremental.vector_for("chunk-0399"), Some(prev_0399.as_slice()));
+
+        // Every evicted chunk must be completely absent from the f32 index.
+        for evicted_id in &evicted_ids {
+            assert!(
+                incremental.vector_for(evicted_id).is_none(),
+                "evicted chunk {evicted_id} must not remain in f32 index"
+            );
+        }
+
+        // Ground-truth full rebuild from the exact final 1,000 chunks.
+        let mut expected_final_chunks = Vec::with_capacity(1_000);
+        for (i, chunk) in initial_chunks.iter().enumerate() {
+            if (100..250).contains(&i) || (300..400).contains(&i) {
+                continue;
+            }
+            expected_final_chunks.push(chunk.clone());
+        }
+        expected_final_chunks.extend(bulk_upserted);
+        expected_final_chunks.push(updated_399);
+        assert_eq!(expected_final_chunks.len(), 1_000);
+
+        let full = VectorIndex::build_local(&expected_final_chunks, 256);
+        assert_eq!(incremental.len(), full.len());
+        for chunk in &expected_final_chunks {
+            assert_eq!(
+                incremental.vector_for(&chunk.id),
+                full.vector_for(&chunk.id),
+                "f32 vector drift on {}",
+                chunk.id
+            );
+        }
+
+        // Quantize both incremental and full-rebuild indices to Int8 and verify bit-for-bit parity.
+        let q_inc = incremental.to_quantized_i8();
+        let q_full = full.to_quantized_i8();
+        assert_eq!(q_inc.dim, 256);
+        assert_eq!(q_inc.provider, LOCAL_PROVIDER);
+        assert_eq!(q_inc.ids.len(), 1_000);
+        assert_eq!(q_inc.vectors.len(), 1_000);
+        assert_eq!(q_inc.ids, q_full.ids);
+        assert_eq!(q_inc.vectors, q_full.vectors);
+        assert!(
+            q_inc.ids.iter().all(|id| !evicted_ids.contains(id)),
+            "quantized index must contain zero evicted chunk IDs"
+        );
+
+        // Verify Int8 memory savings at 1,000-chunk scale.
+        let f32_health = incremental.health();
+        assert_eq!(f32_health.count, 1_000);
+        assert_eq!(f32_health.zero_vectors, 0);
+        assert!(f32_health.mean_l2_norm.is_finite());
+        let i8_ram = q_inc.approx_ram_bytes();
+        let ram_ratio = (f32_health.approx_ram_bytes as f64) / (i8_ram as f64);
+        assert!(
+            ram_ratio > 3.0,
+            "expected >3.0x RAM reduction at 1,000 chunks (dim=256), got {ram_ratio:.2}x"
+        );
+
+        // Verify updated chunk aligns strongly with new content and not stale legacy text.
+        let vec_0350 = incremental
+            .vector_for("chunk-0350")
+            .expect("chunk-0350 exists");
+        let new_q_0350 = embed_local_hash(
+            "quantum_updated_beacon_alpha ระบบค้นหาควอนตัมเวกเตอร์อัปเดตใหม่ล่าสุด",
+            256,
+        );
+        let old_q_0350 = embed_local_hash(
+            "legacy_before_update_0350 เนื้อหาเวอร์ชันเดิมก่อนปรับปรุง",
+            256,
+        );
+        assert!(
+            cosine_similarity(vec_0350, &new_q_0350)
+                > cosine_similarity(vec_0350, &old_q_0350) + 0.3
+        );
+
+        // Search parity suite across untouched, updated, newly added, cluster, and evicted-beacon queries.
+        let anchored_queries = [
+            (
+                "anchor_untouched_rust_rag_0000 คลังความรู้หลักระบบเวกเตอร์ไม่เปลี่ยนแปลง",
+                Some("chunk-0000"),
+            ),
+            (
+                "quantum_updated_beacon_alpha ระบบค้นหาควอนตัมเวกเตอร์อัปเดตใหม่ล่าสุด",
+                Some("chunk-0350"),
+            ),
+            (
+                "single_upsert_beacon_delta ระบบซิงค์กราฟความรู้ภาษาไทยเวอร์ชันใหม่",
+                Some("chunk-0399"),
+            ),
+            (
+                "panyaforge_fresh_beacon_zeta สถาปัตยกรรมโรงงานปัญญา Int8 quantization",
+                Some("chunk-1042"),
+            ),
+            (
+                "evicted_sentinel_omega_0120 เอกสารเก่าที่ถูกถอดถอนถาวร",
+                None,
+            ),
+            (
+                "evicted_sentinel_sigma_0247 บันทึกโบราณที่ถูกลบออกแล้ว",
+                None,
+            ),
+            (
+                "oceanographic_sonar_reef ปะการังน้ำลึกและโซนาร์สำรวจสมุทรศาสตร์",
+                None,
+            ),
+            (
+                "solar_microgrid_inverter ระบบไมโครกริดพลังงานแสงอาทิตย์และอินเวอร์เตอร์",
+                None,
+            ),
+        ];
+
+        for (query, expected_top1) in anchored_queries {
+            let f32_inc = incremental.search_text_local(query, 20);
+            let f32_full = full.search_text_local(query, 20);
+            let q_inc_hits = q_inc.search_text_local(query, 20);
+            let q_full_hits = q_full.search_text_local(query, 20);
+
+            assert_eq!(f32_inc.len(), 20);
+            assert_eq!(f32_full.len(), 20);
+            assert_eq!(q_inc_hits.len(), 20);
+            assert_eq!(q_full_hits.len(), 20);
+
+            // Exact parity between incremental and full rebuild for both f32 and Int8.
+            for ((inc_id, inc_score), (full_id, full_score)) in
+                f32_inc.iter().zip(f32_full.iter())
+            {
+                assert_eq!(inc_id, full_id);
+                assert!((inc_score - full_score).abs() < 1e-12);
+            }
+            for ((inc_id, inc_score), (full_id, full_score)) in
+                q_inc_hits.iter().zip(q_full_hits.iter())
+            {
+                assert_eq!(inc_id, full_id);
+                assert!((inc_score - full_score).abs() < 1e-12);
+            }
+
+            // Finite, bounded, descending scores with zero duplicates and zero evicted IDs.
+            for hits in [&f32_inc, &q_inc_hits] {
+                assert!(hits.windows(2).all(|w| w[0].1 >= w[1].1));
+                let mut seen = HashSet::with_capacity(hits.len());
+                for (id, score) in hits {
+                    assert!(score.is_finite(), "non-finite score for {id} on {query:?}");
+                    assert!(
+                        (-1.0..=1.0).contains(score),
+                        "out-of-range cosine score {score} for {id}"
+                    );
+                    assert!(
+                        !evicted_ids.contains(id),
+                        "stale evicted chunk {id} leaked into search results for {query:?}"
+                    );
+                    assert!(seen.insert(id.as_str()), "duplicate hit {id} for {query:?}");
+                }
+            }
+
+            // Quantized scores must stay within 0.03 of exact f32 cosine for every returned hit.
+            let query_vec = embed_local_hash(query, 256);
+            for (id, q_score) in &q_inc_hits {
+                let stored = incremental
+                    .vector_for(id)
+                    .expect("returned quantized hit must exist in f32 index");
+                let exact_score = cosine_similarity(&query_vec, stored);
+                assert!(
+                    (exact_score - q_score).abs() < 0.03,
+                    "Int8 score drift too high for {id} on {query:?}: exact={exact_score}, i8={q_score}"
+                );
+            }
+
+            if let Some(target_id) = expected_top1 {
+                assert_eq!(f32_inc[0].0, target_id, "f32 top-1 mismatch for {query:?}");
+                assert_eq!(q_inc_hits[0].0, target_id, "Int8 top-1 mismatch for {query:?}");
+                assert!((f32_inc[0].1 - q_inc_hits[0].1).abs() < 0.03);
+            }
+        }
+
+        // Verify top-5 cluster recall parity (100% overlap) on both untouched and newly added clusters.
+        for (cluster_query, expected_members) in [
+            (
+                "oceanographic_sonar_reef ปะการังน้ำลึกและโซนาร์สำรวจสมุทรศาสตร์",
+                ["chunk-0700", "chunk-0701", "chunk-0702", "chunk-0703", "chunk-0704"],
+            ),
+            (
+                "solar_microgrid_inverter ระบบไมโครกริดพลังงานแสงอาทิตย์และอินเวอร์เตอร์",
+                ["chunk-1100", "chunk-1101", "chunk-1102", "chunk-1103", "chunk-1104"],
+            ),
+        ] {
+            let f32_top5: HashSet<String> = incremental
+                .search_text_local(cluster_query, 5)
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect();
+            let i8_top5: HashSet<String> = q_inc
+                .search_text_local(cluster_query, 5)
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect();
+            assert_eq!(f32_top5.len(), 5);
+            assert_eq!(i8_top5.len(), 5);
+            for id in expected_members {
+                assert!(f32_top5.contains(id));
+                assert!(i8_top5.contains(id));
+            }
+        }
+
+        // Semantic neighbor lookup also stays finite and returns zero evicted IDs.
+        let neighbors = incremental.similar_chunks("chunk-0000", 20, -1.0);
+        assert_eq!(neighbors.len(), 20);
+        assert!(neighbors
+            .iter()
+            .all(|(id, score)| score.is_finite() && !evicted_ids.contains(id)));
+    }
 }

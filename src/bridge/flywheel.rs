@@ -1901,4 +1901,379 @@ mod tests {
         assert!(mined.dpo_pairs.len() >= 4);
         assert!(mined.sft_samples.len() >= 4);
     }
+
+    #[test]
+    fn test_flywheel_bounded_caps_and_large_batch_mining_deterministic() {
+        let batch_size: usize = 100;
+
+        // 1. Bounded cap trimming: small cap + MAX_FEEDBACK_EVENTS + MAX_LEDGER_ENTRIES.
+        let cap_dir = tempdir().unwrap();
+        let cap_paths = test_paths(&cap_dir);
+        let cap_scopes = ["work".to_string()];
+
+        // 1a. Small bounded test batch trims oldest entries cleanly via append_jsonl_capped.
+        let small_cap_path = cap_paths.evals.join("bounded_cap_test.jsonl");
+        for i in 0..12usize {
+            let ev = RetrievalFeedbackEvent {
+                id: format!("fb-cap-{i:02}"),
+                timestamp: format!("2026-01-01T00:00:{i:02}Z"),
+                kind: FeedbackKind::LowConfidenceMiss,
+                query: format!("bounded query {i}"),
+                namespace: "work".to_string(),
+                expected_answer: None,
+                correct_chunk_ids: Vec::new(),
+                wrong_chunk_ids: Vec::new(),
+                bad_answer: None,
+                top_score: Some(0.5),
+                agent_id: None,
+                note: None,
+            };
+            append_jsonl_capped(&small_cap_path, &ev, 5).unwrap();
+        }
+        let retained_small: Vec<RetrievalFeedbackEvent> = load_jsonl_lossy(&small_cap_path);
+        let retained_small_ids: Vec<&str> = retained_small.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(
+            retained_small_ids,
+            ["fb-cap-07", "fb-cap-08", "fb-cap-09", "fb-cap-10", "fb-cap-11"]
+        );
+
+        // 1b. Logging beyond MAX_FEEDBACK_EVENTS trims oldest events cleanly.
+        let seeded_feedback: Vec<RetrievalFeedbackEvent> = (0..MAX_FEEDBACK_EVENTS)
+            .map(|i| {
+                let total_mins = i / 60;
+                let hours = total_mins / 60;
+                let mins = total_mins % 60;
+                let secs = i % 60;
+                RetrievalFeedbackEvent {
+                    id: format!("fb-seed-{i:04}"),
+                    timestamp: format!("2026-01-01T{hours:02}:{mins:02}:{secs:02}Z"),
+                    kind: FeedbackKind::PositiveSignal,
+                    query: format!("seeded feedback query {i}"),
+                    namespace: "work".to_string(),
+                    expected_answer: None,
+                    correct_chunk_ids: Vec::new(),
+                    wrong_chunk_ids: Vec::new(),
+                    bad_answer: None,
+                    top_score: Some(0.8),
+                    agent_id: None,
+                    note: None,
+                }
+            })
+            .collect();
+        write_jsonl_atomic(&feedback_file(&cap_paths), &seeded_feedback).unwrap();
+
+        let mut appended_ids = Vec::new();
+        for i in 0..4usize {
+            let ev = log_retrieval_feedback_scoped(
+                &cap_paths,
+                LogFeedbackRequest {
+                    kind: FeedbackKind::UserCorrection,
+                    query: format!("overflow feedback query {i}"),
+                    namespace: Some("work".to_string()),
+                    expected_answer: Some(format!("corrected answer {i}")),
+                    correct_chunk_ids: Vec::new(),
+                    wrong_chunk_ids: Vec::new(),
+                    bad_answer: Some(format!("bad answer {i}")),
+                    top_score: Some(0.4),
+                    agent_id: Some("cap-test".to_string()),
+                    note: None,
+                },
+                Some(&cap_scopes),
+            )
+            .unwrap();
+            appended_ids.push(ev.id);
+        }
+
+        let stored_feedback: Vec<RetrievalFeedbackEvent> =
+            load_jsonl_lossy(&feedback_file(&cap_paths));
+        assert_eq!(stored_feedback.len(), MAX_FEEDBACK_EVENTS);
+        assert_eq!(flywheel_counts(&cap_paths).0, MAX_FEEDBACK_EVENTS);
+        assert_eq!(stored_feedback[0].id, "fb-seed-0004");
+        assert!(stored_feedback.iter().all(|ev| !matches!(
+            ev.id.as_str(),
+            "fb-seed-0000" | "fb-seed-0001" | "fb-seed-0002" | "fb-seed-0003"
+        )));
+        let tail_ids: Vec<&str> = stored_feedback[MAX_FEEDBACK_EVENTS - 4..]
+            .iter()
+            .map(|ev| ev.id.as_str())
+            .collect();
+        let expected_tail_ids: Vec<&str> = appended_ids.iter().map(String::as_str).collect();
+        assert_eq!(tail_ids, expected_tail_ids);
+
+        // 1c. Appending beyond MAX_LEDGER_ENTRIES trims oldest ledger entries cleanly.
+        let seeded_ledger: Vec<FlywheelLedgerEntry> = (0..MAX_LEDGER_ENTRIES)
+            .map(|i| {
+                let mins = i / 60;
+                let secs = i % 60;
+                FlywheelLedgerEntry {
+                    cycle_id: format!("fw-seed-{i:03}"),
+                    timestamp: format!("2026-01-01T00:{mins:02}:{secs:02}Z"),
+                    namespace: Some("work".to_string()),
+                    feedback_count: 1,
+                    triplets_mined: 1,
+                    dpo_pairs_mined: 1,
+                    sft_samples_mined: 1,
+                    baseline_mode: RetrievalMode::Hybrid.as_str().to_string(),
+                    candidate_mode: "agentic_reranked".to_string(),
+                    baseline_overall_score: 0.7,
+                    candidate_overall_score: 0.75,
+                    score_delta: 0.05,
+                    regression_gate_passed: true,
+                    recommended_action: "promote_and_finetune".to_string(),
+                    dataset_files: Vec::new(),
+                    dry_run: false,
+                }
+            })
+            .collect();
+        write_jsonl_atomic(&ledger_file(&cap_paths), &seeded_ledger).unwrap();
+
+        for i in 0..3usize {
+            let entry = FlywheelLedgerEntry {
+                cycle_id: format!("fw-extra-{i:03}"),
+                timestamp: format!("2026-02-01T00:00:{i:02}Z"),
+                namespace: Some("work".to_string()),
+                feedback_count: 2,
+                triplets_mined: 2,
+                dpo_pairs_mined: 2,
+                sft_samples_mined: 2,
+                baseline_mode: RetrievalMode::Hybrid.as_str().to_string(),
+                candidate_mode: "agentic_reranked".to_string(),
+                baseline_overall_score: 0.72,
+                candidate_overall_score: 0.78,
+                score_delta: 0.06,
+                regression_gate_passed: true,
+                recommended_action: "promote_and_finetune".to_string(),
+                dataset_files: Vec::new(),
+                dry_run: false,
+            };
+            append_jsonl_capped(&ledger_file(&cap_paths), &entry, MAX_LEDGER_ENTRIES).unwrap();
+        }
+
+        let stored_ledger: Vec<FlywheelLedgerEntry> = load_jsonl_lossy(&ledger_file(&cap_paths));
+        assert_eq!(stored_ledger.len(), MAX_LEDGER_ENTRIES);
+        assert_eq!(flywheel_counts(&cap_paths).1, MAX_LEDGER_ENTRIES);
+        assert_eq!(stored_ledger[0].cycle_id, "fw-seed-003");
+        let ledger_tail: Vec<&str> = stored_ledger[MAX_LEDGER_ENTRIES - 3..]
+            .iter()
+            .map(|e| e.cycle_id.as_str())
+            .collect();
+        assert_eq!(
+            ledger_tail,
+            ["fw-extra-000", "fw-extra-001", "fw-extra-002"]
+        );
+
+        let newest_ledger =
+            list_flywheel_ledger_scoped(&cap_paths, 4, Some(&cap_scopes)).unwrap();
+        let newest_ledger_ids: Vec<&str> =
+            newest_ledger.iter().map(|e| e.cycle_id.as_str()).collect();
+        assert_eq!(
+            newest_ledger_ids,
+            ["fw-extra-002", "fw-extra-001", "fw-extra-000", "fw-seed-199"]
+        );
+
+        // 2. Large-batch mining: 100 feedback events, bounded output, deterministic exports,
+        //    100% valid JSONL lines, and zero leaked secrets.
+        let batch_dir = tempdir().unwrap();
+        let batch_paths = test_paths(&batch_dir);
+        let eng_scopes = ["engineering".to_string()];
+
+        let leaked_openai = "sk-proj-abcdefghijklmnopqrstuvwxyz123456";
+        let leaked_gh = "ghp_abcdefghijklmnopqrstuvwxyz1234567890";
+        let leaked_db = "postgres://admin:supersecretpw@db.internal:5432/app";
+
+        let chunks = [
+            make_chunk(
+                "eng#c0",
+                "doc-rotation",
+                "engineering",
+                "Key Rotation Runbook",
+                &format!(
+                    "Rotate staging credentials every 30 days using vault CLI and never store {leaked_openai}."
+                ),
+            ),
+            make_chunk(
+                "eng#c1",
+                "doc-wal",
+                "engineering",
+                "SQLite WAL Mode",
+                &format!(
+                    "SQLite WAL mode supports concurrent readers with one writer and revokes {leaked_gh}."
+                ),
+            ),
+            make_chunk(
+                "eng#c2",
+                "doc-tokio",
+                "engineering",
+                "Tokio Scheduler",
+                "Tokio worker threads multiplex async tasks with bounded channels.",
+            ),
+            make_chunk(
+                "secret#c0",
+                "doc-secret",
+                "secret",
+                "Confidential Payroll",
+                &format!("Confidential payroll DSN {leaked_db}."),
+            ),
+        ];
+        write_test_chunks(&batch_paths, &chunks);
+
+        for i in 0..batch_size {
+            let req = match i % 4 {
+                0 => LogFeedbackRequest {
+                    kind: FeedbackKind::LowConfidenceMiss,
+                    query: format!("Batch {i}: how often to rotate {leaked_openai} in staging?"),
+                    namespace: Some("engineering".to_string()),
+                    expected_answer: Some(format!(
+                        "Batch {i}: rotate staging credentials every 30 days via vault CLI."
+                    )),
+                    correct_chunk_ids: vec!["eng#c0".to_string()],
+                    wrong_chunk_ids: vec!["eng#c2".to_string()],
+                    bad_answer: Some(format!("Batch {i}: keep static credentials indefinitely.")),
+                    top_score: Some(0.45),
+                    agent_id: Some("batch-agent".to_string()),
+                    note: Some(format!("Batch {i}: observed {leaked_openai}")),
+                },
+                1 => LogFeedbackRequest {
+                    kind: FeedbackKind::UserCorrection,
+                    query: format!("Batch {i}: how does SQLite WAL handle concurrent readers?"),
+                    namespace: Some("engineering".to_string()),
+                    expected_answer: Some(format!(
+                        "Batch {i}: SQLite WAL supports concurrent readers and revoke {leaked_gh}."
+                    )),
+                    correct_chunk_ids: vec!["eng#c1".to_string()],
+                    wrong_chunk_ids: vec!["secret#c0".to_string(), "eng#c2".to_string()],
+                    bad_answer: Some(format!(
+                        "Batch {i}: SQLite blocks all readers on {leaked_db}."
+                    )),
+                    top_score: Some(0.45),
+                    agent_id: Some("batch-agent".to_string()),
+                    note: Some(format!("Batch {i}: correction note {leaked_db}")),
+                },
+                2 => LogFeedbackRequest {
+                    kind: FeedbackKind::WrongCitation,
+                    query: format!("Batch {i}: which runbook documents staging credential rotation?"),
+                    namespace: Some("engineering".to_string()),
+                    expected_answer: Some(format!(
+                        "Batch {i}: cite the Key Rotation Runbook for 30-day rotation."
+                    )),
+                    correct_chunk_ids: vec!["eng#c0".to_string()],
+                    wrong_chunk_ids: vec!["eng#c1".to_string()],
+                    bad_answer: Some(format!("Batch {i}: cite the SQLite WAL page instead.")),
+                    top_score: Some(0.45),
+                    agent_id: Some("batch-agent".to_string()),
+                    note: None,
+                },
+                _ => LogFeedbackRequest {
+                    kind: FeedbackKind::PositiveSignal,
+                    query: format!("Batch {i}: verify SQLite WAL concurrent reader behavior."),
+                    namespace: Some("engineering".to_string()),
+                    expected_answer: Some(format!(
+                        "Batch {i}: verified SQLite WAL allows concurrent readers."
+                    )),
+                    correct_chunk_ids: vec!["eng#c1".to_string()],
+                    wrong_chunk_ids: Vec::new(),
+                    bad_answer: None,
+                    top_score: Some(0.45),
+                    agent_id: Some("batch-agent".to_string()),
+                    note: None,
+                },
+            };
+
+            log_retrieval_feedback_scoped(&batch_paths, req, Some(&eng_scopes)).unwrap();
+        }
+
+        assert_eq!(flywheel_counts(&batch_paths).0, batch_size);
+
+        let mined_first = mine_hard_negatives_scoped(
+            &batch_paths,
+            Some("engineering"),
+            true,
+            Some(&eng_scopes),
+        )
+        .unwrap();
+        assert_eq!(mined_first.feedback_scanned, batch_size);
+        assert!((75..=batch_size).contains(&mined_first.triplets.len()));
+        assert_eq!(mined_first.dpo_pairs.len(), 75);
+        assert_eq!(mined_first.sft_samples.len(), batch_size);
+        assert_eq!(mined_first.written_files.len(), 3);
+
+        let read_exports = |files: &[String]| -> Vec<String> {
+            files
+                .iter()
+                .map(|path| fs::read_to_string(path).unwrap())
+                .collect()
+        };
+        let first_exports = read_exports(&mined_first.written_files);
+
+        let mined_second = mine_hard_negatives_scoped(
+            &batch_paths,
+            Some("engineering"),
+            true,
+            Some(&eng_scopes),
+        )
+        .unwrap();
+        assert_eq!(mined_second.feedback_scanned, mined_first.feedback_scanned);
+        assert_eq!(mined_second.triplets.len(), mined_first.triplets.len());
+        assert_eq!(mined_second.dpo_pairs.len(), mined_first.dpo_pairs.len());
+        assert_eq!(
+            mined_second.sft_samples.len(),
+            mined_first.sft_samples.len()
+        );
+        assert_eq!(mined_second.written_files, mined_first.written_files);
+
+        let second_exports = read_exports(&mined_second.written_files);
+        assert_eq!(first_exports, second_exports);
+
+        let expected_counts = [
+            mined_first.triplets.len(),
+            mined_first.dpo_pairs.len(),
+            mined_first.sft_samples.len(),
+        ];
+        for (idx, (raw_export, expected_len)) in
+            first_exports.iter().zip(expected_counts).enumerate()
+        {
+            assert!(
+                !raw_export.contains(leaked_openai)
+                    && !raw_export.contains(leaked_gh)
+                    && !raw_export.contains(leaked_db)
+                    && !raw_export.contains("supersecretpw")
+                    && !raw_export.contains("payroll"),
+                "secret or out-of-scope content leaked in export #{idx}"
+            );
+
+            let lines: Vec<&str> = raw_export.lines().collect();
+            assert_eq!(lines.len(), expected_len);
+            for line in lines {
+                let value: serde_json::Value = serde_json::from_str(line).unwrap();
+                assert!(value.is_object());
+                match idx {
+                    0 => {
+                        let parsed: HardNegativeTriplet = serde_json::from_str(line).unwrap();
+                        assert_eq!(parsed.namespace, "engineering");
+                    }
+                    1 => {
+                        let parsed: CorrectionDpoPair = serde_json::from_str(line).unwrap();
+                        assert_eq!(parsed.namespace, "engineering");
+                    }
+                    _ => {
+                        let parsed: RetrievalSftSample = serde_json::from_str(line).unwrap();
+                        assert_eq!(parsed.namespace, "engineering");
+                    }
+                }
+            }
+        }
+
+        // Also confirm the persisted feedback JSONL itself is 100% valid JSON with zero secrets.
+        let raw_feedback = fs::read_to_string(feedback_file(&batch_paths)).unwrap();
+        assert!(!raw_feedback.contains(leaked_openai));
+        assert!(!raw_feedback.contains(leaked_gh));
+        assert!(!raw_feedback.contains(leaked_db));
+        assert!(!raw_feedback.contains("supersecretpw"));
+        let feedback_lines: Vec<&str> = raw_feedback.lines().collect();
+        assert_eq!(feedback_lines.len(), batch_size);
+        for line in feedback_lines {
+            let parsed: RetrievalFeedbackEvent = serde_json::from_str(line).unwrap();
+            assert_eq!(parsed.namespace, "engineering");
+        }
+    }
 }

@@ -2210,4 +2210,169 @@ mod tests {
         assert_eq!(idx.suggest_terms("upsert", 10), rebuilt.suggest_terms("upsert", 10));
         assert!(idx.suggest_terms("legacy", 10).is_empty());
     }
+
+    #[test]
+    fn test_bm25_scale_1000_bilingual_chunks_incremental_upsert_evict_matches_fresh_build() {
+        const TOTAL_CHUNKS: usize = 1_000;
+        const DELETED_COUNT: usize = 50;
+        const MUTATED_COUNT: usize = 50;
+
+        let en_topics = [
+            "rust storage durability",
+            "hybrid rag retrieval",
+            "vector quantization pipeline",
+            "knowledge graph indexing",
+            "gpu inference throughput",
+            "security audit sandbox",
+            "workflow automation engine",
+            "bm25f ranking calibration",
+            "memory compaction snapshot",
+            "benchmark evaluation suite",
+        ];
+        let th_topics = [
+            "ปัญญาประดิษฐ์ ระบบค้นหา",
+            "ฐานข้อมูล เอกสาร ภาษาไทย",
+            "กราฟความรู้ สมองที่สอง",
+            "ความปลอดภัย เครือข่าย",
+            "ประสิทธิภาพ ความเร็ว",
+            "การ์ดจอ หน่วยความจำ",
+            "เวกเตอร์ อัลกอริทึม",
+            "เวิร์กโฟลว์ อัตโนมัติ",
+            "สถาปัตยกรรม โครงสร้าง",
+            "ประเมินผล ความแม่นยำ",
+        ];
+        let sections = [
+            "Overview ภาพรวม",
+            "Architecture สถาปัตยกรรม",
+            "Indexing การจัดทำดัชนี",
+            "Retrieval การสืบค้น",
+            "Benchmark การประเมินผล",
+        ];
+
+        let mut initial_chunks = Vec::with_capacity(TOTAL_CHUNKS);
+        for i in 0..TOTAL_CHUNKS {
+            let id = format!("bilingual-{i:04}");
+            let en = en_topics[i % en_topics.len()];
+            let th = th_topics[(i / 3 + i) % th_topics.len()];
+            let section = sections[i % sections.len()];
+            let group_tag = format!("cohort{}", i % 25);
+            let title = format!("Doc {i:04} {en} {th}");
+            let marker = if i % 20 == 0 {
+                "evictsentinel ลบถาวร"
+            } else if i % 20 == 1 {
+                "staleversionsentinel ข้อมูลเก่า"
+            } else {
+                "steadycorpus คลังความรู้"
+            };
+            let extra_repeat = if i % 7 == 0 {
+                "bm25f ระบบค้นหา hybrid"
+            } else {
+                "pipeline เอกสาร"
+            };
+            let text = format!(
+                "Chunk {i:04} covers {en} and {th} with {marker} plus {extra_repeat} for multilingual search."
+            );
+            let tags = [group_tag.as_str(), "ภาษาไทย", "bilingual"];
+            initial_chunks.push(make_chunk(&id, &title, section, &tags, &text));
+        }
+
+        let mut idx = Bm25Index::build(&initial_chunks);
+        assert_eq!(idx.doc_count(), TOTAL_CHUNKS);
+        assert!(idx.validate().is_ok());
+
+        let mut deleted_ids: HashSet<String> = HashSet::with_capacity(DELETED_COUNT);
+        let mut mutated_chunks: Vec<BrainChunk> = Vec::with_capacity(MUTATED_COUNT);
+        let mut expected_chunks: Vec<BrainChunk> =
+            Vec::with_capacity(TOTAL_CHUNKS - DELETED_COUNT);
+
+        for (i, chunk) in initial_chunks.into_iter().enumerate() {
+            if i % 20 == 0 {
+                deleted_ids.insert(chunk.id);
+            } else if i % 20 == 1 {
+                let en = en_topics[(i + 3) % en_topics.len()];
+                let th = th_topics[(i + 5) % th_topics.len()];
+                let updated_title = format!("Updated {i:04} {en} ปรับแต่ง {th}");
+                let updated_text = format!(
+                    "Mutated chunk {i:04} migrated to mutatedsentinel {en} {th} ความแม่นยำ อัปเดตดัชนี bm25f"
+                );
+                let updated = make_chunk(
+                    &chunk.id,
+                    &updated_title,
+                    "Incremental Upsert อัปเดต",
+                    &["mutated", "ภาษาไทย", "ปรับแต่ง"],
+                    &updated_text,
+                );
+                mutated_chunks.push(updated.clone());
+                expected_chunks.push(updated);
+            } else {
+                expected_chunks.push(chunk);
+            }
+        }
+
+        assert_eq!(deleted_ids.len(), DELETED_COUNT);
+        assert_eq!(mutated_chunks.len(), MUTATED_COUNT);
+        assert_eq!(expected_chunks.len(), TOTAL_CHUNKS - DELETED_COUNT);
+
+        // 50 deleted + 50 superseded mutations removed (100) + 50 mutated re-inserted = 150.
+        let touched = idx.upsert_chunks(&deleted_ids, &mutated_chunks);
+        assert_eq!(touched, DELETED_COUNT + MUTATED_COUNT * 2);
+        assert!(idx.validate().is_ok());
+
+        let fresh = Bm25Index::build(&expected_chunks);
+        assert_eq!(idx.doc_count(), TOTAL_CHUNKS - DELETED_COUNT);
+        assert_eq!(idx.doc_count(), fresh.doc_count());
+        assert_eq!(idx.vocab_size(), fresh.vocab_size());
+        assert!((idx.avg_doc_len() - fresh.avg_doc_len()).abs() < 1e-9);
+        assert!(idx.postings.values().all(|list| !list.is_empty()));
+        assert_eq!(idx.top_terms(25), fresh.top_terms(25));
+
+        // Evicted and pre-mutation exclusive terms must be completely purged.
+        assert!(idx.search("evictsentinel", 10).is_empty());
+        assert!(!idx.postings.contains_key("evictsentinel"));
+        assert!(idx.search("staleversionsentinel", 10).is_empty());
+        assert!(!idx.postings.contains_key("staleversionsentinel"));
+
+        let queries = [
+            "rust storage durability",
+            "hybrid rag ภาษาไทย",
+            "ปัญญาประดิษฐ์ ระบบค้นหา",
+            "กราฟความรู้ สมองที่สอง",
+            "gpu การ์ดจอ ประสิทธิภาพ",
+            "ความปลอดภัย ฐานข้อมูล",
+            "workflow เวิร์กโฟลว์ อัตโนมัติ",
+            "mutatedsentinel ปรับแต่ง ความแม่นยำ",
+            "bm25f",
+            "สถาปัตยกรรม",
+        ];
+
+        for query in queries {
+            let inc_hits = idx.search(query, 10);
+            let fresh_hits = fresh.search(query, 10);
+            assert_eq!(
+                inc_hits.len(),
+                10,
+                "expected full top-10 hits for query '{query}'"
+            );
+            assert_eq!(
+                inc_hits.len(),
+                fresh_hits.len(),
+                "top-10 hit count mismatch for query '{query}'"
+            );
+            for (got, expected) in inc_hits.iter().zip(fresh_hits.iter()) {
+                assert_eq!(got.0, expected.0, "chunk_id mismatch for query '{query}'");
+                assert!(
+                    (got.1 - expected.1).abs() < 1e-9,
+                    "score mismatch for query '{query}' chunk '{}': got={} expected={}",
+                    got.0,
+                    got.1,
+                    expected.1
+                );
+                assert_eq!(
+                    got.2, expected.2,
+                    "matched_terms mismatch for query '{query}' chunk '{}'",
+                    got.0
+                );
+            }
+        }
+    }
 }

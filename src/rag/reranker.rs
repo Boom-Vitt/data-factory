@@ -8,6 +8,7 @@ use crate::brain::types::RagHit;
 use crate::rag::tokenizer::tokenize;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
@@ -17,7 +18,7 @@ const DEFAULT_TITLE_WEIGHT: f64 = 0.15;
 const DEFAULT_RERANK_TOP_K: usize = 10;
 
 const MAX_QUERY_TOKENS: usize = 32;
-const MAX_DOC_TOKENS: usize = 512;
+const MAX_DOC_TOKENS_FOR_MAXSIM: usize = 512;
 const MIN_TOP_K: usize = 1;
 const MAX_TOP_K: usize = 100;
 const CONTAINMENT_WEIGHT: f64 = 0.85;
@@ -98,21 +99,88 @@ struct PreparedToken<'a> {
 
 impl<'a> PreparedToken<'a> {
     fn new(text: &'a str) -> Self {
-        let chars: Vec<char> = text.chars().collect();
-        let char_len = chars.len();
-        let trigrams = if char_len >= 3 {
-            let mut grams: Vec<[char; 3]> = chars.windows(3).map(|w| [w[0], w[1], w[2]]).collect();
-            grams.sort_unstable();
-            grams.dedup();
-            grams
-        } else {
-            Vec::new()
+        let mut chars = text.chars();
+        let Some(mut c0) = chars.next() else {
+            return Self {
+                text,
+                char_len: 0,
+                trigrams: Vec::new(),
+            };
         };
+        let Some(mut c1) = chars.next() else {
+            return Self {
+                text,
+                char_len: 1,
+                trigrams: Vec::new(),
+            };
+        };
+        let Some(c2) = chars.next() else {
+            return Self {
+                text,
+                char_len: 2,
+                trigrams: Vec::new(),
+            };
+        };
+
+        let mut char_len = 3usize;
+        let est = if text.is_ascii() {
+            text.len().saturating_sub(2)
+        } else {
+            (text.len() / 3).saturating_sub(2).max(1)
+        };
+        let mut grams = Vec::with_capacity(est);
+        grams.push([c0, c1, c2]);
+        c0 = c1;
+        c1 = c2;
+        for c in chars {
+            char_len += 1;
+            grams.push([c0, c1, c]);
+            c0 = c1;
+            c1 = c;
+        }
+        grams.sort_unstable();
+        grams.dedup();
         Self {
             text,
             char_len,
-            trigrams,
+            trigrams: grams,
         }
+    }
+}
+
+struct PreparedQuery<'a> {
+    tokens: Vec<PreparedToken<'a>>,
+    exact_index: HashMap<&'a str, usize>,
+}
+
+impl<'a> PreparedQuery<'a> {
+    /// Precomputes deduplicated query tokens (capped at [`MAX_QUERY_TOKENS`]),
+    /// their sorted subword 3-grams, and an exact-match index once per query.
+    fn from_tokens(query_tokens: &'a [String]) -> Self {
+        let cap = query_tokens.len().min(MAX_QUERY_TOKENS);
+        let mut tokens = Vec::with_capacity(cap);
+        let mut exact_index = HashMap::with_capacity(cap);
+        for tok in query_tokens {
+            if tokens.len() >= MAX_QUERY_TOKENS {
+                break;
+            }
+            let s = tok.as_str();
+            if s.is_empty() {
+                continue;
+            }
+            if let Entry::Vacant(entry) = exact_index.entry(s) {
+                entry.insert(tokens.len());
+                tokens.push(PreparedToken::new(s));
+            }
+        }
+        Self {
+            tokens,
+            exact_index,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.tokens.is_empty()
     }
 }
 
@@ -151,7 +219,10 @@ fn prepared_similarity(q: &PreparedToken<'_>, d: &PreparedToken<'_>) -> f64 {
 
     let min_len = q.char_len.min(d.char_len);
     let max_len = q.char_len.max(d.char_len);
-    if min_len >= 3 && (d.text.contains(q.text) || q.text.contains(d.text)) {
+    if min_len >= 3
+        && ((q.text.len() < d.text.len() && d.text.contains(q.text))
+            || (d.text.len() < q.text.len() && q.text.contains(d.text)))
+    {
         return (CONTAINMENT_WEIGHT * (min_len as f64 / max_len as f64)).clamp(0.0, 1.0);
     }
 
@@ -171,21 +242,6 @@ fn dedup_query_tokens(tokens: Vec<String>, cap: usize) -> Vec<String> {
         }
         if !tok.is_empty() && seen.insert(tok.clone()) {
             out.push(tok);
-        }
-    }
-    out
-}
-
-fn dedup_query_refs(tokens: &[String], cap: usize) -> Vec<&str> {
-    let mut seen: HashSet<&str> = HashSet::with_capacity(tokens.len().min(cap));
-    let mut out: Vec<&str> = Vec::with_capacity(tokens.len().min(cap));
-    for tok in tokens {
-        if out.len() >= cap {
-            break;
-        }
-        let s = tok.as_str();
-        if !s.is_empty() && seen.insert(s) {
-            out.push(s);
         }
     }
     out
@@ -215,7 +271,7 @@ fn sanitize_positive_score(score: f64) -> f64 {
 /// and falls back to character 3-gram Dice similarity.
 pub fn maxsim_token_score(query_tokens: &[String], doc_tokens: &[String]) -> f64 {
     let q_slice = &query_tokens[..query_tokens.len().min(MAX_QUERY_TOKENS)];
-    let doc_slice = &doc_tokens[..doc_tokens.len().min(MAX_DOC_TOKENS)];
+    let doc_slice = &doc_tokens[..doc_tokens.len().min(MAX_DOC_TOKENS_FOR_MAXSIM)];
     if q_slice.is_empty() || doc_slice.is_empty() {
         return 0.0;
     }
@@ -269,6 +325,56 @@ pub fn maxsim_token_score(query_tokens: &[String], doc_tokens: &[String]) -> f64
     (sum / q_slice.len() as f64).clamp(0.0, 1.0)
 }
 
+fn maxsim_score_prepared(query: &PreparedQuery<'_>, doc_tokens: &[String]) -> f64 {
+    let doc_slice = &doc_tokens[..doc_tokens.len().min(MAX_DOC_TOKENS_FOR_MAXSIM)];
+    if query.is_empty() || doc_slice.is_empty() {
+        return 0.0;
+    }
+
+    let mut exact_doc: HashSet<&str> = HashSet::with_capacity(doc_slice.len());
+    let mut unique_doc_strs: Vec<&str> = Vec::with_capacity(doc_slice.len());
+    for tok in doc_slice {
+        let s = tok.as_str();
+        if !s.is_empty() && exact_doc.insert(s) {
+            unique_doc_strs.push(s);
+        }
+    }
+    if unique_doc_strs.is_empty() {
+        return 0.0;
+    }
+
+    // Lazily prepare doc tokens only when a query token misses exact lookup.
+    let mut prepared_docs: Option<Vec<PreparedToken<'_>>> = None;
+    let mut sum = 0.0f64;
+
+    for q_prep in &query.tokens {
+        if exact_doc.contains(q_prep.text) {
+            sum += 1.0;
+            continue;
+        }
+
+        let docs = prepared_docs.get_or_insert_with(|| {
+            unique_doc_strs
+                .iter()
+                .map(|&s| PreparedToken::new(s))
+                .collect()
+        });
+        let mut best = 0.0f64;
+        for d_prep in docs.iter() {
+            let sim = prepared_similarity(q_prep, d_prep);
+            if sim > best {
+                best = sim;
+                if best >= 1.0 {
+                    break;
+                }
+            }
+        }
+        sum += best;
+    }
+
+    (sum / query.tokens.len() as f64).clamp(0.0, 1.0)
+}
+
 struct ProximitySpanMetrics {
     matched_distinct: usize,
     total_distinct: usize,
@@ -278,62 +384,11 @@ struct ProximitySpanMetrics {
     score: f64,
 }
 
-fn compute_proximity_span(query_tokens: &[String], doc_tokens: &[String]) -> ProximitySpanMetrics {
-    let distinct_q = dedup_query_refs(query_tokens, MAX_QUERY_TOKENS);
-    let total_distinct = distinct_q.len();
-    let doc_slice = &doc_tokens[..doc_tokens.len().min(MAX_DOC_TOKENS)];
-    if total_distinct == 0 || doc_slice.is_empty() {
-        return ProximitySpanMetrics {
-            matched_distinct: 0,
-            total_distinct,
-            min_span: None,
-            coverage: 0.0,
-            tightness: 0.0,
-            score: 0.0,
-        };
-    }
-
-    let prepared_q: Vec<PreparedToken<'_>> =
-        distinct_q.iter().map(|&s| PreparedToken::new(s)).collect();
-    let mut exact_q: HashMap<&str, usize> = HashMap::with_capacity(total_distinct);
-    for (idx, &q_str) in distinct_q.iter().enumerate() {
-        exact_q.insert(q_str, idx);
-    }
-
-    // Cache matched query indices per unique doc token to avoid repeated trigram work.
-    let mut token_match_cache: HashMap<&str, Vec<usize>> = HashMap::new();
-    let mut occurrences: Vec<(usize, usize)> = Vec::new();
-    let mut seen_q = vec![false; total_distinct];
-    let mut matched_distinct = 0usize;
-
-    for (pos, d_tok) in doc_slice.iter().enumerate() {
-        let d_str = d_tok.as_str();
-        if d_str.is_empty() {
-            continue;
-        }
-        let matched_indices = token_match_cache.entry(d_str).or_insert_with(|| {
-            let d_prep = PreparedToken::new(d_str);
-            if d_prep.char_len < 3 {
-                return exact_q.get(d_str).copied().into_iter().collect();
-            }
-            let mut hits = Vec::new();
-            for (q_idx, q_prep) in prepared_q.iter().enumerate() {
-                if prepared_similarity(q_prep, &d_prep) >= PROXIMITY_MATCH_THRESHOLD {
-                    hits.push(q_idx);
-                }
-            }
-            hits
-        });
-
-        for &q_idx in matched_indices.iter() {
-            occurrences.push((pos, q_idx));
-            if !seen_q[q_idx] {
-                seen_q[q_idx] = true;
-                matched_distinct += 1;
-            }
-        }
-    }
-
+fn finalize_proximity_span(
+    total_distinct: usize,
+    matched_distinct: usize,
+    occurrences: &[(usize, usize)],
+) -> ProximitySpanMetrics {
     if matched_distinct == 0 {
         return ProximitySpanMetrics {
             matched_distinct: 0,
@@ -372,7 +427,7 @@ fn compute_proximity_span(query_tokens: &[String], doc_tokens: &[String]) -> Pro
     let mut left = 0usize;
     let mut min_span = usize::MAX;
 
-    for &(right_pos, right_q) in &occurrences {
+    for &(right_pos, right_q) in occurrences {
         if counts[right_q] == 0 {
             covered += 1;
         }
@@ -415,6 +470,90 @@ fn compute_proximity_span(query_tokens: &[String], doc_tokens: &[String]) -> Pro
     }
 }
 
+/// Evaluates both MaxSim and proximity-span metrics in a single bounded pass
+/// over up to [`MAX_DOC_TOKENS_FOR_MAXSIM`] document tokens using precomputed
+/// query tokens and subword 3-grams.
+fn evaluate_doc_with_prepared_query(
+    query: &PreparedQuery<'_>,
+    doc_tokens: &[String],
+) -> (f64, ProximitySpanMetrics) {
+    let total_distinct = query.tokens.len();
+    let doc_slice = &doc_tokens[..doc_tokens.len().min(MAX_DOC_TOKENS_FOR_MAXSIM)];
+    if total_distinct == 0 || doc_slice.is_empty() {
+        return (
+            0.0,
+            ProximitySpanMetrics {
+                matched_distinct: 0,
+                total_distinct,
+                min_span: None,
+                coverage: 0.0,
+                tightness: 0.0,
+                score: 0.0,
+            },
+        );
+    }
+
+    // Cache matched query indices per unique doc token to avoid repeated trigram work,
+    // while tracking per-query MaxSim best similarities in the same pass.
+    let mut best_sim = vec![0.0f64; total_distinct];
+    let mut token_match_cache: HashMap<&str, Vec<usize>> =
+        HashMap::with_capacity(doc_slice.len().min(128));
+    let mut occurrences: Vec<(usize, usize)> = Vec::new();
+    let mut seen_q = vec![false; total_distinct];
+    let mut matched_distinct = 0usize;
+    let mut has_non_empty_doc = false;
+
+    for (pos, d_tok) in doc_slice.iter().enumerate() {
+        let d_str = d_tok.as_str();
+        if d_str.is_empty() {
+            continue;
+        }
+        has_non_empty_doc = true;
+
+        let matched_indices = token_match_cache.entry(d_str).or_insert_with(|| {
+            if d_str.len() < 3 || d_str.chars().nth(2).is_none() {
+                return if let Some(&q_idx) = query.exact_index.get(d_str) {
+                    best_sim[q_idx] = 1.0;
+                    vec![q_idx]
+                } else {
+                    Vec::new()
+                };
+            }
+
+            let d_prep = PreparedToken::new(d_str);
+            let mut hits = Vec::new();
+            for (q_idx, q_prep) in query.tokens.iter().enumerate() {
+                let sim = prepared_similarity(q_prep, &d_prep);
+                if sim > best_sim[q_idx] {
+                    best_sim[q_idx] = sim;
+                }
+                if sim >= PROXIMITY_MATCH_THRESHOLD {
+                    hits.push(q_idx);
+                }
+            }
+            hits
+        });
+
+        for &q_idx in matched_indices.iter() {
+            occurrences.push((pos, q_idx));
+            if !seen_q[q_idx] {
+                seen_q[q_idx] = true;
+                matched_distinct += 1;
+            }
+        }
+    }
+
+    let maxsim_score = if has_non_empty_doc {
+        let sum: f64 = best_sim.iter().sum();
+        (sum / total_distinct as f64).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+
+    let proximity = finalize_proximity_span(total_distinct, matched_distinct, &occurrences);
+    (maxsim_score, proximity)
+}
+
 /// Computes a query-term proximity span score in `[0.0, 1.0]`.
 ///
 /// Locates document token positions matching each distinct query token (exact or
@@ -423,7 +562,10 @@ fn compute_proximity_span(query_tokens: &[String], doc_tokens: &[String]) -> Pro
 /// covering all matched distinct query tokens and scores:
 /// `(matched_distinct / total_distinct) * (total_distinct / min_span.max(total_distinct))`.
 pub fn proximity_span_score(query_tokens: &[String], doc_tokens: &[String]) -> f64 {
-    compute_proximity_span(query_tokens, doc_tokens).score
+    let prepared_query = PreparedQuery::from_tokens(query_tokens);
+    evaluate_doc_with_prepared_query(&prepared_query, doc_tokens)
+        .1
+        .score
 }
 
 /// Computes a deterministic JSON transparency breakdown of ColBERT-style MaxSim
@@ -436,9 +578,10 @@ pub fn explain_maxsim_score(query: &str, text: &str, cfg: &RerankConfig) -> serd
     let maxsim_w = (1.0 - prox_w - title_w).max(0.2);
 
     let q_tokens = dedup_query_tokens(tokenize(query), MAX_QUERY_TOKENS);
+    let prepared_query = PreparedQuery::from_tokens(&q_tokens);
     let doc_tokens = tokenize(text);
     let doc_token_count = doc_tokens.len();
-    let doc_slice = &doc_tokens[..doc_token_count.min(MAX_DOC_TOKENS)];
+    let doc_slice = &doc_tokens[..doc_token_count.min(MAX_DOC_TOKENS_FOR_MAXSIM)];
 
     let mut exact_doc: HashSet<&str> = HashSet::with_capacity(doc_slice.len());
     let mut unique_doc_strs: Vec<&str> = Vec::with_capacity(doc_slice.len());
@@ -450,11 +593,12 @@ pub fn explain_maxsim_score(query: &str, text: &str, cfg: &RerankConfig) -> serd
     }
 
     let mut prepared_docs: Option<Vec<PreparedToken<'_>>> = None;
-    let mut token_matches: Vec<serde_json::Value> = Vec::with_capacity(q_tokens.len());
+    let mut token_matches: Vec<serde_json::Value> =
+        Vec::with_capacity(prepared_query.tokens.len());
     let mut sum = 0.0f64;
 
-    for q_tok in &q_tokens {
-        let q_str = q_tok.as_str();
+    for q_prep in &prepared_query.tokens {
+        let q_str = q_prep.text;
         let (best_doc_token, best_sim): (Option<&str>, f64) = if unique_doc_strs.is_empty() {
             (None, 0.0)
         } else if exact_doc.contains(q_str) {
@@ -466,11 +610,10 @@ pub fn explain_maxsim_score(query: &str, text: &str, cfg: &RerankConfig) -> serd
                     .map(|&s| PreparedToken::new(s))
                     .collect()
             });
-            let q_prep = PreparedToken::new(q_str);
             let mut best = 0.0f64;
             let mut matched: Option<&str> = None;
             for d_prep in docs.iter() {
-                let sim = prepared_similarity(&q_prep, d_prep);
+                let sim = prepared_similarity(q_prep, d_prep);
                 if sim > best {
                     best = sim;
                     matched = Some(d_prep.text);
@@ -490,13 +633,13 @@ pub fn explain_maxsim_score(query: &str, text: &str, cfg: &RerankConfig) -> serd
         }));
     }
 
-    let maxsim_score = if q_tokens.is_empty() || unique_doc_strs.is_empty() {
+    let maxsim_score = if prepared_query.is_empty() || unique_doc_strs.is_empty() {
         0.0
     } else {
-        (sum / q_tokens.len() as f64).clamp(0.0, 1.0)
+        (sum / prepared_query.tokens.len() as f64).clamp(0.0, 1.0)
     };
 
-    let proximity = compute_proximity_span(&q_tokens, &doc_tokens);
+    let (_, proximity) = evaluate_doc_with_prepared_query(&prepared_query, &doc_tokens);
     let proximity_bonus = (prox_w * proximity.score).clamp(0.0, 0.5);
     let combined_score = (maxsim_w * maxsim_score + proximity_bonus).clamp(0.0, 1.0);
 
@@ -555,9 +698,14 @@ pub fn rerank_hits_maxsim(query: &str, hits: &[RagHit], cfg: &RerankConfig) -> R
     let top_k = cfg.top_k.clamp(MIN_TOP_K, MAX_TOP_K);
     let maxsim_w = (1.0 - prox_w - title_w).max(0.2);
 
-    let q_tokens = dedup_query_tokens(tokenize(query), MAX_QUERY_TOKENS);
+    let raw_query_tokens = tokenize(query);
+    let prepared_query = PreparedQuery::from_tokens(&raw_query_tokens);
     // Preserve first-stage ordering without penalizing scores when the query yields no tokens.
-    let effective_alpha = if q_tokens.is_empty() { 0.0 } else { alpha };
+    let effective_alpha = if prepared_query.is_empty() {
+        0.0
+    } else {
+        alpha
+    };
 
     let max_first_stage = hits
         .iter()
@@ -576,19 +724,24 @@ pub fn rerank_hits_maxsim(query: &str, hits: &[RagHit], cfg: &RerankConfig) -> R
         let first_stage_score = sanitize_positive_score(hit.score);
         let norm_first = (first_stage_score / norm_divisor).clamp(0.0, 1.0);
 
-        let (maxsim_score, proximity_score, title_score) = if q_tokens.is_empty() {
+        let (maxsim_score, proximity_score, title_score) = if prepared_query.is_empty() {
             (0.0, 0.0, 0.0)
         } else {
             let doc_tokens = tokenize(&hit.chunk.text);
-            let mut title_section_tokens = tokenize(&hit.chunk.doc_title);
-            if !hit.chunk.section.is_empty() {
-                title_section_tokens.extend(tokenize(&hit.chunk.section));
-            }
-            (
-                maxsim_token_score(&q_tokens, &doc_tokens),
-                proximity_span_score(&q_tokens, &doc_tokens),
-                maxsim_token_score(&q_tokens, &title_section_tokens),
-            )
+            let (maxsim, proximity) =
+                evaluate_doc_with_prepared_query(&prepared_query, &doc_tokens);
+            let title_score = if hit.chunk.doc_title.is_empty() && hit.chunk.section.is_empty() {
+                0.0
+            } else {
+                let mut title_section_tokens = tokenize(&hit.chunk.doc_title);
+                if !hit.chunk.section.is_empty()
+                    && title_section_tokens.len() < MAX_DOC_TOKENS_FOR_MAXSIM
+                {
+                    title_section_tokens.extend(tokenize(&hit.chunk.section));
+                }
+                maxsim_score_prepared(&prepared_query, &title_section_tokens)
+            };
+            (maxsim, proximity.score, title_score)
         };
 
         let late_score =
@@ -1034,5 +1187,141 @@ mod tests {
             assert!(prox.is_finite() && prox.abs() < 1e-12);
             assert!(combined.is_finite() && combined.abs() < 1e-12);
         }
+    }
+
+    #[test]
+    fn test_maxsim_reranker_200_candidates_and_oversized_chunk_bounded() {
+        let query = "colbert maxsim reranker ระบบค้นหา ฐานข้อมูลเวกเตอร์";
+
+        // Build an oversized >30KB bilingual chunk whose trailing query terms sit far beyond
+        // MAX_DOC_TOKENS_FOR_MAXSIM so per-document comparison remains bounded.
+        let filler_unit = "archive telemetry entry batch payload บันทึกสำรองระบบทั่วไป ";
+        let mut oversized_text = String::with_capacity(36 * 1024);
+        while oversized_text.len() < 32 * 1024 {
+            oversized_text.push_str(filler_unit);
+        }
+        oversized_text.push_str("colbert maxsim reranker ระบบค้นหา ฐานข้อมูลเวกเตอร์");
+        assert!(oversized_text.len() >= 30 * 1024);
+
+        let oversized_hit = make_hit(
+            "oversized_30kb",
+            1,
+            0.85,
+            "Archive Log",
+            "Bulk Dump",
+            &oversized_text,
+        );
+
+        let bilingual_target = make_hit(
+            "bilingual_target",
+            120,
+            0.78,
+            "ColBERT MaxSim Reranker ระบบค้นหา",
+            "ฐานข้อมูลเวกเตอร์",
+            "colbert maxsim reranker ระบบค้นหา ฐานข้อมูลเวกเตอร์ for fast hybrid retrieval",
+        );
+
+        let mut candidates: Vec<RagHit> = Vec::with_capacity(200);
+        candidates.push(oversized_hit.clone());
+        candidates.push(bilingual_target);
+        for i in 1..=198usize {
+            let score = 0.90 - (i as f64) * 0.0035;
+            let (title, section, text) = if i % 2 == 0 {
+                (
+                    format!("Pipeline Report {i}"),
+                    "Telemetry".to_string(),
+                    format!(
+                        "distributed pipeline telemetry metrics ประมวลผลข้อมูลทั่วไป batch {i}"
+                    ),
+                )
+            } else {
+                (
+                    format!("บันทึกเอกสาร {i}"),
+                    "Storage".to_string(),
+                    format!(
+                        "storage engine snapshot backup บันทึกโครงสร้างไฟล์เอกสาร shard {i}"
+                    ),
+                )
+            };
+            candidates.push(make_hit(
+                &format!("cand_{i:03}"),
+                i + 2,
+                score,
+                &title,
+                &section,
+                &text,
+            ));
+        }
+        assert_eq!(candidates.len(), 200);
+
+        let cfg = RerankConfig {
+            top_k: 25,
+            ..RerankConfig::default()
+        };
+
+        let started = Instant::now();
+        let run1 = rerank_hits_maxsim(query, &candidates, &cfg);
+        let elapsed = started.elapsed();
+        let run2 = rerank_hits_maxsim(query, &candidates, &cfg);
+
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "reranking 200 bilingual candidates with oversized 30KB chunk took too long: {elapsed:?}"
+        );
+        assert_eq!(run1.hits.len(), 25);
+        assert_eq!(run1.signals.len(), 25);
+        assert_eq!(run2.hits.len(), 25);
+        assert_eq!(run2.signals.len(), 25);
+        assert_eq!(run1.hits[0].chunk.id, "bilingual_target");
+
+        for (idx, (h1, h2)) in run1.hits.iter().zip(run2.hits.iter()).enumerate() {
+            assert_eq!(h1.chunk.id, h2.chunk.id);
+            assert_eq!(h1.rank, idx + 1);
+            assert_eq!(h1.rank, h2.rank);
+            assert_eq!(h1.citation_id, format!("[{}]", idx + 1));
+            assert_eq!(h1.citation_id, h2.citation_id);
+            assert!(h1.score.is_finite() && (0.0..=1.0).contains(&h1.score));
+            assert_eq!(h1.score.to_bits(), h2.score.to_bits());
+        }
+
+        for (idx, (s1, s2)) in run1.signals.iter().zip(run2.signals.iter()).enumerate() {
+            assert_eq!(s1.chunk_id, s2.chunk_id);
+            assert_eq!(s1.original_rank, s2.original_rank);
+            assert_eq!(s1.new_rank, idx + 1);
+            assert_eq!(s1.new_rank, s2.new_rank);
+            assert!(s1.first_stage_score.is_finite());
+            assert!(s1.maxsim_score.is_finite() && (0.0..=1.0).contains(&s1.maxsim_score));
+            assert!(s1.proximity_score.is_finite() && (0.0..=1.0).contains(&s1.proximity_score));
+            assert!(s1.title_score.is_finite() && (0.0..=1.0).contains(&s1.title_score));
+            assert!(s1.final_score.is_finite() && (0.0..=1.0).contains(&s1.final_score));
+            assert_eq!(s1.maxsim_score.to_bits(), s2.maxsim_score.to_bits());
+            assert_eq!(s1.proximity_score.to_bits(), s2.proximity_score.to_bits());
+            assert_eq!(s1.title_score.to_bits(), s2.title_score.to_bits());
+            assert_eq!(s1.final_score.to_bits(), s2.final_score.to_bits());
+        }
+
+        for window in run1.signals.windows(2) {
+            assert!(window[0].final_score >= window[1].final_score);
+        }
+
+        // Verify the oversized chunk itself scores finitely and that tokens past
+        // MAX_DOC_TOKENS_FOR_MAXSIM are bounded out of MaxSim and proximity comparisons.
+        let oversized_only = rerank_hits_maxsim(query, &[oversized_hit], &cfg);
+        assert_eq!(oversized_only.hits.len(), 1);
+        assert!(oversized_only.signals[0].final_score.is_finite());
+        assert!((0.0..=1.0).contains(&oversized_only.signals[0].final_score));
+
+        let q_pair = vec!["colbert".to_string(), "ฐานข้อมูลเวกเตอร์".to_string()];
+        let capped_doc = vec!["filler".to_string(); MAX_DOC_TOKENS_FOR_MAXSIM];
+        let mut extended_doc = capped_doc.clone();
+        extended_doc.extend(q_pair.iter().cloned());
+        assert_eq!(
+            maxsim_token_score(&q_pair, &capped_doc).to_bits(),
+            maxsim_token_score(&q_pair, &extended_doc).to_bits()
+        );
+        assert_eq!(
+            proximity_span_score(&q_pair, &capped_doc).to_bits(),
+            proximity_span_score(&q_pair, &extended_doc).to_bits()
+        );
     }
 }

@@ -13,6 +13,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Instant;
 
@@ -109,25 +110,94 @@ pub fn patch_graph_snapshot(
         .filter(|id| !changed_by_id.contains_key(id))
         .count();
 
-    // 2. Identify stale chunk IDs belonging to affected/removed documents.
-    let stale_chunk_ids = collect_stale_chunk_ids(snapshot, &affected_doc_ids, all_chunks);
+    // 2. Single pass over `all_chunks`: partition affected chunks, live untouched chunks,
+    //    and grouped chunks for `changed_docs`.
+    let mut affected_chunk_ids: HashSet<&str> = HashSet::new();
+    let mut untouched_live_chunk_ids: HashSet<&str> = HashSet::new();
+    let mut has_untouched_chunk_doc = false;
+    let mut chunks_by_doc: HashMap<&str, Vec<&BrainChunk>> =
+        HashMap::with_capacity(changed_by_id.len());
 
-    // 3. Evict stale contributions from entities, edges, and claims.
+    for chunk in all_chunks {
+        let doc_id = chunk.doc_id.trim();
+        let chunk_id = chunk.id.as_str();
+        if affected_doc_ids.contains(doc_id) {
+            if !chunk_id.is_empty() {
+                affected_chunk_ids.insert(chunk_id);
+            }
+            if changed_by_id.contains_key(doc_id) {
+                chunks_by_doc.entry(doc_id).or_default().push(chunk);
+            }
+        } else if !doc_id.is_empty() {
+            if !chunk_id.is_empty() {
+                untouched_live_chunk_ids.insert(chunk_id);
+            }
+            has_untouched_chunk_doc = true;
+        }
+    }
+
+    // When `all_chunks` contains chunks for untouched docs (the full-corpus case), any
+    // non-empty snapshot chunk ID absent from `untouched_live_chunk_ids` is stale without
+    // pre-scanning snapshot entities, edges, or claims. Only fall back to scanning
+    // `snapshot.entities` when `all_chunks` has no untouched docs.
+    let mut extra_stale_chunk_ids: HashSet<String> = HashSet::new();
+    let all_chunks_covers_untouched = if has_untouched_chunk_doc {
+        true
+    } else {
+        let mut has_untouched_snapshot_doc = false;
+        for entity in &snapshot.entities {
+            let mut has_untouched_doc = false;
+            for doc_id in &entity.source_doc_ids {
+                let trimmed = doc_id.trim();
+                if !trimmed.is_empty() && !affected_doc_ids.contains(trimmed) {
+                    has_untouched_doc = true;
+                    has_untouched_snapshot_doc = true;
+                }
+            }
+            // Any entity sourced exclusively from affected docs yields all its chunks as stale.
+            if !entity.source_doc_ids.is_empty() && !has_untouched_doc {
+                for chunk_id in &entity.source_chunk_ids {
+                    if !chunk_id.is_empty()
+                        && !untouched_live_chunk_ids.contains(chunk_id.as_str())
+                    {
+                        extra_stale_chunk_ids.insert(chunk_id.clone());
+                    }
+                }
+            }
+        }
+        let covers_untouched = !has_untouched_snapshot_doc;
+        if covers_untouched {
+            extra_stale_chunk_ids.clear();
+        }
+        covers_untouched
+    };
+
+    let stale_chunks = StaleChunkTracker {
+        affected_chunk_ids,
+        untouched_live_chunk_ids,
+        extra_stale_chunk_ids,
+        all_chunks_covers_untouched,
+    };
+
+    // 3. Single-pass eviction + ingestion of surviving entities, edges, and claims into
+    //    deterministic accumulators (eliminates separate retain + move scans and cloned key sets).
     let mut removed_entity_ids: HashSet<String> = HashSet::new();
     let mut removed_entity_keys: HashSet<String> = HashSet::new();
     let mut entities_removed = 0usize;
+    let mut entity_accs: BTreeMap<String, EntityAccumulator> = BTreeMap::new();
 
-    snapshot.entities.retain_mut(|entity| {
+    for mut entity in std::mem::take(&mut snapshot.entities) {
         let prev_doc_len = entity.source_doc_ids.len();
-        entity
-            .source_doc_ids
-            .retain(|doc_id| !affected_doc_ids.contains(doc_id.trim()));
+        entity.source_doc_ids.retain(|doc_id| {
+            let trimmed = doc_id.trim();
+            !trimmed.is_empty() && !affected_doc_ids.contains(trimmed)
+        });
         let evicted_docs = prev_doc_len.saturating_sub(entity.source_doc_ids.len());
 
         let prev_chunk_len = entity.source_chunk_ids.len();
         entity
             .source_chunk_ids
-            .retain(|chunk_id| !stale_chunk_ids.contains(chunk_id.as_str()));
+            .retain(|chunk_id| !stale_chunks.is_stale(chunk_id.as_str()));
         let evicted_chunks = prev_chunk_len.saturating_sub(entity.source_chunk_ids.len());
 
         let should_drop = if prev_doc_len > 0 {
@@ -137,12 +207,13 @@ pub fn patch_graph_snapshot(
         };
 
         if should_drop {
-            removed_entity_ids.insert(entity.id.clone());
-            if !entity.canonical_key.is_empty() {
-                removed_entity_keys.insert(entity.canonical_key.clone());
+            removed_entity_ids.insert(entity.id);
+            let trimmed_key = entity.canonical_key.trim();
+            if !trimmed_key.is_empty() {
+                removed_entity_keys.insert(trimmed_key.to_string());
             }
             entities_removed += 1;
-            return false;
+            continue;
         }
 
         if evicted_docs > 0 {
@@ -151,67 +222,7 @@ pub fn patch_graph_snapshot(
                 .saturating_sub(evicted_docs)
                 .max(entity.source_doc_ids.len());
         }
-        true
-    });
 
-    let mut edges_removed = 0usize;
-    snapshot.edges.retain_mut(|edge| {
-        if removed_entity_ids.contains(&edge.source_id)
-            || removed_entity_ids.contains(&edge.target_id)
-        {
-            edges_removed += 1;
-            return false;
-        }
-
-        let prev_chunk_len = edge.source_chunk_ids.len();
-        edge.source_chunk_ids
-            .retain(|chunk_id| !stale_chunk_ids.contains(chunk_id.as_str()));
-
-        if prev_chunk_len > 0 && edge.source_chunk_ids.is_empty() {
-            edges_removed += 1;
-            return false;
-        }
-
-        if prev_chunk_len > 0 && edge.source_chunk_ids.len() < prev_chunk_len {
-            let ratio = (edge.source_chunk_ids.len() as f64) / (prev_chunk_len as f64);
-            edge.weight = sanitize_edge_weight(edge.weight * ratio);
-        }
-        true
-    });
-
-    let mut claims_removed = 0usize;
-    snapshot.claims.retain(|claim| {
-        let is_stale = removed_entity_ids.contains(&claim.subject_id)
-            || removed_entity_keys.contains(&claim.subject_id)
-            || (!claim.source_chunk_id.is_empty()
-                && stale_chunk_ids.contains(&claim.source_chunk_id));
-        if is_stale {
-            claims_removed += 1;
-            false
-        } else {
-            true
-        }
-    });
-
-    // 4. Re-extract ONLY `changed_docs` and merge into surviving graph state.
-    let mut chunks_by_doc: HashMap<&str, Vec<&BrainChunk>> = HashMap::new();
-    for chunk in all_chunks {
-        let doc_id = chunk.doc_id.trim();
-        if changed_by_id.contains_key(doc_id) {
-            chunks_by_doc.entry(doc_id).or_default().push(chunk);
-        }
-    }
-    for doc_chunks in chunks_by_doc.values_mut() {
-        doc_chunks.sort_by(|a, b| {
-            a.chunk_index
-                .cmp(&b.chunk_index)
-                .then_with(|| a.id.cmp(&b.id))
-        });
-    }
-
-    let mut entity_accs: BTreeMap<String, EntityAccumulator> = BTreeMap::new();
-    let mut surviving_entity_keys: HashSet<String> = HashSet::with_capacity(snapshot.entities.len());
-    for entity in std::mem::take(&mut snapshot.entities) {
         let map_key = if !entity.canonical_key.trim().is_empty() {
             entity.canonical_key.trim().to_string()
         } else {
@@ -222,28 +233,102 @@ pub fn patch_graph_snapshot(
                 canon
             }
         };
-        surviving_entity_keys.insert(map_key.clone());
         entity_accs
             .entry(map_key.clone())
             .or_insert_with(|| EntityAccumulator::from_existing(entity, map_key));
     }
 
-    let mut added_entity_keys: HashSet<String> = HashSet::new();
-    let mut updated_entity_keys: HashSet<String> = HashSet::new();
-    let mut pending_extractions: Vec<PendingExtraction> = Vec::with_capacity(changed_by_id.len());
+    let mut edges_removed = 0usize;
+    let mut edge_accs: BTreeMap<EdgeTriple, EdgeAccumulator> = BTreeMap::new();
+    for mut edge in std::mem::take(&mut snapshot.edges) {
+        if removed_entity_ids.contains(&edge.source_id)
+            || removed_entity_ids.contains(&edge.target_id)
+        {
+            edges_removed += 1;
+            continue;
+        }
 
-    for doc in changed_by_id.values() {
-        let doc_chunks: Vec<&BrainChunk> = chunks_by_doc
-            .get(doc.id.trim())
-            .cloned()
-            .unwrap_or_default();
-        let output = extract_from_document_and_chunks(doc, &doc_chunks);
+        let prev_chunk_len = edge.source_chunk_ids.len();
+        edge.source_chunk_ids
+            .retain(|chunk_id| !stale_chunks.is_stale(chunk_id.as_str()));
 
-        let (doc_first_ts, doc_last_ts) = doc_timestamp_bounds(doc, &doc_chunks);
-        let chunk_lowers: Vec<(String, String)> = doc_chunks
+        if prev_chunk_len > 0 && edge.source_chunk_ids.is_empty() {
+            edges_removed += 1;
+            continue;
+        }
+
+        if prev_chunk_len > 0 && edge.source_chunk_ids.len() < prev_chunk_len {
+            let ratio = (edge.source_chunk_ids.len() as f64) / (prev_chunk_len as f64);
+            edge.weight = sanitize_edge_weight(edge.weight * ratio);
+        }
+
+        let triple = (
+            edge.source_id.clone(),
+            edge.target_id.clone(),
+            edge.relation.clone(),
+        );
+        edge_accs
+            .entry(triple)
+            .or_insert_with(|| EdgeAccumulator::from_existing(edge));
+    }
+
+    let mut claims_removed = 0usize;
+    let mut claims_by_key: BTreeMap<ClaimDedupKey, GraphClaim> = BTreeMap::new();
+    for mut claim in std::mem::take(&mut snapshot.claims) {
+        let is_stale = removed_entity_ids.contains(&claim.subject_id)
+            || removed_entity_keys.contains(&claim.subject_id)
+            || (!claim.source_chunk_id.is_empty()
+                && stale_chunks.is_stale(claim.source_chunk_id.as_str()));
+        if is_stale {
+            claims_removed += 1;
+            continue;
+        }
+        if !claim.confidence.is_finite() {
+            claim.confidence = 0.5;
+        }
+        let key = (
+            claim.subject_id.clone(),
+            claim.predicate.clone(),
+            claim.object_text.clone(),
+            claim.source_chunk_id.clone(),
+        );
+        claims_by_key.insert(key, claim);
+    }
+
+    // Release temporary eviction sets before running per-document extraction.
+    drop(stale_chunks);
+    drop(removed_entity_ids);
+    drop(removed_entity_keys);
+
+    // 4. Re-extract ONLY `changed_docs` and merge into surviving graph state.
+    for doc_chunks in chunks_by_doc.values_mut() {
+        doc_chunks.sort_by(|a, b| {
+            a.chunk_index
+                .cmp(&b.chunk_index)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+    }
+
+    let mut entities_added = 0usize;
+    let mut entities_updated = 0usize;
+    let mut pending_extractions: Vec<PendingExtraction<'_>> =
+        Vec::with_capacity(changed_by_id.len());
+
+    for (&doc_id, &doc) in &changed_by_id {
+        let doc_chunks: &[&BrainChunk] = chunks_by_doc.get(doc_id).map_or(&[], Vec::as_slice);
+        let output = extract_from_document_and_chunks(doc, doc_chunks);
+
+        let (doc_first_ts, doc_last_ts) = doc_timestamp_bounds(doc, doc_chunks);
+        let doc_ns = doc.namespace.trim();
+        let chunk_lowers: Vec<DocChunkIndex<'_>> = doc_chunks
             .iter()
-            .map(|c| (c.id.clone(), c.text.to_lowercase()))
+            .map(|c| DocChunkIndex {
+                id: c.id.as_str(),
+                namespace: c.namespace.trim(),
+                text_lower: c.text.to_lowercase(),
+            })
             .collect();
+        let first_chunk = chunk_lowers.first();
 
         for ent in output.entities {
             let raw_key = if ent.canonical_key.trim().is_empty() {
@@ -262,161 +347,151 @@ pub fn patch_graph_snapshot(
                     trimmed.to_string()
                 }
             };
+            let name_lower = display_name.to_lowercase();
+            let key_lower = raw_key.to_lowercase();
 
-            if surviving_entity_keys.contains(&raw_key) {
-                updated_entity_keys.insert(raw_key.clone());
-            } else {
-                added_entity_keys.insert(raw_key.clone());
-            }
-
-            let acc = entity_accs.entry(raw_key.clone()).or_insert_with(|| {
-                EntityAccumulator::new(raw_key.clone(), display_name.clone(), ent.entity_type)
-            });
+            let acc = match entity_accs.entry(raw_key) {
+                Entry::Occupied(entry) => {
+                    let acc = entry.into_mut();
+                    if acc.existed_before && !acc.updated_in_patch {
+                        acc.updated_in_patch = true;
+                        entities_updated += 1;
+                    }
+                    acc.merge_display_name(&display_name);
+                    acc.merge_entity_type(ent.entity_type);
+                    acc
+                }
+                Entry::Vacant(entry) => {
+                    entities_added += 1;
+                    let key = entry.key().clone();
+                    entry.insert(EntityAccumulator::new(key, display_name, ent.entity_type))
+                }
+            };
 
             acc.mention_count += 1;
-            acc.merge_display_name(&display_name);
-            acc.merge_entity_type(ent.entity_type);
             if let Some(alias) = ent.alias {
                 acc.add_alias(&alias);
             }
             acc.merge_description(&ent.description);
-            if !doc.namespace.trim().is_empty() {
-                acc.namespaces.insert(doc.namespace.trim().to_string());
+            if !doc_ns.is_empty() {
+                acc.namespaces.insert(doc_ns.to_string());
             }
-            acc.source_doc_ids.insert(doc.id.trim().to_string());
+            acc.source_doc_ids.insert(doc_id.to_string());
 
-            let name_lower = display_name.to_lowercase();
-            let key_lower = raw_key.to_lowercase();
             let mut matched_any_chunk = false;
-            for (chunk_id, text_lower) in &chunk_lowers {
-                if text_lower.contains(name_lower.as_str())
-                    || text_lower.contains(key_lower.as_str())
+            for chunk_idx in &chunk_lowers {
+                if chunk_idx.text_lower.contains(name_lower.as_str())
+                    || chunk_idx.text_lower.contains(key_lower.as_str())
                 {
-                    acc.source_chunk_ids.insert(chunk_id.clone());
+                    acc.source_chunk_ids.insert(chunk_idx.id.to_string());
+                    if !chunk_idx.namespace.is_empty() {
+                        acc.namespaces.insert(chunk_idx.namespace.to_string());
+                    }
                     matched_any_chunk = true;
                 }
             }
             if !matched_any_chunk {
-                acc.source_chunk_ids
-                    .extend(doc_chunks.first().map(|c| c.id.clone()));
-            }
-            for chunk in &doc_chunks {
-                if !chunk.namespace.trim().is_empty() && acc.source_chunk_ids.contains(&chunk.id) {
-                    acc.namespaces.insert(chunk.namespace.trim().to_string());
+                if let Some(first) = first_chunk {
+                    acc.source_chunk_ids.insert(first.id.to_string());
+                    if !first.namespace.is_empty() {
+                        acc.namespaces.insert(first.namespace.to_string());
+                    }
                 }
             }
 
             acc.update_timestamps(&doc_first_ts, &doc_last_ts);
         }
 
+        // Match edge evidence to this document's chunks immediately so `chunk_lowers`
+        // (full lowercased chunk text) is dropped per doc instead of retained across the batch.
+        let first_chunk_id = first_chunk.map(|c| c.id);
+        let mut pending_edges: Vec<PendingEdge<'_>> = Vec::with_capacity(output.edges.len());
+        for edge in output.edges {
+            let evidence_clean = edge.evidence.trim();
+            let mut matched_chunk_ids: Vec<&str> = Vec::new();
+            if !evidence_clean.is_empty() {
+                let ev_probe = truncate_chars(evidence_clean, 48).to_lowercase();
+                if !ev_probe.is_empty() {
+                    for chunk_idx in &chunk_lowers {
+                        if chunk_idx.text_lower.contains(ev_probe.as_str()) {
+                            matched_chunk_ids.push(chunk_idx.id);
+                        }
+                    }
+                }
+            }
+            if matched_chunk_ids.is_empty() {
+                matched_chunk_ids.extend(first_chunk_id);
+            }
+            pending_edges.push(PendingEdge {
+                edge,
+                matched_chunk_ids,
+            });
+        }
+
         pending_extractions.push(PendingExtraction {
             doc_first_ts,
             doc_last_ts,
-            chunk_lowers,
-            edges: output.edges,
+            edges: pending_edges,
             claims: output.claims,
         });
     }
 
-    let key_to_id: HashMap<String, String> = entity_accs
-        .iter()
-        .map(|(key, acc)| (key.clone(), acc.id.clone()))
-        .collect();
-
-    let mut edge_accs: BTreeMap<EdgeTriple, EdgeAccumulator> = BTreeMap::new();
-    let mut surviving_edge_triples: HashSet<EdgeTriple> =
-        HashSet::with_capacity(snapshot.edges.len());
-    for edge in std::mem::take(&mut snapshot.edges) {
-        let triple = (
-            edge.source_id.clone(),
-            edge.target_id.clone(),
-            edge.relation.clone(),
-        );
-        surviving_edge_triples.insert(triple.clone());
-        edge_accs
-            .entry(triple)
-            .or_insert_with(|| EdgeAccumulator::from_existing(edge));
-    }
-
-    let mut claims_by_key: BTreeMap<ClaimDedupKey, GraphClaim> = BTreeMap::new();
-    let mut surviving_claim_keys: HashSet<ClaimDedupKey> =
-        HashSet::with_capacity(snapshot.claims.len());
-    for claim in std::mem::take(&mut snapshot.claims) {
-        let key = (
-            claim.subject_id.clone(),
-            claim.predicate.clone(),
-            claim.object_text.clone(),
-            claim.source_chunk_id.clone(),
-        );
-        surviving_claim_keys.insert(key.clone());
-        claims_by_key.insert(key, claim);
-    }
-
-    let mut added_edge_triples: HashSet<EdgeTriple> = HashSet::new();
-    let mut added_claim_keys: HashSet<ClaimDedupKey> = HashSet::new();
+    let mut edges_added = 0usize;
+    let mut claims_added = 0usize;
 
     for pending in pending_extractions {
-        for edge in pending.edges {
-            let Some(source_id) = resolve_key_to_entity_id(&edge.source_key, &key_to_id) else {
+        for pending_edge in pending.edges {
+            let Some(source_id) =
+                resolve_key_to_entity_id(&pending_edge.edge.source_key, &entity_accs)
+            else {
                 continue;
             };
-            let Some(target_id) = resolve_key_to_entity_id(&edge.target_key, &key_to_id) else {
+            let Some(target_id) =
+                resolve_key_to_entity_id(&pending_edge.edge.target_key, &entity_accs)
+            else {
                 continue;
             };
             if source_id == target_id {
                 continue;
             }
             let relation = {
-                let r = edge.relation.trim();
+                let r = pending_edge.edge.relation.trim();
                 if r.is_empty() {
                     "related_to".to_string()
                 } else {
                     r.to_string()
                 }
             };
-            let weight = sanitize_edge_weight(edge.weight);
+            let weight = sanitize_edge_weight(pending_edge.edge.weight);
 
-            let triple = (source_id.clone(), target_id.clone(), relation.clone());
-            if !surviving_edge_triples.contains(&triple) {
-                added_edge_triples.insert(triple.clone());
-            }
-
-            let acc = edge_accs
-                .entry(triple)
-                .or_insert_with(|| EdgeAccumulator::new(source_id, target_id, relation));
+            let triple = (source_id.to_string(), target_id.to_string(), relation);
+            let acc = match edge_accs.entry(triple) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    edges_added += 1;
+                    let (src, dst, rel) = entry.key().clone();
+                    entry.insert(EdgeAccumulator::new(src, dst, rel))
+                }
+            };
 
             acc.weight += weight;
-            let evidence_clean = edge.evidence.trim();
+            let evidence_clean = pending_edge.edge.evidence.trim();
             if !evidence_clean.is_empty() {
                 let excerpt = truncate_chars(evidence_clean, MAX_EVIDENCE_CHARS);
                 if acc.evidence.len() < MAX_EDGE_EVIDENCE && !acc.evidence.contains(&excerpt) {
                     acc.evidence.push(excerpt);
                 }
-                let ev_probe = truncate_chars(evidence_clean, 48).to_lowercase();
-                let mut matched_chunk = false;
-                if !ev_probe.is_empty() {
-                    for (chunk_id, text_lower) in &pending.chunk_lowers {
-                        if text_lower.contains(ev_probe.as_str()) {
-                            acc.source_chunk_ids.insert(chunk_id.clone());
-                            matched_chunk = true;
-                        }
-                    }
-                }
-                if !matched_chunk {
-                    acc.source_chunk_ids
-                        .extend(pending.chunk_lowers.first().map(|(id, _)| id.clone()));
-                }
-            } else {
-                acc.source_chunk_ids
-                    .extend(pending.chunk_lowers.first().map(|(id, _)| id.clone()));
+            }
+            for chunk_id in pending_edge.matched_chunk_ids {
+                acc.source_chunk_ids.insert(chunk_id.to_string());
             }
 
             acc.update_timestamps(&pending.doc_first_ts, &pending.doc_last_ts);
         }
 
         for mut claim in pending.claims {
-            if let Some(resolved_id) = resolve_key_to_entity_id(&claim.subject_id, &key_to_id) {
-                claim.subject_id = resolved_id;
+            if let Some(resolved_id) = resolve_key_to_entity_id(&claim.subject_id, &entity_accs) {
+                claim.subject_id = resolved_id.to_string();
             }
             if !claim.confidence.is_finite() {
                 claim.confidence = 0.5;
@@ -427,8 +502,9 @@ pub fn patch_graph_snapshot(
                 claim.object_text.clone(),
                 claim.source_chunk_id.clone(),
             );
-            match claims_by_key.get_mut(&dedup_key) {
-                Some(existing) => {
+            match claims_by_key.entry(dedup_key) {
+                Entry::Occupied(mut entry) => {
+                    let existing = entry.get_mut();
                     if claim.confidence > existing.confidence {
                         existing.confidence = claim.confidence;
                     }
@@ -438,11 +514,9 @@ pub fn patch_graph_snapshot(
                         existing.timestamp = claim.timestamp;
                     }
                 }
-                None => {
-                    if !surviving_claim_keys.contains(&dedup_key) {
-                        added_claim_keys.insert(dedup_key.clone());
-                    }
-                    claims_by_key.insert(dedup_key, claim);
+                Entry::Vacant(entry) => {
+                    claims_added += 1;
+                    entry.insert(claim);
                 }
             }
         }
@@ -476,6 +550,9 @@ pub fn patch_graph_snapshot(
             .total_cmp(&a.confidence)
             .then_with(|| a.id.cmp(&b.id))
             .then_with(|| a.subject_id.cmp(&b.subject_id))
+            .then_with(|| a.predicate.cmp(&b.predicate))
+            .then_with(|| a.object_text.cmp(&b.object_text))
+            .then_with(|| a.source_chunk_id.cmp(&b.source_chunk_id))
     });
 
     if snapshot.version == 0 {
@@ -497,13 +574,13 @@ pub fn patch_graph_snapshot(
     GraphPatchReport {
         docs_patched,
         docs_removed,
-        entities_added: added_entity_keys.len(),
-        entities_updated: updated_entity_keys.len(),
+        entities_added,
+        entities_updated,
         entities_removed,
-        edges_added: added_edge_triples.len(),
+        edges_added,
         edges_removed,
         claims_removed,
-        claims_added: added_claim_keys.len(),
+        claims_added,
         total_entities: snapshot.entities.len(),
         total_edges: snapshot.edges.len(),
         total_communities: snapshot.communities.len(),
@@ -558,6 +635,8 @@ pub fn patch_graph_for_changed_docs(
         .map(String::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
+        .collect::<BTreeSet<&str>>()
+        .into_iter()
         .map(ToString::to_string)
         .collect();
 
@@ -571,12 +650,28 @@ pub fn patch_graph_for_changed_docs(
         });
     }
 
-    let docs = load_documents(paths)?;
+    // Filter changed docs and drop the full documents corpus before loading chunks so both
+    // full-corpus vectors are never resident simultaneously (and skip documents on delete-only).
+    let changed_docs: Vec<BrainDocument> = if changed_id_set.is_empty() {
+        Vec::new()
+    } else {
+        load_documents(paths)?
+            .into_iter()
+            .filter(|doc| changed_id_set.contains(doc.id.trim()))
+            .collect()
+    };
+
+    if changed_docs.is_empty() && removed_ids_clean.is_empty() {
+        return Ok(GraphPatchReport {
+            total_entities: snapshot.entities.len(),
+            total_edges: snapshot.edges.len(),
+            total_communities: snapshot.communities.len(),
+            elapsed_ms: elapsed_millis_u64(started),
+            ..GraphPatchReport::default()
+        });
+    }
+
     let chunks = load_chunks(paths)?;
-    let changed_docs: Vec<BrainDocument> = docs
-        .into_iter()
-        .filter(|doc| changed_id_set.contains(doc.id.trim()))
-        .collect();
 
     let mut report =
         patch_graph_snapshot(&mut snapshot, &changed_docs, &removed_ids_clean, &chunks);
@@ -591,12 +686,43 @@ pub fn patch_graph_for_changed_docs(
 // Internal Helpers
 // ============================================================================
 
-struct PendingExtraction {
+struct DocChunkIndex<'a> {
+    id: &'a str,
+    namespace: &'a str,
+    text_lower: String,
+}
+
+struct PendingEdge<'a> {
+    edge: ExtractedEdge,
+    matched_chunk_ids: Vec<&'a str>,
+}
+
+struct PendingExtraction<'a> {
     doc_first_ts: String,
     doc_last_ts: String,
-    chunk_lowers: Vec<(String, String)>,
-    edges: Vec<ExtractedEdge>,
+    edges: Vec<PendingEdge<'a>>,
     claims: Vec<GraphClaim>,
+}
+
+struct StaleChunkTracker<'a> {
+    affected_chunk_ids: HashSet<&'a str>,
+    untouched_live_chunk_ids: HashSet<&'a str>,
+    extra_stale_chunk_ids: HashSet<String>,
+    all_chunks_covers_untouched: bool,
+}
+
+impl StaleChunkTracker<'_> {
+    #[inline]
+    fn is_stale(&self, chunk_id: &str) -> bool {
+        if self.affected_chunk_ids.contains(chunk_id) {
+            return true;
+        }
+        if self.all_chunks_covers_untouched {
+            !chunk_id.is_empty() && !self.untouched_live_chunk_ids.contains(chunk_id)
+        } else {
+            self.extra_stale_chunk_ids.contains(chunk_id)
+        }
+    }
 }
 
 struct EntityAccumulator {
@@ -612,6 +738,8 @@ struct EntityAccumulator {
     mention_count: usize,
     first_seen: String,
     last_seen: String,
+    existed_before: bool,
+    updated_in_patch: bool,
 }
 
 impl EntityAccumulator {
@@ -630,6 +758,8 @@ impl EntityAccumulator {
             mention_count: 0,
             first_seen: String::new(),
             last_seen: String::new(),
+            existed_before: false,
+            updated_in_patch: false,
         }
     }
 
@@ -647,6 +777,8 @@ impl EntityAccumulator {
             mention_count: entity.mention_count,
             first_seen: entity.first_seen,
             last_seen: entity.last_seen,
+            existed_before: true,
+            updated_in_patch: false,
         }
     }
 
@@ -743,7 +875,8 @@ impl EdgeAccumulator {
         }
     }
 
-    fn from_existing(edge: GraphEdge) -> Self {
+    fn from_existing(mut edge: GraphEdge) -> Self {
+        edge.evidence.truncate(MAX_EDGE_EVIDENCE);
         Self {
             id: edge.id,
             source_id: edge.source_id,
@@ -767,84 +900,13 @@ impl EdgeAccumulator {
             source_id: self.source_id,
             target_id: self.target_id,
             relation: self.relation,
-            weight: self.weight,
+            weight: sanitize_edge_weight(self.weight),
             evidence: self.evidence,
             source_chunk_ids: self.source_chunk_ids.into_iter().collect(),
             first_seen: self.first_seen,
             last_seen: self.last_seen,
         }
     }
-}
-
-fn collect_stale_chunk_ids(
-    snapshot: &KnowledgeGraphSnapshot,
-    affected_doc_ids: &HashSet<&str>,
-    all_chunks: &[BrainChunk],
-) -> HashSet<String> {
-    let mut stale_chunk_ids: HashSet<String> = HashSet::new();
-    let mut untouched_live_chunk_ids: HashSet<&str> = HashSet::new();
-    let mut untouched_chunk_docs: HashSet<&str> = HashSet::new();
-
-    for chunk in all_chunks {
-        let doc_id = chunk.doc_id.trim();
-        if affected_doc_ids.contains(doc_id) {
-            stale_chunk_ids.insert(chunk.id.clone());
-        } else if !doc_id.is_empty() {
-            untouched_live_chunk_ids.insert(chunk.id.as_str());
-            untouched_chunk_docs.insert(doc_id);
-        }
-    }
-
-    let mut untouched_snapshot_docs: HashSet<&str> = HashSet::new();
-    for entity in &snapshot.entities {
-        let mut has_untouched_doc = false;
-        for doc_id in &entity.source_doc_ids {
-            let trimmed = doc_id.trim();
-            if !affected_doc_ids.contains(trimmed) {
-                has_untouched_doc = true;
-                untouched_snapshot_docs.insert(trimmed);
-            }
-        }
-        // Any entity sourced exclusively from affected docs yields all its chunks as stale.
-        if !entity.source_doc_ids.is_empty() && !has_untouched_doc {
-            for chunk_id in &entity.source_chunk_ids {
-                if !untouched_live_chunk_ids.contains(chunk_id.as_str()) {
-                    stale_chunk_ids.insert(chunk_id.clone());
-                }
-            }
-        }
-    }
-
-    // When `all_chunks` represents the full current corpus (i.e. it contains chunks for untouched
-    // docs, or no untouched docs remain in the snapshot), any snapshot chunk ID absent from
-    // `untouched_live_chunk_ids` belonged to a removed or replaced document.
-    let all_chunks_covers_untouched =
-        untouched_snapshot_docs.is_empty() || !untouched_chunk_docs.is_empty();
-    if all_chunks_covers_untouched {
-        for entity in &snapshot.entities {
-            for chunk_id in &entity.source_chunk_ids {
-                if !chunk_id.is_empty() && !untouched_live_chunk_ids.contains(chunk_id.as_str()) {
-                    stale_chunk_ids.insert(chunk_id.clone());
-                }
-            }
-        }
-        for edge in &snapshot.edges {
-            for chunk_id in &edge.source_chunk_ids {
-                if !chunk_id.is_empty() && !untouched_live_chunk_ids.contains(chunk_id.as_str()) {
-                    stale_chunk_ids.insert(chunk_id.clone());
-                }
-            }
-        }
-        for claim in &snapshot.claims {
-            if !claim.source_chunk_id.is_empty()
-                && !untouched_live_chunk_ids.contains(claim.source_chunk_id.as_str())
-            {
-                stale_chunk_ids.insert(claim.source_chunk_id.clone());
-            }
-        }
-    }
-
-    stale_chunk_ids
 }
 
 fn entity_id_for_key(canonical_key: &str) -> String {
@@ -884,19 +946,22 @@ fn entity_type_specificity(kind: EntityType) -> u8 {
     }
 }
 
-fn resolve_key_to_entity_id(raw_key: &str, key_to_id: &HashMap<String, String>) -> Option<String> {
+fn resolve_key_to_entity_id<'a>(
+    raw_key: &str,
+    entity_accs: &'a BTreeMap<String, EntityAccumulator>,
+) -> Option<&'a str> {
     let trimmed = raw_key.trim();
     if trimmed.is_empty() {
         return None;
     }
-    if let Some(id) = key_to_id.get(trimmed) {
-        return Some(id.clone());
+    if let Some(acc) = entity_accs.get(trimmed) {
+        return Some(acc.id.as_str());
     }
     let canon = canonicalize_entity_key(trimmed);
     if canon.is_empty() {
         return None;
     }
-    key_to_id.get(&canon).cloned()
+    entity_accs.get(&canon).map(|acc| acc.id.as_str())
 }
 
 fn doc_timestamp_bounds(doc: &BrainDocument, chunks: &[&BrainChunk]) -> (String, String) {
@@ -1398,5 +1463,260 @@ mod tests {
             .expect("removal pass should persist graph.json");
         assert!(loaded3.entities.iter().any(|e| e.canonical_key == "rust"));
         assert!(!loaded3.entities.iter().any(|e| e.canonical_key == "vllm"));
+    }
+
+    #[test]
+    fn test_patch_graph_batch_50_docs_modify_and_delete_idempotent() {
+        const SHARED_TOOLS: [&str; 5] = ["Rust", "SQLite", "Tokio", "Axum", "GraphRAG"];
+
+        let dir_a = tempdir().unwrap();
+        let dir_b = tempdir().unwrap();
+        let paths_a = StorePaths::from_root(dir_a.path().to_path_buf());
+        let paths_b = StorePaths::from_root(dir_b.path().to_path_buf());
+
+        // Seed 50 initial documents with shared hub entities and doc-exclusive files/decisions.
+        let mut initial_docs = Vec::with_capacity(50);
+        let mut initial_chunks = Vec::with_capacity(50);
+        for i in 0..50usize {
+            let tool = SHARED_TOOLS[i % SHARED_TOOLS.len()];
+            let doc = make_doc(
+                &format!("doc-{i:02}"),
+                &format!("Module {i:02}"),
+                &format!(
+                    "PanyaForge uses {tool} in src/mod_{i:02}.rs for stage {i:02}. \
+                     Decision: PanyaForge integrates {tool} with src/mod_{i:02}.rs."
+                ),
+                "2026-02-01T00:00:00Z",
+            );
+            let chunk = make_chunk(&format!("chk-{i:02}-v1"), &doc, &doc.content);
+            initial_docs.push(doc);
+            initial_chunks.push(chunk);
+        }
+
+        write_store_corpus(&paths_a, &initial_docs, &initial_chunks);
+        write_store_corpus(&paths_b, &initial_docs, &initial_chunks);
+
+        let seed_a = patch_graph_for_changed_docs(&paths_a, &[], &[]).unwrap();
+        let seed_b = patch_graph_for_changed_docs(&paths_b, &[], &[]).unwrap();
+        assert!(seed_a.full_rebuild_fallback);
+        assert!(seed_b.full_rebuild_fallback);
+        assert_eq!(seed_a.docs_patched, 50);
+        assert_eq!(seed_a.total_entities, seed_b.total_entities);
+        assert_eq!(seed_a.total_edges, seed_b.total_edges);
+
+        // Build multi-doc delta batch: modify 10 (00..10), delete 10 (10..20),
+        // keep 30 untouched (20..50), and add 5 new docs (50..55).
+        let mut next_docs = Vec::with_capacity(45);
+        let mut next_chunks = Vec::with_capacity(45);
+        let mut changed_ids = Vec::with_capacity(15);
+        let mut removed_ids = Vec::with_capacity(10);
+
+        for i in 0..10usize {
+            let doc_id = format!("doc-{i:02}");
+            let doc = make_doc(
+                &doc_id,
+                &format!("Module {i:02} v2"),
+                &format!(
+                    "PanyaForge uses vLLM in src/v2_mod_{i:02}.rs for serving {i:02}. \
+                     Decision: PanyaForge serves vLLM via src/v2_mod_{i:02}.rs."
+                ),
+                "2026-03-01T00:00:00Z",
+            );
+            let chunk = make_chunk(&format!("chk-{i:02}-v2"), &doc, &doc.content);
+            changed_ids.push(doc_id);
+            next_docs.push(doc);
+            next_chunks.push(chunk);
+        }
+
+        for i in 10..20usize {
+            removed_ids.push(format!("doc-{i:02}"));
+        }
+
+        next_docs.extend_from_slice(&initial_docs[20..50]);
+        next_chunks.extend_from_slice(&initial_chunks[20..50]);
+
+        for i in 50..55usize {
+            let doc_id = format!("doc-{i:02}");
+            let doc = make_doc(
+                &doc_id,
+                &format!("Added Module {i:02}"),
+                &format!(
+                    "PanyaForge uses Ollama in src/new_mod_{i:02}.rs for local stage {i:02}. \
+                     Decision: PanyaForge runs Ollama in src/new_mod_{i:02}.rs."
+                ),
+                "2026-03-02T00:00:00Z",
+            );
+            let chunk = make_chunk(&format!("chk-{i:02}-v1"), &doc, &doc.content);
+            changed_ids.push(doc_id);
+            next_docs.push(doc);
+            next_chunks.push(chunk);
+        }
+
+        write_store_corpus(&paths_a, &next_docs, &next_chunks);
+        write_store_corpus(&paths_b, &next_docs, &next_chunks);
+
+        // Apply delta in forward order to store A and reversed order (with duplicates/whitespace)
+        // to store B to prove deterministic counts and ordering.
+        let mut changed_ids_rev = changed_ids.clone();
+        changed_ids_rev.reverse();
+        changed_ids_rev.push(format!("  {}  ", changed_ids[0]));
+        let mut removed_ids_rev = removed_ids.clone();
+        removed_ids_rev.reverse();
+        removed_ids_rev.push(format!("  {}  ", removed_ids[0]));
+
+        let report_a = patch_graph_for_changed_docs(&paths_a, &changed_ids, &removed_ids).unwrap();
+        let report_b =
+            patch_graph_for_changed_docs(&paths_b, &changed_ids_rev, &removed_ids_rev).unwrap();
+
+        assert!(!report_a.full_rebuild_fallback);
+        assert!(!report_b.full_rebuild_fallback);
+        assert_eq!(report_a.docs_patched, 15);
+        assert_eq!(report_a.docs_removed, 10);
+        assert_eq!(report_b.docs_patched, 15);
+        assert_eq!(report_b.docs_removed, 10);
+        assert!(report_a.entities_removed >= 20);
+        assert!(report_a.entities_added >= 15);
+        assert!(report_a.edges_removed > 0);
+        assert!(report_a.edges_added > 0);
+        assert!(report_a.claims_removed > 0);
+        assert!(report_a.claims_added > 0);
+        assert_eq!(report_a.total_entities, report_b.total_entities);
+        assert_eq!(report_a.total_edges, report_b.total_edges);
+        assert_eq!(report_a.total_communities, report_b.total_communities);
+
+        let snap_a = graph::load_graph(&paths_a)
+            .unwrap()
+            .expect("patched graph A must be persisted");
+        let snap_b = graph::load_graph(&paths_b)
+            .unwrap()
+            .expect("patched graph B must be persisted");
+
+        // Compare incremental result against a fresh full rebuild on the final 45-doc corpus.
+        let mut full_snap = graph::build_graph_snapshot(&next_docs, &next_chunks);
+        community::build_hierarchical_communities(&mut full_snap, DEFAULT_COMMUNITY_ITERATIONS);
+
+        assert_eq!(snap_a.entities.len(), full_snap.entities.len());
+        assert_eq!(snap_a.edges.len(), full_snap.edges.len());
+        assert_eq!(snap_a.claims.len(), full_snap.claims.len());
+
+        // Forward and reversed batch orders must produce byte-identical entity, edge, and claim order.
+        let entity_ids_a: Vec<&str> = snap_a.entities.iter().map(|e| e.id.as_str()).collect();
+        let entity_ids_b: Vec<&str> = snap_b.entities.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(entity_ids_a, entity_ids_b);
+
+        let edge_ids_a: Vec<&str> = snap_a.edges.iter().map(|e| e.id.as_str()).collect();
+        let edge_ids_b: Vec<&str> = snap_b.edges.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(edge_ids_a, edge_ids_b);
+
+        let claim_ids_a: Vec<&str> = snap_a.claims.iter().map(|c| c.id.as_str()).collect();
+        let claim_ids_b: Vec<&str> = snap_b.claims.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(claim_ids_a, claim_ids_b);
+
+        // Verify stale entity, chunk, doc, and dangling-edge cleanup.
+        let live_entity_ids: HashSet<&str> = entity_ids_a.iter().copied().collect();
+        let live_keys: HashSet<&str> = snap_a
+            .entities
+            .iter()
+            .map(|e| e.canonical_key.as_str())
+            .collect();
+
+        for i in 0..10usize {
+            let old_key = canonicalize_entity_key(&format!("src/mod_{i:02}.rs"));
+            let new_key = canonicalize_entity_key(&format!("src/v2_mod_{i:02}.rs"));
+            let old_chunk = format!("chk-{i:02}-v1");
+            assert!(!live_keys.contains(old_key.as_str()));
+            assert!(live_keys.contains(new_key.as_str()));
+            assert!(snap_a
+                .edges
+                .iter()
+                .all(|e| e.source_chunk_ids.iter().all(|cid| cid.as_str() != old_chunk)));
+            assert!(snap_a
+                .claims
+                .iter()
+                .all(|c| c.source_chunk_id != old_chunk));
+        }
+        for i in 10..20usize {
+            let deleted_key = canonicalize_entity_key(&format!("src/mod_{i:02}.rs"));
+            let deleted_doc = format!("doc-{i:02}");
+            let deleted_chunk = format!("chk-{i:02}-v1");
+            assert!(!live_keys.contains(deleted_key.as_str()));
+            assert!(snap_a
+                .entities
+                .iter()
+                .all(|e| e.source_doc_ids.iter().all(|did| did.as_str() != deleted_doc)));
+            assert!(snap_a.edges.iter().all(|e| {
+                e.source_chunk_ids
+                    .iter()
+                    .all(|cid| cid.as_str() != deleted_chunk)
+            }));
+            assert!(snap_a
+                .claims
+                .iter()
+                .all(|c| c.source_chunk_id != deleted_chunk));
+        }
+        for i in 20..50usize {
+            let kept_key = canonicalize_entity_key(&format!("src/mod_{i:02}.rs"));
+            assert!(live_keys.contains(kept_key.as_str()));
+        }
+        for i in 50..55usize {
+            let added_key = canonicalize_entity_key(&format!("src/new_mod_{i:02}.rs"));
+            assert!(live_keys.contains(added_key.as_str()));
+        }
+        assert!(snap_a.edges.iter().all(|e| {
+            live_entity_ids.contains(e.source_id.as_str())
+                && live_entity_ids.contains(e.target_id.as_str())
+        }));
+
+        let pr_sum: f64 = snap_a.entities.iter().map(|e| e.pagerank).sum();
+        assert!((pr_sum - 1.0).abs() < 1e-6);
+
+        // Running the same empty delta patch twice must be strictly idempotent.
+        let empty1 = patch_graph_for_changed_docs(&paths_a, &[], &[]).unwrap();
+        let empty2 = patch_graph_for_changed_docs(&paths_a, &[], &[]).unwrap();
+        for empty_report in [&empty1, &empty2] {
+            assert!(!empty_report.full_rebuild_fallback);
+            assert_eq!(empty_report.docs_patched, 0);
+            assert_eq!(empty_report.docs_removed, 0);
+            assert_eq!(empty_report.entities_added, 0);
+            assert_eq!(empty_report.entities_updated, 0);
+            assert_eq!(empty_report.entities_removed, 0);
+            assert_eq!(empty_report.edges_added, 0);
+            assert_eq!(empty_report.edges_removed, 0);
+            assert_eq!(empty_report.claims_removed, 0);
+            assert_eq!(empty_report.claims_added, 0);
+            assert_eq!(empty_report.total_entities, snap_a.entities.len());
+            assert_eq!(empty_report.total_edges, snap_a.edges.len());
+            assert_eq!(empty_report.total_communities, snap_a.communities.len());
+        }
+
+        let snap_after_empty = graph::load_graph(&paths_a)
+            .unwrap()
+            .expect("graph must still exist after empty patches");
+        assert_eq!(snap_after_empty.built_at, snap_a.built_at);
+        assert_eq!(
+            snap_after_empty
+                .entities
+                .iter()
+                .map(|e| e.id.as_str())
+                .collect::<Vec<_>>(),
+            entity_ids_a
+        );
+        assert_eq!(
+            snap_after_empty
+                .edges
+                .iter()
+                .map(|e| e.id.as_str())
+                .collect::<Vec<_>>(),
+            edge_ids_a
+        );
+        assert_eq!(
+            snap_after_empty
+                .claims
+                .iter()
+                .map(|c| c.id.as_str())
+                .collect::<Vec<_>>(),
+            claim_ids_a
+        );
+        assert_eq!(snap_after_empty.communities.len(), snap_a.communities.len());
     }
 }

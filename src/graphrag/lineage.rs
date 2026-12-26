@@ -32,6 +32,7 @@ const SUMMARY_MAX_CHARS: usize = 240;
 const TITLE_MAX_CHARS: usize = 100;
 const CLAUSE_MAX_CHARS: usize = 220;
 const MAX_CUES_PER_FIELD: usize = 6;
+const MAX_RELATED_FILES: usize = 32;
 const MIN_BUGFIX_SHARED_TOKENS: usize = 2;
 const RECENCY_HALF_LIFE_DAYS: f64 = 90.0;
 const THAI_NGRAM_MIN_OVERLAP: f64 = 0.35;
@@ -309,6 +310,7 @@ struct LinkedBugFix {
 #[derive(Debug, Clone)]
 struct IndexedDecision {
     record: DecisionRecord,
+    parsed_ts: Option<DateTime<Utc>>,
     raw_text: String,
     tags: Vec<String>,
     is_explicit_decision: bool,
@@ -323,11 +325,15 @@ struct IndexedDecision {
 #[derive(Debug, Clone)]
 struct BugFixEntry<'a> {
     item: &'a MemoryItem,
-    scope_lower: String,
     title: String,
     summary: String,
     timestamp: String,
-    tokens: HashSet<String>,
+    parsed_ts: Option<DateTime<Utc>>,
+}
+
+struct BugFixIndex<'a> {
+    entries: Vec<BugFixEntry<'a>>,
+    postings_by_scope: HashMap<String, HashMap<String, Vec<usize>>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -358,8 +364,13 @@ pub fn build_decision_timeline_scoped(
 
     let mut indexed = collect_indexed_decisions(paths, effective_scopes.as_deref())?;
     indexed.sort_by(|a, b| {
-        compare_timestamps_desc(&a.record.timestamp, &b.record.timestamp)
-            .then_with(|| a.record.id.cmp(&b.record.id))
+        compare_parsed_timestamps_desc(
+            a.parsed_ts,
+            &a.record.timestamp,
+            b.parsed_ts,
+            &b.record.timestamp,
+        )
+        .then_with(|| a.record.id.cmp(&b.record.id))
     });
     indexed.truncate(limit);
     Ok(indexed.into_iter().map(|entry| entry.record).collect())
@@ -407,7 +418,14 @@ pub fn explain_why_scoped(
     scored.sort_by(|a, b| {
         b.0.total_cmp(&a.0)
             .then_with(|| status_rank(&a.2.record.status).cmp(&status_rank(&b.2.record.status)))
-            .then_with(|| compare_timestamps_desc(&a.2.record.timestamp, &b.2.record.timestamp))
+            .then_with(|| {
+                compare_parsed_timestamps_desc(
+                    a.2.parsed_ts,
+                    &a.2.record.timestamp,
+                    b.2.parsed_ts,
+                    &b.2.record.timestamp,
+                )
+            })
             .then_with(|| a.2.record.id.cmp(&b.2.record.id))
     });
     scored.truncate(MAX_EXPLAIN_DECISIONS);
@@ -517,7 +535,7 @@ fn collect_indexed_decisions(
         .map(|snap| analyze_bitemporal_graph(&snap));
 
     let superseded_by_map = build_superseded_by_map(&all_memories);
-    let bugfixes = build_bugfix_index(&all_memories);
+    let bugfixes = BugFixIndex::build(&all_memories);
 
     let mut entries = Vec::new();
 
@@ -544,21 +562,25 @@ fn collect_indexed_decisions(
     Ok(entries)
 }
 
-fn normalize_scope(scope: &str) -> String {
+fn normalize_scope_str(scope: &str) -> &str {
     let trimmed = scope.trim();
     if trimmed.is_empty() {
-        DEFAULT_SCOPE.to_string()
+        DEFAULT_SCOPE
     } else {
-        trimmed.to_string()
+        trimmed
     }
+}
+
+fn normalize_scope(scope: &str) -> String {
+    normalize_scope_str(scope).to_string()
 }
 
 fn namespace_matches(namespace: &str, allowed: Option<&[String]>) -> bool {
     let Some(scopes) = allowed else {
         return true;
     };
-    let ns = normalize_scope(namespace);
-    scopes.iter().any(|s| s.eq_ignore_ascii_case(&ns))
+    let ns = normalize_scope_str(namespace);
+    scopes.iter().any(|s| s.eq_ignore_ascii_case(ns))
 }
 
 fn is_decision_memory(mem: &MemoryItem) -> bool {
@@ -628,6 +650,7 @@ fn build_superseded_by_map(memories: &[MemoryItem]) -> HashMap<String, &MemoryIt
             None => true,
             Some(existing) => {
                 compare_timestamps_desc(memory_timestamp(mem), memory_timestamp(existing))
+                    .then_with(|| mem.id.cmp(&existing.id))
                     == Ordering::Less
             }
         };
@@ -638,60 +661,142 @@ fn build_superseded_by_map(memories: &[MemoryItem]) -> HashMap<String, &MemoryIt
     map
 }
 
-fn build_bugfix_index(memories: &[MemoryItem]) -> Vec<BugFixEntry<'_>> {
-    memories
-        .iter()
-        .filter(|m| m.kind == MemoryKind::BugFix)
-        .map(|item| {
-            let scope_lower = normalize_scope(&item.namespace).to_ascii_lowercase();
+impl<'a> BugFixIndex<'a> {
+    fn build(memories: &'a [MemoryItem]) -> Self {
+        let mut entries = Vec::new();
+        let mut postings_by_scope: HashMap<String, HashMap<String, Vec<usize>>> = HashMap::new();
+
+        for item in memories {
+            if item.kind != MemoryKind::BugFix {
+                continue;
+            }
+            let scope_lower = normalize_scope_str(&item.namespace).to_ascii_lowercase();
             let title = derive_memory_title(item);
             let summary = summarize_text(&item.content, SUMMARY_MAX_CHARS);
             let timestamp = memory_timestamp(item).to_string();
+            let parsed_ts = parse_flexible_ts(&timestamp);
             let combined = format!("{} {} {}", title, item.content, item.tags.join(" "));
             let tokens = extract_non_stopword_tokens(&combined);
-            BugFixEntry {
+
+            let entry_idx = entries.len();
+            entries.push(BugFixEntry {
                 item,
-                scope_lower,
                 title,
                 summary,
                 timestamp,
-                tokens,
+                parsed_ts,
+            });
+
+            if !tokens.is_empty() {
+                let scope_postings = postings_by_scope.entry(scope_lower).or_default();
+                for tok in tokens {
+                    scope_postings.entry(tok).or_default().push(entry_idx);
+                }
             }
-        })
-        .collect()
+        }
+
+        Self {
+            entries,
+            postings_by_scope,
+        }
+    }
+
+    fn has_scope(&self, scope_lower: &str) -> bool {
+        self.postings_by_scope.contains_key(scope_lower)
+    }
+
+    fn match_related(
+        &self,
+        decision_id: &str,
+        scope_lower: &str,
+        decision_tokens: &HashSet<String>,
+    ) -> Vec<LinkedBugFix> {
+        if decision_tokens.is_empty() {
+            return Vec::new();
+        }
+        let Some(scope_postings) = self.postings_by_scope.get(scope_lower) else {
+            return Vec::new();
+        };
+
+        let mut shared_counts: HashMap<usize, usize> = HashMap::new();
+        for tok in decision_tokens {
+            if let Some(posting_list) = scope_postings.get(tok) {
+                for &bug_idx in posting_list {
+                    if self.entries[bug_idx].item.id != decision_id {
+                        *shared_counts.entry(bug_idx).or_insert(0) += 1;
+                    }
+                }
+            }
+        }
+
+        let mut matches: Vec<(usize, &BugFixEntry<'a>)> = shared_counts
+            .into_iter()
+            .filter_map(|(bug_idx, shared)| {
+                (shared >= MIN_BUGFIX_SHARED_TOKENS).then_some((shared, &self.entries[bug_idx]))
+            })
+            .collect();
+
+        matches.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| {
+                    compare_parsed_timestamps_desc(
+                        a.1.parsed_ts,
+                        &a.1.timestamp,
+                        b.1.parsed_ts,
+                        &b.1.timestamp,
+                    )
+                })
+                .then_with(|| a.1.item.id.cmp(&b.1.item.id))
+        });
+        matches.truncate(MAX_CUES_PER_FIELD);
+
+        matches
+            .into_iter()
+            .map(|(_, bug)| LinkedBugFix {
+                id: bug.item.id.clone(),
+                label: bug.title.clone(),
+                detail: bug.summary.clone(),
+                timestamp: bug.timestamp.clone(),
+            })
+            .collect()
+    }
 }
 
 fn build_decision_from_memory(
     mem: &MemoryItem,
     superseded_by_map: &HashMap<String, &MemoryItem>,
-    bugfixes: &[BugFixEntry<'_>],
+    bugfixes: &BugFixIndex<'_>,
 ) -> IndexedDecision {
     let scope = normalize_scope(&mem.namespace);
     let scope_lower = scope.to_ascii_lowercase();
     let title = derive_memory_title(mem);
     let summary = summarize_text(&mem.content, SUMMARY_MAX_CHARS);
     let timestamp = memory_timestamp(mem).to_string();
+    let parsed_ts = parse_flexible_ts(&timestamp);
     let raw_text = format!("{title}\n{}", mem.content);
 
     let extracted = extract_causal_cues(&mem.content, false);
     let mut related_files = extracted.related_files;
     if let Some(ref src_ref) = mem.source_ref {
         for path in extract_related_files(src_ref) {
+            if related_files.len() >= MAX_RELATED_FILES {
+                break;
+            }
             push_unique_ci(&mut related_files, path);
         }
     }
+    related_files.truncate(MAX_RELATED_FILES);
 
-    let decision_tokens = extract_non_stopword_tokens(&format!(
-        "{title} {} {}",
-        mem.content,
-        mem.tags.join(" ")
-    ));
-    let linked_bugfixes = match_related_bugfixes(
-        &mem.id,
-        &scope_lower,
-        &decision_tokens,
-        bugfixes,
-    );
+    let linked_bugfixes = if bugfixes.has_scope(&scope_lower) {
+        let decision_tokens = extract_non_stopword_tokens(&format!(
+            "{title} {} {}",
+            mem.content,
+            mem.tags.join(" ")
+        ));
+        bugfixes.match_related(&mem.id, &scope_lower, &decision_tokens)
+    } else {
+        Vec::new()
+    };
 
     let mut triggered_by_problems = Vec::new();
     for bug in &linked_bugfixes {
@@ -739,6 +844,7 @@ fn build_decision_from_memory(
 
     IndexedDecision {
         record,
+        parsed_ts,
         raw_text,
         tags: mem.tags.clone(),
         is_explicit_decision: mem.kind == MemoryKind::Decision
@@ -762,42 +868,46 @@ fn build_decision_from_memory(
 
 fn build_decision_from_document(
     doc: &BrainDocument,
-    bugfixes: &[BugFixEntry<'_>],
+    bugfixes: &BugFixIndex<'_>,
 ) -> IndexedDecision {
     let scope = normalize_scope(&doc.namespace);
     let scope_lower = scope.to_ascii_lowercase();
     let title = derive_document_title(doc);
     let summary = summarize_markdown_document(&doc.content, SUMMARY_MAX_CHARS);
     let timestamp = document_timestamp(doc).to_string();
+    let parsed_ts = parse_flexible_ts(&timestamp);
     let raw_text = format!("{title}\n{}", doc.content);
 
     let extracted = extract_causal_cues(&doc.content, true);
     let mut related_files = extracted.related_files;
     if let Some(ref src_path) = doc.source_path {
         let trimmed = src_path.trim();
-        if !trimmed.is_empty() {
+        if !trimmed.is_empty() && related_files.len() < MAX_RELATED_FILES {
             let paths = extract_related_files(trimmed);
             if paths.is_empty() {
                 push_unique_ci(&mut related_files, trimmed.to_string());
             } else {
                 for p in paths {
+                    if related_files.len() >= MAX_RELATED_FILES {
+                        break;
+                    }
                     push_unique_ci(&mut related_files, p);
                 }
             }
         }
     }
+    related_files.truncate(MAX_RELATED_FILES);
 
-    let decision_tokens = extract_non_stopword_tokens(&format!(
-        "{title} {} {}",
-        doc.content,
-        doc.tags.join(" ")
-    ));
-    let linked_bugfixes = match_related_bugfixes(
-        &doc.id,
-        &scope_lower,
-        &decision_tokens,
-        bugfixes,
-    );
+    let linked_bugfixes = if bugfixes.has_scope(&scope_lower) {
+        let decision_tokens = extract_non_stopword_tokens(&format!(
+            "{title} {} {}",
+            doc.content,
+            doc.tags.join(" ")
+        ));
+        bugfixes.match_related(&doc.id, &scope_lower, &decision_tokens)
+    } else {
+        Vec::new()
+    };
 
     let mut triggered_by_problems = Vec::new();
     for bug in &linked_bugfixes {
@@ -834,6 +944,7 @@ fn build_decision_from_document(
 
     IndexedDecision {
         record,
+        parsed_ts,
         raw_text,
         tags: doc.tags.clone(),
         is_explicit_decision: true,
@@ -846,53 +957,84 @@ fn build_decision_from_document(
     }
 }
 
-fn match_related_bugfixes(
-    decision_id: &str,
-    scope_lower: &str,
-    decision_tokens: &HashSet<String>,
-    bugfixes: &[BugFixEntry<'_>],
-) -> Vec<LinkedBugFix> {
-    if decision_tokens.is_empty() {
-        return Vec::new();
+enum PreparedEntity {
+    Ascii(String),
+    Unicode(String),
+}
+
+impl PreparedEntity {
+    fn from_raw(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed.chars().count() < 2 {
+            return None;
+        }
+        if trimmed.is_ascii() {
+            Some(Self::Ascii(trimmed.to_ascii_lowercase()))
+        } else {
+            Some(Self::Unicode(trimmed.to_string()))
+        }
     }
 
-    let mut matches: Vec<(usize, &BugFixEntry<'_>)> = bugfixes
-        .iter()
-        .filter(|bug| bug.item.id != decision_id && bug.scope_lower == scope_lower)
-        .filter_map(|bug| {
-            let shared = bug
-                .tokens
-                .iter()
-                .filter(|tok| decision_tokens.contains(*tok))
-                .count();
-            if shared >= MIN_BUGFIX_SHARED_TOKENS {
-                Some((shared, bug))
-            } else {
-                None
+    fn matches(&self, haystack: &str) -> bool {
+        match self {
+            Self::Ascii(lower) => find_ascii_phrase_ci(haystack, lower).is_some(),
+            Self::Unicode(needle) => !haystack.is_ascii() && haystack.contains(needle.as_str()),
+        }
+    }
+
+    fn requires_unicode(&self) -> bool {
+        matches!(self, Self::Unicode(_))
+    }
+
+    fn anchor_word(&self) -> Option<&str> {
+        match self {
+            Self::Ascii(lower) => extract_ascii_anchor_word(lower),
+            Self::Unicode(_) => None,
+        }
+    }
+}
+
+fn extract_ascii_anchor_word(needle_lower: &str) -> Option<&str> {
+    let bytes = needle_lower.as_bytes();
+    if bytes.is_empty() {
+        return None;
+    }
+    let first_is_alnum = bytes[0].is_ascii_alphanumeric();
+    let last_is_alnum = bytes[bytes.len() - 1].is_ascii_alphanumeric();
+
+    let mut best: Option<&str> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        if !(bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+            i += 1;
+        }
+        let end = i;
+
+        let left_bounded = start > 0 || first_is_alnum;
+        let right_bounded = end < bytes.len() || last_is_alnum;
+        if left_bounded && right_bounded {
+            let word = &needle_lower[start..end];
+            if best.is_none_or(|prev| word.len() > prev.len()) {
+                best = Some(word);
             }
-        })
-        .collect();
+        }
+    }
+    best
+}
 
-    matches.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| compare_timestamps_desc(&a.1.timestamp, &b.1.timestamp))
-            .then_with(|| a.1.item.id.cmp(&b.1.item.id))
-    });
-    matches.truncate(MAX_CUES_PER_FIELD);
-
-    matches
-        .into_iter()
-        .map(|(_, bug)| LinkedBugFix {
-            id: bug.item.id.clone(),
-            label: bug.title.clone(),
-            detail: bug.summary.clone(),
-            timestamp: bug.timestamp.clone(),
-        })
-        .collect()
+struct PreparedFact<'a> {
+    fact: &'a TemporalFact,
+    source: PreparedEntity,
+    target: PreparedEntity,
 }
 
 fn apply_bitemporal_status(entries: &mut [IndexedDecision], analysis: &BiTemporalAnalysis) {
-    if analysis.facts.is_empty() {
+    if analysis.facts.is_empty() || entries.is_empty() {
         return;
     }
 
@@ -902,17 +1044,112 @@ fn apply_bitemporal_status(entries: &mut [IndexedDecision], analysis: &BiTempora
         .map(|f| (f.edge_id.as_str(), f))
         .collect();
 
-    for entry in entries {
-        let rejected_joined = entry.record.rejected_alternatives.join(" ");
-        let active_text = format!("{}\n{}", entry.record.title, entry.record.summary);
+    let mut prepared_facts: Vec<PreparedFact<'_>> = Vec::with_capacity(analysis.facts.len());
+    let mut facts_by_anchor: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut fallback_facts: Vec<usize> = Vec::new();
 
-        // Collect supporting graph evidence for active or contradictory facts mentioning this decision.
-        for fact in &analysis.facts {
-            if !mentions_entity(&entry.raw_text, &fact.source_name)
-                || !mentions_entity(&entry.raw_text, &fact.target_name)
-            {
+    for fact in &analysis.facts {
+        let (Some(source), Some(target)) = (
+            PreparedEntity::from_raw(&fact.source_name),
+            PreparedEntity::from_raw(&fact.target_name),
+        ) else {
+            continue;
+        };
+
+        let anchor = match (source.anchor_word(), target.anchor_word()) {
+            (Some(a), Some(b)) => Some(if a.len() >= b.len() { a } else { b }.to_string()),
+            (Some(a), None) => Some(a.to_string()),
+            (None, Some(b)) => Some(b.to_string()),
+            (None, None) => None,
+        };
+
+        let idx = prepared_facts.len();
+        prepared_facts.push(PreparedFact {
+            fact,
+            source,
+            target,
+        });
+
+        if let Some(word) = anchor {
+            facts_by_anchor.entry(word).or_default().push(idx);
+        } else {
+            fallback_facts.push(idx);
+        }
+    }
+
+    if prepared_facts.is_empty() {
+        return;
+    }
+
+    let mut visited_epoch = vec![0u32; prepared_facts.len()];
+    let mut epoch = 0u32;
+    let mut candidate_indices: Vec<usize> = Vec::new();
+    let mut word_buf = String::new();
+
+    for entry in entries {
+        epoch = epoch.wrapping_add(1);
+        if epoch == 0 {
+            visited_epoch.fill(0);
+            epoch = 1;
+        }
+        candidate_indices.clear();
+
+        if !facts_by_anchor.is_empty() {
+            let bytes = entry.raw_text.as_bytes();
+            let mut i = 0;
+            while i < bytes.len() {
+                if !(bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                    continue;
+                }
+                let start = i;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                word_buf.clear();
+                for &b in &bytes[start..i] {
+                    word_buf.push(char::from(b.to_ascii_lowercase()));
+                }
+                if let Some(indices) = facts_by_anchor.get(word_buf.as_str()) {
+                    for &idx in indices {
+                        if visited_epoch[idx] != epoch {
+                            visited_epoch[idx] = epoch;
+                            candidate_indices.push(idx);
+                        }
+                    }
+                }
+            }
+        }
+
+        if !fallback_facts.is_empty() {
+            let raw_is_ascii = entry.raw_text.is_ascii();
+            for &idx in &fallback_facts {
+                let pf = &prepared_facts[idx];
+                if raw_is_ascii && (pf.source.requires_unicode() || pf.target.requires_unicode()) {
+                    continue;
+                }
+                if visited_epoch[idx] != epoch {
+                    visited_epoch[idx] = epoch;
+                    candidate_indices.push(idx);
+                }
+            }
+        }
+
+        if candidate_indices.is_empty() {
+            continue;
+        }
+        // Restore deterministic `analysis.facts` order.
+        candidate_indices.sort_unstable();
+
+        let mut rejected_joined: Option<String> = None;
+        let mut active_text: Option<String> = None;
+
+        for &idx in &candidate_indices {
+            let pf = &prepared_facts[idx];
+            if !pf.source.matches(&entry.raw_text) || !pf.target.matches(&entry.raw_text) {
                 continue;
             }
+            let fact = pf.fact;
 
             if let Some(ev) = fact.evidence.first() {
                 let label = format!("{} {} {}", fact.source_name, fact.relation, fact.target_name);
@@ -941,9 +1178,15 @@ fn apply_bitemporal_status(entries: &mut [IndexedDecision], analysis: &BiTempora
 
                     // If this decision is actually the NEWER migration decision that rejects the
                     // older target and adopts the newer target, do not mark it superseded.
+                    let rej = rejected_joined
+                        .get_or_insert_with(|| entry.record.rejected_alternatives.join(" "));
+                    let act = active_text.get_or_insert_with(|| {
+                        format!("{}\n{}", entry.record.title, entry.record.summary)
+                    });
                     let is_newer_migration = newer_fact.is_some_and(|nf| {
-                        mentions_entity(&active_text, &nf.target_name)
-                            && mentions_entity(&rejected_joined, &fact.target_name)
+                        PreparedEntity::from_raw(&nf.target_name)
+                            .is_some_and(|target| target.matches(act))
+                            && pf.target.matches(rej)
                     });
                     if is_newer_migration {
                         continue;
@@ -963,28 +1206,15 @@ fn apply_bitemporal_status(entries: &mut [IndexedDecision], analysis: &BiTempora
                     }
                 }
                 FactStatus::Disputed => {
-                    if entry.record.status == "active"
-                        && !mentions_entity(&rejected_joined, &fact.target_name)
-                    {
+                    let rej = rejected_joined
+                        .get_or_insert_with(|| entry.record.rejected_alternatives.join(" "));
+                    if entry.record.status == "active" && !pf.target.matches(rej) {
                         entry.record.status = "disputed".to_string();
                     }
                 }
                 FactStatus::Active => {}
             }
         }
-    }
-}
-
-fn mentions_entity(haystack: &str, entity_name: &str) -> bool {
-    let needle = entity_name.trim();
-    if needle.chars().count() < 2 {
-        return false;
-    }
-    if needle.is_ascii() {
-        let lower = needle.to_ascii_lowercase();
-        find_ascii_phrase_ci(haystack, &lower).is_some()
-    } else {
-        haystack.contains(needle)
     }
 }
 
@@ -1004,6 +1234,13 @@ fn extract_causal_cues(text: &str, parse_markdown_sections: bool) -> ExtractedCu
     let mut current_section = MarkdownSection::General;
 
     for raw_line in text.lines() {
+        if rationale.len() >= MAX_CUES_PER_FIELD
+            && rejected_alternatives.len() >= MAX_CUES_PER_FIELD
+            && problems.len() >= MAX_CUES_PER_FIELD
+        {
+            break;
+        }
+
         let trimmed_line = raw_line.trim();
         if trimmed_line.is_empty() {
             continue;
@@ -1024,20 +1261,33 @@ fn extract_causal_cues(text: &str, parse_markdown_sections: bool) -> ExtractedCu
         let mut line_had_problem = false;
 
         for sentence in split_sentences_utf8(cleaned_line) {
+            if rationale.len() >= MAX_CUES_PER_FIELD
+                && rejected_alternatives.len() >= MAX_CUES_PER_FIELD
+                && problems.len() >= MAX_CUES_PER_FIELD
+            {
+                break;
+            }
+
             let trimmed = sentence.trim();
             if trimmed.chars().count() < 4 {
                 continue;
             }
 
-            if let Some(clause) = extract_rationale_clause(trimmed) {
+            if let Some(clause) = (rationale.len() < MAX_CUES_PER_FIELD)
+                .then(|| extract_rationale_clause(trimmed))
+                .flatten()
+            {
                 push_unique_ci(&mut rationale, clause);
                 line_had_rationale = true;
             }
-            if let Some(clause) = extract_rejected_clause(trimmed) {
+            if let Some(clause) = (rejected_alternatives.len() < MAX_CUES_PER_FIELD)
+                .then(|| extract_rejected_clause(trimmed))
+                .flatten()
+            {
                 push_unique_ci(&mut rejected_alternatives, clause);
                 line_had_rejected = true;
             }
-            if contains_problem_cue(trimmed) {
+            if problems.len() < MAX_CUES_PER_FIELD && contains_problem_cue(trimmed) {
                 push_unique_ci(&mut problems, truncate_chars(trimmed, CLAUSE_MAX_CHARS));
                 line_had_problem = true;
             }
@@ -1045,16 +1295,22 @@ fn extract_causal_cues(text: &str, parse_markdown_sections: bool) -> ExtractedCu
 
         if parse_markdown_sections {
             match current_section {
-                MarkdownSection::Rationale if !line_had_rationale => {
+                MarkdownSection::Rationale
+                    if !line_had_rationale && rationale.len() < MAX_CUES_PER_FIELD =>
+                {
                     push_unique_ci(&mut rationale, truncate_chars(cleaned_line, CLAUSE_MAX_CHARS));
                 }
-                MarkdownSection::Alternatives if !line_had_rejected => {
+                MarkdownSection::Alternatives
+                    if !line_had_rejected && rejected_alternatives.len() < MAX_CUES_PER_FIELD =>
+                {
                     push_unique_ci(
                         &mut rejected_alternatives,
                         truncate_chars(cleaned_line, CLAUSE_MAX_CHARS),
                     );
                 }
-                MarkdownSection::Problem if !line_had_problem => {
+                MarkdownSection::Problem
+                    if !line_had_problem && problems.len() < MAX_CUES_PER_FIELD =>
+                {
                     push_unique_ci(&mut problems, truncate_chars(cleaned_line, CLAUSE_MAX_CHARS));
                 }
                 _ => {}
@@ -1366,6 +1622,9 @@ fn extract_related_files(text: &str) -> Vec<String> {
     let re = file_path_regex();
 
     for caps in re.captures_iter(text) {
+        if files.len() >= MAX_RELATED_FILES {
+            break;
+        }
         let Some(m) = caps.get(1) else {
             continue;
         };
@@ -1505,7 +1764,8 @@ fn extract_non_stopword_tokens(text: &str) -> HashSet<String> {
 }
 
 struct TopicQuery {
-    cleaned_phrase: String,
+    cleaned_phrase_lower: String,
+    cleaned_phrase_chars: usize,
     whole_terms: Vec<String>,
     all_tokens: Vec<String>,
 }
@@ -1538,6 +1798,8 @@ impl TopicQuery {
         }
 
         let cleaned_phrase = cleaned_segments.join(" ");
+        let cleaned_phrase_chars = cleaned_phrase.chars().count();
+        let cleaned_phrase_lower = cleaned_phrase.to_lowercase();
         let mut whole_terms = Vec::new();
         for seg in &cleaned_segments {
             let lower = seg.to_lowercase();
@@ -1561,7 +1823,8 @@ impl TopicQuery {
         }
 
         Self {
-            cleaned_phrase,
+            cleaned_phrase_lower,
+            cleaned_phrase_chars,
             whole_terms,
             all_tokens,
         }
@@ -1598,7 +1861,6 @@ fn score_decision_for_topic(
     query: &TopicQuery,
     now: DateTime<Utc>,
 ) -> Option<(f64, f64)> {
-    let title_lower = candidate.record.title.to_lowercase();
     let full_text = format!(
         "{}\n{}\n{}\n{}",
         candidate.raw_text,
@@ -1607,12 +1869,9 @@ fn score_decision_for_topic(
         candidate.record.triggered_by_problems.join(" ")
     );
     let full_lower = full_text.to_lowercase();
-
-    let title_tokens: HashSet<String> = tokenize(&candidate.record.title).into_iter().collect();
     let body_tokens: HashSet<String> = tokenize(&full_text).into_iter().collect();
 
     let mut exact_whole_hits = 0usize;
-    let mut title_whole_hits = 0usize;
     for term in &query.whole_terms {
         let in_body = if term.is_ascii() {
             body_tokens.contains(term) || find_ascii_phrase_ci(&full_text, term).is_some()
@@ -1621,29 +1880,16 @@ fn score_decision_for_topic(
         };
         if in_body {
             exact_whole_hits += 1;
-            let in_title = if term.is_ascii() {
-                title_tokens.contains(term)
-                    || find_ascii_phrase_ci(&candidate.record.title, term).is_some()
-            } else {
-                title_lower.contains(term.as_str())
-            };
-            if in_title {
-                title_whole_hits += 1;
-            }
         }
     }
 
     let mut token_hits = 0usize;
-    let mut title_token_hits = 0usize;
     let mut non_thai_token_hits = 0usize;
     for tok in &query.all_tokens {
         if body_tokens.contains(tok) {
             token_hits += 1;
             if !is_thai_token(tok) {
                 non_thai_token_hits += 1;
-            }
-            if title_tokens.contains(tok) {
-                title_token_hits += 1;
             }
         }
     }
@@ -1662,19 +1908,42 @@ fn score_decision_for_topic(
         return None;
     }
 
+    let title_lower = candidate.record.title.to_lowercase();
+    let title_tokens: HashSet<String> = tokenize(&candidate.record.title).into_iter().collect();
+
+    let mut title_whole_hits = 0usize;
+    for term in &query.whole_terms {
+        let in_title = if term.is_ascii() {
+            title_tokens.contains(term)
+                || find_ascii_phrase_ci(&candidate.record.title, term).is_some()
+        } else {
+            title_lower.contains(term.as_str())
+        };
+        if in_title {
+            title_whole_hits += 1;
+        }
+    }
+
+    let mut title_token_hits = 0usize;
+    for tok in &query.all_tokens {
+        if title_tokens.contains(tok) {
+            title_token_hits += 1;
+        }
+    }
+
     let overlap_ratio = token_overlap.max(whole_overlap);
     let title_ratio = (title_token_hits as f64 / total_tokens as f64)
         .max(title_whole_hits as f64 / total_whole as f64);
 
-    let phrase_boost = if query.cleaned_phrase.chars().count() >= 3
-        && full_lower.contains(&query.cleaned_phrase.to_lowercase())
+    let phrase_boost = if query.cleaned_phrase_chars >= 3
+        && full_lower.contains(&query.cleaned_phrase_lower)
     {
         0.20
     } else {
         0.0
     };
 
-    let recency_boost = recency_score(&candidate.record.timestamp, now) * 0.15;
+    let recency_boost = recency_score(candidate.parsed_ts, now) * 0.15;
     let status_boost = match candidate.record.status.as_str() {
         "active" => 0.15,
         "disputed" => 0.05,
@@ -1703,8 +1972,8 @@ fn score_decision_for_topic(
     Some((total_score, overlap_ratio))
 }
 
-fn recency_score(timestamp: &str, now: DateTime<Utc>) -> f64 {
-    let Some(ts) = parse_flexible_ts(timestamp) else {
+fn recency_score(parsed_ts: Option<DateTime<Utc>>, now: DateTime<Utc>) -> f64 {
+    let Some(ts) = parsed_ts else {
         return 0.35;
     };
     let age_days = (now - ts).num_seconds().max(0) as f64 / 86_400.0;
@@ -2114,13 +2383,22 @@ fn parse_flexible_ts(raw: &str) -> Option<DateTime<Utc>> {
     None
 }
 
-fn compare_timestamps_desc(a: &str, b: &str) -> Ordering {
-    match (parse_flexible_ts(a), parse_flexible_ts(b)) {
+fn compare_parsed_timestamps_desc(
+    a_parsed: Option<DateTime<Utc>>,
+    a_raw: &str,
+    b_parsed: Option<DateTime<Utc>>,
+    b_raw: &str,
+) -> Ordering {
+    match (a_parsed, b_parsed) {
         (Some(ta), Some(tb)) => tb.cmp(&ta),
         (Some(_), None) => Ordering::Less,
         (None, Some(_)) => Ordering::Greater,
-        (None, None) => b.cmp(a),
+        (None, None) => b_raw.cmp(a_raw),
     }
+}
+
+fn compare_timestamps_desc(a: &str, b: &str) -> Ordering {
+    compare_parsed_timestamps_desc(parse_flexible_ts(a), a, parse_flexible_ts(b), b)
 }
 
 fn compare_timestamps_asc(a: &str, b: &str) -> Ordering {
@@ -2598,5 +2876,298 @@ mod tests {
         assert!(unmatched
             .answer_en
             .contains("No recorded decisions found for 'GraphQL federation'"));
+    }
+
+    #[test]
+    fn test_causal_lineage_scale_300_decisions_deterministic_and_scoped() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        fs::create_dir_all(&paths.brain).unwrap();
+
+        let docs_dir = dir.path().join("adrs");
+        fs::create_dir_all(&docs_dir).unwrap();
+
+        let namespaces = ["alpha", "beta", "gamma"];
+        let mut lines = Vec::with_capacity(297);
+
+        // Create 297 decision memories (99 per namespace) in interleaved, non-chronological
+        // order with deliberate timestamp ties to exercise deterministic sorting and tie-breaking.
+        for i in 0..297usize {
+            let ns = namespaces[i % 3];
+            let seq = i / 3; // 0..99 within each namespace
+            let id = format!("dec-{ns}-{seq:03}");
+            let day_group = (seq * 7) % 50;
+            let month = 1 + (day_group / 28);
+            let day = 1 + (day_group % 28);
+            let default_ts = format!("2026-{month:02}-{day:02}T10:00:00Z");
+
+            let (title, content, tags, supersedes, ts) = match (ns, seq) {
+                ("alpha", 10) => (
+                    "Prototype alpha telemetry on SQLite B-tree".to_string(),
+                    "Initially used SQLite B-tree for alpha telemetry because prototyping was fast."
+                        .to_string(),
+                    vec!["adr".to_string(), "telemetry".to_string()],
+                    None,
+                    "2026-01-05T12:00:00Z".to_string(),
+                ),
+                ("alpha", 77) => (
+                    "Adopt RocksDB LSM engine for alpha telemetry".to_string(),
+                    "We chose RocksDB LSM engine instead of SQLite B-tree because write amplification caused throughput bottleneck on alpha telemetry bursts. Updated src/storage/rocks.rs."
+                        .to_string(),
+                    vec!["adr".to_string(), "rocksdb".to_string(), "telemetry".to_string()],
+                    Some("dec-alpha-010".to_string()),
+                    "2026-03-10T12:00:00Z".to_string(),
+                ),
+                ("beta", 42) => (
+                    "Adopt QuicTransport for beta edge replication".to_string(),
+                    "We chose QuicTransport instead of TCP keepalive because head-of-line blocking caused timeout failures on beta links. Updated src/net/quic.rs."
+                        .to_string(),
+                    vec!["adr".to_string(), "quic".to_string(), "replication".to_string()],
+                    None,
+                    "2026-03-11T12:00:00Z".to_string(),
+                ),
+                ("gamma", 88) => (
+                    "Secret VaultHSM envelope encryption for gamma ledger".to_string(),
+                    "We chose VaultHSM envelope encryption instead of software AES because gamma compliance mandates FIPS hardware keys alongside RocksDB LSM storage. Updated src/sec/hsm.rs."
+                        .to_string(),
+                    vec!["adr".to_string(), "vaulthsm".to_string(), "rocksdb".to_string()],
+                    None,
+                    "2026-03-15T12:00:00Z".to_string(),
+                ),
+                _ => (
+                    format!("Decision {ns}-{seq:03} adopts worker-pool-{seq:03}"),
+                    format!(
+                        "Selected worker-pool-{seq:03} instead of legacy-queue-{seq:03} because {ns} batch-{seq:03} avoids contention."
+                    ),
+                    vec!["decision".to_string(), format!("batch-{seq:03}")],
+                    None,
+                    default_ts,
+                ),
+            };
+
+            let item = MemoryItem {
+                id: id.clone(),
+                content,
+                title,
+                kind: MemoryKind::Decision,
+                namespace: ns.to_string(),
+                tags,
+                source_agent: "test".to_string(),
+                source_ref: None,
+                importance: 0.7,
+                pinned: false,
+                created_at: ts.clone(),
+                updated_at: ts,
+                last_accessed_at: None,
+                access_count: 0,
+                expires_at: None,
+                supersedes,
+                content_hash: format!("hash-{id}"),
+                metadata: BTreeMap::new(),
+            };
+            lines.push(serde_json::to_string(&item).unwrap());
+        }
+
+        fs::write(paths.brain.join("memories.jsonl"), lines.join("\n") + "\n").unwrap();
+
+        // Add 1 ADR document per namespace (3 docs) for exactly 300 decisions across 3 namespaces.
+        let adr_specs = [
+            (
+                "alpha",
+                "ADR-alpha-arrow-ipc.md",
+                "# ADR-Alpha: Zero-Copy Arrow IPC Framing\n\n## Rationale\nWe chose Arrow IPC instead of JSON lines because zero-copy columnar reads eliminate decode latency.\n\n## Implementation\nWired in src/ipc/arrow.rs.\n",
+            ),
+            (
+                "beta",
+                "ADR-beta-consistent-hash.md",
+                "# ADR-Beta: Jump Consistent Hash Sharding\n\n## Rationale\nWe chose Jump Consistent Hash instead of modulo hashing because shard rebalancing moves minimal keys.\n",
+            ),
+            (
+                "gamma",
+                "ADR-gamma-vault-rotation.md",
+                "# ADR-Gamma: VaultHSM Automated Key Rotation\n\n## Rationale\nWe chose VaultHSM automated rotation instead of manual key swaps because gamma audit policies forbid static keys.\n",
+            ),
+        ];
+
+        for (ns, filename, body) in adr_specs {
+            let path = docs_dir.join(filename);
+            fs::write(&path, body).unwrap();
+            ingest_single_path(&paths, &path, ns, false).unwrap();
+        }
+
+        // 1. Full 300-decision timeline is complete, strictly ordered, and 100% deterministic.
+        let timeline_first = build_decision_timeline_scoped(&paths, None, 400, None).unwrap();
+        let timeline_second = build_decision_timeline_scoped(&paths, None, 400, None).unwrap();
+        assert_eq!(timeline_first.len(), 300);
+
+        let ids_first: Vec<&str> = timeline_first.iter().map(|r| r.id.as_str()).collect();
+        let ids_second: Vec<&str> = timeline_second.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids_first, ids_second);
+
+        for window in timeline_first.windows(2) {
+            let ord = compare_timestamps_desc(&window[0].timestamp, &window[1].timestamp)
+                .then_with(|| window[0].id.cmp(&window[1].id));
+            assert_eq!(
+                ord,
+                Ordering::Less,
+                "expected strict deterministic ordering between {:?} and {:?}",
+                (&window[0].id, &window[0].timestamp),
+                (&window[1].id, &window[1].timestamp)
+            );
+        }
+
+        for ns in namespaces {
+            let count = timeline_first.iter().filter(|r| r.scope == ns).count();
+            assert_eq!(count, 100, "expected 100 decisions in namespace {ns}");
+        }
+
+        let top_25 = build_decision_timeline_scoped(&paths, None, 25, None).unwrap();
+        let top_25_ids: Vec<&str> = top_25.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(top_25_ids, ids_first[..25]);
+
+        // Verify explicit supersede chain was resolved accurately among 300 records.
+        let old_alpha = timeline_first
+            .iter()
+            .find(|r| r.id == "dec-alpha-010")
+            .expect("superseded alpha decision present");
+        assert_eq!(old_alpha.status, "superseded");
+        assert_eq!(old_alpha.superseded_by.as_deref(), Some("dec-alpha-077"));
+
+        // 2. Accurate, deterministic top explanations across memories and ADR docs at scale.
+        let why_alpha_1 = explain_why_scoped(
+            &paths,
+            "why did we choose RocksDB LSM engine",
+            Some("alpha"),
+            None,
+        )
+        .unwrap();
+        let why_alpha_2 = explain_why_scoped(
+            &paths,
+            "why did we choose RocksDB LSM engine",
+            Some("alpha"),
+            None,
+        )
+        .unwrap();
+        assert!(!why_alpha_1.matched_decisions.is_empty());
+        assert!(why_alpha_1.matched_decisions.len() <= MAX_EXPLAIN_DECISIONS);
+        assert_eq!(why_alpha_1.matched_decisions[0].id, "dec-alpha-077");
+        assert_eq!(why_alpha_1.matched_decisions[0].status, "active");
+        assert!(why_alpha_1.matched_decisions[0]
+            .related_files
+            .iter()
+            .any(|f| f == "src/storage/rocks.rs"));
+        assert_eq!(
+            why_alpha_1
+                .matched_decisions
+                .iter()
+                .map(|d| d.id.as_str())
+                .collect::<Vec<_>>(),
+            why_alpha_2
+                .matched_decisions
+                .iter()
+                .map(|d| d.id.as_str())
+                .collect::<Vec<_>>()
+        );
+
+        let why_adr = explain_why_scoped(
+            &paths,
+            "why Zero-Copy Arrow IPC framing",
+            Some("alpha"),
+            None,
+        )
+        .unwrap();
+        assert!(!why_adr.matched_decisions.is_empty());
+        assert!(
+            why_adr.matched_decisions[0].title.contains("Arrow IPC")
+                || why_adr.matched_decisions[0]
+                    .title
+                    .contains("ADR-alpha-arrow-ipc")
+        );
+        assert!(why_adr.matched_decisions[0]
+            .related_files
+            .iter()
+            .any(|f| f == "src/ipc/arrow.rs"));
+
+        let why_beta = explain_why_scoped(
+            &paths,
+            "why QuicTransport edge replication",
+            Some("beta"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(why_beta.matched_decisions[0].id, "dec-beta-042");
+        assert!(why_beta
+            .matched_decisions
+            .iter()
+            .all(|d| d.scope == "beta"));
+
+        // 3. Guest scopes isolate strictly with fail-closed enforcement and zero cross-scope leaks.
+        let guest_alpha = vec!["alpha".to_string()];
+        let guest_alpha_timeline =
+            build_decision_timeline_scoped(&paths, None, 400, Some(&guest_alpha)).unwrap();
+        assert_eq!(guest_alpha_timeline.len(), 100);
+        assert!(guest_alpha_timeline
+            .iter()
+            .all(|r| r.scope == "alpha" && !r.title.contains("VaultHSM")));
+
+        // Even though gamma has a newer decision mentioning "RocksDB LSM", guest_alpha never sees it.
+        let guest_why_rocks = explain_why_scoped(
+            &paths,
+            "why did we choose RocksDB LSM",
+            None,
+            Some(&guest_alpha),
+        )
+        .unwrap();
+        assert_eq!(guest_why_rocks.matched_decisions[0].id, "dec-alpha-077");
+        assert!(guest_why_rocks
+            .matched_decisions
+            .iter()
+            .all(|d| d.scope == "alpha"));
+        assert!(!guest_why_rocks.answer_en.contains("VaultHSM"));
+        assert!(!guest_why_rocks.answer_en.contains("gamma"));
+        assert!(!guest_why_rocks.answer_th.contains("VaultHSM"));
+        assert!(guest_why_rocks
+            .causal_chain
+            .iter()
+            .all(|l| !l.label.contains("VaultHSM") && !l.detail.contains("VaultHSM")));
+
+        // Querying a secret gamma-only topic under guest_alpha returns zero matches.
+        let guest_why_secret = explain_why_scoped(
+            &paths,
+            "VaultHSM envelope encryption",
+            None,
+            Some(&guest_alpha),
+        )
+        .unwrap();
+        assert!(guest_why_secret.matched_decisions.is_empty());
+        assert_eq!(guest_why_secret.confidence, 0.0);
+
+        // Multi-scope guest allowlist returns exactly alpha + beta (200) with zero gamma records.
+        let guest_ab = vec!["alpha".to_string(), "beta".to_string()];
+        let guest_ab_timeline =
+            build_decision_timeline_scoped(&paths, None, 400, Some(&guest_ab)).unwrap();
+        assert_eq!(guest_ab_timeline.len(), 200);
+        assert!(guest_ab_timeline
+            .iter()
+            .all(|r| r.scope == "alpha" || r.scope == "beta"));
+
+        // Forbidden scope and empty guest allowlist must fail closed.
+        let empty_allowlist: Vec<String> = Vec::new();
+        assert!(build_decision_timeline_scoped(
+            &paths,
+            Some("gamma"),
+            50,
+            Some(&guest_alpha)
+        )
+        .is_err());
+        assert!(explain_why_scoped(
+            &paths,
+            "VaultHSM",
+            Some("gamma"),
+            Some(&guest_alpha)
+        )
+        .is_err());
+        assert!(build_decision_timeline_scoped(&paths, None, 50, Some(&empty_allowlist)).is_err());
+        assert!(explain_why_scoped(&paths, "RocksDB", None, Some(&empty_allowlist)).is_err());
     }
 }

@@ -3370,4 +3370,153 @@ pub fn invoke_pipeline() -> bool {
         assert!(!trace_symbol_call_chain(&index, "src/mcp.rs", "standalone_helper", 8).found);
         assert!(!trace_symbol_call_chain(&index, "unknown_symbol", "src/db.rs", 8).found);
     }
+
+    #[test]
+    fn test_code_impact_1000_file_graph_tarjan_cycles_hotspots_and_trace_stack_safe() {
+        const CHAIN_LEN: usize = 600;
+        const HUB_CALLERS: usize = 379; // 600 chain + 20 cycle (2..=6) + 1 hub + 379 callers = 1,000 files
+        let hub_file = "src/hub/core_hub.rs";
+
+        let mut files_indexed = Vec::with_capacity(1_000);
+        let mut edges = Vec::with_capacity(998);
+
+        // 1. Deep 600-node linear chain: exercises iterative Tarjan SCC without stack overflow.
+        for i in 0..CHAIN_LEN {
+            files_indexed.push(format!("src/chain/node_{i:03}.rs"));
+        }
+        for i in 0..(CHAIN_LEN - 1) {
+            let next = i + 1;
+            edges.push(make_edge(
+                &format!("src/chain/node_{i:03}.rs"),
+                &format!("src/chain/node_{next:03}.rs"),
+                "imports",
+                &format!("chain_step_{next:03}"),
+            ));
+        }
+
+        // 2. Five disjoint cycles of sizes 2..=6 (20 files, 20 directed edges).
+        for size in 2usize..=6 {
+            for member in 0..size {
+                let next = (member + 1) % size;
+                let from = format!("src/cycle_{size}/m_{member}.rs");
+                let to = format!("src/cycle_{size}/m_{next}.rs");
+                edges.push(make_edge(
+                    &from,
+                    &to,
+                    "imports",
+                    &format!("cycle_{size}_m_{next}"),
+                ));
+                files_indexed.push(from);
+            }
+        }
+
+        // 3. High-fan-in hub + 379 direct callers.
+        files_indexed.push(hub_file.to_string());
+        for i in 0..HUB_CALLERS {
+            let caller = format!("src/callers/caller_{i:03}.rs");
+            edges.push(make_edge(
+                &caller,
+                hub_file,
+                "calls_symbol",
+                "hub_dispatch_core",
+            ));
+            files_indexed.push(caller);
+        }
+
+        assert_eq!(files_indexed.len(), 1_000);
+        assert_eq!(edges.len(), 998);
+
+        let symbols = vec![
+            make_test_sym("src/chain/node_000.rs", "chain_entry_000", 1),
+            make_test_sym("src/chain/node_008.rs", "chain_stage_008", 1),
+            make_test_sym(hub_file, "hub_dispatch_core", 1),
+            make_test_sym("src/callers/caller_000.rs", "caller_trigger_000", 1),
+        ];
+
+        let index = CodeImpactIndex {
+            version: CODE_IMPACT_VERSION,
+            built_at: "2026-12-26T00:00:00Z".to_string(),
+            root_dir: None,
+            files_indexed,
+            symbols,
+            edges,
+            routes: Vec::new(),
+            mcp_tools: Vec::new(),
+        };
+
+        let report = compute_repo_hotspots(&index, 25);
+        assert_eq!(report.total_files, 1_000);
+        assert_eq!(report.total_edges, 998);
+        assert_eq!(report.hotspots.len(), 25);
+
+        // Hub must rank #1: fan_in=379, fan_out=0, symbols=1 -> 379*2.5 + 1*0.2 = 947.7 (critical).
+        let top = &report.hotspots[0];
+        assert_eq!(top.file, hub_file);
+        assert_eq!(top.fan_in, HUB_CALLERS);
+        assert_eq!(top.fan_out, 0);
+        assert_eq!(top.symbol_count, 1);
+        assert!((top.risk_score - 947.7).abs() < 1e-9);
+        assert_eq!(top.risk_tier, "critical");
+
+        // All 5 disjoint cycles of sizes 2..=6 must be detected exactly, ordered largest first.
+        assert_eq!(report.circular_dependencies.len(), 5);
+        for (idx, size) in (2usize..=6).rev().enumerate() {
+            let expected_files: Vec<String> = (0..size)
+                .map(|member| format!("src/cycle_{size}/m_{member}.rs"))
+                .collect();
+            let cycle = &report.circular_dependencies[idx];
+            assert_eq!(cycle.files, expected_files);
+            assert_eq!(cycle.edge_count, size);
+        }
+
+        // trace_symbol_call_chain: 8-hop trace along the deep chain via symbol names.
+        let chain_trace =
+            trace_symbol_call_chain(&index, "chain_entry_000", "chain_stage_008", 8);
+        assert!(chain_trace.found);
+        assert_eq!(chain_trace.hop_count, 8);
+        let expected_chain_path: Vec<String> = (0..=8)
+            .map(|i| format!("src/chain/node_{i:03}.rs"))
+            .collect();
+        assert_eq!(chain_trace.path, expected_chain_path);
+        assert_eq!(chain_trace.edge_kinds, ["imports"; 8]);
+
+        // Deep chain beyond max_hops cap (clamped to 8) terminates cleanly with found=false.
+        let beyond_cap = trace_symbol_call_chain(
+            &index,
+            "src/chain/node_000.rs",
+            "src/chain/node_599.rs",
+            600,
+        );
+        assert!(!beyond_cap.found);
+        assert_eq!(beyond_cap.hop_count, 0);
+        assert!(beyond_cap.path.is_empty());
+        assert!(beyond_cap.edge_kinds.is_empty());
+
+        // Trace inside the 6-node cycle resolves shortest path without looping.
+        let cycle_trace =
+            trace_symbol_call_chain(&index, "src/cycle_6/m_0.rs", "src/cycle_6/m_5.rs", 8);
+        assert!(cycle_trace.found);
+        assert_eq!(cycle_trace.hop_count, 5);
+        let expected_cycle_path: Vec<String> = (0..=5)
+            .map(|m| format!("src/cycle_6/m_{m}.rs"))
+            .collect();
+        assert_eq!(cycle_trace.path, expected_cycle_path);
+        assert_eq!(cycle_trace.edge_kinds, ["imports"; 5]);
+
+        // Caller -> Hub trace via symbol names.
+        let hub_trace =
+            trace_symbol_call_chain(&index, "caller_trigger_000", "hub_dispatch_core", 4);
+        assert!(hub_trace.found);
+        assert_eq!(hub_trace.hop_count, 1);
+        assert_eq!(hub_trace.path, ["src/callers/caller_000.rs", hub_file]);
+        assert_eq!(hub_trace.edge_kinds, ["calls_symbol"]);
+
+        // Disconnected components return found=false cleanly.
+        let disconnected =
+            trace_symbol_call_chain(&index, "src/chain/node_000.rs", "src/cycle_6/m_0.rs", 8);
+        assert!(!disconnected.found);
+        assert_eq!(disconnected.hop_count, 0);
+        assert!(disconnected.path.is_empty());
+        assert!(disconnected.edge_kinds.is_empty());
+    }
 }

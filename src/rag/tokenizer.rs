@@ -2276,4 +2276,114 @@ mod tests {
             0.0_f64.to_bits()
         );
     }
+
+    #[test]
+    fn test_tokenizer_and_char_ngrams_64kb_thai_zwsp_combining_marks_bounded() {
+        use std::time::{Duration, Instant};
+
+        let prefix = "👨\u{200D}👩\u{200D}👧\u{200D}👦👩\u{200D}💻";
+        let suffix = "👨\u{200D}👩\u{200D}👧\u{200D}👦";
+        let thai_chunk = concat!(
+            "ระบบ\u{200B}ค้นหา\u{202E}ข้อมูล\u{202C}",
+            "คำสั่งความจ\u{0E4D}\u{0E32}น้ำน\u{0E4D}\u{0E49}\u{0E32}",
+            "ป\u{0E48}\u{0E38}\u{0E49}\u{0E31}\u{0E48}\u{0E49}มกด",
+            "\u{200F}\u{2066}ภาษาไทย\u{2069}",
+        );
+
+        let target_bytes = 64 * 1024;
+        let repeats = target_bytes / thai_chunk.len() + 1;
+        let mut payload =
+            String::with_capacity(prefix.len() + thai_chunk.len() * repeats + suffix.len());
+        payload.push_str(prefix);
+        for _ in 0..repeats {
+            payload.push_str(thai_chunk);
+        }
+        payload.push_str(suffix);
+        assert!(payload.len() >= target_bytes);
+
+        let tok_start = Instant::now();
+        let tokens = tokenize(&payload);
+        let tok_elapsed = tok_start.elapsed();
+
+        assert!(
+            tok_elapsed < Duration::from_millis(500),
+            "64KB adversarial tokenize took too long: {tok_elapsed:?}"
+        );
+        assert!(!tokens.is_empty());
+        assert!(
+            tokens.len() <= MAX_TOKENS_PER_INPUT,
+            "tokenize output exceeded global bound: {}",
+            tokens.len()
+        );
+        assert!(
+            tokens.len() <= MAX_THAI_CLUSTERS_PER_RUN * 2 + THAI_TECH_LEXICON.len(),
+            "continuous Thai run exceeded per-run bound: {}",
+            tokens.len()
+        );
+
+        for expected in ["ระบบค้นหา", "ข้อมูล", "คำสั่ง", "ความจำ", "ภาษาไทย"] {
+            assert!(
+                tokens.iter().any(|tok| tok == expected),
+                "expected normalized Thai lexicon token {expected:?} in output"
+            );
+        }
+
+        let max_thai_tok_chars =
+            MAX_THAI_WHOLE_CHARS.max(3 * (1 + MAX_THAI_COMBINING_PER_CLUSTER));
+        for tok in &tokens {
+            assert!(!tok.is_empty());
+            assert!(
+                std::str::from_utf8(tok.as_bytes()).is_ok(),
+                "invalid UTF-8 in token"
+            );
+            assert!(
+                !tok.chars().any(is_invisible),
+                "invisible control leaked into token: {tok:?}"
+            );
+            let first = tok.chars().next().expect("non-empty token");
+            assert!(
+                !is_thai_combining(first),
+                "combining mark detached at start of token: {tok:?}"
+            );
+            assert!(
+                tok.chars().count() <= max_thai_tok_chars,
+                "unbounded Thai token length: {}",
+                tok.chars().count()
+            );
+        }
+
+        for n in [2, 3, 6] {
+            let ngram_start = Instant::now();
+            let grams = char_ngrams(&payload, n);
+            let ngram_elapsed = ngram_start.elapsed();
+
+            assert!(
+                ngram_elapsed < Duration::from_millis(100),
+                "64KB adversarial char_ngrams(n={n}) took too long: {ngram_elapsed:?}"
+            );
+            assert!(!grams.is_empty());
+            assert!(
+                grams.len() <= MAX_SUBWORD_CHARS - n + 1,
+                "char_ngrams(n={n}) output exceeded bound: {}",
+                grams.len()
+            );
+
+            for gram in &grams {
+                assert!(!gram.is_empty());
+                assert!(
+                    std::str::from_utf8(gram.as_bytes()).is_ok(),
+                    "invalid UTF-8 in char n-gram"
+                );
+                assert!(
+                    !gram.chars().any(is_invisible),
+                    "invisible control leaked into char n-gram: {gram:?}"
+                );
+                assert_eq!(
+                    gram.chars().count(),
+                    n,
+                    "unexpected char n-gram width for n={n}: {gram:?}"
+                );
+            }
+        }
+    }
 }

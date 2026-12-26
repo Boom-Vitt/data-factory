@@ -550,7 +550,7 @@ fn build_level1_node(
             .zip(doc.sentence_tokens.iter())
             .enumerate()
             .map(|(idx, (sent, tokens))| {
-                let unique: HashSet<&str> = tokens.iter().map(String::as_str).collect();
+                let unique: BTreeSet<&str> = tokens.iter().map(String::as_str).collect();
                 let mut salience: f64 = unique
                     .iter()
                     .map(|tok| idf_map.get(*tok).copied().unwrap_or(1.0))
@@ -649,7 +649,11 @@ fn build_level2_nodes(
 
     let mut level2_nodes = Vec::new();
     for mut members in by_namespace.into_values() {
-        members.sort_by(|a, b| a.id.cmp(&b.id));
+        members.sort_by(|a, b| {
+            a.id.cmp(&b.id)
+                .then_with(|| a.source_doc_ids.cmp(&b.source_doc_ids))
+                .then_with(|| a.title.cmp(&b.title))
+        });
         let canonical_ns = members
             .first()
             .map(|n| n.namespace.clone())
@@ -679,28 +683,49 @@ fn build_level2_nodes(
         for (idx, member_kws) in kw_sets.iter().enumerate() {
             let member_top = top_kws[idx].as_deref();
             let mut best_match: Option<(usize, f64)> = None;
+            let mut best_fallback: Option<(usize, f64, usize)> = None;
 
             for (c_idx, cluster) in clusters.iter().enumerate() {
                 let jac = jaccard_similarity(member_kws, &cluster.union_keywords);
+                let cluster_len = cluster.member_indices.len();
+                if best_fallback.is_none_or(|(_, prev_jac, prev_len)| {
+                    jac.total_cmp(&prev_jac)
+                        .then_with(|| prev_len.cmp(&cluster_len))
+                        .is_gt()
+                }) {
+                    best_fallback = Some((c_idx, jac, cluster_len));
+                }
+
                 let shared_primary = member_top
                     .is_some_and(|kw| cluster.primary_keywords.contains(kw))
                     && !member_kws.is_empty();
                 if jac >= LEVEL2_JACCARD_THRESHOLD || shared_primary {
                     let effective = if shared_primary { jac.max(0.21) } else { jac };
-                    if best_match.is_none_or(|(_, prev_score)| effective > prev_score) {
+                    if best_match
+                        .is_none_or(|(_, prev_score)| effective.total_cmp(&prev_score).is_gt())
+                    {
                         best_match = Some((c_idx, effective));
                     }
                 }
             }
 
-            if let Some((target_idx, _)) = best_match {
+            let target_idx = if let Some((idx_match, _)) = best_match {
+                Some(idx_match)
+            } else if clusters.len() < LEVEL2_MAX_CLUSTERS_PER_NAMESPACE {
+                None
+            } else {
+                // Cluster cap reached: assign to closest existing cluster (tie-break smallest size).
+                Some(best_fallback.map_or(0, |(idx_fb, _, _)| idx_fb))
+            };
+
+            if let Some(target_idx) = target_idx {
                 let bucket = &mut clusters[target_idx];
                 bucket.member_indices.push(idx);
                 bucket.union_keywords.extend(member_kws.iter().cloned());
                 if let Some(kw) = member_top {
                     bucket.primary_keywords.insert(kw.to_string());
                 }
-            } else if clusters.len() < LEVEL2_MAX_CLUSTERS_PER_NAMESPACE {
+            } else {
                 let mut primary_keywords = HashSet::new();
                 if let Some(kw) = member_top {
                     primary_keywords.insert(kw.to_string());
@@ -710,25 +735,6 @@ fn build_level2_nodes(
                     union_keywords: member_kws.clone(),
                     primary_keywords,
                 });
-            } else {
-                // Cluster cap reached: assign to closest existing cluster (tie-break smallest size).
-                let target_idx = clusters
-                    .iter()
-                    .enumerate()
-                    .max_by(|(ia, ca), (ib, cb)| {
-                        let ja = jaccard_similarity(member_kws, &ca.union_keywords);
-                        let jb = jaccard_similarity(member_kws, &cb.union_keywords);
-                        ja.total_cmp(&jb)
-                            .then_with(|| cb.member_indices.len().cmp(&ca.member_indices.len()))
-                            .then_with(|| ib.cmp(ia))
-                    })
-                    .map_or(0, |(i, _)| i);
-                let bucket = &mut clusters[target_idx];
-                bucket.member_indices.push(idx);
-                bucket.union_keywords.extend(member_kws.iter().cloned());
-                if let Some(kw) = member_top {
-                    bucket.primary_keywords.insert(kw.to_string());
-                }
             }
         }
 
@@ -859,7 +865,7 @@ fn synthesize_cluster_summary(members: &[&RaptorNode], idf_map: &HashMap<String,
             .into_iter()
             .enumerate()
             .map(|(s_idx, sent)| {
-                let unique: HashSet<String> = tokenize(&sent).into_iter().collect();
+                let unique: BTreeSet<String> = tokenize(&sent).into_iter().collect();
                 let mut score: f64 = unique
                     .iter()
                     .map(|tok| idf_map.get(tok.as_str()).copied().unwrap_or(1.0))
@@ -1094,7 +1100,8 @@ fn jaccard_similarity(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
     }
-    let inter = a.intersection(b).count();
+    let (small, large) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    let inter = small.iter().filter(|kw| large.contains(*kw)).count();
     if inter == 0 {
         return 0.0;
     }
@@ -1177,6 +1184,7 @@ fn format_summary_context(hits: &[RaptorHit]) -> String {
     }
 
     let mut out = String::new();
+    let mut out_chars = 0usize;
     for hit in hits {
         let mut block = String::new();
         let _ = writeln!(
@@ -1194,13 +1202,14 @@ fn format_summary_context(hits: &[RaptorHit]) -> String {
         }
 
         let sep = if out.is_empty() { "" } else { "\n\n" };
-        let next_chars = out.chars().count() + sep.chars().count() + block.chars().count();
+        let sep_chars = sep.len();
+        let next_chars = out_chars + sep_chars + block.chars().count();
         if next_chars <= SUMMARY_CONTEXT_MAX_CHARS {
             out.push_str(sep);
             out.push_str(&block);
+            out_chars = next_chars;
         } else {
-            let remaining = SUMMARY_CONTEXT_MAX_CHARS
-                .saturating_sub(out.chars().count() + sep.chars().count());
+            let remaining = SUMMARY_CONTEXT_MAX_CHARS.saturating_sub(out_chars + sep_chars);
             if remaining >= 40 {
                 out.push_str(sep);
                 out.push_str(&truncate_chars(&block, remaining));
@@ -1726,5 +1735,271 @@ mod tests {
                 .iter()
                 .all(|id| id.starts_with("alpha-doc-")));
         }
+    }
+
+    #[test]
+    fn test_raptor_tree_scale_200_bilingual_chunks_bounded_and_queryable() {
+        let eng_topics = [
+            ("Compiler", "คอมไพเลอร์และตัวแปลภาษา"),
+            ("Cryptography", "วิทยาการเข้ารหัสลับ"),
+            ("Kubernetes", "ระบบจัดการคอนเทนเนอร์"),
+            ("Telemetry", "ระบบตรวจวัดและมอนิเตอร์"),
+            ("GraphRAG", "กราฟความรู้และการเชื่อมโยง"),
+            ("WebAssembly", "รันไทม์เว็บแอสเซมบลี"),
+            ("PostgreSQL", "ฐานข้อมูลเชิงสัมพันธ์"),
+            ("Streaming", "ระบบสตรีมมิงข้อมูลแบบเรียลไทม์"),
+            ("Quantization", "การบีบอัดน้ำหนักโมเดล"),
+            ("Networking", "โปรโตคอลเครือข่ายและเราติ้ง"),
+            ("Scheduler", "ตัวจัดตารางงานอัตโนมัติ"),
+            ("Sandboxing", "การแยกสภาพแวดล้อมความปลอดภัย"),
+            ("Caching", "ระบบแคชหน่วยความจำความเร็วสูง"),
+            ("Parser", "ตัววิเคราะห์ไวยากรณ์เอกสาร"),
+            ("Embeddings", "เวกเตอร์แทนความหมายข้อความ"),
+            ("Consensus", "อัลกอริทึมฉันทามติแบบกระจาย"),
+            ("Compression", "การบีบอัดไฟล์และดัชนี"),
+            ("Benchmarking", "การทดสอบประสิทธิภาพระบบ"),
+            ("AuditTrail", "บันทึกตรวจสอบย้อนหลัง"),
+            ("Federation", "การเชื่อมต่อคลังข้อมูลข้ามโหนด"),
+        ];
+        let ops_topics = [
+            ("Backup", "การสำรองข้อมูลและการกู้คืน"),
+            ("Firewall", "กำแพงไฟและการควบคุมการเข้าถึง"),
+            ("Certificates", "ใบรับรองความปลอดภัยและคีย์"),
+            ("Failover", "การสลับโหนดเมื่อระบบขัดข้อง"),
+            ("Observability", "การติดตามสถานะเซิร์ฟเวอร์"),
+        ];
+
+        let mut docs = Vec::with_capacity(50);
+        let mut chunks = Vec::with_capacity(200);
+
+        for (topic_idx, &(en_topic, th_topic)) in eng_topics.iter().enumerate() {
+            for variant in 0..2 {
+                let doc_num = topic_idx * 2 + variant;
+                let doc_id = format!("scale-eng-doc-{doc_num:03}");
+                let title = format!("{en_topic} Architecture {variant} — {th_topic}");
+                let mut doc_body = String::new();
+                for chunk_idx in 0..4 {
+                    let chunk_text = format!(
+                        "# {en_topic} Section {chunk_idx}\n\
+                         {en_topic} subsystem {variant} optimizes local indexing and summary ranking step {chunk_idx}. \
+                         ภาพรวมสถาปัตยกรรม{th_topic}รุ่นที่ {variant} ช่วยประมวลผลเอกสารสองภาษาในส่วนที่ {chunk_idx} อย่างแม่นยำและปลอดภัย"
+                    );
+                    if !doc_body.is_empty() {
+                        doc_body.push('\n');
+                    }
+                    doc_body.push_str(&chunk_text);
+                    chunks.push(make_chunk(
+                        &format!("scale-eng-chk-{doc_num:03}-{chunk_idx}"),
+                        &doc_id,
+                        "eng-th",
+                        &title,
+                        chunk_idx,
+                        4,
+                        &chunk_text,
+                    ));
+                }
+                docs.push(make_doc(&doc_id, "eng-th", &title, &doc_body));
+            }
+        }
+
+        for (topic_idx, &(en_topic, th_topic)) in ops_topics.iter().enumerate() {
+            for variant in 0..2 {
+                let doc_num = topic_idx * 2 + variant;
+                let doc_id = format!("scale-ops-doc-{doc_num:03}");
+                let title = format!("{en_topic} Runbook {variant} — {th_topic}");
+                let mut doc_body = String::new();
+                for chunk_idx in 0..4 {
+                    let chunk_text = format!(
+                        "# {en_topic} Procedure {chunk_idx}\n\
+                         {en_topic} runbook {variant} verifies encrypted snapshots and health checks at stage {chunk_idx}. \
+                         คู่มือปฏิบัติการ{th_topic}ชุดที่ {variant} ตรวจสอบความพร้อมของคลังข้อมูลในขั้นตอนที่ {chunk_idx} แบบอัตโนมัติ"
+                    );
+                    if !doc_body.is_empty() {
+                        doc_body.push('\n');
+                    }
+                    doc_body.push_str(&chunk_text);
+                    chunks.push(make_chunk(
+                        &format!("scale-ops-chk-{doc_num:03}-{chunk_idx}"),
+                        &doc_id,
+                        "ops-th",
+                        &title,
+                        chunk_idx,
+                        4,
+                        &chunk_text,
+                    ));
+                }
+                docs.push(make_doc(&doc_id, "ops-th", &title, &doc_body));
+            }
+        }
+
+        assert_eq!(docs.len(), 50);
+        assert_eq!(chunks.len(), 200);
+
+        let tree_a = build_raptor_tree(&docs, &chunks);
+        let tree_b = build_raptor_tree(&docs, &chunks);
+
+        assert_eq!(tree_a.version, RAPTOR_TREE_VERSION);
+        assert_eq!(tree_a.total_chunks_covered, 200);
+        assert_eq!(tree_a.level1_count, 50);
+        assert!(tree_a.level2_count >= 2);
+        assert_eq!(tree_a.nodes.len(), tree_a.level1_count + tree_a.level2_count);
+
+        // Verify deterministic tree construction across rebuilds.
+        assert_eq!(tree_a.level1_count, tree_b.level1_count);
+        assert_eq!(tree_a.level2_count, tree_b.level2_count);
+        assert_eq!(tree_a.nodes.len(), tree_b.nodes.len());
+        for (na, nb) in tree_a.nodes.iter().zip(tree_b.nodes.iter()) {
+            assert_eq!(na.id, nb.id);
+            assert_eq!(na.level, nb.level);
+            assert_eq!(na.namespace, nb.namespace);
+            assert_eq!(na.title, nb.title);
+            assert_eq!(na.summary, nb.summary);
+            assert_eq!(na.keywords, nb.keywords);
+            assert_eq!(na.child_ids, nb.child_ids);
+            assert_eq!(na.source_doc_ids, nb.source_doc_ids);
+        }
+
+        // Verify Level-1 validity and collect namespace index.
+        let mut l1_ns_by_id: HashMap<&str, &str> = HashMap::new();
+        for node in tree_a
+            .nodes
+            .iter()
+            .filter(|n| n.level == RaptorLevel::Document)
+        {
+            assert!(node.id.starts_with("rap1-"));
+            assert!(!node.summary.is_empty());
+            assert!(node.summary.chars().count() <= LEVEL1_SUMMARY_MAX_CHARS);
+            assert!(node.keywords.len() <= LEVEL1_TOP_KEYWORDS);
+            assert_eq!(node.child_ids.len(), 4);
+            assert_eq!(node.source_doc_ids.len(), 1);
+            assert!(node.token_estimate > 0);
+            l1_ns_by_id.insert(node.id.as_str(), node.namespace.as_str());
+        }
+        assert_eq!(l1_ns_by_id.len(), 50);
+
+        // Verify bounded per-namespace Level-2 cluster counts, isolation, and complete L1 coverage.
+        let mut l2_counts_by_ns: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut covered_l1_ids: HashSet<&str> = HashSet::new();
+        for cluster in tree_a
+            .nodes
+            .iter()
+            .filter(|n| n.level == RaptorLevel::Cluster)
+        {
+            assert!(cluster.id.starts_with("rap2-"));
+            assert!(!cluster.summary.is_empty());
+            assert!(cluster.summary.chars().count() <= LEVEL2_SUMMARY_MAX_CHARS);
+            assert!(cluster.keywords.len() <= LEVEL2_TOP_KEYWORDS);
+            assert!(!cluster.child_ids.is_empty());
+            assert!(!cluster.source_doc_ids.is_empty());
+            assert!(cluster.token_estimate > 0);
+            *l2_counts_by_ns
+                .entry(cluster.namespace.as_str())
+                .or_insert(0) += 1;
+
+            for child_id in &cluster.child_ids {
+                let child_ns = l1_ns_by_id
+                    .get(child_id.as_str())
+                    .copied()
+                    .expect("L2 child must reference an existing L1 node");
+                assert_eq!(child_ns, cluster.namespace);
+                assert!(
+                    covered_l1_ids.insert(child_id.as_str()),
+                    "each L1 node must belong to exactly one L2 cluster"
+                );
+            }
+        }
+        assert_eq!(covered_l1_ids.len(), 50);
+        assert_eq!(l2_counts_by_ns.len(), 2);
+        for (&ns, &count) in &l2_counts_by_ns {
+            assert!(
+                (1..=LEVEL2_MAX_CLUSTERS_PER_NAMESPACE).contains(&count),
+                "namespace {ns} cluster count {count} out of bounds 1..={LEVEL2_MAX_CLUSTERS_PER_NAMESPACE}"
+            );
+        }
+
+        // Verify deterministic, scoped bilingual querying for broad overview and targeted queries.
+        let eng_scope = ["eng-th".to_string()];
+        let eng_resp_a = query_raptor_tree_scoped(
+            &tree_a,
+            "ภาพรวม architecture GraphRAG กราฟความรู้",
+            8,
+            None,
+            Some(eng_scope.as_slice()),
+        )
+        .expect("eng-th scoped query A");
+        let eng_resp_b = query_raptor_tree_scoped(
+            &tree_b,
+            "ภาพรวม architecture GraphRAG กราฟความรู้",
+            8,
+            None,
+            Some(eng_scope.as_slice()),
+        )
+        .expect("eng-th scoped query B");
+
+        assert!(!eng_resp_a.hits.is_empty());
+        assert!(eng_resp_a.hits.len() <= 8);
+        assert!(!eng_resp_a.summary_context.is_empty());
+        assert!(eng_resp_a.summary_context.chars().count() <= SUMMARY_CONTEXT_MAX_CHARS);
+        assert!(eng_resp_a
+            .hits
+            .iter()
+            .all(|h| h.node.namespace == "eng-th"));
+        assert!(
+            eng_resp_a
+                .hits
+                .iter()
+                .any(|h| h.node.level == RaptorLevel::Cluster),
+            "expected at least one L2 cluster node for broad bilingual overview query"
+        );
+        assert_eq!(eng_resp_a.hits.len(), eng_resp_b.hits.len());
+        assert_eq!(eng_resp_a.summary_context, eng_resp_b.summary_context);
+        for (ha, hb) in eng_resp_a.hits.iter().zip(eng_resp_b.hits.iter()) {
+            assert_eq!(ha.rank, hb.rank);
+            assert_eq!(ha.node.id, hb.node.id);
+            assert_eq!(ha.score.to_bits(), hb.score.to_bits());
+            assert_eq!(ha.matched_terms, hb.matched_terms);
+        }
+
+        let ops_scope = ["ops-th".to_string()];
+        let ops_resp_a = query_raptor_tree_scoped(
+            &tree_a,
+            "Backup การสำรองข้อมูล snapshots",
+            5,
+            Some("ops-th"),
+            Some(ops_scope.as_slice()),
+        )
+        .expect("ops-th scoped query A");
+        let ops_resp_b = query_raptor_tree_scoped(
+            &tree_b,
+            "Backup การสำรองข้อมูล snapshots",
+            5,
+            Some("ops-th"),
+            Some(ops_scope.as_slice()),
+        )
+        .expect("ops-th scoped query B");
+
+        assert!(!ops_resp_a.hits.is_empty());
+        assert!(ops_resp_a.hits.len() <= 5);
+        assert!(ops_resp_a
+            .hits
+            .iter()
+            .all(|h| h.node.namespace == "ops-th"));
+        assert_eq!(ops_resp_a.hits.len(), ops_resp_b.hits.len());
+        for (ha, hb) in ops_resp_a.hits.iter().zip(ops_resp_b.hits.iter()) {
+            assert_eq!(ha.rank, hb.rank);
+            assert_eq!(ha.node.id, hb.node.id);
+            assert_eq!(ha.score.to_bits(), hb.score.to_bits());
+            assert_eq!(ha.matched_terms, hb.matched_terms);
+        }
+
+        // Cross-namespace request must fail closed.
+        let cross_scope = query_raptor_tree_scoped(
+            &tree_a,
+            "Backup snapshots",
+            5,
+            Some("ops-th"),
+            Some(eng_scope.as_slice()),
+        );
+        assert!(cross_scope.is_err());
     }
 }
