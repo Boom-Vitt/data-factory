@@ -27,6 +27,7 @@ use crate::brain::{
     BlackboardEntry, BlackboardPostRequest, ConsolidationConfig, ConsolidationReport,
     NoseKnowsExportConfig, NoseKnowsExportReport, WatchConfig, WatchState, WatchSyncReport,
 };
+use crate::bridge::benchmark::BenchmarkConfig;
 use crate::bridge::flywheel::{FeedbackKind, FlywheelRunConfig, LogFeedbackRequest};
 use crate::config::StorePaths;
 use crate::graphrag::graph::{UiGraphEdge, UiGraphNode};
@@ -228,6 +229,12 @@ where
         .route(
             "/api/bridge/flywheel/ledger",
             get(get_bridge_flywheel_ledger),
+        )
+        // Phase 30: Beyond-Paper Benchmark Suite
+        .route("/api/bridge/benchmark", post(post_bridge_benchmark))
+        .route(
+            "/api/bridge/benchmark/latest",
+            get(get_bridge_benchmark_latest),
         )
         .route("/api/mcp/clients", get(get_mcp_clients))
         .route("/v1/models", get(get_v1_models))
@@ -2788,6 +2795,50 @@ async fn get_bridge_flywheel_ledger(
         "ok": true,
         "count": count,
         "entries": entries,
+    })))
+}
+
+// --- Phase 30 Handlers: Beyond-Paper Benchmark Suite ------------------------
+
+async fn post_bridge_benchmark(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    let cfg: BenchmarkConfig = parse_optional_json(&body)?;
+
+    let report = run_blocking(move || {
+        crate::bridge::benchmark::run_beyond_paper_benchmark(&paths, cfg)
+            .map_err(ApiError::internal)
+    })
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "report": report,
+    })))
+}
+
+async fn get_bridge_benchmark_latest(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+) -> Result<Json<Value>, ApiError> {
+    if extract_allowed_scopes(auth.as_ref())
+        .is_some_and(|scopes| scopes.iter().all(|s| s.trim().is_empty()))
+    {
+        return Err(ApiError::forbidden(
+            "Forbidden: guest token has no allowed scopes",
+        ));
+    }
+
+    let report = run_blocking(move || {
+        crate::bridge::benchmark::load_latest_benchmark(&paths).map_err(ApiError::internal)
+    })
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "has_report": report.is_some(),
+        "report": report,
     })))
 }
 
@@ -7990,6 +8041,77 @@ mod tests {
                     .as_str()
                     .is_some_and(|ns| ns.eq_ignore_ascii_case("alpha"))
             }));
+        }
+    }
+
+    #[tokio::test]
+    async fn test_phase30_bridge_benchmark_routes_and_auth() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths);
+
+        let master = Some(Extension(AuthContext::Master));
+        let alpha_rw = guest_auth(&["alpha"], TokenPermission::ReadWrite);
+        let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+        let empty_scope_ro = guest_auth(&[], TokenPermission::ReadOnly);
+
+        // GET /api/bridge/benchmark/latest on empty store returns has_report=false, report=null.
+        let Json(empty_latest) =
+            get_bridge_benchmark_latest(State(state.clone()), master.clone())
+                .await
+                .unwrap();
+        assert_eq!(empty_latest["ok"], json!(true));
+        assert_eq!(empty_latest["has_report"], json!(false));
+        assert!(empty_latest["report"].is_null());
+
+        // Empty-scope guest fails closed with 403 on GET /api/bridge/benchmark/latest.
+        let empty_scope_err = get_bridge_benchmark_latest(State(state.clone()), empty_scope_ro)
+            .await
+            .unwrap_err();
+        assert_eq!(empty_scope_err.status, StatusCode::FORBIDDEN);
+
+        // POST /api/bridge/benchmark rejects both ReadOnly and ReadWrite guests with 403.
+        for guest in [alpha_ro.clone(), alpha_rw] {
+            let err = post_bridge_benchmark(State(state.clone()), guest, Bytes::new())
+                .await
+                .unwrap_err();
+            assert_eq!(err.status, StatusCode::FORBIDDEN);
+        }
+
+        // Malformed JSON returns 400 Bad Request for Master; empty body parses to default config.
+        assert_eq!(
+            post_bridge_benchmark(
+                State(state.clone()),
+                master.clone(),
+                Bytes::from_static(b"{not-json"),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::BAD_REQUEST
+        );
+        let _: BenchmarkConfig = parse_optional_json(b"").unwrap();
+
+        // POST /api/bridge/benchmark succeeds for Master with 200 and saves the report.
+        let Json(run_resp) = post_bridge_benchmark(
+            State(state.clone()),
+            master.clone(),
+            Bytes::from_static(br#"{"save_report":true}"#),
+        )
+        .await
+        .unwrap();
+        assert_eq!(run_resp["ok"], json!(true));
+        assert!(run_resp["report"].is_object());
+
+        // GET /api/bridge/benchmark/latest returns has_report=true for both Master and ReadOnly guest.
+        for caller in [master, alpha_ro] {
+            let Json(latest) = get_bridge_benchmark_latest(State(state.clone()), caller)
+                .await
+                .unwrap();
+            assert_eq!(latest["ok"], json!(true));
+            assert_eq!(latest["has_report"], json!(true));
+            assert!(latest["report"].is_object());
         }
     }
 }

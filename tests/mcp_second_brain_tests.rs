@@ -1,6 +1,6 @@
 //! End-to-end integration tests for PanyaForge Universal Second Brain MCP server:
-//! 1. Full stdio MCP JSON-RPC 2.0 spec (56 tools, 21 static resources + 5 URI templates,
-//!    14 pre-hydrated prompts, and end-to-end stateful Second Brain / Hybrid RAG / GraphRAG / Bridge workflow).
+//! 1. Full stdio MCP JSON-RPC 2.0 spec (57 tools, 22 static resources + 5 URI templates,
+//!    15 pre-hydrated prompts, and end-to-end stateful Second Brain / Hybrid RAG / GraphRAG / Bridge workflow).
 //! 2. Streamable HTTP MCP transport (`/mcp`, `/mcp/info`, CORS origin checks, SSE content negotiation,
 //!    `Mcp-Session-Id` lifecycle, live SSE broadcasts, session teardown, and telemetry counters).
 //! 3. Universal 12-client MCP configuration generator and safe file-based installers for
@@ -370,7 +370,7 @@ fn build_feedback_log_args(
 }
 
 #[test]
-fn e2e_mcp_stdio_full_spec_56_tools_21_resources_14_prompts() {
+fn e2e_mcp_stdio_full_spec_57_tools_22_resources_15_prompts() {
     let tmp = tempdir().expect("create isolated tempdir");
     let paths = StorePaths::from_root(tmp.path().join("store"));
     paths.ensure_dirs().expect("ensure store directories");
@@ -418,12 +418,12 @@ fn e2e_mcp_stdio_full_spec_56_tools_21_resources_14_prompts() {
         "initialize instructions must not be empty"
     );
 
-    // 2. Verify tools/list advertises exactly 56 unique, schema-valid tools.
+    // 2. Verify tools/list advertises exactly 57 unique, schema-valid tools.
     let tools_res = rpc_ok(&paths, &mut opened_once, alloc_id(), "tools/list", json!({}));
     let tools = tools_res["tools"]
         .as_array()
         .expect("tools/list must return tools array");
-    assert_eq!(tools.len(), 56, "expected exactly 56 MCP tools");
+    assert_eq!(tools.len(), 57, "expected exactly 57 MCP tools");
 
     let mut tool_names = HashSet::with_capacity(tools.len());
     let mut watch_sync_uses_singular_path = false;
@@ -485,6 +485,7 @@ fn e2e_mcp_stdio_full_spec_56_tools_21_resources_14_prompts() {
         "panyaforge_explain_why",
         "panyaforge_feedback_log",
         "panyaforge_flywheel_run",
+        "panyaforge_run_benchmark",
         "panyaforge_unified_search",
         "panyaforge_bridge_export_dataset",
         "panyaforge_bridge_compare_modes",
@@ -496,7 +497,7 @@ fn e2e_mcp_stdio_full_spec_56_tools_21_resources_14_prompts() {
         );
     }
 
-    // 3. Verify resources/list (21 static) and resources/templates/list (5 dynamic).
+    // 3. Verify resources/list (22 static) and resources/templates/list (5 dynamic).
     let res_list = rpc_ok(
         &paths,
         &mut opened_once,
@@ -509,8 +510,8 @@ fn e2e_mcp_stdio_full_spec_56_tools_21_resources_14_prompts() {
         .expect("resources/list must return resources array");
     assert_eq!(
         static_resources.len(),
-        21,
-        "expected exactly 21 static MCP resources"
+        22,
+        "expected exactly 22 static MCP resources"
     );
     let static_uris: Vec<&str> = static_resources
         .iter()
@@ -519,7 +520,7 @@ fn e2e_mcp_stdio_full_spec_56_tools_21_resources_14_prompts() {
     let static_uri_set: HashSet<&str> = static_uris.iter().copied().collect();
     assert_eq!(
         static_uri_set.len(),
-        21,
+        22,
         "static resource URIs must be unique"
     );
     for required_resource in [
@@ -531,6 +532,7 @@ fn e2e_mcp_stdio_full_spec_56_tools_21_resources_14_prompts() {
         "panyaforge://brain/raptor/summary",
         "panyaforge://brain/decisions",
         "panyaforge://brain/flywheel/ledger",
+        "panyaforge://brain/benchmark/latest",
         "panyaforge://corpus/catalog",
     ] {
         assert!(
@@ -571,7 +573,7 @@ fn e2e_mcp_stdio_full_spec_56_tools_21_resources_14_prompts() {
         );
     }
 
-    // 4. Verify prompts/list advertises all 14 workflow prompts.
+    // 4. Verify prompts/list advertises all 15 workflow prompts.
     let prompts_res = rpc_ok(
         &paths,
         &mut opened_once,
@@ -582,7 +584,7 @@ fn e2e_mcp_stdio_full_spec_56_tools_21_resources_14_prompts() {
     let prompts = prompts_res["prompts"]
         .as_array()
         .expect("prompts/list must return prompts array");
-    assert_eq!(prompts.len(), 14, "expected exactly 14 MCP prompts");
+    assert_eq!(prompts.len(), 15, "expected exactly 15 MCP prompts");
     let prompt_names: HashSet<&str> = prompts
         .iter()
         .map(|p| p["name"].as_str().expect("prompt name string"))
@@ -590,6 +592,17 @@ fn e2e_mcp_stdio_full_spec_56_tools_21_resources_14_prompts() {
     let close_flywheel_required_args: Vec<String> = prompts
         .iter()
         .find(|p| p["name"].as_str() == Some("close-feedback-flywheel"))
+        .and_then(|p| p["arguments"].as_array())
+        .map(|args| {
+            args.iter()
+                .filter(|arg| arg["required"].as_bool() == Some(true))
+                .filter_map(|arg| arg["name"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let benchmark_prompt_required_args: Vec<String> = prompts
+        .iter()
+        .find(|p| p["name"].as_str() == Some("benchmark-beyond-paper"))
         .and_then(|p| p["arguments"].as_array())
         .map(|args| {
             args.iter()
@@ -613,6 +626,7 @@ fn e2e_mcp_stdio_full_spec_56_tools_21_resources_14_prompts() {
         "sleep-consolidation-review",
         "pre-edit-blast-radius",
         "close-feedback-flywheel",
+        "benchmark-beyond-paper",
     ] {
         assert!(
             prompt_names.contains(expected_prompt),
@@ -1467,7 +1481,41 @@ fn e2e_mcp_stdio_full_spec_56_tools_21_resources_14_prompts() {
         );
     }
 
-    // 6. Read all 21 static resources and verify formats & live content.
+    // 5h. Exercise Phase 30 tool: Beyond-Paper 6-architecture benchmark harness.
+    let benchmark_run = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_run_benchmark",
+        json!({ "action": "run", "top_k": 5, "save_report": true }),
+    );
+    assert!(
+        benchmark_run.as_object().is_some_and(|obj| !obj.is_empty()),
+        "panyaforge_run_benchmark(run) must return a non-empty structured object: {benchmark_run}"
+    );
+    if let Some(action) = benchmark_run.get("action").and_then(Value::as_str) {
+        assert_eq!(
+            action, "run",
+            "panyaforge_run_benchmark(run) action mismatch: {benchmark_run}"
+        );
+    }
+    let benchmark_report = benchmark_run.get("report").unwrap_or(&benchmark_run);
+    let benchmark_architectures = benchmark_report
+        .get("architectures")
+        .or_else(|| benchmark_report.get("architecture_metrics"))
+        .or_else(|| benchmark_report.get("results"))
+        .or_else(|| benchmark_run.get("architectures"))
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| {
+            panic!("panyaforge_run_benchmark(run) must return architectures array: {benchmark_run}")
+        });
+    assert_eq!(
+        benchmark_architectures.len(),
+        6,
+        "panyaforge_run_benchmark(run) expected exactly 6 architectures: {benchmark_run}"
+    );
+
+    // 6. Read all 22 static resources and verify formats & live content.
     let mut graph_summary_json = Value::Null;
     let mut read_brain_start = false;
     let mut read_blackboard = false;
@@ -1476,6 +1524,7 @@ fn e2e_mcp_stdio_full_spec_56_tools_21_resources_14_prompts() {
     let mut read_raptor_summary = false;
     let mut read_decisions = false;
     let mut read_flywheel_ledger = false;
+    let mut read_benchmark_latest = false;
     for uri in &static_uris {
         let (mime, text) = read_resource_ok(&paths, &mut opened_once, alloc_id(), uri);
         match *uri {
@@ -1597,6 +1646,16 @@ fn e2e_mcp_stdio_full_spec_56_tools_21_resources_14_prompts() {
                     "panyaforge://brain/flywheel/ledger expected feedback_count >= 1: {parsed}"
                 );
             }
+            "panyaforge://brain/benchmark/latest" => {
+                read_benchmark_latest = true;
+                assert_eq!(mime, "application/json", "unexpected mimeType for {uri}");
+                let parsed: Value = serde_json::from_str(&text)
+                    .unwrap_or_else(|e| panic!("invalid JSON from resource {uri}: {e}"));
+                assert_eq!(
+                    parsed["has_report"], true,
+                    "panyaforge://brain/benchmark/latest expected has_report=true: {parsed}"
+                );
+            }
             _ => {
                 assert_eq!(mime, "application/json", "unexpected mimeType for {uri}");
                 let parsed: Value = serde_json::from_str(&text)
@@ -1634,6 +1693,10 @@ fn e2e_mcp_stdio_full_spec_56_tools_21_resources_14_prompts() {
     assert!(
         read_flywheel_ledger,
         "expected panyaforge://brain/flywheel/ledger to be read among static resources"
+    );
+    assert!(
+        read_benchmark_latest,
+        "expected panyaforge://brain/benchmark/latest to be read among static resources"
     );
 
     // 7. Read all 5 dynamic URI templates with live IDs/keys from the populated store.
@@ -1920,6 +1983,42 @@ fn e2e_mcp_stdio_full_spec_56_tools_21_resources_14_prompts() {
     assert!(
         !flywheel_prompt_text.trim().is_empty(),
         "close-feedback-flywheel prompt text must not be empty"
+    );
+
+    let mut benchmark_prompt_args = Map::new();
+    for arg in &benchmark_prompt_required_args {
+        let val = match arg.as_str() {
+            "scope" | "namespace" => "alpha",
+            "lang" | "language" => "en",
+            "top_k" => "5",
+            _ => "PanyaForge",
+        };
+        benchmark_prompt_args.insert(arg.clone(), json!(val));
+    }
+    let benchmark_prompt = rpc_ok(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "prompts/get",
+        json!({
+            "name": "benchmark-beyond-paper",
+            "arguments": Value::Object(benchmark_prompt_args)
+        }),
+    );
+    assert!(
+        !benchmark_prompt["description"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .is_empty(),
+        "benchmark-beyond-paper description must not be empty: {benchmark_prompt}"
+    );
+    let benchmark_prompt_text = benchmark_prompt["messages"][0]["content"]["text"]
+        .as_str()
+        .expect("benchmark-beyond-paper prompt text");
+    assert!(
+        !benchmark_prompt_text.trim().is_empty(),
+        "benchmark-beyond-paper prompt text must not be empty"
     );
 
     // 9. Finish stateful lifecycle with panyaforge_brain_forget and confirm deletion.

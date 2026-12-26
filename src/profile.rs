@@ -872,7 +872,8 @@ const RAPTOR_MIN_CHUNKS_THRESHOLD: usize = 10;
 /// Builds concise bilingual (EN + TH) governance recommendations by inspecting
 /// pending self-learning drafts, folder exclusions, scoped guest tokens, any local
 /// approved 500k+ corpus catalog, RAPTOR hierarchical summary tree, Code Impact
-/// Index, and Closed-Loop Retrieval Flywheel readiness.
+/// Index, Closed-Loop Retrieval Flywheel readiness, and Beyond-Paper 6-architecture
+/// benchmark baseline.
 pub fn build_governance_recommendations(paths: &StorePaths) -> Vec<serde_json::Value> {
     let pending_drafts = crate::brain::learn::list_pending_drafts(paths, None).unwrap_or_default();
     let excluded_folders = crate::brain::exclude::list_excluded_folders(paths).unwrap_or_default();
@@ -885,6 +886,7 @@ pub fn build_governance_recommendations(paths: &StorePaths) -> Vec<serde_json::V
     let (raptor_l1, raptor_l2) = crate::brain::raptor_summary_counts(paths);
     let (code_files, code_symbols, code_edges) = crate::brain::code_impact_counts(paths);
     let (feedback_events, flywheel_cycles) = crate::brain::flywheel_counts(paths);
+    let benchmark_summary = crate::brain::latest_benchmark_summary(paths);
 
     let mut cards = build_governance_recommendations_from_parts(
         &pending_drafts,
@@ -903,6 +905,7 @@ pub fn build_governance_recommendations(paths: &StorePaths) -> Vec<serde_json::V
         feedback_events,
         flywheel_cycles,
     ));
+    cards.push(build_benchmark_governance_card(benchmark_summary));
     cards
 }
 
@@ -1221,6 +1224,56 @@ fn build_flywheel_governance_card(
             "feedback_events": feedback_events,
             "flywheel_cycles": flywheel_cycles,
         },
+    })
+}
+
+fn build_benchmark_governance_card(
+    benchmark_summary: Option<(String, f64, f64)>,
+) -> serde_json::Value {
+    let (status, what_en, what_th, next_en, next_th, metrics) = match benchmark_summary {
+        Some((winner, panyaforge_overall, gain_vs_hybrid)) => (
+            "ready",
+            format!(
+                "Beyond-Paper 6-architecture RAG benchmark baseline is recorded (winner: {winner}, PanyaForge overall: {panyaforge_overall:.3}, gain vs hybrid: {gain_vs_hybrid:+.3}), verifying reproducible retrieval quality across Thai/English and multi-hop queries."
+            ),
+            format!(
+                "บันทึกผลเกณฑ์มาตรฐานการทดสอบ RAG 6 สถาปัตยกรรมแล้ว (ผู้ชนะ: {winner}, คะแนนรวม PanyaForge: {panyaforge_overall:.3}, ส่วนต่างเทียบ Hybrid: {gain_vs_hybrid:+.3}) ยืนยันคุณภาพการค้นหาที่ทำซ้ำได้ทั้งภาษาไทย/อังกฤษและคำถามหลายขั้นตอน"
+            ),
+            "Re-run `panyaforge bridge benchmark` or invoke MCP `panyaforge_run_benchmark` after corpus, chunking, or flywheel updates to confirm gains remain regression-free.",
+            "รัน `panyaforge bridge benchmark` หรือเรียก MCP `panyaforge_run_benchmark` ซ้ำหลังอัปเดตคลังข้อมูล การแบ่งชิ้นส่วน หรือรอบ Flywheel เพื่อยืนยันว่าคุณภาพไม่ถดถอย",
+            json!({
+                "has_report": true,
+                "winner": winner,
+                "panyaforge_overall": panyaforge_overall,
+                "gain_vs_hybrid": gain_vs_hybrid,
+            }),
+        ),
+        None => (
+            "recommended",
+            "No Beyond-Paper 6-architecture RAG benchmark baseline has been recorded yet. Running the reproducible suite compares BM25, Dense Vector, Naive Hybrid RRF, GraphRAG, HippoRAG PPR, and PanyaForge Full Stack.".to_string(),
+            "ยังไม่ได้บันทึกผลเกณฑ์มาตรฐานการทดสอบ RAG 6 สถาปัตยกรรม (Beyond-Paper Benchmark) การรันชุดทดสอบที่ทำซ้ำได้จะเปรียบเทียบ BM25, Dense Vector, Naive Hybrid RRF, GraphRAG, HippoRAG PPR และ PanyaForge Full Stack".to_string(),
+            "Run `panyaforge bridge benchmark` or call MCP `panyaforge_run_benchmark` to establish a reproducible baseline report.",
+            "รัน `panyaforge bridge benchmark` หรือเรียก MCP `panyaforge_run_benchmark` เพื่อสร้างรายงานเกณฑ์มาตรฐานที่ทำซ้ำได้",
+            json!({
+                "has_report": false,
+                "winner": serde_json::Value::Null,
+                "panyaforge_overall": serde_json::Value::Null,
+                "gain_vs_hybrid": serde_json::Value::Null,
+            }),
+        ),
+    };
+
+    json!({
+        "id": "benchmark_baseline",
+        "category": "governance",
+        "status": status,
+        "title_en": "Beyond-Paper 6-Architecture Benchmark Baseline",
+        "title_th": "เกณฑ์มาตรฐานการทดสอบ 6 สถาปัตยกรรม (Beyond-Paper Benchmark)",
+        "what_en": what_en,
+        "what_th": what_th,
+        "next_en": next_en,
+        "next_th": next_th,
+        "metrics": metrics,
     })
 }
 
@@ -2322,5 +2375,91 @@ mod tests {
             ready_zero_feedback_card["metrics"]["flywheel_cycles"].as_u64(),
             Some(1)
         );
+    }
+
+    #[test]
+    fn test_governance_recommendations_includes_benchmark_baseline() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        // Empty store (no latest_benchmark.json) -> "recommended"
+        let empty_cards = build_governance_recommendations(&paths);
+        assert_governance_cards_bilingual_and_clean(&empty_cards);
+        let recommended_card = empty_cards
+            .iter()
+            .find(|c| c["id"].as_str() == Some("benchmark_baseline"))
+            .expect("benchmark_baseline card must be present on empty store");
+        assert_eq!(recommended_card["status"].as_str(), Some("recommended"));
+        assert_eq!(
+            recommended_card["metrics"]["has_report"].as_bool(),
+            Some(false)
+        );
+        assert!(recommended_card["metrics"]["winner"].is_null());
+        assert!(recommended_card["next_en"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge bridge benchmark"));
+        assert!(recommended_card["next_en"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge_run_benchmark"));
+        assert!(recommended_card["next_th"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge bridge benchmark"));
+        assert!(recommended_card["next_th"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge_run_benchmark"));
+
+        // Running the benchmark persists latest_benchmark.json -> "ready"
+        let report = crate::bridge::benchmark::run_beyond_paper_benchmark(
+            &paths,
+            crate::bridge::benchmark::BenchmarkConfig {
+                top_k: 5,
+                save_report: true,
+                include_case_details: false,
+            },
+        )
+        .unwrap();
+        assert!(paths.evals.join("latest_benchmark.json").is_file());
+
+        let ready_cards = build_governance_recommendations(&paths);
+        assert_governance_cards_bilingual_and_clean(&ready_cards);
+        let ready_card = ready_cards
+            .iter()
+            .find(|c| c["id"].as_str() == Some("benchmark_baseline"))
+            .expect("benchmark_baseline card must be present after benchmark run");
+        assert_eq!(ready_card["status"].as_str(), Some("ready"));
+        assert_eq!(ready_card["metrics"]["has_report"].as_bool(), Some(true));
+        assert_eq!(
+            ready_card["metrics"]["winner"].as_str(),
+            Some(report.winner.as_str())
+        );
+        let overall = ready_card["metrics"]["panyaforge_overall"]
+            .as_f64()
+            .expect("panyaforge_overall must be numeric");
+        assert!(overall.is_finite());
+        let gain_vs_hybrid = ready_card["metrics"]["gain_vs_hybrid"]
+            .as_f64()
+            .expect("gain_vs_hybrid must be numeric");
+        assert!((gain_vs_hybrid - report.panyaforge_vs_hybrid_gain).abs() < 1e-6);
+        assert!(ready_card["what_en"]
+            .as_str()
+            .unwrap()
+            .contains(&report.winner));
+        assert!(ready_card["what_th"]
+            .as_str()
+            .unwrap()
+            .contains(&report.winner));
+        assert!(ready_card["next_en"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge bridge benchmark"));
+        assert!(ready_card["next_th"]
+            .as_str()
+            .unwrap()
+            .contains("panyaforge_run_benchmark"));
     }
 }

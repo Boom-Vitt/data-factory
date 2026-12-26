@@ -480,6 +480,90 @@ pub fn compare_retrieval_modes(
     }))
 }
 
+/// Evaluates all 7 retrieval modes — the 6 standard [`RetrievalMode`] variants
+/// (`bm25`, `vector`, `hybrid`, `graph_local`, `graph_global`, `graph_hybrid`)
+/// plus `agentic_maxsim` — on up to `max_cases.clamp(1, 32)` deduplicated
+/// self-eval and feedback eval cases from the store at `top_k = 5`, returning a
+/// structured JSON summary with `case_count`, `modes` (ranked descending by
+/// `overall_score`), and `best_mode`.
+pub fn compare_all_seven_modes_summary(
+    paths: &StorePaths,
+    max_cases: usize,
+) -> Result<serde_json::Value> {
+    let capped_cases = max_cases.clamp(1, 32);
+    let self_cases = generate_self_eval_cases(paths, capped_cases)?;
+    let feedback_cases =
+        generate_feedback_eval_cases(paths, None, capped_cases).unwrap_or_default();
+
+    let mut seen_queries: HashSet<String> = HashSet::new();
+    let mut cases: Vec<RagEvalCase> = Vec::with_capacity(capped_cases);
+    for case in self_cases.into_iter().chain(feedback_cases) {
+        if cases.len() >= capped_cases {
+            break;
+        }
+        let query_key = collapse_whitespace(case.query.trim()).to_lowercase();
+        if query_key.is_empty() || !seen_queries.insert(query_key) {
+            continue;
+        }
+        cases.push(case);
+    }
+
+    let overall_of = |report: &RagEvalReport| -> f64 {
+        let sum = clamp_unit(report.mean_recall_at_k)
+            + clamp_unit(report.mean_mrr)
+            + clamp_unit(report.mean_ndcg_at_k)
+            + clamp_unit(report.mean_faithfulness)
+            + clamp_unit(report.mean_answer_relevance)
+            + clamp_unit(report.mean_citation_accuracy);
+        clamp_unit(sum / 6.0)
+    };
+
+    let mut ranked: Vec<(usize, f64, &'static str, RagEvalReport)> =
+        Vec::with_capacity(ALL_RETRIEVAL_MODES.len() + 1);
+    for (order, mode) in ALL_RETRIEVAL_MODES.into_iter().enumerate() {
+        let report = evaluate_rag_cases_scoped(paths, &cases, mode, 5, None)?;
+        let overall_score = overall_of(&report);
+        ranked.push((order, overall_score, mode.as_str(), report));
+    }
+
+    let agentic_report = evaluate_agentic_reranked_mode(paths, &cases, 5, None)?;
+    let agentic_overall = overall_of(&agentic_report);
+    ranked.push((
+        ALL_RETRIEVAL_MODES.len(),
+        agentic_overall,
+        "agentic_maxsim",
+        agentic_report,
+    ));
+
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let best_mode = ranked
+        .first()
+        .map_or("hybrid", |(_, _, mode_name, _)| *mode_name);
+
+    let modes_json: Vec<serde_json::Value> = ranked
+        .into_iter()
+        .map(|(_, overall_score, mode_name, report)| {
+            serde_json::json!({
+                "mode": mode_name,
+                "recall_at_k": clamp_unit(report.mean_recall_at_k),
+                "mrr": clamp_unit(report.mean_mrr),
+                "ndcg_at_k": clamp_unit(report.mean_ndcg_at_k),
+                "faithfulness": clamp_unit(report.mean_faithfulness),
+                "answer_relevance": clamp_unit(report.mean_answer_relevance),
+                "citation_accuracy": clamp_unit(report.mean_citation_accuracy),
+                "overall_score": overall_score,
+            })
+        })
+        .collect();
+
+    Ok(serde_json::json!({
+        "case_count": cases.len(),
+        "modes": modes_json,
+        "best_mode": best_mode,
+    }))
+}
+
 /// Loads the most recently saved [`RagEvalReport`] from `paths.evals / "latest_rag_eval.json"`.
 pub fn load_latest_rag_eval(paths: &StorePaths) -> Option<RagEvalReport> {
     let path = paths.evals.join(LATEST_RAG_EVAL_FILE);
@@ -4021,5 +4105,184 @@ mod tests {
         // Respects max_cases bound.
         let capped = generate_feedback_eval_cases(&paths, None, 1).unwrap();
         assert_eq!(capped.len(), 1);
+    }
+
+    #[test]
+    fn test_compare_all_seven_modes_summary_empty_and_bilingual_store() {
+        use crate::bridge::flywheel::{log_retrieval_feedback, FeedbackKind, LogFeedbackRequest};
+
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        paths.ensure_dirs().unwrap();
+
+        let expected_modes = HashSet::from([
+            "bm25",
+            "vector",
+            "hybrid",
+            "graph_local",
+            "graph_global",
+            "graph_hybrid",
+            "agentic_maxsim",
+        ]);
+        let metric_fields = [
+            "recall_at_k",
+            "mrr",
+            "ndcg_at_k",
+            "faithfulness",
+            "answer_relevance",
+            "citation_accuracy",
+            "overall_score",
+        ];
+
+        // Empty store returns case_count == 0 and all 7 modes with finite 0.0 metrics.
+        let empty = compare_all_seven_modes_summary(&paths, 8).unwrap();
+        assert_eq!(empty["case_count"].as_u64(), Some(0));
+        let empty_modes = empty["modes"].as_array().expect("modes should be an array");
+        assert_eq!(empty_modes.len(), 7);
+        assert_eq!(
+            empty["best_mode"].as_str(),
+            empty_modes[0]["mode"].as_str()
+        );
+        let mut seen_empty = HashSet::new();
+        for entry in empty_modes {
+            let mode_name = entry["mode"].as_str().expect("mode must be string");
+            seen_empty.insert(mode_name);
+            for field in metric_fields {
+                let val = entry[field].as_f64().unwrap_or_else(|| {
+                    panic!("missing numeric field {field} for empty mode {mode_name}")
+                });
+                assert!(val.is_finite(), "empty {mode_name}.{field} must be finite");
+                assert_eq!(val, 0.0, "empty {mode_name}.{field} must be 0.0");
+            }
+        }
+        assert_eq!(seen_empty, expected_modes);
+
+        // Populate bilingual (English + Thai) store.
+        let notes_dir = dir.path().join("notes");
+        fs::create_dir_all(&notes_dir).unwrap();
+        fs::write(
+            notes_dir.join("hybrid_rag.md"),
+            "# Hybrid RAG Engine\n\nPanyaForge combines Okapi BM25F lexical search with dense vector embeddings using Reciprocal Rank Fusion and ColBERT MaxSim reranking.\n",
+        )
+        .unwrap();
+        fs::write(
+            notes_dir.join("graphrag.md"),
+            "# GraphRAG Communities\n\nPanyaForge extracts entities and relations into a Knowledge Graph with community summaries for local, global, and hybrid multi-hop synthesis.\n",
+        )
+        .unwrap();
+        fs::write(
+            notes_dir.join("thai_finetune.md"),
+            "# คู่มือปรับจูนโมเดลภาษาไทย\n\nPanyaForge รองรับการปรับจูนโมเดลภาษาไทยด้วย LoRA บน Apple Silicon MLX และให้บริการผ่าน vLLM อย่างเสถียร\n",
+        )
+        .unwrap();
+        crate::brain::ingest::ingest_single_path(&paths, &notes_dir, "default", false).unwrap();
+
+        let base_self_cases = generate_self_eval_cases(&paths, 12).unwrap();
+        assert!(base_self_cases.len() >= 3);
+
+        let chunks = load_chunks(&paths).unwrap();
+        let thai_chunk = chunks
+            .iter()
+            .find(|c| c.text.contains("Apple Silicon MLX"))
+            .expect("ingested Thai chunk");
+
+        // Log one unique bilingual feedback case and one duplicate of a self-eval query.
+        log_retrieval_feedback(
+            &paths,
+            LogFeedbackRequest {
+                kind: FeedbackKind::UserCorrection,
+                query: "วิธีใช้งาน PanyaForge ปรับจูนโมเดลภาษาไทย LoRA MLX".to_string(),
+                namespace: Some("default".to_string()),
+                expected_answer: Some(
+                    "PanyaForge รองรับการปรับจูนโมเดลภาษาไทยด้วย LoRA บน Apple Silicon MLX"
+                        .to_string(),
+                ),
+                correct_chunk_ids: vec![thai_chunk.id.clone()],
+                wrong_chunk_ids: Vec::new(),
+                bad_answer: None,
+                top_score: Some(0.42),
+                agent_id: Some("eval-seven-mode-test".to_string()),
+                note: Some("bilingual feedback case".to_string()),
+            },
+        )
+        .unwrap();
+        log_retrieval_feedback(
+            &paths,
+            LogFeedbackRequest {
+                kind: FeedbackKind::WrongCitation,
+                query: base_self_cases[0].query.to_uppercase(),
+                namespace: Some("default".to_string()),
+                expected_answer: None,
+                correct_chunk_ids: vec![thai_chunk.id.clone()],
+                wrong_chunk_ids: Vec::new(),
+                bad_answer: None,
+                top_score: Some(0.35),
+                agent_id: None,
+                note: Some("duplicate query should be deduplicated".to_string()),
+            },
+        )
+        .unwrap();
+
+        let summary = compare_all_seven_modes_summary(&paths, 12).unwrap();
+        assert_eq!(
+            summary["case_count"].as_u64(),
+            Some((base_self_cases.len() + 1) as u64)
+        );
+
+        let modes = summary["modes"]
+            .as_array()
+            .expect("modes should be an array");
+        assert_eq!(modes.len(), 7);
+
+        let best_mode = summary["best_mode"]
+            .as_str()
+            .expect("best_mode should be a string");
+        assert_eq!(modes[0]["mode"].as_str(), Some(best_mode));
+        assert!(expected_modes.contains(best_mode));
+
+        let mut seen_modes = HashSet::new();
+        for entry in modes {
+            let mode_name = entry["mode"].as_str().expect("mode must be string");
+            seen_modes.insert(mode_name);
+            for field in metric_fields {
+                let val = entry[field].as_f64().unwrap_or_else(|| {
+                    panic!("missing numeric field {field} for mode {mode_name}")
+                });
+                assert!(val.is_finite(), "{mode_name}.{field} must be finite");
+                assert!(
+                    (0.0..=1.0).contains(&val),
+                    "{mode_name}.{field} ({val}) must be in [0.0, 1.0]"
+                );
+            }
+            let expected_overall = clamp_unit(
+                (entry["recall_at_k"].as_f64().unwrap()
+                    + entry["mrr"].as_f64().unwrap()
+                    + entry["ndcg_at_k"].as_f64().unwrap()
+                    + entry["faithfulness"].as_f64().unwrap()
+                    + entry["answer_relevance"].as_f64().unwrap()
+                    + entry["citation_accuracy"].as_f64().unwrap())
+                    / 6.0,
+            );
+            assert!(
+                (entry["overall_score"].as_f64().unwrap() - expected_overall).abs() < 1e-9,
+                "overall_score formula mismatch for {mode_name}"
+            );
+        }
+        assert_eq!(seen_modes, expected_modes);
+
+        for pair in modes.windows(2) {
+            let a = pair[0]["overall_score"].as_f64().unwrap();
+            let b = pair[1]["overall_score"].as_f64().unwrap();
+            assert!(a >= b, "modes must be ranked descending: {a} < {b}");
+        }
+        assert!(
+            modes[0]["overall_score"].as_f64().unwrap() > 0.0,
+            "expected positive best overall_score on populated bilingual store"
+        );
+
+        // max_cases == 0 clamps to 1.
+        let clamped_min = compare_all_seven_modes_summary(&paths, 0).unwrap();
+        assert_eq!(clamped_min["case_count"].as_u64(), Some(1));
+        assert_eq!(clamped_min["modes"].as_array().unwrap().len(), 7);
     }
 }

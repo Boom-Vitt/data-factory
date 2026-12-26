@@ -516,6 +516,9 @@ fn shell_quote(raw: &str) -> String {
     }
 }
 
+const BEYOND_PAPER_TOOLS_NOTE_EN: &str = "Beyond-Paper MCP tools available once connected: `panyaforge_code_impact`, `panyaforge_explain_why`, `panyaforge_feedback_log`, `panyaforge_flywheel_run`, and `panyaforge_run_benchmark`.";
+const BEYOND_PAPER_TOOLS_NOTE_TH: &str = "เครื่องมือ MCP กลุ่ม Beyond-Paper ที่พร้อมใช้งานหลังเชื่อมต่อ: `panyaforge_code_impact`, `panyaforge_explain_why`, `panyaforge_feedback_log`, `panyaforge_flywheel_run` และ `panyaforge_run_benchmark`";
+
 /// Generate accurate, copy-paste-ready MCP connection snippets for 12 AI clients
 /// so any tool can connect to PanyaForge Second Brain + Data Factory in one step.
 pub fn generate_mcp_client_configs(bin_path: &str, http_port: u16) -> Vec<McpClientConfig> {
@@ -621,8 +624,12 @@ pub fn generate_mcp_client_configs(bin_path: &str, http_port: u16) -> Vec<McpCli
             config_path_hint: "~/Library/Application Support/Claude/claude_desktop_config.json (macOS) | %APPDATA%\\Claude\\claude_desktop_config.json (Windows) | ~/.config/Claude/claude_desktop_config.json (Linux)".to_string(),
             config_format: "json".to_string(),
             snippet: standard_mcp_servers.clone(),
-            notes_en: "Merge into claude_desktop_config.json under mcpServers, then quit and reopen Claude Desktop.".to_string(),
-            notes_th: "รวมลงใน claude_desktop_config.json ภายใต้ mcpServers แล้วปิดและเปิด Claude Desktop ใหม่".to_string(),
+            notes_en: format!(
+                "Merge into claude_desktop_config.json under mcpServers, then quit and reopen Claude Desktop. {BEYOND_PAPER_TOOLS_NOTE_EN}"
+            ),
+            notes_th: format!(
+                "รวมลงใน claude_desktop_config.json ภายใต้ mcpServers แล้วปิดและเปิด Claude Desktop ใหม่ {BEYOND_PAPER_TOOLS_NOTE_TH}"
+            ),
         },
         McpClientConfig {
             client_id: "claude_code".to_string(),
@@ -631,8 +638,12 @@ pub fn generate_mcp_client_configs(bin_path: &str, http_port: u16) -> Vec<McpCli
             config_path_hint: "CLI command (saved to ~/.claude.json)".to_string(),
             config_format: "cli".to_string(),
             snippet: claude_code_snippet,
-            notes_en: "Run either command in your terminal (add --scope user to enable globally). Use --transport http when `panyaforge serve` is running.".to_string(),
-            notes_th: "รันคำสั่งใดคำสั่งหนึ่งในเทอร์มินัล (เติม --scope user เพื่อใช้ได้ทุกโปรเจกต์) ใช้ --transport http เมื่อรัน `panyaforge serve` อยู่".to_string(),
+            notes_en: format!(
+                "Run either command in your terminal (add --scope user to enable globally). Use --transport http when `panyaforge serve` is running. {BEYOND_PAPER_TOOLS_NOTE_EN}"
+            ),
+            notes_th: format!(
+                "รันคำสั่งใดคำสั่งหนึ่งในเทอร์มินัล (เติม --scope user เพื่อใช้ได้ทุกโปรเจกต์) ใช้ --transport http เมื่อรัน `panyaforge serve` อยู่ {BEYOND_PAPER_TOOLS_NOTE_TH}"
+            ),
         },
         McpClientConfig {
             client_id: "codex".to_string(),
@@ -641,8 +652,12 @@ pub fn generate_mcp_client_configs(bin_path: &str, http_port: u16) -> Vec<McpCli
             config_path_hint: "~/.codex/config.toml".to_string(),
             config_format: "toml".to_string(),
             snippet: codex_snippet,
-            notes_en: "Append to ~/.codex/config.toml, then start a new Codex session.".to_string(),
-            notes_th: "เพิ่มต่อท้ายไฟล์ ~/.codex/config.toml แล้วเริ่มเซสชัน Codex ใหม่".to_string(),
+            notes_en: format!(
+                "Append to ~/.codex/config.toml, then start a new Codex session. {BEYOND_PAPER_TOOLS_NOTE_EN}"
+            ),
+            notes_th: format!(
+                "เพิ่มต่อท้ายไฟล์ ~/.codex/config.toml แล้วเริ่มเซสชัน Codex ใหม่ {BEYOND_PAPER_TOOLS_NOTE_TH}"
+            ),
         },
         McpClientConfig {
             client_id: "cursor".to_string(),
@@ -651,8 +666,12 @@ pub fn generate_mcp_client_configs(bin_path: &str, http_port: u16) -> Vec<McpCli
             config_path_hint: "~/.cursor/mcp.json".to_string(),
             config_format: "json".to_string(),
             snippet: standard_mcp_servers.clone(),
-            notes_en: "Merge into ~/.cursor/mcp.json (global) or .cursor/mcp.json (workspace), then reload MCP servers in Cursor Settings.".to_string(),
-            notes_th: "รวมลงใน ~/.cursor/mcp.json (ทั้งเครื่อง) หรือ .cursor/mcp.json (เฉพาะโปรเจกต์) แล้วรีโหลดเซิร์ฟเวอร์ MCP ใน Cursor Settings".to_string(),
+            notes_en: format!(
+                "Merge into ~/.cursor/mcp.json (global) or .cursor/mcp.json (workspace), then reload MCP servers in Cursor Settings. {BEYOND_PAPER_TOOLS_NOTE_EN}"
+            ),
+            notes_th: format!(
+                "รวมลงใน ~/.cursor/mcp.json (ทั้งเครื่อง) หรือ .cursor/mcp.json (เฉพาะโปรเจกต์) แล้วรีโหลดเซิร์ฟเวอร์ MCP ใน Cursor Settings {BEYOND_PAPER_TOOLS_NOTE_TH}"
+            ),
         },
         McpClientConfig {
             client_id: "windsurf".to_string(),
@@ -661,8 +680,12 @@ pub fn generate_mcp_client_configs(bin_path: &str, http_port: u16) -> Vec<McpCli
             config_path_hint: "~/.codeium/windsurf/mcp_config.json".to_string(),
             config_format: "json".to_string(),
             snippet: standard_mcp_servers.clone(),
-            notes_en: "Merge into ~/.codeium/windsurf/mcp_config.json, then click Refresh in Windsurf Cascade MCP settings.".to_string(),
-            notes_th: "รวมลงใน ~/.codeium/windsurf/mcp_config.json แล้วกด Refresh ในการตั้งค่า MCP ของ Windsurf Cascade".to_string(),
+            notes_en: format!(
+                "Merge into ~/.codeium/windsurf/mcp_config.json, then click Refresh in Windsurf Cascade MCP settings. {BEYOND_PAPER_TOOLS_NOTE_EN}"
+            ),
+            notes_th: format!(
+                "รวมลงใน ~/.codeium/windsurf/mcp_config.json แล้วกด Refresh ในการตั้งค่า MCP ของ Windsurf Cascade {BEYOND_PAPER_TOOLS_NOTE_TH}"
+            ),
         },
         McpClientConfig {
             client_id: "antigravity".to_string(),
@@ -671,8 +694,12 @@ pub fn generate_mcp_client_configs(bin_path: &str, http_port: u16) -> Vec<McpCli
             config_path_hint: "~/.gemini/antigravity/mcp_config.json".to_string(),
             config_format: "json".to_string(),
             snippet: antigravity_snippet,
-            notes_en: "Merge into ~/.gemini/antigravity/mcp_config.json. Keep `panyaforge` for stdio or `panyaforge-http` for Streamable HTTP while `panyaforge serve` is running.".to_string(),
-            notes_th: "รวมลงใน ~/.gemini/antigravity/mcp_config.json เลือกใช้ `panyaforge` สำหรับ stdio หรือ `panyaforge-http` สำหรับ Streamable HTTP ขณะรัน `panyaforge serve`".to_string(),
+            notes_en: format!(
+                "Merge into ~/.gemini/antigravity/mcp_config.json. Keep `panyaforge` for stdio or `panyaforge-http` for Streamable HTTP while `panyaforge serve` is running. {BEYOND_PAPER_TOOLS_NOTE_EN}"
+            ),
+            notes_th: format!(
+                "รวมลงใน ~/.gemini/antigravity/mcp_config.json เลือกใช้ `panyaforge` สำหรับ stdio หรือ `panyaforge-http` สำหรับ Streamable HTTP ขณะรัน `panyaforge serve` {BEYOND_PAPER_TOOLS_NOTE_TH}"
+            ),
         },
         McpClientConfig {
             client_id: "cline".to_string(),
@@ -681,8 +708,12 @@ pub fn generate_mcp_client_configs(bin_path: &str, http_port: u16) -> Vec<McpCli
             config_path_hint: "cline_mcp_settings.json (VS Code Cline MCP Servers -> Configure MCP Servers)".to_string(),
             config_format: "json".to_string(),
             snippet: cline_snippet,
-            notes_en: "Open Cline -> MCP Servers -> Configure MCP Servers to edit cline_mcp_settings.json and merge panyaforge under mcpServers.".to_string(),
-            notes_th: "เปิด Cline -> MCP Servers -> Configure MCP Servers เพื่อแก้ไข cline_mcp_settings.json แล้วรวม panyaforge ภายใต้ mcpServers".to_string(),
+            notes_en: format!(
+                "Open Cline -> MCP Servers -> Configure MCP Servers to edit cline_mcp_settings.json and merge panyaforge under mcpServers. {BEYOND_PAPER_TOOLS_NOTE_EN}"
+            ),
+            notes_th: format!(
+                "เปิด Cline -> MCP Servers -> Configure MCP Servers เพื่อแก้ไข cline_mcp_settings.json แล้วรวม panyaforge ภายใต้ mcpServers {BEYOND_PAPER_TOOLS_NOTE_TH}"
+            ),
         },
         McpClientConfig {
             client_id: "roo_code".to_string(),
@@ -691,8 +722,12 @@ pub fn generate_mcp_client_configs(bin_path: &str, http_port: u16) -> Vec<McpCli
             config_path_hint: "mcp_settings.json (VS Code Roo Code MCP Servers -> Edit Global MCP)".to_string(),
             config_format: "json".to_string(),
             snippet: roo_code_snippet,
-            notes_en: "Open Roo Code -> MCP Servers -> Edit Global MCP to merge panyaforge into mcp_settings.json.".to_string(),
-            notes_th: "เปิด Roo Code -> MCP Servers -> Edit Global MCP แล้วรวม panyaforge ลงใน mcp_settings.json".to_string(),
+            notes_en: format!(
+                "Open Roo Code -> MCP Servers -> Edit Global MCP to merge panyaforge into mcp_settings.json. {BEYOND_PAPER_TOOLS_NOTE_EN}"
+            ),
+            notes_th: format!(
+                "เปิด Roo Code -> MCP Servers -> Edit Global MCP แล้วรวม panyaforge ลงใน mcp_settings.json {BEYOND_PAPER_TOOLS_NOTE_TH}"
+            ),
         },
         McpClientConfig {
             client_id: "zed".to_string(),
@@ -701,8 +736,12 @@ pub fn generate_mcp_client_configs(bin_path: &str, http_port: u16) -> Vec<McpCli
             config_path_hint: "~/.config/zed/settings.json".to_string(),
             config_format: "json".to_string(),
             snippet: zed_snippet,
-            notes_en: "Merge context_servers.panyaforge into ~/.config/zed/settings.json, then enable it in Zed's Agent Panel.".to_string(),
-            notes_th: "รวม context_servers.panyaforge ลงใน ~/.config/zed/settings.json แล้วเปิดใช้งานใน Agent Panel ของ Zed".to_string(),
+            notes_en: format!(
+                "Merge context_servers.panyaforge into ~/.config/zed/settings.json, then enable it in Zed's Agent Panel. {BEYOND_PAPER_TOOLS_NOTE_EN}"
+            ),
+            notes_th: format!(
+                "รวม context_servers.panyaforge ลงใน ~/.config/zed/settings.json แล้วเปิดใช้งานใน Agent Panel ของ Zed {BEYOND_PAPER_TOOLS_NOTE_TH}"
+            ),
         },
         McpClientConfig {
             client_id: "vscode_copilot".to_string(),
@@ -711,8 +750,12 @@ pub fn generate_mcp_client_configs(bin_path: &str, http_port: u16) -> Vec<McpCli
             config_path_hint: ".vscode/mcp.json".to_string(),
             config_format: "json".to_string(),
             snippet: vscode_copilot_snippet,
-            notes_en: "Save to .vscode/mcp.json in your workspace (or User mcp.json), then start panyaforge in Copilot Agent mode.".to_string(),
-            notes_th: "บันทึกไว้ที่ .vscode/mcp.json ในโปรเจกต์ (หรือ mcp.json ระดับผู้ใช้) แล้วกดเริ่ม panyaforge ในโหมด Copilot Agent".to_string(),
+            notes_en: format!(
+                "Save to .vscode/mcp.json in your workspace (or User mcp.json), then start panyaforge in Copilot Agent mode. {BEYOND_PAPER_TOOLS_NOTE_EN}"
+            ),
+            notes_th: format!(
+                "บันทึกไว้ที่ .vscode/mcp.json ในโปรเจกต์ (หรือ mcp.json ระดับผู้ใช้) แล้วกดเริ่ม panyaforge ในโหมด Copilot Agent {BEYOND_PAPER_TOOLS_NOTE_TH}"
+            ),
         },
         McpClientConfig {
             client_id: "gemini_cli".to_string(),
@@ -721,8 +764,12 @@ pub fn generate_mcp_client_configs(bin_path: &str, http_port: u16) -> Vec<McpCli
             config_path_hint: "~/.gemini/settings.json".to_string(),
             config_format: "json".to_string(),
             snippet: standard_mcp_servers,
-            notes_en: "Merge into ~/.gemini/settings.json under mcpServers, then restart Gemini CLI.".to_string(),
-            notes_th: "รวมลงใน ~/.gemini/settings.json ภายใต้ mcpServers แล้วเปิด Gemini CLI ใหม่".to_string(),
+            notes_en: format!(
+                "Merge into ~/.gemini/settings.json under mcpServers, then restart Gemini CLI. {BEYOND_PAPER_TOOLS_NOTE_EN}"
+            ),
+            notes_th: format!(
+                "รวมลงใน ~/.gemini/settings.json ภายใต้ mcpServers แล้วเปิด Gemini CLI ใหม่ {BEYOND_PAPER_TOOLS_NOTE_TH}"
+            ),
         },
         McpClientConfig {
             client_id: "opencode".to_string(),
@@ -731,8 +778,12 @@ pub fn generate_mcp_client_configs(bin_path: &str, http_port: u16) -> Vec<McpCli
             config_path_hint: "opencode.json (project) | ~/.config/opencode/opencode.json (global)".to_string(),
             config_format: "json".to_string(),
             snippet: opencode_snippet,
-            notes_en: "Merge mcp.panyaforge into opencode.json in your project root or ~/.config/opencode/opencode.json, then restart OpenCode.".to_string(),
-            notes_th: "รวม mcp.panyaforge ลงใน opencode.json ของโปรเจกต์หรือ ~/.config/opencode/opencode.json แล้วเปิด OpenCode ใหม่".to_string(),
+            notes_en: format!(
+                "Merge mcp.panyaforge into opencode.json in your project root or ~/.config/opencode/opencode.json, then restart OpenCode. {BEYOND_PAPER_TOOLS_NOTE_EN}"
+            ),
+            notes_th: format!(
+                "รวม mcp.panyaforge ลงใน opencode.json ของโปรเจกต์หรือ ~/.config/opencode/opencode.json แล้วเปิด OpenCode ใหม่ {BEYOND_PAPER_TOOLS_NOTE_TH}"
+            ),
         },
     ]
 }
@@ -899,10 +950,10 @@ pub fn generate_vps_mcp_client_configs(
             config_format: "cli".to_string(),
             snippet: claude_code_snippet,
             notes_en: format!(
-                "Run this command in your terminal (add --scope user to enable globally) to connect over remote Streamable HTTP. {VPS_TOKEN_NOTE_EN}"
+                "Run this command in your terminal (add --scope user to enable globally) to connect over remote Streamable HTTP. {VPS_TOKEN_NOTE_EN} {BEYOND_PAPER_TOOLS_NOTE_EN}"
             ),
             notes_th: format!(
-                "รันคำสั่งนี้ในเทอร์มินัล (เติม --scope user เพื่อใช้ได้ทุกโปรเจกต์) เพื่อเชื่อมต่อผ่าน Streamable HTTP ระยะไกล {VPS_TOKEN_NOTE_TH}"
+                "รันคำสั่งนี้ในเทอร์มินัล (เติม --scope user เพื่อใช้ได้ทุกโปรเจกต์) เพื่อเชื่อมต่อผ่าน Streamable HTTP ระยะไกล {VPS_TOKEN_NOTE_TH} {BEYOND_PAPER_TOOLS_NOTE_TH}"
             ),
         },
         McpClientConfig {
@@ -913,10 +964,10 @@ pub fn generate_vps_mcp_client_configs(
             config_format: "toml".to_string(),
             snippet: codex_snippet,
             notes_en: format!(
-                "Append to ~/.codex/config.toml, then start a new Codex session. {VPS_TOKEN_NOTE_EN}"
+                "Append to ~/.codex/config.toml, then start a new Codex session. {VPS_TOKEN_NOTE_EN} {BEYOND_PAPER_TOOLS_NOTE_EN}"
             ),
             notes_th: format!(
-                "เพิ่มต่อท้ายไฟล์ ~/.codex/config.toml แล้วเริ่มเซสชัน Codex ใหม่ {VPS_TOKEN_NOTE_TH}"
+                "เพิ่มต่อท้ายไฟล์ ~/.codex/config.toml แล้วเริ่มเซสชัน Codex ใหม่ {VPS_TOKEN_NOTE_TH} {BEYOND_PAPER_TOOLS_NOTE_TH}"
             ),
         },
         McpClientConfig {
@@ -927,10 +978,10 @@ pub fn generate_vps_mcp_client_configs(
             config_format: "json".to_string(),
             snippet: cursor_snippet,
             notes_en: format!(
-                "Merge into ~/.cursor/mcp.json (global) or .cursor/mcp.json (workspace), then reload MCP servers in Cursor Settings. {VPS_TOKEN_NOTE_EN}"
+                "Merge into ~/.cursor/mcp.json (global) or .cursor/mcp.json (workspace), then reload MCP servers in Cursor Settings. {VPS_TOKEN_NOTE_EN} {BEYOND_PAPER_TOOLS_NOTE_EN}"
             ),
             notes_th: format!(
-                "รวมลงใน ~/.cursor/mcp.json (ทั้งเครื่อง) หรือ .cursor/mcp.json (เฉพาะโปรเจกต์) แล้วรีโหลดเซิร์ฟเวอร์ MCP ใน Cursor Settings {VPS_TOKEN_NOTE_TH}"
+                "รวมลงใน ~/.cursor/mcp.json (ทั้งเครื่อง) หรือ .cursor/mcp.json (เฉพาะโปรเจกต์) แล้วรีโหลดเซิร์ฟเวอร์ MCP ใน Cursor Settings {VPS_TOKEN_NOTE_TH} {BEYOND_PAPER_TOOLS_NOTE_TH}"
             ),
         },
         McpClientConfig {
@@ -941,10 +992,10 @@ pub fn generate_vps_mcp_client_configs(
             config_format: "json".to_string(),
             snippet: server_url_snippet.clone(),
             notes_en: format!(
-                "Merge into ~/.codeium/windsurf/mcp_config.json, then click Refresh in Windsurf Cascade MCP settings. {VPS_TOKEN_NOTE_EN}"
+                "Merge into ~/.codeium/windsurf/mcp_config.json, then click Refresh in Windsurf Cascade MCP settings. {VPS_TOKEN_NOTE_EN} {BEYOND_PAPER_TOOLS_NOTE_EN}"
             ),
             notes_th: format!(
-                "รวมลงใน ~/.codeium/windsurf/mcp_config.json แล้วกด Refresh ในการตั้งค่า MCP ของ Windsurf Cascade {VPS_TOKEN_NOTE_TH}"
+                "รวมลงใน ~/.codeium/windsurf/mcp_config.json แล้วกด Refresh ในการตั้งค่า MCP ของ Windsurf Cascade {VPS_TOKEN_NOTE_TH} {BEYOND_PAPER_TOOLS_NOTE_TH}"
             ),
         },
         McpClientConfig {
@@ -955,10 +1006,10 @@ pub fn generate_vps_mcp_client_configs(
             config_format: "json".to_string(),
             snippet: server_url_snippet,
             notes_en: format!(
-                "Merge into ~/.gemini/antigravity/mcp_config.json to connect Antigravity to your remote PanyaForge `/mcp` endpoint. {VPS_TOKEN_NOTE_EN}"
+                "Merge into ~/.gemini/antigravity/mcp_config.json to connect Antigravity to your remote PanyaForge `/mcp` endpoint. {VPS_TOKEN_NOTE_EN} {BEYOND_PAPER_TOOLS_NOTE_EN}"
             ),
             notes_th: format!(
-                "รวมลงใน ~/.gemini/antigravity/mcp_config.json เพื่อเชื่อมต่อ Antigravity ไปยัง `/mcp` ของ PanyaForge ระยะไกล {VPS_TOKEN_NOTE_TH}"
+                "รวมลงใน ~/.gemini/antigravity/mcp_config.json เพื่อเชื่อมต่อ Antigravity ไปยัง `/mcp` ของ PanyaForge ระยะไกล {VPS_TOKEN_NOTE_TH} {BEYOND_PAPER_TOOLS_NOTE_TH}"
             ),
         },
         McpClientConfig {
@@ -969,10 +1020,10 @@ pub fn generate_vps_mcp_client_configs(
             config_format: "json".to_string(),
             snippet: cline_snippet,
             notes_en: format!(
-                "Open Cline -> MCP Servers -> Configure MCP Servers to edit cline_mcp_settings.json and merge panyaforge under mcpServers. {VPS_TOKEN_NOTE_EN}"
+                "Open Cline -> MCP Servers -> Configure MCP Servers to edit cline_mcp_settings.json and merge panyaforge under mcpServers. {VPS_TOKEN_NOTE_EN} {BEYOND_PAPER_TOOLS_NOTE_EN}"
             ),
             notes_th: format!(
-                "เปิด Cline -> MCP Servers -> Configure MCP Servers เพื่อแก้ไข cline_mcp_settings.json แล้วรวม panyaforge ภายใต้ mcpServers {VPS_TOKEN_NOTE_TH}"
+                "เปิด Cline -> MCP Servers -> Configure MCP Servers เพื่อแก้ไข cline_mcp_settings.json แล้วรวม panyaforge ภายใต้ mcpServers {VPS_TOKEN_NOTE_TH} {BEYOND_PAPER_TOOLS_NOTE_TH}"
             ),
         },
         McpClientConfig {
@@ -983,10 +1034,10 @@ pub fn generate_vps_mcp_client_configs(
             config_format: "json".to_string(),
             snippet: roo_code_snippet,
             notes_en: format!(
-                "Open Roo Code -> MCP Servers -> Edit Global MCP to merge panyaforge into mcp_settings.json. {VPS_TOKEN_NOTE_EN}"
+                "Open Roo Code -> MCP Servers -> Edit Global MCP to merge panyaforge into mcp_settings.json. {VPS_TOKEN_NOTE_EN} {BEYOND_PAPER_TOOLS_NOTE_EN}"
             ),
             notes_th: format!(
-                "เปิด Roo Code -> MCP Servers -> Edit Global MCP แล้วรวม panyaforge ลงใน mcp_settings.json {VPS_TOKEN_NOTE_TH}"
+                "เปิด Roo Code -> MCP Servers -> Edit Global MCP แล้วรวม panyaforge ลงใน mcp_settings.json {VPS_TOKEN_NOTE_TH} {BEYOND_PAPER_TOOLS_NOTE_TH}"
             ),
         },
         McpClientConfig {
@@ -997,10 +1048,10 @@ pub fn generate_vps_mcp_client_configs(
             config_format: "json".to_string(),
             snippet: vscode_copilot_snippet,
             notes_en: format!(
-                "Save to .vscode/mcp.json in your workspace (or User mcp.json), then start panyaforge in Copilot Agent mode. {VPS_TOKEN_NOTE_EN}"
+                "Save to .vscode/mcp.json in your workspace (or User mcp.json), then start panyaforge in Copilot Agent mode. {VPS_TOKEN_NOTE_EN} {BEYOND_PAPER_TOOLS_NOTE_EN}"
             ),
             notes_th: format!(
-                "บันทึกไว้ที่ .vscode/mcp.json ในโปรเจกต์ (หรือ mcp.json ระดับผู้ใช้) แล้วกดเริ่ม panyaforge ในโหมด Copilot Agent {VPS_TOKEN_NOTE_TH}"
+                "บันทึกไว้ที่ .vscode/mcp.json ในโปรเจกต์ (หรือ mcp.json ระดับผู้ใช้) แล้วกดเริ่ม panyaforge ในโหมด Copilot Agent {VPS_TOKEN_NOTE_TH} {BEYOND_PAPER_TOOLS_NOTE_TH}"
             ),
         },
         McpClientConfig {
@@ -1011,10 +1062,10 @@ pub fn generate_vps_mcp_client_configs(
             config_format: "json".to_string(),
             snippet: gemini_cli_snippet,
             notes_en: format!(
-                "Merge into ~/.gemini/settings.json under mcpServers, then restart Gemini CLI. {VPS_TOKEN_NOTE_EN}"
+                "Merge into ~/.gemini/settings.json under mcpServers, then restart Gemini CLI. {VPS_TOKEN_NOTE_EN} {BEYOND_PAPER_TOOLS_NOTE_EN}"
             ),
             notes_th: format!(
-                "รวมลงใน ~/.gemini/settings.json ภายใต้ mcpServers แล้วเปิด Gemini CLI ใหม่ {VPS_TOKEN_NOTE_TH}"
+                "รวมลงใน ~/.gemini/settings.json ภายใต้ mcpServers แล้วเปิด Gemini CLI ใหม่ {VPS_TOKEN_NOTE_TH} {BEYOND_PAPER_TOOLS_NOTE_TH}"
             ),
         },
         McpClientConfig {
@@ -1025,10 +1076,10 @@ pub fn generate_vps_mcp_client_configs(
             config_format: "json".to_string(),
             snippet: opencode_snippet,
             notes_en: format!(
-                "Merge mcp.panyaforge into opencode.json in your project root or ~/.config/opencode/opencode.json, then restart OpenCode. {VPS_TOKEN_NOTE_EN}"
+                "Merge mcp.panyaforge into opencode.json in your project root or ~/.config/opencode/opencode.json, then restart OpenCode. {VPS_TOKEN_NOTE_EN} {BEYOND_PAPER_TOOLS_NOTE_EN}"
             ),
             notes_th: format!(
-                "รวม mcp.panyaforge ลงใน opencode.json ของโปรเจกต์หรือ ~/.config/opencode/opencode.json แล้วเปิด OpenCode ใหม่ {VPS_TOKEN_NOTE_TH}"
+                "รวม mcp.panyaforge ลงใน opencode.json ของโปรเจกต์หรือ ~/.config/opencode/opencode.json แล้วเปิด OpenCode ใหม่ {VPS_TOKEN_NOTE_TH} {BEYOND_PAPER_TOOLS_NOTE_TH}"
             ),
         },
     ])
@@ -4358,5 +4409,43 @@ mod tests {
         assert!(merged["mcpServers"]["keep"].is_object());
         assert!(merged["mcpServers"]["panyaforge"].is_object());
         assert!(list_tmp_files(&cursor_dir).is_empty());
+    }
+
+    #[test]
+    fn test_generated_client_guidance_mentions_beyond_paper_mcp_tools() {
+        const EXPECTED_TOOLS: [&str; 5] = [
+            "panyaforge_code_impact",
+            "panyaforge_explain_why",
+            "panyaforge_feedback_log",
+            "panyaforge_flywheel_run",
+            "panyaforge_run_benchmark",
+        ];
+
+        let local_configs = generate_mcp_client_configs("/usr/local/bin/panyaforge", 8765);
+        assert_eq!(local_configs.len(), 12);
+
+        let vps_configs =
+            generate_vps_mcp_client_configs("https://brain.example.com", "pf_guest_demo_123")
+                .unwrap();
+        assert_eq!(vps_configs.len(), 10);
+
+        for cfg in local_configs.iter().chain(vps_configs.iter()) {
+            for tool in EXPECTED_TOOLS {
+                assert!(
+                    cfg.notes_en.contains(tool),
+                    "notes_en for {} ({}) missing Beyond-Paper tool {tool}: {}",
+                    cfg.client_id,
+                    cfg.transport,
+                    cfg.notes_en
+                );
+                assert!(
+                    cfg.notes_th.contains(tool),
+                    "notes_th for {} ({}) missing Beyond-Paper tool {tool}: {}",
+                    cfg.client_id,
+                    cfg.transport,
+                    cfg.notes_th
+                );
+            }
+        }
     }
 }

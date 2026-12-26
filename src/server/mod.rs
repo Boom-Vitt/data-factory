@@ -221,9 +221,11 @@ fn check_route_authorization(
     path: &str,
 ) -> std::result::Result<(), ApiError> {
     if let AuthContext::Guest { permission, .. } = auth {
-        if is_guest_admin_path(path) {
+        if is_guest_admin_path(path)
+            || (*method == Method::POST && path.trim_end_matches('/') == "/api/bridge/benchmark")
+        {
             return Err(ApiError::forbidden(
-                "Forbidden: guest tokens cannot access admin token, exclude, draft, watch, graph patch, consolidation, RAPTOR build, code impact build, or flywheel run endpoints",
+                "Forbidden: guest tokens cannot access admin token, exclude, draft, watch, graph patch, consolidation, RAPTOR build, code impact build, flywheel run, or benchmark run endpoints",
             ));
         }
 
@@ -401,6 +403,7 @@ async fn capabilities_handler() -> Json<serde_json::Value> {
             "code_blast_radius": true,
             "causal_decision_lineage": true,
             "self_improving_flywheel": true,
+            "beyond_paper_benchmark": true,
         },
     }))
 }
@@ -776,6 +779,7 @@ mod tests {
         assert_eq!(body["governance"]["code_blast_radius"], true);
         assert_eq!(body["governance"]["causal_decision_lineage"], true);
         assert_eq!(body["governance"]["self_improving_flywheel"], true);
+        assert_eq!(body["governance"]["beyond_paper_benchmark"], true);
 
         server.abort();
     }
@@ -833,6 +837,8 @@ mod tests {
             )
             .route("/api/bridge/flywheel/ledger", get(echo_auth_handler))
             .route("/api/bridge/flywheel/run", post(echo_auth_handler))
+            .route("/api/bridge/benchmark", post(echo_auth_handler))
+            .route("/api/bridge/benchmark/latest", get(echo_auth_handler))
             .layer(middleware::from_fn_with_state(
                 state,
                 bearer_auth_middleware,
@@ -1085,6 +1091,7 @@ mod tests {
                 "/api/rag/raptor/build",
                 "/api/code/impact/build",
                 "/api/bridge/flywheel/run",
+                "/api/bridge/benchmark",
             ] {
                 let resp = client
                     .post(format!("{base}{admin_path}"))
@@ -1211,6 +1218,134 @@ mod tests {
                 reqwest::StatusCode::OK,
                 reqwest::StatusCode::FORBIDDEN,
                 reqwest::StatusCode::FORBIDDEN,
+            ),
+        ];
+
+        for (method, path, expected_master, expected_rw, expected_ro) in cases {
+            let resp = client
+                .request(method.clone(), format!("{base}{path}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                expected_master,
+                "unrestricted/master request mismatch for {method} {path}"
+            );
+
+            let resp = client
+                .request(method.clone(), format!("{base}{path}"))
+                .header("Authorization", rw_auth.as_str())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                expected_rw,
+                "read-write guest mismatch for {method} {path}"
+            );
+
+            let resp = client
+                .request(method.clone(), format!("{base}{path}"))
+                .header("Authorization", ro_auth.as_str())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                expected_ro,
+                "read-only guest mismatch for {method} {path}"
+            );
+        }
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_bearer_auth_middleware_bridge_benchmark_routes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = StorePaths::from_root(tmp.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let ro_created = crate::brain::tokens::create_guest_token(
+            &paths,
+            "benchmark-ro",
+            vec!["work".to_string()],
+            TokenPermission::ReadOnly,
+            Some(7),
+        )
+        .unwrap();
+        let rw_created = crate::brain::tokens::create_guest_token(
+            &paths,
+            "benchmark-rw",
+            vec!["work".to_string()],
+            TokenPermission::ReadWrite,
+            Some(7),
+        )
+        .unwrap();
+
+        let ro_ctx = AuthContext::Guest {
+            token_id: ro_created.record.id,
+            label: ro_created.record.label,
+            scopes: ro_created.record.scopes,
+            permission: TokenPermission::ReadOnly,
+        };
+        let rw_ctx = AuthContext::Guest {
+            token_id: rw_created.record.id,
+            label: rw_created.record.label,
+            scopes: rw_created.record.scopes,
+            permission: TokenPermission::ReadWrite,
+        };
+
+        for (method, path, master_ok, rw_ok, ro_ok) in [
+            (Method::POST, "/api/bridge/benchmark", true, false, false),
+            (Method::POST, "/api/bridge/benchmark/", true, false, false),
+            (Method::GET, "/api/bridge/benchmark/latest", true, true, true),
+        ] {
+            for (role, ctx, expect_ok) in [
+                ("Master", &AuthContext::Master, master_ok),
+                ("ReadWrite guest", &rw_ctx, rw_ok),
+                ("ReadOnly guest", &ro_ctx, ro_ok),
+            ] {
+                let expected = if expect_ok {
+                    Ok(())
+                } else {
+                    Err(StatusCode::FORBIDDEN)
+                };
+                assert_eq!(
+                    check_route_authorization(ctx, &method, path).map_err(|err| err.status),
+                    expected,
+                    "{role} policy mismatch for {method} {path}"
+                );
+            }
+        }
+
+        let app = build_auth_test_router(paths);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+        let ro_auth = format!("Bearer {}", ro_created.plaintext_token);
+        let rw_auth = format!("Bearer {}", rw_created.plaintext_token);
+
+        let cases = [
+            (
+                reqwest::Method::POST,
+                "/api/bridge/benchmark",
+                reqwest::StatusCode::OK,
+                reqwest::StatusCode::FORBIDDEN,
+                reqwest::StatusCode::FORBIDDEN,
+            ),
+            (
+                reqwest::Method::GET,
+                "/api/bridge/benchmark/latest",
+                reqwest::StatusCode::OK,
+                reqwest::StatusCode::OK,
+                reqwest::StatusCode::OK,
             ),
         ];
 

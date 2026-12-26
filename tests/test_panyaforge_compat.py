@@ -693,17 +693,20 @@ def _run_suite(tmp: Path) -> None:
         "panyaforge_deploy_plan",
         "panyaforge_feedback_log",
         "panyaforge_flywheel_run",
+        "panyaforge_run_benchmark",
     }
-    assert len(tool_names) == 56, f"expected 56 MCP tools, got {len(tool_names)}"
+    assert len(tool_names) == 57, f"expected 57 MCP tools, got {len(tool_names)}"
     assert expected_tools.issubset(tool_names), tool_names
 
     resource_uris = {r["uri"] for r in replies[10]["result"]["resources"]}
-    assert len(resource_uris) == 21, f"expected 21 MCP resources, got {len(resource_uris)}"
+    assert len(resource_uris) == 22, f"expected 22 MCP resources, got {len(resource_uris)}"
     assert "panyaforge://brain/flywheel/ledger" in resource_uris, resource_uris
+    assert "panyaforge://brain/benchmark/latest" in resource_uris, resource_uris
 
     prompt_names = {p["name"] for p in replies[11]["result"]["prompts"]}
-    assert len(prompt_names) == 14, f"expected 14 MCP prompts, got {len(prompt_names)}"
+    assert len(prompt_names) == 15, f"expected 15 MCP prompts, got {len(prompt_names)}"
     assert "close-feedback-flywheel" in prompt_names, prompt_names
+    assert "benchmark-beyond-paper" in prompt_names, prompt_names
 
     assert "result" in replies[3], replies[3]
     assert "needle question" in replies[4]["result"]["content"][0]["text"], replies[4]
@@ -928,9 +931,9 @@ def _run_suite(tmp: Path) -> None:
     assert isinstance(r3_doc, dict), r3_doc
     mcp_caps = r3_doc.get("mcp_capabilities")
     assert isinstance(mcp_caps, dict), r3_doc
-    assert mcp_caps.get("tools") == 56, mcp_caps
-    assert mcp_caps.get("resources") == 21, mcp_caps
-    assert mcp_caps.get("prompts") == 14, mcp_caps
+    assert mcp_caps.get("tools") == 57, mcp_caps
+    assert mcp_caps.get("resources") == 22, mcp_caps
+    assert mcp_caps.get("prompts") == 15, mcp_caps
     assert isinstance(r3_doc.get("governance"), dict), r3_doc
 
     brain_start = run_json(["brain", "start", "--json"], env)
@@ -1113,6 +1116,20 @@ def _run_suite(tmp: Path) -> None:
         assert isinstance(ledger_entries, list) and len(ledger_entries) >= 1, fw_ledger
     else:
         assert isinstance(fw_ledger, list) and len(fw_ledger) >= 1, fw_ledger
+
+    # ------------------------------------------------------------------
+    # 19. Phase 30 CLI additions (Beyond-Paper architecture benchmark)
+    # ------------------------------------------------------------------
+    bench_run = run_json(["bridge", "benchmark", "--action", "run", "--json"], env)
+    assert isinstance(bench_run, dict), bench_run
+    report = bench_run["report"] if isinstance(bench_run.get("report"), dict) else bench_run
+    assert isinstance(report.get("architectures"), list), bench_run
+    assert len(report["architectures"]) == 6, report
+    assert isinstance(report.get("total_cases"), int) and report["total_cases"] >= 16, report
+
+    bench_latest = run_json(["bridge", "benchmark", "--action", "latest", "--json"], env)
+    assert isinstance(bench_latest, dict), bench_latest
+    assert bench_latest.get("has_report") is True, bench_latest
 
 
 if __name__ == "__main__":
