@@ -53,6 +53,8 @@
   let lastCapabilities = null;
   let initialized = false;
   let isCollecting = false;
+  let beyondPaperTelemetry = null;
+  let beyondPaperPulseTimer = null;
 
   // --- Safe Helpers (delegate to window.PF from i18n.js when available) ----
 
@@ -364,6 +366,112 @@
     });
 
     global.addEventListener('resize', fitStage);
+  }
+
+  function toNonNegInt(value) {
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  }
+
+  function highlightBeyondPaper(stats) {
+    if (!initialized || typeof document === 'undefined' || !stats || typeof stats !== 'object') {
+      return null;
+    }
+
+    const rawScore = stats.latest_benchmark_score;
+    const parsedScore =
+      rawScore === null || rawScore === undefined || rawScore === '' ? null : Number(rawScore);
+    const nextState = {
+      blackboard_open: toNonNegInt(stats.blackboard_open),
+      skills_count: toNonNegInt(stats.skills_count),
+      flywheel_cycles: toNonNegInt(stats.flywheel_cycles),
+      latest_benchmark_score:
+        parsedScore !== null && Number.isFinite(parsedScore) ? parsedScore : null,
+      updated_at: Date.now(),
+    };
+    beyondPaperTelemetry = nextState;
+
+    const stage =
+      typeof document.querySelector === 'function' ? document.querySelector('.stage') : null;
+    if (!stage) return nextState;
+
+    if (stage.dataset) {
+      stage.dataset.bpBlackboard = String(nextState.blackboard_open);
+      stage.dataset.bpSkills = String(nextState.skills_count);
+      stage.dataset.bpFlywheel = String(nextState.flywheel_cycles);
+      if (nextState.latest_benchmark_score !== null) {
+        stage.dataset.bpScore = String(nextState.latest_benchmark_score);
+      } else {
+        delete stage.dataset.bpScore;
+      }
+    }
+
+    const hasActivity =
+      nextState.blackboard_open > 0 ||
+      nextState.skills_count > 0 ||
+      nextState.flywheel_cycles > 0 ||
+      nextState.latest_benchmark_score !== null;
+
+    if (!hasActivity || activeTabId !== 'tab-factory' || !(stage.clientWidth > 0)) {
+      return nextState;
+    }
+
+    if (stage.dataset && typeof setTimeout === 'function') {
+      stage.dataset.bpPulse = '1';
+      if (beyondPaperPulseTimer !== null && typeof clearTimeout === 'function') {
+        clearTimeout(beyondPaperPulseTimer);
+      }
+      beyondPaperPulseTimer = setTimeout(() => {
+        beyondPaperPulseTimer = null;
+        if (stage.dataset) {
+          delete stage.dataset.bpPulse;
+        }
+      }, 950);
+    }
+
+    let reducedMotion = false;
+    try {
+      const mq =
+        typeof global.matchMedia === 'function'
+          ? global.matchMedia('(prefers-reduced-motion: reduce)')
+          : null;
+      reducedMotion = Boolean(mq && mq.matches);
+    } catch (_err) {
+      reducedMotion = false;
+    }
+    if (reducedMotion) return nextState;
+
+    const cores =
+      typeof stage.querySelectorAll === 'function'
+        ? stage.querySelectorAll('.brain-core .t, .brain-vault .t')
+        : [];
+    const pulseTargets = cores && cores.length > 0 ? cores : [stage];
+    pulseTargets.forEach((el) => {
+      if (!el || typeof el.animate !== 'function') return;
+      try {
+        el.animate(
+          [
+            {
+              boxShadow: 'inset 0 0 0 1px var(--accent), 0 0 14px var(--accent-soft)',
+              filter: 'brightness(1)',
+            },
+            {
+              boxShadow: 'inset 0 0 0 2px var(--ok), 0 0 28px var(--ok)',
+              filter: 'brightness(1.18)',
+            },
+            {
+              boxShadow: 'inset 0 0 0 1px var(--accent), 0 0 14px var(--accent-soft)',
+              filter: 'brightness(1)',
+            },
+          ],
+          { duration: 900, easing: 'ease-out' }
+        );
+      } catch (_err) {
+        // Ignore animation failures in headless or restricted runtimes.
+      }
+    });
+
+    return nextState;
   }
 
   function parseTimestampToSec(raw) {
@@ -1321,6 +1429,13 @@
   PF.refreshOverview = refreshOverview;
   PF.formatRelativeTimes = formatRelativeTimes;
   PF.fitFactoryStage = fitStage;
+  PF.highlightBeyondPaper = highlightBeyondPaper;
+  PF.factory3d = Object.assign(PF.factory3d || {}, {
+    fitStage,
+    highlightBeyondPaper,
+    getBeyondPaperTelemetry: () =>
+      beyondPaperTelemetry ? Object.assign({}, beyondPaperTelemetry) : null,
+  });
   PF.getTheme = () => currentTheme;
   PF.setTheme = setTheme;
   PF.cycleTheme = cycleTheme;

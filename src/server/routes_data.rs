@@ -108,6 +108,8 @@ struct OverviewResponse {
     active_jobs: usize,
     active_serves: usize,
     brain: BrainOverview,
+    flywheel_feedback_events: usize,
+    flywheel_cycles: usize,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -323,6 +325,7 @@ async fn overview(State(state): State<Arc<AppState>>) -> Result<Json<OverviewRes
             .filter(|j| matches!(j.status, JobStatus::Queued | JobStatus::Running))
             .count();
         let brain = crate::brain::brain_overview(&paths).unwrap_or_default();
+        let (flywheel_feedback_events, flywheel_cycles) = crate::brain::flywheel_counts(&paths);
 
         Ok(OverviewResponse {
             store_path: paths.root.display().to_string(),
@@ -342,6 +345,8 @@ async fn overview(State(state): State<Arc<AppState>>) -> Result<Json<OverviewRes
             active_jobs,
             active_serves,
             brain,
+            flywheel_feedback_events,
+            flywheel_cycles,
         })
     })
     .await?;
@@ -1547,5 +1552,20 @@ mod tests {
 
         let Json(listed) = list_media_attachments(State(state), None).await.unwrap();
         assert!(listed.attachments.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_overview_includes_zero_flywheel_telemetry_on_empty_store() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = crate::config::StorePaths::from_root(dir.path().to_path_buf());
+        let state = Arc::new(AppState::new(paths));
+
+        let Json(resp) = overview(State(state)).await.unwrap();
+        assert_eq!(resp.flywheel_feedback_events, 0);
+        assert_eq!(resp.flywheel_cycles, 0);
+
+        let value = serde_json::to_value(&resp).expect("serialize overview response");
+        assert_eq!(value["flywheel_feedback_events"].as_u64(), Some(0));
+        assert_eq!(value["flywheel_cycles"].as_u64(), Some(0));
     }
 }

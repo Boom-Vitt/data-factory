@@ -207,6 +207,8 @@
     mcpPayload: null,
     mcpClients: [],
     mcpTransportPref: Object.create(null),
+    // Beyond Paper optional module refresh debounce timer
+    beyondPaperRefreshTimer: null,
   };
 
   // --- Shared Helpers -------------------------------------------------------
@@ -5057,12 +5059,32 @@
     }
   }
 
+  function refreshBeyondPaper() {
+    if (state.beyondPaperRefreshTimer) {
+      clearTimeout(state.beyondPaperRefreshTimer);
+    }
+    state.beyondPaperRefreshTimer = setTimeout(() => {
+      state.beyondPaperRefreshTimer = null;
+      try {
+        if (PF.beyondPaper && typeof PF.beyondPaper.refresh === 'function') {
+          const result = PF.beyondPaper.refresh();
+          if (result && typeof result.catch === 'function') {
+            result.catch(() => {});
+          }
+        }
+      } catch (_err) {
+        // Beyond Paper module refresh is optional and non-fatal.
+      }
+    }, 120);
+  }
+
   async function refresh() {
     if (!isLiveMode()) {
       renderOfflineNotice();
       return null;
     }
     refreshGovernance();
+    refreshBeyondPaper();
     return Promise.all([
       loadOverview(),
       loadReadiness(),
@@ -5082,6 +5104,7 @@
     if (!isLiveMode()) return;
 
     refreshGovernance();
+    refreshBeyondPaper();
 
     if (!state.loadedOnce) {
       state.loadedOnce = true;

@@ -630,6 +630,137 @@
           <div id="corpus-lic-result" class="report-panel mt-sm" role="status" aria-live="polite"></div>
         </fieldset>
       </article>
+
+      <!-- Beyond-Paper Second Brain Workbench -->
+      <div id="bp-workbench" class="bp-workbench" role="region" aria-labelledby="bp-workbench-title">
+        <div class="bp-workbench-head">
+          <div class="card-head">
+            <h3 id="bp-workbench-title" data-i18n="bp.title">Beyond-Paper Second Brain Workbench</h3>
+            <button type="button" id="bp-refresh-all-btn" class="btn-secondary" data-i18n="bp.refresh_all">Refresh Beyond-Paper</button>
+          </div>
+          <p class="lead" data-i18n="bp.subtitle">Bi-temporal time-travel, multi-agent blackboard, sleep consolidation, agentic GraphRAG, code impact, and benchmark flywheel.</p>
+          <div id="bp-summary-bar" class="bp-summary-bar" role="status" aria-live="polite"></div>
+        </div>
+
+        <div class="bp-grid">
+          <!-- Panel 1: Bi-Temporal Time-Travel & Audit -->
+          <article id="bp-bitemporal-panel" class="card bp-panel">
+            <div class="card-head">
+              <h4 data-i18n="bp.bitemporal_title">Bi-Temporal Time-Travel &amp; Audit</h4>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label for="bp-as-of-input" data-i18n="bp.as_of_label">As-of Timestamp</label>
+                <input type="text" id="bp-as-of-input" placeholder="2026-04-01T00:00:00Z" autocomplete="off">
+              </div>
+              <div class="field field-wide">
+                <input type="text" id="bp-time-travel-query" aria-label="Time-travel query" placeholder="Query…" autocomplete="off">
+              </div>
+            </div>
+            <div class="btn-row">
+              <button type="button" id="bp-time-travel-btn" class="btn btn-primary" data-i18n="bp.btn_time_travel">Time Travel</button>
+              <button type="button" id="bp-bitemporal-audit-btn" class="btn btn-secondary" data-i18n="bp.btn_bitemporal_audit">Bi-Temporal Audit</button>
+              <button type="button" id="bp-belief-diff-btn" class="btn btn-secondary" data-i18n="bp.btn_belief_diff">Belief Diff</button>
+            </div>
+            <div id="bp-bitemporal-out" class="bp-output" role="region" aria-live="polite" data-i18n="bp.empty_state">No results yet.</div>
+          </article>
+
+          <!-- Panel 2: Multi-Agent Blackboard & Watch Sync -->
+          <article id="bp-blackboard-panel" class="card bp-panel">
+            <div class="card-head">
+              <h4 data-i18n="bp.blackboard_title">Multi-Agent Blackboard &amp; Watch Sync</h4>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <input type="text" id="bp-bb-topic" aria-label="Blackboard topic" data-i18n-placeholder="bp.bb_topic_placeholder" placeholder="Topic…" autocomplete="off">
+              </div>
+              <div class="field">
+                <input type="text" id="bp-bb-namespace" aria-label="Blackboard namespace" value="default" placeholder="default" autocomplete="off">
+              </div>
+              <div class="field field-wide">
+                <textarea id="bp-bb-body" rows="3" aria-label="Blackboard body" data-i18n-placeholder="bp.bb_body_placeholder" placeholder="Message body…"></textarea>
+              </div>
+            </div>
+            <div class="btn-row">
+              <button type="button" id="bp-bb-post-btn" class="btn btn-primary" data-i18n="bp.btn_bb_post">Post to Blackboard</button>
+              <button type="button" id="bp-watch-sync-btn" class="btn btn-secondary" data-i18n="bp.btn_watch_sync">Watch &amp; Sync</button>
+            </div>
+            <div id="bp-blackboard-out" class="bp-output" role="region" aria-live="polite" data-i18n="bp.empty_state">No results yet.</div>
+          </article>
+
+          <!-- Panel 3: Sleep Consolidation & Procedural Skills -->
+          <article id="bp-consolidate-panel" class="card bp-panel">
+            <div class="card-head">
+              <h4 data-i18n="bp.consolidate_title">Sleep Consolidation &amp; Procedural Skills</h4>
+            </div>
+            <div class="btn-row">
+              <button type="button" id="bp-consolidate-dry-btn" class="btn btn-secondary" data-i18n="bp.btn_consolidate_dry">Dry-Run Consolidate</button>
+              <button type="button" id="bp-consolidate-run-btn" class="btn btn-primary" data-i18n="bp.btn_consolidate_run">Run Consolidation</button>
+              <button type="button" id="bp-skills-load-btn" class="btn btn-secondary" data-i18n="bp.btn_load_skills">Load Skills</button>
+            </div>
+            <div id="bp-consolidate-out" class="bp-output" role="region" aria-live="polite" data-i18n="bp.empty_state">No results yet.</div>
+          </article>
+
+          <!-- Panel 4: Agentic Multi-Hop & RAPTOR Tree -->
+          <article id="bp-agentic-panel" class="card bp-panel">
+            <div class="card-head">
+              <h4 data-i18n="bp.agentic_title">Agentic Multi-Hop &amp; RAPTOR Tree</h4>
+            </div>
+            <div class="form-grid">
+              <div class="field field-wide">
+                <input type="text" id="bp-agentic-query" aria-label="Agentic query" data-i18n-placeholder="bp.agentic_query_placeholder" placeholder="Multi-hop query…" autocomplete="off">
+              </div>
+              <div class="field">
+                <select id="bp-agentic-hops" aria-label="Max hops">
+                  <option value="1">1</option>
+                  <option value="2" selected>2</option>
+                  <option value="3">3</option>
+                </select>
+              </div>
+            </div>
+            <div class="btn-row">
+              <button type="button" id="bp-agentic-run-btn" class="btn btn-primary" data-i18n="bp.btn_agentic_run">Run Agentic Query</button>
+              <button type="button" id="bp-raptor-build-btn" class="btn btn-secondary" data-i18n="bp.btn_raptor_build">Build RAPTOR Tree</button>
+              <button type="button" id="bp-raptor-query-btn" class="btn btn-secondary" data-i18n="bp.btn_raptor_query">Query RAPTOR</button>
+            </div>
+            <div id="bp-agentic-out" class="bp-output" role="region" aria-live="polite" data-i18n="bp.empty_state">No results yet.</div>
+          </article>
+
+          <!-- Panel 5: Code Impact, Blast Radius & Decisions -->
+          <article id="bp-code-impact-panel" class="card bp-panel">
+            <div class="card-head">
+              <h4 data-i18n="bp.code_impact_title">Code Impact, Blast Radius &amp; Decisions</h4>
+            </div>
+            <div class="form-grid">
+              <div class="field field-wide">
+                <input type="text" id="bp-code-target" aria-label="Code target" data-i18n-placeholder="bp.code_target_placeholder" placeholder="Target file or symbol…" autocomplete="off">
+              </div>
+            </div>
+            <div class="btn-row">
+              <button type="button" id="bp-code-build-btn" class="btn btn-secondary" data-i18n="bp.btn_code_build">Build Code Graph</button>
+              <button type="button" id="bp-code-blast-btn" class="btn btn-primary" data-i18n="bp.btn_code_blast">Blast Radius</button>
+              <button type="button" id="bp-explain-why-btn" class="btn btn-secondary" data-i18n="bp.btn_explain_why">Explain Why</button>
+              <button type="button" id="bp-decisions-btn" class="btn btn-secondary" data-i18n="bp.btn_decisions">Decision Log</button>
+            </div>
+            <div id="bp-code-impact-out" class="bp-output" role="region" aria-live="polite" data-i18n="bp.empty_state">No results yet.</div>
+          </article>
+
+          <!-- Panel 6: Benchmark Suite & Self-Evolution Flywheel -->
+          <article id="bp-benchmark-panel" class="card bp-panel">
+            <div class="card-head">
+              <h4 data-i18n="bp.benchmark_title">Benchmark Suite &amp; Self-Evolution Flywheel</h4>
+            </div>
+            <div class="btn-row">
+              <button type="button" id="bp-bench-run-btn" class="btn btn-primary" data-i18n="bp.btn_bench_run">Run Benchmark</button>
+              <button type="button" id="bp-bench-latest-btn" class="btn btn-secondary" data-i18n="bp.btn_bench_latest">Latest Benchmark</button>
+              <button type="button" id="bp-flywheel-run-btn" class="btn btn-secondary" data-i18n="bp.btn_flywheel_run">Run Flywheel</button>
+              <button type="button" id="bp-flywheel-ledger-btn" class="btn btn-secondary" data-i18n="bp.btn_flywheel_ledger">Flywheel Ledger</button>
+            </div>
+            <div id="bp-benchmark-chart" class="bp-bar-chart" role="img" aria-label="Benchmark comparison chart"></div>
+            <div id="bp-benchmark-out" class="bp-output" role="region" aria-live="polite" data-i18n="bp.empty_state">No results yet.</div>
+          </article>
+        </div>
+      </div>
     </section>
 
     <!-- =================================================================== -->

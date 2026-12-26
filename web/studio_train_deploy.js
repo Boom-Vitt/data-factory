@@ -372,7 +372,88 @@
     deployServeLogs: [],
     deployHealthMap: {}, // id -> { healthy: bool, checkedAt: string, url: string }
     deployPollTimer: null,
+    deployProxyModel: 'panyaforge-graphrag',
+    deployProxyQuery: 'Summarize key facts from my Second Brain',
+    deployProxyDryRun: true,
+    deployProxyTesting: false,
+    deployProxyResult: null,
   };
+
+  // OpenAI-compatible Second Brain virtual proxy models advertised by /v1/models
+  const PROXY_VIRTUAL_MODELS = [
+    {
+      id: 'panyaforge-brain',
+      mode: 'hybrid',
+      group: 'core',
+      badgeEn: 'Hybrid + Memory',
+      badgeTh: 'ไฮบริด + ความจำ',
+      descEn: 'Second Brain hybrid RAG + persistent memory proxy.',
+      descTh: 'พร็อกซี RAG แบบไฮบริดผสานความจำถาวรของ Second Brain',
+    },
+    {
+      id: 'panyaforge-rag',
+      mode: 'hybrid',
+      group: 'core',
+      badgeEn: 'BM25 + Vector',
+      badgeTh: 'BM25 + เวกเตอร์',
+      descEn: 'Hybrid BM25 full-text + vector semantic RAG proxy.',
+      descTh: 'พร็อกซีค้นหาแบบผสม BM25 และเวกเตอร์ความหมาย',
+    },
+    {
+      id: 'panyaforge-graphrag',
+      mode: 'graph_hybrid',
+      group: 'core',
+      badgeEn: 'Graph + DRIFT',
+      badgeTh: 'กราฟ + DRIFT',
+      descEn: 'Knowledge Graph + DRIFT GraphRAG hybrid proxy.',
+      descTh: 'พร็อกซีกราฟความรู้ผสาน DRIFT GraphRAG แบบไฮบริด',
+    },
+    {
+      id: 'panyaforge-graph-local',
+      mode: 'graph_local',
+      group: 'core',
+      badgeEn: 'Graph Local',
+      badgeTh: 'กราฟเฉพาะจุด',
+      descEn: 'Local entity-neighborhood Knowledge Graph RAG proxy.',
+      descTh: 'พร็อกซีกราฟความรู้ระดับเอนทิตีและบริบทรอบข้าง',
+    },
+    {
+      id: 'panyaforge-graph-global',
+      mode: 'graph_global',
+      group: 'core',
+      badgeEn: 'Graph Global',
+      badgeTh: 'กราฟภาพรวม',
+      descEn: 'Global community-summary Knowledge Graph RAG proxy.',
+      descTh: 'พร็อกซีสรุปภาพรวมระดับกลุ่มความรู้จากกราฟ',
+    },
+    {
+      id: 'panyaforge-agentic',
+      mode: 'agentic',
+      group: 'beyond',
+      badgeEn: 'Beyond-Paper · Agentic',
+      badgeTh: 'Beyond-Paper · เอเจนติก',
+      descEn: 'Agentic multi-hop RAG proxy with MaxSim reranking and RAPTOR synthesis.',
+      descTh: 'พร็อกซี Agentic RAG หลายทอดพร้อมจัดอันดับ MaxSim และสังเคราะห์ RAPTOR',
+    },
+    {
+      id: 'panyaforge-raptor',
+      mode: 'raptor',
+      group: 'beyond',
+      badgeEn: 'Beyond-Paper · RAPTOR',
+      badgeTh: 'Beyond-Paper · RAPTOR',
+      descEn: 'RAPTOR hierarchical multi-resolution summary retrieval proxy.',
+      descTh: 'พร็อกซีค้นหาสรุปลำดับชั้นหลายระดับความละเอียดแบบ RAPTOR',
+    },
+    {
+      id: 'panyaforge-architect',
+      mode: 'architect',
+      group: 'beyond',
+      badgeEn: 'Beyond-Paper · Architect',
+      badgeTh: 'Beyond-Paper · สถาปนิก',
+      descEn: 'Architect causal ADR decision lineage + Agentic multi-hop RAG proxy.',
+      descTh: 'พร็อกซีลำดับเหตุผล ADR เชิงสถาปัตยกรรมผสาน Agentic RAG หลายทอด',
+    },
+  ];
 
   // Canonical category ordering and bilingual labels for the 15 Fine-Tuning Paradigms
   const PARADIGM_CATEGORIES = [
@@ -2276,17 +2357,128 @@
     return { cls, barCls, label, est: hasEst ? est : null, cap: cap > 0 ? cap : null, pct };
   }
 
+  function getSelectedProxyModelMeta() {
+    const selectedId = String(state.deployProxyModel || 'panyaforge-graphrag').trim();
+    return (
+      PROXY_VIRTUAL_MODELS.find((m) => m.id === selectedId) ||
+      PROXY_VIRTUAL_MODELS.find((m) => m.id === 'panyaforge-graphrag') ||
+      PROXY_VIRTUAL_MODELS[0]
+    );
+  }
+
+  function resolveProxyUpstreamUrl(plan) {
+    const rawPlanEndpoint = plan && plan.openai_endpoint ? String(plan.openai_endpoint).trim() : '';
+    if (rawPlanEndpoint) return rawPlanEndpoint;
+    const activeServe = (state.deployServes || []).find(
+      (s) => s && isActiveStatus(s.status) && s.openai_url && String(s.openai_url).trim()
+    );
+    if (activeServe) return String(activeServe.openai_url).trim();
+    const port = intVal(byId('deploy-port'), 8000, 1, 65535);
+    return 'http://127.0.0.1:' + String(port) + '/v1';
+  }
+
+  function ensureDeployProxyCard() {
+    let card = byId('deploy-proxy-card');
+    if (card) return card;
+    const tab = byId('tab-deploy');
+    if (!tab || typeof document === 'undefined') return null;
+    card = document.createElement('article');
+    card.id = 'deploy-proxy-card';
+    card.className = 'card';
+    const planOut = byId('deploy-plan-output');
+    const planCard = planOut && planOut.closest ? planOut.closest('article.card') : null;
+    if (planCard && planCard.parentNode === tab) {
+      planCard.insertAdjacentElement('afterend', card);
+    } else {
+      tab.appendChild(card);
+    }
+    return card;
+  }
+
+  function renderProxyTestResultHtml() {
+    const res = state.deployProxyResult;
+    if (!res) return '';
+    if (!res.ok) {
+      return (
+        '<div class="callout callout-bad" style="margin-top:8px;">' +
+        '<strong>' +
+        esc(L('Proxy test failed', 'ทดสอบพร็อกซีไม่สำเร็จ')) +
+        ' (' +
+        esc(res.model || '') +
+        '):</strong> ' +
+        esc(res.error || L('Unknown error', 'ข้อผิดพลาดไม่ทราบสาเหตุ')) +
+        '</div>'
+      );
+    }
+    const citations = Array.isArray(res.citations) ? res.citations : [];
+    const citationHtml =
+      citations.length > 0
+        ? '<div class="card-tags" style="margin-top:6px;flex-wrap:wrap;">' +
+          citations
+            .slice(0, 5)
+            .map((c, idx) => {
+              const title =
+                (c && (c.title || c.source_title || c.source_id || c.doc_id || c.path)) ||
+                '#' + String(idx + 1);
+              const score =
+                c && c.score != null && c.score !== '' && Number.isFinite(Number(c.score))
+                  ? ' (' + Number(c.score).toFixed(2) + ')'
+                  : '';
+              return '<span class="mini-tag">' + esc('[' + String(idx + 1) + '] ' + title + score) + '</span>';
+            })
+            .join('') +
+          '</div>'
+        : '';
+
+    return (
+      '<div class="callout callout-ok" style="margin-top:8px;">' +
+      '<div class="card-head" style="margin-bottom:6px;">' +
+      '<strong>' +
+      esc(L('Proxy Response', 'ผลลัพธ์จากพร็อกซี')) +
+      '</strong>' +
+      '<div class="card-tags">' +
+      '<span class="pill pill-accent">' +
+      esc(res.model || '') +
+      '</span>' +
+      (res.mode ? '<span class="pill pill-ok">' + esc(res.mode) + '</span>' : '') +
+      (res.upstreamMode ? '<span class="mini-tag">' + esc(res.upstreamMode) + '</span>' : '') +
+      (Number.isFinite(res.chunksIncluded)
+        ? '<span class="mini-tag">' +
+          esc(String(res.chunksIncluded) + ' ' + L('chunks', 'ชิ้นข้อมูล')) +
+          '</span>'
+        : '') +
+      (Number.isFinite(res.latencyMs)
+        ? '<span class="mini-tag">' + esc(String(res.latencyMs) + ' ms') + '</span>'
+        : '') +
+      '</div>' +
+      '</div>' +
+      '<pre style="max-height:180px;overflow:auto;white-space:pre-wrap;"><code>' +
+      esc(res.content || '') +
+      '</code></pre>' +
+      citationHtml +
+      '</div>'
+    );
+  }
+
   function renderRagProxyCard(plan) {
-    const rawEndpoint = plan && plan.openai_endpoint ? String(plan.openai_endpoint).trim() : '';
-    const upstreamUrl = rawEndpoint || 'http://127.0.0.1:8000/v1';
-    const proxyEndpoint = 'http://127.0.0.1:7860/v1/chat/completions';
-    const proxyBaseUrl = 'http://127.0.0.1:7860/v1';
+    resetCopyNamespace('deploy_proxy_');
+    const upstreamUrl = resolveProxyUpstreamUrl(plan);
+    const originBase =
+      typeof window !== 'undefined' && window.location && /^https?:$/i.test(window.location.protocol)
+        ? window.location.origin
+        : 'http://127.0.0.1:7860';
+    const proxyEndpoint = originBase + '/v1/chat/completions';
+    const proxyBaseUrl = originBase + '/v1';
+    const selected = getSelectedProxyModelMeta();
+    const modelId = selected.id;
+    const queryText = String(state.deployProxyQuery || 'Summarize key facts from my Second Brain').trim() ||
+      'Summarize key facts from my Second Brain';
 
     const payloadJson = JSON.stringify(
       {
-        model: 'panyaforge-graphrag',
+        model: modelId,
         upstream_base_url: upstreamUrl,
-        messages: [{ role: 'user', content: 'Summarize key facts from my Second Brain' }],
+        messages: [{ role: 'user', content: queryText }],
       },
       null,
       2
@@ -2307,54 +2499,161 @@
       proxyBaseUrl +
       '", api_key="panyaforge-local")\n' +
       'resp = client.chat.completions.create(\n' +
-      '    model="panyaforge-graphrag",\n' +
-      '    messages=[{"role": "user", "content": "Summarize key facts from my Second Brain"}],\n' +
+      '    model=' +
+      JSON.stringify(modelId) +
+      ',\n' +
+      '    messages=[{"role": "user", "content": ' +
+      JSON.stringify(queryText) +
+      '}],\n' +
       '    extra_body={"upstream_base_url": ' +
       JSON.stringify(upstreamUrl) +
       '},\n' +
       ')\n' +
       'print(resp.choices[0].message.content)';
 
+    const modelPillsHtml = PROXY_VIRTUAL_MODELS.map((m) => {
+      const isSelected = m.id === modelId;
+      const isBeyond = m.group === 'beyond';
+      const btnCls = isSelected
+        ? 'btn btn-sm btn-accent'
+        : isBeyond
+          ? 'btn btn-sm btn-secondary'
+          : 'btn btn-sm btn-ghost';
+      const titleText = L(m.descEn, m.descTh);
+      return (
+        '<button type="button" class="' +
+        esc(btnCls) +
+        '" data-proxy-model="' +
+        esc(m.id) +
+        '" aria-pressed="' +
+        (isSelected ? 'true' : 'false') +
+        '" title="' +
+        esc(titleText) +
+        '">' +
+        esc(m.id) +
+        (isBeyond ? ' ★' : '') +
+        '</button>'
+      );
+    }).join('');
+
+    const modelOptionsHtml = PROXY_VIRTUAL_MODELS.map((m) => {
+      const label = m.id + ' — ' + L(m.badgeEn, m.badgeTh);
+      return (
+        '<option value="' +
+        esc(m.id) +
+        '"' +
+        (m.id === modelId ? ' selected' : '') +
+        '>' +
+        esc(label) +
+        '</option>'
+      );
+    }).join('');
+
+    const selectedDesc = L(selected.descEn, selected.descTh);
+    const selectedBadge = L(selected.badgeEn, selected.badgeTh);
+
     return (
-      '<div class="callout rag-proxy-card" style="margin-top:12px;">' +
       '<div class="card-head" style="margin-bottom:8px;">' +
       '<div>' +
-      '<strong>' +
+      '<h3>' +
       esc(
         L(
-          'Pair with PanyaForge Second Brain RAG/GraphRAG Proxy',
-          'เชื่อมต่อกับ PanyaForge Second Brain RAG/GraphRAG Proxy'
+          'OpenAI-Compatible Second Brain Proxy & Virtual Models',
+          'พร็อกซี OpenAI-Compatible และโมเดลเสมือนของ Second Brain'
         )
       ) +
-      '</strong>' +
+      '</h3>' +
       '<div class="card-sub" style="margin-top:2px;">' +
       esc(
         L(
-          'Route requests through ' + proxyEndpoint + ' to ground this engine with local RAG/GraphRAG context.',
-          'ส่งคำขอผ่าน ' + proxyEndpoint + ' เพื่อให้เอนจินนี้ตอบโดยอ้างอิงความรู้จาก RAG/GraphRAG ในเครื่อง'
+          'Route requests through ' +
+            proxyEndpoint +
+            ' with standard RAG/GraphRAG or Beyond-Paper virtual models (Agentic, RAPTOR, Architect).',
+          'ส่งคำขอผ่าน ' +
+            proxyEndpoint +
+            ' ด้วยโมเดลเสมือน RAG/GraphRAG มาตรฐาน หรือโมเดล Beyond-Paper (Agentic, RAPTOR, Architect)'
         )
       ) +
       '</div>' +
       '</div>' +
       '<div class="card-tags">' +
       '<span class="pill pill-accent">' +
-      esc('panyaforge-graphrag') +
+      esc(modelId) +
       '</span>' +
-      renderCopyBtn('deploy_plan_', curlSnippet, 'Copy curl', 'คัดลอก curl', 'btn-ghost') +
+      '<span class="pill ' +
+      (selected.group === 'beyond' ? 'pill-ok' : 'pill-dim') +
+      '">' +
+      esc(selectedBadge) +
+      '</span>' +
       '</div>' +
       '</div>' +
-      '<div class="code-block" style="margin-bottom:8px;">' +
-      renderCopyBtn('deploy_plan_', curlSnippet, 'Copy', 'คัดลอก', 'copy-btn') +
+      '<div class="callout rag-proxy-card" style="margin-top:6px;">' +
+      '<div class="card-tags" role="group" aria-label="' +
+      esc(L('Virtual Proxy Models', 'โมเดลพร็อกซีเสมือน')) +
+      '" style="flex-wrap:wrap;gap:6px;">' +
+      modelPillsHtml +
+      '</div>' +
+      '<div class="form-grid" style="margin-top:4px;">' +
+      '<div class="field">' +
+      '<label for="deploy-proxy-model-select">' +
+      esc(L('Virtual Proxy Model', 'โมเดลพร็อกซีเสมือน')) +
+      '</label>' +
+      '<select id="deploy-proxy-model-select">' +
+      modelOptionsHtml +
+      '</select>' +
+      '</div>' +
+      '<div class="field field-wide">' +
+      '<label for="deploy-proxy-query">' +
+      esc(L('Test Prompt (POST /v1/chat/completions)', 'ข้อความทดสอบ (POST /v1/chat/completions)')) +
+      '</label>' +
+      '<input type="text" id="deploy-proxy-query" value="' +
+      esc(queryText) +
+      '" placeholder="' +
+      esc(L('Ask your Second Brain…', 'ถามความรู้จาก Second Brain…')) +
+      '" autocomplete="off">' +
+      '</div>' +
+      '</div>' +
+      '<div class="card-actions" style="margin-top:2px;flex-wrap:wrap;gap:8px;">' +
+      '<div class="card-sub">' +
+      '<strong>' +
+      esc(selected.mode) +
+      ':</strong> ' +
+      esc(selectedDesc) +
+      '</div>' +
+      '<div class="card-tags">' +
+      '<label class="check-item" for="deploy-proxy-dry-run" style="margin:0;">' +
+      '<input type="checkbox" id="deploy-proxy-dry-run"' +
+      (state.deployProxyDryRun ? ' checked' : '') +
+      '>' +
+      '<span>' +
+      esc(L('Dry-Run (retrieval only)', 'โหมด Dry-Run (คืนเฉพาะบริบท)')) +
+      '</span>' +
+      '</label>' +
+      '<button type="button" id="btn-deploy-proxy-test" class="btn btn-sm btn-primary"' +
+      (state.deployProxyTesting ? ' disabled aria-busy="true"' : '') +
+      '>' +
+      esc(
+        state.deployProxyTesting
+          ? L('Testing…', 'กำลังทดสอบ…')
+          : L('Test Virtual Model', 'ทดสอบโมเดลเสมือน')
+      ) +
+      '</button>' +
+      renderCopyBtn('deploy_proxy_', curlSnippet, 'Copy curl', 'คัดลอก curl', 'btn-ghost') +
+      '</div>' +
+      '</div>' +
+      renderProxyTestResultHtml() +
+      '<div class="code-block" style="margin-top:4px;margin-bottom:4px;">' +
+      renderCopyBtn('deploy_proxy_', curlSnippet, 'Copy', 'คัดลอก', 'copy-btn') +
       '<pre><code>' +
       esc(curlSnippet) +
       '</code></pre>' +
       '</div>' +
-      '<details style="margin-top:6px;">' +
+      '<details style="margin-top:2px;">' +
       '<summary>' +
       esc(L('OpenAI Python SDK snippet', 'ตัวอย่างโค้ด OpenAI Python SDK')) +
       '</summary>' +
       '<div class="code-block" style="margin-top:8px;">' +
-      renderCopyBtn('deploy_plan_', pySnippet, 'Copy SDK', 'คัดลอก SDK', 'copy-btn') +
+      renderCopyBtn('deploy_proxy_', pySnippet, 'Copy SDK', 'คัดลอก SDK', 'copy-btn') +
       '<pre><code>' +
       esc(pySnippet) +
       '</code></pre>' +
@@ -2362,6 +2661,106 @@
       '</details>' +
       '</div>'
     );
+  }
+
+  function renderRagProxySection(plan) {
+    const card = ensureDeployProxyCard();
+    if (!card) return;
+    card.innerHTML = renderRagProxyCard(plan !== undefined ? plan : state.deployLastPlan);
+  }
+
+  function selectProxyVirtualModel(modelId) {
+    const target = String(modelId || '').trim();
+    const matched = PROXY_VIRTUAL_MODELS.find((m) => m.id === target);
+    if (!matched) return;
+    state.deployProxyModel = matched.id;
+    renderRagProxySection(state.deployLastPlan);
+  }
+
+  async function handleTestProxyModel() {
+    if (state.deployProxyTesting) return;
+    if (!isLiveMode()) {
+      toast(
+        L(
+          'Static Mode — run panyaforge serve to test virtual proxy models live.',
+          'โหมดรายงานนิ่ง — รัน panyaforge serve เพื่อทดสอบโมเดลพร็อกซีเสมือนแบบสด'
+        ),
+        'warn'
+      );
+      return;
+    }
+
+    const queryInput = byId('deploy-proxy-query');
+    const dryRunEl = byId('deploy-proxy-dry-run');
+    const query =
+      ((queryInput && queryInput.value) || state.deployProxyQuery || 'Summarize key facts from my Second Brain').trim() ||
+      'Summarize key facts from my Second Brain';
+    const dryRun = dryRunEl ? Boolean(dryRunEl.checked) : Boolean(state.deployProxyDryRun);
+    const selected = getSelectedProxyModelMeta();
+    const upstreamUrl = resolveProxyUpstreamUrl(state.deployLastPlan);
+
+    state.deployProxyQuery = query;
+    state.deployProxyDryRun = dryRun;
+    state.deployProxyTesting = true;
+    renderRagProxySection(state.deployLastPlan);
+
+    try {
+      const payload = {
+        model: selected.id,
+        messages: [{ role: 'user', content: query }],
+        dry_run: dryRun,
+      };
+      if (!dryRun && upstreamUrl) {
+        payload.upstream_base_url = upstreamUrl;
+      }
+
+      const data = await api('/v1/chat/completions', {
+        method: 'POST',
+        body: payload,
+      });
+
+      const pfCtx = (data && data.panyaforge_context) || {};
+      const choiceMsg =
+        data &&
+        Array.isArray(data.choices) &&
+        data.choices[0] &&
+        data.choices[0].message &&
+        data.choices[0].message.content;
+
+      state.deployProxyResult = {
+        ok: true,
+        model: (data && data.model) || selected.id,
+        mode: pfCtx.mode || pfCtx.retrieved_mode || selected.mode,
+        upstreamMode: pfCtx.upstream_mode || (dryRun ? 'dry_run' : 'upstream'),
+        latencyMs:
+          pfCtx.latency_ms != null && pfCtx.latency_ms !== '' && Number.isFinite(Number(pfCtx.latency_ms))
+            ? Number(pfCtx.latency_ms)
+            : null,
+        chunksIncluded:
+          pfCtx.chunks_included != null &&
+          pfCtx.chunks_included !== '' &&
+          Number.isFinite(Number(pfCtx.chunks_included))
+            ? Number(pfCtx.chunks_included)
+            : null,
+        citations: Array.isArray(pfCtx.citations) ? pfCtx.citations : [],
+        content: choiceMsg ? String(choiceMsg) : JSON.stringify(data, null, 2),
+      };
+
+      toast(
+        L('Virtual proxy responded via ', 'พร็อกซีเสมือนตอบกลับผ่าน ') + state.deployProxyResult.model,
+        'success'
+      );
+    } catch (err) {
+      state.deployProxyResult = {
+        ok: false,
+        model: selected.id,
+        error: err && err.message ? String(err.message) : String(err),
+      };
+      toast(L('Proxy test failed: ', 'ทดสอบพร็อกซีไม่สำเร็จ: ') + state.deployProxyResult.error, 'error');
+    } finally {
+      state.deployProxyTesting = false;
+      renderRagProxySection(state.deployLastPlan);
+    }
   }
 
   function renderDeployPlan(plan) {
@@ -2589,10 +2988,10 @@
       html += '</div>';
     }
 
-    // 8. Pair with PanyaForge Second Brain RAG/GraphRAG Proxy snippet
-    html += renderRagProxyCard(plan);
-
     out.innerHTML = html;
+
+    // 8. Refresh OpenAI Proxy & Virtual Models card with this plan's upstream endpoint
+    renderRagProxySection(plan);
   }
 
   // ---------------------------------------------------------------------------
@@ -3101,6 +3500,21 @@
         return;
       }
 
+      // Tab 6: OpenAI Proxy virtual model pill click or Test button
+      const proxyModelBtn =
+        evt.target && evt.target.closest ? evt.target.closest('#deploy-proxy-card [data-proxy-model]') : null;
+      if (proxyModelBtn) {
+        selectProxyVirtualModel(proxyModelBtn.getAttribute('data-proxy-model'));
+        return;
+      }
+
+      const proxyTestBtn =
+        evt.target && evt.target.closest ? evt.target.closest('#btn-deploy-proxy-test') : null;
+      if (proxyTestBtn) {
+        handleTestProxyModel();
+        return;
+      }
+
       // Tab 6: Serve action buttons (Health Check / Logs / Stop)
       const srvBtn =
         evt.target && evt.target.closest ? evt.target.closest('#deploy-serves-list [data-serve-action]') : null;
@@ -3114,6 +3528,32 @@
         } else if (action === 'stop' && serveId) {
           handleStopDeployServe(serveId);
         }
+      }
+    });
+
+    // Tab 6: Delegated input/change handlers for OpenAI Proxy virtual model selector & tester
+    document.addEventListener('change', (evt) => {
+      const target = evt && evt.target;
+      if (!target) return;
+      if (target.id === 'deploy-proxy-model-select') {
+        selectProxyVirtualModel(target.value);
+      } else if (target.id === 'deploy-proxy-dry-run') {
+        state.deployProxyDryRun = Boolean(target.checked);
+      }
+    });
+
+    document.addEventListener('input', (evt) => {
+      const target = evt && evt.target;
+      if (target && target.id === 'deploy-proxy-query') {
+        state.deployProxyQuery = String(target.value || '');
+      }
+    });
+
+    document.addEventListener('keydown', (evt) => {
+      const target = evt && evt.target;
+      if (target && target.id === 'deploy-proxy-query' && evt.key === 'Enter') {
+        evt.preventDefault();
+        handleTestProxyModel();
       }
     });
 
@@ -3213,6 +3653,7 @@
         refreshFinetuneJobs();
       } else if (canonical === 'tab-deploy') {
         if (state.deployEngines.length === 0) loadDeployEngines();
+        if (!byId('deploy-proxy-card')) renderRagProxySection(state.deployLastPlan);
         refreshDeploySaved();
         refreshDeployServes();
       }
@@ -3248,6 +3689,7 @@
       renderFinetuneExports();
       renderFinetuneGovernance();
       renderDeploySaved();
+      renderRagProxySection(state.deployLastPlan);
       updateFinetuneJobsBadge();
       updateDeployServesBadge();
     };
@@ -3294,6 +3736,7 @@
     // Initialize Tab 4 & Tab 6 data
     loadParadigms();
     loadDeployEngines();
+    renderRagProxySection(state.deployLastPlan);
     updateFinetuneJobsBadge();
     updateDeployServesBadge();
 

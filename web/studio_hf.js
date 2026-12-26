@@ -310,6 +310,7 @@
     style.id = 'pf-hf-inline-styles';
     style.textContent = `
       .hf-pill-xs{font-size:11px;padding:1px 7px}
+      .hf-beyond-paper-badge{font-weight:600}
       .hf-pills-row,.hf-actions-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
       .hf-actions-row{margin-top:auto;padding-top:6px;justify-content:flex-end}
       .hf-desc{font-size:13px;line-height:1.45;color:var(--ink);margin:0}
@@ -977,6 +978,7 @@
         const repoId = String(m.id || '');
         const downloaded = Boolean(m.downloaded) || isRepoLocal(repoId);
         const pipeline = m.pipeline_tag ? `<span class="pill pill-dim hf-pill-xs">${esc(m.pipeline_tag)}</span>` : '';
+        const beyondPaperPill = renderBeyondPaperRoleBadge(m);
         const gatedPill = m.gated
           ? `<span class="pill pill-warn hf-pill-xs">🔒 ${esc(tr('Gated', 'Gated'))}</span>`
           : '';
@@ -997,6 +999,7 @@
             <div class="card-meta hf-pills-row">
               <span>⬇ ${esc(fmtCount(m.downloads))}</span>
               <span>♥ ${esc(fmtCount(m.likes))}</span>
+              ${beyondPaperPill}
               ${pipeline}
             </div>
             ${desc ? `<p class="hf-desc">${esc(desc)}</p>` : ''}
@@ -1089,6 +1092,7 @@
           pipeline === 'feature-extraction' ||
           pipeline === 'text-ranking' ||
           pipeline === 'sentence-similarity' ||
+          Boolean(model.beyond_paper_role && String(model.beyond_paper_role).trim()) ||
           String(model.category || '').toLowerCase() === 'embeddings' ||
           String(model.category || '').toLowerCase() === 'rag' ||
           hasTag(['embeddings', 'embedding', 'rag', 'hybrid-rag', 'reranker', 'retrieval']) ||
@@ -1154,7 +1158,11 @@
       if (!key) continue;
       if (indexByKey.has(key)) {
         const idx = indexByKey.get(key);
-        merged[idx] = ensureEmbeddingTags(merged[idx]);
+        const existing = ensureEmbeddingTags(merged[idx]);
+        if (!existing.beyond_paper_role && tagged.beyond_paper_role) {
+          existing.beyond_paper_role = tagged.beyond_paper_role;
+        }
+        merged[idx] = existing;
       } else {
         indexByKey.set(key, merged.length);
         merged.push(tagged);
@@ -1224,6 +1232,17 @@
     }
   }
 
+  function renderBeyondPaperRoleBadge(model) {
+    const role =
+      model && model.beyond_paper_role != null
+        ? String(model.beyond_paper_role).trim()
+        : '';
+    if (!role) return '';
+    return `<span class="pill pill-accent hf-pill-xs hf-beyond-paper-badge" title="${esc(
+      tr('บทบาทใน Beyond-Paper Retrieval', 'Beyond-Paper retrieval stage')
+    )}: ${esc(role)}">${esc(role)}</span>`;
+  }
+
   function renderCatalog(animate) {
     const grid = document.getElementById('hf-catalog-grid');
     if (!grid) return;
@@ -1269,6 +1288,7 @@
         const ragPill = matchesCatalogCategory(m, 'embeddings')
           ? `<span class="pill pill-accent hf-pill-xs">RAG</span>`
           : '';
+        const beyondPaperPill = renderBeyondPaperRoleBadge(m);
         const gatedPill = m.gated
           ? `<span class="pill pill-warn hf-pill-xs">🔒 ${esc(tr('Gated (HF Token)', 'Gated'))}</span>`
           : '';
@@ -1291,6 +1311,7 @@
             </div>
             <div class="card-meta hf-pills-row">
               ${ragPill}
+              ${beyondPaperPill}
               ${sizePill}
               ${pipeline}
               ${licensePill}

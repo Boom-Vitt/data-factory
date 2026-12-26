@@ -2864,3 +2864,198 @@ fn e2e_cli_phase30_bridge_benchmark() {
         "bridge benchmark --action latest --markdown expected 'panyaforge_full_stack' or 'PanyaForge': {md_text}"
     );
 }
+
+#[test]
+fn e2e_cli_phase31_studio_v4_static_export_and_doctor() {
+    let dir = tempdir().expect("create tempdir");
+    let store = dir.path().join("store");
+
+    // 1. Export the static Studio v4 dashboard via `show --no-open` and verify clean rendering.
+    let show_out = run_ok(&store, &["show", "--no-open"]);
+    let show_stdout = stdout_str(&show_out);
+    assert!(
+        show_stdout.contains("index.html"),
+        "show --no-open expected index.html path in stdout, got: {show_stdout}"
+    );
+
+    let index_path = store.join("index.html");
+    assert!(
+        index_path.is_file(),
+        "show --no-open must write static index.html into isolated store"
+    );
+    let static_html = fs::read_to_string(&index_path).expect("read static studio index.html");
+    assert!(
+        static_html.contains("<!DOCTYPE html>") || static_html.contains("<!doctype html>"),
+        "static index.html must begin with an HTML doctype"
+    );
+    assert!(
+        static_html.contains("window.__PF_LIVE_MODE__ = false"),
+        "static index.html must set window.__PF_LIVE_MODE__ = false"
+    );
+    assert!(
+        static_html.contains("PF.governance") || static_html.contains("studio_governance"),
+        "static index.html must bundle web/studio_governance.js"
+    );
+    assert!(
+        static_html.contains("PF.beyondPaper") || static_html.contains("studio_beyond_paper"),
+        "static index.html must bundle web/studio_beyond_paper.js"
+    );
+
+    let static_lower = static_html.to_ascii_lowercase();
+    assert_eq!(
+        static_lower.matches("</script").count(),
+        2,
+        "static index.html must contain exactly 2 closing script tags (no script breakout)"
+    );
+    assert_eq!(
+        static_lower.matches("</style").count(),
+        1,
+        "static index.html must contain exactly 1 closing style tag (no style breakout)"
+    );
+
+    for token in [
+        "__STYLES__",
+        "__SCRIPTS__",
+        "__NOW__",
+        "__APP_VERSION__",
+        "__LIVE_MODE__",
+        "__SESSIONS__",
+        "__MESSAGES__",
+        "__PAIRS__",
+        "__NSOURCES__",
+        "__STORE__",
+        "__OCRLINE__",
+        "__SCENE__",
+        "__GW__",
+        "__GD__",
+        "__SH__",
+        "__FIT__",
+        "__RECS__",
+        "__MORE__",
+        "__SOURCES__",
+        "__RECENT__",
+    ] {
+        assert!(
+            !static_html.contains(token),
+            "static index.html left unreplaced template token '{token}'"
+        );
+    }
+
+    // 2. Run `doctor --json` and verify clean Studio v4 readiness diagnostics.
+    let doctor_out = run_ok(&store, &["doctor", "--json"]);
+    let doctor_json: Value =
+        serde_json::from_str(&stdout_str(&doctor_out)).expect("doctor --json must be valid JSON");
+
+    assert_eq!(doctor_json["app_name"], "PanyaForge");
+    assert!(
+        doctor_json["version"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()),
+        "doctor --json missing non-empty 'version': {doctor_json}"
+    );
+    let store_path = doctor_json["store_path"]
+        .as_str()
+        .expect("doctor --json missing 'store_path' string");
+    assert_eq!(
+        Path::new(store_path),
+        store.as_path(),
+        "doctor --json must resolve isolated PANYAFORGE_HOME store"
+    );
+    assert!(
+        doctor_json["hardware"]["os"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()),
+        "doctor --json missing hardware.os: {doctor_json}"
+    );
+    assert!(
+        doctor_json["hardware"]["arch"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()),
+        "doctor --json missing hardware.arch: {doctor_json}"
+    );
+    assert!(
+        doctor_json["recommended_train_backend"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()),
+        "doctor --json missing recommended_train_backend: {doctor_json}"
+    );
+    assert!(
+        doctor_json["recommended_serve_engine"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()),
+        "doctor --json missing recommended_serve_engine: {doctor_json}"
+    );
+
+    let mcp_caps = doctor_json["mcp_capabilities"]
+        .as_object()
+        .expect("doctor --json missing 'mcp_capabilities' object");
+    assert!(
+        mcp_caps
+            .get("tools")
+            .and_then(Value::as_u64)
+            .is_some_and(|n| n >= 57),
+        "doctor --json expected mcp_capabilities.tools >= 57: {doctor_json}"
+    );
+    assert!(
+        mcp_caps
+            .get("resources")
+            .and_then(Value::as_u64)
+            .is_some_and(|n| n >= 22),
+        "doctor --json expected mcp_capabilities.resources >= 22: {doctor_json}"
+    );
+    assert!(
+        mcp_caps
+            .get("prompts")
+            .and_then(Value::as_u64)
+            .is_some_and(|n| n >= 15),
+        "doctor --json expected mcp_capabilities.prompts >= 15: {doctor_json}"
+    );
+    assert_eq!(
+        mcp_caps.get("http_endpoint").and_then(Value::as_str),
+        Some("/mcp"),
+        "doctor --json expected mcp_capabilities.http_endpoint == '/mcp'"
+    );
+
+    assert!(
+        doctor_json["profile"].is_object(),
+        "doctor --json missing 'profile' object"
+    );
+    assert!(
+        doctor_json["second_brain"].is_object(),
+        "doctor --json missing 'second_brain' object"
+    );
+
+    let governance = doctor_json["governance"]
+        .as_object()
+        .expect("doctor --json missing 'governance' object");
+    for zero_field in ["excluded_folders", "pending_drafts", "active_guest_tokens"] {
+        assert_eq!(
+            governance.get(zero_field).and_then(Value::as_u64),
+            Some(0),
+            "doctor --json governance.{zero_field} expected 0 on clean store: {doctor_json}"
+        );
+    }
+    for bool_field in ["master_token_set", "corpus_catalog_available"] {
+        assert!(
+            governance.get(bool_field).is_some_and(Value::is_boolean),
+            "doctor --json governance.{bool_field} expected boolean: {doctor_json}"
+        );
+    }
+
+    if let Some(recs) = doctor_json
+        .get("governance_recommendations")
+        .and_then(Value::as_array)
+    {
+        for expected_id in [
+            "code_impact_index",
+            "flywheel_readiness",
+            "benchmark_baseline",
+        ] {
+            assert!(
+                recs.iter()
+                    .any(|card| card.get("id").and_then(Value::as_str) == Some(expected_id)),
+                "doctor --json governance_recommendations missing '{expected_id}': {doctor_json}"
+            );
+        }
+    }
+}

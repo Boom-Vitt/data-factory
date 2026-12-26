@@ -1575,6 +1575,11 @@ async fn e2e_server_mounts_capabilities_mcp_and_enforces_origin_guard() {
         Value::Bool(true),
         "expected governance.beyond_paper_benchmark == true, got: {caps_json}"
     );
+    assert_eq!(
+        caps_json["governance"]["studio_beyond_paper_workbench"],
+        Value::Bool(true),
+        "expected governance.studio_beyond_paper_workbench == true, got: {caps_json}"
+    );
 
     // 2. GET /mcp/info -> 200 OK with server == "panyaforge"
     let mcp_info_resp = client
@@ -4020,6 +4025,248 @@ async fn e2e_phase30_benchmark_http_routes_and_auth() {
         ro_latest_json["report"]["benchmark_id"].as_str(),
         Some(benchmark_id),
         "ReadOnly guest GET /api/bridge/benchmark/latest benchmark_id mismatch: {ro_latest_json}"
+    );
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn e2e_phase31_beyond_paper_summary_and_studio_v4_html() {
+    let tmp = tempdir().expect("create tempdir");
+    let paths = StorePaths::from_root(tmp.path().join("live-phase31-beyond-paper-store"));
+    paths.ensure_dirs().expect("ensure store dirs");
+
+    // 1. Mint ReadOnly guest token scoped strictly to ["work"], and resolve optional Master
+    //    bearer token without mutating process-wide env across parallel tests.
+    let ro_token = create_guest_token(
+        &paths,
+        "work-readonly-p31-guest",
+        vec!["work".to_string()],
+        TokenPermission::ReadOnly,
+        Some(7),
+    )
+    .expect("create ReadOnly guest token scoped to work");
+    let ro_bearer = format!("Bearer {}", ro_token.plaintext_token);
+
+    let master_bearer =
+        panyaforge::brain::tokens::master_token_from_env().map(|tok| format!("Bearer {tok}"));
+    let apply_master = |req: reqwest::RequestBuilder| -> reqwest::RequestBuilder {
+        if let Some(auth) = master_bearer.as_deref() {
+            req.header("Authorization", auth)
+        } else {
+            req
+        }
+    };
+
+    // 2. Bind live Axum HTTP server on 127.0.0.1:0.
+    let (addr, listener, router) =
+        bind_server(paths, 0, Arc::new(panyaforge::ui::render_live_app))
+            .await
+            .expect("bind live Axum server on 127.0.0.1:0");
+
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("build loopback client");
+
+    // 3. GET / returns 200 HTML with Studio v4 Beyond-Paper workbench markers and exact </script count == 2.
+    let html_resp = client
+        .get(format!("{base}/"))
+        .send()
+        .await
+        .expect("GET / Studio v4 HTML");
+    assert_eq!(
+        html_resp.status(),
+        StatusCode::OK,
+        "GET / must return 200 OK"
+    );
+    let html = html_resp.text().await.expect("read GET / HTML body");
+    for marker in ["bp-workbench", "bp-benchmark-panel", "PF.beyondPaper"] {
+        assert!(
+            html.contains(marker),
+            "GET / HTML missing expected Studio v4 Beyond-Paper marker {marker:?}"
+        );
+    }
+    let script_close_count = html.to_ascii_lowercase().matches("</script").count();
+    assert_eq!(
+        script_close_count, 2,
+        "GET / HTML must contain exact </script count == 2, got {script_close_count}"
+    );
+
+    // 4. Seed open blackboard entries and retrieval feedback events across "work" and "personal"
+    //    scopes as Master (1 work + 2 personal each) so summary scoping counts diverge cleanly.
+    for (scope, title, content) in [
+        (
+            "work",
+            "Work Beyond-Paper Handoff",
+            "WORK_P31_BB_MARKER active coordination note for work scope.",
+        ),
+        (
+            "personal",
+            "Personal Secret Handoff 1",
+            "PERSONAL_P31_SECRET_BB_MARKER_1 confidential personal note.",
+        ),
+        (
+            "personal",
+            "Personal Secret Handoff 2",
+            "PERSONAL_P31_SECRET_BB_MARKER_2 confidential personal note.",
+        ),
+    ] {
+        let bb_resp = apply_master(client.post(format!("{base}/api/brain/blackboard")))
+            .json(&json!({
+                "title": title,
+                "content": content,
+                "scope": scope,
+                "agent": "local-admin",
+            }))
+            .send()
+            .await
+            .expect("POST /api/brain/blackboard as Master");
+        let bb_status = bb_resp.status();
+        assert!(
+            matches!(bb_status, StatusCode::OK | StatusCode::CREATED),
+            "Master POST /api/brain/blackboard ({scope}) must succeed, got {bb_status}"
+        );
+    }
+
+    for (namespace, query, expected_answer) in [
+        (
+            "work",
+            "How does work canary rollback trigger WORK_P31_FB_MARKER?",
+            "Triggers automatically above 250ms p99 latency WORK_P31_FB_MARKER.",
+        ),
+        (
+            "personal",
+            "Where are personal keys stored PERSONAL_P31_SECRET_FB_MARKER_1?",
+            "Stored in private offline vault PERSONAL_P31_SECRET_FB_MARKER_1.",
+        ),
+        (
+            "personal",
+            "When do personal backup codes rotate PERSONAL_P31_SECRET_FB_MARKER_2?",
+            "Rotated quarterly inside private safe PERSONAL_P31_SECRET_FB_MARKER_2.",
+        ),
+    ] {
+        let fb_resp = apply_master(client.post(format!("{base}/api/bridge/feedback")))
+            .json(&json!({
+                "kind": "user_correction",
+                "query": query,
+                "namespace": namespace,
+                "expected_answer": expected_answer,
+                "bad_answer": "Unknown.",
+            }))
+            .send()
+            .await
+            .expect("POST /api/bridge/feedback as Master");
+        let fb_status = fb_resp.status();
+        assert_eq!(
+            fb_status,
+            StatusCode::OK,
+            "Master POST /api/bridge/feedback ({namespace}) must return 200 OK, got {fb_status}"
+        );
+    }
+
+    // 5. GET /api/brain/beyond-paper/summary as Master sees all counts across "work" and "personal".
+    let master_summary_resp = apply_master(client.get(format!("{base}/api/brain/beyond-paper/summary")))
+        .send()
+        .await
+        .expect("GET /api/brain/beyond-paper/summary as Master");
+    assert_eq!(
+        master_summary_resp.status(),
+        StatusCode::OK,
+        "Master GET /api/brain/beyond-paper/summary must return 200 OK"
+    );
+    let master_json: Value = master_summary_resp
+        .json()
+        .await
+        .expect("parse Master GET /api/brain/beyond-paper/summary JSON");
+    assert_eq!(
+        master_json["ok"],
+        Value::Bool(true),
+        "Master summary expected ok == true: {master_json}"
+    );
+    let master_summary = master_json["summary"]
+        .as_object()
+        .expect("Master response must include summary object");
+    assert_eq!(
+        master_summary
+            .get("blackboard_open")
+            .and_then(Value::as_u64),
+        Some(3),
+        "Master must see all 3 open blackboard entries across work+personal: {master_json}"
+    );
+    assert_eq!(
+        master_summary
+            .get("feedback_events")
+            .and_then(Value::as_u64),
+        Some(3),
+        "Master must see all 3 feedback events across work+personal: {master_json}"
+    );
+    assert!(
+        master_summary.contains_key("skills_count")
+            && master_summary.contains_key("code_impact")
+            && master_summary.contains_key("flywheel_cycles"),
+        "Master summary missing expected Beyond-Paper keys: {master_json}"
+    );
+
+    // 6. GET /api/brain/beyond-paper/summary as ReadOnly Guest scoped to ["work"] sees ONLY
+    //    scoped feedback/blackboard counts (1 each), restricted code_impact, and zero "personal" leak.
+    let guest_summary_resp = client
+        .get(format!("{base}/api/brain/beyond-paper/summary"))
+        .header("Authorization", &ro_bearer)
+        .send()
+        .await
+        .expect("GET /api/brain/beyond-paper/summary as ReadOnly guest");
+    assert_eq!(
+        guest_summary_resp.status(),
+        StatusCode::OK,
+        "ReadOnly guest GET /api/brain/beyond-paper/summary must return 200 OK"
+    );
+    let guest_json: Value = guest_summary_resp
+        .json()
+        .await
+        .expect("parse ReadOnly guest GET /api/brain/beyond-paper/summary JSON");
+    assert_eq!(
+        guest_json["ok"],
+        Value::Bool(true),
+        "ReadOnly guest summary expected ok == true: {guest_json}"
+    );
+    let guest_summary = guest_json["summary"]
+        .as_object()
+        .expect("ReadOnly guest response must include summary object");
+    assert_eq!(
+        guest_summary
+            .get("blackboard_open")
+            .and_then(Value::as_u64),
+        Some(1),
+        "ReadOnly work guest must see only 1 scoped blackboard entry (zero personal): {guest_json}"
+    );
+    assert_eq!(
+        guest_summary
+            .get("feedback_events")
+            .and_then(Value::as_u64),
+        Some(1),
+        "ReadOnly work guest must see only 1 scoped feedback event (zero personal): {guest_json}"
+    );
+    assert_eq!(
+        guest_json["summary"]["code_impact"]["restricted"],
+        Value::Bool(true),
+        "ReadOnly guest summary must restrict code_impact: {guest_json}"
+    );
+    assert_eq!(
+        guest_json["summary"]["code_impact"]["files"].as_u64(),
+        Some(0),
+        "ReadOnly guest summary must zero code_impact.files: {guest_json}"
+    );
+    let guest_serialized = guest_json.to_string();
+    assert!(
+        !guest_serialized.contains("PERSONAL_P31_SECRET")
+            && !guest_serialized.to_ascii_lowercase().contains("personal"),
+        "ReadOnly work guest summary leaked personal data: {guest_serialized}"
     );
 
     server_task.abort();

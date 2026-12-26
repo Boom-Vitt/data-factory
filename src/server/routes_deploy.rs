@@ -15,6 +15,11 @@ use super::{ApiError, AppState};
 const DEFAULT_LOG_TAIL_LINES: usize = 120;
 const MAX_LOG_TAIL_LINES: usize = 10_000;
 const MAX_SERVE_ID_LEN: usize = 128;
+pub const BEYOND_PAPER_PROXY_MODELS: [&str; 3] = [
+    "panyaforge-agentic",
+    "panyaforge-raptor",
+    "panyaforge-architect",
+];
 
 fn default_true() -> bool {
     true
@@ -137,6 +142,7 @@ async fn get_deploy_engines(State(state): State<Arc<AppState>>) -> Result<Json<V
         "recommended_order": recommended_order,
         "hardware": hw,
         "gpu_profiles": gpu_profiles_catalog(),
+        "beyond_paper_proxy_models": BEYOND_PAPER_PROXY_MODELS,
     })))
 }
 
@@ -200,6 +206,7 @@ async fn get_deploy_recommend_second_brain(
         "recommended_config": cfg,
         "plan": plan,
         "proxy_endpoint": "/v1/chat/completions",
+        "beyond_paper_proxy_models": BEYOND_PAPER_PROXY_MODELS,
     })))
 }
 
@@ -769,5 +776,31 @@ mod tests {
             custom_body["plan"]["engine"],
             custom_body["recommended_config"]["engine"]
         );
+    }
+
+    #[tokio::test]
+    async fn deploy_endpoints_advertise_beyond_paper_proxy_models() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(crate::config::StorePaths::from_root(
+            tmp.path().to_path_buf(),
+        )));
+        let expected = json!([
+            "panyaforge-agentic",
+            "panyaforge-raptor",
+            "panyaforge-architect",
+        ]);
+
+        let Json(engines_body) = get_deploy_engines(State(Arc::clone(&state)))
+            .await
+            .unwrap();
+        assert_eq!(engines_body["beyond_paper_proxy_models"], expected);
+
+        let Json(recommend_body) = get_deploy_recommend_second_brain(
+            State(state),
+            Query(RecommendSecondBrainQuery { model_path: None }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(recommend_body["beyond_paper_proxy_models"], expected);
     }
 }

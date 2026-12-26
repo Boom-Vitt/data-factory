@@ -17,7 +17,7 @@ use crate::brand;
 use crate::corpus::license_gate::{check_hf_repo_license_safety, LicenseDecision};
 use crate::hardware;
 use crate::hf;
-use crate::types::{HfDownloadRequest, HfDownloadTask};
+use crate::types::{HfDownloadRequest, HfDownloadTask, HfModelSummary};
 
 const DEFAULT_SEARCH_LIMIT: usize = 15;
 const MIN_SEARCH_LIMIT: usize = 1;
@@ -298,14 +298,41 @@ async fn catalog(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiE
     Ok(Json(json!({ "models": models })))
 }
 
+fn beyond_paper_role_for_embedding_model(model: &HfModelSummary) -> &'static str {
+    let is_reranker = model.pipeline_tag.as_deref() == Some("text-ranking")
+        || model.recommended_for.iter().any(|r| r == "reranker")
+        || model.tags.iter().any(|t| t == "reranker");
+    if is_reranker {
+        "maxsim_reranker"
+    } else {
+        "raptor_embedder"
+    }
+}
+
 async fn embeddings_catalog(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
     let paths = state.paths.clone();
     let hw = tokio::task::spawn_blocking(move || hardware::detect_hardware(&paths))
         .await
         .map_err(|err| ApiError::internal(format!("hardware detection failed: {err}")))?;
 
+    let curated = brand::curated_embedding_models();
+    let mut models = Vec::with_capacity(curated.len());
+    for model in curated {
+        let role = beyond_paper_role_for_embedding_model(&model);
+        let mut value = serde_json::to_value(&model).map_err(|err| {
+            ApiError::internal(format!("failed to serialize embedding catalog entry: {err}"))
+        })?;
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert(
+                "beyond_paper_role".to_string(),
+                Value::String(role.to_string()),
+            );
+        }
+        models.push(value);
+    }
+
     Ok(Json(json!({
-        "models": brand::curated_embedding_models(),
+        "models": models,
         "hardware_recommendation": hardware::recommend_rag_embedding_tier(&hw),
     })))
 }
@@ -835,6 +862,56 @@ mod tests {
                 .and_then(Value::as_str)
                 .is_some_and(|s| !s.is_empty())
         );
+    }
+
+    #[tokio::test]
+    async fn get_embeddings_catalog_annotates_beyond_paper_role() {
+        let (_tmp, addr, server) = spawn_hf_test_server().await;
+        let resp = reqwest::Client::new()
+            .get(format!("http://{addr}/api/hf/embeddings-catalog"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+
+        let body: Value = resp.json().await.unwrap();
+        server.abort();
+
+        let models = body
+            .get("models")
+            .and_then(Value::as_array)
+            .expect("models array should be present");
+        assert_eq!(models.len(), 4);
+
+        let roles: Vec<(&str, &str)> = models
+            .iter()
+            .map(|m| {
+                (
+                    m.get("id").and_then(Value::as_str).expect("model id"),
+                    m.get("beyond_paper_role")
+                        .and_then(Value::as_str)
+                        .expect("beyond_paper_role string"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            roles,
+            [
+                ("BAAI/bge-m3", "raptor_embedder"),
+                ("intfloat/multilingual-e5-large", "raptor_embedder"),
+                ("BAAI/bge-reranker-v2-m3", "maxsim_reranker"),
+                ("nomic-ai/nomic-embed-text-v1.5", "raptor_embedder"),
+            ]
+        );
+
+        for model in brand::curated_embedding_models() {
+            let expected = if model.pipeline_tag.as_deref() == Some("text-ranking") {
+                "maxsim_reranker"
+            } else {
+                "raptor_embedder"
+            };
+            assert_eq!(beyond_paper_role_for_embedding_model(&model), expected);
+        }
     }
 
     async fn spawn_hf_test_server() -> (

@@ -80,6 +80,8 @@
     attachments: null,
     attachmentsLoading: false,
     brainSyncBusy: false,
+    flywheelLedger: null,
+    flywheelLoading: false,
   };
 
   // --- Shared Helpers -------------------------------------------------------
@@ -364,6 +366,9 @@
       '.pfd-att-name{font-weight:700;font-size:13.5px;color:var(--ink);word-break:break-word}',
       '.pfd-att-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:12px;color:var(--dim)}',
       '.pfd-att-path{font-family:var(--font-mono);font-size:12px;background:var(--inline-code-bg);padding:2px 6px;border-radius:var(--radius-xs);word-break:break-all;display:inline-block}',
+      '.pfd-flywheel-badge{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px;padding:7px 11px;background:var(--card-alt);border:1px solid var(--line);border-radius:var(--radius-sm);font-size:12.5px;color:var(--dim)}',
+      '.pfd-flywheel-badge[hidden]{display:none}',
+      '.pfd-flywheel-badge code{font-family:var(--font-mono);font-size:11.5px;background:var(--inline-code-bg);padding:1px 5px;border-radius:var(--radius-xs)}',
       '@media (max-width:640px){.pfd-funnel-row,.pfd-tk-row{grid-template-columns:1fr}.pfd-bar-item{grid-template-columns:96px minmax(0,1fr) 72px}}',
     ].join('');
     document.head.appendChild(style);
@@ -954,6 +959,165 @@
       }
     } finally {
       state.postprocessLoading = false;
+    }
+  }
+
+  // --- Flywheel Dataset Readiness Badge -------------------------------------
+
+  function findReadyFlywheelCycle(entries) {
+    if (!Array.isArray(entries)) return null;
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i];
+      if (!entry || typeof entry !== 'object' || entry.dry_run) continue;
+      const triplets = Math.max(0, Number(entry.triplets_mined) || 0);
+      const dpoPairs = Math.max(0, Number(entry.dpo_pairs_mined) || 0);
+      if (triplets > 0 || dpoPairs > 0) {
+        return entry;
+      }
+    }
+    return null;
+  }
+
+  function ensureFlywheelBadgeEl(target) {
+    if (target != null) {
+      const node = typeof target === 'string' ? document.getElementById(target) : target;
+      if (!node || node.nodeType !== 1) return null;
+      if (node.id === 'pf-data-flywheel-badge' || node.hasAttribute('data-pf-flywheel-badge')) {
+        return node;
+      }
+      let child = node.querySelector('[data-pf-flywheel-badge]');
+      if (!child) {
+        child = document.createElement('div');
+        child.className = 'pfd-flywheel-badge';
+        child.setAttribute('data-pf-flywheel-badge', '1');
+        child.setAttribute('role', 'status');
+        child.setAttribute('aria-live', 'polite');
+        child.hidden = true;
+        node.appendChild(child);
+      }
+      return child;
+    }
+
+    const existing = document.getElementById('pf-data-flywheel-badge');
+    if (existing) return existing;
+
+    const host =
+      document.querySelector('#tab-postprocess .section-head') ||
+      document.getElementById('tab-postprocess') ||
+      document.querySelector('#tab-preprocess .section-head');
+    if (!host) return null;
+
+    const el = document.createElement('div');
+    el.id = 'pf-data-flywheel-badge';
+    el.className = 'pfd-flywheel-badge';
+    el.setAttribute('data-pf-flywheel-badge', '1');
+    el.setAttribute('role', 'status');
+    el.setAttribute('aria-live', 'polite');
+    el.hidden = true;
+    host.appendChild(el);
+    return el;
+  }
+
+  function renderFlywheelBadge(entries, target) {
+    const el = ensureFlywheelBadgeEl(target);
+    if (!el) return null;
+
+    const ready = findReadyFlywheelCycle(entries);
+    if (!ready) {
+      el.innerHTML = '';
+      el.hidden = true;
+      return null;
+    }
+
+    const escText = typeof PF.esc === 'function'
+      ? (val) => PF.esc(val == null ? '' : String(val))
+      : esc;
+
+    const triplets = Math.max(0, Number(ready.triplets_mined) || 0);
+    const dpoPairs = Math.max(0, Number(ready.dpo_pairs_mined) || 0);
+    const sftSamples = Math.max(0, Number(ready.sft_samples_mined) || 0);
+    const gatePassed = ready.regression_gate_passed !== false;
+    const pillCls = gatePassed ? 'pill pill-ok' : 'pill pill-warn';
+    const badgeTitle = gatePassed
+      ? tr('Flywheel Datasets Ready', 'ชุดข้อมูล Flywheel พร้อมไฟน์จูน')
+      : tr('Flywheel Mined (Gate Hold)', 'ขุดข้อมูล Flywheel แล้ว (รอผ่านเกณฑ์)');
+    const statusNote = gatePassed
+      ? tr('ready for fine-tuning', 'พร้อมสำหรับไฟน์จูน')
+      : tr('mined datasets awaiting gate review', 'ขุดชุดข้อมูลแล้ว รอตรวจสอบเกณฑ์');
+
+    const parts = [];
+    if (triplets > 0) {
+      parts.push(
+        fmtInt(triplets) +
+          ' ' +
+          tr('hard-negative triplets', 'triplets เชิงลบยาก')
+      );
+    }
+    if (dpoPairs > 0) {
+      parts.push(fmtInt(dpoPairs) + ' ' + tr('DPO pairs', 'คู่ข้อมูล DPO'));
+    }
+    if (sftSamples > 0) {
+      parts.push(fmtInt(sftSamples) + ' SFT');
+    }
+
+    const metaBits = [];
+    if (ready.cycle_id) {
+      metaBits.push('<code>' + escText(ready.cycle_id) + '</code>');
+    }
+    if (ready.namespace) {
+      metaBits.push(
+        '<span>' +
+          escText(tr('ns:', 'เนมสเปซ:')) +
+          ' <code>' +
+          escText(ready.namespace) +
+          '</code></span>'
+      );
+    }
+    if (ready.timestamp) {
+      metaBits.push('<span>' + escText(fmtTime(ready.timestamp)) + '</span>');
+    }
+
+    el.innerHTML =
+      '<span class="' +
+      escText(pillCls) +
+      '">' +
+      escText(badgeTitle) +
+      '</span>' +
+      '<span>' +
+      escText(parts.join(' · ')) +
+      ' — ' +
+      escText(statusNote) +
+      '</span>' +
+      metaBits.join('');
+    el.hidden = false;
+    return ready;
+  }
+
+  async function refreshFlywheelBadge(target) {
+    if (!isLiveMode()) {
+      renderFlywheelBadge(null, target);
+      return null;
+    }
+    if (state.flywheelLoading) {
+      return findReadyFlywheelCycle(state.flywheelLedger);
+    }
+    state.flywheelLoading = true;
+    try {
+      const data = await api('/api/bridge/flywheel/ledger');
+      const entries =
+        data && Array.isArray(data.entries)
+          ? data.entries
+          : Array.isArray(data)
+            ? data
+            : [];
+      state.flywheelLedger = entries;
+      return renderFlywheelBadge(entries, target);
+    } catch (_err) {
+      state.flywheelLedger = null;
+      renderFlywheelBadge(null, target);
+      return null;
+    } finally {
+      state.flywheelLoading = false;
     }
   }
 
@@ -1819,6 +1983,7 @@
         renderEvalReport(null);
       }
       loadPostprocessReport(true);
+      refreshFlywheelBadge();
     } else if (tabId === 'tab-explore') {
       if (state.attachments === null) renderMediaAttachments([]);
       loadMediaAttachments(true);
@@ -2004,6 +2169,7 @@
       if (state.searchHits !== null) renderSearchResults(state.searchQuery, state.searchHits);
       if (state.ingestResult) renderIngestStatus(state.ingestResult);
       if (state.attachments !== null) renderMediaAttachments(state.attachments);
+      if (state.flywheelLedger !== null) renderFlywheelBadge(state.flywheelLedger);
     };
     window.addEventListener('pf:langchange', handleLangChange);
     document.addEventListener('pf:langchange', handleLangChange);
@@ -2015,7 +2181,10 @@
       const postTab = document.getElementById('tab-postprocess');
       const expTab = document.getElementById('tab-explore');
       if (preTab && preTab.classList.contains('active')) loadPreprocessReport(true);
-      if (postTab && postTab.classList.contains('active')) loadPostprocessReport(true);
+      if (postTab && postTab.classList.contains('active')) {
+        loadPostprocessReport(true);
+        refreshFlywheelBadge();
+      }
       if (expTab && expTab.classList.contains('active')) loadMediaAttachments(true);
     };
     window.addEventListener('pf:livemode', handleLiveChange);
@@ -2039,6 +2208,7 @@
     const postTab = document.getElementById('tab-postprocess');
     if (postTab && postTab.classList.contains('active')) {
       loadPostprocessReport(true);
+      refreshFlywheelBadge();
     }
     const expTab = document.getElementById('tab-explore');
     if ((expTab && expTab.classList.contains('active')) || document.getElementById('media-attachments-list')) {
@@ -2059,6 +2229,9 @@
   PF.runExploreSearch = runExploreSearch;
   PF.loadMediaAttachments = loadMediaAttachments;
   PF.captureMediaAttachment = captureMediaAttachment;
+  PF.data = Object.assign(PF.data || {}, {
+    refreshFlywheelBadge,
+  });
 
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init);

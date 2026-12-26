@@ -1833,6 +1833,245 @@
     );
   }
 
+  // --- 10. Governance Recommendation Cards, Status Pills & Workbench Hints --
+
+  const GOVERNANCE_STATUS_META = {
+    ready: {
+      cls: 'pill pill-ok',
+      en: 'Ready',
+      th: 'พร้อมใช้งาน',
+    },
+    prep: {
+      cls: 'pill pill-warn',
+      en: 'Review / Prep',
+      th: 'รอตรวจสอบ',
+    },
+    action_needed: {
+      cls: 'pill pill-bad',
+      en: 'Action Needed',
+      th: 'ต้องดำเนินการ',
+    },
+    recommended: {
+      cls: 'pill pill-accent',
+      en: 'Recommended',
+      th: 'แนะนำ',
+    },
+    missing: {
+      cls: 'pill pill-bad',
+      en: 'Action Needed',
+      th: 'ต้องดำเนินการ',
+    },
+  };
+
+  const GOVERNANCE_WORKBENCH_HINTS = {
+    code_impact_index: {
+      hash: '#bp-workbench',
+      panelId: 'bp-code-impact-panel',
+      en: 'Open Code Impact in Beyond-Paper Workbench',
+      th: 'เปิด Code Impact ในเวิร์กเบนช์ Beyond-Paper',
+    },
+    flywheel_readiness: {
+      hash: '#bp-workbench',
+      panelId: 'bp-benchmark-panel',
+      en: 'Open Retrieval Flywheel in Beyond-Paper Workbench',
+      th: 'เปิด Retrieval Flywheel ในเวิร์กเบนช์ Beyond-Paper',
+    },
+    benchmark_baseline: {
+      hash: '#bp-workbench',
+      panelId: 'bp-benchmark-panel',
+      en: 'Open 6-Arch Benchmark in Beyond-Paper Workbench',
+      th: 'เปิดสนามทดสอบ 6 สถาปัตยกรรมในเวิร์กเบนช์ Beyond-Paper',
+    },
+    raptor_summary_tree: {
+      hash: '#bp-workbench',
+      panelId: 'bp-agentic-panel',
+      en: 'Open RAPTOR Tree in Beyond-Paper Workbench',
+      th: 'เปิดพีระมิด RAPTOR ในเวิร์กเบนช์ Beyond-Paper',
+    },
+  };
+
+  let enhancingFtPanel = false;
+  let ftPanelObserver = null;
+
+  function governanceStatusPillHtml(status) {
+    const key = String(status || '').trim().toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(GOVERNANCE_STATUS_META, key)) {
+      const meta = GOVERNANCE_STATUS_META[key];
+      return (
+        '<span class="' +
+        esc(meta.cls) +
+        '" data-gov-status="' +
+        esc(key) +
+        '">' +
+        esc(tr(meta.en, meta.th)) +
+        '</span>'
+      );
+    }
+    return '<span class="pill pill-dim">' + esc(status || tr('Info', 'ข้อมูล')) + '</span>';
+  }
+
+  function governanceWorkbenchHintHtml(cardId) {
+    const id = String(cardId || '').trim();
+    if (!id || !Object.prototype.hasOwnProperty.call(GOVERNANCE_WORKBENCH_HINTS, id)) {
+      return '';
+    }
+    const hint = GOVERNANCE_WORKBENCH_HINTS[id];
+    return (
+      '<a href="' +
+      esc(hint.hash) +
+      '" class="btn btn-secondary btn-sm gov-workbench-hint" data-gov-action="scroll-bp-workbench" data-bp-card="' +
+      esc(id) +
+      '" data-bp-panel="' +
+      esc(hint.panelId) +
+      '">' +
+      esc(tr(hint.en, hint.th)) +
+      ' &rarr;</a>'
+    );
+  }
+
+  function scrollToBpWorkbench(panelId) {
+    if (typeof PF.switchTab === 'function') {
+      try {
+        PF.switchTab('tab-brain');
+      } catch (_err) {
+        // Ignore tab switch errors and still attempt scrolling.
+      }
+    }
+    const doScroll = () => {
+      const normalized = panelId ? String(panelId).replace(/^#/, '') : '';
+      const target = (normalized && byId(normalized)) || byId('bp-workbench');
+      if (target && typeof target.scrollIntoView === 'function') {
+        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    };
+    if (typeof global.requestAnimationFrame === 'function') {
+      global.requestAnimationFrame(doScroll);
+    } else {
+      doScroll();
+    }
+  }
+
+  function renderGovernanceRecommendationCard(item) {
+    if (!item || typeof item !== 'object') return '';
+    const cardId = String(item.id || '').trim();
+    const title = isThai()
+      ? item.title_th || item.title_en || item.title || cardId || tr('Governance Item', 'รายการธรรมาภิบาล')
+      : item.title_en || item.title_th || item.title || cardId || tr('Governance Item', 'รายการธรรมาภิบาล');
+    const what = isThai()
+      ? item.what_th || item.what_en || item.description || ''
+      : item.what_en || item.what_th || item.description || '';
+    const next = isThai()
+      ? item.next_th || item.next_en || item.action || ''
+      : item.next_en || item.next_th || item.action || '';
+    const category = item.category || 'governance';
+    const statusPill = governanceStatusPillHtml(item.status);
+    const workbenchHint = governanceWorkbenchHintHtml(cardId);
+
+    const metricTags = [];
+    if (item.metrics && typeof item.metrics === 'object') {
+      const keys = Object.keys(item.metrics);
+      for (let i = 0; i < keys.length; i += 1) {
+        const key = keys[i];
+        const val = item.metrics[key];
+        if (typeof val === 'number' || typeof val === 'boolean' || (typeof val === 'string' && val)) {
+          metricTags.push('<span class="mini-tag">' + esc(key + ': ' + String(val)) + '</span>');
+        }
+      }
+    }
+
+    return (
+      '<div class="gov-item" data-gov-card-id="' +
+      esc(cardId) +
+      '">' +
+      '<div class="gov-item-head">' +
+      '<div>' +
+      '<strong>' +
+      esc(title) +
+      '</strong>' +
+      (cardId ? ' <span class="mini-tag">' + esc(cardId) + '</span>' : '') +
+      '</div>' +
+      '<div class="token-meta-row">' +
+      '<span class="pill pill-accent">' +
+      esc(category) +
+      '</span>' +
+      statusPill +
+      '</div>' +
+      '</div>' +
+      (what ? '<div>' + esc(what) + '</div>' : '') +
+      (next
+        ? '<div class="token-meta-row"><span><strong>' +
+          esc(tr('Next action:', 'ขั้นตอนถัดไป:')) +
+          '</strong> ' +
+          esc(next) +
+          '</span></div>'
+        : '') +
+      (metricTags.length > 0
+        ? '<div class="token-meta-row">' + metricTags.join(' ') + '</div>'
+        : '') +
+      (workbenchHint ? '<div class="gov-actions mt-sm">' + workbenchHint + '</div>' : '') +
+      '</div>'
+    );
+  }
+
+  function enhanceFinetuneGovernancePanel(panel) {
+    if (!panel || enhancingFtPanel) return;
+    enhancingFtPanel = true;
+    try {
+      const pills = panel.querySelectorAll('.pill');
+      for (let i = 0; i < pills.length; i += 1) {
+        const pill = pills[i];
+        const existingKey = pill.getAttribute('data-gov-status');
+        const rawKey = existingKey || String(pill.textContent || '').trim().toLowerCase();
+        if (
+          (rawKey === 'action_needed' ||
+            rawKey === 'recommended' ||
+            (existingKey && Object.prototype.hasOwnProperty.call(GOVERNANCE_STATUS_META, existingKey))) &&
+          Object.prototype.hasOwnProperty.call(GOVERNANCE_STATUS_META, rawKey)
+        ) {
+          const meta = GOVERNANCE_STATUS_META[rawKey];
+          pill.className = meta.cls;
+          pill.setAttribute('data-gov-status', rawKey);
+          pill.textContent = tr(meta.en, meta.th);
+        }
+      }
+
+      const cards = panel.querySelectorAll('.card');
+      for (let i = 0; i < cards.length; i += 1) {
+        const card = cards[i];
+        const idTag = card.querySelector('.card-head .mini-tag');
+        const cardId = idTag ? String(idTag.textContent || '').trim() : '';
+        if (!cardId || !Object.prototype.hasOwnProperty.call(GOVERNANCE_WORKBENCH_HINTS, cardId)) {
+          continue;
+        }
+        const hint = GOVERNANCE_WORKBENCH_HINTS[cardId];
+        const existingHint = card.querySelector('[data-gov-action="scroll-bp-workbench"]');
+        if (existingHint) {
+          existingHint.textContent = tr(hint.en, hint.th) + ' \u2192';
+        } else {
+          const row = document.createElement('div');
+          row.className = 'gov-actions mt-sm';
+          row.innerHTML = governanceWorkbenchHintHtml(cardId);
+          card.appendChild(row);
+        }
+      }
+    } finally {
+      enhancingFtPanel = false;
+    }
+  }
+
+  function observeFinetuneGovernancePanel() {
+    const panel = byId('ft-governance-panel');
+    if (!panel) return;
+    enhanceFinetuneGovernancePanel(panel);
+    if (ftPanelObserver || typeof global.MutationObserver !== 'function') return;
+    ftPanelObserver = new global.MutationObserver(() => {
+      if (!enhancingFtPanel) {
+        enhanceFinetuneGovernancePanel(panel);
+      }
+    });
+    ftPanelObserver.observe(panel, { childList: true, subtree: true });
+  }
+
   // --- Event Wiring & Lifecycle ---------------------------------------------
 
   function bindClick(id, handler) {
@@ -1969,6 +2208,20 @@
     bindEnter('corpus-lic-license', runLicenseCheck);
     bindEnter('corpus-lic-notes', runLicenseCheck);
 
+    // Governance recommendation cards: status pills & #bp-workbench scroll hints
+    observeFinetuneGovernancePanel();
+    if (typeof document !== 'undefined') {
+      document.addEventListener('click', (evt) => {
+        const target =
+          evt.target && evt.target.closest
+            ? evt.target.closest('[data-gov-action="scroll-bp-workbench"]')
+            : null;
+        if (!target) return;
+        evt.preventDefault();
+        scrollToBpWorkbench(target.getAttribute('data-bp-panel') || 'bp-workbench');
+      });
+    }
+
     // Tab, live-mode & language listeners
     if (typeof PF.onTab === 'function') {
       PF.onTab('tab-brain', () => {
@@ -2006,6 +2259,7 @@
       renderCorpusOverview();
       if (state.corpusCatalog) renderCorpusResults();
       if (state.licenseDecision) renderLicenseResult();
+      enhanceFinetuneGovernancePanel(byId('ft-governance-panel'));
     };
     global.addEventListener('pf:langchange', handleLangChange);
     document.addEventListener('pf:langchange', handleLangChange);
@@ -2052,6 +2306,11 @@
     loadExcluded,
     loadTokens,
     loadCorpusOverview,
+    governanceStatusPillHtml,
+    governanceWorkbenchHintHtml,
+    renderGovernanceRecommendationCard,
+    scrollToBpWorkbench,
+    enhanceFinetuneGovernancePanel,
   };
 
   if (typeof document !== 'undefined') {
