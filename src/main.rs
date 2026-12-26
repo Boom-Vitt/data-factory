@@ -1853,10 +1853,10 @@ fn doctor_beyond_paper_json(paths: &StorePaths) -> serde_json::Value {
         |(winner, score, _)| (Some(winner), Some(score)),
     );
     let workflows_mined =
-        panyaforge::brain::workflows::mine_recurring_workflows_scoped(paths, None, 2, 20, None)
+        panyaforge::brain::workflows::mine_recurring_workflows_scoped(paths, None, 2, 100, None)
             .map_or(0, |r| r.workflows.len());
     let (total_gaps, high_sev) =
-        panyaforge::brain::workflows::detect_knowledge_gaps_scoped(paths, None, 20, None)
+        panyaforge::brain::workflows::detect_knowledge_gaps_scoped(paths, None, 100, None)
             .map_or((0, 0), |r| (r.total_gaps, r.high_severity_count));
 
     json!({

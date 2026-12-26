@@ -9,7 +9,7 @@
 //! - Plaintext secrets are returned once upon creation and never persisted; `tokens.json` stores
 //!   only SHA-256 hashes and a short display prefix with `0o600` permissions on Unix.
 
-use crate::config::{atomic_write, StorePaths};
+use crate::config::StorePaths;
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
@@ -46,6 +46,14 @@ struct AuthFailureBucket {
 }
 
 static AUTH_FAILURE_BUCKETS: OnceLock<Mutex<HashMap<String, AuthFailureBucket>>> = OnceLock::new();
+static TOKEN_STORE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn lock_token_store() -> MutexGuard<'static, ()> {
+    TOKEN_STORE_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Minimum guest token TTL in days when an expiry is requested.
 pub const MIN_TTL_DAYS: u32 = 1;
@@ -183,6 +191,7 @@ pub fn create_guest_token(
     let now = Utc::now();
     let expires_at = compute_expiry(now, ttl_days)?;
 
+    let _store_guard = lock_token_store();
     let mut records = load_token_records(paths)?;
     let created = mint_guest_token(
         &records,
@@ -201,6 +210,7 @@ pub fn create_guest_token(
 
 /// List all persisted guest token records (hashed metadata only; never plaintext secrets).
 pub fn list_guest_tokens(paths: &StorePaths) -> Result<Vec<GuestTokenRecord>> {
+    let _store_guard = lock_token_store();
     load_token_records(paths)
 }
 
@@ -208,6 +218,7 @@ pub fn list_guest_tokens(paths: &StorePaths) -> Result<Vec<GuestTokenRecord>> {
 ///
 /// Returns `0` when `<store>/brain/tokens.json` is missing, unreadable, or corrupt.
 pub fn active_guest_tokens_count(paths: &StorePaths) -> usize {
+    let _store_guard = lock_token_store();
     let Ok(records) = load_token_records(paths) else {
         return 0;
     };
@@ -228,6 +239,7 @@ pub fn record_token_usage(paths: &StorePaths, token_id: &str) -> Result<bool> {
         return Ok(false);
     }
 
+    let _store_guard = lock_token_store();
     let mut records = load_token_records(paths)?;
     let Some(rec) = records
         .iter_mut()
@@ -253,6 +265,7 @@ pub fn rotate_guest_token(paths: &StorePaths, id_or_label: &str) -> Result<Creat
         bail!("token id or label must not be empty");
     }
 
+    let _store_guard = lock_token_store();
     let mut records = load_token_records(paths)?;
     let now = Utc::now();
 
@@ -324,6 +337,7 @@ pub fn revoke_guest_token(paths: &StorePaths, id_or_label: &str) -> Result<bool>
         return Ok(false);
     }
 
+    let _store_guard = lock_token_store();
     let mut records = load_token_records(paths)?;
     if records.is_empty() {
         return Ok(false);
@@ -393,9 +407,10 @@ pub fn clear_auth_rate_limit_for_tests() {
 /// - When a master token is configured or `require_auth` is `true`, a valid `Bearer` token
 ///   is required; master token is checked first in constant time, followed by a constant-time
 ///   SHA-256 scan over persisted guest tokens (rejecting revoked or expired tokens).
-/// - When no master token is configured and `require_auth` is `false`, an absent/empty
-///   `Authorization` header resolves to [`AuthContext::LocalOpen`], while a provided
-///   `Authorization` header is still authenticated so guest tokens work on localhost.
+/// - When no master token is configured and `require_auth` is `false`, an absent (`None`)
+///   `Authorization` header resolves to [`AuthContext::LocalOpen`], while any provided
+///   `Authorization` header (including empty/whitespace-only) is strictly validated so
+///   guest tokens work on localhost and malformed headers never downgrade to `LocalOpen`.
 pub fn authenticate_request(
     paths: &StorePaths,
     auth_header: Option<&str>,
@@ -545,11 +560,6 @@ fn record_auth_failure(bucket_key: &str) {
     );
 }
 
-fn clear_auth_failure_bucket(bucket_key: &str) {
-    let mut map = lock_auth_failure_store();
-    map.remove(bucket_key);
-}
-
 fn authenticate_request_with_master(
     paths: &StorePaths,
     auth_header: Option<&str>,
@@ -559,93 +569,103 @@ fn authenticate_request_with_master(
     let master = master_token.map(str::trim).filter(|s| !s.is_empty());
     let auth_required = master.is_some() || require_auth;
 
-    let raw_header = auth_header.map(str::trim).filter(|s| !s.is_empty());
-    let Some(header_val) = raw_header else {
+    let Some(raw_header) = auth_header else {
         if auth_required {
             bail!("authentication required: missing Authorization Bearer token");
         }
         return Ok(AuthContext::LocalOpen);
     };
 
+    let header_val = raw_header.trim();
+    if header_val.is_empty() {
+        bail!("invalid Authorization header: missing Bearer token");
+    }
+
     let Some(presented) = extract_bearer_token(Some(header_val)) else {
         bail!("invalid Authorization header: expected Bearer token");
     };
 
-    let bucket_key = auth_failure_bucket_key(presented);
-    if is_auth_rate_limited(&bucket_key) {
-        bail!(
-            "authentication rate limit exceeded: too many failed attempts for token prefix; retry after {AUTH_FAILURE_WINDOW_SECS}s"
-        );
-    }
-
+    // Check active master token before prefix rate limiting so invalid guesses sharing a
+    // 12-character prefix cannot DoS legitimate callers.
     if let Some(expected_master) = master {
         if constant_time_eq(presented.as_bytes(), expected_master.as_bytes()) {
-            clear_auth_failure_bucket(&bucket_key);
             return Ok(AuthContext::Master);
         }
     }
 
     let presented_sha256 = sha256_hex(presented);
-    let mut records = load_token_records(paths)?;
+    let auth_outcome: std::result::Result<AuthContext, String> = {
+        let _store_guard = lock_token_store();
+        let mut records = load_token_records(paths)?;
 
-    // Scan all stored hashes without short-circuiting so match position does not leak via timing.
-    let mut matched_idx: Option<usize> = None;
-    for (idx, rec) in records.iter().enumerate() {
-        if constant_time_eq(rec.token_sha256.as_bytes(), presented_sha256.as_bytes())
-            && matched_idx.is_none()
-        {
-            matched_idx = Some(idx);
+        // Scan all stored hashes without short-circuiting so match position does not leak via timing.
+        let mut matched_idx: Option<usize> = None;
+        for (idx, rec) in records.iter().enumerate() {
+            if constant_time_eq(rec.token_sha256.as_bytes(), presented_sha256.as_bytes())
+                && matched_idx.is_none()
+            {
+                matched_idx = Some(idx);
+            }
+        }
+
+        match matched_idx {
+            None => Err("invalid bearer token".to_string()),
+            Some(idx) => {
+                let now = Utc::now();
+                let validation: std::result::Result<Vec<String>, String> = {
+                    let rec = &records[idx];
+                    if rec.revoked {
+                        Err("guest token has been revoked".to_string())
+                    } else if let Some(raw_expiry) = rec.expires_at.as_deref() {
+                        match parse_timestamp(raw_expiry) {
+                            None => {
+                                Err("guest token has invalid expiration timestamp".to_string())
+                            }
+                            Some(exp_dt) if exp_dt <= now => {
+                                Err("guest token has expired".to_string())
+                            }
+                            Some(_) => validate_and_normalize_scopes(&rec.scopes)
+                                .map_err(|err| format!("guest token has no valid scopes: {err}")),
+                        }
+                    } else {
+                        validate_and_normalize_scopes(&rec.scopes)
+                            .map_err(|err| format!("guest token has no valid scopes: {err}"))
+                    }
+                };
+
+                match validation {
+                    Ok(validated_scopes) => {
+                        let rec = &mut records[idx];
+                        rec.last_used_at = Some(now.to_rfc3339());
+                        let ctx = AuthContext::Guest {
+                            token_id: rec.id.clone(),
+                            label: rec.label.clone(),
+                            scopes: validated_scopes,
+                            permission: rec.permission,
+                        };
+                        // Best-effort persistence of `last_used_at` so read-only mounts never break valid auth.
+                        let _ = save_token_records(paths, &records);
+                        Ok(ctx)
+                    }
+                    Err(reason) => Err(reason),
+                }
+            }
+        }
+    };
+
+    match auth_outcome {
+        Ok(ctx) => Ok(ctx),
+        Err(reason) => {
+            let bucket_key = auth_failure_bucket_key(presented);
+            if is_auth_rate_limited(&bucket_key) {
+                bail!(
+                    "authentication rate limit exceeded: too many failed attempts for token prefix; retry after {AUTH_FAILURE_WINDOW_SECS}s"
+                );
+            }
+            record_auth_failure(&bucket_key);
+            bail!("{reason}");
         }
     }
-
-    let Some(idx) = matched_idx else {
-        record_auth_failure(&bucket_key);
-        bail!("invalid bearer token");
-    };
-
-    let now = Utc::now();
-    let validated_scopes = {
-        let rec = &records[idx];
-        if rec.revoked {
-            record_auth_failure(&bucket_key);
-            bail!("guest token has been revoked");
-        }
-        if let Some(raw_expiry) = rec.expires_at.as_deref() {
-            let Some(exp_dt) = parse_timestamp(raw_expiry) else {
-                record_auth_failure(&bucket_key);
-                bail!("guest token has invalid expiration timestamp");
-            };
-            if exp_dt <= now {
-                record_auth_failure(&bucket_key);
-                bail!("guest token has expired");
-            }
-        }
-        match validate_and_normalize_scopes(&rec.scopes) {
-            Ok(scopes) => scopes,
-            Err(err) => {
-                record_auth_failure(&bucket_key);
-                bail!("guest token has no valid scopes: {err}");
-            }
-        }
-    };
-
-    clear_auth_failure_bucket(&bucket_key);
-
-    let ctx = {
-        let rec = &mut records[idx];
-        rec.last_used_at = Some(now.to_rfc3339());
-        AuthContext::Guest {
-            token_id: rec.id.clone(),
-            label: rec.label.clone(),
-            scopes: validated_scopes,
-            permission: rec.permission,
-        }
-    };
-
-    // Best-effort persistence of `last_used_at` so read-only mounts never break valid auth.
-    let _ = save_token_records(paths, &records);
-
-    Ok(ctx)
 }
 
 fn master_token_from_lookup<F>(lookup: F) -> Option<String>
@@ -880,23 +900,82 @@ fn save_token_records(paths: &StorePaths, records: &[GuestTokenRecord]) -> Resul
     let path = tokens_file(paths);
     let json =
         serde_json::to_string_pretty(records).context("failed to serialize guest token store")?;
-    atomic_write(&path, json.as_bytes())
+    atomic_write_restricted(&path, json.as_bytes())
         .with_context(|| format!("failed to persist guest token store {}", path.display()))?;
-    set_restrictive_permissions(&path)?;
     Ok(())
 }
 
 #[cfg(unix)]
-fn set_restrictive_permissions(path: &Path) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let perms = std::fs::Permissions::from_mode(0o600);
-    std::fs::set_permissions(path, perms)
-        .with_context(|| format!("failed to set 0600 permissions on {}", path.display()))
+fn atomic_write_restricted(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::fs::{OpenOptions, Permissions};
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create parent dir {}", parent.display()))?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(TOKENS_FILE_NAME);
+    let tmp_name = format!(".{}.{}.tmp", file_name, Uuid::new_v4().simple());
+    let tmp_path = path.with_file_name(tmp_name);
+
+    let mut file = match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp_path)
+    {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp_path)
+            .with_context(|| format!("failed to open temp file {}", tmp_path.display()))?,
+        Err(err) => {
+            return Err(err)
+                .with_context(|| format!("failed to create temp file {}", tmp_path.display()));
+        }
+    };
+
+    if let Err(err) = file
+        .set_permissions(Permissions::from_mode(0o600))
+        .with_context(|| format!("failed to set 0600 permissions on {}", tmp_path.display()))
+        .and_then(|()| {
+            file.write_all(bytes)
+                .with_context(|| format!("failed to write temp file {}", tmp_path.display()))
+        })
+        .and_then(|()| {
+            file.sync_all()
+                .with_context(|| format!("failed to sync temp file {}", tmp_path.display()))
+        })
+    {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    drop(file);
+
+    if let Err(err) = std::fs::rename(&tmp_path, path).with_context(|| {
+        format!(
+            "failed to rename {} -> {}",
+            tmp_path.display(),
+            path.display()
+        )
+    }) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    Ok(())
 }
 
 #[cfg(not(unix))]
-fn set_restrictive_permissions(_path: &Path) -> Result<()> {
-    Ok(())
+fn atomic_write_restricted(path: &Path, bytes: &[u8]) -> Result<()> {
+    crate::config::atomic_write(path, bytes)
 }
 
 #[cfg(test)]
@@ -1923,6 +2002,7 @@ mod tests {
 
     #[test]
     fn test_token_auth_brute_force_rate_limit_blocks_repeated_invalid_guesses() {
+        let _rl_guard = RATE_LIMIT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (_dir, paths) = test_paths();
 
         let valid_tok = create_guest_token(
@@ -2270,5 +2350,64 @@ mod tests {
         let cross_thai = narrow_scopes(Some("ส่วนตัว"), Some(&allowed))
             .expect_err("out-of-allowlist Thai scope must be rejected");
         assert!(cross_thai.to_string().contains("forbidden scope"));
+    }
+
+    static RATE_LIMIT_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn test_phase40_empty_auth_header_and_prefix_dos_hardening() {
+        let _rl_guard = RATE_LIMIT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (_dir, paths) = test_paths();
+
+        // Empty / whitespace-only Authorization header must fail closed even when !auth_required.
+        assert!(authenticate_request_with_master(&paths, Some(""), false, None).is_err());
+        assert!(authenticate_request_with_master(&paths, Some("   \t "), false, None).is_err());
+        assert_eq!(
+            authenticate_request_with_master(&paths, None, false, None).expect("absent -> LocalOpen"),
+            AuthContext::LocalOpen
+        );
+
+        // Flooding invalid guesses sharing a valid token's 12-char prefix rate-limits guesses
+        // without locking out the valid active guest or master token.
+        let guest = create_guest_token(
+            &paths,
+            "Prefix DoS Target",
+            vec!["work".to_string()],
+            TokenPermission::ReadOnly,
+            None,
+        )
+        .expect("create guest token");
+        let shared_prefix = auth_failure_bucket_key(&guest.plaintext_token);
+
+        for attempt in 0..=AUTH_FAILURE_LIMIT {
+            let guess = format!("Bearer {shared_prefix}_invalid_{attempt:04}");
+            let err = authenticate_request_with_master(&paths, Some(&guess), true, None)
+                .expect_err("invalid guess must fail");
+            if attempt == AUTH_FAILURE_LIMIT {
+                assert!(
+                    err.to_string().contains("rate limit"),
+                    "expected rate limit on guess {}, got: {err}",
+                    attempt + 1
+                );
+            }
+        }
+
+        let valid_guest_hdr = format!("Bearer {}", guest.plaintext_token);
+        let ctx = authenticate_request_with_master(&paths, Some(&valid_guest_hdr), true, None)
+            .expect("valid active guest token must not be DoS'd by prefix rate limit");
+        assert!(matches!(ctx, AuthContext::Guest { .. }));
+
+        let master_secret = format!("{shared_prefix}_real_master_secret");
+        let master_hdr = format!("Bearer {master_secret}");
+        let master_ctx = authenticate_request_with_master(
+            &paths,
+            Some(&master_hdr),
+            true,
+            Some(&master_secret),
+        )
+        .expect("valid master token must not be DoS'd by prefix rate limit");
+        assert_eq!(master_ctx, AuthContext::Master);
+
+        clear_auth_rate_limit_for_tests();
     }
 }

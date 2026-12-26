@@ -491,11 +491,14 @@ fn is_thai_word_char(ch: char) -> bool {
     is_thai_char(ch) && !is_thai_punct(ch)
 }
 
-/// Thai non-spacing combining vowels, tone marks, and diacritics (`Mn`) that must stay
-/// bound to their base consonant and never be split across n-gram boundaries.
+/// Thai non-spacing combining vowels, tone marks, diacritics (`Mn`), and SARA AM (`\u{0E33}`)
+/// that must stay bound to their base consonant and never be split across n-gram boundaries.
 #[inline]
 fn is_thai_combining(ch: char) -> bool {
-    matches!(ch, '\u{0E31}' | '\u{0E34}'..='\u{0E3A}' | '\u{0E47}'..='\u{0E4E}')
+    matches!(
+        ch,
+        '\u{0E31}' | '\u{0E33}'..='\u{0E3A}' | '\u{0E47}'..='\u{0E4E}'
+    )
 }
 
 /// Thai tone marks (`\u{0E48}`..=`\u{0E4B}`) that may appear between decomposed
@@ -2023,8 +2026,14 @@ mod tests {
 
         // Decomposed Sara Am with tone marks (both ordering variants) equals composed `น้ำ`.
         let composed = tokenize("น้ำ");
+        assert_eq!(composed, vec!["น้ำ"]);
         assert_eq!(tokenize("น\u{0E49}\u{0E4D}\u{0E32}"), composed);
         assert_eq!(tokenize("น\u{0E4D}\u{0E49}\u{0E32}"), composed);
+        assert_eq!(
+            thai_grapheme_clusters(&"น้ำ".chars().collect::<Vec<_>>()),
+            vec!["น้ำ"]
+        );
+        assert_eq!(tokenize("น้ำใส"), vec!["น้ำใส", "น้ำใ", "ใส"]);
 
         // Invisible character between Nikhahit and Sara Aa still normalizes cleanly.
         assert_eq!(tokenize("ความจ\u{0E4D}\u{200B}\u{0E32}"), tokenize("ความจำ"));

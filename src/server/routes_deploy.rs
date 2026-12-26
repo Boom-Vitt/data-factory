@@ -1,8 +1,9 @@
+use crate::brain::tokens::AuthContext;
 use crate::deploy;
 use crate::deploy::runner::ServeManager;
 use crate::hardware;
 use crate::types::{DeployArtifactPlan, DeployConfig, ServeProcessInfo};
-use axum::extract::{Path, Query, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -15,10 +16,17 @@ use super::{ApiError, AppState};
 const DEFAULT_LOG_TAIL_LINES: usize = 120;
 const MAX_LOG_TAIL_LINES: usize = 10_000;
 const MAX_SERVE_ID_LEN: usize = 128;
-pub const BEYOND_PAPER_PROXY_MODELS: [&str; 3] = [
+const MAX_MODEL_PATH_LEN: usize = 2048;
+const MAX_ADAPTER_PATH_LEN: usize = 2048;
+const MAX_SERVED_MODEL_NAME_LEN: usize = 256;
+const MAX_HOST_LEN: usize = 256;
+const MAX_SHORT_CONFIG_FIELD_LEN: usize = 128;
+const MAX_ERROR_MESSAGE_CHARS: usize = 512;
+pub const BEYOND_PAPER_PROXY_MODELS: [&str; 4] = [
     "panyaforge-agentic",
     "panyaforge-raptor",
     "panyaforge-architect",
+    "panyaforge-budget",
 ];
 
 fn default_true() -> bool {
@@ -67,25 +75,251 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/deploy/serves/:id/health", get(get_deploy_serve_health))
 }
 
-pub fn validate_deploy_config(cfg: &DeployConfig) -> Result<(), ApiError> {
-    if cfg.model_path.trim().is_empty() || cfg.model_path.contains('\0') {
-        return Err(ApiError::bad_request(
-            "model_path must not be empty or contain null bytes",
-        ));
+fn require_admin_auth(auth: Option<&Extension<AuthContext>>) -> Result<(), ApiError> {
+    match auth {
+        None | Some(Extension(AuthContext::LocalOpen | AuthContext::Master)) => Ok(()),
+        Some(Extension(AuthContext::Guest { .. })) => Err(ApiError::forbidden(
+            "Forbidden: this endpoint requires local or master admin authorization",
+        )),
     }
-    if cfg
-        .adapter_path
-        .as_deref()
-        .is_some_and(|path| path.contains('\0'))
+}
+
+fn is_known_unix_root_prefix(token: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "/Users/",
+        "/home/",
+        "/tmp/",
+        "/var/",
+        "/private/",
+        "/Volumes/",
+        "/etc/",
+        "/opt/",
+        "/usr/",
+        "/root/",
+        "/mnt/",
+        "/srv/",
+        "/proc/",
+        "/sys/",
+        "/dev/",
+        "/Library/",
+        "/Applications/",
+        "/bin/",
+        "/sbin/",
+    ];
+    PREFIXES.iter().any(|p| token.starts_with(p))
+        || matches!(
+            token,
+            "/Users"
+                | "/home"
+                | "/tmp"
+                | "/var"
+                | "/private"
+                | "/Volumes"
+                | "/etc"
+                | "/opt"
+                | "/usr"
+                | "/root"
+                | "/mnt"
+                | "/srv"
+                | "/proc"
+                | "/sys"
+                | "/dev"
+                | "/Library"
+                | "/Applications"
+        )
+}
+
+fn looks_like_host_path(token: &str) -> bool {
+    if token.is_empty() {
+        return false;
+    }
+    if token.starts_with("~/") || token.starts_with("file://") {
+        return true;
+    }
+    if token.starts_with("\\\\") && token.len() > 2 {
+        return true;
+    }
+    let bytes = token.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
     {
+        return true;
+    }
+    if token.starts_with('/') && !token.starts_with("//") {
+        if token.starts_with("/api/")
+            || token.starts_with("/v1/")
+            || token == "/mcp"
+            || token.starts_with("/mcp/")
+        {
+            return false;
+        }
+        if is_known_unix_root_prefix(token) {
+            return true;
+        }
+        let segments = token.split('/').filter(|s| !s.is_empty()).count();
+        return segments >= 2;
+    }
+    false
+}
+
+fn strip_host_paths(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut idx = 0usize;
+    let bytes = input.as_bytes();
+
+    while idx < input.len() {
+        let rest = &input[idx..];
+        let ch = rest.chars().next().unwrap();
+
+        if matches!(ch, '\'' | '"' | '`') {
+            let quote = ch;
+            let inner_start = idx + quote.len_utf8();
+            if let Some(rel_end) = input[inner_start..].find(quote) {
+                let inner = &input[inner_start..inner_start + rel_end];
+                if !inner.contains('\n') && !inner.contains('\r') && looks_like_host_path(inner) {
+                    out.push(quote);
+                    out.push_str("[PATH]");
+                    out.push(quote);
+                    idx = inner_start + rel_end + quote.len_utf8();
+                    continue;
+                }
+            }
+            out.push(quote);
+            idx += quote.len_utf8();
+            continue;
+        }
+
+        let at_boundary = idx == 0
+            || matches!(
+                bytes[idx - 1],
+                b' ' | b'\t'
+                    | b'\n'
+                    | b'\r'
+                    | b'('
+                    | b'['
+                    | b'{'
+                    | b':'
+                    | b'='
+                    | b','
+                    | b';'
+                    | b'\''
+                    | b'"'
+                    | b'`'
+            );
+
+        if at_boundary {
+            let token_end = rest
+                .find(|c: char| {
+                    c.is_whitespace()
+                        || matches!(c, '\'' | '"' | '`' | ')' | ']' | '}' | ';' | ',')
+                })
+                .map_or(input.len(), |rel| idx + rel);
+            let raw_token = &input[idx..token_end];
+            let trimmed_token = raw_token.trim_end_matches([':', '.']);
+            if looks_like_host_path(trimmed_token) {
+                out.push_str("[PATH]");
+                out.push_str(&raw_token[trimmed_token.len()..]);
+                idx = token_end;
+                continue;
+            }
+        }
+
+        out.push(ch);
+        idx += ch.len_utf8();
+    }
+
+    out
+}
+
+fn sanitize_error_message(raw: &str) -> String {
+    let (redacted, _) = crate::redact::redact_secrets(raw);
+    let stripped = strip_host_paths(&redacted);
+    let cleaned: String = stripped
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.chars().count() > MAX_ERROR_MESSAGE_CHARS {
+        let truncated: String = trimmed.chars().take(MAX_ERROR_MESSAGE_CHARS).collect();
+        format!("{truncated}...")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn internal_error(context: &str, err: impl std::fmt::Display) -> ApiError {
+    let detail = sanitize_error_message(&err.to_string());
+    if detail.is_empty() {
+        ApiError::internal(context)
+    } else {
+        ApiError::internal(format!("{context}: {detail}"))
+    }
+}
+
+pub fn validate_deploy_config(cfg: &DeployConfig) -> Result<(), ApiError> {
+    if cfg.model_path.trim().is_empty() || cfg.model_path.chars().any(char::is_control) {
         return Err(ApiError::bad_request(
-            "adapter_path must not contain null bytes",
+            "model_path must not be empty or contain null bytes or control characters",
         ));
     }
-    if cfg.served_model_name.contains('\0') {
+    if cfg.model_path.len() > MAX_MODEL_PATH_LEN {
+        return Err(ApiError::bad_request(format!(
+            "model_path must not exceed {MAX_MODEL_PATH_LEN} bytes"
+        )));
+    }
+    if let Some(path) = cfg.adapter_path.as_deref() {
+        if path.chars().any(char::is_control) {
+            return Err(ApiError::bad_request(
+                "adapter_path must not contain null bytes or control characters",
+            ));
+        }
+        if path.len() > MAX_ADAPTER_PATH_LEN {
+            return Err(ApiError::bad_request(format!(
+                "adapter_path must not exceed {MAX_ADAPTER_PATH_LEN} bytes"
+            )));
+        }
+    }
+    if cfg.served_model_name.chars().any(char::is_control) {
         return Err(ApiError::bad_request(
-            "served_model_name must not contain null bytes",
+            "served_model_name must not contain null bytes or control characters",
         ));
+    }
+    if cfg.served_model_name.len() > MAX_SERVED_MODEL_NAME_LEN {
+        return Err(ApiError::bad_request(format!(
+            "served_model_name must not exceed {MAX_SERVED_MODEL_NAME_LEN} bytes"
+        )));
+    }
+    if cfg.quantization.chars().any(char::is_control) {
+        return Err(ApiError::bad_request(
+            "quantization must not contain null bytes or control characters",
+        ));
+    }
+    if cfg.quantization.len() > MAX_SHORT_CONFIG_FIELD_LEN {
+        return Err(ApiError::bad_request(format!(
+            "quantization must not exceed {MAX_SHORT_CONFIG_FIELD_LEN} bytes"
+        )));
+    }
+    if cfg.host.chars().any(char::is_control) {
+        return Err(ApiError::bad_request(
+            "host must not contain null bytes or control characters",
+        ));
+    }
+    if cfg.host.len() > MAX_HOST_LEN {
+        return Err(ApiError::bad_request(format!(
+            "host must not exceed {MAX_HOST_LEN} bytes"
+        )));
+    }
+    if cfg.gpu_profile.chars().any(char::is_control) {
+        return Err(ApiError::bad_request(
+            "gpu_profile must not contain null bytes or control characters",
+        ));
+    }
+    if cfg.gpu_profile.len() > MAX_SHORT_CONFIG_FIELD_LEN {
+        return Err(ApiError::bad_request(format!(
+            "gpu_profile must not exceed {MAX_SHORT_CONFIG_FIELD_LEN} bytes"
+        )));
     }
     if cfg.port == 0 {
         return Err(ApiError::bad_request("port must be greater than 0"));
@@ -112,15 +346,20 @@ pub fn validate_serve_id(id: &str) -> Result<(), ApiError> {
     if id.trim().is_empty() {
         return Err(ApiError::bad_request("serve id must not be empty"));
     }
-    if id.contains('\0') {
+    if id.chars().any(char::is_control) {
         return Err(ApiError::bad_request(
-            "serve id must not contain null bytes",
+            "serve id must not contain null bytes or control characters",
         ));
     }
     if id.len() > MAX_SERVE_ID_LEN {
         return Err(ApiError::bad_request(format!(
             "serve id must not exceed {MAX_SERVE_ID_LEN} characters"
         )));
+    }
+    if id == "." || id.contains("..") || id.contains(['/', '\\']) {
+        return Err(ApiError::bad_request(
+            "serve id must not contain path separators or traversal segments",
+        ));
     }
     Ok(())
 }
@@ -129,7 +368,7 @@ async fn get_deploy_engines(State(state): State<Arc<AppState>>) -> Result<Json<V
     let paths = state.paths.clone();
     let hw = tokio::task::spawn_blocking(move || hardware::detect_hardware(&paths))
         .await
-        .map_err(|err| ApiError::internal(format!("hardware detection failed: {err}")))?;
+        .map_err(|_| ApiError::internal("hardware detection failed"))?;
 
     let engines = deploy::list_deploy_engines(&hw);
     let recommended_order: Vec<String> = deploy::recommend_engines_for_hardware(&hw)
@@ -148,8 +387,12 @@ async fn get_deploy_engines(State(state): State<Arc<AppState>>) -> Result<Json<V
 
 async fn post_deploy_plan(
     State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
     Json(req): Json<DeployPlanRequest>,
 ) -> Result<Json<DeployArtifactPlan>, ApiError> {
+    if req.save_files {
+        require_admin_auth(auth.as_ref())?;
+    }
     validate_deploy_config(&req.config)?;
 
     let paths = state.paths.clone();
@@ -161,8 +404,8 @@ async fn post_deploy_plan(
         deploy::plan_deployment(&paths, &config, &hw, save_files)
     })
     .await
-    .map_err(|err| ApiError::internal(format!("deployment planning task failed: {err}")))?
-    .map_err(|err| ApiError::internal(format!("failed to build deployment plan: {err}")))?;
+    .map_err(|_| ApiError::internal("deployment planning task failed"))?
+    .map_err(|err| internal_error("failed to build deployment plan", format!("{err:#}")))?;
 
     Ok(Json(plan))
 }
@@ -171,14 +414,17 @@ async fn get_deploy_recommend_second_brain(
     State(state): State<Arc<AppState>>,
     Query(query): Query<RecommendSecondBrainQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    if query
-        .model_path
-        .as_deref()
-        .is_some_and(|path| path.contains('\0'))
-    {
-        return Err(ApiError::bad_request(
-            "model_path must not contain null bytes",
-        ));
+    if let Some(path) = query.model_path.as_deref() {
+        if path.chars().any(char::is_control) {
+            return Err(ApiError::bad_request(
+                "model_path must not contain null bytes or control characters",
+            ));
+        }
+        if path.len() > MAX_MODEL_PATH_LEN {
+            return Err(ApiError::bad_request(format!(
+                "model_path must not exceed {MAX_MODEL_PATH_LEN} bytes"
+            )));
+        }
     }
 
     let paths = state.paths.clone();
@@ -191,15 +437,12 @@ async fn get_deploy_recommend_second_brain(
         plan_res.map(|plan| (cfg, plan))
     })
     .await
+    .map_err(|_| ApiError::internal("second-brain deploy recommendation task failed"))?
     .map_err(|err| {
-        ApiError::internal(format!(
-            "second-brain deploy recommendation task failed: {err}"
-        ))
-    })?
-    .map_err(|err| {
-        ApiError::internal(format!(
-            "failed to build second-brain deployment plan: {err}"
-        ))
+        internal_error(
+            "failed to build second-brain deployment plan",
+            format!("{err:#}"),
+        )
     })?;
 
     Ok(Json(json!({
@@ -210,19 +453,25 @@ async fn get_deploy_recommend_second_brain(
     })))
 }
 
-async fn get_deploy_saved(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
+async fn get_deploy_saved(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
+) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
     let paths = state.paths.clone();
     let deployments = tokio::task::spawn_blocking(move || deploy::list_saved_deployments(&paths))
         .await
-        .map_err(|err| ApiError::internal(format!("failed to list saved deployments: {err}")))?;
+        .map_err(|_| ApiError::internal("failed to list saved deployments"))?;
 
     Ok(Json(json!({ "deployments": deployments })))
 }
 
 async fn post_deploy_serve(
     State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
     Json(req): Json<DeployServeRequest>,
 ) -> Result<(StatusCode, Json<ServeProcessInfo>), ApiError> {
+    require_admin_auth(auth.as_ref())?;
     validate_deploy_config(&req.config)?;
 
     let info = state
@@ -230,26 +479,32 @@ async fn post_deploy_serve(
         .start_serve(&state.paths, req.config, req.dry_run)
         .await
         .map_err(|err| {
-            let msg = err.to_string();
+            let msg = format!("{err:#}");
             if is_client_serve_error(&msg) {
-                ApiError::bad_request(msg)
+                ApiError::bad_request(sanitize_error_message(&msg))
             } else {
-                ApiError::internal(msg)
+                internal_error("failed to start serve process", msg)
             }
         })?;
 
     Ok((StatusCode::ACCEPTED, Json(info)))
 }
 
-async fn get_deploy_serves(State(state): State<Arc<AppState>>) -> Json<Value> {
+async fn get_deploy_serves(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
+) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
     let serves = state.serves.list_serves();
-    Json(json!({ "serves": serves }))
+    Ok(Json(json!({ "serves": serves })))
 }
 
 async fn post_deploy_serve_stop(
     State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
     validate_serve_id(&id)?;
     let stopped = state.serves.stop_serve(&id);
     Ok(Json(json!({
@@ -260,9 +515,11 @@ async fn post_deploy_serve_stop(
 
 async fn get_deploy_serve_logs(
     State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
     Path(id): Path<String>,
     Query(query): Query<ServeLogsQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
     validate_serve_id(&id)?;
     let tail = query
         .tail
@@ -274,8 +531,8 @@ async fn get_deploy_serve_logs(
 
     let lines = tokio::task::spawn_blocking(move || serves.read_serve_logs(&paths, &id_for_read, tail))
         .await
-        .map_err(|err| ApiError::internal(format!("log reader task failed: {err}")))?
-        .map_err(|err| ApiError::internal(format!("failed to read serve logs: {err}")))?;
+        .map_err(|_| ApiError::internal("log reader task failed"))?
+        .map_err(|err| internal_error("failed to read serve logs", format!("{err:#}")))?;
 
     Ok(Json(json!({
         "id": id,
@@ -285,8 +542,10 @@ async fn get_deploy_serve_logs(
 
 async fn get_deploy_serve_health(
     State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
     validate_serve_id(&id)?;
     let info = state
         .serves
@@ -589,6 +848,7 @@ mod tests {
         for bad_id in ["", "   ", "vllm\0bad", oversized.as_str()] {
             let stop_err = post_deploy_serve_stop(
                 State(Arc::clone(&state)),
+                None,
                 Path(bad_id.to_string()),
             )
             .await
@@ -597,6 +857,7 @@ mod tests {
 
             let logs_err = get_deploy_serve_logs(
                 State(Arc::clone(&state)),
+                None,
                 Path(bad_id.to_string()),
                 Query(ServeLogsQuery { tail: None }),
             )
@@ -606,6 +867,7 @@ mod tests {
 
             let health_err = get_deploy_serve_health(
                 State(Arc::clone(&state)),
+                None,
                 Path(bad_id.to_string()),
             )
             .await
@@ -615,6 +877,7 @@ mod tests {
 
         let Json(stop_body) = post_deploy_serve_stop(
             State(Arc::clone(&state)),
+            None,
             Path("vllm_deadbeef".to_string()),
         )
         .await
@@ -624,6 +887,7 @@ mod tests {
 
         let missing_err = get_deploy_serve_health(
             State(Arc::clone(&state)),
+            None,
             Path("vllm_deadbeef".to_string()),
         )
         .await
@@ -788,6 +1052,7 @@ mod tests {
             "panyaforge-agentic",
             "panyaforge-raptor",
             "panyaforge-architect",
+            "panyaforge-budget",
         ]);
 
         let Json(engines_body) = get_deploy_engines(State(Arc::clone(&state)))
@@ -802,5 +1067,168 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(recommend_body["beyond_paper_proxy_models"], expected);
+    }
+
+    #[tokio::test]
+    async fn deploy_admin_endpoints_reject_guest_tokens_and_allow_dry_plan() {
+        use crate::brain::tokens::TokenPermission;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(crate::config::StorePaths::from_root(
+            tmp.path().to_path_buf(),
+        )));
+
+        for perm in [TokenPermission::ReadOnly, TokenPermission::ReadWrite] {
+            let guest = Some(Extension(AuthContext::Guest {
+                token_id: "tok-guest".to_string(),
+                label: "guest".to_string(),
+                scopes: vec!["public".to_string()],
+                permission: perm,
+            }));
+
+            let serve_err = post_deploy_serve(
+                State(Arc::clone(&state)),
+                guest.clone(),
+                Json(DeployServeRequest {
+                    config: DeployConfig::default(),
+                    dry_run: true,
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(serve_err.status, StatusCode::FORBIDDEN);
+
+            let stop_err = post_deploy_serve_stop(
+                State(Arc::clone(&state)),
+                guest.clone(),
+                Path("vllm_deadbeef".to_string()),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(stop_err.status, StatusCode::FORBIDDEN);
+
+            let save_plan_err = post_deploy_plan(
+                State(Arc::clone(&state)),
+                guest.clone(),
+                Json(DeployPlanRequest {
+                    config: DeployConfig::default(),
+                    save_files: true,
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(save_plan_err.status, StatusCode::FORBIDDEN);
+
+            // Non-persisting plan generation does not mutate disk and stays allowed.
+            assert!(post_deploy_plan(
+                State(Arc::clone(&state)),
+                guest.clone(),
+                Json(DeployPlanRequest {
+                    config: DeployConfig::default(),
+                    save_files: false,
+                }),
+            )
+            .await
+            .is_ok());
+
+            let saved_err = get_deploy_saved(State(Arc::clone(&state)), guest.clone())
+                .await
+                .unwrap_err();
+            assert_eq!(saved_err.status, StatusCode::FORBIDDEN);
+
+            let serves_err = get_deploy_serves(State(Arc::clone(&state)), guest.clone())
+                .await
+                .unwrap_err();
+            assert_eq!(serves_err.status, StatusCode::FORBIDDEN);
+
+            let logs_err = get_deploy_serve_logs(
+                State(Arc::clone(&state)),
+                guest.clone(),
+                Path("vllm_deadbeef".to_string()),
+                Query(ServeLogsQuery { tail: None }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(logs_err.status, StatusCode::FORBIDDEN);
+
+            let health_err = get_deploy_serve_health(
+                State(Arc::clone(&state)),
+                guest,
+                Path("vllm_deadbeef".to_string()),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(health_err.status, StatusCode::FORBIDDEN);
+        }
+
+        for admin_ctx in [
+            Some(Extension(AuthContext::Master)),
+            Some(Extension(AuthContext::LocalOpen)),
+        ] {
+            assert!(get_deploy_serves(State(Arc::clone(&state)), admin_ctx.clone())
+                .await
+                .is_ok());
+            assert!(post_deploy_serve_stop(
+                State(Arc::clone(&state)),
+                admin_ctx,
+                Path("vllm_deadbeef".to_string()),
+            )
+            .await
+            .is_ok());
+        }
+    }
+
+    #[test]
+    fn validate_deploy_config_enforces_length_bounds_and_control_chars() {
+        let huge_model = DeployConfig {
+            model_path: "m".repeat(MAX_MODEL_PATH_LEN + 1),
+            ..DeployConfig::default()
+        };
+        assert_eq!(
+            validate_deploy_config(&huge_model).unwrap_err().status,
+            StatusCode::BAD_REQUEST
+        );
+
+        let huge_adapter = DeployConfig {
+            adapter_path: Some("a".repeat(MAX_ADAPTER_PATH_LEN + 1)),
+            ..DeployConfig::default()
+        };
+        assert_eq!(
+            validate_deploy_config(&huge_adapter).unwrap_err().status,
+            StatusCode::BAD_REQUEST
+        );
+
+        let ctrl_host = DeployConfig {
+            host: "127.0.0.1\n".to_string(),
+            ..DeployConfig::default()
+        };
+        assert_eq!(
+            validate_deploy_config(&ctrl_host).unwrap_err().status,
+            StatusCode::BAD_REQUEST
+        );
+
+        let huge_name = DeployConfig {
+            served_model_name: "n".repeat(MAX_SERVED_MODEL_NAME_LEN + 1),
+            ..DeployConfig::default()
+        };
+        assert_eq!(
+            validate_deploy_config(&huge_name).unwrap_err().status,
+            StatusCode::BAD_REQUEST
+        );
+
+        assert_eq!(
+            validate_serve_id("../escape").unwrap_err().status,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[test]
+    fn sanitize_error_message_redacts_secrets_and_host_paths() {
+        let raw = "failed to spawn /var/folders/ab/cd/T/serve.sh with sk-proj-abcdefghijklmnopqrstuvwxyz123456: No such file";
+        let safe = sanitize_error_message(raw);
+        assert!(!safe.contains("/var/folders"), "leaked path: {safe}");
+        assert!(!safe.contains("sk-proj-"), "leaked secret: {safe}");
+        assert!(safe.contains("[PATH]"));
+        assert!(safe.contains("[REDACTED]"));
     }
 }

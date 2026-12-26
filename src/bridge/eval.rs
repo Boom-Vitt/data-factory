@@ -16,7 +16,7 @@ use crate::brain::types::{
 use crate::config::{atomic_write, truncate_chars, StorePaths};
 use crate::graphrag::extractor::extract_query_entities;
 use crate::graphrag::search::query_graph_scoped;
-use crate::graphrag::{load_or_build_graph, query_graphrag};
+use crate::graphrag::{load_or_build_graph_read_only, query_graphrag};
 use crate::rag::bm25::Bm25Index;
 use crate::rag::{query_rag, query_rag_agentic_scoped, AgenticRagRequest};
 use crate::rag::retriever::{chunk_allowed_in_scopes, retrieve_scoped};
@@ -291,7 +291,7 @@ pub fn evaluate_rag_cases_scoped(
             let snapshot = if scoped_chunks.is_empty() || cases.is_empty() {
                 KnowledgeGraphSnapshot::default()
             } else {
-                load_or_build_graph(paths)
+                load_or_build_graph_read_only(paths)
                     .context("failed to load knowledge graph for scoped eval")?
             };
             (None, None, Some(snapshot))

@@ -2572,23 +2572,27 @@ pub fn run_brain_command(paths: &StorePaths, cmd: BrainCommand) -> Result<()> {
                         .and_then(serde_json::Value::as_str)
                         .unwrap_or("");
                     if json {
-                        return print_json(&json!({
+                        print_json(&json!({
                             "valid": valid,
                             "bundle_id": bundle_id,
                             "sha256": sha256,
-                        }));
+                        }))?;
+                    } else {
+                        println!(
+                            "Sync bundle verification ({}): valid={}, bundle_id={}, sha256={}",
+                            path.display(),
+                            valid,
+                            if bundle_id.is_empty() {
+                                "unknown"
+                            } else {
+                                bundle_id
+                            },
+                            if sha256.is_empty() { "unknown" } else { sha256 },
+                        );
                     }
-                    println!(
-                        "Sync bundle verification ({}): valid={}, bundle_id={}, sha256={}",
-                        path.display(),
-                        valid,
-                        if bundle_id.is_empty() {
-                            "unknown"
-                        } else {
-                            bundle_id
-                        },
-                        if sha256.is_empty() { "unknown" } else { sha256 },
-                    );
+                    if !valid {
+                        anyhow::bail!("sync bundle SHA-256 verification failed");
+                    }
                     Ok(())
                 }
                 "import" => {

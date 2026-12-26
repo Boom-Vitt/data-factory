@@ -133,7 +133,7 @@ To measure retrieval quality across harder real-world workloads, PanyaForge incl
 
 | Rank | Architecture | Measured Composite Score | Gap vs. Full-Stack |
 | :-: | --- | :-: | :-: |
-| 1 | **PanyaForge Full-Stack** | **0.932** | — |
+| 1 | **PanyaForge Full-Stack** | **0.933** | — |
 | 2 | GraphRAG | 0.877 | -0.055 |
 | 3 | HippoRAG PPR | 0.752 | -0.180 |
 | 4 | BM25 | 0.724 | -0.208 |

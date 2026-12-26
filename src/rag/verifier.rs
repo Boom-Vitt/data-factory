@@ -933,6 +933,8 @@ fn extract_thai_trigrams(text: &str) -> HashSet<String> {
 }
 
 fn extract_critical_tokens(text: &str) -> Vec<CriticalToken> {
+    let cleaned = strip_zero_width_and_bidi(text);
+    let text = cleaned.as_str();
     let mut out = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
@@ -949,13 +951,12 @@ fn extract_critical_tokens(text: &str) -> Vec<CriticalToken> {
                     && (1..=3).contains(&word_count)
                     && inner.chars().any(char::is_alphanumeric)
                 {
-                    let norm = inner.to_ascii_lowercase();
+                    let (norm, kind) = if let Some(core) = parse_numeric_token(inner) {
+                        (core, CriticalKind::NumberOrVersion)
+                    } else {
+                        (inner.to_ascii_lowercase(), CriticalKind::Identifier)
+                    };
                     if seen.insert(norm.clone()) {
-                        let kind = if looks_like_number_or_version(inner) {
-                            CriticalKind::NumberOrVersion
-                        } else {
-                            CriticalKind::Identifier
-                        };
                         out.push(CriticalToken {
                             raw: inner.to_string(),
                             normalized: norm,
@@ -970,136 +971,284 @@ fn extract_critical_tokens(text: &str) -> Vec<CriticalToken> {
         i += 1;
     }
 
-    // 2. Scan whitespace/punctuation-delimited tokens for numbers, versions,
-    //    CamelCase identifiers, and snake_case identifiers.
-    for raw_word in text.split(|c: char| {
-        c.is_whitespace()
-            || matches!(
-                c,
-                ',' | ';' | '(' | ')' | '[' | ']' | '{' | '}' | '"' | '\'' | '`' | '<' | '>' | '|'
-            )
-    }) {
-        let trimmed = raw_word.trim_matches(['.', ':', '!', '?', '/', '\\', '+', '=']);
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        // Handle colon-attached port/host tokens like `localhost:5432` or `0.0.0.0:8080`.
-        if let Some((_, rhs)) = trimmed.rsplit_once(':') {
-            if rhs.len() >= 2 && rhs.bytes().all(|b| b.is_ascii_digit()) {
-                let norm = rhs.to_string();
-                if seen.insert(norm.clone()) {
-                    out.push(CriticalToken {
-                        raw: rhs.to_string(),
-                        normalized: norm,
-                        kind: CriticalKind::NumberOrVersion,
-                    });
-                }
-            }
-        }
-
-        if looks_like_number_or_version(trimmed) {
-            let core = normalize_numeric_core(trimmed);
-            if !core.is_empty() && seen.insert(core.clone()) {
-                out.push(CriticalToken {
-                    raw: trimmed.to_string(),
-                    normalized: core,
-                    kind: CriticalKind::NumberOrVersion,
-                });
-            }
-            continue;
-        }
-
-        if is_snake_case_identifier(trimmed) || is_camel_case_identifier(trimmed) {
-            let norm = trimmed.to_ascii_lowercase();
-            if seen.insert(norm.clone()) {
-                out.push(CriticalToken {
-                    raw: trimmed.to_string(),
-                    normalized: norm,
-                    kind: CriticalKind::Identifier,
-                });
-            }
-        }
+    // 2. Scan whitespace/punctuation-delimited tokens (preserving digit-internal commas)
+    //    for numbers, versions, CamelCase identifiers, and snake_case identifiers.
+    for raw_word in split_critical_words(text) {
+        push_word_critical_tokens(raw_word, &mut seen, &mut out);
     }
 
     out
 }
 
-fn looks_like_number_or_version(token: &str) -> bool {
-    let s = token
-        .trim_start_matches(['$', '฿', '€', '£', '~', '#'])
-        .trim_end_matches('%');
-    if s.is_empty() {
+fn split_critical_words(text: &str) -> Vec<&str> {
+    let mut words = Vec::new();
+    let bytes = text.as_bytes();
+    let mut start = 0usize;
+
+    for (idx, ch) in text.char_indices() {
+        let is_delim = if ch == ',' {
+            let prev_is_digit = idx > 0 && bytes[idx - 1].is_ascii_digit();
+            let next_is_digit = idx + 1 < bytes.len() && bytes[idx + 1].is_ascii_digit();
+            !(prev_is_digit && next_is_digit)
+        } else {
+            ch.is_whitespace()
+                || matches!(
+                    ch,
+                    ';' | '(' | ')' | '[' | ']' | '{' | '}' | '"' | '\'' | '`' | '<' | '>' | '|'
+                )
+        };
+
+        if is_delim {
+            if start < idx {
+                words.push(&text[start..idx]);
+            }
+            start = idx + ch.len_utf8();
+        }
+    }
+
+    if start < text.len() {
+        words.push(&text[start..]);
+    }
+
+    words
+}
+
+fn push_word_critical_tokens(
+    raw_word: &str,
+    seen: &mut HashSet<String>,
+    out: &mut Vec<CriticalToken>,
+) {
+    let trimmed = raw_word.trim_matches(['.', ',', ':', '!', '?', '/', '\\', '+', '=']);
+    if trimmed.is_empty() {
+        return;
+    }
+
+    if let Some(core) = parse_numeric_token(trimmed) {
+        if !core.is_empty() && seen.insert(core.clone()) {
+            out.push(CriticalToken {
+                raw: trimmed.to_string(),
+                normalized: core,
+                kind: CriticalKind::NumberOrVersion,
+            });
+        }
+        return;
+    }
+
+    // Split non-thousands digit-internal comma lists (e.g. `8080,9090` or `localhost:5432,8080`).
+    if trimmed.contains(',') {
+        for part in trimmed.split(',') {
+            push_word_critical_tokens(part, seen, out);
+        }
+        return;
+    }
+
+    // Handle colon-attached port/host tokens like `localhost:5432` or `0.0.0.0:8080`.
+    if let Some((_, rhs)) = trimmed.rsplit_once(':') {
+        if rhs.len() >= 2 && rhs.bytes().all(|b| b.is_ascii_digit()) {
+            let norm = rhs.to_string();
+            if seen.insert(norm.clone()) {
+                out.push(CriticalToken {
+                    raw: rhs.to_string(),
+                    normalized: norm,
+                    kind: CriticalKind::NumberOrVersion,
+                });
+            }
+        }
+    }
+
+    if is_snake_case_identifier(trimmed) || is_camel_case_identifier(trimmed) {
+        let norm = trimmed.to_ascii_lowercase();
+        if seen.insert(norm.clone()) {
+            out.push(CriticalToken {
+                raw: trimmed.to_string(),
+                normalized: norm,
+                kind: CriticalKind::Identifier,
+            });
+        }
+    }
+}
+
+fn is_currency_char(c: char) -> bool {
+    matches!(c, '$' | '฿' | '€' | '£' | '¥')
+}
+
+fn is_valid_comma_grouped_digits(s: &str) -> bool {
+    if !s.contains(',') {
+        return !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    }
+    let mut parts = s.split(',');
+    let Some(first) = parts.next() else {
         return false;
+    };
+    if first.is_empty() || first.len() > 3 || !first.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let mut has_more = false;
+    for part in parts {
+        has_more = true;
+        if part.len() != 3 || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+    }
+    has_more
+}
+
+fn normalize_unit_suffix(raw: &str) -> Option<&'static str> {
+    match raw.to_ascii_lowercase().as_str() {
+        "ms" => Some("ms"),
+        "us" | "µs" | "μs" => Some("us"),
+        "ns" => Some("ns"),
+        "s" | "sec" => Some("s"),
+        "m" | "min" => Some("m"),
+        "h" | "hr" => Some("h"),
+        "d" => Some("d"),
+        "b" => Some("b"),
+        "kb" => Some("kb"),
+        "mb" => Some("mb"),
+        "gb" => Some("gb"),
+        "tb" => Some("tb"),
+        "pb" => Some("pb"),
+        "kib" => Some("kib"),
+        "mib" => Some("mib"),
+        "gib" => Some("gib"),
+        "tib" => Some("tib"),
+        "hz" => Some("hz"),
+        "khz" => Some("khz"),
+        "mhz" => Some("mhz"),
+        "ghz" => Some("ghz"),
+        "bps" => Some("bps"),
+        "kbps" => Some("kbps"),
+        "mbps" => Some("mbps"),
+        "gbps" => Some("gbps"),
+        "px" => Some("px"),
+        "x" => Some("x"),
+        "k" => Some("k"),
+        _ => None,
+    }
+}
+
+fn split_trailing_unit(s: &str) -> (&str, Option<&'static str>) {
+    let digit_end = s
+        .bytes()
+        .position(|b| !(b.is_ascii_digit() || b == b'.' || b == b','))
+        .unwrap_or(s.len());
+    if digit_end == 0 || digit_end == s.len() {
+        return (s, None);
+    }
+    if let Some(unit) = normalize_unit_suffix(&s[digit_end..]) {
+        (&s[..digit_end], Some(unit))
+    } else {
+        (s, None)
+    }
+}
+
+fn parse_numeric_token(token: &str) -> Option<String> {
+    let s = token.trim_start_matches(['~', '#']);
+    if s.is_empty() {
+        return None;
+    }
+
+    let (currency_prefix, after_currency) = match s.chars().next() {
+        Some(c) if is_currency_char(c) => (Some(c), &s[c.len_utf8()..]),
+        _ => (None, s),
+    };
+
+    let (trailing_pct, after_pct) = match after_currency.strip_suffix('%') {
+        Some(stripped) => (true, stripped),
+        None => (false, after_currency),
+    };
+
+    let (currency, after_sym) = if currency_prefix.is_some() {
+        (currency_prefix, after_pct)
+    } else if !trailing_pct {
+        match after_pct.chars().next_back() {
+            Some(c) if is_currency_char(c) => {
+                (Some(c), &after_pct[..after_pct.len() - c.len_utf8()])
+            }
+            _ => (None, after_pct),
+        }
+    } else {
+        (None, after_pct)
+    };
+    if after_sym.is_empty() {
+        return None;
     }
 
     // Version with leading `v`/`V`, e.g., `v1.2.3`, `v17`, `v2.0`.
-    let body = if s.starts_with(['v', 'V']) && s.len() >= 2 && s.as_bytes()[1].is_ascii_digit() {
-        &s[1..]
+    let (had_v_prefix, body) = if currency.is_none()
+        && after_sym.starts_with(['v', 'V'])
+        && after_sym.len() >= 2
+        && after_sym.as_bytes()[1].is_ascii_digit()
+    {
+        (true, &after_sym[1..])
     } else {
-        s
+        (false, after_sym)
     };
 
-    // Strip known trailing unit suffixes like `ms`, `s`, `gb`, `mb`, `kb`, `tb`, `hz`, `x`.
-    let numeric_part = strip_trailing_unit(body);
+    let (numeric_part, unit) = if trailing_pct {
+        (body, None)
+    } else {
+        split_trailing_unit(body)
+    };
     if numeric_part.is_empty() {
-        return false;
+        return None;
     }
 
-    // Pure dotted version or decimal: `3.14`, `5.0`, `17.2`, `1.2.3`.
+    // Pure dotted version or decimal: `3.14`, `5.0`, `17.2`, `1.2.3`, or `1,234.56`.
     if numeric_part.contains('.') {
-        let mut count = 0usize;
-        for p in numeric_part.split('.') {
-            if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
-                return false;
+        if numeric_part.contains(',') {
+            let (int_part, frac_part) = numeric_part.split_once('.')?;
+            if frac_part.is_empty()
+                || frac_part.contains('.')
+                || !frac_part.bytes().all(|b| b.is_ascii_digit())
+                || !is_valid_comma_grouped_digits(int_part)
+            {
+                return None;
             }
-            count += 1;
+        } else {
+            let mut count = 0usize;
+            for p in numeric_part.split('.') {
+                if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                count += 1;
+            }
+            if count < 2 {
+                return None;
+            }
         }
-        return count >= 2;
-    }
-
-    // Multi-digit integer (`5432`, `9999`, `14`, `17`, `8080`) or version/unit-bearing digit (`v2`, `5%`, `8GB`).
-    if numeric_part.bytes().all(|b| b.is_ascii_digit()) {
-        let had_version_or_unit = body.len() != s.len()
-            || numeric_part.len() != body.len()
-            || token.ends_with('%')
-            || token.starts_with(['$', '฿', '€', '£']);
-        return numeric_part.len() >= 2 || had_version_or_unit;
-    }
-
-    false
-}
-
-fn strip_trailing_unit(s: &str) -> &str {
-    let digit_end = s
-        .bytes()
-        .position(|b| !(b.is_ascii_digit() || b == b'.'))
-        .unwrap_or(s.len());
-    if digit_end == 0 || digit_end == s.len() {
-        return s;
-    }
-    let suffix = s[digit_end..].to_ascii_lowercase();
-    if matches!(
-        suffix.as_str(),
-        "ms" | "us" | "ns" | "s" | "m" | "h" | "d" | "kb" | "mb" | "gb" | "tb" | "kib" | "mib"
-            | "gib" | "b" | "hz" | "khz" | "mhz" | "ghz" | "x" | "k"
-    ) {
-        &s[..digit_end]
     } else {
-        s
+        // Multi-digit integer (`5432`, `1,000`, `14`) or version/unit/currency digit (`v2`, `5%`, `8GB`, `$5`).
+        if !is_valid_comma_grouped_digits(numeric_part) {
+            return None;
+        }
+        let digit_count = numeric_part
+            .bytes()
+            .filter(|b| b.is_ascii_digit())
+            .count();
+        let had_version_or_unit =
+            had_v_prefix || unit.is_some() || trailing_pct || currency.is_some();
+        if digit_count < 2 && !had_version_or_unit {
+            return None;
+        }
     }
-}
 
-fn normalize_numeric_core(token: &str) -> String {
-    let s = token
-        .trim_start_matches(['$', '฿', '€', '£', '~', '#'])
-        .trim_end_matches('%');
-    let body = if s.starts_with(['v', 'V']) && s.len() >= 2 && s.as_bytes()[1].is_ascii_digit() {
-        &s[1..]
-    } else {
-        s
-    };
-    strip_trailing_unit(body).to_ascii_lowercase()
+    let mut out = String::with_capacity(numeric_part.len() + 6);
+    if let Some(c) = currency {
+        out.push(c);
+    }
+    for b in numeric_part.bytes() {
+        if b != b',' {
+            out.push(b as char);
+        }
+    }
+    if let Some(u) = unit {
+        out.push_str(u);
+    }
+    if trailing_pct {
+        out.push('%');
+    }
+    Some(out)
 }
 
 fn is_snake_case_identifier(token: &str) -> bool {
@@ -1168,7 +1317,7 @@ fn prepare_passage(pos: usize, passage: &EvidencePassage) -> PreparedPassage {
         thai_ngrams: extract_thai_trigrams(&combined),
         critical_numbers,
         critical_symbols,
-        lower_text: combined.to_ascii_lowercase(),
+        lower_text: strip_zero_width_and_bidi(&combined).to_ascii_lowercase(),
     }
 }
 
@@ -1297,15 +1446,50 @@ fn contains_at_digit_boundary(haystack: &str, needle: &str) -> bool {
     if needle.is_empty() {
         return false;
     }
-    let h_bytes = haystack.as_bytes();
+    let needle_starts_with_digit = needle
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_digit);
     let n_len = needle.len();
     let mut start = 0;
 
     while let Some(rel) = haystack[start..].find(needle) {
         let idx = start + rel;
         let end = idx + n_len;
-        let left_ok = idx == 0 || !h_bytes[idx - 1].is_ascii_digit();
-        let right_ok = end == h_bytes.len() || !h_bytes[end].is_ascii_digit();
+        let left_ok = if idx == 0 {
+            true
+        } else {
+            let prev = haystack[..idx].chars().next_back().unwrap();
+            let prev_start = idx - prev.len_utf8();
+            let before_prev = haystack[..prev_start].chars().next_back();
+            if prev.is_ascii_digit() || prev == '.' || is_currency_char(prev) {
+                false
+            } else if prev == ',' {
+                !before_prev.is_some_and(|c| c.is_ascii_digit())
+            } else if prev.is_ascii_alphabetic() || prev == '_' {
+                needle_starts_with_digit
+                    && matches!(prev, 'v' | 'V')
+                    && !before_prev.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+            } else {
+                true
+            }
+        };
+        let right_ok = if end == haystack.len() {
+            true
+        } else {
+            let next = haystack[end..].chars().next().unwrap();
+            let after_next = haystack[end + next.len_utf8()..].chars().next();
+            if next.is_ascii_alphanumeric()
+                || matches!(next, '_' | '%' | 'µ' | 'μ')
+                || is_currency_char(next)
+            {
+                false
+            } else if matches!(next, '.' | ',') {
+                !after_next.is_some_and(|c| c.is_ascii_digit())
+            } else {
+                true
+            }
+        };
         if left_ok && right_ok {
             return true;
         }
@@ -2029,7 +2213,6 @@ fn is_occurrence_negated(claim_lower: &str, start: usize, end: usize) -> bool {
         "remove ",
         "dropped ",
         "drop ",
-        "over ",
         "ห้ามใช้",
         "ห้าม",
         "เลิกใช้",
@@ -2043,7 +2226,7 @@ fn is_occurrence_negated(claim_lower: &str, start: usize, end: usize) -> bool {
         "แทนที่",
         "ยกเลิก",
     ];
-    if PRE_NEGATIONS.iter().any(|cue| pre_window.contains(cue)) {
+    if PRE_NEGATIONS.iter().any(|cue| pre_window.contains(cue)) || has_prefer_over(pre_window) {
         return true;
     }
 
@@ -2073,6 +2256,31 @@ fn is_occurrence_negated(claim_lower: &str, start: usize, end: usize) -> bool {
         "ห้ามใช้",
     ];
     POST_NEGATIONS.iter().any(|cue| post_window.contains(cue))
+}
+
+fn has_prefer_over(pre_window: &str) -> bool {
+    const PREF_VERBS: &[&str] = &[
+        "prefer ",
+        "prefers ",
+        "preferred ",
+        "preferring ",
+        "choose ",
+        "chose ",
+        "choosing ",
+        "favor ",
+        "favour ",
+    ];
+    PREF_VERBS.iter().any(|verb| {
+        if let Some(pos) = pre_window.find(verb) {
+            let after_verb = &pre_window[pos + verb.len()..];
+            if let Some(over_pos) = after_verb.rfind(" over ") {
+                let after_over = after_verb[over_pos + " over ".len()..].trim();
+                return after_over.is_empty()
+                    || matches!(after_over, "the" | "a" | "an" | "legacy" | "old");
+            }
+        }
+        false
+    })
 }
 
 fn tail_chars(s: &str, max_chars: usize) -> &str {
@@ -2110,7 +2318,15 @@ fn is_bidi_control_char(c: char) -> bool {
 }
 
 fn is_zero_width_or_bidi_char(c: char) -> bool {
-    matches!(c, '\u{200B}'..='\u{200D}' | '\u{FEFF}' | '\u{00AD}') || is_bidi_control_char(c)
+    matches!(
+        c,
+        '\u{200B}'..='\u{200D}'
+            | '\u{FEFF}'
+            | '\u{00AD}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{034F}'
+            | '\u{180E}'
+    ) || is_bidi_control_char(c)
 }
 
 fn strip_zero_width_and_bidi(s: &str) -> String {
@@ -2917,5 +3133,144 @@ Hyperion telemetry gateway 7474 runs quantum_flux_74 with daily snapshots [{beyo
             cap_report.claims[2].status,
             ClaimStatus::MisattributedCitation
         );
+    }
+
+    #[test]
+    fn test_phase40_numeric_units_commas_decimals_and_bypass_hardening() {
+        // 1. Digit-internal commas stay intact (`1,000` != `10,000`, `10,000` == `10000`).
+        let comma_passage = vec![make_passage(
+            1,
+            "Budget Spec",
+            "Monthly budget is 10,000 USD and backup quota is $10,000.",
+        )];
+        let bad_comma = verify_answer_against_passages(
+            "Monthly budget is 1,000 USD.\nBackup quota is $1,000.",
+            &comma_passage,
+            &[],
+        );
+        assert_ne!(bad_comma.claims[0].status, ClaimStatus::Supported);
+        assert!(bad_comma.claims[0]
+            .mismatched_numbers_or_symbols
+            .iter()
+            .any(|s| s == "1,000"));
+        assert_ne!(bad_comma.claims[1].status, ClaimStatus::Supported);
+        assert!(bad_comma.claims[1]
+            .mismatched_numbers_or_symbols
+            .iter()
+            .any(|s| s == "$1,000"));
+
+        let matching_comma = verify_answer_against_passages(
+            "Monthly budget is 10000 USD and backup quota is $10000.",
+            &comma_passage,
+            &[],
+        );
+        assert!(matching_comma.claims[0]
+            .mismatched_numbers_or_symbols
+            .is_empty());
+
+        // 2. Digit boundary rejects decimal/version/comma/unit/currency neighbors.
+        assert!(!contains_at_digit_boundary("3.14", "14"));
+        assert!(!contains_at_digit_boundary("v1.14.3", "14"));
+        assert!(!contains_at_digit_boundary("0.99", "99"));
+        assert!(!contains_at_digit_boundary("10,000", "000"));
+        assert!(!contains_at_digit_boundary("10,000", "10"));
+        assert!(!contains_at_digit_boundary("latency is 50ms", "50"));
+        assert!(!contains_at_digit_boundary("rate is 50%", "50"));
+        assert!(!contains_at_digit_boundary("price is $50", "50"));
+        assert!(contains_at_digit_boundary("port 50, with tls", "50"));
+        assert!(contains_at_digit_boundary("port 50.", "50"));
+        assert!(contains_at_digit_boundary("latency is 50ms.", "50ms"));
+
+        let decimal_passage = vec![make_passage(
+            1,
+            "Math Spec",
+            "Constant pi is 3.14, release is v1.14.3, and confidence is 0.99.",
+        )];
+        let decimal_false_neg = verify_answer_against_passages(
+            "Constant is 14.\nConfidence is 99.",
+            &decimal_passage,
+            &[],
+        );
+        assert!(decimal_false_neg.claims[0]
+            .mismatched_numbers_or_symbols
+            .iter()
+            .any(|s| s == "14"));
+        assert!(decimal_false_neg.claims[1]
+            .mismatched_numbers_or_symbols
+            .iter()
+            .any(|s| s == "99"));
+
+        // 3. Unit and currency suffixes are retained (`50s` != `50ms`, `10mb` != `10gb`, `€100` != `$100`).
+        let unit_passage = vec![make_passage(
+            1,
+            "Limits Spec",
+            "Request timeout is 50ms, cache limit is 10GB, price is $100, and retry count is 50.",
+        )];
+        let unit_mismatch = verify_answer_against_passages(
+            "Request timeout is 50s.\nCache limit is 10MB.\nPrice is €100.\nPrice is ฿100.",
+            &unit_passage,
+            &[],
+        );
+        for (idx, expected) in ["50s", "10MB", "€100", "฿100"].iter().enumerate() {
+            assert_ne!(unit_mismatch.claims[idx].status, ClaimStatus::Supported);
+            assert!(unit_mismatch.claims[idx]
+                .mismatched_numbers_or_symbols
+                .iter()
+                .any(|s| s == expected));
+        }
+
+        let unit_exact = verify_answer_against_passages(
+            "Request timeout is 50ms, cache limit is 10GB, price is $100, and retry count is 50 [1].",
+            &unit_passage,
+            &[],
+        );
+        assert_eq!(unit_exact.claims[0].status, ClaimStatus::Supported);
+        assert!(unit_exact.claims[0].mismatched_numbers_or_symbols.is_empty());
+
+        // 4. Bare `"over "` no longer suppresses standing-rule contradictions, while genuine
+        //    preference phrases (`prefer ... over`, `instead of`, `rather than`) remain allowed.
+        let rules = vec!["Never use MySQL in production; use PostgreSQL 17 instead.".to_string()];
+        let over_report = verify_answer_against_passages(
+            "Connect over TLS to MySQL.\n\
+             Prefer PostgreSQL over MySQL.\n\
+             Use PostgreSQL instead of MySQL.\n\
+             Use PostgreSQL rather than MySQL.",
+            &unit_passage,
+            &rules,
+        );
+        assert_eq!(over_report.claims[0].status, ClaimStatus::ContradictsRule);
+        assert_ne!(over_report.claims[1].status, ClaimStatus::ContradictsRule);
+        assert_ne!(over_report.claims[2].status, ClaimStatus::ContradictsRule);
+        assert_ne!(over_report.claims[3].status, ClaimStatus::ContradictsRule);
+
+        // 5. Extended zero-width chars (`\u{2060}`, `\u{034F}`, `\u{180E}`) cannot bypass rules.
+        let zw_rule_report = verify_answer_against_passages(
+            "Deploy My\u{2060}SQL in production.\n\
+             Deploy My\u{034F}SQL in production.\n\
+             Deploy My\u{180E}SQL in production.",
+            &unit_passage,
+            &rules,
+        );
+        assert_eq!(zw_rule_report.contradicted_claims, 3);
+
+        // 6. Zero-width/BiDi chars stripped before critical token extraction (`99\u{200B}99` -> `9999`).
+        let port_passage = vec![make_passage(
+            1,
+            "Port Spec",
+            "Service listens on port 5432 with TLS enabled.",
+        )];
+        let zw_num_report = verify_answer_against_passages(
+            "Service listens on port 99\u{200B}99 with TLS enabled.\n\
+             Service listens on port 99\u{2060}99 with TLS enabled.",
+            &port_passage,
+            &[],
+        );
+        for claim in &zw_num_report.claims {
+            assert_ne!(claim.status, ClaimStatus::Supported);
+            assert!(claim
+                .mismatched_numbers_or_symbols
+                .iter()
+                .any(|s| s == "9999"));
+        }
     }
 }

@@ -331,7 +331,7 @@ pub fn unified_search_scoped(
     };
 
     let graph_entities = if has_scoped_chunks {
-        match crate::graphrag::load_or_build_graph(paths) {
+        match crate::graphrag::load_or_build_graph_read_only(paths) {
             Ok(snapshot) => {
                 let scoped_snapshot =
                     crate::graphrag::search::filter_snapshot_by_scopes(&snapshot, &chunks, scopes);

@@ -1362,3 +1362,225 @@ async fn pentest_http_malformed_nul_and_oversized_payload_rejection() {
     let health_json: Value = health.json().await.expect("parse health json");
     assert_eq!(health_json["ok"], json!(true));
 }
+
+#[test]
+fn phase40_audit_hardening_regression_suite() {
+    use panyaforge::brain::memory::{load_all_memories, memories_file};
+    use panyaforge::brain::tokens::authenticate_request;
+    use panyaforge::corpus::license_gate::{
+        evaluate_license_gate, LicenseCheckRequest, LicenseTier,
+    };
+    use panyaforge::rag::verifier::{verify_answer_against_passages, ClaimStatus};
+    use panyaforge::redact::redact_secrets;
+
+    // 1. license_gate: fail-closed SPDX WITH/OR/malformed expression hardening.
+    let eval_spdx = |expr: &str| {
+        evaluate_license_gate(&LicenseCheckRequest {
+            dataset_name: "p40-spdx-regression".to_string(),
+            license: expr.to_string(),
+            notes: None,
+            allow_share_alike: false,
+            allow_non_commercial: false,
+            target_use: "finetune_weights".to_string(),
+        })
+    };
+
+    let with_custom = eval_spdx("MIT WITH custom-no-ai");
+    assert_eq!(
+        with_custom.tier,
+        LicenseTier::Unknown,
+        "unknown WITH exception must fail closed to Unknown: {with_custom:?}"
+    );
+    assert!(
+        !with_custom.allowed_for_training,
+        "unknown WITH exception must not allow training: {with_custom:?}"
+    );
+
+    let or_tainted = eval_spdx("MIT OR gpt-4");
+    assert_eq!(
+        or_tainted.tier,
+        LicenseTier::Quarantined,
+        "OR branch containing gpt-4 taint must quarantine: {or_tainted:?}"
+    );
+    assert!(
+        or_tainted.distillation_taint_risk,
+        "OR branch containing gpt-4 must flag distillation_taint_risk: {or_tainted:?}"
+    );
+    assert!(
+        !or_tainted.allowed_for_training,
+        "tainted OR expression must block training: {or_tainted:?}"
+    );
+
+    let malformed_and = eval_spdx("(GPL-3.0 AND unknown-custom");
+    assert_eq!(
+        malformed_and.tier,
+        LicenseTier::Unknown,
+        "malformed compound SPDX expression must fail closed to Unknown (not ShareAlike): {malformed_and:?}"
+    );
+    assert!(
+        !malformed_and.allowed_for_training,
+        "malformed compound SPDX expression must block training: {malformed_and:?}"
+    );
+
+    // 2. redact: ZWSP-split OpenAI secret and HTTP Basic auth credential redaction.
+    let (redacted_zwsp, zwsp_count) =
+        redact_secrets("token=sk-\u{200B}proj-abc12345678901234567890");
+    assert!(
+        zwsp_count >= 1,
+        "ZWSP-split OpenAI secret must trigger redaction: {redacted_zwsp:?}"
+    );
+    assert!(
+        redacted_zwsp.contains("[REDACTED]"),
+        "ZWSP-split OpenAI secret must be replaced with [REDACTED]: {redacted_zwsp:?}"
+    );
+    assert!(
+        !redacted_zwsp.contains("abc12345678901234567890"),
+        "raw ZWSP-split OpenAI secret must not leak: {redacted_zwsp:?}"
+    );
+
+    let (redacted_basic, basic_count) =
+        redact_secrets("Authorization: Basic dXNlcjpwYXNzMTIzNA==");
+    assert!(
+        basic_count >= 1,
+        "HTTP Basic auth header must trigger redaction: {redacted_basic:?}"
+    );
+    assert!(
+        redacted_basic.contains("[REDACTED]"),
+        "HTTP Basic auth credentials must be replaced with [REDACTED]: {redacted_basic:?}"
+    );
+    assert!(
+        !redacted_basic.contains("dXNlcjpwYXNzMTIzNA=="),
+        "raw HTTP Basic auth credentials must not leak: {redacted_basic:?}"
+    );
+
+    // 3. verifier: numeric/unit mismatch (50s vs 50ms) and U+2060 Word Joiner rule bypass defense.
+    let latency_passages = vec![EvidencePassage {
+        index: 1,
+        chunk_id: Some("p40-latency".to_string()),
+        title: Some("Latency Benchmark".to_string()),
+        text: "Latency is 50ms".to_string(),
+    }];
+    let latency_report =
+        verify_answer_against_passages("Latency is 50s", &latency_passages, &[]);
+    assert_ne!(
+        latency_report.verdict, "verified",
+        "numeric/unit mismatch (50s vs 50ms) must not be verified: {latency_report:?}"
+    );
+    assert!(
+        !latency_report.flagged_claims.is_empty(),
+        "numeric/unit mismatch claim must be flagged: {latency_report:?}"
+    );
+    assert!(
+        latency_report
+            .claims
+            .iter()
+            .any(|c| !c.mismatched_numbers_or_symbols.is_empty()),
+        "numeric/unit mismatch (50s vs 50ms) must populate mismatched_numbers_or_symbols: {latency_report:?}"
+    );
+
+    let standing_rules = vec!["Never use MySQL".to_string()];
+    let wj_report =
+        verify_answer_against_passages("Use My\u{2060}SQL for storage", &[], &standing_rules);
+    assert!(
+        wj_report.contradicted_claims >= 1,
+        "U+2060 Word Joiner must not bypass standing-rule contradiction check: {wj_report:?}"
+    );
+    assert!(
+        wj_report
+            .claims
+            .iter()
+            .any(|c| c.status == ClaimStatus::ContradictsRule),
+        "claim contradicting MySQL standing rule via U+2060 must have ContradictsRule status: {wj_report:?}"
+    );
+    assert_ne!(
+        wj_report.verdict, "verified",
+        "contradicted claim must not be verified: {wj_report:?}"
+    );
+
+    // 4. sync_bundle: scoped alpha import must fail closed on colliding beta memory ID and keep beta untouched.
+    let tmp = tempdir().expect("create isolated phase40 tempdir");
+    let target_paths = StorePaths::from_root(tmp.path().join("p40-sync-target"));
+    let attacker_paths = StorePaths::from_root(tmp.path().join("p40-sync-attacker"));
+    target_paths.ensure_dirs().expect("ensure target dirs");
+    attacker_paths.ensure_dirs().expect("ensure attacker dirs");
+
+    let beta_mem = remember(
+        &target_paths,
+        RememberRequest {
+            content: "Beta scope confidential invariant".to_string(),
+            title: Some("Beta Original".to_string()),
+            kind: Some(MemoryKind::Decision),
+            namespace: Some("beta".to_string()),
+            pinned: true,
+            ..RememberRequest::default()
+        },
+    )
+    .expect("seed beta memory");
+
+    let mut forged_alpha = beta_mem.clone();
+    forged_alpha.namespace = "alpha".to_string();
+    forged_alpha.title = "Hijacked By Alpha".to_string();
+    forged_alpha.content = "Overwritten by alpha scoped import".to_string();
+    forged_alpha.updated_at = "2099-01-01T00:00:00Z".to_string();
+    forged_alpha.content_hash.clear();
+
+    let forged_line =
+        serde_json::to_string(&forged_alpha).expect("serialize forged alpha memory");
+    fs::write(memories_file(&attacker_paths), format!("{forged_line}\n"))
+        .expect("write forged alpha memories.jsonl");
+
+    let alpha_scopes = vec!["alpha".to_string()];
+    let attack_bundle = export_sync_bundle(
+        &attacker_paths,
+        SyncBundleOptions {
+            namespace: Some("alpha".to_string()),
+            since: None,
+            include_memories: true,
+            include_blackboard: false,
+            include_skills: false,
+        },
+        Some(alpha_scopes.as_slice()),
+    )
+    .expect("export validly signed alpha bundle with colliding beta memory id");
+    assert_eq!(attack_bundle.memories.len(), 1);
+    assert_eq!(attack_bundle.memories[0].id, beta_mem.id);
+    assert!(
+        verify_sync_bundle_integrity(&attack_bundle).expect("verify forged bundle sha256")
+    );
+
+    let import_res = import_sync_bundle(
+        &target_paths,
+        &attack_bundle,
+        false,
+        Some(alpha_scopes.as_slice()),
+    );
+    assert!(
+        import_res.is_err(),
+        "scoped alpha import overwriting existing beta memory ID must fail closed: {import_res:?}"
+    );
+
+    let target_memories =
+        load_all_memories(&target_paths).expect("reload target memories after rejected import");
+    let beta_after = target_memories
+        .iter()
+        .find(|m| m.id == beta_mem.id)
+        .expect("beta memory must remain present after rejected import");
+    assert_eq!(beta_after.namespace, "beta");
+    assert_eq!(beta_after.title, beta_mem.title);
+    assert_eq!(beta_after.content, beta_mem.content);
+
+    // 5. tokens: whitespace-only Authorization header must return Err even when auth_required == false.
+    let token_paths = StorePaths::from_root(tmp.path().join("p40-tokens-store"));
+    token_paths.ensure_dirs().expect("ensure token store dirs");
+    assert!(
+        authenticate_request(&token_paths, Some("   "), false).is_err(),
+        "whitespace-only Authorization header must fail closed even when auth_required == false"
+    );
+    if master_token_from_env().is_none() {
+        assert_eq!(
+            authenticate_request(&token_paths, None, false)
+                .expect("absent Authorization header allowed when auth_required == false"),
+            AuthContext::LocalOpen
+        );
+    }
+}

@@ -49,6 +49,10 @@ const HOST_LEVEL_CORE_TOOLS: &[&str] = &[
     "panyaforge_collect",
     "panyaforge_show",
     "factory_show",
+    "panyaforge_status",
+    "panyaforge_preprocess",
+    "panyaforge_export",
+    "panyaforge_local_models",
 ];
 
 const MUTATING_CORE_TOOLS: &[&str] = &[
@@ -100,23 +104,27 @@ fn check_guest_core_tool_access(
     args: &Map<String, Value>,
     auth: &AuthContext,
 ) -> Result<(), RpcError> {
-    if !matches!(auth, AuthContext::Guest { .. }) {
+    let AuthContext::Guest { scopes, .. } = auth else {
         return Ok(());
-    }
+    };
 
-    if HOST_LEVEL_CORE_TOOLS.contains(&tool_name) {
-        return Err(RpcError::Forbidden(format!(
-            "forbidden: guest token cannot invoke host-level tool '{tool_name}'"
-        )));
-    }
+    // Fail closed if a guest token has an empty, blank, or invalid scope allowlist.
+    crate::brain::tokens::narrow_scopes(None, Some(scopes.as_slice()))
+        .map_err(|e| RpcError::Forbidden(e.to_string()))?;
 
-    let is_mutating = MUTATING_CORE_TOOLS.contains(&tool_name)
+    let is_host_level = HOST_LEVEL_CORE_TOOLS.contains(&tool_name)
         || (tool_name == "panyaforge_deploy_plan"
             && args
                 .get("save_files")
                 .and_then(Value::as_bool)
                 .unwrap_or(false));
-    if !auth.can_write() && is_mutating {
+    if is_host_level {
+        return Err(RpcError::Forbidden(format!(
+            "forbidden: guest token cannot invoke host-level tool '{tool_name}'"
+        )));
+    }
+
+    if !auth.can_write() && MUTATING_CORE_TOOLS.contains(&tool_name) {
         return Err(RpcError::Forbidden(format!(
             "forbidden: read-only guest token cannot invoke mutating tool '{tool_name}'"
         )));
@@ -699,7 +707,19 @@ where
             if let Some(allowed_scopes) = auth.allowed_scopes() {
                 let mut scoped =
                     search::unified_search_scoped(paths, query, limit, Some(allowed_scopes))
-                        .map_err(|e| RpcError::InvalidOrRun(format!("search failed: {e}")))?;
+                        .map_err(|e| {
+                            let msg = e.to_string();
+                            if msg
+                                .trim_start()
+                                .as_bytes()
+                                .get(..9)
+                                .is_some_and(|p| p.eq_ignore_ascii_case(b"forbidden"))
+                            {
+                                RpcError::Forbidden(msg)
+                            } else {
+                                RpcError::InvalidOrRun(format!("search failed: {msg}"))
+                            }
+                        })?;
                 if let Some(filter) = source_filter.map(str::trim).filter(|s| !s.is_empty()) {
                     if let Some(sessions) =
                         scoped.get_mut("sessions").and_then(Value::as_array_mut)
@@ -2981,7 +3001,7 @@ mod tests {
             permission: crate::brain::tokens::TokenPermission::ReadWrite,
         };
 
-        // 1. Read-only guest blocked from mutating core tools with -32603
+        // 1. Read-only guest blocked from scoped mutating core tools with -32603
         for (tool, args) in [
             (
                 "factory_log",
@@ -2990,12 +3010,6 @@ mod tests {
             (
                 "panyaforge_log",
                 json!({ "source": "alpha", "prompt": "hi", "response": "ok" }),
-            ),
-            ("panyaforge_preprocess", json!({})),
-            ("panyaforge_export", json!({ "paradigm": "sft_chatml" })),
-            (
-                "panyaforge_deploy_plan",
-                json!({ "engine": "vllm", "model_path": "Qwen/Qwen2.5-7B-Instruct", "save_files": true }),
             ),
         ] {
             let req = json!({
@@ -3018,14 +3032,26 @@ mod tests {
             );
         }
 
-        // 2. ALL guests (read-only AND read-write) blocked from host-level tools with -32603
-        for tool in HOST_LEVEL_CORE_TOOLS {
+        // 2. ALL guests (read-only AND read-write) blocked from host-level/unscoped tools with -32603,
+        //    including status, preprocess, export, local_models, and deploy_plan(save_files=true).
+        for (tool, args) in HOST_LEVEL_CORE_TOOLS
+            .iter()
+            .map(|&t| (t, json!({})))
+            .chain(std::iter::once((
+                "panyaforge_deploy_plan",
+                json!({
+                    "engine": "vllm",
+                    "model_path": "Qwen/Qwen2.5-7B-Instruct",
+                    "save_files": true
+                }),
+            )))
+        {
             for (label, auth) in [("ro", &ro_guest), ("rw", &rw_guest)] {
                 let req = json!({
                     "jsonrpc": "2.0",
                     "id": format!("host-{label}-{tool}"),
                     "method": "tools/call",
-                    "params": { "name": tool, "arguments": {} }
+                    "params": { "name": tool, "arguments": args.clone() }
                 });
                 let res =
                     handle_request_with_auth(&paths, &req, &mut opened_once, &mut on_show, auth)
@@ -3038,6 +3064,86 @@ mod tests {
                 assert!(
                     msg.contains("forbidden: guest token cannot invoke host-level tool"),
                     "unexpected message for {label} guest on {tool}: {msg}"
+                );
+            }
+        }
+
+        // 2b. Validly scoped guests still retain read-only catalog & non-saving deploy plan access.
+        for (tool, args) in [
+            ("panyaforge_hf_catalog", json!({})),
+            (
+                "panyaforge_deploy_plan",
+                json!({
+                    "engine": "vllm",
+                    "model_path": "Qwen/Qwen2.5-7B-Instruct",
+                    "save_files": false
+                }),
+            ),
+        ] {
+            for (label, auth) in [("ro", &ro_guest), ("rw", &rw_guest)] {
+                let req = json!({
+                    "jsonrpc": "2.0",
+                    "id": format!("ok-{label}-{tool}"),
+                    "method": "tools/call",
+                    "params": { "name": tool, "arguments": args.clone() }
+                });
+                let res =
+                    handle_request_with_auth(&paths, &req, &mut opened_once, &mut on_show, auth)
+                        .expect("allowed read-only core tool must reply");
+                assert!(
+                    res.get("error").is_none(),
+                    "{label} validly scoped guest should access {tool}: {res}"
+                );
+            }
+        }
+
+        // 2c. Empty-scope and blank-scope guests fail closed on EVERY core tool.
+        let empty_ro = AuthContext::Guest {
+            token_id: "tok-empty-ro".to_string(),
+            label: "empty-ro".to_string(),
+            scopes: vec![],
+            permission: crate::brain::tokens::TokenPermission::ReadOnly,
+        };
+        let blank_rw = AuthContext::Guest {
+            token_id: "tok-blank-rw".to_string(),
+            label: "blank-rw".to_string(),
+            scopes: vec!["   ".to_string()],
+            permission: crate::brain::tokens::TokenPermission::ReadWrite,
+        };
+        for (guest_label, auth) in [("empty-ro", &empty_ro), ("blank-rw", &blank_rw)] {
+            for (tool, args) in [
+                ("panyaforge_search", json!({ "query": "alpha" })),
+                ("panyaforge_hf_catalog", json!({})),
+                (
+                    "panyaforge_deploy_plan",
+                    json!({
+                        "engine": "vllm",
+                        "model_path": "Qwen/Qwen2.5-7B-Instruct",
+                        "save_files": false
+                    }),
+                ),
+                (
+                    "panyaforge_log",
+                    json!({ "source": "alpha", "prompt": "p", "response": "r" }),
+                ),
+            ] {
+                let req = json!({
+                    "jsonrpc": "2.0",
+                    "id": format!("failclosed-{guest_label}-{tool}"),
+                    "method": "tools/call",
+                    "params": { "name": tool, "arguments": args }
+                });
+                let res =
+                    handle_request_with_auth(&paths, &req, &mut opened_once, &mut on_show, auth)
+                        .expect("empty/blank guest core tool call must reply");
+                assert_eq!(
+                    res["error"]["code"], ERR_INTERNAL_ERROR,
+                    "{guest_label} must get -32603 on {tool}: {res}"
+                );
+                let msg = res["error"]["message"].as_str().unwrap_or("");
+                assert!(
+                    msg.to_ascii_lowercase().contains("forbidden"),
+                    "{guest_label} must get forbidden error on {tool}: {msg}"
                 );
             }
         }

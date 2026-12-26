@@ -71,9 +71,23 @@ fn synthesize_format(
             synthesize_rag_sft(&chunks, &docs, cfg)
         }
         BrainDatasetFormat::GraphSft => {
-            let graph =
+            let loaded_graph =
                 load_or_build_graph(paths).context("failed to load or build knowledge graph")?;
-            let chunks = load_chunks(paths).unwrap_or_default();
+            let all_chunks = load_chunks(paths).unwrap_or_default();
+            let (graph, chunks) = if let Some(ns) = namespace.as_deref() {
+                let scoped_graph = crate::graphrag::search::filter_snapshot_by_scopes(
+                    &loaded_graph,
+                    &all_chunks,
+                    &[ns.to_string()],
+                );
+                let scoped_chunks: Vec<BrainChunk> = all_chunks
+                    .into_iter()
+                    .filter(|c| matches_namespace(&c.namespace, Some(ns)))
+                    .collect();
+                (scoped_graph, scoped_chunks)
+            } else {
+                (loaded_graph, all_chunks)
+            };
             synthesize_graph_sft(&graph, &chunks, cfg)
         }
         BrainDatasetFormat::EmbeddingTriplets => {
@@ -265,17 +279,29 @@ pub fn export_full_second_brain_suite(
         flywheel_dpo_pairs_count,
         flywheel_sft_samples_count,
         flywheel_written_files,
-    ) = match crate::bridge::flywheel::mine_hard_negatives_from_feedback(paths, None, true) {
-        Ok(mined) => (
-            mined.triplets.len(),
-            mined.dpo_pairs.len(),
-            mined.sft_samples.len(),
-            mined.written_files,
-        ),
-        Err(_) => (0, 0, 0, Vec::new()),
+    ) = if capped_max == 0 {
+        (0, 0, 0, Vec::new())
+    } else {
+        match crate::bridge::flywheel::mine_hard_negatives_from_feedback(
+            paths,
+            namespace.as_deref(),
+            true,
+        ) {
+            Ok(mined) => (
+                mined.triplets.len(),
+                mined.dpo_pairs.len(),
+                mined.sft_samples.len(),
+                mined.written_files,
+            ),
+            Err(_) => (0, 0, 0, Vec::new()),
+        }
     };
 
-    let workflow_skill_rows = synthesize_workflow_skill_sft(paths, None).unwrap_or_default();
+    let workflow_skill_rows = if capped_max == 0 {
+        Vec::new()
+    } else {
+        synthesize_workflow_skill_sft(paths, namespace.as_deref()).unwrap_or_default()
+    };
     let workflow_skill_sft_count = if workflow_skill_rows.is_empty() {
         0
     } else {
@@ -1518,15 +1544,64 @@ fn synthesize_rag_sft(
 
 fn entity_matches_namespace(entity: &GraphEntity, ns: Option<&str>) -> bool {
     match ns {
-        Some(target) => {
-            entity.namespaces.is_empty()
-                || entity
-                    .namespaces
-                    .iter()
-                    .any(|item| item.trim().eq_ignore_ascii_case(target))
-        }
+        Some(target) => entity
+            .namespaces
+            .iter()
+            .any(|item| item.trim().eq_ignore_ascii_case(target)),
         None => true,
     }
+}
+
+fn community_matches_scope(
+    comm: &GraphCommunity,
+    entities: &HashMap<&str, &GraphEntity>,
+    ns_filter: Option<&str>,
+) -> bool {
+    match ns_filter {
+        None => true,
+        Some(_) => {
+            !comm.entity_ids.is_empty()
+                && comm
+                    .entity_ids
+                    .iter()
+                    .all(|id| entities.contains_key(id.as_str()))
+        }
+    }
+}
+
+fn community_member_names(
+    comm: &GraphCommunity,
+    entities: &HashMap<&str, &GraphEntity>,
+    scoped: bool,
+) -> Vec<String> {
+    if !comm.top_entities.is_empty() {
+        if !scoped {
+            return comm.top_entities.clone();
+        }
+        let filtered: Vec<String> = comm
+            .top_entities
+            .iter()
+            .filter(|name| {
+                let lower = name.trim().to_lowercase();
+                !lower.is_empty()
+                    && entities.values().any(|e| {
+                        e.name.trim().to_lowercase() == lower
+                            || e.aliases
+                                .iter()
+                                .any(|a| a.trim().to_lowercase() == lower)
+                    })
+            })
+            .cloned()
+            .collect();
+        if !filtered.is_empty() {
+            return filtered;
+        }
+    }
+    comm.entity_ids
+        .iter()
+        .filter_map(|id| entities.get(id.as_str()).map(|e| e.name.clone()))
+        .take(8)
+        .collect()
 }
 
 fn synthesize_graph_sft(
@@ -1548,13 +1623,21 @@ fn synthesize_graph_sft(
         .map(|e| (e.id.as_str(), e))
         .collect();
 
-    if entities.is_empty() && graph.communities.is_empty() {
+    if entities.is_empty() && (ns_filter.is_some() || graph.communities.is_empty()) {
         return (Vec::new(), notes);
     }
 
-    let chunk_map: HashMap<&str, &BrainChunk> = chunks.iter().map(|c| (c.id.as_str(), c)).collect();
-    let community_map: HashMap<usize, &GraphCommunity> =
-        graph.communities.iter().map(|c| (c.id, c)).collect();
+    let chunk_map: HashMap<&str, &BrainChunk> = chunks
+        .iter()
+        .filter(|c| matches_namespace(&c.namespace, ns_filter.as_deref()))
+        .map(|c| (c.id.as_str(), c))
+        .collect();
+    let community_map: HashMap<usize, &GraphCommunity> = graph
+        .communities
+        .iter()
+        .filter(|c| community_matches_scope(c, &entities, ns_filter.as_deref()))
+        .map(|c| (c.id, c))
+        .collect();
 
     let mut outgoing: BTreeMap<&str, Vec<&GraphEdge>> = BTreeMap::new();
     let mut incoming: BTreeMap<&str, Vec<&GraphEdge>> = BTreeMap::new();
@@ -1663,12 +1746,7 @@ fn synthesize_graph_sft(
     let mut sorted_communities: Vec<&GraphCommunity> = graph
         .communities
         .iter()
-        .filter(|c| {
-            ns_filter.is_none()
-                || c.entity_ids
-                    .iter()
-                    .any(|id| entities.contains_key(id.as_str()))
-        })
+        .filter(|c| community_matches_scope(c, &entities, ns_filter.as_deref()))
         .collect();
     sorted_communities.sort_by(|a, b| {
         b.rank_score
@@ -1684,7 +1762,7 @@ fn synthesize_graph_sft(
         if !seen_keys.insert(dedup.clone()) {
             continue;
         }
-        let row = build_community_row(comm, &entities, &claims_by_subject);
+        let row = build_community_row(comm, &entities, &claims_by_subject, ns_filter.is_some());
         rows.push((dedup, row));
         community_count += 1;
     }
@@ -1927,16 +2005,9 @@ fn build_community_row(
     comm: &GraphCommunity,
     entities: &HashMap<&str, &GraphEntity>,
     claims_by_subject: &BTreeMap<&str, Vec<&GraphClaim>>,
+    scoped: bool,
 ) -> Value {
-    let member_names: Vec<String> = if !comm.top_entities.is_empty() {
-        comm.top_entities.clone()
-    } else {
-        comm.entity_ids
-            .iter()
-            .filter_map(|id| entities.get(id.as_str()).map(|e| e.name.clone()))
-            .take(8)
-            .collect()
-    };
+    let member_names = community_member_names(comm, entities, scoped);
 
     let mut comm_claims = Vec::new();
     for eid in &comm.entity_ids {
@@ -2856,12 +2927,19 @@ fn prepare_mcp_tool_calling_dataset(
     let memories = list_memories(paths, ns_filter.as_deref(), false)
         .context("failed to list brain memories")?;
     let docs = load_documents(paths).context("failed to load brain documents")?;
-    let chunks = resolve_effective_chunks(
-        load_chunks(paths).context("failed to load brain chunks")?,
-        &docs,
-        ns_filter.as_deref(),
-    );
-    let graph = load_or_build_graph(paths).context("failed to load or build knowledge graph")?;
+    let all_chunks = load_chunks(paths).context("failed to load brain chunks")?;
+    let loaded_graph =
+        load_or_build_graph(paths).context("failed to load or build knowledge graph")?;
+    let graph = if let Some(ns) = ns_filter.as_deref() {
+        crate::graphrag::search::filter_snapshot_by_scopes(
+            &loaded_graph,
+            &all_chunks,
+            &[ns.to_string()],
+        )
+    } else {
+        loaded_graph
+    };
+    let chunks = resolve_effective_chunks(all_chunks, &docs, ns_filter.as_deref());
 
     let raw_rows = synthesize_mcp_tool_calling(
         &memories,
@@ -3599,11 +3677,15 @@ fn synthesize_mcp_graph_buckets(
         .map(|e| (e.id.as_str(), e))
         .collect();
 
-    if entities.is_empty() && graph.communities.is_empty() {
+    if entities.is_empty() && (ns_filter.is_some() || graph.communities.is_empty()) {
         return (Vec::new(), Vec::new());
     }
 
-    let chunk_map: HashMap<&str, &BrainChunk> = chunks.iter().map(|c| (c.id.as_str(), c)).collect();
+    let chunk_map: HashMap<&str, &BrainChunk> = chunks
+        .iter()
+        .filter(|c| matches_namespace(&c.namespace, ns_filter))
+        .map(|c| (c.id.as_str(), c))
+        .collect();
     let mut outgoing: BTreeMap<&str, Vec<&GraphEdge>> = BTreeMap::new();
     let mut incoming: BTreeMap<&str, Vec<&GraphEdge>> = BTreeMap::new();
     for edge in &graph.edges {
@@ -3659,12 +3741,7 @@ fn synthesize_mcp_graph_buckets(
     let mut sorted_communities: Vec<&GraphCommunity> = graph
         .communities
         .iter()
-        .filter(|c| {
-            ns_filter.is_none()
-                || c.entity_ids
-                    .iter()
-                    .any(|id| entities.contains_key(id.as_str()))
-        })
+        .filter(|c| community_matches_scope(c, &entities, ns_filter))
         .collect();
     sorted_communities.sort_by(|a, b| {
         b.rank_score
@@ -3676,15 +3753,7 @@ fn synthesize_mcp_graph_buckets(
         if query_rows.len() >= limit {
             break;
         }
-        let member_names: Vec<String> = if !comm.top_entities.is_empty() {
-            comm.top_entities.clone()
-        } else {
-            comm.entity_ids
-                .iter()
-                .filter_map(|id| entities.get(id.as_str()).map(|e| e.name.clone()))
-                .take(8)
-                .collect()
-        };
+        let member_names = community_member_names(comm, &entities, ns_filter.is_some());
         let thai = is_thai_dominant(&comm.title);
         let user_prompt = if thai {
             format!(
@@ -5914,6 +5983,15 @@ mod tests {
         ];
 
         let mut secret_graph = sample_graph();
+        secret_graph.entities[0].source_doc_ids = vec!["sd1".to_string()];
+        secret_graph.entities[0].source_chunk_ids = vec!["sc1".to_string()];
+        secret_graph.entities[1].source_doc_ids = vec!["sd2".to_string()];
+        secret_graph.entities[1].source_chunk_ids = vec!["sc2".to_string()];
+        secret_graph.entities[2].source_doc_ids = vec!["sd3".to_string()];
+        secret_graph.entities[2].source_chunk_ids = vec!["sc3".to_string()];
+        secret_graph.edges[0].source_chunk_ids = vec!["sc1".to_string()];
+        secret_graph.edges[1].source_chunk_ids = vec!["sc3".to_string()];
+        secret_graph.claims[0].source_chunk_id = "sc1".to_string();
         secret_graph.entities[0].description =
             format!("Rust local foundry using AWS key {aws_secret} and {openai_secret}");
         secret_graph.edges[0].evidence = vec![format!(
@@ -6221,6 +6299,15 @@ mod tests {
         ];
 
         let mut tricky_graph = sample_graph();
+        tricky_graph.entities[0].source_doc_ids = vec!["td1".to_string()];
+        tricky_graph.entities[0].source_chunk_ids = vec!["tc1".to_string()];
+        tricky_graph.entities[1].source_doc_ids = vec!["td2".to_string()];
+        tricky_graph.entities[1].source_chunk_ids = vec!["tc2".to_string()];
+        tricky_graph.entities[2].source_doc_ids = vec!["td4".to_string()];
+        tricky_graph.entities[2].source_chunk_ids = vec!["tc4".to_string()];
+        tricky_graph.edges[0].source_chunk_ids = vec!["tc1".to_string()];
+        tricky_graph.edges[1].source_chunk_ids = vec!["tc4".to_string()];
+        tricky_graph.claims[0].source_chunk_id = "tc1".to_string();
         tricky_graph.entities[0].name = "PanyaForge \"โรงงานปัญญา\"".to_string();
         tricky_graph.entities[0].description =
             "ระบบ \"Second Brain\"\0\r\nรองรับภาษาไทย กี้ข้าว\u{2028}และ JSONL".to_string();
@@ -6821,7 +6908,7 @@ mod tests {
                         "1. Run cargo test across the workspace\n2. Build release binary\n3. Verify /health endpoint before cutover (run {run})."
                     ),
                     kind: Some(MemoryKind::Procedural),
-                    namespace: Some("ops".to_string()),
+                    namespace: Some("work".to_string()),
                     tags: vec!["deploy".to_string(), "release".to_string()],
                     pinned: true,
                     ..Default::default()
@@ -6984,5 +7071,220 @@ mod tests {
             redact_workflow_text("Use token sk-1234567890abcdefghijklmnop when deploying");
         assert!(!redacted.contains("sk-1234567890abcdefghijklmnop"));
         assert!(redacted.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn test_scoped_graph_mcp_and_suite_isolate_namespaces_and_zero_cap() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let mut chunks = sample_chunks_corpus();
+        chunks.push(sample_chunk(
+            "c_secret",
+            "d_secret",
+            "Secret Payroll Vault",
+            "Executive Payroll",
+            "secret",
+            "Confidential payroll vault token phrase ZEBRA_SECRET_CHUNK_TEXT.",
+            &["secret"],
+        ));
+        write_jsonl_items(&crate::brain::ingest::chunks_file(&paths), &chunks);
+
+        let mut graph = sample_graph();
+        // Add an unattributed (empty namespaces) entity that must fail closed when scoped.
+        let orphan_entity = GraphEntity {
+            id: "e_orphan".to_string(),
+            name: "OrphanSecretEntity".to_string(),
+            canonical_key: "orphansecretentity".to_string(),
+            entity_type: EntityType::Concept,
+            aliases: vec![],
+            description: "Entity missing namespace metadata".to_string(),
+            namespaces: Vec::new(),
+            source_doc_ids: vec!["d_secret".to_string()],
+            source_chunk_ids: vec!["c_secret".to_string()],
+            mention_count: 2,
+            degree: 1,
+            pagerank: 0.2,
+            community_id: Some(0),
+            first_seen: "2026-12-26T00:00:00Z".to_string(),
+            last_seen: "2026-12-26T00:00:00Z".to_string(),
+        };
+        assert!(
+            !entity_matches_namespace(&orphan_entity, Some("work")),
+            "empty entity.namespaces must fail closed when scoped"
+        );
+        assert!(entity_matches_namespace(&orphan_entity, None));
+
+        // Add a foreign-namespace entity and taint community 0 + edge 0 with cross-namespace provenance.
+        let secret_entity = GraphEntity {
+            id: "e_secret".to_string(),
+            name: "PayrollVaultSecret".to_string(),
+            canonical_key: "payrollvaultsecret".to_string(),
+            entity_type: EntityType::Project,
+            aliases: vec!["SecretVault".to_string()],
+            description: "Private executive payroll ledger".to_string(),
+            namespaces: vec!["secret".to_string()],
+            source_doc_ids: vec!["d_secret".to_string()],
+            source_chunk_ids: vec!["c_secret".to_string()],
+            mention_count: 5,
+            degree: 1,
+            pagerank: 0.5,
+            community_id: Some(0),
+            first_seen: "2026-12-26T00:00:00Z".to_string(),
+            last_seen: "2026-12-26T00:00:00Z".to_string(),
+        };
+        graph.entities.push(orphan_entity);
+        graph.entities.push(secret_entity);
+        graph.edges[0].evidence.clear();
+        graph.edges[0].source_chunk_ids = vec!["c_secret".to_string(), "c1".to_string()];
+        graph.communities[0].entity_ids.push("e_secret".to_string());
+        graph.communities[0]
+            .top_entities
+            .push("PayrollVaultSecret".to_string());
+        graph.communities[0]
+            .key_findings
+            .push("PayrollVaultSecret holds confidential payroll records.".to_string());
+        graph.communities[0].summary_en =
+            "Combines PanyaForge with PayrollVaultSecret ledger.".to_string();
+        crate::graphrag::graph::save_graph(&paths, &graph).unwrap();
+
+        // Add feedback & workflow memories in `secret` that must NOT leak into `work` suite export.
+        crate::bridge::flywheel::log_retrieval_feedback(
+            &paths,
+            crate::bridge::flywheel::LogFeedbackRequest {
+                kind: crate::bridge::flywheel::FeedbackKind::UserCorrection,
+                query: "Where is PayrollVaultSecret stored?".to_string(),
+                namespace: Some("secret".to_string()),
+                expected_answer: Some("In ZEBRA_SECRET_CHUNK_TEXT.".to_string()),
+                correct_chunk_ids: vec!["c_secret".to_string()],
+                wrong_chunk_ids: vec![],
+                bad_answer: Some("Public wiki.".to_string()),
+                top_score: Some(0.2),
+                agent_id: None,
+                note: None,
+            },
+        )
+        .unwrap();
+        for run in 1..=3 {
+            crate::brain::memory::remember(
+                &paths,
+                crate::brain::types::RememberRequest {
+                    title: Some("Secret Payroll Cutover".to_string()),
+                    content: format!(
+                        "1. Unlock PayrollVaultSecret\n2. Run secret payroll export (run {run})."
+                    ),
+                    kind: Some(MemoryKind::Procedural),
+                    namespace: Some("secret".to_string()),
+                    tags: vec!["payroll".to_string()],
+                    pinned: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+
+        // 1. Scoped GraphSft export must exclude secret entities, secret chunk evidence, and secret community text.
+        let work_scopes = vec!["work".to_string()];
+        let graph_cfg = BrainDatasetExportConfig {
+            format: BrainDatasetFormat::GraphSft,
+            namespace: Some("work".to_string()),
+            max_examples: 50,
+            val_ratio: 0.2,
+            include_abstention_negatives: false,
+            output_dir: None,
+        };
+        let graph_res =
+            export_brain_dataset_scoped(&paths, &graph_cfg, Some(work_scopes.as_slice())).unwrap();
+        assert!(graph_res.train_examples + graph_res.val_examples > 0);
+        let graph_dump = format!(
+            "{}\n{}",
+            fs::read_to_string(&graph_res.train_path).unwrap(),
+            fs::read_to_string(&graph_res.val_path).unwrap()
+        );
+        for forbidden in [
+            "PayrollVaultSecret",
+            "OrphanSecretEntity",
+            "ZEBRA_SECRET_CHUNK_TEXT",
+        ] {
+            assert!(
+                !graph_dump.contains(forbidden),
+                "scoped GraphSft leaked `{forbidden}`"
+            );
+        }
+
+        // 2. Scoped MCP tool_calling export must also isolate graph/chunks/communities.
+        let mcp_res = export_mcp_tool_calling_dataset(&paths, Some("work"), 50, None).unwrap();
+        let mcp_dump = format!(
+            "{}\n{}",
+            fs::read_to_string(&mcp_res.train_path).unwrap(),
+            fs::read_to_string(&mcp_res.val_path).unwrap()
+        );
+        for forbidden in [
+            "PayrollVaultSecret",
+            "OrphanSecretEntity",
+            "ZEBRA_SECRET_CHUNK_TEXT",
+        ] {
+            assert!(
+                !mcp_dump.contains(forbidden),
+                "scoped MCP export leaked `{forbidden}`"
+            );
+        }
+
+        // 3. Full suite scoped to `work` must not pull `secret` flywheel or workflow_skill_sft tracks.
+        let work_suite =
+            export_full_second_brain_suite(&paths, Some("work".to_string()), 50).unwrap();
+        assert_eq!(work_suite.flywheel_triplets_count, 0);
+        assert_eq!(work_suite.flywheel_dpo_pairs_count, 0);
+        assert_eq!(work_suite.flywheel_sft_samples_count, 0);
+        assert_eq!(work_suite.workflow_skill_sft_count, 0);
+
+        // 4. Full suite with max_examples == 0 must skip both flywheel and workflow tracks even in `secret`.
+        let zero_dir = tempdir().unwrap();
+        let zero_paths = StorePaths::from_root(zero_dir.path().to_path_buf());
+        zero_paths.ensure_dirs().unwrap();
+        write_jsonl_items(&crate::brain::ingest::chunks_file(&zero_paths), &chunks);
+        crate::bridge::flywheel::log_retrieval_feedback(
+            &zero_paths,
+            crate::bridge::flywheel::LogFeedbackRequest {
+                kind: crate::bridge::flywheel::FeedbackKind::UserCorrection,
+                query: "Where is PayrollVaultSecret stored?".to_string(),
+                namespace: Some("secret".to_string()),
+                expected_answer: Some("In vault.".to_string()),
+                correct_chunk_ids: vec!["c_secret".to_string()],
+                wrong_chunk_ids: vec![],
+                bad_answer: Some("Public wiki.".to_string()),
+                top_score: Some(0.2),
+                agent_id: None,
+                note: None,
+            },
+        )
+        .unwrap();
+        for run in 1..=3 {
+            crate::brain::memory::remember(
+                &zero_paths,
+                crate::brain::types::RememberRequest {
+                    title: Some("Secret Payroll Cutover".to_string()),
+                    content: format!(
+                        "1. Unlock vault\n2. Run secret payroll export (run {run})."
+                    ),
+                    kind: Some(MemoryKind::Procedural),
+                    namespace: Some("secret".to_string()),
+                    tags: vec!["payroll".to_string()],
+                    pinned: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        let zero_suite =
+            export_full_second_brain_suite(&zero_paths, Some("secret".to_string()), 0).unwrap();
+        assert_eq!(zero_suite.formats_exported, 0);
+        assert_eq!(zero_suite.flywheel_triplets_count, 0);
+        assert_eq!(zero_suite.flywheel_dpo_pairs_count, 0);
+        assert_eq!(zero_suite.flywheel_sft_samples_count, 0);
+        assert!(zero_suite.flywheel_written_files.is_empty());
+        assert_eq!(zero_suite.workflow_skill_sft_count, 0);
+        assert!(!zero_paths.exports.join("workflow_skill_sft.jsonl").exists());
     }
 }

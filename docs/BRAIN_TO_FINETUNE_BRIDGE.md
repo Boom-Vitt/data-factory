@@ -706,7 +706,7 @@ flowchart LR
     M --> GATE["A/B Regression Gate<br/>run_flywheel_cycle<br/>Hybrid vs agentic_reranked"]
     GATE -->|"promote_and_finetune"| FT
     GATE --> L["evals/flywheel_ledger.jsonl<br/>Bounded 200 · Scoped"]
-    FT --> B["6-Architecture Benchmark<br/>bridge benchmark · SHA-256 Fingerprint<br/>Full-Stack 0.932"]
+    FT --> B["6-Architecture Benchmark<br/>bridge benchmark · SHA-256 Fingerprint<br/>Full-Stack 0.933"]
 ```
 
 ---
@@ -799,7 +799,7 @@ Implemented in [`src/bridge/benchmark.rs`](../src/bridge/benchmark.rs) (`run_bey
   - **4 Categories:** `multihop_bridge`, `bitemporal_evolution`, `proximity_thai_compound`, and `thematic_and_code_impact`.
 - **Composite Scoring & Measured Full-Stack Result:** Each architecture's `overall_score` combines 7 quality dimensions (with `faithfulness`, `p50_latency_ms`, and `p95_latency_ms` reported alongside):
   $$\text{overall\_score} = 0.20\cdot\text{Recall@5} + 0.15\cdot\text{MRR} + 0.15\cdot\text{NDCG@5} + 0.15\cdot\text{Multi-Hop} + 0.15\cdot\text{Temporal} + 0.10\cdot\text{Proximity} + 0.10\cdot\text{Thematic}$$
-  On the reproducible 6-architecture suite, **`panyaforge_full_stack` achieves a measured `0.932` overall score**, ranking #1 across the combined multi-hop, bi-temporal, Thai/proximity, and thematic/code-impact tasks.
+  On the reproducible 6-architecture suite, **`panyaforge_full_stack` achieves a measured `0.933` overall score**, ranking #1 across the combined multi-hop, bi-temporal, Thai/proximity, and thematic/code-impact tasks.
 - **SHA-256 Determinism Fingerprint (`verify_benchmark_determinism_fingerprint`):** Computes a canonical lowercase SHA-256 hex digest over `corpus_docs`, `total_cases`, `top_k`, `winner`, and all architectures sorted by `architecture.as_str()` with quality scores rounded to 3 decimal places—deliberately excluding volatile fields (`benchmark_id`, `timestamp`, and wall-clock latencies)—so anyone can independently re-run the suite and confirm bit-identical quality metrics.
 - **CLI, HTTP & MCP Interfaces:**
   - **CLI:**

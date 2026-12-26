@@ -223,7 +223,7 @@ pub fn is_path_excluded_against(excluded: &[String], candidate: &Path) -> bool {
 /// and reports their IDs/titles in `ExcludePurgeReport::quoting_memories` without
 /// deleting them.
 pub fn purge_excluded_from_brain(paths: &StorePaths, folder: &Path) -> Result<ExcludePurgeReport> {
-    let (report, _) = purge_excluded_from_brain_inner(paths, folder)?;
+    let (report, _, _) = purge_excluded_from_brain_inner(paths, folder)?;
     Ok(report)
 }
 
@@ -235,6 +235,8 @@ pub fn purge_excluded_from_brain(paths: &StorePaths, folder: &Path) -> Result<Ex
 /// - matching records in `evals/retrieval_feedback.jsonl` and `brain/blackboard.json`
 ///   that reference evicted chunk IDs or paths inside `folder` (without altering the
 ///   existing [`DeepExcludePurgeReport`] count fields)
+/// - persisted `graph/graph.json`, `rag/raptor_tree.json`, and `graph/code_impact.json`
+///   when present on disk
 ///
 /// Preserves user-authored explicit memories in `memories.jsonl` (and their
 /// `memdoc:` mirrors), returning any memories whose `source_ref` points inside
@@ -245,7 +247,8 @@ pub fn purge_excluded_everywhere(
 ) -> Result<DeepExcludePurgeReport> {
     add_excluded_folder(paths, folder)?;
 
-    let (brain_report, removed_chunk_ids) = purge_excluded_from_brain_inner(paths, folder)?;
+    let (brain_report, removed_chunk_ids, removed_doc_ids) =
+        purge_excluded_from_brain_inner(paths, folder)?;
 
     let mut rag_chunks_evicted = 0usize;
     for chunk_id in &removed_chunk_ids {
@@ -260,6 +263,14 @@ pub fn purge_excluded_everywhere(
 
     prune_excluded_retrieval_feedback(paths, &brain_report.folder, &removed_chunk_ids)?;
     prune_excluded_blackboard_entries(paths, &brain_report.folder)?;
+    prune_excluded_graph(
+        paths,
+        &brain_report.folder,
+        &removed_doc_ids,
+        &removed_chunk_ids,
+    )?;
+    refresh_raptor_tree_after_purge(paths)?;
+    prune_excluded_code_impact(paths, &brain_report.folder)?;
 
     Ok(DeepExcludePurgeReport {
         folder: brain_report.folder,
@@ -553,10 +564,292 @@ fn prune_remaining_excluded_drafts(paths: &StorePaths, normalized_folder: &str) 
     Ok(pruned)
 }
 
+fn prune_excluded_graph(
+    paths: &StorePaths,
+    normalized_folder: &str,
+    removed_doc_ids: &[String],
+    removed_chunk_ids: &BTreeSet<String>,
+) -> Result<()> {
+    let graph_path = crate::graphrag::graph::graph_file_path(paths);
+    if !graph_path.exists() {
+        return Ok(());
+    }
+    if fs::metadata(&graph_path).is_ok_and(|meta| meta.len() == 0) {
+        return Ok(());
+    }
+
+    if !removed_doc_ids.is_empty() {
+        crate::graphrag::patch::patch_graph_for_changed_docs(paths, &[], removed_doc_ids)?;
+    }
+
+    let Some(mut snapshot) = crate::graphrag::graph::load_graph(paths)? else {
+        return Ok(());
+    };
+
+    let target = [normalized_folder.to_string()];
+
+    let kept_doc_ids: HashSet<String> = load_documents(paths)?
+        .into_iter()
+        .map(|doc| doc.id)
+        .collect();
+    let mut extra_removed_doc_ids: BTreeSet<String> = BTreeSet::new();
+    for entity in &snapshot.entities {
+        let references_excluded = text_references_excluded_folder(&entity.name, &target)
+            || text_references_excluded_folder(&entity.canonical_key, &target)
+            || text_references_excluded_folder(&entity.description, &target)
+            || entity
+                .aliases
+                .iter()
+                .any(|alias| text_references_excluded_folder(alias, &target))
+            || entity
+                .source_chunk_ids
+                .iter()
+                .any(|chunk_id| removed_chunk_ids.contains(chunk_id));
+        if references_excluded {
+            for doc_id in &entity.source_doc_ids {
+                let trimmed = doc_id.trim();
+                if !trimmed.is_empty() && !kept_doc_ids.contains(trimmed) {
+                    extra_removed_doc_ids.insert(trimmed.to_string());
+                }
+            }
+        }
+    }
+    if !extra_removed_doc_ids.is_empty() {
+        let extra_vec: Vec<String> = extra_removed_doc_ids.into_iter().collect();
+        crate::graphrag::patch::patch_graph_for_changed_docs(paths, &[], &extra_vec)?;
+        let Some(reloaded) = crate::graphrag::graph::load_graph(paths)? else {
+            return Ok(());
+        };
+        snapshot = reloaded;
+    }
+
+    let mut mutated = false;
+    let mut dropped_entity_ids: HashSet<String> = HashSet::new();
+    let mut dropped_entity_keys: HashSet<String> = HashSet::new();
+
+    let mut kept_entities = Vec::with_capacity(snapshot.entities.len());
+    for mut entity in snapshot.entities {
+        let name_or_key_excluded = text_references_excluded_folder(&entity.name, &target)
+            || text_references_excluded_folder(&entity.canonical_key, &target);
+
+        let prev_chunk_len = entity.source_chunk_ids.len();
+        if !removed_chunk_ids.is_empty() {
+            entity
+                .source_chunk_ids
+                .retain(|id| !removed_chunk_ids.contains(id));
+        }
+        let chunks_pruned = entity.source_chunk_ids.len() < prev_chunk_len;
+        if chunks_pruned {
+            mutated = true;
+        }
+
+        let drop_for_chunks =
+            chunks_pruned && entity.source_chunk_ids.is_empty() && entity.source_doc_ids.is_empty();
+        if name_or_key_excluded || drop_for_chunks {
+            dropped_entity_ids.insert(entity.id);
+            let key = entity.canonical_key.trim();
+            if !key.is_empty() {
+                dropped_entity_keys.insert(key.to_string());
+            }
+            mutated = true;
+            continue;
+        }
+
+        let prev_aliases = entity.aliases.len();
+        entity
+            .aliases
+            .retain(|alias| !text_references_excluded_folder(alias, &target));
+        if entity.aliases.len() < prev_aliases {
+            mutated = true;
+        }
+        if text_references_excluded_folder(&entity.description, &target) {
+            entity.description.clear();
+            mutated = true;
+        }
+
+        kept_entities.push(entity);
+    }
+    snapshot.entities = kept_entities;
+
+    let mut kept_edges = Vec::with_capacity(snapshot.edges.len());
+    for mut edge in snapshot.edges {
+        if dropped_entity_ids.contains(&edge.source_id)
+            || dropped_entity_ids.contains(&edge.target_id)
+        {
+            mutated = true;
+            continue;
+        }
+        let prev_chunks = edge.source_chunk_ids.len();
+        if !removed_chunk_ids.is_empty() {
+            edge.source_chunk_ids
+                .retain(|id| !removed_chunk_ids.contains(id));
+        }
+        let edge_chunks_pruned = edge.source_chunk_ids.len() < prev_chunks;
+        if edge_chunks_pruned {
+            mutated = true;
+            if edge.source_chunk_ids.is_empty() {
+                continue;
+            }
+        }
+        let prev_ev = edge.evidence.len();
+        edge.evidence
+            .retain(|ev| !text_references_excluded_folder(ev, &target));
+        if edge.evidence.len() < prev_ev {
+            mutated = true;
+        }
+        kept_edges.push(edge);
+    }
+    snapshot.edges = kept_edges;
+
+    let prev_claims = snapshot.claims.len();
+    snapshot.claims.retain(|claim| {
+        !dropped_entity_ids.contains(&claim.subject_id)
+            && !dropped_entity_keys.contains(&claim.subject_id)
+            && (claim.source_chunk_id.is_empty()
+                || !removed_chunk_ids.contains(&claim.source_chunk_id))
+            && !text_references_excluded_folder(&claim.object_text, &target)
+    });
+    if snapshot.claims.len() < prev_claims {
+        mutated = true;
+    }
+
+    if mutated {
+        let mut degrees: BTreeMap<String, usize> = BTreeMap::new();
+        for edge in &snapshot.edges {
+            if edge.source_id != edge.target_id {
+                *degrees.entry(edge.source_id.clone()).or_insert(0) += 1;
+                *degrees.entry(edge.target_id.clone()).or_insert(0) += 1;
+            }
+        }
+        for entity in &mut snapshot.entities {
+            entity.degree = degrees.get(&entity.id).copied().unwrap_or(0);
+        }
+        snapshot.built_at = Utc::now().to_rfc3339();
+        crate::graphrag::graph::compute_pagerank(&mut snapshot, 20, 0.85);
+        crate::graphrag::community::build_hierarchical_communities(&mut snapshot, 20);
+        crate::graphrag::graph::save_graph(paths, &snapshot)?;
+    }
+
+    Ok(())
+}
+
+fn refresh_raptor_tree_after_purge(paths: &StorePaths) -> Result<()> {
+    let raptor_path = crate::rag::raptor::raptor_tree_path(paths);
+    if !raptor_path.exists() {
+        return Ok(());
+    }
+    let docs = load_documents(paths)?;
+    let chunks = load_chunks(paths)?;
+    if docs.is_empty() && chunks.is_empty() {
+        match fs::remove_file(&raptor_path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err).with_context(|| {
+                format!(
+                    "failed to remove empty RAPTOR tree {}",
+                    raptor_path.display()
+                )
+            }),
+        }
+    } else {
+        crate::rag::raptor::build_and_save_raptor_tree(paths)?;
+        Ok(())
+    }
+}
+
+fn code_impact_path_is_excluded(
+    raw_file_path: &str,
+    root_dir: Option<&Path>,
+    excluded: &[String],
+) -> bool {
+    let trimmed = raw_file_path.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Some(local_path) = extract_local_path_ref(trimmed) {
+        return is_path_excluded_against(excluded, &local_path);
+    }
+    if trimmed.contains("://") {
+        return false;
+    }
+    let candidate = match root_dir {
+        Some(root) => root.join(trimmed),
+        None => PathBuf::from(trimmed),
+    };
+    is_path_excluded_against(excluded, &candidate)
+}
+
+fn prune_excluded_code_impact(paths: &StorePaths, normalized_folder: &str) -> Result<()> {
+    let impact_path = crate::graphrag::code_impact::code_impact_path(paths);
+    if !impact_path.exists() {
+        return Ok(());
+    }
+    let Some(mut index) = crate::graphrag::code_impact::load_code_impact(paths)? else {
+        return Ok(());
+    };
+
+    let mut excluded = list_excluded_folders(paths).unwrap_or_default();
+    if !excluded.iter().any(|p| p == normalized_folder) {
+        excluded.push(normalized_folder.to_string());
+    }
+
+    let root_dir = index
+        .root_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|raw| extract_local_path_ref(raw).unwrap_or_else(|| PathBuf::from(raw)));
+
+    let before_files = index.files_indexed.len();
+    let before_symbols = index.symbols.len();
+    let before_edges = index.edges.len();
+    let before_routes = index.routes.len();
+    let before_mcp_tools = index.mcp_tools.len();
+
+    index
+        .files_indexed
+        .retain(|file| !code_impact_path_is_excluded(file, root_dir.as_deref(), &excluded));
+    index
+        .symbols
+        .retain(|sym| !code_impact_path_is_excluded(&sym.file_path, root_dir.as_deref(), &excluded));
+    index.edges.retain(|edge| {
+        !code_impact_path_is_excluded(&edge.from_file, root_dir.as_deref(), &excluded)
+            && !code_impact_path_is_excluded(&edge.to_file, root_dir.as_deref(), &excluded)
+    });
+    index
+        .routes
+        .retain(|(_, file)| !code_impact_path_is_excluded(file, root_dir.as_deref(), &excluded));
+    index
+        .mcp_tools
+        .retain(|(_, file)| !code_impact_path_is_excluded(file, root_dir.as_deref(), &excluded));
+
+    let mut root_dir_cleared = false;
+    if root_dir
+        .as_deref()
+        .is_some_and(|root| is_path_excluded_against(&excluded, root))
+    {
+        index.root_dir = None;
+        root_dir_cleared = true;
+    }
+
+    let changed = index.files_indexed.len() < before_files
+        || index.symbols.len() < before_symbols
+        || index.edges.len() < before_edges
+        || index.routes.len() < before_routes
+        || index.mcp_tools.len() < before_mcp_tools
+        || root_dir_cleared;
+
+    if changed {
+        crate::graphrag::code_impact::save_code_impact(paths, &index)?;
+    }
+
+    Ok(())
+}
+
 fn purge_excluded_from_brain_inner(
     paths: &StorePaths,
     folder: &Path,
-) -> Result<(ExcludePurgeReport, BTreeSet<String>)> {
+) -> Result<(ExcludePurgeReport, BTreeSet<String>, Vec<String>)> {
     validate_folder_input(folder)?;
     let normalized_folder = normalize_folder_path(folder)?;
     let target = [normalized_folder.clone()];
@@ -640,6 +933,9 @@ fn purge_excluded_from_brain_inner(
         }
     }
 
+    let mut removed_doc_ids_vec: Vec<String> = removed_doc_ids.into_iter().collect();
+    removed_doc_ids_vec.sort();
+
     Ok((
         ExcludePurgeReport {
             folder: normalized_folder,
@@ -648,6 +944,7 @@ fn purge_excluded_from_brain_inner(
             quoting_memories,
         },
         removed_chunk_ids,
+        removed_doc_ids_vec,
     ))
 }
 
@@ -2850,5 +3147,182 @@ mod tests {
         assert_eq!(second.rag_chunks_evicted, 0);
         assert_eq!(second.drafts_removed, 0);
         assert_eq!(second.quoting_memories, report.quoting_memories);
+    }
+
+    #[test]
+    fn test_purge_excluded_everywhere_cleans_graph_raptor_and_code_impact() {
+        use crate::graphrag::code_impact::{
+            load_code_impact, save_code_impact, CodeEdge, CodeImpactIndex, CodeLanguage, CodeSymbol,
+        };
+        use crate::graphrag::graph::{build_graph_snapshot, load_graph, save_graph};
+        use crate::rag::raptor::{build_and_save_raptor_tree, load_raptor_tree, raptor_tree_path};
+
+        let store_dir = tempdir().unwrap();
+        let workspace_dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(store_dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let repo = workspace_dir.path().join("repo");
+        let secret_dir = repo.join("secret");
+        let sibling_dir = repo.join("secret2");
+        fs::create_dir_all(&secret_dir).unwrap();
+        fs::create_dir_all(&sibling_dir).unwrap();
+
+        let secret_file = secret_dir.join("vault.rs");
+        let sibling_file = sibling_dir.join("public.rs");
+        fs::write(&secret_file, "pub fn vault_secret() {}\n").unwrap();
+        fs::write(&sibling_file, "pub fn public_api() {}\n").unwrap();
+
+        let secret_file_str = secret_file.to_string_lossy().to_string();
+        let sibling_file_str = sibling_file.to_string_lossy().to_string();
+
+        let mut secret_doc = make_doc(
+            "doc-secret",
+            BrainDocKind::CodeFile,
+            Some(&secret_file_str),
+            None,
+        );
+        secret_doc.title = "VaultSecretService".to_string();
+        secret_doc.content =
+            "VaultSecretService uses SecretCipherEngine for confidential vault keys.".to_string();
+
+        let mut sibling_doc = make_doc(
+            "doc-sibling",
+            BrainDocKind::CodeFile,
+            Some(&sibling_file_str),
+            None,
+        );
+        sibling_doc.title = "PublicCatalogService".to_string();
+        sibling_doc.content =
+            "PublicCatalogService uses PublicSearchIndex for catalog queries.".to_string();
+
+        let mut secret_chunk = make_chunk(
+            "chunk-secret",
+            "doc-secret",
+            BrainDocKind::CodeFile,
+            Some(&secret_file_str),
+        );
+        secret_chunk.text = secret_doc.content.clone();
+
+        let mut sibling_chunk = make_chunk(
+            "chunk-sibling",
+            "doc-sibling",
+            BrainDocKind::CodeFile,
+            Some(&sibling_file_str),
+        );
+        sibling_chunk.text = sibling_doc.content.clone();
+
+        save_jsonl_atomic(&documents_file(&paths), &[secret_doc.clone(), sibling_doc.clone()])
+            .unwrap();
+        save_jsonl_atomic(&chunks_file(&paths), &[secret_chunk.clone(), sibling_chunk.clone()])
+            .unwrap();
+
+        let graph_snapshot = build_graph_snapshot(
+            &[secret_doc.clone(), sibling_doc.clone()],
+            &[secret_chunk.clone(), sibling_chunk.clone()],
+        );
+        save_graph(&paths, &graph_snapshot).unwrap();
+        build_and_save_raptor_tree(&paths).unwrap();
+
+        let impact = CodeImpactIndex {
+            version: 1,
+            built_at: "2026-01-01T00:00:00Z".to_string(),
+            root_dir: Some(repo.to_string_lossy().to_string()),
+            files_indexed: vec![
+                "secret/vault.rs".to_string(),
+                "secret2/public.rs".to_string(),
+            ],
+            symbols: vec![
+                CodeSymbol {
+                    id: "sym-secret".to_string(),
+                    name: "vault_secret".to_string(),
+                    kind: "fn".to_string(),
+                    file_path: "secret/vault.rs".to_string(),
+                    line: 1,
+                    language: CodeLanguage::Rust,
+                    exported: true,
+                },
+                CodeSymbol {
+                    id: "sym-public".to_string(),
+                    name: "public_api".to_string(),
+                    kind: "fn".to_string(),
+                    file_path: "secret2/public.rs".to_string(),
+                    line: 1,
+                    language: CodeLanguage::Rust,
+                    exported: true,
+                },
+            ],
+            edges: vec![
+                CodeEdge {
+                    from_file: "secret2/public.rs".to_string(),
+                    to_file: "secret/vault.rs".to_string(),
+                    relation: "calls_symbol".to_string(),
+                    symbol_or_ref: "vault_secret".to_string(),
+                },
+                CodeEdge {
+                    from_file: "secret2/public.rs".to_string(),
+                    to_file: "secret2/public.rs".to_string(),
+                    relation: "imports".to_string(),
+                    symbol_or_ref: "public_api".to_string(),
+                },
+            ],
+            routes: vec![
+                ("/api/vault".to_string(), "secret/vault.rs".to_string()),
+                ("/api/public".to_string(), "secret2/public.rs".to_string()),
+            ],
+            mcp_tools: vec![
+                ("brain_vault".to_string(), "secret/vault.rs".to_string()),
+                ("brain_public".to_string(), "secret2/public.rs".to_string()),
+            ],
+        };
+        save_code_impact(&paths, &impact).unwrap();
+
+        let report = purge_excluded_everywhere(&paths, &secret_dir).unwrap();
+        assert_eq!(report.docs_removed, 1);
+        assert_eq!(report.chunks_removed, 1);
+
+        // 1. graph/graph.json patched: secret doc evicted, sibling doc preserved.
+        let patched_graph = load_graph(&paths).unwrap().unwrap();
+        assert!(patched_graph
+            .entities
+            .iter()
+            .all(|e| !e.source_doc_ids.iter().any(|id| id == "doc-secret")));
+        assert!(patched_graph
+            .entities
+            .iter()
+            .any(|e| e.source_doc_ids.iter().any(|id| id == "doc-sibling")));
+
+        // 2. rag/raptor_tree.json rebuilt cleanly without doc-secret.
+        let rebuilt_raptor = load_raptor_tree(&paths).unwrap().unwrap();
+        assert!(rebuilt_raptor
+            .nodes
+            .iter()
+            .all(|n| !n.source_doc_ids.iter().any(|id| id == "doc-secret")));
+        assert!(rebuilt_raptor
+            .nodes
+            .iter()
+            .any(|n| n.source_doc_ids.iter().any(|id| id == "doc-sibling")));
+
+        // 3. graph/code_impact.json pruned of secret/vault.rs while keeping secret2/public.rs.
+        let pruned_impact = load_code_impact(&paths).unwrap().unwrap();
+        assert_eq!(pruned_impact.files_indexed, vec!["secret2/public.rs"]);
+        assert_eq!(pruned_impact.symbols.len(), 1);
+        assert_eq!(pruned_impact.symbols[0].file_path, "secret2/public.rs");
+        assert_eq!(pruned_impact.edges.len(), 1);
+        assert_eq!(pruned_impact.edges[0].from_file, "secret2/public.rs");
+        assert_eq!(pruned_impact.edges[0].to_file, "secret2/public.rs");
+        assert_eq!(
+            pruned_impact.routes,
+            vec![("/api/public".to_string(), "secret2/public.rs".to_string())]
+        );
+        assert_eq!(
+            pruned_impact.mcp_tools,
+            vec![("brain_public".to_string(), "secret2/public.rs".to_string())]
+        );
+
+        // 4. Purging the last remaining folder removes rag/raptor_tree.json cleanly.
+        let final_report = purge_excluded_everywhere(&paths, &sibling_dir).unwrap();
+        assert_eq!(final_report.docs_removed, 1);
+        assert!(!raptor_tree_path(&paths).exists());
     }
 }

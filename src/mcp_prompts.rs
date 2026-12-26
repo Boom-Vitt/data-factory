@@ -27,10 +27,10 @@ use crate::brain::types::{
 };
 use crate::brain::workflows::{detect_knowledge_gaps_scoped, mine_recurring_workflows_scoped};
 use crate::brain::{
-    brain_overview, build_timeline, consolidate_memories_sleep, list_active_memories_scoped,
-    list_blackboard_scoped, list_memories, load_chunks, load_documents, load_mined_skills,
-    mine_procedural_skills, recall, ConsolidationConfig, ConsolidationReport, RetentionScore,
-    SkillPlaybook,
+    brain_overview_scoped, build_timeline, consolidate_memories_sleep,
+    list_active_memories_scoped, list_blackboard_scoped, list_memories, load_chunks,
+    load_documents, load_mined_skills, mine_procedural_skills, recall_scoped, ConsolidationConfig,
+    ConsolidationReport, RetentionScore, SkillPlaybook,
 };
 use crate::bridge::benchmark::{load_latest_benchmark, BeyondPaperBenchmarkReport};
 use crate::bridge::datasets::recommended_paradigm;
@@ -40,13 +40,13 @@ use crate::bridge::flywheel::{
 };
 use crate::config::{truncate_chars, StorePaths};
 use crate::graphrag::code_impact::{compute_repo_hotspots, load_code_impact, RepoHotspotsReport};
-use crate::graphrag::graph::{export_subgraph_mermaid, load_graph};
+use crate::graphrag::graph::export_subgraph_mermaid;
 use crate::graphrag::{
-    explain_decision_why_scoped, graph_bitemporal_report, query_code_blast_radius, query_graphrag,
-    FactStatus,
+    explain_decision_why_scoped, graph_bitemporal_report, load_graph_snapshot_scoped,
+    query_code_blast_radius, query_graph_scoped_from_store, FactStatus,
 };
 use crate::hardware::detect_hardware;
-use crate::rag::query_rag;
+use crate::rag::query_rag_scoped;
 use crate::types::HardwareInfo;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -582,19 +582,33 @@ pub fn get_prompt_scoped(
     }
 
     let res = match name.trim() {
-        PROMPT_SECOND_BRAIN_BRIEFING => build_second_brain_briefing(paths, args),
-        PROMPT_GRAPHRAG_DEEP_DIVE => build_graphrag_deep_dive(paths, args),
-        PROMPT_RAG_GROUNDED_ANSWER => build_rag_grounded_answer(paths, args),
-        PROMPT_FINETUNE_FROM_BRAIN => build_finetune_from_brain(paths, args),
-        PROMPT_PROJECT_HANDOFF => build_project_handoff(paths, args),
-        PROMPT_DAILY_SECOND_BRAIN_DIGEST => build_daily_second_brain_digest(paths, args),
-        PROMPT_DEBUG_WITH_BRAIN => build_debug_with_brain(paths, args),
-        PROMPT_OBSIDIAN_KNOWLEDGE_SYNTHESIS => build_obsidian_knowledge_synthesis(paths, args),
-        PROMPT_SESSION_START_BRIEFING => build_session_start_briefing(paths, args),
-        PROMPT_REVIEW_LEARNED_RULES => build_review_learned_rules(paths, args),
-        PROMPT_RESOLVE_BELIEF_CONTRADICTIONS => build_resolve_belief_contradictions(paths, args),
-        PROMPT_SLEEP_CONSOLIDATION_REVIEW => build_sleep_consolidation_review(paths, args),
-        PROMPT_PRE_EDIT_BLAST_RADIUS => build_pre_edit_blast_radius(paths, args),
+        PROMPT_SECOND_BRAIN_BRIEFING => {
+            build_second_brain_briefing(paths, args, allowed_scopes)
+        }
+        PROMPT_GRAPHRAG_DEEP_DIVE => build_graphrag_deep_dive(paths, args, allowed_scopes),
+        PROMPT_RAG_GROUNDED_ANSWER => build_rag_grounded_answer(paths, args, allowed_scopes),
+        PROMPT_FINETUNE_FROM_BRAIN => build_finetune_from_brain(paths, args, allowed_scopes),
+        PROMPT_PROJECT_HANDOFF => build_project_handoff(paths, args, allowed_scopes),
+        PROMPT_DAILY_SECOND_BRAIN_DIGEST => {
+            build_daily_second_brain_digest(paths, args, allowed_scopes)
+        }
+        PROMPT_DEBUG_WITH_BRAIN => build_debug_with_brain(paths, args, allowed_scopes),
+        PROMPT_OBSIDIAN_KNOWLEDGE_SYNTHESIS => {
+            build_obsidian_knowledge_synthesis(paths, args, allowed_scopes)
+        }
+        PROMPT_SESSION_START_BRIEFING => {
+            build_session_start_briefing(paths, args, allowed_scopes)
+        }
+        PROMPT_REVIEW_LEARNED_RULES => build_review_learned_rules(paths, args, allowed_scopes),
+        PROMPT_RESOLVE_BELIEF_CONTRADICTIONS => {
+            build_resolve_belief_contradictions(paths, args, allowed_scopes)
+        }
+        PROMPT_SLEEP_CONSOLIDATION_REVIEW => {
+            build_sleep_consolidation_review(paths, args, allowed_scopes)
+        }
+        PROMPT_PRE_EDIT_BLAST_RADIUS => {
+            build_pre_edit_blast_radius(paths, args, allowed_scopes)
+        }
         PROMPT_CLOSE_FEEDBACK_FLYWHEEL => {
             build_close_feedback_flywheel(paths, args, allowed_scopes)
         }
@@ -871,6 +885,139 @@ fn entity_name_lookup(snapshot: Option<&KnowledgeGraphSnapshot>, extra: &[GraphE
     map
 }
 
+fn narrow_guest_scopes(
+    requested: Option<&str>,
+    allowed_scopes: Option<&[String]>,
+) -> Result<Option<Vec<String>>, String> {
+    let Some(allowed) = allowed_scopes else {
+        return Ok(None);
+    };
+    crate::brain::tokens::narrow_scopes(requested, Some(allowed))
+        .map_err(|e| format!("failed to validate prompt scope: {e}"))
+}
+
+fn namespace_matches_scopes(namespace: &str, scopes: &[String]) -> bool {
+    let trimmed = namespace.trim();
+    scopes.iter().any(|s| s.trim().eq_ignore_ascii_case(trimmed))
+}
+
+fn format_scope_display(
+    requested: Option<&str>,
+    effective_scopes: Option<&[String]>,
+    fallback: &str,
+) -> String {
+    if let Some(ns) = requested {
+        ns.to_string()
+    } else if let Some(scopes) = effective_scopes {
+        scopes.join(", ")
+    } else {
+        fallback.to_string()
+    }
+}
+
+fn list_memories_scoped(
+    paths: &StorePaths,
+    namespace: Option<&str>,
+    effective_scopes: Option<&[String]>,
+) -> Result<Vec<MemoryItem>, String> {
+    let mut items = list_memories(paths, namespace, false)
+        .map_err(|e| format!("failed to list Second Brain memories: {e}"))?;
+    if let Some(scopes) = effective_scopes {
+        items.retain(|m| namespace_matches_scopes(&m.namespace, scopes));
+    }
+    Ok(items)
+}
+
+fn build_timeline_scoped(
+    paths: &StorePaths,
+    namespace: Option<&str>,
+    limit: usize,
+    effective_scopes: Option<&[String]>,
+) -> Result<Vec<BrainTimelineEntry>, String> {
+    let Some(scopes) = effective_scopes else {
+        return build_timeline(paths, namespace, limit)
+            .map_err(|e| format!("failed to build Second Brain timeline: {e}"));
+    };
+
+    let mut seen_scopes = HashSet::new();
+    let mut seen_entries = HashSet::new();
+    let mut combined = Vec::new();
+    for scope in scopes {
+        if !seen_scopes.insert(scope.to_ascii_lowercase()) {
+            continue;
+        }
+        let batch = build_timeline(paths, Some(scope), limit)
+            .map_err(|e| format!("failed to build Second Brain timeline: {e}"))?;
+        for entry in batch {
+            if seen_entries.insert((entry.entry_type.clone(), entry.id.clone())) {
+                combined.push(entry);
+            }
+        }
+    }
+    combined.sort_by(|a, b| {
+        b.timestamp
+            .cmp(&a.timestamp)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    combined.truncate(limit);
+    Ok(combined)
+}
+
+fn consolidate_memories_sleep_scoped(
+    paths: &StorePaths,
+    scope: Option<&str>,
+    effective_scopes: Option<&[String]>,
+) -> Result<ConsolidationReport, String> {
+    let Some(scopes) = effective_scopes else {
+        let cfg = ConsolidationConfig {
+            scope: scope.map(str::to_string),
+            commit: false,
+            ..ConsolidationConfig::default()
+        };
+        return consolidate_memories_sleep(paths, &cfg)
+            .map_err(|e| format!("failed to run dry-run sleep consolidation: {e}"));
+    };
+
+    let mut merged = ConsolidationReport {
+        dry_run: true,
+        ..ConsolidationReport::default()
+    };
+    let mut seen_scopes = HashSet::new();
+    for s in scopes {
+        if !seen_scopes.insert(s.to_ascii_lowercase()) {
+            continue;
+        }
+        let cfg = ConsolidationConfig {
+            scope: Some(s.clone()),
+            commit: false,
+            ..ConsolidationConfig::default()
+        };
+        let sub = consolidate_memories_sleep(paths, &cfg)
+            .map_err(|e| format!("failed to run dry-run sleep consolidation: {e}"))?;
+        if merged.generated_at.is_empty() {
+            merged.generated_at = sub.generated_at;
+        }
+        merged.total_active_memories += sub.total_active_memories;
+        merged.clusters_found += sub.clusters_found;
+        merged.cards_created += sub.cards_created;
+        merged.stale_candidates_count += sub.stale_candidates_count;
+        merged.cards.extend(sub.cards);
+        merged.retention_scores.extend(sub.retention_scores);
+    }
+    merged.cards.sort_by(|a, b| {
+        b.source_memory_ids
+            .len()
+            .cmp(&a.source_memory_ids.len())
+            .then_with(|| a.title.cmp(&b.title))
+    });
+    merged.retention_scores.sort_by(|a, b| {
+        a.retention
+            .total_cmp(&b.retention)
+            .then_with(|| a.memory_id.cmp(&b.memory_id))
+    });
+    Ok(merged)
+}
+
 // ============================================================================
 // 1. second-brain-briefing
 // ============================================================================
@@ -878,15 +1025,16 @@ fn entity_name_lookup(snapshot: Option<&KnowledgeGraphSnapshot>, extra: &[GraphE
 fn build_second_brain_briefing(
     paths: &StorePaths,
     args: &Map<String, Value>,
+    allowed_scopes: Option<&[String]>,
 ) -> Result<Value, String> {
     let namespace = optional_str_arg(args, "namespace")?;
     let topic = optional_str_arg(args, "topic")?;
     let lang = parse_lang(optional_str_arg(args, "lang")?.as_deref())?;
+    let effective_scopes = narrow_guest_scopes(namespace.as_deref(), allowed_scopes)?;
 
-    let overview = brain_overview(paths)
+    let overview = brain_overview_scoped(paths, effective_scopes.as_deref())
         .map_err(|e| format!("failed to read Second Brain overview: {e}"))?;
-    let memories = list_memories(paths, namespace.as_deref(), false)
-        .map_err(|e| format!("failed to list Second Brain memories: {e}"))?;
+    let memories = list_memories_scoped(paths, namespace.as_deref(), effective_scopes.as_deref())?;
     let pinned: Vec<&MemoryItem> = memories
         .iter()
         .filter(|m| m.pinned)
@@ -894,7 +1042,7 @@ fn build_second_brain_briefing(
         .collect();
 
     let topic_hits: Vec<MemoryRecallHit> = if let Some(ref topic_q) = topic {
-        recall(
+        recall_scoped(
             paths,
             &RecallQuery {
                 query: topic_q.clone(),
@@ -902,15 +1050,20 @@ fn build_second_brain_briefing(
                 top_k: MAX_TOPIC_HITS,
                 ..RecallQuery::default()
             },
+            effective_scopes.as_deref(),
         )
         .map_err(|e| format!("failed to recall memories for topic '{topic_q}': {e}"))?
     } else {
         Vec::new()
     };
 
-    let timeline = build_timeline(paths, namespace.as_deref(), MAX_TIMELINE_BRIEFING)
-        .map_err(|e| format!("failed to build Second Brain timeline: {e}"))?;
-    let graph = load_graph(paths)
+    let timeline = build_timeline_scoped(
+        paths,
+        namespace.as_deref(),
+        MAX_TIMELINE_BRIEFING,
+        effective_scopes.as_deref(),
+    )?;
+    let graph = load_graph_snapshot_scoped(paths, effective_scopes.as_deref())
         .map_err(|e| format!("failed to load Knowledge Graph snapshot: {e}"))?
         .unwrap_or_default();
     let communities = select_top_communities(&graph, namespace.as_deref(), MAX_COMMUNITIES_BRIEFING);
@@ -918,6 +1071,7 @@ fn build_second_brain_briefing(
     let text = render_second_brain_briefing(
         lang,
         namespace.as_deref(),
+        effective_scopes.as_deref(),
         topic.as_deref(),
         &overview,
         &pinned,
@@ -939,6 +1093,7 @@ fn build_second_brain_briefing(
 fn render_second_brain_briefing(
     lang: PromptLang,
     namespace: Option<&str>,
+    effective_scopes: Option<&[String]>,
     topic: Option<&str>,
     overview: &BrainOverview,
     pinned: &[&MemoryItem],
@@ -949,7 +1104,11 @@ fn render_second_brain_briefing(
 ) -> String {
     let mut out = String::with_capacity(2048);
     let is_th = lang == PromptLang::Th;
-    let scope_label = namespace.unwrap_or(if is_th { "ทุกเนมสเปซ" } else { "all namespaces" });
+    let scope_label = format_scope_display(
+        namespace,
+        effective_scopes,
+        if is_th { "ทุกเนมสเปซ" } else { "all namespaces" },
+    );
 
     if is_th {
         let _ = writeln!(out, "# สรุปบริบท Second Brain (PanyaForge)");
@@ -1244,10 +1403,12 @@ fn render_second_brain_briefing(
 fn build_graphrag_deep_dive(
     paths: &StorePaths,
     args: &Map<String, Value>,
+    allowed_scopes: Option<&[String]>,
 ) -> Result<Value, String> {
     let query = required_str_arg(args, "query")?;
     let mode = parse_graph_mode(optional_str_arg(args, "mode")?.as_deref())?;
     let namespace = optional_str_arg(args, "namespace")?;
+    let effective_scopes = narrow_guest_scopes(namespace.as_deref(), allowed_scopes)?;
 
     let req = GraphQueryRequest {
         query: query.clone(),
@@ -1258,12 +1419,18 @@ fn build_graphrag_deep_dive(
         max_context_tokens: DEFAULT_BUDGET_TOKENS,
     };
 
-    let resp = query_graphrag(paths, &req)
+    let resp = query_graph_scoped_from_store(paths, &req, effective_scopes.as_deref())
         .map_err(|e| format!("failed to execute GraphRAG query: {e}"))?;
-    let snapshot = load_graph(paths).ok().flatten();
+    let snapshot = load_graph_snapshot_scoped(paths, effective_scopes.as_deref())
+        .ok()
+        .flatten();
     let id_to_name = entity_name_lookup(snapshot.as_ref(), &resp.matched_entities);
 
-    let text = render_graphrag_deep_dive(&query, mode, namespace.as_deref(), &resp, &id_to_name);
+    let display_ns = namespace
+        .as_deref()
+        .map(str::to_string)
+        .or_else(|| effective_scopes.as_deref().map(|s| s.join(", ")));
+    let text = render_graphrag_deep_dive(&query, mode, display_ns.as_deref(), &resp, &id_to_name);
     let description = format!("GraphRAG ({mode}) deep-dive prompt grounded in local entities, relationships, community reports, and citations");
 
     Ok(prompt_response(&description, text))
@@ -1486,9 +1653,11 @@ fn render_graphrag_deep_dive(
 fn build_rag_grounded_answer(
     paths: &StorePaths,
     args: &Map<String, Value>,
+    allowed_scopes: Option<&[String]>,
 ) -> Result<Value, String> {
     let query = required_str_arg(args, "query")?;
     let namespace = optional_str_arg(args, "namespace")?;
+    let effective_scopes = narrow_guest_scopes(namespace.as_deref(), allowed_scopes)?;
     let budget_tokens = optional_usize_arg(
         args,
         "budget_tokens",
@@ -1506,10 +1675,14 @@ fn build_rag_grounded_answer(
         ..RagQueryRequest::default()
     };
 
-    let resp = query_rag(paths, &req)
+    let resp = query_rag_scoped(paths, &req, effective_scopes.as_deref())
         .map_err(|e| format!("failed to run Hybrid RAG query: {e}"))?;
 
-    let text = render_rag_grounded_answer(&query, namespace.as_deref(), budget_tokens, &resp);
+    let display_ns = namespace
+        .as_deref()
+        .map(str::to_string)
+        .or_else(|| effective_scopes.as_deref().map(|s| s.join(", ")));
+    let text = render_rag_grounded_answer(&query, display_ns.as_deref(), budget_tokens, &resp);
     let description =
         "Strict citation-grounded Hybrid RAG prompt requiring [1], [2] inline citations and abstention when unsupported";
 
@@ -1633,15 +1806,22 @@ struct CorpusScopeStats {
 fn build_finetune_from_brain(
     paths: &StorePaths,
     args: &Map<String, Value>,
+    allowed_scopes: Option<&[String]>,
 ) -> Result<Value, String> {
     let goal = optional_str_arg(args, "goal")?;
     let namespace = optional_str_arg(args, "namespace")?;
+    let effective_scopes = narrow_guest_scopes(namespace.as_deref(), allowed_scopes)?;
 
-    let overview = brain_overview(paths)
+    let overview = brain_overview_scoped(paths, effective_scopes.as_deref())
         .map_err(|e| format!("failed to inspect Second Brain overview: {e}"))?;
     let hw = detect_hardware(paths);
 
-    let scoped = compute_corpus_scope_stats(paths, namespace.as_deref(), &overview)?;
+    let scoped = compute_corpus_scope_stats(
+        paths,
+        namespace.as_deref(),
+        effective_scopes.as_deref(),
+        &overview,
+    )?;
     let (primary_fmt, secondary_fmt, rationale) = recommend_dataset_formats(
         goal.as_deref(),
         scoped.memories_count,
@@ -1653,6 +1833,7 @@ fn build_finetune_from_brain(
     let text = render_finetune_from_brain(
         goal.as_deref(),
         namespace.as_deref(),
+        effective_scopes.as_deref(),
         &overview,
         &scoped,
         &hw,
@@ -1669,10 +1850,10 @@ fn build_finetune_from_brain(
 fn compute_corpus_scope_stats(
     paths: &StorePaths,
     namespace: Option<&str>,
+    effective_scopes: Option<&[String]>,
     overview: &BrainOverview,
 ) -> Result<CorpusScopeStats, String> {
-    let memories = list_memories(paths, namespace, false)
-        .map_err(|e| format!("failed to list memories for fine-tune plan: {e}"))?;
+    let memories = list_memories_scoped(paths, namespace, effective_scopes)?;
     let pinned_count = memories.iter().filter(|m| m.pinned).count();
     let decisions_and_prefs = memories
         .iter()
@@ -1701,7 +1882,7 @@ fn compute_corpus_scope_stats(
         .map_err(|e| format!("failed to load documents for namespace '{ns}': {e}"))?;
     let chunks = load_chunks(paths)
         .map_err(|e| format!("failed to load chunks for namespace '{ns}': {e}"))?;
-    let graph = load_graph(paths)
+    let graph = load_graph_snapshot_scoped(paths, effective_scopes)
         .map_err(|e| format!("failed to load graph for namespace '{ns}': {e}"))?
         .unwrap_or_default();
 
@@ -1924,6 +2105,7 @@ fn format_readiness(fmt: BrainDatasetFormat, stats: &CorpusScopeStats) -> &'stat
 fn render_finetune_from_brain(
     goal: Option<&str>,
     namespace: Option<&str>,
+    effective_scopes: Option<&[String]>,
     overview: &BrainOverview,
     scoped: &CorpusScopeStats,
     hw: &HardwareInfo,
@@ -1932,17 +2114,14 @@ fn render_finetune_from_brain(
     rationale: &str,
 ) -> String {
     let is_th = goal.is_some_and(contains_thai) || namespace.is_some_and(contains_thai);
+    let scope_label = format_scope_display(namespace, effective_scopes, "all namespaces");
     let mut out = String::with_capacity(3072);
 
     let _ = writeln!(out, "# Second Brain Fine-Tuning & Dataset Synthesis Plan");
     if let Some(g) = goal {
         let _ = writeln!(out, "- Goal: **{g}**");
     }
-    let _ = writeln!(
-        out,
-        "- Scope namespace: `{}`",
-        namespace.unwrap_or("all namespaces")
-    );
+    let _ = writeln!(out, "- Scope namespace: `{scope_label}`");
 
     let _ = writeln!(out);
     let _ = writeln!(out, "## 1. Live Second Brain & Knowledge Graph Stats");
@@ -2132,17 +2311,22 @@ fn has_bug_tag(tags: &[String]) -> bool {
 fn build_project_handoff(
     paths: &StorePaths,
     args: &Map<String, Value>,
+    allowed_scopes: Option<&[String]>,
 ) -> Result<Value, String> {
     let namespace = required_str_arg(args, "namespace")?;
+    let effective_scopes = narrow_guest_scopes(Some(&namespace), allowed_scopes)?;
 
-    let memories = list_memories(paths, Some(&namespace), false)
-        .map_err(|e| format!("failed to list memories for namespace '{namespace}': {e}"))?;
-    let timeline = build_timeline(paths, Some(&namespace), MAX_HANDOFF_TIMELINE)
-        .map_err(|e| format!("failed to build timeline for namespace '{namespace}': {e}"))?;
-    let graph = load_graph(paths)
+    let memories = list_memories_scoped(paths, Some(&namespace), effective_scopes.as_deref())?;
+    let timeline = build_timeline_scoped(
+        paths,
+        Some(&namespace),
+        MAX_HANDOFF_TIMELINE,
+        effective_scopes.as_deref(),
+    )?;
+    let graph = load_graph_snapshot_scoped(paths, effective_scopes.as_deref())
         .map_err(|e| format!("failed to load Knowledge Graph for namespace '{namespace}': {e}"))?
         .unwrap_or_default();
-    let overview = brain_overview(paths)
+    let overview = brain_overview_scoped(paths, allowed_scopes)
         .map_err(|e| format!("failed to read Second Brain overview: {e}"))?;
 
     let text = render_project_handoff(&namespace, &memories, &timeline, &graph, &overview);
@@ -2413,8 +2597,10 @@ fn render_project_handoff(
 fn build_daily_second_brain_digest(
     paths: &StorePaths,
     args: &Map<String, Value>,
+    allowed_scopes: Option<&[String]>,
 ) -> Result<Value, String> {
     let namespace = optional_str_arg(args, "namespace")?;
+    let effective_scopes = narrow_guest_scopes(namespace.as_deref(), allowed_scopes)?;
     let limit = optional_usize_arg(
         args,
         "limit",
@@ -2424,13 +2610,12 @@ fn build_daily_second_brain_digest(
     )?;
     let lang = parse_lang(optional_str_arg(args, "lang")?.as_deref())?;
 
-    let overview = brain_overview(paths)
+    let overview = brain_overview_scoped(paths, effective_scopes.as_deref())
         .map_err(|e| format!("failed to read Second Brain overview: {e}"))?;
-    let memories = list_memories(paths, namespace.as_deref(), false)
-        .map_err(|e| format!("failed to list active Second Brain memories: {e}"))?;
-    let timeline = build_timeline(paths, namespace.as_deref(), limit)
-        .map_err(|e| format!("failed to build Second Brain timeline: {e}"))?;
-    let graph = load_graph(paths)
+    let memories = list_memories_scoped(paths, namespace.as_deref(), effective_scopes.as_deref())?;
+    let timeline =
+        build_timeline_scoped(paths, namespace.as_deref(), limit, effective_scopes.as_deref())?;
+    let graph = load_graph_snapshot_scoped(paths, effective_scopes.as_deref())
         .map_err(|e| format!("failed to load Knowledge Graph snapshot: {e}"))?
         .unwrap_or_default();
     let communities = select_top_communities(&graph, namespace.as_deref(), MAX_COMMUNITIES_BRIEFING);
@@ -2438,6 +2623,7 @@ fn build_daily_second_brain_digest(
     let text = render_daily_second_brain_digest(
         lang,
         namespace.as_deref(),
+        effective_scopes.as_deref(),
         limit,
         &overview,
         &memories,
@@ -2462,6 +2648,7 @@ fn build_daily_second_brain_digest(
 fn render_daily_second_brain_digest(
     lang: PromptLang,
     namespace: Option<&str>,
+    effective_scopes: Option<&[String]>,
     limit: usize,
     overview: &BrainOverview,
     memories: &[MemoryItem],
@@ -2470,11 +2657,15 @@ fn render_daily_second_brain_digest(
     graph: &KnowledgeGraphSnapshot,
 ) -> String {
     let is_th = lang == PromptLang::Th;
-    let scope_label = namespace.unwrap_or(if is_th {
-        "ทุกเนมสเปซ"
-    } else {
-        "all namespaces"
-    });
+    let scope_label = format_scope_display(
+        namespace,
+        effective_scopes,
+        if is_th {
+            "ทุกเนมสเปซ"
+        } else {
+            "all namespaces"
+        },
+    );
 
     let mut pinned_count = 0usize;
     let mut decision_count = 0usize;
@@ -2911,9 +3102,11 @@ fn extract_stacktrace_files(
 fn build_debug_with_brain(
     paths: &StorePaths,
     args: &Map<String, Value>,
+    allowed_scopes: Option<&[String]>,
 ) -> Result<Value, String> {
     let error = required_str_arg(args, "error")?;
     let namespace = optional_str_arg(args, "namespace")?;
+    let effective_scopes = narrow_guest_scopes(namespace.as_deref(), allowed_scopes)?;
     let lang_raw = optional_str_arg(args, "lang")?;
     let lang = match lang_raw.as_deref() {
         Some(raw) => parse_lang(Some(raw))?,
@@ -2921,7 +3114,7 @@ fn build_debug_with_brain(
         None => PromptLang::En,
     };
 
-    let bug_fix_hits = recall(
+    let bug_fix_hits = recall_scoped(
         paths,
         &RecallQuery {
             query: error.clone(),
@@ -2930,10 +3123,11 @@ fn build_debug_with_brain(
             top_k: MAX_DEBUG_BUG_MEMORIES,
             ..RecallQuery::default()
         },
+        effective_scopes.as_deref(),
     )
     .map_err(|e| format!("failed to recall BugFix memories: {e}"))?;
 
-    let decision_hits = recall(
+    let decision_hits = recall_scoped(
         paths,
         &RecallQuery {
             query: error.clone(),
@@ -2942,6 +3136,7 @@ fn build_debug_with_brain(
             top_k: MAX_DEBUG_DECISIONS,
             ..RecallQuery::default()
         },
+        effective_scopes.as_deref(),
     )
     .map_err(|e| format!("failed to recall related Decision memories: {e}"))?;
 
@@ -2950,8 +3145,7 @@ fn build_debug_with_brain(
             .iter()
             .map(|h| h.item.id.as_str())
             .collect();
-        list_memories(paths, namespace.as_deref(), false)
-            .map_err(|e| format!("failed to list standing Decision memories: {e}"))?
+        list_memories_scoped(paths, namespace.as_deref(), effective_scopes.as_deref())?
             .into_iter()
             .filter(|m| {
                 m.kind == MemoryKind::Decision && m.pinned && !matched_ids.contains(m.id.as_str())
@@ -2962,7 +3156,7 @@ fn build_debug_with_brain(
         Vec::new()
     };
 
-    let rag_resp = query_rag(
+    let rag_resp = query_rag_scoped(
         paths,
         &RagQueryRequest {
             query: error.clone(),
@@ -2972,10 +3166,11 @@ fn build_debug_with_brain(
             max_context_tokens: DEFAULT_BUDGET_TOKENS,
             ..RagQueryRequest::default()
         },
+        effective_scopes.as_deref(),
     )
     .map_err(|e| format!("failed to run Hybrid RAG query for debugging: {e}"))?;
 
-    let graph_resp = query_graphrag(
+    let graph_resp = query_graph_scoped_from_store(
         paths,
         &GraphQueryRequest {
             query: error.clone(),
@@ -2985,17 +3180,24 @@ fn build_debug_with_brain(
             namespace: namespace.clone(),
             max_context_tokens: DEFAULT_BUDGET_TOKENS,
         },
+        effective_scopes.as_deref(),
     )
     .map_err(|e| format!("failed to run GraphRAG Local query for debugging: {e}"))?;
 
-    let snapshot = load_graph(paths).ok().flatten();
+    let snapshot = load_graph_snapshot_scoped(paths, effective_scopes.as_deref())
+        .ok()
+        .flatten();
     let id_to_name = entity_name_lookup(snapshot.as_ref(), &graph_resp.matched_entities);
     let suspect_files = extract_stacktrace_files(&error, &rag_resp, &graph_resp);
 
+    let display_ns = namespace
+        .as_deref()
+        .map(str::to_string)
+        .or_else(|| effective_scopes.as_deref().map(|s| s.join(", ")));
     let text = render_debug_with_brain(
         lang,
         &error,
-        namespace.as_deref(),
+        display_ns.as_deref(),
         &bug_fix_hits,
         &decision_hits,
         &standing_decisions,
@@ -3373,9 +3575,11 @@ fn obsidian_tag_slug(raw: &str) -> Option<String> {
 fn build_obsidian_knowledge_synthesis(
     paths: &StorePaths,
     args: &Map<String, Value>,
+    allowed_scopes: Option<&[String]>,
 ) -> Result<Value, String> {
     let topic = required_str_arg(args, "topic")?;
     let namespace = optional_str_arg(args, "namespace")?;
+    let effective_scopes = narrow_guest_scopes(namespace.as_deref(), allowed_scopes)?;
     let lang_raw = optional_str_arg(args, "lang")?;
     let lang = match lang_raw.as_deref() {
         Some(raw) => parse_lang(Some(raw))?,
@@ -3392,16 +3596,19 @@ fn build_obsidian_knowledge_synthesis(
         max_context_tokens: DEFAULT_BUDGET_TOKENS,
     };
 
-    let resp = query_graphrag(paths, &req)
+    let resp = query_graph_scoped_from_store(paths, &req, effective_scopes.as_deref())
         .map_err(|e| format!("failed to execute Hybrid GraphRAG query for Obsidian synthesis: {e}"))?;
     let mermaid = export_subgraph_mermaid(&resp.matched_entities, &resp.subgraph_edges);
-    let snapshot = load_graph(paths).ok().flatten();
+    let snapshot = load_graph_snapshot_scoped(paths, effective_scopes.as_deref())
+        .ok()
+        .flatten();
     let id_to_name = entity_name_lookup(snapshot.as_ref(), &resp.matched_entities);
 
     let text = render_obsidian_knowledge_synthesis(
         lang,
         &topic,
         namespace.as_deref(),
+        effective_scopes.as_deref(),
         &resp,
         &mermaid,
         &id_to_name,
@@ -3423,16 +3630,21 @@ fn render_obsidian_knowledge_synthesis(
     lang: PromptLang,
     topic: &str,
     namespace: Option<&str>,
+    effective_scopes: Option<&[String]>,
     resp: &GraphQueryResponse,
     mermaid: &str,
     id_to_name: &HashMap<String, String>,
 ) -> String {
     let is_th = lang == PromptLang::Th;
-    let scope_label = namespace.unwrap_or(if is_th {
-        "ทุกเนมสเปซ"
-    } else {
-        "all namespaces"
-    });
+    let scope_label = format_scope_display(
+        namespace,
+        effective_scopes,
+        if is_th {
+            "ทุกเนมสเปซ"
+        } else {
+            "all namespaces"
+        },
+    );
 
     let has_any_evidence = !resp.matched_entities.is_empty()
         || !resp.subgraph_edges.is_empty()
@@ -3839,9 +4051,11 @@ fn format_standing_item_lines(
 fn build_session_start_briefing(
     paths: &StorePaths,
     args: &Map<String, Value>,
+    allowed_scopes: Option<&[String]>,
 ) -> Result<Value, String> {
     let task = optional_str_arg(args, "task")?;
     let namespace = optional_str_arg(args, "namespace")?;
+    let effective_scopes = narrow_guest_scopes(namespace.as_deref(), allowed_scopes)?;
     let lang_raw = optional_str_arg(args, "lang")?;
     let lang = match lang_raw.as_deref() {
         Some(raw) => parse_lang(Some(raw))?,
@@ -3856,7 +4070,7 @@ fn build_session_start_briefing(
     let req = BrainStartRequest {
         task: task.clone(),
         scope: namespace,
-        allowed_scopes: None,
+        allowed_scopes: effective_scopes,
         lang: Some(match lang {
             PromptLang::En => "en".to_string(),
             PromptLang::Th => "th".to_string(),
@@ -4111,7 +4325,13 @@ fn render_session_start_briefing(
 fn build_review_learned_rules(
     paths: &StorePaths,
     args: &Map<String, Value>,
+    allowed_scopes: Option<&[String]>,
 ) -> Result<Value, String> {
+    if allowed_scopes.is_some() {
+        return Err(
+            "forbidden: prompt 'review-learned-rules' requires master or local access".to_string(),
+        );
+    }
     let namespace = optional_str_arg(args, "namespace")?;
     let lang_raw = optional_str_arg(args, "lang")?;
     let lang = match lang_raw.as_deref() {
@@ -4280,8 +4500,10 @@ fn render_review_learned_rules(
 fn build_resolve_belief_contradictions(
     paths: &StorePaths,
     args: &Map<String, Value>,
+    allowed_scopes: Option<&[String]>,
 ) -> Result<Value, String> {
     let scope = optional_str_arg(args, "scope")?;
+    let effective_scopes = narrow_guest_scopes(scope.as_deref(), allowed_scopes)?;
     let lang_raw = optional_str_arg(args, "lang")?;
     let lang = match lang_raw.as_deref() {
         Some(raw) => parse_lang(Some(raw))?,
@@ -4290,8 +4512,10 @@ fn build_resolve_belief_contradictions(
     };
     let is_th = lang == PromptLang::Th;
 
-    let scope_slice: Option<&[String]> = scope.as_ref().map(std::slice::from_ref);
-    let analysis = graph_bitemporal_report(paths, scope_slice)
+    let report_scopes: Option<&[String]> = effective_scopes
+        .as_deref()
+        .or_else(|| scope.as_ref().map(std::slice::from_ref));
+    let analysis = graph_bitemporal_report(paths, report_scopes)
         .map_err(|e| format!("failed to build bi-temporal belief report: {e}"))?;
 
     let mut superseded_facts: Vec<_> = analysis
@@ -4311,9 +4535,11 @@ fn build_resolve_belief_contradictions(
             .then_with(|| a.edge_id.cmp(&b.edge_id))
     });
 
-    let scope_label = scope
-        .as_deref()
-        .unwrap_or(if is_th { "ทุกขอบเขต" } else { "all scopes" });
+    let scope_label = format_scope_display(
+        scope.as_deref(),
+        effective_scopes.as_deref(),
+        if is_th { "ทุกขอบเขต" } else { "all scopes" },
+    );
     let mut out = String::with_capacity(2560);
 
     if is_th {
@@ -4593,8 +4819,10 @@ fn build_resolve_belief_contradictions(
 fn build_sleep_consolidation_review(
     paths: &StorePaths,
     args: &Map<String, Value>,
+    allowed_scopes: Option<&[String]>,
 ) -> Result<Value, String> {
     let scope = optional_str_arg(args, "scope")?;
+    let effective_scopes = narrow_guest_scopes(scope.as_deref(), allowed_scopes)?;
     let lang_raw = optional_str_arg(args, "lang")?;
     let lang = match lang_raw.as_deref() {
         Some(raw) => parse_lang(Some(raw))?,
@@ -4602,19 +4830,20 @@ fn build_sleep_consolidation_review(
         None => PromptLang::En,
     };
 
-    let cfg = ConsolidationConfig {
-        scope: scope.clone(),
-        commit: false,
-        ..ConsolidationConfig::default()
-    };
-    let report = consolidate_memories_sleep(paths, &cfg)
-        .map_err(|e| format!("failed to run dry-run sleep consolidation: {e}"))?;
+    let report =
+        consolidate_memories_sleep_scoped(paths, scope.as_deref(), effective_scopes.as_deref())?;
 
-    let scope_slice: Option<&[String]> = scope.as_ref().map(std::slice::from_ref);
-    let skills = mine_procedural_skills(paths, scope.as_deref(), scope_slice)
+    let skill_scopes: Option<&[String]> = effective_scopes
+        .as_deref()
+        .or_else(|| scope.as_ref().map(std::slice::from_ref));
+    let skills = mine_procedural_skills(paths, scope.as_deref(), skill_scopes)
         .map_err(|e| format!("failed to mine procedural skills: {e}"))?;
 
-    let text = render_sleep_consolidation_review(lang, scope.as_deref(), &report, &skills);
+    let display_scope = scope
+        .as_deref()
+        .map(str::to_string)
+        .or_else(|| effective_scopes.as_deref().map(|s| s.join(", ")));
+    let text = render_sleep_consolidation_review(lang, display_scope.as_deref(), &report, &skills);
 
     let description = match lang {
         PromptLang::En => {
@@ -5052,8 +5281,11 @@ fn write_bounded_code_list(
 fn build_pre_edit_blast_radius(
     paths: &StorePaths,
     args: &Map<String, Value>,
+    allowed_scopes: Option<&[String]>,
 ) -> Result<Value, String> {
     let target = required_str_arg(args, "target")?;
+    let effective_scopes = narrow_guest_scopes(None, allowed_scopes)?;
+    let is_scoped_guest = allowed_scopes.is_some() || effective_scopes.is_some();
     let lang_raw = optional_str_arg(args, "lang")?;
     let lang = match lang_raw.as_deref() {
         Some(raw) => parse_lang(Some(raw))?,
@@ -5062,31 +5294,39 @@ fn build_pre_edit_blast_radius(
     };
     let is_th = lang == PromptLang::Th;
 
-    let blast = query_code_blast_radius(paths, &target, DEFAULT_BLAST_RADIUS_HOPS)
-        .map_err(|e| format!("failed to compute code blast radius for '{target}': {e}"))?;
-    let why = explain_decision_why_scoped(paths, &target, None, None)
+    let blast = if is_scoped_guest {
+        None
+    } else {
+        Some(
+            query_code_blast_radius(paths, &target, DEFAULT_BLAST_RADIUS_HOPS)
+                .map_err(|e| format!("failed to compute code blast radius for '{target}': {e}"))?,
+        )
+    };
+    let why = explain_decision_why_scoped(paths, &target, None, effective_scopes.as_deref())
         .map_err(|e| format!("failed to explain historical decisions for '{target}': {e}"))?;
 
-    let target_display = if blast.target.trim().is_empty() {
-        target.as_str()
-    } else {
-        blast.target.trim()
-    }
-    .replace('`', "'");
+    let target_display = blast
+        .as_ref()
+        .map(|b| b.target.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(target.as_str())
+        .replace('`', "'");
 
-    let risk_badge = if blast.risk_level.trim().is_empty() {
-        "UNKNOWN".to_string()
-    } else {
-        blast.risk_level.trim().to_ascii_uppercase()
+    let risk_badge = match blast.as_ref() {
+        Some(b) if !b.risk_level.trim().is_empty() => b.risk_level.trim().to_ascii_uppercase(),
+        Some(_) => "UNKNOWN".to_string(),
+        None => "SCOPED".to_string(),
     };
 
-    let blast_summary = if is_th && !blast.summary_th.trim().is_empty() {
-        blast.summary_th.trim()
-    } else if !blast.summary_en.trim().is_empty() {
-        blast.summary_en.trim()
-    } else {
-        blast.summary_th.trim()
-    };
+    let blast_summary = blast.as_ref().map_or("", |b| {
+        if is_th && !b.summary_th.trim().is_empty() {
+            b.summary_th.trim()
+        } else if !b.summary_en.trim().is_empty() {
+            b.summary_en.trim()
+        } else {
+            b.summary_th.trim()
+        }
+    });
 
     let why_answer = if is_th && !why.answer_th.trim().is_empty() {
         why.answer_th.trim()
@@ -5097,13 +5337,15 @@ fn build_pre_edit_blast_radius(
     };
 
     let confidence_pct = why.confidence.clamp(0.0, 1.0) * 100.0;
-    let has_blast_signals = !blast.resolved_files.is_empty()
-        || !blast.resolved_symbols.is_empty()
-        || !blast.direct_callers.is_empty()
-        || !blast.transitive_impacted_files.is_empty()
-        || !blast.impacted_tests.is_empty()
-        || !blast.impacted_routes.is_empty()
-        || !blast.impacted_mcp_tools.is_empty();
+    let has_blast_signals = blast.as_ref().is_some_and(|b| {
+        !b.resolved_files.is_empty()
+            || !b.resolved_symbols.is_empty()
+            || !b.direct_callers.is_empty()
+            || !b.transitive_impacted_files.is_empty()
+            || !b.impacted_tests.is_empty()
+            || !b.impacted_routes.is_empty()
+            || !b.impacted_mcp_tools.is_empty()
+    });
     let has_why_signals = !why.matched_decisions.is_empty() || !why.causal_chain.is_empty();
 
     let mut out = String::with_capacity(3072);
@@ -5113,23 +5355,31 @@ fn build_pre_edit_blast_radius(
             out,
             "# รายการตรวจสอบผลกระทบก่อนแก้ไขโค้ดและการตัดสินใจทางสถาปัตยกรรม (Pre-Edit Blast Radius · PanyaForge)"
         );
-        let _ = writeln!(
-            out,
-            "- เป้าหมายที่จะแก้ไข (target): `{target_display}` (ระยะตรวจสอบสูงสุด: `{}` hops)",
-            blast.max_hops
-        );
-        let _ = writeln!(out, "- ระดับความเสี่ยง (risk level): **{risk_badge}**");
-        let _ = writeln!(
-            out,
-            "- สรุปขอบเขตผลกระทบ: ไฟล์ที่จับคู่ **{}** · สัญลักษณ์ **{}** · ผู้เรียกใช้งานโดยตรง **{}** · ไฟล์ที่ได้รับผลกระทบต่อเนื่อง **{}** · ชุดทดสอบ **{}** · HTTP routes **{}** · เครื่องมือ MCP **{}**",
-            blast.resolved_files.len(),
-            blast.resolved_symbols.len(),
-            blast.direct_callers.len(),
-            blast.transitive_impacted_files.len(),
-            blast.impacted_tests.len(),
-            blast.impacted_routes.len(),
-            blast.impacted_mcp_tools.len()
-        );
+        if let Some(ref b) = blast {
+            let _ = writeln!(
+                out,
+                "- เป้าหมายที่จะแก้ไข (target): `{target_display}` (ระยะตรวจสอบสูงสุด: `{}` hops)",
+                b.max_hops
+            );
+            let _ = writeln!(out, "- ระดับความเสี่ยง (risk level): **{risk_badge}**");
+            let _ = writeln!(
+                out,
+                "- สรุปขอบเขตผลกระทบ: ไฟล์ที่จับคู่ **{}** · สัญลักษณ์ **{}** · ผู้เรียกใช้งานโดยตรง **{}** · ไฟล์ที่ได้รับผลกระทบต่อเนื่อง **{}** · ชุดทดสอบ **{}** · HTTP routes **{}** · เครื่องมือ MCP **{}**",
+                b.resolved_files.len(),
+                b.resolved_symbols.len(),
+                b.direct_callers.len(),
+                b.transitive_impacted_files.len(),
+                b.impacted_tests.len(),
+                b.impacted_routes.len(),
+                b.impacted_mcp_tools.len()
+            );
+        } else {
+            let _ = writeln!(out, "- เป้าหมายที่จะแก้ไข (target): `{target_display}`");
+            let _ = writeln!(
+                out,
+                "- มุมมองแขกแบบจำกัดขอบเขต: ซ่อนข้อมูลผลกระทบโค้ดของคลังโฮสต์ (`code_impact`: เส้นทางไฟล์ ผู้เรียกใช้งาน ชุดทดสอบ HTTP routes และเครื่องมือ MCP) เพื่อป้องกันการเปิดเผยโครงสร้างเครื่องโฮสต์ — แสดงเฉพาะประวัติการตัดสินใจ (ADR) ภายในขอบเขตสิทธิ์ (การวิเคราะห์ code blast radius บนคลังโฮสต์ต้องใช้สิทธิ์ local/master)"
+            );
+        }
         let _ = writeln!(
             out,
             "- สายการตัดสินใจ (Decision Lineage): การตัดสินใจที่เกี่ยวข้อง **{}** รายการ (ใช้งานอยู่ **{}** · ถูกแทนที่แล้ว **{}**) · ห่วงโซ่เหตุผล **{}** ขั้น · ความเชื่อมั่น **{confidence_pct:.0}%**",
@@ -5147,33 +5397,48 @@ fn build_pre_edit_blast_radius(
         }
         if !has_blast_signals && !has_why_signals {
             let _ = writeln!(out);
-            let _ = writeln!(
-                out,
-                "> ยังไม่พบข้อมูลกราฟโค้ดหรือประวัติการตัดสินใจสำหรับ `{target_display}` ในคลัง Second Brain — ให้ตรวจสอบผู้เรียกใช้งานด้วย `rg` ก่อนแก้ไข และบันทึกเหตุผลการตัดสินใจผ่าน `panyaforge_brain_remember` เมื่อแก้ไขเสร็จ"
-            );
+            if is_scoped_guest {
+                let _ = writeln!(
+                    out,
+                    "> ยังไม่พบประวัติการตัดสินใจสำหรับ `{target_display}` ภายในขอบเขตสิทธิ์ของคุณ — กรุณาใช้สิทธิ์ local/master หากต้องการวิเคราะห์ผลกระทบโค้ดบนคลังโฮสต์"
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "> ยังไม่พบข้อมูลกราฟโค้ดหรือประวัติการตัดสินใจสำหรับ `{target_display}` ในคลัง Second Brain — ให้ตรวจสอบผู้เรียกใช้งานด้วย `rg` ก่อนแก้ไข และบันทึกเหตุผลการตัดสินใจผ่าน `panyaforge_brain_remember` เมื่อแก้ไขเสร็จ"
+                );
+            }
         }
     } else {
         let _ = writeln!(
             out,
             "# Pre-Edit Blast Radius & Decision Checklist (PanyaForge)"
         );
-        let _ = writeln!(
-            out,
-            "- Target to edit: `{target_display}` (max hops: `{}`)",
-            blast.max_hops
-        );
-        let _ = writeln!(out, "- Risk level: **{risk_badge}**");
-        let _ = writeln!(
-            out,
-            "- Blast-radius counts: **{}** resolved files · **{}** resolved symbols · **{}** direct callers · **{}** transitive impacted files · **{}** impacted tests · **{}** HTTP routes · **{}** MCP tools",
-            blast.resolved_files.len(),
-            blast.resolved_symbols.len(),
-            blast.direct_callers.len(),
-            blast.transitive_impacted_files.len(),
-            blast.impacted_tests.len(),
-            blast.impacted_routes.len(),
-            blast.impacted_mcp_tools.len()
-        );
+        if let Some(ref b) = blast {
+            let _ = writeln!(
+                out,
+                "- Target to edit: `{target_display}` (max hops: `{}`)",
+                b.max_hops
+            );
+            let _ = writeln!(out, "- Risk level: **{risk_badge}**");
+            let _ = writeln!(
+                out,
+                "- Blast-radius counts: **{}** resolved files · **{}** resolved symbols · **{}** direct callers · **{}** transitive impacted files · **{}** impacted tests · **{}** HTTP routes · **{}** MCP tools",
+                b.resolved_files.len(),
+                b.resolved_symbols.len(),
+                b.direct_callers.len(),
+                b.transitive_impacted_files.len(),
+                b.impacted_tests.len(),
+                b.impacted_routes.len(),
+                b.impacted_mcp_tools.len()
+            );
+        } else {
+            let _ = writeln!(out, "- Target to edit: `{target_display}`");
+            let _ = writeln!(
+                out,
+                "- Scoped guest view: host repository `code_impact` blast-radius data (file paths, symbols, callers, tests, HTTP routes, and MCP tools) is withheld to prevent host path disclosure; only decision lineage within allowed scopes is shown (host code blast-radius analysis requires local/master access)."
+            );
+        }
         let _ = writeln!(
             out,
             "- Decision lineage: **{}** matched decisions (**{}** active · **{}** superseded) · **{}** causal chain links · confidence **{confidence_pct:.0}%**",
@@ -5199,10 +5464,17 @@ fn build_pre_edit_blast_radius(
         }
         if !has_blast_signals && !has_why_signals {
             let _ = writeln!(out);
-            let _ = writeln!(
-                out,
-                "> No code-graph impact edges or historical decisions were found for `{target_display}` yet. Verify callers directly via `rg` before editing and record durable decisions via `panyaforge_brain_remember`."
-            );
+            if is_scoped_guest {
+                let _ = writeln!(
+                    out,
+                    "> No historical decisions were found for `{target_display}` within your allowed scopes. Use local/master access to inspect live host repository blast-radius edges."
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "> No code-graph impact edges or historical decisions were found for `{target_display}` yet. Verify callers directly via `rg` before editing and record durable decisions via `panyaforge_brain_remember`."
+                );
+            }
         }
     }
 
@@ -5210,157 +5482,172 @@ fn build_pre_edit_blast_radius(
     let _ = writeln!(out);
     if is_th {
         let _ = writeln!(out, "## 1. ขอบเขตผลกระทบของโค้ด (Code Blast Radius)");
-        let _ = writeln!(out, "### ไฟล์และสัญลักษณ์ที่จับคู่ได้ (Resolved Target)");
     } else {
         let _ = writeln!(out, "## 1. Code Blast Radius Analysis");
-        let _ = writeln!(out, "### Resolved Files & Symbols");
     }
-    if blast.resolved_files.is_empty() && blast.resolved_symbols.is_empty() {
+    if let Some(ref blast) = blast {
+        if is_th {
+            let _ = writeln!(out, "### ไฟล์และสัญลักษณ์ที่จับคู่ได้ (Resolved Target)");
+        } else {
+            let _ = writeln!(out, "### Resolved Files & Symbols");
+        }
+        if blast.resolved_files.is_empty() && blast.resolved_symbols.is_empty() {
+            if is_th {
+                let _ = writeln!(
+                    out,
+                    "_ยังไม่พบไฟล์หรือสัญลักษณ์ที่ตรงกับ `{target_display}` ในกราฟโค้ด_"
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "_No files or symbols matched `{target_display}` in the code graph yet._"
+                );
+            }
+        } else {
+            if !blast.resolved_files.is_empty() {
+                if is_th {
+                    let _ = writeln!(out, "**ไฟล์:**");
+                } else {
+                    let _ = writeln!(out, "**Files:**");
+                }
+                write_bounded_code_list(&mut out, &blast.resolved_files, MAX_BLAST_ITEMS, false, "", is_th);
+            }
+            if !blast.resolved_symbols.is_empty() {
+                if is_th {
+                    let _ = writeln!(out, "**สัญลักษณ์:**");
+                } else {
+                    let _ = writeln!(out, "**Symbols:**");
+                }
+                write_bounded_code_list(&mut out, &blast.resolved_symbols, MAX_BLAST_ITEMS, false, "", is_th);
+            }
+        }
+
+        let _ = writeln!(out);
+        if is_th {
+            let _ = writeln!(out, "### ผู้เรียกใช้งานโดยตรง (Direct Callers)");
+            write_bounded_code_list(
+                &mut out,
+                &blast.direct_callers,
+                MAX_BLAST_ITEMS,
+                false,
+                "ไม่พบผู้เรียกใช้งานโดยตรงในกราฟโค้ด",
+                true,
+            );
+        } else {
+            let _ = writeln!(out, "### Direct Callers");
+            write_bounded_code_list(
+                &mut out,
+                &blast.direct_callers,
+                MAX_BLAST_ITEMS,
+                false,
+                "No direct callers recorded in the code graph.",
+                false,
+            );
+        }
+
+        let _ = writeln!(out);
         if is_th {
             let _ = writeln!(
                 out,
-                "_ยังไม่พบไฟล์หรือสัญลักษณ์ที่ตรงกับ `{target_display}` ในกราฟโค้ด_"
+                "### ไฟล์ที่ได้รับผลกระทบต่อเนื่อง (Transitive Impacted Files)"
+            );
+            write_bounded_code_list(
+                &mut out,
+                &blast.transitive_impacted_files,
+                MAX_BLAST_ITEMS,
+                false,
+                "ไม่พบไฟล์ที่ได้รับผลกระทบต่อเนื่องภายในระยะ hops ที่กำหนด",
+                true,
             );
         } else {
-            let _ = writeln!(
-                out,
-                "_No files or symbols matched `{target_display}` in the code graph yet._"
+            let _ = writeln!(out, "### Transitive Impacted Files");
+            write_bounded_code_list(
+                &mut out,
+                &blast.transitive_impacted_files,
+                MAX_BLAST_ITEMS,
+                false,
+                "No transitive impacted files detected within max hops.",
+                false,
             );
         }
-    } else {
-        if !blast.resolved_files.is_empty() {
-            if is_th {
-                let _ = writeln!(out, "**ไฟล์:**");
-            } else {
-                let _ = writeln!(out, "**Files:**");
-            }
-            write_bounded_code_list(&mut out, &blast.resolved_files, MAX_BLAST_ITEMS, false, "", is_th);
-        }
-        if !blast.resolved_symbols.is_empty() {
-            if is_th {
-                let _ = writeln!(out, "**สัญลักษณ์:**");
-            } else {
-                let _ = writeln!(out, "**Symbols:**");
-            }
-            write_bounded_code_list(&mut out, &blast.resolved_symbols, MAX_BLAST_ITEMS, false, "", is_th);
-        }
-    }
 
-    let _ = writeln!(out);
-    if is_th {
-        let _ = writeln!(out, "### ผู้เรียกใช้งานโดยตรง (Direct Callers)");
-        write_bounded_code_list(
-            &mut out,
-            &blast.direct_callers,
-            MAX_BLAST_ITEMS,
-            false,
-            "ไม่พบผู้เรียกใช้งานโดยตรงในกราฟโค้ด",
-            true,
-        );
-    } else {
-        let _ = writeln!(out, "### Direct Callers");
-        write_bounded_code_list(
-            &mut out,
-            &blast.direct_callers,
-            MAX_BLAST_ITEMS,
-            false,
-            "No direct callers recorded in the code graph.",
-            false,
-        );
-    }
+        let _ = writeln!(out);
+        if is_th {
+            let _ = writeln!(out, "### ชุดทดสอบที่ต้องรัน (Impacted Tests to Run)");
+            write_bounded_code_list(
+                &mut out,
+                &blast.impacted_tests,
+                MAX_BLAST_ITEMS,
+                true,
+                "ไม่พบชุดทดสอบที่เชื่อมโยงโดยตรง — ให้รันชุดทดสอบของโมดูลที่เกี่ยวข้องและเพิ่ม regression test",
+                true,
+            );
+        } else {
+            let _ = writeln!(out, "### Impacted Tests to Run");
+            write_bounded_code_list(
+                &mut out,
+                &blast.impacted_tests,
+                MAX_BLAST_ITEMS,
+                true,
+                "No directly linked test targets found — run the owning module test suite and add a targeted regression test.",
+                false,
+            );
+        }
 
-    let _ = writeln!(out);
-    if is_th {
+        let _ = writeln!(out);
+        if is_th {
+            let _ = writeln!(
+                out,
+                "### ช่องทางภายนอกที่ได้รับผลกระทบ (Impacted HTTP Routes & MCP Tools)"
+            );
+            let _ = writeln!(out, "**HTTP Routes:**");
+            write_bounded_code_list(
+                &mut out,
+                &blast.impacted_routes,
+                MAX_BLAST_ITEMS,
+                false,
+                "ไม่พบ HTTP route ที่ได้รับผลกระทบ",
+                true,
+            );
+            let _ = writeln!(out, "**MCP Tools:**");
+            write_bounded_code_list(
+                &mut out,
+                &blast.impacted_mcp_tools,
+                MAX_BLAST_ITEMS,
+                false,
+                "ไม่พบเครื่องมือ MCP ที่ได้รับผลกระทบ",
+                true,
+            );
+        } else {
+            let _ = writeln!(out, "### Impacted HTTP Routes & MCP Tools");
+            let _ = writeln!(out, "**HTTP Routes:**");
+            write_bounded_code_list(
+                &mut out,
+                &blast.impacted_routes,
+                MAX_BLAST_ITEMS,
+                false,
+                "No impacted HTTP routes detected.",
+                false,
+            );
+            let _ = writeln!(out, "**MCP Tools:**");
+            write_bounded_code_list(
+                &mut out,
+                &blast.impacted_mcp_tools,
+                MAX_BLAST_ITEMS,
+                false,
+                "No impacted MCP tools detected.",
+                false,
+            );
+        }
+    } else if is_th {
         let _ = writeln!(
             out,
-            "### ไฟล์ที่ได้รับผลกระทบต่อเนื่อง (Transitive Impacted Files)"
-        );
-        write_bounded_code_list(
-            &mut out,
-            &blast.transitive_impacted_files,
-            MAX_BLAST_ITEMS,
-            false,
-            "ไม่พบไฟล์ที่ได้รับผลกระทบต่อเนื่องภายในระยะ hops ที่กำหนด",
-            true,
+            "_ซ่อนข้อมูลผลกระทบโค้ดของคลังโฮสต์ในโหมดแขกแบบจำกัดขอบเขตเพื่อป้องกันการเปิดเผยเส้นทางไฟล์และสัญลักษณ์ของเครื่องโฮสต์ — ใช้สิทธิ์ local/master เพื่อดูรายการไฟล์ ผู้เรียกใช้งาน ชุดทดสอบ HTTP routes และเครื่องมือ MCP_"
         );
     } else {
-        let _ = writeln!(out, "### Transitive Impacted Files");
-        write_bounded_code_list(
-            &mut out,
-            &blast.transitive_impacted_files,
-            MAX_BLAST_ITEMS,
-            false,
-            "No transitive impacted files detected within max hops.",
-            false,
-        );
-    }
-
-    let _ = writeln!(out);
-    if is_th {
-        let _ = writeln!(out, "### ชุดทดสอบที่ต้องรัน (Impacted Tests to Run)");
-        write_bounded_code_list(
-            &mut out,
-            &blast.impacted_tests,
-            MAX_BLAST_ITEMS,
-            true,
-            "ไม่พบชุดทดสอบที่เชื่อมโยงโดยตรง — ให้รันชุดทดสอบของโมดูลที่เกี่ยวข้องและเพิ่ม regression test",
-            true,
-        );
-    } else {
-        let _ = writeln!(out, "### Impacted Tests to Run");
-        write_bounded_code_list(
-            &mut out,
-            &blast.impacted_tests,
-            MAX_BLAST_ITEMS,
-            true,
-            "No directly linked test targets found — run the owning module test suite and add a targeted regression test.",
-            false,
-        );
-    }
-
-    let _ = writeln!(out);
-    if is_th {
         let _ = writeln!(
             out,
-            "### ช่องทางภายนอกที่ได้รับผลกระทบ (Impacted HTTP Routes & MCP Tools)"
-        );
-        let _ = writeln!(out, "**HTTP Routes:**");
-        write_bounded_code_list(
-            &mut out,
-            &blast.impacted_routes,
-            MAX_BLAST_ITEMS,
-            false,
-            "ไม่พบ HTTP route ที่ได้รับผลกระทบ",
-            true,
-        );
-        let _ = writeln!(out, "**MCP Tools:**");
-        write_bounded_code_list(
-            &mut out,
-            &blast.impacted_mcp_tools,
-            MAX_BLAST_ITEMS,
-            false,
-            "ไม่พบเครื่องมือ MCP ที่ได้รับผลกระทบ",
-            true,
-        );
-    } else {
-        let _ = writeln!(out, "### Impacted HTTP Routes & MCP Tools");
-        let _ = writeln!(out, "**HTTP Routes:**");
-        write_bounded_code_list(
-            &mut out,
-            &blast.impacted_routes,
-            MAX_BLAST_ITEMS,
-            false,
-            "No impacted HTTP routes detected.",
-            false,
-        );
-        let _ = writeln!(out, "**MCP Tools:**");
-        write_bounded_code_list(
-            &mut out,
-            &blast.impacted_mcp_tools,
-            MAX_BLAST_ITEMS,
-            false,
-            "No impacted MCP tools detected.",
-            false,
+            "_Host repository code blast-radius details (files, symbols, callers, tests, HTTP routes, and MCP tools) are omitted for scoped guest sessions — use local/master access to inspect live host code impact._"
         );
     }
 
@@ -5572,56 +5859,92 @@ fn build_pre_edit_blast_radius(
             out,
             "## 3. เช็กลิสต์วิศวกรรมก่อนแก้ไขโค้ด (Concrete Pre-Edit Engineering Checklist)"
         );
-        let _ = writeln!(
-            out,
-            "- [ ] **1. ตรวจขอบเขตผลกระทบและระดับความเสี่ยง (`{risk_badge}`):** ตรวจทานผู้เรียกใช้งานโดยตรง **{}** รายการ และไฟล์ที่ได้รับผลกระทบต่อเนื่อง **{}** ไฟล์ ก่อนเปลี่ยน signature, ชนิดข้อมูล หรือพฤติกรรม error",
-            blast.direct_callers.len(),
-            blast.transitive_impacted_files.len()
-        );
-        let _ = writeln!(
-            out,
-            "- [ ] **2. ปกป้องสัญญาเชื่อมต่อภายนอก (API & MCP Contracts):** ตรวจสอบ HTTP routes ที่ได้รับผลกระทบ **{}** เส้นทาง และเครื่องมือ MCP **{}** รายการ เพื่อรักษาความเข้ากันได้ย้อนหลังและความถูกต้องของ schema",
-            blast.impacted_routes.len(),
-            blast.impacted_mcp_tools.len()
-        );
+        if let Some(ref blast) = blast {
+            let _ = writeln!(
+                out,
+                "- [ ] **1. ตรวจขอบเขตผลกระทบและระดับความเสี่ยง (`{risk_badge}`):** ตรวจทานผู้เรียกใช้งานโดยตรง **{}** รายการ และไฟล์ที่ได้รับผลกระทบต่อเนื่อง **{}** ไฟล์ ก่อนเปลี่ยน signature, ชนิดข้อมูล หรือพฤติกรรม error",
+                blast.direct_callers.len(),
+                blast.transitive_impacted_files.len()
+            );
+            let _ = writeln!(
+                out,
+                "- [ ] **2. ปกป้องสัญญาเชื่อมต่อภายนอก (API & MCP Contracts):** ตรวจสอบ HTTP routes ที่ได้รับผลกระทบ **{}** เส้นทาง และเครื่องมือ MCP **{}** รายการ เพื่อรักษาความเข้ากันได้ย้อนหลังและความถูกต้องของ schema",
+                blast.impacted_routes.len(),
+                blast.impacted_mcp_tools.len()
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "- [ ] **1. ตรวจขอบเขตผลกระทบของโค้ด (`{risk_badge}`):** ขอสิทธิ์ local/master เพื่อตรวจสอบผู้เรียกใช้งานและไฟล์ที่ได้รับผลกระทบในคลังโฮสต์ก่อนเปลี่ยน signature หรือพฤติกรรม error"
+            );
+            let _ = writeln!(
+                out,
+                "- [ ] **2. ปกป้องสัญญาเชื่อมต่อภายนอก (API & MCP Contracts):** ตรวจสอบความเข้ากันได้ย้อนหลังของ HTTP routes และ MCP schema ที่เกี่ยวข้องในคลังโฮสต์เมื่อมีสิทธิ์ local/master"
+            );
+        }
         let _ = writeln!(
             out,
             "- [ ] **3. ยึดถือ ADR และหลีกเลี่ยงกับดักเดิม:** ทบทวนการตัดสินใจทางสถาปัตยกรรม **{}** รายการข้างต้น ห้ามนำทางเลือกที่เคยปฏิเสธกลับมาใช้โดยไม่มีเหตุผลใหม่ และป้องกันปัญหาในอดีตไม่ให้เกิดซ้ำ",
             why.matched_decisions.len()
         );
-        let _ = writeln!(
-            out,
-            "- [ ] **4. รันชุดทดสอบที่ได้รับผลกระทบทั้งหมด:** รันชุดทดสอบ **{}** รายการที่ระบุไว้ด้านบนพร้อม regression test สำหรับการแก้ไขใหม่ และตรวจสอบว่าไม่มีคำเตือนหรือการถดถอย",
-            blast.impacted_tests.len()
-        );
+        if let Some(ref blast) = blast {
+            let _ = writeln!(
+                out,
+                "- [ ] **4. รันชุดทดสอบที่ได้รับผลกระทบทั้งหมด:** รันชุดทดสอบ **{}** รายการที่ระบุไว้ด้านบนพร้อม regression test สำหรับการแก้ไขใหม่ และตรวจสอบว่าไม่มีคำเตือนหรือการถดถอย",
+                blast.impacted_tests.len()
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "- [ ] **4. รันชุดทดสอบที่ได้รับผลกระทบทั้งหมด:** รันชุดทดสอบของโมดูลที่เกี่ยวข้องและเพิ่ม regression test เพื่อยืนยันว่าไม่มีการถดถอย"
+            );
+        }
         let _ = writeln!(
             out,
             "- [ ] **5. บันทึกการตัดสินใจหรือข้อควรระวังใหม่:** หากการแก้ไขนี้เปลี่ยนแนวทางสถาปัตยกรรมหรือค้นพบกับดักใหม่ ให้บันทึกกลับเข้า Second Brain ด้วย `panyaforge_brain_remember` (ระบุ `supersedes` เมื่อแทนที่การตัดสินใจเดิม และห้ามลบประวัติเก่า)"
         );
     } else {
         let _ = writeln!(out, "## 3. Concrete Pre-Edit Engineering Checklist");
-        let _ = writeln!(
-            out,
-            "- [ ] **1. Verify blast-radius scope & risk level (`{risk_badge}`):** inspect all **{}** direct caller(s) and **{}** transitive impacted file(s) before changing any signature, invariant, or error behavior.",
-            blast.direct_callers.len(),
-            blast.transitive_impacted_files.len()
-        );
-        let _ = writeln!(
-            out,
-            "- [ ] **2. Protect external contracts (HTTP & MCP):** audit **{}** impacted HTTP route(s) and **{}** impacted MCP tool(s) for backward compatibility, schema stability, and error handling.",
-            blast.impacted_routes.len(),
-            blast.impacted_mcp_tools.len()
-        );
+        if let Some(ref blast) = blast {
+            let _ = writeln!(
+                out,
+                "- [ ] **1. Verify blast-radius scope & risk level (`{risk_badge}`):** inspect all **{}** direct caller(s) and **{}** transitive impacted file(s) before changing any signature, invariant, or error behavior.",
+                blast.direct_callers.len(),
+                blast.transitive_impacted_files.len()
+            );
+            let _ = writeln!(
+                out,
+                "- [ ] **2. Protect external contracts (HTTP & MCP):** audit **{}** impacted HTTP route(s) and **{}** impacted MCP tool(s) for backward compatibility, schema stability, and error handling.",
+                blast.impacted_routes.len(),
+                blast.impacted_mcp_tools.len()
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "- [ ] **1. Verify blast-radius scope (`{risk_badge}`):** host repository caller and file impact counts are withheld for scoped guests; inspect callers with local/master access before changing signatures or invariants."
+            );
+            let _ = writeln!(
+                out,
+                "- [ ] **2. Protect external contracts (HTTP & MCP):** verify backward compatibility and schema stability for affected HTTP routes and MCP tools using local/master access."
+            );
+        }
         let _ = writeln!(
             out,
             "- [ ] **3. Honor historical ADRs & avoid rejected alternatives:** review all **{}** matched architectural decision(s) above, do not re-introduce previously rejected alternatives, and guard against past triggered problems/pitfalls.",
             why.matched_decisions.len()
         );
-        let _ = writeln!(
-            out,
-            "- [ ] **4. Run impacted tests & verification:** execute all **{}** impacted test target(s) listed above plus targeted regression tests for this change and confirm zero warnings or regressions.",
-            blast.impacted_tests.len()
-        );
+        if let Some(ref blast) = blast {
+            let _ = writeln!(
+                out,
+                "- [ ] **4. Run impacted tests & verification:** execute all **{}** impacted test target(s) listed above plus targeted regression tests for this change and confirm zero warnings or regressions.",
+                blast.impacted_tests.len()
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "- [ ] **4. Run impacted tests & verification:** execute the relevant module test suite and targeted regression tests and confirm zero warnings or regressions."
+            );
+        }
         let _ = writeln!(
             out,
             "- [ ] **5. Record new decisions or pitfalls:** if this edit alters an architectural trade-off or uncovers a new pitfall, persist it via `panyaforge_brain_remember` (using `supersedes` when replacing an older decision; never silently delete history)."
@@ -11549,5 +11872,184 @@ mod tests {
         assert!(unknown_err.contains("[REDACTED]"));
         assert!(!unknown_err.contains(raw_secret));
         assert!(!unknown_err.chars().any(is_bidi_control));
+    }
+
+    #[test]
+    fn test_phase40_scoped_isolation_across_prompts_1_to_13() {
+        use crate::graphrag::code_impact::{
+            save_code_impact, CodeEdge, CodeImpactIndex, CodeLanguage, CodeSymbol,
+        };
+
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        remember(
+            &paths,
+            RememberRequest {
+                content: "AlphaVisibleRule: always run alpha checks before merge.".to_string(),
+                title: Some("AlphaVisibleRule".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("alpha".to_string()),
+                pinned: true,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        remember(
+            &paths,
+            RememberRequest {
+                content: "BetaSecretDecision: top-secret-beta-token-policy for host.".to_string(),
+                title: Some("BetaSecretDecision".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("beta-secret-ns".to_string()),
+                pinned: true,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        remember(
+            &paths,
+            RememberRequest {
+                content: "BetaBugFixMarker: panic in beta-only pipeline.".to_string(),
+                title: Some("BetaBugFixMarker".to_string()),
+                kind: Some(MemoryKind::BugFix),
+                namespace: Some("beta-secret-ns".to_string()),
+                pinned: false,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        let code_index = CodeImpactIndex {
+            version: 1,
+            built_at: "2026-12-26T10:00:00Z".to_string(),
+            root_dir: Some("/private/host/secret-repo".to_string()),
+            files_indexed: vec![
+                "src/secret_host_module.rs".to_string(),
+                "src/secret_caller.rs".to_string(),
+                "tests/secret_host_test.rs".to_string(),
+            ],
+            symbols: vec![CodeSymbol {
+                id: "sym:secret_host_fn".to_string(),
+                name: "secret_host_fn".to_string(),
+                kind: "fn".to_string(),
+                file_path: "src/secret_host_module.rs".to_string(),
+                line: 10,
+                language: CodeLanguage::Rust,
+                exported: true,
+            }],
+            edges: vec![
+                CodeEdge {
+                    from_file: "src/secret_caller.rs".to_string(),
+                    to_file: "src/secret_host_module.rs".to_string(),
+                    relation: "imports".to_string(),
+                    symbol_or_ref: "secret_host_fn".to_string(),
+                },
+                CodeEdge {
+                    from_file: "tests/secret_host_test.rs".to_string(),
+                    to_file: "src/secret_host_module.rs".to_string(),
+                    relation: "imports".to_string(),
+                    symbol_or_ref: "secret_host_fn".to_string(),
+                },
+            ],
+            routes: vec![(
+                "/api/v1/secret-host-route".to_string(),
+                "src/secret_host_module.rs".to_string(),
+            )],
+            mcp_tools: vec![(
+                "panyaforge_secret_host_tool".to_string(),
+                "src/secret_host_module.rs".to_string(),
+            )],
+        };
+        save_code_impact(&paths, &code_index).unwrap();
+
+        let alpha_scopes = ["alpha".to_string()];
+
+        // 1. Prompts 1-9, 11-12 with omitted namespace/scope must NEVER leak beta-secret-ns data
+        let scoped_cases: [(&str, Map<String, Value>); 10] = [
+            (PROMPT_SECOND_BRAIN_BRIEFING, make_args(&[("topic", json!("policy"))])),
+            (PROMPT_GRAPHRAG_DEEP_DIVE, make_args(&[("query", json!("policy"))])),
+            (PROMPT_RAG_GROUNDED_ANSWER, make_args(&[("query", json!("policy"))])),
+            (PROMPT_FINETUNE_FROM_BRAIN, Map::new()),
+            (PROMPT_PROJECT_HANDOFF, make_args(&[("namespace", json!("empty-alpha"))])),
+            (PROMPT_DAILY_SECOND_BRAIN_DIGEST, Map::new()),
+            (PROMPT_DEBUG_WITH_BRAIN, make_args(&[("error", json!("panic pipeline"))])),
+            (PROMPT_OBSIDIAN_KNOWLEDGE_SYNTHESIS, make_args(&[("topic", json!("policy"))])),
+            (PROMPT_SESSION_START_BRIEFING, Map::new()),
+            (PROMPT_RESOLVE_BELIEF_CONTRADICTIONS, Map::new()),
+        ];
+
+        for (prompt_name, args) in scoped_cases {
+            let scopes = if prompt_name == PROMPT_PROJECT_HANDOFF {
+                vec!["empty-alpha".to_string()]
+            } else {
+                alpha_scopes.to_vec()
+            };
+            let resp = get_prompt_scoped(&paths, prompt_name, &args, Some(&scopes))
+                .unwrap_or_else(|e| panic!("scoped prompt '{prompt_name}' failed: {e}"));
+            let text = extract_prompt_text(&resp);
+            for forbidden in ["beta-secret-ns", "BetaSecretDecision", "BetaBugFixMarker"] {
+                assert!(
+                    !text.contains(forbidden),
+                    "scoped prompt '{prompt_name}' leaked '{forbidden}':\n{text}"
+                );
+            }
+        }
+
+        // Sleep consolidation review (12) scoped without `scope` arg
+        let sleep_resp = get_prompt_scoped(
+            &paths,
+            PROMPT_SLEEP_CONSOLIDATION_REVIEW,
+            &Map::new(),
+            Some(&alpha_scopes),
+        )
+        .unwrap();
+        let sleep_text = extract_prompt_text(&sleep_resp);
+        assert!(!sleep_text.contains("beta-secret-ns"));
+        assert!(!sleep_text.contains("BetaSecretDecision"));
+
+        // 2. review-learned-rules (10) is admin-only for guest tokens
+        let review_err = get_prompt_scoped(
+            &paths,
+            PROMPT_REVIEW_LEARNED_RULES,
+            &make_args(&[("namespace", json!("alpha"))]),
+            Some(&alpha_scopes),
+        )
+        .unwrap_err();
+        assert!(
+            review_err.to_ascii_lowercase().contains("forbidden"),
+            "review-learned-rules must reject guest tokens, got: {review_err}"
+        );
+
+        // 3. pre-edit-blast-radius (13) omits host code_impact & scopes explain_why
+        let blast_resp = get_prompt_scoped(
+            &paths,
+            PROMPT_PRE_EDIT_BLAST_RADIUS,
+            &make_args(&[("target", json!("secret_host_module"))]),
+            Some(&alpha_scopes),
+        )
+        .unwrap();
+        let blast_text = extract_prompt_text(&blast_resp);
+        for forbidden in [
+            "src/secret_host_module.rs",
+            "src/secret_caller.rs",
+            "tests/secret_host_test.rs",
+            "/api/v1/secret-host-route",
+            "panyaforge_secret_host_tool",
+            "BetaSecretDecision",
+            "beta-secret-ns",
+        ] {
+            assert!(
+                !blast_text.contains(forbidden),
+                "scoped pre-edit-blast-radius leaked '{forbidden}':\n{blast_text}"
+            );
+        }
+        assert!(
+            blast_text.contains("Scoped guest view"),
+            "expected scoped guest notice in pre-edit-blast-radius:\n{blast_text}"
+        );
     }
 }

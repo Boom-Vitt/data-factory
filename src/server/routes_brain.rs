@@ -820,8 +820,18 @@ async fn get_overview(
 
 async fn get_brain_readiness(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
 ) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let no_disk_write = is_guest_or_read_only(auth.as_ref());
+
     let readiness = run_blocking(move || {
+        if no_disk_write {
+            let overview = crate::brain::brain_overview_scoped(&paths, allowed_scopes.as_deref())
+                .map_err(internal_error)?;
+            return Ok(build_scoped_brain_readiness(&overview));
+        }
         let stats = crate::profile::load_or_compute_profile(&paths).map_err(internal_error)?;
         Ok(crate::profile::build_second_brain_readiness(&paths, &stats))
     })
@@ -831,15 +841,24 @@ async fn get_brain_readiness(
 
 async fn get_memories(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
     Query(params): Query<ListMemoriesQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
     let namespace = validate_optional_namespace(params.namespace.as_deref())?;
+    require_guest_scope_access(auth.as_ref(), namespace.as_deref())?;
     let include_expired = params.include_expired.unwrap_or(false);
 
     let (memories, namespaces) = run_blocking(move || {
-        let memories = crate::brain::list_memories(&paths, namespace.as_deref(), include_expired)
-            .map_err(internal_error)?;
-        let namespaces = crate::brain::list_namespaces(&paths).map_err(internal_error)?;
+        let mut memories =
+            crate::brain::list_memories(&paths, namespace.as_deref(), include_expired)
+                .map_err(internal_error)?;
+        let mut namespaces = crate::brain::list_namespaces(&paths).map_err(internal_error)?;
+        if allowed_scopes.is_some() {
+            memories.retain(|m| scope_allows_namespace(allowed_scopes.as_deref(), &m.namespace));
+            namespaces.retain(|ns| scope_allows_namespace(allowed_scopes.as_deref(), ns));
+        }
         Ok((memories, namespaces))
     })
     .await?;
@@ -852,9 +871,17 @@ async fn get_memories(
 
 async fn get_memory_stats(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
 ) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+
     let stats = run_blocking(move || {
-        crate::brain::memory::memory_stats(&paths).map_err(internal_error)
+        let mut stats = crate::brain::memory::memory_stats(&paths).map_err(internal_error)?;
+        if allowed_scopes.is_some() {
+            stats.retain(|s| scope_allows_namespace(allowed_scopes.as_deref(), &s.namespace));
+        }
+        Ok(stats)
     })
     .await?;
 
@@ -876,13 +903,21 @@ async fn get_memory_stats(
 
 async fn get_memories_markdown(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
     Query(params): Query<MemoriesMarkdownQuery>,
 ) -> Result<([(HeaderName, HeaderValue); 1], String), ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
     let namespace = validate_optional_namespace(params.namespace.as_deref())?;
+    require_guest_scope_access(auth.as_ref(), namespace.as_deref())?;
 
     let markdown = run_blocking(move || {
-        crate::brain::memory::export_memories_markdown(&paths, namespace.as_deref())
-            .map_err(internal_error)
+        crate::brain::memory::export_memories_markdown_scoped(
+            &paths,
+            namespace.as_deref(),
+            allowed_scopes.as_deref(),
+        )
+        .map_err(classify_scoped_error)
     })
     .await?;
 
@@ -897,9 +932,13 @@ async fn get_memories_markdown(
 
 async fn get_brain_conflicts(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
     Query(params): Query<MemoryConflictsQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
     let namespace = validate_optional_namespace(params.namespace.as_deref())?;
+    require_guest_scope_access(auth.as_ref(), namespace.as_deref())?;
     let threshold = params.threshold.unwrap_or(DEFAULT_CONFLICT_THRESHOLD);
     if !threshold.is_finite() || !(0.0..=1.0).contains(&threshold) {
         return Err(ApiError::bad_request(
@@ -908,6 +947,29 @@ async fn get_brain_conflicts(
     }
 
     let conflicts = run_blocking(move || {
+        if let Some(scopes) = allowed_scopes.as_deref() {
+            if namespace.is_none() {
+                let mut combined = Vec::new();
+                for scope in dedup_scopes(scopes) {
+                    let mut scoped = crate::brain::memory::find_potential_conflicts(
+                        &paths,
+                        Some(&scope),
+                        threshold,
+                    )
+                    .map_err(internal_error)?;
+                    combined.append(&mut scoped);
+                }
+                combined.sort_by(|a, b| {
+                    b.similarity
+                        .total_cmp(&a.similarity)
+                        .then_with(|| a.namespace.cmp(&b.namespace))
+                        .then_with(|| a.id_a.cmp(&b.id_a))
+                        .then_with(|| a.id_b.cmp(&b.id_b))
+                });
+                combined.truncate(50);
+                return Ok(combined);
+            }
+        }
         crate::brain::memory::find_potential_conflicts(&paths, namespace.as_deref(), threshold)
             .map_err(internal_error)
     })
@@ -923,7 +985,9 @@ async fn get_brain_conflicts(
 
 async fn post_brain_backup(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
 ) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
     let (out_path, bundle) = run_blocking(move || {
         let ts = Utc::now().format("%Y%m%dT%H%M%SZ");
         let out_path = paths
@@ -946,11 +1010,44 @@ async fn post_brain_backup(
 
 async fn post_remember(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
     Json(req): Json<RememberRequest>,
 ) -> Result<Json<MemoryItem>, ApiError> {
+    require_write_auth(auth.as_ref())?;
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
     validate_remember_request(&req)?;
+    if let Some(Extension(ctx @ AuthContext::Guest { .. })) = auth.as_ref() {
+        let target_ns = req
+            .namespace
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("default");
+        if !ctx.can_access_scope(target_ns) {
+            return Err(ApiError::forbidden(
+                "Forbidden scope: requested namespace is outside allowed token scopes",
+            ));
+        }
+    }
 
     let item = run_blocking(move || {
+        if let (Some(scopes), Some(supersedes_id)) = (
+            allowed_scopes.as_deref(),
+            req.supersedes
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+        ) {
+            let existing_items = crate::brain::load_all_memories(&paths).map_err(internal_error)?;
+            if let Some(existing) = existing_items.iter().find(|m| m.id == supersedes_id) {
+                if !scope_allows_namespace(Some(scopes), &existing.namespace) {
+                    return Err(ApiError::forbidden(
+                        "Forbidden scope: superseded memory is outside allowed token scopes",
+                    ));
+                }
+            }
+        }
         let item = crate::brain::remember(&paths, req)
             .map_err(|err| ApiError::bad_request(sanitize_error_message(&err.to_string())))?;
         let synced_chunk = crate::brain::ingest::sync_memory_to_corpus(&paths, &item).ok();
@@ -983,13 +1080,18 @@ async fn post_recall(
 
 async fn post_pin_memory(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
     Path(id): Path<String>,
     Json(req): Json<PinMemoryRequest>,
 ) -> Result<Json<MemoryItem>, ApiError> {
+    require_write_auth(auth.as_ref())?;
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
     let clean_id = validate_id(&id, "memory id")?;
     let pinned = req.pinned;
 
     let item = run_blocking(move || {
+        verify_existing_memory_scope(&paths, &clean_id, allowed_scopes.as_deref())?;
         crate::brain::set_pinned(&paths, &clean_id, pinned)
             .map_err(internal_error)?
             .ok_or_else(|| ApiError::not_found("memory not found"))
@@ -1000,13 +1102,32 @@ async fn post_pin_memory(
 
 async fn patch_memory(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
     Path(id): Path<String>,
     Json(patch): Json<UpdateMemoryRequest>,
 ) -> Result<Json<MemoryItem>, ApiError> {
+    require_write_auth(auth.as_ref())?;
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
     let clean_id = validate_id(&id, "memory id")?;
     validate_update_memory_request(&patch)?;
+    if let (Some(Extension(ctx @ AuthContext::Guest { .. })), Some(raw_ns)) =
+        (auth.as_ref(), patch.namespace.as_deref())
+    {
+        let target_ns = if raw_ns.trim().is_empty() {
+            "default"
+        } else {
+            raw_ns.trim()
+        };
+        if !ctx.can_access_scope(target_ns) {
+            return Err(ApiError::forbidden(
+                "Forbidden scope: target namespace is outside allowed token scopes",
+            ));
+        }
+    }
 
     let item = run_blocking(move || {
+        verify_existing_memory_scope(&paths, &clean_id, allowed_scopes.as_deref())?;
         let old_chunk_ids = collect_memory_chunk_ids(&paths, &clean_id);
         let updated = crate::brain::memory::update_memory(&paths, &clean_id, patch)
             .map_err(|err| {
@@ -1038,12 +1159,17 @@ async fn patch_memory(
 
 async fn delete_memory(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
+    require_write_auth(auth.as_ref())?;
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
     let clean_id = validate_id(&id, "memory id")?;
     let id_for_resp = clean_id.clone();
 
     run_blocking(move || {
+        verify_existing_memory_scope(&paths, &clean_id, allowed_scopes.as_deref())?;
         let chunk_ids = collect_memory_chunk_ids(&paths, &clean_id);
         let deleted = crate::brain::forget(&paths, &clean_id).map_err(internal_error)?;
         if !deleted {
@@ -1065,8 +1191,10 @@ async fn delete_memory(
 
 async fn post_ingest(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
     body: Bytes,
 ) -> Result<Json<BrainIngestApiResponse>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
     let req: BrainIngestApiRequest = parse_optional_json(&body)?;
     validate_ingest_config(&req.config)?;
 
@@ -1096,14 +1224,39 @@ async fn post_ingest(
 
 async fn get_timeline(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
     Query(params): Query<TimelineQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
     let namespace = validate_optional_namespace(params.namespace.as_deref())?;
+    require_guest_scope_access(auth.as_ref(), namespace.as_deref())?;
     let limit = validate_limit(params.limit.unwrap_or(DEFAULT_TIMELINE_LIMIT))?;
 
     let entries = run_blocking(move || {
-        crate::brain::build_timeline(&paths, namespace.as_deref(), limit)
-            .map_err(internal_error)
+        if let Some(scopes) = allowed_scopes.as_deref() {
+            if namespace.is_none() {
+                let mut combined = Vec::new();
+                for scope in dedup_scopes(scopes) {
+                    let mut scoped = crate::brain::build_timeline(&paths, Some(&scope), limit)
+                        .map_err(internal_error)?;
+                    combined.append(&mut scoped);
+                }
+                combined.sort_by(|a, b| {
+                    let time_ord = match (parse_rfc3339(&a.timestamp), parse_rfc3339(&b.timestamp))
+                    {
+                        (Some(dt_a), Some(dt_b)) => dt_b.cmp(&dt_a),
+                        (Some(_), None) => Ordering::Less,
+                        (None, Some(_)) => Ordering::Greater,
+                        (None, None) => b.timestamp.cmp(&a.timestamp),
+                    };
+                    time_ord.then_with(|| a.id.cmp(&b.id))
+                });
+                combined.truncate(limit);
+                return Ok(combined);
+            }
+        }
+        crate::brain::build_timeline(&paths, namespace.as_deref(), limit).map_err(internal_error)
     })
     .await?;
 
@@ -1112,13 +1265,20 @@ async fn get_timeline(
 
 async fn get_documents(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
     Query(params): Query<DocumentsQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
     let namespace = validate_optional_namespace(params.namespace.as_deref())?;
+    require_guest_scope_access(auth.as_ref(), namespace.as_deref())?;
     let limit = validate_limit(params.limit.unwrap_or(DEFAULT_DOCUMENTS_LIMIT))?;
 
     let (documents, total) = run_blocking(move || {
         let mut docs = crate::brain::load_documents(&paths).map_err(internal_error)?;
+        if allowed_scopes.is_some() {
+            docs.retain(|doc| scope_allows_namespace(allowed_scopes.as_deref(), &doc.namespace));
+        }
         if let Some(ns) = namespace.as_deref() {
             docs.retain(|doc| doc.namespace.trim().eq_ignore_ascii_case(ns));
         }
@@ -1866,8 +2026,10 @@ async fn get_brain_skills(
 
 async fn post_rag_index(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
     body: Bytes,
 ) -> Result<Json<RagIndexStats>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
     let cfg_opt: Option<EmbeddingConfig> = parse_optional_json_opt(&body)?;
     if let Some(cfg) = cfg_opt {
         validate_embedding_config(&cfg)?;
@@ -1896,8 +2058,13 @@ async fn post_rag_query(
     let allowed_scopes = extract_allowed_scopes(auth.as_ref());
     ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
     validate_rag_query(&req)?;
+    require_guest_scope_access(auth.as_ref(), req.namespace.as_deref())?;
+    let no_disk_write = is_guest_or_read_only(auth.as_ref());
 
     let resp = run_blocking(move || {
+        if no_disk_write {
+            return query_rag_in_memory_scoped(&paths, &req, allowed_scopes.as_deref());
+        }
         crate::rag::query_rag_scoped(&paths, &req, allowed_scopes.as_deref())
             .map_err(classify_scoped_error)
     })
@@ -1907,9 +2074,13 @@ async fn post_rag_query(
 
 async fn get_rag_similar(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
     Path(chunk_id): Path<String>,
     Query(params): Query<RagSimilarQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let no_disk_write = is_guest_or_read_only(auth.as_ref());
     let clean_id = validate_id(&chunk_id, "chunk_id")?;
     let top_k = validate_top_k(params.top_k.unwrap_or(DEFAULT_SIMILAR_TOP_K))?;
     let min_similarity = params.min_similarity.unwrap_or(DEFAULT_MIN_SIMILARITY);
@@ -1922,27 +2093,58 @@ async fn get_rag_similar(
     let id_for_resp = clean_id.clone();
     let hits = run_blocking(move || {
         let chunks = crate::brain::load_chunks(&paths).map_err(internal_error)?;
-        let chunk_map: HashMap<&str, &BrainChunk> =
-            chunks.iter().map(|c| (c.id.as_str(), c)).collect();
-        if !chunk_map.contains_key(clean_id.as_str()) {
+        let Some(source_chunk) = chunks.iter().find(|c| c.id == clean_id) else {
             return Err(ApiError::not_found("chunk not found"));
+        };
+        if let Some(scopes) = allowed_scopes.as_deref() {
+            if !crate::rag::retriever::chunk_allowed_in_scopes(source_chunk, scopes) {
+                return Err(ApiError::forbidden(
+                    "Forbidden scope: requested chunk is outside allowed token scopes",
+                ));
+            }
         }
+
+        let allowed_chunks: Vec<BrainChunk> = match allowed_scopes.as_deref() {
+            Some(scopes) => chunks
+                .iter()
+                .filter(|c| crate::rag::retriever::chunk_allowed_in_scopes(c, scopes))
+                .cloned()
+                .collect(),
+            None => Vec::new(),
+        };
+        let chunk_map: HashMap<&str, &BrainChunk> = if allowed_scopes.is_some() {
+            allowed_chunks.iter().map(|c| (c.id.as_str(), c)).collect()
+        } else {
+            chunks.iter().map(|c| (c.id.as_str(), c)).collect()
+        };
 
         let vector_index = match crate::rag::vector::VectorIndex::load(&paths)
             .map_err(internal_error)?
         {
             Some(idx) if !idx.is_empty() && idx.vector_for(&clean_id).is_some() => idx,
             _ => {
+                let source_slice: &[BrainChunk] = if allowed_scopes.is_some() {
+                    &allowed_chunks
+                } else {
+                    &chunks
+                };
                 let idx = crate::rag::vector::VectorIndex::build_local(
-                    &chunks,
+                    source_slice,
                     DEFAULT_LOCAL_EMBEDDING_DIM,
                 );
-                let _ = idx.save(&paths);
+                if !no_disk_write {
+                    let _ = idx.save(&paths);
+                }
                 idx
             }
         };
 
-        let similar_ids = vector_index.similar_chunks(&clean_id, top_k, min_similarity);
+        let search_k = if allowed_scopes.is_some() {
+            vector_index.len().max(top_k)
+        } else {
+            top_k
+        };
+        let similar_ids = vector_index.similar_chunks(&clean_id, search_k, min_similarity);
         let results: Vec<SimilarChunkHit> = similar_ids
             .into_iter()
             .filter_map(|(id, similarity)| {
@@ -1951,6 +2153,7 @@ async fn get_rag_similar(
                     similarity,
                 })
             })
+            .take(top_k)
             .collect();
         Ok(results)
     })
@@ -1966,8 +2169,53 @@ async fn get_rag_similar(
 
 async fn get_rag_health(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
 ) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+
     let payload = run_blocking(move || {
+        if let Some(scopes) = allowed_scopes.as_deref() {
+            let chunks: Vec<BrainChunk> = crate::brain::load_chunks(&paths)
+                .map_err(internal_error)?
+                .into_iter()
+                .filter(|c| crate::rag::retriever::chunk_allowed_in_scopes(c, scopes))
+                .collect();
+            let bm25 = crate::rag::bm25::Bm25Index::build(&chunks);
+            let vector = crate::rag::vector::VectorIndex::build_local(
+                &chunks,
+                DEFAULT_LOCAL_EMBEDDING_DIM,
+            );
+            let bm25_loaded =
+                crate::rag::bm25::bm25_index_path(&paths).is_file() && !chunks.is_empty();
+            let vector_loaded =
+                crate::rag::vector::vector_index_path(&paths).is_file() && !chunks.is_empty();
+            let stats = if chunks.is_empty() {
+                None
+            } else {
+                crate::rag::load_stats(&paths).map(|mut s| {
+                    s.chunks_indexed = chunks.len();
+                    s.vocab_size = bm25.vocab_size();
+                    s.avg_doc_len = bm25.avg_doc_len();
+                    s
+                })
+            };
+            let top_terms: Vec<Value> = bm25
+                .top_terms(DEFAULT_RAG_HEALTH_TOP_TERMS)
+                .into_iter()
+                .map(|(term, doc_freq)| json!({ "term": term, "doc_freq": doc_freq }))
+                .collect();
+            return Ok(json!({
+                "stats": stats,
+                "bm25_loaded": bm25_loaded,
+                "bm25_doc_count": bm25.doc_count(),
+                "bm25_vocab_size": bm25.vocab_size(),
+                "top_terms": top_terms,
+                "vector_loaded": vector_loaded,
+                "vector_health": vector.health(),
+            }));
+        }
+
         let bm25 = crate::rag::bm25::Bm25Index::load(&paths).map_err(internal_error)?;
         let vector = crate::rag::vector::VectorIndex::load(&paths).map_err(internal_error)?;
         let stats = crate::rag::load_stats(&paths);
@@ -2009,14 +2257,35 @@ async fn get_rag_health(
 
 async fn get_rag_suggest(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
     Query(params): Query<RagSuggestQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
     validate_single_line_field(&params.prefix, MAX_SHORT_TEXT_LEN, "prefix")?;
     let prefix = params.prefix.trim().to_string();
     let limit = validate_limit(params.limit.unwrap_or(DEFAULT_RAG_SUGGEST_LIMIT))?;
     let prefix_for_resp = prefix.clone();
 
     let suggestions = run_blocking(move || {
+        if let Some(scopes) = allowed_scopes.as_deref() {
+            let chunks: Vec<BrainChunk> = crate::brain::load_chunks(&paths)
+                .map_err(internal_error)?
+                .into_iter()
+                .filter(|c| crate::rag::retriever::chunk_allowed_in_scopes(c, scopes))
+                .collect();
+            if chunks.is_empty() {
+                return Ok(Vec::new());
+            }
+            let bm25 = crate::rag::bm25::Bm25Index::build(&chunks);
+            let items: Vec<Value> = bm25
+                .suggest_terms(&prefix, limit)
+                .into_iter()
+                .map(|(term, doc_freq)| json!({ "term": term, "doc_freq": doc_freq }))
+                .collect();
+            return Ok(items);
+        }
+
         let bm25 = crate::rag::bm25::Bm25Index::load(&paths).map_err(internal_error)?;
         let items: Vec<Value> = bm25
             .as_ref()
@@ -2169,7 +2438,9 @@ async fn post_raptor_query(
 
 async fn post_graph_build(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
 ) -> Result<Json<GraphBuildReport>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
     let report = run_blocking(move || {
         crate::graphrag::build_graph_from_brain(&paths).map_err(internal_error)
     })
@@ -2217,8 +2488,12 @@ async fn post_graph_patch(
 
 async fn get_graph_snapshot(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
     Query(params): Query<GraphSnapshotQuery>,
 ) -> Result<Json<GraphSnapshotResponse>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let no_disk_write = is_guest_or_read_only(auth.as_ref());
     let max_nodes = validate_max_nodes(params.max_nodes.unwrap_or(DEFAULT_SNAPSHOT_MAX_NODES))?;
     let entity_type = match params.entity_type.as_deref() {
         Some(raw) => parse_entity_type(raw)?,
@@ -2228,7 +2503,7 @@ async fn get_graph_snapshot(
 
     let resp = run_blocking(move || {
         let snapshot =
-            crate::graphrag::load_or_build_graph(&paths).map_err(internal_error)?;
+            load_graph_snapshot_for_read(&paths, allowed_scopes.as_deref(), no_disk_write)?;
         Ok(build_graph_snapshot_response(
             &snapshot,
             max_nodes,
@@ -2249,8 +2524,21 @@ async fn post_graph_query(
     let allowed_scopes = extract_allowed_scopes(auth.as_ref());
     ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
     validate_graph_query(&req)?;
+    require_guest_scope_access(auth.as_ref(), req.namespace.as_deref())?;
+    let no_disk_write = is_guest_or_read_only(auth.as_ref());
 
     let resp = run_blocking(move || {
+        if no_disk_write {
+            let snapshot = load_graph_snapshot_for_read(&paths, None, true)?;
+            let chunks = crate::brain::load_chunks(&paths).map_err(internal_error)?;
+            return query_graph_in_memory_scoped(
+                &paths,
+                &snapshot,
+                &chunks,
+                &req,
+                allowed_scopes.as_deref(),
+            );
+        }
         crate::graphrag::query_graph_scoped_from_store(&paths, &req, allowed_scopes.as_deref())
             .map_err(classify_scoped_error)
     })
@@ -2260,8 +2548,12 @@ async fn post_graph_query(
 
 async fn get_graph_search(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
     Query(params): Query<GraphSearchQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let no_disk_write = is_guest_or_read_only(auth.as_ref());
     validate_text_field(&params.q, MAX_QUERY_LEN, "q")?;
     let query = params.q.trim().to_string();
     let entity_type = match params.entity_type.as_deref() {
@@ -2273,8 +2565,14 @@ async fn get_graph_search(
     let entity_type_for_resp = entity_type.as_ref().map(EntityType::as_str);
 
     let entities = run_blocking(move || {
-        crate::graphrag::search_graph_entities(&paths, &query, entity_type, limit)
-            .map_err(internal_error)
+        let snapshot =
+            load_graph_snapshot_for_read(&paths, allowed_scopes.as_deref(), no_disk_write)?;
+        Ok(crate::graphrag::graph::search_entities(
+            &snapshot,
+            &query,
+            entity_type,
+            limit,
+        ))
     })
     .await?;
 
@@ -2290,8 +2588,12 @@ async fn get_graph_search(
 
 async fn get_graph_neighbors(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
     Query(params): Query<GraphNeighborsQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let no_disk_write = is_guest_or_read_only(auth.as_ref());
     validate_single_line_field(&params.entity, MAX_SHORT_TEXT_LEN, "entity")?;
     let entity = params.entity.trim().to_string();
     if entity.is_empty() {
@@ -2301,8 +2603,16 @@ async fn get_graph_neighbors(
     let max_nodes = validate_max_nodes(params.max_nodes.unwrap_or(DEFAULT_NEIGHBORS_MAX_NODES))?;
 
     let (entities, edges) = run_blocking(move || {
-        crate::graphrag::get_entity_neighbors(&paths, &entity, max_hops, max_nodes)
-            .map_err(internal_error)
+        let snapshot =
+            load_graph_snapshot_for_read(&paths, allowed_scopes.as_deref(), no_disk_write)?;
+        let seed_limit = max_nodes.clamp(1, 5);
+        let seed_ids = crate::graphrag::graph::resolve_entity_ids(&snapshot, &entity, seed_limit);
+        if seed_ids.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        Ok(crate::graphrag::graph::extract_khop_subgraph(
+            &snapshot, &seed_ids, max_hops, max_nodes,
+        ))
     })
     .await?;
 
@@ -2314,8 +2624,12 @@ async fn get_graph_neighbors(
 
 async fn get_graph_path(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
     Query(params): Query<GraphPathQuery>,
 ) -> Result<Json<GraphPathResult>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let no_disk_write = is_guest_or_read_only(auth.as_ref());
     validate_single_line_field(&params.from, MAX_SHORT_TEXT_LEN, "from")?;
     validate_single_line_field(&params.to, MAX_SHORT_TEXT_LEN, "to")?;
     let from = params.from.trim().to_string();
@@ -2329,7 +2643,11 @@ async fn get_graph_path(
     let max_hops = validate_max_hops(params.max_hops.unwrap_or(DEFAULT_HOPS))?;
 
     let result = run_blocking(move || {
-        crate::graphrag::find_entity_path(&paths, &from, &to, max_hops).map_err(internal_error)
+        let snapshot =
+            load_graph_snapshot_for_read(&paths, allowed_scopes.as_deref(), no_disk_write)?;
+        Ok(crate::graphrag::graph::find_shortest_path(
+            &snapshot, &from, &to, max_hops,
+        ))
     })
     .await?;
 
@@ -2338,12 +2656,26 @@ async fn get_graph_path(
 
 async fn get_graph_communities(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
     Query(params): Query<CommunitiesQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let no_disk_write = is_guest_or_read_only(auth.as_ref());
     let limit = validate_limit(params.limit.unwrap_or(DEFAULT_COMMUNITIES_LIMIT))?;
 
     let communities = run_blocking(move || {
-        crate::graphrag::list_communities(&paths, limit).map_err(internal_error)
+        let snapshot =
+            load_graph_snapshot_for_read(&paths, allowed_scopes.as_deref(), no_disk_write)?;
+        let mut communities = snapshot.communities;
+        communities.sort_by(|a, b| {
+            b.rank_score
+                .total_cmp(&a.rank_score)
+                .then_with(|| b.entity_ids.len().cmp(&a.entity_ids.len()))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        communities.truncate(limit);
+        Ok(communities)
     })
     .await?;
 
@@ -2352,13 +2684,17 @@ async fn get_graph_communities(
 
 async fn get_graph_bridges(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
     Query(params): Query<GraphBridgesQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let no_disk_write = is_guest_or_read_only(auth.as_ref());
     let limit = validate_limit(params.limit.unwrap_or(DEFAULT_BRIDGES_LIMIT))?;
 
     let (built_at, bridges) = run_blocking(move || {
         let snapshot =
-            crate::graphrag::load_or_build_graph(&paths).map_err(internal_error)?;
+            load_graph_snapshot_for_read(&paths, allowed_scopes.as_deref(), no_disk_write)?;
         let bridges = crate::graphrag::graph::find_bridge_entities(&snapshot, limit);
         Ok((snapshot.built_at, bridges))
     })
@@ -2375,15 +2711,19 @@ async fn get_graph_bridges(
 
 async fn get_graph_temporal(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
     Query(params): Query<GraphTemporalQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let no_disk_write = is_guest_or_read_only(auth.as_ref());
     let (after, before) =
         validate_temporal_bounds(params.after.as_deref(), params.before.as_deref())?;
     let max_nodes = validate_max_nodes(params.max_nodes.unwrap_or(DEFAULT_SNAPSHOT_MAX_NODES))?;
 
     let payload = run_blocking(move || {
         let snapshot =
-            crate::graphrag::load_or_build_graph(&paths).map_err(internal_error)?;
+            load_graph_snapshot_for_read(&paths, allowed_scopes.as_deref(), no_disk_write)?;
         let filtered = crate::graphrag::graph::filter_graph_by_time_range(
             &snapshot,
             after.as_deref(),
@@ -2419,8 +2759,15 @@ async fn get_graph_bitemporal(
 ) -> Result<Json<BiTemporalAnalysis>, ApiError> {
     let allowed_scopes = extract_allowed_scopes(auth.as_ref());
     ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let no_disk_write = is_guest_or_read_only(auth.as_ref());
 
     let analysis = run_blocking(move || {
+        if no_disk_write {
+            let snapshot = load_graph_snapshot_for_read(&paths, allowed_scopes.as_deref(), true)?;
+            return Ok(crate::graphrag::temporal::analyze_bitemporal_graph(
+                &snapshot,
+            ));
+        }
         crate::graphrag::graph_bitemporal_report(&paths, allowed_scopes.as_deref())
             .map_err(classify_scoped_error)
     })
@@ -2435,6 +2782,7 @@ async fn post_graph_time_travel(
 ) -> Result<Json<GraphQueryResponse>, ApiError> {
     let allowed_scopes = extract_allowed_scopes(auth.as_ref());
     ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let no_disk_write = is_guest_or_read_only(auth.as_ref());
     let clean_query = validate_required_query(&body.query, "query")?;
     let clean_mode =
         validate_optional_single_line_field(body.mode.as_deref(), MAX_SHORT_TEXT_LEN, "mode")?;
@@ -2457,6 +2805,67 @@ async fn post_graph_time_travel(
     validate_graph_query(&graph_req)?;
 
     let resp = run_blocking(move || {
+        if no_disk_write {
+            let snapshot = load_graph_snapshot_for_read(&paths, None, true)?;
+            let chunks = crate::brain::load_chunks(&paths).map_err(internal_error)?;
+            let mode_norm = graph_req.mode.trim().to_ascii_lowercase().replace('-', "_");
+            let is_local_or_global = matches!(
+                mode_norm.as_str(),
+                "local" | "graph_local" | "global" | "graph_global"
+            );
+            if is_local_or_global || persisted_rag_indexes_ready(&paths) {
+                return crate::graphrag::search::query_graph_as_of(
+                    &paths,
+                    &snapshot,
+                    &chunks,
+                    &graph_req,
+                    as_of.as_deref(),
+                    allowed_scopes.as_deref(),
+                )
+                .map_err(classify_bitemporal_error);
+            }
+            if let Some(ts) = as_of.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let effective_snapshot =
+                    crate::graphrag::temporal::filter_snapshot_as_of(&snapshot, ts)
+                        .map_err(classify_bitemporal_error)?;
+                let cutoff = parse_rfc3339(ts).or_else(|| {
+                    NaiveDate::parse_from_str(ts, "%Y-%m-%d")
+                        .ok()
+                        .and_then(|d| d.and_hms_opt(23, 59, 59))
+                        .map(|ndt| ndt.and_utc())
+                });
+                let effective_chunks: Vec<BrainChunk> = match cutoff {
+                    Some(cut) => chunks
+                        .into_iter()
+                        .filter(|c| {
+                            parse_rfc3339(&c.created_at)
+                                .or_else(|| {
+                                    NaiveDate::parse_from_str(c.created_at.trim(), "%Y-%m-%d")
+                                        .ok()
+                                        .and_then(|d| d.and_hms_opt(0, 0, 0))
+                                        .map(|ndt| ndt.and_utc())
+                                })
+                                .is_none_or(|dt| dt <= cut)
+                        })
+                        .collect(),
+                    None => chunks,
+                };
+                return query_graph_in_memory_scoped(
+                    &paths,
+                    &effective_snapshot,
+                    &effective_chunks,
+                    &graph_req,
+                    allowed_scopes.as_deref(),
+                );
+            }
+            return query_graph_in_memory_scoped(
+                &paths,
+                &snapshot,
+                &chunks,
+                &graph_req,
+                allowed_scopes.as_deref(),
+            );
+        }
         crate::graphrag::query_graph_bitemporal(
             &paths,
             &graph_req,
@@ -2476,10 +2885,16 @@ async fn get_graph_belief_diff(
 ) -> Result<Json<TemporalDiffReport>, ApiError> {
     let allowed_scopes = extract_allowed_scopes(auth.as_ref());
     ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let no_disk_write = is_guest_or_read_only(auth.as_ref());
     let from = validate_required_bitemporal_timestamp(&q.from, "from")?;
     let to = validate_required_bitemporal_timestamp(&q.to, "to")?;
 
     let diff = run_blocking(move || {
+        if no_disk_write {
+            let snapshot = load_graph_snapshot_for_read(&paths, allowed_scopes.as_deref(), true)?;
+            return crate::graphrag::temporal::diff_beliefs_between(&snapshot, &from, &to)
+                .map_err(classify_bitemporal_error);
+        }
         crate::graphrag::graph_belief_diff_scoped(&paths, &from, &to, allowed_scopes.as_deref())
             .map_err(classify_bitemporal_error)
     })
@@ -2489,12 +2904,20 @@ async fn get_graph_belief_diff(
 
 async fn get_graph_export_mermaid(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
     Query(params): Query<MermaidExportQuery>,
 ) -> Result<([(HeaderName, HeaderValue); 1], String), ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let no_disk_write = is_guest_or_read_only(auth.as_ref());
     let max_nodes = validate_max_nodes(params.max_nodes.unwrap_or(DEFAULT_MERMAID_MAX_NODES))?;
 
     let diagram = run_blocking(move || {
-        crate::graphrag::export_graph_mermaid(&paths, max_nodes).map_err(internal_error)
+        let snapshot =
+            load_graph_snapshot_for_read(&paths, allowed_scopes.as_deref(), no_disk_write)?;
+        Ok(crate::graphrag::graph::export_mermaid(
+            &snapshot, max_nodes,
+        ))
     })
     .await?;
 
@@ -2509,9 +2932,16 @@ async fn get_graph_export_mermaid(
 
 async fn get_graph_export_graphml(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
 ) -> Result<([(HeaderName, HeaderValue); 1], String), ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let no_disk_write = is_guest_or_read_only(auth.as_ref());
+
     let xml = run_blocking(move || {
-        crate::graphrag::export_graph_graphml(&paths).map_err(internal_error)
+        let snapshot =
+            load_graph_snapshot_for_read(&paths, allowed_scopes.as_deref(), no_disk_write)?;
+        Ok(crate::graphrag::graph::export_graphml(&snapshot))
     })
     .await?;
 
@@ -2545,8 +2975,10 @@ async fn post_code_impact_build(
 
 async fn post_code_blast_radius(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
     Json(body): Json<CodeBlastRadiusRequest>,
 ) -> Result<Json<BlastRadiusReport>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
     let target = validate_code_impact_target(&body.target, "target")?;
     let max_hops = body
         .max_hops
@@ -2593,8 +3025,7 @@ async fn post_code_impact_hotspots(
     auth: Option<Extension<AuthContext>>,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
-    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    require_admin_auth(auth.as_ref())?;
     let req: CodeImpactHotspotsRequest = parse_optional_json(&body)?;
     let top_k = req
         .top_k
@@ -2619,8 +3050,7 @@ async fn post_code_impact_recommend_tests(
     auth: Option<Extension<AuthContext>>,
     Json(req): Json<CodeImpactRecommendTestsRequest>,
 ) -> Result<Json<Value>, ApiError> {
-    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
-    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    require_admin_auth(auth.as_ref())?;
     if req.changed_files.is_empty() {
         return Err(ApiError::bad_request("changed_files must not be empty"));
     }
@@ -2660,8 +3090,7 @@ async fn post_code_impact_trace(
     auth: Option<Extension<AuthContext>>,
     Json(req): Json<CodeImpactTraceRequest>,
 ) -> Result<Json<Value>, ApiError> {
-    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
-    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    require_admin_auth(auth.as_ref())?;
     let from = validate_code_impact_target(&req.from, "from")?;
     let to = validate_code_impact_target(&req.to, "to")?;
     let max_hops = req
@@ -2741,8 +3170,10 @@ async fn get_graph_decisions(
 
 async fn post_bridge_export_dataset(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
     body: Bytes,
 ) -> Result<Json<BrainDatasetExportResult>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
     let cfg: BrainDatasetExportConfig = parse_optional_json(&body)?;
     validate_dataset_export_config(&cfg)?;
 
@@ -2755,8 +3186,10 @@ async fn post_bridge_export_dataset(
 
 async fn post_bridge_export_all(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
     let req: BridgeExportAllRequest = parse_optional_json(&body)?;
     let namespace = validate_optional_namespace(req.namespace.as_deref())?;
     let max_examples_per_format = req
@@ -2791,8 +3224,10 @@ async fn post_bridge_export_all(
 
 async fn post_bridge_export_mcp_sft(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
     body: Bytes,
 ) -> Result<Json<BrainDatasetExportResult>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
     let req: BridgeExportMcpSftRequest = parse_optional_json(&body)?;
     let namespace = validate_optional_namespace(req.namespace.as_deref())?;
     let max_examples = req.max_examples.unwrap_or(DEFAULT_MCP_SFT_MAX_EXAMPLES);
@@ -2818,8 +3253,10 @@ async fn post_bridge_export_mcp_sft(
 
 async fn post_bridge_eval(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
     body: Bytes,
 ) -> Result<Json<RagEvalReport>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
     let req: BridgeEvalRequest = parse_optional_json(&body)?;
     validate_bridge_eval_request(&req)?;
 
@@ -2839,8 +3276,10 @@ async fn post_bridge_eval(
 
 async fn post_bridge_compare_modes(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
     let req: BridgeCompareModesRequest = parse_optional_json(&body)?;
     let top_k = validate_top_k(req.top_k.unwrap_or(DEFAULT_TOP_K))?;
     let max_cases = validate_limit(req.max_cases.unwrap_or(DEFAULT_COMPARE_MODES_CASES))?;
@@ -3043,8 +3482,7 @@ async fn get_bridge_benchmark_latest(
     State(BrainState(paths)): State<BrainState>,
     auth: Option<Extension<AuthContext>>,
 ) -> Result<Json<Value>, ApiError> {
-    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
-    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    require_admin_auth(auth.as_ref())?;
 
     let report = run_blocking(move || {
         crate::bridge::benchmark::load_latest_benchmark(&paths).map_err(internal_error)
@@ -3074,7 +3512,7 @@ async fn get_beyond_paper_summary(
             &paths,
             None,
             false,
-            200,
+            usize::MAX,
             scopes_ref,
         )
         .map_err(classify_blackboard_error)?
@@ -3084,15 +3522,19 @@ async fn get_beyond_paper_summary(
             .map_err(classify_scoped_error)?
             .len();
 
-        let raptor_stats = crate::rag::raptor::raptor_tree_summary_stats(&paths).map(
-            |(levels, summary_nodes, chunks_covered)| {
-                json!({
-                    "levels": levels,
-                    "summary_nodes": summary_nodes,
-                    "chunks_covered": chunks_covered,
-                })
-            },
-        );
+        let raptor_stats = if is_guest {
+            None
+        } else {
+            crate::rag::raptor::raptor_tree_summary_stats(&paths).map(
+                |(levels, summary_nodes, chunks_covered)| {
+                    json!({
+                        "levels": levels,
+                        "summary_nodes": summary_nodes,
+                        "chunks_covered": chunks_covered,
+                    })
+                },
+            )
+        };
 
         let code_impact = if is_guest {
             json!({
@@ -3114,7 +3556,7 @@ async fn get_beyond_paper_summary(
             &paths,
             None,
             None,
-            200,
+            usize::MAX,
             scopes_ref,
         )
         .map_err(classify_flywheel_error)?
@@ -3122,21 +3564,25 @@ async fn get_beyond_paper_summary(
 
         let flywheel_cycles = crate::bridge::flywheel::list_flywheel_ledger_scoped(
             &paths,
-            50,
+            usize::MAX,
             scopes_ref,
         )
         .map_err(classify_flywheel_error)?
         .len();
 
-        let latest_benchmark = crate::brain::latest_benchmark_summary(&paths).map(
-            |(winner, panyaforge_overall, gain_vs_hybrid)| {
-                json!({
-                    "winner": winner,
-                    "panyaforge_overall": panyaforge_overall,
-                    "gain_vs_hybrid": gain_vs_hybrid,
-                })
-            },
-        );
+        let latest_benchmark = if is_guest {
+            None
+        } else {
+            crate::brain::latest_benchmark_summary(&paths).map(
+                |(winner, panyaforge_overall, gain_vs_hybrid)| {
+                    json!({
+                        "winner": winner,
+                        "panyaforge_overall": panyaforge_overall,
+                        "gain_vs_hybrid": gain_vs_hybrid,
+                    })
+                },
+            )
+        };
 
         Ok(json!({
             "blackboard_open": blackboard_open,
@@ -4097,6 +4543,392 @@ fn extract_allowed_scopes(auth: Option<&Extension<AuthContext>>) -> Option<Vec<S
     auth.and_then(|Extension(ctx)| ctx.allowed_scopes().map(<[String]>::to_vec))
 }
 
+fn is_guest_or_read_only(auth: Option<&Extension<AuthContext>>) -> bool {
+    matches!(auth, Some(Extension(AuthContext::Guest { .. })))
+}
+
+fn scope_allows_namespace(allowed_scopes: Option<&[String]>, namespace: &str) -> bool {
+    let Some(scopes) = allowed_scopes else {
+        return true;
+    };
+    let ns = namespace.trim();
+    if ns.is_empty() {
+        return false;
+    }
+    scopes.iter().any(|scope| {
+        let trimmed = scope.trim();
+        !trimmed.is_empty() && trimmed.eq_ignore_ascii_case(ns)
+    })
+}
+
+fn dedup_scopes(scopes: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for raw in scopes {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_ascii_lowercase()) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+fn verify_existing_memory_scope(
+    paths: &StorePaths,
+    memory_id: &str,
+    allowed_scopes: Option<&[String]>,
+) -> Result<(), ApiError> {
+    let Some(scopes) = allowed_scopes else {
+        return Ok(());
+    };
+    let items = crate::brain::load_all_memories(paths).map_err(internal_error)?;
+    let Some(existing) = items.iter().find(|item| item.id == memory_id) else {
+        return Err(ApiError::not_found("memory not found"));
+    };
+    if !scope_allows_namespace(Some(scopes), &existing.namespace) {
+        return Err(ApiError::forbidden(
+            "Forbidden scope: memory is outside allowed token scopes",
+        ));
+    }
+    Ok(())
+}
+
+fn load_graph_snapshot_for_read(
+    paths: &StorePaths,
+    allowed_scopes: Option<&[String]>,
+    no_disk_write: bool,
+) -> Result<KnowledgeGraphSnapshot, ApiError> {
+    let snapshot = if no_disk_write {
+        match crate::graphrag::graph::load_graph(paths).map_err(internal_error)? {
+            Some(existing) => existing,
+            None => {
+                let docs = crate::brain::load_documents(paths).map_err(internal_error)?;
+                let chunks = crate::brain::load_chunks(paths).map_err(internal_error)?;
+                let mut built = crate::graphrag::graph::build_graph_snapshot(&docs, &chunks);
+                crate::graphrag::community::build_hierarchical_communities(&mut built, 20);
+                built
+            }
+        }
+    } else {
+        crate::graphrag::load_or_build_graph(paths).map_err(internal_error)?
+    };
+
+    let Some(scopes) = allowed_scopes else {
+        return Ok(snapshot);
+    };
+    let chunks = crate::brain::load_chunks(paths).map_err(internal_error)?;
+    Ok(crate::graphrag::search::filter_snapshot_by_scopes(
+        &snapshot, &chunks, scopes,
+    ))
+}
+
+fn persisted_rag_indexes_ready(paths: &StorePaths) -> bool {
+    crate::rag::rag_stats_path(paths).exists()
+        && crate::rag::bm25::Bm25Index::load(paths)
+            .ok()
+            .flatten()
+            .is_some_and(|b| b.doc_count() > 0)
+        && crate::rag::vector::VectorIndex::load(paths)
+            .ok()
+            .flatten()
+            .is_some_and(|v| !v.is_empty())
+}
+
+fn query_graph_in_memory_scoped(
+    paths: &StorePaths,
+    snapshot: &KnowledgeGraphSnapshot,
+    chunks: &[BrainChunk],
+    req: &GraphQueryRequest,
+    allowed_scopes: Option<&[String]>,
+) -> Result<GraphQueryResponse, ApiError> {
+    let mode_norm = req.mode.trim().to_ascii_lowercase().replace('-', "_");
+    let is_local_or_global = matches!(
+        mode_norm.as_str(),
+        "local" | "graph_local" | "global" | "graph_global"
+    );
+    if is_local_or_global || persisted_rag_indexes_ready(paths) {
+        return crate::graphrag::search::query_graph_scoped(
+            paths,
+            snapshot,
+            chunks,
+            req,
+            allowed_scopes,
+        )
+        .map_err(classify_scoped_error);
+    }
+
+    let effective_scopes: Option<Vec<String>> = match allowed_scopes {
+        Some(scopes) => {
+            if let Some(req_ns) = req
+                .namespace
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if !scope_allows_namespace(Some(scopes), req_ns) {
+                    return Err(ApiError::forbidden(
+                        "Forbidden scope: requested namespace is outside allowed token scopes",
+                    ));
+                }
+                Some(vec![req_ns.to_string()])
+            } else {
+                Some(scopes.to_vec())
+            }
+        }
+        None => None,
+    };
+
+    let (scoped_snapshot, scoped_chunks): (KnowledgeGraphSnapshot, Vec<BrainChunk>) =
+        if let Some(ref scopes) = effective_scopes {
+            let snap = crate::graphrag::search::filter_snapshot_by_scopes(snapshot, chunks, scopes);
+            let ch: Vec<BrainChunk> = chunks
+                .iter()
+                .filter(|c| crate::rag::retriever::chunk_allowed_in_scopes(c, scopes))
+                .cloned()
+                .collect();
+            (snap, ch)
+        } else {
+            (snapshot.clone(), chunks.to_vec())
+        };
+
+    let mut resp =
+        crate::graphrag::search::query_graph_local(&scoped_snapshot, &scoped_chunks, req);
+    resp.mode = "hybrid".to_string();
+
+    if !scoped_chunks.is_empty() && req.top_k > 0 {
+        let bm25 = crate::rag::bm25::Bm25Index::build(&scoped_chunks);
+        let vectors = crate::rag::vector::VectorIndex::build_local(
+            &scoped_chunks,
+            DEFAULT_LOCAL_EMBEDDING_DIM,
+        );
+        let rag_req = RagQueryRequest {
+            query: req.query.clone(),
+            mode: RetrievalMode::Hybrid,
+            top_k: req.top_k,
+            namespace: req.namespace.clone(),
+            max_context_tokens: req.max_context_tokens,
+            ..RagQueryRequest::default()
+        };
+        if let Ok(rag_resp) = crate::rag::retriever::retrieve_scoped(
+            &rag_req,
+            &scoped_chunks,
+            &bm25,
+            &vectors,
+            effective_scopes.as_deref(),
+        ) {
+            let mut seen: std::collections::HashSet<String> = resp
+                .supporting_chunks
+                .iter()
+                .map(|h| h.chunk.id.clone())
+                .collect();
+            for hit in rag_resp.hits {
+                if seen.insert(hit.chunk.id.clone()) {
+                    resp.supporting_chunks.push(hit);
+                }
+            }
+            resp.supporting_chunks.truncate(req.top_k);
+            for (idx, hit) in resp.supporting_chunks.iter_mut().enumerate() {
+                hit.rank = idx + 1;
+                hit.citation_id = format!("[{}]", idx + 1);
+            }
+        }
+    }
+    Ok(resp)
+}
+
+fn query_rag_in_memory_scoped(
+    paths: &StorePaths,
+    req: &RagQueryRequest,
+    allowed_scopes: Option<&[String]>,
+) -> Result<RagQueryResponse, ApiError> {
+    if let (Some(scopes), Some(req_ns)) = (
+        allowed_scopes,
+        req.namespace
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    ) {
+        if !scope_allows_namespace(Some(scopes), req_ns) {
+            return Err(ApiError::forbidden(
+                "Forbidden scope: requested namespace is outside allowed token scopes",
+            ));
+        }
+    }
+
+    let chunks = crate::brain::load_chunks(paths).map_err(internal_error)?;
+
+    let graph_mode = match req.mode {
+        RetrievalMode::GraphLocal => Some("local"),
+        RetrievalMode::GraphGlobal => Some("global"),
+        RetrievalMode::GraphHybrid => Some("hybrid"),
+        RetrievalMode::Bm25 | RetrievalMode::Vector | RetrievalMode::Hybrid => None,
+    };
+
+    if let Some(mode_str) = graph_mode {
+        let snapshot = if chunks.is_empty() {
+            crate::graphrag::graph::load_graph(paths)
+                .map_err(internal_error)?
+                .unwrap_or_default()
+        } else {
+            load_graph_snapshot_for_read(paths, None, true)?
+        };
+        let graph_req = GraphQueryRequest {
+            query: req.query.clone(),
+            mode: mode_str.to_string(),
+            top_k: req.top_k,
+            namespace: req.namespace.clone(),
+            max_context_tokens: req.max_context_tokens,
+            ..GraphQueryRequest::default()
+        };
+        let graph_resp =
+            query_graph_in_memory_scoped(paths, &snapshot, &chunks, &graph_req, allowed_scopes)?;
+        let hits = match allowed_scopes {
+            Some(scopes) => graph_resp
+                .supporting_chunks
+                .into_iter()
+                .filter(|hit| crate::rag::retriever::chunk_allowed_in_scopes(&hit.chunk, scopes))
+                .collect(),
+            None => graph_resp.supporting_chunks,
+        };
+        let total_candidates = hits.len();
+        return Ok(RagQueryResponse {
+            query: req.query.clone(),
+            mode: req.mode,
+            hits,
+            packed_context: graph_resp.packed_context,
+            total_candidates,
+            elapsed_ms: graph_resp.elapsed_ms,
+        });
+    }
+
+    let scoped_chunks: Vec<BrainChunk> = match allowed_scopes {
+        Some(scopes) => chunks
+            .iter()
+            .filter(|c| crate::rag::retriever::chunk_allowed_in_scopes(c, scopes))
+            .cloned()
+            .collect(),
+        None => chunks.clone(),
+    };
+
+    if scoped_chunks.is_empty() {
+        let bm25 = crate::rag::bm25::Bm25Index::default();
+        let vectors = crate::rag::vector::VectorIndex::default();
+        return crate::rag::retriever::retrieve_scoped(
+            req,
+            &chunks,
+            &bm25,
+            &vectors,
+            allowed_scopes,
+        )
+        .map_err(classify_scoped_error);
+    }
+
+    let bm25 = match crate::rag::bm25::Bm25Index::load(paths).map_err(internal_error)? {
+        Some(idx) if idx.doc_count() > 0 => idx,
+        _ => crate::rag::bm25::Bm25Index::build(&scoped_chunks),
+    };
+    let vectors = match crate::rag::vector::VectorIndex::load(paths).map_err(internal_error)? {
+        Some(idx) if !idx.is_empty() => idx,
+        _ => crate::rag::vector::VectorIndex::build_local(
+            &scoped_chunks,
+            DEFAULT_LOCAL_EMBEDDING_DIM,
+        ),
+    };
+
+    crate::rag::retriever::retrieve_scoped(req, &chunks, &bm25, &vectors, allowed_scopes)
+        .map_err(classify_scoped_error)
+}
+
+fn build_scoped_brain_readiness(overview: &crate::brain::types::BrainOverview) -> Value {
+    let status_for = |have: usize, target: usize, needs_prep: bool| -> &'static str {
+        if have == 0 {
+            "missing"
+        } else if have >= target {
+            if needs_prep {
+                "prep"
+            } else {
+                "ready"
+            }
+        } else {
+            "more"
+        }
+    };
+
+    let rag_have = overview.chunks_count.max(overview.documents_count);
+    let rag_status = status_for(rag_have, 100, overview.rag_indexed_chunks == 0);
+
+    let graph_have = overview.graph_entities + overview.graph_edges;
+    let graph_status = status_for(
+        graph_have,
+        60,
+        overview.graph_edges == 0 || overview.graph_communities == 0,
+    );
+
+    let triplet_have = overview.chunks_count;
+    let triplet_status = status_for(
+        triplet_have,
+        200,
+        overview.chunks_count == 0 || overview.documents_count < 2,
+    );
+
+    let memory_have = overview.memories_count;
+    let memory_status = status_for(memory_have, 50, false);
+
+    let mcp_have = overview.connected_sources.len();
+    let has_activity =
+        overview.memories_count > 0 || overview.documents_count > 0 || overview.chunks_count > 0;
+    let mcp_status = if mcp_have == 0 && has_activity {
+        "prep"
+    } else {
+        status_for(mcp_have, 2, overview.rag_indexed_chunks == 0)
+    };
+
+    let statuses = [
+        rag_status,
+        graph_status,
+        triplet_status,
+        memory_status,
+        mcp_status,
+    ];
+    let ready_count = statuses.iter().filter(|&&s| s == "ready").count();
+    let prep_count = statuses.iter().filter(|&&s| s == "prep").count();
+    let more_count = statuses.iter().filter(|&&s| s == "more").count();
+    let missing_count = statuses.iter().filter(|&&s| s == "missing").count();
+    let total = statuses.len();
+    let overall_status = if ready_count == total {
+        "ready"
+    } else if missing_count == total {
+        "missing"
+    } else if ready_count > 0 || prep_count > 0 {
+        "prep"
+    } else {
+        "more"
+    };
+
+    json!({
+        "summary": {
+            "ready_count": ready_count,
+            "prep_count": prep_count,
+            "more_count": more_count,
+            "missing_count": missing_count,
+            "total": total,
+            "overall_status": overall_status,
+            "overview": overview,
+            "store_sessions": 0,
+            "store_messages": 0,
+            "store_pairs": 0,
+            "restricted": true,
+        },
+        "recommendations": [
+            { "id": "rag_sft", "have": rag_have, "target": 100, "status": rag_status },
+            { "id": "graph_sft", "have": graph_have, "target": 60, "status": graph_status },
+            { "id": "embedding_triplets", "have": triplet_have, "target": 200, "status": triplet_status },
+            { "id": "memory_sft", "have": memory_have, "target": 50, "status": memory_status },
+            { "id": "mcp_hub", "have": mcp_have, "target": 2, "status": mcp_status },
+        ],
+    })
+}
+
 fn require_admin_auth(auth: Option<&Extension<AuthContext>>) -> Result<(), ApiError> {
     match auth {
         None | Some(Extension(AuthContext::LocalOpen | AuthContext::Master)) => Ok(()),
@@ -4913,7 +5745,7 @@ mod tests {
         let state = BrainState(paths);
 
         let Json(created) = post_remember(
-            State(state.clone()),
+            State(state.clone()), None,
             Json(RememberRequest {
                 content: "Always use hybrid BM25 + vector retrieval.".to_string(),
                 namespace: Some("arch".to_string()),
@@ -4925,7 +5757,7 @@ mod tests {
         assert!(!created.pinned);
 
         let Json(pinned) = post_pin_memory(
-            State(state.clone()),
+            State(state.clone()), None,
             Path(created.id.clone()),
             Json(PinMemoryRequest { pinned: true }),
         )
@@ -4934,7 +5766,7 @@ mod tests {
         assert!(pinned.pinned);
 
         let missing_pin = post_pin_memory(
-            State(state.clone()),
+            State(state.clone()), None,
             Path("mem-does-not-exist".to_string()),
             Json(PinMemoryRequest { pinned: true }),
         )
@@ -4942,13 +5774,13 @@ mod tests {
         .unwrap_err();
         assert_eq!(missing_pin.status, StatusCode::NOT_FOUND);
 
-        let Json(deleted) = delete_memory(State(state.clone()), Path(created.id.clone()))
+        let Json(deleted) = delete_memory(State(state.clone()), None, Path(created.id.clone()))
             .await
             .unwrap();
         assert_eq!(deleted["deleted"], true);
         assert_eq!(deleted["id"], created.id);
 
-        let missing_delete = delete_memory(State(state), Path(created.id))
+        let missing_delete = delete_memory(State(state), None, Path(created.id))
             .await
             .unwrap_err();
         assert_eq!(missing_delete.status, StatusCode::NOT_FOUND);
@@ -4963,7 +5795,7 @@ mod tests {
 
         // Populate two memories across namespaces.
         let _ = post_remember(
-            State(state.clone()),
+            State(state.clone()), None,
             Json(RememberRequest {
                 content: "Hybrid RAG combines Okapi BM25F lexical search with signed feature hashing vectors.".to_string(),
                 namespace: Some("arch".to_string()),
@@ -4974,7 +5806,7 @@ mod tests {
         .await
         .unwrap();
         let _ = post_remember(
-            State(state.clone()),
+            State(state.clone()), None,
             Json(RememberRequest {
                 content: "Hybrid RAG retrieval uses BM25F and vector cosine similarity with RRF fusion.".to_string(),
                 namespace: Some("arch".to_string()),
@@ -4985,7 +5817,7 @@ mod tests {
         .unwrap();
 
         // 1. GET /api/brain/memory-stats
-        let Json(stats_payload) = get_memory_stats(State(state.clone())).await.unwrap();
+        let Json(stats_payload) = get_memory_stats(State(state.clone()), None).await.unwrap();
         assert_eq!(stats_payload["total"], 2);
         assert_eq!(stats_payload["active"], 2);
         assert_eq!(stats_payload["pinned"], 1);
@@ -4997,7 +5829,7 @@ mod tests {
 
         // 2. POST /api/bridge/export-all
         let bad_export = post_bridge_export_all(
-            State(state.clone()),
+            State(state.clone()), None,
             Bytes::from_static(br#"{"max_examples_per_format":999999}"#),
         )
         .await
@@ -5005,7 +5837,7 @@ mod tests {
         assert_eq!(bad_export.status, StatusCode::BAD_REQUEST);
 
         let Json(export_payload) = post_bridge_export_all(
-            State(state.clone()),
+            State(state.clone()), None,
             Bytes::from_static(br#"{"namespace":"arch","max_examples_per_format":20}"#),
         )
         .await
@@ -5028,7 +5860,7 @@ mod tests {
         let first_chunk_id = chunks[0].id.clone();
 
         let Json(sim_payload) = get_rag_similar(
-            State(state.clone()),
+            State(state.clone()), None,
             Path(first_chunk_id.clone()),
             Query(RagSimilarQuery {
                 top_k: Some(3),
@@ -5045,6 +5877,7 @@ mod tests {
 
         let missing_chunk = get_rag_similar(
             State(state),
+            None,
             Path("chk-does-not-exist".to_string()),
             Query(RagSimilarQuery::default()),
         )
@@ -5061,7 +5894,7 @@ mod tests {
         let state = BrainState(paths.clone());
 
         let _ = post_remember(
-            State(state.clone()),
+            State(state.clone()), None,
             Json(RememberRequest {
                 content: "Always use hybrid BM25 vector retrieval for search indexing".to_string(),
                 kind: Some(crate::brain::types::MemoryKind::Decision),
@@ -5072,7 +5905,7 @@ mod tests {
         .await
         .unwrap();
         let _ = post_remember(
-            State(state.clone()),
+            State(state.clone()), None,
             Json(RememberRequest {
                 content: "Never use hybrid BM25 vector retrieval for search indexing".to_string(),
                 kind: Some(crate::brain::types::MemoryKind::Decision),
@@ -5085,7 +5918,7 @@ mod tests {
 
         // 1. GET /api/brain/conflicts
         let bad_threshold = get_brain_conflicts(
-            State(state.clone()),
+            State(state.clone()), None,
             Query(MemoryConflictsQuery {
                 namespace: None,
                 threshold: Some(1.5),
@@ -5096,7 +5929,7 @@ mod tests {
         assert_eq!(bad_threshold.status, StatusCode::BAD_REQUEST);
 
         let Json(conflicts_payload) = get_brain_conflicts(
-            State(state.clone()),
+            State(state.clone()), None,
             Query(MemoryConflictsQuery {
                 namespace: Some("arch".to_string()),
                 threshold: Some(0.4),
@@ -5112,7 +5945,7 @@ mod tests {
 
         // 2. GET /api/brain/memories/markdown
         let (headers, markdown) = get_memories_markdown(
-            State(state.clone()),
+            State(state.clone()), None,
             Query(MemoriesMarkdownQuery {
                 namespace: Some("arch".to_string()),
             }),
@@ -5125,7 +5958,7 @@ mod tests {
         assert!(markdown.contains("hybrid BM25 vector retrieval"));
 
         // 3. POST /api/brain/backup
-        let Json(backup_payload) = post_brain_backup(State(state)).await.unwrap();
+        let Json(backup_payload) = post_brain_backup(State(state), None).await.unwrap();
         let backup_path_str = backup_payload["path"].as_str().expect("backup path");
         let backup_path = std::path::Path::new(backup_path_str);
         assert!(backup_path.is_file());
@@ -5222,7 +6055,7 @@ mod tests {
 
         // 1. GET /api/graph/bridges
         let bad_limit = get_graph_bridges(
-            State(state.clone()),
+            State(state.clone()), None,
             Query(GraphBridgesQuery { limit: Some(0) }),
         )
         .await
@@ -5230,7 +6063,7 @@ mod tests {
         assert_eq!(bad_limit.status, StatusCode::BAD_REQUEST);
 
         let Json(bridges_payload) = get_graph_bridges(
-            State(state.clone()),
+            State(state.clone()), None,
             Query(GraphBridgesQuery { limit: Some(5) }),
         )
         .await
@@ -5241,7 +6074,7 @@ mod tests {
 
         // 2. GET /api/graph/temporal
         let bad_nodes = get_graph_temporal(
-            State(state.clone()),
+            State(state.clone()), None,
             Query(GraphTemporalQuery {
                 after: None,
                 before: None,
@@ -5254,6 +6087,7 @@ mod tests {
 
         let Json(temporal_payload) = get_graph_temporal(
             State(state),
+            None,
             Query(GraphTemporalQuery {
                 after: Some("2026-05-01T00:00:00Z".to_string()),
                 before: Some("2026-07-01T00:00:00Z".to_string()),
@@ -5276,14 +6110,14 @@ mod tests {
         let state = BrainState(paths.clone());
 
         // Empty-store GET /api/rag/health succeeds cleanly before indexing.
-        let Json(empty_health) = get_rag_health(State(state.clone())).await.unwrap();
+        let Json(empty_health) = get_rag_health(State(state.clone()), None).await.unwrap();
         assert_eq!(empty_health["bm25_loaded"], false);
         assert_eq!(empty_health["vector_loaded"], false);
         assert!(empty_health["stats"].is_null());
         assert_eq!(empty_health["vector_health"]["count"], 0);
 
         let _ = post_remember(
-            State(state.clone()),
+            State(state.clone()), None,
             Json(RememberRequest {
                 content: "Hybrid BM25F and dense vector indexing powers Second Brain search."
                     .to_string(),
@@ -5294,7 +6128,7 @@ mod tests {
         .await
         .unwrap();
         let _ = post_remember(
-            State(state.clone()),
+            State(state.clone()), None,
             Json(RememberRequest {
                 content: "GraphRAG extracts entities and communities from project documentation."
                     .to_string(),
@@ -5317,7 +6151,7 @@ mod tests {
         crate::rag::index_brain(&paths).unwrap();
 
         // 1. GET /api/rag/health after indexing
-        let Json(health_before) = get_rag_health(State(state.clone())).await.unwrap();
+        let Json(health_before) = get_rag_health(State(state.clone()), None).await.unwrap();
         assert_eq!(health_before["bm25_loaded"], true);
         assert_eq!(health_before["vector_loaded"], true);
         assert!(health_before["stats"].is_object());
@@ -5334,7 +6168,7 @@ mod tests {
 
         // 2. post_remember incrementally updates existing BM25 + vector indexes
         let _ = post_remember(
-            State(state.clone()),
+            State(state.clone()), None,
             Json(RememberRequest {
                 content: "Incremental upsert indexes quantumfluxwidget memories immediately."
                     .to_string(),
@@ -5344,13 +6178,13 @@ mod tests {
         )
         .await
         .unwrap();
-        let Json(health_after) = get_rag_health(State(state.clone())).await.unwrap();
+        let Json(health_after) = get_rag_health(State(state.clone()), None).await.unwrap();
         assert_eq!(health_after["bm25_doc_count"], docs_before + 1);
         assert_eq!(health_after["vector_health"]["count"], vecs_before + 1);
 
         // 3. POST /api/bridge/export-mcp-sft
         let bad_mcp_sft = post_bridge_export_mcp_sft(
-            State(state.clone()),
+            State(state.clone()), None,
             Bytes::from_static(br#"{"max_examples":999999}"#),
         )
         .await
@@ -5358,7 +6192,7 @@ mod tests {
         assert_eq!(bad_mcp_sft.status, StatusCode::BAD_REQUEST);
 
         let Json(mcp_sft) = post_bridge_export_mcp_sft(
-            State(state.clone()),
+            State(state.clone()), None,
             Bytes::from_static(br#"{"namespace":"work","max_examples":20}"#),
         )
         .await
@@ -5368,7 +6202,7 @@ mod tests {
 
         // 4. POST /api/bridge/compare-modes
         let bad_compare = post_bridge_compare_modes(
-            State(state.clone()),
+            State(state.clone()), None,
             Bytes::from_static(br#"{"top_k":0}"#),
         )
         .await
@@ -5377,6 +6211,7 @@ mod tests {
 
         let Json(compare_payload) = post_bridge_compare_modes(
             State(state),
+            None,
             Bytes::from_static(br#"{"top_k":5,"max_cases":4}"#),
         )
         .await
@@ -5401,7 +6236,7 @@ mod tests {
 
         // 1. post_remember immediately syncs into documents.jsonl and chunks.jsonl
         let Json(created) = post_remember(
-            State(state.clone()),
+            State(state.clone()), None,
             Json(RememberRequest {
                 content: "Prefer zephyroldtoken for initial staging indexing.".to_string(),
                 title: Some("Staging Index Rule".to_string()),
@@ -5427,7 +6262,7 @@ mod tests {
 
         // 2. PATCH /api/brain/memories/:id validation + 404 checks
         let empty_content_err = patch_memory(
-            State(state.clone()),
+            State(state.clone()), None,
             Path(created.id.clone()),
             Json(UpdateMemoryRequest {
                 content: Some("   ".to_string()),
@@ -5439,7 +6274,7 @@ mod tests {
         assert_eq!(empty_content_err.status, StatusCode::BAD_REQUEST);
 
         let missing_patch = patch_memory(
-            State(state.clone()),
+            State(state.clone()), None,
             Path("mem-does-not-exist".to_string()),
             Json(UpdateMemoryRequest {
                 title: Some("Nope".to_string()),
@@ -5452,7 +6287,7 @@ mod tests {
 
         // 3. PATCH /api/brain/memories/:id updates memory, corpus, and RAG indexes
         let Json(updated) = patch_memory(
-            State(state.clone()),
+            State(state.clone()), None,
             Path(created.id.clone()),
             Json(UpdateMemoryRequest {
                 content: Some("Prefer obsidiannewtoken for production indexing.".to_string()),
@@ -5479,7 +6314,7 @@ mod tests {
         assert!(!bm25_after_patch.search("obsidiannewtoken", 5).is_empty());
 
         // 4. DELETE /api/brain/memories/:id removes memory from corpus and RAG indexes
-        let Json(deleted) = delete_memory(State(state), Path(created.id))
+        let Json(deleted) = delete_memory(State(state), None, Path(created.id))
             .await
             .unwrap();
         assert_eq!(deleted["deleted"], true);
@@ -5500,7 +6335,7 @@ mod tests {
         paths.ensure_dirs().unwrap();
         let state = BrainState(paths);
 
-        let Json(empty_readiness) = get_brain_readiness(State(state.clone())).await.unwrap();
+        let Json(empty_readiness) = get_brain_readiness(State(state.clone()), None).await.unwrap();
         assert_eq!(empty_readiness["summary"]["total"], 5);
         assert_eq!(empty_readiness["summary"]["overall_status"], "missing");
         let recs = empty_readiness["recommendations"]
@@ -5509,7 +6344,7 @@ mod tests {
         assert_eq!(recs.len(), 5);
 
         let _ = post_remember(
-            State(state.clone()),
+            State(state.clone()), None,
             Json(RememberRequest {
                 content: "Always run cargo clippy before merging.".to_string(),
                 namespace: Some("dev".to_string()),
@@ -5520,7 +6355,7 @@ mod tests {
         .await
         .unwrap();
 
-        let Json(after_readiness) = get_brain_readiness(State(state)).await.unwrap();
+        let Json(after_readiness) = get_brain_readiness(State(state), None).await.unwrap();
         assert_eq!(after_readiness["summary"]["overview"]["memories_count"], 1);
         assert_eq!(after_readiness["summary"]["overview"]["documents_count"], 1);
     }
@@ -5565,7 +6400,7 @@ mod tests {
         crate::graphrag::graph::save_graph(&paths, &snapshot).unwrap();
 
         let bad_type = get_graph_search(
-            State(state.clone()),
+            State(state.clone()), None,
             Query(GraphSearchQuery {
                 q: "Panya".to_string(),
                 entity_type: Some("not_a_type".to_string()),
@@ -5577,7 +6412,7 @@ mod tests {
         assert_eq!(bad_type.status, StatusCode::BAD_REQUEST);
 
         let bad_limit = get_graph_search(
-            State(state.clone()),
+            State(state.clone()), None,
             Query(GraphSearchQuery {
                 q: "Panya".to_string(),
                 entity_type: None,
@@ -5589,7 +6424,7 @@ mod tests {
         assert_eq!(bad_limit.status, StatusCode::BAD_REQUEST);
 
         let Json(all_hits) = get_graph_search(
-            State(state.clone()),
+            State(state.clone()), None,
             Query(GraphSearchQuery {
                 q: "Panya".to_string(),
                 entity_type: None,
@@ -5605,6 +6440,7 @@ mod tests {
 
         let Json(tool_hits) = get_graph_search(
             State(state),
+            None,
             Query(GraphSearchQuery {
                 q: "Panya".to_string(),
                 entity_type: Some("tool".to_string()),
@@ -5627,7 +6463,7 @@ mod tests {
 
         // Empty store returns zero suggestions cleanly.
         let Json(empty_suggest) = get_rag_suggest(
-            State(state.clone()),
+            State(state.clone()), None,
             Query(RagSuggestQuery {
                 prefix: "quant".to_string(),
                 limit: Some(5),
@@ -5639,7 +6475,7 @@ mod tests {
         assert!(empty_suggest["suggestions"].as_array().unwrap().is_empty());
 
         let bad_limit = get_rag_suggest(
-            State(state.clone()),
+            State(state.clone()), None,
             Query(RagSuggestQuery {
                 prefix: "quant".to_string(),
                 limit: Some(0),
@@ -5650,7 +6486,7 @@ mod tests {
         assert_eq!(bad_limit.status, StatusCode::BAD_REQUEST);
 
         let _ = post_remember(
-            State(state.clone()),
+            State(state.clone()), None,
             Json(RememberRequest {
                 content: "Quantization and quantized GGUF models accelerate local inference."
                     .to_string(),
@@ -5663,7 +6499,7 @@ mod tests {
         crate::rag::index_brain(&paths).unwrap();
 
         let Json(suggest_payload) = get_rag_suggest(
-            State(state.clone()),
+            State(state.clone()), None,
             Query(RagSuggestQuery {
                 prefix: "quant".to_string(),
                 limit: Some(10),
@@ -5829,7 +6665,7 @@ mod tests {
                 .collect::<Vec<_>>(),
         }))
         .unwrap();
-        let err_too_many = post_ingest(State(state.clone()), Bytes::from(too_many_paths_body))
+        let err_too_many = post_ingest(State(state.clone()), None, Bytes::from(too_many_paths_body))
             .await
             .unwrap_err();
         assert_eq!(err_too_many.status, StatusCode::BAD_REQUEST);
@@ -5838,7 +6674,7 @@ mod tests {
             "paths": ["/tmp/bad\npath"],
         }))
         .unwrap();
-        let err_ctrl_path = post_ingest(State(state.clone()), Bytes::from(ctrl_path_body))
+        let err_ctrl_path = post_ingest(State(state.clone()), None, Bytes::from(ctrl_path_body))
             .await
             .unwrap_err();
         assert_eq!(err_ctrl_path.status, StatusCode::BAD_REQUEST);
@@ -5847,13 +6683,13 @@ mod tests {
             "paths": ["/tmp/bad\0path"],
         }))
         .unwrap();
-        let err_nul_path = post_ingest(State(state.clone()), Bytes::from(nul_path_body))
+        let err_nul_path = post_ingest(State(state.clone()), None, Bytes::from(nul_path_body))
             .await
             .unwrap_err();
         assert_eq!(err_nul_path.status, StatusCode::BAD_REQUEST);
 
         let err_too_long_after = get_graph_temporal(
-            State(state.clone()),
+            State(state.clone()), None,
             Query(GraphTemporalQuery {
                 after: Some("x".repeat(MAX_TIMESTAMP_LEN + 1)),
                 before: None,
@@ -5865,7 +6701,7 @@ mod tests {
         assert_eq!(err_too_long_after.status, StatusCode::BAD_REQUEST);
 
         let err_ctrl_before = get_graph_temporal(
-            State(state.clone()),
+            State(state.clone()), None,
             Query(GraphTemporalQuery {
                 after: None,
                 before: Some("2026-07-01T00:00:00Z\n".to_string()),
@@ -5878,6 +6714,7 @@ mod tests {
 
         let err_inverted = get_graph_temporal(
             State(state),
+            None,
             Query(GraphTemporalQuery {
                 after: Some("2026-08-01T00:00:00Z".to_string()),
                 before: Some("2026-05-01T00:00:00Z".to_string()),
@@ -5906,7 +6743,7 @@ mod tests {
         let state = BrainState(paths);
 
         let _ = post_remember(
-            State(state.clone()),
+            State(state.clone()), None,
             Json(RememberRequest {
                 title: Some("Alpha Rule".to_string()),
                 content: "Always keep alpha deployments reproducible.".to_string(),
@@ -5919,7 +6756,7 @@ mod tests {
         .await
         .unwrap();
         let _ = post_remember(
-            State(state.clone()),
+            State(state.clone()), None,
             Json(RememberRequest {
                 title: Some("Beta Secret Rule".to_string()),
                 content: "Always rotate beta staging credentials weekly.".to_string(),
@@ -6124,7 +6961,7 @@ mod tests {
             "deterministic atomic writes for every vault update".to_string(),
         );
         let Json(alpha_mem) = post_remember(
-            State(state.clone()),
+            State(state.clone()), None,
             Json(RememberRequest {
                 title: Some("Alpha Atomic Rule".to_string()),
                 content: "Alpha requires atomic writes.".to_string(),
@@ -6142,7 +6979,7 @@ mod tests {
             "rotating envelope keys every midnight".to_string(),
         );
         let Json(beta_mem) = post_remember(
-            State(state.clone()),
+            State(state.clone()), None,
             Json(RememberRequest {
                 title: Some("Beta Key Rule".to_string()),
                 content: "Beta rotates envelope keys.".to_string(),
@@ -6503,7 +7340,7 @@ mod tests {
 
         // Populate alpha and beta memories, RAG indexes, graph, excluded folder, and a guest token.
         let _ = post_remember(
-            State(state.clone()),
+            State(state.clone()), None,
             Json(RememberRequest {
                 title: Some("Alpha Engine".to_string()),
                 content: "AlphaPhotonEngine powers alpha analytics pipelines.".to_string(),
@@ -6514,7 +7351,7 @@ mod tests {
         .await
         .unwrap();
         let _ = post_remember(
-            State(state.clone()),
+            State(state.clone()), None,
             Json(RememberRequest {
                 title: Some("Beta Vault".to_string()),
                 content: "BetaNebulaSecret stores confidential beta keys.".to_string(),
@@ -6848,7 +7685,7 @@ mod tests {
         let state = BrainState(paths);
 
         let _ = post_remember(
-            State(state.clone()),
+            State(state.clone()), None,
             Json(RememberRequest {
                 title: Some("Rust Architecture".to_string()),
                 content: "Use Axum handlers with spawn_blocking for disk IO.".to_string(),
@@ -6935,7 +7772,7 @@ mod tests {
         let state = BrainState(paths);
 
         let _ = post_remember(
-            State(state.clone()),
+            State(state.clone()), None,
             Json(RememberRequest {
                 title: Some("Alpha Service".to_string()),
                 content: "Rust Axum service connects PostgreSQL pool.".to_string(),
@@ -6945,10 +7782,10 @@ mod tests {
         )
         .await
         .unwrap();
-        let _ = post_graph_build(State(state.clone())).await.unwrap();
+        let _ = post_graph_build(State(state.clone()), None).await.unwrap();
 
         let Json(mem2) = post_remember(
-            State(state.clone()),
+            State(state.clone()), None,
             Json(RememberRequest {
                 title: Some("Cache Layer".to_string()),
                 content: "Redis Cluster caches GraphQL query outputs.".to_string(),
@@ -7339,7 +8176,7 @@ mod tests {
         let state = BrainState(paths);
 
         let _ = post_remember(
-            State(state.clone()),
+            State(state.clone()), None,
             Json(RememberRequest {
                 title: Some("Alpha Database Choice".to_string()),
                 content: "AlphaService uses PostgreSQL for primary storage.".to_string(),
@@ -7350,7 +8187,7 @@ mod tests {
         .await
         .unwrap();
         let _ = post_remember(
-            State(state.clone()),
+            State(state.clone()), None,
             Json(RememberRequest {
                 title: Some("Beta Secret Engine".to_string()),
                 content: "BetaVault uses ConfidentialLedger exclusively.".to_string(),
@@ -7360,7 +8197,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let _ = post_graph_build(State(state.clone())).await.unwrap();
+        let _ = post_graph_build(State(state.clone()), None).await.unwrap();
 
         let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
 
@@ -7541,7 +8378,7 @@ mod tests {
             ),
         ] {
             let _ = post_remember(
-                State(state.clone()),
+                State(state.clone()), None,
                 Json(RememberRequest {
                     title: Some(title.to_string()),
                     content: content.to_string(),
@@ -7630,7 +8467,7 @@ mod tests {
             ),
         ] {
             let _ = post_remember(
-                State(state.clone()),
+                State(state.clone()), None,
                 Json(RememberRequest {
                     title: Some(title.to_string()),
                     content: content.to_string(),
@@ -7732,7 +8569,7 @@ mod tests {
         let state = BrainState(paths);
 
         let _ = post_remember(
-            State(state.clone()),
+            State(state.clone()), None,
             Json(RememberRequest {
                 title: Some("Alpha Photon Engine".to_string()),
                 content: "AlphaPhotonEngine routes hybrid retrieval through LocalCacheShard."
@@ -7744,7 +8581,7 @@ mod tests {
         .await
         .unwrap();
         let _ = post_remember(
-            State(state.clone()),
+            State(state.clone()), None,
             Json(RememberRequest {
                 title: Some("Beta Secret Engine".to_string()),
                 content: "BetaNebulaSecret stores confidential credentials exclusively in beta."
@@ -7755,7 +8592,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let _ = post_rag_index(State(state.clone()), Bytes::new())
+        let _ = post_rag_index(State(state.clone()), None, Bytes::new())
             .await
             .unwrap();
 
@@ -7860,7 +8697,7 @@ mod tests {
         let state = BrainState(paths);
 
         let _ = post_remember(
-            State(state.clone()),
+            State(state.clone()), None,
             Json(RememberRequest {
                 title: Some("Alpha Vector Cache".to_string()),
                 content: "AlphaVectorCache accelerates MaxSim late interaction reranking."
@@ -7872,7 +8709,7 @@ mod tests {
         .await
         .unwrap();
         let _ = post_remember(
-            State(state.clone()),
+            State(state.clone()), None,
             Json(RememberRequest {
                 title: Some("Beta Secret Vault".to_string()),
                 content: "BetaNebulaSecret must never appear in alpha rerank responses."
@@ -7883,7 +8720,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let _ = post_rag_index(State(state.clone()), Bytes::new())
+        let _ = post_rag_index(State(state.clone()), None, Bytes::new())
             .await
             .unwrap();
 
@@ -8053,7 +8890,7 @@ mod tests {
             ),
         ] {
             let _ = post_remember(
-                State(state.clone()),
+                State(state.clone()), None,
                 Json(RememberRequest {
                     title: Some(title.to_string()),
                     content: content.to_string(),
@@ -8064,7 +8901,7 @@ mod tests {
             .await
             .unwrap();
         }
-        let _ = post_rag_index(State(state.clone()), Bytes::new())
+        let _ = post_rag_index(State(state.clone()), None, Bytes::new())
             .await
             .unwrap();
 
@@ -8247,7 +9084,7 @@ mod tests {
 
         // POST /api/code/impact/blast-radius succeeds with default max_hops=3 and explicit hops.
         let Json(default_report) = post_code_blast_radius(
-            State(state.clone()),
+            State(state.clone()), None,
             Json(CodeBlastRadiusRequest {
                 target: "compute_blast_score".to_string(),
                 max_hops: None,
@@ -8262,7 +9099,7 @@ mod tests {
         assert!(!default_report.summary_th.is_empty());
 
         let Json(custom_report) = post_code_blast_radius(
-            State(state.clone()),
+            State(state.clone()), None,
             Json(CodeBlastRadiusRequest {
                 target: "src/core.rs".to_string(),
                 max_hops: Some(2),
@@ -8282,7 +9119,7 @@ mod tests {
         ] {
             assert_eq!(
                 post_code_blast_radius(
-                    State(state.clone()),
+                    State(state.clone()), None,
                     Json(CodeBlastRadiusRequest {
                         target: bad_target,
                         max_hops: None,
@@ -8304,7 +9141,7 @@ mod tests {
         let state = BrainState(paths);
 
         let _ = post_remember(
-            State(state.clone()),
+            State(state.clone()), None,
             Json(RememberRequest {
                 title: Some("Alpha Hybrid Search Decision".to_string()),
                 content: "Decided to use AlphaHybridSearch with BM25 and dense vectors because keyword search missed synonyms. Rejected external search cluster due to operational overhead.".to_string(),
@@ -8316,7 +9153,7 @@ mod tests {
         .await
         .unwrap();
         let _ = post_remember(
-            State(state.clone()),
+            State(state.clone()), None,
             Json(RememberRequest {
                 title: Some("Beta Secret Vault Decision".to_string()),
                 content: "Decided to isolate BetaSecretVault credentials in dedicated hardware modules because shared env files leaked tokens.".to_string(),
@@ -8327,7 +9164,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let _ = post_graph_build(State(state.clone())).await.unwrap();
+        let _ = post_graph_build(State(state.clone()), None).await.unwrap();
 
         // Admin explain-why succeeds across scopes.
         let Json(admin_resp) = post_graph_explain_why(
@@ -8443,7 +9280,7 @@ mod tests {
             ),
         ] {
             let _ = post_remember(
-                State(state.clone()),
+                State(state.clone()), None,
                 Json(RememberRequest {
                     title: Some(title.to_string()),
                     content: content.to_string(),
@@ -8455,7 +9292,7 @@ mod tests {
             .await
             .unwrap();
         }
-        let _ = post_graph_build(State(state.clone())).await.unwrap();
+        let _ = post_graph_build(State(state.clone()), None).await.unwrap();
 
         // Admin timeline returns decisions across scopes with matching count.
         let Json(admin_payload) = get_graph_decisions(
@@ -8815,7 +9652,7 @@ mod tests {
             ),
         ] {
             let _ = post_remember(
-                State(state.clone()),
+                State(state.clone()), None,
                 Json(RememberRequest {
                     title: Some(title.to_string()),
                     content: content.to_string(),
@@ -8994,14 +9831,24 @@ mod tests {
         assert_eq!(run_resp["ok"], json!(true));
         assert!(run_resp["report"].is_object());
 
-        // GET /api/bridge/benchmark/latest returns has_report=true for both Master and ReadOnly guest.
-        for caller in [master, alpha_ro] {
+        // GET /api/bridge/benchmark/latest returns has_report=true for Master/LocalOpen
+        // and rejects scoped guests with 403 Forbidden.
+        for caller in [master, Some(Extension(AuthContext::LocalOpen))] {
             let Json(latest) = get_bridge_benchmark_latest(State(state.clone()), caller)
                 .await
                 .unwrap();
             assert_eq!(latest["ok"], json!(true));
             assert_eq!(latest["has_report"], json!(true));
             assert!(latest["report"].is_object());
+        }
+        for guest in [
+            alpha_ro,
+            guest_auth(&["alpha"], TokenPermission::ReadWrite),
+        ] {
+            let err = get_bridge_benchmark_latest(State(state.clone()), guest)
+                .await
+                .unwrap_err();
+            assert_eq!(err.status, StatusCode::FORBIDDEN);
         }
     }
 
@@ -9134,7 +9981,7 @@ mod tests {
             ("beta", "Beta Mem", "Beta secret verification rule."),
         ] {
             let _ = post_remember(
-                State(state.clone()),
+                State(state.clone()), None,
                 Json(RememberRequest {
                     title: Some(title.to_string()),
                     content: content.to_string(),
@@ -9256,7 +10103,7 @@ mod tests {
             ),
         ] {
             let _ = post_remember(
-                State(src_state.clone()),
+                State(src_state.clone()), None,
                 Json(RememberRequest {
                     title: Some(title.to_string()),
                     content: content.to_string(),
@@ -9464,7 +10311,7 @@ mod tests {
             ),
         ] {
             let _ = post_remember(
-                State(state.clone()),
+                State(state.clone()), None,
                 Json(RememberRequest {
                     title: Some(title.to_string()),
                     content: content.to_string(),
@@ -9475,7 +10322,7 @@ mod tests {
             .await
             .unwrap();
         }
-        let _ = post_rag_index(State(state.clone()), Bytes::new())
+        let _ = post_rag_index(State(state.clone()), None, Bytes::new())
             .await
             .unwrap();
 
@@ -9634,13 +10481,11 @@ mod tests {
             assert_eq!(err.status, StatusCode::FORBIDDEN);
         }
 
-        // Built index returns hotspots report for Master, LocalOpen, and scoped guests.
+        // Built index returns hotspots report for Master and LocalOpen, and rejects guests with 403.
         build_phase33_sample_code_impact(dir.path(), &state).await;
         for auth in [
             Some(Extension(AuthContext::Master)),
             Some(Extension(AuthContext::LocalOpen)),
-            guest_auth(&["alpha"], TokenPermission::ReadOnly),
-            guest_auth(&["alpha"], TokenPermission::ReadWrite),
         ] {
             let Json(resp) = post_code_impact_hotspots(
                 State(state.clone()),
@@ -9652,6 +10497,19 @@ mod tests {
             assert_eq!(resp["ok"], json!(true));
             assert!(resp["report"].is_object());
             assert!(!resp["report"].as_object().unwrap().is_empty());
+        }
+        for guest in [
+            guest_auth(&["alpha"], TokenPermission::ReadOnly),
+            guest_auth(&["alpha"], TokenPermission::ReadWrite),
+        ] {
+            let err = post_code_impact_hotspots(
+                State(state.clone()),
+                guest,
+                Bytes::from_static(br#"{"top_k":10}"#),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::FORBIDDEN);
         }
     }
 
@@ -9720,13 +10578,11 @@ mod tests {
             assert_eq!(err.status, StatusCode::FORBIDDEN);
         }
 
-        // Built index returns test recommendations for Master, LocalOpen, and scoped guests.
+        // Built index returns test recommendations for Master and LocalOpen, and rejects guests with 403.
         build_phase33_sample_code_impact(dir.path(), &state).await;
         for auth in [
             Some(Extension(AuthContext::Master)),
             Some(Extension(AuthContext::LocalOpen)),
-            guest_auth(&["alpha"], TokenPermission::ReadOnly),
-            guest_auth(&["alpha"], TokenPermission::ReadWrite),
         ] {
             let Json(resp) = post_code_impact_recommend_tests(
                 State(state.clone()),
@@ -9741,6 +10597,22 @@ mod tests {
             assert_eq!(resp["ok"], json!(true));
             assert!(resp["report"].is_object());
             assert!(!resp["report"].as_object().unwrap().is_empty());
+        }
+        for guest in [
+            guest_auth(&["alpha"], TokenPermission::ReadOnly),
+            guest_auth(&["alpha"], TokenPermission::ReadWrite),
+        ] {
+            let err = post_code_impact_recommend_tests(
+                State(state.clone()),
+                guest,
+                Json(CodeImpactRecommendTestsRequest {
+                    changed_files: vec!["src/core.rs".to_string()],
+                    max_hops: Some(4),
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::FORBIDDEN);
         }
     }
 
@@ -9813,13 +10685,11 @@ mod tests {
             assert_eq!(err.status, StatusCode::FORBIDDEN);
         }
 
-        // Built index returns call-chain trace report for Master, LocalOpen, and scoped guests.
+        // Built index returns call-chain trace report for Master and LocalOpen, and rejects guests with 403.
         build_phase33_sample_code_impact(dir.path(), &state).await;
         for auth in [
             Some(Extension(AuthContext::Master)),
             Some(Extension(AuthContext::LocalOpen)),
-            guest_auth(&["alpha"], TokenPermission::ReadOnly),
-            guest_auth(&["alpha"], TokenPermission::ReadWrite),
         ] {
             let Json(resp) = post_code_impact_trace(
                 State(state.clone()),
@@ -9835,6 +10705,23 @@ mod tests {
             assert_eq!(resp["ok"], json!(true));
             assert!(resp["report"].is_object());
             assert!(!resp["report"].as_object().unwrap().is_empty());
+        }
+        for guest in [
+            guest_auth(&["alpha"], TokenPermission::ReadOnly),
+            guest_auth(&["alpha"], TokenPermission::ReadWrite),
+        ] {
+            let err = post_code_impact_trace(
+                State(state.clone()),
+                guest,
+                Json(CodeImpactTraceRequest {
+                    from: "handle_request".to_string(),
+                    to: "compute_blast_score".to_string(),
+                    max_hops: Some(5),
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::FORBIDDEN);
         }
     }
 
@@ -9858,7 +10745,7 @@ mod tests {
             ),
         ] {
             let _ = post_remember(
-                State(state.clone()),
+                State(state.clone()), None,
                 Json(RememberRequest {
                     title: Some(title.to_string()),
                     content: content.to_string(),
@@ -9869,7 +10756,7 @@ mod tests {
             .await
             .unwrap();
         }
-        let _ = post_rag_index(State(state.clone()), Bytes::new())
+        let _ = post_rag_index(State(state.clone()), None, Bytes::new())
             .await
             .unwrap();
 
@@ -10001,7 +10888,7 @@ mod tests {
             ),
         ] {
             let _ = post_remember(
-                State(state.clone()),
+                State(state.clone()), None,
                 Json(RememberRequest {
                     title: Some(title.to_string()),
                     content: content.to_string(),
@@ -10128,7 +11015,7 @@ mod tests {
             ),
         ] {
             let _ = post_remember(
-                State(state.clone()),
+                State(state.clone()), None,
                 Json(RememberRequest {
                     title: Some(title.to_string()),
                     content: content.to_string(),
@@ -10272,7 +11159,7 @@ mod tests {
 
         // Seed one memory + export one valid bundle to build adversarial bundle mutations.
         let Json(seed_mem) = post_remember(
-            State(state.clone()),
+            State(state.clone()), None,
             Json(RememberRequest {
                 title: Some("Alpha Seed".to_string()),
                 content: "Alpha seed memory for Phase 38 security test.".to_string(),
@@ -10312,7 +11199,7 @@ mod tests {
             assert_rejected_without_leaking_secrets(err, StatusCode::BAD_REQUEST, &secrets).await;
 
             let err = get_graph_snapshot(
-                State(state.clone()),
+                State(state.clone()), None,
                 Query(GraphSnapshotQuery {
                     entity_type: Some(secret.to_string()),
                     ..GraphSnapshotQuery::default()
@@ -10553,7 +11440,7 @@ mod tests {
 
         // post_code_blast_radius, post_code_impact_recommend_tests, post_code_impact_trace
         let err = post_code_blast_radius(
-            State(state.clone()),
+            State(state.clone()), None,
             Json(CodeBlastRadiusRequest {
                 target: format!("src/core.rs\0{fake_long_secret}"),
                 max_hops: None,
@@ -10771,5 +11658,393 @@ mod tests {
         .await
         .unwrap_err();
         assert_rejected_without_leaking_secrets(err, StatusCode::FORBIDDEN, &secrets).await;
+    }
+
+    #[tokio::test]
+    async fn test_phase40_scoped_auth_and_guest_zero_disk_write_invariants() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths.clone());
+
+        let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+        let alpha_rw = guest_auth(&["alpha"], TokenPermission::ReadWrite);
+        let empty_guest = guest_auth(&[], TokenPermission::ReadOnly);
+
+        // Seed memories in alpha and beta (without building RAG/graph/profile disk artifacts yet).
+        let Json(alpha_mem) = post_remember(
+            State(state.clone()),
+            None,
+            Json(RememberRequest {
+                title: Some("Alpha Quantum Policy".to_string()),
+                content: "AlphaQuantumToken enables reproducible local builds.".to_string(),
+                namespace: Some("alpha".to_string()),
+                ..RememberRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        let Json(beta_mem) = post_remember(
+            State(state.clone()),
+            None,
+            Json(RememberRequest {
+                title: Some("Beta Confidential Key".to_string()),
+                content: "BetaSecretKey9988 must never leak across scopes.".to_string(),
+                namespace: Some("beta".to_string()),
+                ..RememberRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+
+        let chunks = crate::brain::load_chunks(&paths).unwrap();
+        let alpha_chunk_id = chunks
+            .iter()
+            .find(|c| c.namespace.eq_ignore_ascii_case("alpha"))
+            .unwrap()
+            .id
+            .clone();
+        let beta_chunk_id = chunks
+            .iter()
+            .find(|c| c.namespace.eq_ignore_ascii_case("beta"))
+            .unwrap()
+            .id
+            .clone();
+
+        // 1. Zero-disk-write invariant on read endpoints for Guest callers.
+        assert!(!paths.profile_json.exists());
+        assert!(!crate::rag::bm25::bm25_index_path(&paths).exists());
+        assert!(!crate::rag::vector::vector_index_path(&paths).exists());
+        assert!(!crate::rag::rag_stats_path(&paths).exists());
+        assert!(!crate::graphrag::graph::graph_file_path(&paths).exists());
+
+        let Json(readiness) = get_brain_readiness(State(state.clone()), alpha_ro.clone())
+            .await
+            .unwrap();
+        assert_eq!(readiness["summary"]["overview"]["memories_count"], 1);
+        assert_eq!(readiness["summary"]["restricted"], true);
+        assert!(!paths.profile_json.exists());
+
+        let Json(rag_resp) = post_rag_query(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Json(RagQueryRequest {
+                query: "AlphaQuantumToken BetaSecretKey9988".to_string(),
+                mode: RetrievalMode::Hybrid,
+                ..RagQueryRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(rag_resp
+            .hits
+            .iter()
+            .all(|h| h.chunk.namespace.eq_ignore_ascii_case("alpha")));
+        let _ = post_rag_query(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Json(RagQueryRequest {
+                query: "AlphaQuantumToken".to_string(),
+                mode: RetrievalMode::GraphHybrid,
+                ..RagQueryRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        let _ = get_rag_similar(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Path(alpha_chunk_id.clone()),
+            Query(RagSimilarQuery::default()),
+        )
+        .await
+        .unwrap();
+        let _ = get_graph_snapshot(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Query(GraphSnapshotQuery::default()),
+        )
+        .await
+        .unwrap();
+        let _ = get_graph_search(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Query(GraphSearchQuery {
+                q: "Alpha".to_string(),
+                ..GraphSearchQuery::default()
+            }),
+        )
+        .await
+        .unwrap();
+        let _ = get_graph_export_mermaid(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Query(MermaidExportQuery::default()),
+        )
+        .await
+        .unwrap();
+        let _ = get_graph_export_graphml(State(state.clone()), alpha_ro.clone())
+            .await
+            .unwrap();
+
+        // Confirm ZERO disk index/graph/profile files were created by guest reads.
+        assert!(!paths.profile_json.exists());
+        assert!(!crate::rag::bm25::bm25_index_path(&paths).exists());
+        assert!(!crate::rag::vector::vector_index_path(&paths).exists());
+        assert!(!crate::rag::rag_stats_path(&paths).exists());
+        assert!(!crate::graphrag::graph::graph_file_path(&paths).exists());
+
+        // 2. Scoped reads isolate beta data & reject unauthorized namespaces/chunks and empty scopes.
+        let Json(mems) = get_memories(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Query(ListMemoriesQuery::default()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(mems["memories"].as_array().unwrap().len(), 1);
+        assert_eq!(mems["namespaces"], json!(["alpha"]));
+
+        let Json(stats) = get_memory_stats(State(state.clone()), alpha_ro.clone())
+            .await
+            .unwrap();
+        assert_eq!(stats["total"], 1);
+
+        let (_, md) = get_memories_markdown(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Query(MemoriesMarkdownQuery::default()),
+        )
+        .await
+        .unwrap();
+        assert!(md.contains("AlphaQuantumToken"));
+        assert!(!md.contains("BetaSecretKey9988"));
+
+        let Json(docs) = get_documents(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Query(DocumentsQuery::default()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(docs["total"], 1);
+
+        let Json(timeline) = get_timeline(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Query(TimelineQuery::default()),
+        )
+        .await
+        .unwrap();
+        assert!(timeline["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["namespace"] == "alpha"));
+
+        let Json(suggest) = get_rag_suggest(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Query(RagSuggestQuery {
+                prefix: "betasecret".to_string(),
+                limit: Some(10),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(suggest["count"], 0);
+
+        assert_eq!(
+            get_rag_similar(
+                State(state.clone()),
+                alpha_ro.clone(),
+                Path(beta_chunk_id),
+                Query(RagSimilarQuery::default()),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            get_memories(
+                State(state.clone()),
+                empty_guest.clone(),
+                Query(ListMemoriesQuery::default()),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+
+        // 3. Scoped memory mutations enforce can_write() and namespace bounds.
+        assert_eq!(
+            post_remember(
+                State(state.clone()),
+                alpha_ro.clone(),
+                Json(RememberRequest {
+                    content: "ReadOnly cannot write".to_string(),
+                    namespace: Some("alpha".to_string()),
+                    ..RememberRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            post_remember(
+                State(state.clone()),
+                alpha_rw.clone(),
+                Json(RememberRequest {
+                    content: "Cross-scope write denied".to_string(),
+                    namespace: Some("beta".to_string()),
+                    ..RememberRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            post_pin_memory(
+                State(state.clone()),
+                alpha_rw.clone(),
+                Path(beta_mem.id.clone()),
+                Json(PinMemoryRequest { pinned: true }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            patch_memory(
+                State(state.clone()),
+                alpha_rw.clone(),
+                Path(alpha_mem.id.clone()),
+                Json(UpdateMemoryRequest {
+                    namespace: Some("beta".to_string()),
+                    ..UpdateMemoryRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            delete_memory(State(state.clone()), alpha_rw.clone(), Path(beta_mem.id))
+                .await
+                .unwrap_err()
+                .status,
+            StatusCode::FORBIDDEN
+        );
+
+        // 4. Admin-gated ops reject both ReadOnly and ReadWrite guests with 403.
+        for guest in [alpha_ro.clone(), alpha_rw.clone()] {
+            assert_eq!(
+                post_brain_backup(State(state.clone()), guest.clone())
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                post_ingest(State(state.clone()), guest.clone(), Bytes::new())
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                post_rag_index(State(state.clone()), guest.clone(), Bytes::new())
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                post_graph_build(State(state.clone()), guest.clone())
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                post_code_blast_radius(
+                    State(state.clone()),
+                    guest.clone(),
+                    Json(CodeBlastRadiusRequest {
+                        target: "src/lib.rs".to_string(),
+                        max_hops: None,
+                    }),
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                post_bridge_export_dataset(State(state.clone()), guest.clone(), Bytes::new())
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                post_bridge_export_all(State(state.clone()), guest.clone(), Bytes::new())
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                post_bridge_export_mcp_sft(State(state.clone()), guest.clone(), Bytes::new())
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                post_bridge_eval(State(state.clone()), guest.clone(), Bytes::new())
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                post_bridge_compare_modes(State(state.clone()), guest.clone(), Bytes::new())
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::FORBIDDEN
+            );
+        }
+
+        // 5. get_beyond_paper_summary omits unscoped raptor_stats and latest_benchmark for guests.
+        let _ = post_rag_index(State(state.clone()), None, Bytes::new())
+            .await
+            .unwrap();
+        let _ = post_raptor_build(State(state.clone()), None).await.unwrap();
+        let _ = post_bridge_benchmark(
+            State(state.clone()),
+            None,
+            Bytes::from_static(br#"{"save_report":true}"#),
+        )
+        .await
+        .unwrap();
+        let Json(admin_summary) = get_beyond_paper_summary(State(state.clone()), None)
+            .await
+            .unwrap();
+        assert!(admin_summary["summary"]["latest_benchmark"].is_object());
+        let Json(guest_summary) = get_beyond_paper_summary(State(state), alpha_ro)
+            .await
+            .unwrap();
+        assert!(guest_summary["summary"]["raptor_stats"].is_null());
+        assert!(guest_summary["summary"]["latest_benchmark"].is_null());
     }
 }

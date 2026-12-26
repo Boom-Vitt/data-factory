@@ -44,15 +44,22 @@ use std::time::Instant;
 const DEFAULT_COMMUNITY_ITERATIONS: usize = 20;
 const DEFAULT_NEIGHBOR_SEED_LIMIT: usize = 5;
 
-fn build_and_save_graph(paths: &StorePaths) -> Result<(KnowledgeGraphSnapshot, GraphBuildReport)> {
+fn build_graph_with_persist(
+    paths: &StorePaths,
+    persist: bool,
+) -> Result<(KnowledgeGraphSnapshot, GraphBuildReport)> {
     let started = Instant::now();
-    paths.ensure_dirs()?;
+    if persist {
+        paths.ensure_dirs()?;
+    }
 
     let docs = load_documents(paths)?;
     let chunks = load_chunks(paths)?;
     let mut snapshot = graph::build_graph_snapshot(&docs, &chunks);
     community::build_hierarchical_communities(&mut snapshot, DEFAULT_COMMUNITY_ITERATIONS);
-    graph::save_graph(paths, &snapshot)?;
+    if persist {
+        graph::save_graph(paths, &snapshot)?;
+    }
 
     let report = GraphBuildReport {
         entities_count: snapshot.entities.len(),
@@ -66,6 +73,10 @@ fn build_and_save_graph(paths: &StorePaths) -> Result<(KnowledgeGraphSnapshot, G
     };
 
     Ok((snapshot, report))
+}
+
+fn build_and_save_graph(paths: &StorePaths) -> Result<(KnowledgeGraphSnapshot, GraphBuildReport)> {
+    build_graph_with_persist(paths, true)
 }
 
 fn normalize_graph_mode(mode: &str) -> &'static str {
@@ -95,13 +106,29 @@ pub fn patch_graph_incremental(
     patch::patch_graph_for_changed_docs(paths, changed_doc_ids, removed_doc_ids)
 }
 
-/// Loads the persisted knowledge graph snapshot if present, or builds and saves
-/// a fresh snapshot from the Second Brain corpus when none exists yet.
-pub fn load_or_build_graph(paths: &StorePaths) -> Result<KnowledgeGraphSnapshot> {
+/// Loads the persisted knowledge graph snapshot if present, or builds a fresh
+/// snapshot from the Second Brain corpus when none exists yet. Persists the
+/// built snapshot to `graph/graph.json` only when `persist` is `true`.
+pub fn load_or_build_graph_with_persist(
+    paths: &StorePaths,
+    persist: bool,
+) -> Result<KnowledgeGraphSnapshot> {
     if let Some(snapshot) = graph::load_graph(paths)? {
         return Ok(snapshot);
     }
-    build_and_save_graph(paths).map(|(snapshot, _)| snapshot)
+    build_graph_with_persist(paths, persist).map(|(snapshot, _)| snapshot)
+}
+
+/// Loads the persisted knowledge graph snapshot if present, or builds a fresh
+/// snapshot strictly in memory without writing `graph/graph.json`.
+pub fn load_or_build_graph_read_only(paths: &StorePaths) -> Result<KnowledgeGraphSnapshot> {
+    load_or_build_graph_with_persist(paths, false)
+}
+
+/// Loads the persisted knowledge graph snapshot if present, or builds and saves
+/// a fresh snapshot from the Second Brain corpus when none exists yet.
+pub fn load_or_build_graph(paths: &StorePaths) -> Result<KnowledgeGraphSnapshot> {
+    load_or_build_graph_with_persist(paths, true)
 }
 
 /// Executes a GraphRAG query against the knowledge graph, dispatching across
@@ -248,7 +275,7 @@ fn load_or_build_graph_scoped(
     paths: &StorePaths,
     allowed_scopes: Option<&[String]>,
 ) -> Result<KnowledgeGraphSnapshot> {
-    let snapshot = load_or_build_graph(paths)?;
+    let snapshot = load_or_build_graph_with_persist(paths, allowed_scopes.is_none())?;
     let Some(scopes) = allowed_scopes else {
         return Ok(snapshot);
     };
@@ -283,7 +310,7 @@ pub fn query_graph_scoped_from_store(
     req: &GraphQueryRequest,
     allowed_scopes: Option<&[String]>,
 ) -> Result<GraphQueryResponse> {
-    let snapshot = load_or_build_graph(paths)?;
+    let snapshot = load_or_build_graph_with_persist(paths, allowed_scopes.is_none())?;
     let chunks = load_chunks(paths)?;
     search::query_graph_scoped(paths, &snapshot, &chunks, req, allowed_scopes)
 }
@@ -327,7 +354,7 @@ pub fn query_graph_bitemporal(
     as_of: Option<&str>,
     allowed_scopes: Option<&[String]>,
 ) -> Result<GraphQueryResponse> {
-    let snapshot = load_or_build_graph(paths)?;
+    let snapshot = load_or_build_graph_with_persist(paths, allowed_scopes.is_none())?;
     let chunks = load_chunks(paths)?;
     search::query_graph_as_of(paths, &snapshot, &chunks, req, as_of, allowed_scopes)
 }

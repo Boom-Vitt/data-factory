@@ -19,6 +19,10 @@ use crate::brain::types::{
 /// postdate the other and are therefore marked `Disputed` (strictly less than 24 hours).
 const DISPUTE_WINDOW_SECS: i64 = 24 * 60 * 60;
 
+/// Upper bound on emitted `BeliefContradiction` dispute records to prevent O(N^2) blowup
+/// on simultaneous or undated hub graphs while still marking all conflicting facts `Disputed`.
+const MAX_DISPUTE_RECORDS: usize = 1024;
+
 /// Bilingual evidence phrases signaling that an edge replaces or migrates away from a
 /// prior target in the same relation family.
 const MIGRATION_PHRASES: &[&str] = &[
@@ -330,6 +334,9 @@ fn is_fact_valid_at(fact: &TemporalFact, as_of: DateTime<Utc>) -> bool {
 struct TimeBucket {
     undated: Vec<usize>,
     dated: Vec<(DateTime<Utc>, usize)>,
+    undated_disputed: bool,
+    // Lazily allocated only after `MAX_DISPUTE_RECORDS` to mark dated slices in O(N) total.
+    dated_next_unmarked: Vec<usize>,
 }
 
 impl TimeBucket {
@@ -343,11 +350,52 @@ impl TimeBucket {
     fn sort(&mut self) {
         self.dated.sort_unstable();
     }
+
+    fn mark_undated_disputed(&mut self, sink: &mut ResolutionSink) {
+        if self.undated_disputed {
+            return;
+        }
+        for &a_idx in &self.undated {
+            sink.mark_disputed(a_idx);
+        }
+        self.undated_disputed = true;
+    }
+
+    fn find_next_unmarked(&mut self, mut i: usize) -> usize {
+        let n = self.dated_next_unmarked.len();
+        let mut root = i;
+        while root < n && self.dated_next_unmarked[root] != root {
+            root = self.dated_next_unmarked[root];
+        }
+        while i < root {
+            let next = self.dated_next_unmarked[i];
+            self.dated_next_unmarked[i] = root;
+            i = next;
+        }
+        root
+    }
+
+    fn mark_dated_range_disputed(&mut self, lo: usize, hi: usize, sink: &mut ResolutionSink) {
+        if lo >= hi {
+            return;
+        }
+        if self.dated_next_unmarked.is_empty() {
+            self.dated_next_unmarked = (0..self.dated.len()).collect();
+        }
+        let mut i = self.find_next_unmarked(lo);
+        while i < hi {
+            sink.mark_disputed(self.dated[i].1);
+            self.dated_next_unmarked[i] = i + 1;
+            i = self.find_next_unmarked(i + 1);
+        }
+    }
 }
 
 struct ResolutionSink {
     best_supersede: Vec<Option<SupersedeCandidate>>,
+    disputed_edges: Vec<bool>,
     dispute_list: Vec<DisputeCandidate>,
+    seen_dispute_pairs: HashSet<(usize, usize)>,
 }
 
 impl ResolutionSink {
@@ -356,8 +404,20 @@ impl ResolutionSink {
         best_supersede.resize_with(len, || None);
         Self {
             best_supersede,
+            disputed_edges: vec![false; len],
             dispute_list: Vec::new(),
+            seen_dispute_pairs: HashSet::new(),
         }
+    }
+
+    #[inline]
+    fn dispute_cap_reached(&self) -> bool {
+        self.dispute_list.len() >= MAX_DISPUTE_RECORDS
+    }
+
+    #[inline]
+    fn mark_disputed(&mut self, idx: usize) {
+        self.disputed_edges[idx] = true;
     }
 
     fn consider_supersede(
@@ -381,7 +441,18 @@ impl ResolutionSink {
     }
 
     fn push_dispute(&mut self, dispute: DisputeCandidate) {
-        self.dispute_list.push(dispute);
+        self.disputed_edges[dispute.older_idx] = true;
+        self.disputed_edges[dispute.newer_idx] = true;
+        if self.dispute_list.len() >= MAX_DISPUTE_RECORDS {
+            return;
+        }
+        let pair_key = (
+            dispute.older_idx.min(dispute.newer_idx),
+            dispute.older_idx.max(dispute.newer_idx),
+        );
+        if self.seen_dispute_pairs.insert(pair_key) {
+            self.dispute_list.push(dispute);
+        }
     }
 }
 
@@ -475,7 +546,9 @@ impl NeedleAutomaton {
         haystack: &str,
         matched: &mut Vec<usize>,
         seen_stamp: &mut [usize],
+        state_seen_stamp: &mut [u32],
         stamp: usize,
+        state_stamp: u32,
     ) {
         matched.clear();
         if haystack.is_empty() || self.nodes.len() <= 1 {
@@ -494,6 +567,10 @@ impl NeedleAutomaton {
                 self.nodes[state].dict_link
             };
             while out_state != 0 {
+                if state_seen_stamp[out_state] == state_stamp {
+                    break;
+                }
+                state_seen_stamp[out_state] = state_stamp;
                 for &slot in &self.nodes[out_state].outputs {
                     if seen_stamp[slot] != stamp {
                         seen_stamp[slot] = stamp;
@@ -570,7 +647,7 @@ impl<'a> RsTargetSummary<'a> {
 }
 
 fn apply_bucket_for_trigger(
-    bucket: &TimeBucket,
+    bucket: &mut TimeBucket,
     b: &EdgeMeta<'_>,
     family: &'static str,
     b_target_name: &str,
@@ -579,26 +656,57 @@ fn apply_bucket_for_trigger(
 ) -> bool {
     let mut any_matched = false;
 
-    for &a_idx in &bucket.undated {
+    if !bucket.undated.is_empty() {
         any_matched = true;
-        sink.push_dispute(DisputeCandidate {
-            older_idx: a_idx,
-            newer_idx: b.idx,
-            family,
-            newer_target_name: b_target_name.to_string(),
-        });
-    }
-
-    match b.valid_from_ts {
-        None => {
-            for &(_, a_idx) in &bucket.dated {
-                any_matched = true;
+        if sink.dispute_cap_reached() {
+            sink.mark_disputed(b.idx);
+            bucket.mark_undated_disputed(sink);
+        } else {
+            let mut hit_cap = false;
+            for &a_idx in &bucket.undated {
                 sink.push_dispute(DisputeCandidate {
                     older_idx: a_idx,
                     newer_idx: b.idx,
                     family,
                     newer_target_name: b_target_name.to_string(),
                 });
+                if sink.dispute_cap_reached() {
+                    hit_cap = true;
+                    break;
+                }
+            }
+            if hit_cap {
+                bucket.mark_undated_disputed(sink);
+            }
+        }
+    }
+
+    match b.valid_from_ts {
+        None => {
+            if !bucket.dated.is_empty() {
+                any_matched = true;
+                if sink.dispute_cap_reached() {
+                    sink.mark_disputed(b.idx);
+                    bucket.mark_dated_range_disputed(0, bucket.dated.len(), sink);
+                } else {
+                    let len = bucket.dated.len();
+                    let mut hit_cap_at = None;
+                    for (pos, &(_, a_idx)) in bucket.dated.iter().enumerate() {
+                        sink.push_dispute(DisputeCandidate {
+                            older_idx: a_idx,
+                            newer_idx: b.idx,
+                            family,
+                            newer_target_name: b_target_name.to_string(),
+                        });
+                        if sink.dispute_cap_reached() {
+                            hit_cap_at = Some(pos + 1);
+                            break;
+                        }
+                    }
+                    if let Some(start) = hit_cap_at {
+                        bucket.mark_dated_range_disputed(start, len, sink);
+                    }
+                }
             }
         }
         Some(tb) => {
@@ -623,13 +731,30 @@ fn apply_bucket_for_trigger(
                     },
                 );
             }
-            for &(_, a_idx) in &bucket.dated[sup_end..disp_end] {
-                sink.push_dispute(DisputeCandidate {
-                    older_idx: a_idx,
-                    newer_idx: b.idx,
-                    family,
-                    newer_target_name: b_target_name.to_string(),
-                });
+            if sup_end < disp_end {
+                if sink.dispute_cap_reached() {
+                    sink.mark_disputed(b.idx);
+                    bucket.mark_dated_range_disputed(sup_end, disp_end, sink);
+                } else {
+                    let mut hit_cap_at = None;
+                    for (offset, &(_, a_idx)) in
+                        bucket.dated[sup_end..disp_end].iter().enumerate()
+                    {
+                        sink.push_dispute(DisputeCandidate {
+                            older_idx: a_idx,
+                            newer_idx: b.idx,
+                            family,
+                            newer_target_name: b_target_name.to_string(),
+                        });
+                        if sink.dispute_cap_reached() {
+                            hit_cap_at = Some(sup_end + offset + 1);
+                            break;
+                        }
+                    }
+                    if let Some(start) = hit_cap_at {
+                        bucket.mark_dated_range_disputed(start, disp_end, sink);
+                    }
+                }
             }
         }
     }
@@ -637,50 +762,312 @@ fn apply_bucket_for_trigger(
     any_matched
 }
 
-fn emit_unnamed_disputes(
-    bucket: &TimeBucket,
-    b: &EdgeMeta<'_>,
-    family: &'static str,
-    b_target_name: &str,
-    metas: &[EdgeMeta<'_>],
-    sink: &mut ResolutionSink,
-) {
-    let b_target = b.edge.target_id.as_str();
-    for &a_idx in &bucket.undated {
-        if metas[a_idx].edge.target_id.as_str() == b_target {
-            continue;
+#[derive(Default)]
+struct KeyDiversity<'a> {
+    any_unfiltered: bool,
+    first_key: Option<&'a str>,
+    has_two_keys: bool,
+}
+
+impl<'a> KeyDiversity<'a> {
+    fn add_key(&mut self, key: Option<&'a str>) {
+        match key {
+            None => self.any_unfiltered = true,
+            Some(k) => match self.first_key {
+                None => self.first_key = Some(k),
+                Some(first) if first != k => self.has_two_keys = true,
+                Some(_) => {}
+            },
         }
-        sink.push_dispute(DisputeCandidate {
-            older_idx: a_idx,
-            newer_idx: b.idx,
-            family,
-            newer_target_name: b_target_name.to_string(),
-        });
     }
 
-    let slice = match b.valid_from_ts {
-        None => bucket.dated.as_slice(),
-        Some(tb) => {
-            let sup_end = bucket.dated.partition_point(|&(ta, _)| {
-                compare_edge_times(Some(ta), Some(tb)) == TemporalOrder::BPostdatesA
-            });
-            let disp_end = bucket.dated.partition_point(|&(ta, _)| {
-                compare_edge_times(Some(ta), Some(tb)) != TemporalOrder::APostdatesB
-            });
-            &bucket.dated[sup_end..disp_end]
+    fn has_other_than(&self, excluded: Option<&str>) -> bool {
+        match excluded {
+            None => self.any_unfiltered || self.first_key.is_some(),
+            Some(k) => {
+                self.any_unfiltered
+                    || self.has_two_keys
+                    || self.first_key.is_some_and(|first| first != k)
+            }
         }
-    };
+    }
+}
 
-    for &(_, a_idx) in slice {
-        if metas[a_idx].edge.target_id.as_str() == b_target {
-            continue;
+struct FilteredDisputeTrigger<'a> {
+    b_idx: usize,
+    exclude_key: Option<&'a str>,
+    newer_target_name: &'a str,
+}
+
+fn resolve_filtered_disputes<'meta, 'trig, FItemKey, FFamily>(
+    bucket: &TimeBucket,
+    triggers: &[FilteredDisputeTrigger<'trig>],
+    metas: &[EdgeMeta<'meta>],
+    item_key: FItemKey,
+    family_for_older: FFamily,
+    sink: &mut ResolutionSink,
+) where
+    FItemKey: Fn(usize) -> &'meta str,
+    FFamily: Fn(usize) -> &'static str,
+{
+    if (bucket.undated.is_empty() && bucket.dated.is_empty()) || triggers.is_empty() {
+        return;
+    }
+
+    // 1. Undated bucket items vs all triggers.
+    if !bucket.undated.is_empty() {
+        let mut undated_item_div = KeyDiversity::default();
+        for &a_idx in &bucket.undated {
+            undated_item_div.add_key(Some(item_key(a_idx)));
         }
-        sink.push_dispute(DisputeCandidate {
-            older_idx: a_idx,
-            newer_idx: b.idx,
-            family,
-            newer_target_name: b_target_name.to_string(),
-        });
+        let mut all_trigger_div = KeyDiversity::default();
+        for t in triggers {
+            all_trigger_div.add_key(t.exclude_key);
+        }
+
+        if !sink.dispute_cap_reached() {
+            'undated_pairs: for t in triggers {
+                if !undated_item_div.has_other_than(t.exclude_key) {
+                    continue;
+                }
+                for &a_idx in &bucket.undated {
+                    if t.exclude_key.is_some_and(|k| k == item_key(a_idx)) {
+                        continue;
+                    }
+                    sink.push_dispute(DisputeCandidate {
+                        older_idx: a_idx,
+                        newer_idx: t.b_idx,
+                        family: family_for_older(a_idx),
+                        newer_target_name: t.newer_target_name.to_string(),
+                    });
+                    if sink.dispute_cap_reached() {
+                        break 'undated_pairs;
+                    }
+                }
+            }
+        }
+
+        if sink.dispute_cap_reached() {
+            for &a_idx in &bucket.undated {
+                if all_trigger_div.has_other_than(Some(item_key(a_idx))) {
+                    sink.mark_disputed(a_idx);
+                }
+            }
+            for t in triggers {
+                if undated_item_div.has_other_than(t.exclude_key) {
+                    sink.mark_disputed(t.b_idx);
+                }
+            }
+        }
+    }
+
+    if bucket.dated.is_empty() {
+        return;
+    }
+
+    let mut undated_triggers: Vec<&FilteredDisputeTrigger<'trig>> = Vec::new();
+    let mut dated_triggers: Vec<(DateTime<Utc>, &FilteredDisputeTrigger<'trig>)> = Vec::new();
+    for t in triggers {
+        match metas[t.b_idx].valid_from_ts {
+            None => undated_triggers.push(t),
+            Some(tb) => dated_triggers.push((tb, t)),
+        }
+    }
+
+    // 2. Undated triggers vs all dated bucket items.
+    if !undated_triggers.is_empty() {
+        let mut dated_item_div = KeyDiversity::default();
+        for &(_, a_idx) in &bucket.dated {
+            dated_item_div.add_key(Some(item_key(a_idx)));
+        }
+        let mut undated_trig_div = KeyDiversity::default();
+        for t in &undated_triggers {
+            undated_trig_div.add_key(t.exclude_key);
+        }
+
+        if !sink.dispute_cap_reached() {
+            'undated_trig_pairs: for t in &undated_triggers {
+                if !dated_item_div.has_other_than(t.exclude_key) {
+                    continue;
+                }
+                for &(_, a_idx) in &bucket.dated {
+                    if t.exclude_key.is_some_and(|k| k == item_key(a_idx)) {
+                        continue;
+                    }
+                    sink.push_dispute(DisputeCandidate {
+                        older_idx: a_idx,
+                        newer_idx: t.b_idx,
+                        family: family_for_older(a_idx),
+                        newer_target_name: t.newer_target_name.to_string(),
+                    });
+                    if sink.dispute_cap_reached() {
+                        break 'undated_trig_pairs;
+                    }
+                }
+            }
+        }
+
+        if sink.dispute_cap_reached() {
+            for &(_, a_idx) in &bucket.dated {
+                if undated_trig_div.has_other_than(Some(item_key(a_idx))) {
+                    sink.mark_disputed(a_idx);
+                }
+            }
+            for t in &undated_triggers {
+                if dated_item_div.has_other_than(t.exclude_key) {
+                    sink.mark_disputed(t.b_idx);
+                }
+            }
+        }
+    }
+
+    // 3. Dated triggers vs dated bucket items within the 24h dispute window.
+    if dated_triggers.is_empty() {
+        return;
+    }
+    dated_triggers.sort_by(|&(ta, tx), &(tb, ty)| {
+        ta.cmp(&tb)
+            .then_with(|| metas[tx.b_idx].edge.id.cmp(&metas[ty.b_idx].edge.id))
+    });
+
+    if !sink.dispute_cap_reached() {
+        let mut lo = 0usize;
+        let mut hi = 0usize;
+        let mut window_key_counts: HashMap<&'meta str, usize> = HashMap::new();
+
+        'dated_pairs: for &(tb, t) in &dated_triggers {
+            while hi < bucket.dated.len()
+                && compare_edge_times(Some(bucket.dated[hi].0), Some(tb))
+                    != TemporalOrder::APostdatesB
+            {
+                *window_key_counts
+                    .entry(item_key(bucket.dated[hi].1))
+                    .or_insert(0) += 1;
+                hi += 1;
+            }
+            while lo < hi
+                && compare_edge_times(Some(bucket.dated[lo].0), Some(tb))
+                    == TemporalOrder::BPostdatesA
+            {
+                let k = item_key(bucket.dated[lo].1);
+                if let Some(cnt) = window_key_counts.get_mut(k) {
+                    *cnt -= 1;
+                    if *cnt == 0 {
+                        window_key_counts.remove(k);
+                    }
+                }
+                lo += 1;
+            }
+
+            let window_len = hi - lo;
+            let has_conflict = match t.exclude_key {
+                None => window_len > 0,
+                Some(k) => window_len > window_key_counts.get(k).copied().unwrap_or(0),
+            };
+            if !has_conflict {
+                continue;
+            }
+
+            for &(_, a_idx) in &bucket.dated[lo..hi] {
+                if t.exclude_key.is_some_and(|k| k == item_key(a_idx)) {
+                    continue;
+                }
+                sink.push_dispute(DisputeCandidate {
+                    older_idx: a_idx,
+                    newer_idx: t.b_idx,
+                    family: family_for_older(a_idx),
+                    newer_target_name: t.newer_target_name.to_string(),
+                });
+                if sink.dispute_cap_reached() {
+                    break 'dated_pairs;
+                }
+            }
+        }
+    }
+
+    if sink.dispute_cap_reached() {
+        // O(N + M) sliding-window pass 1: mark every conflicting dated trigger.
+        let mut lo = 0usize;
+        let mut hi = 0usize;
+        let mut window_key_counts: HashMap<&'meta str, usize> = HashMap::new();
+        for &(tb, t) in &dated_triggers {
+            while hi < bucket.dated.len()
+                && compare_edge_times(Some(bucket.dated[hi].0), Some(tb))
+                    != TemporalOrder::APostdatesB
+            {
+                *window_key_counts
+                    .entry(item_key(bucket.dated[hi].1))
+                    .or_insert(0) += 1;
+                hi += 1;
+            }
+            while lo < hi
+                && compare_edge_times(Some(bucket.dated[lo].0), Some(tb))
+                    == TemporalOrder::BPostdatesA
+            {
+                let k = item_key(bucket.dated[lo].1);
+                if let Some(cnt) = window_key_counts.get_mut(k) {
+                    *cnt -= 1;
+                    if *cnt == 0 {
+                        window_key_counts.remove(k);
+                    }
+                }
+                lo += 1;
+            }
+            let window_len = hi - lo;
+            let has_conflict = match t.exclude_key {
+                None => window_len > 0,
+                Some(k) => window_len > window_key_counts.get(k).copied().unwrap_or(0),
+            };
+            if has_conflict {
+                sink.mark_disputed(t.b_idx);
+            }
+        }
+
+        // O(N + M) sliding-window pass 2: mark every conflicting dated bucket item.
+        let mut t_lo = 0usize;
+        let mut t_hi = 0usize;
+        let mut unfiltered_count = 0usize;
+        let mut filtered_count = 0usize;
+        let mut trig_key_counts: HashMap<&'trig str, usize> = HashMap::new();
+        for &(ta, a_idx) in &bucket.dated {
+            while t_hi < dated_triggers.len()
+                && compare_edge_times(Some(ta), Some(dated_triggers[t_hi].0))
+                    != TemporalOrder::BPostdatesA
+            {
+                match dated_triggers[t_hi].1.exclude_key {
+                    None => unfiltered_count += 1,
+                    Some(k) => {
+                        filtered_count += 1;
+                        *trig_key_counts.entry(k).or_insert(0) += 1;
+                    }
+                }
+                t_hi += 1;
+            }
+            while t_lo < t_hi
+                && compare_edge_times(Some(ta), Some(dated_triggers[t_lo].0))
+                    == TemporalOrder::APostdatesB
+            {
+                match dated_triggers[t_lo].1.exclude_key {
+                    None => unfiltered_count -= 1,
+                    Some(k) => {
+                        filtered_count -= 1;
+                        if let Some(cnt) = trig_key_counts.get_mut(k) {
+                            *cnt -= 1;
+                            if *cnt == 0 {
+                                trig_key_counts.remove(k);
+                            }
+                        }
+                    }
+                }
+                t_lo += 1;
+            }
+            let ak = item_key(a_idx);
+            if unfiltered_count > 0
+                || filtered_count > trig_key_counts.get(ak).copied().unwrap_or(0)
+            {
+                sink.mark_disputed(a_idx);
+            }
+        }
     }
 }
 
@@ -750,7 +1137,7 @@ fn resolve_unnamed_dated_supersedes(
 }
 
 fn resolve_same_target_family(
-    bucket: &TimeBucket,
+    bucket: &mut TimeBucket,
     trigger_indices: &[usize],
     family: &'static str,
     metas: &[EdgeMeta<'_>],
@@ -766,24 +1153,55 @@ fn resolve_same_target_family(
         let b = &metas[b_idx];
         let b_target_name = &facts[b_idx].target_name;
 
-        for &a_idx in &bucket.undated {
-            sink.push_dispute(DisputeCandidate {
-                older_idx: a_idx,
-                newer_idx: b_idx,
-                family,
-                newer_target_name: b_target_name.clone(),
-            });
-        }
-
-        match b.valid_from_ts {
-            None => {
-                for &(_, a_idx) in &bucket.dated {
+        if !bucket.undated.is_empty() {
+            if sink.dispute_cap_reached() {
+                sink.mark_disputed(b_idx);
+                bucket.mark_undated_disputed(sink);
+            } else {
+                let mut hit_cap = false;
+                for &a_idx in &bucket.undated {
                     sink.push_dispute(DisputeCandidate {
                         older_idx: a_idx,
                         newer_idx: b_idx,
                         family,
                         newer_target_name: b_target_name.clone(),
                     });
+                    if sink.dispute_cap_reached() {
+                        hit_cap = true;
+                        break;
+                    }
+                }
+                if hit_cap {
+                    bucket.mark_undated_disputed(sink);
+                }
+            }
+        }
+
+        match b.valid_from_ts {
+            None => {
+                if !bucket.dated.is_empty() {
+                    if sink.dispute_cap_reached() {
+                        sink.mark_disputed(b_idx);
+                        bucket.mark_dated_range_disputed(0, bucket.dated.len(), sink);
+                    } else {
+                        let len = bucket.dated.len();
+                        let mut hit_cap_at = None;
+                        for (pos, &(_, a_idx)) in bucket.dated.iter().enumerate() {
+                            sink.push_dispute(DisputeCandidate {
+                                older_idx: a_idx,
+                                newer_idx: b_idx,
+                                family,
+                                newer_target_name: b_target_name.clone(),
+                            });
+                            if sink.dispute_cap_reached() {
+                                hit_cap_at = Some(pos + 1);
+                                break;
+                            }
+                        }
+                        if let Some(start) = hit_cap_at {
+                            bucket.mark_dated_range_disputed(start, len, sink);
+                        }
+                    }
                 }
             }
             Some(tb) => {
@@ -794,13 +1212,30 @@ fn resolve_same_target_family(
                 let disp_end = bucket.dated.partition_point(|&(ta, _)| {
                     compare_edge_times(Some(ta), Some(tb)) != TemporalOrder::APostdatesB
                 });
-                for &(_, a_idx) in &bucket.dated[sup_end..disp_end] {
-                    sink.push_dispute(DisputeCandidate {
-                        older_idx: a_idx,
-                        newer_idx: b_idx,
-                        family,
-                        newer_target_name: b_target_name.clone(),
-                    });
+                if sup_end < disp_end {
+                    if sink.dispute_cap_reached() {
+                        sink.mark_disputed(b_idx);
+                        bucket.mark_dated_range_disputed(sup_end, disp_end, sink);
+                    } else {
+                        let mut hit_cap_at = None;
+                        for (offset, &(_, a_idx)) in
+                            bucket.dated[sup_end..disp_end].iter().enumerate()
+                        {
+                            sink.push_dispute(DisputeCandidate {
+                                older_idx: a_idx,
+                                newer_idx: b_idx,
+                                family,
+                                newer_target_name: b_target_name.clone(),
+                            });
+                            if sink.dispute_cap_reached() {
+                                hit_cap_at = Some(sup_end + offset + 1);
+                                break;
+                            }
+                        }
+                        if let Some(start) = hit_cap_at {
+                            bucket.mark_dated_range_disputed(start, disp_end, sink);
+                        }
+                    }
                 }
             }
         }
@@ -1060,6 +1495,12 @@ pub fn analyze_bitemporal_graph(snapshot: &KnowledgeGraphSnapshot) -> BiTemporal
 
                 let mut matched_slots: Vec<usize> = Vec::new();
                 let mut seen_stamp: Vec<usize> = vec![0; targets.len()];
+                let mut state_seen_stamp: Vec<u32> = automaton
+                    .as_ref()
+                    .map_or_else(Vec::new, |ac| vec![0; ac.nodes.len()]);
+                let mut state_stamp: u32 = 0;
+                let mut unnamed_rs_triggers: Vec<FilteredDisputeTrigger<'_>> = Vec::new();
+                let mut unnamed_own_triggers: Vec<FilteredDisputeTrigger<'_>> = Vec::new();
                 let mut unnamed_rs_dated_triggers: Vec<usize> = Vec::new();
                 let mut unnamed_own_dated_triggers: Vec<usize> = Vec::new();
 
@@ -1071,13 +1512,26 @@ pub fn analyze_bitemporal_graph(snapshot: &KnowledgeGraphSnapshot) -> BiTemporal
 
                     let check_rs = b_is_explicit || b.family == Some("runtime_stack");
                     let check_own = b_is_explicit || b.family == Some("ownership");
+                    // When B belongs to `runtime_stack` and sibling `runtime_stack` candidates
+                    // exist, keep `ownership` edges untouched in both named and unnamed passes.
+                    let prefer_runtime_stack = b.family == Some("runtime_stack")
+                        && rs_summary.has_eligible_other_target(b_target_id, b.valid_from_ts);
+                    let apply_rs = check_rs;
+                    let apply_own = check_own && !prefer_runtime_stack;
 
                     if let Some(ac) = &automaton {
+                        state_stamp = state_stamp.wrapping_add(1);
+                        if state_stamp == 0 {
+                            state_seen_stamp.fill(0);
+                            state_stamp = 1;
+                        }
                         ac.find_matching_targets(
                             &b.evidence_lower,
                             &mut matched_slots,
                             &mut seen_stamp,
+                            &mut state_seen_stamp,
                             trigger_seq + 1,
+                            state_stamp,
                         );
                     } else {
                         matched_slots.clear();
@@ -1097,9 +1551,9 @@ pub fn analyze_bitemporal_graph(snapshot: &KnowledgeGraphSnapshot) -> BiTemporal
                         if targets[slot] == b_target_id {
                             continue;
                         }
-                        if check_rs
+                        if apply_rs
                             && apply_bucket_for_trigger(
-                                &per_target_rs[slot],
+                                &mut per_target_rs[slot],
                                 b,
                                 "runtime_stack",
                                 b_target_name,
@@ -1109,9 +1563,9 @@ pub fn analyze_bitemporal_graph(snapshot: &KnowledgeGraphSnapshot) -> BiTemporal
                         {
                             any_target_named = true;
                         }
-                        if check_own
+                        if apply_own
                             && apply_bucket_for_trigger(
-                                &per_target_own[slot],
+                                &mut per_target_own[slot],
                                 b,
                                 "ownership",
                                 b_target_name,
@@ -1127,40 +1581,44 @@ pub fn analyze_bitemporal_graph(snapshot: &KnowledgeGraphSnapshot) -> BiTemporal
                         continue;
                     }
 
-                    // Otherwise, if B belongs to `runtime_stack` and sibling `runtime_stack`
-                    // candidates exist, keep `ownership` edges untouched.
-                    let prefer_runtime_stack = b.family == Some("runtime_stack")
-                        && rs_summary.has_eligible_other_target(b_target_id, b.valid_from_ts);
-                    let apply_rs = check_rs;
-                    let apply_own = check_own && !prefer_runtime_stack;
-
                     if apply_rs {
-                        emit_unnamed_disputes(
-                            &rs_bucket,
-                            b,
-                            "runtime_stack",
-                            b_target_name,
-                            &metas,
-                            &mut sink,
-                        );
+                        unnamed_rs_triggers.push(FilteredDisputeTrigger {
+                            b_idx,
+                            exclude_key: Some(b_target_id),
+                            newer_target_name: b_target_name.as_str(),
+                        });
                         if b.valid_from_ts.is_some() {
                             unnamed_rs_dated_triggers.push(b_idx);
                         }
                     }
                     if apply_own {
-                        emit_unnamed_disputes(
-                            &own_bucket,
-                            b,
-                            "ownership",
-                            b_target_name,
-                            &metas,
-                            &mut sink,
-                        );
+                        unnamed_own_triggers.push(FilteredDisputeTrigger {
+                            b_idx,
+                            exclude_key: Some(b_target_id),
+                            newer_target_name: b_target_name.as_str(),
+                        });
                         if b.valid_from_ts.is_some() {
                             unnamed_own_dated_triggers.push(b_idx);
                         }
                     }
                 }
+
+                resolve_filtered_disputes(
+                    &rs_bucket,
+                    &unnamed_rs_triggers,
+                    &metas,
+                    |a_idx| metas[a_idx].edge.target_id.as_str(),
+                    |_| "runtime_stack",
+                    &mut sink,
+                );
+                resolve_filtered_disputes(
+                    &own_bucket,
+                    &unnamed_own_triggers,
+                    &metas,
+                    |a_idx| metas[a_idx].edge.target_id.as_str(),
+                    |_| "ownership",
+                    &mut sink,
+                );
 
                 resolve_unnamed_dated_supersedes(
                     &rs_bucket,
@@ -1208,7 +1666,7 @@ pub fn analyze_bitemporal_graph(snapshot: &KnowledgeGraphSnapshot) -> BiTemporal
                 buckets.rs.sort();
                 buckets.own.sort();
                 resolve_same_target_family(
-                    &buckets.rs,
+                    &mut buckets.rs,
                     &triggers.rs,
                     "runtime_stack",
                     &metas,
@@ -1216,7 +1674,7 @@ pub fn analyze_bitemporal_graph(snapshot: &KnowledgeGraphSnapshot) -> BiTemporal
                     &mut sink,
                 );
                 resolve_same_target_family(
-                    &buckets.own,
+                    &mut buckets.own,
                     &triggers.own,
                     "ownership",
                     &metas,
@@ -1266,48 +1724,27 @@ pub fn analyze_bitemporal_graph(snapshot: &KnowledgeGraphSnapshot) -> BiTemporal
         bucket.sort();
 
         let mut dated_trigger_slots: Vec<usize> = Vec::new();
+        let mut dispute_triggers: Vec<FilteredDisputeTrigger<'_>> =
+            Vec::with_capacity(triggers.len());
         for (slot, t) in triggers.iter().enumerate() {
             let b = &metas[t.b_idx];
-            let b_source = b.edge.source_id.as_str();
-
-            for &a_idx in &bucket.undated {
-                if t.require_diff_source && metas[a_idx].edge.source_id.as_str() == b_source {
-                    continue;
-                }
-                sink.push_dispute(DisputeCandidate {
-                    older_idx: a_idx,
-                    newer_idx: b.idx,
-                    family: metas[a_idx].family.unwrap_or("status"),
-                    newer_target_name: t.new_target_name.clone(),
-                });
+            if b.valid_from_ts.is_some() {
+                dated_trigger_slots.push(slot);
             }
-
-            let disp_slice = match b.valid_from_ts {
-                None => bucket.dated.as_slice(),
-                Some(tb) => {
-                    dated_trigger_slots.push(slot);
-                    let sup_end = bucket.dated.partition_point(|&(ta, _)| {
-                        compare_edge_times(Some(ta), Some(tb)) == TemporalOrder::BPostdatesA
-                    });
-                    let disp_end = bucket.dated.partition_point(|&(ta, _)| {
-                        compare_edge_times(Some(ta), Some(tb)) != TemporalOrder::APostdatesB
-                    });
-                    &bucket.dated[sup_end..disp_end]
-                }
-            };
-
-            for &(_, a_idx) in disp_slice {
-                if t.require_diff_source && metas[a_idx].edge.source_id.as_str() == b_source {
-                    continue;
-                }
-                sink.push_dispute(DisputeCandidate {
-                    older_idx: a_idx,
-                    newer_idx: b.idx,
-                    family: metas[a_idx].family.unwrap_or("status"),
-                    newer_target_name: t.new_target_name.clone(),
-                });
-            }
+            dispute_triggers.push(FilteredDisputeTrigger {
+                b_idx: b.idx,
+                exclude_key: t.require_diff_source.then_some(b.edge.source_id.as_str()),
+                newer_target_name: t.new_target_name.as_str(),
+            });
         }
+        resolve_filtered_disputes(
+            bucket,
+            &dispute_triggers,
+            &metas,
+            |a_idx| metas[a_idx].edge.source_id.as_str(),
+            |a_idx| metas[a_idx].family.unwrap_or("status"),
+            &mut sink,
+        );
 
         if bucket.dated.is_empty() || dated_trigger_slots.is_empty() {
             continue;
@@ -1486,6 +1923,13 @@ pub fn analyze_bitemporal_graph(snapshot: &KnowledgeGraphSnapshot) -> BiTemporal
         });
     }
 
+    // Mark every conflicting edge as `Disputed` even when dispute records hit `MAX_DISPUTE_RECORDS`.
+    for (idx, &is_disputed) in sink.disputed_edges.iter().enumerate() {
+        if is_disputed && facts[idx].status == FactStatus::Active {
+            facts[idx].status = FactStatus::Disputed;
+        }
+    }
+
     facts.sort_by(|a, b| {
         a.valid_from
             .cmp(&b.valid_from)
@@ -1636,6 +2080,9 @@ pub fn diff_beliefs_between(
 ) -> Result<TemporalDiffReport> {
     let from_ts = parse_temporal_ts(from_iso)?;
     let to_ts = parse_temporal_ts(to_iso)?;
+    if from_ts > to_ts {
+        bail!("invalid time range: from_ts ({from_ts}) must be <= to_ts ({to_ts})");
+    }
 
     let analysis = analyze_bitemporal_graph(snapshot);
 

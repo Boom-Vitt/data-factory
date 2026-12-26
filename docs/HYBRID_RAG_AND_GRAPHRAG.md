@@ -591,7 +591,7 @@ PanyaForge ships a reproducible, zero-pollution benchmark harness (`run_beyond_p
 
 | Rank | Architecture | Measured Overall Score | Delta vs. PanyaForge Full-Stack |
 |---:|---|---:|---:|
-| **1** | **PanyaForge Full-Stack** (Hybrid + Bi-Temporal + MaxSim + RAPTOR + Multi-Hop PRF + Code Impact) | **0.932** | — |
+| **1** | **PanyaForge Full-Stack** (Hybrid + Bi-Temporal + MaxSim + RAPTOR + Multi-Hop PRF + Code Impact) | **0.933** | — |
 | 2 | **GraphRAG** (`GraphRAG Standard`) | **0.877** | `-0.055` |
 | 3 | **HippoRAG PPR** | **0.752** | `-0.180` |
 | 4 | **BM25** (`BM25 Plain`) | **0.724** | `-0.208` |
