@@ -17,6 +17,7 @@ use crate::brain::types::{
     GraphQueryRequest, GraphQueryResponse, KnowledgeGraphSnapshot, MemoryKind, RagEvalCase,
     RagEvalReport, RagHit, RagQueryRequest, RecallQuery, RememberRequest, RetrievalMode,
 };
+use crate::bridge::benchmark::BenchmarkConfig;
 use crate::bridge::flywheel::{FeedbackKind, FlywheelRunConfig, LogFeedbackRequest};
 use crate::config::StorePaths;
 use crate::corpus::catalog::CatalogSearchFilter;
@@ -166,6 +167,10 @@ const MAX_PHASE29_AGENT_CHARS: usize = 128;
 const MAX_PHASE29_CHUNK_IDS: usize = 64;
 const MAX_PHASE29_CHUNK_ID_CHARS: usize = 256;
 
+const DEFAULT_BENCHMARK_TOP_K: usize = 5;
+const MIN_BENCHMARK_TOP_K: usize = 1;
+const MAX_BENCHMARK_TOP_K: usize = 20;
+
 const FEEDBACK_KIND_ENUM: &[&str] = &[
     "low_confidence_miss",
     "user_correction",
@@ -199,12 +204,12 @@ const DOC_KIND_ENUM: &[&str] = &[
     "html_page",
 ];
 
-/// Returns JSON-Schema MCP tool definitions for all 44 Universal Second Brain,
+/// Returns JSON-Schema MCP tool definitions for all 45 Universal Second Brain,
 /// Hybrid RAG, Agentic RAG, Hierarchical RAPTOR, GraphRAG, Code Impact,
 /// Decision Lineage (Explain-Why), Closed-Loop Retrieval Feedback & Self-Improving
-/// Flywheel, Bi-Temporal Time-Travel, Sleep Consolidation, Procedural Skill Mining,
-/// Unified Search, Governance, Multi-Agent Blackboard, Live Vault Watcher,
-/// Corpus Factory, and Brain-to-Factory Bridge tools.
+/// Flywheel, Beyond-Paper Benchmark, Bi-Temporal Time-Travel, Sleep Consolidation,
+/// Procedural Skill Mining, Unified Search, Governance, Multi-Agent Blackboard,
+/// Live Vault Watcher, Corpus Factory, and Brain-to-Factory Bridge tools.
 pub fn brain_tool_definitions() -> Vec<Value> {
     vec![
         json!({
@@ -1817,6 +1822,38 @@ pub fn brain_tool_definitions() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "panyaforge_run_benchmark",
+            "description": "Run or read the reproducible 6-architecture Beyond-Paper benchmark comparing BM25, Dense Vector, Naive Hybrid RRF, Standard GraphRAG, HippoRAG PPR, and PanyaForge Full Stack across Multi-Hop, Bi-Temporal, Proximity/Thai, and Thematic tasks.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["run", "latest"],
+                        "default": "latest",
+                        "description": "Benchmark operation: 'latest' (default; read the latest persisted benchmark report, allowed for Master and valid scoped guests) or 'run' (master-only; run the reproducible 6-architecture benchmark suite)"
+                    },
+                    "top_k": {
+                        "type": "integer",
+                        "minimum": MIN_BENCHMARK_TOP_K,
+                        "maximum": MAX_BENCHMARK_TOP_K,
+                        "default": DEFAULT_BENCHMARK_TOP_K,
+                        "description": "Retrieval top-k cutoff for action='run' (clamped to 1..=20, default 5)"
+                    },
+                    "save_report": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Persist the benchmark report to disk when action='run' (default true)"
+                    },
+                    "include_case_details": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Include per-case details in the benchmark report when action='run' (default false)"
+                    }
+                }
+            }
+        }),
     ]
 }
 
@@ -1850,11 +1887,12 @@ fn is_mutating_brain_tool(name: &str) -> bool {
     )
 }
 
-/// Dispatches an MCP `tools/call` invocation if `name` is one of the 44
+/// Dispatches an MCP `tools/call` invocation if `name` is one of the 45
 /// Second Brain / Hybrid RAG / Agentic RAG / RAPTOR / GraphRAG / Code Impact /
-/// Decision Lineage (Explain-Why) / Retrieval Feedback & Flywheel / Bi-Temporal /
-/// Consolidation / Skills / Governance / Blackboard / Watcher / Corpus /
-/// Unified Search / Bridge tools, running with unrestricted local open authorization.
+/// Decision Lineage (Explain-Why) / Retrieval Feedback & Flywheel / Beyond-Paper
+/// Benchmark / Bi-Temporal / Consolidation / Skills / Governance / Blackboard /
+/// Watcher / Corpus / Unified Search / Bridge tools, running with unrestricted
+/// local open authorization.
 ///
 /// - Returns `None` when `name` is not handled by this module.
 /// - Returns `Some(Ok(result))` formatted with standard MCP `content` + `structuredContent`.
@@ -1868,11 +1906,11 @@ pub fn try_handle_brain_tool(
     try_handle_brain_tool_scoped(paths, name, args, &AuthContext::LocalOpen)
 }
 
-/// Auth-aware scoped MCP `tools/call` dispatcher for all 44 Second Brain,
+/// Auth-aware scoped MCP `tools/call` dispatcher for all 45 Second Brain,
 /// Hybrid RAG, Agentic RAG, Hierarchical RAPTOR, GraphRAG, Code Impact,
-/// Decision Lineage (Explain-Why), Retrieval Feedback & Flywheel, Bi-Temporal,
-/// Consolidation, Procedural Skills, Governance, Blackboard, Live Vault Watcher,
-/// Corpus Factory, Unified Search, and Bridge tools.
+/// Decision Lineage (Explain-Why), Retrieval Feedback & Flywheel, Beyond-Paper
+/// Benchmark, Bi-Temporal, Consolidation, Procedural Skills, Governance,
+/// Blackboard, Live Vault Watcher, Corpus Factory, Unified Search, and Bridge tools.
 ///
 /// Enforces fail-closed guest token rules when `auth` is [`AuthContext::Guest`]:
 /// - Rejects admin-only tools (`token_manage`, `exclude`, `learn`, `review`, `backup`,
@@ -1944,6 +1982,7 @@ pub fn try_handle_brain_tool_scoped(
         "panyaforge_explain_why" => handle_explain_why(paths, args, auth),
         "panyaforge_feedback_log" => handle_feedback_log(paths, args, auth),
         "panyaforge_flywheel_run" => handle_flywheel_run(paths, args, auth),
+        "panyaforge_run_benchmark" => handle_run_benchmark(paths, args, auth),
         _ => return None,
     };
 
@@ -4583,6 +4622,70 @@ fn handle_flywheel_run(
     }
 }
 
+fn handle_run_benchmark(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<Value, String> {
+    let action = match optional_string(args, "action")? {
+        Some(raw) => parse_benchmark_action(raw)?,
+        None => "latest",
+    };
+
+    match action {
+        "run" => {
+            if matches!(auth, AuthContext::Guest { .. }) {
+                return Err(
+                    "forbidden: admin-only action cannot be called with a guest token".to_string(),
+                );
+            }
+            let top_k = optional_usize_clamped(
+                args,
+                "top_k",
+                DEFAULT_BENCHMARK_TOP_K,
+                MIN_BENCHMARK_TOP_K,
+                MAX_BENCHMARK_TOP_K,
+            )?;
+            let save_report = optional_bool(args, "save_report", true)?;
+            let include_case_details = optional_bool(args, "include_case_details", false)?;
+
+            let cfg = BenchmarkConfig {
+                top_k,
+                save_report,
+                include_case_details,
+            };
+            let report = crate::bridge::benchmark::run_beyond_paper_benchmark(paths, cfg)
+                .map_err(|e| format!("benchmark run failed: {e}"))?;
+            let report_value = serde_json::to_value(&report)
+                .map_err(|e| format!("serialize benchmark report failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "run",
+                "top_k": top_k,
+                "save_report": save_report,
+                "include_case_details": include_case_details,
+                "report": report_value,
+            }))
+        }
+        "latest" => {
+            if let Some(allowed) = auth.allowed_scopes() {
+                crate::brain::tokens::narrow_scopes(None, Some(allowed))
+                    .map_err(|e| format!("benchmark latest failed: {e}"))?;
+            }
+            let report = crate::bridge::benchmark::load_latest_benchmark(paths)
+                .map_err(|e| format!("benchmark latest failed: {e}"))?;
+            let has_report = report.is_some();
+            let report_value = serde_json::to_value(&report)
+                .map_err(|e| format!("serialize benchmark report failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "latest",
+                "has_report": has_report,
+                "report": report_value,
+            }))
+        }
+        _ => Err(format!("unknown benchmark action '{action}'")),
+    }
+}
+
 // ============================================================================
 // Context Packing & Redaction Helpers
 // ============================================================================
@@ -5295,6 +5398,17 @@ fn parse_flywheel_action(raw: &str) -> Result<&'static str, String> {
     }
 }
 
+fn parse_benchmark_action(raw: &str) -> Result<&'static str, String> {
+    match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "run" => Ok("run"),
+        "latest" => Ok("latest"),
+        _ => Err(format!(
+            "unknown benchmark action '{}'; valid values: run, latest",
+            crate::redact::redact(raw.trim())
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5384,7 +5498,7 @@ mod tests {
     #[test]
     fn test_brain_tool_definitions_count_uniqueness_and_schema_validity() {
         let defs = brain_tool_definitions();
-        assert_eq!(defs.len(), 44, "expected exactly 44 brain MCP tools");
+        assert_eq!(defs.len(), 45, "expected exactly 45 brain MCP tools");
 
         let expected: HashSet<&str> = [
             "panyaforge_brain_remember",
@@ -5413,6 +5527,7 @@ mod tests {
             "panyaforge_explain_why",
             "panyaforge_feedback_log",
             "panyaforge_flywheel_run",
+            "panyaforge_run_benchmark",
             "panyaforge_bridge_export_dataset",
             "panyaforge_bridge_export_mcp_sft",
             "panyaforge_bridge_eval",
@@ -10898,6 +11013,195 @@ mod tests {
             assert!(
                 ledger_cross_err.contains("forbidden"),
                 "expected forbidden cross-scope ledger error, got: {ledger_cross_err}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_phase30_run_benchmark_mcp_tool_and_guest_auth() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        // 1. Default action ("latest") before any run returns has_report=false, report=null.
+        let empty_latest = call_scoped_ok(
+            &paths,
+            "panyaforge_run_benchmark",
+            json!({}),
+            &AuthContext::Master,
+        );
+        let empty_sc = &empty_latest["structuredContent"];
+        assert_eq!(empty_sc["action"], "latest");
+        assert_eq!(empty_sc["has_report"], false);
+        assert!(empty_sc["report"].is_null());
+
+        // 2. Master run with save_report=false and top_k clamped to max (20).
+        let unsaved_run = call_scoped_ok(
+            &paths,
+            "panyaforge_run_benchmark",
+            json!({
+                "action": "run",
+                "top_k": 999,
+                "save_report": false,
+                "include_case_details": false
+            }),
+            &AuthContext::Master,
+        );
+        let unsaved_sc = &unsaved_run["structuredContent"];
+        assert_eq!(unsaved_sc["action"], "run");
+        assert_eq!(unsaved_sc["top_k"], 20);
+        assert_eq!(unsaved_sc["save_report"], false);
+        assert_eq!(unsaved_sc["include_case_details"], false);
+        assert!(unsaved_sc["report"].is_object());
+
+        let still_empty = call_scoped_ok(
+            &paths,
+            "panyaforge_run_benchmark",
+            json!({ "action": "latest" }),
+            &AuthContext::Master,
+        );
+        assert_eq!(still_empty["structuredContent"]["has_report"], false);
+        assert!(still_empty["structuredContent"]["report"].is_null());
+
+        // 3. Master run with save_report=true (default), top_k clamped to min (1), case details on.
+        let saved_run = call_scoped_ok(
+            &paths,
+            "panyaforge_run_benchmark",
+            json!({
+                "action": "run",
+                "top_k": 0,
+                "include_case_details": true
+            }),
+            &AuthContext::Master,
+        );
+        let saved_sc = &saved_run["structuredContent"];
+        assert_eq!(saved_sc["action"], "run");
+        assert_eq!(saved_sc["top_k"], 1);
+        assert_eq!(saved_sc["save_report"], true);
+        assert_eq!(saved_sc["include_case_details"], true);
+        assert!(saved_sc["report"].is_object());
+
+        // 4. Master latest now returns has_report=true and the persisted report object.
+        let master_latest = call_scoped_ok(
+            &paths,
+            "panyaforge_run_benchmark",
+            json!({ "action": "latest" }),
+            &AuthContext::Master,
+        );
+        let master_latest_sc = &master_latest["structuredContent"];
+        assert_eq!(master_latest_sc["action"], "latest");
+        assert_eq!(master_latest_sc["has_report"], true);
+        assert!(master_latest_sc["report"].is_object());
+
+        // 5. Validation & secret redaction.
+        let fake_secret = "sk-proj-Phase30BenchmarkSecret1234567890abcd";
+        let bad_action_err = call_err(
+            &paths,
+            "panyaforge_run_benchmark",
+            json!({ "action": fake_secret }),
+        );
+        assert!(
+            !bad_action_err.contains(fake_secret),
+            "bad benchmark action error must redact secrets: {bad_action_err}"
+        );
+        let bad_top_k = call_err(
+            &paths,
+            "panyaforge_run_benchmark",
+            json!({ "action": "run", "top_k": "five" }),
+        );
+        assert!(bad_top_k.contains("top_k"));
+
+        // 6. Guest auth: ReadOnly & ReadWrite guests forbidden on "run", allowed on "latest".
+        let guest_ro = AuthContext::Guest {
+            token_id: "tok-bench-ro".to_string(),
+            label: "work-ro".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_rw = AuthContext::Guest {
+            token_id: "tok-bench-rw".to_string(),
+            label: "work-rw".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadWrite,
+        };
+
+        for guest in [&guest_ro, &guest_rw] {
+            let run_err = call_scoped_err(
+                &paths,
+                "panyaforge_run_benchmark",
+                json!({ "action": "run", "save_report": false }),
+                guest,
+            );
+            assert_eq!(
+                run_err,
+                "forbidden: admin-only action cannot be called with a guest token"
+            );
+
+            let guest_latest = call_scoped_ok(
+                &paths,
+                "panyaforge_run_benchmark",
+                json!({ "action": "latest" }),
+                guest,
+            );
+            assert_eq!(guest_latest["structuredContent"]["action"], "latest");
+            assert_eq!(guest_latest["structuredContent"]["has_report"], true);
+            assert!(guest_latest["structuredContent"]["report"].is_object());
+
+            let guest_default = call_scoped_ok(
+                &paths,
+                "panyaforge_run_benchmark",
+                json!({}),
+                guest,
+            );
+            assert_eq!(guest_default["structuredContent"]["action"], "latest");
+            assert_eq!(guest_default["structuredContent"]["has_report"], true);
+        }
+
+        // 7. Empty-scope guests must fail closed on both "latest" and "run".
+        let empty_ro = AuthContext::Guest {
+            token_id: "tok-bench-empty-ro".to_string(),
+            label: "empty-ro".to_string(),
+            scopes: vec![],
+            permission: TokenPermission::ReadOnly,
+        };
+        let empty_rw = AuthContext::Guest {
+            token_id: "tok-bench-empty-rw".to_string(),
+            label: "empty-rw".to_string(),
+            scopes: vec![],
+            permission: TokenPermission::ReadWrite,
+        };
+
+        for empty_guest in [&empty_ro, &empty_rw] {
+            let latest_err = call_scoped_err(
+                &paths,
+                "panyaforge_run_benchmark",
+                json!({ "action": "latest" }),
+                empty_guest,
+            );
+            assert!(
+                latest_err.contains("forbidden"),
+                "empty-scope guest must fail closed on latest: {latest_err}"
+            );
+
+            let default_err = call_scoped_err(
+                &paths,
+                "panyaforge_run_benchmark",
+                json!({}),
+                empty_guest,
+            );
+            assert!(
+                default_err.contains("forbidden"),
+                "empty-scope guest must fail closed on default latest: {default_err}"
+            );
+
+            let run_err = call_scoped_err(
+                &paths,
+                "panyaforge_run_benchmark",
+                json!({ "action": "run" }),
+                empty_guest,
+            );
+            assert_eq!(
+                run_err,
+                "forbidden: admin-only action cannot be called with a guest token"
             );
         }
     }

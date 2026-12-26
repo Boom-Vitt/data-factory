@@ -254,6 +254,11 @@ pub fn flywheel_counts(paths: &StorePaths) -> (usize, usize) {
     crate::bridge::flywheel::flywheel_counts(paths)
 }
 
+/// Returns `Some((winner, panyaforge_overall, gain_vs_hybrid))` if a Phase 30 benchmark report exists.
+pub fn latest_benchmark_summary(paths: &StorePaths) -> Option<(String, f64, f64)> {
+    crate::bridge::benchmark::benchmark_status(paths)
+}
+
 /// One-call end-to-end Second Brain refresh: ingest -> Hybrid RAG index ->
 /// Knowledge Graph / GraphRAG build -> overview snapshot.
 pub fn sync_second_brain(paths: &StorePaths, cfg: &BrainIngestConfig) -> Result<serde_json::Value> {
@@ -2244,5 +2249,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(flywheel_counts(&paths), (0, 0));
+    }
+
+    #[test]
+    fn test_latest_benchmark_summary_missing_and_corrupt() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+
+        // Missing store returns None cleanly.
+        assert!(latest_benchmark_summary(&paths).is_none());
+
+        // Missing report in an initialized store also returns None cleanly.
+        paths.ensure_dirs().unwrap();
+        assert!(latest_benchmark_summary(&paths).is_none());
+
+        // Corrupt JSON in latest_benchmark.json safely returns None without panicking.
+        std::fs::write(paths.evals.join("latest_benchmark.json"), "bad-json").unwrap();
+        assert!(latest_benchmark_summary(&paths).is_none());
     }
 }

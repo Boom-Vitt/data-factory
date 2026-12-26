@@ -262,6 +262,22 @@ pub fn load_raptor_tree(paths: &StorePaths) -> Result<Option<RaptorTree>> {
     Ok(Some(tree))
 }
 
+/// Returns `(max_level, total_summary_nodes, total_chunks_covered)` for the persisted
+/// [`RaptorTree`] at `<store>/rag/raptor_tree.json`, returning `None` if the file is
+/// missing, blank, or corrupt.
+pub fn raptor_tree_summary_stats(paths: &StorePaths) -> Option<(usize, usize, usize)> {
+    let tree = load_raptor_tree(paths).ok().flatten()?;
+    let max_level = if tree.level2_count > 0 {
+        2
+    } else if tree.level1_count > 0 {
+        1
+    } else {
+        0
+    };
+    let total_summary_nodes = tree.level1_count.saturating_add(tree.level2_count);
+    Some((max_level, total_summary_nodes, tree.total_chunks_covered))
+}
+
 /// Loads all persisted Second Brain documents and chunks, builds a fresh [`RaptorTree`],
 /// persists it atomically to `<store>/rag/raptor_tree.json`, and returns the built tree.
 pub fn build_and_save_raptor_tree(paths: &StorePaths) -> Result<RaptorTree> {
@@ -1440,6 +1456,72 @@ mod tests {
         assert_eq!(loaded.nodes[0].id, tree.nodes[0].id);
         assert_eq!(loaded.nodes[0].summary, tree.nodes[0].summary);
         assert_eq!(loaded.nodes[0].keywords, tree.nodes[0].keywords);
+    }
+
+    #[test]
+    fn test_raptor_tree_summary_stats_missing_corrupt_and_populated() {
+        let dir = tempdir().expect("tempdir");
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().expect("ensure_dirs");
+
+        assert_eq!(raptor_tree_summary_stats(&paths), None);
+
+        std::fs::write(raptor_tree_path(&paths), "{not valid json")
+            .expect("write corrupt raptor_tree.json");
+        assert_eq!(raptor_tree_summary_stats(&paths), None);
+
+        let docs = vec![
+            make_doc(
+                "doc-stats-1",
+                "engineering",
+                "Hybrid Retrieval Overview",
+                "BM25F lexical search combines with local hash vectors for offline retrieval.",
+            ),
+            make_doc(
+                "doc-stats-2",
+                "engineering",
+                "RAPTOR Summary Pyramid",
+                "Hierarchical document and cluster summaries accelerate broad architecture queries.",
+            ),
+        ];
+        let chunks = vec![
+            make_chunk(
+                "chk-stats-1",
+                "doc-stats-1",
+                "engineering",
+                "Hybrid Retrieval Overview",
+                0,
+                2,
+                "BM25F lexical search ranks exact matches across document fields.",
+            ),
+            make_chunk(
+                "chk-stats-2",
+                "doc-stats-1",
+                "engineering",
+                "Hybrid Retrieval Overview",
+                1,
+                2,
+                "Local 256-d signed hash vectors score semantic similarity offline.",
+            ),
+            make_chunk(
+                "chk-stats-3",
+                "doc-stats-2",
+                "engineering",
+                "RAPTOR Summary Pyramid",
+                0,
+                1,
+                "Level-1 document summaries roll up into namespace-scoped Level-2 cluster nodes.",
+            ),
+        ];
+
+        let tree = build_raptor_tree(&docs, &chunks);
+        save_raptor_tree(&paths, &tree).expect("save_raptor_tree");
+
+        assert_eq!(
+            raptor_tree_summary_stats(&paths),
+            Some((2, tree.level1_count + tree.level2_count, chunks.len()))
+        );
+        assert_eq!(raptor_tree_summary_stats(&paths), Some((2, 3, 3)));
     }
 
     #[test]

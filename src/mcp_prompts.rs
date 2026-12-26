@@ -1,14 +1,15 @@
 //! MCP Prompts support (`prompts/list`, `prompts/get`) for PanyaForge Second Brain & GraphRAG.
 //!
-//! Exposes 14 pre-hydrated slash-prompts so any connected AI client (Claude Code, Codex,
+//! Exposes 15 pre-hydrated slash-prompts so any connected AI client (Claude Code, Codex,
 //! Cursor, Antigravity, Gemini CLI) receives live local Second Brain memories, Hybrid RAG
 //! citations, Knowledge Graph reasoning subgraphs, hardware-aware fine-tuning plans,
 //! cross-AI project handoff briefings, daily Second Brain digests, instant error-grounded
 //! debugging contexts, Obsidian Markdown knowledge synthesis notes with Mermaid visuals,
 //! scoped session-start briefings with quote-drift checks, interactive learned-rule reviews,
 //! bi-temporal belief contradiction audits, dry-run sleep consolidation + skill reviews,
-//! pre-edit code blast-radius + architectural decision ("why") checklists, and closed-loop
-//! self-improving retrieval feedback flywheel workflows.
+//! pre-edit code blast-radius + architectural decision ("why") checklists, closed-loop
+//! self-improving retrieval feedback flywheel workflows, and reproducible 6-architecture
+//! Beyond-Paper benchmark analysis playbooks.
 
 use crate::brain::learn::{export_drafts_review_markdown, list_pending_drafts, DraftKind};
 use crate::brain::start::{
@@ -25,6 +26,7 @@ use crate::brain::{
     load_documents, mine_procedural_skills, recall, ConsolidationConfig, ConsolidationReport,
     RetentionScore, SkillPlaybook,
 };
+use crate::bridge::benchmark::{load_latest_benchmark, BeyondPaperBenchmarkReport};
 use crate::bridge::datasets::recommended_paradigm;
 use crate::bridge::flywheel::{
     list_flywheel_ledger_scoped, list_retrieval_feedback_scoped, FeedbackKind, FlywheelLedgerEntry,
@@ -57,6 +59,7 @@ const PROMPT_RESOLVE_BELIEF_CONTRADICTIONS: &str = "resolve-belief-contradiction
 const PROMPT_SLEEP_CONSOLIDATION_REVIEW: &str = "sleep-consolidation-review";
 const PROMPT_PRE_EDIT_BLAST_RADIUS: &str = "pre-edit-blast-radius";
 const PROMPT_CLOSE_FEEDBACK_FLYWHEEL: &str = "close-feedback-flywheel";
+const PROMPT_BENCHMARK_BEYOND_PAPER: &str = "benchmark-beyond-paper";
 
 const DEFAULT_BUDGET_TOKENS: usize = 2_048;
 const DEFAULT_COMPACT_PROMPT_TOKENS: usize = 600;
@@ -102,7 +105,7 @@ enum PromptLang {
     Th,
 }
 
-/// Return the MCP `prompts/list` payload advertising all 14 PanyaForge Second Brain &
+/// Return the MCP `prompts/list` payload advertising all 15 PanyaForge Second Brain &
 /// GraphRAG workflow prompts.
 pub fn prompts_list() -> Value {
     json!({
@@ -360,6 +363,22 @@ pub fn prompts_list() -> Value {
                         "required": false
                     }
                 ]
+            },
+            {
+                "name": PROMPT_BENCHMARK_BEYOND_PAPER,
+                "description": "Guide an AI agent to run and analyze PanyaForge's reproducible 6-architecture Beyond-Paper benchmark (`panyaforge_run_benchmark`) across Multi-Hop, Bi-Temporal, Proximity/Thai, and Thematic tasks.",
+                "arguments": [
+                    {
+                        "name": "language",
+                        "description": "Prompt language: 'en' or 'th' (default: 'en', auto-detects Thai from focus when omitted)",
+                        "required": false
+                    },
+                    {
+                        "name": "focus",
+                        "description": "Optional category focus: 'multihop', 'temporal', 'proximity', or 'thematic'",
+                        "required": false
+                    }
+                ]
             }
         ]
     })
@@ -374,7 +393,7 @@ fn max_arg_bytes_for_key(key: &str) -> usize {
     match key {
         "error" => MAX_PROMPT_ERROR_ARG_BYTES,
         "namespace" | "scope" | "lang" | "language" | "mode" | "dataset_format" | "window"
-        | "target" => MAX_PROMPT_META_ARG_BYTES,
+        | "target" | "focus" => MAX_PROMPT_META_ARG_BYTES,
         _ => MAX_PROMPT_TEXT_ARG_BYTES,
     }
 }
@@ -450,8 +469,11 @@ pub fn get_prompt_scoped(
         PROMPT_CLOSE_FEEDBACK_FLYWHEEL => {
             build_close_feedback_flywheel(paths, args, allowed_scopes)
         }
+        PROMPT_BENCHMARK_BEYOND_PAPER => {
+            build_benchmark_beyond_paper(paths, args, allowed_scopes)
+        }
         _ => Err(format!(
-            "unknown prompt '{name}'; available prompts: {PROMPT_SECOND_BRAIN_BRIEFING}, {PROMPT_GRAPHRAG_DEEP_DIVE}, {PROMPT_RAG_GROUNDED_ANSWER}, {PROMPT_FINETUNE_FROM_BRAIN}, {PROMPT_PROJECT_HANDOFF}, {PROMPT_DAILY_SECOND_BRAIN_DIGEST}, {PROMPT_DEBUG_WITH_BRAIN}, {PROMPT_OBSIDIAN_KNOWLEDGE_SYNTHESIS}, {PROMPT_SESSION_START_BRIEFING}, {PROMPT_REVIEW_LEARNED_RULES}, {PROMPT_RESOLVE_BELIEF_CONTRADICTIONS}, {PROMPT_SLEEP_CONSOLIDATION_REVIEW}, {PROMPT_PRE_EDIT_BLAST_RADIUS}, {PROMPT_CLOSE_FEEDBACK_FLYWHEEL}"
+            "unknown prompt '{name}'; available prompts: {PROMPT_SECOND_BRAIN_BRIEFING}, {PROMPT_GRAPHRAG_DEEP_DIVE}, {PROMPT_RAG_GROUNDED_ANSWER}, {PROMPT_FINETUNE_FROM_BRAIN}, {PROMPT_PROJECT_HANDOFF}, {PROMPT_DAILY_SECOND_BRAIN_DIGEST}, {PROMPT_DEBUG_WITH_BRAIN}, {PROMPT_OBSIDIAN_KNOWLEDGE_SYNTHESIS}, {PROMPT_SESSION_START_BRIEFING}, {PROMPT_REVIEW_LEARNED_RULES}, {PROMPT_RESOLVE_BELIEF_CONTRADICTIONS}, {PROMPT_SLEEP_CONSOLIDATION_REVIEW}, {PROMPT_PRE_EDIT_BLAST_RADIUS}, {PROMPT_CLOSE_FEEDBACK_FLYWHEEL}, {PROMPT_BENCHMARK_BEYOND_PAPER}"
         )),
     };
     res.map_err(|err| crate::redact::redact(&err))
@@ -5946,6 +5968,425 @@ fn render_close_feedback_flywheel(
     out
 }
 
+// ============================================================================
+// 15. benchmark-beyond-paper
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BenchmarkFocusCategory {
+    MultiHop,
+    Temporal,
+    Proximity,
+    Thematic,
+}
+
+fn parse_benchmark_focus_category(raw: &str) -> Option<BenchmarkFocusCategory> {
+    let normalized = raw
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', ' ', '/'], "_");
+    match normalized.as_str() {
+        "multihop" | "multi_hop" => Some(BenchmarkFocusCategory::MultiHop),
+        "temporal" | "bitemporal" | "bi_temporal" => Some(BenchmarkFocusCategory::Temporal),
+        "proximity" | "thai" | "proximity_thai" => Some(BenchmarkFocusCategory::Proximity),
+        "thematic" | "global" | "community" | "communities" => {
+            Some(BenchmarkFocusCategory::Thematic)
+        }
+        _ => None,
+    }
+}
+
+fn build_benchmark_beyond_paper(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    allowed_scopes: Option<&[String]>,
+) -> Result<Value, String> {
+    let focus = optional_str_arg(args, "focus")?;
+    let language_raw = match optional_str_arg(args, "language")? {
+        Some(v) => Some(v),
+        None => optional_str_arg(args, "lang")?,
+    };
+    let lang = match language_raw.as_deref() {
+        Some(raw) => parse_lang(Some(raw))?,
+        None if focus.as_deref().is_some_and(contains_thai) => PromptLang::Th,
+        None => PromptLang::En,
+    };
+
+    let effective_scopes = crate::brain::tokens::narrow_scopes(None, allowed_scopes)
+        .map_err(|e| format!("failed to validate benchmark prompt scope: {e}"))?;
+    let latest = load_latest_benchmark(paths)
+        .map_err(|e| format!("failed to load latest Beyond-Paper benchmark: {e}"))?;
+
+    let text = render_benchmark_beyond_paper(
+        lang,
+        focus.as_deref(),
+        effective_scopes.is_some(),
+        latest.as_ref(),
+    );
+
+    let description = match lang {
+        PromptLang::En => {
+            "Reproducible 6-architecture Beyond-Paper benchmark playbook grounded in the latest saved leaderboard and category focus"
+        }
+        PromptLang::Th => {
+            "คู่มือรันและวิเคราะห์ผลเบนช์มาร์ก Beyond-Paper 6 สถาปัตยกรรม พร้อมตารางคะแนนล่าสุดและจุดโฟกัสตามหมวดงาน"
+        }
+    };
+
+    Ok(prompt_response(description, text))
+}
+
+fn render_benchmark_beyond_paper(
+    lang: PromptLang,
+    focus: Option<&str>,
+    is_scoped_guest: bool,
+    latest: Option<&BeyondPaperBenchmarkReport>,
+) -> String {
+    let is_th = lang == PromptLang::Th;
+    let focus_cat = focus.and_then(parse_benchmark_focus_category);
+    let focus_label = match (focus_cat, focus) {
+        (Some(BenchmarkFocusCategory::MultiHop), _) => {
+            if is_th {
+                "multihop (การให้เหตุผลหลายขั้นตอน · Multi-Hop)".to_string()
+            } else {
+                "multihop (Multi-Hop Relational Reasoning)".to_string()
+            }
+        }
+        (Some(BenchmarkFocusCategory::Temporal), _) => {
+            if is_th {
+                "temporal (ความเชื่อแบบ Bi-Temporal และการแทนที่ข้อเท็จจริง)".to_string()
+            } else {
+                "temporal (Bi-Temporal Belief & Supersession)".to_string()
+            }
+        }
+        (Some(BenchmarkFocusCategory::Proximity), _) => {
+            if is_th {
+                "proximity (การค้นหาภาษาไทย ระยะใกล้คำ และ ColBERT MaxSim)".to_string()
+            } else {
+                "proximity (Proximity / Thai Tokenization & ColBERT MaxSim)".to_string()
+            }
+        }
+        (Some(BenchmarkFocusCategory::Thematic), _) => {
+            if is_th {
+                "thematic (การสังเคราะห์ธีมภาพรวมระดับชุมชน · Thematic)".to_string()
+            } else {
+                "thematic (Global Community & Thematic Synthesis)".to_string()
+            }
+        }
+        (None, Some(custom)) => custom.replace('`', "'"),
+        (None, None) => {
+            if is_th {
+                "ทุกหมวด (Multi-Hop, Bi-Temporal, Proximity/Thai, Thematic)".to_string()
+            } else {
+                "all categories (Multi-Hop, Bi-Temporal, Proximity/Thai, Thematic)".to_string()
+            }
+        }
+    };
+
+    let mut out = String::with_capacity(3072);
+
+    if is_th {
+        let _ = writeln!(
+            out,
+            "# เบนช์มาร์ก Beyond-Paper 6 สถาปัตยกรรม (Benchmark Beyond-Paper · PanyaForge)"
+        );
+        let _ = writeln!(out, "- หมวดโฟกัส (focus): `{focus_label}`");
+        if is_scoped_guest {
+            let _ = writeln!(
+                out,
+                "- มุมมองแขกแบบจำกัดขอบเขต: อ่านสรุปผลเบนช์มาร์กล่าสุดได้เท่านั้น (การสั่งรัน `panyaforge_run_benchmark` ต้องใช้สิทธิ์ผู้ดูแลระบบ local/master)"
+            );
+        }
+        if let Some(report) = latest {
+            let winner_safe = report.winner.replace('`', "'");
+            let _ = writeln!(
+                out,
+                "- ผลเบนช์มาร์กล่าสุดที่บันทึกไว้: ผู้ชนะ **`{winner_safe}`** · จำนวนเคสทั้งหมด **{}** เคส",
+                report.total_cases
+            );
+            let _ = writeln!(
+                out,
+                "- ส่วนต่างคะแนน PanyaForge เทียบคู่แข่ง: vs BM25 `{:+.4}` · vs Hybrid RAG `{:+.4}` · vs GraphRAG `{:+.4}`",
+                report.panyaforge_vs_bm25_gain,
+                report.panyaforge_vs_hybrid_gain,
+                report.panyaforge_vs_graphrag_gain
+            );
+        } else {
+            let _ = writeln!(out);
+            let _ = writeln!(
+                out,
+                "> ยังไม่พบรายงานเบนช์มาร์ก Beyond-Paper ที่บันทึกไว้ — เรียก `panyaforge_run_benchmark` เพื่อรันชุดทดสอบแบบทำซ้ำได้ครบทั้ง 6 สถาปัตยกรรมและบันทึกตารางคะแนนล่าสุด"
+            );
+        }
+    } else {
+        let _ = writeln!(
+            out,
+            "# Beyond-Paper 6-Architecture Retrieval Benchmark (PanyaForge)"
+        );
+        let _ = writeln!(out, "- Category focus: `{focus_label}`");
+        if is_scoped_guest {
+            let _ = writeln!(
+                out,
+                "- Scoped guest view: read-only access to the latest saved benchmark summary (running `panyaforge_run_benchmark` requires local/master admin access)."
+            );
+        }
+        if let Some(report) = latest {
+            let winner_safe = report.winner.replace('`', "'");
+            let _ = writeln!(
+                out,
+                "- Latest saved benchmark: winner **`{winner_safe}`** · total cases **{}**",
+                report.total_cases
+            );
+            let _ = writeln!(
+                out,
+                "- PanyaForge gains vs baselines: vs BM25 `{:+.4}` · vs Hybrid RAG `{:+.4}` · vs GraphRAG `{:+.4}`",
+                report.panyaforge_vs_bm25_gain,
+                report.panyaforge_vs_hybrid_gain,
+                report.panyaforge_vs_graphrag_gain
+            );
+        } else {
+            let _ = writeln!(out);
+            let _ = writeln!(
+                out,
+                "> No saved Beyond-Paper benchmark report found yet. Run `panyaforge_run_benchmark` to execute the reproducible 6-architecture suite across Multi-Hop, Bi-Temporal, Proximity/Thai, and Thematic tasks and persist the latest leaderboard."
+            );
+        }
+    }
+
+    // Section 1: Latest Saved Benchmark Summary & Leaderboard
+    let _ = writeln!(out);
+    if is_th {
+        let _ = writeln!(
+            out,
+            "## 1. สรุปผลเบนช์มาร์กล่าสุดและตารางอันดับ (Latest Saved Benchmark Summary)"
+        );
+    } else {
+        let _ = writeln!(out, "## 1. Latest Saved Benchmark Summary & Leaderboard");
+    }
+    if let Some(report) = latest {
+        let winner_safe = report.winner.replace('`', "'");
+        if is_th {
+            let _ = writeln!(out, "- **สถาปัตยกรรมผู้ชนะ (Winner):** `{winner_safe}`");
+            let _ = writeln!(out, "- **จำนวนเคสทดสอบทั้งหมด (Total Cases):** {}", report.total_cases);
+            let _ = writeln!(
+                out,
+                "- **PanyaForge vs BM25 Gain:** `{:+.4}`",
+                report.panyaforge_vs_bm25_gain
+            );
+            let _ = writeln!(
+                out,
+                "- **PanyaForge vs Hybrid Gain:** `{:+.4}`",
+                report.panyaforge_vs_hybrid_gain
+            );
+            let _ = writeln!(
+                out,
+                "- **PanyaForge vs GraphRAG Gain:** `{:+.4}`",
+                report.panyaforge_vs_graphrag_gain
+            );
+        } else {
+            let _ = writeln!(out, "- **Winner:** `{winner_safe}`");
+            let _ = writeln!(out, "- **Total Cases:** {}", report.total_cases);
+            let _ = writeln!(
+                out,
+                "- **PanyaForge vs BM25 Gain:** `{:+.4}`",
+                report.panyaforge_vs_bm25_gain
+            );
+            let _ = writeln!(
+                out,
+                "- **PanyaForge vs Hybrid Gain:** `{:+.4}`",
+                report.panyaforge_vs_hybrid_gain
+            );
+            let _ = writeln!(
+                out,
+                "- **PanyaForge vs GraphRAG Gain:** `{:+.4}`",
+                report.panyaforge_vs_graphrag_gain
+            );
+        }
+        let leaderboard = report.markdown_leaderboard.trim();
+        if !leaderboard.is_empty() {
+            let _ = writeln!(out);
+            let _ = writeln!(out, "{leaderboard}");
+        }
+    } else if is_th {
+        let _ = writeln!(
+            out,
+            "_ยังไม่มีตารางอันดับเบนช์มาร์กที่บันทึกไว้ — เริ่มรันด้วย `panyaforge_run_benchmark` เพื่อสร้างและบันทึกผลล่าสุด_"
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "_No saved benchmark leaderboard yet — invoke `panyaforge_run_benchmark` to generate and persist the latest 6-architecture report._"
+        );
+    }
+
+    // Section 2: 6-Architecture Matrix & Category Focus
+    let _ = writeln!(out);
+    if is_th {
+        let _ = writeln!(
+            out,
+            "## 2. เกณฑ์เปรียบเทียบ 6 สถาปัตยกรรมและโฟกัสตามหมวดงาน (4 Task Categories)"
+        );
+        let _ = writeln!(
+            out,
+            "- **6 สถาปัตยกรรมที่เปรียบเทียบ:** Naive BM25, Dense/Vector-only, Hybrid RAG (BM25 + Vector + RRF), Standard GraphRAG, RAPTOR / Hierarchical Tree, และ **PanyaForge Full Stack** (Hybrid + Bi-Temporal GraphRAG + ColBERT MaxSim + RAPTOR + Agentic Routing)"
+        );
+        let _ = writeln!(
+            out,
+            "- **Multi-Hop:** วัดการเชื่อมข้อเท็จจริงข้ามหลายเอนทิตี/หลายเอกสารที่การค้นหาแบบแบนพลาดจุดเชื่อมกลาง"
+        );
+        let _ = writeln!(
+            out,
+            "- **Bi-Temporal:** วัดการแยกความเชื่อปัจจุบันออกจากข้อเท็จจริงที่ถูกแทนที่ (superseded) ตามช่วงเวลา"
+        );
+        let _ = writeln!(
+            out,
+            "- **Proximity/Thai:** วัดความแม่นยำในการตัดคำไทย วลีระยะใกล้ และ ColBERT MaxSim late-interaction reranking"
+        );
+        let _ = writeln!(
+            out,
+            "- **Thematic:** วัดการสังเคราะห์ประเด็นภาพรวมข้ามคลังความรู้ด้วยรายงานชุมชนและสรุปลำดับชั้น"
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "## 2. 6-Architecture Matrix & Task Category Focus (4 Categories)"
+        );
+        let _ = writeln!(
+            out,
+            "- **6 Benchmarked Architectures:** Naive BM25, Dense/Vector-only, Hybrid RAG (BM25 + Vector + RRF), Standard GraphRAG, RAPTOR / Hierarchical Tree, and **PanyaForge Full Stack** (Hybrid + Bi-Temporal GraphRAG + ColBERT MaxSim + RAPTOR + Agentic Routing)."
+        );
+        let _ = writeln!(
+            out,
+            "- **Multi-Hop:** tests multi-step entity-bridge traversal across documents where flat top-k retrieval drops bridge facts."
+        );
+        let _ = writeln!(
+            out,
+            "- **Bi-Temporal:** tests temporal validity filtering and superseded-belief awareness without silently deleting history."
+        );
+        let _ = writeln!(
+            out,
+            "- **Proximity/Thai:** tests Thai tokenization, phrase proximity, and ColBERT MaxSim late-interaction reranking precision."
+        );
+        let _ = writeln!(
+            out,
+            "- **Thematic:** tests corpus-wide thematic synthesis via community summaries and hierarchical abstractions."
+        );
+    }
+
+    if let Some(cat) = focus_cat {
+        let _ = writeln!(out);
+        match (cat, is_th) {
+            (BenchmarkFocusCategory::MultiHop, true) => {
+                let _ = writeln!(
+                    out,
+                    "> **จุดโฟกัส Multi-Hop:** เปรียบเทียบความแตกต่างระหว่าง Hybrid RAG พื้นฐานกับ GraphRAG และ PanyaForge ในเคสที่ต้องกระโดด 2–3 hop พร้อมตรวจว่าเอนทิตีตัวเชื่อมถูกดึงครบหรือไม่"
+                );
+            }
+            (BenchmarkFocusCategory::MultiHop, false) => {
+                let _ = writeln!(
+                    out,
+                    "> **Focused Lens — Multi-Hop:** Compare flat BM25/Hybrid recall against GraphRAG and PanyaForge on 2–3 hop entity chains; inspect whether bridge entities and relation edges are recovered without distracting noise."
+                );
+            }
+            (BenchmarkFocusCategory::Temporal, true) => {
+                let _ = writeln!(
+                    out,
+                    "> **จุดโฟกัส Bi-Temporal:** ตรวจว่าแต่ละสถาปัตยกรรมแยกข้อเท็จจริงที่ยังมีผลอยู่กับข้อเท็จจริงที่ถูกแทนที่แล้วได้ถูกต้องหรือไม่ และไม่ตอบด้วยข้อมูลเก่าที่หมดอายุ"
+                );
+            }
+            (BenchmarkFocusCategory::Temporal, false) => {
+                let _ = writeln!(
+                    out,
+                    "> **Focused Lens — Bi-Temporal:** Audit whether architectures distinguish active facts from superseded historical beliefs, checking for stale-fact contamination in BM25/Vector baselines vs PanyaForge's bi-temporal graph."
+                );
+            }
+            (BenchmarkFocusCategory::Proximity, true) => {
+                let _ = writeln!(
+                    out,
+                    "> **จุดโฟกัส Proximity/Thai:** วิเคราะห์การตัดคำภาษาไทยและระยะใกล้ของคำสำคัญเทียบระหว่าง BM25 ดั้งเดิมกับ ColBERT MaxSim reranker ใน PanyaForge เพื่อดูว่าเคสใดคะแนนเพิ่มหรือยังมีช่องว่าง"
+                );
+            }
+            (BenchmarkFocusCategory::Proximity, false) => {
+                let _ = writeln!(
+                    out,
+                    "> **Focused Lens — Proximity/Thai:** Inspect Thai word-segmentation quality, phrase-proximity matching, and ColBERT MaxSim late-interaction gains over bag-of-words BM25 and dense-only baselines."
+                );
+            }
+            (BenchmarkFocusCategory::Thematic, true) => {
+                let _ = writeln!(
+                    out,
+                    "> **จุดโฟกัส Thematic:** ประเมินความครอบคลุมของการสรุปภาพรวมข้ามเอกสารเทียบระหว่าง top-k chunk retrieval กับ Community Reports / RAPTOR ใน PanyaForge"
+                );
+            }
+            (BenchmarkFocusCategory::Thematic, false) => {
+                let _ = writeln!(
+                    out,
+                    "> **Focused Lens — Thematic:** Evaluate cross-corpus thematic coverage where local top-k chunks fragment context, comparing Standard GraphRAG, RAPTOR, and PanyaForge global synthesis."
+                );
+            }
+        }
+    } else if let Some(custom) = focus {
+        let custom_safe = custom.replace('`', "'");
+        let _ = writeln!(out);
+        if is_th {
+            let _ = writeln!(
+                out,
+                "> **จุดโฟกัสเพิ่มเติม:** เจาะลึกผลเบนช์มาร์กในมุมมอง `{custom_safe}` โดยระบุทั้งจุดที่ PanyaForge ชนะขาดและเคสที่ส่วนต่างยังแคบ"
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "> **Focused Lens (`{custom_safe}`):** Prioritize diagnosing architecture margins, regressions, and root causes related to `{custom_safe}` across the leaderboard."
+            );
+        }
+    }
+
+    // Section 3: Step-by-Step Execution & Analysis Playbook
+    let _ = writeln!(out);
+    if is_th {
+        let _ = writeln!(
+            out,
+            "## 3. ขั้นตอนการรันและวิเคราะห์ผลเบนช์มาร์ก (Benchmark Playbook)"
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **1. รันชุดทดสอบที่ทำซ้ำได้ (`panyaforge_run_benchmark`):** เรียกเครื่องมือ `panyaforge_run_benchmark` เพื่อรันการเปรียบเทียบครบทั้ง 6 สถาปัตยกรรมบนชุดเคส Multi-Hop, Bi-Temporal, Proximity/Thai และ Thematic (หรืออ่านผลล่าสุดที่บันทึกไว้ด้านบนหากต้องการวิเคราะห์ทันที)"
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **2. ตรวจสอบส่วนต่างคะแนนกับฐานเปรียบเทียบ (Baseline Gains):** ตรวจผู้ชนะโดยรวม (`winner`), จำนวนเคส (`total_cases`) และค่าส่วนต่าง `panyaforge_vs_bm25_gain`, `panyaforge_vs_hybrid_gain`, `panyaforge_vs_graphrag_gain` ให้แน่ใจว่า PanyaForge ไม่ถดถอยในหมวดใด"
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **3. วิเคราะห์เจาะลึกตามหมวดโฟกัส (`{focus_label}`):** แยกแยะเคสที่แพ้หรือคะแนนสูสี ระบุสาเหตุเชิงสถาปัตยกรรม (การตัดคำไทย, จำนวน hop ในกราฟ, การคัดกรองเวลา bi-temporal, หรือการจัดอันดับ MaxSim)"
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **4. ปิดวงจรปรับปรุงคุณภาพ:** หากพบช่องว่างการค้นหา ให้บันทึกผ่าน `panyaforge_feedback_log`, ตรวจสอบเกณฑ์ A/B ด้วย `panyaforge_flywheel_run` แล้วรัน `panyaforge_run_benchmark` ซ้ำเพื่อยืนยันผลลัพธ์เชิงประจักษ์"
+        );
+    } else {
+        let _ = writeln!(out, "## 3. Step-by-Step Execution & Analysis Playbook");
+        let _ = writeln!(
+            out,
+            "- [ ] **1. Execute the reproducible suite (`panyaforge_run_benchmark`):** call `panyaforge_run_benchmark` to benchmark all 6 retrieval architectures across Multi-Hop, Bi-Temporal, Proximity/Thai, and Thematic tasks (or analyze the persisted report above if already fresh)."
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **2. Audit baseline gains & leaderboard:** verify the overall `winner`, `total_cases`, and PanyaForge's margins (`panyaforge_vs_bm25_gain`, `panyaforge_vs_hybrid_gain`, `panyaforge_vs_graphrag_gain`), flagging any negative delta or thin margin."
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **3. Deep-dive the focused category (`{focus_label}`):** inspect failure modes and per-category tradeoffs (Thai segmentation, multi-hop bridge recall, bi-temporal supersession filtering, or global community coverage) and pinpoint concrete root causes."
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **4. Close the quality loop:** log confirmed retrieval misses via `panyaforge_feedback_log`, validate non-regression via `panyaforge_flywheel_run`, and re-run `panyaforge_run_benchmark` to confirm measurable gains."
+        );
+    }
+
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6167,12 +6608,12 @@ mod tests {
     }
 
     #[test]
-    fn test_prompts_list_returns_all_fourteen_prompts_with_schemas() {
+    fn test_prompts_list_returns_all_fifteen_prompts_with_schemas() {
         let payload = prompts_list();
         let prompts = payload["prompts"]
             .as_array()
             .expect("prompts_list must return {\"prompts\": [...]}");
-        assert_eq!(prompts.len(), 14);
+        assert_eq!(prompts.len(), 15);
 
         let names: Vec<&str> = prompts
             .iter()
@@ -6195,6 +6636,7 @@ mod tests {
                 "sleep-consolidation-review",
                 "pre-edit-blast-radius",
                 "close-feedback-flywheel",
+                "benchmark-beyond-paper",
             ]
         );
 
@@ -6264,6 +6706,11 @@ mod tests {
         assert_eq!(
             all_arg_names("close-feedback-flywheel"),
             vec!["namespace", "language"]
+        );
+        assert!(required_args("benchmark-beyond-paper").is_empty());
+        assert_eq!(
+            all_arg_names("benchmark-beyond-paper"),
+            vec!["language", "focus"]
         );
     }
 
@@ -6739,6 +7186,7 @@ mod tests {
         assert!(unknown.contains(PROMPT_SLEEP_CONSOLIDATION_REVIEW));
         assert!(unknown.contains(PROMPT_PRE_EDIT_BLAST_RADIUS));
         assert!(unknown.contains(PROMPT_CLOSE_FEEDBACK_FLYWHEEL));
+        assert!(unknown.contains(PROMPT_BENCHMARK_BEYOND_PAPER));
     }
 
     #[test]
@@ -6970,6 +7418,30 @@ mod tests {
         ));
         assert!(r14_th_text.contains("panyaforge_feedback_log"));
         assert!(r14_th_text.contains("panyaforge_flywheel_run"));
+
+        let r15_en = get_prompt(
+            &paths,
+            PROMPT_BENCHMARK_BEYOND_PAPER,
+            &make_args(&[("language", json!("en"))]),
+        )
+        .unwrap();
+        let r15_en_text = extract_prompt_text(&r15_en);
+        assert!(
+            r15_en_text.contains("# Beyond-Paper 6-Architecture Retrieval Benchmark (PanyaForge)")
+        );
+        assert!(r15_en_text.contains("panyaforge_run_benchmark"));
+
+        let r15_th = get_prompt(
+            &paths,
+            PROMPT_BENCHMARK_BEYOND_PAPER,
+            &make_args(&[("language", json!("th"))]),
+        )
+        .unwrap();
+        let r15_th_text = extract_prompt_text(&r15_th);
+        assert!(r15_th_text.contains(
+            "# เบนช์มาร์ก Beyond-Paper 6 สถาปัตยกรรม (Benchmark Beyond-Paper · PanyaForge)"
+        ));
+        assert!(r15_th_text.contains("panyaforge_run_benchmark"));
     }
 
     fn write_test_drafts(paths: &StorePaths, drafts: &[LearningDraft]) {
@@ -8126,6 +8598,136 @@ mod tests {
             (
                 PROMPT_CLOSE_FEEDBACK_FLYWHEEL,
                 make_args(&[("language", json!("en\0"))]),
+            ),
+        ] {
+            let err = get_prompt(&paths, prompt_name, &args).unwrap_err();
+            assert!(err.contains("NUL"), "expected NUL rejection, got: {err}");
+        }
+    }
+
+    #[test]
+    fn test_benchmark_beyond_paper_prompt_en_th_and_empty_scope_guard() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        assert_eq!(max_arg_bytes_for_key("focus"), MAX_PROMPT_META_ARG_BYTES);
+
+        // 1. Default EN rendering when no saved benchmark exists yet
+        let en = get_prompt(&paths, PROMPT_BENCHMARK_BEYOND_PAPER, &Map::new()).unwrap();
+        let en_text = extract_prompt_text(&en);
+        assert!(en_text.contains("PanyaForge Safety Notice"));
+        assert!(en_text.contains("# Beyond-Paper 6-Architecture Retrieval Benchmark (PanyaForge)"));
+        assert!(en_text.contains("## 1. Latest Saved Benchmark Summary & Leaderboard"));
+        assert!(en_text.contains("## 2. 6-Architecture Matrix & Task Category Focus"));
+        assert!(en_text.contains("## 3. Step-by-Step Execution & Analysis Playbook"));
+        assert!(en_text.contains("panyaforge_run_benchmark"));
+        assert!(en_text.contains("Multi-Hop"));
+        assert!(en_text.contains("Bi-Temporal"));
+        assert!(en_text.contains("Proximity/Thai"));
+        assert!(en_text.contains("Thematic"));
+        assert!(en_text.contains("No saved Beyond-Paper benchmark report found yet"));
+
+        // 2. Explicit TH rendering (and `lang` alias support)
+        let th = get_prompt(
+            &paths,
+            PROMPT_BENCHMARK_BEYOND_PAPER,
+            &make_args(&[("language", json!("th")), ("focus", json!("proximity"))]),
+        )
+        .unwrap();
+        let th_text = extract_prompt_text(&th);
+        assert!(th_text.contains("PanyaForge Safety Notice"));
+        assert!(th_text.contains(
+            "# เบนช์มาร์ก Beyond-Paper 6 สถาปัตยกรรม (Benchmark Beyond-Paper · PanyaForge)"
+        ));
+        assert!(th_text.contains("จุดโฟกัส Proximity/Thai"));
+        assert!(th_text.contains("panyaforge_run_benchmark"));
+
+        let th_via_lang_alias = get_prompt(
+            &paths,
+            PROMPT_BENCHMARK_BEYOND_PAPER,
+            &make_args(&[("lang", json!("th"))]),
+        )
+        .unwrap();
+        assert!(extract_prompt_text(&th_via_lang_alias).contains("เบนช์มาร์ก Beyond-Paper"));
+
+        // 3. Category focus lenses (multihop, temporal, proximity, thematic) + Thai auto-detect
+        for (focus_val, expected_phrase) in [
+            ("multihop", "Focused Lens — Multi-Hop"),
+            ("temporal", "Focused Lens — Bi-Temporal"),
+            ("proximity", "Focused Lens — Proximity/Thai"),
+            ("thematic", "Focused Lens — Thematic"),
+        ] {
+            let focused = get_prompt(
+                &paths,
+                PROMPT_BENCHMARK_BEYOND_PAPER,
+                &make_args(&[("language", json!("en")), ("focus", json!(focus_val))]),
+            )
+            .unwrap();
+            let text = extract_prompt_text(&focused);
+            assert!(
+                text.contains(expected_phrase),
+                "expected '{expected_phrase}' for focus='{focus_val}'"
+            );
+        }
+
+        let auto_th = get_prompt(
+            &paths,
+            PROMPT_BENCHMARK_BEYOND_PAPER,
+            &make_args(&[("focus", json!("ภาษาไทยและคำใกล้เคียง"))]),
+        )
+        .unwrap();
+        let auto_th_text = extract_prompt_text(&auto_th);
+        assert!(auto_th_text.contains("เบนช์มาร์ก Beyond-Paper"));
+        assert!(auto_th_text.contains("ภาษาไทยและคำใกล้เคียง"));
+
+        // 4. Scoped guest: non-empty scope allowed with read-only notice; empty scope fails closed
+        let alpha_scopes = ["alpha".to_string()];
+        let guest_ok = get_prompt_scoped(
+            &paths,
+            PROMPT_BENCHMARK_BEYOND_PAPER,
+            &make_args(&[("language", json!("en")), ("focus", json!("multihop"))]),
+            Some(&alpha_scopes),
+        )
+        .unwrap();
+        let guest_ok_text = extract_prompt_text(&guest_ok);
+        assert!(guest_ok_text.contains("Scoped guest view"));
+        assert!(guest_ok_text.contains("Focused Lens — Multi-Hop"));
+
+        let empty_scopes: &[String] = &[];
+        let empty_scope_err = get_prompt_scoped(
+            &paths,
+            PROMPT_BENCHMARK_BEYOND_PAPER,
+            &Map::new(),
+            Some(empty_scopes),
+        )
+        .unwrap_err();
+        assert!(
+            empty_scope_err.to_ascii_lowercase().contains("forbidden")
+                || empty_scope_err.to_ascii_lowercase().contains("scope"),
+            "expected fail-closed empty scope rejection, got: {empty_scope_err}"
+        );
+
+        // 5. Invalid language redaction & NUL rejection
+        let secret_tok = "sk-proj-benchmarkpromptsecret1234567890abcd";
+        let bad_lang_err = get_prompt(
+            &paths,
+            PROMPT_BENCHMARK_BEYOND_PAPER,
+            &make_args(&[("language", json!(format!("xx-{secret_tok}")))]),
+        )
+        .unwrap_err();
+        assert!(bad_lang_err.contains("invalid 'lang'"));
+        assert!(!bad_lang_err.contains(secret_tok));
+
+        for (prompt_name, args) in [
+            ("benchmark-beyond-paper\0bad", Map::new()),
+            (
+                PROMPT_BENCHMARK_BEYOND_PAPER,
+                make_args(&[("language", json!("en\0"))]),
+            ),
+            (
+                PROMPT_BENCHMARK_BEYOND_PAPER,
+                make_args(&[("focus", json!("multihop\0"))]),
             ),
         ] {
             let err = get_prompt(&paths, prompt_name, &args).unwrap_err();

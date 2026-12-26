@@ -269,19 +269,28 @@ pub fn maxsim_token_score(query_tokens: &[String], doc_tokens: &[String]) -> f64
     (sum / q_slice.len() as f64).clamp(0.0, 1.0)
 }
 
-/// Computes a query-term proximity span score in `[0.0, 1.0]`.
-///
-/// Locates document token positions matching each distinct query token (exact or
-/// `sim >= 0.80`) within the first 512 document tokens. When at least 2 distinct
-/// query tokens match, computes the minimum contiguous token window `min_span`
-/// covering all matched distinct query tokens and scores:
-/// `(matched_distinct / total_distinct) * (total_distinct / min_span.max(total_distinct))`.
-pub fn proximity_span_score(query_tokens: &[String], doc_tokens: &[String]) -> f64 {
+struct ProximitySpanMetrics {
+    matched_distinct: usize,
+    total_distinct: usize,
+    min_span: Option<usize>,
+    coverage: f64,
+    tightness: f64,
+    score: f64,
+}
+
+fn compute_proximity_span(query_tokens: &[String], doc_tokens: &[String]) -> ProximitySpanMetrics {
     let distinct_q = dedup_query_refs(query_tokens, MAX_QUERY_TOKENS);
     let total_distinct = distinct_q.len();
     let doc_slice = &doc_tokens[..doc_tokens.len().min(MAX_DOC_TOKENS)];
     if total_distinct == 0 || doc_slice.is_empty() {
-        return 0.0;
+        return ProximitySpanMetrics {
+            matched_distinct: 0,
+            total_distinct,
+            min_span: None,
+            coverage: 0.0,
+            tightness: 0.0,
+            score: 0.0,
+        };
     }
 
     let prepared_q: Vec<PreparedToken<'_>> =
@@ -326,13 +335,36 @@ pub fn proximity_span_score(query_tokens: &[String], doc_tokens: &[String]) -> f
     }
 
     if matched_distinct == 0 {
-        return 0.0;
+        return ProximitySpanMetrics {
+            matched_distinct: 0,
+            total_distinct,
+            min_span: None,
+            coverage: 0.0,
+            tightness: 0.0,
+            score: 0.0,
+        };
     }
     if total_distinct == 1 {
-        return SINGLE_TOKEN_MATCH_COVERAGE;
+        return ProximitySpanMetrics {
+            matched_distinct: 1,
+            total_distinct: 1,
+            min_span: Some(1),
+            coverage: 1.0,
+            tightness: 1.0,
+            score: SINGLE_TOKEN_MATCH_COVERAGE,
+        };
     }
+
+    let coverage = matched_distinct as f64 / total_distinct as f64;
     if matched_distinct < 2 {
-        return 0.0;
+        return ProximitySpanMetrics {
+            matched_distinct,
+            total_distinct,
+            min_span: None,
+            coverage,
+            tightness: 0.0,
+            score: 0.0,
+        };
     }
 
     let mut counts = vec![0usize; total_distinct];
@@ -361,12 +393,135 @@ pub fn proximity_span_score(query_tokens: &[String], doc_tokens: &[String]) -> f
     }
 
     if min_span == usize::MAX {
-        return 0.0;
+        return ProximitySpanMetrics {
+            matched_distinct,
+            total_distinct,
+            min_span: None,
+            coverage,
+            tightness: 0.0,
+            score: 0.0,
+        };
     }
 
-    let coverage = matched_distinct as f64 / total_distinct as f64;
     let tightness = total_distinct as f64 / min_span.max(total_distinct) as f64;
-    (coverage * tightness).clamp(0.0, 1.0)
+    let score = (coverage * tightness).clamp(0.0, 1.0);
+    ProximitySpanMetrics {
+        matched_distinct,
+        total_distinct,
+        min_span: Some(min_span),
+        coverage,
+        tightness,
+        score,
+    }
+}
+
+/// Computes a query-term proximity span score in `[0.0, 1.0]`.
+///
+/// Locates document token positions matching each distinct query token (exact or
+/// `sim >= 0.80`) within the first 512 document tokens. When at least 2 distinct
+/// query tokens match, computes the minimum contiguous token window `min_span`
+/// covering all matched distinct query tokens and scores:
+/// `(matched_distinct / total_distinct) * (total_distinct / min_span.max(total_distinct))`.
+pub fn proximity_span_score(query_tokens: &[String], doc_tokens: &[String]) -> f64 {
+    compute_proximity_span(query_tokens, doc_tokens).score
+}
+
+/// Computes a deterministic JSON transparency breakdown of ColBERT-style MaxSim
+/// per-token matching, proximity-span metrics, and combined rerank scoring for a
+/// single `(query, text)` pair under `cfg`.
+pub fn explain_maxsim_score(query: &str, text: &str, cfg: &RerankConfig) -> serde_json::Value {
+    let alpha = sanitize_weight(cfg.blend_alpha, DEFAULT_BLEND_ALPHA, 0.0, 1.0);
+    let prox_w = sanitize_weight(cfg.proximity_weight, DEFAULT_PROXIMITY_WEIGHT, 0.0, 0.5);
+    let title_w = sanitize_weight(cfg.title_weight, DEFAULT_TITLE_WEIGHT, 0.0, 0.5);
+    let maxsim_w = (1.0 - prox_w - title_w).max(0.2);
+
+    let q_tokens = dedup_query_tokens(tokenize(query), MAX_QUERY_TOKENS);
+    let doc_tokens = tokenize(text);
+    let doc_token_count = doc_tokens.len();
+    let doc_slice = &doc_tokens[..doc_token_count.min(MAX_DOC_TOKENS)];
+
+    let mut exact_doc: HashSet<&str> = HashSet::with_capacity(doc_slice.len());
+    let mut unique_doc_strs: Vec<&str> = Vec::with_capacity(doc_slice.len());
+    for tok in doc_slice {
+        let s = tok.as_str();
+        if !s.is_empty() && exact_doc.insert(s) {
+            unique_doc_strs.push(s);
+        }
+    }
+
+    let mut prepared_docs: Option<Vec<PreparedToken<'_>>> = None;
+    let mut token_matches: Vec<serde_json::Value> = Vec::with_capacity(q_tokens.len());
+    let mut sum = 0.0f64;
+
+    for q_tok in &q_tokens {
+        let q_str = q_tok.as_str();
+        let (best_doc_token, best_sim): (Option<&str>, f64) = if unique_doc_strs.is_empty() {
+            (None, 0.0)
+        } else if exact_doc.contains(q_str) {
+            (Some(q_str), 1.0)
+        } else {
+            let docs = prepared_docs.get_or_insert_with(|| {
+                unique_doc_strs
+                    .iter()
+                    .map(|&s| PreparedToken::new(s))
+                    .collect()
+            });
+            let q_prep = PreparedToken::new(q_str);
+            let mut best = 0.0f64;
+            let mut matched: Option<&str> = None;
+            for d_prep in docs.iter() {
+                let sim = prepared_similarity(&q_prep, d_prep);
+                if sim > best {
+                    best = sim;
+                    matched = Some(d_prep.text);
+                    if best >= 1.0 {
+                        break;
+                    }
+                }
+            }
+            (matched, best)
+        };
+
+        sum += best_sim;
+        token_matches.push(serde_json::json!({
+            "query_token": q_str,
+            "best_doc_token": best_doc_token,
+            "similarity": best_sim,
+        }));
+    }
+
+    let maxsim_score = if q_tokens.is_empty() || unique_doc_strs.is_empty() {
+        0.0
+    } else {
+        (sum / q_tokens.len() as f64).clamp(0.0, 1.0)
+    };
+
+    let proximity = compute_proximity_span(&q_tokens, &doc_tokens);
+    let proximity_bonus = (prox_w * proximity.score).clamp(0.0, 0.5);
+    let combined_score = (maxsim_w * maxsim_score + proximity_bonus).clamp(0.0, 1.0);
+
+    serde_json::json!({
+        "query_tokens": q_tokens,
+        "doc_token_count": doc_token_count,
+        "token_matches": token_matches,
+        "maxsim_score": maxsim_score,
+        "proximity_span": {
+            "score": proximity.score,
+            "matched_distinct": proximity.matched_distinct,
+            "total_distinct": proximity.total_distinct,
+            "min_span": proximity.min_span,
+            "coverage": proximity.coverage,
+            "tightness": proximity.tightness,
+        },
+        "proximity_bonus": proximity_bonus,
+        "combined_score": combined_score,
+        "weights": {
+            "blend_alpha": alpha,
+            "maxsim_weight": maxsim_w,
+            "proximity_weight": prox_w,
+            "title_weight": title_w,
+        },
+    })
 }
 
 struct ScoredCandidate {
@@ -795,5 +950,89 @@ mod tests {
         assert_eq!(capped.signals.len(), 100);
         assert_eq!(capped.hits[99].rank, 100);
         assert_eq!(capped.hits[99].citation_id, "[100]");
+    }
+
+    #[test]
+    fn test_explain_maxsim_score_thai_and_english_proximity() {
+        let cfg = RerankConfig::default();
+
+        // English tight vs scattered proximity.
+        let en_query = "colbert maxsim reranker";
+        let en_tight_text = "intro colbert maxsim reranker summary";
+        let en_scattered_text = "colbert alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi maxsim omicron pi rho sigma tau upsilon phi chi psi omega reranker";
+
+        let en_tight = explain_maxsim_score(en_query, en_tight_text, &cfg);
+        let en_scattered = explain_maxsim_score(en_query, en_scattered_text, &cfg);
+
+        // Deterministic output.
+        assert_eq!(en_tight, explain_maxsim_score(en_query, en_tight_text, &cfg));
+        assert_eq!(en_tight["doc_token_count"].as_u64(), Some(5));
+        assert_eq!(
+            en_tight["query_tokens"].as_array().map(Vec::len),
+            Some(3)
+        );
+        assert_eq!(
+            en_tight["token_matches"].as_array().map(Vec::len),
+            Some(3)
+        );
+
+        let en_tight_prox = en_tight["proximity_bonus"].as_f64().unwrap_or(f64::NAN);
+        let en_scattered_prox = en_scattered["proximity_bonus"].as_f64().unwrap_or(f64::NAN);
+        let en_tight_combined = en_tight["combined_score"].as_f64().unwrap_or(f64::NAN);
+        let en_scattered_combined = en_scattered["combined_score"].as_f64().unwrap_or(f64::NAN);
+
+        assert!(en_tight_prox.is_finite() && en_scattered_prox.is_finite());
+        assert!(en_tight_combined.is_finite() && en_scattered_combined.is_finite());
+        assert!(en_tight_prox > en_scattered_prox);
+        assert!(en_tight_combined > en_scattered_combined);
+
+        // Thai tight vs scattered proximity.
+        let th_query = "ระบบค้นหา ฐานข้อมูล";
+        let th_tight_text = "ระบบค้นหา ฐานข้อมูล";
+        let th_scattered_text = "ระบบค้นหา alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega ฐานข้อมูล";
+
+        let th_tight = explain_maxsim_score(th_query, th_tight_text, &cfg);
+        let th_scattered = explain_maxsim_score(th_query, th_scattered_text, &cfg);
+
+        let th_tight_maxsim = th_tight["maxsim_score"].as_f64().unwrap_or(f64::NAN);
+        let th_tight_prox = th_tight["proximity_bonus"].as_f64().unwrap_or(f64::NAN);
+        let th_scattered_prox = th_scattered["proximity_bonus"].as_f64().unwrap_or(f64::NAN);
+        let th_tight_combined = th_tight["combined_score"].as_f64().unwrap_or(f64::NAN);
+        let th_scattered_combined = th_scattered["combined_score"].as_f64().unwrap_or(f64::NAN);
+
+        assert!(th_tight_maxsim > 0.99);
+        assert!(th_tight_prox.is_finite() && th_scattered_prox.is_finite());
+        assert!(th_tight_combined.is_finite() && th_scattered_combined.is_finite());
+        assert!(th_tight_prox > th_scattered_prox);
+        assert!(th_tight_combined > th_scattered_combined);
+        let th_tight_span = th_tight["proximity_span"]["min_span"]
+            .as_u64()
+            .unwrap_or(u64::MAX);
+        let th_scattered_span = th_scattered["proximity_span"]["min_span"]
+            .as_u64()
+            .unwrap_or(0);
+        assert!(th_tight_span < th_scattered_span);
+
+        // Empty / punctuation-only query returns zeroed finite scores safely, even with non-finite cfg weights.
+        let bad_cfg = RerankConfig {
+            blend_alpha: f64::NAN,
+            proximity_weight: f64::INFINITY,
+            title_weight: f64::NEG_INFINITY,
+            top_k: 0,
+        };
+        for empty_q in ["", "   ...   "] {
+            let explained = explain_maxsim_score(empty_q, en_tight_text, &bad_cfg);
+            assert_eq!(explained["query_tokens"].as_array().map(Vec::len), Some(0));
+            assert_eq!(explained["token_matches"].as_array().map(Vec::len), Some(0));
+            assert_eq!(explained["doc_token_count"].as_u64(), Some(5));
+
+            let maxsim = explained["maxsim_score"].as_f64().unwrap_or(f64::NAN);
+            let prox = explained["proximity_bonus"].as_f64().unwrap_or(f64::NAN);
+            let combined = explained["combined_score"].as_f64().unwrap_or(f64::NAN);
+
+            assert!(maxsim.is_finite() && maxsim.abs() < 1e-12);
+            assert!(prox.is_finite() && prox.abs() < 1e-12);
+            assert!(combined.is_finite() && combined.abs() < 1e-12);
+        }
     }
 }

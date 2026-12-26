@@ -177,6 +177,12 @@ pub fn resources_list() -> Value {
                 "mimeType": MIME_JSON
             },
             {
+                "uri": "panyaforge://brain/benchmark/latest",
+                "name": "Beyond-Paper 6-Architecture Benchmark Report",
+                "description": "Latest reproducible 6-architecture retrieval benchmark comparing BM25, Dense Vector, Naive Hybrid RRF, GraphRAG, HippoRAG PPR, and PanyaForge Full Stack.",
+                "mimeType": MIME_JSON
+            },
+            {
                 "uri": "panyaforge://corpus/catalog",
                 "name": "Local Zero-Taint Corpus Catalog",
                 "description": "Summary of the local 500k+ zero-taint catalog/ corpus and pipeline tools",
@@ -292,6 +298,7 @@ fn read_resource_inner(
         "brain/raptor/summary" => return read_raptor_summary(paths, uri, allowed_scopes),
         "brain/decisions" => return read_decisions(paths, uri, allowed_scopes),
         "brain/flywheel/ledger" => return read_flywheel_ledger(paths, uri, allowed_scopes),
+        "brain/benchmark/latest" => return read_benchmark_latest(paths, uri, allowed_scopes),
         "corpus/catalog" => return read_corpus_catalog(uri),
         "brain/profile" => {
             require_admin(auth)?;
@@ -705,6 +712,23 @@ fn read_flywheel_ledger(
         "ledger_count": entries.len(),
         "latest": entries.first(),
         "entries": entries
+    });
+    json_resource(uri, payload)
+}
+
+fn read_benchmark_latest(
+    paths: &StorePaths,
+    uri: &str,
+    allowed_scopes: Option<&[String]>,
+) -> std::result::Result<Value, String> {
+    let _ = crate::brain::tokens::narrow_scopes(None, allowed_scopes)
+        .map_err(|e| format!("failed to validate benchmark scopes: {e}"))?;
+    let report = crate::bridge::benchmark::load_latest_benchmark(paths)
+        .map_err(|e| format!("failed to load latest benchmark report: {e}"))?;
+    let payload = json!({
+        "uri": uri,
+        "has_report": report.is_some(),
+        "report": report
     });
     json_resource(uri, payload)
 }
@@ -1617,7 +1641,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 21);
+        assert_eq!(resources.len(), 22);
 
         let expected_static = [
             ("panyaforge://brain/overview", MIME_JSON),
@@ -1640,6 +1664,7 @@ mod tests {
             ("panyaforge://brain/raptor/summary", MIME_JSON),
             ("panyaforge://brain/decisions", MIME_JSON),
             ("panyaforge://brain/flywheel/ledger", MIME_JSON),
+            ("panyaforge://brain/benchmark/latest", MIME_JSON),
             ("panyaforge://corpus/catalog", MIME_JSON),
         ];
         for (uri, mime) in expected_static {
@@ -1988,6 +2013,13 @@ mod tests {
         assert_eq!(flywheel_json["ledger_count"], 0);
         assert!(flywheel_json["latest"].is_null());
         assert!(flywheel_json["entries"].as_array().unwrap().is_empty());
+
+        // 22. brain/benchmark/latest
+        let bench_res = read_resource(&paths, "panyaforge://brain/benchmark/latest").unwrap();
+        let bench_json = parse_json_content(&bench_res, "panyaforge://brain/benchmark/latest");
+        assert_eq!(bench_json["uri"], "panyaforge://brain/benchmark/latest");
+        assert_eq!(bench_json["has_report"], false);
+        assert!(bench_json["report"].is_null());
     }
 
     #[test]
@@ -2263,6 +2295,14 @@ mod tests {
         assert_eq!(flywheel["ledger_count"], 0);
         assert!(flywheel["latest"].is_null());
         assert!(flywheel["entries"].as_array().unwrap().is_empty());
+
+        let benchmark = parse_json_content(
+            &read_resource(&paths, "panyaforge://brain/benchmark/latest").unwrap(),
+            "panyaforge://brain/benchmark/latest",
+        );
+        assert_eq!(benchmark["uri"], "panyaforge://brain/benchmark/latest");
+        assert_eq!(benchmark["has_report"], false);
+        assert!(benchmark["report"].is_null());
 
         let catalog = parse_json_content(
             &read_resource(&paths, "panyaforge://corpus/catalog").unwrap(),
@@ -3441,6 +3481,29 @@ mod tests {
         assert_eq!(flywheel_guest["ledger_count"], 0);
         assert!(flywheel_guest["entries"].as_array().unwrap().is_empty());
 
+        // Scoped Beyond-Paper benchmark report: Master & scoped guest allowed on empty store
+        let bench_master = parse_json_content(
+            &read_resource_scoped(
+                &paths,
+                "panyaforge://brain/benchmark/latest",
+                &AuthContext::Master,
+            )
+            .unwrap(),
+            "panyaforge://brain/benchmark/latest",
+        );
+        assert_eq!(bench_master["uri"], "panyaforge://brain/benchmark/latest");
+        assert_eq!(bench_master["has_report"], false);
+        assert!(bench_master["report"].is_null());
+
+        let bench_guest = parse_json_content(
+            &read_resource_scoped(&paths, "panyaforge://brain/benchmark/latest", &guest_work)
+                .unwrap(),
+            "panyaforge://brain/benchmark/latest",
+        );
+        assert_eq!(bench_guest["uri"], "panyaforge://brain/benchmark/latest");
+        assert_eq!(bench_guest["has_report"], false);
+        assert!(bench_guest["report"].is_null());
+
         // 3. Scoped dynamic resources for guest ("work")
         let ns_ok = parse_json_content(
             &read_resource_scoped(&paths, "panyaforge://brain/memories/work", &guest_work).unwrap(),
@@ -3560,6 +3623,11 @@ mod tests {
         }
         assert!(
             read_resource_scoped(&paths, "panyaforge://brain/flywheel/ledger", &guest_empty)
+                .unwrap_err()
+                .contains("forbidden")
+        );
+        assert!(
+            read_resource_scoped(&paths, "panyaforge://brain/benchmark/latest", &guest_empty)
                 .unwrap_err()
                 .contains("forbidden")
         );
@@ -4568,5 +4636,76 @@ mod tests {
                 assert!(err.contains("forbidden"), "unexpected err: {err}");
             }
         }
+    }
+
+    #[test]
+    fn test_read_phase30_benchmark_latest_resource() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let uri = "panyaforge://brain/benchmark/latest";
+
+        // 1. Static resource catalog metadata
+        let list = resources_list();
+        let resources = list["resources"]
+            .as_array()
+            .expect("resources must be an array");
+        assert_eq!(resources.len(), 22);
+        let entry = resources
+            .iter()
+            .find(|r| r["uri"] == uri)
+            .expect("missing benchmark latest static resource");
+        assert_eq!(entry["name"], "Beyond-Paper 6-Architecture Benchmark Report");
+        assert_eq!(
+            entry["description"],
+            "Latest reproducible 6-architecture retrieval benchmark comparing BM25, Dense Vector, Naive Hybrid RRF, GraphRAG, HippoRAG PPR, and PanyaForge Full Stack."
+        );
+        assert_eq!(entry["mimeType"], MIME_JSON);
+
+        // 2. Empty store returns has_report: false and null report for local & master access
+        let local_res = read_resource(&paths, uri).unwrap();
+        let local_json = parse_json_content(&local_res, uri);
+        assert_eq!(local_json["uri"], uri);
+        assert_eq!(local_json["has_report"], false);
+        assert!(local_json["report"].is_null());
+
+        let master_res = read_resource_scoped(&paths, uri, &AuthContext::Master).unwrap();
+        let master_json = parse_json_content(&master_res, uri);
+        assert_eq!(master_json["uri"], uri);
+        assert_eq!(master_json["has_report"], false);
+        assert!(master_json["report"].is_null());
+
+        // 3. Valid scoped guest succeeds on empty store
+        let guest_work = AuthContext::Guest {
+            token_id: "tok-p30-work".to_string(),
+            label: "work-only".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_res = read_resource_scoped(&paths, uri, &guest_work).unwrap();
+        let guest_json = parse_json_content(&guest_res, uri);
+        assert_eq!(guest_json["uri"], uri);
+        assert_eq!(guest_json["has_report"], false);
+        assert!(guest_json["report"].is_null());
+
+        // 4. Empty-scope and invalid-scope guest tokens fail closed
+        let guest_empty = AuthContext::Guest {
+            token_id: "tok-p30-empty".to_string(),
+            label: "empty".to_string(),
+            scopes: Vec::new(),
+            permission: TokenPermission::ReadOnly,
+        };
+        let empty_err = read_resource_scoped(&paths, uri, &guest_empty).unwrap_err();
+        assert!(empty_err.contains("forbidden"), "unexpected err: {empty_err}");
+
+        let guest_blank = AuthContext::Guest {
+            token_id: "tok-p30-blank".to_string(),
+            label: "blank".to_string(),
+            scopes: vec!["   ".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let blank_err = read_resource_scoped(&paths, uri, &guest_blank).unwrap_err();
+        assert!(blank_err.contains("forbidden"), "unexpected err: {blank_err}");
     }
 }

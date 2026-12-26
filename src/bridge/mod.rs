@@ -2,17 +2,24 @@
 //!
 //! Bridges the local Second Brain knowledge base with the data factory and
 //! inference serving layers:
+//! - [`benchmark`]: reproducible 6-architecture Beyond-Paper benchmark harness.
 //! - [`datasets`]: exports Second Brain knowledge into fine-tuning datasets.
 //! - [`eval`]: generates and evaluates RAG self-evaluation cases.
 //! - [`flywheel`]: closed-loop retrieval feedback, hard-negative mining, and A/B regression gate.
 //! - [`proxy`]: augments chat completions with Second Brain context and routes
 //!   requests to validated upstream inference engines.
 
+pub mod benchmark;
 pub mod datasets;
 pub mod eval;
 pub mod flywheel;
 pub mod proxy;
 
+pub use benchmark::{
+    benchmark_status, load_latest_benchmark, render_benchmark_markdown, run_beyond_paper_benchmark,
+    ArchitectureMetrics, BenchmarkArchitecture, BenchmarkCaseOutcome, BenchmarkCategory,
+    BenchmarkConfig, BeyondPaperBenchmarkReport, CategoryBreakdown,
+};
 pub use datasets::{
     export_all_brain_datasets, export_brain_dataset, export_full_second_brain_suite,
     export_mcp_tool_calling_dataset, FullSecondBrainSuiteReport,

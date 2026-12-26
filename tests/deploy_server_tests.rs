@@ -1492,18 +1492,18 @@ async fn e2e_server_mounts_capabilities_mcp_and_enforces_origin_guard() {
     assert_eq!(caps_json["mcp"]["streamable_http"].as_str(), Some("/mcp"));
     let tools_count = caps_json["mcp"]["tools_count"].as_u64().unwrap_or(0);
     assert!(
-        tools_count >= 56,
-        "expected mcp.tools_count >= 56, got {tools_count}"
+        tools_count >= 57,
+        "expected mcp.tools_count >= 57, got {tools_count}"
     );
     let resources_count = caps_json["mcp"]["resources_count"].as_u64().unwrap_or(0);
     assert!(
-        resources_count >= 21,
-        "expected mcp.resources_count >= 21, got {resources_count}"
+        resources_count >= 22,
+        "expected mcp.resources_count >= 22, got {resources_count}"
     );
     let prompts_count = caps_json["mcp"]["prompts_count"].as_u64().unwrap_or(0);
     assert!(
-        prompts_count >= 14,
-        "expected mcp.prompts_count >= 14, got {prompts_count}"
+        prompts_count >= 15,
+        "expected mcp.prompts_count >= 15, got {prompts_count}"
     );
     assert_eq!(
         caps_json["governance"]["scoped_guest_tokens"],
@@ -1569,6 +1569,11 @@ async fn e2e_server_mounts_capabilities_mcp_and_enforces_origin_guard() {
         caps_json["governance"]["self_improving_flywheel"],
         Value::Bool(true),
         "expected governance.self_improving_flywheel == true, got: {caps_json}"
+    );
+    assert_eq!(
+        caps_json["governance"]["beyond_paper_benchmark"],
+        Value::Bool(true),
+        "expected governance.beyond_paper_benchmark == true, got: {caps_json}"
     );
 
     // 2. GET /mcp/info -> 200 OK with server == "panyaforge"
@@ -3814,6 +3819,208 @@ async fn e2e_phase29_flywheel_http_routes_and_guest_scoping() {
             );
         }
     }
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn e2e_phase30_benchmark_http_routes_and_auth() {
+    let tmp = tempdir().expect("create tempdir");
+    let paths = StorePaths::from_root(tmp.path().join("live-phase30-benchmark-store"));
+    paths.ensure_dirs().expect("ensure store dirs");
+
+    // 1. Mint ReadWrite and ReadOnly guest tokens scoped strictly to ["work"], and resolve
+    //    optional Master bearer token (without mutating process-wide env across parallel tests).
+    let rw_token = create_guest_token(
+        &paths,
+        "work-readwrite-p30-guest",
+        vec!["work".to_string()],
+        TokenPermission::ReadWrite,
+        Some(7),
+    )
+    .expect("create ReadWrite guest token scoped to work");
+    let rw_bearer = format!("Bearer {}", rw_token.plaintext_token);
+
+    let ro_token = create_guest_token(
+        &paths,
+        "work-readonly-p30-guest",
+        vec!["work".to_string()],
+        TokenPermission::ReadOnly,
+        Some(7),
+    )
+    .expect("create ReadOnly guest token scoped to work");
+    let ro_bearer = format!("Bearer {}", ro_token.plaintext_token);
+
+    let master_bearer =
+        panyaforge::brain::tokens::master_token_from_env().map(|tok| format!("Bearer {tok}"));
+    let apply_master = |req: reqwest::RequestBuilder| -> reqwest::RequestBuilder {
+        if let Some(auth) = master_bearer.as_deref() {
+            req.header("Authorization", auth)
+        } else {
+            req
+        }
+    };
+
+    // 2. Bind live Axum HTTP server on 127.0.0.1:0.
+    let (addr, listener, router) =
+        bind_server(paths, 0, Arc::new(panyaforge::ui::render_live_app))
+            .await
+            .expect("bind live Axum server on 127.0.0.1:0");
+
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("build loopback client");
+
+    // 3. GET /api/bridge/benchmark/latest initially returns 200 { ok: true, has_report: false, report: null }.
+    let initial_resp = apply_master(client.get(format!("{base}/api/bridge/benchmark/latest")))
+        .send()
+        .await
+        .expect("initial GET /api/bridge/benchmark/latest");
+    assert_eq!(
+        initial_resp.status(),
+        StatusCode::OK,
+        "initial GET /api/bridge/benchmark/latest must return 200 OK"
+    );
+    let initial_json: Value = initial_resp
+        .json()
+        .await
+        .expect("parse initial GET /api/bridge/benchmark/latest JSON");
+    assert_eq!(
+        initial_json["ok"],
+        Value::Bool(true),
+        "expected ok == true: {initial_json}"
+    );
+    assert_eq!(
+        initial_json["has_report"],
+        Value::Bool(false),
+        "expected has_report == false before first benchmark run: {initial_json}"
+    );
+    assert_eq!(
+        initial_json["report"],
+        Value::Null,
+        "expected report == null before first benchmark run: {initial_json}"
+    );
+
+    // 4. POST /api/bridge/benchmark:
+    //    - ReadOnly and ReadWrite guests both receive 403 Forbidden.
+    //    - Master receives 200 OK with report.architectures length 6 and non-empty report.winner.
+    for (role, bearer) in [("ReadOnly", &ro_bearer), ("ReadWrite", &rw_bearer)] {
+        let guest_run_resp = client
+            .post(format!("{base}/api/bridge/benchmark"))
+            .header("Authorization", bearer)
+            .json(&json!({}))
+            .send()
+            .await
+            .expect("POST /api/bridge/benchmark as guest");
+        assert_eq!(
+            guest_run_resp.status(),
+            StatusCode::FORBIDDEN,
+            "{role} guest POST /api/bridge/benchmark must return 403 Forbidden"
+        );
+    }
+
+    let master_run_resp = apply_master(client.post(format!("{base}/api/bridge/benchmark")))
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("POST /api/bridge/benchmark as Master");
+    assert_eq!(
+        master_run_resp.status(),
+        StatusCode::OK,
+        "Master POST /api/bridge/benchmark must return 200 OK"
+    );
+    let master_run_json: Value = master_run_resp
+        .json()
+        .await
+        .expect("parse Master POST /api/bridge/benchmark JSON");
+    assert_eq!(
+        master_run_json["ok"],
+        Value::Bool(true),
+        "expected ok == true: {master_run_json}"
+    );
+    let architectures = master_run_json["report"]["architectures"]
+        .as_array()
+        .expect("POST /api/bridge/benchmark must return report.architectures array");
+    assert_eq!(
+        architectures.len(),
+        6,
+        "expected 6 benchmark architectures, got {}: {master_run_json}",
+        architectures.len()
+    );
+    let winner = master_run_json["report"]["winner"]
+        .as_str()
+        .expect("POST /api/bridge/benchmark must return report.winner string");
+    assert!(
+        !winner.trim().is_empty(),
+        "expected non-empty report.winner: {master_run_json}"
+    );
+    let benchmark_id = master_run_json["report"]["benchmark_id"]
+        .as_str()
+        .expect("POST /api/bridge/benchmark must return report.benchmark_id string");
+    assert!(
+        !benchmark_id.trim().is_empty(),
+        "expected non-empty report.benchmark_id: {master_run_json}"
+    );
+
+    // 5. GET /api/bridge/benchmark/latest:
+    //    - Both Master and ReadOnly guest get 200 OK with has_report == true and valid report.benchmark_id.
+    let master_latest_resp = apply_master(client.get(format!("{base}/api/bridge/benchmark/latest")))
+        .send()
+        .await
+        .expect("GET /api/bridge/benchmark/latest as Master");
+    assert_eq!(
+        master_latest_resp.status(),
+        StatusCode::OK,
+        "Master GET /api/bridge/benchmark/latest must return 200 OK"
+    );
+    let master_latest_json: Value = master_latest_resp
+        .json()
+        .await
+        .expect("parse Master GET /api/bridge/benchmark/latest JSON");
+    assert_eq!(master_latest_json["ok"], Value::Bool(true));
+    assert_eq!(
+        master_latest_json["has_report"],
+        Value::Bool(true),
+        "Master GET /api/bridge/benchmark/latest expected has_report == true: {master_latest_json}"
+    );
+    assert_eq!(
+        master_latest_json["report"]["benchmark_id"].as_str(),
+        Some(benchmark_id),
+        "Master GET /api/bridge/benchmark/latest benchmark_id mismatch: {master_latest_json}"
+    );
+
+    let ro_latest_resp = client
+        .get(format!("{base}/api/bridge/benchmark/latest"))
+        .header("Authorization", &ro_bearer)
+        .send()
+        .await
+        .expect("GET /api/bridge/benchmark/latest as ReadOnly guest");
+    assert_eq!(
+        ro_latest_resp.status(),
+        StatusCode::OK,
+        "ReadOnly guest GET /api/bridge/benchmark/latest must return 200 OK"
+    );
+    let ro_latest_json: Value = ro_latest_resp
+        .json()
+        .await
+        .expect("parse ReadOnly guest GET /api/bridge/benchmark/latest JSON");
+    assert_eq!(ro_latest_json["ok"], Value::Bool(true));
+    assert_eq!(
+        ro_latest_json["has_report"],
+        Value::Bool(true),
+        "ReadOnly guest GET /api/bridge/benchmark/latest expected has_report == true: {ro_latest_json}"
+    );
+    assert_eq!(
+        ro_latest_json["report"]["benchmark_id"].as_str(),
+        Some(benchmark_id),
+        "ReadOnly guest GET /api/bridge/benchmark/latest benchmark_id mismatch: {ro_latest_json}"
+    );
 
     server_task.abort();
 }

@@ -949,6 +949,27 @@ pub enum BridgeCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Run or inspect the reproducible 6-architecture Beyond-Paper RAG benchmark suite
+    Benchmark {
+        /// Benchmark action: run or latest
+        #[arg(long, default_value = "run")]
+        action: String,
+        /// Top-k retrieval cutoff per benchmark query (clamped to 1..=20)
+        #[arg(long, default_value_t = 5)]
+        top_k: usize,
+        /// Skip persisting the benchmark report to disk
+        #[arg(long)]
+        no_save: bool,
+        /// Include per-case evaluation breakdown in the benchmark report
+        #[arg(long)]
+        details: bool,
+        /// Print only the Markdown leaderboard table
+        #[arg(long)]
+        markdown: bool,
+        /// Emit result as JSON
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -3854,6 +3875,91 @@ pub fn run_bridge_command(paths: &StorePaths, cmd: BridgeCommand) -> Result<()> 
                 }
                 other => {
                     bail!("unknown flywheel action '{other}'; expected one of: run, mine, ledger")
+                }
+            }
+        }
+        BridgeCommand::Benchmark {
+            action,
+            top_k,
+            no_save,
+            details,
+            markdown,
+            json,
+        } => {
+            let normalized_action = action.trim().to_ascii_lowercase();
+            match normalized_action.as_str() {
+                "run" => {
+                    let cfg = crate::bridge::benchmark::BenchmarkConfig {
+                        top_k: top_k.clamp(1, 20),
+                        save_report: !no_save,
+                        include_case_details: details,
+                    };
+                    let report = crate::bridge::benchmark::run_beyond_paper_benchmark(paths, cfg)?;
+                    if json {
+                        print_json(&report)
+                    } else if markdown {
+                        println!("{}", report.markdown_leaderboard);
+                        Ok(())
+                    } else {
+                        println!(
+                            "Beyond-Paper RAG Benchmark [{}] (ผลการทดสอบ 6 สถาปัตยกรรม): winner={} | cases={} | architectures={}",
+                            report.benchmark_id,
+                            report.winner,
+                            report.total_cases,
+                            report.architectures.len()
+                        );
+                        println!(
+                            "PanyaForge Gains (ส่วนต่างคะแนน): vs BM25={:+.3}, vs Hybrid={:+.3}, vs GraphRAG={:+.3}",
+                            report.panyaforge_vs_bm25_gain,
+                            report.panyaforge_vs_hybrid_gain,
+                            report.panyaforge_vs_graphrag_gain
+                        );
+                        println!("{}", report.markdown_leaderboard);
+                        Ok(())
+                    }
+                }
+                "latest" => {
+                    let report = crate::bridge::benchmark::load_latest_benchmark(paths)?;
+                    if json {
+                        print_json(&json!({
+                            "has_report": report.is_some(),
+                            "report": report,
+                        }))
+                    } else if markdown {
+                        match report {
+                            Some(report) => println!("{}", report.markdown_leaderboard),
+                            None => println!(
+                                "No saved benchmark report found (ยังไม่มีรายงาน benchmark ที่บันทึกไว้). Run `panyaforge bridge benchmark --action run` first."
+                            ),
+                        }
+                        Ok(())
+                    } else {
+                        match report {
+                            Some(report) => {
+                                println!(
+                                    "Latest Beyond-Paper RAG Benchmark [{}] (ผลการทดสอบล่าสุด): winner={} | cases={} | architectures={}",
+                                    report.benchmark_id,
+                                    report.winner,
+                                    report.total_cases,
+                                    report.architectures.len()
+                                );
+                                println!(
+                                    "PanyaForge Gains (ส่วนต่างคะแนน): vs BM25={:+.3}, vs Hybrid={:+.3}, vs GraphRAG={:+.3}",
+                                    report.panyaforge_vs_bm25_gain,
+                                    report.panyaforge_vs_hybrid_gain,
+                                    report.panyaforge_vs_graphrag_gain
+                                );
+                                println!("{}", report.markdown_leaderboard);
+                            }
+                            None => println!(
+                                "No saved benchmark report found (ยังไม่มีรายงาน benchmark ที่บันทึกไว้). Run `panyaforge bridge benchmark --action run` first."
+                            ),
+                        }
+                        Ok(())
+                    }
+                }
+                other => {
+                    bail!("unknown benchmark action '{other}'; expected one of: run, latest")
                 }
             }
         }
@@ -10144,6 +10250,218 @@ mod tests {
                 max_eval_cases: 16,
                 dry_run: false,
                 limit: 20,
+                json: false,
+            },
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn test_bridge_benchmark_command_parse_and_execute() {
+        TestCli::command().debug_assert();
+
+        let parsed_defaults =
+            TestCli::try_parse_from(["panyaforge", "bridge", "benchmark"]).unwrap();
+        match parsed_defaults.cmd {
+            TestRoot::Bridge {
+                cmd:
+                    BridgeCommand::Benchmark {
+                        action,
+                        top_k,
+                        no_save,
+                        details,
+                        markdown,
+                        json,
+                    },
+            } => {
+                assert_eq!(action, "run");
+                assert_eq!(top_k, 5);
+                assert!(!no_save);
+                assert!(!details);
+                assert!(!markdown);
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed bridge benchmark defaults: {other:?}"),
+        }
+
+        let parsed_latest = TestCli::try_parse_from([
+            "panyaforge",
+            "bridge",
+            "benchmark",
+            "--action",
+            "latest",
+            "--top-k",
+            "10",
+            "--no-save",
+            "--details",
+            "--markdown",
+            "--json",
+        ])
+        .unwrap();
+        match parsed_latest.cmd {
+            TestRoot::Bridge {
+                cmd:
+                    BridgeCommand::Benchmark {
+                        action,
+                        top_k,
+                        no_save,
+                        details,
+                        markdown,
+                        json,
+                    },
+            } => {
+                assert_eq!(action, "latest");
+                assert_eq!(top_k, 10);
+                assert!(no_save);
+                assert!(details);
+                assert!(markdown);
+                assert!(json);
+            }
+            other => panic!("unexpected parsed bridge benchmark latest: {other:?}"),
+        }
+
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+
+        // `latest` before any run succeeds in summary, markdown, and JSON modes.
+        run_bridge_command(
+            &paths,
+            BridgeCommand::Benchmark {
+                action: "latest".to_string(),
+                top_k: 5,
+                no_save: false,
+                details: false,
+                markdown: false,
+                json: false,
+            },
+        )
+        .unwrap();
+        run_bridge_command(
+            &paths,
+            BridgeCommand::Benchmark {
+                action: "latest".to_string(),
+                top_k: 5,
+                no_save: false,
+                details: false,
+                markdown: true,
+                json: false,
+            },
+        )
+        .unwrap();
+        run_bridge_command(
+            &paths,
+            BridgeCommand::Benchmark {
+                action: "latest".to_string(),
+                top_k: 5,
+                no_save: false,
+                details: false,
+                markdown: false,
+                json: true,
+            },
+        )
+        .unwrap();
+        assert!(crate::bridge::benchmark::load_latest_benchmark(&paths)
+            .unwrap()
+            .is_none());
+
+        // `run` with `--no-save` executes cleanly without persisting a report.
+        run_bridge_command(
+            &paths,
+            BridgeCommand::Benchmark {
+                action: "run".to_string(),
+                top_k: 5,
+                no_save: true,
+                details: false,
+                markdown: true,
+                json: false,
+            },
+        )
+        .unwrap();
+        assert!(crate::bridge::benchmark::load_latest_benchmark(&paths)
+            .unwrap()
+            .is_none());
+
+        // `run` saving report executes in summary and JSON modes (including top_k clamping).
+        run_bridge_command(
+            &paths,
+            BridgeCommand::Benchmark {
+                action: "run".to_string(),
+                top_k: 5,
+                no_save: false,
+                details: true,
+                markdown: false,
+                json: false,
+            },
+        )
+        .unwrap();
+        run_bridge_command(
+            &paths,
+            BridgeCommand::Benchmark {
+                action: "run".to_string(),
+                top_k: 0,
+                no_save: true,
+                details: false,
+                markdown: false,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        let saved = crate::bridge::benchmark::load_latest_benchmark(&paths)
+            .unwrap()
+            .expect("expected saved benchmark report");
+        assert!(!saved.benchmark_id.is_empty());
+        assert!(!saved.winner.is_empty());
+        assert!(saved.total_cases > 0);
+        assert!(!saved.markdown_leaderboard.is_empty());
+
+        // `latest` after a saved run succeeds in summary, markdown, and JSON modes.
+        run_bridge_command(
+            &paths,
+            BridgeCommand::Benchmark {
+                action: "latest".to_string(),
+                top_k: 5,
+                no_save: false,
+                details: false,
+                markdown: false,
+                json: false,
+            },
+        )
+        .unwrap();
+        run_bridge_command(
+            &paths,
+            BridgeCommand::Benchmark {
+                action: "latest".to_string(),
+                top_k: 5,
+                no_save: false,
+                details: false,
+                markdown: true,
+                json: false,
+            },
+        )
+        .unwrap();
+        run_bridge_command(
+            &paths,
+            BridgeCommand::Benchmark {
+                action: "latest".to_string(),
+                top_k: 5,
+                no_save: false,
+                details: false,
+                markdown: false,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        // Unknown benchmark action fails.
+        assert!(run_bridge_command(
+            &paths,
+            BridgeCommand::Benchmark {
+                action: "invalid".to_string(),
+                top_k: 5,
+                no_save: false,
+                details: false,
+                markdown: false,
                 json: false,
             },
         )

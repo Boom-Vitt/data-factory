@@ -78,7 +78,7 @@ pub struct StandingRuleItem {
 }
 
 /// Complete session-start briefing returned by [`build_brain_start`].
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct BrainStartBriefing {
     pub scope: String,
     pub standing_rules: Vec<StandingRuleItem>,
@@ -93,6 +93,10 @@ pub struct BrainStartBriefing {
     pub flywheel_cycles: usize,
     #[serde(default)]
     pub flywheel_hint: Option<String>,
+    #[serde(default)]
+    pub latest_benchmark_winner: Option<String>,
+    #[serde(default)]
+    pub latest_benchmark_score: Option<f64>,
     pub instructions: String,
     pub rendered_markdown: String,
 }
@@ -102,6 +106,17 @@ pub fn build_brain_start(
     paths: &StorePaths,
     req: &BrainStartRequest,
 ) -> Result<BrainStartBriefing> {
+    build_brain_start_with_benchmark(paths, req, crate::bridge::benchmark::benchmark_status)
+}
+
+fn build_brain_start_with_benchmark<F>(
+    paths: &StorePaths,
+    req: &BrainStartRequest,
+    benchmark_status_fn: F,
+) -> Result<BrainStartBriefing>
+where
+    F: FnOnce(&StorePaths) -> Option<(String, f64, f64)>,
+{
     let requested_scope = normalize_opt_str(req.scope.as_deref());
     let allowed_scopes = req.allowed_scopes.as_ref().map(|scopes| {
         scopes
@@ -212,6 +227,18 @@ pub fn build_brain_start(
         allowed_scopes.as_deref(),
     )
     .map_or(0, |entries| entries.len());
+    let fail_closed = allowed_scopes.as_deref().is_some_and(<[String]>::is_empty);
+    let (latest_benchmark_winner, latest_benchmark_score) = if fail_closed {
+        (None, None)
+    } else {
+        match benchmark_status_fn(paths) {
+            Some((winner, panyaforge_overall, _gain_vs_hybrid)) => (
+                Some(winner),
+                panyaforge_overall.is_finite().then_some(panyaforge_overall),
+            ),
+            None => (None, None),
+        }
+    };
     let use_thai = should_render_thai(req);
     let flywheel_hint = (pending_feedback_events > 0)
         .then(|| format_flywheel_hint(pending_feedback_events, flywheel_cycles, use_thai));
@@ -249,6 +276,8 @@ pub fn build_brain_start(
         pending_feedback_events,
         flywheel_cycles,
         flywheel_hint,
+        latest_benchmark_winner,
+        latest_benchmark_score,
         instructions,
         rendered_markdown,
     })
@@ -2370,6 +2399,8 @@ mod tests {
             pending_feedback_events: 0,
             flywheel_cycles: 0,
             flywheel_hint: None,
+            latest_benchmark_winner: None,
+            latest_benchmark_score: None,
             instructions: String::new(),
             rendered_markdown: String::new(),
         };
@@ -2443,6 +2474,8 @@ mod tests {
             pending_feedback_events: 0,
             flywheel_cycles: 0,
             flywheel_hint: None,
+            latest_benchmark_winner: None,
+            latest_benchmark_score: None,
             instructions: String::new(),
             rendered_markdown: String::new(),
         };
@@ -3235,5 +3268,95 @@ mod tests {
         assert_eq!(decoded.pending_feedback_events, 0);
         assert_eq!(decoded.flywheel_cycles, 0);
         assert!(decoded.flywheel_hint.is_none());
+        assert!(decoded.latest_benchmark_winner.is_none());
+        assert!(decoded.latest_benchmark_score.is_none());
+    }
+
+    #[test]
+    fn test_brain_start_benchmark_fields_backward_compat_and_population() {
+        let dir = tempdir().expect("tempdir");
+        let paths = test_paths(&dir);
+
+        // 1. Legacy payload without benchmark fields deserializes cleanly with None defaults.
+        let legacy_json = serde_json::json!({
+            "scope": "default",
+            "standing_rules": [],
+            "top_lesson": null,
+            "recent_bug_fixes": [],
+            "pending_drafts_count": 0,
+            "instructions": "",
+            "rendered_markdown": ""
+        });
+        let decoded: BrainStartBriefing =
+            serde_json::from_value(legacy_json).expect("deserialize legacy BrainStartBriefing");
+        assert!(decoded.latest_benchmark_winner.is_none());
+        assert!(decoded.latest_benchmark_score.is_none());
+
+        // 2. Missing benchmark report leaves both fields None via build_brain_start.
+        let missing = build_brain_start(&paths, &BrainStartRequest::default())
+            .expect("build briefing with missing benchmark report");
+        assert!(missing.latest_benchmark_winner.is_none());
+        assert!(missing.latest_benchmark_score.is_none());
+
+        // 3. Existing benchmark report populates winner and score when unscoped or non-empty scope.
+        let populated = build_brain_start_with_benchmark(
+            &paths,
+            &BrainStartRequest::default(),
+            |_| Some(("panyaforge_full".to_string(), 0.91, 0.14)),
+        )
+        .expect("build briefing with benchmark report");
+        assert_eq!(
+            populated.latest_benchmark_winner.as_deref(),
+            Some("panyaforge_full")
+        );
+        assert!(populated
+            .latest_benchmark_score
+            .is_some_and(|score| (score - 0.91).abs() < 1e-9));
+
+        // Round-trip populated briefing through serde_json.
+        let serialized = serde_json::to_value(&populated).expect("serialize briefing");
+        let round_trip: BrainStartBriefing =
+            serde_json::from_value(serialized).expect("deserialize populated briefing");
+        assert_eq!(
+            round_trip.latest_benchmark_winner.as_deref(),
+            Some("panyaforge_full")
+        );
+        assert!(round_trip
+            .latest_benchmark_score
+            .is_some_and(|score| (score - 0.91).abs() < 1e-9));
+
+        // Non-empty allowed_scopes also receives benchmark summary.
+        let scoped = build_brain_start_with_benchmark(
+            &paths,
+            &BrainStartRequest {
+                scope: Some("ops".to_string()),
+                allowed_scopes: Some(vec!["ops".to_string()]),
+                ..Default::default()
+            },
+            |_| Some(("panyaforge_full".to_string(), 0.88, 0.12)),
+        )
+        .expect("build scoped briefing with benchmark report");
+        assert_eq!(
+            scoped.latest_benchmark_winner.as_deref(),
+            Some("panyaforge_full")
+        );
+        assert!(scoped
+            .latest_benchmark_score
+            .is_some_and(|score| (score - 0.88).abs() < 1e-9));
+
+        // 4. Fail-closed empty (or whitespace-only) allowed_scopes suppresses benchmark fields.
+        for empty_scopes in [Vec::new(), vec!["   ".to_string()]] {
+            let fail_closed = build_brain_start_with_benchmark(
+                &paths,
+                &BrainStartRequest {
+                    allowed_scopes: Some(empty_scopes),
+                    ..Default::default()
+                },
+                |_| Some(("panyaforge_full".to_string(), 0.91, 0.14)),
+            )
+            .expect("build fail-closed briefing");
+            assert!(fail_closed.latest_benchmark_winner.is_none());
+            assert!(fail_closed.latest_benchmark_score.is_none());
+        }
     }
 }

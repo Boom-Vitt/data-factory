@@ -1347,7 +1347,7 @@ fn e2e_cli_mcp_config_and_doctor_second_brain_diagnostics() {
         );
     }
 
-    // 2. doctor --json (must report second_brain diagnostics and mcp_capabilities: tools >= 56, resources >= 21, prompts >= 14)
+    // 2. doctor --json (must report second_brain diagnostics and mcp_capabilities: tools >= 57, resources >= 22, prompts >= 15)
     let doctor_out = run_ok(&store, &["doctor", "--json"]);
     let doctor_json: Value =
         serde_json::from_str(&stdout_str(&doctor_out)).expect("doctor --json must be valid JSON");
@@ -1391,24 +1391,24 @@ fn e2e_cli_mcp_config_and_doctor_second_brain_diagnostics() {
         .and_then(Value::as_u64)
         .expect("doctor --json mcp_capabilities.tools missing");
     assert!(
-        tools_count >= 56,
-        "doctor --json expected mcp_capabilities.tools >= 56, got {tools_count}"
+        tools_count >= 57,
+        "doctor --json expected mcp_capabilities.tools >= 57, got {tools_count}"
     );
     let resources_count = mcp_caps
         .get("resources")
         .and_then(Value::as_u64)
         .expect("doctor --json mcp_capabilities.resources missing");
     assert!(
-        resources_count >= 21,
-        "doctor --json expected mcp_capabilities.resources >= 21, got {resources_count}: {doctor_json}"
+        resources_count >= 22,
+        "doctor --json expected mcp_capabilities.resources >= 22, got {resources_count}: {doctor_json}"
     );
     let prompts_count = mcp_caps
         .get("prompts")
         .and_then(Value::as_u64)
         .expect("doctor --json mcp_capabilities.prompts missing");
     assert!(
-        prompts_count >= 14,
-        "doctor --json expected mcp_capabilities.prompts >= 14, got {prompts_count}: {doctor_json}"
+        prompts_count >= 15,
+        "doctor --json expected mcp_capabilities.prompts >= 15, got {prompts_count}: {doctor_json}"
     );
     assert_eq!(
         mcp_caps.get("http_endpoint").and_then(Value::as_str),
@@ -2768,5 +2768,99 @@ fn e2e_cli_phase29_bridge_feedback_and_flywheel() {
             .iter()
             .any(|entry| entry.get("cycle_id").and_then(Value::as_str) == Some(cycle_id)),
         "bridge flywheel --action ledger --json expected entry with cycle_id '{cycle_id}': {ledger_json}"
+    );
+}
+
+#[test]
+fn e2e_cli_phase30_bridge_benchmark() {
+    let dir = tempdir().expect("create tempdir");
+    let store = dir.path().join("store");
+
+    // 1. Run the 6-architecture Beyond-Paper benchmark on an isolated store.
+    let run_out = run_ok(
+        &store,
+        &["bridge", "benchmark", "--action", "run", "--json"],
+    );
+    let run_json: Value = serde_json::from_str(&stdout_str(&run_out))
+        .expect("bridge benchmark --action run --json must be valid JSON");
+    let run_root = run_json.get("report").unwrap_or(&run_json);
+
+    let benchmark_id = run_root
+        .get("benchmark_id")
+        .or_else(|| run_json.get("benchmark_id"))
+        .and_then(Value::as_str)
+        .expect("bridge benchmark --action run --json missing 'benchmark_id' string");
+    assert!(
+        !benchmark_id.is_empty(),
+        "bridge benchmark --action run --json expected non-empty benchmark_id: {run_json}"
+    );
+
+    let architectures = run_root
+        .get("architectures")
+        .and_then(Value::as_array)
+        .expect("bridge benchmark --action run --json missing 'architectures' array");
+    assert_eq!(
+        architectures.len(),
+        6,
+        "bridge benchmark --action run --json expected 6 architectures: {run_json}"
+    );
+
+    let total_cases = run_root
+        .get("total_cases")
+        .and_then(Value::as_u64)
+        .expect("bridge benchmark --action run --json missing numeric 'total_cases'");
+    assert!(
+        total_cases >= 16,
+        "bridge benchmark --action run --json expected total_cases >= 16, got {total_cases}: {run_json}"
+    );
+
+    let winner = run_root
+        .get("winner")
+        .and_then(Value::as_str)
+        .expect("bridge benchmark --action run --json missing 'winner' string");
+    assert!(
+        !winner.is_empty(),
+        "bridge benchmark --action run --json expected non-empty 'winner': {run_json}"
+    );
+
+    // 2. Fetch the latest persisted benchmark report as JSON and confirm matching benchmark_id.
+    let latest_out = run_ok(
+        &store,
+        &["bridge", "benchmark", "--action", "latest", "--json"],
+    );
+    let latest_json: Value = serde_json::from_str(&stdout_str(&latest_out))
+        .expect("bridge benchmark --action latest --json must be valid JSON");
+    assert_eq!(
+        latest_json.get("has_report").and_then(Value::as_bool),
+        Some(true),
+        "bridge benchmark --action latest --json expected has_report == true: {latest_json}"
+    );
+    let latest_benchmark_id = latest_json
+        .get("benchmark_id")
+        .or_else(|| {
+            latest_json
+                .get("report")
+                .and_then(|report| report.get("benchmark_id"))
+        })
+        .and_then(Value::as_str)
+        .expect("bridge benchmark --action latest --json missing 'benchmark_id' string");
+    assert_eq!(
+        latest_benchmark_id, benchmark_id,
+        "bridge benchmark --action latest --json expected matching benchmark_id: {latest_json}"
+    );
+
+    // 3. Render the latest benchmark report as Markdown and verify table rows and PanyaForge entry.
+    let md_out = run_ok(
+        &store,
+        &["bridge", "benchmark", "--action", "latest", "--markdown"],
+    );
+    let md_text = stdout_str(&md_out);
+    assert!(
+        md_text.contains('|'),
+        "bridge benchmark --action latest --markdown expected Markdown table rows with '|': {md_text}"
+    );
+    assert!(
+        md_text.contains("panyaforge_full_stack") || md_text.contains("PanyaForge"),
+        "bridge benchmark --action latest --markdown expected 'panyaforge_full_stack' or 'PanyaForge': {md_text}"
     );
 }
