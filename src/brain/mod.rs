@@ -230,6 +230,15 @@ pub fn brain_overview_extended(
     Ok(overview.with_governance(governance))
 }
 
+/// Returns `(level1_count, level2_count)` from the persisted hierarchical RAPTOR
+/// summary pyramid (`rag/raptor_tree.json`), returning `(0, 0)` cleanly if absent.
+pub fn raptor_summary_counts(paths: &StorePaths) -> (usize, usize) {
+    match crate::rag::raptor::load_raptor_tree(paths) {
+        Ok(Some(tree)) => (tree.level1_count, tree.level2_count),
+        _ => (0, 0),
+    }
+}
+
 /// One-call end-to-end Second Brain refresh: ingest -> Hybrid RAG index ->
 /// Knowledge Graph / GraphRAG build -> overview snapshot.
 pub fn sync_second_brain(paths: &StorePaths, cfg: &BrainIngestConfig) -> Result<serde_json::Value> {
@@ -2135,5 +2144,24 @@ mod tests {
         let empty_guest = brain_overview_extended(&paths, Some(empty_scopes)).unwrap();
         assert_eq!(empty_guest.overview.memories_count, 0);
         assert_eq!(empty_guest.governance, BrainOverviewGovernance::default());
+    }
+
+    #[test]
+    fn test_raptor_summary_counts_missing_and_populated() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        paths.ensure_dirs().unwrap();
+
+        // Missing persisted RAPTOR tree returns (0, 0) cleanly.
+        assert_eq!(raptor_summary_counts(&paths), (0, 0));
+
+        // Persisted RAPTOR tree returns its stored (level1_count, level2_count).
+        let tree = crate::rag::raptor::RaptorTree {
+            level1_count: 3,
+            level2_count: 1,
+            ..Default::default()
+        };
+        crate::rag::raptor::save_raptor_tree(&paths, &tree).unwrap();
+        assert_eq!(raptor_summary_counts(&paths), (3, 1));
     }
 }

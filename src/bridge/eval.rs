@@ -18,7 +18,7 @@ use crate::graphrag::extractor::extract_query_entities;
 use crate::graphrag::search::query_graph_scoped;
 use crate::graphrag::{load_or_build_graph, query_graphrag};
 use crate::rag::bm25::Bm25Index;
-use crate::rag::query_rag;
+use crate::rag::{query_rag, query_rag_agentic_scoped, AgenticRagRequest};
 use crate::rag::retriever::{chunk_allowed_in_scopes, retrieve_scoped};
 use crate::rag::tokenizer::tokenize;
 use crate::rag::vector::VectorIndex;
@@ -163,15 +163,11 @@ fn sanitize_eval_report(report: &mut RagEvalReport) {
     }
 }
 
-fn evaluate_rag_cases_report(
-    paths: &StorePaths,
-    cases: &[RagEvalCase],
+fn aggregate_eval_report(
     mode: RetrievalMode,
-    top_k: usize,
-) -> Result<RagEvalReport> {
-    let effective_k = sanitize_top_k(top_k);
-    let mut scores = Vec::with_capacity(cases.len());
-
+    effective_k: usize,
+    scores: Vec<RagEvalCaseScore>,
+) -> RagEvalReport {
     let mut sum_recall = 0.0;
     let mut sum_precision = 0.0;
     let mut sum_mrr = 0.0;
@@ -181,11 +177,7 @@ fn evaluate_rag_cases_report(
     let mut sum_citation = 0.0;
     let mut sum_entity_cov = 0.0;
 
-    for case in cases {
-        let evidence = retrieve_for_case(paths, &case.query, mode, effective_k)?;
-        let query_entities = extract_query_entities(&case.query);
-        let score = score_case_retrieval(case, &evidence, &query_entities, effective_k);
-
+    for score in &scores {
         sum_recall += score.recall_at_k;
         sum_precision += score.precision_at_k;
         sum_mrr += score.mrr;
@@ -194,8 +186,6 @@ fn evaluate_rag_cases_report(
         sum_relevance += score.answer_relevance;
         sum_citation += score.citation_accuracy;
         sum_entity_cov += score.graph_entity_coverage;
-
-        scores.push(score);
     }
 
     let total_cases = scores.len();
@@ -207,7 +197,7 @@ fn evaluate_rag_cases_report(
         }
     };
 
-    Ok(RagEvalReport {
+    RagEvalReport {
         mode,
         top_k: effective_k,
         total_cases,
@@ -221,7 +211,30 @@ fn evaluate_rag_cases_report(
         mean_graph_entity_coverage: mean(sum_entity_cov),
         cases: scores,
         evaluated_at: Utc::now().to_rfc3339(),
-    })
+    }
+}
+
+fn evaluate_rag_cases_report(
+    paths: &StorePaths,
+    cases: &[RagEvalCase],
+    mode: RetrievalMode,
+    top_k: usize,
+) -> Result<RagEvalReport> {
+    let effective_k = sanitize_top_k(top_k);
+    let mut scores = Vec::with_capacity(cases.len());
+
+    for case in cases {
+        let evidence = retrieve_for_case(paths, &case.query, mode, effective_k)?;
+        let query_entities = extract_query_entities(&case.query);
+        scores.push(score_case_retrieval(
+            case,
+            &evidence,
+            &query_entities,
+            effective_k,
+        ));
+    }
+
+    Ok(aggregate_eval_report(mode, effective_k, scores))
 }
 
 struct ScopedEvalContext<'a> {
@@ -295,56 +308,89 @@ pub fn evaluate_rag_cases_scoped(
     };
 
     let mut scores = Vec::with_capacity(cases.len());
-    let mut sum_recall = 0.0;
-    let mut sum_precision = 0.0;
-    let mut sum_mrr = 0.0;
-    let mut sum_ndcg = 0.0;
-    let mut sum_faithfulness = 0.0;
-    let mut sum_relevance = 0.0;
-    let mut sum_citation = 0.0;
-    let mut sum_entity_cov = 0.0;
 
     for case in cases {
         let evidence = retrieve_for_case_scoped(&ctx, &case.query, mode, effective_k)?;
         let query_entities = extract_query_entities(&case.query);
-        let score = score_case_retrieval(case, &evidence, &query_entities, effective_k);
-
-        sum_recall += score.recall_at_k;
-        sum_precision += score.precision_at_k;
-        sum_mrr += score.mrr;
-        sum_ndcg += score.ndcg_at_k;
-        sum_faithfulness += score.faithfulness;
-        sum_relevance += score.answer_relevance;
-        sum_citation += score.citation_accuracy;
-        sum_entity_cov += score.graph_entity_coverage;
-
-        scores.push(score);
+        scores.push(score_case_retrieval(
+            case,
+            &evidence,
+            &query_entities,
+            effective_k,
+        ));
     }
 
-    let total_cases = scores.len();
-    let mean = |sum: f64| {
-        if total_cases == 0 {
-            0.0
-        } else {
-            clamp_unit(sum / total_cases as f64)
-        }
-    };
+    Ok(aggregate_eval_report(mode, effective_k, scores))
+}
 
-    Ok(RagEvalReport {
-        mode,
-        top_k: effective_k,
-        total_cases,
-        mean_recall_at_k: mean(sum_recall),
-        mean_precision_at_k: mean(sum_precision),
-        mean_mrr: mean(sum_mrr),
-        mean_ndcg_at_k: mean(sum_ndcg),
-        mean_faithfulness: mean(sum_faithfulness),
-        mean_answer_relevance: mean(sum_relevance),
-        mean_citation_accuracy: mean(sum_citation),
-        mean_graph_entity_coverage: mean(sum_entity_cov),
-        cases: scores,
-        evaluated_at: Utc::now().to_rfc3339(),
-    })
+/// Evaluates `cases` using PanyaForge's Beyond-Paper Agentic Multi-Hop Planner
+/// and ColBERT-style MaxSim Reranker (with optional RAPTOR summaries) under strict
+/// fail-closed guest scope narrowing, returning standard bounded `[0.0, 1.0]`
+/// RAGAS retrieval & grounding metrics for direct comparison against baseline modes.
+pub fn evaluate_agentic_reranked_mode(
+    paths: &StorePaths,
+    cases: &[RagEvalCase],
+    top_k: usize,
+    allowed_scopes: Option<&[String]>,
+) -> Result<RagEvalReport> {
+    let effective_k = sanitize_top_k(top_k);
+    let fail_closed = allowed_scopes
+        .is_some_and(|scopes| scopes.iter().all(|scope| scope.trim().is_empty()));
+
+    let mut scores = Vec::with_capacity(cases.len());
+
+    for case in cases {
+        let evidence = if fail_closed {
+            RetrievedEvidence {
+                hits: Vec::new(),
+                packed_context: PackedContext::default(),
+                matched_entities: Vec::new(),
+                matched_communities: Vec::new(),
+                claims: Vec::new(),
+                synthesis_text: None,
+            }
+        } else {
+            let req = AgenticRagRequest {
+                query: case.query.clone(),
+                top_k: effective_k,
+                max_hops: 2,
+                namespace: None,
+                max_context_tokens: 2048,
+                use_maxsim_rerank: true,
+                use_raptor_context: true,
+            };
+            let mut resp = query_rag_agentic_scoped(paths, &req, allowed_scopes)
+                .context("Agentic reranked RAG query failed during evaluation")?;
+            resp.hits.truncate(effective_k);
+            let synthesis_text = if resp.raptor_summaries.is_empty() {
+                None
+            } else {
+                Some(resp.raptor_summaries.join("\n"))
+            };
+            RetrievedEvidence {
+                hits: resp.hits,
+                packed_context: resp.packed_context,
+                matched_entities: Vec::new(),
+                matched_communities: Vec::new(),
+                claims: Vec::new(),
+                synthesis_text,
+            }
+        };
+
+        let query_entities = extract_query_entities(&case.query);
+        scores.push(score_case_retrieval(
+            case,
+            &evidence,
+            &query_entities,
+            effective_k,
+        ));
+    }
+
+    Ok(aggregate_eval_report(
+        RetrievalMode::Hybrid,
+        effective_k,
+        scores,
+    ))
 }
 
 /// Evaluates `cases` against the Second Brain using the specified [`RetrievalMode`]
@@ -3444,5 +3490,235 @@ mod tests {
             assert!(empty_cases_report.cases.is_empty());
             assert_finite_unit_metrics(&empty_cases_report);
         }
+    }
+
+    #[test]
+    fn test_evaluate_agentic_reranked_mode_scores_multihop_cases() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        paths.ensure_dirs().unwrap();
+
+        let notes_dir = dir.path().join("notes");
+        fs::create_dir_all(&notes_dir).unwrap();
+
+        fs::write(
+            notes_dir.join("hop1_orion.md"),
+            "# Project Orion Architecture\n\nProject Orion delegates all vector indexing to SolsticeEngine. SolsticeEngine coordinates multi-hop shard routing across local knowledge vaults.\n",
+        )
+        .unwrap();
+        fs::write(
+            notes_dir.join("hop2_solstice.md"),
+            "# SolsticeEngine Internals\n\nSolsticeEngine uses DeterministicMaxSim scoring over QuantizedTokenVectors to rank multi-hop passages with sub-millisecond latency.\n",
+        )
+        .unwrap();
+        fs::write(
+            notes_dir.join("distractor_recipes.md"),
+            "# Thai Basil Stir Fry\n\nPad Kra Pao uses holy basil, garlic, bird-eye chili, and jasmine rice served with a crispy fried egg.\n",
+        )
+        .unwrap();
+
+        crate::brain::ingest::ingest_single_path(&paths, &notes_dir, "default", false).unwrap();
+
+        let all_chunks = load_chunks(&paths).unwrap();
+        let hop1_doc_id = all_chunks
+            .iter()
+            .find(|c| c.text.contains("Project Orion"))
+            .expect("hop1 chunk ingested")
+            .doc_id
+            .clone();
+        let hop2_doc_id = all_chunks
+            .iter()
+            .find(|c| c.text.contains("DeterministicMaxSim"))
+            .expect("hop2 chunk ingested")
+            .doc_id
+            .clone();
+        assert_ne!(hop1_doc_id, hop2_doc_id);
+
+        let cases = [
+            RagEvalCase {
+                query: "How does Project Orion score passages with DeterministicMaxSim?".to_string(),
+                expected_doc_ids: vec![hop1_doc_id, hop2_doc_id.clone()],
+                expected_keywords: vec![
+                    "solsticeengine".to_string(),
+                    "deterministicmaxsim".to_string(),
+                ],
+                reference_answer: Some(
+                    "Project Orion delegates vector indexing to SolsticeEngine, which uses DeterministicMaxSim scoring over QuantizedTokenVectors."
+                        .to_string(),
+                ),
+                candidate_answer: None,
+            },
+            RagEvalCase {
+                query: "SolsticeEngine DeterministicMaxSim QuantizedTokenVectors".to_string(),
+                expected_doc_ids: vec![hop2_doc_id],
+                expected_keywords: vec![
+                    "solsticeengine".to_string(),
+                    "deterministicmaxsim".to_string(),
+                ],
+                reference_answer: Some(
+                    "SolsticeEngine uses DeterministicMaxSim scoring over QuantizedTokenVectors."
+                        .to_string(),
+                ),
+                candidate_answer: None,
+            },
+        ];
+
+        let report = evaluate_agentic_reranked_mode(&paths, &cases, 5, None).unwrap();
+        assert_eq!(report.mode, RetrievalMode::Hybrid);
+        assert_eq!(report.top_k, 5);
+        assert_eq!(report.total_cases, 2);
+        assert_eq!(report.cases.len(), 2);
+        assert_finite_unit_metrics(&report);
+
+        assert!(
+            report.cases[0].recall_at_k >= 0.5,
+            "expected multi-hop recall >= 0.5, got {}",
+            report.cases[0].recall_at_k
+        );
+        assert!(report.cases[0].mrr > 0.0);
+        assert!(report.cases[0].ndcg_at_k > 0.0);
+        assert!(report.cases[0].faithfulness > 0.0);
+        assert!(report.cases[0].citation_accuracy > 0.0);
+
+        assert!((report.cases[1].recall_at_k - 1.0).abs() < 1e-9);
+        assert!(report.cases[1].mrr > 0.0);
+        assert!(report.cases[1].ndcg_at_k > 0.0);
+
+        assert!(report.mean_recall_at_k >= 0.75);
+        assert!(report.mean_mrr > 0.0);
+        assert!(report.mean_ndcg_at_k > 0.0);
+
+        // Edge cases: top_k == 0 clamps to 1, usize::MAX clamps to MAX_EVAL_TOP_K, empty cases stay finite 0.0.
+        let empty_zero_k = evaluate_agentic_reranked_mode(&paths, &[], 0, None).unwrap();
+        assert_eq!(empty_zero_k.mode, RetrievalMode::Hybrid);
+        assert_eq!(empty_zero_k.top_k, 1);
+        assert_eq!(empty_zero_k.total_cases, 0);
+        assert!(empty_zero_k.cases.is_empty());
+        assert_finite_unit_metrics(&empty_zero_k);
+        assert_eq!(empty_zero_k.mean_recall_at_k, 0.0);
+
+        let empty_huge_k = evaluate_agentic_reranked_mode(&paths, &[], usize::MAX, None).unwrap();
+        assert_eq!(empty_huge_k.top_k, MAX_EVAL_TOP_K);
+        assert_eq!(empty_huge_k.total_cases, 0);
+
+        // Must not overwrite global persisted evaluation artifacts.
+        assert!(!paths.evals.join(LATEST_RAG_EVAL_FILE).exists());
+    }
+
+    #[test]
+    fn test_evaluate_agentic_reranked_mode_enforces_scope_isolation() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        paths.ensure_dirs().unwrap();
+
+        let alpha_dir = dir.path().join("alpha_notes");
+        let beta_dir = dir.path().join("beta_notes");
+        fs::create_dir_all(&alpha_dir).unwrap();
+        fs::create_dir_all(&beta_dir).unwrap();
+
+        fs::write(
+            alpha_dir.join("alpha_meridian.md"),
+            "# Alpha Meridian Architecture\n\nMeridianCore uses QuantumLattice and connects to DeterministicRRF for scoped multi-hop retrieval inside the alpha workspace.\n",
+        )
+        .unwrap();
+        fs::write(
+            beta_dir.join("beta_cobalt.md"),
+            "# Beta Cobalt Vault\n\nCobaltLedger uses VelvetCipher and connects to IsolatedVault for private settlement workflows inside the beta workspace.\n",
+        )
+        .unwrap();
+
+        crate::brain::ingest::ingest_single_path(&paths, &alpha_dir, "alpha", false).unwrap();
+        crate::brain::ingest::ingest_single_path(&paths, &beta_dir, "beta", false).unwrap();
+
+        let all_chunks = load_chunks(&paths).unwrap();
+        let alpha_doc_id = all_chunks
+            .iter()
+            .find(|c| c.namespace == "alpha")
+            .expect("alpha chunk ingested")
+            .doc_id
+            .clone();
+        let beta_doc_id = all_chunks
+            .iter()
+            .find(|c| c.namespace == "beta")
+            .expect("beta chunk ingested")
+            .doc_id
+            .clone();
+
+        let alpha_case = RagEvalCase {
+            query: "MeridianCore QuantumLattice DeterministicRRF".to_string(),
+            expected_doc_ids: vec![alpha_doc_id],
+            expected_keywords: vec!["meridiancore".to_string(), "quantumlattice".to_string()],
+            reference_answer: Some(
+                "MeridianCore uses QuantumLattice and connects to DeterministicRRF.".to_string(),
+            ),
+            candidate_answer: None,
+        };
+        let beta_case = RagEvalCase {
+            query: "CobaltLedger VelvetCipher IsolatedVault".to_string(),
+            expected_doc_ids: vec![beta_doc_id],
+            expected_keywords: vec!["cobaltledger".to_string(), "velvetcipher".to_string()],
+            reference_answer: Some(
+                "CobaltLedger uses VelvetCipher and connects to IsolatedVault.".to_string(),
+            ),
+            candidate_answer: None,
+        };
+
+        let cases = [alpha_case, beta_case.clone()];
+        let alpha_scopes = ["alpha".to_string()];
+
+        let scoped =
+            evaluate_agentic_reranked_mode(&paths, &cases, 5, Some(alpha_scopes.as_slice()))
+                .unwrap();
+        assert_eq!(scoped.mode, RetrievalMode::Hybrid);
+        assert_eq!(scoped.top_k, 5);
+        assert_eq!(scoped.total_cases, 2);
+        assert_eq!(scoped.cases.len(), 2);
+        assert_finite_unit_metrics(&scoped);
+
+        // Alpha query succeeds within alpha scope.
+        assert!((scoped.cases[0].recall_at_k - 1.0).abs() < 1e-9);
+        assert!(scoped.cases[0].mrr > 0.0);
+        assert!(scoped.cases[0].ndcg_at_k > 0.0);
+
+        // Beta chunks must never leak under alpha scope.
+        assert_eq!(scoped.cases[1].recall_at_k, 0.0);
+        assert_eq!(scoped.cases[1].precision_at_k, 0.0);
+        assert_eq!(scoped.cases[1].mrr, 0.0);
+        assert_eq!(scoped.cases[1].ndcg_at_k, 0.0);
+        assert_eq!(scoped.cases[1].graph_entity_coverage, 0.0);
+
+        // Empty and whitespace-only scope lists must fail closed with 0 hits per case.
+        let empty_scopes: [String; 0] = [];
+        let blank_scopes = ["   ".to_string()];
+        for denied_scopes in [empty_scopes.as_slice(), blank_scopes.as_slice()] {
+            let denied =
+                evaluate_agentic_reranked_mode(&paths, &cases, 5, Some(denied_scopes)).unwrap();
+            assert_eq!(denied.mode, RetrievalMode::Hybrid);
+            assert_eq!(denied.top_k, 5);
+            assert_eq!(denied.total_cases, 2);
+            assert_eq!(denied.cases.len(), 2);
+            assert_finite_unit_metrics(&denied);
+
+            assert_eq!(denied.mean_recall_at_k, 0.0);
+            assert_eq!(denied.mean_precision_at_k, 0.0);
+            assert_eq!(denied.mean_mrr, 0.0);
+            assert_eq!(denied.mean_ndcg_at_k, 0.0);
+            assert_eq!(denied.mean_faithfulness, 0.0);
+            assert_eq!(denied.mean_answer_relevance, 0.0);
+            assert_eq!(denied.mean_citation_accuracy, 0.0);
+            assert_eq!(denied.mean_graph_entity_coverage, 0.0);
+        }
+
+        // Unrestricted evaluation (allowed_scopes = None) retrieves the beta document normally.
+        let unrestricted =
+            evaluate_agentic_reranked_mode(&paths, std::slice::from_ref(&beta_case), 5, None)
+                .unwrap();
+        assert_finite_unit_metrics(&unrestricted);
+        assert_eq!(unrestricted.total_cases, 1);
+        assert!((unrestricted.cases[0].recall_at_k - 1.0).abs() < 1e-9);
+        assert!(unrestricted.cases[0].mrr > 0.0);
+
+        // Scoped evaluation must not overwrite global persisted latest_rag_eval.json.
+        assert!(!paths.evals.join(LATEST_RAG_EVAL_FILE).exists());
     }
 }

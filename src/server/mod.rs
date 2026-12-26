@@ -163,9 +163,12 @@ pub async fn localhost_origin_guard(req: Request, next: Next) -> Response {
     next.run(req).await
 }
 
-const READ_ONLY_POST_PATHS: [&str; 13] = [
+const READ_ONLY_POST_PATHS: [&str; 16] = [
     "/api/rag/query",
     "/api/rag/pack",
+    "/api/rag/agentic",
+    "/api/rag/rerank",
+    "/api/rag/raptor/query",
     "/api/graph/query",
     "/api/graph/time-travel",
     "/api/brain/recall",
@@ -179,13 +182,14 @@ const READ_ONLY_POST_PATHS: [&str; 13] = [
     "/api/hf/license-check",
 ];
 
-const GUEST_ADMIN_PATH_PREFIXES: [&str; 6] = [
+const GUEST_ADMIN_PATH_PREFIXES: [&str; 7] = [
     "/api/brain/tokens",
     "/api/brain/exclude",
     "/api/brain/drafts",
     "/api/brain/watch",
     "/api/graph/patch",
     "/api/brain/consolidate",
+    "/api/rag/raptor/build",
 ];
 
 fn matches_path_prefix(path: &str, prefix: &str) -> bool {
@@ -272,7 +276,7 @@ pub async fn bearer_auth_middleware(
 
         if is_guest_admin_path(&path) {
             return ApiError::forbidden(
-                "Forbidden: guest tokens cannot access admin token, exclude, draft, watch, graph patch, or consolidation endpoints",
+                "Forbidden: guest tokens cannot access admin token, exclude, draft, watch, graph patch, consolidation, or RAPTOR build endpoints",
             )
             .into_response();
         }
@@ -381,6 +385,9 @@ async fn capabilities_handler() -> Json<serde_json::Value> {
             "bitemporal_belief_revision": true,
             "sleep_consolidation": true,
             "procedural_skill_mining": true,
+            "maxsim_reranker": true,
+            "agentic_multihop_planner": true,
+            "raptor_summary_tree": true,
         },
     }))
 }
@@ -750,6 +757,9 @@ mod tests {
         assert_eq!(body["governance"]["bitemporal_belief_revision"], true);
         assert_eq!(body["governance"]["sleep_consolidation"], true);
         assert_eq!(body["governance"]["procedural_skill_mining"], true);
+        assert_eq!(body["governance"]["maxsim_reranker"], true);
+        assert_eq!(body["governance"]["agentic_multihop_planner"], true);
+        assert_eq!(body["governance"]["raptor_summary_tree"], true);
 
         server.abort();
     }
@@ -768,6 +778,10 @@ mod tests {
             .route("/mcp", post(|| async { Json(json!({ "ok": true })) }))
             .route("/api/brain/overview", get(echo_auth_handler))
             .route("/api/rag/query", post(echo_auth_handler))
+            .route("/api/rag/agentic", post(echo_auth_handler))
+            .route("/api/rag/rerank", post(echo_auth_handler))
+            .route("/api/rag/raptor/query", post(echo_auth_handler))
+            .route("/api/rag/raptor/build", post(echo_auth_handler))
             .route("/api/graph/time-travel", post(echo_auth_handler))
             .route(
                 "/api/brain/remember",
@@ -940,8 +954,14 @@ mod tests {
         assert_eq!(body["auth"]["Guest"]["token_id"], ro_created.record.id);
         assert_eq!(body["auth"]["Guest"]["permission"], "read_only");
 
-        // ReadOnly guest is allowed on read-only POST query endpoints like /api/rag/query and /api/graph/time-travel
-        for ro_post_path in ["/api/rag/query", "/api/graph/time-travel"] {
+        // ReadOnly guest is allowed on read-only POST query endpoints
+        for ro_post_path in [
+            "/api/rag/query",
+            "/api/rag/agentic",
+            "/api/rag/rerank",
+            "/api/rag/raptor/query",
+            "/api/graph/time-travel",
+        ] {
             let resp = client
                 .post(format!("{base}{ro_post_path}"))
                 .header("Authorization", ro_auth.as_str())
@@ -1011,7 +1031,7 @@ mod tests {
             );
         }
 
-        // Both ReadOnly and ReadWrite guests are blocked on admin token/exclude/drafts/watch/graph-patch/consolidate endpoints
+        // Both ReadOnly and ReadWrite guests are blocked on admin token/exclude/drafts/watch/graph-patch/consolidate/raptor-build endpoints
         for auth in [ro_auth.as_str(), rw_auth.as_str()] {
             for admin_get_path in ["/api/brain/tokens", "/api/brain/watch"] {
                 let resp = client
@@ -1035,6 +1055,7 @@ mod tests {
                 "/api/brain/watch/sync",
                 "/api/graph/patch",
                 "/api/brain/consolidate",
+                "/api/rag/raptor/build",
             ] {
                 let resp = client
                     .post(format!("{base}{admin_path}"))

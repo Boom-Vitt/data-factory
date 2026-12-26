@@ -1347,7 +1347,7 @@ fn e2e_cli_mcp_config_and_doctor_second_brain_diagnostics() {
         );
     }
 
-    // 2. doctor --json (must report second_brain diagnostics and mcp_capabilities: tools >= 50, resources >= 18, prompts >= 12)
+    // 2. doctor --json (must report second_brain diagnostics and mcp_capabilities: tools >= 52, resources >= 19, prompts >= 12)
     let doctor_out = run_ok(&store, &["doctor", "--json"]);
     let doctor_json: Value =
         serde_json::from_str(&stdout_str(&doctor_out)).expect("doctor --json must be valid JSON");
@@ -1391,16 +1391,16 @@ fn e2e_cli_mcp_config_and_doctor_second_brain_diagnostics() {
         .and_then(Value::as_u64)
         .expect("doctor --json mcp_capabilities.tools missing");
     assert!(
-        tools_count >= 50,
-        "doctor --json expected mcp_capabilities.tools >= 50, got {tools_count}"
+        tools_count >= 52,
+        "doctor --json expected mcp_capabilities.tools >= 52, got {tools_count}"
     );
     let resources_count = mcp_caps
         .get("resources")
         .and_then(Value::as_u64)
         .expect("doctor --json mcp_capabilities.resources missing");
     assert!(
-        resources_count >= 18,
-        "doctor --json expected mcp_capabilities.resources >= 18, got {resources_count}: {doctor_json}"
+        resources_count >= 19,
+        "doctor --json expected mcp_capabilities.resources >= 19, got {resources_count}: {doctor_json}"
     );
     let prompts_count = mcp_caps
         .get("prompts")
@@ -2201,5 +2201,170 @@ fn e2e_cli_phase26_bitemporal_consolidate_and_skills() {
     assert!(
         contradictions_list.is_some(),
         "graph contradictions --json missing 'contradictions' array: {contradictions_json}"
+    );
+}
+
+#[test]
+fn e2e_cli_phase27_agentic_rerank_and_raptor() {
+    let dir = tempdir().expect("create tempdir");
+    let store = dir.path().join("store");
+    let notes_dir = dir.path().join("notes");
+    fs::create_dir_all(&notes_dir).expect("create temp notes dir");
+
+    // 1. Seed 2 markdown notes and ingest into the isolated Second Brain store.
+    fs::write(
+        notes_dir.join("architecture.md"),
+        "# System Architecture Overview\n\n\
+         The retrieval architecture combines BM25F lexical search, dense vector embeddings, \
+         and RAPTOR hierarchical tree summarization for multi-granularity overview queries.\n\n\
+         ## Retrieval Pipeline\n\n\
+         Incoming architecture queries pass through hybrid candidate generation, multi-signal \
+         reranking, and agentic multi-hop decomposition across indexed corpus chunks.\n",
+    )
+    .expect("write architecture.md");
+    fs::write(
+        notes_dir.join("performance.md"),
+        "# Performance Benchmarks Overview\n\n\
+         Local retrieval performance achieves sub-25ms p95 latency on BM25F and vector fusion \
+         while maintaining deterministic throughput under concurrent query workloads.\n\n\
+         ## Latency & Reranking Signals\n\n\
+         Cross-signal reranking balances lexical overlap, semantic similarity, freshness, and \
+         structural proximity to improve precision without exceeding memory budgets.\n",
+    )
+    .expect("write performance.md");
+
+    let notes_dir_str = notes_dir.to_string_lossy().into_owned();
+    let ingest_out = run_ok(
+        &store,
+        &["brain", "ingest", "--path", &notes_dir_str, "--json"],
+    );
+    let ingest_json: Value = serde_json::from_str(&stdout_str(&ingest_out))
+        .expect("brain ingest --path --json must be valid JSON");
+    assert!(
+        ingest_json["ingest"]["documents_total"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 2,
+        "brain ingest --json expected >= 2 documents: {ingest_json}"
+    );
+
+    // 2. rag raptor --action build --json -> verify level1_count >= 1
+    let raptor_build_out = run_ok(&store, &["rag", "raptor", "--action", "build", "--json"]);
+    let raptor_build_json: Value = serde_json::from_str(&stdout_str(&raptor_build_out))
+        .expect("rag raptor --action build --json must be valid JSON");
+    let level1_count = raptor_build_json
+        .get("level1_count")
+        .or_else(|| {
+            raptor_build_json
+                .get("report")
+                .and_then(|v| v.get("level1_count"))
+        })
+        .or_else(|| {
+            raptor_build_json
+                .get("tree")
+                .and_then(|v| v.get("level1_count"))
+        })
+        .or_else(|| {
+            raptor_build_json
+                .get("stats")
+                .and_then(|v| v.get("level1_count"))
+        })
+        .and_then(Value::as_u64);
+    assert!(
+        level1_count.is_some_and(|n| n >= 1),
+        "rag raptor --action build --json expected level1_count >= 1: {raptor_build_json}"
+    );
+
+    // 3. rag raptor --action query --query "overview" --json -> verify hits array
+    let raptor_query_out = run_ok(
+        &store,
+        &[
+            "rag", "raptor", "--action", "query", "--query", "overview", "--json",
+        ],
+    );
+    let raptor_query_json: Value = serde_json::from_str(&stdout_str(&raptor_query_out))
+        .expect("rag raptor --action query --json must be valid JSON");
+    let raptor_hits = raptor_query_json
+        .get("hits")
+        .or_else(|| raptor_query_json.get("result").and_then(|v| v.get("hits")))
+        .and_then(Value::as_array);
+    assert!(
+        raptor_hits.is_some(),
+        "rag raptor --action query --json missing 'hits' array: {raptor_query_json}"
+    );
+    if let Some(hits) = raptor_hits {
+        for hit in hits {
+            assert!(
+                hit.is_object(),
+                "rag raptor --action query --json 'hits' entries must be JSON objects: {raptor_query_json}"
+            );
+        }
+    }
+
+    // 4. rag rerank "architecture" --json -> verify hits & signals arrays
+    let rerank_out = run_ok(&store, &["rag", "rerank", "architecture", "--json"]);
+    let rerank_json: Value = serde_json::from_str(&stdout_str(&rerank_out))
+        .expect("rag rerank --json must be valid JSON");
+    let rerank_root = rerank_json.get("result").unwrap_or(&rerank_json);
+    let rerank_hits = rerank_root
+        .get("hits")
+        .or_else(|| rerank_json.get("hits"))
+        .and_then(Value::as_array);
+    assert!(
+        rerank_hits.is_some(),
+        "rag rerank --json missing 'hits' array: {rerank_json}"
+    );
+    let has_top_level_signals = rerank_root
+        .get("signals")
+        .or_else(|| rerank_json.get("signals"))
+        .is_some_and(Value::is_array);
+    let has_per_hit_signals = rerank_hits.is_some_and(|hits| {
+        !hits.is_empty()
+            && hits
+                .iter()
+                .all(|hit| hit.get("signals").is_some_and(Value::is_array))
+    });
+    assert!(
+        has_top_level_signals || has_per_hit_signals,
+        "rag rerank --json missing 'signals' array: {rerank_json}"
+    );
+
+    // 5. rag agentic "compare architecture and performance" --json -> verify sub_queries & hops arrays
+    let agentic_out = run_ok(
+        &store,
+        &[
+            "rag",
+            "agentic",
+            "compare architecture and performance",
+            "--json",
+        ],
+    );
+    let agentic_json: Value = serde_json::from_str(&stdout_str(&agentic_out))
+        .expect("rag agentic --json must be valid JSON");
+    let agentic_root = agentic_json
+        .get("result")
+        .or_else(|| agentic_json.get("report"))
+        .unwrap_or(&agentic_json);
+    let sub_queries = agentic_root
+        .get("sub_queries")
+        .or_else(|| agentic_json.get("sub_queries"))
+        .or_else(|| {
+            agentic_root
+                .get("plan")
+                .and_then(|v| v.get("sub_queries"))
+        })
+        .and_then(Value::as_array);
+    assert!(
+        sub_queries.is_some(),
+        "rag agentic --json missing 'sub_queries' array: {agentic_json}"
+    );
+    let hops = agentic_root
+        .get("hops")
+        .or_else(|| agentic_json.get("hops"))
+        .or_else(|| agentic_root.get("trace").and_then(|v| v.get("hops")))
+        .and_then(Value::as_array);
+    assert!(
+        hops.is_some(),
+        "rag agentic --json missing 'hops' array: {agentic_json}"
     );
 }

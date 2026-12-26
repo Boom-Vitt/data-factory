@@ -123,6 +123,17 @@ const MIN_CONSOLIDATION_SIMILARITY: f64 = 0.15;
 const MAX_CONSOLIDATION_SIMILARITY: f64 = 0.95;
 const DEFAULT_CONSOLIDATION_SIMILARITY: f64 = 0.35;
 
+const DEFAULT_AGENTIC_TOP_K: usize = 6;
+const MIN_AGENTIC_MAX_HOPS: usize = 1;
+const MAX_AGENTIC_MAX_HOPS: usize = 3;
+const DEFAULT_AGENTIC_MAX_HOPS: usize = 2;
+const MIN_AGENTIC_CONTEXT_TOKENS: usize = 256;
+const MAX_AGENTIC_CONTEXT_TOKENS: usize = 16_000;
+const DEFAULT_AGENTIC_CONTEXT_TOKENS: usize = 2_048;
+const DEFAULT_RAPTOR_TOP_K: usize = 6;
+const MAX_PHASE27_QUERY_CHARS: usize = 4_096;
+const MAX_PHASE27_NAMESPACE_CHARS: usize = 128;
+
 const BLACKBOARD_KIND_ENUM: &[&str] = &["finding", "task_claim", "warning", "artifact", "question"];
 
 const MEMORY_KIND_ENUM: &[&str] = &[
@@ -149,10 +160,11 @@ const DOC_KIND_ENUM: &[&str] = &[
     "html_page",
 ];
 
-/// Returns JSON-Schema MCP tool definitions for all 38 Universal Second Brain,
-/// Hybrid RAG, GraphRAG, Bi-Temporal Time-Travel, Sleep Consolidation,
-/// Procedural Skill Mining, Unified Search, Governance, Multi-Agent Blackboard,
-/// Live Vault Watcher, Corpus Factory, and Brain-to-Factory Bridge tools.
+/// Returns JSON-Schema MCP tool definitions for all 40 Universal Second Brain,
+/// Hybrid RAG, Agentic RAG, Hierarchical RAPTOR, GraphRAG, Bi-Temporal Time-Travel,
+/// Sleep Consolidation, Procedural Skill Mining, Unified Search, Governance,
+/// Multi-Agent Blackboard, Live Vault Watcher, Corpus Factory, and Brain-to-Factory
+/// Bridge tools.
 pub fn brain_tool_definitions() -> Vec<Value> {
     vec![
         json!({
@@ -1516,6 +1528,85 @@ pub fn brain_tool_definitions() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "panyaforge_rag_agentic",
+            "description": "Run PanyaForge's multi-step agentic query decomposition, PRF multi-hop evidence accumulation, ColBERT-style MaxSim late-interaction reranking, and optional RAPTOR macro context synthesis (strictly scoped for guest tokens).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Complex or multi-hop question to decompose and retrieve evidence for (supports Thai, English, and code identifiers; max 4096 chars)"
+                    },
+                    "top_k": {
+                        "type": "integer",
+                        "minimum": MIN_TOP_K,
+                        "maximum": MAX_TOP_K,
+                        "default": DEFAULT_AGENTIC_TOP_K,
+                        "description": "Maximum ranked evidence chunks to return (clamped to 1..=50, default 6)"
+                    },
+                    "max_hops": {
+                        "type": "integer",
+                        "minimum": MIN_AGENTIC_MAX_HOPS,
+                        "maximum": MAX_AGENTIC_MAX_HOPS,
+                        "default": DEFAULT_AGENTIC_MAX_HOPS,
+                        "description": "Maximum multi-hop PRF retrieval rounds (clamped to 1..=3, default 2)"
+                    },
+                    "namespace": {
+                        "type": "string",
+                        "description": "Optional namespace/scope filter (max 128 chars; for guest tokens must be within allowed_scopes)"
+                    },
+                    "max_context_tokens": {
+                        "type": "integer",
+                        "minimum": MIN_AGENTIC_CONTEXT_TOKENS,
+                        "maximum": MAX_AGENTIC_CONTEXT_TOKENS,
+                        "default": DEFAULT_AGENTIC_CONTEXT_TOKENS,
+                        "description": "Token budget for packed cited context (clamped to 256..=16000, default 2048)"
+                    },
+                    "use_maxsim_rerank": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Enable ColBERT-style MaxSim late-interaction reranking (default true)"
+                    },
+                    "use_raptor_context": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Include hierarchical RAPTOR macro context synthesis when available (default true)"
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "panyaforge_raptor_query",
+            "description": "Build (admin-only action: \"build\") or query (action: \"query\", default) PanyaForge's hierarchical RAPTOR multi-resolution summary pyramid (Level-1 document summaries + Level-2 cluster executive summaries) for broad thematic questions.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["query", "build"],
+                        "default": "query",
+                        "description": "RAPTOR operation: 'query' (default; retrieve hierarchical Level-1/Level-2 summaries) or 'build' (admin-only; build and persist the RAPTOR summary pyramid)"
+                    },
+                    "query": {
+                        "type": "string",
+                        "description": "Broad thematic or summary question (required when action is 'query'; max 4096 chars)"
+                    },
+                    "top_k": {
+                        "type": "integer",
+                        "minimum": MIN_TOP_K,
+                        "maximum": MAX_TOP_K,
+                        "default": DEFAULT_RAPTOR_TOP_K,
+                        "description": "Maximum RAPTOR summary nodes to return for action='query' (clamped to 1..=50, default 6)"
+                    },
+                    "namespace": {
+                        "type": "string",
+                        "description": "Optional namespace/scope filter for action='query' (max 128 chars; for guest tokens must be within allowed_scopes)"
+                    }
+                }
+            }
+        }),
     ]
 }
 
@@ -1549,10 +1640,10 @@ fn is_mutating_brain_tool(name: &str) -> bool {
     )
 }
 
-/// Dispatches an MCP `tools/call` invocation if `name` is one of the 38
-/// Second Brain / Hybrid RAG / GraphRAG / Bi-Temporal / Consolidation / Skills /
-/// Governance / Blackboard / Watcher / Corpus / Unified Search / Bridge tools,
-/// running with unrestricted local open authorization.
+/// Dispatches an MCP `tools/call` invocation if `name` is one of the 40
+/// Second Brain / Hybrid RAG / Agentic RAG / RAPTOR / GraphRAG / Bi-Temporal /
+/// Consolidation / Skills / Governance / Blackboard / Watcher / Corpus /
+/// Unified Search / Bridge tools, running with unrestricted local open authorization.
 ///
 /// - Returns `None` when `name` is not handled by this module.
 /// - Returns `Some(Ok(result))` formatted with standard MCP `content` + `structuredContent`.
@@ -1566,10 +1657,10 @@ pub fn try_handle_brain_tool(
     try_handle_brain_tool_scoped(paths, name, args, &AuthContext::LocalOpen)
 }
 
-/// Auth-aware scoped MCP `tools/call` dispatcher for all 38 Second Brain,
-/// Hybrid RAG, GraphRAG, Bi-Temporal, Consolidation, Procedural Skills,
-/// Governance, Blackboard, Live Vault Watcher, Corpus Factory, Unified Search,
-/// and Bridge tools.
+/// Auth-aware scoped MCP `tools/call` dispatcher for all 40 Second Brain,
+/// Hybrid RAG, Agentic RAG, Hierarchical RAPTOR, GraphRAG, Bi-Temporal,
+/// Consolidation, Procedural Skills, Governance, Blackboard, Live Vault Watcher,
+/// Corpus Factory, Unified Search, and Bridge tools.
 ///
 /// Enforces fail-closed guest token rules when `auth` is [`AuthContext::Guest`]:
 /// - Rejects admin-only tools (`token_manage`, `exclude`, `learn`, `review`, `backup`,
@@ -1635,6 +1726,8 @@ pub fn try_handle_brain_tool_scoped(
         "panyaforge_brain_watch_sync" => handle_brain_watch_sync(paths, args),
         "panyaforge_brain_consolidate" => handle_brain_consolidate(paths, args),
         "panyaforge_brain_skills" => handle_brain_skills(paths, args, auth),
+        "panyaforge_rag_agentic" => handle_rag_agentic(paths, args, auth),
+        "panyaforge_raptor_query" => handle_raptor_query(paths, args, auth),
         _ => return None,
     };
 
@@ -3796,6 +3889,121 @@ fn handle_brain_skills(
     }))
 }
 
+fn handle_rag_agentic(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<Value, String> {
+    let query = require_non_empty_string(args, "query")?;
+    check_max_chars(query, "query", MAX_PHASE27_QUERY_CHARS)?;
+    let top_k = optional_usize_clamped(args, "top_k", DEFAULT_AGENTIC_TOP_K, MIN_TOP_K, MAX_TOP_K)?;
+    let max_hops = optional_usize_clamped(
+        args,
+        "max_hops",
+        DEFAULT_AGENTIC_MAX_HOPS,
+        MIN_AGENTIC_MAX_HOPS,
+        MAX_AGENTIC_MAX_HOPS,
+    )?;
+    let namespace = optional_string(args, "namespace")?;
+    if let Some(ns) = namespace {
+        check_max_chars(ns, "namespace", MAX_PHASE27_NAMESPACE_CHARS)?;
+    }
+    let max_context_tokens = optional_usize_clamped(
+        args,
+        "max_context_tokens",
+        DEFAULT_AGENTIC_CONTEXT_TOKENS,
+        MIN_AGENTIC_CONTEXT_TOKENS,
+        MAX_AGENTIC_CONTEXT_TOKENS,
+    )?;
+    let use_maxsim_rerank = optional_bool(args, "use_maxsim_rerank", true)?;
+    let use_raptor_context = optional_bool(args, "use_raptor_context", true)?;
+
+    if let Some(allowed) = auth.allowed_scopes() {
+        crate::brain::tokens::narrow_scopes(namespace, Some(allowed))
+            .map_err(|e| format!("agentic rag query failed: {e}"))?;
+    }
+
+    let req = crate::rag::AgenticRagRequest {
+        query: query.to_string(),
+        top_k,
+        max_hops,
+        namespace: namespace.map(str::to_string),
+        max_context_tokens,
+        use_maxsim_rerank,
+        use_raptor_context,
+    };
+
+    let resp = crate::rag::query_rag_agentic_scoped(paths, &req, auth.allowed_scopes())
+        .map_err(|e| format!("agentic rag query failed: {e}"))?;
+    let value = serde_json::to_value(&resp)
+        .map_err(|e| format!("serialize agentic rag response failed: {e}"))?;
+    tool_structured_result(value)
+}
+
+fn handle_raptor_query(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<Value, String> {
+    let action = match optional_string(args, "action")? {
+        Some(raw) => parse_raptor_action(raw)?,
+        None => "query",
+    };
+    let namespace = optional_string(args, "namespace")?;
+    if let Some(ns) = namespace {
+        check_max_chars(ns, "namespace", MAX_PHASE27_NAMESPACE_CHARS)?;
+    }
+
+    match action {
+        "build" => {
+            if matches!(auth, AuthContext::Guest { .. }) {
+                return Err(
+                    "forbidden: admin-only action cannot be called with a guest token".to_string(),
+                );
+            }
+            let tree = crate::rag::build_raptor_index(paths)
+                .map_err(|e| format!("raptor build failed: {e}"))?;
+            let total_nodes = tree.nodes.len();
+            let mut value = serde_json::to_value(&tree)
+                .map_err(|e| format!("serialize raptor tree failed: {e}"))?;
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("action".to_string(), json!("build"));
+                obj.insert("total_nodes".to_string(), json!(total_nodes));
+            }
+            tool_structured_result(value)
+        }
+        "query" => {
+            let query = require_non_empty_string(args, "query")?;
+            check_max_chars(query, "query", MAX_PHASE27_QUERY_CHARS)?;
+            let top_k =
+                optional_usize_clamped(args, "top_k", DEFAULT_RAPTOR_TOP_K, MIN_TOP_K, MAX_TOP_K)?;
+
+            if let Some(allowed) = auth.allowed_scopes() {
+                crate::brain::tokens::narrow_scopes(namespace, Some(allowed))
+                    .map_err(|e| format!("raptor query failed: {e}"))?;
+            }
+
+            let resp = crate::rag::query_raptor_scoped(
+                paths,
+                query,
+                top_k,
+                namespace,
+                auth.allowed_scopes(),
+            )
+            .map_err(|e| format!("raptor query failed: {e}"))?;
+            let mut value = serde_json::to_value(&resp)
+                .map_err(|e| format!("serialize raptor query failed: {e}"))?;
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("action".to_string(), json!("query"));
+                obj.insert("namespace".to_string(), json!(namespace));
+                obj.insert("top_k".to_string(), json!(top_k));
+            }
+            tool_structured_result(value)
+        }
+        _ => Err(format!("unknown raptor action '{action}'")),
+    }
+}
+
 // ============================================================================
 // Context Packing & Redaction Helpers
 // ============================================================================
@@ -4437,6 +4645,17 @@ fn parse_time_travel_action(raw: &str) -> Result<&'static str, String> {
     }
 }
 
+fn parse_raptor_action(raw: &str) -> Result<&'static str, String> {
+    match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "query" => Ok("query"),
+        "build" => Ok("build"),
+        _ => Err(format!(
+            "unknown raptor action '{}'; valid values: query, build",
+            crate::redact::redact(raw.trim())
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4526,7 +4745,7 @@ mod tests {
     #[test]
     fn test_brain_tool_definitions_count_uniqueness_and_schema_validity() {
         let defs = brain_tool_definitions();
-        assert_eq!(defs.len(), 38, "expected exactly 38 brain MCP tools");
+        assert_eq!(defs.len(), 40, "expected exactly 40 brain MCP tools");
 
         let expected: HashSet<&str> = [
             "panyaforge_brain_remember",
@@ -4542,6 +4761,8 @@ mod tests {
             "panyaforge_rag_query",
             "panyaforge_rag_pack",
             "panyaforge_rag_similar",
+            "panyaforge_rag_agentic",
+            "panyaforge_raptor_query",
             "panyaforge_graph_build",
             "panyaforge_graph_query",
             "panyaforge_graph_neighbors",
@@ -8589,6 +8810,430 @@ mod tests {
             assert!(
                 scope_err.contains("forbidden"),
                 "expected forbidden error for out-of-scope guest read, got: {scope_err}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_phase27_rag_agentic_mcp_tool_and_scoping() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        // Seed multi-hop related memories in "work" and a confidential memory in "personal".
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "PanyaForge Storage Architecture",
+                "content": "PanyaForge uses PostgreSQL with pgvector HNSW indexing and BM25F lexical fusion for hybrid retrieval.",
+                "kind": "project_fact",
+                "namespace": "work",
+                "tags": ["rag", "postgres"]
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "MaxSim Late-Interaction Reranking",
+                "content": "PostgreSQL hybrid candidates are reranked using ColBERT MaxSim token late-interaction scoring for precision.",
+                "kind": "decision",
+                "namespace": "work",
+                "tags": ["rag", "maxsim"]
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Personal Secret Note",
+                "content": "PrivatePersonalAgenticToken991: Personal home finance notes stored on encrypted SSD.",
+                "kind": "semantic",
+                "namespace": "personal",
+                "tags": ["private"]
+            }),
+        );
+        call_ok(&paths, "panyaforge_rag_index", json!({}));
+        call_ok(
+            &paths,
+            "panyaforge_raptor_query",
+            json!({ "action": "build" }),
+        );
+
+        // 1. Local/admin invocation with explicit parameters.
+        let res = call_ok(
+            &paths,
+            "panyaforge_rag_agentic",
+            json!({
+                "query": "How does PanyaForge combine PostgreSQL hybrid retrieval and MaxSim reranking?",
+                "top_k": 4,
+                "max_hops": 2,
+                "namespace": "work",
+                "max_context_tokens": 1024,
+                "use_maxsim_rerank": true,
+                "use_raptor_context": true
+            }),
+        );
+        let sc = &res["structuredContent"];
+        assert!(sc["query"].as_str().is_some_and(|s| !s.is_empty()));
+        assert!(sc["sub_queries"].is_array());
+        assert!(sc["hops"].is_array());
+        assert!(sc["bridge_terms"].is_array());
+        assert!(sc["raptor_summaries"].is_array());
+        assert!(sc["hits"].as_array().is_some_and(|h| !h.is_empty()));
+        assert!(sc.get("packed_context").is_some());
+        assert!(sc["confidence"].is_number());
+        assert!(sc["elapsed_ms"].is_u64());
+        assert!(!res["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("PrivatePersonalAgenticToken991"));
+
+        // 2. Local invocation with optional booleans disabled and default parameters.
+        let minimal = call_ok(
+            &paths,
+            "panyaforge_rag_agentic",
+            json!({
+                "query": "PostgreSQL MaxSim",
+                "use_maxsim_rerank": false,
+                "use_raptor_context": false
+            }),
+        );
+        assert!(minimal["structuredContent"]["hits"].is_array());
+
+        // 3. Validation: missing/blank query, NUL bytes, max lengths, bad types, and secret redaction.
+        assert!(call_err(&paths, "panyaforge_rag_agentic", json!({})).contains("query"));
+        assert!(
+            call_err(&paths, "panyaforge_rag_agentic", json!({ "query": "   " })).contains("query")
+        );
+        assert!(call_err(
+            &paths,
+            "panyaforge_rag_agentic",
+            json!({ "query": "bad\0query" }),
+        )
+        .contains("NUL"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_rag_agentic",
+            json!({ "query": "ok", "namespace": "work\0" }),
+        )
+        .contains("NUL"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_rag_agentic",
+            json!({ "query": "q".repeat(MAX_PHASE27_QUERY_CHARS + 1) }),
+        )
+        .contains("maximum length"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_rag_agentic",
+            json!({ "query": "ok", "namespace": "n".repeat(MAX_PHASE27_NAMESPACE_CHARS + 1) }),
+        )
+        .contains("maximum length"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_rag_agentic",
+            json!({ "query": "ok", "top_k": -1 }),
+        )
+        .contains("non-negative integer"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_rag_agentic",
+            json!({ "query": "ok", "max_hops": "2" }),
+        )
+        .contains("integer"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_rag_agentic",
+            json!({ "query": "ok", "max_context_tokens": -64 }),
+        )
+        .contains("non-negative integer"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_rag_agentic",
+            json!({ "query": "ok", "use_maxsim_rerank": "true" }),
+        )
+        .contains("boolean"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_rag_agentic",
+            json!({ "query": "ok", "use_raptor_context": 1 }),
+        )
+        .contains("boolean"));
+
+        // 4. Scoped guest auth: ReadOnly and ReadWrite guests allowed within allowed_scopes,
+        //    never leak personal chunks, and reject explicit out-of-scope namespaces.
+        let guest_ro = AuthContext::Guest {
+            token_id: "tok-agentic-ro".to_string(),
+            label: "work-ro".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_rw = AuthContext::Guest {
+            token_id: "tok-agentic-rw".to_string(),
+            label: "work-rw".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadWrite,
+        };
+
+        for guest in [&guest_ro, &guest_rw] {
+            let scoped_default = call_scoped_ok(
+                &paths,
+                "panyaforge_rag_agentic",
+                json!({ "query": "PrivatePersonalAgenticToken991 PostgreSQL" }),
+                guest,
+            );
+            let sc = &scoped_default["structuredContent"];
+            let hits_json = serde_json::to_string(&sc["hits"]).unwrap();
+            assert!(!hits_json.contains("PrivatePersonalAgenticToken991"));
+            assert!(!sc["packed_context"]["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("PrivatePersonalAgenticToken991"));
+
+            let scoped_explicit = call_scoped_ok(
+                &paths,
+                "panyaforge_rag_agentic",
+                json!({ "query": "PostgreSQL MaxSim", "namespace": "work" }),
+                guest,
+            );
+            assert!(!scoped_explicit["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("PrivatePersonalAgenticToken991"));
+
+            let cross_err = call_scoped_err(
+                &paths,
+                "panyaforge_rag_agentic",
+                json!({ "query": "finance", "namespace": "personal" }),
+                guest,
+            );
+            assert!(
+                cross_err.contains("forbidden"),
+                "expected forbidden scope error, got: {cross_err}"
+            );
+
+            let fake_secret = "sk-proj-Phase27AgenticSecret1234567890abcd";
+            let secret_err = call_scoped_err(
+                &paths,
+                "panyaforge_rag_agentic",
+                json!({ "query": "test", "namespace": fake_secret }),
+                guest,
+            );
+            assert!(
+                !secret_err.contains(fake_secret),
+                "error must redact secrets: {secret_err}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_phase27_raptor_query_mcp_tool_and_guest_build_block() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        // Seed thematic notes in "work" and a confidential note in "personal".
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Rust Service Deployment Guide",
+                "content": "Deploy PanyaForge Rust binaries behind TLS reverse proxy with structured telemetry and zero-downtime restarts.",
+                "kind": "project_fact",
+                "namespace": "work",
+                "tags": ["deploy", "rust"]
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Observability & Metrics Architecture",
+                "content": "Rust deployment pipeline emits OpenTelemetry traces and latency histograms for retrieval observability.",
+                "kind": "project_fact",
+                "namespace": "work",
+                "tags": ["observability", "rust"]
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Personal Tax Vault",
+                "content": "PrivatePersonalRaptorVault882: Personal tax filing archive and family budget records.",
+                "kind": "semantic",
+                "namespace": "personal",
+                "tags": ["private"]
+            }),
+        );
+
+        // 1. Admin/local action="build" builds and persists the hierarchical RAPTOR pyramid.
+        let built = call_ok(
+            &paths,
+            "panyaforge_raptor_query",
+            json!({ "action": "build" }),
+        );
+        let built_sc = &built["structuredContent"];
+        assert_eq!(built_sc["action"], "build");
+        assert!(built_sc.get("version").is_some());
+        assert!(built_sc["built_at"].as_str().is_some_and(|s| !s.is_empty()));
+        assert!(
+            built_sc["total_chunks_covered"].as_u64().unwrap_or(0) >= 3,
+            "expected at least 3 chunks covered in RAPTOR build: {built_sc}"
+        );
+        assert!(
+            built_sc["level1_count"].as_u64().unwrap_or(0) >= 1,
+            "expected at least 1 Level-1 summary node: {built_sc}"
+        );
+        assert!(built_sc.get("level2_count").is_some());
+        assert!(built_sc["nodes"].is_array());
+
+        // 2. Admin/local default action ("query") retrieves thematic summaries cleanly.
+        let queried = call_ok(
+            &paths,
+            "panyaforge_raptor_query",
+            json!({
+                "query": "Rust deployment and observability architecture",
+                "top_k": 5,
+                "namespace": "work"
+            }),
+        );
+        let q_sc = &queried["structuredContent"];
+        assert_eq!(q_sc["action"], "query");
+        assert_eq!(q_sc["namespace"], "work");
+        assert_eq!(q_sc["top_k"], 5);
+        assert!(q_sc["hits"].is_array());
+        assert!(q_sc["summary_context"].is_string());
+        assert!(q_sc["total_nodes_searched"].is_u64());
+        assert!(q_sc["elapsed_ms"].is_u64());
+        assert!(!queried["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("PrivatePersonalRaptorVault882"));
+
+        // 3. Validation: missing/blank query, NUL bytes, max lengths, bad types, secret redaction.
+        assert!(call_err(&paths, "panyaforge_raptor_query", json!({})).contains("query"));
+        assert!(
+            call_err(&paths, "panyaforge_raptor_query", json!({ "query": "  " })).contains("query")
+        );
+        assert!(call_err(
+            &paths,
+            "panyaforge_raptor_query",
+            json!({ "query": "bad\0query" }),
+        )
+        .contains("NUL"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_raptor_query",
+            json!({ "query": "ok", "namespace": "work\0" }),
+        )
+        .contains("NUL"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_raptor_query",
+            json!({ "action": "query\0" }),
+        )
+        .contains("NUL"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_raptor_query",
+            json!({ "query": "q".repeat(MAX_PHASE27_QUERY_CHARS + 1) }),
+        )
+        .contains("maximum length"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_raptor_query",
+            json!({ "query": "ok", "namespace": "n".repeat(MAX_PHASE27_NAMESPACE_CHARS + 1) }),
+        )
+        .contains("maximum length"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_raptor_query",
+            json!({ "query": "ok", "top_k": -1 }),
+        )
+        .contains("non-negative integer"));
+
+        let fake_secret = "sk-proj-Phase27RaptorSecret1234567890abcd";
+        let bad_action_err = call_err(
+            &paths,
+            "panyaforge_raptor_query",
+            json!({ "action": fake_secret }),
+        );
+        assert!(
+            !bad_action_err.contains(fake_secret),
+            "error must redact secrets: {bad_action_err}"
+        );
+
+        // 4. Scoped guest auth: action="build" blocked for ALL guests; action="query" allowed
+        //    strictly within allowed_scopes and rejects out-of-scope namespaces.
+        let guest_ro = AuthContext::Guest {
+            token_id: "tok-raptor-ro".to_string(),
+            label: "work-ro".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_rw = AuthContext::Guest {
+            token_id: "tok-raptor-rw".to_string(),
+            label: "work-rw".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadWrite,
+        };
+
+        for guest in [&guest_ro, &guest_rw] {
+            let build_err = call_scoped_err(
+                &paths,
+                "panyaforge_raptor_query",
+                json!({ "action": "build" }),
+                guest,
+            );
+            assert_eq!(
+                build_err,
+                "forbidden: admin-only action cannot be called with a guest token"
+            );
+
+            let scoped_q = call_scoped_ok(
+                &paths,
+                "panyaforge_raptor_query",
+                json!({ "query": "PrivatePersonalRaptorVault882 Rust deployment" }),
+                guest,
+            );
+            assert_eq!(scoped_q["structuredContent"]["action"], "query");
+            let hits_json = serde_json::to_string(&scoped_q["structuredContent"]["hits"]).unwrap();
+            assert!(!hits_json.contains("PrivatePersonalRaptorVault882"));
+            assert!(!scoped_q["structuredContent"]["summary_context"]
+                .as_str()
+                .unwrap_or("")
+                .contains("PrivatePersonalRaptorVault882"));
+
+            let scoped_explicit = call_scoped_ok(
+                &paths,
+                "panyaforge_raptor_query",
+                json!({
+                    "action": "query",
+                    "query": "Rust deployment",
+                    "namespace": "work"
+                }),
+                guest,
+            );
+            assert_eq!(scoped_explicit["structuredContent"]["action"], "query");
+            assert!(!scoped_explicit["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("PrivatePersonalRaptorVault882"));
+
+            let cross_err = call_scoped_err(
+                &paths,
+                "panyaforge_raptor_query",
+                json!({
+                    "action": "query",
+                    "query": "tax vault",
+                    "namespace": "personal"
+                }),
+                guest,
+            );
+            assert!(
+                cross_err.contains("forbidden"),
+                "expected forbidden scope error, got: {cross_err}"
             );
         }
     }

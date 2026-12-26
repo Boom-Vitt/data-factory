@@ -1492,13 +1492,13 @@ async fn e2e_server_mounts_capabilities_mcp_and_enforces_origin_guard() {
     assert_eq!(caps_json["mcp"]["streamable_http"].as_str(), Some("/mcp"));
     let tools_count = caps_json["mcp"]["tools_count"].as_u64().unwrap_or(0);
     assert!(
-        tools_count >= 50,
-        "expected mcp.tools_count >= 50, got {tools_count}"
+        tools_count >= 52,
+        "expected mcp.tools_count >= 52, got {tools_count}"
     );
     let resources_count = caps_json["mcp"]["resources_count"].as_u64().unwrap_or(0);
     assert!(
-        resources_count >= 18,
-        "expected mcp.resources_count >= 18, got {resources_count}"
+        resources_count >= 19,
+        "expected mcp.resources_count >= 19, got {resources_count}"
     );
     let prompts_count = caps_json["mcp"]["prompts_count"].as_u64().unwrap_or(0);
     assert!(
@@ -1539,6 +1539,21 @@ async fn e2e_server_mounts_capabilities_mcp_and_enforces_origin_guard() {
         caps_json["governance"]["procedural_skill_mining"],
         Value::Bool(true),
         "expected governance.procedural_skill_mining == true, got: {caps_json}"
+    );
+    assert_eq!(
+        caps_json["governance"]["maxsim_reranker"],
+        Value::Bool(true),
+        "expected governance.maxsim_reranker == true, got: {caps_json}"
+    );
+    assert_eq!(
+        caps_json["governance"]["agentic_multihop_planner"],
+        Value::Bool(true),
+        "expected governance.agentic_multihop_planner == true, got: {caps_json}"
+    );
+    assert_eq!(
+        caps_json["governance"]["raptor_summary_tree"],
+        Value::Bool(true),
+        "expected governance.raptor_summary_tree == true, got: {caps_json}"
     );
 
     // 2. GET /mcp/info -> 200 OK with server == "panyaforge"
@@ -2620,6 +2635,323 @@ async fn e2e_live_server_phase26_bitemporal_time_travel_consolidate_and_skills()
             && !ro_skills_serialized.contains("BetaNebulaSecret"),
         "ReadOnly alpha guest GET /api/brain/skills leaked beta content: {ro_skills_serialized}"
     );
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn e2e_live_server_phase27_agentic_rerank_and_raptor_routes() {
+    let tmp = tempdir().expect("create tempdir");
+    let paths = StorePaths::from_root(tmp.path().join("live-phase27-store"));
+    paths.ensure_dirs().expect("ensure store dirs");
+
+    // 1. Seed memories and markdown notes across both "alpha" and "beta" namespaces.
+    let seeded_memories = [
+        RememberRequest {
+            content: "AlphaPhotonMesh routes panya_p27_probe queries through AlphaShardRouter with deterministic ALPHA_P27_MEM_MARKER caching."
+                .to_string(),
+            title: Some("Alpha Photon Mesh Architecture".to_string()),
+            kind: Some(MemoryKind::Decision),
+            namespace: Some("alpha".to_string()),
+            tags: vec![
+                "alpha".to_string(),
+                "rag".to_string(),
+                "architecture".to_string(),
+            ],
+            source_agent: Some("test".to_string()),
+            ..RememberRequest::default()
+        },
+        RememberRequest {
+            content: "AlphaShardRouter enforces panya_p27_probe latency budgets using local MaxSim late interaction ALPHA_P27_MEM_MARKER."
+                .to_string(),
+            title: Some("Alpha Shard Router Latency Budget".to_string()),
+            kind: Some(MemoryKind::ProjectFact),
+            namespace: Some("alpha".to_string()),
+            tags: vec![
+                "alpha".to_string(),
+                "latency".to_string(),
+                "rerank".to_string(),
+            ],
+            source_agent: Some("test".to_string()),
+            ..RememberRequest::default()
+        },
+        RememberRequest {
+            content: "BetaVaultCipher stores restricted panya_p27_probe credentials behind BetaLedgerKey BETA_P27_SECRET_MEM_MARKER."
+                .to_string(),
+            title: Some("Beta Vault Cipher Secret".to_string()),
+            kind: Some(MemoryKind::Decision),
+            namespace: Some("beta".to_string()),
+            tags: vec![
+                "beta".to_string(),
+                "secret".to_string(),
+                "architecture".to_string(),
+            ],
+            source_agent: Some("test".to_string()),
+            ..RememberRequest::default()
+        },
+        RememberRequest {
+            content: "BetaLedgerKey rotates panya_p27_probe signing certificates inside isolated HSM enclaves BETA_P27_SECRET_MEM_MARKER."
+                .to_string(),
+            title: Some("Beta Ledger Key Rotation".to_string()),
+            kind: Some(MemoryKind::ProjectFact),
+            namespace: Some("beta".to_string()),
+            tags: vec![
+                "beta".to_string(),
+                "secret".to_string(),
+                "hsm".to_string(),
+            ],
+            source_agent: Some("test".to_string()),
+            ..RememberRequest::default()
+        },
+    ];
+
+    for req in seeded_memories {
+        let mem = remember(&paths, req).expect("seed phase 27 memory");
+        sync_memory_to_corpus(&paths, &mem).expect("sync phase 27 memory to corpus");
+    }
+
+    let docs_dir = tmp.path().join("phase27-notes");
+    fs::create_dir_all(&docs_dir).expect("create phase 27 notes dir");
+
+    let alpha_note_a = docs_dir.join("alpha_mesh_overview.md");
+    fs::write(
+        &alpha_note_a,
+        "# Alpha Photon Mesh Overview\n\nAlphaPhotonMesh connects panya_p27_probe indexing pipelines with AlphaShardRouter for ALPHA_P27_DOC_MARKER multi-hop retrieval.\n",
+    )
+    .expect("write alpha_mesh_overview.md");
+    ingest_single_path(&paths, &alpha_note_a, "alpha", false)
+        .expect("ingest alpha_mesh_overview.md");
+
+    let alpha_note_b = docs_dir.join("alpha_raptor_summary.md");
+    fs::write(
+        &alpha_note_b,
+        "# Alpha RAPTOR Rollout Notes\n\nHierarchical summaries over panya_p27_probe keep ALPHA_P27_DOC_MARKER context compact across AlphaPhotonMesh clusters.\n",
+    )
+    .expect("write alpha_raptor_summary.md");
+    ingest_single_path(&paths, &alpha_note_b, "alpha", false)
+        .expect("ingest alpha_raptor_summary.md");
+
+    let beta_note_a = docs_dir.join("beta_vault_secret.md");
+    fs::write(
+        &beta_note_a,
+        "# Beta Confidential Vault\n\nBetaVaultCipher guards panya_p27_probe private keys with BETA_P27_SECRET_DOC_MARKER hardware attestation.\n",
+    )
+    .expect("write beta_vault_secret.md");
+    ingest_single_path(&paths, &beta_note_a, "beta", false)
+        .expect("ingest beta_vault_secret.md");
+
+    let beta_note_b = docs_dir.join("beta_ledger_runbook.md");
+    fs::write(
+        &beta_note_b,
+        "# Beta Confidential Ledger Runbook\n\nBetaLedgerKey audits panya_p27_probe escrow logs with BETA_P27_SECRET_DOC_MARKER strict isolation.\n",
+    )
+    .expect("write beta_ledger_runbook.md");
+    ingest_single_path(&paths, &beta_note_b, "beta", false)
+        .expect("ingest beta_ledger_runbook.md");
+
+    index_brain(&paths).expect("build Hybrid RAG indexes for phase 27 store");
+
+    // 2. Mint ReadOnly and ReadWrite guest tokens scoped strictly to ["alpha"].
+    let ro_token = create_guest_token(
+        &paths,
+        "alpha-readonly-p27-guest",
+        vec!["alpha".to_string()],
+        TokenPermission::ReadOnly,
+        Some(7),
+    )
+    .expect("create ReadOnly guest token scoped to alpha");
+    let ro_bearer = format!("Bearer {}", ro_token.plaintext_token);
+
+    let rw_token = create_guest_token(
+        &paths,
+        "alpha-readwrite-p27-guest",
+        vec!["alpha".to_string()],
+        TokenPermission::ReadWrite,
+        Some(7),
+    )
+    .expect("create ReadWrite guest token scoped to alpha");
+    let rw_bearer = format!("Bearer {}", rw_token.plaintext_token);
+
+    // 3. Bind live Axum HTTP server on 127.0.0.1:0.
+    let (addr, listener, router) =
+        bind_server(paths, 0, Arc::new(panyaforge::ui::render_live_app))
+            .await
+            .expect("bind live Axum server on 127.0.0.1:0");
+
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("build loopback client");
+
+    // 4. POST /api/rag/raptor/build: 403 Forbidden for BOTH ReadOnly and ReadWrite guests,
+    //    200 OK for local admin.
+    let ro_raptor_build_resp = client
+        .post(format!("{base}/api/rag/raptor/build"))
+        .header("Authorization", &ro_bearer)
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("POST /api/rag/raptor/build with ReadOnly guest bearer");
+    assert_eq!(
+        ro_raptor_build_resp.status(),
+        StatusCode::FORBIDDEN,
+        "ReadOnly guest POST /api/rag/raptor/build must return 403 Forbidden"
+    );
+
+    let rw_raptor_build_resp = client
+        .post(format!("{base}/api/rag/raptor/build"))
+        .header("Authorization", &rw_bearer)
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("POST /api/rag/raptor/build with ReadWrite guest bearer");
+    assert_eq!(
+        rw_raptor_build_resp.status(),
+        StatusCode::FORBIDDEN,
+        "ReadWrite guest POST /api/rag/raptor/build must return 403 Forbidden"
+    );
+
+    let admin_raptor_build_resp = client
+        .post(format!("{base}/api/rag/raptor/build"))
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("POST /api/rag/raptor/build as local admin");
+    assert_eq!(
+        admin_raptor_build_resp.status(),
+        StatusCode::OK,
+        "local admin POST /api/rag/raptor/build must return 200 OK"
+    );
+    let admin_raptor_build_json: Value = admin_raptor_build_resp
+        .json()
+        .await
+        .expect("parse local admin POST /api/rag/raptor/build JSON");
+    assert!(
+        admin_raptor_build_json.is_object(),
+        "POST /api/rag/raptor/build must return a JSON object, got: {admin_raptor_build_json}"
+    );
+
+    let assert_no_beta_leakage = |route: &str, payload: &Value| {
+        let serialized = payload.to_string();
+        for forbidden in [
+            "BETA_P27_SECRET_MEM_MARKER",
+            "BETA_P27_SECRET_DOC_MARKER",
+            "BetaVaultCipher",
+            "BetaLedgerKey",
+        ] {
+            assert!(
+                !serialized.contains(forbidden),
+                "ReadOnly alpha guest {route} leaked beta marker '{forbidden}': {serialized}"
+            );
+        }
+        for key in ["hits", "results", "nodes"] {
+            if let Some(items) = payload.get(key).and_then(Value::as_array) {
+                for item in items {
+                    if let Some(ns) = item
+                        .get("namespace")
+                        .or_else(|| item.get("chunk").and_then(|chunk| chunk.get("namespace")))
+                        .and_then(Value::as_str)
+                    {
+                        assert_ne!(
+                            ns, "beta",
+                            "ReadOnly alpha guest {route} leaked beta namespace in '{key}': {item}"
+                        );
+                    }
+                    if let Some(ns_list) = item.get("namespaces").and_then(Value::as_array) {
+                        for ns in ns_list.iter().filter_map(Value::as_str) {
+                            assert_ne!(
+                                ns, "beta",
+                                "ReadOnly alpha guest {route} leaked beta namespace in '{key}.namespaces': {item}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    // 5. ReadOnly guest scoped to ["alpha"] gets 200 OK on POST /api/rag/agentic with zero beta leakage.
+    let ro_agentic_resp = client
+        .post(format!("{base}/api/rag/agentic"))
+        .header("Authorization", &ro_bearer)
+        .json(&json!({
+            "query": "How does AlphaPhotonMesh use panya_p27_probe and AlphaShardRouter?",
+            "top_k": 5,
+        }))
+        .send()
+        .await
+        .expect("POST /api/rag/agentic with ReadOnly guest bearer");
+    assert_eq!(
+        ro_agentic_resp.status(),
+        StatusCode::OK,
+        "ReadOnly alpha guest POST /api/rag/agentic must return 200 OK"
+    );
+    let ro_agentic_json: Value = ro_agentic_resp
+        .json()
+        .await
+        .expect("parse ReadOnly guest POST /api/rag/agentic JSON");
+    assert!(
+        ro_agentic_json.is_object(),
+        "POST /api/rag/agentic must return a JSON object, got: {ro_agentic_json}"
+    );
+    assert_no_beta_leakage("POST /api/rag/agentic", &ro_agentic_json);
+
+    // 6. ReadOnly guest scoped to ["alpha"] gets 200 OK on POST /api/rag/rerank with zero beta leakage.
+    let ro_rerank_resp = client
+        .post(format!("{base}/api/rag/rerank"))
+        .header("Authorization", &ro_bearer)
+        .json(&json!({
+            "query": "panya_p27_probe",
+            "top_k": 5,
+        }))
+        .send()
+        .await
+        .expect("POST /api/rag/rerank with ReadOnly guest bearer");
+    assert_eq!(
+        ro_rerank_resp.status(),
+        StatusCode::OK,
+        "ReadOnly alpha guest POST /api/rag/rerank must return 200 OK"
+    );
+    let ro_rerank_json: Value = ro_rerank_resp
+        .json()
+        .await
+        .expect("parse ReadOnly guest POST /api/rag/rerank JSON");
+    assert!(
+        ro_rerank_json.is_object(),
+        "POST /api/rag/rerank must return a JSON object, got: {ro_rerank_json}"
+    );
+    assert_no_beta_leakage("POST /api/rag/rerank", &ro_rerank_json);
+
+    // 7. ReadOnly guest scoped to ["alpha"] gets 200 OK on POST /api/rag/raptor/query with zero beta leakage.
+    let ro_raptor_query_resp = client
+        .post(format!("{base}/api/rag/raptor/query"))
+        .header("Authorization", &ro_bearer)
+        .json(&json!({
+            "query": "panya_p27_probe",
+            "top_k": 5,
+        }))
+        .send()
+        .await
+        .expect("POST /api/rag/raptor/query with ReadOnly guest bearer");
+    assert_eq!(
+        ro_raptor_query_resp.status(),
+        StatusCode::OK,
+        "ReadOnly alpha guest POST /api/rag/raptor/query must return 200 OK"
+    );
+    let ro_raptor_query_json: Value = ro_raptor_query_resp
+        .json()
+        .await
+        .expect("parse ReadOnly guest POST /api/rag/raptor/query JSON");
+    assert!(
+        ro_raptor_query_json.is_object(),
+        "POST /api/rag/raptor/query must return a JSON object, got: {ro_raptor_query_json}"
+    );
+    assert_no_beta_leakage("POST /api/rag/raptor/query", &ro_raptor_query_json);
 
     server_task.abort();
 }

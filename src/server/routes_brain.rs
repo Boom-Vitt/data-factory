@@ -30,6 +30,10 @@ use crate::brain::{
 use crate::config::StorePaths;
 use crate::graphrag::graph::{UiGraphEdge, UiGraphNode};
 use crate::graphrag::{BiTemporalAnalysis, GraphPatchReport, TemporalDiffReport};
+use crate::rag::{
+    AgenticRagRequest, AgenticRagResponse, RaptorQueryResponse, RaptorTree, RerankConfig,
+    RerankResult,
+};
 
 use super::{ApiError, AppState};
 
@@ -73,6 +77,7 @@ const DEFAULT_LEARN_LIMIT: usize = 50;
 const MAX_GRAPH_PATCH_DOC_IDS: usize = 500;
 const MAX_WATCH_PATHS: usize = 64;
 const DEFAULT_BLACKBOARD_LIMIT: usize = 50;
+const DEFAULT_RAPTOR_TOP_K: usize = 6;
 
 #[derive(Clone)]
 struct BrainState(StorePaths);
@@ -167,6 +172,11 @@ where
         .route("/api/rag/similar/:chunk_id", get(get_rag_similar))
         .route("/api/rag/health", get(get_rag_health))
         .route("/api/rag/suggest", get(get_rag_suggest))
+        // Phase 27: Agentic RAG, ColBERT MaxSim Reranker & RAPTOR Trees
+        .route("/api/rag/agentic", post(post_rag_agentic))
+        .route("/api/rag/rerank", post(post_rag_rerank))
+        .route("/api/rag/raptor/build", post(post_raptor_build))
+        .route("/api/rag/raptor/query", post(post_raptor_query))
         // Knowledge Graph & GraphRAG
         .route("/api/graph/build", post(post_graph_build))
         .route("/api/graph/patch", post(post_graph_patch))
@@ -580,6 +590,30 @@ struct BrainSkillsQuery {
     scope: Option<String>,
     #[serde(default)]
     save: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RagRerankRequest {
+    query: String,
+    #[serde(default)]
+    top_k: Option<usize>,
+    #[serde(default)]
+    namespace: Option<String>,
+    #[serde(default)]
+    blend_alpha: Option<f64>,
+    #[serde(default)]
+    proximity_weight: Option<f64>,
+    #[serde(default)]
+    title_weight: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RaptorQueryRequest {
+    query: String,
+    #[serde(default)]
+    top_k: Option<usize>,
+    #[serde(default)]
+    namespace: Option<String>,
 }
 
 // --- Second Brain Vault Handlers --------------------------------------------
@@ -1802,6 +1836,144 @@ async fn get_rag_suggest(
         "count": count,
         "suggestions": suggestions,
     })))
+}
+
+// --- Phase 27 Handlers: Agentic RAG, MaxSim Reranker & RAPTOR Trees ---------
+
+async fn post_rag_agentic(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Json(mut req): Json<AgenticRagRequest>,
+) -> Result<Json<AgenticRagResponse>, ApiError> {
+    validate_no_nul(&req.query, "query")?;
+    let trimmed_query = req.query.trim();
+    if trimmed_query.is_empty() {
+        return Err(ApiError::bad_request("query must not be empty"));
+    }
+    req.query = trimmed_query.to_string();
+    req.namespace = validate_optional_no_nul(req.namespace.as_deref(), "namespace")?;
+    if req.top_k > MAX_TOP_K {
+        return Err(ApiError::bad_request(format!(
+            "top_k must be at most {MAX_TOP_K} (got {})",
+            req.top_k
+        )));
+    }
+    require_guest_scope_access(auth.as_ref(), req.namespace.as_deref())?;
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+
+    let resp = run_blocking(move || {
+        crate::rag::query_rag_agentic_scoped(&paths, &req, allowed_scopes.as_deref())
+            .map_err(classify_scoped_error)
+    })
+    .await?;
+    Ok(Json(resp))
+}
+
+async fn post_rag_rerank(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Json(body): Json<RagRerankRequest>,
+) -> Result<Json<RerankResult>, ApiError> {
+    validate_no_nul(&body.query, "query")?;
+    let trimmed_query = body.query.trim();
+    if trimmed_query.is_empty() {
+        return Err(ApiError::bad_request("query must not be empty"));
+    }
+    let top_k = validate_top_k(body.top_k.unwrap_or(DEFAULT_TOP_K))?;
+    let namespace = validate_optional_no_nul(body.namespace.as_deref(), "namespace")?;
+    if body
+        .blend_alpha
+        .is_some_and(|a| !a.is_finite() || !(0.0..=1.0).contains(&a))
+    {
+        return Err(ApiError::bad_request(
+            "blend_alpha must be a finite number within 0.0..=1.0",
+        ));
+    }
+    if body
+        .proximity_weight
+        .is_some_and(|w| !w.is_finite() || w < 0.0)
+    {
+        return Err(ApiError::bad_request(
+            "proximity_weight must be a finite non-negative number",
+        ));
+    }
+    if body
+        .title_weight
+        .is_some_and(|w| !w.is_finite() || w < 0.0)
+    {
+        return Err(ApiError::bad_request(
+            "title_weight must be a finite non-negative number",
+        ));
+    }
+    require_guest_scope_access(auth.as_ref(), namespace.as_deref())?;
+
+    let rag_req = RagQueryRequest {
+        query: trimmed_query.to_string(),
+        top_k,
+        namespace,
+        ..RagQueryRequest::default()
+    };
+    let default_cfg = RerankConfig::default();
+    let rerank_cfg = RerankConfig {
+        blend_alpha: body.blend_alpha.unwrap_or(default_cfg.blend_alpha),
+        proximity_weight: body.proximity_weight.unwrap_or(default_cfg.proximity_weight),
+        title_weight: body.title_weight.unwrap_or(default_cfg.title_weight),
+        top_k,
+    };
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+
+    let result = run_blocking(move || {
+        crate::rag::query_rag_reranked_scoped(
+            &paths,
+            &rag_req,
+            &rerank_cfg,
+            allowed_scopes.as_deref(),
+        )
+        .map_err(classify_scoped_error)
+    })
+    .await?;
+    Ok(Json(result))
+}
+
+async fn post_raptor_build(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+) -> Result<Json<RaptorTree>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+
+    let tree =
+        run_blocking(move || crate::rag::build_raptor_index(&paths).map_err(ApiError::internal))
+            .await?;
+    Ok(Json(tree))
+}
+
+async fn post_raptor_query(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Json(body): Json<RaptorQueryRequest>,
+) -> Result<Json<RaptorQueryResponse>, ApiError> {
+    validate_no_nul(&body.query, "query")?;
+    let query = body.query.trim().to_string();
+    if query.is_empty() {
+        return Err(ApiError::bad_request("query must not be empty"));
+    }
+    let top_k = validate_top_k(body.top_k.unwrap_or(DEFAULT_RAPTOR_TOP_K))?;
+    let namespace = validate_optional_no_nul(body.namespace.as_deref(), "namespace")?;
+    require_guest_scope_access(auth.as_ref(), namespace.as_deref())?;
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+
+    let resp = run_blocking(move || {
+        crate::rag::query_raptor_scoped(
+            &paths,
+            &query,
+            top_k,
+            namespace.as_deref(),
+            allowed_scopes.as_deref(),
+        )
+        .map_err(classify_scoped_error)
+    })
+    .await?;
+    Ok(Json(resp))
 }
 
 // --- Knowledge Graph & GraphRAG Handlers ------------------------------------
@@ -6227,5 +6399,460 @@ mod tests {
             .status,
             StatusCode::BAD_REQUEST
         );
+    }
+
+    #[tokio::test]
+    async fn test_phase27_rag_agentic_scoped_and_validation() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths);
+
+        let _ = post_remember(
+            State(state.clone()),
+            Json(RememberRequest {
+                title: Some("Alpha Photon Engine".to_string()),
+                content: "AlphaPhotonEngine routes hybrid retrieval through LocalCacheShard."
+                    .to_string(),
+                namespace: Some("alpha".to_string()),
+                ..RememberRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        let _ = post_remember(
+            State(state.clone()),
+            Json(RememberRequest {
+                title: Some("Beta Secret Engine".to_string()),
+                content: "BetaNebulaSecret stores confidential credentials exclusively in beta."
+                    .to_string(),
+                namespace: Some("beta".to_string()),
+                ..RememberRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        let _ = post_rag_index(State(state.clone()), Bytes::new())
+            .await
+            .unwrap();
+
+        // Admin agentic query succeeds.
+        let Json(admin_resp) = post_rag_agentic(
+            State(state.clone()),
+            None,
+            Json(AgenticRagRequest {
+                query: "AlphaPhotonEngine".to_string(),
+                ..AgenticRagRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(admin_resp.query, "AlphaPhotonEngine");
+        assert!(!admin_resp.hits.is_empty());
+
+        // ReadOnly guest scoped to "alpha" succeeds without leaking "beta".
+        let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+        let Json(guest_resp) = post_rag_agentic(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Json(AgenticRagRequest {
+                query: "AlphaPhotonEngine BetaNebulaSecret".to_string(),
+                ..AgenticRagRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(guest_resp
+            .hits
+            .iter()
+            .all(|h| h.chunk.namespace.eq_ignore_ascii_case("alpha")));
+        let hits_serialized = serde_json::to_string(&guest_resp.hits).unwrap();
+        assert!(!hits_serialized.contains("BetaNebulaSecret"));
+        assert!(!guest_resp.packed_context.text.contains("BetaNebulaSecret"));
+
+        // Explicit in-scope namespace succeeds; out-of-scope namespace returns 403.
+        let Json(in_scope_resp) = post_rag_agentic(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Json(AgenticRagRequest {
+                query: "AlphaPhotonEngine".to_string(),
+                namespace: Some("alpha".to_string()),
+                ..AgenticRagRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(in_scope_resp
+            .hits
+            .iter()
+            .all(|h| h.chunk.namespace.eq_ignore_ascii_case("alpha")));
+
+        assert_eq!(
+            post_rag_agentic(
+                State(state.clone()),
+                alpha_ro,
+                Json(AgenticRagRequest {
+                    query: "BetaNebulaSecret".to_string(),
+                    namespace: Some("beta".to_string()),
+                    ..AgenticRagRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+
+        // Empty query and NUL bytes return 400 Bad Request.
+        for bad_req in [
+            AgenticRagRequest {
+                query: "   ".to_string(),
+                ..AgenticRagRequest::default()
+            },
+            AgenticRagRequest {
+                query: "bad\0query".to_string(),
+                ..AgenticRagRequest::default()
+            },
+            AgenticRagRequest {
+                query: "AlphaPhotonEngine".to_string(),
+                namespace: Some("alpha\0bad".to_string()),
+                ..AgenticRagRequest::default()
+            },
+        ] {
+            assert_eq!(
+                post_rag_agentic(State(state.clone()), None, Json(bad_req))
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::BAD_REQUEST
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_phase27_rag_rerank_scoped_and_validation() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths);
+
+        let _ = post_remember(
+            State(state.clone()),
+            Json(RememberRequest {
+                title: Some("Alpha Vector Cache".to_string()),
+                content: "AlphaVectorCache accelerates MaxSim late interaction reranking."
+                    .to_string(),
+                namespace: Some("alpha".to_string()),
+                ..RememberRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        let _ = post_remember(
+            State(state.clone()),
+            Json(RememberRequest {
+                title: Some("Beta Secret Vault".to_string()),
+                content: "BetaNebulaSecret must never appear in alpha rerank responses."
+                    .to_string(),
+                namespace: Some("beta".to_string()),
+                ..RememberRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        let _ = post_rag_index(State(state.clone()), Bytes::new())
+            .await
+            .unwrap();
+
+        // Admin rerank query with explicit weights succeeds.
+        let Json(admin_res) = post_rag_rerank(
+            State(state.clone()),
+            None,
+            Json(RagRerankRequest {
+                query: "Alpha Vector Cache".to_string(),
+                top_k: Some(5),
+                namespace: None,
+                blend_alpha: Some(0.6),
+                proximity_weight: Some(0.2),
+                title_weight: Some(0.3),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(admin_res.query, "Alpha Vector Cache");
+        assert!(!admin_res.hits.is_empty());
+        assert!(serde_json::to_value(&admin_res).unwrap()["signals"].is_array());
+
+        // ReadOnly guest scoped to "alpha" succeeds without leaking "beta".
+        let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+        let Json(guest_res) = post_rag_rerank(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Json(RagRerankRequest {
+                query: "AlphaVectorCache BetaNebulaSecret".to_string(),
+                top_k: Some(5),
+                namespace: None,
+                blend_alpha: None,
+                proximity_weight: None,
+                title_weight: None,
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(guest_res
+            .hits
+            .iter()
+            .all(|h| h.chunk.namespace.eq_ignore_ascii_case("alpha")));
+        let hits_serialized = serde_json::to_string(&guest_res.hits).unwrap();
+        assert!(!hits_serialized.contains("BetaNebulaSecret"));
+
+        // Explicit out-of-scope namespace returns 403 Forbidden.
+        assert_eq!(
+            post_rag_rerank(
+                State(state.clone()),
+                alpha_ro,
+                Json(RagRerankRequest {
+                    query: "BetaNebulaSecret".to_string(),
+                    top_k: Some(5),
+                    namespace: Some("beta".to_string()),
+                    blend_alpha: None,
+                    proximity_weight: None,
+                    title_weight: None,
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+
+        // Invalid query, NUL bytes, bad top_k, and invalid weight bounds return 400 Bad Request.
+        for bad_req in [
+            RagRerankRequest {
+                query: "   ".to_string(),
+                top_k: None,
+                namespace: None,
+                blend_alpha: None,
+                proximity_weight: None,
+                title_weight: None,
+            },
+            RagRerankRequest {
+                query: "bad\0query".to_string(),
+                top_k: None,
+                namespace: None,
+                blend_alpha: None,
+                proximity_weight: None,
+                title_weight: None,
+            },
+            RagRerankRequest {
+                query: "AlphaVectorCache".to_string(),
+                top_k: None,
+                namespace: Some("alpha\0bad".to_string()),
+                blend_alpha: None,
+                proximity_weight: None,
+                title_weight: None,
+            },
+            RagRerankRequest {
+                query: "AlphaVectorCache".to_string(),
+                top_k: Some(0),
+                namespace: None,
+                blend_alpha: None,
+                proximity_weight: None,
+                title_weight: None,
+            },
+            RagRerankRequest {
+                query: "AlphaVectorCache".to_string(),
+                top_k: None,
+                namespace: None,
+                blend_alpha: Some(1.5),
+                proximity_weight: None,
+                title_weight: None,
+            },
+            RagRerankRequest {
+                query: "AlphaVectorCache".to_string(),
+                top_k: None,
+                namespace: None,
+                blend_alpha: None,
+                proximity_weight: Some(-0.1),
+                title_weight: None,
+            },
+            RagRerankRequest {
+                query: "AlphaVectorCache".to_string(),
+                top_k: None,
+                namespace: None,
+                blend_alpha: None,
+                proximity_weight: None,
+                title_weight: Some(f64::NAN),
+            },
+        ] {
+            assert_eq!(
+                post_rag_rerank(State(state.clone()), None, Json(bad_req))
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::BAD_REQUEST
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_phase27_raptor_build_and_query_scoped() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths);
+
+        for (ns, title, content) in [
+            (
+                "alpha",
+                "Alpha Cluster Note 1",
+                "AlphaRaptorCluster summarizes hierarchical retrieval notes for latency tuning.",
+            ),
+            (
+                "alpha",
+                "Alpha Cluster Note 2",
+                "AlphaRaptorCluster optimizes BM25 and dense vector shard warming.",
+            ),
+            (
+                "alpha",
+                "Alpha Cluster Note 3",
+                "AlphaRaptorCluster keeps summary nodes concise for long-document context.",
+            ),
+            (
+                "beta",
+                "Beta Secret Cluster 1",
+                "BetaNebulaSecret stores private beta rollout keys.",
+            ),
+            (
+                "beta",
+                "Beta Secret Cluster 2",
+                "BetaNebulaSecret rotates private beta vault certificates.",
+            ),
+        ] {
+            let _ = post_remember(
+                State(state.clone()),
+                Json(RememberRequest {
+                    title: Some(title.to_string()),
+                    content: content.to_string(),
+                    namespace: Some(ns.to_string()),
+                    ..RememberRequest::default()
+                }),
+            )
+            .await
+            .unwrap();
+        }
+        let _ = post_rag_index(State(state.clone()), Bytes::new())
+            .await
+            .unwrap();
+
+        // POST /api/rag/raptor/build rejects both ReadOnly and ReadWrite guests with 403.
+        for perm in [TokenPermission::ReadOnly, TokenPermission::ReadWrite] {
+            let guest = guest_auth(&["alpha"], perm);
+            assert_eq!(
+                post_raptor_build(State(state.clone()), guest)
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::FORBIDDEN
+            );
+        }
+
+        // Admin build succeeds and covers indexed chunks.
+        let Json(tree) = post_raptor_build(State(state.clone()), None).await.unwrap();
+        assert!(tree.total_chunks_covered > 0);
+        assert!(!tree.built_at.is_empty());
+        assert!(serde_json::to_value(&tree).unwrap()["nodes"].is_array());
+
+        // POST /api/rag/raptor/query succeeds for admin and ReadOnly alpha guest without beta leak.
+        let Json(admin_resp) = post_raptor_query(
+            State(state.clone()),
+            None,
+            Json(RaptorQueryRequest {
+                query: "AlphaRaptorCluster".to_string(),
+                top_k: None,
+                namespace: None,
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(admin_resp.query, "AlphaRaptorCluster");
+
+        let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+        let Json(guest_resp) = post_raptor_query(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Json(RaptorQueryRequest {
+                query: "AlphaRaptorCluster BetaNebulaSecret".to_string(),
+                top_k: Some(6),
+                namespace: None,
+            }),
+        )
+        .await
+        .unwrap();
+        let hits_serialized = serde_json::to_string(&guest_resp.hits).unwrap();
+        assert!(!hits_serialized.contains("BetaNebulaSecret"));
+        assert!(!guest_resp.summary_context.contains("BetaNebulaSecret"));
+
+        let Json(in_scope_resp) = post_raptor_query(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Json(RaptorQueryRequest {
+                query: "AlphaRaptorCluster".to_string(),
+                top_k: Some(4),
+                namespace: Some("alpha".to_string()),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(in_scope_resp.query, "AlphaRaptorCluster");
+
+        // Guest requesting out-of-scope namespace returns 403 Forbidden.
+        assert_eq!(
+            post_raptor_query(
+                State(state.clone()),
+                alpha_ro,
+                Json(RaptorQueryRequest {
+                    query: "BetaNebulaSecret".to_string(),
+                    top_k: Some(6),
+                    namespace: Some("beta".to_string()),
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+
+        // Empty query, NUL bytes, and top_k=0 return 400 Bad Request.
+        for bad_req in [
+            RaptorQueryRequest {
+                query: "   ".to_string(),
+                top_k: None,
+                namespace: None,
+            },
+            RaptorQueryRequest {
+                query: "bad\0query".to_string(),
+                top_k: None,
+                namespace: None,
+            },
+            RaptorQueryRequest {
+                query: "AlphaRaptorCluster".to_string(),
+                top_k: None,
+                namespace: Some("alpha\0bad".to_string()),
+            },
+            RaptorQueryRequest {
+                query: "AlphaRaptorCluster".to_string(),
+                top_k: Some(0),
+                namespace: None,
+            },
+        ] {
+            assert_eq!(
+                post_raptor_query(State(state.clone()), None, Json(bad_req))
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::BAD_REQUEST
+            );
+        }
     }
 }

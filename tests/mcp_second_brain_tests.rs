@@ -1,5 +1,5 @@
 //! End-to-end integration tests for PanyaForge Universal Second Brain MCP server:
-//! 1. Full stdio MCP JSON-RPC 2.0 spec (50 tools, 18 static resources + 5 URI templates,
+//! 1. Full stdio MCP JSON-RPC 2.0 spec (52 tools, 19 static resources + 5 URI templates,
 //!    12 pre-hydrated prompts, and end-to-end stateful Second Brain / Hybrid RAG / GraphRAG / Bridge workflow).
 //! 2. Streamable HTTP MCP transport (`/mcp`, `/mcp/info`, CORS origin checks, SSE content negotiation,
 //!    `Mcp-Session-Id` lifecycle, live SSE broadcasts, session teardown, and telemetry counters).
@@ -126,7 +126,7 @@ fn extract_sse_data_json(raw_sse: &str) -> Value {
 }
 
 #[test]
-fn e2e_mcp_stdio_full_spec_50_tools_18_resources_12_prompts() {
+fn e2e_mcp_stdio_full_spec_52_tools_19_resources_12_prompts() {
     let tmp = tempdir().expect("create isolated tempdir");
     let paths = StorePaths::from_root(tmp.path().join("store"));
     paths.ensure_dirs().expect("ensure store directories");
@@ -174,12 +174,12 @@ fn e2e_mcp_stdio_full_spec_50_tools_18_resources_12_prompts() {
         "initialize instructions must not be empty"
     );
 
-    // 2. Verify tools/list advertises exactly 50 unique, schema-valid tools.
+    // 2. Verify tools/list advertises exactly 52 unique, schema-valid tools.
     let tools_res = rpc_ok(&paths, &mut opened_once, alloc_id(), "tools/list", json!({}));
     let tools = tools_res["tools"]
         .as_array()
         .expect("tools/list must return tools array");
-    assert_eq!(tools.len(), 50, "expected exactly 50 MCP tools");
+    assert_eq!(tools.len(), 52, "expected exactly 52 MCP tools");
 
     let mut tool_names = HashSet::with_capacity(tools.len());
     let mut watch_sync_uses_singular_path = false;
@@ -223,6 +223,8 @@ fn e2e_mcp_stdio_full_spec_50_tools_18_resources_12_prompts() {
         "panyaforge_blackboard_read",
         "panyaforge_brain_watch_sync",
         "panyaforge_rag_query",
+        "panyaforge_rag_agentic",
+        "panyaforge_raptor_query",
         "panyaforge_rag_pack",
         "panyaforge_rag_similar",
         "panyaforge_graph_build",
@@ -242,7 +244,7 @@ fn e2e_mcp_stdio_full_spec_50_tools_18_resources_12_prompts() {
         );
     }
 
-    // 3. Verify resources/list (18 static) and resources/templates/list (5 dynamic).
+    // 3. Verify resources/list (19 static) and resources/templates/list (5 dynamic).
     let res_list = rpc_ok(
         &paths,
         &mut opened_once,
@@ -255,21 +257,26 @@ fn e2e_mcp_stdio_full_spec_50_tools_18_resources_12_prompts() {
         .expect("resources/list must return resources array");
     assert_eq!(
         static_resources.len(),
-        18,
-        "expected exactly 18 static MCP resources"
+        19,
+        "expected exactly 19 static MCP resources"
     );
     let static_uris: Vec<&str> = static_resources
         .iter()
         .map(|r| r["uri"].as_str().expect("resource uri string"))
         .collect();
     let static_uri_set: HashSet<&str> = static_uris.iter().copied().collect();
-    assert_eq!(static_uri_set.len(), 18, "static resource URIs must be unique");
+    assert_eq!(
+        static_uri_set.len(),
+        19,
+        "static resource URIs must be unique"
+    );
     for required_resource in [
         "panyaforge://brain/start",
         "panyaforge://brain/drafts",
         "panyaforge://brain/blackboard",
         "panyaforge://brain/contradictions",
         "panyaforge://brain/skills",
+        "panyaforge://brain/raptor/summary",
         "panyaforge://corpus/catalog",
     ] {
         assert!(
@@ -1003,12 +1010,68 @@ fn e2e_mcp_stdio_full_spec_50_tools_18_resources_12_prompts() {
         "panyaforge_brain_skills must return structured skill data: {skills}"
     );
 
-    // 6. Read all 18 static resources and verify formats & live content.
+    // 5e. Exercise Phase 27 tools: RAPTOR tree build/query and multi-hop Agentic RAG.
+    let raptor_build = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_raptor_query",
+        json!({ "action": "build" }),
+    );
+    assert!(
+        raptor_build.as_object().is_some_and(|obj| !obj.is_empty()),
+        "panyaforge_raptor_query(build) must return a non-empty structured object: {raptor_build}"
+    );
+    if let Some(action) = raptor_build.get("action").and_then(Value::as_str) {
+        assert_eq!(
+            action, "build",
+            "panyaforge_raptor_query(build) action mismatch: {raptor_build}"
+        );
+    }
+
+    let raptor_query = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_raptor_query",
+        json!({ "action": "query", "query": "architecture" }),
+    );
+    assert!(
+        raptor_query.as_object().is_some_and(|obj| !obj.is_empty()),
+        "panyaforge_raptor_query(query) must return a non-empty structured object: {raptor_query}"
+    );
+    if let Some(action) = raptor_query.get("action").and_then(Value::as_str) {
+        assert_eq!(
+            action, "query",
+            "panyaforge_raptor_query(query) action mismatch: {raptor_query}"
+        );
+    }
+
+    let agentic_rag = call_tool_structured(
+        &paths,
+        &mut opened_once,
+        alloc_id(),
+        "panyaforge_rag_agentic",
+        json!({ "query": "Rust architecture", "max_hops": 2 }),
+    );
+    assert!(
+        agentic_rag.as_object().is_some_and(|obj| !obj.is_empty()),
+        "panyaforge_rag_agentic must return a non-empty structured object: {agentic_rag}"
+    );
+    if let Some(query) = agentic_rag.get("query").and_then(Value::as_str) {
+        assert_eq!(
+            query, "Rust architecture",
+            "panyaforge_rag_agentic query mismatch: {agentic_rag}"
+        );
+    }
+
+    // 6. Read all 19 static resources and verify formats & live content.
     let mut graph_summary_json = Value::Null;
     let mut read_brain_start = false;
     let mut read_blackboard = false;
     let mut read_contradictions = false;
     let mut read_skills = false;
+    let mut read_raptor_summary = false;
     for uri in &static_uris {
         let (mime, text) = read_resource_ok(&paths, &mut opened_once, alloc_id(), uri);
         match *uri {
@@ -1089,6 +1152,16 @@ fn e2e_mcp_stdio_full_spec_50_tools_18_resources_12_prompts() {
                     );
                 }
             }
+            "panyaforge://brain/raptor/summary" => {
+                read_raptor_summary = true;
+                assert_eq!(mime, "application/json", "unexpected mimeType for {uri}");
+                let parsed: Value = serde_json::from_str(&text)
+                    .unwrap_or_else(|e| panic!("invalid JSON from resource {uri}: {e}"));
+                assert!(
+                    parsed.is_object() || parsed.is_array(),
+                    "panyaforge://brain/raptor/summary JSON payload must be object or array: {parsed}"
+                );
+            }
             _ => {
                 assert_eq!(mime, "application/json", "unexpected mimeType for {uri}");
                 let parsed: Value = serde_json::from_str(&text)
@@ -1114,6 +1187,10 @@ fn e2e_mcp_stdio_full_spec_50_tools_18_resources_12_prompts() {
     assert!(
         read_skills,
         "expected panyaforge://brain/skills to be read among static resources"
+    );
+    assert!(
+        read_raptor_summary,
+        "expected panyaforge://brain/raptor/summary to be read among static resources"
     );
 
     // 7. Read all 5 dynamic URI templates with live IDs/keys from the populated store.
