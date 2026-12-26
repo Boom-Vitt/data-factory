@@ -1532,6 +1532,8 @@ fn build_index_from_files(
         }
     }
 
+    let rust_crate_name = detect_rust_crate_name(root_dir.as_deref());
+
     let mut symbols: Vec<CodeSymbol> = Vec::new();
     let mut routes_set: BTreeSet<(String, String)> = BTreeSet::new();
     let mut mcp_tools_set: BTreeSet<(String, String)> = BTreeSet::new();
@@ -1546,7 +1548,13 @@ fn build_index_from_files(
             &mut mcp_tools_set,
             &mut edge_set,
         );
-        extract_file_imports(sf, &indexed_set, &go_pkg_files, &mut edge_set);
+        extract_file_imports(
+            sf,
+            &indexed_set,
+            &go_pkg_files,
+            rust_crate_name.as_deref(),
+            &mut edge_set,
+        );
     }
 
     // Pass 2: Build distinctive exported symbol index and scan cross-file references.
@@ -1858,14 +1866,54 @@ fn extract_file_symbols_and_endpoints(
     }
 }
 
+fn detect_rust_crate_name(root_dir: Option<&str>) -> Option<String> {
+    let cargo_path = Path::new(root_dir?).join("Cargo.toml");
+    let content = read_bounded_utf8(&cargo_path, 64 * 1024)?;
+    let mut section = "";
+    let mut pkg_name: Option<String> = None;
+    let mut lib_name: Option<String> = None;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            section = trimmed;
+            continue;
+        }
+        if !matches!(section, "[package]" | "[lib]") {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("name") {
+            let rest = rest.trim_start();
+            if let Some(val) = rest.strip_prefix('=') {
+                let raw = val
+                    .split('#')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .trim_matches('"')
+                    .trim_matches('\'');
+                if !raw.is_empty() {
+                    let norm = raw.replace('-', "_");
+                    if section == "[lib]" {
+                        lib_name = Some(norm);
+                    } else if pkg_name.is_none() {
+                        pkg_name = Some(norm);
+                    }
+                }
+            }
+        }
+    }
+    lib_name.or(pkg_name)
+}
+
 fn extract_file_imports(
     sf: &SourceFile,
     indexed_set: &HashSet<String>,
     go_pkg_files: &HashMap<String, Vec<String>>,
+    rust_crate_name: Option<&str>,
     edge_set: &mut BTreeSet<(String, String, String, String)>,
 ) {
     match sf.language {
-        CodeLanguage::Rust => extract_rust_imports(sf, indexed_set, edge_set),
+        CodeLanguage::Rust => extract_rust_imports(sf, indexed_set, rust_crate_name, edge_set),
         CodeLanguage::Python => extract_python_imports(sf, indexed_set, edge_set),
         CodeLanguage::TypeScript | CodeLanguage::JavaScript => {
             extract_ts_js_imports(sf, indexed_set, edge_set);
@@ -1893,6 +1941,7 @@ fn record_import_edge(
 fn extract_rust_imports(
     sf: &SourceFile,
     indexed_set: &HashSet<String>,
+    rust_crate_name: Option<&str>,
     edge_set: &mut BTreeSet<(String, String, String, String)>,
 ) {
     let pat = patterns();
@@ -1948,7 +1997,9 @@ fn extract_rust_imports(
                 } else {
                     format!("{base}::{cleaned}")
                 };
-                if let Some(target) = resolve_rust_use_path(&sf.path, &full_path, indexed_set) {
+                if let Some(target) =
+                    resolve_rust_use_path(&sf.path, &full_path, indexed_set, rust_crate_name)
+                {
                     record_import_edge(&sf.path, &target, &full_path, edge_set);
                 }
             }
@@ -1958,7 +2009,9 @@ fn extract_rust_imports(
         // Simple use: `use crate::a::b;` or `use panyaforge::a::b;` or `use super::x;`
         if let Some(cap) = pat.rs_use_simple.captures(line_text) {
             let full_path = &cap[1];
-            if let Some(target) = resolve_rust_use_path(&sf.path, full_path, indexed_set) {
+            if let Some(target) =
+                resolve_rust_use_path(&sf.path, full_path, indexed_set, rust_crate_name)
+            {
                 record_import_edge(&sf.path, &target, full_path, edge_set);
             }
         }
@@ -1986,6 +2039,7 @@ fn resolve_rust_use_path(
     from_file: &str,
     use_path: &str,
     indexed_set: &HashSet<String>,
+    rust_crate_name: Option<&str>,
 ) -> Option<String> {
     let segs: Vec<&str> = use_path.split("::").filter(|s| !s.is_empty()).collect();
     if segs.is_empty() {
@@ -2001,10 +2055,19 @@ fn resolve_rust_use_path(
             let dir = parent_dir(from_file);
             resolve_rust_segments_in_base(&dir, &segs[1..], indexed_set)
         }
-        _ => {
-            // Support integration tests importing the crate under another crate name
-            // (e.g. `use my_crate::module::func;`).
-            resolve_rust_segments(&segs[1..], indexed_set)
+        "std" | "core" | "alloc" | "proc_macro" | "test" => None,
+        other => {
+            let from_lower = from_file.to_ascii_lowercase();
+            let is_external_caller = from_lower.starts_with("tests/")
+                || from_lower.starts_with("examples/")
+                || from_lower.starts_with("benches/");
+            if is_external_caller || rust_crate_name == Some(other) {
+                // Support integration tests/examples/benches or own-crate imports
+                // (e.g. `use my_crate::module::func;`).
+                resolve_rust_segments(&segs[1..], indexed_set)
+            } else {
+                None
+            }
         }
     }
 }
@@ -2421,7 +2484,12 @@ fn resolve_relative_posix(base_dir: &str, rel_spec: &str) -> Option<String> {
 fn resolve_target(index: &CodeImpactIndex, trimmed: &str) -> (Vec<String>, Vec<String>) {
     let norm = normalize_rel_path(trimmed);
     let lower = norm.to_ascii_lowercase();
+    if lower.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
     let suffix_slash = format!("/{lower}");
+    let allow_substr =
+        lower.len() >= 3 && !lower.chars().all(|c| matches!(c, '.' | '/' | '\\'));
 
     let mut exact_files: BTreeSet<String> = BTreeSet::new();
     let mut suffix_files: BTreeSet<String> = BTreeSet::new();
@@ -2433,7 +2501,7 @@ fn resolve_target(index: &CodeImpactIndex, trimmed: &str) -> (Vec<String>, Vec<S
             exact_files.insert(file.clone());
         } else if f_lower.ends_with(&suffix_slash) {
             suffix_files.insert(file.clone());
-        } else if f_lower.contains(&lower) {
+        } else if allow_substr && f_lower.contains(&lower) {
             substr_files.insert(file.clone());
         }
     }
@@ -3518,5 +3586,117 @@ pub fn invoke_pipeline() -> bool {
         assert_eq!(disconnected.hop_count, 0);
         assert!(disconnected.path.is_empty());
         assert!(disconnected.edge_kinds.is_empty());
+    }
+
+    #[test]
+    fn test_resolve_target_rejects_empty_and_degenerate_path_inputs() {
+        let index = CodeImpactIndex {
+            version: CODE_IMPACT_VERSION,
+            built_at: "2026-12-26T00:00:00Z".to_string(),
+            root_dir: None,
+            files_indexed: vec![
+                "src/lib.rs".to_string(),
+                "src/brain/tokens.rs".to_string(),
+            ],
+            symbols: vec![make_test_sym("src/brain/tokens.rs", "create_guest_token", 1)],
+            edges: Vec::new(),
+            routes: Vec::new(),
+            mcp_tools: Vec::new(),
+        };
+
+        for degenerate in ["", "   ", "./", ".\\", ".", "/", "..", "../", "..\\", "rs"] {
+            let (files, syms) = resolve_target(&index, degenerate);
+            assert!(
+                files.is_empty() && syms.is_empty(),
+                "expected empty match for degenerate input {degenerate:?}, got files={files:?}, syms={syms:?}"
+            );
+        }
+
+        let (files, _) = resolve_target(&index, "tokens.rs");
+        assert_eq!(files, vec!["src/brain/tokens.rs".to_string()]);
+        let (sub_files, _) = resolve_target(&index, "tok");
+        assert_eq!(sub_files, vec!["src/brain/tokens.rs".to_string()]);
+    }
+
+    #[test]
+    fn test_resolve_rust_use_path_blocks_stdlib_and_third_party_false_positives() {
+        let indexed: HashSet<String> = [
+            "src/fs.rs".to_string(),
+            "src/sync.rs".to_string(),
+            "src/tokens.rs".to_string(),
+        ]
+        .into_iter()
+        .collect();
+
+        // Stdlib crates never resolve to local modules, even from tests/examples/benches.
+        for (caller, path) in [
+            ("src/app.rs", "std::fs::read"),
+            ("tests/it.rs", "std::fs::read"),
+            ("tests/it.rs", "core::sync::atomic"),
+            ("examples/ex.rs", "alloc::sync::Arc"),
+            ("benches/bn.rs", "proc_macro::tokens::TokenStream"),
+            ("tests/it.rs", "test::sync::bench"),
+        ] {
+            assert_eq!(
+                resolve_rust_use_path(caller, path, &indexed, Some("my_app")),
+                None,
+                "stdlib use {path} from {caller} must return None"
+            );
+        }
+
+        // Unknown external crate from src/ does not falsely resolve to local src/sync.rs.
+        assert_eq!(
+            resolve_rust_use_path("src/app.rs", "tokio::sync::Mutex", &indexed, Some("my_app")),
+            None
+        );
+
+        // Own crate name resolves from src/.
+        assert_eq!(
+            resolve_rust_use_path("src/main.rs", "my_app::tokens::Token", &indexed, Some("my_app")),
+            Some("src/tokens.rs".to_string())
+        );
+
+        // Integration tests, examples, and benches still resolve unknown non-stdlib crates.
+        for caller in ["tests/it.rs", "examples/demo.rs", "benches/perf.rs"] {
+            assert_eq!(
+                resolve_rust_use_path(caller, "other_crate::tokens::Token", &indexed, None),
+                Some("src/tokens.rs".to_string())
+            );
+        }
+
+        // End-to-end Cargo.toml crate-name detection in build_code_impact_from_dir.
+        let dir = tempdir().expect("tempdir");
+        write_fixture(
+            dir.path(),
+            "Cargo.toml",
+            "[package]\nname = \"custom-crate\"\nversion = \"0.1.0\"\n",
+        );
+        write_fixture(dir.path(), "src/fs.rs", "pub fn local_fs_helper() {}\n");
+        write_fixture(dir.path(), "src/sync.rs", "pub fn local_sync_helper() {}\n");
+        write_fixture(dir.path(), "src/tokens.rs", "pub fn issue_custom_tok() {}\n");
+        write_fixture(
+            dir.path(),
+            "src/main.rs",
+            r#"
+use std::fs::read_to_string;
+use tokio::sync::Mutex;
+use custom_crate::tokens::issue_custom_tok;
+"#,
+        );
+
+        let index = build_code_impact_from_dir(dir.path(), None).expect("build custom crate index");
+        assert!(index.edges.iter().any(|e| {
+            e.from_file == "src/main.rs"
+                && e.to_file == "src/tokens.rs"
+                && e.relation == "imports"
+        }));
+        assert!(!index
+            .edges
+            .iter()
+            .any(|e| e.from_file == "src/main.rs" && e.to_file == "src/fs.rs"));
+        assert!(!index
+            .edges
+            .iter()
+            .any(|e| e.from_file == "src/main.rs" && e.to_file == "src/sync.rs"));
     }
 }

@@ -163,7 +163,7 @@ pub async fn localhost_origin_guard(req: Request, next: Next) -> Response {
     next.run(req).await
 }
 
-const READ_ONLY_POST_PATHS: [&str; 24] = [
+const READ_ONLY_POST_PATHS: &[&str] = &[
     "/api/rag/query",
     "/api/rag/pack",
     "/api/rag/budget-pack",
@@ -187,18 +187,38 @@ const READ_ONLY_POST_PATHS: [&str; 24] = [
     "/v1/embeddings",
     "/api/corpus/license-check",
     "/api/corpus/license-audit",
-    "/api/hf/license-check",
 ];
 
-const GUEST_ADMIN_PATH_PREFIXES: [&str; 9] = [
+const GUEST_ADMIN_PATH_PREFIXES: &[&str] = &[
     "/api/brain/tokens",
     "/api/brain/exclude",
     "/api/brain/drafts",
     "/api/brain/watch",
-    "/api/graph/patch",
     "/api/brain/consolidate",
+    "/api/brain/backup",
+    "/api/brain/ingest",
+    "/api/brain/ingest-noseknows",
+    "/api/brain/export-noseknows",
+    "/api/graph/patch",
+    "/api/graph/build",
+    "/api/rag/index",
     "/api/rag/raptor/build",
     "/api/code/impact/build",
+    "/api/deploy",
+    "/api/finetune",
+    "/api/hf/download",
+    "/api/hf/downloads",
+    "/api/hf/local",
+    "/api/hf/delete",
+    "/api/hf/cancel",
+    "/api/hf/license-check",
+    "/api/bridge/export",
+    "/api/bridge/export-dataset",
+    "/api/bridge/export-all",
+    "/api/bridge/export-mcp-sft",
+    "/api/bridge/eval",
+    "/api/bridge/compare",
+    "/api/bridge/compare-modes",
     "/api/bridge/flywheel/run",
 ];
 
@@ -388,10 +408,6 @@ pub async fn bearer_auth_middleware(
 
     if has_auth_header && matches!(auth, AuthContext::LocalOpen) {
         return unauthorized_response("invalid Authorization header");
-    }
-
-    if let AuthContext::Guest { token_id, .. } = &auth {
-        let _ = crate::brain::tokens::record_token_usage(&state.paths, token_id);
     }
 
     if let Err(err) = check_route_authorization(&auth, &method, &path) {
@@ -2241,5 +2257,82 @@ mod tests {
         assert_security_headers(health_resp.headers(), "200 GET /api/health");
 
         server.abort();
+    }
+
+    #[test]
+    fn test_phase40_guest_admin_prefixes_block_privileged_and_keep_catalog_routes() {
+        let ro_ctx = AuthContext::Guest {
+            token_id: "tok-p40ro0000000".to_string(),
+            label: "p40-ro".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let rw_ctx = AuthContext::Guest {
+            token_id: "tok-p40rw0000000".to_string(),
+            label: "p40-rw".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadWrite,
+        };
+
+        for (method, path) in [
+            (Method::POST, "/api/deploy/serve"),
+            (Method::GET, "/api/deploy/saved"),
+            (Method::POST, "/api/finetune/jobs"),
+            (Method::GET, "/api/finetune/exports"),
+            (Method::POST, "/api/hf/download"),
+            (Method::POST, "/api/hf/downloads/dl-1/cancel"),
+            (Method::GET, "/api/hf/local"),
+            (Method::DELETE, "/api/hf/local/model"),
+            (Method::POST, "/api/hf/delete"),
+            (Method::POST, "/api/hf/cancel"),
+            (Method::POST, "/api/hf/license-check"),
+            (Method::POST, "/api/brain/backup"),
+            (Method::POST, "/api/brain/ingest"),
+            (Method::POST, "/api/brain/ingest-noseknows"),
+            (Method::POST, "/api/brain/export-noseknows"),
+            (Method::POST, "/api/rag/index"),
+            (Method::POST, "/api/graph/build"),
+            (Method::POST, "/api/code/impact/build"),
+            (Method::POST, "/api/bridge/export"),
+            (Method::POST, "/api/bridge/export-dataset"),
+            (Method::POST, "/api/bridge/export-all"),
+            (Method::POST, "/api/bridge/export-mcp-sft"),
+            (Method::POST, "/api/bridge/eval"),
+            (Method::POST, "/api/bridge/compare"),
+            (Method::POST, "/api/bridge/compare-modes"),
+            (Method::POST, "/api/bridge/flywheel/run"),
+        ] {
+            for ctx in [&ro_ctx, &rw_ctx] {
+                assert_eq!(
+                    check_route_authorization(ctx, &method, path).map_err(|e| e.status),
+                    Err(StatusCode::FORBIDDEN),
+                    "guest must be blocked on {method} {path}"
+                );
+            }
+            assert_eq!(
+                check_route_authorization(&AuthContext::Master, &method, path)
+                    .map_err(|e| e.status),
+                Ok(()),
+                "master must remain allowed on {method} {path}"
+            );
+        }
+
+        // Intentional read-only guest endpoints remain accessible
+        for (method, path) in [
+            (Method::GET, "/api/hf/catalog"),
+            (Method::GET, "/api/hf/embeddings-catalog"),
+            (Method::POST, "/api/code/impact/blast-radius"),
+            (Method::POST, "/api/code/impact/hotspots"),
+            (Method::POST, "/api/code/impact/recommend-tests"),
+            (Method::POST, "/api/code/impact/trace"),
+        ] {
+            for ctx in [&ro_ctx, &rw_ctx] {
+                assert_eq!(
+                    check_route_authorization(ctx, &method, path).map_err(|e| e.status),
+                    Ok(()),
+                    "guest must remain allowed on {method} {path}"
+                );
+            }
+        }
     }
 }

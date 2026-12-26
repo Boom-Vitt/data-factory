@@ -111,10 +111,11 @@ pub fn patch_graph_snapshot(
         .count();
 
     // 2. Single pass over `all_chunks`: partition affected chunks, live untouched chunks,
-    //    and grouped chunks for `changed_docs`.
-    let mut affected_chunk_ids: HashSet<&str> = HashSet::new();
+    //    and grouped chunks for `changed_docs`. Seed `affected_chunk_ids` with affected doc IDs
+    //    so chunkless fallback IDs (`source_chunk_id == doc.id`) are evicted cleanly.
+    let mut affected_chunk_ids: HashSet<&str> = affected_doc_ids.iter().copied().collect();
     let mut untouched_live_chunk_ids: HashSet<&str> = HashSet::new();
-    let mut has_untouched_chunk_doc = false;
+    let mut untouched_chunk_doc_ids: HashSet<&str> = HashSet::new();
     let mut chunks_by_doc: HashMap<&str, Vec<&BrainChunk>> =
         HashMap::with_capacity(changed_by_id.len());
 
@@ -132,49 +133,78 @@ pub fn patch_graph_snapshot(
             if !chunk_id.is_empty() {
                 untouched_live_chunk_ids.insert(chunk_id);
             }
-            has_untouched_chunk_doc = true;
+            untouched_chunk_doc_ids.insert(doc_id);
         }
     }
 
-    // When `all_chunks` contains chunks for untouched docs (the full-corpus case), any
-    // non-empty snapshot chunk ID absent from `untouched_live_chunk_ids` is stale without
-    // pre-scanning snapshot entities, edges, or claims. Only fall back to scanning
-    // `snapshot.entities` when `all_chunks` has no untouched docs.
+    // Collect surviving untouched doc IDs (exempted from `is_stale` so chunkless/omitted
+    // untouched docs' fallback `source_chunk_id == doc.id` claims/edges are never evicted),
+    // detect omitted chunked untouched docs, and track stale chunks even on shared entities.
+    let mut surviving_untouched_doc_ids: HashSet<String> = HashSet::new();
     let mut extra_stale_chunk_ids: HashSet<String> = HashSet::new();
-    let all_chunks_covers_untouched = if has_untouched_chunk_doc {
+    let mut has_omitted_chunked_untouched_doc = false;
+
+    for entity in &snapshot.entities {
+        let mut has_untouched_doc = false;
+        let mut has_affected_doc = false;
+        let mut all_untouched_in_all_chunks = true;
+        for doc_id in &entity.source_doc_ids {
+            let trimmed = doc_id.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if affected_doc_ids.contains(trimmed) {
+                has_affected_doc = true;
+            } else {
+                has_untouched_doc = true;
+                surviving_untouched_doc_ids.insert(trimmed.to_string());
+                if !untouched_chunk_doc_ids.contains(trimmed) {
+                    all_untouched_in_all_chunks = false;
+                }
+            }
+        }
+        // Any affected entity whose surviving untouched docs (if any) are all represented in
+        // `all_chunks` yields all its non-live, non-doc-fallback chunks as stale.
+        if !entity.source_doc_ids.is_empty() && has_affected_doc && all_untouched_in_all_chunks {
+            for chunk_id in &entity.source_chunk_ids {
+                if !chunk_id.is_empty()
+                    && !untouched_live_chunk_ids.contains(chunk_id.as_str())
+                    && !entity.source_doc_ids.iter().any(|d| {
+                        let dt = d.trim();
+                        !affected_doc_ids.contains(dt) && dt == chunk_id.as_str()
+                    })
+                {
+                    extra_stale_chunk_ids.insert(chunk_id.clone());
+                }
+            }
+        } else if has_untouched_doc && !has_affected_doc && !all_untouched_in_all_chunks {
+            for chunk_id in &entity.source_chunk_ids {
+                if !chunk_id.is_empty()
+                    && !untouched_live_chunk_ids.contains(chunk_id.as_str())
+                    && !entity
+                        .source_doc_ids
+                        .iter()
+                        .any(|d| d.trim() == chunk_id.as_str())
+                {
+                    has_omitted_chunked_untouched_doc = true;
+                }
+            }
+        }
+    }
+
+    let all_chunks_covers_untouched = if surviving_untouched_doc_ids.is_empty() {
         true
     } else {
-        let mut has_untouched_snapshot_doc = false;
-        for entity in &snapshot.entities {
-            let mut has_untouched_doc = false;
-            for doc_id in &entity.source_doc_ids {
-                let trimmed = doc_id.trim();
-                if !trimmed.is_empty() && !affected_doc_ids.contains(trimmed) {
-                    has_untouched_doc = true;
-                    has_untouched_snapshot_doc = true;
-                }
-            }
-            // Any entity sourced exclusively from affected docs yields all its chunks as stale.
-            if !entity.source_doc_ids.is_empty() && !has_untouched_doc {
-                for chunk_id in &entity.source_chunk_ids {
-                    if !chunk_id.is_empty()
-                        && !untouched_live_chunk_ids.contains(chunk_id.as_str())
-                    {
-                        extra_stale_chunk_ids.insert(chunk_id.clone());
-                    }
-                }
-            }
-        }
-        let covers_untouched = !has_untouched_snapshot_doc;
-        if covers_untouched {
-            extra_stale_chunk_ids.clear();
-        }
-        covers_untouched
+        !untouched_chunk_doc_ids.is_empty() && !has_omitted_chunked_untouched_doc
     };
+    if all_chunks_covers_untouched {
+        extra_stale_chunk_ids.clear();
+    }
 
     let stale_chunks = StaleChunkTracker {
         affected_chunk_ids,
         untouched_live_chunk_ids,
+        surviving_untouched_doc_ids,
         extra_stale_chunk_ids,
         all_chunks_covers_untouched,
     };
@@ -183,6 +213,7 @@ pub fn patch_graph_snapshot(
     //    deterministic accumulators (eliminates separate retain + move scans and cloned key sets).
     let mut removed_entity_ids: HashSet<String> = HashSet::new();
     let mut removed_entity_keys: HashSet<String> = HashSet::new();
+    let mut touched_entity_surviving_docs: HashMap<String, Vec<String>> = HashMap::new();
     let mut entities_removed = 0usize;
     let mut entity_accs: BTreeMap<String, EntityAccumulator> = BTreeMap::new();
 
@@ -221,6 +252,7 @@ pub fn patch_graph_snapshot(
                 .mention_count
                 .saturating_sub(evicted_docs)
                 .max(entity.source_doc_ids.len());
+            touched_entity_surviving_docs.insert(entity.id.clone(), entity.source_doc_ids.clone());
         }
 
         let map_key = if !entity.canonical_key.trim().is_empty() {
@@ -255,6 +287,20 @@ pub fn patch_graph_snapshot(
         if prev_chunk_len > 0 && edge.source_chunk_ids.is_empty() {
             edges_removed += 1;
             continue;
+        }
+
+        // Pre-existing chunkless edges (`prev_chunk_len == 0`) whose endpoints were both
+        // touched by affected docs and share no surviving untouched doc must be evicted.
+        if prev_chunk_len == 0 {
+            if let (Some(src_docs), Some(dst_docs)) = (
+                touched_entity_surviving_docs.get(&edge.source_id),
+                touched_entity_surviving_docs.get(&edge.target_id),
+            ) {
+                if !src_docs.iter().any(|d| dst_docs.contains(d)) {
+                    edges_removed += 1;
+                    continue;
+                }
+            }
         }
 
         if prev_chunk_len > 0 && edge.source_chunk_ids.len() < prev_chunk_len {
@@ -299,6 +345,7 @@ pub fn patch_graph_snapshot(
     drop(stale_chunks);
     drop(removed_entity_ids);
     drop(removed_entity_keys);
+    drop(touched_entity_surviving_docs);
 
     // 4. Re-extract ONLY `changed_docs` and merge into surviving graph state.
     for doc_chunks in chunks_by_doc.values_mut() {
@@ -396,6 +443,8 @@ pub fn patch_graph_snapshot(
                     if !first.namespace.is_empty() {
                         acc.namespaces.insert(first.namespace.to_string());
                     }
+                } else {
+                    acc.source_chunk_ids.insert(doc_id.to_string());
                 }
             }
 
@@ -404,7 +453,8 @@ pub fn patch_graph_snapshot(
 
         // Match edge evidence to this document's chunks immediately so `chunk_lowers`
         // (full lowercased chunk text) is dropped per doc instead of retained across the batch.
-        let first_chunk_id = first_chunk.map(|c| c.id);
+        // Fall back to `doc_id` for chunkless documents so later edits/deletes cleanly evict them.
+        let fallback_chunk_id = first_chunk.map_or(doc_id, |c| c.id);
         let mut pending_edges: Vec<PendingEdge<'_>> = Vec::with_capacity(output.edges.len());
         for edge in output.edges {
             let evidence_clean = edge.evidence.trim();
@@ -420,7 +470,7 @@ pub fn patch_graph_snapshot(
                 }
             }
             if matched_chunk_ids.is_empty() {
-                matched_chunk_ids.extend(first_chunk_id);
+                matched_chunk_ids.push(fallback_chunk_id);
             }
             pending_edges.push(PendingEdge {
                 edge,
@@ -707,6 +757,7 @@ struct PendingExtraction<'a> {
 struct StaleChunkTracker<'a> {
     affected_chunk_ids: HashSet<&'a str>,
     untouched_live_chunk_ids: HashSet<&'a str>,
+    surviving_untouched_doc_ids: HashSet<String>,
     extra_stale_chunk_ids: HashSet<String>,
     all_chunks_covers_untouched: bool,
 }
@@ -714,11 +765,19 @@ struct StaleChunkTracker<'a> {
 impl StaleChunkTracker<'_> {
     #[inline]
     fn is_stale(&self, chunk_id: &str) -> bool {
+        if chunk_id.is_empty() {
+            return false;
+        }
         if self.affected_chunk_ids.contains(chunk_id) {
             return true;
         }
+        if self.untouched_live_chunk_ids.contains(chunk_id)
+            || self.surviving_untouched_doc_ids.contains(chunk_id)
+        {
+            return false;
+        }
         if self.all_chunks_covers_untouched {
-            !chunk_id.is_empty() && !self.untouched_live_chunk_ids.contains(chunk_id)
+            true
         } else {
             self.extra_stale_chunk_ids.contains(chunk_id)
         }

@@ -201,7 +201,7 @@ panyaforge bridge benchmark --action run --no-save --markdown
 
 | Rank | Architecture | Overall | Recall@5 | MRR | NDCG@5 | Multi-Hop | Temporal | Proximity | Thematic | Faithfulness |
 |---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **#1** | **PanyaForge Full-Stack** | **`0.932`** | **`0.938`** | `0.958` | **`0.921`** | **`0.750`** | **`1.000`** | **`1.000`** | **`1.000`** | **`1.000`** |
+| **#1** | **PanyaForge Full-Stack** | **`0.933`** | **`0.938`** | `0.958` | **`0.929`** | **`0.750`** | **`1.000`** | **`1.000`** | **`1.000`** | **`1.000`** |
 | #2 | GraphRAG Standard | `0.877` | `0.906` | **`0.969`** | `0.877` | `0.750` | `0.750` | `1.000` | `0.938` | `0.943` |
 | #3 | HippoRAG PPR | `0.752` | `0.833` | `0.859` | `0.774` | `0.750` | `0.500` | `1.000` | `0.525` | `0.833` |
 | #4 | BM25 Plain | `0.724` | `0.823` | `0.781` | `0.718` | `0.750` | `0.250` | `1.000` | `0.846` | `0.875` |
@@ -210,18 +210,18 @@ panyaforge bridge benchmark --action run --no-save --markdown
 
 ### 4.3 Measured Delta Summary / ส่วนต่างคะแนนที่เหนือกว่าคู่แข่ง
 
-- **`+0.055` Overall vs. GraphRAG Standard** (`0.932` vs. `0.877`) — Driven by **+0.250 on Temporal** (`1.000` vs. `0.750`), **+0.062 on Thematic** (`1.000` vs. `0.938`), **+0.057 on Faithfulness** (`1.000` vs. `0.943`), and **+0.044 on NDCG@5**.
-- **`+0.180` Overall vs. HippoRAG PPR** (`0.932` vs. `0.752`) — Driven by **+0.500 on Temporal** and **+0.475 on Thematic**.
-- **`+0.208` Overall vs. BM25 Plain** (`0.932` vs. `0.724`) — Driven by **+0.750 on Temporal**, **+0.203 on NDCG@5**, and **+0.154 on Thematic**.
-- **`+0.288` Overall vs. Naive Hybrid RRF** (`0.932` vs. `0.644`) — Naive RRF blindly fuses weak dense embeddings with BM25, dragging Temporal to `0.000` and Multi-Hop down to `0.500`.
-- **`+0.362` Overall vs. Dense Vector** (`0.932` vs. `0.570`) — Pure dense vectors collapse on exact identifiers, bi-temporal migrations (`0.000`), and grounded faithfulness (`0.693`).
+- **`+0.056` Overall vs. GraphRAG Standard** (`0.933` vs. `0.877`) — Driven by **+0.250 on Temporal** (`1.000` vs. `0.750`), **+0.062 on Thematic** (`1.000` vs. `0.938`), **+0.057 on Faithfulness** (`1.000` vs. `0.943`), and **+0.052 on NDCG@5**.
+- **`+0.181` Overall vs. HippoRAG PPR** (`0.933` vs. `0.752`) — Driven by **+0.500 on Temporal** and **+0.475 on Thematic**.
+- **`+0.209` Overall vs. BM25 Plain** (`0.933` vs. `0.724`) — Driven by **+0.750 on Temporal**, **+0.211 on NDCG@5**, and **+0.154 on Thematic**.
+- **`+0.289` Overall vs. Naive Hybrid RRF** (`0.933` vs. `0.644`) — Naive RRF blindly fuses weak dense embeddings with BM25, dragging Temporal to `0.000` and Multi-Hop down to `0.500`.
+- **`+0.363` Overall vs. Dense Vector** (`0.933` vs. `0.570`) — Pure dense vectors collapse on exact identifiers, bi-temporal migrations (`0.000`), and grounded faithfulness (`0.693`).
 
 ### 4.4 Forensic Takeaways: Why Each Baseline Fails / วิเคราะห์สาเหตุเชิงลึก
 
 1. **The Temporal Cliff (`0.000` → `1.000`):** Dense Vector (`0.000`), Naive Hybrid RRF (`0.000`), and BM25 Plain (`0.250`) have no representation of valid-time supersession. When an older design doc matches more query tokens than a newer migration ADR, flat retrieval ranks obsolete truth first. PanyaForge's Bi-Temporal KG filters superseded edges and elevates active beliefs to **`1.000`**.
 2. **Why Naive Hybrid RRF (`0.644`) Loses to BM25 Plain (`0.724`):** Uncalibrated rank fusion gives equal vote to noisy dense neighbors on bilingual code/identifier queries, actively demoting exact lexical hits (`Recall@5` drops from `0.823` to `0.766`). PanyaForge fixes this with **late-interaction MaxSim + proximity reranking** and **Multi-Hop PRF**.
 3. **Why HippoRAG PPR Collapses on Thematic (`0.525`):** Personalized PageRank concentrates probability mass around narrow seed entities; it lacks a hierarchical macro-summary layer. PanyaForge pairs graph traversal with its **3-level RAPTOR pyramid** and **Code Impact graph** to hit **`1.000` Thematic**.
-4. **Why GraphRAG Standard Edges Slightly on MRR (`0.969` vs `0.958`) Yet Loses Overall (`0.877` vs `0.932`):** Standard GraphRAG frequently places one relevant hit at rank 1, but misses secondary multi-faceted evidence (`Recall@5` `0.906` vs `0.938`, `NDCG@5` `0.877` vs `0.921`) and admits stale claims (`Faithfulness` `0.943` vs `1.000`). PanyaForge Full-Stack delivers complete, temporally valid, citation-verified context across all 5 slots.
+4. **Why GraphRAG Standard Edges Slightly on MRR (`0.969` vs `0.958`) Yet Loses Overall (`0.877` vs `0.933`):** Standard GraphRAG frequently places one relevant hit at rank 1, but misses secondary multi-faceted evidence (`Recall@5` `0.906` vs `0.938`, `NDCG@5` `0.877` vs `0.929`) and admits stale claims (`Faithfulness` `0.943` vs `1.000`). PanyaForge Full-Stack delivers complete, temporally valid, citation-verified context across all 5 slots.
 
 ---
 
@@ -328,12 +328,12 @@ AI agents connected via PanyaForge MCP ([SECOND_BRAIN_MCP.md](SECOND_BRAIN_MCP.m
 | Code Impact / Hotspots / Trace | `panyaforge_code_impact` | `panyaforge graph code-impact` |
 | Causal Decision Lineage ("Why?") | `panyaforge_explain_why` | `panyaforge graph why` |
 | Bi-Temporal Time-Travel | `panyaforge_graph_time_travel` | `panyaforge graph time-travel` |
-| Agentic Multi-Hop PRF Search | `panyaforge_rag_agentic` | `panyaforge rag query` / agentic route |
+| Agentic Multi-Hop PRF Search | `panyaforge_rag_agentic` | `panyaforge rag agentic` |
 | RAPTOR Summary Pyramid | `panyaforge_raptor_query` | `panyaforge rag raptor` |
-| Sleep Consolidation & Skills | `panyaforge_brain_consolidate`, `panyaforge_brain_skills` | `panyaforge brain skills` |
-| Live Watcher Sync & Blackboard | `panyaforge_brain_watch_sync`, `panyaforge_blackboard_post`, `panyaforge_blackboard_read` | Watcher / Blackboard API & Studio UI |
+| Sleep Consolidation & Skills | `panyaforge_brain_consolidate`, `panyaforge_brain_skills` | `panyaforge brain consolidate`, `panyaforge brain skills` |
+| Live Watcher Sync & Blackboard | `panyaforge_brain_watch_sync`, `panyaforge_blackboard_post`, `panyaforge_blackboard_read` | `panyaforge brain watch`, `panyaforge brain blackboard` |
 | Signed CRDT Sync Bundle | `panyaforge_sync_bundle` | `panyaforge brain sync-bundle` |
-| Feedback & Fine-Tune Flywheel | `panyaforge_feedback_log`, `panyaforge_flywheel_run` | `panyaforge bridge flywheel` |
+| Feedback & Fine-Tune Flywheel | `panyaforge_feedback_log`, `panyaforge_flywheel_run` | `panyaforge bridge feedback`, `panyaforge bridge flywheel` |
 
 ---
 

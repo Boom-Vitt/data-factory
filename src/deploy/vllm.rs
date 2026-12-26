@@ -801,7 +801,6 @@ fn build_vllm_serve_args(
     }
 
     if let Some(parser) = reasoning_parser {
-        args.push("--enable-reasoning".to_string());
         args.push("--reasoning-parser".to_string());
         args.push(parser.to_string());
     }
@@ -1282,10 +1281,10 @@ fn build_bilingual_notes(
     // 6b. Reasoning parser note
     if let Some(parser) = reasoning_parser {
         en.push(format!(
-            "Reasoning model detected: enabled --enable-reasoning --reasoning-parser {parser} to expose structured reasoning content."
+            "Reasoning model detected: enabled --reasoning-parser {parser} to expose structured reasoning content."
         ));
         th.push(format!(
-            "ตรวจพบโมเดลสาย Reasoning: เปิดใช้ --enable-reasoning --reasoning-parser {parser} เพื่อแยกส่วนกระบวนการคิด (reasoning) ออกจากคำตอบสุดท้ายอัตโนมัติ"
+            "ตรวจพบโมเดลสาย Reasoning: เปิดใช้ --reasoning-parser {parser} เพื่อแยกส่วนกระบวนการคิด (reasoning) ออกจากคำตอบสุดท้ายอัตโนมัติ"
         ));
     }
 
@@ -1773,15 +1772,16 @@ mod tests {
             let plan = build_vllm_plan(&cfg, &hw);
 
             assert!(
-                plan.serve_command
-                    .contains("--enable-reasoning --reasoning-parser deepseek_r1"),
+                plan.serve_command.contains("--reasoning-parser deepseek_r1"),
                 "expected reasoning flags for {model}, got: {}",
                 plan.serve_command
             );
+            assert!(!plan.serve_command.contains("--enable-reasoning"));
             let docker = plan.docker_command.as_deref().unwrap();
-            assert!(docker.contains("--enable-reasoning --reasoning-parser deepseek_r1"));
+            assert!(docker.contains("--reasoning-parser deepseek_r1"));
+            assert!(!docker.contains("--enable-reasoning"));
             let compose = plan.config_files.get("docker-compose.vllm.yml").unwrap();
-            assert!(compose.contains("--enable-reasoning"));
+            assert!(!compose.contains("--enable-reasoning"));
             assert!(compose.contains("--reasoning-parser"));
             assert!(compose.contains("deepseek_r1"));
             assert!(plan

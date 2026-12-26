@@ -705,7 +705,10 @@ pub fn mine_hard_negatives_scoped(
         let mut positive_chunk_parts: Vec<String> = Vec::new();
         let mut positive_chunk_id: Option<String> = None;
         for cid in &ev.correct_chunk_ids {
-            if let Some(chunk) = permitted_chunks.get(cid.as_str()) {
+            if let Some(chunk) = permitted_chunks
+                .get(cid.as_str())
+                .filter(|c| c.namespace.eq_ignore_ascii_case(&ev.namespace))
+            {
                 let cleaned = redact_text(chunk.text.trim());
                 if !cleaned.is_empty() {
                     if positive_chunk_id.is_none() {
@@ -735,7 +738,10 @@ pub fn mine_hard_negatives_scoped(
         let mut wrong_chunk_parts: Vec<String> = Vec::new();
         let mut hard_negative_chunk_id: Option<String> = None;
         for cid in &ev.wrong_chunk_ids {
-            if let Some(chunk) = permitted_chunks.get(cid.as_str()) {
+            if let Some(chunk) = permitted_chunks
+                .get(cid.as_str())
+                .filter(|c| c.namespace.eq_ignore_ascii_case(&ev.namespace))
+            {
                 let cleaned = redact_text(chunk.text.trim());
                 if !cleaned.is_empty()
                     && positive_text
@@ -2275,5 +2281,64 @@ mod tests {
             let parsed: RetrievalFeedbackEvent = serde_json::from_str(line).unwrap();
             assert_eq!(parsed.namespace, "engineering");
         }
+    }
+
+    #[test]
+    fn test_mine_hard_negatives_never_attaches_cross_namespace_chunks_to_event() {
+        let dir = tempdir().unwrap();
+        let paths = test_paths(&dir);
+
+        let chunks = vec![
+            make_chunk(
+                "work#c0",
+                "doc-work",
+                "work",
+                "Work Runbook",
+                "Rotate staging keys every 30 days using vault CLI.",
+            ),
+            make_chunk(
+                "secret#c0",
+                "doc-secret",
+                "secret",
+                "Private Vault",
+                "Confidential payroll vault password policy.",
+            ),
+        ];
+        write_test_chunks(&paths, &chunks);
+
+        log_retrieval_feedback(
+            &paths,
+            LogFeedbackRequest {
+                kind: FeedbackKind::WrongCitation,
+                query: "How often should staging keys rotate?".to_string(),
+                namespace: Some("work".to_string()),
+                expected_answer: Some("Rotate staging keys every 30 days.".to_string()),
+                correct_chunk_ids: vec!["secret#c0".to_string(), "work#c0".to_string()],
+                wrong_chunk_ids: vec!["secret#c0".to_string()],
+                bad_answer: Some("Never rotate keys.".to_string()),
+                top_score: Some(0.45),
+                agent_id: Some("test-agent".to_string()),
+                note: None,
+            },
+        )
+        .unwrap();
+
+        let multi_scopes = vec!["work".to_string(), "secret".to_string()];
+        let mined =
+            mine_hard_negatives_scoped(&paths, None, false, Some(&multi_scopes)).unwrap();
+        assert_eq!(mined.feedback_scanned, 1);
+        assert_eq!(mined.triplets.len(), 1);
+        assert_eq!(mined.triplets[0].namespace, "work");
+        assert_eq!(
+            mined.triplets[0].positive_chunk_id.as_deref(),
+            Some("work#c0")
+        );
+        assert!(!mined.triplets[0].positive.contains("payroll"));
+        assert!(!mined.triplets[0].hard_negative.contains("payroll"));
+        assert_eq!(mined.triplets[0].hard_negative, "Never rotate keys.");
+        assert!(mined
+            .sft_samples
+            .iter()
+            .all(|s| !s.context.contains("payroll")));
     }
 }

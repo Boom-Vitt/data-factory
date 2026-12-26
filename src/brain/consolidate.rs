@@ -174,7 +174,8 @@ pub struct ConsolidationConfig {
     /// Retention threshold below which unpinned memories are flagged as stale candidates (default 0.25).
     #[serde(default = "default_stale_threshold")]
     pub stale_threshold: f64,
-    /// When commit=true, mark source episodic fragments as superseded by the new consolidated card.
+    /// When commit=true, mark an unpinned source episodic fragment as superseded by the new
+    /// consolidated card (pinned memories are never superseded).
     #[serde(default)]
     pub supersede_fragments: bool,
 }
@@ -429,6 +430,13 @@ pub fn consolidate_memories_sleep(
                     })
                     .fold(0.5_f32, f32::max);
 
+                let supersedes = if cfg.supersede_fragments {
+                    // Never supersede pinned standing rules during sleep consolidation.
+                    members.iter().find(|m| !m.pinned).map(|m| m.id.clone())
+                } else {
+                    None
+                };
+
                 let req = RememberRequest {
                     content: card.content.clone(),
                     title: Some(card.title.clone()),
@@ -440,11 +448,7 @@ pub fn consolidate_memories_sleep(
                     importance: Some((max_importance + 0.05).clamp(0.5, 0.95)),
                     pinned: false,
                     ttl_days: None,
-                    supersedes: if cfg.supersede_fragments {
-                        card.source_memory_ids.first().cloned()
-                    } else {
-                        None
-                    },
+                    supersedes,
                     metadata,
                 };
 
@@ -2071,5 +2075,133 @@ mod tests {
         let ids_after_1: HashSet<&str> = active_after_1.iter().map(|m| m.id.as_str()).collect();
         let ids_after_2: HashSet<&str> = active_after_2.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids_after_1, ids_after_2);
+    }
+
+    #[test]
+    fn test_consolidate_sleep_never_supersedes_or_unpins_pinned_memories() {
+        let dir = tempdir().expect("tempdir");
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        // Case 1: Mixed cluster (pinned standing rule + unpinned fragment).
+        let pinned_rule = remember(
+            &paths,
+            RememberRequest {
+                title: Some("Postgres PgBouncer production rule".to_string()),
+                content: "Always enforce PgBouncer transaction pooling for Postgres database stability.".to_string(),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("mixed".to_string()),
+                tags: vec!["postgres".to_string(), "pgbouncer".to_string()],
+                pinned: true,
+                ..Default::default()
+            },
+        )
+        .expect("remember pinned_rule");
+
+        let unpinned_fragment = remember(
+            &paths,
+            RememberRequest {
+                title: Some("Postgres PgBouncer staging note".to_string()),
+                content: "Observed PgBouncer transaction pooling for Postgres database stability today.".to_string(),
+                kind: Some(MemoryKind::Episodic),
+                namespace: Some("mixed".to_string()),
+                tags: vec!["postgres".to_string(), "pgbouncer".to_string()],
+                pinned: false,
+                ..Default::default()
+            },
+        )
+        .expect("remember unpinned_fragment");
+
+        // Case 2: All-pinned cluster (no unpinned member eligible to supersede).
+        let pinned_a = remember(
+            &paths,
+            RememberRequest {
+                title: Some("Redis sentinel failover rule".to_string()),
+                content: "Always verify Redis sentinel quorum failover threshold before maintenance.".to_string(),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("all-pinned".to_string()),
+                tags: vec!["redis".to_string(), "sentinel".to_string()],
+                pinned: true,
+                ..Default::default()
+            },
+        )
+        .expect("remember pinned_a");
+
+        let pinned_b = remember(
+            &paths,
+            RememberRequest {
+                title: Some("Redis sentinel failover checklist".to_string()),
+                content: "Always verify Redis sentinel quorum failover threshold after maintenance.".to_string(),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("all-pinned".to_string()),
+                tags: vec!["redis".to_string(), "sentinel".to_string()],
+                pinned: true,
+                ..Default::default()
+            },
+        )
+        .expect("remember pinned_b");
+
+        let report = consolidate_memories_sleep(
+            &paths,
+            &ConsolidationConfig {
+                commit: true,
+                supersede_fragments: true,
+                ..Default::default()
+            },
+        )
+        .expect("consolidate with supersede_fragments");
+        assert_eq!(report.clusters_found, 2);
+        assert_eq!(report.cards_created, 2);
+
+        let mixed_card = report
+            .cards
+            .iter()
+            .find(|c| c.namespace == "mixed")
+            .expect("mixed card");
+        let mixed_committed_id = mixed_card
+            .committed_memory_id
+            .as_deref()
+            .expect("mixed committed id");
+        let mixed_active = list_active_memories(&paths, Some("mixed")).expect("mixed active");
+        let saved_mixed = mixed_active
+            .iter()
+            .find(|m| m.id == mixed_committed_id)
+            .expect("saved mixed card");
+        assert_eq!(
+            saved_mixed.supersedes.as_deref(),
+            Some(unpinned_fragment.id.as_str())
+        );
+        let retained_pinned = mixed_active
+            .iter()
+            .find(|m| m.id == pinned_rule.id)
+            .expect("pinned standing rule must remain active");
+        assert!(retained_pinned.pinned);
+        assert!(mixed_active.iter().all(|m| m.id != unpinned_fragment.id));
+
+        let all_pinned_card = report
+            .cards
+            .iter()
+            .find(|c| c.namespace == "all-pinned")
+            .expect("all-pinned card");
+        let all_pinned_committed_id = all_pinned_card
+            .committed_memory_id
+            .as_deref()
+            .expect("all-pinned committed id");
+        let all_pinned_active =
+            list_active_memories(&paths, Some("all-pinned")).expect("all-pinned active");
+        let saved_all_pinned = all_pinned_active
+            .iter()
+            .find(|m| m.id == all_pinned_committed_id)
+            .expect("saved all-pinned card");
+        assert!(saved_all_pinned.supersedes.is_none());
+        let retained_a = all_pinned_active
+            .iter()
+            .find(|m| m.id == pinned_a.id)
+            .expect("pinned_a must remain active");
+        let retained_b = all_pinned_active
+            .iter()
+            .find(|m| m.id == pinned_b.id)
+            .expect("pinned_b must remain active");
+        assert!(retained_a.pinned);
+        assert!(retained_b.pinned);
     }
 }

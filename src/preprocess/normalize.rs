@@ -2,11 +2,17 @@
 
 use unicode_normalization::UnicodeNormalization;
 
+/// Maximum consecutive combining marks retained before Unicode NFC so adversarial
+/// stacked-mark runs cannot trigger O(k^2) canonical sorting stalls.
+const MAX_CONSECUTIVE_COMBINING_MARKS: usize = 8;
+
 /// Applies Unicode NFC normalization, converts `\r\n` and `\r` line endings to `\n`,
-/// and strips NUL (`\0`) plus stray C0/DEL/C1 control characters while preserving `\n` and `\t`.
+/// caps excessive consecutive combining marks before NFC, and strips NUL (`\0`) plus
+/// stray C0/DEL/C1 control characters while preserving `\n` and `\t`.
 pub fn normalize_unicode_nfc(text: &str) -> String {
     let mut filtered = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
+    let mut consecutive_combining = 0usize;
 
     while let Some(c) = chars.next() {
         match c {
@@ -15,11 +21,25 @@ pub fn normalize_unicode_nfc(text: &str) -> String {
                     chars.next();
                 }
                 filtered.push('\n');
+                consecutive_combining = 0;
             }
-            '\n' | '\t' => filtered.push(c),
+            '\n' | '\t' => {
+                filtered.push(c);
+                consecutive_combining = 0;
+            }
             // `char::is_control` matches Unicode General Category Cc (C0, DEL, C1).
             c if c.is_control() => {}
-            c => filtered.push(c),
+            c => {
+                if is_thai_combining_mark(c) || unicode_normalization::char::is_combining_mark(c) {
+                    consecutive_combining += 1;
+                    if consecutive_combining > MAX_CONSECUTIVE_COMBINING_MARKS {
+                        continue;
+                    }
+                } else {
+                    consecutive_combining = 0;
+                }
+                filtered.push(c);
+            }
         }
     }
 
@@ -31,7 +51,7 @@ pub fn normalize_unicode_nfc(text: &str) -> String {
 fn is_zero_width_clutter(c: char) -> bool {
     matches!(
         c,
-        '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}' | '\u{00AD}'
+        '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}' | '\u{00AD}'
     )
 }
 
@@ -39,7 +59,7 @@ fn is_zero_width_clutter(c: char) -> bool {
 fn is_bidi_control(c: char) -> bool {
     matches!(
         c,
-        '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
     )
 }
 
@@ -170,19 +190,78 @@ fn normalize_thai_line(line: &str) -> (String, usize) {
         }
     }
 
-    // 3c. Reorder broken `\u{0E33}<tone>` -> `<tone>\u{0E33}` and `<tone><upper/lower vowel>` -> `<vowel><tone>`.
-    // Step back on each swap so multi-mark inversions (e.g. `ำ่้`, `่้ี`, `่ีุ`) reach a canonical fixed point.
+    // 3c. Reorder broken `\u{0E33}<tone>` -> `<tone>\u{0E33}` and `<tone><upper/lower vowel>` -> `<vowel><tone>`
+    // via two O(N) linear stable-partition passes producing the exact canonical fixed point.
     let mut reordered = recomposed;
+
+    // Pass 1: move tones before `\u{0E33}` within contiguous `(\u{0E33} | tone)` runs.
     i = 0;
-    while i + 1 < reordered.len() {
-        let a = reordered[i];
-        let b = reordered[i + 1];
-        if (a == '\u{0E33}' && is_thai_tone(b))
-            || (is_thai_tone(a) && is_thai_upper_or_lower_vowel(b))
-        {
-            reordered.swap(i, i + 1);
-            fixes += 1;
-            i = i.saturating_sub(1);
+    while i < reordered.len() {
+        if reordered[i] == '\u{0E33}' || is_thai_tone(reordered[i]) {
+            let start = i;
+            let mut seen_sara_am = 0usize;
+            let mut inversions = 0usize;
+            while i < reordered.len()
+                && (reordered[i] == '\u{0E33}' || is_thai_tone(reordered[i]))
+            {
+                if reordered[i] == '\u{0E33}' {
+                    seen_sara_am += 1;
+                } else {
+                    inversions = inversions.saturating_add(seen_sara_am);
+                }
+                i += 1;
+            }
+            if inversions > 0 {
+                let run = &mut reordered[start..i];
+                let mut tones = Vec::with_capacity(run.len() - seen_sara_am);
+                for &c in &*run {
+                    if is_thai_tone(c) {
+                        tones.push(c);
+                    }
+                }
+                let tone_count = tones.len();
+                run[..tone_count].copy_from_slice(&tones);
+                run[tone_count..].fill('\u{0E33}');
+                fixes = fixes.saturating_add(inversions);
+            }
+        } else {
+            i += 1;
+        }
+    }
+
+    // Pass 2: move upper/lower vowels before tones within contiguous `(tone | vowel)` runs.
+    i = 0;
+    while i < reordered.len() {
+        if is_thai_tone(reordered[i]) || is_thai_upper_or_lower_vowel(reordered[i]) {
+            let start = i;
+            let mut seen_tones = 0usize;
+            let mut inversions = 0usize;
+            while i < reordered.len()
+                && (is_thai_tone(reordered[i]) || is_thai_upper_or_lower_vowel(reordered[i]))
+            {
+                if is_thai_tone(reordered[i]) {
+                    seen_tones += 1;
+                } else {
+                    inversions = inversions.saturating_add(seen_tones);
+                }
+                i += 1;
+            }
+            if inversions > 0 {
+                let run = &mut reordered[start..i];
+                let mut vowels = Vec::with_capacity(run.len() - seen_tones);
+                let mut tones = Vec::with_capacity(seen_tones);
+                for &c in &*run {
+                    if is_thai_upper_or_lower_vowel(c) {
+                        vowels.push(c);
+                    } else {
+                        tones.push(c);
+                    }
+                }
+                let vowel_count = vowels.len();
+                run[..vowel_count].copy_from_slice(&vowels);
+                run[vowel_count..].copy_from_slice(&tones);
+                fixes = fixes.saturating_add(inversions);
+            }
         } else {
             i += 1;
         }
@@ -255,8 +334,8 @@ fn normalize_thai_line(line: &str) -> (String, usize) {
 /// 2. Fixes broken Sara Am + tone mark ordering (`\u{0E33}[\u{0E48}-\u{0E4B}]` -> `$1\u{0E33}`),
 ///    decomposed Sara Am (`\u{0E4D}[tone]\u{0E32}`), reversed tone + upper/lower vowel ordering,
 ///    and duplicate consecutive tone marks / upper & lower vowels.
-/// 3. Strips zero-width clutter (`\u{200B}`, `\u{200C}`, `\u{200D}`, `\u{FEFF}`, `\u{00AD}`) and
-///    invisible BiDi control characters (`\u{200E}`, `\u{200F}`, `\u{202A}..=\u{202E}`, `\u{2066}..=\u{2069}`).
+/// 3. Strips zero-width clutter (`\u{200B}`, `\u{200C}`, `\u{200D}`, `\u{2060}`, `\u{FEFF}`, `\u{00AD}`) and
+///    invisible BiDi control characters (`\u{061C}`, `\u{200E}`, `\u{200F}`, `\u{202A}..=\u{202E}`, `\u{2066}..=\u{2069}`).
 /// 4. Strips stray leading Thai combining marks at line start and collapses multiple spaces before Mai-Yamok (`ๆ`).
 /// 5. Collapses 4+ consecutive newlines (blank-line runs) into `\n\n` and trims trailing spaces per line.
 ///
@@ -885,5 +964,46 @@ mod tests {
             clean_text("\u{200B}\u{00A0}\u{0E48}สวัสดี", true, true),
             ("สวัสดี".to_string(), 2)
         );
+    }
+
+    #[test]
+    fn word_joiner_alm_combining_cap_and_linear_thai_reorder() {
+        // Word Joiner (\u{2060}) and Arabic Letter Mark (\u{061C}) are stripped outside code fences.
+        let invis = "\u{2060}สวัส\u{061C}ดี\u{2060}\n```\nkeep \u{2060}\u{061C}\n```";
+        let (out, fixes) = normalize_thai(invis);
+        assert_eq!(out, "สวัสดี\n```\nkeep \u{2060}\u{061C}\n```");
+        assert_eq!(fixes, 3);
+
+        // Excessive consecutive combining marks are capped before NFC to prevent O(k^2) stalls.
+        let stacked_latin = format!("e{}", "\u{0301}".repeat(5_000));
+        let norm_latin = normalize_unicode_nfc(&stacked_latin);
+        assert!(norm_latin.chars().count() <= 1 + MAX_CONSECUTIVE_COMBINING_MARKS);
+        assert_eq!(normalize_unicode_nfc(&norm_latin), norm_latin);
+
+        let stacked_thai = format!("ก{}", "\u{0E48}\u{0E38}".repeat(2_500));
+        let norm_thai = normalize_unicode_nfc(&stacked_thai);
+        assert!(norm_thai.chars().count() <= 1 + MAX_CONSECUTIVE_COMBINING_MARKS);
+        assert_eq!(normalize_unicode_nfc(&norm_thai), norm_thai);
+
+        // Large inverted Thai mark runs normalize linearly and converge idempotently.
+        let mut huge_inv = String::from("น");
+        for _ in 0..2_000 {
+            huge_inv.push('\u{0E33}');
+        }
+        for _ in 0..1_000 {
+            huge_inv.push_str("\u{0E48}\u{0E49}");
+        }
+        huge_inv.push_str(" ก");
+        for _ in 0..1_000 {
+            huge_inv.push_str("\u{0E48}\u{0E49}");
+        }
+        for _ in 0..1_000 {
+            huge_inv.push_str("\u{0E35}\u{0E38}");
+        }
+        let (reordered, first_fixes) = normalize_thai(&huge_inv);
+        assert!(first_fixes > 0);
+        let (second, second_fixes) = normalize_thai(&reordered);
+        assert_eq!(reordered, second);
+        assert_eq!(second_fixes, 0);
     }
 }

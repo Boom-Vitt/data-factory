@@ -610,19 +610,28 @@ fn iter_line_spans(s: &str) -> Vec<LineSpan<'_>> {
     lines
 }
 
-/// Finds a grapheme-safe byte offset `ov_start` in `(chunk_start..=chunk_end]` such that
-/// `estimate_tokens(&text[ov_start..chunk_end]) <= overlap_tokens`.
+/// Finds a grapheme-safe byte offset `ov_start` in `[chunk_start..=chunk_end]` (when
+/// `allow_full` is `true`) or `(chunk_start..=chunk_end]` (when `allow_full` is `false`)
+/// such that `estimate_tokens(&text[ov_start..chunk_end]) <= overlap_tokens`.
 fn find_overlap_start(
     text: &str,
     chunk_start: usize,
     chunk_end: usize,
     overlap_tokens: usize,
+    allow_full: bool,
 ) -> usize {
     if overlap_tokens == 0 || chunk_end <= chunk_start {
         return chunk_end;
     }
 
     let slice = &text[chunk_start..chunk_end];
+    if allow_full && estimate_tokens(slice) <= overlap_tokens {
+        return match slice.find(|c: char| !c.is_whitespace()) {
+            Some(non_ws) => chunk_start + non_ws,
+            None => chunk_end,
+        };
+    }
+
     let bounds = grapheme_boundaries(slice);
     if bounds.len() <= 2 {
         return chunk_end;
@@ -801,7 +810,7 @@ fn split_oversized_span(
         }
 
         if let Some((es, ee)) = emitted.filter(|_| overlap_tokens > 0) {
-            let ov_abs = find_overlap_start(content, es, ee, overlap_tokens);
+            let ov_abs = find_overlap_start(content, es, ee, overlap_tokens, false);
             if ov_abs > start + cur_byte && ov_abs < start + final_cut_byte {
                 let ov_rel = ov_abs - start;
                 let ov_idx = bounds.partition_point(|&b| b < ov_rel);
@@ -1379,7 +1388,7 @@ fn pack_md_section(
                 let room = max_tokens.saturating_sub(block_tokens);
                 let eff_ov = overlap_tokens.min(room);
                 if eff_ov > 0 {
-                    let ov = find_overlap_start(content, ps, pe, eff_ov);
+                    let ov = find_overlap_start(content, ps, pe, eff_ov, true);
                     if ov < pe && estimate_tokens(&content[ov..b_end]) <= max_tokens {
                         next_start = ov;
                     }
@@ -1402,7 +1411,7 @@ fn pack_md_section(
             if let Some((ps, pe, _)) = prev_emitted
                 .filter(|&(_, _, pa)| overlap_tokens > 0 && !block_is_atomic && !pa)
             {
-                let ov = find_overlap_start(content, ps, pe, overlap_tokens);
+                let ov = find_overlap_start(content, ps, pe, overlap_tokens, true);
                 if ov < pe {
                     split_start = ov;
                 }
@@ -3303,7 +3312,7 @@ fn chunk_general(content: &str, max_tokens: usize, overlap_tokens: usize) -> Vec
                 let room = max_tokens.saturating_sub(para_tokens);
                 let eff_ov = overlap_tokens.min(room);
                 if eff_ov > 0 {
-                    let ov = find_overlap_start(content, ps, pe, eff_ov);
+                    let ov = find_overlap_start(content, ps, pe, eff_ov, true);
                     if ov < pe && estimate_tokens(&content[ov..p_end]) <= max_tokens {
                         next_start = ov;
                     }
@@ -3314,7 +3323,7 @@ fn chunk_general(content: &str, max_tokens: usize, overlap_tokens: usize) -> Vec
         } else {
             let mut split_start = p_start;
             if let Some((ps, pe)) = prev_emitted.filter(|_| overlap_tokens > 0) {
-                let ov = find_overlap_start(content, ps, pe, overlap_tokens);
+                let ov = find_overlap_start(content, ps, pe, overlap_tokens, true);
                 if ov < pe {
                     split_start = ov;
                 }
@@ -4708,5 +4717,42 @@ def first():
             extract_code_defined_symbols(malformed_go, "go"),
             ["ValidAfterEmoji"]
         );
+    }
+
+    #[test]
+    fn short_previous_block_overlap_never_truncates_mid_word() {
+        // Direct overlap helper check: full short block allowed for inter-block callers,
+        // while intra-span splitting (`allow_full = false`) strictly advances.
+        assert_eq!(find_overlap_start("Hello", 0, 5, 10, true), 0);
+        assert_eq!(
+            find_overlap_start("สวัสดี", 0, "สวัสดี".len(), 10, true),
+            0
+        );
+        assert!(find_overlap_start("Hello", 0, 5, 10, false) > 0);
+
+        let long_tail = "alpha beta gamma delta epsilon zeta ".repeat(10);
+        for kind in [BrainDocKind::PlainText, BrainDocKind::Markdown] {
+            let en_content = format!("Hello\n\n{long_tail}");
+            let en_doc = make_doc("short-en", kind, &en_content);
+            let en_chunks = chunk_document(&en_doc, 25, 10);
+            assert!(en_chunks.len() >= 2);
+            assert_eq!(en_chunks[0].text, "Hello");
+            assert!(
+                en_chunks[1].text.starts_with("Hello\n\n"),
+                "expected intact overlap for {kind:?}, got {:?}",
+                en_chunks[1].text
+            );
+
+            let th_content = format!("สวัสดี\n\n{long_tail}");
+            let th_doc = make_doc("short-th", kind, &th_content);
+            let th_chunks = chunk_document(&th_doc, 25, 10);
+            assert!(th_chunks.len() >= 2);
+            assert_eq!(th_chunks[0].text, "สวัสดี");
+            assert!(
+                th_chunks[1].text.starts_with("สวัสดี\n\n"),
+                "expected intact Thai overlap for {kind:?}, got {:?}",
+                th_chunks[1].text
+            );
+        }
     }
 }

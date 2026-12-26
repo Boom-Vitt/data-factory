@@ -522,7 +522,7 @@ fn export_memory_item(
     }
 
     let raw_title = if item.title.trim().is_empty() {
-        derive_fallback_title(raw_content, "Memory")
+        derive_fallback_title(&content, "Memory")
     } else {
         item.title.trim().to_string()
     };
@@ -597,7 +597,7 @@ fn export_brain_document(
     }
 
     let raw_title = if doc.title.trim().is_empty() {
-        derive_fallback_title(raw_content, "Document")
+        derive_fallback_title(&content, "Document")
     } else {
         doc.title.trim().to_string()
     };
@@ -2037,5 +2037,137 @@ mod tests {
         assert!(!exported_md.chars().any(is_bidi_control));
         assert!(!exported_md.contains('\0'));
         assert!(!exported_md.contains('\r'));
+    }
+
+    #[test]
+    fn test_fallback_title_redacts_before_truncation_and_multiline_pem() {
+        let store_dir = tempdir().unwrap();
+        let export_dir = tempdir().unwrap();
+        let paths = test_paths(store_dir.path());
+
+        let split_secret = "sk-cutoffsecret1234567890abcdef123456";
+        let cutoff_content = format!(
+            "{} {}",
+            "a".repeat(68),
+            split_secret
+        );
+        let pem_content = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAsecretkeymaterial\n-----END RSA PRIVATE KEY-----";
+
+        // Untitled memories with cutoff-crossing secret and multi-line PEM key written
+        // directly to memories.jsonl so export_memory_item performs the redaction itself.
+        let memories = vec![
+            MemoryItem {
+                id: "mem-cutoff".to_string(),
+                content: cutoff_content.clone(),
+                title: String::new(),
+                kind: MemoryKind::ProjectFact,
+                namespace: "default".to_string(),
+                tags: Vec::new(),
+                source_agent: "user".to_string(),
+                source_ref: None,
+                importance: 0.8,
+                pinned: false,
+                created_at: "2026-04-02T08:00:00Z".to_string(),
+                updated_at: "2026-04-02T08:00:00Z".to_string(),
+                last_accessed_at: None,
+                access_count: 0,
+                expires_at: None,
+                supersedes: None,
+                content_hash: "h-mem-cutoff".to_string(),
+                metadata: BTreeMap::new(),
+            },
+            MemoryItem {
+                id: "mem-pem".to_string(),
+                content: pem_content.to_string(),
+                title: "   ".to_string(),
+                kind: MemoryKind::ProjectFact,
+                namespace: "default".to_string(),
+                tags: Vec::new(),
+                source_agent: "user".to_string(),
+                source_ref: None,
+                importance: 0.8,
+                pinned: false,
+                created_at: "2026-04-02T08:01:00Z".to_string(),
+                updated_at: "2026-04-02T08:01:00Z".to_string(),
+                last_accessed_at: None,
+                access_count: 0,
+                expires_at: None,
+                supersedes: None,
+                content_hash: "h-mem-pem".to_string(),
+                metadata: BTreeMap::new(),
+            },
+        ];
+        let mut mem_jsonl = String::new();
+        for item in &memories {
+            mem_jsonl.push_str(&serde_json::to_string(item).unwrap());
+            mem_jsonl.push('\n');
+        }
+        atomic_write(&memories_file(&paths), mem_jsonl.as_bytes()).unwrap();
+
+        // Untitled documents with cutoff-crossing secret and multi-line PEM key.
+        let docs = vec![
+            BrainDocument {
+                id: "doc-cutoff".to_string(),
+                title: String::new(),
+                content: cutoff_content,
+                kind: BrainDocKind::Markdown,
+                namespace: "default".to_string(),
+                source: "file:cutoff.md".to_string(),
+                source_path: None,
+                tags: Vec::new(),
+                wikilinks: Vec::new(),
+                symbols: Vec::new(),
+                created_at: "2026-04-02T08:00:00Z".to_string(),
+                updated_at: "2026-04-02T08:00:00Z".to_string(),
+                content_hash: "h-cutoff".to_string(),
+                metadata: BTreeMap::new(),
+            },
+            BrainDocument {
+                id: "doc-pem".to_string(),
+                title: String::new(),
+                content: pem_content.to_string(),
+                kind: BrainDocKind::Markdown,
+                namespace: "default".to_string(),
+                source: "file:pem.md".to_string(),
+                source_path: None,
+                tags: Vec::new(),
+                wikilinks: Vec::new(),
+                symbols: Vec::new(),
+                created_at: "2026-04-02T08:01:00Z".to_string(),
+                updated_at: "2026-04-02T08:01:00Z".to_string(),
+                content_hash: "h-pem".to_string(),
+                metadata: BTreeMap::new(),
+            },
+        ];
+        let mut docs_jsonl = String::new();
+        for doc in &docs {
+            docs_jsonl.push_str(&serde_json::to_string(doc).unwrap());
+            docs_jsonl.push('\n');
+        }
+        atomic_write(&documents_file(&paths), docs_jsonl.as_bytes()).unwrap();
+
+        let report = export_panyaforge_to_noseknows_md(
+            &paths,
+            &NoseKnowsExportConfig {
+                out_dir: export_dir.path().to_string_lossy().into_owned(),
+                include_docs: true,
+                redact_secrets: true,
+                ..NoseKnowsExportConfig::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(report.memories_exported, 2);
+        assert_eq!(report.docs_exported, 2);
+
+        for file in &report.files_written {
+            let path = PathBuf::from(file);
+            let name = path.file_name().unwrap().to_string_lossy();
+            assert!(!name.contains("sk-cutoff"), "secret leaked in filename: {name}");
+            assert!(!name.contains("BEGIN RSA"), "PEM leaked in filename: {name}");
+            let md = fs::read_to_string(&path).unwrap();
+            assert!(!md.contains("sk-cutoff"), "secret leaked in markdown: {md}");
+            assert!(!md.contains("BEGIN RSA"), "PEM header leaked in markdown: {md}");
+            assert!(!md.contains("secretkeymaterial"), "PEM body leaked in markdown: {md}");
+        }
     }
 }

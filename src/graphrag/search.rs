@@ -9,7 +9,7 @@ use crate::graphrag::graph::{
 };
 use crate::graphrag::temporal::{analyze_bitemporal_graph, filter_snapshot_as_of, FactStatus};
 use crate::rag::packer::{pack_for_mcp, pack_hits_with_graph_summary};
-use crate::rag::query_rag;
+use crate::rag::{query_rag, query_rag_scoped};
 use crate::rag::tokenizer::{expand_query_tokens, tokenize};
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
@@ -2107,11 +2107,13 @@ fn query_graph_hybrid_inner(
                         query: req.query.clone(),
                         mode: RetrievalMode::Hybrid,
                         top_k: candidate_k,
-                        namespace: Some(scope_ns),
+                        namespace: Some(scope_ns.clone()),
                         max_context_tokens: budget,
                         ..RagQueryRequest::default()
                     };
-                    if let Ok(resp) = query_rag(paths, &rag_req) {
+                    if let Ok(resp) =
+                        query_rag_scoped(paths, &rag_req, Some(std::slice::from_ref(&scope_ns)))
+                    {
                         for hit in resp.hits {
                             if scope_matches_any(&hit.chunk.namespace, allowed_lower)
                                 && allowed_chunk_ids.contains(hit.chunk.id.as_str())

@@ -393,6 +393,11 @@ pub fn import_sync_bundle(
 
         if let Some(idx) = matched_idx {
             let existing = &mut existing_memories[idx];
+            ensure_scope_allowed(
+                &normalize_namespace(&existing.namespace),
+                "existing memory namespace",
+                allowed_scopes,
+            )?;
             if incoming_is_newer(existing, &inc) {
                 let preserved_id = existing.id.clone();
                 let preserved_pinned = existing.pinned || inc.pinned;
@@ -447,6 +452,18 @@ pub fn import_sync_bundle(
                 report.memories_updated_lww += 1;
                 memories_dirty = true;
             } else {
+                // Monotonically merge pinned & supersedes even when incoming is not newer so
+                // merge(A, B) == merge(B, A) across concurrent peers.
+                if inc.pinned && !existing.pinned {
+                    existing.pinned = true;
+                    memories_dirty = true;
+                }
+                if normalize_opt_nonempty(existing.supersedes.as_deref()).is_none()
+                    && inc.supersedes.is_some()
+                {
+                    existing.supersedes = inc.supersedes.clone();
+                    memories_dirty = true;
+                }
                 report.memories_skipped_stale_or_dup += 1;
             }
         } else {
@@ -2118,5 +2135,160 @@ mod tests {
         assert_eq!(saved_skills.len(), 1);
         assert!(!saved_skills[0].steps[0].contains(step_secret));
         assert!(saved_skills[0].steps[0].contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn test_phase40_cross_scope_id_hijack_blocked_and_commutative_monotonic_merge() {
+        let t_old = (Utc::now() - Duration::hours(2)).to_rfc3339();
+        let t_new = Utc::now().to_rfc3339();
+
+        // 1. Cross-scope ID hijack must fail closed before mutating an existing beta memory.
+        let hijack_dir = tempdir().expect("hijack tempdir");
+        let hijack_dst = test_paths(&hijack_dir);
+        let existing_beta = MemoryItem {
+            id: "mem-cross-scope-1".to_string(),
+            content: "Original beta secret".to_string(),
+            title: "Beta Decision".to_string(),
+            kind: MemoryKind::Decision,
+            namespace: "beta".to_string(),
+            tags: Vec::new(),
+            source_agent: "beta-agent".to_string(),
+            source_ref: None,
+            importance: 0.9,
+            pinned: false,
+            created_at: t_old.clone(),
+            updated_at: t_old.clone(),
+            last_accessed_at: None,
+            access_count: 1,
+            expires_at: None,
+            supersedes: None,
+            content_hash: sha256_hex("Original beta secret"),
+            metadata: BTreeMap::new(),
+        };
+        save_memories_jsonl(&hijack_dst, std::slice::from_ref(&existing_beta))
+            .expect("seed beta memory");
+
+        let mut hijack_mem = existing_beta.clone();
+        hijack_mem.namespace = "alpha".to_string();
+        hijack_mem.content = "Overwritten by alpha token".to_string();
+        hijack_mem.content_hash = sha256_hex(&hijack_mem.content);
+        hijack_mem.updated_at = t_new.clone();
+
+        let mut hijack_bundle = PortableSyncBundle {
+            format_version: 1,
+            bundle_id: "sync-hijack".to_string(),
+            created_at: t_new.clone(),
+            source_node: "alpha-peer".to_string(),
+            namespace_filter: Some("alpha".to_string()),
+            since: None,
+            sha256: String::new(),
+            memories: vec![hijack_mem],
+            blackboard: Vec::new(),
+            skills: Vec::new(),
+        };
+        resign_bundle(&mut hijack_bundle);
+
+        let alpha_only = vec!["alpha".to_string()];
+        let err = import_sync_bundle(&hijack_dst, &hijack_bundle, false, Some(&alpha_only))
+            .expect_err("cross-scope ID overwrite must fail closed");
+        assert!(err.to_string().contains("forbidden:"));
+        assert!(err.to_string().contains("existing memory namespace"));
+
+        let after_hijack = load_all_memories(&hijack_dst).expect("reload after rejected hijack");
+        assert_eq!(after_hijack.len(), 1);
+        assert_eq!(after_hijack[0].namespace, "beta");
+        assert_eq!(after_hijack[0].content, "Original beta secret");
+
+        // 2. Commutative monotonic pin/supersede merge: merge(A, B) == merge(B, A).
+        let mem_newer = MemoryItem {
+            id: "mem-comm-1".to_string(),
+            content: "Newer body".to_string(),
+            title: "Commutative".to_string(),
+            kind: MemoryKind::Decision,
+            namespace: "work".to_string(),
+            tags: Vec::new(),
+            source_agent: "peer-a".to_string(),
+            source_ref: None,
+            importance: 0.8,
+            pinned: false,
+            created_at: t_old.clone(),
+            updated_at: t_new.clone(),
+            last_accessed_at: None,
+            access_count: 2,
+            expires_at: None,
+            supersedes: None,
+            content_hash: sha256_hex("Newer body"),
+            metadata: BTreeMap::new(),
+        };
+        let mem_older_pinned = MemoryItem {
+            id: "mem-comm-1".to_string(),
+            content: "Older body".to_string(),
+            title: "Commutative".to_string(),
+            kind: MemoryKind::Decision,
+            namespace: "work".to_string(),
+            tags: Vec::new(),
+            source_agent: "peer-b".to_string(),
+            source_ref: None,
+            importance: 0.8,
+            pinned: true,
+            created_at: t_old.clone(),
+            updated_at: t_old,
+            last_accessed_at: None,
+            access_count: 1,
+            expires_at: None,
+            supersedes: Some("mem-ancestor-40".to_string()),
+            content_hash: sha256_hex("Older body"),
+            metadata: BTreeMap::new(),
+        };
+
+        // Order AB: store has newer (unpinned, no supersedes), imports older (pinned + supersedes).
+        let dir_ab = tempdir().expect("ab tempdir");
+        let paths_ab = test_paths(&dir_ab);
+        save_memories_jsonl(&paths_ab, std::slice::from_ref(&mem_newer)).expect("seed newer");
+        let mut bundle_b = PortableSyncBundle {
+            format_version: 1,
+            bundle_id: "sync-comm-b".to_string(),
+            created_at: t_new.clone(),
+            source_node: "peer-b".to_string(),
+            namespace_filter: Some("work".to_string()),
+            since: None,
+            sha256: String::new(),
+            memories: vec![mem_older_pinned.clone()],
+            blackboard: Vec::new(),
+            skills: Vec::new(),
+        };
+        resign_bundle(&mut bundle_b);
+        import_sync_bundle(&paths_ab, &bundle_b, false, None).expect("merge(A, B)");
+        let res_ab = load_all_memories(&paths_ab).expect("load ab");
+
+        // Order BA: store has older (pinned + supersedes), imports newer (unpinned, no supersedes).
+        let dir_ba = tempdir().expect("ba tempdir");
+        let paths_ba = test_paths(&dir_ba);
+        save_memories_jsonl(&paths_ba, std::slice::from_ref(&mem_older_pinned))
+            .expect("seed older");
+        let mut bundle_a = PortableSyncBundle {
+            format_version: 1,
+            bundle_id: "sync-comm-a".to_string(),
+            created_at: t_new,
+            source_node: "peer-a".to_string(),
+            namespace_filter: Some("work".to_string()),
+            since: None,
+            sha256: String::new(),
+            memories: vec![mem_newer],
+            blackboard: Vec::new(),
+            skills: Vec::new(),
+        };
+        resign_bundle(&mut bundle_a);
+        import_sync_bundle(&paths_ba, &bundle_a, false, None).expect("merge(B, A)");
+        let res_ba = load_all_memories(&paths_ba).expect("load ba");
+
+        assert_eq!(res_ab.len(), 1);
+        assert_eq!(res_ba.len(), 1);
+        assert_eq!(res_ab[0].content, "Newer body");
+        assert_eq!(res_ba[0].content, "Newer body");
+        assert!(res_ab[0].pinned);
+        assert!(res_ba[0].pinned);
+        assert_eq!(res_ab[0].supersedes.as_deref(), Some("mem-ancestor-40"));
+        assert_eq!(res_ba[0].supersedes.as_deref(), Some("mem-ancestor-40"));
     }
 }

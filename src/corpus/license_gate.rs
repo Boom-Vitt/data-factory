@@ -597,6 +597,9 @@ fn combine_and(lhs: (LicenseTier, bool), rhs: (LicenseTier, bool)) -> (LicenseTi
 fn combine_or(lhs: (LicenseTier, bool), rhs: (LicenseTier, bool)) -> (LicenseTier, bool) {
     let (lt, ltaint) = lhs;
     let (rt, rtaint) = rhs;
+    if ltaint || rtaint || lt == LicenseTier::Quarantined || rt == LicenseTier::Quarantined {
+        return (LicenseTier::Quarantined, true);
+    }
     if expr_restrictiveness_rank(rt, rtaint) < expr_restrictiveness_rank(lt, ltaint) {
         (rt, rtaint)
     } else {
@@ -666,9 +669,40 @@ fn classify_single_license(raw_single: &str) -> (LicenseTier, bool) {
     (LicenseTier::Unknown, false)
 }
 
+const SAFE_SPDX_EXCEPTIONS: &[&str] = &[
+    "classpath-exception-2.0",
+    "gcc-exception-3.1",
+    "llvm-exception",
+    "bison-exception-2.2",
+    "autoconf-exception-2.0",
+    "autoconf-exception-3.0",
+    "font-exception-2.0",
+    "libtool-exception",
+    "openjdk-assembly-exception-1.0",
+    "swift-exception",
+    "universal-foss-exception-1.0",
+    "wxwindows-exception-3.1",
+    "linux-syscall-note",
+    "389-exception",
+    "clisp-exception-2.0",
+    "fltk-exception",
+    "freertos-exception-2.0",
+    "gnu-javamail-exception",
+    "mif-exception",
+    "occt-exception-1.0",
+    "ps-or-pdf-font-exception-20170817",
+    "qt-gpl-exception-1.0",
+    "qt-lgpl-exception-1.1",
+    "qwt-exception-1.0",
+    "shl-2.0",
+    "u-boot-exception-2.0",
+    "x11vnc-openssl-exception",
+];
+
 fn classify_with_exception(base: &str, exception: &str) -> (LicenseTier, bool) {
     let (base_tier, base_taint) = classify_single_license(base);
     let exc_sanitized = sanitize_unicode(exception);
+    let exc_norm = normalize_license(&exc_sanitized);
     let exc_spaced = to_spaced(&exc_sanitized);
     let exc_lower: String = exc_sanitized
         .chars()
@@ -707,22 +741,29 @@ fn classify_with_exception(base: &str, exception: &str) -> (LicenseTier, bool) {
         return (LicenseTier::RagOnly, false);
     }
 
-    (base_tier, false)
+    if base_tier == LicenseTier::Unknown {
+        return (LicenseTier::Unknown, false);
+    }
+
+    if SAFE_SPDX_EXCEPTIONS.contains(&exc_norm.as_str()) {
+        return (base_tier, false);
+    }
+
+    if is_share_alike_license(&exc_norm, &exc_spaced) {
+        return (LicenseTier::ShareAlike, false);
+    }
+
+    (LicenseTier::Unknown, false)
 }
 
 struct SpdxParser<'a> {
     tokens: &'a [SpdxToken],
     pos: usize,
-    depth_exceeded: bool,
 }
 
 impl<'a> SpdxParser<'a> {
     fn new(tokens: &'a [SpdxToken]) -> Self {
-        Self {
-            tokens,
-            pos: 0,
-            depth_exceeded: false,
-        }
+        Self { tokens, pos: 0 }
     }
 
     fn peek(&self) -> Option<&'a SpdxToken> {
@@ -766,13 +807,11 @@ impl<'a> SpdxParser<'a> {
 
     fn parse_primary(&mut self, depth: usize) -> Option<(LicenseTier, bool)> {
         if depth > MAX_SPDX_DEPTH {
-            self.depth_exceeded = true;
             return None;
         }
         match self.bump()? {
             SpdxToken::LParen => {
                 if depth >= MAX_SPDX_DEPTH {
-                    self.depth_exceeded = true;
                     return None;
                 }
                 let inner = self.parse_or(depth + 1)?;
@@ -836,16 +875,13 @@ fn classify_license_expression(raw_license: &str) -> (LicenseTier, bool) {
             }
             return parsed;
         }
-        if parser.depth_exceeded {
-            // Fail closed on excessive nesting depth without allowing fallback
-            // classification to admit training or RAG, while preserving hard
-            // distillation quarantine when taint markers are present.
-            let (fallback_tier, fallback_taint) = classify_single_license(trimmed);
-            if fallback_tier == LicenseTier::Quarantined {
-                return (LicenseTier::Quarantined, fallback_taint);
-            }
-            return (LicenseTier::Unknown, false);
+        // Fail closed on any malformed compound SPDX expression (or excessive nesting
+        // depth), preserving Quarantine when distillation taint markers are present.
+        let (fallback_tier, fallback_taint) = classify_single_license(trimmed);
+        if fallback_tier == LicenseTier::Quarantined || fallback_taint {
+            return (LicenseTier::Quarantined, true);
         }
+        return (LicenseTier::Unknown, false);
     }
 
     classify_single_license(trimmed)
@@ -2250,5 +2286,72 @@ mod tests {
         assert_eq!(bidi_compound_dec.tier, LicenseTier::ShareAlike);
         assert!(!bidi_compound_dec.allowed_for_training);
         assert!(bidi_compound_dec.allowed_for_rag);
+    }
+
+    #[test]
+    fn test_phase40_spdx_with_allowlist_or_taint_and_malformed_fail_closed() {
+        // 1. WITH allowlist: safe SPDX exceptions preserve base tier, unknown exceptions fail closed.
+        for expr in [
+            "Apache-2.0 WITH LLVM-exception",
+            "MIT WITH Bison-exception-2.2",
+            "Apache-2.0 WITH Swift-exception",
+            "MIT WITH SHL-2.0",
+        ] {
+            let dec = evaluate_license_gate(&make_req("safe-exc", expr));
+            assert_eq!(dec.tier, LicenseTier::FreeCommercial, "expected FreeCommercial for {expr}");
+            assert!(dec.allowed_for_training);
+            assert!(!dec.distillation_taint_risk);
+        }
+
+        let unknown_exc = evaluate_license_gate(&make_req("custom-exc", "MIT WITH custom-no-ai"));
+        assert_eq!(unknown_exc.tier, LicenseTier::Unknown);
+        assert!(!unknown_exc.allowed_for_training);
+        assert!(!unknown_exc.allowed_for_rag);
+        assert!(!unknown_exc.distillation_taint_risk);
+
+        let sa_exc = evaluate_license_gate(&make_req("sa-exc", "MIT WITH CC-BY-SA-4.0"));
+        assert_eq!(sa_exc.tier, LicenseTier::ShareAlike);
+        assert!(!sa_exc.allowed_for_training);
+
+        let taint_exc = evaluate_license_gate(&make_req("taint-exc", "MIT WITH gpt-4"));
+        assert_eq!(taint_exc.tier, LicenseTier::Quarantined);
+        assert!(taint_exc.distillation_taint_risk);
+
+        // 2. combine_or NEVER downgrades distillation taint or quarantine.
+        for expr in [
+            "MIT OR gpt-4",
+            "MIT OR no-distillation",
+            "MIT OR CC-BY-ND-4.0",
+            "Apache-2.0 OR proprietary",
+        ] {
+            let dec = evaluate_license_gate(&make_req("tainted-or", expr));
+            assert_eq!(dec.tier, LicenseTier::Quarantined, "expected Quarantined for {expr}");
+            assert!(dec.distillation_taint_risk);
+            assert!(!dec.allowed_for_training);
+            assert!(!dec.allowed_for_rag);
+        }
+
+        // 3. Malformed compound SPDX fails closed (Quarantined if tainted, else Unknown).
+        for malformed in ["MIT AND (GPL-3.0", "MIT OR )", "MIT AND", "MIT WITH"] {
+            let mut req = make_req("malformed-spdx", malformed);
+            req.allow_share_alike = true;
+            let dec = evaluate_license_gate(&req);
+            assert_eq!(dec.tier, LicenseTier::Unknown, "expected Unknown for {malformed}");
+            assert!(!dec.allowed_for_training);
+            assert!(!dec.allowed_for_rag);
+            assert!(!dec.distillation_taint_risk);
+        }
+
+        for malformed_tainted in ["MIT AND (gpt-4", "MIT AND (no-distillation"] {
+            let dec = evaluate_license_gate(&make_req("malformed-taint", malformed_tainted));
+            assert_eq!(
+                dec.tier,
+                LicenseTier::Quarantined,
+                "expected Quarantined for {malformed_tainted}"
+            );
+            assert!(dec.distillation_taint_risk);
+            assert!(!dec.allowed_for_training);
+            assert!(!dec.allowed_for_rag);
+        }
     }
 }

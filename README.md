@@ -72,7 +72,7 @@ Measured on PanyaForge's reproducible pure-Rust benchmark suite (`panyaforge bri
 
 | Rank | Architecture | Composite Score | Measured Highlights |
 | :---: | --- | :---: | --- |
-| **1** | **PanyaForge Full-Stack** | **`0.932`** | **#1 Winner** — Faithfulness **`1.000`** · Temporal **`1.000`** · Thematic **`1.000`** |
+| **1** | **PanyaForge Full-Stack** | **`0.933`** | **#1 Winner** — Faithfulness **`1.000`** · Temporal **`1.000`** · Thematic **`1.000`** |
 | 2 | **GraphRAG Standard** | `0.877` | Entity & community graph grounding |
 | 3 | **HippoRAG PPR** | `0.752` | Personalized PageRank associative multi-hop retrieval |
 | 4 | **BM25 Plain** | `0.724` | Lexical term-matching baseline |

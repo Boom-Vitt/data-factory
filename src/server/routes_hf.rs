@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::Arc;
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::routing::{delete, get, post};
@@ -13,6 +13,7 @@ use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::{Stream, StreamExt as _};
 
 use super::{ApiError, AppState};
+use crate::brain::tokens::AuthContext;
 use crate::brand;
 use crate::corpus::license_gate::{check_hf_repo_license_safety, LicenseDecision};
 use crate::hardware;
@@ -24,10 +25,19 @@ const MIN_SEARCH_LIMIT: usize = 1;
 const MAX_SEARCH_LIMIT: usize = 50;
 const MAX_SEARCH_QUERY_CHARS: usize = 200;
 const MAX_SEARCH_FILTER_CHARS: usize = 100;
+const MAX_REPO_ID_BYTES: usize = 512;
+const MAX_REVISION_BYTES: usize = 512;
+const MAX_INCLUDE_PATTERNS: usize = 64;
+const MAX_INCLUDE_PATTERN_CHARS: usize = 256;
+const MAX_DEST_SUBDIR_LEN: usize = 512;
+const MAX_HF_TOKEN_LEN: usize = 512;
+const MAX_TASK_ID_LEN: usize = 128;
+const MAX_LOCAL_MODEL_NAME_LEN: usize = 512;
 const MAX_LICENSE_REPO_ID_CHARS: usize = 200;
 const MAX_LICENSE_NAME_CHARS: usize = 200;
 const MAX_LICENSE_CARD_TAGS: usize = 64;
 const MAX_LICENSE_CARD_TAG_CHARS: usize = 128;
+const MAX_ERROR_MESSAGE_CHARS: usize = 512;
 
 #[derive(Debug, Deserialize)]
 struct SearchQuery {
@@ -70,13 +80,196 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/hf/local/:name", delete(delete_local))
 }
 
+fn require_admin_auth(auth: Option<&Extension<AuthContext>>) -> Result<(), ApiError> {
+    match auth {
+        None | Some(Extension(AuthContext::LocalOpen | AuthContext::Master)) => Ok(()),
+        Some(Extension(AuthContext::Guest { .. })) => Err(ApiError::forbidden(
+            "Forbidden: this endpoint requires local or master admin authorization",
+        )),
+    }
+}
+
+fn is_known_unix_root_prefix(token: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "/Users/",
+        "/home/",
+        "/tmp/",
+        "/var/",
+        "/private/",
+        "/Volumes/",
+        "/etc/",
+        "/opt/",
+        "/usr/",
+        "/root/",
+        "/mnt/",
+        "/srv/",
+        "/proc/",
+        "/sys/",
+        "/dev/",
+        "/Library/",
+        "/Applications/",
+        "/bin/",
+        "/sbin/",
+    ];
+    PREFIXES.iter().any(|p| token.starts_with(p))
+        || matches!(
+            token,
+            "/Users"
+                | "/home"
+                | "/tmp"
+                | "/var"
+                | "/private"
+                | "/Volumes"
+                | "/etc"
+                | "/opt"
+                | "/usr"
+                | "/root"
+                | "/mnt"
+                | "/srv"
+                | "/proc"
+                | "/sys"
+                | "/dev"
+                | "/Library"
+                | "/Applications"
+        )
+}
+
+fn looks_like_host_path(token: &str) -> bool {
+    if token.is_empty() {
+        return false;
+    }
+    if token.starts_with("~/") || token.starts_with("file://") {
+        return true;
+    }
+    if token.starts_with("\\\\") && token.len() > 2 {
+        return true;
+    }
+    let bytes = token.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
+    {
+        return true;
+    }
+    if token.starts_with('/') && !token.starts_with("//") {
+        if token.starts_with("/api/")
+            || token.starts_with("/v1/")
+            || token == "/mcp"
+            || token.starts_with("/mcp/")
+        {
+            return false;
+        }
+        if is_known_unix_root_prefix(token) {
+            return true;
+        }
+        let segments = token.split('/').filter(|s| !s.is_empty()).count();
+        return segments >= 2;
+    }
+    false
+}
+
+fn strip_host_paths(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut idx = 0usize;
+    let bytes = input.as_bytes();
+
+    while idx < input.len() {
+        let rest = &input[idx..];
+        let ch = rest.chars().next().unwrap();
+
+        if matches!(ch, '\'' | '"' | '`') {
+            let quote = ch;
+            let inner_start = idx + quote.len_utf8();
+            if let Some(rel_end) = input[inner_start..].find(quote) {
+                let inner = &input[inner_start..inner_start + rel_end];
+                if !inner.contains('\n') && !inner.contains('\r') && looks_like_host_path(inner) {
+                    out.push(quote);
+                    out.push_str("[PATH]");
+                    out.push(quote);
+                    idx = inner_start + rel_end + quote.len_utf8();
+                    continue;
+                }
+            }
+            out.push(quote);
+            idx += quote.len_utf8();
+            continue;
+        }
+
+        let at_boundary = idx == 0
+            || matches!(
+                bytes[idx - 1],
+                b' ' | b'\t'
+                    | b'\n'
+                    | b'\r'
+                    | b'('
+                    | b'['
+                    | b'{'
+                    | b':'
+                    | b'='
+                    | b','
+                    | b';'
+                    | b'\''
+                    | b'"'
+                    | b'`'
+            );
+
+        if at_boundary {
+            let token_end = rest
+                .find(|c: char| {
+                    c.is_whitespace()
+                        || matches!(c, '\'' | '"' | '`' | ')' | ']' | '}' | ';' | ',')
+                })
+                .map_or(input.len(), |rel| idx + rel);
+            let raw_token = &input[idx..token_end];
+            let trimmed_token = raw_token.trim_end_matches([':', '.']);
+            if looks_like_host_path(trimmed_token) {
+                out.push_str("[PATH]");
+                out.push_str(&raw_token[trimmed_token.len()..]);
+                idx = token_end;
+                continue;
+            }
+        }
+
+        out.push(ch);
+        idx += ch.len_utf8();
+    }
+
+    out
+}
+
+fn sanitize_error_message(raw: &str) -> String {
+    let (redacted, _) = crate::redact::redact_secrets(raw);
+    let stripped = strip_host_paths(&redacted);
+    let cleaned: String = stripped
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.chars().count() > MAX_ERROR_MESSAGE_CHARS {
+        let truncated: String = trimmed.chars().take(MAX_ERROR_MESSAGE_CHARS).collect();
+        format!("{truncated}...")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn internal_error(context: &str, err: impl std::fmt::Display) -> ApiError {
+    let detail = sanitize_error_message(&err.to_string());
+    if detail.is_empty() {
+        ApiError::internal(context)
+    } else {
+        ApiError::internal(format!("{context}: {detail}"))
+    }
+}
+
 /// Extract the optional `X-HF-Token` request header without ever logging it.
 fn extract_token_header(headers: &HeaderMap) -> Option<String> {
     headers
         .get("x-hf-token")
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.contains('\0'))
+        .filter(|s| !s.is_empty() && s.len() <= MAX_HF_TOKEN_LEN && !s.chars().any(char::is_control))
         .map(ToOwned::to_owned)
 }
 
@@ -88,9 +281,9 @@ fn clamp_search_limit(limit: Option<usize>) -> usize {
 
 fn validate_search_query(raw: Option<&str>) -> Result<&str, ApiError> {
     let query = raw.unwrap_or("");
-    if query.contains('\0') {
+    if query.chars().any(char::is_control) {
         return Err(ApiError::bad_request(
-            "search query must not contain null bytes",
+            "search query must not contain null bytes or control characters",
         ));
     }
     if query.chars().count() > MAX_SEARCH_QUERY_CHARS {
@@ -105,9 +298,9 @@ fn validate_search_filter(raw: Option<&str>) -> Result<Option<&str>, ApiError> {
     let Some(filter) = raw else {
         return Ok(None);
     };
-    if filter.contains('\0') {
+    if filter.chars().any(char::is_control) {
         return Err(ApiError::bad_request(
-            "search filter must not contain null bytes",
+            "search filter must not contain null bytes or control characters",
         ));
     }
     if filter.chars().count() > MAX_SEARCH_FILTER_CHARS {
@@ -127,9 +320,14 @@ fn validate_repo_and_revision(
     raw_repo_id: &str,
     raw_revision: Option<&str>,
 ) -> Result<(String, String), ApiError> {
-    if raw_repo_id.contains('\0') {
+    if raw_repo_id.len() > MAX_REPO_ID_BYTES {
+        return Err(ApiError::bad_request(format!(
+            "repo_id exceeds maximum length of {MAX_REPO_ID_BYTES} bytes"
+        )));
+    }
+    if raw_repo_id.chars().any(char::is_control) {
         return Err(ApiError::bad_request(
-            "repo_id must not contain null bytes",
+            "repo_id must not contain null bytes or control characters",
         ));
     }
     let repo_id = raw_repo_id.trim().to_string();
@@ -137,9 +335,14 @@ fn validate_repo_and_revision(
         return Err(ApiError::bad_request(err.to_string()));
     }
 
-    if raw_revision.is_some_and(|r| r.contains('\0')) {
+    if raw_revision.is_some_and(|r| r.len() > MAX_REVISION_BYTES) {
+        return Err(ApiError::bad_request(format!(
+            "revision exceeds maximum length of {MAX_REVISION_BYTES} bytes"
+        )));
+    }
+    if raw_revision.is_some_and(|r| r.chars().any(char::is_control)) {
         return Err(ApiError::bad_request(
-            "revision must not contain null bytes",
+            "revision must not contain null bytes or control characters",
         ));
     }
     let revision = raw_revision
@@ -156,18 +359,46 @@ fn validate_repo_and_revision(
 
 fn validate_download_request(req: &mut HfDownloadRequest) -> Result<(), ApiError> {
     let (repo_id, revision) = validate_repo_and_revision(&req.repo_id, Some(&req.revision))?;
-    if req.include_patterns.iter().any(|p| p.contains('\0')) {
-        return Err(ApiError::bad_request(
-            "include_patterns must not contain null bytes",
-        ));
+    if req.include_patterns.len() > MAX_INCLUDE_PATTERNS {
+        return Err(ApiError::bad_request(format!(
+            "include_patterns exceeds maximum count of {MAX_INCLUDE_PATTERNS}"
+        )));
     }
-    if req.dest_subdir.as_deref().is_some_and(|s| s.contains('\0')) {
-        return Err(ApiError::bad_request(
-            "dest_subdir must not contain null bytes",
-        ));
+    for pattern in &req.include_patterns {
+        if pattern.chars().any(char::is_control) {
+            return Err(ApiError::bad_request(
+                "include_patterns must not contain null bytes or control characters",
+            ));
+        }
+        if pattern.chars().count() > MAX_INCLUDE_PATTERN_CHARS {
+            return Err(ApiError::bad_request(format!(
+                "include_patterns entry exceeds maximum length of {MAX_INCLUDE_PATTERN_CHARS} characters"
+            )));
+        }
     }
-    if req.token.as_deref().is_some_and(|t| t.contains('\0')) {
-        return Err(ApiError::bad_request("token must not contain null bytes"));
+    if let Some(subdir) = req.dest_subdir.as_deref() {
+        if subdir.len() > MAX_DEST_SUBDIR_LEN {
+            return Err(ApiError::bad_request(format!(
+                "dest_subdir exceeds maximum length of {MAX_DEST_SUBDIR_LEN} bytes"
+            )));
+        }
+        if subdir.chars().any(char::is_control) {
+            return Err(ApiError::bad_request(
+                "dest_subdir must not contain null bytes or control characters",
+            ));
+        }
+    }
+    if let Some(token) = req.token.as_deref() {
+        if token.len() > MAX_HF_TOKEN_LEN {
+            return Err(ApiError::bad_request(format!(
+                "token exceeds maximum length of {MAX_HF_TOKEN_LEN} bytes"
+            )));
+        }
+        if token.chars().any(char::is_control) {
+            return Err(ApiError::bad_request(
+                "token must not contain null bytes or control characters",
+            ));
+        }
     }
     req.repo_id = repo_id;
     req.revision = revision;
@@ -175,9 +406,14 @@ fn validate_download_request(req: &mut HfDownloadRequest) -> Result<(), ApiError
 }
 
 fn validate_task_id(id: &str) -> Result<&str, ApiError> {
-    if id.contains('\0') {
+    if id.len() > MAX_TASK_ID_LEN {
+        return Err(ApiError::bad_request(format!(
+            "download task id exceeds maximum length of {MAX_TASK_ID_LEN} bytes"
+        )));
+    }
+    if id.chars().any(char::is_control) {
         return Err(ApiError::bad_request(
-            "download task id must not contain null bytes",
+            "download task id must not contain null bytes or control characters",
         ));
     }
     let trimmed = id.trim();
@@ -188,9 +424,14 @@ fn validate_task_id(id: &str) -> Result<&str, ApiError> {
 }
 
 fn validate_local_model_name(name: &str) -> Result<&str, ApiError> {
-    if name.contains('\0') {
+    if name.len() > MAX_LOCAL_MODEL_NAME_LEN {
+        return Err(ApiError::bad_request(format!(
+            "model name exceeds maximum length of {MAX_LOCAL_MODEL_NAME_LEN} bytes"
+        )));
+    }
+    if name.chars().any(char::is_control) {
         return Err(ApiError::bad_request(
-            "model name must not contain null bytes",
+            "model name must not contain null bytes or control characters",
         ));
     }
     if name.trim().is_empty()
@@ -269,7 +510,7 @@ async fn catalog(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiE
     let paths = state.paths.clone();
     let locals = tokio::task::spawn_blocking(move || hf::local::list_local_models(&paths))
         .await
-        .map_err(|err| ApiError::internal(format!("failed to scan local models: {err}")))?;
+        .map_err(|_| ApiError::internal("failed to scan local models"))?;
 
     // Preserve list_local_models priority (panyaforge > legacy_mlx > hf_cache).
     let mut local_by_repo: HashMap<String, String> = HashMap::with_capacity(locals.len());
@@ -284,7 +525,7 @@ async fn catalog(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiE
     for model in curated {
         let local_path = local_by_repo.get(&model.id.to_ascii_lowercase()).cloned();
         let mut value = serde_json::to_value(&model)
-            .map_err(|err| ApiError::internal(format!("failed to serialize catalog entry: {err}")))?;
+            .map_err(|_| ApiError::internal("failed to serialize catalog entry"))?;
         if let Some(obj) = value.as_object_mut() {
             obj.insert("downloaded".to_string(), Value::Bool(local_path.is_some()));
             obj.insert(
@@ -313,15 +554,14 @@ async fn embeddings_catalog(State(state): State<Arc<AppState>>) -> Result<Json<V
     let paths = state.paths.clone();
     let hw = tokio::task::spawn_blocking(move || hardware::detect_hardware(&paths))
         .await
-        .map_err(|err| ApiError::internal(format!("hardware detection failed: {err}")))?;
+        .map_err(|_| ApiError::internal("hardware detection failed"))?;
 
     let curated = brand::curated_embedding_models();
     let mut models = Vec::with_capacity(curated.len());
     for model in curated {
         let role = beyond_paper_role_for_embedding_model(&model);
-        let mut value = serde_json::to_value(&model).map_err(|err| {
-            ApiError::internal(format!("failed to serialize embedding catalog entry: {err}"))
-        })?;
+        let mut value = serde_json::to_value(&model)
+            .map_err(|_| ApiError::internal("failed to serialize embedding catalog entry"))?;
         if let Some(obj) = value.as_object_mut() {
             obj.insert(
                 "beyond_paper_role".to_string(),
@@ -352,7 +592,7 @@ async fn search_models(
         .client()
         .search_models(query, limit, filter, token.as_deref())
         .await
-        .map_err(|err| ApiError::internal(format!("{err:#}")))?;
+        .map_err(|err| internal_error("failed to search HuggingFace models", format!("{err:#}")))?;
 
     Ok(Json(json!({ "models": models })))
 }
@@ -374,9 +614,9 @@ async fn repo_files(
         .map_err(|err| {
             let msg = format!("{err:#}");
             if msg.contains("was not found") {
-                ApiError::not_found(msg)
+                ApiError::not_found(sanitize_error_message(&msg))
             } else {
-                ApiError::internal(msg)
+                internal_error("failed to list HuggingFace repo files", msg)
             }
         })?;
 
@@ -395,9 +635,11 @@ async fn repo_files(
 
 async fn start_download(
     State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
     headers: HeaderMap,
     Json(mut req): Json<HfDownloadRequest>,
 ) -> Result<(StatusCode, Json<HfDownloadTask>), ApiError> {
+    require_admin_auth(auth.as_ref())?;
     validate_download_request(&mut req)?;
 
     let has_body_token = req
@@ -412,19 +654,25 @@ async fn start_download(
     let task = state
         .hf
         .start_download(&state.paths, req)
-        .map_err(|err| ApiError::bad_request(err.to_string()))?;
+        .map_err(|err| ApiError::bad_request(sanitize_error_message(&err.to_string())))?;
 
     Ok((StatusCode::ACCEPTED, Json(task)))
 }
 
-async fn list_downloads(State(state): State<Arc<AppState>>) -> Json<Value> {
-    Json(json!({ "tasks": state.hf.list_tasks() }))
+async fn list_downloads(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
+) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    Ok(Json(json!({ "tasks": state.hf.list_tasks() })))
 }
 
 async fn get_download_task(
     State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
     Path(id): Path<String>,
 ) -> Result<Json<HfDownloadTask>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
     let task_id = validate_task_id(&id)?;
     let task = state
         .hf
@@ -435,8 +683,10 @@ async fn get_download_task(
 
 async fn cancel_download(
     State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
     let task_id = validate_task_id(&id)?;
     let cancelled = state.hf.cancel_task(task_id);
     Ok(Json(json!({ "id": task_id, "cancelled": cancelled })))
@@ -444,7 +694,9 @@ async fn cancel_download(
 
 async fn downloads_stream(
     State(state): State<Arc<AppState>>,
-) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    auth: Option<Extension<AuthContext>>,
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
     let rx = state.hf.subscribe();
     let stream = BroadcastStream::new(rx).filter_map(|item| match item {
         Ok(task) => serde_json::to_string(&task)
@@ -453,39 +705,45 @@ async fn downloads_stream(
         Err(_) => None,
     });
 
-    Sse::new(stream).keep_alive(KeepAlive::default())
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
-async fn local_models(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
+async fn local_models(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
+) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
     let paths = state.paths.clone();
     let models = tokio::task::spawn_blocking(move || hf::local::list_local_models(&paths))
         .await
-        .map_err(|err| ApiError::internal(format!("failed to scan local models: {err}")))?;
+        .map_err(|_| ApiError::internal("failed to scan local models"))?;
 
     Ok(Json(json!({ "models": models })))
 }
 
 async fn delete_local(
     State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
     Path(name): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
     let target_name = validate_local_model_name(&name)?.to_string();
     let paths = state.paths.clone();
     let res = tokio::task::spawn_blocking(move || hf::local::delete_local_model(&paths, &target_name))
         .await
-        .map_err(|err| ApiError::internal(format!("delete task panicked: {err}")))?;
+        .map_err(|_| ApiError::internal("delete task failed"))?;
 
     res.map_err(|err| {
         let msg = format!("{err:#}");
         if msg.contains("model not found") {
-            ApiError::not_found(msg)
+            ApiError::not_found(sanitize_error_message(&msg))
         } else if msg.contains("invalid model name")
             || msg.contains("refusing to delete")
             || msg.contains("not a model directory")
         {
-            ApiError::bad_request(msg)
+            ApiError::bad_request(sanitize_error_message(&msg))
         } else {
-            ApiError::internal(msg)
+            internal_error("failed to delete local model", msg)
         }
     })?;
 
@@ -493,8 +751,10 @@ async fn delete_local(
 }
 
 async fn license_check(
+    auth: Option<Extension<AuthContext>>,
     Json(req): Json<HfLicenseCheckRequest>,
 ) -> Result<Json<LicenseDecision>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
     let (repo_id, card_license) = validate_license_check_request(&req)?;
     let decision = check_hf_repo_license_safety(
         repo_id,
@@ -755,17 +1015,17 @@ mod tests {
             tmp.path().to_path_buf(),
         )));
 
-        let bad_null = get_download_task(State(Arc::clone(&state)), Path("dl-\0x".to_string()))
+        let bad_null = get_download_task(State(Arc::clone(&state)), None, Path("dl-\0x".to_string()))
             .await
             .unwrap_err();
         assert_eq!(bad_null.status, StatusCode::BAD_REQUEST);
 
-        let bad_empty = get_download_task(State(Arc::clone(&state)), Path("   ".to_string()))
+        let bad_empty = get_download_task(State(Arc::clone(&state)), None, Path("   ".to_string()))
             .await
             .unwrap_err();
         assert_eq!(bad_empty.status, StatusCode::BAD_REQUEST);
 
-        let missing = get_download_task(State(state), Path("dl-nonexistent".to_string()))
+        let missing = get_download_task(State(state), None, Path("dl-nonexistent".to_string()))
             .await
             .unwrap_err();
         assert_eq!(missing.status, StatusCode::NOT_FOUND);
@@ -1074,5 +1334,195 @@ mod tests {
         assert_eq!(boundary_resp.status(), reqwest::StatusCode::OK);
 
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn admin_endpoints_reject_guest_tokens_and_allow_master_or_local() {
+        use crate::brain::tokens::TokenPermission;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(StorePaths::from_root(
+            tmp.path().to_path_buf(),
+        )));
+
+        for perm in [TokenPermission::ReadOnly, TokenPermission::ReadWrite] {
+            let guest = Some(Extension(AuthContext::Guest {
+                token_id: "tok-guest".to_string(),
+                label: "guest".to_string(),
+                scopes: vec!["public".to_string()],
+                permission: perm,
+            }));
+
+            let dl_err = start_download(
+                State(Arc::clone(&state)),
+                guest.clone(),
+                HeaderMap::new(),
+                Json(HfDownloadRequest {
+                    repo_id: "Qwen/Qwen2.5-7B-Instruct".to_string(),
+                    revision: "main".to_string(),
+                    include_patterns: vec![],
+                    token: None,
+                    dest_subdir: None,
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(dl_err.status, StatusCode::FORBIDDEN);
+
+            let cancel_err = cancel_download(
+                State(Arc::clone(&state)),
+                guest.clone(),
+                Path("dl-123".to_string()),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(cancel_err.status, StatusCode::FORBIDDEN);
+
+            let local_err = local_models(State(Arc::clone(&state)), guest.clone())
+                .await
+                .unwrap_err();
+            assert_eq!(local_err.status, StatusCode::FORBIDDEN);
+
+            let del_err = delete_local(
+                State(Arc::clone(&state)),
+                guest.clone(),
+                Path("Qwen--Qwen2.5-7B-Instruct".to_string()),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(del_err.status, StatusCode::FORBIDDEN);
+
+            let lic_err = license_check(
+                guest.clone(),
+                Json(HfLicenseCheckRequest {
+                    repo_id: "org/clean".to_string(),
+                    card_license: Some("mit".to_string()),
+                    card_tags: vec![],
+                    allow_share_alike: false,
+                    allow_non_commercial: false,
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(lic_err.status, StatusCode::FORBIDDEN);
+
+            let list_err = list_downloads(State(Arc::clone(&state)), guest.clone())
+                .await
+                .unwrap_err();
+            assert_eq!(list_err.status, StatusCode::FORBIDDEN);
+
+            let get_err = get_download_task(
+                State(Arc::clone(&state)),
+                guest,
+                Path("dl-123".to_string()),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(get_err.status, StatusCode::FORBIDDEN);
+        }
+
+        for admin_ctx in [
+            Some(Extension(AuthContext::Master)),
+            Some(Extension(AuthContext::LocalOpen)),
+        ] {
+            assert!(local_models(State(Arc::clone(&state)), admin_ctx.clone())
+                .await
+                .is_ok());
+            assert!(license_check(
+                admin_ctx,
+                Json(HfLicenseCheckRequest {
+                    repo_id: "org/clean".to_string(),
+                    card_license: Some("mit".to_string()),
+                    card_tags: vec![],
+                    allow_share_alike: false,
+                    allow_non_commercial: false,
+                }),
+            )
+            .await
+            .is_ok());
+        }
+    }
+
+    #[test]
+    fn validate_download_and_identifiers_enforce_dos_bounds_and_control_chars() {
+        let mut too_many_patterns = HfDownloadRequest {
+            repo_id: "Qwen/Qwen2.5-7B-Instruct".to_string(),
+            revision: "main".to_string(),
+            include_patterns: vec!["*.gguf".to_string(); MAX_INCLUDE_PATTERNS + 1],
+            token: None,
+            dest_subdir: None,
+        };
+        assert_eq!(
+            validate_download_request(&mut too_many_patterns)
+                .unwrap_err()
+                .status,
+            StatusCode::BAD_REQUEST
+        );
+
+        let mut huge_pattern = HfDownloadRequest {
+            repo_id: "Qwen/Qwen2.5-7B-Instruct".to_string(),
+            revision: "main".to_string(),
+            include_patterns: vec!["p".repeat(MAX_INCLUDE_PATTERN_CHARS + 1)],
+            token: None,
+            dest_subdir: None,
+        };
+        assert_eq!(
+            validate_download_request(&mut huge_pattern)
+                .unwrap_err()
+                .status,
+            StatusCode::BAD_REQUEST
+        );
+
+        let mut huge_subdir = HfDownloadRequest {
+            repo_id: "Qwen/Qwen2.5-7B-Instruct".to_string(),
+            revision: "main".to_string(),
+            include_patterns: vec![],
+            token: None,
+            dest_subdir: Some("d".repeat(MAX_DEST_SUBDIR_LEN + 1)),
+        };
+        assert_eq!(
+            validate_download_request(&mut huge_subdir)
+                .unwrap_err()
+                .status,
+            StatusCode::BAD_REQUEST
+        );
+
+        let mut ctrl_subdir = HfDownloadRequest {
+            repo_id: "Qwen/Qwen2.5-7B-Instruct".to_string(),
+            revision: "main".to_string(),
+            include_patterns: vec![],
+            token: None,
+            dest_subdir: Some("dir\nname".to_string()),
+        };
+        assert_eq!(
+            validate_download_request(&mut ctrl_subdir)
+                .unwrap_err()
+                .status,
+            StatusCode::BAD_REQUEST
+        );
+
+        let huge_task = "t".repeat(MAX_TASK_ID_LEN + 1);
+        assert_eq!(
+            validate_task_id(&huge_task).unwrap_err().status,
+            StatusCode::BAD_REQUEST
+        );
+
+        let huge_model = "m".repeat(MAX_LOCAL_MODEL_NAME_LEN + 1);
+        assert_eq!(
+            validate_local_model_name(&huge_model).unwrap_err().status,
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[test]
+    fn sanitize_error_message_redacts_secrets_and_host_paths() {
+        let raw = "failed to read '/Users/alice/.panyaforge/models/foo.bin' with hf_abcdefghijklmnopqrstuvwxyz1234 and C:\\Users\\alice\\secret.key: Permission denied";
+        let safe = sanitize_error_message(raw);
+        assert!(!safe.contains("/Users/alice"), "leaked unix path: {safe}");
+        assert!(!safe.contains("C:\\Users\\alice"), "leaked win path: {safe}");
+        assert!(!safe.contains("hf_abcdef"), "leaked secret: {safe}");
+        assert!(safe.contains("[PATH]"));
+        assert!(safe.contains("[REDACTED]"));
+        assert!(safe.contains("Permission denied"));
     }
 }

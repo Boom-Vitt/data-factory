@@ -12,12 +12,18 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::HashSet;
-use std::fs::File;
-use std::io::Read;
-use std::path::PathBuf;
+use std::fs::{File, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration as StdDuration, Instant, SystemTime};
 use uuid::Uuid;
 
 const BLACKBOARD_FILE_NAME: &str = "blackboard.json";
+const BLACKBOARD_LOCK_FILE_NAME: &str = "blackboard.lock";
+const BLACKBOARD_LOCK_RETRY_MS: u64 = 10;
+const BLACKBOARD_LOCK_TIMEOUT_MS: u64 = 5_000;
+const BLACKBOARD_LOCK_STALE_SECS: u64 = 30;
 const DEFAULT_SCOPE: &str = "default";
 const DEFAULT_AGENT: &str = "agent";
 const BLACKBOARD_ID_HEX_CHARS: usize = 12;
@@ -37,6 +43,21 @@ pub const DEFAULT_TTL_MINUTES: u32 = 240;
 pub const MIN_TTL_MINUTES: u32 = 1;
 /// Maximum lease TTL in minutes (7 days).
 pub const MAX_TTL_MINUTES: u32 = 10_080;
+
+static BLACKBOARD_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+struct BlackboardWriteGuard {
+    lock_file: Option<PathBuf>,
+    _in_process: MutexGuard<'static, ()>,
+}
+
+impl Drop for BlackboardWriteGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.lock_file.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
 
 /// Category of a shared working-memory blackboard entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -137,13 +158,15 @@ pub fn post_blackboard(paths: &StorePaths, req: BlackboardPostRequest) -> Result
     let tags = validate_and_redact_tags(&req.tags)?;
     let kind = req.kind.unwrap_or_default();
 
-    let now = Utc::now();
     let ttl_minutes = req
         .ttl_minutes
         .unwrap_or(DEFAULT_TTL_MINUTES)
         .clamp(MIN_TTL_MINUTES, MAX_TTL_MINUTES);
     let ttl_duration = Duration::try_minutes(i64::from(ttl_minutes))
         .ok_or_else(|| anyhow!("ttl_minutes {ttl_minutes} is out of range"))?;
+
+    let _write_guard = acquire_blackboard_lock(paths)?;
+    let now = Utc::now();
     let expires_dt = now
         .checked_add_signed(ttl_duration)
         .ok_or_else(|| anyhow!("ttl_minutes {ttl_minutes} overflows timestamp range"))?;
@@ -251,6 +274,7 @@ pub fn resolve_blackboard_entry(
         bail!("forbidden: blackboard entry outside allowed scopes");
     }
 
+    let _write_guard = acquire_blackboard_lock(paths)?;
     let mut entries = load_entries(paths)?;
     let idx = entries
         .iter()
@@ -277,6 +301,7 @@ pub fn resolve_blackboard_entry(
 /// Remove all expired entries (`expires_at <= Utc::now()`) from `<store>/brain/blackboard.json`
 /// atomically and return the number of pruned entries.
 pub fn prune_expired_blackboard(paths: &StorePaths) -> Result<usize> {
+    let _write_guard = acquire_blackboard_lock(paths)?;
     let mut entries = load_entries(paths)?;
     if entries.is_empty() {
         return Ok(0);
@@ -486,6 +511,68 @@ fn enforce_store_cap(entries: &mut Vec<BlackboardEntry>, now: DateTime<Utc>) {
         idx += 1;
         keep
     });
+}
+
+fn is_lock_file_stale(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    let Ok(modified) = meta.modified() else {
+        return false;
+    };
+    SystemTime::now()
+        .duration_since(modified)
+        .is_ok_and(|age| age >= StdDuration::from_secs(BLACKBOARD_LOCK_STALE_SECS))
+}
+
+fn acquire_blackboard_lock(paths: &StorePaths) -> Result<BlackboardWriteGuard> {
+    let in_process = BLACKBOARD_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+
+    std::fs::create_dir_all(&paths.brain).with_context(|| {
+        format!(
+            "failed to create blackboard directory {}",
+            paths.brain.display()
+        )
+    })?;
+
+    let lock_path = paths.brain.join(BLACKBOARD_LOCK_FILE_NAME);
+    let deadline = Instant::now() + StdDuration::from_millis(BLACKBOARD_LOCK_TIMEOUT_MS);
+
+    loop {
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)
+        {
+            Ok(mut file) => {
+                let _ = writeln!(file, "pid={}", std::process::id());
+                return Ok(BlackboardWriteGuard {
+                    lock_file: Some(lock_path),
+                    _in_process: in_process,
+                });
+            }
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                if is_lock_file_stale(&lock_path) && std::fs::remove_file(&lock_path).is_ok() {
+                    continue;
+                }
+                if Instant::now() >= deadline {
+                    bail!(
+                        "timed out waiting for blackboard lock {}",
+                        lock_path.display()
+                    );
+                }
+                std::thread::sleep(StdDuration::from_millis(BLACKBOARD_LOCK_RETRY_MS));
+            }
+            Err(err) => {
+                return Err(err).with_context(|| {
+                    format!("failed to acquire blackboard lock {}", lock_path.display())
+                });
+            }
+        }
+    }
 }
 
 fn load_entries(paths: &StorePaths) -> Result<Vec<BlackboardEntry>> {
@@ -1429,5 +1516,67 @@ mod tests {
                 .is_err()
         );
         assert!(list_blackboard_scoped(&paths, None, true, 50, Some(&[])).is_err());
+    }
+
+    #[test]
+    fn test_blackboard_concurrent_mutations_serialize_without_lost_updates() {
+        const THREADS: usize = 6;
+        const POSTS_PER_THREAD: usize = 8;
+
+        let dir = tempdir().unwrap();
+        let paths = test_paths(&dir);
+
+        let mut handles = Vec::with_capacity(THREADS);
+        for tid in 0..THREADS {
+            let thread_paths = paths.clone();
+            handles.push(std::thread::spawn(move || {
+                let mut resolved_ids = Vec::new();
+                for seq in 0..POSTS_PER_THREAD {
+                    let entry = post_blackboard(
+                        &thread_paths,
+                        BlackboardPostRequest {
+                            scope: Some(format!("worker-{tid}")),
+                            agent: Some(format!("agent-{tid}")),
+                            kind: Some(BlackboardKind::Finding),
+                            title: format!("Concurrent post {tid}-{seq}"),
+                            content: format!("Payload from thread {tid} step {seq}"),
+                            tags: vec![format!("t{tid}")],
+                            ttl_minutes: Some(120),
+                        },
+                    )
+                    .unwrap();
+                    if seq % 2 == 0 {
+                        let resolved = resolve_blackboard_entry(
+                            &thread_paths,
+                            &entry.id,
+                            Some("resolver"),
+                            None,
+                        )
+                        .unwrap();
+                        assert!(resolved.resolved);
+                        resolved_ids.push(entry.id);
+                    }
+                    if seq == POSTS_PER_THREAD - 1 {
+                        let _ = prune_expired_blackboard(&thread_paths).unwrap();
+                    }
+                }
+                resolved_ids
+            }));
+        }
+
+        let mut all_resolved_ids = HashSet::new();
+        for handle in handles {
+            all_resolved_ids.extend(handle.join().expect("worker thread panicked"));
+        }
+
+        let persisted = load_entries(&paths).unwrap();
+        assert_eq!(persisted.len(), THREADS * POSTS_PER_THREAD);
+        assert_eq!(all_resolved_ids.len(), THREADS * (POSTS_PER_THREAD / 2));
+        for entry in &persisted {
+            assert_eq!(entry.resolved, all_resolved_ids.contains(&entry.id));
+        }
+
+        // Lock file must always be cleaned up after mutations complete.
+        assert!(!paths.brain.join(BLACKBOARD_LOCK_FILE_NAME).exists());
     }
 }

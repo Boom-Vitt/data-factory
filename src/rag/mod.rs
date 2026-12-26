@@ -190,7 +190,8 @@ pub fn query_rag_scoped(
         return retriever::retrieve_scoped(req, &chunks, &bm25, &vectors, allowed_scopes);
     }
 
-    let (bm25, vectors) = load_or_build_indexes(paths, &chunks)?;
+    let (bm25, vectors) =
+        load_or_build_indexes_with_persist(paths, &chunks, allowed_scopes.is_none())?;
     retriever::retrieve_scoped(req, &chunks, &bm25, &vectors, allowed_scopes)
 }
 
@@ -225,7 +226,8 @@ pub fn query_rag_adaptive_scoped(
         return Ok((resp, intent));
     }
 
-    let (bm25, vectors) = load_or_build_indexes(paths, &chunks)?;
+    let (bm25, vectors) =
+        load_or_build_indexes_with_persist(paths, &chunks, allowed_scopes.is_none())?;
     let resp = retriever::retrieve_adaptive_scoped(req, &chunks, &bm25, &vectors, allowed_scopes)?;
     Ok((resp, intent))
 }
@@ -264,7 +266,9 @@ pub fn similar_chunks_scoped(
         Some(idx) if !idx.is_empty() && idx.vector_for(chunk_id).is_some() => idx,
         _ => {
             let idx = VectorIndex::build_local(&chunks, DEFAULT_LOCAL_EMBEDDING_DIM);
-            idx.save(paths)?;
+            if allowed_scopes.is_none() {
+                idx.save(paths)?;
+            }
             idx
         }
     };
@@ -600,9 +604,10 @@ fn load_or_build_bm25(paths: &StorePaths) -> Result<Option<Bm25Index>> {
     }
 }
 
-fn load_or_build_indexes(
+pub fn load_or_build_indexes_with_persist(
     paths: &StorePaths,
     chunks: &[BrainChunk],
+    persist: bool,
 ) -> Result<(Bm25Index, VectorIndex)> {
     let mut rebuilt = false;
     let build_started = Instant::now();
@@ -611,7 +616,9 @@ fn load_or_build_indexes(
         Some(idx) if idx.doc_count() > 0 => idx,
         _ => {
             let idx = Bm25Index::build(chunks);
-            idx.save(paths)?;
+            if persist {
+                idx.save(paths)?;
+            }
             rebuilt = true;
             idx
         }
@@ -621,17 +628,26 @@ fn load_or_build_indexes(
         Some(idx) if !idx.is_empty() => idx,
         _ => {
             let idx = VectorIndex::build_local(chunks, DEFAULT_LOCAL_EMBEDDING_DIM);
-            idx.save(paths)?;
+            if persist {
+                idx.save(paths)?;
+            }
             rebuilt = true;
             idx
         }
     };
 
-    if rebuilt || !rag_stats_path(paths).exists() {
+    if persist && (rebuilt || !rag_stats_path(paths).exists()) {
         save_stats(paths, &bm25, &vector, build_started)?;
     }
 
     Ok((bm25, vector))
+}
+
+fn load_or_build_indexes(
+    paths: &StorePaths,
+    chunks: &[BrainChunk],
+) -> Result<(Bm25Index, VectorIndex)> {
+    load_or_build_indexes_with_persist(paths, chunks, true)
 }
 
 fn graph_mode_str(mode: RetrievalMode) -> Option<&'static str> {
@@ -699,7 +715,7 @@ fn query_graph_as_rag_scoped(
     } else if chunks.is_empty() {
         KnowledgeGraphSnapshot::default()
     } else {
-        crate::graphrag::load_or_build_graph(paths)?
+        crate::graphrag::load_or_build_graph_with_persist(paths, allowed_scopes.is_none())?
     };
 
     let graph_req = GraphQueryRequest {

@@ -1,4 +1,4 @@
-use regex::{Captures, Match, Regex};
+use regex::{Match, Regex};
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
@@ -8,9 +8,11 @@ fn secret_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(concat!(
-            r"(?s:-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----.*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----)",
+            r#"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[^"'{}]*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----"#,
             r#"|(?-u:\b)(?P<db_prefix>(?i:postgres(?:ql)?|mysql|mariadb|mssql|mongodb|redis|rediss|amqps?)(?:\+[A-Za-z0-9._-]+)?://[^:\s/@"'`<>]*:)[^@\s/"'`<>]+@"#,
             r"|(?-u:\b)(?P<bearer>(?i:bearer)[ \t]+)[A-Za-z0-9._~+/-]{20,}=*",
+            r"|(?-u:\b)(?P<basic>(?i:authorization:\s*basic\s+))[A-Za-z0-9+/=]{8,}",
+            r#"|(?-u:\b)(?P<aws_secret>(?i:AWS_SECRET_ACCESS_KEY)["']?\s*[:=]\s*["']?)[A-Za-z0-9/+=]{20,}"#,
             r"|(?-u:\b)sk-[A-Za-z0-9_-]{20,}",
             r"|(?-u:\b)(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}",
             r"|(?-u:\b)whsec_[A-Za-z0-9]{24,}",
@@ -46,7 +48,7 @@ fn thai_id_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r"[0-9](?:-[0-9]|[0-9]){12,}|(?-u:\b)[0-9] [0-9]{4} [0-9]{5} [0-9]{2} [0-9](?-u:\b)",
+            r"(?-u:\b)[0-9](?:-[0-9]|[0-9]){12,}(?-u:\b)|(?-u:\b)[0-9] [0-9]{4} [0-9]{5} [0-9]{2} [0-9](?-u:\b)",
         )
         .expect("valid thai id regex")
     })
@@ -56,7 +58,7 @@ fn card_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r"[0-9]{13,}|[0-9]{4}(?:-[0-9]{3,6}){2,3}(?:-[0-9]{1,4})?|(?-u:\b)[0-9]{4}(?: [0-9]{3,6}){2,3}(?: [0-9]{1,4})?(?-u:\b)",
+            r"(?-u:\b)(?:[0-9]{13,}|[0-9]{4}(?:-[0-9]{3,6}){2,3}(?:-[0-9]{1,4})?|[0-9]{4}(?: [0-9]{3,6}){2,3}(?: [0-9]{1,4})?)(?-u:\b)",
         )
         .expect("valid card regex")
     })
@@ -86,23 +88,117 @@ fn harness_regex() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"^\s*<[a-z]+[-_][a-z_-]+>").expect("valid harness regex"))
 }
 
-/// Replace known API keys, tokens, JWTs, bearer credentials, embedded database/broker URL
-/// passwords, and PEM private keys with `[REDACTED]`.
-/// Preserves the `Bearer ` prefix on bearer tokens and the scheme, username, and host on
-/// database/broker URLs; returns `(redacted_text, replacement_count)`.
-pub fn redact_secrets(text: &str) -> (String, usize) {
-    let mut count = 0usize;
-    let out = secret_regex().replace_all(text, |caps: &Captures<'_>| {
-        count += 1;
-        if let Some(prefix) = caps.name("bearer") {
-            format!("{}[REDACTED]", prefix.as_str())
-        } else if let Some(prefix) = caps.name("db_prefix") {
-            format!("{}[REDACTED]@", prefix.as_str())
-        } else {
-            "[REDACTED]".to_string()
+fn is_stealth_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+    )
+}
+
+struct StealthView<'a> {
+    stripped: Cow<'a, str>,
+    orig_starts: Vec<usize>,
+    orig_ends: Vec<usize>,
+}
+
+impl<'a> StealthView<'a> {
+    fn new(text: &'a str) -> Self {
+        if !text.chars().any(is_stealth_char) {
+            return Self {
+                stripped: Cow::Borrowed(text),
+                orig_starts: Vec::new(),
+                orig_ends: Vec::new(),
+            };
         }
-    });
-    (out.into_owned(), count)
+        let mut stripped = String::with_capacity(text.len());
+        let mut orig_starts = Vec::with_capacity(text.len());
+        let mut orig_ends = Vec::with_capacity(text.len());
+        for (idx, ch) in text.char_indices() {
+            if is_stealth_char(ch) {
+                continue;
+            }
+            let len = ch.len_utf8();
+            stripped.push(ch);
+            for offset in 0..len {
+                orig_starts.push(idx + offset);
+                orig_ends.push(idx + offset + 1);
+            }
+        }
+        Self {
+            stripped: Cow::Owned(stripped),
+            orig_starts,
+            orig_ends,
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        self.stripped.as_ref()
+    }
+
+    fn map_span(&self, start: usize, end: usize) -> (usize, usize) {
+        if matches!(self.stripped, Cow::Borrowed(_)) {
+            return (start, end);
+        }
+        if start == end {
+            let pos = if start < self.orig_starts.len() {
+                self.orig_starts[start]
+            } else {
+                self.orig_ends.last().copied().unwrap_or(0)
+            };
+            return (pos, pos);
+        }
+        (self.orig_starts[start], self.orig_ends[end - 1])
+    }
+}
+
+/// Replace known API keys, tokens, JWTs, bearer/basic credentials, embedded database/broker URL
+/// passwords, and PEM private keys with `[REDACTED]`.
+/// Preserves the `Bearer ` / `Authorization: Basic ` / `AWS_SECRET_ACCESS_KEY` prefix and the
+/// scheme, username, and host on database/broker URLs; returns `(redacted_text, replacement_count)`.
+pub fn redact_secrets(text: &str) -> (String, usize) {
+    let view = StealthView::new(text);
+    let src = view.as_str();
+    let mut out: Option<String> = None;
+    let mut last = 0usize;
+    let mut count = 0usize;
+
+    for caps in secret_regex().captures_iter(src) {
+        let Some(m) = caps.get(0) else {
+            continue;
+        };
+        let (orig_start, orig_end) = view.map_span(m.start(), m.end());
+        let buf = out.get_or_insert_with(|| String::with_capacity(text.len()));
+        buf.push_str(&text[last..orig_start]);
+        if let Some(prefix) = caps.name("bearer") {
+            buf.push_str(prefix.as_str());
+            buf.push_str("[REDACTED]");
+        } else if let Some(prefix) = caps.name("basic") {
+            buf.push_str(prefix.as_str());
+            buf.push_str("[REDACTED]");
+        } else if let Some(prefix) = caps.name("aws_secret") {
+            buf.push_str(prefix.as_str());
+            buf.push_str("[REDACTED]");
+        } else if let Some(prefix) = caps.name("db_prefix") {
+            buf.push_str(prefix.as_str());
+            buf.push_str("[REDACTED]@");
+        } else {
+            buf.push_str("[REDACTED]");
+        }
+        last = orig_end;
+        count += 1;
+    }
+
+    match out {
+        Some(mut buf) => {
+            buf.push_str(&text[last..]);
+            (buf, count)
+        }
+        None => (text.to_string(), 0),
+    }
 }
 
 /// Convenience wrapper returning only the redacted string from [`redact_secrets`].
@@ -155,6 +251,37 @@ pub fn is_valid_luhn(digits: &str) -> bool {
     sum.is_multiple_of(10)
 }
 
+fn is_known_card_iin(digits: &str) -> bool {
+    if digits.starts_with('4') {
+        return true;
+    }
+    if let Some(p2) = digits.get(..2).and_then(|s| s.parse::<u16>().ok()) {
+        if (51..=55).contains(&p2) || p2 == 34 || p2 == 37 || p2 == 65 || p2 == 35 {
+            return true;
+        }
+    }
+    if let Some(p4) = digits.get(..4).and_then(|s| s.parse::<u16>().ok()) {
+        if (2221..=2720).contains(&p4) || p4 == 6011 {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_bare_json_number(src: &str, m: Match<'_>) -> bool {
+    if !m.as_str().bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let before = src[..m.start()].trim_end_matches([' ', '\t', '\r', '\n']);
+    if !before.ends_with(':') {
+        return false;
+    }
+    matches!(
+        src.as_bytes().get(m.end()),
+        Some(b',' | b'}' | b']' | b' ' | b'\t' | b'\r' | b'\n')
+    )
+}
+
 fn replace_filtered<F>(
     text: &str,
     re: &Regex,
@@ -164,15 +291,18 @@ fn replace_filtered<F>(
 where
     F: FnMut(&str, Match<'_>) -> bool,
 {
+    let view = StealthView::new(text);
+    let src = view.as_str();
     let mut out: Option<String> = None;
     let mut last = 0;
     let mut count = 0;
-    for m in re.find_iter(text) {
-        if accept(text, m) {
+    for m in re.find_iter(src) {
+        if accept(src, m) {
+            let (orig_start, orig_end) = view.map_span(m.start(), m.end());
             let buf = out.get_or_insert_with(|| String::with_capacity(text.len()));
-            buf.push_str(&text[last..m.start()]);
+            buf.push_str(&text[last..orig_start]);
             buf.push_str(replacement);
-            last = m.end();
+            last = orig_end;
             count += 1;
         }
     }
@@ -193,7 +323,10 @@ pub fn scrub_pii(text: &str) -> (String, usize) {
         total += n;
     }
 
-    if let Some((next, n)) = replace_filtered(&cur, thai_id_regex(), "[THAI_ID]", |_, m| {
+    if let Some((next, n)) = replace_filtered(&cur, thai_id_regex(), "[THAI_ID]", |src, m| {
+        if is_bare_json_number(src, m) {
+            return false;
+        }
         let digits: String = m.as_str().chars().filter(char::is_ascii_digit).collect();
         is_valid_thai_national_id(&digits)
     }) {
@@ -202,6 +335,9 @@ pub fn scrub_pii(text: &str) -> (String, usize) {
     }
 
     if let Some((next, n)) = replace_filtered(&cur, card_regex(), "[CARD]", |src, m| {
+        if is_bare_json_number(src, m) {
+            return false;
+        }
         let bytes = src.as_bytes();
         if m.start() > 0 && bytes[m.start() - 1].is_ascii_digit() {
             return false;
@@ -219,7 +355,7 @@ pub fn scrub_pii(text: &str) -> (String, usize) {
             return false;
         }
         let digits: String = m.as_str().chars().filter(char::is_ascii_digit).collect();
-        is_valid_luhn(&digits)
+        is_known_card_iin(&digits) && is_valid_luhn(&digits)
     }) {
         cur = Cow::Owned(next);
         total += n;
@@ -764,5 +900,63 @@ mod tests {
             "ห้ามใช้ค่าสั้นอย่าง sk-short, hf_demo, gho_short, xoxb-short หรือ AIzaShort ครับ\n",
         );
         assert_eq!(redact_secrets(thai_prose), (thai_prose.to_string(), 0));
+    }
+
+    #[test]
+    fn test_phase40_stealth_evasion_pem_json_basic_aws_and_card_iin() {
+        // 1. Stealth-char evasion in secrets while preserving ordinary text.
+        let stealth_openai = "สวัสดี\u{200B}ครับ key=sk-\u{200B}proj-abcdefghijklmnopqrstuvwxyz123456";
+        assert_eq!(
+            redact_secrets(stealth_openai),
+            ("สวัสดี\u{200B}ครับ key=[REDACTED]".into(), 1)
+        );
+        let stealth_gh = "tok=ghp_\u{202E}1234567890abcdefghijklmnopqrstuvwxyz";
+        assert_eq!(redact_secrets(stealth_gh), ("tok=[REDACTED]".into(), 1));
+        let clean_stealth = "ข้อความ\u{200B}ปกติไม่มีความลับ";
+        assert_eq!(redact_secrets(clean_stealth), (clean_stealth.to_string(), 0));
+
+        // Stealth-char evasion in PII.
+        let stealth_pii = "som\u{200B}chai@example.co.th 1-1007-\u{00AD}00123-45-5 4532-\u{202E}0151-1283-0366 081-\u{2060}234-5678 192.\u{FEFF}168.1.42";
+        assert_eq!(
+            scrub_pii(stealth_pii),
+            ("[EMAIL] [THAI_ID] [CARD] [PHONE] [IP]".into(), 5)
+        );
+
+        // 2. Unclosed PEM inside JSONL must never span across quotes/braces.
+        let jsonl = "{\"a\":\"-----BEGIN PRIVATE KEY-----\",\"b\":\"safe\"}\n{\"c\":\"-----END PRIVATE KEY-----\"}";
+        assert_eq!(redact_secrets(jsonl), (jsonl.to_string(), 0));
+
+        // 3. Authorization: Basic and AWS_SECRET_ACCESS_KEY.
+        assert_eq!(
+            redact_secrets("Authorization: Basic dXNlcjpwYXNzMTIz"),
+            ("Authorization: Basic [REDACTED]".into(), 1)
+        );
+        assert_eq!(
+            redact_secrets("AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
+            ("AWS_SECRET_ACCESS_KEY=[REDACTED]".into(), 1)
+        );
+        let aws_json = r#"{"AWS_SECRET_ACCESS_KEY": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"}"#;
+        let (aws_out, aws_n) = redact_secrets(aws_json);
+        assert_eq!(aws_n, 1);
+        assert_eq!(aws_out, r#"{"AWS_SECRET_ACCESS_KEY": "[REDACTED]"}"#);
+        let _: serde_json::Value = serde_json::from_str(&aws_out).expect("valid JSON");
+
+        // 4. Card IIN prefixes, ASCII word boundaries, and bare JSON numbers.
+        let valid_iins = "5105105105105100 2221000000000009 6011111111111117 3528000000000007";
+        assert_eq!(scrub_pii(valid_iins), ("[CARD] [CARD] [CARD] [CARD]".into(), 4));
+
+        // Non-IIN Luhn-valid number & alphanumeric-adjacent IDs/cards stay untouched.
+        let non_pii = "1700000000000001 id1100700123455 card4532015112830366";
+        assert_eq!(scrub_pii(non_pii), (non_pii.to_string(), 0));
+
+        // Bare unquoted JSON numeric values remain valid JSON; quoted PII values are scrubbed.
+        let json_nums = r#"{"ts": 1100700123455, "num": 4532015112830366, "tid": "1100700123455", "cc": "4532015112830366"}"#;
+        let (pii_out, pii_n) = scrub_pii(json_nums);
+        assert_eq!(pii_n, 2);
+        let parsed: serde_json::Value = serde_json::from_str(&pii_out).expect("valid JSON");
+        assert_eq!(parsed["ts"], 1100700123455i64);
+        assert_eq!(parsed["num"], 4532015112830366i64);
+        assert_eq!(parsed["tid"], "[THAI_ID]");
+        assert_eq!(parsed["cc"], "[CARD]");
     }
 }

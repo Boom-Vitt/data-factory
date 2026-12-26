@@ -15,6 +15,7 @@ use crate::rag;
 use crate::redact;
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashSet};
 
 const URI_SCHEME: &str = "panyaforge://";
@@ -277,7 +278,10 @@ pub fn read_resource_scoped(
     uri: &str,
     auth: &crate::brain::tokens::AuthContext,
 ) -> std::result::Result<Value, String> {
-    read_resource_inner(paths, uri, auth).map_err(|e| redact::redact(&e))
+    read_resource_inner(paths, uri, auth).map_err(|e| {
+        let clean = strip_stealth_chars(&e);
+        redact::redact(&clean)
+    })
 }
 
 fn require_admin(auth: &AuthContext) -> std::result::Result<(), String> {
@@ -422,11 +426,39 @@ fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
     &s[..end]
 }
 
+fn is_bidi_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+fn is_stealth_redact_char(ch: char) -> bool {
+    is_bidi_control(ch)
+        || matches!(
+            ch,
+            '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}' | '\u{00AD}'
+        )
+}
+
+fn strip_stealth_chars(text: &str) -> Cow<'_, str> {
+    if !text.chars().any(is_stealth_redact_char) {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(
+        text.chars()
+            .filter(|&ch| !is_stealth_redact_char(ch))
+            .collect(),
+    )
+}
+
 fn redact_json_value(value: &mut Value) {
     match value {
         Value::String(s) => {
-            let (redacted, count) = redact::redact_secrets(s);
-            if count > 0 {
+            let clean = strip_stealth_chars(s);
+            let stripped = matches!(clean, Cow::Owned(_));
+            let (redacted, count) = redact::redact_secrets(&clean);
+            if stripped || count > 0 {
                 *s = redacted;
             }
         }
@@ -436,12 +468,16 @@ fn redact_json_value(value: &mut Value) {
             }
         }
         Value::Object(map) => {
-            let has_secret_key = map.keys().any(|k| redact::redact_secrets(k).1 > 0);
-            if has_secret_key {
+            let has_dirty_key = map.keys().any(|k| {
+                let clean = strip_stealth_chars(k);
+                matches!(clean, Cow::Owned(_)) || redact::redact_secrets(&clean).1 > 0
+            });
+            if has_dirty_key {
                 let old = std::mem::take(map);
                 for (k, mut v) in old {
                     redact_json_value(&mut v);
-                    map.insert(redact::redact(&k), v);
+                    let clean_key = strip_stealth_chars(&k);
+                    map.insert(redact::redact(&clean_key), v);
                 }
             } else {
                 for val in map.values_mut() {
@@ -551,7 +587,8 @@ fn json_resource(uri: &str, mut payload: Value) -> std::result::Result<Value, St
 }
 
 fn text_resource(uri: &str, mime_type: &str, text: String) -> Value {
-    let redacted = redact::redact(&text);
+    let clean = strip_stealth_chars(&text);
+    let redacted = redact::redact(&clean);
     let bounded = if redacted.len() > MAX_RESOURCE_TEXT_BYTES {
         let budget = MAX_RESOURCE_TEXT_BYTES.saturating_sub(TEXT_TRUNCATION_NOTICE.len());
         let slice = truncate_utf8_bytes(&redacted, budget);
@@ -1373,7 +1410,7 @@ fn hex_nibble(byte: u8) -> Option<u8> {
 }
 
 fn is_disallowed_uri_control(ch: char) -> bool {
-    ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}')
+    ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}') || is_bidi_control(ch)
 }
 
 fn has_traversal_segment(s: &str) -> bool {
@@ -6103,5 +6140,65 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_phase40_bidi_uri_rejection_and_stealth_secret_redaction() {
+        let dir = tempdir().expect("tempdir");
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().expect("ensure_dirs");
+
+        // 1. Raw, percent-encoded, and double-encoded BiDi controls in URIs fail closed
+        let bidi_samples = [
+            '\u{061C}', '\u{200E}', '\u{200F}', '\u{202A}', '\u{202E}', '\u{2066}', '\u{2069}',
+        ];
+        for ch in bidi_samples {
+            assert!(is_disallowed_uri_control(ch));
+            let raw_uri = format!("panyaforge://brain/memories/work{ch}tail");
+            let single_enc = format!(
+                "panyaforge://brain/memories/work{}tail",
+                percent_encode_utf8(&ch.to_string())
+            );
+            let double_enc = format!(
+                "panyaforge://brain/memories/work{}tail",
+                percent_encode_utf8(&percent_encode_utf8(&ch.to_string()))
+            );
+            for hostile in [raw_uri, single_enc, double_enc] {
+                let err = read_resource_scoped(&paths, &hostile, &AuthContext::LocalOpen)
+                    .expect_err("BiDi URI must fail closed");
+                assert!(!err.is_empty(), "expected non-empty error for {hostile}");
+            }
+        }
+
+        // 2. BiDi / zero-width split secrets are stripped and redacted in JSON, text, and errors
+        let raw_assembled = "sk-proj-phase40stealth1234567890abcdef";
+        let split_secret = "sk-\u{202E}proj-\u{200B}phase40\u{2066}stealth\u{FEFF}1234567890abcdef\u{2069}";
+
+        let mut val = json!({
+            "note": format!("token={split_secret}"),
+            split_secret: "nested"
+        });
+        redact_json_value(&mut val);
+        let serialized = serde_json::to_string(&val).expect("serialize");
+        assert!(serialized.contains("[REDACTED]"), "JSON must redact split secret: {serialized}");
+        assert!(!serialized.contains(raw_assembled), "JSON leaked secret: {serialized}");
+        assert!(!serialized.chars().any(is_stealth_redact_char), "JSON leaked stealth char");
+
+        let txt = text_resource(
+            "panyaforge://brain/memories/markdown",
+            MIME_MARKDOWN,
+            format!("key: {split_secret}"),
+        );
+        let txt_out = txt["contents"][0]["text"].as_str().expect("text");
+        assert!(txt_out.contains("[REDACTED]"), "text must redact split secret: {txt_out}");
+        assert!(!txt_out.contains(raw_assembled), "text leaked secret: {txt_out}");
+        assert!(!txt_out.chars().any(is_stealth_redact_char), "text leaked stealth char");
+
+        let zwsp_err_uri = "https://example.com/sk-\u{200B}proj-\u{FEFF}phase40stealth1234567890abcdef";
+        let err = read_resource_scoped(&paths, zwsp_err_uri, &AuthContext::LocalOpen)
+            .expect_err("invalid scheme must fail");
+        assert!(err.contains("[REDACTED]"), "error must redact split secret: {err}");
+        assert!(!err.contains(raw_assembled), "error leaked secret: {err}");
+        assert!(!err.chars().any(is_stealth_redact_char), "error leaked stealth char");
     }
 }

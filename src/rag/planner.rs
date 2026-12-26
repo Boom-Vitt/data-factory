@@ -864,7 +864,10 @@ pub fn extract_prf_bridge_terms(
             }
         }
 
-        for (tok, tf) in local_tf {
+        let mut ranked_local_tf: Vec<(String, usize)> = local_tf.into_iter().collect();
+        ranked_local_tf.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+        for (tok, tf) in ranked_local_tf {
             let tf_gain = (1.0 + (tf as f64).ln()) * hit_weight;
             let thai_len_bonus = if tok.chars().any(is_thai_char) {
                 1.0 + (tok.chars().count().min(12) as f64) * 0.08
@@ -1229,7 +1232,7 @@ pub fn retrieve_agentic_multihop(
     allowed_scopes: Option<&[String]>,
 ) -> Result<AgenticRagResponse> {
     let started = Instant::now();
-    narrow_scopes(req.namespace.as_deref(), allowed_scopes)?;
+    let effective_scopes = narrow_scopes(req.namespace.as_deref(), allowed_scopes)?;
 
     let top_k = req.top_k.clamp(MIN_TOP_K, MAX_TOP_K);
     let max_hops = req.max_hops.clamp(MIN_HOPS, MAX_HOPS);
@@ -1306,7 +1309,7 @@ pub fn retrieve_agentic_multihop(
     }
 
     // Enrich Hop-1 bridge terms with 1-hop scoped Knowledge Graph neighbors if a graph exists.
-    if let Some(snapshot) = load_graph_snapshot_scoped(paths, allowed_scopes)? {
+    if let Some(snapshot) = load_graph_snapshot_scoped(paths, effective_scopes.as_deref())? {
         let graph_bridges = extract_graph_bridge_terms(
             &snapshot,
             &trimmed_query,

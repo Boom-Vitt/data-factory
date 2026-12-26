@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
@@ -292,7 +292,7 @@ fn save_watch_state(paths: &StorePaths, state: &WatchState) -> Result<()> {
 struct ScanAccumulator<'a> {
     prev_state: &'a WatchState,
     excluded_folders: Vec<String>,
-    brain_dir: Option<PathBuf>,
+    guarded_roots: Vec<PathBuf>,
     seen: BTreeSet<String>,
     next_files: BTreeMap<String, FileFingerprint>,
     delta: WatchDelta,
@@ -302,11 +302,11 @@ impl<'a> ScanAccumulator<'a> {
     fn new(paths: &StorePaths, prev_state: &'a WatchState) -> Self {
         let excluded_folders =
             crate::brain::exclude::list_excluded_folders(paths).unwrap_or_default();
-        let brain_dir = fs::canonicalize(&paths.brain).ok();
+        let guarded_roots = collect_guarded_store_roots(paths);
         Self {
             prev_state,
             excluded_folders,
-            brain_dir,
+            guarded_roots,
             seen: BTreeSet::new(),
             next_files: BTreeMap::new(),
             delta: WatchDelta::default(),
@@ -324,12 +324,8 @@ impl<'a> ScanAccumulator<'a> {
         if root_canon.is_some_and(|base| !canon_file.starts_with(base)) {
             return Ok(());
         }
-        // Never self-watch persisted brain store artifacts (e.g. watch_state.json).
-        if self
-            .brain_dir
-            .as_deref()
-            .is_some_and(|dir| canon_file.starts_with(dir))
-        {
+        // Never self-watch persisted store artifacts (root, brain, rag, graph).
+        if is_guarded_store_path(canon_file, &self.guarded_roots) {
             return Ok(());
         }
         if !is_supported_watch_file(canon_file) {
@@ -471,8 +467,12 @@ fn scan_watch_delta_with_state(
 }
 
 fn scan_watched_dir(acc: &mut ScanAccumulator<'_>, root_canon: &Path) -> Result<()> {
+    if is_guarded_store_path(root_canon, &acc.guarded_roots) {
+        return Ok(());
+    }
     let mut visited_dirs = BTreeSet::new();
     visited_dirs.insert(root_canon.to_path_buf());
+    let guarded_roots = acc.guarded_roots.clone();
 
     let walker = WalkDir::new(root_canon)
         .follow_links(false)
@@ -480,7 +480,9 @@ fn scan_watched_dir(acc: &mut ScanAccumulator<'_>, root_canon: &Path) -> Result<
         .max_open(MAX_WATCH_OPEN_FDS)
         .sort_by_file_name()
         .into_iter()
-        .filter_entry(move |entry| should_descend_entry(entry, root_canon, &mut visited_dirs));
+        .filter_entry(move |entry| {
+            should_descend_entry(entry, root_canon, &mut visited_dirs, &guarded_roots)
+        });
 
     for entry_res in walker {
         if acc.is_at_file_limit() {
@@ -586,13 +588,53 @@ fn read_bounded_json<T: DeserializeOwned>(path: &Path, max_bytes: u64) -> Result
     Ok(Some(parsed))
 }
 
+fn canonicalize_with_fallback(path: &Path) -> PathBuf {
+    if let Ok(canon) = fs::canonicalize(path) {
+        return canon;
+    }
+    let mut suffix: Vec<OsString> = Vec::new();
+    let mut current = path;
+    while let Some(parent) = current.parent() {
+        if let Some(name) = current.file_name() {
+            suffix.push(name.to_os_string());
+        } else {
+            break;
+        }
+        if let Ok(mut canon_parent) = fs::canonicalize(parent) {
+            for part in suffix.into_iter().rev() {
+                canon_parent.push(part);
+            }
+            return canon_parent;
+        }
+        current = parent;
+    }
+    path.to_path_buf()
+}
+
+fn collect_guarded_store_roots(paths: &StorePaths) -> Vec<PathBuf> {
+    let mut roots = BTreeSet::new();
+    for raw in [&paths.root, &paths.brain, &paths.rag, &paths.graph] {
+        if raw.as_os_str().is_empty() {
+            continue;
+        }
+        roots.insert(canonicalize_with_fallback(raw));
+        roots.insert(raw.clone());
+    }
+    roots.into_iter().collect()
+}
+
+fn is_guarded_store_path(path: &Path, guarded_roots: &[PathBuf]) -> bool {
+    guarded_roots.iter().any(|guarded| path.starts_with(guarded))
+}
+
 fn should_descend_entry(
     entry: &walkdir::DirEntry,
     root_canon: &Path,
     visited_dirs: &mut BTreeSet<PathBuf>,
+    guarded_roots: &[PathBuf],
 ) -> bool {
     if entry.depth() == 0 {
-        return true;
+        return !is_guarded_store_path(root_canon, guarded_roots);
     }
     if entry.path_is_symlink() {
         return false;
@@ -610,6 +652,9 @@ fn should_descend_entry(
         let Ok(canon_dir) = verify_within_base(root_canon, entry.path()) else {
             return false;
         };
+        if is_guarded_store_path(&canon_dir, guarded_roots) {
+            return false;
+        }
         // Prevent symlink or mount cycles from revisiting an already-walked directory.
         return visited_dirs.insert(canon_dir);
     }
@@ -1241,5 +1286,62 @@ mod tests {
         assert_eq!(report.graph_edges_total, 0);
         assert!(load_documents(&paths).unwrap().is_empty());
         assert!(load_watch_state(&paths).unwrap().files.is_empty());
+    }
+
+    #[test]
+    fn test_phase40_watcher_guards_store_root_and_parent_against_self_watch_loop() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("panya_store"));
+        let notes_dir = dir.path().join("notes");
+        fs::create_dir_all(&notes_dir).unwrap();
+        fs::write(
+            notes_dir.join("hello.md"),
+            "# Hello\nPanyaForge watcher note with WatchEngine.\n",
+        )
+        .unwrap();
+
+        // Watch the parent directory containing both `notes/` and non-hidden `panya_store/`.
+        let parent_cfg = WatchConfig {
+            paths: vec![dir.path().to_string_lossy().into_owned()],
+            ..WatchConfig::default()
+        };
+
+        let first = sync_watched_paths_once(&paths, &parent_cfg).unwrap();
+        assert_eq!(first.delta.added.len(), 1);
+        assert!(first.delta.added[0].ends_with("hello.md"));
+        assert_eq!(first.docs_updated, 1);
+
+        // Ensure rag/*.json and graph/graph.json artifacts exist inside the non-hidden store.
+        fs::create_dir_all(&paths.rag).unwrap();
+        fs::create_dir_all(&paths.graph).unwrap();
+        let rag_probe = paths.rag.join("rag_probe.json");
+        let graph_file = paths.graph.join("graph.json");
+        fs::write(&rag_probe, r#"{"chunks":[]}"#).unwrap();
+        if !graph_file.exists() {
+            fs::write(&graph_file, r#"{"entities":[],"edges":[]}"#).unwrap();
+        }
+
+        // Second sync over parent directory must never ingest store artifacts.
+        let second = sync_watched_paths_once(&paths, &parent_cfg).unwrap();
+        assert!(second.delta.added.is_empty());
+        assert!(second.delta.modified.is_empty());
+        assert!(second.delta.removed.is_empty());
+        assert_eq!(second.delta.unchanged, 1);
+        assert_eq!(second.docs_updated, 0);
+        assert_eq!(load_documents(&paths).unwrap().len(), 1);
+
+        // Watching paths.root or direct store files must yield zero watched files.
+        let self_cfg = WatchConfig {
+            paths: vec![
+                paths.root.to_string_lossy().into_owned(),
+                rag_probe.to_string_lossy().into_owned(),
+                graph_file.to_string_lossy().into_owned(),
+            ],
+            ..WatchConfig::default()
+        };
+        let (self_delta, self_state) = scan_watch_delta(&paths, &self_cfg).unwrap();
+        assert!(self_delta.added.is_empty());
+        assert!(self_delta.modified.is_empty());
+        assert!(self_state.files.is_empty());
     }
 }

@@ -3603,7 +3603,7 @@ fn handle_bridge_export_dataset(
     let include_abstention_negatives =
         optional_bool(args, "include_abstention_negatives", true)?;
     let output_dir = match optional_string(args, "output_dir")? {
-        Some(raw) => Some(validate_output_dir(raw)?),
+        Some(raw) => Some(validate_output_dir(raw, auth)?),
         None => None,
     };
 
@@ -3638,7 +3638,7 @@ fn handle_bridge_export_mcp_sft(
         MAX_MCP_SFT_MAX_EXAMPLES,
     )?;
     let output_dir = match optional_string(args, "output_dir")? {
-        Some(raw) => Some(validate_output_dir(raw)?),
+        Some(raw) => Some(validate_output_dir(raw, auth)?),
         None => None,
     };
 
@@ -6252,7 +6252,13 @@ fn optional_f32_clamped(
     }
 }
 
-fn validate_output_dir(raw: &str) -> Result<String, String> {
+fn validate_output_dir(raw: &str, auth: &AuthContext) -> Result<String, String> {
+    if matches!(auth, AuthContext::Guest { .. }) {
+        return Err(
+            "forbidden: guest token cannot specify custom 'output_dir' (requires Master or LocalOpen access)"
+                .to_string(),
+        );
+    }
     reject_nul_bytes(raw, "output_dir")?;
     if Path::new(raw)
         .components()
@@ -14590,5 +14596,81 @@ mod tests {
         let text = recall_res["content"][0]["text"].as_str().unwrap();
         assert!(!sc_json.contains(sk_secret) && sc_json.contains("[REDACTED]"));
         assert!(!text.contains(sk_secret) && text.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn test_phase40_guest_cannot_specify_custom_output_dir_on_bridge_exports() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        paths.ensure_dirs().unwrap();
+
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "content": "Work architecture note for export testing.",
+                "title": "Work Export Note",
+                "kind": "decision",
+                "namespace": "work"
+            }),
+        );
+
+        let guest_rw = AuthContext::Guest {
+            token_id: "tok-p40-rw".to_string(),
+            label: "work-rw".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: crate::brain::tokens::TokenPermission::ReadWrite,
+        };
+
+        let guest_custom_dir = dir.path().join("guest_arbitrary_host_out");
+        let dataset_err = call_scoped_err(
+            &paths,
+            "panyaforge_bridge_export_dataset",
+            json!({
+                "format": "memory_sft",
+                "namespace": "work",
+                "output_dir": guest_custom_dir.to_string_lossy()
+            }),
+            &guest_rw,
+        );
+        assert!(
+            dataset_err.starts_with("forbidden:") && dataset_err.contains("output_dir"),
+            "ReadWrite guest must be denied custom output_dir on bridge_export_dataset: {dataset_err}"
+        );
+
+        let mcp_sft_err = call_scoped_err(
+            &paths,
+            "panyaforge_bridge_export_mcp_sft",
+            json!({
+                "namespace": "work",
+                "output_dir": guest_custom_dir.to_string_lossy()
+            }),
+            &guest_rw,
+        );
+        assert!(
+            mcp_sft_err.starts_with("forbidden:") && mcp_sft_err.contains("output_dir"),
+            "ReadWrite guest must be denied custom output_dir on bridge_export_mcp_sft: {mcp_sft_err}"
+        );
+        assert!(
+            !guest_custom_dir.exists(),
+            "denied guest export must not create custom host directory"
+        );
+
+        // Master/LocalOpen retain custom output_dir capability.
+        let master_custom_dir = dir.path().join("master_custom_out");
+        let master_res = call_scoped_ok(
+            &paths,
+            "panyaforge_bridge_export_dataset",
+            json!({
+                "format": "memory_sft",
+                "namespace": "work",
+                "output_dir": master_custom_dir.to_string_lossy()
+            }),
+            &AuthContext::Master,
+        );
+        let train_path = master_res["structuredContent"]["train_path"]
+            .as_str()
+            .expect("master export must return train_path");
+        assert!(Path::new(train_path).is_file());
     }
 }

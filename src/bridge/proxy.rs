@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::fs;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime};
@@ -486,6 +486,78 @@ fn validate_hostname(host: &str, allow_remote: bool) -> Result<()> {
     Ok(())
 }
 
+fn validate_resolved_remote_ip(ip: IpAddr) -> Result<()> {
+    match ip {
+        IpAddr::V4(v4) => {
+            if v4.is_loopback() {
+                bail!(
+                    "resolved upstream IP {v4} is blocked (loopback address returned for remote hostname)"
+                );
+            }
+            validate_ipv4(v4, true)
+        }
+        IpAddr::V6(v6) => {
+            if v6.is_loopback() {
+                bail!(
+                    "resolved upstream IP {v6} is blocked (loopback address returned for remote hostname)"
+                );
+            }
+            validate_ipv6(v6, true)
+        }
+    }
+}
+
+fn validate_resolved_remote_addrs(host: &str, addrs: &[SocketAddr]) -> Result<SocketAddr> {
+    if addrs.is_empty() {
+        bail!("upstream host {host:?} resolved to no IP addresses");
+    }
+    for addr in addrs {
+        validate_resolved_remote_ip(addr.ip()).with_context(|| {
+            format!("DNS resolution for remote upstream host {host:?} returned blocked IP")
+        })?;
+    }
+    Ok(addrs[0])
+}
+
+async fn resolve_and_pin_remote_upstream(endpoint: &str) -> Result<Option<(String, SocketAddr)>> {
+    let parsed = Url::parse(endpoint).map_err(|err| {
+        let safe_url = redact_and_truncate_url(endpoint);
+        let safe_err = redact_error_text(&err.to_string());
+        anyhow!("invalid upstream endpoint {safe_url:?}: {safe_err}")
+    })?;
+    let Some(parsed_host) = parsed.host_str() else {
+        bail!("upstream endpoint is missing a host");
+    };
+    let host_unbracketed = parsed_host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(parsed_host);
+
+    // IP literals and local `localhost` inference servers keep working directly without remote DNS pinning.
+    if host_unbracketed.parse::<IpAddr>().is_ok() {
+        return Ok(None);
+    }
+    let normalized = host_unbracketed.trim_end_matches('.').to_ascii_lowercase();
+    if normalized == "localhost" {
+        return Ok(None);
+    }
+
+    let port = parsed
+        .port_or_known_default()
+        .ok_or_else(|| anyhow!("upstream endpoint {parsed_host:?} is missing a valid port"))?;
+
+    let resolved: Vec<SocketAddr> = tokio::net::lookup_host((parsed_host, port))
+        .await
+        .map_err(|err| {
+            let detail = redact_error_text(&err.to_string());
+            anyhow!("failed to resolve remote upstream host {parsed_host:?}: {detail}")
+        })?
+        .collect();
+
+    let pinned = validate_resolved_remote_addrs(parsed_host, &resolved)?;
+    Ok(Some((parsed_host.to_string(), pinned)))
+}
+
 fn allow_remote_proxy_from_env() -> bool {
     std::env::var(ALLOW_REMOTE_PROXY_ENV).ok().is_some_and(|v| {
         let trimmed = v.trim();
@@ -892,8 +964,9 @@ pub async fn handle_chat_completions_scoped(
 /// Best-effort telemetry helper that logs a `LowConfidenceMiss` flywheel event
 /// when retrieval produces no hits or its top hit falls below `min_score`.
 ///
-/// Returns `false` if `query` is blank, if the top hit has a finite score
-/// `>= min_score`, or if the scoped flywheel write fails.
+/// Returns `false` for scoped/read-only guest calls (`allowed_scopes.is_some()`),
+/// if `query` is blank, if the top hit has a finite score `>= min_score`, or if
+/// the flywheel write fails.
 pub fn maybe_log_proxy_low_confidence(
     paths: &StorePaths,
     query: &str,
@@ -902,6 +975,11 @@ pub fn maybe_log_proxy_low_confidence(
     allowed_scopes: Option<&[String]>,
     min_score: f64,
 ) -> bool {
+    // Scoped/read-only guest calls must not write to retrieval_feedback.jsonl.
+    if allowed_scopes.is_some() {
+        return false;
+    }
+
     let trimmed_query = query.trim();
     if trimmed_query.is_empty()
         || hits
@@ -1134,9 +1212,15 @@ async fn handle_chat_completions_inner(
         req.max_tokens,
     );
 
-    let client = reqwest::Client::builder()
+    let pinned_remote = resolve_and_pin_remote_upstream(&endpoint).await?;
+
+    let mut client_builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(UPSTREAM_TIMEOUT_SECS))
-        .redirect(reqwest::redirect::Policy::none())
+        .redirect(reqwest::redirect::Policy::none());
+    if let Some((host, validated_addr)) = pinned_remote {
+        client_builder = client_builder.resolve(&host, validated_addr);
+    }
+    let client = client_builder
         .build()
         .context("failed to build upstream proxy HTTP client")?;
 
@@ -1331,6 +1415,7 @@ struct ProxyRetrievalParams {
 fn load_or_build_rag_indexes(
     paths: &StorePaths,
     chunks: &[BrainChunk],
+    persist: bool,
 ) -> Result<(crate::rag::bm25::Bm25Index, crate::rag::vector::VectorIndex)> {
     if chunks.is_empty() {
         return Ok((
@@ -1343,7 +1428,9 @@ fn load_or_build_rag_indexes(
         Some(idx) if idx.doc_count() > 0 => idx,
         _ => {
             let idx = crate::rag::bm25::Bm25Index::build(chunks);
-            idx.save(paths)?;
+            if persist {
+                idx.save(paths)?;
+            }
             idx
         }
     };
@@ -1352,12 +1439,27 @@ fn load_or_build_rag_indexes(
         Some(idx) if !idx.is_empty() => idx,
         _ => {
             let idx = crate::rag::vector::VectorIndex::build_local(chunks, DEFAULT_EMBEDDING_DIM);
-            idx.save(paths)?;
+            if persist {
+                idx.save(paths)?;
+            }
             idx
         }
     };
 
     Ok((bm25, vectors))
+}
+
+fn load_or_build_graph_in_memory(
+    paths: &StorePaths,
+    chunks: &[BrainChunk],
+) -> Result<crate::brain::types::KnowledgeGraphSnapshot> {
+    if let Some(snapshot) = crate::graphrag::graph::load_graph(paths)? {
+        return Ok(snapshot);
+    }
+    let docs = crate::brain::ingest::load_documents(paths)?;
+    let mut snapshot = crate::graphrag::graph::build_graph_snapshot(&docs, chunks);
+    crate::graphrag::community::build_hierarchical_communities(&mut snapshot, 20);
+    Ok(snapshot)
 }
 
 fn build_raptor_packed_context(
@@ -1911,8 +2013,8 @@ fn retrieve_packed_context(
             ..GraphQueryRequest::default()
         };
         let resp = if let Some(scopes) = allowed_scopes.as_deref() {
-            let snapshot = crate::graphrag::load_or_build_graph(paths)?;
             let chunks = crate::brain::ingest::load_chunks(paths)?;
+            let snapshot = load_or_build_graph_in_memory(paths, &chunks)?;
             crate::graphrag::search::query_graph_scoped(
                 paths,
                 &snapshot,
@@ -1942,7 +2044,7 @@ fn retrieve_packed_context(
         };
         let resp = if let Some(scopes) = allowed_scopes.as_deref() {
             let chunks = crate::brain::ingest::load_chunks(paths)?;
-            let (bm25, vectors) = load_or_build_rag_indexes(paths, &chunks)?;
+            let (bm25, vectors) = load_or_build_rag_indexes(paths, &chunks, false)?;
             crate::rag::retriever::retrieve_scoped(&rag_req, &chunks, &bm25, &vectors, Some(scopes))?
         } else {
             crate::rag::query_rag(paths, &rag_req)?
@@ -5601,13 +5703,14 @@ mod tests {
         let alpha_scopes = ["alpha".to_string()];
         let empty_scopes: &[String] = &[];
         let low_hits = [make_test_rag_hit("chunk-low", 1, 0.10, "alpha")];
+        let feedback_path = paths.evals.join("retrieval_feedback.jsonl");
 
         let leaky_query = "Lookup token sk-proj-secret1234567890abcdefghij \
                            Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456ghi789 \
                            api_key=super_secret_token_999";
 
-        // Authorized scoped write succeeds and redacts secrets before storage.
-        assert!(maybe_log_proxy_low_confidence(
+        // Scoped / read-only guest calls must NEVER write retrieval_feedback.jsonl.
+        assert!(!maybe_log_proxy_low_confidence(
             &paths,
             leaky_query,
             &low_hits,
@@ -5615,24 +5718,6 @@ mod tests {
             Some(alpha_scopes.as_slice()),
             0.50
         ));
-
-        let alpha_events = crate::bridge::flywheel::list_retrieval_feedback_scoped(
-            &paths,
-            Some("alpha"),
-            Some(crate::bridge::flywheel::FeedbackKind::LowConfidenceMiss),
-            10,
-            Some(alpha_scopes.as_slice()),
-        )
-        .unwrap();
-        assert_eq!(alpha_events.len(), 1);
-        let ev = &alpha_events[0];
-        assert_eq!(ev.agent_id.as_deref(), Some("openai_proxy"));
-        assert!(ev.query.contains("[REDACTED]"));
-        assert!(!ev.query.contains("sk-proj-secret1234567890abcdefghij"));
-        assert!(!ev.query.contains("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"));
-        assert!(!ev.query.contains("super_secret_token_999"));
-
-        // Out-of-scope namespace and empty scope allowlist fail closed and return false.
         assert!(!maybe_log_proxy_low_confidence(
             &paths,
             "Cross-tenant probe for beta secrets",
@@ -5649,6 +5734,36 @@ mod tests {
             Some(empty_scopes),
             0.50
         ));
+        assert!(
+            !feedback_path.exists(),
+            "scoped guest calls must not create retrieval_feedback.jsonl"
+        );
+
+        // Unscoped local write succeeds and redacts secrets before storage.
+        assert!(maybe_log_proxy_low_confidence(
+            &paths,
+            leaky_query,
+            &low_hits,
+            Some("alpha"),
+            None,
+            0.50
+        ));
+
+        let alpha_events = crate::bridge::flywheel::list_retrieval_feedback_scoped(
+            &paths,
+            Some("alpha"),
+            Some(crate::bridge::flywheel::FeedbackKind::LowConfidenceMiss),
+            10,
+            None,
+        )
+        .unwrap();
+        assert_eq!(alpha_events.len(), 1);
+        let ev = &alpha_events[0];
+        assert_eq!(ev.agent_id.as_deref(), Some("openai_proxy"));
+        assert!(ev.query.contains("[REDACTED]"));
+        assert!(!ev.query.contains("sk-proj-secret1234567890abcdefghij"));
+        assert!(!ev.query.contains("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"));
+        assert!(!ev.query.contains("super_secret_token_999"));
 
         let beta_events = crate::bridge::flywheel::list_retrieval_feedback_scoped(
             &paths,
@@ -5832,5 +5947,107 @@ mod tests {
                 "expected rejection (allow_remote=true) for {blocked:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn test_dns_rebinding_ssrf_defense_and_loopback_passthrough() {
+        // Loopback local inference servers (IP literals and localhost) pass through without remote DNS pinning.
+        for local in [
+            "http://127.0.0.1:8000/v1/chat/completions",
+            "http://localhost:11434/v1/chat/completions",
+            "http://[::1]:8000/v1/chat/completions",
+            "https://1.1.1.1/v1/chat/completions",
+        ] {
+            assert!(
+                resolve_and_pin_remote_upstream(local)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "expected no remote DNS pin for {local:?}"
+            );
+        }
+
+        // Public IPv4/IPv6 answers are accepted and pinned.
+        let public_v4: SocketAddr = "93.184.216.34:443".parse().unwrap();
+        let public_v6: SocketAddr = "[2606:2800:220:1:248:1893:25c8:1946]:443".parse().unwrap();
+        assert_eq!(
+            validate_resolved_remote_addrs("api.example.com", &[public_v4, public_v6]).unwrap(),
+            public_v4
+        );
+
+        // Empty resolution is rejected.
+        assert!(validate_resolved_remote_addrs("empty.example.com", &[]).is_err());
+
+        // Any loopback, private, metadata, CGNAT, ULA, or transition IP in a remote hostname's
+        // DNS answer MUST be rejected — even when mixed with a valid public IP.
+        for bad_ip in [
+            "127.0.0.1:8000",
+            "127.0.0.2:8000",
+            "[::1]:8000",
+            "10.0.0.5:8000",
+            "172.16.0.1:8000",
+            "192.168.1.10:8000",
+            "169.254.169.254:80",
+            "100.100.100.200:80",
+            "0.0.0.0:8000",
+            "[::]:8000",
+            "[fe80::1]:8000",
+            "[fd00:ec2::254]:80",
+            "[::ffff:169.254.169.254]:80",
+            "[64:ff9b::a9fe:a9fe]:80",
+            "[2002:a9fe:a9fe::1]:80",
+        ] {
+            let bad_addr: SocketAddr = bad_ip.parse().unwrap();
+            assert!(
+                validate_resolved_remote_addrs("rebind.evil.test", &[bad_addr]).is_err(),
+                "expected remote DNS rejection for {bad_ip}"
+            );
+            assert!(
+                validate_resolved_remote_addrs("rebind.evil.test", &[public_v4, bad_addr]).is_err(),
+                "expected remote DNS rejection when mixed with public IP for {bad_ip}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_scoped_proxy_retrieval_zero_disk_write_for_missing_indexes_and_graph() {
+        let tmp = tempdir().unwrap();
+        let paths = seed_two_tenant_brain(tmp.path());
+        let alpha_scopes = vec!["alpha".to_string()];
+
+        // Remove persisted BM25, vector, and graph files so scoped queries must build strictly in memory.
+        let bm25_path = paths.rag.join("bm25.json");
+        let vectors_path = paths.rag.join("vectors.json");
+        let graph_path = paths.graph.join("graph.json");
+        for path in [&bm25_path, &vectors_path, &graph_path] {
+            if path.exists() {
+                fs::remove_file(path).unwrap();
+            }
+        }
+
+        for mode in [RetrievalMode::Hybrid, RetrievalMode::GraphLocal] {
+            let resp = handle_chat_completions_scoped(
+                &paths,
+                make_scoped_dry_run_req("AlphaBeacon deployment operations", mode, None),
+                Some(alpha_scopes.as_slice()),
+            )
+            .await
+            .unwrap();
+            let content = resp["choices"][0]["message"]["content"].as_str().unwrap();
+            assert!(!content.contains("SecretBetaCipher"));
+        }
+
+        assert!(
+            !bm25_path.exists(),
+            "scoped RAG retrieval must not persist bm25.json"
+        );
+        assert!(
+            !vectors_path.exists(),
+            "scoped RAG retrieval must not persist vectors.json"
+        );
+        assert!(
+            !graph_path.exists(),
+            "scoped GraphRAG retrieval must not persist graph.json"
+        );
     }
 }

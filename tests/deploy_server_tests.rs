@@ -3246,7 +3246,8 @@ async fn e2e_live_server_phase28_code_impact_and_causal_lineage_routes() {
         }
     };
 
-    // 5. POST /api/code/impact/blast-radius returns 200 OK for ReadOnly guest.
+    // 5. Phase 40 hardening: POST /api/code/impact/blast-radius exposes host-repo graph structure
+    //    and is restricted to Master/LocalOpen access (403 Forbidden for scoped guests).
     let ro_blast_resp = client
         .post(format!("{base}/api/code/impact/blast-radius"))
         .header("Authorization", &ro_bearer)
@@ -3259,18 +3260,9 @@ async fn e2e_live_server_phase28_code_impact_and_causal_lineage_routes() {
         .expect("POST /api/code/impact/blast-radius with ReadOnly guest bearer");
     assert_eq!(
         ro_blast_resp.status(),
-        StatusCode::OK,
-        "ReadOnly alpha guest POST /api/code/impact/blast-radius must return 200 OK"
+        StatusCode::FORBIDDEN,
+        "ReadOnly alpha guest POST /api/code/impact/blast-radius must return 403 Forbidden"
     );
-    let ro_blast_json: Value = ro_blast_resp
-        .json()
-        .await
-        .expect("parse ReadOnly guest POST /api/code/impact/blast-radius JSON");
-    assert!(
-        ro_blast_json.is_object(),
-        "POST /api/code/impact/blast-radius must return a JSON object, got: {ro_blast_json}"
-    );
-    assert_no_beta_leakage("POST /api/code/impact/blast-radius", &ro_blast_json);
 
     // 6. POST /api/graph/explain-why returns 200 OK for ReadOnly "alpha" guest with zero "beta" leakage
     //    (both with omitted scope and with explicit "alpha" scope).
@@ -4020,6 +4012,8 @@ async fn e2e_phase30_benchmark_http_routes_and_auth() {
         "Master GET /api/bridge/benchmark/latest benchmark_id mismatch: {master_latest_json}"
     );
 
+    // Phase 40 hardening: GET /api/bridge/benchmark/latest returns an unscoped host benchmark
+    // report and is restricted to Master/LocalOpen access (403 Forbidden for scoped guests).
     let ro_latest_resp = client
         .get(format!("{base}/api/bridge/benchmark/latest"))
         .header("Authorization", &ro_bearer)
@@ -4028,23 +4022,8 @@ async fn e2e_phase30_benchmark_http_routes_and_auth() {
         .expect("GET /api/bridge/benchmark/latest as ReadOnly guest");
     assert_eq!(
         ro_latest_resp.status(),
-        StatusCode::OK,
-        "ReadOnly guest GET /api/bridge/benchmark/latest must return 200 OK"
-    );
-    let ro_latest_json: Value = ro_latest_resp
-        .json()
-        .await
-        .expect("parse ReadOnly guest GET /api/bridge/benchmark/latest JSON");
-    assert_eq!(ro_latest_json["ok"], Value::Bool(true));
-    assert_eq!(
-        ro_latest_json["has_report"],
-        Value::Bool(true),
-        "ReadOnly guest GET /api/bridge/benchmark/latest expected has_report == true: {ro_latest_json}"
-    );
-    assert_eq!(
-        ro_latest_json["report"]["benchmark_id"].as_str(),
-        Some(benchmark_id),
-        "ReadOnly guest GET /api/bridge/benchmark/latest benchmark_id mismatch: {ro_latest_json}"
+        StatusCode::FORBIDDEN,
+        "ReadOnly guest GET /api/bridge/benchmark/latest must return 403 Forbidden"
     );
 
     server_task.abort();

@@ -253,7 +253,7 @@ curl -i -s -X POST http://127.0.0.1:7860/mcp \
 
 ---
 
-## 4. Complete Catalog of All 36 MCP Tools / รายการเครื่องมือ MCP ทั้ง 36 ตัว
+## 4. Foundational Catalog: Core & Second Brain MCP Tools (36 of 60) / รายการเครื่องมือ MCP พื้นฐาน (36 จาก 60 ตัว)
 
 > **สรุปภาษาไทย:** PanyaForge เปิดให้เรียกใช้เครื่องมือ MCP ทั้งหมด **60 เครื่องมือ** แบ่งเป็น **12 เครื่องมือหลัก** (Data Factory, HuggingFace, Fine-Tuning & Deployment รวมถึงชื่อเดิม `factory_*` 3 ตัว), **24 เครื่องมือ Second Brain พื้นฐาน** ด้านล่าง และ **24 เครื่องมือขั้นสูง / Beyond-Paper** ใน [Section 8](#8-phases-2538-beyond-paper-mcp-reference--ส่วนขยาย-beyond-paper-เฟส-2538) โดยเครื่องมือกลุ่ม Second Brain ทั้ง 48 ตัวคืนทั้ง `content` (ข้อความ) และ `structuredContent` (JSON) พร้อมคัดกรองความลับอัตโนมัติและบังคับขอบเขตโทเคนแขกแบบ fail-closed
 
@@ -329,11 +329,11 @@ Verified verbatim from `brain_tool_definitions()` in `src/mcp_brain.rs`:
 
 ---
 
-## 5. 12 Static Resources + 5 URI Templates (`panyaforge://`) / รีซอร์สแบบอ่านตรง
+## 5. Foundational Static Resources (12 of 27) + 5 URI Templates (`panyaforge://`) / รีซอร์สพื้นฐานแบบอ่านตรง (12 จาก 27)
 
 > **สรุปภาษาไทย:** นอกจากเครื่องมือ (Tools) แล้ว ผู้ช่วย AI สามารถแนบหรืออ่านสถานะสดจาก Second Brain ได้โดยตรงผ่าน `resources/list`, `resources/templates/list` และ `resources/read` ภายใต้สคีม `panyaforge://` รวม **27 Static Resources** และ **5 URI Templates** (12 รีซอร์สพื้นฐานด้านล่าง + 15 รีซอร์สขั้นสูง/Beyond-Paper ใน [Section 8.2](#82-beyond-paper-static-resources-27-static-resources--5-uri-templates-total))
 
-### 5.1 12 Static Resources (`resources/list`)
+### 5.1 Foundational Static Resources (12 of 27 in `resources/list`)
 
 Verified verbatim from `resources_list()` in `src/mcp_resources.rs`:
 
@@ -371,7 +371,7 @@ Verified verbatim from `resource_templates_list()` in `src/mcp_resources.rs`:
 
 ---
 
-## 6. 8 Bilingual MCP Prompts / พรอมต์พร้อมใช้ 2 ภาษา 8 ชุด
+## 6. Foundational Bilingual MCP Prompts (8 of 19) / พรอมต์พร้อมใช้ 2 ภาษาพื้นฐาน (8 จาก 19 ชุด)
 
 > **สรุปภาษาไทย:** PanyaForge มีพรอมต์สำเร็จรูป **19 ชุด** (`prompts/list`, `prompts/get`) ที่ดึงข้อมูลจริงจาก Second Brain, Hybrid RAG, Knowledge Graph, Code Impact, Flywheel และฮาร์ดแวร์เครื่องมาประกอบให้อัตโนมัติ รองรับทั้งภาษาอังกฤษ (`en`) และภาษาไทย (`th`) (8 พรอมต์พื้นฐานด้านล่าง + 11 พรอมต์ขั้นสูง/Beyond-Paper ใน [Section 8.3](#83-beyond-paper-bilingual-prompts-19-prompts-total))
 
@@ -565,7 +565,7 @@ Phase 38 hardens the entire **60-tool / 27-resource (+ 5-template) / 19-prompt**
    - Any guest token with an empty (`[]`) or whitespace-only (`["   "]`) scope allowlist — or any request targeting a namespace outside `allowed_scopes` — fails closed immediately with `forbidden` (JSON-RPC `-32603`) across **all 60 tools**, **all 27 static resources + 5 URI templates**, and **all 19 prompts**.
    - Over Streamable HTTP (`/mcp`), sessions bind to the authenticated caller context; cross-token session hijacking (`POST`/`GET`/`DELETE`) is blocked, and invalid or revoked Bearer tokens return **`401 Unauthorized`** immediately.
 2. **Strict Admin-Only & ReadOnly Action Separation:**
-   - **Admin/Host-Only Block (all guests — `ReadOnly` and `ReadWrite`):** Blocks host-level core tools, `panyaforge_token_manage`, `panyaforge_brain_exclude`, `panyaforge_brain_learn`, `panyaforge_brain_review`, `panyaforge_brain_ingest`, `panyaforge_brain_watch_sync`, `panyaforge_graph_build`, `panyaforge_rag_index`, admin-only resources (`panyaforge://brain/drafts`, `panyaforge://brain/profile`, `panyaforge://brain/recent`), and admin-only sub-actions (`panyaforge_brain_consolidate` `action="consolidate"`, `panyaforge_brain_skills` `save=true`, `panyaforge_raptor_query` `action="build"`, `panyaforge_code_impact` `action="build"`, `panyaforge_flywheel_run` `action="run"` or `action="mine"` with `write_datasets=true && !dry_run`, and `panyaforge_run_benchmark` `action="run"`).
+   - **Admin/Host-Only Block (all guests — `ReadOnly` and `ReadWrite`):** Blocks host-level core tools, `panyaforge_token_manage`, `panyaforge_brain_exclude`, `panyaforge_brain_learn`, `panyaforge_brain_review`, `panyaforge_brain_ingest`, `panyaforge_brain_watch_sync`, `panyaforge_graph_build`, `panyaforge_rag_index`, all 9 admin-only resources (`panyaforge://brain/drafts`, `panyaforge://brain/profile`, `panyaforge://brain/recent`, `panyaforge://brain/graph/summary`, `panyaforge://brain/graph/health`, `panyaforge://brain/graph/bridges`, `panyaforge://brain/memory-stats`, `panyaforge://brain/conflicts`, `panyaforge://brain/readiness`), and admin-only sub-actions (`panyaforge_brain_consolidate` `action="consolidate"`, `panyaforge_brain_skills` `save=true`, `panyaforge_raptor_query` `action="build"`, `panyaforge_code_impact` `action="build"`, `panyaforge_flywheel_run` `action="run"` or `action="mine"` with `write_datasets=true && !dry_run`, and `panyaforge_run_benchmark` `action="run"`).
    - **Mutating Block (`ReadOnly` guests):** Blocks `panyaforge_brain_remember`, `panyaforge_brain_remember_batch`, `panyaforge_brain_update`, `panyaforge_brain_forget`, `panyaforge_blackboard_post`, `panyaforge_blackboard_read` when `resolve_id` is provided, `panyaforge_bridge_export_dataset`, `panyaforge_bridge_export_mcp_sft`, `panyaforge_feedback_log` `action="log"`, and `panyaforge_sync_bundle` `action="import"`.
 3. **Zero `ReadOnly` Disk-Write Guarantee:**
    - Read-only guest queries (`panyaforge_rag_query`, `panyaforge_rag_pack`, `panyaforge_graph_query`, `panyaforge_graph_neighbors`, `panyaforge_graph_path`, `panyaforge_graph_communities`, `panyaforge_graph_bridges`, `panyaforge_graph_time_travel`, `panyaforge_brain_consolidate` `mine_workflows`/`detect_gaps`, etc.) execute purely in memory when caches are absent and **never** lazily persist `bm25.json`, `vectors.json`, or `graph.json` to disk.

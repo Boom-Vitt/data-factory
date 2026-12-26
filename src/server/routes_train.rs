@@ -2,7 +2,7 @@ use std::convert::Infallible;
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::routing::{get, post};
@@ -13,6 +13,7 @@ use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::{Stream, StreamExt};
 
 use super::{ApiError, AppState};
+use crate::brain::tokens::AuthContext;
 use crate::brain::types::BrainDatasetFormat;
 use crate::finetune;
 use crate::hardware;
@@ -22,7 +23,12 @@ const DEFAULT_LOG_TAIL: usize = 200;
 const MAX_LOG_TAIL: usize = 2000;
 const MIN_MAX_SEQ_LEN: u32 = 64;
 const MAX_JOB_ID_LEN: usize = 128;
+const MAX_BASE_MODEL_LEN: usize = 2048;
+const MAX_PATH_LEN: usize = 2048;
+const MAX_RECOMMEND_BODY_BYTES: usize = 4096;
+const MAX_EXPORT_ALL_BODY_BYTES: usize = 65_536;
 const MAX_GOVERNANCE_RECOMMENDATIONS: usize = 32;
+const MAX_ERROR_MESSAGE_CHARS: usize = 512;
 
 const METHODS: &[&str] = &["lora", "qlora", "dora", "full"];
 const BACKENDS: &[&str] = &[
@@ -68,28 +74,226 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/finetune/jobs/:id/cancel", post(cancel_job))
 }
 
+fn require_admin_auth(auth: Option<&Extension<AuthContext>>) -> Result<(), ApiError> {
+    match auth {
+        None | Some(Extension(AuthContext::LocalOpen | AuthContext::Master)) => Ok(()),
+        Some(Extension(AuthContext::Guest { .. })) => Err(ApiError::forbidden(
+            "Forbidden: this endpoint requires local or master admin authorization",
+        )),
+    }
+}
+
+fn is_known_unix_root_prefix(token: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "/Users/",
+        "/home/",
+        "/tmp/",
+        "/var/",
+        "/private/",
+        "/Volumes/",
+        "/etc/",
+        "/opt/",
+        "/usr/",
+        "/root/",
+        "/mnt/",
+        "/srv/",
+        "/proc/",
+        "/sys/",
+        "/dev/",
+        "/Library/",
+        "/Applications/",
+        "/bin/",
+        "/sbin/",
+    ];
+    PREFIXES.iter().any(|p| token.starts_with(p))
+        || matches!(
+            token,
+            "/Users"
+                | "/home"
+                | "/tmp"
+                | "/var"
+                | "/private"
+                | "/Volumes"
+                | "/etc"
+                | "/opt"
+                | "/usr"
+                | "/root"
+                | "/mnt"
+                | "/srv"
+                | "/proc"
+                | "/sys"
+                | "/dev"
+                | "/Library"
+                | "/Applications"
+        )
+}
+
+fn looks_like_host_path(token: &str) -> bool {
+    if token.is_empty() {
+        return false;
+    }
+    if token.starts_with("~/") || token.starts_with("file://") {
+        return true;
+    }
+    if token.starts_with("\\\\") && token.len() > 2 {
+        return true;
+    }
+    let bytes = token.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
+    {
+        return true;
+    }
+    if token.starts_with('/') && !token.starts_with("//") {
+        if token.starts_with("/api/")
+            || token.starts_with("/v1/")
+            || token == "/mcp"
+            || token.starts_with("/mcp/")
+        {
+            return false;
+        }
+        if is_known_unix_root_prefix(token) {
+            return true;
+        }
+        let segments = token.split('/').filter(|s| !s.is_empty()).count();
+        return segments >= 2;
+    }
+    false
+}
+
+fn strip_host_paths(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut idx = 0usize;
+    let bytes = input.as_bytes();
+
+    while idx < input.len() {
+        let rest = &input[idx..];
+        let ch = rest.chars().next().unwrap();
+
+        if matches!(ch, '\'' | '"' | '`') {
+            let quote = ch;
+            let inner_start = idx + quote.len_utf8();
+            if let Some(rel_end) = input[inner_start..].find(quote) {
+                let inner = &input[inner_start..inner_start + rel_end];
+                if !inner.contains('\n') && !inner.contains('\r') && looks_like_host_path(inner) {
+                    out.push(quote);
+                    out.push_str("[PATH]");
+                    out.push(quote);
+                    idx = inner_start + rel_end + quote.len_utf8();
+                    continue;
+                }
+            }
+            out.push(quote);
+            idx += quote.len_utf8();
+            continue;
+        }
+
+        let at_boundary = idx == 0
+            || matches!(
+                bytes[idx - 1],
+                b' ' | b'\t'
+                    | b'\n'
+                    | b'\r'
+                    | b'('
+                    | b'['
+                    | b'{'
+                    | b':'
+                    | b'='
+                    | b','
+                    | b';'
+                    | b'\''
+                    | b'"'
+                    | b'`'
+            );
+
+        if at_boundary {
+            let token_end = rest
+                .find(|c: char| {
+                    c.is_whitespace()
+                        || matches!(c, '\'' | '"' | '`' | ')' | ']' | '}' | ';' | ',')
+                })
+                .map_or(input.len(), |rel| idx + rel);
+            let raw_token = &input[idx..token_end];
+            let trimmed_token = raw_token.trim_end_matches([':', '.']);
+            if looks_like_host_path(trimmed_token) {
+                out.push_str("[PATH]");
+                out.push_str(&raw_token[trimmed_token.len()..]);
+                idx = token_end;
+                continue;
+            }
+        }
+
+        out.push(ch);
+        idx += ch.len_utf8();
+    }
+
+    out
+}
+
+fn sanitize_error_message(raw: &str) -> String {
+    let (redacted, _) = crate::redact::redact_secrets(raw);
+    let stripped = strip_host_paths(&redacted);
+    let cleaned: String = stripped
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.chars().count() > MAX_ERROR_MESSAGE_CHARS {
+        let truncated: String = trimmed.chars().take(MAX_ERROR_MESSAGE_CHARS).collect();
+        format!("{truncated}...")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn internal_error(context: &str, err: impl std::fmt::Display) -> ApiError {
+    let detail = sanitize_error_message(&err.to_string());
+    if detail.is_empty() {
+        ApiError::internal(context)
+    } else {
+        ApiError::internal(format!("{context}: {detail}"))
+    }
+}
+
 pub fn validate_finetune_config(cfg: &FinetuneConfig) -> Result<(), ApiError> {
-    if cfg.base_model.contains('\0') {
+    if cfg.base_model.chars().any(char::is_control) {
         return Err(ApiError::bad_request(
-            "base_model must not contain null bytes",
+            "base_model must not contain null bytes or control characters",
         ));
     }
     if cfg.base_model.trim().is_empty() {
         return Err(ApiError::bad_request("base_model must not be empty"));
     }
-    if cfg
-        .dataset_path
-        .as_deref()
-        .is_some_and(|p| p.contains('\0'))
-    {
-        return Err(ApiError::bad_request(
-            "dataset_path must not contain null bytes",
-        ));
+    if cfg.base_model.len() > MAX_BASE_MODEL_LEN {
+        return Err(ApiError::bad_request(format!(
+            "base_model must not exceed {MAX_BASE_MODEL_LEN} bytes"
+        )));
     }
-    if cfg.output_dir.as_deref().is_some_and(|p| p.contains('\0')) {
-        return Err(ApiError::bad_request(
-            "output_dir must not contain null bytes",
-        ));
+    if let Some(p) = cfg.dataset_path.as_deref() {
+        if p.chars().any(char::is_control) {
+            return Err(ApiError::bad_request(
+                "dataset_path must not contain null bytes or control characters",
+            ));
+        }
+        if p.len() > MAX_PATH_LEN {
+            return Err(ApiError::bad_request(format!(
+                "dataset_path must not exceed {MAX_PATH_LEN} bytes"
+            )));
+        }
+    }
+    if let Some(p) = cfg.output_dir.as_deref() {
+        if p.chars().any(char::is_control) {
+            return Err(ApiError::bad_request(
+                "output_dir must not contain null bytes or control characters",
+            ));
+        }
+        if p.len() > MAX_PATH_LEN {
+            return Err(ApiError::bad_request(format!(
+                "output_dir must not exceed {MAX_PATH_LEN} bytes"
+            )));
+        }
     }
     if cfg.epochs == 0 {
         return Err(ApiError::bad_request("epochs must be greater than 0"));
@@ -122,8 +326,10 @@ pub fn validate_finetune_config(cfg: &FinetuneConfig) -> Result<(), ApiError> {
 }
 
 pub fn validate_job_id(id: &str) -> Result<(), ApiError> {
-    if id.contains('\0') {
-        return Err(ApiError::bad_request("job id must not contain null bytes"));
+    if id.chars().any(char::is_control) {
+        return Err(ApiError::bad_request(
+            "job id must not contain null bytes or control characters",
+        ));
     }
     if id.trim().is_empty() {
         return Err(ApiError::bad_request("job id must not be empty"));
@@ -145,7 +351,7 @@ async fn get_hardware(State(state): State<Arc<AppState>>) -> Result<Json<Hardwar
     let paths = state.paths.clone();
     let hw = tokio::task::spawn_blocking(move || hardware::detect_hardware(&paths))
         .await
-        .map_err(|e| ApiError::internal(format!("hardware detection failed: {e}")))?;
+        .map_err(|_| ApiError::internal("hardware detection failed"))?;
     Ok(Json(hw))
 }
 
@@ -153,7 +359,7 @@ async fn get_paradigms(State(state): State<Arc<AppState>>) -> Result<Json<Value>
     let paths = state.paths.clone();
     let hw = tokio::task::spawn_blocking(move || hardware::detect_hardware(&paths))
         .await
-        .map_err(|e| ApiError::internal(format!("hardware detection failed: {e}")))?;
+        .map_err(|_| ApiError::internal("hardware detection failed"))?;
 
     Ok(Json(json!({
         "paradigms": finetune::list_paradigms(),
@@ -169,7 +375,7 @@ async fn get_governance(State(state): State<Arc<AppState>>) -> Result<Json<Value
         crate::profile::build_governance_recommendations(&paths)
     })
     .await
-    .map_err(|e| ApiError::internal(format!("governance recommendations failed: {e}")))?;
+    .map_err(|_| ApiError::internal("governance recommendations failed"))?;
     recommendations.truncate(MAX_GOVERNANCE_RECOMMENDATIONS);
 
     Ok(Json(json!({
@@ -206,8 +412,15 @@ async fn get_brain_formats() -> Json<Value> {
 
 async fn recommend_from_brain(
     State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    if body.len() > MAX_RECOMMEND_BODY_BYTES {
+        return Err(ApiError::bad_request(format!(
+            "brain recommend request exceeds maximum size of {MAX_RECOMMEND_BODY_BYTES} bytes"
+        )));
+    }
     let req: RecommendFromBrainRequest = if body.iter().all(u8::is_ascii_whitespace) {
         RecommendFromBrainRequest::default()
     } else {
@@ -234,7 +447,7 @@ async fn recommend_from_brain(
         (cfg, summary, beyond_paper_signals)
     })
     .await
-    .map_err(|e| ApiError::internal(format!("hardware detection failed: {e}")))?;
+    .map_err(|_| ApiError::internal("hardware detection failed"))?;
 
     Ok(Json(json!({
         "format": format.as_str(),
@@ -249,32 +462,45 @@ async fn recommend_from_brain(
     })))
 }
 
-async fn list_exports(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
+async fn list_exports(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
+) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
     let paths = state.paths.clone();
     let exports =
         tokio::task::spawn_blocking(move || crate::finetune::summarize_exported_datasets(&paths))
             .await
-            .map_err(|e| ApiError::internal(format!("failed to list exported datasets: {e}")))?;
+            .map_err(|_| ApiError::internal("failed to list exported datasets"))?;
     Ok(Json(json!({ "exports": exports })))
 }
 
 async fn export_dataset(
     State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
     Json(cfg): Json<FinetuneConfig>,
 ) -> Result<Json<FinetuneExportResult>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
     validate_finetune_config(&cfg)?;
     let paths = state.paths.clone();
     let result = tokio::task::spawn_blocking(move || finetune::export_dataset(&paths, &cfg))
         .await
-        .map_err(|e| ApiError::internal(format!("dataset export worker panicked: {e}")))?
-        .map_err(|e| ApiError::internal(format!("dataset export failed: {e}")))?;
+        .map_err(|_| ApiError::internal("dataset export task failed"))?
+        .map_err(|e| internal_error("dataset export failed", format!("{e:#}")))?;
     Ok(Json(result))
 }
 
 async fn export_all_paradigms(
     State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    if body.len() > MAX_EXPORT_ALL_BODY_BYTES {
+        return Err(ApiError::bad_request(format!(
+            "export-all request exceeds maximum size of {MAX_EXPORT_ALL_BODY_BYTES} bytes"
+        )));
+    }
     let cfg: FinetuneConfig = if body.iter().all(u8::is_ascii_whitespace) {
         FinetuneConfig::default()
     } else {
@@ -288,45 +514,53 @@ async fn export_all_paradigms(
     let results =
         tokio::task::spawn_blocking(move || finetune::export_all_paradigms(&paths, &cfg))
             .await
-            .map_err(|e| ApiError::internal(format!("export-all worker panicked: {e}")))?
-            .map_err(|e| ApiError::internal(format!("export-all failed: {e}")))?;
+            .map_err(|_| ApiError::internal("export-all task failed"))?
+            .map_err(|e| internal_error("export-all failed", format!("{e:#}")))?;
 
     Ok(Json(json!({ "results": results })))
 }
 
 async fn start_job(
     State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
     Json(cfg): Json<FinetuneConfig>,
 ) -> Result<(StatusCode, Json<FinetuneJob>), ApiError> {
+    require_admin_auth(auth.as_ref())?;
     validate_finetune_config(&cfg)?;
     let job = state
         .jobs
         .start_job(&state.paths, cfg)
         .await
-        .map_err(|e| ApiError::internal(format!("failed to start finetune job: {e}")))?;
+        .map_err(|e| internal_error("failed to start finetune job", format!("{e:#}")))?;
     Ok((StatusCode::ACCEPTED, Json(job)))
 }
 
-async fn list_jobs(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
+async fn list_jobs(
+    State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
+) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
     let jobs = Arc::clone(&state.jobs);
     let paths = state.paths.clone();
     let list = tokio::task::spawn_blocking(move || jobs.list_jobs(&paths))
         .await
-        .map_err(|e| ApiError::internal(format!("failed to list finetune jobs: {e}")))?;
+        .map_err(|_| ApiError::internal("failed to list finetune jobs"))?;
     Ok(Json(json!({ "jobs": list })))
 }
 
 async fn get_job(
     State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
     Path(id): Path<String>,
 ) -> Result<Json<FinetuneJob>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
     validate_job_id(&id)?;
     let jobs = Arc::clone(&state.jobs);
     let paths = state.paths.clone();
     let lookup_id = id.clone();
     let job = tokio::task::spawn_blocking(move || jobs.get_job(&paths, &lookup_id))
         .await
-        .map_err(|e| ApiError::internal(format!("failed to load finetune job: {e}")))?;
+        .map_err(|_| ApiError::internal("failed to load finetune job"))?;
 
     match job {
         Some(job) => Ok(Json(job)),
@@ -336,9 +570,11 @@ async fn get_job(
 
 async fn get_job_logs(
     State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
     Path(id): Path<String>,
     Query(query): Query<LogsQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
     validate_job_id(&id)?;
     let tail = query.tail.unwrap_or(DEFAULT_LOG_TAIL).min(MAX_LOG_TAIL);
     let jobs = Arc::clone(&state.jobs);
@@ -346,13 +582,13 @@ async fn get_job_logs(
     let lookup_id = id.clone();
     let lines = tokio::task::spawn_blocking(move || jobs.read_job_logs(&paths, &lookup_id, tail))
         .await
-        .map_err(|e| ApiError::internal(format!("failed to read job logs: {e}")))?
+        .map_err(|_| ApiError::internal("failed to read job logs"))?
         .map_err(|e| {
-            let msg = e.to_string();
+            let msg = format!("{e:#}");
             if msg.contains("invalid job id") || msg.contains("escapes") {
-                ApiError::bad_request(msg)
+                ApiError::bad_request(sanitize_error_message(&msg))
             } else {
-                ApiError::internal(msg)
+                internal_error("failed to read job logs", msg)
             }
         })?;
 
@@ -364,8 +600,10 @@ async fn get_job_logs(
 
 async fn cancel_job(
     State(state): State<Arc<AppState>>,
+    auth: Option<Extension<AuthContext>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
     validate_job_id(&id)?;
     let cancelled = state.jobs.cancel_job(&id);
     Ok(Json(json!({
@@ -376,14 +614,16 @@ async fn cancel_job(
 
 async fn stream_jobs(
     State(state): State<Arc<AppState>>,
-) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    auth: Option<Extension<AuthContext>>,
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
     let rx = state.jobs.subscribe();
     let stream = BroadcastStream::new(rx).filter_map(|item| match item {
         Ok(job) => Event::default().json_data(job).ok().map(Ok),
         Err(_) => None,
     });
 
-    Sse::new(stream).keep_alive(KeepAlive::default())
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
 #[cfg(test)]
@@ -564,18 +804,20 @@ mod tests {
 
         let too_long = "x".repeat(MAX_JOB_ID_LEN + 1);
         for bad_id in ["job\0bad", too_long.as_str(), "../escape", "   "] {
-            let get_err = get_job(State(Arc::clone(&state)), Path(bad_id.to_string()))
+            let get_err = get_job(State(Arc::clone(&state)), None, Path(bad_id.to_string()))
                 .await
                 .unwrap_err();
             assert_eq!(get_err.status, StatusCode::BAD_REQUEST);
 
-            let cancel_err = cancel_job(State(Arc::clone(&state)), Path(bad_id.to_string()))
-                .await
-                .unwrap_err();
+            let cancel_err =
+                cancel_job(State(Arc::clone(&state)), None, Path(bad_id.to_string()))
+                    .await
+                    .unwrap_err();
             assert_eq!(cancel_err.status, StatusCode::BAD_REQUEST);
 
             let logs_err = get_job_logs(
                 State(Arc::clone(&state)),
+                None,
                 Path(bad_id.to_string()),
                 Query(LogsQuery { tail: Some(10) }),
             )
@@ -586,6 +828,7 @@ mod tests {
 
         let missing_err = get_job(
             State(Arc::clone(&state)),
+            None,
             Path("job-missing-1234".to_string()),
         )
         .await
@@ -594,6 +837,7 @@ mod tests {
 
         let Json(cancel_body) = cancel_job(
             State(Arc::clone(&state)),
+            None,
             Path("job-missing-1234".to_string()),
         )
         .await
@@ -641,10 +885,13 @@ mod tests {
         let default_bodies: [&'static [u8]; 5] =
             [b"", b"   \n\t ", b"{}", b"null", br#"{"format": null}"#];
         for default_body in default_bodies {
-            let Json(body) =
-                recommend_from_brain(State(Arc::clone(&state)), Bytes::from_static(default_body))
-                    .await
-                    .unwrap();
+            let Json(body) = recommend_from_brain(
+                State(Arc::clone(&state)),
+                None,
+                Bytes::from_static(default_body),
+            )
+            .await
+            .unwrap();
             assert_eq!(body["format"], "rag_sft");
             let summary = body["hardware_summary"]
                 .as_str()
@@ -664,7 +911,7 @@ mod tests {
         ] {
             let payload = format!(r#"{{"format": "{fmt_str}"}}"#);
             let Json(body) =
-                recommend_from_brain(State(Arc::clone(&state)), Bytes::from(payload))
+                recommend_from_brain(State(Arc::clone(&state)), None, Bytes::from(payload))
                     .await
                     .unwrap();
             assert_eq!(body["format"], fmt_str);
@@ -689,9 +936,13 @@ mod tests {
             br#"{"format": 123}"#,
         ];
         for bad_body in bad_bodies {
-            let err = recommend_from_brain(State(Arc::clone(&state)), Bytes::from_static(bad_body))
-                .await
-                .unwrap_err();
+            let err = recommend_from_brain(
+                State(Arc::clone(&state)),
+                None,
+                Bytes::from_static(bad_body),
+            )
+            .await
+            .unwrap_err();
             assert_eq!(err.status, StatusCode::BAD_REQUEST);
         }
     }
@@ -795,6 +1046,7 @@ mod tests {
 
         let Json(body) = recommend_from_brain(
             State(state),
+            None,
             Bytes::from_static(br#"{"format": "rag_sft"}"#),
         )
         .await
@@ -819,5 +1071,177 @@ mod tests {
             signals.get("mined_workflows").and_then(Value::as_u64),
             Some(0)
         );
+    }
+
+    #[tokio::test]
+    async fn test_train_admin_endpoints_reject_guest_tokens() {
+        use crate::brain::tokens::TokenPermission;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(crate::config::StorePaths::from_root(
+            tmp.path().to_path_buf(),
+        )));
+
+        for perm in [TokenPermission::ReadOnly, TokenPermission::ReadWrite] {
+            let guest = Some(Extension(AuthContext::Guest {
+                token_id: "tok-guest".to_string(),
+                label: "guest".to_string(),
+                scopes: vec!["public".to_string()],
+                permission: perm,
+            }));
+
+            let start_err = start_job(
+                State(Arc::clone(&state)),
+                guest.clone(),
+                Json(FinetuneConfig {
+                    dry_run: true,
+                    ..FinetuneConfig::default()
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(start_err.status, StatusCode::FORBIDDEN);
+
+            let cancel_err = cancel_job(
+                State(Arc::clone(&state)),
+                guest.clone(),
+                Path("job-123".to_string()),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(cancel_err.status, StatusCode::FORBIDDEN);
+
+            let rec_err = recommend_from_brain(
+                State(Arc::clone(&state)),
+                guest.clone(),
+                Bytes::from_static(b"{}"),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(rec_err.status, StatusCode::FORBIDDEN);
+
+            let export_err = export_dataset(
+                State(Arc::clone(&state)),
+                guest.clone(),
+                Json(FinetuneConfig::default()),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(export_err.status, StatusCode::FORBIDDEN);
+
+            let export_all_err = export_all_paradigms(
+                State(Arc::clone(&state)),
+                guest.clone(),
+                Bytes::from_static(b"{}"),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(export_all_err.status, StatusCode::FORBIDDEN);
+
+            let list_exports_err = list_exports(State(Arc::clone(&state)), guest.clone())
+                .await
+                .unwrap_err();
+            assert_eq!(list_exports_err.status, StatusCode::FORBIDDEN);
+
+            let list_jobs_err = list_jobs(State(Arc::clone(&state)), guest.clone())
+                .await
+                .unwrap_err();
+            assert_eq!(list_jobs_err.status, StatusCode::FORBIDDEN);
+
+            let get_job_err = get_job(
+                State(Arc::clone(&state)),
+                guest.clone(),
+                Path("job-123".to_string()),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(get_job_err.status, StatusCode::FORBIDDEN);
+
+            let logs_err = get_job_logs(
+                State(Arc::clone(&state)),
+                guest,
+                Path("job-123".to_string()),
+                Query(LogsQuery { tail: None }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(logs_err.status, StatusCode::FORBIDDEN);
+        }
+
+        for admin_ctx in [
+            Some(Extension(AuthContext::Master)),
+            Some(Extension(AuthContext::LocalOpen)),
+        ] {
+            assert!(recommend_from_brain(
+                State(Arc::clone(&state)),
+                admin_ctx.clone(),
+                Bytes::from_static(b"{}"),
+            )
+            .await
+            .is_ok());
+            assert!(cancel_job(
+                State(Arc::clone(&state)),
+                admin_ctx,
+                Path("job-missing".to_string()),
+            )
+            .await
+            .is_ok());
+        }
+    }
+
+    #[tokio::test]
+    async fn test_train_config_and_body_dos_bounds_and_sanitization() {
+        let huge_base = FinetuneConfig {
+            base_model: "b".repeat(MAX_BASE_MODEL_LEN + 1),
+            ..FinetuneConfig::default()
+        };
+        assert_eq!(
+            validate_finetune_config(&huge_base).unwrap_err().status,
+            StatusCode::BAD_REQUEST
+        );
+
+        let huge_dataset = FinetuneConfig {
+            dataset_path: Some("d".repeat(MAX_PATH_LEN + 1)),
+            ..FinetuneConfig::default()
+        };
+        assert_eq!(
+            validate_finetune_config(&huge_dataset).unwrap_err().status,
+            StatusCode::BAD_REQUEST
+        );
+
+        let huge_output = FinetuneConfig {
+            output_dir: Some("o".repeat(MAX_PATH_LEN + 1)),
+            ..FinetuneConfig::default()
+        };
+        assert_eq!(
+            validate_finetune_config(&huge_output).unwrap_err().status,
+            StatusCode::BAD_REQUEST
+        );
+
+        let ctrl_output = FinetuneConfig {
+            output_dir: Some("/tmp/out\ndir".to_string()),
+            ..FinetuneConfig::default()
+        };
+        assert_eq!(
+            validate_finetune_config(&ctrl_output).unwrap_err().status,
+            StatusCode::BAD_REQUEST
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::new(crate::config::StorePaths::from_root(
+            tmp.path().to_path_buf(),
+        )));
+        let huge_body = Bytes::from(vec![b' '; MAX_RECOMMEND_BODY_BYTES + 1]);
+        let err = recommend_from_brain(State(state), None, huge_body)
+            .await
+            .unwrap_err();
+        assert_eq!(err.status, StatusCode::BAD_REQUEST);
+
+        let raw = "failed to write /Users/alice/.panyaforge/jobs/train.log with ghp_1234567890abcdefghijklmnopqrstuvwxyz: disk full";
+        let safe = sanitize_error_message(raw);
+        assert!(!safe.contains("/Users/alice"), "leaked path: {safe}");
+        assert!(!safe.contains("ghp_1234"), "leaked secret: {safe}");
+        assert!(safe.contains("[PATH]"));
+        assert!(safe.contains("[REDACTED]"));
     }
 }
