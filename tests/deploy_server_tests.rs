@@ -1492,13 +1492,13 @@ async fn e2e_server_mounts_capabilities_mcp_and_enforces_origin_guard() {
     assert_eq!(caps_json["mcp"]["streamable_http"].as_str(), Some("/mcp"));
     let tools_count = caps_json["mcp"]["tools_count"].as_u64().unwrap_or(0);
     assert!(
-        tools_count >= 44,
-        "expected mcp.tools_count >= 44, got {tools_count}"
+        tools_count >= 47,
+        "expected mcp.tools_count >= 47, got {tools_count}"
     );
     let resources_count = caps_json["mcp"]["resources_count"].as_u64().unwrap_or(0);
     assert!(
-        resources_count >= 15,
-        "expected mcp.resources_count >= 15, got {resources_count}"
+        resources_count >= 16,
+        "expected mcp.resources_count >= 16, got {resources_count}"
     );
     let prompts_count = caps_json["mcp"]["prompts_count"].as_u64().unwrap_or(0);
     assert!(
@@ -1509,6 +1509,21 @@ async fn e2e_server_mounts_capabilities_mcp_and_enforces_origin_guard() {
         caps_json["governance"]["scoped_guest_tokens"],
         Value::Bool(true),
         "expected governance.scoped_guest_tokens == true, got: {caps_json}"
+    );
+    assert_eq!(
+        caps_json["governance"]["multi_agent_blackboard"],
+        Value::Bool(true),
+        "expected governance.multi_agent_blackboard == true, got: {caps_json}"
+    );
+    assert_eq!(
+        caps_json["governance"]["incremental_graph_patch"],
+        Value::Bool(true),
+        "expected governance.incremental_graph_patch == true, got: {caps_json}"
+    );
+    assert_eq!(
+        caps_json["governance"]["live_vault_watcher"],
+        Value::Bool(true),
+        "expected governance.live_vault_watcher == true, got: {caps_json}"
     );
 
     // 2. GET /mcp/info -> 200 OK with server == "panyaforge"
@@ -1981,6 +1996,290 @@ async fn e2e_live_server_scoped_guest_bearer_auth_and_corpus_routes() {
     assert!(hf_tainted.distillation_taint_risk);
     assert!(!hf_tainted.reason_en.is_empty());
     assert!(!hf_tainted.reason_th.is_empty());
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn e2e_live_server_blackboard_scoped_isolation_and_watch_sync() {
+    let tmp = tempdir().expect("create tempdir");
+    let paths = StorePaths::from_root(tmp.path().join("live-blackboard-watch-store"));
+    paths.ensure_dirs().expect("ensure store dirs");
+
+    // 1. Mint ReadOnly and ReadWrite guest tokens scoped strictly to ["alpha"].
+    let ro_token = create_guest_token(
+        &paths,
+        "alpha-readonly-bb-guest",
+        vec!["alpha".to_string()],
+        TokenPermission::ReadOnly,
+        Some(7),
+    )
+    .expect("create ReadOnly guest token scoped to alpha");
+    let ro_bearer = format!("Bearer {}", ro_token.plaintext_token);
+
+    let rw_token = create_guest_token(
+        &paths,
+        "alpha-readwrite-bb-guest",
+        vec!["alpha".to_string()],
+        TokenPermission::ReadWrite,
+        Some(7),
+    )
+    .expect("create ReadWrite guest token scoped to alpha");
+    let rw_bearer = format!("Bearer {}", rw_token.plaintext_token);
+
+    // 2. Bind live Axum HTTP server on 127.0.0.1:0.
+    let (addr, listener, router) =
+        bind_server(paths, 0, Arc::new(panyaforge::ui::render_live_app))
+            .await
+            .expect("bind live Axum server on 127.0.0.1:0");
+
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("build loopback client");
+
+    // 3. Local admin posts blackboard entries in both "alpha" and "beta" scopes.
+    let alpha_post_resp = client
+        .post(format!("{base}/api/brain/blackboard"))
+        .json(&json!({
+            "title": "Alpha Blackboard Handoff",
+            "content": "ALPHA_BB_MARKER_ADMIN coordination note for alpha agents.",
+            "scope": "alpha",
+            "agent": "local-admin",
+        }))
+        .send()
+        .await
+        .expect("POST /api/brain/blackboard (alpha) as local admin");
+    assert!(
+        matches!(
+            alpha_post_resp.status(),
+            StatusCode::OK | StatusCode::CREATED
+        ),
+        "admin POST /api/brain/blackboard (alpha) must succeed, got {}",
+        alpha_post_resp.status()
+    );
+    let alpha_post_json: Value = alpha_post_resp
+        .json()
+        .await
+        .expect("parse admin alpha blackboard post JSON");
+    let alpha_entry = alpha_post_json.get("entry").unwrap_or(&alpha_post_json);
+    let alpha_entry_id = alpha_entry["id"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .expect("admin alpha blackboard post must return non-empty id");
+    assert_eq!(
+        alpha_entry["scope"].as_str(),
+        Some("alpha"),
+        "admin alpha blackboard entry scope mismatch: {alpha_post_json}"
+    );
+
+    let beta_post_resp = client
+        .post(format!("{base}/api/brain/blackboard"))
+        .json(&json!({
+            "title": "Beta Confidential Handoff",
+            "content": "BETA_BB_RESTRICTED_MARKER private coordination note for beta only.",
+            "scope": "beta",
+            "agent": "local-admin",
+        }))
+        .send()
+        .await
+        .expect("POST /api/brain/blackboard (beta) as local admin");
+    assert!(
+        matches!(
+            beta_post_resp.status(),
+            StatusCode::OK | StatusCode::CREATED
+        ),
+        "admin POST /api/brain/blackboard (beta) must succeed, got {}",
+        beta_post_resp.status()
+    );
+    let beta_post_json: Value = beta_post_resp
+        .json()
+        .await
+        .expect("parse admin beta blackboard post JSON");
+    let beta_entry = beta_post_json.get("entry").unwrap_or(&beta_post_json);
+    let beta_entry_id = beta_entry["id"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .expect("admin beta blackboard post must return non-empty id");
+    assert_eq!(
+        beta_entry["scope"].as_str(),
+        Some("beta"),
+        "admin beta blackboard entry scope mismatch: {beta_post_json}"
+    );
+
+    // 4. ReadOnly guest scoped to ["alpha"] sees ONLY "alpha" on GET /api/brain/blackboard (zero "beta" leakage).
+    let ro_list_resp = client
+        .get(format!("{base}/api/brain/blackboard"))
+        .header("Authorization", &ro_bearer)
+        .send()
+        .await
+        .expect("GET /api/brain/blackboard with ReadOnly guest bearer");
+    assert_eq!(
+        ro_list_resp.status(),
+        StatusCode::OK,
+        "ReadOnly guest GET /api/brain/blackboard must return 200 OK"
+    );
+    let ro_list_json: Value = ro_list_resp
+        .json()
+        .await
+        .expect("parse ReadOnly guest blackboard list JSON");
+    let ro_entries = ro_list_json
+        .as_array()
+        .or_else(|| ro_list_json.get("entries").and_then(Value::as_array))
+        .expect("GET /api/brain/blackboard must return an entries array");
+    assert!(
+        !ro_entries.is_empty(),
+        "ReadOnly alpha guest must see at least one alpha blackboard entry: {ro_list_json}"
+    );
+    assert!(
+        ro_entries
+            .iter()
+            .any(|entry| entry["id"].as_str() == Some(alpha_entry_id)),
+        "ReadOnly alpha guest missing alpha entry '{alpha_entry_id}': {ro_list_json}"
+    );
+    for entry in ro_entries {
+        assert_eq!(
+            entry["scope"].as_str(),
+            Some("alpha"),
+            "ReadOnly alpha guest leaked non-alpha blackboard entry: {entry}"
+        );
+        assert_ne!(
+            entry["id"].as_str(),
+            Some(beta_entry_id),
+            "ReadOnly alpha guest leaked beta entry id '{beta_entry_id}': {entry}"
+        );
+        let content = entry["content"].as_str().unwrap_or_default();
+        assert!(
+            !content.contains("BETA_BB_RESTRICTED_MARKER"),
+            "ReadOnly alpha guest leaked beta blackboard content: {content}"
+        );
+    }
+    let ro_serialized = ro_list_json.to_string();
+    assert!(
+        !ro_serialized.contains("BETA_BB_RESTRICTED_MARKER"),
+        "ReadOnly alpha guest blackboard response leaked beta marker: {ro_serialized}"
+    );
+
+    // 5. ReadOnly guest gets 403 Forbidden on POST /api/brain/blackboard and POST /api/brain/watch/sync.
+    let ro_post_resp = client
+        .post(format!("{base}/api/brain/blackboard"))
+        .header("Authorization", &ro_bearer)
+        .json(&json!({
+            "title": "Forbidden ReadOnly Post",
+            "content": "ReadOnly guest must not write to blackboard.",
+            "scope": "alpha",
+            "agent": "ro-guest",
+        }))
+        .send()
+        .await
+        .expect("POST /api/brain/blackboard with ReadOnly guest bearer");
+    assert_eq!(
+        ro_post_resp.status(),
+        StatusCode::FORBIDDEN,
+        "ReadOnly guest POST /api/brain/blackboard must return 403 Forbidden"
+    );
+
+    let ro_watch_sync_resp = client
+        .post(format!("{base}/api/brain/watch/sync"))
+        .header("Authorization", &ro_bearer)
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("POST /api/brain/watch/sync with ReadOnly guest bearer");
+    assert_eq!(
+        ro_watch_sync_resp.status(),
+        StatusCode::FORBIDDEN,
+        "ReadOnly guest POST /api/brain/watch/sync must return 403 Forbidden"
+    );
+
+    // 6. ReadWrite guest scoped to ["alpha"] succeeds on POST /api/brain/blackboard with scope "alpha"
+    //    and gets 403 Forbidden with scope "beta".
+    let rw_alpha_resp = client
+        .post(format!("{base}/api/brain/blackboard"))
+        .header("Authorization", &rw_bearer)
+        .json(&json!({
+            "title": "Alpha Guest Follow-up",
+            "content": "ALPHA_BB_MARKER_RW_GUEST update posted within authorized alpha scope.",
+            "scope": "alpha",
+            "agent": "rw-alpha-guest",
+        }))
+        .send()
+        .await
+        .expect("POST /api/brain/blackboard (alpha) with ReadWrite guest bearer");
+    assert!(
+        matches!(
+            rw_alpha_resp.status(),
+            StatusCode::OK | StatusCode::CREATED
+        ),
+        "ReadWrite alpha guest POST /api/brain/blackboard (alpha) must succeed, got {}",
+        rw_alpha_resp.status()
+    );
+    let rw_alpha_json: Value = rw_alpha_resp
+        .json()
+        .await
+        .expect("parse ReadWrite alpha blackboard post JSON");
+    let rw_alpha_entry = rw_alpha_json.get("entry").unwrap_or(&rw_alpha_json);
+    let rw_alpha_entry_id = rw_alpha_entry["id"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .expect("ReadWrite alpha blackboard post must return non-empty id");
+    assert_eq!(
+        rw_alpha_entry["scope"].as_str(),
+        Some("alpha"),
+        "ReadWrite alpha blackboard entry scope mismatch: {rw_alpha_json}"
+    );
+
+    let rw_beta_resp = client
+        .post(format!("{base}/api/brain/blackboard"))
+        .header("Authorization", &rw_bearer)
+        .json(&json!({
+            "title": "Cross-Scope Beta Write Attempt",
+            "content": "ReadWrite alpha guest must be blocked from writing to beta scope.",
+            "scope": "beta",
+            "agent": "rw-alpha-guest",
+        }))
+        .send()
+        .await
+        .expect("POST /api/brain/blackboard (beta) with ReadWrite alpha guest bearer");
+    assert_eq!(
+        rw_beta_resp.status(),
+        StatusCode::FORBIDDEN,
+        "ReadWrite alpha guest POST /api/brain/blackboard (beta) must return 403 Forbidden"
+    );
+
+    // 7. Confirm ReadOnly alpha guest now sees both alpha entries and still zero beta leakage.
+    let ro_list_after_resp = client
+        .get(format!("{base}/api/brain/blackboard"))
+        .header("Authorization", &ro_bearer)
+        .send()
+        .await
+        .expect("GET /api/brain/blackboard after ReadWrite guest post");
+    assert_eq!(ro_list_after_resp.status(), StatusCode::OK);
+    let ro_list_after_json: Value = ro_list_after_resp
+        .json()
+        .await
+        .expect("parse post-write ReadOnly blackboard list JSON");
+    let ro_after_entries = ro_list_after_json
+        .as_array()
+        .or_else(|| ro_list_after_json.get("entries").and_then(Value::as_array))
+        .expect("GET /api/brain/blackboard must return an entries array");
+    assert!(
+        ro_after_entries
+            .iter()
+            .any(|entry| entry["id"].as_str() == Some(rw_alpha_entry_id)),
+        "ReadOnly alpha guest missing ReadWrite guest alpha entry '{rw_alpha_entry_id}': {ro_list_after_json}"
+    );
+    assert!(
+        ro_after_entries
+            .iter()
+            .all(|entry| entry["scope"].as_str() == Some("alpha")),
+        "ReadOnly alpha guest leaked non-alpha entry after write: {ro_list_after_json}"
+    );
 
     server_task.abort();
 }

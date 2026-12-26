@@ -915,8 +915,8 @@ def _run_suite(tmp: Path) -> None:
     assert isinstance(r3_doc, dict), r3_doc
     mcp_caps = r3_doc.get("mcp_capabilities")
     assert isinstance(mcp_caps, dict), r3_doc
-    assert mcp_caps.get("tools") == 44, mcp_caps
-    assert mcp_caps.get("resources") == 15, mcp_caps
+    assert mcp_caps.get("tools") == 47, mcp_caps
+    assert mcp_caps.get("resources") == 16, mcp_caps
     assert mcp_caps.get("prompts") == 10, mcp_caps
     assert isinstance(r3_doc.get("governance"), dict), r3_doc
 
@@ -950,6 +950,34 @@ def _run_suite(tmp: Path) -> None:
     assert isinstance(license_check, dict), license_check
     assert license_check.get("allowed_for_training") is True, license_check
     assert license_check.get("tier") == "free_commercial", license_check
+
+    # ------------------------------------------------------------------
+    # 14. Phase 25 CLI additions
+    # ------------------------------------------------------------------
+    bb_post = run_json(
+        [
+            "brain",
+            "blackboard",
+            "--action",
+            "post",
+            "--title",
+            "Compat check",
+            "--content",
+            "Live board works",
+            "--scope",
+            "default",
+            "--json",
+        ],
+        env,
+    )
+    assert isinstance(bb_post, dict) and "id" in bb_post, bb_post
+
+    bb_list = run_json(["brain", "blackboard", "--action", "list", "--json"], env)
+    if isinstance(bb_list, dict):
+        bb_entries = bb_list.get("entries")
+        assert isinstance(bb_entries, list) and len(bb_entries) >= 1, bb_list
+    else:
+        assert isinstance(bb_list, list) and len(bb_list) >= 1, bb_list
 
 
 if __name__ == "__main__":

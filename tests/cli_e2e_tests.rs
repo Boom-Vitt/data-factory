@@ -1347,7 +1347,7 @@ fn e2e_cli_mcp_config_and_doctor_second_brain_diagnostics() {
         );
     }
 
-    // 2. doctor --json (must report second_brain diagnostics and mcp_capabilities: tools >= 44, resources >= 15, prompts >= 10)
+    // 2. doctor --json (must report second_brain diagnostics and mcp_capabilities: tools >= 47, resources >= 16, prompts >= 10)
     let doctor_out = run_ok(&store, &["doctor", "--json"]);
     let doctor_json: Value =
         serde_json::from_str(&stdout_str(&doctor_out)).expect("doctor --json must be valid JSON");
@@ -1391,16 +1391,16 @@ fn e2e_cli_mcp_config_and_doctor_second_brain_diagnostics() {
         .and_then(Value::as_u64)
         .expect("doctor --json mcp_capabilities.tools missing");
     assert!(
-        tools_count >= 44,
-        "doctor --json expected mcp_capabilities.tools >= 44, got {tools_count}"
+        tools_count >= 47,
+        "doctor --json expected mcp_capabilities.tools >= 47, got {tools_count}"
     );
     let resources_count = mcp_caps
         .get("resources")
         .and_then(Value::as_u64)
         .expect("doctor --json mcp_capabilities.resources missing");
     assert!(
-        resources_count >= 15,
-        "doctor --json expected mcp_capabilities.resources >= 15, got {resources_count}: {doctor_json}"
+        resources_count >= 16,
+        "doctor --json expected mcp_capabilities.resources >= 16, got {resources_count}: {doctor_json}"
     );
     let prompts_count = mcp_caps
         .get("prompts")
@@ -1889,5 +1889,187 @@ fn e2e_cli_round3_start_learn_review_exclude_tokens_and_corpus() {
     assert!(
         overview_json["catalog"].is_object() && overview_json["catalog"]["available"].is_boolean(),
         "corpus overview --json missing 'catalog.available' boolean: {overview_json}"
+    );
+}
+
+#[test]
+fn e2e_cli_phase25_watch_incremental_patch_and_blackboard() {
+    let dir = tempdir().expect("create tempdir");
+    let store = dir.path().join("store");
+    let vault_dir = dir.path().join("vault");
+    fs::create_dir_all(&vault_dir).expect("create temp vault dir");
+
+    fs::write(
+        vault_dir.join("db_pooling.md"),
+        "# DB Pooling\n\nUse max_connections=16 for production Postgres pools.\n",
+    )
+    .expect("write temp vault markdown note");
+    let vault_dir_str = vault_dir.to_string_lossy().into_owned();
+
+    // 1. First incremental watch sync must ingest the new note (docs_updated >= 1).
+    let watch_first_out = run_ok(
+        &store,
+        &[
+            "brain",
+            "watch",
+            "--path",
+            &vault_dir_str,
+            "--namespace",
+            "proj",
+            "--once",
+            "--json",
+        ],
+    );
+    let watch_first_json: Value = serde_json::from_str(&stdout_str(&watch_first_out))
+        .expect("brain watch --once --json (first run) must be valid JSON");
+    let watch_first_report = watch_first_json
+        .get("report")
+        .or_else(|| watch_first_json.get("sync_report"))
+        .unwrap_or(&watch_first_json);
+    let first_docs_updated = watch_first_report["docs_updated"]
+        .as_u64()
+        .expect("brain watch --once --json (first run) missing numeric docs_updated");
+    assert!(
+        first_docs_updated >= 1,
+        "brain watch --once --json (first run) expected docs_updated >= 1, got {first_docs_updated}: {watch_first_json}"
+    );
+
+    // 2. Second watch sync with no changes must be a noop (docs_updated == 0).
+    let watch_second_out = run_ok(
+        &store,
+        &[
+            "brain",
+            "watch",
+            "--path",
+            &vault_dir_str,
+            "--namespace",
+            "proj",
+            "--once",
+            "--json",
+        ],
+    );
+    let watch_second_json: Value = serde_json::from_str(&stdout_str(&watch_second_out))
+        .expect("brain watch --once --json (second run) must be valid JSON");
+    let watch_second_report = watch_second_json
+        .get("report")
+        .or_else(|| watch_second_json.get("sync_report"))
+        .unwrap_or(&watch_second_json);
+    let second_docs_updated = watch_second_report["docs_updated"]
+        .as_u64()
+        .expect("brain watch --once --json (second run) missing numeric docs_updated");
+    assert_eq!(
+        second_docs_updated, 0,
+        "brain watch --once --json (second run) expected docs_updated == 0: {watch_second_json}"
+    );
+
+    // 3. Blackboard workflow: post -> list -> resolve.
+    let bb_post_out = run_ok(
+        &store,
+        &[
+            "brain",
+            "blackboard",
+            "--action",
+            "post",
+            "--scope",
+            "proj",
+            "--agent",
+            "codex",
+            "--kind",
+            "finding",
+            "--title",
+            "DB pooling",
+            "--content",
+            "Use max_connections=16",
+            "--json",
+        ],
+    );
+    let bb_post_json: Value = serde_json::from_str(&stdout_str(&bb_post_out))
+        .expect("brain blackboard --action post --json must be valid JSON");
+    let posted_entry = bb_post_json.get("entry").unwrap_or(&bb_post_json);
+    let entry_id = posted_entry["id"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .expect("brain blackboard --action post --json missing non-empty entry id");
+    assert_eq!(
+        posted_entry["scope"].as_str(),
+        Some("proj"),
+        "brain blackboard post scope mismatch: {bb_post_json}"
+    );
+    assert_eq!(
+        posted_entry["title"].as_str(),
+        Some("DB pooling"),
+        "brain blackboard post title mismatch: {bb_post_json}"
+    );
+    assert_eq!(
+        posted_entry["content"].as_str(),
+        Some("Use max_connections=16"),
+        "brain blackboard post content mismatch: {bb_post_json}"
+    );
+
+    let bb_list_out = run_ok(
+        &store,
+        &[
+            "brain",
+            "blackboard",
+            "--action",
+            "list",
+            "--scope",
+            "proj",
+            "--json",
+        ],
+    );
+    let bb_list_json: Value = serde_json::from_str(&stdout_str(&bb_list_out))
+        .expect("brain blackboard --action list --json must be valid JSON");
+    let entries = bb_list_json
+        .as_array()
+        .or_else(|| bb_list_json.get("entries").and_then(Value::as_array))
+        .or_else(|| bb_list_json.get("items").and_then(Value::as_array))
+        .or_else(|| bb_list_json.get("blackboard").and_then(Value::as_array))
+        .expect("brain blackboard --action list --json must return an entries array");
+    assert!(
+        entries.iter().any(|entry| {
+            entry["id"].as_str() == Some(entry_id)
+                && entry["title"].as_str() == Some("DB pooling")
+                && entry["content"].as_str() == Some("Use max_connections=16")
+        }),
+        "brain blackboard --action list --json missing posted entry '{entry_id}': {bb_list_json}"
+    );
+
+    let bb_resolve_out = run_ok(
+        &store,
+        &[
+            "brain",
+            "blackboard",
+            "--action",
+            "resolve",
+            "--id",
+            entry_id,
+            "--agent",
+            "claude",
+            "--json",
+        ],
+    );
+    let bb_resolve_json: Value = serde_json::from_str(&stdout_str(&bb_resolve_out))
+        .expect("brain blackboard --action resolve --json must be valid JSON");
+    let resolved_entry = bb_resolve_json.get("entry").unwrap_or(&bb_resolve_json);
+    if let Some(resolved_id) = resolved_entry.get("id").and_then(Value::as_str) {
+        assert_eq!(
+            resolved_id, entry_id,
+            "brain blackboard --action resolve --json returned mismatched id: {bb_resolve_json}"
+        );
+    }
+    let is_resolved = resolved_entry.get("resolved").and_then(Value::as_bool) == Some(true)
+        || resolved_entry
+            .get("resolved_at")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+        || resolved_entry.get("resolved_by").and_then(Value::as_str) == Some("claude")
+        || resolved_entry
+            .get("status")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.eq_ignore_ascii_case("resolved"));
+    assert!(
+        is_resolved,
+        "brain blackboard --action resolve --json did not mark entry resolved: {bb_resolve_json}"
     );
 }

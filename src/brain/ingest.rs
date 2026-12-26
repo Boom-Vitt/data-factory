@@ -10,7 +10,8 @@ use crate::brain::chunker::{
 };
 use crate::brain::memory::list_active_memories;
 use crate::brain::types::{
-    BrainChunk, BrainDocKind, BrainDocument, BrainIngestConfig, BrainIngestReport, MemoryItem,
+    BrainChunk, BrainDocKind, BrainDocument, BrainIngestConfig, BrainIngestReport,
+    DeltaIngestResult, MemoryItem,
 };
 use crate::collect::{
     read_bounded_line, read_jsonl_records, BoundedLineRead, MAX_JSONL_LINE_BYTES,
@@ -26,7 +27,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{BufReader, ErrorKind, Read};
 use std::path::{Path, PathBuf};
@@ -439,6 +440,263 @@ pub fn ingest_single_path(
         ..BrainIngestConfig::default()
     };
     ingest_brain(paths, &cfg)
+}
+
+/// Incrementally ingests `changed_paths` and removes `removed_paths` from
+/// `brain/documents.jsonl` and `brain/chunks.jsonl`, returning the exact delta
+/// (`changed_doc_ids`, `removed_doc_ids`, `removed_chunk_ids`, `added_chunks`)
+/// required for incremental BM25/Vector RAG and Knowledge Graph patching.
+pub fn ingest_delta_paths(
+    paths: &StorePaths,
+    changed_paths: &[PathBuf],
+    removed_paths: &[PathBuf],
+    namespace: &str,
+    redact_pii: bool,
+) -> Result<DeltaIngestResult> {
+    paths.ensure_dirs()?;
+
+    let target_namespace = normalize_namespace(namespace);
+    let now_iso = Utc::now().to_rfc3339();
+    let existing_docs = load_documents(paths)?;
+    let existing_chunks = load_chunks(paths)?;
+
+    let mut doc_map: BTreeMap<String, BrainDocument> = existing_docs
+        .into_iter()
+        .map(|doc| (doc.id.clone(), doc))
+        .collect();
+    let mut chunk_map: HashMap<String, Vec<BrainChunk>> = HashMap::new();
+    for chunk in existing_chunks {
+        chunk_map
+            .entry(chunk.doc_id.clone())
+            .or_default()
+            .push(chunk);
+    }
+
+    let removed_targets = build_removed_path_targets(removed_paths);
+    let excluded_folders = crate::brain::exclude::list_excluded_folders(paths).unwrap_or_default();
+    let brain_guard = brain_store_guard_dirs(paths);
+
+    let mut changed_doc_ids: Vec<String> = Vec::new();
+    let mut changed_doc_id_set: BTreeSet<String> = BTreeSet::new();
+    let mut removed_doc_ids: Vec<String> = Vec::new();
+    let mut removed_chunk_ids: Vec<String> = Vec::new();
+    let mut removed_chunk_id_set: BTreeSet<String> = BTreeSet::new();
+    let mut added_chunks: Vec<BrainChunk> = Vec::new();
+    let mut docs_updated = 0usize;
+    let mut docs_removed = 0usize;
+
+    if !removed_targets.is_empty() || !excluded_folders.is_empty() {
+        let to_remove: Vec<String> = doc_map
+            .values()
+            .filter(|doc| doc_matches_delta_removal(doc, &removed_targets, &excluded_folders))
+            .map(|doc| doc.id.clone())
+            .collect();
+
+        for doc_id in to_remove {
+            if doc_map.remove(&doc_id).is_some() {
+                removed_doc_ids.push(doc_id.clone());
+                docs_removed += 1;
+            }
+            if let Some(old_chunks) = chunk_map.remove(&doc_id) {
+                for old_chunk in old_chunks {
+                    if removed_chunk_id_set.insert(old_chunk.id.clone()) {
+                        removed_chunk_ids.push(old_chunk.id);
+                    }
+                }
+            }
+        }
+    }
+
+    let max_file_bytes = BrainIngestConfig::default().max_file_bytes;
+    let mut pii_redactions = 0usize;
+    let mut warnings: Vec<String> = Vec::new();
+    let mut ctx = IngestContext {
+        namespace: &target_namespace,
+        redact_pii,
+        now_iso: &now_iso,
+        excluded_dirs: &[],
+        pii_redactions: &mut pii_redactions,
+        warnings: &mut warnings,
+    };
+
+    for path in changed_paths {
+        if path.as_os_str().is_empty() || path_contains_nul(path) {
+            continue;
+        }
+        if crate::brain::exclude::is_path_excluded_against(&excluded_folders, path) {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        let Ok(canon_file) = fs::canonicalize(path) else {
+            continue;
+        };
+        if crate::brain::exclude::is_path_excluded_against(&excluded_folders, &canon_file)
+            || is_path_excluded_exact(&canon_file, &brain_guard)
+        {
+            continue;
+        }
+
+        let in_obsidian = canon_file
+            .parent()
+            .is_some_and(|p| p.join(".obsidian").is_dir());
+        let git_context = canon_file.parent().and_then(detect_git_repo_context);
+        let scope = LocalIngestScope {
+            root_dir: None,
+            is_obsidian_vault: in_obsidian,
+            git_context: git_context.as_ref(),
+            max_file_bytes,
+            warn_unsupported: false,
+        };
+
+        let Some(mut doc) = ingest_local_file(&canon_file, &scope, &mut ctx) else {
+            continue;
+        };
+        doc.content_hash = compute_doc_content_hash(&doc);
+        let doc_id = doc.id.clone();
+
+        let is_unchanged = doc_map
+            .get(&doc_id)
+            .is_some_and(|prev| prev.content_hash == doc.content_hash)
+            && chunk_map.contains_key(&doc_id);
+        if is_unchanged {
+            continue;
+        }
+
+        if let Some(old_chunks) = chunk_map.remove(&doc_id) {
+            for old_chunk in old_chunks {
+                if removed_chunk_id_set.insert(old_chunk.id.clone()) {
+                    removed_chunk_ids.push(old_chunk.id);
+                }
+            }
+        }
+
+        if let Some(pos) = removed_doc_ids.iter().position(|id| id == &doc_id) {
+            removed_doc_ids.remove(pos);
+            docs_removed = docs_removed.saturating_sub(1);
+        }
+
+        let new_chunks = chunk_document(&doc, DEFAULT_CHUNK_TOKENS, DEFAULT_CHUNK_OVERLAP_TOKENS);
+        doc_map.insert(doc_id.clone(), doc);
+        added_chunks.extend(new_chunks.iter().cloned());
+        chunk_map.insert(doc_id.clone(), new_chunks);
+        if changed_doc_id_set.insert(doc_id.clone()) {
+            changed_doc_ids.push(doc_id);
+        }
+        docs_updated += 1;
+    }
+
+    if docs_updated > 0 || docs_removed > 0 {
+        let final_docs: Vec<BrainDocument> = doc_map.values().cloned().collect();
+        let mut final_chunks: Vec<BrainChunk> = Vec::new();
+        for doc in &final_docs {
+            if let Some(chunks) = chunk_map.get(&doc.id) {
+                final_chunks.extend(chunks.iter().cloned());
+            }
+        }
+        save_jsonl_atomic(&documents_file(paths), &final_docs)?;
+        save_jsonl_atomic(&chunks_file(paths), &final_chunks)?;
+    }
+
+    Ok(DeltaIngestResult {
+        changed_doc_ids,
+        removed_doc_ids,
+        removed_chunk_ids,
+        added_chunks,
+        docs_updated,
+        docs_removed,
+    })
+}
+
+fn canonicalize_best_effort(path: &Path) -> Option<PathBuf> {
+    if path.as_os_str().is_empty() || path_contains_nul(path) {
+        return None;
+    }
+    if let Ok(canon) = fs::canonicalize(path) {
+        return Some(canon);
+    }
+    let mut tail: Vec<OsString> = Vec::new();
+    let mut cur = path;
+    while let Some(name) = cur.file_name() {
+        tail.push(name.to_os_string());
+        let parent = cur.parent()?;
+        let ancestor = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        if let Ok(mut canon_parent) = fs::canonicalize(ancestor) {
+            for part in tail.into_iter().rev() {
+                canon_parent.push(part);
+            }
+            return Some(canon_parent);
+        }
+        if parent.as_os_str().is_empty() {
+            return None;
+        }
+        cur = parent;
+    }
+    None
+}
+
+fn build_removed_path_targets(removed_paths: &[PathBuf]) -> Vec<PathBuf> {
+    let mut seen = BTreeSet::new();
+    let mut targets = Vec::new();
+    for path in removed_paths {
+        if path.as_os_str().is_empty() || path_contains_nul(path) {
+            continue;
+        }
+        if seen.insert(path.clone()) {
+            targets.push(path.clone());
+        }
+        if let Some(canon) = canonicalize_best_effort(path) {
+            if !canon.as_os_str().is_empty() && seen.insert(canon.clone()) {
+                targets.push(canon);
+            }
+        }
+    }
+    targets
+}
+
+fn doc_matches_delta_removal(
+    doc: &BrainDocument,
+    removed_targets: &[PathBuf],
+    excluded_folders: &[String],
+) -> bool {
+    if doc.kind == BrainDocKind::Memory && doc.id.starts_with("memdoc:") {
+        return false;
+    }
+    let Some(raw_sp) = doc
+        .source_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
+    let sp_path = Path::new(raw_sp);
+    let sp_canon = canonicalize_best_effort(sp_path);
+
+    let matches_removed = removed_targets.iter().any(|target| {
+        sp_path == target.as_path()
+            || sp_path.starts_with(target)
+            || sp_canon
+                .as_deref()
+                .is_some_and(|c| c == target.as_path() || c.starts_with(target))
+    });
+    if matches_removed {
+        return true;
+    }
+
+    !excluded_folders.is_empty()
+        && (crate::brain::exclude::is_path_excluded_against(excluded_folders, sp_path)
+            || sp_canon.as_deref().is_some_and(|c| {
+                crate::brain::exclude::is_path_excluded_against(excluded_folders, c)
+            }))
 }
 
 struct NoseKnowsNoteCtx<'a> {
@@ -7021,5 +7279,231 @@ Updated policy: no Friday or holiday deployments for Client A.
             assert_eq!(docs[0].title, "Safe Note");
             assert!(!docs.iter().any(|d| d.content.contains("Top secret")));
         }
+    }
+
+    #[test]
+    fn test_ingest_delta_paths_add_unchanged_skip_and_modify() {
+        let (dir, paths) = test_paths();
+        let notes = dir.path().join("delta_notes");
+        fs::create_dir_all(&notes).unwrap();
+
+        // Empty no-op delta must not create documents.jsonl or chunks.jsonl
+        let noop = ingest_delta_paths(&paths, &[], &[], "   ", true).unwrap();
+        assert_eq!(noop.docs_updated, 0);
+        assert_eq!(noop.docs_removed, 0);
+        assert!(noop.changed_doc_ids.is_empty());
+        assert!(noop.removed_doc_ids.is_empty());
+        assert!(noop.removed_chunk_ids.is_empty());
+        assert!(noop.added_chunks.is_empty());
+        assert!(!documents_file(&paths).exists());
+        assert!(!chunks_file(&paths).exists());
+
+        let alpha = notes.join("alpha.md");
+        let beta = notes.join("beta.md");
+        fs::write(
+            &alpha,
+            "# Alpha\nInitial architecture notes with contact ops@example.com and key sk-proj-abcdefghijklmnopqrstuvwxyz123456.\n",
+        )
+        .unwrap();
+        fs::write(&beta, "# Beta\nUnchanged companion note.\n").unwrap();
+
+        // Add two new files with blank namespace (defaults to "default") and PII redaction enabled
+        let added = ingest_delta_paths(&paths, &[alpha.clone(), beta.clone()], &[], "   ", true)
+            .unwrap();
+        assert_eq!(added.docs_updated, 2);
+        assert_eq!(added.docs_removed, 0);
+        assert_eq!(added.changed_doc_ids.len(), 2);
+        assert!(added.removed_doc_ids.is_empty());
+        assert!(added.removed_chunk_ids.is_empty());
+        assert!(added.added_chunks.len() >= 2);
+
+        let docs_after_add = load_documents(&paths).unwrap();
+        let chunks_after_add = load_chunks(&paths).unwrap();
+        assert_eq!(docs_after_add.len(), 2);
+        assert_eq!(chunks_after_add.len(), added.added_chunks.len());
+        let alpha_doc = docs_after_add.iter().find(|d| d.title == "Alpha").unwrap();
+        assert_eq!(alpha_doc.namespace, "default");
+        assert!(!alpha_doc.content.contains("ops@example.com"));
+        assert!(!alpha_doc.content.contains("sk-proj-"));
+        assert!(alpha_doc.content.contains("[REDACTED]"));
+
+        let alpha_id = alpha_doc.id.clone();
+        let old_alpha_chunk_ids: Vec<String> = chunks_after_add
+            .iter()
+            .filter(|c| c.doc_id == alpha_id)
+            .map(|c| c.id.clone())
+            .collect();
+        assert!(!old_alpha_chunk_ids.is_empty());
+
+        // Re-running on unchanged files must skip completely
+        let unchanged =
+            ingest_delta_paths(&paths, &[alpha.clone(), beta.clone()], &[], "", true).unwrap();
+        assert_eq!(unchanged.docs_updated, 0);
+        assert_eq!(unchanged.docs_removed, 0);
+        assert!(unchanged.changed_doc_ids.is_empty());
+        assert!(unchanged.removed_doc_ids.is_empty());
+        assert!(unchanged.removed_chunk_ids.is_empty());
+        assert!(unchanged.added_chunks.is_empty());
+
+        // Modify alpha only: beta skipped, alpha old chunks recorded in removed_chunk_ids
+        fs::write(
+            &alpha,
+            "# Alpha\nUpdated delta architecture notes with fresh details.\n",
+        )
+        .unwrap();
+        let modified =
+            ingest_delta_paths(&paths, &[alpha, beta], &[], "default", true).unwrap();
+        assert_eq!(modified.docs_updated, 1);
+        assert_eq!(modified.docs_removed, 0);
+        assert_eq!(modified.changed_doc_ids, vec![alpha_id.clone()]);
+        assert!(modified.removed_doc_ids.is_empty());
+        for old_cid in &old_alpha_chunk_ids {
+            assert!(modified.removed_chunk_ids.contains(old_cid));
+        }
+        assert!(!modified.added_chunks.is_empty());
+        assert!(modified
+            .added_chunks
+            .iter()
+            .all(|c| c.doc_id == alpha_id && c.text.contains("Updated delta architecture")));
+
+        let docs_after_mod = load_documents(&paths).unwrap();
+        assert_eq!(docs_after_mod.len(), 2);
+        let updated_alpha = docs_after_mod.iter().find(|d| d.id == alpha_id).unwrap();
+        assert!(updated_alpha.content.contains("Updated delta architecture"));
+    }
+
+    #[test]
+    fn test_ingest_delta_paths_remove_deleted_and_missing_paths() {
+        let (dir, paths) = test_paths();
+        let notes = dir.path().join("remove_notes");
+        fs::create_dir_all(&notes).unwrap();
+
+        let keep = notes.join("keep.md");
+        let doomed = notes.join("doomed.md");
+        fs::write(&keep, "# Keep\nPersistent project guide.\n").unwrap();
+        fs::write(&doomed, "# Doomed\nTemporary scratch file.\n").unwrap();
+
+        let initial =
+            ingest_delta_paths(&paths, &[keep, doomed.clone()], &[], "work", false).unwrap();
+        assert_eq!(initial.docs_updated, 2);
+
+        let docs_before = load_documents(&paths).unwrap();
+        let chunks_before = load_chunks(&paths).unwrap();
+        let doomed_id = docs_before
+            .iter()
+            .find(|d| d.title == "Doomed")
+            .unwrap()
+            .id
+            .clone();
+        let doomed_chunk_ids: Vec<String> = chunks_before
+            .iter()
+            .filter(|c| c.doc_id == doomed_id)
+            .map(|c| c.id.clone())
+            .collect();
+        assert!(!doomed_chunk_ids.is_empty());
+
+        // Delete doomed.md from disk, then pass non-canonical deleted path + missing changed path
+        fs::remove_file(&doomed).unwrap();
+        let missing_changed = notes.join("does_not_exist.md");
+        let removed = ingest_delta_paths(
+            &paths,
+            &[missing_changed],
+            std::slice::from_ref(&doomed),
+            "work",
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(removed.docs_updated, 0);
+        assert_eq!(removed.docs_removed, 1);
+        assert!(removed.changed_doc_ids.is_empty());
+        assert!(removed.added_chunks.is_empty());
+        assert_eq!(removed.removed_doc_ids, vec![doomed_id.clone()]);
+        for cid in &doomed_chunk_ids {
+            assert!(removed.removed_chunk_ids.contains(cid));
+        }
+
+        let docs_after = load_documents(&paths).unwrap();
+        let chunks_after = load_chunks(&paths).unwrap();
+        assert_eq!(docs_after.len(), 1);
+        assert_eq!(docs_after[0].title, "Keep");
+        assert_eq!(docs_after[0].namespace, "work");
+        assert!(chunks_after.iter().all(|c| c.doc_id != doomed_id));
+
+        // Removing the same path a second time is a no-op
+        let repeat = ingest_delta_paths(&paths, &[], &[doomed], "work", false).unwrap();
+        assert_eq!(repeat.docs_updated, 0);
+        assert_eq!(repeat.docs_removed, 0);
+        assert!(repeat.removed_doc_ids.is_empty());
+        assert!(repeat.removed_chunk_ids.is_empty());
+    }
+
+    #[test]
+    fn test_ingest_delta_paths_enforces_excluded_folders() {
+        let (dir, paths) = test_paths();
+        let public_dir = dir.path().join("public");
+        let secret_dir = dir.path().join("secret");
+        fs::create_dir_all(&public_dir).unwrap();
+        fs::create_dir_all(&secret_dir).unwrap();
+
+        let public_md = public_dir.join("public.md");
+        let old_secret_md = secret_dir.join("already_ingested.md");
+        let new_secret_md = secret_dir.join("new_secret.md");
+        fs::write(&public_md, "# Public\nVisible knowledge base entry.\n").unwrap();
+        fs::write(&old_secret_md, "# Old Secret\nIngested before exclusion.\n").unwrap();
+        fs::write(&new_secret_md, "# New Secret\nMust never be ingested.\n").unwrap();
+
+        // Ingest public + old_secret before excluding secret_dir
+        let seeded = ingest_delta_paths(
+            &paths,
+            &[public_md.clone(), old_secret_md],
+            &[],
+            "default",
+            false,
+        )
+        .unwrap();
+        assert_eq!(seeded.docs_updated, 2);
+
+        let docs_before = load_documents(&paths).unwrap();
+        let chunks_before = load_chunks(&paths).unwrap();
+        let old_secret_id = docs_before
+            .iter()
+            .find(|d| d.title == "Old Secret")
+            .unwrap()
+            .id
+            .clone();
+        let old_secret_chunks: Vec<String> = chunks_before
+            .iter()
+            .filter(|c| c.doc_id == old_secret_id)
+            .map(|c| c.id.clone())
+            .collect();
+        assert!(!old_secret_chunks.is_empty());
+
+        // Exclude secret_dir and run delta ingest with unchanged public + new excluded file
+        crate::brain::exclude::add_excluded_folder(&paths, &secret_dir).unwrap();
+        let delta = ingest_delta_paths(
+            &paths,
+            &[public_md, new_secret_md],
+            &[],
+            "default",
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(delta.docs_updated, 0);
+        assert_eq!(delta.docs_removed, 1);
+        assert!(delta.changed_doc_ids.is_empty());
+        assert!(delta.added_chunks.is_empty());
+        assert_eq!(delta.removed_doc_ids, vec![old_secret_id.clone()]);
+        for cid in &old_secret_chunks {
+            assert!(delta.removed_chunk_ids.contains(cid));
+        }
+
+        let docs_after = load_documents(&paths).unwrap();
+        let chunks_after = load_chunks(&paths).unwrap();
+        assert_eq!(docs_after.len(), 1);
+        assert_eq!(docs_after[0].title, "Public");
+        assert!(!docs_after.iter().any(|d| d.title.contains("Secret")));
+        assert!(chunks_after.iter().all(|c| c.doc_id != old_secret_id));
     }
 }

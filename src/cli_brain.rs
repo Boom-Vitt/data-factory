@@ -380,6 +380,63 @@ pub enum BrainCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Watch vault/repo folders and incrementally sync Second Brain RAG & Knowledge Graph
+    Watch {
+        /// Folders or files to watch (uses saved watch config when omitted)
+        #[arg(long = "path")]
+        paths: Vec<String>,
+        /// Namespace for ingested files
+        #[arg(long, default_value = "default")]
+        namespace: String,
+        /// Run one incremental delta sync pass and exit (default when max_ticks == 1)
+        #[arg(long)]
+        once: bool,
+        /// Poll interval in seconds for multi-tick watching
+        #[arg(long, default_value_t = 5)]
+        interval_secs: u64,
+        /// Maximum watch ticks before exiting (default 1 when --once, else 0 = run until Ctrl-C)
+        #[arg(long)]
+        max_ticks: Option<usize>,
+        /// Save watch configuration to brain/watch_config.json
+        #[arg(long)]
+        save: bool,
+        /// Emit report as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Multi-agent shared working memory blackboard (list, post, resolve, prune)
+    Blackboard {
+        /// Action: list, post, resolve, prune
+        #[arg(long, default_value = "list")]
+        action: String,
+        /// Scope/namespace filter or target
+        #[arg(long)]
+        scope: Option<String>,
+        /// Agent name posting or resolving the entry
+        #[arg(long)]
+        agent: Option<String>,
+        /// Entry kind: finding, task_claim, warning, artifact, question
+        #[arg(long)]
+        kind: Option<String>,
+        /// Entry title (for post)
+        #[arg(long)]
+        title: Option<String>,
+        /// Entry content (for post)
+        #[arg(long)]
+        content: Option<String>,
+        /// Entry ID (for resolve)
+        #[arg(long)]
+        id: Option<String>,
+        /// Lease TTL in minutes (for post, default 240)
+        #[arg(long)]
+        ttl_minutes: Option<u32>,
+        /// Include resolved entries when listing
+        #[arg(long)]
+        include_resolved: bool,
+        /// Emit JSON output
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -565,6 +622,18 @@ pub enum GraphCommand {
         #[arg(long, default_value_t = 15)]
         limit: usize,
         /// Emit matching entities as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Incrementally patch the persisted Knowledge Graph for changed or removed document IDs
+    Patch {
+        /// Changed or newly ingested document IDs (repeatable)
+        #[arg(long = "doc")]
+        doc_ids: Vec<String>,
+        /// Removed document IDs to evict from the graph (repeatable)
+        #[arg(long = "removed")]
+        removed_ids: Vec<String>,
+        /// Emit patch report as JSON
         #[arg(long)]
         json: bool,
     },
@@ -1773,6 +1842,218 @@ pub fn run_brain_command(paths: &StorePaths, cmd: BrainCommand) -> Result<()> {
             );
             Ok(())
         }
+        BrainCommand::Watch {
+            paths: watch_paths,
+            namespace,
+            once,
+            interval_secs,
+            max_ticks,
+            save,
+            json,
+        } => {
+            let mut cfg = brain::load_watch_config(paths)?;
+            let had_explicit_paths = !watch_paths.is_empty();
+            if had_explicit_paths {
+                cfg.paths = watch_paths;
+            }
+            let trimmed_ns = namespace.trim();
+            if !trimmed_ns.is_empty()
+                && (had_explicit_paths
+                    || cfg.namespace.trim().is_empty()
+                    || trimmed_ns != "default")
+            {
+                cfg.namespace = trimmed_ns.to_string();
+            }
+            let clamped_interval = interval_secs.clamp(1, 3600);
+            if had_explicit_paths || save || interval_secs != 5 || cfg.interval_secs == 0 {
+                cfg.interval_secs = clamped_interval;
+            }
+            if cfg.paths.is_empty() {
+                bail!(
+                    "no watch paths configured; pass one or more --path <DIR> arguments or save a watch config first"
+                );
+            }
+            if save || had_explicit_paths {
+                brain::save_watch_config(paths, &cfg)?;
+            }
+
+            if once || max_ticks == Some(1) {
+                let report = brain::sync_watched_paths_once(paths, &cfg)?;
+                if json {
+                    return print_json(&report);
+                }
+                print_watch_sync_report(None, &cfg, &report);
+                return Ok(());
+            }
+
+            let tick_limit = max_ticks.unwrap_or(0);
+            let sleep_dur = std::time::Duration::from_secs(cfg.interval_secs.clamp(1, 3600));
+            let mut tick: usize = 0;
+            let mut bounded_reports: Vec<brain::WatchSyncReport> = Vec::new();
+            loop {
+                tick += 1;
+                let report = brain::sync_watched_paths_once(paths, &cfg)?;
+                if tick_limit > 0 {
+                    if json {
+                        bounded_reports.push(report);
+                    } else {
+                        print_watch_sync_report(Some(tick), &cfg, &report);
+                    }
+                    if tick >= tick_limit {
+                        if json {
+                            print_json(&json!({
+                                "ticks": bounded_reports.len(),
+                                "namespace": cfg.namespace,
+                                "paths": cfg.paths,
+                                "reports": bounded_reports,
+                            }))?;
+                        }
+                        break;
+                    }
+                } else if json {
+                    print_json(&report)?;
+                } else {
+                    print_watch_sync_report(Some(tick), &cfg, &report);
+                }
+                std::thread::sleep(sleep_dur);
+            }
+            Ok(())
+        }
+        BrainCommand::Blackboard {
+            action,
+            scope,
+            agent,
+            kind,
+            title,
+            content,
+            id,
+            ttl_minutes,
+            include_resolved,
+            json,
+        } => {
+            let normalized = action.trim().to_ascii_lowercase();
+            match normalized.as_str() {
+                "list" => {
+                    let entries = brain::list_blackboard(
+                        paths,
+                        scope.as_deref(),
+                        include_resolved,
+                        brain::blackboard::MAX_BLACKBOARD_ENTRIES,
+                    )?;
+                    if json {
+                        return print_json(&json!({
+                            "action": "list",
+                            "scope": scope,
+                            "include_resolved": include_resolved,
+                            "count": entries.len(),
+                            "entries": entries,
+                        }));
+                    }
+                    if entries.is_empty() {
+                        println!("No blackboard entries found.");
+                        return Ok(());
+                    }
+                    println!("Blackboard entries ({}):", entries.len());
+                    for (idx, entry) in entries.iter().enumerate() {
+                        let status = if entry.resolved {
+                            if let Some(by) = &entry.resolved_by {
+                                format!("resolved by {by}")
+                            } else {
+                                "resolved".to_string()
+                            }
+                        } else {
+                            "active".to_string()
+                        };
+                        println!(
+                            "{}. [{}] ({}, scope={}, agent={}, {}) {}",
+                            idx + 1,
+                            entry.id,
+                            entry.kind.as_str(),
+                            entry.scope,
+                            entry.agent,
+                            status,
+                            entry.title
+                        );
+                        println!(
+                            "   {}",
+                            one_line_snippet(&entry.content, SNIPPET_MAX_CHARS)
+                        );
+                        println!("   expires={}", entry.expires_at);
+                    }
+                    Ok(())
+                }
+                "post" => {
+                    let Some(raw_title) = title.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                    else {
+                        bail!("--title is required for 'post' action");
+                    };
+                    let Some(raw_content) =
+                        content.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                    else {
+                        bail!("--content is required for 'post' action");
+                    };
+                    let parsed_kind = kind.as_deref().map(brain::BlackboardKind::parse_loose);
+                    let entry = brain::post_blackboard(
+                        paths,
+                        brain::BlackboardPostRequest {
+                            scope,
+                            agent,
+                            kind: parsed_kind,
+                            title: raw_title.to_string(),
+                            content: raw_content.to_string(),
+                            tags: Vec::new(),
+                            ttl_minutes,
+                        },
+                    )?;
+                    if json {
+                        return print_json(&entry);
+                    }
+                    println!(
+                        "Posted blackboard entry {} [{}] (scope={}, agent={}, expires={}): {}",
+                        entry.id,
+                        entry.kind.as_str(),
+                        entry.scope,
+                        entry.agent,
+                        entry.expires_at,
+                        entry.title
+                    );
+                    Ok(())
+                }
+                "resolve" => {
+                    let Some(entry_id) = id.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                    else {
+                        bail!("--id is required for 'resolve' action");
+                    };
+                    let entry =
+                        brain::resolve_blackboard_entry(paths, entry_id, agent.as_deref(), None)?;
+                    if json {
+                        return print_json(&entry);
+                    }
+                    println!(
+                        "Resolved blackboard entry {} (scope={}, resolved_by={}): {}",
+                        entry.id,
+                        entry.scope,
+                        entry.resolved_by.as_deref().unwrap_or("unspecified"),
+                        entry.title
+                    );
+                    Ok(())
+                }
+                "prune" => {
+                    let pruned = brain::prune_expired_blackboard(paths)?;
+                    if json {
+                        return print_json(&json!({
+                            "action": "prune",
+                            "pruned": pruned,
+                        }));
+                    }
+                    println!("Pruned {pruned} expired blackboard entry(ies).");
+                    Ok(())
+                }
+                other => bail!(
+                    "unsupported blackboard action '{other}'; expected one of: list, post, resolve, prune"
+                ),
+            }
+        }
     }
 }
 
@@ -2330,6 +2611,34 @@ pub fn run_graph_command(paths: &StorePaths, cmd: GraphCommand) -> Result<()> {
                     );
                 }
             }
+            Ok(())
+        }
+        GraphCommand::Patch {
+            doc_ids,
+            removed_ids,
+            json,
+        } => {
+            let report = crate::graphrag::patch_graph_incremental(paths, &doc_ids, &removed_ids)?;
+            if json {
+                return print_json(&report);
+            }
+            println!(
+                "Knowledge graph patched in {} ms (fallback={}): docs_patched={}, docs_removed={}, entities=+{} ~{} -{} (total={}), edges=+{} -{} (total={}), claims=+{} -{}, communities={}",
+                report.elapsed_ms,
+                report.full_rebuild_fallback,
+                report.docs_patched,
+                report.docs_removed,
+                report.entities_added,
+                report.entities_updated,
+                report.entities_removed,
+                report.total_entities,
+                report.edges_added,
+                report.edges_removed,
+                report.total_edges,
+                report.claims_added,
+                report.claims_removed,
+                report.total_communities
+            );
             Ok(())
         }
     }
@@ -2920,6 +3229,33 @@ fn format_list_or_none(items: &[String]) -> String {
     }
 }
 
+fn print_watch_sync_report(
+    tick: Option<usize>,
+    cfg: &brain::WatchConfig,
+    report: &brain::WatchSyncReport,
+) {
+    let prefix = match tick {
+        Some(n) => format!("Watch tick #{n} complete"),
+        None => "Watch sync complete".to_string(),
+    };
+    println!(
+        "{prefix} in {} ms (ns={}, paths={}): added={}, modified={}, removed={}, unchanged={}, excluded={}, docs_updated={}, docs_removed={}, rag_chunks_synced={}, graph={} entities / {} edges",
+        report.elapsed_ms,
+        cfg.namespace,
+        cfg.paths.len(),
+        report.delta.added.len(),
+        report.delta.modified.len(),
+        report.delta.removed.len(),
+        report.delta.unchanged,
+        report.delta.excluded_skipped,
+        report.docs_updated,
+        report.docs_removed,
+        report.rag_chunks_synced,
+        report.graph_entities_total,
+        report.graph_edges_total,
+    );
+}
+
 fn one_line_snippet(text: &str, max_chars: usize) -> String {
     let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.chars().count() <= max_chars {
@@ -3255,6 +3591,7 @@ mod tests {
         )
         .unwrap();
 
+        brain::ingest_brain(&paths, &BrainIngestConfig::default()).unwrap();
         run_graph_command(&paths, GraphCommand::Build { json: false }).unwrap();
         run_graph_command(
             &paths,
@@ -6553,6 +6890,518 @@ mod tests {
             CorpusCommand::ImportOcr {
                 staging_dir: staging_str,
                 max_rows: 100,
+                json: true,
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn test_brain_watch_command_parse_and_execute() {
+        TestCli::command().debug_assert();
+
+        let parsed = TestCli::try_parse_from([
+            "panyaforge",
+            "brain",
+            "watch",
+            "--path",
+            "/tmp/vault-a",
+            "--path",
+            "/tmp/vault-b",
+            "--namespace",
+            "engineering",
+            "--once",
+            "--interval-secs",
+            "10",
+            "--max-ticks",
+            "1",
+            "--save",
+            "--json",
+        ])
+        .unwrap();
+        match parsed.cmd {
+            TestRoot::Brain {
+                cmd:
+                    BrainCommand::Watch {
+                        paths,
+                        namespace,
+                        once,
+                        interval_secs,
+                        max_ticks,
+                        save,
+                        json,
+                    },
+            } => {
+                assert_eq!(paths, vec!["/tmp/vault-a", "/tmp/vault-b"]);
+                assert_eq!(namespace, "engineering");
+                assert!(once);
+                assert_eq!(interval_secs, 10);
+                assert_eq!(max_ticks, Some(1));
+                assert!(save);
+                assert!(json);
+            }
+            other => panic!("unexpected parsed brain watch: {other:?}"),
+        }
+
+        let parsed_defaults =
+            TestCli::try_parse_from(["panyaforge", "brain", "watch"]).unwrap();
+        match parsed_defaults.cmd {
+            TestRoot::Brain {
+                cmd:
+                    BrainCommand::Watch {
+                        paths,
+                        namespace,
+                        once,
+                        interval_secs,
+                        max_ticks,
+                        save,
+                        json,
+                    },
+            } => {
+                assert!(paths.is_empty());
+                assert_eq!(namespace, "default");
+                assert!(!once);
+                assert_eq!(interval_secs, 5);
+                assert!(max_ticks.is_none());
+                assert!(!save);
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed brain watch defaults: {other:?}"),
+        }
+
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        let vault_dir = dir.path().join("vault");
+        fs::create_dir_all(&vault_dir).unwrap();
+        seed_note(
+            &vault_dir,
+            "watcher_note.md",
+            "# Live Watcher\n\nIncremental sync keeps Second Brain fresh.\n",
+        );
+
+        // Fresh store with no paths and no saved config errors cleanly
+        assert!(run_brain_command(
+            &paths,
+            BrainCommand::Watch {
+                paths: Vec::new(),
+                namespace: "default".to_string(),
+                once: true,
+                interval_secs: 5,
+                max_ticks: None,
+                save: false,
+                json: false,
+            },
+        )
+        .is_err());
+
+        // First run with explicit path + --save persists config and ingests the note
+        let vault_str = vault_dir.to_string_lossy().into_owned();
+        run_brain_command(
+            &paths,
+            BrainCommand::Watch {
+                paths: vec![vault_str.clone()],
+                namespace: "proj".to_string(),
+                once: true,
+                interval_secs: 10,
+                max_ticks: None,
+                save: true,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        assert!(brain::watch_config_path(&paths).is_file());
+        let saved = brain::load_watch_config(&paths).unwrap();
+        assert_eq!(saved.paths, vec![vault_str]);
+        assert_eq!(saved.namespace, "proj");
+        assert_eq!(saved.interval_secs, 10);
+        assert!(
+            !brain::load_documents(&paths).unwrap().is_empty(),
+            "expected watched note to be ingested into Second Brain documents"
+        );
+
+        // Subsequent run omitting --path uses saved watch config and succeeds in JSON mode
+        run_brain_command(
+            &paths,
+            BrainCommand::Watch {
+                paths: Vec::new(),
+                namespace: "default".to_string(),
+                once: false,
+                interval_secs: 5,
+                max_ticks: Some(1),
+                save: false,
+                json: true,
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn test_brain_blackboard_command_parse_and_execute() {
+        TestCli::command().debug_assert();
+
+        let parsed = TestCli::try_parse_from([
+            "panyaforge",
+            "brain",
+            "blackboard",
+            "--action",
+            "post",
+            "--scope",
+            "proj",
+            "--agent",
+            "codex",
+            "--kind",
+            "warning",
+            "--title",
+            "Migration lock",
+            "--content",
+            "Do not edit schema.sql until worker finishes.",
+            "--id",
+            "bb-123",
+            "--ttl-minutes",
+            "120",
+            "--include-resolved",
+            "--json",
+        ])
+        .unwrap();
+        match parsed.cmd {
+            TestRoot::Brain {
+                cmd:
+                    BrainCommand::Blackboard {
+                        action,
+                        scope,
+                        agent,
+                        kind,
+                        title,
+                        content,
+                        id,
+                        ttl_minutes,
+                        include_resolved,
+                        json,
+                    },
+            } => {
+                assert_eq!(action, "post");
+                assert_eq!(scope.as_deref(), Some("proj"));
+                assert_eq!(agent.as_deref(), Some("codex"));
+                assert_eq!(kind.as_deref(), Some("warning"));
+                assert_eq!(title.as_deref(), Some("Migration lock"));
+                assert_eq!(
+                    content.as_deref(),
+                    Some("Do not edit schema.sql until worker finishes.")
+                );
+                assert_eq!(id.as_deref(), Some("bb-123"));
+                assert_eq!(ttl_minutes, Some(120));
+                assert!(include_resolved);
+                assert!(json);
+            }
+            other => panic!("unexpected parsed brain blackboard: {other:?}"),
+        }
+
+        let parsed_defaults =
+            TestCli::try_parse_from(["panyaforge", "brain", "blackboard"]).unwrap();
+        match parsed_defaults.cmd {
+            TestRoot::Brain {
+                cmd:
+                    BrainCommand::Blackboard {
+                        action,
+                        scope,
+                        agent,
+                        kind,
+                        title,
+                        content,
+                        id,
+                        ttl_minutes,
+                        include_resolved,
+                        json,
+                    },
+            } => {
+                assert_eq!(action, "list");
+                assert!(scope.is_none());
+                assert!(agent.is_none());
+                assert!(kind.is_none());
+                assert!(title.is_none());
+                assert!(content.is_none());
+                assert!(id.is_none());
+                assert!(ttl_minutes.is_none());
+                assert!(!include_resolved);
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed brain blackboard defaults: {other:?}"),
+        }
+
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+
+        // Post entry
+        run_brain_command(
+            &paths,
+            BrainCommand::Blackboard {
+                action: "post".to_string(),
+                scope: Some("proj".to_string()),
+                agent: Some("codex".to_string()),
+                kind: Some("finding".to_string()),
+                title: Some("DB pooling".to_string()),
+                content: Some("Use max_connections=16".to_string()),
+                id: None,
+                ttl_minutes: Some(180),
+                include_resolved: false,
+                json: false,
+            },
+        )
+        .unwrap();
+
+        let listed = brain::list_blackboard(&paths, Some("proj"), false, 20).unwrap();
+        assert_eq!(listed.len(), 1);
+        let entry_id = listed[0].id.clone();
+        assert_eq!(listed[0].scope, "proj");
+        assert_eq!(listed[0].agent, "codex");
+        assert_eq!(listed[0].kind, brain::BlackboardKind::Finding);
+
+        // List (text and json)
+        run_brain_command(
+            &paths,
+            BrainCommand::Blackboard {
+                action: "list".to_string(),
+                scope: Some("proj".to_string()),
+                agent: None,
+                kind: None,
+                title: None,
+                content: None,
+                id: None,
+                ttl_minutes: None,
+                include_resolved: false,
+                json: false,
+            },
+        )
+        .unwrap();
+        run_brain_command(
+            &paths,
+            BrainCommand::Blackboard {
+                action: "list".to_string(),
+                scope: Some("proj".to_string()),
+                agent: None,
+                kind: None,
+                title: None,
+                content: None,
+                id: None,
+                ttl_minutes: None,
+                include_resolved: false,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        // Resolve entry
+        run_brain_command(
+            &paths,
+            BrainCommand::Blackboard {
+                action: "resolve".to_string(),
+                scope: None,
+                agent: Some("claude".to_string()),
+                kind: None,
+                title: None,
+                content: None,
+                id: Some(entry_id.clone()),
+                ttl_minutes: None,
+                include_resolved: false,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        assert!(brain::list_blackboard(&paths, Some("proj"), false, 20)
+            .unwrap()
+            .is_empty());
+        let with_resolved = brain::list_blackboard(&paths, Some("proj"), true, 20).unwrap();
+        assert_eq!(with_resolved.len(), 1);
+        assert_eq!(with_resolved[0].id, entry_id);
+        assert!(with_resolved[0].resolved);
+        assert_eq!(with_resolved[0].resolved_by.as_deref(), Some("claude"));
+
+        // Prune (text & json)
+        run_brain_command(
+            &paths,
+            BrainCommand::Blackboard {
+                action: "prune".to_string(),
+                scope: None,
+                agent: None,
+                kind: None,
+                title: None,
+                content: None,
+                id: None,
+                ttl_minutes: None,
+                include_resolved: false,
+                json: false,
+            },
+        )
+        .unwrap();
+        run_brain_command(
+            &paths,
+            BrainCommand::Blackboard {
+                action: "prune".to_string(),
+                scope: None,
+                agent: None,
+                kind: None,
+                title: None,
+                content: None,
+                id: None,
+                ttl_minutes: None,
+                include_resolved: false,
+                json: true,
+            },
+        )
+        .unwrap();
+
+        // Validation errors on missing args / unsupported action
+        assert!(run_brain_command(
+            &paths,
+            BrainCommand::Blackboard {
+                action: "post".to_string(),
+                scope: None,
+                agent: None,
+                kind: None,
+                title: None,
+                content: Some("missing title".to_string()),
+                id: None,
+                ttl_minutes: None,
+                include_resolved: false,
+                json: false,
+            },
+        )
+        .is_err());
+        assert!(run_brain_command(
+            &paths,
+            BrainCommand::Blackboard {
+                action: "resolve".to_string(),
+                scope: None,
+                agent: None,
+                kind: None,
+                title: None,
+                content: None,
+                id: None,
+                ttl_minutes: None,
+                include_resolved: false,
+                json: false,
+            },
+        )
+        .is_err());
+        assert!(run_brain_command(
+            &paths,
+            BrainCommand::Blackboard {
+                action: "invalid_action".to_string(),
+                scope: None,
+                agent: None,
+                kind: None,
+                title: None,
+                content: None,
+                id: None,
+                ttl_minutes: None,
+                include_resolved: false,
+                json: false,
+            },
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn test_graph_patch_command_parse_and_execute() {
+        TestCli::command().debug_assert();
+
+        let parsed = TestCli::try_parse_from([
+            "panyaforge",
+            "graph",
+            "patch",
+            "--doc",
+            "doc-1",
+            "--doc",
+            "doc-2",
+            "--removed",
+            "doc-old",
+            "--json",
+        ])
+        .unwrap();
+        match parsed.cmd {
+            TestRoot::Graph {
+                cmd:
+                    GraphCommand::Patch {
+                        doc_ids,
+                        removed_ids,
+                        json,
+                    },
+            } => {
+                assert_eq!(doc_ids, vec!["doc-1", "doc-2"]);
+                assert_eq!(removed_ids, vec!["doc-old"]);
+                assert!(json);
+            }
+            other => panic!("unexpected parsed graph patch: {other:?}"),
+        }
+
+        let parsed_defaults =
+            TestCli::try_parse_from(["panyaforge", "graph", "patch"]).unwrap();
+        match parsed_defaults.cmd {
+            TestRoot::Graph {
+                cmd:
+                    GraphCommand::Patch {
+                        doc_ids,
+                        removed_ids,
+                        json,
+                    },
+            } => {
+                assert!(doc_ids.is_empty());
+                assert!(removed_ids.is_empty());
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed graph patch defaults: {other:?}"),
+        }
+
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        brain::remember(
+            &paths,
+            RememberRequest {
+                content: "PanyaForge uses Rust and Tokio for GraphRAG.".to_string(),
+                title: Some("GraphRAG Stack".to_string()),
+                kind: Some(MemoryKind::ProjectFact),
+                namespace: Some("engineering".to_string()),
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+        brain::remember(
+            &paths,
+            RememberRequest {
+                content: "Legacy Python indexing script is deprecated.".to_string(),
+                title: Some("Legacy Indexer".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("engineering".to_string()),
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        brain::ingest_brain(&paths, &BrainIngestConfig::default()).unwrap();
+        run_graph_command(&paths, GraphCommand::Build { json: false }).unwrap();
+        let docs = brain::load_documents(&paths).unwrap();
+        assert!(docs.len() >= 2);
+        let changed_id = docs[0].id.clone();
+        let removed_id = docs[1].id.clone();
+
+        run_graph_command(
+            &paths,
+            GraphCommand::Patch {
+                doc_ids: vec![changed_id.clone()],
+                removed_ids: vec![removed_id],
+                json: false,
+            },
+        )
+        .unwrap();
+        assert!(graphrag::graph::load_graph(&paths).unwrap().is_some());
+
+        run_graph_command(
+            &paths,
+            GraphCommand::Patch {
+                doc_ids: vec![changed_id],
+                removed_ids: Vec::new(),
                 json: true,
             },
         )

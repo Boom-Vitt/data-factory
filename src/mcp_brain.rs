@@ -7,6 +7,9 @@
 //! token-budgeted context, traverse knowledge graphs, synthesize fine-tuning
 //! datasets, and run RAG/GraphRAG evaluations.
 
+use crate::brain::blackboard::{
+    BlackboardKind, BlackboardPostRequest, DEFAULT_TTL_MINUTES, MAX_TTL_MINUTES, MIN_TTL_MINUTES,
+};
 use crate::brain::start::BrainStartRequest;
 use crate::brain::tokens::{AuthContext, TokenPermission};
 use crate::brain::types::{
@@ -97,6 +100,20 @@ const DEFAULT_CATALOG_LIMIT: usize = 50;
 const MAX_CATALOG_LIMIT: usize = 200;
 const MAX_CATALOG_QUALITY: f64 = 100.0;
 
+const DEFAULT_BLACKBOARD_LIMIT: usize = 50;
+const MAX_BLACKBOARD_LIMIT: usize = 200;
+const MAX_BLACKBOARD_TAGS: usize = 32;
+const MAX_BLACKBOARD_TITLE_CHARS: usize = 240;
+const MAX_BLACKBOARD_CONTENT_BYTES: usize = 16 * 1024;
+const MAX_BLACKBOARD_SCOPE_CHARS: usize = 128;
+const MAX_BLACKBOARD_AGENT_CHARS: usize = 128;
+
+const MAX_WATCH_PATHS: usize = 64;
+const MAX_WATCH_PATH_BYTES: usize = 4_096;
+const MAX_WATCH_NAMESPACE_CHARS: usize = 128;
+
+const BLACKBOARD_KIND_ENUM: &[&str] = &["finding", "task_claim", "warning", "artifact", "question"];
+
 const MEMORY_KIND_ENUM: &[&str] = &[
     "semantic",
     "episodic",
@@ -121,9 +138,9 @@ const DOC_KIND_ENUM: &[&str] = &[
     "html_page",
 ];
 
-/// Returns JSON-Schema MCP tool definitions for all 32 Universal Second Brain,
-/// Hybrid RAG, GraphRAG, Unified Search, Governance, Corpus Factory, and
-/// Brain-to-Factory Bridge tools.
+/// Returns JSON-Schema MCP tool definitions for all 35 Universal Second Brain,
+/// Hybrid RAG, GraphRAG, Unified Search, Governance, Multi-Agent Blackboard,
+/// Live Vault Watcher, Corpus Factory, and Brain-to-Factory Bridge tools.
 pub fn brain_tool_definitions() -> Vec<Value> {
     vec![
         json!({
@@ -1266,6 +1283,124 @@ pub fn brain_tool_definitions() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "panyaforge_blackboard_post",
+            "description": "Post a temporary live finding, task claim, warning, artifact pointer, or question to the multi-agent shared working-memory blackboard so other connected AI agents (Claude, Codex, Cursor, Windsurf, Gemini CLI) coordinate without polluting long-term memories.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["title", "content"],
+                "properties": {
+                    "title": {
+                        "type": "string",
+                        "description": "Short summary title for the blackboard entry (max 240 chars; secrets are redacted automatically)"
+                    },
+                    "content": {
+                        "type": "string",
+                        "description": "Detailed finding, task claim, warning, artifact pointer, or question (max 16 KiB; secrets are redacted automatically)"
+                    },
+                    "scope": {
+                        "type": "string",
+                        "default": "default",
+                        "description": "Logical namespace / project scope (e.g. default, panyaforge, work)"
+                    },
+                    "agent": {
+                        "type": "string",
+                        "description": "Originating AI agent identifier (e.g. claude-code, codex, cursor, windsurf, gemini-cli)"
+                    },
+                    "kind": {
+                        "type": "string",
+                        "enum": BLACKBOARD_KIND_ENUM,
+                        "default": "finding",
+                        "description": "Entry category: finding, task_claim, warning, artifact, or question"
+                    },
+                    "tags": {
+                        "type": "array",
+                        "maxItems": MAX_BLACKBOARD_TAGS,
+                        "items": { "type": "string" },
+                        "description": "Optional list of tags for categorization and filtering (max 32 tags)"
+                    },
+                    "ttl_minutes": {
+                        "type": "integer",
+                        "minimum": MIN_TTL_MINUTES,
+                        "maximum": MAX_TTL_MINUTES,
+                        "default": DEFAULT_TTL_MINUTES,
+                        "description": "Optional lease time-to-live in minutes before automatic expiration (default 240; clamped to 1..=10080)"
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "panyaforge_blackboard_read",
+            "description": "Read active live entries (findings, claimed tasks, warnings, questions) from the multi-agent shared working-memory blackboard, optionally resolving an entry when resolve_id is passed.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scope": {
+                        "type": "string",
+                        "description": "Optional namespace / project scope filter"
+                    },
+                    "include_resolved": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "If true, include already-resolved blackboard entries"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": MAX_BLACKBOARD_LIMIT,
+                        "default": DEFAULT_BLACKBOARD_LIMIT,
+                        "description": "Maximum number of blackboard entries to return (clamped to 1..=200)"
+                    },
+                    "resolve_id": {
+                        "type": "string",
+                        "description": "Optional blackboard entry ID to mark as resolved (requires write permission)"
+                    },
+                    "resolved_by": {
+                        "type": "string",
+                        "description": "Optional agent identifier recorded as the resolver when resolve_id is passed"
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "panyaforge_brain_watch_sync",
+            "description": "Trigger an instant incremental live-vault delta scan across watched folders (or explicit paths), updating only modified/added/deleted documents in RAG and patching the Knowledge Graph incrementally in milliseconds without a full rebuild.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "paths": {
+                        "type": "array",
+                        "maxItems": MAX_WATCH_PATHS,
+                        "items": { "type": "string" },
+                        "description": "Optional explicit list of local directories or files to scan (defaults to saved watch_config.json paths; max 64 roots)"
+                    },
+                    "namespace": {
+                        "type": "string",
+                        "description": "Optional target namespace override for newly scanned documents (defaults to saved watch config or 'default')"
+                    },
+                    "redact_pii": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Redact secrets and scrub common PII during incremental sync (default true)"
+                    },
+                    "auto_patch_graph": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Incrementally patch the Knowledge Graph for changed/deleted documents (default true)"
+                    },
+                    "auto_patch_rag": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Incrementally update Hybrid RAG BM25 + vector indexes for changed/deleted chunks (default true)"
+                    },
+                    "save_config": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When true, persist the effective watch paths and options to watch_config.json (default false)"
+                    }
+                }
+            }
+        }),
     ]
 }
 
@@ -1279,6 +1414,7 @@ fn is_admin_only_tool(name: &str) -> bool {
             | "panyaforge_brain_backup"
             | "panyaforge_brain_ingest"
             | "panyaforge_brain_sync"
+            | "panyaforge_brain_watch_sync"
             | "panyaforge_graph_build"
             | "panyaforge_rag_index"
     )
@@ -1291,13 +1427,14 @@ fn is_mutating_brain_tool(name: &str) -> bool {
             | "panyaforge_brain_remember_batch"
             | "panyaforge_brain_update"
             | "panyaforge_brain_forget"
+            | "panyaforge_blackboard_post"
             | "panyaforge_bridge_export_dataset"
             | "panyaforge_bridge_export_mcp_sft"
     )
 }
 
-/// Dispatches an MCP `tools/call` invocation if `name` is one of the 32
-/// Second Brain / Hybrid RAG / GraphRAG / Governance / Corpus / Unified Search / Bridge tools,
+/// Dispatches an MCP `tools/call` invocation if `name` is one of the 35
+/// Second Brain / Hybrid RAG / GraphRAG / Governance / Blackboard / Watcher / Corpus / Unified Search / Bridge tools,
 /// running with unrestricted local open authorization.
 ///
 /// - Returns `None` when `name` is not handled by this module.
@@ -1312,12 +1449,13 @@ pub fn try_handle_brain_tool(
     try_handle_brain_tool_scoped(paths, name, args, &AuthContext::LocalOpen)
 }
 
-/// Auth-aware scoped MCP `tools/call` dispatcher for all 32 Second Brain,
-/// Hybrid RAG, GraphRAG, Governance, Corpus Factory, Unified Search, and Bridge tools.
+/// Auth-aware scoped MCP `tools/call` dispatcher for all 35 Second Brain,
+/// Hybrid RAG, GraphRAG, Governance, Blackboard, Live Vault Watcher,
+/// Corpus Factory, Unified Search, and Bridge tools.
 ///
 /// Enforces fail-closed guest token rules when `auth` is [`AuthContext::Guest`]:
 /// - Rejects admin-only tools (`token_manage`, `exclude`, `learn`, `review`, `backup`,
-///   `ingest`, `sync`, `graph_build`, `rag_index`).
+///   `ingest`, `sync`, `watch_sync`, `graph_build`, `rag_index`).
 /// - Rejects mutating tools for read-only guests (`!auth.can_write()`).
 /// - Validates target namespaces on write operations and narrows all read operations
 ///   strictly to `auth.allowed_scopes()`.
@@ -1373,6 +1511,9 @@ pub fn try_handle_brain_tool_scoped(
         "panyaforge_token_manage" => handle_token_manage(paths, args),
         "panyaforge_corpus_catalog" => handle_corpus_catalog(args),
         "panyaforge_corpus_license_check" => handle_corpus_license_check(args),
+        "panyaforge_blackboard_post" => handle_blackboard_post(paths, args, auth),
+        "panyaforge_blackboard_read" => handle_blackboard_read(paths, args, auth),
+        "panyaforge_brain_watch_sync" => handle_brain_watch_sync(paths, args),
         _ => return None,
     };
 
@@ -3151,6 +3292,205 @@ fn handle_corpus_license_check(args: &Map<String, Value>) -> Result<Value, Strin
 }
 
 // ============================================================================
+// Phase 25 Tool Handlers (Multi-Agent Blackboard & Live Vault Watch Sync)
+// ============================================================================
+
+fn handle_blackboard_post(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<Value, String> {
+    let title = require_non_empty_string(args, "title")?;
+    if title.chars().count() > MAX_BLACKBOARD_TITLE_CHARS {
+        return Err(format!(
+            "argument 'title' exceeds maximum length of {MAX_BLACKBOARD_TITLE_CHARS} characters"
+        ));
+    }
+    let content = require_non_empty_string(args, "content")?;
+    if content.len() > MAX_BLACKBOARD_CONTENT_BYTES {
+        return Err(format!(
+            "argument 'content' exceeds maximum size of {MAX_BLACKBOARD_CONTENT_BYTES} bytes"
+        ));
+    }
+    let scope = optional_string(args, "scope")?.map(str::to_string);
+    if scope
+        .as_deref()
+        .is_some_and(|s| s.chars().count() > MAX_BLACKBOARD_SCOPE_CHARS)
+    {
+        return Err(format!(
+            "argument 'scope' exceeds maximum length of {MAX_BLACKBOARD_SCOPE_CHARS} characters"
+        ));
+    }
+    let agent = optional_string(args, "agent")?.map(str::to_string);
+    if agent
+        .as_deref()
+        .is_some_and(|a| a.chars().count() > MAX_BLACKBOARD_AGENT_CHARS)
+    {
+        return Err(format!(
+            "argument 'agent' exceeds maximum length of {MAX_BLACKBOARD_AGENT_CHARS} characters"
+        ));
+    }
+    let kind = match optional_string(args, "kind")? {
+        Some(raw) => Some(parse_blackboard_kind(raw)?),
+        None => None,
+    };
+    let tags = optional_string_vec_capped(args, "tags", MAX_BLACKBOARD_TAGS)?;
+    let ttl_minutes = optional_positive_u32_clamped(args, "ttl_minutes", MAX_TTL_MINUTES)?;
+
+    if matches!(auth, AuthContext::Guest { .. }) {
+        let target_scope = scope.as_deref().unwrap_or("default");
+        if !auth.can_access_scope(target_scope) {
+            return Err(format!(
+                "forbidden: scope '{}' is outside allowed token scopes",
+                crate::redact::redact(target_scope)
+            ));
+        }
+    }
+
+    let req = BlackboardPostRequest {
+        scope,
+        agent,
+        kind,
+        title: title.to_string(),
+        content: content.to_string(),
+        tags,
+        ttl_minutes,
+    };
+
+    let entry = crate::brain::post_blackboard(paths, req)
+        .map_err(|e| format!("blackboard post failed: {e}"))?;
+
+    tool_structured_result(json!({
+        "posted": true,
+        "entry": entry,
+    }))
+}
+
+fn handle_blackboard_read(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<Value, String> {
+    let scope = optional_string(args, "scope")?;
+    if scope.is_some_and(|s| s.chars().count() > MAX_BLACKBOARD_SCOPE_CHARS) {
+        return Err(format!(
+            "argument 'scope' exceeds maximum length of {MAX_BLACKBOARD_SCOPE_CHARS} characters"
+        ));
+    }
+    let include_resolved = optional_bool(args, "include_resolved", false)?;
+    let limit = optional_usize_clamped(
+        args,
+        "limit",
+        DEFAULT_BLACKBOARD_LIMIT,
+        1,
+        MAX_BLACKBOARD_LIMIT,
+    )?;
+    let resolve_id = optional_string(args, "resolve_id")?;
+    if resolve_id.is_some_and(|id| id.chars().count() > MAX_BLACKBOARD_SCOPE_CHARS) {
+        return Err(format!(
+            "argument 'resolve_id' exceeds maximum length of {MAX_BLACKBOARD_SCOPE_CHARS} characters"
+        ));
+    }
+    let resolved_by = optional_string(args, "resolved_by")?;
+    if resolved_by.is_some_and(|a| a.chars().count() > MAX_BLACKBOARD_AGENT_CHARS) {
+        return Err(format!(
+            "argument 'resolved_by' exceeds maximum length of {MAX_BLACKBOARD_AGENT_CHARS} characters"
+        ));
+    }
+
+    if resolve_id.is_some() && !auth.can_write() {
+        return Err("forbidden: read-only guest token cannot modify brain data".to_string());
+    }
+    if let Some(allowed) = auth.allowed_scopes() {
+        crate::brain::tokens::narrow_scopes(scope, Some(allowed))
+            .map_err(|e| format!("blackboard read failed: {e}"))?;
+    }
+
+    let resolved_entry = if let Some(target_id) = resolve_id {
+        let resolved = crate::brain::resolve_blackboard_entry(
+            paths,
+            target_id,
+            resolved_by,
+            auth.allowed_scopes(),
+        )
+        .map_err(|e| format!("blackboard resolve failed: {e}"))?;
+        Some(resolved)
+    } else {
+        None
+    };
+
+    let entries = crate::brain::list_blackboard_scoped(
+        paths,
+        scope,
+        include_resolved,
+        limit,
+        auth.allowed_scopes(),
+    )
+    .map_err(|e| format!("blackboard read failed: {e}"))?;
+
+    tool_structured_result(json!({
+        "scope": scope,
+        "include_resolved": include_resolved,
+        "limit": limit,
+        "count": entries.len(),
+        "entries": entries,
+        "resolved_entry": resolved_entry,
+    }))
+}
+
+fn handle_brain_watch_sync(paths: &StorePaths, args: &Map<String, Value>) -> Result<Value, String> {
+    let explicit_paths = match args.get("paths") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(_)) => {
+            let parsed = optional_string_vec_capped(args, "paths", MAX_WATCH_PATHS)?;
+            for (idx, p) in parsed.iter().enumerate() {
+                if p.len() > MAX_WATCH_PATH_BYTES {
+                    return Err(format!(
+                        "argument 'paths[{idx}]' exceeds maximum length of {MAX_WATCH_PATH_BYTES} bytes"
+                    ));
+                }
+            }
+            Some(parsed)
+        }
+        Some(_) => return Err("argument 'paths' must be an array of strings".to_string()),
+    };
+
+    let namespace = optional_string(args, "namespace")?;
+    if namespace.is_some_and(|ns| ns.chars().count() > MAX_WATCH_NAMESPACE_CHARS) {
+        return Err(format!(
+            "argument 'namespace' exceeds maximum length of {MAX_WATCH_NAMESPACE_CHARS} characters"
+        ));
+    }
+
+    let mut cfg = crate::brain::load_watch_config(paths)
+        .map_err(|e| format!("failed to load watch config: {e}"))?;
+    if let Some(watch_paths) = explicit_paths {
+        cfg.paths = watch_paths;
+    }
+    if let Some(ns) = namespace {
+        cfg.namespace = ns.to_string();
+    }
+    cfg.redact_pii = optional_bool(args, "redact_pii", cfg.redact_pii)?;
+    cfg.auto_patch_graph = optional_bool(args, "auto_patch_graph", cfg.auto_patch_graph)?;
+    cfg.auto_patch_rag = optional_bool(args, "auto_patch_rag", cfg.auto_patch_rag)?;
+    let save_config = optional_bool(args, "save_config", false)?;
+
+    let report = crate::brain::sync_watched_paths_once(paths, &cfg)
+        .map_err(|e| format!("brain watch sync failed: {e}"))?;
+
+    if save_config {
+        crate::brain::save_watch_config(paths, &cfg)
+            .map_err(|e| format!("failed to save watch config: {e}"))?;
+    }
+
+    tool_structured_result(json!({
+        "saved_config": save_config,
+        "config": cfg,
+        "report": report,
+    }))
+}
+
+// ============================================================================
 // Context Packing & Redaction Helpers
 // ============================================================================
 
@@ -3751,6 +4091,25 @@ fn parse_license_target_use(raw: &str) -> Result<&'static str, String> {
     }
 }
 
+fn parse_blackboard_kind(raw: &str) -> Result<BlackboardKind, String> {
+    match raw
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['-', ' '], "_")
+        .as_str()
+    {
+        "finding" => Ok(BlackboardKind::Finding),
+        "task_claim" | "task" | "claim" => Ok(BlackboardKind::TaskClaim),
+        "warning" | "warn" => Ok(BlackboardKind::Warning),
+        "artifact" => Ok(BlackboardKind::Artifact),
+        "question" => Ok(BlackboardKind::Question),
+        _ => Err(format!(
+            "unknown blackboard kind '{}'; valid values: finding, task_claim, warning, artifact, question",
+            crate::redact::redact(raw.trim())
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3840,7 +4199,7 @@ mod tests {
     #[test]
     fn test_brain_tool_definitions_count_uniqueness_and_schema_validity() {
         let defs = brain_tool_definitions();
-        assert_eq!(defs.len(), 32, "expected exactly 32 brain MCP tools");
+        assert_eq!(defs.len(), 35, "expected exactly 35 brain MCP tools");
 
         let expected: HashSet<&str> = [
             "panyaforge_brain_remember",
@@ -3875,6 +4234,9 @@ mod tests {
             "panyaforge_token_manage",
             "panyaforge_corpus_catalog",
             "panyaforge_corpus_license_check",
+            "panyaforge_blackboard_post",
+            "panyaforge_blackboard_read",
+            "panyaforge_brain_watch_sync",
         ]
         .into_iter()
         .collect();
@@ -7078,5 +7440,359 @@ mod tests {
             assert!(!err.contains(sk_secret), "tool '{tool}' leaked secret: {err}");
             assert!(err.contains("[REDACTED]"), "tool '{tool}' missing [REDACTED]: {err}");
         }
+    }
+
+    #[test]
+    fn test_phase25_blackboard_mcp_tools_and_guest_scoping() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        // 1. Local admin posts scoped entries (with secret redaction check).
+        let fake_secret = "sk-proj-Phase25BlackboardSecret1234567890abcdef";
+        let work_post = call_ok(
+            &paths,
+            "panyaforge_blackboard_post",
+            json!({
+                "title": "Claimed MCP wiring task",
+                "content": format!("Working on Phase 25; never commit {fake_secret}"),
+                "scope": "work",
+                "agent": "claude-code",
+                "kind": "task_claim",
+                "tags": ["phase25", "mcp"],
+                "ttl_minutes": 60
+            }),
+        );
+        assert_eq!(work_post["structuredContent"]["posted"], true);
+        let work_id = work_post["structuredContent"]["entry"]["id"]
+            .as_str()
+            .expect("blackboard post must return entry id")
+            .to_string();
+        assert_eq!(
+            work_post["structuredContent"]["entry"]["kind"],
+            "task_claim"
+        );
+        let work_text = work_post["content"][0]["text"].as_str().unwrap();
+        assert!(!work_text.contains(fake_secret));
+        assert!(work_text.contains("[REDACTED]"));
+
+        let personal_post = call_ok(
+            &paths,
+            "panyaforge_blackboard_post",
+            json!({
+                "title": "Private personal reminder",
+                "content": "SecretPersonalBlackboardPayload",
+                "scope": "personal",
+                "agent": "codex",
+                "kind": "warning"
+            }),
+        );
+        let personal_id = personal_post["structuredContent"]["entry"]["id"]
+            .as_str()
+            .expect("personal blackboard post must return entry id")
+            .to_string();
+
+        // 2. Validation, NUL byte, length, TTL, and error redaction checks.
+        for (tool, args) in [
+            ("panyaforge_blackboard_post", json!({ "content": "missing title" })),
+            ("panyaforge_blackboard_post", json!({ "title": "t", "content": "   " })),
+            (
+                "panyaforge_blackboard_post",
+                json!({ "title": "bad\0title", "content": "ok" }),
+            ),
+            (
+                "panyaforge_blackboard_post",
+                json!({ "title": "ok", "content": "bad\0content" }),
+            ),
+            (
+                "panyaforge_blackboard_post",
+                json!({ "title": "ok", "content": "ok", "scope": "bad\0scope" }),
+            ),
+            (
+                "panyaforge_blackboard_read",
+                json!({ "resolve_id": "bb\0bad" }),
+            ),
+        ] {
+            let err = call_err(&paths, tool, args);
+            assert!(!err.is_empty(), "expected validation error for {tool}");
+        }
+
+        let overlong_title = "a".repeat(MAX_BLACKBOARD_TITLE_CHARS + 1);
+        assert!(call_err(
+            &paths,
+            "panyaforge_blackboard_post",
+            json!({ "title": overlong_title, "content": "ok" }),
+        )
+        .contains("maximum length"));
+
+        assert!(call_err(
+            &paths,
+            "panyaforge_blackboard_post",
+            json!({ "title": "ok", "content": "ok", "ttl_minutes": 0 }),
+        )
+        .contains("at least 1"));
+
+        let kind_err = call_err(
+            &paths,
+            "panyaforge_blackboard_post",
+            json!({ "title": "ok", "content": "ok", "kind": fake_secret }),
+        );
+        assert!(!kind_err.contains(fake_secret));
+        assert!(kind_err.contains("[REDACTED]"));
+
+        // 3. Local read sees both active entries.
+        let local_read = call_ok(&paths, "panyaforge_blackboard_read", json!({}));
+        assert_eq!(local_read["structuredContent"]["count"], 2);
+        assert!(local_read["structuredContent"]["resolved_entry"].is_null());
+
+        // 4. Scoped guest enforcement (ReadOnly & ReadWrite on ["work"]).
+        let guest_ro = AuthContext::Guest {
+            token_id: "tok-bb-ro".to_string(),
+            label: "work-ro".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_rw = AuthContext::Guest {
+            token_id: "tok-bb-rw".to_string(),
+            label: "work-rw".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadWrite,
+        };
+
+        // ReadOnly guest cannot post or resolve.
+        assert_eq!(
+            call_scoped_err(
+                &paths,
+                "panyaforge_blackboard_post",
+                json!({ "title": "blocked", "content": "nope", "scope": "work" }),
+                &guest_ro,
+            ),
+            "forbidden: read-only guest token cannot modify brain data"
+        );
+        assert_eq!(
+            call_scoped_err(
+                &paths,
+                "panyaforge_blackboard_read",
+                json!({ "resolve_id": &work_id, "resolved_by": "guest" }),
+                &guest_ro,
+            ),
+            "forbidden: read-only guest token cannot modify brain data"
+        );
+
+        // ReadOnly guest read sees ONLY "work", never leaks "personal".
+        let ro_read = call_scoped_ok(&paths, "panyaforge_blackboard_read", json!({}), &guest_ro);
+        assert_eq!(ro_read["structuredContent"]["count"], 1);
+        let ro_text = ro_read["content"][0]["text"].as_str().unwrap();
+        assert!(!ro_text.contains("SecretPersonalBlackboardPayload"));
+
+        let cross_scope_err = call_scoped_err(
+            &paths,
+            "panyaforge_blackboard_read",
+            json!({ "scope": "personal" }),
+            &guest_ro,
+        );
+        assert!(
+            cross_scope_err.contains("not permitted")
+                || cross_scope_err.contains("outside allowed scopes")
+                || cross_scope_err.contains("forbidden"),
+            "unexpected cross-scope error: {cross_scope_err}"
+        );
+
+        // ReadWrite guest cannot post to default (unpermitted) or personal scopes.
+        assert!(call_scoped_err(
+            &paths,
+            "panyaforge_blackboard_post",
+            json!({ "title": "default scope", "content": "blocked" }),
+            &guest_rw,
+        )
+        .contains("forbidden"));
+        assert!(call_scoped_err(
+            &paths,
+            "panyaforge_blackboard_post",
+            json!({ "title": "cross scope", "content": "blocked", "scope": "personal" }),
+            &guest_rw,
+        )
+        .contains("forbidden"));
+
+        // ReadWrite guest can post inside "work".
+        let rw_post = call_scoped_ok(
+            &paths,
+            "panyaforge_blackboard_post",
+            json!({
+                "title": "Follow-up finding",
+                "content": "Verified blackboard scope isolation",
+                "scope": "work",
+                "agent": "cursor",
+                "kind": "finding",
+                "ttl_minutes": 99_999
+            }),
+            &guest_rw,
+        );
+        assert_eq!(rw_post["structuredContent"]["posted"], true);
+
+        // ReadWrite guest cannot resolve an entry belonging to "personal".
+        assert!(call_scoped_err(
+            &paths,
+            "panyaforge_blackboard_read",
+            json!({ "resolve_id": &personal_id, "resolved_by": "cursor" }),
+            &guest_rw,
+        )
+        .contains("forbidden"));
+
+        // ReadWrite guest can resolve an entry belonging to "work".
+        let resolved = call_scoped_ok(
+            &paths,
+            "panyaforge_blackboard_read",
+            json!({
+                "scope": "work",
+                "resolve_id": &work_id,
+                "resolved_by": "codex"
+            }),
+            &guest_rw,
+        );
+        assert_eq!(
+            resolved["structuredContent"]["resolved_entry"]["id"],
+            work_id
+        );
+        assert_eq!(
+            resolved["structuredContent"]["resolved_entry"]["resolved"],
+            true
+        );
+        assert_eq!(
+            resolved["structuredContent"]["resolved_entry"]["resolved_by"],
+            "codex"
+        );
+        // Active unresolved list now has only the follow-up entry (1), while include_resolved shows both (2).
+        assert_eq!(resolved["structuredContent"]["count"], 1);
+        let with_resolved = call_scoped_ok(
+            &paths,
+            "panyaforge_blackboard_read",
+            json!({ "scope": "work", "include_resolved": true }),
+            &guest_rw,
+        );
+        assert_eq!(with_resolved["structuredContent"]["count"], 2);
+    }
+
+    #[test]
+    fn test_phase25_watch_sync_mcp_tool_and_guest_rejection() {
+        let dir = tempdir().unwrap();
+        let store_root = dir.path().join("store");
+        let vault_dir = dir.path().join("live_vault");
+        fs::create_dir_all(&vault_dir).unwrap();
+
+        let note_path = vault_dir.join("architecture.md");
+        fs::write(
+            &note_path,
+            "# Live Vault Sync\n\nPanyaForge incrementally patches Hybrid RAG and GraphRAG.\n",
+        )
+        .unwrap();
+
+        let paths = StorePaths::from_root(store_root);
+
+        // 1. Both ReadOnly and ReadWrite guests are strictly rejected (admin-only tool).
+        let guest_ro = AuthContext::Guest {
+            token_id: "tok-ws-ro".to_string(),
+            label: "vault-ro".to_string(),
+            scopes: vec!["live-vault".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_rw = AuthContext::Guest {
+            token_id: "tok-ws-rw".to_string(),
+            label: "vault-rw".to_string(),
+            scopes: vec!["live-vault".to_string()],
+            permission: TokenPermission::ReadWrite,
+        };
+        for guest in [&guest_ro, &guest_rw] {
+            let err = call_scoped_err(
+                &paths,
+                "panyaforge_brain_watch_sync",
+                json!({ "paths": [vault_dir.to_string_lossy()] }),
+                guest,
+            );
+            assert_eq!(
+                err,
+                "forbidden: admin-only tool cannot be called with a guest token"
+            );
+        }
+
+        // 2. NUL byte and type validation.
+        assert!(call_err(
+            &paths,
+            "panyaforge_brain_watch_sync",
+            json!({ "paths": ["/tmp/bad\0vault"] }),
+        )
+        .contains("NUL"));
+        assert!(call_err(
+            &paths,
+            "panyaforge_brain_watch_sync",
+            json!({ "namespace": "bad\0ns" }),
+        )
+        .contains("NUL"));
+
+        // 3. Initial local incremental sync with save_config = true persists watch_config.json.
+        let vault_str = vault_dir.to_string_lossy().to_string();
+        let first = call_ok(
+            &paths,
+            "panyaforge_brain_watch_sync",
+            json!({
+                "paths": [&vault_str],
+                "namespace": "live-vault",
+                "redact_pii": true,
+                "auto_patch_graph": true,
+                "auto_patch_rag": true,
+                "save_config": true
+            }),
+        );
+        assert_eq!(first["structuredContent"]["saved_config"], true);
+        assert_eq!(
+            first["structuredContent"]["report"]["delta"]["added"]
+                .as_array()
+                .map_or(0, Vec::len),
+            1
+        );
+        assert!(
+            first["structuredContent"]["report"]["docs_updated"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 1
+        );
+
+        let saved_cfg = crate::brain::load_watch_config(&paths).unwrap();
+        assert_eq!(saved_cfg.namespace, "live-vault");
+        assert_eq!(saved_cfg.paths, vec![vault_str]);
+
+        // 4. Subsequent sync with {} reuses saved watch_config.json and reports 0 changes.
+        let second = call_ok(&paths, "panyaforge_brain_watch_sync", json!({}));
+        assert_eq!(second["structuredContent"]["saved_config"], false);
+        assert_eq!(second["structuredContent"]["report"]["docs_updated"], 0);
+        assert_eq!(second["structuredContent"]["report"]["docs_removed"], 0);
+        assert_eq!(
+            second["structuredContent"]["report"]["delta"]["unchanged"],
+            1
+        );
+
+        // 5. Modifying the note triggers an incremental delta patch.
+        fs::write(
+            &note_path,
+            "# Live Vault Sync\n\n\
+             PanyaForge incrementally patches Hybrid RAG and GraphRAG.\n\n\
+             ## Incremental Delta Update\n\
+             Added BlackboardEntry coordination across Claude Code, Codex, and Cursor.\n",
+        )
+        .unwrap();
+
+        let third = call_ok(&paths, "panyaforge_brain_watch_sync", json!({}));
+        assert_eq!(
+            third["structuredContent"]["report"]["delta"]["modified"]
+                .as_array()
+                .map_or(0, Vec::len),
+            1
+        );
+        assert_eq!(third["structuredContent"]["report"]["docs_updated"], 1);
+        assert!(
+            third["structuredContent"]["report"]["rag_chunks_synced"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 1
+        );
     }
 }

@@ -19,7 +19,7 @@ use anyhow::{Context, Result};
 use bm25::Bm25Index;
 use chrono::Utc;
 pub use retriever::QueryIntent;
-use std::collections::{hash_map::Entry, HashMap};
+use std::collections::{hash_map::Entry, HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -391,6 +391,52 @@ pub fn upsert_chunks_into_indexes(
             persist_indexes_and_stats(paths, &bm25, &vector, started)
         }
     }
+}
+
+/// Incrementally updates persisted BM25F and local vector indexes for removed and
+/// newly added/modified chunks without re-indexing untouched chunks, and atomically
+/// updates `rag/stats.json`.
+///
+/// Falls back to a full local re-index if either persisted index is missing.
+pub fn sync_doc_chunks_incremental(
+    paths: &StorePaths,
+    removed_chunk_ids: &[String],
+    added_chunks: &[BrainChunk],
+) -> Result<RagIndexStats> {
+    if removed_chunk_ids.is_empty() && added_chunks.is_empty() {
+        return Ok(load_stats(paths).unwrap_or_default());
+    }
+
+    let started = Instant::now();
+    let (Some(mut bm25), Some(mut vectors)) = (Bm25Index::load(paths)?, VectorIndex::load(paths)?)
+    else {
+        return index_brain(paths);
+    };
+
+    let removed_set: HashSet<String> = removed_chunk_ids.iter().cloned().collect();
+    bm25.upsert_chunks(&removed_set, added_chunks);
+    vectors.upsert_local_chunks(&removed_set, added_chunks);
+
+    bm25.save(paths)?;
+    vectors.save(paths)?;
+
+    let stats = RagIndexStats {
+        chunks_indexed: bm25.chunk_ids.len(),
+        vocab_size: bm25.postings.len(),
+        avg_doc_len: bm25.avg_doc_len,
+        embedding_dim: vectors.dim(),
+        embedding_provider: vectors.provider().to_string(),
+        indexed_at: Utc::now().to_rfc3339(),
+        elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+    };
+
+    let stats_path = rag_stats_path(paths);
+    let stats_bytes =
+        serde_json::to_vec_pretty(&stats).context("failed to serialize RAG index stats")?;
+    atomic_write(&stats_path, &stats_bytes)
+        .with_context(|| format!("failed to persist RAG stats to {}", stats_path.display()))?;
+
+    Ok(stats)
 }
 
 fn merge_chunks_for_rebuild(
@@ -1986,5 +2032,249 @@ mod tests {
             similar_chunks_scoped(&paths, "gamma-1", 5, -1.0, Some(gamma_scopes.as_slice()))
                 .unwrap();
         assert!(gamma_hits.is_empty());
+    }
+
+    #[test]
+    fn test_sync_doc_chunks_incremental_add_modify_remove_without_full_reindex() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        let c1 = sample_chunk(
+            "c1",
+            "Alpha Storage Engine",
+            "atomic write persistence for second brain",
+            &["rust"],
+        );
+        let c2 = sample_chunk(
+            "c2",
+            "Legacy Protocol Notes",
+            "obsoletequantum legacy token scheduled for removal",
+            &["legacy"],
+        );
+        let c3 = sample_chunk(
+            "c3",
+            "Mutable Architecture Doc",
+            "originalamber version one implementation details",
+            &["arch"],
+        );
+        // Indexed on disk only (absent from chunks.jsonl) and paired with a custom 128-dim
+        // vector index so we can prove sync_doc_chunks_incremental mutates persisted indexes
+        // in place instead of triggering a full 256-dim re-index via index_brain.
+        let sentinel = sample_chunk(
+            "sentinel",
+            "Preexisting Indexed Sentinel",
+            "sentinelonlymarker untouched across incremental sync",
+            &["sentinel"],
+        );
+
+        let initial_indexed = [c1.clone(), c2, c3, sentinel];
+        Bm25Index::build(&initial_indexed).save(&paths).unwrap();
+        VectorIndex::build_local(&initial_indexed, 128)
+            .save(&paths)
+            .unwrap();
+
+        let c3_updated = sample_chunk(
+            "c3",
+            "Mutable Architecture Doc",
+            "refreshedcobalt version two incremental implementation",
+            &["arch"],
+        );
+        let c4 = sample_chunk(
+            "c4",
+            "Brand New Incremental Doc",
+            "brandnewquartz incremental sync target chunk",
+            &["rag"],
+        );
+
+        write_chunks(&paths, &[c1, c3_updated.clone(), c4.clone()]);
+
+        let removed = ["c2".to_string(), "c3".to_string()];
+        let added = [c3_updated, c4];
+        let stats = sync_doc_chunks_incremental(&paths, &removed, &added).unwrap();
+
+        let bm25 = Bm25Index::load(&paths)
+            .unwrap()
+            .expect("bm25 index should persist");
+        let vectors = VectorIndex::load(&paths)
+            .unwrap()
+            .expect("vector index should persist");
+
+        assert_eq!(stats.chunks_indexed, 4);
+        assert_eq!(stats.vocab_size, bm25.postings.len());
+        assert!((stats.avg_doc_len - bm25.avg_doc_len).abs() < 1e-12);
+        assert_eq!(stats.embedding_dim, 128);
+        assert_eq!(stats.embedding_provider, "local_hash");
+        assert!(!stats.indexed_at.is_empty());
+
+        let persisted_stats = load_stats(&paths).expect("stats.json should be persisted");
+        assert_eq!(persisted_stats.chunks_indexed, 4);
+        assert_eq!(persisted_stats.vocab_size, stats.vocab_size);
+        assert_eq!(persisted_stats.embedding_dim, 128);
+        assert_eq!(persisted_stats.embedding_provider, "local_hash");
+
+        // Untouched sentinel remains intact in both indexes (no full re-index).
+        assert_eq!(bm25.doc_count(), 4);
+        assert_eq!(vectors.len(), 4);
+        assert_eq!(bm25.search("sentinelonlymarker", 5).len(), 1);
+        assert!(vectors.vector_for("sentinel").is_some());
+
+        // Removed chunk c2 is absent from both indexes; modified c3 and added c4 are present.
+        assert!(bm25.search("obsoletequantum", 5).is_empty());
+        assert!(vectors.vector_for("c2").is_none());
+        assert!(bm25.search("originalamber", 5).is_empty());
+        assert_eq!(bm25.search("refreshedcobalt", 5).len(), 1);
+        assert!(vectors.vector_for("c3").is_some());
+        assert_eq!(bm25.search("brandnewquartz", 5).len(), 1);
+        assert!(vectors.vector_for("c4").is_some());
+
+        // End-to-end retrieval hits reflect added, modified, untouched, and removed chunks.
+        let added_resp = query_rag(
+            &paths,
+            &RagQueryRequest {
+                query: "brandnewquartz incremental".to_string(),
+                mode: RetrievalMode::Hybrid,
+                top_k: 3,
+                ..RagQueryRequest::default()
+            },
+        )
+        .unwrap();
+        assert!(!added_resp.hits.is_empty());
+        assert_eq!(added_resp.hits[0].chunk.id, "c4");
+
+        let modified_resp = query_rag(
+            &paths,
+            &RagQueryRequest {
+                query: "refreshedcobalt".to_string(),
+                mode: RetrievalMode::Hybrid,
+                top_k: 3,
+                ..RagQueryRequest::default()
+            },
+        )
+        .unwrap();
+        assert!(!modified_resp.hits.is_empty());
+        assert_eq!(modified_resp.hits[0].chunk.id, "c3");
+
+        let untouched_resp = query_rag(
+            &paths,
+            &RagQueryRequest {
+                query: "atomic write persistence".to_string(),
+                mode: RetrievalMode::Hybrid,
+                top_k: 3,
+                ..RagQueryRequest::default()
+            },
+        )
+        .unwrap();
+        assert!(!untouched_resp.hits.is_empty());
+        assert_eq!(untouched_resp.hits[0].chunk.id, "c1");
+
+        let removed_resp = query_rag(
+            &paths,
+            &RagQueryRequest {
+                query: "obsoletequantum".to_string(),
+                mode: RetrievalMode::Bm25,
+                top_k: 3,
+                ..RagQueryRequest::default()
+            },
+        )
+        .unwrap();
+        assert!(removed_resp.hits.is_empty());
+
+        let stale_resp = query_rag(
+            &paths,
+            &RagQueryRequest {
+                query: "originalamber".to_string(),
+                mode: RetrievalMode::Bm25,
+                top_k: 3,
+                ..RagQueryRequest::default()
+            },
+        )
+        .unwrap();
+        assert!(stale_resp.hits.is_empty());
+    }
+
+    #[test]
+    fn test_sync_doc_chunks_incremental_noop_and_missing_index_fallback() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        // 1. Empty delta on an uninitialized store returns default stats and writes nothing.
+        let empty_stats = sync_doc_chunks_incremental(&paths, &[], &[]).unwrap();
+        assert_eq!(empty_stats.chunks_indexed, 0);
+        assert_eq!(empty_stats.vocab_size, 0);
+        assert!(!bm25::bm25_index_path(&paths).exists());
+        assert!(!vector::vector_index_path(&paths).exists());
+        assert!(!rag_stats_path(&paths).exists());
+
+        // 2. Missing both persisted indexes delegates cleanly to full index_brain(paths).
+        let c1 = sample_chunk(
+            "c1",
+            "Fallback Core",
+            "initialpersistedtoken indexed via fallback rebuild",
+            &["core"],
+        );
+        let c2 = sample_chunk(
+            "c2",
+            "Fallback Added",
+            "secondfallbacktoken newly ingested document chunk",
+            &["added"],
+        );
+        write_chunks(&paths, &[c1.clone(), c2.clone()]);
+
+        let rebuilt_stats =
+            sync_doc_chunks_incremental(&paths, &[], std::slice::from_ref(&c2)).unwrap();
+        assert!(bm25::bm25_index_path(&paths).is_file());
+        assert!(vector::vector_index_path(&paths).is_file());
+        assert!(rag_stats_path(&paths).is_file());
+        assert_eq!(rebuilt_stats.chunks_indexed, 2);
+        assert_eq!(rebuilt_stats.embedding_dim, DEFAULT_LOCAL_EMBEDDING_DIM);
+        assert_eq!(rebuilt_stats.embedding_provider, "local_hash");
+
+        let hit_c1 = query_rag(
+            &paths,
+            &RagQueryRequest {
+                query: "initialpersistedtoken".to_string(),
+                mode: RetrievalMode::Hybrid,
+                top_k: 3,
+                ..RagQueryRequest::default()
+            },
+        )
+        .unwrap();
+        assert!(!hit_c1.hits.is_empty());
+        assert_eq!(hit_c1.hits[0].chunk.id, "c1");
+
+        // 3. Empty delta when stats.json already exists returns persisted stats unchanged.
+        let noop_stats = sync_doc_chunks_incremental(&paths, &[], &[]).unwrap();
+        assert_eq!(noop_stats.chunks_indexed, rebuilt_stats.chunks_indexed);
+        assert_eq!(noop_stats.vocab_size, rebuilt_stats.vocab_size);
+        assert_eq!(noop_stats.indexed_at, rebuilt_stats.indexed_at);
+
+        // 4. Missing just one persisted index (vectors.json) also falls back to index_brain.
+        fs::remove_file(vector::vector_index_path(&paths)).unwrap();
+        let c3 = sample_chunk(
+            "c3",
+            "Partial Missing Rebuild",
+            "partialmissingtoken synced after vector index deletion",
+            &["rebuild"],
+        );
+        write_chunks(&paths, &[c1, c2, c3.clone()]);
+
+        let partial_stats =
+            sync_doc_chunks_incremental(&paths, &[], std::slice::from_ref(&c3)).unwrap();
+        assert!(vector::vector_index_path(&paths).is_file());
+        assert_eq!(partial_stats.chunks_indexed, 3);
+        assert_eq!(partial_stats.embedding_dim, DEFAULT_LOCAL_EMBEDDING_DIM);
+
+        let hit_c3 = query_rag(
+            &paths,
+            &RagQueryRequest {
+                query: "partialmissingtoken".to_string(),
+                mode: RetrievalMode::Hybrid,
+                top_k: 3,
+                ..RagQueryRequest::default()
+            },
+        )
+        .unwrap();
+        assert!(!hit_c3.hits.is_empty());
+        assert_eq!(hit_c3.hits[0].chunk.id, "c3");
     }
 }

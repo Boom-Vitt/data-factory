@@ -1126,6 +1126,24 @@ impl BrainOverview {
     }
 }
 
+/// Exact document and chunk delta produced by incremental file-level ingestion,
+/// enabling sub-second incremental RAG and Knowledge Graph patching.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DeltaIngestResult {
+    #[serde(default)]
+    pub changed_doc_ids: Vec<String>,
+    #[serde(default)]
+    pub removed_doc_ids: Vec<String>,
+    #[serde(default)]
+    pub removed_chunk_ids: Vec<String>,
+    #[serde(default)]
+    pub added_chunks: Vec<BrainChunk>,
+    #[serde(default)]
+    pub docs_updated: usize,
+    #[serde(default)]
+    pub docs_removed: usize,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1731,5 +1749,65 @@ mod tests {
         assert_eq!(roundtrip.governance.pending_drafts_count, 4);
         assert_eq!(roundtrip.governance.active_guest_tokens_count, 1);
         assert!(roundtrip.governance.has_active_controls());
+    }
+
+    #[test]
+    fn delta_ingest_result_serde_roundtrip() {
+        let default_delta = DeltaIngestResult::default();
+        assert!(default_delta.changed_doc_ids.is_empty());
+        assert!(default_delta.removed_doc_ids.is_empty());
+        assert!(default_delta.removed_chunk_ids.is_empty());
+        assert!(default_delta.added_chunks.is_empty());
+        assert_eq!(default_delta.docs_updated, 0);
+        assert_eq!(default_delta.docs_removed, 0);
+
+        let empty: DeltaIngestResult = serde_json::from_str("{}").unwrap();
+        assert!(empty.changed_doc_ids.is_empty());
+        assert!(empty.removed_doc_ids.is_empty());
+        assert!(empty.removed_chunk_ids.is_empty());
+        assert!(empty.added_chunks.is_empty());
+        assert_eq!(empty.docs_updated, 0);
+        assert_eq!(empty.docs_removed, 0);
+
+        let chunk = BrainChunk {
+            id: "chk-1".to_string(),
+            doc_id: "doc-1".to_string(),
+            doc_title: "Architecture".to_string(),
+            kind: BrainDocKind::Markdown,
+            namespace: "default".to_string(),
+            source: "vault".to_string(),
+            source_path: Some("notes/arch.md".to_string()),
+            section: "Overview".to_string(),
+            chunk_index: 0,
+            total_chunks: 1,
+            text: "Incremental RAG patching".to_string(),
+            token_estimate: 4,
+            char_start: 0,
+            char_end: 24,
+            tags: vec!["rag".to_string()],
+            created_at: "2026-12-26T00:00:00Z".to_string(),
+            content_hash: "abc123".to_string(),
+        };
+
+        let delta = DeltaIngestResult {
+            changed_doc_ids: vec!["doc-1".to_string()],
+            removed_doc_ids: vec!["doc-old".to_string()],
+            removed_chunk_ids: vec!["chk-old-0".to_string()],
+            added_chunks: vec![chunk],
+            docs_updated: 1,
+            docs_removed: 1,
+        };
+
+        let json = serde_json::to_string(&delta).unwrap();
+        let roundtrip: DeltaIngestResult = serde_json::from_str(&json).unwrap();
+        assert_eq!(roundtrip.changed_doc_ids, ["doc-1"]);
+        assert_eq!(roundtrip.removed_doc_ids, ["doc-old"]);
+        assert_eq!(roundtrip.removed_chunk_ids, ["chk-old-0"]);
+        assert_eq!(roundtrip.added_chunks.len(), 1);
+        assert_eq!(roundtrip.added_chunks[0].id, "chk-1");
+        assert_eq!(roundtrip.added_chunks[0].doc_id, "doc-1");
+        assert_eq!(roundtrip.added_chunks[0].kind, BrainDocKind::Markdown);
+        assert_eq!(roundtrip.docs_updated, 1);
+        assert_eq!(roundtrip.docs_removed, 1);
     }
 }

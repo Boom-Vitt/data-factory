@@ -178,10 +178,12 @@ const READ_ONLY_POST_PATHS: [&str; 12] = [
     "/api/hf/license-check",
 ];
 
-const GUEST_ADMIN_PATH_PREFIXES: [&str; 3] = [
+const GUEST_ADMIN_PATH_PREFIXES: [&str; 5] = [
     "/api/brain/tokens",
     "/api/brain/exclude",
     "/api/brain/drafts",
+    "/api/brain/watch",
+    "/api/graph/patch",
 ];
 
 fn matches_path_prefix(path: &str, prefix: &str) -> bool {
@@ -268,7 +270,7 @@ pub async fn bearer_auth_middleware(
 
         if is_guest_admin_path(&path) {
             return ApiError::forbidden(
-                "Forbidden: guest tokens cannot access admin token, exclude, or draft management endpoints",
+                "Forbidden: guest tokens cannot access admin token, exclude, draft, watch, or graph patch endpoints",
             )
             .into_response();
         }
@@ -371,6 +373,9 @@ async fn capabilities_handler() -> Json<serde_json::Value> {
             "brain_learn_review": true,
             "folder_exclude": true,
             "corpus_license_gate": true,
+            "incremental_graph_patch": true,
+            "live_vault_watcher": true,
+            "multi_agent_blackboard": true,
         },
     }))
 }
@@ -734,6 +739,9 @@ mod tests {
         assert_eq!(body["governance"]["brain_learn_review"], true);
         assert_eq!(body["governance"]["folder_exclude"], true);
         assert_eq!(body["governance"]["corpus_license_gate"], true);
+        assert_eq!(body["governance"]["incremental_graph_patch"], true);
+        assert_eq!(body["governance"]["live_vault_watcher"], true);
+        assert_eq!(body["governance"]["multi_agent_blackboard"], true);
 
         server.abort();
     }
@@ -762,6 +770,20 @@ mod tests {
             )
             .route("/api/brain/exclude", post(echo_auth_handler))
             .route("/api/brain/drafts", post(echo_auth_handler))
+            .route(
+                "/api/brain/watch",
+                get(echo_auth_handler).post(echo_auth_handler),
+            )
+            .route("/api/brain/watch/sync", post(echo_auth_handler))
+            .route("/api/graph/patch", post(echo_auth_handler))
+            .route(
+                "/api/brain/blackboard",
+                get(echo_auth_handler).post(echo_auth_handler),
+            )
+            .route(
+                "/api/brain/blackboard/:id/resolve",
+                post(echo_auth_handler),
+            )
             .layer(middleware::from_fn_with_state(
                 state,
                 bearer_auth_middleware,
@@ -935,17 +957,68 @@ mod tests {
             .unwrap();
         assert_eq!(resp.status(), reqwest::StatusCode::OK);
 
-        // Both ReadOnly and ReadWrite guests are blocked on admin token/exclude/drafts endpoints
-        for auth in [ro_auth.as_str(), rw_auth.as_str()] {
+        // ReadOnly guest is allowed on GET /api/brain/blackboard, blocked on blackboard writes
+        let resp = client
+            .get(format!("{base}/api/brain/blackboard"))
+            .header("Authorization", ro_auth.as_str())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+
+        for blackboard_write_path in [
+            "/api/brain/blackboard",
+            "/api/brain/blackboard/note-1/resolve",
+        ] {
             let resp = client
-                .get(format!("{base}/api/brain/tokens"))
-                .header("Authorization", auth)
+                .post(format!("{base}{blackboard_write_path}"))
+                .header("Authorization", ro_auth.as_str())
                 .send()
                 .await
                 .unwrap();
-            assert_eq!(resp.status(), reqwest::StatusCode::FORBIDDEN);
+            assert_eq!(
+                resp.status(),
+                reqwest::StatusCode::FORBIDDEN,
+                "read-only guest must be blocked on {blackboard_write_path}"
+            );
 
-            for admin_path in ["/api/brain/tokens", "/api/brain/exclude", "/api/brain/drafts"] {
+            let resp = client
+                .post(format!("{base}{blackboard_write_path}"))
+                .header("Authorization", rw_auth.as_str())
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                reqwest::StatusCode::OK,
+                "read-write guest must be allowed on {blackboard_write_path}"
+            );
+        }
+
+        // Both ReadOnly and ReadWrite guests are blocked on admin token/exclude/drafts/watch/graph-patch endpoints
+        for auth in [ro_auth.as_str(), rw_auth.as_str()] {
+            for admin_get_path in ["/api/brain/tokens", "/api/brain/watch"] {
+                let resp = client
+                    .get(format!("{base}{admin_get_path}"))
+                    .header("Authorization", auth)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    resp.status(),
+                    reqwest::StatusCode::FORBIDDEN,
+                    "guest must be blocked on GET {admin_get_path}"
+                );
+            }
+
+            for admin_path in [
+                "/api/brain/tokens",
+                "/api/brain/exclude",
+                "/api/brain/drafts",
+                "/api/brain/watch",
+                "/api/brain/watch/sync",
+                "/api/graph/patch",
+            ] {
                 let resp = client
                     .post(format!("{base}{admin_path}"))
                     .header("Authorization", auth)

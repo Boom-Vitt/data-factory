@@ -8,7 +8,10 @@
 pub mod community;
 pub mod extractor;
 pub mod graph;
+pub mod patch;
 pub mod search;
+
+pub use patch::{patch_graph_for_changed_docs, patch_graph_snapshot, GraphPatchReport};
 
 use crate::brain::ingest::{load_chunks, load_documents};
 use crate::brain::types::{
@@ -61,6 +64,16 @@ fn normalize_graph_mode(mode: &str) -> &'static str {
 /// persists the snapshot atomically, and returns a build report.
 pub fn build_graph_from_brain(paths: &StorePaths) -> Result<GraphBuildReport> {
     build_and_save_graph(paths).map(|(_, report)| report)
+}
+
+/// Incrementally patches the persisted knowledge graph for modified or removed
+/// Second Brain documents without rebuilding untouched documents.
+pub fn patch_graph_incremental(
+    paths: &StorePaths,
+    changed_doc_ids: &[String],
+    removed_doc_ids: &[String],
+) -> Result<GraphPatchReport> {
+    patch::patch_graph_for_changed_docs(paths, changed_doc_ids, removed_doc_ids)
 }
 
 /// Loads the persisted knowledge graph snapshot if present, or builds and saves

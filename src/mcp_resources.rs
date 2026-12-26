@@ -46,6 +46,7 @@ const SIMILAR_CHUNKS_MIN_SIMILARITY: f64 = 0.05;
 const ENTITY_SEED_LIMIT: usize = 5;
 const ENTITY_MAX_HOPS: usize = 2;
 const ENTITY_MAX_NODES: usize = 30;
+const BLACKBOARD_RESOURCE_LIMIT: usize = 100;
 
 /// Returns the MCP `resources/list` response listing all static `panyaforge://` resources.
 pub fn resources_list() -> Value {
@@ -133,6 +134,12 @@ pub fn resources_list() -> Value {
                 "uri": "panyaforge://brain/drafts",
                 "name": "Pending Learning Drafts",
                 "description": "Pending brain learn rules and lessons drafts awaiting user review (admin/local only)",
+                "mimeType": MIME_JSON
+            },
+            {
+                "uri": "panyaforge://brain/blackboard",
+                "name": "Multi-Agent Working Memory Blackboard",
+                "description": "Active shared working-memory entries (findings, task claims, warnings, questions) posted by connected AI agents, automatically scoped for guest tokens.",
                 "mimeType": MIME_JSON
             },
             {
@@ -245,6 +252,7 @@ fn read_resource_inner(
             require_admin(auth)?;
             return read_drafts(paths, uri);
         }
+        "brain/blackboard" => return read_blackboard(paths, uri, allowed_scopes),
         "corpus/catalog" => return read_corpus_catalog(uri),
         "brain/profile" => {
             require_admin(auth)?;
@@ -519,6 +527,27 @@ fn read_drafts(paths: &StorePaths, uri: &str) -> std::result::Result<Value, Stri
         "limit": MAX_DRAFTS_PER_RESOURCE,
         "truncated": truncated,
         "drafts": &bounded_drafts
+    });
+    json_resource(uri, payload)
+}
+
+fn read_blackboard(
+    paths: &StorePaths,
+    uri: &str,
+    allowed_scopes: Option<&[String]>,
+) -> std::result::Result<Value, String> {
+    let entries = brain::list_blackboard_scoped(
+        paths,
+        None,
+        false,
+        BLACKBOARD_RESOURCE_LIMIT,
+        allowed_scopes,
+    )
+    .map_err(|e| format!("failed to list blackboard entries: {e}"))?;
+    let count = entries.len();
+    let payload = json!({
+        "entries": entries,
+        "count": count
     });
     json_resource(uri, payload)
 }
@@ -1106,6 +1135,7 @@ mod tests {
     use crate::brain::ingest::{chunks_file, documents_file};
     use crate::brain::learn::{DraftKind, LearningDraft};
     use crate::brain::tokens::TokenPermission;
+    use crate::brain::{BlackboardKind, BlackboardPostRequest};
     use crate::brain::types::{
         BrainChunk, BrainDocKind, BrainDocument, EntityType, GraphEdge, KnowledgeGraphSnapshot,
         MemoryItem, MemoryKind, RememberRequest,
@@ -1430,7 +1460,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 15);
+        assert_eq!(resources.len(), 16);
 
         let expected_static = [
             ("panyaforge://brain/overview", MIME_JSON),
@@ -1447,6 +1477,7 @@ mod tests {
             ("panyaforge://brain/readiness", MIME_JSON),
             ("panyaforge://brain/start", MIME_JSON),
             ("panyaforge://brain/drafts", MIME_JSON),
+            ("panyaforge://brain/blackboard", MIME_JSON),
             ("panyaforge://corpus/catalog", MIME_JSON),
         ];
         for (uri, mime) in expected_static {
@@ -1685,6 +1716,30 @@ mod tests {
         assert!(catalog_json["available"].is_boolean());
         assert!(catalog_json["tools"].is_object());
         assert!(catalog_json["catalog"].is_object());
+
+        // 16. brain/blackboard
+        brain::post_blackboard(
+            &paths,
+            BlackboardPostRequest {
+                scope: Some("work".to_string()),
+                agent: Some("claude-code".to_string()),
+                kind: Some(BlackboardKind::Finding),
+                title: "Active RAG tuning note".to_string(),
+                content: "BM25 + dense fusion verified on Thai queries.".to_string(),
+                tags: vec!["rag".to_string()],
+                ttl_minutes: Some(60),
+            },
+        )
+        .unwrap();
+        let bb_res = read_resource(&paths, "panyaforge://brain/blackboard").unwrap();
+        let bb_json = parse_json_content(&bb_res, "panyaforge://brain/blackboard");
+        assert_eq!(bb_json["count"], 1);
+        let bb_entries = bb_json["entries"]
+            .as_array()
+            .expect("entries must be array");
+        assert_eq!(bb_entries.len(), 1);
+        assert_eq!(bb_entries[0]["scope"], "work");
+        assert_eq!(bb_entries[0]["title"], "Active RAG tuning note");
     }
 
     #[test]
@@ -1914,6 +1969,13 @@ mod tests {
         assert_eq!(drafts["count"], 0);
         assert_eq!(drafts["total"], 0);
         assert!(drafts["drafts"].as_array().unwrap().is_empty());
+
+        let blackboard = parse_json_content(
+            &read_resource(&paths, "panyaforge://brain/blackboard").unwrap(),
+            "panyaforge://brain/blackboard",
+        );
+        assert_eq!(blackboard["count"], 0);
+        assert!(blackboard["entries"].as_array().unwrap().is_empty());
 
         let catalog = parse_json_content(
             &read_resource(&paths, "panyaforge://corpus/catalog").unwrap(),
@@ -2633,6 +2695,48 @@ mod tests {
         let draft_jsonl = format!("{}\n", serde_json::to_string(&draft).unwrap());
         atomic_write(&paths.drafts_file(), draft_jsonl.as_bytes()).unwrap();
 
+        // Seed multi-agent blackboard entries across "work" and "secret" scopes
+        brain::post_blackboard(
+            &paths,
+            BlackboardPostRequest {
+                scope: Some("work".to_string()),
+                agent: Some("claude-code".to_string()),
+                kind: Some(BlackboardKind::TaskClaim),
+                title: "Work Blackboard Claim".to_string(),
+                content: "Auditing work scoped endpoints.".to_string(),
+                tags: vec!["work".to_string()],
+                ttl_minutes: Some(120),
+            },
+        )
+        .unwrap();
+        let resolved_work = brain::post_blackboard(
+            &paths,
+            BlackboardPostRequest {
+                scope: Some("work".to_string()),
+                agent: Some("codex".to_string()),
+                kind: Some(BlackboardKind::Warning),
+                title: "Resolved Work Warning".to_string(),
+                content: "Already fixed warning should not appear in active resource.".to_string(),
+                tags: vec!["work".to_string()],
+                ttl_minutes: Some(120),
+            },
+        )
+        .unwrap();
+        brain::resolve_blackboard_entry(&paths, &resolved_work.id, Some("codex"), None).unwrap();
+        brain::post_blackboard(
+            &paths,
+            BlackboardPostRequest {
+                scope: Some("secret".to_string()),
+                agent: Some("codex".to_string()),
+                kind: Some(BlackboardKind::Warning),
+                title: "Secret Blackboard Entry".to_string(),
+                content: "SECRET_ALPHA_999 private agent coordination note.".to_string(),
+                tags: vec!["secret".to_string()],
+                ttl_minutes: Some(120),
+            },
+        )
+        .unwrap();
+
         // Seed documents across "work" and "secret"
         let docs = vec![
             BrainDocument {
@@ -2934,6 +3038,28 @@ mod tests {
         let catalog_json = parse_json_content(&catalog_res, "panyaforge://corpus/catalog");
         assert!(catalog_json["available"].is_boolean());
 
+        // Scoped multi-agent blackboard: Master sees both active scopes; guest sees only "work"
+        let bb_master = parse_json_content(
+            &read_resource_scoped(&paths, "panyaforge://brain/blackboard", &AuthContext::Master)
+                .unwrap(),
+            "panyaforge://brain/blackboard",
+        );
+        assert_eq!(bb_master["count"], 2);
+        assert_eq!(bb_master["entries"].as_array().unwrap().len(), 2);
+
+        let bb_guest_res =
+            read_resource_scoped(&paths, "panyaforge://brain/blackboard", &guest_work).unwrap();
+        let bb_guest_text = bb_guest_res["contents"][0]["text"].as_str().unwrap();
+        assert!(!bb_guest_text.contains("SECRET_ALPHA_999"));
+        assert!(!bb_guest_text.contains("Secret Blackboard Entry"));
+        assert!(!bb_guest_text.contains("Resolved Work Warning"));
+        let bb_guest = parse_json_content(&bb_guest_res, "panyaforge://brain/blackboard");
+        assert_eq!(bb_guest["count"], 1);
+        let bb_guest_entries = bb_guest["entries"].as_array().unwrap();
+        assert_eq!(bb_guest_entries.len(), 1);
+        assert_eq!(bb_guest_entries[0]["scope"], "work");
+        assert_eq!(bb_guest_entries[0]["title"], "Work Blackboard Claim");
+
         // 3. Scoped dynamic resources for guest ("work")
         let ns_ok = parse_json_content(
             &read_resource_scoped(&paths, "panyaforge://brain/memories/work", &guest_work).unwrap(),
@@ -3005,6 +3131,11 @@ mod tests {
         );
         assert!(
             read_resource_scoped(&paths, "panyaforge://brain/document/doc-work-1", &guest_empty)
+                .unwrap_err()
+                .contains("forbidden")
+        );
+        assert!(
+            read_resource_scoped(&paths, "panyaforge://brain/blackboard", &guest_empty)
                 .unwrap_err()
                 .contains("forbidden")
         );
