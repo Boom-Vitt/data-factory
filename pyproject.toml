@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "noseknows"
+version = "0.1.0"
+description = "One memory for every AI agent you use, as plain .md files on your own disk: GraphRAG search over MCP, and every conversation in one store."
+readme = "README.en.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "BoomBigNose" }]
+keywords = ["mcp", "mcp-server", "second-brain", "graphrag", "agent-memory", "claude-code", "codex", "gemini-cli", "local-first"]
+classifiers = [
+  "Environment :: Console",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+]
+
+[project.urls]
+Homepage = "https://github.com/Boom-Vitt/noseknows"
+
+[project.scripts]
+noseknows = "factory:main"
+
+[tool.setuptools]
+# The memory only. The corpus tools read and write files next to them, so they run from a clone.
+py-modules = ["factory", "brain", "learn", "web"]

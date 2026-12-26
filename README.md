@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/banner.svg" alt="PanyaForge: Rust AI Data, Fine-Tuning & Multi-Platform Foundry" width="100%"></p>
+<p align="center"><img src="assets/panyaforge-banner.svg" alt="PanyaForge: Rust AI Data, Fine-Tuning & Multi-Platform Foundry" width="100%"></p>
 
 <h1 align="center">PanyaForge · ปัญญาฟอร์จ (โรงงานปัญญา)</h1>
 
