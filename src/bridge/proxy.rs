@@ -39,6 +39,7 @@ const DEFAULT_PROXY_TOP_K: usize = 6;
 const MIN_PROXY_TOP_K: usize = 1;
 const MAX_PROXY_TOP_K: usize = 50;
 const DEFAULT_CONTEXT_BUDGET: usize = 2_048;
+const DEFAULT_BUDGET_CONTEXT_TOKENS: usize = 8_192;
 const MIN_CONTEXT_BUDGET: usize = 128;
 const MAX_CONTEXT_BUDGET: usize = 32_000;
 const ARCHITECT_PREAMBLE_MAX_PERCENT: usize = 35;
@@ -709,6 +710,7 @@ enum ProxyRetrievalStrategy {
     Agentic,
     Raptor,
     Architect,
+    Budget,
 }
 
 impl ProxyRetrievalStrategy {
@@ -718,6 +720,7 @@ impl ProxyRetrievalStrategy {
             Self::Agentic => "agentic",
             Self::Raptor => "raptor",
             Self::Architect => "architect",
+            Self::Budget => "budget",
         }
     }
 }
@@ -731,6 +734,7 @@ fn resolve_proxy_strategy(model: &str, requested_mode: RetrievalMode) -> ProxyRe
         "panyaforge-agentic" => ProxyRetrievalStrategy::Agentic,
         "panyaforge-raptor" => ProxyRetrievalStrategy::Raptor,
         "panyaforge-architect" => ProxyRetrievalStrategy::Architect,
+        "panyaforge-budget" => ProxyRetrievalStrategy::Budget,
         _ => ProxyRetrievalStrategy::Standard(resolve_mode_from_model_alias(model, requested_mode)),
     }
 }
@@ -828,9 +832,10 @@ pub async fn handle_chat_completions(
 /// - When `allowed_scopes` is `Some(scopes)`, fails closed on empty/blank
 ///   `scopes` or any `req.namespace` outside `scopes`, and routes RAG,
 ///   GraphRAG, Agentic RAG (`panyaforge-agentic`), RAPTOR
-///   (`panyaforge-raptor`), and Architect (`panyaforge-architect`) context
-///   retrieval through their scoped entry points so cross-tenant context can
-///   never leak into the augmented LLM prompt.
+///   (`panyaforge-raptor`), Architect (`panyaforge-architect`), and Adaptive
+///   Budget (`panyaforge-budget`) context retrieval through their scoped entry
+///   points so cross-tenant context can never leak into the augmented LLM
+///   prompt.
 pub async fn handle_chat_completions_scoped(
     paths: &StorePaths,
     req: BrainProxyChatRequest,
@@ -991,8 +996,17 @@ async fn handle_chat_completions_inner(
     };
 
     let top_k = clamp_top_k(req.top_k);
-    let max_context_tokens = clamp_max_context_tokens(req.max_context_tokens);
     let strategy = resolve_proxy_strategy(&req.model, req.retrieval_mode);
+    let max_context_tokens = match strategy {
+        ProxyRetrievalStrategy::Budget => {
+            if req.max_context_tokens > 0 {
+                req.max_context_tokens
+            } else {
+                DEFAULT_BUDGET_CONTEXT_TOKENS
+            }
+        }
+        _ => clamp_max_context_tokens(req.max_context_tokens),
+    };
     let paths_owned = paths.clone();
 
     let retrieval_params = ProxyRetrievalParams {
@@ -1353,6 +1367,67 @@ fn build_raptor_packed_context(
     }
 }
 
+fn build_budget_packed_context(
+    resp: crate::rag::budget::BudgetPackedResult,
+    requested_budget: usize,
+) -> PackedContext {
+    let source = if resp.profile.trim().is_empty() {
+        "budget".to_string()
+    } else {
+        format!("budget:{}", resp.profile.trim())
+    };
+    let citations: Vec<PackedCitation> = resp
+        .citations
+        .into_iter()
+        .filter_map(|raw| {
+            let trimmed = raw.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        })
+        .enumerate()
+        .map(|(idx, label)| {
+            let rank = idx + 1;
+            PackedCitation {
+                citation_id: format!("[{rank}]"),
+                chunk_id: format!("budget-{rank}"),
+                doc_id: label.clone(),
+                title: label,
+                source: source.clone(),
+                section: String::new(),
+                score: 1.0,
+            }
+        })
+        .collect();
+
+    let strata_items: usize = resp
+        .strata
+        .iter()
+        .map(|s| s.items_included)
+        .fold(0usize, usize::saturating_add);
+    let chunks_included = strata_items.max(citations.len());
+
+    let text = resp.packed_prompt;
+    let token_estimate = if text.trim().is_empty() {
+        0
+    } else if resp.total_tokens_used > 0 {
+        resp.total_tokens_used
+    } else {
+        estimate_tokens(&text)
+    };
+    let budget_tokens = if resp.token_budget > 0 {
+        resp.token_budget
+    } else {
+        requested_budget
+    };
+
+    PackedContext {
+        text,
+        token_estimate,
+        budget_tokens,
+        chunks_included,
+        citations,
+    }
+}
+
 fn clean_non_empty_items(items: &[String]) -> Vec<String> {
     items
         .iter()
@@ -1627,6 +1702,21 @@ fn retrieve_packed_context(
                 packed,
                 max_context_tokens,
             ));
+        }
+        ProxyRetrievalStrategy::Budget => {
+            let budget_req = crate::rag::budget::BudgetPackRequest {
+                query,
+                token_budget: max_context_tokens,
+                namespace,
+                code_target: None,
+                profile: Some("balanced".to_string()),
+            };
+            let resp = crate::rag::budget::pack_adaptive_budget_scoped(
+                paths,
+                budget_req,
+                allowed_scopes.as_deref(),
+            )?;
+            return Ok(build_budget_packed_context(resp, max_context_tokens));
         }
         ProxyRetrievalStrategy::Standard(mode) => mode,
     };
@@ -1908,6 +1998,11 @@ pub fn list_proxy_models(paths: &StorePaths) -> Value {
             "panyaforge-architect",
             "architect",
             "PanyaForge Architect causal ADR decision lineage + Agentic multi-hop RAG proxy",
+        ),
+        (
+            "panyaforge-budget",
+            "budget",
+            "PanyaForge Adaptive Context Window Budget Optimizer stratified RAG proxy",
         ),
     ];
 
@@ -2388,6 +2483,7 @@ mod tests {
         assert!(ids.contains(&"panyaforge-agentic"));
         assert!(ids.contains(&"panyaforge-raptor"));
         assert!(ids.contains(&"panyaforge-architect"));
+        assert!(ids.contains(&"panyaforge-budget"));
         assert!(ids.contains(&"panyaforge-local-hash-256"));
         assert!(ids.contains(&"scb10x/typhoon2.1-gemma3-4b"));
         assert!(ids.contains(&"Qwen/Qwen2.5-7B-Instruct"));
@@ -2711,6 +2807,7 @@ mod tests {
         assert_eq!(find_mode("panyaforge-agentic"), Some("agentic"));
         assert_eq!(find_mode("panyaforge-raptor"), Some("raptor"));
         assert_eq!(find_mode("panyaforge-architect"), Some("architect"));
+        assert_eq!(find_mode("panyaforge-budget"), Some("budget"));
 
         // Unmodified OpenAI SDK payloads omit `retrieval_mode` (defaulting to Hybrid).
         for (model, expected_mode) in [
@@ -4791,6 +4888,216 @@ mod tests {
         let mut override_req =
             make_scoped_dry_run_req("AlphaPhoenix", RetrievalMode::Bm25, Some("ALPHA"));
         override_req.model = "panyaforge-architect".to_string();
+        let override_resp =
+            handle_chat_completions_scoped(&paths, override_req, Some(alpha_scopes.as_slice()))
+                .await
+                .unwrap();
+        assert_eq!(override_resp["panyaforge_context"]["mode"], "bm25");
+        assert_eq!(override_resp["panyaforge_context"]["retrieved_mode"], "bm25");
+    }
+
+    #[tokio::test]
+    async fn test_proxy_panyaforge_budget_virtual_model_and_scope_isolation() {
+        let tmp = tempdir().unwrap();
+        let mut paths = seed_two_tenant_brain(tmp.path());
+        paths.legacy_mlx_models = None;
+        let alpha_scopes = ["alpha".to_string()];
+
+        // 1. Advertised in /v1/models with kind=virtual_proxy and default_retrieval_mode=budget.
+        let models = list_proxy_models(&paths);
+        let budget_model = models["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == "panyaforge-budget")
+            .expect("panyaforge-budget must be advertised in /v1/models");
+        assert_eq!(budget_model["panyaforge"]["kind"], "virtual_proxy");
+        assert_eq!(
+            budget_model["panyaforge"]["default_retrieval_mode"],
+            "budget"
+        );
+
+        // 2. Budget-packing adapter preserves prompt, token budget, strata count, and citations.
+        let synthetic = crate::rag::budget::BudgetPackedResult {
+            query: "AlphaPhoenix telemetry".to_string(),
+            profile: "balanced".to_string(),
+            token_budget: DEFAULT_BUDGET_CONTEXT_TOKENS,
+            total_tokens_used: 42,
+            budget_utilization: 42.0 / 8_192.0,
+            strata: vec![crate::rag::budget::StratumAllocation {
+                stratum: "rag_chunks".to_string(),
+                allocated_tokens: 2_048,
+                used_tokens: 42,
+                items_included: 2,
+                utilization: 42.0 / 2_048.0,
+            }],
+            packed_prompt: "AlphaPhoenix uses ArgonTelemetry.".to_string(),
+            citations: vec!["Alpha Runbook".to_string(), "   ".to_string()],
+        };
+        let converted = build_budget_packed_context(synthetic, DEFAULT_BUDGET_CONTEXT_TOKENS);
+        assert_eq!(converted.text, "AlphaPhoenix uses ArgonTelemetry.");
+        assert_eq!(converted.token_estimate, 42);
+        assert_eq!(converted.budget_tokens, DEFAULT_BUDGET_CONTEXT_TOKENS);
+        assert_eq!(converted.chunks_included, 2);
+        assert_eq!(converted.citations.len(), 1);
+        assert_eq!(converted.citations[0].citation_id, "[1]");
+        assert_eq!(converted.citations[0].title, "Alpha Runbook");
+        assert_eq!(converted.citations[0].source, "budget:balanced");
+
+        // 3. Unrestricted dry-run with default budget (0 -> 8192) routes through budget mode.
+        let mut unrestricted_req =
+            make_scoped_dry_run_req("SecretBetaCipher BetaVault", RetrievalMode::Hybrid, None);
+        unrestricted_req.model = "panyaforge-budget".to_string();
+        unrestricted_req.max_context_tokens = 0;
+        let unrestricted = handle_chat_completions_scoped(&paths, unrestricted_req, None)
+            .await
+            .unwrap();
+        assert_eq!(unrestricted["object"], "chat.completion");
+        assert_eq!(unrestricted["model"], "panyaforge-budget");
+        assert_eq!(unrestricted["panyaforge_context"]["mode"], "budget");
+        assert_eq!(
+            unrestricted["panyaforge_context"]["retrieved_mode"],
+            "budget"
+        );
+        assert!(
+            unrestricted["panyaforge_context"]["token_estimate"]
+                .as_u64()
+                .unwrap_or(0)
+                <= 8_192
+        );
+        let unrestricted_content = unrestricted["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap();
+        assert!(
+            unrestricted_content.contains("SecretBetaCipher")
+                || unrestricted_content.contains("BetaVault"),
+            "unrestricted panyaforge-budget should retrieve beta context, got: {unrestricted_content}"
+        );
+
+        // 4. Scoped guest (`Some(["alpha"])`) packs only allowed alpha context and never leaks beta.
+        let mut scoped_req = make_scoped_dry_run_req(
+            "AlphaPhoenix ArgonTelemetry deployment operations",
+            RetrievalMode::Hybrid,
+            None,
+        );
+        scoped_req.model = "panyaforge-budget".to_string();
+        scoped_req.max_context_tokens = 2_048;
+        let scoped =
+            handle_chat_completions_scoped(&paths, scoped_req, Some(alpha_scopes.as_slice()))
+                .await
+                .unwrap();
+        assert_eq!(scoped["object"], "chat.completion");
+        assert_eq!(scoped["model"], "panyaforge-budget");
+        assert_eq!(scoped["panyaforge_context"]["mode"], "budget");
+        assert_eq!(scoped["panyaforge_context"]["retrieved_mode"], "budget");
+        assert!(
+            scoped["panyaforge_context"]["token_estimate"]
+                .as_u64()
+                .unwrap_or(0)
+                <= 2_048
+        );
+
+        let assistant_content = scoped["choices"][0]["message"]["content"].as_str().unwrap();
+        let citations_json = scoped["panyaforge_context"]["citations"].to_string();
+        let system_texts: String = scoped["panyaforge_context"]["augmented_messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "system")
+            .filter_map(|m| m["content"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(
+            assistant_content.contains("AlphaPhoenix")
+                || assistant_content.contains("ArgonTelemetry"),
+            "scoped panyaforge-budget should inject allowed alpha context, got: {assistant_content}"
+        );
+        assert!(
+            system_texts.contains("AlphaPhoenix") || system_texts.contains("ArgonTelemetry"),
+            "scoped panyaforge-budget should inject alpha context in system prompt, got: {system_texts}"
+        );
+
+        for secret in ["BetaHydra", "BetaVault", "SecretBetaCipher", "beta_secret"] {
+            assert!(
+                !assistant_content.contains(secret),
+                "panyaforge-budget leaked {secret} in assistant content: {assistant_content}"
+            );
+            assert!(
+                !system_texts.contains(secret),
+                "panyaforge-budget leaked {secret} in system prompt: {system_texts}"
+            );
+            assert!(
+                !citations_json.contains(secret),
+                "panyaforge-budget leaked {secret} in citations: {citations_json}"
+            );
+        }
+
+        // 5. Direct cross-tenant probe with beta-only terms never leaks beta secrets.
+        let mut probe_req =
+            make_scoped_dry_run_req("BetaHydra SecretBetaCipher", RetrievalMode::Hybrid, None);
+        probe_req.model = "panyaforge-budget".to_string();
+        let probe =
+            handle_chat_completions_scoped(&paths, probe_req, Some(alpha_scopes.as_slice()))
+                .await
+                .unwrap();
+        let probe_content = probe["choices"][0]["message"]["content"].as_str().unwrap();
+        let probe_citations = probe["panyaforge_context"]["citations"].to_string();
+        let probe_system: String = probe["panyaforge_context"]["augmented_messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "system")
+            .filter_map(|m| m["content"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        for secret in ["BetaVault", "SecretBetaCipher", "beta_secret"] {
+            assert!(
+                !probe_content.contains(secret),
+                "panyaforge-budget probe leaked {secret} in content: {probe_content}"
+            );
+            assert!(
+                !probe_system.contains(secret),
+                "panyaforge-budget probe leaked {secret} in system prompt: {probe_system}"
+            );
+            assert!(
+                !probe_citations.contains(secret),
+                "panyaforge-budget probe leaked {secret} in citations: {probe_citations}"
+            );
+        }
+
+        // 6. Unauthorized explicit namespace and empty scopes fail closed.
+        let mut forbidden_req =
+            make_scoped_dry_run_req("deployment operations", RetrievalMode::Hybrid, Some("beta"));
+        forbidden_req.model = "panyaforge-budget".to_string();
+        let forbidden_err =
+            handle_chat_completions_scoped(&paths, forbidden_req, Some(alpha_scopes.as_slice()))
+                .await
+                .unwrap_err()
+                .to_string();
+        assert!(
+            forbidden_err.contains("forbidden scope"),
+            "expected forbidden scope error, got: {forbidden_err}"
+        );
+
+        let mut empty_scope_req =
+            make_scoped_dry_run_req("AlphaPhoenix", RetrievalMode::Hybrid, None);
+        empty_scope_req.model = "panyaforge-budget".to_string();
+        let empty_scopes: &[String] = &[];
+        let empty_err =
+            handle_chat_completions_scoped(&paths, empty_scope_req, Some(empty_scopes))
+                .await
+                .unwrap_err()
+                .to_string();
+        assert!(
+            empty_err.contains("forbidden scope"),
+            "expected empty-scope failure, got: {empty_err}"
+        );
+
+        // 7. Explicit non-default retrieval_mode override is preserved.
+        let mut override_req =
+            make_scoped_dry_run_req("AlphaPhoenix", RetrievalMode::Bm25, Some("ALPHA"));
+        override_req.model = "panyaforge-budget".to_string();
         let override_resp =
             handle_chat_completions_scoped(&paths, override_req, Some(alpha_scopes.as_slice()))
                 .await

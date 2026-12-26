@@ -11,6 +11,10 @@ use crate::brain::blackboard::{
     BlackboardKind, BlackboardPostRequest, DEFAULT_TTL_MINUTES, MAX_TTL_MINUTES, MIN_TTL_MINUTES,
 };
 use crate::brain::start::BrainStartRequest;
+use crate::brain::sync_bundle::{
+    export_sync_bundle, import_sync_bundle, verify_sync_bundle_integrity, PortableSyncBundle,
+    SyncBundleOptions,
+};
 use crate::brain::tokens::{AuthContext, TokenPermission};
 use crate::brain::types::{
     BrainDatasetExportConfig, BrainDatasetFormat, BrainDocKind, BrainIngestConfig,
@@ -22,6 +26,7 @@ use crate::bridge::flywheel::{FeedbackKind, FlywheelRunConfig, LogFeedbackReques
 use crate::config::StorePaths;
 use crate::corpus::catalog::CatalogSearchFilter;
 use crate::corpus::license_gate::{LicenseCheckRequest, LicenseTier};
+use crate::rag::budget::{pack_adaptive_budget_scoped, BudgetPackRequest};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Component, Path};
@@ -171,6 +176,16 @@ const DEFAULT_BENCHMARK_TOP_K: usize = 5;
 const MIN_BENCHMARK_TOP_K: usize = 1;
 const MAX_BENCHMARK_TOP_K: usize = 20;
 
+const DEFAULT_BUDGET_PACK_TOKENS: usize = 8_192;
+const MIN_BUDGET_PACK_TOKENS: usize = 256;
+const MAX_BUDGET_PACK_TOKENS: usize = 262_144;
+const MAX_PHASE32_QUERY_CHARS: usize = 4_096;
+const MAX_PHASE32_NAMESPACE_CHARS: usize = 128;
+const MAX_PHASE32_SINCE_CHARS: usize = 64;
+const MAX_PHASE32_CODE_TARGET_CHARS: usize = 1_024;
+
+const BUDGET_PROFILE_ENUM: &[&str] = &["balanced", "coding", "research", "compact"];
+
 const FEEDBACK_KIND_ENUM: &[&str] = &[
     "low_confidence_miss",
     "user_correction",
@@ -204,12 +219,13 @@ const DOC_KIND_ENUM: &[&str] = &[
     "html_page",
 ];
 
-/// Returns JSON-Schema MCP tool definitions for all 45 Universal Second Brain,
-/// Hybrid RAG, Agentic RAG, Hierarchical RAPTOR, GraphRAG, Code Impact,
-/// Decision Lineage (Explain-Why), Closed-Loop Retrieval Feedback & Self-Improving
-/// Flywheel, Beyond-Paper Benchmark, Bi-Temporal Time-Travel, Sleep Consolidation,
-/// Procedural Skill Mining, Unified Search, Governance, Multi-Agent Blackboard,
-/// Live Vault Watcher, Corpus Factory, and Brain-to-Factory Bridge tools.
+/// Returns JSON-Schema MCP tool definitions for all 47 Universal Second Brain,
+/// Hybrid RAG, Agentic RAG, Adaptive Context-Budget Packing, Hierarchical RAPTOR,
+/// GraphRAG, Code Impact, Decision Lineage (Explain-Why), Closed-Loop Retrieval
+/// Feedback & Self-Improving Flywheel, Beyond-Paper Benchmark, Signed Portable
+/// Sync Bundles, Bi-Temporal Time-Travel, Sleep Consolidation, Procedural Skill
+/// Mining, Unified Search, Governance, Multi-Agent Blackboard, Live Vault Watcher,
+/// Corpus Factory, and Brain-to-Factory Bridge tools.
 pub fn brain_tool_definitions() -> Vec<Value> {
     vec![
         json!({
@@ -1854,6 +1870,88 @@ pub fn brain_tool_definitions() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "panyaforge_sync_bundle",
+            "description": "Export, verify, or CRDT-merge a signed SHA-256 portable Second Brain delta bundle across machines (fail-closed scoped, secret-redacted).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["export", "import", "verify"],
+                        "default": "export",
+                        "description": "Sync bundle operation: 'export' (default; export signed secret-redacted delta bundle), 'verify' (verify format_version and canonical SHA-256 digest), or 'import' (write-authorized CRDT/LWW merge)"
+                    },
+                    "namespace": {
+                        "type": "string",
+                        "description": "Optional namespace/scope filter for action='export' (fail-closed against guest token allowed_scopes)"
+                    },
+                    "since": {
+                        "type": "string",
+                        "description": "Optional RFC3339 timestamp cutoff for incremental delta export when action='export'"
+                    },
+                    "include_memories": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Include Second Brain explicit memories when action='export' (default true)"
+                    },
+                    "include_blackboard": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Include multi-agent blackboard entries when action='export' (default true)"
+                    },
+                    "include_skills": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Include mined procedural skill playbooks when action='export' (default true)"
+                    },
+                    "bundle": {
+                        "type": "object",
+                        "description": "Signed PortableSyncBundle JSON object (required for action='import' and action='verify')"
+                    },
+                    "dry_run": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Preview CRDT/LWW merge counts without writing to disk when action='import' (default false)"
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "panyaforge_budget_pack",
+            "description": "Adaptively pack Second Brain Standing Rules, Blackboard, Causal Decisions, RAPTOR summaries, Code Impact, and MaxSim Evidence Chunks within an exact token budget (4K–128K).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Query or task description to retrieve and pack multi-stratum Second Brain context for"
+                    },
+                    "token_budget": {
+                        "type": "integer",
+                        "minimum": MIN_BUDGET_PACK_TOKENS,
+                        "maximum": MAX_BUDGET_PACK_TOKENS,
+                        "default": DEFAULT_BUDGET_PACK_TOKENS,
+                        "description": "Target token window for adaptive multi-stratum context packing (4K-128K recommended; clamped to 256..=262144, default 8192)"
+                    },
+                    "namespace": {
+                        "type": "string",
+                        "description": "Optional namespace/scope filter (fail-closed against guest token allowed_scopes)"
+                    },
+                    "code_target": {
+                        "type": "string",
+                        "description": "Optional source file path or symbol name to include Code Impact blast-radius context"
+                    },
+                    "profile": {
+                        "type": "string",
+                        "enum": BUDGET_PROFILE_ENUM,
+                        "default": "balanced",
+                        "description": "Strata allocation profile: balanced (default), coding, research, or compact"
+                    }
+                }
+            }
+        }),
     ]
 }
 
@@ -1887,10 +1985,11 @@ fn is_mutating_brain_tool(name: &str) -> bool {
     )
 }
 
-/// Dispatches an MCP `tools/call` invocation if `name` is one of the 45
-/// Second Brain / Hybrid RAG / Agentic RAG / RAPTOR / GraphRAG / Code Impact /
-/// Decision Lineage (Explain-Why) / Retrieval Feedback & Flywheel / Beyond-Paper
-/// Benchmark / Bi-Temporal / Consolidation / Skills / Governance / Blackboard /
+/// Dispatches an MCP `tools/call` invocation if `name` is one of the 47
+/// Second Brain / Hybrid RAG / Agentic RAG / Adaptive Context-Budget Packing /
+/// RAPTOR / GraphRAG / Code Impact / Decision Lineage (Explain-Why) /
+/// Retrieval Feedback & Flywheel / Beyond-Paper Benchmark / Portable Sync
+/// Bundles / Bi-Temporal / Consolidation / Skills / Governance / Blackboard /
 /// Watcher / Corpus / Unified Search / Bridge tools, running with unrestricted
 /// local open authorization.
 ///
@@ -1906,11 +2005,12 @@ pub fn try_handle_brain_tool(
     try_handle_brain_tool_scoped(paths, name, args, &AuthContext::LocalOpen)
 }
 
-/// Auth-aware scoped MCP `tools/call` dispatcher for all 45 Second Brain,
-/// Hybrid RAG, Agentic RAG, Hierarchical RAPTOR, GraphRAG, Code Impact,
-/// Decision Lineage (Explain-Why), Retrieval Feedback & Flywheel, Beyond-Paper
-/// Benchmark, Bi-Temporal, Consolidation, Procedural Skills, Governance,
-/// Blackboard, Live Vault Watcher, Corpus Factory, Unified Search, and Bridge tools.
+/// Auth-aware scoped MCP `tools/call` dispatcher for all 47 Second Brain,
+/// Hybrid RAG, Agentic RAG, Adaptive Context-Budget Packing, Hierarchical
+/// RAPTOR, GraphRAG, Code Impact, Decision Lineage (Explain-Why), Retrieval
+/// Feedback & Flywheel, Beyond-Paper Benchmark, Signed Portable Sync Bundles,
+/// Bi-Temporal, Consolidation, Procedural Skills, Governance, Blackboard, Live
+/// Vault Watcher, Corpus Factory, Unified Search, and Bridge tools.
 ///
 /// Enforces fail-closed guest token rules when `auth` is [`AuthContext::Guest`]:
 /// - Rejects admin-only tools (`token_manage`, `exclude`, `learn`, `review`, `backup`,
@@ -1983,6 +2083,8 @@ pub fn try_handle_brain_tool_scoped(
         "panyaforge_feedback_log" => handle_feedback_log(paths, args, auth),
         "panyaforge_flywheel_run" => handle_flywheel_run(paths, args, auth),
         "panyaforge_run_benchmark" => handle_run_benchmark(paths, args, auth),
+        "panyaforge_sync_bundle" => handle_sync_bundle(paths, args, auth),
+        "panyaforge_budget_pack" => handle_budget_pack(paths, args, auth),
         _ => return None,
     };
 
@@ -4686,6 +4788,162 @@ fn handle_run_benchmark(
     }
 }
 
+fn parse_sync_bundle_arg(
+    args: &Map<String, Value>,
+    action: &str,
+) -> Result<PortableSyncBundle, String> {
+    let raw = args
+        .get("bundle")
+        .filter(|v| !v.is_null())
+        .ok_or_else(|| format!("missing required argument 'bundle' for action '{action}'"))?;
+    if !raw.is_object() {
+        return Err("argument 'bundle' must be a JSON object".to_string());
+    }
+    serde_json::from_value::<PortableSyncBundle>(raw.clone())
+        .map_err(|e| format!("invalid argument 'bundle': {e}"))
+}
+
+fn handle_sync_bundle(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<Value, String> {
+    let action = match optional_string(args, "action")? {
+        Some(raw) => parse_sync_bundle_action(raw)?,
+        None => "export",
+    };
+
+    match action {
+        "export" => {
+            let namespace = optional_string(args, "namespace")?;
+            if let Some(ns) = namespace {
+                check_max_chars(ns, "namespace", MAX_PHASE32_NAMESPACE_CHARS)?;
+            }
+            let since = optional_string(args, "since")?;
+            if let Some(s) = since {
+                check_max_chars(s, "since", MAX_PHASE32_SINCE_CHARS)?;
+            }
+            let include_memories = optional_bool(args, "include_memories", true)?;
+            let include_blackboard = optional_bool(args, "include_blackboard", true)?;
+            let include_skills = optional_bool(args, "include_skills", true)?;
+
+            let opts = SyncBundleOptions {
+                namespace: namespace.map(str::to_string),
+                since: since.map(str::to_string),
+                include_memories,
+                include_blackboard,
+                include_skills,
+            };
+            let bundle = export_sync_bundle(paths, opts, auth.allowed_scopes())
+                .map_err(|e| format!("sync bundle export failed: {e}"))?;
+            let bundle_value = serde_json::to_value(&bundle)
+                .map_err(|e| format!("serialize sync bundle failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "export",
+                "bundle": bundle_value,
+            }))
+        }
+        "verify" => {
+            if let Some(allowed) = auth.allowed_scopes() {
+                crate::brain::tokens::narrow_scopes(None, Some(allowed))
+                    .map_err(|e| format!("sync bundle verify failed: {e}"))?;
+            }
+            let bundle = parse_sync_bundle_arg(args, "verify")?;
+            let valid = verify_sync_bundle_integrity(&bundle)
+                .map_err(|e| format!("sync bundle verify failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "verify",
+                "valid": valid,
+                "bundle_id": bundle.bundle_id,
+                "format_version": bundle.format_version,
+                "source_node": bundle.source_node,
+                "namespace_filter": bundle.namespace_filter,
+                "since": bundle.since,
+                "sha256": bundle.sha256,
+                "counts": {
+                    "memories": bundle.memories.len(),
+                    "blackboard": bundle.blackboard.len(),
+                    "skills": bundle.skills.len(),
+                },
+            }))
+        }
+        "import" => {
+            if !auth.can_write() {
+                return Err(
+                    "forbidden: read-only guest token cannot modify brain data".to_string(),
+                );
+            }
+            if let Some(allowed) = auth.allowed_scopes() {
+                crate::brain::tokens::narrow_scopes(None, Some(allowed))
+                    .map_err(|e| format!("sync bundle import failed: {e}"))?;
+            }
+            let dry_run = optional_bool(args, "dry_run", false)?;
+            let bundle = parse_sync_bundle_arg(args, "import")?;
+            let report = import_sync_bundle(paths, &bundle, dry_run, auth.allowed_scopes())
+                .map_err(|e| format!("sync bundle import failed: {e}"))?;
+            let report_value = serde_json::to_value(&report)
+                .map_err(|e| format!("serialize sync merge report failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "import",
+                "dry_run": dry_run,
+                "report": report_value,
+            }))
+        }
+        _ => Err(format!("unknown sync bundle action '{action}'")),
+    }
+}
+
+fn handle_budget_pack(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<Value, String> {
+    let query = require_non_empty_string(args, "query")?;
+    check_max_chars(query, "query", MAX_PHASE32_QUERY_CHARS)?;
+
+    let token_budget = optional_usize_clamped(
+        args,
+        "token_budget",
+        DEFAULT_BUDGET_PACK_TOKENS,
+        MIN_BUDGET_PACK_TOKENS,
+        MAX_BUDGET_PACK_TOKENS,
+    )?;
+
+    let namespace = optional_string(args, "namespace")?;
+    if let Some(ns) = namespace {
+        check_max_chars(ns, "namespace", MAX_PHASE32_NAMESPACE_CHARS)?;
+    }
+
+    let code_target = optional_string(args, "code_target")?;
+    if let Some(target) = code_target {
+        check_max_chars(target, "code_target", MAX_PHASE32_CODE_TARGET_CHARS)?;
+    }
+
+    let profile = match optional_string(args, "profile")? {
+        Some(raw) => Some(parse_budget_profile(raw)?.to_string()),
+        None => None,
+    };
+
+    if let Some(allowed) = auth.allowed_scopes() {
+        crate::brain::tokens::narrow_scopes(namespace, Some(allowed))
+            .map_err(|e| format!("budget pack failed: {e}"))?;
+    }
+
+    let req = BudgetPackRequest {
+        query: query.to_string(),
+        token_budget,
+        namespace: namespace.map(str::to_string),
+        code_target: code_target.map(str::to_string),
+        profile,
+    };
+
+    let packed = pack_adaptive_budget_scoped(paths, req, auth.allowed_scopes())
+        .map_err(|e| format!("budget pack failed: {e}"))?;
+    let packed_value = serde_json::to_value(&packed)
+        .map_err(|e| format!("serialize budget pack result failed: {e}"))?;
+    tool_structured_result(packed_value)
+}
+
 // ============================================================================
 // Context Packing & Redaction Helpers
 // ============================================================================
@@ -5409,6 +5667,31 @@ fn parse_benchmark_action(raw: &str) -> Result<&'static str, String> {
     }
 }
 
+fn parse_sync_bundle_action(raw: &str) -> Result<&'static str, String> {
+    match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "export" => Ok("export"),
+        "import" => Ok("import"),
+        "verify" => Ok("verify"),
+        _ => Err(format!(
+            "unknown sync bundle action '{}'; valid values: export, import, verify",
+            crate::redact::redact(raw.trim())
+        )),
+    }
+}
+
+fn parse_budget_profile(raw: &str) -> Result<&'static str, String> {
+    match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "balanced" => Ok("balanced"),
+        "coding" => Ok("coding"),
+        "research" => Ok("research"),
+        "compact" => Ok("compact"),
+        _ => Err(format!(
+            "unknown budget profile '{}'; valid values: balanced, coding, research, compact",
+            crate::redact::redact(raw.trim())
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5498,7 +5781,7 @@ mod tests {
     #[test]
     fn test_brain_tool_definitions_count_uniqueness_and_schema_validity() {
         let defs = brain_tool_definitions();
-        assert_eq!(defs.len(), 45, "expected exactly 45 brain MCP tools");
+        assert_eq!(defs.len(), 47, "expected exactly 47 brain MCP tools");
 
         let expected: HashSet<&str> = [
             "panyaforge_brain_remember",
@@ -5528,6 +5811,8 @@ mod tests {
             "panyaforge_feedback_log",
             "panyaforge_flywheel_run",
             "panyaforge_run_benchmark",
+            "panyaforge_sync_bundle",
+            "panyaforge_budget_pack",
             "panyaforge_bridge_export_dataset",
             "panyaforge_bridge_export_mcp_sft",
             "panyaforge_bridge_eval",
@@ -11204,5 +11489,615 @@ mod tests {
                 "forbidden: admin-only action cannot be called with a guest token"
             );
         }
+    }
+
+    #[test]
+    fn test_phase32_sync_bundle_mcp_tool_scoping_and_tamper_rejection() {
+        let src_dir = tempdir().unwrap();
+        let src_paths = StorePaths::from_root(src_dir.path().to_path_buf());
+        let dst_dir = tempdir().unwrap();
+        let dst_paths = StorePaths::from_root(dst_dir.path().to_path_buf());
+        let guest_dst_dir = tempdir().unwrap();
+        let guest_dst_paths = StorePaths::from_root(guest_dst_dir.path().to_path_buf());
+
+        // Seed source store with memories and blackboard entries across two namespaces.
+        call_ok(
+            &src_paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Work Sync Rule",
+                "content": "WorkSyncBundleSentinel3201: Keep WAL checkpoints atomic across nodes.",
+                "kind": "decision",
+                "namespace": "work"
+            }),
+        );
+        call_ok(
+            &src_paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Personal Sync Note",
+                "content": "PersonalSyncBundleSecret3202: Private passport renewal reminder.",
+                "kind": "semantic",
+                "namespace": "personal"
+            }),
+        );
+        call_ok(
+            &src_paths,
+            "panyaforge_blackboard_post",
+            json!({
+                "agent": "claude-code",
+                "kind": "finding",
+                "title": "Work Sync Finding",
+                "content": "WorkBlackboardSyncSentinel3203: Delta sync verified.",
+                "scope": "work"
+            }),
+        );
+        call_ok(
+            &src_paths,
+            "panyaforge_blackboard_post",
+            json!({
+                "agent": "claude-code",
+                "kind": "finding",
+                "title": "Personal Sync Finding",
+                "content": "PersonalBlackboardSecret3204: Private family itinerary.",
+                "scope": "personal"
+            }),
+        );
+
+        // 1. Default action ("export") exports signed bundle with both namespaces for Master.
+        let exported = call_scoped_ok(
+            &src_paths,
+            "panyaforge_sync_bundle",
+            json!({}),
+            &AuthContext::Master,
+        );
+        let exported_sc = &exported["structuredContent"];
+        assert_eq!(exported_sc["action"], "export");
+        let full_bundle = exported_sc["bundle"].clone();
+        assert_eq!(full_bundle["format_version"], 1);
+        assert_eq!(full_bundle["sha256"].as_str().unwrap().len(), 64);
+        assert_eq!(full_bundle["memories"].as_array().unwrap().len(), 2);
+        assert_eq!(full_bundle["blackboard"].as_array().unwrap().len(), 2);
+
+        // Section toggles exclude memories/blackboard when set to false.
+        let filtered_export = call_scoped_ok(
+            &src_paths,
+            "panyaforge_sync_bundle",
+            json!({
+                "action": "export",
+                "include_memories": false,
+                "include_blackboard": true,
+                "include_skills": false
+            }),
+            &AuthContext::Master,
+        );
+        let filtered_bundle = &filtered_export["structuredContent"]["bundle"];
+        assert!(filtered_bundle["memories"].as_array().unwrap().is_empty());
+        assert_eq!(filtered_bundle["blackboard"].as_array().unwrap().len(), 2);
+
+        // 2. Verify authentic bundle returns valid=true.
+        let verified = call_scoped_ok(
+            &src_paths,
+            "panyaforge_sync_bundle",
+            json!({ "action": "verify", "bundle": full_bundle.clone() }),
+            &AuthContext::Master,
+        );
+        let verified_sc = &verified["structuredContent"];
+        assert_eq!(verified_sc["action"], "verify");
+        assert_eq!(verified_sc["valid"], true);
+        assert_eq!(verified_sc["counts"]["memories"], 2);
+        assert_eq!(verified_sc["counts"]["blackboard"], 2);
+
+        // 3. Tamper detection: mutating memory content breaks SHA-256 verification and rejects import.
+        let mut tampered_bundle = full_bundle.clone();
+        tampered_bundle["memories"][0]["content"] =
+            json!("Tampered malicious payload injected in transit");
+
+        let tampered_verify = call_scoped_ok(
+            &dst_paths,
+            "panyaforge_sync_bundle",
+            json!({ "action": "verify", "bundle": tampered_bundle.clone() }),
+            &AuthContext::Master,
+        );
+        assert_eq!(tampered_verify["structuredContent"]["valid"], false);
+
+        let tampered_import_err = call_scoped_err(
+            &dst_paths,
+            "panyaforge_sync_bundle",
+            json!({ "action": "import", "bundle": tampered_bundle }),
+            &AuthContext::Master,
+        );
+        assert!(
+            tampered_import_err.to_ascii_lowercase().contains("sha256"),
+            "tampered bundle import must fail SHA-256 check: {tampered_import_err}"
+        );
+        assert!(
+            crate::brain::list_active_memories(&dst_paths, None)
+                .unwrap()
+                .is_empty(),
+            "tampered import must not mutate destination store"
+        );
+
+        // Unsupported format_version rejected on both verify and import.
+        let mut bad_version_bundle = full_bundle.clone();
+        bad_version_bundle["format_version"] = json!(99);
+        let bad_ver_verify = call_scoped_err(
+            &dst_paths,
+            "panyaforge_sync_bundle",
+            json!({ "action": "verify", "bundle": bad_version_bundle.clone() }),
+            &AuthContext::Master,
+        );
+        assert!(bad_ver_verify.contains("format_version"));
+        let bad_ver_import = call_scoped_err(
+            &dst_paths,
+            "panyaforge_sync_bundle",
+            json!({ "action": "import", "bundle": bad_version_bundle }),
+            &AuthContext::Master,
+        );
+        assert!(bad_ver_import.contains("format_version"));
+
+        // 4. Dry-run import previews merge counts with zero disk writes.
+        let dry_import = call_scoped_ok(
+            &dst_paths,
+            "panyaforge_sync_bundle",
+            json!({
+                "action": "import",
+                "bundle": full_bundle.clone(),
+                "dry_run": true
+            }),
+            &AuthContext::Master,
+        );
+        let dry_sc = &dry_import["structuredContent"];
+        assert_eq!(dry_sc["action"], "import");
+        assert_eq!(dry_sc["dry_run"], true);
+        assert_eq!(dry_sc["report"]["verified_sha256"], true);
+        assert_eq!(dry_sc["report"]["dry_run"], true);
+        assert_eq!(dry_sc["report"]["memories_added"], 2);
+        assert_eq!(dry_sc["report"]["blackboard_added"], 2);
+        assert!(
+            crate::brain::list_active_memories(&dst_paths, None)
+                .unwrap()
+                .is_empty(),
+            "dry_run import must not write memories to disk"
+        );
+
+        // 5. Real import persists both namespaces; re-importing is idempotent.
+        let real_import = call_scoped_ok(
+            &dst_paths,
+            "panyaforge_sync_bundle",
+            json!({
+                "action": "import",
+                "bundle": full_bundle.clone(),
+                "dry_run": false
+            }),
+            &AuthContext::Master,
+        );
+        let real_sc = &real_import["structuredContent"];
+        assert_eq!(real_sc["report"]["memories_added"], 2);
+        assert_eq!(real_sc["report"]["blackboard_added"], 2);
+        assert_eq!(
+            crate::brain::list_active_memories(&dst_paths, None)
+                .unwrap()
+                .len(),
+            2
+        );
+
+        let idempotent_import = call_scoped_ok(
+            &dst_paths,
+            "panyaforge_sync_bundle",
+            json!({
+                "action": "import",
+                "bundle": full_bundle.clone()
+            }),
+            &AuthContext::Master,
+        );
+        assert_eq!(
+            idempotent_import["structuredContent"]["report"]["memories_added"],
+            0
+        );
+        assert_eq!(
+            idempotent_import["structuredContent"]["report"]["memories_skipped_stale_or_dup"],
+            2
+        );
+
+        // 6. Scoped guest enforcement (ReadOnly & ReadWrite on ["work"]).
+        let guest_ro = AuthContext::Guest {
+            token_id: "tok-sync-ro".to_string(),
+            label: "work-ro".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_rw = AuthContext::Guest {
+            token_id: "tok-sync-rw".to_string(),
+            label: "work-rw".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadWrite,
+        };
+
+        // ReadOnly guest can export scoped to "work" and verify, never sees "personal".
+        let ro_export = call_scoped_ok(
+            &src_paths,
+            "panyaforge_sync_bundle",
+            json!({ "action": "export" }),
+            &guest_ro,
+        );
+        let ro_text = ro_export["content"][0]["text"].as_str().unwrap();
+        assert!(ro_text.contains("WorkSyncBundleSentinel3201"));
+        assert!(ro_text.contains("WorkBlackboardSyncSentinel3203"));
+        assert!(!ro_text.contains("PersonalSyncBundleSecret3202"));
+        assert!(!ro_text.contains("PersonalBlackboardSecret3204"));
+        let work_only_bundle = ro_export["structuredContent"]["bundle"].clone();
+
+        let ro_verify = call_scoped_ok(
+            &src_paths,
+            "panyaforge_sync_bundle",
+            json!({ "action": "verify", "bundle": work_only_bundle.clone() }),
+            &guest_ro,
+        );
+        assert_eq!(ro_verify["structuredContent"]["valid"], true);
+
+        // ReadOnly guest cannot import (neither dry_run=false nor dry_run=true).
+        for dry_run in [false, true] {
+            let ro_import_err = call_scoped_err(
+                &guest_dst_paths,
+                "panyaforge_sync_bundle",
+                json!({
+                    "action": "import",
+                    "bundle": work_only_bundle.clone(),
+                    "dry_run": dry_run
+                }),
+                &guest_ro,
+            );
+            assert!(
+                ro_import_err.contains("forbidden"),
+                "ReadOnly guest must be rejected on import (dry_run={dry_run}): {ro_import_err}"
+            );
+        }
+
+        // Cross-scope export rejected for both ReadOnly and ReadWrite guests.
+        for guest in [&guest_ro, &guest_rw] {
+            let cross_export_err = call_scoped_err(
+                &src_paths,
+                "panyaforge_sync_bundle",
+                json!({ "action": "export", "namespace": "personal" }),
+                guest,
+            );
+            assert!(
+                cross_export_err.contains("forbidden"),
+                "cross-scope export must fail closed: {cross_export_err}"
+            );
+        }
+
+        // ReadWrite guest rejects full bundle containing out-of-scope "personal" records.
+        let rw_cross_import_err = call_scoped_err(
+            &guest_dst_paths,
+            "panyaforge_sync_bundle",
+            json!({ "action": "import", "bundle": full_bundle }),
+            &guest_rw,
+        );
+        assert!(
+            rw_cross_import_err.contains("forbidden"),
+            "ReadWrite guest must reject out-of-scope bundle items: {rw_cross_import_err}"
+        );
+        assert!(
+            crate::brain::list_active_memories(&guest_dst_paths, None)
+                .unwrap()
+                .is_empty(),
+            "rejected cross-scope import must write nothing"
+        );
+
+        // ReadWrite guest imports in-scope "work" bundle cleanly.
+        let rw_import = call_scoped_ok(
+            &guest_dst_paths,
+            "panyaforge_sync_bundle",
+            json!({ "action": "import", "bundle": work_only_bundle.clone() }),
+            &guest_rw,
+        );
+        assert_eq!(rw_import["structuredContent"]["report"]["memories_added"], 1);
+        assert_eq!(
+            rw_import["structuredContent"]["report"]["blackboard_added"],
+            1
+        );
+
+        // 7. Empty-scope guests fail closed on export, verify, and import.
+        let empty_ro = AuthContext::Guest {
+            token_id: "tok-sync-empty-ro".to_string(),
+            label: "empty-ro".to_string(),
+            scopes: vec![],
+            permission: TokenPermission::ReadOnly,
+        };
+        let empty_rw = AuthContext::Guest {
+            token_id: "tok-sync-empty-rw".to_string(),
+            label: "empty-rw".to_string(),
+            scopes: vec![],
+            permission: TokenPermission::ReadWrite,
+        };
+        for empty_guest in [&empty_ro, &empty_rw] {
+            for payload in [
+                json!({ "action": "export" }),
+                json!({ "action": "verify", "bundle": work_only_bundle.clone() }),
+                json!({ "action": "import", "bundle": work_only_bundle.clone() }),
+            ] {
+                let err = call_scoped_err(
+                    &src_paths,
+                    "panyaforge_sync_bundle",
+                    payload,
+                    empty_guest,
+                );
+                assert!(
+                    err.contains("forbidden"),
+                    "empty-scope guest must fail closed: {err}"
+                );
+            }
+        }
+
+        // 8. Validation & secret redaction.
+        let fake_secret = "sk-proj-Phase32SyncBundleSecret1234567890abcd";
+        let bad_action = call_err(
+            &src_paths,
+            "panyaforge_sync_bundle",
+            json!({ "action": fake_secret }),
+        );
+        assert!(
+            !bad_action.contains(fake_secret),
+            "bad action error must redact secrets: {bad_action}"
+        );
+        let missing_bundle = call_err(
+            &src_paths,
+            "panyaforge_sync_bundle",
+            json!({ "action": "verify" }),
+        );
+        assert!(missing_bundle.contains("bundle"));
+        let non_obj_bundle = call_err(
+            &src_paths,
+            "panyaforge_sync_bundle",
+            json!({ "action": "import", "bundle": "not-an-object" }),
+        );
+        assert!(non_obj_bundle.contains("bundle"));
+    }
+
+    #[test]
+    fn test_phase32_budget_pack_mcp_tool_profiles_and_guest_scoping() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        // Seed multi-stratum data across "work" and "personal" namespaces.
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Work Standing Rule",
+                "content": "WorkStandingRuleSentinel3210: Always validate WAL checksums before compaction.",
+                "kind": "preference",
+                "namespace": "work",
+                "pinned": true
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Work Architecture Decision",
+                "content": "WorkDecisionSentinel3211: Selected adaptive multi-stratum budget packing for 4K to 128K prompts.",
+                "kind": "decision",
+                "namespace": "work"
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Personal Private Rule",
+                "content": "PersonalBudgetSecretSentinel3212: Private family tax vault and home safe code.",
+                "kind": "preference",
+                "namespace": "personal",
+                "pinned": true
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_blackboard_post",
+            json!({
+                "agent": "codex",
+                "kind": "finding",
+                "title": "Work Budget Telemetry",
+                "content": "WorkBlackboardSentinel3213: Unused stratum tokens roll over to evidence chunks.",
+                "scope": "work"
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_blackboard_post",
+            json!({
+                "agent": "codex",
+                "kind": "finding",
+                "title": "Personal Blackboard Entry",
+                "content": "PersonalBlackboardSecret3214: Private dental appointment schedule.",
+                "scope": "personal"
+            }),
+        );
+        call_ok(&paths, "panyaforge_rag_index", json!({}));
+
+        // 1. Master call with defaults (token_budget=8192, profile="balanced").
+        let default_res = call_scoped_ok(
+            &paths,
+            "panyaforge_budget_pack",
+            json!({
+                "query": "WAL checksums adaptive multi-stratum budget packing"
+            }),
+            &AuthContext::Master,
+        );
+        let default_sc = &default_res["structuredContent"];
+        assert_eq!(default_sc["profile"], "balanced");
+        assert_eq!(default_sc["token_budget"], 8192);
+        let used = default_sc["total_tokens_used"].as_u64().unwrap();
+        assert!(used <= 8192, "used tokens ({used}) exceeded budget 8192");
+        assert_eq!(default_sc["strata"].as_array().unwrap().len(), 6);
+        let prompt = default_sc["packed_prompt"].as_str().unwrap();
+        assert!(
+            prompt.contains("WorkStandingRuleSentinel3210"),
+            "expected work standing rule in packed_prompt: {prompt}"
+        );
+
+        // 2. Explicit profiles, tight/large windows, code_target, and clamping bounds.
+        for (profile, budget) in [
+            ("coding", 4_096_u64),
+            ("research", 32_768_u64),
+            ("compact", 128_000_u64),
+        ] {
+            let prof_res = call_scoped_ok(
+                &paths,
+                "panyaforge_budget_pack",
+                json!({
+                    "query": "adaptive budget packing WAL checksums",
+                    "token_budget": budget,
+                    "namespace": "work",
+                    "code_target": "src/rag/budget.rs",
+                    "profile": profile
+                }),
+                &AuthContext::Master,
+            );
+            let sc = &prof_res["structuredContent"];
+            assert_eq!(sc["profile"], profile);
+            assert_eq!(sc["token_budget"], budget);
+            assert!(sc["total_tokens_used"].as_u64().unwrap() <= budget);
+            assert_eq!(sc["strata"].as_array().unwrap().len(), 6);
+        }
+
+        let clamped_lo = call_scoped_ok(
+            &paths,
+            "panyaforge_budget_pack",
+            json!({ "query": "WAL checksums", "token_budget": 0 }),
+            &AuthContext::Master,
+        );
+        assert_eq!(
+            clamped_lo["structuredContent"]["token_budget"],
+            MIN_BUDGET_PACK_TOKENS
+        );
+        assert!(
+            clamped_lo["structuredContent"]["total_tokens_used"]
+                .as_u64()
+                .unwrap()
+                <= u64::try_from(MIN_BUDGET_PACK_TOKENS).unwrap()
+        );
+
+        let clamped_hi = call_scoped_ok(
+            &paths,
+            "panyaforge_budget_pack",
+            json!({ "query": "WAL checksums", "token_budget": 999_999 }),
+            &AuthContext::Master,
+        );
+        assert_eq!(
+            clamped_hi["structuredContent"]["token_budget"],
+            MAX_BUDGET_PACK_TOKENS
+        );
+
+        // 3. Guest scoping: ReadOnly & ReadWrite guests on ["work"] never leak "personal".
+        let guest_ro = AuthContext::Guest {
+            token_id: "tok-budget-ro".to_string(),
+            label: "work-ro".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_rw = AuthContext::Guest {
+            token_id: "tok-budget-rw".to_string(),
+            label: "work-rw".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadWrite,
+        };
+
+        for guest in [&guest_ro, &guest_rw] {
+            let scoped_res = call_scoped_ok(
+                &paths,
+                "panyaforge_budget_pack",
+                json!({
+                    "query": "WorkStandingRuleSentinel3210 PersonalBudgetSecretSentinel3212",
+                    "token_budget": 4096,
+                    "profile": "compact"
+                }),
+                guest,
+            );
+            let payload: Value =
+                serde_json::from_str(scoped_res["content"][0]["text"].as_str().unwrap()).unwrap();
+            let packed_prompt = payload["packed_prompt"].as_str().unwrap_or_default();
+            let citations_json = serde_json::to_string(&payload["citations"]).unwrap();
+            assert!(
+                packed_prompt.contains("WorkStandingRuleSentinel3210"),
+                "guest should see in-scope work context: {packed_prompt}"
+            );
+            assert!(
+                !packed_prompt.contains("PersonalBudgetSecretSentinel3212")
+                    && !citations_json.contains("PersonalBudgetSecretSentinel3212"),
+                "guest must never leak personal memory: {packed_prompt} | {citations_json}"
+            );
+            assert!(
+                !packed_prompt.contains("PersonalBlackboardSecret3214")
+                    && !citations_json.contains("PersonalBlackboardSecret3214"),
+                "guest must never leak personal blackboard: {packed_prompt} | {citations_json}"
+            );
+
+            // Cross-scope namespace rejected.
+            let cross_err = call_scoped_err(
+                &paths,
+                "panyaforge_budget_pack",
+                json!({
+                    "query": "PersonalBudgetSecretSentinel3212",
+                    "namespace": "personal"
+                }),
+                guest,
+            );
+            assert!(
+                cross_err.contains("forbidden"),
+                "cross-scope budget pack must be forbidden: {cross_err}"
+            );
+        }
+
+        // 4. Empty-scope guests fail closed.
+        let empty_ro = AuthContext::Guest {
+            token_id: "tok-budget-empty-ro".to_string(),
+            label: "empty-ro".to_string(),
+            scopes: vec![],
+            permission: TokenPermission::ReadOnly,
+        };
+        let empty_rw = AuthContext::Guest {
+            token_id: "tok-budget-empty-rw".to_string(),
+            label: "empty-rw".to_string(),
+            scopes: vec![],
+            permission: TokenPermission::ReadWrite,
+        };
+        for empty_guest in [&empty_ro, &empty_rw] {
+            let err = call_scoped_err(
+                &paths,
+                "panyaforge_budget_pack",
+                json!({ "query": "WAL checksums" }),
+                empty_guest,
+            );
+            assert!(
+                err.contains("forbidden"),
+                "empty-scope guest must fail closed on budget pack: {err}"
+            );
+        }
+
+        // 5. Validation & secret redaction.
+        let empty_q = call_err(&paths, "panyaforge_budget_pack", json!({ "query": "   " }));
+        assert!(empty_q.contains("query"));
+
+        let fake_secret = "sk-proj-Phase32BudgetPackSecret1234567890abcd";
+        let bad_profile = call_err(
+            &paths,
+            "panyaforge_budget_pack",
+            json!({ "query": "WAL checksums", "profile": fake_secret }),
+        );
+        assert!(
+            !bad_profile.contains(fake_secret),
+            "bad profile error must redact secrets: {bad_profile}"
+        );
+
+        let bad_budget = call_err(
+            &paths,
+            "panyaforge_budget_pack",
+            json!({ "query": "WAL checksums", "token_budget": "eight-k" }),
+        );
+        assert!(bad_budget.contains("token_budget"));
     }
 }

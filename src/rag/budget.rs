@@ -1,0 +1,1857 @@
+//! Adaptive Context Budget Optimizer & Prompt Token Telemetry.
+//!
+//! Allocates a caller-specified token window (`256..=262_144`, default `8_192`)
+//! across six Second Brain retrieval strata — `standing_rules`, `blackboard`,
+//! `causal_decisions`, `raptor_summaries`, `code_impact`, and `evidence_chunks` —
+//! using profile- and window-adaptive weights (`balanced`, `coding`, `research`,
+//! `compact`), bilingual Thai/CJK/Latin token estimation via
+//! [`crate::rag::packer::estimate_bilingual_tokens`], strict fail-closed guest
+//! scope isolation via [`crate::brain::tokens::narrow_scopes`], secret redaction
+//! via [`crate::redact::redact_secrets`], and full unused-budget rollover into
+//! `evidence_chunks` so zero prompt capacity is wasted.
+
+use crate::brain::blackboard::list_blackboard_scoped;
+use crate::brain::memory::list_active_memories;
+use crate::brain::tokens::narrow_scopes;
+use crate::brain::types::MemoryItem;
+use crate::config::StorePaths;
+use crate::graphrag::code_impact::{compute_blast_radius, load_code_impact};
+use crate::graphrag::lineage::explain_why_scoped;
+use crate::rag::packer::estimate_bilingual_tokens;
+use crate::rag::planner::{retrieve_agentic_multihop, AgenticRagRequest};
+use crate::rag::raptor::{load_raptor_tree, query_raptor_tree_scoped, RaptorLevel};
+use crate::redact::redact_secrets;
+use anyhow::{bail, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+
+const DEFAULT_BUDGET_TOKENS: usize = 8_192;
+const MIN_BUDGET_TOKENS: usize = 256;
+const MAX_BUDGET_TOKENS: usize = 262_144;
+const TIGHT_BUDGET_THRESHOLD: usize = 4_096;
+
+const STRATUM_STANDING_RULES: &str = "standing_rules";
+const STRATUM_BLACKBOARD: &str = "blackboard";
+const STRATUM_CAUSAL_DECISIONS: &str = "causal_decisions";
+const STRATUM_RAPTOR_SUMMARIES: &str = "raptor_summaries";
+const STRATUM_EVIDENCE_CHUNKS: &str = "evidence_chunks";
+const STRATUM_CODE_IMPACT: &str = "code_impact";
+
+const MAX_BLACKBOARD_ITEMS: usize = 32;
+const MAX_RAPTOR_ITEMS: usize = 8;
+const CODE_IMPACT_MAX_HOPS: usize = 3;
+const MIN_TRUNCATED_GRAPHEMES: usize = 8;
+
+fn default_budget_tokens() -> usize {
+    DEFAULT_BUDGET_TOKENS
+}
+
+/// Request payload for adaptive multi-stratum context packing.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BudgetPackRequest {
+    pub query: String,
+    #[serde(default = "default_budget_tokens")]
+    pub token_budget: usize,
+    #[serde(default)]
+    pub namespace: Option<String>,
+    #[serde(default)]
+    pub code_target: Option<String>,
+    #[serde(default)]
+    pub profile: Option<String>,
+}
+
+impl Default for BudgetPackRequest {
+    fn default() -> Self {
+        Self {
+            query: String::new(),
+            token_budget: DEFAULT_BUDGET_TOKENS,
+            namespace: None,
+            code_target: None,
+            profile: None,
+        }
+    }
+}
+
+/// Per-stratum budget allocation and actual token utilization telemetry.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StratumAllocation {
+    pub stratum: String,
+    pub allocated_tokens: usize,
+    pub used_tokens: usize,
+    pub items_included: usize,
+    pub utilization: f64,
+}
+
+/// Result of adaptive multi-stratum context packing with token telemetry and
+/// deduplicated inline `[n]` citations.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BudgetPackedResult {
+    pub query: String,
+    pub profile: String,
+    pub token_budget: usize,
+    pub total_tokens_used: usize,
+    pub budget_utilization: f64,
+    pub strata: Vec<StratumAllocation>,
+    pub packed_prompt: String,
+    pub citations: Vec<String>,
+}
+
+struct PackItem {
+    citation_key: String,
+    citation_label: String,
+    body: String,
+}
+
+struct StratumPackStats {
+    used_tokens: usize,
+    items_included: usize,
+}
+
+struct PromptPacker {
+    prompt: String,
+    token_budget: usize,
+    citations: Vec<String>,
+    citation_index: HashMap<String, usize>,
+    seen_citation_lines: HashSet<String>,
+}
+
+impl PromptPacker {
+    fn new(token_budget: usize) -> Self {
+        Self {
+            prompt: String::new(),
+            token_budget,
+            citations: Vec::new(),
+            citation_index: HashMap::new(),
+            seen_citation_lines: HashSet::new(),
+        }
+    }
+
+    fn current_tokens(&self) -> usize {
+        estimate_bilingual_tokens(&self.prompt)
+    }
+
+    fn pack_stratum(
+        &mut self,
+        heading: &str,
+        items: Vec<PackItem>,
+        stratum_budget: usize,
+    ) -> StratumPackStats {
+        if items.is_empty() || stratum_budget == 0 {
+            return StratumPackStats {
+                used_tokens: 0,
+                items_included: 0,
+            };
+        }
+
+        let before_tokens = self.current_tokens();
+        if before_tokens >= self.token_budget {
+            return StratumPackStats {
+                used_tokens: 0,
+                items_included: 0,
+            };
+        }
+
+        let mut has_section_header = false;
+        let mut items_included = 0usize;
+
+        for item in items {
+            let (redacted_body, _) = redact_secrets(&item.body);
+            let cleaned_body = redacted_body.trim();
+            if cleaned_body.is_empty() {
+                continue;
+            }
+            let (redacted_label, _) = redact_secrets(&item.citation_label);
+            let cleaned_label = redacted_label.trim();
+
+            let (citation_num, is_new_citation) =
+                if let Some(&existing) = self.citation_index.get(&item.citation_key) {
+                    (existing, false)
+                } else {
+                    (self.citations.len() + 1, true)
+                };
+            let prefix = format!("- [{citation_num}] ");
+
+            let saved_len = self.prompt.len();
+            self.push_item_prefix(heading, has_section_header, &prefix);
+            self.prompt.push_str(cleaned_body);
+
+            let candidate_total = self.current_tokens();
+            let stratum_delta = candidate_total.saturating_sub(before_tokens);
+            if candidate_total <= self.token_budget && stratum_delta <= stratum_budget {
+                has_section_header = true;
+                items_included += 1;
+                if is_new_citation {
+                    self.commit_citation(item.citation_key, citation_num, cleaned_label);
+                }
+                continue;
+            }
+
+            // Full item did not fit; roll back and try graceful grapheme-safe truncation.
+            self.prompt.truncate(saved_len);
+            if self.try_append_truncated_item(
+                heading,
+                has_section_header,
+                &prefix,
+                cleaned_body,
+                (before_tokens, stratum_budget),
+            ) {
+                items_included += 1;
+                if is_new_citation {
+                    self.commit_citation(item.citation_key, citation_num, cleaned_label);
+                }
+            }
+            break;
+        }
+
+        let used_tokens = self.current_tokens().saturating_sub(before_tokens);
+        StratumPackStats {
+            used_tokens,
+            items_included,
+        }
+    }
+
+    fn push_item_prefix(&mut self, heading: &str, has_section_header: bool, prefix: &str) {
+        if !has_section_header {
+            if !self.prompt.is_empty() {
+                self.prompt.push_str("\n\n");
+            }
+            self.prompt.push_str(heading);
+            self.prompt.push('\n');
+        } else {
+            self.prompt.push('\n');
+        }
+        self.prompt.push_str(prefix);
+    }
+
+    fn try_append_truncated_item(
+        &mut self,
+        heading: &str,
+        has_section_header: bool,
+        prefix: &str,
+        body: &str,
+        limits: (usize, usize),
+    ) -> bool {
+        let (before_tokens, stratum_budget) = limits;
+        let boundaries = grapheme_boundaries(body);
+        if boundaries.len() < MIN_TRUNCATED_GRAPHEMES {
+            return false;
+        }
+
+        let saved_len = self.prompt.len();
+        self.push_item_prefix(heading, has_section_header, prefix);
+        let body_start_len = self.prompt.len();
+
+        // Verify that even the minimal meaningful snippet + "..." fits.
+        let min_end = boundaries[MIN_TRUNCATED_GRAPHEMES - 1];
+        self.prompt.push_str(body[..min_end].trim_end());
+        self.prompt.push_str("...");
+        let min_total = self.current_tokens();
+        let min_delta = min_total.saturating_sub(before_tokens);
+        self.prompt.truncate(body_start_len);
+
+        if min_total > self.token_budget || min_delta > stratum_budget {
+            self.prompt.truncate(saved_len);
+            return false;
+        }
+
+        // Binary search for the largest grapheme prefix that fits within both
+        // the stratum allocation and the global token budget.
+        let mut lo = MIN_TRUNCATED_GRAPHEMES;
+        let mut hi = boundaries.len();
+        let mut best = MIN_TRUNCATED_GRAPHEMES;
+
+        while lo <= hi {
+            let mid = lo + (hi - lo) / 2;
+            let byte_end = boundaries[mid - 1];
+            self.prompt.push_str(body[..byte_end].trim_end());
+            self.prompt.push_str("...");
+
+            let candidate_total = self.current_tokens();
+            let candidate_delta = candidate_total.saturating_sub(before_tokens);
+            self.prompt.truncate(body_start_len);
+
+            if candidate_total <= self.token_budget && candidate_delta <= stratum_budget {
+                best = mid;
+                lo = mid + 1;
+            } else {
+                hi = mid - 1;
+            }
+        }
+
+        let mut byte_end = boundaries[best - 1];
+        // Snap back to a nearby whitespace boundary for spaced scripts without
+        // collapsing continuous Thai/CJK prose.
+        let prefix_slice = &body[..byte_end];
+        if let Some(ws_idx) = prefix_slice
+            .rfind(char::is_whitespace)
+            .filter(|&idx| idx > 0 && byte_end.saturating_sub(idx) <= byte_end / 6)
+        {
+            let candidate = prefix_slice[..ws_idx].trim_end();
+            if grapheme_boundaries(candidate).len() >= MIN_TRUNCATED_GRAPHEMES {
+                byte_end = candidate.len();
+            }
+        }
+
+        let final_slice = body[..byte_end].trim_end();
+        if final_slice.is_empty() {
+            self.prompt.truncate(saved_len);
+            return false;
+        }
+
+        self.prompt.push_str(final_slice);
+        self.prompt.push_str("...");
+
+        let final_total = self.current_tokens();
+        let final_delta = final_total.saturating_sub(before_tokens);
+        if final_total <= self.token_budget && final_delta <= stratum_budget {
+            true
+        } else {
+            self.prompt.truncate(saved_len);
+            false
+        }
+    }
+
+    fn commit_citation(&mut self, key: String, num: usize, label: &str) {
+        self.citation_index.insert(key, num);
+        let entry = if label.is_empty() {
+            format!("[{num}]")
+        } else {
+            format!("[{num}] {label}")
+        };
+        if self.seen_citation_lines.insert(entry.clone()) {
+            self.citations.push(entry);
+        }
+    }
+}
+
+fn normalize_profile(profile: Option<&str>) -> &'static str {
+    match profile
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "coding" => "coding",
+        "research" => "research",
+        "compact" => "compact",
+        _ => "balanced",
+    }
+}
+
+/// Returns normalized weights summing to `1.0` across all six context strata
+/// for the requested profile (`"balanced"`, `"coding"`, `"research"`, `"compact"`;
+/// unknown values fall back to `"balanced"`) and `token_budget`.
+///
+/// For tight windows (`token_budget <= 4096`), macro summaries (`"raptor_summaries"`)
+/// are trimmed slightly to boost `"standing_rules"` and `"evidence_chunks"`.
+pub fn recommended_strata_weights(profile: &str, token_budget: usize) -> Vec<(&'static str, f64)> {
+    let normalized = normalize_profile(Some(profile));
+    let (mut rules, blackboard, decisions, mut raptor, mut evidence, code_impact) = match normalized
+    {
+        "coding" => (0.09, 0.07, 0.19, 0.07, 0.38, 0.20),
+        "research" => (0.08, 0.05, 0.14, 0.26, 0.42, 0.05),
+        "compact" => (0.18, 0.08, 0.12, 0.08, 0.46, 0.08),
+        _ => (0.12, 0.10, 0.15, 0.18, 0.35, 0.10),
+    };
+
+    if token_budget <= TIGHT_BUDGET_THRESHOLD {
+        let trim = (raptor - 0.03_f64).clamp(0.0_f64, 0.06_f64);
+        raptor -= trim;
+        rules += trim * 0.40;
+        evidence += trim * 0.60;
+    }
+
+    let raw = [
+        (STRATUM_STANDING_RULES, rules),
+        (STRATUM_BLACKBOARD, blackboard),
+        (STRATUM_CAUSAL_DECISIONS, decisions),
+        (STRATUM_RAPTOR_SUMMARIES, raptor),
+        (STRATUM_EVIDENCE_CHUNKS, evidence),
+        (STRATUM_CODE_IMPACT, code_impact),
+    ];
+
+    let total: f64 = raw.iter().map(|(_, weight)| *weight).sum();
+    if total > 0.0 && total.is_finite() {
+        raw.into_iter().map(|(name, w)| (name, w / total)).collect()
+    } else {
+        vec![
+            (STRATUM_STANDING_RULES, 0.12),
+            (STRATUM_BLACKBOARD, 0.10),
+            (STRATUM_CAUSAL_DECISIONS, 0.15),
+            (STRATUM_RAPTOR_SUMMARIES, 0.18),
+            (STRATUM_EVIDENCE_CHUNKS, 0.35),
+            (STRATUM_CODE_IMPACT, 0.10),
+        ]
+    }
+}
+
+/// Packs multi-stratum Second Brain context into a strictly bounded prompt
+/// within `req.token_budget` (clamped to `256..=262_144`), enforcing fail-closed
+/// scope isolation, rolling all unused stratum tokens into `evidence_chunks`,
+/// redacting secrets, and returning full per-stratum token telemetry.
+pub fn pack_adaptive_budget_scoped(
+    paths: &StorePaths,
+    req: BudgetPackRequest,
+    allowed_scopes: Option<&[String]>,
+) -> Result<BudgetPackedResult> {
+    if req.query.contains('\0') {
+        bail!("query must not contain NUL bytes");
+    }
+    let clean_query = req.query.trim();
+    if clean_query.is_empty() {
+        bail!("query must not be empty");
+    }
+
+    // Fail-closed namespace / guest-token scope resolution.
+    let effective_scopes = narrow_scopes(req.namespace.as_deref(), allowed_scopes)?;
+
+    if req
+        .code_target
+        .as_deref()
+        .is_some_and(|target| target.contains('\0'))
+    {
+        bail!("code_target must not contain NUL bytes");
+    }
+
+    let token_budget = req.token_budget.clamp(MIN_BUDGET_TOKENS, MAX_BUDGET_TOKENS);
+    let profile = normalize_profile(req.profile.as_deref());
+    let weights = recommended_strata_weights(profile, token_budget);
+    let base_allocs = compute_base_allocations(&weights, token_budget);
+
+    let rules_alloc = base_allocs[STRATUM_STANDING_RULES];
+    let blackboard_alloc = base_allocs[STRATUM_BLACKBOARD];
+    let decisions_alloc = base_allocs[STRATUM_CAUSAL_DECISIONS];
+    let raptor_alloc = base_allocs[STRATUM_RAPTOR_SUMMARIES];
+    let code_impact_alloc = base_allocs[STRATUM_CODE_IMPACT];
+
+    let rules_items = collect_standing_rules(paths, effective_scopes.as_deref())?;
+    let blackboard_items =
+        collect_blackboard_entries(paths, req.namespace.as_deref(), allowed_scopes)?;
+    let decision_items =
+        collect_causal_decisions(paths, clean_query, req.namespace.as_deref(), allowed_scopes)?;
+    let raptor_items =
+        collect_raptor_summaries(paths, clean_query, req.namespace.as_deref(), allowed_scopes)?;
+    let code_impact_items =
+        collect_code_impact(paths, req.code_target.as_deref(), allowed_scopes)?;
+
+    let mut packer = PromptPacker::new(token_budget);
+
+    let rules_stats = packer.pack_stratum("## Standing Rules", rules_items, rules_alloc);
+    let blackboard_stats =
+        packer.pack_stratum("## Active Blackboard", blackboard_items, blackboard_alloc);
+    let decisions_stats =
+        packer.pack_stratum("## Causal Decisions", decision_items, decisions_alloc);
+    let raptor_stats = packer.pack_stratum("## Macro Summaries (RAPTOR)", raptor_items, raptor_alloc);
+    let code_impact_stats = packer.pack_stratum(
+        "## Code Impact & Blast Radius",
+        code_impact_items,
+        code_impact_alloc,
+    );
+
+    // Transfer 100% of unused tokens from the first five strata into evidence_chunks
+    // so zero prompt capacity is wasted.
+    let evidence_alloc = token_budget.saturating_sub(packer.current_tokens());
+    let evidence_items = collect_evidence_chunks(
+        paths,
+        clean_query,
+        req.namespace.as_deref(),
+        allowed_scopes,
+        evidence_alloc,
+    )?;
+    let evidence_stats =
+        packer.pack_stratum("## Retrieved Evidence", evidence_items, evidence_alloc);
+
+    // Final secret redaction pass + hard token-cap enforcement.
+    let (mut packed_prompt, _) = redact_secrets(&packer.prompt);
+    let mut total_tokens_used = estimate_bilingual_tokens(&packed_prompt);
+    if total_tokens_used > token_budget {
+        packed_prompt = truncate_to_token_budget(&packed_prompt, token_budget);
+        total_tokens_used = estimate_bilingual_tokens(&packed_prompt);
+    }
+
+    let budget_utilization = compute_utilization(total_tokens_used, token_budget);
+
+    let strata = vec![
+        build_stratum_allocation(STRATUM_STANDING_RULES, rules_alloc, &rules_stats),
+        build_stratum_allocation(STRATUM_BLACKBOARD, blackboard_alloc, &blackboard_stats),
+        build_stratum_allocation(STRATUM_CAUSAL_DECISIONS, decisions_alloc, &decisions_stats),
+        build_stratum_allocation(STRATUM_RAPTOR_SUMMARIES, raptor_alloc, &raptor_stats),
+        build_stratum_allocation(STRATUM_EVIDENCE_CHUNKS, evidence_alloc, &evidence_stats),
+        build_stratum_allocation(STRATUM_CODE_IMPACT, code_impact_alloc, &code_impact_stats),
+    ];
+
+    Ok(BudgetPackedResult {
+        query: clean_query.to_string(),
+        profile: profile.to_string(),
+        token_budget,
+        total_tokens_used,
+        budget_utilization,
+        strata,
+        packed_prompt,
+        citations: packer.citations,
+    })
+}
+
+fn compute_base_allocations(
+    weights: &[(&'static str, f64)],
+    token_budget: usize,
+) -> HashMap<&'static str, usize> {
+    let mut allocs: HashMap<&'static str, usize> = HashMap::with_capacity(weights.len());
+    let mut assigned = 0usize;
+    for &(name, weight) in weights {
+        let tokens = ((token_budget as f64) * weight).floor().max(0.0) as usize;
+        allocs.insert(name, tokens);
+        assigned = assigned.saturating_add(tokens);
+    }
+    let remainder = token_budget.saturating_sub(assigned);
+    if remainder > 0 {
+        *allocs.entry(STRATUM_EVIDENCE_CHUNKS).or_insert(0) += remainder;
+    }
+    allocs
+}
+
+fn compute_utilization(used: usize, allocated: usize) -> f64 {
+    if allocated == 0 {
+        0.0
+    } else {
+        (used as f64 / allocated as f64).clamp(0.0, 1.0)
+    }
+}
+
+fn build_stratum_allocation(
+    stratum: &str,
+    allocated_tokens: usize,
+    stats: &StratumPackStats,
+) -> StratumAllocation {
+    StratumAllocation {
+        stratum: stratum.to_string(),
+        allocated_tokens,
+        used_tokens: stats.used_tokens,
+        items_included: stats.items_included,
+        utilization: compute_utilization(stats.used_tokens, allocated_tokens),
+    }
+}
+
+fn collect_standing_rules(
+    paths: &StorePaths,
+    effective_scopes: Option<&[String]>,
+) -> Result<Vec<PackItem>> {
+    let active = list_active_memories(paths, None)?;
+    let mut rules: Vec<MemoryItem> = active
+        .into_iter()
+        .filter(|item| {
+            let in_scope = effective_scopes.is_none_or(|scopes| {
+                scopes
+                    .iter()
+                    .any(|scope| item.namespace.eq_ignore_ascii_case(scope))
+            });
+            in_scope && (item.pinned || has_standing_rule_tag(&item.tags))
+        })
+        .collect();
+
+    rules.sort_by(|a, b| {
+        has_standing_rule_tag(&b.tags)
+            .cmp(&has_standing_rule_tag(&a.tags))
+            .then_with(|| b.pinned.cmp(&a.pinned))
+            .then_with(|| sanitize_importance(b.importance).total_cmp(&sanitize_importance(a.importance)))
+            .then_with(|| effective_timestamp(b).cmp(effective_timestamp(a)))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    let mut out = Vec::with_capacity(rules.len());
+    for item in rules {
+        let content = sanitize_inline(&item.content);
+        if content.is_empty() {
+            continue;
+        }
+        let title = {
+            let clean = sanitize_inline(&item.title);
+            if clean.is_empty() {
+                "Standing Rule".to_string()
+            } else {
+                clean
+            }
+        };
+        let body = format!(
+            "**{title}** ({}, {}): {content}",
+            item.namespace,
+            item.kind.as_str()
+        );
+        out.push(PackItem {
+            citation_key: format!("standing_rule:{}", item.id),
+            citation_label: format!("standing_rule:{} — {title} ({})", item.id, item.namespace),
+            body,
+        });
+    }
+    Ok(out)
+}
+
+fn collect_blackboard_entries(
+    paths: &StorePaths,
+    namespace: Option<&str>,
+    allowed_scopes: Option<&[String]>,
+) -> Result<Vec<PackItem>> {
+    let entries =
+        list_blackboard_scoped(paths, namespace, false, MAX_BLACKBOARD_ITEMS, allowed_scopes)?;
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let title = sanitize_inline(&entry.title);
+        let content = sanitize_inline(&entry.content);
+        if title.is_empty() && content.is_empty() {
+            continue;
+        }
+        let body = format!(
+            "[{}] **{title}** (by {}, scope: {}): {content}",
+            entry.kind.as_str(),
+            sanitize_inline(&entry.agent),
+            entry.scope
+        );
+        out.push(PackItem {
+            citation_key: format!("blackboard:{}", entry.id),
+            citation_label: format!("blackboard:{} — {title} ({})", entry.id, entry.scope),
+            body,
+        });
+    }
+    Ok(out)
+}
+
+fn collect_causal_decisions(
+    paths: &StorePaths,
+    query: &str,
+    namespace: Option<&str>,
+    allowed_scopes: Option<&[String]>,
+) -> Result<Vec<PackItem>> {
+    let explanation = explain_why_scoped(paths, query, namespace, allowed_scopes)?;
+    let mut out = Vec::with_capacity(explanation.matched_decisions.len());
+    for decision in explanation.matched_decisions {
+        let title = sanitize_inline(&decision.title);
+        let summary = sanitize_inline(&decision.summary);
+        if title.is_empty() && summary.is_empty() {
+            continue;
+        }
+        let mut body = format!(
+            "**{title}** [{}, scope: {}]: {summary}",
+            decision.status, decision.scope
+        );
+        if !decision.rationale.is_empty() {
+            let rationale_joined: Vec<String> = decision
+                .rationale
+                .iter()
+                .take(2)
+                .map(|r| sanitize_inline(r))
+                .filter(|r| !r.is_empty())
+                .collect();
+            if !rationale_joined.is_empty() {
+                body.push_str(" | Rationale: ");
+                body.push_str(&rationale_joined.join("; "));
+            }
+        }
+        if !decision.rejected_alternatives.is_empty() {
+            let rejected_joined: Vec<String> = decision
+                .rejected_alternatives
+                .iter()
+                .take(2)
+                .map(|r| sanitize_inline(r))
+                .filter(|r| !r.is_empty())
+                .collect();
+            if !rejected_joined.is_empty() {
+                body.push_str(" | Rejected: ");
+                body.push_str(&rejected_joined.join("; "));
+            }
+        }
+        out.push(PackItem {
+            citation_key: format!("decision:{}", decision.id),
+            citation_label: format!("decision:{} — {title} ({})", decision.id, decision.scope),
+            body,
+        });
+    }
+    Ok(out)
+}
+
+fn collect_raptor_summaries(
+    paths: &StorePaths,
+    query: &str,
+    namespace: Option<&str>,
+    allowed_scopes: Option<&[String]>,
+) -> Result<Vec<PackItem>> {
+    let Some(tree) = load_raptor_tree(paths).ok().flatten() else {
+        return Ok(Vec::new());
+    };
+    let response = query_raptor_tree_scoped(&tree, query, MAX_RAPTOR_ITEMS, namespace, allowed_scopes)?;
+    let mut out = Vec::with_capacity(response.hits.len());
+    for hit in response.hits {
+        let title = sanitize_inline(&hit.node.title);
+        let summary = sanitize_inline(&hit.node.summary);
+        if summary.is_empty() {
+            continue;
+        }
+        let level_label = match hit.node.level {
+            RaptorLevel::Cluster => "cluster",
+            RaptorLevel::Document => "document",
+            RaptorLevel::Leaf => "leaf",
+        };
+        let body = format!(
+            "[{level_label}] **{title}** ({}): {summary}",
+            hit.node.namespace
+        );
+        out.push(PackItem {
+            citation_key: format!("raptor:{}", hit.node.id),
+            citation_label: format!("raptor:{} — {title} ({})", hit.node.id, hit.node.namespace),
+            body,
+        });
+    }
+    Ok(out)
+}
+
+fn collect_code_impact(
+    paths: &StorePaths,
+    code_target: Option<&str>,
+    allowed_scopes: Option<&[String]>,
+) -> Result<Vec<PackItem>> {
+    // Master / unscoped callers only: scoped guests must never observe host repo structure.
+    if allowed_scopes.is_some() {
+        return Ok(Vec::new());
+    }
+    let Some(target) = code_target.map(str::trim).filter(|t| !t.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let Some(index) = load_code_impact(paths).ok().flatten() else {
+        return Ok(Vec::new());
+    };
+
+    let report = compute_blast_radius(&index, target, CODE_IMPACT_MAX_HOPS);
+    if report.resolved_files.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut parts = vec![format!(
+        "Target `{}` (risk: {}): {}",
+        sanitize_inline(&report.target),
+        report.risk_level,
+        sanitize_inline(&report.summary_en)
+    )];
+    if !report.direct_callers.is_empty() {
+        let callers: Vec<&str> = report
+            .direct_callers
+            .iter()
+            .take(12)
+            .map(String::as_str)
+            .collect();
+        parts.push(format!("Direct callers: {}", callers.join(", ")));
+    }
+    if !report.transitive_impacted_files.is_empty() {
+        let impacted: Vec<&str> = report
+            .transitive_impacted_files
+            .iter()
+            .take(16)
+            .map(String::as_str)
+            .collect();
+        parts.push(format!(
+            "Transitive impacted ({}): {}",
+            report.transitive_impacted_files.len(),
+            impacted.join(", ")
+        ));
+    }
+    if !report.impacted_tests.is_empty() {
+        let tests: Vec<&str> = report
+            .impacted_tests
+            .iter()
+            .take(8)
+            .map(String::as_str)
+            .collect();
+        parts.push(format!("Tests: {}", tests.join(", ")));
+    }
+    if !report.impacted_routes.is_empty() {
+        let routes: Vec<&str> = report
+            .impacted_routes
+            .iter()
+            .take(8)
+            .map(String::as_str)
+            .collect();
+        parts.push(format!("Routes: {}", routes.join(", ")));
+    }
+    if !report.impacted_mcp_tools.is_empty() {
+        let tools: Vec<&str> = report
+            .impacted_mcp_tools
+            .iter()
+            .take(8)
+            .map(String::as_str)
+            .collect();
+        parts.push(format!("MCP tools: {}", tools.join(", ")));
+    }
+
+    let files_label: Vec<&str> = report
+        .resolved_files
+        .iter()
+        .take(4)
+        .map(String::as_str)
+        .collect();
+    Ok(vec![PackItem {
+        citation_key: format!("code_impact:{target}"),
+        citation_label: format!(
+            "code_impact:{target} — {} (risk: {})",
+            files_label.join(", "),
+            report.risk_level
+        ),
+        body: parts.join(" | "),
+    }])
+}
+
+fn collect_evidence_chunks(
+    paths: &StorePaths,
+    query: &str,
+    namespace: Option<&str>,
+    allowed_scopes: Option<&[String]>,
+    evidence_budget: usize,
+) -> Result<Vec<PackItem>> {
+    if evidence_budget == 0 {
+        return Ok(Vec::new());
+    }
+    let top_k = (evidence_budget / 100).clamp(10, 64);
+    let agentic_req = AgenticRagRequest {
+        query: query.to_string(),
+        top_k,
+        max_hops: 2,
+        namespace: namespace.map(ToString::to_string),
+        max_context_tokens: evidence_budget,
+        use_maxsim_rerank: true,
+        use_raptor_context: false,
+    };
+
+    let response = retrieve_agentic_multihop(paths, &agentic_req, allowed_scopes)?;
+    let mut seen_hashes: HashSet<String> = HashSet::new();
+    let mut seen_texts: HashSet<String> = HashSet::new();
+    let mut out = Vec::with_capacity(response.hits.len());
+
+    for hit in response.hits {
+        let text = sanitize_multiline(&hit.chunk.text);
+        if text.is_empty() {
+            continue;
+        }
+        let hash_key = hit.chunk.content_hash.trim();
+        let norm_text = normalize_whitespace(&text);
+        if (!hash_key.is_empty() && seen_hashes.contains(hash_key))
+            || seen_texts.contains(&norm_text)
+        {
+            continue;
+        }
+        if !hash_key.is_empty() {
+            seen_hashes.insert(hash_key.to_string());
+        }
+        seen_texts.insert(norm_text);
+
+        let title = {
+            let clean = sanitize_inline(&hit.chunk.doc_title);
+            if clean.is_empty() {
+                hit.chunk.doc_id.clone()
+            } else {
+                clean
+            }
+        };
+        let section = sanitize_inline(&hit.chunk.section);
+        let source = sanitize_inline(&hit.chunk.source);
+        let meta = if section.is_empty() {
+            format!("{} · {source}", hit.chunk.namespace)
+        } else {
+            format!("{} · {section} · {source}", hit.chunk.namespace)
+        };
+        let body = format!("**{title}** ({meta}): {text}");
+        out.push(PackItem {
+            citation_key: format!("chunk:{}", hit.chunk.id),
+            citation_label: format!(
+                "{title} ({source}, doc:{}, chunk:{})",
+                hit.chunk.doc_id, hit.chunk.id
+            ),
+            body,
+        });
+    }
+    Ok(out)
+}
+
+fn has_standing_rule_tag(tags: &[String]) -> bool {
+    tags.iter().any(|tag| {
+        let t = tag.trim();
+        t.eq_ignore_ascii_case("standing_rule") || t.eq_ignore_ascii_case("standing-rule")
+    })
+}
+
+fn sanitize_importance(value: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+fn effective_timestamp(item: &MemoryItem) -> &str {
+    let updated = item.updated_at.trim();
+    if !updated.is_empty() {
+        updated
+    } else {
+        item.created_at.trim()
+    }
+}
+
+fn sanitize_inline(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|ch| {
+            if matches!(ch, '\n' | '\r' | '\t') {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .filter(|&ch| ch != '\0' && !ch.is_control() && !matches!(ch, '\u{2028}' | '\u{2029}'))
+        .collect();
+    cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn sanitize_multiline(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|&ch| {
+            matches!(ch, '\n' | '\t')
+                || (ch != '\0' && !ch.is_control() && !matches!(ch, '\u{2028}' | '\u{2029}'))
+        })
+        .collect();
+    cleaned.trim().to_string()
+}
+
+fn normalize_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[inline]
+fn is_thai_combining_mark(c: char) -> bool {
+    // Keep SARA AM (U+0E33) and Thai vowel/tone marks attached to their base consonant.
+    c == '\u{0E31}'
+        || ('\u{0E33}'..='\u{0E3A}').contains(&c)
+        || ('\u{0E47}'..='\u{0E4E}').contains(&c)
+}
+
+#[inline]
+fn is_regional_indicator(c: char) -> bool {
+    ('\u{1F1E6}'..='\u{1F1FF}').contains(&c)
+}
+
+#[inline]
+fn is_grapheme_extender(c: char) -> bool {
+    is_thai_combining_mark(c)
+        || matches!(
+            c,
+            '\u{0300}'..='\u{036F}'
+                | '\u{200D}'
+                | '\u{20E3}'
+                | '\u{FE0E}'
+                | '\u{FE0F}'
+                | '\u{1F3FB}'..='\u{1F3FF}'
+                | '\u{E0020}'..='\u{E007F}'
+        )
+}
+
+fn grapheme_boundaries(s: &str) -> Vec<usize> {
+    let mut ends = Vec::new();
+    let mut prev_was_zwj = false;
+    let mut odd_ri = false;
+
+    for (byte_idx, ch) in s.char_indices() {
+        let attached = prev_was_zwj
+            || is_grapheme_extender(ch)
+            || (odd_ri && is_regional_indicator(ch));
+        match (attached, ends.last_mut()) {
+            (true, Some(last)) => *last = byte_idx + ch.len_utf8(),
+            _ => ends.push(byte_idx + ch.len_utf8()),
+        }
+        prev_was_zwj = ch == '\u{200D}';
+        odd_ri = is_regional_indicator(ch) && !odd_ri;
+    }
+
+    ends
+}
+
+fn truncate_to_token_budget(text: &str, max_tokens: usize) -> String {
+    if max_tokens == 0 || text.trim().is_empty() {
+        return String::new();
+    }
+    if estimate_bilingual_tokens(text) <= max_tokens {
+        return text.to_string();
+    }
+
+    let boundaries = grapheme_boundaries(text);
+    if boundaries.is_empty() {
+        return String::new();
+    }
+
+    let mut lo = 1usize;
+    let mut hi = boundaries.len();
+    let mut best = 0usize;
+
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        let candidate = format!("{}...", text[..boundaries[mid - 1]].trim_end());
+        if estimate_bilingual_tokens(&candidate) <= max_tokens {
+            best = mid;
+            lo = mid + 1;
+        } else if mid == 1 {
+            break;
+        } else {
+            hi = mid - 1;
+        }
+    }
+
+    if best > 0 {
+        return format!("{}...", text[..boundaries[best - 1]].trim_end());
+    }
+
+    // Fallback without ellipsis when max_tokens is tiny.
+    let mut best_plain = 0usize;
+    lo = 1;
+    hi = boundaries.len();
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        let candidate = text[..boundaries[mid - 1]].trim_end();
+        if estimate_bilingual_tokens(candidate) <= max_tokens {
+            best_plain = mid;
+            lo = mid + 1;
+        } else if mid == 1 {
+            break;
+        } else {
+            hi = mid - 1;
+        }
+    }
+
+    if best_plain > 0 {
+        text[..boundaries[best_plain - 1]].trim_end().to_string()
+    } else {
+        String::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::brain::blackboard::{post_blackboard, BlackboardKind, BlackboardPostRequest};
+    use crate::brain::ingest::{chunks_file, documents_file};
+    use crate::brain::memory::remember;
+    use crate::brain::types::{BrainChunk, BrainDocKind, BrainDocument, MemoryKind, RememberRequest};
+    use crate::config::atomic_write;
+    use crate::graphrag::code_impact::{
+        save_code_impact, CodeEdge, CodeImpactIndex, CodeLanguage, CodeSymbol,
+    };
+    use crate::rag::index_brain;
+    use crate::rag::raptor::build_and_save_raptor_tree;
+    use std::collections::BTreeMap;
+    use tempfile::tempdir;
+
+    fn weight_of(weights: &[(&'static str, f64)], name: &str) -> f64 {
+        weights
+            .iter()
+            .find(|(k, _)| *k == name)
+            .map(|(_, v)| *v)
+            .expect("stratum weight must exist")
+    }
+
+    fn make_doc(id: &str, title: &str, namespace: &str, content: &str) -> BrainDocument {
+        BrainDocument {
+            id: id.to_string(),
+            title: title.to_string(),
+            content: content.to_string(),
+            kind: BrainDocKind::Markdown,
+            namespace: namespace.to_string(),
+            source: "test-vault".to_string(),
+            source_path: Some(format!("{id}.md")),
+            tags: vec!["architecture".to_string()],
+            wikilinks: Vec::new(),
+            symbols: Vec::new(),
+            created_at: "2026-12-26T18:00:00Z".to_string(),
+            updated_at: "2026-12-26T18:00:00Z".to_string(),
+            content_hash: format!("dhash-{id}"),
+            metadata: BTreeMap::new(),
+        }
+    }
+
+    fn make_chunk(
+        id: &str,
+        doc_id: &str,
+        title: &str,
+        namespace: &str,
+        text: &str,
+    ) -> BrainChunk {
+        BrainChunk {
+            id: id.to_string(),
+            doc_id: doc_id.to_string(),
+            doc_title: title.to_string(),
+            kind: BrainDocKind::Markdown,
+            namespace: namespace.to_string(),
+            source: "test-vault".to_string(),
+            source_path: Some(format!("{doc_id}.md")),
+            section: "Overview".to_string(),
+            chunk_index: 0,
+            total_chunks: 1,
+            text: text.to_string(),
+            token_estimate: estimate_bilingual_tokens(text).max(1),
+            char_start: 0,
+            char_end: text.len(),
+            tags: vec!["architecture".to_string()],
+            created_at: "2026-12-26T18:00:00Z".to_string(),
+            content_hash: format!("chash-{id}"),
+        }
+    }
+
+    fn write_docs_and_chunks(paths: &StorePaths, docs: &[BrainDocument], chunks: &[BrainChunk]) {
+        paths.ensure_dirs().unwrap();
+        let mut doc_buf = String::new();
+        for doc in docs {
+            doc_buf.push_str(&serde_json::to_string(doc).unwrap());
+            doc_buf.push('\n');
+        }
+        atomic_write(&documents_file(paths), doc_buf.as_bytes()).unwrap();
+
+        let mut chunk_buf = String::new();
+        for chunk in chunks {
+            chunk_buf.push_str(&serde_json::to_string(chunk).unwrap());
+            chunk_buf.push('\n');
+        }
+        atomic_write(&chunks_file(paths), chunk_buf.as_bytes()).unwrap();
+    }
+
+    fn seed_code_impact(paths: &StorePaths) {
+        let index = CodeImpactIndex {
+            version: 1,
+            built_at: "2026-12-26T18:00:00Z".to_string(),
+            root_dir: Some("/repo".to_string()),
+            files_indexed: vec![
+                "src/rag/budget.rs".to_string(),
+                "src/mcp_brain.rs".to_string(),
+                "src/server/routes_brain.rs".to_string(),
+                "tests/budget_test.rs".to_string(),
+            ],
+            symbols: vec![CodeSymbol {
+                id: "sym-1".to_string(),
+                name: "pack_adaptive_budget_scoped".to_string(),
+                kind: "fn".to_string(),
+                file_path: "src/rag/budget.rs".to_string(),
+                line: 250,
+                language: CodeLanguage::Rust,
+                exported: true,
+            }],
+            edges: vec![
+                CodeEdge {
+                    from_file: "src/mcp_brain.rs".to_string(),
+                    to_file: "src/rag/budget.rs".to_string(),
+                    relation: "calls_symbol".to_string(),
+                    symbol_or_ref: "pack_adaptive_budget_scoped".to_string(),
+                },
+                CodeEdge {
+                    from_file: "src/server/routes_brain.rs".to_string(),
+                    to_file: "src/rag/budget.rs".to_string(),
+                    relation: "imports".to_string(),
+                    symbol_or_ref: "crate::rag::budget".to_string(),
+                },
+                CodeEdge {
+                    from_file: "tests/budget_test.rs".to_string(),
+                    to_file: "src/rag/budget.rs".to_string(),
+                    relation: "tests".to_string(),
+                    symbol_or_ref: "pack_adaptive_budget_scoped".to_string(),
+                },
+            ],
+            routes: vec![(
+                "/api/brain/budget".to_string(),
+                "src/server/routes_brain.rs".to_string(),
+            )],
+            mcp_tools: vec![(
+                "brain_budget_pack".to_string(),
+                "src/mcp_brain.rs".to_string(),
+            )],
+        };
+        save_code_impact(paths, &index).unwrap();
+    }
+
+    fn seed_rich_store(paths: &StorePaths) {
+        paths.ensure_dirs().unwrap();
+
+        remember(
+            paths,
+            RememberRequest {
+                content: "Always enforce fail-closed guest scope isolation across all RAG endpoints."
+                    .to_string(),
+                title: Some("Security Scope Policy".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("default".to_string()),
+                tags: vec!["standing_rule".to_string(), "security".to_string()],
+                pinned: true,
+                importance: Some(0.95),
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        remember(
+            paths,
+            RememberRequest {
+                content: "We chose SQLite WAL over embedded RocksDB for PanyaForge storage because SQLite WAL avoids C++ build failures and simplifies atomic backups."
+                    .to_string(),
+                title: Some("ADR-001 SQLite WAL Storage Decision".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("default".to_string()),
+                tags: vec!["adr".to_string(), "storage".to_string()],
+                importance: Some(0.9),
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        post_blackboard(
+            paths,
+            BlackboardPostRequest {
+                scope: Some("default".to_string()),
+                agent: Some("claude-code".to_string()),
+                kind: Some(BlackboardKind::Warning),
+                title: "SQLite WAL lock contention notice".to_string(),
+                content: "Keep write transactions brief during bulk indexing to prevent SQLite WAL reader stalls.".to_string(),
+                tags: vec!["sqlite".to_string()],
+                ttl_minutes: Some(240),
+            },
+        )
+        .unwrap();
+
+        let docs = vec![
+            make_doc(
+                "doc-sqlite-1",
+                "SQLite WAL Storage Architecture",
+                "default",
+                "SQLite WAL enables concurrent readers and deterministic crash recovery for PanyaForge indexes. Checkpoints run periodically to keep the WAL file bounded.",
+            ),
+            make_doc(
+                "doc-sqlite-2",
+                "Hybrid RAG Retrieval Engine",
+                "default",
+                "The PanyaForge hybrid RAG engine combines BM25F lexical scoring with local 256-d vector similarity and MaxSim late-interaction reranking over SQLite WAL backed snapshots.",
+            ),
+        ];
+        let chunks = vec![
+            make_chunk(
+                "chk-sqlite-1",
+                "doc-sqlite-1",
+                "SQLite WAL Storage Architecture",
+                "default",
+                &docs[0].content,
+            ),
+            make_chunk(
+                "chk-sqlite-2",
+                "doc-sqlite-2",
+                "Hybrid RAG Retrieval Engine",
+                "default",
+                &docs[1].content,
+            ),
+        ];
+        write_docs_and_chunks(paths, &docs, &chunks);
+        index_brain(paths).unwrap();
+        build_and_save_raptor_tree(paths).unwrap();
+        seed_code_impact(paths);
+    }
+
+    #[test]
+    fn test_recommended_strata_weights_all_profiles_and_windows() {
+        let profiles = ["balanced", "coding", "research", "compact", "unknown-profile"];
+        let windows = [4_096usize, 8_192, 32_768, 128_000];
+
+        for profile in profiles {
+            for window in windows {
+                let weights = recommended_strata_weights(profile, window);
+                assert_eq!(weights.len(), 6);
+                let sum: f64 = weights.iter().map(|(_, w)| *w).sum();
+                assert!(
+                    (sum - 1.0).abs() < 1e-9,
+                    "weights for {profile}@{window} must sum to 1.0, got {sum}"
+                );
+                for (name, w) in &weights {
+                    assert!(
+                        *w > 0.0 && w.is_finite(),
+                        "weight {name} for {profile}@{window} must be positive finite"
+                    );
+                }
+            }
+        }
+
+        // Unknown falls back to balanced.
+        assert_eq!(
+            recommended_strata_weights("nonexistent", 8_192),
+            recommended_strata_weights("balanced", 8_192)
+        );
+        assert_eq!(
+            recommended_strata_weights("  CODING  ", 8_192),
+            recommended_strata_weights("coding", 8_192)
+        );
+
+        // Profile-specific boosts at 8K.
+        let balanced_8k = recommended_strata_weights("balanced", 8_192);
+        let coding_8k = recommended_strata_weights("coding", 8_192);
+        let research_8k = recommended_strata_weights("research", 8_192);
+        let compact_8k = recommended_strata_weights("compact", 8_192);
+
+        assert!(weight_of(&coding_8k, STRATUM_CODE_IMPACT) > weight_of(&balanced_8k, STRATUM_CODE_IMPACT));
+        assert!(
+            weight_of(&coding_8k, STRATUM_CAUSAL_DECISIONS)
+                > weight_of(&balanced_8k, STRATUM_CAUSAL_DECISIONS)
+        );
+        assert!(
+            weight_of(&coding_8k, STRATUM_EVIDENCE_CHUNKS)
+                > weight_of(&balanced_8k, STRATUM_EVIDENCE_CHUNKS)
+        );
+
+        assert!(
+            weight_of(&research_8k, STRATUM_RAPTOR_SUMMARIES)
+                > weight_of(&balanced_8k, STRATUM_RAPTOR_SUMMARIES)
+        );
+        assert!(
+            weight_of(&research_8k, STRATUM_EVIDENCE_CHUNKS)
+                > weight_of(&balanced_8k, STRATUM_EVIDENCE_CHUNKS)
+        );
+
+        assert!(
+            weight_of(&compact_8k, STRATUM_STANDING_RULES)
+                > weight_of(&balanced_8k, STRATUM_STANDING_RULES)
+        );
+
+        // Tight budget (<= 4096) boosts standing_rules + evidence_chunks while trimming raptor_summaries.
+        for profile in ["balanced", "coding", "research", "compact"] {
+            let tight = recommended_strata_weights(profile, 4_096);
+            let normal = recommended_strata_weights(profile, 8_192);
+            assert!(
+                weight_of(&tight, STRATUM_STANDING_RULES)
+                    > weight_of(&normal, STRATUM_STANDING_RULES),
+                "{profile} tight budget must boost standing_rules"
+            );
+            assert!(
+                weight_of(&tight, STRATUM_EVIDENCE_CHUNKS)
+                    > weight_of(&normal, STRATUM_EVIDENCE_CHUNKS),
+                "{profile} tight budget must boost evidence_chunks"
+            );
+            assert!(
+                weight_of(&tight, STRATUM_RAPTOR_SUMMARIES)
+                    < weight_of(&normal, STRATUM_RAPTOR_SUMMARIES),
+                "{profile} tight budget must trim raptor_summaries"
+            );
+        }
+    }
+
+    #[test]
+    fn test_budget_pack_request_defaults_and_validation() {
+        let def = BudgetPackRequest::default();
+        assert_eq!(def.token_budget, 8_192);
+        assert!(def.query.is_empty());
+        assert!(def.namespace.is_none());
+        assert!(def.code_target.is_none());
+        assert!(def.profile.is_none());
+
+        let parsed: BudgetPackRequest =
+            serde_json::from_str(r#"{"query":"sqlite wal"}"#).unwrap();
+        assert_eq!(parsed.token_budget, 8_192);
+
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        // Rejects empty, whitespace, and NUL queries.
+        for bad in ["", "   \t\n ", "hello\0world"] {
+            let err = pack_adaptive_budget_scoped(
+                &paths,
+                BudgetPackRequest {
+                    query: bad.to_string(),
+                    ..BudgetPackRequest::default()
+                },
+                None,
+            )
+            .unwrap_err();
+            assert!(!err.to_string().is_empty());
+        }
+
+        // Clamps below 256 and above 262_144.
+        let low = pack_adaptive_budget_scoped(
+            &paths,
+            BudgetPackRequest {
+                query: "clamp low".to_string(),
+                token_budget: 16,
+                ..BudgetPackRequest::default()
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(low.token_budget, 256);
+        assert_eq!(low.total_tokens_used, 0);
+        assert_eq!(low.strata.len(), 6);
+
+        let high = pack_adaptive_budget_scoped(
+            &paths,
+            BudgetPackRequest {
+                query: "clamp high".to_string(),
+                token_budget: 1_000_000,
+                ..BudgetPackRequest::default()
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(high.token_budget, 262_144);
+    }
+
+    #[test]
+    fn test_pack_all_six_strata_across_windows_and_profiles() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        seed_rich_store(&paths);
+
+        for (profile, window) in [
+            ("balanced", 4_096usize),
+            ("coding", 8_192),
+            ("research", 32_768),
+            ("compact", 128_000),
+        ] {
+            let res = pack_adaptive_budget_scoped(
+                &paths,
+                BudgetPackRequest {
+                    query: "SQLite WAL storage architecture".to_string(),
+                    token_budget: window,
+                    namespace: Some("default".to_string()),
+                    code_target: Some("src/rag/budget.rs".to_string()),
+                    profile: Some(profile.to_string()),
+                },
+                None,
+            )
+            .unwrap();
+
+            assert_eq!(res.profile, profile);
+            assert_eq!(res.token_budget, window);
+            assert_eq!(res.strata.len(), 6);
+            assert!(res.total_tokens_used > 0);
+            assert!(res.total_tokens_used <= res.token_budget);
+            assert_eq!(
+                res.total_tokens_used,
+                estimate_bilingual_tokens(&res.packed_prompt)
+            );
+            assert!(res.budget_utilization > 0.0 && res.budget_utilization <= 1.0);
+
+            for stratum in &res.strata {
+                assert!(
+                    stratum.items_included >= 1,
+                    "expected stratum {} populated for {profile}@{window}, got 0",
+                    stratum.stratum
+                );
+                assert!(stratum.used_tokens <= stratum.allocated_tokens);
+                assert!(stratum.utilization >= 0.0 && stratum.utilization <= 1.0);
+            }
+
+            // Citations are non-empty, deduplicated, and use [n] markers.
+            assert!(!res.citations.is_empty());
+            let unique: HashSet<&String> = res.citations.iter().collect();
+            assert_eq!(unique.len(), res.citations.len());
+            assert!(res.citations[0].starts_with("[1] "));
+            assert!(res.packed_prompt.contains("[1]"));
+        }
+    }
+
+    #[test]
+    fn test_rollover_redistributes_unused_strata_budget_to_evidence_chunks() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        // Populate ONLY evidence chunks (no standing rules, blackboard, decisions, RAPTOR, or code_impact).
+        let mut docs = Vec::new();
+        let mut chunks = Vec::new();
+        for idx in 0..8 {
+            let content = format!(
+                "QuantumCache partition {idx} uses lock-free ring buffers and adaptive prefetching. {}",
+                "Detailed benchmark telemetry confirms linear throughput scaling across NUMA nodes. "
+                    .repeat(12)
+            );
+            let doc_id = format!("doc-qc-{idx}");
+            let title = format!("QuantumCache Spec Part {idx}");
+            docs.push(make_doc(&doc_id, &title, "default", &content));
+            chunks.push(make_chunk(
+                &format!("chk-qc-{idx}"),
+                &doc_id,
+                &title,
+                "default",
+                &content,
+            ));
+        }
+        write_docs_and_chunks(&paths, &docs, &chunks);
+        index_brain(&paths).unwrap();
+
+        let budget = 2_048;
+        let base_evidence_weight =
+            weight_of(&recommended_strata_weights("balanced", budget), STRATUM_EVIDENCE_CHUNKS);
+        let base_evidence_alloc = ((budget as f64) * base_evidence_weight).floor() as usize;
+
+        let res = pack_adaptive_budget_scoped(
+            &paths,
+            BudgetPackRequest {
+                query: "QuantumCache lock-free ring buffers telemetry".to_string(),
+                token_budget: budget,
+                namespace: Some("default".to_string()),
+                code_target: None,
+                profile: Some("balanced".to_string()),
+            },
+            None,
+        )
+        .unwrap();
+
+        assert!(res.total_tokens_used <= budget);
+
+        let evidence = res
+            .strata
+            .iter()
+            .find(|s| s.stratum == STRATUM_EVIDENCE_CHUNKS)
+            .unwrap();
+        let non_evidence_used: usize = res
+            .strata
+            .iter()
+            .filter(|s| s.stratum != STRATUM_EVIDENCE_CHUNKS)
+            .map(|s| s.used_tokens)
+            .sum();
+        assert_eq!(
+            evidence.allocated_tokens,
+            budget.saturating_sub(non_evidence_used),
+            "evidence_chunks must inherit 100% of remaining token_budget after prior strata"
+        );
+        assert!(
+            evidence.allocated_tokens > base_evidence_alloc,
+            "rollover must grant evidence_chunks ({}) strictly more than its base share ({})",
+            evidence.allocated_tokens,
+            base_evidence_alloc
+        );
+        assert!(
+            evidence.used_tokens > base_evidence_alloc,
+            "rollover must allow evidence_chunks ({}) to exceed its base weight share ({})",
+            evidence.used_tokens,
+            base_evidence_alloc
+        );
+        assert!(evidence.items_included >= 4);
+    }
+
+    #[test]
+    fn test_hard_token_cap_invariant_with_oversized_content_and_secrets() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        // Store oversized standing rule and oversized chunks including raw secrets.
+        let long_rule = format!(
+            "Mandatory engineering invariant: {}",
+            "Validate every trust boundary before executing downstream queries. ".repeat(60)
+        );
+        remember(
+            &paths,
+            RememberRequest {
+                content: long_rule,
+                title: Some("Oversized Security Rule".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("default".to_string()),
+                tags: vec!["standing_rule".to_string()],
+                pinned: true,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        let secret_chunk = format!(
+            "Pipeline credential audit uses postgres://admin:x@db.internal:5432/prod and sk-1234567890abcdefghij123456. {}",
+            "Telemetry traces confirm strict token budget enforcement under heavy load. "
+                .repeat(80)
+        );
+        let docs = vec![make_doc(
+            "doc-heavy",
+            "Heavy Credential Pipeline",
+            "default",
+            &secret_chunk,
+        )];
+        let chunks = vec![make_chunk(
+            "chk-heavy",
+            "doc-heavy",
+            "Heavy Credential Pipeline",
+            "default",
+            &secret_chunk,
+        )];
+        write_docs_and_chunks(&paths, &docs, &chunks);
+        index_brain(&paths).unwrap();
+
+        for budget in [256usize, 512, 1_024, 4_096] {
+            let res = pack_adaptive_budget_scoped(
+                &paths,
+                BudgetPackRequest {
+                    query: "Pipeline credential audit telemetry".to_string(),
+                    token_budget: budget,
+                    namespace: Some("default".to_string()),
+                    code_target: None,
+                    profile: Some("compact".to_string()),
+                },
+                None,
+            )
+            .unwrap();
+
+            assert!(
+                res.total_tokens_used <= budget,
+                "hard cap violated at budget={budget}: used={}",
+                res.total_tokens_used
+            );
+            assert_eq!(
+                res.total_tokens_used,
+                estimate_bilingual_tokens(&res.packed_prompt)
+            );
+            assert!(!res.packed_prompt.contains("sk-1234567890abcdefghij123456"));
+            assert!(!res.packed_prompt.contains("admin:x@db.internal"));
+            assert!(res.packed_prompt.contains("[REDACTED]"));
+        }
+    }
+
+    #[test]
+    fn test_thai_bilingual_budgeting_and_combining_mark_safe_truncation() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let thai_rule = "กฎเหล็กด้านความปลอดภัย: ต้องแยกขอบเขตข้อมูลผู้ใช้ภาษาไทยอย่างเคร่งครัด ห้ามรั่วไหลข้ามเนมสเปซ น้ำใสไหลเย็นเห็นตัวปลา";
+        remember(
+            &paths,
+            RememberRequest {
+                content: thai_rule.to_string(),
+                title: Some("นโยบายความปลอดภัยภาษาไทย".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("default".to_string()),
+                tags: vec!["standing_rule".to_string()],
+                pinned: true,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        let thai_body = "ระบบค้นหาความรู้ภาษาไทยของปัญญาฟอร์จรองรับการตัดคำและการคำนวณโทเค็นอย่างแม่นยำ น้ำใสไหลเย็นเห็นตัวปลา กี้ข้าว การ์ตูนและสถาปัตยกรรมฐานข้อมูล ".repeat(25);
+        let docs = vec![make_doc(
+            "doc-th",
+            "คู่มือระบบค้นหาภาษาไทย",
+            "default",
+            &thai_body,
+        )];
+        let chunks = vec![make_chunk(
+            "chk-th",
+            "doc-th",
+            "คู่มือระบบค้นหาภาษาไทย",
+            "default",
+            &thai_body,
+        )];
+        write_docs_and_chunks(&paths, &docs, &chunks);
+        index_brain(&paths).unwrap();
+
+        // Tight 256-token window forces Thai truncation and verifies combining marks stay intact.
+        let res = pack_adaptive_budget_scoped(
+            &paths,
+            BudgetPackRequest {
+                query: "ระบบค้นหาความรู้ภาษาไทย ปัญญาฟอร์จ".to_string(),
+                token_budget: 256,
+                namespace: Some("default".to_string()),
+                code_target: None,
+                profile: Some("balanced".to_string()),
+            },
+            None,
+        )
+        .unwrap();
+
+        assert!(res.total_tokens_used > 0);
+        assert!(res.total_tokens_used <= 256);
+        assert_eq!(
+            res.total_tokens_used,
+            estimate_bilingual_tokens(&res.packed_prompt)
+        );
+        assert!(res.packed_prompt.contains("ภาษาไทย"));
+
+        // Verify direct Thai grapheme-safe truncation never splits SARA AM or tone marks.
+        let sample = "น้ำใสไหลเย็นเห็นตัวปลา กี้ข้าว การ์ตูนสนุกมาก ".repeat(10);
+        for cap in [12usize, 24, 37, 64] {
+            let truncated = truncate_to_token_budget(&sample, cap);
+            assert!(estimate_bilingual_tokens(&truncated) <= cap);
+            let body = truncated.trim_end_matches("...");
+            assert!(sample.starts_with(body));
+            if let Some(next_ch) = sample[body.len()..].chars().next() {
+                assert!(
+                    !is_thai_combining_mark(next_ch),
+                    "split Thai combining mark {next_ch:?} at cap={cap}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_fail_closed_guest_scope_isolation_and_no_code_impact_leak() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        // Public scope data
+        remember(
+            &paths,
+            RememberRequest {
+                content: "Public guideline for NebulaSearch queries.".to_string(),
+                title: Some("Public NebulaSearch Rule".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("public".to_string()),
+                tags: vec!["standing_rule".to_string()],
+                pinned: true,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+        post_blackboard(
+            &paths,
+            BlackboardPostRequest {
+                scope: Some("public".to_string()),
+                agent: Some("agent-a".to_string()),
+                kind: Some(BlackboardKind::Finding),
+                title: "Public NebulaSearch status".to_string(),
+                content: "Public NebulaSearch cache warmed.".to_string(),
+                ..BlackboardPostRequest::default()
+            },
+        )
+        .unwrap();
+
+        // Secret scope data (must NEVER leak to guest scoped to ["public"])
+        remember(
+            &paths,
+            RememberRequest {
+                content: "TOP_SECRET_OMEGA_RULE: NebulaSearch root master override.".to_string(),
+                title: Some("Classified Omega Rule".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("secret".to_string()),
+                tags: vec!["standing_rule".to_string(), "adr".to_string()],
+                pinned: true,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+        post_blackboard(
+            &paths,
+            BlackboardPostRequest {
+                scope: Some("secret".to_string()),
+                agent: Some("agent-root".to_string()),
+                kind: Some(BlackboardKind::Warning),
+                title: "TOP_SECRET_OMEGA_BOARD".to_string(),
+                content: "Classified NebulaSearch vault key rotation.".to_string(),
+                ..BlackboardPostRequest::default()
+            },
+        )
+        .unwrap();
+
+        let docs = vec![
+            make_doc(
+                "doc-pub",
+                "Public NebulaSearch Overview",
+                "public",
+                "Public NebulaSearch documentation explains safe query syntax and pagination.",
+            ),
+            make_doc(
+                "doc-sec",
+                "TOP_SECRET_OMEGA_DOC",
+                "secret",
+                "TOP_SECRET_OMEGA_PAYLOAD NebulaSearch internal classified ledger.",
+            ),
+        ];
+        let chunks = vec![
+            make_chunk(
+                "chk-pub",
+                "doc-pub",
+                "Public NebulaSearch Overview",
+                "public",
+                &docs[0].content,
+            ),
+            make_chunk(
+                "chk-sec",
+                "doc-sec",
+                "TOP_SECRET_OMEGA_DOC",
+                "secret",
+                &docs[1].content,
+            ),
+        ];
+        write_docs_and_chunks(&paths, &docs, &chunks);
+        index_brain(&paths).unwrap();
+        build_and_save_raptor_tree(&paths).unwrap();
+        seed_code_impact(&paths);
+
+        // 1. Empty guest allowlist fails closed.
+        let empty_scopes: Vec<String> = Vec::new();
+        assert!(pack_adaptive_budget_scoped(
+            &paths,
+            BudgetPackRequest {
+                query: "NebulaSearch".to_string(),
+                ..BudgetPackRequest::default()
+            },
+            Some(&empty_scopes),
+        )
+        .is_err());
+
+        // 2. Guest explicitly requesting forbidden namespace fails closed.
+        let guest_scopes = vec!["public".to_string()];
+        assert!(pack_adaptive_budget_scoped(
+            &paths,
+            BudgetPackRequest {
+                query: "NebulaSearch".to_string(),
+                namespace: Some("secret".to_string()),
+                ..BudgetPackRequest::default()
+            },
+            Some(&guest_scopes),
+        )
+        .is_err());
+
+        // 3. Guest with namespace=None + code_target=Some sees ONLY public data and ZERO code_impact.
+        let guest_res = pack_adaptive_budget_scoped(
+            &paths,
+            BudgetPackRequest {
+                query: "NebulaSearch".to_string(),
+                token_budget: 8_192,
+                namespace: None,
+                code_target: Some("src/rag/budget.rs".to_string()),
+                profile: Some("coding".to_string()),
+            },
+            Some(&guest_scopes),
+        )
+        .unwrap();
+
+        assert!(guest_res.packed_prompt.contains("Public NebulaSearch"));
+        assert!(!guest_res.packed_prompt.contains("TOP_SECRET_OMEGA"));
+        assert!(!guest_res.packed_prompt.contains("src/rag/budget.rs"));
+        assert!(!guest_res.packed_prompt.contains("src/mcp_brain.rs"));
+        for cite in &guest_res.citations {
+            assert!(!cite.contains("TOP_SECRET_OMEGA"));
+            assert!(!cite.contains("code_impact"));
+        }
+        let guest_code_impact = guest_res
+            .strata
+            .iter()
+            .find(|s| s.stratum == STRATUM_CODE_IMPACT)
+            .unwrap();
+        assert_eq!(guest_code_impact.items_included, 0);
+        assert_eq!(guest_code_impact.used_tokens, 0);
+
+        // 4. Master (allowed_scopes=None) DOES receive code_impact for the same request.
+        let master_res = pack_adaptive_budget_scoped(
+            &paths,
+            BudgetPackRequest {
+                query: "NebulaSearch".to_string(),
+                token_budget: 8_192,
+                namespace: Some("public".to_string()),
+                code_target: Some("src/rag/budget.rs".to_string()),
+                profile: Some("coding".to_string()),
+            },
+            None,
+        )
+        .unwrap();
+        let master_code_impact = master_res
+            .strata
+            .iter()
+            .find(|s| s.stratum == STRATUM_CODE_IMPACT)
+            .unwrap();
+        assert_eq!(master_code_impact.items_included, 1);
+        assert!(master_code_impact.used_tokens > 0);
+        assert!(master_res.packed_prompt.contains("src/mcp_brain.rs"));
+    }
+}

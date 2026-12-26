@@ -694,19 +694,23 @@ def _run_suite(tmp: Path) -> None:
         "panyaforge_feedback_log",
         "panyaforge_flywheel_run",
         "panyaforge_run_benchmark",
+        "panyaforge_sync_bundle",
+        "panyaforge_budget_pack",
     }
-    assert len(tool_names) == 57, f"expected 57 MCP tools, got {len(tool_names)}"
+    assert len(tool_names) == 59, f"expected 59 MCP tools, got {len(tool_names)}"
     assert expected_tools.issubset(tool_names), tool_names
 
     resource_uris = {r["uri"] for r in replies[10]["result"]["resources"]}
-    assert len(resource_uris) == 22, f"expected 22 MCP resources, got {len(resource_uris)}"
+    assert len(resource_uris) == 23, f"expected 23 MCP resources, got {len(resource_uris)}"
     assert "panyaforge://brain/flywheel/ledger" in resource_uris, resource_uris
     assert "panyaforge://brain/benchmark/latest" in resource_uris, resource_uris
+    assert "panyaforge://brain/budget/profiles" in resource_uris, resource_uris
 
     prompt_names = {p["name"] for p in replies[11]["result"]["prompts"]}
-    assert len(prompt_names) == 15, f"expected 15 MCP prompts, got {len(prompt_names)}"
+    assert len(prompt_names) == 16, f"expected 16 MCP prompts, got {len(prompt_names)}"
     assert "close-feedback-flywheel" in prompt_names, prompt_names
     assert "benchmark-beyond-paper" in prompt_names, prompt_names
+    assert "sync-brain-bundle" in prompt_names, prompt_names
 
     assert "result" in replies[3], replies[3]
     assert "needle question" in replies[4]["result"]["content"][0]["text"], replies[4]
@@ -931,9 +935,9 @@ def _run_suite(tmp: Path) -> None:
     assert isinstance(r3_doc, dict), r3_doc
     mcp_caps = r3_doc.get("mcp_capabilities")
     assert isinstance(mcp_caps, dict), r3_doc
-    assert mcp_caps.get("tools") == 57, mcp_caps
-    assert mcp_caps.get("resources") == 22, mcp_caps
-    assert mcp_caps.get("prompts") == 15, mcp_caps
+    assert mcp_caps.get("tools") == 59, mcp_caps
+    assert mcp_caps.get("resources") == 23, mcp_caps
+    assert mcp_caps.get("prompts") == 16, mcp_caps
     assert isinstance(r3_doc.get("governance"), dict), r3_doc
 
     brain_start = run_json(["brain", "start", "--json"], env)
@@ -1189,6 +1193,56 @@ def _run_suite(tmp: Path) -> None:
     assert en_bp_keys == th_bp_keys, (
         f"web/i18n.js bp.* keys mismatch between EN and TH: {sorted(en_bp_keys ^ th_bp_keys)}"
     )
+
+    # ------------------------------------------------------------------
+    # 21. Phase 32 CLI additions (portable sync bundle & adaptive budget pack)
+    # ------------------------------------------------------------------
+    sync_export = run_json(
+        ["brain", "sync-bundle", "--action", "export", "--json"], env
+    )
+    assert isinstance(sync_export, dict), sync_export
+    bundle = (
+        sync_export["bundle"]
+        if isinstance(sync_export.get("bundle"), dict)
+        else sync_export
+    )
+    sha256_val = bundle.get("sha256") or sync_export.get("sha256")
+    assert isinstance(sha256_val, str) and re.fullmatch(
+        r"[0-9a-fA-F]{64}", sha256_val
+    ), sync_export
+    format_version = (
+        bundle.get("format_version")
+        if "format_version" in bundle
+        else sync_export.get("format_version")
+    )
+    assert format_version == 1, sync_export
+
+    budget_pack = run_json(
+        [
+            "rag",
+            "budget-pack",
+            "--query",
+            "test",
+            "--budget",
+            "4096",
+            "--profile",
+            "balanced",
+            "--json",
+        ],
+        env,
+    )
+    assert isinstance(budget_pack, dict), budget_pack
+    pack_result = (
+        budget_pack["result"]
+        if isinstance(budget_pack.get("result"), dict)
+        else budget_pack
+    )
+    total_tokens_used = pack_result.get("total_tokens_used")
+    assert (
+        isinstance(total_tokens_used, int)
+        and not isinstance(total_tokens_used, bool)
+        and 0 <= total_tokens_used <= 4096
+    ), budget_pack
 
 
 if __name__ == "__main__":

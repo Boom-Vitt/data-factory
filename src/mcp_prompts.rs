@@ -1,6 +1,6 @@
 //! MCP Prompts support (`prompts/list`, `prompts/get`) for PanyaForge Second Brain & GraphRAG.
 //!
-//! Exposes 15 pre-hydrated slash-prompts so any connected AI client (Claude Code, Codex,
+//! Exposes 16 pre-hydrated slash-prompts so any connected AI client (Claude Code, Codex,
 //! Cursor, Antigravity, Gemini CLI) receives live local Second Brain memories, Hybrid RAG
 //! citations, Knowledge Graph reasoning subgraphs, hardware-aware fine-tuning plans,
 //! cross-AI project handoff briefings, daily Second Brain digests, instant error-grounded
@@ -8,8 +8,9 @@
 //! scoped session-start briefings with quote-drift checks, interactive learned-rule reviews,
 //! bi-temporal belief contradiction audits, dry-run sleep consolidation + skill reviews,
 //! pre-edit code blast-radius + architectural decision ("why") checklists, closed-loop
-//! self-improving retrieval feedback flywheel workflows, and reproducible 6-architecture
-//! Beyond-Paper benchmark analysis playbooks.
+//! self-improving retrieval feedback flywheel workflows, reproducible 6-architecture
+//! Beyond-Paper benchmark analysis playbooks, and portable cross-machine Second Brain
+//! sync bundle export/verify/CRDT-merge playbooks.
 
 use crate::brain::learn::{export_drafts_review_markdown, list_pending_drafts, DraftKind};
 use crate::brain::start::{
@@ -22,9 +23,10 @@ use crate::brain::types::{
     MemoryKind, MemoryRecallHit, RagQueryRequest, RagQueryResponse, RecallQuery, RetrievalMode,
 };
 use crate::brain::{
-    brain_overview, build_timeline, consolidate_memories_sleep, list_memories, load_chunks,
-    load_documents, mine_procedural_skills, recall, ConsolidationConfig, ConsolidationReport,
-    RetentionScore, SkillPlaybook,
+    brain_overview, build_timeline, consolidate_memories_sleep, list_active_memories_scoped,
+    list_blackboard_scoped, list_memories, load_chunks, load_documents, load_mined_skills,
+    mine_procedural_skills, recall, ConsolidationConfig, ConsolidationReport, RetentionScore,
+    SkillPlaybook,
 };
 use crate::bridge::benchmark::{load_latest_benchmark, BeyondPaperBenchmarkReport};
 use crate::bridge::datasets::recommended_paradigm;
@@ -42,7 +44,7 @@ use crate::hardware::detect_hardware;
 use crate::rag::query_rag;
 use crate::types::HardwareInfo;
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 const PROMPT_SECOND_BRAIN_BRIEFING: &str = "second-brain-briefing";
@@ -60,6 +62,7 @@ const PROMPT_SLEEP_CONSOLIDATION_REVIEW: &str = "sleep-consolidation-review";
 const PROMPT_PRE_EDIT_BLAST_RADIUS: &str = "pre-edit-blast-radius";
 const PROMPT_CLOSE_FEEDBACK_FLYWHEEL: &str = "close-feedback-flywheel";
 const PROMPT_BENCHMARK_BEYOND_PAPER: &str = "benchmark-beyond-paper";
+const PROMPT_SYNC_BRAIN_BUNDLE: &str = "sync-brain-bundle";
 
 const DEFAULT_BUDGET_TOKENS: usize = 2_048;
 const DEFAULT_COMPACT_PROMPT_TOKENS: usize = 600;
@@ -105,7 +108,7 @@ enum PromptLang {
     Th,
 }
 
-/// Return the MCP `prompts/list` payload advertising all 15 PanyaForge Second Brain &
+/// Return the MCP `prompts/list` payload advertising all 16 PanyaForge Second Brain &
 /// GraphRAG workflow prompts.
 pub fn prompts_list() -> Value {
     json!({
@@ -379,6 +382,22 @@ pub fn prompts_list() -> Value {
                         "required": false
                     }
                 ]
+            },
+            {
+                "name": PROMPT_SYNC_BRAIN_BUNDLE,
+                "description": "Guide an AI agent to safely export, SHA-256 verify, dry-run diff, and CRDT-merge a portable Second Brain sync bundle across machines using `panyaforge_sync_bundle`.",
+                "arguments": [
+                    {
+                        "name": "namespace",
+                        "description": "Optional namespace/scope filter for portable sync bundle readiness counts and scoped export/import",
+                        "required": false
+                    },
+                    {
+                        "name": "language",
+                        "description": "Prompt language: 'en' or 'th' (default: 'en', auto-detects Thai from namespace when omitted)",
+                        "required": false
+                    }
+                ]
             }
         ]
     })
@@ -472,8 +491,9 @@ pub fn get_prompt_scoped(
         PROMPT_BENCHMARK_BEYOND_PAPER => {
             build_benchmark_beyond_paper(paths, args, allowed_scopes)
         }
+        PROMPT_SYNC_BRAIN_BUNDLE => build_sync_brain_bundle(paths, args, allowed_scopes),
         _ => Err(format!(
-            "unknown prompt '{name}'; available prompts: {PROMPT_SECOND_BRAIN_BRIEFING}, {PROMPT_GRAPHRAG_DEEP_DIVE}, {PROMPT_RAG_GROUNDED_ANSWER}, {PROMPT_FINETUNE_FROM_BRAIN}, {PROMPT_PROJECT_HANDOFF}, {PROMPT_DAILY_SECOND_BRAIN_DIGEST}, {PROMPT_DEBUG_WITH_BRAIN}, {PROMPT_OBSIDIAN_KNOWLEDGE_SYNTHESIS}, {PROMPT_SESSION_START_BRIEFING}, {PROMPT_REVIEW_LEARNED_RULES}, {PROMPT_RESOLVE_BELIEF_CONTRADICTIONS}, {PROMPT_SLEEP_CONSOLIDATION_REVIEW}, {PROMPT_PRE_EDIT_BLAST_RADIUS}, {PROMPT_CLOSE_FEEDBACK_FLYWHEEL}, {PROMPT_BENCHMARK_BEYOND_PAPER}"
+            "unknown prompt '{name}'; available prompts: {PROMPT_SECOND_BRAIN_BRIEFING}, {PROMPT_GRAPHRAG_DEEP_DIVE}, {PROMPT_RAG_GROUNDED_ANSWER}, {PROMPT_FINETUNE_FROM_BRAIN}, {PROMPT_PROJECT_HANDOFF}, {PROMPT_DAILY_SECOND_BRAIN_DIGEST}, {PROMPT_DEBUG_WITH_BRAIN}, {PROMPT_OBSIDIAN_KNOWLEDGE_SYNTHESIS}, {PROMPT_SESSION_START_BRIEFING}, {PROMPT_REVIEW_LEARNED_RULES}, {PROMPT_RESOLVE_BELIEF_CONTRADICTIONS}, {PROMPT_SLEEP_CONSOLIDATION_REVIEW}, {PROMPT_PRE_EDIT_BLAST_RADIUS}, {PROMPT_CLOSE_FEEDBACK_FLYWHEEL}, {PROMPT_BENCHMARK_BEYOND_PAPER}, {PROMPT_SYNC_BRAIN_BUNDLE}"
         )),
     };
     res.map_err(|err| crate::redact::redact(&err))
@@ -6387,6 +6407,308 @@ fn render_benchmark_beyond_paper(
     out
 }
 
+// ============================================================================
+// 16. sync-brain-bundle
+// ============================================================================
+
+struct SyncBundleScopeStats {
+    active_memories: usize,
+    pinned_memories: usize,
+    blackboard_total: usize,
+    blackboard_active: usize,
+    blackboard_resolved: usize,
+    mined_skills: usize,
+    namespaces: BTreeSet<String>,
+}
+
+fn build_sync_brain_bundle(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    allowed_scopes: Option<&[String]>,
+) -> Result<Value, String> {
+    let namespace = optional_str_arg(args, "namespace")?;
+    let language_raw = match optional_str_arg(args, "language")? {
+        Some(v) => Some(v),
+        None => optional_str_arg(args, "lang")?,
+    };
+    let lang = match language_raw.as_deref() {
+        Some(raw) => parse_lang(Some(raw))?,
+        None if namespace.as_deref().is_some_and(contains_thai) => PromptLang::Th,
+        None => PromptLang::En,
+    };
+
+    let effective_scopes =
+        crate::brain::tokens::narrow_scopes(namespace.as_deref(), allowed_scopes)
+            .map_err(|e| format!("failed to validate sync bundle prompt scope: {e}"))?;
+
+    let memories = list_active_memories_scoped(paths, effective_scopes.as_deref())
+        .map_err(|e| format!("failed to list active memories for sync bundle: {e}"))?;
+    let blackboard_entries = list_blackboard_scoped(
+        paths,
+        namespace.as_deref(),
+        true,
+        crate::brain::blackboard::MAX_BLACKBOARD_ENTRIES,
+        allowed_scopes,
+    )
+    .map_err(|e| format!("failed to list blackboard entries for sync bundle: {e}"))?;
+    let skills = load_mined_skills(paths, effective_scopes.as_deref())
+        .map_err(|e| format!("failed to load mined skills for sync bundle: {e}"))?;
+
+    let mut namespaces = BTreeSet::new();
+    for item in &memories {
+        let ns = item.namespace.trim();
+        if !ns.is_empty() {
+            namespaces.insert(ns.to_string());
+        }
+    }
+    for entry in &blackboard_entries {
+        let scope = entry.scope.trim();
+        if !scope.is_empty() {
+            namespaces.insert(scope.to_string());
+        }
+    }
+    for skill in &skills {
+        let scope = skill.scope.trim();
+        if !scope.is_empty() {
+            namespaces.insert(scope.to_string());
+        }
+    }
+
+    let blackboard_active = blackboard_entries.iter().filter(|e| !e.resolved).count();
+    let stats = SyncBundleScopeStats {
+        active_memories: memories.len(),
+        pinned_memories: memories.iter().filter(|m| m.pinned).count(),
+        blackboard_total: blackboard_entries.len(),
+        blackboard_active,
+        blackboard_resolved: blackboard_entries.len().saturating_sub(blackboard_active),
+        mined_skills: skills.len(),
+        namespaces,
+    };
+
+    let is_th = lang == PromptLang::Th;
+    let scope_label = if let Some(ref ns) = namespace {
+        ns.replace('`', "'")
+    } else if let Some(ref scopes) = effective_scopes {
+        scopes
+            .iter()
+            .map(|s| s.replace('`', "'"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    } else if is_th {
+        "ทุกเนมสเปซ".to_string()
+    } else {
+        "all namespaces".to_string()
+    };
+
+    let text = render_sync_brain_bundle(lang, &scope_label, allowed_scopes.is_some(), &stats);
+
+    let description = match lang {
+        PromptLang::En => {
+            "Portable cross-machine Second Brain sync bundle export, SHA-256 verification, dry-run diff, and CRDT-merge playbook grounded in live scoped counts"
+        }
+        PromptLang::Th => {
+            "คู่มือส่งออก ตรวจสอบ SHA-256 ทำ dry-run diff และผสานแบบ CRDT สำหรับชุดซิงก์ Second Brain แบบพกพาข้ามเครื่อง พร้อมสถิติสดตามขอบเขตสิทธิ์"
+        }
+    };
+
+    Ok(prompt_response(description, text))
+}
+
+fn render_sync_brain_bundle(
+    lang: PromptLang,
+    scope_label: &str,
+    is_scoped_guest: bool,
+    stats: &SyncBundleScopeStats,
+) -> String {
+    let is_th = lang == PromptLang::Th;
+    let is_empty =
+        stats.active_memories == 0 && stats.blackboard_total == 0 && stats.mined_skills == 0;
+    let ns_list = if stats.namespaces.is_empty() {
+        if is_th {
+            "(ยังไม่มีรายการในขอบเขตนี้)".to_string()
+        } else {
+            "(none yet in this scope)".to_string()
+        }
+    } else {
+        stats
+            .namespaces
+            .iter()
+            .map(|ns| format!("`{}`", ns.replace('`', "'")))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    let mut out = String::with_capacity(3072);
+
+    if is_th {
+        let _ = writeln!(
+            out,
+            "# คู่มือซิงก์ Second Brain แบบพกพาข้ามเครื่อง (Sync Brain Bundle · PanyaForge)"
+        );
+        let _ = writeln!(out, "- ขอบเขตเนมสเปซ (scope): `{scope_label}`");
+        if is_scoped_guest {
+            let _ = writeln!(
+                out,
+                "- มุมมองแขกแบบจำกัดขอบเขต: แสดงเฉพาะสถิติและเนมสเปซภายในสิทธิ์ที่ได้รับอนุญาต ไม่เปิดเผยข้อมูลนอกขอบเขต (การเขียนหรือนำเข้าไฟล์ซิงก์ลงดิสก์ต้องใช้สิทธิ์ผู้ดูแลระบบ local/master)"
+            );
+        }
+
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "## 1. สถิติข้อมูลสดในขอบเขตที่พร้อมซิงก์ (Live Scoped Snapshot)"
+        );
+        let _ = writeln!(
+            out,
+            "- ความทรงจำที่ยังใช้งาน (Active Memories): **{}** รายการ (ปักหมุด **{}** รายการ)",
+            stats.active_memories, stats.pinned_memories
+        );
+        let _ = writeln!(
+            out,
+            "- กระดานทำงานร่วมหลายเอเจนต์ (Shared Blackboard): **{}** รายการ (เปิดอยู่ **{}** · ปิดแล้ว **{}**)",
+            stats.blackboard_total, stats.blackboard_active, stats.blackboard_resolved
+        );
+        let _ = writeln!(
+            out,
+            "- ทักษะเชิงกระบวนการที่บันทึกไว้ (`skills.json`): **{}** รายการ",
+            stats.mined_skills
+        );
+        let _ = writeln!(out, "- เนมสเปซที่พบในขอบเขตนี้: {ns_list}");
+        if is_empty {
+            let _ = writeln!(out);
+            let _ = writeln!(
+                out,
+                "> ยังไม่พบข้อมูลในขอบเขต `{scope_label}` — เครื่องนี้พร้อมรับการนำเข้าชุดซิงก์ (import) หลังจากตรวจสอบ SHA-256 และทำ dry-run diff เรียบร้อยแล้ว"
+            );
+        }
+
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "## 2. หลักประกันความปลอดภัย การตรวจ SHA-256 และการผสานแบบ CRDT"
+        );
+        let _ = writeln!(
+            out,
+            "- **ตัดกรองความลับก่อนส่งออก (Secret-Redacted Export):** ข้อมูลความทรงจำ, กระดาน blackboard และทักษะในชุดซิงก์จะถูกตัดกรองคีย์และโทเคนลับก่อนบันทึกลงไฟล์เสมอ"
+        );
+        let _ = writeln!(
+            out,
+            "- **ตรวจสอบความสมบูรณ์ด้วย SHA-256 (Fail-Closed Integrity):** ต้องตรวจสอบค่าแฮช SHA-256 ของชุดซิงก์ทุกครั้งก่อนนำเข้า หากแฮชไม่ตรงให้หยุดทันทีและห้ามผสานข้อมูล"
+        );
+        let _ = writeln!(
+            out,
+            "- **แยกขอบเขตเนมสเปซแบบ Fail-Closed:** การส่งออกและนำเข้าจะจำกัดเฉพาะเนมสเปซที่ระบุหรือได้รับอนุญาต เพื่อป้องกันข้อมูลโปรเจกต์อื่นรั่วไหลหรือปะปนข้ามเครื่อง"
+        );
+        let _ = writeln!(
+            out,
+            "- **ผสานข้อมูลแบบ CRDT อย่างปลอดภัย (Idempotent LWW Merge):** ตัดรายการซ้ำตาม ID, เลือกเวอร์ชันล่าสุดด้วยเวลา `updated_at` (Last-Write-Wins), รักษาแท็ก/สถานะปักหมุด และไม่ลบข้อมูลฝั่งปลายทางโดยไม่ตั้งใจ"
+        );
+
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "## 3. ขั้นตอนการซิงก์ข้ามเครื่องอย่างปลอดภัย (Sync Bundle Playbook)"
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **1. ส่งออกชุดซิงก์บนเครื่องต้นทาง (`panyaforge_sync_bundle` · `export`):** เรียก `panyaforge_sync_bundle` เพื่อส่งออกความทรงจำ, กระดาน blackboard และทักษะในขอบเขต `{scope_label}` พร้อมสร้างค่า SHA-256 digest และตรวจว่าไม่มีข้อมูลลับหลุดรอด"
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **2. โอนย้ายและตรวจสอบ SHA-256 บนเครื่องปลายทาง (`panyaforge_sync_bundle` · `verify`):** ย้ายไฟล์ชุดซิงก์ไปยังเครื่องปลายทางแล้วรันการตรวจ SHA-256 ก่อนทุกขั้นตอน หากพบความเสียหายหรือการดัดแปลงให้ยกเลิกทันที"
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **3. ตรวจผลต่างแบบไม่แก้ข้อมูลจริง (`panyaforge_sync_bundle` · `dry_run=true`):** รันการนำเข้าแบบ `dry_run=true` เพื่อดูจำนวนรายการใหม่, รายการที่จะอัปเดตแบบ LWW, รายการที่ซ้ำ/ข้าม และยืนยันว่าขอบเขตเนมสเปซถูกต้อง"
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **4. ผสานแบบ CRDT ลงฐานข้อมูล (`panyaforge_sync_bundle` · `dry_run=false`):** เมื่อผล dry-run ถูกต้องจึงสั่งผสานจริงแบบ atomic CRDT merge จากนั้นตรวจสอบจำนวนความทรงจำ/blackboard/ทักษะหลังผสาน และอัปเดตดัชนี RAG/GraphRAG หากจำเป็น"
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "# Portable Second Brain Sync Bundle Playbook (PanyaForge)"
+        );
+        let _ = writeln!(out, "- Scope / namespace: `{scope_label}`");
+        if is_scoped_guest {
+            let _ = writeln!(
+                out,
+                "- Scoped guest view: strictly isolated to allowed namespaces; out-of-scope namespaces and counts are hidden (writing or importing sync bundle files on disk requires local/master admin access)."
+            );
+        }
+
+        let _ = writeln!(out);
+        let _ = writeln!(out, "## 1. Live Scoped Sync Readiness Snapshot");
+        let _ = writeln!(
+            out,
+            "- Active memories: **{}** (pinned: **{}**)",
+            stats.active_memories, stats.pinned_memories
+        );
+        let _ = writeln!(
+            out,
+            "- Shared blackboard entries: **{}** (active: **{}** · resolved: **{}**)",
+            stats.blackboard_total, stats.blackboard_active, stats.blackboard_resolved
+        );
+        let _ = writeln!(
+            out,
+            "- Persisted procedural skills (`skills.json`): **{}**",
+            stats.mined_skills
+        );
+        let _ = writeln!(out, "- Namespaces present in scope: {ns_list}");
+        if is_empty {
+            let _ = writeln!(out);
+            let _ = writeln!(
+                out,
+                "> No scoped memories, blackboard entries, or persisted skills found in `{scope_label}` yet — this store is ready to import a verified sync bundle after SHA-256 verification and a dry-run diff."
+            );
+        }
+
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "## 2. Integrity, Secret-Redaction & CRDT Merge Guarantees"
+        );
+        let _ = writeln!(
+            out,
+            "- **Secret-Redacted Export:** Memories, blackboard entries, and procedural skills are scrubbed for credentials/tokens before serialization into the portable bundle."
+        );
+        let _ = writeln!(
+            out,
+            "- **Fail-Closed SHA-256 Verification:** Always verify the bundle's SHA-256 integrity digest before previewing or merging; abort immediately on any mismatch or malformed payload."
+        );
+        let _ = writeln!(
+            out,
+            "- **Fail-Closed Namespace Scoping:** Exports and imports honor the requested `namespace` and token allowlist so out-of-scope project state never leaks across machines."
+        );
+        let _ = writeln!(
+            out,
+            "- **Deterministic CRDT Merge Semantics:** Idempotent ID deduplication, Last-Write-Wins (LWW) conflict resolution on `updated_at`, tag/pin union preservation, and non-destructive atomic persistence."
+        );
+
+        let _ = writeln!(out);
+        let _ = writeln!(out, "## 3. Step-by-Step Cross-Machine Sync Playbook");
+        let _ = writeln!(
+            out,
+            "- [ ] **1. Export a scoped portable bundle (`panyaforge_sync_bundle` · `export`):** run `panyaforge_sync_bundle` on the source machine scoped to `{scope_label}` to package memories, blackboard entries, and skills with secret redaction and a SHA-256 integrity digest."
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **2. Transfer & verify SHA-256 integrity (`panyaforge_sync_bundle` · `verify`):** move the bundle file to the destination machine and verify its SHA-256 digest before reading or applying state; stop immediately if verification fails."
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **3. Run a non-mutating dry-run diff (`panyaforge_sync_bundle` · `dry_run=true`):** preview incoming additions, LWW updates, unchanged skips, and namespace boundaries without modifying local store files."
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **4. Apply atomic CRDT merge (`panyaforge_sync_bundle` · `dry_run=false`):** once the dry-run diff looks clean, execute the CRDT merge atomically, verify post-merge counts, and refresh RAG/GraphRAG indexes if new memories arrived."
+        );
+    }
+
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6608,12 +6930,12 @@ mod tests {
     }
 
     #[test]
-    fn test_prompts_list_returns_all_fifteen_prompts_with_schemas() {
+    fn test_prompts_list_returns_all_sixteen_prompts_with_schemas() {
         let payload = prompts_list();
         let prompts = payload["prompts"]
             .as_array()
             .expect("prompts_list must return {\"prompts\": [...]}");
-        assert_eq!(prompts.len(), 15);
+        assert_eq!(prompts.len(), 16);
 
         let names: Vec<&str> = prompts
             .iter()
@@ -6637,6 +6959,7 @@ mod tests {
                 "pre-edit-blast-radius",
                 "close-feedback-flywheel",
                 "benchmark-beyond-paper",
+                "sync-brain-bundle",
             ]
         );
 
@@ -6711,6 +7034,11 @@ mod tests {
         assert_eq!(
             all_arg_names("benchmark-beyond-paper"),
             vec!["language", "focus"]
+        );
+        assert!(required_args("sync-brain-bundle").is_empty());
+        assert_eq!(
+            all_arg_names("sync-brain-bundle"),
+            vec!["namespace", "language"]
         );
     }
 
@@ -7187,6 +7515,7 @@ mod tests {
         assert!(unknown.contains(PROMPT_PRE_EDIT_BLAST_RADIUS));
         assert!(unknown.contains(PROMPT_CLOSE_FEEDBACK_FLYWHEEL));
         assert!(unknown.contains(PROMPT_BENCHMARK_BEYOND_PAPER));
+        assert!(unknown.contains(PROMPT_SYNC_BRAIN_BUNDLE));
     }
 
     #[test]
@@ -7442,6 +7771,30 @@ mod tests {
             "# เบนช์มาร์ก Beyond-Paper 6 สถาปัตยกรรม (Benchmark Beyond-Paper · PanyaForge)"
         ));
         assert!(r15_th_text.contains("panyaforge_run_benchmark"));
+
+        let r16_en = get_prompt(
+            &paths,
+            PROMPT_SYNC_BRAIN_BUNDLE,
+            &make_args(&[("language", json!("en"))]),
+        )
+        .unwrap();
+        let r16_en_text = extract_prompt_text(&r16_en);
+        assert!(
+            r16_en_text.contains("# Portable Second Brain Sync Bundle Playbook (PanyaForge)")
+        );
+        assert!(r16_en_text.contains("panyaforge_sync_bundle"));
+
+        let r16_th = get_prompt(
+            &paths,
+            PROMPT_SYNC_BRAIN_BUNDLE,
+            &make_args(&[("language", json!("th"))]),
+        )
+        .unwrap();
+        let r16_th_text = extract_prompt_text(&r16_th);
+        assert!(r16_th_text.contains(
+            "# คู่มือซิงก์ Second Brain แบบพกพาข้ามเครื่อง (Sync Brain Bundle · PanyaForge)"
+        ));
+        assert!(r16_th_text.contains("panyaforge_sync_bundle"));
     }
 
     fn write_test_drafts(paths: &StorePaths, drafts: &[LearningDraft]) {
@@ -8728,6 +9081,326 @@ mod tests {
             (
                 PROMPT_BENCHMARK_BEYOND_PAPER,
                 make_args(&[("focus", json!("multihop\0"))]),
+            ),
+        ] {
+            let err = get_prompt(&paths, prompt_name, &args).unwrap_err();
+            assert!(err.contains("NUL"), "expected NUL rejection, got: {err}");
+        }
+    }
+
+    #[test]
+    fn test_sync_brain_bundle_prompt_en_th_and_guest_scoping() {
+        use crate::brain::blackboard::{
+            post_blackboard, resolve_blackboard_entry, BlackboardKind, BlackboardPostRequest,
+        };
+        use crate::brain::consolidate::save_mined_skills;
+
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        assert_eq!(max_arg_bytes_for_key("namespace"), MAX_PROMPT_META_ARG_BYTES);
+        assert_eq!(max_arg_bytes_for_key("language"), MAX_PROMPT_META_ARG_BYTES);
+
+        // 1. Empty store EN & TH rendering
+        let empty_en = get_prompt(&paths, PROMPT_SYNC_BRAIN_BUNDLE, &Map::new()).unwrap();
+        let empty_en_text = extract_prompt_text(&empty_en);
+        assert!(empty_en_text.contains("PanyaForge Safety Notice"));
+        assert!(
+            empty_en_text.contains("# Portable Second Brain Sync Bundle Playbook (PanyaForge)")
+        );
+        assert!(empty_en_text.contains("## 1. Live Scoped Sync Readiness Snapshot"));
+        assert!(empty_en_text.contains("- Active memories: **0** (pinned: **0**)"));
+        assert!(empty_en_text.contains(
+            "- Shared blackboard entries: **0** (active: **0** · resolved: **0**)"
+        ));
+        assert!(empty_en_text.contains("- Persisted procedural skills (`skills.json`): **0**"));
+        assert!(empty_en_text.contains("panyaforge_sync_bundle"));
+        assert!(empty_en_text.contains("SHA-256"));
+        assert!(empty_en_text.contains("dry_run=true"));
+        assert!(empty_en_text.contains("CRDT"));
+
+        let empty_th = get_prompt(
+            &paths,
+            PROMPT_SYNC_BRAIN_BUNDLE,
+            &make_args(&[("language", json!("th"))]),
+        )
+        .unwrap();
+        let empty_th_text = extract_prompt_text(&empty_th);
+        assert!(empty_th_text.contains("PanyaForge Safety Notice"));
+        assert!(empty_th_text.contains(
+            "# คู่มือซิงก์ Second Brain แบบพกพาข้ามเครื่อง (Sync Brain Bundle · PanyaForge)"
+        ));
+        assert!(empty_th_text.contains("panyaforge_sync_bundle"));
+        assert!(empty_th_text.contains("SHA-256"));
+        assert!(empty_th_text.contains("CRDT"));
+
+        // 2. Seed memories, blackboard entries, and persisted skills across namespaces
+        remember(
+            &paths,
+            RememberRequest {
+                content: "Alpha portable bundle rule: verify SHA-256 before CRDT merge."
+                    .to_string(),
+                title: Some("Alpha sync invariant".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("alpha".to_string()),
+                tags: vec!["sync".to_string()],
+                source_agent: Some("claude-code".to_string()),
+                pinned: true,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+        remember(
+            &paths,
+            RememberRequest {
+                content: "Alpha secondary implementation note.".to_string(),
+                title: Some("Alpha note".to_string()),
+                kind: Some(MemoryKind::ProjectFact),
+                namespace: Some("alpha".to_string()),
+                tags: vec!["alpha".to_string()],
+                source_agent: Some("codex".to_string()),
+                pinned: false,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+        remember(
+            &paths,
+            RememberRequest {
+                content: "Beta private billing credentials policy.".to_string(),
+                title: Some("Beta secret policy".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("beta".to_string()),
+                tags: vec!["beta".to_string()],
+                source_agent: Some("codex".to_string()),
+                pinned: true,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+        remember(
+            &paths,
+            RememberRequest {
+                content: "คู่มือซิงก์ฐานความรู้ภาษาไทยข้ามเครื่อง".to_string(),
+                title: Some("โน้ตซิงก์ภาษาไทย".to_string()),
+                kind: Some(MemoryKind::ProjectFact),
+                namespace: Some("โปรเจกต์-ไทย".to_string()),
+                tags: vec!["thai".to_string()],
+                source_agent: Some("antigravity".to_string()),
+                pinned: false,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        post_blackboard(
+            &paths,
+            BlackboardPostRequest {
+                scope: Some("alpha".to_string()),
+                agent: Some("claude-code".to_string()),
+                kind: Some(BlackboardKind::Finding),
+                title: "Alpha active blackboard item".to_string(),
+                content: "Pending export check".to_string(),
+                tags: vec!["sync".to_string()],
+                ttl_minutes: Some(120),
+            },
+        )
+        .unwrap();
+        let alpha_resolved_bb = post_blackboard(
+            &paths,
+            BlackboardPostRequest {
+                scope: Some("alpha".to_string()),
+                agent: Some("codex".to_string()),
+                kind: Some(BlackboardKind::TaskClaim),
+                title: "Alpha completed blackboard item".to_string(),
+                content: "Merged cleanly".to_string(),
+                tags: vec!["sync".to_string()],
+                ttl_minutes: Some(120),
+            },
+        )
+        .unwrap();
+        resolve_blackboard_entry(&paths, &alpha_resolved_bb.id, Some("codex"), None).unwrap();
+
+        post_blackboard(
+            &paths,
+            BlackboardPostRequest {
+                scope: Some("beta".to_string()),
+                agent: Some("codex".to_string()),
+                kind: Some(BlackboardKind::Warning),
+                title: "Beta private warning".to_string(),
+                content: "Never expose to alpha guest".to_string(),
+                tags: vec!["beta".to_string()],
+                ttl_minutes: Some(120),
+            },
+        )
+        .unwrap();
+
+        save_mined_skills(
+            &paths,
+            &[
+                SkillPlaybook {
+                    id: "skill-alpha-1".to_string(),
+                    title: "Alpha cross-machine bundle sync".to_string(),
+                    scope: "alpha".to_string(),
+                    trigger_keywords: vec!["sync".to_string(), "bundle".to_string()],
+                    steps: vec!["Verify SHA-256 before import".to_string()],
+                    pitfalls: vec!["Do not skip dry_run".to_string()],
+                    evidence_memory_ids: vec!["mem-alpha-1".to_string()],
+                    confidence: 0.92,
+                    updated_at: "2026-12-26T12:00:00Z".to_string(),
+                },
+                SkillPlaybook {
+                    id: "skill-beta-1".to_string(),
+                    title: "Beta internal deployment".to_string(),
+                    scope: "beta".to_string(),
+                    trigger_keywords: vec!["beta".to_string()],
+                    steps: vec!["Private beta step".to_string()],
+                    pitfalls: Vec::new(),
+                    evidence_memory_ids: vec!["mem-beta-1".to_string()],
+                    confidence: 0.85,
+                    updated_at: "2026-12-26T12:00:00Z".to_string(),
+                },
+                SkillPlaybook {
+                    id: "skill-beta-2".to_string(),
+                    title: "Beta backup procedure".to_string(),
+                    scope: "beta".to_string(),
+                    trigger_keywords: vec!["backup".to_string()],
+                    steps: vec!["Private beta backup".to_string()],
+                    pitfalls: Vec::new(),
+                    evidence_memory_ids: vec!["mem-beta-2".to_string()],
+                    confidence: 0.88,
+                    updated_at: "2026-12-26T12:00:00Z".to_string(),
+                },
+            ],
+        )
+        .unwrap();
+
+        // 3. Unscoped admin EN view sees live totals across all namespaces
+        let admin_en = get_prompt(
+            &paths,
+            PROMPT_SYNC_BRAIN_BUNDLE,
+            &make_args(&[("language", json!("en"))]),
+        )
+        .unwrap();
+        let admin_en_text = extract_prompt_text(&admin_en);
+        assert!(admin_en_text.contains("- Active memories: **4** (pinned: **2**)"));
+        assert!(admin_en_text.contains(
+            "- Shared blackboard entries: **3** (active: **2** · resolved: **1**)"
+        ));
+        assert!(admin_en_text.contains("- Persisted procedural skills (`skills.json`): **3**"));
+        assert!(admin_en_text.contains("`alpha`"));
+        assert!(admin_en_text.contains("`beta`"));
+        assert!(admin_en_text.contains("`โปรเจกต์-ไทย`"));
+
+        // 4. Auto-detected TH view for Thai namespace + `lang` alias support
+        let auto_th = get_prompt(
+            &paths,
+            PROMPT_SYNC_BRAIN_BUNDLE,
+            &make_args(&[("namespace", json!("โปรเจกต์-ไทย"))]),
+        )
+        .unwrap();
+        let auto_th_text = extract_prompt_text(&auto_th);
+        assert!(auto_th_text.contains(
+            "# คู่มือซิงก์ Second Brain แบบพกพาข้ามเครื่อง (Sync Brain Bundle · PanyaForge)"
+        ));
+        assert!(auto_th_text.contains("**1** รายการ (ปักหมุด **0** รายการ)"));
+        assert!(auto_th_text.contains("`โปรเจกต์-ไทย`"));
+        assert!(!auto_th_text.contains("`alpha`"));
+        assert!(!auto_th_text.contains("`beta`"));
+
+        let th_via_lang_alias = get_prompt(
+            &paths,
+            PROMPT_SYNC_BRAIN_BUNDLE,
+            &make_args(&[("lang", json!("th"))]),
+        )
+        .unwrap();
+        assert!(extract_prompt_text(&th_via_lang_alias).contains("คู่มือซิงก์ Second Brain"));
+
+        // 5. Scoped guest isolation (allowed_scopes = ["alpha"]) — never leaks out-of-scope namespaces or counts
+        let alpha_scopes = ["alpha".to_string()];
+        let guest_en = get_prompt_scoped(
+            &paths,
+            PROMPT_SYNC_BRAIN_BUNDLE,
+            &make_args(&[("language", json!("en"))]),
+            Some(&alpha_scopes),
+        )
+        .unwrap();
+        let guest_en_text = extract_prompt_text(&guest_en);
+        assert!(guest_en_text.contains("Scoped guest view"));
+        assert!(guest_en_text.contains("- Active memories: **2** (pinned: **1**)"));
+        assert!(guest_en_text.contains(
+            "- Shared blackboard entries: **2** (active: **1** · resolved: **1**)"
+        ));
+        assert!(guest_en_text.contains("- Persisted procedural skills (`skills.json`): **1**"));
+        assert!(guest_en_text.contains("`alpha`"));
+        assert!(!guest_en_text.contains("beta"));
+        assert!(!guest_en_text.contains("โปรเจกต์-ไทย"));
+
+        // Explicit in-scope namespace succeeds for guest in TH
+        let guest_th = get_prompt_scoped(
+            &paths,
+            PROMPT_SYNC_BRAIN_BUNDLE,
+            &make_args(&[("namespace", json!("alpha")), ("language", json!("th"))]),
+            Some(&alpha_scopes),
+        )
+        .unwrap();
+        let guest_th_text = extract_prompt_text(&guest_th);
+        assert!(guest_th_text.contains("มุมมองแขกแบบจำกัดขอบเขต"));
+        assert!(guest_th_text.contains("**2** รายการ (ปักหมุด **1** รายการ)"));
+        assert!(guest_th_text.contains("**2** รายการ (เปิดอยู่ **1** · ปิดแล้ว **1**)"));
+        assert!(guest_th_text.contains("(`skills.json`): **1** รายการ"));
+        assert!(!guest_th_text.contains("beta"));
+
+        // Explicit out-of-scope namespace fails closed
+        let out_of_scope_err = get_prompt_scoped(
+            &paths,
+            PROMPT_SYNC_BRAIN_BUNDLE,
+            &make_args(&[("namespace", json!("beta"))]),
+            Some(&alpha_scopes),
+        )
+        .unwrap_err();
+        assert!(
+            out_of_scope_err.to_ascii_lowercase().contains("forbidden")
+                || out_of_scope_err.to_ascii_lowercase().contains("scope"),
+            "expected fail-closed scope rejection, got: {out_of_scope_err}"
+        );
+
+        // Empty allowlist fails closed
+        let empty_scopes: &[String] = &[];
+        let empty_scope_err = get_prompt_scoped(
+            &paths,
+            PROMPT_SYNC_BRAIN_BUNDLE,
+            &Map::new(),
+            Some(empty_scopes),
+        )
+        .unwrap_err();
+        assert!(
+            empty_scope_err.to_ascii_lowercase().contains("forbidden")
+                || empty_scope_err.to_ascii_lowercase().contains("scope"),
+            "expected fail-closed empty scope rejection, got: {empty_scope_err}"
+        );
+
+        // 6. Invalid language redaction & NUL rejection
+        let secret_tok = "sk-proj-syncbundlepromptsecret1234567890abcd";
+        let bad_lang_err = get_prompt(
+            &paths,
+            PROMPT_SYNC_BRAIN_BUNDLE,
+            &make_args(&[("language", json!(format!("xx-{secret_tok}")))]),
+        )
+        .unwrap_err();
+        assert!(bad_lang_err.contains("invalid 'lang'"));
+        assert!(!bad_lang_err.contains(secret_tok));
+
+        for (prompt_name, args) in [
+            ("sync-brain-bundle\0bad", Map::new()),
+            (
+                PROMPT_SYNC_BRAIN_BUNDLE,
+                make_args(&[("namespace", json!("alpha\0beta"))]),
+            ),
+            (
+                PROMPT_SYNC_BRAIN_BUNDLE,
+                make_args(&[("language", json!("en\0"))]),
             ),
         ] {
             let err = get_prompt(&paths, prompt_name, &args).unwrap_err();

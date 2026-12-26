@@ -1347,7 +1347,7 @@ fn e2e_cli_mcp_config_and_doctor_second_brain_diagnostics() {
         );
     }
 
-    // 2. doctor --json (must report second_brain diagnostics and mcp_capabilities: tools >= 57, resources >= 22, prompts >= 15)
+    // 2. doctor --json (must report second_brain diagnostics and mcp_capabilities: tools >= 59, resources >= 23, prompts >= 16)
     let doctor_out = run_ok(&store, &["doctor", "--json"]);
     let doctor_json: Value =
         serde_json::from_str(&stdout_str(&doctor_out)).expect("doctor --json must be valid JSON");
@@ -1391,24 +1391,24 @@ fn e2e_cli_mcp_config_and_doctor_second_brain_diagnostics() {
         .and_then(Value::as_u64)
         .expect("doctor --json mcp_capabilities.tools missing");
     assert!(
-        tools_count >= 57,
-        "doctor --json expected mcp_capabilities.tools >= 57, got {tools_count}"
+        tools_count >= 59,
+        "doctor --json expected mcp_capabilities.tools >= 59, got {tools_count}"
     );
     let resources_count = mcp_caps
         .get("resources")
         .and_then(Value::as_u64)
         .expect("doctor --json mcp_capabilities.resources missing");
     assert!(
-        resources_count >= 22,
-        "doctor --json expected mcp_capabilities.resources >= 22, got {resources_count}: {doctor_json}"
+        resources_count >= 23,
+        "doctor --json expected mcp_capabilities.resources >= 23, got {resources_count}: {doctor_json}"
     );
     let prompts_count = mcp_caps
         .get("prompts")
         .and_then(Value::as_u64)
         .expect("doctor --json mcp_capabilities.prompts missing");
     assert!(
-        prompts_count >= 15,
-        "doctor --json expected mcp_capabilities.prompts >= 15, got {prompts_count}: {doctor_json}"
+        prompts_count >= 16,
+        "doctor --json expected mcp_capabilities.prompts >= 16, got {prompts_count}: {doctor_json}"
     );
     assert_eq!(
         mcp_caps.get("http_endpoint").and_then(Value::as_str),
@@ -2993,22 +2993,22 @@ fn e2e_cli_phase31_studio_v4_static_export_and_doctor() {
         mcp_caps
             .get("tools")
             .and_then(Value::as_u64)
-            .is_some_and(|n| n >= 57),
-        "doctor --json expected mcp_capabilities.tools >= 57: {doctor_json}"
+            .is_some_and(|n| n >= 59),
+        "doctor --json expected mcp_capabilities.tools >= 59: {doctor_json}"
     );
     assert!(
         mcp_caps
             .get("resources")
             .and_then(Value::as_u64)
-            .is_some_and(|n| n >= 22),
-        "doctor --json expected mcp_capabilities.resources >= 22: {doctor_json}"
+            .is_some_and(|n| n >= 23),
+        "doctor --json expected mcp_capabilities.resources >= 23: {doctor_json}"
     );
     assert!(
         mcp_caps
             .get("prompts")
             .and_then(Value::as_u64)
-            .is_some_and(|n| n >= 15),
-        "doctor --json expected mcp_capabilities.prompts >= 15: {doctor_json}"
+            .is_some_and(|n| n >= 16),
+        "doctor --json expected mcp_capabilities.prompts >= 16: {doctor_json}"
     );
     assert_eq!(
         mcp_caps.get("http_endpoint").and_then(Value::as_str),
@@ -3058,4 +3058,269 @@ fn e2e_cli_phase31_studio_v4_static_export_and_doctor() {
             );
         }
     }
+}
+
+#[test]
+fn e2e_cli_phase32_sync_bundle_and_budget_pack() {
+    let dir = tempdir().expect("create tempdir");
+    let store_a = dir.path().join("store_a");
+    let store_b = dir.path().join("store_b");
+    let notes_dir = dir.path().join("notes");
+    fs::create_dir_all(&notes_dir).expect("create notes dir");
+
+    fs::write(
+        notes_dir.join("standing_rules.md"),
+        "# Coding Standing Rules & Architecture\n\n\
+         Every coding change must follow the standing rule to verify deterministic tests, \
+         preserve memory integrity across portable sync bundles, and stay within adaptive \
+         context token budgets.\n\n\
+         ## Verification Checklist\n\n\
+         Run unit checks, verify checksum integrity before importing a sync bundle, and pack \
+         coding context cleanly under the 4096-token budget.\n",
+    )
+    .expect("write standing_rules.md");
+
+    // 1. Remember a standing rule and ingest the sample doc in Store A.
+    let remember_out = run_ok(
+        &store_a,
+        &[
+            "brain",
+            "remember",
+            "Standing rule: always run deterministic verification checks before merging coding changes.",
+            "--title",
+            "Standing Rule Verification",
+            "--kind",
+            "decision",
+            "--namespace",
+            "default",
+            "--tags",
+            "standing-rule,coding",
+            "--pin",
+            "--json",
+        ],
+    );
+    let remember_json: Value = serde_json::from_str(&stdout_str(&remember_out))
+        .expect("brain remember --json must be valid JSON");
+    assert!(
+        remember_json["id"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()),
+        "brain remember --json missing non-empty id: {remember_json}"
+    );
+    assert_eq!(remember_json["title"], "Standing Rule Verification");
+    assert_eq!(remember_json["pinned"], true);
+
+    let notes_dir_str = notes_dir.to_string_lossy().into_owned();
+    let ingest_out = run_ok(
+        &store_a,
+        &["brain", "ingest", "--path", &notes_dir_str, "--json"],
+    );
+    let ingest_json: Value = serde_json::from_str(&stdout_str(&ingest_out))
+        .expect("brain ingest --path --json must be valid JSON");
+    assert!(
+        ingest_json["ingest"]["documents_total"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 2,
+        "brain ingest --json expected >= 2 documents in Store A: {ingest_json}"
+    );
+
+    // 2. Export a portable sync bundle from Store A and verify valid JSON & file creation.
+    let bundle_path = dir.path().join("phase32_sync_bundle.json");
+    let bundle_path_str = bundle_path.to_string_lossy().into_owned();
+    let export_out = run_ok(
+        &store_a,
+        &[
+            "brain",
+            "sync-bundle",
+            "--action",
+            "export",
+            "--file",
+            &bundle_path_str,
+            "--json",
+        ],
+    );
+    let export_json: Value = serde_json::from_str(&stdout_str(&export_out))
+        .expect("brain sync-bundle --action export --json must be valid JSON");
+    assert!(
+        export_json.is_object(),
+        "brain sync-bundle export --json must return a JSON object: {export_json}"
+    );
+    assert!(
+        bundle_path.is_file(),
+        "brain sync-bundle export must create bundle file at {}",
+        bundle_path.display()
+    );
+    let bundle_raw = fs::read_to_string(&bundle_path).expect("read exported sync bundle JSON");
+    let bundle_file_json: Value =
+        serde_json::from_str(&bundle_raw).expect("exported sync bundle file must be valid JSON");
+    assert!(
+        bundle_file_json.is_object(),
+        "exported sync bundle file must be a JSON object: {bundle_file_json}"
+    );
+
+    // 3. Verify the exported sync bundle integrity and assert valid == true.
+    let verify_out = run_ok(
+        &store_a,
+        &[
+            "brain",
+            "sync-bundle",
+            "--action",
+            "verify",
+            "--file",
+            &bundle_path_str,
+            "--json",
+        ],
+    );
+    let verify_json: Value = serde_json::from_str(&stdout_str(&verify_out))
+        .expect("brain sync-bundle --action verify --json must be valid JSON");
+    let is_valid = verify_json
+        .get("valid")
+        .or_else(|| verify_json.get("report").and_then(|v| v.get("valid")))
+        .or_else(|| verify_json.get("result").and_then(|v| v.get("valid")))
+        .and_then(Value::as_bool);
+    assert_eq!(
+        is_valid,
+        Some(true),
+        "brain sync-bundle --action verify --json expected valid == true: {verify_json}"
+    );
+
+    // 4. Dry-run import into clean Store B (must not persist items yet), then real import.
+    let dry_run_out = run_ok(
+        &store_b,
+        &[
+            "brain",
+            "sync-bundle",
+            "--action",
+            "import",
+            "--file",
+            &bundle_path_str,
+            "--dry-run",
+            "--json",
+        ],
+    );
+    let dry_run_json: Value = serde_json::from_str(&stdout_str(&dry_run_out))
+        .expect("brain sync-bundle --action import --dry-run --json must be valid JSON");
+    assert!(
+        dry_run_json.is_object(),
+        "brain sync-bundle import --dry-run --json must return a JSON object: {dry_run_json}"
+    );
+    if let Some(dry_flag) = dry_run_json
+        .get("dry_run")
+        .or_else(|| dry_run_json.get("report").and_then(|v| v.get("dry_run")))
+        .and_then(Value::as_bool)
+    {
+        assert!(
+            dry_flag,
+            "brain sync-bundle import --dry-run --json expected dry_run == true: {dry_run_json}"
+        );
+    }
+
+    let recall_dry_out = run_ok(
+        &store_b,
+        &["brain", "recall", "Standing Rule Verification", "--json"],
+    );
+    let recall_dry_json: Value = serde_json::from_str(&stdout_str(&recall_dry_out))
+        .expect("brain recall --json after dry-run must be valid JSON");
+    assert!(
+        recall_dry_json.as_array().is_some_and(Vec::is_empty),
+        "Store B should have no imported memories after --dry-run: {recall_dry_json}"
+    );
+
+    let import_out = run_ok(
+        &store_b,
+        &[
+            "brain",
+            "sync-bundle",
+            "--action",
+            "import",
+            "--file",
+            &bundle_path_str,
+            "--json",
+        ],
+    );
+    let import_json: Value = serde_json::from_str(&stdout_str(&import_out))
+        .expect("brain sync-bundle --action import --json must be valid JSON");
+    assert!(
+        import_json.is_object(),
+        "brain sync-bundle import --json must return a JSON object: {import_json}"
+    );
+    if let Some(dry_flag) = import_json
+        .get("dry_run")
+        .or_else(|| import_json.get("report").and_then(|v| v.get("dry_run")))
+        .and_then(Value::as_bool)
+    {
+        assert!(
+            !dry_flag,
+            "brain sync-bundle import --json expected dry_run == false: {import_json}"
+        );
+    }
+
+    let recall_b_out = run_ok(
+        &store_b,
+        &["brain", "recall", "Standing Rule Verification", "--json"],
+    );
+    let recall_b_json: Value = serde_json::from_str(&stdout_str(&recall_b_out))
+        .expect("brain recall --json on Store B must be valid JSON");
+    let recall_b_hits = recall_b_json
+        .as_array()
+        .expect("brain recall --json on Store B must return an array");
+    assert!(
+        recall_b_hits.iter().any(|hit| {
+            hit["item"]["title"].as_str() == Some("Standing Rule Verification")
+                && hit["item"]["pinned"].as_bool() == Some(true)
+        }),
+        "Store B recall missing imported standing rule after sync-bundle import: {recall_b_json}"
+    );
+
+    let doctor_b_out = run_ok(&store_b, &["doctor", "--json"]);
+    let doctor_b_json: Value = serde_json::from_str(&stdout_str(&doctor_b_out))
+        .expect("doctor --json on Store B must be valid JSON");
+    assert!(
+        doctor_b_json["second_brain"]["memories_count"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 1,
+        "Store B doctor --json expected memories_count >= 1 after import: {doctor_b_json}"
+    );
+
+    // 5. Run adaptive budget-pack for the coding profile and verify token budget & prompt output.
+    let budget_out = run_ok(
+        &store_a,
+        &[
+            "rag",
+            "budget-pack",
+            "--query",
+            "standing rule",
+            "--budget",
+            "4096",
+            "--profile",
+            "coding",
+            "--json",
+        ],
+    );
+    let budget_json: Value = serde_json::from_str(&stdout_str(&budget_out))
+        .expect("rag budget-pack --json must be valid JSON");
+    let budget_root = budget_json
+        .get("result")
+        .or_else(|| budget_json.get("report"))
+        .unwrap_or(&budget_json);
+    let total_tokens_used = budget_root
+        .get("total_tokens_used")
+        .or_else(|| budget_json.get("total_tokens_used"))
+        .and_then(Value::as_u64)
+        .expect("rag budget-pack --json missing numeric 'total_tokens_used'");
+    assert!(
+        total_tokens_used <= 4096,
+        "rag budget-pack --json expected total_tokens_used <= 4096, got {total_tokens_used}: {budget_json}"
+    );
+    let packed_prompt = budget_root
+        .get("packed_prompt")
+        .or_else(|| budget_json.get("packed_prompt"))
+        .and_then(Value::as_str)
+        .expect("rag budget-pack --json missing string 'packed_prompt'");
+    assert!(
+        !packed_prompt.trim().is_empty(),
+        "rag budget-pack --json expected non-empty 'packed_prompt': {budget_json}"
+    );
 }

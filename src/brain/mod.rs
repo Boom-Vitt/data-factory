@@ -7,6 +7,7 @@ pub mod ingest;
 pub mod learn;
 pub mod memory;
 pub mod start;
+pub mod sync_bundle;
 pub mod tokens;
 pub mod types;
 pub mod watcher;
@@ -44,6 +45,10 @@ pub use memory::{
     MemoryNamespaceStats, QuoteVerificationResult, UpdateMemoryRequest,
 };
 pub use start::{build_brain_start, BrainStartBriefing, BrainStartRequest, StandingRuleItem};
+pub use sync_bundle::{
+    export_sync_bundle, import_sync_bundle, read_sync_bundle_file, verify_sync_bundle_integrity,
+    write_sync_bundle_file, PortableSyncBundle, SyncBundleOptions, SyncMergeReport,
+};
 pub use tokens::{
     authenticate_request, create_guest_token, extract_bearer_token, list_guest_tokens,
     narrow_scopes, revoke_guest_token, AuthContext, CreatedGuestToken, GuestTokenRecord,

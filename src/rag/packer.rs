@@ -1263,6 +1263,52 @@ pub fn verify_packed_citations(packed: &PackedContext) -> bool {
     true
 }
 
+/// Estimates token count for bilingual Thai/CJK and English/Latin text.
+///
+/// - Empty or whitespace-only input returns `0`.
+/// - Thai (`\u{0E00}..=\u{0E7F}`) and CJK characters are counted at ~1.6
+///   chars/token (`(non_latin_chars * 10).div_ceil(16)`).
+/// - ASCII/Latin and other characters are counted at ~4 chars/token
+///   (`latin_chars.div_ceil(4)`).
+/// - Any non-whitespace input returns at least `1`.
+pub fn estimate_bilingual_tokens(text: &str) -> usize {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+
+    let mut non_latin_chars = 0usize;
+    let mut latin_chars = 0usize;
+
+    for ch in trimmed.chars() {
+        if is_thai_or_cjk_char(ch) {
+            non_latin_chars += 1;
+        } else {
+            latin_chars += 1;
+        }
+    }
+
+    let non_latin_tokens = non_latin_chars.saturating_mul(10).div_ceil(16);
+    let latin_tokens = latin_chars.div_ceil(4);
+    non_latin_tokens.saturating_add(latin_tokens).max(1)
+}
+
+#[inline]
+fn is_thai_or_cjk_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0E00}'..='\u{0E7F}'
+            | '\u{3000}'..='\u{303F}'
+            | '\u{3040}'..='\u{309F}'
+            | '\u{30A0}'..='\u{30FF}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{AC00}'..='\u{D7AF}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{FF00}'..='\u{FFEF}'
+    )
+}
+
 fn is_valid_citation_id(id: &str) -> bool {
     let Some(inner) = id.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
         return false;
@@ -2834,5 +2880,46 @@ mod tests {
         assert_eq!(zero.chunks_included, 0);
         assert_eq!(zero.token_estimate, 0);
         assert_eq!(zero.budget_tokens, 0);
+    }
+
+    #[test]
+    fn test_estimate_bilingual_tokens_english_thai_and_empty() {
+        assert_eq!(estimate_bilingual_tokens(""), 0);
+        assert_eq!(estimate_bilingual_tokens("   \t\n\r  "), 0);
+        assert_eq!(estimate_bilingual_tokens("a"), 1);
+        assert_eq!(estimate_bilingual_tokens("ก"), 1);
+
+        let english = "Hybrid retrieval";
+        let thai = "ระบบค้นหาภาษาไทย";
+        assert_eq!(english.chars().count(), 16);
+        assert_eq!(thai.chars().count(), 16);
+
+        let en_tokens = estimate_bilingual_tokens(english);
+        let th_tokens = estimate_bilingual_tokens(thai);
+        assert_eq!(en_tokens, 4);
+        assert_eq!(th_tokens, 10);
+        assert!(th_tokens > en_tokens * 2);
+
+        let cjk = "检索增强生成系统";
+        assert_eq!(estimate_bilingual_tokens(cjk), 5);
+
+        let mixed_short = format!("{english} {thai}");
+        let mixed_long = format!("{mixed_short} context packing คลังความรู้");
+        let mixed_short_tokens = estimate_bilingual_tokens(&mixed_short);
+        let mixed_long_tokens = estimate_bilingual_tokens(&mixed_long);
+        assert!(mixed_short_tokens > en_tokens);
+        assert!(mixed_short_tokens > th_tokens);
+        assert!(mixed_long_tokens > mixed_short_tokens);
+
+        let mut prev = 0usize;
+        for (byte_idx, ch) in mixed_long.char_indices() {
+            let prefix = &mixed_long[..byte_idx + ch.len_utf8()];
+            let current = estimate_bilingual_tokens(prefix);
+            assert!(
+                current >= prev,
+                "non-monotonic estimate at {prefix:?}: {current} < {prev}"
+            );
+            prev = current;
+        }
     }
 }

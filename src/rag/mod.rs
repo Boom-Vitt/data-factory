@@ -7,6 +7,7 @@
 //! and token-budgeted context packing ([`packer`]).
 
 pub mod bm25;
+pub mod budget;
 pub mod packer;
 pub mod planner;
 pub mod raptor;
@@ -15,6 +16,10 @@ pub mod retriever;
 pub mod tokenizer;
 pub mod vector;
 
+pub use budget::{
+    pack_adaptive_budget_scoped, recommended_strata_weights, BudgetPackRequest,
+    BudgetPackedResult, StratumAllocation,
+};
 pub use planner::{
     decompose_query, extract_prf_bridge_terms, retrieve_agentic_multihop, AgenticRagRequest,
     AgenticRagResponse, HopTrace, SubQuery,

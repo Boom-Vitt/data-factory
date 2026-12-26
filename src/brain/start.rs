@@ -97,6 +97,8 @@ pub struct BrainStartBriefing {
     pub latest_benchmark_winner: Option<String>,
     #[serde(default)]
     pub latest_benchmark_score: Option<f64>,
+    #[serde(default)]
+    pub recommended_budget_profile: Option<String>,
     pub instructions: String,
     pub rendered_markdown: String,
 }
@@ -239,6 +241,15 @@ where
             None => (None, None),
         }
     };
+    let recommended_budget_profile = if fail_closed {
+        None
+    } else if allowed_scopes.is_none() && crate::brain::code_impact_counts(paths).0 > 0 {
+        Some("coding".to_string())
+    } else if crate::rag::raptor::raptor_tree_summary_stats(paths).is_some() {
+        Some("research".to_string())
+    } else {
+        Some("balanced".to_string())
+    };
     let use_thai = should_render_thai(req);
     let flywheel_hint = (pending_feedback_events > 0)
         .then(|| format_flywheel_hint(pending_feedback_events, flywheel_cycles, use_thai));
@@ -278,6 +289,7 @@ where
         flywheel_hint,
         latest_benchmark_winner,
         latest_benchmark_score,
+        recommended_budget_profile,
         instructions,
         rendered_markdown,
     })
@@ -2401,6 +2413,7 @@ mod tests {
             flywheel_hint: None,
             latest_benchmark_winner: None,
             latest_benchmark_score: None,
+            recommended_budget_profile: None,
             instructions: String::new(),
             rendered_markdown: String::new(),
         };
@@ -2476,6 +2489,7 @@ mod tests {
             flywheel_hint: None,
             latest_benchmark_winner: None,
             latest_benchmark_score: None,
+            recommended_budget_profile: None,
             instructions: String::new(),
             rendered_markdown: String::new(),
         };
@@ -3358,5 +3372,121 @@ mod tests {
             assert!(fail_closed.latest_benchmark_winner.is_none());
             assert!(fail_closed.latest_benchmark_score.is_none());
         }
+    }
+
+    #[test]
+    fn test_brain_start_recommended_budget_profile_selection_and_backward_compat() {
+        // 1. Legacy payload without recommended_budget_profile deserializes cleanly as None.
+        let legacy_json = serde_json::json!({
+            "scope": "default",
+            "standing_rules": [],
+            "top_lesson": null,
+            "recent_bug_fixes": [],
+            "pending_drafts_count": 0,
+            "instructions": "",
+            "rendered_markdown": ""
+        });
+        let decoded: BrainStartBriefing =
+            serde_json::from_value(legacy_json).expect("deserialize legacy BrainStartBriefing");
+        assert!(decoded.recommended_budget_profile.is_none());
+
+        // 2. Empty store defaults to "balanced".
+        let dir = tempdir().expect("tempdir");
+        let paths = test_paths(&dir);
+        let balanced = build_brain_start(&paths, &BrainStartRequest::default())
+            .expect("build balanced briefing");
+        assert_eq!(
+            balanced.recommended_budget_profile.as_deref(),
+            Some("balanced")
+        );
+
+        // Round-trip populated briefing through serde_json.
+        let serialized = serde_json::to_value(&balanced).expect("serialize briefing");
+        let round_trip: BrainStartBriefing =
+            serde_json::from_value(serialized).expect("deserialize populated briefing");
+        assert_eq!(
+            round_trip.recommended_budget_profile.as_deref(),
+            Some("balanced")
+        );
+
+        // 3. Code impact index present without RAPTOR: unscoped -> "coding", scoped -> "balanced".
+        let code_index = crate::graphrag::code_impact::CodeImpactIndex {
+            files_indexed: vec!["src/main.rs".to_string()],
+            ..Default::default()
+        };
+        crate::graphrag::code_impact::save_code_impact(&paths, &code_index)
+            .expect("save code impact index");
+
+        let coding = build_brain_start(&paths, &BrainStartRequest::default())
+            .expect("build coding briefing");
+        assert_eq!(coding.recommended_budget_profile.as_deref(), Some("coding"));
+
+        let scoped_no_raptor = build_brain_start(
+            &paths,
+            &BrainStartRequest {
+                scope: Some("ops".to_string()),
+                allowed_scopes: Some(vec!["ops".to_string()]),
+                ..Default::default()
+            },
+        )
+        .expect("build scoped briefing without raptor");
+        assert_eq!(
+            scoped_no_raptor.recommended_budget_profile.as_deref(),
+            Some("balanced")
+        );
+
+        // 4. RAPTOR tree present alongside code impact: unscoped still prefers "coding",
+        //    scoped falls back to "research", and fail-closed yields None.
+        let tree = crate::rag::raptor::RaptorTree {
+            level1_count: 1,
+            total_chunks_covered: 2,
+            ..Default::default()
+        };
+        crate::rag::raptor::save_raptor_tree(&paths, &tree).expect("save raptor tree");
+
+        let coding_with_raptor = build_brain_start(&paths, &BrainStartRequest::default())
+            .expect("build unscoped briefing with code impact and raptor");
+        assert_eq!(
+            coding_with_raptor.recommended_budget_profile.as_deref(),
+            Some("coding")
+        );
+
+        let scoped_with_raptor = build_brain_start(
+            &paths,
+            &BrainStartRequest {
+                scope: Some("ops".to_string()),
+                allowed_scopes: Some(vec!["ops".to_string()]),
+                ..Default::default()
+            },
+        )
+        .expect("build scoped briefing with raptor");
+        assert_eq!(
+            scoped_with_raptor.recommended_budget_profile.as_deref(),
+            Some("research")
+        );
+
+        for empty_scopes in [Vec::new(), vec!["   ".to_string()]] {
+            let fail_closed = build_brain_start(
+                &paths,
+                &BrainStartRequest {
+                    allowed_scopes: Some(empty_scopes),
+                    ..Default::default()
+                },
+            )
+            .expect("build fail-closed briefing");
+            assert!(fail_closed.recommended_budget_profile.is_none());
+        }
+
+        // 5. RAPTOR tree alone (no code impact) selects "research" even when unscoped.
+        let research_dir = tempdir().expect("tempdir");
+        let research_paths = test_paths(&research_dir);
+        crate::rag::raptor::save_raptor_tree(&research_paths, &tree)
+            .expect("save research raptor tree");
+        let research = build_brain_start(&research_paths, &BrainStartRequest::default())
+            .expect("build research briefing");
+        assert_eq!(
+            research.recommended_budget_profile.as_deref(),
+            Some("research")
+        );
     }
 }
