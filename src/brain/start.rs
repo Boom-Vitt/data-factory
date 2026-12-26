@@ -43,6 +43,7 @@ const SKILL_TIP_TITLE_MAX_CHARS: usize = 80;
 const SKILL_TIP_DETAIL_MAX_CHARS: usize = 160;
 const CODE_BLAST_RADIUS_MAX_HOPS: usize = 3;
 const TOP_CODE_HOTSPOTS_LIMIT: usize = 3;
+const TOP_KNOWLEDGE_GAPS_LIMIT: usize = 3;
 const MAX_CODE_PATH_CANDIDATES: usize = 8;
 const CODE_IMPACT_EXTENSIONS: [&str; 6] = [".rs", ".py", ".ts", ".tsx", ".js", ".go"];
 const FLYWHEEL_FEEDBACK_SCAN_LIMIT: usize = 200;
@@ -106,6 +107,8 @@ pub struct BrainStartBriefing {
     pub top_code_hotspots: Vec<String>,
     #[serde(default)]
     pub circular_dependency_count: usize,
+    #[serde(default)]
+    pub top_knowledge_gaps: Vec<String>,
     pub instructions: String,
     pub rendered_markdown: String,
 }
@@ -262,6 +265,26 @@ where
     } else {
         (Vec::new(), 0)
     };
+    let top_knowledge_gaps = if fail_closed {
+        Vec::new()
+    } else {
+        crate::brain::workflows::detect_knowledge_gaps_scoped(
+            paths,
+            None,
+            TOP_KNOWLEDGE_GAPS_LIMIT,
+            allowed_scopes.as_deref(),
+        )
+        .ok()
+        .map(|report| {
+            report
+                .gaps
+                .into_iter()
+                .take(TOP_KNOWLEDGE_GAPS_LIMIT)
+                .map(|gap| gap.topic)
+                .collect()
+        })
+        .unwrap_or_default()
+    };
     let use_thai = should_render_thai(req);
     let flywheel_hint = (pending_feedback_events > 0)
         .then(|| format_flywheel_hint(pending_feedback_events, flywheel_cycles, use_thai));
@@ -304,6 +327,7 @@ where
         recommended_budget_profile,
         top_code_hotspots,
         circular_dependency_count,
+        top_knowledge_gaps,
         instructions,
         rendered_markdown,
     })
@@ -2448,6 +2472,7 @@ mod tests {
             recommended_budget_profile: None,
             top_code_hotspots: Vec::new(),
             circular_dependency_count: 0,
+            top_knowledge_gaps: Vec::new(),
             instructions: String::new(),
             rendered_markdown: String::new(),
         };
@@ -2526,6 +2551,7 @@ mod tests {
             recommended_budget_profile: None,
             top_code_hotspots: Vec::new(),
             circular_dependency_count: 0,
+            top_knowledge_gaps: Vec::new(),
             instructions: String::new(),
             rendered_markdown: String::new(),
         };
@@ -3648,5 +3674,222 @@ mod tests {
         .expect("build fail-closed guest briefing");
         assert!(fail_closed_guest.top_code_hotspots.is_empty());
         assert_eq!(fail_closed_guest.circular_dependency_count, 0);
+    }
+
+    #[test]
+    fn test_brain_start_top_knowledge_gaps_scope_isolation_and_backward_compat() {
+        use crate::bridge::flywheel::{log_retrieval_feedback, FeedbackKind, LogFeedbackRequest};
+        use crate::graphrag::code_impact::{save_code_impact, CodeEdge, CodeImpactIndex};
+
+        // 1. Legacy payload without top_knowledge_gaps deserializes cleanly with empty Vec.
+        let legacy_json = serde_json::json!({
+            "scope": "default",
+            "standing_rules": [],
+            "top_lesson": null,
+            "recent_bug_fixes": [],
+            "pending_drafts_count": 0,
+            "instructions": "",
+            "rendered_markdown": ""
+        });
+        let decoded: BrainStartBriefing =
+            serde_json::from_value(legacy_json).expect("deserialize legacy BrainStartBriefing");
+        assert!(decoded.top_knowledge_gaps.is_empty());
+
+        // 2. Empty store yields no top_knowledge_gaps.
+        let dir = tempdir().expect("tempdir");
+        let paths = test_paths(&dir);
+        let empty_briefing =
+            build_brain_start(&paths, &BrainStartRequest::default()).expect("empty briefing");
+        assert!(empty_briefing.top_knowledge_gaps.is_empty());
+
+        // 3. Seed retrieval misses in "ops" and forbidden "secret-vault", plus host code hotspots.
+        for idx in 1..=3 {
+            log_retrieval_feedback(
+                &paths,
+                LogFeedbackRequest {
+                    kind: FeedbackKind::LowConfidenceMiss,
+                    query: "ops kubernetes canary rollback".to_string(),
+                    namespace: Some("ops".to_string()),
+                    expected_answer: None,
+                    correct_chunk_ids: Vec::new(),
+                    wrong_chunk_ids: vec![format!("ops-chunk-{idx}")],
+                    bad_answer: None,
+                    top_score: Some(0.15),
+                    agent_id: Some("test-agent".to_string()),
+                    note: Some(format!("ops miss #{idx}")),
+                },
+            )
+            .expect("log ops retrieval miss");
+
+            log_retrieval_feedback(
+                &paths,
+                LogFeedbackRequest {
+                    kind: FeedbackKind::LowConfidenceMiss,
+                    query: "secret vault master key rotation".to_string(),
+                    namespace: Some("secret-vault".to_string()),
+                    expected_answer: None,
+                    correct_chunk_ids: Vec::new(),
+                    wrong_chunk_ids: vec![format!("vault-chunk-{idx}")],
+                    bad_answer: None,
+                    top_score: Some(0.12),
+                    agent_id: Some("test-agent".to_string()),
+                    note: Some(format!("secret-vault miss #{idx}")),
+                },
+            )
+            .expect("log secret-vault retrieval miss");
+        }
+
+        let index = CodeImpactIndex {
+            version: 1,
+            built_at: "2026-12-26T00:00:00Z".to_string(),
+            files_indexed: vec![
+                "src/host_core.rs".to_string(),
+                "src/host_alpha.rs".to_string(),
+                "src/host_beta.rs".to_string(),
+                "src/host_gamma.rs".to_string(),
+                "src/host_delta.rs".to_string(),
+            ],
+            edges: vec![
+                CodeEdge {
+                    from_file: "src/host_alpha.rs".to_string(),
+                    to_file: "src/host_core.rs".to_string(),
+                    relation: "imports".to_string(),
+                    symbol_or_ref: "host_core".to_string(),
+                },
+                CodeEdge {
+                    from_file: "src/host_beta.rs".to_string(),
+                    to_file: "src/host_core.rs".to_string(),
+                    relation: "imports".to_string(),
+                    symbol_or_ref: "host_core".to_string(),
+                },
+                CodeEdge {
+                    from_file: "src/host_gamma.rs".to_string(),
+                    to_file: "src/host_core.rs".to_string(),
+                    relation: "imports".to_string(),
+                    symbol_or_ref: "host_core".to_string(),
+                },
+                CodeEdge {
+                    from_file: "src/host_delta.rs".to_string(),
+                    to_file: "src/host_core.rs".to_string(),
+                    relation: "imports".to_string(),
+                    symbol_or_ref: "host_core".to_string(),
+                },
+            ],
+            ..Default::default()
+        };
+        save_code_impact(&paths, &index).expect("save host code impact index");
+
+        let expected_master_gaps: Vec<String> =
+            crate::brain::workflows::detect_knowledge_gaps_scoped(
+                &paths,
+                None,
+                TOP_KNOWLEDGE_GAPS_LIMIT,
+                None,
+            )
+            .expect("detect master knowledge gaps")
+            .gaps
+            .into_iter()
+            .take(TOP_KNOWLEDGE_GAPS_LIMIT)
+            .map(|gap| gap.topic)
+            .collect();
+
+        let ops_scopes = ["ops".to_string()];
+        let expected_ops_gaps: Vec<String> =
+            crate::brain::workflows::detect_knowledge_gaps_scoped(
+                &paths,
+                None,
+                TOP_KNOWLEDGE_GAPS_LIMIT,
+                Some(ops_scopes.as_slice()),
+            )
+            .expect("detect ops knowledge gaps")
+            .gaps
+            .into_iter()
+            .take(TOP_KNOWLEDGE_GAPS_LIMIT)
+            .map(|gap| gap.topic)
+            .collect();
+
+        let clean_scopes = ["clean-guest".to_string()];
+        let expected_clean_gaps: Vec<String> =
+            crate::brain::workflows::detect_knowledge_gaps_scoped(
+                &paths,
+                None,
+                TOP_KNOWLEDGE_GAPS_LIMIT,
+                Some(clean_scopes.as_slice()),
+            )
+            .expect("detect clean guest knowledge gaps")
+            .gaps
+            .into_iter()
+            .take(TOP_KNOWLEDGE_GAPS_LIMIT)
+            .map(|gap| gap.topic)
+            .collect();
+
+        // 4. Master receives scoped gaps up to TOP_KNOWLEDGE_GAPS_LIMIT and round-trips via JSON.
+        let master = build_brain_start(&paths, &BrainStartRequest::default())
+            .expect("build master briefing");
+        assert_eq!(master.top_knowledge_gaps, expected_master_gaps);
+        assert!(master.top_knowledge_gaps.len() <= TOP_KNOWLEDGE_GAPS_LIMIT);
+
+        let serialized = serde_json::to_value(&master).expect("serialize master briefing");
+        let round_trip: BrainStartBriefing =
+            serde_json::from_value(serialized).expect("deserialize master briefing");
+        assert_eq!(round_trip.top_knowledge_gaps, master.top_knowledge_gaps);
+
+        // 5. Scoped guest ("ops") matches scoped detector and NEVER sees forbidden namespaces or host code hotspots.
+        let ops_guest = build_brain_start(
+            &paths,
+            &BrainStartRequest {
+                scope: Some("ops".to_string()),
+                allowed_scopes: Some(ops_scopes.to_vec()),
+                ..Default::default()
+            },
+        )
+        .expect("build ops guest briefing");
+        assert_eq!(ops_guest.top_knowledge_gaps, expected_ops_gaps);
+        assert!(ops_guest.top_knowledge_gaps.len() <= TOP_KNOWLEDGE_GAPS_LIMIT);
+        for topic in &ops_guest.top_knowledge_gaps {
+            let lower = topic.to_ascii_lowercase();
+            assert!(
+                !lower.contains("secret-vault")
+                    && !lower.contains("vault")
+                    && !lower.contains("host_core"),
+                "forbidden namespace or host code hotspot leaked into ops guest top_knowledge_gaps: {topic}"
+            );
+        }
+
+        // 6. Clean guest ("clean-guest") never sees gaps from forbidden namespaces or host code hotspots.
+        let clean_guest = build_brain_start(
+            &paths,
+            &BrainStartRequest {
+                scope: Some("clean-guest".to_string()),
+                allowed_scopes: Some(clean_scopes.to_vec()),
+                ..Default::default()
+            },
+        )
+        .expect("build clean guest briefing");
+        assert_eq!(clean_guest.top_knowledge_gaps, expected_clean_gaps);
+        for topic in &clean_guest.top_knowledge_gaps {
+            let lower = topic.to_ascii_lowercase();
+            assert!(
+                !lower.contains("secret-vault")
+                    && !lower.contains("vault")
+                    && !lower.contains("ops")
+                    && !lower.contains("kubernetes")
+                    && !lower.contains("host_core"),
+                "forbidden gap leaked into clean guest top_knowledge_gaps: {topic}"
+            );
+        }
+
+        // 7. Fail-closed guest (empty or whitespace-only allowed_scopes) always sees empty gaps.
+        for empty_scopes in [Vec::new(), vec!["   ".to_string()]] {
+            let fail_closed = build_brain_start(
+                &paths,
+                &BrainStartRequest {
+                    allowed_scopes: Some(empty_scopes),
+                    ..Default::default()
+                },
+            )
+            .expect("build fail-closed guest briefing");
+            assert!(fail_closed.top_knowledge_gaps.is_empty());
+        }
     }
 }

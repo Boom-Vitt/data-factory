@@ -1497,13 +1497,13 @@ async fn e2e_server_mounts_capabilities_mcp_and_enforces_origin_guard() {
     );
     let resources_count = caps_json["mcp"]["resources_count"].as_u64().unwrap_or(0);
     assert!(
-        resources_count >= 25,
-        "expected mcp.resources_count >= 25, got {resources_count}"
+        resources_count >= 27,
+        "expected mcp.resources_count >= 27, got {resources_count}"
     );
     let prompts_count = caps_json["mcp"]["prompts_count"].as_u64().unwrap_or(0);
     assert!(
-        prompts_count >= 18,
-        "expected mcp.prompts_count >= 18, got {prompts_count}"
+        prompts_count >= 19,
+        "expected mcp.prompts_count >= 19, got {prompts_count}"
     );
     assert_eq!(
         caps_json["governance"]["scoped_guest_tokens"],
@@ -1594,6 +1594,11 @@ async fn e2e_server_mounts_capabilities_mcp_and_enforces_origin_guard() {
         caps_json["governance"]["claim_level_citation_verifier"],
         Value::Bool(true),
         "expected governance.claim_level_citation_verifier == true, got: {caps_json}"
+    );
+    assert_eq!(
+        caps_json["governance"]["workflow_miner_and_gap_detector"],
+        Value::Bool(true),
+        "expected governance.workflow_miner_and_gap_detector == true, got: {caps_json}"
     );
 
     // 2. GET /mcp/info -> 200 OK with server == "panyaforge"
@@ -5143,6 +5148,368 @@ async fn e2e_phase34_verify_answer_http_route_and_guest_scoping() {
         cross_scope_resp.status(),
         StatusCode::FORBIDDEN,
         "ReadOnly work guest requesting cross-scope 'personal' on POST /api/rag/verify-answer must return 403 Forbidden"
+    );
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn e2e_phase35_workflows_and_knowledge_gaps_http() {
+    let tmp = tempdir().expect("create tempdir");
+    let paths = StorePaths::from_root(tmp.path().join("live-phase35-workflows-gaps-store"));
+    paths.ensure_dirs().expect("ensure store dirs");
+
+    // 1. Seed "work" and "personal" documents and procedural/bug-fix memories with recurring
+    //    workflow steps, error-fix pairs, and gap markers.
+    let docs_dir = tmp.path().join("phase35-seeded-docs");
+    fs::create_dir_all(&docs_dir).expect("create phase35 docs dir");
+
+    for (filename, namespace, content) in [
+        (
+            "work_deploy_runbook.md",
+            "work",
+            "# Work Deploy Runbook\n\nWORK_P35_DOC_MARKER Step 1: run cargo test. Step 2: run cargo clippy. Step 3: tag release and monitor canary latency.\nError: WAL checksum mismatch -> Fix: replay journal and run integrity scan.\nTODO: document [[WorkCanaryChecklist]] rollback thresholds.\n",
+        ),
+        (
+            "work_release_incident.md",
+            "work",
+            "# Work Release Incident Playbook\n\nWORK_P35_DOC_MARKER Step 1: run cargo test. Step 2: run cargo clippy. Step 3: tag release and monitor canary latency.\nError: WAL checksum mismatch -> Fix: replay journal and run integrity scan.\n",
+        ),
+        (
+            "personal_vault_runbook.md",
+            "personal",
+            "# Personal Vault Runbook\n\nPERSONAL_P35_SECRET_DOC_MARKER Step 1: unlock offline hardware key. Step 2: rotate personal backup codes. Step 3: seal private archive.\nError: personal vault checksum error -> Fix: restore offline backup snapshot.\nTODO: document [[PersonalOfflineBackup]] recovery procedure.\n",
+        ),
+        (
+            "personal_key_rotation.md",
+            "personal",
+            "# Personal Key Rotation Notes\n\nPERSONAL_P35_SECRET_DOC_MARKER Step 1: unlock offline hardware key. Step 2: rotate personal backup codes. Step 3: seal private archive.\nError: personal vault checksum error -> Fix: restore offline backup snapshot.\n",
+        ),
+    ] {
+        let doc_path = docs_dir.join(filename);
+        fs::write(&doc_path, content).expect("write phase35 doc");
+        ingest_single_path(&paths, &doc_path, namespace, false).expect("ingest phase35 doc");
+    }
+
+    for (namespace, kind, title, content) in [
+        (
+            "work",
+            MemoryKind::Procedural,
+            "Work Release Workflow",
+            "WORK_P35_MEM_MARKER Step 1: run cargo test. Step 2: run cargo clippy. Step 3: tag release.",
+        ),
+        (
+            "work",
+            MemoryKind::BugFix,
+            "Work WAL Checksum Fix",
+            "WORK_P35_MEM_MARKER Error: WAL checksum mismatch -> Fix: replay journal and verify checksum.",
+        ),
+        (
+            "personal",
+            MemoryKind::Procedural,
+            "Personal Vault Rotation Workflow",
+            "PERSONAL_P35_SECRET_MEM_MARKER Step 1: unlock offline hardware key. Step 2: rotate personal backup codes.",
+        ),
+        (
+            "personal",
+            MemoryKind::BugFix,
+            "Personal Vault Restore Fix",
+            "PERSONAL_P35_SECRET_MEM_MARKER Error: personal vault checksum error -> Fix: restore offline backup snapshot.",
+        ),
+    ] {
+        let mem = remember(
+            &paths,
+            RememberRequest {
+                content: content.to_string(),
+                title: Some(title.to_string()),
+                kind: Some(kind),
+                namespace: Some(namespace.to_string()),
+                pinned: false,
+                source_agent: Some("test".to_string()),
+                ..RememberRequest::default()
+            },
+        )
+        .expect("seed phase35 memory");
+        sync_memory_to_corpus(&paths, &mem).expect("sync phase35 memory to corpus");
+    }
+
+    index_brain(&paths).expect("build Hybrid RAG indexes for phase 35 store");
+
+    // 2. Mint a ReadOnly guest token scoped strictly to ["work"], and resolve optional Master
+    //    bearer token without mutating process-wide env across parallel tests.
+    let ro_token = create_guest_token(
+        &paths,
+        "work-readonly-p35-guest",
+        vec!["work".to_string()],
+        TokenPermission::ReadOnly,
+        Some(7),
+    )
+    .expect("create ReadOnly guest token scoped to work");
+    let ro_bearer = format!("Bearer {}", ro_token.plaintext_token);
+
+    let master_bearer =
+        panyaforge::brain::tokens::master_token_from_env().map(|tok| format!("Bearer {tok}"));
+    let apply_master = |req: reqwest::RequestBuilder| -> reqwest::RequestBuilder {
+        if let Some(auth) = master_bearer.as_deref() {
+            req.header("Authorization", auth)
+        } else {
+            req
+        }
+    };
+
+    // 3. Bind live Axum HTTP server on 127.0.0.1:0.
+    let (addr, listener, router) =
+        bind_server(paths, 0, Arc::new(panyaforge::ui::render_live_app))
+            .await
+            .expect("bind live Axum server on 127.0.0.1:0");
+
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("build loopback client");
+
+    // 4. Seed retrieval feedback events across "work" and "personal" as Master so knowledge-gap
+    //    detection has miss and correction signals in both scopes.
+    for (namespace, kind, query, expected_answer) in [
+        (
+            "work",
+            "low_confidence_miss",
+            "How does work canary rollback drain queues WORK_P35_FB_MARKER?",
+            None,
+        ),
+        (
+            "work",
+            "low_confidence_miss",
+            "How does work canary rollback drain queues WORK_P35_FB_MARKER?",
+            None,
+        ),
+        (
+            "work",
+            "user_correction",
+            "What threshold triggers work canary abort WORK_P35_FB_MARKER?",
+            Some("Abort canary above 250ms p99 latency WORK_P35_FB_MARKER."),
+        ),
+        (
+            "personal",
+            "low_confidence_miss",
+            "Where are personal offline recovery keys stored PERSONAL_P35_SECRET_FB_MARKER?",
+            None,
+        ),
+        (
+            "personal",
+            "low_confidence_miss",
+            "Where are personal offline recovery keys stored PERSONAL_P35_SECRET_FB_MARKER?",
+            None,
+        ),
+        (
+            "personal",
+            "user_correction",
+            "When do personal backup codes rotate PERSONAL_P35_SECRET_FB_MARKER?",
+            Some("Rotate personal backup codes quarterly PERSONAL_P35_SECRET_FB_MARKER."),
+        ),
+    ] {
+        let mut payload = json!({
+            "kind": kind,
+            "query": query,
+            "namespace": namespace,
+            "top_score": 0.12,
+        });
+        if let Some(expected) = expected_answer {
+            payload["expected_answer"] = json!(expected);
+            payload["bad_answer"] = json!("Unknown.");
+        }
+        let fb_resp = apply_master(client.post(format!("{base}/api/bridge/feedback")))
+            .json(&payload)
+            .send()
+            .await
+            .expect("POST /api/bridge/feedback as Master");
+        assert_eq!(
+            fb_resp.status(),
+            StatusCode::OK,
+            "Master POST /api/bridge/feedback ({namespace}/{kind}) must return 200 OK"
+        );
+    }
+
+    // 5. GET /api/brain/workflows: Master & ReadOnly Guest get 200 { ok: true, report: { workflows, error_fix_patterns, ... } }.
+    let master_wf_resp = apply_master(client.get(format!("{base}/api/brain/workflows")))
+        .send()
+        .await
+        .expect("GET /api/brain/workflows as Master");
+    assert_eq!(
+        master_wf_resp.status(),
+        StatusCode::OK,
+        "Master GET /api/brain/workflows must return 200 OK"
+    );
+    let master_wf_json: Value = master_wf_resp
+        .json()
+        .await
+        .expect("parse Master workflows JSON");
+    assert_eq!(master_wf_json["ok"], Value::Bool(true));
+    let master_wf_report = &master_wf_json["report"];
+    assert!(
+        master_wf_report.is_object(),
+        "Master workflows response missing report object: {master_wf_json}"
+    );
+    assert!(
+        master_wf_report["workflows"].is_array(),
+        "Master workflows report missing workflows array: {master_wf_json}"
+    );
+    assert!(
+        master_wf_report["error_fix_patterns"].is_array(),
+        "Master workflows report missing error_fix_patterns array: {master_wf_json}"
+    );
+
+    let ro_wf_resp = client
+        .get(format!("{base}/api/brain/workflows"))
+        .header("Authorization", &ro_bearer)
+        .send()
+        .await
+        .expect("GET /api/brain/workflows as ReadOnly work guest");
+    assert_eq!(
+        ro_wf_resp.status(),
+        StatusCode::OK,
+        "ReadOnly work guest GET /api/brain/workflows must return 200 OK"
+    );
+    let ro_wf_json: Value = ro_wf_resp
+        .json()
+        .await
+        .expect("parse ReadOnly guest workflows JSON");
+    assert_eq!(ro_wf_json["ok"], Value::Bool(true));
+    let ro_wf_report = &ro_wf_json["report"];
+    assert!(
+        ro_wf_report.is_object(),
+        "ReadOnly guest workflows response missing report object: {ro_wf_json}"
+    );
+    let ro_workflows = ro_wf_report["workflows"]
+        .as_array()
+        .expect("ReadOnly guest workflows report missing workflows array");
+    let ro_error_fixes = ro_wf_report["error_fix_patterns"]
+        .as_array()
+        .expect("ReadOnly guest workflows report missing error_fix_patterns array");
+    for item in ro_workflows.iter().chain(ro_error_fixes.iter()) {
+        assert_ne!(
+            item.get("namespace").and_then(Value::as_str),
+            Some("personal"),
+            "ReadOnly work guest workflows item leaked personal namespace: {item}"
+        );
+    }
+    let ro_wf_serialized = ro_wf_json.to_string();
+    assert!(
+        !ro_wf_serialized.contains("PERSONAL_P35_SECRET")
+            && !ro_wf_serialized.to_ascii_lowercase().contains("personal"),
+        "ReadOnly work guest GET /api/brain/workflows leaked personal data: {ro_wf_serialized}"
+    );
+
+    let ro_wf_personal_resp = client
+        .get(format!("{base}/api/brain/workflows?namespace=personal"))
+        .header("Authorization", &ro_bearer)
+        .send()
+        .await
+        .expect("GET /api/brain/workflows?namespace=personal as ReadOnly work guest");
+    assert_eq!(
+        ro_wf_personal_resp.status(),
+        StatusCode::FORBIDDEN,
+        "ReadOnly work guest GET /api/brain/workflows?namespace=personal must return 403 Forbidden"
+    );
+
+    // 6. GET /api/brain/knowledge-gaps: Master & ReadOnly Guest get 200 { ok: true, report: { total_gaps, gaps, ... } }.
+    let master_gaps_resp = apply_master(client.get(format!("{base}/api/brain/knowledge-gaps")))
+        .send()
+        .await
+        .expect("GET /api/brain/knowledge-gaps as Master");
+    assert_eq!(
+        master_gaps_resp.status(),
+        StatusCode::OK,
+        "Master GET /api/brain/knowledge-gaps must return 200 OK"
+    );
+    let master_gaps_json: Value = master_gaps_resp
+        .json()
+        .await
+        .expect("parse Master knowledge-gaps JSON");
+    assert_eq!(master_gaps_json["ok"], Value::Bool(true));
+    let master_gaps_report = &master_gaps_json["report"];
+    assert!(
+        master_gaps_report.is_object(),
+        "Master knowledge-gaps response missing report object: {master_gaps_json}"
+    );
+    let master_total_gaps = master_gaps_report["total_gaps"]
+        .as_u64()
+        .expect("Master knowledge-gaps report missing total_gaps number");
+    let master_gaps = master_gaps_report["gaps"]
+        .as_array()
+        .expect("Master knowledge-gaps report missing gaps array");
+    assert!(
+        usize::try_from(master_total_gaps).expect("master total_gaps fits in usize")
+            >= master_gaps.len(),
+        "Master knowledge-gaps total_gaps ({master_total_gaps}) must be >= gaps.len() ({}): {master_gaps_json}",
+        master_gaps.len()
+    );
+
+    let ro_gaps_resp = client
+        .get(format!("{base}/api/brain/knowledge-gaps"))
+        .header("Authorization", &ro_bearer)
+        .send()
+        .await
+        .expect("GET /api/brain/knowledge-gaps as ReadOnly work guest");
+    assert_eq!(
+        ro_gaps_resp.status(),
+        StatusCode::OK,
+        "ReadOnly work guest GET /api/brain/knowledge-gaps must return 200 OK"
+    );
+    let ro_gaps_json: Value = ro_gaps_resp
+        .json()
+        .await
+        .expect("parse ReadOnly guest knowledge-gaps JSON");
+    assert_eq!(ro_gaps_json["ok"], Value::Bool(true));
+    let ro_gaps_report = &ro_gaps_json["report"];
+    assert!(
+        ro_gaps_report.is_object(),
+        "ReadOnly guest knowledge-gaps response missing report object: {ro_gaps_json}"
+    );
+    let ro_total_gaps = ro_gaps_report["total_gaps"]
+        .as_u64()
+        .expect("ReadOnly guest knowledge-gaps report missing total_gaps number");
+    let ro_gaps = ro_gaps_report["gaps"]
+        .as_array()
+        .expect("ReadOnly guest knowledge-gaps report missing gaps array");
+    assert!(
+        usize::try_from(ro_total_gaps).expect("guest total_gaps fits in usize") >= ro_gaps.len(),
+        "ReadOnly guest knowledge-gaps total_gaps ({ro_total_gaps}) must be >= gaps.len() ({}): {ro_gaps_json}",
+        ro_gaps.len()
+    );
+    assert!(
+        master_total_gaps >= ro_total_gaps,
+        "Master total_gaps ({master_total_gaps}) must be >= ReadOnly work guest total_gaps ({ro_total_gaps})"
+    );
+    for gap in ro_gaps {
+        assert_ne!(
+            gap.get("namespace").and_then(Value::as_str),
+            Some("personal"),
+            "ReadOnly work guest knowledge gap leaked personal namespace: {gap}"
+        );
+    }
+    let ro_gaps_serialized = ro_gaps_json.to_string();
+    assert!(
+        !ro_gaps_serialized.contains("PERSONAL_P35_SECRET")
+            && !ro_gaps_serialized.to_ascii_lowercase().contains("personal"),
+        "ReadOnly work guest GET /api/brain/knowledge-gaps leaked personal gaps: {ro_gaps_serialized}"
+    );
+
+    let ro_gaps_personal_resp = client
+        .get(format!("{base}/api/brain/knowledge-gaps?namespace=personal"))
+        .header("Authorization", &ro_bearer)
+        .send()
+        .await
+        .expect("GET /api/brain/knowledge-gaps?namespace=personal as ReadOnly work guest");
+    assert_eq!(
+        ro_gaps_personal_resp.status(),
+        StatusCode::FORBIDDEN,
+        "ReadOnly work guest GET /api/brain/knowledge-gaps?namespace=personal must return 403 Forbidden"
     );
 
     server_task.abort();

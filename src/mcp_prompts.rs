@@ -1,6 +1,6 @@
 //! MCP Prompts support (`prompts/list`, `prompts/get`) for PanyaForge Second Brain & GraphRAG.
 //!
-//! Exposes 18 pre-hydrated slash-prompts so any connected AI client (Claude Code, Codex,
+//! Exposes 19 pre-hydrated slash-prompts so any connected AI client (Claude Code, Codex,
 //! Cursor, Antigravity, Gemini CLI) receives live local Second Brain memories, Hybrid RAG
 //! citations, Knowledge Graph reasoning subgraphs, hardware-aware fine-tuning plans,
 //! cross-AI project handoff briefings, daily Second Brain digests, instant error-grounded
@@ -11,8 +11,9 @@
 //! self-improving retrieval feedback flywheel workflows, reproducible 6-architecture
 //! Beyond-Paper benchmark analysis playbooks, portable cross-machine Second Brain
 //! sync bundle export/verify/CRDT-merge playbooks, pre-PR change risk, coupling
-//! hotspot, circular-dependency, and minimal test selection playbooks, and deterministic
-//! claim-level groundedness + `[n]` citation verification playbooks.
+//! hotspot, circular-dependency, and minimal test selection playbooks, deterministic
+//! claim-level groundedness + `[n]` citation verification playbooks, and cross-session
+//! knowledge-gap closure + recurring workflow skill extraction playbooks.
 
 use crate::brain::learn::{export_drafts_review_markdown, list_pending_drafts, DraftKind};
 use crate::brain::start::{
@@ -24,6 +25,7 @@ use crate::brain::types::{
     GraphEntity, GraphQueryRequest, GraphQueryResponse, KnowledgeGraphSnapshot, MemoryItem,
     MemoryKind, MemoryRecallHit, RagQueryRequest, RagQueryResponse, RecallQuery, RetrievalMode,
 };
+use crate::brain::workflows::{detect_knowledge_gaps_scoped, mine_recurring_workflows_scoped};
 use crate::brain::{
     brain_overview, build_timeline, consolidate_memories_sleep, list_active_memories_scoped,
     list_blackboard_scoped, list_memories, load_chunks, load_documents, load_mined_skills,
@@ -68,6 +70,7 @@ const PROMPT_BENCHMARK_BEYOND_PAPER: &str = "benchmark-beyond-paper";
 const PROMPT_SYNC_BRAIN_BUNDLE: &str = "sync-brain-bundle";
 const PROMPT_PR_CHANGE_RISK_AND_TESTS: &str = "pr-change-risk-and-tests";
 const PROMPT_VERIFY_CLAIMS_AND_CITATIONS: &str = "verify-claims-and-citations";
+const PROMPT_CLOSE_KNOWLEDGE_GAPS: &str = "close-knowledge-gaps";
 
 const DEFAULT_BUDGET_TOKENS: usize = 2_048;
 const DEFAULT_COMPACT_PROMPT_TOKENS: usize = 600;
@@ -78,6 +81,9 @@ const MIN_DIGEST_LIMIT: usize = 1;
 const MAX_DIGEST_LIMIT: usize = 50;
 const DEFAULT_BLAST_RADIUS_HOPS: usize = 3;
 const DEFAULT_PR_HOTSPOTS_TOP_K: usize = 5;
+const CLOSE_WORKFLOWS_MIN_OCCURRENCES: usize = 2;
+const CLOSE_WORKFLOWS_MAX_RESULTS: usize = 20;
+const CLOSE_KNOWLEDGE_GAPS_MAX_RESULTS: usize = 20;
 
 const MAX_PINNED_BRIEFING: usize = 12;
 const MAX_TOPIC_HITS: usize = 6;
@@ -114,7 +120,7 @@ enum PromptLang {
     Th,
 }
 
-/// Return the MCP `prompts/list` payload advertising all 18 PanyaForge Second Brain &
+/// Return the MCP `prompts/list` payload advertising all 19 PanyaForge Second Brain &
 /// GraphRAG workflow prompts.
 pub fn prompts_list() -> Value {
     json!({
@@ -436,6 +442,22 @@ pub fn prompts_list() -> Value {
                         "required": false
                     }
                 ]
+            },
+            {
+                "name": PROMPT_CLOSE_KNOWLEDGE_GAPS,
+                "description": "Guide an AI agent to inspect cross-session knowledge gaps (`panyaforge://brain/gaps`) and mined recurring workflows (`panyaforge://brain/workflows`), draft missing ADRs/docs, and turn repeated command pipelines into reusable skills.",
+                "arguments": [
+                    {
+                        "name": "namespace",
+                        "description": "Optional namespace/scope filter for scoped knowledge-gap detection and recurring workflow mining",
+                        "required": false
+                    },
+                    {
+                        "name": "language",
+                        "description": "Prompt language: 'en' or 'th' (default: 'en', auto-detects Thai from namespace when omitted)",
+                        "required": false
+                    }
+                ]
             }
         ]
     })
@@ -536,8 +558,11 @@ pub fn get_prompt_scoped(
         PROMPT_VERIFY_CLAIMS_AND_CITATIONS => {
             build_verify_claims_and_citations(paths, args, allowed_scopes)
         }
+        PROMPT_CLOSE_KNOWLEDGE_GAPS => {
+            build_close_knowledge_gaps(paths, args, allowed_scopes)
+        }
         _ => Err(format!(
-            "unknown prompt '{name}'; available prompts: {PROMPT_SECOND_BRAIN_BRIEFING}, {PROMPT_GRAPHRAG_DEEP_DIVE}, {PROMPT_RAG_GROUNDED_ANSWER}, {PROMPT_FINETUNE_FROM_BRAIN}, {PROMPT_PROJECT_HANDOFF}, {PROMPT_DAILY_SECOND_BRAIN_DIGEST}, {PROMPT_DEBUG_WITH_BRAIN}, {PROMPT_OBSIDIAN_KNOWLEDGE_SYNTHESIS}, {PROMPT_SESSION_START_BRIEFING}, {PROMPT_REVIEW_LEARNED_RULES}, {PROMPT_RESOLVE_BELIEF_CONTRADICTIONS}, {PROMPT_SLEEP_CONSOLIDATION_REVIEW}, {PROMPT_PRE_EDIT_BLAST_RADIUS}, {PROMPT_CLOSE_FEEDBACK_FLYWHEEL}, {PROMPT_BENCHMARK_BEYOND_PAPER}, {PROMPT_SYNC_BRAIN_BUNDLE}, {PROMPT_PR_CHANGE_RISK_AND_TESTS}, {PROMPT_VERIFY_CLAIMS_AND_CITATIONS}"
+            "unknown prompt '{name}'; available prompts: {PROMPT_SECOND_BRAIN_BRIEFING}, {PROMPT_GRAPHRAG_DEEP_DIVE}, {PROMPT_RAG_GROUNDED_ANSWER}, {PROMPT_FINETUNE_FROM_BRAIN}, {PROMPT_PROJECT_HANDOFF}, {PROMPT_DAILY_SECOND_BRAIN_DIGEST}, {PROMPT_DEBUG_WITH_BRAIN}, {PROMPT_OBSIDIAN_KNOWLEDGE_SYNTHESIS}, {PROMPT_SESSION_START_BRIEFING}, {PROMPT_REVIEW_LEARNED_RULES}, {PROMPT_RESOLVE_BELIEF_CONTRADICTIONS}, {PROMPT_SLEEP_CONSOLIDATION_REVIEW}, {PROMPT_PRE_EDIT_BLAST_RADIUS}, {PROMPT_CLOSE_FEEDBACK_FLYWHEEL}, {PROMPT_BENCHMARK_BEYOND_PAPER}, {PROMPT_SYNC_BRAIN_BUNDLE}, {PROMPT_PR_CHANGE_RISK_AND_TESTS}, {PROMPT_VERIFY_CLAIMS_AND_CITATIONS}, {PROMPT_CLOSE_KNOWLEDGE_GAPS}"
         )),
     };
     res.map_err(|err| crate::redact::redact(&err))
@@ -7344,6 +7369,304 @@ fn render_verify_claims_and_citations(
     out
 }
 
+// ============================================================================
+// 19. close-knowledge-gaps
+// ============================================================================
+
+struct CloseKnowledgeGapsScopeStats {
+    total_gaps: usize,
+    high_severity_gaps: usize,
+    listed_gaps: usize,
+    recurring_workflows: usize,
+    error_fix_patterns: usize,
+    namespaces: BTreeSet<String>,
+}
+
+fn build_close_knowledge_gaps(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    allowed_scopes: Option<&[String]>,
+) -> Result<Value, String> {
+    let namespace = optional_str_arg(args, "namespace")?;
+    let language_raw = match optional_str_arg(args, "language")? {
+        Some(v) => Some(v),
+        None => optional_str_arg(args, "lang")?,
+    };
+    let lang = match language_raw.as_deref() {
+        Some(raw) => parse_lang(Some(raw))?,
+        None if namespace.as_deref().is_some_and(contains_thai) => PromptLang::Th,
+        None => PromptLang::En,
+    };
+
+    let effective_scopes =
+        crate::brain::tokens::narrow_scopes(namespace.as_deref(), allowed_scopes)
+            .map_err(|e| format!("failed to validate knowledge-gap prompt scope: {e}"))?;
+
+    let gap_report = detect_knowledge_gaps_scoped(
+        paths,
+        namespace.as_deref(),
+        CLOSE_KNOWLEDGE_GAPS_MAX_RESULTS,
+        effective_scopes.as_deref(),
+    )
+    .map_err(|e| format!("failed to detect knowledge gaps for prompt: {e}"))?;
+
+    let workflow_report = mine_recurring_workflows_scoped(
+        paths,
+        namespace.as_deref(),
+        CLOSE_WORKFLOWS_MIN_OCCURRENCES,
+        CLOSE_WORKFLOWS_MAX_RESULTS,
+        effective_scopes.as_deref(),
+    )
+    .map_err(|e| format!("failed to mine recurring workflows for prompt: {e}"))?;
+
+    let memories = list_active_memories_scoped(paths, effective_scopes.as_deref())
+        .map_err(|e| format!("failed to list active memories for knowledge-gap prompt: {e}"))?;
+
+    let mut namespaces = BTreeSet::new();
+    for item in &memories {
+        let ns = item.namespace.trim();
+        if !ns.is_empty() {
+            namespaces.insert(ns.to_string());
+        }
+    }
+
+    let stats = CloseKnowledgeGapsScopeStats {
+        total_gaps: gap_report.total_gaps,
+        high_severity_gaps: gap_report.high_severity_count,
+        listed_gaps: gap_report.gaps.len(),
+        recurring_workflows: workflow_report.workflows.len(),
+        error_fix_patterns: workflow_report.error_fix_patterns.len(),
+        namespaces,
+    };
+
+    let is_th = lang == PromptLang::Th;
+    let scope_label = if let Some(ns) = namespace.as_deref() {
+        ns.replace('`', "'")
+    } else if let Some(scopes) = effective_scopes.as_deref() {
+        scopes
+            .iter()
+            .map(|s| s.replace('`', "'"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    } else if is_th {
+        "ทุกเนมสเปซ".to_string()
+    } else {
+        "all namespaces".to_string()
+    };
+
+    let text = render_close_knowledge_gaps(lang, &scope_label, allowed_scopes.is_some(), &stats);
+
+    let description = match lang {
+        PromptLang::En => {
+            "Playbook to inspect cross-session knowledge gaps (panyaforge://brain/gaps) and mined recurring workflows (panyaforge://brain/workflows), draft missing ADRs/docs, and promote repeated command pipelines into reusable skills"
+        }
+        PromptLang::Th => {
+            "คู่มือตรวจสอบช่องว่างความรู้ข้ามเซสชัน (panyaforge://brain/gaps) และเวิร์กโฟลว์ที่ทำซ้ำ (panyaforge://brain/workflows) เพื่อร่าง ADR/เอกสารที่ขาดและแปลงชุดคำสั่งที่ทำซ้ำเป็นทักษะนำกลับมาใช้ใหม่"
+        }
+    };
+
+    Ok(prompt_response(description, text))
+}
+
+fn render_close_knowledge_gaps(
+    lang: PromptLang,
+    scope_label: &str,
+    is_scoped_guest: bool,
+    stats: &CloseKnowledgeGapsScopeStats,
+) -> String {
+    let is_th = lang == PromptLang::Th;
+    let ns_list = if stats.namespaces.is_empty() {
+        if is_th {
+            "(ยังไม่มีรายการในขอบเขตนี้)".to_string()
+        } else {
+            "(none yet in this scope)".to_string()
+        }
+    } else {
+        stats
+            .namespaces
+            .iter()
+            .map(|ns| format!("`{}`", ns.replace('`', "'")))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    let mut out = String::with_capacity(3072);
+
+    if is_th {
+        let _ = writeln!(
+            out,
+            "# ปิดช่องว่างความรู้และต่อยอดเวิร์กโฟลว์ที่ทำซ้ำ (Close Knowledge Gaps · PanyaForge)"
+        );
+        let _ = writeln!(out, "- ขอบเขตเนมสเปซ (scope): `{scope_label}`");
+        if is_scoped_guest {
+            let _ = writeln!(
+                out,
+                "- มุมมองแขกแบบจำกัดขอบเขต: แสดงเฉพาะจำนวนช่องว่างความรู้และเวิร์กโฟลว์ภายในสิทธิ์ที่ได้รับอนุญาต ไม่เปิดเผยข้อมูลนอกขอบเขตหรือโครงสร้างคลังโค้ดของเครื่องโฮสต์"
+            );
+        }
+
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "## 1. ภาพรวมช่องว่างความรู้และเวิร์กโฟลว์สดในขอบเขต (Live Scoped Gaps & Workflows Snapshot)"
+        );
+        let _ = writeln!(
+            out,
+            "- ช่องว่างความรู้ที่ตรวจพบ (`panyaforge://brain/gaps`): **{}** รายการทั้งหมด (**{}** ระดับความรุนแรงสูง, **{}** รายการในหน้าต่างสรุป)",
+            stats.total_gaps, stats.high_severity_gaps, stats.listed_gaps
+        );
+        let _ = writeln!(
+            out,
+            "- เวิร์กโฟลว์ที่ทำซ้ำ (`panyaforge://brain/workflows`): **{}** เวิร์กโฟลว์ · **{}** รูปแบบแก้ข้อผิดพลาด (error-fix patterns)",
+            stats.recurring_workflows, stats.error_fix_patterns
+        );
+        let _ = writeln!(out, "- เนมสเปซที่พบในขอบเขตนี้: {ns_list}");
+        if stats.total_gaps == 0
+            && stats.recurring_workflows == 0
+            && stats.error_fix_patterns == 0
+        {
+            let _ = writeln!(out);
+            let _ = writeln!(
+                out,
+                "> ยังไม่พบช่องว่างความรู้หรือเวิร์กโฟลว์ที่ทำซ้ำในขอบเขต `{scope_label}` — แนะนำให้ตรวจทรัพยากร `panyaforge://brain/gaps` และ `panyaforge://brain/workflows` อีกครั้งหลังนำเข้าเซสชันหรือความทรงจำเพิ่มเติม"
+            );
+        }
+
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "## 2. แนวทางปิดช่องว่างความรู้และสกัดทักษะนำกลับมาใช้ใหม่"
+        );
+        let _ = writeln!(
+            out,
+            "- **จัดลำดับความสำคัญจากช่องว่างความรุนแรงสูง:** เริ่มจากช่องว่างระดับสูงทั้ง **{}** รายการใน `panyaforge://brain/gaps` เช่น หัวข้อที่ถามซ้ำแต่ไม่มีเอกสารรองรับ หรือการตัดสินใจที่ยังไม่มี ADR",
+            stats.high_severity_gaps
+        );
+        let _ = writeln!(
+            out,
+            "- **ร่าง ADR และเอกสารที่ขาดจากหลักฐานจริง:** ค้นคืนหลักฐานในขอบเขตด้วย `panyaforge_rag_query` / `panyaforge_brain_recall` แล้วร่าง ADR คู่มือปฏิบัติการ หรือบันทึกการตัดสินใจที่ยืนยันได้ผ่าน `panyaforge_brain_remember`"
+        );
+        let _ = writeln!(
+            out,
+            "- **แปลงเวิร์กโฟลว์ซ้ำเป็นทักษะถาวร:** ตรวจชุดคำสั่งที่ทำซ้ำ (**{}** เวิร์กโฟลว์) และรูปแบบการแก้ข้อผิดพลาด (**{}** รูปแบบ) จาก `panyaforge://brain/workflows` เพื่อกลั่นเป็นทักษะเชิงขั้นตอน (procedural skills) ที่ใช้ซ้ำได้ผ่าน `panyaforge_brain_skills` / `panyaforge_brain_consolidate`",
+            stats.recurring_workflows, stats.error_fix_patterns
+        );
+        let _ = writeln!(
+            out,
+            "- **ขอบเขตสิทธิ์แบบ Fail-Closed:** จำกัดการตรวจ อ้างอิง และบันทึกเอกสารไว้เฉพาะภายในขอบเขต `{scope_label}` เท่านั้น ห้ามดึงหรือเปิดเผยข้อมูลจากเนมสเปซนอกสิทธิ์หรือไฟล์คลังโค้ดเครื่องโฮสต์"
+        );
+
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "## 3. เช็กลิสต์ปิดช่องว่างความรู้และสร้างทักษะ (Action Checklist)"
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **1. อ่านรายงานช่องว่างความรู้ (`panyaforge://brain/gaps`):** ตรวจรายการช่องว่างตามขอบเขต `{scope_label}` และคัดแยกหัวข้อที่ขาด ADR หรือเอกสารอ้างอิง"
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **2. ร่าง ADR / เอกสารที่ขาด:** รวบรวมหลักฐานที่ยืนยันได้ในขอบเขต ร่าง ADR หรือคู่มือที่ชัดเจน พร้อมบันทึกข้อตกลงสำคัญด้วย `panyaforge_brain_remember`"
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **3. อ่านเวิร์กโฟลว์ที่ทำซ้ำ (`panyaforge://brain/workflows`):** ตรวจชุดคำสั่งที่เกิดซ้ำข้ามเซสชันและรูปแบบ error-fix ที่พิสูจน์แล้วว่าได้ผล"
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **4. สกัดเป็นทักษะนำกลับมาใช้ใหม่:** รวมขั้นตอน คำสั่ง เงื่อนไขตรวจสอบ และข้อควรระวังเป็นทักษะเชิงขั้นตอนผ่าน `panyaforge_brain_skills` / `panyaforge_brain_consolidate` และทวนความถูกต้องของขอบเขตก่อนจบงาน"
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "# Close Knowledge Gaps & Promote Recurring Workflows (PanyaForge)"
+        );
+        let _ = writeln!(out, "- Scope / namespace: `{scope_label}`");
+        if is_scoped_guest {
+            let _ = writeln!(
+                out,
+                "- Scoped guest view: strictly isolated to allowed namespaces; out-of-scope gaps, workflows, namespaces, and host repository paths are hidden."
+            );
+        }
+
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "## 1. Live Scoped Knowledge Gaps & Recurring Workflows Snapshot"
+        );
+        let _ = writeln!(
+            out,
+            "- Detected knowledge gaps (`panyaforge://brain/gaps`): **{}** total (**{}** high-severity, **{}** returned in window)",
+            stats.total_gaps, stats.high_severity_gaps, stats.listed_gaps
+        );
+        let _ = writeln!(
+            out,
+            "- Mined recurring workflows (`panyaforge://brain/workflows`): **{}** recurring workflow(s) · **{}** error-fix pattern(s)",
+            stats.recurring_workflows, stats.error_fix_patterns
+        );
+        let _ = writeln!(out, "- Namespaces present in scope: {ns_list}");
+        if stats.total_gaps == 0
+            && stats.recurring_workflows == 0
+            && stats.error_fix_patterns == 0
+        {
+            let _ = writeln!(out);
+            let _ = writeln!(
+                out,
+                "> No knowledge gaps or recurring workflows detected in scope `{scope_label}` yet — re-inspect `panyaforge://brain/gaps` and `panyaforge://brain/workflows` after ingesting additional sessions or memories."
+            );
+        }
+
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "## 2. Gap Closure & Skill Promotion Standards"
+        );
+        let _ = writeln!(
+            out,
+            "- **Prioritize High-Severity Gaps First:** Triage all **{}** high-severity knowledge gaps in `panyaforge://brain/gaps` (recurring unresolved questions, undocumented architecture decisions, or low-coverage topics).",
+            stats.high_severity_gaps
+        );
+        let _ = writeln!(
+            out,
+            "- **Draft Missing ADRs & Runbooks Grounded in Evidence:** Gather scoped facts via `panyaforge_rag_query` / `panyaforge_brain_recall`, draft concise ADRs or documentation for each verified gap, and persist durable decisions with `panyaforge_brain_remember`."
+        );
+        let _ = writeln!(
+            out,
+            "- **Turn Repeated Command Pipelines into Reusable Skills:** Inspect mined recurring workflows (**{}** workflow(s)) and error-fix patterns (**{}** pattern(s)) in `panyaforge://brain/workflows`, then codify stable multi-step routines into reusable procedural skills (`panyaforge_brain_skills` / `panyaforge_brain_consolidate`).",
+            stats.recurring_workflows, stats.error_fix_patterns
+        );
+        let _ = writeln!(
+            out,
+            "- **Fail-Closed Scope Isolation:** Keep all gap inspection, ADR drafting, workflow promotion, and citations strictly within `{scope_label}`; never leak out-of-scope namespaces or host repository paths."
+        );
+
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "## 3. Knowledge-Gap Closure & Skill Extraction Checklist"
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **1. Inspect live gaps (`panyaforge://brain/gaps`):** review scoped knowledge gaps in `{scope_label}` and rank missing ADRs, runbooks, and docs by severity."
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **2. Draft missing ADRs & documentation:** write grounded ADRs/docs backed by scoped Second Brain evidence and record durable rules with `panyaforge_brain_remember`."
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **3. Inspect recurring workflows (`panyaforge://brain/workflows`):** review repeated cross-session command pipelines and recurring error-to-fix patterns."
+        );
+        let _ = writeln!(
+            out,
+            "- [ ] **4. Promote repeated pipelines into reusable skills:** distill repeatable triggers, ordered commands, verification checks, and pitfalls into reusable skills (`panyaforge_brain_skills` / `panyaforge_brain_consolidate`) while preserving scope boundaries."
+        );
+    }
+
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7565,12 +7888,12 @@ mod tests {
     }
 
     #[test]
-    fn test_prompts_list_returns_all_eighteen_prompts_with_schemas() {
+    fn test_prompts_list_returns_all_nineteen_prompts_with_schemas() {
         let payload = prompts_list();
         let prompts = payload["prompts"]
             .as_array()
             .expect("prompts_list must return {\"prompts\": [...]}");
-        assert_eq!(prompts.len(), 18);
+        assert_eq!(prompts.len(), 19);
 
         let names: Vec<&str> = prompts
             .iter()
@@ -7597,6 +7920,7 @@ mod tests {
                 "sync-brain-bundle",
                 "pr-change-risk-and-tests",
                 "verify-claims-and-citations",
+                "close-knowledge-gaps",
             ]
         );
 
@@ -7685,6 +8009,11 @@ mod tests {
         assert!(required_args("verify-claims-and-citations").is_empty());
         assert_eq!(
             all_arg_names("verify-claims-and-citations"),
+            vec!["namespace", "language"]
+        );
+        assert!(required_args("close-knowledge-gaps").is_empty());
+        assert_eq!(
+            all_arg_names("close-knowledge-gaps"),
             vec!["namespace", "language"]
         );
     }
@@ -8165,6 +8494,7 @@ mod tests {
         assert!(unknown.contains(PROMPT_SYNC_BRAIN_BUNDLE));
         assert!(unknown.contains(PROMPT_PR_CHANGE_RISK_AND_TESTS));
         assert!(unknown.contains(PROMPT_VERIFY_CLAIMS_AND_CITATIONS));
+        assert!(unknown.contains(PROMPT_CLOSE_KNOWLEDGE_GAPS));
     }
 
     #[test]
@@ -8492,6 +8822,32 @@ mod tests {
             "# ตรวจสอบความถูกต้องระดับข้อกล่าวอ้างและการอ้างอิง [n] (Verify Claims & Citations · PanyaForge)"
         ));
         assert!(r18_th_text.contains("panyaforge_verify_answer"));
+
+        let r19_en = get_prompt(
+            &paths,
+            PROMPT_CLOSE_KNOWLEDGE_GAPS,
+            &make_args(&[("language", json!("en"))]),
+        )
+        .unwrap();
+        let r19_en_text = extract_prompt_text(&r19_en);
+        assert!(
+            r19_en_text.contains("# Close Knowledge Gaps & Promote Recurring Workflows (PanyaForge)")
+        );
+        assert!(r19_en_text.contains("panyaforge://brain/gaps"));
+        assert!(r19_en_text.contains("panyaforge://brain/workflows"));
+
+        let r19_th = get_prompt(
+            &paths,
+            PROMPT_CLOSE_KNOWLEDGE_GAPS,
+            &make_args(&[("language", json!("th"))]),
+        )
+        .unwrap();
+        let r19_th_text = extract_prompt_text(&r19_th);
+        assert!(r19_th_text.contains(
+            "# ปิดช่องว่างความรู้และต่อยอดเวิร์กโฟลว์ที่ทำซ้ำ (Close Knowledge Gaps · PanyaForge)"
+        ));
+        assert!(r19_th_text.contains("panyaforge://brain/gaps"));
+        assert!(r19_th_text.contains("panyaforge://brain/workflows"));
     }
 
     fn write_test_drafts(paths: &StorePaths, drafts: &[LearningDraft]) {
@@ -10603,6 +10959,314 @@ mod tests {
             ),
             (
                 PROMPT_VERIFY_CLAIMS_AND_CITATIONS,
+                make_args(&[("language", json!("en\0"))]),
+            ),
+        ] {
+            let err = get_prompt(&paths, prompt_name, &args).unwrap_err();
+            assert!(err.contains("NUL"), "expected NUL rejection, got: {err}");
+        }
+    }
+
+    #[test]
+    fn test_close_knowledge_gaps_prompt_en_th_and_guest_scoping() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        assert_eq!(max_arg_bytes_for_key("namespace"), MAX_PROMPT_META_ARG_BYTES);
+        assert_eq!(max_arg_bytes_for_key("language"), MAX_PROMPT_META_ARG_BYTES);
+
+        // 1. Empty store EN & TH rendering
+        let empty_en = get_prompt(&paths, PROMPT_CLOSE_KNOWLEDGE_GAPS, &Map::new()).unwrap();
+        let empty_en_text = extract_prompt_text(&empty_en);
+        assert!(empty_en_text.contains("PanyaForge Safety Notice"));
+        assert!(empty_en_text
+            .contains("# Close Knowledge Gaps & Promote Recurring Workflows (PanyaForge)"));
+        assert!(empty_en_text.contains(
+            "- Detected knowledge gaps (`panyaforge://brain/gaps`): **0** total (**0** high-severity, **0** returned in window)"
+        ));
+        assert!(empty_en_text.contains(
+            "- Mined recurring workflows (`panyaforge://brain/workflows`): **0** recurring workflow(s) · **0** error-fix pattern(s)"
+        ));
+        assert!(empty_en_text.contains("panyaforge://brain/gaps"));
+        assert!(empty_en_text.contains("panyaforge://brain/workflows"));
+
+        let empty_th = get_prompt(
+            &paths,
+            PROMPT_CLOSE_KNOWLEDGE_GAPS,
+            &make_args(&[("language", json!("th"))]),
+        )
+        .unwrap();
+        let empty_th_text = extract_prompt_text(&empty_th);
+        assert!(empty_th_text.contains("PanyaForge Safety Notice"));
+        assert!(empty_th_text.contains(
+            "# ปิดช่องว่างความรู้และต่อยอดเวิร์กโฟลว์ที่ทำซ้ำ (Close Knowledge Gaps · PanyaForge)"
+        ));
+        assert!(empty_th_text.contains(
+            "- ช่องว่างความรู้ที่ตรวจพบ (`panyaforge://brain/gaps`): **0** รายการทั้งหมด (**0** ระดับความรุนแรงสูง, **0** รายการในหน้าต่างสรุป)"
+        ));
+        assert!(empty_th_text.contains(
+            "- เวิร์กโฟลว์ที่ทำซ้ำ (`panyaforge://brain/workflows`): **0** เวิร์กโฟลว์ · **0** รูปแบบแก้ข้อผิดพลาด (error-fix patterns)"
+        ));
+
+        // 2. Seed memories across isolated namespaces (including beta-only secret marker)
+        remember(
+            &paths,
+            RememberRequest {
+                content: "Run `cargo fmt --check && cargo clippy --all-targets && cargo test` before merging alpha PRs."
+                    .to_string(),
+                title: Some("Alpha CI pipeline".to_string()),
+                kind: Some(MemoryKind::Procedural),
+                namespace: Some("alpha".to_string()),
+                tags: vec!["workflow".to_string(), "ci".to_string()],
+                source_agent: Some("claude-code".to_string()),
+                pinned: false,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+        remember(
+            &paths,
+            RememberRequest {
+                content: "Fixed alpha lock timeout error by switching to atomic_write and running `cargo fmt --check && cargo clippy --all-targets && cargo test`."
+                    .to_string(),
+                title: Some("Alpha lock timeout bug fix".to_string()),
+                kind: Some(MemoryKind::BugFix),
+                namespace: Some("alpha".to_string()),
+                tags: vec!["bug".to_string(), "workflow".to_string()],
+                source_agent: Some("codex".to_string()),
+                pinned: false,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+        remember(
+            &paths,
+            RememberRequest {
+                content: "Beta secret workflow: rotate beta-only-secret-vault-key before deploy."
+                    .to_string(),
+                title: Some("Beta secret runbook".to_string()),
+                kind: Some(MemoryKind::Procedural),
+                namespace: Some("beta".to_string()),
+                tags: vec!["secret".to_string(), "deploy".to_string()],
+                source_agent: Some("codex".to_string()),
+                pinned: true,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+        remember(
+            &paths,
+            RememberRequest {
+                content: "ขั้นตอนภาษาไทย: ตรวจสอบช่องว่างเอกสารและบันทึก ADR ทุกครั้งหลังแก้บั๊ก"
+                    .to_string(),
+                title: Some("แนวทางปิดช่องว่างความรู้ภาษาไทย".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("โปรเจกต์-ไทย".to_string()),
+                tags: vec!["adr".to_string(), "thai".to_string()],
+                source_agent: Some("antigravity".to_string()),
+                pinned: true,
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+
+        // 3. Unscoped master EN view matches live unscoped gap & workflow counts across all namespaces
+        let expected_all_gaps =
+            detect_knowledge_gaps_scoped(&paths, None, CLOSE_KNOWLEDGE_GAPS_MAX_RESULTS, None)
+                .unwrap();
+        let expected_all_workflows = mine_recurring_workflows_scoped(
+            &paths,
+            None,
+            CLOSE_WORKFLOWS_MIN_OCCURRENCES,
+            CLOSE_WORKFLOWS_MAX_RESULTS,
+            None,
+        )
+        .unwrap();
+
+        let admin_en = get_prompt(
+            &paths,
+            PROMPT_CLOSE_KNOWLEDGE_GAPS,
+            &make_args(&[("language", json!("en"))]),
+        )
+        .unwrap();
+        let admin_en_text = extract_prompt_text(&admin_en);
+        assert!(!admin_en_text.contains("Scoped guest view"));
+        assert!(admin_en_text.contains(&format!(
+            "- Detected knowledge gaps (`panyaforge://brain/gaps`): **{}** total (**{}** high-severity, **{}** returned in window)",
+            expected_all_gaps.total_gaps,
+            expected_all_gaps.high_severity_count,
+            expected_all_gaps.gaps.len()
+        )));
+        assert!(admin_en_text.contains(&format!(
+            "- Mined recurring workflows (`panyaforge://brain/workflows`): **{}** recurring workflow(s) · **{}** error-fix pattern(s)",
+            expected_all_workflows.workflows.len(),
+            expected_all_workflows.error_fix_patterns.len()
+        )));
+        assert!(admin_en_text.contains("`alpha`"));
+        assert!(admin_en_text.contains("`beta`"));
+        assert!(admin_en_text.contains("`โปรเจกต์-ไทย`"));
+
+        // 4. Auto-detected TH view for Thai namespace + `lang` alias support
+        let th_scopes = ["โปรเจกต์-ไทย".to_string()];
+        let expected_th_gaps = detect_knowledge_gaps_scoped(
+            &paths,
+            Some("โปรเจกต์-ไทย"),
+            CLOSE_KNOWLEDGE_GAPS_MAX_RESULTS,
+            Some(&th_scopes),
+        )
+        .unwrap();
+        let expected_th_workflows = mine_recurring_workflows_scoped(
+            &paths,
+            Some("โปรเจกต์-ไทย"),
+            CLOSE_WORKFLOWS_MIN_OCCURRENCES,
+            CLOSE_WORKFLOWS_MAX_RESULTS,
+            Some(&th_scopes),
+        )
+        .unwrap();
+
+        let auto_th = get_prompt(
+            &paths,
+            PROMPT_CLOSE_KNOWLEDGE_GAPS,
+            &make_args(&[("namespace", json!("โปรเจกต์-ไทย"))]),
+        )
+        .unwrap();
+        let auto_th_text = extract_prompt_text(&auto_th);
+        assert!(auto_th_text.contains(
+            "# ปิดช่องว่างความรู้และต่อยอดเวิร์กโฟลว์ที่ทำซ้ำ (Close Knowledge Gaps · PanyaForge)"
+        ));
+        assert!(auto_th_text.contains(&format!(
+            "- ช่องว่างความรู้ที่ตรวจพบ (`panyaforge://brain/gaps`): **{}** รายการทั้งหมด (**{}** ระดับความรุนแรงสูง, **{}** รายการในหน้าต่างสรุป)",
+            expected_th_gaps.total_gaps,
+            expected_th_gaps.high_severity_count,
+            expected_th_gaps.gaps.len()
+        )));
+        assert!(auto_th_text.contains(&format!(
+            "- เวิร์กโฟลว์ที่ทำซ้ำ (`panyaforge://brain/workflows`): **{}** เวิร์กโฟลว์ · **{}** รูปแบบแก้ข้อผิดพลาด (error-fix patterns)",
+            expected_th_workflows.workflows.len(),
+            expected_th_workflows.error_fix_patterns.len()
+        )));
+        assert!(auto_th_text.contains("`โปรเจกต์-ไทย`"));
+        assert!(!auto_th_text.contains("`alpha`"));
+        assert!(!auto_th_text.contains("`beta`"));
+
+        let th_via_lang_alias = get_prompt(
+            &paths,
+            PROMPT_CLOSE_KNOWLEDGE_GAPS,
+            &make_args(&[("lang", json!("th"))]),
+        )
+        .unwrap();
+        assert!(extract_prompt_text(&th_via_lang_alias)
+            .contains("ปิดช่องว่างความรู้และต่อยอดเวิร์กโฟลว์ที่ทำซ้ำ"));
+
+        // 5. Scoped guest isolation (allowed_scopes = ["alpha"]) — zero out-of-scope or host-repo leak
+        let alpha_scopes = ["alpha".to_string()];
+        let expected_alpha_gaps = detect_knowledge_gaps_scoped(
+            &paths,
+            None,
+            CLOSE_KNOWLEDGE_GAPS_MAX_RESULTS,
+            Some(&alpha_scopes),
+        )
+        .unwrap();
+        let expected_alpha_workflows = mine_recurring_workflows_scoped(
+            &paths,
+            None,
+            CLOSE_WORKFLOWS_MIN_OCCURRENCES,
+            CLOSE_WORKFLOWS_MAX_RESULTS,
+            Some(&alpha_scopes),
+        )
+        .unwrap();
+
+        let guest_en = get_prompt_scoped(
+            &paths,
+            PROMPT_CLOSE_KNOWLEDGE_GAPS,
+            &make_args(&[("language", json!("en"))]),
+            Some(&alpha_scopes),
+        )
+        .unwrap();
+        let guest_en_text = extract_prompt_text(&guest_en);
+        assert!(guest_en_text.contains("Scoped guest view"));
+        assert!(guest_en_text.contains(&format!(
+            "- Detected knowledge gaps (`panyaforge://brain/gaps`): **{}** total (**{}** high-severity, **{}** returned in window)",
+            expected_alpha_gaps.total_gaps,
+            expected_alpha_gaps.high_severity_count,
+            expected_alpha_gaps.gaps.len()
+        )));
+        assert!(guest_en_text.contains(&format!(
+            "- Mined recurring workflows (`panyaforge://brain/workflows`): **{}** recurring workflow(s) · **{}** error-fix pattern(s)",
+            expected_alpha_workflows.workflows.len(),
+            expected_alpha_workflows.error_fix_patterns.len()
+        )));
+        let root_str = paths.root.to_string_lossy();
+        assert!(guest_en_text.contains("`alpha`"));
+        assert!(!guest_en_text.contains("beta"));
+        assert!(!guest_en_text.contains("beta-only-secret-vault-key"));
+        assert!(!guest_en_text.contains("โปรเจกต์-ไทย"));
+        assert!(!guest_en_text.contains(root_str.as_ref()));
+
+        // Explicit in-scope namespace succeeds for guest in TH
+        let guest_th = get_prompt_scoped(
+            &paths,
+            PROMPT_CLOSE_KNOWLEDGE_GAPS,
+            &make_args(&[("namespace", json!("alpha")), ("language", json!("th"))]),
+            Some(&alpha_scopes),
+        )
+        .unwrap();
+        let guest_th_text = extract_prompt_text(&guest_th);
+        assert!(guest_th_text.contains("มุมมองแขกแบบจำกัดขอบเขต"));
+        assert!(guest_th_text.contains("`alpha`"));
+        assert!(!guest_th_text.contains("beta"));
+        assert!(!guest_th_text.contains("beta-only-secret-vault-key"));
+        assert!(!guest_th_text.contains(root_str.as_ref()));
+
+        // Explicit out-of-scope namespace fails closed
+        let out_of_scope_err = get_prompt_scoped(
+            &paths,
+            PROMPT_CLOSE_KNOWLEDGE_GAPS,
+            &make_args(&[("namespace", json!("beta"))]),
+            Some(&alpha_scopes),
+        )
+        .unwrap_err();
+        assert!(
+            out_of_scope_err.to_ascii_lowercase().contains("forbidden")
+                || out_of_scope_err.to_ascii_lowercase().contains("scope"),
+            "expected fail-closed scope rejection, got: {out_of_scope_err}"
+        );
+
+        // Empty allowlist fails closed
+        let empty_scopes: &[String] = &[];
+        let empty_scope_err = get_prompt_scoped(
+            &paths,
+            PROMPT_CLOSE_KNOWLEDGE_GAPS,
+            &Map::new(),
+            Some(empty_scopes),
+        )
+        .unwrap_err();
+        assert!(
+            empty_scope_err.to_ascii_lowercase().contains("forbidden")
+                || empty_scope_err.to_ascii_lowercase().contains("scope"),
+            "expected fail-closed empty scope rejection, got: {empty_scope_err}"
+        );
+
+        // 6. Invalid language redaction & NUL rejection
+        let secret_tok = "sk-proj-closeknowledgegapspromptsecret1234567890";
+        let bad_lang_err = get_prompt(
+            &paths,
+            PROMPT_CLOSE_KNOWLEDGE_GAPS,
+            &make_args(&[("language", json!(format!("xx-{secret_tok}")))]),
+        )
+        .unwrap_err();
+        assert!(bad_lang_err.contains("invalid 'lang'"));
+        assert!(!bad_lang_err.contains(secret_tok));
+
+        for (prompt_name, args) in [
+            ("close-knowledge-gaps\0bad", Map::new()),
+            (
+                PROMPT_CLOSE_KNOWLEDGE_GAPS,
+                make_args(&[("namespace", json!("alpha\0beta"))]),
+            ),
+            (
+                PROMPT_CLOSE_KNOWLEDGE_GAPS,
                 make_args(&[("language", json!("en\0"))]),
             ),
         ] {

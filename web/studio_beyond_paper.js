@@ -23,7 +23,9 @@
     watchSyncReport: null,
     consolidationReport: null,
     skills: null,
-    consolidateMode: null, // 'consolidate' | 'skills'
+    workflowsReport: null,
+    knowledgeGapsReport: null,
+    consolidateMode: null, // 'consolidate' | 'skills' | 'workflows' | 'gaps'
     agenticResp: null,
     raptorTree: null,
     raptorQueryResp: null,
@@ -1234,6 +1236,423 @@
         html += '</div>';
       });
       out.innerHTML = html;
+      return;
+    }
+
+    if (state.consolidateMode === 'workflows' && state.workflowsReport) {
+      const r = typeof state.workflowsReport === 'object' ? state.workflowsReport : {};
+      const workflows = Array.isArray(r.workflows)
+        ? r.workflows
+        : Array.isArray(r.mined_workflows)
+          ? r.mined_workflows
+          : Array.isArray(r.pipelines)
+            ? r.pipelines
+            : Array.isArray(state.workflowsReport)
+              ? state.workflowsReport
+              : [];
+      const errorFixes = Array.isArray(r.error_fixes)
+        ? r.error_fixes
+        : Array.isArray(r.recurring_error_fixes)
+          ? r.recurring_error_fixes
+          : Array.isArray(r.error_fix_patterns)
+            ? r.error_fix_patterns
+            : Array.isArray(r.error_patterns)
+              ? r.error_patterns
+              : [];
+
+      if (workflows.length === 0 && errorFixes.length === 0) {
+        renderEmptyBox(
+          out,
+          tr(
+            'No recurring command pipelines or error-fix patterns mined yet. Record more workflow or bug-fix memories and retry.',
+            'ยังไม่พบชุดคำสั่งซ้ำหรือรูปแบบการแก้ข้อผิดพลาดที่ขุดได้ ลองบันทึกความทรงจำเพิ่มเติมแล้วลองใหม่'
+          )
+        );
+        return;
+      }
+
+      const scanned = pickNumber(r, [
+        'analyzed_memories',
+        'memories_analyzed',
+        'memories_scanned',
+        'total_memories',
+      ]);
+      let html =
+        '<div class="gov-item">' +
+        '<div class="gov-item-head">' +
+        '<strong>' +
+        esc(
+          tr(
+            'Mined Command Pipelines & Error-Fix Patterns',
+            'ชุดคำสั่งซ้ำและรูปแบบการแก้ข้อผิดพลาดที่ขุดพบ'
+          )
+        ) +
+        '</strong>' +
+        '<div class="token-meta-row">' +
+        '<span class="' +
+        (workflows.length > 0 ? 'badge-verified' : 'badge') +
+        '">' +
+        esc(tr('Pipelines', 'ชุดคำสั่ง') + ': ' + fmtInt(workflows.length)) +
+        '</span>' +
+        '<span class="' +
+        (errorFixes.length > 0 ? 'badge-drift' : 'badge') +
+        '">' +
+        esc(tr('Error-Fix', 'แก้ข้อผิดพลาด') + ': ' + fmtInt(errorFixes.length)) +
+        '</span>' +
+        (scanned !== null
+          ? '<span class="badge">' + esc(tr('Scanned', 'สแกนแล้ว') + ': ' + fmtInt(scanned)) + '</span>'
+          : '') +
+        '</div></div></div>';
+
+      workflows.slice(0, 15).forEach((wf) => {
+        if (!wf || typeof wf !== 'object') return;
+        const wfTitle =
+          wf.title || wf.name || wf.label || wf.id || tr('Command Pipeline', 'ชุดคำสั่งซ้ำ');
+        const wfScope = wf.scope || wf.namespace || '';
+        const wfCount = pickNumber(wf, ['occurrences', 'frequency', 'count', 'support']);
+        const wfConf = pickNumber(wf, ['confidence', 'score']);
+        const wfSteps = Array.isArray(wf.commands)
+          ? wf.commands
+          : Array.isArray(wf.steps)
+            ? wf.steps
+            : Array.isArray(wf.pipeline)
+              ? wf.pipeline
+              : typeof wf.pipeline === 'string' && wf.pipeline.trim()
+                ? [wf.pipeline.trim()]
+                : [];
+        const wfTags = Array.isArray(wf.trigger_keywords)
+          ? wf.trigger_keywords
+          : Array.isArray(wf.triggers)
+            ? wf.triggers
+            : Array.isArray(wf.tags)
+              ? wf.tags
+              : Array.isArray(wf.keywords)
+                ? wf.keywords
+                : [];
+        const wfSummary = isThai()
+          ? wf.summary_th || wf.summary_en || wf.summary || wf.description || ''
+          : wf.summary_en || wf.summary_th || wf.summary || wf.description || '';
+        const wfAlias = wf.suggested_alias || wf.suggested_script || wf.automation_hint || '';
+
+        html +=
+          '<div class="gov-item">' +
+          '<div class="gov-item-head">' +
+          '<strong>' +
+          esc(wfTitle) +
+          '</strong>' +
+          '<div class="token-meta-row">' +
+          '<span class="badge">' +
+          esc(tr('PIPELINE', 'ชุดคำสั่ง')) +
+          '</span>' +
+          (wfScope ? '<span class="badge">' + esc(wfScope) + '</span>' : '') +
+          (wfCount !== null
+            ? '<span class="badge-verified">' + esc(fmtInt(wfCount) + 'x') + '</span>'
+            : '') +
+          (wfConf !== null
+            ? '<span class="badge-verified">' + esc(fmtPct(wfConf, 0)) + '</span>'
+            : '') +
+          '</div></div>';
+
+        if (wfTags.length > 0) {
+          html +=
+            '<div class="token-meta-row">' +
+            wfTags
+              .slice(0, 8)
+              .map((kw) => '<span class="badge">' + esc(kw) + '</span>')
+              .join(' ') +
+            '</div>';
+        }
+        if (wfSteps.length > 0) {
+          html +=
+            '<ol style="margin:6px 0 4px 18px;padding:0;">' +
+            wfSteps
+              .slice(0, 10)
+              .map((st) => {
+                const text =
+                  typeof st === 'string'
+                    ? st
+                    : st && typeof st === 'object'
+                      ? st.command || st.step || st.label || ''
+                      : String(st == null ? '' : st);
+                return '<li><code>' + esc(text) + '</code></li>';
+              })
+              .join('') +
+            '</ol>';
+        }
+        if (wfSummary) {
+          html += '<div>' + esc(String(wfSummary).slice(0, 400)) + '</div>';
+        }
+        if (wfAlias) {
+          html +=
+            '<div class="token-meta-row"><span class="badge">' +
+            esc(tr('Suggested:', 'คำแนะนำ:')) +
+            '</span><code>' +
+            esc(String(wfAlias).slice(0, 240)) +
+            '</code></div>';
+        }
+        html += '</div>';
+      });
+
+      errorFixes.slice(0, 15).forEach((ef) => {
+        if (!ef || typeof ef !== 'object') return;
+        const efError =
+          ef.error_signature ||
+          ef.error_pattern ||
+          ef.symptom ||
+          ef.error ||
+          ef.title ||
+          ef.id ||
+          tr('Recurring Error', 'ข้อผิดพลาดที่เกิดซ้ำ');
+        const efFix =
+          ef.fix || ef.resolution || ef.fix_summary || ef.solution || ef.remediation || '';
+        const efSteps = Array.isArray(ef.fix_steps)
+          ? ef.fix_steps
+          : Array.isArray(ef.steps)
+            ? ef.steps
+            : Array.isArray(ef.commands)
+              ? ef.commands
+              : [];
+        const efCount = pickNumber(ef, ['occurrences', 'frequency', 'count', 'support']);
+        const efConf = pickNumber(ef, ['confidence', 'score']);
+        const efScope = ef.scope || ef.namespace || '';
+
+        html +=
+          '<div class="gov-item">' +
+          '<div class="gov-item-head">' +
+          '<strong>' +
+          esc(efError) +
+          '</strong>' +
+          '<div class="token-meta-row">' +
+          '<span class="badge-drift">' +
+          esc(tr('ERROR-FIX', 'แก้ข้อผิดพลาด')) +
+          '</span>' +
+          (efScope ? '<span class="badge">' + esc(efScope) + '</span>' : '') +
+          (efCount !== null
+            ? '<span class="badge-drift">' + esc(fmtInt(efCount) + 'x') + '</span>'
+            : '') +
+          (efConf !== null
+            ? '<span class="badge-verified">' + esc(fmtPct(efConf, 0)) + '</span>'
+            : '') +
+          '</div></div>';
+
+        if (efFix && typeof efFix === 'string') {
+          html +=
+            '<div class="token-meta-row"><span class="badge-verified">' +
+            esc(tr('Fix:', 'วิธีแก้:')) +
+            '</span><span>' +
+            esc(efFix.slice(0, 400)) +
+            '</span></div>';
+        }
+        if (efSteps.length > 0) {
+          html +=
+            '<ol style="margin:6px 0 4px 18px;padding:0;">' +
+            efSteps
+              .slice(0, 6)
+              .map((st) => {
+                const text =
+                  typeof st === 'string'
+                    ? st
+                    : st && typeof st === 'object'
+                      ? st.command || st.step || st.label || ''
+                      : String(st == null ? '' : st);
+                return '<li><code>' + esc(text) + '</code></li>';
+              })
+              .join('') +
+            '</ol>';
+        }
+        html += '</div>';
+      });
+
+      out.innerHTML = html;
+      return;
+    }
+
+    if (state.consolidateMode === 'gaps' && state.knowledgeGapsReport) {
+      const r = typeof state.knowledgeGapsReport === 'object' ? state.knowledgeGapsReport : {};
+      const gaps = Array.isArray(r.gaps)
+        ? r.gaps
+        : Array.isArray(r.knowledge_gaps)
+          ? r.knowledge_gaps
+          : Array.isArray(r.items)
+            ? r.items
+            : Array.isArray(state.knowledgeGapsReport)
+              ? state.knowledgeGapsReport
+              : [];
+
+      if (gaps.length === 0) {
+        renderEmptyBox(
+          out,
+          tr(
+            'No knowledge gaps detected. Documentation and ADRs look well covered for this scope.',
+            'ไม่พบช่องว่างความรู้ เอกสารและ ADR ครอบคลุมดีในขอบเขตนี้'
+          )
+        );
+        return;
+      }
+
+      const normalizeSeverity = (val) => {
+        const s = String(val || 'low').toLowerCase();
+        if (s === 'high' || s === 'critical') return 'high';
+        if (s === 'medium' || s === 'moderate' || s === 'warning') return 'medium';
+        return 'low';
+      };
+
+      let highCount = 0;
+      let mediumCount = 0;
+      let lowCount = 0;
+      gaps.forEach((g) => {
+        const sev = normalizeSeverity(g && g.severity);
+        if (sev === 'high') highCount += 1;
+        else if (sev === 'medium') mediumCount += 1;
+        else lowCount += 1;
+      });
+
+      const reportSummary = isThai()
+        ? r.summary_th || r.summary_en || r.summary || ''
+        : r.summary_en || r.summary_th || r.summary || '';
+
+      let html =
+        '<div class="gov-item">' +
+        '<div class="gov-item-head">' +
+        '<strong>' +
+        esc(tr('Knowledge Gaps (Missing Docs & ADRs)', 'ช่องว่างความรู้ (เอกสารและ ADR ที่ขาดหาย)')) +
+        '</strong>' +
+        '<div class="token-meta-row">' +
+        '<span class="badge">' +
+        esc(tr('Total', 'ทั้งหมด') + ': ' + fmtInt(gaps.length)) +
+        '</span>' +
+        '<span class="' +
+        (highCount > 0 ? 'badge-quarantined' : 'badge') +
+        '">' +
+        esc(tr('High', 'สูง') + ': ' + fmtInt(highCount)) +
+        '</span>' +
+        '<span class="' +
+        (mediumCount > 0 ? 'badge-drift' : 'badge') +
+        '">' +
+        esc(tr('Medium', 'กลาง') + ': ' + fmtInt(mediumCount)) +
+        '</span>' +
+        '<span class="' +
+        (lowCount > 0 ? 'badge-verified' : 'badge') +
+        '">' +
+        esc(tr('Low', 'ต่ำ') + ': ' + fmtInt(lowCount)) +
+        '</span>' +
+        '</div></div>' +
+        (reportSummary ? '<div>' + esc(String(reportSummary).slice(0, 400)) + '</div>' : '') +
+        '</div>';
+
+      gaps.slice(0, 20).forEach((g) => {
+        if (!g || typeof g !== 'object') return;
+        const sev = normalizeSeverity(g.severity);
+        const category = g.category || g.gap_type || g.kind || '';
+        const title =
+          g.title ||
+          g.topic ||
+          g.subject ||
+          g.target ||
+          g.entity ||
+          g.file_path ||
+          g.id ||
+          tr('Knowledge Gap', 'ช่องว่างความรู้');
+        const scope = g.scope || g.namespace || '';
+        const detail = isThai()
+          ? g.description_th ||
+            g.reason_th ||
+            g.explanation_th ||
+            g.description_en ||
+            g.reason_en ||
+            g.description ||
+            g.reason ||
+            g.explanation ||
+            g.detail ||
+            ''
+          : g.description_en ||
+            g.reason_en ||
+            g.explanation_en ||
+            g.description_th ||
+            g.reason_th ||
+            g.description ||
+            g.reason ||
+            g.explanation ||
+            g.detail ||
+            '';
+        const action = isThai()
+          ? g.recommended_action_th ||
+            g.suggestion_th ||
+            g.recommended_action_en ||
+            g.recommended_action ||
+            g.suggested_action ||
+            g.suggestion ||
+            g.action ||
+            g.recommended_doc ||
+            g.suggested_doc ||
+            ''
+          : g.recommended_action_en ||
+            g.suggestion_en ||
+            g.recommended_action_th ||
+            g.recommended_action ||
+            g.suggested_action ||
+            g.suggestion ||
+            g.action ||
+            g.recommended_doc ||
+            g.suggested_doc ||
+            '';
+        const refs = Array.isArray(g.affected_files)
+          ? g.affected_files
+          : Array.isArray(g.related_entities)
+            ? g.related_entities
+            : Array.isArray(g.evidence)
+              ? g.evidence
+              : Array.isArray(g.references)
+                ? g.references
+                : [];
+
+        html +=
+          '<div class="gov-item">' +
+          '<div class="gov-item-head">' +
+          '<strong>' +
+          esc(title) +
+          '</strong>' +
+          '<div class="token-meta-row">' +
+          statusBadgeHtml(sev) +
+          (category
+            ? '<span class="badge">' + esc(String(category).replace(/_/g, ' ')) + '</span>'
+            : '') +
+          (scope ? '<span class="badge">' + esc(scope) + '</span>' : '') +
+          '</div></div>';
+
+        if (detail) {
+          html += '<div>' + esc(String(detail).slice(0, 450)) + '</div>';
+        }
+        if (action) {
+          html +=
+            '<div class="token-meta-row"><span class="badge">' +
+            esc(tr('Action:', 'แนะนำ:')) +
+            '</span><span>' +
+            esc(String(action).slice(0, 320)) +
+            '</span></div>';
+        }
+        if (refs.length > 0) {
+          const refHtml = refs
+            .slice(0, 6)
+            .map((item) => {
+              const label =
+                typeof item === 'string'
+                  ? item
+                  : item && typeof item === 'object'
+                    ? item.path || item.name || item.title || item.id || ''
+                    : String(item == null ? '' : item);
+              return label ? '<code>' + esc(label) + '</code>' : '';
+            })
+            .filter(Boolean)
+            .join(' ');
+          if (refHtml) {
+            html += '<div class="token-meta-row">' + refHtml + '</div>';
+          }
+        }
+        html += '</div>';
+      });
+
+      out.innerHTML = html;
     }
   }
 
@@ -1244,7 +1663,13 @@
     const scope = (isObj && commitOrOpts.scope != null ? String(commitOrOpts.scope) : readInput('bp-bb-namespace')).trim();
 
     const btn = commit ? byId('bp-consolidate-run-btn') : byId('bp-consolidate-dry-btn');
-    const peers = [byId('bp-consolidate-dry-btn'), byId('bp-consolidate-run-btn'), byId('bp-skills-load-btn')];
+    const peers = [
+      byId('bp-consolidate-dry-btn'),
+      byId('bp-consolidate-run-btn'),
+      byId('bp-skills-load-btn'),
+      byId('bp-workflows-btn'),
+      byId('bp-gaps-btn'),
+    ];
 
     return withBusyLock(
       'bp-consolidate',
@@ -1304,7 +1729,78 @@
           return null;
         }
       },
-      [byId('bp-consolidate-dry-btn'), byId('bp-consolidate-run-btn')]
+      [
+        byId('bp-consolidate-dry-btn'),
+        byId('bp-consolidate-run-btn'),
+        byId('bp-workflows-btn'),
+        byId('bp-gaps-btn'),
+      ]
+    );
+  }
+
+  async function loadWorkflows(opts) {
+    if (!guardLiveMode()) return null;
+    const scope = (opts && opts.scope != null ? String(opts.scope) : readInput('bp-bb-namespace')).trim();
+    const btn = byId('bp-workflows-btn');
+    return withBusyLock(
+      'bp-workflows',
+      btn,
+      tr('Mining…', 'กำลังขุดเวิร์กโฟลว์…'),
+      async () => {
+        try {
+          const qs = buildQueryString({
+            scope: scope || undefined,
+            min_occurrences: opts && opts.min_occurrences != null ? opts.min_occurrences : undefined,
+          });
+          const data = await apiJson('/api/brain/workflows' + qs);
+          state.workflowsReport = data || {};
+          state.consolidateMode = 'workflows';
+          renderConsolidationPanel();
+          return data;
+        } catch (err) {
+          renderPanelError(byId('bp-consolidate-out'), err, tr('Workflow Mining', 'การขุดเวิร์กโฟลว์'));
+          return null;
+        }
+      },
+      [
+        byId('bp-consolidate-dry-btn'),
+        byId('bp-consolidate-run-btn'),
+        byId('bp-skills-load-btn'),
+        byId('bp-gaps-btn'),
+      ]
+    );
+  }
+
+  async function loadKnowledgeGaps(opts) {
+    if (!guardLiveMode()) return null;
+    const scope = (opts && opts.scope != null ? String(opts.scope) : readInput('bp-bb-namespace')).trim();
+    const btn = byId('bp-gaps-btn');
+    return withBusyLock(
+      'bp-gaps',
+      btn,
+      tr('Scanning…', 'กำลังตรวจช่องว่าง…'),
+      async () => {
+        try {
+          const qs = buildQueryString({
+            scope: scope || undefined,
+            limit: opts && opts.limit != null ? opts.limit : undefined,
+          });
+          const data = await apiJson('/api/brain/knowledge-gaps' + qs);
+          state.knowledgeGapsReport = data || {};
+          state.consolidateMode = 'gaps';
+          renderConsolidationPanel();
+          return data;
+        } catch (err) {
+          renderPanelError(byId('bp-consolidate-out'), err, tr('Knowledge Gaps', 'ช่องว่างความรู้'));
+          return null;
+        }
+      },
+      [
+        byId('bp-consolidate-dry-btn'),
+        byId('bp-consolidate-run-btn'),
+        byId('bp-skills-load-btn'),
+        byId('bp-workflows-btn'),
+      ]
     );
   }
 
@@ -3154,6 +3650,8 @@
     bindClick('bp-consolidate-dry-btn', () => runConsolidation(false));
     bindClick('bp-consolidate-run-btn', () => runConsolidation(true));
     bindClick('bp-skills-load-btn', () => loadSkills());
+    bindClick('bp-workflows-btn', () => loadWorkflows());
+    bindClick('bp-gaps-btn', () => loadKnowledgeGaps());
 
     // Panel 4: Agentic Multi-Hop & RAPTOR
     bindClick('bp-agentic-run-btn', () => runAgentic());
@@ -3268,6 +3766,8 @@
     syncWatcher,
     runConsolidation,
     loadSkills,
+    loadWorkflows,
+    loadKnowledgeGaps,
     runAgentic,
     buildRaptor,
     queryRaptor,

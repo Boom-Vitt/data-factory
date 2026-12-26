@@ -873,8 +873,8 @@ const RAPTOR_MIN_CHUNKS_THRESHOLD: usize = 10;
 /// pending self-learning drafts, folder exclusions, scoped guest tokens, any local
 /// approved 500k+ corpus catalog, RAPTOR hierarchical summary tree, Code Impact
 /// Index, Closed-Loop Retrieval Flywheel readiness, Beyond-Paper 6-architecture
-/// benchmark baseline, Portable Brain Sync readiness, and Hallucination Guardrail
-/// verification readiness.
+/// benchmark baseline, Portable Brain Sync readiness, Hallucination Guardrail
+/// verification readiness, and Knowledge Gap & Workflow Audit readiness.
 pub fn build_governance_recommendations(paths: &StorePaths) -> Vec<serde_json::Value> {
     let pending_drafts = crate::brain::learn::list_pending_drafts(paths, None).unwrap_or_default();
     let excluded_folders = crate::brain::exclude::list_excluded_folders(paths).unwrap_or_default();
@@ -912,6 +912,16 @@ pub fn build_governance_recommendations(paths: &StorePaths) -> Vec<serde_json::V
             .map_or(0, |v| v.len());
     let skills_count =
         crate::brain::consolidate::load_mined_skills(paths, None).map_or(0, |v| v.len());
+    let (total_gaps, high_severity_count) =
+        crate::brain::workflows::detect_knowledge_gaps_scoped(paths, None, 20, None).map_or(
+            (0, 0),
+            |report| (report.total_gaps, report.high_severity_count),
+        );
+    let (mined_workflows, error_fix_patterns) =
+        crate::brain::workflows::mine_recurring_workflows_scoped(paths, None, 2, 20, None).map_or(
+            (0, 0),
+            |report| (report.workflows.len(), report.error_fix_patterns.len()),
+        );
 
     let mut cards = build_governance_recommendations_from_parts(
         &pending_drafts,
@@ -941,6 +951,12 @@ pub fn build_governance_recommendations(paths: &StorePaths) -> Vec<serde_json::V
     cards.push(build_hallucination_guardrail_governance_card(
         standing_rules_count,
         chunks,
+    ));
+    cards.push(build_knowledge_gap_audit_governance_card(
+        total_gaps,
+        high_severity_count,
+        mined_workflows,
+        error_fix_patterns,
     ));
     cards
 }
@@ -1422,6 +1438,69 @@ fn build_hallucination_guardrail_governance_card(
         "metrics": {
             "standing_rules_count": standing_rules_count,
             "indexed_chunks": indexed_chunks,
+        },
+    })
+}
+
+fn build_knowledge_gap_audit_governance_card(
+    total_gaps: usize,
+    high_severity_count: usize,
+    mined_workflows: usize,
+    error_fix_patterns: usize,
+) -> serde_json::Value {
+    let (status, what_en, what_th, next_en, next_th) = if high_severity_count > 0 {
+        (
+            "action_needed",
+            format!(
+                "Knowledge Gap & Workflow Audit detected {high_severity_count} high-severity gap(s) out of {total_gaps} total gap(s) ({mined_workflows} mined workflow(s), {error_fix_patterns} error-fix pattern(s)). Resolving high-severity gaps closes blind spots in retrieval and agent memory."
+            ),
+            format!(
+                "การตรวจสอบช่องว่างความรู้และเวิร์กโฟลว์พบช่องว่างระดับสูง {high_severity_count} รายการ จากทั้งหมด {total_gaps} รายการ (เวิร์กโฟลว์ที่ขุดพบ {mined_workflows} รายการ, รูปแบบแก้ข้อผิดพลาด {error_fix_patterns} รายการ) ควรเติมข้อมูลช่องว่างระดับสูงเพื่อปิดจุดบอดของการค้นหาและความจำเอเจนต์"
+            ),
+            "Inspect and close high-severity gaps with `panyaforge brain gaps`, then review recurring procedures via `panyaforge brain workflows`.",
+            "ตรวจสอบและเติมช่องว่างความรู้ระดับสูงด้วย `panyaforge brain gaps` จากนั้นทบทวนขั้นตอนทำงานซ้ำผ่าน `panyaforge brain workflows`",
+        )
+    } else if total_gaps <= 2 && (mined_workflows > 0 || error_fix_patterns > 0) {
+        (
+            "ready",
+            format!(
+                "Knowledge Gap & Workflow Audit is healthy with {total_gaps} total gap(s) (0 high-severity), {mined_workflows} mined workflow(s), and {error_fix_patterns} recurring error-fix pattern(s) captured for reuse."
+            ),
+            format!(
+                "การตรวจสอบช่องว่างความรู้และเวิร์กโฟลว์อยู่ในเกณฑ์พร้อมใช้งาน โดยมีช่องว่างทั้งหมด {total_gaps} รายการ (ระดับสูง 0 รายการ), เวิร์กโฟลว์ที่ขุดพบ {mined_workflows} รายการ และรูปแบบแก้ข้อผิดพลาดซ้ำ {error_fix_patterns} รายการพร้อมนำกลับมาใช้"
+            ),
+            "Re-run `panyaforge brain gaps` periodically to keep blind spots low and refresh reusable procedures with `panyaforge brain workflows`.",
+            "รัน `panyaforge brain gaps` เป็นระยะเพื่อควบคุมช่องว่างความรู้ให้อยู่ในระดับต่ำ และอัปเดตขั้นตอนที่นำกลับมาใช้ซ้ำได้ด้วย `panyaforge brain workflows`",
+        )
+    } else {
+        (
+            "recommended",
+            format!(
+                "Knowledge Gap & Workflow Audit found {total_gaps} total gap(s) ({high_severity_count} high-severity), {mined_workflows} mined workflow(s), and {error_fix_patterns} error-fix pattern(s). Running gap audits and workflow mining turns repeated sessions into reusable playbooks."
+            ),
+            format!(
+                "การตรวจสอบช่องว่างความรู้และเวิร์กโฟลว์พบช่องว่างทั้งหมด {total_gaps} รายการ (ระดับสูง {high_severity_count} รายการ), เวิร์กโฟลว์ที่ขุดพบ {mined_workflows} รายการ และรูปแบบแก้ข้อผิดพลาด {error_fix_patterns} รายการ การตรวจสอบช่องว่างและขุดเวิร์กโฟลว์ช่วยเปลี่ยนการทำงานซ้ำให้เป็นคู่มือที่นำกลับมาใช้ได้"
+            ),
+            "Audit coverage gaps with `panyaforge brain gaps` and mine recurring procedures or error-fix patterns with `panyaforge brain workflows`.",
+            "ตรวจสอบช่องว่างความครอบคลุมด้วย `panyaforge brain gaps` และขุดขั้นตอนทำงานซ้ำหรือรูปแบบแก้ข้อผิดพลาดด้วย `panyaforge brain workflows`",
+        )
+    };
+
+    json!({
+        "id": "knowledge_gap_audit",
+        "category": "governance",
+        "status": status,
+        "title_en": "Knowledge Gap & Workflow Audit",
+        "title_th": "การตรวจสอบช่องว่างความรู้และเวิร์กโฟลว์ (Knowledge Gap & Workflow Audit)",
+        "what_en": what_en,
+        "what_th": what_th,
+        "next_en": next_en,
+        "next_th": next_th,
+        "metrics": {
+            "total_gaps": total_gaps,
+            "high_severity_count": high_severity_count,
+            "mined_workflows": mined_workflows,
+            "error_fix_patterns": error_fix_patterns,
         },
     })
 }
@@ -2993,6 +3072,133 @@ mod tests {
         );
         assert_eq!(
             chunk_ready_card["metrics"]["indexed_chunks"].as_u64(),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn test_governance_recommendations_includes_knowledge_gap_audit() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        // Empty store must emit knowledge_gap_audit with bilingual CLI guidance
+        let empty_cards = build_governance_recommendations(&paths);
+        assert_governance_cards_bilingual_and_clean(&empty_cards);
+        let empty_card = empty_cards
+            .iter()
+            .find(|c| c["id"].as_str() == Some("knowledge_gap_audit"))
+            .expect("knowledge_gap_audit card must be present on empty store");
+        let empty_high = empty_card["metrics"]["high_severity_count"]
+            .as_u64()
+            .expect("high_severity_count metric must be u64");
+        assert!(empty_card["metrics"]["total_gaps"].as_u64().is_some());
+        assert_eq!(
+            empty_card["metrics"]["mined_workflows"].as_u64(),
+            Some(0)
+        );
+        assert_eq!(
+            empty_card["metrics"]["error_fix_patterns"].as_u64(),
+            Some(0)
+        );
+        let expected_empty_status = if empty_high > 0 {
+            "action_needed"
+        } else {
+            "recommended"
+        };
+        assert_eq!(empty_card["status"].as_str(), Some(expected_empty_status));
+        for field in ["next_en", "next_th"] {
+            let text = empty_card[field].as_str().unwrap();
+            assert!(
+                text.contains("panyaforge brain gaps"),
+                "{field} must reference panyaforge brain gaps"
+            );
+            assert!(
+                text.contains("panyaforge brain workflows"),
+                "{field} must reference panyaforge brain workflows"
+            );
+        }
+
+        // High-severity gaps > 0 -> "action_needed" (even when workflows exist and total_gaps <= 2)
+        let action_card = build_knowledge_gap_audit_governance_card(2, 1, 3, 2);
+        assert_governance_cards_bilingual_and_clean(std::slice::from_ref(&action_card));
+        assert_eq!(action_card["id"].as_str(), Some("knowledge_gap_audit"));
+        assert_eq!(action_card["status"].as_str(), Some("action_needed"));
+        assert_eq!(action_card["metrics"]["total_gaps"].as_u64(), Some(2));
+        assert_eq!(
+            action_card["metrics"]["high_severity_count"].as_u64(),
+            Some(1)
+        );
+        assert_eq!(action_card["metrics"]["mined_workflows"].as_u64(), Some(3));
+        assert_eq!(
+            action_card["metrics"]["error_fix_patterns"].as_u64(),
+            Some(2)
+        );
+        for field in ["next_en", "next_th"] {
+            let text = action_card[field].as_str().unwrap();
+            assert!(text.contains("panyaforge brain gaps"));
+            assert!(text.contains("panyaforge brain workflows"));
+        }
+
+        // 0 high-severity, total_gaps <= 2, and >= 1 mined workflow OR error-fix pattern -> "ready"
+        let ready_workflow_card = build_knowledge_gap_audit_governance_card(2, 0, 1, 0);
+        let ready_error_fix_card = build_knowledge_gap_audit_governance_card(0, 0, 0, 1);
+        for card in [&ready_workflow_card, &ready_error_fix_card] {
+            assert_governance_cards_bilingual_and_clean(std::slice::from_ref(card));
+            assert_eq!(card["id"].as_str(), Some("knowledge_gap_audit"));
+            assert_eq!(card["status"].as_str(), Some("ready"));
+            for field in ["next_en", "next_th"] {
+                let text = card[field].as_str().unwrap();
+                assert!(text.contains("panyaforge brain gaps"));
+                assert!(text.contains("panyaforge brain workflows"));
+            }
+        }
+        assert_eq!(
+            ready_workflow_card["metrics"]["total_gaps"].as_u64(),
+            Some(2)
+        );
+        assert_eq!(
+            ready_workflow_card["metrics"]["high_severity_count"].as_u64(),
+            Some(0)
+        );
+        assert_eq!(
+            ready_workflow_card["metrics"]["mined_workflows"].as_u64(),
+            Some(1)
+        );
+        assert_eq!(
+            ready_workflow_card["metrics"]["error_fix_patterns"].as_u64(),
+            Some(0)
+        );
+        assert_eq!(
+            ready_error_fix_card["metrics"]["error_fix_patterns"].as_u64(),
+            Some(1)
+        );
+
+        // Recommended fallback cases:
+        // (a) 0 high-severity, 0 workflows, 0 error-fix patterns
+        // (b) 0 high-severity, total_gaps > 2 even when workflows and error-fix patterns exist
+        let rec_empty_card = build_knowledge_gap_audit_governance_card(0, 0, 0, 0);
+        let rec_many_gaps_card = build_knowledge_gap_audit_governance_card(3, 0, 2, 1);
+        for card in [&rec_empty_card, &rec_many_gaps_card] {
+            assert_governance_cards_bilingual_and_clean(std::slice::from_ref(card));
+            assert_eq!(card["id"].as_str(), Some("knowledge_gap_audit"));
+            assert_eq!(card["status"].as_str(), Some("recommended"));
+            for field in ["next_en", "next_th"] {
+                let text = card[field].as_str().unwrap();
+                assert!(text.contains("panyaforge brain gaps"));
+                assert!(text.contains("panyaforge brain workflows"));
+            }
+        }
+        assert_eq!(
+            rec_many_gaps_card["metrics"]["total_gaps"].as_u64(),
+            Some(3)
+        );
+        assert_eq!(
+            rec_many_gaps_card["metrics"]["mined_workflows"].as_u64(),
+            Some(2)
+        );
+        assert_eq!(
+            rec_many_gaps_card["metrics"]["error_fix_patterns"].as_u64(),
             Some(1)
         );
     }

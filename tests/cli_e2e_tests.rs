@@ -1347,7 +1347,7 @@ fn e2e_cli_mcp_config_and_doctor_second_brain_diagnostics() {
         );
     }
 
-    // 2. doctor --json (must report second_brain diagnostics and mcp_capabilities: tools >= 60, resources >= 25, prompts >= 18)
+    // 2. doctor --json (must report second_brain diagnostics and mcp_capabilities: tools >= 60, resources >= 27, prompts >= 19)
     let doctor_out = run_ok(&store, &["doctor", "--json"]);
     let doctor_json: Value =
         serde_json::from_str(&stdout_str(&doctor_out)).expect("doctor --json must be valid JSON");
@@ -1399,16 +1399,16 @@ fn e2e_cli_mcp_config_and_doctor_second_brain_diagnostics() {
         .and_then(Value::as_u64)
         .expect("doctor --json mcp_capabilities.resources missing");
     assert!(
-        resources_count >= 25,
-        "doctor --json expected mcp_capabilities.resources >= 25, got {resources_count}: {doctor_json}"
+        resources_count >= 27,
+        "doctor --json expected mcp_capabilities.resources >= 27, got {resources_count}: {doctor_json}"
     );
     let prompts_count = mcp_caps
         .get("prompts")
         .and_then(Value::as_u64)
         .expect("doctor --json mcp_capabilities.prompts missing");
     assert!(
-        prompts_count >= 18,
-        "doctor --json expected mcp_capabilities.prompts >= 18, got {prompts_count}: {doctor_json}"
+        prompts_count >= 19,
+        "doctor --json expected mcp_capabilities.prompts >= 19, got {prompts_count}: {doctor_json}"
     );
     assert_eq!(
         mcp_caps.get("http_endpoint").and_then(Value::as_str),
@@ -3000,15 +3000,15 @@ fn e2e_cli_phase31_studio_v4_static_export_and_doctor() {
         mcp_caps
             .get("resources")
             .and_then(Value::as_u64)
-            .is_some_and(|n| n >= 25),
-        "doctor --json expected mcp_capabilities.resources >= 25: {doctor_json}"
+            .is_some_and(|n| n >= 27),
+        "doctor --json expected mcp_capabilities.resources >= 27: {doctor_json}"
     );
     assert!(
         mcp_caps
             .get("prompts")
             .and_then(Value::as_u64)
-            .is_some_and(|n| n >= 18),
-        "doctor --json expected mcp_capabilities.prompts >= 18: {doctor_json}"
+            .is_some_and(|n| n >= 19),
+        "doctor --json expected mcp_capabilities.prompts >= 19: {doctor_json}"
     );
     assert_eq!(
         mcp_caps.get("http_endpoint").and_then(Value::as_str),
@@ -3707,5 +3707,136 @@ fn e2e_cli_phase34_rag_verify_answer() {
     assert_eq!(
         bad_verdict, "hallucination_risk",
         "rag verify (contradicted) --json expected verdict == 'hallucination_risk': {bad_json}"
+    );
+}
+
+#[test]
+fn e2e_cli_phase35_brain_workflows_and_gaps() {
+    let dir = tempdir().expect("create tempdir");
+    let store = dir.path().join("store");
+    let notes_dir = dir.path().join("runbooks");
+    fs::create_dir_all(&notes_dir).expect("create runbooks dir");
+
+    // 1. Seed 2 runbook notes with repeated `cargo clippy` -> `cargo test` commands and ingest.
+    fs::write(
+        notes_dir.join("ci_release_runbook.md"),
+        "# CI Release Verification Runbook\n\n\
+         Run the standard Rust lint and test workflow before every release:\n\n\
+         ```bash\n\
+         cargo clippy\n\
+         cargo test\n\
+         ```\n\n\
+         Verify all checks succeed before tagging a release.\n",
+    )
+    .expect("write ci_release_runbook.md");
+    fs::write(
+        notes_dir.join("pr_checklist_runbook.md"),
+        "# Pull Request Pre-Merge Runbook\n\n\
+         Every pull request must complete the standard Rust verification sequence:\n\n\
+         ```bash\n\
+         cargo clippy\n\
+         cargo test\n\
+         ```\n\n\
+         Confirm all unit and integration tests pass before merging.\n",
+    )
+    .expect("write pr_checklist_runbook.md");
+
+    let notes_dir_str = notes_dir.to_string_lossy().into_owned();
+    let ingest_out = run_ok(
+        &store,
+        &["brain", "ingest", "--path", &notes_dir_str, "--json"],
+    );
+    let ingest_json: Value = serde_json::from_str(&stdout_str(&ingest_out))
+        .expect("brain ingest --path --json must be valid JSON");
+    assert!(
+        ingest_json["ingest"]["documents_total"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 2,
+        "brain ingest --json expected >= 2 ingested runbook notes: {ingest_json}"
+    );
+
+    // 2. Log 2 retrieval misses via `bridge feedback --action log`.
+    for note in [
+        "First retrieval miss on Kubernetes multi-region failover setup",
+        "Second retrieval miss on Kubernetes multi-region failover setup",
+    ] {
+        let log_out = run_ok(
+            &store,
+            &[
+                "bridge",
+                "feedback",
+                "--action",
+                "log",
+                "--query",
+                "How to configure Kubernetes multi-region failover?",
+                "--kind",
+                "low_confidence_miss",
+                "--note",
+                note,
+                "--json",
+            ],
+        );
+        let log_json: Value = serde_json::from_str(&stdout_str(&log_out))
+            .expect("bridge feedback --action log --json must be valid JSON");
+        assert!(
+            log_json.is_object(),
+            "bridge feedback --action log --json must return a JSON object: {log_json}"
+        );
+    }
+
+    // 3. Run `brain workflows --min-occurrences 2 --json` and verify mined workflows & error_fix_patterns.
+    let workflows_out = run_ok(
+        &store,
+        &["brain", "workflows", "--min-occurrences", "2", "--json"],
+    );
+    let workflows_json: Value = serde_json::from_str(&stdout_str(&workflows_out))
+        .expect("brain workflows --min-occurrences 2 --json must be valid JSON");
+    let workflows_root = workflows_json
+        .get("report")
+        .or_else(|| workflows_json.get("result"))
+        .unwrap_or(&workflows_json);
+    let workflows = workflows_root
+        .get("workflows")
+        .or_else(|| workflows_json.get("workflows"))
+        .and_then(Value::as_array)
+        .expect("brain workflows --json missing 'workflows' array");
+    assert!(
+        !workflows.is_empty(),
+        "brain workflows --min-occurrences 2 --json expected workflows.len() >= 1: {workflows_json}"
+    );
+    assert!(
+        workflows_root
+            .get("error_fix_patterns")
+            .or_else(|| workflows_json.get("error_fix_patterns"))
+            .is_some_and(Value::is_array),
+        "brain workflows --json missing 'error_fix_patterns' array: {workflows_json}"
+    );
+
+    // 4. Run `brain gaps --json` and verify total_gaps >= 1 and gaps array.
+    let gaps_out = run_ok(&store, &["brain", "gaps", "--json"]);
+    let gaps_json: Value = serde_json::from_str(&stdout_str(&gaps_out))
+        .expect("brain gaps --json must be valid JSON");
+    let gaps_root = gaps_json
+        .get("report")
+        .or_else(|| gaps_json.get("result"))
+        .unwrap_or(&gaps_json);
+    let total_gaps = gaps_root
+        .get("total_gaps")
+        .or_else(|| gaps_json.get("total_gaps"))
+        .and_then(Value::as_u64)
+        .expect("brain gaps --json missing numeric 'total_gaps'");
+    assert!(
+        total_gaps >= 1,
+        "brain gaps --json expected total_gaps >= 1, got {total_gaps}: {gaps_json}"
+    );
+    let gaps = gaps_root
+        .get("gaps")
+        .or_else(|| gaps_json.get("gaps"))
+        .and_then(Value::as_array)
+        .expect("brain gaps --json missing 'gaps' array");
+    assert!(
+        !gaps.is_empty(),
+        "brain gaps --json expected non-empty 'gaps' array: {gaps_json}"
     );
 }

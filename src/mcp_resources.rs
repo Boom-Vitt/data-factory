@@ -52,6 +52,9 @@ const DECISIONS_RESOURCE_LIMIT: usize = 100;
 const FLYWHEEL_LEDGER_RESOURCE_LIMIT: usize = 50;
 const FLYWHEEL_FEEDBACK_RESOURCE_LIMIT: usize = 200;
 const CODE_HOTSPOTS_LIMIT: usize = 15;
+const WORKFLOWS_MIN_OCCURRENCES: usize = 2;
+const WORKFLOWS_MAX_RESULTS: usize = 20;
+const KNOWLEDGE_GAPS_MAX_RESULTS: usize = 20;
 
 /// Returns the MCP `resources/list` response listing all static `panyaforge://` resources.
 pub fn resources_list() -> Value {
@@ -202,6 +205,18 @@ pub fn resources_list() -> Value {
                 "mimeType": MIME_JSON
             },
             {
+                "uri": "panyaforge://brain/workflows",
+                "name": "Mined Recurring Workflows & Error-Fix Patterns",
+                "description": "Recurring multi-session agent workflows, repeated tool chains, and deterministic error-to-fix patterns mined across Second Brain memories and sessions (scoped fail-closed).",
+                "mimeType": MIME_JSON
+            },
+            {
+                "uri": "panyaforge://brain/gaps",
+                "name": "Cross-Session Knowledge Gaps & Missing Docs",
+                "description": "Cross-session knowledge gaps, recurring unresolved questions, and under-documented topics detected across Second Brain memories, documents, and sessions (scoped fail-closed).",
+                "mimeType": MIME_JSON
+            },
+            {
                 "uri": "panyaforge://corpus/catalog",
                 "name": "Local Zero-Taint Corpus Catalog",
                 "description": "Summary of the local 500k+ zero-taint catalog/ corpus and pipeline tools",
@@ -321,6 +336,8 @@ fn read_resource_inner(
         "brain/budget/profiles" => return read_budget_profiles(uri, allowed_scopes),
         "brain/code/hotspots" => return read_code_hotspots(paths, uri, allowed_scopes),
         "brain/guardrails/rules" => return read_guardrail_rules(paths, uri, allowed_scopes),
+        "brain/workflows" => return read_brain_workflows(paths, uri, allowed_scopes),
+        "brain/gaps" => return read_brain_gaps(paths, uri, allowed_scopes),
         "corpus/catalog" => return read_corpus_catalog(uri),
         "brain/profile" => {
             require_admin(auth)?;
@@ -871,6 +888,58 @@ fn read_guardrail_rules(
         },
         "rules_count": rules.len(),
         "rules": &rules
+    });
+    json_resource(uri, payload)
+}
+
+fn read_brain_workflows(
+    paths: &StorePaths,
+    uri: &str,
+    allowed_scopes: Option<&[String]>,
+) -> std::result::Result<Value, String> {
+    let effective_scopes = crate::brain::tokens::narrow_scopes(None, allowed_scopes)
+        .map_err(|e| format!("failed to validate workflow mining scopes: {e}"))?;
+    let scoped = effective_scopes.as_deref();
+    let report = crate::brain::workflows::mine_recurring_workflows_scoped(
+        paths,
+        None,
+        WORKFLOWS_MIN_OCCURRENCES,
+        WORKFLOWS_MAX_RESULTS,
+        scoped,
+    )
+    .map_err(|e| format!("failed to mine recurring workflows: {e}"))?;
+    let report_val = serde_json::to_value(&report)
+        .map_err(|e| format!("failed to encode workflow mining report: {e}"))?;
+    let payload = json!({
+        "uri": uri,
+        "min_occurrences": WORKFLOWS_MIN_OCCURRENCES,
+        "max_results": WORKFLOWS_MAX_RESULTS,
+        "report": report_val
+    });
+    json_resource(uri, payload)
+}
+
+fn read_brain_gaps(
+    paths: &StorePaths,
+    uri: &str,
+    allowed_scopes: Option<&[String]>,
+) -> std::result::Result<Value, String> {
+    let effective_scopes = crate::brain::tokens::narrow_scopes(None, allowed_scopes)
+        .map_err(|e| format!("failed to validate knowledge gap scopes: {e}"))?;
+    let scoped = effective_scopes.as_deref();
+    let report = crate::brain::workflows::detect_knowledge_gaps_scoped(
+        paths,
+        None,
+        KNOWLEDGE_GAPS_MAX_RESULTS,
+        scoped,
+    )
+    .map_err(|e| format!("failed to detect knowledge gaps: {e}"))?;
+    let report_val = serde_json::to_value(&report)
+        .map_err(|e| format!("failed to encode knowledge gap report: {e}"))?;
+    let payload = json!({
+        "uri": uri,
+        "max_gaps": KNOWLEDGE_GAPS_MAX_RESULTS,
+        "report": report_val
     });
     json_resource(uri, payload)
 }
@@ -1783,7 +1852,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 25);
+        assert_eq!(resources.len(), 27);
 
         let expected_static = [
             ("panyaforge://brain/overview", MIME_JSON),
@@ -1810,6 +1879,8 @@ mod tests {
             ("panyaforge://brain/budget/profiles", MIME_JSON),
             ("panyaforge://brain/code/hotspots", MIME_JSON),
             ("panyaforge://brain/guardrails/rules", MIME_JSON),
+            ("panyaforge://brain/workflows", MIME_JSON),
+            ("panyaforge://brain/gaps", MIME_JSON),
             ("panyaforge://corpus/catalog", MIME_JSON),
         ];
         for (uri, mime) in expected_static {
@@ -2221,6 +2292,25 @@ mod tests {
             .expect("rules must be array");
         assert_eq!(guardrail_rules.len(), 1);
         assert_eq!(guardrail_rules[0]["title"], "Hybrid RAG default");
+
+        // 26. brain/workflows
+        let workflows_res = read_resource(&paths, "panyaforge://brain/workflows").unwrap();
+        let workflows_json =
+            parse_json_content(&workflows_res, "panyaforge://brain/workflows");
+        assert_eq!(workflows_json["uri"], "panyaforge://brain/workflows");
+        assert_eq!(
+            workflows_json["min_occurrences"],
+            WORKFLOWS_MIN_OCCURRENCES
+        );
+        assert_eq!(workflows_json["max_results"], WORKFLOWS_MAX_RESULTS);
+        assert!(workflows_json["report"].is_object());
+
+        // 27. brain/gaps
+        let gaps_res = read_resource(&paths, "panyaforge://brain/gaps").unwrap();
+        let gaps_json = parse_json_content(&gaps_res, "panyaforge://brain/gaps");
+        assert_eq!(gaps_json["uri"], "panyaforge://brain/gaps");
+        assert_eq!(gaps_json["max_gaps"], KNOWLEDGE_GAPS_MAX_RESULTS);
+        assert!(gaps_json["report"].is_object());
     }
 
     #[test]
@@ -2555,6 +2645,23 @@ mod tests {
         );
         assert_eq!(guardrail_rules["rules_count"], 0);
         assert!(guardrail_rules["rules"].as_array().unwrap().is_empty());
+
+        let workflows = parse_json_content(
+            &read_resource(&paths, "panyaforge://brain/workflows").unwrap(),
+            "panyaforge://brain/workflows",
+        );
+        assert_eq!(workflows["uri"], "panyaforge://brain/workflows");
+        assert_eq!(workflows["min_occurrences"], WORKFLOWS_MIN_OCCURRENCES);
+        assert_eq!(workflows["max_results"], WORKFLOWS_MAX_RESULTS);
+        assert!(workflows["report"].is_object());
+
+        let gaps = parse_json_content(
+            &read_resource(&paths, "panyaforge://brain/gaps").unwrap(),
+            "panyaforge://brain/gaps",
+        );
+        assert_eq!(gaps["uri"], "panyaforge://brain/gaps");
+        assert_eq!(gaps["max_gaps"], KNOWLEDGE_GAPS_MAX_RESULTS);
+        assert!(gaps["report"].is_object());
 
         let catalog = parse_json_content(
             &read_resource(&paths, "panyaforge://corpus/catalog").unwrap(),
@@ -3843,6 +3950,47 @@ mod tests {
         assert_eq!(guardrails_guest["rules"][0]["namespace"], "work");
         assert_eq!(guardrails_guest["rules"][0]["title"], "Work Standing Rule");
 
+        // Scoped Recurring Workflows: Master & guest ("work") allowed, guest isolated from "secret"
+        let workflows_master = parse_json_content(
+            &read_resource_scoped(
+                &paths,
+                "panyaforge://brain/workflows",
+                &AuthContext::Master,
+            )
+            .unwrap(),
+            "panyaforge://brain/workflows",
+        );
+        assert_eq!(workflows_master["uri"], "panyaforge://brain/workflows");
+        assert!(workflows_master["report"].is_object());
+
+        let workflows_guest_res =
+            read_resource_scoped(&paths, "panyaforge://brain/workflows", &guest_work).unwrap();
+        let workflows_guest_text = workflows_guest_res["contents"][0]["text"].as_str().unwrap();
+        assert!(!workflows_guest_text.contains("SECRET_ALPHA_999"));
+        assert!(!workflows_guest_text.contains("Secret Standing Rule"));
+        let workflows_guest =
+            parse_json_content(&workflows_guest_res, "panyaforge://brain/workflows");
+        assert_eq!(workflows_guest["uri"], "panyaforge://brain/workflows");
+        assert!(workflows_guest["report"].is_object());
+
+        // Scoped Knowledge Gaps: Master & guest ("work") allowed, guest isolated from "secret"
+        let gaps_master = parse_json_content(
+            &read_resource_scoped(&paths, "panyaforge://brain/gaps", &AuthContext::Master)
+                .unwrap(),
+            "panyaforge://brain/gaps",
+        );
+        assert_eq!(gaps_master["uri"], "panyaforge://brain/gaps");
+        assert!(gaps_master["report"].is_object());
+
+        let gaps_guest_res =
+            read_resource_scoped(&paths, "panyaforge://brain/gaps", &guest_work).unwrap();
+        let gaps_guest_text = gaps_guest_res["contents"][0]["text"].as_str().unwrap();
+        assert!(!gaps_guest_text.contains("SECRET_ALPHA_999"));
+        assert!(!gaps_guest_text.contains("Secret Standing Rule"));
+        let gaps_guest = parse_json_content(&gaps_guest_res, "panyaforge://brain/gaps");
+        assert_eq!(gaps_guest["uri"], "panyaforge://brain/gaps");
+        assert!(gaps_guest["report"].is_object());
+
         // 3. Scoped dynamic resources for guest ("work")
         let ns_ok = parse_json_content(
             &read_resource_scoped(&paths, "panyaforge://brain/memories/work", &guest_work).unwrap(),
@@ -3982,6 +4130,16 @@ mod tests {
         );
         assert!(
             read_resource_scoped(&paths, "panyaforge://brain/guardrails/rules", &guest_empty)
+                .unwrap_err()
+                .contains("forbidden")
+        );
+        assert!(
+            read_resource_scoped(&paths, "panyaforge://brain/workflows", &guest_empty)
+                .unwrap_err()
+                .contains("forbidden")
+        );
+        assert!(
+            read_resource_scoped(&paths, "panyaforge://brain/gaps", &guest_empty)
                 .unwrap_err()
                 .contains("forbidden")
         );
@@ -5005,7 +5163,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 25);
+        assert_eq!(resources.len(), 27);
         let entry = resources
             .iter()
             .find(|r| r["uri"] == uri)
@@ -5076,7 +5234,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 25);
+        assert_eq!(resources.len(), 27);
         let entry = resources
             .iter()
             .find(|r| r["uri"] == uri)
@@ -5193,7 +5351,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 25);
+        assert_eq!(resources.len(), 27);
         let entry = resources
             .iter()
             .find(|r| r["uri"] == uri)
@@ -5372,7 +5530,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 25);
+        assert_eq!(resources.len(), 27);
         let entry = resources
             .iter()
             .find(|r| r["uri"] == uri)
@@ -5597,5 +5755,194 @@ mod tests {
         };
         let blank_err = read_resource_scoped(&paths, uri, &guest_blank).unwrap_err();
         assert!(blank_err.contains("forbidden"), "unexpected err: {blank_err}");
+    }
+
+    #[test]
+    fn test_read_phase35_workflows_and_gaps_resources() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let workflows_uri = "panyaforge://brain/workflows";
+        let gaps_uri = "panyaforge://brain/gaps";
+
+        // 1. Static resource catalog metadata (27 static resources)
+        let list = resources_list();
+        let resources = list["resources"]
+            .as_array()
+            .expect("resources must be an array");
+        assert_eq!(resources.len(), 27);
+
+        let wf_entry = resources
+            .iter()
+            .find(|r| r["uri"] == workflows_uri)
+            .expect("missing workflows static resource");
+        assert_eq!(
+            wf_entry["name"],
+            "Mined Recurring Workflows & Error-Fix Patterns"
+        );
+        assert!(!wf_entry["description"].as_str().unwrap_or_default().is_empty());
+        assert_eq!(wf_entry["mimeType"], MIME_JSON);
+
+        let gaps_entry = resources
+            .iter()
+            .find(|r| r["uri"] == gaps_uri)
+            .expect("missing gaps static resource");
+        assert_eq!(
+            gaps_entry["name"],
+            "Cross-Session Knowledge Gaps & Missing Docs"
+        );
+        assert!(!gaps_entry["description"].as_str().unwrap_or_default().is_empty());
+        assert_eq!(gaps_entry["mimeType"], MIME_JSON);
+
+        // 2. Empty store returns valid JSON envelopes for local & master access
+        for (uri, auth) in [
+            (workflows_uri, &AuthContext::LocalOpen),
+            (workflows_uri, &AuthContext::Master),
+            (gaps_uri, &AuthContext::LocalOpen),
+            (gaps_uri, &AuthContext::Master),
+        ] {
+            let res = read_resource_scoped(&paths, uri, auth).unwrap();
+            let json_val = parse_json_content(&res, uri);
+            assert_eq!(json_val["uri"], uri);
+            assert!(json_val["report"].is_object());
+        }
+
+        // 3. Seed recurring workflow/bug-fix memories & gap signals across "work" and "secret"
+        for idx in 0..3 {
+            brain::remember(
+                &paths,
+                RememberRequest {
+                    content: format!(
+                        "WORK_WORKFLOW_STEP #{idx}: run cargo test --workspace then cargo clippy --all-targets -- -D warnings to fix borrow error E0502."
+                    ),
+                    title: Some(format!("Work Rust Verification Run {idx}")),
+                    kind: Some(MemoryKind::BugFix),
+                    namespace: Some("work".to_string()),
+                    tags: vec!["rust".to_string(), "workflow".to_string()],
+                    source_agent: Some("claude-code".to_string()),
+                    pinned: idx == 0,
+                    ..RememberRequest::default()
+                },
+            )
+            .unwrap();
+
+            brain::remember(
+                &paths,
+                RememberRequest {
+                    content: format!(
+                        "SECRET_WORKFLOW_999 #{idx}: rotate private HSM root key after SECRET_GAP_999 audit failure."
+                    ),
+                    title: Some(format!("Secret HSM Workflow {idx}")),
+                    kind: Some(MemoryKind::BugFix),
+                    namespace: Some("secret".to_string()),
+                    tags: vec!["security".to_string(), "secret".to_string()],
+                    source_agent: Some("codex".to_string()),
+                    pinned: idx == 0,
+                    ..RememberRequest::default()
+                },
+            )
+            .unwrap();
+        }
+
+        // Write an unredacted MemoryItem directly to disk to verify read-time secret redaction
+        let openai_key = concat!("sk-", "projWorkflowSecretKey1234567890abcdef");
+        let leaked_item = MemoryItem {
+            id: "mem-wf-secret-1".to_string(),
+            content: format!(
+                "WORK_WORKFLOW_STEP leaked token {openai_key} during deploy troubleshooting? Needs docs."
+            ),
+            title: "Leaked Workflow Note".to_string(),
+            kind: MemoryKind::Procedural,
+            namespace: "work".to_string(),
+            tags: vec!["workflow".to_string(), "gap".to_string()],
+            source_agent: "test".to_string(),
+            source_ref: None,
+            importance: 0.9,
+            pinned: true,
+            created_at: "2026-12-26T02:00:00Z".to_string(),
+            updated_at: "2026-12-26T02:00:00Z".to_string(),
+            last_accessed_at: None,
+            access_count: 0,
+            expires_at: None,
+            supersedes: None,
+            content_hash: "hash-wf-sec-1".to_string(),
+            metadata: BTreeMap::new(),
+        };
+        let mut raw_jsonl =
+            std::fs::read_to_string(brain::memory::memories_file(&paths)).unwrap_or_default();
+        raw_jsonl.push_str(&serde_json::to_string(&leaked_item).unwrap());
+        raw_jsonl.push('\n');
+        atomic_write(&brain::memory::memories_file(&paths), raw_jsonl.as_bytes()).unwrap();
+
+        // 4. Local & master reads succeed and redact secrets
+        for uri in [workflows_uri, gaps_uri] {
+            let local_res = read_resource(&paths, uri).unwrap();
+            let local_text = local_res["contents"][0]["text"].as_str().unwrap();
+            assert!(!local_text.contains(openai_key));
+            let local_json = parse_json_content(&local_res, uri);
+            assert_eq!(local_json["uri"], uri);
+            assert!(local_json["report"].is_object());
+
+            let master_res = read_resource_scoped(&paths, uri, &AuthContext::Master).unwrap();
+            let master_text = master_res["contents"][0]["text"].as_str().unwrap();
+            assert!(!master_text.contains(openai_key));
+            let master_json = parse_json_content(&master_res, uri);
+            assert_eq!(master_json["uri"], uri);
+            assert!(master_json["report"].is_object());
+        }
+
+        // 5. Scoped guest ("work" and case-insensitive "WORK") never leaks "secret" data or secrets
+        let guest_work = AuthContext::Guest {
+            token_id: "tok-p35-work".to_string(),
+            label: "work-only".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_upper = AuthContext::Guest {
+            token_id: "tok-p35-work-upper".to_string(),
+            label: "work-upper".to_string(),
+            scopes: vec!["WORK".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        for uri in [workflows_uri, gaps_uri] {
+            for guest in [&guest_work, &guest_upper] {
+                let res = read_resource_scoped(&paths, uri, guest).unwrap();
+                let text = res["contents"][0]["text"].as_str().unwrap();
+                assert!(!text.contains(openai_key));
+                assert!(!text.contains("SECRET_WORKFLOW_999"));
+                assert!(!text.contains("SECRET_GAP_999"));
+                assert!(!text.contains("Secret HSM Workflow"));
+                let json_val = parse_json_content(&res, uri);
+                assert_eq!(json_val["uri"], uri);
+                assert!(json_val["report"].is_object());
+            }
+        }
+
+        // 6. Empty-scope and blank-scope guest tokens fail closed
+        let guest_empty = AuthContext::Guest {
+            token_id: "tok-p35-empty".to_string(),
+            label: "empty".to_string(),
+            scopes: Vec::new(),
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_blank = AuthContext::Guest {
+            token_id: "tok-p35-blank".to_string(),
+            label: "blank".to_string(),
+            scopes: vec!["   ".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        for uri in [workflows_uri, gaps_uri] {
+            let empty_err = read_resource_scoped(&paths, uri, &guest_empty).unwrap_err();
+            assert!(
+                empty_err.contains("forbidden"),
+                "expected forbidden for empty scopes on {uri}, got: {empty_err}"
+            );
+            let blank_err = read_resource_scoped(&paths, uri, &guest_blank).unwrap_err();
+            assert!(
+                blank_err.contains("forbidden"),
+                "expected forbidden for blank scopes on {uri}, got: {blank_err}"
+            );
+        }
     }
 }
