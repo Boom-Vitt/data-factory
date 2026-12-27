@@ -543,12 +543,12 @@ fn e2e_mcp_stdio_full_spec_60_tools_27_resources_19_prompts() {
         );
     }
 
-    // 2. Verify tools/list advertises exactly 60 unique, schema-valid tools.
+    // 2. Verify tools/list advertises exactly 61 unique, schema-valid tools.
     let tools_res = rpc_ok(&paths, &mut opened_once, alloc_id(), "tools/list", json!({}));
     let tools = tools_res["tools"]
         .as_array()
         .expect("tools/list must return tools array");
-    assert_eq!(tools.len(), 60, "expected exactly 60 MCP tools");
+    assert_eq!(tools.len(), 61, "expected exactly 61 MCP tools");
 
     let mut tool_names = HashSet::with_capacity(tools.len());
     let mut watch_sync_uses_singular_path = false;
@@ -629,7 +629,7 @@ fn e2e_mcp_stdio_full_spec_60_tools_27_resources_19_prompts() {
         );
     }
 
-    // 3. Verify resources/list (27 static) and resources/templates/list (5 dynamic).
+    // 3. Verify resources/list (28 static) and resources/templates/list (5 dynamic).
     let res_list = rpc_ok(
         &paths,
         &mut opened_once,
@@ -642,8 +642,8 @@ fn e2e_mcp_stdio_full_spec_60_tools_27_resources_19_prompts() {
         .expect("resources/list must return resources array");
     assert_eq!(
         static_resources.len(),
-        27,
-        "expected exactly 27 static MCP resources"
+        28,
+        "expected exactly 28 static MCP resources"
     );
     let static_uris: Vec<&str> = static_resources
         .iter()
@@ -652,7 +652,7 @@ fn e2e_mcp_stdio_full_spec_60_tools_27_resources_19_prompts() {
     let static_uri_set: HashSet<&str> = static_uris.iter().copied().collect();
     assert_eq!(
         static_uri_set.len(),
-        27,
+        28,
         "static resource URIs must be unique"
     );
     for required_resource in [

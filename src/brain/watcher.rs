@@ -258,6 +258,14 @@ pub fn sync_watched_paths_once(paths: &StorePaths, cfg: &WatchConfig) -> Result<
             &delta_ingest.changed_doc_ids,
             &delta_ingest.removed_doc_ids,
         )?;
+        // Best-effort incremental HippoRAG dual-graph patch when an index already exists.
+        if crate::graphrag::hippo::hippo_dual_graph_path(paths).exists() {
+            let _ = crate::graphrag::hippo::patch_hippo_dual_graph_for_docs(
+                paths,
+                &delta_ingest.changed_doc_ids,
+                &delta_ingest.removed_doc_ids,
+            );
+        }
         match crate::graphrag::graph::load_graph(paths)? {
             Some(snapshot) => (snapshot.entities.len(), snapshot.edges.len()),
             None => (0, 0),

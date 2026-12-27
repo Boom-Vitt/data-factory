@@ -894,6 +894,18 @@ pub enum GraphCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Build or inspect PanyaForge's Bipartite Phrase+Passage+Synonymy Dual-Graph (HippoRAG v2/v3-grade)
+    HippoBuild {
+        /// Inspect stats in memory without writing hippo_dual_graph.json
+        #[arg(long)]
+        dry_run: bool,
+        /// Optional namespace scope filter for inspection
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Output JSON instead of human-readable summary
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -3940,6 +3952,56 @@ pub fn run_graph_command(paths: &StorePaths, cmd: GraphCommand) -> Result<()> {
                 let value = serde_json::to_value(decision)?;
                 print_value_summary(&value);
             }
+            Ok(())
+        }
+        GraphCommand::HippoBuild {
+            dry_run,
+            namespace,
+            json,
+        } => {
+            let scoped_namespaces: Option<Vec<String>> = namespace
+                .as_deref()
+                .map(|raw| {
+                    raw.split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned)
+                        .collect::<Vec<_>>()
+                })
+                .filter(|list| !list.is_empty());
+            let persisted = !dry_run && namespace.is_none();
+            let stats = if let Some(scopes) = scoped_namespaces.as_deref() {
+                crate::graphrag::hippo::hippo_dual_graph_stats_scoped(paths, Some(scopes))?
+            } else if dry_run || namespace.is_some() {
+                crate::graphrag::hippo::load_or_build_hippo_dual_graph_with_persist(paths, false)?
+                    .stats
+            } else {
+                crate::graphrag::hippo::build_and_save_hippo_dual_graph(paths)?.stats
+            };
+            if json {
+                return print_json(&stats);
+            }
+            let mode = if persisted {
+                "built & saved"
+            } else if scoped_namespaces.is_some() {
+                "inspected (scoped, no disk write)"
+            } else {
+                "inspected (dry-run, no disk write)"
+            };
+            let top_hub = match (&stats.max_hub_phrase, stats.max_hub_degree) {
+                (Some(phrase), deg) if deg > 0 => format!("{phrase} (deg={deg})"),
+                _ => "none".to_string(),
+            };
+            println!(
+                "HippoRAG Dual-Graph {mode} in {} ms: {} phrases, {} passages, {} triples, {} synonym edges, {} containment edges, avg_degree={:.2}, top_hub={top_hub}",
+                stats.elapsed_ms,
+                stats.phrase_count,
+                stats.passage_count,
+                stats.triple_count,
+                stats.synonym_edge_count,
+                stats.containment_edge_count,
+                stats.avg_node_degree,
+            );
             Ok(())
         }
     }
