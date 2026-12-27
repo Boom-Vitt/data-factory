@@ -1,7 +1,8 @@
 /* PanyaForge Studio — Beyond-Paper Architecture Controls:
  * Bi-Temporal Time-Travel, Multi-Agent Blackboard & File Watcher,
  * Sleep Consolidation & Procedural Skills, Agentic Multi-Hop & RAPTOR,
- * Code Impact Blast-Radius & Decision Lineage, and 6-Architecture Benchmark & Flywheel.
+ * Code Impact Blast-Radius & Decision Lineage, 8-Architecture Neuro-Hippocampal
+ * Benchmark Arena & Flywheel, and Neuro-Hippocampal v5 Workbench.
  */
 (function (global) {
   'use strict';
@@ -43,6 +44,12 @@
     flywheelReport: null,
     flywheelLedger: null,
     benchmarkMode: null, // 'benchmark' | 'flywheel-run' | 'flywheel-ledger'
+    hippoWave2Resp: null,
+    hippoConductanceResp: null,
+    hippoPredictResp: null,
+    hippoPlasticityResp: null,
+    hippoProspectiveResp: null,
+    hippoMode: null, // 'wave2' | 'conductance' | 'predict-links' | 'plasticity' | 'prospective'
   };
 
   // --- Shared Safe Helpers --------------------------------------------------
@@ -428,14 +435,19 @@
       return;
     }
 
-    const s = state.summary;
-    if (!s || typeof s !== 'object') {
+    const rawSummary = state.summary;
+    if (!rawSummary || typeof rawSummary !== 'object') {
       bar.innerHTML =
         '<div class="token-meta-row"><span>' +
         esc(tr('Loading Beyond-Paper summary…', 'กำลังโหลดสรุประบบ Beyond-Paper…')) +
         '</span></div>';
       return;
     }
+
+    const s =
+      rawSummary.summary && typeof rawSummary.summary === 'object'
+        ? rawSummary.summary
+        : rawSummary;
 
     const activeFacts = pickNumber(s, [
       'bitemporal.active_facts',
@@ -450,6 +462,7 @@
       'contradictions',
     ]);
     const bbActive = pickNumber(s, [
+      'blackboard_open',
       'blackboard.active_entries',
       'blackboard.active',
       'blackboard.count',
@@ -465,6 +478,8 @@
       'mined_skills_count',
     ]);
     const raptorNodes = pickNumber(s, [
+      'raptor_stats.total_nodes',
+      'raptor_stats.nodes',
       'raptor.nodes',
       'raptor.total_nodes',
       'raptor_nodes',
@@ -482,6 +497,7 @@
       'decisions_count',
     ]);
     const benchScore = pickNumber(s, [
+      'latest_benchmark.panyaforge_overall',
       'benchmark.panyaforge_score',
       'benchmark.overall_score',
       'benchmark.top_score',
@@ -494,7 +510,17 @@
       'flywheel_cycles',
       'flywheel_count',
     ]);
-    const winner = pickString(s, ['benchmark.winner', 'benchmark_winner', 'winner']);
+    const winner = pickString(s, [
+      'latest_benchmark.winner',
+      'benchmark.winner',
+      'benchmark_winner',
+      'winner',
+    ]);
+    const hippoV5 =
+      (s && s.hippo_v5 && typeof s.hippo_v5 === 'object' ? s.hippo_v5 : null) ||
+      (rawSummary && rawSummary.hippo_v5 && typeof rawSummary.hippo_v5 === 'object'
+        ? rawSummary.hippo_v5
+        : null);
 
     const pills = [];
     const addPill = (label, value, highlight) => {
@@ -534,6 +560,37 @@
     }
     if (flywheelCycles !== null) {
       addPill(tr('Flywheel', 'ฟลายวีล'), fmtInt(flywheelCycles) + ' ' + tr('cycles', 'รอบ'), flywheelCycles > 0);
+    }
+    if (hippoV5) {
+      const trackedEdges = pickNumber(hippoV5, [
+        'tracked_synaptic_edges',
+        'total_tracked_edges',
+        'synaptic_edges',
+        'tracked_edges',
+        'plasticity.total_tracked_edges',
+        'plasticity.tracked_edges',
+      ]);
+      const wave2Ready =
+        typeof hippoV5.wave2_ready === 'boolean'
+          ? hippoV5.wave2_ready
+          : typeof hippoV5.wave2_enabled === 'boolean'
+            ? hippoV5.wave2_enabled
+            : typeof hippoV5.prospective_ready === 'boolean'
+              ? hippoV5.prospective_ready
+              : typeof hippoV5.ready === 'boolean'
+                ? hippoV5.ready
+                : true;
+      const wave2StatusText = pickString(hippoV5, ['wave2_status', 'status']);
+      const readyLabel = wave2StatusText
+        ? wave2StatusText
+        : wave2Ready
+          ? tr('Wave-2 Ready', 'Wave-2 พร้อมใช้')
+          : tr('Wave-2 Standby', 'Wave-2 รอข้อมูล');
+      const hippoSummaryVal =
+        (trackedEdges !== null
+          ? fmtInt(safeNum(trackedEdges, 0)) + ' ' + tr('synaptic edges', 'ขอบไซแนปส์') + ' · '
+          : '') + readyLabel;
+      addPill(tr('Hippo v5', 'ฮิปโป v5'), hippoSummaryVal, wave2Ready || safeNum(trackedEdges, 0) > 0);
     }
     if (benchScore !== null) {
       addPill(
@@ -3101,21 +3158,28 @@
     );
   }
 
-  // --- Panel 6: 6-Architecture Benchmark SVG Chart & Flywheel ---------------
+  // --- Panel 6: 8-Architecture Neuro-Hippocampal Benchmark Arena & Flywheel --
 
   function renderBenchmarkChart() {
     const host = byId('bp-benchmark-chart');
     if (!host) return;
 
+    const chartTitle = tr(
+      '8-Architecture Neuro-Hippocampal Benchmark Arena',
+      'สนามประลองเบนช์มาร์ก 8 สถาปัตยกรรม (เทียบ HippoRAG v1/v2/v3)'
+    );
+
     const report = state.benchmarkReport;
     const archs = report && Array.isArray(report.architectures) ? report.architectures.slice() : [];
     if (!report || archs.length === 0) {
       host.innerHTML =
-        '<div class="gov-item"><div class="token-meta-row"><span>' +
+        '<div class="gov-item"><div class="gov-item-head"><strong>' +
+        esc(chartTitle) +
+        '</strong></div><div class="token-meta-row"><span>' +
         esc(
           tr(
-            'No benchmark report loaded yet. Click "Run Benchmark" or "Load Latest" to compare all 6 architectures.',
-            'ยังไม่มีรายงานเบนช์มาร์ก กด "รันเบนช์มาร์ก" หรือ "โหลดล่าสุด" เพื่อเปรียบเทียบทั้ง 6 สถาปัตยกรรม'
+            'No benchmark report loaded yet. Click "Run Benchmark" or "Load Latest" to compare all 8 architectures across 7 categories (vs HippoRAG v1/v2/v3*).',
+            'ยังไม่มีรายงานเบนช์มาร์ก กด "รันเบนช์มาร์ก" หรือ "โหลดล่าสุด" เพื่อเปรียบเทียบทั้ง 8 สถาปัตยกรรมใน 7 หมวดหมู่ (เทียบ HippoRAG v1/v2/v3*)'
           )
         ) +
         '</span></div></div>';
@@ -3124,57 +3188,62 @@
 
     archs.sort((a, b) => safeNum(b && b.overall_score, 0) - safeNum(a && a.overall_score, 0));
 
-    const width = safeNum(680, 680);
+    const width = safeNum(740, 740);
     const padX = safeNum(16, 16);
-    const labelWidth = safeNum(176, 176);
+    const labelWidth = safeNum(214, 214);
     const valueWidth = safeNum(116, 116);
-    const barTrackX = safeNum(padX + labelWidth, 192);
-    const barTrackW = Math.max(40, safeNum(width - barTrackX - valueWidth - padX, 356));
-    const headerH = safeNum(54, 54);
-    const rowH = safeNum(38, 38);
+    const barTrackX = safeNum(padX + labelWidth, 230);
+    const barTrackW = Math.max(40, safeNum(width - barTrackX - valueWidth - padX, 378));
+    const headerH = safeNum(70, 70);
+    const rowH = safeNum(36, 36);
     const footerH = safeNum(30, 30);
-    const height = safeNum(headerH + archs.length * rowH + footerH, 120);
+    const height = safeNum(headerH + archs.length * rowH + footerH, 140);
 
     const vsBm25 = fmtSignedPct(report.panyaforge_vs_bm25_gain);
     const vsHybrid = fmtSignedPct(report.panyaforge_vs_hybrid_gain);
     const vsGraph = fmtSignedPct(report.panyaforge_vs_graphrag_gain);
+    const vsHippoV2 = fmtSignedPct(report.panyaforge_vs_hipporag_v2_gain);
+    const vsHippoV3 = fmtSignedPct(report.panyaforge_vs_hipporag_v3_gain);
 
-    const chartTitle = tr(
-      '6-Architecture Overall Score Benchmark',
-      'เบนช์มาร์กคะแนนรวม 6 สถาปัตยกรรม'
-    );
-    const subtitle =
+    const subtitleRow1 =
       'vs BM25: ' +
       vsBm25 +
       '  |  vs Hybrid RRF: ' +
       vsHybrid +
       '  |  vs GraphRAG: ' +
       vsGraph;
+    const subtitleRow2 =
+      'vs HippoRAG v2: ' + vsHippoV2 + '  |  vs HippoRAG v3*: ' + vsHippoV3;
 
     let rowsSvg = '';
     for (let i = 0; i < archs.length; i += 1) {
       const a = archs[i] && typeof archs[i] === 'object' ? archs[i] : {};
       const archKey = String(a.architecture || '');
       const isFullStack = archKey === 'panyaforge_full_stack';
+      const isHippoV2V3 = archKey === 'hipporag_v2' || archKey === 'hipporag_v3_predicted';
       const score = Math.max(0, Math.min(1, safeNum(a.overall_score, 0)));
       const barW = safeNum(Math.max(4, Math.round(score * barTrackW)), 4);
       const y = safeNum(headerH + i * rowH, headerH);
-      const barY = safeNum(y + 7, 0);
+      const barY = safeNum(y + 6, 0);
       const barH = safeNum(22, 22);
-      const textY = safeNum(y + 22, 0);
+      const textY = safeNum(y + 21, 0);
       const scoreX = safeNum(barTrackX + barTrackW + 10, 0);
       const label = (isFullStack ? '★ ' : '') + (a.label || archKey || 'arch');
       const scoreLabel = fmtNum(score, 3) + ' (' + fmtPct(score, 1) + ')';
 
       const fillRef = isFullStack
         ? 'url(#bp-grad-gold-emerald)'
-        : i === 1
+        : isHippoV2V3
           ? 'url(#bp-grad-cyan)'
           : 'url(#bp-grad-slate)';
-      const strokeAttr = isFullStack ? ' stroke="#f59e0b" stroke-width="1.25"' : '';
-      const labelColor = isFullStack ? '#f59e0b' : 'currentColor';
-      const labelWeight = isFullStack ? '700' : '500';
-      const scoreColor = isFullStack ? '#10b981' : 'currentColor';
+      const strokeAttr = isFullStack
+        ? ' stroke="#f59e0b" stroke-width="1.25"'
+        : isHippoV2V3
+          ? ' stroke="#818cf8" stroke-width="0.9"'
+          : '';
+      const labelColor = isFullStack ? '#f59e0b' : isHippoV2V3 ? '#38bdf8' : 'currentColor';
+      const labelWeight = isFullStack ? '700' : isHippoV2V3 ? '600' : '500';
+      const scoreColor = isFullStack ? '#10b981' : isHippoV2V3 ? '#818cf8' : 'currentColor';
 
       rowsSvg +=
         '<g>' +
@@ -3184,7 +3253,7 @@
         safeNum(textY, 0) +
         '" fill="' +
         esc(labelColor) +
-        '" font-size="12" font-weight="' +
+        '" font-size="11.5" font-weight="' +
         esc(labelWeight) +
         '" font-family="system-ui, -apple-system, sans-serif">' +
         esc(label) +
@@ -3217,7 +3286,7 @@
         safeNum(textY, 0) +
         '" fill="' +
         esc(scoreColor) +
-        '" font-size="12" font-weight="' +
+        '" font-size="11.5" font-weight="' +
         esc(isFullStack ? '700' : '600') +
         '" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">' +
         esc(scoreLabel) +
@@ -3226,7 +3295,13 @@
     }
 
     const footerY = safeNum(height - 10, 0);
+    const catCount = Array.isArray(report.category_breakdown) ? report.category_breakdown.length : 0;
     const footerText =
+      tr('Archs', 'สถาปัตยกรรม') +
+      ': ' +
+      fmtInt(archs.length) +
+      (catCount > 0 ? '  ·  ' + tr('Categories', 'หมวดหมู่') + ': ' + fmtInt(catCount) : '') +
+      '  ·  ' +
       tr('Cases', 'กรณีทดสอบ') +
       ': ' +
       fmtInt(report.total_cases) +
@@ -3241,9 +3316,9 @@
 
     host.innerHTML =
       '<svg viewBox="0 0 ' +
-      safeNum(width, 680) +
+      safeNum(width, 740) +
       ' ' +
-      safeNum(height, 120) +
+      safeNum(height, 140) +
       '" width="100%" role="img" aria-label="' +
       esc(chartTitle) +
       '" style="display:block;max-width:100%;height:auto;border-radius:10px;background:rgba(15,23,42,0.45);border:1px solid rgba(148,163,184,0.2);">' +
@@ -3254,8 +3329,9 @@
       '<stop offset="100%" stop-color="#f59e0b" />' +
       '</linearGradient>' +
       '<linearGradient id="bp-grad-cyan" x1="0%" y1="0%" x2="100%" y2="0%">' +
-      '<stop offset="0%" stop-color="#38bdf8" />' +
-      '<stop offset="100%" stop-color="#818cf8" />' +
+      '<stop offset="0%" stop-color="#06b6d4" />' +
+      '<stop offset="50%" stop-color="#38bdf8" />' +
+      '<stop offset="100%" stop-color="#8b5cf6" />' +
       '</linearGradient>' +
       '<linearGradient id="bp-grad-slate" x1="0%" y1="0%" x2="100%" y2="0%">' +
       '<stop offset="0%" stop-color="#475569" />' +
@@ -3269,8 +3345,13 @@
       '</text>' +
       '<text x="' +
       safeNum(padX, 16) +
-      '" y="40" fill="#10b981" font-size="11.5" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">' +
-      esc(subtitle) +
+      '" y="40" fill="#10b981" font-size="11" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">' +
+      esc(subtitleRow1) +
+      '</text>' +
+      '<text x="' +
+      safeNum(padX, 16) +
+      '" y="56" fill="#38bdf8" font-size="11" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">' +
+      esc(subtitleRow2) +
       '</text>' +
       rowsSvg +
       '<text x="' +
@@ -3290,7 +3371,11 @@
 
     if (state.benchmarkMode === 'benchmark' && state.benchmarkReport) {
       const r = state.benchmarkReport;
-      const archs = Array.isArray(r.architectures) ? r.architectures : [];
+      const archs = Array.isArray(r.architectures)
+        ? r.architectures
+            .slice()
+            .sort((a, b) => safeNum(b && b.overall_score, 0) - safeNum(a && a.overall_score, 0))
+        : [];
       const cats = Array.isArray(r.category_breakdown) ? r.category_breakdown : [];
 
       let html =
@@ -3304,10 +3389,16 @@
         esc('vs BM25 ' + fmtSignedPct(r.panyaforge_vs_bm25_gain)) +
         '</span>' +
         '<span class="badge-verified">' +
-        esc('vs Hybrid ' + fmtSignedPct(r.panyaforge_vs_hybrid_gain)) +
+        esc('vs Hybrid RRF ' + fmtSignedPct(r.panyaforge_vs_hybrid_gain)) +
         '</span>' +
         '<span class="badge">' +
         esc('vs GraphRAG ' + fmtSignedPct(r.panyaforge_vs_graphrag_gain)) +
+        '</span>' +
+        '<span class="badge-verified">' +
+        esc('vs HippoRAG v2 ' + fmtSignedPct(r.panyaforge_vs_hipporag_v2_gain)) +
+        '</span>' +
+        '<span class="badge-verified">' +
+        esc('vs HippoRAG v3* ' + fmtSignedPct(r.panyaforge_vs_hipporag_v3_gain)) +
         '</span></div></div></div>';
 
       if (archs.length > 0) {
@@ -3316,7 +3407,7 @@
           '<table style="width:100%;border-collapse:collapse;font-size:12px;">' +
           '<thead><tr>' +
           '<th style="text-align:left;padding:4px 6px;">' +
-          esc(tr('Architecture', 'สถาปัตยกรรม')) +
+          esc(tr('Architecture (8)', 'สถาปัตยกรรม (8)')) +
           '</th>' +
           '<th style="text-align:right;padding:4px 6px;">Overall</th>' +
           '<th style="text-align:right;padding:4px 6px;">R@5</th>' +
@@ -3327,32 +3418,39 @@
           '</tr></thead><tbody>' +
           archs
             .map((a) => {
-              const isPf = a.architecture === 'panyaforge_full_stack';
-              const rowStyle = isPf ? 'font-weight:700;' : '';
+              const row = a && typeof a === 'object' ? a : {};
+              const archKey = String(row.architecture || '');
+              const isPf = archKey === 'panyaforge_full_stack';
+              const isHippoV2V3 = archKey === 'hipporag_v2' || archKey === 'hipporag_v3_predicted';
+              const rowStyle = isPf
+                ? 'font-weight:700;'
+                : isHippoV2V3
+                  ? 'color:#38bdf8;font-weight:600;'
+                  : '';
               return (
                 '<tr style="' +
                 rowStyle +
                 '">' +
                 '<td style="padding:4px 6px;">' +
-                esc((isPf ? '★ ' : '') + (a.label || a.architecture)) +
+                esc((isPf ? '★ ' : '') + (row.label || archKey)) +
                 '</td>' +
                 '<td style="text-align:right;padding:4px 6px;">' +
-                esc(fmtNum(a.overall_score, 3)) +
+                esc(fmtNum(safeNum(row.overall_score, 0), 3)) +
                 '</td>' +
                 '<td style="text-align:right;padding:4px 6px;">' +
-                esc(fmtNum(a.recall_at_5, 3)) +
+                esc(fmtNum(safeNum(row.recall_at_5, 0), 3)) +
                 '</td>' +
                 '<td style="text-align:right;padding:4px 6px;">' +
-                esc(fmtNum(a.mrr, 3)) +
+                esc(fmtNum(safeNum(row.mrr, 0), 3)) +
                 '</td>' +
                 '<td style="text-align:right;padding:4px 6px;">' +
-                esc(fmtNum(a.multihop_accuracy, 3)) +
+                esc(fmtNum(safeNum(row.multihop_accuracy, 0), 3)) +
                 '</td>' +
                 '<td style="text-align:right;padding:4px 6px;">' +
-                esc(fmtNum(a.temporal_freshness_accuracy, 3)) +
+                esc(fmtNum(safeNum(row.temporal_freshness_accuracy, 0), 3)) +
                 '</td>' +
                 '<td style="text-align:right;padding:4px 6px;">' +
-                esc(fmtNum(a.p50_latency_ms, 1)) +
+                esc(fmtNum(safeNum(row.p50_latency_ms, 0), 1)) +
                 '</td></tr>'
               );
             })
@@ -3361,32 +3459,93 @@
       }
 
       if (cats.length > 0) {
+        const hasHippoV2 = cats.some(
+          (c) => c && typeof c.hipporag_v2 === 'number' && Number.isFinite(c.hipporag_v2)
+        );
+        const hasHippoV3 = cats.some(
+          (c) =>
+            c &&
+            typeof c.hipporag_v3_predicted === 'number' &&
+            Number.isFinite(c.hipporag_v3_predicted)
+        );
+        const hasHippoV1 = cats.some(
+          (c) => c && typeof c.hipporag_ppr === 'number' && Number.isFinite(c.hipporag_ppr)
+        );
+        const hasGraphRag = cats.some(
+          (c) =>
+            c && typeof c.graphrag_standard === 'number' && Number.isFinite(c.graphrag_standard)
+        );
+
         html +=
-          '<div class="gov-item">' +
+          '<div class="gov-item" style="overflow-x:auto;">' +
           '<div class="gov-item-head"><strong>' +
-          esc(tr('Category Breakdown (Full-Stack vs BM25 / Hybrid)', 'คะแนนแยกตามหมวดหมู่')) +
-          '</strong></div>' +
-          cats
-            .map(
-              (c) =>
-                '<div class="token-meta-row">' +
-                '<span><code>' +
-                esc(c.category) +
-                '</code> (' +
-                esc(fmtInt(c.case_count)) +
-                ')</span>' +
-                '<span class="badge-verified">' +
-                esc('PF ' + fmtNum(c.panyaforge_full_stack, 3)) +
-                '</span>' +
-                '<span class="badge">' +
-                esc('Hybrid ' + fmtNum(c.naive_hybrid_rrf, 3)) +
-                '</span>' +
-                '<span class="badge">' +
-                esc('BM25 ' + fmtNum(c.bm25_plain, 3)) +
-                '</span></div>'
+          esc(
+            tr(
+              'Category Breakdown (' + cats.length + ' Categories)',
+              'คะแนนแยกตามหมวดหมู่ (' + cats.length + ' หมวดหมู่)'
             )
+          ) +
+          '</strong></div>' +
+          '<table style="width:100%;border-collapse:collapse;font-size:12px;">' +
+          '<thead><tr>' +
+          '<th style="text-align:left;padding:4px 6px;">' +
+          esc(tr('Category', 'หมวดหมู่')) +
+          '</th>' +
+          '<th style="text-align:right;padding:4px 6px;">★ PF</th>' +
+          (hasHippoV3
+            ? '<th style="text-align:right;padding:4px 6px;color:#38bdf8;">Hippo v3*</th>'
+            : '') +
+          (hasHippoV2
+            ? '<th style="text-align:right;padding:4px 6px;color:#38bdf8;">Hippo v2</th>'
+            : '') +
+          (hasHippoV1 ? '<th style="text-align:right;padding:4px 6px;">Hippo v1</th>' : '') +
+          (hasGraphRag ? '<th style="text-align:right;padding:4px 6px;">GraphRAG</th>' : '') +
+          '<th style="text-align:right;padding:4px 6px;">Hybrid</th>' +
+          '<th style="text-align:right;padding:4px 6px;">BM25</th>' +
+          '</tr></thead><tbody>' +
+          cats
+            .map((c) => {
+              const row = c && typeof c === 'object' ? c : {};
+              return (
+                '<tr>' +
+                '<td style="padding:4px 6px;"><code>' +
+                esc(row.category || '') +
+                '</code> (' +
+                esc(fmtInt(safeNum(row.case_count, 0))) +
+                ')</td>' +
+                '<td style="text-align:right;padding:4px 6px;font-weight:700;">' +
+                esc(fmtNum(safeNum(row.panyaforge_full_stack, 0), 3)) +
+                '</td>' +
+                (hasHippoV3
+                  ? '<td style="text-align:right;padding:4px 6px;color:#38bdf8;">' +
+                    esc(fmtNum(safeNum(row.hipporag_v3_predicted, 0), 3)) +
+                    '</td>'
+                  : '') +
+                (hasHippoV2
+                  ? '<td style="text-align:right;padding:4px 6px;color:#38bdf8;">' +
+                    esc(fmtNum(safeNum(row.hipporag_v2, 0), 3)) +
+                    '</td>'
+                  : '') +
+                (hasHippoV1
+                  ? '<td style="text-align:right;padding:4px 6px;">' +
+                    esc(fmtNum(safeNum(row.hipporag_ppr, 0), 3)) +
+                    '</td>'
+                  : '') +
+                (hasGraphRag
+                  ? '<td style="text-align:right;padding:4px 6px;">' +
+                    esc(fmtNum(safeNum(row.graphrag_standard, 0), 3)) +
+                    '</td>'
+                  : '') +
+                '<td style="text-align:right;padding:4px 6px;">' +
+                esc(fmtNum(safeNum(row.naive_hybrid_rrf, 0), 3)) +
+                '</td>' +
+                '<td style="text-align:right;padding:4px 6px;">' +
+                esc(fmtNum(safeNum(row.bm25_plain, 0), 3)) +
+                '</td></tr>'
+              );
+            })
             .join('') +
-          '</div>';
+          '</tbody></table></div>';
       }
 
       out.innerHTML = html;
@@ -3499,7 +3658,13 @@
           state.benchmarkReport = (data && data.report) || data;
           state.benchmarkMode = 'benchmark';
           renderBenchmarkPanel();
-          toast(tr('6-architecture benchmark completed.', 'รันเบนช์มาร์ก 6 สถาปัตยกรรมเสร็จสมบูรณ์'), 'success');
+          toast(
+            tr(
+              '8-architecture Neuro-Hippocampal benchmark completed.',
+              'รันเบนช์มาร์ก 8 สถาปัตยกรรม (เทียบ HippoRAG v1/v2/v3) เสร็จสมบูรณ์'
+            ),
+            'success'
+          );
           loadSummary({ silent: true });
           return state.benchmarkReport;
         } catch (err) {
@@ -3603,6 +3768,824 @@
     );
   }
 
+  // --- Panel 7: Neuro-Hippocampal v5 Workbench ------------------------------
+
+  function renderHippoHitsList(hits, emptyEn, emptyTh) {
+    const list = Array.isArray(hits) ? hits : [];
+    if (list.length === 0) {
+      return (
+        '<div class="gov-item"><div class="token-meta-row"><span>' +
+        esc(tr(emptyEn, emptyTh)) +
+        '</span></div></div>'
+      );
+    }
+    return list
+      .slice(0, 12)
+      .map((item, idx) => {
+        const h = item && typeof item === 'object' ? item : {};
+        const rank = safeNum(h.rank, idx + 1);
+        const title = h.doc_title || h.doc_id || h.passage_id || ('#' + rank);
+        const score = safeNum(h.score, 0);
+        const ppr = safeNum(h.ppr_score, 0);
+        const ns = h.namespace || '';
+        const preview = h.preview || '';
+        return (
+          '<div class="gov-item">' +
+          '<div class="gov-item-head">' +
+          '<strong>' +
+          esc('#' + fmtInt(rank) + ' ' + title) +
+          '</strong>' +
+          '<div class="token-meta-row">' +
+          '<span class="badge-verified">' +
+          esc('score ' + fmtNum(score, 3)) +
+          '</span>' +
+          '<span class="badge">' +
+          esc('PPR ' + fmtNum(ppr, 3)) +
+          '</span>' +
+          (ns ? '<span class="badge">' + esc(ns) + '</span>' : '') +
+          (h.is_superseded
+            ? '<span class="badge-drift">' + esc(tr('superseded', 'ถูกแทนที่แล้ว')) + '</span>'
+            : '') +
+          '</div></div>' +
+          (preview
+            ? '<div style="margin-top:4px;font-size:12px;opacity:0.9;">' + esc(preview) + '</div>'
+            : '') +
+          renderTagList(tr('Matched Phrases', 'วลีที่ตรงกัน'), h.matched_phrases) +
+          renderTagList(tr('Matched Triples', 'ทริปเปิลที่ตรงกัน'), h.matched_triples) +
+          '</div>'
+        );
+      })
+      .join('');
+  }
+
+  function renderHippoLatentLinks(links, emptyEn, emptyTh) {
+    const list = Array.isArray(links) ? links : [];
+    if (list.length === 0) {
+      return (
+        '<div class="gov-item"><div class="token-meta-row"><span>' +
+        esc(tr(emptyEn, emptyTh)) +
+        '</span></div></div>'
+      );
+    }
+    return list
+      .slice(0, 15)
+      .map((item) => {
+        const e = item && typeof item === 'object' ? item : {};
+        const left = e.surface_a || e.phrase_a || '?';
+        const right = e.surface_b || e.phrase_b || '?';
+        return (
+          '<div class="gov-item">' +
+          '<div class="gov-item-head">' +
+          '<strong>' +
+          esc(left + ' ↔ ' + right) +
+          '</strong>' +
+          '<div class="token-meta-row">' +
+          '<span class="badge-verified">' +
+          esc('score ' + fmtNum(safeNum(e.score, 0), 3)) +
+          '</span>' +
+          '<span class="badge">' +
+          esc('AA ' + fmtNum(safeNum(e.adamic_adar, 0), 3)) +
+          '</span>' +
+          '<span class="badge">' +
+          esc('RA ' + fmtNum(safeNum(e.resource_allocation, 0), 3)) +
+          '</span>' +
+          (e.reason ? '<span class="badge">' + esc(e.reason) + '</span>' : '') +
+          '</div></div>' +
+          renderTagList(tr('Witnesses', 'พยานร่วม'), e.shared_witnesses) +
+          renderTagList(tr('Namespaces', 'เนมสเปซ'), e.namespaces) +
+          '</div>'
+        );
+      })
+      .join('');
+  }
+
+  function renderHippoV5Panel() {
+    const out = byId('bp-hippo-out');
+    if (!out) return;
+
+    if (state.hippoMode === 'wave2' && state.hippoWave2Resp) {
+      const d = (state.hippoWave2Resp && state.hippoWave2Resp.wave2) || state.hippoWave2Resp || {};
+      const bef = d.sufficiency_before && typeof d.sufficiency_before === 'object' ? d.sufficiency_before : {};
+      const aft = d.sufficiency_after && typeof d.sufficiency_after === 'object' ? d.sufficiency_after : {};
+      const trace = isThai() ? d.trace_th || d.trace_en || '' : d.trace_en || d.trace_th || '';
+      const triggered = Boolean(d.wave2_triggered);
+      const html =
+        '<div class="gov-item">' +
+        '<div class="gov-item-head">' +
+        '<strong>' +
+        esc(tr('Wave-2 Inhibitory Re-Seeded PPR', 'การค้นหา Wave-2 PPR แบบยับยั้งซ้ำ')) +
+        '</strong>' +
+        '<div class="token-meta-row">' +
+        '<span class="badge">' +
+        esc(tr('Intent', 'เจตนา') + ': ' + (d.detected_intent || 'balanced')) +
+        '</span>' +
+        '<span class="' +
+        (triggered ? 'badge-verified' : 'badge') +
+        '">' +
+        esc(
+          triggered
+            ? tr('Wave-2 Triggered', 'Wave-2 ทำงานแล้ว')
+            : tr('Wave-1 Sufficient', 'Wave-1 เพียงพอแล้ว')
+        ) +
+        '</span>' +
+        '<span class="badge">' +
+        esc(tr('Elapsed', 'เวลา') + ': ' + fmtInt(safeNum(d.elapsed_ms, 0)) + ' ms') +
+        '</span></div></div>' +
+        '<div class="token-meta-row" style="margin-top:4px;">' +
+        '<span class="badge">' +
+        esc(tr('Wave-1 Hits', 'ผลลัพธ์ Wave-1') + ': ' + fmtInt(safeNum(d.wave1_hits_count, 0))) +
+        '</span>' +
+        '<span class="badge-verified">' +
+        esc(
+          tr('Coverage', 'ความครอบคลุม') +
+            ': ' +
+            fmtPct(safeNum(bef.facet_coverage_ratio, 0), 0) +
+            ' → ' +
+            fmtPct(safeNum(aft.facet_coverage_ratio, 0), 0)
+        ) +
+        '</span>' +
+        '<span class="badge">' +
+        esc(
+          tr('Entropy', 'เอนโทรปี') +
+            ': ' +
+            fmtNum(safeNum(bef.ppr_entropy, 0), 3) +
+            ' → ' +
+            fmtNum(safeNum(aft.ppr_entropy, 0), 3)
+        ) +
+        '</span>' +
+        '<span class="badge">' +
+        esc(tr('Supernodes', 'ซูเปอร์โหนด') + ': ' + fmtInt(safeNum(d.supernodes_used, 0))) +
+        '</span>' +
+        '<span class="badge">' +
+        esc(tr('Latent Bridges', 'สะพานแฝง') + ': ' + fmtInt(safeNum(d.latent_bridges_used, 0))) +
+        '</span>' +
+        (bef.temporal_conflict_detected || aft.temporal_conflict_detected
+          ? '<span class="badge-drift">' +
+            esc(tr('Temporal Conflict', 'พบความขัดแย้งตามเวลา')) +
+            '</span>'
+          : '') +
+        '</div>' +
+        (trace
+          ? '<div style="margin-top:6px;font-size:12px;opacity:0.9;">' + esc(trace) + '</div>'
+          : '') +
+        renderTagList(tr('Wave-2 Trigger Reasons', 'เหตุผลที่เรียก Wave-2'), bef.trigger_reasons) +
+        renderTagList(tr('Newly Discovered', 'ค้นพบใหม่ใน Wave-2'), d.newly_discovered_passages) +
+        '</div>' +
+        renderHippoHitsList(
+          d.hits,
+          'No Wave-2 passages matched this query.',
+          'ไม่พบข้อความที่ตรงกับคำค้นหาใน Wave-2'
+        );
+      out.innerHTML = html;
+      return;
+    }
+
+    if (state.hippoMode === 'conductance' && state.hippoConductanceResp) {
+      const d =
+        (state.hippoConductanceResp && state.hippoConductanceResp.conductance) ||
+        state.hippoConductanceResp ||
+        {};
+      const inner = d.response && typeof d.response === 'object' ? d.response : {};
+      const prof =
+        d.conductance_profile && typeof d.conductance_profile === 'object'
+          ? d.conductance_profile
+          : {};
+      const ps =
+        d.pattern_separation && typeof d.pattern_separation === 'object'
+          ? d.pattern_separation
+          : {};
+      const hubs = Array.isArray(ps.inhibited_hubs) ? ps.inhibited_hubs : [];
+
+      const html =
+        '<div class="gov-item">' +
+        '<div class="gov-item-head">' +
+        '<strong>' +
+        esc(
+          tr(
+            'Typed Bi-Temporal Conductance + Pattern Separation',
+            'การนำสัญญาณตามชนิดความสัมพันธ์ + แยกแพตเทิร์น (Dentate Gyrus)'
+          )
+        ) +
+        '</strong>' +
+        '<div class="token-meta-row">' +
+        '<span class="badge-verified">' +
+        esc(
+          tr('Intent', 'เจตนา') +
+            ': ' +
+            (d.detected_intent || 'balanced') +
+            ' (' +
+            fmtPct(safeNum(d.intent_confidence, 0), 0) +
+            ')'
+        ) +
+        '</span>' +
+        (d.as_of ? '<span class="badge">' + esc('as_of ' + d.as_of) + '</span>' : '') +
+        '</div></div>' +
+        '<div class="token-meta-row" style="margin-top:4px;">' +
+        '<span class="badge">' +
+        esc(tr('Inhibited Hubs', 'ฮับที่ถูกยับยั้ง') + ': ' + fmtInt(hubs.length)) +
+        '</span>' +
+        '<span class="badge">' +
+        esc(
+          tr('Deduplicated', 'ตัดซ้ำ') + ': ' + fmtInt(safeNum(ps.orthogonalized_duplicates, 0))
+        ) +
+        '</span>' +
+        '<span class="badge">' +
+        esc(
+          tr('Superseded Attenuated', 'ลดน้ำหนักข้อมูลเก่า') +
+            ': ' +
+            fmtInt(safeNum(ps.superseded_edges_attenuated, 0))
+        ) +
+        '</span>' +
+        '<span class="badge">' +
+        esc(
+          tr('as_of Filtered', 'กรองตามเวลา') +
+            ': ' +
+            fmtInt(safeNum(ps.as_of_filtered_passages, 0))
+        ) +
+        '</span></div>' +
+        '<div class="token-meta-row" style="margin-top:4px;">' +
+        '<span class="badge">' +
+        esc('factual ×' + fmtNum(safeNum(prof.factual_mult, 1), 2)) +
+        '</span>' +
+        '<span class="badge">' +
+        esc('causal ×' + fmtNum(safeNum(prof.causal_mult, 1), 2)) +
+        '</span>' +
+        '<span class="badge">' +
+        esc('synonymy ×' + fmtNum(safeNum(prof.synonymy_mult, 1), 2)) +
+        '</span>' +
+        '<span class="badge">' +
+        esc('supernode ×' + fmtNum(safeNum(prof.supernode_mult, 1), 2)) +
+        '</span>' +
+        '<span class="badge">' +
+        esc('latent ×' + fmtNum(safeNum(prof.latent_bridge_mult, 1), 2)) +
+        '</span></div>' +
+        renderTagList(tr('Intent Cues', 'สัญญาณเจตนา'), d.intent_cues) +
+        renderTagList(
+          tr('Inhibited Hub Phrases', 'วลีฮับที่ถูกยับยั้ง'),
+          hubs.map(
+            (hub) =>
+              String((hub && (hub.surface || hub.phrase_id)) || '?') +
+              ' (deg=' +
+              fmtInt(safeNum(hub && hub.degree, 0)) +
+              ', ×' +
+              fmtNum(safeNum(hub && hub.conductance_factor, 1), 2) +
+              ')'
+          )
+        ) +
+        '</div>' +
+        renderHippoHitsList(
+          inner.hits,
+          'No conductance passages matched this query.',
+          'ไม่พบข้อความที่ตรงกับคำค้นหาในการนำสัญญาณ'
+        );
+      out.innerHTML = html;
+      return;
+    }
+
+    if (state.hippoMode === 'predict-links' && state.hippoPredictResp) {
+      const d =
+        (state.hippoPredictResp && state.hippoPredictResp.prediction) ||
+        state.hippoPredictResp ||
+        {};
+      const links = Array.isArray(d.predicted_links) ? d.predicted_links : [];
+      const trace = isThai() ? d.trace_th || d.trace_en || '' : d.trace_en || d.trace_th || '';
+      const html =
+        '<div class="gov-item">' +
+        '<div class="gov-item-head">' +
+        '<strong>' +
+        esc(tr('CA3 Latent Link Prediction', 'การทำนายลิงก์แฝง CA3')) +
+        '</strong>' +
+        '<div class="token-meta-row">' +
+        '<span class="badge">' +
+        esc(tr('Target', 'เป้าหมาย') + ': ' + (d.target || tr('Global Graph', 'ทั้งกราฟ'))) +
+        '</span>' +
+        '<span class="badge-verified">' +
+        esc(tr('Predicted', 'ลิงก์ที่ทำนาย') + ': ' + fmtInt(links.length)) +
+        '</span>' +
+        '<span class="badge">' +
+        esc(
+          tr('Candidates', 'คู่ที่ประเมิน') +
+            ': ' +
+            fmtInt(safeNum(d.total_candidates_evaluated, 0))
+        ) +
+        '</span>' +
+        '<span class="badge">' +
+        esc(tr('Supernodes', 'ซูเปอร์โหนด') + ': ' + fmtInt(safeNum(d.supernode_count, 0))) +
+        '</span>' +
+        '<span class="badge">' +
+        esc(fmtInt(safeNum(d.elapsed_ms, 0)) + ' ms') +
+        '</span></div></div>' +
+        (trace
+          ? '<div style="margin-top:6px;font-size:12px;opacity:0.9;">' + esc(trace) + '</div>'
+          : '') +
+        '</div>' +
+        renderHippoLatentLinks(
+          links,
+          'No latent links predicted for this scope.',
+          'ยังไม่พบลิงก์แฝงที่ทำนายได้ในขอบเขตนี้'
+        );
+      out.innerHTML = html;
+      return;
+    }
+
+    if (state.hippoMode === 'plasticity' && state.hippoPlasticityResp) {
+      const d =
+        (state.hippoPlasticityResp && state.hippoPlasticityResp.plasticity) ||
+        state.hippoPlasticityResp ||
+        {};
+      const trace = isThai() ? d.trace_th || d.trace_en || '' : d.trace_en || d.trace_th || '';
+      const topPot = Array.isArray(d.top_potentiated) ? d.top_potentiated : [];
+      const topDep = Array.isArray(d.top_depressed) ? d.top_depressed : [];
+
+      const renderEdgeSection = (title, edges, badgeCls) => {
+        if (edges.length === 0) return '';
+        return (
+          '<div class="gov-item">' +
+          '<div class="gov-item-head"><strong>' +
+          esc(title) +
+          '</strong></div>' +
+          edges
+            .slice(0, 10)
+            .map((item) => {
+              const e = item && typeof item === 'object' ? item : {};
+              return (
+                '<div class="token-meta-row" style="margin-top:4px;">' +
+                '<span><code>' +
+                esc((e.node_a || '?') + ' ↔ ' + (e.node_b || '?')) +
+                '</code></span>' +
+                '<span class="' +
+                esc(badgeCls) +
+                '">' +
+                esc('×' + fmtNum(safeNum(e.multiplier, 1), 3)) +
+                '</span>' +
+                '<span class="badge">' +
+                esc(
+                  'LTP ' +
+                    fmtInt(safeNum(e.ltp_count, 0)) +
+                    ' / LTD ' +
+                    fmtInt(safeNum(e.ltd_count, 0))
+                ) +
+                '</span>' +
+                (e.namespace ? '<span class="badge">' + esc(e.namespace) + '</span>' : '') +
+                (e.last_reason ? '<span>' + esc(e.last_reason) + '</span>' : '') +
+                '</div>'
+              );
+            })
+            .join('') +
+          '</div>'
+        );
+      };
+
+      const html =
+        '<div class="gov-item">' +
+        '<div class="gov-item-head">' +
+        '<strong>' +
+        esc(tr('Hebbian Synaptic Plasticity Stats', 'สถิติความยืดหยุ่นไซแนปส์ Hebbian')) +
+        '</strong>' +
+        '<div class="token-meta-row">' +
+        '<span class="badge-verified">' +
+        esc(
+          tr('Tracked Edges', 'ขอบที่ติดตาม') + ': ' + fmtInt(safeNum(d.total_tracked_edges, 0))
+        ) +
+        '</span>' +
+        '<span class="badge-verified">' +
+        esc('LTP ' + fmtInt(safeNum(d.potentiated_edges, 0))) +
+        '</span>' +
+        '<span class="badge-drift">' +
+        esc('LTD ' + fmtInt(safeNum(d.depressed_edges, 0))) +
+        '</span>' +
+        '<span class="badge">' +
+        esc(tr('Neutral', 'ปกติ') + ': ' + fmtInt(safeNum(d.neutral_edges, 0))) +
+        '</span></div></div>' +
+        '<div class="token-meta-row" style="margin-top:4px;">' +
+        '<span class="badge">' +
+        esc(
+          tr('Multiplier', 'ตัวคูณ') +
+            ': ' +
+            fmtNum(safeNum(d.mean_multiplier, 1), 3) +
+            'x (' +
+            fmtNum(safeNum(d.min_multiplier, 1), 2) +
+            '–' +
+            fmtNum(safeNum(d.max_multiplier, 1), 2) +
+            'x)'
+        ) +
+        '</span>' +
+        '<span class="badge">' +
+        esc(
+          tr('Events', 'เหตุการณ์') +
+            ': LTP=' +
+            fmtInt(safeNum(d.total_ltp_events, 0)) +
+            ' · LTD=' +
+            fmtInt(safeNum(d.total_ltd_events, 0)) +
+            ' · Decay=' +
+            fmtInt(safeNum(d.total_decay_runs, 0))
+        ) +
+        '</span>' +
+        (d.updated_at ? '<span class="badge">' + esc(fmtDate(d.updated_at)) + '</span>' : '') +
+        '</div>' +
+        (trace
+          ? '<div style="margin-top:6px;font-size:12px;opacity:0.9;">' + esc(trace) + '</div>'
+          : '') +
+        '</div>' +
+        renderEdgeSection(
+          tr('Top Potentiated Synapses (LTP)', 'ไซแนปส์ที่เสริมแรงสูงสุด (LTP)'),
+          topPot,
+          'badge-verified'
+        ) +
+        renderEdgeSection(
+          tr('Top Depressed Synapses (LTD)', 'ไซแนปส์ที่ลดน้ำหนักสูงสุด (LTD)'),
+          topDep,
+          'badge-drift'
+        );
+      out.innerHTML = html;
+      return;
+    }
+
+    if (state.hippoMode === 'prospective' && state.hippoProspectiveResp) {
+      const d =
+        (state.hippoProspectiveResp && state.hippoProspectiveResp.prospective) ||
+        state.hippoProspectiveResp ||
+        {};
+      const brief = isThai()
+        ? d.anticipatory_brief_th || d.anticipatory_brief_en || ''
+        : d.anticipatory_brief_en || d.anticipatory_brief_th || '';
+      const passages = Array.isArray(d.next_hop_passages) ? d.next_hop_passages : [];
+      const links = Array.isArray(d.predicted_latent_links) ? d.predicted_latent_links : [];
+      const decisions = Array.isArray(d.decision_warnings) ? d.decision_warnings : [];
+      const workflows = Array.isArray(d.workflow_and_rule_hints) ? d.workflow_and_rule_hints : [];
+      const blast = d.code_blast_hint && typeof d.code_blast_hint === 'object' ? d.code_blast_hint : null;
+
+      let html =
+        '<div class="gov-item">' +
+        '<div class="gov-item-head">' +
+        '<strong>' +
+        esc(tr('Prospective Next-Hop Context Prefetch', 'ดึงบริบทล่วงหน้าแบบคาดการณ์ (Prospective)')) +
+        '</strong>' +
+        '<div class="token-meta-row">' +
+        '<span class="badge">' +
+        esc(tr('Intent', 'เจตนา') + ': ' + (d.detected_intent || 'balanced')) +
+        '</span>' +
+        '<span class="' +
+        (d.wave2_triggered ? 'badge-verified' : 'badge') +
+        '">' +
+        esc(
+          d.wave2_triggered
+            ? tr('Wave-2 Triggered', 'Wave-2 ทำงานแล้ว')
+            : tr('Wave-1 Sufficient', 'Wave-1 เพียงพอแล้ว')
+        ) +
+        '</span>' +
+        (d.active_file
+          ? '<span class="badge">' + esc(tr('File', 'ไฟล์') + ': ' + d.active_file) + '</span>'
+          : '') +
+        '<span class="badge">' +
+        esc(fmtInt(safeNum(d.elapsed_ms, 0)) + ' ms') +
+        '</span></div></div>' +
+        '<div class="token-meta-row" style="margin-top:4px;">' +
+        '<span class="badge-verified">' +
+        esc(tr('Next-Hop Passages', 'ข้อความถัดไป') + ': ' + fmtInt(passages.length)) +
+        '</span>' +
+        '<span class="badge">' +
+        esc(tr('Latent Links', 'ลิงก์แฝง') + ': ' + fmtInt(links.length)) +
+        '</span>' +
+        '<span class="badge">' +
+        esc(tr('Decision Warnings', 'คำเตือนการตัดสินใจ') + ': ' + fmtInt(decisions.length)) +
+        '</span>' +
+        '<span class="badge">' +
+        esc(tr('Workflow Hints', 'คำแนะนำเวิร์กโฟลว์') + ': ' + fmtInt(workflows.length)) +
+        '</span></div>' +
+        (brief
+          ? '<div style="margin-top:6px;font-size:12px;opacity:0.95;">' + esc(brief) + '</div>'
+          : '') +
+        '</div>';
+
+      if (blast) {
+        html +=
+          '<div class="gov-item">' +
+          '<div class="gov-item-head">' +
+          '<strong>' +
+          esc(tr('Code Blast Hint', 'ขอบเขตผลกระทบโค้ด') + ': ' + (blast.target || '—')) +
+          '</strong>' +
+          (blast.omitted_for_scope
+            ? '<span class="badge-drift">' +
+              esc(tr('Omitted for scoped token', 'ซ่อนตามสิทธิ์ขอบเขต')) +
+              '</span>'
+            : '') +
+          '</div>' +
+          renderTagList(tr('Direct Dependents', 'ผู้พึ่งพาตรง'), blast.direct_dependents) +
+          renderTagList(tr('Transitive Dependents', 'ผู้พึ่งพาต่อเนื่อง'), blast.transitive_dependents) +
+          renderTagList(tr('Recommended Tests', 'เทสต์ที่แนะนำ'), blast.recommended_tests) +
+          '</div>';
+      }
+
+      if (decisions.length > 0) {
+        html +=
+          '<div class="gov-item">' +
+          '<div class="gov-item-head"><strong>' +
+          esc(tr('Decision Warnings', 'คำเตือนการตัดสินใจในอดีต')) +
+          '</strong></div>' +
+          decisions
+            .slice(0, 6)
+            .map((item) => {
+              const w = item && typeof item === 'object' ? item : {};
+              return (
+                '<div style="margin-top:6px;">' +
+                '<div class="token-meta-row"><strong>' +
+                esc(w.title || 'Decision') +
+                '</strong> ' +
+                statusBadgeHtml(w.status || 'active') +
+                '</div>' +
+                (w.summary ? '<div style="font-size:12px;opacity:0.9;">' + esc(w.summary) + '</div>' : '') +
+                renderTagList(tr('Rejected Alternatives', 'ทางเลือกที่ปฏิเสธ'), w.rejected_alternatives) +
+                renderTagList(tr('Related Files', 'ไฟล์ที่เกี่ยวข้อง'), w.related_files) +
+                '</div>'
+              );
+            })
+            .join('') +
+          '</div>';
+      }
+
+      if (workflows.length > 0) {
+        html +=
+          '<div class="gov-item">' +
+          '<div class="gov-item-head"><strong>' +
+          esc(tr('Workflow & Standing Rule Hints', 'คำแนะนำเวิร์กโฟลว์และกฎประจำ')) +
+          '</strong></div>' +
+          workflows
+            .slice(0, 6)
+            .map((item) => {
+              const wf = item && typeof item === 'object' ? item : {};
+              return (
+                '<div style="margin-top:6px;">' +
+                '<div class="token-meta-row"><span class="badge">' +
+                esc(wf.source_kind || 'rule') +
+                '</span><strong>' +
+                esc(wf.title || '') +
+                '</strong>' +
+                (wf.namespace ? '<span class="badge">' + esc(wf.namespace) + '</span>' : '') +
+                '</div>' +
+                (wf.detail ? '<div style="font-size:12px;opacity:0.9;">' + esc(wf.detail) + '</div>' : '') +
+                '</div>'
+              );
+            })
+            .join('') +
+          '</div>';
+      }
+
+      if (links.length > 0) {
+        html += renderHippoLatentLinks(
+          links,
+          'No latent links predicted.',
+          'ไม่พบลิงก์แฝงที่ทำนายได้'
+        );
+      }
+
+      html += renderHippoHitsList(
+        passages,
+        'No prospective next-hop passages found.',
+        'ไม่พบข้อความถัดไปที่คาดการณ์ไว้'
+      );
+
+      out.innerHTML = html;
+    }
+  }
+
+  function hippoPeerButtons() {
+    return [
+      byId('bp-hippo-wave2-btn'),
+      byId('bp-hippo-conductance-btn'),
+      byId('bp-hippo-predict-btn'),
+      byId('bp-hippo-plasticity-btn'),
+      byId('bp-hippo-prospective-btn'),
+    ];
+  }
+
+  function readHippoIntentOverride(opts) {
+    const raw =
+      opts && opts.intent_override !== undefined
+        ? String(opts.intent_override || '').trim()
+        : readInput('bp-hippo-intent-select');
+    if (!raw || raw.toLowerCase() === 'auto') return null;
+    return raw;
+  }
+
+  function readHippoAsOf(opts) {
+    const raw =
+      opts && opts.as_of !== undefined
+        ? String(opts.as_of || '').trim()
+        : readInput('bp-hippo-asof-input');
+    return raw || null;
+  }
+
+  async function runHippoWave2(opts) {
+    if (!guardLiveMode()) return null;
+    const query = (
+      opts && opts.query != null ? String(opts.query) : readInput('bp-hippo-query-input')
+    ).trim();
+    if (!query) {
+      toast(tr('Enter a Neuro-Hippocampal query first.', 'กรุณากรอกคำค้นหาสำหรับฮิปโปแคมปัส v5 ก่อน'), 'warn');
+      const el = byId('bp-hippo-query-input');
+      if (el) el.focus();
+      return null;
+    }
+    const btn = byId('bp-hippo-wave2-btn');
+    return withBusyLock(
+      'bp-hippo-wave2',
+      btn,
+      tr('Running Wave-2…', 'กำลังรัน Wave-2…'),
+      async () => {
+        try {
+          const payload = {
+            query,
+            intent_override: readHippoIntentOverride(opts),
+            as_of: readHippoAsOf(opts),
+            top_k: safeNum(opts && opts.top_k, 6),
+          };
+          const data = await apiJson('/api/graph/hippo/wave2', {
+            method: 'POST',
+            body: payload,
+          });
+          state.hippoWave2Resp = data;
+          state.hippoMode = 'wave2';
+          renderHippoV5Panel();
+          return data;
+        } catch (err) {
+          renderPanelError(
+            byId('bp-hippo-out'),
+            err,
+            tr('Wave-2 Inhibitory PPR', 'Wave-2 PPR แบบยับยั้งซ้ำ')
+          );
+          return null;
+        }
+      },
+      hippoPeerButtons()
+    );
+  }
+
+  async function runHippoConductance(opts) {
+    if (!guardLiveMode()) return null;
+    const query = (
+      opts && opts.query != null ? String(opts.query) : readInput('bp-hippo-query-input')
+    ).trim();
+    if (!query) {
+      toast(tr('Enter a query for conductance PPR first.', 'กรุณากรอกคำค้นหาสำหรับการนำสัญญาณ PPR ก่อน'), 'warn');
+      const el = byId('bp-hippo-query-input');
+      if (el) el.focus();
+      return null;
+    }
+    const btn = byId('bp-hippo-conductance-btn');
+    return withBusyLock(
+      'bp-hippo-conductance',
+      btn,
+      tr('Running Conductance…', 'กำลังคำนวณการนำสัญญาณ…'),
+      async () => {
+        try {
+          const intentOverride = readHippoIntentOverride(opts);
+          const payload = {
+            query,
+            intent_override: intentOverride,
+            intent: intentOverride,
+            as_of: readHippoAsOf(opts),
+            top_k: safeNum(opts && opts.top_k, 6),
+          };
+          const data = await apiJson('/api/graph/hippo/conductance', {
+            method: 'POST',
+            body: payload,
+          });
+          state.hippoConductanceResp = data;
+          state.hippoMode = 'conductance';
+          renderHippoV5Panel();
+          return data;
+        } catch (err) {
+          renderPanelError(
+            byId('bp-hippo-out'),
+            err,
+            tr('Typed Conductance PPR', 'การนำสัญญาณตามชนิดความสัมพันธ์')
+          );
+          return null;
+        }
+      },
+      hippoPeerButtons()
+    );
+  }
+
+  async function runHippoPredictLinks(opts) {
+    if (!guardLiveMode()) return null;
+    const targetRaw =
+      opts && opts.target !== undefined
+        ? String(opts.target || '').trim()
+        : readInput('bp-hippo-query-input') || readInput('bp-hippo-file-input');
+    const btn = byId('bp-hippo-predict-btn');
+    return withBusyLock(
+      'bp-hippo-predict',
+      btn,
+      tr('Predicting Links…', 'กำลังทำนายลิงก์แฝง…'),
+      async () => {
+        try {
+          const payload = {
+            target: targetRaw || null,
+            top_k: safeNum(opts && opts.top_k, 12),
+          };
+          const data = await apiJson('/api/graph/hippo/predict-links', {
+            method: 'POST',
+            body: payload,
+          });
+          state.hippoPredictResp = data;
+          state.hippoMode = 'predict-links';
+          renderHippoV5Panel();
+          return data;
+        } catch (err) {
+          renderPanelError(
+            byId('bp-hippo-out'),
+            err,
+            tr('CA3 Link Prediction', 'ทำนายลิงก์แฝง CA3')
+          );
+          return null;
+        }
+      },
+      hippoPeerButtons()
+    );
+  }
+
+  async function loadHippoPlasticity() {
+    if (!guardLiveMode()) return null;
+    const btn = byId('bp-hippo-plasticity-btn');
+    return withBusyLock(
+      'bp-hippo-plasticity',
+      btn,
+      tr('Loading Plasticity…', 'กำลังโหลดความยืดหยุ่นไซแนปส์…'),
+      async () => {
+        try {
+          const data = await apiJson('/api/graph/hippo/plasticity');
+          state.hippoPlasticityResp = data;
+          state.hippoMode = 'plasticity';
+          renderHippoV5Panel();
+          return data;
+        } catch (err) {
+          renderPanelError(
+            byId('bp-hippo-out'),
+            err,
+            tr('Synaptic Plasticity Stats', 'สถิติความยืดหยุ่นไซแนปส์')
+          );
+          return null;
+        }
+      },
+      hippoPeerButtons()
+    );
+  }
+
+  async function runHippoProspective(opts) {
+    if (!guardLiveMode()) return null;
+    const query = (
+      opts && opts.query != null ? String(opts.query) : readInput('bp-hippo-query-input')
+    ).trim();
+    if (!query) {
+      toast(
+        tr('Enter a query for prospective next-hop prefetch first.', 'กรุณากรอกคำค้นหาสำหรับดึงบริบทล่วงหน้าก่อน'),
+        'warn'
+      );
+      const el = byId('bp-hippo-query-input');
+      if (el) el.focus();
+      return null;
+    }
+    const activeFile = (
+      opts && opts.active_file !== undefined
+        ? String(opts.active_file || '')
+        : readInput('bp-hippo-file-input')
+    ).trim();
+    const btn = byId('bp-hippo-prospective-btn');
+    return withBusyLock(
+      'bp-hippo-prospective',
+      btn,
+      tr('Prefetching…', 'กำลังดึงบริบทล่วงหน้า…'),
+      async () => {
+        try {
+          const payload = {
+            query,
+            active_file: activeFile || null,
+            as_of: readHippoAsOf(opts),
+            top_k: safeNum(opts && opts.top_k, 6),
+          };
+          const data = await apiJson('/api/rag/prospective', {
+            method: 'POST',
+            body: payload,
+          });
+          state.hippoProspectiveResp = data;
+          state.hippoMode = 'prospective';
+          renderHippoV5Panel();
+          return data;
+        } catch (err) {
+          renderPanelError(
+            byId('bp-hippo-out'),
+            err,
+            tr('Prospective Prefetch', 'ดึงบริบทล่วงหน้าแบบคาดการณ์')
+          );
+          return null;
+        }
+      },
+      hippoPeerButtons()
+    );
+  }
+
   // --- Wiring & Lifecycle ---------------------------------------------------
 
   function bindClick(id, handler) {
@@ -3629,6 +4612,7 @@
     renderAgenticPanel();
     renderCodeImpactPanel();
     renderBenchmarkPanel();
+    renderHippoV5Panel();
   }
 
   function wireDomEvents() {
@@ -3685,6 +4669,16 @@
     bindClick('bp-bench-latest-btn', () => loadLatestBenchmark());
     bindClick('bp-flywheel-run-btn', () => runFlywheel());
     bindClick('bp-flywheel-ledger-btn', () => loadFlywheelLedger());
+
+    // Panel 7: Neuro-Hippocampal v5 Workbench
+    bindClick('bp-hippo-wave2-btn', () => runHippoWave2());
+    bindClick('bp-hippo-conductance-btn', () => runHippoConductance());
+    bindClick('bp-hippo-predict-btn', () => runHippoPredictLinks());
+    bindClick('bp-hippo-plasticity-btn', () => loadHippoPlasticity());
+    bindClick('bp-hippo-prospective-btn', () => runHippoProspective());
+    bindEnter('bp-hippo-query-input', () => runHippoWave2());
+    bindEnter('bp-hippo-file-input', () => runHippoProspective());
+    bindEnter('bp-hippo-asof-input', () => runHippoWave2());
 
     // Tab, live-mode & language listeners
     if (typeof PF.onTab === 'function') {
@@ -3795,6 +4789,11 @@
     loadLatestBenchmark,
     runFlywheel,
     loadFlywheelLedger,
+    runHippoWave2,
+    runHippoConductance,
+    runHippoPredictLinks,
+    loadHippoPlasticity,
+    runHippoProspective,
     exportSyncBundle,
     runBudgetPack,
   };

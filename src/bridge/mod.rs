@@ -2,12 +2,17 @@
 //!
 //! Bridges the local Second Brain knowledge base with the data factory and
 //! inference serving layers:
-//! - [`benchmark`]: reproducible 6-architecture Beyond-Paper benchmark harness.
+//! - [`benchmark`]: reproducible PanyaForge v5 8-Architecture Benchmark Arena
+//!   comparing baselines and HippoRAG v1/v2/Predicted v3 head-to-head against
+//!   PanyaForge v5 across 7 categories (`benchmark_v5_*` corpus, cases, runners,
+//!   and Markdown report modules).
 //! - [`datasets`]: exports Second Brain knowledge into fine-tuning datasets.
 //! - [`eval`]: generates and evaluates RAG self-evaluation cases.
 //! - [`flywheel`]: closed-loop retrieval feedback, hard-negative mining, and A/B regression gate.
-//! - [`proxy`]: augments chat completions with Second Brain context and routes
-//!   requests to validated upstream inference engines.
+//! - [`proxy`]: OpenAI-compatible RAG/GraphRAG proxy with 6 Beyond-Paper virtual
+//!   models (`panyaforge-agentic`, `panyaforge-raptor`, `panyaforge-architect`,
+//!   `panyaforge-budget`, `panyaforge-hippo`, and `panyaforge-prospective`) plus
+//!   core brain/RAG aliases, routing requests to validated upstream inference engines.
 
 pub mod benchmark;
 pub mod benchmark_v5_cases;

@@ -507,6 +507,8 @@ async fn capabilities_handler() -> Json<serde_json::Value> {
         "hippo_wave2_sufficiency": true,
         "prospective_prefetch": true,
         "benchmark_8arch_hipporag_v2_v3": true,
+        "proxy_hippo_and_prospective": true,
+        "studio_hippo_v5_workbench": true,
     });
 
     Json(json!({
@@ -930,6 +932,8 @@ mod tests {
         assert_eq!(body["governance"]["hippo_wave2_sufficiency"], true);
         assert_eq!(body["governance"]["prospective_prefetch"], true);
         assert_eq!(body["governance"]["benchmark_8arch_hipporag_v2_v3"], true);
+        assert_eq!(body["governance"]["proxy_hippo_and_prospective"], true);
+        assert_eq!(body["governance"]["studio_hippo_v5_workbench"], true);
 
         server.abort();
     }

@@ -4455,3 +4455,315 @@ fn e2e_cli_phase47_8arch_benchmark_beats_hipporag_v2_and_v3() {
         latest_benchmark_path.display()
     );
 }
+
+#[test]
+fn e2e_cli_phase48_doctor_and_v5_neuro_hippo_read_only_surface() {
+    let dir = tempdir().expect("create tempdir");
+    let store = dir.path().join("store");
+    let graph_dir = store.join("graph");
+    let hippo_graph_path = graph_dir.join("hippo_dual_graph.json");
+    let synaptic_weights_path = graph_dir.join("synaptic_weights.json");
+
+    // 1. Run `doctor --json` on an empty isolated store: must report v5 neuro-hippo readiness
+    //    with zero disk writes outside the test harness's `_isolated_home` directory.
+    let doctor_empty_out = run_ok(&store, &["doctor", "--json"]);
+    assert_eq!(
+        doctor_empty_out.status.code(),
+        Some(0),
+        "doctor --json must exit 0"
+    );
+    let doctor_empty_json: Value = serde_json::from_str(&stdout_str(&doctor_empty_out))
+        .expect("doctor --json must be valid JSON");
+    let bp_empty = &doctor_empty_json["beyond_paper"];
+    assert_eq!(
+        bp_empty["wave2_sufficiency_ready"],
+        json!(true),
+        "doctor --json expected beyond_paper.wave2_sufficiency_ready == true: {doctor_empty_json}"
+    );
+    assert_eq!(
+        bp_empty["prospective_prefetch_ready"],
+        json!(true),
+        "doctor --json expected beyond_paper.prospective_prefetch_ready == true: {doctor_empty_json}"
+    );
+    assert_eq!(
+        bp_empty["synaptic_weights_persisted"],
+        json!(false),
+        "doctor --json expected beyond_paper.synaptic_weights_persisted == false: {doctor_empty_json}"
+    );
+    assert_eq!(
+        bp_empty["synaptic_tracked_edges"],
+        json!(0),
+        "doctor --json expected beyond_paper.synaptic_tracked_edges == 0: {doctor_empty_json}"
+    );
+    assert_eq!(
+        bp_empty["hippo_dual_graph_built"],
+        json!(false),
+        "doctor --json expected beyond_paper.hippo_dual_graph_built == false: {doctor_empty_json}"
+    );
+
+    let store_entries_after_doctor: Vec<String> = fs::read_dir(&store)
+        .expect("read store directory after doctor --json")
+        .map(|entry| {
+            entry
+                .expect("read store dir entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| name != "_isolated_home")
+        .collect();
+    assert!(
+        store_entries_after_doctor.is_empty(),
+        "doctor --json must perform zero disk writes to store, found: {store_entries_after_doctor:?}"
+    );
+    assert!(
+        !graph_dir.exists(),
+        "doctor --json must NOT create {} on disk",
+        graph_dir.display()
+    );
+    assert!(
+        !synaptic_weights_path.exists(),
+        "doctor --json must NOT create {} on disk",
+        synaptic_weights_path.display()
+    );
+    assert!(
+        !hippo_graph_path.exists(),
+        "doctor --json must NOT create {} on disk",
+        hippo_graph_path.display()
+    );
+
+    // 2. Seed the isolated store with 2 linked notes and a pinned standing rule.
+    let vault_dir = dir.path().join("vault");
+    fs::create_dir_all(&vault_dir).expect("create vault directory");
+    fs::write(
+        vault_dir.join("garuda_router.md"),
+        "# GarudaRouter Architecture\n\n\
+         [[GarudaRouter]] coordinates read-only semantic queries and fetches shard metadata from [[LotusCache]].\n\
+         [[GarudaRouter]] keeps diagnostic endpoints side-effect free.\n",
+    )
+    .expect("write garuda_router.md");
+    fs::write(
+        vault_dir.join("lotus_cache.md"),
+        "# LotusCache Telemetry Notes\n\n\
+         [[LotusCache]] stores immutable index snapshots consumed by [[GarudaRouter]].\n\
+         Decision: read-only status checks must never persist graph or synaptic weight files.\n",
+    )
+    .expect("write lotus_cache.md");
+
+    let vault_dir_str = vault_dir.to_string_lossy().into_owned();
+    let ingest_out = run_ok(
+        &store,
+        &["brain", "ingest", "--path", &vault_dir_str, "--json"],
+    );
+    let ingest_json: Value = serde_json::from_str(&stdout_str(&ingest_out))
+        .expect("brain ingest --path --json must be valid JSON");
+    assert!(
+        ingest_json["ingest"]["documents_total"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 2,
+        "brain ingest --json expected >= 2 ingested notes: {ingest_json}"
+    );
+
+    let remember_out = run_ok(
+        &store,
+        &[
+            "brain",
+            "remember",
+            "Keep v5 neuro-hippo read endpoints side-effect free.",
+            "--title",
+            "Read-Only Neuro-Hippo Rule",
+            "--kind",
+            "decision",
+            "--namespace",
+            "alpha",
+            "--pin",
+            "--json",
+        ],
+    );
+    let remember_json: Value = serde_json::from_str(&stdout_str(&remember_out))
+        .expect("brain remember --json must be valid JSON");
+    assert!(
+        remember_json["id"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()),
+        "brain remember --json missing non-empty id: {remember_json}"
+    );
+    assert_eq!(remember_json["pinned"], json!(true));
+
+    let snapshot_graph_dir = |path: &Path| -> Vec<(String, Vec<u8>)> {
+        if !path.is_dir() {
+            return Vec::new();
+        }
+        let mut entries: Vec<(String, Vec<u8>)> = fs::read_dir(path)
+            .expect("read store/graph directory")
+            .map(|entry| {
+                let entry = entry.expect("read store/graph dir entry");
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let entry_path = entry.path();
+                let bytes = if entry_path.is_file() {
+                    fs::read(&entry_path).expect("read file inside store/graph")
+                } else {
+                    Vec::new()
+                };
+                (name, bytes)
+            })
+            .collect();
+        entries.sort();
+        entries
+    };
+    let graph_dir_before = snapshot_graph_dir(&graph_dir);
+    assert!(
+        !synaptic_weights_path.exists(),
+        "seeding store must NOT create {} on disk",
+        synaptic_weights_path.display()
+    );
+    assert!(
+        !hippo_graph_path.exists(),
+        "seeding store must NOT create {} on disk",
+        hippo_graph_path.display()
+    );
+
+    // 3. Verify `brain start --json` works cleanly on the seeded store with zero graph disk writes.
+    let start_out = run_ok(&store, &["brain", "start", "--json"]);
+    assert_eq!(
+        start_out.status.code(),
+        Some(0),
+        "brain start --json must exit 0"
+    );
+    let start_json: Value = serde_json::from_str(&stdout_str(&start_out))
+        .expect("brain start --json must be valid JSON");
+    assert!(
+        start_json["scope"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty()),
+        "brain start --json missing non-empty 'scope': {start_json}"
+    );
+    let standing_rules = start_json["standing_rules"]
+        .as_array()
+        .expect("brain start --json missing 'standing_rules' array");
+    assert!(
+        standing_rules
+            .iter()
+            .any(|rule| rule["title"].as_str() == Some("Read-Only Neuro-Hippo Rule")),
+        "brain start --json standing_rules missing seeded rule: {start_json}"
+    );
+    assert!(
+        start_json["instructions"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty()),
+        "brain start --json missing non-empty 'instructions': {start_json}"
+    );
+    assert!(
+        start_json["rendered_markdown"]
+            .as_str()
+            .is_some_and(|s| s.contains("Read-Only Neuro-Hippo Rule")),
+        "brain start --json rendered_markdown missing seeded rule: {start_json}"
+    );
+    assert_eq!(
+        snapshot_graph_dir(&graph_dir),
+        graph_dir_before,
+        "brain start --json must perform zero disk writes to {}",
+        graph_dir.display()
+    );
+
+    // 4. Verify `graph plasticity --action stats --json` works cleanly with zero disk writes.
+    let stats_out = run_ok(&store, &["graph", "plasticity", "--action", "stats", "--json"]);
+    assert_eq!(
+        stats_out.status.code(),
+        Some(0),
+        "graph plasticity --action stats --json must exit 0"
+    );
+    let stats_json: Value = serde_json::from_str(&stdout_str(&stats_out))
+        .expect("graph plasticity --action stats --json must be valid JSON");
+    assert_eq!(
+        stats_json["total_tracked_edges"].as_u64(),
+        Some(0),
+        "graph plasticity --action stats --json expected total_tracked_edges == 0: {stats_json}"
+    );
+    assert_eq!(
+        stats_json["potentiated_edges"].as_u64(),
+        Some(0),
+        "graph plasticity --action stats --json expected potentiated_edges == 0: {stats_json}"
+    );
+    assert_eq!(
+        stats_json["depressed_edges"].as_u64(),
+        Some(0),
+        "graph plasticity --action stats --json expected depressed_edges == 0: {stats_json}"
+    );
+    assert!(
+        stats_json["trace_en"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty()),
+        "graph plasticity --action stats --json missing non-empty 'trace_en': {stats_json}"
+    );
+    assert!(
+        stats_json["trace_th"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty()),
+        "graph plasticity --action stats --json missing non-empty 'trace_th': {stats_json}"
+    );
+    assert!(
+        !synaptic_weights_path.exists(),
+        "graph plasticity --action stats must NOT create {} on disk",
+        synaptic_weights_path.display()
+    );
+    assert!(
+        !hippo_graph_path.exists(),
+        "graph plasticity --action stats must NOT create {} on disk",
+        hippo_graph_path.display()
+    );
+    assert_eq!(
+        snapshot_graph_dir(&graph_dir),
+        graph_dir_before,
+        "graph plasticity --action stats must perform zero disk writes to {}",
+        graph_dir.display()
+    );
+
+    // 5. Re-run `doctor --json` on the seeded store and confirm v5 telemetry and zero graph writes.
+    let doctor_seeded_out = run_ok(&store, &["doctor", "--json"]);
+    assert_eq!(
+        doctor_seeded_out.status.code(),
+        Some(0),
+        "doctor --json on seeded store must exit 0"
+    );
+    let doctor_seeded_json: Value = serde_json::from_str(&stdout_str(&doctor_seeded_out))
+        .expect("doctor --json on seeded store must be valid JSON");
+    let bp_seeded = &doctor_seeded_json["beyond_paper"];
+    assert_eq!(
+        bp_seeded["wave2_sufficiency_ready"],
+        json!(true),
+        "doctor --json (seeded) expected wave2_sufficiency_ready == true: {doctor_seeded_json}"
+    );
+    assert_eq!(
+        bp_seeded["prospective_prefetch_ready"],
+        json!(true),
+        "doctor --json (seeded) expected prospective_prefetch_ready == true: {doctor_seeded_json}"
+    );
+    assert_eq!(
+        bp_seeded["synaptic_weights_persisted"],
+        json!(false),
+        "doctor --json (seeded) expected synaptic_weights_persisted == false: {doctor_seeded_json}"
+    );
+    assert_eq!(
+        bp_seeded["synaptic_tracked_edges"],
+        json!(0),
+        "doctor --json (seeded) expected synaptic_tracked_edges == 0: {doctor_seeded_json}"
+    );
+    assert!(
+        !synaptic_weights_path.exists(),
+        "doctor --json (seeded) must NOT create {} on disk",
+        synaptic_weights_path.display()
+    );
+    assert!(
+        !hippo_graph_path.exists(),
+        "doctor --json (seeded) must NOT create {} on disk",
+        hippo_graph_path.display()
+    );
+    assert_eq!(
+        snapshot_graph_dir(&graph_dir),
+        graph_dir_before,
+        "doctor --json (seeded) must perform zero disk writes to {}",
+        graph_dir.display()
+    );
+}
