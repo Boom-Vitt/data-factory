@@ -97,8 +97,11 @@ pub struct BrainStartBriefing {
     pub flywheel_cycles: usize,
     #[serde(default)]
     pub flywheel_hint: Option<String>,
+    /// Winning architecture from the latest 8-architecture (vs `HippoRAG` v1/v2/v3) benchmark
+    /// summary returned by `crate::bridge::benchmark::benchmark_status`.
     #[serde(default)]
     pub latest_benchmark_winner: Option<String>,
+    /// Overall score for `PanyaForge` full stack from the latest 8-architecture benchmark report.
     #[serde(default)]
     pub latest_benchmark_score: Option<f64>,
     #[serde(default)]

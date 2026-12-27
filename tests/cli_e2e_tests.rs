@@ -2776,7 +2776,7 @@ fn e2e_cli_phase30_bridge_benchmark() {
     let dir = tempdir().expect("create tempdir");
     let store = dir.path().join("store");
 
-    // 1. Run the 6-architecture Beyond-Paper benchmark on an isolated store.
+    // 1. Run the 8-architecture Beyond-Paper benchmark on an isolated store.
     let run_out = run_ok(
         &store,
         &["bridge", "benchmark", "--action", "run", "--json"],
@@ -2801,17 +2801,17 @@ fn e2e_cli_phase30_bridge_benchmark() {
         .expect("bridge benchmark --action run --json missing 'architectures' array");
     assert_eq!(
         architectures.len(),
-        6,
-        "bridge benchmark --action run --json expected 6 architectures: {run_json}"
+        8,
+        "bridge benchmark --action run --json expected 8 architectures: {run_json}"
     );
 
     let total_cases = run_root
         .get("total_cases")
         .and_then(Value::as_u64)
         .expect("bridge benchmark --action run --json missing numeric 'total_cases'");
-    assert!(
-        total_cases >= 16,
-        "bridge benchmark --action run --json expected total_cases >= 16, got {total_cases}: {run_json}"
+    assert_eq!(
+        total_cases, 28,
+        "bridge benchmark --action run --json expected total_cases == 28, got {total_cases}: {run_json}"
     );
 
     let winner = run_root
@@ -4364,5 +4364,94 @@ fn e2e_cli_phase46_wave2_and_prospective_prefetch() {
         graph_dir_before,
         "rag prospective must perform zero disk writes to {}",
         graph_dir.display()
+    );
+}
+
+#[test]
+fn e2e_cli_phase47_8arch_benchmark_beats_hipporag_v2_and_v3() {
+    let dir = tempdir().expect("create tempdir");
+    let store = dir.path().join("store");
+
+    let run_out = run_ok(
+        &store,
+        &["bridge", "benchmark", "--action", "run", "--no-save", "--json"],
+    );
+    assert_eq!(
+        run_out.status.code(),
+        Some(0),
+        "bridge benchmark --action run --no-save --json must exit 0"
+    );
+
+    let run_json: Value = serde_json::from_str(&stdout_str(&run_out))
+        .expect("bridge benchmark --action run --no-save --json must be valid JSON");
+    let run_root = run_json.get("report").unwrap_or(&run_json);
+
+    let architectures = run_root
+        .get("architectures")
+        .and_then(Value::as_array)
+        .expect("bridge benchmark --action run --no-save --json missing 'architectures' array");
+    assert_eq!(
+        architectures.len(),
+        8,
+        "expected 8 benchmark architectures: {run_json}"
+    );
+
+    let category_breakdown = run_root
+        .get("category_breakdown")
+        .and_then(Value::as_array)
+        .expect(
+            "bridge benchmark --action run --no-save --json missing 'category_breakdown' array",
+        );
+    assert_eq!(
+        category_breakdown.len(),
+        7,
+        "expected 7 benchmark categories: {run_json}"
+    );
+
+    let total_cases = run_root
+        .get("total_cases")
+        .and_then(Value::as_u64)
+        .expect("bridge benchmark --action run --no-save --json missing numeric 'total_cases'");
+    assert_eq!(
+        total_cases, 28,
+        "expected total_cases == 28, got {total_cases}: {run_json}"
+    );
+
+    let winner = run_root
+        .get("winner")
+        .and_then(Value::as_str)
+        .expect("bridge benchmark --action run --no-save --json missing 'winner' string");
+    assert_eq!(
+        winner, "panyaforge_full_stack",
+        "expected winner == 'panyaforge_full_stack', got '{winner}': {run_json}"
+    );
+
+    let v2_gain = run_root
+        .get("panyaforge_vs_hipporag_v2_gain")
+        .and_then(Value::as_f64)
+        .expect(
+            "bridge benchmark --action run --no-save --json missing numeric 'panyaforge_vs_hipporag_v2_gain'",
+        );
+    assert!(
+        v2_gain > 0.0,
+        "expected panyaforge_vs_hipporag_v2_gain > 0.0, got {v2_gain}: {run_json}"
+    );
+
+    let v3_gain = run_root
+        .get("panyaforge_vs_hipporag_v3_gain")
+        .and_then(Value::as_f64)
+        .expect(
+            "bridge benchmark --action run --no-save --json missing numeric 'panyaforge_vs_hipporag_v3_gain'",
+        );
+    assert!(
+        v3_gain > 0.0,
+        "expected panyaforge_vs_hipporag_v3_gain > 0.0, got {v3_gain}: {run_json}"
+    );
+
+    let latest_benchmark_path = store.join("evals").join("latest_benchmark.json");
+    assert!(
+        !latest_benchmark_path.exists(),
+        "--no-save must NOT create {} on disk",
+        latest_benchmark_path.display()
     );
 }

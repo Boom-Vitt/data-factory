@@ -474,6 +474,41 @@ async fn capabilities_handler() -> Json<serde_json::Value> {
         .and_then(serde_json::Value::as_array)
         .map_or(0, Vec::len);
 
+    let governance = json!({
+        "scoped_guest_tokens": true,
+        "brain_start": true,
+        "brain_learn_review": true,
+        "folder_exclude": true,
+        "corpus_license_gate": true,
+        "incremental_graph_patch": true,
+        "live_vault_watcher": true,
+        "multi_agent_blackboard": true,
+        "bitemporal_belief_revision": true,
+        "sleep_consolidation": true,
+        "procedural_skill_mining": true,
+        "maxsim_reranker": true,
+        "agentic_multihop_planner": true,
+        "raptor_summary_tree": true,
+        "code_blast_radius": true,
+        "causal_decision_lineage": true,
+        "self_improving_flywheel": true,
+        "beyond_paper_benchmark": true,
+        "studio_beyond_paper_workbench": true,
+        "sync_bundle_and_budget_optimizer": true,
+        "repo_hotspots_and_test_recommender": true,
+        "claim_level_citation_verifier": true,
+        "workflow_miner_and_gap_detector": true,
+        "hippo_dual_graph": true,
+        "hippo_typed_conductance": true,
+        "hippo_pattern_separation": true,
+        "hippo_pattern_completion": true,
+        "hippo_multiresolution_supernodes": true,
+        "hippo_synaptic_plasticity": true,
+        "hippo_wave2_sufficiency": true,
+        "prospective_prefetch": true,
+        "benchmark_8arch_hipporag_v2_v3": true,
+    });
+
     Json(json!({
         "app": brand::APP_NAME,
         "app_th": brand::APP_NAME_TH,
@@ -499,39 +534,7 @@ async fn capabilities_handler() -> Json<serde_json::Value> {
             "finetune_paradigms": crate::types::FinetuneParadigm::all().len(),
             "deploy_engines": crate::types::DeployEngine::all().len(),
         },
-        "governance": {
-            "scoped_guest_tokens": true,
-            "brain_start": true,
-            "brain_learn_review": true,
-            "folder_exclude": true,
-            "corpus_license_gate": true,
-            "incremental_graph_patch": true,
-            "live_vault_watcher": true,
-            "multi_agent_blackboard": true,
-            "bitemporal_belief_revision": true,
-            "sleep_consolidation": true,
-            "procedural_skill_mining": true,
-            "maxsim_reranker": true,
-            "agentic_multihop_planner": true,
-            "raptor_summary_tree": true,
-            "code_blast_radius": true,
-            "causal_decision_lineage": true,
-            "self_improving_flywheel": true,
-            "beyond_paper_benchmark": true,
-            "studio_beyond_paper_workbench": true,
-            "sync_bundle_and_budget_optimizer": true,
-            "repo_hotspots_and_test_recommender": true,
-            "claim_level_citation_verifier": true,
-            "workflow_miner_and_gap_detector": true,
-            "hippo_dual_graph": true,
-            "hippo_typed_conductance": true,
-            "hippo_pattern_separation": true,
-            "hippo_pattern_completion": true,
-            "hippo_multiresolution_supernodes": true,
-            "hippo_synaptic_plasticity": true,
-            "hippo_wave2_sufficiency": true,
-            "prospective_prefetch": true,
-        },
+        "governance": governance,
     }))
 }
 
@@ -926,6 +929,7 @@ mod tests {
         assert_eq!(body["governance"]["hippo_synaptic_plasticity"], true);
         assert_eq!(body["governance"]["hippo_wave2_sufficiency"], true);
         assert_eq!(body["governance"]["prospective_prefetch"], true);
+        assert_eq!(body["governance"]["benchmark_8arch_hipporag_v2_v3"], true);
 
         server.abort();
     }

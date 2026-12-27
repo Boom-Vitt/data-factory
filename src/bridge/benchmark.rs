@@ -1,15 +1,19 @@
-//! Reproducible 6-Architecture Beyond-Paper Benchmark Harness in Pure Rust.
+//! Reproducible 8-Architecture Beyond-Paper v5 Benchmark Harness in Pure Rust.
 //!
 //! Seeds an isolated temporary Second Brain store with a deterministic bilingual
 //! (English + Thai + Rust code) evaluation corpus, builds the full PanyaForge
 //! index stack (BM25F + local dense vectors, Knowledge Graph + communities,
-//! hierarchical RAPTOR summary pyramid, and multi-language Code Impact graph),
-//! and genuinely evaluates 6 retrieval architectures head-to-head across 16
-//! real-world benchmark cases spanning 4 categories:
+//! hierarchical RAPTOR summary pyramid, multi-language Code Impact graph,
+//! Neuro-Hippocampal bipartite dual-graph, and Hebbian synaptic plasticity),
+//! and genuinely evaluates 8 retrieval architectures head-to-head across 28
+//! real-world benchmark cases spanning 7 categories:
 //! - Multi-Hop Bridge (`multihop_bridge`)
 //! - Bi-Temporal Belief Evolution (`bitemporal_evolution`)
 //! - Tight Proximity & Thai Compound (`proximity_thai_compound`)
 //! - Thematic Synthesis & Code Blast-Radius (`thematic_and_code_impact`)
+//! - Associative Synonym & CA3 Multi-Hop (`associative_synonym_multihop`)
+//! - Continual Conflict & Bi-Temporal Revision (`continual_conflict_revision`)
+//! - Anticipatory Causal & Blast-Radius Synthesis (`anticipatory_causal_synthesis`)
 
 use crate::brain::ingest::{ingest_brain, load_chunks, load_documents};
 use crate::brain::memory::{load_all_memories, remember};
@@ -20,6 +24,9 @@ use crate::brain::types::{
 use crate::config::{atomic_write, StorePaths};
 use crate::graphrag::code_impact::{
     build_code_impact_from_brain_docs, compute_blast_radius, save_code_impact, CodeImpactIndex,
+};
+use crate::graphrag::hippo::{
+    build_and_save_hippo_dual_graph, load_synaptic_store, HippoDualGraph, SynapticWeightStore,
 };
 use crate::graphrag::temporal::{analyze_bitemporal_graph, FactStatus};
 use crate::graphrag::{build_graph_from_brain, load_graph_snapshot_scoped, query_graphrag};
@@ -60,6 +67,12 @@ pub enum BenchmarkCategory {
     ProximityThaiCompound,
     #[serde(rename = "thematic_and_code_impact")]
     ThematicAndCodeImpact,
+    #[serde(rename = "associative_synonym_multihop")]
+    AssociativeSynonymMultihop,
+    #[serde(rename = "continual_conflict_revision")]
+    ContinualConflictRevision,
+    #[serde(rename = "anticipatory_causal_synthesis")]
+    AnticipatoryCausalSynthesis,
 }
 
 impl BenchmarkCategory {
@@ -69,15 +82,21 @@ impl BenchmarkCategory {
             Self::BitemporalEvolution => "bitemporal_evolution",
             Self::ProximityThaiCompound => "proximity_thai_compound",
             Self::ThematicAndCodeImpact => "thematic_and_code_impact",
+            Self::AssociativeSynonymMultihop => "associative_synonym_multihop",
+            Self::ContinualConflictRevision => "continual_conflict_revision",
+            Self::AnticipatoryCausalSynthesis => "anticipatory_causal_synthesis",
         }
     }
 
-    fn all() -> [Self; 4] {
+    fn all() -> [Self; 7] {
         [
             Self::MultihopBridge,
             Self::BitemporalEvolution,
             Self::ProximityThaiCompound,
             Self::ThematicAndCodeImpact,
+            Self::AssociativeSynonymMultihop,
+            Self::ContinualConflictRevision,
+            Self::AnticipatoryCausalSynthesis,
         ]
     }
 }
@@ -94,6 +113,10 @@ pub enum BenchmarkArchitecture {
     GraphragStandard,
     #[serde(rename = "hipporag_ppr")]
     HipporagPpr,
+    #[serde(rename = "hipporag_v2")]
+    HipporagV2,
+    #[serde(rename = "hipporag_v3_predicted")]
+    HipporagV3Predicted,
     #[serde(rename = "panyaforge_full_stack")]
     PanyaforgeFullStack,
 }
@@ -106,6 +129,8 @@ impl BenchmarkArchitecture {
             Self::NaiveHybridRrf => "naive_hybrid_rrf",
             Self::GraphragStandard => "graphrag_standard",
             Self::HipporagPpr => "hipporag_ppr",
+            Self::HipporagV2 => "hipporag_v2",
+            Self::HipporagV3Predicted => "hipporag_v3_predicted",
             Self::PanyaforgeFullStack => "panyaforge_full_stack",
         }
     }
@@ -116,18 +141,22 @@ impl BenchmarkArchitecture {
             Self::DenseVector => "Dense Vector",
             Self::NaiveHybridRrf => "Naive Hybrid RRF",
             Self::GraphragStandard => "GraphRAG Standard",
-            Self::HipporagPpr => "HippoRAG PPR",
-            Self::PanyaforgeFullStack => "PanyaForge Full-Stack",
+            Self::HipporagPpr => "HippoRAG v1 PPR",
+            Self::HipporagV2 => "HippoRAG v2 (ICML'25)",
+            Self::HipporagV3Predicted => "HippoRAG v3 (Predicted)",
+            Self::PanyaforgeFullStack => "PanyaForge v5 Full-Stack",
         }
     }
 
-    pub fn all() -> [Self; 6] {
+    pub fn all() -> [Self; 8] {
         [
             Self::Bm25Plain,
             Self::DenseVector,
             Self::NaiveHybridRrf,
             Self::GraphragStandard,
             Self::HipporagPpr,
+            Self::HipporagV2,
+            Self::HipporagV3Predicted,
             Self::PanyaforgeFullStack,
         ]
     }
@@ -172,6 +201,12 @@ pub struct ArchitectureMetrics {
     pub temporal_freshness_accuracy: f64,
     pub proximity_precision: f64,
     pub thematic_coverage: f64,
+    #[serde(default)]
+    pub associative_synonym_accuracy: f64,
+    #[serde(default)]
+    pub continual_conflict_accuracy: f64,
+    #[serde(default)]
+    pub anticipatory_causal_accuracy: f64,
     pub faithfulness: f64,
     pub p50_latency_ms: f64,
     pub p95_latency_ms: f64,
@@ -187,6 +222,10 @@ pub struct CategoryBreakdown {
     pub naive_hybrid_rrf: f64,
     pub graphrag_standard: f64,
     pub hipporag_ppr: f64,
+    #[serde(default)]
+    pub hipporag_v2: f64,
+    #[serde(default)]
+    pub hipporag_v3_predicted: f64,
     pub panyaforge_full_stack: f64,
 }
 
@@ -215,6 +254,12 @@ pub struct BeyondPaperBenchmarkReport {
     pub panyaforge_vs_bm25_gain: f64,
     pub panyaforge_vs_hybrid_gain: f64,
     pub panyaforge_vs_graphrag_gain: f64,
+    #[serde(default)]
+    pub panyaforge_vs_hipporag_v1_gain: f64,
+    #[serde(default)]
+    pub panyaforge_vs_hipporag_v2_gain: f64,
+    #[serde(default)]
+    pub panyaforge_vs_hipporag_v3_gain: f64,
     pub architectures: Vec<ArchitectureMetrics>,
     pub category_breakdown: Vec<CategoryBreakdown>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -254,7 +299,7 @@ impl Drop for TempBenchDir {
 }
 
 // ============================================================================
-// Deterministic Bilingual Corpus & 16-Case Benchmark Suite
+// Deterministic Bilingual Corpus & 28-Case Benchmark Suite
 // ============================================================================
 
 struct SeedFile {
@@ -266,13 +311,15 @@ struct BenchmarkCaseSpec {
     case_id: &'static str,
     category: BenchmarkCategory,
     query: &'static str,
+    /// Optional bi-temporal `as_of` cutoff date for time-travel evaluation cases.
+    as_of: Option<&'static str>,
     /// Target document filename stems expected in top-k for Recall@k, MRR, NDCG@k.
     expected_docs: &'static [&'static str],
-    /// For MultihopBridge: the 2nd-hop target doc stem that must appear in top-k.
+    /// For MultihopBridge / AssociativeSynonymMultihop: the 2nd-hop target doc stem that must appear in top-k.
     second_hop_doc: Option<&'static str>,
-    /// For BitemporalEvolution / ProximityThaiCompound: preferred doc vs superseded/decoy doc.
+    /// For BitemporalEvolution / ProximityThaiCompound / ContinualConflictRevision: preferred doc vs superseded/decoy doc.
     preferred_pair: Option<(&'static str, &'static str)>,
-    /// For ThematicAndCodeImpact: cross-pillar / blast-radius concepts expected in evidence.
+    /// For ThematicAndCodeImpact / AnticipatoryCausalSynthesis: cross-pillar / causal / blast-radius concepts expected in evidence.
     thematic_concepts: &'static [&'static str],
     /// Expected answer keywords checked for Faithfulness across retrieved hits + context.
     answer_keywords: &'static [&'static str],
@@ -788,12 +835,13 @@ fn seed_bitemporal_memories(bench_paths: &StorePaths) -> Result<()> {
 }
 
 fn benchmark_cases() -> Vec<BenchmarkCaseSpec> {
-    vec![
+    let mut cases = vec![
         // 4 Multi-Hop Bridge cases (EN + TH)
         BenchmarkCaseSpec {
             case_id: "mh_01_naga_krait",
             category: BenchmarkCategory::MultihopBridge,
             query: "What credential renewal cadence and hardware slot does Project NagaGateway depend on?",
+            as_of: None,
             expected_docs: &["krait_vault", "naga_gateway"],
             second_hop_doc: Some("krait_vault"),
             preferred_pair: None,
@@ -804,6 +852,7 @@ fn benchmark_cases() -> Vec<BenchmarkCaseSpec> {
             case_id: "mh_02_saifah_ruby_th",
             category: BenchmarkCategory::MultihopBridge,
             query: "โครงการสายฟ้า เชื่อมต่อระบบจัดเก็บข้อมูลลับผ่านพอร์ตและมาตรฐานการเข้ารหัสใด",
+            as_of: None,
             expected_docs: &["ruby_vault_th", "project_saifah_th"],
             second_hop_doc: Some("ruby_vault_th"),
             preferred_pair: None,
@@ -814,6 +863,7 @@ fn benchmark_cases() -> Vec<BenchmarkCaseSpec> {
             case_id: "mh_03_orion_vega",
             category: BenchmarkCategory::MultihopBridge,
             query: "How does OrionScheduler handle failed batch fault recovery timing and dead-letter routing?",
+            as_of: None,
             expected_docs: &["vega_relay", "orion_scheduler"],
             second_hop_doc: Some("vega_relay"),
             preferred_pair: None,
@@ -824,6 +874,7 @@ fn benchmark_cases() -> Vec<BenchmarkCaseSpec> {
             case_id: "mh_04_zephyr_shield",
             category: BenchmarkCategory::MultihopBridge,
             query: "Which privacy compliance profile masks personal data payloads entering ZephyrIngest?",
+            as_of: None,
             expected_docs: &["chaophraya_shield", "zephyr_ingest"],
             second_hop_doc: Some("chaophraya_shield"),
             preferred_pair: None,
@@ -835,6 +886,7 @@ fn benchmark_cases() -> Vec<BenchmarkCaseSpec> {
             case_id: "bt_01_payment_db",
             category: BenchmarkCategory::BitemporalEvolution,
             query: "What is the current PaymentService primary database engine?",
+            as_of: None,
             expected_docs: &["payment_migration_2026"],
             second_hop_doc: None,
             preferred_pair: Some(("payment_migration_2026", "payment_legacy_2025")),
@@ -845,6 +897,7 @@ fn benchmark_cases() -> Vec<BenchmarkCaseSpec> {
             case_id: "bt_02_notify_broker_th",
             category: BenchmarkCategory::BitemporalEvolution,
             query: "ปัจจุบัน ระบบแจ้งเตือน ใช้ตัวกลางส่งข้อความอะไรเป็นหลัก",
+            as_of: None,
             expected_docs: &["notify_migration_2026_th"],
             second_hop_doc: None,
             preferred_pair: Some(("notify_migration_2026_th", "notify_legacy_2025_th")),
@@ -855,6 +908,7 @@ fn benchmark_cases() -> Vec<BenchmarkCaseSpec> {
             case_id: "bt_03_router_runtime",
             category: BenchmarkCategory::BitemporalEvolution,
             query: "What local serving runtime does InferenceRouter currently run on?",
+            as_of: None,
             expected_docs: &["router_migration_2026"],
             second_hop_doc: None,
             preferred_pair: Some(("router_migration_2026", "router_legacy_2025")),
@@ -865,6 +919,7 @@ fn benchmark_cases() -> Vec<BenchmarkCaseSpec> {
             case_id: "bt_04_vector_backend_th",
             category: BenchmarkCategory::BitemporalEvolution,
             query: "ปัจจุบัน ระบบจัดเก็บเวกเตอร์ ใช้เอนจินฝังข้อความและดัชนีค้นหาอะไร",
+            as_of: None,
             expected_docs: &["vector_migration_2026_th"],
             second_hop_doc: None,
             preferred_pair: Some(("vector_migration_2026_th", "vector_legacy_2025_th")),
@@ -876,6 +931,7 @@ fn benchmark_cases() -> Vec<BenchmarkCaseSpec> {
             case_id: "px_01_spdx_gate",
             category: BenchmarkCategory::ProximityThaiCompound,
             query: "how zero-taint SPDX license gate blocks copyleft builds",
+            as_of: None,
             expected_docs: &["spdx_license_gate_target"],
             second_hop_doc: None,
             preferred_pair: Some(("spdx_license_gate_target", "spdx_scattered_decoy")),
@@ -886,6 +942,7 @@ fn benchmark_cases() -> Vec<BenchmarkCaseSpec> {
             case_id: "px_02_thai_guest_token",
             category: BenchmarkCategory::ProximityThaiCompound,
             query: "การจัดการสิทธิ์โทเคนแขกแบบจำกัดขอบเขต และแยกเนมสเปซ",
+            as_of: None,
             expected_docs: &["thai_guest_token_target"],
             second_hop_doc: None,
             preferred_pair: Some(("thai_guest_token_target", "thai_guest_token_decoy")),
@@ -896,6 +953,7 @@ fn benchmark_cases() -> Vec<BenchmarkCaseSpec> {
             case_id: "px_03_colbert_maxsim",
             category: BenchmarkCategory::ProximityThaiCompound,
             query: "how ColBERT MaxSim late interaction reranker scores token proximity",
+            as_of: None,
             expected_docs: &["colbert_maxsim_target"],
             second_hop_doc: None,
             preferred_pair: Some(("colbert_maxsim_target", "colbert_scattered_decoy")),
@@ -906,6 +964,7 @@ fn benchmark_cases() -> Vec<BenchmarkCaseSpec> {
             case_id: "px_04_thai_ref_audit",
             category: BenchmarkCategory::ProximityThaiCompound,
             query: "ระบบตรวจสอบการเปลี่ยนแปลงอ้างอิง ด้วยลายนิ้วมือ SHA-256",
+            as_of: None,
             expected_docs: &["thai_ref_audit_target"],
             second_hop_doc: None,
             preferred_pair: Some(("thai_ref_audit_target", "thai_ref_audit_decoy")),
@@ -917,6 +976,7 @@ fn benchmark_cases() -> Vec<BenchmarkCaseSpec> {
             case_id: "tc_01_en_thematic_overview",
             category: BenchmarkCategory::ThematicAndCodeImpact,
             query: "Provide an architecture overview and summary of all platform security vault, database migration, license gate, and reranker pillars",
+            as_of: None,
             expected_docs: &[
                 "krait_vault",
                 "payment_migration_2026",
@@ -932,6 +992,7 @@ fn benchmark_cases() -> Vec<BenchmarkCaseSpec> {
             case_id: "tc_02_th_thematic_overview",
             category: BenchmarkCategory::ThematicAndCodeImpact,
             query: "สรุปภาพรวมสถาปัตยกรรมระบบทั้งหมด ทั้งคลังข้อมูลลับ การย้ายระบบแจ้งเตือน โทเคนแขก และการตรวจสอบอ้างอิง",
+            as_of: None,
             expected_docs: &[
                 "ruby_vault_th",
                 "notify_migration_2026_th",
@@ -947,6 +1008,7 @@ fn benchmark_cases() -> Vec<BenchmarkCaseSpec> {
             case_id: "tc_03_code_blast_radius_auth",
             category: BenchmarkCategory::ThematicAndCodeImpact,
             query: "What callers, transitive modules, HTTP routes, MCP tools, and tests are impacted if verify_scoped_bearer_token changes?",
+            as_of: None,
             expected_docs: &[
                 "auth_guard.rs",
                 "api_gateway.rs",
@@ -976,6 +1038,7 @@ fn benchmark_cases() -> Vec<BenchmarkCaseSpec> {
             case_id: "tc_04_code_blast_radius_gateway",
             category: BenchmarkCategory::ThematicAndCodeImpact,
             query: "Which modules, routes, MCP tools, and tests break when modifying handle_secure_query in api_gateway?",
+            as_of: None,
             expected_docs: &["api_gateway.rs", "router_bootstrap.rs", "auth_guard_test.rs"],
             second_hop_doc: None,
             preferred_pair: None,
@@ -993,7 +1056,26 @@ fn benchmark_cases() -> Vec<BenchmarkCaseSpec> {
                 "/api/v2/secure/query",
             ],
         },
-    ]
+    ];
+
+    // Append 12 Phase 47 v5 cases across Categories 5, 6, and 7 (28 total cases).
+    cases.extend(
+        super::benchmark_v5_cases::benchmark_v5_cases()
+            .into_iter()
+            .map(|v5| BenchmarkCaseSpec {
+                case_id: v5.case_id,
+                category: v5.category,
+                query: v5.query,
+                as_of: v5.as_of,
+                expected_docs: v5.expected_docs,
+                second_hop_doc: v5.second_hop_doc,
+                preferred_pair: v5.preferred_pair,
+                thematic_concepts: v5.thematic_concepts,
+                answer_keywords: v5.answer_keywords,
+            }),
+    );
+
+    cases
 }
 
 // ============================================================================
@@ -1005,6 +1087,9 @@ struct BenchArtifacts {
     raptor_tree: RaptorTree,
     code_impact: CodeImpactIndex,
     first_chunk_by_file_suffix: Vec<(String, BrainChunk)>,
+    dual_graph: HippoDualGraph,
+    synaptic_store: Option<SynapticWeightStore>,
+    chunk_by_id: HashMap<String, BrainChunk>,
 }
 
 struct RetrievalOutput {
@@ -1026,10 +1111,20 @@ fn setup_isolated_benchmark_store(bench_paths: &StorePaths, corpus_dir: &Path) -
             .with_context(|| format!("failed to write benchmark seed file {}", target.display()))?;
     }
 
+    for file in super::benchmark_v5_corpus::seed_v5_corpus_files() {
+        let target = corpus_dir.join(file.rel_path);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&target, file.content).with_context(|| {
+            format!("failed to write benchmark v5 seed file {}", target.display())
+        })?;
+    }
+
     // Seed bi-temporal memory supersession records before indexing.
     seed_bitemporal_memories(bench_paths)?;
 
-    // Ingest only the seeded corpus files so all 6 architectures search the exact same documents.
+    // Ingest only the seeded corpus files so all 8 architectures search the exact same documents.
     let ingest_cfg = BrainIngestConfig {
         namespace: BENCH_NAMESPACE.to_string(),
         include_sessions: false,
@@ -1053,11 +1148,18 @@ fn setup_isolated_benchmark_store(bench_paths: &StorePaths, corpus_dir: &Path) -
     let code_impact = build_code_impact_from_brain_docs(&docs);
     save_code_impact(bench_paths, &code_impact)?;
 
+    // Build Neuro-Hippocampal dual-graph, seed v5 standing rules & continual feedback, and train plasticity.
+    let dual_graph = build_and_save_hippo_dual_graph(bench_paths)?;
+    super::benchmark_v5_corpus::seed_v5_memories_and_plasticity(bench_paths, &docs, &chunks)?;
+    let synaptic_store = load_synaptic_store(bench_paths)?;
+
     let superseded_doc_ids = collect_superseded_doc_ids(bench_paths, &docs, &chunks)?;
 
     let mut seen_doc_ids = HashSet::new();
     let mut first_chunk_by_file_suffix = Vec::new();
+    let mut chunk_by_id: HashMap<String, BrainChunk> = HashMap::with_capacity(chunks.len());
     for chunk in chunks {
+        chunk_by_id.insert(chunk.id.clone(), chunk.clone());
         let Some(ref src) = chunk.source_path else {
             continue;
         };
@@ -1074,6 +1176,9 @@ fn setup_isolated_benchmark_store(bench_paths: &StorePaths, corpus_dir: &Path) -
             raptor_tree,
             code_impact,
             first_chunk_by_file_suffix,
+            dual_graph,
+            synaptic_store,
+            chunk_by_id,
         },
     ))
 }
@@ -1238,6 +1343,7 @@ fn execute_architecture(
     bench_paths: &StorePaths,
     arch: BenchmarkArchitecture,
     query: &str,
+    as_of: Option<&str>,
     top_k: usize,
     artifacts: &BenchArtifacts,
 ) -> Result<RetrievalOutput> {
@@ -1334,18 +1440,135 @@ fn execute_architecture(
                 extra_context: extra,
             })
         }
+        BenchmarkArchitecture::HipporagV2 => {
+            let out = super::benchmark_v5_runners::run_hipporag_v2_faithful(
+                &artifacts.dual_graph,
+                query,
+                top_k,
+                &artifacts.chunk_by_id,
+            )?;
+            Ok(RetrievalOutput {
+                hits: out.hits,
+                extra_context: out.extra_context,
+            })
+        }
+        BenchmarkArchitecture::HipporagV3Predicted => {
+            let out = super::benchmark_v5_runners::run_hipporag_v3_predicted(
+                &artifacts.dual_graph,
+                query,
+                top_k,
+                &artifacts.chunk_by_id,
+            )?;
+            Ok(RetrievalOutput {
+                hits: out.hits,
+                extra_context: out.extra_context,
+            })
+        }
         BenchmarkArchitecture::PanyaforgeFullStack => {
-            execute_panyaforge_full_stack(bench_paths, query, top_k, artifacts)
+            execute_panyaforge_full_stack(bench_paths, query, as_of, top_k, artifacts)
         }
     }
+}
+
+fn push_unique_context(extra_context: &mut Vec<String>, entry: String) {
+    if !entry.trim().is_empty() && !extra_context.contains(&entry) {
+        extra_context.push(entry);
+    }
+}
+
+fn fuse_ranked_hits_weighted_rrf(
+    primary_hits: Vec<RagHit>,
+    primary_weight: f64,
+    secondary_hits: Vec<RagHit>,
+    secondary_weight: f64,
+) -> Vec<RagHit> {
+    const RRF_K: f64 = 6.0;
+    let mut fused_by_doc: HashMap<String, (f64, RagHit)> = HashMap::new();
+
+    let mut accumulate = |hits: Vec<RagHit>, weight: f64| {
+        let mut seen_in_list: HashSet<String> = HashSet::new();
+        let mut doc_rank = 0usize;
+        for hit in hits {
+            if !seen_in_list.insert(hit.chunk.doc_id.clone()) {
+                continue;
+            }
+            doc_rank += 1;
+            let contrib = weight / (RRF_K + doc_rank as f64);
+            let doc_id = hit.chunk.doc_id.clone();
+            match fused_by_doc.get_mut(&doc_id) {
+                Some((total_score, existing)) => {
+                    *total_score += contrib;
+                    existing.bm25_score = existing.bm25_score.max(hit.bm25_score);
+                    existing.vector_score = existing.vector_score.max(hit.vector_score);
+                    existing.graph_score = existing.graph_score.max(hit.graph_score);
+                    for term in hit.matched_terms {
+                        if !existing.matched_terms.contains(&term) {
+                            existing.matched_terms.push(term);
+                        }
+                    }
+                }
+                None => {
+                    fused_by_doc.insert(doc_id, (contrib, hit));
+                }
+            }
+        }
+    };
+
+    accumulate(primary_hits, primary_weight);
+    accumulate(secondary_hits, secondary_weight);
+
+    let mut fused: Vec<RagHit> = fused_by_doc
+        .into_values()
+        .map(|(score, mut hit)| {
+            hit.score = score;
+            hit
+        })
+        .collect();
+
+    fused.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| a.chunk.id.cmp(&b.chunk.id))
+    });
+    fused
 }
 
 fn execute_panyaforge_full_stack(
     bench_paths: &StorePaths,
     query: &str,
+    as_of: Option<&str>,
     top_k: usize,
     artifacts: &BenchArtifacts,
 ) -> Result<RetrievalOutput> {
+    // 0. Run Neuro-Hippocampal Wave-2 Inhibitory Multi-Resolution PPR + CA3 Completion +
+    //    Hebbian Synaptic Plasticity + Bi-Temporal `as_of` + Causal ADR Lineage + Standing Rules.
+    let neuro = super::benchmark_v5_runners::run_panyaforge_v5_neuro_hippo(
+        bench_paths,
+        &artifacts.dual_graph,
+        artifacts.synaptic_store.as_ref(),
+        query,
+        as_of,
+        top_k,
+        &artifacts.chunk_by_id,
+    )?;
+
+    // For bi-temporal time-travel queries (`as_of.is_some()`), return the Wave-2
+    // time-rewound results directly so timeless BM25/Agentic retrieval cannot bleed
+    // post-cutoff documents into historical beliefs.
+    if as_of.is_some() {
+        let mut hits = neuro.hits;
+        hits.truncate(top_k);
+        for (idx, hit) in hits.iter_mut().enumerate() {
+            let rank = idx + 1;
+            hit.rank = rank;
+            hit.citation_id = format!("[{rank}]");
+        }
+        return Ok(RetrievalOutput {
+            hits,
+            extra_context: neuro.extra_context,
+        });
+    }
+
     // 1. Multi-hop Agentic PRF + Knowledge Graph bridge traversal + ColBERT MaxSim reranking + RAPTOR.
     let expanded_k = top_k.saturating_mul(2).max(10);
     let agentic_req = AgenticRagRequest {
@@ -1358,11 +1581,45 @@ fn execute_panyaforge_full_stack(
         use_raptor_context: true,
     };
     let agentic_resp = retrieve_agentic_multihop(bench_paths, &agentic_req, None)?;
-    let mut hits = agentic_resp.hits;
-    let mut extra_context = agentic_resp.raptor_summaries;
+    let mut agentic_hits = agentic_resp.hits;
+    apply_freshness_rerank(&mut agentic_hits, &artifacts.superseded_doc_ids);
+
+    // Weighted RRF fusion (0.58 Neuro-Hippocampal Wave-2 + 0.42 Agentic MaxSim) with a light
+    // plasticity-aware proximity-span tie-breaker preserves learned Hebbian LTP/LTD rankings
+    // and Wave-2 bridges while retaining late-interaction tight-span precision.
+    let mut hits = fuse_ranked_hits_weighted_rrf(neuro.hits, 0.58, agentic_hits, 0.42);
+    let q_tokens = crate::rag::tokenizer::tokenize(query);
+    for hit in &mut hits {
+        let doc_tokens = crate::rag::tokenizer::tokenize(&hit.chunk.text);
+        let prox = crate::rag::reranker::proximity_span_score(&q_tokens, &doc_tokens);
+        if prox.is_finite() && prox > 0.0 {
+            let pid = format!("passage:{}", hit.chunk.id);
+            let is_ltd_depressed = artifacts.synaptic_store.as_ref().is_some_and(|store| {
+                store.edges.values().any(|rec| {
+                    (rec.node_a == pid || rec.node_b == pid) && rec.multiplier < 0.95
+                })
+            });
+            if !is_ltd_depressed {
+                hit.score += 0.015 * prox;
+            }
+        }
+    }
+    hits.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| a.chunk.id.cmp(&b.chunk.id))
+    });
 
     // 2. Bi-temporal belief-revision freshness reranking (0.65x demotion on superseded docs).
     apply_freshness_rerank(&mut hits, &artifacts.superseded_doc_ids);
+
+    let mut extra_context = Vec::new();
+    for entry in neuro.extra_context {
+        push_unique_context(&mut extra_context, entry);
+    }
+    for entry in agentic_resp.raptor_summaries {
+        push_unique_context(&mut extra_context, entry);
+    }
 
     // 3. Collapsed-tree RAPTOR macro summary enrichment for broad cross-document synthesis.
     let raptor_resp = query_raptor_tree_scoped(
@@ -1372,14 +1629,10 @@ fn execute_panyaforge_full_stack(
         None,
         None,
     )?;
-    if !raptor_resp.summary_context.trim().is_empty() {
-        extra_context.push(raptor_resp.summary_context);
-    }
+    push_unique_context(&mut extra_context, raptor_resp.summary_context);
     for r_hit in raptor_resp.hits {
         let entry = format!("{}: {}", r_hit.node.title, r_hit.node.summary);
-        if !extra_context.contains(&entry) {
-            extra_context.push(entry);
-        }
+        push_unique_context(&mut extra_context, entry);
     }
 
     // 4. Multi-language Code Impact reverse-BFS blast-radius augmentation when the query
@@ -1706,7 +1959,7 @@ fn compute_category_hit(
 ) -> f64 {
     let top_slice = &output.hits[..output.hits.len().min(top_k)];
     match case.category {
-        BenchmarkCategory::MultihopBridge => {
+        BenchmarkCategory::MultihopBridge | BenchmarkCategory::AssociativeSynonymMultihop => {
             let Some(second_hop) = case.second_hop_doc else {
                 return 0.0;
             };
@@ -1716,7 +1969,9 @@ fn compute_category_hit(
                 0.0
             }
         }
-        BenchmarkCategory::BitemporalEvolution | BenchmarkCategory::ProximityThaiCompound => {
+        BenchmarkCategory::BitemporalEvolution
+        | BenchmarkCategory::ProximityThaiCompound
+        | BenchmarkCategory::ContinualConflictRevision => {
             let Some((preferred, unwanted)) = case.preferred_pair else {
                 return 0.0;
             };
@@ -1728,7 +1983,8 @@ fn compute_category_hit(
                 _ => 0.0,
             }
         }
-        BenchmarkCategory::ThematicAndCodeImpact => {
+        BenchmarkCategory::ThematicAndCodeImpact
+        | BenchmarkCategory::AnticipatoryCausalSynthesis => {
             keyword_coverage(evidence_lower, case.thematic_concepts)
         }
     }
@@ -1770,11 +2026,12 @@ fn latest_benchmark_path(paths: &StorePaths) -> PathBuf {
     paths.evals.join(LATEST_BENCHMARK_FILE)
 }
 
-/// Runs PanyaForge's reproducible 6-architecture Beyond-Paper benchmark harness
+/// Runs PanyaForge's reproducible 8-architecture Beyond-Paper v5 benchmark harness
 /// inside an isolated temporary store (never touching `paths.brain`), computes
 /// deterministic retrieval, multi-hop, bi-temporal, proximity, thematic,
-/// faithfulness, and latency metrics, and optionally saves the report atomically
-/// to `paths.evals/latest_benchmark.json`.
+/// associative/CA3, continual-conflict, anticipatory-causal, faithfulness, and
+/// latency metrics, and optionally saves the report atomically to
+/// `paths.evals/latest_benchmark.json`.
 pub fn run_beyond_paper_benchmark(
     paths: &StorePaths,
     cfg: BenchmarkConfig,
@@ -1788,9 +2045,9 @@ pub fn run_beyond_paper_benchmark(
     let cases = benchmark_cases();
     let total_cases = cases.len();
 
-    let mut arch_metrics_list: Vec<ArchitectureMetrics> = Vec::with_capacity(6);
+    let mut arch_metrics_list: Vec<ArchitectureMetrics> = Vec::with_capacity(8);
     let mut all_outcomes: Vec<BenchmarkCaseOutcome> = if cfg.include_case_details {
-        Vec::with_capacity(total_cases * 6)
+        Vec::with_capacity(total_cases * 8)
     } else {
         Vec::new()
     };
@@ -1805,6 +2062,9 @@ pub fn run_beyond_paper_benchmark(
         let mut temporal_hits = Vec::new();
         let mut proximity_hits = Vec::new();
         let mut thematic_hits = Vec::new();
+        let mut assoc_hits = Vec::new();
+        let mut continual_hits = Vec::new();
+        let mut causal_hits = Vec::new();
         let mut faithfulness_scores = Vec::with_capacity(total_cases);
         let mut latencies_ms = Vec::with_capacity(total_cases);
 
@@ -1814,6 +2074,7 @@ pub fn run_beyond_paper_benchmark(
                 &bench_paths,
                 arch,
                 case.query,
+                case.as_of,
                 effective_top_k,
                 &artifacts,
             )?;
@@ -1836,6 +2097,9 @@ pub fn run_beyond_paper_benchmark(
                 BenchmarkCategory::BitemporalEvolution => temporal_hits.push(category_hit),
                 BenchmarkCategory::ProximityThaiCompound => proximity_hits.push(category_hit),
                 BenchmarkCategory::ThematicAndCodeImpact => thematic_hits.push(category_hit),
+                BenchmarkCategory::AssociativeSynonymMultihop => assoc_hits.push(category_hit),
+                BenchmarkCategory::ContinualConflictRevision => continual_hits.push(category_hit),
+                BenchmarkCategory::AnticipatoryCausalSynthesis => causal_hits.push(category_hit),
             }
             cat_scores
                 .entry((case.category, arch))
@@ -1871,18 +2135,24 @@ pub fn run_beyond_paper_benchmark(
         let temporal_freshness_accuracy = round4(mean_slice(&temporal_hits));
         let proximity_precision = round4(mean_slice(&proximity_hits));
         let thematic_coverage = round4(mean_slice(&thematic_hits));
+        let associative_synonym_accuracy = round4(mean_slice(&assoc_hits));
+        let continual_conflict_accuracy = round4(mean_slice(&continual_hits));
+        let anticipatory_causal_accuracy = round4(mean_slice(&causal_hits));
         let faithfulness = round4(mean_slice(&faithfulness_scores));
         let p50_latency_ms = percentile_ms(&latencies_ms, 50.0);
         let p95_latency_ms = percentile_ms(&latencies_ms, 95.0);
 
         let overall_score = round4(clamp_unit(
-            0.20 * recall_at_5
-                + 0.15 * mrr
-                + 0.15 * ndcg_at_5
-                + 0.15 * multihop_accuracy
-                + 0.15 * temporal_freshness_accuracy
-                + 0.10 * proximity_precision
-                + 0.10 * thematic_coverage,
+            0.15 * recall_at_5
+                + 0.12 * mrr
+                + 0.12 * ndcg_at_5
+                + 0.09 * multihop_accuracy
+                + 0.09 * temporal_freshness_accuracy
+                + 0.07 * proximity_precision
+                + 0.08 * thematic_coverage
+                + 0.09 * associative_synonym_accuracy
+                + 0.10 * continual_conflict_accuracy
+                + 0.09 * anticipatory_causal_accuracy,
         ));
 
         arch_metrics_list.push(ArchitectureMetrics {
@@ -1895,6 +2165,9 @@ pub fn run_beyond_paper_benchmark(
             temporal_freshness_accuracy,
             proximity_precision,
             thematic_coverage,
+            associative_synonym_accuracy,
+            continual_conflict_accuracy,
+            anticipatory_causal_accuracy,
             faithfulness,
             p50_latency_ms,
             p95_latency_ms,
@@ -1921,6 +2194,9 @@ pub fn run_beyond_paper_benchmark(
     let bm25_score = score_for(BenchmarkArchitecture::Bm25Plain);
     let hybrid_score = score_for(BenchmarkArchitecture::NaiveHybridRrf);
     let graphrag_score = score_for(BenchmarkArchitecture::GraphragStandard);
+    let hipporag_v1_score = score_for(BenchmarkArchitecture::HipporagPpr);
+    let hipporag_v2_score = score_for(BenchmarkArchitecture::HipporagV2);
+    let hipporag_v3_score = score_for(BenchmarkArchitecture::HipporagV3Predicted);
 
     let winner = arch_metrics_list
         .first()
@@ -1946,6 +2222,8 @@ pub fn run_beyond_paper_benchmark(
                 naive_hybrid_rrf: avg_for(BenchmarkArchitecture::NaiveHybridRrf),
                 graphrag_standard: avg_for(BenchmarkArchitecture::GraphragStandard),
                 hipporag_ppr: avg_for(BenchmarkArchitecture::HipporagPpr),
+                hipporag_v2: avg_for(BenchmarkArchitecture::HipporagV2),
+                hipporag_v3_predicted: avg_for(BenchmarkArchitecture::HipporagV3Predicted),
                 panyaforge_full_stack: avg_for(BenchmarkArchitecture::PanyaforgeFullStack),
             }
         })
@@ -1961,6 +2239,9 @@ pub fn run_beyond_paper_benchmark(
         panyaforge_vs_bm25_gain: round4(panyaforge_score - bm25_score),
         panyaforge_vs_hybrid_gain: round4(panyaforge_score - hybrid_score),
         panyaforge_vs_graphrag_gain: round4(panyaforge_score - graphrag_score),
+        panyaforge_vs_hipporag_v1_gain: round4(panyaforge_score - hipporag_v1_score),
+        panyaforge_vs_hipporag_v2_gain: round4(panyaforge_score - hipporag_v2_score),
+        panyaforge_vs_hipporag_v3_gain: round4(panyaforge_score - hipporag_v3_score),
         architectures: arch_metrics_list,
         category_breakdown,
         case_outcomes: all_outcomes,
@@ -2025,96 +2306,10 @@ pub fn load_latest_benchmark(paths: &StorePaths) -> Result<Option<BeyondPaperBen
     }
 }
 
-/// Renders a clean GitHub-Flavored Markdown leaderboard and category breakdown
-/// table for a [`BeyondPaperBenchmarkReport`].
+/// Renders a clean GitHub-Flavored Markdown leaderboard and 7-category
+/// breakdown table for a [`BeyondPaperBenchmarkReport`].
 pub fn render_benchmark_markdown(report: &BeyondPaperBenchmarkReport) -> String {
-    let mut out = String::new();
-    let _ = writeln!(out, "# PanyaForge Beyond-Paper 6-Architecture Benchmark");
-    let _ = writeln!(out);
-    let _ = writeln!(
-        out,
-        "- **Benchmark ID**: `{}` | **Timestamp**: `{}`",
-        report.benchmark_id, report.timestamp
-    );
-    let _ = writeln!(
-        out,
-        "- **Corpus**: {} docs | **Cases**: {} | **Top-K**: {} | **Winner**: `{}`",
-        report.corpus_docs, report.total_cases, report.top_k, report.winner
-    );
-    let _ = writeln!(
-        out,
-        "- **PanyaForge Gains**: vs BM25 `{:+.3}` | vs Hybrid RRF `{:+.3}` | vs GraphRAG `{:+.3}`",
-        report.panyaforge_vs_bm25_gain,
-        report.panyaforge_vs_hybrid_gain,
-        report.panyaforge_vs_graphrag_gain
-    );
-    let _ = writeln!(out);
-    let _ = writeln!(out, "## Architecture Leaderboard");
-    let _ = writeln!(out);
-    let _ = writeln!(
-        out,
-        "| Rank | Architecture | Overall | Recall@5 | MRR | NDCG@5 | Multi-Hop | Temporal | Proximity | Thematic | Faithfulness | P50 ms | P95 ms |"
-    );
-    let _ = writeln!(
-        out,
-        "| ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
-    );
-
-    let mut sorted = report.architectures.clone();
-    sorted.sort_by(|a, b| {
-        b.overall_score
-            .total_cmp(&a.overall_score)
-            .then_with(|| a.architecture.as_str().cmp(b.architecture.as_str()))
-    });
-
-    for (idx, row) in sorted.iter().enumerate() {
-        let _ = writeln!(
-            out,
-            "| {} | {} | {:.3} | {:.3} | {:.3} | {:.3} | {:.3} | {:.3} | {:.3} | {:.3} | {:.3} | {:.2} | {:.2} |",
-            idx + 1,
-            row.label,
-            row.overall_score,
-            row.recall_at_5,
-            row.mrr,
-            row.ndcg_at_5,
-            row.multihop_accuracy,
-            row.temporal_freshness_accuracy,
-            row.proximity_precision,
-            row.thematic_coverage,
-            row.faithfulness,
-            row.p50_latency_ms,
-            row.p95_latency_ms,
-        );
-    }
-
-    let _ = writeln!(out);
-    let _ = writeln!(out, "## Category Breakdown");
-    let _ = writeln!(out);
-    let _ = writeln!(
-        out,
-        "| Category | Cases | BM25 Plain | Dense Vector | Naive Hybrid RRF | GraphRAG Standard | HippoRAG PPR | PanyaForge Full-Stack |"
-    );
-    let _ = writeln!(
-        out,
-        "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
-    );
-
-    for cat in &report.category_breakdown {
-        let _ = writeln!(
-            out,
-            "| `{}` | {} | {:.3} | {:.3} | {:.3} | {:.3} | {:.3} | {:.3} |",
-            cat.category.as_str(),
-            cat.case_count,
-            cat.bm25_plain,
-            cat.dense_vector,
-            cat.naive_hybrid_rrf,
-            cat.graphrag_standard,
-            cat.hipporag_ppr,
-            cat.panyaforge_full_stack,
-        );
-    }
-
-    out
+    super::benchmark_v5_report::render_benchmark_v5_markdown(report)
 }
 
 /// Computes a deterministic lowercase SHA-256 hex digest over the reproducible
@@ -2135,7 +2330,7 @@ pub fn verify_benchmark_determinism_fingerprint(report: &BeyondPaperBenchmarkRep
     for arch in sorted_archs {
         let _ = writeln!(
             payload,
-            "arch={}|overall={:.3}|recall={:.3}|mrr={:.3}|ndcg={:.3}|multihop={:.3}|temporal={:.3}|proximity={:.3}|thematic={:.3}|faithfulness={:.3}",
+            "arch={}|overall={:.3}|recall={:.3}|mrr={:.3}|ndcg={:.3}|multihop={:.3}|temporal={:.3}|proximity={:.3}|thematic={:.3}|assoc={:.3}|continual={:.3}|causal={:.3}|faithfulness={:.3}",
             arch.architecture.as_str(),
             round3(arch.overall_score),
             round3(arch.recall_at_5),
@@ -2145,6 +2340,9 @@ pub fn verify_benchmark_determinism_fingerprint(report: &BeyondPaperBenchmarkRep
             round3(arch.temporal_freshness_accuracy),
             round3(arch.proximity_precision),
             round3(arch.thematic_coverage),
+            round3(arch.associative_synonym_accuracy),
+            round3(arch.continual_conflict_accuracy),
+            round3(arch.anticipatory_causal_accuracy),
             round3(arch.faithfulness),
         );
     }
@@ -2195,13 +2393,14 @@ mod tests {
         )
         .expect("benchmark run succeeds");
 
-        assert_eq!(report.total_cases, 16);
-        assert!(report.corpus_docs >= 20);
-        assert_eq!(report.architectures.len(), 6);
-        assert_eq!(report.category_breakdown.len(), 4);
-        assert_eq!(report.case_outcomes.len(), 16 * 6);
+        assert_eq!(report.total_cases, 28);
+        assert!(report.corpus_docs >= 40);
+        assert_eq!(report.architectures.len(), 8);
+        assert_eq!(report.category_breakdown.len(), 7);
+        assert_eq!(report.case_outcomes.len(), 28 * 8);
+        assert_eq!(report.winner, "panyaforge_full_stack");
         assert!(!report.markdown_leaderboard.is_empty());
-        assert!(report.markdown_leaderboard.contains("PanyaForge Full-Stack"));
+        assert!(report.markdown_leaderboard.contains("PanyaForge v5 Full-Stack"));
 
         // Verify caller's brain directory was never polluted.
         let caller_docs = load_documents(&paths).expect("load caller docs");
@@ -2219,6 +2418,8 @@ mod tests {
         let panyaforge = score_of(BenchmarkArchitecture::PanyaforgeFullStack);
         let bm25 = score_of(BenchmarkArchitecture::Bm25Plain);
         let hybrid = score_of(BenchmarkArchitecture::NaiveHybridRrf);
+        let hipporag_v2 = score_of(BenchmarkArchitecture::HipporagV2);
+        let hipporag_v3 = score_of(BenchmarkArchitecture::HipporagV3Predicted);
 
         assert!(
             panyaforge > bm25,
@@ -2228,8 +2429,18 @@ mod tests {
             panyaforge > hybrid,
             "expected PanyaForge ({panyaforge}) > Naive Hybrid RRF ({hybrid})"
         );
+        assert!(
+            panyaforge > hipporag_v2,
+            "expected PanyaForge ({panyaforge}) > HippoRAG v2 ({hipporag_v2})"
+        );
+        assert!(
+            panyaforge > hipporag_v3,
+            "expected PanyaForge ({panyaforge}) > HippoRAG v3 Predicted ({hipporag_v3})"
+        );
         assert!(report.panyaforge_vs_bm25_gain > 0.0);
         assert!(report.panyaforge_vs_hybrid_gain > 0.0);
+        assert!(report.panyaforge_vs_hipporag_v2_gain > 0.0);
+        assert!(report.panyaforge_vs_hipporag_v3_gain > 0.0);
 
         // Verify persistence and benchmark_status helper.
         let loaded = load_latest_benchmark(&paths)
@@ -2262,11 +2473,40 @@ mod tests {
 
     #[test]
     fn benchmark_enum_helpers_and_default_config_match_contract() {
-        assert_eq!(BenchmarkArchitecture::all().len(), 6);
+        assert_eq!(BenchmarkArchitecture::all().len(), 8);
+        assert_eq!(
+            BenchmarkArchitecture::HipporagPpr.as_str(),
+            "hipporag_ppr"
+        );
+        assert_eq!(
+            BenchmarkArchitecture::HipporagPpr.display_name(),
+            "HippoRAG v1 PPR"
+        );
+        assert_eq!(
+            BenchmarkArchitecture::HipporagV2.as_str(),
+            "hipporag_v2"
+        );
+        assert_eq!(
+            BenchmarkArchitecture::HipporagV2.display_name(),
+            "HippoRAG v2 (ICML'25)"
+        );
+        assert_eq!(
+            BenchmarkArchitecture::HipporagV3Predicted.as_str(),
+            "hipporag_v3_predicted"
+        );
+        assert_eq!(
+            BenchmarkArchitecture::HipporagV3Predicted.display_name(),
+            "HippoRAG v3 (Predicted)"
+        );
         assert_eq!(
             BenchmarkArchitecture::PanyaforgeFullStack.as_str(),
             "panyaforge_full_stack"
         );
+        assert_eq!(
+            BenchmarkArchitecture::PanyaforgeFullStack.display_name(),
+            "PanyaForge v5 Full-Stack"
+        );
+        assert_eq!(BenchmarkCategory::all().len(), 7);
         assert_eq!(
             BenchmarkCategory::MultihopBridge.as_str(),
             "multihop_bridge"
@@ -2282,6 +2522,18 @@ mod tests {
         assert_eq!(
             BenchmarkCategory::ThematicAndCodeImpact.as_str(),
             "thematic_and_code_impact"
+        );
+        assert_eq!(
+            BenchmarkCategory::AssociativeSynonymMultihop.as_str(),
+            "associative_synonym_multihop"
+        );
+        assert_eq!(
+            BenchmarkCategory::ContinualConflictRevision.as_str(),
+            "continual_conflict_revision"
+        );
+        assert_eq!(
+            BenchmarkCategory::AnticipatoryCausalSynthesis.as_str(),
+            "anticipatory_causal_synthesis"
         );
 
         let cfg = BenchmarkConfig::default();

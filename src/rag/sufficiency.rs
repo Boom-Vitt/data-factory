@@ -984,6 +984,51 @@ pub fn assess_evidence_sufficiency(
     let missing_bridge_terms =
         extract_missing_bridge_terms(query, &wave_resp.hits, graph, cfg.max_bridge_terms);
 
+    let unexplored_hop2_bridge = graph.is_some_and(|g| {
+        if missing_bridge_terms.is_empty() || wave_resp.hits.is_empty() {
+            return false;
+        }
+        let top3_passages: HashSet<&str> = wave_resp
+            .hits
+            .iter()
+            .take(3)
+            .map(|h| h.passage_id.as_str())
+            .collect();
+        let active_passages: HashSet<&str> = g
+            .passages
+            .iter()
+            .filter(|p| !p.is_superseded)
+            .map(|p| p.id.as_str())
+            .collect();
+        let phrase_by_id: HashMap<&str, &HippoPhraseNode> =
+            g.phrases.iter().map(|p| (p.id.as_str(), p)).collect();
+        for term in &missing_bridge_terms {
+            let canon = canonicalize_phrase(term);
+            if canon.is_empty() {
+                continue;
+            }
+            let pid = phrase_node_id(&canon);
+            let Some(pnode) = phrase_by_id.get(pid.as_str()) else {
+                continue;
+            };
+            if pnode.doc_freq == 0 || pnode.doc_freq > 8 {
+                continue;
+            }
+            let reaches_unseen_passage = pnode.passage_ids.iter().any(|pass_id| {
+                active_passages.contains(pass_id.as_str())
+                    && !top3_passages.contains(pass_id.as_str())
+            }) || g.containment_edges.iter().any(|edge| {
+                edge.phrase_id == pid
+                    && active_passages.contains(edge.passage_id.as_str())
+                    && !top3_passages.contains(edge.passage_id.as_str())
+            });
+            if reaches_unseen_passage {
+                return true;
+            }
+        }
+        false
+    });
+
     let mut trigger_reasons = Vec::new();
     if !uncovered_facets.is_empty() && facet_coverage_ratio < cfg.min_facet_coverage {
         trigger_reasons.push("uncovered_query_facets".to_string());
@@ -996,6 +1041,9 @@ pub fn assess_evidence_sufficiency(
     }
     if temporal_conflict_detected {
         trigger_reasons.push("temporal_belief_conflict".to_string());
+    }
+    if unexplored_hop2_bridge {
+        trigger_reasons.push("unexplored_hop2_bridge".to_string());
     }
 
     let needs_wave2 = cfg.enabled

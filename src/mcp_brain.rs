@@ -22,7 +22,7 @@ use crate::brain::types::{
     RagEvalReport, RagHit, RagQueryRequest, RagQueryResponse, RecallQuery, RememberRequest,
     RetrievalMode,
 };
-use crate::bridge::benchmark::BenchmarkConfig;
+use crate::bridge::benchmark::{BenchmarkConfig, BeyondPaperBenchmarkReport};
 use crate::bridge::flywheel::{FeedbackKind, FlywheelRunConfig, LogFeedbackRequest};
 use crate::config::StorePaths;
 use crate::corpus::catalog::CatalogSearchFilter;
@@ -1919,7 +1919,7 @@ pub fn brain_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "panyaforge_run_benchmark",
-            "description": "Run or read the reproducible 6-architecture Beyond-Paper benchmark comparing BM25, Dense Vector, Naive Hybrid RRF, Standard GraphRAG, HippoRAG PPR, and PanyaForge Full Stack across Multi-Hop, Bi-Temporal, Proximity/Thai, and Thematic tasks.",
+            "description": "Run or read the reproducible 8-Architecture × 7-Category (28-case) Neuro-Hippocampal Benchmark Arena comparing BM25, Dense Vector, Naive Hybrid RRF, GraphRAG Standard, HippoRAG v1 PPR, HippoRAG v2 (ICML'25), Predicted HippoRAG v3, and PanyaForge v5 Full-Stack.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1927,7 +1927,7 @@ pub fn brain_tool_definitions() -> Vec<Value> {
                         "type": "string",
                         "enum": ["run", "latest"],
                         "default": "latest",
-                        "description": "Benchmark operation: 'latest' (default; read the latest persisted benchmark report, allowed for Master and valid scoped guests) or 'run' (master-only; run the reproducible 6-architecture benchmark suite)"
+                        "description": "Benchmark operation: 'latest' (default; read the latest persisted benchmark report, allowed for Master and valid scoped guests) or 'run' (master-only; run the reproducible 8-Architecture × 7-Category (28-case) Neuro-Hippocampal Benchmark Arena)"
                     },
                     "top_k": {
                         "type": "integer",
@@ -5532,6 +5532,21 @@ fn handle_flywheel_run(
     }
 }
 
+fn format_benchmark_summary(report: &BeyondPaperBenchmarkReport) -> String {
+    format!(
+        "Neuro-Hippocampal Benchmark Arena [{}]: winner={} | architectures={} | cases={} | vs BM25={:+.4} | vs Hybrid RRF={:+.4} | vs GraphRAG={:+.4} | panyaforge_vs_hipporag_v2_gain={:+.4} | panyaforge_vs_hipporag_v3_gain={:+.4}",
+        report.benchmark_id,
+        report.winner,
+        report.architectures.len(),
+        report.total_cases,
+        report.panyaforge_vs_bm25_gain,
+        report.panyaforge_vs_hybrid_gain,
+        report.panyaforge_vs_graphrag_gain,
+        report.panyaforge_vs_hipporag_v2_gain,
+        report.panyaforge_vs_hipporag_v3_gain,
+    )
+}
+
 fn handle_run_benchmark(
     paths: &StorePaths,
     args: &Map<String, Value>,
@@ -5566,6 +5581,7 @@ fn handle_run_benchmark(
             };
             let report = crate::bridge::benchmark::run_beyond_paper_benchmark(paths, cfg)
                 .map_err(|e| format!("benchmark run failed: {e}"))?;
+            let summary = format_benchmark_summary(&report);
             let report_value = serde_json::to_value(&report)
                 .map_err(|e| format!("serialize benchmark report failed: {e}"))?;
             tool_structured_result(json!({
@@ -5573,6 +5589,7 @@ fn handle_run_benchmark(
                 "top_k": top_k,
                 "save_report": save_report,
                 "include_case_details": include_case_details,
+                "summary": summary,
                 "report": report_value,
             }))
         }
@@ -5584,11 +5601,13 @@ fn handle_run_benchmark(
             let report = crate::bridge::benchmark::load_latest_benchmark(paths)
                 .map_err(|e| format!("benchmark latest failed: {e}"))?;
             let has_report = report.is_some();
+            let summary = report.as_ref().map(format_benchmark_summary);
             let report_value = serde_json::to_value(&report)
                 .map_err(|e| format!("serialize benchmark report failed: {e}"))?;
             tool_structured_result(json!({
                 "action": "latest",
                 "has_report": has_report,
+                "summary": summary,
                 "report": report_value,
             }))
         }
@@ -12804,6 +12823,7 @@ mod tests {
         let empty_sc = &empty_latest["structuredContent"];
         assert_eq!(empty_sc["action"], "latest");
         assert_eq!(empty_sc["has_report"], false);
+        assert!(empty_sc["summary"].is_null());
         assert!(empty_sc["report"].is_null());
 
         // 2. Master run with save_report=false and top_k clamped to max (20).
@@ -12823,6 +12843,14 @@ mod tests {
         assert_eq!(unsaved_sc["top_k"], 20);
         assert_eq!(unsaved_sc["save_report"], false);
         assert_eq!(unsaved_sc["include_case_details"], false);
+        let unsaved_summary = unsaved_sc["summary"]
+            .as_str()
+            .expect("benchmark run must include summary line");
+        assert!(
+            unsaved_summary.contains("panyaforge_vs_hipporag_v2_gain=")
+                && unsaved_summary.contains("panyaforge_vs_hipporag_v3_gain="),
+            "benchmark run summary must include HippoRAG v2/v3 gains: {unsaved_summary}"
+        );
         assert!(unsaved_sc["report"].is_object());
 
         let still_empty = call_scoped_ok(
@@ -12862,6 +12890,14 @@ mod tests {
         let master_latest_sc = &master_latest["structuredContent"];
         assert_eq!(master_latest_sc["action"], "latest");
         assert_eq!(master_latest_sc["has_report"], true);
+        let latest_summary = master_latest_sc["summary"]
+            .as_str()
+            .expect("benchmark latest must include summary line when report exists");
+        assert!(
+            latest_summary.contains("panyaforge_vs_hipporag_v2_gain=")
+                && latest_summary.contains("panyaforge_vs_hipporag_v3_gain="),
+            "benchmark latest summary must include HippoRAG v2/v3 gains: {latest_summary}"
+        );
         assert!(master_latest_sc["report"].is_object());
 
         // 5. Validation & secret redaction.

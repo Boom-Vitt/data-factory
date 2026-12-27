@@ -75,7 +75,7 @@ BEYOND_PAPER_COMMANDS: dict[tuple[str, str], str] = {
     ("graph", "plasticity"): "Inspect, train (Hebbian LTP/LTD + Ebbinghaus decay), or reset Neuro-Hippocampal synaptic weights",
     ("bridge", "feedback"): "Log or list Second Brain retrieval feedback events for closed-loop learning",
     ("bridge", "flywheel"): "Run the closed-loop self-improving fine-tune flywheel (hard negatives, A/B eval)",
-    ("bridge", "benchmark"): "Run or inspect the reproducible 6-architecture Beyond-Paper RAG benchmark suite",
+    ("bridge", "benchmark"): "Run or inspect the reproducible 8-Architecture × 7-Category Neuro-Hippocampal Benchmark Arena (BM25, Dense, Hybrid RRF, GraphRAG, HippoRAG v1/v2/Predicted v3 vs PanyaForge v5 Full-Stack)",
 }
 
 # Top-level command groups implemented exclusively in the compiled Rust `panyaforge` binary.
