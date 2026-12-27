@@ -638,7 +638,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let path = dir.path().join("s1.jsonl");
         let rows = [
-            json!({"type": "user", "timestamp": "t1", "cwd": "/w", "message": {"role": "user", "content": "hi sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}),
+            json!({"type": "user", "timestamp": "t1", "cwd": "/w", "message": {"role": "user", "content": concat!("hi sk-", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")}}),
             json!({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "content": "x"}]}}),
             json!({"type": "user", "message": {"role": "user", "content": "<task-notification>done</task-notification>"}}),
             json!({"type": "user", "isMeta": true, "message": {"role": "user", "content": "injected"}}),
@@ -662,7 +662,7 @@ mod tests {
         assert_eq!(recs[0].source, "claude-code");
         assert_eq!(recs[0].session, "s1");
         assert_eq!(recs[0].role, "user");
-        assert_eq!(recs[0].text, "hi sk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        assert_eq!(recs[0].text, concat!("hi sk-", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
         assert_eq!(recs[0].ts.as_deref(), Some("t1"));
         assert_eq!(recs[0].cwd.as_deref(), Some("/w"));
 

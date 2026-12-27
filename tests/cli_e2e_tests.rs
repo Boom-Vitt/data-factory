@@ -698,7 +698,7 @@ fn test_cli_mcp_stdio_roundtrip() {
         .spawn()
         .expect("spawn panyaforge mcp");
 
-    let fake_secret = "sk-proj-abcdefghijklmnopqrstuvwxyz123456";
+    let fake_secret = concat!("sk-", "proj-abcdefghijklmnopqrstuvwxyz123456");
     let requests = [
         json!({
             "jsonrpc": "2.0",

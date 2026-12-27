@@ -6843,7 +6843,7 @@ mod tests {
         );
 
         // Secret redaction in both responses and error messages.
-        let fake_secret = "sk-proj-secretTokenValue1234567890abcdef";
+        let fake_secret = concat!("sk-", "proj-secretTokenValue1234567890abcdef");
         let mem_res = call_ok(
             &paths,
             "panyaforge_brain_remember",
@@ -7208,7 +7208,7 @@ mod tests {
         assert!(cap_err.contains("100"));
 
         // Valid batch with Thai + English, secret redaction, and in-batch deduplication.
-        let fake_secret = "sk-proj-batchSecretToken9876543210abcdef";
+        let fake_secret = concat!("sk-", "proj-batchSecretToken9876543210abcdef");
         let batch_res = call_ok(
             &paths,
             "panyaforge_brain_remember_batch",
@@ -8094,7 +8094,7 @@ mod tests {
             .doc_count();
 
         // Update content (with a fake secret), title, kind, namespace, tags, and pinned.
-        let fake_secret = "sk-proj-updateSecretToken1234567890abcdef";
+        let fake_secret = concat!("sk-", "proj-updateSecretToken1234567890abcdef");
         let updated = call_ok(
             &paths,
             "panyaforge_brain_update",
@@ -8212,9 +8212,9 @@ mod tests {
         );
         assert_eq!(clamped_high["structuredContent"]["limit"], 50);
 
-        let session_secret = "sk-proj-SessionSecretToken1234567890abcd";
-        let memory_secret = "ghp_MemorySecretToken1234567890abcdef";
-        let rag_secret = "hf_RagSecretToken1234567890abcdef";
+        let session_secret = concat!("sk-", "proj-SessionSecretToken1234567890abcd");
+        let memory_secret = concat!("ghp", "_MemorySecretToken1234567890abcdef");
+        let rag_secret = concat!("hf", "_RagSecretToken1234567890abcdef");
 
         // 1. Classic AI session transcript containing a raw unredacted secret on disk.
         let session_file = paths.sessions.join("claude/unified_mcp.jsonl");
@@ -8688,10 +8688,10 @@ mod tests {
         let dir = tempdir().unwrap();
         let paths = StorePaths::from_root(dir.path().to_path_buf());
 
-        let sk_secret = "sk-proj-ErrorLeakSecret1234567890abcdef";
-        let ghp_secret = "ghp_ErrorLeakSecretToken1234567890abcdef";
-        let aws_secret = "AKIA1234567890ABCDEF";
-        let hf_secret = "hf_ErrorLeakSecretToken1234567890";
+        let sk_secret = concat!("sk-", "proj-ErrorLeakSecret1234567890abcdef");
+        let ghp_secret = concat!("ghp", "_ErrorLeakSecretToken1234567890abcdef");
+        let aws_secret = concat!("AK", "IA1234567890ABCDEF");
+        let hf_secret = concat!("hf", "_ErrorLeakSecretToken1234567890");
 
         let mut bad_meta = Map::new();
         bad_meta.insert(ghp_secret.to_string(), json!(123));
@@ -9863,7 +9863,7 @@ mod tests {
             );
         }
 
-        let sk_secret = "sk-proj-Round3ErrorLeakSecret1234567890abcdef";
+        let sk_secret = concat!("sk-", "proj-Round3ErrorLeakSecret1234567890abcdef");
         for (tool, args) in [
             ("panyaforge_brain_review", json!({ "action": sk_secret })),
             ("panyaforge_brain_exclude", json!({ "action": sk_secret })),
@@ -9886,7 +9886,7 @@ mod tests {
         let paths = StorePaths::from_root(dir.path().to_path_buf());
 
         // 1. Local admin posts scoped entries (with secret redaction check).
-        let fake_secret = "sk-proj-Phase25BlackboardSecret1234567890abcdef";
+        let fake_secret = concat!("sk-", "proj-Phase25BlackboardSecret1234567890abcdef");
         let work_post = call_ok(
             &paths,
             "panyaforge_blackboard_post",
@@ -10350,7 +10350,7 @@ mod tests {
         )
         .contains("maximum length"));
 
-        let fake_secret = "sk-proj-Phase26TimeTravelSecret1234567890abcd";
+        let fake_secret = concat!("sk-", "proj-Phase26TimeTravelSecret1234567890abcd");
         let bad_action_err = call_err(
             &paths,
             "panyaforge_graph_time_travel",
@@ -10900,7 +10900,7 @@ mod tests {
                 "expected forbidden scope error, got: {cross_err}"
             );
 
-            let fake_secret = "sk-proj-Phase27AgenticSecret1234567890abcd";
+            let fake_secret = concat!("sk-", "proj-Phase27AgenticSecret1234567890abcd");
             let secret_err = call_scoped_err(
                 &paths,
                 "panyaforge_rag_agentic",
@@ -11040,7 +11040,7 @@ mod tests {
         )
         .contains("non-negative integer"));
 
-        let fake_secret = "sk-proj-Phase27RaptorSecret1234567890abcd";
+        let fake_secret = concat!("sk-", "proj-Phase27RaptorSecret1234567890abcd");
         let bad_action_err = call_err(
             &paths,
             "panyaforge_raptor_query",
@@ -11310,7 +11310,7 @@ mod tests {
         )
         .contains("string"));
 
-        let fake_secret = "sk-proj-Phase28CodeImpactSecret1234567890abcd";
+        let fake_secret = concat!("sk-", "proj-Phase28CodeImpactSecret1234567890abcd");
         let bad_action_err = call_err(
             &paths,
             "panyaforge_code_impact",
@@ -11534,7 +11534,7 @@ mod tests {
                 "expected forbidden scope error, got: {cross_err}"
             );
 
-            let fake_secret = "sk-proj-Phase28ExplainWhySecret1234567890abcd";
+            let fake_secret = concat!("sk-", "proj-Phase28ExplainWhySecret1234567890abcd");
             let secret_err = call_scoped_err(
                 &paths,
                 "panyaforge_explain_why",
@@ -11565,7 +11565,7 @@ mod tests {
         assert_eq!(empty_sc["events"], json!([]));
 
         // 2. Default action ("log") records feedback in "work" (with secret redaction) and "personal".
-        let fake_secret = "sk-proj-Phase29FeedbackSecret1234567890abcd";
+        let fake_secret = concat!("sk-", "proj-Phase29FeedbackSecret1234567890abcd");
         let logged_work = call_ok(
             &paths,
             "panyaforge_feedback_log",
@@ -12022,7 +12022,7 @@ mod tests {
         )
         .contains("non-negative integer"));
 
-        let fake_secret = "sk-proj-Phase29FlywheelSecret1234567890abcd";
+        let fake_secret = concat!("sk-", "proj-Phase29FlywheelSecret1234567890abcd");
         let bad_action_err = call_err(
             &paths,
             "panyaforge_flywheel_run",
@@ -12222,7 +12222,7 @@ mod tests {
         assert!(master_latest_sc["report"].is_object());
 
         // 5. Validation & secret redaction.
-        let fake_secret = "sk-proj-Phase30BenchmarkSecret1234567890abcd";
+        let fake_secret = concat!("sk-", "proj-Phase30BenchmarkSecret1234567890abcd");
         let bad_action_err = call_err(
             &paths,
             "panyaforge_run_benchmark",
@@ -12676,7 +12676,7 @@ mod tests {
         }
 
         // 8. Validation & secret redaction.
-        let fake_secret = "sk-proj-Phase32SyncBundleSecret1234567890abcd";
+        let fake_secret = concat!("sk-", "proj-Phase32SyncBundleSecret1234567890abcd");
         let bad_action = call_err(
             &src_paths,
             "panyaforge_sync_bundle",
@@ -12926,7 +12926,7 @@ mod tests {
         let empty_q = call_err(&paths, "panyaforge_budget_pack", json!({ "query": "   " }));
         assert!(empty_q.contains("query"));
 
-        let fake_secret = "sk-proj-Phase32BudgetPackSecret1234567890abcd";
+        let fake_secret = concat!("sk-", "proj-Phase32BudgetPackSecret1234567890abcd");
         let bad_profile = call_err(
             &paths,
             "panyaforge_budget_pack",
@@ -13840,7 +13840,7 @@ mod tests {
         }
 
         // Secret redaction on structured output.
-        let fake_secret = "sk-proj-Phase34VerifySecret1234567890abcd";
+        let fake_secret = concat!("sk-", "proj-Phase34VerifySecret1234567890abcd");
         let redacted_res = call_scoped_ok(
             &paths,
             "panyaforge_verify_answer",
@@ -14482,8 +14482,8 @@ mod tests {
         );
 
         // 3. Fake secrets in invalid arguments are redacted in error messages & structuredContent.
-        let sk_secret = "sk-proj-Phase38AuditSecretLeak1234567890abcd";
-        let ghp_secret = "ghp_Phase38AuditTokenLeak1234567890abcdef12";
+        let sk_secret = concat!("sk-", "proj-Phase38AuditSecretLeak1234567890abcd");
+        let ghp_secret = concat!("ghp", "_Phase38AuditTokenLeak1234567890abcdef12");
 
         for (tool, payload) in [
             ("panyaforge_brain_remember", json!({ "content": "x", "kind": sk_secret })),

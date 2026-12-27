@@ -380,7 +380,7 @@ fn e2e_multi_agent_blackboard_collaboration_ttl_and_scoping() {
     let paths = StorePaths::from_root(store_dir.path().to_path_buf());
     paths.ensure_dirs().expect("ensure store directories");
 
-    let fake_secret = "ghp_1234567890abcdefghijklmnopqrstuvwxyz";
+    let fake_secret = concat!("ghp", "_1234567890abcdefghijklmnopqrstuvwxyz");
 
     // Claude posts a Finding containing a fake GitHub PAT in scope "repo_a".
     let finding = post_blackboard(

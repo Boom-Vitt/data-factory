@@ -859,7 +859,7 @@ fn e2e_mcp_stdio_full_spec_60_tools_27_resources_19_prompts() {
     // 5. Stateful workflow: remember -> update -> remember_batch -> ingest -> rag_query
     //    -> rag_pack -> rag_similar -> graph_build -> graph_query -> graph_bridges
     //    -> unified_search -> bridge_export_dataset -> bridge_compare_modes -> forget.
-    let fake_secret = "sk-proj-secretValue1234567890abcdef";
+    let fake_secret = concat!("sk-", "proj-secretValue1234567890abcdef");
     let remembered = call_tool_structured(
         &paths,
         &mut opened_once,

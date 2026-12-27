@@ -1237,7 +1237,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.status, StatusCode::BAD_REQUEST);
 
-        let raw = "failed to write /Users/alice/.panyaforge/jobs/train.log with ghp_1234567890abcdefghijklmnopqrstuvwxyz: disk full";
+        let raw = concat!("failed to write /Users/alice/.panyaforge/jobs/train.log with ghp", "_1234567890abcdefghijklmnopqrstuvwxyz: disk full");
         let safe = sanitize_error_message(raw);
         assert!(!safe.contains("/Users/alice"), "leaked path: {safe}");
         assert!(!safe.contains("ghp_1234"), "leaked secret: {safe}");

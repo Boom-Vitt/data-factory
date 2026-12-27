@@ -4074,8 +4074,8 @@ mod tests {
 
     #[test]
     fn test_error_paths_redact_api_keys_and_secrets() {
-        let openai_key = "sk-proj-1234567890abcdefghijklmnop";
-        let hf_token = "hf_abcdefghijklmnopqrstuvwxyz1234";
+        let openai_key = concat!("sk-", "proj-1234567890abcdefghijklmnop");
+        let hf_token = concat!("hf", "_abcdefghijklmnopqrstuvwxyz1234");
         let bearer_short = "short_bearer_secret_99";
         let header_secret = "x_api_secret_value_88";
         let query_secret = "query_secret_value_77";
@@ -5705,9 +5705,9 @@ mod tests {
         let low_hits = [make_test_rag_hit("chunk-low", 1, 0.10, "alpha")];
         let feedback_path = paths.evals.join("retrieval_feedback.jsonl");
 
-        let leaky_query = "Lookup token sk-proj-secret1234567890abcdefghij \
+        let leaky_query = concat!("Lookup token sk-", "proj-secret1234567890abcdefghij \
                            Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456ghi789 \
-                           api_key=super_secret_token_999";
+                           api_key=super_secret_token_999");
 
         // Scoped / read-only guest calls must NEVER write retrieval_feedback.jsonl.
         assert!(!maybe_log_proxy_low_confidence(
@@ -5761,7 +5761,7 @@ mod tests {
         let ev = &alpha_events[0];
         assert_eq!(ev.agent_id.as_deref(), Some("openai_proxy"));
         assert!(ev.query.contains("[REDACTED]"));
-        assert!(!ev.query.contains("sk-proj-secret1234567890abcdefghij"));
+        assert!(!ev.query.contains(concat!("sk-", "proj-secret1234567890abcdefghij")));
         assert!(!ev.query.contains("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"));
         assert!(!ev.query.contains("super_secret_token_999"));
 

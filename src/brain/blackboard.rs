@@ -667,8 +667,8 @@ mod tests {
             BlackboardKind::Finding
         );
 
-        let leaked_openai = "sk-proj-abcdefghijklmnopqrstuvwxyz123456";
-        let leaked_gh = "ghp_abcdefghijklmnopqrstuvwxyz1234567890";
+        let leaked_openai = concat!("sk-", "proj-abcdefghijklmnopqrstuvwxyz123456");
+        let leaked_gh = concat!("ghp", "_abcdefghijklmnopqrstuvwxyz1234567890");
 
         let first = post_blackboard(
             &paths,
@@ -678,7 +678,8 @@ mod tests {
                 kind: Some(BlackboardKind::Finding),
                 title: format!("Found token {leaked_openai} in staging config"),
                 content: format!(
-                    "Do not commit {leaked_gh}; rotate postgres://admin:supersecretpw@db.internal:5432/app"
+                    "Do not commit {leaked_gh}; rotate {}",
+                    concat!("postgres", "://admin:supersecretpw@db.internal:5432/app")
                 ),
                 tags: vec!["security".to_string(), "Security".to_string(), "auth".to_string()],
                 ttl_minutes: None,

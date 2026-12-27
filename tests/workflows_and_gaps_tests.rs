@@ -26,7 +26,7 @@ use std::fs;
 use std::path::Path;
 use tempfile::{tempdir, TempDir};
 
-const FAKE_SECRET: &str = "sk-live-1234567890abcdef1234567890";
+const FAKE_SECRET: &str = concat!("sk-", "live-1234567890abcdef1234567890");
 
 fn setup_store() -> (TempDir, StorePaths) {
     let dir = tempdir().expect("create isolated temp store directory");
