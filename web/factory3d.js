@@ -59,6 +59,71 @@
   let isCollecting = false;
   let beyondPaperTelemetry = null;
   let beyondPaperPulseTimer = null;
+  let reconnectTimer = null;
+  let lastDisconnectToastMs = 0;
+
+  function isNetworkFetchError(err) {
+    if (!err) return false;
+    if (err.isNetwork) return true;
+    const msg = String(err.message || err || '').toLowerCase();
+    return (
+      (err.name === 'TypeError' && (msg.includes('fetch') || msg.includes('network') || msg.includes('load failed'))) ||
+      msg.includes('failed to fetch') ||
+      msg.includes('networkerror') ||
+      msg.includes('err_connection_refused') ||
+      msg.includes('load failed')
+    );
+  }
+
+  function stopAutoReconnect() {
+    if (reconnectTimer !== null && typeof clearInterval === 'function') {
+      clearInterval(reconnectTimer);
+      reconnectTimer = null;
+    }
+  }
+
+  function startAutoReconnect() {
+    if (reconnectTimer !== null || typeof setInterval !== 'function') return;
+    if (global.location && global.location.protocol === 'file:') return;
+    reconnectTimer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (PF.liveMode === true) {
+        stopAutoReconnect();
+        return;
+      }
+      detectLiveServer({ silent: true }).then((ok) => {
+        if (ok) {
+          stopAutoReconnect();
+          const isTh = getLang() === 'th';
+          notify(
+            isTh ? 'เชื่อมต่อเซิร์ฟเวอร์ PanyaForge สำเร็จแล้ว!' : 'Reconnected to PanyaForge server!',
+            'success'
+          );
+        }
+      });
+    }, 4000);
+  }
+
+  function handleServerDisconnected(err) {
+    if (!isNetworkFetchError(err)) return false;
+    const wasLive = PF.liveMode === true;
+    if (wasLive) {
+      applyLiveMode(false, null);
+    }
+    startAutoReconnect();
+    const now = Date.now();
+    if (now - lastDisconnectToastMs > 15000) {
+      lastDisconnectToastMs = now;
+      const isTh = getLang() === 'th';
+      notify(
+        isTh
+          ? 'ขาดการเชื่อมต่อเซิร์ฟเวอร์ PanyaForge — เปิด Terminal พิมพ์ `panyaforge` แล้วระบบจะเชื่อมต่อให้อัตโนมัติ'
+          : 'PanyaForge server is not running — run `panyaforge` in your terminal and this page will auto-reconnect.',
+        'warn'
+      );
+    }
+    return true;
+  }
 
   // --- Safe Helpers (delegate to window.PF from i18n.js when available) ----
 
@@ -135,7 +200,13 @@
     }
     options.headers = headers;
 
-    const res = await fetch(url, options);
+    const res = await fetch(url, options).catch((err) => {
+      if (isNetworkFetchError(err)) {
+        err.isNetwork = true;
+        handleServerDisconnected(err);
+      }
+      throw err;
+    });
     const text = res.status === 204 ? '' : await res.text();
     let data = null;
     if (text) {
@@ -1071,7 +1142,7 @@
     });
   }
 
-  async function detectLiveServer() {
+  async function detectLiveServer(opts) {
     const canProbe =
       (global.location && global.location.protocol !== 'file:') || Boolean(global.__PF_LIVE_MODE__);
 
@@ -1081,30 +1152,71 @@
     }
 
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), 3500) : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
 
     try {
-      const health = await requestJson('/api/health', {
+      const res = await fetch('/api/health', {
         method: 'GET',
+        headers: { Accept: 'application/json' },
         signal: controller ? controller.signal : undefined,
       });
-      const ok = Boolean(health && health.ok !== false && health.status !== 'error');
+      const health = res.ok ? await res.json().catch(() => null) : null;
+      const ok = Boolean(res.ok && health && health.ok !== false && health.status !== 'error');
+      const wasOffline = PF.liveMode !== true;
       applyLiveMode(ok, health);
       if (ok) {
+        stopAutoReconnect();
         refreshOverview().catch(() => {
           // Keep server-rendered overview intact if initial live refresh fails.
         });
         loadCapabilities().catch(() => {
           // Ignore optional capabilities fetch errors.
         });
+        if (wasOffline && opts && opts.manual) {
+          const isTh = getLang() === 'th';
+          notify(
+            isTh ? 'เชื่อมต่อเซิร์ฟเวอร์ PanyaForge แล้ว!' : 'Connected to PanyaForge server!',
+            'success'
+          );
+        }
+      } else {
+        startAutoReconnect();
       }
       return ok;
     } catch (_err) {
       applyLiveMode(false, null);
+      startAutoReconnect();
+      if (opts && opts.manual) {
+        const isTh = getLang() === 'th';
+        notify(
+          isTh
+            ? 'ยังไม่พบเซิร์ฟเวอร์ — เปิด Terminal พิมพ์ `panyaforge` แล้วลองอีกครั้ง'
+            : 'Server still offline — run `panyaforge` in Terminal and try again.',
+          'warn'
+        );
+      }
       return false;
     } finally {
       if (timer) clearTimeout(timer);
     }
+  }
+
+  function initReconnectButton() {
+    const btn = document.getElementById('btn-reconnect-server');
+    if (!btn || btn.dataset.pfReconnectBound) return;
+    btn.dataset.pfReconnectBound = '1';
+    btn.addEventListener('click', async () => {
+      const isTh = getLang() === 'th';
+      const orig = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = isTh ? 'กำลังเชื่อมต่อ…' : 'Reconnecting…';
+      try {
+        await detectLiveServer({ manual: true });
+      } finally {
+        btn.disabled = false;
+        btn.textContent = orig;
+      }
+    });
   }
 
   function extractCollectTotals(data) {
@@ -2980,6 +3092,7 @@
     formatRelativeTimes(document);
     initRecDelegation();
     initCollectButton();
+    initReconnectButton();
     initHomeQuickStart();
     try {
       if (PF.brain && typeof PF.brain.init === 'function') PF.brain.init();
@@ -3022,6 +3135,8 @@
   PF.getUxMode = () => currentUxMode;
   PF.setUxMode = setUxMode;
   PF.detectLiveServer = detectLiveServer;
+  PF.isNetworkFetchError = isNetworkFetchError;
+  PF.handleServerDisconnected = handleServerDisconnected;
 
   if (typeof document !== 'undefined') {
     if (document.readyState === 'loading') {
