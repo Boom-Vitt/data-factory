@@ -629,7 +629,7 @@ fn e2e_mcp_stdio_full_spec_60_tools_27_resources_19_prompts() {
         );
     }
 
-    // 3. Verify resources/list (29 static) and resources/templates/list (5 dynamic).
+    // 3. Verify resources/list (30 static) and resources/templates/list (5 dynamic).
     let res_list = rpc_ok(
         &paths,
         &mut opened_once,
@@ -642,8 +642,8 @@ fn e2e_mcp_stdio_full_spec_60_tools_27_resources_19_prompts() {
         .expect("resources/list must return resources array");
     assert_eq!(
         static_resources.len(),
-        29,
-        "expected exactly 29 static MCP resources"
+        30,
+        "expected exactly 30 static MCP resources"
     );
     let static_uris: Vec<&str> = static_resources
         .iter()
@@ -652,7 +652,7 @@ fn e2e_mcp_stdio_full_spec_60_tools_27_resources_19_prompts() {
     let static_uri_set: HashSet<&str> = static_uris.iter().copied().collect();
     assert_eq!(
         static_uri_set.len(),
-        29,
+        30,
         "static resource URIs must be unique"
     );
     for required_resource in [
@@ -671,6 +671,7 @@ fn e2e_mcp_stdio_full_spec_60_tools_27_resources_19_prompts() {
         "panyaforge://brain/workflows",
         "panyaforge://brain/gaps",
         "panyaforge://brain/graph/predicted-links",
+        "panyaforge://brain/graph/plasticity",
         "panyaforge://corpus/catalog",
     ] {
         assert!(

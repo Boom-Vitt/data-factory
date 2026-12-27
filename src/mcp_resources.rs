@@ -117,6 +117,12 @@ pub fn resources_list() -> Value {
                 "mimeType": MIME_JSON
             },
             {
+                "uri": "panyaforge://brain/graph/plasticity",
+                "name": "Hebbian Synaptic Plasticity Stats",
+                "description": "Scoped Hebbian LTP/LTD synaptic edge weight statistics, Ebbinghaus decay counters, and top potentiated/depressed dual-graph edges (zero disk writes for ReadOnly guests).",
+                "mimeType": MIME_JSON
+            },
+            {
                 "uri": "panyaforge://brain/memories",
                 "name": "Active Explicit Memories",
                 "description": "All active explicit memories across namespaces",
@@ -382,6 +388,9 @@ fn read_resource_inner(
         "brain/graph/hippo-stats" => return read_graph_hippo_stats(paths, uri, allowed_scopes),
         "brain/graph/predicted-links" => {
             return read_graph_predicted_links(paths, uri, allowed_scopes);
+        }
+        "brain/graph/plasticity" => {
+            return read_graph_plasticity(paths, uri, allowed_scopes);
         }
         "brain/memories" => return read_all_memories(paths, uri, allowed_scopes),
         "brain/memories/markdown" => return read_memories_markdown(paths, uri, allowed_scopes),
@@ -1178,6 +1187,23 @@ fn read_graph_predicted_links(
     json_resource(uri, payload)
 }
 
+fn read_graph_plasticity(
+    paths: &StorePaths,
+    uri: &str,
+    allowed_scopes: Option<&[String]>,
+) -> std::result::Result<Value, String> {
+    let effective_scopes = crate::brain::tokens::narrow_scopes(None, allowed_scopes)
+        .map_err(|e| format!("failed to validate plasticity scopes: {e}"))?;
+    let stats = crate::graphrag::hippo::get_plasticity_stats_scoped(
+        paths,
+        effective_scopes.as_deref(),
+    )
+    .map_err(|e| format!("failed to compute synaptic plasticity stats: {e}"))?;
+    let payload = serde_json::to_value(&stats)
+        .map_err(|e| format!("failed to encode synaptic plasticity stats: {e}"))?;
+    json_resource(uri, payload)
+}
+
 fn read_all_memories(
     paths: &StorePaths,
     uri: &str,
@@ -1971,7 +1997,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 29);
+        assert_eq!(resources.len(), 30);
 
         let expected_static = [
             ("panyaforge://brain/overview", MIME_JSON),
@@ -1983,6 +2009,7 @@ mod tests {
             ("panyaforge://brain/graph/bridges", MIME_JSON),
             ("panyaforge://brain/graph/hippo-stats", MIME_JSON),
             ("panyaforge://brain/graph/predicted-links", MIME_JSON),
+            ("panyaforge://brain/graph/plasticity", MIME_JSON),
             ("panyaforge://brain/memories", MIME_JSON),
             ("panyaforge://brain/memories/markdown", MIME_MARKDOWN),
             ("panyaforge://brain/memory-stats", MIME_JSON),
@@ -2463,6 +2490,22 @@ mod tests {
         assert!(predicted_links_json["trace_en"].is_string());
         assert!(predicted_links_json["trace_th"].is_string());
         assert!(!graphrag::hippo_dual_graph_path(&paths).exists());
+
+        // 30. brain/graph/plasticity (read-only, zero disk writes)
+        let plasticity_res =
+            read_resource(&paths, "panyaforge://brain/graph/plasticity").unwrap();
+        let plasticity_json = parse_json_content(
+            &plasticity_res,
+            "panyaforge://brain/graph/plasticity",
+        );
+        assert!(plasticity_json["total_tracked_edges"].is_u64());
+        assert!(plasticity_json["potentiated_edges"].is_u64());
+        assert!(plasticity_json["depressed_edges"].is_u64());
+        assert!(plasticity_json["top_potentiated"].is_array());
+        assert!(plasticity_json["top_depressed"].is_array());
+        assert!(plasticity_json["trace_en"].is_string());
+        assert!(plasticity_json["trace_th"].is_string());
+        assert!(!graphrag::hippo::synaptic_weights_path(&paths).exists());
     }
 
     #[test]
@@ -5311,7 +5354,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 29);
+        assert_eq!(resources.len(), 30);
         let entry = resources
             .iter()
             .find(|r| r["uri"] == uri)
@@ -5382,7 +5425,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 29);
+        assert_eq!(resources.len(), 30);
         let entry = resources
             .iter()
             .find(|r| r["uri"] == uri)
@@ -5499,7 +5542,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 29);
+        assert_eq!(resources.len(), 30);
         let entry = resources
             .iter()
             .find(|r| r["uri"] == uri)
@@ -5678,7 +5721,7 @@ mod tests {
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 29);
+        assert_eq!(resources.len(), 30);
         let entry = resources
             .iter()
             .find(|r| r["uri"] == uri)
@@ -5914,12 +5957,12 @@ mod tests {
         let workflows_uri = "panyaforge://brain/workflows";
         let gaps_uri = "panyaforge://brain/gaps";
 
-        // 1. Static resource catalog metadata (29 static resources)
+        // 1. Static resource catalog metadata (30 static resources)
         let list = resources_list();
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 29);
+        assert_eq!(resources.len(), 30);
 
         let wf_entry = resources
             .iter()
@@ -6195,12 +6238,12 @@ mod tests {
         );
         assert!(over_err.len() < 256, "oversized error too long: {over_err}");
 
-        // 2. ALL 29 static resources must fail closed cleanly on empty-scope & blank-scope guests
+        // 2. ALL 30 static resources must fail closed cleanly on empty-scope & blank-scope guests
         let list = resources_list();
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 29, "expected exactly 29 static resources");
+        assert_eq!(resources.len(), 30, "expected exactly 30 static resources");
 
         for entry in resources {
             let uri = entry["uri"]
@@ -6316,12 +6359,12 @@ mod tests {
 
         let uri = "panyaforge://brain/graph/hippo-stats";
 
-        // 1. Static resource catalog metadata (29 static resources)
+        // 1. Static resource catalog metadata (30 static resources)
         let list = resources_list();
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 29);
+        assert_eq!(resources.len(), 30);
         let entry = resources
             .iter()
             .find(|r| r["uri"] == uri)
@@ -6633,12 +6676,12 @@ mod tests {
 
         let uri = "panyaforge://brain/graph/predicted-links";
 
-        // 1. Static resource catalog metadata (29 static resources)
+        // 1. Static resource catalog metadata (30 static resources)
         let list = resources_list();
         let resources = list["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert_eq!(resources.len(), 29);
+        assert_eq!(resources.len(), 30);
         let entry = resources
             .iter()
             .find(|r| r["uri"] == uri)
@@ -6793,6 +6836,198 @@ mod tests {
             assert!(err.contains("forbidden"), "unexpected err: {err}");
             assert!(!paths.graph.exists());
             assert!(!graphrag::hippo_dual_graph_path(&paths).exists());
+        }
+    }
+
+    #[test]
+    fn test_phase45_plasticity_resource_scoped_isolation_and_zero_disk_writes() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        std::fs::create_dir_all(&paths.brain).unwrap();
+
+        let uri = "panyaforge://brain/graph/plasticity";
+
+        // 1. Static resource catalog metadata (30 static resources)
+        let list = resources_list();
+        let resources = list["resources"]
+            .as_array()
+            .expect("resources must be an array");
+        assert_eq!(resources.len(), 30);
+        let entry = resources
+            .iter()
+            .find(|r| r["uri"] == uri)
+            .expect("missing plasticity static resource");
+        assert_eq!(entry["name"], "Hebbian Synaptic Plasticity Stats");
+        assert_eq!(
+            entry["description"],
+            "Scoped Hebbian LTP/LTD synaptic edge weight statistics, Ebbinghaus decay counters, and top potentiated/depressed dual-graph edges (zero disk writes for ReadOnly guests)."
+        );
+        assert_eq!(entry["mimeType"], MIME_JSON);
+
+        assert!(!paths.graph.exists());
+        assert!(!graphrag::hippo::synaptic_weights_path(&paths).exists());
+
+        // 2. Empty store: LocalOpen, Master, and scoped ReadOnly guest succeed with ZERO disk writes
+        let guest_work = AuthContext::Guest {
+            token_id: "tok-p45-work".to_string(),
+            label: "work-only".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_upper = AuthContext::Guest {
+            token_id: "tok-p45-work-upper".to_string(),
+            label: "work-upper".to_string(),
+            scopes: vec!["WORK".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_empty = AuthContext::Guest {
+            token_id: "tok-p45-empty".to_string(),
+            label: "empty".to_string(),
+            scopes: Vec::new(),
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_blank = AuthContext::Guest {
+            token_id: "tok-p45-blank".to_string(),
+            label: "blank".to_string(),
+            scopes: vec!["   ".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+
+        for auth in [&AuthContext::LocalOpen, &AuthContext::Master, &guest_work] {
+            let res = read_resource_scoped(&paths, uri, auth).unwrap();
+            let payload = parse_json_content(&res, uri);
+            assert_eq!(payload["total_tracked_edges"], 0);
+            assert_eq!(payload["potentiated_edges"], 0);
+            assert_eq!(payload["depressed_edges"], 0);
+            assert!(payload["top_potentiated"].as_array().unwrap().is_empty());
+            assert!(payload["top_depressed"].as_array().unwrap().is_empty());
+            assert!(payload["trace_en"].is_string());
+            assert!(payload["trace_th"].is_string());
+            assert!(!paths.graph.exists());
+            assert!(!graphrag::hippo::synaptic_weights_path(&paths).exists());
+        }
+
+        // Empty-scope & blank-scope guests fail closed on empty store with ZERO disk writes
+        for guest in [&guest_empty, &guest_blank] {
+            let err = read_resource_scoped(&paths, uri, guest).unwrap_err();
+            assert!(err.contains("forbidden"), "unexpected err: {err}");
+            assert!(!paths.graph.exists());
+            assert!(!graphrag::hippo::synaptic_weights_path(&paths).exists());
+        }
+
+        // 3. Seeded synaptic weight store across "work" and "secret" namespaces
+        let seeded_dir = tempdir().unwrap();
+        let seeded_paths = StorePaths::from_root(seeded_dir.path().to_path_buf());
+        std::fs::create_dir_all(&seeded_paths.graph).unwrap();
+
+        let mut edges = BTreeMap::new();
+        let seed_edges = [
+            (
+                "work",
+                "phrase:workalpha",
+                "passage:chk-work-1",
+                1.55,
+                3_u64,
+                0_u64,
+                "positive_signal",
+            ),
+            (
+                "work",
+                "phrase:workbeta",
+                "passage:chk-work-2",
+                0.65,
+                0_u64,
+                2_u64,
+                "wrong_citation",
+            ),
+            (
+                "secret",
+                "phrase:secretcipher",
+                "passage:chk-secret-999",
+                2.05,
+                7_u64,
+                0_u64,
+                "SECRET_PHASE45_REASON_999",
+            ),
+        ];
+        for (ns, a, b, multiplier, ltp_count, ltd_count, reason) in seed_edges {
+            let (edge_key, node_a, node_b) =
+                graphrag::hippo::canonical_synaptic_edge_key(ns, a, b);
+            edges.insert(
+                edge_key.clone(),
+                graphrag::hippo::SynapticEdgeRecord {
+                    edge_key,
+                    node_a,
+                    node_b,
+                    namespace: ns.to_string(),
+                    multiplier,
+                    ltp_count,
+                    ltd_count,
+                    last_updated: "2026-12-27T04:55:00Z".to_string(),
+                    last_reason: reason.to_string(),
+                },
+            );
+        }
+        let store = graphrag::hippo::SynapticWeightStore {
+            version: graphrag::hippo::SYNAPTIC_WEIGHT_STORE_VERSION,
+            updated_at: "2026-12-27T04:55:00Z".to_string(),
+            total_ltp_events: 10,
+            total_ltd_events: 2,
+            total_decay_runs: 1,
+            edges,
+        };
+        let store_path = graphrag::hippo::synaptic_weights_path(&seeded_paths);
+        let serialized = serde_json::to_vec(&store).unwrap();
+        atomic_write(&store_path, &serialized).unwrap();
+        let before_bytes = std::fs::read(&store_path).unwrap();
+
+        // 4. Unscoped LocalOpen and Master see all 3 edges with ZERO disk writes
+        for auth in [&AuthContext::LocalOpen, &AuthContext::Master] {
+            let res = read_resource_scoped(&seeded_paths, uri, auth).unwrap();
+            let payload = parse_json_content(&res, uri);
+            assert_eq!(payload["total_tracked_edges"], 3);
+            assert_eq!(payload["potentiated_edges"], 2);
+            assert_eq!(payload["depressed_edges"], 1);
+            assert_eq!(std::fs::read(&store_path).unwrap(), before_bytes);
+        }
+
+        // 5. Scoped ReadOnly guest ("work" and case-insensitive "WORK") is strictly isolated
+        //    from "secret" and performs ZERO disk writes
+        for guest in [&guest_work, &guest_upper] {
+            let res = read_resource_scoped(&seeded_paths, uri, guest).unwrap();
+            let text = res["contents"][0]["text"].as_str().unwrap();
+            assert!(!text.contains("secret"));
+            assert!(!text.contains("secretcipher"));
+            assert!(!text.contains("chk-secret-999"));
+            assert!(!text.contains("SECRET_PHASE45_REASON_999"));
+
+            let payload = parse_json_content(&res, uri);
+            assert_eq!(payload["total_tracked_edges"], 2);
+            assert_eq!(payload["potentiated_edges"], 1);
+            assert_eq!(payload["depressed_edges"], 1);
+
+            let top_pot = payload["top_potentiated"]
+                .as_array()
+                .expect("top_potentiated must be an array");
+            assert_eq!(top_pot.len(), 1);
+            assert_eq!(top_pot[0]["namespace"], "work");
+            assert!(top_pot[0]["multiplier"].as_f64().is_some_and(|v| v > 1.0));
+
+            let top_dep = payload["top_depressed"]
+                .as_array()
+                .expect("top_depressed must be an array");
+            assert_eq!(top_dep.len(), 1);
+            assert_eq!(top_dep[0]["namespace"], "work");
+            assert!(top_dep[0]["multiplier"].as_f64().is_some_and(|v| v < 1.0));
+
+            assert_eq!(std::fs::read(&store_path).unwrap(), before_bytes);
+        }
+
+        // 6. Empty-scope and blank-scope guests fail closed on seeded store with ZERO disk writes
+        for guest in [&guest_empty, &guest_blank] {
+            let err = read_resource_scoped(&seeded_paths, uri, guest).unwrap_err();
+            assert!(err.contains("forbidden"), "unexpected err: {err}");
+            assert_eq!(std::fs::read(&store_path).unwrap(), before_bytes);
         }
     }
 }

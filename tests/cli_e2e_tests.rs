@@ -4086,3 +4086,127 @@ fn e2e_cli_phase44_predict_links_and_conductance_time_travel() {
         "graph predict-links --target EdgeGateway --json expected latent prediction involving 'quotaenforcer': {predict_json}"
     );
 }
+
+#[test]
+fn e2e_cli_phase45_plasticity_stats_train_and_reset() {
+    let dir = tempdir().expect("create tempdir");
+    let store = dir.path().join("store");
+    let vault_dir = dir.path().join("vault");
+    fs::create_dir_all(&vault_dir).expect("create vault dir");
+
+    // 1. Write 2 simple notes and ingest them into the isolated Second Brain store.
+    fs::write(
+        vault_dir.join("note_a.md"),
+        "# AlphaCache Architecture\n\n\
+         AlphaCache uses RedisCluster for distributed eviction.\n\
+         AlphaCache depends on ConsistentHashRing for shard routing.\n\
+         AlphaCache reduces read latency for hot metadata lookups.\n",
+    )
+    .expect("write note_a.md");
+
+    fs::write(
+        vault_dir.join("note_b.md"),
+        "# BetaWorker Pipeline\n\n\
+         BetaWorker uses AlphaCache to avoid duplicate database queries.\n\
+         BetaWorker depends on RedisCluster for shared rate counters.\n",
+    )
+    .expect("write note_b.md");
+
+    let vault_dir_str = vault_dir.to_string_lossy().into_owned();
+    let ingest_out = run_ok(
+        &store,
+        &["brain", "ingest", "--path", &vault_dir_str, "--json"],
+    );
+    let ingest_json: Value = serde_json::from_str(&stdout_str(&ingest_out))
+        .expect("brain ingest --path --json must be valid JSON");
+    assert!(
+        ingest_json["ingest"]["documents_total"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 2,
+        "brain ingest --json expected >= 2 ingested notes: {ingest_json}"
+    );
+
+    // 2. Query plasticity stats on a fresh store: must report 0 tracked edges with zero disk writes.
+    let weights_path = store.join("graph").join("synaptic_weights.json");
+    let stats_out = run_ok(&store, &["graph", "plasticity", "--action", "stats", "--json"]);
+    let stats_json: Value = serde_json::from_str(&stdout_str(&stats_out))
+        .expect("graph plasticity --action stats --json must be valid JSON");
+    assert_eq!(
+        stats_json["total_tracked_edges"].as_u64(),
+        Some(0),
+        "graph plasticity --action stats --json expected total_tracked_edges == 0: {stats_json}"
+    );
+    assert!(
+        !weights_path.exists(),
+        "graph plasticity --action stats must NOT create {} on disk",
+        weights_path.display()
+    );
+
+    // 3. Look up an ingested chunk ID via hippo-query and log a positive retrieval feedback signal.
+    let query_out = run_ok(&store, &["graph", "hippo-query", "AlphaCache", "--json"]);
+    let query_json: Value = serde_json::from_str(&stdout_str(&query_out))
+        .expect("graph hippo-query AlphaCache --json must be valid JSON");
+    let chunk_id = query_json["hits"]
+        .as_array()
+        .or_else(|| query_json["response"]["hits"].as_array())
+        .and_then(|hits| hits.first())
+        .and_then(|hit| hit["chunk_id"].as_str())
+        .filter(|id| !id.is_empty())
+        .unwrap_or_else(|| {
+            panic!("graph hippo-query AlphaCache --json expected hit with chunk_id: {query_json}")
+        });
+
+    let feedback_out = run_ok(
+        &store,
+        &[
+            "bridge",
+            "feedback",
+            "--action",
+            "log",
+            "--kind",
+            "positive_signal",
+            "--query",
+            "AlphaCache",
+            "--correct-chunks",
+            chunk_id,
+            "--json",
+        ],
+    );
+    let feedback_json: Value = serde_json::from_str(&stdout_str(&feedback_out))
+        .expect("bridge feedback --action log --json must be valid JSON");
+    assert!(
+        feedback_json.is_object(),
+        "bridge feedback --action log --json must return a JSON object: {feedback_json}"
+    );
+
+    // 4. Train Hebbian synaptic plasticity weights and assert persistence to synaptic_weights.json.
+    let train_out = run_ok(&store, &["graph", "plasticity", "--action", "train", "--json"]);
+    let train_json: Value = serde_json::from_str(&stdout_str(&train_out))
+        .expect("graph plasticity --action train --json must be valid JSON");
+    assert_eq!(
+        train_json["persisted"].as_bool(),
+        Some(true),
+        "graph plasticity --action train --json expected persisted == true: {train_json}"
+    );
+    assert!(
+        weights_path.is_file(),
+        "graph plasticity --action train must create {} on disk",
+        weights_path.display()
+    );
+
+    // 5. Reset plasticity weights and assert tracked edges return to 0 and disk file is removed.
+    let reset_out = run_ok(&store, &["graph", "plasticity", "--action", "reset", "--json"]);
+    let reset_json: Value = serde_json::from_str(&stdout_str(&reset_out))
+        .expect("graph plasticity --action reset --json must be valid JSON");
+    assert_eq!(
+        reset_json["total_tracked_edges"].as_u64(),
+        Some(0),
+        "graph plasticity --action reset --json expected total_tracked_edges == 0: {reset_json}"
+    );
+    assert!(
+        !weights_path.exists(),
+        "graph plasticity --action reset must remove {} from disk",
+        weights_path.display()
+    );
+}

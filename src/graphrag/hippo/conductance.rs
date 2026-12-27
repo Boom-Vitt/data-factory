@@ -24,6 +24,9 @@ use super::passage_seeder::score_passages_for_query;
 use super::pattern_separation::{compute_hub_inhibition_map, orthogonalize_ranked_hits};
 use super::persistence::load_or_build_hippo_dual_graph_with_persist;
 use super::phrase_index::canonicalize_phrase;
+use super::plasticity::synaptic_edge_multiplier;
+use super::plasticity_store::load_synaptic_store;
+use super::plasticity_types::SynapticWeightStore;
 use super::ppr::run_dual_seeded_ppr_with_edge_weight;
 use super::query_types::{
     HippoPprConfig, HippoQueryRequest, HippoQueryResponse, HippoRetrievalHit, HippoRetrievalMode,
@@ -200,12 +203,67 @@ fn phrase_display_label(
     }
 }
 
+/// Computes a gentle `[0.50, 1.50]` multiplier for a passage's direct seeding
+/// score from the mean learned synaptic multiplier across its incident phrase
+/// edges. Returns `1.0` when no learned incident edges differ from neutral.
+fn passage_synaptic_direct_scale(
+    store: &SynapticWeightStore,
+    passage: &HippoPassageNode,
+    incident_phrases: Option<&BTreeSet<&str>>,
+    allowed_scopes: Option<&[String]>,
+) -> f64 {
+    let Some(pids) = incident_phrases else {
+        return 1.0;
+    };
+    let mut syn_sum = 0.0_f64;
+    let mut syn_count = 0_usize;
+    for &pid in pids {
+        let m = synaptic_edge_multiplier(
+            store,
+            Some(passage.namespace.as_str()),
+            passage.id.as_str(),
+            pid,
+            allowed_scopes,
+        );
+        if m.is_finite() && m > 0.0 && (m - 1.0).abs() > 1e-6 {
+            syn_sum += m;
+            syn_count += 1;
+        }
+    }
+    if syn_count == 0 {
+        return 1.0;
+    }
+    let mean_syn = syn_sum / syn_count as f64;
+    if (mean_syn - 1.0).abs() > 1e-3 {
+        mean_syn.clamp(0.45, 1.85)
+    } else {
+        1.0
+    }
+}
+
 /// Executes Phase 43 Relation-Typed Bi-Temporal Conductance + Dentate-Gyrus
 /// Pattern Separation retrieval over an already-loaded (and optionally
 /// pre-scoped) [`HippoDualGraph`].
 pub fn query_hippo_with_conductance(
     graph: &HippoDualGraph,
     req: &ConductanceQueryRequest,
+) -> Result<ConductanceQueryResponse> {
+    query_hippo_with_conductance_and_plasticity(graph, req, None, None)
+}
+
+/// Executes Phase 43 Relation-Typed Bi-Temporal Conductance + Dentate-Gyrus
+/// Pattern Separation retrieval with optional Phase 45 Hebbian Synaptic
+/// Plasticity edge weighting over an already-loaded (and optionally
+/// pre-scoped) [`HippoDualGraph`].
+///
+/// In [`HippoRetrievalMode::HippoV2Faithful`] mode, Hebbian plasticity is
+/// bypassed (`syn_m = 1.0`) so the faithful HippoRAG v2 baseline remains
+/// completely unaffected.
+pub fn query_hippo_with_conductance_and_plasticity(
+    graph: &HippoDualGraph,
+    req: &ConductanceQueryRequest,
+    synaptic_store: Option<&SynapticWeightStore>,
+    allowed_scopes: Option<&[String]>,
 ) -> Result<ConductanceQueryResponse> {
     let started = Instant::now();
     let clean = req.sanitized()?;
@@ -459,6 +517,23 @@ pub fn query_hippo_with_conductance(
         0
     };
 
+    let active_synaptic_store: Option<&SynapticWeightStore> =
+        if clean.base.mode != HippoRetrievalMode::HippoV2Faithful {
+            synaptic_store.filter(|store| !store.edges.is_empty())
+        } else {
+            None
+        };
+
+    let passage_ns: HashMap<&str, &str> = if active_synaptic_store.is_some() {
+        working_graph
+            .passages
+            .iter()
+            .map(|p| (p.id.as_str(), p.namespace.as_str()))
+            .collect()
+    } else {
+        HashMap::new()
+    };
+
     let edge_multiplier = |src: &str, entry: &HippoAdjEntry| -> f64 {
         let kind_m = if clean.enable_typed_conductance {
             profile.edge_kind_multiplier(entry.edge_kind)
@@ -471,13 +546,59 @@ pub fn query_hippo_with_conductance(
             .copied()
             .unwrap_or(1.0);
         let hub_m = (src_h * dst_h).sqrt();
-        kind_m * hub_m
+        let syn_m = if let Some(store) = active_synaptic_store {
+            let edge_ns = passage_ns
+                .get(src)
+                .or_else(|| passage_ns.get(entry.target_id.as_str()))
+                .copied();
+            let raw = synaptic_edge_multiplier(
+                store,
+                edge_ns,
+                src,
+                entry.target_id.as_str(),
+                allowed_scopes,
+            );
+            if raw.is_finite() && raw > 0.0 {
+                raw
+            } else {
+                1.0
+            }
+        } else {
+            1.0
+        };
+        kind_m * hub_m * syn_m
     };
+
+    let mut ppr_passage_seeds = passage_seeds.clone();
+    if let Some(store) = active_synaptic_store {
+        for passage in &working_graph.passages {
+            if let Some(seed_w) = ppr_passage_seeds.get_mut(&passage.id) {
+                let mut pids: BTreeSet<&str> = passage
+                    .phrase_ids
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                for edge in &working_graph.containment_edges {
+                    if edge.passage_id == passage.id && !edge.phrase_id.is_empty() {
+                        pids.insert(edge.phrase_id.as_str());
+                    }
+                }
+                let scale = passage_synaptic_direct_scale(
+                    store,
+                    passage,
+                    Some(&pids),
+                    allowed_scopes,
+                );
+                *seed_w *= scale;
+            }
+        }
+    }
 
     let ppr = run_dual_seeded_ppr_with_edge_weight(
         working_graph,
         &phrase_seeds,
-        &passage_seeds,
+        &ppr_passage_seeds,
         &ppr_cfg,
         edge_multiplier,
     );
@@ -556,12 +677,24 @@ pub fn query_hippo_with_conductance(
                 .copied()
                 .unwrap_or(0.0),
         );
-        let direct_passage_score = sanitize_non_neg(
+        let base_direct = sanitize_non_neg(
             passage_seeds
                 .get(&passage.id)
                 .copied()
                 .unwrap_or(0.0),
         );
+        let direct_passage_score = match active_synaptic_store {
+            Some(store) if base_direct > 0.0 => {
+                base_direct
+                    * passage_synaptic_direct_scale(
+                        store,
+                        passage,
+                        incident_phrases_by_passage.get(passage.id.as_str()),
+                        allowed_scopes,
+                    )
+            }
+            _ => base_direct,
+        };
         let phrase_bridge_score = match incident_phrases_by_passage.get(passage.id.as_str()) {
             Some(pids) if !pids.is_empty() => {
                 let sum: f64 = pids
@@ -813,12 +946,13 @@ pub fn query_hippo_with_conductance(
 }
 
 /// Fail-closed scoped entry point for Phase 43 Conductance + Pattern Separation
-/// dual-graph retrieval.
+/// dual-graph retrieval with optional Phase 45 Hebbian Synaptic Plasticity.
 ///
 /// Validates request parameters, narrows requested/allowed scopes fail-closed
 /// via [`crate::brain::tokens::narrow_scopes`], loads or builds the dual-graph
-/// in read-only mode (**zero disk writes**), applies namespace scoping, and
-/// delegates to [`query_hippo_with_conductance`].
+/// and optional synaptic weights in read-only mode (**zero disk writes**),
+/// applies namespace scoping, and delegates to
+/// [`query_hippo_with_conductance_and_plasticity`].
 pub fn query_hippo_conductance_scoped(
     paths: &StorePaths,
     req: &ConductanceQueryRequest,
@@ -833,8 +967,14 @@ pub fn query_hippo_conductance_scoped(
     // Read-only queries never persist on cache miss (guaranteeing zero disk writes).
     let graph = load_or_build_hippo_dual_graph_with_persist(paths, false)?;
     let scoped_graph = filter_hippo_dual_graph_by_scopes(&graph, effective_scopes.as_deref())?;
+    let synaptic_store = load_synaptic_store(paths).ok().flatten();
 
-    query_hippo_with_conductance(&scoped_graph, &clean_req)
+    query_hippo_with_conductance_and_plasticity(
+        &scoped_graph,
+        &clean_req,
+        synaptic_store.as_ref(),
+        effective_scopes.as_deref(),
+    )
 }
 
 #[cfg(test)]
@@ -1641,5 +1781,201 @@ mod tests {
         assert_eq!(full_resp.response.hits.len(), 2);
         assert!(!paths.graph.exists());
         assert!(!hippo_dual_graph_path(&paths).exists());
+    }
+
+    #[test]
+    fn test_phase45_plasticity_ltp_and_ltd_steer_conductance_ranking() {
+        use crate::graphrag::hippo::plasticity_types::{
+            canonical_synaptic_edge_key, SynapticEdgeRecord, SYNAPTIC_WEIGHT_STORE_VERSION,
+        };
+
+        let phrases = vec![make_phrase(
+            "phrase:quantumrouter",
+            "QuantumRouter",
+            "quantumrouter",
+            2.5,
+            vec!["passage:a", "passage:b"],
+        )];
+
+        // Two equal passages with identical query match, token length, and containment
+        // weight, but disjoint filler tokens so pattern-separation orthogonalization keeps both.
+        let passages = vec![
+            make_passage(
+                "passage:a",
+                "chunk-a",
+                "doc-a",
+                "QuantumRouter Alpha Guide",
+                "QuantumRouter alpha north sector cobalt beacon.",
+                vec![
+                    "quantumrouter",
+                    "alpha",
+                    "north",
+                    "sector",
+                    "cobalt",
+                    "beacon",
+                ],
+                vec!["phrase:quantumrouter"],
+                "2026-06-01T00:00:00Z",
+                false,
+            ),
+            make_passage(
+                "passage:b",
+                "chunk-b",
+                "doc-b",
+                "QuantumRouter Beta Guide",
+                "QuantumRouter beta south harbor amber prism.",
+                vec![
+                    "quantumrouter",
+                    "beta",
+                    "south",
+                    "harbor",
+                    "amber",
+                    "prism",
+                ],
+                vec!["phrase:quantumrouter"],
+                "2026-06-01T00:00:00Z",
+                false,
+            ),
+        ];
+
+        let containment_edges = vec![
+            HippoContainmentEdge {
+                phrase_id: "phrase:quantumrouter".to_string(),
+                passage_id: "passage:a".to_string(),
+                weight: 1.0,
+                mentions: 1,
+                in_title: false,
+            },
+            HippoContainmentEdge {
+                phrase_id: "phrase:quantumrouter".to_string(),
+                passage_id: "passage:b".to_string(),
+                weight: 1.0,
+                mentions: 1,
+                in_title: false,
+            },
+        ];
+
+        let graph = assemble_graph(phrases, passages, Vec::new(), Vec::new(), containment_edges);
+
+        // Build a synaptic store with LTD on passage:a <-> phrase:quantumrouter
+        // and LTP on passage:b <-> phrase:quantumrouter.
+        let mut store = SynapticWeightStore {
+            version: SYNAPTIC_WEIGHT_STORE_VERSION,
+            updated_at: "2026-12-27T00:00:00Z".to_string(),
+            total_ltp_events: 3,
+            total_ltd_events: 3,
+            total_decay_runs: 0,
+            edges: BTreeMap::new(),
+        };
+
+        let (key_a, node_a1, node_a2) =
+            canonical_synaptic_edge_key("default", "passage:a", "phrase:quantumrouter");
+        store.edges.insert(
+            key_a.clone(),
+            SynapticEdgeRecord {
+                edge_key: key_a,
+                node_a: node_a1,
+                node_b: node_a2,
+                namespace: "default".to_string(),
+                multiplier: 0.40,
+                ltp_count: 0,
+                ltd_count: 3,
+                last_updated: "2026-12-27T00:00:00Z".to_string(),
+                last_reason: "wrong_citation".to_string(),
+            },
+        );
+
+        let (key_b, node_b1, node_b2) =
+            canonical_synaptic_edge_key("default", "passage:b", "phrase:quantumrouter");
+        store.edges.insert(
+            key_b.clone(),
+            SynapticEdgeRecord {
+                edge_key: key_b,
+                node_a: node_b1,
+                node_b: node_b2,
+                namespace: "default".to_string(),
+                multiplier: 1.95,
+                ltp_count: 3,
+                ltd_count: 0,
+                last_updated: "2026-12-27T00:00:00Z".to_string(),
+                last_reason: "positive_signal".to_string(),
+            },
+        );
+
+        let enhanced_req = ConductanceQueryRequest {
+            base: HippoQueryRequest {
+                query: "QuantumRouter".to_string(),
+                mode: HippoRetrievalMode::PanyaForgeEnhanced,
+                top_k: 5,
+                ..HippoQueryRequest::default()
+            },
+            ..ConductanceQueryRequest::default()
+        };
+
+        // Baseline without plasticity: equal scores, deterministic ID tie-break puts passage:a first.
+        let baseline = query_hippo_with_conductance(&graph, &enhanced_req).unwrap();
+        assert_eq!(baseline.response.hits.len(), 2);
+        assert_eq!(baseline.response.hits[0].passage_id, "passage:a");
+        assert_eq!(baseline.response.hits[1].passage_id, "passage:b");
+        assert!(
+            (baseline.response.hits[0].score - baseline.response.hits[1].score).abs() < 1e-9
+        );
+
+        // With plasticity in PanyaForgeEnhanced mode: LTP boosts passage:b above LTD-depressed passage:a.
+        let enhanced_plastic = query_hippo_with_conductance_and_plasticity(
+            &graph,
+            &enhanced_req,
+            Some(&store),
+            None,
+        )
+        .unwrap();
+        assert_eq!(enhanced_plastic.response.hits.len(), 2);
+        assert_eq!(enhanced_plastic.response.hits[0].passage_id, "passage:b");
+        assert_eq!(enhanced_plastic.response.hits[1].passage_id, "passage:a");
+        assert!(enhanced_plastic.response.hits[0].score > enhanced_plastic.response.hits[1].score);
+        assert!(
+            enhanced_plastic.response.hits[0].ppr_score
+                > enhanced_plastic.response.hits[1].ppr_score
+        );
+        assert!(
+            enhanced_plastic.response.hits[0].direct_passage_score
+                > enhanced_plastic.response.hits[1].direct_passage_score
+        );
+
+        // HippoV2Faithful mode must remain 100% unaffected by Hebbian plasticity.
+        let faithful_req = ConductanceQueryRequest {
+            base: HippoQueryRequest {
+                query: "QuantumRouter".to_string(),
+                mode: HippoRetrievalMode::HippoV2Faithful,
+                top_k: 5,
+                ..HippoQueryRequest::default()
+            },
+            ..ConductanceQueryRequest::default()
+        };
+        let faithful_plain = query_hippo_with_conductance(&graph, &faithful_req).unwrap();
+        let faithful_plastic = query_hippo_with_conductance_and_plasticity(
+            &graph,
+            &faithful_req,
+            Some(&store),
+            None,
+        )
+        .unwrap();
+        assert_eq!(faithful_plastic.response.hits.len(), 2);
+        assert_eq!(
+            faithful_plastic.response.hits[0].passage_id,
+            faithful_plain.response.hits[0].passage_id
+        );
+        assert_eq!(
+            faithful_plastic.response.hits[1].passage_id,
+            faithful_plain.response.hits[1].passage_id
+        );
+        assert!(
+            (faithful_plastic.response.hits[0].score - faithful_plain.response.hits[0].score).abs()
+                < 1e-12
+        );
+        assert!(
+            (faithful_plastic.response.hits[1].score - faithful_plain.response.hits[1].score).abs()
+                < 1e-12
+        );
     }
 }

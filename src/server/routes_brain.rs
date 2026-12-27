@@ -240,6 +240,18 @@ where
             "/api/graph/hippo/supernodes",
             get(get_graph_hippo_supernodes),
         )
+        .route(
+            "/api/graph/hippo/plasticity",
+            get(get_graph_hippo_plasticity),
+        )
+        .route(
+            "/api/graph/hippo/plasticity/train",
+            post(post_graph_hippo_plasticity_train),
+        )
+        .route(
+            "/api/graph/hippo/plasticity/reset",
+            post(post_graph_hippo_plasticity_reset),
+        )
         .route("/api/graph/snapshot", get(get_graph_snapshot))
         .route("/api/graph/query", post(post_graph_query))
         .route("/api/graph/search", get(get_graph_search))
@@ -676,6 +688,12 @@ struct HippoConductanceApiRequest {
     hub_inhibition_strength: Option<f64>,
     #[serde(default)]
     max_passages_per_doc: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct PlasticityResetPayload {
+    #[serde(default)]
+    namespace: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -2721,6 +2739,70 @@ async fn get_graph_hippo_supernodes(
         "ok": true,
         "supernode_count": supernodes.len(),
         "supernodes": supernodes,
+    })))
+}
+
+async fn get_graph_hippo_plasticity(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let stats = run_blocking(move || {
+        crate::graphrag::hippo::get_plasticity_stats_scoped(&paths, allowed_scopes.as_deref())
+            .map_err(classify_hippo_query_error)
+    })
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "plasticity": stats,
+    })))
+}
+
+async fn post_graph_hippo_plasticity_train(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    let raw_req: crate::graphrag::hippo::PlasticityTrainRequest = parse_optional_json(&body)?;
+    let req = raw_req
+        .sanitized()
+        .map_err(|err| ApiError::bad_request(sanitize_error_message(&format!("{err:#}"))))?;
+    let summary = run_blocking(move || {
+        crate::graphrag::hippo::train_plasticity_from_store(&paths, &req)
+            .map_err(classify_hippo_query_error)
+    })
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "summary": summary,
+    })))
+}
+
+async fn post_graph_hippo_plasticity_reset(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    let payload: PlasticityResetPayload = parse_optional_json(&body)?;
+    let ns = validate_optional_namespace(payload.namespace.as_deref())?;
+    if ns.as_deref().is_some_and(|raw_ns| {
+        raw_ns.contains('/') || raw_ns.contains('\\') || raw_ns.contains("..")
+    }) {
+        return Err(ApiError::bad_request(
+            "namespace must not contain path separators or traversal sequences",
+        ));
+    }
+    let summary = run_blocking(move || {
+        crate::graphrag::hippo::reset_synaptic_store(&paths, ns.as_deref())
+            .map_err(classify_hippo_query_error)
+    })
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "summary": summary,
     })))
 }
 
@@ -12972,5 +13054,223 @@ mod tests {
         assert!(master_pred["prediction"]["predicted_links"].is_array());
         assert!(master_pred["prediction"]["trace_en"].is_string());
         assert!(master_pred["prediction"]["trace_th"].is_string());
+    }
+
+    #[tokio::test]
+    async fn test_phase45_hippo_plasticity_routes_auth_scoping_and_zero_disk_write() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths.clone());
+
+        let master = Some(Extension(AuthContext::Master));
+        let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+        let alpha_rw = guest_auth(&["alpha"], TokenPermission::ReadWrite);
+        let empty_guest = guest_auth(&[], TokenPermission::ReadOnly);
+
+        let weights_path = crate::graphrag::hippo::synaptic_weights_path(&paths);
+        assert!(!weights_path.exists());
+
+        // Empty-scope guest gets 403 on GET /api/graph/hippo/plasticity with zero disk writes.
+        assert_eq!(
+            get_graph_hippo_plasticity(State(state.clone()), empty_guest)
+                .await
+                .unwrap_err()
+                .status,
+            StatusCode::FORBIDDEN
+        );
+
+        // ReadOnly scoped guest gets 200 on GET /api/graph/hippo/plasticity with zero disk writes.
+        let Json(initial_guest_stats) =
+            get_graph_hippo_plasticity(State(state.clone()), alpha_ro.clone())
+                .await
+                .unwrap();
+        assert_eq!(initial_guest_stats["ok"], true);
+        assert_eq!(initial_guest_stats["plasticity"]["total_tracked_edges"], 0);
+        assert!(!weights_path.exists());
+
+        // Any guest (ReadOnly or ReadWrite) gets 403 on train and reset with zero disk writes.
+        for guest in [alpha_ro.clone(), alpha_rw] {
+            assert_eq!(
+                post_graph_hippo_plasticity_train(
+                    State(state.clone()),
+                    guest.clone(),
+                    Bytes::new(),
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                post_graph_hippo_plasticity_reset(State(state.clone()), guest, Bytes::new())
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::FORBIDDEN
+            );
+        }
+        assert!(!weights_path.exists());
+
+        // Invalid train & reset payloads return 400 Bad Request with zero disk writes.
+        let bad_train_body = Bytes::from(
+            serde_json::to_vec(&crate::graphrag::hippo::PlasticityTrainRequest {
+                namespace: Some("../escape".to_string()),
+                ..crate::graphrag::hippo::PlasticityTrainRequest::default()
+            })
+            .unwrap(),
+        );
+        assert_eq!(
+            post_graph_hippo_plasticity_train(State(state.clone()), master.clone(), bad_train_body)
+                .await
+                .unwrap_err()
+                .status,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            post_graph_hippo_plasticity_train(
+                State(state.clone()),
+                master.clone(),
+                Bytes::from_static(b"{invalid"),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::BAD_REQUEST
+        );
+        for bad_ns in ["../escape", "alpha/beta", "alpha\\beta", "alpha\x07beta"] {
+            let bad_reset_body =
+                Bytes::from(serde_json::to_vec(&json!({ "namespace": bad_ns })).unwrap());
+            assert_eq!(
+                post_graph_hippo_plasticity_reset(
+                    State(state.clone()),
+                    master.clone(),
+                    bad_reset_body,
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        assert_eq!(
+            post_graph_hippo_plasticity_reset(
+                State(state.clone()),
+                master.clone(),
+                Bytes::from_static(b"{invalid"),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::BAD_REQUEST
+        );
+        assert!(!weights_path.exists());
+
+        // Master trains explicit LTP signals in two namespaces (alpha & beta).
+        let train_req = crate::graphrag::hippo::PlasticityTrainRequest {
+            signals: vec![
+                crate::graphrag::hippo::PlasticitySignal {
+                    src_id: "phrase:alpha_gateway".to_string(),
+                    dst_id: "passage:alpha_doc:0".to_string(),
+                    direction: crate::graphrag::hippo::PlasticityDirection::Ltp,
+                    strength: 0.9,
+                    namespace: "alpha".to_string(),
+                    reason: "positive_signal".to_string(),
+                },
+                crate::graphrag::hippo::PlasticitySignal {
+                    src_id: "phrase:beta_secret_ledger".to_string(),
+                    dst_id: "passage:beta_doc:0".to_string(),
+                    direction: crate::graphrag::hippo::PlasticityDirection::Ltp,
+                    strength: 0.9,
+                    namespace: "beta".to_string(),
+                    reason: "positive_signal".to_string(),
+                },
+            ],
+            ..crate::graphrag::hippo::PlasticityTrainRequest::default()
+        };
+        let train_body = Bytes::from(serde_json::to_vec(&train_req).unwrap());
+        let Json(trained) =
+            post_graph_hippo_plasticity_train(State(state.clone()), master.clone(), train_body)
+                .await
+                .unwrap();
+        assert_eq!(trained["ok"], true);
+        assert_eq!(trained["summary"]["signals_applied"], 2);
+        assert_eq!(trained["summary"]["ltp_updates"], 2);
+        assert_eq!(trained["summary"]["total_tracked_edges"], 2);
+        assert_eq!(trained["summary"]["persisted"], true);
+        assert!(weights_path.exists());
+
+        // ReadOnly scoped guest gets 200 with zero cross-scope leakage and zero disk writes.
+        let weights_before_guest_get = std::fs::read(&weights_path).unwrap();
+        let Json(guest_stats) = get_graph_hippo_plasticity(State(state.clone()), alpha_ro)
+            .await
+            .unwrap();
+        assert_eq!(guest_stats["ok"], true);
+        assert_eq!(guest_stats["plasticity"]["total_tracked_edges"], 1);
+        assert_eq!(guest_stats["plasticity"]["potentiated_edges"], 1);
+        let guest_top = guest_stats["plasticity"]["top_potentiated"]
+            .as_array()
+            .unwrap();
+        assert_eq!(guest_top.len(), 1);
+        assert_eq!(guest_top[0]["namespace"], "alpha");
+        assert!(guest_top[0]["multiplier"].as_f64().unwrap() > 1.0);
+        let guest_stats_json = guest_stats.to_string();
+        assert!(guest_stats_json.contains("phrase:alpha_gateway"));
+        for forbidden in ["beta_secret_ledger", "beta_doc", "\"beta\""] {
+            assert!(!guest_stats_json.contains(forbidden));
+        }
+        assert_eq!(
+            std::fs::read(&weights_path).unwrap(),
+            weights_before_guest_get
+        );
+
+        // Master sees both learned edges via GET /api/graph/hippo/plasticity.
+        let Json(master_stats) = get_graph_hippo_plasticity(State(state.clone()), master.clone())
+            .await
+            .unwrap();
+        assert_eq!(master_stats["ok"], true);
+        assert_eq!(master_stats["plasticity"]["total_tracked_edges"], 2);
+        assert_eq!(master_stats["plasticity"]["potentiated_edges"], 2);
+        let master_top = master_stats["plasticity"]["top_potentiated"]
+            .as_array()
+            .unwrap();
+        assert_eq!(master_top.len(), 2);
+        assert!(master_top
+            .iter()
+            .all(|edge| edge["multiplier"].as_f64().unwrap() > 1.0));
+
+        // Master resets only the beta namespace, then resets all remaining edges.
+        let reset_beta_body =
+            Bytes::from(serde_json::to_vec(&json!({ "namespace": "beta" })).unwrap());
+        let Json(reset_beta) = post_graph_hippo_plasticity_reset(
+            State(state.clone()),
+            master.clone(),
+            reset_beta_body,
+        )
+        .await
+        .unwrap();
+        assert_eq!(reset_beta["ok"], true);
+        assert_eq!(reset_beta["summary"]["total_tracked_edges"], 1);
+
+        let Json(after_beta_reset) =
+            get_graph_hippo_plasticity(State(state.clone()), master.clone())
+                .await
+                .unwrap();
+        assert_eq!(after_beta_reset["plasticity"]["total_tracked_edges"], 1);
+        assert!(!after_beta_reset.to_string().contains("beta_secret_ledger"));
+
+        let Json(reset_all) =
+            post_graph_hippo_plasticity_reset(State(state.clone()), master.clone(), Bytes::new())
+                .await
+                .unwrap();
+        assert_eq!(reset_all["ok"], true);
+        assert_eq!(reset_all["summary"]["total_tracked_edges"], 0);
+
+        let Json(after_full_reset) = get_graph_hippo_plasticity(State(state), master)
+            .await
+            .unwrap();
+        assert_eq!(after_full_reset["ok"], true);
+        assert_eq!(after_full_reset["plasticity"]["total_tracked_edges"], 0);
+        assert_eq!(after_full_reset["plasticity"]["potentiated_edges"], 0);
     }
 }

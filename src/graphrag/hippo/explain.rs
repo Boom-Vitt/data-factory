@@ -9,6 +9,7 @@
 
 use super::completion_types::MultiResolutionOverlay;
 use super::conductance_types::ConductanceQueryResponse;
+use super::plasticity_types::{SynapticEdgeRecord, SynapticPlasticityStats};
 use super::query_types::{HippoQueryResponse, HippoRetrievalMode};
 use crate::redact::redact_secrets;
 
@@ -18,6 +19,7 @@ const MAX_TRACE_PASSAGES: usize = 3;
 const MAX_TRACE_INHIBITED_HUBS: usize = 3;
 const MAX_TRACE_SUPERNODES: usize = 2;
 const MAX_TRACE_LATENT_BRIDGES: usize = 3;
+const MAX_TRACE_PLASTICITY_EDGES: usize = 2;
 
 fn mode_display_name(mode: HippoRetrievalMode) -> &'static str {
     match mode {
@@ -351,6 +353,79 @@ pub fn format_multiresolution_trace(overlay: &MultiResolutionOverlay) -> (String
             overlay.latent_bridge_edges_added,
             top_bridges.join("; "),
         ));
+    }
+
+    let (safe_en, _) = redact_secrets(&en_lines.join("\n"));
+    let (safe_th, _) = redact_secrets(&th_lines.join("\n"));
+    (safe_en, safe_th)
+}
+
+fn format_plasticity_edge(edge: &SynapticEdgeRecord) -> String {
+    format!(
+        "{} <-> {} (x{:.2})",
+        inline_text(&edge.node_a),
+        inline_text(&edge.node_b),
+        edge.multiplier,
+    )
+}
+
+/// Builds concise, secret-redacted bilingual traces `(trace_en, trace_th)`
+/// summarizing Phase 45 Hebbian Synaptic Plasticity (LTP/LTD) statistics.
+pub fn format_plasticity_trace(stats: &SynapticPlasticityStats) -> (String, String) {
+    if stats.total_tracked_edges == 0
+        && stats.top_potentiated.is_empty()
+        && stats.top_depressed.is_empty()
+    {
+        let (safe_en, _) =
+            redact_secrets("Hebbian Plasticity: 0 learned edges (neutral baseline 1.00x)");
+        let (safe_th, _) = redact_secrets(
+            "การปรับน้ำหนักไซแนปส์ Hebbian: ยังไม่มีขอบที่เรียนรู้ (ค่าเริ่มต้น 1.00x)",
+        );
+        return (safe_en, safe_th);
+    }
+
+    let top_potentiated: Vec<String> = stats
+        .top_potentiated
+        .iter()
+        .take(MAX_TRACE_PLASTICITY_EDGES)
+        .map(format_plasticity_edge)
+        .collect();
+
+    let top_depressed: Vec<String> = stats
+        .top_depressed
+        .iter()
+        .take(MAX_TRACE_PLASTICITY_EDGES)
+        .map(format_plasticity_edge)
+        .collect();
+
+    let mut en_lines = Vec::with_capacity(3);
+    en_lines.push(format!(
+        "Hebbian Plasticity: {} learned edges ({} LTP potentiated, {} LTD depressed, mean x{:.2})",
+        stats.total_tracked_edges,
+        stats.potentiated_edges,
+        stats.depressed_edges,
+        stats.mean_multiplier,
+    ));
+    if !top_potentiated.is_empty() {
+        en_lines.push(format!("Top LTP: {}", top_potentiated.join("; ")));
+    }
+    if !top_depressed.is_empty() {
+        en_lines.push(format!("Top LTD: {}", top_depressed.join("; ")));
+    }
+
+    let mut th_lines = Vec::with_capacity(3);
+    th_lines.push(format!(
+        "การปรับน้ำหนักไซแนปส์ Hebbian: {} ขอบที่เรียนรู้ (เสริมแรง LTP {}, ลดน้ำหนัก LTD {}, ค่าเฉลี่ย x{:.2})",
+        stats.total_tracked_edges,
+        stats.potentiated_edges,
+        stats.depressed_edges,
+        stats.mean_multiplier,
+    ));
+    if !top_potentiated.is_empty() {
+        th_lines.push(format!("ขอบเสริมแรงเด่น (LTP): {}", top_potentiated.join("; ")));
+    }
+    if !top_depressed.is_empty() {
+        th_lines.push(format!("ขอบลดน้ำหนักเด่น (LTD): {}", top_depressed.join("; ")));
     }
 
     let (safe_en, _) = redact_secrets(&en_lines.join("\n"));
@@ -700,6 +775,89 @@ mod tests {
         ));
         assert!(!th.contains("Overflow Third Supernode"));
         assert!(!th.contains("OverflowA"));
+
+        for trace in [&en, &th] {
+            assert!(!trace.contains(secret));
+            assert!(trace.contains("[REDACTED]"));
+        }
+    }
+
+    #[test]
+    fn test_format_plasticity_trace_empty_populated_and_redacted() {
+        let (empty_en, empty_th) = format_plasticity_trace(&SynapticPlasticityStats::default());
+        assert_eq!(
+            empty_en,
+            "Hebbian Plasticity: 0 learned edges (neutral baseline 1.00x)"
+        );
+        assert_eq!(
+            empty_th,
+            "การปรับน้ำหนักไซแนปส์ Hebbian: ยังไม่มีขอบที่เรียนรู้ (ค่าเริ่มต้น 1.00x)"
+        );
+
+        let secret = concat!("sk-", "proj-plasticity1234567890abcdefgh");
+        let sample_edge = |a: &str, b: &str, mult: f64| SynapticEdgeRecord {
+            edge_key: format!("default|{a}|{b}"),
+            node_a: a.to_string(),
+            node_b: b.to_string(),
+            namespace: "default".to_string(),
+            multiplier: mult,
+            ltp_count: u64::from(mult > 1.0),
+            ltd_count: u64::from(mult < 1.0),
+            last_updated: "2026-12-27T00:00:00Z".to_string(),
+            last_reason: "positive_signal".to_string(),
+        };
+
+        let stats = SynapticPlasticityStats {
+            version: 1,
+            updated_at: "2026-12-27T00:00:00Z".to_string(),
+            total_tracked_edges: 7,
+            potentiated_edges: 4,
+            depressed_edges: 2,
+            neutral_edges: 1,
+            mean_multiplier: 1.18,
+            max_multiplier: 1.75,
+            min_multiplier: 0.45,
+            total_ltp_events: 9,
+            total_ltd_events: 3,
+            total_decay_runs: 1,
+            top_potentiated: vec![
+                sample_edge("phrase:sqlite", "passage:wal", 1.75),
+                sample_edge("phrase:auth", &format!("passage:token {secret}"), 1.42),
+                sample_edge("phrase:overflow_ltp", "passage:ignored_ltp", 1.25),
+            ],
+            top_depressed: vec![
+                sample_edge("phrase:legacy", "passage:deprecated", 0.45),
+                sample_edge(&format!("phrase:leak {secret}"), "passage:stale", 0.62),
+                sample_edge("phrase:overflow_ltd", "passage:ignored_ltd", 0.80),
+            ],
+            ..SynapticPlasticityStats::default()
+        };
+
+        let (en, th) = format_plasticity_trace(&stats);
+
+        assert!(en.contains(
+            "Hebbian Plasticity: 7 learned edges (4 LTP potentiated, 2 LTD depressed, mean x1.18)"
+        ));
+        assert!(en.contains(
+            "Top LTP: phrase:sqlite <-> passage:wal (x1.75); phrase:auth <-> passage:token [REDACTED] (x1.42)"
+        ));
+        assert!(en.contains(
+            "Top LTD: phrase:legacy <-> passage:deprecated (x0.45); phrase:leak [REDACTED] <-> passage:stale (x0.62)"
+        ));
+        assert!(!en.contains("overflow_ltp"));
+        assert!(!en.contains("overflow_ltd"));
+
+        assert!(th.contains(
+            "การปรับน้ำหนักไซแนปส์ Hebbian: 7 ขอบที่เรียนรู้ (เสริมแรง LTP 4, ลดน้ำหนัก LTD 2, ค่าเฉลี่ย x1.18)"
+        ));
+        assert!(th.contains(
+            "ขอบเสริมแรงเด่น (LTP): phrase:sqlite <-> passage:wal (x1.75); phrase:auth <-> passage:token [REDACTED] (x1.42)"
+        ));
+        assert!(th.contains(
+            "ขอบลดน้ำหนักเด่น (LTD): phrase:legacy <-> passage:deprecated (x0.45); phrase:leak [REDACTED] <-> passage:stale (x0.62)"
+        ));
+        assert!(!th.contains("overflow_ltp"));
+        assert!(!th.contains("overflow_ltd"));
 
         for trace in [&en, &th] {
             assert!(!trace.contains(secret));

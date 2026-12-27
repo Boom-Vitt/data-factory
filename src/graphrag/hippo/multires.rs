@@ -18,10 +18,12 @@ use super::completion::predict_latent_bridges;
 use super::completion_types::{
     MultiResolutionOverlay, PatternCompletionConfig, SupernodeConfig,
 };
-use super::conductance::query_hippo_with_conductance;
+use super::conductance::query_hippo_with_conductance_and_plasticity;
 use super::conductance_types::{ConductanceQueryRequest, ConductanceQueryResponse};
 use super::explain::format_multiresolution_trace;
 use super::persistence::load_or_build_hippo_dual_graph_with_persist;
+use super::plasticity_store::load_synaptic_store;
+use super::plasticity_types::SynapticWeightStore;
 use super::scoping::filter_hippo_dual_graph_by_scopes;
 use super::supernodes::build_community_supernodes;
 use super::types::{
@@ -288,34 +290,64 @@ pub fn attach_multiresolution_overlay(
     (augmented, overlay)
 }
 
-/// Runs unified Phase 44 multi-resolution retrieval over an in-memory
-/// [`HippoDualGraph`]: attaches supernodes + CA3 latent bridges via
-/// [`attach_multiresolution_overlay`], executes Phase 43 conductance PPR via
-/// [`query_hippo_with_conductance`], and appends bilingual multi-resolution
-/// traces onto `cresp.response.trace_en` / `trace_th`.
-pub fn query_hippo_multiresolution(
+/// Runs unified Phase 44/45 multi-resolution retrieval with optional Hebbian
+/// Synaptic Plasticity edge modulation over an in-memory [`HippoDualGraph`]:
+/// attaches supernodes + CA3 latent bridges via
+/// [`attach_multiresolution_overlay`], executes Phase 43/45 conductance +
+/// plasticity PPR via [`query_hippo_with_conductance_and_plasticity`], and
+/// appends bilingual multi-resolution traces onto `cresp.response.trace_en` /
+/// `trace_th`.
+pub fn query_hippo_multiresolution_with_plasticity(
     graph: &HippoDualGraph,
     req: &ConductanceQueryRequest,
     supernode_cfg: &SupernodeConfig,
     completion_cfg: &PatternCompletionConfig,
+    synaptic_store: Option<&SynapticWeightStore>,
+    allowed_scopes: Option<&[String]>,
 ) -> Result<(ConductanceQueryResponse, MultiResolutionOverlay)> {
     let clean_req = req.sanitized()?;
     let (augmented, overlay) =
         attach_multiresolution_overlay(graph, supernode_cfg, completion_cfg);
-    let mut cresp = query_hippo_with_conductance(&augmented, &clean_req)?;
+    let mut cresp = query_hippo_with_conductance_and_plasticity(
+        &augmented,
+        &clean_req,
+        synaptic_store,
+        allowed_scopes,
+    )?;
     let (mr_en, mr_th) = format_multiresolution_trace(&overlay);
     append_trace(&mut cresp.response.trace_en, &mr_en);
     append_trace(&mut cresp.response.trace_th, &mr_th);
     Ok((cresp, overlay))
 }
 
-/// Fail-closed scoped entry point for Phase 44 multi-resolution dual-graph
+/// Runs unified Phase 44 multi-resolution retrieval over an in-memory
+/// [`HippoDualGraph`]: thin wrapper delegating to
+/// [`query_hippo_multiresolution_with_plasticity`] without synaptic modulation.
+pub fn query_hippo_multiresolution(
+    graph: &HippoDualGraph,
+    req: &ConductanceQueryRequest,
+    supernode_cfg: &SupernodeConfig,
+    completion_cfg: &PatternCompletionConfig,
+) -> Result<(ConductanceQueryResponse, MultiResolutionOverlay)> {
+    query_hippo_multiresolution_with_plasticity(
+        graph,
+        req,
+        supernode_cfg,
+        completion_cfg,
+        None,
+        None,
+    )
+}
+
+/// Fail-closed scoped entry point for Phase 44/45 multi-resolution dual-graph
 /// retrieval with **zero disk writes**.
 ///
 /// Validates `req.sanitized()?`, narrows requested and allowed scopes
 /// fail-closed via [`crate::brain::tokens::narrow_scopes`], loads or builds
 /// the dual-graph read-only (`persist = false`), filters strictly to the
-/// authorized namespaces, and delegates to [`query_hippo_multiresolution`].
+/// authorized namespaces, loads persisted Hebbian synaptic weights read-only
+/// via [`load_synaptic_store`], and delegates to
+/// [`query_hippo_multiresolution_with_plasticity`].
 pub fn query_hippo_multiresolution_scoped(
     paths: &StorePaths,
     req: &ConductanceQueryRequest,
@@ -331,9 +363,17 @@ pub fn query_hippo_multiresolution_scoped(
 
     // Read-only queries never persist on cache miss (guaranteeing zero disk writes).
     let graph = load_or_build_hippo_dual_graph_with_persist(paths, false)?;
-    let scoped_graph = filter_hippo_dual_graph_by_scopes(&graph, effective_scopes.as_deref())?;
+    let scoped = filter_hippo_dual_graph_by_scopes(&graph, effective_scopes.as_deref())?;
+    let synaptic_store = load_synaptic_store(paths).ok().flatten();
 
-    query_hippo_multiresolution(&scoped_graph, &clean_req, supernode_cfg, completion_cfg)
+    query_hippo_multiresolution_with_plasticity(
+        &scoped,
+        &clean_req,
+        supernode_cfg,
+        completion_cfg,
+        synaptic_store.as_ref(),
+        effective_scopes.as_deref(),
+    )
 }
 
 #[cfg(test)]
@@ -348,6 +388,10 @@ mod tests {
     use crate::graphrag::hippo::builder::compute_dual_graph_stats;
     use crate::graphrag::hippo::conductance_types::HippoQueryIntent;
     use crate::graphrag::hippo::persistence::hippo_dual_graph_path;
+    use crate::graphrag::hippo::plasticity_types::{
+        canonical_synaptic_edge_key, SynapticEdgeRecord, MAX_SYNAPTIC_MULTIPLIER,
+        MIN_SYNAPTIC_MULTIPLIER, SYNAPTIC_WEIGHT_STORE_VERSION,
+    };
     use crate::graphrag::hippo::query_types::HippoQueryRequest;
     use crate::graphrag::hippo::scoping::verify_overlay_scope_isolation;
     use crate::graphrag::hippo::types::{
@@ -1010,5 +1054,374 @@ mod tests {
         .is_err());
         assert!(!paths.graph.exists());
         assert!(!hippo_dual_graph_path(&paths).exists());
+    }
+
+    fn build_symmetric_plasticity_graph(ns: &str) -> HippoDualGraph {
+        let mut phrases = vec![
+            make_phrase("phrase:anchor", "AnchorSeed", ns, &["passage:anchor_doc"]),
+            make_phrase("phrase:route_a", "RouteAlpha", ns, &["passage:path_a"]),
+            make_phrase("phrase:route_b", "RouteBeta", ns, &["passage:path_b"]),
+            make_phrase(
+                "phrase:shared_core",
+                "SharedCore",
+                ns,
+                &["passage:path_a", "passage:path_b"],
+            ),
+        ];
+
+        let passages = vec![
+            make_passage(
+                "passage:anchor_doc",
+                "doc-anchor",
+                "Anchor Overview",
+                ns,
+                "AnchorSeed hub connects route branches.",
+                &["anchorseed", "overview"],
+                &["phrase:anchor"],
+            ),
+            make_passage(
+                "passage:path_a",
+                "doc-a",
+                "Route Alpha Spec",
+                ns,
+                "RouteAlpha uses SharedCore with alpha_only and gamma_a.",
+                &["routealpha", "sharedcore", "alpha_only", "gamma_a"],
+                &["phrase:route_a", "phrase:shared_core"],
+            ),
+            make_passage(
+                "passage:path_b",
+                "doc-b",
+                "Route Beta Spec",
+                ns,
+                "RouteBeta uses SharedCore with beta_only and gamma_b.",
+                &["routebeta", "sharedcore", "beta_only", "gamma_b"],
+                &["phrase:route_b", "phrase:shared_core"],
+            ),
+        ];
+
+        let triples = vec![
+            make_triple(
+                "triple:anchor_a",
+                "phrase:anchor",
+                "AnchorSeed",
+                "USES",
+                "phrase:route_a",
+                "RouteAlpha",
+                "passage:anchor_doc",
+                ns,
+            ),
+            make_triple(
+                "triple:anchor_b",
+                "phrase:anchor",
+                "AnchorSeed",
+                "USES",
+                "phrase:route_b",
+                "RouteBeta",
+                "passage:anchor_doc",
+                ns,
+            ),
+        ];
+
+        let containment_edges = vec![
+            HippoContainmentEdge {
+                phrase_id: "phrase:anchor".to_string(),
+                passage_id: "passage:anchor_doc".to_string(),
+                weight: 1.5,
+                mentions: 1,
+                in_title: true,
+            },
+            HippoContainmentEdge {
+                phrase_id: "phrase:route_a".to_string(),
+                passage_id: "passage:path_a".to_string(),
+                weight: 1.5,
+                mentions: 1,
+                in_title: true,
+            },
+            HippoContainmentEdge {
+                phrase_id: "phrase:route_b".to_string(),
+                passage_id: "passage:path_b".to_string(),
+                weight: 1.5,
+                mentions: 1,
+                in_title: true,
+            },
+            HippoContainmentEdge {
+                phrase_id: "phrase:shared_core".to_string(),
+                passage_id: "passage:path_a".to_string(),
+                weight: 1.0,
+                mentions: 1,
+                in_title: false,
+            },
+            HippoContainmentEdge {
+                phrase_id: "phrase:shared_core".to_string(),
+                passage_id: "passage:path_b".to_string(),
+                weight: 1.0,
+                mentions: 1,
+                in_title: false,
+            },
+        ];
+
+        let adjacency = build_hippo_adjacency(
+            &mut phrases,
+            &passages,
+            &triples,
+            &[],
+            &containment_edges,
+        );
+
+        let mut graph = HippoDualGraph {
+            version: HIPPO_DUAL_GRAPH_VERSION,
+            built_at: "2026-12-27T00:00:00Z".to_string(),
+            phrases,
+            passages,
+            triples,
+            synonym_edges: Vec::new(),
+            containment_edges,
+            adjacency,
+            stats: HippoDualGraphStats::default(),
+        };
+        graph.stats = compute_dual_graph_stats(&graph, 0);
+        graph
+    }
+
+    fn insert_synaptic_edge(
+        store: &mut SynapticWeightStore,
+        namespace: &str,
+        a: &str,
+        b: &str,
+        multiplier: f64,
+        reason: &str,
+    ) {
+        let (edge_key, node_a, node_b) = canonical_synaptic_edge_key(namespace, a, b);
+        let (ltp_count, ltd_count) = if multiplier >= 1.0 { (3, 0) } else { (0, 3) };
+        store.edges.insert(
+            edge_key.clone(),
+            SynapticEdgeRecord {
+                edge_key,
+                node_a,
+                node_b,
+                namespace: namespace.to_string(),
+                multiplier,
+                ltp_count,
+                ltd_count,
+                last_updated: "2026-12-27T00:00:00Z".to_string(),
+                last_reason: reason.to_string(),
+            },
+        );
+    }
+
+    #[test]
+    fn test_multiresolution_with_plasticity_respects_synaptic_weights_and_scopes() {
+        let sn_cfg = SupernodeConfig::default();
+        let pc_cfg = PatternCompletionConfig::default();
+
+        // 1. Symmetric baseline in namespace "work" without plasticity: path_a and path_b tie.
+        let work_graph = build_symmetric_plasticity_graph("work");
+        let work_scope = ["work".to_string()];
+        let work_req = ConductanceQueryRequest {
+            base: HippoQueryRequest {
+                query: "AnchorSeed".to_string(),
+                namespace: Some("work".to_string()),
+                top_k: 5,
+                ..HippoQueryRequest::default()
+            },
+            intent_override: Some(HippoQueryIntent::MultiHop),
+            ..ConductanceQueryRequest::default()
+        };
+
+        let (base_resp, base_overlay) = query_hippo_multiresolution_with_plasticity(
+            &work_graph,
+            &work_req,
+            &sn_cfg,
+            &pc_cfg,
+            None,
+            Some(&work_scope),
+        )
+        .expect("baseline multires query");
+        assert!(
+            !base_overlay.supernodes.is_empty(),
+            "symmetric passages should form a community supernode"
+        );
+
+        let base_pos_a = base_resp
+            .response
+            .hits
+            .iter()
+            .position(|h| h.passage_id == "passage:path_a")
+            .expect("baseline path_a hit");
+        let base_pos_b = base_resp
+            .response
+            .hits
+            .iter()
+            .position(|h| h.passage_id == "passage:path_b")
+            .expect("baseline path_b hit");
+        assert!(
+            (base_resp.response.hits[base_pos_a].ppr_score
+                - base_resp.response.hits[base_pos_b].ppr_score)
+                .abs()
+                < 1e-6
+        );
+        assert!(
+            (base_resp.response.hits[base_pos_a].score
+                - base_resp.response.hits[base_pos_b].score)
+                .abs()
+                < 1e-6
+        );
+        assert!(base_pos_a < base_pos_b);
+
+        // 2. Apply strong LTP on route_b/path_b and LTD on route_a/path_a in namespace "work".
+        let mut work_store = SynapticWeightStore {
+            version: SYNAPTIC_WEIGHT_STORE_VERSION,
+            updated_at: "2026-12-27T00:00:00Z".to_string(),
+            total_ltp_events: 6,
+            total_ltd_events: 6,
+            total_decay_runs: 0,
+            edges: BTreeMap::new(),
+        };
+        insert_synaptic_edge(
+            &mut work_store,
+            "work",
+            "phrase:anchor",
+            "phrase:route_b",
+            MAX_SYNAPTIC_MULTIPLIER,
+            "positive_signal",
+        );
+        insert_synaptic_edge(
+            &mut work_store,
+            "work",
+            "phrase:route_b",
+            "passage:path_b",
+            MAX_SYNAPTIC_MULTIPLIER,
+            "positive_signal",
+        );
+        insert_synaptic_edge(
+            &mut work_store,
+            "work",
+            "phrase:anchor",
+            "phrase:route_a",
+            MIN_SYNAPTIC_MULTIPLIER,
+            "wrong_citation",
+        );
+        insert_synaptic_edge(
+            &mut work_store,
+            "work",
+            "phrase:route_a",
+            "passage:path_a",
+            MIN_SYNAPTIC_MULTIPLIER,
+            "wrong_citation",
+        );
+
+        let (ltp_resp, ltp_overlay) = query_hippo_multiresolution_with_plasticity(
+            &work_graph,
+            &work_req,
+            &sn_cfg,
+            &pc_cfg,
+            Some(&work_store),
+            Some(&work_scope),
+        )
+        .expect("plasticity multires query");
+        assert!(!ltp_overlay.supernodes.is_empty());
+
+        let ltp_pos_a = ltp_resp
+            .response
+            .hits
+            .iter()
+            .position(|h| h.passage_id == "passage:path_a")
+            .expect("ltp path_a hit");
+        let ltp_pos_b = ltp_resp
+            .response
+            .hits
+            .iter()
+            .position(|h| h.passage_id == "passage:path_b")
+            .expect("ltp path_b hit");
+        assert!(
+            ltp_resp.response.hits[ltp_pos_b].ppr_score
+                > ltp_resp.response.hits[ltp_pos_a].ppr_score,
+            "LTP/LTD must shift multi-resolution PPR score toward potentiated path_b"
+        );
+        assert!(
+            ltp_resp.response.hits[ltp_pos_b].score > ltp_resp.response.hits[ltp_pos_a].score,
+            "LTP/LTD must boost final score of potentiated path_b over depressed path_a"
+        );
+        assert!(
+            ltp_pos_b < ltp_pos_a,
+            "LTP/LTD must promote path_b ahead of path_a in multi-resolution ranking"
+        );
+
+        // 3. Scoped guest in namespace "guest" with identical node IDs must NOT inherit
+        //    foreign namespace "work" synaptic multipliers.
+        let guest_graph = build_symmetric_plasticity_graph("guest");
+        let guest_scope = ["guest".to_string()];
+        let guest_req = ConductanceQueryRequest {
+            base: HippoQueryRequest {
+                query: "AnchorSeed".to_string(),
+                namespace: Some("guest".to_string()),
+                top_k: 5,
+                ..HippoQueryRequest::default()
+            },
+            intent_override: Some(HippoQueryIntent::MultiHop),
+            ..ConductanceQueryRequest::default()
+        };
+
+        let (guest_base, _) = query_hippo_multiresolution_with_plasticity(
+            &guest_graph,
+            &guest_req,
+            &sn_cfg,
+            &pc_cfg,
+            None,
+            Some(&guest_scope),
+        )
+        .expect("guest baseline query");
+        let (guest_with_foreign_store, _) = query_hippo_multiresolution_with_plasticity(
+            &guest_graph,
+            &guest_req,
+            &sn_cfg,
+            &pc_cfg,
+            Some(&work_store),
+            Some(&guest_scope),
+        )
+        .expect("guest query with foreign synaptic store");
+
+        let g_pos_a = guest_with_foreign_store
+            .response
+            .hits
+            .iter()
+            .position(|h| h.passage_id == "passage:path_a")
+            .expect("guest path_a hit");
+        let g_pos_b = guest_with_foreign_store
+            .response
+            .hits
+            .iter()
+            .position(|h| h.passage_id == "passage:path_b")
+            .expect("guest path_b hit");
+        let g_base_a = guest_base
+            .response
+            .hits
+            .iter()
+            .find(|h| h.passage_id == "passage:path_a")
+            .expect("guest base path_a");
+        let g_base_b = guest_base
+            .response
+            .hits
+            .iter()
+            .find(|h| h.passage_id == "passage:path_b")
+            .expect("guest base path_b");
+
+        assert!(
+            (guest_with_foreign_store.response.hits[g_pos_a].ppr_score
+                - guest_with_foreign_store.response.hits[g_pos_b].ppr_score)
+                .abs()
+                < 1e-6,
+            "guest namespace must remain symmetric and ignore foreign work multipliers"
+        );
+        assert!(
+            (guest_with_foreign_store.response.hits[g_pos_a].score - g_base_a.score).abs() < 1e-9
+        );
+        assert!(
+            (guest_with_foreign_store.response.hits[g_pos_b].score - g_base_b.score).abs() < 1e-9
+        );
+        assert!(
+            g_pos_a < g_pos_b,
+            "foreign namespace multipliers must not flip guest ranking"
+        );
     }
 }
