@@ -349,7 +349,7 @@ pub fn validate_job_id(id: &str) -> Result<(), ApiError> {
 
 async fn get_hardware(State(state): State<Arc<AppState>>) -> Result<Json<HardwareInfo>, ApiError> {
     let paths = state.paths.clone();
-    let hw = tokio::task::spawn_blocking(move || hardware::detect_hardware(&paths))
+    let hw = tokio::task::spawn_blocking(move || hardware::detect_hardware_cached(&paths))
         .await
         .map_err(|_| ApiError::internal("hardware detection failed"))?;
     Ok(Json(hw))
@@ -357,7 +357,7 @@ async fn get_hardware(State(state): State<Arc<AppState>>) -> Result<Json<Hardwar
 
 async fn get_paradigms(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
     let paths = state.paths.clone();
-    let hw = tokio::task::spawn_blocking(move || hardware::detect_hardware(&paths))
+    let hw = tokio::task::spawn_blocking(move || hardware::detect_hardware_cached(&paths))
         .await
         .map_err(|_| ApiError::internal("hardware detection failed"))?;
 
@@ -432,7 +432,7 @@ async fn recommend_from_brain(
 
     let paths = state.paths.clone();
     let (cfg, hardware_summary, beyond_paper_signals) = tokio::task::spawn_blocking(move || {
-        let hw = hardware::detect_hardware(&paths);
+        let hw = hardware::detect_hardware_cached(&paths);
         let cfg = finetune::recommend_finetune_from_brain_dataset(format, &hw);
         let summary = format_hardware_summary(&hw);
         let (flywheel_feedback_events, flywheel_cycles) = crate::brain::flywheel_counts(&paths);

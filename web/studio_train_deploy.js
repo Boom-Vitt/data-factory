@@ -358,6 +358,7 @@
     ftLogTimer: null,
 
     // Tab 6: Deploy & Serve
+    deployAutoRecommendation: null,
     deployHardware: null,
     deployEngines: [],
     deployGpuProfiles: [],
@@ -3470,6 +3471,219 @@
   PF.refreshFinetuneGovernance = refreshFinetuneGovernance;
 
   // ---------------------------------------------------------------------------
+  // Guided Beginner Presets (Phase 63 & 64)
+  // ---------------------------------------------------------------------------
+
+  const FT_QUICK_RECIPES = {
+    thai_assistant: {
+      paradigm: 'sft_chatml',
+      fallback: 'sft_chatml',
+      toastEn: 'Preset applied: Personal Thai Assistant (SFT ChatML) — ready to train!',
+      toastTh: 'ตั้งค่าสูตร ผู้ช่วยภาษาไทยส่วนตัว เรียบร้อย — กดเริ่มเทรนได้เลย!',
+    },
+    report_writer: {
+      paradigm: 'sft_instruction',
+      fallback: 'sft_chatml',
+      toastEn: 'Preset applied: Report & Summary Writer — ready to train!',
+      toastTh: 'ตั้งค่าสูตร นักเขียนรายงานและสรุป เรียบร้อย — กดเริ่มเทรนได้เลย!',
+    },
+    company_rules: {
+      paradigm: 'dpo',
+      fallback: 'sft_chatml',
+      toastEn: 'Preset applied: Company Rules & Tone (DPO) — ready to train!',
+      toastTh: 'ตั้งค่าสูตร กฎเกณฑ์และสไตล์องค์กร (DPO) เรียบร้อย — กดเริ่มเทรนได้เลย!',
+    },
+  };
+
+  function applyFtQuickRecipe(recipeKey, clickedChip) {
+    const key = String(recipeKey || '').trim().toLowerCase();
+    const recipe = FT_QUICK_RECIPES[key];
+    if (!recipe) return;
+
+    const container = byId('ft-quick-recipes');
+    if (container) {
+      container.querySelectorAll('button[data-ft-recipe]').forEach((btn) => {
+        const isActive = btn === clickedChip;
+        btn.classList.toggle('active', isActive);
+        btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+      });
+    } else if (clickedChip) {
+      clickedChip.classList.add('active');
+      clickedChip.setAttribute('aria-pressed', 'true');
+    }
+
+    const sel = byId('ft-paradigm-select');
+    if (sel) {
+      const chosen =
+        selectOptionMatch(sel, recipe.paradigm) ||
+        selectOptionMatch(sel, recipe.fallback);
+      if (chosen) {
+        try {
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+        } catch (_e) {
+          selectParadigm(chosen);
+        }
+      } else {
+        selectParadigm(recipe.fallback);
+      }
+    } else {
+      selectParadigm(recipe.paradigm);
+    }
+
+    toast(L(recipe.toastEn, recipe.toastTh), 'success');
+  }
+
+  function friendlyEngineName(engineId) {
+    const norm = normalizeId(engineId);
+    const found = state.deployEngines.find((e) => normalizeId(e && (e.id || e.engine)) === norm);
+    if (found && (found.name || found.title)) return String(found.name || found.title);
+    const labels = {
+      mlx: 'MLX-LM (Apple Silicon)',
+      vllm: 'vLLM',
+      sglang: 'SGLang',
+      tensorrt_llm: 'TensorRT-LLM',
+      llama_cpp: 'llama.cpp (GGUF)',
+      ollama: 'Ollama',
+      exllama_v2: 'ExLlamaV2',
+      onnx_genai: 'ONNX Runtime GenAI',
+      openvino: 'OpenVINO',
+    };
+    return labels[norm] || String(engineId || 'unknown');
+  }
+
+  function buildAutoRecommendReason(engineId, cfg, plan) {
+    const notes = getLang() === 'th' ? plan && plan.notes_th : plan && plan.notes_en;
+    if (Array.isArray(notes) && notes.length > 0 && String(notes[0] || '').trim()) {
+      return String(notes[0]).trim();
+    }
+    const norm = normalizeId(engineId);
+    const hw = (plan && plan.target_hardware) || (cfg && cfg.gpu_profile) || '';
+    if (norm === 'mlx') {
+      return L(
+        'Best fit for Apple Silicon unified memory with fast 4-bit MLX serving.',
+        'เหมาะที่สุดสำหรับเครื่อง Apple Silicon รัน MLX 4-bit บนหน่วยความจำรวมได้ลื่นและประหยัดแรม'
+      );
+    }
+    if (norm === 'sglang') {
+      return L(
+        'Detected high-VRAM NVIDIA GPU — SGLang RadixAttention reuses shared prompt prefixes efficiently.',
+        'ตรวจพบการ์ดจอ NVIDIA VRAM สูง — SGLang RadixAttention ช่วยแคชบริบทซ้ำได้เร็วมาก'
+      );
+    }
+    if (norm === 'vllm') {
+      return L(
+        'Detected GPU acceleration — vLLM provides high-throughput OpenAI-compatible serving.',
+        'ตรวจพบการ์ดจอที่รองรับ — vLLM ให้ความเร็วสูงสุดและรองรับ OpenAI API ครบถ้วน'
+      );
+    }
+    if (norm === 'llama_cpp' || norm === 'ollama') {
+      return L(
+        'Best universal option for CPU or low-VRAM machines using quantized GGUF models.',
+        'เหมาะที่สุดสำหรับเครื่องทั่วไปหรือเครื่องที่ไม่มีการ์ดจอแยก โดยใช้โมเดล GGUF แบบบีบอัด'
+      );
+    }
+    return hw
+      ? L('Matched to detected hardware: ' + hw, 'เลือกให้ตรงกับฮาร์ดแวร์ที่ตรวจพบ: ' + hw)
+      : L('Selected automatically for your local machine.', 'เลือกให้อัตโนมัติให้เหมาะกับเครื่องของคุณ');
+  }
+
+  function renderDeployAutoRecommendation(data) {
+    const statusEl = byId('deploy-auto-status');
+    if (!statusEl || !data) return;
+
+    const cfg = (data && data.recommended_config) || {};
+    const plan = (data && data.plan) || {};
+    const engineId = String(cfg.engine || plan.engine || '').trim();
+    const engineName = friendlyEngineName(engineId);
+    const reason = buildAutoRecommendReason(engineId, cfg, plan);
+    const vram = Number(plan.estimated_vram_gb);
+    const vramPart =
+      Number.isFinite(vram) && vram > 0
+        ? ' · ~' + vram.toFixed(1) + ' GB ' + L('RAM/VRAM', 'แรม/VRAM')
+        : '';
+    const quantPart =
+      cfg.quantization && cfg.quantization !== 'auto'
+        ? ' · ' + String(cfg.quantization)
+        : '';
+
+    statusEl.innerHTML =
+      '<strong>' +
+      esc(L('Recommended: ', 'แนะนำ: ')) +
+      esc(engineName) +
+      '</strong>' +
+      esc(quantPart + vramPart) +
+      ' — ' +
+      esc(reason);
+  }
+
+  async function handleDeployAutoRecommend(btnEl) {
+    const statusEl = byId('deploy-auto-status');
+    if (!isLiveMode()) {
+      const msg = L(
+        'Run "panyaforge serve" to auto-detect hardware and recommend an engine.',
+        'กรุณารัน "panyaforge serve" เพื่อตรวจสเปกเครื่องและแนะนำเอนจินอัตโนมัติ'
+      );
+      if (statusEl) statusEl.textContent = msg;
+      toast(msg, 'warn');
+      return;
+    }
+
+    setBusy(btnEl, true, L('Detecting…', 'กำลังตรวจสเปก…'));
+    if (statusEl) {
+      statusEl.textContent = L(
+        'Detecting your hardware and selecting the best engine…',
+        'กำลังตรวจสเปกเครื่องและเลือกเอนจินที่เหมาะที่สุด…'
+      );
+    }
+
+    try {
+      const modelInput = byId('deploy-model-path');
+      const modelPath = modelInput ? String(modelInput.value || '').trim() : '';
+      const qs = modelPath ? '?model_path=' + encodeURIComponent(modelPath) : '';
+      const data = await api('/api/deploy/recommend-second-brain' + qs, { method: 'GET' });
+
+      state.deployAutoRecommendation = data;
+      renderDeployAutoRecommendation(data);
+
+      const cfg = (data && data.recommended_config) || {};
+      const plan = (data && data.plan) || {};
+      const engineId = String(cfg.engine || plan.engine || '').trim();
+      if (engineId) {
+        const sel = byId('deploy-engine-select');
+        if (sel) {
+          const matched = selectOptionMatch(sel, engineId);
+          if (matched) {
+            try {
+              sel.dispatchEvent(new Event('change', { bubbles: true }));
+            } catch (_e) {
+              selectDeployEngine(matched, true);
+            }
+          } else {
+            selectDeployEngine(engineId, true);
+          }
+        } else {
+          selectDeployEngine(engineId, true);
+        }
+        toast(
+          L(
+            'Selected recommended engine: ' + friendlyEngineName(engineId),
+            'เลือกเอนจินแนะนำให้แล้ว: ' + friendlyEngineName(engineId)
+          ),
+          'success'
+        );
+      }
+    } catch (err) {
+      const msg = L('Auto-recommend failed: ', 'แนะนำเอนจินอัตโนมัติไม่สำเร็จ: ') + String((err && err.message) || err);
+      if (statusEl) {
+        statusEl.textContent = msg;
+      }
+      toast(msg, 'error');
+    } finally {
+      setBusy(btnEl, false);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
   // Event Wiring & Initialization
   // ---------------------------------------------------------------------------
 
@@ -3484,6 +3698,16 @@
         if (key && copyRegistry.has(key)) {
           copyToClipboard(copyRegistry.get(key), copyBtn);
         }
+        return;
+      }
+
+      // Tab 4: Beginner quick recipes (#ft-quick-recipes button[data-ft-recipe])
+      const ftRecipeBtn =
+        evt.target && evt.target.closest
+          ? evt.target.closest('#ft-quick-recipes button[data-ft-recipe]')
+          : null;
+      if (ftRecipeBtn) {
+        applyFtQuickRecipe(ftRecipeBtn.getAttribute('data-ft-recipe'), ftRecipeBtn);
         return;
       }
 
@@ -3514,6 +3738,14 @@
         } else if (action === 'cancel' && jobId) {
           handleCancelFinetuneJob(jobId);
         }
+        return;
+      }
+
+      // Tab 6: Beginner Auto-Recommend Engine button
+      const autoRecBtn =
+        evt.target && evt.target.closest ? evt.target.closest('#deploy-auto-recommend-btn') : null;
+      if (autoRecBtn) {
+        handleDeployAutoRecommend(autoRecBtn);
         return;
       }
 
@@ -3716,6 +3948,9 @@
       renderFinetuneExports();
       renderFinetuneGovernance();
       renderDeploySaved();
+      if (state.deployAutoRecommendation) {
+        renderDeployAutoRecommendation(state.deployAutoRecommendation);
+      }
       renderRagProxySection(state.deployLastPlan);
       updateFinetuneJobsBadge();
       updateDeployServesBadge();

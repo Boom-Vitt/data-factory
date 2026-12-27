@@ -315,7 +315,7 @@ async fn overview(State(state): State<Arc<AppState>>) -> Result<Json<OverviewRes
         let profile_stats = profile::load_or_compute_profile(&paths).map_err(ApiError::internal)?;
         let total_pairs = profile_stats.total_pairs;
         let recommendations = profile::build_recommendations(&profile_stats);
-        let hardware_info = hardware::detect_hardware(&paths);
+        let hardware_info = hardware::detect_hardware_cached(&paths);
         let latest_preprocess = preprocess::load_latest_report(&paths);
         let latest_postprocess = postprocess::load_latest_report(&paths);
         let latest_eval = eval::load_latest_eval(&paths);

@@ -1697,7 +1697,15 @@
     const panel = document.getElementById('exp-ingest-status');
     if (!panel) return;
     if (!result || !result.stats) {
-      panel.innerHTML = '';
+      panel.innerHTML =
+        '<p class="empty-state">' +
+        esc(
+          tr(
+            'Paste a ChatGPT/Claude export file or OCR/ASR folder path above and click Import/Index to add data.',
+            'วางพาธไฟล์ส่งออก ChatGPT/Claude หรือโฟลเดอร์ OCR/ASR ด้านบน แล้วกดนำเข้า/จัดทำดัชนีเพื่อเพิ่มข้อมูล'
+          )
+        ) +
+        '</p>';
       return;
     }
 
@@ -1973,9 +1981,35 @@
 
   // --- Tab Activation & Event Wiring ----------------------------------------
 
+  function ensureFriendlyEmptyStates(tabId) {
+    if (tabId === 'tab-preprocess') {
+      const ppPanel = document.getElementById('preprocess-report-panel');
+      if (ppPanel && !state.preprocessReport && (!ppPanel.textContent.trim() || ppPanel.querySelector('.empty-state'))) {
+        renderPreprocessReport(null);
+      }
+      const tkPanel = document.getElementById('pp-turn-kinds-panel');
+      if (tkPanel && !state.turnKinds && (!tkPanel.textContent.trim() || tkPanel.querySelector('.empty-state'))) {
+        renderTurnKinds(null);
+      }
+    } else if (tabId === 'tab-explore') {
+      const searchBox = document.getElementById('exp-search-results');
+      if (searchBox && state.searchHits === null && (!searchBox.textContent.trim() || searchBox.querySelector('.empty-state'))) {
+        renderSearchResults('', null);
+      }
+      const ingestPanel = document.getElementById('exp-ingest-status');
+      if (ingestPanel && !state.ingestResult && (!ingestPanel.textContent.trim() || ingestPanel.querySelector('.empty-state'))) {
+        renderIngestStatus(null);
+      }
+      const attBox = document.getElementById('media-attachments-list');
+      if (attBox && state.attachments === null && (!attBox.textContent.trim() || attBox.querySelector('.empty-state'))) {
+        renderMediaAttachments([]);
+      }
+    }
+  }
+
   function onTabOpened(tabId) {
     if (tabId === 'tab-preprocess') {
-      if (!state.preprocessReport) renderPreprocessReport(null);
+      ensureFriendlyEmptyStates('tab-preprocess');
       loadPreprocessReport(true);
     } else if (tabId === 'tab-postprocess') {
       const evalPanel = document.getElementById('eval-report-panel');
@@ -1985,7 +2019,7 @@
       loadPostprocessReport(true);
       refreshFlywheelBadge();
     } else if (tabId === 'tab-explore') {
-      if (state.attachments === null) renderMediaAttachments([]);
+      ensureFriendlyEmptyStates('tab-explore');
       loadMediaAttachments(true);
     }
   }
@@ -2159,16 +2193,16 @@
     // Re-render dynamic views cleanly when language toggles
     const handleLangChange = () => {
       renderPreprocessReport(state.preprocessReport);
-      if (state.turnKinds) renderTurnKinds(state.turnKinds);
+      renderTurnKinds(state.turnKinds);
       if (state.postprocessReport) renderPostprocessReport(state.postprocessReport);
       if (state.templatePreview) renderTemplatePreview(state.templatePreview);
       const evalPanel = document.getElementById('eval-report-panel');
       if (state.evalReport || !evalPanel || !evalPanel.querySelector('.pfd-inline-err')) {
         renderEvalReport(state.evalReport);
       }
-      if (state.searchHits !== null) renderSearchResults(state.searchQuery, state.searchHits);
-      if (state.ingestResult) renderIngestStatus(state.ingestResult);
-      if (state.attachments !== null) renderMediaAttachments(state.attachments);
+      renderSearchResults(state.searchQuery, state.searchHits);
+      renderIngestStatus(state.ingestResult);
+      renderMediaAttachments(state.attachments || []);
       if (state.flywheelLedger !== null) renderFlywheelBadge(state.flywheelLedger);
     };
     window.addEventListener('pf:langchange', handleLangChange);
@@ -2197,7 +2231,8 @@
 
     injectScopedStyles();
     wireDomEvents();
-    renderPreprocessReport(state.preprocessReport);
+    ensureFriendlyEmptyStates('tab-preprocess');
+    ensureFriendlyEmptyStates('tab-explore');
     renderEvalReport(state.evalReport);
 
     // Load immediately if a tab is already active on load
