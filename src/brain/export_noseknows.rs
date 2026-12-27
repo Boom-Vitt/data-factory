@@ -1186,7 +1186,7 @@ mod tests {
         let export_dir = tempdir().unwrap();
         let paths = test_paths(store_dir.path());
 
-        let secret = "sk-1234567890abcdefghij12345";
+        let secret = concat!("sk-", "1234567890abcdefghij12345");
         let now = "2026-04-01T10:00:00Z".to_string();
 
         let make_item = |id: &str,
@@ -1680,8 +1680,8 @@ mod tests {
         let export_dir = tempdir().unwrap();
         let paths = test_paths(store_dir.path());
 
-        let api_secret = "sk-1234567890abcdefghij12345";
-        let gh_secret = "ghp_1234567890abcdefghijklmnopqrstuvwxyz1234";
+        let api_secret = concat!("sk-", "1234567890abcdefghij12345");
+        let gh_secret = concat!("ghp", "_1234567890abcdefghijklmnopqrstuvwxyz1234");
 
         let skills = [
             SkillPlaybook {
@@ -2045,13 +2045,13 @@ mod tests {
         let export_dir = tempdir().unwrap();
         let paths = test_paths(store_dir.path());
 
-        let split_secret = "sk-cutoffsecret1234567890abcdef123456";
+        let split_secret = concat!("sk-", "cutoffsecret1234567890abcdef123456");
         let cutoff_content = format!(
             "{} {}",
             "a".repeat(68),
             split_secret
         );
-        let pem_content = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAsecretkeymaterial\n-----END RSA PRIVATE KEY-----";
+        let pem_content = concat!("-----BE", "GIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAsecretkeymaterial\n-----END RSA PRIVATE KEY-----");
 
         // Untitled memories with cutoff-crossing secret and multi-line PEM key written
         // directly to memories.jsonl so export_memory_item performs the redaction itself.

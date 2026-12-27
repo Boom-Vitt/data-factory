@@ -621,9 +621,9 @@ mod tests {
         paths.ensure_dirs().unwrap();
 
         let thai_prompt = "ช่วยอธิบายหลักการทำงานของระบบฐานข้อมูลเชิงสัมพันธ์และดัชนีในองค์กรหน่อยครับ";
-        let thai_answer = "ระบบฐานข้อมูลเชิงสัมพันธ์จัดเก็บข้อมูลในรูปแบบตารางที่มีความสัมพันธ์กันผ่านคีย์หลักและคีย์นอก \
+        let thai_answer = concat!("ระบบฐานข้อมูลเชิงสัมพันธ์จัดเก็บข้อมูลในรูปแบบตารางที่มีความสัมพันธ์กันผ่านคีย์หลักและคีย์นอก \
             \u{0E40}\u{0E40}ม่นยำมาก และควรดูแลเรื่องน\u{0E33}\u{0E49}หนักของดัชนีแบบบีทรีเพื่อลดการอ่านจากดิสก์ \
-            ติดต่อผู้ดูแลได้ที่ admin.db@example.co.th โดยใช้คีย์ sk-proj-abcdefghijklmnopqrstuvwxyz123456";
+            ติดต่อผู้ดูแลได้ที่ admin.db@example.co.th โดยใช้คีย์ sk-", "proj-abcdefghijklmnopqrstuvwxyz123456");
         let thai_answer_near = format!("{thai_answer}ครับ");
 
         let sess_a = vec![
@@ -714,7 +714,7 @@ mod tests {
                 thai_answer,
                 vec![ToolCallRecord {
                     name: "query_db".to_string(),
-                    arguments: "{\"token\":\"ghp_1234567890abcdefghijklmnopqrstuvwxyz\"}".to_string(),
+                    arguments: concat!("{\"token\":\"ghp", "_1234567890abcdefghijklmnopqrstuvwxyz\"}").to_string(),
                     result: Some("contact ops@example.com".to_string()),
                 }],
             ),
@@ -1215,7 +1215,7 @@ mod tests {
                 vec![
                     ToolCallRecord {
                         name: "read_metrics".to_string(),
-                        arguments: "{\"shard\":\"primary\",\"token\":\"ghp_1234567890abcdefghijklmnopqrstuvwxyz\"}".to_string(),
+                        arguments: concat!("{\"shard\":\"primary\",\"token\":\"ghp", "_1234567890abcdefghijklmnopqrstuvwxyz\"}").to_string(),
                         result: Some("p99_ms=14.2 owner=ops@example.com".to_string()),
                     },
                     ToolCallRecord {

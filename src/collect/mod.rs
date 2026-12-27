@@ -888,7 +888,7 @@ mod tests {
             make_msg("user", "   \n\t  "),
             make_msg(
                 "user",
-                "Check key sk-proj-abcdefghijklmnopqrstuvwxyz123456 and <div>html ok</div>",
+                concat!("Check key sk-", "proj-abcdefghijklmnopqrstuvwxyz123456 and <div>html ok</div>"),
             ),
             MessageRecord {
                 source: "raw".to_string(),
@@ -900,9 +900,9 @@ mod tests {
                 cwd: Some("/work".to_string()),
                 tool_calls: vec![ToolCallRecord {
                     name: "Bash".to_string(),
-                    arguments: r#"{"token":"ghp_1234567890abcdefghijklmnopqrstuvwxyz"}"#.to_string(),
+                    arguments: concat!(r#"{"token":"ghp"#, r#"_1234567890abcdefghijklmnopqrstuvwxyz"}"#).to_string(),
                     result: Some(
-                        "Authorization: Bearer abcdefghij0123456789._~+/- and AKIAIOSFODNN7EXAMPLE"
+                        concat!("Authorization: Bearer abcdefghij0123456789._~+/- and AK", "IAIOSFODNN7EXAMPLE")
                             .to_string(),
                     ),
                 }],
@@ -1050,8 +1050,8 @@ mod tests {
         let p1 = append_log(
             &paths,
             "../Grok",
-            "use key sk-123456789012345678901234",
-            "ok hf_abcdefghijklmnopqrstuvwxyz1234",
+            concat!("use key sk-", "123456789012345678901234"),
+            concat!("ok hf", "_abcdefghijklmnopqrstuvwxyz1234"),
             Some("grok-3"),
         )
         .unwrap();

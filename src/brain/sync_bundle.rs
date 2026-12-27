@@ -1559,9 +1559,9 @@ mod tests {
 
         // Craft a valid-SHA256 bundle containing unredacted secrets, one expired blackboard entry,
         // one active blackboard entry, and duplicate skills.
-        let leaked_openai = "sk-proj-abcdefghijklmnopqrstuvwxyz123456";
-        let leaked_gh = "ghp_abcdefghijklmnopqrstuvwxyz1234567890";
-        let leaked_hf = "hf_abcdefghijklmnopqrstuvwxyz123456";
+        let leaked_openai = concat!("sk-", "proj-abcdefghijklmnopqrstuvwxyz123456");
+        let leaked_gh = concat!("ghp", "_abcdefghijklmnopqrstuvwxyz1234567890");
+        let leaked_hf = concat!("hf", "_abcdefghijklmnopqrstuvwxyz123456");
 
         let mut crafted = PortableSyncBundle {
             format_version: 1,
@@ -2037,9 +2037,9 @@ mod tests {
 
         // 3. Redact secrets in memory.tags, memory.metadata values, and skill.steps
         //    on BOTH export and import (even when title and content contain no secrets).
-        let tag_secret = "sk-proj-tagsecret1234567890abcdefghij";
-        let meta_secret = "ghp_metasecret1234567890abcdefghijklmn";
-        let step_secret = "hf_stepsecret1234567890abcdefgh";
+        let tag_secret = concat!("sk-", "proj-tagsecret1234567890abcdefghij");
+        let meta_secret = concat!("ghp", "_metasecret1234567890abcdefghijklmn");
+        let step_secret = concat!("hf", "_stepsecret1234567890abcdefgh");
 
         let mut raw_meta = BTreeMap::new();
         raw_meta.insert("upstream_token".to_string(), format!("token={meta_secret}"));

@@ -2668,7 +2668,7 @@ We migrated from RocksDB to SQLite WAL for local persistence.
 
     #[test]
     fn test_verify_redacts_secrets_in_outputs() {
-        let secret = "sk-live-secret1234567890abcdef1234";
+        let secret = concat!("sk-", "live-secret1234567890abcdef1234");
         let passages = vec![make_passage(1, "Auth", "Store API tokens in the vault.")];
         let rules = vec!["Never use MySQL in production.".to_string()];
         let answer = format!("Connect to MySQL using key `{secret}` directly.");

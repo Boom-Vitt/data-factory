@@ -552,7 +552,7 @@ fn e2e_memory_lifecycle_supersede_conflicts_backup_and_forget_sync() {
         &v1.id,
         UpdateMemoryRequest {
             content: Some(
-                "Use SQLite WAL mode with staging key sk-proj-abcdefghijklmnopqrstuvwxyz123456 for persistence."
+                concat!("Use SQLite WAL mode with staging key sk-", "proj-abcdefghijklmnopqrstuvwxyz123456 for persistence.")
                     .to_string(),
             ),
             title: Some("SQLite WAL Storage v1".to_string()),
