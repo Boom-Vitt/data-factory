@@ -18,7 +18,13 @@ use panyaforge::brain::types::{
 };
 use panyaforge::brain::{export_panyaforge_to_noseknows_md, NoseKnowsExportConfig};
 use panyaforge::config::StorePaths;
-use panyaforge::rag::{index_brain, query_rag};
+use panyaforge::graphrag::hippo::{
+    get_plasticity_stats_scoped, hippo_dual_graph_path, synaptic_weights_path,
+    ConductanceQueryRequest, HippoQueryRequest,
+};
+use panyaforge::rag::{
+    index_brain, query_rag, query_wave2_hippo_scoped, Wave2PprConfig, Wave2PprRequest,
+};
 use tempfile::tempdir;
 
 const FAKE_SECRET: &str = concat!("sk-", "proj-1234567890abcdefghijklmnop");
@@ -999,4 +1005,178 @@ fn e2e_skills_and_workflows_export_to_noseknows_md_and_python_fts5_search() {
     assert!(!fake_home.join(".noseknows").exists());
     assert!(!fake_home.join(".panyaforge").exists());
     assert!(!fake_home.join(".data-factory").exists());
+}
+
+#[test]
+fn e2e_phase49_legacy_store_compat_with_wave2_and_plasticity_zero_writes() {
+    let tmp = tempdir().expect("create isolated tempdir");
+    let legacy_root = tmp.path().join(".noseknows");
+    let mut paths = StorePaths::from_root(legacy_root);
+    paths.using_legacy_store = true;
+
+    assert_eq!(
+        paths.root.file_name().and_then(|name| name.to_str()),
+        Some(".noseknows")
+    );
+    assert!(paths.using_legacy_store);
+
+    // Seed NoseKnows-style markdown notes in an isolated directory outside `paths.brain`
+    // across `work` and `secret` scopes to verify scoped Wave-2 isolation on legacy stores.
+    let notes_dir = tmp.path().join("legacy_notes");
+    let work_dir = notes_dir.join("scopes").join("work");
+    let secret_dir = notes_dir.join("scopes").join("secret");
+    fs::create_dir_all(&work_dir).expect("create work notes directory");
+    fs::create_dir_all(&secret_dir).expect("create secret notes directory");
+
+    fs::write(
+        work_dir.join("naga_gateway.md"),
+        "---\n\
+         id: legacy-work-naga\n\
+         title: Legacy NagaGateway Router\n\
+         type: doc\n\
+         scope: work\n\
+         ---\n\n\
+         [[NagaGateway]] delegates signing to [[KraitVault]] in the legacy NoseKnows workspace.\n\
+         All work-scoped traffic on [[NagaGateway]] routes through [[KraitVault]].\n",
+    )
+    .expect("write legacy work note 1");
+
+    fs::write(
+        work_dir.join("krait_vault.md"),
+        "---\n\
+         id: legacy-work-krait\n\
+         title: Legacy KraitVault Signing Policy\n\
+         type: doc\n\
+         scope: work\n\
+         ---\n\n\
+         [[KraitVault]] rotates Ed25519 keys in HSM-Slot-7 every 14 days.\n\
+         Audit playbooks verify [[KraitVault]] key rotation schedules across legacy stores.\n",
+    )
+    .expect("write legacy work note 2");
+
+    fs::write(
+        secret_dir.join("vault_alpha.md"),
+        "---\n\
+         id: legacy-secret-alpha\n\
+         title: Secret Vault Alpha\n\
+         type: doc\n\
+         scope: secret\n\
+         ---\n\n\
+         ClassifiedMarkerPhase49 protects isolated secret namespace entries only.\n",
+    )
+    .expect("write legacy secret note");
+
+    let ingest_report = ingest_noseknows_notes_dir(&paths, &notes_dir, true)
+        .expect("ingest legacy NoseKnows notes into .noseknows store");
+    assert_eq!(ingest_report.files_ingested, 3);
+    assert!(
+        ingest_report.documents_total >= 3,
+        "expected >= 3 ingested legacy documents, got {}",
+        ingest_report.documents_total
+    );
+
+    // `ingest_noseknows_notes_dir` ensures store directories exist, leaving `paths.graph` empty.
+    // Remove the empty `paths.graph` directory so any write or directory creation during
+    // read-only Wave-2 or plasticity queries fails this test immediately.
+    assert!(
+        fs::read_dir(&paths.graph)
+            .expect("read empty graph dir after ingest")
+            .next()
+            .is_none(),
+        "ingest must not write any files into paths.graph"
+    );
+    fs::remove_dir(&paths.graph)
+        .expect("remove empty paths.graph directory before read-only checks");
+    assert!(!paths.graph.exists());
+    assert!(!hippo_dual_graph_path(&paths).exists());
+    assert!(!synaptic_weights_path(&paths).exists());
+
+    let work_scope = ["work".to_string()];
+
+    // 1. Run scoped Wave-2 HippoRAG query against the legacy `.noseknows` store.
+    let wave2_req = Wave2PprRequest {
+        conductance: ConductanceQueryRequest {
+            base: HippoQueryRequest {
+                query: "NagaGateway KraitVault Ed25519 key rotation".to_string(),
+                top_k: 5,
+                ..HippoQueryRequest::default()
+            },
+            ..ConductanceQueryRequest::default()
+        },
+        wave2_config: Wave2PprConfig::default(),
+    };
+    let wave2_resp = query_wave2_hippo_scoped(&paths, &wave2_req, Some(work_scope.as_slice()))
+        .expect("scoped Wave-2 query on legacy .noseknows store");
+
+    assert!(
+        !wave2_resp.hits.is_empty(),
+        "expected non-empty Wave-2 hits from legacy .noseknows store"
+    );
+    assert!(
+        wave2_resp.hits.iter().all(|hit| hit.namespace == "work"),
+        "expected all scoped Wave-2 hits to stay in `work` namespace, got: {:?}",
+        wave2_resp
+            .hits
+            .iter()
+            .map(|h| (&h.namespace, &h.doc_title))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        wave2_resp.hits.iter().any(|hit| {
+            hit.doc_title.contains("NagaGateway")
+                || hit.doc_title.contains("KraitVault")
+                || hit.preview.contains("HSM-Slot-7")
+        }),
+        "expected Wave-2 hits to include NagaGateway/KraitVault notes"
+    );
+    assert!(
+        !wave2_resp.trace_en.contains("ClassifiedMarkerPhase49")
+            && !wave2_resp.trace_th.contains("ClassifiedMarkerPhase49"),
+        "out-of-scope secret marker must never leak into Wave-2 traces"
+    );
+    assert!(!wave2_resp.trace_en.is_empty());
+    assert!(!wave2_resp.trace_th.is_empty());
+
+    // Fail-closed check: empty allowed_scopes must error without touching disk.
+    assert!(
+        query_wave2_hippo_scoped(&paths, &wave2_req, Some(&[])).is_err(),
+        "query_wave2_hippo_scoped must fail closed on empty allowed_scopes"
+    );
+
+    // 2. Run scoped and global plasticity stats queries against the legacy `.noseknows` store.
+    let stats_scoped = get_plasticity_stats_scoped(&paths, Some(work_scope.as_slice()))
+        .expect("scoped plasticity stats on legacy .noseknows store");
+    assert_eq!(stats_scoped.total_tracked_edges, 0);
+    assert_eq!(stats_scoped.potentiated_edges, 0);
+    assert_eq!(stats_scoped.depressed_edges, 0);
+    assert_eq!(stats_scoped.neutral_edges, 0);
+    assert!((stats_scoped.mean_multiplier - 1.0).abs() < 1e-9);
+    assert!(!stats_scoped.trace_en.is_empty());
+    assert!(!stats_scoped.trace_th.is_empty());
+
+    let stats_global = get_plasticity_stats_scoped(&paths, None)
+        .expect("global plasticity stats on legacy .noseknows store");
+    assert_eq!(stats_global.total_tracked_edges, 0);
+    assert!(!stats_global.trace_en.is_empty());
+
+    // Fail-closed check: empty allowed_scopes must error without touching disk.
+    assert!(
+        get_plasticity_stats_scoped(&paths, Some(&[])).is_err(),
+        "get_plasticity_stats_scoped must fail closed on empty allowed_scopes"
+    );
+
+    // 3. Assert ZERO disk writes to `paths.graph` after all Wave-2 and plasticity queries.
+    assert!(
+        !paths.graph.exists(),
+        "Wave-2 and plasticity queries must not create paths.graph at {}",
+        paths.graph.display()
+    );
+    assert!(
+        !hippo_dual_graph_path(&paths).exists(),
+        "Wave-2 query must perform zero writes to hippo_dual_graph.json"
+    );
+    assert!(
+        !synaptic_weights_path(&paths).exists(),
+        "plasticity stats query must perform zero writes to synaptic_weights.json"
+    );
 }

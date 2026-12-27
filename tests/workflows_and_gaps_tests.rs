@@ -18,12 +18,14 @@ use panyaforge::brain::workflows::{
 use panyaforge::bridge::datasets::synthesize_workflow_skill_sft;
 use panyaforge::bridge::flywheel::{log_retrieval_feedback, FeedbackKind, LogFeedbackRequest};
 use panyaforge::config::StorePaths;
+use panyaforge::graphrag::hippo::{hippo_dual_graph_path, synaptic_weights_path};
 use panyaforge::graphrag::{
     build_graph_from_brain, graph_bitemporal_report, save_code_impact, CodeEdge, CodeImpactIndex,
 };
+use panyaforge::rag::{predict_next_context_scoped, ProspectiveContextRequest};
 use serde_json::Value;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tempfile::{tempdir, TempDir};
 
 const FAKE_SECRET: &str = concat!("sk-", "live-1234567890abcdef1234567890");
@@ -602,5 +604,156 @@ fn e2e_workflows_and_gaps_strict_fail_closed_guest_scope_isolation() {
     assert!(
         detect_knowledge_gaps_scoped(&paths, None, 10, Some(empty_scopes)).is_err(),
         "detect_knowledge_gaps_scoped with Some(&[]) must fail closed"
+    );
+}
+
+fn snapshot_store_tree(root: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+    fn walk(dir: &Path, out: &mut Vec<(PathBuf, Option<Vec<u8>>)>) {
+        let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+            .expect("read store directory")
+            .map(|entry| entry.expect("read store directory entry").path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            if path.is_dir() {
+                out.push((path.clone(), None));
+                walk(&path, out);
+            } else if path.is_file() {
+                let bytes = fs::read(&path).expect("read store file bytes");
+                out.push((path, Some(bytes)));
+            }
+        }
+    }
+
+    let mut snapshot = Vec::new();
+    walk(root, &mut snapshot);
+    snapshot
+}
+
+#[test]
+fn e2e_phase49_prospective_prefetch_surfaces_recurring_workflows_scoped() {
+    let (store_dir, paths) = setup_store();
+    let ops_vault = tempdir().expect("create isolated ops vault directory");
+    let secret_vault = tempdir().expect("create isolated secret vault directory");
+
+    // Seed recurring error-fix notes in "ops" (3 runs >= min_occurrences=2).
+    for run in 1..=3 {
+        write_note(
+            &ops_vault.path().join(format!("ops_incident_{run}.md")),
+            &format!(
+                "# Ops Incident Runbook {run}\n\n\
+                 error: ops redis connection pool exhausted\n\
+                 fixed by draining stale idle sockets and restarting ops redis sentinel\n"
+            ),
+        );
+    }
+    ingest_dir(&paths, ops_vault.path(), "ops", true);
+
+    // Seed recurring error-fix notes in "secret" with unmistakable leak sentinels.
+    for run in 1..=3 {
+        write_note(
+            &secret_vault.path().join(format!("secret_incident_{run}.md")),
+            &format!(
+                "# Secret Vault Runbook {run} SECRET_LEAK_SENTINEL_49\n\n\
+                 error: secret hsm quorum unlock failed SECRET_LEAK_SENTINEL_49\n\
+                 fixed by rotating offline root ceremony shard SECRET_CEREMONY_FIX_49\n"
+            ),
+        );
+    }
+    ingest_dir(&paths, secret_vault.path(), "secret", true);
+
+    assert!(
+        !hippo_dual_graph_path(&paths).exists(),
+        "precondition: hippo_dual_graph.json must not exist before scoped prefetch"
+    );
+    assert!(
+        !synaptic_weights_path(&paths).exists(),
+        "precondition: synaptic_weights.json must not exist before scoped prefetch"
+    );
+    let before_tree = snapshot_store_tree(store_dir.path());
+
+    let ops_scopes = ["ops".to_string()];
+    let req = ProspectiveContextRequest {
+        query: "ops redis connection pool exhausted sentinel".to_string(),
+        include_workflows: true,
+        include_code_impact: true,
+        ..ProspectiveContextRequest::default()
+    };
+    let resp = predict_next_context_scoped(&paths, &req, Some(ops_scopes.as_slice()))
+        .expect("scoped ops prospective prefetch should succeed");
+
+    // Verify workflow_and_rule_hints surfaces recurring "ops" error-fix guidance.
+    assert!(
+        !resp.workflow_and_rule_hints.is_empty(),
+        "expected non-empty workflow_and_rule_hints for ops scope"
+    );
+    assert!(
+        resp.workflow_and_rule_hints
+            .iter()
+            .all(|hint| hint.namespace.eq_ignore_ascii_case("ops")),
+        "unexpected non-ops workflow hint leaked: {:?}",
+        resp.workflow_and_rule_hints
+    );
+    assert!(
+        resp.workflow_and_rule_hints.iter().any(|hint| {
+            hint.source_kind == "error_fix"
+                && hint.namespace.eq_ignore_ascii_case("ops")
+                && hint
+                    .title
+                    .to_ascii_lowercase()
+                    .contains("redis connection pool exhausted")
+                && hint
+                    .detail
+                    .to_ascii_lowercase()
+                    .contains("draining stale idle sockets")
+        }),
+        "expected ops error_fix hint in workflow_and_rule_hints, got: {:?}",
+        resp.workflow_and_rule_hints
+    );
+
+    // Verify ZERO "secret" leakage across hints and the entire serialized response.
+    for hint in &resp.workflow_and_rule_hints {
+        let combined = format!(
+            "{} {} {} {}",
+            hint.source_kind, hint.title, hint.detail, hint.namespace
+        );
+        assert!(
+            !combined.to_ascii_lowercase().contains("secret"),
+            "workflow hint leaked secret content: {hint:?}"
+        );
+    }
+    let resp_json =
+        serde_json::to_string(&resp).expect("serialize ProspectiveContextResponse to JSON");
+    let resp_json_lower = resp_json.to_ascii_lowercase();
+    assert!(
+        !resp_json_lower.contains("secret"),
+        "scoped ops prospective response leaked secret namespace or sentinel: {resp_json}"
+    );
+    assert!(
+        !resp_json.contains("SECRET_LEAK_SENTINEL_49"),
+        "scoped ops prospective response leaked SECRET_LEAK_SENTINEL_49"
+    );
+    assert!(
+        !resp_json.contains("SECRET_CEREMONY_FIX_49"),
+        "scoped ops prospective response leaked SECRET_CEREMONY_FIX_49"
+    );
+    assert!(
+        !resp_json_lower.contains("hsm quorum"),
+        "scoped ops prospective response leaked secret hsm quorum error"
+    );
+
+    // Verify zero disk writes anywhere inside the isolated store.
+    assert!(
+        !hippo_dual_graph_path(&paths).exists(),
+        "scoped prospective prefetch must not write hippo_dual_graph.json"
+    );
+    assert!(
+        !synaptic_weights_path(&paths).exists(),
+        "scoped prospective prefetch must not write synaptic_weights.json"
+    );
+    let after_tree = snapshot_store_tree(store_dir.path());
+    assert_eq!(
+        before_tree, after_tree,
+        "predict_next_context_scoped must perform zero disk writes"
     );
 }

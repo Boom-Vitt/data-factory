@@ -16,6 +16,7 @@
 5. [CLI Reference & Examples / ตัวอย่างคำสั่ง CLI](#5-cli-reference--examples--ตัวอย่างคำสั่ง-cli)
 6. [HTTP API Reference & Examples / ตัวอย่างการใช้งาน HTTP API](#6-http-api-reference--examples--ตัวอย่างการใช้งาน-http-api)
 7. [Beyond-Paper Retrieval, Bi-Temporal Graph & Verification Stack (Phases 25-38)](#7-beyond-paper-retrieval-bi-temporal-graph--verification-stack-phases-25-38)
+8. [Neuro-Hippocampal Dual-Graph v5 (Phases 41–46)](#8-neuro-hippocampal-dual-graph-v5-phases-4146)
 
 ---
 
@@ -599,3 +600,121 @@ PanyaForge ships a reproducible, zero-pollution benchmark harness (`run_beyond_p
 | 6 | **Dense Vector** | **0.570** | `-0.362` |
 
 See [BEYOND_PAPER_ARCHITECTURE.md](BEYOND_PAPER_ARCHITECTURE.md) for the complete architectural breakdown, per-category benchmark analysis, and verification methodology.
+
+---
+
+## 8. Neuro-Hippocampal Dual-Graph v5 (Phases 41–46)
+
+Phases 41–46 extend PanyaForge with a **Pure-Rust, zero-LLM Neuro-Hippocampal Bipartite Dual-Graph** (`src/graphrag/hippo/`) and an **adaptive Wave-2 + Prospective Prefetch retrieval layer** (`src/rag/sufficiency.rs`, `src/rag/wave2_ppr.rs`, `src/rag/prospective.rs`). All read paths enforce fail-closed guest scope isolation (`narrow_scopes`), redact secrets (`redact_secrets`), and perform **zero disk writes**.
+
+### 8.1 Layered Architecture (Phases 41–46)
+
+| Phase | Capability | Key Modules & Persistence |
+|---|---|---|
+| **Phase 41** | **Bipartite Phrase + Passage + Synonymy Dual-Graph**: Builds canonical phrase nodes, passage nodes, factual triples, containment edges, and bilingual EN/TH synonymy links with deterministic adjacency and `O(Δ)` incremental doc patching (`patch_hippo_dual_graph_for_docs`). | `src/graphrag/hippo/{builder,phrase_index,passage_nodes,triples,synonymy,adjacency,persistence,patch,scoping}.rs` → `<store>/graph/hippo_dual_graph.json` |
+| **Phase 42** | **Recognition Memory + Dual-Seeded PPR**: Filters candidate triples via recognition memory (`filter_recognition_memory`) and runs Dual-Seeded Personalized PageRank over phrase and passage seeds in `v2` (`hippo_v2_faithful`) or bi-temporal `enhanced` (`panya_forge_enhanced`) modes. | `src/graphrag/hippo/{recognition,triple_scorer,passage_seeder,ppr,query}.rs` |
+| **Phase 43** | **Relation-Typed Bi-Temporal Conductance & Dentate-Gyrus Pattern Separation**: Classifies query intent (`temporal`, `causal`, `multihop`, `thematic`, `code`, `procedural`, `balanced`), modulates edge conductance by relation type and `--as-of` valid-time cutoffs, and applies Dentate-Gyrus hub inhibition + hit orthogonalization. | `src/graphrag/hippo/{intent,conductance,pattern_separation,temporal_filter}.rs` |
+| **Phase 44** | **Multi-Resolution Community Supernodes & CA3 Pattern Completion**: Attaches in-memory community supernodes (`build_community_supernodes`, `attach_multiresolution_overlay`) and predicts unwritten latent links via CA3 pattern completion (`Adamic-Adar` + `Resource Allocation`, `predict_links_scoped`). | `src/graphrag/hippo/{supernodes,multires,completion}.rs` |
+| **Phase 45** | **Hebbian Synaptic Plasticity**: Reinforces or depresses edge multipliers via feedback and claim-verification LTP/LTD signals (`extract_feedback_plasticity_signals`, `extract_verification_plasticity_signals`) plus Ebbinghaus homeostatic decay, applied during conductance/multi-resolution PPR. | `src/graphrag/hippo/{plasticity,plasticity_store}.rs` → `<store>/graph/synaptic_weights.json` |
+| **Phase 46** | **Wave-2 Inhibitory Re-Seeded PPR & Prospective Next-Hop Prefetch**: Inspects Wave-1 facet coverage, PPR entropy, and temporal conflicts (`assess_evidence_sufficiency`); on insufficient evidence, attenuates saturated Wave-1 passages, re-seeds uncovered facets/bridge terms in Wave-2, and fuses with weighted RRF. Prospective prefetch (`predict_next_context_scoped`) anticipates next-hop passages, latent bridges, ADR warnings, recurring workflows, and (for unscoped Master callers) code blast-radius/tests. | `src/rag/{sufficiency,wave2_ppr,prospective,prospective_types}.rs` |
+
+### 8.2 CLI Commands
+
+All subcommands support `--json` for machine-readable output.
+
+```bash
+# Build & persist <store>/graph/hippo_dual_graph.json (or inspect in memory with --dry-run / --namespace)
+panyaforge graph hippo-build
+panyaforge graph hippo-build --dry-run --namespace panyaforge --json
+
+# Query the Neuro-Hippocampal Dual-Graph (v2 faithful or bi-temporal enhanced)
+panyaforge graph hippo-query "How does PanyaForge combine bi-temporal beliefs with PPR?" \
+  --mode enhanced --top-k 8
+
+# Phase 43 conductance + intent override + bi-temporal time-travel + Dentate-Gyrus pattern separation
+panyaforge graph hippo-query "Why did we migrate storage?" \
+  --mode enhanced --conductance --intent causal --as-of 2026-02-01 \
+  --hub-inhibition 0.65
+
+# Phase 46 iterative Evidence-Sufficiency Wave-2 Inhibitory Re-Seeded PPR
+panyaforge graph hippo-query "trace causal chain across auth and token scopes" \
+  --mode enhanced --conductance --wave2 --json
+
+# Phase 44 CA3 Pattern Completion latent link prediction
+panyaforge graph predict-links --target "PanyaForge" --top-k 15 --min-score 0.25 --json
+
+# Phase 45 Hebbian Synaptic Plasticity: inspect stats (read-only), train (LTP/LTD + decay), or reset
+panyaforge graph plasticity --action stats --namespace panyaforge
+panyaforge graph plasticity --action train --namespace panyaforge
+panyaforge graph plasticity --action train --decay-only
+panyaforge graph plasticity --action reset --namespace panyaforge
+
+# Phase 46 Prospective / Anticipatory Next-Hop Context Prefetch
+panyaforge rag prospective "refactor auth middleware" \
+  --active-file src/server/auth.rs \
+  --namespace panyaforge \
+  --top-k 8 \
+  --as-of 2026-02-01 \
+  --json
+```
+
+Quick flag reference:
+- `panyaforge graph hippo-build`: `--dry-run`, `--namespace <ns>`, `--json`.
+- `panyaforge graph hippo-query <query>`: `--mode v2|enhanced`, `--conductance`, `--intent <temporal|causal|multihop|thematic|code|procedural|balanced>`, `--as-of <YYYY-MM-DD|RFC3339>`, `--wave2`, `--top-k <n>`, `--namespace <ns>`, `--passage-weight <0.0..=1.0>`, `--no-pattern-separation`, `--hub-inhibition <0.0..=0.9>`, `--json`.
+- `panyaforge graph predict-links`: `--target <phrase>`, `--top-k <n>`, `--namespace <ns>`, `--min-score <0.05..=0.99>`, `--json`.
+- `panyaforge graph plasticity`: `--action stats|train|reset`, `--namespace <ns>`, `--decay-only`, `--json`.
+- `panyaforge rag prospective <query>`: `--active-file <path>`, `--namespace <ns>`, `--top-k <n>`, `--no-code-impact`, `--as-of <date>`, `--json`.
+
+### 8.3 HTTP API Endpoints
+
+Verified against `src/server/routes_brain.rs` and `src/server/mod.rs`:
+- **Read-only (`GET`)**: `GET /api/graph/hippo/{stats,supernodes,plasticity}`
+- **Query & Admin (`POST`)**: `POST /api/graph/hippo/{query,conductance,predict-links,wave2,build,plasticity/train,plasticity/reset}`
+- **Prospective Prefetch (`POST`)**: `POST /api/rag/prospective`
+
+| Method & Route | Access & Side Effects | Purpose |
+|---|---|---|
+| `GET /api/graph/hippo/stats` | Read-only, scoped, zero disk writes | Inspect dual-graph phrase, passage, triple, synonymy, and hub statistics |
+| `GET /api/graph/hippo/supernodes` | Read-only, scoped, zero disk writes | Inspect Phase 44 multi-resolution community supernodes |
+| `GET /api/graph/hippo/plasticity` | Read-only, scoped, zero disk writes | Inspect Phase 45 Hebbian synaptic weights and LTP/LTD telemetry |
+| `POST /api/graph/hippo/query` | Read-only, scoped, zero disk writes | Phase 42 Recognition Memory + Dual-Seeded PPR (`v2` or `enhanced`) |
+| `POST /api/graph/hippo/conductance` | Read-only, scoped, zero disk writes | Phase 43 relation-typed bi-temporal conductance + pattern separation PPR |
+| `POST /api/graph/hippo/predict-links` | Read-only, scoped, zero disk writes | Phase 44 CA3 pattern completion latent bridge prediction |
+| `POST /api/graph/hippo/wave2` | Read-only, scoped, zero disk writes | Phase 46 Evidence-Sufficiency Wave-2 inhibitory re-seeded PPR |
+| `POST /api/graph/hippo/build` | Admin/Master only; writes disk | Full dual-graph build and atomic persist to `graph/hippo_dual_graph.json` |
+| `POST /api/graph/hippo/plasticity/train` | Admin/Master only; writes disk | Run Hebbian LTP/LTD training or homeostatic decay and persist `graph/synaptic_weights.json` |
+| `POST /api/graph/hippo/plasticity/reset` | Admin/Master only; writes disk | Reset synaptic edge weights globally or for a specific namespace |
+| `POST /api/rag/prospective` | Read-only, scoped, zero disk writes | Phase 46 anticipatory next-hop passages, latent bridges, ADR warnings, workflows, and (Master-only) code blast-radius |
+
+```bash
+# Inspect stats, supernodes, and plasticity (read-only)
+curl -sS "http://127.0.0.1:7860/api/graph/hippo/stats"
+curl -sS "http://127.0.0.1:7860/api/graph/hippo/supernodes"
+curl -sS "http://127.0.0.1:7860/api/graph/hippo/plasticity"
+
+# Run Wave-2 inhibitory PPR and Prospective Next-Hop Prefetch
+curl -sS -X POST http://127.0.0.1:7860/api/graph/hippo/wave2 \
+  -H 'Content-Type: application/json' \
+  -d '{"query":"trace causal chain across auth and token scopes","top_k":8,"namespace":"panyaforge"}'
+
+curl -sS -X POST http://127.0.0.1:7860/api/rag/prospective \
+  -H 'Content-Type: application/json' \
+  -d '{"query":"refactor auth middleware","active_file":"src/server/auth.rs","top_k":8}'
+```
+
+### 8.4 Evaluation Modes & Scoped Ablation Matrix (`src/bridge/eval.rs`)
+
+`evaluate_mode_by_name_scoped` supports six Neuro-Hippocampal retrieval modes alongside the baseline modes in Section 5.4:
+
+| Eval Mode | Accepted Aliases | Retrieval Pipeline Evaluated |
+|---|---|---|
+| `hippo_v2` | `hipporag_v2`, `hippo_v2_faithful` | Phase 42 faithful HippoRAG v2 Dual-Seeded PPR |
+| `hippo_enhanced` | `panya_forge_enhanced`, `hippo` | Phase 42 bi-temporal enhanced Dual-Graph PPR |
+| `hippo_conductance` | `conductance` | Phase 43 relation-typed conductance + Dentate-Gyrus pattern separation |
+| `hippo_multires` | `multires` | Phase 44 multi-resolution community supernodes + CA3 pattern completion |
+| `hippo_plasticity` | `plasticity` | Phase 45 Hebbian synaptic plasticity overlay (dispatched via the multi-resolution + plasticity evaluator) |
+| `hippo_wave2` | `wave2` | Phase 46 Evidence-Sufficiency Wave-2 inhibitory re-seeded PPR |
+
+- **`run_hippo_ablation_matrix_scoped(paths, cases, top_k, allowed_scopes)`**: Evaluates a case set across the 4 progressive Neuro-Hippocampal generations (`hippo_v2`, `hippo_conductance`, `hippo_multires`, `hippo_wave2`) in deterministic order under strict fail-closed scope narrowing (`narrow_scopes`), returning `Vec<(String, RagEvalReport)>` with **zero disk writes** to graph or evaluation stores.
+
+For MCP tool exposure (`panyaforge_hippo_graph`, `panyaforge_prospective_prefetch`) and OpenAI proxy models (`panyaforge-hippo`, `panyaforge-prospective`), see [SECOND_BRAIN_MCP.md](SECOND_BRAIN_MCP.md) and [BEYOND_PAPER_ARCHITECTURE.md](BEYOND_PAPER_ARCHITECTURE.md). For evaluation datasets and flywheel integration, see [BRAIN_TO_FINETUNE_BRIDGE.md](BRAIN_TO_FINETUNE_BRIDGE.md).

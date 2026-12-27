@@ -487,6 +487,15 @@ The single-pass Pure-Rust engine (`secret_regex()` in `src/redact.rs`, backing `
 | **Database & Broker DSNs** | `postgres(ql)?`, `mysql`, `mariadb`, `mssql`, `mongodb`, `redis`, `rediss`, `amqp(s)?` with optional driver suffix `+<driver>` (e.g., SQLAlchemy `postgresql+asyncpg://`, `mysql+pymysql://`, `mongodb+srv://`) and empty-username Redis (`redis://:pass@host`) | Preserves scheme, driver, username, and host (`scheme://user:[REDACTED]@host`). Disallowing `` "'`<> `` in userinfo/password prevents JSON false positives such as `{"db":"postgres://db.internal:5432","owner":"ops@example.com"}`. |
 | **Additional Tokens** | `Bearer <token>` (case-insensitive, preserves `Bearer ` prefix), JWTs (`eyJ…`), Stripe (`sk_live_*`, `sk_test_*`, `rk_*`, `whsec_*`), Groq (`gsk_*`), xAI (`xai-*`), Perplexity (`pplx-*`), SendGrid (`SG.*.*`), NPM (`npm_*`), PyPI (`pypi-*`), Telegram bot tokens | `Bearer <token>` placeholders and short environment expressions remain unredacted. |
 
+> **v5 Note — Cognitive & Neuro-Hippocampal Surfaces (`src/redact.rs`):** Alongside upstream ingest/memory PII & secret scrubbing (`redact` / `scrub_pii`) and MCP response-level `redact_json_value` (`src/mcp_resources.rs`, `src/mcp_brain.rs`), v5 cognitive retrieval and graph layers apply `redact::redact_secrets` directly before returning or persisting derived text:
+> - **Neuro-Hippocampal Dual-Graph traces** (`src/graphrag/hippo/explain.rs`, `passage_nodes.rs`, `src/rag/wave2_ppr.rs`, `sufficiency.rs`): passage titles/previews, Wave-2 missing bridge terms, and bilingual `trace_en` / `trace_th` explanations (dual-seeded PPR, bi-temporal conductance, multi-resolution, and Wave-2 re-seeding).
+> - **Community Supernode summaries** (`src/graphrag/hippo/supernodes.rs`): extractive cluster `label` and `summary` fields before UTF-8-safe truncation.
+> - **CA3 latent witnesses** (`src/graphrag/hippo/completion.rs`): predicted bridge endpoints, witness labels (phrases/passage titles), target echoes, and bilingual traces.
+> - **Hebbian plasticity reasons** (`src/graphrag/hippo/plasticity.rs`, `plasticity_store.rs`): LTP/LTD `reason` / `last_reason` audit fields and synaptic train/decay/reset traces on both write and read.
+> - **Prospective Prefetch briefs** (`src/rag/prospective.rs`): prefetched passages, latent links, causal ADR summaries/alternatives, workflow/error-fix hints, test targets, query/active-file echoes, and rendered briefs.
+>
+> **TH:** ใน v5 กลไกปกปิดความลับจาก `src/redact.rs` ครอบคลุมถึง trace ของ Neuro-Hippocampal Dual-Graph, สรุป Community Supernode, พยานเชื่อมโยง CA3, เหตุผล/trace ของ Hebbian plasticity และสรุปบริบท Prospective Prefetch ทั้งหมดก่อนส่งออกหรือจัดเก็บ
+
 ### 6.3 Post-Generation Claim-Level Citation Verifier & Thai/Unicode/BiDi Invariants
 
 #### Deterministic Claim-Level Citation Verifier (`src/rag/verifier.rs`)

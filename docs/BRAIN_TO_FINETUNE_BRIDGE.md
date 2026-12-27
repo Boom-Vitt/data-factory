@@ -35,6 +35,7 @@
    - [6.2 Automatic Hard-Negative Mining, Causal Decision-Lineage SFT & Workflow Skill SFT · การขุด Hard Negative และสังเคราะห์ชุดฝึกเชิงเหตุผลและเวิร์กโฟลว์](#62-automatic-hard-negative-mining-causal-decision-lineage-sft--workflow-skill-sft--การขุด-hard-negative-และสังเคราะห์ชุดฝึกเชิงเหตุผลและเวิร์กโฟลว์)
    - [6.3 Closed-Loop A/B Regression Gate & Cycle Ledger · เกณฑ์ตรวจ Regression แบบ A/B และสมุดบัญชีรอบ Flywheel](#63-closed-loop-ab-regression-gate--cycle-ledger--เกณฑ์ตรวจ-regression-แบบ-ab-และสมุดบัญชีรอบ-flywheel)
    - [6.4 Reproducible 6-Architecture Benchmark Harness · ชุดทดสอบ 6 สถาปัตยกรรมแบบทำซ้ำได้](#64-reproducible-6-architecture-benchmark-harness--ชุดทดสอบ-6-สถาปัตยกรรมแบบทำซ้ำได้)
+7. [Dual Continual-Learning Loop (Non-Parametric Hebbian Plasticity + Parametric Fine-Tune Flywheel) · วงจรเรียนรู้ต่อเนื่องแบบคู่](#7-dual-continual-learning-loop-non-parametric-hebbian-plasticity--parametric-fine-tune-flywheel--วงจรเรียนรู้ต่อเนื่องแบบคู่)
 
 ---
 
@@ -813,3 +814,67 @@ Implemented in [`src/bridge/benchmark.rs`](../src/bridge/benchmark.rs) (`run_bey
   - **MCP Tool:** `panyaforge_run_benchmark` (`action: "latest" | "run"`, `top_k` clamped `1..=20`, `save_report`, `include_case_details`). Running (`action: "run"`) is **Master-only**; reading (`action: "latest"`) is available to Master and valid scoped guests.
   - **HTTP API:** `POST /api/bridge/benchmark` (Master-only) and `GET /api/bridge/benchmark/latest` (Master & valid scoped guests; empty-scope guests fail closed with `403`).
 - **Further Reading:** See [BEYOND_PAPER_ARCHITECTURE.md](BEYOND_PAPER_ARCHITECTURE.md) for the complete architecture specification, per-category benchmark breakdown, and Beyond-Paper retrieval design.
+
+---
+
+## 7. Dual Continual-Learning Loop (Non-Parametric Hebbian Plasticity + Parametric Fine-Tune Flywheel) · วงจรเรียนรู้ต่อเนื่องแบบคู่
+
+**EN:** PanyaForge pairs **fast non-parametric memory adaptation** with **slow parametric model fine-tuning** over the same bounded, secret-redacted feedback stream (`evals/retrieval_feedback.jsonl`). Retrieval corrections immediately reshape Hippocampal dual-graph routing via bounded Hebbian Long-Term Potentiation / Depression (LTP/LTD) weights without waiting for GPU retraining, while the parametric flywheel periodically consolidates those same signals into hard-negative, DPO, and SFT datasets for local model updates.
+
+**TH:** PanyaForge ผสาน **การปรับน้ำหนักไซแนปส์แบบ Non-Parametric (Hebbian Plasticity)** ที่เห็นผลทันทีหลังได้รับฟีดแบ็ก เข้ากับ **วงจร Fine-Tune Flywheel แบบ Parametric** ที่นำฟีดแบ็กชุดเดียวกันไปขุดเป็นชุดฝึก Hard Negatives / DPO / SFT เพื่อปรับปรุงโมเดลระยะยาว
+
+```mermaid
+flowchart LR
+    FB["evals/retrieval_feedback.jsonl<br/>Proxy · Verifier · User Signals"] -->|"Fast Loop (Non-Parametric)<br/>sync_flywheel_feedback_to_plasticity"| PL["graph/synaptic_weights.json<br/>Bounded Hebbian LTP/LTD + Decay"]
+    PL -->|"Immediate routing shift"| HIP["Neuro-Hippocampal PPR<br/>Conductance · Multi-Res · Wave-2"]
+    FB -->|"Slow Loop (Parametric)<br/>mine_hard_negatives_scoped"| FT["Hard-Negative / DPO / SFT Tracks<br/>A/B Gate -> Local Fine-Tuning"]
+    HIP --> EV["run_hippo_ablation_matrix_scoped<br/>4-Gen Zero-Write Ablation"]
+    FT --> ARENA["8-Architecture x 7-Category Arena<br/>PanyaForge v5: 0.896"]
+    HIP --> ARENA
+```
+
+### Fast-Loop Bridge & CLI Controls (`sync_flywheel_feedback_to_plasticity` & `panyaforge graph plasticity`)
+
+- **Flywheel-to-Plasticity Bridge ([`src/bridge/flywheel.rs`](../src/bridge/flywheel.rs)):** `sync_flywheel_feedback_to_plasticity(paths, namespace, decay_only)` builds a `PlasticityTrainRequest` and invokes `crate::graphrag::hippo::train_plasticity_from_store` ([`src/graphrag/hippo/plasticity.rs`](../src/graphrag/hippo/plasticity.rs)). It translates persisted retrieval feedback into bounded LTP/LTD edge multipliers (or applies Ebbinghaus homeostatic decay only when `decay_only = true`), atomically persisting `<PANYAFORGE_HOME>/graph/synaptic_weights.json` and returning a `PlasticityUpdateSummary`.
+- **CLI Subcommand ([`src/cli_brain.rs`](../src/cli_brain.rs)):** Manage synaptic weights directly with `panyaforge graph plasticity --action stats|train|reset`:
+  ```bash
+  # Read-only scoped inspection (zero disk writes; alias: status)
+  panyaforge graph plasticity --action stats --namespace default --json
+
+  # Apply feedback-driven LTP/LTD updates (or add --decay-only for homeostatic decay; alias: consolidate)
+  panyaforge graph plasticity --action train --namespace default
+  panyaforge graph plasticity --action train --namespace default --decay-only
+
+  # Reset tracked synaptic edge weights globally or for a single namespace (alias: clear)
+  panyaforge graph plasticity --action reset --namespace default
+  ```
+- **HTTP & MCP Governance ([`src/server/routes_brain.rs`](../src/server/routes_brain.rs), [VPS_AND_GUEST_TOKENS.md](VPS_AND_GUEST_TOKENS.md)):**
+  - **Read-Only Scoped (zero writes):** `GET /api/graph/hippo/plasticity` and MCP `panyaforge_hippo_graph` (`action="plasticity"`).
+  - **Admin / Master-Only Writes:** `POST /api/graph/hippo/plasticity/train`, `POST /api/graph/hippo/plasticity/reset`, and MCP `panyaforge_hippo_graph` (`action="plasticity_train" | "plasticity_reset"`).
+
+### 4-Generation Zero-Write Ablation Matrix (`run_hippo_ablation_matrix_scoped`)
+
+Implemented in [`src/bridge/eval.rs`](../src/bridge/eval.rs), `run_hippo_ablation_matrix_scoped(paths, cases, top_k, allowed_scopes)` evaluates an identical set of `RagEvalCase`s across the four progressive Neuro-Hippocampal retrieval generations (`HIPPO_ABLATION_MODES`) in deterministic order, returning `Vec<(String, RagEvalReport)>`:
+
+1. `hippo_v2` — Bipartite Phrase+Passage+Synonymy dual-graph with Recognition Memory + Dual-Seeded PPR.
+2. `hippo_conductance` — Relation-Typed Bi-Temporal Conductance + Dentate-Gyrus Pattern Separation PPR.
+3. `hippo_multires` — Multi-Resolution Community Supernodes modulated by Hebbian Synaptic Plasticity weights.
+4. `hippo_wave2` — Iterative Evidence-Sufficiency Wave-2 Inhibitory Re-Seeded PPR.
+
+The ablation runner enforces fail-closed namespace narrowing via `narrow_scopes` and performs **zero disk writes** (neither graph stores nor evaluation files are modified).
+
+### 8-Architecture × 7-Category Benchmark Arena
+
+Implemented in [`src/bridge/benchmark.rs`](../src/bridge/benchmark.rs), the reproducible benchmark harness extends the earlier 6-architecture suite (Section 6.4) into an isolated, deterministic **8-Architecture × 7-Category (28-case)** Neuro-Hippocampal Benchmark Arena verified by SHA-256 determinism fingerprinting:
+
+- **8 Architectures Evaluated:** `bm25_plain` (BM25 Plain), `dense_vector` (Dense Vector), `naive_hybrid_rrf` (Naive Hybrid RRF), `graphrag_standard` (GraphRAG Standard), `hipporag_ppr` (HippoRAG v1 PPR), `hipporag_v2` (HippoRAG v2, ICML'25), `hipporag_v3_predicted` (Predicted HippoRAG v3), and `panyaforge_full_stack` (PanyaForge v5 Full-Stack).
+- **7 Categories (28 Cases):** `multihop_bridge`, `bitemporal_evolution`, `proximity_thai_compound`, `thematic_and_code_impact`, `associative_synonym_multihop`, `continual_conflict_revision`, and `anticipatory_causal_synthesis`.
+- **Headline Arena Comparison:**
+
+| Architecture | Overall Score | PanyaForge v5 Gain |
+|---|---:|---:|
+| **PanyaForge v5 Full-Stack** (`panyaforge_full_stack`) | **`0.896`** | *(baseline winner)* |
+| HippoRAG v2 (ICML'25) (`hipporag_v2`) | `0.792` | **`+0.104`** |
+| Predicted HippoRAG v3 (`hipporag_v3_predicted`) | `0.791` | **`+0.104`** |
+
+Run or inspect the arena via `panyaforge bridge benchmark --action run --top-k 5 --markdown`, `POST /api/bridge/benchmark`, or MCP `panyaforge_run_benchmark`. See [BEYOND_PAPER_ARCHITECTURE.md](BEYOND_PAPER_ARCHITECTURE.md) for the full Neuro-Hippocampal v5 design and per-category analysis.

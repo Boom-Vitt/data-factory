@@ -15,6 +15,7 @@ use panyaforge::config::StorePaths;
 use panyaforge::preprocess::quality::estimate_tokens;
 use panyaforge::rag::bm25::Bm25Index;
 use panyaforge::rag::packer::{pack_as_markdown_footnotes, pack_for_mcp};
+use panyaforge::rag::planner::collect_wave2_sufficiency_bridge_hits;
 use panyaforge::rag::retriever::{
     classify_query_intent, explain_hit, recommended_alpha_for_intent, QueryIntent,
 };
@@ -1269,4 +1270,105 @@ fn e2e_hybrid_rag_bm25_vector_adaptive_thai_and_quantized_parity() {
     assert!(footnotes_md.contains("[^2]: **"));
     assert!(estimate_tokens(&footnotes_md) <= 1024);
     assert!(pack_as_markdown_footnotes(&hybrid_resp.hits, 0).is_empty());
+}
+
+#[test]
+fn e2e_phase49_wave2_sufficiency_bridge_hits_scoped_zero_writes() {
+    let store_dir = tempdir().expect("store tempdir");
+    let paths = StorePaths::from_root(store_dir.path().to_path_buf());
+    let notes_dir = tempdir().expect("notes tempdir");
+    let alpha_dir = notes_dir.path().join("alpha");
+    let beta_dir = notes_dir.path().join("beta");
+    fs::create_dir_all(&alpha_dir).expect("create alpha notes dir");
+    fs::create_dir_all(&beta_dir).expect("create beta notes dir");
+
+    fs::write(
+        alpha_dir.join("alpha_gateway.md"),
+        "# AlphaGateway Telemetry\n\n\
+         AlphaGateway uses AuditRelay for telemetry routing and emits public health metrics.\n",
+    )
+    .expect("write alpha note");
+    fs::write(
+        beta_dir.join("beta_vault.md"),
+        "# BetaVault Restricted\n\n\
+         BetaVault uses AuditRelay to guard beta_restricted_sentinel_49 internal state.\n",
+    )
+    .expect("write beta note");
+
+    let alpha_cfg = BrainIngestConfig {
+        namespace: "alpha".to_string(),
+        include_sessions: false,
+        include_memories: false,
+        include_ocr_asr: false,
+        paths: vec![alpha_dir.to_string_lossy().into_owned()],
+        ..BrainIngestConfig::default()
+    };
+    let alpha_report = ingest_brain(&paths, &alpha_cfg).expect("ingest alpha note");
+    assert_eq!(alpha_report.files_ingested, 1);
+
+    let beta_cfg = BrainIngestConfig {
+        namespace: "beta".to_string(),
+        include_sessions: false,
+        include_memories: false,
+        include_ocr_asr: false,
+        paths: vec![beta_dir.to_string_lossy().into_owned()],
+        ..BrainIngestConfig::default()
+    };
+    let beta_report = ingest_brain(&paths, &beta_cfg).expect("ingest beta note");
+    assert_eq!(beta_report.files_ingested, 1);
+    assert_eq!(beta_report.documents_total, 2);
+
+    assert_eq!(
+        fs::read_dir(&paths.graph)
+            .expect("read paths.graph before query")
+            .count(),
+        0,
+        "paths.graph must be empty before Wave-2 bridge query"
+    );
+    assert_eq!(
+        fs::read_dir(&paths.rag)
+            .expect("read paths.rag before query")
+            .count(),
+        0,
+        "paths.rag must be empty before Wave-2 bridge query"
+    );
+
+    let query = "AlphaGateway AuditRelay telemetry";
+    let hits =
+        collect_wave2_sufficiency_bridge_hits(&paths, query, 5, Some(&["alpha".to_string()]))
+            .expect("scoped Wave-2 sufficiency bridge hits");
+    assert!(
+        !hits.is_empty(),
+        "expected at least one in-scope alpha Wave-2 bridge hit"
+    );
+    assert!(hits.len() <= 5);
+    assert!(
+        hits.iter().all(|h| {
+            h.namespace.eq_ignore_ascii_case("alpha")
+                && !h.doc_title.contains("BetaVault")
+                && !h.preview.contains("BetaVault")
+                && !h.preview.contains("beta_restricted_sentinel_49")
+        }),
+        "out-of-scope hit leaked into alpha Wave-2 bridge hits: {hits:?}"
+    );
+
+    assert!(
+        collect_wave2_sufficiency_bridge_hits(&paths, query, 5, Some(&[])).is_err(),
+        "empty allowed_scopes Some(&[]) must fail closed"
+    );
+
+    assert_eq!(
+        fs::read_dir(&paths.graph)
+            .expect("read paths.graph after query")
+            .count(),
+        0,
+        "collect_wave2_sufficiency_bridge_hits must not create files in paths.graph"
+    );
+    assert_eq!(
+        fs::read_dir(&paths.rag)
+            .expect("read paths.rag after query")
+            .count(),
+        0,
+        "collect_wave2_sufficiency_bridge_hits must not create files in paths.rag"
+    );
 }

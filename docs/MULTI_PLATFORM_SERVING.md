@@ -470,11 +470,11 @@ curl -s "http://127.0.0.1:7860/api/hf/embeddings-catalog"
 
 ## 6. Beyond-Paper OpenAI Proxy Models, Guardrails & SSRF Hardening (Phases 27–38)
 
-> **สรุปภาษาไทย:** ส่วนเสริม OpenAI Proxy ใน Phase 27–38 เพิ่ม Virtual Model ขั้นสูง 4 ตัว (`panyaforge-agentic`, `panyaforge-raptor`, `panyaforge-architect`, `panyaforge-budget`), ระบบตรวจคำตอบหลังสร้างด้วย `verify_proxy_response_scoped` กับตัวเก็บ miss อัตโนมัติ `maybe_log_proxy_low_confidence` และการป้องกัน SSRF สำหรับ Upstream URL อย่างเข้มงวด
+> **สรุปภาษาไทย:** ส่วนเสริม OpenAI Proxy เพิ่ม Virtual Model ขั้นสูงกลุ่ม Beyond-Paper ครบ 6 ตัว (`panyaforge-agentic`, `panyaforge-raptor`, `panyaforge-architect`, `panyaforge-budget`, `panyaforge-hippo`, `panyaforge-prospective`), ระบบตรวจคำตอบหลังสร้างด้วย `verify_proxy_response_scoped` กับตัวเก็บ miss อัตโนมัติ `maybe_log_proxy_low_confidence` และการป้องกัน SSRF สำหรับ Upstream URL อย่างเข้มงวด
 
 ### 6.1 Beyond-Paper Virtual OpenAI Proxy Models (`/v1/models` & `/v1/chat/completions`)
 
-In addition to the standard RAG/GraphRAG aliases in Section 5.1, `GET /v1/models` advertises four advanced virtual proxy models (active on `POST /v1/chat/completions` when `retrieval_mode` stays at its default `hybrid`, and strictly tenant-isolated via `handle_chat_completions_scoped`):
+In addition to the standard RAG/GraphRAG aliases in Section 5.1, `GET /v1/models` advertises all **6 Beyond-Paper virtual proxy models** (active on `POST /v1/chat/completions` when `retrieval_mode` stays at its default `hybrid`, and strictly tenant-isolated via `handle_chat_completions_scoped`):
 
 | Virtual Model ID | Strategy | Retrieval & Context Pipeline | Scope Behavior |
 | :--- | :--- | :--- | :--- |
@@ -482,6 +482,20 @@ In addition to the standard RAG/GraphRAG aliases in Section 5.1, `GET /v1/models
 | `panyaforge-raptor` | `raptor` | **Hierarchical Pyramid:** Multi-resolution RAPTOR tree retrieval combining fine chunks and recursive cluster summaries. | Strictly scoped to `allowed_scopes` / `namespace`. |
 | `panyaforge-architect` | `architect` | **Causal Lineage + Code Hotspots:** Prepends causal ADR decision lineage (`explain_decision_why_scoped`) to Agentic Multi-Hop RAG, plus workspace Code Hotspots summary. | Causal lineage + RAG stay strictly scoped; **Code Hotspots** are appended **only for unscoped callers** (`allowed_scopes.is_none()`) to prevent cross-workspace leakage. |
 | `panyaforge-budget` | `budget` | **Adaptive 6-Stratum Context Budget Optimizer:** Allocates the context token window across 6 priority strata (`pack_adaptive_budget_scoped`, default `balanced` profile). | Strictly scoped to `allowed_scopes` / `namespace`. |
+| `panyaforge-hippo` | `hippo` | **Neuro-Hippocampal Wave-2 Inhibitory Dual-Graph PPR:** Two-wave dual-graph Personalized PageRank retrieval (`query_wave2_hippo_scoped`) surfacing multi-hop associative context along with `detected_intent` and `wave2_triggered` metadata. | Strictly scoped to `allowed_scopes` / `namespace`; read-only (never persists dual-graph or synaptic weight files). |
+| `panyaforge-prospective` | `prospective` | **Prospective Anticipatory Next-Hop Prefetch:** Predicts next-hop context, causal decision warnings, workflow/rule hints, and optional code blast hints (`predict_next_context_scoped`). | Memories, warnings, and workflow hints stay strictly scoped; **code blast hints** (`include_code_impact`) are included **only for unscoped callers** (`allowed_scopes.is_none()`). |
+
+```bash
+# Dry-run example: Query panyaforge-hippo (context-only, no upstream LLM required)
+curl -s http://127.0.0.1:7860/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer YOUR_TOKEN" \
+  -d '{
+    "model": "panyaforge-hippo",
+    "dry_run": true,
+    "messages": [{"role": "user", "content": "Trace multi-hop memories related to proxy authentication and SSRF hardening"}]
+  }'
+```
 
 ### 6.2 Post-Generation Citation Guardrail & Active Learning Flywheel Hook
 

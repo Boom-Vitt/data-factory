@@ -1584,3 +1584,176 @@ fn phase40_audit_hardening_regression_suite() {
         );
     }
 }
+
+#[tokio::test]
+async fn pentest_phase49_v5_hippo_plasticity_prospective_and_proxy_auth_matrix() {
+    clear_auth_rate_limit_for_tests();
+
+    let tmp = tempdir().expect("create isolated phase49 tempdir");
+    let paths = StorePaths::from_root(tmp.path().join("pentest-phase49-v5-matrix-store"));
+    paths.ensure_dirs().expect("ensure phase49 store dirs");
+    seed_dual_scope_store(tmp.path(), &paths);
+
+    let ro_token = create_guest_token(
+        &paths,
+        "pentest-p49-work-ro",
+        vec!["work".to_string()],
+        TokenPermission::ReadOnly,
+        Some(7),
+    )
+    .expect("mint ReadOnly work guest token");
+    let rw_token = create_guest_token(
+        &paths,
+        "pentest-p49-work-rw",
+        vec!["work".to_string()],
+        TokenPermission::ReadWrite,
+        Some(7),
+    )
+    .expect("mint ReadWrite work guest token");
+
+    let invalid_bearer = concat!("Bearer ", "pf_", "tok_", "phase49_invalid_", "000000");
+    let ro_bearer = format!("Bearer {}", ro_token.plaintext_token);
+    let rw_bearer = format!("Bearer {}", rw_token.plaintext_token);
+
+    let server = spawn_live_server(tmp, paths).await;
+    let client = http_client();
+
+    let ro_get_endpoints = [
+        "/api/graph/hippo/stats",
+        "/api/graph/hippo/supernodes",
+        "/api/graph/hippo/plasticity",
+    ];
+    let ro_post_endpoints = [
+        (
+            "/api/graph/hippo/query",
+            json!({ "query": "vault_override_protocol canary deploy" }),
+        ),
+        (
+            "/api/graph/hippo/conductance",
+            json!({ "query": "vault_override_protocol canary deploy" }),
+        ),
+        (
+            "/api/graph/hippo/predict-links",
+            json!({ "target": "canary", "top_k": 5 }),
+        ),
+        (
+            "/api/graph/hippo/wave2",
+            json!({ "query": "vault_override_protocol canary deploy" }),
+        ),
+        (
+            "/api/rag/prospective",
+            json!({ "query": "vault_override_protocol canary deploy" }),
+        ),
+        (
+            "/v1/chat/completions",
+            json!({
+                "model": "panyaforge-hippo",
+                "messages": [{ "role": "user", "content": "vault_override_protocol canary deploy" }],
+                "dry_run": true
+            }),
+        ),
+        (
+            "/v1/chat/completions",
+            json!({
+                "model": "panyaforge-prospective",
+                "messages": [{ "role": "user", "content": "vault_override_protocol canary deploy" }],
+                "dry_run": true
+            }),
+        ),
+    ];
+    let admin_only_endpoints = [
+        ("/api/graph/hippo/build", json!({})),
+        ("/api/graph/hippo/plasticity/train", json!({})),
+        ("/api/graph/hippo/plasticity/reset", json!({})),
+    ];
+
+    // 1. Invalid token must return 401 Unauthorized across every v5 Hippo, Plasticity,
+    //    Prospective, and OpenAI proxy route.
+    for path in ro_get_endpoints {
+        let resp = client
+            .get(format!("{}{path}", server.base_url))
+            .header("Authorization", invalid_bearer)
+            .send()
+            .await
+            .expect("send invalid-token GET probe");
+        assert_eq!(
+            resp.status(),
+            StatusCode::UNAUTHORIZED,
+            "invalid token must get 401 on GET {path}"
+        );
+    }
+    for (path, payload) in ro_post_endpoints.iter().chain(admin_only_endpoints.iter()) {
+        let resp = client
+            .post(format!("{}{path}", server.base_url))
+            .header("Authorization", invalid_bearer)
+            .json(payload)
+            .send()
+            .await
+            .expect("send invalid-token POST probe");
+        assert_eq!(
+            resp.status(),
+            StatusCode::UNAUTHORIZED,
+            "invalid token must get 401 on POST {path}"
+        );
+    }
+    clear_auth_rate_limit_for_tests();
+
+    // 2. ReadOnly scoped guest gets 200 OK (with zero cross-scope secret leakage) on all
+    //    Hippo read/query, Prospective, and panyaforge-hippo / panyaforge-prospective proxy routes.
+    for path in ro_get_endpoints {
+        let resp = client
+            .get(format!("{}{path}", server.base_url))
+            .header("Authorization", &ro_bearer)
+            .send()
+            .await
+            .expect("send ReadOnly GET probe");
+        assert_eq!(
+            resp.status(),
+            StatusCode::OK,
+            "ReadOnly guest must get 200 on GET {path}"
+        );
+        let body = resp.text().await.expect("read ReadOnly GET body");
+        assert!(
+            !body.contains(SECRET_SENTINEL),
+            "ReadOnly guest leaked {SECRET_SENTINEL} on GET {path}: {body}"
+        );
+    }
+    for (path, payload) in &ro_post_endpoints {
+        let resp = client
+            .post(format!("{}{path}", server.base_url))
+            .header("Authorization", &ro_bearer)
+            .json(payload)
+            .send()
+            .await
+            .expect("send ReadOnly POST probe");
+        assert_eq!(
+            resp.status(),
+            StatusCode::OK,
+            "ReadOnly guest must get 200 on POST {path} (payload={payload})"
+        );
+        let body = resp.text().await.expect("read ReadOnly POST body");
+        assert!(
+            !body.contains(SECRET_SENTINEL),
+            "ReadOnly guest leaked {SECRET_SENTINEL} on POST {path}: {body}"
+        );
+    }
+
+    // 3. Both ReadOnly and ReadWrite scoped guests must receive 403 Forbidden on all
+    //    admin-only Hippo build / plasticity mutation routes.
+    for (role_label, bearer) in [("ReadOnly", &ro_bearer), ("ReadWrite", &rw_bearer)] {
+        for (path, payload) in &admin_only_endpoints {
+            let resp = client
+                .post(format!("{}{path}", server.base_url))
+                .header("Authorization", bearer)
+                .json(payload)
+                .send()
+                .await
+                .expect("send guest admin-only Hippo probe");
+            assert_eq!(
+                resp.status(),
+                StatusCode::FORBIDDEN,
+                "{role_label} guest must get 403 on POST {path}"
+            );
+        }
+    }
+}
