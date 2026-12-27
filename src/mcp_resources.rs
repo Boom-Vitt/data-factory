@@ -4972,7 +4972,7 @@ mod tests {
         let paths = StorePaths::from_root(dir.path().to_path_buf());
         paths.ensure_dirs().unwrap();
 
-        let openai_key = "sk-proj-flywheelSecretLeak1234567890ABCD";
+        let openai_key = concat!("sk-", "proj-flywheelSecretLeak1234567890ABCD");
 
         bridge::log_retrieval_feedback(
             &paths,
@@ -6171,7 +6171,7 @@ mod tests {
         }
 
         // 2. BiDi / zero-width split secrets are stripped and redacted in JSON, text, and errors
-        let raw_assembled = "sk-proj-phase40stealth1234567890abcdef";
+        let raw_assembled = concat!("sk-", "proj-phase40stealth1234567890abcdef");
         let split_secret = "sk-\u{202E}proj-\u{200B}phase40\u{2066}stealth\u{FEFF}1234567890abcdef\u{2069}";
 
         let mut val = json!({

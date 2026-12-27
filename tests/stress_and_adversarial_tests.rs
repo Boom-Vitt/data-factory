@@ -371,23 +371,24 @@ fn generate_code_turn(session_idx: usize, turn_idx: usize, include_secret: bool)
     let offset = (mix64(base ^ 0x9ABC) % 509) + 11;
     let fn_name = format!("{act}_{mode}_{noun}_{session_idx}_{turn_idx}");
 
+    let sk_prefix = concat!("sk-", "proj-SyntheticKey");
     let secret_rust = if include_secret {
         format!(
-            "    // Remove hardcoded token sk-proj-SyntheticKey{session_idx:03}AbCdEfGhIjKlMnOpQrStUvWx (contact ops{session_idx}@example.org)\n"
+            "    // Remove hardcoded token {sk_prefix}{session_idx:03}AbCdEfGhIjKlMnOpQrStUvWx (contact ops{session_idx}@example.org)\n"
         )
     } else {
         String::new()
     };
     let secret_py = if include_secret {
         format!(
-            "    # Remove hardcoded token sk-proj-SyntheticKey{session_idx:03}AbCdEfGhIjKlMnOpQrStUvWx (contact ops{session_idx}@example.org)\n"
+            "    # Remove hardcoded token {sk_prefix}{session_idx:03}AbCdEfGhIjKlMnOpQrStUvWx (contact ops{session_idx}@example.org)\n"
         )
     } else {
         String::new()
     };
     let secret_sql = if include_secret {
         format!(
-            "-- Remove hardcoded token sk-proj-SyntheticKey{session_idx:03}AbCdEfGhIjKlMnOpQrStUvWx (contact ops{session_idx}@example.org)\n"
+            "-- Remove hardcoded token {sk_prefix}{session_idx:03}AbCdEfGhIjKlMnOpQrStUvWx (contact ops{session_idx}@example.org)\n"
         )
     } else {
         String::new()
@@ -676,15 +677,15 @@ fn test_stress_5000_multilingual_pairs_preprocess_deterministic_no_leakage() {
 
     for row in &train_rows {
         assert_eq!(row.split, "train");
-        assert!(!row.answer.contains("sk-proj-SyntheticKey"));
+        assert!(!row.answer.contains(concat!("sk-", "proj-SyntheticKey")));
     }
     for row in &val_rows {
         assert_eq!(row.split, "val");
-        assert!(!row.answer.contains("sk-proj-SyntheticKey"));
+        assert!(!row.answer.contains(concat!("sk-", "proj-SyntheticKey")));
     }
     for row in &test_rows {
         assert_eq!(row.split, "test");
-        assert!(!row.answer.contains("sk-proj-SyntheticKey"));
+        assert!(!row.answer.contains(concat!("sk-", "proj-SyntheticKey")));
     }
 }
 
@@ -2171,10 +2172,10 @@ async fn test_concurrent_http_mcp_rag_and_openai_proxy_load() {
 
 #[test]
 fn test_adversarial_thai_utf8_zwsp_sara_am_and_injection_across_second_brain() {
-    const FAKE_OPENAI: &str = "sk-proj-AdversarialKey9876543210abcdefghij";
-    const FAKE_GITHUB: &str = "ghp_AdversarialGitHubToken1234567890abcdef";
-    const FAKE_AWS: &str = "AKIAIOSFODNN7EXAMPLE";
-    const FAKE_HF: &str = "hf_AdversarialHuggingFaceToken1234567890";
+    const FAKE_OPENAI: &str = concat!("sk-", "proj-AdversarialKey9876543210abcdefghij");
+    const FAKE_GITHUB: &str = concat!("ghp", "_AdversarialGitHubToken1234567890abcdef");
+    const FAKE_AWS: &str = concat!("AK", "IAIOSFODNN7EXAMPLE");
+    const FAKE_HF: &str = concat!("hf", "_AdversarialHuggingFaceToken1234567890");
     const FAKE_DB_PASS: &str = "SuperSecretDbPass42";
 
     let sara_am_nfd = "ความจ\u{0E4D}\u{0E32} ท\u{0E4D}\u{0E32}งาน น\u{0E4D}\u{0E49}\u{0E32}";

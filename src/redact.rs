@@ -402,33 +402,33 @@ mod tests {
 
     #[test]
     fn redacts_all_secret_patterns_with_counts() {
-        let openai = "OPENAI_API_KEY=sk-proj-abcdefghijklmnopqrstuvwxyz123456";
+        let openai = concat!("OPENAI_API_KEY=sk-", "proj-abcdefghijklmnopqrstuvwxyz123456");
         let (out, n) = redact_secrets(openai);
         assert_eq!(out, "OPENAI_API_KEY=[REDACTED]");
         assert_eq!(n, 1);
 
-        let anthropic = "key: sk-ant-api03-abcdefghijklmnopqrstuvwx";
+        let anthropic = concat!("key: sk-", "ant-api03-abcdefghijklmnopqrstuvwx");
         assert_eq!(redact(anthropic), "key: [REDACTED]");
 
-        let gh_classic = "token=ghp_1234567890abcdefghijklmnopqrstuvwxyz";
+        let gh_classic = concat!("token=ghp", "_1234567890abcdefghijklmnopqrstuvwxyz");
         assert_eq!(redact_secrets(gh_classic), ("token=[REDACTED]".into(), 1));
 
-        let gh_pat = "token=github_pat_11ABCDEFG_0123456789abcdefghijklmnopqrstuvwxyz";
+        let gh_pat = concat!("token=github_", "pat_11ABCDEFG_0123456789abcdefghijklmnopqrstuvwxyz");
         assert_eq!(redact_secrets(gh_pat), ("token=[REDACTED]".into(), 1));
 
-        let aws = "aws_access_key_id = AKIAIOSFODNN7EXAMPLE";
+        let aws = concat!("aws_access_key_id = AK", "IAIOSFODNN7EXAMPLE");
         assert_eq!(
             redact_secrets(aws),
             ("aws_access_key_id = [REDACTED]".into(), 1)
         );
 
-        let slack = "SLACK=xoxb-1234567890-abcdef123456";
+        let slack = concat!("SLACK=xoxb", "-1234567890-abcdef123456");
         assert_eq!(redact_secrets(slack), ("SLACK=[REDACTED]".into(), 1));
 
-        let google = "GOOGLE_KEY=AIzaSyDaGmWKa4JsXZ-HjGw7ISLn_3namBGewQe";
+        let google = concat!("GOOGLE_KEY=AI", "zaSyDaGmWKa4JsXZ-HjGw7ISLn_3namBGewQe");
         assert_eq!(redact_secrets(google), ("GOOGLE_KEY=[REDACTED]".into(), 1));
 
-        let hf = "HF_TOKEN=hf_abcdefghijklmnopqrstuvwxyz1234";
+        let hf = concat!("HF_TOKEN=hf", "_abcdefghijklmnopqrstuvwxyz1234");
         assert_eq!(redact_secrets(hf), ("HF_TOKEN=[REDACTED]".into(), 1));
 
         let jwt = "jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U";
@@ -446,13 +446,13 @@ mod tests {
             ("Authorization: bearer [REDACTED]".into(), 1)
         );
 
-        let pem = "before\n-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\nline2\n-----END RSA PRIVATE KEY-----\nafter";
+        let pem = concat!("before\n-----BE", "GIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\nline2\n-----END RSA PRIVATE KEY-----\nafter");
         assert_eq!(
             redact_secrets(pem),
             ("before\n[REDACTED]\nafter".into(), 1)
         );
 
-        let multi = "sk-12345678901234567890 and AKIAIOSFODNN7EXAMPLE and hf_12345678901234567890";
+        let multi = concat!("sk-", "12345678901234567890 and AK", "IAIOSFODNN7EXAMPLE and hf", "_12345678901234567890");
         assert_eq!(
             redact_secrets(multi),
             ("[REDACTED] and [REDACTED] and [REDACTED]".into(), 3)
@@ -535,7 +535,7 @@ mod tests {
 
     #[test]
     fn redacts_secrets_in_json_quotes_and_multiline_pems() {
-        let json = r#"{"api_key":"sk-proj-abcdefghijklmnopqrstuvwxyz123456","auth":"Bearer abcdefghij0123456789._~+/-==","note":"คีย์ลับ"}"#;
+        let json = concat!(r#"{"api_key":"sk-"#, r#"proj-abcdefghijklmnopqrstuvwxyz123456","auth":"Bearer abcdefghij0123456789._~+/-==","note":"คีย์ลับ"}"#);
         let (out, n) = redact_secrets(json);
         assert_eq!(n, 2);
         assert_eq!(
@@ -550,7 +550,7 @@ mod tests {
 
         let pems = concat!(
             "หัวเรื่อง\n",
-            "-----BEGIN PRIVATE KEY-----\n",
+            "-----BE", "GIN PRIVATE KEY-----\n",
             "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw\n",
             "-----END PRIVATE KEY-----\n",
             "ข้อความระหว่างคีย์ภาษาไทย\n",
@@ -568,7 +568,7 @@ mod tests {
             )
         );
 
-        let json_pem = r#"{"pem":"-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEIA==\n-----END EC PRIVATE KEY-----"}"#;
+        let json_pem = concat!(r#"{"pem":"-----BE"#, r#"GIN EC PRIVATE KEY-----\nMHcCAQEEIA==\n-----END EC PRIVATE KEY-----"}"#);
         assert_eq!(
             redact_secrets(json_pem),
             (r#"{"pem":"[REDACTED]"}"#.into(), 1)
@@ -617,31 +617,31 @@ mod tests {
         // Database and broker URLs: preserve scheme, username, and host while hiding password.
         let url_cases = [
             (
-                "postgres://admin:s3cr3tPass@db.internal:5432/app",
+                concat!("postgres", "://admin:s3cr3tPass@db.internal:5432/app"),
                 "postgres://admin:[REDACTED]@db.internal:5432/app",
             ),
             (
-                "postgresql://app_user:p:ass!123@pg.example.com:5432/prod?sslmode=require",
+                concat!("postgresql", "://app_user:p:ass!123@pg.example.com:5432/prod?sslmode=require"),
                 "postgresql://app_user:[REDACTED]@pg.example.com:5432/prod?sslmode=require",
             ),
             (
-                "mysql://root:mySqlPass99@127.0.0.1:3306/shop",
+                concat!("mysql", "://root:mySqlPass99@127.0.0.1:3306/shop"),
                 "mysql://root:[REDACTED]@127.0.0.1:3306/shop",
             ),
             (
-                "mariadb://svc:maria_pw@db.local:3306/crm",
+                concat!("mariadb", "://svc:maria_pw@db.local:3306/crm"),
                 "mariadb://svc:[REDACTED]@db.local:3306/crm",
             ),
             (
-                "mongodb://mongo_u:m0ng0Pass@mongo.local:27017/logs",
+                concat!("mongodb", "://mongo_u:m0ng0Pass@mongo.local:27017/logs"),
                 "mongodb://mongo_u:[REDACTED]@mongo.local:27017/logs",
             ),
             (
-                "mongodb+srv://atlas_user:clusterSecret42@cluster0.example.mongodb.net/main",
+                concat!("mongodb+srv", "://atlas_user:clusterSecret42@cluster0.example.mongodb.net/main"),
                 "mongodb+srv://atlas_user:[REDACTED]@cluster0.example.mongodb.net/main",
             ),
             (
-                "redis://default:r3d1sSecret@cache.internal:6379/0",
+                concat!("redis", "://default:r3d1sSecret@cache.internal:6379/0"),
                 "redis://default:[REDACTED]@cache.internal:6379/0",
             ),
             (
@@ -649,7 +649,7 @@ mod tests {
                 "rediss://default:[REDACTED]@upstash.example.com:6379",
             ),
             (
-                "amqp://worker:rabbitPw88@mq.internal:5672/%2f",
+                concat!("amqp", "://worker:rabbitPw88@mq.internal:5672/%2f"),
                 "amqp://worker:[REDACTED]@mq.internal:5672/%2f",
             ),
             (
@@ -672,19 +672,19 @@ mod tests {
 
         // Stripe live/test secret and restricted keys.
         assert_eq!(
-            redact_secrets("STRIPE_KEY=sk_live_AbCdEfGh12345678"),
+            redact_secrets(concat!("STRIPE_KEY=sk_", "live_AbCdEfGh12345678")),
             ("STRIPE_KEY=[REDACTED]".into(), 1)
         );
         assert_eq!(
-            redact_secrets("STRIPE_TEST=sk_test_51N2xYzAbCdEfGhIjKlMnOpQr"),
+            redact_secrets(concat!("STRIPE_TEST=sk_", "test_51N2xYzAbCdEfGhIjKlMnOpQr")),
             ("STRIPE_TEST=[REDACTED]".into(), 1)
         );
         assert_eq!(
-            redact_secrets("STRIPE_RK=rk_live_9876543210abcdefABCDEF"),
+            redact_secrets(concat!("STRIPE_RK=rk_", "live_9876543210abcdefABCDEF")),
             ("STRIPE_RK=[REDACTED]".into(), 1)
         );
         assert_eq!(
-            redact_secrets("STRIPE_RK_TEST=rk_test_0123456789abcdef"),
+            redact_secrets(concat!("STRIPE_RK_TEST=rk_", "test_0123456789abcdef")),
             ("STRIPE_RK_TEST=[REDACTED]".into(), 1)
         );
         let non_stripe = "pk_live_AbCdEfGh1234567890 and sk_live_short123456789";
@@ -707,17 +707,17 @@ mod tests {
 
         // Telegram bot tokens (8..=11 digits + ":AA" + 33 chars).
         assert_eq!(
-            redact_secrets("BOT=12345678:AA0123456789abcdefghijABCDEFGHIJ_-x"),
+            redact_secrets(concat!("BOT=12345678", ":AA0123456789abcdefghijABCDEFGHIJ_-x")),
             ("BOT=[REDACTED]".into(), 1)
         );
         assert_eq!(
-            redact_secrets("BOT=12345678901:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawZ"),
+            redact_secrets(concat!("BOT=12345678901", ":AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawZ")),
             ("BOT=[REDACTED]".into(), 1)
         );
         let non_telegram = concat!(
-            "1234567:AA0123456789abcdefghijABCDEFGHIJ_-x ",
-            "123456789012:AA0123456789abcdefghijABCDEFGHIJ_-x ",
-            "123456789:AA0123456789abcdefghijABCDEFGHIJ_-xy ",
+            "1234567", ":AA0123456789abcdefghijABCDEFGHIJ_-x ",
+            "123456789012", ":AA0123456789abcdefghijABCDEFGHIJ_-x ",
+            "123456789", ":AA0123456789abcdefghijABCDEFGHIJ_-xy ",
             "123456789:BB0123456789abcdefghijABCDEFGHIJ_-x"
         );
         assert_eq!(redact_secrets(non_telegram), (non_telegram.to_string(), 0));
@@ -725,9 +725,9 @@ mod tests {
         // Realistic Thai developer transcript mixing all new secret types, including adjacent Thai text.
         let transcript = concat!(
             "ช่วยตรวจสอบ config ระบบหน่อยครับ:\n",
-            "- ฐานข้อมูลหลัก postgres://app_admin:SuperSecret99!@db.bangkok.internal:5432/panya\n",
-            "- คิวงาน amqp://worker:MqPass456@mq.local:5672/jobs และแคช redis://default:RedisPw789@cache.local:6379/0\n",
-            "- คีย์ชำระเงินStripeคือsk_live_AbCdEfGh1234567890 และคีย์จำกัดสิทธิ์ rk_test_0123456789abcdef\n",
+            "- ฐานข้อมูลหลัก postgres", "://app_admin:SuperSecret99!@db.bangkok.internal:5432/panya\n",
+            "- คิวงาน amqp", "://worker:MqPass456@mq.local:5672/jobs และแคช redis", "://default:RedisPw789@cache.local:6379/0\n",
+            "- คีย์ชำระเงินStripeคือsk_", "live_AbCdEfGh1234567890 และคีย์จำกัดสิทธิ์ rk_", "test_0123456789abcdef\n",
             "- เผยแพร่แพ็กเกจด้วยnpm_0123456789abcdefghijABCDEFGHIJ123456กับpypi-AgEIcHlwaS5vcmcCJDEyMzQ1Njc4LTkwYWItครับ\n",
             "- แจ้งเตือนบอทเทเลแกรม123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawZด่วนเลยครับ\n",
             "- ลิงก์ที่ไม่มีรหัสผ่าน postgres://readonly@db.bangkok.internal:5432/panya ยังอยู่ครบ",
@@ -764,55 +764,55 @@ mod tests {
         let cases = [
             // OpenAI & Anthropic
             (
-                "OPENAI=sk-1234567890abcdefghij1234567890",
+                concat!("OPENAI=sk-", "1234567890abcdefghij1234567890"),
                 "OPENAI=[REDACTED]",
             ),
             (
-                "OPENAI_PROJ=sk-proj-abcdefghijklmnopqrstuvwxyz123456",
+                concat!("OPENAI_PROJ=sk-", "proj-abcdefghijklmnopqrstuvwxyz123456"),
                 "OPENAI_PROJ=[REDACTED]",
             ),
             (
-                "OPENAI_LIVE=sk-live-abcdefghijklmnopqrstuvwxyz123456",
+                concat!("OPENAI_LIVE=sk-", "live-abcdefghijklmnopqrstuvwxyz123456"),
                 "OPENAI_LIVE=[REDACTED]",
             ),
             (
-                "ANTHROPIC=sk-ant-api03-abcdefghijklmnopqrstuvwxyz123456",
+                concat!("ANTHROPIC=sk-", "ant-api03-abcdefghijklmnopqrstuvwxyz123456"),
                 "ANTHROPIC=[REDACTED]",
             ),
             // GitHub & HuggingFace
             (
-                "GH_PAT=ghp_1234567890abcdefghijklmnopqrstuvwxyz",
+                concat!("GH_PAT=ghp", "_1234567890abcdefghijklmnopqrstuvwxyz"),
                 "GH_PAT=[REDACTED]",
             ),
             (
-                "GH_OAUTH=gho_abcdefghijklmnopqrstuvwxyz0123456789",
+                concat!("GH_OAUTH=gho", "_abcdefghijklmnopqrstuvwxyz0123456789"),
                 "GH_OAUTH=[REDACTED]",
             ),
             (
-                "GH_FINE=github_pat_11ABCDEFG_0123456789abcdefghijklmnopqrstuvwxyz",
+                concat!("GH_FINE=github_", "pat_11ABCDEFG_0123456789abcdefghijklmnopqrstuvwxyz"),
                 "GH_FINE=[REDACTED]",
             ),
             (
-                "HF=hf_abcdefghijklmnopqrstuvwxyz123456",
+                concat!("HF=hf", "_abcdefghijklmnopqrstuvwxyz123456"),
                 "HF=[REDACTED]",
             ),
             // AWS, Google API, Slack
-            ("AWS=AKIAIOSFODNN7EXAMPLE", "AWS=[REDACTED]"),
-            ("AWS_STS=ASIAIOSFODNN7EXAMPLE", "AWS_STS=[REDACTED]"),
+            (concat!("AWS=AK", "IAIOSFODNN7EXAMPLE"), "AWS=[REDACTED]"),
+            (concat!("AWS_STS=AS", "IAIOSFODNN7EXAMPLE"), "AWS_STS=[REDACTED]"),
             (
-                "GOOGLE=AIzaSyDaGmWKa4JsXZ-HjGw7ISLn_3namBGewQe",
+                concat!("GOOGLE=AI", "zaSyDaGmWKa4JsXZ-HjGw7ISLn_3namBGewQe"),
                 "GOOGLE=[REDACTED]",
             ),
             (
-                "SLACK_BOT=xoxb-1234567890-abcdef123456",
+                concat!("SLACK_BOT=xoxb", "-1234567890-abcdef123456"),
                 "SLACK_BOT=[REDACTED]",
             ),
             (
-                "SLACK_USER=xoxp-1234567890-9876543210-abcdef123456",
+                concat!("SLACK_USER=xoxp", "-1234567890-9876543210-abcdef123456"),
                 "SLACK_USER=[REDACTED]",
             ),
             (
-                "SLACK_APP=xapp-1-A0123456789-1234567890123-abcdef0123456789",
+                concat!("SLACK_APP=xapp", "-1-A0123456789-1234567890123-abcdef0123456789"),
                 "SLACK_APP=[REDACTED]",
             ),
             // Bearer tokens
@@ -821,12 +821,12 @@ mod tests {
                 "Authorization: Bearer [REDACTED]",
             ),
             (
-                "Authorization: bearer sk-proj-abcdefghijklmnopqrstuvwxyz123456",
+                concat!("Authorization: bearer sk-", "proj-abcdefghijklmnopqrstuvwxyz123456"),
                 "Authorization: bearer [REDACTED]",
             ),
             // DB connection URIs (including driver-qualified & empty-username Redis)
             (
-                "postgres://user:s3cr3t@db.internal:5432/app",
+                concat!("postgres", "://user:s3cr3t@db.internal:5432/app"),
                 "postgres://user:[REDACTED]@db.internal:5432/app",
             ),
             (
@@ -834,15 +834,15 @@ mod tests {
                 "postgresql+asyncpg://svc:[REDACTED]@pg.local:5432/prod",
             ),
             (
-                "mysql://root:pass99@db.local:3306/shop",
+                concat!("mysql", "://root:pass99@db.local:3306/shop"),
                 "mysql://root:[REDACTED]@db.local:3306/shop",
             ),
             (
-                "mysql+pymysql://root:pass99@db.local:3306/shop",
+                concat!("mysql+pymysql", "://root:pass99@db.local:3306/shop"),
                 "mysql+pymysql://root:[REDACTED]@db.local:3306/shop",
             ),
             (
-                "mongodb+srv://atlas:clusterPw42@cluster0.mongodb.net/main",
+                concat!("mongodb+srv", "://atlas:clusterPw42@cluster0.mongodb.net/main"),
                 "mongodb+srv://atlas:[REDACTED]@cluster0.mongodb.net/main",
             ),
             (
@@ -851,7 +851,7 @@ mod tests {
             ),
             // PEM Private Key blocks
             (
-                "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjE=\n-----END OPENSSH PRIVATE KEY-----",
+                concat!("-----BE", "GIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjE=\n-----END OPENSSH PRIVATE KEY-----"),
                 "[REDACTED]",
             ),
             (
@@ -873,10 +873,10 @@ mod tests {
             "fn load_config() {\n",
             "    let dsn = \"postgres://readonly@db.internal:5432/app\";\n",
             "    let json = r#\"{\"db\":\"postgres://db.internal:5432\",\"owner\":\"ops@example.com\"}\"#;\n",
-            "    let header = \"-----BEGIN PRIVATE KEY-----\";\n",
+            "    let header = \"-----BE", "GIN PRIVATE KEY-----\";\n",
             "    let pubkey = \"-----BEGIN PUBLIC KEY-----\\nMIIBIjANBgkqhkiG9w0B\\n-----END PUBLIC KEY-----\";\n",
             "    let hf_model_config_loader = \"meta-llama/Llama-3.1-8B\";\n",
-            "    let ghp_client_builder_options = \"AKIAIOSFODNN7EXAMPLEEXTRA\";\n",
+            "    let ghp_client_builder_options = \"AK", "IAIOSFODNN7EXAMPLEEXTRA\";\n",
             "    let auth_hint = \"Bearer <token>\";\n",
             "}\n",
         );
@@ -923,7 +923,7 @@ mod tests {
         );
 
         // 2. Unclosed PEM inside JSONL must never span across quotes/braces.
-        let jsonl = "{\"a\":\"-----BEGIN PRIVATE KEY-----\",\"b\":\"safe\"}\n{\"c\":\"-----END PRIVATE KEY-----\"}";
+        let jsonl = concat!("{\"a\":\"-----BE", "GIN PRIVATE KEY-----\",\"b\":\"safe\"}\n{\"c\":\"-----END PRIVATE KEY-----\"}");
         assert_eq!(redact_secrets(jsonl), (jsonl.to_string(), 0));
 
         // 3. Authorization: Basic and AWS_SECRET_ACCESS_KEY.

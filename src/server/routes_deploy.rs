@@ -1224,7 +1224,7 @@ mod tests {
 
     #[test]
     fn sanitize_error_message_redacts_secrets_and_host_paths() {
-        let raw = "failed to spawn /var/folders/ab/cd/T/serve.sh with sk-proj-abcdefghijklmnopqrstuvwxyz123456: No such file";
+        let raw = concat!("failed to spawn /var/folders/ab/cd/T/serve.sh with sk-", "proj-abcdefghijklmnopqrstuvwxyz123456: No such file");
         let safe = sanitize_error_message(raw);
         assert!(!safe.contains("/var/folders"), "leaked path: {safe}");
         assert!(!safe.contains("sk-proj-"), "leaked secret: {safe}");

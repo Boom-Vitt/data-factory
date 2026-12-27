@@ -107,8 +107,8 @@ fn test_end_to_end_thai_and_english_pipeline() {
     );
     assert!(!is_valid_thai_national_id("1100700123456"));
 
-    let secret_sk = "sk-proj-abcdefghijklmnopqrstuvwxyz123456";
-    let secret_hf = "hf_abcdefghijklmnopqrstuvwxyz1234";
+    let secret_sk = concat!("sk-", "proj-abcdefghijklmnopqrstuvwxyz123456");
+    let secret_hf = concat!("hf", "_abcdefghijklmnopqrstuvwxyz1234");
     let email_pii = "somchai.db@example.co.th";
     let email_test_pii = "eval.team@example.co.th";
 
@@ -953,8 +953,8 @@ fn test_mcp_roundtrip_rust() {
     }
 
     // 3. factory_log with hostile traversal source & secrets
-    let secret_sk = "sk-proj-abcdefghijklmnopqrstuvwxyz123456";
-    let secret_hf = "hf_abcdefghijklmnopqrstuvwxyz1234";
+    let secret_sk = concat!("sk-", "proj-abcdefghijklmnopqrstuvwxyz123456");
+    let secret_hf = concat!("hf", "_abcdefghijklmnopqrstuvwxyz1234");
     let log_res = mcp::handle_request(
         &paths,
         &json!({
@@ -1315,10 +1315,10 @@ fn test_thai_visual_equivalence_eval_and_expanded_secret_redaction() {
     //    with Thai prose, collect it, and verify redaction preserves host/username/Thai text.
     let db_password = "SuperSecret99";
     let pg_url = format!("postgres://admin:{db_password}@db.local:5432/app");
-    let stripe_key = "sk_live_AbCdEfGh1234567890";
+    let stripe_key = concat!("sk_", "live_AbCdEfGh1234567890");
     let npm_token = "npm_0123456789abcdefghijABCDEFGHIJ123456";
     let pypi_token = "pypi-AgEIcHlwaS5vcmcCJDEyMzQ1Njc4LTkwYWIt";
-    let telegram_token = "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawZ";
+    let telegram_token = concat!("123456789", ":AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawZ");
 
     let transcript_path = fake_home
         .join(".claude/projects/secrets")

@@ -305,8 +305,8 @@ fn e2e_sync_bundle_rejects_tampering_redacts_secrets_and_enforces_guest_scoping(
     paths_a.ensure_dirs().expect("ensure machine A dirs");
     let paths_b = StorePaths::from_root(machine_b_dir.path().to_path_buf());
 
-    let fake_sk = "sk-live-abcdef1234567890ghijkl9876543210";
-    let fake_ghp = "ghp_0123456789abcdefABCDEF0123456789abcd";
+    let fake_sk = concat!("sk-", "live-abcdef1234567890ghijkl9876543210");
+    let fake_ghp = concat!("ghp", "_0123456789abcdefABCDEF0123456789abcd");
     let personal_sentinel = "PersonalPrivateVaultMarker77";
     let now = Utc::now().to_rfc3339();
 

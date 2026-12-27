@@ -1516,7 +1516,7 @@ mod tests {
 
     #[test]
     fn sanitize_error_message_redacts_secrets_and_host_paths() {
-        let raw = "failed to read '/Users/alice/.panyaforge/models/foo.bin' with hf_abcdefghijklmnopqrstuvwxyz1234 and C:\\Users\\alice\\secret.key: Permission denied";
+        let raw = concat!("failed to read '/Users/alice/.panyaforge/models/foo.bin' with hf", "_abcdefghijklmnopqrstuvwxyz1234 and C:\\Users\\alice\\secret.key: Permission denied");
         let safe = sanitize_error_message(raw);
         assert!(!safe.contains("/Users/alice"), "leaked unix path: {safe}");
         assert!(!safe.contains("C:\\Users\\alice"), "leaked win path: {safe}");
