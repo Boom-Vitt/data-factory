@@ -1892,6 +1892,7 @@
 
   let enhancingFtPanel = false;
   let ftPanelObserver = null;
+  let ftPanelEnhanceTimer = null;
 
   function governanceStatusPillHtml(status) {
     const key = String(status || '').trim().toLowerCase();
@@ -2016,6 +2017,14 @@
   function enhanceFinetuneGovernancePanel(panel) {
     if (!panel || enhancingFtPanel) return;
     enhancingFtPanel = true;
+    if (ftPanelEnhanceTimer) {
+      clearTimeout(ftPanelEnhanceTimer);
+      ftPanelEnhanceTimer = null;
+    }
+    if (ftPanelObserver) {
+      ftPanelObserver.disconnect();
+      ftPanelObserver.takeRecords();
+    }
     try {
       const pills = panel.querySelectorAll('.pill');
       for (let i = 0; i < pills.length; i += 1) {
@@ -2029,9 +2038,16 @@
           Object.prototype.hasOwnProperty.call(GOVERNANCE_STATUS_META, rawKey)
         ) {
           const meta = GOVERNANCE_STATUS_META[rawKey];
-          pill.className = meta.cls;
-          pill.setAttribute('data-gov-status', rawKey);
-          pill.textContent = tr(meta.en, meta.th);
+          const nextText = tr(meta.en, meta.th);
+          if (pill.className !== meta.cls) {
+            pill.className = meta.cls;
+          }
+          if (pill.getAttribute('data-gov-status') !== rawKey) {
+            pill.setAttribute('data-gov-status', rawKey);
+          }
+          if (pill.textContent !== nextText) {
+            pill.textContent = nextText;
+          }
         }
       }
 
@@ -2046,7 +2062,10 @@
         const hint = GOVERNANCE_WORKBENCH_HINTS[cardId];
         const existingHint = card.querySelector('[data-gov-action="scroll-bp-workbench"]');
         if (existingHint) {
-          existingHint.textContent = tr(hint.en, hint.th) + ' \u2192';
+          const nextHintText = tr(hint.en, hint.th) + ' \u2192';
+          if (existingHint.textContent !== nextHintText) {
+            existingHint.textContent = nextHintText;
+          }
         } else {
           const row = document.createElement('div');
           row.className = 'gov-actions mt-sm';
@@ -2056,6 +2075,9 @@
       }
     } finally {
       enhancingFtPanel = false;
+      if (ftPanelObserver) {
+        ftPanelObserver.observe(panel, { childList: true, subtree: true });
+      }
     }
   }
 
@@ -2065,9 +2087,14 @@
     enhanceFinetuneGovernancePanel(panel);
     if (ftPanelObserver || typeof global.MutationObserver !== 'function') return;
     ftPanelObserver = new global.MutationObserver(() => {
-      if (!enhancingFtPanel) {
-        enhanceFinetuneGovernancePanel(panel);
+      if (enhancingFtPanel) return;
+      if (ftPanelEnhanceTimer) {
+        clearTimeout(ftPanelEnhanceTimer);
       }
+      ftPanelEnhanceTimer = setTimeout(() => {
+        ftPanelEnhanceTimer = null;
+        enhanceFinetuneGovernancePanel(panel);
+      }, 40);
     });
     ftPanelObserver.observe(panel, { childList: true, subtree: true });
   }

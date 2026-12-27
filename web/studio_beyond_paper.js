@@ -339,6 +339,31 @@
       '</span></div></div>';
   }
 
+  function pickTechTrace(obj, fallbackObj) {
+    const a = obj && typeof obj === 'object' ? obj : {};
+    const b = fallbackObj && typeof fallbackObj === 'object' ? fallbackObj : {};
+    const text = isThai()
+      ? a.trace_th || b.trace_th || a.trace_en || b.trace_en || ''
+      : a.trace_en || b.trace_en || a.trace_th || b.trace_th || '';
+    return String(text || '').trim();
+  }
+
+  function renderTechDetails(traceText, extraHtml) {
+    const text = String(traceText || '').trim();
+    const extra = String(extraHtml || '').trim();
+    if (!text && !extra) return '';
+    return (
+      '<details class="pf-tech-details"><summary>Technical Trace / รายละเอียดเชิงเทคนิค</summary>' +
+      (text
+        ? '<div class="pf-tech-trace-body" style="margin-top:6px;font-size:12px;opacity:0.9;">' +
+          esc(text) +
+          '</div>'
+        : '') +
+      extra +
+      '</details>'
+    );
+  }
+
   function buildQueryString(params) {
     const parts = [];
     const keys = Object.keys(params || {});
@@ -704,6 +729,7 @@
           '</span></div>';
       }
 
+      html += renderTechDetails(pickTechTrace(resp));
       html += '</div>';
       out.innerHTML = html;
       return;
@@ -738,11 +764,17 @@
         '</div></div>' +
         '<div class="token-meta-row"><span>' +
         esc(tr('Analyzed:', 'วิเคราะห์เมื่อ:') + ' ' + fmtDate(a.analyzed_at)) +
-        '</span></div></div>';
+        '</span></div>' +
+        renderTechDetails(pickTechTrace(a)) +
+        '</div>';
 
       if (contradictions.length > 0) {
         contradictions.slice(0, 12).forEach((c) => {
           const exp = isThai() ? c.explanation_th || c.explanation_en : c.explanation_en || c.explanation_th;
+          const transition =
+            c.older_target || c.newer_target
+              ? (c.older_target || '') + ' -> ' + (c.newer_target || '')
+              : '';
           html +=
             '<div class="gov-item">' +
             '<div class="gov-item-head">' +
@@ -751,9 +783,8 @@
             '</strong>' +
             statusBadgeHtml(c.resolution || 'disputed') +
             '</div>' +
-            '<div>' +
-            esc(exp || ((c.older_target || '') + ' -> ' + (c.newer_target || ''))) +
-            '</div>' +
+            (transition ? '<div class="token-meta-row"><code>' + esc(transition) + '</code></div>' : '') +
+            renderTechDetails(pickTechTrace(c) || exp) +
             '</div>';
         });
       }
@@ -802,7 +833,7 @@
         esc(fmtInt(d.still_active_count) + ' ' + tr('unchanged', 'คงเดิม')) +
         '</span>' +
         '</div></div>' +
-        (summary ? '<div>' + esc(summary) + '</div>' : '') +
+        renderTechDetails(pickTechTrace(d) || summary) +
         '</div>';
 
       added.slice(0, 12).forEach((f) => {
@@ -971,7 +1002,9 @@
         (r.files_unchanged != null
           ? '<span class="badge">' + esc(tr('Unchanged', 'ไม่เปลี่ยน') + ': ' + fmtInt(r.files_unchanged)) + '</span>'
           : '') +
-        '</div></div>';
+        '</div>' +
+        renderTechDetails(pickTechTrace(r)) +
+        '</div>';
     }
 
     const entries = Array.isArray(state.blackboardEntries) ? state.blackboardEntries : [];
@@ -1023,7 +1056,9 @@
         (entry.expires_at
           ? '<span>' + esc(tr('Expires:', 'หมดอายุ:') + ' ' + fmtDate(entry.expires_at)) + '</span>'
           : '') +
-        '</div></div>';
+        '</div>' +
+        renderTechDetails(pickTechTrace(entry)) +
+        '</div>';
     });
 
     out.innerHTML = html;
@@ -1187,7 +1222,9 @@
         '">' +
         esc(tr('Stale', 'ใกล้ล้าสมัย') + ': ' + fmtInt(r.stale_candidates_count)) +
         '</span>' +
-        '</div></div></div>';
+        '</div></div>' +
+        renderTechDetails(pickTechTrace(r)) +
+        '</div>';
 
       cards.slice(0, 12).forEach((card) => {
         if (!card || typeof card !== 'object') return;
@@ -1370,7 +1407,9 @@
         (scanned !== null
           ? '<span class="badge">' + esc(tr('Scanned', 'สแกนแล้ว') + ': ' + fmtInt(scanned)) + '</span>'
           : '') +
-        '</div></div></div>';
+        '</div></div>' +
+        renderTechDetails(pickTechTrace(r)) +
+        '</div>';
 
       workflows.slice(0, 15).forEach((wf) => {
         if (!wf || typeof wf !== 'object') return;
@@ -1447,8 +1486,8 @@
               .join('') +
             '</ol>';
         }
-        if (wfSummary) {
-          html += '<div>' + esc(String(wfSummary).slice(0, 400)) + '</div>';
+        if (wfSummary || pickTechTrace(wf)) {
+          html += renderTechDetails(pickTechTrace(wf) || String(wfSummary).slice(0, 400));
         }
         if (wfAlias) {
           html +=
@@ -1605,7 +1644,7 @@
         esc(tr('Low', 'ต่ำ') + ': ' + fmtInt(lowCount)) +
         '</span>' +
         '</div></div>' +
-        (reportSummary ? '<div>' + esc(String(reportSummary).slice(0, 400)) + '</div>' : '') +
+        renderTechDetails(pickTechTrace(r) || (reportSummary ? String(reportSummary).slice(0, 400) : '')) +
         '</div>';
 
       gaps.slice(0, 20).forEach((g) => {
@@ -1945,9 +1984,10 @@
         '</span>' +
         '</div></div>';
 
+      let agenticTraceExtra = '';
       if (bridges.length > 0) {
-        html +=
-          '<div class="token-meta-row"><span>' +
+        agenticTraceExtra +=
+          '<div class="token-meta-row" style="margin-top:6px;"><span>' +
           esc(tr('Bridge terms:', 'คำเชื่อม:')) +
           '</span>' +
           bridges
@@ -1958,7 +1998,7 @@
       }
 
       if (subQueries.length > 0) {
-        html +=
+        agenticTraceExtra +=
           '<div class="token-meta-row" style="margin-top:4px;"><span>' +
           esc(tr('Sub-queries:', 'คำถามย่อย:')) +
           '</span> ' +
@@ -1971,6 +2011,7 @@
             .join(' · ') +
           '</div>';
       }
+      html += renderTechDetails(pickTechTrace(r), agenticTraceExtra);
       html += '</div>';
 
       if (summaries.length > 0) {
@@ -2041,7 +2082,9 @@
         '</span>' +
         '<span>' +
         esc(fmtDate(t.built_at)) +
-        '</span></div></div>';
+        '</span></div>' +
+        renderTechDetails(pickTechTrace(t)) +
+        '</div>';
       return;
     }
 
@@ -2062,6 +2105,7 @@
         esc(fmtInt(r.elapsed_ms) + ' ms') +
         '</span></div></div>' +
         (r.summary_context ? '<blockquote class="gov-quote">' + esc(String(r.summary_context).slice(0, 1000)) + '</blockquote>' : '') +
+        renderTechDetails(pickTechTrace(r)) +
         '</div>';
 
       hits.slice(0, 8).forEach((hit) => {
@@ -2124,7 +2168,7 @@
           ? '<span class="badge">' + esc(fmtInt(r.elapsed_ms) + ' ms') + '</span>'
           : '') +
         '</div></div>' +
-        (r.summary ? '<div>' + esc(r.summary) + '</div>' : '') +
+        renderTechDetails(pickTechTrace(r) || r.summary) +
         '</div>';
 
       if (claims.length === 0) {
@@ -2404,7 +2448,9 @@
         '</span>' +
         '<span>' +
         esc(fmtDate(idx.built_at)) +
-        '</span></div></div>';
+        '</span></div>' +
+        renderTechDetails(pickTechTrace(idx)) +
+        '</div>';
       return;
     }
 
@@ -2422,13 +2468,13 @@
         '<span class="badge">' +
         esc(tr('Hops', 'ฮอป') + ': ' + fmtInt(b.max_hops)) +
         '</span></div></div>' +
-        (summary ? '<div>' + esc(summary) + '</div>' : '') +
         renderTagList(tr('Resolved Files', 'ไฟล์เป้าหมาย'), b.resolved_files) +
         renderTagList(tr('Direct Callers', 'ผู้เรียกโดยตรง'), b.direct_callers) +
         renderTagList(tr('Transitive Files', 'ไฟล์ที่ได้รับผลกระทบ'), b.transitive_impacted_files) +
         renderTagList(tr('Impacted Tests', 'เทสต์ที่เกี่ยวข้อง'), b.impacted_tests) +
         renderTagList(tr('Impacted Routes', 'API ที่ได้รับผลกระทบ'), b.impacted_routes) +
         renderTagList(tr('Impacted MCP Tools', 'เครื่องมือ MCP ที่ได้รับผลกระทบ'), b.impacted_mcp_tools) +
+        renderTechDetails(pickTechTrace(b) || summary) +
         '</div>';
       return;
     }
@@ -2477,7 +2523,7 @@
             '</span>'
           : '') +
         '</div></div>' +
-        (summary ? '<div>' + esc(summary) + '</div>' : '') +
+        renderTechDetails(pickTechTrace(r) || summary) +
         '</div>';
 
       if (hotspots.length === 0) {
@@ -2644,8 +2690,8 @@
             '</span>'
           : '') +
         '</div></div>' +
-        (summary ? '<div>' + esc(summary) + '</div>' : '') +
         renderTagList(tr('Changed Files', 'ไฟล์ที่เปลี่ยนแปลง'), changed) +
+        renderTechDetails(pickTechTrace(rec) || summary) +
         '</div>';
 
       if (tests.length === 0) {
@@ -2745,8 +2791,7 @@
         statusBadgeHtml(found ? 'resolved' : 'warning') +
         '<span class="badge">' +
         esc(fmtInt(hopCount) + ' ' + tr('hop(s)', 'ฮอป')) +
-        '</span></div></div>' +
-        (summary ? '<div>' + esc(summary) + '</div>' : '');
+        '</span></div></div>';
 
       if (pathFiles.length > 0) {
         html +=
@@ -2755,11 +2800,12 @@
           '</code></div>';
       }
 
+      let stepsHtml = '';
       if (steps.length > 0) {
-        html += '<div style="margin-top:8px;">';
+        stepsHtml += '<div style="margin-top:6px;">';
         steps.slice(0, 20).forEach((st) => {
           if (typeof st === 'string') {
-            html += '<div class="token-meta-row"><code>' + esc(st) + '</code></div>';
+            stepsHtml += '<div class="token-meta-row"><code>' + esc(st) + '</code></div>';
             return;
           }
           const src = st.from_file || st.from || st.source || '';
@@ -2767,12 +2813,12 @@
           const rel = st.relation || st.kind || '->';
           const ref = st.symbol_or_ref || st.symbol || '';
           const edgeLabel = ref ? rel + ': ' + ref : rel;
-          html +=
+          stepsHtml +=
             '<div class="token-meta-row"><code>' +
             esc(src + ' —[' + edgeLabel + ']→ ' + dst) +
             '</code></div>';
         });
-        html += '</div>';
+        stepsHtml += '</div>';
       } else if (!found && !summary) {
         html +=
           '<div class="token-meta-row"><span>' +
@@ -2780,6 +2826,7 @@
           '</span></div>';
       }
 
+      html += renderTechDetails(pickTechTrace(trc) || summary, stepsHtml);
       html += '</div>';
       out.innerHTML = html;
       return;
@@ -2808,6 +2855,7 @@
         esc(tr('Superseded', 'ถูกแทนที่') + ': ' + fmtInt(w.superseded_count)) +
         '</span></div></div>' +
         (answer ? '<blockquote class="gov-quote">' + esc(answer) + '</blockquote>' : '') +
+        renderTechDetails(pickTechTrace(w)) +
         '</div>';
 
       matched.slice(0, 8).forEach((dec) => {
@@ -3861,493 +3909,501 @@
       .join('');
   }
 
+  function renderWave2Result(resp) {
+    const d = (resp && resp.wave2) || resp || {};
+    const bef = d.sufficiency_before && typeof d.sufficiency_before === 'object' ? d.sufficiency_before : {};
+    const aft = d.sufficiency_after && typeof d.sufficiency_after === 'object' ? d.sufficiency_after : {};
+    const trace = pickTechTrace(d);
+    const triggered = Boolean(d.wave2_triggered);
+    const traceExtra = renderTagList(
+      tr('Wave-2 Trigger Reasons', 'เหตุผลที่เรียก Wave-2'),
+      bef.trigger_reasons
+    );
+    return (
+      '<div class="gov-item">' +
+      '<div class="gov-item-head">' +
+      '<strong>' +
+      esc(tr('Wave-2 Inhibitory Re-Seeded PPR', 'การค้นหา Wave-2 PPR แบบยับยั้งซ้ำ')) +
+      '</strong>' +
+      '<div class="token-meta-row">' +
+      '<span class="badge">' +
+      esc(tr('Intent', 'เจตนา') + ': ' + (d.detected_intent || 'balanced')) +
+      '</span>' +
+      '<span class="' +
+      (triggered ? 'badge-verified' : 'badge') +
+      '">' +
+      esc(
+        triggered
+          ? tr('Wave-2 Triggered', 'Wave-2 ทำงานแล้ว')
+          : tr('Wave-1 Sufficient', 'Wave-1 เพียงพอแล้ว')
+      ) +
+      '</span>' +
+      '<span class="badge">' +
+      esc(tr('Elapsed', 'เวลา') + ': ' + fmtInt(safeNum(d.elapsed_ms, 0)) + ' ms') +
+      '</span></div></div>' +
+      '<div class="token-meta-row" style="margin-top:4px;">' +
+      '<span class="badge">' +
+      esc(tr('Wave-1 Hits', 'ผลลัพธ์ Wave-1') + ': ' + fmtInt(safeNum(d.wave1_hits_count, 0))) +
+      '</span>' +
+      '<span class="badge-verified">' +
+      esc(
+        tr('Coverage', 'ความครอบคลุม') +
+          ': ' +
+          fmtPct(safeNum(bef.facet_coverage_ratio, 0), 0) +
+          ' → ' +
+          fmtPct(safeNum(aft.facet_coverage_ratio, 0), 0)
+      ) +
+      '</span>' +
+      '<span class="badge">' +
+      esc(
+        tr('Entropy', 'เอนโทรปี') +
+          ': ' +
+          fmtNum(safeNum(bef.ppr_entropy, 0), 3) +
+          ' → ' +
+          fmtNum(safeNum(aft.ppr_entropy, 0), 3)
+      ) +
+      '</span>' +
+      '<span class="badge">' +
+      esc(tr('Supernodes', 'ซูเปอร์โหนด') + ': ' + fmtInt(safeNum(d.supernodes_used, 0))) +
+      '</span>' +
+      '<span class="badge">' +
+      esc(tr('Latent Bridges', 'สะพานแฝง') + ': ' + fmtInt(safeNum(d.latent_bridges_used, 0))) +
+      '</span>' +
+      (bef.temporal_conflict_detected || aft.temporal_conflict_detected
+        ? '<span class="badge-drift">' +
+          esc(tr('Temporal Conflict', 'พบความขัดแย้งตามเวลา')) +
+          '</span>'
+        : '') +
+      '</div>' +
+      renderTagList(tr('Newly Discovered', 'ค้นพบใหม่ใน Wave-2'), d.newly_discovered_passages) +
+      renderTechDetails(trace, traceExtra) +
+      '</div>' +
+      renderHippoHitsList(
+        d.hits,
+        'No Wave-2 passages matched this query.',
+        'ไม่พบข้อความที่ตรงกับคำค้นหาใน Wave-2'
+      )
+    );
+  }
+
+  function renderConductanceResult(resp) {
+    const d = (resp && resp.conductance) || resp || {};
+    const inner = d.response && typeof d.response === 'object' ? d.response : {};
+    const prof =
+      d.conductance_profile && typeof d.conductance_profile === 'object'
+        ? d.conductance_profile
+        : {};
+    const ps =
+      d.pattern_separation && typeof d.pattern_separation === 'object'
+        ? d.pattern_separation
+        : {};
+    const hubs = Array.isArray(ps.inhibited_hubs) ? ps.inhibited_hubs : [];
+    const trace = pickTechTrace(inner, d);
+    const traceExtra =
+      '<div class="token-meta-row" style="margin-top:6px;">' +
+      '<span class="badge">' +
+      esc('factual ×' + fmtNum(safeNum(prof.factual_mult, 1), 2)) +
+      '</span>' +
+      '<span class="badge">' +
+      esc('causal ×' + fmtNum(safeNum(prof.causal_mult, 1), 2)) +
+      '</span>' +
+      '<span class="badge">' +
+      esc('synonymy ×' + fmtNum(safeNum(prof.synonymy_mult, 1), 2)) +
+      '</span>' +
+      '<span class="badge">' +
+      esc('supernode ×' + fmtNum(safeNum(prof.supernode_mult, 1), 2)) +
+      '</span>' +
+      '<span class="badge">' +
+      esc('latent ×' + fmtNum(safeNum(prof.latent_bridge_mult, 1), 2)) +
+      '</span></div>' +
+      renderTagList(tr('Intent Cues', 'สัญญาณเจตนา'), d.intent_cues) +
+      renderTagList(
+        tr('Inhibited Hub Phrases', 'วลีฮับที่ถูกยับยั้ง'),
+        hubs.map(
+          (hub) =>
+            String((hub && (hub.surface || hub.phrase_id)) || '?') +
+            ' (deg=' +
+            fmtInt(safeNum(hub && hub.degree, 0)) +
+            ', ×' +
+            fmtNum(safeNum(hub && hub.conductance_factor, 1), 2) +
+            ')'
+        )
+      );
+
+    return (
+      '<div class="gov-item">' +
+      '<div class="gov-item-head">' +
+      '<strong>' +
+      esc(
+        tr(
+          'Typed Bi-Temporal Conductance + Pattern Separation',
+          'การนำสัญญาณตามชนิดความสัมพันธ์ + แยกแพตเทิร์น (Dentate Gyrus)'
+        )
+      ) +
+      '</strong>' +
+      '<div class="token-meta-row">' +
+      '<span class="badge-verified">' +
+      esc(
+        tr('Intent', 'เจตนา') +
+          ': ' +
+          (d.detected_intent || 'balanced') +
+          ' (' +
+          fmtPct(safeNum(d.intent_confidence, 0), 0) +
+          ')'
+      ) +
+      '</span>' +
+      (d.as_of ? '<span class="badge">' + esc('as_of ' + d.as_of) + '</span>' : '') +
+      '</div></div>' +
+      '<div class="token-meta-row" style="margin-top:4px;">' +
+      '<span class="badge">' +
+      esc(tr('Inhibited Hubs', 'ฮับที่ถูกยับยั้ง') + ': ' + fmtInt(hubs.length)) +
+      '</span>' +
+      '<span class="badge">' +
+      esc(
+        tr('Deduplicated', 'ตัดซ้ำ') + ': ' + fmtInt(safeNum(ps.orthogonalized_duplicates, 0))
+      ) +
+      '</span>' +
+      '<span class="badge">' +
+      esc(
+        tr('Superseded Attenuated', 'ลดน้ำหนักข้อมูลเก่า') +
+          ': ' +
+          fmtInt(safeNum(ps.superseded_edges_attenuated, 0))
+      ) +
+      '</span>' +
+      '<span class="badge">' +
+      esc(
+        tr('as_of Filtered', 'กรองตามเวลา') +
+          ': ' +
+          fmtInt(safeNum(ps.as_of_filtered_passages, 0))
+      ) +
+      '</span></div>' +
+      renderTechDetails(trace, traceExtra) +
+      '</div>' +
+      renderHippoHitsList(
+        inner.hits,
+        'No conductance passages matched this query.',
+        'ไม่พบข้อความที่ตรงกับคำค้นหาในการนำสัญญาณ'
+      )
+    );
+  }
+
+  function renderPredictLinksResult(resp) {
+    const d = (resp && resp.prediction) || resp || {};
+    const links = Array.isArray(d.predicted_links) ? d.predicted_links : [];
+    const trace = pickTechTrace(d);
+    return (
+      '<div class="gov-item">' +
+      '<div class="gov-item-head">' +
+      '<strong>' +
+      esc(tr('CA3 Latent Link Prediction', 'การทำนายลิงก์แฝง CA3')) +
+      '</strong>' +
+      '<div class="token-meta-row">' +
+      '<span class="badge">' +
+      esc(tr('Target', 'เป้าหมาย') + ': ' + (d.target || tr('Global Graph', 'ทั้งกราฟ'))) +
+      '</span>' +
+      '<span class="badge-verified">' +
+      esc(tr('Predicted', 'ลิงก์ที่ทำนาย') + ': ' + fmtInt(links.length)) +
+      '</span>' +
+      '<span class="badge">' +
+      esc(
+        tr('Candidates', 'คู่ที่ประเมิน') +
+          ': ' +
+          fmtInt(safeNum(d.total_candidates_evaluated, 0))
+      ) +
+      '</span>' +
+      '<span class="badge">' +
+      esc(tr('Supernodes', 'ซูเปอร์โหนด') + ': ' + fmtInt(safeNum(d.supernode_count, 0))) +
+      '</span>' +
+      '<span class="badge">' +
+      esc(fmtInt(safeNum(d.elapsed_ms, 0)) + ' ms') +
+      '</span></div></div>' +
+      renderTechDetails(trace) +
+      '</div>' +
+      renderHippoLatentLinks(
+        links,
+        'No latent links predicted for this scope.',
+        'ยังไม่พบลิงก์แฝงที่ทำนายได้ในขอบเขตนี้'
+      )
+    );
+  }
+
+  function renderPlasticityResult(resp) {
+    const d = (resp && resp.plasticity) || resp || {};
+    const trace = pickTechTrace(d);
+    const topPot = Array.isArray(d.top_potentiated) ? d.top_potentiated : [];
+    const topDep = Array.isArray(d.top_depressed) ? d.top_depressed : [];
+
+    const renderEdgeSection = (title, edges, badgeCls) => {
+      if (edges.length === 0) return '';
+      return (
+        '<div class="gov-item">' +
+        '<div class="gov-item-head"><strong>' +
+        esc(title) +
+        '</strong></div>' +
+        edges
+          .slice(0, 10)
+          .map((item) => {
+            const e = item && typeof item === 'object' ? item : {};
+            return (
+              '<div class="token-meta-row" style="margin-top:4px;">' +
+              '<span><code>' +
+              esc((e.node_a || '?') + ' ↔ ' + (e.node_b || '?')) +
+              '</code></span>' +
+              '<span class="' +
+              esc(badgeCls) +
+              '">' +
+              esc('×' + fmtNum(safeNum(e.multiplier, 1), 3)) +
+              '</span>' +
+              '<span class="badge">' +
+              esc(
+                'LTP ' +
+                  fmtInt(safeNum(e.ltp_count, 0)) +
+                  ' / LTD ' +
+                  fmtInt(safeNum(e.ltd_count, 0))
+              ) +
+              '</span>' +
+              (e.namespace ? '<span class="badge">' + esc(e.namespace) + '</span>' : '') +
+              (e.last_reason ? '<span>' + esc(e.last_reason) + '</span>' : '') +
+              '</div>'
+            );
+          })
+          .join('') +
+        '</div>'
+      );
+    };
+
+    return (
+      '<div class="gov-item">' +
+      '<div class="gov-item-head">' +
+      '<strong>' +
+      esc(tr('Hebbian Synaptic Plasticity Stats', 'สถิติความยืดหยุ่นไซแนปส์ Hebbian')) +
+      '</strong>' +
+      '<div class="token-meta-row">' +
+      '<span class="badge-verified">' +
+      esc(
+        tr('Tracked Edges', 'ขอบที่ติดตาม') + ': ' + fmtInt(safeNum(d.total_tracked_edges, 0))
+      ) +
+      '</span>' +
+      '<span class="badge-verified">' +
+      esc('LTP ' + fmtInt(safeNum(d.potentiated_edges, 0))) +
+      '</span>' +
+      '<span class="badge-drift">' +
+      esc('LTD ' + fmtInt(safeNum(d.depressed_edges, 0))) +
+      '</span>' +
+      '<span class="badge">' +
+      esc(tr('Neutral', 'ปกติ') + ': ' + fmtInt(safeNum(d.neutral_edges, 0))) +
+      '</span></div></div>' +
+      '<div class="token-meta-row" style="margin-top:4px;">' +
+      '<span class="badge">' +
+      esc(
+        tr('Multiplier', 'ตัวคูณ') +
+          ': ' +
+          fmtNum(safeNum(d.mean_multiplier, 1), 3) +
+          'x (' +
+          fmtNum(safeNum(d.min_multiplier, 1), 2) +
+          '–' +
+          fmtNum(safeNum(d.max_multiplier, 1), 2) +
+          'x)'
+      ) +
+      '</span>' +
+      '<span class="badge">' +
+      esc(
+        tr('Events', 'เหตุการณ์') +
+          ': LTP=' +
+          fmtInt(safeNum(d.total_ltp_events, 0)) +
+          ' · LTD=' +
+          fmtInt(safeNum(d.total_ltd_events, 0)) +
+          ' · Decay=' +
+          fmtInt(safeNum(d.total_decay_runs, 0))
+      ) +
+      '</span>' +
+      (d.updated_at ? '<span class="badge">' + esc(fmtDate(d.updated_at)) + '</span>' : '') +
+      '</div>' +
+      renderTechDetails(trace) +
+      '</div>' +
+      renderEdgeSection(
+        tr('Top Potentiated Synapses (LTP)', 'ไซแนปส์ที่เสริมแรงสูงสุด (LTP)'),
+        topPot,
+        'badge-verified'
+      ) +
+      renderEdgeSection(
+        tr('Top Depressed Synapses (LTD)', 'ไซแนปส์ที่ลดน้ำหนักสูงสุด (LTD)'),
+        topDep,
+        'badge-drift'
+      )
+    );
+  }
+
+  function renderProspectiveResult(resp) {
+    const d = (resp && resp.prospective) || resp || {};
+    const brief = isThai()
+      ? d.anticipatory_brief_th || d.anticipatory_brief_en || ''
+      : d.anticipatory_brief_en || d.anticipatory_brief_th || '';
+    const trace = pickTechTrace(d);
+    const traceCombined = [trace, brief].filter(Boolean).join('\n');
+    const passages = Array.isArray(d.next_hop_passages) ? d.next_hop_passages : [];
+    const links = Array.isArray(d.predicted_latent_links) ? d.predicted_latent_links : [];
+    const decisions = Array.isArray(d.decision_warnings) ? d.decision_warnings : [];
+    const workflows = Array.isArray(d.workflow_and_rule_hints) ? d.workflow_and_rule_hints : [];
+    const blast = d.code_blast_hint && typeof d.code_blast_hint === 'object' ? d.code_blast_hint : null;
+
+    let html =
+      '<div class="gov-item">' +
+      '<div class="gov-item-head">' +
+      '<strong>' +
+      esc(tr('Prospective Next-Hop Context Prefetch', 'ดึงบริบทล่วงหน้าแบบคาดการณ์ (Prospective)')) +
+      '</strong>' +
+      '<div class="token-meta-row">' +
+      '<span class="badge">' +
+      esc(tr('Intent', 'เจตนา') + ': ' + (d.detected_intent || 'balanced')) +
+      '</span>' +
+      '<span class="' +
+      (d.wave2_triggered ? 'badge-verified' : 'badge') +
+      '">' +
+      esc(
+        d.wave2_triggered
+          ? tr('Wave-2 Triggered', 'Wave-2 ทำงานแล้ว')
+          : tr('Wave-1 Sufficient', 'Wave-1 เพียงพอแล้ว')
+      ) +
+      '</span>' +
+      (d.active_file
+        ? '<span class="badge">' + esc(tr('File', 'ไฟล์') + ': ' + d.active_file) + '</span>'
+        : '') +
+      '<span class="badge">' +
+      esc(fmtInt(safeNum(d.elapsed_ms, 0)) + ' ms') +
+      '</span></div></div>' +
+      '<div class="token-meta-row" style="margin-top:4px;">' +
+      '<span class="badge-verified">' +
+      esc(tr('Next-Hop Passages', 'ข้อความถัดไป') + ': ' + fmtInt(passages.length)) +
+      '</span>' +
+      '<span class="badge">' +
+      esc(tr('Latent Links', 'ลิงก์แฝง') + ': ' + fmtInt(links.length)) +
+      '</span>' +
+      '<span class="badge">' +
+      esc(tr('Decision Warnings', 'คำเตือนการตัดสินใจ') + ': ' + fmtInt(decisions.length)) +
+      '</span>' +
+      '<span class="badge">' +
+      esc(tr('Workflow Hints', 'คำแนะนำเวิร์กโฟลว์') + ': ' + fmtInt(workflows.length)) +
+      '</span></div>' +
+      renderTechDetails(traceCombined) +
+      '</div>';
+
+    if (blast) {
+      html +=
+        '<div class="gov-item">' +
+        '<div class="gov-item-head">' +
+        '<strong>' +
+        esc(tr('Code Blast Hint', 'ขอบเขตผลกระทบโค้ด') + ': ' + (blast.target || '—')) +
+        '</strong>' +
+        (blast.omitted_for_scope
+          ? '<span class="badge-drift">' +
+            esc(tr('Omitted for scoped token', 'ซ่อนตามสิทธิ์ขอบเขต')) +
+            '</span>'
+          : '') +
+        '</div>' +
+        renderTagList(tr('Direct Dependents', 'ผู้พึ่งพาตรง'), blast.direct_dependents) +
+        renderTagList(tr('Transitive Dependents', 'ผู้พึ่งพาต่อเนื่อง'), blast.transitive_dependents) +
+        renderTagList(tr('Recommended Tests', 'เทสต์ที่แนะนำ'), blast.recommended_tests) +
+        '</div>';
+    }
+
+    if (decisions.length > 0) {
+      html +=
+        '<div class="gov-item">' +
+        '<div class="gov-item-head"><strong>' +
+        esc(tr('Decision Warnings', 'คำเตือนการตัดสินใจในอดีต')) +
+        '</strong></div>' +
+        decisions
+          .slice(0, 6)
+          .map((item) => {
+            const w = item && typeof item === 'object' ? item : {};
+            return (
+              '<div style="margin-top:6px;">' +
+              '<div class="token-meta-row"><strong>' +
+              esc(w.title || 'Decision') +
+              '</strong> ' +
+              statusBadgeHtml(w.status || 'active') +
+              '</div>' +
+              (w.summary ? '<div style="font-size:12px;opacity:0.9;">' + esc(w.summary) + '</div>' : '') +
+              renderTagList(tr('Rejected Alternatives', 'ทางเลือกที่ปฏิเสธ'), w.rejected_alternatives) +
+              renderTagList(tr('Related Files', 'ไฟล์ที่เกี่ยวข้อง'), w.related_files) +
+              '</div>'
+            );
+          })
+          .join('') +
+        '</div>';
+    }
+
+    if (workflows.length > 0) {
+      html +=
+        '<div class="gov-item">' +
+        '<div class="gov-item-head"><strong>' +
+        esc(tr('Workflow & Standing Rule Hints', 'คำแนะนำเวิร์กโฟลว์และกฎประจำ')) +
+        '</strong></div>' +
+        workflows
+          .slice(0, 6)
+          .map((item) => {
+            const wf = item && typeof item === 'object' ? item : {};
+            return (
+              '<div style="margin-top:6px;">' +
+              '<div class="token-meta-row"><span class="badge">' +
+              esc(wf.source_kind || 'rule') +
+              '</span><strong>' +
+              esc(wf.title || '') +
+              '</strong>' +
+              (wf.namespace ? '<span class="badge">' + esc(wf.namespace) + '</span>' : '') +
+              '</div>' +
+              (wf.detail ? '<div style="font-size:12px;opacity:0.9;">' + esc(wf.detail) + '</div>' : '') +
+              '</div>'
+            );
+          })
+          .join('') +
+        '</div>';
+    }
+
+    if (links.length > 0) {
+      html += renderHippoLatentLinks(
+        links,
+        'No latent links predicted.',
+        'ไม่พบลิงก์แฝงที่ทำนายได้'
+      );
+    }
+
+    html += renderHippoHitsList(
+      passages,
+      'No prospective next-hop passages found.',
+      'ไม่พบข้อความถัดไปที่คาดการณ์ไว้'
+    );
+
+    return html;
+  }
+
   function renderHippoV5Panel() {
     const out = byId('bp-hippo-out');
     if (!out) return;
 
     if (state.hippoMode === 'wave2' && state.hippoWave2Resp) {
-      const d = (state.hippoWave2Resp && state.hippoWave2Resp.wave2) || state.hippoWave2Resp || {};
-      const bef = d.sufficiency_before && typeof d.sufficiency_before === 'object' ? d.sufficiency_before : {};
-      const aft = d.sufficiency_after && typeof d.sufficiency_after === 'object' ? d.sufficiency_after : {};
-      const trace = isThai() ? d.trace_th || d.trace_en || '' : d.trace_en || d.trace_th || '';
-      const triggered = Boolean(d.wave2_triggered);
-      const html =
-        '<div class="gov-item">' +
-        '<div class="gov-item-head">' +
-        '<strong>' +
-        esc(tr('Wave-2 Inhibitory Re-Seeded PPR', 'การค้นหา Wave-2 PPR แบบยับยั้งซ้ำ')) +
-        '</strong>' +
-        '<div class="token-meta-row">' +
-        '<span class="badge">' +
-        esc(tr('Intent', 'เจตนา') + ': ' + (d.detected_intent || 'balanced')) +
-        '</span>' +
-        '<span class="' +
-        (triggered ? 'badge-verified' : 'badge') +
-        '">' +
-        esc(
-          triggered
-            ? tr('Wave-2 Triggered', 'Wave-2 ทำงานแล้ว')
-            : tr('Wave-1 Sufficient', 'Wave-1 เพียงพอแล้ว')
-        ) +
-        '</span>' +
-        '<span class="badge">' +
-        esc(tr('Elapsed', 'เวลา') + ': ' + fmtInt(safeNum(d.elapsed_ms, 0)) + ' ms') +
-        '</span></div></div>' +
-        '<div class="token-meta-row" style="margin-top:4px;">' +
-        '<span class="badge">' +
-        esc(tr('Wave-1 Hits', 'ผลลัพธ์ Wave-1') + ': ' + fmtInt(safeNum(d.wave1_hits_count, 0))) +
-        '</span>' +
-        '<span class="badge-verified">' +
-        esc(
-          tr('Coverage', 'ความครอบคลุม') +
-            ': ' +
-            fmtPct(safeNum(bef.facet_coverage_ratio, 0), 0) +
-            ' → ' +
-            fmtPct(safeNum(aft.facet_coverage_ratio, 0), 0)
-        ) +
-        '</span>' +
-        '<span class="badge">' +
-        esc(
-          tr('Entropy', 'เอนโทรปี') +
-            ': ' +
-            fmtNum(safeNum(bef.ppr_entropy, 0), 3) +
-            ' → ' +
-            fmtNum(safeNum(aft.ppr_entropy, 0), 3)
-        ) +
-        '</span>' +
-        '<span class="badge">' +
-        esc(tr('Supernodes', 'ซูเปอร์โหนด') + ': ' + fmtInt(safeNum(d.supernodes_used, 0))) +
-        '</span>' +
-        '<span class="badge">' +
-        esc(tr('Latent Bridges', 'สะพานแฝง') + ': ' + fmtInt(safeNum(d.latent_bridges_used, 0))) +
-        '</span>' +
-        (bef.temporal_conflict_detected || aft.temporal_conflict_detected
-          ? '<span class="badge-drift">' +
-            esc(tr('Temporal Conflict', 'พบความขัดแย้งตามเวลา')) +
-            '</span>'
-          : '') +
-        '</div>' +
-        (trace
-          ? '<div style="margin-top:6px;font-size:12px;opacity:0.9;">' + esc(trace) + '</div>'
-          : '') +
-        renderTagList(tr('Wave-2 Trigger Reasons', 'เหตุผลที่เรียก Wave-2'), bef.trigger_reasons) +
-        renderTagList(tr('Newly Discovered', 'ค้นพบใหม่ใน Wave-2'), d.newly_discovered_passages) +
-        '</div>' +
-        renderHippoHitsList(
-          d.hits,
-          'No Wave-2 passages matched this query.',
-          'ไม่พบข้อความที่ตรงกับคำค้นหาใน Wave-2'
-        );
-      out.innerHTML = html;
+      out.innerHTML = renderWave2Result(state.hippoWave2Resp);
       return;
     }
 
     if (state.hippoMode === 'conductance' && state.hippoConductanceResp) {
-      const d =
-        (state.hippoConductanceResp && state.hippoConductanceResp.conductance) ||
-        state.hippoConductanceResp ||
-        {};
-      const inner = d.response && typeof d.response === 'object' ? d.response : {};
-      const prof =
-        d.conductance_profile && typeof d.conductance_profile === 'object'
-          ? d.conductance_profile
-          : {};
-      const ps =
-        d.pattern_separation && typeof d.pattern_separation === 'object'
-          ? d.pattern_separation
-          : {};
-      const hubs = Array.isArray(ps.inhibited_hubs) ? ps.inhibited_hubs : [];
-
-      const html =
-        '<div class="gov-item">' +
-        '<div class="gov-item-head">' +
-        '<strong>' +
-        esc(
-          tr(
-            'Typed Bi-Temporal Conductance + Pattern Separation',
-            'การนำสัญญาณตามชนิดความสัมพันธ์ + แยกแพตเทิร์น (Dentate Gyrus)'
-          )
-        ) +
-        '</strong>' +
-        '<div class="token-meta-row">' +
-        '<span class="badge-verified">' +
-        esc(
-          tr('Intent', 'เจตนา') +
-            ': ' +
-            (d.detected_intent || 'balanced') +
-            ' (' +
-            fmtPct(safeNum(d.intent_confidence, 0), 0) +
-            ')'
-        ) +
-        '</span>' +
-        (d.as_of ? '<span class="badge">' + esc('as_of ' + d.as_of) + '</span>' : '') +
-        '</div></div>' +
-        '<div class="token-meta-row" style="margin-top:4px;">' +
-        '<span class="badge">' +
-        esc(tr('Inhibited Hubs', 'ฮับที่ถูกยับยั้ง') + ': ' + fmtInt(hubs.length)) +
-        '</span>' +
-        '<span class="badge">' +
-        esc(
-          tr('Deduplicated', 'ตัดซ้ำ') + ': ' + fmtInt(safeNum(ps.orthogonalized_duplicates, 0))
-        ) +
-        '</span>' +
-        '<span class="badge">' +
-        esc(
-          tr('Superseded Attenuated', 'ลดน้ำหนักข้อมูลเก่า') +
-            ': ' +
-            fmtInt(safeNum(ps.superseded_edges_attenuated, 0))
-        ) +
-        '</span>' +
-        '<span class="badge">' +
-        esc(
-          tr('as_of Filtered', 'กรองตามเวลา') +
-            ': ' +
-            fmtInt(safeNum(ps.as_of_filtered_passages, 0))
-        ) +
-        '</span></div>' +
-        '<div class="token-meta-row" style="margin-top:4px;">' +
-        '<span class="badge">' +
-        esc('factual ×' + fmtNum(safeNum(prof.factual_mult, 1), 2)) +
-        '</span>' +
-        '<span class="badge">' +
-        esc('causal ×' + fmtNum(safeNum(prof.causal_mult, 1), 2)) +
-        '</span>' +
-        '<span class="badge">' +
-        esc('synonymy ×' + fmtNum(safeNum(prof.synonymy_mult, 1), 2)) +
-        '</span>' +
-        '<span class="badge">' +
-        esc('supernode ×' + fmtNum(safeNum(prof.supernode_mult, 1), 2)) +
-        '</span>' +
-        '<span class="badge">' +
-        esc('latent ×' + fmtNum(safeNum(prof.latent_bridge_mult, 1), 2)) +
-        '</span></div>' +
-        renderTagList(tr('Intent Cues', 'สัญญาณเจตนา'), d.intent_cues) +
-        renderTagList(
-          tr('Inhibited Hub Phrases', 'วลีฮับที่ถูกยับยั้ง'),
-          hubs.map(
-            (hub) =>
-              String((hub && (hub.surface || hub.phrase_id)) || '?') +
-              ' (deg=' +
-              fmtInt(safeNum(hub && hub.degree, 0)) +
-              ', ×' +
-              fmtNum(safeNum(hub && hub.conductance_factor, 1), 2) +
-              ')'
-          )
-        ) +
-        '</div>' +
-        renderHippoHitsList(
-          inner.hits,
-          'No conductance passages matched this query.',
-          'ไม่พบข้อความที่ตรงกับคำค้นหาในการนำสัญญาณ'
-        );
-      out.innerHTML = html;
+      out.innerHTML = renderConductanceResult(state.hippoConductanceResp);
       return;
     }
 
     if (state.hippoMode === 'predict-links' && state.hippoPredictResp) {
-      const d =
-        (state.hippoPredictResp && state.hippoPredictResp.prediction) ||
-        state.hippoPredictResp ||
-        {};
-      const links = Array.isArray(d.predicted_links) ? d.predicted_links : [];
-      const trace = isThai() ? d.trace_th || d.trace_en || '' : d.trace_en || d.trace_th || '';
-      const html =
-        '<div class="gov-item">' +
-        '<div class="gov-item-head">' +
-        '<strong>' +
-        esc(tr('CA3 Latent Link Prediction', 'การทำนายลิงก์แฝง CA3')) +
-        '</strong>' +
-        '<div class="token-meta-row">' +
-        '<span class="badge">' +
-        esc(tr('Target', 'เป้าหมาย') + ': ' + (d.target || tr('Global Graph', 'ทั้งกราฟ'))) +
-        '</span>' +
-        '<span class="badge-verified">' +
-        esc(tr('Predicted', 'ลิงก์ที่ทำนาย') + ': ' + fmtInt(links.length)) +
-        '</span>' +
-        '<span class="badge">' +
-        esc(
-          tr('Candidates', 'คู่ที่ประเมิน') +
-            ': ' +
-            fmtInt(safeNum(d.total_candidates_evaluated, 0))
-        ) +
-        '</span>' +
-        '<span class="badge">' +
-        esc(tr('Supernodes', 'ซูเปอร์โหนด') + ': ' + fmtInt(safeNum(d.supernode_count, 0))) +
-        '</span>' +
-        '<span class="badge">' +
-        esc(fmtInt(safeNum(d.elapsed_ms, 0)) + ' ms') +
-        '</span></div></div>' +
-        (trace
-          ? '<div style="margin-top:6px;font-size:12px;opacity:0.9;">' + esc(trace) + '</div>'
-          : '') +
-        '</div>' +
-        renderHippoLatentLinks(
-          links,
-          'No latent links predicted for this scope.',
-          'ยังไม่พบลิงก์แฝงที่ทำนายได้ในขอบเขตนี้'
-        );
-      out.innerHTML = html;
+      out.innerHTML = renderPredictLinksResult(state.hippoPredictResp);
       return;
     }
 
     if (state.hippoMode === 'plasticity' && state.hippoPlasticityResp) {
-      const d =
-        (state.hippoPlasticityResp && state.hippoPlasticityResp.plasticity) ||
-        state.hippoPlasticityResp ||
-        {};
-      const trace = isThai() ? d.trace_th || d.trace_en || '' : d.trace_en || d.trace_th || '';
-      const topPot = Array.isArray(d.top_potentiated) ? d.top_potentiated : [];
-      const topDep = Array.isArray(d.top_depressed) ? d.top_depressed : [];
-
-      const renderEdgeSection = (title, edges, badgeCls) => {
-        if (edges.length === 0) return '';
-        return (
-          '<div class="gov-item">' +
-          '<div class="gov-item-head"><strong>' +
-          esc(title) +
-          '</strong></div>' +
-          edges
-            .slice(0, 10)
-            .map((item) => {
-              const e = item && typeof item === 'object' ? item : {};
-              return (
-                '<div class="token-meta-row" style="margin-top:4px;">' +
-                '<span><code>' +
-                esc((e.node_a || '?') + ' ↔ ' + (e.node_b || '?')) +
-                '</code></span>' +
-                '<span class="' +
-                esc(badgeCls) +
-                '">' +
-                esc('×' + fmtNum(safeNum(e.multiplier, 1), 3)) +
-                '</span>' +
-                '<span class="badge">' +
-                esc(
-                  'LTP ' +
-                    fmtInt(safeNum(e.ltp_count, 0)) +
-                    ' / LTD ' +
-                    fmtInt(safeNum(e.ltd_count, 0))
-                ) +
-                '</span>' +
-                (e.namespace ? '<span class="badge">' + esc(e.namespace) + '</span>' : '') +
-                (e.last_reason ? '<span>' + esc(e.last_reason) + '</span>' : '') +
-                '</div>'
-              );
-            })
-            .join('') +
-          '</div>'
-        );
-      };
-
-      const html =
-        '<div class="gov-item">' +
-        '<div class="gov-item-head">' +
-        '<strong>' +
-        esc(tr('Hebbian Synaptic Plasticity Stats', 'สถิติความยืดหยุ่นไซแนปส์ Hebbian')) +
-        '</strong>' +
-        '<div class="token-meta-row">' +
-        '<span class="badge-verified">' +
-        esc(
-          tr('Tracked Edges', 'ขอบที่ติดตาม') + ': ' + fmtInt(safeNum(d.total_tracked_edges, 0))
-        ) +
-        '</span>' +
-        '<span class="badge-verified">' +
-        esc('LTP ' + fmtInt(safeNum(d.potentiated_edges, 0))) +
-        '</span>' +
-        '<span class="badge-drift">' +
-        esc('LTD ' + fmtInt(safeNum(d.depressed_edges, 0))) +
-        '</span>' +
-        '<span class="badge">' +
-        esc(tr('Neutral', 'ปกติ') + ': ' + fmtInt(safeNum(d.neutral_edges, 0))) +
-        '</span></div></div>' +
-        '<div class="token-meta-row" style="margin-top:4px;">' +
-        '<span class="badge">' +
-        esc(
-          tr('Multiplier', 'ตัวคูณ') +
-            ': ' +
-            fmtNum(safeNum(d.mean_multiplier, 1), 3) +
-            'x (' +
-            fmtNum(safeNum(d.min_multiplier, 1), 2) +
-            '–' +
-            fmtNum(safeNum(d.max_multiplier, 1), 2) +
-            'x)'
-        ) +
-        '</span>' +
-        '<span class="badge">' +
-        esc(
-          tr('Events', 'เหตุการณ์') +
-            ': LTP=' +
-            fmtInt(safeNum(d.total_ltp_events, 0)) +
-            ' · LTD=' +
-            fmtInt(safeNum(d.total_ltd_events, 0)) +
-            ' · Decay=' +
-            fmtInt(safeNum(d.total_decay_runs, 0))
-        ) +
-        '</span>' +
-        (d.updated_at ? '<span class="badge">' + esc(fmtDate(d.updated_at)) + '</span>' : '') +
-        '</div>' +
-        (trace
-          ? '<div style="margin-top:6px;font-size:12px;opacity:0.9;">' + esc(trace) + '</div>'
-          : '') +
-        '</div>' +
-        renderEdgeSection(
-          tr('Top Potentiated Synapses (LTP)', 'ไซแนปส์ที่เสริมแรงสูงสุด (LTP)'),
-          topPot,
-          'badge-verified'
-        ) +
-        renderEdgeSection(
-          tr('Top Depressed Synapses (LTD)', 'ไซแนปส์ที่ลดน้ำหนักสูงสุด (LTD)'),
-          topDep,
-          'badge-drift'
-        );
-      out.innerHTML = html;
+      out.innerHTML = renderPlasticityResult(state.hippoPlasticityResp);
       return;
     }
 
     if (state.hippoMode === 'prospective' && state.hippoProspectiveResp) {
-      const d =
-        (state.hippoProspectiveResp && state.hippoProspectiveResp.prospective) ||
-        state.hippoProspectiveResp ||
-        {};
-      const brief = isThai()
-        ? d.anticipatory_brief_th || d.anticipatory_brief_en || ''
-        : d.anticipatory_brief_en || d.anticipatory_brief_th || '';
-      const passages = Array.isArray(d.next_hop_passages) ? d.next_hop_passages : [];
-      const links = Array.isArray(d.predicted_latent_links) ? d.predicted_latent_links : [];
-      const decisions = Array.isArray(d.decision_warnings) ? d.decision_warnings : [];
-      const workflows = Array.isArray(d.workflow_and_rule_hints) ? d.workflow_and_rule_hints : [];
-      const blast = d.code_blast_hint && typeof d.code_blast_hint === 'object' ? d.code_blast_hint : null;
-
-      let html =
-        '<div class="gov-item">' +
-        '<div class="gov-item-head">' +
-        '<strong>' +
-        esc(tr('Prospective Next-Hop Context Prefetch', 'ดึงบริบทล่วงหน้าแบบคาดการณ์ (Prospective)')) +
-        '</strong>' +
-        '<div class="token-meta-row">' +
-        '<span class="badge">' +
-        esc(tr('Intent', 'เจตนา') + ': ' + (d.detected_intent || 'balanced')) +
-        '</span>' +
-        '<span class="' +
-        (d.wave2_triggered ? 'badge-verified' : 'badge') +
-        '">' +
-        esc(
-          d.wave2_triggered
-            ? tr('Wave-2 Triggered', 'Wave-2 ทำงานแล้ว')
-            : tr('Wave-1 Sufficient', 'Wave-1 เพียงพอแล้ว')
-        ) +
-        '</span>' +
-        (d.active_file
-          ? '<span class="badge">' + esc(tr('File', 'ไฟล์') + ': ' + d.active_file) + '</span>'
-          : '') +
-        '<span class="badge">' +
-        esc(fmtInt(safeNum(d.elapsed_ms, 0)) + ' ms') +
-        '</span></div></div>' +
-        '<div class="token-meta-row" style="margin-top:4px;">' +
-        '<span class="badge-verified">' +
-        esc(tr('Next-Hop Passages', 'ข้อความถัดไป') + ': ' + fmtInt(passages.length)) +
-        '</span>' +
-        '<span class="badge">' +
-        esc(tr('Latent Links', 'ลิงก์แฝง') + ': ' + fmtInt(links.length)) +
-        '</span>' +
-        '<span class="badge">' +
-        esc(tr('Decision Warnings', 'คำเตือนการตัดสินใจ') + ': ' + fmtInt(decisions.length)) +
-        '</span>' +
-        '<span class="badge">' +
-        esc(tr('Workflow Hints', 'คำแนะนำเวิร์กโฟลว์') + ': ' + fmtInt(workflows.length)) +
-        '</span></div>' +
-        (brief
-          ? '<div style="margin-top:6px;font-size:12px;opacity:0.95;">' + esc(brief) + '</div>'
-          : '') +
-        '</div>';
-
-      if (blast) {
-        html +=
-          '<div class="gov-item">' +
-          '<div class="gov-item-head">' +
-          '<strong>' +
-          esc(tr('Code Blast Hint', 'ขอบเขตผลกระทบโค้ด') + ': ' + (blast.target || '—')) +
-          '</strong>' +
-          (blast.omitted_for_scope
-            ? '<span class="badge-drift">' +
-              esc(tr('Omitted for scoped token', 'ซ่อนตามสิทธิ์ขอบเขต')) +
-              '</span>'
-            : '') +
-          '</div>' +
-          renderTagList(tr('Direct Dependents', 'ผู้พึ่งพาตรง'), blast.direct_dependents) +
-          renderTagList(tr('Transitive Dependents', 'ผู้พึ่งพาต่อเนื่อง'), blast.transitive_dependents) +
-          renderTagList(tr('Recommended Tests', 'เทสต์ที่แนะนำ'), blast.recommended_tests) +
-          '</div>';
-      }
-
-      if (decisions.length > 0) {
-        html +=
-          '<div class="gov-item">' +
-          '<div class="gov-item-head"><strong>' +
-          esc(tr('Decision Warnings', 'คำเตือนการตัดสินใจในอดีต')) +
-          '</strong></div>' +
-          decisions
-            .slice(0, 6)
-            .map((item) => {
-              const w = item && typeof item === 'object' ? item : {};
-              return (
-                '<div style="margin-top:6px;">' +
-                '<div class="token-meta-row"><strong>' +
-                esc(w.title || 'Decision') +
-                '</strong> ' +
-                statusBadgeHtml(w.status || 'active') +
-                '</div>' +
-                (w.summary ? '<div style="font-size:12px;opacity:0.9;">' + esc(w.summary) + '</div>' : '') +
-                renderTagList(tr('Rejected Alternatives', 'ทางเลือกที่ปฏิเสธ'), w.rejected_alternatives) +
-                renderTagList(tr('Related Files', 'ไฟล์ที่เกี่ยวข้อง'), w.related_files) +
-                '</div>'
-              );
-            })
-            .join('') +
-          '</div>';
-      }
-
-      if (workflows.length > 0) {
-        html +=
-          '<div class="gov-item">' +
-          '<div class="gov-item-head"><strong>' +
-          esc(tr('Workflow & Standing Rule Hints', 'คำแนะนำเวิร์กโฟลว์และกฎประจำ')) +
-          '</strong></div>' +
-          workflows
-            .slice(0, 6)
-            .map((item) => {
-              const wf = item && typeof item === 'object' ? item : {};
-              return (
-                '<div style="margin-top:6px;">' +
-                '<div class="token-meta-row"><span class="badge">' +
-                esc(wf.source_kind || 'rule') +
-                '</span><strong>' +
-                esc(wf.title || '') +
-                '</strong>' +
-                (wf.namespace ? '<span class="badge">' + esc(wf.namespace) + '</span>' : '') +
-                '</div>' +
-                (wf.detail ? '<div style="font-size:12px;opacity:0.9;">' + esc(wf.detail) + '</div>' : '') +
-                '</div>'
-              );
-            })
-            .join('') +
-          '</div>';
-      }
-
-      if (links.length > 0) {
-        html += renderHippoLatentLinks(
-          links,
-          'No latent links predicted.',
-          'ไม่พบลิงก์แฝงที่ทำนายได้'
-        );
-      }
-
-      html += renderHippoHitsList(
-        passages,
-        'No prospective next-hop passages found.',
-        'ไม่พบข้อความถัดไปที่คาดการณ์ไว้'
-      );
-
-      out.innerHTML = html;
+      out.innerHTML = renderProspectiveResult(state.hippoProspectiveResp);
     }
   }
 

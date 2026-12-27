@@ -552,7 +552,7 @@ fn beyond_paper_role_for_embedding_model(model: &HfModelSummary) -> &'static str
 
 async fn embeddings_catalog(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
     let paths = state.paths.clone();
-    let hw = tokio::task::spawn_blocking(move || hardware::detect_hardware(&paths))
+    let hw = tokio::task::spawn_blocking(move || hardware::detect_hardware_cached(&paths))
         .await
         .map_err(|_| ApiError::internal("hardware detection failed"))?;
 

@@ -548,7 +548,16 @@ pub fn build_router(state: Arc<AppState>, html_renderer: HtmlRenderer) -> Router
             "/",
             get(move |State(state): State<Arc<AppState>>| {
                 let renderer = Arc::clone(&index_renderer);
-                async move { Html(renderer(&state.paths)) }
+                async move {
+                    let paths = state.paths.clone();
+                    let html = tokio::task::spawn_blocking(move || renderer(&paths))
+                        .await
+                        .unwrap_or_else(|_| {
+                            "<!doctype html><html><body>Dashboard render failed</body></html>"
+                                .to_string()
+                        });
+                    Html(html)
+                }
             }),
         )
         .route("/api/health", get(health_handler))

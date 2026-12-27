@@ -1,13 +1,38 @@
 use crate::config::StorePaths;
 use crate::types::{DetectedPythonEnv, GpuDeviceInfo, HardwareInfo};
 use regex::Regex;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+const HARDWARE_CACHE_TTL: Duration = Duration::from_secs(30);
+static HARDWARE_CACHE: OnceLock<Mutex<HashMap<PathBuf, (Instant, HardwareInfo)>>> = OnceLock::new();
+
+/// Cached wrapper around `detect_hardware` for live HTTP routes so parallel Studio
+/// API requests do not repeatedly spawn `sysctl`/`python3`/GPU probes on every page load.
+pub fn detect_hardware_cached(paths: &StorePaths) -> HardwareInfo {
+    let cache = HARDWARE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some((ts, info)) = guard.get(&paths.root) {
+            if ts.elapsed() < HARDWARE_CACHE_TTL {
+                return info.clone();
+            }
+        }
+    }
+    let info = detect_hardware(paths);
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 8 {
+            guard.clear();
+        }
+        guard.insert(paths.root.clone(), (Instant::now(), info.clone()));
+    }
+    info
+}
 
 const CLI_BINARIES: &[&str] = &[
     "vllm",

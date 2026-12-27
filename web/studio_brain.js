@@ -5404,6 +5404,19 @@
       });
 
       brainTab.addEventListener('click', (evt) => {
+        const switchUxBtn =
+          evt.target && evt.target.closest ? evt.target.closest('[data-switch-ux-mode]') : null;
+        if (switchUxBtn) {
+          const nextMode =
+            (switchUxBtn.dataset && switchUxBtn.dataset.switchUxMode) ||
+            switchUxBtn.getAttribute('data-switch-ux-mode') ||
+            '';
+          if (nextMode && typeof PF.setUxMode === 'function') {
+            PF.setUxMode(nextMode);
+          }
+          return;
+        }
+
         const target = evt.target && evt.target.closest ? evt.target.closest('button') : null;
         if (!target) return;
 
@@ -5679,7 +5692,10 @@
 
     // Theme switch canvas redraw
     if (typeof MutationObserver === 'function' && document.documentElement) {
-      const mo = new MutationObserver(() => renderGraphCanvas());
+      const mo = new MutationObserver(() => {
+        if (!document.getElementById('tab-brain')?.classList.contains('active')) return;
+        renderGraphCanvas();
+      });
       mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     }
     global.addEventListener('resize', () => {
