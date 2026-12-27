@@ -340,6 +340,23 @@ fn normalize_profile(profile: Option<&str>) -> &'static str {
     }
 }
 
+/// Maps a [`crate::graphrag::hippo::HippoQueryIntent`] to the corresponding
+/// adaptive context budget profile name (`"coding"`, `"research"`, `"compact"`,
+/// or `"balanced"`).
+pub fn hippo_intent_to_budget_profile(
+    intent: crate::graphrag::hippo::HippoQueryIntent,
+) -> &'static str {
+    use crate::graphrag::hippo::HippoQueryIntent;
+    match intent {
+        HippoQueryIntent::CodeImpact => "coding",
+        HippoQueryIntent::Thematic | HippoQueryIntent::Causal => "research",
+        HippoQueryIntent::Procedural => "compact",
+        HippoQueryIntent::Balanced | HippoQueryIntent::Temporal | HippoQueryIntent::MultiHop => {
+            "balanced"
+        }
+    }
+}
+
 /// Returns normalized weights summing to `1.0` across all six context strata
 /// for the requested profile (`"balanced"`, `"coding"`, `"research"`, `"compact"`;
 /// unknown values fall back to `"balanced"`) and `token_budget`.
@@ -2148,6 +2165,35 @@ mod tests {
                     "citation must strip BiDi char {ch:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn test_hippo_intent_to_budget_profile_all_variants_recognized() {
+        use crate::graphrag::hippo::HippoQueryIntent;
+
+        let cases = [
+            (HippoQueryIntent::CodeImpact, "coding"),
+            (HippoQueryIntent::Thematic, "research"),
+            (HippoQueryIntent::Causal, "research"),
+            (HippoQueryIntent::Procedural, "compact"),
+            (HippoQueryIntent::Balanced, "balanced"),
+            (HippoQueryIntent::Temporal, "balanced"),
+            (HippoQueryIntent::MultiHop, "balanced"),
+        ];
+
+        for (intent, expected) in cases {
+            let profile = hippo_intent_to_budget_profile(intent);
+            assert_eq!(profile, expected, "unexpected profile for {intent:?}");
+            assert_eq!(
+                normalize_profile(Some(profile)),
+                profile,
+                "profile {profile:?} for {intent:?} must be recognized by budget.rs"
+            );
+            let weights = recommended_strata_weights(profile, DEFAULT_BUDGET_TOKENS);
+            assert_eq!(weights.len(), 6);
+            let sum: f64 = weights.iter().map(|(_, w)| *w).sum();
+            assert!((sum - 1.0).abs() < 1e-6);
         }
     }
 }

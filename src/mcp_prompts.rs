@@ -41,7 +41,10 @@ use crate::bridge::flywheel::{
 use crate::config::{truncate_chars, StorePaths};
 use crate::graphrag::code_impact::{compute_repo_hotspots, load_code_impact, RepoHotspotsReport};
 use crate::graphrag::graph::export_subgraph_mermaid;
-use crate::graphrag::hippo::{query_hippo_scoped, HippoQueryRequest, HippoQueryResponse};
+use crate::graphrag::hippo::{
+    query_hippo_conductance_scoped, query_hippo_scoped, ConductanceQueryRequest,
+    ConductanceQueryResponse, HippoQueryIntent, HippoQueryRequest, HippoQueryResponse,
+};
 use crate::graphrag::{
     explain_decision_why_scoped, graph_bitemporal_report, load_graph_snapshot_scoped,
     query_code_blast_radius, query_graph_scoped_from_store, FactStatus,
@@ -4577,11 +4580,18 @@ fn build_resolve_belief_contradictions(
     allowed_scopes: Option<&[String]>,
 ) -> Result<Value, String> {
     let scope = optional_str_arg(args, "scope")?;
+    let topic = optional_str_arg(args, "topic")?;
+    let query_arg = optional_str_arg(args, "query")?;
     let effective_scopes = narrow_guest_scopes(scope.as_deref(), allowed_scopes)?;
     let lang_raw = optional_str_arg(args, "lang")?;
     let lang = match lang_raw.as_deref() {
         Some(raw) => parse_lang(Some(raw))?,
-        None if scope.as_deref().is_some_and(contains_thai) => PromptLang::Th,
+        None if scope.as_deref().is_some_and(contains_thai)
+            || topic.as_deref().is_some_and(contains_thai)
+            || query_arg.as_deref().is_some_and(contains_thai) =>
+        {
+            PromptLang::Th
+        }
         None => PromptLang::En,
     };
     let is_th = lang == PromptLang::Th;
@@ -4591,6 +4601,36 @@ fn build_resolve_belief_contradictions(
         .or_else(|| scope.as_ref().map(std::slice::from_ref));
     let analysis = graph_bitemporal_report(paths, report_scopes)
         .map_err(|e| format!("failed to build bi-temporal belief report: {e}"))?;
+
+    let conductance_query = topic
+        .as_deref()
+        .or(query_arg.as_deref())
+        .or_else(|| {
+            analysis
+                .contradictions
+                .first()
+                .map(|c| c.subject_name.as_str())
+        })
+        .map(str::trim)
+        .filter(|q| !q.is_empty())
+        .map(str::to_string);
+    let conductance = conductance_query.and_then(|query| {
+        query_hippo_conductance_scoped(
+            paths,
+            &ConductanceQueryRequest {
+                base: HippoQueryRequest {
+                    query,
+                    top_k: 3,
+                    namespace: scope.clone(),
+                    ..Default::default()
+                },
+                intent_override: Some(HippoQueryIntent::Temporal),
+                ..Default::default()
+            },
+            effective_scopes.as_deref(),
+        )
+        .ok()
+    });
 
     let mut superseded_facts: Vec<_> = analysis
         .facts
@@ -4832,6 +4872,10 @@ fn build_resolve_belief_contradictions(
         }
     }
 
+    if let Some(ref cresp) = conductance {
+        append_bitemporal_conductance_check(&mut out, cresp, is_th);
+    }
+
     let _ = writeln!(out);
     if is_th {
         let _ = writeln!(
@@ -4884,6 +4928,43 @@ fn build_resolve_belief_contradictions(
     };
 
     Ok(prompt_response(description, out))
+}
+
+fn append_bitemporal_conductance_check(
+    out: &mut String,
+    cresp: &ConductanceQueryResponse,
+    is_th: bool,
+) {
+    if cresp.response.hits.is_empty() {
+        return;
+    }
+
+    let trace = if is_th && !cresp.response.trace_th.trim().is_empty() {
+        cresp.response.trace_th.trim()
+    } else if !cresp.response.trace_en.trim().is_empty() {
+        cresp.response.trace_en.trim()
+    } else {
+        cresp.response.trace_th.trim()
+    };
+
+    let attenuated = cresp.pattern_separation.superseded_edges_attenuated;
+
+    let _ = writeln!(out);
+    let _ = writeln!(out, "### Bi-Temporal Conductance Dual-Graph Check");
+    if !trace.is_empty() {
+        let _ = writeln!(out, "{trace}");
+    }
+    if is_th {
+        let _ = writeln!(
+            out,
+            "- เส้นเชื่อมที่ถูกแทนที่และถูกลดน้ำหนัก (`superseded_edges_attenuated`): **{attenuated}**"
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "- Superseded edges attenuated (`superseded_edges_attenuated`): **{attenuated}**"
+        );
+    }
 }
 
 // ============================================================================
@@ -12195,5 +12276,63 @@ mod tests {
         assert!(th_out.contains("โหมด: PanyaForge Enhanced"));
         assert!(!th_out.contains("Mode: PanyaForge Enhanced"));
         assert!(th_out.contains("**PanyaForge** --[`uses`]--> **Dual-Graph PPR**"));
+    }
+
+    #[test]
+    fn test_phase43_bitemporal_conductance_check_rendering() {
+        use crate::graphrag::hippo::{HippoRetrievalHit, PatternSeparationReport};
+
+        let empty = ConductanceQueryResponse::default();
+        let mut empty_out = String::new();
+        append_bitemporal_conductance_check(&mut empty_out, &empty, false);
+        assert!(empty_out.is_empty());
+
+        let populated = ConductanceQueryResponse {
+            response: HippoQueryResponse {
+                query: "PanyaForge".to_string(),
+                hits: vec![HippoRetrievalHit {
+                    rank: 1,
+                    passage_id: "passage:c1".to_string(),
+                    chunk_id: "c1".to_string(),
+                    doc_id: "d1".to_string(),
+                    doc_title: "Storage Migration ADR".to_string(),
+                    namespace: "panyaforge".to_string(),
+                    preview: "Production migrated from SQLite to AtomicJSONL.".to_string(),
+                    score: 0.91,
+                    ppr_score: 0.72,
+                    direct_passage_score: 0.65,
+                    phrase_bridge_score: 0.55,
+                    is_superseded: false,
+                    matched_triples: vec!["t1".to_string()],
+                    matched_phrases: vec!["panyaforge".to_string()],
+                }],
+                trace_en: "Intent: temporal (95%) | PPR: 6 iters".to_string(),
+                trace_th: "เจตนาคำค้น: temporal (95%) | PPR: 6 รอบ".to_string(),
+                ..Default::default()
+            },
+            detected_intent: HippoQueryIntent::Temporal,
+            pattern_separation: PatternSeparationReport {
+                enabled: true,
+                superseded_edges_attenuated: 3,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let mut en_out = String::new();
+        append_bitemporal_conductance_check(&mut en_out, &populated, false);
+        assert!(en_out.contains("### Bi-Temporal Conductance Dual-Graph Check"));
+        assert!(en_out.contains("Intent: temporal (95%)"));
+        assert!(!en_out.contains("เจตนาคำค้น:"));
+        assert!(en_out.contains("superseded_edges_attenuated"));
+        assert!(en_out.contains("**3**"));
+
+        let mut th_out = String::new();
+        append_bitemporal_conductance_check(&mut th_out, &populated, true);
+        assert!(th_out.contains("### Bi-Temporal Conductance Dual-Graph Check"));
+        assert!(th_out.contains("เจตนาคำค้น: temporal (95%)"));
+        assert!(!th_out.contains("Intent: temporal (95%)"));
+        assert!(th_out.contains("superseded_edges_attenuated"));
+        assert!(th_out.contains("**3**"));
     }
 }

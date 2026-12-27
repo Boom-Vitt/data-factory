@@ -5493,3 +5493,348 @@ async fn e2e_phase35_workflows_and_knowledge_gaps_http() {
 
     server_task.abort();
 }
+
+#[tokio::test]
+async fn e2e_phase41_43_hippo_dual_graph_and_conductance_http() {
+    use panyaforge::graphrag::hippo_dual_graph_path;
+
+    let tmp = tempdir().expect("create tempdir");
+    let paths = StorePaths::from_root(tmp.path().join("live-phase41-43-hippo-conductance-store"));
+    paths.ensure_dirs().expect("ensure store dirs");
+
+    // 1. Seed "alpha" and "beta" notes into an isolated store without pre-building hippo_dual_graph.json.
+    for (namespace, kind, title, content) in [
+        (
+            "alpha",
+            MemoryKind::Decision,
+            "Alpha Routing Architecture",
+            "AlphaRouter connects to PrimaryCache for deterministic local retrieval and causal latency auditing.",
+        ),
+        (
+            "alpha",
+            MemoryKind::Procedural,
+            "Alpha Cache Runbook",
+            "PrimaryCache synchronizes with AlphaIndex using incremental WAL checkpoints.",
+        ),
+        (
+            "beta",
+            MemoryKind::Decision,
+            "Beta Vault Ledger",
+            "BETA_P43_SECRET_LEDGER BetaLedger tracks ArchivePipeline inside isolated private storage.",
+        ),
+        (
+            "beta",
+            MemoryKind::Procedural,
+            "Beta Offline Backup",
+            "BETA_P43_SECRET_BACKUP ArchivePipeline replicates BetaLedger to offline cold vault.",
+        ),
+    ] {
+        let mem = remember(
+            &paths,
+            RememberRequest {
+                content: content.to_string(),
+                title: Some(title.to_string()),
+                kind: Some(kind),
+                namespace: Some(namespace.to_string()),
+                pinned: false,
+                source_agent: Some("test".to_string()),
+                ..RememberRequest::default()
+            },
+        )
+        .expect("seed hippo memory");
+        sync_memory_to_corpus(&paths, &mem).expect("sync hippo memory to corpus");
+    }
+
+    let hippo_path = hippo_dual_graph_path(&paths);
+    assert!(
+        !hippo_path.exists(),
+        "hippo_dual_graph.json must not exist prior to build"
+    );
+
+    // Mint ReadOnly and ReadWrite guest tokens scoped strictly to ["alpha"].
+    let ro_token = create_guest_token(
+        &paths,
+        "alpha-readonly-p43-guest",
+        vec!["alpha".to_string()],
+        TokenPermission::ReadOnly,
+        Some(7),
+    )
+    .expect("create ReadOnly alpha guest token");
+    let rw_token = create_guest_token(
+        &paths,
+        "alpha-readwrite-p43-guest",
+        vec!["alpha".to_string()],
+        TokenPermission::ReadWrite,
+        Some(7),
+    )
+    .expect("create ReadWrite alpha guest token");
+
+    let ro_bearer = format!("Bearer {}", ro_token.plaintext_token);
+    let rw_bearer = format!("Bearer {}", rw_token.plaintext_token);
+
+    let master_bearer =
+        panyaforge::brain::tokens::master_token_from_env().map(|tok| format!("Bearer {tok}"));
+    let apply_master = |req: reqwest::RequestBuilder| -> reqwest::RequestBuilder {
+        if let Some(auth) = master_bearer.as_deref() {
+            req.header("Authorization", auth)
+        } else {
+            req
+        }
+    };
+
+    // Bind live Axum HTTP server on 127.0.0.1:0.
+    let (addr, listener, router) = bind_server(
+        paths.clone(),
+        0,
+        Arc::new(panyaforge::ui::render_live_app),
+    )
+    .await
+    .expect("bind live Axum server on 127.0.0.1:0");
+
+    let server_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("build loopback client");
+
+    // 2. POST /api/graph/hippo/build must return 403 Forbidden for BOTH ReadOnly and ReadWrite guests.
+    for (label, bearer) in [("ReadOnly", &ro_bearer), ("ReadWrite", &rw_bearer)] {
+        let build_resp = client
+            .post(format!("{base}/api/graph/hippo/build"))
+            .header("Authorization", bearer)
+            .send()
+            .await
+            .expect("POST /api/graph/hippo/build as guest");
+        assert_eq!(
+            build_resp.status(),
+            StatusCode::FORBIDDEN,
+            "{label} alpha guest POST /api/graph/hippo/build must return 403 Forbidden"
+        );
+        assert!(
+            !hippo_dual_graph_path(&paths).exists(),
+            "{label} guest rejected build must not write hippo_dual_graph.json"
+        );
+    }
+
+    // 3. GET /api/graph/hippo/stats returns 200 OK for ReadOnly alpha guest with zero "beta"
+    //    namespaces and zero disk writes.
+    let stats_resp = client
+        .get(format!("{base}/api/graph/hippo/stats"))
+        .header("Authorization", &ro_bearer)
+        .send()
+        .await
+        .expect("GET /api/graph/hippo/stats as ReadOnly alpha guest");
+    assert_eq!(
+        stats_resp.status(),
+        StatusCode::OK,
+        "ReadOnly alpha guest GET /api/graph/hippo/stats must return 200 OK"
+    );
+    let stats_json: Value = stats_resp
+        .json()
+        .await
+        .expect("parse ReadOnly guest hippo stats JSON");
+    assert_eq!(stats_json["ok"], Value::Bool(true));
+    let stats_namespaces = stats_json["stats"]["namespaces"]
+        .as_array()
+        .expect("hippo stats missing namespaces array");
+    assert!(
+        !stats_namespaces.is_empty()
+            && stats_namespaces
+                .iter()
+                .all(|ns| ns.as_str() == Some("alpha")),
+        "ReadOnly alpha guest stats namespaces must contain only 'alpha': {stats_json}"
+    );
+    assert!(
+        !stats_json.to_string().to_ascii_lowercase().contains("beta"),
+        "ReadOnly alpha guest GET /api/graph/hippo/stats leaked beta metadata: {stats_json}"
+    );
+    assert!(
+        !hippo_dual_graph_path(&paths).exists(),
+        "ReadOnly alpha guest GET /api/graph/hippo/stats must perform zero disk writes"
+    );
+
+    // 4. POST /api/graph/hippo/query & POST /api/graph/hippo/conductance return 200 OK for
+    //    ReadOnly alpha guest with zero "beta" leakage and zero disk writes, while
+    //    namespace: "beta" returns 403 Forbidden.
+    let query_resp = client
+        .post(format!("{base}/api/graph/hippo/query"))
+        .header("Authorization", &ro_bearer)
+        .json(&json!({
+            "query": "AlphaRouter PrimaryCache",
+            "top_k": 5,
+        }))
+        .send()
+        .await
+        .expect("POST /api/graph/hippo/query as ReadOnly alpha guest");
+    assert_eq!(
+        query_resp.status(),
+        StatusCode::OK,
+        "ReadOnly alpha guest POST /api/graph/hippo/query must return 200 OK"
+    );
+    let query_json: Value = query_resp
+        .json()
+        .await
+        .expect("parse ReadOnly guest hippo query JSON");
+    assert_eq!(query_json["ok"], Value::Bool(true));
+    let query_hits = query_json["response"]["hits"]
+        .as_array()
+        .expect("hippo query response missing hits array");
+    assert!(
+        !query_hits.is_empty(),
+        "ReadOnly alpha guest hippo query should return alpha hits: {query_json}"
+    );
+    assert!(
+        query_hits
+            .iter()
+            .all(|h| h.get("namespace").and_then(Value::as_str) == Some("alpha")),
+        "ReadOnly alpha guest hippo query returned non-alpha hit: {query_json}"
+    );
+    let query_serialized = query_json.to_string();
+    assert!(
+        !query_serialized.contains("BETA_P43_SECRET")
+            && !query_serialized.contains("BetaLedger")
+            && !query_serialized.contains("ArchivePipeline")
+            && !query_serialized.to_ascii_lowercase().contains("\"beta\""),
+        "ReadOnly alpha guest POST /api/graph/hippo/query leaked beta content: {query_serialized}"
+    );
+    assert!(
+        !hippo_dual_graph_path(&paths).exists(),
+        "ReadOnly alpha guest POST /api/graph/hippo/query must perform zero disk writes"
+    );
+
+    let query_beta_resp = client
+        .post(format!("{base}/api/graph/hippo/query"))
+        .header("Authorization", &ro_bearer)
+        .json(&json!({
+            "query": "BetaLedger ArchivePipeline",
+            "namespace": "beta",
+        }))
+        .send()
+        .await
+        .expect("POST /api/graph/hippo/query namespace=beta as ReadOnly alpha guest");
+    assert_eq!(
+        query_beta_resp.status(),
+        StatusCode::FORBIDDEN,
+        "ReadOnly alpha guest POST /api/graph/hippo/query with namespace=beta must return 403 Forbidden"
+    );
+    assert!(
+        !hippo_dual_graph_path(&paths).exists(),
+        "Forbidden hippo query must perform zero disk writes"
+    );
+
+    let cond_resp = client
+        .post(format!("{base}/api/graph/hippo/conductance"))
+        .header("Authorization", &ro_bearer)
+        .json(&json!({
+            "query": "Why does AlphaRouter connect to PrimaryCache?",
+            "top_k": 5,
+            "enable_typed_conductance": true,
+            "enable_pattern_separation": true,
+        }))
+        .send()
+        .await
+        .expect("POST /api/graph/hippo/conductance as ReadOnly alpha guest");
+    assert_eq!(
+        cond_resp.status(),
+        StatusCode::OK,
+        "ReadOnly alpha guest POST /api/graph/hippo/conductance must return 200 OK"
+    );
+    let cond_json: Value = cond_resp
+        .json()
+        .await
+        .expect("parse ReadOnly guest hippo conductance JSON");
+    assert_eq!(cond_json["ok"], Value::Bool(true));
+    assert_eq!(
+        cond_json["conductance"]["pattern_separation"]["enabled"],
+        Value::Bool(true)
+    );
+    let cond_hits = cond_json["conductance"]["response"]["hits"]
+        .as_array()
+        .expect("hippo conductance response missing hits array");
+    assert!(
+        !cond_hits.is_empty(),
+        "ReadOnly alpha guest hippo conductance should return alpha hits: {cond_json}"
+    );
+    assert!(
+        cond_hits
+            .iter()
+            .all(|h| h.get("namespace").and_then(Value::as_str) == Some("alpha")),
+        "ReadOnly alpha guest hippo conductance returned non-alpha hit: {cond_json}"
+    );
+    let cond_serialized = cond_json.to_string();
+    assert!(
+        !cond_serialized.contains("BETA_P43_SECRET")
+            && !cond_serialized.contains("BetaLedger")
+            && !cond_serialized.contains("ArchivePipeline")
+            && !cond_serialized.to_ascii_lowercase().contains("\"beta\""),
+        "ReadOnly alpha guest POST /api/graph/hippo/conductance leaked beta content: {cond_serialized}"
+    );
+    assert!(
+        !hippo_dual_graph_path(&paths).exists(),
+        "ReadOnly alpha guest POST /api/graph/hippo/conductance must perform zero disk writes"
+    );
+
+    let cond_beta_resp = client
+        .post(format!("{base}/api/graph/hippo/conductance"))
+        .header("Authorization", &ro_bearer)
+        .json(&json!({
+            "query": "BetaLedger ArchivePipeline",
+            "namespace": "beta",
+        }))
+        .send()
+        .await
+        .expect("POST /api/graph/hippo/conductance namespace=beta as ReadOnly alpha guest");
+    assert_eq!(
+        cond_beta_resp.status(),
+        StatusCode::FORBIDDEN,
+        "ReadOnly alpha guest POST /api/graph/hippo/conductance with namespace=beta must return 403 Forbidden"
+    );
+    assert!(
+        !hippo_dual_graph_path(&paths).exists(),
+        "Forbidden hippo conductance query must perform zero disk writes"
+    );
+
+    // 5. Master/unscoped POST /api/graph/hippo/build returns 200 OK and persists hippo_dual_graph.json.
+    let master_build_resp = apply_master(client.post(format!("{base}/api/graph/hippo/build")))
+        .send()
+        .await
+        .expect("POST /api/graph/hippo/build as Master");
+    assert_eq!(
+        master_build_resp.status(),
+        StatusCode::OK,
+        "Master POST /api/graph/hippo/build must return 200 OK"
+    );
+    let master_build_json: Value = master_build_resp
+        .json()
+        .await
+        .expect("parse Master hippo build JSON");
+    assert_eq!(master_build_json["ok"], Value::Bool(true));
+    let built_namespaces = master_build_json["stats"]["namespaces"]
+        .as_array()
+        .expect("Master hippo build stats missing namespaces array");
+    assert!(
+        built_namespaces.iter().any(|ns| ns.as_str() == Some("alpha"))
+            && built_namespaces.iter().any(|ns| ns.as_str() == Some("beta")),
+        "Master hippo build stats must include both alpha and beta namespaces: {master_build_json}"
+    );
+    assert!(
+        hippo_path.is_file(),
+        "Master POST /api/graph/hippo/build must persist hippo_dual_graph.json"
+    );
+    let persisted_raw =
+        fs::read_to_string(&hippo_path).expect("read persisted hippo_dual_graph.json");
+    let persisted_json: Value =
+        serde_json::from_str(&persisted_raw).expect("parse persisted hippo_dual_graph.json");
+    assert!(
+        persisted_json["passages"]
+            .as_array()
+            .is_some_and(|p| p.len() >= 4),
+        "Persisted hippo_dual_graph.json must contain all seeded passages"
+    );
+
+    server_task.abort();
+}

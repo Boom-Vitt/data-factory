@@ -228,6 +228,10 @@ where
         .route("/api/graph/hippo/build", post(post_graph_hippo_build))
         .route("/api/graph/hippo/stats", get(get_graph_hippo_stats))
         .route("/api/graph/hippo/query", post(post_graph_hippo_query))
+        .route(
+            "/api/graph/hippo/conductance",
+            post(post_graph_hippo_conductance),
+        )
         .route("/api/graph/snapshot", get(get_graph_snapshot))
         .route("/api/graph/query", post(post_graph_query))
         .route("/api/graph/search", get(get_graph_search))
@@ -635,6 +639,35 @@ struct HippoQueryApiRequest {
     damping_alpha: Option<f64>,
     #[serde(default)]
     ppr_iterations: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct HippoConductanceApiRequest {
+    query: String,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    top_k: Option<usize>,
+    #[serde(default)]
+    namespace: Option<String>,
+    #[serde(default)]
+    passage_node_weight: Option<f64>,
+    #[serde(default)]
+    damping_alpha: Option<f64>,
+    #[serde(default)]
+    ppr_iterations: Option<usize>,
+    #[serde(default)]
+    intent: Option<String>,
+    #[serde(default)]
+    as_of: Option<String>,
+    #[serde(default)]
+    enable_typed_conductance: Option<bool>,
+    #[serde(default)]
+    enable_pattern_separation: Option<bool>,
+    #[serde(default)]
+    hub_inhibition_strength: Option<f64>,
+    #[serde(default)]
+    max_passages_per_doc: Option<usize>,
 }
 
 #[derive(Debug, Serialize)]
@@ -2544,6 +2577,91 @@ async fn post_graph_hippo_query(
     Ok(Json(json!({
         "ok": true,
         "response": resp,
+    })))
+}
+
+async fn post_graph_hippo_conductance(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Json(payload): Json<HippoConductanceApiRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+
+    let intent_override = match payload.intent.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(raw) if raw.eq_ignore_ascii_case("auto") => None,
+        Some(raw) => Some(
+            crate::graphrag::hippo::HippoQueryIntent::parse_intent(raw).ok_or_else(|| {
+                ApiError::bad_request(
+                    "invalid intent: expected temporal, causal, multi_hop, thematic, code_impact, procedural, or balanced",
+                )
+            })?,
+        ),
+    };
+
+    let base_defaults = crate::graphrag::hippo::HippoQueryRequest::default();
+    let base = crate::graphrag::hippo::HippoQueryRequest {
+        query: payload.query,
+        mode: payload
+            .mode
+            .as_deref()
+            .map(crate::graphrag::hippo::HippoRetrievalMode::parse_mode)
+            .unwrap_or(base_defaults.mode),
+        top_k: payload.top_k.unwrap_or(base_defaults.top_k),
+        namespace: payload.namespace,
+        passage_node_weight: payload
+            .passage_node_weight
+            .unwrap_or(base_defaults.passage_node_weight),
+        damping_alpha: payload.damping_alpha.unwrap_or(base_defaults.damping_alpha),
+        ppr_iterations: payload
+            .ppr_iterations
+            .unwrap_or(base_defaults.ppr_iterations),
+        ..base_defaults
+    };
+
+    let ps_defaults = crate::graphrag::hippo::PatternSeparationConfig::default();
+    let pattern_separation = crate::graphrag::hippo::PatternSeparationConfig {
+        enabled: payload
+            .enable_pattern_separation
+            .unwrap_or(ps_defaults.enabled),
+        hub_inhibition_strength: payload
+            .hub_inhibition_strength
+            .unwrap_or(ps_defaults.hub_inhibition_strength),
+        max_passages_per_doc: payload
+            .max_passages_per_doc
+            .unwrap_or(ps_defaults.max_passages_per_doc),
+        ..ps_defaults
+    };
+
+    let creq_defaults = crate::graphrag::hippo::ConductanceQueryRequest::default();
+    let raw_creq = crate::graphrag::hippo::ConductanceQueryRequest {
+        base,
+        intent_override,
+        as_of: payload.as_of,
+        enable_typed_conductance: payload
+            .enable_typed_conductance
+            .unwrap_or(creq_defaults.enable_typed_conductance),
+        pattern_separation,
+    };
+
+    let creq = raw_creq
+        .sanitized()
+        .map_err(|err| ApiError::bad_request(sanitize_error_message(&format!("{err:#}"))))?;
+    require_guest_scope_access(auth.as_ref(), creq.base.namespace.as_deref())?;
+
+    let resp = run_blocking(move || {
+        crate::graphrag::hippo::query_hippo_conductance_scoped(
+            &paths,
+            &creq,
+            allowed_scopes.as_deref(),
+        )
+        .map_err(classify_hippo_query_error)
+    })
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "conductance": resp,
     })))
 }
 
@@ -12422,6 +12540,197 @@ mod tests {
         assert_eq!(master_resp["ok"], true);
         assert_eq!(master_resp["response"]["mode"], "hippo_v2_faithful");
         let master_hits = master_resp["response"]["hits"].as_array().unwrap();
+        assert!(!master_hits.is_empty());
+        assert!(master_hits.iter().any(|h| h["namespace"] == "beta"));
+    }
+
+    #[tokio::test]
+    async fn test_phase43_hippo_conductance_route_auth_scoping_validation_and_zero_disk_write() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths.clone());
+
+        let master = Some(Extension(AuthContext::Master));
+        let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+        let empty_guest = guest_auth(&[], TokenPermission::ReadOnly);
+
+        let _ = post_remember(
+            State(state.clone()),
+            master.clone(),
+            Json(RememberRequest {
+                title: Some("Alpha Routing Decision".to_string()),
+                content: "AlphaRouter connects to PrimaryCache because local latency matters."
+                    .to_string(),
+                namespace: Some("alpha".to_string()),
+                ..RememberRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        let _ = post_remember(
+            State(state.clone()),
+            master.clone(),
+            Json(RememberRequest {
+                title: Some("Beta Archive Decision".to_string()),
+                content: "BetaLedger tracks ArchivePipeline in isolated storage.".to_string(),
+                namespace: Some("beta".to_string()),
+                ..RememberRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+
+        let hippo_path = crate::graphrag::hippo::hippo_dual_graph_path(&paths);
+        let kg_path = crate::graphrag::graph::graph_file_path(&paths);
+        assert!(!hippo_path.exists());
+        assert!(!kg_path.exists());
+
+        // Invalid as_of and empty query return 400 Bad Request with zero disk writes.
+        assert_eq!(
+            post_graph_hippo_conductance(
+                State(state.clone()),
+                master.clone(),
+                Json(HippoConductanceApiRequest {
+                    query: "AlphaRouter".to_string(),
+                    as_of: Some("not-a-valid-date".to_string()),
+                    ..HippoConductanceApiRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            post_graph_hippo_conductance(
+                State(state.clone()),
+                master.clone(),
+                Json(HippoConductanceApiRequest {
+                    query: "   ".to_string(),
+                    ..HippoConductanceApiRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::BAD_REQUEST
+        );
+
+        // Empty-scope guest and out-of-scope namespace return 403 Forbidden with zero disk writes.
+        assert_eq!(
+            post_graph_hippo_conductance(
+                State(state.clone()),
+                empty_guest,
+                Json(HippoConductanceApiRequest {
+                    query: "AlphaRouter".to_string(),
+                    ..HippoConductanceApiRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            post_graph_hippo_conductance(
+                State(state.clone()),
+                alpha_ro.clone(),
+                Json(HippoConductanceApiRequest {
+                    query: "BetaLedger".to_string(),
+                    namespace: Some("beta".to_string()),
+                    ..HippoConductanceApiRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+        assert!(!hippo_path.exists());
+        assert!(!kg_path.exists());
+
+        // ReadOnly scoped guest gets 200 with zero cross-scope leakage and zero disk writes.
+        let Json(guest_resp) = post_graph_hippo_conductance(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Json(HippoConductanceApiRequest {
+                query: "AlphaRouter PrimaryCache".to_string(),
+                top_k: Some(5),
+                ..HippoConductanceApiRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(guest_resp["ok"], true);
+        let guest_hits = guest_resp["conductance"]["response"]["hits"]
+            .as_array()
+            .unwrap();
+        assert!(!guest_hits.is_empty());
+        assert!(guest_hits.iter().all(|h| h["namespace"] == "alpha"));
+        let guest_json = guest_resp.to_string();
+        assert!(!guest_json.contains("BetaLedger"));
+        assert!(!guest_json.contains("ArchivePipeline"));
+        assert!(!guest_json.contains("Beta Archive Decision"));
+        assert!(!hippo_path.exists());
+        assert!(!kg_path.exists());
+
+        let Json(foreign_probe) = post_graph_hippo_conductance(
+            State(state.clone()),
+            alpha_ro,
+            Json(HippoConductanceApiRequest {
+                query: "BetaLedger ArchivePipeline".to_string(),
+                ..HippoConductanceApiRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(foreign_probe["ok"], true);
+        let probe_hits = foreign_probe["conductance"]["response"]["hits"]
+            .as_array()
+            .unwrap();
+        assert!(probe_hits.iter().all(|h| h["namespace"] == "alpha"));
+        assert!(!foreign_probe["conductance"]["response"]["hits"]
+            .to_string()
+            .contains("isolated storage"));
+        assert!(!hippo_path.exists());
+        assert!(!kg_path.exists());
+
+        // Master conductance query returns 200 across namespaces.
+        let Json(master_resp) = post_graph_hippo_conductance(
+            State(state),
+            master,
+            Json(HippoConductanceApiRequest {
+                query: "Why does BetaLedger track ArchivePipeline?".to_string(),
+                mode: Some("hippo_v2".to_string()),
+                top_k: Some(5),
+                passage_node_weight: Some(0.25),
+                damping_alpha: Some(0.5),
+                ppr_iterations: Some(20),
+                intent: Some("causal".to_string()),
+                as_of: Some("2099-12-31".to_string()),
+                enable_typed_conductance: Some(true),
+                enable_pattern_separation: Some(true),
+                hub_inhibition_strength: Some(0.5),
+                max_passages_per_doc: Some(2),
+                ..HippoConductanceApiRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(master_resp["ok"], true);
+        assert_eq!(master_resp["conductance"]["detected_intent"], "causal");
+        assert!(master_resp["conductance"]["as_of"]
+            .as_str()
+            .unwrap()
+            .starts_with("2099-12-31"));
+        assert_eq!(
+            master_resp["conductance"]["pattern_separation"]["enabled"],
+            true
+        );
+        let master_hits = master_resp["conductance"]["response"]["hits"]
+            .as_array()
+            .unwrap();
         assert!(!master_hits.is_empty());
         assert!(master_hits.iter().any(|h| h["namespace"] == "beta"));
     }

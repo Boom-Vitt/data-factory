@@ -719,6 +719,30 @@ pub fn query_hippo_scoped(
     Ok(query_hippo_dual_graph(&scoped_graph, &clean_req))
 }
 
+/// Convenience facade for Phase 43 conductance + pattern-separation retrieval
+/// against an in-memory [`HippoDualGraph`].
+///
+/// Builds a default [`super::conductance_types::ConductanceQueryRequest`] with
+/// relation-typed conductance and Dentate-Gyrus Pattern Separation enabled and
+/// delegates to [`super::conductance::query_hippo_with_conductance`].
+pub fn query_hippo_v3_fast(
+    graph: &HippoDualGraph,
+    query: &str,
+    top_k: usize,
+) -> Result<super::conductance_types::ConductanceQueryResponse> {
+    let req = super::conductance_types::ConductanceQueryRequest {
+        base: HippoQueryRequest {
+            query: query.to_string(),
+            top_k,
+            ..HippoQueryRequest::default()
+        },
+        enable_typed_conductance: true,
+        pattern_separation: super::conductance_types::PatternSeparationConfig::default(),
+        ..super::conductance_types::ConductanceQueryRequest::default()
+    };
+    super::conductance::query_hippo_with_conductance(graph, &req)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1242,5 +1266,88 @@ mod tests {
         assert_eq!(full_resp.hits.len(), 2);
         assert!(!paths.graph.exists());
         assert!(!hippo_dual_graph_path(&paths).exists());
+    }
+
+    #[test]
+    fn query_hippo_v3_fast_executes_and_classifies_intent() {
+        use crate::graphrag::hippo::conductance_types::HippoQueryIntent;
+
+        let phrases = vec![
+            make_phrase(
+                "phrase:panyaforge",
+                "PanyaForge",
+                "panyaforge",
+                1.8,
+                vec!["passage:c-adr"],
+            ),
+            make_phrase(
+                "phrase:modernstore",
+                "ModernStore",
+                "modernstore",
+                2.0,
+                vec!["passage:c-adr"],
+            ),
+        ];
+        let passages = vec![make_passage(
+            "passage:c-adr",
+            "c-adr",
+            "doc-adr",
+            "Storage ADR",
+            "PanyaForge chose ModernStore for deterministic local persistence.",
+            vec![
+                "panyaforge",
+                "chose",
+                "modernstore",
+                "deterministic",
+                "local",
+                "persistence",
+            ],
+            vec!["phrase:panyaforge", "phrase:modernstore"],
+            false,
+        )];
+        let triples = vec![HippoTriple {
+            id: "triple:adr".to_string(),
+            subject_id: "phrase:panyaforge".to_string(),
+            subject: "PanyaForge".to_string(),
+            predicate: "CHOSE".to_string(),
+            object_id: "phrase:modernstore".to_string(),
+            object: "ModernStore".to_string(),
+            passage_id: "passage:c-adr".to_string(),
+            chunk_id: "c-adr".to_string(),
+            doc_id: "doc-adr".to_string(),
+            namespace: "default".to_string(),
+            confidence: 0.95,
+            relation_family: "decision".to_string(),
+            temporal_status: "active".to_string(),
+            valid_from: None,
+            valid_until: None,
+        }];
+        let containment_edges = vec![
+            HippoContainmentEdge {
+                phrase_id: "phrase:panyaforge".to_string(),
+                passage_id: "passage:c-adr".to_string(),
+                weight: 2.0,
+                mentions: 1,
+                in_title: false,
+            },
+            HippoContainmentEdge {
+                phrase_id: "phrase:modernstore".to_string(),
+                passage_id: "passage:c-adr".to_string(),
+                weight: 2.0,
+                mentions: 1,
+                in_title: false,
+            },
+        ];
+
+        let graph = assemble_graph(phrases, passages, triples, Vec::new(), containment_edges);
+        let resp =
+            query_hippo_v3_fast(&graph, "Why did PanyaForge make the ModernStore decision?", 5)
+                .unwrap();
+
+        assert_eq!(resp.detected_intent, HippoQueryIntent::Causal);
+        assert_eq!(resp.conductance_profile.intent, HippoQueryIntent::Causal);
+        assert!(resp.pattern_separation.enabled);
+        assert!(!resp.response.hits.is_empty());
+        assert_eq!(resp.response.hits[0].passage_id, "passage:c-adr");
     }
 }

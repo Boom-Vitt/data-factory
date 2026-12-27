@@ -1,16 +1,20 @@
 //! Bilingual (EN/TH) reasoning-trace formatting for Phase 42 Neuro-Hippocampal
-//! Dual-Graph retrieval (`HippoRAG v2 Faithful` & `PanyaForge Enhanced`).
+//! Dual-Graph retrieval (`HippoRAG v2 Faithful` & `PanyaForge Enhanced`) and
+//! Phase 43 Relation-Typed Bi-Temporal Conductance + Dentate-Gyrus Pattern Separation.
 //!
 //! Summarizes retrieval mode, PPR convergence diagnostics, Recognition Memory
-//! triple pruning, synonymy bridges crossed, and top winning passages, passing
+//! triple pruning, synonymy bridges crossed, top winning passages, detected
+//! intent, bi-temporal `as_of` filtering, and hub-inhibition telemetry, passing
 //! both traces through [`crate::redact::redact_secrets`] so no secrets leak.
 
+use super::conductance_types::ConductanceQueryResponse;
 use super::query_types::{HippoQueryResponse, HippoRetrievalMode};
 use crate::redact::redact_secrets;
 
 const MAX_TRACE_TRIPLES: usize = 3;
 const MAX_TRACE_SYNONYM_BRIDGES: usize = 4;
 const MAX_TRACE_PASSAGES: usize = 3;
+const MAX_TRACE_INHIBITED_HUBS: usize = 3;
 
 fn mode_display_name(mode: HippoRetrievalMode) -> &'static str {
     match mode {
@@ -141,9 +145,107 @@ pub fn format_hippo_trace(resp: &HippoQueryResponse) -> (String, String) {
     (safe_en, safe_th)
 }
 
+/// Builds concise, secret-redacted bilingual reasoning traces `(trace_en, trace_th)`
+/// extending [`format_hippo_trace`] with Phase 43 intent, bi-temporal `as_of`, and
+/// Dentate-Gyrus Pattern Separation telemetry.
+pub fn format_conductance_trace(resp: &ConductanceQueryResponse) -> (String, String) {
+    let (base_en, base_th) = format_hippo_trace(&resp.response);
+
+    let intent = resp.detected_intent.as_str();
+    let confidence_pct = if resp.intent_confidence.is_finite() {
+        resp.intent_confidence.clamp(0.0, 1.0) * 100.0
+    } else {
+        0.0
+    };
+    let cues: Vec<String> = resp
+        .intent_cues
+        .iter()
+        .map(|c| inline_text(c))
+        .filter(|c| !c.is_empty())
+        .collect();
+
+    let ps = &resp.pattern_separation;
+    let hub_count = ps.inhibited_hubs.len();
+    let top_hubs: Vec<String> = ps
+        .inhibited_hubs
+        .iter()
+        .take(MAX_TRACE_INHIBITED_HUBS)
+        .map(|h| format!("{} (×{:.2})", inline_text(&h.surface), h.conductance_factor))
+        .collect();
+
+    let mut en_lines = Vec::with_capacity(4);
+    en_lines.push(base_en);
+    if cues.is_empty() {
+        en_lines.push(format!("Intent: {intent} ({confidence_pct:.0}%)"));
+    } else {
+        en_lines.push(format!(
+            "Intent: {intent} ({confidence_pct:.0}%) | Cues: {}",
+            cues.join(", "),
+        ));
+    }
+    if let Some(as_of) = resp.as_of.as_deref() {
+        en_lines.push(format!(
+            "Bi-temporal as_of: {} | Filtered passages: {}",
+            inline_text(as_of),
+            ps.as_of_filtered_passages,
+        ));
+    }
+    if top_hubs.is_empty() {
+        en_lines.push(format!(
+            "Dentate-Gyrus Pattern Separation: {hub_count} hubs inhibited, {} duplicates orthogonalized, {} superseded edges attenuated",
+            ps.orthogonalized_duplicates, ps.superseded_edges_attenuated,
+        ));
+    } else {
+        en_lines.push(format!(
+            "Dentate-Gyrus Pattern Separation: {hub_count} hubs inhibited, {} duplicates orthogonalized, {} superseded edges attenuated | Top hubs: {}",
+            ps.orthogonalized_duplicates,
+            ps.superseded_edges_attenuated,
+            top_hubs.join(", "),
+        ));
+    }
+
+    let mut th_lines = Vec::with_capacity(4);
+    th_lines.push(base_th);
+    if cues.is_empty() {
+        th_lines.push(format!("เจตนาคำค้น: {intent} ({confidence_pct:.0}%)"));
+    } else {
+        th_lines.push(format!(
+            "เจตนาคำค้น: {intent} ({confidence_pct:.0}%) | สัญญาณ: {}",
+            cues.join(", "),
+        ));
+    }
+    if let Some(as_of) = resp.as_of.as_deref() {
+        th_lines.push(format!(
+            "จุดเวลากรอง (as_of): {} | คัดกรองย่อหน้าออก: {}",
+            inline_text(as_of),
+            ps.as_of_filtered_passages,
+        ));
+    }
+    if top_hubs.is_empty() {
+        th_lines.push(format!(
+            "การแยกแบบแผน Dentate-Gyrus: ยับยั้งโหนดศูนย์กลาง {hub_count}, ลดความซ้ำซ้อน {}, ลดน้ำหนักเส้นเชื่อมเก่า {}",
+            ps.orthogonalized_duplicates, ps.superseded_edges_attenuated,
+        ));
+    } else {
+        th_lines.push(format!(
+            "การแยกแบบแผน Dentate-Gyrus: ยับยั้งโหนดศูนย์กลาง {hub_count}, ลดความซ้ำซ้อน {}, ลดน้ำหนักเส้นเชื่อมเก่า {} | โหนดศูนย์กลางเด่น: {}",
+            ps.orthogonalized_duplicates,
+            ps.superseded_edges_attenuated,
+            top_hubs.join(", "),
+        ));
+    }
+
+    let (safe_en, _) = redact_secrets(&en_lines.join("\n"));
+    let (safe_th, _) = redact_secrets(&th_lines.join("\n"));
+    (safe_en, safe_th)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::conductance_types::{
+        ConductanceProfile, HippoQueryIntent, InhibitedHubPhrase, PatternSeparationReport,
+    };
     use super::super::query_types::{
         HippoRetrievalHit, HippoSynonymBridge, RecognitionResult, ScoredHippoTriple,
     };
@@ -311,5 +413,93 @@ mod tests {
             assert!(!trace.contains(gh_token));
             assert!(trace.contains("[REDACTED]"));
         }
+    }
+
+    #[test]
+    fn test_format_conductance_trace_bilingual_bitemporal_and_redaction() {
+        let secret = concat!("sk-", "proj-conductance9876543210abcdef");
+
+        let resp = ConductanceQueryResponse {
+            response: HippoQueryResponse {
+                mode: HippoRetrievalMode::PanyaForgeEnhanced,
+                hits: vec![sample_hit(1, "Migration ADR", 0.891, false)],
+                ppr_iterations: 8,
+                ppr_entropy: 1.125,
+                phrase_seed_count: 2,
+                passage_seed_count: 1,
+                ..HippoQueryResponse::default()
+            },
+            detected_intent: HippoQueryIntent::Temporal,
+            intent_confidence: 0.92,
+            intent_cues: vec!["as_of".to_string(), format!("cue:{secret}")],
+            conductance_profile: ConductanceProfile::for_intent(HippoQueryIntent::Temporal),
+            pattern_separation: PatternSeparationReport {
+                enabled: true,
+                hub_threshold_degree: 8,
+                inhibited_hubs: vec![
+                    InhibitedHubPhrase {
+                        phrase_id: "phrase:system".to_string(),
+                        surface: "system".to_string(),
+                        degree: 24,
+                        conductance_factor: 0.35,
+                    },
+                    InhibitedHubPhrase {
+                        phrase_id: "phrase:service".to_string(),
+                        surface: "service".to_string(),
+                        degree: 18,
+                        conductance_factor: 0.48,
+                    },
+                    InhibitedHubPhrase {
+                        phrase_id: "phrase:secret".to_string(),
+                        surface: format!("hub {secret}"),
+                        degree: 14,
+                        conductance_factor: 0.62,
+                    },
+                    InhibitedHubPhrase {
+                        phrase_id: "phrase:overflow".to_string(),
+                        surface: "overflow_hub".to_string(),
+                        degree: 10,
+                        conductance_factor: 0.75,
+                    },
+                ],
+                orthogonalized_duplicates: 2,
+                superseded_edges_attenuated: 5,
+                as_of_filtered_passages: 3,
+            },
+            as_of: Some("2026-06-01".to_string()),
+        };
+
+        let (en, th) = format_conductance_trace(&resp);
+
+        assert!(en.contains("Mode: PanyaForge Enhanced"));
+        assert!(en.contains("Intent: temporal (92%) | Cues: as_of,"));
+        assert!(en.contains("Bi-temporal as_of: 2026-06-01 | Filtered passages: 3"));
+        assert!(en.contains(
+            "Dentate-Gyrus Pattern Separation: 4 hubs inhibited, 2 duplicates orthogonalized, 5 superseded edges attenuated"
+        ));
+        assert!(en.contains("system (×0.35), service (×0.48), hub [REDACTED] (×0.62)"));
+        assert!(!en.contains("overflow_hub"));
+
+        assert!(th.contains("โหมด: PanyaForge Enhanced"));
+        assert!(th.contains("เจตนาคำค้น: temporal (92%) | สัญญาณ: as_of,"));
+        assert!(th.contains("จุดเวลากรอง (as_of): 2026-06-01 | คัดกรองย่อหน้าออก: 3"));
+        assert!(th.contains(
+            "การแยกแบบแผน Dentate-Gyrus: ยับยั้งโหนดศูนย์กลาง 4, ลดความซ้ำซ้อน 2, ลดน้ำหนักเส้นเชื่อมเก่า 5"
+        ));
+        assert!(th.contains("system (×0.35), service (×0.48), hub [REDACTED] (×0.62)"));
+        assert!(!th.contains("overflow_hub"));
+
+        for trace in [&en, &th] {
+            assert!(!trace.contains(secret));
+            assert!(trace.contains("[REDACTED]"));
+        }
+
+        let no_as_of = ConductanceQueryResponse {
+            as_of: None,
+            ..resp
+        };
+        let (en_no, th_no) = format_conductance_trace(&no_as_of);
+        assert!(!en_no.contains("Bi-temporal as_of:"));
+        assert!(!th_no.contains("จุดเวลากรอง (as_of):"));
     }
 }

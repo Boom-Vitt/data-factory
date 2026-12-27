@@ -16,7 +16,8 @@ use crate::brain::types::{
 use crate::config::{atomic_write, truncate_chars, StorePaths};
 use crate::graphrag::extractor::extract_query_entities;
 use crate::graphrag::hippo::{
-    query_hippo_scoped, HippoQueryRequest, HippoRetrievalHit, HippoRetrievalMode,
+    query_hippo_conductance_scoped, query_hippo_scoped, ConductanceQueryRequest,
+    HippoQueryRequest, HippoRetrievalHit, HippoRetrievalMode,
 };
 use crate::graphrag::search::query_graph_scoped;
 use crate::graphrag::{load_or_build_graph_read_only, query_graphrag};
@@ -495,17 +496,16 @@ fn hippo_hits_to_evidence(
     }
 }
 
-/// Evaluates `cases` using the Neuro-Hippocampal Dual-Graph retrieval engine
-/// (`HippoRetrievalMode::HippoV2Faithful` or `HippoRetrievalMode::PanyaForgeEnhanced`)
-/// under strict fail-closed scope narrowing without writing evaluation artifacts
-/// to disk.
-pub fn evaluate_hippo_mode_scoped(
+fn evaluate_hippo_cases_with<F>(
     paths: &StorePaths,
     cases: &[RagEvalCase],
-    mode: HippoRetrievalMode,
     top_k: usize,
     allowed_scopes: Option<&[String]>,
-) -> Result<RagEvalReport> {
+    mut fetch_hits: F,
+) -> Result<RagEvalReport>
+where
+    F: FnMut(&str, usize) -> Result<Vec<HippoRetrievalHit>>,
+{
     let effective_k = sanitize_top_k(top_k);
     let fail_closed = allowed_scopes
         .is_some_and(|scopes| scopes.iter().all(|scope| scope.trim().is_empty()));
@@ -537,16 +537,8 @@ pub fn evaluate_hippo_mode_scoped(
                 synthesis_text: None,
             }
         } else {
-            let req = HippoQueryRequest {
-                query: case.query.clone(),
-                mode,
-                top_k: effective_k,
-                ..Default::default()
-            };
-            let resp = query_hippo_scoped(paths, &req, allowed_scopes).with_context(|| {
-                format!("Hippo dual-graph query failed for mode {}", mode.as_str())
-            })?;
-            hippo_hits_to_evidence(&resp.hits, &chunk_by_id, allowed_scopes, effective_k)
+            let hits = fetch_hits(&case.query, effective_k)?;
+            hippo_hits_to_evidence(&hits, &chunk_by_id, allowed_scopes, effective_k)
         };
 
         let query_entities = extract_query_entities(&case.query);
@@ -565,11 +557,60 @@ pub fn evaluate_hippo_mode_scoped(
     ))
 }
 
+/// Evaluates `cases` using the Neuro-Hippocampal Dual-Graph retrieval engine
+/// (`HippoRetrievalMode::HippoV2Faithful` or `HippoRetrievalMode::PanyaForgeEnhanced`)
+/// under strict fail-closed scope narrowing without writing evaluation artifacts
+/// to disk.
+pub fn evaluate_hippo_mode_scoped(
+    paths: &StorePaths,
+    cases: &[RagEvalCase],
+    mode: HippoRetrievalMode,
+    top_k: usize,
+    allowed_scopes: Option<&[String]>,
+) -> Result<RagEvalReport> {
+    evaluate_hippo_cases_with(paths, cases, top_k, allowed_scopes, |query, effective_k| {
+        let req = HippoQueryRequest {
+            query: query.to_string(),
+            mode,
+            top_k: effective_k,
+            ..Default::default()
+        };
+        let resp = query_hippo_scoped(paths, &req, allowed_scopes)
+            .with_context(|| format!("Hippo dual-graph query failed for mode {}", mode.as_str()))?;
+        Ok(resp.hits)
+    })
+}
+
+/// Evaluates `cases` using Phase 43 Relation-Typed Bi-Temporal Conductance +
+/// Pattern Separation retrieval under strict fail-closed scope narrowing
+/// without writing graph or evaluation artifacts to disk.
+pub fn evaluate_hippo_conductance_mode_scoped(
+    paths: &StorePaths,
+    cases: &[RagEvalCase],
+    top_k: usize,
+    allowed_scopes: Option<&[String]>,
+) -> Result<RagEvalReport> {
+    evaluate_hippo_cases_with(paths, cases, top_k, allowed_scopes, |query, effective_k| {
+        let req = ConductanceQueryRequest {
+            base: HippoQueryRequest {
+                query: query.to_string(),
+                top_k: effective_k,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let cresp = query_hippo_conductance_scoped(paths, &req, allowed_scopes)
+            .context("Hippo conductance query failed")?;
+        Ok(cresp.response.hits)
+    })
+}
+
 /// Dispatches single-mode scoped RAG evaluation by mode name string,
 /// supporting the 6 standard [`RetrievalMode`] variants (`bm25`, `vector`,
 /// `hybrid`, `graph_local`, `graph_global`, `graph_hybrid`),
-/// `agentic_maxsim`, and Phase 42 Neuro-Hippocampal dual-graph modes
-/// (`hippo_v2`, `hippo_enhanced`).
+/// `agentic_maxsim`, Phase 42 Neuro-Hippocampal dual-graph modes
+/// (`hippo_v2`, `hippo_enhanced`), and Phase 43 relation-typed conductance
+/// (`hippo_conductance`).
 pub fn evaluate_mode_by_name_scoped(
     paths: &StorePaths,
     cases: &[RagEvalCase],
@@ -630,6 +671,9 @@ pub fn evaluate_mode_by_name_scoped(
             top_k,
             allowed_scopes,
         ),
+        "hippo_conductance" | "conductance" => {
+            evaluate_hippo_conductance_mode_scoped(paths, cases, top_k, allowed_scopes)
+        }
         other => anyhow::bail!("unsupported evaluation retrieval mode: {other}"),
     }
 }
@@ -4694,7 +4738,7 @@ mod tests {
         let hippo_graph_path = crate::graphrag::hippo::hippo_dual_graph_path(&paths);
         assert!(!hippo_graph_path.exists());
 
-        for mode_name in ["hippo_v2", "hippo_enhanced"] {
+        for mode_name in ["hippo_v2", "hippo_enhanced", "hippo_conductance"] {
             let scoped = evaluate_mode_by_name_scoped(
                 &paths,
                 &cases,

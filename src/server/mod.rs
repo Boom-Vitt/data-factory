@@ -175,6 +175,7 @@ const READ_ONLY_POST_PATHS: &[&str] = &[
     "/api/graph/time-travel",
     "/api/graph/explain-why",
     "/api/graph/hippo/query",
+    "/api/graph/hippo/conductance",
     "/api/code/impact/blast-radius",
     "/api/code/impact/hotspots",
     "/api/code/impact/recommend-tests",
@@ -518,6 +519,8 @@ async fn capabilities_handler() -> Json<serde_json::Value> {
             "claim_level_citation_verifier": true,
             "workflow_miner_and_gap_detector": true,
             "hippo_dual_graph": true,
+            "hippo_typed_conductance": true,
+            "hippo_pattern_separation": true,
         },
     }))
 }
@@ -903,6 +906,8 @@ mod tests {
         assert_eq!(body["governance"]["claim_level_citation_verifier"], true);
         assert_eq!(body["governance"]["workflow_miner_and_gap_detector"], true);
         assert_eq!(body["governance"]["hippo_dual_graph"], true);
+        assert_eq!(body["governance"]["hippo_typed_conductance"], true);
+        assert_eq!(body["governance"]["hippo_pattern_separation"], true);
 
         server.abort();
     }
@@ -929,6 +934,7 @@ mod tests {
             .route("/api/graph/time-travel", post(echo_auth_handler))
             .route("/api/graph/explain-why", post(echo_auth_handler))
             .route("/api/graph/hippo/query", post(echo_auth_handler))
+            .route("/api/graph/hippo/conductance", post(echo_auth_handler))
             .route("/api/code/impact/blast-radius", post(echo_auth_handler))
             .route("/api/code/impact/hotspots", post(echo_auth_handler))
             .route("/api/code/impact/recommend-tests", post(echo_auth_handler))
@@ -1128,6 +1134,7 @@ mod tests {
             "/api/graph/time-travel",
             "/api/graph/explain-why",
             "/api/graph/hippo/query",
+            "/api/graph/hippo/conductance",
             "/api/code/impact/blast-radius",
         ] {
             let resp = client
@@ -2330,6 +2337,7 @@ mod tests {
             (Method::GET, "/api/hf/embeddings-catalog"),
             (Method::GET, "/api/graph/hippo/stats"),
             (Method::POST, "/api/graph/hippo/query"),
+            (Method::POST, "/api/graph/hippo/conductance"),
             (Method::POST, "/api/code/impact/blast-radius"),
             (Method::POST, "/api/code/impact/hotspots"),
             (Method::POST, "/api/code/impact/recommend-tests"),

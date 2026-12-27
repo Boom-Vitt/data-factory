@@ -2348,6 +2348,65 @@ fn round4(v: f64) -> f64 {
     (v * 10_000.0).round() / 10_000.0
 }
 
+const SUPERSEDED_CITATION_QUALIFIERS: &[&str] = &[
+    "deprecated",
+    "superseded",
+    "legacy",
+    "formerly",
+    "previously",
+    "migrated from",
+    "เดิม",
+    "เลิกใช้",
+    "ถูกแทนที่",
+    "ก่อนหน้า",
+];
+
+/// Flags inline `[n]` citations in `answer` (`1 <= n <= hits.len()`) that
+/// reference a superseded [`crate::graphrag::hippo::HippoRetrievalHit`] when
+/// `answer` lacks a deprecation or historical qualifier.
+///
+/// Returned warnings name `[n]` and `hits[n - 1].doc_title`, are redacted via
+/// [`crate::redact::redact_secrets`], and are deduplicated and sorted.
+pub fn flag_superseded_hippo_citations(
+    answer: &str,
+    hits: &[crate::graphrag::hippo::HippoRetrievalHit],
+) -> Vec<String> {
+    if hits.is_empty() || answer.trim().is_empty() {
+        return Vec::new();
+    }
+
+    let normalized_answer = strip_zero_width_and_bidi(answer).to_ascii_lowercase();
+    if SUPERSEDED_CITATION_QUALIFIERS
+        .iter()
+        .any(|q| contains_at_word_boundary(&normalized_answer, q))
+    {
+        return Vec::new();
+    }
+
+    let mut warnings = BTreeSet::new();
+    for cited in extract_inline_citations(answer) {
+        if cited == 0 || cited > hits.len() {
+            continue;
+        }
+        let hit = &hits[cited - 1];
+        if !hit.is_superseded {
+            continue;
+        }
+        let title = hit.doc_title.trim();
+        let display_title = if title.is_empty() {
+            "(untitled)"
+        } else {
+            title
+        };
+        let warning = redact_text(&format!(
+            "Citation [{cited}] references superseded document \"{display_title}\" without a deprecation or historical qualifier."
+        ));
+        warnings.insert(warning);
+    }
+
+    warnings.into_iter().collect()
+}
+
 // ============================================================================
 // Unit Tests
 // ============================================================================
@@ -3272,5 +3331,56 @@ Hyperion telemetry gateway 7474 runs quantum_flux_74 with daily snapshots [{beyo
                 .iter()
                 .any(|s| s == "9999"));
         }
+    }
+
+    #[test]
+    fn test_phase43_flag_superseded_hippo_citations() {
+        let make_hit = |rank: usize, doc_title: &str, is_superseded: bool| {
+            crate::graphrag::hippo::HippoRetrievalHit {
+                rank,
+                passage_id: format!("p-{rank}"),
+                chunk_id: format!("c-{rank}"),
+                doc_id: format!("d-{rank}"),
+                doc_title: doc_title.to_string(),
+                namespace: "default".to_string(),
+                preview: "preview".to_string(),
+                score: 1.0,
+                ppr_score: 0.5,
+                direct_passage_score: 0.3,
+                phrase_bridge_score: 0.2,
+                is_superseded,
+                matched_triples: Vec::new(),
+                matched_phrases: Vec::new(),
+            }
+        };
+
+        let hits = vec![
+            make_hit(1, "Auth Architecture v2", false),
+            make_hit(2, "Auth Architecture v1", true),
+            make_hit(3, "Session Store Spec v1", true),
+        ];
+
+        let flagged = flag_superseded_hippo_citations(
+            "Use token cookies [3], rotate keys [2], and enforce TLS [1] [2] [9].",
+            &hits,
+        );
+        assert_eq!(flagged.len(), 2);
+        assert!(flagged[0].contains("[2]") && flagged[0].contains("Auth Architecture v1"));
+        assert!(flagged[1].contains("[3]") && flagged[1].contains("Session Store Spec v1"));
+        assert!(flagged[0] < flagged[1]);
+
+        assert!(flag_superseded_hippo_citations(
+            "This flow is deprecated and migrated from Auth v1 [2].",
+            &hits,
+        )
+        .is_empty());
+        assert!(flag_superseded_hippo_citations(
+            "ระบบเดิมเคยใช้แนวทางใน [2] ก่อนหน้านี้",
+            &hits,
+        )
+        .is_empty());
+        assert!(
+            flag_superseded_hippo_citations("Production enforces Auth v2 [1].", &hits).is_empty()
+        );
     }
 }
