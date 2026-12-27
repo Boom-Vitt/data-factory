@@ -23,7 +23,7 @@ use crate::graphrag::hippo::{
 use crate::graphrag::search::query_graph_scoped;
 use crate::graphrag::{load_or_build_graph_read_only, query_graphrag};
 use crate::rag::bm25::Bm25Index;
-use crate::rag::{query_rag, query_rag_agentic_scoped, AgenticRagRequest};
+use crate::rag::{query_rag, query_rag_agentic_scoped, AgenticRagRequest, Wave2PprRequest};
 use crate::rag::retriever::{chunk_allowed_in_scopes, retrieve_scoped};
 use crate::rag::tokenizer::tokenize;
 use crate::rag::vector::VectorIndex;
@@ -636,14 +636,42 @@ pub fn evaluate_hippo_multires_mode_scoped(
     })
 }
 
+/// Evaluates `cases` using Phase 46 Evidence-Sufficiency Wave-2 Inhibitory
+/// Re-Seeded PPR retrieval under strict fail-closed scope narrowing without
+/// writing graph or evaluation artifacts to disk.
+pub fn evaluate_hippo_wave2_mode_scoped(
+    paths: &StorePaths,
+    cases: &[RagEvalCase],
+    top_k: usize,
+    allowed_scopes: Option<&[String]>,
+) -> Result<RagEvalReport> {
+    evaluate_hippo_cases_with(paths, cases, top_k, allowed_scopes, |query, effective_k| {
+        let w2_req = Wave2PprRequest {
+            conductance: ConductanceQueryRequest {
+                base: HippoQueryRequest {
+                    query: query.to_string(),
+                    top_k: effective_k,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let resp = crate::rag::query_wave2_hippo_scoped(paths, &w2_req, allowed_scopes)
+            .context("Hippo Wave-2 inhibitory PPR query failed")?;
+        Ok(resp.hits)
+    })
+}
+
 /// Dispatches single-mode scoped RAG evaluation by mode name string,
 /// supporting the 6 standard [`RetrievalMode`] variants (`bm25`, `vector`,
 /// `hybrid`, `graph_local`, `graph_global`, `graph_hybrid`),
 /// `agentic_maxsim`, Phase 42 Neuro-Hippocampal dual-graph modes
 /// (`hippo_v2`, `hippo_enhanced`), Phase 43 relation-typed conductance
 /// (`hippo_conductance`), Phase 44 multi-resolution community supernodes and
-/// CA3 pattern completion (`hippo_multires`), and Phase 45 Hebbian
-/// synaptic plasticity (`hippo_plasticity`).
+/// CA3 pattern completion (`hippo_multires`), Phase 45 Hebbian synaptic
+/// plasticity (`hippo_plasticity`), and Phase 46 Evidence-Sufficiency Wave-2
+/// inhibitory PPR (`hippo_wave2`).
 pub fn evaluate_mode_by_name_scoped(
     paths: &StorePaths,
     cases: &[RagEvalCase],
@@ -709,6 +737,9 @@ pub fn evaluate_mode_by_name_scoped(
         }
         "hippo_multires" | "multires" | "hippo_plasticity" | "plasticity" => {
             evaluate_hippo_multires_mode_scoped(paths, cases, top_k, allowed_scopes)
+        }
+        "hippo_wave2" | "wave2" => {
+            evaluate_hippo_wave2_mode_scoped(paths, cases, top_k, allowed_scopes)
         }
         other => anyhow::bail!("unsupported evaluation retrieval mode: {other}"),
     }
@@ -4781,6 +4812,7 @@ mod tests {
             "hippo_conductance",
             "hippo_multires",
             "hippo_plasticity",
+            "hippo_wave2",
         ] {
             let scoped = evaluate_mode_by_name_scoped(
                 &paths,

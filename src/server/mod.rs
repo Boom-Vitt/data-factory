@@ -171,12 +171,14 @@ const READ_ONLY_POST_PATHS: &[&str] = &[
     "/api/rag/rerank",
     "/api/rag/raptor/query",
     "/api/rag/verify-answer",
+    "/api/rag/prospective",
     "/api/graph/query",
     "/api/graph/time-travel",
     "/api/graph/explain-why",
     "/api/graph/hippo/query",
     "/api/graph/hippo/conductance",
     "/api/graph/hippo/predict-links",
+    "/api/graph/hippo/wave2",
     "/api/code/impact/blast-radius",
     "/api/code/impact/hotspots",
     "/api/code/impact/recommend-tests",
@@ -527,6 +529,8 @@ async fn capabilities_handler() -> Json<serde_json::Value> {
             "hippo_pattern_completion": true,
             "hippo_multiresolution_supernodes": true,
             "hippo_synaptic_plasticity": true,
+            "hippo_wave2_sufficiency": true,
+            "prospective_prefetch": true,
         },
     }))
 }
@@ -920,6 +924,8 @@ mod tests {
             true
         );
         assert_eq!(body["governance"]["hippo_synaptic_plasticity"], true);
+        assert_eq!(body["governance"]["hippo_wave2_sufficiency"], true);
+        assert_eq!(body["governance"]["prospective_prefetch"], true);
 
         server.abort();
     }
@@ -943,11 +949,13 @@ mod tests {
             .route("/api/rag/raptor/query", post(echo_auth_handler))
             .route("/api/rag/raptor/build", post(echo_auth_handler))
             .route("/api/rag/verify-answer", post(echo_auth_handler))
+            .route("/api/rag/prospective", post(echo_auth_handler))
             .route("/api/graph/time-travel", post(echo_auth_handler))
             .route("/api/graph/explain-why", post(echo_auth_handler))
             .route("/api/graph/hippo/query", post(echo_auth_handler))
             .route("/api/graph/hippo/conductance", post(echo_auth_handler))
             .route("/api/graph/hippo/predict-links", post(echo_auth_handler))
+            .route("/api/graph/hippo/wave2", post(echo_auth_handler))
             .route("/api/graph/hippo/supernodes", get(echo_auth_handler))
             .route("/api/graph/hippo/plasticity", get(echo_auth_handler))
             .route("/api/graph/hippo/plasticity/train", post(echo_auth_handler))
@@ -1148,11 +1156,13 @@ mod tests {
             "/api/rag/agentic",
             "/api/rag/rerank",
             "/api/rag/raptor/query",
+            "/api/rag/prospective",
             "/api/graph/time-travel",
             "/api/graph/explain-why",
             "/api/graph/hippo/query",
             "/api/graph/hippo/conductance",
             "/api/graph/hippo/predict-links",
+            "/api/graph/hippo/wave2",
             "/api/code/impact/blast-radius",
         ] {
             let resp = client
@@ -2392,9 +2402,11 @@ mod tests {
             (Method::GET, "/api/graph/hippo/stats"),
             (Method::GET, "/api/graph/hippo/supernodes"),
             (Method::GET, "/api/graph/hippo/plasticity"),
+            (Method::POST, "/api/rag/prospective"),
             (Method::POST, "/api/graph/hippo/query"),
             (Method::POST, "/api/graph/hippo/conductance"),
             (Method::POST, "/api/graph/hippo/predict-links"),
+            (Method::POST, "/api/graph/hippo/wave2"),
             (Method::POST, "/api/code/impact/blast-radius"),
             (Method::POST, "/api/code/impact/hotspots"),
             (Method::POST, "/api/code/impact/recommend-tests"),

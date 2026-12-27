@@ -1872,6 +1872,12 @@ fn doctor_beyond_paper_json(paths: &StorePaths) -> serde_json::Value {
             )
         });
 
+    let synaptic_weights_persisted = panyaforge::graphrag::synaptic_weights_path(paths).is_file();
+    let synaptic_tracked_edges = panyaforge::graphrag::load_synaptic_store(paths)
+        .ok()
+        .flatten()
+        .map_or(0, |s| s.edges.len());
+
     json!({
         "edition": brand::BEYOND_PAPER_EDITION,
         "code_impact_files": code_files,
@@ -1889,6 +1895,10 @@ fn doctor_beyond_paper_json(paths: &StorePaths) -> serde_json::Value {
         "hippo_passages": hippo_passages,
         "hippo_triples": hippo_triples,
         "hippo_synonym_edges": hippo_synonym_edges,
+        "synaptic_weights_persisted": synaptic_weights_persisted,
+        "synaptic_tracked_edges": synaptic_tracked_edges,
+        "wave2_sufficiency_ready": true,
+        "prospective_prefetch_ready": true,
     })
 }
 
@@ -2596,9 +2606,21 @@ mod tests {
         assert_eq!(bp_empty["hippo_passages"], json!(0));
         assert_eq!(bp_empty["hippo_triples"], json!(0));
         assert_eq!(bp_empty["hippo_synonym_edges"], json!(0));
+        assert_eq!(bp_empty["synaptic_weights_persisted"], json!(false));
+        assert_eq!(bp_empty["synaptic_tracked_edges"], json!(0));
+        assert_eq!(bp_empty["wave2_sufficiency_ready"], json!(true));
+        assert_eq!(bp_empty["prospective_prefetch_ready"], json!(true));
         assert!(
             !panyaforge::graphrag::hippo_dual_graph_path(&paths).exists(),
             "doctor_beyond_paper_json must remain read-only and not persist hippo_dual_graph.json"
+        );
+        assert!(
+            !panyaforge::graphrag::synaptic_weights_path(&paths).exists(),
+            "doctor_beyond_paper_json must remain read-only and not persist synaptic_weights.json"
+        );
+        assert!(
+            !paths.graph.exists(),
+            "doctor_beyond_paper_json must not create graph directory on an empty store"
         );
 
         let graph = panyaforge::graphrag::HippoDualGraph::default();
@@ -2611,5 +2633,38 @@ mod tests {
         assert_eq!(bp_built["hippo_passages"], json!(0));
         assert_eq!(bp_built["hippo_triples"], json!(0));
         assert_eq!(bp_built["hippo_synonym_edges"], json!(0));
+        assert_eq!(bp_built["synaptic_weights_persisted"], json!(false));
+        assert_eq!(bp_built["synaptic_tracked_edges"], json!(0));
+        assert_eq!(bp_built["wave2_sufficiency_ready"], json!(true));
+        assert_eq!(bp_built["prospective_prefetch_ready"], json!(true));
+        assert!(
+            !panyaforge::graphrag::synaptic_weights_path(&paths).exists(),
+            "doctor_beyond_paper_json must not persist synaptic_weights.json after graph build"
+        );
+
+        let mut synaptic_store = panyaforge::graphrag::SynapticWeightStore::default();
+        let edge_key = "default|passage:a|passage:b".to_string();
+        synaptic_store.edges.insert(
+            edge_key.clone(),
+            panyaforge::graphrag::SynapticEdgeRecord {
+                edge_key,
+                node_a: "passage:a".to_string(),
+                node_b: "passage:b".to_string(),
+                namespace: "default".to_string(),
+                multiplier: 1.25,
+                ltp_count: 1,
+                ltd_count: 0,
+                last_updated: "2026-12-27T00:00:00Z".to_string(),
+                last_reason: "doctor_test".to_string(),
+            },
+        );
+        panyaforge::graphrag::save_synaptic_store(&paths, &synaptic_store)
+            .expect("save_synaptic_store should succeed");
+
+        let bp_synaptic = doctor_beyond_paper_json(&paths);
+        assert_eq!(bp_synaptic["synaptic_weights_persisted"], json!(true));
+        assert_eq!(bp_synaptic["synaptic_tracked_edges"], json!(1));
+        assert_eq!(bp_synaptic["wave2_sufficiency_ready"], json!(true));
+        assert_eq!(bp_synaptic["prospective_prefetch_ready"], json!(true));
     }
 }

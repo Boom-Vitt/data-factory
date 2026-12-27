@@ -222,6 +222,8 @@ where
         .route("/api/rag/rerank", post(post_rag_rerank))
         .route("/api/rag/raptor/build", post(post_raptor_build))
         .route("/api/rag/raptor/query", post(post_raptor_query))
+        // Phase 46: Prospective Anticipatory Next-Hop Context Prefetch
+        .route("/api/rag/prospective", post(post_rag_prospective))
         // Knowledge Graph & GraphRAG
         .route("/api/graph/build", post(post_graph_build))
         .route("/api/graph/patch", post(post_graph_patch))
@@ -252,6 +254,7 @@ where
             "/api/graph/hippo/plasticity/reset",
             post(post_graph_hippo_plasticity_reset),
         )
+        .route("/api/graph/hippo/wave2", post(post_graph_hippo_wave2))
         .route("/api/graph/snapshot", get(get_graph_snapshot))
         .route("/api/graph/query", post(post_graph_query))
         .route("/api/graph/search", get(get_graph_search))
@@ -2803,6 +2806,63 @@ async fn post_graph_hippo_plasticity_reset(
     Ok(Json(json!({
         "ok": true,
         "summary": summary,
+    })))
+}
+
+async fn post_graph_hippo_wave2(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Json(raw_req): Json<crate::rag::Wave2PprRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let req = raw_req
+        .sanitized()
+        .map_err(|err| ApiError::bad_request(sanitize_error_message(&format!("{err:#}"))))?;
+    if req
+        .conductance
+        .base
+        .query
+        .chars()
+        .any(|c| c == '\0' || (c.is_control() && !matches!(c, '\n' | '\r' | '\t')))
+    {
+        return Err(ApiError::bad_request(
+            "wave2 query must not contain NUL or control characters",
+        ));
+    }
+    require_guest_scope_access(auth.as_ref(), req.conductance.base.namespace.as_deref())?;
+
+    let resp = run_blocking(move || {
+        crate::rag::query_wave2_hippo_scoped(&paths, &req, allowed_scopes.as_deref())
+            .map_err(classify_hippo_query_error)
+    })
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "wave2": resp,
+    })))
+}
+
+async fn post_rag_prospective(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Json(raw_req): Json<crate::rag::ProspectiveContextRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let req = raw_req
+        .sanitized()
+        .map_err(|err| ApiError::bad_request(sanitize_error_message(&format!("{err:#}"))))?;
+    require_guest_scope_access(auth.as_ref(), req.namespace.as_deref())?;
+
+    let resp = run_blocking(move || {
+        crate::rag::predict_next_context_scoped(&paths, &req, allowed_scopes.as_deref())
+            .map_err(classify_hippo_query_error)
+    })
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "prospective": resp,
     })))
 }
 
@@ -13272,5 +13332,318 @@ mod tests {
         assert_eq!(after_full_reset["ok"], true);
         assert_eq!(after_full_reset["plasticity"]["total_tracked_edges"], 0);
         assert_eq!(after_full_reset["plasticity"]["potentiated_edges"], 0);
+    }
+
+    #[tokio::test]
+    async fn test_phase46_wave2_and_prospective_routes_auth_scoping_and_zero_disk_write() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths.clone());
+
+        let master = Some(Extension(AuthContext::Master));
+        let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+        let empty_guest = guest_auth(&[], TokenPermission::ReadOnly);
+
+        for (title, content, ns) in [
+            (
+                "Alpha Gateway Design",
+                "AlphaGateway routes traffic through SharedRouter using AlphaCache for low latency.",
+                "alpha",
+            ),
+            (
+                "Alpha Failover Plan",
+                "AlphaFailover relies on SharedRouter and AlphaCache during regional outages.",
+                "alpha",
+            ),
+            (
+                "Beta Archive Ledger",
+                "BetaLedger records checkpoints in BetaArchive via BetaPipeline.",
+                "beta",
+            ),
+            (
+                "Beta Audit Pipeline",
+                "BetaAudit inspects BetaArchive through BetaPipeline daily.",
+                "beta",
+            ),
+        ] {
+            let _ = post_remember(
+                State(state.clone()),
+                master.clone(),
+                Json(RememberRequest {
+                    title: Some(title.to_string()),
+                    content: content.to_string(),
+                    namespace: Some(ns.to_string()),
+                    ..RememberRequest::default()
+                }),
+            )
+            .await
+            .unwrap();
+        }
+
+        let hippo_path = crate::graphrag::hippo::hippo_dual_graph_path(&paths);
+        let kg_path = crate::graphrag::graph::graph_file_path(&paths);
+        let weights_path = crate::graphrag::hippo::synaptic_weights_path(&paths);
+        let bm25_path = crate::rag::bm25::bm25_index_path(&paths);
+        let vector_path = crate::rag::vector::vector_index_path(&paths);
+        let rag_stats_path = crate::rag::rag_stats_path(&paths);
+        let assert_zero_disk_writes = || {
+            assert!(!hippo_path.exists());
+            assert!(!kg_path.exists());
+            assert!(!weights_path.exists());
+            assert!(!bm25_path.exists());
+            assert!(!vector_path.exists());
+            assert!(!rag_stats_path.exists());
+            assert!(!paths.profile_json.exists());
+        };
+        assert_zero_disk_writes();
+
+        // Invalid control-char query returns 400 Bad Request on both routes with zero disk writes.
+        assert_eq!(
+            post_graph_hippo_wave2(
+                State(state.clone()),
+                master.clone(),
+                Json(crate::rag::Wave2PprRequest {
+                    conductance: crate::graphrag::hippo::ConductanceQueryRequest {
+                        base: crate::graphrag::hippo::HippoQueryRequest {
+                            query: "Alpha\x07Gateway".to_string(),
+                            ..crate::graphrag::hippo::HippoQueryRequest::default()
+                        },
+                        ..crate::graphrag::hippo::ConductanceQueryRequest::default()
+                    },
+                    ..crate::rag::Wave2PprRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            post_rag_prospective(
+                State(state.clone()),
+                master.clone(),
+                Json(crate::rag::ProspectiveContextRequest {
+                    query: "Alpha\x07Gateway".to_string(),
+                    ..crate::rag::ProspectiveContextRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::BAD_REQUEST
+        );
+
+        // Empty-scope guest and out-of-scope namespace return 403 Forbidden on both routes.
+        assert_eq!(
+            post_graph_hippo_wave2(
+                State(state.clone()),
+                empty_guest.clone(),
+                Json(crate::rag::Wave2PprRequest {
+                    conductance: crate::graphrag::hippo::ConductanceQueryRequest {
+                        base: crate::graphrag::hippo::HippoQueryRequest {
+                            query: "AlphaGateway".to_string(),
+                            ..crate::graphrag::hippo::HippoQueryRequest::default()
+                        },
+                        ..crate::graphrag::hippo::ConductanceQueryRequest::default()
+                    },
+                    ..crate::rag::Wave2PprRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            post_rag_prospective(
+                State(state.clone()),
+                empty_guest,
+                Json(crate::rag::ProspectiveContextRequest {
+                    query: "AlphaGateway".to_string(),
+                    ..crate::rag::ProspectiveContextRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            post_graph_hippo_wave2(
+                State(state.clone()),
+                alpha_ro.clone(),
+                Json(crate::rag::Wave2PprRequest {
+                    conductance: crate::graphrag::hippo::ConductanceQueryRequest {
+                        base: crate::graphrag::hippo::HippoQueryRequest {
+                            query: "BetaLedger".to_string(),
+                            namespace: Some("beta".to_string()),
+                            ..crate::graphrag::hippo::HippoQueryRequest::default()
+                        },
+                        ..crate::graphrag::hippo::ConductanceQueryRequest::default()
+                    },
+                    ..crate::rag::Wave2PprRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            post_rag_prospective(
+                State(state.clone()),
+                alpha_ro.clone(),
+                Json(crate::rag::ProspectiveContextRequest {
+                    query: "BetaLedger".to_string(),
+                    namespace: Some("beta".to_string()),
+                    ..crate::rag::ProspectiveContextRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+        assert_zero_disk_writes();
+
+        // ReadOnly scoped guest gets 200 on both endpoints with zero cross-scope leakage,
+        // omitted_for_scope == true when active_file is supplied, and zero disk writes.
+        let Json(guest_wave2) = post_graph_hippo_wave2(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Json(crate::rag::Wave2PprRequest {
+                conductance: crate::graphrag::hippo::ConductanceQueryRequest {
+                    base: crate::graphrag::hippo::HippoQueryRequest {
+                        query: "AlphaGateway AlphaCache".to_string(),
+                        top_k: 5,
+                        ..crate::graphrag::hippo::HippoQueryRequest::default()
+                    },
+                    ..crate::graphrag::hippo::ConductanceQueryRequest::default()
+                },
+                ..crate::rag::Wave2PprRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(guest_wave2["ok"], true);
+        let guest_wave2_hits = guest_wave2["wave2"]["hits"].as_array().unwrap();
+        assert!(!guest_wave2_hits.is_empty());
+        assert!(guest_wave2_hits.iter().all(|h| h["namespace"] == "alpha"));
+        let guest_wave2_json = guest_wave2.to_string();
+        for forbidden in ["BetaLedger", "BetaArchive", "BetaPipeline", "BetaAudit"] {
+            assert!(!guest_wave2_json.contains(forbidden));
+        }
+
+        let Json(guest_prosp) = post_rag_prospective(
+            State(state.clone()),
+            alpha_ro,
+            Json(crate::rag::ProspectiveContextRequest {
+                query: "AlphaGateway AlphaCache".to_string(),
+                active_file: Some("src/server/routes_brain.rs".to_string()),
+                top_k: 5,
+                ..crate::rag::ProspectiveContextRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(guest_prosp["ok"], true);
+        assert_eq!(
+            guest_prosp["prospective"]["code_blast_hint"]["omitted_for_scope"],
+            true
+        );
+        assert!(
+            guest_prosp["prospective"]["code_blast_hint"]["direct_dependents"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            guest_prosp["prospective"]["code_blast_hint"]["transitive_dependents"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            guest_prosp["prospective"]["code_blast_hint"]["recommended_tests"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        let guest_prosp_hits = guest_prosp["prospective"]["next_hop_passages"]
+            .as_array()
+            .unwrap();
+        assert!(guest_prosp_hits.iter().all(|h| h["namespace"] == "alpha"));
+        let guest_prosp_links = guest_prosp["prospective"]["predicted_latent_links"]
+            .as_array()
+            .unwrap();
+        assert!(guest_prosp_links.iter().all(|edge| {
+            edge["namespaces"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|ns| ns == "alpha")
+        }));
+        let guest_prosp_workflows = guest_prosp["prospective"]["workflow_and_rule_hints"]
+            .as_array()
+            .unwrap();
+        assert!(guest_prosp_workflows
+            .iter()
+            .all(|hint| hint["namespace"] == "alpha"));
+        let guest_prosp_json = guest_prosp.to_string();
+        for forbidden in ["BetaLedger", "BetaArchive", "BetaPipeline", "BetaAudit"] {
+            assert!(!guest_prosp_json.contains(forbidden));
+        }
+        assert_zero_disk_writes();
+
+        // Master gets 200 on both endpoints with cross-namespace visibility and zero disk writes.
+        let Json(master_wave2) = post_graph_hippo_wave2(
+            State(state.clone()),
+            master.clone(),
+            Json(crate::rag::Wave2PprRequest {
+                conductance: crate::graphrag::hippo::ConductanceQueryRequest {
+                    base: crate::graphrag::hippo::HippoQueryRequest {
+                        query: "BetaLedger BetaArchive".to_string(),
+                        top_k: 5,
+                        ..crate::graphrag::hippo::HippoQueryRequest::default()
+                    },
+                    ..crate::graphrag::hippo::ConductanceQueryRequest::default()
+                },
+                ..crate::rag::Wave2PprRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(master_wave2["ok"], true);
+        let master_wave2_hits = master_wave2["wave2"]["hits"].as_array().unwrap();
+        assert!(!master_wave2_hits.is_empty());
+        assert!(master_wave2_hits.iter().any(|h| h["namespace"] == "beta"));
+        assert!(master_wave2["wave2"]["trace_en"].is_string());
+        assert!(master_wave2["wave2"]["trace_th"].is_string());
+
+        let Json(master_prosp) = post_rag_prospective(
+            State(state),
+            master,
+            Json(crate::rag::ProspectiveContextRequest {
+                query: "BetaLedger BetaArchive".to_string(),
+                active_file: Some("src/server/routes_brain.rs".to_string()),
+                top_k: 5,
+                ..crate::rag::ProspectiveContextRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(master_prosp["ok"], true);
+        let master_prosp_hits = master_prosp["prospective"]["next_hop_passages"]
+            .as_array()
+            .unwrap();
+        assert!(!master_prosp_hits.is_empty());
+        assert!(master_prosp_hits.iter().any(|h| h["namespace"] == "beta"));
+        assert!(master_prosp["prospective"]["anticipatory_brief_en"].is_string());
+        assert!(master_prosp["prospective"]["anticipatory_brief_th"].is_string());
+        if let Some(hint) = master_prosp["prospective"]["code_blast_hint"].as_object() {
+            assert_eq!(hint["omitted_for_scope"], false);
+        }
+        assert_zero_disk_writes();
     }
 }
