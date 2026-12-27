@@ -120,42 +120,64 @@ See [Beyond-Paper Architecture](docs/BEYOND_PAPER_ARCHITECTURE.md) and [VPS & Gu
 
 ---
 
-## Quick Start · เริ่มใช้งานใน 2 นาที
+## Quick Start · เริ่มใช้งานใน 30 วินาที (ติดตั้งผ่าน npm / CLI แล้วพิมพ์ `panyaforge` ได้เลย!)
 
-### 1. Build & Sync Your Second Brain
-
-```bash
-git clone https://github.com/Boom-Vitt/data-factory
-cd data-factory
-cargo build --release
-
-# Collect local AI sessions, ingest memories & docs, build Hybrid RAG + Knowledge Graph in one step
-./target/release/panyaforge collect
-./target/release/panyaforge brain sync --path ~/notes --namespace work
-```
-
-### 2. Connect Your AI Clients (Universal MCP Hub)
+### 1. ติดตั้ง 1 บรรทัด (เลือกแบบที่ถนัด ไม่ต้องรันไฟล์เอง)
 
 ```bash
-# Auto-connect Claude Code, Codex, Gemini CLI, Claude Desktop + extended clients (Cursor, Windsurf, Zed, OpenCode)
-./target/release/panyaforge install --all-clients
+# Option A: ผ่าน npm / npx (ใช้ได้ทั้ง macOS / Linux / Windows)
+npm install -g panyaforge
+panyaforge                  # เปิดเว็บ Studio + MCP (/mcp) + OpenAI API (/v1) ทันที!
+# หรือรันเลยไม่ต้องติดตั้ง:
+npx panyaforge
 
-# Print ready-to-paste stdio & Streamable HTTP snippets for all 12 AI clients (including Antigravity, Cline, Roo Code, VS Code)
-./target/release/panyaforge mcp-config
+# Option B: ผ่าน CLI 1 บรรทัด (macOS / Linux)
+curl -fsSL https://raw.githubusercontent.com/Boom-Vitt/panyaforge/main/install.sh | sh
+panyaforge
+
+# Option C: ผ่าน PowerShell 1 บรรทัด (Windows)
+# irm https://raw.githubusercontent.com/Boom-Vitt/panyaforge/main/install.ps1 | iex
 ```
 
-### 3. Launch the 8-Tab 3D Studio, Streamable HTTP MCP & OpenAI Proxy
+<details>
+<summary>หรือบิลด์เองจากซอร์สโค้ด Rust (Build from source)</summary>
 
 ```bash
-./target/release/panyaforge serve
+git clone https://github.com/Boom-Vitt/panyaforge
+cd panyaforge
+cargo install --path . --locked
+panyaforge
 ```
 
-Starts the local loopback-guarded server at **`http://127.0.0.1:7860`**:
-- **8-Tab Studio UI (EN/TH):** Factory Floor (3D), Second Brain & GraphRAG (Interactive Canvas), HuggingFace Hub, Pre-Processing, Fine-Tuning, Post-Process & Eval, Deploy & Serve, Explorer
-- **Streamable HTTP MCP:** `http://127.0.0.1:7860/mcp` (discovery & live metrics at `/mcp/info`)
-- **OpenAI-Compatible RAG/GraphRAG Proxy:** `http://127.0.0.1:7860/v1/chat/completions`, `/v1/embeddings`, `/v1/models`
+</details>
 
-> Use `--port 8080` or `--no-open` for headless operation, `./target/release/panyaforge show` for a standalone static HTML report, or `./target/release/panyaforge doctor` to inspect hardware, backends, MCP clients, and store health.
+### 2. เชื่อมต่อ AI ทุกตัว & ตั้งค่า MCP / API ได้เลยในหน้าเว็บ (1 คลิก!)
+
+เมื่อพิมพ์ `panyaforge` เบราว์เซอร์จะเปิด **`http://127.0.0.1:7860`** อัตโนมัติ พร้อมใช้งานทันที:
+- **โหมดง่าย (Easy) · 1 คลิกหน้าแรก:** กด **"เชื่อม AI อัตโนมัติ (1 คลิก)"** เพื่อต่อ Claude Code, Claude Desktop, Codex, Gemini CLI, Cursor, Windsurf, Antigravity, Zed และ OpenCode ทันที ไม่ต้องก๊อปไฟล์ JSON เอง
+- **ตั้งค่า & ทดสอบ MCP / API ในหน้าเว็บ:** เปิดการ์ด **MCP & API Hub** ในแท็บ *สมอง AI & ความจำ* เพื่อกด **ทดสอบ MCP ตอนนี้**, **ทดสอบ API /v1 ตอนนี้**, เลือก Upstream LLM (Ollama / LM Studio / vLLM / MLX / OpenAI / OpenRouter) หรือสร้าง API Key ได้ใน 1 คลิก
+- **Streamable HTTP MCP:** `http://127.0.0.1:7860/mcp` (เช็กสถานะสดที่ `/mcp/info`)
+- **OpenAI-Compatible RAG/GraphRAG API:** `http://127.0.0.1:7860/v1/chat/completions`, `/v1/embeddings`, `/v1/models`
+
+### 3. คำสั่ง CLI ที่ใช้บ่อย (พิมพ์ `panyaforge` ได้จากทุกโฟลเดอร์)
+
+```bash
+# เปิดหน้าเว็บ Studio + MCP + API (เหมือนพิมพ์ panyaforge เปล่าๆ)
+panyaforge serve
+
+# เชื่อม MCP เข้าแอป AI ทุกตัวในเครื่องจาก CLI
+panyaforge install --all-clients
+
+# รวมแชตเก่า + ซิงก์โน้ตเข้าสมอง + สร้าง GraphRAG
+panyaforge collect
+panyaforge brain sync --path ~/notes --namespace work
+
+# พิมพ์สคริปต์เชื่อมต่อ MCP ทั้ง 12 แอป หรือตรวจสุขภาพระบบ
+panyaforge mcp-config
+panyaforge doctor
+```
+
+> ใช้ `--port 8080` หรือ `--no-open` สำหรับโหมดเซิร์ฟเวอร์, `panyaforge show` สำหรับสร้างไฟล์ HTML แบบสแตติก หรือ `npx -y panyaforge mcp` เพื่อรันเป็น stdio MCP server ได้ทันทีโดยไม่ต้องติดตั้งก่อน
 
 ### 4. Query Hybrid RAG, GraphRAG & Synthesize a 6-Track Fine-Tuning Suite
 

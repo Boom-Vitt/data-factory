@@ -4923,6 +4923,20 @@
     }
 
     const payload = state.mcpPayload || {};
+    const detectedMap = new Map();
+    if (Array.isArray(payload.detected_clients)) {
+      payload.detected_clients.forEach((d) => {
+        if (d && d.client_id) detectedMap.set(String(d.client_id), d);
+      });
+    }
+    const sortedClients = clients.slice().sort((a, b) => {
+      const da = detectedMap.get(a.id);
+      const db = detectedMap.get(b.id);
+      const scoreA = (da && da.detected ? 2 : 0) + (da && da.auto_installable ? 1 : 0);
+      const scoreB = (db && db.detected ? 2 : 0) + (db && db.auto_installable ? 1 : 0);
+      return scoreB - scoreA;
+    });
+
     const summaryHtml =
       payload.http_endpoint || payload.openai_proxy_base_url
         ? '<div class="pfb-mcp-summary">' +
@@ -4955,8 +4969,11 @@
 
     grid.innerHTML =
       summaryHtml +
-      clients
+      sortedClients
         .map((c) => {
+          const det = detectedMap.get(c.id);
+          const isDetected = Boolean(det && det.detected);
+          const canAutoInstall = Boolean(det && det.auto_installable);
           const hasDual = Boolean(c.stdioSnippet && c.httpSnippet);
           const pref = state.mcpTransportPref[c.id] || 'stdio';
           const activeSnippet = hasDual
@@ -4981,55 +4998,339 @@
               '</div>'
             : '';
 
+          const statusPill = isDetected
+            ? '<span class="mcp-badge-detected">' + esc(tr('Detected', 'พบในเครื่องนี้')) + '</span>'
+            : '<span class="pfb-chip">' + esc(c.transport) + '</span>';
+
+          const autoBtn = canAutoInstall
+            ? '<button type="button" class="btn btn-sm btn-primary" data-mcp-install-one="' +
+              esc(c.id) +
+              '">' +
+              esc(tr('Connect 1-Click', 'เชื่อมต่อ 1 คลิก')) +
+              '</button>'
+            : '';
+
           return (
-            '<article class="pfb-mcp-card">' +
+            '<article class="pfb-mcp-card' +
+            (isDetected ? ' mcp-card-detected' : '') +
+            '">' +
             '<div class="pfb-mcp-head">' +
             '<h4 class="pfb-mcp-name">' +
             esc(c.name) +
             '</h4>' +
-            '<span class="pfb-chip">' +
-            esc(c.transport) +
-            '</span>' +
+            statusPill +
             '</div>' +
             (c.configPath ? '<div class="pfb-mcp-path">' + esc(c.configPath) + '</div>' : '') +
-            toggleHtml +
-            '<pre class="pfb-mcp-pre"><code>' +
-            esc(activeSnippet) +
-            '</code></pre>' +
-            (note ? '<p class="pfb-mcp-note">' + esc(note) + '</p>' : '') +
             '<div class="pfb-mcp-foot">' +
-            '<button type="button" class="btn btn-sm btn-primary" data-mcp-copy="' +
+            autoBtn +
+            '<button type="button" class="btn btn-sm btn-secondary" data-mcp-copy="' +
             esc(c.id) +
             '">' +
             esc(tr('Copy Config', 'คัดลอกคอนฟิก')) +
             '</button>' +
             (c.cliCommand
-              ? '<button type="button" class="btn btn-sm btn-secondary" data-copy-text="' +
+              ? '<button type="button" class="btn btn-sm btn-ghost" data-copy-text="' +
                 esc(c.cliCommand) +
                 '">' +
-                esc(tr('Copy CLI', 'คัดลอกคำสั่ง CLI')) +
+                esc(tr('Copy CLI', 'คัดลอก CLI')) +
                 '</button>'
               : '') +
             '</div>' +
+            '<details class="pf-tech-details mt-sm">' +
+            '<summary>' +
+            esc(tr('Manual config snippet', 'ดูโค้ดคอนฟิกแบบแมนนวล')) +
+            '</summary>' +
+            toggleHtml +
+            '<pre class="pfb-mcp-pre"><code>' +
+            esc(activeSnippet) +
+            '</code></pre>' +
+            (note ? '<p class="pfb-mcp-note">' + esc(note) + '</p>' : '') +
+            '</details>' +
             '</article>'
           );
         })
         .join('');
   }
 
-  async function loadMcpClients() {
-    if (!guardLiveMode()) return;
+  function resolveLivePort() {
     const portEl = byId('mcp-wizard-port', 'mcp-port-input', 'brain-mcp-port');
-    const btn = document.getElementById('btn-mcp-load-clients');
-
-    let port = 7860;
+    if (global.location && global.location.port) {
+      const locPort = parseInt(global.location.port, 10);
+      if (Number.isFinite(locPort) && locPort >= 1 && locPort <= 65535) {
+        if (portEl && !portEl.dataset.pfUserEdited) {
+          portEl.value = String(locPort);
+        }
+        if (portEl && portEl.value) {
+          const p = parseInt(portEl.value, 10);
+          if (Number.isFinite(p) && p >= 1 && p <= 65535) return p;
+        }
+        return locPort;
+      }
+    }
     if (portEl && portEl.value) {
       const p = parseInt(portEl.value, 10);
-      if (Number.isFinite(p) && p >= 1 && p <= 65535) port = p;
-    } else if (global.location && global.location.port) {
-      const locPort = parseInt(global.location.port, 10);
-      if (Number.isFinite(locPort) && locPort >= 1 && locPort <= 65535) port = locPort;
+      if (Number.isFinite(p) && p >= 1 && p <= 65535) return p;
     }
+    return 7860;
+  }
+
+  function renderApiQuickSnippets(port) {
+    const box = document.getElementById('api-quick-snippets');
+    if (!box) return;
+    const base = 'http://127.0.0.1:' + port + '/v1';
+    const mcpUrl = 'http://127.0.0.1:' + port + '/mcp';
+    const curlCmd =
+      'curl -s ' + base + '/chat/completions \\\n' +
+      '  -H "Content-Type: application/json" \\\n' +
+      '  -d \'{"model":"panyaforge-brain","messages":[{"role":"user","content":"สรุปกฎโปรเจกต์ทั้งหมด"}]}\'';
+    const npxCmd =
+      '# Install & launch Studio + MCP + API in 1 command\n' +
+      'npx panyaforge\n\n' +
+      '# Or install globally once\n' +
+      'npm install -g panyaforge && panyaforge\n\n' +
+      '# Streamable HTTP MCP Endpoint\n' +
+      mcpUrl;
+    box.innerHTML =
+      '<div class="btn-row">' +
+      '<button type="button" class="btn btn-sm btn-secondary" data-copy-text="' + esc(curlCmd) + '">' + esc(tr('Copy curl', 'คัดลอก curl')) + '</button>' +
+      '<button type="button" class="btn btn-sm btn-secondary" data-copy-text="' + esc(base) + '">' + esc(tr('Copy Base URL /v1', 'คัดลอก Base URL /v1')) + '</button>' +
+      '<button type="button" class="btn btn-sm btn-secondary" data-copy-text="' + esc(mcpUrl) + '">' + esc(tr('Copy MCP URL', 'คัดลอก MCP URL')) + '</button>' +
+      '</div>' +
+      '<pre class="pfb-mcp-pre mt-sm"><code>' + esc(curlCmd) + '</code></pre>' +
+      '<pre class="pfb-mcp-pre mt-sm"><code>' + esc(npxCmd) + '</code></pre>';
+  }
+
+  function showMcpLiveStatus(html, kind) {
+    const box = document.getElementById('mcp-live-status');
+    if (!box) return;
+    box.hidden = false;
+    box.className = 'mcp-status-box mt-sm' + (kind ? ' mcp-status-' + kind : '');
+    box.innerHTML = html;
+  }
+
+  async function installMcpClients(clientIds, triggerBtn) {
+    if (!guardLiveMode()) return;
+    const ids = Array.isArray(clientIds) ? clientIds.filter(Boolean) : [];
+    const btn = triggerBtn || document.getElementById('btn-mcp-install-all');
+    await withBusyLock('mcp-install', btn, tr('Connecting…', 'กำลังเชื่อมต่อ…'), async () => {
+      try {
+        const res = await apiJson('/api/mcp/install', {
+          method: 'POST',
+          body: { clients: ids, all_clients: ids.length === 0 },
+        });
+        const results = Array.isArray(res.results) ? res.results : [];
+        const connected = results.filter((r) => r.installed);
+        const failed = results.filter((r) => !r.installed && String(r.message || '').toLowerCase().includes('failed'));
+        const listHtml = results
+          .map((r) => {
+            const icon = r.installed ? '✅' : String(r.message || '').toLowerCase().includes('failed') ? '❌' : '⏭️';
+            return '<li><strong>' + icon + ' ' + esc(r.name || r.client_id) + '</strong> — ' + esc(r.message || '') + '</li>';
+          })
+          .join('');
+        const headline = connected.length > 0
+          ? tr(
+              'Connected ' + connected.length + ' AI app(s)! Restart or open a new session in each app to use PanyaForge MCP.',
+              'เชื่อมต่อสำเร็จ ' + connected.length + ' แอป! เปิดแชต/เซสชันใหม่ในแอป AI เพื่อเริ่มใช้ความจำ PanyaForge ได้ทันที'
+            )
+          : tr(
+              'No installed local AI apps needed updates (see details below, or use Streamable HTTP / manual snippet).',
+              'ไม่พบแอป AI ที่ต้องติดตั้งเพิ่มในเครื่อง (ดูรายละเอียดด้านล่าง หรือใช้ Streamable HTTP URL ได้ทันที)'
+            );
+        showMcpLiveStatus(
+          '<div><strong>' + esc(headline) + '</strong></div><ul class="mcp-result-list">' + listHtml + '</ul>',
+          failed.length > 0 ? 'warn' : 'ok'
+        );
+        toast(headline, failed.length > 0 ? 'warn' : 'success');
+        loadMcpClients();
+      } catch (err) {
+        showMcpLiveStatus('<div class="pfb-err">' + esc(errMsg(err)) + '</div>', 'err');
+        toast(tr('MCP auto-connect failed: ', 'เชื่อมต่อ MCP อัตโนมัติไม่สำเร็จ: ') + errMsg(err), 'error');
+      }
+    });
+  }
+
+  async function testMcpLive() {
+    if (!guardLiveMode()) return;
+    const btn = document.getElementById('btn-mcp-test-live');
+    await withBusyLock('mcp-test', btn, tr('Testing…', 'กำลังทดสอบ…'), async () => {
+      try {
+        const t0 = performance.now();
+        const info = await apiJson('/mcp/info');
+        const ms = Math.round(performance.now() - t0);
+        const tools = info.toolsCount ?? info.tools_count ?? (Array.isArray(info.tools) ? info.tools.length : 0);
+        const resources = info.resourcesCount ?? info.resources_count ?? (Array.isArray(info.resources) ? info.resources.length : 0);
+        const prompts = info.promptsCount ?? info.prompts_count ?? (Array.isArray(info.prompts) ? info.prompts.length : 0);
+        const epPath = typeof info.endpoint === 'string' && info.endpoint.startsWith('http')
+          ? info.endpoint
+          : 'http://127.0.0.1:' + resolveLivePort() + (info.endpoint || '/mcp');
+        showMcpLiveStatus(
+          '<strong>✅ ' +
+            esc(tr('MCP Server Online', 'MCP Server ออนไลน์พร้อมใช้งาน')) +
+            '</strong> · <code>' + esc(epPath) + '</code> · ' +
+            esc(tools + ' Tools · ' + resources + ' Resources · ' + prompts + ' Prompts (' + ms + ' ms)'),
+          'ok'
+        );
+        toast(tr('MCP is live and healthy!', 'MCP พร้อมใช้งานสมบูรณ์!'), 'success');
+      } catch (err) {
+        showMcpLiveStatus('<div class="pfb-err">' + esc(errMsg(err)) + '</div>', 'err');
+        toast(tr('MCP test failed: ', 'ทดสอบ MCP ไม่สำเร็จ: ') + errMsg(err), 'error');
+      }
+    });
+  }
+
+  async function testApiLive() {
+    if (!guardLiveMode()) return;
+    const btn = document.getElementById('btn-api-test-live');
+    await withBusyLock('api-test', btn, tr('Testing…', 'กำลังทดสอบ…'), async () => {
+      try {
+        const t0 = performance.now();
+        const [modelsRes, chatRes] = await Promise.all([
+          apiJson('/v1/models'),
+          apiJson('/v1/chat/completions', {
+            method: 'POST',
+            body: {
+              model: (document.getElementById('api-default-model') && document.getElementById('api-default-model').value) || 'panyaforge-brain',
+              messages: [{ role: 'user', content: 'ping health check' }],
+              dry_run: true,
+            },
+          }),
+        ]);
+        const ms = Math.round(performance.now() - t0);
+        const modelCount = Array.isArray(modelsRes && modelsRes.data) ? modelsRes.data.length : 0;
+        const ctxMode = (chatRes && chatRes.panyaforge_context && chatRes.panyaforge_context.upstream_mode) || 'dry_run';
+        const base = 'http://127.0.0.1:' + resolveLivePort() + '/v1';
+        showMcpLiveStatus(
+          '<strong>✅ ' +
+            esc(tr('OpenAI-Compatible API Live', 'OpenAI API พร้อมใช้งานทันที')) +
+            '</strong> · <code>' + esc(base) + '</code> · ' +
+            esc(modelCount + ' models · mode: ' + ctxMode + ' · ' + ms + ' ms'),
+          'ok'
+        );
+        toast(tr('API /v1 responded in ' + ms + ' ms!', 'API /v1 ตอบกลับภายใน ' + ms + ' ms!'), 'success');
+      } catch (err) {
+        showMcpLiveStatus('<div class="pfb-err">' + esc(errMsg(err)) + '</div>', 'err');
+        toast(tr('API test failed: ', 'ทดสอบ API ไม่สำเร็จ: ') + errMsg(err), 'error');
+      }
+    });
+  }
+
+  function renderApiPresets() {
+    const box = document.getElementById('api-preset-chips');
+    if (!box) return;
+    const presets = state.apiPresets || [];
+    const currentUrl = ((document.getElementById('api-upstream-url') && document.getElementById('api-upstream-url').value) || '').trim();
+    box.innerHTML = presets
+      .map((p) => {
+        const active = currentUrl === String(p.upstream_base_url || '');
+        const lbl = isThai() ? p.label_th || p.label_en : p.label_en || p.label_th;
+        return (
+          '<button type="button" class="quick-preset-chip' +
+          (active ? ' active' : '') +
+          '" data-api-preset="' + esc(p.id) + '">' +
+          esc(lbl) +
+          '</button>'
+        );
+      })
+      .join('');
+  }
+
+  async function loadApiSettings() {
+    if (!isLiveMode()) return;
+    const port = resolveLivePort();
+    renderApiQuickSnippets(port);
+    try {
+      const data = await apiJson('/api/brain/api-settings?port=' + port);
+      state.apiPresets = Array.isArray(data.presets) ? data.presets : [];
+      const s = data.settings || {};
+      const urlEl = document.getElementById('api-upstream-url');
+      const modelEl = document.getElementById('api-upstream-model');
+      const defEl = document.getElementById('api-default-model');
+      const remoteEl = document.getElementById('api-allow-remote');
+      const keyBadge = document.getElementById('api-key-saved-badge');
+      const v1Badge = document.getElementById('api-v1-endpoint-badge');
+      if (urlEl) urlEl.value = s.upstream_base_url || '';
+      if (modelEl) modelEl.value = s.upstream_model || '';
+      if (defEl && s.default_model) defEl.value = s.default_model;
+      if (remoteEl) remoteEl.checked = Boolean(s.allow_remote_upstream);
+      if (keyBadge) keyBadge.hidden = !s.has_api_key;
+      if (v1Badge && data.openai_base_url) v1Badge.textContent = data.openai_base_url;
+      renderApiPresets();
+    } catch (_err) {
+      // Non-fatal in guest/offline views.
+    }
+  }
+
+  async function saveApiSettings(clearKey) {
+    if (!guardLiveMode()) return;
+    const btn = document.getElementById(clearKey ? 'btn-api-clear-key' : 'btn-api-save-settings');
+    const statusEl = document.getElementById('api-settings-status');
+    const body = {
+      upstream_base_url: ((document.getElementById('api-upstream-url') && document.getElementById('api-upstream-url').value) || '').trim(),
+      upstream_model: ((document.getElementById('api-upstream-model') && document.getElementById('api-upstream-model').value) || '').trim(),
+      default_model: (document.getElementById('api-default-model') && document.getElementById('api-default-model').value) || 'panyaforge-brain',
+      allow_remote_upstream: Boolean(document.getElementById('api-allow-remote') && document.getElementById('api-allow-remote').checked),
+      clear_api_key: Boolean(clearKey),
+    };
+    const keyEl = document.getElementById('api-upstream-key');
+    if (!clearKey && keyEl && keyEl.value.trim()) {
+      body.api_key = keyEl.value.trim();
+    }
+    await withBusyLock('api-save', btn, tr('Saving…', 'กำลังบันทึก…'), async () => {
+      try {
+        const res = await apiJson('/api/brain/api-settings', { method: 'POST', body });
+        if (keyEl) keyEl.value = '';
+        const s = (res && res.settings) || {};
+        const keyBadge = document.getElementById('api-key-saved-badge');
+        if (keyBadge) keyBadge.hidden = !s.has_api_key;
+        const msg = clearKey
+          ? tr('Cleared saved upstream API key.', 'ลบ API Key ที่บันทึกไว้แล้ว')
+          : tr('API settings saved! Ready to use at /v1 immediately.', 'บันทึกการตั้งค่า API เรียบร้อย พร้อมใช้งานที่ /v1 ทันที!');
+        if (statusEl) statusEl.innerHTML = '<span class="mcp-badge-detected">✅ ' + esc(msg) + '</span>';
+        renderApiPresets();
+        toast(msg, 'success');
+      } catch (err) {
+        if (statusEl) statusEl.innerHTML = '<div class="pfb-err">' + esc(errMsg(err)) + '</div>';
+        toast(tr('Failed to save API settings: ', 'บันทึกการตั้งค่า API ไม่สำเร็จ: ') + errMsg(err), 'error');
+      }
+    });
+  }
+
+  async function quickCreateApiToken() {
+    if (!guardLiveMode()) return;
+    const btn = document.getElementById('btn-api-quick-token');
+    const statusEl = document.getElementById('api-settings-status');
+    await withBusyLock('api-quick-token', btn, tr('Creating…', 'กำลังสร้าง…'), async () => {
+      try {
+        const res = await apiJson('/api/brain/tokens', {
+          method: 'POST',
+          body: {
+            label: 'ui-api-key-' + new Date().toISOString().slice(0, 10),
+            allowed_scopes: ['default'],
+            ttl_days: 30,
+            permission: 'read_write',
+          },
+        });
+        const tok = res && res.plaintext_token ? String(res.plaintext_token) : '';
+        if (statusEl && tok) {
+          statusEl.innerHTML =
+            '<div class="qs-hit-card">' +
+            '<div class="qs-hit-head"><strong>🔑 ' + esc(tr('New Local API Key (shown once)', 'API Key ใหม่ (แสดงครั้งเดียว)')) + '</strong>' +
+            '<button type="button" class="btn btn-sm btn-primary" data-copy-text="' + esc(tok) + '">' + esc(tr('Copy Key', 'คัดลอก Key')) + '</button></div>' +
+            '<code>' + esc(tok) + '</code></div>';
+        }
+        toast(tr('API Key created!', 'สร้าง API Key เรียบร้อย!'), 'success');
+      } catch (err) {
+        if (statusEl) statusEl.innerHTML = '<div class="pfb-err">' + esc(errMsg(err)) + '</div>';
+        toast(tr('Could not create API Key: ', 'สร้าง API Key ไม่สำเร็จ: ') + errMsg(err), 'error');
+      }
+    });
+  }
+
+  async function loadMcpClients() {
+    if (!guardLiveMode()) return;
+    const btn = document.getElementById('btn-mcp-load-clients');
+    const port = resolveLivePort();
+    renderApiQuickSnippets(port);
 
     await withBusyLock('mcp-clients', btn, tr('Loading…', 'กำลังโหลด…'), async () => {
       try {
@@ -5039,6 +5340,10 @@
         const endpointBadge = document.getElementById('mcp-http-endpoint-badge');
         if (endpointBadge && payload && typeof payload.http_endpoint === 'string' && payload.http_endpoint.trim()) {
           endpointBadge.textContent = payload.http_endpoint.trim();
+        }
+        const v1Badge = document.getElementById('api-v1-endpoint-badge');
+        if (v1Badge && payload && typeof payload.openai_proxy_base_url === 'string' && payload.openai_proxy_base_url.trim()) {
+          v1Badge.textContent = payload.openai_proxy_base_url.trim();
         }
         renderMcpClients();
       } catch (err) {
@@ -5115,6 +5420,7 @@
         loadMemories(),
         loadTimeline(),
         loadMcpClients(),
+        loadApiSettings(),
       ]);
     } else {
       loadOverview();
@@ -5138,6 +5444,31 @@
       btnRefresh.addEventListener('click', () => {
         if (!guardLiveMode()) return;
         withBusyLock('brain-refresh', btnRefresh, null, refresh);
+      });
+    }
+
+    const btnMcpInstallAll = document.getElementById('btn-mcp-install-all');
+    if (btnMcpInstallAll) btnMcpInstallAll.addEventListener('click', () => installMcpClients([], btnMcpInstallAll));
+
+    const btnMcpTest = document.getElementById('btn-mcp-test-live');
+    if (btnMcpTest) btnMcpTest.addEventListener('click', testMcpLive);
+
+    const btnApiTest = document.getElementById('btn-api-test-live');
+    if (btnApiTest) btnApiTest.addEventListener('click', testApiLive);
+
+    const btnApiSave = document.getElementById('btn-api-save-settings');
+    if (btnApiSave) btnApiSave.addEventListener('click', () => saveApiSettings(false));
+
+    const btnApiClear = document.getElementById('btn-api-clear-key');
+    if (btnApiClear) btnApiClear.addEventListener('click', () => saveApiSettings(true));
+
+    const btnApiQuickTok = document.getElementById('btn-api-quick-token');
+    if (btnApiQuickTok) btnApiQuickTok.addEventListener('click', quickCreateApiToken);
+
+    const portEl = document.getElementById('mcp-wizard-port');
+    if (portEl) {
+      portEl.addEventListener('input', () => {
+        portEl.dataset.pfUserEdited = '1';
       });
     }
 
@@ -5578,6 +5909,29 @@
           return;
         }
 
+        // MCP 1-Click Auto-Install single app
+        const installOneId = target.getAttribute('data-mcp-install-one');
+        if (installOneId) {
+          installMcpClients([installOneId], target);
+          return;
+        }
+
+        // API Preset chip click
+        const apiPresetId = target.getAttribute('data-api-preset');
+        if (apiPresetId) {
+          const preset = (state.apiPresets || []).find((p) => p.id === apiPresetId);
+          if (preset) {
+            const urlEl = document.getElementById('api-upstream-url');
+            const modelEl = document.getElementById('api-upstream-model');
+            const remoteEl = document.getElementById('api-allow-remote');
+            if (urlEl) urlEl.value = preset.upstream_base_url || '';
+            if (modelEl) modelEl.value = preset.upstream_model || '';
+            if (remoteEl) remoteEl.checked = Boolean(preset.allow_remote_upstream);
+            renderApiPresets();
+          }
+          return;
+        }
+
         // MCP transport switch
         const mcpModeId = target.getAttribute('data-mcp-mode');
         if (mcpModeId) {
@@ -5684,6 +6038,7 @@
       if (state.bridgeCompareReport) renderBridgeCompareModes(state.bridgeCompareReport);
       else if (state.bridgeEvalReport) renderBridgeEval(state.bridgeEvalReport);
       renderMcpClients();
+      renderApiPresets();
       updateGraphStatsBar();
       renderGraphCanvas();
     };
@@ -5749,6 +6104,11 @@
     runBridgeEval,
     runBridgeCompareModes,
     loadMcpClients,
+    installMcpClients,
+    testMcpLive,
+    testApiLive,
+    loadApiSettings,
+    saveApiSettings,
     renderGraphCanvas,
   };
 
