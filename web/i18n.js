@@ -575,7 +575,8 @@
       'header.collect_now': 'Collect Now',
       'header.lang_toggle': 'ไทย',
       'header.theme_toggle': 'Theme',
-      'banner.static_hint': 'Static report mode — run `panyaforge serve` to unlock live downloads, pre-processing, fine-tuning, eval, and serving controls.',
+      'banner.static_hint': 'Server offline — run `panyaforge` in Terminal to unlock live Second Brain, MCP, API, and fine-tuning controls.',
+      'banner.reconnect_btn': 'Reconnect',
 
       'tabs.factory': 'Factory × Brain',
       'tabs.hf': 'HuggingFace Hub',
@@ -1400,7 +1401,8 @@
       'header.collect_now': 'เก็บข้อมูลตอนนี้',
       'header.lang_toggle': 'EN',
       'header.theme_toggle': 'ธีม',
-      'banner.static_hint': 'โหมดรายงานคงที่ — รันคำสั่ง `panyaforge serve` เพื่อปลดล็อกการดาวน์โหลด เตรียมข้อมูล ไฟน์จูน ประเมินผล และรันโมเดลแบบเรียลไทม์',
+      'banner.static_hint': 'ไม่ได้เชื่อมต่อเซิร์ฟเวอร์ — เปิด Terminal แล้วพิมพ์ `panyaforge` จากนั้นกด "เชื่อมต่อใหม่" (ระบบจะต่อให้อัตโนมัติ)',
+      'banner.reconnect_btn': 'เชื่อมต่อใหม่',
 
       'tabs.factory': 'โรงงาน × สมอง AI',
       'tabs.hf': 'HuggingFace Hub',
