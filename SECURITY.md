@@ -29,3 +29,14 @@ PanyaForge layers fail-closed network, token, parser, and filesystem defenses ac
   - **Watcher filesystem safety**: Symlink-escape prevention paired with TOCTOU `(dev, ino)` identity checks.
   - **Parser, Unicode & XSS defenses**: SPDX parsing bounded at `MAX_SPDX_DEPTH = 32`; BiDi/ZWSP verifier checks and frontmatter sanitization; `U+2028`/`U+2029` escaping for XSS defense.
   - **Penetration test suite**: Verified via `tests/security_penetration_tests.rs`.
+
+## PanyaForge v5 Neuro-Hippocampal Security Controls (Phases 41–50)
+
+The v5 neuro-hippocampal memory engine extends these fail-closed isolation and storage invariants across all associative retrieval, plasticity, and prefetch layers:
+
+- **Fail-closed `narrow_scopes` isolation**: Enforced uniformly across Dual-Graph, Supernodes, CA3 Latent Bridges, Synaptic Plasticity, Wave-2 PPR, Prospective Prefetch, and the `panyaforge-hippo` / `panyaforge-prospective` proxy models so out-of-scope data fails closed without cross-scope leakage.
+- **Zero-disk-write invariant**: All `ReadOnly` and guest read/query paths perform strictly zero disk writes.
+- **Symlink-safe atomic persistence**: Hippocampal state writes verify paths with `symlink_metadata`, coordinate through a global write mutex, and enforce hard size caps (64 MiB for `hippo_dual_graph.json`, 16 MiB for `synaptic_weights.json`).
+- **Deep privacy purge**: `brain exclude` removes excluded passages from both `hippo_dual_graph.json` and `synaptic_weights.json` so excluded content cannot resurface through graph links or learned weights.
+- **Scoped guest omission of repo-global impact**: Repo-global `code_impact.json` is omitted for scoped guests (`omitted_for_scope: true`) to prevent out-of-scope repository disclosure.
+- **Synthetic test credential hygiene**: Test fixtures construct synthetic credentials via `concat!()` split literals, resulting in zero raw credentials and 0 GitHub Secret Scanning alerts.

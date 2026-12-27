@@ -2894,3 +2894,283 @@ async fn test_concurrent_beyond_paper_endpoints_under_load() {
 
     server.abort();
 }
+
+#[test]
+fn stress_phase49_thai_emoji_bidi_zwsp_hippo_v5_no_panics() {
+    use panyaforge::graphrag::hippo::{
+        canonicalize_phrase, classify_hippo_query_intent, phrase_node_id, HippoDualGraph,
+        HippoPhraseNode, HippoQueryResponse, HippoRetrievalHit, HippoSynonymEdge,
+    };
+    use panyaforge::rag::{assess_evidence_sufficiency, extract_query_facets, Wave2PprConfig};
+
+    let assert_clean_utf8 = |label: &str, value: &str| {
+        assert!(
+            !value.contains('\u{FFFD}'),
+            "{label}: unexpected UTF-8 replacement character in {value:?}"
+        );
+        let encoded = serde_json::to_string(value)
+            .unwrap_or_else(|e| panic!("{label}: JSON UTF-8 serialization failed: {e}"));
+        let decoded: String = serde_json::from_str(&encoded)
+            .unwrap_or_else(|e| panic!("{label}: JSON UTF-8 deserialization failed: {e}"));
+        assert_eq!(decoded, value, "{label}: UTF-8 JSON roundtrip mismatch");
+    };
+
+    let assert_no_bidi_zwsp_or_nul = |label: &str, value: &str| {
+        assert!(
+            !value.chars().any(|ch| matches!(
+                ch,
+                '\u{202E}' | '\u{202C}' | '\u{2066}' | '\u{2069}' | '\u{200B}' | '\u{FEFF}' | '\0'
+            )),
+            "{label}: BiDi/ZWSP/BOM/NUL leaked into {value:?}"
+        );
+    };
+
+    let repeated_adversarial = "กราฟ\u{200B}ความรู้🔥\u{202E}!!!---___".repeat(80);
+    let stacked_thai = format!(
+        "ทำไม{}เลือก\u{200B}ฐาน\u{202E}ข้อมูล🚀",
+        "\u{0E48}\u{0E49}\u{0E4A}\u{0E4B}\u{0E31}\u{0E34}\u{0E35}".repeat(8)
+    );
+    let punctuation_storm =
+        "!!!---___...///\\\\\\[[[]]]{{{}}}<<<>>>:::;;;???***|||~~~ๆฯ฿".repeat(12);
+
+    let adversarial_inputs = [
+        "",
+        "   \t\r\n  ",
+        "\u{202E}\u{200B}\u{FEFF}\u{202C}\u{2066}\u{2069}",
+        "\u{202E}Duck\u{200B}DB\u{FEFF}",
+        "\u{202E}กราฟ\u{200B}ความ\u{200B}รู้\u{202C} ฐาน\u{200B}ข้อมูล\u{FEFF}",
+        "น\u{0E4D}\u{0E49}\u{0E32} กราฟ\u{200B}ความรู้ และ latency ล่าสุด 🚀🔥",
+        "👨‍👩‍👧‍👦👩🏽‍💻🇹🇭🔥🚀 \u{202E}ระบบ\u{200B}ค้นหา\u{202C} 🧠⚡️",
+        "🔥🚀🧠👨‍👩‍👧‍👦\u{200B}\u{202E}🇹🇭✨",
+        "[[[\u{202E}Knowledge___Graph---Engine\u{200B}]]] &&& (((ฐานข้อมูล!!!))) :: 🚀🔥 ???",
+        "ทำไม\0\x07\x1B \u{202E}latest\u{200B} migration\u{202C} 🔥 [[Duck\u{200B}DB|alias#sec]] ???",
+        "src/\u{202E}graphrag/hippo/\u{200B}phrase_index.rs!!!???###",
+        stacked_thai.as_str(),
+        punctuation_storm.as_str(),
+        repeated_adversarial.as_str(),
+    ];
+
+    // Anchor invariants on canonicalize_phrase normalization & BiDi/ZWSP stripping.
+    assert_eq!(canonicalize_phrase("\u{202E}Duck\u{200B}DB\u{FEFF}"), "duckdb");
+    assert_eq!(canonicalize_phrase("น\u{0E4D}\u{0E49}\u{0E32}"), "น้ำ");
+    assert_eq!(canonicalize_phrase("\u{202E}\u{200B}\u{FEFF}"), "");
+    assert_eq!(canonicalize_phrase("!!!---___..."), "");
+
+    let make_phrase = |surface: &str, canonical: &str| HippoPhraseNode {
+        id: phrase_node_id(canonical),
+        surface: surface.to_string(),
+        canonical: canonical.to_string(),
+        aliases: Vec::new(),
+        entity_type: "concept".to_string(),
+        doc_freq: 2,
+        idf_weight: 1.4,
+        namespaces: vec!["default".to_string()],
+        passage_ids: vec!["passage:c1".to_string(), "passage:c3".to_string()],
+        degree: 2,
+    };
+
+    let graph = HippoDualGraph {
+        phrases: vec![
+            make_phrase("ฐานข้อมูล", "ฐานข้อมูล"),
+            make_phrase("Database", "database"),
+            make_phrase("กราฟความรู้", "กราฟความรู้"),
+            make_phrase("Knowledge Graph", "knowledge graph"),
+            make_phrase("DuckDB", "duckdb"),
+        ],
+        synonym_edges: vec![
+            HippoSynonymEdge {
+                phrase_a: phrase_node_id("database"),
+                phrase_b: phrase_node_id("ฐานข้อมูล"),
+                similarity: 0.92,
+                reason: "lexicon_bilingual".to_string(),
+            },
+            HippoSynonymEdge {
+                phrase_a: phrase_node_id("knowledge graph"),
+                phrase_b: phrase_node_id("กราฟความรู้"),
+                similarity: 0.90,
+                reason: "lexicon_bilingual".to_string(),
+            },
+        ],
+        ..HippoDualGraph::default()
+    };
+
+    let adversarial_hits = vec![
+        HippoRetrievalHit {
+            rank: 1,
+            passage_id: "passage:c1".to_string(),
+            chunk_id: "c1".to_string(),
+            doc_id: "doc-1".to_string(),
+            doc_title: "\u{202E}ฐาน\u{200B}ข้อมูล 🚀🔥 !!!".to_string(),
+            namespace: "default".to_string(),
+            preview: "Database latency 🧠 \u{202E}กราฟ\u{200B}ความรู้ [[KraitVault|v2]] ???!!!"
+                .to_string(),
+            score: 0.91,
+            ppr_score: 0.48,
+            direct_passage_score: 0.55,
+            phrase_bridge_score: 0.35,
+            is_superseded: false,
+            matched_triples: vec!["Duck\u{200B}DB -[USES]-> \u{202E}ฐานข้อมูล🔥".to_string()],
+            matched_phrases: vec![
+                "phrase:database".to_string(),
+                "\u{202E}กราฟ\u{200B}ความรู้".to_string(),
+            ],
+        },
+        HippoRetrievalHit {
+            rank: 2,
+            passage_id: "passage:c2".to_string(),
+            chunk_id: "c2".to_string(),
+            doc_id: "doc-2".to_string(),
+            doc_title: "Legacy 👨‍👩‍👧‍👦 \u{200B}Notes---___".to_string(),
+            namespace: "default".to_string(),
+            preview: "น\u{0E4D}\u{0E49}\u{0E32} Superseded note [[TargetBridge]] ⚡️\0\u{202E}"
+                .to_string(),
+            score: 0.52,
+            ppr_score: 0.22,
+            direct_passage_score: 0.30,
+            phrase_bridge_score: 0.18,
+            is_superseded: true,
+            matched_triples: vec!["LegacyNode -[REPLACED_BY]-> TargetBridge".to_string()],
+            matched_phrases: vec!["phrase:duckdb".to_string()],
+        },
+    ];
+
+    let default_cfg = Wave2PprConfig::default();
+    let non_finite_cfg = Wave2PprConfig {
+        enabled: true,
+        min_facet_coverage: f64::NAN,
+        max_ppr_entropy: f64::INFINITY,
+        min_hits: 0,
+        inhibition_factor: f64::NEG_INFINITY,
+        wave2_fusion_weight: f64::NAN,
+        max_bridge_terms: 0,
+    };
+
+    let entropy_cases = [0.42, 0.95, -0.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
+
+    for (idx, &payload) in adversarial_inputs.iter().enumerate() {
+        // 1. canonicalize_phrase: zero panics, bounded char length, clean UTF-8, no BiDi/ZWSP/NUL.
+        let canon = canonicalize_phrase(payload);
+        assert_clean_utf8(&format!("canonicalize_phrase[{idx}]"), &canon);
+        assert_no_bidi_zwsp_or_nul(&format!("canonicalize_phrase[{idx}]"), &canon);
+        assert!(
+            canon.chars().count() <= 96,
+            "canonicalize_phrase[{idx}] exceeded 96-char bound: {} chars",
+            canon.chars().count()
+        );
+
+        // 2. classify_hippo_query_intent: zero panics, finite bounded confidence, clean UTF-8 cues.
+        for as_of in [
+            None,
+            Some("2026-06-01T00:00:00Z"),
+            Some("\u{202E}\u{200B}🔥!!!"),
+        ] {
+            let (_, confidence, cues) = classify_hippo_query_intent(payload, as_of);
+            assert!(
+                confidence.is_finite() && (0.40..=0.98).contains(&confidence),
+                "classify_hippo_query_intent[{idx}] non-finite or out-of-range confidence: {confidence}"
+            );
+            for cue in &cues {
+                assert!(
+                    !cue.is_empty(),
+                    "classify_hippo_query_intent[{idx}] emitted empty cue"
+                );
+                assert_clean_utf8(&format!("intent_cue[{idx}]"), cue);
+            }
+        }
+
+        // 3. extract_query_facets: both with and without HippoDualGraph.
+        for maybe_graph in [None, Some(&graph)] {
+            let facets = extract_query_facets(payload, maybe_graph);
+            assert!(
+                facets.len() <= 12,
+                "extract_query_facets[{idx}] exceeded max facet cap: {}",
+                facets.len()
+            );
+            for facet in &facets {
+                assert!(
+                    !facet.is_empty(),
+                    "extract_query_facets[{idx}] emitted empty facet"
+                );
+                assert_clean_utf8(&format!("query_facet[{idx}]"), facet);
+                assert_no_bidi_zwsp_or_nul(&format!("query_facet[{idx}]"), facet);
+            }
+        }
+
+        // 4. assess_evidence_sufficiency: empty hits + adversarial hits + non-finite entropies/configs.
+        let empty_resp = HippoQueryResponse {
+            query: payload.to_string(),
+            ppr_entropy: entropy_cases[idx % entropy_cases.len()],
+            ..HippoQueryResponse::default()
+        };
+        let empty_report = assess_evidence_sufficiency(payload, &empty_resp, None, &default_cfg);
+        assert!(
+            empty_report.facet_coverage_ratio.is_finite()
+                && (0.0..=1.0).contains(&empty_report.facet_coverage_ratio),
+            "empty_report[{idx}] invalid facet_coverage_ratio: {}",
+            empty_report.facet_coverage_ratio
+        );
+        assert!(
+            empty_report.ppr_entropy.is_finite() && empty_report.ppr_entropy >= 0.0,
+            "empty_report[{idx}] invalid ppr_entropy: {}",
+            empty_report.ppr_entropy
+        );
+        assert_eq!(
+            empty_report.covered_facets.len() + empty_report.uncovered_facets.len(),
+            empty_report.total_facets,
+            "empty_report[{idx}] facet partition mismatch"
+        );
+
+        let populated_resp = HippoQueryResponse {
+            query: payload.to_string(),
+            hits: adversarial_hits.clone(),
+            ppr_entropy: entropy_cases[(idx + 3) % entropy_cases.len()],
+            ..HippoQueryResponse::default()
+        };
+        for cfg in [&default_cfg, &non_finite_cfg] {
+            let report = assess_evidence_sufficiency(payload, &populated_resp, Some(&graph), cfg);
+            assert!(
+                report.facet_coverage_ratio.is_finite()
+                    && (0.0..=1.0).contains(&report.facet_coverage_ratio),
+                "populated_report[{idx}] invalid facet_coverage_ratio: {}",
+                report.facet_coverage_ratio
+            );
+            assert!(
+                report.ppr_entropy.is_finite() && report.ppr_entropy >= 0.0,
+                "populated_report[{idx}] invalid ppr_entropy: {}",
+                report.ppr_entropy
+            );
+            assert_eq!(
+                report.covered_facets.len() + report.uncovered_facets.len(),
+                report.total_facets,
+                "populated_report[{idx}] facet partition mismatch"
+            );
+            assert!(
+                report.temporal_conflict_detected,
+                "populated_report[{idx}] should detect active-vs-superseded temporal conflict"
+            );
+            for facet in report
+                .covered_facets
+                .iter()
+                .chain(report.uncovered_facets.iter())
+            {
+                assert_clean_utf8(&format!("report_facet[{idx}]"), facet);
+                assert_no_bidi_zwsp_or_nul(&format!("report_facet[{idx}]"), facet);
+            }
+            for bridge in &report.missing_bridge_terms {
+                assert!(
+                    !bridge.is_empty(),
+                    "populated_report[{idx}] emitted empty bridge term"
+                );
+                assert_clean_utf8(&format!("report_bridge[{idx}]"), bridge);
+            }
+            for reason in &report.trigger_reasons {
+                assert!(
+                    !reason.is_empty(),
+                    "populated_report[{idx}] emitted empty trigger reason"
+                );
+                assert_clean_utf8(&format!("report_reason[{idx}]"), reason);
+            }
+        }
+    }
+}
+

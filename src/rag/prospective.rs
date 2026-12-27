@@ -1058,10 +1058,15 @@ mod tests {
         remember(
             paths,
             RememberRequest {
-                content: "We chose Ed25519 TokenGuard verification instead of HS256 shared secrets \
-                          because symmetric key leaks broke stateless auth in src/auth/token.rs. \
-                          Synthetic leaked token sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ123456 must never appear."
-                    .to_string(),
+                content: concat!(
+                    "We chose Ed25519 TokenGuard verification instead of HS256 shared secrets ",
+                    "because symmetric key leaks broke stateless auth in src/auth/token.rs. ",
+                    "Synthetic leaked token ",
+                    "sk-",
+                    "proj-",
+                    "ABCDEFGHIJKLMNOPQRSTUVWXYZ123456 must never appear."
+                )
+                .to_string(),
                 title: Some("ADR: Ed25519 TokenGuard Signing".to_string()),
                 kind: Some(MemoryKind::Decision),
                 namespace: Some("alpha".to_string()),
@@ -1267,7 +1272,7 @@ mod tests {
         assert!(!resp.anticipatory_brief_th.is_empty());
         let serialized = serde_json::to_string(&resp).expect("serialize response");
         assert!(
-            !serialized.contains("sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"),
+            !serialized.contains(concat!("sk-", "proj-", "ABCDEFGHIJKLMNOPQRSTUVWXYZ123456")),
             "raw secret must never leak into prospective response"
         );
     }

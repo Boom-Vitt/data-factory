@@ -105,3 +105,5 @@ PanyaForge ขยายการเชื่อมต่อจาก local MCP �
 - **Claim-Level Citation Verification** — ตรวจสอบและผูกหลักฐานอ้างอิงระดับ claim เข้ากับแหล่งข้อมูลต้นทางโดยอัตโนมัติ
 
 อ่านคู่มือเชื่อมต่อและใช้งานเต็มได้ที่ [SECOND_BRAIN_MCP.md](SECOND_BRAIN_MCP.md) และรายละเอียดสถาปัตยกรรมเชิงลึกที่ [BEYOND_PAPER_ARCHITECTURE.md](BEYOND_PAPER_ARCHITECTURE.md)
+
+> **อัปเดต PanyaForge v5:** ขณะนี้ขยายความสามารถเป็น **62 MCP tools** ครบชุด (รวมถึง `panyaforge_hippo_graph` สำหรับกราฟความจำเชื่อมโยง และ `panyaforge_prospective_prefetch` สำหรับดึงบริบทล่วงหน้าตามเป้าหมายงาน) ดูรายละเอียดและการตั้งค่าทั้งหมดได้ที่ [SECOND_BRAIN_MCP.md](SECOND_BRAIN_MCP.md)

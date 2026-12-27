@@ -22,6 +22,10 @@
 | Thai invoices, forms & scanned PDFs · อ่านเอกสารและใบเสร็จ (VLM) | `vision_ocr` | `qlora` / `lora` | `ms_swift` · `unsloth` · `mlx` |
 | Thai meetings & domain speech · ถอดเสียงเป็นข้อความ (ASR) | `speech_asr` | `lora` / `full` | `ms_swift` · `llama_factory` · `trl` |
 
+> **PanyaForge v5 — Zero-GPU Plasticity + Parametric Fine-Tuning · ปรับจูนสองจังหวะ:** PanyaForge v5 pairs instant, zero-GPU **Hebbian Synaptic Plasticity** (`panyaforge graph plasticity --action train`) for immediate retrieval adaptation with parametric **LoRA / QLoRA / DPO** fine-tuning from the feedback flywheel — see [docs/BRAIN_TO_FINETUNE_BRIDGE.md](./BRAIN_TO_FINETUNE_BRIDGE.md).
+>
+> **สรุปภาษาไทย:** **PanyaForge v5** จับคู่ **Hebbian Synaptic Plasticity** (`panyaforge graph plasticity --action train`) สำหรับปรับการค้นคืนทันทีโดยไม่ต้องใช้ GPU เข้ากับการทำ **LoRA / QLoRA / DPO** fine-tuning จาก feedback flywheel เพื่อปรับน้ำหนักโมเดลอย่างถาวร (ดูรายละเอียดที่ [docs/BRAIN_TO_FINETUNE_BRIDGE.md](./BRAIN_TO_FINETUNE_BRIDGE.md))
+
 ---
 
 ## 1. All 15 Fine-Tuning Paradigms · รูปแบบการเทรนครบทั้ง 15 แบบ

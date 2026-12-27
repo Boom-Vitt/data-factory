@@ -8,6 +8,10 @@ use panyaforge::brain::{
     mine_procedural_skills, save_mined_skills, skills_file_path, ConsolidationConfig,
 };
 use panyaforge::config::StorePaths;
+use panyaforge::graphrag::hippo::{
+    hippo_dual_graph_path, query_hippo_conductance_scoped, ConductanceQueryRequest,
+    HippoQueryIntent, HippoQueryRequest, HippoRetrievalMode,
+};
 use panyaforge::graphrag::{
     build_graph_from_brain, graph_belief_diff_scoped, graph_bitemporal_report,
     query_graph_bitemporal, FactStatus,
@@ -629,4 +633,207 @@ Avoid exposing private-secret-sentinel-9988 during incident triage."
     let fail_closed_reload = load_mined_skills(&paths, Some(&empty_scopes))
         .expect("load skills with empty scope allowlist");
     assert!(fail_closed_reload.is_empty());
+}
+
+#[test]
+fn e2e_phase49_bitemporal_dual_graph_as_of_aligns_with_belief_revision() {
+    let store_dir = tempdir().expect("create isolated temp store dir");
+    let vault_dir = tempdir().expect("create isolated temp vault dir");
+    let paths = StorePaths::from_root(store_dir.path().to_path_buf());
+    paths.ensure_dirs().expect("ensure isolated store dirs");
+
+    write_note(
+        &vault_dir.path().join("q1_fastapi_arch.md"),
+        "---\n\
+title: \"Q1 FastAPI Architecture\"\n\
+date: 2026-01-15\n\
+---\n\
+[[CoreAPI]] uses [[FastAPI]] for primary HTTP backend endpoints.\n",
+    );
+    write_note(
+        &vault_dir.path().join("q4_axum_migration.md"),
+        "---\n\
+title: \"Q4 Axum Migration\"\n\
+date: 2026-10-15\n\
+---\n\
+[[CoreAPI]] migrated from [[FastAPI]] to [[Axum]]. We replaced [[FastAPI]] with [[Axum]] for primary HTTP backend endpoints.\n",
+    );
+
+    let ingest_cfg = BrainIngestConfig {
+        namespace: "arch".to_string(),
+        include_sessions: false,
+        include_memories: false,
+        include_ocr_asr: false,
+        paths: vec![vault_dir.path().to_string_lossy().into_owned()],
+        redact_pii: true,
+        ..BrainIngestConfig::default()
+    };
+    let ingest_report = ingest_brain(&paths, &ingest_cfg).expect("ingest Q1 and Q4 arch notes");
+    assert_eq!(ingest_report.documents_total, 2);
+
+    let hippo_file = hippo_dual_graph_path(&paths);
+    let kg_file = paths.graph.join("graph.json");
+    assert!(
+        !hippo_file.exists(),
+        "precondition: hippo_dual_graph.json must not exist before read-only queries"
+    );
+    assert!(
+        !kg_file.exists(),
+        "precondition: graph.json must not exist before read-only queries"
+    );
+    assert_eq!(
+        fs::read_dir(&paths.graph)
+            .expect("read graph directory before queries")
+            .count(),
+        0,
+        "precondition: graph directory must start empty"
+    );
+
+    let arch_scope = ["arch".to_string()];
+
+    // 1. Bi-temporal belief revision detects Q1 FastAPI -> Q4 Axum supersession with zero disk writes.
+    let report = graph_bitemporal_report(&paths, Some(&arch_scope))
+        .expect("compute scoped bi-temporal belief report");
+    assert!(
+        report.superseded_facts >= 1,
+        "expected at least 1 superseded fact, got report: {report:?}"
+    );
+    assert!(
+        report.facts.iter().any(|fact| {
+            fact.status == FactStatus::Superseded
+                && fact.target_name.eq_ignore_ascii_case("FastAPI")
+        }),
+        "expected FastAPI fact to be marked Superseded, got facts: {:?}",
+        report.facts
+    );
+    assert!(
+        report.contradictions.iter().any(|c| {
+            c.older_target.eq_ignore_ascii_case("FastAPI")
+                && c.newer_target.eq_ignore_ascii_case("Axum")
+                && c.resolution == "superseded"
+        }),
+        "expected FastAPI -> Axum supersession contradiction, got: {:?}",
+        report.contradictions
+    );
+
+    let diff = graph_belief_diff_scoped(&paths, "2026-02-01", "2026-11-01", Some(&arch_scope))
+        .expect("compute scoped belief diff between 2026-02-01 and 2026-11-01");
+    assert!(
+        diff.added_facts
+            .iter()
+            .any(|fact| fact.target_name.eq_ignore_ascii_case("Axum")),
+        "expected belief diff added_facts to contain Axum, got: {:?}",
+        diff.added_facts
+    );
+    assert!(
+        diff.superseded_facts
+            .iter()
+            .any(|fact| fact.target_name.eq_ignore_ascii_case("FastAPI")),
+        "expected belief diff superseded_facts to contain FastAPI, got: {:?}",
+        diff.superseded_facts
+    );
+
+    // 2. Dual-graph conductance time-travel `as_of: Some("2026-02-01")` returns Q1 FastAPI #1.
+    let past_req = ConductanceQueryRequest {
+        base: HippoQueryRequest {
+            query: "CoreAPI FastAPI HTTP backend endpoints".to_string(),
+            mode: HippoRetrievalMode::PanyaForgeEnhanced,
+            top_k: 5,
+            namespace: Some("arch".to_string()),
+            ..HippoQueryRequest::default()
+        },
+        as_of: Some("2026-02-01".to_string()),
+        ..ConductanceQueryRequest::default()
+    };
+    let past = query_hippo_conductance_scoped(&paths, &past_req, Some(&arch_scope))
+        .expect("execute bi-temporal dual-graph conductance query as of 2026-02-01");
+
+    assert_eq!(past.detected_intent, HippoQueryIntent::Temporal);
+    assert_eq!(past.as_of.as_deref(), Some("2026-02-01"));
+    assert!(
+        past.pattern_separation.as_of_filtered_passages >= 1,
+        "expected Q4 Axum passage to be filtered out at as_of=2026-02-01, got: {:?}",
+        past.pattern_separation
+    );
+    assert!(
+        !past
+            .response
+            .hits
+            .iter()
+            .any(|h| h.doc_title.contains("Axum")),
+        "Q4 Axum doc must not appear in as_of=2026-02-01 hits: {:?}",
+        past.response.hits
+    );
+    assert!(
+        !past.response.hits.is_empty(),
+        "expected Q1 FastAPI hit to survive as_of=2026-02-01"
+    );
+    let past_top = &past.response.hits[0];
+    assert_eq!(past_top.rank, 1);
+    assert_eq!(past_top.namespace, "arch");
+    assert!(
+        past_top.doc_title.contains("FastAPI"),
+        "expected FastAPI doc at rank #1 for as_of=2026-02-01, got: {past_top:?}"
+    );
+    assert!(
+        !past_top.is_superseded,
+        "Q1 FastAPI must be restored to is_superseded == false when rewound to 2026-02-01"
+    );
+
+    // 3. Current-time dual-graph conductance query (`as_of: None`) ranks Q4 Axum #1 above superseded Q1 FastAPI.
+    let present_req = ConductanceQueryRequest {
+        as_of: None,
+        ..past_req
+    };
+    let present = query_hippo_conductance_scoped(&paths, &present_req, Some(&arch_scope))
+        .expect("execute current-time dual-graph conductance query");
+
+    assert!(present.as_of.is_none());
+    assert_eq!(present.pattern_separation.as_of_filtered_passages, 0);
+    assert!(
+        present.response.hits.len() >= 2,
+        "expected both Q4 Axum and Q1 FastAPI hits in current-time response, got: {:?}",
+        present.response.hits
+    );
+    let present_top = &present.response.hits[0];
+    assert_eq!(present_top.rank, 1);
+    assert_eq!(present_top.namespace, "arch");
+    assert!(
+        present_top.doc_title.contains("Axum"),
+        "expected Axum doc at rank #1 for as_of=None, got: {present_top:?}"
+    );
+    assert!(!present_top.is_superseded);
+
+    let present_q1 = present
+        .response
+        .hits
+        .iter()
+        .find(|h| h.doc_title.contains("FastAPI"))
+        .expect("find superseded Q1 FastAPI hit in current-time response");
+    assert!(present_q1.is_superseded);
+    assert!(
+        present_top.rank < present_q1.rank && present_top.score > present_q1.score,
+        "Q4 Axum (rank={}, score={}) must outrank superseded Q1 FastAPI (rank={}, score={})",
+        present_top.rank,
+        present_top.score,
+        present_q1.rank,
+        present_q1.score
+    );
+
+    // 4. Read-only belief-revision and dual-graph conductance queries perform zero disk writes.
+    assert!(
+        !hippo_file.exists(),
+        "read-only conductance queries must not write hippo_dual_graph.json"
+    );
+    assert!(
+        !kg_file.exists(),
+        "read-only scoped queries must not write graph.json"
+    );
+    assert_eq!(
+        fs::read_dir(&paths.graph)
+            .expect("read graph directory after queries")
+            .count(),
+        0,
+        "read-only bi-temporal queries must leave zero files under paths.graph"
+    );
 }

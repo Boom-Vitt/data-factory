@@ -87,7 +87,8 @@ pub fn compute_dual_graph_stats(
     let avg_node_degree = if total_nodes == 0 {
         0.0
     } else {
-        (total_directed_edges as f64) / (total_nodes as f64)
+        let raw = (total_directed_edges as f64) / (total_nodes as f64);
+        (raw * 1_000_000.0).round() / 1_000_000.0
     };
 
     let mut best_hub: Option<(usize, &str, &str)> = None;

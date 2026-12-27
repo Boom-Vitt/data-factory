@@ -207,8 +207,11 @@ PanyaForge keeps the entire Second Brain, Hybrid RAG, Knowledge Graph/GraphRAG, 
 │   ├── bm25.json                       # Field-weighted BM25F inverted index
 │   ├── vectors.json                    # Signed feature-hashing or OpenAI-compat dense vector index
 │   └── stats.json                      # Index health, chunk/term counts, and embedding metadata
-├── graph/                              # Knowledge Graph & GraphRAG Store (Round 2)
-│   └── graph.json                      # Entities, weighted edges, claims, PageRank & LPA communities
+├── graph/                              # Knowledge Graph, GraphRAG & v5 Neuro-Hippocampal Store
+│   ├── graph.json                      # Entities, weighted edges, claims, PageRank & LPA communities
+│   ├── code_impact.json                # Multi-language code dependency, call & blast-radius graph (Round 4)
+│   ├── hippo_dual_graph.json           # v5 Neuro-Hippocampal bipartite dual-graph (atomic, 64 MiB cap)
+│   └── synaptic_weights.json           # v5 Hebbian synaptic plasticity edge weights (mutex-locked, 16 MiB cap)
 ├── sessions/                           # Collected & imported local AI conversation logs (<source>/*.jsonl)
 ├── ocr/                                # Indexed multimodal OCR records (ocr.jsonl)
 ├── asr/                                # Indexed multimodal ASR records (asr.jsonl)
@@ -289,3 +292,54 @@ Phases 21–38 extend PanyaForge across **Round 3 (Governance, Self-Learning & I
 | **Verification & Regression Gate** | Backed by **1,492+ pure-Rust library unit tests** plus **19+ dedicated Rust integration suites** (spanning governance, NoseKnows round-trip, bi-temporal & consolidation, code impact & lineage, Beyond-Paper retrieval & scale, sync & budget, verifier guardrails, flywheel, benchmarks, dual-stack parity, and security penetration) alongside the Python compatibility & NoseKnows CI matrix. | `src/**/*.rs`, `tests/*.rs`, `tests/test_panyaforge_compat.py`, `.github/workflows/test.yml` |
 
 > **Deep-Dive References:** [BEYOND_PAPER_ARCHITECTURE.md](BEYOND_PAPER_ARCHITECTURE.md) · [VPS_AND_GUEST_TOKENS.md](VPS_AND_GUEST_TOKENS.md)
+
+---
+
+## 7. PanyaForge v5 Neuro-Hippocampal Architecture & On-Disk Layout · สถาปัตยกรรม PanyaForge v5 และโครงสร้างไฟล์บนดิสก์
+
+PanyaForge v5 extends the pure-Rust GraphRAG, Hybrid RAG, Benchmark Bridge, and embedded Web Studio with a **Neuro-Hippocampal Bipartite Dual-Graph** engine (inspired by HippoRAG v2/v3 with conductance modulation, CA3 link completion, multi-resolution supernodes, Hebbian synaptic plasticity, Wave-2 inhibitory PPR, and zero-LLM prospective next-hop prefetch) — keeping zero external database or LLM dependencies and preserving fail-closed `narrow_scopes` isolation.
+
+### 7.1 Neuro-Hippocampal Dual-Graph Module Map (`src/graphrag/hippo/` — 29 Submodules + `mod.rs`)
+
+| Layer | Modules (`src/graphrag/hippo/*.rs`) | Responsibility (EN / TH) |
+|---|---|---|
+| **Facade & Core Graph Schema** | `mod`, `types`, `phrase_index`, `passage_nodes`, `triples`, `synonymy`, `adjacency`, `builder` | `mod`: public facade & scoped load/build/stats entrypoints (`build_and_save_hippo_dual_graph`, `load_or_build_hippo_dual_graph_scoped`). `types`: bipartite schema (`HippoDualGraph`, `HIPPO_DUAL_GRAPH_VERSION`, `MAX_HIPPO_GRAPH_BYTES`). `phrase_index`: canonical phrase nodes & IDF weighting. `passage_nodes`: passage node IDs & metadata. `triples`: factual triple extraction & phrase-passage links. `synonymy`: cross-lingual/lexical synonymy edge builder. `adjacency`: deterministic directed bipartite adjacency lists. `builder`: end-to-end dual-graph construction & summary stats. |
+| **Persistence, Scoping & Incremental Patch** | `persistence`, `scoping`, `patch` | `persistence`: atomic save and 64 MiB bounded load of `graph/hippo_dual_graph.json` with fail-closed symlink/non-regular file rejection. `scoping`: fail-closed namespace/scope subgraph filtering (`filter_hippo_dual_graph_by_scopes`) and overlay isolation verification. `patch`: incremental `O(Δ)` document-level dual-graph patching (`patch_hippo_dual_graph_for_docs`). |
+| **Dual-Seeded PPR, Recognition & Traces** | `query_types`, `triple_scorer`, `recognition`, `passage_seeder`, `ppr`, `query`, `explain` | `query_types`: request/response/hit schemas. `triple_scorer`: query-to-triple lexical/bilingual relevance scoring. `recognition`: HippoRAG-style recognition-memory triple filter. `passage_seeder`: dense/lexical passage seed scoring. `ppr`: deterministic dual-seeded Personalized PageRank (`run_dual_seeded_ppr`, edge-weighted PPR). `query`: base & scoped dual-graph retrieval. `explain`: structured trace formatters for base PPR, conductance, multi-resolution, and plasticity diagnostics. |
+| **Conductance, Pattern Separation & Time-Travel** | `conductance_types`, `intent`, `pattern_separation`, `temporal_filter`, `conductance` | `conductance_types`: conductance query/config/trace types. `intent`: deterministic query-intent classifier (`classify_hippo_query_intent`) for adaptive edge-type conductance weighting. `pattern_separation`: dentate-gyrus-style hub inhibition (`compute_hub_inhibition_map`) and hit orthogonalization (`orthogonalize_ranked_hits`). `temporal_filter`: bi-temporal `as_of` timestamp parsing and dual-graph belief filtering. `conductance`: intent-modulated, pattern-separated, temporally filtered retrieval with optional plasticity weights. |
+| **Multi-Resolution Supernodes & CA3 Completion** | `completion_types`, `supernodes`, `completion`, `multires` | `completion_types`: latent bridge and link-prediction schemas. `supernodes`: community supernode aggregation (`build_community_supernodes`). `completion`: CA3 associative latent bridge & scoped phrase link prediction (`predict_latent_bridges`, `predict_links_scoped`). `multires`: in-memory multi-resolution supernode + latent bridge overlay attachment and retrieval (`attach_multiresolution_overlay`, `query_hippo_multiresolution_scoped`). |
+| **Hebbian Synaptic Plasticity** | `plasticity_types`, `plasticity`, `plasticity_store` | `plasticity_types`: synaptic edge record, stats, and `MAX_SYNAPTIC_STORE_BYTES` (16 MiB) schemas. `plasticity`: LTP/LTD signal extraction from retrieval feedback & verifier outcomes, homeostatic decay, and edge-weight multipliers (`synaptic_edge_multiplier`). `plasticity_store`: mutex-locked atomic persistence (`graph/synaptic_weights.json`), scoped stats, passage purge, reset, and store training (`train_plasticity_from_store`). |
+
+### 7.2 Wave-2 Inhibitory PPR & Prospective Prefetch (`src/rag/`)
+
+| Path | Responsibility (EN / TH) |
+|---|---|
+| `src/rag/prospective_types.rs` | Shared schemas, bounds (`MAX_PROSPECTIVE_QUERY_BYTES`, `MAX_ACTIVE_FILE_BYTES`), and response types for Wave-2 Inhibitory PPR and Prospective Prefetch. |
+| `src/rag/sufficiency.rs` | Bilingual (EN + TH) Evidence-Sufficiency Inspector: checks query-facet coverage (including 1-hop Thai↔EN synonym edges), PPR entropy, and active-vs-superseded temporal belief conflicts to decide whether Wave-2 re-seeding is triggered. |
+| `src/rag/wave2_ppr.rs` | Adaptive two-wave dual-graph retrieval pipeline: attaches the multi-resolution supernode & CA3 latent-bridge overlay once in memory, evaluates Wave-1 sufficiency, and executes Wave-2 inhibitory re-seeded PPR to surface missing facets and orthogonal evidence. |
+| `src/rag/prospective.rs` | Zero-LLM, zero-disk-write, fail-closed anticipatory next-hop context prefetch engine surfacing next-hop evidence, CA3 latent bridges, historical ADR pitfalls, standing rules / recurring workflows, and (for unscoped Master callers only) code blast-radius & recommended tests. |
+
+### 7.3 8-Architecture v5 Benchmark Arena (`src/bridge/`)
+
+| Path | Responsibility (EN / TH) |
+|---|---|
+| `src/bridge/benchmark_v5_corpus.rs` | Deterministic bilingual (EN + TH + Rust code) v5 benchmark corpus, standing-rule decision memories, and continual-learning `UserCorrection` plasticity seed events for Categories 5–7. |
+| `src/bridge/benchmark_v5_cases.rs` | 12 hard bilingual evaluation specs extending the benchmark suite across Category 5 (`AssociativeSynonymMultihop`), Category 6 (`ContinualConflictRevision`), and Category 7 (prospective / multi-resolution stress cases). |
+| `src/bridge/benchmark_v5_runners.rs` | Non-strawman head-to-head runners spanning all **8 architectures** (including faithful HippoRAG v1/v2 and predicted HippoRAG v3 baselines alongside BM25, Hybrid RAG, GraphRAG, and PanyaForge v5). |
+| `src/bridge/benchmark_v5_report.rs` | Markdown report renderer for the **PanyaForge v5 Neuro-Hippocampal 8-Architecture × 7-Category Benchmark Arena**, including per-category breakdowns and relative gain deltas. |
+
+### 7.4 Persisted On-Disk v5 Artifacts & Safety Caps
+
+| On-Disk Artifact | Cap & Concurrency Contract | Fail-Closed & Guest-Scope Guarantees |
+|---|---|---|
+| `<store>/graph/hippo_dual_graph.json` | **64 MiB cap** (`MAX_HIPPO_GRAPH_BYTES`); atomic temp-file + rename write via `src/graphrag/hippo/persistence.rs`. | Rejects symlinks and non-regular files fail-closed; enforces bounded `Read::take(cap + 1)` reads; scoped guest callers (`allowed_scopes.is_some()`) perform **zero disk writes** (never persist or overwrite the global dual-graph). |
+| `<store>/graph/synaptic_weights.json` | **16 MiB cap** (`MAX_SYNAPTIC_STORE_BYTES`); **mutex-locked** atomic persistence via `src/graphrag/hippo/plasticity_store.rs`. | Rejects symlinks and non-regular files fail-closed; enforces bounded reads and serialized writes; read/stats/prospective paths guarantee **zero disk writes** and strict namespace scoping. |
+
+### 7.5 Embedded Studio UI v5 Panels (`web/studio_beyond_paper.js`)
+
+| Panel | Surface & Capabilities (EN / TH) |
+|---|---|
+| **Panel 6 — 8-Architecture SVG Arena** | Renders the interactive bilingual SVG leaderboard (`#bp-benchmark-chart`) comparing all **8 architectures across 7 categories** (with signed gain badges vs. BM25, Hybrid RAG, GraphRAG, and HippoRAG v1/v2/v3*), paired with Retrieval Flywheel feedback & dataset-mining controls. |
+| **Panel 7 — Neuro-Hippocampal Workbench** | Dedicated interactive workbench exposing live v5 modes — **Wave-2 Inhibitory PPR** (`wave2`), **Conductance Retrieval** (`conductance`), **CA3 Link Prediction** (`predict-links`), **Hebbian Synaptic Plasticity** (`plasticity`), and **Prospective Next-Hop Prefetch** (`prospective`) — displaying ranked hits with PPR scores, matched phrases/triples, superseded badges, and a live `Hippo v5` status pill in the Studio summary bar. |
+
+> **Related Docs:** [HYBRID_RAG_AND_GRAPHRAG.md](HYBRID_RAG_AND_GRAPHRAG.md) · [BEYOND_PAPER_ARCHITECTURE.md](BEYOND_PAPER_ARCHITECTURE.md) · [VPS_AND_GUEST_TOKENS.md](VPS_AND_GUEST_TOKENS.md)

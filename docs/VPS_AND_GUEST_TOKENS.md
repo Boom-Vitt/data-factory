@@ -316,6 +316,20 @@ All **19** registered prompts (`second-brain-briefing`, `graphrag-deep-dive`, `r
 - **Explicit `namespace` / `scope` argument narrowing**: if a guest passes an out-of-scope `namespace` or `scope` argument, `get_prompt_scoped` rejects it before invoking any prompt builder.
 - **Input hygiene**: rejects NUL bytes in prompt names, argument keys, and argument values; strips BiDi control overrides; redacts secrets from all error messages.
 
+#### E. Phase 41–48 Neuro-Hippocampal v5 Route & Guest-Scope Matrix
+
+All Phase 41–48 Neuro-Hippocampal v5 HTTP routes, OpenAI proxy virtual models, and MCP tools enforce fail-closed scope isolation, double-slash path normalization, and **ZERO disk writes** for `ReadOnly` guests:
+
+| Surface / Endpoint or MCP Tool | `Master` / `LocalOpen` | `Guest (ReadWrite)` | `Guest (ReadOnly)` | Scope & Enforcement Notes |
+|---|---|---|---|---|
+| **Hippocampal Graph Read `GET`**: `GET /api/graph/hippo/{stats,supernodes,plasticity}` | `200 OK` (Full) | `200 OK` (In-scope) | `200 OK` (In-scope) | Strict namespace filtering to `allowed_scopes`; out-of-scope requests return `403 Forbidden`; **ZERO disk writes** |
+| **Hippocampal Graph Read `POST`**: `POST /api/graph/hippo/{query,conductance,predict-links,wave2}` | `200 OK` (Full) | `200 OK` (In-scope) | `200 OK` (In-scope) | Read-only scoped `POST` routes; strict namespace filtering; **ZERO disk writes** |
+| **Prospective Memory Prefetch**: `POST /api/rag/prospective` | `200 OK` (Full) | `200 OK` (In-scope) | `200 OK` (In-scope) | Strict namespace filtering & **ZERO disk writes**; sets `code_blast_hint.omitted_for_scope = true` for guests so host repository blast-radius hints never leak |
+| **OpenAI Proxy v5 Virtual Models**: `POST /v1/chat/completions` (`panyaforge-hippo`, `panyaforge-prospective`) | `200 OK` (Full) | `200 OK` (In-scope) | `200 OK` (In-scope) | Retrieval narrowed strictly to guest `allowed_scopes`; **ZERO disk writes** |
+| **MCP v5 Read Tools**: `panyaforge_hippo_graph` (read actions) & `panyaforge_prospective_prefetch` | Allowed (Full) | Allowed (In-scope) | Allowed (In-scope) | Strict namespace filtering, fail-closed on empty/out-of-scope namespaces, **ZERO disk writes** (`code_blast_hint.omitted_for_scope = true` for guests) |
+| **Hippocampal Graph Admin `POST`**: `POST /api/graph/hippo/build`, `POST /api/graph/hippo/plasticity/train`, `POST /api/graph/hippo/plasticity/reset` | Allowed | **`403 Forbidden`** | **`403 Forbidden`** | Admin-only graph/plasticity build, training, and reset routes; blocked for all guest tokens |
+| **MCP v5 Admin Actions**: `panyaforge_hippo_graph` actions `build`, `plasticity_train`, `plasticity_reset` | Allowed | **`403 Forbidden`** (`forbidden`) | **`403 Forbidden`** (`forbidden`) | Admin-only MCP actions; blocked for all guest tokens regardless of `ReadOnly` / `ReadWrite` permission |
+
 ---
 
 ## 3. Bidirectional NoseKnows Markdown Interoperability / การทำงานร่วมกับ NoseKnows แบบสองทิศทาง

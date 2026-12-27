@@ -5,9 +5,10 @@ use panyaforge::brain::ingest::{ingest_brain, ingest_delta_paths, load_documents
 use panyaforge::brain::types::BrainIngestConfig;
 use panyaforge::config::StorePaths;
 use panyaforge::graphrag::hippo::{
-    build_and_save_hippo_dual_graph, hippo_dual_graph_path, load_hippo_dual_graph,
-    load_or_build_hippo_dual_graph_scoped, patch_hippo_dual_graph_for_docs, HippoDualGraph,
-    HippoEdgeKind, HippoNodeKind, HippoPhraseNode, HIPPO_DUAL_GRAPH_VERSION,
+    attach_multiresolution_overlay, build_and_save_hippo_dual_graph, hippo_dual_graph_path,
+    load_hippo_dual_graph, load_or_build_hippo_dual_graph_scoped, patch_hippo_dual_graph_for_docs,
+    HippoDualGraph, HippoEdgeKind, HippoNodeKind, HippoPhraseNode, PatternCompletionConfig,
+    SupernodeConfig, HIPPO_DUAL_GRAPH_VERSION,
 };
 use std::collections::HashSet;
 use std::fs;
@@ -624,5 +625,117 @@ fn e2e_hippo_dual_graph_exclude_deep_purge() {
     assert!(
         !raw_lower.contains("restrictedvault"),
         "raw hippo_dual_graph.json must not retain RestrictedVault"
+    );
+}
+
+#[test]
+fn e2e_phase49_dual_graph_supernodes_and_ca3_overlay_bit_identical_determinism() {
+    let store_a = tempdir().expect("create isolated temp store A");
+    let store_b = tempdir().expect("create isolated temp store B");
+    let vault_dir = tempdir().expect("create isolated shared temp vault dir");
+
+    let paths_a = StorePaths::from_root(store_a.path().to_path_buf());
+    let paths_b = StorePaths::from_root(store_b.path().to_path_buf());
+    paths_a.ensure_dirs().expect("ensure store A directories");
+    paths_b.ensure_dirs().expect("ensure store B directories");
+
+    let notes: [(&str, &str); 5] = [
+        (
+            "alpha_ingestion.md",
+            "---\ndate: 2026-01-15\n---\n\
+             # Alpha Pipeline Ingestion\n\n\
+             [[AlphaPipeline]] uses [[KafkaBroker]]. [[AlphaPipeline]] uses [[StreamMetrics]]. \
+             [[AlphaPipeline]] connects through [[SharedRouter]] for production service architecture telemetry.\n",
+        ),
+        (
+            "alpha_backpressure.md",
+            "---\ndate: 2026-01-15\n---\n\
+             # Alpha Pipeline Backpressure\n\n\
+             [[AlphaPipeline]] uses [[KafkaBroker]]. [[AlphaPipeline]] uses [[StreamMetrics]]. \
+             [[AlphaPipeline]] balances [[SharedRouter]] queues for production service architecture telemetry.\n",
+        ),
+        (
+            "alpha_checkpointing.md",
+            "---\ndate: 2026-01-15\n---\n\
+             # Alpha Pipeline Checkpointing\n\n\
+             [[AlphaPipeline]] uses [[KafkaBroker]]. [[AlphaPipeline]] uses [[StreamMetrics]]. \
+             [[AlphaPipeline]] snapshots [[SharedRouter]] offsets for production service architecture telemetry.\n",
+        ),
+        (
+            "edge_gateway.md",
+            "---\ndate: 2026-01-15\n---\n\
+             # Edge Gateway Ingress\n\n\
+             [[EdgeGateway]] uses [[RateLimiter]].\n\
+             [[EdgeGateway]] uses [[RedisCluster]].\n\
+             EdgeGateway manages perimeter ingress burst routing.\n",
+        ),
+        (
+            "quota_enforcer.md",
+            "---\ndate: 2026-01-15\n---\n\
+             # Quota Enforcer Policy\n\n\
+             [[QuotaEnforcer]] depends on [[RateLimiter]].\n\
+             [[QuotaEnforcer]] depends on [[RedisCluster]].\n\
+             QuotaEnforcer enforces strict per-tenant quota limits across regional shards.\n",
+        ),
+    ];
+
+    let supernode_cfg = SupernodeConfig::default();
+    let completion_cfg = PatternCompletionConfig::default();
+
+    // Build A: create files in forward order and build dual-graph + overlay in temp store A.
+    for &(filename, content) in &notes {
+        write_note(&vault_dir.path().join(filename), content);
+    }
+    ingest_dir(&paths_a, vault_dir.path(), "default");
+    let graph_a =
+        build_and_save_hippo_dual_graph(&paths_a).expect("build hippo dual graph in store A");
+    assert_graph_referential_integrity(&graph_a);
+    let (augmented_a, mut overlay_a) =
+        attach_multiresolution_overlay(&graph_a, &supernode_cfg, &completion_cfg);
+
+    // Clear vault and recreate the exact same files in reversed creation order for temp store B.
+    for &(filename, _) in &notes {
+        fs::remove_file(vault_dir.path().join(filename))
+            .expect("remove test note before reversed recreation");
+    }
+    for &(filename, content) in notes.iter().rev() {
+        write_note(&vault_dir.path().join(filename), content);
+    }
+    ingest_dir(&paths_b, vault_dir.path(), "default");
+    let graph_b =
+        build_and_save_hippo_dual_graph(&paths_b).expect("build hippo dual graph in store B");
+    assert_graph_referential_integrity(&graph_b);
+    let (augmented_b, mut overlay_b) =
+        attach_multiresolution_overlay(&graph_b, &supernode_cfg, &completion_cfg);
+
+    assert!(
+        !overlay_a.supernodes.is_empty(),
+        "expected at least one community supernode in overlay"
+    );
+    assert!(
+        !overlay_a.latent_bridges.is_empty(),
+        "expected at least one CA3 latent bridge in overlay"
+    );
+    assert!(
+        overlay_a.supernode_edges_added > 0,
+        "expected injected community supernode edges"
+    );
+    assert!(
+        overlay_a.latent_bridge_edges_added > 0,
+        "expected injected CA3 latent bridge edges"
+    );
+
+    // Normalize wall-clock timing before asserting bit-identical JSON serialization.
+    overlay_a.elapsed_ms = 0;
+    overlay_b.elapsed_ms = 0;
+
+    assert_eq!(
+        serde_json::to_string(&overlay_a).expect("serialize overlay_a"),
+        serde_json::to_string(&overlay_b).expect("serialize overlay_b"),
+        "MultiResolutionOverlay JSON must be bit-identical across independent stores with reversed file creation order"
+    );
+    assert_eq!(
+        augmented_a.adjacency, augmented_b.adjacency,
+        "augmented HippoDualGraph adjacency must be bit-identical across independent stores"
     );
 }

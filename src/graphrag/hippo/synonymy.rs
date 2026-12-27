@@ -368,7 +368,7 @@ fn record_index_edge(
         return;
     }
     let key = if i < j { (i, j) } else { (j, i) };
-    let sim = similarity.min(1.0);
+    let sim = (similarity.min(1.0) * 1_000_000.0).round() / 1_000_000.0;
     edges
         .entry(key)
         .and_modify(|existing| {
