@@ -26,7 +26,9 @@ use super::persistence::load_or_build_hippo_dual_graph_with_persist;
 use super::phrase_index::canonicalize_phrase;
 use super::plasticity::synaptic_edge_multiplier;
 use super::plasticity_store::load_synaptic_store;
-use super::plasticity_types::SynapticWeightStore;
+use super::plasticity_types::{
+    SynapticWeightStore, MAX_SYNAPTIC_MULTIPLIER, MIN_SYNAPTIC_MULTIPLIER,
+};
 use super::ppr::run_dual_seeded_ppr_with_edge_weight;
 use super::query_types::{
     HippoPprConfig, HippoQueryRequest, HippoQueryResponse, HippoRetrievalHit, HippoRetrievalMode,
@@ -203,7 +205,35 @@ fn phrase_display_label(
     }
 }
 
-/// Computes a gentle `[0.50, 1.50]` multiplier for a passage's direct seeding
+fn shared_phrase_namespace<'a>(
+    phrase_by_id: &HashMap<&str, &'a HippoPhraseNode>,
+    a: &str,
+    b: &str,
+) -> Option<&'a str> {
+    let pa: &'a HippoPhraseNode = *phrase_by_id.get(a)?;
+    let pb: &'a HippoPhraseNode = *phrase_by_id.get(b)?;
+    let mut shared: Option<&'a str> = None;
+    for ns_a in &pa.namespaces {
+        let na = ns_a.trim();
+        if na.is_empty() {
+            continue;
+        }
+        if pb
+            .namespaces
+            .iter()
+            .any(|ns_b| ns_b.trim().eq_ignore_ascii_case(na))
+        {
+            match shared {
+                None => shared = Some(na),
+                Some(prev) if prev.eq_ignore_ascii_case(na) => {}
+                Some(_) => return None,
+            }
+        }
+    }
+    shared
+}
+
+/// Computes a gentle `[0.45, 1.85]` multiplier for a passage's direct seeding
 /// score from the mean learned synaptic multiplier across its incident phrase
 /// edges. Returns `1.0` when no learned incident edges differ from neutral.
 fn passage_synaptic_direct_scale(
@@ -268,14 +298,29 @@ pub fn query_hippo_with_conductance_and_plasticity(
     let started = Instant::now();
     let clean = req.sanitized()?;
 
+    // 0. Fail-closed namespace scoping before time-travel filtering or PPR.
+    let (effective_scopes, scoped_graph) =
+        if allowed_scopes.is_some() || clean.base.namespace.is_some() {
+            let narrowed = crate::brain::tokens::narrow_scopes(
+                clean.base.namespace.as_deref(),
+                allowed_scopes,
+            )?;
+            let filtered = filter_hippo_dual_graph_by_scopes(graph, narrowed.as_deref())?;
+            (narrowed, Some(filtered))
+        } else {
+            (None, None)
+        };
+    let scoped_base_graph: &HippoDualGraph = scoped_graph.as_ref().unwrap_or(graph);
+    let effective_scopes_slice = effective_scopes.as_deref();
+
     // 1. Optional bi-temporal `as_of` time-travel filter.
     let (filtered_graph, as_of_filtered_passages) = if let Some(as_of) = clean.as_of.as_deref() {
-        let (g, removed) = filter_dual_graph_as_of(graph, as_of)?;
+        let (g, removed) = filter_dual_graph_as_of(scoped_base_graph, as_of)?;
         (Some(g), removed)
     } else {
         (None, 0)
     };
-    let working_graph: &HippoDualGraph = filtered_graph.as_ref().unwrap_or(graph);
+    let working_graph: &HippoDualGraph = filtered_graph.as_ref().unwrap_or(scoped_base_graph);
 
     // 2. Intent classification (honoring explicit `intent_override` with confidence 1.0).
     let (detected_intent, intent_confidence, intent_cues) =
@@ -534,6 +579,31 @@ pub fn query_hippo_with_conductance_and_plasticity(
         HashMap::new()
     };
 
+    let triple_pair_ns: HashMap<(&str, &str), Option<&str>> = if active_synaptic_store.is_some() {
+        let mut map: HashMap<(&str, &str), Option<&str>> = HashMap::new();
+        for triple in &working_graph.triples {
+            let ns = triple.namespace.trim();
+            if ns.is_empty() || triple.subject_id.is_empty() || triple.object_id.is_empty() {
+                continue;
+            }
+            let a = triple.subject_id.as_str();
+            let b = triple.object_id.as_str();
+            let key = if a <= b { (a, b) } else { (b, a) };
+            map.entry(key)
+                .and_modify(|existing| {
+                    if let Some(prev) = *existing {
+                        if !prev.eq_ignore_ascii_case(ns) {
+                            *existing = None;
+                        }
+                    }
+                })
+                .or_insert(Some(ns));
+        }
+        map
+    } else {
+        HashMap::new()
+    };
+
     let edge_multiplier = |src: &str, entry: &HippoAdjEntry| -> f64 {
         let kind_m = if clean.enable_typed_conductance {
             profile.edge_kind_multiplier(entry.edge_kind)
@@ -547,26 +617,40 @@ pub fn query_hippo_with_conductance_and_plasticity(
             .unwrap_or(1.0);
         let hub_m = (src_h * dst_h).sqrt();
         let syn_m = if let Some(store) = active_synaptic_store {
+            let dst = entry.target_id.as_str();
             let edge_ns = passage_ns
                 .get(src)
-                .or_else(|| passage_ns.get(entry.target_id.as_str()))
-                .copied();
+                .or_else(|| passage_ns.get(dst))
+                .copied()
+                .or_else(|| {
+                    let key = if src <= dst { (src, dst) } else { (dst, src) };
+                    triple_pair_ns
+                        .get(&key)
+                        .copied()
+                        .flatten()
+                        .or_else(|| shared_phrase_namespace(&phrase_by_id, src, dst))
+                });
             let raw = synaptic_edge_multiplier(
                 store,
                 edge_ns,
                 src,
-                entry.target_id.as_str(),
-                allowed_scopes,
+                dst,
+                effective_scopes_slice,
             );
             if raw.is_finite() && raw > 0.0 {
-                raw
+                raw.clamp(MIN_SYNAPTIC_MULTIPLIER, MAX_SYNAPTIC_MULTIPLIER)
             } else {
                 1.0
             }
         } else {
             1.0
         };
-        kind_m * hub_m * syn_m
+        let combined = kind_m * hub_m * syn_m;
+        if combined.is_finite() {
+            combined.clamp(0.01, 20.0)
+        } else {
+            1.0
+        }
     };
 
     let mut ppr_passage_seeds = passage_seeds.clone();
@@ -588,7 +672,7 @@ pub fn query_hippo_with_conductance_and_plasticity(
                     store,
                     passage,
                     Some(&pids),
-                    allowed_scopes,
+                    effective_scopes_slice,
                 );
                 *seed_w *= scale;
             }
@@ -690,7 +774,7 @@ pub fn query_hippo_with_conductance_and_plasticity(
                         store,
                         passage,
                         incident_phrases_by_passage.get(passage.id.as_str()),
-                        allowed_scopes,
+                        effective_scopes_slice,
                     )
             }
             _ => base_direct,
@@ -958,19 +1042,19 @@ pub fn query_hippo_conductance_scoped(
     req: &ConductanceQueryRequest,
     allowed_scopes: Option<&[String]>,
 ) -> Result<ConductanceQueryResponse> {
-    let clean_req = req.sanitized()?;
+    let mut clean_req = req.sanitized()?;
     let effective_scopes = crate::brain::tokens::narrow_scopes(
         clean_req.base.namespace.as_deref(),
         allowed_scopes,
     )?;
+    clean_req.base.namespace = None;
 
     // Read-only queries never persist on cache miss (guaranteeing zero disk writes).
     let graph = load_or_build_hippo_dual_graph_with_persist(paths, false)?;
-    let scoped_graph = filter_hippo_dual_graph_by_scopes(&graph, effective_scopes.as_deref())?;
     let synaptic_store = load_synaptic_store(paths).ok().flatten();
 
     query_hippo_with_conductance_and_plasticity(
-        &scoped_graph,
+        &graph,
         &clean_req,
         synaptic_store.as_ref(),
         effective_scopes.as_deref(),

@@ -4013,9 +4013,19 @@ async fn get_beyond_paper_summary(
                 })
         };
 
+        let dual_graph_persisted = if is_guest {
+            Value::Null
+        } else {
+            Value::Bool(crate::graphrag::hippo::hippo_dual_graph_path(&paths).is_file())
+        };
+        let synaptic_weights_persisted = if is_guest {
+            Value::Null
+        } else {
+            Value::Bool(crate::graphrag::hippo::synaptic_weights_path(&paths).is_file())
+        };
         let hippo_v5 = json!({
-            "dual_graph_persisted": crate::graphrag::hippo::hippo_dual_graph_path(&paths).is_file(),
-            "synaptic_weights_persisted": crate::graphrag::hippo::synaptic_weights_path(&paths).is_file(),
+            "dual_graph_persisted": dual_graph_persisted,
+            "synaptic_weights_persisted": synaptic_weights_persisted,
             "synaptic_tracked_edges": crate::graphrag::hippo::get_plasticity_stats_scoped(&paths, scopes_ref)
                 .map_or(0, |s| s.total_tracked_edges),
             "wave2_ready": true,
@@ -4246,7 +4256,10 @@ async fn get_mcp_clients(Query(params): Query<McpClientsQuery>) -> Result<Json<V
 
 async fn get_v1_models(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
 ) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
     let payload = run_blocking(move || Ok(crate::bridge::proxy::list_proxy_models(&paths))).await?;
     Ok(Json(payload))
 }
@@ -4254,11 +4267,21 @@ async fn get_v1_models(
 async fn post_v1_chat_completions(
     State(BrainState(paths)): State<BrainState>,
     auth: Option<Extension<AuthContext>>,
-    Json(req): Json<BrainProxyChatRequest>,
+    Json(mut req): Json<BrainProxyChatRequest>,
 ) -> Result<Json<Value>, ApiError> {
     let allowed_scopes = extract_allowed_scopes(auth.as_ref());
     ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    if req
+        .upstream_base_url
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        require_admin_auth(auth.as_ref())?;
+    }
     validate_proxy_chat_request(&req)?;
+    let normalized_ns = validate_optional_namespace(req.namespace.as_deref())?;
+    require_guest_scope_access(auth.as_ref(), normalized_ns.as_deref())?;
+    req.namespace = normalized_ns;
 
     let payload = crate::bridge::proxy::handle_chat_completions_scoped(
         &paths,
@@ -5751,19 +5774,177 @@ fn validate_brain_start_request(req: &BrainStartRequest) -> Result<(), ApiError>
     Ok(())
 }
 
+fn is_known_unix_root_prefix(token: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "/Users/",
+        "/home/",
+        "/tmp/",
+        "/var/",
+        "/private/",
+        "/Volumes/",
+        "/etc/",
+        "/opt/",
+        "/usr/",
+        "/root/",
+        "/mnt/",
+        "/srv/",
+        "/proc/",
+        "/sys/",
+        "/dev/",
+        "/Library/",
+        "/Applications/",
+        "/bin/",
+        "/sbin/",
+    ];
+    PREFIXES.iter().any(|p| token.starts_with(p))
+        || matches!(
+            token,
+            "/Users"
+                | "/home"
+                | "/tmp"
+                | "/var"
+                | "/private"
+                | "/Volumes"
+                | "/etc"
+                | "/opt"
+                | "/usr"
+                | "/root"
+                | "/mnt"
+                | "/srv"
+                | "/proc"
+                | "/sys"
+                | "/dev"
+                | "/Library"
+                | "/Applications"
+        )
+}
+
+fn looks_like_host_path(token: &str) -> bool {
+    if token.is_empty() {
+        return false;
+    }
+    if token.starts_with("~/") || token.starts_with("file://") {
+        return true;
+    }
+    if token.starts_with("\\\\") && token.len() > 2 {
+        return true;
+    }
+    let bytes = token.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
+    {
+        return true;
+    }
+    if token.starts_with('/') && !token.starts_with("//") {
+        if token.starts_with("/api/")
+            || token.starts_with("/v1/")
+            || token == "/mcp"
+            || token.starts_with("/mcp/")
+        {
+            return false;
+        }
+        if is_known_unix_root_prefix(token) {
+            return true;
+        }
+        let segments = token.split('/').filter(|s| !s.is_empty()).count();
+        return segments >= 2;
+    }
+    false
+}
+
+fn strip_host_paths(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut idx = 0usize;
+    let bytes = input.as_bytes();
+
+    while idx < input.len() {
+        let rest = &input[idx..];
+        let ch = rest.chars().next().unwrap();
+
+        if matches!(ch, '\'' | '"' | '`') {
+            let quote = ch;
+            let inner_start = idx + quote.len_utf8();
+            if let Some(rel_end) = input[inner_start..].find(quote) {
+                let inner = &input[inner_start..inner_start + rel_end];
+                if !inner.contains('\n') && !inner.contains('\r') && looks_like_host_path(inner) {
+                    out.push(quote);
+                    out.push_str("[PATH]");
+                    out.push(quote);
+                    idx = inner_start + rel_end + quote.len_utf8();
+                    continue;
+                }
+            }
+            out.push(quote);
+            idx += quote.len_utf8();
+            continue;
+        }
+
+        let at_boundary = idx == 0
+            || matches!(
+                bytes[idx - 1],
+                b' ' | b'\t'
+                    | b'\n'
+                    | b'\r'
+                    | b'('
+                    | b'['
+                    | b'{'
+                    | b':'
+                    | b'='
+                    | b','
+                    | b';'
+                    | b'\''
+                    | b'"'
+                    | b'`'
+            );
+
+        if at_boundary {
+            let token_end = rest
+                .find(|c: char| {
+                    c.is_whitespace()
+                        || matches!(c, '\'' | '"' | '`' | ')' | ']' | '}' | ';' | ',')
+                })
+                .map_or(input.len(), |rel| idx + rel);
+            let raw_token = &input[idx..token_end];
+            let trimmed_token = raw_token.trim_end_matches([':', '.']);
+            if looks_like_host_path(trimmed_token) {
+                out.push_str("[PATH]");
+                out.push_str(&raw_token[trimmed_token.len()..]);
+                idx = token_end;
+                continue;
+            }
+        }
+
+        out.push(ch);
+        idx += ch.len_utf8();
+    }
+
+    out
+}
+
 fn classify_proxy_error(err: anyhow::Error) -> ApiError {
     let msg = sanitize_error_message(&format!("{err:#}"));
     let lower = msg.to_ascii_lowercase();
-    if is_forbidden_scope_error(&lower) {
+    if is_forbidden_scope_error(&lower)
+        || lower.contains("forbidden")
+        || lower.contains("scope")
+    {
         ApiError::forbidden(msg)
     } else if lower.contains("upstream base url")
         || lower.contains("upstream url")
         || lower.contains("no non-empty user message")
         || lower.contains("must contain at least one message")
+        || lower.contains("must not")
+        || lower.contains("exceeds")
+        || lower.contains("invalid")
+        || lower.contains("out of range")
+        || lower.contains("nul")
+        || lower.contains("empty")
     {
         ApiError::bad_request(msg)
     } else {
-        ApiError::internal(msg)
+        ApiError::internal(strip_host_paths(&msg))
     }
 }
 
@@ -10588,8 +10769,8 @@ mod tests {
             assert_eq!(
                 summary["hippo_v5"],
                 json!({
-                    "dual_graph_persisted": false,
-                    "synaptic_weights_persisted": true,
+                    "dual_graph_persisted": null,
+                    "synaptic_weights_persisted": null,
                     "synaptic_tracked_edges": 1,
                     "wave2_ready": true,
                     "prospective_ready": true,
@@ -13762,5 +13943,129 @@ mod tests {
             assert_eq!(hint["omitted_for_scope"], false);
         }
         assert_zero_disk_writes();
+    }
+
+    #[tokio::test]
+    async fn test_phase50_fix12_proxy_and_summary_hardening() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths);
+
+        let master = Some(Extension(AuthContext::Master));
+        let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+        let empty_guest = guest_auth(&[], TokenPermission::ReadOnly);
+        let blank_guest = guest_auth(&["   "], TokenPermission::ReadWrite);
+
+        // 1. get_v1_models fails closed for empty/blank-scope guests and succeeds for scoped/master.
+        for guest in [empty_guest, blank_guest] {
+            let err = get_v1_models(State(state.clone()), guest).await.unwrap_err();
+            assert_eq!(err.status, StatusCode::FORBIDDEN);
+        }
+        let Json(guest_models) = get_v1_models(State(state.clone()), alpha_ro.clone())
+            .await
+            .unwrap();
+        assert_eq!(guest_models["object"], "list");
+        let Json(master_models) = get_v1_models(State(state.clone()), master)
+            .await
+            .unwrap();
+        assert_eq!(master_models["object"], "list");
+
+        // 2. post_v1_chat_completions blocks guest upstream_base_url override and enforces normalized namespace scope.
+        let guest_upstream_err = post_v1_chat_completions(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Json(BrainProxyChatRequest {
+                model: "panyaforge-brain".to_string(),
+                messages: vec![BrainProxyMessage {
+                    role: "user".to_string(),
+                    content: "Hello".to_string(),
+                }],
+                temperature: None,
+                max_tokens: None,
+                upstream_base_url: Some("http://127.0.0.1:9999".to_string()),
+                retrieval_mode: RetrievalMode::Hybrid,
+                namespace: Some("alpha".to_string()),
+                top_k: 5,
+                max_context_tokens: 1024,
+                dry_run: true,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(guest_upstream_err.status, StatusCode::FORBIDDEN);
+
+        let guest_ns_forbidden = post_v1_chat_completions(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Json(BrainProxyChatRequest {
+                model: "panyaforge-brain".to_string(),
+                messages: vec![BrainProxyMessage {
+                    role: "user".to_string(),
+                    content: "Hello".to_string(),
+                }],
+                temperature: None,
+                max_tokens: None,
+                upstream_base_url: None,
+                retrieval_mode: RetrievalMode::Hybrid,
+                namespace: Some("  beta  ".to_string()),
+                top_k: 5,
+                max_context_tokens: 1024,
+                dry_run: true,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(guest_ns_forbidden.status, StatusCode::FORBIDDEN);
+
+        let guest_ns_ok = post_v1_chat_completions(
+            State(state),
+            alpha_ro,
+            Json(BrainProxyChatRequest {
+                model: "panyaforge-brain".to_string(),
+                messages: vec![BrainProxyMessage {
+                    role: "user".to_string(),
+                    content: "Hello".to_string(),
+                }],
+                temperature: None,
+                max_tokens: None,
+                upstream_base_url: None,
+                retrieval_mode: RetrievalMode::Hybrid,
+                namespace: Some("  alpha  ".to_string()),
+                top_k: 5,
+                max_context_tokens: 1024,
+                dry_run: true,
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(guest_ns_ok.0.is_object());
+
+        // 3. classify_proxy_error aligns 403/400 and strips host paths on 500.
+        assert_eq!(
+            classify_proxy_error(anyhow::anyhow!("Forbidden access")).status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            classify_proxy_error(anyhow::anyhow!("scope mismatch")).status,
+            StatusCode::FORBIDDEN
+        );
+        for msg in [
+            "invalid parameter",
+            "field must not contain control chars",
+            "payload exceeds limit",
+        ] {
+            assert_eq!(
+                classify_proxy_error(anyhow::anyhow!("{msg}")).status,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        let err500 = classify_proxy_error(anyhow::anyhow!(
+            "failed to read /Users/alice/vault/deployments/serve_0.json: permission denied"
+        ));
+        assert_eq!(err500.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(!err500.message.contains("/Users/alice"));
+        assert!(err500.message.contains("[PATH]"));
+        assert!(err500.message.contains("permission denied"));
     }
 }

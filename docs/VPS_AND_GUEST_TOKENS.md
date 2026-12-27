@@ -272,7 +272,7 @@ For full 12-client configuration snippets, see [Second Brain & MCP Guide](SECOND
 
 ---
 
-### 2.4 Exact Permission Matrix (HTTP, 60 MCP Tools, 27+5 Resources, 19 Prompts)
+### 2.4 Exact Permission Matrix (HTTP, 62 MCP Tools, 31+5 Resources, 19 Prompts)
 
 #### A. HTTP Route Authorization & Double-Slash Path Normalization
 
@@ -286,27 +286,27 @@ Before evaluating guest authorization, `normalize_route_path` (`src/server/mod.r
 | **Scoped Read `GET` Endpoints** (e.g., `/api/brain/beyond-paper/summary`, `/api/brain/blackboard`, `/api/brain/skills`, `/api/brain/workflows`, `/api/brain/knowledge-gaps`, `/api/bridge/feedback`, `/api/bridge/flywheel/ledger`, `/api/graph/decisions`, `/api/brain/memories`) | Full | In-scope only | In-scope only | Filtered strictly by `allowed_scopes`; out-of-scope query params return `403` |
 | **Scoped Mutating Routes** (`POST/PUT/PATCH/DELETE` not in `READ_ONLY_POST_PATHS`, e.g., `/api/brain/memories`, `/api/brain/blackboard`, `/api/bridge/feedback`, `/api/brain/sync-bundle/import`) | Full | In-scope only (`403` on out-of-scope namespace) | **`403 Forbidden`** | `ReadOnly` guests cannot mutate any brain or feedback state |
 
-#### B. 60 MCP Tools Permission Matrix (12 Core/Legacy + 48 Second Brain / Beyond-Paper)
+#### B. 62 MCP Tools Permission Matrix (12 Core/Legacy + 50 Second Brain / Beyond-Paper / v5)
 
-| MCP Tool Group (Total: 60) | Tools / Actions | `Master` / `LocalOpen` | `Guest (ReadWrite)` | `Guest (ReadOnly)` |
+| MCP Tool Group (Total: 62) | Tools / Actions | `Master` / `LocalOpen` | `Guest (ReadWrite)` | `Guest (ReadOnly)` |
 |---|---|---|---|---|
 | **Host-Level Core Tools** (6 blocked for guests; note `panyaforge_collect`, `panyaforge_hf_download`, `panyaforge_train_start`, `panyaforge_deploy_start` are guarded host-level names alongside registered `panyaforge_show`, `factory_show`) | `panyaforge_show`, `factory_show`, plus host-level guard on `panyaforge_collect`, `panyaforge_hf_download`, `panyaforge_train_start`, `panyaforge_deploy_start` | Allowed | **`forbidden`** | **`forbidden`** |
 | **Mutating Core Tools** (4 mutating + 1 conditional `save_files: true`) | `panyaforge_log`, `factory_log`, `panyaforge_preprocess`, `panyaforge_export`, plus conditional `panyaforge_deploy_plan` when `save_files: true` | Allowed | Allowed (scoped where applicable) | **`forbidden`** |
 | **Read-Only Core Tools** (5 read-only + 1 conditional `save_files: false`) | `panyaforge_search`, `factory_search` (scoped via `unified_search_scoped`), `panyaforge_status`, `panyaforge_hf_catalog`, `panyaforge_local_models`, plus conditional `panyaforge_deploy_plan` when `save_files: false` | Allowed | Allowed (scoped) | Allowed (scoped) |
 | **Admin-Only Brain Tools** (8 registered + 2 guarded legacy/admin names) | `panyaforge_token_manage`, `panyaforge_brain_exclude`, `panyaforge_brain_learn`, `panyaforge_brain_review`, `panyaforge_brain_ingest`, `panyaforge_brain_watch_sync`, `panyaforge_graph_build`, `panyaforge_rag_index`, plus guarded legacy/admin names `panyaforge_brain_backup`, `panyaforge_brain_sync` | Allowed | **`forbidden`** | **`forbidden`** |
-| **Admin-Only Actions on Multi-Action Tools** (6 tools) | `panyaforge_brain_consolidate` (`action=consolidate`), `panyaforge_brain_skills` (`save=true`), `panyaforge_raptor_query` (`action=build`), `panyaforge_code_impact` (`action=build`), `panyaforge_flywheel_run` (`action=run`, or `action=mine` with `write_datasets=true && !dry_run`), `panyaforge_run_benchmark` (`action=run`) | Allowed | **`forbidden`** | **`forbidden`** |
+| **Admin-Only Actions on Multi-Action Tools** (7 tools) | `panyaforge_brain_consolidate` (`action=consolidate`), `panyaforge_brain_skills` (`save=true`), `panyaforge_raptor_query` (`action=build`), `panyaforge_code_impact` (`action=build`), `panyaforge_flywheel_run` (`action=run`, or `action=mine` with `write_datasets=true && !dry_run`), `panyaforge_run_benchmark` (`action=run`), `panyaforge_hippo_graph` (`action=build\|plasticity_train\|plasticity_reset`) | Allowed | **`forbidden`** | **`forbidden`** |
 | **Mutating Brain Tools & Actions** (7 tools + 3 actions) | `panyaforge_brain_remember`, `panyaforge_brain_remember_batch`, `panyaforge_brain_update`, `panyaforge_brain_forget`, `panyaforge_blackboard_post`, `panyaforge_bridge_export_dataset`, `panyaforge_bridge_export_mcp_sft`; plus `panyaforge_blackboard_read` (`resolve_id` set), `panyaforge_feedback_log` (`action=log`), `panyaforge_sync_bundle` (`action=import`) | Allowed | In-scope only (`forbidden` outside `allowed_scopes`) | **`forbidden`** |
-| **Scoped Read-Only Brain / RAG / Graph / Beyond-Paper Tools** (remaining read tools & read actions) | `panyaforge_brain_recall`, `panyaforge_brain_start`, `panyaforge_brain_timeline`, `panyaforge_brain_overview`, `panyaforge_brain_conflicts`, `panyaforge_brain_verify_quote`, `panyaforge_rag_query`, `panyaforge_rag_pack`, `panyaforge_rag_similar`, `panyaforge_rag_agentic`, `panyaforge_raptor_query` (`query`), `panyaforge_budget_pack`, `panyaforge_verify_answer`, `panyaforge_graph_query`, `panyaforge_graph_neighbors`, `panyaforge_graph_path`, `panyaforge_graph_communities`, `panyaforge_graph_bridges`, `panyaforge_graph_time_travel`, `panyaforge_explain_why`, `panyaforge_code_impact` (`blast_radius`/`orphans`/`hotspots`/`recommend_tests`/`trace`), `panyaforge_blackboard_read` (no `resolve_id`), `panyaforge_brain_skills` (`save=false`), `panyaforge_brain_consolidate` (`mine_workflows`/`detect_gaps`), `panyaforge_feedback_log` (`action=list`), `panyaforge_flywheel_run` (`ledger`/`mine` dry-run), `panyaforge_run_benchmark` (`latest`), `panyaforge_sync_bundle` (`export` / dry-run), `panyaforge_unified_search`, `panyaforge_bridge_eval`, `panyaforge_bridge_compare_modes`, `panyaforge_corpus_catalog`, `panyaforge_corpus_license_check` | Full | In-scope only | In-scope only (**Zero Disk Writes**) |
+| **Scoped Read-Only Brain / RAG / Graph / Beyond-Paper / v5 Tools** (remaining read tools & read actions) | `panyaforge_brain_recall`, `panyaforge_brain_start`, `panyaforge_brain_timeline`, `panyaforge_brain_overview`, `panyaforge_brain_conflicts`, `panyaforge_brain_verify_quote`, `panyaforge_rag_query`, `panyaforge_rag_pack`, `panyaforge_rag_similar`, `panyaforge_rag_agentic`, `panyaforge_raptor_query` (`query`), `panyaforge_budget_pack`, `panyaforge_verify_answer`, `panyaforge_graph_query`, `panyaforge_graph_neighbors`, `panyaforge_graph_path`, `panyaforge_graph_communities`, `panyaforge_graph_bridges`, `panyaforge_graph_time_travel`, `panyaforge_explain_why`, `panyaforge_code_impact` (`blast_radius`/`orphans`/`hotspots`/`recommend_tests`/`trace`), `panyaforge_blackboard_read` (no `resolve_id`), `panyaforge_brain_skills` (`save=false`), `panyaforge_brain_consolidate` (`mine_workflows`/`detect_gaps`), `panyaforge_feedback_log` (`action=list`), `panyaforge_flywheel_run` (`ledger`/`mine` dry-run), `panyaforge_run_benchmark` (`latest`), `panyaforge_sync_bundle` (`export` / dry-run), `panyaforge_unified_search`, `panyaforge_bridge_eval`, `panyaforge_bridge_compare_modes`, `panyaforge_corpus_catalog`, `panyaforge_corpus_license_check`, `panyaforge_hippo_graph` (`stats`/`query`/`conductance`/`wave2`/`predict_links`/`supernodes`/`plasticity`), `panyaforge_prospective_prefetch` (see Table E) | Full | In-scope only | In-scope only (**Zero Disk Writes**) |
 
 > **Zero Disk Writes Guarantee for `ReadOnly` Guests:** When `!auth.can_write()`, PanyaForge not only blocks every mutating tool and action, it also routes `panyaforge_rag_query`, `panyaforge_rag_pack`, and `panyaforge_rag_similar` through **in-memory scoped retrieval** (`query_rag_scoped_in_memory`, `similar_chunks_scoped_in_memory`) rather than lazily building or persisting index files to disk. Dry-run `panyaforge_sync_bundle` imports also perform strictly zero disk writes.
 
-#### C. 27 Static MCP Resources + 5 URI Templates
+#### C. 31 Static MCP Resources + 5 URI Templates
 
 | Resource Tier | URIs (`panyaforge://...`) | `Master` / `LocalOpen` | `Guest (ReadWrite / ReadOnly)` |
 |---|---|---|---|
 | **Admin-Only Static Resources (9)** | `brain/drafts`, `brain/profile`, `brain/recent`, `brain/graph/summary`, `brain/graph/health`, `brain/graph/bridges`, `brain/memory-stats`, `brain/conflicts`, `brain/readiness` | Full JSON | **`forbidden: resource requires master or local access`** |
 | **Restricted Host Code-Impact Topology (1)** | `brain/code/hotspots` | Full host repo hotspots & Tarjan circular dependencies | **Restricted stub**: `{"uri": "...", "restricted": true, "hotspots": [], "circular_dependencies": []}` — never leaks host repository paths or filenames |
-| **Scoped Static Resources (17)** | `brain/overview`, `brain/start`, `brain/blackboard`, `brain/contradictions`, `brain/skills`, `brain/raptor/summary`, `brain/decisions`, `brain/flywheel/ledger`, `brain/benchmark/latest`, `brain/budget/profiles`, `brain/guardrails/rules`, `brain/workflows`, `brain/gaps`, `brain/graph/mermaid`, `brain/memories`, `brain/memories/markdown`, `corpus/catalog` | Full | Strictly narrowed to `allowed_scopes`; empty-scope guests fail closed; URI control chars, backslashes, and `..` traversal rejected |
+| **Scoped Static Resources (21)** | `brain/overview`, `brain/start`, `brain/blackboard`, `brain/contradictions`, `brain/skills`, `brain/raptor/summary`, `brain/decisions`, `brain/flywheel/ledger`, `brain/benchmark/latest`, `brain/budget/profiles`, `brain/guardrails/rules`, `brain/workflows`, `brain/gaps`, `brain/graph/mermaid`, `brain/graph/hippo-stats`, `brain/graph/predicted-links`, `brain/graph/plasticity`, `brain/rag/prospective-readiness`, `brain/memories`, `brain/memories/markdown`, `corpus/catalog` | Full | Strictly narrowed to `allowed_scopes`; empty-scope guests fail closed; zero disk writes for `ReadOnly` guests; URI control chars, backslashes, and `..` traversal rejected |
 | **Dynamic URI Templates (5)** | `brain/memories/{namespace}`, `brain/entity/{key}`, `brain/document/{id}`, `brain/community/{id}`, `brain/similar/{chunk_id}` | Full | Checked against `auth.can_access_scope(...)` / `allowed_scopes`; out-of-scope namespace or document returns `forbidden` |
 
 #### D. 19 Bilingual MCP Prompts
@@ -450,7 +450,7 @@ panyaforge brain exclude
 # Exclude a folder from future ingestion/collection/watching
 panyaforge brain exclude /Users/me/clients/secret-project
 
-# Exclude AND deep-purge existing derived artifacts across all 7 stores
+# Exclude AND deep-purge existing derived artifacts across all 12 stores
 panyaforge brain exclude /Users/me/clients/secret-project --purge --json
 
 # Remove a folder from the exclusion list (also cleans legacy exclude.txt)
@@ -463,7 +463,7 @@ panyaforge brain exclude /Users/me/clients/secret-project --remove
 - Strict path-component boundaries (`Path::starts_with`): excluding `/tmp/app` blocks `/tmp/app/main.rs` but never blocks `/tmp/app2/main.rs`.
 - Resolves nested and dangling symlink chains up to `MAX_SYMLINK_FOLLOWS = 40`, normalizes macOS `/var` <-> `/private/var` and Unicode NFC/NFD paths, and rejects NUL, control characters, BiDi overrides, and raw `..` traversal persistence.
 
-**7 Stores Swept by `--purge` (`purge_excluded_everywhere`):**
+**12 Stores Swept by `--purge` (`purge_excluded_everywhere`):**
 
 | # | Store / Artifact | Action on `--purge` |
 |---|---|---|
@@ -474,6 +474,11 @@ panyaforge brain exclude /Users/me/clients/secret-project --remove
 | 5 | **Learning Drafts (`drafts.jsonl`)** | Prunes pending rule/lesson drafts originating from the excluded folder (`prune_drafts_for_folder` + `prune_remaining_excluded_drafts`) |
 | 6 | **Retrieval Feedback (`evals/retrieval_feedback.jsonl`)** | Prunes feedback records referencing removed chunk IDs or excluded folder paths (`prune_excluded_retrieval_feedback`) |
 | 7 | **Multi-Agent Blackboard (`brain/blackboard.json`)** | Prunes working-memory blackboard entries referencing the excluded folder (`prune_excluded_blackboard_entries`) |
+| 8 | **Knowledge Graph (`graph/graph.json`)** | Patches out evicted documents/chunks and recomputes PageRank & hierarchical communities when present on disk (`prune_excluded_graph`) |
+| 9 | **Hippo Dual-Graph (`graph/hippo_dual_graph.json`)** | Patches out excluded passages and documents from the v5 Neuro-Hippocampal dual-graph when present on disk (`prune_excluded_hippo_dual_graph`) |
+| 10 | **Hebbian Synaptic Weights (`graph/synaptic_weights.json`)** | Purges learned synaptic edges referencing excluded passages or chunks when present on disk (`prune_excluded_synaptic_weights`) |
+| 11 | **RAPTOR Summary Tree (`rag/raptor_tree.json`)** | Refreshes or removes the persisted hierarchical RAPTOR summary tree after purge when present on disk (`refresh_raptor_tree_after_purge`) |
+| 12 | **Code Impact Graph (`graph/code_impact.json`)** | Prunes excluded files, symbols, dependency edges, and route/tool mappings when present on disk (`prune_excluded_code_impact`) |
 
 > **Explicit Memory Preservation:** User-authored explicit memories in `memories.jsonl` are **never silently deleted** by folder exclusion; instead, `DeepExcludePurgeReport.quoting_memories` explicitly lists any active memories that still quote a purged folder so you can review or forget them intentionally.
 

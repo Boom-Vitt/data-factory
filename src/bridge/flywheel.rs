@@ -1189,8 +1189,9 @@ pub fn sync_flywheel_feedback_to_plasticity(
     namespace: Option<&str>,
     decay_only: bool,
 ) -> Result<crate::graphrag::hippo::PlasticityUpdateSummary> {
+    let namespace = validate_optional_namespace_filter(namespace)?;
     let req = crate::graphrag::hippo::PlasticityTrainRequest {
-        namespace: namespace.map(str::to_string),
+        namespace,
         decay_only,
         signals: Vec::new(),
         config: None,

@@ -1156,7 +1156,8 @@ main,
 }
 
 /* Responsive card grids */
-.card-grid {
+.card-grid,
+.grid-cards {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
   gap: 14px;
@@ -1513,6 +1514,34 @@ button:disabled,
   border-color: var(--line);
 }
 
+.btn-secondary {
+  background: var(--card-alt);
+  color: var(--ink);
+  border-color: var(--line-strong);
+}
+
+.btn-secondary:hover:not(:disabled) {
+  background: var(--card);
+  border-color: var(--ink);
+  color: var(--ink);
+}
+
+.btn-secondary:disabled,
+.btn-secondary[aria-disabled="true"] {
+  background: var(--card-alt);
+  color: var(--dim);
+  border-color: var(--line);
+  opacity: 0.72;
+}
+
+.btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin-top: 0.75rem;
+}
+
 .btn-sm {
   min-height: 29px;
   padding: 4px 10px;
@@ -1544,7 +1573,8 @@ button:disabled,
   min-width: 0;
 }
 
-.field-full {
+.field-full,
+.field-wide {
   grid-column: 1 / -1;
 }
 
@@ -1640,7 +1670,19 @@ select:focus,
 textarea:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--hazard-soft);
+}
+
+input:focus:not(:focus-visible),
+select:focus:not(:focus-visible),
+textarea:focus:not(:focus-visible) {
   outline: none;
+}
+
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 3px solid var(--hazard);
+  outline-offset: 2px;
 }
 
 textarea,
@@ -2502,6 +2544,7 @@ footer {
   }
 
   .card-grid,
+  .grid-cards,
   .card-grid-2,
   .card-grid-3,
   .card-grid-4 {
@@ -3935,7 +3978,15 @@ a.readiness-badge:focus-visible {
   background: var(--accent-soft);
   border-color: var(--accent);
   color: var(--ink);
+}
+
+.graph-search-option:focus:not(:focus-visible) {
   outline: none;
+}
+
+.graph-search-option:focus-visible {
+  outline: 3px solid var(--hazard);
+  outline-offset: 2px;
 }
 
 .graph-search-option small,
@@ -4057,9 +4108,21 @@ a.readiness-badge:focus-visible {
 .memory-edit-form input:focus,
 .memory-edit-form textarea:focus,
 .memory-edit-form select:focus {
-  outline: none;
   border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.memory-edit-form input:focus:not(:focus-visible),
+.memory-edit-form textarea:focus:not(:focus-visible),
+.memory-edit-form select:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.memory-edit-form input:focus-visible,
+.memory-edit-form textarea:focus-visible,
+.memory-edit-form select:focus-visible {
+  outline: 3px solid var(--hazard);
+  outline-offset: 2px;
 }
 
 .memory-edit-form .memory-edit-row {
@@ -4649,7 +4712,8 @@ a.readiness-badge:focus-visible {
   align-items: start;
 }
 
-.bp-card {
+.bp-card,
+.bp-panel {
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -4665,13 +4729,16 @@ a.readiness-badge:focus-visible {
   transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 
-.bp-card:hover {
+.bp-card:hover,
+.bp-panel:hover {
   border-color: var(--line-strong);
   box-shadow: var(--shadow);
 }
 
 .bp-card h3,
-.bp-card h4 {
+.bp-card h4,
+.bp-panel h3,
+.bp-panel h4 {
   margin: 0;
   font-size: 14px;
   font-weight: 700;
@@ -4888,7 +4955,8 @@ a.readiness-badge:focus-visible {
 /* --- Studio Dark-Glass Surface Tuning ----------------------------------- */
 
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .bp-card {
+  :root:not([data-theme="light"]) .bp-card,
+  :root:not([data-theme="light"]) .bp-panel {
     background: rgba(25, 30, 35, 0.84);
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), var(--shadow-sm);
   }
@@ -4903,7 +4971,9 @@ a.readiness-badge:focus-visible {
 }
 
 :root[data-theme="dark"] .bp-card,
-[data-theme="dark"] .bp-card {
+[data-theme="dark"] .bp-card,
+:root[data-theme="dark"] .bp-panel,
+[data-theme="dark"] .bp-panel {
   background: rgba(25, 30, 35, 0.84);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), var(--shadow-sm);
 }
@@ -4942,6 +5012,7 @@ a.readiness-badge:focus-visible {
 
 @media (prefers-reduced-motion: reduce) {
   .bp-card,
+  .bp-panel,
   .bp-bar-fill {
     transition: none;
   }

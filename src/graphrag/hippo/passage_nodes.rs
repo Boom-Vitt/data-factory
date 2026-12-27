@@ -68,7 +68,7 @@ pub fn build_passage_nodes(
                 .filter(|s| !s.is_empty())
                 .unwrap_or("")
         };
-        let doc_title = redact_secrets(raw_title).0.trim().to_string();
+        let doc_title = build_preview(&redact_secrets(raw_title).0, MAX_PREVIEW_CHARS);
 
         // Redact before truncating so secrets spanning the 240-char boundary never leak.
         let redacted_text = redact_secrets(&chunk.text).0;
@@ -298,8 +298,12 @@ impl PhraseLookup {
             }
         }
 
-        // Fall back to phrase canonical, surface, and aliases if not already mapped.
-        for (idx, phrase) in phrases.iter().enumerate() {
+        // Fall back to phrase canonical, surface, and aliases deterministically ordered by id.
+        let mut ordered_indices: Vec<usize> = (0..phrases.len()).collect();
+        ordered_indices
+            .sort_by(|&a, &b| phrases[a].id.cmp(&phrases[b].id).then_with(|| a.cmp(&b)));
+        for idx in ordered_indices {
+            let phrase = &phrases[idx];
             insert_lookup_key(
                 &mut exact,
                 &mut max_word_ngram,
@@ -410,6 +414,13 @@ fn build_preview(redacted_text: &str, max_chars: usize) -> String {
         if char_count >= max_chars {
             break;
         }
+        let mut word_chars = word
+            .chars()
+            .filter(|&ch| !is_invisible_or_control(ch))
+            .peekable();
+        if word_chars.peek().is_none() {
+            continue;
+        }
         if need_space {
             if char_count + 1 >= max_chars {
                 break;
@@ -417,7 +428,7 @@ fn build_preview(redacted_text: &str, max_chars: usize) -> String {
             out.push(' ');
             char_count += 1;
         }
-        for ch in word.chars() {
+        for ch in word_chars {
             if char_count >= max_chars {
                 break;
             }
@@ -566,20 +577,23 @@ fn normalize_scan_text(raw: &str) -> String {
     compose_thai_sara_am(&nfc).to_lowercase()
 }
 
+#[inline]
+fn is_invisible_or_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+    ) || (ch.is_control() && !ch.is_whitespace())
+}
+
 fn strip_invisibles(s: &str) -> String {
     s.chars()
-        .filter(|&ch| {
-            !matches!(
-                ch,
-                '\u{00AD}'
-                    | '\u{061C}'
-                    | '\u{200B}'..='\u{200F}'
-                    | '\u{202A}'..='\u{202E}'
-                    | '\u{2060}'
-                    | '\u{2066}'..='\u{2069}'
-                    | '\u{FEFF}'
-            )
-        })
+        .filter(|&ch| !is_invisible_or_control(ch))
         .collect()
 }
 

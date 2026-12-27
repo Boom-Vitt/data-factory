@@ -88,9 +88,19 @@ fn prune_excess_edges(store: &mut SynapticWeightStore, max_edges: usize) -> usiz
     pruned
 }
 
-fn lookup_clamped_multiplier(store: &SynapticWeightStore, edge_key: &str) -> Option<f64> {
+fn lookup_clamped_multiplier(
+    store: &SynapticWeightStore,
+    edge_key: &str,
+    ns: &str,
+    node_a: &str,
+    node_b: &str,
+) -> Option<f64> {
     store.edges.get(edge_key).and_then(|rec| {
-        if rec.multiplier.is_finite() {
+        if rec.namespace == ns
+            && rec.node_a == node_a
+            && rec.node_b == node_b
+            && rec.multiplier.is_finite()
+        {
             Some(
                 rec.multiplier
                     .clamp(MIN_SYNAPTIC_MULTIPLIER, MAX_SYNAPTIC_MULTIPLIER),
@@ -111,6 +121,9 @@ pub fn apply_homeostatic_decay(
     cfg: &PlasticityConfig,
     now: DateTime<Utc>,
 ) -> usize {
+    if !cfg.enabled {
+        return 0;
+    }
     let cfg = cfg.sanitized();
     let now_str = now.to_rfc3339();
     let mut decayed = 0usize;
@@ -319,16 +332,17 @@ pub fn synaptic_edge_multiplier(
         if allowed_set.as_ref().is_some_and(|set| !set.contains(&ns)) {
             return NEUTRAL_SYNAPTIC_MULTIPLIER;
         }
-        let (key, _, _) = canonical_synaptic_edge_key(&ns, src, dst);
-        return lookup_clamped_multiplier(store, &key).unwrap_or(NEUTRAL_SYNAPTIC_MULTIPLIER);
+        let (key, node_a, node_b) = canonical_synaptic_edge_key(&ns, src, dst);
+        return lookup_clamped_multiplier(store, &key, &ns, &node_a, &node_b)
+            .unwrap_or(NEUTRAL_SYNAPTIC_MULTIPLIER);
     }
 
     if let Some(ref set) = allowed_set {
         let mut sum = 0.0_f64;
         let mut count = 0usize;
         for scope in set {
-            let (key, _, _) = canonical_synaptic_edge_key(scope, src, dst);
-            if let Some(mult) = lookup_clamped_multiplier(store, &key) {
+            let (key, node_a, node_b) = canonical_synaptic_edge_key(scope, src, dst);
+            if let Some(mult) = lookup_clamped_multiplier(store, &key, scope, &node_a, &node_b) {
                 sum += mult;
                 count += 1;
             }
@@ -341,7 +355,9 @@ pub fn synaptic_edge_multiplier(
     }
 
     let (default_key, node_a, node_b) = canonical_synaptic_edge_key("default", src, dst);
-    if let Some(mult) = lookup_clamped_multiplier(store, &default_key) {
+    if let Some(mult) =
+        lookup_clamped_multiplier(store, &default_key, "default", &node_a, &node_b)
+    {
         return mult;
     }
 
@@ -1260,5 +1276,100 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn pipe_delimiter_is_rejected_and_aliased_keys_do_not_collide() {
+        use crate::graphrag::hippo::plasticity_types::PlasticityTrainRequest;
+
+        let mut store = SynapticWeightStore::default();
+        let cfg = PlasticityConfig::default();
+        let now = ts(2026, 12, 12);
+
+        let pipe_signals = vec![
+            make_signal("work|evil", "a", "b", PlasticityDirection::Ltp, 1.0, "ok"),
+            make_signal("work", "a|x", "b", PlasticityDirection::Ltp, 1.0, "ok"),
+            make_signal("work", "a", "b|y", PlasticityDirection::Ltp, 1.0, "ok"),
+            make_signal("work", "a", "b", PlasticityDirection::Ltp, 1.0, "bad|reason"),
+        ];
+        for sig in &pipe_signals {
+            assert!(sig.sanitized().is_err());
+        }
+        let summary = apply_plasticity_signals(&mut store, &pipe_signals, &cfg, now);
+        assert_eq!(summary.signals_applied, 0);
+        assert!(store.edges.is_empty());
+
+        let bad_req = PlasticityTrainRequest {
+            namespace: Some("work|evil".to_string()),
+            ..PlasticityTrainRequest::default()
+        };
+        assert!(bad_req.sanitized().is_err());
+
+        // Defense-in-depth: a forged record with colliding edge_key string but mismatched
+        // (namespace, node_a, node_b) must not be returned by lookup_clamped_multiplier.
+        store.edges.insert(
+            "ns|a|b|c".to_string(),
+            SynapticEdgeRecord {
+                edge_key: "ns|a|b|c".to_string(),
+                node_a: "a|b".to_string(),
+                node_b: "c".to_string(),
+                namespace: "ns".to_string(),
+                multiplier: 2.0,
+                ltp_count: 5,
+                ltd_count: 0,
+                last_updated: now.to_rfc3339(),
+                last_reason: "forged".to_string(),
+            },
+        );
+        let mult = synaptic_edge_multiplier(&store, Some("ns"), "a", "b|c", None);
+        assert!((mult - NEUTRAL_SYNAPTIC_MULTIPLIER).abs() < 1e-9);
+    }
+
+    #[test]
+    fn apply_homeostatic_decay_is_noop_when_disabled() {
+        let mut store = SynapticWeightStore::default();
+        let t0 = ts(2026, 10, 1);
+        let (k1, a1, b1) = canonical_synaptic_edge_key("work", "passage:p1", "phrase:a");
+        let (k2, a2, b2) = canonical_synaptic_edge_key("work", "passage:p2", "phrase:b");
+        store.edges.insert(
+            k1.clone(),
+            SynapticEdgeRecord {
+                edge_key: k1.clone(),
+                node_a: a1,
+                node_b: b1,
+                namespace: "work".to_string(),
+                multiplier: 1.8,
+                ltp_count: 2,
+                ltd_count: 0,
+                last_updated: t0.to_rfc3339(),
+                last_reason: "positive_signal".to_string(),
+            },
+        );
+        store.edges.insert(
+            k2.clone(),
+            SynapticEdgeRecord {
+                edge_key: k2.clone(),
+                node_a: a2,
+                node_b: b2,
+                namespace: "work".to_string(),
+                multiplier: 0.4,
+                ltp_count: 0,
+                ltd_count: 2,
+                last_updated: t0.to_rfc3339(),
+                last_reason: "wrong_citation".to_string(),
+            },
+        );
+
+        let disabled_cfg = PlasticityConfig {
+            enabled: false,
+            max_edges: 1,
+            ..PlasticityConfig::default()
+        };
+        let decayed = apply_homeostatic_decay(&mut store, &disabled_cfg, t0 + Duration::days(60));
+        assert_eq!(decayed, 0);
+        assert_eq!(store.total_decay_runs, 0);
+        assert_eq!(store.edges.len(), 2);
+        assert!((store.edges.get(&k1).expect("edge 1").multiplier - 1.8).abs() < 1e-9);
+        assert!((store.edges.get(&k2).expect("edge 2").multiplier - 0.4).abs() < 1e-9);
     }
 }

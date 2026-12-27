@@ -97,12 +97,25 @@ impl Default for HippoQueryRequest {
     }
 }
 
+/// Returns `true` for Unicode bidirectional override/isolate/mark characters
+/// and zero-width / invisible stealth characters.
+pub(crate) fn is_bidi_or_stealth(c: char) -> bool {
+    matches!(
+        c,
+        '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{061C}'
+            | '\u{200B}'..='\u{200D}'
+            | '\u{FEFF}'
+            | '\u{2060}'
+    )
+}
+
 impl HippoQueryRequest {
     /// Validate and normalize request parameters before dual-graph retrieval.
     pub fn sanitized(&self) -> anyhow::Result<Self> {
-        if self.query.contains('\0') {
-            anyhow::bail!("hippo query must not contain NUL bytes");
-        }
         if self.query.len() > MAX_HIPPO_QUERY_BYTES {
             anyhow::bail!(
                 "hippo query exceeds maximum length of {} bytes (got {})",
@@ -110,15 +123,46 @@ impl HippoQueryRequest {
                 self.query.len()
             );
         }
-        let query = self.query.trim();
+        if self.query.contains('\0') {
+            anyhow::bail!("hippo query must not contain NUL bytes");
+        }
+        if self
+            .query
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        {
+            anyhow::bail!("hippo query must not contain control characters");
+        }
+        let cleaned_query: String = self
+            .query
+            .chars()
+            .filter(|c| !is_bidi_or_stealth(*c))
+            .collect();
+        let query = cleaned_query.trim();
         if query.is_empty() {
             anyhow::bail!("hippo query must not be empty");
         }
 
         let namespace = match self.namespace.as_deref() {
             Some(ns) => {
+                if ns.len() > 256 {
+                    anyhow::bail!(
+                        "hippo query namespace exceeds maximum length of 256 bytes (got {})",
+                        ns.len()
+                    );
+                }
                 if ns.contains('\0') {
                     anyhow::bail!("hippo query namespace must not contain NUL bytes");
+                }
+                if ns.chars().any(|c| c.is_control() || is_bidi_or_stealth(c)) {
+                    anyhow::bail!(
+                        "hippo query namespace must not contain control, bidirectional, or invisible characters"
+                    );
+                }
+                if ns.contains('/') || ns.contains('\\') || ns.contains("..") {
+                    anyhow::bail!(
+                        "hippo query namespace must not contain path separators or '..'"
+                    );
                 }
                 let trimmed = ns.trim();
                 if trimmed.is_empty() {
@@ -130,13 +174,13 @@ impl HippoQueryRequest {
             None => None,
         };
 
-        let passage_node_weight = if self.passage_node_weight.is_nan() {
+        let passage_node_weight = if !self.passage_node_weight.is_finite() {
             default_passage_node_weight()
         } else {
             self.passage_node_weight.clamp(0.0, 1.0)
         };
 
-        let damping_alpha = if self.damping_alpha.is_nan() {
+        let damping_alpha = if !self.damping_alpha.is_finite() {
             default_damping_alpha()
         } else {
             self.damping_alpha.clamp(0.05, 0.95)
@@ -316,7 +360,7 @@ mod tests {
             query: "  dual graph query  ".into(),
             mode: HippoRetrievalMode::HippoV2Faithful,
             top_k: 0,
-            namespace: Some("   \t ".into()),
+            namespace: Some("    ".into()),
             passage_node_weight: -0.5,
             damping_alpha: 0.0,
             ppr_iterations: 0,
@@ -357,18 +401,92 @@ mod tests {
     }
 
     #[test]
-    fn sanitized_replaces_nan_with_defaults() {
-        let req = HippoQueryRequest {
-            query: "nan check".into(),
-            passage_node_weight: f64::NAN,
-            damping_alpha: f64::NAN,
-            ..Default::default()
-        }
-        .sanitized()
-        .expect("nan weights should fall back to defaults");
+    fn sanitized_replaces_non_finite_with_defaults() {
+        for bad_val in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let req = HippoQueryRequest {
+                query: "non-finite check".into(),
+                passage_node_weight: bad_val,
+                damping_alpha: bad_val,
+                ..Default::default()
+            }
+            .sanitized()
+            .expect("non-finite weights should fall back to defaults");
 
-        assert!((req.passage_node_weight - 0.22).abs() < f64::EPSILON);
-        assert!((req.damping_alpha - 0.50).abs() < f64::EPSILON);
+            assert!((req.passage_node_weight - 0.22).abs() < f64::EPSILON);
+            assert!((req.damping_alpha - 0.50).abs() < f64::EPSILON);
+        }
+    }
+
+    #[test]
+    fn sanitized_rejects_bidi_stealth_control_and_invalid_namespace() {
+        for bad_query in [
+            "hello\x07world",
+            "hello\x1bworld",
+            "hello\x7fworld",
+            "\u{202E}\u{202C}",
+            "\u{2066}\u{2069}",
+            "\u{200E}\u{200F}\u{061C}",
+            "\u{200B}\u{200D}\u{FEFF}\u{2060}",
+        ] {
+            let req = HippoQueryRequest {
+                query: bad_query.into(),
+                ..Default::default()
+            };
+            assert!(req.sanitized().is_err(), "expected query {bad_query:?} to be rejected");
+        }
+
+        let bidi_stripped_query = HippoQueryRequest {
+            query: "hello\u{202E}\u{200B}\u{FEFF}\u{2060}world".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            bidi_stripped_query
+                .sanitized()
+                .expect("embedded BiDi/stealth chars stripped from query")
+                .query,
+            "helloworld"
+        );
+
+        let whitespace_ctrl_query = HippoQueryRequest {
+            query: "line1\r\n\tline2".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            whitespace_ctrl_query.sanitized().expect("whitespace controls allowed in query").query,
+            "line1\r\n\tline2"
+        );
+
+        for bad_ns in [
+            "   \t ".to_string(),
+            "team\nname".to_string(),
+            "team\x1bname".to_string(),
+            "team\u{202E}name".to_string(),
+            "team\u{2069}name".to_string(),
+            "team\u{200E}".to_string(),
+            "team\u{061C}".to_string(),
+            "team\u{200B}name".to_string(),
+            "team\u{FEFF}".to_string(),
+            "team\u{2060}".to_string(),
+            "org/team".to_string(),
+            "org\\team".to_string(),
+            "../secret".to_string(),
+            "a..b".to_string(),
+            "n".repeat(257),
+        ] {
+            let req = HippoQueryRequest {
+                query: "valid".into(),
+                namespace: Some(bad_ns.clone()),
+                ..Default::default()
+            };
+            assert!(req.sanitized().is_err(), "expected namespace {bad_ns:?} to be rejected");
+        }
+
+        let exact_max_ns = HippoQueryRequest {
+            query: "valid".into(),
+            namespace: Some("n".repeat(256)),
+            ..Default::default()
+        };
+        assert!(exact_max_ns.sanitized().is_ok());
     }
 
     #[test]

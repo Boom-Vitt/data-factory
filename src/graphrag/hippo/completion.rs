@@ -47,7 +47,6 @@ struct BridgeAccumulator {
     phrase_witness_hits: usize,
     passage_witness_hits: usize,
     witnesses: BTreeSet<String>,
-    namespaces: BTreeSet<String>,
 }
 
 #[inline]
@@ -132,6 +131,7 @@ pub fn predict_latent_bridges(
     graph: &HippoDualGraph,
     cfg: &PatternCompletionConfig,
 ) -> Vec<LatentBridgeEdge> {
+    let cfg = cfg.sanitized();
     let max_bridges = cfg.max_bridges.min(MAX_LATENT_BRIDGES);
     if !cfg.enabled
         || max_bridges == 0
@@ -142,11 +142,7 @@ pub fn predict_latent_bridges(
         return Vec::new();
     }
 
-    let min_score = if cfg.min_score.is_finite() {
-        cfg.min_score.clamp(0.0, 1.0)
-    } else {
-        PatternCompletionConfig::default().min_score
-    };
+    let min_score = cfg.min_score;
 
     let phrase_by_id: HashMap<&str, &HippoPhraseNode> = graph
         .phrases
@@ -196,23 +192,59 @@ pub fn predict_latent_bridges(
         }
     }
 
-    // 2. Accumulate Adamic-Adar & Resource Allocation evidence across non-hub witnesses.
-    let mut accumulators: HashMap<(&str, &str), BridgeAccumulator> = HashMap::new();
+    // 2. Accumulate Adamic-Adar & Resource Allocation evidence across non-hub witnesses
+    //    strictly per shared namespace (ns, u, v) so foreign-tenant witnesses never leak.
+    enum WitnessScopes<'a> {
+        Phrase(&'a BTreeSet<String>),
+        Passage(String),
+    }
+
+    impl WitnessScopes<'_> {
+        fn contains(&self, ns: &str) -> bool {
+            match self {
+                Self::Phrase(set) => set.contains(ns),
+                Self::Passage(single) => single == ns,
+            }
+        }
+    }
+
+    let mut accumulators: HashMap<(&str, &str, &str), BridgeAccumulator> = HashMap::new();
 
     for (witness_id, entries) in &graph.adjacency.neighbors {
         let Some(&witness_kind) = graph.adjacency.node_kinds.get(witness_id) else {
             continue;
         };
-        if !matches!(witness_kind, HippoNodeKind::Phrase | HippoNodeKind::Passage) {
-            continue;
-        }
-        if witness_kind == HippoNodeKind::Passage
-            && passage_by_id
-                .get(witness_id.as_str())
-                .is_some_and(|p| p.is_superseded)
-        {
-            continue;
-        }
+        let witness_scopes = match witness_kind {
+            HippoNodeKind::Phrase => {
+                let Some(&witness_phrase) = phrase_by_id.get(witness_id.as_str()) else {
+                    continue;
+                };
+                if !is_clean_bridge_phrase(witness_phrase) {
+                    continue;
+                }
+                let Some(ns_set) = phrase_namespaces.get(witness_id.as_str()) else {
+                    continue;
+                };
+                if ns_set.is_empty() {
+                    continue;
+                }
+                WitnessScopes::Phrase(ns_set)
+            }
+            HippoNodeKind::Passage => {
+                let Some(&witness_passage) = passage_by_id.get(witness_id.as_str()) else {
+                    continue;
+                };
+                if witness_passage.is_superseded {
+                    continue;
+                }
+                let ns = normalize_namespace(&witness_passage.namespace);
+                if ns.is_empty() {
+                    continue;
+                }
+                WitnessScopes::Passage(ns)
+            }
+            HippoNodeKind::CommunitySupernode => continue,
+        };
 
         let deg_w = entries.len();
         if deg_w < 2 || deg_w > cfg.max_witness_degree {
@@ -261,14 +293,6 @@ pub fn predict_latent_bridges(
         let ra_base = 1.0 / deg_f;
         let witness_label =
             witness_display_label(witness_id, witness_kind, &phrase_by_id, &passage_by_id);
-        let witness_passage_ns = if witness_kind == HippoNodeKind::Passage {
-            passage_by_id
-                .get(witness_id.as_str())
-                .map(|p| normalize_namespace(&p.namespace))
-                .filter(|ns| !ns.is_empty())
-        } else {
-            None
-        };
 
         for i in 0..adj_phrases.len() {
             let (u, u_via_syn) = adj_phrases[i];
@@ -289,17 +313,6 @@ pub fn predict_latent_bridges(
                     continue;
                 }
 
-                // Strict tenant isolation: endpoints must share at least one common namespace.
-                let mut shared_ns = ns_u.intersection(ns_v).peekable();
-                if shared_ns.peek().is_none() {
-                    continue;
-                }
-                if let Some(ref w_ns) = witness_passage_ns {
-                    if !ns_u.contains(w_ns) || !ns_v.contains(w_ns) {
-                        continue;
-                    }
-                }
-
                 let via_synonym = u_via_syn || v_via_syn;
                 let multiplier = if via_synonym {
                     SYNONYM_TRIANGLE_BOOST
@@ -307,21 +320,22 @@ pub fn predict_latent_bridges(
                     1.0
                 };
 
-                let acc = accumulators.entry((u, v)).or_default();
-                acc.adamic_adar += aa_base * multiplier;
-                acc.resource_allocation += ra_base * multiplier;
-                if via_synonym {
-                    acc.synonym_witness_hits += 1;
-                } else if witness_kind == HippoNodeKind::Passage {
-                    acc.passage_witness_hits += 1;
-                } else {
-                    acc.phrase_witness_hits += 1;
-                }
-                insert_bounded_witness(&mut acc.witnesses, witness_label.clone());
-                if acc.namespaces.is_empty() {
-                    for ns in shared_ns {
-                        acc.namespaces.insert(ns.clone());
+                // Strict tenant isolation: endpoints and witness must share each namespace.
+                for ns in ns_u.intersection(ns_v) {
+                    if !witness_scopes.contains(ns) {
+                        continue;
                     }
+                    let acc = accumulators.entry((ns.as_str(), u, v)).or_default();
+                    acc.adamic_adar += aa_base * multiplier;
+                    acc.resource_allocation += ra_base * multiplier;
+                    if via_synonym {
+                        acc.synonym_witness_hits += 1;
+                    } else if witness_kind == HippoNodeKind::Passage {
+                        acc.passage_witness_hits += 1;
+                    } else {
+                        acc.phrase_witness_hits += 1;
+                    }
+                    insert_bounded_witness(&mut acc.witnesses, witness_label.clone());
                 }
             }
         }
@@ -329,6 +343,7 @@ pub fn predict_latent_bridges(
 
     // 3. Normalize, filter by min_score, and sort deterministically.
     struct ScoredCandidate<'a> {
+        namespace: &'a str,
         phrase_a: &'a str,
         phrase_b: &'a str,
         score: f64,
@@ -336,12 +351,11 @@ pub fn predict_latent_bridges(
         resource_allocation: f64,
         reason: &'static str,
         witnesses: Vec<String>,
-        namespaces: Vec<String>,
     }
 
     let mut candidates: Vec<ScoredCandidate<'_>> = Vec::with_capacity(accumulators.len());
-    for ((phrase_a, phrase_b), acc) in accumulators {
-        if acc.namespaces.is_empty() {
+    for ((namespace, phrase_a, phrase_b), acc) in accumulators {
+        if namespace.is_empty() {
             continue;
         }
         let raw = WEIGHT_ADAMIC_ADAR * acc.adamic_adar
@@ -363,6 +377,7 @@ pub fn predict_latent_bridges(
         };
 
         candidates.push(ScoredCandidate {
+            namespace,
             phrase_a,
             phrase_b,
             score,
@@ -370,7 +385,6 @@ pub fn predict_latent_bridges(
             resource_allocation: round6(acc.resource_allocation),
             reason,
             witnesses: acc.witnesses.into_iter().collect(),
-            namespaces: acc.namespaces.into_iter().collect(),
         });
     }
 
@@ -379,24 +393,31 @@ pub fn predict_latent_bridges(
             .total_cmp(&a.score)
             .then_with(|| a.phrase_a.cmp(b.phrase_a))
             .then_with(|| a.phrase_b.cmp(b.phrase_b))
+            .then_with(|| a.namespace.cmp(b.namespace))
     });
 
     // 4. Enforce per-phrase and global caps and assign deterministic latent IDs.
-    let mut per_phrase_counts: HashMap<&str, usize> = HashMap::new();
+    let mut per_phrase_counts: HashMap<(&str, &str), usize> = HashMap::new();
     let mut bridges: Vec<LatentBridgeEdge> = Vec::with_capacity(candidates.len().min(max_bridges));
 
     for cand in candidates {
         if bridges.len() >= max_bridges {
             break;
         }
-        let count_a = per_phrase_counts.get(cand.phrase_a).copied().unwrap_or(0);
-        let count_b = per_phrase_counts.get(cand.phrase_b).copied().unwrap_or(0);
+        let count_a = per_phrase_counts
+            .get(&(cand.namespace, cand.phrase_a))
+            .copied()
+            .unwrap_or(0);
+        let count_b = per_phrase_counts
+            .get(&(cand.namespace, cand.phrase_b))
+            .copied()
+            .unwrap_or(0);
         if count_a >= cfg.max_bridges_per_phrase || count_b >= cfg.max_bridges_per_phrase {
             continue;
         }
 
-        per_phrase_counts.insert(cand.phrase_a, count_a + 1);
-        per_phrase_counts.insert(cand.phrase_b, count_b + 1);
+        per_phrase_counts.insert((cand.namespace, cand.phrase_a), count_a + 1);
+        per_phrase_counts.insert((cand.namespace, cand.phrase_b), count_b + 1);
 
         let surface_a = phrase_by_id
             .get(cand.phrase_a)
@@ -408,7 +429,10 @@ pub fn predict_latent_bridges(
             .unwrap_or_else(|| cand.phrase_b.to_string());
         let id = format!(
             "latent:{}",
-            &sha256_hex(&format!("{}|{}", cand.phrase_a, cand.phrase_b))[..16]
+            &sha256_hex(&format!(
+                "{}|{}|{}",
+                cand.namespace, cand.phrase_a, cand.phrase_b
+            ))[..16]
         );
 
         bridges.push(LatentBridgeEdge {
@@ -422,7 +446,7 @@ pub fn predict_latent_bridges(
             resource_allocation: cand.resource_allocation,
             reason: cand.reason.to_string(),
             shared_witnesses: cand.witnesses,
-            namespaces: cand.namespaces,
+            namespaces: vec![cand.namespace.to_string()],
         });
     }
 
@@ -506,7 +530,12 @@ fn is_clean_bridge_phrase(node: &HippoPhraseNode) -> bool {
     if s.contains("[[") || s.contains("]]") || s.starts_with('#') || s.starts_with('/') {
         return false;
     }
-    if s.starts_with("project:.") || s.starts_with("file:") || s.contains("/tmp") || s.contains("/var/folders/") {
+    let lower = s.to_lowercase();
+    if lower.starts_with("project:.")
+        || lower.starts_with("file:")
+        || lower.contains("/tmp")
+        || lower.contains("/var/folders/")
+    {
         return false;
     }
     true

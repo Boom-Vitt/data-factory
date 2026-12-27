@@ -216,7 +216,11 @@ where
     .map(|item| to_standing_rule_item(paths, item, allowed_scopes.as_deref()))
     .collect();
 
-    let pending_drafts_count = count_pending_drafts(paths);
+    let pending_drafts_count = if allowed_scopes.is_none() {
+        count_pending_drafts(paths)
+    } else {
+        0
+    };
     let graph_contradictions_count =
         count_scoped_bitemporal_contradictions(paths, allowed_scopes.as_deref());
     let conflicts_count = count_scoped_conflicts(paths, requested_scope, allowed_scopes.as_deref())
@@ -307,9 +311,11 @@ where
         let tip = format_matched_skill_tip(skill, use_thai);
         append_section_within_budget(&mut rendered_markdown, &tip, MAX_START_CHARS);
     }
-    if let Some(report) = select_code_blast_radius(paths, task_text) {
-        let hint = format_code_blast_radius_hint(&report, use_thai);
-        append_section_within_budget(&mut rendered_markdown, &hint, MAX_START_CHARS);
+    if allowed_scopes.is_none() {
+        if let Some(report) = select_code_blast_radius(paths, task_text) {
+            let hint = format_code_blast_radius_hint(&report, use_thai);
+            append_section_within_budget(&mut rendered_markdown, &hint, MAX_START_CHARS);
+        }
     }
     if let Some(hint) = flywheel_hint.as_deref() {
         append_section_within_budget(&mut rendered_markdown, hint, MAX_START_CHARS);

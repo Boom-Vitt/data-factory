@@ -103,16 +103,16 @@ impl Default for SupernodeConfig {
 }
 
 impl SupernodeConfig {
-    /// Clamp configuration parameters to safe bounds, replacing NaN with defaults.
+    /// Clamp configuration parameters to safe bounds, replacing non-finite values with defaults.
     pub fn sanitized(&self) -> Self {
         let min_cluster_size = self.min_cluster_size.clamp(2, 32);
         let max_cluster_size = self.max_cluster_size.clamp(min_cluster_size, 64);
-        let min_affinity = if self.min_affinity.is_nan() {
+        let min_affinity = if !self.min_affinity.is_finite() {
             default_min_affinity()
         } else {
             self.min_affinity.clamp(0.05, 0.95)
         };
-        let edge_weight = if self.edge_weight.is_nan() {
+        let edge_weight = if !self.edge_weight.is_finite() {
             default_supernode_edge_weight()
         } else {
             self.edge_weight.clamp(0.10, 5.0)
@@ -179,14 +179,14 @@ impl Default for PatternCompletionConfig {
 }
 
 impl PatternCompletionConfig {
-    /// Clamp configuration parameters to safe bounds, replacing NaN with defaults.
+    /// Clamp configuration parameters to safe bounds, replacing non-finite values with defaults.
     pub fn sanitized(&self) -> Self {
-        let min_score = if self.min_score.is_nan() {
+        let min_score = if !self.min_score.is_finite() {
             default_min_bridge_score()
         } else {
             self.min_score.clamp(0.05, 0.99)
         };
-        let edge_weight_scale = if self.edge_weight_scale.is_nan() {
+        let edge_weight_scale = if !self.edge_weight_scale.is_finite() {
             default_bridge_edge_weight()
         } else {
             self.edge_weight_scale.clamp(0.10, 3.0)
@@ -213,7 +213,7 @@ pub struct MultiResolutionOverlay {
 }
 
 /// Request for targeted or global CA3 Latent Link Prediction.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LinkPredictionQueryRequest {
     /// Optional phrase / entity / query target to focus predictions around.
     #[serde(default)]
@@ -230,6 +230,17 @@ pub struct LinkPredictionQueryRequest {
 
 fn default_pred_top_k() -> usize {
     15
+}
+
+impl Default for LinkPredictionQueryRequest {
+    fn default() -> Self {
+        Self {
+            target: None,
+            namespace: None,
+            top_k: default_pred_top_k(),
+            min_score: None,
+        }
+    }
 }
 
 fn sanitize_optional_text(field: &str, raw: Option<&str>) -> anyhow::Result<Option<String>> {
@@ -264,7 +275,7 @@ impl LinkPredictionQueryRequest {
         let namespace = sanitize_optional_text("namespace", self.namespace.as_deref())?;
         let min_score = self
             .min_score
-            .filter(|v| !v.is_nan())
+            .filter(|v| v.is_finite())
             .map(|v| v.clamp(0.05, 0.99));
 
         Ok(Self {

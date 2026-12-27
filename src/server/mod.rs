@@ -462,7 +462,7 @@ async fn health_handler(State(state): State<Arc<AppState>>) -> Json<serde_json::
 }
 
 /// Reports live server capabilities, dynamically reflecting the registered MCP catalog
-/// (Round 3: 44 tools, 15 resources, 10 prompts) and governance feature flags.
+/// and governance feature flags.
 async fn capabilities_handler() -> Json<serde_json::Value> {
     let tools_count = crate::mcp::tools_list().as_array().map_or(0, Vec::len);
     let resources_count = crate::mcp_resources::resources_list()

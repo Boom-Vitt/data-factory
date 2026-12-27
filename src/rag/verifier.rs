@@ -2363,7 +2363,7 @@ const SUPERSEDED_CITATION_QUALIFIERS: &[&str] = &[
 
 /// Flags inline `[n]` citations in `answer` (`1 <= n <= hits.len()`) that
 /// reference a superseded [`crate::graphrag::hippo::HippoRetrievalHit`] when
-/// `answer` lacks a deprecation or historical qualifier.
+/// the atomic claim containing `[n]` lacks a deprecation or historical qualifier.
 ///
 /// Returned warnings name `[n]` and `hits[n - 1].doc_title`, are redacted via
 /// [`crate::redact::redact_secrets`], and are deduplicated and sorted.
@@ -2375,33 +2375,43 @@ pub fn flag_superseded_hippo_citations(
         return Vec::new();
     }
 
-    let normalized_answer = strip_zero_width_and_bidi(answer).to_ascii_lowercase();
-    if SUPERSEDED_CITATION_QUALIFIERS
-        .iter()
-        .any(|q| contains_at_word_boundary(&normalized_answer, q))
-    {
-        return Vec::new();
+    let mut claims = split_atomic_claims(answer);
+    if claims.is_empty() {
+        claims.push(answer.to_string());
     }
 
     let mut warnings = BTreeSet::new();
-    for cited in extract_inline_citations(answer) {
-        if cited == 0 || cited > hits.len() {
+    for claim in &claims {
+        let cited_in_claim = extract_inline_citations(claim);
+        if cited_in_claim.is_empty() {
             continue;
         }
-        let hit = &hits[cited - 1];
-        if !hit.is_superseded {
+        let normalized_claim = strip_zero_width_and_bidi(claim).to_ascii_lowercase();
+        if SUPERSEDED_CITATION_QUALIFIERS
+            .iter()
+            .any(|q| contains_at_word_boundary(&normalized_claim, q))
+        {
             continue;
         }
-        let title = hit.doc_title.trim();
-        let display_title = if title.is_empty() {
-            "(untitled)"
-        } else {
-            title
-        };
-        let warning = redact_text(&format!(
-            "Citation [{cited}] references superseded document \"{display_title}\" without a deprecation or historical qualifier."
-        ));
-        warnings.insert(warning);
+        for cited in cited_in_claim {
+            if cited == 0 || cited > hits.len() {
+                continue;
+            }
+            let hit = &hits[cited - 1];
+            if !hit.is_superseded {
+                continue;
+            }
+            let title = hit.doc_title.trim();
+            let display_title = if title.is_empty() {
+                "(untitled)"
+            } else {
+                title
+            };
+            let warning = redact_text(&format!(
+                "Citation [{cited}] references superseded document \"{display_title}\" without a deprecation or historical qualifier."
+            ));
+            warnings.insert(warning);
+        }
     }
 
     warnings.into_iter().collect()
@@ -3382,5 +3392,12 @@ Hyperion telemetry gateway 7474 runs quantum_flux_74 with daily snapshots [{beyo
         assert!(
             flag_superseded_hippo_citations("Production enforces Auth v2 [1].", &hits).is_empty()
         );
+
+        let mixed = flag_superseded_hippo_citations(
+            "Our legacy billing job is retired. Production enforces Auth v1 [2].",
+            &hits,
+        );
+        assert_eq!(mixed.len(), 1);
+        assert!(mixed[0].contains("[2]") && mixed[0].contains("Auth Architecture v1"));
     }
 }

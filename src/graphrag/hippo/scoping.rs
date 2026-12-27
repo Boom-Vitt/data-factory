@@ -13,8 +13,81 @@ use super::types::{
     HippoSynonymEdge, HippoTriple,
 };
 
+const TITLE_BOOST_MULTIPLIER: f64 = 1.35;
+const MIN_CONTAINMENT_WEIGHT: f64 = 0.1;
+const MAX_CONTAINMENT_WEIGHT: f64 = 20.0;
+
 fn normalize_namespace(ns: &str) -> String {
     ns.trim().to_lowercase()
+}
+
+fn containment_weight(mentions: usize, idf_weight: f64, in_title: bool) -> f64 {
+    let title_boost = if in_title {
+        TITLE_BOOST_MULTIPLIER
+    } else {
+        1.0
+    };
+    let raw = (1.0 + (mentions.max(1) as f64).ln()) * idf_weight * title_boost;
+    raw.clamp(MIN_CONTAINMENT_WEIGHT, MAX_CONTAINMENT_WEIGHT)
+}
+
+fn alias_appears_in_text(haystack_lower: &str, needle_lower: &str) -> bool {
+    if haystack_lower.is_empty() || needle_lower.is_empty() {
+        return false;
+    }
+    let ascii_word_boundary = needle_lower.chars().all(|c| {
+        c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.' | '/' | '+' | '#')
+    });
+    if !ascii_word_boundary {
+        return haystack_lower.contains(needle_lower);
+    }
+
+    let bytes = haystack_lower.as_bytes();
+    let needle_len = needle_lower.len();
+    let mut search_start = 0usize;
+    while let Some(rel_idx) = haystack_lower[search_start..].find(needle_lower) {
+        let start = search_start + rel_idx;
+        let end = start + needle_len;
+        let left_ok = start == 0 || !bytes[start - 1].is_ascii_alphanumeric();
+        let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            return true;
+        }
+        search_start = start + 1;
+    }
+    false
+}
+
+fn alias_appears_in_surviving_context(
+    alias: &str,
+    kept_passage_ids: &[String],
+    passage_by_id: &BTreeMap<&str, &HippoPassageNode>,
+    triple_terms: Option<&BTreeSet<String>>,
+) -> bool {
+    let alias_lower = alias.trim().to_lowercase();
+    if alias_lower.is_empty() {
+        return false;
+    }
+    if triple_terms.is_some_and(|terms| terms.contains(&alias_lower)) {
+        return true;
+    }
+    for pid in kept_passage_ids {
+        if let Some(passage) = passage_by_id.get(pid.as_str()) {
+            if passage
+                .tokens
+                .iter()
+                .any(|tok| tok.trim().to_lowercase() == alias_lower)
+            {
+                return true;
+            }
+            if alias_appears_in_text(&passage.doc_title.to_lowercase(), &alias_lower)
+                || alias_appears_in_text(&passage.preview.to_lowercase(), &alias_lower)
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Filters a [`HippoDualGraph`] to strictly enforce `allowed_scopes`.
@@ -57,39 +130,66 @@ pub fn filter_hippo_dual_graph_by_scopes(
         }
     }
 
-    // 2. Filter containment edges strictly to surviving passages.
-    let containment_edges: Vec<HippoContainmentEdge> = graph
+    // Known phrase IDs present in the source graph (prevents dangling references from
+    // pulling partial endpoints into the scoped subgraph).
+    let known_phrase_ids: BTreeSet<&str> = graph.phrases.iter().map(|p| p.id.as_str()).collect();
+
+    // 2. Filter containment edges strictly to surviving passages and existing phrases.
+    let mut containment_edges: Vec<HippoContainmentEdge> = graph
         .containment_edges
         .iter()
-        .filter(|edge| allowed_passage_ids.contains(&edge.passage_id))
+        .filter(|edge| {
+            allowed_passage_ids.contains(&edge.passage_id)
+                && known_phrase_ids.contains(edge.phrase_id.as_str())
+        })
         .cloned()
         .collect();
 
-    // 3. Filter triples strictly to surviving passages AND authorized triple namespaces.
-    let triples: Vec<HippoTriple> = graph
+    // 3. Filter triples strictly to surviving passages, authorized namespaces, and existing phrases.
+    let mut triples: Vec<HippoTriple> = graph
         .triples
         .iter()
         .filter(|triple| {
             allowed_passage_ids.contains(&triple.passage_id)
                 && allowed_namespaces.contains(&normalize_namespace(&triple.namespace))
+                && known_phrase_ids.contains(triple.subject_id.as_str())
+                && known_phrase_ids.contains(triple.object_id.as_str())
         })
         .cloned()
         .collect();
 
-    // 4. Collect allowed phrase IDs solely from surviving containment edges and triples.
+    // 4. Collect allowed phrase IDs and surviving triple surface terms.
     let mut allowed_phrase_ids: BTreeSet<String> = BTreeSet::new();
     for edge in &containment_edges {
         allowed_phrase_ids.insert(edge.phrase_id.clone());
     }
+    let mut triple_terms_by_phrase: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for triple in &triples {
         allowed_phrase_ids.insert(triple.subject_id.clone());
         allowed_phrase_ids.insert(triple.object_id.clone());
+        let subj = triple.subject.trim().to_lowercase();
+        if !subj.is_empty() {
+            triple_terms_by_phrase
+                .entry(triple.subject_id.clone())
+                .or_default()
+                .insert(subj);
+        }
+        let obj = triple.object.trim().to_lowercase();
+        if !obj.is_empty() {
+            triple_terms_by_phrase
+                .entry(triple.object_id.clone())
+                .or_default()
+                .insert(obj);
+        }
     }
 
-    // 5. Rebuild surviving phrases, stripping foreign passage_ids/namespaces and recomputing IDF.
+    // 5. Rebuild surviving phrases, stripping foreign passage_ids/namespaces/aliases and recomputing IDF.
     let total_passages = passages.len();
+    let passage_by_id: BTreeMap<&str, &HippoPassageNode> =
+        passages.iter().map(|p| (p.id.as_str(), p)).collect();
     let mut phrases: Vec<HippoPhraseNode> = Vec::new();
     let mut surviving_phrase_ids: BTreeSet<String> = BTreeSet::new();
+    let mut phrase_idf_by_id: BTreeMap<String, f64> = BTreeMap::new();
 
     for phrase in &graph.phrases {
         if !allowed_phrase_ids.contains(&phrase.id) {
@@ -119,19 +219,55 @@ pub fn filter_hippo_dual_graph_by_scopes(
             }
         }
 
+        let namespaces_within_scope = !phrase.namespaces.is_empty()
+            && phrase.namespaces.iter().all(|ns| {
+                let norm = normalize_namespace(ns);
+                !norm.is_empty() && kept_namespaces.contains(&norm)
+            })
+            && phrase
+                .passage_ids
+                .iter()
+                .all(|pid| allowed_passage_ids.contains(pid));
+
         let df = kept_passage_ids.len();
         let idf_weight = super::phrase_index::compute_idf(total_passages, df);
 
         let mut rebuilt = phrase.clone();
+        if !namespaces_within_scope {
+            let triple_terms = triple_terms_by_phrase.get(&phrase.id);
+            rebuilt.aliases.retain(|alias| {
+                alias_appears_in_surviving_context(
+                    alias,
+                    &kept_passage_ids,
+                    &passage_by_id,
+                    triple_terms,
+                )
+            });
+        }
         rebuilt.passage_ids = kept_passage_ids;
         rebuilt.namespaces = kept_namespaces.into_iter().collect();
         rebuilt.doc_freq = df;
         rebuilt.idf_weight = idf_weight;
         rebuilt.degree = 0;
 
+        phrase_idf_by_id.insert(rebuilt.id.clone(), idf_weight);
         surviving_phrase_ids.insert(rebuilt.id.clone());
         phrases.push(rebuilt);
     }
+    drop(passage_by_id);
+
+    // Prune containment edges and triples strictly to surviving_phrase_ids and recompute
+    // containment weights from scoped IDF to eliminate global-DF cross-tenant side channels.
+    containment_edges.retain(|edge| surviving_phrase_ids.contains(&edge.phrase_id));
+    for edge in &mut containment_edges {
+        if let Some(&idf_weight) = phrase_idf_by_id.get(&edge.phrase_id) {
+            edge.weight = containment_weight(edge.mentions, idf_weight, edge.in_title);
+        }
+    }
+    triples.retain(|triple| {
+        surviving_phrase_ids.contains(&triple.subject_id)
+            && surviving_phrase_ids.contains(&triple.object_id)
+    });
 
     // Prune any dangling or foreign phrase references from retained passages.
     for passage in &mut passages {
@@ -632,5 +768,86 @@ mod tests {
 
         let empty_scopes: Vec<String> = Vec::new();
         assert!(!verify_overlay_scope_isolation(&allowed, &empty_scopes));
+    }
+
+    #[test]
+    fn scoped_filtering_prunes_dangling_recomputes_weights_and_strips_foreign_aliases() {
+        let mut graph = sample_multi_namespace_graph();
+
+        if let Some(w1) = graph.passages.iter_mut().find(|p| p.id == "passage:w1") {
+            w1.preview = "Preview for passage:w1 mentioning LocalWorkAlias".to_string();
+        }
+        if let Some(shared) = graph.phrases.iter_mut().find(|p| p.id == "phrase:shared") {
+            shared.aliases = vec![
+                "Shared".to_string(),
+                "LocalWorkAlias".to_string(),
+                "SecretOnlyCodename".to_string(),
+            ];
+        }
+        if let Some(rust) = graph.phrases.iter_mut().find(|p| p.id == "phrase:rust") {
+            rust.aliases = vec!["Rust".to_string(), "RustLang".to_string()];
+        }
+
+        // Inject dangling containment edge & triple referencing a non-existent phrase.
+        graph.containment_edges.push(HippoContainmentEdge {
+            phrase_id: "phrase:ghost".to_string(),
+            passage_id: "passage:w1".to_string(),
+            weight: 9.9,
+            mentions: 3,
+            in_title: true,
+        });
+        graph.triples.push(make_triple(
+            "triple:dangling",
+            "phrase:rust",
+            "phrase:ghost",
+            "passage:w1",
+            "work",
+        ));
+
+        let scopes = vec!["work".to_string()];
+        let scoped =
+            filter_hippo_dual_graph_by_scopes(&graph, Some(&scopes)).expect("work scope succeeds");
+
+        let surviving_ids: BTreeSet<&str> = scoped.phrases.iter().map(|p| p.id.as_str()).collect();
+        assert!(scoped
+            .containment_edges
+            .iter()
+            .all(|e| surviving_ids.contains(e.phrase_id.as_str())));
+        assert!(scoped.triples.iter().all(|t| {
+            surviving_ids.contains(t.subject_id.as_str())
+                && surviving_ids.contains(t.object_id.as_str())
+        }));
+
+        // Containment edge weights must be recomputed strictly from scoped phrase IDF.
+        for edge in &scoped.containment_edges {
+            let phrase = scoped
+                .phrases
+                .iter()
+                .find(|p| p.id == edge.phrase_id)
+                .expect("surviving phrase");
+            let expected = containment_weight(edge.mentions, phrase.idf_weight, edge.in_title);
+            assert!(
+                (edge.weight - expected).abs() < 1e-12,
+                "expected scoped containment weight {expected}, got {}",
+                edge.weight
+            );
+        }
+
+        // Shared phrase strips foreign-only aliases while retaining aliases attested in scope.
+        let shared = scoped
+            .phrases
+            .iter()
+            .find(|p| p.id == "phrase:shared")
+            .expect("shared phrase retained");
+        assert!(!shared.aliases.iter().any(|a| a == "SecretOnlyCodename"));
+        assert!(shared.aliases.iter().any(|a| a == "LocalWorkAlias"));
+
+        // Work-only phrase preserves its aliases intact.
+        let rust = scoped
+            .phrases
+            .iter()
+            .find(|p| p.id == "phrase:rust")
+            .expect("rust phrase retained");
+        assert!(rust.aliases.iter().any(|a| a == "RustLang"));
     }
 }

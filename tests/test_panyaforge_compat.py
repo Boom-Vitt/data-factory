@@ -1,6 +1,6 @@
 """End-to-end CLI test suite for PanyaForge via `python3 panyaforge_cli.py ...`.
 
-Run: python3 test_panyaforge_cli.py
+Run: python3 tests/test_panyaforge_compat.py
 Uses an isolated temp store (`PANYAFORGE_HOME` / `DATA_FACTORY_HOME`), a fake
 home directory, and `DATA_FACTORY_NO_OPEN=1` / `PANYAFORGE_NO_OPEN=1`; never
 touches real `~/.data-factory` or `~/.panyaforge`.

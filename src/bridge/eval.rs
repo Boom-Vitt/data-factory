@@ -33,12 +33,14 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
-use std::fs;
-use std::path::PathBuf;
+use std::fs::{self, File};
+use std::io::{ErrorKind, Read};
+use std::path::{Path, PathBuf};
 
 const LATEST_RAG_EVAL_FILE: &str = "latest_rag_eval.json";
 const RAG_EVAL_HISTORY_FILE: &str = "rag_eval_history.jsonl";
 const MAX_RAG_EVAL_HISTORY: usize = 50;
+const MAX_RAG_EVAL_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_EVAL_TOP_K: usize = 100;
 const MAX_SELF_EVAL_CASES: usize = 200;
 const SCOPED_LOCAL_EMBEDDING_DIM: usize = 256;
@@ -779,6 +781,97 @@ pub fn run_hippo_ablation_matrix_scoped(
     Ok(results)
 }
 
+fn reject_symlink_path(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                anyhow::bail!("refusing to access symlink path {}", path.display());
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err).with_context(|| format!("failed to inspect path {}", path.display())),
+    }
+}
+
+fn read_regular_eval_file_bounded(paths: &StorePaths, path: &Path) -> Result<Option<Vec<u8>>> {
+    match fs::symlink_metadata(&paths.evals) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                anyhow::bail!(
+                    "refusing to read from symlink evals directory {}",
+                    paths.evals.display()
+                );
+            }
+            if !meta.file_type().is_dir() {
+                anyhow::bail!("evals path is not a directory: {}", paths.evals.display());
+            }
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(err).with_context(|| {
+                format!("failed to inspect evals directory {}", paths.evals.display())
+            });
+        }
+    }
+
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                anyhow::bail!("refusing to read symlink eval file {}", path.display());
+            }
+            if !meta.file_type().is_file() {
+                anyhow::bail!("refusing to read non-regular eval file {}", path.display());
+            }
+            if meta.len() > MAX_RAG_EVAL_FILE_BYTES {
+                anyhow::bail!(
+                    "eval file {} exceeds max size of {} bytes",
+                    path.display(),
+                    MAX_RAG_EVAL_FILE_BYTES
+                );
+            }
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(err)
+                .with_context(|| format!("failed to inspect eval file {}", path.display()));
+        }
+    }
+
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(err).with_context(|| format!("failed to open eval file {}", path.display()));
+        }
+    };
+
+    if file
+        .metadata()
+        .is_ok_and(|meta| !meta.file_type().is_file() || meta.len() > MAX_RAG_EVAL_FILE_BYTES)
+    {
+        anyhow::bail!(
+            "eval file {} is non-regular or exceeds max size of {} bytes",
+            path.display(),
+            MAX_RAG_EVAL_FILE_BYTES
+        );
+    }
+
+    let mut bytes = Vec::new();
+    file.take(MAX_RAG_EVAL_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("failed to read eval file {}", path.display()))?;
+    if bytes.len() as u64 > MAX_RAG_EVAL_FILE_BYTES {
+        anyhow::bail!(
+            "eval file {} exceeds max size of {} bytes",
+            path.display(),
+            MAX_RAG_EVAL_FILE_BYTES
+        );
+    }
+
+    Ok(Some(bytes))
+}
+
 /// Evaluates `cases` against the Second Brain using the specified [`RetrievalMode`]
 /// and `top_k`, returning a [`RagEvalReport`], persisting it atomically to
 /// `paths.evals / "latest_rag_eval.json"`, and appending a compact snapshot to
@@ -789,9 +882,15 @@ pub fn evaluate_rag_cases(
     mode: RetrievalMode,
     top_k: usize,
 ) -> Result<RagEvalReport> {
+    reject_symlink_path(&paths.evals)?;
+    let out_path = paths.evals.join(LATEST_RAG_EVAL_FILE);
+    reject_symlink_path(&out_path)?;
+    reject_symlink_path(&rag_eval_history_path(paths))?;
+
     let report = evaluate_rag_cases_report(paths, cases, mode, top_k)?;
 
-    let out_path = paths.evals.join(LATEST_RAG_EVAL_FILE);
+    reject_symlink_path(&paths.evals)?;
+    reject_symlink_path(&out_path)?;
     let bytes = serde_json::to_vec_pretty(&report).context("failed to serialize RagEvalReport")?;
     atomic_write(&out_path, &bytes)
         .with_context(|| format!("failed to write RAG eval report to {}", out_path.display()))?;
@@ -953,7 +1052,8 @@ pub fn compare_all_seven_modes_summary(
 /// Loads the most recently saved [`RagEvalReport`] from `paths.evals / "latest_rag_eval.json"`.
 pub fn load_latest_rag_eval(paths: &StorePaths) -> Option<RagEvalReport> {
     let path = paths.evals.join(LATEST_RAG_EVAL_FILE);
-    let raw = fs::read_to_string(path).ok()?;
+    let raw_bytes = read_regular_eval_file_bounded(paths, &path).ok()??;
+    let raw = String::from_utf8(raw_bytes).ok()?;
     let trimmed = raw.trim().trim_start_matches('\u{FEFF}').trim();
     let mut report = serde_json::from_str::<RagEvalReport>(trimmed).ok()?;
     sanitize_eval_report(&mut report);
@@ -985,7 +1085,7 @@ pub fn load_rag_eval_history(paths: &StorePaths, limit: usize) -> Vec<RagEvalRep
         return Vec::new();
     }
     let path = rag_eval_history_path(paths);
-    let Ok(raw) = fs::read(path) else {
+    let Ok(Some(raw)) = read_regular_eval_file_bounded(paths, &path) else {
         return Vec::new();
     };
     raw.split(|&b| b == b'\n')
@@ -996,24 +1096,18 @@ pub fn load_rag_eval_history(paths: &StorePaths, limit: usize) -> Vec<RagEvalRep
 }
 
 fn append_rag_eval_history(paths: &StorePaths, report: &RagEvalReport) -> Result<()> {
+    reject_symlink_path(&paths.evals)?;
     let history_path = rag_eval_history_path(paths);
-    let mut lines: Vec<String> = match fs::read(&history_path) {
-        Ok(raw) => raw
+    reject_symlink_path(&history_path)?;
+    let mut lines: Vec<String> = match read_regular_eval_file_bounded(paths, &history_path)? {
+        Some(raw) => raw
             .split(|&b| b == b'\n')
             .filter_map(|raw_line| {
                 let parsed = parse_eval_history_line(raw_line)?;
                 serde_json::to_string(&parsed).ok()
             })
             .collect(),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(err) => {
-            return Err(err).with_context(|| {
-                format!(
-                    "failed to read RAG eval history from {}",
-                    history_path.display()
-                )
-            });
-        }
+        None => Vec::new(),
     };
 
     let mut snapshot = report.clone();
@@ -1838,27 +1932,28 @@ fn compute_ranking_metrics(
 
     if !expected_docs.is_empty() {
         let mut found_docs: HashSet<&str> = HashSet::new();
-        let mut relevance_flags = Vec::with_capacity(hits_k.len());
+        let mut relevant_hits = 0usize;
+        let mut ndcg_relevance_flags = Vec::with_capacity(hits_k.len());
         let mut first_rel_idx: Option<usize> = None;
 
         for (idx, hit) in hits_k.iter().enumerate() {
             let doc_id = hit.chunk.doc_id.trim();
             let is_rel = expected_docs.contains(doc_id);
             if is_rel {
-                found_docs.insert(doc_id);
+                relevant_hits += 1;
                 if first_rel_idx.is_none() {
                     first_rel_idx = Some(idx);
                 }
             }
-            relevance_flags.push(is_rel);
+            let is_new_rel_doc = is_rel && found_docs.insert(doc_id);
+            ndcg_relevance_flags.push(is_new_rel_doc);
         }
 
-        let relevant_hits = relevance_flags.iter().filter(|&&r| r).count();
         let recall = clamp_unit(found_docs.len() as f64 / expected_docs.len() as f64);
         let precision = clamp_unit(relevant_hits as f64 / hits_k.len() as f64);
         let mrr = clamp_unit(first_rel_idx.map_or(0.0, |idx| 1.0 / (idx + 1) as f64));
-        let ideal_count = expected_docs.len().max(relevant_hits).min(effective_k);
-        let ndcg = clamp_unit(compute_binary_ndcg(&relevance_flags, ideal_count));
+        let ideal_count = expected_docs.len().min(effective_k);
+        let ndcg = clamp_unit(compute_binary_ndcg(&ndcg_relevance_flags, ideal_count));
         return (recall, precision, mrr, ndcg);
     }
 

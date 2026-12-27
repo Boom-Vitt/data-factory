@@ -291,13 +291,13 @@ fn collect_decision_warnings(
         .into_iter()
         .take(MAX_DECISION_WARNINGS)
         .map(|rec| ProspectiveDecisionWarning {
-            title: redact_clean(&truncate_chars(&rec.title, TITLE_MAX_CHARS)),
+            title: truncate_chars(&redact_clean(&rec.title), TITLE_MAX_CHARS),
             status: redact_clean(&rec.status),
-            summary: redact_clean(&truncate_chars(&rec.summary, DETAIL_MAX_CHARS)),
+            summary: truncate_chars(&redact_clean(&rec.summary), DETAIL_MAX_CHARS),
             rejected_alternatives: rec
                 .rejected_alternatives
                 .into_iter()
-                .map(|alt| redact_clean(&truncate_chars(&alt, DETAIL_MAX_CHARS)))
+                .map(|alt| truncate_chars(&redact_clean(&alt), DETAIL_MAX_CHARS))
                 .collect(),
             related_files: rec
                 .related_files
@@ -382,8 +382,8 @@ fn collect_workflow_and_rule_hints(
         };
         hints.push(ProspectiveWorkflowHint {
             source_kind: memory_rule_source_kind(&item).to_string(),
-            title: redact_clean(&truncate_chars(raw_title, TITLE_MAX_CHARS)),
-            detail: redact_clean(&truncate_chars(&item.content, DETAIL_MAX_CHARS)),
+            title: truncate_chars(&redact_clean(raw_title), TITLE_MAX_CHARS),
+            detail: truncate_chars(&redact_clean(&item.content), DETAIL_MAX_CHARS),
             namespace: redact_clean(&item.namespace),
         });
     }
@@ -409,8 +409,8 @@ fn collect_workflow_and_rule_hints(
             wf.occurrences,
             ProspectiveWorkflowHint {
                 source_kind: "workflow".to_string(),
-                title: redact_clean(&truncate_chars(&wf.name, TITLE_MAX_CHARS)),
-                detail: redact_clean(&truncate_chars(&detail, DETAIL_MAX_CHARS)),
+                title: truncate_chars(&redact_clean(&wf.name), TITLE_MAX_CHARS),
+                detail: truncate_chars(&redact_clean(&detail), DETAIL_MAX_CHARS),
                 namespace: redact_clean(&wf.namespace),
             },
         ));
@@ -426,8 +426,8 @@ fn collect_workflow_and_rule_hints(
             ef.occurrences,
             ProspectiveWorkflowHint {
                 source_kind: "error_fix".to_string(),
-                title: redact_clean(&truncate_chars(&ef.error_signature, TITLE_MAX_CHARS)),
-                detail: redact_clean(&truncate_chars(&detail, DETAIL_MAX_CHARS)),
+                title: truncate_chars(&redact_clean(&ef.error_signature), TITLE_MAX_CHARS),
+                detail: truncate_chars(&redact_clean(&detail), DETAIL_MAX_CHARS),
                 namespace: redact_clean(&ef.namespace),
             },
         ));

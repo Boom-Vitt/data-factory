@@ -22,7 +22,7 @@ use super::passage_nodes::{build_containment_edges, build_passage_nodes};
 use super::persistence::{
     load_hippo_dual_graph, load_or_build_hippo_dual_graph_with_persist, save_hippo_dual_graph,
 };
-use super::phrase_index::{build_phrase_index, compute_idf};
+use super::phrase_index::{build_phrase_index, canonicalize_phrase, compute_idf};
 use super::synonymy::build_synonymy_edges;
 use super::triples::extract_hippo_triples;
 use super::types::{
@@ -106,18 +106,23 @@ pub fn patch_hippo_dual_graph_for_docs(
         });
     }
 
-    // 1. Evict all passages belonging to affected documents.
+    let all_docs = load_documents(paths)?;
+    let superseded_doc_ids = collect_superseded_doc_ids(&all_docs);
+
+    // 1. Evict all passages belonging to affected documents and refresh `is_superseded`
+    //    on all surviving passages (including for delete-only patches).
     let mut removed_passage_ids: BTreeSet<String> = BTreeSet::new();
     let mut surviving_passages: Vec<HippoPassageNode> = Vec::with_capacity(existing.passages.len());
     let mut surviving_passage_ns: HashMap<String, String> =
         HashMap::with_capacity(existing.passages.len());
     let mut passages_removed = 0usize;
 
-    for passage in std::mem::take(&mut existing.passages) {
+    for mut passage in std::mem::take(&mut existing.passages) {
         if affected_doc_ids.contains(passage.doc_id.trim()) {
             removed_passage_ids.insert(passage.id);
             passages_removed += 1;
         } else {
+            passage.is_superseded = superseded_doc_ids.contains(passage.doc_id.trim());
             if !passage.namespace.trim().is_empty() {
                 surviving_passage_ns.insert(passage.id.clone(), passage.namespace.clone());
             }
@@ -209,8 +214,6 @@ pub fn patch_hippo_dual_graph_for_docs(
     let mut new_containment: Vec<HippoContainmentEdge> = Vec::new();
 
     if !changed_set.is_empty() {
-        let all_docs = load_documents(paths)?;
-        let superseded_doc_ids = collect_superseded_doc_ids(&all_docs);
         let changed_docs: Vec<BrainDocument> = all_docs
             .into_iter()
             .filter(|doc| changed_set.contains(doc.id.trim()))
@@ -229,8 +232,63 @@ pub fn patch_hippo_dual_graph_for_docs(
 
             let delta_kg = build_delta_kg(&changed_docs, &changed_chunks, &persisted_kg);
 
-            let (mut extracted_phrases, mut alias_to_phrase_id) =
+            let surviving_phrase_ids_before: BTreeSet<String> =
+                phrase_map.keys().cloned().collect();
+            let surviving_alias_map = build_alias_map_from_phrases(&phrase_map);
+
+            let (raw_extracted_phrases, mut alias_to_phrase_id) =
                 build_phrase_index(&delta_kg, &new_passages);
+
+            let mut extracted_by_id: BTreeMap<String, HippoPhraseNode> = BTreeMap::new();
+            let mut remapped_ids: HashMap<String, String> = HashMap::new();
+
+            for ep in raw_extracted_phrases {
+                if let Some(surviving_id) = surviving_alias_map.get(&ep.canonical) {
+                    if surviving_id != &ep.id {
+                        remapped_ids.insert(ep.id.clone(), surviving_id.clone());
+                        if let Some(surviving) = phrase_map.get(surviving_id) {
+                            let target = extracted_by_id
+                                .entry(surviving_id.clone())
+                                .or_insert_with(|| surviving.clone());
+                            merge_alias_phrase_into_target(target, ep);
+                            continue;
+                        }
+                    } else if let Some(surviving) = phrase_map.get(&ep.id) {
+                        extracted_by_id
+                            .entry(ep.id.clone())
+                            .or_insert_with(|| surviving.clone());
+                    }
+                }
+                merge_phrase_into_map(&mut extracted_by_id, ep);
+            }
+
+            if !remapped_ids.is_empty() {
+                for target_id in alias_to_phrase_id.values_mut() {
+                    if let Some(mapped) = remapped_ids.get(target_id.as_str()) {
+                        *target_id = mapped.clone();
+                    }
+                }
+            }
+
+            // Seed surviving canonical + alias mappings before triple extraction and include
+            // referenced surviving phrases so `extract_hippo_triples` reuses existing IDs.
+            for (alias_key, target_id) in &surviving_alias_map {
+                alias_to_phrase_id.insert(alias_key.clone(), target_id.clone());
+            }
+            for sid in collect_referenced_surviving_phrase_ids(
+                &delta_kg,
+                &new_passages,
+                &surviving_alias_map,
+            ) {
+                if let std::collections::btree_map::Entry::Vacant(e) = extracted_by_id.entry(sid) {
+                    if let Some(surviving) = phrase_map.get(e.key()) {
+                        e.insert(surviving.clone());
+                    }
+                }
+            }
+
+            let mut extracted_phrases: Vec<HippoPhraseNode> =
+                extracted_by_id.into_values().collect();
             new_triples = extract_hippo_triples(
                 &delta_kg,
                 &new_passages,
@@ -242,14 +300,36 @@ pub fn patch_hippo_dual_graph_for_docs(
                 merge_phrase_into_map(&mut phrase_map, phrase);
             }
 
-            // Build containment edges ONLY over `new_passages` against all known phrases
-            // (surviving + newly extracted) without clobbering surviving phrase passage_ids.
+            // Build containment edges over `new_passages` against all known phrases
+            // (surviving + newly extracted), including surviving `canonical` + `aliases`.
             let mut merged_alias_map = alias_to_phrase_id;
             for phrase in phrase_map.values() {
                 if !phrase.canonical.is_empty() {
                     merged_alias_map
                         .entry(phrase.canonical.clone())
                         .or_insert_with(|| phrase.id.clone());
+                }
+            }
+            for phrase in phrase_map.values() {
+                let surf_canon = canonicalize_phrase(&phrase.surface);
+                if !surf_canon.is_empty() {
+                    merged_alias_map
+                        .entry(surf_canon)
+                        .or_insert_with(|| phrase.id.clone());
+                }
+                for alias in &phrase.aliases {
+                    let alias_canon = canonicalize_phrase(alias);
+                    if !alias_canon.is_empty() {
+                        merged_alias_map
+                            .entry(alias_canon)
+                            .or_insert_with(|| phrase.id.clone());
+                    }
+                    let alias_trimmed = alias.trim();
+                    if !alias_trimmed.is_empty() {
+                        merged_alias_map
+                            .entry(alias_trimmed.to_lowercase())
+                            .or_insert_with(|| phrase.id.clone());
+                    }
                 }
             }
 
@@ -274,6 +354,40 @@ pub fn patch_hippo_dual_graph_for_docs(
                         }
                     }
                 }
+            }
+
+            // Scan surviving passages ONLY for newly added phrases (O(Δ) in newly added phrases)
+            // so earlier passages mentioning newly minted phrases gain containment links.
+            let mut newly_added_phrases: Vec<HippoPhraseNode> = phrase_map
+                .iter()
+                .filter(|(id, _)| !surviving_phrase_ids_before.contains(*id))
+                .map(|(_, phrase)| phrase.clone())
+                .collect();
+            if !newly_added_phrases.is_empty() && !surviving_passages.is_empty() {
+                let newly_added_alias_map: BTreeMap<String, String> = merged_alias_map
+                    .iter()
+                    .filter(|(_, pid)| !surviving_phrase_ids_before.contains(*pid))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                let retro_containment = build_containment_edges(
+                    &mut newly_added_phrases,
+                    &mut surviving_passages,
+                    &newly_added_alias_map,
+                );
+                for edge in &retro_containment {
+                    if let Some(phrase) = phrase_map.get_mut(&edge.phrase_id) {
+                        if !phrase.passage_ids.contains(&edge.passage_id) {
+                            phrase.passage_ids.push(edge.passage_id.clone());
+                        }
+                        if let Some(ns) = surviving_passage_ns.get(&edge.passage_id) {
+                            let ns = ns.trim();
+                            if !ns.is_empty() && !phrase.namespaces.iter().any(|n| n == ns) {
+                                phrase.namespaces.push(ns.to_string());
+                            }
+                        }
+                    }
+                }
+                new_containment.extend(retro_containment);
             }
 
             for triple in &new_triples {
@@ -440,10 +554,7 @@ pub fn patch_hippo_dual_graph_for_docs(
         if let Some(linked) = passage_phrases.get(passage.id.as_str()) {
             passage.phrase_ids = linked.iter().map(|s| (*s).to_string()).collect();
         } else {
-            passage
-                .phrase_ids
-                .retain(|pid| phrase_idf_by_id.contains_key(pid));
-            sort_dedup_nonempty(&mut passage.phrase_ids);
+            passage.phrase_ids.clear();
         }
     }
 
@@ -482,6 +593,187 @@ pub fn patch_hippo_dual_graph_for_docs(
         synonym_edges_after: existing.synonym_edges.len(),
         elapsed_ms: elapsed_millis_u64(started),
     })
+}
+
+fn build_alias_map_from_phrases(
+    phrase_map: &BTreeMap<String, HippoPhraseNode>,
+) -> BTreeMap<String, String> {
+    let mut map: BTreeMap<String, String> = BTreeMap::new();
+    for phrase in phrase_map.values() {
+        if !phrase.canonical.is_empty() {
+            map.insert(phrase.canonical.clone(), phrase.id.clone());
+        }
+    }
+    for phrase in phrase_map.values() {
+        let surf_canon = canonicalize_phrase(&phrase.surface);
+        if !surf_canon.is_empty() {
+            map.entry(surf_canon)
+                .or_insert_with(|| phrase.id.clone());
+        }
+        for alias in &phrase.aliases {
+            let alias_canon = canonicalize_phrase(alias);
+            if !alias_canon.is_empty() {
+                map.entry(alias_canon)
+                    .or_insert_with(|| phrase.id.clone());
+            }
+        }
+    }
+    map
+}
+
+fn merge_alias_phrase_into_target(target: &mut HippoPhraseNode, incoming: HippoPhraseNode) {
+    if !incoming.surface.trim().is_empty() && incoming.surface != target.surface {
+        target.aliases.push(incoming.surface);
+    }
+    target.aliases.extend(incoming.aliases);
+    target.namespaces.extend(incoming.namespaces);
+    target.passage_ids.extend(incoming.passage_ids);
+    sort_dedup_nonempty(&mut target.aliases);
+    target.aliases.retain(|a| a != &target.surface);
+    sort_dedup_nonempty(&mut target.namespaces);
+    sort_dedup_nonempty(&mut target.passage_ids);
+}
+
+fn collect_referenced_surviving_phrase_ids(
+    delta_kg: &KnowledgeGraphSnapshot,
+    new_passages: &[HippoPassageNode],
+    surviving_alias_map: &BTreeMap<String, String>,
+) -> BTreeSet<String> {
+    fn match_alias(
+        raw: &str,
+        surviving_alias_map: &BTreeMap<String, String>,
+        ids: &mut BTreeSet<String>,
+    ) {
+        let canon = canonicalize_phrase(raw);
+        if !canon.is_empty() {
+            if let Some(pid) = surviving_alias_map.get(&canon) {
+                ids.insert(pid.clone());
+            }
+        }
+    }
+
+    fn strip_entity_prefix(raw: &str) -> &str {
+        let trimmed = raw.trim();
+        trimmed
+            .strip_prefix("phrase:")
+            .or_else(|| trimmed.strip_prefix("entity:"))
+            .or_else(|| trimmed.strip_prefix("ent:"))
+            .unwrap_or(trimmed)
+    }
+
+    let mut ids: BTreeSet<String> = BTreeSet::new();
+    if surviving_alias_map.is_empty() {
+        return ids;
+    }
+
+    for entity in &delta_kg.entities {
+        match_alias(&entity.canonical_key, surviving_alias_map, &mut ids);
+        match_alias(&entity.name, surviving_alias_map, &mut ids);
+        for alias in &entity.aliases {
+            match_alias(alias, surviving_alias_map, &mut ids);
+        }
+    }
+
+    for edge in &delta_kg.edges {
+        match_alias(
+            strip_entity_prefix(&edge.source_id),
+            surviving_alias_map,
+            &mut ids,
+        );
+        match_alias(
+            strip_entity_prefix(&edge.target_id),
+            surviving_alias_map,
+            &mut ids,
+        );
+    }
+
+    for claim in &delta_kg.claims {
+        match_alias(
+            strip_entity_prefix(&claim.subject_id),
+            surviving_alias_map,
+            &mut ids,
+        );
+        match_alias(&claim.object_text, surviving_alias_map, &mut ids);
+    }
+
+    let mut has_thai_passage = false;
+    let mut ngram_buf = String::new();
+
+    for passage in new_passages {
+        for tok in &passage.tokens {
+            if let Some(pid) = surviving_alias_map.get(tok.as_str()) {
+                ids.insert(pid.clone());
+            } else {
+                match_alias(tok, surviving_alias_map, &mut ids);
+            }
+        }
+
+        for text in [&passage.doc_title, &passage.preview] {
+            if text.trim().is_empty() {
+                continue;
+            }
+            if text.chars().any(|c| ('\u{0E00}'..='\u{0E7F}').contains(&c)) {
+                has_thai_passage = true;
+            }
+            let words: Vec<&str> = text
+                .split(|c: char| {
+                    c.is_whitespace()
+                        || matches!(
+                            c,
+                            ',' | ';'
+                                | ':'
+                                | '('
+                                | ')'
+                                | '['
+                                | ']'
+                                | '{'
+                                | '}'
+                                | '"'
+                                | '\''
+                                | '`'
+                                | '!'
+                                | '?'
+                        )
+                })
+                .filter(|w| !w.is_empty())
+                .collect();
+
+            let max_n = words.len().min(4);
+            for n in 1..=max_n {
+                for start in 0..=(words.len() - n) {
+                    ngram_buf.clear();
+                    for offset in 0..n {
+                        if offset > 0 {
+                            ngram_buf.push(' ');
+                        }
+                        ngram_buf.push_str(words[start + offset]);
+                    }
+                    match_alias(&ngram_buf, surviving_alias_map, &mut ids);
+                }
+            }
+        }
+    }
+
+    if has_thai_passage {
+        let thai_entries: Vec<(&str, &str)> = surviving_alias_map
+            .iter()
+            .filter(|(k, _)| k.chars().any(|c| ('\u{0E00}'..='\u{0E7F}').contains(&c)))
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        if !thai_entries.is_empty() {
+            for passage in new_passages {
+                let title_lower = passage.doc_title.to_lowercase();
+                let preview_lower = passage.preview.to_lowercase();
+                for &(key, pid) in &thai_entries {
+                    if title_lower.contains(key) || preview_lower.contains(key) {
+                        ids.insert(pid.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    ids
 }
 
 fn build_delta_kg(
@@ -1009,5 +1301,176 @@ mod tests {
 
         let after = load_hippo_dual_graph(&paths).unwrap().unwrap();
         assert_eq!(after, before);
+    }
+
+    #[test]
+    fn test_patch_refreshes_superseded_on_add_and_delete() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        let d1 = make_doc(
+            "doc-1",
+            "Legacy Cache",
+            "engineering",
+            "CacheWorker uses OldCache for transient state.",
+        );
+        let c1 = make_chunk("chk-1", &d1);
+        write_corpus(&paths, std::slice::from_ref(&d1), std::slice::from_ref(&c1));
+
+        let initial = build_and_save_hippo_dual_graph(&paths).unwrap();
+        let p1 = initial
+            .passages
+            .iter()
+            .find(|p| p.id == "passage:chk-1")
+            .unwrap();
+        assert!(!p1.is_superseded);
+
+        // Add doc-2 superseding doc-1; surviving doc-1 passage must become superseded.
+        let mut d2 = make_doc(
+            "doc-2",
+            "New Cache",
+            "engineering",
+            "CacheWorker uses NewCache for transient state.",
+        );
+        d2.metadata
+            .insert("supersedes".to_string(), "doc-1".to_string());
+        let c2 = make_chunk("chk-2", &d2);
+        write_corpus(&paths, &[d1.clone(), d2], &[c1.clone(), c2]);
+
+        patch_hippo_dual_graph_for_docs(&paths, &["doc-2".to_string()], &[]).unwrap();
+        let after_add = load_hippo_dual_graph(&paths).unwrap().unwrap();
+        let p1_after_add = after_add
+            .passages
+            .iter()
+            .find(|p| p.id == "passage:chk-1")
+            .unwrap();
+        assert!(p1_after_add.is_superseded);
+
+        // Delete doc-2 (delete-only patch); surviving doc-1 passage must clear `is_superseded`.
+        write_corpus(&paths, &[d1], &[c1]);
+        patch_hippo_dual_graph_for_docs(&paths, &[], &["doc-2".to_string()]).unwrap();
+        let after_delete = load_hippo_dual_graph(&paths).unwrap().unwrap();
+        let p1_after_delete = after_delete
+            .passages
+            .iter()
+            .find(|p| p.id == "passage:chk-1")
+            .unwrap();
+        assert!(!p1_after_delete.is_superseded);
+    }
+
+    #[test]
+    fn test_patch_reuses_surviving_aliases_and_links_new_phrases_to_surviving_passages() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        let d1 = make_doc(
+            "doc-1",
+            "Storage Notes",
+            "engineering",
+            "AlphaService uses PostgreSQL for persistence and benchmarks zephyrengine locally.",
+        );
+        let c1 = make_chunk("chk-1", &d1);
+        write_corpus(&paths, std::slice::from_ref(&d1), std::slice::from_ref(&c1));
+
+        let mut initial = build_and_save_hippo_dual_graph(&paths).unwrap();
+        assert!(initial
+            .phrases
+            .iter()
+            .all(|p| p.canonical != "zephyrengine"));
+        let pg = initial
+            .phrases
+            .iter_mut()
+            .find(|p| p.id == "phrase:postgresql")
+            .expect("postgresql phrase must exist");
+        pg.aliases.push("PGVaultAlias".to_string());
+        save_hippo_dual_graph(&paths, &initial).unwrap();
+
+        let d2 = make_doc(
+            "doc-2",
+            "Query Engine",
+            "engineering",
+            "BetaWorker uses PGVaultAlias for state. BetaWorker depends on ZephyrEngine for analytics.",
+        );
+        let c2 = make_chunk("chk-2", &d2);
+        write_corpus(&paths, &[d1, d2], &[c1, c2]);
+
+        patch_hippo_dual_graph_for_docs(&paths, &["doc-2".to_string()], &[]).unwrap();
+        let patched = load_hippo_dual_graph(&paths).unwrap().unwrap();
+
+        // Surviving alias resolves to `phrase:postgresql` instead of minting a duplicate phrase.
+        assert!(patched
+            .phrases
+            .iter()
+            .all(|p| p.canonical != "pgvaultalias"));
+        assert!(patched
+            .triples
+            .iter()
+            .any(|t| t.doc_id == "doc-2" && t.object_id == "phrase:postgresql"));
+        assert!(patched
+            .containment_edges
+            .iter()
+            .any(|e| e.phrase_id == "phrase:postgresql" && e.passage_id == "passage:chk-2"));
+
+        // Newly added phrase `ZephyrEngine` retroactively links to surviving `passage:chk-1`.
+        assert!(patched
+            .containment_edges
+            .iter()
+            .any(|e| e.phrase_id == "phrase:zephyrengine" && e.passage_id == "passage:chk-1"));
+        assert!(patched
+            .containment_edges
+            .iter()
+            .any(|e| e.phrase_id == "phrase:zephyrengine" && e.passage_id == "passage:chk-2"));
+        let p1 = patched
+            .passages
+            .iter()
+            .find(|p| p.id == "passage:chk-1")
+            .unwrap();
+        assert!(p1.phrase_ids.iter().any(|pid| pid == "phrase:zephyrengine"));
+    }
+
+    #[test]
+    fn test_patch_clears_stale_phrase_ids_when_passage_has_no_containment() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        let d1 = make_doc(
+            "doc-1",
+            "Core Service",
+            "engineering",
+            "AlphaService uses Rust for local indexing.",
+        );
+        let d2 = make_doc(
+            "doc-2",
+            "Web Gateway",
+            "engineering",
+            "WebGateway depends on Axum for HTTP routing.",
+        );
+        let c1 = make_chunk("chk-1", &d1);
+        let c2 = make_chunk("chk-2", &d2);
+        write_corpus(&paths, &[d1.clone(), d2], &[c1.clone(), c2]);
+
+        let mut initial = build_and_save_hippo_dual_graph(&paths).unwrap();
+        initial
+            .containment_edges
+            .retain(|e| e.passage_id != "passage:chk-1");
+        if let Some(p1) = initial
+            .passages
+            .iter_mut()
+            .find(|p| p.id == "passage:chk-1")
+        {
+            p1.phrase_ids = vec!["phrase:rust".to_string()];
+        }
+        save_hippo_dual_graph(&paths, &initial).unwrap();
+
+        write_corpus(&paths, &[d1], &[c1]);
+        patch_hippo_dual_graph_for_docs(&paths, &[], &["doc-2".to_string()]).unwrap();
+
+        let patched = load_hippo_dual_graph(&paths).unwrap().unwrap();
+        let p1 = patched
+            .passages
+            .iter()
+            .find(|p| p.id == "passage:chk-1")
+            .unwrap();
+        assert!(p1.phrase_ids.is_empty());
     }
 }

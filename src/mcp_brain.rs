@@ -30,6 +30,7 @@ use crate::corpus::license_gate::{LicenseCheckRequest, LicenseTier};
 use crate::rag::budget::{pack_adaptive_budget_scoped, BudgetPackRequest};
 use crate::rag::verifier::{verify_answer_scoped, EvidencePassage, VerifyAnswerRequest};
 use serde_json::{json, Map, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path};
 
@@ -2110,6 +2111,7 @@ pub fn brain_tool_definitions() -> Vec<Value> {
                     },
                     "decay_only": {
                         "type": "boolean",
+                        "default": false,
                         "description": "When action='plasticity_train', apply Ebbinghaus homeostatic decay only."
                     },
                     "query": {
@@ -2138,6 +2140,7 @@ pub fn brain_tool_definitions() -> Vec<Value> {
                     },
                     "intent": {
                         "type": "string",
+                        "enum": ["temporal", "causal", "multi_hop", "thematic", "code_impact", "procedural", "balanced"],
                         "description": "Optional explicit query intent override for action='conductance' or action='wave2' (temporal, causal, multi_hop, thematic, code_impact, procedural, balanced); auto-classified when omitted"
                     },
                     "as_of": {
@@ -2476,7 +2479,7 @@ pub fn try_handle_brain_tool_scoped(
         return None;
     }
     if let Err(err) = check_guest_tool_access(name, args, auth) {
-        return Some(Err(crate::redact::redact(&err)));
+        return Some(Err(redact_tool_error(&err)));
     }
 
     let outcome = match name {
@@ -2533,7 +2536,7 @@ pub fn try_handle_brain_tool_scoped(
         _ => return None,
     };
 
-    Some(outcome.map_err(|err| crate::redact::redact(&err)))
+    Some(outcome.map_err(|err| redact_tool_error(&err)))
 }
 
 // ============================================================================
@@ -6443,11 +6446,44 @@ fn merge_rag_and_graph_hits(rag_hits: Vec<RagHit>, graph_hits: Vec<RagHit>) -> V
     merged
 }
 
+fn is_bidi_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+fn is_stealth_redact_char(ch: char) -> bool {
+    is_bidi_control(ch)
+        || matches!(
+            ch,
+            '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}' | '\u{00AD}'
+        )
+}
+
+fn strip_stealth_chars(text: &str) -> Cow<'_, str> {
+    if !text.chars().any(is_stealth_redact_char) {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(
+        text.chars()
+            .filter(|&ch| !is_stealth_redact_char(ch))
+            .collect(),
+    )
+}
+
+fn redact_tool_error(err: &str) -> String {
+    let clean = strip_stealth_chars(err);
+    crate::redact::redact(&clean)
+}
+
 fn redact_json_value(value: &mut Value) {
     match value {
         Value::String(s) => {
-            let (redacted, count) = crate::redact::redact_secrets(s);
-            if count > 0 {
+            let clean = strip_stealth_chars(s);
+            let stripped = matches!(clean, Cow::Owned(_));
+            let (redacted, count) = crate::redact::redact_secrets(&clean);
+            if stripped || count > 0 {
                 *s = redacted;
             }
         }
@@ -6457,24 +6493,21 @@ fn redact_json_value(value: &mut Value) {
             }
         }
         Value::Object(map) => {
-            let keys_to_redact: Vec<(String, String)> = map
-                .keys()
-                .filter_map(|k| {
-                    let (redacted, count) = crate::redact::redact_secrets(k);
-                    if count > 0 {
-                        Some((k.clone(), redacted))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            for (old_key, new_key) in keys_to_redact {
-                if let Some(val) = map.remove(&old_key) {
-                    map.insert(new_key, val);
+            let has_dirty_key = map.keys().any(|k| {
+                let clean = strip_stealth_chars(k);
+                matches!(clean, Cow::Owned(_)) || crate::redact::redact_secrets(&clean).1 > 0
+            });
+            if has_dirty_key {
+                let old = std::mem::take(map);
+                for (k, mut v) in old {
+                    redact_json_value(&mut v);
+                    let clean_key = strip_stealth_chars(&k);
+                    map.insert(crate::redact::redact(&clean_key), v);
                 }
-            }
-            for val in map.values_mut() {
-                redact_json_value(val);
+            } else {
+                for val in map.values_mut() {
+                    redact_json_value(val);
+                }
             }
         }
         Value::Null | Value::Bool(_) | Value::Number(_) => {}

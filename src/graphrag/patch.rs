@@ -655,6 +655,9 @@ pub fn patch_graph_for_changed_docs(
         let mut snapshot = graph::build_graph_snapshot(&docs, &chunks);
         community::build_hierarchical_communities(&mut snapshot, DEFAULT_COMMUNITY_ITERATIONS);
         graph::save_graph(paths, &snapshot)?;
+        if crate::graphrag::hippo::hippo_dual_graph_path(paths).exists() {
+            crate::graphrag::hippo::build_and_save_hippo_dual_graph(paths)?;
+        }
 
         return Ok(GraphPatchReport {
             docs_patched: docs.len(),
@@ -727,6 +730,13 @@ pub fn patch_graph_for_changed_docs(
         patch_graph_snapshot(&mut snapshot, &changed_docs, &removed_ids_clean, &chunks);
     if report.docs_patched > 0 || report.docs_removed > 0 {
         graph::save_graph(paths, &snapshot)?;
+        if crate::graphrag::hippo::hippo_dual_graph_path(paths).exists() {
+            crate::graphrag::hippo::patch_hippo_dual_graph_for_docs(
+                paths,
+                changed_doc_ids,
+                removed_doc_ids,
+            )?;
+        }
     }
     report.elapsed_ms = elapsed_millis_u64(started);
     Ok(report)

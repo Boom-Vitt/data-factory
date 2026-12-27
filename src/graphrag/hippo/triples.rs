@@ -23,6 +23,8 @@ use super::types::{
 
 const MAX_SPAN_WORDS: usize = 6;
 const MAX_SPAN_CHARS: usize = 64;
+const MAX_THAI_USES_WINDOW_BYTES: usize = 240;
+const MAX_SYNTACTIC_CANDIDATES_PER_PASSAGE: usize = 64;
 
 const EN_STOP_PHRASES: &[&str] = &[
     "it", "this", "that", "these", "those", "they", "them", "we", "us", "you", "he", "she", "i",
@@ -475,8 +477,16 @@ fn extract_syntactic_triples_from_passage(
         clauses.extend(split_into_clauses(title));
     }
 
+    let mut passage_candidates = 0usize;
     for clause in clauses {
+        if passage_candidates >= MAX_SYNTACTIC_CANDIDATES_PER_PASSAGE {
+            break;
+        }
         for cand in match_syntactic_patterns(&clause) {
+            if passage_candidates >= MAX_SYNTACTIC_CANDIDATES_PER_PASSAGE {
+                break;
+            }
+            passage_candidates += 1;
             let Some((subject_id, subject)) = ensure_phrase(
                 &cand.subject,
                 "phrase",
@@ -729,8 +739,20 @@ fn push_replacement_triples(out: &mut Vec<SyntacticCandidate>, s: &str, old: &st
 fn extract_thai_uses(clause: &str, out: &mut Vec<SyntacticCandidate>) {
     const KEYWORD: &str = "ใช้";
     for (byte_idx, _) in clause.match_indices(KEYWORD) {
-        let left_raw = &clause[..byte_idx];
-        let right_raw = &clause[byte_idx + KEYWORD.len()..];
+        if out.len() >= MAX_SYNTACTIC_CANDIDATES_PER_PASSAGE {
+            break;
+        }
+        let mut left_start = byte_idx.saturating_sub(MAX_THAI_USES_WINDOW_BYTES);
+        while left_start < byte_idx && !clause.is_char_boundary(left_start) {
+            left_start += 1;
+        }
+        let right_start = byte_idx + KEYWORD.len();
+        let mut right_end = (right_start + MAX_THAI_USES_WINDOW_BYTES).min(clause.len());
+        while right_end > right_start && !clause.is_char_boundary(right_end) {
+            right_end -= 1;
+        }
+        let left_raw = &clause[left_start..byte_idx];
+        let right_raw = &clause[right_start..right_end];
 
         if THAI_USE_FORBIDDEN_LEFT
             .iter()
@@ -823,9 +845,10 @@ fn resolve_entity_ref(
         for key in &candidate_keys {
             if let Some(existing_id) = alias_to_phrase_id.get(key).cloned() {
                 if let Some(&idx) = phrase_idx_by_id.get(&existing_id) {
+                    let safe_surface = trim_phrase_punctuation(&sanitize_raw_phrase_text(&entity.name));
                     update_phrase_membership(
                         &mut phrases[idx],
-                        &entity.name,
+                        &safe_surface,
                         passage,
                         total_passages,
                     );
@@ -878,6 +901,25 @@ fn resolve_entity_ref(
     )
 }
 
+fn sanitize_raw_phrase_text(raw: &str) -> String {
+    let redacted = crate::redact::redact_secrets(raw).0;
+    redacted
+        .chars()
+        .filter(|&ch| {
+            !matches!(
+                ch,
+                '\u{00AD}'
+                    | '\u{061C}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2060}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{FEFF}'
+            ) && (!ch.is_control() || ch.is_whitespace())
+        })
+        .collect()
+}
+
 fn ensure_phrase(
     raw_surface: &str,
     entity_type: &str,
@@ -887,7 +929,8 @@ fn ensure_phrase(
     phrase_idx_by_id: &mut HashMap<String, usize>,
     alias_to_phrase_id: &mut BTreeMap<String, String>,
 ) -> Option<(String, String)> {
-    let surface = trim_phrase_punctuation(raw_surface);
+    let sanitized_raw = sanitize_raw_phrase_text(raw_surface);
+    let surface = trim_phrase_punctuation(&sanitized_raw);
     if surface.is_empty() {
         return None;
     }
@@ -917,7 +960,18 @@ fn ensure_phrase(
         return None;
     }
 
-    let doc_freq = 1usize;
+    let mut namespaces = Vec::new();
+    let ns = passage.namespace.trim();
+    if !ns.is_empty() {
+        namespaces.push(ns.to_string());
+    }
+    let mut passage_ids = Vec::new();
+    let passage_id = passage.id.trim();
+    if !passage_id.is_empty() {
+        passage_ids.push(passage_id.to_string());
+    }
+
+    let doc_freq = passage_ids.len();
     let node = HippoPhraseNode {
         id: pid.clone(),
         surface: surface.clone(),
@@ -926,8 +980,8 @@ fn ensure_phrase(
         entity_type: entity_type.to_string(),
         doc_freq,
         idf_weight: compute_idf(total_passages, doc_freq),
-        namespaces: vec![passage.namespace.clone()],
-        passage_ids: vec![passage.id.clone()],
+        namespaces,
+        passage_ids,
         degree: 0,
     };
 
@@ -944,6 +998,14 @@ fn ensure_phrase(
     Some((pid, surface))
 }
 
+fn ensure_sorted_deduped_nonempty(items: &mut Vec<String>) {
+    items.retain(|s| !s.trim().is_empty());
+    if !items.windows(2).all(|w| w[0] < w[1]) {
+        items.sort();
+        items.dedup();
+    }
+}
+
 fn update_phrase_membership(
     phrase: &mut HippoPhraseNode,
     surface: &str,
@@ -953,11 +1015,28 @@ fn update_phrase_membership(
     if !surface.is_empty() && !phrase.aliases.iter().any(|a| a == surface) {
         phrase.aliases.push(surface.to_string());
     }
-    if let Err(pos) = phrase.namespaces.binary_search(&passage.namespace) {
-        phrase.namespaces.insert(pos, passage.namespace.clone());
+    ensure_sorted_deduped_nonempty(&mut phrase.namespaces);
+    let ns = passage.namespace.trim();
+    if !ns.is_empty() {
+        if let Err(pos) = phrase
+            .namespaces
+            .binary_search_by(|item| item.as_str().cmp(ns))
+        {
+            phrase.namespaces.insert(pos, ns.to_string());
+        }
     }
-    if let Err(pos) = phrase.passage_ids.binary_search(&passage.id) {
-        phrase.passage_ids.insert(pos, passage.id.clone());
+    ensure_sorted_deduped_nonempty(&mut phrase.passage_ids);
+    let prev_len = phrase.passage_ids.len();
+    let pid = passage.id.trim();
+    if !pid.is_empty() {
+        if let Err(pos) = phrase
+            .passage_ids
+            .binary_search_by(|item| item.as_str().cmp(pid))
+        {
+            phrase.passage_ids.insert(pos, pid.to_string());
+        }
+    }
+    if phrase.passage_ids.len() != prev_len || phrase.doc_freq != phrase.passage_ids.len() {
         phrase.doc_freq = phrase.passage_ids.len();
         phrase.idf_weight = compute_idf(total_passages, phrase.doc_freq);
     }
@@ -1251,18 +1330,51 @@ fn split_into_clauses(text: &str) -> Vec<String> {
     clauses
 }
 
+fn find_ascii_ci(haystack: &str, needle: &str) -> Option<usize> {
+    let n = needle.len();
+    if n == 0 || haystack.len() < n {
+        return None;
+    }
+    let h_bytes = haystack.as_bytes();
+    let n_bytes = needle.as_bytes();
+    for pos in 0..=(h_bytes.len() - n) {
+        if haystack.is_char_boundary(pos)
+            && haystack.is_char_boundary(pos + n)
+            && h_bytes[pos..pos + n].eq_ignore_ascii_case(n_bytes)
+        {
+            return Some(pos);
+        }
+    }
+    None
+}
+
+fn rfind_ascii_ci(haystack: &str, needle: &str) -> Option<usize> {
+    let n = needle.len();
+    if n == 0 || haystack.len() < n {
+        return None;
+    }
+    let h_bytes = haystack.as_bytes();
+    let n_bytes = needle.as_bytes();
+    for pos in (0..=(h_bytes.len() - n)).rev() {
+        if haystack.is_char_boundary(pos)
+            && haystack.is_char_boundary(pos + n)
+            && h_bytes[pos..pos + n].eq_ignore_ascii_case(n_bytes)
+        {
+            return Some(pos);
+        }
+    }
+    None
+}
+
 fn clean_subject_span(raw: &str) -> String {
     let mut span = raw.trim();
 
     // Keep the segment closest to the verb if multiple clauses precede it.
-    let lower = span.to_lowercase();
     let mut latest_cut: Option<usize> = None;
     for delim in SUBJECT_CLAUSE_DELIMITERS {
-        if let Some(pos) = lower.rfind(delim) {
+        if let Some(pos) = rfind_ascii_ci(span, delim) {
             let candidate_cut = pos + delim.len();
-            if candidate_cut <= span.len() && span.is_char_boundary(candidate_cut) {
-                latest_cut = Some(latest_cut.map_or(candidate_cut, |cur| cur.max(candidate_cut)));
-            }
+            latest_cut = Some(latest_cut.map_or(candidate_cut, |cur| cur.max(candidate_cut)));
         }
     }
     if let Some(cut) = latest_cut {
@@ -1278,11 +1390,10 @@ fn clean_object_span(raw: &str) -> String {
     let mut span = raw.trim();
 
     // Cut trailing rationale or follow-up clauses.
-    let lower = span.to_lowercase();
     let mut earliest_cut: Option<usize> = None;
     for marker in OBJECT_STOP_MARKERS {
-        if let Some(pos) = lower.find(marker) {
-            if pos > 0 && span.is_char_boundary(pos) {
+        if let Some(pos) = find_ascii_ci(span, marker) {
+            if pos > 0 {
                 earliest_cut = Some(earliest_cut.map_or(pos, |cur| cur.min(pos)));
             }
         }
@@ -1299,11 +1410,14 @@ fn clean_object_span(raw: &str) -> String {
 fn strip_leading_noise(raw: &str) -> String {
     let mut cur = raw.trim();
     loop {
-        let lower = cur.to_lowercase();
         let mut stripped = false;
         for prefix in LEADING_NOISE_PREFIXES {
-            if lower.starts_with(prefix) && cur.is_char_boundary(prefix.len()) {
-                let rest = cur[prefix.len()..].trim();
+            let plen = prefix.len();
+            if cur.len() >= plen
+                && cur.is_char_boundary(plen)
+                && cur.as_bytes()[..plen].eq_ignore_ascii_case(prefix.as_bytes())
+            {
+                let rest = cur[plen..].trim();
                 if !rest.is_empty() {
                     cur = rest;
                     stripped = true;

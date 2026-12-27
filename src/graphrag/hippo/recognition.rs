@@ -94,6 +94,21 @@ fn apply_recognition_filter(
         };
     }
 
+    // Pre-filter non-finite or non-positive candidates before hub pruning so they
+    // cannot occupy the sole-candidate exemption or `best_hub_fallback` slot.
+    candidates.retain(|t| t.score.is_finite() && t.score > 0.0);
+    if candidates.is_empty() {
+        let synonym_bridges_used = filter_relevant_bridges(graph, query, &[], synonym_bridges);
+        return RecognitionResult {
+            kept_triples: Vec::new(),
+            candidate_count,
+            pruned_count: candidate_count,
+            hub_pruned_count: 0,
+            synonym_bridges_used,
+            elapsed_ms: start.elapsed().as_millis() as u64,
+        };
+    }
+
     // Deterministic descending score ordering so top triples claim facet coverage
     // and pair slots first.
     candidates.sort_by(compare_scored_triples);
@@ -310,6 +325,16 @@ fn insert_normalized_variants(set: &mut HashSet<String>, raw: &str) {
     }
 }
 
+fn matches_query_key(key: &str, query_terms: &HashSet<String>, query_lower: &str) -> bool {
+    if key.is_empty() {
+        return false;
+    }
+    if query_terms.contains(key) {
+        return true;
+    }
+    !key.is_ascii() && key.chars().count() >= 2 && query_lower.contains(key)
+}
+
 fn collect_top_query_phrase_keys(graph: &HippoDualGraph, query: &str) -> HashSet<String> {
     let mut query_terms: HashSet<String> = HashSet::new();
     for tok in tokenize(query) {
@@ -318,19 +343,17 @@ fn collect_top_query_phrase_keys(graph: &HippoDualGraph, query: &str) -> HashSet
     for word in query.split_whitespace() {
         insert_normalized_variants(&mut query_terms, word);
     }
-    let query_lower = query.to_ascii_lowercase();
+    let query_lower = query.to_lowercase();
 
     let mut matched_phrases: Vec<(f64, &str, &str)> = Vec::new();
     for phrase in &graph.phrases {
         let canon = normalize_key(&phrase.canonical);
         let surface_norm = normalize_key(&phrase.surface);
-        let direct_match = (!canon.is_empty()
-            && (query_terms.contains(&canon) || query_lower.contains(&canon)))
-            || (!surface_norm.is_empty()
-                && (query_terms.contains(&surface_norm) || query_lower.contains(&surface_norm)))
+        let direct_match = matches_query_key(&canon, &query_terms, &query_lower)
+            || matches_query_key(&surface_norm, &query_terms, &query_lower)
             || phrase.aliases.iter().any(|alias| {
                 let a = normalize_key(alias);
-                !a.is_empty() && (query_terms.contains(&a) || query_lower.contains(&a))
+                matches_query_key(&a, &query_terms, &query_lower)
             });
 
         if direct_match {
@@ -379,6 +402,9 @@ fn filter_relevant_bridges(
 
     let mut ranked: Vec<(u8, HippoSynonymBridge)> = Vec::new();
     for bridge in synonym_bridges {
+        if !bridge.similarity.is_finite() || bridge.similarity <= 0.0 {
+            continue;
+        }
         let from_key = normalize_key(&bridge.from_phrase);
         let to_key = normalize_key(&bridge.to_phrase);
         if from_key.is_empty() || to_key.is_empty() {

@@ -29,9 +29,25 @@ fn clamp_finite(value: f64, min: f64, max: f64, fallback: f64) -> f64 {
     }
 }
 
+fn is_bidi_or_zwsp(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
+}
+
 fn validate_signal_text(field: &str, value: &str, allow_blank: bool) -> anyhow::Result<()> {
     if value.chars().any(|c| c == '\0' || c.is_control()) {
         anyhow::bail!("plasticity signal {field} must not contain NUL or control characters");
+    }
+    if value.contains('|') {
+        anyhow::bail!("plasticity signal {field} must not contain '|' delimiter");
     }
     if value.len() > MAX_SIGNAL_FIELD_BYTES {
         anyhow::bail!(
@@ -197,6 +213,20 @@ impl PlasticitySignal {
         validate_signal_text("namespace", &self.namespace, true)?;
         validate_signal_text("reason", &self.reason, true)?;
 
+        if self.namespace.contains('/')
+            || self.namespace.contains('\\')
+            || self.namespace.contains("..")
+        {
+            anyhow::bail!(
+                "plasticity signal namespace must not contain path separators or traversal sequences"
+            );
+        }
+        if self.namespace.chars().any(is_bidi_or_zwsp) {
+            anyhow::bail!(
+                "plasticity signal namespace must not contain BiDi or zero-width characters"
+            );
+        }
+
         let src_id = self.src_id.trim();
         let dst_id = self.dst_id.trim();
         if src_id == dst_id {
@@ -337,6 +367,16 @@ impl PlasticityTrainRequest {
                 if raw.chars().any(|c| c == '\0' || c.is_control()) {
                     anyhow::bail!(
                         "plasticity train request namespace must not contain NUL or control characters"
+                    );
+                }
+                if raw.contains('|') {
+                    anyhow::bail!(
+                        "plasticity train request namespace must not contain '|' delimiter"
+                    );
+                }
+                if raw.chars().any(is_bidi_or_zwsp) {
+                    anyhow::bail!(
+                        "plasticity train request namespace must not contain BiDi or zero-width characters"
                     );
                 }
                 let char_count = raw.chars().count();
@@ -547,8 +587,8 @@ mod tests {
         };
         assert!(self_loop.sanitized().is_err());
 
-        // NUL and control characters across all string fields
-        for bad in ["bad\0val", "bad\nval", "bad\x1bval", "bad\tval"] {
+        // NUL, control characters, and '|' delimiter across all string fields
+        for bad in ["bad\0val", "bad\nval", "bad\x1bval", "bad\tval", "bad|val"] {
             assert!(PlasticitySignal {
                 src_id: bad.to_string(),
                 ..sample_signal()
@@ -569,6 +609,25 @@ mod tests {
             .is_err());
             assert!(PlasticitySignal {
                 reason: bad.to_string(),
+                ..sample_signal()
+            }
+            .sanitized()
+            .is_err());
+        }
+
+        // Path separators, traversal sequences, BiDi, and zero-width characters in namespace
+        for bad_ns in [
+            "a/b",
+            "a\\b",
+            "../escape",
+            "foo..bar",
+            "work\u{202E}ns",
+            "work\u{2066}ns\u{2069}",
+            "work\u{200B}ns",
+            "work\u{FEFF}ns",
+        ] {
+            assert!(PlasticitySignal {
+                namespace: bad_ns.to_string(),
                 ..sample_signal()
             }
             .sanitized()
@@ -659,6 +718,9 @@ mod tests {
             "bad\0ns".to_string(),
             "bad\nns".to_string(),
             "bad\x1fns".to_string(),
+            "a|b".to_string(),
+            "bad\u{202E}ns".to_string(),
+            "bad\u{200B}ns".to_string(),
             "a/b".to_string(),
             "a\\b".to_string(),
             "../escape".to_string(),

@@ -435,7 +435,7 @@ Implemented in [`src/bridge/proxy.rs`](../src/bridge/proxy.rs) and mounted by [`
 
 | Method & Path | Purpose | Key Request / Response Details |
 |---|---|---|
-| `GET /v1/models` | List available proxy, embedding & local models | Returns 5 virtual proxy models (`panyaforge-brain`, `panyaforge-rag`, `panyaforge-graphrag`, `panyaforge-graph-local`, `panyaforge-graph-global`), 1 offline embedding model (`panyaforge-local-hash-256`), plus all local models discovered by `hf::local::list_local_models`. |
+| `GET /v1/models` | List available proxy, embedding & local models | Returns 5 core virtual proxy models (`panyaforge-brain`, `panyaforge-rag`, `panyaforge-graphrag`, `panyaforge-graph-local`, `panyaforge-graph-global`), 6 Beyond-Paper virtual proxy models (`panyaforge-agentic`, `panyaforge-raptor`, `panyaforge-architect`, `panyaforge-budget`, `panyaforge-hippo`, `panyaforge-prospective`), 1 offline embedding model (`panyaforge-local-hash-256`), plus all local models discovered by `hf::local::list_local_models`. |
 | `POST /v1/chat/completions` | Second-Brain-augmented chat completions | Accepts standard OpenAI fields (`model`, `messages`, `temperature`, `max_tokens`) plus PanyaForge extensions (`upstream_base_url`, `retrieval_mode`, `namespace`, `top_k` default `6`, `max_context_tokens` default `2048`, `dry_run`). Attaches `panyaforge_context` metadata (citations, mode, query, latency, augmented messages) to every response. |
 | `POST /v1/embeddings` | Offline deterministic embeddings | Pure-Rust signed feature-hashing (`embed_local_hash`), default model `panyaforge-local-hash-256`, `dimensions` `32..=2048` (default `256`), accepts single string or array up to `128` strings (`MAX_EMBEDDING_INPUTS`). |
 
@@ -649,7 +649,7 @@ print("Embedding vector dim:", len(emb.data[0].embedding))
 | `panyaforge bridge compare-modes` | Benchmark all 6 retrieval modes side-by-side | `--top-k` (5), `--max-cases` (12), `--json` |
 | `panyaforge bridge feedback` | Log or inspect retrieval feedback telemetry events | `--action` (`list`\|`log`), `--query`, `--kind`, `--expected-answer`, `--bad-answer`, `--namespace`, `--correct-chunks`, `--wrong-chunks`, `--note`, `--limit` (50), `--json` |
 | `panyaforge bridge flywheel` | Run closed-loop hard-negative mining, A/B regression gate & cycle ledger | `--action` (`run`\|`mine`\|`ledger`), `--namespace`, `--max-eval-cases` (16), `--dry-run`, `--limit` (20), `--json` |
-| `panyaforge bridge benchmark` | Run or inspect the reproducible 6-architecture Beyond-Paper benchmark | `--action` (`run`\|`latest`), `--top-k` (5), `--no-save`, `--details`, `--markdown`, `--json` |
+| `panyaforge bridge benchmark` | Run or inspect the reproducible 8-architecture Beyond-Paper benchmark suite | `--action` (`run`\|`latest`), `--top-k` (5), `--no-save`, `--details`, `--markdown`, `--json` |
 
 ### HTTP Endpoints
 
@@ -665,8 +665,8 @@ print("Embedding vector dim:", len(emb.data[0].embedding))
 | `/api/bridge/feedback` | `GET` / `POST` | `routes_brain.rs` | List or log scoped, secret-redacted retrieval feedback telemetry events |
 | `/api/bridge/flywheel/run` | `POST` | `routes_brain.rs` | Master-only trigger for full flywheel mining + A/B regression gate cycle |
 | `/api/bridge/flywheel/ledger` | `GET` | `routes_brain.rs` | Inspect historical flywheel cycle ledger (strictly scoped for guests) |
-| `/api/bridge/benchmark` | `POST` | `routes_brain.rs` | Master-only execution of the 6-architecture Beyond-Paper benchmark suite |
-| `/api/bridge/benchmark/latest` | `GET` | `routes_brain.rs` | Read the latest persisted benchmark report (Master & valid scoped guests) |
+| `/api/bridge/benchmark` | `POST` | `routes_brain.rs` | Master-only execution of the 8-architecture Beyond-Paper benchmark suite |
+| `/api/bridge/benchmark/latest` | `GET` | `routes_brain.rs` | Read the latest persisted benchmark report (**Master / Admin only**, `403` for scoped guests) |
 | `/v1/models` | `GET` | `routes_brain.rs` | OpenAI-compatible list of virtual proxy, embedding & local models |
 | `/v1/chat/completions` | `POST` | `routes_brain.rs` | Second-Brain-augmented chat completions (`dry_run`, `"auto"`, or explicit upstream) |
 | `/v1/embeddings` | `POST` | `routes_brain.rs` | Offline deterministic feature-hashing embeddings (`32..=2048` dims) |
@@ -686,7 +686,7 @@ print("Embedding vector dim:", len(emb.data[0].embedding))
 | `evals/rag_eval_history.jsonl` | `evaluate_rag_cases` | Bounded 50-entry JSONL history of compact `RagEvalReport` snapshots |
 | `evals/retrieval_feedback.jsonl` | `log_retrieval_feedback_scoped` / verifier / proxy hook | Bounded 2,000-entry secret-redacted JSONL stream of retrieval feedback events |
 | `evals/flywheel_ledger.jsonl` | `run_flywheel_cycle` | Bounded 200-entry append-only ledger of flywheel A/B regression gate cycles |
-| `evals/latest_benchmark.json` | `run_beyond_paper_benchmark` | Latest persisted 6-architecture Beyond-Paper benchmark report (16 MiB read cap) |
+| `evals/latest_benchmark.json` | `run_beyond_paper_benchmark` | Latest persisted 8-architecture Beyond-Paper benchmark suite report (16 MiB read cap) |
 | `deployments/serve_*.json` | Deploy Hub / `panyaforge deploy` | Local serving `DeployConfig` manifests inspected by proxy `"auto"` discovery |
 
 ---
@@ -812,7 +812,7 @@ Implemented in [`src/bridge/benchmark.rs`](../src/bridge/benchmark.rs) (`run_bey
     panyaforge bridge benchmark --action latest --json
     ```
   - **MCP Tool:** `panyaforge_run_benchmark` (`action: "latest" | "run"`, `top_k` clamped `1..=20`, `save_report`, `include_case_details`). Running (`action: "run"`) is **Master-only**; reading (`action: "latest"`) is available to Master and valid scoped guests.
-  - **HTTP API:** `POST /api/bridge/benchmark` (Master-only) and `GET /api/bridge/benchmark/latest` (Master & valid scoped guests; empty-scope guests fail closed with `403`).
+  - **HTTP API:** `POST /api/bridge/benchmark` (Master / Admin only) and `GET /api/bridge/benchmark/latest` (**Master / Admin only**, `403` for scoped guests via `require_admin_auth`).
 - **Further Reading:** See [BEYOND_PAPER_ARCHITECTURE.md](BEYOND_PAPER_ARCHITECTURE.md) for the complete architecture specification, per-category benchmark breakdown, and Beyond-Paper retrieval design.
 
 ---

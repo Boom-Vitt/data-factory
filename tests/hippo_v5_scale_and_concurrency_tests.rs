@@ -428,9 +428,9 @@ fn concurrency_8_threads_plasticity_train_and_read_no_corruption() {
         }));
     }
 
-    for (tid, handle) in handles.into_iter().enumerate() {
-        let outcome = handle
-            .join()
+    let outcomes: Vec<_> = handles.into_iter().map(thread::JoinHandle::join).collect();
+    for (tid, joined) in outcomes.into_iter().enumerate() {
+        let outcome = joined
             .unwrap_or_else(|_| panic!("plasticity concurrency thread {tid} panicked"));
         assert!(
             outcome.is_ok(),
@@ -452,8 +452,9 @@ fn concurrency_8_threads_plasticity_train_and_read_no_corruption() {
 
     for edge in final_store.edges.values() {
         assert!(
-            edge.multiplier.is_finite() && (0.25..=2.20).contains(&edge.multiplier),
-            "final edge {} multiplier {} outside [0.25, 2.20]",
+            edge.multiplier.is_finite()
+                && (MIN_SYNAPTIC_MULTIPLIER..=MAX_SYNAPTIC_MULTIPLIER).contains(&edge.multiplier),
+            "final edge {} multiplier {} outside [{MIN_SYNAPTIC_MULTIPLIER}, {MAX_SYNAPTIC_MULTIPLIER}]",
             edge.edge_key,
             edge.multiplier
         );
@@ -615,9 +616,9 @@ fn concurrency_8_threads_wave2_and_prospective_scoped_zero_disk_writes() {
         }));
     }
 
-    for (tid, handle) in handles.into_iter().enumerate() {
-        let outcome = handle
-            .join()
+    let outcomes: Vec<_> = handles.into_iter().map(thread::JoinHandle::join).collect();
+    for (tid, joined) in outcomes.into_iter().enumerate() {
+        let outcome = joined
             .unwrap_or_else(|_| panic!("scoped query thread {tid} panicked"));
         assert!(
             outcome.is_ok(),

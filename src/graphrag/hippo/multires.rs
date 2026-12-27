@@ -306,13 +306,26 @@ pub fn query_hippo_multiresolution_with_plasticity(
     allowed_scopes: Option<&[String]>,
 ) -> Result<(ConductanceQueryResponse, MultiResolutionOverlay)> {
     let clean_req = req.sanitized()?;
+    let (scoped_graph, effective_scopes) =
+        if allowed_scopes.is_some() || clean_req.base.namespace.is_some() {
+            let effective_scopes = crate::brain::tokens::narrow_scopes(
+                clean_req.base.namespace.as_deref(),
+                allowed_scopes,
+            )?;
+            let scoped =
+                filter_hippo_dual_graph_by_scopes(graph, effective_scopes.as_deref())?;
+            (Some(scoped), effective_scopes)
+        } else {
+            (None, None)
+        };
+    let target_graph = scoped_graph.as_ref().unwrap_or(graph);
     let (augmented, overlay) =
-        attach_multiresolution_overlay(graph, supernode_cfg, completion_cfg);
+        attach_multiresolution_overlay(target_graph, supernode_cfg, completion_cfg);
     let mut cresp = query_hippo_with_conductance_and_plasticity(
         &augmented,
         &clean_req,
         synaptic_store,
-        allowed_scopes,
+        effective_scopes.as_deref(),
     )?;
     let (mr_en, mr_th) = format_multiresolution_trace(&overlay);
     append_trace(&mut cresp.response.trace_en, &mr_en);

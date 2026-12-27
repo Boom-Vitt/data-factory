@@ -98,6 +98,32 @@ pub fn save_hippo_dual_graph(paths: &StorePaths, graph: &HippoDualGraph) -> Resu
 /// Enforces a strict [`MAX_HIPPO_GRAPH_BYTES`] (64 MiB) bounded read and
 /// rejects symlink or non-regular target paths fail-closed.
 pub fn load_hippo_dual_graph(paths: &StorePaths) -> Result<Option<HippoDualGraph>> {
+    match fs::symlink_metadata(&paths.graph) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                bail!(
+                    "refusing to read hippo dual graph from symlink directory {}",
+                    paths.graph.display()
+                );
+            }
+            if !meta.is_dir() {
+                bail!(
+                    "hippo dual graph directory path is not a directory: {}",
+                    paths.graph.display()
+                );
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(err).with_context(|| {
+                format!(
+                    "failed to inspect graph directory {}",
+                    paths.graph.display()
+                )
+            });
+        }
+    }
+
     let path = hippo_dual_graph_path(paths);
     let sym_meta = match fs::symlink_metadata(&path) {
         Ok(meta) => meta,
@@ -144,6 +170,22 @@ pub fn load_hippo_dual_graph(paths: &StorePaths) -> Result<Option<HippoDualGraph
             path.display()
         )
     })?;
+    if !file_meta.is_file() {
+        bail!(
+            "hippo dual graph path is not a regular file: {}",
+            path.display()
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (file_meta.dev(), file_meta.ino()) != (sym_meta.dev(), sym_meta.ino()) {
+            bail!(
+                "hippo dual graph at {} changed during open (possible symlink swap)",
+                path.display()
+            );
+        }
+    }
     if file_meta.len() > MAX_HIPPO_GRAPH_BYTES {
         bail!(
             "hippo dual graph {} exceeds maximum size of {} bytes ({} bytes)",
@@ -318,5 +360,45 @@ mod tests {
 
         assert!(save_hippo_dual_graph(&paths, &HippoDualGraph::default()).is_err());
         assert!(load_hippo_dual_graph(&paths).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_save_and_load_reject_symlink_graph_directory() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempdir().unwrap();
+        let store_root = dir.path().join("store");
+        let paths = StorePaths::from_root(store_root);
+        if let Some(parent) = paths.graph.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+
+        let external_dir = dir.path().join("external_graph");
+        fs::create_dir_all(&external_dir).unwrap();
+        let external_file = external_dir.join("hippo_dual_graph.json");
+        let serialized = serde_json::to_vec(&sample_hippo_graph()).unwrap();
+        fs::write(&external_file, &serialized).unwrap();
+
+        symlink(&external_dir, &paths.graph).unwrap();
+
+        let save_err = save_hippo_dual_graph(&paths, &sample_hippo_graph()).unwrap_err();
+        assert!(save_err.to_string().contains("symlink directory"));
+
+        let load_err = load_hippo_dual_graph(&paths).unwrap_err();
+        assert!(load_err.to_string().contains("symlink directory"));
+    }
+
+    #[test]
+    fn test_load_hippo_dual_graph_rejects_corrupt_json() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        fs::create_dir_all(&paths.graph).unwrap();
+
+        let path = hippo_dual_graph_path(&paths);
+        fs::write(&path, b"{not valid json").unwrap();
+
+        let err = load_hippo_dual_graph(&paths).unwrap_err();
+        assert!(err.to_string().contains("failed to parse hippo dual graph"));
     }
 }

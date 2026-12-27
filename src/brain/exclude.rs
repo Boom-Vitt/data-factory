@@ -300,7 +300,7 @@ fn candidate_path_matches_excluded(raw: &str, target: &[String]) -> bool {
     extract_local_path_ref(trimmed).is_some_and(|path| is_path_excluded_against(target, &path))
 }
 
-fn text_references_excluded_folder(text: &str, target: &[String]) -> bool {
+pub(crate) fn text_references_excluded_folder(text: &str, target: &[String]) -> bool {
     let trimmed = text.trim();
     if trimmed.is_empty() || target.is_empty() {
         return false;
@@ -764,7 +764,15 @@ fn prune_excluded_hippo_dual_graph(
         .map(str::to_string)
         .collect();
 
+    let mut pre_phrase_ids: BTreeSet<String> = BTreeSet::new();
+
     if let Some(graph) = crate::graphrag::hippo::load_hippo_dual_graph(paths)? {
+        for phrase in &graph.phrases {
+            let trimmed = phrase.id.trim();
+            if !trimmed.is_empty() {
+                pre_phrase_ids.insert(trimmed.to_string());
+            }
+        }
         let mut excluded = list_excluded_folders(paths).unwrap_or_default();
         if !excluded.iter().any(|p| p == normalized_folder) {
             excluded.push(normalized_folder.to_string());
@@ -800,6 +808,21 @@ fn prune_excluded_hippo_dual_graph(
     if !deleted_doc_ids.is_empty() {
         let deleted_vec: Vec<String> = deleted_doc_ids.into_iter().collect();
         crate::graphrag::hippo::patch_hippo_dual_graph_for_docs(paths, &[], &deleted_vec)?;
+        if !pre_phrase_ids.is_empty() {
+            let post_phrase_ids: BTreeSet<String> =
+                crate::graphrag::hippo::load_hippo_dual_graph(paths)?
+                    .map(|g| {
+                        g.phrases
+                            .into_iter()
+                            .map(|p| p.id.trim().to_string())
+                            .filter(|id| !id.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+            for removed_phrase_id in pre_phrase_ids.difference(&post_phrase_ids) {
+                insert_purged_synaptic_id(&mut purged_ids, removed_phrase_id);
+            }
+        }
     }
 
     Ok(purged_ids)
@@ -867,7 +890,7 @@ fn prune_excluded_synaptic_weights(
             if text_references_excluded_folder(&edge.last_reason, &excluded) {
                 for endpoint in [&edge.node_a, &edge.node_b] {
                     let ep = endpoint.trim();
-                    if ep.starts_with("passage:") {
+                    if !ep.is_empty() {
                         insert_purged_synaptic_id(&mut target_ids, ep);
                     }
                 }

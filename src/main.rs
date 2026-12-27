@@ -1925,12 +1925,13 @@ fn cmd_doctor(paths: &StorePaths, as_json: bool) -> Result<()> {
         .and_then(|dir| panyaforge::corpus::load_catalog_summary(&dir).ok())
         .is_some_and(|summary| summary.available);
 
-    let prof = if paths.profile_json.is_file()
-        || paths.sessions.is_dir()
-        || paths.ocr.is_dir()
-        || paths.asr.is_dir()
-    {
-        profile::load_or_compute_profile(paths).unwrap_or_default()
+    // Strictly read-only: never invoke `load_or_compute_profile`/`compute_profile`
+    // here because `compute_profile` persists `profile.json` to disk.
+    let prof = if paths.profile_json.is_file() {
+        fs::read_to_string(&paths.profile_json)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<ProfileStats>(&raw).ok())
+            .unwrap_or_default()
     } else {
         ProfileStats::default()
     };
@@ -2666,5 +2667,49 @@ mod tests {
         assert_eq!(bp_synaptic["synaptic_tracked_edges"], json!(1));
         assert_eq!(bp_synaptic["wave2_sufficiency_ready"], json!(true));
         assert_eq!(bp_synaptic["prospective_prefetch_ready"], json!(true));
+    }
+
+    #[test]
+    fn cmd_doctor_creates_zero_files_when_sessions_exist_without_profile_json() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        let claude_dir = paths.sessions.join("claude");
+        fs::create_dir_all(&claude_dir).expect("create sessions/claude dir");
+        fs::write(
+            claude_dir.join("sample.jsonl"),
+            "{\"role\":\"user\",\"content\":\"hello\"}\n",
+        )
+        .expect("write sample session jsonl");
+
+        fn collect_entries(dir: &Path, out: &mut Vec<PathBuf>) {
+            let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+                .expect("read_dir")
+                .map(|e| e.expect("dir entry").path())
+                .collect();
+            entries.sort();
+            for path in entries {
+                out.push(path.clone());
+                if path.is_dir() {
+                    collect_entries(&path, out);
+                }
+            }
+        }
+
+        let mut before = Vec::new();
+        collect_entries(dir.path(), &mut before);
+        assert!(!paths.profile_json.exists());
+
+        cmd_doctor(&paths, true).expect("cmd_doctor should succeed");
+
+        assert!(
+            !paths.profile_json.exists(),
+            "cmd_doctor must not create profile.json when sessions/ exists and profile.json is absent"
+        );
+        let mut after = Vec::new();
+        collect_entries(dir.path(), &mut after);
+        assert_eq!(
+            after, before,
+            "cmd_doctor must create zero files or directories under the store root"
+        );
     }
 }
