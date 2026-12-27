@@ -153,11 +153,13 @@
 
       <section class="qs-grid" id="home-quickstart" aria-label="Quick start actions">
         <article class="card qs-card">
-          <h3 data-i18n="qs.connect_title">🔌 Connect All Your AI (1 Click)</h3>
-          <p class="lead" data-i18n="qs.connect_desc">Link Claude, ChatGPT, Cursor, and Windsurf to your shared local memory.</p>
+          <h3 data-i18n="qs.connect_title">1. Connect All Your AI (1 Click)</h3>
+          <p class="lead" data-i18n="qs.connect_desc">Link Claude, Codex, Gemini CLI, or Cursor so every AI shares one memory.</p>
           <div class="btn-row">
-            <button type="button" id="qs-connect-ai-btn" class="btn btn-primary" data-i18n="qs.connect_btn">Connect AI Now</button>
+            <button type="button" id="qs-auto-install-mcp-btn" class="btn btn-primary btn-sm" data-live-only data-i18n="qs.auto_connect_btn">Auto-Connect AI (1 Click)</button>
+            <button type="button" id="qs-connect-ai-btn" class="btn btn-secondary btn-sm" data-i18n="qs.setup_mcp_api_btn">MCP &amp; API Settings</button>
           </div>
+          <div id="qs-connect-status" class="qs-result" role="status" aria-live="polite"></div>
         </article>
 
         <article class="card qs-card">
@@ -562,21 +564,83 @@
         </fieldset>
       </article>
 
-      <!-- Card 6: 1-Click Universal MCP Connect Wizard (Connect Any AI) -->
-      <article class="card">
+      <!-- Card 6: 1-Click Universal MCP & Local API Hub (Connect Any AI) -->
+      <article id="brain-mcp-card" class="card">
         <div class="card-head">
-          <h3 data-i18n="brain.mcp_title">1-Click Universal MCP Connect Wizard (Connect Any AI)</h3>
-          <span id="mcp-http-endpoint-badge" class="badge">http://127.0.0.1:7860/mcp</span>
-        </div>
-        <div class="form-grid brain-mcp-toolbar">
-          <div class="field">
-            <label for="mcp-wizard-port" data-i18n="brain.mcp_port_label">MCP HTTP Port</label>
-            <input type="number" id="mcp-wizard-port" value="7860" min="1" max="65535" step="1">
+          <h3 data-i18n="brain.mcp_title">1-Click Universal MCP &amp; Local API Hub</h3>
+          <div class="mcp-endpoint-badges">
+            <span id="mcp-http-endpoint-badge" class="badge">http://127.0.0.1:7860/mcp</span>
+            <span id="api-v1-endpoint-badge" class="badge">http://127.0.0.1:7860/v1</span>
           </div>
         </div>
-        <div class="btn-row">
-          <button type="button" id="btn-mcp-load-clients" class="btn btn-primary btn-sm" data-live-only data-i18n="brain.btn_mcp_refresh">Refresh Detected AI Clients</button>
+        <p class="lead" data-i18n="brain.mcp_cli_tip">Auto-connect Claude, Codex, Gemini CLI, Cursor, Windsurf, Antigravity &amp; OpenCode in 1 click, or configure and test your OpenAI-compatible API right here — no manual JSON editing needed.</p>
+
+        <div class="btn-row mcp-primary-actions">
+          <button type="button" id="btn-mcp-install-all" class="btn btn-primary" data-live-only data-i18n="brain.mcp_install_all">Auto-Connect All Detected AI (1 Click)</button>
+          <button type="button" id="btn-mcp-test-live" class="btn btn-secondary btn-sm" data-live-only data-i18n="brain.mcp_test_btn">Test MCP Live</button>
+          <button type="button" id="btn-api-test-live" class="btn btn-secondary btn-sm" data-live-only data-i18n="brain.api_test_btn">Test API /v1 Live</button>
+          <button type="button" id="btn-mcp-load-clients" class="btn btn-secondary btn-sm" data-live-only data-i18n="brain.btn_mcp_refresh">Refresh Detected AI Clients</button>
         </div>
+        <div id="mcp-live-status" class="mcp-status-box mt-sm" role="status" aria-live="polite" hidden></div>
+
+        <!-- Ready-to-Use Local API & Upstream LLM Settings (Editable in UI) -->
+        <div id="api-settings-panel" class="api-settings-box mt-sm">
+          <div class="card-head">
+            <h4 data-i18n="brain.api_settings_title">Local API &amp; Upstream LLM Settings</h4>
+            <span id="api-key-saved-badge" class="badge" hidden>API Key Saved</span>
+          </div>
+          <p class="note" data-i18n="brain.api_settings_lead">Use PanyaForge as an instant OpenAI-compatible endpoint (/v1/chat/completions, /v1/embeddings, /v1/models) backed by your Second Brain.</p>
+
+          <div id="api-preset-chips" class="quick-presets-row mt-sm" role="group" aria-label="API provider presets"></div>
+
+          <div class="form-grid mt-sm">
+            <div class="field field-wide">
+              <label for="api-upstream-url" data-i18n="brain.api_upstream_url_lbl">Upstream LLM Base URL (blank = Context-Only, or "auto" / Ollama / LM Studio / OpenAI)</label>
+              <input type="text" id="api-upstream-url" placeholder="auto  or  http://127.0.0.1:11434/v1" autocomplete="off">
+            </div>
+            <div class="field">
+              <label for="api-upstream-model" data-i18n="brain.api_upstream_model_lbl">Upstream Model Name (optional)</label>
+              <input type="text" id="api-upstream-model" placeholder="qwen2.5:7b or gpt-4o-mini" autocomplete="off">
+            </div>
+            <div class="field">
+              <label for="api-default-model" data-i18n="brain.api_default_model_lbl">Default Brain Mode</label>
+              <select id="api-default-model">
+                <option value="panyaforge-brain">panyaforge-brain (Hybrid)</option>
+                <option value="panyaforge-hippo-v5">panyaforge-hippo-v5 (Neuro-Hippocampal v5)</option>
+                <option value="panyaforge-graph">panyaforge-graph (GraphRAG)</option>
+                <option value="panyaforge-agentic">panyaforge-agentic (Multi-Hop)</option>
+                <option value="panyaforge-budget">panyaforge-budget (Context Pack)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="api-upstream-key" data-i18n="brain.api_key_lbl">Upstream API Key (optional, stored 0600 locally)</label>
+              <input type="password" id="api-upstream-key" placeholder="sk-... (optional for local Ollama/MLX)" autocomplete="off">
+            </div>
+            <div class="field">
+              <label for="mcp-wizard-port" data-i18n="brain.mcp_port_label">MCP HTTP Port</label>
+              <input type="number" id="mcp-wizard-port" value="7860" min="1" max="65535" step="1">
+            </div>
+            <div class="field field-check">
+              <label class="check-item" for="api-allow-remote">
+                <input type="checkbox" id="api-allow-remote">
+                <span data-i18n="brain.api_allow_remote_lbl">Allow Remote Upstream HTTPS (OpenAI / OpenRouter)</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="btn-row mt-sm">
+            <button type="button" id="btn-api-save-settings" class="btn btn-primary btn-sm" data-live-only data-i18n="brain.api_save_btn">Save API Settings</button>
+            <button type="button" id="btn-api-quick-token" class="btn btn-secondary btn-sm" data-live-only data-i18n="brain.api_quick_token_btn">Create API Key (1 Click)</button>
+            <button type="button" id="btn-api-clear-key" class="btn btn-ghost btn-sm" data-live-only data-i18n="brain.api_clear_key_btn">Clear Saved Key</button>
+          </div>
+          <div id="api-settings-status" class="qs-result mt-sm" role="status" aria-live="polite"></div>
+
+          <details class="pf-tech-details mt-sm">
+            <summary data-i18n="brain.api_snippets_summary">Quick API &amp; CLI Usage Snippets (curl / Python / npx)</summary>
+            <div id="api-quick-snippets" class="mt-sm"></div>
+          </details>
+        </div>
+
         <div id="mcp-clients-grid" class="mcp-clients-grid mt-sm" role="region" aria-label="Detected MCP AI clients"></div>
       </article>
 

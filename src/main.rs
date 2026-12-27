@@ -44,7 +44,7 @@ use panyaforge::ui;
 )]
 struct Cli {
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
 }
 
 #[derive(Args, Debug)]
@@ -527,7 +527,13 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     let paths = StorePaths::resolve();
 
-    match cli.command {
+    let command = cli.command.unwrap_or(Commands::Serve {
+        host: "127.0.0.1".to_string(),
+        port: 7860,
+        no_open: false,
+    });
+
+    match command {
         Commands::Collect { home } => cmd_collect(&paths, home.as_deref()),
         Commands::Import { file } => cmd_import(&paths, &file),
         Commands::Ocr { folder } => cmd_ocr(&paths, &folder),
@@ -2372,10 +2378,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cli_bare_invocation_defaults_to_serve() {
+        let cli = Cli::try_parse_from(["panyaforge"])
+            .expect("bare `panyaforge` without subcommand should parse");
+        assert!(cli.command.is_none(), "bare invocation should resolve to Serve default");
+    }
+
+    #[test]
     fn cli_parses_hf_delete_with_and_without_yes() {
         let without_yes = Cli::try_parse_from(["panyaforge", "hf", "delete", "my-model"])
             .expect("hf delete without --yes should parse");
-        match without_yes.command {
+        match without_yes.command.expect("subcommand") {
             Commands::Hf {
                 command: HfCommands::Delete { name, yes },
             } => {
@@ -2387,7 +2400,7 @@ mod tests {
 
         let with_yes = Cli::try_parse_from(["panyaforge", "hf", "delete", "my-model", "--yes"])
             .expect("hf delete with --yes should parse");
-        match with_yes.command {
+        match with_yes.command.expect("subcommand") {
             Commands::Hf {
                 command: HfCommands::Delete { name, yes },
             } => {
@@ -2402,7 +2415,7 @@ mod tests {
     fn cli_parses_deploy_list_engines_without_model() {
         let cli = Cli::try_parse_from(["panyaforge", "deploy", "--list-engines"])
             .expect("deploy --list-engines should parse without --model");
-        match cli.command {
+        match cli.command.expect("subcommand") {
             Commands::Deploy(args) => {
                 assert!(args.list_engines);
                 assert!(!args.json);
@@ -2412,7 +2425,7 @@ mod tests {
 
         let cli_json = Cli::try_parse_from(["panyaforge", "deploy", "--list-engines", "--json"])
             .expect("deploy --list-engines --json should parse");
-        match cli_json.command {
+        match cli_json.command.expect("subcommand") {
             Commands::Deploy(args) => {
                 assert!(args.list_engines);
                 assert!(args.json);
@@ -2425,7 +2438,7 @@ mod tests {
     fn cli_parses_doctor_json_and_serve_flags() {
         let doctor_cli = Cli::try_parse_from(["panyaforge", "doctor", "--json"])
             .expect("doctor --json should parse");
-        match doctor_cli.command {
+        match doctor_cli.command.expect("subcommand") {
             Commands::Doctor { json } => assert!(json),
             other => panic!("unexpected command: {other:?}"),
         }
@@ -2433,7 +2446,7 @@ mod tests {
         let serve_cli =
             Cli::try_parse_from(["panyaforge", "serve", "--port", "7860", "--no-open"])
                 .expect("serve --port 7860 --no-open should parse");
-        match serve_cli.command {
+        match serve_cli.command.expect("subcommand") {
             Commands::Serve {
                 host,
                 port,
@@ -2458,7 +2471,7 @@ mod tests {
             "8765",
         ])
         .expect("serve --host 0.0.0.0 --port 8765 should parse");
-        match serve_cli.command {
+        match serve_cli.command.expect("subcommand") {
             Commands::Serve {
                 host,
                 port,
@@ -2476,7 +2489,7 @@ mod tests {
     fn cli_parses_corpus_overview_json() {
         let corpus_cli = Cli::try_parse_from(["panyaforge", "corpus", "overview", "--json"])
             .expect("corpus overview --json should parse");
-        match corpus_cli.command {
+        match corpus_cli.command.expect("subcommand") {
             Commands::Corpus { command } => {
                 let dbg = format!("{command:?}");
                 assert!(
@@ -2496,7 +2509,7 @@ mod tests {
     fn cli_parses_brain_start_json() {
         let start_cli = Cli::try_parse_from(["panyaforge", "brain", "start", "--json"])
             .expect("brain start --json should parse");
-        match start_cli.command {
+        match start_cli.command.expect("subcommand") {
             Commands::Brain { command } => {
                 let dbg = format!("{command:?}");
                 assert!(
@@ -2523,7 +2536,7 @@ mod tests {
             "--json",
         ])
         .expect("brain token --action list --json should parse");
-        match token_cli.command {
+        match token_cli.command.expect("subcommand") {
             Commands::Brain { command } => {
                 let dbg = format!("{command:?}");
                 let lower = dbg.to_ascii_lowercase();
@@ -2548,7 +2561,7 @@ mod tests {
     fn cli_parses_install_with_and_without_all_clients() {
         let default_cli = Cli::try_parse_from(["panyaforge", "install"])
             .expect("install without --all-clients should parse");
-        match default_cli.command {
+        match default_cli.command.expect("subcommand") {
             Commands::Install {
                 only,
                 tag,
@@ -2563,7 +2576,7 @@ mod tests {
 
         let all_cli = Cli::try_parse_from(["panyaforge", "install", "--all-clients"])
             .expect("install --all-clients should parse");
-        match all_cli.command {
+        match all_cli.command.expect("subcommand") {
             Commands::Install {
                 only,
                 tag,

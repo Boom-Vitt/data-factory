@@ -19,38 +19,44 @@ Tell one agent once and the others know it too. Each client's notes stay apart, 
 
 ## Quick start
 
+Install `panyaforge` in one line via **npm**, **curl**, or **PowerShell** — then just type `panyaforge`:
+
+```bash
+# Option A: npm / npx (macOS, Linux, Windows)
+npm install -g panyaforge
+panyaforge                  # Opens Studio UI + live MCP (/mcp) + OpenAI API (/v1)
+# Or run instantly without installing:
+npx panyaforge
+
+# Option B: 1-line CLI installer (macOS / Linux)
+curl -fsSL https://raw.githubusercontent.com/Boom-Vitt/panyaforge/main/install.sh | sh
+panyaforge
+
+# Option C: Windows PowerShell
+# irm https://raw.githubusercontent.com/Boom-Vitt/panyaforge/main/install.ps1 | iex
+```
+
+In the browser at `http://127.0.0.1:7860`, click **Auto-Connect AI (1 Click)** to wire Claude Code, Claude Desktop, Codex, Gemini CLI, Cursor, Windsurf, Antigravity, Zed & OpenCode automatically — and configure or test **MCP (`/mcp`)** & **OpenAI API (`/v1`)** right inside the website UI without editing JSON files.
+
+Or run from CLI anytime:
+
+```bash
+panyaforge install --all-clients
+panyaforge collect
+panyaforge search "docker compose"
+```
+
+<details>
+<summary>Python / uv / Claude Code plugin alternatives</summary>
+
 Install with [uv](https://docs.astral.sh/uv/getting-started/installation/) (or `pipx install` with the same URL):
 
 ```bash
 uv tool install git+https://github.com/Boom-Vitt/noseknows
-```
-
-Connect it to every AI client found on this computer, then start a new session:
-
-```bash
 noseknows install
 ```
 
-Tell one agent "Remember: I use pnpm, never npm. Save it as a rule." Then open another and ask "How do I add a package?"
-
-Bring your past conversations from every agent into one searchable place:
-
-```bash
-noseknows collect
-noseknows search "docker compose"
-```
-
-<details>
-<summary>Rather not install anything?</summary>
-
-It needs only the Python standard library, so a clone runs as it is. Type `python3 noseknows/factory.py` wherever a command says `noseknows`:
-
-```bash
-git clone https://github.com/Boom-Vitt/noseknows
-python3 noseknows/factory.py install
-```
-
-Only use Claude Code? It is also a plugin:
+It also runs directly with the Python standard library (`python3 factory.py install`), or as a Claude Code plugin:
 
 ```bash
 claude plugin marketplace add Boom-Vitt/noseknows
