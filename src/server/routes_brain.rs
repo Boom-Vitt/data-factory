@@ -32,7 +32,7 @@ use crate::brain::{
     BlackboardEntry, BlackboardPostRequest, ConsolidationConfig, ConsolidationReport,
     NoseKnowsExportConfig, NoseKnowsExportReport, WatchConfig, WatchState, WatchSyncReport,
 };
-use crate::bridge::benchmark::BenchmarkConfig;
+use crate::bridge::benchmark::{BenchmarkArchitecture, BenchmarkConfig};
 use crate::bridge::flywheel::{FeedbackKind, FlywheelRunConfig, LogFeedbackRequest};
 use crate::config::StorePaths;
 use crate::graphrag::graph::{UiGraphEdge, UiGraphNode};
@@ -222,9 +222,39 @@ where
         .route("/api/rag/rerank", post(post_rag_rerank))
         .route("/api/rag/raptor/build", post(post_raptor_build))
         .route("/api/rag/raptor/query", post(post_raptor_query))
+        // Phase 46: Prospective Anticipatory Next-Hop Context Prefetch
+        .route("/api/rag/prospective", post(post_rag_prospective))
         // Knowledge Graph & GraphRAG
         .route("/api/graph/build", post(post_graph_build))
         .route("/api/graph/patch", post(post_graph_patch))
+        .route("/api/graph/hippo/build", post(post_graph_hippo_build))
+        .route("/api/graph/hippo/stats", get(get_graph_hippo_stats))
+        .route("/api/graph/hippo/query", post(post_graph_hippo_query))
+        .route(
+            "/api/graph/hippo/conductance",
+            post(post_graph_hippo_conductance),
+        )
+        .route(
+            "/api/graph/hippo/predict-links",
+            post(post_graph_hippo_predict_links),
+        )
+        .route(
+            "/api/graph/hippo/supernodes",
+            get(get_graph_hippo_supernodes),
+        )
+        .route(
+            "/api/graph/hippo/plasticity",
+            get(get_graph_hippo_plasticity),
+        )
+        .route(
+            "/api/graph/hippo/plasticity/train",
+            post(post_graph_hippo_plasticity_train),
+        )
+        .route(
+            "/api/graph/hippo/plasticity/reset",
+            post(post_graph_hippo_plasticity_reset),
+        )
+        .route("/api/graph/hippo/wave2", post(post_graph_hippo_wave2))
         .route("/api/graph/snapshot", get(get_graph_snapshot))
         .route("/api/graph/query", post(post_graph_query))
         .route("/api/graph/search", get(get_graph_search))
@@ -615,6 +645,58 @@ struct GraphPatchRequest {
     changed_doc_ids: Vec<String>,
     #[serde(default)]
     removed_doc_ids: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct HippoQueryApiRequest {
+    query: String,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    top_k: Option<usize>,
+    #[serde(default)]
+    namespace: Option<String>,
+    #[serde(default)]
+    passage_node_weight: Option<f64>,
+    #[serde(default)]
+    damping_alpha: Option<f64>,
+    #[serde(default)]
+    ppr_iterations: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct HippoConductanceApiRequest {
+    query: String,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    top_k: Option<usize>,
+    #[serde(default)]
+    namespace: Option<String>,
+    #[serde(default)]
+    passage_node_weight: Option<f64>,
+    #[serde(default)]
+    damping_alpha: Option<f64>,
+    #[serde(default)]
+    ppr_iterations: Option<usize>,
+    #[serde(default)]
+    intent: Option<String>,
+    #[serde(default)]
+    as_of: Option<String>,
+    #[serde(default)]
+    enable_typed_conductance: Option<bool>,
+    #[serde(default)]
+    enable_pattern_separation: Option<bool>,
+    #[serde(default)]
+    hub_inhibition_strength: Option<f64>,
+    #[serde(default)]
+    max_passages_per_doc: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct PlasticityResetPayload {
+    #[serde(default)]
+    namespace: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -2448,6 +2530,342 @@ async fn post_graph_build(
     Ok(Json(report))
 }
 
+async fn post_graph_hippo_build(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    let graph = run_blocking(move || {
+        crate::graphrag::hippo::build_and_save_hippo_dual_graph(&paths).map_err(internal_error)
+    })
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "stats": graph.stats,
+    })))
+}
+
+async fn get_graph_hippo_stats(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let stats = run_blocking(move || {
+        if allowed_scopes.is_some() || crate::graphrag::hippo::hippo_dual_graph_path(&paths).exists()
+        {
+            crate::graphrag::hippo::hippo_dual_graph_stats_scoped(&paths, allowed_scopes.as_deref())
+                .map_err(internal_error)
+        } else {
+            crate::graphrag::hippo::load_or_build_hippo_dual_graph_with_persist(&paths, false)
+                .map(|graph| graph.stats)
+                .map_err(internal_error)
+        }
+    })
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "stats": stats,
+    })))
+}
+
+async fn post_graph_hippo_query(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Json(payload): Json<HippoQueryApiRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let defaults = crate::graphrag::hippo::HippoQueryRequest::default();
+    let raw_req = crate::graphrag::hippo::HippoQueryRequest {
+        query: payload.query,
+        mode: payload
+            .mode
+            .as_deref()
+            .map(crate::graphrag::hippo::HippoRetrievalMode::parse_mode)
+            .unwrap_or(defaults.mode),
+        top_k: payload.top_k.unwrap_or(defaults.top_k),
+        namespace: payload.namespace,
+        passage_node_weight: payload
+            .passage_node_weight
+            .unwrap_or(defaults.passage_node_weight),
+        damping_alpha: payload.damping_alpha.unwrap_or(defaults.damping_alpha),
+        ppr_iterations: payload.ppr_iterations.unwrap_or(defaults.ppr_iterations),
+        ..defaults
+    };
+    let req = raw_req
+        .sanitized()
+        .map_err(|err| ApiError::bad_request(sanitize_error_message(&format!("{err:#}"))))?;
+    require_guest_scope_access(auth.as_ref(), req.namespace.as_deref())?;
+
+    let resp = run_blocking(move || {
+        crate::graphrag::hippo::query_hippo_scoped(&paths, &req, allowed_scopes.as_deref())
+            .map_err(classify_hippo_query_error)
+    })
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "response": resp,
+    })))
+}
+
+async fn post_graph_hippo_conductance(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Json(payload): Json<HippoConductanceApiRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+
+    let intent_override = match payload.intent.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(raw) if raw.eq_ignore_ascii_case("auto") => None,
+        Some(raw) => Some(
+            crate::graphrag::hippo::HippoQueryIntent::parse_intent(raw).ok_or_else(|| {
+                ApiError::bad_request(
+                    "invalid intent: expected temporal, causal, multi_hop, thematic, code_impact, procedural, or balanced",
+                )
+            })?,
+        ),
+    };
+
+    let base_defaults = crate::graphrag::hippo::HippoQueryRequest::default();
+    let base = crate::graphrag::hippo::HippoQueryRequest {
+        query: payload.query,
+        mode: payload
+            .mode
+            .as_deref()
+            .map(crate::graphrag::hippo::HippoRetrievalMode::parse_mode)
+            .unwrap_or(base_defaults.mode),
+        top_k: payload.top_k.unwrap_or(base_defaults.top_k),
+        namespace: payload.namespace,
+        passage_node_weight: payload
+            .passage_node_weight
+            .unwrap_or(base_defaults.passage_node_weight),
+        damping_alpha: payload.damping_alpha.unwrap_or(base_defaults.damping_alpha),
+        ppr_iterations: payload
+            .ppr_iterations
+            .unwrap_or(base_defaults.ppr_iterations),
+        ..base_defaults
+    };
+
+    let ps_defaults = crate::graphrag::hippo::PatternSeparationConfig::default();
+    let pattern_separation = crate::graphrag::hippo::PatternSeparationConfig {
+        enabled: payload
+            .enable_pattern_separation
+            .unwrap_or(ps_defaults.enabled),
+        hub_inhibition_strength: payload
+            .hub_inhibition_strength
+            .unwrap_or(ps_defaults.hub_inhibition_strength),
+        max_passages_per_doc: payload
+            .max_passages_per_doc
+            .unwrap_or(ps_defaults.max_passages_per_doc),
+        ..ps_defaults
+    };
+
+    let creq_defaults = crate::graphrag::hippo::ConductanceQueryRequest::default();
+    let raw_creq = crate::graphrag::hippo::ConductanceQueryRequest {
+        base,
+        intent_override,
+        as_of: payload.as_of,
+        enable_typed_conductance: payload
+            .enable_typed_conductance
+            .unwrap_or(creq_defaults.enable_typed_conductance),
+        pattern_separation,
+    };
+
+    let creq = raw_creq
+        .sanitized()
+        .map_err(|err| ApiError::bad_request(sanitize_error_message(&format!("{err:#}"))))?;
+    require_guest_scope_access(auth.as_ref(), creq.base.namespace.as_deref())?;
+
+    let resp = run_blocking(move || {
+        crate::graphrag::hippo::query_hippo_conductance_scoped(
+            &paths,
+            &creq,
+            allowed_scopes.as_deref(),
+        )
+        .map_err(classify_hippo_query_error)
+    })
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "conductance": resp,
+    })))
+}
+
+async fn post_graph_hippo_predict_links(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Json(raw_req): Json<crate::graphrag::hippo::LinkPredictionQueryRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let req = raw_req
+        .sanitized()
+        .map_err(|err| ApiError::bad_request(sanitize_error_message(&format!("{err:#}"))))?;
+    require_guest_scope_access(auth.as_ref(), req.namespace.as_deref())?;
+
+    let resp = run_blocking(move || {
+        crate::graphrag::hippo::predict_links_scoped(&paths, &req, allowed_scopes.as_deref())
+            .map_err(classify_hippo_query_error)
+    })
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "prediction": resp,
+    })))
+}
+
+async fn get_graph_hippo_supernodes(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let supernodes = run_blocking(move || {
+        let graph =
+            crate::graphrag::hippo::load_or_build_hippo_dual_graph_with_persist(&paths, false)
+                .map_err(internal_error)?;
+        let scoped = crate::graphrag::hippo::filter_hippo_dual_graph_by_scopes(
+            &graph,
+            allowed_scopes.as_deref(),
+        )
+        .map_err(classify_hippo_query_error)?;
+        Ok(crate::graphrag::hippo::build_community_supernodes(
+            &scoped,
+            &crate::graphrag::hippo::SupernodeConfig::default(),
+        ))
+    })
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "supernode_count": supernodes.len(),
+        "supernodes": supernodes,
+    })))
+}
+
+async fn get_graph_hippo_plasticity(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let stats = run_blocking(move || {
+        crate::graphrag::hippo::get_plasticity_stats_scoped(&paths, allowed_scopes.as_deref())
+            .map_err(classify_hippo_query_error)
+    })
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "plasticity": stats,
+    })))
+}
+
+async fn post_graph_hippo_plasticity_train(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    let raw_req: crate::graphrag::hippo::PlasticityTrainRequest = parse_optional_json(&body)?;
+    let req = raw_req
+        .sanitized()
+        .map_err(|err| ApiError::bad_request(sanitize_error_message(&format!("{err:#}"))))?;
+    let summary = run_blocking(move || {
+        crate::graphrag::hippo::train_plasticity_from_store(&paths, &req)
+            .map_err(classify_hippo_query_error)
+    })
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "summary": summary,
+    })))
+}
+
+async fn post_graph_hippo_plasticity_reset(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    require_admin_auth(auth.as_ref())?;
+    let payload: PlasticityResetPayload = parse_optional_json(&body)?;
+    let ns = validate_optional_namespace(payload.namespace.as_deref())?;
+    if ns.as_deref().is_some_and(|raw_ns| {
+        raw_ns.contains('/') || raw_ns.contains('\\') || raw_ns.contains("..")
+    }) {
+        return Err(ApiError::bad_request(
+            "namespace must not contain path separators or traversal sequences",
+        ));
+    }
+    let summary = run_blocking(move || {
+        crate::graphrag::hippo::reset_synaptic_store(&paths, ns.as_deref())
+            .map_err(classify_hippo_query_error)
+    })
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "summary": summary,
+    })))
+}
+
+async fn post_graph_hippo_wave2(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Json(raw_req): Json<crate::rag::Wave2PprRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let req = raw_req
+        .sanitized()
+        .map_err(|err| ApiError::bad_request(sanitize_error_message(&format!("{err:#}"))))?;
+    if req
+        .conductance
+        .base
+        .query
+        .chars()
+        .any(|c| c == '\0' || (c.is_control() && !matches!(c, '\n' | '\r' | '\t')))
+    {
+        return Err(ApiError::bad_request(
+            "wave2 query must not contain NUL or control characters",
+        ));
+    }
+    require_guest_scope_access(auth.as_ref(), req.conductance.base.namespace.as_deref())?;
+
+    let resp = run_blocking(move || {
+        crate::rag::query_wave2_hippo_scoped(&paths, &req, allowed_scopes.as_deref())
+            .map_err(classify_hippo_query_error)
+    })
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "wave2": resp,
+    })))
+}
+
+async fn post_rag_prospective(
+    State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
+    Json(raw_req): Json<crate::rag::ProspectiveContextRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    let req = raw_req
+        .sanitized()
+        .map_err(|err| ApiError::bad_request(sanitize_error_message(&format!("{err:#}"))))?;
+    require_guest_scope_access(auth.as_ref(), req.namespace.as_deref())?;
+
+    let resp = run_blocking(move || {
+        crate::rag::predict_next_context_scoped(&paths, &req, allowed_scopes.as_deref())
+            .map_err(classify_hippo_query_error)
+    })
+    .await?;
+    Ok(Json(json!({
+        "ok": true,
+        "prospective": resp,
+    })))
+}
+
 async fn post_graph_patch(
     State(BrainState(paths)): State<BrainState>,
     auth: Option<Extension<AuthContext>>,
@@ -3573,16 +3991,46 @@ async fn get_beyond_paper_summary(
         let latest_benchmark = if is_guest {
             None
         } else {
-            crate::brain::latest_benchmark_summary(&paths).map(
-                |(winner, panyaforge_overall, gain_vs_hybrid)| {
+            crate::bridge::benchmark::load_latest_benchmark(&paths)
+                .ok()
+                .flatten()
+                .map(|report| {
+                    let panyaforge_overall = report
+                        .architectures
+                        .iter()
+                        .find(|m| m.architecture == BenchmarkArchitecture::PanyaforgeFullStack)
+                        .map_or(0.0, |m| m.overall_score);
                     json!({
-                        "winner": winner,
+                        "winner": report.winner,
                         "panyaforge_overall": panyaforge_overall,
-                        "gain_vs_hybrid": gain_vs_hybrid,
+                        "gain_vs_hybrid": report.panyaforge_vs_hybrid_gain,
+                        "vs_hipporag_v1_gain": report.panyaforge_vs_hipporag_v1_gain,
+                        "vs_hipporag_v2_gain": report.panyaforge_vs_hipporag_v2_gain,
+                        "vs_hipporag_v3_gain": report.panyaforge_vs_hipporag_v3_gain,
+                        "architectures_count": report.architectures.len(),
+                        "total_cases": report.total_cases,
                     })
-                },
-            )
+                })
         };
+
+        let dual_graph_persisted = if is_guest {
+            Value::Null
+        } else {
+            Value::Bool(crate::graphrag::hippo::hippo_dual_graph_path(&paths).is_file())
+        };
+        let synaptic_weights_persisted = if is_guest {
+            Value::Null
+        } else {
+            Value::Bool(crate::graphrag::hippo::synaptic_weights_path(&paths).is_file())
+        };
+        let hippo_v5 = json!({
+            "dual_graph_persisted": dual_graph_persisted,
+            "synaptic_weights_persisted": synaptic_weights_persisted,
+            "synaptic_tracked_edges": crate::graphrag::hippo::get_plasticity_stats_scoped(&paths, scopes_ref)
+                .map_or(0, |s| s.total_tracked_edges),
+            "wave2_ready": true,
+            "prospective_ready": true,
+        });
 
         Ok(json!({
             "blackboard_open": blackboard_open,
@@ -3592,6 +4040,7 @@ async fn get_beyond_paper_summary(
             "feedback_events": feedback_events,
             "flywheel_cycles": flywheel_cycles,
             "latest_benchmark": latest_benchmark,
+            "hippo_v5": hippo_v5,
         }))
     })
     .await?;
@@ -3807,7 +4256,10 @@ async fn get_mcp_clients(Query(params): Query<McpClientsQuery>) -> Result<Json<V
 
 async fn get_v1_models(
     State(BrainState(paths)): State<BrainState>,
+    auth: Option<Extension<AuthContext>>,
 ) -> Result<Json<Value>, ApiError> {
+    let allowed_scopes = extract_allowed_scopes(auth.as_ref());
+    ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
     let payload = run_blocking(move || Ok(crate::bridge::proxy::list_proxy_models(&paths))).await?;
     Ok(Json(payload))
 }
@@ -3815,11 +4267,21 @@ async fn get_v1_models(
 async fn post_v1_chat_completions(
     State(BrainState(paths)): State<BrainState>,
     auth: Option<Extension<AuthContext>>,
-    Json(req): Json<BrainProxyChatRequest>,
+    Json(mut req): Json<BrainProxyChatRequest>,
 ) -> Result<Json<Value>, ApiError> {
     let allowed_scopes = extract_allowed_scopes(auth.as_ref());
     ensure_non_empty_guest_scopes(allowed_scopes.as_deref())?;
+    if req
+        .upstream_base_url
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        require_admin_auth(auth.as_ref())?;
+    }
     validate_proxy_chat_request(&req)?;
+    let normalized_ns = validate_optional_namespace(req.namespace.as_deref())?;
+    require_guest_scope_access(auth.as_ref(), normalized_ns.as_deref())?;
+    req.namespace = normalized_ns;
 
     let payload = crate::bridge::proxy::handle_chat_completions_scoped(
         &paths,
@@ -5042,6 +5504,25 @@ fn classify_scoped_error(err: anyhow::Error) -> ApiError {
     }
 }
 
+fn classify_hippo_query_error(err: anyhow::Error) -> ApiError {
+    let msg = sanitize_error_message(&format!("{err:#}"));
+    let lower = msg.to_ascii_lowercase();
+    if is_forbidden_scope_error(&lower) || lower.contains("forbidden") {
+        ApiError::forbidden(msg)
+    } else if lower.contains("must not")
+        || lower.contains("exceeds maximum")
+        || lower.contains("invalid")
+        || lower.contains("out of range")
+        || lower.contains("nul")
+        || lower.contains("empty")
+        || lower.contains("scope")
+    {
+        ApiError::bad_request(msg)
+    } else {
+        ApiError::internal(msg)
+    }
+}
+
 fn classify_sync_bundle_error(err: anyhow::Error) -> ApiError {
     let msg = sanitize_error_message(&format!("{err:#}"));
     let lower = msg.to_ascii_lowercase();
@@ -5293,19 +5774,177 @@ fn validate_brain_start_request(req: &BrainStartRequest) -> Result<(), ApiError>
     Ok(())
 }
 
+fn is_known_unix_root_prefix(token: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "/Users/",
+        "/home/",
+        "/tmp/",
+        "/var/",
+        "/private/",
+        "/Volumes/",
+        "/etc/",
+        "/opt/",
+        "/usr/",
+        "/root/",
+        "/mnt/",
+        "/srv/",
+        "/proc/",
+        "/sys/",
+        "/dev/",
+        "/Library/",
+        "/Applications/",
+        "/bin/",
+        "/sbin/",
+    ];
+    PREFIXES.iter().any(|p| token.starts_with(p))
+        || matches!(
+            token,
+            "/Users"
+                | "/home"
+                | "/tmp"
+                | "/var"
+                | "/private"
+                | "/Volumes"
+                | "/etc"
+                | "/opt"
+                | "/usr"
+                | "/root"
+                | "/mnt"
+                | "/srv"
+                | "/proc"
+                | "/sys"
+                | "/dev"
+                | "/Library"
+                | "/Applications"
+        )
+}
+
+fn looks_like_host_path(token: &str) -> bool {
+    if token.is_empty() {
+        return false;
+    }
+    if token.starts_with("~/") || token.starts_with("file://") {
+        return true;
+    }
+    if token.starts_with("\\\\") && token.len() > 2 {
+        return true;
+    }
+    let bytes = token.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
+    {
+        return true;
+    }
+    if token.starts_with('/') && !token.starts_with("//") {
+        if token.starts_with("/api/")
+            || token.starts_with("/v1/")
+            || token == "/mcp"
+            || token.starts_with("/mcp/")
+        {
+            return false;
+        }
+        if is_known_unix_root_prefix(token) {
+            return true;
+        }
+        let segments = token.split('/').filter(|s| !s.is_empty()).count();
+        return segments >= 2;
+    }
+    false
+}
+
+fn strip_host_paths(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut idx = 0usize;
+    let bytes = input.as_bytes();
+
+    while idx < input.len() {
+        let rest = &input[idx..];
+        let ch = rest.chars().next().unwrap();
+
+        if matches!(ch, '\'' | '"' | '`') {
+            let quote = ch;
+            let inner_start = idx + quote.len_utf8();
+            if let Some(rel_end) = input[inner_start..].find(quote) {
+                let inner = &input[inner_start..inner_start + rel_end];
+                if !inner.contains('\n') && !inner.contains('\r') && looks_like_host_path(inner) {
+                    out.push(quote);
+                    out.push_str("[PATH]");
+                    out.push(quote);
+                    idx = inner_start + rel_end + quote.len_utf8();
+                    continue;
+                }
+            }
+            out.push(quote);
+            idx += quote.len_utf8();
+            continue;
+        }
+
+        let at_boundary = idx == 0
+            || matches!(
+                bytes[idx - 1],
+                b' ' | b'\t'
+                    | b'\n'
+                    | b'\r'
+                    | b'('
+                    | b'['
+                    | b'{'
+                    | b':'
+                    | b'='
+                    | b','
+                    | b';'
+                    | b'\''
+                    | b'"'
+                    | b'`'
+            );
+
+        if at_boundary {
+            let token_end = rest
+                .find(|c: char| {
+                    c.is_whitespace()
+                        || matches!(c, '\'' | '"' | '`' | ')' | ']' | '}' | ';' | ',')
+                })
+                .map_or(input.len(), |rel| idx + rel);
+            let raw_token = &input[idx..token_end];
+            let trimmed_token = raw_token.trim_end_matches([':', '.']);
+            if looks_like_host_path(trimmed_token) {
+                out.push_str("[PATH]");
+                out.push_str(&raw_token[trimmed_token.len()..]);
+                idx = token_end;
+                continue;
+            }
+        }
+
+        out.push(ch);
+        idx += ch.len_utf8();
+    }
+
+    out
+}
+
 fn classify_proxy_error(err: anyhow::Error) -> ApiError {
     let msg = sanitize_error_message(&format!("{err:#}"));
     let lower = msg.to_ascii_lowercase();
-    if is_forbidden_scope_error(&lower) {
+    if is_forbidden_scope_error(&lower)
+        || lower.contains("forbidden")
+        || lower.contains("scope")
+    {
         ApiError::forbidden(msg)
     } else if lower.contains("upstream base url")
         || lower.contains("upstream url")
         || lower.contains("no non-empty user message")
         || lower.contains("must contain at least one message")
+        || lower.contains("must not")
+        || lower.contains("exceeds")
+        || lower.contains("invalid")
+        || lower.contains("out of range")
+        || lower.contains("nul")
+        || lower.contains("empty")
     {
         ApiError::bad_request(msg)
     } else {
-        ApiError::internal(msg)
+        ApiError::internal(strip_host_paths(&msg))
     }
 }
 
@@ -9866,6 +10505,11 @@ mod tests {
         let empty_scope_ro = guest_auth(&[], TokenPermission::ReadOnly);
         let blank_scope_rw = guest_auth(&["   "], TokenPermission::ReadWrite);
 
+        let hippo_path = crate::graphrag::hippo::hippo_dual_graph_path(&paths);
+        let weights_path = crate::graphrag::hippo::synaptic_weights_path(&paths);
+        assert!(!hippo_path.exists());
+        assert!(!weights_path.exists());
+
         // Empty store baseline for Master.
         let Json(empty_resp) = get_beyond_paper_summary(State(state.clone()), master.clone())
             .await
@@ -9881,6 +10525,18 @@ mod tests {
         assert_eq!(empty_resp["summary"]["feedback_events"], json!(0));
         assert_eq!(empty_resp["summary"]["flywheel_cycles"], json!(0));
         assert!(empty_resp["summary"]["latest_benchmark"].is_null());
+        assert_eq!(
+            empty_resp["summary"]["hippo_v5"],
+            json!({
+                "dual_graph_persisted": false,
+                "synaptic_weights_persisted": false,
+                "synaptic_tracked_edges": 0,
+                "wave2_ready": true,
+                "prospective_ready": true,
+            })
+        );
+        assert!(!hippo_path.exists());
+        assert!(!weights_path.exists());
 
         // Empty-scope and blank-scope guests fail closed with 403 Forbidden.
         for guest in [empty_scope_ro, blank_scope_rw] {
@@ -9889,6 +10545,8 @@ mod tests {
                 .unwrap_err();
             assert_eq!(err.status, StatusCode::FORBIDDEN);
         }
+        assert!(!hippo_path.exists());
+        assert!(!weights_path.exists());
 
         // Seed blackboard entries across alpha (1 open + 1 resolved) and beta (2 open).
         let _ = post_blackboard_entry(
@@ -10031,6 +10689,40 @@ mod tests {
         .await
         .unwrap();
 
+        // Seed synaptic plasticity weights across alpha (1 edge) and beta (2 edges);
+        // keep hippo_dual_graph.json unpersisted to assert read-only persisted flags and zero disk writes.
+        let mut synaptic_store = crate::graphrag::hippo::SynapticWeightStore {
+            updated_at: "2026-12-27T00:00:00Z".to_string(),
+            total_ltp_events: 3,
+            ..crate::graphrag::hippo::SynapticWeightStore::default()
+        };
+        for (ns, src, dst) in [
+            ("alpha", "phrase:alpha_rule", "passage:alpha_doc:0"),
+            ("beta", "phrase:beta_secret_1", "passage:beta_doc:0"),
+            ("beta", "phrase:beta_secret_2", "passage:beta_doc:1"),
+        ] {
+            let (edge_key, node_a, node_b) =
+                crate::graphrag::hippo::canonical_synaptic_edge_key(ns, src, dst);
+            synaptic_store.edges.insert(
+                edge_key.clone(),
+                crate::graphrag::hippo::SynapticEdgeRecord {
+                    edge_key,
+                    node_a,
+                    node_b,
+                    namespace: ns.to_string(),
+                    multiplier: 1.35,
+                    ltp_count: 1,
+                    ltd_count: 0,
+                    last_updated: "2026-12-27T00:00:00Z".to_string(),
+                    last_reason: "positive_signal".to_string(),
+                },
+            );
+        }
+        crate::graphrag::hippo::save_synaptic_store(&paths, &synaptic_store).unwrap();
+        let weights_before = std::fs::read(&weights_path).unwrap();
+        assert!(!hippo_path.exists());
+        assert!(weights_path.is_file());
+
         // Master and LocalOpen see full cross-namespace counts and unrestricted code_impact.
         for caller in [master, local_open] {
             let Json(resp) = get_beyond_paper_summary(State(state.clone()), caller)
@@ -10047,6 +10739,16 @@ mod tests {
                 json!({ "files": 0, "symbols": 0, "edges": 0 })
             );
             assert!(summary["code_impact"].get("restricted").is_none());
+            assert_eq!(
+                summary["hippo_v5"],
+                json!({
+                    "dual_graph_persisted": false,
+                    "synaptic_weights_persisted": true,
+                    "synaptic_tracked_edges": 3,
+                    "wave2_ready": true,
+                    "prospective_ready": true,
+                })
+            );
         }
 
         // Scoped alpha guests (ReadOnly and ReadWrite) see ONLY alpha counts and restricted code_impact.
@@ -10064,7 +10766,21 @@ mod tests {
                 summary["code_impact"],
                 json!({ "files": 0, "symbols": 0, "edges": 0, "restricted": true })
             );
+            assert_eq!(
+                summary["hippo_v5"],
+                json!({
+                    "dual_graph_persisted": null,
+                    "synaptic_weights_persisted": null,
+                    "synaptic_tracked_edges": 1,
+                    "wave2_ready": true,
+                    "prospective_ready": true,
+                })
+            );
         }
+
+        // Strictly read-only: summary calls never create hippo_dual_graph.json or rewrite synaptic_weights.json.
+        assert!(!hippo_path.exists());
+        assert_eq!(std::fs::read(&weights_path).unwrap(), weights_before);
     }
 
     #[tokio::test]
@@ -12040,11 +12756,1316 @@ mod tests {
         let Json(admin_summary) = get_beyond_paper_summary(State(state.clone()), None)
             .await
             .unwrap();
-        assert!(admin_summary["summary"]["latest_benchmark"].is_object());
+        let latest_bench = &admin_summary["summary"]["latest_benchmark"];
+        assert!(latest_bench.is_object());
+        assert!(latest_bench["winner"].is_string());
+        assert!(latest_bench["panyaforge_overall"]
+            .as_f64()
+            .is_some_and(f64::is_finite));
+        assert!(latest_bench["gain_vs_hybrid"]
+            .as_f64()
+            .is_some_and(f64::is_finite));
+        assert!(latest_bench["vs_hipporag_v1_gain"]
+            .as_f64()
+            .is_some_and(f64::is_finite));
+        assert!(latest_bench["vs_hipporag_v2_gain"]
+            .as_f64()
+            .is_some_and(f64::is_finite));
+        assert!(latest_bench["vs_hipporag_v3_gain"]
+            .as_f64()
+            .is_some_and(f64::is_finite));
+        assert_eq!(latest_bench["architectures_count"], json!(8));
+        assert_eq!(latest_bench["total_cases"], json!(28));
         let Json(guest_summary) = get_beyond_paper_summary(State(state), alpha_ro)
             .await
             .unwrap();
         assert!(guest_summary["summary"]["raptor_stats"].is_null());
         assert!(guest_summary["summary"]["latest_benchmark"].is_null());
+    }
+
+    #[tokio::test]
+    async fn test_phase41_hippo_dual_graph_routes_auth_scoping_and_zero_disk_write() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths.clone());
+
+        let master = Some(Extension(AuthContext::Master));
+        let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+        let alpha_rw = guest_auth(&["alpha"], TokenPermission::ReadWrite);
+        let empty_guest = guest_auth(&[], TokenPermission::ReadOnly);
+
+        let _ = post_remember(
+            State(state.clone()),
+            master.clone(),
+            Json(RememberRequest {
+                title: Some("Alpha Routing Plan".to_string()),
+                content: "AlphaRouter connects to PrimaryCache for local retrieval.".to_string(),
+                namespace: Some("alpha".to_string()),
+                ..RememberRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        let _ = post_remember(
+            State(state.clone()),
+            master.clone(),
+            Json(RememberRequest {
+                title: Some("Beta Archive Plan".to_string()),
+                content: "BetaLedger tracks ArchivePipeline in isolated storage.".to_string(),
+                namespace: Some("beta".to_string()),
+                ..RememberRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+
+        let hippo_path = crate::graphrag::hippo::hippo_dual_graph_path(&paths);
+        let kg_path = crate::graphrag::graph::graph_file_path(&paths);
+        assert!(!hippo_path.exists());
+        assert!(!kg_path.exists());
+
+        // ReadOnly & ReadWrite guests: 403 on build, 200 scoped with zero disk writes on stats.
+        for guest in [alpha_ro.clone(), alpha_rw.clone()] {
+            assert_eq!(
+                post_graph_hippo_build(State(state.clone()), guest.clone())
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::FORBIDDEN
+            );
+            let Json(scoped) = get_graph_hippo_stats(State(state.clone()), guest)
+                .await
+                .unwrap();
+            assert_eq!(scoped["ok"], true);
+            assert_eq!(scoped["stats"]["passage_count"], 1);
+            assert_eq!(scoped["stats"]["namespaces"], json!(["alpha"]));
+            assert!(!hippo_path.exists());
+            assert!(!kg_path.exists());
+        }
+
+        // Empty-scope guest fails closed with 403 and zero disk writes.
+        assert_eq!(
+            get_graph_hippo_stats(State(state.clone()), empty_guest)
+                .await
+                .unwrap_err()
+                .status,
+            StatusCode::FORBIDDEN
+        );
+        assert!(!hippo_path.exists());
+
+        // Master read before build computes stats in memory with zero disk writes.
+        let Json(pre_build_stats) = get_graph_hippo_stats(State(state.clone()), master.clone())
+            .await
+            .unwrap();
+        assert_eq!(pre_build_stats["ok"], true);
+        assert_eq!(pre_build_stats["stats"]["passage_count"], 2);
+        assert!(!hippo_path.exists());
+
+        // Master build succeeds (200) and persists hippo_dual_graph.json.
+        let Json(built) = post_graph_hippo_build(State(state.clone()), master.clone())
+            .await
+            .unwrap();
+        assert_eq!(built["ok"], true);
+        assert_eq!(built["stats"]["passage_count"], 2);
+        assert!(hippo_path.exists());
+
+        // Master stats after build sees both namespaces; guest stats stays scoped to alpha.
+        let Json(post_build_stats) = get_graph_hippo_stats(State(state.clone()), master)
+            .await
+            .unwrap();
+        assert_eq!(post_build_stats["ok"], true);
+        assert_eq!(post_build_stats["stats"]["passage_count"], 2);
+
+        let Json(guest_after_build) = get_graph_hippo_stats(State(state), alpha_ro)
+            .await
+            .unwrap();
+        assert_eq!(guest_after_build["ok"], true);
+        assert_eq!(guest_after_build["stats"]["passage_count"], 1);
+        assert_eq!(guest_after_build["stats"]["namespaces"], json!(["alpha"]));
+    }
+
+    #[tokio::test]
+    async fn test_phase42_hippo_query_route_auth_scoping_validation_and_zero_disk_write() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths.clone());
+
+        let master = Some(Extension(AuthContext::Master));
+        let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+        let empty_guest = guest_auth(&[], TokenPermission::ReadOnly);
+
+        let _ = post_remember(
+            State(state.clone()),
+            master.clone(),
+            Json(RememberRequest {
+                title: Some("Alpha Routing Plan".to_string()),
+                content: "AlphaRouter connects to PrimaryCache for local retrieval.".to_string(),
+                namespace: Some("alpha".to_string()),
+                ..RememberRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        let _ = post_remember(
+            State(state.clone()),
+            master.clone(),
+            Json(RememberRequest {
+                title: Some("Beta Archive Plan".to_string()),
+                content: "BetaLedger tracks ArchivePipeline in isolated storage.".to_string(),
+                namespace: Some("beta".to_string()),
+                ..RememberRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+
+        let hippo_path = crate::graphrag::hippo::hippo_dual_graph_path(&paths);
+        let kg_path = crate::graphrag::graph::graph_file_path(&paths);
+        assert!(!hippo_path.exists());
+        assert!(!kg_path.exists());
+
+        // Empty and NUL queries return 400 Bad Request with zero disk writes.
+        for bad_query in ["", "   ", "AlphaRouter\0PrimaryCache"] {
+            let err = post_graph_hippo_query(
+                State(state.clone()),
+                master.clone(),
+                Json(HippoQueryApiRequest {
+                    query: bad_query.to_string(),
+                    ..HippoQueryApiRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.status, StatusCode::BAD_REQUEST);
+        }
+
+        // Empty-scope guest and out-of-scope namespace return 403 Forbidden with zero disk writes.
+        assert_eq!(
+            post_graph_hippo_query(
+                State(state.clone()),
+                empty_guest,
+                Json(HippoQueryApiRequest {
+                    query: "AlphaRouter".to_string(),
+                    ..HippoQueryApiRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            post_graph_hippo_query(
+                State(state.clone()),
+                alpha_ro.clone(),
+                Json(HippoQueryApiRequest {
+                    query: "BetaLedger".to_string(),
+                    namespace: Some("beta".to_string()),
+                    ..HippoQueryApiRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+        assert!(!hippo_path.exists());
+        assert!(!kg_path.exists());
+
+        // ReadOnly scoped guest gets 200 with zero cross-scope leakage and zero disk writes.
+        let Json(guest_resp) = post_graph_hippo_query(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Json(HippoQueryApiRequest {
+                query: "AlphaRouter PrimaryCache".to_string(),
+                top_k: Some(5),
+                ..HippoQueryApiRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(guest_resp["ok"], true);
+        let guest_hits = guest_resp["response"]["hits"].as_array().unwrap();
+        assert!(!guest_hits.is_empty());
+        assert!(guest_hits.iter().all(|h| h["namespace"] == "alpha"));
+        let guest_json = guest_resp.to_string();
+        assert!(!guest_json.contains("BetaLedger"));
+        assert!(!guest_json.contains("ArchivePipeline"));
+        assert!(!guest_json.contains("Beta Archive Plan"));
+        assert!(!hippo_path.exists());
+        assert!(!kg_path.exists());
+
+        let Json(foreign_probe) = post_graph_hippo_query(
+            State(state.clone()),
+            alpha_ro,
+            Json(HippoQueryApiRequest {
+                query: "BetaLedger ArchivePipeline".to_string(),
+                ..HippoQueryApiRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(foreign_probe["ok"], true);
+        let probe_hits = foreign_probe["response"]["hits"].as_array().unwrap();
+        assert!(probe_hits.iter().all(|h| h["namespace"] == "alpha"));
+        let probe_triples = foreign_probe["response"]["recognition"]["kept_triples"]
+            .as_array()
+            .unwrap();
+        assert!(probe_triples.iter().all(|t| t["namespace"] == "alpha"));
+        assert!(!foreign_probe["response"]["hits"]
+            .to_string()
+            .contains("isolated storage"));
+        assert!(!hippo_path.exists());
+        assert!(!kg_path.exists());
+
+        // Master query returns 200 across namespaces.
+        let Json(master_resp) = post_graph_hippo_query(
+            State(state),
+            master,
+            Json(HippoQueryApiRequest {
+                query: "BetaLedger ArchivePipeline".to_string(),
+                mode: Some("hippo_v2".to_string()),
+                top_k: Some(5),
+                passage_node_weight: Some(0.25),
+                damping_alpha: Some(0.5),
+                ppr_iterations: Some(20),
+                ..HippoQueryApiRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(master_resp["ok"], true);
+        assert_eq!(master_resp["response"]["mode"], "hippo_v2_faithful");
+        let master_hits = master_resp["response"]["hits"].as_array().unwrap();
+        assert!(!master_hits.is_empty());
+        assert!(master_hits.iter().any(|h| h["namespace"] == "beta"));
+    }
+
+    #[tokio::test]
+    async fn test_phase43_hippo_conductance_route_auth_scoping_validation_and_zero_disk_write() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths.clone());
+
+        let master = Some(Extension(AuthContext::Master));
+        let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+        let empty_guest = guest_auth(&[], TokenPermission::ReadOnly);
+
+        let _ = post_remember(
+            State(state.clone()),
+            master.clone(),
+            Json(RememberRequest {
+                title: Some("Alpha Routing Decision".to_string()),
+                content: "AlphaRouter connects to PrimaryCache because local latency matters."
+                    .to_string(),
+                namespace: Some("alpha".to_string()),
+                ..RememberRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        let _ = post_remember(
+            State(state.clone()),
+            master.clone(),
+            Json(RememberRequest {
+                title: Some("Beta Archive Decision".to_string()),
+                content: "BetaLedger tracks ArchivePipeline in isolated storage.".to_string(),
+                namespace: Some("beta".to_string()),
+                ..RememberRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+
+        let hippo_path = crate::graphrag::hippo::hippo_dual_graph_path(&paths);
+        let kg_path = crate::graphrag::graph::graph_file_path(&paths);
+        assert!(!hippo_path.exists());
+        assert!(!kg_path.exists());
+
+        // Invalid as_of and empty query return 400 Bad Request with zero disk writes.
+        assert_eq!(
+            post_graph_hippo_conductance(
+                State(state.clone()),
+                master.clone(),
+                Json(HippoConductanceApiRequest {
+                    query: "AlphaRouter".to_string(),
+                    as_of: Some("not-a-valid-date".to_string()),
+                    ..HippoConductanceApiRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            post_graph_hippo_conductance(
+                State(state.clone()),
+                master.clone(),
+                Json(HippoConductanceApiRequest {
+                    query: "   ".to_string(),
+                    ..HippoConductanceApiRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::BAD_REQUEST
+        );
+
+        // Empty-scope guest and out-of-scope namespace return 403 Forbidden with zero disk writes.
+        assert_eq!(
+            post_graph_hippo_conductance(
+                State(state.clone()),
+                empty_guest,
+                Json(HippoConductanceApiRequest {
+                    query: "AlphaRouter".to_string(),
+                    ..HippoConductanceApiRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            post_graph_hippo_conductance(
+                State(state.clone()),
+                alpha_ro.clone(),
+                Json(HippoConductanceApiRequest {
+                    query: "BetaLedger".to_string(),
+                    namespace: Some("beta".to_string()),
+                    ..HippoConductanceApiRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+        assert!(!hippo_path.exists());
+        assert!(!kg_path.exists());
+
+        // ReadOnly scoped guest gets 200 with zero cross-scope leakage and zero disk writes.
+        let Json(guest_resp) = post_graph_hippo_conductance(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Json(HippoConductanceApiRequest {
+                query: "AlphaRouter PrimaryCache".to_string(),
+                top_k: Some(5),
+                ..HippoConductanceApiRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(guest_resp["ok"], true);
+        let guest_hits = guest_resp["conductance"]["response"]["hits"]
+            .as_array()
+            .unwrap();
+        assert!(!guest_hits.is_empty());
+        assert!(guest_hits.iter().all(|h| h["namespace"] == "alpha"));
+        let guest_json = guest_resp.to_string();
+        assert!(!guest_json.contains("BetaLedger"));
+        assert!(!guest_json.contains("ArchivePipeline"));
+        assert!(!guest_json.contains("Beta Archive Decision"));
+        assert!(!hippo_path.exists());
+        assert!(!kg_path.exists());
+
+        let Json(foreign_probe) = post_graph_hippo_conductance(
+            State(state.clone()),
+            alpha_ro,
+            Json(HippoConductanceApiRequest {
+                query: "BetaLedger ArchivePipeline".to_string(),
+                ..HippoConductanceApiRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(foreign_probe["ok"], true);
+        let probe_hits = foreign_probe["conductance"]["response"]["hits"]
+            .as_array()
+            .unwrap();
+        assert!(probe_hits.iter().all(|h| h["namespace"] == "alpha"));
+        assert!(!foreign_probe["conductance"]["response"]["hits"]
+            .to_string()
+            .contains("isolated storage"));
+        assert!(!hippo_path.exists());
+        assert!(!kg_path.exists());
+
+        // Master conductance query returns 200 across namespaces.
+        let Json(master_resp) = post_graph_hippo_conductance(
+            State(state),
+            master,
+            Json(HippoConductanceApiRequest {
+                query: "Why does BetaLedger track ArchivePipeline?".to_string(),
+                mode: Some("hippo_v2".to_string()),
+                top_k: Some(5),
+                passage_node_weight: Some(0.25),
+                damping_alpha: Some(0.5),
+                ppr_iterations: Some(20),
+                intent: Some("causal".to_string()),
+                as_of: Some("2099-12-31".to_string()),
+                enable_typed_conductance: Some(true),
+                enable_pattern_separation: Some(true),
+                hub_inhibition_strength: Some(0.5),
+                max_passages_per_doc: Some(2),
+                ..HippoConductanceApiRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(master_resp["ok"], true);
+        assert_eq!(master_resp["conductance"]["detected_intent"], "causal");
+        assert!(master_resp["conductance"]["as_of"]
+            .as_str()
+            .unwrap()
+            .starts_with("2099-12-31"));
+        assert_eq!(
+            master_resp["conductance"]["pattern_separation"]["enabled"],
+            true
+        );
+        let master_hits = master_resp["conductance"]["response"]["hits"]
+            .as_array()
+            .unwrap();
+        assert!(!master_hits.is_empty());
+        assert!(master_hits.iter().any(|h| h["namespace"] == "beta"));
+    }
+
+    #[tokio::test]
+    async fn test_phase44_hippo_predict_links_and_supernodes_routes_auth_scoping_and_zero_disk_write(
+    ) {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths.clone());
+
+        let master = Some(Extension(AuthContext::Master));
+        let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+        let empty_guest = guest_auth(&[], TokenPermission::ReadOnly);
+
+        for (title, content, ns) in [
+            (
+                "Alpha Gateway Design",
+                "AlphaGateway routes traffic through SharedRouter using AlphaCache for low latency.",
+                "alpha",
+            ),
+            (
+                "Alpha Failover Plan",
+                "AlphaFailover relies on SharedRouter and AlphaCache during regional outages.",
+                "alpha",
+            ),
+            (
+                "Beta Archive Ledger",
+                "BetaLedger records checkpoints in BetaArchive via BetaPipeline.",
+                "beta",
+            ),
+            (
+                "Beta Audit Pipeline",
+                "BetaAudit inspects BetaArchive through BetaPipeline daily.",
+                "beta",
+            ),
+        ] {
+            let _ = post_remember(
+                State(state.clone()),
+                master.clone(),
+                Json(RememberRequest {
+                    title: Some(title.to_string()),
+                    content: content.to_string(),
+                    namespace: Some(ns.to_string()),
+                    ..RememberRequest::default()
+                }),
+            )
+            .await
+            .unwrap();
+        }
+
+        let hippo_path = crate::graphrag::hippo::hippo_dual_graph_path(&paths);
+        let kg_path = crate::graphrag::graph::graph_file_path(&paths);
+        assert!(!hippo_path.exists());
+        assert!(!kg_path.exists());
+
+        // Control character in target returns 400 Bad Request with zero disk writes.
+        assert_eq!(
+            post_graph_hippo_predict_links(
+                State(state.clone()),
+                master.clone(),
+                Json(crate::graphrag::hippo::LinkPredictionQueryRequest {
+                    target: Some("Alpha\x07Gateway".to_string()),
+                    top_k: 10,
+                    ..crate::graphrag::hippo::LinkPredictionQueryRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::BAD_REQUEST
+        );
+
+        // Empty-scope guest and out-of-scope namespace return 403 Forbidden with zero disk writes.
+        assert_eq!(
+            post_graph_hippo_predict_links(
+                State(state.clone()),
+                empty_guest.clone(),
+                Json(crate::graphrag::hippo::LinkPredictionQueryRequest {
+                    top_k: 10,
+                    ..crate::graphrag::hippo::LinkPredictionQueryRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            get_graph_hippo_supernodes(State(state.clone()), empty_guest)
+                .await
+                .unwrap_err()
+                .status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            post_graph_hippo_predict_links(
+                State(state.clone()),
+                alpha_ro.clone(),
+                Json(crate::graphrag::hippo::LinkPredictionQueryRequest {
+                    namespace: Some("beta".to_string()),
+                    top_k: 10,
+                    ..crate::graphrag::hippo::LinkPredictionQueryRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+        assert!(!hippo_path.exists());
+        assert!(!kg_path.exists());
+
+        // ReadOnly scoped guest gets 200 on both routes with zero cross-scope leakage and zero disk writes.
+        let Json(guest_pred) = post_graph_hippo_predict_links(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Json(crate::graphrag::hippo::LinkPredictionQueryRequest {
+                top_k: 10,
+                min_score: Some(0.1),
+                ..crate::graphrag::hippo::LinkPredictionQueryRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(guest_pred["ok"], true);
+        let guest_links = guest_pred["prediction"]["predicted_links"]
+            .as_array()
+            .unwrap();
+        assert!(guest_links.iter().all(|edge| {
+            edge["namespaces"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|ns| ns == "alpha")
+        }));
+        let guest_pred_json = guest_pred.to_string();
+        for forbidden in ["BetaLedger", "BetaArchive", "BetaPipeline", "BetaAudit"] {
+            assert!(!guest_pred_json.contains(forbidden));
+        }
+
+        let Json(guest_sn) = get_graph_hippo_supernodes(State(state.clone()), alpha_ro)
+            .await
+            .unwrap();
+        assert_eq!(guest_sn["ok"], true);
+        let guest_nodes = guest_sn["supernodes"].as_array().unwrap();
+        assert_eq!(guest_sn["supernode_count"], guest_nodes.len());
+        assert!(guest_nodes.iter().all(|node| node["namespace"] == "alpha"));
+        let guest_sn_json = guest_sn.to_string();
+        for forbidden in ["BetaLedger", "BetaArchive", "BetaPipeline", "BetaAudit"] {
+            assert!(!guest_sn_json.contains(forbidden));
+        }
+        assert!(!hippo_path.exists());
+        assert!(!kg_path.exists());
+
+        // Master gets 200 on both endpoints.
+        let Json(master_sn) = get_graph_hippo_supernodes(State(state.clone()), master.clone())
+            .await
+            .unwrap();
+        assert_eq!(master_sn["ok"], true);
+        let master_nodes = master_sn["supernodes"].as_array().unwrap();
+        assert_eq!(master_sn["supernode_count"], master_nodes.len());
+        assert!(!hippo_path.exists());
+        assert!(!kg_path.exists());
+
+        let Json(master_pred) = post_graph_hippo_predict_links(
+            State(state),
+            master,
+            Json(crate::graphrag::hippo::LinkPredictionQueryRequest {
+                target: Some("AlphaGateway".to_string()),
+                top_k: 10,
+                min_score: Some(0.1),
+                ..crate::graphrag::hippo::LinkPredictionQueryRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(master_pred["ok"], true);
+        assert!(master_pred["prediction"]["predicted_links"].is_array());
+        assert!(master_pred["prediction"]["trace_en"].is_string());
+        assert!(master_pred["prediction"]["trace_th"].is_string());
+    }
+
+    #[tokio::test]
+    async fn test_phase45_hippo_plasticity_routes_auth_scoping_and_zero_disk_write() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths.clone());
+
+        let master = Some(Extension(AuthContext::Master));
+        let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+        let alpha_rw = guest_auth(&["alpha"], TokenPermission::ReadWrite);
+        let empty_guest = guest_auth(&[], TokenPermission::ReadOnly);
+
+        let weights_path = crate::graphrag::hippo::synaptic_weights_path(&paths);
+        assert!(!weights_path.exists());
+
+        // Empty-scope guest gets 403 on GET /api/graph/hippo/plasticity with zero disk writes.
+        assert_eq!(
+            get_graph_hippo_plasticity(State(state.clone()), empty_guest)
+                .await
+                .unwrap_err()
+                .status,
+            StatusCode::FORBIDDEN
+        );
+
+        // ReadOnly scoped guest gets 200 on GET /api/graph/hippo/plasticity with zero disk writes.
+        let Json(initial_guest_stats) =
+            get_graph_hippo_plasticity(State(state.clone()), alpha_ro.clone())
+                .await
+                .unwrap();
+        assert_eq!(initial_guest_stats["ok"], true);
+        assert_eq!(initial_guest_stats["plasticity"]["total_tracked_edges"], 0);
+        assert!(!weights_path.exists());
+
+        // Any guest (ReadOnly or ReadWrite) gets 403 on train and reset with zero disk writes.
+        for guest in [alpha_ro.clone(), alpha_rw] {
+            assert_eq!(
+                post_graph_hippo_plasticity_train(
+                    State(state.clone()),
+                    guest.clone(),
+                    Bytes::new(),
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                post_graph_hippo_plasticity_reset(State(state.clone()), guest, Bytes::new())
+                    .await
+                    .unwrap_err()
+                    .status,
+                StatusCode::FORBIDDEN
+            );
+        }
+        assert!(!weights_path.exists());
+
+        // Invalid train & reset payloads return 400 Bad Request with zero disk writes.
+        let bad_train_body = Bytes::from(
+            serde_json::to_vec(&crate::graphrag::hippo::PlasticityTrainRequest {
+                namespace: Some("../escape".to_string()),
+                ..crate::graphrag::hippo::PlasticityTrainRequest::default()
+            })
+            .unwrap(),
+        );
+        assert_eq!(
+            post_graph_hippo_plasticity_train(State(state.clone()), master.clone(), bad_train_body)
+                .await
+                .unwrap_err()
+                .status,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            post_graph_hippo_plasticity_train(
+                State(state.clone()),
+                master.clone(),
+                Bytes::from_static(b"{invalid"),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::BAD_REQUEST
+        );
+        for bad_ns in ["../escape", "alpha/beta", "alpha\\beta", "alpha\x07beta"] {
+            let bad_reset_body =
+                Bytes::from(serde_json::to_vec(&json!({ "namespace": bad_ns })).unwrap());
+            assert_eq!(
+                post_graph_hippo_plasticity_reset(
+                    State(state.clone()),
+                    master.clone(),
+                    bad_reset_body,
+                )
+                .await
+                .unwrap_err()
+                .status,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        assert_eq!(
+            post_graph_hippo_plasticity_reset(
+                State(state.clone()),
+                master.clone(),
+                Bytes::from_static(b"{invalid"),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::BAD_REQUEST
+        );
+        assert!(!weights_path.exists());
+
+        // Master trains explicit LTP signals in two namespaces (alpha & beta).
+        let train_req = crate::graphrag::hippo::PlasticityTrainRequest {
+            signals: vec![
+                crate::graphrag::hippo::PlasticitySignal {
+                    src_id: "phrase:alpha_gateway".to_string(),
+                    dst_id: "passage:alpha_doc:0".to_string(),
+                    direction: crate::graphrag::hippo::PlasticityDirection::Ltp,
+                    strength: 0.9,
+                    namespace: "alpha".to_string(),
+                    reason: "positive_signal".to_string(),
+                },
+                crate::graphrag::hippo::PlasticitySignal {
+                    src_id: "phrase:beta_secret_ledger".to_string(),
+                    dst_id: "passage:beta_doc:0".to_string(),
+                    direction: crate::graphrag::hippo::PlasticityDirection::Ltp,
+                    strength: 0.9,
+                    namespace: "beta".to_string(),
+                    reason: "positive_signal".to_string(),
+                },
+            ],
+            ..crate::graphrag::hippo::PlasticityTrainRequest::default()
+        };
+        let train_body = Bytes::from(serde_json::to_vec(&train_req).unwrap());
+        let Json(trained) =
+            post_graph_hippo_plasticity_train(State(state.clone()), master.clone(), train_body)
+                .await
+                .unwrap();
+        assert_eq!(trained["ok"], true);
+        assert_eq!(trained["summary"]["signals_applied"], 2);
+        assert_eq!(trained["summary"]["ltp_updates"], 2);
+        assert_eq!(trained["summary"]["total_tracked_edges"], 2);
+        assert_eq!(trained["summary"]["persisted"], true);
+        assert!(weights_path.exists());
+
+        // ReadOnly scoped guest gets 200 with zero cross-scope leakage and zero disk writes.
+        let weights_before_guest_get = std::fs::read(&weights_path).unwrap();
+        let Json(guest_stats) = get_graph_hippo_plasticity(State(state.clone()), alpha_ro)
+            .await
+            .unwrap();
+        assert_eq!(guest_stats["ok"], true);
+        assert_eq!(guest_stats["plasticity"]["total_tracked_edges"], 1);
+        assert_eq!(guest_stats["plasticity"]["potentiated_edges"], 1);
+        let guest_top = guest_stats["plasticity"]["top_potentiated"]
+            .as_array()
+            .unwrap();
+        assert_eq!(guest_top.len(), 1);
+        assert_eq!(guest_top[0]["namespace"], "alpha");
+        assert!(guest_top[0]["multiplier"].as_f64().unwrap() > 1.0);
+        let guest_stats_json = guest_stats.to_string();
+        assert!(guest_stats_json.contains("phrase:alpha_gateway"));
+        for forbidden in ["beta_secret_ledger", "beta_doc", "\"beta\""] {
+            assert!(!guest_stats_json.contains(forbidden));
+        }
+        assert_eq!(
+            std::fs::read(&weights_path).unwrap(),
+            weights_before_guest_get
+        );
+
+        // Master sees both learned edges via GET /api/graph/hippo/plasticity.
+        let Json(master_stats) = get_graph_hippo_plasticity(State(state.clone()), master.clone())
+            .await
+            .unwrap();
+        assert_eq!(master_stats["ok"], true);
+        assert_eq!(master_stats["plasticity"]["total_tracked_edges"], 2);
+        assert_eq!(master_stats["plasticity"]["potentiated_edges"], 2);
+        let master_top = master_stats["plasticity"]["top_potentiated"]
+            .as_array()
+            .unwrap();
+        assert_eq!(master_top.len(), 2);
+        assert!(master_top
+            .iter()
+            .all(|edge| edge["multiplier"].as_f64().unwrap() > 1.0));
+
+        // Master resets only the beta namespace, then resets all remaining edges.
+        let reset_beta_body =
+            Bytes::from(serde_json::to_vec(&json!({ "namespace": "beta" })).unwrap());
+        let Json(reset_beta) = post_graph_hippo_plasticity_reset(
+            State(state.clone()),
+            master.clone(),
+            reset_beta_body,
+        )
+        .await
+        .unwrap();
+        assert_eq!(reset_beta["ok"], true);
+        assert_eq!(reset_beta["summary"]["total_tracked_edges"], 1);
+
+        let Json(after_beta_reset) =
+            get_graph_hippo_plasticity(State(state.clone()), master.clone())
+                .await
+                .unwrap();
+        assert_eq!(after_beta_reset["plasticity"]["total_tracked_edges"], 1);
+        assert!(!after_beta_reset.to_string().contains("beta_secret_ledger"));
+
+        let Json(reset_all) =
+            post_graph_hippo_plasticity_reset(State(state.clone()), master.clone(), Bytes::new())
+                .await
+                .unwrap();
+        assert_eq!(reset_all["ok"], true);
+        assert_eq!(reset_all["summary"]["total_tracked_edges"], 0);
+
+        let Json(after_full_reset) = get_graph_hippo_plasticity(State(state), master)
+            .await
+            .unwrap();
+        assert_eq!(after_full_reset["ok"], true);
+        assert_eq!(after_full_reset["plasticity"]["total_tracked_edges"], 0);
+        assert_eq!(after_full_reset["plasticity"]["potentiated_edges"], 0);
+    }
+
+    #[tokio::test]
+    async fn test_phase46_wave2_and_prospective_routes_auth_scoping_and_zero_disk_write() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths.clone());
+
+        let master = Some(Extension(AuthContext::Master));
+        let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+        let empty_guest = guest_auth(&[], TokenPermission::ReadOnly);
+
+        for (title, content, ns) in [
+            (
+                "Alpha Gateway Design",
+                "AlphaGateway routes traffic through SharedRouter using AlphaCache for low latency.",
+                "alpha",
+            ),
+            (
+                "Alpha Failover Plan",
+                "AlphaFailover relies on SharedRouter and AlphaCache during regional outages.",
+                "alpha",
+            ),
+            (
+                "Beta Archive Ledger",
+                "BetaLedger records checkpoints in BetaArchive via BetaPipeline.",
+                "beta",
+            ),
+            (
+                "Beta Audit Pipeline",
+                "BetaAudit inspects BetaArchive through BetaPipeline daily.",
+                "beta",
+            ),
+        ] {
+            let _ = post_remember(
+                State(state.clone()),
+                master.clone(),
+                Json(RememberRequest {
+                    title: Some(title.to_string()),
+                    content: content.to_string(),
+                    namespace: Some(ns.to_string()),
+                    ..RememberRequest::default()
+                }),
+            )
+            .await
+            .unwrap();
+        }
+
+        let hippo_path = crate::graphrag::hippo::hippo_dual_graph_path(&paths);
+        let kg_path = crate::graphrag::graph::graph_file_path(&paths);
+        let weights_path = crate::graphrag::hippo::synaptic_weights_path(&paths);
+        let bm25_path = crate::rag::bm25::bm25_index_path(&paths);
+        let vector_path = crate::rag::vector::vector_index_path(&paths);
+        let rag_stats_path = crate::rag::rag_stats_path(&paths);
+        let assert_zero_disk_writes = || {
+            assert!(!hippo_path.exists());
+            assert!(!kg_path.exists());
+            assert!(!weights_path.exists());
+            assert!(!bm25_path.exists());
+            assert!(!vector_path.exists());
+            assert!(!rag_stats_path.exists());
+            assert!(!paths.profile_json.exists());
+        };
+        assert_zero_disk_writes();
+
+        // Invalid control-char query returns 400 Bad Request on both routes with zero disk writes.
+        assert_eq!(
+            post_graph_hippo_wave2(
+                State(state.clone()),
+                master.clone(),
+                Json(crate::rag::Wave2PprRequest {
+                    conductance: crate::graphrag::hippo::ConductanceQueryRequest {
+                        base: crate::graphrag::hippo::HippoQueryRequest {
+                            query: "Alpha\x07Gateway".to_string(),
+                            ..crate::graphrag::hippo::HippoQueryRequest::default()
+                        },
+                        ..crate::graphrag::hippo::ConductanceQueryRequest::default()
+                    },
+                    ..crate::rag::Wave2PprRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            post_rag_prospective(
+                State(state.clone()),
+                master.clone(),
+                Json(crate::rag::ProspectiveContextRequest {
+                    query: "Alpha\x07Gateway".to_string(),
+                    ..crate::rag::ProspectiveContextRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::BAD_REQUEST
+        );
+
+        // Empty-scope guest and out-of-scope namespace return 403 Forbidden on both routes.
+        assert_eq!(
+            post_graph_hippo_wave2(
+                State(state.clone()),
+                empty_guest.clone(),
+                Json(crate::rag::Wave2PprRequest {
+                    conductance: crate::graphrag::hippo::ConductanceQueryRequest {
+                        base: crate::graphrag::hippo::HippoQueryRequest {
+                            query: "AlphaGateway".to_string(),
+                            ..crate::graphrag::hippo::HippoQueryRequest::default()
+                        },
+                        ..crate::graphrag::hippo::ConductanceQueryRequest::default()
+                    },
+                    ..crate::rag::Wave2PprRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            post_rag_prospective(
+                State(state.clone()),
+                empty_guest,
+                Json(crate::rag::ProspectiveContextRequest {
+                    query: "AlphaGateway".to_string(),
+                    ..crate::rag::ProspectiveContextRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            post_graph_hippo_wave2(
+                State(state.clone()),
+                alpha_ro.clone(),
+                Json(crate::rag::Wave2PprRequest {
+                    conductance: crate::graphrag::hippo::ConductanceQueryRequest {
+                        base: crate::graphrag::hippo::HippoQueryRequest {
+                            query: "BetaLedger".to_string(),
+                            namespace: Some("beta".to_string()),
+                            ..crate::graphrag::hippo::HippoQueryRequest::default()
+                        },
+                        ..crate::graphrag::hippo::ConductanceQueryRequest::default()
+                    },
+                    ..crate::rag::Wave2PprRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            post_rag_prospective(
+                State(state.clone()),
+                alpha_ro.clone(),
+                Json(crate::rag::ProspectiveContextRequest {
+                    query: "BetaLedger".to_string(),
+                    namespace: Some("beta".to_string()),
+                    ..crate::rag::ProspectiveContextRequest::default()
+                }),
+            )
+            .await
+            .unwrap_err()
+            .status,
+            StatusCode::FORBIDDEN
+        );
+        assert_zero_disk_writes();
+
+        // ReadOnly scoped guest gets 200 on both endpoints with zero cross-scope leakage,
+        // omitted_for_scope == true when active_file is supplied, and zero disk writes.
+        let Json(guest_wave2) = post_graph_hippo_wave2(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Json(crate::rag::Wave2PprRequest {
+                conductance: crate::graphrag::hippo::ConductanceQueryRequest {
+                    base: crate::graphrag::hippo::HippoQueryRequest {
+                        query: "AlphaGateway AlphaCache".to_string(),
+                        top_k: 5,
+                        ..crate::graphrag::hippo::HippoQueryRequest::default()
+                    },
+                    ..crate::graphrag::hippo::ConductanceQueryRequest::default()
+                },
+                ..crate::rag::Wave2PprRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(guest_wave2["ok"], true);
+        let guest_wave2_hits = guest_wave2["wave2"]["hits"].as_array().unwrap();
+        assert!(!guest_wave2_hits.is_empty());
+        assert!(guest_wave2_hits.iter().all(|h| h["namespace"] == "alpha"));
+        let guest_wave2_json = guest_wave2.to_string();
+        for forbidden in ["BetaLedger", "BetaArchive", "BetaPipeline", "BetaAudit"] {
+            assert!(!guest_wave2_json.contains(forbidden));
+        }
+
+        let Json(guest_prosp) = post_rag_prospective(
+            State(state.clone()),
+            alpha_ro,
+            Json(crate::rag::ProspectiveContextRequest {
+                query: "AlphaGateway AlphaCache".to_string(),
+                active_file: Some("src/server/routes_brain.rs".to_string()),
+                top_k: 5,
+                ..crate::rag::ProspectiveContextRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(guest_prosp["ok"], true);
+        assert_eq!(
+            guest_prosp["prospective"]["code_blast_hint"]["omitted_for_scope"],
+            true
+        );
+        assert!(
+            guest_prosp["prospective"]["code_blast_hint"]["direct_dependents"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            guest_prosp["prospective"]["code_blast_hint"]["transitive_dependents"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            guest_prosp["prospective"]["code_blast_hint"]["recommended_tests"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        let guest_prosp_hits = guest_prosp["prospective"]["next_hop_passages"]
+            .as_array()
+            .unwrap();
+        assert!(guest_prosp_hits.iter().all(|h| h["namespace"] == "alpha"));
+        let guest_prosp_links = guest_prosp["prospective"]["predicted_latent_links"]
+            .as_array()
+            .unwrap();
+        assert!(guest_prosp_links.iter().all(|edge| {
+            edge["namespaces"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|ns| ns == "alpha")
+        }));
+        let guest_prosp_workflows = guest_prosp["prospective"]["workflow_and_rule_hints"]
+            .as_array()
+            .unwrap();
+        assert!(guest_prosp_workflows
+            .iter()
+            .all(|hint| hint["namespace"] == "alpha"));
+        let guest_prosp_json = guest_prosp.to_string();
+        for forbidden in ["BetaLedger", "BetaArchive", "BetaPipeline", "BetaAudit"] {
+            assert!(!guest_prosp_json.contains(forbidden));
+        }
+        assert_zero_disk_writes();
+
+        // Master gets 200 on both endpoints with cross-namespace visibility and zero disk writes.
+        let Json(master_wave2) = post_graph_hippo_wave2(
+            State(state.clone()),
+            master.clone(),
+            Json(crate::rag::Wave2PprRequest {
+                conductance: crate::graphrag::hippo::ConductanceQueryRequest {
+                    base: crate::graphrag::hippo::HippoQueryRequest {
+                        query: "BetaLedger BetaArchive".to_string(),
+                        top_k: 5,
+                        ..crate::graphrag::hippo::HippoQueryRequest::default()
+                    },
+                    ..crate::graphrag::hippo::ConductanceQueryRequest::default()
+                },
+                ..crate::rag::Wave2PprRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(master_wave2["ok"], true);
+        let master_wave2_hits = master_wave2["wave2"]["hits"].as_array().unwrap();
+        assert!(!master_wave2_hits.is_empty());
+        assert!(master_wave2_hits.iter().any(|h| h["namespace"] == "beta"));
+        assert!(master_wave2["wave2"]["trace_en"].is_string());
+        assert!(master_wave2["wave2"]["trace_th"].is_string());
+
+        let Json(master_prosp) = post_rag_prospective(
+            State(state),
+            master,
+            Json(crate::rag::ProspectiveContextRequest {
+                query: "BetaLedger BetaArchive".to_string(),
+                active_file: Some("src/server/routes_brain.rs".to_string()),
+                top_k: 5,
+                ..crate::rag::ProspectiveContextRequest::default()
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(master_prosp["ok"], true);
+        let master_prosp_hits = master_prosp["prospective"]["next_hop_passages"]
+            .as_array()
+            .unwrap();
+        assert!(!master_prosp_hits.is_empty());
+        assert!(master_prosp_hits.iter().any(|h| h["namespace"] == "beta"));
+        assert!(master_prosp["prospective"]["anticipatory_brief_en"].is_string());
+        assert!(master_prosp["prospective"]["anticipatory_brief_th"].is_string());
+        if let Some(hint) = master_prosp["prospective"]["code_blast_hint"].as_object() {
+            assert_eq!(hint["omitted_for_scope"], false);
+        }
+        assert_zero_disk_writes();
+    }
+
+    #[tokio::test]
+    async fn test_phase50_fix12_proxy_and_summary_hardening() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        let state = BrainState(paths);
+
+        let master = Some(Extension(AuthContext::Master));
+        let alpha_ro = guest_auth(&["alpha"], TokenPermission::ReadOnly);
+        let empty_guest = guest_auth(&[], TokenPermission::ReadOnly);
+        let blank_guest = guest_auth(&["   "], TokenPermission::ReadWrite);
+
+        // 1. get_v1_models fails closed for empty/blank-scope guests and succeeds for scoped/master.
+        for guest in [empty_guest, blank_guest] {
+            let err = get_v1_models(State(state.clone()), guest).await.unwrap_err();
+            assert_eq!(err.status, StatusCode::FORBIDDEN);
+        }
+        let Json(guest_models) = get_v1_models(State(state.clone()), alpha_ro.clone())
+            .await
+            .unwrap();
+        assert_eq!(guest_models["object"], "list");
+        let Json(master_models) = get_v1_models(State(state.clone()), master)
+            .await
+            .unwrap();
+        assert_eq!(master_models["object"], "list");
+
+        // 2. post_v1_chat_completions blocks guest upstream_base_url override and enforces normalized namespace scope.
+        let guest_upstream_err = post_v1_chat_completions(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Json(BrainProxyChatRequest {
+                model: "panyaforge-brain".to_string(),
+                messages: vec![BrainProxyMessage {
+                    role: "user".to_string(),
+                    content: "Hello".to_string(),
+                }],
+                temperature: None,
+                max_tokens: None,
+                upstream_base_url: Some("http://127.0.0.1:9999".to_string()),
+                retrieval_mode: RetrievalMode::Hybrid,
+                namespace: Some("alpha".to_string()),
+                top_k: 5,
+                max_context_tokens: 1024,
+                dry_run: true,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(guest_upstream_err.status, StatusCode::FORBIDDEN);
+
+        let guest_ns_forbidden = post_v1_chat_completions(
+            State(state.clone()),
+            alpha_ro.clone(),
+            Json(BrainProxyChatRequest {
+                model: "panyaforge-brain".to_string(),
+                messages: vec![BrainProxyMessage {
+                    role: "user".to_string(),
+                    content: "Hello".to_string(),
+                }],
+                temperature: None,
+                max_tokens: None,
+                upstream_base_url: None,
+                retrieval_mode: RetrievalMode::Hybrid,
+                namespace: Some("  beta  ".to_string()),
+                top_k: 5,
+                max_context_tokens: 1024,
+                dry_run: true,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(guest_ns_forbidden.status, StatusCode::FORBIDDEN);
+
+        let guest_ns_ok = post_v1_chat_completions(
+            State(state),
+            alpha_ro,
+            Json(BrainProxyChatRequest {
+                model: "panyaforge-brain".to_string(),
+                messages: vec![BrainProxyMessage {
+                    role: "user".to_string(),
+                    content: "Hello".to_string(),
+                }],
+                temperature: None,
+                max_tokens: None,
+                upstream_base_url: None,
+                retrieval_mode: RetrievalMode::Hybrid,
+                namespace: Some("  alpha  ".to_string()),
+                top_k: 5,
+                max_context_tokens: 1024,
+                dry_run: true,
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(guest_ns_ok.0.is_object());
+
+        // 3. classify_proxy_error aligns 403/400 and strips host paths on 500.
+        assert_eq!(
+            classify_proxy_error(anyhow::anyhow!("Forbidden access")).status,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            classify_proxy_error(anyhow::anyhow!("scope mismatch")).status,
+            StatusCode::FORBIDDEN
+        );
+        for msg in [
+            "invalid parameter",
+            "field must not contain control chars",
+            "payload exceeds limit",
+        ] {
+            assert_eq!(
+                classify_proxy_error(anyhow::anyhow!("{msg}")).status,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        let err500 = classify_proxy_error(anyhow::anyhow!(
+            "failed to read /Users/alice/vault/deployments/serve_0.json: permission denied"
+        ));
+        assert_eq!(err500.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(!err500.message.contains("/Users/alice"));
+        assert!(err500.message.contains("[PATH]"));
+        assert!(err500.message.contains("permission denied"));
     }
 }

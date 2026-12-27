@@ -8,7 +8,7 @@
 //! scoped session-start briefings with quote-drift checks, interactive learned-rule reviews,
 //! bi-temporal belief contradiction audits, dry-run sleep consolidation + skill reviews,
 //! pre-edit code blast-radius + architectural decision ("why") checklists, closed-loop
-//! self-improving retrieval feedback flywheel workflows, reproducible 6-architecture
+//! self-improving retrieval feedback flywheel workflows, reproducible 8-architecture
 //! Beyond-Paper benchmark analysis playbooks, portable cross-machine Second Brain
 //! sync bundle export/verify/CRDT-merge playbooks, pre-PR change risk, coupling
 //! hotspot, circular-dependency, and minimal test selection playbooks, deterministic
@@ -41,12 +41,18 @@ use crate::bridge::flywheel::{
 use crate::config::{truncate_chars, StorePaths};
 use crate::graphrag::code_impact::{compute_repo_hotspots, load_code_impact, RepoHotspotsReport};
 use crate::graphrag::graph::export_subgraph_mermaid;
+use crate::graphrag::hippo::{
+    query_hippo_conductance_scoped, query_hippo_scoped, ConductanceQueryRequest,
+    ConductanceQueryResponse, HippoQueryIntent, HippoQueryRequest, HippoQueryResponse,
+};
 use crate::graphrag::{
     explain_decision_why_scoped, graph_bitemporal_report, load_graph_snapshot_scoped,
     query_code_blast_radius, query_graph_scoped_from_store, FactStatus,
 };
 use crate::hardware::detect_hardware;
-use crate::rag::query_rag_scoped;
+use crate::rag::{
+    query_rag_scoped, query_wave2_hippo_scoped, Wave2PprRequest, Wave2PprResponse,
+};
 use crate::types::HardwareInfo;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -92,6 +98,7 @@ const MAX_COMMUNITIES_BRIEFING: usize = 5;
 const MAX_ENTITIES_LIST: usize = 12;
 const MAX_EDGES_LIST: usize = 12;
 const MAX_CLAIMS_LIST: usize = 8;
+const MAX_HIPPO_RECOGNITION_TRIPLES: usize = 5;
 const MAX_HANDOFF_TIMELINE: usize = 12;
 const MAX_HANDOFF_MEMORIES: usize = 10;
 const MAX_DIGEST_PINNED: usize = 8;
@@ -325,8 +332,18 @@ pub fn prompts_list() -> Value {
                         "required": false
                     },
                     {
+                        "name": "topic",
+                        "description": "Optional topic focus for bi-temporal conductance retrieval around contradictions",
+                        "required": false
+                    },
+                    {
+                        "name": "query",
+                        "description": "Optional explicit query override for bi-temporal conductance retrieval (used when topic is omitted)",
+                        "required": false
+                    },
+                    {
                         "name": "lang",
-                        "description": "Prompt language: 'en' or 'th' (default: 'en', auto-detects Thai from scope when omitted)",
+                        "description": "Prompt language: 'en' or 'th' (default: 'en', auto-detects Thai from scope, topic, or query when omitted)",
                         "required": false
                     }
                 ]
@@ -381,7 +398,7 @@ pub fn prompts_list() -> Value {
             },
             {
                 "name": PROMPT_BENCHMARK_BEYOND_PAPER,
-                "description": "Guide an AI agent to run and analyze PanyaForge's reproducible 6-architecture Beyond-Paper benchmark (`panyaforge_run_benchmark`) across Multi-Hop, Bi-Temporal, Proximity/Thai, and Thematic tasks.",
+                "description": "Guide an AI agent to run and analyze PanyaForge's reproducible 8-architecture Beyond-Paper benchmark (`panyaforge_run_benchmark`) across Multi-Hop, Bi-Temporal, Proximity/Thai, Thematic, and Neuro-Hippocampal tasks.",
                 "arguments": [
                     {
                         "name": "language",
@@ -513,11 +530,19 @@ fn is_bidi_control(ch: char) -> bool {
     )
 }
 
+fn is_stealth_control(ch: char) -> bool {
+    is_bidi_control(ch)
+        || matches!(
+            ch,
+            '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}' | '\u{00AD}'
+        )
+}
+
 fn strip_bidi_controls(text: &str) -> String {
-    if !text.chars().any(is_bidi_control) {
+    if !text.chars().any(is_stealth_control) {
         return text.to_string();
     }
-    text.chars().filter(|&ch| !is_bidi_control(ch)).collect()
+    text.chars().filter(|&ch| !is_stealth_control(ch)).collect()
 }
 
 fn sanitize_prompt_error(err: &str) -> String {
@@ -1425,12 +1450,56 @@ fn build_graphrag_deep_dive(
         .ok()
         .flatten();
     let id_to_name = entity_name_lookup(snapshot.as_ref(), &resp.matched_entities);
+    let hippo = if query.trim().is_empty() {
+        None
+    } else {
+        query_hippo_scoped(
+            paths,
+            &HippoQueryRequest {
+                query: query.clone(),
+                top_k: 4,
+                namespace: namespace.clone(),
+                ..Default::default()
+            },
+            effective_scopes.as_deref(),
+        )
+        .ok()
+    };
+    let wave2 = if query.trim().is_empty() {
+        None
+    } else {
+        query_wave2_hippo_scoped(
+            paths,
+            &Wave2PprRequest {
+                conductance: ConductanceQueryRequest {
+                    base: HippoQueryRequest {
+                        query: query.clone(),
+                        top_k: 4,
+                        namespace: namespace.clone(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            effective_scopes.as_deref(),
+        )
+        .ok()
+    };
 
     let display_ns = namespace
         .as_deref()
         .map(str::to_string)
         .or_else(|| effective_scopes.as_deref().map(|s| s.join(", ")));
-    let text = render_graphrag_deep_dive(&query, mode, display_ns.as_deref(), &resp, &id_to_name);
+    let text = render_graphrag_deep_dive(
+        &query,
+        mode,
+        display_ns.as_deref(),
+        &resp,
+        &id_to_name,
+        hippo.as_ref(),
+        wave2.as_ref(),
+    );
     let description = format!("GraphRAG ({mode}) deep-dive prompt grounded in local entities, relationships, community reports, and citations");
 
     Ok(prompt_response(&description, text))
@@ -1442,6 +1511,8 @@ fn render_graphrag_deep_dive(
     namespace: Option<&str>,
     resp: &GraphQueryResponse,
     id_to_name: &HashMap<String, String>,
+    hippo: Option<&HippoQueryResponse>,
+    wave2: Option<&Wave2PprResponse>,
 ) -> String {
     let is_th = contains_thai(query);
     let mut out = String::with_capacity(3072);
@@ -1622,6 +1693,17 @@ fn render_graphrag_deep_dive(
         let _ = writeln!(out, "{synthesis_hint}");
     }
 
+    let hippo_rendered = hippo.is_some_and(|h| !h.hits.is_empty());
+    if let Some(hippo) = hippo {
+        append_hippo_associative_trace(&mut out, hippo, is_th);
+    }
+    if let Some(wave2) = wave2 {
+        let can_open_section = wave2.wave2_triggered || !wave2.hits.is_empty();
+        if hippo_rendered || can_open_section {
+            append_wave2_sufficiency_summary(&mut out, wave2, is_th, !hippo_rendered);
+        }
+    }
+
     let _ = writeln!(out);
     let _ = writeln!(out, "## Analysis Instructions");
     let _ = writeln!(
@@ -1644,6 +1726,126 @@ fn render_graphrag_deep_dive(
     }
 
     out
+}
+
+fn append_hippo_associative_trace(out: &mut String, hippo: &HippoQueryResponse, is_th: bool) {
+    if hippo.hits.is_empty() {
+        return;
+    }
+
+    let trace = if is_th && !hippo.trace_th.trim().is_empty() {
+        hippo.trace_th.trim()
+    } else if !hippo.trace_en.trim().is_empty() {
+        hippo.trace_en.trim()
+    } else {
+        hippo.trace_th.trim()
+    };
+
+    let _ = writeln!(out);
+    let _ = writeln!(out, "### Neuro-Hippocampal Dual-Graph Associative Trace");
+    if !trace.is_empty() {
+        let _ = writeln!(out, "{trace}");
+    }
+    if !hippo.recognition.kept_triples.is_empty() {
+        let _ = writeln!(out);
+        let _ = writeln!(out, "**Top Recognition Triples:**");
+        for triple in hippo
+            .recognition
+            .kept_triples
+            .iter()
+            .take(MAX_HIPPO_RECOGNITION_TRIPLES)
+        {
+            let via = if triple.via_synonym {
+                " · via synonym"
+            } else {
+                ""
+            };
+            let _ = writeln!(
+                out,
+                "- **{}** --[`{}`]--> **{}** _(score: {:.2}, status: `{}`{via})_",
+                compact_snippet(&triple.subject, SHORT_SNIPPET_CHARS),
+                compact_snippet(&triple.predicate, 64),
+                compact_snippet(&triple.object, SHORT_SNIPPET_CHARS),
+                triple.score,
+                triple.temporal_status
+            );
+        }
+    }
+}
+
+fn wave2_coverage_pct(ratio: f64) -> f64 {
+    if ratio.is_finite() {
+        ratio.clamp(0.0, 1.0) * 100.0
+    } else {
+        0.0
+    }
+}
+
+fn has_wave2_sufficiency_diagnostics(wave2: &Wave2PprResponse) -> bool {
+    wave2.wave2_triggered
+        || wave2.sufficiency_before.total_facets > 0
+        || wave2.sufficiency_after.total_facets > 0
+        || (wave2.sufficiency_before.facet_coverage_ratio.is_finite()
+            && wave2.sufficiency_before.facet_coverage_ratio > 0.0)
+        || (wave2.sufficiency_after.facet_coverage_ratio.is_finite()
+            && wave2.sufficiency_after.facet_coverage_ratio > 0.0)
+}
+
+fn append_wave2_sufficiency_summary(
+    out: &mut String,
+    wave2: &Wave2PprResponse,
+    is_th: bool,
+    needs_heading: bool,
+) {
+    if !has_wave2_sufficiency_diagnostics(wave2) {
+        return;
+    }
+
+    let before_pct = wave2_coverage_pct(wave2.sufficiency_before.facet_coverage_ratio);
+    let after_pct = wave2_coverage_pct(wave2.sufficiency_after.facet_coverage_ratio);
+    let new_passages = wave2.newly_discovered_passages.len();
+    let reasons: Vec<String> = wave2
+        .sufficiency_before
+        .trigger_reasons
+        .iter()
+        .map(|r| compact_snippet(&crate::redact::redact(&strip_bidi_controls(r)), 60))
+        .filter(|r| !r.is_empty())
+        .take(2)
+        .collect();
+    let reasons_suffix = if reasons.is_empty() {
+        String::new()
+    } else if is_th {
+        format!(" · เหตุผล: {}", reasons.join(", "))
+    } else {
+        format!(" · reasons: {}", reasons.join(", "))
+    };
+
+    let summary_line = if is_th {
+        if wave2.wave2_triggered {
+            format!(
+                "- **Wave-2 Sufficiency:** `wave2_triggered=true` · ครอบคลุมประเด็น {before_pct:.0}% -> {after_pct:.0}% · ย่อหน้าใหม่ +{new_passages}{reasons_suffix}"
+            )
+        } else {
+            format!(
+                "- **Wave-2 Sufficiency:** `wave2_triggered=false` · ครอบคลุมประเด็น {before_pct:.0}% (เพียงพอใน Wave-1)"
+            )
+        }
+    } else if wave2.wave2_triggered {
+        format!(
+            "- **Wave-2 Sufficiency:** `wave2_triggered=true` · facet_coverage={before_pct:.0}% -> {after_pct:.0}% · new_passages=+{new_passages}{reasons_suffix}"
+        )
+    } else {
+        format!(
+            "- **Wave-2 Sufficiency:** `wave2_triggered=false` · facet_coverage={before_pct:.0}% (Wave-1 sufficient)"
+        )
+    };
+
+    let clean_line = crate::redact::redact(&strip_bidi_controls(&summary_line));
+    if needs_heading {
+        let _ = writeln!(out);
+        let _ = writeln!(out, "### Neuro-Hippocampal Dual-Graph Associative Trace");
+    }
+    let _ = writeln!(out, "{clean_line}");
 }
 
 // ============================================================================
@@ -4503,11 +4705,18 @@ fn build_resolve_belief_contradictions(
     allowed_scopes: Option<&[String]>,
 ) -> Result<Value, String> {
     let scope = optional_str_arg(args, "scope")?;
+    let topic = optional_str_arg(args, "topic")?;
+    let query_arg = optional_str_arg(args, "query")?;
     let effective_scopes = narrow_guest_scopes(scope.as_deref(), allowed_scopes)?;
     let lang_raw = optional_str_arg(args, "lang")?;
     let lang = match lang_raw.as_deref() {
         Some(raw) => parse_lang(Some(raw))?,
-        None if scope.as_deref().is_some_and(contains_thai) => PromptLang::Th,
+        None if scope.as_deref().is_some_and(contains_thai)
+            || topic.as_deref().is_some_and(contains_thai)
+            || query_arg.as_deref().is_some_and(contains_thai) =>
+        {
+            PromptLang::Th
+        }
         None => PromptLang::En,
     };
     let is_th = lang == PromptLang::Th;
@@ -4517,6 +4726,36 @@ fn build_resolve_belief_contradictions(
         .or_else(|| scope.as_ref().map(std::slice::from_ref));
     let analysis = graph_bitemporal_report(paths, report_scopes)
         .map_err(|e| format!("failed to build bi-temporal belief report: {e}"))?;
+
+    let conductance_query = topic
+        .as_deref()
+        .or(query_arg.as_deref())
+        .or_else(|| {
+            analysis
+                .contradictions
+                .first()
+                .map(|c| c.subject_name.as_str())
+        })
+        .map(str::trim)
+        .filter(|q| !q.is_empty())
+        .map(str::to_string);
+    let conductance = conductance_query.and_then(|query| {
+        query_hippo_conductance_scoped(
+            paths,
+            &ConductanceQueryRequest {
+                base: HippoQueryRequest {
+                    query,
+                    top_k: 3,
+                    namespace: scope.clone(),
+                    ..Default::default()
+                },
+                intent_override: Some(HippoQueryIntent::Temporal),
+                ..Default::default()
+            },
+            effective_scopes.as_deref(),
+        )
+        .ok()
+    });
 
     let mut superseded_facts: Vec<_> = analysis
         .facts
@@ -4758,6 +4997,10 @@ fn build_resolve_belief_contradictions(
         }
     }
 
+    if let Some(ref cresp) = conductance {
+        append_bitemporal_conductance_check(&mut out, cresp, is_th);
+    }
+
     let _ = writeln!(out);
     if is_th {
         let _ = writeln!(
@@ -4810,6 +5053,43 @@ fn build_resolve_belief_contradictions(
     };
 
     Ok(prompt_response(description, out))
+}
+
+fn append_bitemporal_conductance_check(
+    out: &mut String,
+    cresp: &ConductanceQueryResponse,
+    is_th: bool,
+) {
+    if cresp.response.hits.is_empty() {
+        return;
+    }
+
+    let trace = if is_th && !cresp.response.trace_th.trim().is_empty() {
+        cresp.response.trace_th.trim()
+    } else if !cresp.response.trace_en.trim().is_empty() {
+        cresp.response.trace_en.trim()
+    } else {
+        cresp.response.trace_th.trim()
+    };
+
+    let attenuated = cresp.pattern_separation.superseded_edges_attenuated;
+
+    let _ = writeln!(out);
+    let _ = writeln!(out, "### Bi-Temporal Conductance Dual-Graph Check");
+    if !trace.is_empty() {
+        let _ = writeln!(out, "{trace}");
+    }
+    if is_th {
+        let _ = writeln!(
+            out,
+            "- เส้นเชื่อมที่ถูกแทนที่และถูกลดน้ำหนัก (`superseded_edges_attenuated`): **{attenuated}**"
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "- Superseded edges attenuated (`superseded_edges_attenuated`): **{attenuated}**"
+        );
+    }
 }
 
 // ============================================================================
@@ -6498,10 +6778,10 @@ fn build_benchmark_beyond_paper(
 
     let description = match lang {
         PromptLang::En => {
-            "Reproducible 6-architecture Beyond-Paper benchmark playbook grounded in the latest saved leaderboard and category focus"
+            "Reproducible 8-architecture Beyond-Paper benchmark playbook grounded in the latest saved leaderboard and category focus"
         }
         PromptLang::Th => {
-            "คู่มือรันและวิเคราะห์ผลเบนช์มาร์ก Beyond-Paper 6 สถาปัตยกรรม พร้อมตารางคะแนนล่าสุดและจุดโฟกัสตามหมวดงาน"
+            "คู่มือรันและวิเคราะห์ผลเบนช์มาร์ก Beyond-Paper 8 สถาปัตยกรรม พร้อมตารางคะแนนล่าสุดและจุดโฟกัสตามหมวดงาน"
         }
     };
 
@@ -6560,7 +6840,7 @@ fn render_benchmark_beyond_paper(
     if is_th {
         let _ = writeln!(
             out,
-            "# เบนช์มาร์ก Beyond-Paper 6 สถาปัตยกรรม (Benchmark Beyond-Paper · PanyaForge)"
+            "# เบนช์มาร์ก Beyond-Paper 8 สถาปัตยกรรม (Benchmark Beyond-Paper · PanyaForge)"
         );
         let _ = writeln!(out, "- หมวดโฟกัส (focus): `{focus_label}`");
         if is_scoped_guest {
@@ -6578,22 +6858,24 @@ fn render_benchmark_beyond_paper(
             );
             let _ = writeln!(
                 out,
-                "- ส่วนต่างคะแนน PanyaForge เทียบคู่แข่ง: vs BM25 `{:+.4}` · vs Hybrid RAG `{:+.4}` · vs GraphRAG `{:+.4}`",
+                "- ส่วนต่างคะแนน PanyaForge เทียบคู่แข่ง: vs BM25 `{:+.4}` · vs Hybrid RAG `{:+.4}` · vs GraphRAG `{:+.4}` · vs HippoRAG v2 `{:+.4}` · vs HippoRAG v3* `{:+.4}`",
                 report.panyaforge_vs_bm25_gain,
                 report.panyaforge_vs_hybrid_gain,
-                report.panyaforge_vs_graphrag_gain
+                report.panyaforge_vs_graphrag_gain,
+                report.panyaforge_vs_hipporag_v2_gain,
+                report.panyaforge_vs_hipporag_v3_gain
             );
         } else {
             let _ = writeln!(out);
             let _ = writeln!(
                 out,
-                "> ยังไม่พบรายงานเบนช์มาร์ก Beyond-Paper ที่บันทึกไว้ — เรียก `panyaforge_run_benchmark` เพื่อรันชุดทดสอบแบบทำซ้ำได้ครบทั้ง 6 สถาปัตยกรรมและบันทึกตารางคะแนนล่าสุด"
+                "> ยังไม่พบรายงานเบนช์มาร์ก Beyond-Paper ที่บันทึกไว้ — เรียก `panyaforge_run_benchmark` เพื่อรันชุดทดสอบแบบทำซ้ำได้ครบทั้ง 8 สถาปัตยกรรมและบันทึกตารางคะแนนล่าสุด"
             );
         }
     } else {
         let _ = writeln!(
             out,
-            "# Beyond-Paper 6-Architecture Retrieval Benchmark (PanyaForge)"
+            "# Beyond-Paper 8-Architecture Retrieval Benchmark (PanyaForge)"
         );
         let _ = writeln!(out, "- Category focus: `{focus_label}`");
         if is_scoped_guest {
@@ -6611,16 +6893,18 @@ fn render_benchmark_beyond_paper(
             );
             let _ = writeln!(
                 out,
-                "- PanyaForge gains vs baselines: vs BM25 `{:+.4}` · vs Hybrid RAG `{:+.4}` · vs GraphRAG `{:+.4}`",
+                "- PanyaForge gains vs baselines: vs BM25 `{:+.4}` · vs Hybrid RAG `{:+.4}` · vs GraphRAG `{:+.4}` · vs HippoRAG v2 `{:+.4}` · vs HippoRAG v3* `{:+.4}`",
                 report.panyaforge_vs_bm25_gain,
                 report.panyaforge_vs_hybrid_gain,
-                report.panyaforge_vs_graphrag_gain
+                report.panyaforge_vs_graphrag_gain,
+                report.panyaforge_vs_hipporag_v2_gain,
+                report.panyaforge_vs_hipporag_v3_gain
             );
         } else {
             let _ = writeln!(out);
             let _ = writeln!(
                 out,
-                "> No saved Beyond-Paper benchmark report found yet. Run `panyaforge_run_benchmark` to execute the reproducible 6-architecture suite across Multi-Hop, Bi-Temporal, Proximity/Thai, and Thematic tasks and persist the latest leaderboard."
+                "> No saved Beyond-Paper benchmark report found yet. Run `panyaforge_run_benchmark` to execute the reproducible 8-architecture suite across Multi-Hop, Bi-Temporal, Proximity/Thai, Thematic, and Neuro-Hippocampal tasks and persist the latest leaderboard."
             );
         }
     }
@@ -6655,6 +6939,16 @@ fn render_benchmark_beyond_paper(
                 "- **PanyaForge vs GraphRAG Gain:** `{:+.4}`",
                 report.panyaforge_vs_graphrag_gain
             );
+            let _ = writeln!(
+                out,
+                "- **PanyaForge vs HippoRAG v2 Gain:** `{:+.4}`",
+                report.panyaforge_vs_hipporag_v2_gain
+            );
+            let _ = writeln!(
+                out,
+                "- **PanyaForge vs HippoRAG v3* Gain:** `{:+.4}`",
+                report.panyaforge_vs_hipporag_v3_gain
+            );
         } else {
             let _ = writeln!(out, "- **Winner:** `{winner_safe}`");
             let _ = writeln!(out, "- **Total Cases:** {}", report.total_cases);
@@ -6673,6 +6967,16 @@ fn render_benchmark_beyond_paper(
                 "- **PanyaForge vs GraphRAG Gain:** `{:+.4}`",
                 report.panyaforge_vs_graphrag_gain
             );
+            let _ = writeln!(
+                out,
+                "- **PanyaForge vs HippoRAG v2 Gain:** `{:+.4}`",
+                report.panyaforge_vs_hipporag_v2_gain
+            );
+            let _ = writeln!(
+                out,
+                "- **PanyaForge vs HippoRAG v3* Gain:** `{:+.4}`",
+                report.panyaforge_vs_hipporag_v3_gain
+            );
         }
         let leaderboard = report.markdown_leaderboard.trim();
         if !leaderboard.is_empty() {
@@ -6687,20 +6991,20 @@ fn render_benchmark_beyond_paper(
     } else {
         let _ = writeln!(
             out,
-            "_No saved benchmark leaderboard yet — invoke `panyaforge_run_benchmark` to generate and persist the latest 6-architecture report._"
+            "_No saved benchmark leaderboard yet — invoke `panyaforge_run_benchmark` to generate and persist the latest 8-architecture report._"
         );
     }
 
-    // Section 2: 6-Architecture Matrix & Category Focus
+    // Section 2: 8-Architecture Matrix & Category Focus
     let _ = writeln!(out);
     if is_th {
         let _ = writeln!(
             out,
-            "## 2. เกณฑ์เปรียบเทียบ 6 สถาปัตยกรรมและโฟกัสตามหมวดงาน (4 Task Categories)"
+            "## 2. เกณฑ์เปรียบเทียบ 8 สถาปัตยกรรมและโฟกัสตามหมวดงาน (Task Categories)"
         );
         let _ = writeln!(
             out,
-            "- **6 สถาปัตยกรรมที่เปรียบเทียบ:** Naive BM25, Dense/Vector-only, Hybrid RAG (BM25 + Vector + RRF), Standard GraphRAG, RAPTOR / Hierarchical Tree, และ **PanyaForge Full Stack** (Hybrid + Bi-Temporal GraphRAG + ColBERT MaxSim + RAPTOR + Agentic Routing)"
+            "- **8 สถาปัตยกรรมที่เปรียบเทียบ:** Naive BM25, Dense/Vector-only, Hybrid RAG (BM25 + Vector + RRF), Standard GraphRAG, HippoRAG v1 (PPR), HippoRAG v2 (Non-Parametric + Recognition Memory), HippoRAG v3* (Predicted Dual-Graph + Bi-Temporal), และ **PanyaForge v5 Full Stack** (Hybrid + Bi-Temporal GraphRAG + Neuro-Hippocampal Plasticity + ColBERT MaxSim + RAPTOR + Agentic Routing)"
         );
         let _ = writeln!(
             out,
@@ -6721,11 +7025,11 @@ fn render_benchmark_beyond_paper(
     } else {
         let _ = writeln!(
             out,
-            "## 2. 6-Architecture Matrix & Task Category Focus (4 Categories)"
+            "## 2. 8-Architecture Matrix & Task Category Focus"
         );
         let _ = writeln!(
             out,
-            "- **6 Benchmarked Architectures:** Naive BM25, Dense/Vector-only, Hybrid RAG (BM25 + Vector + RRF), Standard GraphRAG, RAPTOR / Hierarchical Tree, and **PanyaForge Full Stack** (Hybrid + Bi-Temporal GraphRAG + ColBERT MaxSim + RAPTOR + Agentic Routing)."
+            "- **8 Benchmarked Architectures:** Naive BM25, Dense/Vector-only, Hybrid RAG (BM25 + Vector + RRF), Standard GraphRAG, HippoRAG v1 (PPR), HippoRAG v2 (Non-Parametric + Recognition Memory), HippoRAG v3* (Predicted Dual-Graph + Bi-Temporal), and **PanyaForge v5 Full Stack** (Hybrid + Bi-Temporal GraphRAG + Neuro-Hippocampal Plasticity + ColBERT MaxSim + RAPTOR + Agentic Routing)."
         );
         let _ = writeln!(
             out,
@@ -6822,11 +7126,11 @@ fn render_benchmark_beyond_paper(
         );
         let _ = writeln!(
             out,
-            "- [ ] **1. รันชุดทดสอบที่ทำซ้ำได้ (`panyaforge_run_benchmark`):** เรียกเครื่องมือ `panyaforge_run_benchmark` เพื่อรันการเปรียบเทียบครบทั้ง 6 สถาปัตยกรรมบนชุดเคส Multi-Hop, Bi-Temporal, Proximity/Thai และ Thematic (หรืออ่านผลล่าสุดที่บันทึกไว้ด้านบนหากต้องการวิเคราะห์ทันที)"
+            "- [ ] **1. รันชุดทดสอบที่ทำซ้ำได้ (`panyaforge_run_benchmark`):** เรียกเครื่องมือ `panyaforge_run_benchmark` เพื่อรันการเปรียบเทียบครบทั้ง 8 สถาปัตยกรรมบนชุดเคส Multi-Hop, Bi-Temporal, Proximity/Thai, Thematic และ Neuro-Hippocampal (หรืออ่านผลล่าสุดที่บันทึกไว้ด้านบนหากต้องการวิเคราะห์ทันที)"
         );
         let _ = writeln!(
             out,
-            "- [ ] **2. ตรวจสอบส่วนต่างคะแนนกับฐานเปรียบเทียบ (Baseline Gains):** ตรวจผู้ชนะโดยรวม (`winner`), จำนวนเคส (`total_cases`) และค่าส่วนต่าง `panyaforge_vs_bm25_gain`, `panyaforge_vs_hybrid_gain`, `panyaforge_vs_graphrag_gain` ให้แน่ใจว่า PanyaForge ไม่ถดถอยในหมวดใด"
+            "- [ ] **2. ตรวจสอบส่วนต่างคะแนนกับฐานเปรียบเทียบ (Baseline Gains):** ตรวจผู้ชนะโดยรวม (`winner`), จำนวนเคส (`total_cases`) และค่าส่วนต่าง `panyaforge_vs_bm25_gain`, `panyaforge_vs_hybrid_gain`, `panyaforge_vs_graphrag_gain`, `panyaforge_vs_hipporag_v2_gain`, `panyaforge_vs_hipporag_v3_gain` ให้แน่ใจว่า PanyaForge ไม่ถดถอยในหมวดใด"
         );
         let _ = writeln!(
             out,
@@ -6840,11 +7144,11 @@ fn render_benchmark_beyond_paper(
         let _ = writeln!(out, "## 3. Step-by-Step Execution & Analysis Playbook");
         let _ = writeln!(
             out,
-            "- [ ] **1. Execute the reproducible suite (`panyaforge_run_benchmark`):** call `panyaforge_run_benchmark` to benchmark all 6 retrieval architectures across Multi-Hop, Bi-Temporal, Proximity/Thai, and Thematic tasks (or analyze the persisted report above if already fresh)."
+            "- [ ] **1. Execute the reproducible suite (`panyaforge_run_benchmark`):** call `panyaforge_run_benchmark` to benchmark all 8 retrieval architectures across Multi-Hop, Bi-Temporal, Proximity/Thai, Thematic, and Neuro-Hippocampal tasks (or analyze the persisted report above if already fresh)."
         );
         let _ = writeln!(
             out,
-            "- [ ] **2. Audit baseline gains & leaderboard:** verify the overall `winner`, `total_cases`, and PanyaForge's margins (`panyaforge_vs_bm25_gain`, `panyaforge_vs_hybrid_gain`, `panyaforge_vs_graphrag_gain`), flagging any negative delta or thin margin."
+            "- [ ] **2. Audit baseline gains & leaderboard:** verify the overall `winner`, `total_cases`, and PanyaForge's margins (`panyaforge_vs_bm25_gain`, `panyaforge_vs_hybrid_gain`, `panyaforge_vs_graphrag_gain`, `panyaforge_vs_hipporag_v2_gain`, `panyaforge_vs_hipporag_v3_gain`), flagging any negative delta or thin margin."
         );
         let _ = writeln!(
             out,
@@ -8357,7 +8661,7 @@ mod tests {
         assert!(required_args("resolve-belief-contradictions").is_empty());
         assert_eq!(
             all_arg_names("resolve-belief-contradictions"),
-            vec!["scope", "lang"]
+            vec!["scope", "topic", "query", "lang"]
         );
         assert!(required_args("sleep-consolidation-review").is_empty());
         assert_eq!(
@@ -9118,7 +9422,7 @@ mod tests {
         .unwrap();
         let r15_en_text = extract_prompt_text(&r15_en);
         assert!(
-            r15_en_text.contains("# Beyond-Paper 6-Architecture Retrieval Benchmark (PanyaForge)")
+            r15_en_text.contains("# Beyond-Paper 8-Architecture Retrieval Benchmark (PanyaForge)")
         );
         assert!(r15_en_text.contains("panyaforge_run_benchmark"));
 
@@ -9130,7 +9434,7 @@ mod tests {
         .unwrap();
         let r15_th_text = extract_prompt_text(&r15_th);
         assert!(r15_th_text.contains(
-            "# เบนช์มาร์ก Beyond-Paper 6 สถาปัตยกรรม (Benchmark Beyond-Paper · PanyaForge)"
+            "# เบนช์มาร์ก Beyond-Paper 8 สถาปัตยกรรม (Benchmark Beyond-Paper · PanyaForge)"
         ));
         assert!(r15_th_text.contains("panyaforge_run_benchmark"));
 
@@ -10406,11 +10710,13 @@ mod tests {
         let en = get_prompt(&paths, PROMPT_BENCHMARK_BEYOND_PAPER, &Map::new()).unwrap();
         let en_text = extract_prompt_text(&en);
         assert!(en_text.contains("PanyaForge Safety Notice"));
-        assert!(en_text.contains("# Beyond-Paper 6-Architecture Retrieval Benchmark (PanyaForge)"));
+        assert!(en_text.contains("# Beyond-Paper 8-Architecture Retrieval Benchmark (PanyaForge)"));
         assert!(en_text.contains("## 1. Latest Saved Benchmark Summary & Leaderboard"));
-        assert!(en_text.contains("## 2. 6-Architecture Matrix & Task Category Focus"));
+        assert!(en_text.contains("## 2. 8-Architecture Matrix & Task Category Focus"));
         assert!(en_text.contains("## 3. Step-by-Step Execution & Analysis Playbook"));
         assert!(en_text.contains("panyaforge_run_benchmark"));
+        assert!(en_text.contains("panyaforge_vs_hipporag_v2_gain"));
+        assert!(en_text.contains("panyaforge_vs_hipporag_v3_gain"));
         assert!(en_text.contains("Multi-Hop"));
         assert!(en_text.contains("Bi-Temporal"));
         assert!(en_text.contains("Proximity/Thai"));
@@ -10427,10 +10733,12 @@ mod tests {
         let th_text = extract_prompt_text(&th);
         assert!(th_text.contains("PanyaForge Safety Notice"));
         assert!(th_text.contains(
-            "# เบนช์มาร์ก Beyond-Paper 6 สถาปัตยกรรม (Benchmark Beyond-Paper · PanyaForge)"
+            "# เบนช์มาร์ก Beyond-Paper 8 สถาปัตยกรรม (Benchmark Beyond-Paper · PanyaForge)"
         ));
         assert!(th_text.contains("จุดโฟกัส Proximity/Thai"));
         assert!(th_text.contains("panyaforge_run_benchmark"));
+        assert!(th_text.contains("panyaforge_vs_hipporag_v2_gain"));
+        assert!(th_text.contains("panyaforge_vs_hipporag_v3_gain"));
 
         let th_via_lang_alias = get_prompt(
             &paths,
@@ -12050,6 +12358,297 @@ mod tests {
         assert!(
             blast_text.contains("Scoped guest view"),
             "expected scoped guest notice in pre-edit-blast-radius:\n{blast_text}"
+        );
+    }
+
+    #[test]
+    fn test_phase42_hippo_associative_trace_rendering() {
+        use crate::graphrag::hippo::{HippoRetrievalHit, RecognitionResult, ScoredHippoTriple};
+
+        let empty = HippoQueryResponse::default();
+        let mut empty_out = String::new();
+        append_hippo_associative_trace(&mut empty_out, &empty, false);
+        assert!(empty_out.is_empty());
+
+        let populated = HippoQueryResponse {
+            query: "PanyaForge GraphRAG".to_string(),
+            hits: vec![HippoRetrievalHit {
+                rank: 1,
+                passage_id: "passage:c1".to_string(),
+                chunk_id: "c1".to_string(),
+                doc_id: "d1".to_string(),
+                doc_title: "PanyaForge Architecture".to_string(),
+                namespace: "panyaforge".to_string(),
+                preview: "PanyaForge uses HippoRAG dual-graph PPR.".to_string(),
+                score: 0.91,
+                ppr_score: 0.72,
+                direct_passage_score: 0.65,
+                phrase_bridge_score: 0.55,
+                is_superseded: false,
+                matched_triples: vec!["t1".to_string()],
+                matched_phrases: vec!["panyaforge".to_string()],
+            }],
+            recognition: RecognitionResult {
+                kept_triples: vec![ScoredHippoTriple {
+                    triple_id: "t1".to_string(),
+                    subject_id: "phrase:panyaforge".to_string(),
+                    subject: "PanyaForge".to_string(),
+                    predicate: "uses".to_string(),
+                    object_id: "phrase:dual_graph_ppr".to_string(),
+                    object: "Dual-Graph PPR".to_string(),
+                    passage_id: "passage:c1".to_string(),
+                    namespace: "panyaforge".to_string(),
+                    temporal_status: "current".to_string(),
+                    relation_family: "dependency".to_string(),
+                    score: 0.88,
+                    matched_terms: vec!["panyaforge".to_string()],
+                    via_synonym: true,
+                    avg_endpoint_degree: 2.0,
+                }],
+                candidate_count: 3,
+                pruned_count: 2,
+                hub_pruned_count: 1,
+                ..Default::default()
+            },
+            trace_en: "Mode: PanyaForge Enhanced | PPR: 6 iters".to_string(),
+            trace_th: "โหมด: PanyaForge Enhanced | PPR: 6 รอบ".to_string(),
+            ..Default::default()
+        };
+
+        let mut en_out = String::new();
+        append_hippo_associative_trace(&mut en_out, &populated, false);
+        assert!(en_out.contains("### Neuro-Hippocampal Dual-Graph Associative Trace"));
+        assert!(en_out.contains("Mode: PanyaForge Enhanced"));
+        assert!(!en_out.contains("โหมด:"));
+        assert!(en_out.contains("**PanyaForge** --[`uses`]--> **Dual-Graph PPR**"));
+        assert!(en_out.contains("via synonym"));
+
+        let mut th_out = String::new();
+        append_hippo_associative_trace(&mut th_out, &populated, true);
+        assert!(th_out.contains("### Neuro-Hippocampal Dual-Graph Associative Trace"));
+        assert!(th_out.contains("โหมด: PanyaForge Enhanced"));
+        assert!(!th_out.contains("Mode: PanyaForge Enhanced"));
+        assert!(th_out.contains("**PanyaForge** --[`uses`]--> **Dual-Graph PPR**"));
+    }
+
+    #[test]
+    fn test_phase43_bitemporal_conductance_check_rendering() {
+        use crate::graphrag::hippo::{HippoRetrievalHit, PatternSeparationReport};
+
+        let empty = ConductanceQueryResponse::default();
+        let mut empty_out = String::new();
+        append_bitemporal_conductance_check(&mut empty_out, &empty, false);
+        assert!(empty_out.is_empty());
+
+        let populated = ConductanceQueryResponse {
+            response: HippoQueryResponse {
+                query: "PanyaForge".to_string(),
+                hits: vec![HippoRetrievalHit {
+                    rank: 1,
+                    passage_id: "passage:c1".to_string(),
+                    chunk_id: "c1".to_string(),
+                    doc_id: "d1".to_string(),
+                    doc_title: "Storage Migration ADR".to_string(),
+                    namespace: "panyaforge".to_string(),
+                    preview: "Production migrated from SQLite to AtomicJSONL.".to_string(),
+                    score: 0.91,
+                    ppr_score: 0.72,
+                    direct_passage_score: 0.65,
+                    phrase_bridge_score: 0.55,
+                    is_superseded: false,
+                    matched_triples: vec!["t1".to_string()],
+                    matched_phrases: vec!["panyaforge".to_string()],
+                }],
+                trace_en: "Intent: temporal (95%) | PPR: 6 iters".to_string(),
+                trace_th: "เจตนาคำค้น: temporal (95%) | PPR: 6 รอบ".to_string(),
+                ..Default::default()
+            },
+            detected_intent: HippoQueryIntent::Temporal,
+            pattern_separation: PatternSeparationReport {
+                enabled: true,
+                superseded_edges_attenuated: 3,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let mut en_out = String::new();
+        append_bitemporal_conductance_check(&mut en_out, &populated, false);
+        assert!(en_out.contains("### Bi-Temporal Conductance Dual-Graph Check"));
+        assert!(en_out.contains("Intent: temporal (95%)"));
+        assert!(!en_out.contains("เจตนาคำค้น:"));
+        assert!(en_out.contains("superseded_edges_attenuated"));
+        assert!(en_out.contains("**3**"));
+
+        let mut th_out = String::new();
+        append_bitemporal_conductance_check(&mut th_out, &populated, true);
+        assert!(th_out.contains("### Bi-Temporal Conductance Dual-Graph Check"));
+        assert!(th_out.contains("เจตนาคำค้น: temporal (95%)"));
+        assert!(!th_out.contains("Intent: temporal (95%)"));
+        assert!(th_out.contains("superseded_edges_attenuated"));
+        assert!(th_out.contains("**3**"));
+    }
+
+    #[test]
+    fn test_phase46_graphrag_deep_dive_includes_wave2_sufficiency_summary_zero_writes() {
+        use crate::rag::EvidenceSufficiencyReport;
+
+        fn snapshot_tree(root: &std::path::Path) -> BTreeMap<std::path::PathBuf, Option<Vec<u8>>> {
+            fn walk(
+                dir: &std::path::Path,
+                base: &std::path::Path,
+                acc: &mut BTreeMap<std::path::PathBuf, Option<Vec<u8>>>,
+            ) {
+                if let Ok(entries) = fs::read_dir(dir) {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        let rel = path.strip_prefix(base).unwrap_or(&path).to_path_buf();
+                        if path.is_dir() {
+                            acc.insert(rel, None);
+                            walk(&path, base, acc);
+                        } else if let Ok(bytes) = fs::read(&path) {
+                            acc.insert(rel, Some(bytes));
+                        }
+                    }
+                }
+            }
+            let mut acc = BTreeMap::new();
+            walk(root, root, &mut acc);
+            acc
+        }
+
+        // 1. Prompt catalog count remains unchanged at 19.
+        assert_eq!(
+            prompts_list()["prompts"]
+                .as_array()
+                .expect("prompts list array")
+                .len(),
+            19
+        );
+
+        // 2. Direct rendering check: empty diagnostics omit line; triggered & sufficient render 1 redacted line.
+        let empty_wave2 = Wave2PprResponse {
+            query: String::new(),
+            detected_intent: HippoQueryIntent::Balanced,
+            wave1_hits_count: 0,
+            wave2_triggered: false,
+            newly_discovered_passages: Vec::new(),
+            sufficiency_before: EvidenceSufficiencyReport::default(),
+            sufficiency_after: EvidenceSufficiencyReport::default(),
+            supernodes_used: 0,
+            latent_bridges_used: 0,
+            hits: Vec::new(),
+            trace_en: String::new(),
+            trace_th: String::new(),
+            elapsed_ms: 0,
+        };
+        let mut empty_out = String::new();
+        append_wave2_sufficiency_summary(&mut empty_out, &empty_wave2, false, false);
+        assert!(empty_out.is_empty());
+
+        let secret_tok = concat!("sk-", "wave2secret12345678901234567890");
+        let triggered_wave2 = Wave2PprResponse {
+            query: "PanyaForge GraphRAG".to_string(),
+            detected_intent: HippoQueryIntent::MultiHop,
+            wave1_hits_count: 1,
+            wave2_triggered: true,
+            newly_discovered_passages: vec!["passage:c2".to_string()],
+            sufficiency_before: EvidenceSufficiencyReport {
+                total_facets: 2,
+                facet_coverage_ratio: 0.5,
+                needs_wave2: true,
+                trigger_reasons: vec![format!("low facet coverage near {secret_tok}")],
+                ..Default::default()
+            },
+            sufficiency_after: EvidenceSufficiencyReport {
+                total_facets: 2,
+                facet_coverage_ratio: 1.0,
+                ..Default::default()
+            },
+            supernodes_used: 1,
+            latent_bridges_used: 1,
+            hits: Vec::new(),
+            trace_en: String::new(),
+            trace_th: String::new(),
+            elapsed_ms: 1,
+        };
+
+        let mut en_line = String::new();
+        append_wave2_sufficiency_summary(&mut en_line, &triggered_wave2, false, false);
+        assert_eq!(en_line.trim().lines().count(), 1);
+        assert!(en_line.contains("Wave-2 Sufficiency:"));
+        assert!(en_line.contains("wave2_triggered=true"));
+        assert!(en_line.contains("50% -> 100%"));
+        assert!(en_line.contains("+1"));
+        assert!(!en_line.contains(secret_tok));
+
+        let mut th_line = String::new();
+        append_wave2_sufficiency_summary(&mut th_line, &triggered_wave2, true, false);
+        assert_eq!(th_line.trim().lines().count(), 1);
+        assert!(th_line.contains("Wave-2 Sufficiency:"));
+        assert!(th_line.contains("ครอบคลุมประเด็น 50% -> 100%"));
+        assert!(!th_line.contains(secret_tok));
+
+        // 3. End-to-end scoped guest prompt call: renders Wave-2 summary cleanly, isolates scopes, ZERO disk writes.
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+        remember(
+            &paths,
+            RememberRequest {
+                content: "PanyaForge GraphRAG BetaWave2SecretMarker internal rollout".to_string(),
+                title: Some("BetaWave2Secret".to_string()),
+                kind: Some(MemoryKind::Decision),
+                namespace: Some("beta-secret-ns".to_string()),
+                ..RememberRequest::default()
+            },
+        )
+        .unwrap();
+        seed_rich_store(&paths);
+
+        let before = snapshot_tree(&paths.root);
+        let guest_scopes = ["panyaforge".to_string()];
+
+        let resp = get_prompt_scoped(
+            &paths,
+            PROMPT_GRAPHRAG_DEEP_DIVE,
+            &make_args(&[("query", json!("PanyaForge GraphRAG"))]),
+            Some(&guest_scopes),
+        )
+        .unwrap();
+        let text = extract_prompt_text(&resp);
+        assert!(text.contains("# GraphRAG Deep Dive"));
+        assert!(text.contains("### Neuro-Hippocampal Dual-Graph Associative Trace"));
+        assert!(
+            text.contains("Wave-2 Sufficiency:"),
+            "expected Wave-2 Sufficiency summary in graphrag-deep-dive:\n{text}"
+        );
+        assert!(!text.contains("beta-secret-ns"));
+        assert!(!text.contains("BetaWave2SecretMarker"));
+
+        // Fail-closed guest scope rejections
+        assert!(get_prompt_scoped(
+            &paths,
+            PROMPT_GRAPHRAG_DEEP_DIVE,
+            &make_args(&[
+                ("query", json!("PanyaForge GraphRAG")),
+                ("namespace", json!("beta-secret-ns")),
+            ]),
+            Some(&guest_scopes),
+        )
+        .is_err());
+        assert!(get_prompt_scoped(
+            &paths,
+            PROMPT_GRAPHRAG_DEEP_DIVE,
+            &make_args(&[("query", json!("PanyaForge GraphRAG"))]),
+            Some(&[]),
+        )
+        .is_err());
+
+        let after = snapshot_tree(&paths.root);
+        assert_eq!(
+            before, after,
+            "scoped graphrag-deep-dive with Wave-2 diagnostics must perform zero disk writes"
         );
     }
 }

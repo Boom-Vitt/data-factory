@@ -681,6 +681,29 @@ pub enum RagCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Predict anticipatory next-hop context (Wave-2 PPR, CA3 bridges, ADRs, workflows & blast-radius)
+    Prospective {
+        /// Current query, task, or engineering question
+        query: String,
+        /// Optional active file path or symbol currently being worked on
+        #[arg(long)]
+        active_file: Option<String>,
+        /// Optional namespace filter
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Max next-hop passages to retrieve (default 8)
+        #[arg(long, default_value_t = 8)]
+        top_k: usize,
+        /// Skip repository code blast-radius lookup
+        #[arg(long)]
+        no_code_impact: bool,
+        /// Optional bi-temporal as-of date/timestamp cutoff (e.g. 2026-02-01)
+        #[arg(long)]
+        as_of: Option<String>,
+        /// Output machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -891,6 +914,89 @@ pub enum GraphCommand {
         #[arg(long, default_value_t = 50)]
         limit: usize,
         /// Emit JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Build or inspect PanyaForge's Bipartite Phrase+Passage+Synonymy Dual-Graph (HippoRAG v2/v3-grade)
+    HippoBuild {
+        /// Inspect stats in memory without writing hippo_dual_graph.json
+        #[arg(long)]
+        dry_run: bool,
+        /// Optional namespace scope filter for inspection
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Output JSON instead of human-readable summary
+        #[arg(long)]
+        json: bool,
+    },
+    /// Query PanyaForge's Neuro-Hippocampal Dual-Graph via Recognition Memory + Dual-Seeded PPR
+    HippoQuery {
+        /// Query text (English or Thai)
+        query: String,
+        /// Retrieval mode: 'enhanced' (default, bi-temporal) or 'v2' (faithful HippoRAG v2)
+        #[arg(long, default_value = "enhanced")]
+        mode: String,
+        /// Maximum passages to return
+        #[arg(long, default_value_t = 8)]
+        top_k: usize,
+        /// Optional namespace filter
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Passage reset seed weight relative to phrase seeds [0.0..=1.0]
+        #[arg(long, default_value_t = 0.22)]
+        passage_weight: f64,
+        /// Optional Phase 43 query intent override (temporal, causal, multihop, thematic, code, procedural, balanced)
+        #[arg(long)]
+        intent: Option<String>,
+        /// Optional ISO-8601 date (YYYY-MM-DD) or RFC3339 timestamp for bi-temporal time-travel PPR
+        #[arg(long)]
+        as_of: Option<String>,
+        /// Enable Phase 43 relation-typed conductance + Dentate-Gyrus pattern separation
+        #[arg(long)]
+        conductance: bool,
+        /// Disable Dentate-Gyrus hub inhibition & hit orthogonalization
+        #[arg(long)]
+        no_pattern_separation: bool,
+        /// Dentate-Gyrus hub inhibition strength [0.0..=1.0] (implies --conductance)
+        #[arg(long)]
+        hub_inhibition: Option<f64>,
+        /// Enable Phase 46 iterative Evidence-Sufficiency Wave-2 Inhibitory Re-Seeded PPR
+        #[arg(long)]
+        wave2: bool,
+        /// Output JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Predict unwritten latent associations via CA3 Hippocampal Pattern Completion (Adamic-Adar + RA)
+    PredictLinks {
+        /// Optional target phrase/entity to focus link prediction around
+        #[arg(long)]
+        target: Option<String>,
+        /// Maximum predicted latent links to return
+        #[arg(long, default_value_t = 15)]
+        top_k: usize,
+        /// Optional namespace filter
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Minimum normalized prediction score [0.0..=10.0]
+        #[arg(long)]
+        min_score: Option<f64>,
+        /// Output JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect, train (LTP/LTD + Ebbinghaus decay), or reset Hebbian Synaptic Plasticity weights
+    Plasticity {
+        /// Action: stats (default, read-only), train (apply feedback LTP/LTD + decay), or reset
+        #[arg(long, default_value = "stats")]
+        action: String,
+        /// Optional namespace scope
+        #[arg(long)]
+        namespace: Option<String>,
+        /// When action=train, apply Ebbinghaus homeostatic decay only without re-reading feedback
+        #[arg(long)]
+        decay_only: bool,
+        /// Output machine-readable JSON
         #[arg(long)]
         json: bool,
     },
@@ -3123,6 +3229,164 @@ pub async fn run_rag_command(paths: &StorePaths, cmd: RagCommand) -> Result<()> 
             print_verification_report(&report_val);
             Ok(())
         }
+        RagCommand::Prospective {
+            query,
+            active_file,
+            namespace,
+            top_k,
+            no_code_impact,
+            as_of,
+            json,
+        } => {
+            let req = crate::rag::ProspectiveContextRequest {
+                query,
+                active_file: active_file
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+                namespace: namespace
+                    .map(|ns| ns.trim().to_string())
+                    .filter(|ns| !ns.is_empty()),
+                top_k,
+                include_code_impact: !no_code_impact,
+                include_workflows: true,
+                as_of: as_of
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+            };
+            let resp = crate::rag::predict_next_context_scoped(paths, &req, None)?;
+            if json {
+                return print_json(&resp);
+            }
+            print_prospective_context_response(&resp);
+            Ok(())
+        }
+    }
+}
+
+fn print_prospective_context_response(resp: &crate::rag::ProspectiveContextResponse) {
+    let active_label = resp.active_file.as_deref().unwrap_or("none");
+    println!(
+        "Prospective Context [intent={}, active_file={active_label}] in {} ms",
+        resp.detected_intent.as_str(),
+        resp.elapsed_ms,
+    );
+    if !resp.anticipatory_brief_en.trim().is_empty() {
+        println!("Brief: {}", resp.anticipatory_brief_en.trim());
+    }
+    println!(
+        "Wave-2 PPR: triggered={} | coverage {:.0}% ({}/{}) -> {:.0}% ({}/{}) | entropy {:.3} -> {:.3}",
+        resp.wave2_triggered,
+        resp.sufficiency_before.facet_coverage_ratio * 100.0,
+        resp.sufficiency_before.covered_facets.len(),
+        resp.sufficiency_before.total_facets,
+        resp.sufficiency_after.facet_coverage_ratio * 100.0,
+        resp.sufficiency_after.covered_facets.len(),
+        resp.sufficiency_after.total_facets,
+        resp.sufficiency_before.ppr_entropy,
+        resp.sufficiency_after.ppr_entropy,
+    );
+    if !resp.sufficiency_before.trigger_reasons.is_empty() {
+        println!(
+            "Wave-2 reasons: {}",
+            resp.sufficiency_before.trigger_reasons.join(", ")
+        );
+    }
+
+    if resp.next_hop_passages.is_empty() {
+        println!("Next-hop passages: none");
+    } else {
+        println!("Next-hop passages ({}):", resp.next_hop_passages.len());
+        print_hippo_hit_list(&resp.next_hop_passages);
+    }
+
+    if !resp.predicted_latent_links.is_empty() {
+        println!(
+            "Predicted latent links ({}):",
+            resp.predicted_latent_links.len()
+        );
+        for (idx, edge) in resp.predicted_latent_links.iter().enumerate() {
+            let witnesses = if edge.shared_witnesses.is_empty() {
+                "-".to_string()
+            } else {
+                edge.shared_witnesses.join(", ")
+            };
+            println!(
+                "  {}. {} <~> {} (score={:.3}, reason={}, witnesses={witnesses})",
+                idx + 1,
+                edge.surface_a,
+                edge.surface_b,
+                edge.score,
+                edge.reason,
+            );
+        }
+    }
+
+    if !resp.decision_warnings.is_empty() {
+        println!("ADR / Decision warnings ({}):", resp.decision_warnings.len());
+        for (idx, warn) in resp.decision_warnings.iter().enumerate() {
+            println!(
+                "  {}. [{}] {}: {}",
+                idx + 1,
+                warn.status,
+                warn.title,
+                one_line_snippet(&warn.summary, SNIPPET_MAX_CHARS),
+            );
+            if !warn.rejected_alternatives.is_empty() {
+                println!(
+                    "     Rejected alternatives: {}",
+                    warn.rejected_alternatives.join(", ")
+                );
+            }
+            if !warn.related_files.is_empty() {
+                println!("     Related files: {}", warn.related_files.join(", "));
+            }
+        }
+    }
+
+    if !resp.workflow_and_rule_hints.is_empty() {
+        println!(
+            "Workflow & rule hints ({}):",
+            resp.workflow_and_rule_hints.len()
+        );
+        for (idx, hint) in resp.workflow_and_rule_hints.iter().enumerate() {
+            println!(
+                "  {}. [{} / {}] {}: {}",
+                idx + 1,
+                hint.source_kind,
+                hint.namespace,
+                hint.title,
+                one_line_snippet(&hint.detail, SNIPPET_MAX_CHARS),
+            );
+        }
+    }
+
+    if let Some(blast) = &resp.code_blast_hint {
+        if blast.omitted_for_scope {
+            println!(
+                "Code blast-radius [{}]: omitted for scoped caller",
+                blast.target
+            );
+        } else {
+            println!(
+                "Code blast-radius [{}]: direct_dependents={}, transitive_dependents={}, recommended_tests={}",
+                blast.target,
+                blast.direct_dependents.len(),
+                blast.transitive_dependents.len(),
+                blast.recommended_tests.len(),
+            );
+            if !blast.direct_dependents.is_empty() {
+                println!(
+                    "  Direct dependents: {}",
+                    blast.direct_dependents.join(", ")
+                );
+            }
+            if !blast.recommended_tests.is_empty() {
+                println!(
+                    "  Recommended tests: {}",
+                    blast.recommended_tests.join(", ")
+                );
+            }
+        }
     }
 }
 
@@ -3942,6 +4206,492 @@ pub fn run_graph_command(paths: &StorePaths, cmd: GraphCommand) -> Result<()> {
             }
             Ok(())
         }
+        GraphCommand::HippoBuild {
+            dry_run,
+            namespace,
+            json,
+        } => {
+            let scoped_namespaces: Option<Vec<String>> = namespace
+                .as_deref()
+                .map(|raw| {
+                    raw.split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned)
+                        .collect::<Vec<_>>()
+                })
+                .filter(|list| !list.is_empty());
+            let persisted = !dry_run && namespace.is_none();
+            let stats = if let Some(scopes) = scoped_namespaces.as_deref() {
+                crate::graphrag::hippo::hippo_dual_graph_stats_scoped(paths, Some(scopes))?
+            } else if dry_run || namespace.is_some() {
+                crate::graphrag::hippo::load_or_build_hippo_dual_graph_with_persist(paths, false)?
+                    .stats
+            } else {
+                crate::graphrag::hippo::build_and_save_hippo_dual_graph(paths)?.stats
+            };
+            if json {
+                return print_json(&stats);
+            }
+            let mode = if persisted {
+                "built & saved"
+            } else if scoped_namespaces.is_some() {
+                "inspected (scoped, no disk write)"
+            } else {
+                "inspected (dry-run, no disk write)"
+            };
+            let top_hub = match (&stats.max_hub_phrase, stats.max_hub_degree) {
+                (Some(phrase), deg) if deg > 0 => format!("{phrase} (deg={deg})"),
+                _ => "none".to_string(),
+            };
+            println!(
+                "HippoRAG Dual-Graph {mode} in {} ms: {} phrases, {} passages, {} triples, {} synonym edges, {} containment edges, avg_degree={:.2}, top_hub={top_hub}",
+                stats.elapsed_ms,
+                stats.phrase_count,
+                stats.passage_count,
+                stats.triple_count,
+                stats.synonym_edge_count,
+                stats.containment_edge_count,
+                stats.avg_node_degree,
+            );
+            Ok(())
+        }
+        GraphCommand::HippoQuery {
+            query,
+            mode,
+            top_k,
+            namespace,
+            passage_weight,
+            intent,
+            as_of,
+            conductance,
+            no_pattern_separation,
+            hub_inhibition,
+            wave2,
+            json,
+        } => {
+            let parsed_mode = match mode.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+                "enhanced" | "panyaforge_enhanced" | "panya_forge_enhanced" => {
+                    crate::graphrag::hippo::HippoRetrievalMode::PanyaForgeEnhanced
+                }
+                "v2" | "hippo_v2" | "hipporag_v2" | "hippo_v2_faithful" | "faithful" => {
+                    crate::graphrag::hippo::HippoRetrievalMode::HippoV2Faithful
+                }
+                _ => bail!(
+                    "unsupported --mode '{}'; expected one of: enhanced, v2",
+                    mode.trim()
+                ),
+            };
+            if !passage_weight.is_finite() || !(0.0..=1.0).contains(&passage_weight) {
+                bail!(
+                    "invalid --passage-weight '{passage_weight}'; expected a finite number in 0.0..=1.0"
+                );
+            }
+            if let Some(hi) = hub_inhibition {
+                if !hi.is_finite() || !(0.0..=1.0).contains(&hi) {
+                    bail!(
+                        "invalid --hub-inhibition '{hi}'; expected a finite number in 0.0..=1.0"
+                    );
+                }
+            }
+
+            let trimmed_intent = intent
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let trimmed_as_of = as_of
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+
+            let base_req = crate::graphrag::hippo::HippoQueryRequest {
+                query,
+                mode: parsed_mode,
+                top_k,
+                namespace: namespace
+                    .map(|ns| ns.trim().to_string())
+                    .filter(|ns| !ns.is_empty()),
+                passage_node_weight: passage_weight,
+                ..Default::default()
+            };
+
+            let use_conductance = wave2
+                || conductance
+                || trimmed_intent.is_some()
+                || trimmed_as_of.is_some()
+                || no_pattern_separation
+                || hub_inhibition.is_some();
+
+            if use_conductance {
+                let intent_override = match trimmed_intent {
+                    Some(raw) => match crate::graphrag::hippo::HippoQueryIntent::parse_intent(raw) {
+                        Some(parsed) => Some(parsed),
+                        None => bail!(
+                            "unsupported --intent '{raw}'; expected one of: temporal, causal, multihop, thematic, code, procedural, balanced"
+                        ),
+                    },
+                    None => None,
+                };
+                let default_hub_inhibition =
+                    crate::graphrag::hippo::PatternSeparationConfig::default()
+                        .hub_inhibition_strength;
+                let creq = crate::graphrag::hippo::ConductanceQueryRequest {
+                    base: base_req,
+                    intent_override,
+                    as_of: trimmed_as_of,
+                    enable_typed_conductance: true,
+                    pattern_separation: crate::graphrag::hippo::PatternSeparationConfig {
+                        enabled: !no_pattern_separation,
+                        hub_inhibition_strength: hub_inhibition.unwrap_or(default_hub_inhibition),
+                        ..Default::default()
+                    },
+                };
+                if wave2 {
+                    let w2_req = crate::rag::Wave2PprRequest {
+                        conductance: creq,
+                        wave2_config: crate::rag::Wave2PprConfig::default(),
+                    };
+                    let w2_resp = crate::rag::query_wave2_hippo_scoped(paths, &w2_req, None)?;
+                    if json {
+                        return print_json(&w2_resp);
+                    }
+                    print_wave2_hippo_response(&w2_resp);
+                    return Ok(());
+                }
+                let cresp =
+                    crate::graphrag::hippo::query_hippo_conductance_scoped(paths, &creq, None)?;
+                if json {
+                    return print_json(&cresp);
+                }
+                let resp = &cresp.response;
+                let as_of_label = cresp.as_of.as_deref().unwrap_or("live");
+                println!(
+                    "HippoRAG Conductance Query [mode={}, intent={} ({:.2}), as_of={}] in {} ms (ppr_iters={}, entropy={:.3}, seeds={} phrases / {} passages)",
+                    resp.mode.as_str(),
+                    cresp.detected_intent.as_str(),
+                    cresp.intent_confidence,
+                    as_of_label,
+                    resp.elapsed_ms,
+                    resp.ppr_iterations,
+                    resp.ppr_entropy,
+                    resp.phrase_seed_count,
+                    resp.passage_seed_count,
+                );
+                if !cresp.intent_cues.is_empty() {
+                    println!("Intent cues: {}", cresp.intent_cues.join(", "));
+                }
+                let ps = &cresp.pattern_separation;
+                println!(
+                    "Pattern Separation [enabled={}]: inhibited_hubs={} (min_deg={}), orthogonalized_dups={}, superseded_attenuated={}, as_of_filtered={}",
+                    ps.enabled,
+                    ps.inhibited_hubs.len(),
+                    ps.hub_threshold_degree,
+                    ps.orthogonalized_duplicates,
+                    ps.superseded_edges_attenuated,
+                    ps.as_of_filtered_passages,
+                );
+                if !ps.inhibited_hubs.is_empty() {
+                    let hubs: Vec<String> = ps
+                        .inhibited_hubs
+                        .iter()
+                        .map(|h| {
+                            format!(
+                                "{} (deg={}, x{:.2})",
+                                h.surface, h.degree, h.conductance_factor
+                            )
+                        })
+                        .collect();
+                    println!("Inhibited hubs ({}): {}", hubs.len(), hubs.join(", "));
+                }
+                print_hippo_query_body(resp);
+                return Ok(());
+            }
+
+            let resp = crate::graphrag::hippo::query_hippo_scoped(paths, &base_req, None)?;
+            if json {
+                return print_json(&resp);
+            }
+            println!(
+                "HippoRAG Query [mode={}] in {} ms (ppr_iters={}, entropy={:.3}, seeds={} phrases / {} passages)",
+                resp.mode.as_str(),
+                resp.elapsed_ms,
+                resp.ppr_iterations,
+                resp.ppr_entropy,
+                resp.phrase_seed_count,
+                resp.passage_seed_count,
+            );
+            print_hippo_query_body(&resp);
+            Ok(())
+        }
+        GraphCommand::PredictLinks {
+            target,
+            top_k,
+            namespace,
+            min_score,
+            json,
+        } => {
+            if let Some(ms) = min_score {
+                if !ms.is_finite() || !(0.0..=10.0).contains(&ms) {
+                    bail!(
+                        "invalid --min-score '{ms}'; expected a finite number in 0.0..=10.0"
+                    );
+                }
+            }
+            let req = crate::graphrag::hippo::LinkPredictionQueryRequest {
+                target: target
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty()),
+                namespace: namespace
+                    .map(|ns| ns.trim().to_string())
+                    .filter(|ns| !ns.is_empty()),
+                top_k,
+                min_score,
+            };
+            let resp = crate::graphrag::hippo::predict_links_scoped(paths, &req, None)?;
+            if json {
+                return print_json(&resp);
+            }
+            let target_label = resp.target.as_deref().unwrap_or("global");
+            println!(
+                "CA3 Pattern Completion [target={target_label}] in {} ms (evaluated={} candidates, supernodes={})",
+                resp.elapsed_ms, resp.total_candidates_evaluated, resp.supernode_count
+            );
+            if resp.predicted_links.is_empty() {
+                println!("No latent links predicted.");
+            } else {
+                println!("Predicted latent bridges ({}):", resp.predicted_links.len());
+                println!(
+                    "  {:<3} {:<40} {:>6}  {:<18} Shared Witnesses",
+                    "#", "Latent Bridge", "Score", "Reason"
+                );
+                for (idx, edge) in resp.predicted_links.iter().enumerate() {
+                    let pair = format!("{} <~> {}", edge.surface_a, edge.surface_b);
+                    let witnesses = if edge.shared_witnesses.is_empty() {
+                        "-".to_string()
+                    } else {
+                        edge.shared_witnesses.join(", ")
+                    };
+                    println!(
+                        "  {:<3} {:<40} {:>6.3}  {:<18} {}",
+                        idx + 1,
+                        pair,
+                        edge.score,
+                        edge.reason,
+                        witnesses
+                    );
+                }
+            }
+            if !resp.trace_en.trim().is_empty() {
+                println!("Trace: {}", resp.trace_en);
+            }
+            Ok(())
+        }
+        GraphCommand::Plasticity {
+            action,
+            namespace,
+            decay_only,
+            json,
+        } => {
+            let namespace = namespace
+                .map(|ns| ns.trim().to_string())
+                .filter(|ns| !ns.is_empty());
+            match action.trim().to_ascii_lowercase().as_str() {
+                "stats" | "status" => {
+                    let scope_vec = namespace.as_deref().map(|ns| vec![ns.to_string()]);
+                    let stats = crate::graphrag::hippo::get_plasticity_stats_scoped(
+                        paths,
+                        scope_vec.as_deref(),
+                    )?;
+                    if json {
+                        return print_json(&stats);
+                    }
+                    let ns_label = namespace.as_deref().unwrap_or("all");
+                    println!(
+                        "Hebbian Synaptic Plasticity [namespace={ns_label}]: tracked={}, potentiated={}, depressed={}, mean_multiplier={:.4}",
+                        stats.total_tracked_edges,
+                        stats.potentiated_edges,
+                        stats.depressed_edges,
+                        stats.mean_multiplier
+                    );
+                    if !stats.trace_en.trim().is_empty() {
+                        println!("Trace: {}", stats.trace_en);
+                    }
+                    Ok(())
+                }
+                "train" | "consolidate" => {
+                    let req = crate::graphrag::hippo::PlasticityTrainRequest {
+                        namespace,
+                        decay_only,
+                        signals: Vec::new(),
+                        config: None,
+                    };
+                    let summary = crate::graphrag::hippo::train_plasticity_from_store(paths, &req)?;
+                    if json {
+                        return print_json(&summary);
+                    }
+                    println!(
+                        "Hebbian Synaptic Plasticity Train: signals_applied={}, ltp_updates={}, ltd_updates={}, edges_decayed={}, total_tracked_edges={}",
+                        summary.signals_applied,
+                        summary.ltp_updates,
+                        summary.ltd_updates,
+                        summary.edges_decayed,
+                        summary.total_tracked_edges
+                    );
+                    if !summary.trace_en.trim().is_empty() {
+                        println!("Trace: {}", summary.trace_en);
+                    }
+                    Ok(())
+                }
+                "reset" | "clear" => {
+                    let res =
+                        crate::graphrag::hippo::reset_synaptic_store(paths, namespace.as_deref())?;
+                    let res_json = serde_json::to_value(res)?;
+                    if json {
+                        if res_json.is_object() {
+                            return print_json(&res_json);
+                        }
+                        return print_json(&json!({
+                            "action": "reset",
+                            "namespace": namespace,
+                            "removed": res_json,
+                        }));
+                    }
+                    let ns_label = namespace.as_deref().unwrap_or("all");
+                    if let Some(removed) = res_json.as_u64() {
+                        println!(
+                            "Hebbian Synaptic Plasticity Reset [namespace={ns_label}]: removed={removed} edge(s)"
+                        );
+                    } else if let Some(obj) = res_json.as_object() {
+                        let removed = obj
+                            .get("edges_pruned")
+                            .or_else(|| obj.get("removed"))
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(0);
+                        let remaining = obj
+                            .get("total_tracked_edges")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(0);
+                        println!(
+                            "Hebbian Synaptic Plasticity Reset [namespace={ns_label}]: removed={removed}, remaining={remaining}"
+                        );
+                        if let Some(trace) = obj
+                            .get("trace_en")
+                            .and_then(serde_json::Value::as_str)
+                            .filter(|s| !s.trim().is_empty())
+                        {
+                            println!("Trace: {trace}");
+                        }
+                    } else {
+                        println!(
+                            "Hebbian Synaptic Plasticity Reset [namespace={ns_label}]: {res_json}"
+                        );
+                    }
+                    Ok(())
+                }
+                _ => bail!(
+                    "unsupported plasticity action: {action:?} (expected stats, train, or reset)"
+                ),
+            }
+        }
+    }
+}
+
+fn print_hippo_hit_list(hits: &[crate::graphrag::hippo::HippoRetrievalHit]) {
+    for hit in hits {
+        let superseded_tag = if hit.is_superseded {
+            " [superseded]"
+        } else {
+            ""
+        };
+        println!(
+            "  #{}. {} [{}] score={:.4} (ppr={:.4}, direct={:.4}, bridge={:.4}){superseded_tag}",
+            hit.rank,
+            hit.doc_title,
+            hit.namespace,
+            hit.score,
+            hit.ppr_score,
+            hit.direct_passage_score,
+            hit.phrase_bridge_score,
+        );
+        if !hit.preview.trim().is_empty() {
+            println!("      {}", one_line_snippet(&hit.preview, SNIPPET_MAX_CHARS));
+        }
+    }
+}
+
+fn print_wave2_hippo_response(resp: &crate::rag::Wave2PprResponse) {
+    println!(
+        "HippoRAG Wave-2 Query [intent={}, wave2_triggered={}] in {} ms (wave1_hits={}, supernodes={}, latent_bridges={})",
+        resp.detected_intent.as_str(),
+        resp.wave2_triggered,
+        resp.elapsed_ms,
+        resp.wave1_hits_count,
+        resp.supernodes_used,
+        resp.latent_bridges_used,
+    );
+    println!(
+        "Sufficiency: coverage {:.0}% ({}/{}) -> {:.0}% ({}/{}) | entropy {:.3} -> {:.3} | temporal_conflict={} -> {}",
+        resp.sufficiency_before.facet_coverage_ratio * 100.0,
+        resp.sufficiency_before.covered_facets.len(),
+        resp.sufficiency_before.total_facets,
+        resp.sufficiency_after.facet_coverage_ratio * 100.0,
+        resp.sufficiency_after.covered_facets.len(),
+        resp.sufficiency_after.total_facets,
+        resp.sufficiency_before.ppr_entropy,
+        resp.sufficiency_after.ppr_entropy,
+        resp.sufficiency_before.temporal_conflict_detected,
+        resp.sufficiency_after.temporal_conflict_detected,
+    );
+    if !resp.sufficiency_before.trigger_reasons.is_empty() {
+        println!(
+            "Trigger reasons: {}",
+            resp.sufficiency_before.trigger_reasons.join(", ")
+        );
+    }
+    if !resp.newly_discovered_passages.is_empty() {
+        println!(
+            "Newly discovered passages ({}): {}",
+            resp.newly_discovered_passages.len(),
+            resp.newly_discovered_passages.join(", ")
+        );
+    }
+    if resp.hits.is_empty() {
+        println!("No matching passages found.");
+    } else {
+        println!("Top {} passage(s):", resp.hits.len());
+        print_hippo_hit_list(&resp.hits);
+    }
+    if !resp.trace_en.trim().is_empty() {
+        println!("Trace: {}", resp.trace_en);
+    }
+}
+
+fn print_hippo_query_body(resp: &crate::graphrag::hippo::HippoQueryResponse) {
+    println!(
+        "Recognition Memory: kept={} / candidates={} (pruned={}, hub_pruned={})",
+        resp.recognition.kept_triples.len(),
+        resp.recognition.candidate_count,
+        resp.recognition.pruned_count,
+        resp.recognition.hub_pruned_count,
+    );
+    if !resp.recognition.synonym_bridges_used.is_empty() {
+        let bridges: Vec<String> = resp
+            .recognition
+            .synonym_bridges_used
+            .iter()
+            .map(|b| format!("{} <-> {} ({:.2})", b.from_phrase, b.to_phrase, b.similarity))
+            .collect();
+        println!("Synonym bridges ({}): {}", bridges.len(), bridges.join(", "));
+    }
+    if resp.hits.is_empty() {
+        println!("No matching passages found.");
+    } else {
+        println!("Top {} passage(s):", resp.hits.len());
+        print_hippo_hit_list(&resp.hits);
+    }
+    if !resp.trace_en.trim().is_empty() {
+        println!("Trace: {}", resp.trace_en);
     }
 }
 
@@ -4457,17 +5207,20 @@ pub fn run_bridge_command(paths: &StorePaths, cmd: BridgeCommand) -> Result<()> 
                         Ok(())
                     } else {
                         println!(
-                            "Beyond-Paper RAG Benchmark [{}] (ผลการทดสอบ 6 สถาปัตยกรรม): winner={} | cases={} | architectures={}",
+                            "Beyond-Paper RAG Benchmark [{}] (ผลการทดสอบ {} สถาปัตยกรรม): winner={} | cases={} | architectures={}",
                             report.benchmark_id,
+                            report.architectures.len(),
                             report.winner,
                             report.total_cases,
                             report.architectures.len()
                         );
                         println!(
-                            "PanyaForge Gains (ส่วนต่างคะแนน): vs BM25={:+.3}, vs Hybrid={:+.3}, vs GraphRAG={:+.3}",
+                            "PanyaForge Gains (ส่วนต่างคะแนน): vs BM25={:+.3}, vs Hybrid RRF={:+.3}, vs GraphRAG={:+.3}, vs HippoRAG v2={:+.3}, vs HippoRAG v3*={:+.3}",
                             report.panyaforge_vs_bm25_gain,
                             report.panyaforge_vs_hybrid_gain,
-                            report.panyaforge_vs_graphrag_gain
+                            report.panyaforge_vs_graphrag_gain,
+                            report.panyaforge_vs_hipporag_v2_gain,
+                            report.panyaforge_vs_hipporag_v3_gain
                         );
                         println!("{}", report.markdown_leaderboard);
                         Ok(())
@@ -4499,10 +5252,12 @@ pub fn run_bridge_command(paths: &StorePaths, cmd: BridgeCommand) -> Result<()> 
                                     report.architectures.len()
                                 );
                                 println!(
-                                    "PanyaForge Gains (ส่วนต่างคะแนน): vs BM25={:+.3}, vs Hybrid={:+.3}, vs GraphRAG={:+.3}",
+                                    "PanyaForge Gains (ส่วนต่างคะแนน): vs BM25={:+.3}, vs Hybrid RRF={:+.3}, vs GraphRAG={:+.3}, vs HippoRAG v2={:+.3}, vs HippoRAG v3*={:+.3}",
                                     report.panyaforge_vs_bm25_gain,
                                     report.panyaforge_vs_hybrid_gain,
-                                    report.panyaforge_vs_graphrag_gain
+                                    report.panyaforge_vs_graphrag_gain,
+                                    report.panyaforge_vs_hipporag_v2_gain,
+                                    report.panyaforge_vs_hipporag_v3_gain
                                 );
                                 println!("{}", report.markdown_leaderboard);
                             }
@@ -12159,5 +12914,274 @@ mod tests {
             },
         )
         .unwrap();
+    }
+
+    #[test]
+    fn cli_rag_prospective_and_hippo_wave2_parse_flags() {
+        let parsed = TestCli::try_parse_from([
+            "panyaforge",
+            "rag",
+            "prospective",
+            "refactor auth middleware",
+            "--active-file",
+            "src/server/auth.rs",
+            "--namespace",
+            "backend",
+            "--top-k",
+            "12",
+            "--no-code-impact",
+            "--as-of",
+            "2026-02-01",
+            "--json",
+        ])
+        .unwrap();
+        match parsed.cmd {
+            TestRoot::Rag {
+                cmd:
+                    RagCommand::Prospective {
+                        query,
+                        active_file,
+                        namespace,
+                        top_k,
+                        no_code_impact,
+                        as_of,
+                        json,
+                    },
+            } => {
+                assert_eq!(query, "refactor auth middleware");
+                assert_eq!(active_file.as_deref(), Some("src/server/auth.rs"));
+                assert_eq!(namespace.as_deref(), Some("backend"));
+                assert_eq!(top_k, 12);
+                assert!(no_code_impact);
+                assert_eq!(as_of.as_deref(), Some("2026-02-01"));
+                assert!(json);
+            }
+            other => panic!("unexpected parsed rag prospective: {other:?}"),
+        }
+
+        let parsed_defaults = TestCli::try_parse_from([
+            "panyaforge",
+            "rag",
+            "prospective",
+            "deploy pipeline",
+        ])
+        .unwrap();
+        match parsed_defaults.cmd {
+            TestRoot::Rag {
+                cmd:
+                    RagCommand::Prospective {
+                        query,
+                        active_file,
+                        namespace,
+                        top_k,
+                        no_code_impact,
+                        as_of,
+                        json,
+                    },
+            } => {
+                assert_eq!(query, "deploy pipeline");
+                assert!(active_file.is_none());
+                assert!(namespace.is_none());
+                assert_eq!(top_k, 8);
+                assert!(!no_code_impact);
+                assert!(as_of.is_none());
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed rag prospective defaults: {other:?}"),
+        }
+
+        let parsed_wave2 = TestCli::try_parse_from([
+            "panyaforge",
+            "graph",
+            "hippo-query",
+            "trace causal chain",
+            "--wave2",
+            "--intent",
+            "causal",
+            "--json",
+        ])
+        .unwrap();
+        match parsed_wave2.cmd {
+            TestRoot::Graph {
+                cmd:
+                    GraphCommand::HippoQuery {
+                        query,
+                        intent,
+                        wave2,
+                        json,
+                        ..
+                    },
+            } => {
+                assert_eq!(query, "trace causal chain");
+                assert_eq!(intent.as_deref(), Some("causal"));
+                assert!(wave2);
+                assert!(json);
+            }
+            other => panic!("unexpected parsed hippo-query --wave2: {other:?}"),
+        }
+
+        let parsed_hippo_default = TestCli::try_parse_from([
+            "panyaforge",
+            "graph",
+            "hippo-query",
+            "simple lookup",
+        ])
+        .unwrap();
+        match parsed_hippo_default.cmd {
+            TestRoot::Graph {
+                cmd:
+                    GraphCommand::HippoQuery {
+                        query,
+                        hub_inhibition,
+                        wave2,
+                        json,
+                        ..
+                    },
+            } => {
+                assert_eq!(query, "simple lookup");
+                assert!(hub_inhibition.is_none());
+                assert!(!wave2);
+                assert!(!json);
+            }
+            other => panic!("unexpected parsed hippo-query default: {other:?}"),
+        }
+
+        let parsed_hub_inh = TestCli::try_parse_from([
+            "panyaforge",
+            "graph",
+            "hippo-query",
+            "hub test",
+            "--hub-inhibition",
+            "0.5",
+        ])
+        .unwrap();
+        match parsed_hub_inh.cmd {
+            TestRoot::Graph {
+                cmd: GraphCommand::HippoQuery { hub_inhibition, .. },
+            } => {
+                assert_eq!(hub_inhibition, Some(0.5));
+            }
+            other => panic!("unexpected parsed hippo-query --hub-inhibition: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cli_hippo_query_and_predict_links_validate_inputs() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+
+        // Unrecognized --mode must bail instead of silent fallback.
+        let bad_mode = run_graph_command(
+            &paths,
+            GraphCommand::HippoQuery {
+                query: "test".to_string(),
+                mode: "bogus".to_string(),
+                top_k: 8,
+                namespace: None,
+                passage_weight: 0.22,
+                intent: None,
+                as_of: None,
+                conductance: false,
+                no_pattern_separation: false,
+                hub_inhibition: None,
+                wave2: false,
+                json: true,
+            },
+        );
+        assert!(bad_mode.is_err(), "expected error on unsupported --mode");
+
+        // Invalid --passage-weight (non-finite or out of 0.0..=1.0).
+        for pw in [f64::NAN, f64::INFINITY, -0.01, 1.01] {
+            let res = run_graph_command(
+                &paths,
+                GraphCommand::HippoQuery {
+                    query: "test".to_string(),
+                    mode: "enhanced".to_string(),
+                    top_k: 8,
+                    namespace: None,
+                    passage_weight: pw,
+                    intent: None,
+                    as_of: None,
+                    conductance: false,
+                    no_pattern_separation: false,
+                    hub_inhibition: None,
+                    wave2: false,
+                    json: true,
+                },
+            );
+            assert!(res.is_err(), "expected error on --passage-weight {pw}");
+        }
+
+        // Invalid --hub-inhibition (non-finite or out of 0.0..=1.0).
+        for hi in [f64::NAN, f64::NEG_INFINITY, -0.1, 1.1] {
+            let res = run_graph_command(
+                &paths,
+                GraphCommand::HippoQuery {
+                    query: "test".to_string(),
+                    mode: "enhanced".to_string(),
+                    top_k: 8,
+                    namespace: None,
+                    passage_weight: 0.22,
+                    intent: None,
+                    as_of: None,
+                    conductance: false,
+                    no_pattern_separation: false,
+                    hub_inhibition: Some(hi),
+                    wave2: false,
+                    json: true,
+                },
+            );
+            assert!(res.is_err(), "expected error on --hub-inhibition {hi}");
+        }
+
+        // Whitespace-only --intent and --as-of trim to None; valid --hub-inhibition activates conductance.
+        run_graph_command(
+            &paths,
+            GraphCommand::HippoQuery {
+                query: "test".to_string(),
+                mode: "v2".to_string(),
+                top_k: 5,
+                namespace: None,
+                passage_weight: 0.5,
+                intent: Some("   ".to_string()),
+                as_of: Some("  ".to_string()),
+                conductance: false,
+                no_pattern_separation: false,
+                hub_inhibition: Some(0.5),
+                wave2: false,
+                json: true,
+            },
+        )
+        .expect("valid hippo-query with --hub-inhibition and whitespace-only intent/as_of should succeed");
+
+        // Invalid predict-links --min-score (non-finite or out of 0.0..=10.0).
+        for ms in [f64::NAN, f64::INFINITY, -0.01, 10.01] {
+            let res = run_graph_command(
+                &paths,
+                GraphCommand::PredictLinks {
+                    target: None,
+                    top_k: 10,
+                    namespace: None,
+                    min_score: Some(ms),
+                    json: true,
+                },
+            );
+            assert!(res.is_err(), "expected error on --min-score {ms}");
+        }
+
+        // Valid predict-links --min-score at bounds succeeds.
+        for ms in [0.0, 0.5, 10.0] {
+            run_graph_command(
+                &paths,
+                GraphCommand::PredictLinks {
+                    target: None,
+                    top_k: 10,
+                    namespace: None,
+                    min_score: Some(ms),
+                    json: true,
+                },
+            )
+            .expect("valid predict-links --min-score should succeed");
+        }
     }
 }

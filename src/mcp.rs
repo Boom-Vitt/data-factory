@@ -33,10 +33,11 @@ const ERR_INVALID_PARAMS: i64 = -32602;
 const ERR_INTERNAL_ERROR: i64 = -32603;
 
 const MCP_INITIALIZE_INSTRUCTIONS: &str = concat!(
-    "PanyaForge Beyond-Paper Second Brain & Data Factory MCP server (60 tools, 27 resources, 19 prompts). ",
+    "PanyaForge v5 Beyond-Paper Second Brain & Data Factory MCP server (62 tools, 31 resources, 19 prompts). ",
     "Call `panyaforge_brain_start` at session start to load standing rules, recent context, and relevant lessons for the current task. ",
     "Search shared memory with `panyaforge_rag_query` or `panyaforge_graph_query`, pack token-bounded evidence with `panyaforge_budget_pack`, ",
     "and persist durable decisions, preferences, or bug fixes via `panyaforge_brain_remember`. ",
+    "Use `panyaforge_hippo_graph` for Neuro-Hippocampal Dual-Graph associative recall and `panyaforge_prospective_prefetch` for Prospective Next-Hop Prefetch. ",
     "For verification, code intelligence, sync, and continuous improvement, use `panyaforge_verify_answer`, `panyaforge_code_impact`, ",
     "`panyaforge_explain_why`, `panyaforge_sync_bundle`, `panyaforge_run_benchmark`, and `panyaforge_flywheel_run`. ",
     "Read `panyaforge://brain/gaps` for open knowledge gaps and `panyaforge://brain/workflows` for guided workflows and prompt entrypoints."
@@ -507,7 +508,11 @@ fn catalog_model_matches_query(model: &HfModelSummary, needle_lower: &str) -> bo
             .any(|e| e.to_lowercase().contains(needle_lower))
 }
 
-fn handle_hf_catalog(paths: &StorePaths, args: &Map<String, Value>) -> Result<Value, RpcError> {
+fn handle_hf_catalog(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    auth: Option<&AuthContext>,
+) -> Result<Value, RpcError> {
     let engine_filter = match optional_string(args, "engine")? {
         Some(raw) => Some(parse_deploy_engine(raw)?.as_str()),
         None => None,
@@ -515,7 +520,12 @@ fn handle_hf_catalog(paths: &StorePaths, args: &Map<String, Value>) -> Result<Va
     let query_raw = optional_string(args, "query")?;
     let query_lower = query_raw.map(str::to_lowercase);
 
-    let locals = hf::local::list_local_models(paths);
+    // Guests cannot inspect host-local model paths/sizes (matches admin-only panyaforge_local_models).
+    let locals = if matches!(auth, Some(AuthContext::Guest { .. })) {
+        Vec::new()
+    } else {
+        hf::local::list_local_models(paths)
+    };
     // Preserve list_local_models priority (panyaforge > legacy_mlx > hf_cache).
     let mut local_by_repo: HashMap<String, &LocalModelInfo> = HashMap::with_capacity(locals.len());
     for local in &locals {
@@ -942,7 +952,7 @@ where
             Ok(tool_text_result(text))
         }
 
-        "panyaforge_hf_catalog" => handle_hf_catalog(paths, args),
+        "panyaforge_hf_catalog" => handle_hf_catalog(paths, args, Some(auth)),
 
         "panyaforge_local_models" => handle_local_models(paths),
 
@@ -2211,9 +2221,10 @@ mod tests {
         let tools = res["result"]["tools"]
             .as_array()
             .expect("tools/list result.tools must be an array");
-        assert!(
-            tools.len() >= 34,
-            "expected at least 34 universal MCP tools, got {}",
+        assert_eq!(
+            tools.len(),
+            62,
+            "expected exactly 62 universal MCP tools, got {}",
             tools.len()
         );
 
@@ -2349,7 +2360,12 @@ mod tests {
         let resources = list_res["result"]["resources"]
             .as_array()
             .expect("resources must be an array");
-        assert!(!resources.is_empty(), "resources/list must not be empty");
+        assert_eq!(
+            resources.len(),
+            31,
+            "expected exactly 31 static MCP resources, got {}",
+            resources.len()
+        );
 
         let mut uris = HashSet::with_capacity(resources.len());
         for resource in resources {
@@ -2395,9 +2411,11 @@ mod tests {
         let templates = tpl_res["result"]["resourceTemplates"]
             .as_array()
             .expect("resourceTemplates must be an array");
-        assert!(
-            !templates.is_empty(),
-            "resources/templates/list must not be empty"
+        assert_eq!(
+            templates.len(),
+            5,
+            "expected exactly 5 MCP resource templates, got {}",
+            templates.len()
         );
         let tpl_uris: HashSet<&str> = templates
             .iter()
@@ -2523,6 +2541,12 @@ mod tests {
         let prompts = list_res["result"]["prompts"]
             .as_array()
             .expect("prompts must be an array");
+        assert_eq!(
+            prompts.len(),
+            19,
+            "expected exactly 19 MCP prompts, got {}",
+            prompts.len()
+        );
 
         let mut prompt_names = HashSet::with_capacity(prompts.len());
         for prompt in prompts {
@@ -2956,9 +2980,15 @@ mod tests {
                 .as_str()
                 .expect("initialize result must contain string instructions");
             for expected in [
+                "PanyaForge v5",
+                "62 tools, 31 resources, 19 prompts",
                 "panyaforge_brain_start",
                 "panyaforge_rag_query",
                 "panyaforge_graph_query",
+                "panyaforge_hippo_graph",
+                "Neuro-Hippocampal Dual-Graph",
+                "panyaforge_prospective_prefetch",
+                "Prospective Next-Hop Prefetch",
                 "panyaforge_brain_remember",
                 "panyaforge_verify_answer",
                 "panyaforge_budget_pack",

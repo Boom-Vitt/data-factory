@@ -121,3 +121,6 @@ noseknows web
 เก็บเป็น `~/.noseknows/sessions/<source>/<session>.jsonl` (ตั้ง `NOSEKNOWS_HOME` เพื่อย้ายที่) การเรียก tool, ผลลัพธ์จาก tool และข้อความจาก harness ถูกตัดทิ้ง สิ่งที่เหลือจึงเป็นสิ่งที่คุณถาม และสิ่งที่ agent ตอบคุณ
 
 รูปภาพและไฟล์ที่คุณวางในแชตก็ถูกเก็บด้วย (Claude Code และ Codex) แต่ละไฟล์ถูกบันทึกครั้งเดียวใต้ `~/.noseknows/media/` ตั้งชื่อตาม hash ของเนื้อหา และข้อความที่แนบไฟล์นั้นจะมีฟิลด์ `"media": ["ab/abcd….png"]` เพิ่มขึ้น รูปที่ agent อ่านเองผ่าน tool เช่น screenshot นับเป็นผลลัพธ์จาก tool และไม่ถูกเก็บ
+
+> **อัปเดต PanyaForge v5:** บทสนทนา (transcripts) ที่เก็บรวบรวมไว้จะไหลเข้าสู่ **Neuro-Hippocampal Dual-Graph** และระบบ **Prospective Prefetch** ของ PanyaForge v5 โดยตรง เพื่อเชื่อมโยงความจำระยะยาวและดึงบริบทที่เกี่ยวข้องล่วงหน้าให้ตรงกับงานปัจจุบัน
+> ดูรายละเอียดสถาปัตยกรรมและการทำงานเพิ่มเติมได้ที่ [BEYOND_PAPER_ARCHITECTURE.md](BEYOND_PAPER_ARCHITECTURE.md)

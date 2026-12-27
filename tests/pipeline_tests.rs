@@ -1316,8 +1316,8 @@ fn test_thai_visual_equivalence_eval_and_expanded_secret_redaction() {
     let db_password = "SuperSecret99";
     let pg_url = format!("postgres://admin:{db_password}@db.local:5432/app");
     let stripe_key = concat!("sk_", "live_AbCdEfGh1234567890");
-    let npm_token = "npm_0123456789abcdefghijABCDEFGHIJ123456";
-    let pypi_token = "pypi-AgEIcHlwaS5vcmcCJDEyMzQ1Njc4LTkwYWIt";
+    let npm_token = concat!("npm", "_0123456789abcdefghijABCDEFGHIJ123456");
+    let pypi_token = concat!("pypi", "-AgEIcHlwaS5vcmcCJDEyMzQ1Njc4LTkwYWIt");
     let telegram_token = concat!("123456789", ":AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawZ");
 
     let transcript_path = fake_home

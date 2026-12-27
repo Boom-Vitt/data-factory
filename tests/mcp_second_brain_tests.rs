@@ -543,12 +543,12 @@ fn e2e_mcp_stdio_full_spec_60_tools_27_resources_19_prompts() {
         );
     }
 
-    // 2. Verify tools/list advertises exactly 60 unique, schema-valid tools.
+    // 2. Verify tools/list advertises exactly 62 unique, schema-valid tools.
     let tools_res = rpc_ok(&paths, &mut opened_once, alloc_id(), "tools/list", json!({}));
     let tools = tools_res["tools"]
         .as_array()
         .expect("tools/list must return tools array");
-    assert_eq!(tools.len(), 60, "expected exactly 60 MCP tools");
+    assert_eq!(tools.len(), 62, "expected exactly 62 MCP tools");
 
     let mut tool_names = HashSet::with_capacity(tools.len());
     let mut watch_sync_uses_singular_path = false;
@@ -622,6 +622,7 @@ fn e2e_mcp_stdio_full_spec_60_tools_27_resources_19_prompts() {
         "panyaforge_bridge_export_dataset",
         "panyaforge_bridge_compare_modes",
         "panyaforge_brain_forget",
+        "panyaforge_prospective_prefetch",
     ] {
         assert!(
             tool_names.contains(required_tool),
@@ -629,7 +630,7 @@ fn e2e_mcp_stdio_full_spec_60_tools_27_resources_19_prompts() {
         );
     }
 
-    // 3. Verify resources/list (27 static) and resources/templates/list (5 dynamic).
+    // 3. Verify resources/list (31 static) and resources/templates/list (5 dynamic).
     let res_list = rpc_ok(
         &paths,
         &mut opened_once,
@@ -642,8 +643,8 @@ fn e2e_mcp_stdio_full_spec_60_tools_27_resources_19_prompts() {
         .expect("resources/list must return resources array");
     assert_eq!(
         static_resources.len(),
-        27,
-        "expected exactly 27 static MCP resources"
+        31,
+        "expected exactly 31 static MCP resources"
     );
     let static_uris: Vec<&str> = static_resources
         .iter()
@@ -652,7 +653,7 @@ fn e2e_mcp_stdio_full_spec_60_tools_27_resources_19_prompts() {
     let static_uri_set: HashSet<&str> = static_uris.iter().copied().collect();
     assert_eq!(
         static_uri_set.len(),
-        27,
+        31,
         "static resource URIs must be unique"
     );
     for required_resource in [
@@ -670,6 +671,9 @@ fn e2e_mcp_stdio_full_spec_60_tools_27_resources_19_prompts() {
         "panyaforge://brain/guardrails/rules",
         "panyaforge://brain/workflows",
         "panyaforge://brain/gaps",
+        "panyaforge://brain/graph/predicted-links",
+        "panyaforge://brain/graph/plasticity",
+        "panyaforge://brain/rag/prospective-readiness",
         "panyaforge://corpus/catalog",
     ] {
         assert!(
@@ -1696,8 +1700,8 @@ fn e2e_mcp_stdio_full_spec_60_tools_27_resources_19_prompts() {
         });
     assert_eq!(
         benchmark_architectures.len(),
-        6,
-        "panyaforge_run_benchmark(run) expected exactly 6 architectures: {benchmark_run}"
+        8,
+        "panyaforge_run_benchmark(run) expected exactly 8 architectures: {benchmark_run}"
     );
 
     // 5i. Exercise Phase 32 tools: portable sync bundle export & adaptive budget packing.

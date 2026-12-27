@@ -7,13 +7,17 @@
 //!    tests across a synthetic multi-language (Rust + Python) repo.
 //! 4. Directed shortest-path symbol/file call-chain tracing and unreachable handling.
 
+use panyaforge::config::StorePaths;
 use panyaforge::graphrag::code_impact::{
     build_code_impact_from_dir, compute_repo_hotspots, recommend_tests_for_changed_files,
-    trace_symbol_call_chain,
+    save_code_impact, trace_symbol_call_chain, CodeEdge, CodeImpactIndex,
 };
+use panyaforge::graphrag::hippo::{hippo_dual_graph_path, synaptic_weights_path};
+use panyaforge::rag::{predict_next_context_scoped, ProspectiveContextRequest};
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tempfile::tempdir;
 
 fn write_repo_file(root: &Path, rel_path: &str, content: &str) {
@@ -479,4 +483,122 @@ pub fn standalone_island_routine() -> bool {
         !hop_limited.found,
         "expected max_hops=1 to stop before 2-hop target"
     );
+}
+
+fn snapshot_dir_files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(dir).expect("read temp store directory") {
+            let path = entry.expect("read temp store entry").path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                let bytes = fs::read(&path).expect("read temp store file");
+                files.insert(path, bytes);
+            }
+        }
+    }
+    files
+}
+
+#[test]
+fn e2e_phase49_prospective_code_blast_recommends_tests_for_admin_only() {
+    let store_dir = tempdir().expect("create isolated temp store dir");
+    let paths = StorePaths::from_root(store_dir.path().to_path_buf());
+    paths
+        .ensure_dirs()
+        .expect("ensure isolated store directories");
+
+    let index = CodeImpactIndex {
+        version: 1,
+        built_at: "2026-12-27T00:00:00Z".to_string(),
+        root_dir: Some("/repo".to_string()),
+        files_indexed: vec!["src/engine.rs".to_string(), "tests/engine_test.rs".to_string()],
+        edges: vec![CodeEdge {
+            from_file: "tests/engine_test.rs".to_string(),
+            to_file: "src/engine.rs".to_string(),
+            relation: "tests".to_string(),
+            symbol_or_ref: "engine".to_string(),
+        }],
+        ..CodeImpactIndex::default()
+    };
+    save_code_impact(&paths, &index).expect("persist seeded CodeImpactIndex");
+
+    let before_snapshot = snapshot_dir_files(store_dir.path());
+    assert!(
+        !hippo_dual_graph_path(&paths).exists(),
+        "precondition: hippo_dual_graph.json must not exist before prospective prefetch"
+    );
+    assert!(
+        !synaptic_weights_path(&paths).exists(),
+        "precondition: synaptic_weights.json must not exist before prospective prefetch"
+    );
+    assert!(
+        !paths.graph.join("graph.json").exists(),
+        "precondition: graph.json must not exist before prospective prefetch"
+    );
+
+    let req = ProspectiveContextRequest {
+        query: "engine impact and test coverage".to_string(),
+        active_file: Some("src/engine.rs".to_string()),
+        include_code_impact: true,
+        include_workflows: false,
+        ..ProspectiveContextRequest::default()
+    };
+
+    let unscoped = predict_next_context_scoped(&paths, &req, None)
+        .expect("unscoped admin prospective prefetch should succeed");
+    let unscoped_blast = unscoped
+        .code_blast_hint
+        .as_ref()
+        .expect("expected code_blast_hint for unscoped admin caller");
+    assert!(
+        !unscoped_blast.omitted_for_scope,
+        "unscoped admin caller must receive full code blast hint"
+    );
+    assert_eq!(unscoped_blast.target, "src/engine.rs");
+    assert!(
+        unscoped_blast
+            .recommended_tests
+            .iter()
+            .any(|t| t == "tests/engine_test.rs"),
+        "expected tests/engine_test.rs in recommended_tests, got {:?}",
+        unscoped_blast.recommended_tests
+    );
+
+    let scoped = predict_next_context_scoped(&paths, &req, Some(&["default".to_string()]))
+        .expect("scoped guest prospective prefetch should succeed");
+    let scoped_blast = scoped
+        .code_blast_hint
+        .as_ref()
+        .expect("expected auditable scope-omitted code_blast_hint for scoped caller");
+    assert!(
+        scoped_blast.omitted_for_scope,
+        "scoped caller must omit repo-global code blast radius"
+    );
+    assert!(
+        scoped_blast.recommended_tests.is_empty(),
+        "scoped caller must receive empty recommended_tests, got {:?}",
+        scoped_blast.recommended_tests
+    );
+    assert!(scoped_blast.direct_dependents.is_empty());
+    assert!(scoped_blast.transitive_dependents.is_empty());
+    assert!(
+        !scoped.anticipatory_brief_en.contains("tests/engine_test.rs"),
+        "scoped English brief must not leak repo-global test path"
+    );
+    assert!(
+        !scoped.anticipatory_brief_th.contains("tests/engine_test.rs"),
+        "scoped Thai brief must not leak repo-global test path"
+    );
+
+    let after_snapshot = snapshot_dir_files(store_dir.path());
+    assert_eq!(
+        after_snapshot, before_snapshot,
+        "predict_next_context_scoped must perform zero disk writes"
+    );
+    assert!(!hippo_dual_graph_path(&paths).exists());
+    assert!(!synaptic_weights_path(&paths).exists());
+    assert!(!paths.graph.join("graph.json").exists());
 }

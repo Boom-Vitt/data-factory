@@ -12,14 +12,16 @@ use panyaforge::{
     },
     config::StorePaths,
     graphrag::{
-        analyze_bitemporal_graph, build_code_impact_from_dir, build_graph_from_brain,
-        compute_repo_hotspots, diff_beliefs_between, graph as graphrag_graph,
-        patch_graph_for_changed_docs, recommend_tests_for_changed_files, FactStatus,
+        analyze_bitemporal_graph, build_and_save_hippo_dual_graph, build_code_impact_from_dir,
+        build_graph_from_brain, compute_repo_hotspots, diff_beliefs_between,
+        graph as graphrag_graph, patch_graph_for_changed_docs, recommend_tests_for_changed_files,
+        ConductanceQueryRequest, FactStatus, HippoDualGraph, HippoQueryRequest,
     },
     rag::{
         self, build_and_save_raptor_tree, pack_adaptive_budget_scoped, query_rag_scoped,
-        retrieve_agentic_multihop, verify_answer_against_passages, verify_answer_scoped,
-        AgenticRagRequest, BudgetPackRequest, EvidencePassage, VerifyAnswerRequest,
+        query_wave2_hippo, retrieve_agentic_multihop, verify_answer_against_passages,
+        verify_answer_scoped, AgenticRagRequest, BudgetPackRequest, EvidencePassage,
+        VerifyAnswerRequest, Wave2PprConfig, Wave2PprRequest,
     },
 };
 use std::collections::{BTreeMap, HashSet};
@@ -1103,5 +1105,97 @@ fn scale_concurrent_multi_agent_blackboard_sync_and_verifier() {
     assert!(
         elapsed < Duration::from_secs(20),
         "8-thread concurrent workload exceeded 20s debug budget: {elapsed:?}"
+    );
+}
+
+#[test]
+fn e2e_phase49_neuro_hippo_v5_300_passage_scale_and_determinism() {
+    let tmp = tempdir().expect("create isolated tempdir for phase 49 scale test");
+    let paths = StorePaths::from_root(tmp.path().join("store"));
+    paths.ensure_dirs().expect("ensure isolated store dirs");
+
+    seed_bilingual_corpus(&paths, 300, 1);
+
+    let graph: HippoDualGraph =
+        build_and_save_hippo_dual_graph(&paths).expect("build 300-passage HippoDualGraph");
+    assert_eq!(graph.passages.len(), 300);
+    assert_eq!(graph.stats.passage_count, 300);
+    assert!(!graph.phrases.is_empty());
+
+    let req = Wave2PprRequest {
+        conductance: ConductanceQueryRequest {
+            base: HippoQueryRequest {
+                query: "MaxSim late-interaction reranking RAPTOR hierarchical summary \
+                        PostgreSQL Axum การคำนวณคะแนน MaxSim สองภาษา"
+                    .to_string(),
+                top_k: 5,
+                ..HippoQueryRequest::default()
+            },
+            ..ConductanceQueryRequest::default()
+        },
+        wave2_config: Wave2PprConfig::default(),
+    };
+
+    let run1 = query_wave2_hippo(&graph, &req, None, None).expect("first Wave-2 hippo query");
+    let run2 = query_wave2_hippo(&graph, &req, None, None).expect("second Wave-2 hippo query");
+
+    assert_eq!(run1.hits.len(), 5, "expected top-5 hits on first run");
+    assert_eq!(run2.hits.len(), 5, "expected top-5 hits on second run");
+
+    let ranking1: Vec<(usize, &str, &str, u64)> = run1
+        .hits
+        .iter()
+        .map(|h| {
+            assert!(h.score.is_finite(), "run1 hit score must be finite");
+            assert!(h.ppr_score.is_finite(), "run1 ppr_score must be finite");
+            (
+                h.rank,
+                h.passage_id.as_str(),
+                h.doc_id.as_str(),
+                h.score.to_bits(),
+            )
+        })
+        .collect();
+    let ranking2: Vec<(usize, &str, &str, u64)> = run2
+        .hits
+        .iter()
+        .map(|h| {
+            assert!(h.score.is_finite(), "run2 hit score must be finite");
+            assert!(h.ppr_score.is_finite(), "run2 ppr_score must be finite");
+            (
+                h.rank,
+                h.passage_id.as_str(),
+                h.doc_id.as_str(),
+                h.score.to_bits(),
+            )
+        })
+        .collect();
+
+    assert_eq!(
+        ranking1, ranking2,
+        "Wave-2 hippo top-5 rankings must be bit-for-bit deterministic across repeated runs"
+    );
+    assert_eq!(run1.detected_intent, run2.detected_intent);
+    assert_eq!(run1.wave2_triggered, run2.wave2_triggered);
+    assert_eq!(
+        run1.newly_discovered_passages,
+        run2.newly_discovered_passages
+    );
+
+    assert!(
+        !run1.trace_en.trim().is_empty(),
+        "expected non-empty English trace on run 1"
+    );
+    assert!(
+        !run1.trace_th.trim().is_empty(),
+        "expected non-empty Thai trace on run 1"
+    );
+    assert_eq!(
+        run1.trace_en, run2.trace_en,
+        "English trace must be deterministic across runs"
+    );
+    assert_eq!(
+        run1.trace_th, run2.trace_th,
+        "Thai trace must be deterministic across runs"
     );
 }

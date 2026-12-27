@@ -1,3 +1,4 @@
+use panyaforge::brain::exclude::purge_excluded_everywhere;
 use panyaforge::brain::ingest::{ingest_brain, ingest_delta_paths, load_chunks, load_documents};
 use panyaforge::brain::types::{BrainIngestConfig, RagQueryRequest};
 use panyaforge::brain::{
@@ -6,7 +7,12 @@ use panyaforge::brain::{
     BlackboardKind, BlackboardPostRequest, WatchConfig,
 };
 use panyaforge::config::StorePaths;
-use panyaforge::graphrag::{build_graph_from_brain, graph, patch_graph_incremental};
+use panyaforge::graphrag::{
+    build_and_save_hippo_dual_graph, build_graph_from_brain, canonical_synaptic_edge_key, graph,
+    hippo_dual_graph_path, load_hippo_dual_graph, load_synaptic_store, patch_graph_incremental,
+    synaptic_weights_path, train_plasticity_from_store, PlasticityDirection, PlasticitySignal,
+    PlasticityTrainRequest,
+};
 use panyaforge::rag::query_rag;
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
@@ -535,4 +541,281 @@ fn e2e_multi_agent_blackboard_collaboration_ttl_and_scoping() {
     assert!(remaining_entries
         .iter()
         .any(|entry| entry.id == warning_b.id));
+}
+
+#[test]
+fn e2e_phase49_exclude_deep_purges_dual_graph_and_synaptic_weights() {
+    let store_dir = tempdir().expect("create isolated temp store dir");
+    let vault_dir = tempdir().expect("create isolated temp vault dir");
+    let paths = StorePaths::from_root(store_dir.path().to_path_buf());
+    paths.ensure_dirs().expect("ensure store directories");
+
+    let keep_dir = vault_dir.path().join("keep");
+    let drop_dir = vault_dir.path().join("drop");
+    let keep_note = keep_dir.join("atlas.md");
+    let drop_note = drop_dir.join("ephemeral.md");
+
+    write_note(
+        &keep_note,
+        "# Atlas Routing\n\n[[AtlasCore]] coordinates telemetry through [[SharedBus]] for durable delivery.\n",
+    );
+    write_note(
+        &drop_note,
+        "# Ephemeral Scratch\n\n[[DropRelay]] publishes temporary traces through [[SharedBus]] before retirement.\n",
+    );
+
+    let ingest_cfg = BrainIngestConfig {
+        namespace: "default".to_string(),
+        include_sessions: false,
+        include_memories: false,
+        include_ocr_asr: false,
+        paths: vec![vault_dir.path().to_string_lossy().to_string()],
+        redact_pii: true,
+        ..BrainIngestConfig::default()
+    };
+    let ingest_report = ingest_brain(&paths, &ingest_cfg).expect("ingest keep and drop notes");
+    assert_eq!(ingest_report.documents_total, 2);
+
+    let initial_graph =
+        build_and_save_hippo_dual_graph(&paths).expect("build and save hippo_dual_graph.json");
+    assert!(
+        hippo_dual_graph_path(&paths).is_file(),
+        "hippo_dual_graph.json must exist on disk after build"
+    );
+
+    let keep_passages: Vec<_> = initial_graph
+        .passages
+        .iter()
+        .filter(|passage| {
+            passage
+                .source_path
+                .as_deref()
+                .is_some_and(|raw| Path::new(raw).ends_with("keep/atlas.md"))
+        })
+        .collect();
+    let drop_passages: Vec<_> = initial_graph
+        .passages
+        .iter()
+        .filter(|passage| {
+            passage
+                .source_path
+                .as_deref()
+                .is_some_and(|raw| Path::new(raw).ends_with("drop/ephemeral.md"))
+        })
+        .collect();
+    assert!(
+        !keep_passages.is_empty(),
+        "keep/ note must produce at least one passage in hippo_dual_graph.json"
+    );
+    assert!(
+        !drop_passages.is_empty(),
+        "drop/ note must produce at least one passage in hippo_dual_graph.json"
+    );
+
+    let keep_passage_id = keep_passages[0].id.clone();
+    let keep_doc_id = keep_passages[0].doc_id.clone();
+    let drop_passage_id = drop_passages[0].id.clone();
+    let drop_doc_id = drop_passages[0].doc_id.clone();
+    let drop_passage_ids: BTreeSet<String> =
+        drop_passages.iter().map(|p| p.id.clone()).collect();
+    let drop_chunk_ids: BTreeSet<String> = drop_passages
+        .iter()
+        .map(|p| p.chunk_id.clone())
+        .collect();
+
+    let train_summary = train_plasticity_from_store(
+        &paths,
+        &PlasticityTrainRequest {
+            namespace: Some("default".to_string()),
+            decay_only: false,
+            signals: vec![
+                PlasticitySignal {
+                    src_id: "phrase:sharedbus".to_string(),
+                    dst_id: keep_passage_id.clone(),
+                    direction: PlasticityDirection::Ltp,
+                    strength: 0.85,
+                    namespace: "default".to_string(),
+                    reason: "positive_signal".to_string(),
+                },
+                PlasticitySignal {
+                    src_id: "phrase:atlascore".to_string(),
+                    dst_id: keep_passage_id.clone(),
+                    direction: PlasticityDirection::Ltp,
+                    strength: 0.80,
+                    namespace: "default".to_string(),
+                    reason: "positive_signal".to_string(),
+                },
+                PlasticitySignal {
+                    src_id: "phrase:sharedbus".to_string(),
+                    dst_id: drop_passage_id.clone(),
+                    direction: PlasticityDirection::Ltp,
+                    strength: 0.85,
+                    namespace: "default".to_string(),
+                    reason: "positive_signal".to_string(),
+                },
+                PlasticitySignal {
+                    src_id: "phrase:droprelay".to_string(),
+                    dst_id: drop_passage_id.clone(),
+                    direction: PlasticityDirection::Ltd,
+                    strength: 0.75,
+                    namespace: "default".to_string(),
+                    reason: "wrong_citation".to_string(),
+                },
+                PlasticitySignal {
+                    src_id: keep_passage_id.clone(),
+                    dst_id: drop_passage_id.clone(),
+                    direction: PlasticityDirection::Ltp,
+                    strength: 0.70,
+                    namespace: "default".to_string(),
+                    reason: "positive_signal".to_string(),
+                },
+            ],
+            config: None,
+        },
+    )
+    .expect("train synaptic weights touching keep and drop passages");
+    assert!(train_summary.persisted);
+    assert_eq!(train_summary.signals_applied, 5);
+    assert_eq!(train_summary.total_tracked_edges, 5);
+    assert!(
+        synaptic_weights_path(&paths).is_file(),
+        "synaptic_weights.json must exist on disk after plasticity training"
+    );
+
+    let pre_weights = load_synaptic_store(&paths)
+        .expect("load synaptic_weights.json before purge")
+        .expect("synaptic_weights.json must be populated before purge");
+    let (keep_shared_key, _, _) =
+        canonical_synaptic_edge_key("default", "phrase:sharedbus", &keep_passage_id);
+    let (keep_atlas_key, _, _) =
+        canonical_synaptic_edge_key("default", "phrase:atlascore", &keep_passage_id);
+    let (drop_shared_key, _, _) =
+        canonical_synaptic_edge_key("default", "phrase:sharedbus", &drop_passage_id);
+    let (drop_relay_key, _, _) =
+        canonical_synaptic_edge_key("default", "phrase:droprelay", &drop_passage_id);
+    let (cross_passage_key, _, _) =
+        canonical_synaptic_edge_key("default", &keep_passage_id, &drop_passage_id);
+
+    assert!(pre_weights.edges.contains_key(&keep_shared_key));
+    assert!(pre_weights.edges.contains_key(&keep_atlas_key));
+    assert!(pre_weights.edges.contains_key(&drop_shared_key));
+    assert!(pre_weights.edges.contains_key(&drop_relay_key));
+    assert!(pre_weights.edges.contains_key(&cross_passage_key));
+    let keep_shared_mult_before = pre_weights.edges[&keep_shared_key].multiplier;
+    let keep_atlas_mult_before = pre_weights.edges[&keep_atlas_key].multiplier;
+    assert!(keep_shared_mult_before > 1.0);
+    assert!(keep_atlas_mult_before > 1.0);
+
+    let excluded = add_excluded_folder(&paths, &drop_dir).expect("add drop/ folder to exclude");
+    assert!(!excluded.is_empty());
+
+    let purge_report =
+        purge_excluded_everywhere(&paths, &drop_dir).expect("deep purge excluded drop/ folder");
+    assert_eq!(purge_report.docs_removed, 1);
+    assert!(purge_report.chunks_removed >= 1);
+
+    // Verify hippo_dual_graph.json evicted all drop/ passages while keeping keep/ intact.
+    let post_graph = load_hippo_dual_graph(&paths)
+        .expect("load hippo_dual_graph.json after purge")
+        .expect("hippo_dual_graph.json must survive for keep/ passages");
+    assert!(
+        post_graph
+            .passages
+            .iter()
+            .any(|p| p.id == keep_passage_id && p.doc_id == keep_doc_id),
+        "keep/ passage must survive in hippo_dual_graph.json"
+    );
+    assert!(
+        post_graph
+            .passages
+            .iter()
+            .all(|p| p.doc_id != drop_doc_id && !drop_passage_ids.contains(&p.id)),
+        "all drop/ passages must be evicted from hippo_dual_graph.json"
+    );
+    assert!(
+        post_graph
+            .containment_edges
+            .iter()
+            .all(|edge| !drop_passage_ids.contains(&edge.passage_id)),
+        "all containment edges referencing drop/ passages must be evicted"
+    );
+    assert!(
+        post_graph
+            .triples
+            .iter()
+            .all(|triple| triple.doc_id != drop_doc_id && !drop_passage_ids.contains(&triple.passage_id)),
+        "all triples referencing drop/ docs or passages must be evicted"
+    );
+    assert!(
+        post_graph.phrases.iter().all(|phrase| {
+            phrase
+                .passage_ids
+                .iter()
+                .all(|pid| !drop_passage_ids.contains(pid))
+        }),
+        "no phrase node in hippo_dual_graph.json may reference an evicted drop/ passage"
+    );
+    assert!(
+        !post_graph
+            .phrases
+            .iter()
+            .any(|phrase| phrase.canonical == "droprelay"),
+        "drop-only phrase must be pruned from hippo_dual_graph.json"
+    );
+    assert!(
+        post_graph
+            .phrases
+            .iter()
+            .any(|phrase| phrase.canonical == "atlascore"),
+        "keep-only phrase must survive in hippo_dual_graph.json"
+    );
+    assert!(
+        post_graph
+            .phrases
+            .iter()
+            .any(|phrase| phrase.canonical == "sharedbus" && phrase.passage_ids.contains(&keep_passage_id)),
+        "shared phrase must survive for keep/ passage in hippo_dual_graph.json"
+    );
+
+    let raw_hippo = fs::read_to_string(hippo_dual_graph_path(&paths))
+        .expect("read persisted hippo_dual_graph.json after purge");
+    assert!(raw_hippo.contains(&keep_passage_id));
+    assert!(!raw_hippo.contains(&drop_passage_id));
+    assert!(!raw_hippo.contains("ephemeral.md"));
+
+    // Verify synaptic_weights.json evicted every edge touching drop/ while preserving keep/.
+    let post_weights = load_synaptic_store(&paths)
+        .expect("load synaptic_weights.json after purge")
+        .expect("synaptic_weights.json must remain present for surviving keep/ edges");
+    assert_eq!(
+        post_weights.edges.len(),
+        2,
+        "only the 2 keep/-only synaptic edges should survive purge"
+    );
+    assert!(post_weights.edges.values().all(|edge| {
+        !drop_passage_ids.contains(&edge.node_a)
+            && !drop_passage_ids.contains(&edge.node_b)
+            && !drop_chunk_ids.contains(&edge.node_a)
+            && !drop_chunk_ids.contains(&edge.node_b)
+    }));
+    assert!(!post_weights.edges.contains_key(&drop_shared_key));
+    assert!(!post_weights.edges.contains_key(&drop_relay_key));
+    assert!(!post_weights.edges.contains_key(&cross_passage_key));
+
+    let surviving_shared = post_weights
+        .edges
+        .get(&keep_shared_key)
+        .expect("shared-phrase synaptic edge touching keep/ passage must survive");
+    assert!((surviving_shared.multiplier - keep_shared_mult_before).abs() < 1e-6);
+
+    let surviving_atlas = post_weights
+        .edges
+        .get(&keep_atlas_key)
+        .expect("keep-only synaptic edge touching keep/ passage must survive");
+    assert!((surviving_atlas.multiplier - keep_atlas_mult_before).abs() < 1e-6);
+
+    let raw_weights = fs::read_to_string(synaptic_weights_path(&paths))
+        .expect("read persisted synaptic_weights.json after purge");
+    assert!(raw_weights.contains(&keep_passage_id));
+    assert!(!raw_weights.contains(&drop_passage_id));
 }

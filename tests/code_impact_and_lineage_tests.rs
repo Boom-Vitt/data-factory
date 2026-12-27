@@ -6,14 +6,17 @@
 //! 3. Causal Decision-Lineage ("Why?") engine across English, Thai, linked `BugFix`,
 //!    superseded decisions, strict guest-scope isolation, and ChatML SFT dataset synthesis.
 
+use panyaforge::brain::ingest::ingest_brain;
 use panyaforge::brain::memory::remember;
-use panyaforge::brain::types::{MemoryKind, RememberRequest};
+use panyaforge::brain::types::{BrainIngestConfig, MemoryKind, RememberRequest};
 use panyaforge::bridge::datasets::synthesize_decision_lineage_sft;
 use panyaforge::config::StorePaths;
 use panyaforge::graphrag::{
     build_and_save_code_impact, code_impact_path, explain_decision_why_scoped, find_orphan_symbols,
-    query_code_blast_radius, CodeLanguage, LineageNodeKind,
+    query_code_blast_radius, save_code_impact, CodeEdge, CodeImpactIndex, CodeLanguage, CodeSymbol,
+    LineageNodeKind,
 };
+use panyaforge::rag::{predict_next_context_scoped, ProspectiveContextRequest};
 use std::fs;
 use std::path::Path;
 use tempfile::tempdir;
@@ -653,5 +656,97 @@ fn e2e_causal_decision_lineage_why_en_thai_superseded_and_sft_bridge() {
     assert!(
         saw_superseded,
         "expected at least one superseded decision SFT training pair"
+    );
+}
+
+#[test]
+fn e2e_phase49_prospective_prefetch_unifies_code_impact_and_causal_lineage() {
+    let store_dir = tempdir().expect("create isolated temp store dir");
+    let vault_dir = tempdir().expect("create isolated temp vault dir");
+    let paths = StorePaths::from_root(store_dir.path().to_path_buf());
+    paths.ensure_dirs().expect("ensure isolated store dirs");
+
+    // Seed an ADR document referencing `src/core.rs` and `src/api.rs`.
+    write_repo_file(
+        vault_dir.path(),
+        "adr_049_core_pipeline_architecture.md",
+        "# ADR-049 Core Pipeline Architecture\n\n\
+         Status: Accepted\n\n\
+         For [[CorePipeline]], we chose bounded channel backpressure in `src/core.rs` over \
+         unbounded queues because unbounded buffers caused memory spikes in `src/api.rs`.\n\
+         Rejected unbounded queues instead of bounded channels to keep tail latency predictable.\n",
+    );
+
+    let ingest_cfg = BrainIngestConfig {
+        namespace: "default".to_string(),
+        include_sessions: false,
+        include_memories: false,
+        include_ocr_asr: false,
+        paths: vec![vault_dir.path().to_string_lossy().into_owned()],
+        redact_pii: true,
+        ..BrainIngestConfig::default()
+    };
+    ingest_brain(&paths, &ingest_cfg).expect("ingest isolated ADR document");
+
+    // Seed a 2-file CodeImpactIndex (`src/core.rs` -> `src/api.rs` dependent).
+    let index = CodeImpactIndex {
+        version: 1,
+        built_at: "2026-12-27T00:00:00Z".to_string(),
+        root_dir: None,
+        files_indexed: vec!["src/core.rs".to_string(), "src/api.rs".to_string()],
+        symbols: vec![CodeSymbol {
+            id: "sym:src/core.rs:execute_core_pipeline".to_string(),
+            name: "execute_core_pipeline".to_string(),
+            kind: "fn".to_string(),
+            file_path: "src/core.rs".to_string(),
+            line: 1,
+            language: CodeLanguage::Rust,
+            exported: true,
+        }],
+        edges: vec![CodeEdge {
+            from_file: "src/api.rs".to_string(),
+            to_file: "src/core.rs".to_string(),
+            relation: "imports".to_string(),
+            symbol_or_ref: "execute_core_pipeline".to_string(),
+        }],
+        routes: Vec::new(),
+        mcp_tools: Vec::new(),
+    };
+    save_code_impact(&paths, &index).expect("save isolated 2-file code impact index");
+
+    let req = ProspectiveContextRequest {
+        query: "CorePipeline bounded channel backpressure".to_string(),
+        active_file: Some("src/core.rs".to_string()),
+        ..ProspectiveContextRequest::default()
+    };
+    let resp = predict_next_context_scoped(&paths, &req, None)
+        .expect("unscoped prospective prefetch should unify code impact and causal lineage");
+
+    assert!(
+        !resp.decision_warnings.is_empty(),
+        "expected non-empty decision_warnings from seeded ADR doc"
+    );
+    assert!(
+        resp.decision_warnings.iter().any(|warning| {
+            let combined = format!("{} {}", warning.title, warning.summary).to_ascii_lowercase();
+            combined.contains("core") || combined.contains("backpressure")
+        }),
+        "expected seeded ADR decision warning to mention CorePipeline backpressure, got: {:?}",
+        resp.decision_warnings
+    );
+
+    let blast = resp
+        .code_blast_hint
+        .as_ref()
+        .expect("expected code_blast_hint for unscoped call with active_file");
+    assert!(
+        !blast.omitted_for_scope,
+        "unscoped caller should receive full code blast radius"
+    );
+    assert_eq!(blast.target, "src/core.rs");
+    assert!(
+        blast.direct_dependents.iter().any(|dep| dep == "src/api.rs"),
+        "expected src/api.rs in code_blast_hint.direct_dependents, got: {:?}",
+        blast.direct_dependents
     );
 }

@@ -516,8 +516,8 @@ fn shell_quote(raw: &str) -> String {
     }
 }
 
-const BEYOND_PAPER_TOOLS_NOTE_EN: &str = "Beyond-Paper MCP tools available once connected: `panyaforge_code_impact`, `panyaforge_explain_why`, `panyaforge_feedback_log`, `panyaforge_flywheel_run`, `panyaforge_run_benchmark`, `panyaforge_verify_answer`, `panyaforge_budget_pack`, and `panyaforge_sync_bundle`; resources: `panyaforge://brain/gaps` and `panyaforge://brain/workflows`.";
-const BEYOND_PAPER_TOOLS_NOTE_TH: &str = "เครื่องมือ MCP กลุ่ม Beyond-Paper ที่พร้อมใช้งานหลังเชื่อมต่อ: `panyaforge_code_impact`, `panyaforge_explain_why`, `panyaforge_feedback_log`, `panyaforge_flywheel_run`, `panyaforge_run_benchmark`, `panyaforge_verify_answer`, `panyaforge_budget_pack` และ `panyaforge_sync_bundle`; ทรัพยากร: `panyaforge://brain/gaps` และ `panyaforge://brain/workflows`";
+const BEYOND_PAPER_TOOLS_NOTE_EN: &str = "PanyaForge v5 exposes 62 MCP tools, 31 resources, and 19 prompts once connected. Beyond-Paper MCP tools include `panyaforge_code_impact`, `panyaforge_explain_why`, `panyaforge_feedback_log`, `panyaforge_flywheel_run`, `panyaforge_run_benchmark`, `panyaforge_verify_answer`, `panyaforge_budget_pack`, `panyaforge_sync_bundle`, `panyaforge_hippo_graph`, and `panyaforge_prospective_prefetch`; resources include `panyaforge://brain/gaps` and `panyaforge://brain/workflows`; OpenAI proxy (`/v1`) offers 6 Beyond-Paper models including `panyaforge-hippo` and `panyaforge-prospective`.";
+const BEYOND_PAPER_TOOLS_NOTE_TH: &str = "PanyaForge v5 พร้อมใช้งาน 62 เครื่องมือ MCP, 31 ทรัพยากร และ 19 พรอมป์ต์หลังเชื่อมต่อ เครื่องมือ MCP กลุ่ม Beyond-Paper ได้แก่ `panyaforge_code_impact`, `panyaforge_explain_why`, `panyaforge_feedback_log`, `panyaforge_flywheel_run`, `panyaforge_run_benchmark`, `panyaforge_verify_answer`, `panyaforge_budget_pack`, `panyaforge_sync_bundle`, `panyaforge_hippo_graph` และ `panyaforge_prospective_prefetch`; ทรัพยากรรวมถึง `panyaforge://brain/gaps` และ `panyaforge://brain/workflows`; OpenAI proxy (`/v1`) มี 6 โมเดลกลุ่ม Beyond-Paper รวมถึง `panyaforge-hippo` และ `panyaforge-prospective`";
 
 /// Generate accurate, copy-paste-ready MCP connection snippets for 12 AI clients
 /// so any tool can connect to PanyaForge Second Brain + Data Factory in one step.
@@ -4413,7 +4413,7 @@ mod tests {
 
     #[test]
     fn test_generated_client_guidance_mentions_beyond_paper_mcp_tools() {
-        const EXPECTED_ENTRIES: [&str; 10] = [
+        const EXPECTED_ENTRIES: [&str; 14] = [
             "panyaforge_code_impact",
             "panyaforge_explain_why",
             "panyaforge_feedback_log",
@@ -4422,8 +4422,24 @@ mod tests {
             "panyaforge_verify_answer",
             "panyaforge_budget_pack",
             "panyaforge_sync_bundle",
+            "panyaforge_hippo_graph",
+            "panyaforge_prospective_prefetch",
             "panyaforge://brain/gaps",
             "panyaforge://brain/workflows",
+            "panyaforge-hippo",
+            "panyaforge-prospective",
+        ];
+        const EXPECTED_COUNTS_EN: [&str; 4] = [
+            "62 MCP tools",
+            "31 resources",
+            "19 prompts",
+            "6 Beyond-Paper models",
+        ];
+        const EXPECTED_COUNTS_TH: [&str; 4] = [
+            "62 เครื่องมือ MCP",
+            "31 ทรัพยากร",
+            "19 พรอมป์ต์",
+            "6 โมเดลกลุ่ม Beyond-Paper",
         ];
 
         let local_configs = generate_mcp_client_configs("/usr/local/bin/panyaforge", 8765);
@@ -4446,6 +4462,24 @@ mod tests {
                 assert!(
                     cfg.notes_th.contains(entry),
                     "notes_th for {} ({}) missing Beyond-Paper entry {entry}: {}",
+                    cfg.client_id,
+                    cfg.transport,
+                    cfg.notes_th
+                );
+            }
+            for count in EXPECTED_COUNTS_EN {
+                assert!(
+                    cfg.notes_en.contains(count),
+                    "notes_en for {} ({}) missing capability summary {count}: {}",
+                    cfg.client_id,
+                    cfg.transport,
+                    cfg.notes_en
+                );
+            }
+            for count in EXPECTED_COUNTS_TH {
+                assert!(
+                    cfg.notes_th.contains(count),
+                    "notes_th for {} ({}) missing capability summary {count}: {}",
                     cfg.client_id,
                     cfg.transport,
                     cfg.notes_th

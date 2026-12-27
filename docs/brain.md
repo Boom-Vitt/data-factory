@@ -200,3 +200,14 @@ PanyaForge's Rust knowledge engine interoperates with the NoseKnows Markdown vau
 - Architecture & Rust beyond-paper design: [BEYOND_PAPER_ARCHITECTURE.md](BEYOND_PAPER_ARCHITECTURE.md)
 - Second Brain MCP tools & workflows: [SECOND_BRAIN_MCP.md](SECOND_BRAIN_MCP.md)
 - VPS hosting & guest token access: [VPS_AND_GUEST_TOKENS.md](VPS_AND_GUEST_TOKENS.md)
+
+## ความสามารถเพิ่มเติมใน PanyaForge v5 (Neuro-Hippocampal)
+
+เมื่อใช้งานสมองร่วมกับเอนจิน PanyaForge v5 สามารถใช้ความสามารถด้านกราฟความจำและ RAG รุ่นใหม่เพิ่มเติมจากคำสั่งพื้นฐานได้ดังนี้:
+
+- **Neuro-Hippocampal Dual-Graph (`graph hippo-query --conductance --as-of --wave2`)** — ค้นคืนความจำผ่านโครงสร้างกราฟคู่แบบฮิปโปแคมปัส รองรับการถ่วงน้ำหนักด้วย conductance การย้อนดูสถานะความรู้ ณ ช่วงเวลาที่กำหนด (`--as-of`) และการขยายผลรอบสอง (`--wave2`)
+- **CA3 Latent Link Prediction (`graph predict-links`)** — ทำนายความเชื่อมโยงแฝงระหว่างโน้ตหรือ entity ที่ยังไม่ได้เชื่อมกันโดยตรง
+- **Hebbian Plasticity (`graph plasticity`)** — ปรับน้ำหนักเส้นเชื่อมในกราฟตามรูปแบบการใช้งานและการถูกเรียกคืนร่วมกัน เพื่อให้เส้นทางความรู้ที่ถูกใช้บ่อยเด่นขึ้น
+- **Prospective Prefetch (`rag prospective`)** — ดึงและเตรียมบริบทที่คาดว่าจะต้องใช้ล่วงหน้าสำหรับการค้นคืนแบบ RAG
+
+อ่านรายละเอียดสถาปัตยกรรมเพิ่มเติมได้ที่ [BEYOND_PAPER_ARCHITECTURE.md](BEYOND_PAPER_ARCHITECTURE.md)

@@ -658,8 +658,25 @@ async fn handle_mcp_info(State(state): State<McpHttpState>, headers: HeaderMap) 
         Err(resp) => return resp,
     };
 
-    let active_sessions = state.active_session_count().await;
-    let metrics = state.metrics_json();
+    let auth_required = master_token_from_env().is_some();
+    let telemetry_authorized = if auth_required {
+        matches!(
+            authenticate_http_request(&state.paths, &headers, DEFAULT_HTTP_PROTOCOL_VERSION).await,
+            Ok(AuthContext::Master | AuthContext::Guest { .. })
+        )
+    } else {
+        true
+    };
+    let active_sessions = if telemetry_authorized {
+        json!(state.active_session_count().await)
+    } else {
+        Value::Null
+    };
+    let metrics = if telemetry_authorized {
+        state.metrics_json()
+    } else {
+        Value::Null
+    };
     let tools_count = crate::mcp::tools_list().as_array().map_or(0, Vec::len);
     let resources_count = crate::mcp_resources::resources_list()
         .get("resources")
@@ -669,7 +686,6 @@ async fn handle_mcp_info(State(state): State<McpHttpState>, headers: HeaderMap) 
         .get("prompts")
         .and_then(Value::as_array)
         .map_or(0, Vec::len);
-    let auth_required = master_token_from_env().is_some();
 
     let mut resp = (
         StatusCode::OK,
@@ -684,6 +700,8 @@ async fn handle_mcp_info(State(state): State<McpHttpState>, headers: HeaderMap) 
             "resourcesCount": resources_count,
             "promptsCount": prompts_count,
             "auth_required": auth_required,
+            "hippo_v5_dual_graph": true,
+            "prospective_prefetch": true,
             "metrics": metrics,
             "capabilities": [
                 "tools",
@@ -1748,6 +1766,8 @@ mod tests {
                 .map_or(0, Vec::len)
         );
         assert_eq!(info["auth_required"], master_token_from_env().is_some());
+        assert_eq!(info["hippo_v5_dual_graph"], json!(true));
+        assert_eq!(info["prospective_prefetch"], json!(true));
         assert_eq!(
             info["capabilities"],
             json!([

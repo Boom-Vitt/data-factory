@@ -1,7 +1,7 @@
 # PanyaForge Universal MCP Hub & Zero-Data-Loss Migration Guide
 
-> **คู่มือการใช้งาน Pure-Rust Universal MCP Hub (36 Tools · 12 Static Resources + 5 URI Templates · 8 Bilingual Prompts · 12 AI Clients) และการย้ายระบบจาก `data-factory` แบบไม่สูญเสียข้อมูล**  
-> **EN + TH Reference** — Connect **12 AI clients** (Claude Desktop, Claude Code, OpenAI Codex CLI, Cursor, Windsurf, Google Antigravity, Cline, Roo Code, Zed, VS Code Copilot, Gemini CLI, and OpenCode) to PanyaForge (`ปัญญาฟอร์จ`) over **stdio** or **Streamable HTTP `/mcp`**, while keeping every existing `~/.data-factory` session, MLX model, virtualenv, and legacy `factory.py` script working seamlessly.
+> **คู่มือการใช้งาน Pure-Rust Universal MCP Hub (62 Tools · 31 Static Resources + 5 URI Templates · 19 Bilingual Prompts · 12 AI Clients) และการย้ายระบบจาก `data-factory` แบบไม่สูญเสียข้อมูล**  
+> **EN + TH Reference** — Connect **12 AI clients** (Claude Desktop, Claude Code, OpenAI Codex CLI, Cursor, Windsurf, Google Antigravity, Cline, Roo Code, Zed, VS Code Copilot, Gemini CLI, and OpenCode) to PanyaForge (`ปัญญาฟอร์จ`) over **stdio** or **Streamable HTTP `/mcp`**, while keeping every existing `~/.data-factory` session, MLX model, virtualenv, the upstream NoseKnows `factory.py` Python CLI, and the Rust-forwarding `panyaforge_cli.py` shim working seamlessly.
 >
 > For deep-dive Second Brain, Hybrid RAG, GraphRAG, and Brain-to-Factory Bridge workflows, see **[docs/SECOND_BRAIN_MCP.md](./SECOND_BRAIN_MCP.md)**.
 
@@ -9,15 +9,15 @@
 
 ## 1. Pure-Rust Universal MCP Hub (Dual Transport)
 
-> **สรุปภาษาไทย:** PanyaForge ทำหน้าที่เป็น **Universal MCP Hub** ที่เขียนด้วย Rust ล้วน รองรับทั้ง **Stdio (`panyaforge mcp`)** และ **Streamable HTTP (`POST/GET/DELETE/OPTIONS /mcp` + `GET /mcp/info`)** ผ่าน `panyaforge serve` พร้อมความสามารถครบทั้ง **36 MCP Tools** (12 Core Data Factory + 24 Second Brain / Hybrid RAG / GraphRAG / Bridge), **12 Static Resources + 5 URI Templates** (`panyaforge://...`) และ **8 Bilingual Prompts** โดยยังคงชื่อเดิม `factory_*` เพื่อความเข้ากันได้ย้อนหลัง 100%
+> **สรุปภาษาไทย:** PanyaForge ทำหน้าที่เป็น **Universal MCP Hub** ที่เขียนด้วย Rust ล้วน รองรับทั้ง **Stdio (`panyaforge mcp`)** และ **Streamable HTTP (`POST/GET/DELETE/OPTIONS /mcp` + `GET /mcp/info`)** ผ่าน `panyaforge serve` พร้อมความสามารถครบทั้ง **62 MCP Tools** (12 Core Data Factory + 50 Second Brain / Hybrid RAG / GraphRAG / Hippo v5 / Bridge / Sync), **31 Static Resources + 5 URI Templates** (`panyaforge://...`) และ **19 Bilingual Prompts** โดยยังคงชื่อเดิม `factory_*` เพื่อความเข้ากันได้ย้อนหลัง 100%
 
 ### At-a-Glance Capability Summary
 
 | Surface | Count | Breakdown |
 |---|---:|---|
-| **MCP Tools** (`tools/list`, `tools/call`) | **36** | **12 Core Data Factory** (`9` canonical `panyaforge_*` + `3` legacy `factory_*` aliases) + **24 Second Brain / Hybrid RAG / GraphRAG / Unified Search / Bridge** (`panyaforge_brain_*`, `panyaforge_rag_*`, `panyaforge_graph_*`, `panyaforge_bridge_*`, `panyaforge_unified_search`) |
-| **MCP Resources** (`resources/list`, `resources/templates/list`, `resources/read`) | **12 + 5** | **12 static `panyaforge://` resources** + **5 dynamic `panyaforge://` URI templates** (bounded to 256 KiB per response with automatic secret redaction) |
-| **MCP Prompts** (`prompts/list`, `prompts/get`) | **8** | **8 pre-hydrated bilingual (EN/TH) workflow prompts** injecting live memories, Hybrid RAG citations, Knowledge Graph subgraphs, and hardware-aware plans |
+| **MCP Tools** (`tools/list`, `tools/call`) | **62** | **12 Core Data Factory** (`9` canonical `panyaforge_*` + `3` legacy `factory_*` aliases) + **50 Second Brain / Hybrid RAG / GraphRAG / Hippo v5 / Unified Search / Sync / Bridge** (`panyaforge_brain_*`, `panyaforge_rag_*`, `panyaforge_graph_*`, `panyaforge_hippo_graph`, `panyaforge_prospective_prefetch`, `panyaforge_bridge_*`, `panyaforge_sync_bundle`, `panyaforge_unified_search`, etc.) |
+| **MCP Resources** (`resources/list`, `resources/templates/list`, `resources/read`) | **31 + 5** | **31 static `panyaforge://` resources** + **5 dynamic `panyaforge://` URI templates** (bounded to 256 KiB per response with automatic secret redaction) |
+| **MCP Prompts** (`prompts/list`, `prompts/get`) | **19** | **19 pre-hydrated bilingual (EN/TH) workflow prompts** injecting live memories, Hybrid RAG citations, Knowledge Graph / Hippo v5 subgraphs, and hardware-aware plans |
 | **Transports** | **2** | **Stdio** (`panyaforge mcp`) + **Streamable HTTP / SSE** (`panyaforge serve`, default `http://127.0.0.1:7860/mcp`) |
 | **AI Clients** | **12** | Ready-to-use snippets via `panyaforge mcp-config` / `--json`, plus one-command installation via `panyaforge install [--all-clients]` |
 
@@ -92,7 +92,7 @@ Defined in `src/mcp.rs`:
 
 ### 2.2 Second Brain, Hybrid RAG, GraphRAG, Unified Search & Bridge Tools (24 Tools)
 
-Defined in `src/mcp_brain.rs` — every response returns both MCP `content` and `structuredContent` with automatic secret redaction. See [docs/SECOND_BRAIN_MCP.md](./SECOND_BRAIN_MCP.md) for detailed schemas and examples.
+Defined in `src/mcp_brain.rs` — every response returns both MCP `content` and `structuredContent` with automatic secret redaction. The table below lists the **24 foundational tools**; `src/mcp_brain.rs` registers **50 tools total** (**62 total MCP tools** with Section 2.1), adding **26 extended tools** across Beyond-Paper workflows, multi-agent blackboard, CRDT sync (`panyaforge_sync_bundle`), token/corpus management, and v5 Hippocampal Dual-Graph & Prospective Prefetch (`panyaforge_hippo_graph`, `panyaforge_prospective_prefetch`). See [docs/SECOND_BRAIN_MCP.md](./SECOND_BRAIN_MCP.md) for the full 62-tool catalog, schemas, and examples.
 
 | # | Tool Name | Group | Required Parameters | Key Optional Parameters | Purpose (EN / TH) |
 |---|---|---|---|---|---|
@@ -123,7 +123,7 @@ Defined in `src/mcp_brain.rs` — every response returns both MCP `content` and 
 
 ### 2.3 MCP Resources: 12 Static Resources + 5 URI Templates
 
-Defined in `src/mcp_resources.rs`. Every response is secret-redacted and bounded to **256 KiB** (`MAX_RESOURCE_TEXT_BYTES`).
+Defined in `src/mcp_resources.rs`. Every response is secret-redacted and bounded to **256 KiB** (`MAX_RESOURCE_TEXT_BYTES`). Live v5 inventory exposes **31 static `panyaforge://` resources + 5 URI templates**: the **12 foundational static resources** below plus **19 extended resources** (including `panyaforge://brain/graph/hippo-stats`, `panyaforge://brain/graph/predicted-links`, `panyaforge://brain/graph/plasticity`, `panyaforge://brain/rag/prospective-readiness`, `panyaforge://brain/start`, `drafts`, `blackboard`, `contradictions`, `skills`, `raptor/summary`, `decisions`, `flywheel/ledger`, `benchmark/latest`, `budget/profiles`, `code/hotspots`, `guardrails/rules`, `workflows`, `gaps`, and `panyaforge://corpus/catalog`; see [docs/SECOND_BRAIN_MCP.md](./SECOND_BRAIN_MCP.md)).
 
 #### 12 Static Resources (`resources/list`)
 
@@ -154,7 +154,7 @@ Defined in `src/mcp_resources.rs`. Every response is secret-redacted and bounded
 
 ### 2.4 MCP Prompts: 8 Pre-Hydrated Bilingual Prompts (`prompts/list`, `prompts/get`)
 
-Defined in `src/mcp_prompts.rs`. Each prompt hydrates live local memories, RAG passages, Knowledge Graph subgraphs, or hardware telemetry directly into the prompt messages:
+Defined in `src/mcp_prompts.rs`. Live v5 inventory exposes **19 pre-hydrated bilingual (EN/TH) prompts** — the **8 core prompts** below plus **11 extended Beyond-Paper and v5 Hippocampal/Prospective workflow prompts** (see [docs/SECOND_BRAIN_MCP.md](./SECOND_BRAIN_MCP.md)). Each prompt hydrates live local memories, RAG passages, Knowledge Graph subgraphs, or hardware telemetry directly into the prompt messages:
 
 | # | Prompt Name | Required Args | Optional Args | Purpose (EN / TH) |
 |---|---|---|---|---|
@@ -257,7 +257,7 @@ Every file-based config installer in `src/install.rs` (Claude Desktop, Cursor, W
 
 ## 4. Zero-Data-Loss Migration from `data-factory`
 
-> **สรุปภาษาไทย:** ผู้ใช้เดิมของ `data-factory` สามารถอัปเกรดมาใช้ PanyaForge ได้ทันทีโดยไม่ต้องย้ายไฟล์หรือดาวน์โหลดโมเดลใหม่ ระบบจะอ่านคลัง `~/.data-factory` อัตโนมัติ มองเห็นโมเดล MLX และ Python venv เดิมแบบปลอดภัย (read-only) และคำสั่งเก่า `python3 factory.py ...` จะส่งต่อไปยังไบนารี Rust โดยอัตโนมัติ
+> **สรุปภาษาไทย:** ผู้ใช้เดิมของ `data-factory` สามารถอัปเกรดมาใช้ PanyaForge ได้ทันทีโดยไม่ต้องย้ายไฟล์หรือดาวน์โหลดโมเดลใหม่ ระบบจะอ่านคลัง `~/.data-factory` อัตโนมัติ มองเห็นโมเดล MLX และ Python venv เดิมแบบปลอดภัย (read-only) โดย `python3 panyaforge_cli.py ...` เป็น shim ส่งต่อไปยังไบนารี Rust โดยอัตโนมัติ ขณะที่ `factory.py` ยังคงเป็น upstream NoseKnows Python CLI เดิม
 
 ### 4.1 Store Resolution Precedence
 
@@ -266,9 +266,11 @@ PanyaForge resolves its data store root (`StorePaths::resolve` in `src/config.rs
 ```text
 1. $PANYAFORGE_HOME         (non-empty env var → using_legacy_store = false)
 2. $DATA_FACTORY_HOME       (non-empty env var → using_legacy_store = true)
-3. ~/.panyaforge            (if directory exists → using_legacy_store = false)
-4. ~/.data-factory          (if directory exists → using_legacy_store = true)
-5. ~/.panyaforge            (default path for brand-new installs)
+3. $NOSEKNOWS_HOME          (non-empty env var → using_legacy_store = true)
+4. ~/.panyaforge            (if directory exists → using_legacy_store = false)
+5. ~/.data-factory          (if directory exists → using_legacy_store = true)
+6. ~/.noseknows             (if directory exists → using_legacy_store = true)
+7. ~/.panyaforge            (default path for brand-new installs)
 ```
 
 - **Upgrading in place:** If `~/.data-factory` already exists and `~/.panyaforge` does not, PanyaForge automatically opens `~/.data-factory` directly — all existing `sessions/`, `ocr/`, `asr/`, `processed/`, `exports/`, `models/`, `jobs/`, `reports/`, `evals/`, `deployments/`, and Second Brain data remain immediately accessible with zero copying.
@@ -290,23 +292,22 @@ Even if you move to a fresh `~/.panyaforge` store (or set `PANYAFORGE_HOME`), Pa
     4. System `python3` on `PATH`
   - Existing `mlx-lm` / `mlx-vlm` installations in `~/.data-factory/mlx-venv*` are automatically detected and reusable for training and serving without reinstalling dependencies.
 
-### 4.3 Backward-Compatibility `python3 factory.py` Shim
+### 4.3 Rust-Forwarding `python3 panyaforge_cli.py` Shim (and Upstream `factory.py`)
 
-Legacy scripts, cron jobs, and older MCP configs that invoke `python3 factory.py ...` continue to work transparently through the lightweight Python shim (`factory.py`):
+Scripts, cron jobs, and stdio MCP configs that need a Python entrypoint invoke the lightweight Rust-forwarding shim **`panyaforge_cli.py`**, while **`factory.py`** remains the upstream NoseKnows Python CLI:
 
-- **Binary Discovery Order:**
+- **Binary Discovery Order (`panyaforge_cli.py`):**
   1. `$PANYAFORGE_BIN` (explicit path or executable name on `PATH`)
-  2. `<repo>/target/release/panyaforge`
-  3. `<repo>/target/debug/panyaforge`
-  4. `panyaforge` on `PATH`
+  2. `<repo>/target/release/panyaforge` or `<repo>/target/debug/panyaforge` (newest build, tie-breaking in favor of `release`)
+  3. `panyaforge` on `PATH`
 - **Auto-Build Fallback (Zero Stdout Pollution):**
-  - If no compiled binary is found, `factory.py` locates `cargo` (`PATH`, `$CARGO_HOME/bin`, `~/.cargo/bin`, or `~/.rustup/toolchains/*/bin`) and runs `cargo build --release` automatically.
-  - During auto-build, `stdin` is detached (`DEVNULL`) and compiler `stdout` is redirected to `stderr`, keeping `python3 factory.py mcp` JSON-RPC `stdout` completely clean.
+  - If no compiled binary is found, `panyaforge_cli.py` locates `cargo` (`PATH`, `$CARGO_HOME/bin`, `~/.cargo/bin`, or `~/.rustup/toolchains/*/bin`) and runs `cargo build --release` automatically.
+  - During auto-build, `stdin` is detached (`DEVNULL`) and compiler `stdout` is redirected to `stderr`, keeping `python3 panyaforge_cli.py mcp` JSON-RPC `stdout` completely clean.
   - Set `PANYAFORGE_NO_AUTOBUILD=1` (or `true`/`yes`) to disable automatic compilation.
 - **Zero-Overhead Exec Handoff:**
-  - On macOS/Linux, `factory.py` replaces itself via `os.execv(bin_path, [bin_path, *args])` (on Windows, forwards exit code via `subprocess.run`).
-  - Automatically preserves `DATA_FACTORY_HOME`, `DATA_FACTORY_NO_OPEN`, `PANYAFORGE_HOME`, `PANYAFORGE_NO_OPEN`, and `HF_TOKEN`.
-  - **Self-upgrading install:** Running `python3 factory.py install` (or `python3 factory.py install --all-clients`) invokes the compiled `panyaforge` binary directly as `argv[0]`, so your AI clients are registered against the native Rust `panyaforge` executable rather than the Python shim.
+  - On macOS/Linux, `panyaforge_cli.py` replaces itself via `os.execv(bin_path, [bin_path, *args])` (on Windows, forwards exit code via `subprocess.run`).
+  - Automatically preserves `DATA_FACTORY_*`, `PANYAFORGE_*`, `NOSEKNOWS_*`, and `HF_TOKEN`.
+  - **Self-upgrading install:** Running `python3 panyaforge_cli.py install` (or `python3 panyaforge_cli.py install --all-clients`) invokes the compiled `panyaforge` binary directly as `argv[0]`, so your AI clients are registered against the native Rust `panyaforge` executable rather than the Python shim.
 
 ### 4.4 Optional: Cleanly Moving `~/.data-factory` to `~/.panyaforge`
 
@@ -326,11 +327,19 @@ panyaforge install --all-clients
 
 > **Tip / เคล็ดลับ:** If you previously registered the server under the old `data-factory` name in Claude Code / Codex / Gemini CLI and want to avoid duplicate entries, either run `panyaforge install --tag data-factory` to replace it in-place, or remove the old `data-factory` entry from your client and run `panyaforge install --all-clients`.
 
+### 4.5 v4 -> v5 Zero-Downtime Upgrade
+
+> **สรุปภาษาไทย:** อัปเกรดจาก v4 เป็น v5 ได้ทันทีโดยไม่ต้องรันสคริปต์ไมเกรตและไม่หยุดระบบ ไฟล์สถานะใหม่ของ v5 (`graph/hippo_dual_graph.json` และ `graph/synaptic_weights.json`) จะถูกสร้างแบบ lazy และ atomic เมื่อมีการ build/train ครั้งแรก โดยยังคงความเข้ากันได้เต็มรูปแบบกับ `~/.data-factory` และ `~/.noseknows`
+
+- **Zero migration steps:** Replace or rebuild the `panyaforge` binary and restart `panyaforge serve` / MCP clients when convenient — existing v4 stores, sessions, RAG indexes, Knowledge Graphs, and MCP configs work immediately without schema migration or downtime.
+- **Lazy, atomic v5 graph files:** The v5 Hippocampal Dual-Graph and Synaptic Plasticity files — `graph/hippo_dual_graph.json` and `graph/synaptic_weights.json` (under `<store_root>/graph/`) — are created **lazily and atomically** (temp file + `sync_all` + rename) on first build or training (`panyaforge graph build`, `panyaforge_graph_build`, `panyaforge_hippo_graph`, or synaptic weight training). Read paths degrade cleanly before those files exist.
+- **Full `~/.data-factory` & `~/.noseknows` backward compatibility:** Existing `~/.data-factory` stores (sessions, read-only `mlx-models`, `mlx-venv*`, `factory.py`, and `factory_*` MCP aliases) and `~/.noseknows` Markdown vaults (bidirectional ingest/export, `workflows/*.md`, and `NOSEKNOWS_*` env vars) continue operating unmodified.
+
 ---
 
 ## 5. Multi-Machine Sync Bundles, NoseKnows Interop & Dual-Stack CLI (Phases 24–38)
 
-> **สรุปภาษาไทย:** รองรับการซิงก์ Second Brain ข้ามเครื่อง (MacBook · Linux RTX · VPS) ด้วยชุดซิงก์ **SHA-256 CRDT Sync Bundle** แบบพกพา, การซิงก์ Markdown สองทางกับ **NoseKnows** (รวมถึงการส่งออกทักษะและเวิร์กโฟลว์เป็น `workflows/*.md`), และตัวเรียก **Rust-first Dual-Stack CLI (`panyaforge_cli.py`)** ที่ส่งต่อคำสั่ง Beyond-Paper ทั้ง 18 คำสั่งไปยังไบนารี Rust โดยตรง
+> **สรุปภาษาไทย:** รองรับการซิงก์ Second Brain ข้ามเครื่อง (MacBook · Linux RTX · VPS) ด้วยชุดซิงก์ **SHA-256 CRDT Sync Bundle** แบบพกพา, การซิงก์ Markdown สองทางกับ **NoseKnows** (รวมถึงการส่งออกทักษะและเวิร์กโฟลว์เป็น `workflows/*.md`), และตัวเรียก **Rust-first Dual-Stack CLI (`panyaforge_cli.py`)** ที่ส่งต่อคำสั่ง Beyond-Paper ทั้ง 25 คำสั่งไปยังไบนารี Rust โดยตรง
 
 ### 5.1 Signed Portable SHA-256 CRDT Sync Bundles (MacBook · Linux RTX · VPS)
 
@@ -371,17 +380,17 @@ panyaforge brain export-noseknows --out-dir /path/to/nk-export \
 - **HTTP Endpoints:** `POST /api/brain/ingest-noseknows` and `POST /api/brain/export-noseknows` mirror the CLI commands for Web UI and remote automation.
 - **Procedural Skills & Recurring Workflows (`workflows/*.md`):** Mined procedural skill playbooks and recurring developer workflows export as NoseKnows-compatible YAML-frontmatter Markdown files under `<dest_dir>/workflows/*.md` (`export_skills_and_workflows_to_noseknows_md` in `src/brain/export_noseknows.rs`) with fail-closed scope isolation, secret redaction, collision-free filenames, and atomic writes.
 
-### 5.3 `panyaforge_cli.py` Rust-First Dual-Stack Forwarding (18 Beyond-Paper Commands)
+### 5.3 `panyaforge_cli.py` Rust-First Dual-Stack Forwarding (25 Beyond-Paper Commands)
 
-`panyaforge_cli.py` serves as the official Rust-first Python wrapper for scripts, crontabs, and stdio MCP configs — invoking the compiled Rust `panyaforge` binary directly with zero stdout pollution (auto-building via `cargo build --release` when needed and preserving `PANYAFORGE_*`, `DATA_FACTORY_*`, `NOSEKNOWS_*`, and `HF_TOKEN` environment variables), while `factory.py` remains available for upstream NoseKnows compatibility.
+`panyaforge_cli.py` serves as the official Rust-first Python wrapper for scripts, crontabs, and stdio MCP configs — invoking the compiled Rust `panyaforge` binary directly with zero stdout pollution (auto-building via `cargo build --release` when needed and preserving `PANYAFORGE_*`, `DATA_FACTORY_*`, `NOSEKNOWS_*`, and `HF_TOKEN` environment variables), while `factory.py` remains the upstream NoseKnows Python CLI.
 
-All **18 Beyond-Paper Rust commands** (Rounds 3–4) are forwarded directly to the native `panyaforge` binary:
+All **25 Beyond-Paper Rust commands** (`BEYOND_PAPER_COMMANDS` in `panyaforge_cli.py`) are forwarded directly to the native `panyaforge` binary:
 
 | Command Group | Count | Forwarded Subcommands (`python3 panyaforge_cli.py <group> <subcommand>`) |
 |---|---:|---|
-| `brain` | **6** | `workflows`, `gaps`, `sync-bundle`, `watch`, `blackboard`, `consolidate` |
-| `rag` | **5** | `agentic`, `rerank`, `raptor`, `budget-pack`, `verify` |
-| `graph` | **4** | `code-impact`, `why`, `decisions`, `bitemporal` |
+| `brain` | **7** | `workflows`, `gaps`, `sync-bundle`, `watch`, `blackboard`, `consolidate`, `skills` |
+| `rag` | **6** | `agentic`, `rerank`, `raptor`, `budget-pack`, `verify`, `prospective` |
+| `graph` | **9** | `code-impact`, `why`, `decisions`, `time-travel`, `contradictions`, `hippo-build`, `hippo-query`, `predict-links`, `plasticity` |
 | `bridge` | **3** | `feedback`, `flywheel`, `benchmark` |
 
 For VPS authentication, guest-token scope enforcement across these HTTP/MCP surfaces, and remote deployment guides, see [VPS_AND_GUEST_TOKENS.md](VPS_AND_GUEST_TOKENS.md).

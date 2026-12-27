@@ -8,17 +8,23 @@
 //! along with a bounded JSONL history in `paths.evals / "rag_eval_history.jsonl"`.
 
 use crate::brain::ingest::load_chunks;
+use crate::brain::tokens::narrow_scopes;
 use crate::brain::types::{
-    BrainChunk, GraphClaim, GraphCommunity, GraphEntity, GraphQueryRequest,
-    KnowledgeGraphSnapshot, PackedContext, RagEvalCase, RagEvalCaseScore, RagEvalReport, RagHit,
-    RagQueryRequest, RetrievalMode,
+    BrainChunk, BrainDocKind, GraphClaim, GraphCommunity, GraphEntity, GraphQueryRequest,
+    KnowledgeGraphSnapshot, PackedCitation, PackedContext, RagEvalCase, RagEvalCaseScore,
+    RagEvalReport, RagHit, RagQueryRequest, RetrievalMode,
 };
 use crate::config::{atomic_write, truncate_chars, StorePaths};
 use crate::graphrag::extractor::extract_query_entities;
+use crate::graphrag::hippo::{
+    query_hippo_conductance_scoped, query_hippo_multiresolution_scoped, query_hippo_scoped,
+    ConductanceQueryRequest, HippoQueryRequest, HippoRetrievalHit, HippoRetrievalMode,
+    PatternCompletionConfig, SupernodeConfig,
+};
 use crate::graphrag::search::query_graph_scoped;
 use crate::graphrag::{load_or_build_graph_read_only, query_graphrag};
 use crate::rag::bm25::Bm25Index;
-use crate::rag::{query_rag, query_rag_agentic_scoped, AgenticRagRequest};
+use crate::rag::{query_rag, query_rag_agentic_scoped, AgenticRagRequest, Wave2PprRequest};
 use crate::rag::retriever::{chunk_allowed_in_scopes, retrieve_scoped};
 use crate::rag::tokenizer::tokenize;
 use crate::rag::vector::VectorIndex;
@@ -27,12 +33,14 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
-use std::fs;
-use std::path::PathBuf;
+use std::fs::{self, File};
+use std::io::{ErrorKind, Read};
+use std::path::{Path, PathBuf};
 
 const LATEST_RAG_EVAL_FILE: &str = "latest_rag_eval.json";
 const RAG_EVAL_HISTORY_FILE: &str = "rag_eval_history.jsonl";
 const MAX_RAG_EVAL_HISTORY: usize = 50;
+const MAX_RAG_EVAL_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_EVAL_TOP_K: usize = 100;
 const MAX_SELF_EVAL_CASES: usize = 200;
 const SCOPED_LOCAL_EMBEDDING_DIM: usize = 256;
@@ -50,6 +58,12 @@ const ALL_RETRIEVAL_MODES: [RetrievalMode; 6] = [
     RetrievalMode::GraphLocal,
     RetrievalMode::GraphGlobal,
     RetrievalMode::GraphHybrid,
+];
+const HIPPO_ABLATION_MODES: [&str; 4] = [
+    "hippo_v2",
+    "hippo_conductance",
+    "hippo_multires",
+    "hippo_wave2",
 ];
 
 const EN_STOPWORDS: &[&str] = &[
@@ -393,6 +407,471 @@ pub fn evaluate_agentic_reranked_mode(
     ))
 }
 
+fn hippo_hits_to_evidence(
+    hippo_hits: &[HippoRetrievalHit],
+    chunk_by_id: &HashMap<String, BrainChunk>,
+    allowed_scopes: Option<&[String]>,
+    effective_k: usize,
+) -> RetrievedEvidence {
+    let mut hits = Vec::with_capacity(hippo_hits.len().min(effective_k));
+    let mut citations = Vec::with_capacity(hippo_hits.len().min(effective_k));
+    let mut packed_lines = Vec::with_capacity(hippo_hits.len().min(effective_k));
+
+    for hit in hippo_hits {
+        if hits.len() >= effective_k {
+            break;
+        }
+        let chunk = if let Some(existing) = chunk_by_id.get(&hit.chunk_id) {
+            existing.clone()
+        } else {
+            let fallback = BrainChunk {
+                id: hit.chunk_id.clone(),
+                doc_id: hit.doc_id.clone(),
+                doc_title: hit.doc_title.clone(),
+                kind: BrainDocKind::Markdown,
+                namespace: hit.namespace.clone(),
+                source: "hippo_dual_graph".to_string(),
+                source_path: None,
+                section: String::new(),
+                chunk_index: 0,
+                total_chunks: 1,
+                text: hit.preview.clone(),
+                token_estimate: hit.preview.split_whitespace().count(),
+                char_start: 0,
+                char_end: hit.preview.len(),
+                tags: Vec::new(),
+                created_at: String::new(),
+                content_hash: String::new(),
+            };
+            if let Some(scopes) = allowed_scopes {
+                if !chunk_allowed_in_scopes(&fallback, scopes) {
+                    continue;
+                }
+            }
+            fallback
+        };
+
+        let rank = hits.len() + 1;
+        let citation_id = format!("[{rank}]");
+        let score = if hit.score.is_finite() { hit.score } else { 0.0 };
+        let vector_score = if hit.direct_passage_score.is_finite() {
+            hit.direct_passage_score
+        } else {
+            0.0
+        };
+        let graph_score = if hit.ppr_score.is_finite() {
+            hit.ppr_score
+        } else {
+            0.0
+        };
+
+        packed_lines.push(format!("{citation_id} {}: {}", chunk.doc_title, chunk.text));
+        citations.push(PackedCitation {
+            citation_id: citation_id.clone(),
+            chunk_id: chunk.id.clone(),
+            doc_id: chunk.doc_id.clone(),
+            title: chunk.doc_title.clone(),
+            source: chunk.source.clone(),
+            section: chunk.section.clone(),
+            score,
+        });
+        hits.push(RagHit {
+            rank,
+            chunk,
+            score,
+            bm25_score: 0.0,
+            vector_score,
+            graph_score,
+            citation_id,
+            matched_terms: hit.matched_phrases.clone(),
+        });
+    }
+
+    let packed_text = packed_lines.join("\n");
+    let token_estimate = packed_text.split_whitespace().count();
+    let chunks_included = hits.len();
+    RetrievedEvidence {
+        hits,
+        packed_context: PackedContext {
+            text: packed_text,
+            token_estimate,
+            budget_tokens: 2048,
+            chunks_included,
+            citations,
+        },
+        matched_entities: Vec::new(),
+        matched_communities: Vec::new(),
+        claims: Vec::new(),
+        synthesis_text: None,
+    }
+}
+
+fn evaluate_hippo_cases_with<F>(
+    paths: &StorePaths,
+    cases: &[RagEvalCase],
+    top_k: usize,
+    allowed_scopes: Option<&[String]>,
+    mut fetch_hits: F,
+) -> Result<RagEvalReport>
+where
+    F: FnMut(&str, usize) -> Result<Vec<HippoRetrievalHit>>,
+{
+    let effective_k = sanitize_top_k(top_k);
+    let fail_closed = allowed_scopes
+        .is_some_and(|scopes| scopes.iter().all(|scope| scope.trim().is_empty()));
+
+    let chunk_by_id: HashMap<String, BrainChunk> = if fail_closed || cases.is_empty() {
+        HashMap::new()
+    } else {
+        load_chunks(paths)
+            .context("failed to load Second Brain chunks for hippo eval")?
+            .into_iter()
+            .filter(|chunk| match allowed_scopes {
+                Some(scopes) => chunk_allowed_in_scopes(chunk, scopes),
+                None => true,
+            })
+            .map(|chunk| (chunk.id.clone(), chunk))
+            .collect()
+    };
+
+    let mut scores = Vec::with_capacity(cases.len());
+
+    for case in cases {
+        let evidence = if fail_closed || case.query.trim().is_empty() {
+            RetrievedEvidence {
+                hits: Vec::new(),
+                packed_context: PackedContext::default(),
+                matched_entities: Vec::new(),
+                matched_communities: Vec::new(),
+                claims: Vec::new(),
+                synthesis_text: None,
+            }
+        } else {
+            let hits = fetch_hits(&case.query, effective_k)?;
+            hippo_hits_to_evidence(&hits, &chunk_by_id, allowed_scopes, effective_k)
+        };
+
+        let query_entities = extract_query_entities(&case.query);
+        scores.push(score_case_retrieval(
+            case,
+            &evidence,
+            &query_entities,
+            effective_k,
+        ));
+    }
+
+    Ok(aggregate_eval_report(
+        RetrievalMode::GraphHybrid,
+        effective_k,
+        scores,
+    ))
+}
+
+/// Evaluates `cases` using the Neuro-Hippocampal Dual-Graph retrieval engine
+/// (`HippoRetrievalMode::HippoV2Faithful` or `HippoRetrievalMode::PanyaForgeEnhanced`)
+/// under strict fail-closed scope narrowing without writing evaluation artifacts
+/// to disk.
+pub fn evaluate_hippo_mode_scoped(
+    paths: &StorePaths,
+    cases: &[RagEvalCase],
+    mode: HippoRetrievalMode,
+    top_k: usize,
+    allowed_scopes: Option<&[String]>,
+) -> Result<RagEvalReport> {
+    evaluate_hippo_cases_with(paths, cases, top_k, allowed_scopes, |query, effective_k| {
+        let req = HippoQueryRequest {
+            query: query.to_string(),
+            mode,
+            top_k: effective_k,
+            ..Default::default()
+        };
+        let resp = query_hippo_scoped(paths, &req, allowed_scopes)
+            .with_context(|| format!("Hippo dual-graph query failed for mode {}", mode.as_str()))?;
+        Ok(resp.hits)
+    })
+}
+
+/// Evaluates `cases` using Phase 43 Relation-Typed Bi-Temporal Conductance +
+/// Pattern Separation retrieval under strict fail-closed scope narrowing
+/// without writing graph or evaluation artifacts to disk.
+pub fn evaluate_hippo_conductance_mode_scoped(
+    paths: &StorePaths,
+    cases: &[RagEvalCase],
+    top_k: usize,
+    allowed_scopes: Option<&[String]>,
+) -> Result<RagEvalReport> {
+    evaluate_hippo_cases_with(paths, cases, top_k, allowed_scopes, |query, effective_k| {
+        let req = ConductanceQueryRequest {
+            base: HippoQueryRequest {
+                query: query.to_string(),
+                top_k: effective_k,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let cresp = query_hippo_conductance_scoped(paths, &req, allowed_scopes)
+            .context("Hippo conductance query failed")?;
+        Ok(cresp.response.hits)
+    })
+}
+
+/// Evaluates `cases` using Phase 44 Multi-Resolution Community Supernodes +
+/// CA3 Pattern Completion retrieval under strict fail-closed scope narrowing
+/// without writing graph or evaluation artifacts to disk.
+pub fn evaluate_hippo_multires_mode_scoped(
+    paths: &StorePaths,
+    cases: &[RagEvalCase],
+    top_k: usize,
+    allowed_scopes: Option<&[String]>,
+) -> Result<RagEvalReport> {
+    evaluate_hippo_cases_with(paths, cases, top_k, allowed_scopes, |query, effective_k| {
+        let creq = ConductanceQueryRequest {
+            base: HippoQueryRequest {
+                query: query.to_string(),
+                top_k: effective_k,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (cresp, _overlay) = query_hippo_multiresolution_scoped(
+            paths,
+            &creq,
+            &SupernodeConfig::default(),
+            &PatternCompletionConfig::default(),
+            allowed_scopes,
+        )
+        .context("Hippo multiresolution query failed")?;
+        Ok(cresp.response.hits)
+    })
+}
+
+/// Evaluates `cases` using Phase 46 Evidence-Sufficiency Wave-2 Inhibitory
+/// Re-Seeded PPR retrieval under strict fail-closed scope narrowing without
+/// writing graph or evaluation artifacts to disk.
+pub fn evaluate_hippo_wave2_mode_scoped(
+    paths: &StorePaths,
+    cases: &[RagEvalCase],
+    top_k: usize,
+    allowed_scopes: Option<&[String]>,
+) -> Result<RagEvalReport> {
+    evaluate_hippo_cases_with(paths, cases, top_k, allowed_scopes, |query, effective_k| {
+        let w2_req = Wave2PprRequest {
+            conductance: ConductanceQueryRequest {
+                base: HippoQueryRequest {
+                    query: query.to_string(),
+                    top_k: effective_k,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let resp = crate::rag::query_wave2_hippo_scoped(paths, &w2_req, allowed_scopes)
+            .context("Hippo Wave-2 inhibitory PPR query failed")?;
+        Ok(resp.hits)
+    })
+}
+
+/// Dispatches single-mode scoped RAG evaluation by mode name string,
+/// supporting the 6 standard [`RetrievalMode`] variants (`bm25`, `vector`,
+/// `hybrid`, `graph_local`, `graph_global`, `graph_hybrid`),
+/// `agentic_maxsim`, Phase 42 Neuro-Hippocampal dual-graph modes
+/// (`hippo_v2`, `hippo_enhanced`), Phase 43 relation-typed conductance
+/// (`hippo_conductance`), Phase 44 multi-resolution community supernodes and
+/// CA3 pattern completion (`hippo_multires`), Phase 45 Hebbian synaptic
+/// plasticity (`hippo_plasticity`), and Phase 46 Evidence-Sufficiency Wave-2
+/// inhibitory PPR (`hippo_wave2`).
+pub fn evaluate_mode_by_name_scoped(
+    paths: &StorePaths,
+    cases: &[RagEvalCase],
+    mode_name: &str,
+    top_k: usize,
+    allowed_scopes: Option<&[String]>,
+) -> Result<RagEvalReport> {
+    match mode_name
+        .trim()
+        .to_ascii_lowercase()
+        .replace('-', "_")
+        .as_str()
+    {
+        "bm25" | "keyword" | "lexical" => {
+            evaluate_rag_cases_scoped(paths, cases, RetrievalMode::Bm25, top_k, allowed_scopes)
+        }
+        "vector" | "dense" | "semantic" => {
+            evaluate_rag_cases_scoped(paths, cases, RetrievalMode::Vector, top_k, allowed_scopes)
+        }
+        "hybrid" => {
+            evaluate_rag_cases_scoped(paths, cases, RetrievalMode::Hybrid, top_k, allowed_scopes)
+        }
+        "graph_local" | "local" => evaluate_rag_cases_scoped(
+            paths,
+            cases,
+            RetrievalMode::GraphLocal,
+            top_k,
+            allowed_scopes,
+        ),
+        "graph_global" | "global" => evaluate_rag_cases_scoped(
+            paths,
+            cases,
+            RetrievalMode::GraphGlobal,
+            top_k,
+            allowed_scopes,
+        ),
+        "graph_hybrid" | "drift" | "graphrag" | "graph" => evaluate_rag_cases_scoped(
+            paths,
+            cases,
+            RetrievalMode::GraphHybrid,
+            top_k,
+            allowed_scopes,
+        ),
+        "agentic_maxsim" | "agentic" => {
+            evaluate_agentic_reranked_mode(paths, cases, top_k, allowed_scopes)
+        }
+        "hippo_v2" | "hipporag_v2" | "hippo_v2_faithful" => evaluate_hippo_mode_scoped(
+            paths,
+            cases,
+            HippoRetrievalMode::HippoV2Faithful,
+            top_k,
+            allowed_scopes,
+        ),
+        "hippo_enhanced" | "panya_forge_enhanced" | "hippo" => evaluate_hippo_mode_scoped(
+            paths,
+            cases,
+            HippoRetrievalMode::PanyaForgeEnhanced,
+            top_k,
+            allowed_scopes,
+        ),
+        "hippo_conductance" | "conductance" => {
+            evaluate_hippo_conductance_mode_scoped(paths, cases, top_k, allowed_scopes)
+        }
+        "hippo_multires" | "multires" | "hippo_plasticity" | "plasticity" => {
+            evaluate_hippo_multires_mode_scoped(paths, cases, top_k, allowed_scopes)
+        }
+        "hippo_wave2" | "wave2" => {
+            evaluate_hippo_wave2_mode_scoped(paths, cases, top_k, allowed_scopes)
+        }
+        other => anyhow::bail!("unsupported evaluation retrieval mode: {other}"),
+    }
+}
+
+/// Evaluates `cases` across the 4 progressive Neuro-Hippocampal retrieval
+/// generations (`hippo_v2`, `hippo_conductance`, `hippo_multires`,
+/// `hippo_wave2`) in deterministic order under strict fail-closed scope
+/// narrowing via [`narrow_scopes`] without writing graph or evaluation
+/// artifacts to disk.
+pub fn run_hippo_ablation_matrix_scoped(
+    paths: &StorePaths,
+    cases: &[RagEvalCase],
+    top_k: usize,
+    allowed_scopes: Option<&[String]>,
+) -> Result<Vec<(String, RagEvalReport)>> {
+    let effective_scopes = narrow_scopes(None, allowed_scopes)?;
+    let mut results = Vec::with_capacity(HIPPO_ABLATION_MODES.len());
+    for mode_name in HIPPO_ABLATION_MODES {
+        let report = evaluate_mode_by_name_scoped(
+            paths,
+            cases,
+            mode_name,
+            top_k,
+            effective_scopes.as_deref(),
+        )
+        .with_context(|| format!("Hippo ablation matrix failed for mode {mode_name}"))?;
+        results.push((mode_name.to_string(), report));
+    }
+    Ok(results)
+}
+
+fn reject_symlink_path(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                anyhow::bail!("refusing to access symlink path {}", path.display());
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err).with_context(|| format!("failed to inspect path {}", path.display())),
+    }
+}
+
+fn read_regular_eval_file_bounded(paths: &StorePaths, path: &Path) -> Result<Option<Vec<u8>>> {
+    match fs::symlink_metadata(&paths.evals) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                anyhow::bail!(
+                    "refusing to read from symlink evals directory {}",
+                    paths.evals.display()
+                );
+            }
+            if !meta.file_type().is_dir() {
+                anyhow::bail!("evals path is not a directory: {}", paths.evals.display());
+            }
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(err).with_context(|| {
+                format!("failed to inspect evals directory {}", paths.evals.display())
+            });
+        }
+    }
+
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                anyhow::bail!("refusing to read symlink eval file {}", path.display());
+            }
+            if !meta.file_type().is_file() {
+                anyhow::bail!("refusing to read non-regular eval file {}", path.display());
+            }
+            if meta.len() > MAX_RAG_EVAL_FILE_BYTES {
+                anyhow::bail!(
+                    "eval file {} exceeds max size of {} bytes",
+                    path.display(),
+                    MAX_RAG_EVAL_FILE_BYTES
+                );
+            }
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(err)
+                .with_context(|| format!("failed to inspect eval file {}", path.display()));
+        }
+    }
+
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(err).with_context(|| format!("failed to open eval file {}", path.display()));
+        }
+    };
+
+    if file
+        .metadata()
+        .is_ok_and(|meta| !meta.file_type().is_file() || meta.len() > MAX_RAG_EVAL_FILE_BYTES)
+    {
+        anyhow::bail!(
+            "eval file {} is non-regular or exceeds max size of {} bytes",
+            path.display(),
+            MAX_RAG_EVAL_FILE_BYTES
+        );
+    }
+
+    let mut bytes = Vec::new();
+    file.take(MAX_RAG_EVAL_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("failed to read eval file {}", path.display()))?;
+    if bytes.len() as u64 > MAX_RAG_EVAL_FILE_BYTES {
+        anyhow::bail!(
+            "eval file {} exceeds max size of {} bytes",
+            path.display(),
+            MAX_RAG_EVAL_FILE_BYTES
+        );
+    }
+
+    Ok(Some(bytes))
+}
+
 /// Evaluates `cases` against the Second Brain using the specified [`RetrievalMode`]
 /// and `top_k`, returning a [`RagEvalReport`], persisting it atomically to
 /// `paths.evals / "latest_rag_eval.json"`, and appending a compact snapshot to
@@ -403,9 +882,15 @@ pub fn evaluate_rag_cases(
     mode: RetrievalMode,
     top_k: usize,
 ) -> Result<RagEvalReport> {
+    reject_symlink_path(&paths.evals)?;
+    let out_path = paths.evals.join(LATEST_RAG_EVAL_FILE);
+    reject_symlink_path(&out_path)?;
+    reject_symlink_path(&rag_eval_history_path(paths))?;
+
     let report = evaluate_rag_cases_report(paths, cases, mode, top_k)?;
 
-    let out_path = paths.evals.join(LATEST_RAG_EVAL_FILE);
+    reject_symlink_path(&paths.evals)?;
+    reject_symlink_path(&out_path)?;
     let bytes = serde_json::to_vec_pretty(&report).context("failed to serialize RagEvalReport")?;
     atomic_write(&out_path, &bytes)
         .with_context(|| format!("failed to write RAG eval report to {}", out_path.display()))?;
@@ -567,7 +1052,8 @@ pub fn compare_all_seven_modes_summary(
 /// Loads the most recently saved [`RagEvalReport`] from `paths.evals / "latest_rag_eval.json"`.
 pub fn load_latest_rag_eval(paths: &StorePaths) -> Option<RagEvalReport> {
     let path = paths.evals.join(LATEST_RAG_EVAL_FILE);
-    let raw = fs::read_to_string(path).ok()?;
+    let raw_bytes = read_regular_eval_file_bounded(paths, &path).ok()??;
+    let raw = String::from_utf8(raw_bytes).ok()?;
     let trimmed = raw.trim().trim_start_matches('\u{FEFF}').trim();
     let mut report = serde_json::from_str::<RagEvalReport>(trimmed).ok()?;
     sanitize_eval_report(&mut report);
@@ -599,7 +1085,7 @@ pub fn load_rag_eval_history(paths: &StorePaths, limit: usize) -> Vec<RagEvalRep
         return Vec::new();
     }
     let path = rag_eval_history_path(paths);
-    let Ok(raw) = fs::read(path) else {
+    let Ok(Some(raw)) = read_regular_eval_file_bounded(paths, &path) else {
         return Vec::new();
     };
     raw.split(|&b| b == b'\n')
@@ -610,24 +1096,18 @@ pub fn load_rag_eval_history(paths: &StorePaths, limit: usize) -> Vec<RagEvalRep
 }
 
 fn append_rag_eval_history(paths: &StorePaths, report: &RagEvalReport) -> Result<()> {
+    reject_symlink_path(&paths.evals)?;
     let history_path = rag_eval_history_path(paths);
-    let mut lines: Vec<String> = match fs::read(&history_path) {
-        Ok(raw) => raw
+    reject_symlink_path(&history_path)?;
+    let mut lines: Vec<String> = match read_regular_eval_file_bounded(paths, &history_path)? {
+        Some(raw) => raw
             .split(|&b| b == b'\n')
             .filter_map(|raw_line| {
                 let parsed = parse_eval_history_line(raw_line)?;
                 serde_json::to_string(&parsed).ok()
             })
             .collect(),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(err) => {
-            return Err(err).with_context(|| {
-                format!(
-                    "failed to read RAG eval history from {}",
-                    history_path.display()
-                )
-            });
-        }
+        None => Vec::new(),
     };
 
     let mut snapshot = report.clone();
@@ -1452,27 +1932,28 @@ fn compute_ranking_metrics(
 
     if !expected_docs.is_empty() {
         let mut found_docs: HashSet<&str> = HashSet::new();
-        let mut relevance_flags = Vec::with_capacity(hits_k.len());
+        let mut relevant_hits = 0usize;
+        let mut ndcg_relevance_flags = Vec::with_capacity(hits_k.len());
         let mut first_rel_idx: Option<usize> = None;
 
         for (idx, hit) in hits_k.iter().enumerate() {
             let doc_id = hit.chunk.doc_id.trim();
             let is_rel = expected_docs.contains(doc_id);
             if is_rel {
-                found_docs.insert(doc_id);
+                relevant_hits += 1;
                 if first_rel_idx.is_none() {
                     first_rel_idx = Some(idx);
                 }
             }
-            relevance_flags.push(is_rel);
+            let is_new_rel_doc = is_rel && found_docs.insert(doc_id);
+            ndcg_relevance_flags.push(is_new_rel_doc);
         }
 
-        let relevant_hits = relevance_flags.iter().filter(|&&r| r).count();
         let recall = clamp_unit(found_docs.len() as f64 / expected_docs.len() as f64);
         let precision = clamp_unit(relevant_hits as f64 / hits_k.len() as f64);
         let mrr = clamp_unit(first_rel_idx.map_or(0.0, |idx| 1.0 / (idx + 1) as f64));
-        let ideal_count = expected_docs.len().max(relevant_hits).min(effective_k);
-        let ndcg = clamp_unit(compute_binary_ndcg(&relevance_flags, ideal_count));
+        let ideal_count = expected_docs.len().min(effective_k);
+        let ndcg = clamp_unit(compute_binary_ndcg(&ndcg_relevance_flags, ideal_count));
         return (recall, precision, mrr, ndcg);
     }
 
@@ -2157,7 +2638,7 @@ fn generate_self_eval_cases_from_chunks(chunks: &[BrainChunk], max_cases: usize)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::brain::types::{BrainDocKind, EntityType, PackedCitation};
+    use crate::brain::types::EntityType;
     use tempfile::tempdir;
 
     fn make_chunk(doc_id: &str, title: &str, text: &str, idx: usize) -> BrainChunk {
@@ -4388,5 +4869,241 @@ mod tests {
             faithful_citation > ungrounded_citation,
             "expected faithful citation precision ({faithful_citation}) > ungrounded ({ungrounded_citation})"
         );
+    }
+
+    #[test]
+    fn test_evaluate_mode_by_name_scoped_hippo_v2_and_enhanced() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        paths.ensure_dirs().unwrap();
+
+        let alpha_dir = dir.path().join("alpha_notes");
+        let beta_dir = dir.path().join("beta_notes");
+        fs::create_dir_all(&alpha_dir).unwrap();
+        fs::create_dir_all(&beta_dir).unwrap();
+
+        fs::write(
+            alpha_dir.join("alpha_meridian.md"),
+            "# Alpha Meridian Architecture\n\nMeridianCore uses QuantumLattice to route multi-hop passages inside the alpha workspace.\n",
+        )
+        .unwrap();
+        fs::write(
+            beta_dir.join("beta_cobalt.md"),
+            "# Beta Cobalt Vault\n\nCobaltLedger protects VelvetCipher inside the isolated beta workspace.\n",
+        )
+        .unwrap();
+
+        crate::brain::ingest::ingest_single_path(&paths, &alpha_dir, "alpha", false).unwrap();
+        crate::brain::ingest::ingest_single_path(&paths, &beta_dir, "beta", false).unwrap();
+
+        let all_chunks = load_chunks(&paths).unwrap();
+        let alpha_doc_id = all_chunks
+            .iter()
+            .find(|c| c.namespace == "alpha")
+            .expect("alpha chunk ingested")
+            .doc_id
+            .clone();
+        let beta_doc_id = all_chunks
+            .iter()
+            .find(|c| c.namespace == "beta")
+            .expect("beta chunk ingested")
+            .doc_id
+            .clone();
+
+        let cases = [
+            RagEvalCase {
+                query: "MeridianCore QuantumLattice multi-hop passages".to_string(),
+                expected_doc_ids: vec![alpha_doc_id],
+                expected_keywords: vec!["meridiancore".to_string(), "quantumlattice".to_string()],
+                reference_answer: Some(
+                    "MeridianCore uses QuantumLattice to route multi-hop passages.".to_string(),
+                ),
+                candidate_answer: None,
+            },
+            RagEvalCase {
+                query: "CobaltLedger VelvetCipher isolated beta".to_string(),
+                expected_doc_ids: vec![beta_doc_id],
+                expected_keywords: vec!["cobaltledger".to_string(), "velvetcipher".to_string()],
+                reference_answer: Some("CobaltLedger protects VelvetCipher.".to_string()),
+                candidate_answer: None,
+            },
+        ];
+
+        let alpha_scopes = ["alpha".to_string()];
+        let empty_scopes: [String; 0] = [];
+        let hippo_graph_path = crate::graphrag::hippo::hippo_dual_graph_path(&paths);
+        assert!(!hippo_graph_path.exists());
+        let graph_entries_before = fs::read_dir(&paths.graph).unwrap().count();
+
+        for mode_name in [
+            "hippo_v2",
+            "hippo_enhanced",
+            "hippo_conductance",
+            "hippo_multires",
+            "hippo_plasticity",
+            "hippo_wave2",
+        ] {
+            let scoped = evaluate_mode_by_name_scoped(
+                &paths,
+                &cases,
+                mode_name,
+                5,
+                Some(alpha_scopes.as_slice()),
+            )
+            .unwrap();
+            assert_eq!(scoped.top_k, 5);
+            assert_eq!(scoped.total_cases, 2);
+            assert_eq!(scoped.cases.len(), 2);
+            assert_finite_unit_metrics(&scoped);
+            assert!(
+                scoped.cases[0].recall_at_k > 0.0,
+                "{mode_name} should retrieve alpha doc in alpha scope"
+            );
+            assert!(scoped.cases[0].mrr > 0.0);
+            assert_eq!(
+                scoped.cases[1].recall_at_k, 0.0,
+                "{mode_name} must not leak beta doc into alpha scope"
+            );
+            assert_eq!(scoped.cases[1].precision_at_k, 0.0);
+            assert_eq!(scoped.cases[1].mrr, 0.0);
+
+            let denied = evaluate_mode_by_name_scoped(
+                &paths,
+                &cases,
+                mode_name,
+                5,
+                Some(empty_scopes.as_slice()),
+            )
+            .unwrap();
+            assert_finite_unit_metrics(&denied);
+            assert_eq!(denied.mean_recall_at_k, 0.0);
+            assert_eq!(denied.mean_mrr, 0.0);
+        }
+
+        // Scoped evaluation must perform zero disk writes for graph or eval artifacts.
+        assert!(!hippo_graph_path.exists());
+        assert_eq!(
+            fs::read_dir(&paths.graph).unwrap().count(),
+            graph_entries_before
+        );
+        assert!(!paths.evals.join(LATEST_RAG_EVAL_FILE).exists());
+        assert!(evaluate_mode_by_name_scoped(&paths, &cases, "unknown_mode", 5, None).is_err());
+    }
+
+    #[test]
+    fn test_phase47_run_hippo_ablation_matrix_scoped_zero_writes() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().join("store"));
+        paths.ensure_dirs().unwrap();
+
+        let alpha_dir = dir.path().join("alpha_notes");
+        let beta_dir = dir.path().join("beta_notes");
+        fs::create_dir_all(&alpha_dir).unwrap();
+        fs::create_dir_all(&beta_dir).unwrap();
+
+        fs::write(
+            alpha_dir.join("alpha_meridian.md"),
+            "# Alpha Meridian Architecture\n\nMeridianCore uses QuantumLattice to route multi-hop passages inside the alpha workspace.\n",
+        )
+        .unwrap();
+        fs::write(
+            beta_dir.join("beta_cobalt.md"),
+            "# Beta Cobalt Vault\n\nCobaltLedger protects VelvetCipher inside the isolated beta workspace.\n",
+        )
+        .unwrap();
+
+        crate::brain::ingest::ingest_single_path(&paths, &alpha_dir, "alpha", false).unwrap();
+        crate::brain::ingest::ingest_single_path(&paths, &beta_dir, "beta", false).unwrap();
+
+        let all_chunks = load_chunks(&paths).unwrap();
+        let alpha_doc_id = all_chunks
+            .iter()
+            .find(|c| c.namespace == "alpha")
+            .expect("alpha chunk ingested")
+            .doc_id
+            .clone();
+        let beta_doc_id = all_chunks
+            .iter()
+            .find(|c| c.namespace == "beta")
+            .expect("beta chunk ingested")
+            .doc_id
+            .clone();
+
+        let cases = [
+            RagEvalCase {
+                query: "MeridianCore QuantumLattice multi-hop passages".to_string(),
+                expected_doc_ids: vec![alpha_doc_id],
+                expected_keywords: vec!["meridiancore".to_string(), "quantumlattice".to_string()],
+                reference_answer: Some(
+                    "MeridianCore uses QuantumLattice to route multi-hop passages.".to_string(),
+                ),
+                candidate_answer: None,
+            },
+            RagEvalCase {
+                query: "CobaltLedger VelvetCipher isolated beta".to_string(),
+                expected_doc_ids: vec![beta_doc_id],
+                expected_keywords: vec!["cobaltledger".to_string(), "velvetcipher".to_string()],
+                reference_answer: Some("CobaltLedger protects VelvetCipher.".to_string()),
+                candidate_answer: None,
+            },
+        ];
+
+        let hippo_graph_path = crate::graphrag::hippo::hippo_dual_graph_path(&paths);
+        assert!(!hippo_graph_path.exists());
+        let graph_entries_before = fs::read_dir(&paths.graph).unwrap().count();
+        let evals_entries_before = fs::read_dir(&paths.evals).unwrap().count();
+
+        // Empty allowlist must fail closed via narrow_scopes(None, Some(&[])).
+        assert!(run_hippo_ablation_matrix_scoped(&paths, &cases, 5, Some(&[])).is_err());
+
+        let alpha_scopes = ["alpha".to_string()];
+        let matrix =
+            run_hippo_ablation_matrix_scoped(&paths, &cases, 5, Some(alpha_scopes.as_slice()))
+                .unwrap();
+
+        let mode_names: Vec<&str> = matrix.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            mode_names,
+            [
+                "hippo_v2",
+                "hippo_conductance",
+                "hippo_multires",
+                "hippo_wave2",
+            ]
+        );
+
+        for (mode_name, report) in &matrix {
+            assert_eq!(report.top_k, 5);
+            assert_eq!(report.total_cases, 2);
+            assert_eq!(report.cases.len(), 2);
+            assert_finite_unit_metrics(report);
+            assert!(
+                report.cases[0].recall_at_k > 0.0,
+                "{mode_name} should retrieve alpha doc in alpha scope"
+            );
+            assert!(
+                report.cases[0].mrr > 0.0,
+                "{mode_name} should rank alpha doc with positive MRR"
+            );
+            assert_eq!(
+                report.cases[1].recall_at_k, 0.0,
+                "{mode_name} must not leak beta doc into alpha scope"
+            );
+            assert_eq!(report.cases[1].precision_at_k, 0.0);
+            assert_eq!(report.cases[1].mrr, 0.0);
+        }
+
+        // Ablation matrix must perform zero disk writes for graph or eval artifacts.
+        assert!(!hippo_graph_path.exists());
+        assert_eq!(
+            fs::read_dir(&paths.graph).unwrap().count(),
+            graph_entries_before
+        );
+        assert_eq!(
+            fs::read_dir(&paths.evals).unwrap().count(),
+            evals_entries_before
+        );
+        assert!(!paths.evals.join(LATEST_RAG_EVAL_FILE).exists());
+        assert!(!rag_eval_history_path(&paths).exists());
     }
 }

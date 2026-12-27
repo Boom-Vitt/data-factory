@@ -2173,4 +2173,29 @@ mod tests {
         assert!(!html_escaped_lower.contains("</script"));
         assert!(!html_escaped_lower.contains("</style"));
     }
+
+    #[test]
+    fn test_phase48_rendered_html_includes_hippo_v5_workbench_and_8arch_labels() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+        paths.ensure_dirs().unwrap();
+
+        let live = render_live_app(&paths);
+        for needle in [
+            "bp-hippo-v5-panel",
+            "bp-hippo-wave2-btn",
+            "bp-hippo-prospective-btn",
+            "panyaforge-hippo",
+            "panyaforge-prospective",
+        ] {
+            assert!(
+                live.contains(needle),
+                "rendered live app must include Phase 48 marker: {needle}"
+            );
+        }
+
+        let live_lower = live.to_ascii_lowercase();
+        assert_eq!(live_lower.matches("</script").count(), 2);
+        assert_eq!(live_lower.matches("</style").count(), 1);
+    }
 }

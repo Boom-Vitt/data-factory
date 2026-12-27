@@ -22,7 +22,7 @@ use crate::brain::types::{
     RagEvalReport, RagHit, RagQueryRequest, RagQueryResponse, RecallQuery, RememberRequest,
     RetrievalMode,
 };
-use crate::bridge::benchmark::BenchmarkConfig;
+use crate::bridge::benchmark::{BenchmarkConfig, BeyondPaperBenchmarkReport};
 use crate::bridge::flywheel::{FeedbackKind, FlywheelRunConfig, LogFeedbackRequest};
 use crate::config::StorePaths;
 use crate::corpus::catalog::CatalogSearchFilter;
@@ -30,6 +30,7 @@ use crate::corpus::license_gate::{LicenseCheckRequest, LicenseTier};
 use crate::rag::budget::{pack_adaptive_budget_scoped, BudgetPackRequest};
 use crate::rag::verifier::{verify_answer_scoped, EvidencePassage, VerifyAnswerRequest};
 use serde_json::{json, Map, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path};
 
@@ -244,14 +245,15 @@ const DOC_KIND_ENUM: &[&str] = &[
     "html_page",
 ];
 
-/// Returns JSON-Schema MCP tool definitions for all 48 Universal Second Brain,
+/// Returns JSON-Schema MCP tool definitions for all 50 Universal Second Brain,
 /// Hybrid RAG, Agentic RAG, Deterministic Answer Verification, Adaptive
-/// Context-Budget Packing, Hierarchical RAPTOR, GraphRAG, Code Impact, Decision
-/// Lineage (Explain-Why), Closed-Loop Retrieval Feedback & Self-Improving
-/// Flywheel, Beyond-Paper Benchmark, Signed Portable Sync Bundles, Bi-Temporal
-/// Time-Travel, Sleep Consolidation, Procedural Skill Mining, Unified Search,
-/// Governance, Multi-Agent Blackboard, Live Vault Watcher, Corpus Factory, and
-/// Brain-to-Factory Bridge tools.
+/// Context-Budget Packing, Hierarchical RAPTOR, GraphRAG, HippoRAG Dual-Graph,
+/// Evidence-Sufficiency Wave-2 Inhibitory PPR & Prospective Prefetch,
+/// Code Impact, Decision Lineage (Explain-Why), Closed-Loop Retrieval Feedback
+/// & Self-Improving Flywheel, Beyond-Paper Benchmark, Signed Portable Sync
+/// Bundles, Bi-Temporal Time-Travel, Sleep Consolidation, Procedural Skill
+/// Mining, Unified Search, Governance, Multi-Agent Blackboard, Live Vault
+/// Watcher, Corpus Factory, and Brain-to-Factory Bridge tools.
 pub fn brain_tool_definitions() -> Vec<Value> {
     vec![
         json!({
@@ -1918,7 +1920,7 @@ pub fn brain_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "panyaforge_run_benchmark",
-            "description": "Run or read the reproducible 6-architecture Beyond-Paper benchmark comparing BM25, Dense Vector, Naive Hybrid RRF, Standard GraphRAG, HippoRAG PPR, and PanyaForge Full Stack across Multi-Hop, Bi-Temporal, Proximity/Thai, and Thematic tasks.",
+            "description": "Run or read the reproducible 8-Architecture × 7-Category (28-case) Neuro-Hippocampal Benchmark Arena comparing BM25, Dense Vector, Naive Hybrid RRF, GraphRAG Standard, HippoRAG v1 PPR, HippoRAG v2 (ICML'25), Predicted HippoRAG v3, and PanyaForge v5 Full-Stack.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1926,7 +1928,7 @@ pub fn brain_tool_definitions() -> Vec<Value> {
                         "type": "string",
                         "enum": ["run", "latest"],
                         "default": "latest",
-                        "description": "Benchmark operation: 'latest' (default; read the latest persisted benchmark report, allowed for Master and valid scoped guests) or 'run' (master-only; run the reproducible 6-architecture benchmark suite)"
+                        "description": "Benchmark operation: 'latest' (default; read the latest persisted benchmark report, allowed for Master and valid scoped guests) or 'run' (master-only; run the reproducible 8-Architecture × 7-Category (28-case) Neuro-Hippocampal Benchmark Arena)"
                     },
                     "top_k": {
                         "type": "integer",
@@ -2091,6 +2093,134 @@ pub fn brain_tool_definitions() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "panyaforge_hippo_graph",
+            "description": "Build, inspect, or query PanyaForge's Bipartite Phrase+Passage+Synonymy Dual-Graph (HippoRAG v2/v3-grade). Actions: 'stats' (read-only, scoped, zero disk writes), 'query' (read-only, scoped, zero disk writes; Recognition Memory + Dual-Seeded PPR retrieval), 'conductance' (read-only, scoped, zero disk writes; Relation-Typed Bi-Temporal Conductance + Pattern Separation PPR), 'wave2' (read-only, scoped, zero disk writes; Iterative Evidence-Sufficiency Wave-2 Inhibitory Re-Seeded PPR), 'predict_links' (read-only, scoped, zero disk writes; CA3 Pattern Completion latent link prediction), 'supernodes' (read-only, scoped, zero disk writes; Multi-Resolution Community Supernodes), 'plasticity' (read-only, scoped, zero disk writes; Hebbian Synaptic Plasticity LTP/LTD weights & stats), 'plasticity_train' (admin-only; apply Hebbian LTP/LTD training or Ebbinghaus homeostatic decay and persist), 'plasticity_reset' (admin-only; reset synaptic edge weights globally or for a namespace), or 'build' (admin-only full build & persist).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["stats", "query", "conductance", "wave2", "predict_links", "supernodes", "plasticity", "plasticity_train", "plasticity_reset", "build"],
+                        "default": "stats",
+                        "description": "Hippo dual-graph operation: 'stats' (default; read-only, scoped, zero disk writes), 'query' (read-only, scoped, zero disk writes; Recognition Memory + Dual-Seeded PPR retrieval), 'conductance' (read-only, scoped, zero disk writes; Relation-Typed Bi-Temporal Conductance + Dentate-Gyrus Pattern Separation PPR), 'wave2' (read-only, scoped, zero disk writes; Iterative Evidence-Sufficiency Wave-2 Inhibitory Re-Seeded PPR), 'predict_links' (read-only, scoped, zero disk writes; CA3 Pattern Completion latent link prediction), 'supernodes' (read-only, scoped, zero disk writes; Multi-Resolution Community Supernodes), 'plasticity' (read-only, scoped, zero disk writes; Hebbian Synaptic Plasticity LTP/LTD weights & stats), 'plasticity_train' (admin-only; apply Hebbian LTP/LTD training or Ebbinghaus homeostatic decay and persist to graph/synaptic_weights.json), 'plasticity_reset' (admin-only; reset synaptic edge weights globally or for a namespace), or 'build' (admin-only; full build and persist to graph/hippo_dual_graph.json)"
+                    },
+                    "namespace": {
+                        "type": "string",
+                        "description": "Optional namespace/scope filter for action='stats', action='query', action='conductance', action='wave2', action='predict_links', action='supernodes', action='plasticity', action='plasticity_train', or action='plasticity_reset' (max 128 chars; fail-closed against guest token allowed_scopes)"
+                    },
+                    "decay_only": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When action='plasticity_train', apply Ebbinghaus homeostatic decay only."
+                    },
+                    "query": {
+                        "type": "string",
+                        "description": "Query text required when action='query', action='conductance', or action='wave2' (non-empty; max 4096 bytes)"
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["enhanced", "v2"],
+                        "default": "enhanced",
+                        "description": "Retrieval mode for action='query', action='conductance', or action='wave2': 'enhanced' (default; PanyaForge bi-temporal + hub-damped dual-graph) or 'v2' (faithful HippoRAG v2)"
+                    },
+                    "top_k": {
+                        "type": "integer",
+                        "default": 8,
+                        "minimum": 1,
+                        "maximum": crate::graphrag::hippo::MAX_HIPPO_TOP_K,
+                        "description": "Maximum ranked passages or predicted links to return for action='query', action='conductance', action='wave2', or action='predict_links' (1..=50 for query/conductance/predict_links, 1..=30 for wave2; default 8 for retrieval / 15 for predict_links)"
+                    },
+                    "passage_weight": {
+                        "type": "number",
+                        "default": 0.22,
+                        "minimum": 0.0,
+                        "maximum": 1.0,
+                        "description": "Direct query-to-passage seed weight relative to phrase/triple seeds for action='query', action='conductance', or action='wave2' (0.0..=1.0, default 0.22)"
+                    },
+                    "intent": {
+                        "type": "string",
+                        "enum": ["temporal", "causal", "multi_hop", "thematic", "code_impact", "procedural", "balanced"],
+                        "description": "Optional explicit query intent override for action='conductance' or action='wave2' (temporal, causal, multi_hop, thematic, code_impact, procedural, balanced); auto-classified when omitted"
+                    },
+                    "as_of": {
+                        "type": "string",
+                        "description": "Optional ISO-8601 date (YYYY-MM-DD) or RFC3339 timestamp for bi-temporal time-travel filtering in action='conductance' or action='wave2'"
+                    },
+                    "enable_pattern_separation": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Enable Dentate-Gyrus Pattern Separation (hub inhibition + near-duplicate orthogonalization) for action='conductance' or action='wave2' (default true)"
+                    },
+                    "hub_inhibition_strength": {
+                        "type": "number",
+                        "default": 0.65,
+                        "minimum": 0.0,
+                        "maximum": 0.9,
+                        "description": "GABAergic-style hub inhibition strength in [0.0, 0.9] for action='conductance' or action='wave2' when pattern separation is enabled (default 0.65)"
+                    },
+                    "target": {
+                        "type": "string",
+                        "description": "Optional phrase, entity, or query focus for action='predict_links' (max 512 bytes)"
+                    },
+                    "min_score": {
+                        "type": "number",
+                        "minimum": 0.05,
+                        "maximum": 0.99,
+                        "description": "Optional minimum normalized prediction score threshold in [0.05, 0.99] for action='predict_links'"
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "panyaforge_prospective_prefetch",
+            "description": "Anticipatory Next-Hop Context Prefetch combining Evidence-Sufficiency Wave-2 Inhibitory Dual-Graph PPR, predicted latent bridges, historical decision warnings, standing rules/workflows, and optional code blast-radius hints (read-only, fail-closed scoped, zero disk writes).",
+            "annotations": {
+                "readOnlyHint": true,
+                "idempotentHint": true
+            },
+            "inputSchema": {
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "maxLength": crate::rag::MAX_PROSPECTIVE_QUERY_BYTES,
+                        "description": "Current question, task, or focus query for anticipatory next-hop context prefetch (non-empty; max 4096 bytes)"
+                    },
+                    "active_file": {
+                        "type": "string",
+                        "maxLength": crate::rag::MAX_ACTIVE_FILE_BYTES,
+                        "description": "Optional active file path or code symbol currently being edited/inspected (max 512 bytes; repository blast-radius is emitted only for unscoped/admin callers and marked omitted_for_scope for scoped guests)"
+                    },
+                    "namespace": {
+                        "type": "string",
+                        "description": "Optional namespace/scope filter (max 128 chars; fail-closed against guest token allowed_scopes)"
+                    },
+                    "top_k": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": crate::rag::MAX_PROSPECTIVE_TOP_K,
+                        "default": crate::rag::DEFAULT_PROSPECTIVE_TOP_K,
+                        "description": "Maximum number of next-hop passages to prefetch (1..=30, default 8)"
+                    },
+                    "include_code_impact": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Include repository code blast-radius & test recommendations when active_file is supplied (admin/unscoped only; omitted_for_scope for scoped guests; default true)"
+                    },
+                    "include_workflows": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Include recurring operational workflows & standing rules (default true)"
+                    },
+                    "as_of": {
+                        "type": "string",
+                        "description": "Optional ISO-8601 date (YYYY-MM-DD) or RFC3339 timestamp for bi-temporal time-travel cutoff forwarded to Wave-2 Dual-Graph PPR"
+                    }
+                }
+            }
+        }),
     ]
 }
 
@@ -2174,6 +2304,8 @@ fn is_known_brain_tool(name: &str) -> bool {
             | "panyaforge_sync_bundle"
             | "panyaforge_budget_pack"
             | "panyaforge_verify_answer"
+            | "panyaforge_hippo_graph"
+            | "panyaforge_prospective_prefetch"
     )
 }
 
@@ -2245,6 +2377,18 @@ fn guest_admin_only_action_error(name: &str, args: &Map<String, Value>) -> Optio
                 None
             }
         }
+        "panyaforge_hippo_graph" => match normalized_action_arg(args, "stats").as_deref() {
+            Some("build") => Some(
+                "forbidden: action 'build' on panyaforge_hippo_graph requires master or local access",
+            ),
+            Some("plasticity_train") => Some(
+                "forbidden: action 'plasticity_train' on panyaforge_hippo_graph requires master or local access",
+            ),
+            Some("plasticity_reset") => Some(
+                "forbidden: action 'plasticity_reset' on panyaforge_hippo_graph requires master or local access",
+            ),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -2283,13 +2427,14 @@ fn check_guest_tool_access(
     Ok(())
 }
 
-/// Dispatches an MCP `tools/call` invocation if `name` is one of the 48
+/// Dispatches an MCP `tools/call` invocation if `name` is one of the 50
 /// Second Brain / Hybrid RAG / Agentic RAG / Deterministic Answer Verification /
-/// Adaptive Context-Budget Packing / RAPTOR / GraphRAG / Code Impact / Decision
-/// Lineage (Explain-Why) / Retrieval Feedback & Flywheel / Beyond-Paper
-/// Benchmark / Portable Sync Bundles / Bi-Temporal / Consolidation / Skills /
-/// Governance / Blackboard / Watcher / Corpus / Unified Search / Bridge tools,
-/// running with unrestricted local open authorization.
+/// Adaptive Context-Budget Packing / RAPTOR / GraphRAG / HippoRAG Dual-Graph /
+/// Wave-2 Inhibitory PPR & Prospective Prefetch /
+/// Code Impact / Decision Lineage (Explain-Why) / Retrieval Feedback & Flywheel /
+/// Beyond-Paper Benchmark / Portable Sync Bundles / Bi-Temporal / Consolidation /
+/// Skills / Governance / Blackboard / Watcher / Corpus / Unified Search / Bridge
+/// tools, running with unrestricted local open authorization.
 ///
 /// - Returns `None` when `name` is not handled by this module.
 /// - Returns `Some(Ok(result))` formatted with standard MCP `content` + `structuredContent`.
@@ -2303,13 +2448,14 @@ pub fn try_handle_brain_tool(
     try_handle_brain_tool_scoped(paths, name, args, &AuthContext::LocalOpen)
 }
 
-/// Auth-aware scoped MCP `tools/call` dispatcher for all 48 Second Brain,
+/// Auth-aware scoped MCP `tools/call` dispatcher for all 50 Second Brain,
 /// Hybrid RAG, Agentic RAG, Deterministic Answer Verification, Adaptive
-/// Context-Budget Packing, Hierarchical RAPTOR, GraphRAG, Code Impact, Decision
-/// Lineage (Explain-Why), Retrieval Feedback & Flywheel, Beyond-Paper
-/// Benchmark, Signed Portable Sync Bundles, Bi-Temporal, Consolidation,
-/// Procedural Skills, Governance, Blackboard, Live Vault Watcher, Corpus
-/// Factory, Unified Search, and Bridge tools.
+/// Context-Budget Packing, Hierarchical RAPTOR, GraphRAG, HippoRAG Dual-Graph,
+/// Evidence-Sufficiency Wave-2 Inhibitory PPR & Prospective Prefetch,
+/// Code Impact, Decision Lineage (Explain-Why), Retrieval Feedback & Flywheel,
+/// Beyond-Paper Benchmark, Signed Portable Sync Bundles, Bi-Temporal,
+/// Consolidation, Procedural Skills, Governance, Blackboard, Live Vault Watcher,
+/// Corpus Factory, Unified Search, and Bridge tools.
 ///
 /// Enforces fail-closed guest token rules when `auth` is [`AuthContext::Guest`]:
 /// - Rejects admin-only tools (`token_manage`, `exclude`, `learn`, `review`, `backup`,
@@ -2333,7 +2479,7 @@ pub fn try_handle_brain_tool_scoped(
         return None;
     }
     if let Err(err) = check_guest_tool_access(name, args, auth) {
-        return Some(Err(crate::redact::redact(&err)));
+        return Some(Err(redact_tool_error(&err)));
     }
 
     let outcome = match name {
@@ -2385,10 +2531,12 @@ pub fn try_handle_brain_tool_scoped(
         "panyaforge_sync_bundle" => handle_sync_bundle(paths, args, auth),
         "panyaforge_budget_pack" => handle_budget_pack(paths, args, auth),
         "panyaforge_verify_answer" => handle_verify_answer(paths, args, auth),
+        "panyaforge_hippo_graph" => handle_hippo_graph(paths, args, auth),
+        "panyaforge_prospective_prefetch" => handle_prospective_prefetch(paths, args, auth),
         _ => return None,
     };
 
-    Some(outcome.map_err(|err| crate::redact::redact(&err)))
+    Some(outcome.map_err(|err| redact_tool_error(&err)))
 }
 
 // ============================================================================
@@ -5387,6 +5535,21 @@ fn handle_flywheel_run(
     }
 }
 
+fn format_benchmark_summary(report: &BeyondPaperBenchmarkReport) -> String {
+    format!(
+        "Neuro-Hippocampal Benchmark Arena [{}]: winner={} | architectures={} | cases={} | vs BM25={:+.4} | vs Hybrid RRF={:+.4} | vs GraphRAG={:+.4} | panyaforge_vs_hipporag_v2_gain={:+.4} | panyaforge_vs_hipporag_v3_gain={:+.4}",
+        report.benchmark_id,
+        report.winner,
+        report.architectures.len(),
+        report.total_cases,
+        report.panyaforge_vs_bm25_gain,
+        report.panyaforge_vs_hybrid_gain,
+        report.panyaforge_vs_graphrag_gain,
+        report.panyaforge_vs_hipporag_v2_gain,
+        report.panyaforge_vs_hipporag_v3_gain,
+    )
+}
+
 fn handle_run_benchmark(
     paths: &StorePaths,
     args: &Map<String, Value>,
@@ -5421,6 +5584,7 @@ fn handle_run_benchmark(
             };
             let report = crate::bridge::benchmark::run_beyond_paper_benchmark(paths, cfg)
                 .map_err(|e| format!("benchmark run failed: {e}"))?;
+            let summary = format_benchmark_summary(&report);
             let report_value = serde_json::to_value(&report)
                 .map_err(|e| format!("serialize benchmark report failed: {e}"))?;
             tool_structured_result(json!({
@@ -5428,6 +5592,7 @@ fn handle_run_benchmark(
                 "top_k": top_k,
                 "save_report": save_report,
                 "include_case_details": include_case_details,
+                "summary": summary,
                 "report": report_value,
             }))
         }
@@ -5439,11 +5604,13 @@ fn handle_run_benchmark(
             let report = crate::bridge::benchmark::load_latest_benchmark(paths)
                 .map_err(|e| format!("benchmark latest failed: {e}"))?;
             let has_report = report.is_some();
+            let summary = report.as_ref().map(format_benchmark_summary);
             let report_value = serde_json::to_value(&report)
                 .map_err(|e| format!("serialize benchmark report failed: {e}"))?;
             tool_structured_result(json!({
                 "action": "latest",
                 "has_report": has_report,
+                "summary": summary,
                 "report": report_value,
             }))
         }
@@ -5728,6 +5895,466 @@ fn handle_verify_answer(
     tool_structured_result(report_value)
 }
 
+fn parse_hippo_conductance_request(
+    args: &Map<String, Value>,
+    namespace: Option<&str>,
+    default_top_k: usize,
+    max_top_k: usize,
+) -> Result<crate::graphrag::hippo::ConductanceQueryRequest, String> {
+    let query = require_non_empty_string(args, "query")?;
+    if query.len() > crate::graphrag::hippo::MAX_HIPPO_QUERY_BYTES {
+        return Err(format!(
+            "argument 'query' exceeds maximum length of {} bytes",
+            crate::graphrag::hippo::MAX_HIPPO_QUERY_BYTES
+        ));
+    }
+    let mode = match optional_string(args, "mode")? {
+        Some(raw) => parse_hippo_retrieval_mode(raw)?,
+        None => crate::graphrag::hippo::HippoRetrievalMode::PanyaForgeEnhanced,
+    };
+    let top_k = optional_usize_clamped(args, "top_k", default_top_k, 1, max_top_k)?;
+    let passage_node_weight = optional_f64_clamped(args, "passage_weight", 0.22, 0.0, 1.0)?;
+    let intent_override = match optional_string(args, "intent")? {
+        Some(raw) => Some(
+            crate::graphrag::hippo::HippoQueryIntent::parse_intent(raw).ok_or_else(|| {
+                format!(
+                    "unknown hippo query intent '{}'; valid values: temporal, causal, multi_hop, thematic, code_impact, procedural, balanced",
+                    crate::redact::redact(raw)
+                )
+            })?,
+        ),
+        None => None,
+    };
+    let as_of = optional_string(args, "as_of")?;
+    if let Some(ts) = as_of {
+        check_max_chars(ts, "as_of", MAX_TIME_TRAVEL_TIMESTAMP_CHARS)?;
+    }
+    let enable_pattern_separation = optional_bool(args, "enable_pattern_separation", true)?;
+    let hub_inhibition_strength =
+        optional_f64_clamped(args, "hub_inhibition_strength", 0.65, 0.0, 0.9)?;
+
+    Ok(crate::graphrag::hippo::ConductanceQueryRequest {
+        base: crate::graphrag::hippo::HippoQueryRequest {
+            query: query.to_string(),
+            mode,
+            top_k,
+            namespace: namespace.map(str::to_string),
+            passage_node_weight,
+            ..Default::default()
+        },
+        intent_override,
+        as_of: as_of.map(str::to_string),
+        enable_typed_conductance: true,
+        pattern_separation: crate::graphrag::hippo::PatternSeparationConfig {
+            enabled: enable_pattern_separation,
+            hub_inhibition_strength,
+            ..Default::default()
+        },
+    })
+}
+
+fn handle_prospective_prefetch(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<Value, String> {
+    let query = require_non_empty_string(args, "query")?;
+    if query.len() > crate::rag::MAX_PROSPECTIVE_QUERY_BYTES {
+        return Err(format!(
+            "argument 'query' exceeds maximum length of {} bytes",
+            crate::rag::MAX_PROSPECTIVE_QUERY_BYTES
+        ));
+    }
+
+    let active_file = optional_string(args, "active_file")?;
+    if active_file.is_some_and(|af| af.len() > crate::rag::MAX_ACTIVE_FILE_BYTES) {
+        return Err(format!(
+            "argument 'active_file' exceeds maximum length of {} bytes",
+            crate::rag::MAX_ACTIVE_FILE_BYTES
+        ));
+    }
+
+    let namespace = optional_string(args, "namespace")?;
+    if let Some(ns) = namespace {
+        check_max_chars(ns, "namespace", MAX_VERIFY_NAMESPACE_CHARS)?;
+    }
+
+    let top_k = optional_usize_clamped(
+        args,
+        "top_k",
+        crate::rag::DEFAULT_PROSPECTIVE_TOP_K,
+        1,
+        crate::rag::MAX_PROSPECTIVE_TOP_K,
+    )?;
+    let include_code_impact = optional_bool(args, "include_code_impact", true)?;
+    let include_workflows = optional_bool(args, "include_workflows", true)?;
+
+    let as_of = optional_string(args, "as_of")?;
+    if let Some(ts) = as_of {
+        check_max_chars(ts, "as_of", MAX_TIME_TRAVEL_TIMESTAMP_CHARS)?;
+    }
+
+    let req = crate::rag::ProspectiveContextRequest {
+        query: query.to_string(),
+        active_file: active_file.map(str::to_string),
+        namespace: namespace.map(str::to_string),
+        top_k,
+        include_code_impact,
+        include_workflows,
+        as_of: as_of.map(str::to_string),
+    }
+    .sanitized()
+    .map_err(|e| format!("prospective context prefetch failed: {e}"))?;
+
+    let effective_scopes =
+        crate::brain::tokens::narrow_scopes(req.namespace.as_deref(), auth.allowed_scopes())
+            .map_err(|e| format!("prospective context prefetch failed: {e}"))?;
+
+    let resp = crate::rag::predict_next_context_scoped(paths, &req, auth.allowed_scopes())
+        .map_err(|e| format!("prospective context prefetch failed: {e}"))?;
+    let mut value = serde_json::to_value(&resp)
+        .map_err(|e| format!("serialize prospective context prefetch failed: {e}"))?;
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("namespace".to_string(), json!(req.namespace));
+        obj.insert("scopes".to_string(), json!(effective_scopes));
+        obj.insert(
+            "persisted".to_string(),
+            json!(crate::graphrag::hippo::hippo_dual_graph_path(paths).is_file()),
+        );
+    }
+    tool_structured_result(value)
+}
+
+fn handle_hippo_graph(
+    paths: &StorePaths,
+    args: &Map<String, Value>,
+    auth: &AuthContext,
+) -> Result<Value, String> {
+    let action = match optional_string(args, "action")? {
+        Some(raw) => parse_hippo_graph_action(raw)?,
+        None => "stats",
+    };
+    let namespace = optional_string(args, "namespace")?;
+    if let Some(ns) = namespace {
+        check_max_chars(ns, "namespace", MAX_VERIFY_NAMESPACE_CHARS)?;
+    }
+
+    match action {
+        "build" => {
+            if matches!(auth, AuthContext::Guest { .. }) {
+                return Err(
+                    "forbidden: action 'build' on panyaforge_hippo_graph requires master or local access"
+                        .to_string(),
+                );
+            }
+            let graph = crate::graphrag::hippo::build_and_save_hippo_dual_graph(paths)
+                .map_err(|e| format!("hippo dual-graph build failed: {e}"))?;
+            let stats_value = serde_json::to_value(&graph.stats)
+                .map_err(|e| format!("serialize hippo dual-graph stats failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "build",
+                "persisted": true,
+                "graph_path": crate::graphrag::hippo::hippo_dual_graph_path(paths)
+                    .to_string_lossy()
+                    .to_string(),
+                "stats": stats_value,
+            }))
+        }
+        "query" => {
+            let effective_scopes =
+                crate::brain::tokens::narrow_scopes(namespace, auth.allowed_scopes())
+                    .map_err(|e| format!("hippo dual-graph query failed: {e}"))?;
+            let query = require_non_empty_string(args, "query")?;
+            if query.len() > crate::graphrag::hippo::MAX_HIPPO_QUERY_BYTES {
+                return Err(format!(
+                    "argument 'query' exceeds maximum length of {} bytes",
+                    crate::graphrag::hippo::MAX_HIPPO_QUERY_BYTES
+                ));
+            }
+            let mode = match optional_string(args, "mode")? {
+                Some(raw) => parse_hippo_retrieval_mode(raw)?,
+                None => crate::graphrag::hippo::HippoRetrievalMode::PanyaForgeEnhanced,
+            };
+            let top_k = optional_usize_clamped(
+                args,
+                "top_k",
+                8,
+                1,
+                crate::graphrag::hippo::MAX_HIPPO_TOP_K,
+            )?;
+            let passage_node_weight =
+                optional_f64_clamped(args, "passage_weight", 0.22, 0.0, 1.0)?;
+
+            let req = crate::graphrag::hippo::HippoQueryRequest {
+                query: query.to_string(),
+                mode,
+                top_k,
+                namespace: namespace.map(str::to_string),
+                passage_node_weight,
+                ..Default::default()
+            };
+            let resp =
+                crate::graphrag::hippo::query_hippo_scoped(paths, &req, auth.allowed_scopes())
+                    .map_err(|e| format!("hippo dual-graph query failed: {e}"))?;
+            let mut value = serde_json::to_value(&resp)
+                .map_err(|e| format!("serialize hippo dual-graph query failed: {e}"))?;
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("action".to_string(), json!("query"));
+                obj.insert("namespace".to_string(), json!(namespace));
+                obj.insert("scopes".to_string(), json!(effective_scopes));
+                obj.insert(
+                    "persisted".to_string(),
+                    json!(crate::graphrag::hippo::hippo_dual_graph_path(paths).is_file()),
+                );
+            }
+            tool_structured_result(value)
+        }
+        "conductance" => {
+            let effective_scopes =
+                crate::brain::tokens::narrow_scopes(namespace, auth.allowed_scopes())
+                    .map_err(|e| format!("hippo conductance query failed: {e}"))?;
+            let creq = parse_hippo_conductance_request(
+                args,
+                namespace,
+                8,
+                crate::graphrag::hippo::MAX_HIPPO_TOP_K,
+            )?;
+            let cresp = crate::graphrag::hippo::query_hippo_conductance_scoped(
+                paths,
+                &creq,
+                auth.allowed_scopes(),
+            )
+            .map_err(|e| format!("hippo conductance query failed: {e}"))?;
+            let detected_intent = serde_json::to_value(cresp.detected_intent)
+                .map_err(|e| format!("serialize hippo conductance intent failed: {e}"))?;
+            let conductance_profile = serde_json::to_value(&cresp.conductance_profile)
+                .map_err(|e| format!("serialize hippo conductance profile failed: {e}"))?;
+            let pattern_separation = serde_json::to_value(&cresp.pattern_separation)
+                .map_err(|e| format!("serialize hippo pattern separation failed: {e}"))?;
+            let response = serde_json::to_value(&cresp.response)
+                .map_err(|e| format!("serialize hippo conductance response failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "conductance",
+                "namespace": namespace,
+                "scopes": effective_scopes,
+                "persisted": crate::graphrag::hippo::hippo_dual_graph_path(paths).is_file(),
+                "detected_intent": detected_intent,
+                "intent_confidence": cresp.intent_confidence,
+                "intent_cues": cresp.intent_cues,
+                "conductance_profile": conductance_profile,
+                "pattern_separation": pattern_separation,
+                "as_of": cresp.as_of,
+                "response": response,
+            }))
+        }
+        "wave2" => {
+            let effective_scopes =
+                crate::brain::tokens::narrow_scopes(namespace, auth.allowed_scopes())
+                    .map_err(|e| format!("hippo wave2 query failed: {e}"))?;
+            let conductance = parse_hippo_conductance_request(
+                args,
+                namespace,
+                crate::rag::DEFAULT_PROSPECTIVE_TOP_K,
+                crate::rag::MAX_PROSPECTIVE_TOP_K,
+            )?;
+            let w2_req = crate::rag::Wave2PprRequest {
+                conductance,
+                wave2_config: crate::rag::Wave2PprConfig::default(),
+            }
+            .sanitized()
+            .map_err(|e| format!("hippo wave2 query failed: {e}"))?;
+            let w2_resp =
+                crate::rag::query_wave2_hippo_scoped(paths, &w2_req, auth.allowed_scopes())
+                    .map_err(|e| format!("hippo wave2 query failed: {e}"))?;
+            let mut value = serde_json::to_value(&w2_resp)
+                .map_err(|e| format!("serialize hippo wave2 response failed: {e}"))?;
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("action".to_string(), json!("wave2"));
+                obj.insert("namespace".to_string(), json!(namespace));
+                obj.insert("scopes".to_string(), json!(effective_scopes));
+                obj.insert(
+                    "persisted".to_string(),
+                    json!(crate::graphrag::hippo::hippo_dual_graph_path(paths).is_file()),
+                );
+            }
+            tool_structured_result(value)
+        }
+        "predict_links" => {
+            let effective_scopes =
+                crate::brain::tokens::narrow_scopes(namespace, auth.allowed_scopes())
+                    .map_err(|e| format!("hippo link prediction failed: {e}"))?;
+            let target = optional_string(args, "target")?;
+            if let Some(t) = target {
+                if t.len() > 512 {
+                    return Err(
+                        "argument 'target' exceeds maximum length of 512 bytes".to_string()
+                    );
+                }
+            }
+            let top_k = optional_usize_clamped(
+                args,
+                "top_k",
+                15,
+                1,
+                crate::graphrag::hippo::MAX_HIPPO_TOP_K,
+            )?;
+            let min_score = optional_opt_f64_clamped(args, "min_score", 0.05, 0.99)?;
+
+            let lreq = crate::graphrag::hippo::LinkPredictionQueryRequest {
+                target: target.map(str::to_string),
+                namespace: namespace.map(str::to_string),
+                top_k,
+                min_score,
+            };
+            let lresp = crate::graphrag::hippo::predict_links_scoped(
+                paths,
+                &lreq,
+                auth.allowed_scopes(),
+            )
+            .map_err(|e| format!("hippo link prediction failed: {e}"))?;
+            let mut value = serde_json::to_value(&lresp)
+                .map_err(|e| format!("serialize hippo link prediction failed: {e}"))?;
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("action".to_string(), json!("predict_links"));
+                obj.insert("namespace".to_string(), json!(namespace));
+                obj.insert("scopes".to_string(), json!(effective_scopes));
+                obj.insert(
+                    "persisted".to_string(),
+                    json!(crate::graphrag::hippo::hippo_dual_graph_path(paths).is_file()),
+                );
+            }
+            tool_structured_result(value)
+        }
+        "supernodes" => {
+            let effective_scopes =
+                crate::brain::tokens::narrow_scopes(namespace, auth.allowed_scopes())
+                    .map_err(|e| format!("hippo community supernodes failed: {e}"))?;
+            let graph = crate::graphrag::hippo::load_or_build_hippo_dual_graph_with_persist(
+                paths, false,
+            )
+            .map_err(|e| format!("hippo community supernodes failed: {e}"))?;
+            let scoped = crate::graphrag::hippo::filter_hippo_dual_graph_by_scopes(
+                &graph,
+                effective_scopes.as_deref(),
+            )
+            .map_err(|e| format!("hippo community supernodes failed: {e}"))?;
+            let supernodes = crate::graphrag::hippo::build_community_supernodes(
+                &scoped,
+                &crate::graphrag::hippo::SupernodeConfig::default(),
+            );
+            let supernodes_value = serde_json::to_value(&supernodes)
+                .map_err(|e| format!("serialize hippo community supernodes failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "supernodes",
+                "namespace": namespace,
+                "scopes": effective_scopes,
+                "persisted": crate::graphrag::hippo::hippo_dual_graph_path(paths).is_file(),
+                "supernode_count": supernodes.len(),
+                "supernodes": supernodes_value,
+            }))
+        }
+        "plasticity" => {
+            let effective_scopes =
+                crate::brain::tokens::narrow_scopes(namespace, auth.allowed_scopes())
+                    .map_err(|e| format!("hippo plasticity stats failed: {e}"))?;
+            let stats = crate::graphrag::hippo::get_plasticity_stats_scoped(
+                paths,
+                effective_scopes.as_deref(),
+            )
+            .map_err(|e| format!("hippo plasticity stats failed: {e}"))?;
+            let plasticity_value = serde_json::to_value(&stats)
+                .map_err(|e| format!("serialize hippo plasticity stats failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "plasticity",
+                "namespace": namespace,
+                "scopes": effective_scopes,
+                "persisted": false,
+                "plasticity": plasticity_value,
+            }))
+        }
+        "plasticity_train" => {
+            if matches!(auth, AuthContext::Guest { .. }) {
+                return Err(
+                    "forbidden: action 'plasticity_train' on panyaforge_hippo_graph requires master or local access"
+                        .to_string(),
+                );
+            }
+            let decay_only = optional_bool(args, "decay_only", false)?;
+            let req = crate::graphrag::hippo::PlasticityTrainRequest {
+                namespace: namespace.map(str::to_string),
+                decay_only,
+                signals: Vec::new(),
+                config: None,
+            };
+            let summary = crate::graphrag::hippo::train_plasticity_from_store(paths, &req)
+                .map_err(|e| format!("hippo plasticity train failed: {e}"))?;
+            let summary_value = serde_json::to_value(&summary)
+                .map_err(|e| format!("serialize hippo plasticity train summary failed: {e}"))?;
+            let persisted = summary_value
+                .get("persisted")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            tool_structured_result(json!({
+                "action": "plasticity_train",
+                "namespace": namespace,
+                "decay_only": decay_only,
+                "persisted": persisted,
+                "weights_path": crate::graphrag::hippo::synaptic_weights_path(paths)
+                    .to_string_lossy()
+                    .to_string(),
+                "summary": summary_value,
+            }))
+        }
+        "plasticity_reset" => {
+            if matches!(auth, AuthContext::Guest { .. }) {
+                return Err(
+                    "forbidden: action 'plasticity_reset' on panyaforge_hippo_graph requires master or local access"
+                        .to_string(),
+                );
+            }
+            let reset_result = crate::graphrag::hippo::reset_synaptic_store(paths, namespace)
+                .map_err(|e| format!("hippo plasticity reset failed: {e}"))?;
+            let reset_value = serde_json::to_value(&reset_result)
+                .map_err(|e| format!("serialize hippo plasticity reset result failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "plasticity_reset",
+                "namespace": namespace,
+                "persisted": true,
+                "weights_path": crate::graphrag::hippo::synaptic_weights_path(paths)
+                    .to_string_lossy()
+                    .to_string(),
+                "reset": reset_value,
+            }))
+        }
+        "stats" => {
+            let effective_scopes =
+                crate::brain::tokens::narrow_scopes(namespace, auth.allowed_scopes())
+                    .map_err(|e| format!("hippo dual-graph stats failed: {e}"))?;
+            let stats = if effective_scopes.is_some() {
+                crate::graphrag::hippo::hippo_dual_graph_stats_scoped(
+                    paths,
+                    effective_scopes.as_deref(),
+                )
+                .map_err(|e| format!("hippo dual-graph stats failed: {e}"))?
+            } else {
+                crate::graphrag::hippo::load_or_build_hippo_dual_graph_with_persist(paths, false)
+                    .map_err(|e| format!("hippo dual-graph stats failed: {e}"))?
+                    .stats
+            };
+            let stats_value = serde_json::to_value(&stats)
+                .map_err(|e| format!("serialize hippo dual-graph stats failed: {e}"))?;
+            tool_structured_result(json!({
+                "action": "stats",
+                "namespace": namespace,
+                "scopes": effective_scopes,
+                "persisted": crate::graphrag::hippo::hippo_dual_graph_path(paths).is_file(),
+                "stats": stats_value,
+            }))
+        }
+        _ => Err(format!("unknown hippo graph action '{action}'")),
+    }
+}
+
 // ============================================================================
 // Context Packing & Redaction Helpers
 // ============================================================================
@@ -5819,11 +6446,44 @@ fn merge_rag_and_graph_hits(rag_hits: Vec<RagHit>, graph_hits: Vec<RagHit>) -> V
     merged
 }
 
+fn is_bidi_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+fn is_stealth_redact_char(ch: char) -> bool {
+    is_bidi_control(ch)
+        || matches!(
+            ch,
+            '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}' | '\u{00AD}'
+        )
+}
+
+fn strip_stealth_chars(text: &str) -> Cow<'_, str> {
+    if !text.chars().any(is_stealth_redact_char) {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(
+        text.chars()
+            .filter(|&ch| !is_stealth_redact_char(ch))
+            .collect(),
+    )
+}
+
+fn redact_tool_error(err: &str) -> String {
+    let clean = strip_stealth_chars(err);
+    crate::redact::redact(&clean)
+}
+
 fn redact_json_value(value: &mut Value) {
     match value {
         Value::String(s) => {
-            let (redacted, count) = crate::redact::redact_secrets(s);
-            if count > 0 {
+            let clean = strip_stealth_chars(s);
+            let stripped = matches!(clean, Cow::Owned(_));
+            let (redacted, count) = crate::redact::redact_secrets(&clean);
+            if stripped || count > 0 {
                 *s = redacted;
             }
         }
@@ -5833,24 +6493,21 @@ fn redact_json_value(value: &mut Value) {
             }
         }
         Value::Object(map) => {
-            let keys_to_redact: Vec<(String, String)> = map
-                .keys()
-                .filter_map(|k| {
-                    let (redacted, count) = crate::redact::redact_secrets(k);
-                    if count > 0 {
-                        Some((k.clone(), redacted))
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            for (old_key, new_key) in keys_to_redact {
-                if let Some(val) = map.remove(&old_key) {
-                    map.insert(new_key, val);
+            let has_dirty_key = map.keys().any(|k| {
+                let clean = strip_stealth_chars(k);
+                matches!(clean, Cow::Owned(_)) || crate::redact::redact_secrets(&clean).1 > 0
+            });
+            if has_dirty_key {
+                let old = std::mem::take(map);
+                for (k, mut v) in old {
+                    redact_json_value(&mut v);
+                    let clean_key = strip_stealth_chars(&k);
+                    map.insert(crate::redact::redact(&clean_key), v);
                 }
-            }
-            for val in map.values_mut() {
-                redact_json_value(val);
+            } else {
+                for val in map.values_mut() {
+                    redact_json_value(val);
+                }
             }
         }
         Value::Null | Value::Bool(_) | Value::Number(_) => {}
@@ -6535,6 +7192,42 @@ fn parse_budget_profile(raw: &str) -> Result<&'static str, String> {
     }
 }
 
+fn parse_hippo_graph_action(raw: &str) -> Result<&'static str, String> {
+    match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "stats" => Ok("stats"),
+        "query" => Ok("query"),
+        "conductance" => Ok("conductance"),
+        "wave2" => Ok("wave2"),
+        "predict_links" => Ok("predict_links"),
+        "supernodes" => Ok("supernodes"),
+        "plasticity" => Ok("plasticity"),
+        "plasticity_train" => Ok("plasticity_train"),
+        "plasticity_reset" => Ok("plasticity_reset"),
+        "build" => Ok("build"),
+        _ => Err(format!(
+            "unknown hippo graph action '{}'; valid values: stats, query, conductance, wave2, predict_links, supernodes, plasticity, plasticity_train, plasticity_reset, build",
+            crate::redact::redact(raw.trim())
+        )),
+    }
+}
+
+fn parse_hippo_retrieval_mode(
+    raw: &str,
+) -> Result<crate::graphrag::hippo::HippoRetrievalMode, String> {
+    match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+        "enhanced" | "panyaforge_enhanced" | "panya_forge_enhanced" => {
+            Ok(crate::graphrag::hippo::HippoRetrievalMode::PanyaForgeEnhanced)
+        }
+        "v2" | "hippo_v2" | "hipporag_v2" | "hippo_v2_faithful" | "faithful" => {
+            Ok(crate::graphrag::hippo::HippoRetrievalMode::HippoV2Faithful)
+        }
+        _ => Err(format!(
+            "unknown hippo retrieval mode '{}'; valid values: enhanced, v2",
+            crate::redact::redact(raw.trim())
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6624,7 +7317,7 @@ mod tests {
     #[test]
     fn test_brain_tool_definitions_count_uniqueness_and_schema_validity() {
         let defs = brain_tool_definitions();
-        assert_eq!(defs.len(), 48, "expected exactly 48 brain MCP tools");
+        assert_eq!(defs.len(), 50, "expected exactly 50 brain MCP tools");
 
         let expected: HashSet<&str> = [
             "panyaforge_brain_remember",
@@ -6649,6 +7342,8 @@ mod tests {
             "panyaforge_graph_communities",
             "panyaforge_graph_bridges",
             "panyaforge_graph_time_travel",
+            "panyaforge_hippo_graph",
+            "panyaforge_prospective_prefetch",
             "panyaforge_code_impact",
             "panyaforge_explain_why",
             "panyaforge_feedback_log",
@@ -12161,6 +12856,7 @@ mod tests {
         let empty_sc = &empty_latest["structuredContent"];
         assert_eq!(empty_sc["action"], "latest");
         assert_eq!(empty_sc["has_report"], false);
+        assert!(empty_sc["summary"].is_null());
         assert!(empty_sc["report"].is_null());
 
         // 2. Master run with save_report=false and top_k clamped to max (20).
@@ -12180,6 +12876,14 @@ mod tests {
         assert_eq!(unsaved_sc["top_k"], 20);
         assert_eq!(unsaved_sc["save_report"], false);
         assert_eq!(unsaved_sc["include_case_details"], false);
+        let unsaved_summary = unsaved_sc["summary"]
+            .as_str()
+            .expect("benchmark run must include summary line");
+        assert!(
+            unsaved_summary.contains("panyaforge_vs_hipporag_v2_gain=")
+                && unsaved_summary.contains("panyaforge_vs_hipporag_v3_gain="),
+            "benchmark run summary must include HippoRAG v2/v3 gains: {unsaved_summary}"
+        );
         assert!(unsaved_sc["report"].is_object());
 
         let still_empty = call_scoped_ok(
@@ -12219,6 +12923,14 @@ mod tests {
         let master_latest_sc = &master_latest["structuredContent"];
         assert_eq!(master_latest_sc["action"], "latest");
         assert_eq!(master_latest_sc["has_report"], true);
+        let latest_summary = master_latest_sc["summary"]
+            .as_str()
+            .expect("benchmark latest must include summary line when report exists");
+        assert!(
+            latest_summary.contains("panyaforge_vs_hipporag_v2_gain=")
+                && latest_summary.contains("panyaforge_vs_hipporag_v3_gain="),
+            "benchmark latest summary must include HippoRAG v2/v3 gains: {latest_summary}"
+        );
         assert!(master_latest_sc["report"].is_object());
 
         // 5. Validation & secret redaction.
@@ -12947,9 +13659,9 @@ mod tests {
 
     #[test]
     fn test_phase33_code_impact_hotspots_recommend_tests_and_trace_mcp() {
-        // 1. Tool count is 48 and panyaforge_code_impact schema exposes all 6 actions & new params.
+        // 1. Tool count is 50 and panyaforge_code_impact schema exposes all 6 actions & new params.
         let defs = brain_tool_definitions();
-        assert_eq!(defs.len(), 48, "brain tool count must be 48");
+        assert_eq!(defs.len(), 50, "brain tool count must be 50");
         let code_impact_def = defs
             .iter()
             .find(|d| d["name"] == "panyaforge_code_impact")
@@ -13404,9 +14116,9 @@ mod tests {
             }
         }
 
-        // 1. Tool count is 48 and panyaforge_verify_answer schema matches exact contract.
+        // 1. Tool count is 50 and panyaforge_verify_answer schema matches exact contract.
         let defs = brain_tool_definitions();
-        assert_eq!(defs.len(), 48, "expected 48 brain MCP tools");
+        assert_eq!(defs.len(), 50, "expected 50 brain MCP tools");
         let verify_def = defs
             .iter()
             .find(|d| d["name"] == "panyaforge_verify_answer")
@@ -13884,9 +14596,9 @@ mod tests {
             }
         }
 
-        // 1. Tool count remains 48 and panyaforge_brain_consolidate schema exposes new actions + bounds.
+        // 1. Tool count is 50 and panyaforge_brain_consolidate schema exposes new actions + bounds.
         let defs = brain_tool_definitions();
-        assert_eq!(defs.len(), 48, "expected exactly 48 brain MCP tools");
+        assert_eq!(defs.len(), 50, "expected exactly 50 brain MCP tools");
         let cons_def = defs
             .iter()
             .find(|d| d["name"] == "panyaforge_brain_consolidate")
@@ -14213,7 +14925,7 @@ mod tests {
     #[test]
     fn test_phase38_all_48_brain_tools_reject_empty_scope_and_redact_error_secrets() {
         let defs = brain_tool_definitions();
-        assert_eq!(defs.len(), 48, "brain tool count must remain exactly 48");
+        assert_eq!(defs.len(), 50, "brain tool count must remain exactly 50");
 
         let dir = tempdir().unwrap();
         let paths = StorePaths::from_root(dir.path().to_path_buf());
@@ -14237,7 +14949,7 @@ mod tests {
         assert!(!crate::rag::vector::vector_index_path(&paths).exists());
         assert!(!crate::graphrag::graph::graph_file_path(&paths).exists());
 
-        // 1. Empty-scope and whitespace-only-scope guests fail closed across ALL 48 brain tools.
+        // 1. Empty-scope and whitespace-only-scope guests fail closed across ALL 50 brain tools.
         let empty_ro = AuthContext::Guest {
             token_id: "tok-p38-empty-ro".to_string(),
             label: "empty-ro".to_string(),
@@ -14672,5 +15384,1454 @@ mod tests {
             .as_str()
             .expect("master export must return train_path");
         assert!(Path::new(train_path).is_file());
+    }
+
+    #[test]
+    fn test_phase41_hippo_graph_tool_stats_scoped_zero_writes_and_admin_build() {
+        // 1. Schema and tool count (50).
+        let defs = brain_tool_definitions();
+        assert_eq!(defs.len(), 50, "expected exactly 50 brain MCP tools");
+        let hippo_def = defs
+            .iter()
+            .find(|d| d["name"] == "panyaforge_hippo_graph")
+            .expect("panyaforge_hippo_graph definition must exist");
+        assert_eq!(
+            hippo_def["description"],
+            json!("Build, inspect, or query PanyaForge's Bipartite Phrase+Passage+Synonymy Dual-Graph (HippoRAG v2/v3-grade). Actions: 'stats' (read-only, scoped, zero disk writes), 'query' (read-only, scoped, zero disk writes; Recognition Memory + Dual-Seeded PPR retrieval), 'conductance' (read-only, scoped, zero disk writes; Relation-Typed Bi-Temporal Conductance + Pattern Separation PPR), 'wave2' (read-only, scoped, zero disk writes; Iterative Evidence-Sufficiency Wave-2 Inhibitory Re-Seeded PPR), 'predict_links' (read-only, scoped, zero disk writes; CA3 Pattern Completion latent link prediction), 'supernodes' (read-only, scoped, zero disk writes; Multi-Resolution Community Supernodes), 'plasticity' (read-only, scoped, zero disk writes; Hebbian Synaptic Plasticity LTP/LTD weights & stats), 'plasticity_train' (admin-only; apply Hebbian LTP/LTD training or Ebbinghaus homeostatic decay and persist), 'plasticity_reset' (admin-only; reset synaptic edge weights globally or for a namespace), or 'build' (admin-only full build & persist).")
+        );
+        let hippo_props = &hippo_def["inputSchema"]["properties"];
+        assert_eq!(
+            hippo_props["action"]["enum"],
+            json!([
+                "stats",
+                "query",
+                "conductance",
+                "wave2",
+                "predict_links",
+                "supernodes",
+                "plasticity",
+                "plasticity_train",
+                "plasticity_reset",
+                "build"
+            ])
+        );
+        assert_eq!(hippo_props["action"]["default"], json!("stats"));
+        assert_eq!(hippo_props["namespace"]["type"], json!("string"));
+        assert_eq!(hippo_props["decay_only"]["type"], json!("boolean"));
+        assert_eq!(hippo_props["query"]["type"], json!("string"));
+        assert_eq!(hippo_props["mode"]["enum"], json!(["enhanced", "v2"]));
+        assert_eq!(hippo_props["mode"]["default"], json!("enhanced"));
+        assert_eq!(hippo_props["top_k"]["type"], json!("integer"));
+        assert_eq!(hippo_props["top_k"]["default"], json!(8));
+        assert_eq!(hippo_props["passage_weight"]["type"], json!("number"));
+        assert_eq!(hippo_props["passage_weight"]["default"], json!(0.22));
+        assert_eq!(hippo_props["intent"]["type"], json!("string"));
+        assert_eq!(hippo_props["as_of"]["type"], json!("string"));
+        assert_eq!(
+            hippo_props["enable_pattern_separation"]["type"],
+            json!("boolean")
+        );
+        assert_eq!(
+            hippo_props["enable_pattern_separation"]["default"],
+            json!(true)
+        );
+        assert_eq!(
+            hippo_props["hub_inhibition_strength"]["type"],
+            json!("number")
+        );
+        assert_eq!(
+            hippo_props["hub_inhibition_strength"]["default"],
+            json!(0.65)
+        );
+        assert_eq!(hippo_props["target"]["type"], json!("string"));
+        assert_eq!(hippo_props["min_score"]["type"], json!("number"));
+        assert_eq!(hippo_props["min_score"]["minimum"], json!(0.05));
+        assert_eq!(hippo_props["min_score"]["maximum"], json!(0.99));
+
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Acme Payment Gateway",
+                "content": "AcmeGateway connects PaymentLedger to SettlementEngine using mTLS.",
+                "kind": "decision",
+                "namespace": "work"
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Weekend Garden Plan",
+                "content": "WeekendGarden grows ThaiBasil and CherryTomatoes on the balcony.",
+                "kind": "semantic",
+                "namespace": "personal"
+            }),
+        );
+
+        assert!(
+            !crate::graphrag::hippo::hippo_dual_graph_path(&paths).exists(),
+            "hippo dual-graph file must not exist before build"
+        );
+        assert!(
+            !crate::graphrag::graph::graph_file_path(&paths).exists(),
+            "kg file must not exist before build"
+        );
+
+        // 2. Unscoped Master/LocalOpen `stats` (default action) returns all namespaces with ZERO disk writes.
+        let local_stats = call_ok(&paths, "panyaforge_hippo_graph", json!({}));
+        assert_eq!(local_stats["structuredContent"]["action"], json!("stats"));
+        assert_eq!(local_stats["structuredContent"]["persisted"], json!(false));
+        let local_namespaces: Vec<&str> = local_stats["structuredContent"]["stats"]["namespaces"]
+            .as_array()
+            .expect("namespaces must be array")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(local_namespaces.contains(&"work"));
+        assert!(local_namespaces.contains(&"personal"));
+        assert!(
+            local_stats["structuredContent"]["stats"]["passage_count"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 2
+        );
+        assert!(
+            !crate::graphrag::hippo::hippo_dual_graph_path(&paths).exists(),
+            "unscoped stats must NEVER write hippo_dual_graph.json to disk"
+        );
+        assert!(
+            !crate::graphrag::graph::graph_file_path(&paths).exists(),
+            "unscoped stats must NEVER write graph.json to disk"
+        );
+
+        // 3. Scoped ReadOnly and ReadWrite guests can run `stats` strictly within allowed_scopes with ZERO disk writes.
+        let guest_ro = AuthContext::Guest {
+            token_id: "tok-p41-ro".to_string(),
+            label: "work-ro".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_rw = AuthContext::Guest {
+            token_id: "tok-p41-rw".to_string(),
+            label: "work-rw".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadWrite,
+        };
+        let empty_guest = AuthContext::Guest {
+            token_id: "tok-p41-empty".to_string(),
+            label: "empty".to_string(),
+            scopes: vec![],
+            permission: TokenPermission::ReadWrite,
+        };
+
+        for guest in [&guest_ro, &guest_rw] {
+            let scoped_stats = call_scoped_ok(
+                &paths,
+                "panyaforge_hippo_graph",
+                json!({ "action": "stats" }),
+                guest,
+            );
+            assert_eq!(scoped_stats["structuredContent"]["action"], json!("stats"));
+            assert_eq!(
+                scoped_stats["structuredContent"]["stats"]["namespaces"],
+                json!(["work"])
+            );
+            assert_eq!(
+                scoped_stats["structuredContent"]["stats"]["passage_count"],
+                json!(1)
+            );
+            assert!(
+                !crate::graphrag::hippo::hippo_dual_graph_path(&paths).exists(),
+                "guest stats must NEVER write hippo_dual_graph.json to disk"
+            );
+
+            // Out-of-scope namespace fails closed.
+            let oos_err = call_scoped_err(
+                &paths,
+                "panyaforge_hippo_graph",
+                json!({ "action": "stats", "namespace": "personal" }),
+                guest,
+            );
+            assert!(
+                oos_err.contains("forbidden"),
+                "out-of-scope namespace must fail closed for guest: {oos_err}"
+            );
+        }
+
+        // Empty-scope guest fails closed on stats.
+        let empty_err = call_scoped_err(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "stats" }),
+            &empty_guest,
+        );
+        assert!(
+            empty_err.contains("forbidden"),
+            "empty-scope guest must fail closed on hippo stats: {empty_err}"
+        );
+
+        // 4. `action == "build"` is strictly denied for ALL guest tokens (ReadOnly, ReadWrite, empty-scope).
+        for guest in [&guest_ro, &guest_rw, &empty_guest] {
+            let build_err = call_scoped_err(
+                &paths,
+                "panyaforge_hippo_graph",
+                json!({ "action": "build" }),
+                guest,
+            );
+            assert_eq!(
+                build_err,
+                "forbidden: action 'build' on panyaforge_hippo_graph requires master or local access"
+            );
+        }
+        assert!(
+            !crate::graphrag::hippo::hippo_dual_graph_path(&paths).exists(),
+            "denied guest build must not persist hippo_dual_graph.json"
+        );
+
+        // 5. Master can run `action == "build"`, persisting hippo_dual_graph.json to disk.
+        let master_build = call_scoped_ok(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "build" }),
+            &AuthContext::Master,
+        );
+        assert_eq!(master_build["structuredContent"]["action"], json!("build"));
+        assert_eq!(master_build["structuredContent"]["persisted"], json!(true));
+        assert!(
+            crate::graphrag::hippo::hippo_dual_graph_path(&paths).is_file(),
+            "master build must persist hippo_dual_graph.json"
+        );
+        assert!(
+            master_build["structuredContent"]["stats"]["passage_count"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 2
+        );
+
+        // After persistence, guest `stats` remains strictly scoped to its allowlist.
+        let post_build_guest = call_scoped_ok(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "stats", "namespace": "work" }),
+            &guest_ro,
+        );
+        assert_eq!(
+            post_build_guest["structuredContent"]["persisted"],
+            json!(true)
+        );
+        assert_eq!(
+            post_build_guest["structuredContent"]["stats"]["namespaces"],
+            json!(["work"])
+        );
+        assert_eq!(
+            post_build_guest["structuredContent"]["stats"]["passage_count"],
+            json!(1)
+        );
+
+        // Unknown action fails cleanly.
+        let bad_action = call_err(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "drop" }),
+        );
+        assert!(bad_action.contains("unknown hippo graph action"));
+    }
+
+    #[test]
+    fn test_phase42_hippo_graph_tool_query_scoped_zero_writes_and_modes() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Acme Payment Gateway",
+                "content": "AcmeGateway connects PaymentLedger to SettlementEngine using mTLS.",
+                "kind": "decision",
+                "namespace": "work"
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Weekend Garden Plan",
+                "content": "WeekendGarden grows ThaiBasil and CherryTomatoes on the balcony.",
+                "kind": "semantic",
+                "namespace": "personal"
+            }),
+        );
+
+        assert!(
+            !crate::graphrag::hippo::hippo_dual_graph_path(&paths).exists(),
+            "hippo dual-graph file must not exist before query"
+        );
+        assert!(
+            !crate::graphrag::graph::graph_file_path(&paths).exists(),
+            "kg file must not exist before query"
+        );
+
+        let guest_ro = AuthContext::Guest {
+            token_id: "tok-p42-ro".to_string(),
+            label: "work-ro".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_rw = AuthContext::Guest {
+            token_id: "tok-p42-rw".to_string(),
+            label: "work-rw".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadWrite,
+        };
+        let empty_guest = AuthContext::Guest {
+            token_id: "tok-p42-empty".to_string(),
+            label: "empty".to_string(),
+            scopes: vec![],
+            permission: TokenPermission::ReadOnly,
+        };
+
+        // 1. Validation: non-empty query required; unknown mode rejected.
+        let missing_query = call_scoped_err(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "query" }),
+            &guest_ro,
+        );
+        assert!(
+            missing_query.contains("query"),
+            "missing query must fail: {missing_query}"
+        );
+
+        let empty_query = call_scoped_err(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "query", "query": "   " }),
+            &guest_ro,
+        );
+        assert!(
+            empty_query.contains("empty"),
+            "blank query must fail: {empty_query}"
+        );
+
+        let bad_mode = call_scoped_err(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "query", "query": "AcmeGateway", "mode": "legacy" }),
+            &guest_ro,
+        );
+        assert!(
+            bad_mode.contains("unknown hippo retrieval mode"),
+            "invalid mode must fail: {bad_mode}"
+        );
+
+        // 2. Scoped ReadOnly and ReadWrite guests can run `action: "query"` with ZERO cross-scope leak and ZERO disk writes.
+        for guest in [&guest_ro, &guest_rw] {
+            let res = call_scoped_ok(
+                &paths,
+                "panyaforge_hippo_graph",
+                json!({
+                    "action": "query",
+                    "query": "AcmeGateway SettlementEngine",
+                    "mode": "enhanced",
+                    "top_k": 4,
+                    "passage_weight": 0.22
+                }),
+                guest,
+            );
+            let sc = &res["structuredContent"];
+            assert_eq!(sc["action"], json!("query"));
+            assert_eq!(sc["mode"], json!("panya_forge_enhanced"));
+            assert_eq!(sc["scopes"], json!(["work"]));
+            assert_eq!(sc["persisted"], json!(false));
+
+            let hits = sc["hits"].as_array().expect("hits must be array");
+            assert!(
+                !hits.is_empty(),
+                "scoped work query should return at least one work hit"
+            );
+            for hit in hits {
+                assert_eq!(
+                    hit["namespace"],
+                    json!("work"),
+                    "guest hit must never leak outside allowed scope"
+                );
+            }
+            assert!(sc["recognition"].is_object(), "recognition must be object");
+            assert!(sc["top_phrases"].is_array(), "top_phrases must be array");
+            assert!(sc["trace_en"].is_string(), "trace_en must be string");
+            assert!(sc["trace_th"].is_string(), "trace_th must be string");
+            assert!(
+                sc["ppr_iterations"].is_u64(),
+                "ppr_iterations must be integer"
+            );
+            assert!(sc["ppr_entropy"].is_f64(), "ppr_entropy must be number");
+
+            let text = res["content"][0]["text"].as_str().unwrap_or("");
+            assert!(
+                !text.contains("WeekendGarden") && !text.contains("ThaiBasil"),
+                "response text must never leak personal namespace data"
+            );
+
+            // Querying terms from an unauthorized namespace must not leak cross-scope content.
+            let cross = call_scoped_ok(
+                &paths,
+                "panyaforge_hippo_graph",
+                json!({
+                    "action": "query",
+                    "query": "WeekendGarden ThaiBasil CherryTomatoes",
+                    "mode": "v2",
+                    "top_k": 4
+                }),
+                guest,
+            );
+            assert_eq!(
+                cross["structuredContent"]["mode"],
+                json!("hippo_v2_faithful")
+            );
+            let cross_hits = cross["structuredContent"]["hits"]
+                .as_array()
+                .expect("cross hits must be array");
+            for hit in cross_hits {
+                assert_eq!(
+                    hit["namespace"],
+                    json!("work"),
+                    "cross-scope query must never return personal hits"
+                );
+            }
+            let cross_text = cross["content"][0]["text"].as_str().unwrap_or("");
+            assert!(
+                !cross_text.contains("balcony") && !cross_text.contains("Weekend Garden Plan"),
+                "cross-scope query must never leak personal passage text or title"
+            );
+
+            // Out-of-scope explicit namespace fails closed.
+            let oos_err = call_scoped_err(
+                &paths,
+                "panyaforge_hippo_graph",
+                json!({
+                    "action": "query",
+                    "query": "WeekendGarden",
+                    "namespace": "personal"
+                }),
+                guest,
+            );
+            assert!(
+                oos_err.contains("forbidden"),
+                "out-of-scope namespace must fail closed for guest query: {oos_err}"
+            );
+
+            assert!(
+                !crate::graphrag::hippo::hippo_dual_graph_path(&paths).exists(),
+                "guest query must NEVER write hippo_dual_graph.json to disk"
+            );
+            assert!(
+                !crate::graphrag::graph::graph_file_path(&paths).exists(),
+                "guest query must NEVER write graph.json to disk"
+            );
+        }
+
+        // Empty-scope guest fails closed on query.
+        let empty_err = call_scoped_err(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "query", "query": "AcmeGateway" }),
+            &empty_guest,
+        );
+        assert!(
+            empty_err.contains("forbidden"),
+            "empty-scope guest must fail closed on hippo query: {empty_err}"
+        );
+        assert!(
+            !crate::graphrag::hippo::hippo_dual_graph_path(&paths).exists(),
+            "denied empty-scope query must NEVER write hippo_dual_graph.json"
+        );
+
+        // 3. Master/LocalOpen query works across both modes and namespaces.
+        let master_v2 = call_scoped_ok(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({
+                "action": "query",
+                "query": "WeekendGarden ThaiBasil",
+                "mode": "v2",
+                "top_k": 5,
+                "passage_weight": 0.3
+            }),
+            &AuthContext::Master,
+        );
+        assert_eq!(master_v2["structuredContent"]["action"], json!("query"));
+        assert_eq!(
+            master_v2["structuredContent"]["mode"],
+            json!("hippo_v2_faithful")
+        );
+        assert!(
+            master_v2["structuredContent"]["hits"]
+                .as_array()
+                .is_some_and(|hits| hits.iter().any(|h| h["namespace"] == json!("personal"))),
+            "master query should retrieve personal namespace hit"
+        );
+    }
+
+    #[test]
+    fn test_phase43_hippo_graph_tool_conductance_scoped_zero_writes_and_as_of() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Acme Payment Gateway",
+                "content": "AcmeGateway connects PaymentLedger to SettlementEngine using mTLS.",
+                "kind": "decision",
+                "namespace": "work"
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Weekend Garden Plan",
+                "content": "WeekendGarden grows ThaiBasil and CherryTomatoes on the balcony.",
+                "kind": "semantic",
+                "namespace": "personal"
+            }),
+        );
+
+        let guest_ro = AuthContext::Guest {
+            token_id: "tok-p43-ro".to_string(),
+            label: "work-ro".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let empty_guest = AuthContext::Guest {
+            token_id: "tok-p43-empty".to_string(),
+            label: "empty".to_string(),
+            scopes: vec![],
+            permission: TokenPermission::ReadOnly,
+        };
+
+        // 1. Validation: missing query and unknown intent fail cleanly.
+        let missing_query = call_scoped_err(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "conductance" }),
+            &guest_ro,
+        );
+        assert!(missing_query.contains("query"));
+
+        let bad_intent = call_scoped_err(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "conductance", "query": "AcmeGateway", "intent": "bogus" }),
+            &guest_ro,
+        );
+        assert!(bad_intent.contains("unknown hippo query intent"));
+
+        // 2. Scoped ReadOnly guest conductance query succeeds with future as_of, zero leaks, zero writes.
+        let res = call_scoped_ok(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({
+                "action": "conductance",
+                "query": "Why did AcmeGateway connect to SettlementEngine?",
+                "intent": "causal",
+                "as_of": "2099-01-01",
+                "enable_pattern_separation": true,
+                "hub_inhibition_strength": 0.65,
+                "top_k": 4
+            }),
+            &guest_ro,
+        );
+        let sc = &res["structuredContent"];
+        assert_eq!(sc["action"], json!("conductance"));
+        assert_eq!(sc["detected_intent"], json!("causal"));
+        assert!(sc["intent_confidence"].is_f64());
+        assert!(sc["conductance_profile"].is_object());
+        assert!(sc["pattern_separation"].is_object());
+        assert_eq!(sc["as_of"], json!("2099-01-01"));
+        assert_eq!(sc["scopes"], json!(["work"]));
+        assert_eq!(sc["persisted"], json!(false));
+
+        let hits = sc["response"]["hits"]
+            .as_array()
+            .expect("response.hits must be array");
+        assert!(!hits.is_empty(), "scoped work conductance query should return hits");
+        for hit in hits {
+            assert_eq!(hit["namespace"], json!("work"));
+        }
+        let text = res["content"][0]["text"].as_str().unwrap_or("");
+        assert!(!text.contains("WeekendGarden") && !text.contains("ThaiBasil"));
+
+        // 3. Historical as_of before document creation filters out future passages.
+        let past = call_scoped_ok(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({
+                "action": "conductance",
+                "query": "AcmeGateway SettlementEngine",
+                "as_of": "2000-01-01",
+                "top_k": 4
+            }),
+            &guest_ro,
+        );
+        let past_sc = &past["structuredContent"];
+        assert_eq!(past_sc["as_of"], json!("2000-01-01"));
+        assert!(
+            past_sc["response"]["hits"]
+                .as_array()
+                .is_some_and(|h| h.is_empty()),
+            "as_of before document timestamps must filter out newer passages"
+        );
+        assert!(
+            past_sc["pattern_separation"]["as_of_filtered_passages"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 1,
+            "as_of_filtered_passages must count filtered passages"
+        );
+
+        // 4. Out-of-scope explicit namespace and empty-scope guest fail closed.
+        let oos_err = call_scoped_err(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({
+                "action": "conductance",
+                "query": "WeekendGarden",
+                "namespace": "personal"
+            }),
+            &guest_ro,
+        );
+        assert!(oos_err.contains("forbidden"));
+
+        let empty_err = call_scoped_err(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "conductance", "query": "AcmeGateway" }),
+            &empty_guest,
+        );
+        assert!(empty_err.contains("forbidden"));
+
+        // 5. Strict zero disk writes for ReadOnly guest.
+        assert!(!crate::graphrag::hippo::hippo_dual_graph_path(&paths).exists());
+        assert!(!crate::graphrag::graph::graph_file_path(&paths).exists());
+    }
+
+    #[test]
+    fn test_phase44_hippo_graph_tool_predict_links_and_supernodes_scoped_zero_writes() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Acme Payment Gateway",
+                "content": "AcmeGateway routes PaymentLedger through AuthProxy using mTLS.",
+                "kind": "decision",
+                "namespace": "work"
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Settlement Engine Audit",
+                "content": "SettlementEngine verifies PaymentLedger through AuthProxy with audit logs.",
+                "kind": "decision",
+                "namespace": "work"
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Weekend Garden Plan",
+                "content": "WeekendGarden grows ThaiBasil and CherryTomatoes in BalconyPlanter.",
+                "kind": "semantic",
+                "namespace": "personal"
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Summer Compost Notes",
+                "content": "SummerCompost feeds ThaiBasil and CherryTomatoes in BalconyPlanter.",
+                "kind": "semantic",
+                "namespace": "personal"
+            }),
+        );
+
+        let guest_ro = AuthContext::Guest {
+            token_id: "tok-p44-ro".to_string(),
+            label: "work-ro".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let empty_guest = AuthContext::Guest {
+            token_id: "tok-p44-empty".to_string(),
+            label: "empty".to_string(),
+            scopes: vec![],
+            permission: TokenPermission::ReadOnly,
+        };
+
+        // 1. Scoped ReadOnly guest `predict_links` succeeds with zero cross-scope leaks.
+        let pred_res = call_scoped_ok(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({
+                "action": "predict_links",
+                "target": "AcmeGateway",
+                "min_score": 0.05,
+                "top_k": 10
+            }),
+            &guest_ro,
+        );
+        let pred_sc = &pred_res["structuredContent"];
+        assert_eq!(pred_sc["action"], json!("predict_links"));
+        assert_eq!(pred_sc["scopes"], json!(["work"]));
+        assert_eq!(pred_sc["persisted"], json!(false));
+        let predicted_links = pred_sc["predicted_links"]
+            .as_array()
+            .expect("predicted_links must be array");
+        for edge in predicted_links {
+            let nss = edge["namespaces"]
+                .as_array()
+                .expect("edge namespaces must be array");
+            assert!(
+                nss.iter().all(|ns| ns == &json!("work")),
+                "predicted link leaked out-of-scope namespace: {edge}"
+            );
+        }
+        let pred_text = pred_res["content"][0]["text"].as_str().unwrap_or("");
+        assert!(
+            !pred_text.contains("WeekendGarden")
+                && !pred_text.contains("ThaiBasil")
+                && !pred_text.contains("BalconyPlanter"),
+            "predict_links output leaked personal namespace content"
+        );
+
+        // 2. Scoped ReadOnly guest `supernodes` succeeds with zero cross-scope leaks.
+        let sn_res = call_scoped_ok(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "supernodes" }),
+            &guest_ro,
+        );
+        let sn_sc = &sn_res["structuredContent"];
+        assert_eq!(sn_sc["action"], json!("supernodes"));
+        assert_eq!(sn_sc["scopes"], json!(["work"]));
+        assert_eq!(sn_sc["persisted"], json!(false));
+        let supernodes = sn_sc["supernodes"]
+            .as_array()
+            .expect("supernodes must be array");
+        assert_eq!(
+            sn_sc["supernode_count"].as_u64(),
+            Some(supernodes.len() as u64)
+        );
+        for sn in supernodes {
+            assert_eq!(
+                sn["namespace"],
+                json!("work"),
+                "supernode leaked out-of-scope namespace: {sn}"
+            );
+        }
+        let sn_text = sn_res["content"][0]["text"].as_str().unwrap_or("");
+        assert!(
+            !sn_text.contains("WeekendGarden")
+                && !sn_text.contains("ThaiBasil")
+                && !sn_text.contains("BalconyPlanter"),
+            "supernodes output leaked personal namespace content"
+        );
+
+        // 3. Out-of-scope explicit namespace & empty-scope guest fail closed for both actions.
+        for action in ["predict_links", "supernodes"] {
+            let oos_err = call_scoped_err(
+                &paths,
+                "panyaforge_hippo_graph",
+                json!({ "action": action, "namespace": "personal" }),
+                &guest_ro,
+            );
+            assert!(
+                oos_err.contains("forbidden"),
+                "out-of-scope {action} must fail closed: {oos_err}"
+            );
+
+            let empty_err = call_scoped_err(
+                &paths,
+                "panyaforge_hippo_graph",
+                json!({ "action": action }),
+                &empty_guest,
+            );
+            assert!(
+                empty_err.contains("forbidden"),
+                "empty-scope {action} must fail closed: {empty_err}"
+            );
+        }
+
+        // 4. Strict zero disk writes for ReadOnly guest.
+        assert!(!crate::graphrag::hippo::hippo_dual_graph_path(&paths).exists());
+        assert!(!crate::graphrag::graph::graph_file_path(&paths).exists());
+    }
+
+    #[test]
+    fn test_phase45_hippo_graph_tool_plasticity_scoped_zero_writes_and_admin_mutations() {
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        let guest_ro = AuthContext::Guest {
+            token_id: "tok-p45-ro".to_string(),
+            label: "work-ro".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let guest_rw = AuthContext::Guest {
+            token_id: "tok-p45-rw".to_string(),
+            label: "work-rw".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadWrite,
+        };
+        let empty_guest = AuthContext::Guest {
+            token_id: "tok-p45-empty".to_string(),
+            label: "empty".to_string(),
+            scopes: vec![],
+            permission: TokenPermission::ReadWrite,
+        };
+
+        let weights_path = crate::graphrag::hippo::synaptic_weights_path(&paths);
+        assert!(
+            !weights_path.exists(),
+            "synaptic_weights.json must not exist before training or seeding"
+        );
+
+        // 1. ReadOnly scoped guest calling `plasticity` on an empty store succeeds with ZERO disk writes.
+        let empty_res = call_scoped_ok(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "plasticity" }),
+            &guest_ro,
+        );
+        let empty_sc = &empty_res["structuredContent"];
+        assert_eq!(empty_sc["action"], json!("plasticity"));
+        assert_eq!(empty_sc["persisted"], json!(false));
+        assert_eq!(empty_sc["scopes"], json!(["work"]));
+        assert_eq!(empty_sc["plasticity"]["total_tracked_edges"], json!(0));
+        assert!(
+            !weights_path.exists(),
+            "read-only plasticity stats must NEVER write synaptic_weights.json"
+        );
+        assert!(
+            !crate::graphrag::hippo::hippo_dual_graph_path(&paths).exists(),
+            "read-only plasticity stats must NEVER write hippo_dual_graph.json"
+        );
+
+        // 2. Seed synaptic edges across `work` and `personal` namespaces and verify strict scope isolation + zero writes.
+        let now = chrono::Utc::now().to_rfc3339();
+        let (work_key, work_a, work_b) = crate::graphrag::hippo::canonical_synaptic_edge_key(
+            "work",
+            "phrase:acme_gateway",
+            "passage:doc-work-1",
+        );
+        let (personal_key, personal_a, personal_b) =
+            crate::graphrag::hippo::canonical_synaptic_edge_key(
+                "personal",
+                "phrase:thai_basil",
+                "passage:doc-personal-1",
+            );
+        let mut edges = BTreeMap::new();
+        edges.insert(
+            work_key.clone(),
+            crate::graphrag::hippo::SynapticEdgeRecord {
+                edge_key: work_key,
+                node_a: work_a,
+                node_b: work_b,
+                namespace: "work".to_string(),
+                multiplier: 1.45,
+                ltp_count: 2,
+                ltd_count: 0,
+                last_updated: now.clone(),
+                last_reason: "work_verified_signal".to_string(),
+            },
+        );
+        edges.insert(
+            personal_key.clone(),
+            crate::graphrag::hippo::SynapticEdgeRecord {
+                edge_key: personal_key,
+                node_a: personal_a,
+                node_b: personal_b,
+                namespace: "personal".to_string(),
+                multiplier: 1.65,
+                ltp_count: 3,
+                ltd_count: 0,
+                last_updated: now.clone(),
+                last_reason: "personal_basil_signal".to_string(),
+            },
+        );
+        let seeded_store = crate::graphrag::hippo::SynapticWeightStore {
+            version: crate::graphrag::hippo::SYNAPTIC_WEIGHT_STORE_VERSION,
+            updated_at: now,
+            total_ltp_events: 5,
+            total_ltd_events: 0,
+            total_decay_runs: 0,
+            edges,
+        };
+        crate::graphrag::hippo::save_synaptic_store(&paths, &seeded_store)
+            .expect("seeding synaptic weight store must succeed");
+        let bytes_before_guest_read = fs::read(&weights_path).unwrap();
+
+        let scoped_res = call_scoped_ok(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "plasticity" }),
+            &guest_ro,
+        );
+        let scoped_sc = &scoped_res["structuredContent"];
+        assert_eq!(scoped_sc["action"], json!("plasticity"));
+        assert_eq!(scoped_sc["persisted"], json!(false));
+        assert_eq!(scoped_sc["scopes"], json!(["work"]));
+        assert_eq!(scoped_sc["plasticity"]["total_tracked_edges"], json!(1));
+        assert_eq!(scoped_sc["plasticity"]["potentiated_edges"], json!(1));
+        let top_pot = scoped_sc["plasticity"]["top_potentiated"]
+            .as_array()
+            .expect("top_potentiated must be array");
+        assert_eq!(top_pot.len(), 1);
+        assert_eq!(top_pot[0]["namespace"], json!("work"));
+        let scoped_text = scoped_res["content"][0]["text"].as_str().unwrap_or("");
+        assert!(
+            !scoped_text.contains("thai_basil")
+                && !scoped_text.contains("doc-personal-1")
+                && !scoped_text.contains("personal_basil_signal"),
+            "guest plasticity stats leaked personal namespace edge data"
+        );
+        assert_eq!(
+            fs::read(&weights_path).unwrap(),
+            bytes_before_guest_read,
+            "guest plasticity stats must not modify synaptic_weights.json"
+        );
+
+        // Out-of-scope explicit namespace and empty-scope guest fail closed on `plasticity`.
+        for guest in [&guest_ro, &guest_rw] {
+            let oos_err = call_scoped_err(
+                &paths,
+                "panyaforge_hippo_graph",
+                json!({ "action": "plasticity", "namespace": "personal" }),
+                guest,
+            );
+            assert!(
+                oos_err.contains("forbidden"),
+                "out-of-scope plasticity read must fail closed: {oos_err}"
+            );
+        }
+        let empty_err = call_scoped_err(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "plasticity" }),
+            &empty_guest,
+        );
+        assert!(
+            empty_err.contains("forbidden"),
+            "empty-scope guest must fail closed on plasticity read: {empty_err}"
+        );
+
+        // 3. ReadOnly, ReadWrite, and empty-scope guests are strictly denied on `plasticity_train` and `plasticity_reset`.
+        for action in ["plasticity_train", "plasticity_reset"] {
+            let expected_err = format!(
+                "forbidden: action '{action}' on panyaforge_hippo_graph requires master or local access"
+            );
+            for guest in [&guest_ro, &guest_rw, &empty_guest] {
+                let err = call_scoped_err(
+                    &paths,
+                    "panyaforge_hippo_graph",
+                    json!({ "action": action }),
+                    guest,
+                );
+                assert_eq!(err, expected_err);
+            }
+        }
+        assert_eq!(
+            fs::read(&weights_path).unwrap(),
+            bytes_before_guest_read,
+            "denied guest plasticity mutations must not modify synaptic_weights.json"
+        );
+
+        // 4. Master (admin) can run `plasticity_train` (decay_only and standard) and `plasticity_reset`.
+        let train_decay = call_scoped_ok(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "plasticity_train", "decay_only": true }),
+            &AuthContext::Master,
+        );
+        assert_eq!(
+            train_decay["structuredContent"]["action"],
+            json!("plasticity_train")
+        );
+        assert_eq!(train_decay["structuredContent"]["decay_only"], json!(true));
+        assert!(weights_path.is_file());
+
+        let train_work = call_scoped_ok(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "plasticity_train", "namespace": "work" }),
+            &AuthContext::Master,
+        );
+        assert_eq!(
+            train_work["structuredContent"]["action"],
+            json!("plasticity_train")
+        );
+        assert_eq!(
+            train_work["structuredContent"]["namespace"],
+            json!("work")
+        );
+        assert_eq!(train_work["structuredContent"]["decay_only"], json!(false));
+
+        // Scoped reset removes only `personal`, leaving `work` intact.
+        let reset_personal = call_scoped_ok(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "plasticity_reset", "namespace": "personal" }),
+            &AuthContext::Master,
+        );
+        assert_eq!(
+            reset_personal["structuredContent"]["action"],
+            json!("plasticity_reset")
+        );
+        assert_eq!(
+            reset_personal["structuredContent"]["namespace"],
+            json!("personal")
+        );
+
+        let after_personal_reset = call_scoped_ok(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "plasticity", "namespace": "personal" }),
+            &AuthContext::Master,
+        );
+        assert_eq!(
+            after_personal_reset["structuredContent"]["plasticity"]["total_tracked_edges"],
+            json!(0)
+        );
+        let work_still_present = call_scoped_ok(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "plasticity", "namespace": "work" }),
+            &AuthContext::Master,
+        );
+        assert_eq!(
+            work_still_present["structuredContent"]["plasticity"]["total_tracked_edges"],
+            json!(1)
+        );
+
+        // Global reset clears all remaining synaptic weights.
+        let reset_all = call_scoped_ok(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "plasticity_reset" }),
+            &AuthContext::Master,
+        );
+        assert_eq!(
+            reset_all["structuredContent"]["action"],
+            json!("plasticity_reset")
+        );
+        let after_global_reset = call_scoped_ok(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({ "action": "plasticity" }),
+            &AuthContext::Master,
+        );
+        assert_eq!(
+            after_global_reset["structuredContent"]["plasticity"]["total_tracked_edges"],
+            json!(0)
+        );
+    }
+
+    #[test]
+    fn test_phase46_prospective_prefetch_and_wave2_mcp_tools_scoped_zero_writes() {
+        // 1. Schema verification for panyaforge_prospective_prefetch & hippo wave2 action.
+        let defs = brain_tool_definitions();
+        assert_eq!(defs.len(), 50, "expected exactly 50 brain MCP tools");
+
+        let pref_def = defs
+            .iter()
+            .find(|d| d["name"] == "panyaforge_prospective_prefetch")
+            .expect("panyaforge_prospective_prefetch definition must exist");
+        assert_eq!(pref_def["annotations"]["readOnlyHint"], json!(true));
+        assert_eq!(pref_def["annotations"]["idempotentHint"], json!(true));
+        assert_eq!(pref_def["inputSchema"]["required"], json!(["query"]));
+        let pref_props = &pref_def["inputSchema"]["properties"];
+        assert_eq!(pref_props["query"]["type"], json!("string"));
+        assert_eq!(
+            pref_props["query"]["maxLength"],
+            json!(crate::rag::MAX_PROSPECTIVE_QUERY_BYTES)
+        );
+        assert_eq!(pref_props["active_file"]["type"], json!("string"));
+        assert_eq!(
+            pref_props["active_file"]["maxLength"],
+            json!(crate::rag::MAX_ACTIVE_FILE_BYTES)
+        );
+        assert_eq!(pref_props["namespace"]["type"], json!("string"));
+        assert_eq!(pref_props["top_k"]["type"], json!("integer"));
+        assert_eq!(pref_props["top_k"]["minimum"], json!(1));
+        assert_eq!(
+            pref_props["top_k"]["maximum"],
+            json!(crate::rag::MAX_PROSPECTIVE_TOP_K)
+        );
+        assert_eq!(
+            pref_props["top_k"]["default"],
+            json!(crate::rag::DEFAULT_PROSPECTIVE_TOP_K)
+        );
+        assert_eq!(pref_props["include_code_impact"]["type"], json!("boolean"));
+        assert_eq!(pref_props["include_code_impact"]["default"], json!(true));
+        assert_eq!(pref_props["include_workflows"]["type"], json!("boolean"));
+        assert_eq!(pref_props["include_workflows"]["default"], json!(true));
+        assert_eq!(pref_props["as_of"]["type"], json!("string"));
+
+        let hippo_def = defs
+            .iter()
+            .find(|d| d["name"] == "panyaforge_hippo_graph")
+            .expect("panyaforge_hippo_graph definition must exist");
+        let hippo_actions: Vec<&str> = hippo_def["inputSchema"]["properties"]["action"]["enum"]
+            .as_array()
+            .expect("hippo action enum must be array")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(
+            hippo_actions.contains(&"wave2"),
+            "panyaforge_hippo_graph action enum must contain 'wave2': {hippo_actions:?}"
+        );
+
+        // 2. Seed two distinct namespaces without persisting any RAG/graph index files.
+        let dir = tempdir().unwrap();
+        let paths = StorePaths::from_root(dir.path().to_path_buf());
+
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Acme Payment Gateway Architecture",
+                "content": "AcmeGateway routes PaymentLedger settlements through VaultSigner using mTLS.",
+                "kind": "decision",
+                "namespace": "work"
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "VaultSigner Rotation Runbook",
+                "content": "VaultSigner rotates HardwareHsm certificates every 30 days after staging soak.",
+                "kind": "procedural",
+                "namespace": "work",
+                "pinned": true
+            }),
+        );
+        call_ok(
+            &paths,
+            "panyaforge_brain_remember",
+            json!({
+                "title": "Weekend Rooftop Garden",
+                "content": "WeekendGarden grows ThaiBasil and CherryTomatoes on the rooftop terrace.",
+                "kind": "semantic",
+                "namespace": "personal"
+            }),
+        );
+
+        let assert_zero_index_writes = |context: &str| {
+            assert!(
+                !crate::graphrag::hippo::hippo_dual_graph_path(&paths).exists(),
+                "{context}: must NEVER write hippo_dual_graph.json"
+            );
+            assert!(
+                !crate::graphrag::graph::graph_file_path(&paths).exists(),
+                "{context}: must NEVER write graph.json"
+            );
+            assert!(
+                !crate::rag::bm25::bm25_index_path(&paths).exists(),
+                "{context}: must NEVER write bm25 index"
+            );
+            assert!(
+                !crate::rag::vector::vector_index_path(&paths).exists(),
+                "{context}: must NEVER write vector index"
+            );
+            assert!(
+                !crate::graphrag::hippo::synaptic_weights_path(&paths).exists(),
+                "{context}: must NEVER write synaptic_weights.json"
+            );
+        };
+        assert_zero_index_writes("after seeding memories");
+
+        let work_ro = AuthContext::Guest {
+            token_id: "tok-p46-work-ro".to_string(),
+            label: "work-ro".to_string(),
+            scopes: vec!["work".to_string()],
+            permission: TokenPermission::ReadOnly,
+        };
+        let empty_ro = AuthContext::Guest {
+            token_id: "tok-p46-empty-ro".to_string(),
+            label: "empty-ro".to_string(),
+            scopes: vec![],
+            permission: TokenPermission::ReadOnly,
+        };
+
+        // 3. ReadOnly scoped guest on panyaforge_prospective_prefetch:
+        //    - works, sets code_blast_hint.omitted_for_scope == true on active_file
+        //    - leaks ZERO personal namespace content
+        //    - performs ZERO disk writes.
+        let pref_res = call_scoped_ok(
+            &paths,
+            "panyaforge_prospective_prefetch",
+            json!({
+                "query": "AcmeGateway PaymentLedger HardwareHsm rotation",
+                "active_file": "src/payments/gateway.rs",
+                "top_k": 5,
+                "include_code_impact": true,
+                "include_workflows": true
+            }),
+            &work_ro,
+        );
+        let pref_sc = &pref_res["structuredContent"];
+        assert_eq!(pref_sc["active_file"], json!("src/payments/gateway.rs"));
+        assert_eq!(pref_sc["persisted"], json!(false));
+        assert!(pref_sc["sufficiency_before"].is_object());
+        assert!(pref_sc["sufficiency_after"].is_object());
+        assert!(pref_sc["next_hop_passages"].is_array());
+        assert!(pref_sc["predicted_latent_links"].is_array());
+        assert!(pref_sc["decision_warnings"].is_array());
+        assert!(pref_sc["workflow_and_rule_hints"].is_array());
+        assert!(pref_sc["anticipatory_brief_en"].is_string());
+        assert!(pref_sc["anticipatory_brief_th"].is_string());
+        assert_eq!(
+            pref_sc["code_blast_hint"]["omitted_for_scope"],
+            json!(true),
+            "scoped guest with active_file must have omitted_for_scope == true: {pref_sc}"
+        );
+        for hit in pref_sc["next_hop_passages"].as_array().unwrap() {
+            assert_eq!(
+                hit["namespace"],
+                json!("work"),
+                "prospective prefetch must never return cross-scope passages: {hit}"
+            );
+        }
+        for hint in pref_sc["workflow_and_rule_hints"].as_array().unwrap() {
+            assert_eq!(
+                hint["namespace"],
+                json!("work"),
+                "prospective prefetch must never return cross-scope workflow hints: {hint}"
+            );
+        }
+        let pref_serialized = serde_json::to_string(&pref_res).unwrap();
+        for forbidden_term in [
+            "WeekendGarden",
+            "ThaiBasil",
+            "CherryTomatoes",
+            "rooftop terrace",
+        ] {
+            assert!(
+                !pref_serialized.contains(forbidden_term),
+                "prospective prefetch leaked personal term '{forbidden_term}': {pref_serialized}"
+            );
+        }
+        assert_zero_index_writes("after guest prospective prefetch");
+
+        // Cross-scope query still leaks zero personal content.
+        let pref_cross = call_scoped_ok(
+            &paths,
+            "panyaforge_prospective_prefetch",
+            json!({
+                "query": "WeekendGarden ThaiBasil CherryTomatoes",
+                "top_k": 5
+            }),
+            &work_ro,
+        );
+        for hit in pref_cross["structuredContent"]["next_hop_passages"]
+            .as_array()
+            .unwrap()
+        {
+            assert_eq!(hit["namespace"], json!("work"));
+        }
+        let pref_cross_json = serde_json::to_string(&pref_cross).unwrap();
+        assert!(
+            !pref_cross_json.contains("rooftop terrace")
+                && !pref_cross_json.contains("Weekend Rooftop Garden"),
+            "cross-scope prospective prefetch must never leak personal passages"
+        );
+
+        // Fail-closed out-of-scope explicit namespace & empty-scope guest.
+        let pref_oos_err = call_scoped_err(
+            &paths,
+            "panyaforge_prospective_prefetch",
+            json!({
+                "query": "WeekendGarden",
+                "namespace": "personal"
+            }),
+            &work_ro,
+        );
+        assert!(
+            pref_oos_err.contains("forbidden"),
+            "out-of-scope namespace must fail closed on prospective prefetch: {pref_oos_err}"
+        );
+        let pref_empty_err = call_scoped_err(
+            &paths,
+            "panyaforge_prospective_prefetch",
+            json!({ "query": "AcmeGateway" }),
+            &empty_ro,
+        );
+        assert!(
+            pref_empty_err.contains("forbidden"),
+            "empty-scope guest must fail closed on prospective prefetch: {pref_empty_err}"
+        );
+
+        // Validation bounds on prospective prefetch.
+        let empty_q_err = call_scoped_err(
+            &paths,
+            "panyaforge_prospective_prefetch",
+            json!({ "query": "   " }),
+            &work_ro,
+        );
+        assert!(empty_q_err.contains("query"));
+        let oversized_q = "a".repeat(crate::rag::MAX_PROSPECTIVE_QUERY_BYTES + 1);
+        let oversized_q_err = call_scoped_err(
+            &paths,
+            "panyaforge_prospective_prefetch",
+            json!({ "query": oversized_q }),
+            &work_ro,
+        );
+        assert!(oversized_q_err.contains("query"));
+        let oversized_af = "x".repeat(crate::rag::MAX_ACTIVE_FILE_BYTES + 1);
+        let oversized_af_err = call_scoped_err(
+            &paths,
+            "panyaforge_prospective_prefetch",
+            json!({ "query": "AcmeGateway", "active_file": oversized_af }),
+            &work_ro,
+        );
+        assert!(oversized_af_err.contains("active_file"));
+
+        // 4. ReadOnly scoped guest on panyaforge_hippo_graph(action="wave2"):
+        //    - works, strictly scoped, ZERO cross-scope leakage, ZERO disk writes.
+        let wave2_res = call_scoped_ok(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({
+                "action": "wave2",
+                "query": "AcmeGateway PaymentLedger HardwareHsm",
+                "top_k": 5
+            }),
+            &work_ro,
+        );
+        let wave2_sc = &wave2_res["structuredContent"];
+        assert_eq!(wave2_sc["action"], json!("wave2"));
+        assert_eq!(wave2_sc["persisted"], json!(false));
+        assert!(wave2_sc["sufficiency_before"].is_object());
+        assert!(wave2_sc["sufficiency_after"].is_object());
+        assert!(wave2_sc["hits"].is_array());
+        assert!(wave2_sc["trace_en"].is_string());
+        assert!(wave2_sc["trace_th"].is_string());
+        for hit in wave2_sc["hits"].as_array().unwrap() {
+            assert_eq!(
+                hit["namespace"],
+                json!("work"),
+                "wave2 must never return cross-scope hits: {hit}"
+            );
+        }
+        let wave2_json = serde_json::to_string(&wave2_res).unwrap();
+        for forbidden_term in [
+            "WeekendGarden",
+            "ThaiBasil",
+            "CherryTomatoes",
+            "rooftop terrace",
+        ] {
+            assert!(
+                !wave2_json.contains(forbidden_term),
+                "wave2 leaked personal term '{forbidden_term}': {wave2_json}"
+            );
+        }
+
+        // Cross-scope wave2 query leaks zero personal content.
+        let wave2_cross = call_scoped_ok(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({
+                "action": "wave2",
+                "query": "WeekendGarden ThaiBasil CherryTomatoes",
+                "top_k": 5
+            }),
+            &work_ro,
+        );
+        for hit in wave2_cross["structuredContent"]["hits"].as_array().unwrap() {
+            assert_eq!(hit["namespace"], json!("work"));
+        }
+        let wave2_cross_json = serde_json::to_string(&wave2_cross).unwrap();
+        assert!(
+            !wave2_cross_json.contains("rooftop terrace")
+                && !wave2_cross_json.contains("Weekend Rooftop Garden"),
+            "cross-scope wave2 query must never leak personal passages"
+        );
+
+        // Fail-closed out-of-scope explicit namespace & empty-scope guest for wave2.
+        let wave2_oos_err = call_scoped_err(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({
+                "action": "wave2",
+                "query": "WeekendGarden",
+                "namespace": "personal"
+            }),
+            &work_ro,
+        );
+        assert!(
+            wave2_oos_err.contains("forbidden"),
+            "out-of-scope namespace must fail closed on wave2: {wave2_oos_err}"
+        );
+        let wave2_empty_err = call_scoped_err(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({
+                "action": "wave2",
+                "query": "AcmeGateway"
+            }),
+            &empty_ro,
+        );
+        assert!(
+            wave2_empty_err.contains("forbidden"),
+            "empty-scope guest must fail closed on wave2: {wave2_empty_err}"
+        );
+
+        // 5. Unscoped Master caller succeeds on both tools with zero disk writes.
+        let master_pref = call_scoped_ok(
+            &paths,
+            "panyaforge_prospective_prefetch",
+            json!({
+                "query": "AcmeGateway PaymentLedger",
+                "active_file": "src/payments/gateway.rs",
+                "top_k": 5
+            }),
+            &AuthContext::Master,
+        );
+        if master_pref["structuredContent"]["code_blast_hint"].is_object() {
+            assert_eq!(
+                master_pref["structuredContent"]["code_blast_hint"]["omitted_for_scope"],
+                json!(false)
+            );
+        }
+        let master_wave2 = call_scoped_ok(
+            &paths,
+            "panyaforge_hippo_graph",
+            json!({
+                "action": "wave2",
+                "query": "AcmeGateway PaymentLedger",
+                "top_k": 5
+            }),
+            &AuthContext::Master,
+        );
+        assert_eq!(master_wave2["structuredContent"]["action"], json!("wave2"));
+        assert_eq!(master_wave2["structuredContent"]["persisted"], json!(false));
+
+        assert_zero_index_writes("after all phase 46 mcp prospective & wave2 checks");
     }
 }

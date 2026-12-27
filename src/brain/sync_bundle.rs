@@ -134,6 +134,7 @@ pub fn export_sync_bundle(
 ) -> Result<PortableSyncBundle> {
     let effective_scopes = narrow_scopes(opts.namespace.as_deref(), allowed_scopes)?;
     let (since_canonical, since_dt) = parse_optional_since(opts.since.as_deref())?;
+    let excluded = crate::brain::exclude::list_excluded_folders(paths)?;
 
     let namespace_filter = if opts
         .namespace
@@ -148,9 +149,15 @@ pub fn export_sync_bundle(
         None
     };
 
+    let mut excluded_memory_ids: HashSet<String> = HashSet::new();
+
     let mut memories = if opts.include_memories {
         let mut loaded = Vec::new();
         for item in load_all_memories(paths)? {
+            if memory_matches_excluded(&item, &excluded) {
+                excluded_memory_ids.insert(item.id.trim().to_string());
+                continue;
+            }
             let norm_ns = normalize_namespace(&item.namespace);
             if !scope_matches(&norm_ns, effective_scopes.as_deref()) {
                 continue;
@@ -167,6 +174,13 @@ pub fn export_sync_bundle(
         loaded.sort_by(|a, b| a.id.cmp(&b.id));
         loaded
     } else {
+        if opts.include_skills && !excluded.is_empty() {
+            for item in load_all_memories(paths)? {
+                if memory_matches_excluded(&item, &excluded) {
+                    excluded_memory_ids.insert(item.id.trim().to_string());
+                }
+            }
+        }
         Vec::new()
     };
 
@@ -180,6 +194,9 @@ pub fn export_sync_bundle(
             allowed_scopes,
         )?;
         for entry in entries {
+            if blackboard_matches_excluded(&entry, &excluded) {
+                continue;
+            }
             if !passes_since_cutoff(effective_blackboard_ts(&entry), since_dt) {
                 continue;
             }
@@ -197,6 +214,9 @@ pub fn export_sync_bundle(
     let mut skills = if opts.include_skills {
         let mut loaded = Vec::new();
         for skill in load_mined_skills(paths, effective_scopes.as_deref())? {
+            if skill_matches_excluded(&skill, &excluded, &excluded_memory_ids) {
+                continue;
+            }
             if !passes_since_cutoff(parse_timestamp(&skill.updated_at), since_dt) {
                 continue;
             }
@@ -560,6 +580,11 @@ pub fn import_sync_bundle(
     if !dry_run {
         if memories_dirty {
             save_memories_jsonl(paths, &existing_memories)?;
+            let hippo_path = crate::graphrag::hippo::hippo_dual_graph_path(paths);
+            if hippo_path.exists() {
+                // Invalidate cached HippoRAG dual graph so next read rebuilds from synced memories.
+                let _ = std::fs::remove_file(&hippo_path);
+            }
         }
         if blackboard_dirty {
             enforce_blackboard_cap(&mut existing_blackboard, now);
@@ -605,15 +630,21 @@ pub fn write_sync_bundle_file(bundle: &PortableSyncBundle, dest: &Path) -> Resul
 
 /// Safely read (bounded to 32 MiB), parse, and integrity-verify a portable sync bundle from `src`.
 ///
-/// Rejects empty paths, NUL bytes, parent-directory traversal (`..`) components, files larger
-/// than 32 MiB, bundles exceeding item-count bounds, unsupported `format_version`, and SHA-256
-/// mismatches.
+/// Rejects empty paths, NUL bytes, parent-directory traversal (`..`) components, symlinks,
+/// non-regular files, files larger than 32 MiB, bundles exceeding item-count bounds, unsupported
+/// `format_version`, and SHA-256 mismatches.
 pub fn read_sync_bundle_file(src: &Path) -> Result<PortableSyncBundle> {
     validate_bundle_path(src)?;
 
-    let meta = std::fs::metadata(src)
+    let meta = std::fs::symlink_metadata(src)
         .with_context(|| format!("failed to inspect sync bundle {}", src.display()))?;
-    if !meta.is_file() {
+    if meta.file_type().is_symlink() {
+        bail!(
+            "refusing to read sync bundle from symlink: {}",
+            src.display()
+        );
+    }
+    if !meta.file_type().is_file() {
         bail!("sync bundle path is not a regular file: {}", src.display());
     }
     if meta.len() > MAX_SYNC_BUNDLE_BYTES {
@@ -646,6 +677,100 @@ pub fn read_sync_bundle_file(src: &Path) -> Result<PortableSyncBundle> {
     }
 
     Ok(bundle)
+}
+
+fn path_ref_matches_excluded(raw: &str, excluded: &[String]) -> bool {
+    if excluded.is_empty() {
+        return false;
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    crate::brain::exclude::text_references_excluded_folder(trimmed, excluded)
+        || (!trimmed.contains("://")
+            && crate::brain::exclude::is_path_excluded_against(excluded, Path::new(trimmed)))
+}
+
+fn memory_matches_excluded(item: &MemoryItem, excluded: &[String]) -> bool {
+    if excluded.is_empty() {
+        return false;
+    }
+    if item
+        .source_ref
+        .as_deref()
+        .is_some_and(|s| path_ref_matches_excluded(s, excluded))
+    {
+        return true;
+    }
+    if item.metadata.iter().any(|(k, v)| {
+        let is_path_key = matches!(
+            k.as_str(),
+            "cwd"
+                | "path"
+                | "file_path"
+                | "source_path"
+                | "source_ref"
+                | "folder"
+                | "dir"
+                | "root_dir"
+        );
+        crate::brain::exclude::text_references_excluded_folder(v, excluded)
+            || (is_path_key && path_ref_matches_excluded(v, excluded))
+    }) {
+        return true;
+    }
+    crate::brain::exclude::text_references_excluded_folder(&item.title, excluded)
+        || crate::brain::exclude::text_references_excluded_folder(&item.content, excluded)
+        || crate::brain::exclude::text_references_excluded_folder(&item.namespace, excluded)
+        || item
+            .tags
+            .iter()
+            .any(|tag| crate::brain::exclude::text_references_excluded_folder(tag, excluded))
+}
+
+fn blackboard_matches_excluded(entry: &BlackboardEntry, excluded: &[String]) -> bool {
+    if excluded.is_empty() {
+        return false;
+    }
+    crate::brain::exclude::text_references_excluded_folder(&entry.title, excluded)
+        || crate::brain::exclude::text_references_excluded_folder(&entry.content, excluded)
+        || crate::brain::exclude::text_references_excluded_folder(&entry.scope, excluded)
+        || entry
+            .tags
+            .iter()
+            .any(|tag| crate::brain::exclude::text_references_excluded_folder(tag, excluded))
+}
+
+fn skill_matches_excluded(
+    skill: &SkillPlaybook,
+    excluded: &[String],
+    excluded_memory_ids: &HashSet<String>,
+) -> bool {
+    if excluded.is_empty() {
+        return false;
+    }
+    if skill
+        .evidence_memory_ids
+        .iter()
+        .any(|id| excluded_memory_ids.contains(id.trim()))
+    {
+        return true;
+    }
+    crate::brain::exclude::text_references_excluded_folder(&skill.title, excluded)
+        || crate::brain::exclude::text_references_excluded_folder(&skill.scope, excluded)
+        || skill
+            .trigger_keywords
+            .iter()
+            .any(|kw| crate::brain::exclude::text_references_excluded_folder(kw, excluded))
+        || skill
+            .steps
+            .iter()
+            .any(|step| crate::brain::exclude::text_references_excluded_folder(step, excluded))
+        || skill
+            .pitfalls
+            .iter()
+            .any(|pitfall| crate::brain::exclude::text_references_excluded_folder(pitfall, excluded))
 }
 
 fn validate_bundle_item_counts(bundle: &PortableSyncBundle) -> Result<()> {
@@ -2290,5 +2415,58 @@ mod tests {
         assert!(res_ba[0].pinned);
         assert_eq!(res_ab[0].supersedes.as_deref(), Some("mem-ancestor-40"));
         assert_eq!(res_ba[0].supersedes.as_deref(), Some("mem-ancestor-40"));
+    }
+
+    #[test]
+    fn test_phase41_import_sync_bundle_invalidates_hippo_dual_graph_on_commit_only() {
+        let src_dir = tempdir().expect("src tempdir");
+        let src = test_paths(&src_dir);
+        remember(
+            &src,
+            RememberRequest {
+                content: "Synced architecture decision for HippoRAG".to_string(),
+                namespace: Some("alpha".to_string()),
+                ..RememberRequest::default()
+            },
+        )
+        .expect("remember");
+
+        let bundle =
+            export_sync_bundle(&src, SyncBundleOptions::default(), None).expect("export");
+
+        let dst_dir = tempdir().expect("dst tempdir");
+        let dst = test_paths(&dst_dir);
+        let hippo_path = crate::graphrag::hippo::hippo_dual_graph_path(&dst);
+        if let Some(parent) = hippo_path.parent() {
+            std::fs::create_dir_all(parent).expect("create hippo graph dir");
+        }
+        std::fs::write(&hippo_path, "{\"stale\":true}").expect("seed hippo cache");
+
+        // dry_run must perform zero disk writes and preserve the cached dual graph.
+        let dry_report = import_sync_bundle(&dst, &bundle, true, None).expect("dry run import");
+        assert!(dry_report.dry_run);
+        assert_eq!(dry_report.memories_added, 1);
+        assert!(hippo_path.exists());
+        assert_eq!(
+            std::fs::read_to_string(&hippo_path).expect("read hippo cache"),
+            "{\"stale\":true}"
+        );
+
+        // Committing mutated/added memories invalidates the cached dual graph.
+        let commit_report = import_sync_bundle(&dst, &bundle, false, None).expect("commit import");
+        assert!(!commit_report.dry_run);
+        assert_eq!(commit_report.memories_added, 1);
+        assert!(!hippo_path.exists());
+
+        // Re-importing with no memory mutations leaves an existing dual graph untouched.
+        std::fs::write(&hippo_path, "{\"fresh\":true}").expect("re-seed hippo cache");
+        let noop_report = import_sync_bundle(&dst, &bundle, false, None).expect("noop import");
+        assert_eq!(noop_report.memories_added, 0);
+        assert_eq!(noop_report.memories_updated_lww, 0);
+        assert!(hippo_path.exists());
+        assert_eq!(
+            std::fs::read_to_string(&hippo_path).expect("read fresh hippo cache"),
+            "{\"fresh\":true}"
+        );
     }
 }

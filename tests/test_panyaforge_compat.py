@@ -1,6 +1,6 @@
 """End-to-end CLI test suite for PanyaForge via `python3 panyaforge_cli.py ...`.
 
-Run: python3 test_panyaforge_cli.py
+Run: python3 tests/test_panyaforge_compat.py
 Uses an isolated temp store (`PANYAFORGE_HOME` / `DATA_FACTORY_HOME`), a fake
 home directory, and `DATA_FACTORY_NO_OPEN=1` / `PANYAFORGE_NO_OPEN=1`; never
 touches real `~/.data-factory` or `~/.panyaforge`.
@@ -697,12 +697,18 @@ def _run_suite(tmp: Path) -> None:
         "panyaforge_sync_bundle",
         "panyaforge_budget_pack",
         "panyaforge_verify_answer",
+        "panyaforge_hippo_graph",
+        "panyaforge_prospective_prefetch",
     }
-    assert len(tool_names) == 60, f"expected 60 MCP tools, got {len(tool_names)}"
+    assert len(tool_names) == 62, f"expected 62 MCP tools, got {len(tool_names)}"
     assert expected_tools.issubset(tool_names), tool_names
 
     resource_uris = {r["uri"] for r in replies[10]["result"]["resources"]}
-    assert len(resource_uris) == 27, f"expected 27 MCP resources, got {len(resource_uris)}"
+    assert len(resource_uris) == 31, f"expected 31 MCP resources, got {len(resource_uris)}"
+    assert "panyaforge://brain/graph/hippo-stats" in resource_uris, resource_uris
+    assert "panyaforge://brain/graph/predicted-links" in resource_uris, resource_uris
+    assert "panyaforge://brain/graph/plasticity" in resource_uris, resource_uris
+    assert "panyaforge://brain/rag/prospective-readiness" in resource_uris, resource_uris
     assert "panyaforge://brain/flywheel/ledger" in resource_uris, resource_uris
     assert "panyaforge://brain/benchmark/latest" in resource_uris, resource_uris
     assert "panyaforge://brain/budget/profiles" in resource_uris, resource_uris
@@ -943,8 +949,8 @@ def _run_suite(tmp: Path) -> None:
     assert isinstance(r3_doc, dict), r3_doc
     mcp_caps = r3_doc.get("mcp_capabilities")
     assert isinstance(mcp_caps, dict), r3_doc
-    assert mcp_caps.get("tools") == 60, mcp_caps
-    assert mcp_caps.get("resources") == 27, mcp_caps
+    assert mcp_caps.get("tools") == 62, mcp_caps
+    assert mcp_caps.get("resources") == 31, mcp_caps
     assert mcp_caps.get("prompts") == 19, mcp_caps
     assert isinstance(r3_doc.get("governance"), dict), r3_doc
 
@@ -1136,8 +1142,8 @@ def _run_suite(tmp: Path) -> None:
     assert isinstance(bench_run, dict), bench_run
     report = bench_run["report"] if isinstance(bench_run.get("report"), dict) else bench_run
     assert isinstance(report.get("architectures"), list), bench_run
-    assert len(report["architectures"]) == 6, report
-    assert isinstance(report.get("total_cases"), int) and report["total_cases"] >= 16, report
+    assert len(report["architectures"]) == 8, report
+    assert isinstance(report.get("total_cases"), int) and report["total_cases"] == 28, report
 
     bench_latest = run_json(["bridge", "benchmark", "--action", "latest", "--json"], env)
     assert isinstance(bench_latest, dict), bench_latest

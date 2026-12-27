@@ -23,9 +23,10 @@ use panyaforge::brain::sync_bundle::{
 use panyaforge::brain::types::{BrainIngestConfig, MemoryItem, MemoryKind, RememberRequest};
 use panyaforge::config::StorePaths;
 use panyaforge::graphrag::build_and_save_code_impact;
+use panyaforge::graphrag::hippo::{hippo_dual_graph_path, HippoQueryIntent};
 use panyaforge::rag::budget::{
-    pack_adaptive_budget_scoped, recommended_strata_weights, BudgetPackRequest, BudgetPackedResult,
-    StratumAllocation,
+    hippo_intent_to_budget_profile, pack_adaptive_budget_scoped, prospective_prefetch_summary_line,
+    recommended_strata_weights, BudgetPackRequest, BudgetPackedResult, StratumAllocation,
 };
 use panyaforge::rag::{build_raptor_index, index_brain};
 use std::collections::BTreeMap;
@@ -1026,4 +1027,276 @@ The private recovery phrase sentinel is {SECRET_SENTINEL}. Keep strictly inside 
         .is_err(),
         "blank-only allowed_scopes must fail closed"
     );
+}
+
+#[test]
+fn e2e_phase49_prospective_budget_helper_and_hippo_intent_profile_parity() {
+    const PERSONAL_SENTINEL: &str = "PersonalScopeSentinel49";
+
+    fn snapshot_tree_entries(root: &Path) -> BTreeMap<String, u64> {
+        fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<String, u64>) {
+            if !dir.exists() {
+                return;
+            }
+            for entry in fs::read_dir(dir).expect("read directory for zero-write snapshot") {
+                let entry = entry.expect("read directory entry");
+                let path = entry.path();
+                let meta = entry.metadata().expect("read entry metadata");
+                let rel = path
+                    .strip_prefix(base)
+                    .expect("strip snapshot base prefix")
+                    .to_string_lossy()
+                    .into_owned();
+                if meta.is_dir() {
+                    out.insert(format!("{rel}/"), 0);
+                    walk(base, &path, out);
+                } else {
+                    out.insert(rel, meta.len());
+                }
+            }
+        }
+
+        let mut out = BTreeMap::new();
+        walk(root, root, &mut out);
+        out
+    }
+
+    // 1. Exhaustive HippoQueryIntent -> adaptive budget profile parity across all 7 intents.
+    let intent_cases = [
+        (HippoQueryIntent::CodeImpact, "coding"),
+        (HippoQueryIntent::Thematic, "research"),
+        (HippoQueryIntent::Causal, "research"),
+        (HippoQueryIntent::Procedural, "compact"),
+        (HippoQueryIntent::Balanced, "balanced"),
+        (HippoQueryIntent::Temporal, "balanced"),
+        (HippoQueryIntent::MultiHop, "balanced"),
+    ];
+    assert_eq!(intent_cases.len(), 7);
+
+    for (intent, expected_profile) in intent_cases {
+        let profile = hippo_intent_to_budget_profile(intent);
+        assert_eq!(
+            profile, expected_profile,
+            "unexpected budget profile mapping for {intent:?}"
+        );
+        for token_budget in [4096_usize, 8192_usize] {
+            let weights = recommended_strata_weights(profile, token_budget);
+            assert_eq!(weights.len(), 6);
+            let sum: f64 = weights.iter().map(|(_, weight)| *weight).sum();
+            assert!(
+                (sum - 1.0).abs() < 1e-6,
+                "weights for {intent:?} ({profile}) at budget {token_budget} must sum to 1.0, got {sum}"
+            );
+        }
+    }
+
+    // 2. Isolated empty store: fail-closed on Some(&[]) and blank scopes, valid summary return,
+    //    and strictly zero disk writes.
+    let empty_store_dir = tempdir().expect("create isolated empty store dir");
+    let empty_paths = StorePaths::from_root(empty_store_dir.path().to_path_buf());
+    let empty_scopes: &[String] = &[];
+    let blank_scopes = ["   ".to_string()];
+    let work_scopes = ["work".to_string()];
+
+    assert!(
+        prospective_prefetch_summary_line(
+            &empty_paths,
+            "SQLite WAL storage architecture",
+            Some("src/rag/budget.rs"),
+            Some(empty_scopes),
+        )
+        .is_err(),
+        "allowed_scopes = Some(&[]) must fail closed on empty store"
+    );
+    assert!(
+        prospective_prefetch_summary_line(
+            &empty_paths,
+            "SQLite WAL storage architecture",
+            Some("src/rag/budget.rs"),
+            Some(blank_scopes.as_slice()),
+        )
+        .is_err(),
+        "blank-only allowed_scopes must fail closed on empty store"
+    );
+
+    let empty_unscoped = prospective_prefetch_summary_line(
+        &empty_paths,
+        "SQLite WAL storage architecture",
+        None,
+        None,
+    )
+    .expect("unscoped prospective summary on empty store should succeed");
+    assert!(
+        empty_unscoped
+            .as_deref()
+            .is_none_or(|line| !line.trim().is_empty()),
+        "empty-store unscoped summary must be None or non-blank"
+    );
+
+    let empty_scoped = prospective_prefetch_summary_line(
+        &empty_paths,
+        "SQLite WAL storage architecture",
+        Some("src/rag/budget.rs"),
+        Some(work_scopes.as_slice()),
+    )
+    .expect("scoped prospective summary on empty store should succeed");
+    assert!(
+        empty_scoped
+            .as_deref()
+            .is_none_or(|line| !line.trim().is_empty()),
+        "empty-store scoped summary must be None or non-blank"
+    );
+
+    assert!(
+        snapshot_tree_entries(empty_store_dir.path()).is_empty(),
+        "empty-store prospective_prefetch_summary_line must perform zero disk writes"
+    );
+    assert!(!empty_paths.brain.exists());
+    assert!(!empty_paths.rag.exists());
+    assert!(!empty_paths.graph.exists());
+
+    // 3. Isolated populated store: seed "work" and "secret_personal" namespaces, verify fail-closed
+    //    Some(&[]), valid non-empty summaries without cross-scope leakage, zero disk writes,
+    //    and end-to-end profile recognition across all 7 intents.
+    let store_dir = tempdir().expect("create isolated populated store dir");
+    let work_vault = tempdir().expect("create isolated work vault dir");
+    let personal_vault = tempdir().expect("create isolated personal vault dir");
+    let paths = StorePaths::from_root(store_dir.path().to_path_buf());
+    paths.ensure_dirs().expect("ensure isolated store dirs");
+
+    remember(
+        &paths,
+        RememberRequest {
+            title: Some("Work WAL Standing Rule".to_string()),
+            content: "Always keep SQLite WAL transactions short during indexing.".to_string(),
+            kind: Some(MemoryKind::Decision),
+            namespace: Some("work".to_string()),
+            tags: vec!["standing_rule".to_string(), "work".to_string()],
+            pinned: true,
+            importance: Some(0.95),
+            ..RememberRequest::default()
+        },
+    )
+    .expect("seed work standing rule");
+
+    remember(
+        &paths,
+        RememberRequest {
+            title: Some("Personal Scope Note".to_string()),
+            content: format!("Keep {PERSONAL_SENTINEL} strictly inside secret_personal."),
+            kind: Some(MemoryKind::Decision),
+            namespace: Some("secret_personal".to_string()),
+            tags: vec!["standing_rule".to_string(), "personal".to_string()],
+            pinned: true,
+            importance: Some(0.95),
+            ..RememberRequest::default()
+        },
+    )
+    .expect("seed secret_personal note");
+
+    write_file_with_parents(
+        &work_vault.path().join("sqlite_wal_architecture.md"),
+        "---\n\
+title: \"SQLite WAL Storage Architecture\"\n\
+---\n\
+# SQLite WAL Storage Architecture\n\
+SQLite WAL allows concurrent readers and deterministic crash recovery for PanyaForge indexes.\n",
+    );
+    write_file_with_parents(
+        &personal_vault.path().join("personal_note.md"),
+        &format!(
+            "---\n\
+title: \"Personal Archive\"\n\
+---\n\
+# Personal Archive\n\
+Isolated marker {PERSONAL_SENTINEL} belongs solely to secret_personal.\n"
+        ),
+    );
+
+    ingest_dir_into_namespace(&paths, work_vault.path(), "work");
+    ingest_dir_into_namespace(&paths, personal_vault.path(), "secret_personal");
+    index_brain(&paths).expect("index isolated store for prospective summary parity test");
+
+    let hippo_path = hippo_dual_graph_path(&paths);
+    assert!(
+        !hippo_path.exists(),
+        "precondition failed: hippo dual graph should not exist prior to prefetch"
+    );
+    let snapshot_before = snapshot_tree_entries(store_dir.path());
+
+    assert!(
+        prospective_prefetch_summary_line(
+            &paths,
+            "SQLite WAL storage architecture",
+            Some("src/rag/budget.rs"),
+            Some(empty_scopes),
+        )
+        .is_err(),
+        "allowed_scopes = Some(&[]) must fail closed on populated store"
+    );
+
+    let unscoped_summary = prospective_prefetch_summary_line(
+        &paths,
+        "SQLite WAL storage architecture",
+        Some("src/rag/budget.rs"),
+        None,
+    )
+    .expect("unscoped prospective summary on populated store should succeed")
+    .expect("populated store should yield a non-empty prospective summary");
+    assert!(
+        !unscoped_summary.trim().is_empty()
+            && unscoped_summary.contains("Anticipatory context for"),
+        "unexpected unscoped prospective summary: {unscoped_summary}"
+    );
+
+    let scoped_summary = prospective_prefetch_summary_line(
+        &paths,
+        "SQLite WAL storage architecture",
+        Some("src/rag/budget.rs"),
+        Some(work_scopes.as_slice()),
+    )
+    .expect("scoped prospective summary on populated store should succeed")
+    .expect("scoped populated store should yield a non-empty prospective summary");
+    assert!(
+        !scoped_summary.trim().is_empty() && scoped_summary.contains("Anticipatory context for"),
+        "unexpected scoped prospective summary: {scoped_summary}"
+    );
+    assert!(
+        !scoped_summary.contains(PERSONAL_SENTINEL),
+        "scoped prospective summary leaked secret_personal content: {scoped_summary}"
+    );
+
+    assert!(
+        !hippo_path.exists(),
+        "prospective_prefetch_summary_line must not write hippo dual-graph files"
+    );
+    assert_eq!(
+        snapshot_tree_entries(store_dir.path()),
+        snapshot_before,
+        "prospective_prefetch_summary_line must perform zero disk writes on populated store"
+    );
+
+    // 4. Verify every mapped HippoQueryIntent profile is honored end-to-end by adaptive budget packing.
+    for (intent, expected_profile) in intent_cases {
+        let mapped_profile = hippo_intent_to_budget_profile(intent);
+        let packed: BudgetPackedResult = pack_adaptive_budget_scoped(
+            &paths,
+            BudgetPackRequest {
+                query: "SQLite WAL storage architecture".to_string(),
+                token_budget: 4096,
+                namespace: Some("work".to_string()),
+                code_target: None,
+                profile: Some(mapped_profile.to_string()),
+            },
+            Some(work_scopes.as_slice()),
+        )
+        .expect("adaptive budget packing should accept every hippo_intent_to_budget_profile output");
+
+        assert_eq!(
+            packed.profile, expected_profile,
+            "pack_adaptive_budget_scoped did not preserve mapped profile for {intent:?}"
+        );
+        assert_eq!(packed.strata.len(), 6);
+        assert!(packed.total_tokens_used <= packed.token_budget);
+    }
 }

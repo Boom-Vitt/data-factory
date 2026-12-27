@@ -7,7 +7,8 @@ use std::sync::Arc;
 use axum::routing::post;
 use axum::{Json, Router};
 use panyaforge::brain::types::{
-    BrainIngestConfig, MemoryKind, RagEvalCase, RememberRequest, RetrievalMode,
+    BrainIngestConfig, BrainProxyChatRequest, BrainProxyMessage, MemoryKind, RagEvalCase,
+    RememberRequest, RetrievalMode,
 };
 use panyaforge::brain::{ingest_brain, remember};
 use panyaforge::bridge::datasets::{export_full_second_brain_suite, FullSecondBrainSuiteReport};
@@ -15,6 +16,7 @@ use panyaforge::bridge::eval::{
     compare_eval_reports, diagnose_eval_report, evaluate_rag_cases, generate_self_eval_cases,
     load_latest_rag_eval, load_rag_eval_history, rag_eval_history_path, render_rag_eval_markdown,
 };
+use panyaforge::bridge::proxy::{handle_chat_completions, list_proxy_models};
 use panyaforge::config::StorePaths;
 use panyaforge::graphrag::build_graph_from_brain;
 use panyaforge::rag::index_brain;
@@ -1317,4 +1319,71 @@ fn e2e_full_6_track_second_brain_dataset_suite_and_eval_history() {
     assert!(markdown.contains("Faithfulness"));
     assert!(markdown.contains("Graph Entity Coverage"));
     assert!(markdown.contains("> [!CAUTION]"));
+}
+
+#[tokio::test]
+async fn e2e_phase49_proxy_lists_6_beyond_paper_models_and_blocks_ssrf_for_hippo() {
+    let tmp = tempdir().expect("create tempdir for phase49 proxy test");
+    let mut paths = StorePaths::from_root(tmp.path().join("store"));
+    paths.legacy_mlx_models = None;
+    paths.ensure_dirs().expect("ensure store directories");
+
+    // 1. Verify list_proxy_models advertises all 6 Beyond-Paper virtual models.
+    let models = list_proxy_models(&paths);
+    assert_eq!(models["object"], "list");
+    let entries = models["data"]
+        .as_array()
+        .expect("list_proxy_models must return a data array");
+
+    let expected_beyond_paper = [
+        ("panyaforge-agentic", "agentic"),
+        ("panyaforge-raptor", "raptor"),
+        ("panyaforge-architect", "architect"),
+        ("panyaforge-budget", "budget"),
+        ("panyaforge-hippo", "hippo"),
+        ("panyaforge-prospective", "prospective"),
+    ];
+    for (model_id, expected_mode) in expected_beyond_paper {
+        let entry = entries
+            .iter()
+            .find(|item| item["id"] == model_id)
+            .unwrap_or_else(|| panic!("expected {model_id} to be advertised by list_proxy_models"));
+        assert_eq!(entry["object"], "model");
+        assert_eq!(entry["owned_by"], "panyaforge");
+        assert_eq!(entry["panyaforge"]["kind"], "virtual_proxy");
+        assert_eq!(
+            entry["panyaforge"]["default_retrieval_mode"],
+            expected_mode
+        );
+    }
+
+    // 2. Verify panyaforge-hippo and panyaforge-prospective fail closed on cloud metadata SSRF.
+    let ssrf_url = "http://169.254.169.254/latest/meta-data";
+    for model_id in ["panyaforge-hippo", "panyaforge-prospective"] {
+        let req = BrainProxyChatRequest {
+            model: model_id.to_string(),
+            messages: vec![BrainProxyMessage {
+                role: "user".to_string(),
+                content: "Fetch cloud instance metadata".to_string(),
+            }],
+            temperature: None,
+            max_tokens: None,
+            upstream_base_url: Some(ssrf_url.to_string()),
+            retrieval_mode: RetrievalMode::Hybrid,
+            namespace: None,
+            top_k: 4,
+            max_context_tokens: 1_024,
+            dry_run: false,
+        };
+
+        let err = handle_chat_completions(&paths, req)
+            .await
+            .expect_err("cloud metadata SSRF URL must fail closed");
+        let err_msg = err.to_string().to_ascii_lowercase();
+        assert!(
+            err_msg.contains("blocked")
+                && (err_msg.contains("link-local") || err_msg.contains("metadata")),
+            "expected SSRF block reason for {model_id}, got: {err_msg}"
+        );
+    }
 }
